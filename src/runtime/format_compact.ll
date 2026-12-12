@@ -8,12 +8,12 @@ define internal i64 @tz.format.scalars(ptr %data, i64 %word) nounwind {
 entry:
   %marked = and i64 %word, 4611686018427387904
   %latin1 = icmp ne i64 %marked, 0
+  %count = call i64 @tz.string.word_count(i64 %word)
   br i1 %latin1, label %bytes, label %units
 bytes:
-  %count = and i64 %word, 4611686018427387903
   ret i64 %count
 units:
-  %scalars = call i64 @tz.format.scalars.utf16(ptr %data, i64 %word)
+  %scalars = call i64 @tz.format.scalars.utf16(ptr %data, i64 %count)
   ret i64 %scalars
 }
 
@@ -40,7 +40,7 @@ units:
   ret void
 bytes:
   %byte_target = getelementptr inbounds i8, ptr %output, i64 %offset
-  %count = and i64 %word, 4611686018427387903
+  %count = call i64 @tz.string.word_count(i64 %word)
   call void @tz.string.copy_bytes(ptr %byte_target, ptr %source, i64 %count)
   ret void
 }

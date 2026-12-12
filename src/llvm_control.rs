@@ -466,11 +466,8 @@ impl FunctionEmitter<'_, '_> {
 
     pub(super) fn for_each(&mut self, local: &Local, source: &TypedExpr, body: &TypedExpr) {
         let (collection, frames) = self.read_operand(source);
-        let data = self.value(format!(
-            "extractvalue {} {collection}, 0",
-            self.ty(&source.ty)
-        ));
         let word = self.string_word(&source.ty, &collection);
+        let data = self.string_data(&source.ty, &collection, &word);
         let length = self.string_count(&source.ty, &word);
         self.borrowed_locals.insert(local.id);
         if let Type::List(element) = &source.ty {
@@ -959,8 +956,12 @@ impl FunctionEmitter<'_, '_> {
             SeqKind::Utf8 => "%tz.utf8string",
             SeqKind::Bytes => "%tz.array",
         };
-        let data = self.value(format!("extractvalue {aggregate} {value}, 0"));
         let word = self.value(format!("extractvalue {aggregate} {value}, 1"));
+        let data = if kind == SeqKind::Utf16 {
+            self.string_data(&Type::String, &value, &word)
+        } else {
+            self.value(format!("extractvalue {aggregate} {value}, 0"))
+        };
         (data, word)
     }
 

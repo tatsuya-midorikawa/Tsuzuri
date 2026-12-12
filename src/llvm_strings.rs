@@ -1,27 +1,43 @@
-//! Compact strings (PM03): the form of the code units of a `string`, and how the compiler chooses it.
+//! Compact strings (PM03) and inline Small String Optimization (PM16): the form of the code units
+//! of a `string`, and how the compiler chooses it.
 //!
-//! A `string` is `{ ptr, i64 }` in both forms. In the UTF-16 form, the second field, the length
-//! word, is the number of 16-bit code units, as it has always been. In the Latin-1 form, bit 62
-//! of the word is set, the low 62 bits are the number of units, and each unit is one byte (a code
-//! unit of at most 0xFF). Bit 63 is 0 in every string: PM01's niche makes a negative length mean
-//! the absent case of `Maybe<string>`.
+//! A `string` is `{ ptr, i64 }` (16 bytes) in both forms. In the UTF-16 form, the second field, the
+//! length word, is the number of 16-bit code units. In the compact form, byte 15 (`word1 >> 56`)
+//! carries tags:
+//! - bit 63 = 1 (`word1 < 0`): `Maybe<string>::None` niche (PM01, `{ ptr null, i64 -1 }`).
+//! - bit 63 = 0, bit 61 = 0: heap/static pointer string (`bit 62 = 1` Latin-1, `bit 62 = 0` UTF-16;
+//!   low 61 bits count units up to `2^53 - 1`, empty string is `{ ptr null, i64 0 }`).
+//! - bit 63 = 0, bit 61 = 1 (PM16, 64-bit targets only — all native hosts and `wasm64`): inline
+//!   SSO string whose bytes live contiguously from offset 0 inside the 16-byte descriptor itself
+//!   (unused bytes are 0; `(word1 >> 56) & 15` is the unit count: `1..=15` Latin-1 bytes when
+//!   `bit 62 = 1`, or `1..=7` UTF-16 code units when `bit 62 = 0`). `wasm32` has 4-byte `ptr` +
+//!   4-byte struct padding in `{ ptr, i64 }` so it never sets bit 61 and stays on heap compact.
 //!
-//! `TSUZURI_STRINGS=utf16` (the default) never makes a Latin-1 string and writes the same IR as
-//! before PM03. `compact` makes them wherever the form is known without a scan (literals, number
-//! text, concatenations of Latin-1 strings, ...) and reads both forms everywhere.
+//! `TSUZURI_STRINGS=compact` (the default, PM15) makes compact/SSO strings and reads all forms
+//! everywhere; `TSUZURI_STRINGS=utf16` never makes Latin-1 or inline strings.
 //!
 //! The runtime of the compact form is an additive layer. The runtime files of the UTF-16 form are
 //! included as they are, except that each definition that a function of this layer takes over is
 //! renamed `<name>.utf16`; the layer defines the name again, looks at the length word, and calls
-//! the original for a UTF-16 string. The renames only touch `define` lines.
+//! the original for a UTF-16 heap string. The renames only touch `define` lines (plus the internal
+//! `@tz.string.new` call inside `@tz.string.to_well_formed.utf16`, which needs a mutable heap buffer).
 
 use super::*;
 use std::borrow::Cow;
 
 /// Bit 62 of the length word: the string is Latin-1.
 pub const LATIN1: u64 = 1 << 62;
-/// The bits of the length word that count the units.
-pub const MASK: u64 = LATIN1 - 1;
+/// Bit 61 of the length word: the string's bytes live inline inside the 16-byte `%tz.string`
+/// descriptor (PM16, 64-bit targets only).
+pub const INLINE: u64 = 1 << 61;
+/// The bits of a heap string's length word that count the units (max length is `2^53 - 1`).
+pub const MASK: u64 = INLINE - 1;
+/// Bit 62 | Bit 61: either Latin-1 or inline SSO (requires a UTF-16 heap copy in `borrow_utf16`).
+pub const COMPACT_FLAGS: u64 = LATIN1 | INLINE;
+/// Maximum Latin-1 bytes stored inline in a 16-byte `%tz.string` (bytes `0..15`, tag in byte 15).
+pub const INLINE_LATIN1_MAX: usize = 15;
+/// Maximum UTF-16 code units stored inline in a 16-byte `%tz.string` (bytes `0..14`, tag in byte 15).
+pub const INLINE_UTF16_MAX: usize = 7;
 
 const KERNELS: &str = include_str!("runtime/string_latin1.ll");
 /// The same kernels with a 128-bit vector form where they have one (generate_utf.py writes it).
@@ -89,6 +105,148 @@ entry:
 }
 ";
 
+/// PM16 inline SSO helpers for 64-bit targets (all native hosts and `wasm64`), where `%tz.string`
+/// `{ ptr, i64 }` is 16 contiguous bytes with no struct padding. Overlapping word copies avoid
+/// byte-by-byte loops for `1..=15` bytes without needing `@llvm.memcpy` declarations.
+const SSO_RUNTIME_ENABLED: &str = "\
+define internal i1 @tz.string.sso_enabled() nounwind alwaysinline {
+entry:
+  ret i1 true
+}
+
+define internal i64 @tz.string.word_count(i64 %word) nounwind alwaysinline {
+entry:
+  %inl_bit = and i64 %word, 2305843009213693952
+  %is_inl = icmp ne i64 %inl_bit, 0
+  %heap_len = and i64 %word, 2305843009213693951
+  %top = lshr i64 %word, 56
+  %inl_len = and i64 %top, 15
+  %len = select i1 %is_inl, i64 %inl_len, i64 %heap_len
+  ret i64 %len
+}
+
+define internal void @tz.string.copy_short(ptr %dst, ptr %src, i64 %bytes) nounwind alwaysinline {
+entry:
+  %ge8 = icmp uge i64 %bytes, 8
+  br i1 %ge8, label %w8, label %lt8
+w8:
+  %v0 = load i64, ptr %src, align 1
+  store i64 %v0, ptr %dst, align 1
+  %off8 = sub i64 %bytes, 8
+  %s8 = getelementptr inbounds i8, ptr %src, i64 %off8
+  %d8 = getelementptr inbounds i8, ptr %dst, i64 %off8
+  %v1 = load i64, ptr %s8, align 1
+  store i64 %v1, ptr %d8, align 1
+  ret void
+lt8:
+  %ge4 = icmp uge i64 %bytes, 4
+  br i1 %ge4, label %w4, label %lt4
+w4:
+  %u0 = load i32, ptr %src, align 1
+  store i32 %u0, ptr %dst, align 1
+  %off4 = sub i64 %bytes, 4
+  %s4 = getelementptr inbounds i8, ptr %src, i64 %off4
+  %d4 = getelementptr inbounds i8, ptr %dst, i64 %off4
+  %u1 = load i32, ptr %s4, align 1
+  store i32 %u1, ptr %d4, align 1
+  ret void
+lt4:
+  %b0 = load i8, ptr %src, align 1
+  store i8 %b0, ptr %dst, align 1
+  %ge2 = icmp uge i64 %bytes, 2
+  br i1 %ge2, label %w2, label %done
+w2:
+  %off2 = sub i64 %bytes, 2
+  %s2 = getelementptr inbounds i8, ptr %src, i64 %off2
+  %d2 = getelementptr inbounds i8, ptr %dst, i64 %off2
+  %h1 = load i16, ptr %s2, align 1
+  store i16 %h1, ptr %d2, align 1
+  ret void
+done:
+  ret void
+}
+
+define internal %tz.string @tz.string.make_latin1(ptr %source, i64 %length) nounwind {
+entry:
+  %slot = alloca %tz.string, align 8
+  %empty = icmp eq i64 %length, 0
+  br i1 %empty, label %zero, label %check_inline
+zero:
+  ret %tz.string zeroinitializer
+check_inline:
+  %small = icmp ule i64 %length, 15
+  br i1 %small, label %inline, label %heap
+inline:
+  store %tz.string zeroinitializer, ptr %slot, align 8
+  call void @tz.string.copy_short(ptr %slot, ptr %source, i64 %length)
+  %len8 = trunc i64 %length to i8
+  %tag = or i8 %len8, 96
+  %tag_ptr = getelementptr inbounds i8, ptr %slot, i64 15
+  store i8 %tag, ptr %tag_ptr, align 1
+  %packed = load %tz.string, ptr %slot, align 8
+  ret %tz.string %packed
+heap:
+  %result = call %tz.string @tz.string.allocate_latin1(i64 %length)
+  %data = extractvalue %tz.string %result, 0
+  call void @tz.string.copy_bytes(ptr %data, ptr %source, i64 %length)
+  ret %tz.string %result
+}
+
+define internal %tz.string @tz.string.make_utf16(ptr %source, i64 %length) nounwind {
+entry:
+  %slot = alloca %tz.string, align 8
+  %empty = icmp eq i64 %length, 0
+  br i1 %empty, label %zero, label %check_inline
+zero:
+  ret %tz.string zeroinitializer
+check_inline:
+  %small = icmp ule i64 %length, 7
+  br i1 %small, label %inline, label %heap
+inline:
+  store %tz.string zeroinitializer, ptr %slot, align 8
+  %bytes = shl i64 %length, 1
+  call void @tz.string.copy_short(ptr %slot, ptr %source, i64 %bytes)
+  %len8 = trunc i64 %length to i8
+  %tag = or i8 %len8, 32
+  %tag_ptr = getelementptr inbounds i8, ptr %slot, i64 15
+  store i8 %tag, ptr %tag_ptr, align 1
+  %packed = load %tz.string, ptr %slot, align 8
+  ret %tz.string %packed
+heap:
+  %result = call %tz.string @tz.string.new.utf16(ptr %source, i64 %length)
+  ret %tz.string %result
+}
+";
+
+/// On `wasm32`, `%tz.string` `{ ptr, i64 }` has 4-byte `ptr` + 4-byte struct padding, so bit 61
+/// inline SSO is disabled and every non-empty string stays in a heap buffer.
+const SSO_RUNTIME_DISABLED: &str = "\
+define internal i1 @tz.string.sso_enabled() nounwind alwaysinline {
+entry:
+  ret i1 false
+}
+
+define internal i64 @tz.string.word_count(i64 %word) nounwind alwaysinline {
+entry:
+  %len = and i64 %word, 4611686018427387903
+  ret i64 %len
+}
+
+define internal %tz.string @tz.string.make_latin1(ptr %source, i64 %length) nounwind {
+entry:
+  %result = call %tz.string @tz.string.allocate_latin1(i64 %length)
+  %data = extractvalue %tz.string %result, 0
+  call void @tz.string.copy_bytes(ptr %data, ptr %source, i64 %length)
+  ret %tz.string %result
+}
+
+define internal %tz.string @tz.string.make_utf16(ptr %source, i64 %length) nounwind {
+entry:
+  %result = call %tz.string @tz.string.new.utf16(ptr %source, i64 %length)
+  ret %tz.string %result
+}
+";
+
 /// The environment variable that chooses the form of the compiler's commands and test suites.
 pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_STRINGS";
 
@@ -141,30 +299,45 @@ impl StringForm {
     /// follow them, up to the heap. `utf16` is that text for the UTF-16 form. The Latin-1 kernels are
     /// the vector ones when `vector` is set, which is when the UTF-16 runtime is the vector one too:
     /// native, and WebAssembly with `simd128`. `limited` says that the heap refuses a block above a
-    /// limit that the module has (WebAssembly, unless the allocator is the host's).
+    /// limit that the module has (WebAssembly, unless the allocator is the host's). `sso` enables
+    /// PM16 16-byte inline SSO on 64-bit targets (native hosts and `wasm64`; disabled on `wasm32`).
     pub(crate) fn string_runtime<'a>(
         self,
         utf16: &'a str,
         vector: bool,
         limited: bool,
+        sso: bool,
     ) -> Result<Cow<'a, str>, Diagnostic> {
         match self {
             Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => layered(
-                utf16,
-                STRING_TAKEN,
-                STRING_DROPPED,
-                &[
-                    if vector { KERNELS_V128 } else { KERNELS },
-                    if limited {
-                        LATIN1_FITS_LIMITED
-                    } else {
-                        LATIN1_FITS_UNLIMITED
-                    },
-                    STRING_LAYER,
-                ],
-            )
-            .map(Cow::Owned),
+            Self::Compact => {
+                // `@tz.string.to_well_formed.utf16` mutates the buffer returned by `@tz.string.new`
+                // in place to replace lone surrogates, so it must allocate a heap buffer directly.
+                let utf16 = utf16.replace(
+                    "call %tz.string @tz.string.new(",
+                    "call %tz.string @tz.string.new.utf16(",
+                );
+                layered(
+                    &utf16,
+                    STRING_TAKEN,
+                    STRING_DROPPED,
+                    &[
+                        if vector { KERNELS_V128 } else { KERNELS },
+                        if limited {
+                            LATIN1_FITS_LIMITED
+                        } else {
+                            LATIN1_FITS_UNLIMITED
+                        },
+                        if sso {
+                            SSO_RUNTIME_ENABLED
+                        } else {
+                            SSO_RUNTIME_DISABLED
+                        },
+                        STRING_LAYER,
+                    ],
+                )
+                .map(Cow::Owned)
+            }
         }
     }
 
@@ -214,14 +387,77 @@ impl FunctionEmitter<'_, '_> {
         *ty == Type::String && self.globals.strings == StringForm::Compact
     }
 
+    /// Whether `Type::String` may hold bit-61 inline SSO bytes (PM16: 64-bit Compact targets only).
+    pub(super) fn uses_sso(&self) -> bool {
+        self.globals.strings == StringForm::Compact && (!self.globals.wasm || self.globals.memory64)
+    }
+
     /// The length word of the string `value`, which is its length only in the UTF-16 form.
     pub(super) fn string_word(&mut self, ty: &Type, value: &str) -> String {
         self.value(format!("extractvalue {} {value}, 1", self.ty(ty)))
     }
 
+    /// Whether the length word `word` has bit 61 (`INLINE` SSO) set (an `i1`).
+    pub(super) fn string_is_inline(&mut self, word: &str) -> String {
+        let marked = self.value(format!("and i64 {word}, {INLINE}"));
+        self.value(format!("icmp ne i64 {marked}, 0"))
+    }
+
+    /// Whether `borrow_utf16` allocated a temporary UTF-16 heap copy for a string with length word
+    /// `word` (any Latin-1 or inline SSO string).
+    pub(super) fn string_needs_utf16_copy(&mut self, word: &str) -> String {
+        let flags = if self.uses_sso() {
+            COMPACT_FLAGS
+        } else {
+            LATIN1
+        };
+        let marked = self.value(format!("and i64 {word}, {flags}"));
+        self.value(format!("icmp ne i64 {marked}, 0"))
+    }
+
+    /// The readable data pointer of `value` (whose length word is `word`): for an inline SSO
+    /// `Type::String`, spills `value` into an entry-block `%tz.string` slot (strictly scoped to
+    /// this function — S3) and selects that address; otherwise returns field 0.
+    pub(super) fn string_data(&mut self, ty: &Type, value: &str, word: &str) -> String {
+        let raw = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
+        if *ty == Type::String && self.uses_sso() {
+            let slot = self.fresh();
+            self.allocas
+                .push(format!("{slot} = alloca %tz.string, align 8"));
+            self.instruction(format!("store %tz.string {value}, ptr {slot}, align 8"));
+            let inline = self.string_is_inline(word);
+            self.value(format!("select i1 {inline}, ptr {slot}, ptr {raw}"))
+        } else {
+            raw
+        }
+    }
+
+    /// Same as `string_data` when `slot_ptr` already points to the `%tz.string` in memory (e.g. a
+    /// borrowed `ref string` parameter), avoiding an extra stack spill.
+    pub(super) fn string_data_from_ptr(
+        &mut self,
+        slot_ptr: &str,
+        value: &str,
+        word: &str,
+    ) -> String {
+        let raw = self.value(format!("extractvalue %tz.string {value}, 0"));
+        if self.uses_sso() {
+            let inline = self.string_is_inline(word);
+            self.value(format!("select i1 {inline}, ptr {slot_ptr}, ptr {raw}"))
+        } else {
+            raw
+        }
+    }
+
     /// The number of units that the length word `word` of a string of type `ty` counts.
     pub(super) fn string_count(&mut self, ty: &Type, word: &str) -> String {
-        if self.marks_length(ty) {
+        if *ty == Type::String && self.uses_sso() {
+            let inline = self.string_is_inline(word);
+            let heap = self.value(format!("and i64 {word}, {MASK}"));
+            let top = self.value(format!("lshr i64 {word}, 56"));
+            let small = self.value(format!("and i64 {top}, 15"));
+            self.value(format!("select i1 {inline}, i64 {small}, i64 {heap}"))
+        } else if self.marks_length(ty) {
             self.value(format!("and i64 {word}, {MASK}"))
         } else {
             word.to_owned()
@@ -288,8 +524,8 @@ impl FunctionEmitter<'_, '_> {
             }
             Some(CompactBody::Join) => {
                 let text = self.value("load %tz.string, ptr %p0");
-                let data = self.value(format!("extractvalue %tz.string {text}, 0"));
                 let word = self.value(format!("extractvalue %tz.string {text}, 1"));
+                let data = self.string_data_from_ptr("%p0", &text, &word);
                 let items = self.value("extractvalue %tz.array %p1, 0");
                 let count = self.value("extractvalue %tz.array %p1, 1");
                 let result = self.value(format!(
@@ -314,8 +550,8 @@ impl FunctionEmitter<'_, '_> {
             .position(|(name, _)| name == "None")
             .expect("Maybe.None exists");
         let text = self.value("load %tz.string, ptr %p2");
-        let data = self.value(format!("extractvalue %tz.string {text}, 0"));
         let word = self.value(format!("extractvalue %tz.string {text}, 1"));
+        let data = self.string_data_from_ptr("%p2", &text, &word);
         let length = self.string_count(&Type::String, &word);
         let before = self.value("icmp slt i64 %p0, 0");
         let inverted = self.value("icmp slt i64 %p1, %p0");
@@ -647,41 +883,53 @@ mod tests {
                             "{shape}"
                         );
                     }
-                    let compact = StringForm::Compact
-                        .string_runtime(&utf16, vector, limited)
-                        .unwrap();
-                    assert_layer(&utf16, &compact, STRING_TAKEN, STRING_DROPPED, STRING_LAYER);
-                    assert!(
-                        compact.contains(if vector { KERNELS_V128 } else { KERNELS }),
-                        "{shape} {vector}"
-                    );
-                    assert!(
-                        !compact.contains(if vector { KERNELS } else { KERNELS_V128 }),
-                        "{shape} {vector}"
-                    );
-                    // Exactly one `latin1_fits`, the one that the heap's limit asks for.
-                    assert_eq!(
-                        defined(&compact)
-                            .iter()
-                            .filter(|name| **name == "tz.string.latin1_fits")
-                            .count(),
-                        1,
-                        "{shape} {vector} {limited}"
-                    );
-                    assert_eq!(
-                        compact.contains(LATIN1_FITS_LIMITED),
-                        limited,
-                        "{shape} {vector} {limited}"
-                    );
-                    assert_eq!(
-                        compact.contains(LATIN1_FITS_UNLIMITED),
-                        !limited,
-                        "{shape} {vector} {limited}"
-                    );
+                    for sso in [false, true] {
+                        let compact = StringForm::Compact
+                            .string_runtime(&utf16, vector, limited, sso)
+                            .unwrap();
+                        assert_layer(&utf16, &compact, STRING_TAKEN, STRING_DROPPED, STRING_LAYER);
+                        assert!(
+                            compact.contains(if vector { KERNELS_V128 } else { KERNELS }),
+                            "{shape} {vector} {sso}"
+                        );
+                        assert!(
+                            !compact.contains(if vector { KERNELS } else { KERNELS_V128 }),
+                            "{shape} {vector} {sso}"
+                        );
+                        // Exactly one `latin1_fits`, the one that the heap's limit asks for.
+                        assert_eq!(
+                            defined(&compact)
+                                .iter()
+                                .filter(|name| **name == "tz.string.latin1_fits")
+                                .count(),
+                            1,
+                            "{shape} {vector} {limited} {sso}"
+                        );
+                        assert_eq!(
+                            compact.contains(LATIN1_FITS_LIMITED),
+                            limited,
+                            "{shape} {vector} {limited} {sso}"
+                        );
+                        assert_eq!(
+                            compact.contains(LATIN1_FITS_UNLIMITED),
+                            !limited,
+                            "{shape} {vector} {limited} {sso}"
+                        );
+                        assert_eq!(
+                            compact.contains(SSO_RUNTIME_ENABLED),
+                            sso,
+                            "{shape} {vector} {limited} {sso}"
+                        );
+                        assert_eq!(
+                            compact.contains(SSO_RUNTIME_DISABLED),
+                            !sso,
+                            "{shape} {vector} {limited} {sso}"
+                        );
+                    }
                 }
             }
             let borrowed = StringForm::Utf16
-                .string_runtime(&utf16, true, true)
+                .string_runtime(&utf16, true, true, true)
                 .unwrap();
             assert!(
                 matches!(borrowed, Cow::Borrowed(text) if text == utf16),

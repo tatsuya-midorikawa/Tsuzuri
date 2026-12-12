@@ -629,7 +629,7 @@ function guards(text, optimization) {
     assert.ok(match, `missing ${name}`);
     return match[0];
   };
-  const names = ["tz.string.allocate", "tz.string.allocate.check", "tz.string.allocate_latin1", "tz.string.concat", "tz.string.concat.utf16",
+  const names = ["tz.string.allocate", "tz.string.allocate.check", "tz.string.allocate_latin1", "tz.string.sso_enabled", "tz.string.word_count", "tz.string.concat", "tz.string.concat.utf16",
     "tz.string.append", "tz.string.append.utf16", "tz.string.concat_into", "tz.string.concat_into.utf16", "tz.string.copy_as_utf16"];
   const ir = `%tz.string = type { ptr, i64 }
 @recorded = internal global i64 0
@@ -641,6 +641,9 @@ define internal ptr @tz.alloc(i64 %bytes) {
 define internal ptr @tz.realloc(ptr %old, i64 %before, i64 %bytes) {
   store i64 %bytes, ptr @recorded
   ret ptr null
+}
+define internal void @tz.free(ptr %pointer) {
+  ret void
 }
 define internal void @tz.string.copy(ptr %to, ptr %from, i64 %length) {
   ret void

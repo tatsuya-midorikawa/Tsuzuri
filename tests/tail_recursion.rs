@@ -493,13 +493,21 @@ fn guarantees_the_results_that_the_language_type_names_and_no_other() {
                 .iter()
                 .position(|line| line.contains("musttail call"))
                 .unwrap();
-            // The string is freed in the block of the call, before it.
+            // The string is freed before the call (with at most the 1-bit SSO inline-skip join
+            // block from PM16 between `@tz.free` and `musttail call`), and never after it.
             let freed = lines[..call]
                 .iter()
                 .rposition(|line| line.contains("call void @tz.free("))
                 .unwrap_or_else(|| panic!("{ty}: no free before the call\n{body}"));
+            let labels_between = lines[freed..call]
+                .iter()
+                .filter(|line| line.ends_with(':'))
+                .count();
+            assert!(labels_between <= 1, "{ty}\n{body}");
             assert!(
-                lines[freed..call].iter().all(|line| !line.ends_with(':')),
+                !lines[call..]
+                    .iter()
+                    .any(|line| line.contains("call void @tz.free(")),
                 "{ty}\n{body}"
             );
         }

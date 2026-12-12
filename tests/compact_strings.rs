@@ -336,7 +336,11 @@ fn raw_word_uses(ir: &str) -> Vec<String> {
             };
             let operation = line.split_once(" = ").map_or(line, |(_, rest)| rest);
             let allowed = operation.starts_with(&format!("and i64 {word}, 4611686018427387903"))
+                || operation.starts_with(&format!("and i64 {word}, 2305843009213693951"))
                 || operation.starts_with(&format!("and i64 {word}, 4611686018427387904"))
+                || operation.starts_with(&format!("and i64 {word}, 2305843009213693952"))
+                || operation.starts_with(&format!("and i64 {word}, 6917529027641081856"))
+                || operation.starts_with(&format!("lshr i64 {word}, 56"))
                 || operation.starts_with("insertvalue %tz.string")
                 || operation.starts_with(&format!("icmp ne i64 {word}, 0"))
                 || operation.starts_with(&format!("icmp slt i64 {word}, 0"))

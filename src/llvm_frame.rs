@@ -58,6 +58,33 @@ pub(super) fn append_literal(left: &mut StringLiteral, right: StringLiteral) {
     }
 }
 
+pub(super) fn integer_to_string<'a>(
+    expression: &'a TypedExpr,
+    module: &CheckedModule,
+) -> Option<(&'a TypedExpr, u16, bool)> {
+    let TypedExprKind::Call(callee, arguments) = &expression.kind else {
+        return None;
+    };
+    let callee = if let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind
+        && module.functions[*id].module == "$builtin"
+        && let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind
+    {
+        inner.as_ref()
+    } else {
+        callee.as_ref()
+    };
+    if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+        && instance.builtin == Builtin::ToString
+        && let [Type::Integer(bits, signed)] = instance.types.as_slice()
+        && *bits <= 64
+        && let [value] = arguments.as_slice()
+    {
+        Some((value, *bits, *signed))
+    } else {
+        None
+    }
+}
+
 pub(super) fn owned_string_identity<'a>(
     expression: &'a TypedExpr,
     module: &CheckedModule,
@@ -252,6 +279,41 @@ impl FunctionEmitter<'_, '_> {
         }
         if let Some(value) = owned_string_identity(expression, self.module) {
             return self.take_operand(value);
+        }
+        if expression.ty == Type::String
+            && self.globals.strings == strings::StringForm::Compact
+            && let Some((arg, bits, signed)) = integer_to_string(expression, self.module)
+            && self.reserve_buffer(40)
+        {
+            // PM16: format non-escaping `to_string <int>` (up to 20 digits) into a stack buffer
+            // so short-lived format+parse loops (e.g. `cpp/format_parse` with 19-20 digit u64)
+            // perform zero heap allocations. Escaping branches promote via `heap_copy` -> SSO/heap.
+            let raw = self.expression(arg);
+            let wide = if bits == 64 {
+                raw
+            } else {
+                let ext = if signed { "sext" } else { "zext" };
+                self.value(format!("{ext} i{bits} {raw} to i64"))
+            };
+            let buffer = self.fresh();
+            self.allocas
+                .push(format!("{buffer} = alloca [40 x i8], align 16"));
+            let end = self.value(format!("getelementptr inbounds i8, ptr {buffer}, i64 40"));
+            let count = self.value(format!(
+                "call i32 @tz.integer.format(ptr {end}, i64 {wide}, i1 {signed})"
+            ));
+            let length = self.value(format!("zext i32 {count} to i64"));
+            let offset = self.value(format!("sub i64 40, {length}"));
+            let text = self.value(format!(
+                "getelementptr inbounds i8, ptr {buffer}, i64 {offset}"
+            ));
+            self.vector_copy_slots(&Type::Integer(8, false), &buffer, &text, &length, false);
+            let word = self.value(format!("or i64 {length}, {}", strings::LATIN1));
+            let first = self.value(format!(
+                "insertvalue %tz.string zeroinitializer, ptr {buffer}, 0"
+            ));
+            let value = self.value(format!("insertvalue %tz.string {first}, i64 {word}, 1"));
+            return (value, vec![Frame::Buffer { buffer }]);
         }
         if matches!(expression.kind, TypedExprKind::Binary(BinaryOp::Add, ..))
             && expression.ty.is_string()
@@ -1064,7 +1126,13 @@ impl FunctionEmitter<'_, '_> {
                 let same = self.value(format!("icmp eq ptr {pointer}, {buffer}"));
                 let length = self.value(format!("extractvalue {llvm} {value}, 1"));
                 let nonempty = self.value(format!("icmp ne i64 {length}, 0"));
-                return self.value(format!("and i1 {same}, {nonempty}"));
+                let hit = self.value(format!("and i1 {same}, {nonempty}"));
+                if *ty == Type::String && self.uses_sso() {
+                    let is_inline = self.string_is_inline(&length);
+                    let not_inline = self.value(format!("xor i1 {is_inline}, true"));
+                    return self.value(format!("and i1 {hit}, {not_inline}"));
+                }
+                return hit;
             }
             Frame::Environment { environment, .. } => {
                 let pointer = self.value(format!("extractvalue %tz.closure {value}, 1"));

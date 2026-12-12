@@ -139,11 +139,16 @@ fn bindings_that_need_an_address_keep_their_slot() {
         "{body}"
     );
     // Owning: a string is dropped through its slot.
-    let body = function_ir(
-        "def f :: i64 -> i64\nfn f a = { let text = to_string a; String.length text }",
-        "f",
+    // On Windows native (`native_windows`), staying-frame analysis is disabled so `to_string` does
+    // not add its `[40 x i8]` stack buffer slot while WebAssembly does; check both targets directly.
+    let source = "def f :: i64 -> i64\nfn f a = { let text = to_string a; String.length text }";
+    let wasm = emit(source, true);
+    let native = emit(source, false);
+    assert!(slots(body_of(&wasm, "f")).contains(&"%tz.string"), "{wasm}");
+    assert!(
+        slots(body_of(&native, "f")).contains(&"%tz.string"),
+        "{native}"
     );
-    assert!(slots(&body).contains(&"%tz.string"), "{body}");
 }
 
 #[test]

@@ -282,11 +282,11 @@ impl FunctionEmitter<'_, '_> {
             ("%arg0".to_owned(), "%arg1", "%arg2")
         };
         let needle_val = self.value(format!("load %tz.string, ptr {needle_arg}"));
-        let needle_data = self.value(format!("extractvalue %tz.string {needle_val}, 0"));
         let needle_word = self.value(format!("extractvalue %tz.string {needle_val}, 1"));
+        let needle_data = self.string_data_from_ptr(needle_arg, &needle_val, &needle_word);
         let text_val = self.value(format!("load %tz.string, ptr {text_arg}"));
-        let text_data = self.value(format!("extractvalue %tz.string {text_val}, 0"));
         let text_word = self.value(format!("extractvalue %tz.string {text_val}, 1"));
+        let text_data = self.string_data_from_ptr(text_arg, &text_val, &text_word);
         let needle_len = self.string_count(&Type::String, &needle_word);
         let text_len = self.string_count(&Type::String, &text_word);
 
@@ -1521,11 +1521,11 @@ impl FunctionEmitter<'_, '_> {
     /// PR40: body of `String.__split_single` (1-code-unit separator `%arg0`, text `%arg1`).
     fn string_split_single(&mut self) -> String {
         let sep_val = self.value("load %tz.string, ptr %arg0");
-        let sep_data = self.value(format!("extractvalue %tz.string {sep_val}, 0"));
         let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+        let sep_data = self.string_data_from_ptr("%arg0", &sep_val, &sep_word);
         let txt_val = self.value("load %tz.string, ptr %arg1");
-        let txt_data = self.value(format!("extractvalue %tz.string {txt_val}, 0"));
         let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_data = self.string_data_from_ptr("%arg1", &txt_val, &txt_word);
         let txt_len = self.string_count(&Type::String, &txt_word);
         let sep_unit = if self.globals.strings == StringForm::Compact {
             self.string_unit(&sep_data, &sep_word, "0")
@@ -1546,9 +1546,7 @@ impl FunctionEmitter<'_, '_> {
 
             self.begin(&no_match);
             let (single_arr, single_data) = self.allocate_array(&Type::String, "1");
-            let cloned = self.value(format!(
-                "call %tz.string @tz.string.new(ptr {txt_data}, i64 {txt_word})"
-            ));
+            let cloned = self.clone_value(&Type::String, &txt_val);
             self.instruction(format!("store %tz.string {cloned}, ptr {single_data}"));
             self.instruction(format!("ret %tz.array {single_arr}"));
 
@@ -1644,15 +1642,15 @@ impl FunctionEmitter<'_, '_> {
     /// text `%arg2`).
     fn string_replace_single(&mut self) -> String {
         let needle_val = self.value("load %tz.string, ptr %arg0");
-        let needle_data = self.value(format!("extractvalue %tz.string {needle_val}, 0"));
         let needle_word = self.value(format!("extractvalue %tz.string {needle_val}, 1"));
+        let needle_data = self.string_data_from_ptr("%arg0", &needle_val, &needle_word);
         let repl_val = self.value("load %tz.string, ptr %arg1");
-        let repl_data = self.value(format!("extractvalue %tz.string {repl_val}, 0"));
         let repl_word = self.value(format!("extractvalue %tz.string {repl_val}, 1"));
+        let repl_data = self.string_data_from_ptr("%arg1", &repl_val, &repl_word);
         let repl_len = self.string_count(&Type::String, &repl_word);
         let txt_val = self.value("load %tz.string, ptr %arg2");
-        let txt_data = self.value(format!("extractvalue %tz.string {txt_val}, 0"));
         let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_data = self.string_data_from_ptr("%arg2", &txt_val, &txt_word);
         let txt_len = self.string_count(&Type::String, &txt_word);
         let needle_unit = if self.globals.strings == StringForm::Compact {
             self.string_unit(&needle_data, &needle_word, "0")
@@ -1672,9 +1670,7 @@ impl FunctionEmitter<'_, '_> {
             self.branch(&too_wide, &no_match, &u8_scan);
 
             self.begin(&no_match);
-            let cloned = self.value(format!(
-                "call %tz.string @tz.string.new(ptr {txt_data}, i64 {txt_word})"
-            ));
+            let cloned = self.clone_value(&Type::String, &txt_val);
             self.instruction(format!("ret %tz.string {cloned}"));
 
             self.begin(&u8_scan);
@@ -1872,16 +1868,60 @@ impl FunctionEmitter<'_, '_> {
         repl_elem: ElemWidth,
         out_elem: ElemWidth,
     ) -> String {
-        let out_str = if out_elem == ElemWidth::U8 {
-            self.value(format!(
-                "call %tz.string @tz.string.allocate_latin1(i64 {out_len})"
-            ))
+        let (out_str, out_data, sso_out) = if self.uses_sso() {
+            let out_slot = self.fresh();
+            self.allocas
+                .push(format!("{out_slot} = alloca %tz.string, align 8"));
+            let max_inl = if out_elem == ElemWidth::U8 {
+                strings::INLINE_LATIN1_MAX
+            } else {
+                strings::INLINE_UTF16_MAX
+            };
+            let use_inl = self.value(format!("icmp ule i64 {out_len}, {max_inl}"));
+            let alloc_inl = self.label();
+            let alloc_heap = self.label();
+            let alloc_done = self.label();
+            self.branch(&use_inl, &alloc_inl, &alloc_heap);
+            self.begin(&alloc_inl);
+            self.instruction(format!(
+                "store %tz.string zeroinitializer, ptr {out_slot}, align 8"
+            ));
+            let inl_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_heap);
+            let heap_str = if out_elem == ElemWidth::U8 {
+                self.value(format!(
+                    "call %tz.string @tz.string.allocate_latin1(i64 {out_len})"
+                ))
+            } else {
+                self.value(format!(
+                    "call %tz.string @tz.string.allocate(i64 {out_len})"
+                ))
+            };
+            let heap_data = self.value(format!("extractvalue %tz.string {heap_str}, 0"));
+            let heap_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_done);
+            let str_phi = self.value(format!(
+                "phi %tz.string [ zeroinitializer, %{inl_end} ], [ {heap_str}, %{heap_end} ]"
+            ));
+            let data_phi = self.value(format!(
+                "phi ptr [ {out_slot}, %{inl_end} ], [ {heap_data}, %{heap_end} ]"
+            ));
+            (str_phi, data_phi, Some((use_inl, out_slot)))
         } else {
-            self.value(format!(
-                "call %tz.string @tz.string.allocate(i64 {out_len})"
-            ))
+            let out_str = if out_elem == ElemWidth::U8 {
+                self.value(format!(
+                    "call %tz.string @tz.string.allocate_latin1(i64 {out_len})"
+                ))
+            } else {
+                self.value(format!(
+                    "call %tz.string @tz.string.allocate(i64 {out_len})"
+                ))
+            };
+            let out_data = self.value(format!("extractvalue %tz.string {out_str}, 0"));
+            (out_str, out_data, None)
         };
-        let out_data = self.value(format!("extractvalue %tz.string {out_str}, 0"));
         let start_slot = self.spill(&Type::I64, "0");
         let out_off_slot = self.spill(&Type::I64, "0");
         let k_slot = self.spill(&Type::I64, "0");
@@ -1977,7 +2017,27 @@ impl FunctionEmitter<'_, '_> {
             txt_elem,
             out_elem,
         );
-        out_str
+        if let Some((use_inl, out_slot)) = sso_out {
+            let pack_inl = self.label();
+            let done_out = self.label();
+            let heap_from = self.block.clone();
+            self.branch(&use_inl, &pack_inl, &done_out);
+            self.begin(&pack_inl);
+            let len8 = self.value(format!("trunc i64 {out_len} to i8"));
+            let tag_base = if out_elem == ElemWidth::U8 { 96 } else { 32 };
+            let tag = self.value(format!("or i8 {len8}, {tag_base}"));
+            let tag_ptr = self.value(format!("getelementptr inbounds i8, ptr {out_slot}, i64 15"));
+            self.instruction(format!("store i8 {tag}, ptr {tag_ptr}, align 1"));
+            let packed = self.value(format!("load %tz.string, ptr {out_slot}, align 8"));
+            let inl_from = self.block.clone();
+            self.jump(&done_out);
+            self.begin(&done_out);
+            self.value(format!(
+                "phi %tz.string [ {packed}, %{inl_from} ], [ {out_str}, %{heap_from} ]"
+            ))
+        } else {
+            out_str
+        }
     }
 }
 

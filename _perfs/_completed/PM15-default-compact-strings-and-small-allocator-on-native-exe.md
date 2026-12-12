@@ -7,7 +7,7 @@
 | 優先度 | P0 |
 | 規模 | L |
 | 依存 | [PM03](PM03-compact-strings.md), [PM05](PM05-small-allocator.md), [PM11](PM11-small-allocator-inline-fast-path.md), ([PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md)) |
-| 後続 | ([PM16](../PM16-inline-small-string-optimization.md)) |
+| 後続 | ([PM16](PM16-inline-small-string-optimization.md)) |
 | 関連 | [F13](../../_features/_completed/F13-custom-allocators.md), [TZ14](../../_features/_completed/TZ14-thread-storage-across-parallel-waits.md) |
 | 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` 対 Go / C++ / Rust 実アプリ比較における `compact` + `small` 実測結果に基づく起票、HEAD `a285eb64`） |

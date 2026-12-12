@@ -94,16 +94,56 @@ entry:
 }
 
 ; Writes the decimal digits of an unsigned number before `%end`, with leading zeros up to `%least`
-; digits (at least 1), and returns how many bytes it wrote. Two digits at a time via the 200-byte
-; lookup table while the number has more than two; when `%least <= 1`, the final one or two digits
-; finish directly without division. Zero-padded chunks (`%least > 1`) fall through to the byte loop.
-define internal i32 @tz.integer.digits(ptr %end, i64 %value, i32 %least) noinline nounwind {
+; digits (at least 1), and returns how many bytes it wrote. When `%least <= 1`, splits 8-digit
+; chunks (`10^8`) into parallel 32-bit `/ 10000` and `/ 100` pair writes before finishing the
+; remaining digits two at a time via the 200-byte lookup table.
+define internal i32 @tz.integer.digits(ptr %end, i64 %value, i32 %least) nounwind {
 entry:
-  br label %wide
+  %plain0 = icmp ule i32 %least, 1
+  br i1 %plain0, label %chunk8, label %wide
+chunk8:
+  %cval = phi i64 [ %value, %entry ], [ %cq, %chunk8.step ]
+  %cat = phi ptr [ %end, %entry ], [ %cat.next, %chunk8.step ]
+  %ccount = phi i32 [ 0, %entry ], [ %ccount.next, %chunk8.step ]
+  %has8 = icmp uge i64 %cval, 100000000
+  br i1 %has8, label %chunk8.step, label %wide
+chunk8.step:
+  %cq = udiv i64 %cval, 100000000
+  %cq.times = mul i64 %cq, 100000000
+  %crem64 = sub i64 %cval, %cq.times
+  %crem = trunc i64 %crem64 to i32
+  %hi4 = udiv i32 %crem, 10000
+  %hi4.t = mul i32 %hi4, 10000
+  %lo4 = sub i32 %crem, %hi4.t
+  %p0 = udiv i32 %hi4, 100
+  %p0.t = mul i32 %p0, 100
+  %p1 = sub i32 %hi4, %p0.t
+  %p2 = udiv i32 %lo4, 100
+  %p2.t = mul i32 %p2, 100
+  %p3 = sub i32 %lo4, %p2.t
+  %p0.64 = zext i32 %p0 to i64
+  %p1.64 = zext i32 %p1 to i64
+  %p2.64 = zext i32 %p2 to i64
+  %p3.64 = zext i32 %p3 to i64
+  %c0 = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %p0.64)
+  %c1 = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %p1.64)
+  %c2 = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %p2.64)
+  %c3 = call i16 @tz.integer.pair(ptr @tz.integer.pairs, i64 %p3.64)
+  %s0 = getelementptr inbounds i8, ptr %cat, i64 -8
+  %s1 = getelementptr inbounds i8, ptr %cat, i64 -6
+  %s2 = getelementptr inbounds i8, ptr %cat, i64 -4
+  %s3 = getelementptr inbounds i8, ptr %cat, i64 -2
+  store i16 %c0, ptr %s0, align 1
+  store i16 %c1, ptr %s1, align 1
+  store i16 %c2, ptr %s2, align 1
+  store i16 %c3, ptr %s3, align 1
+  %cat.next = getelementptr inbounds i8, ptr %cat, i64 -8
+  %ccount.next = add i32 %ccount, 8
+  br label %chunk8
 wide:
-  %big = phi i64 [ %value, %entry ], [ %big.rest, %wide.step ]
-  %big.at = phi ptr [ %end, %entry ], [ %big.slot, %wide.step ]
-  %big.count = phi i32 [ 0, %entry ], [ %big.count.next, %wide.step ]
+  %big = phi i64 [ %value, %entry ], [ %cval, %chunk8 ], [ %big.rest, %wide.step ]
+  %big.at = phi ptr [ %end, %entry ], [ %cat, %chunk8 ], [ %big.slot, %wide.step ]
+  %big.count = phi i32 [ 0, %entry ], [ %ccount, %chunk8 ], [ %big.count.next, %wide.step ]
   %is.big = icmp uge i64 %big, 100
   br i1 %is.big, label %wide.step, label %small
 wide.step:
@@ -408,7 +448,7 @@ entry:
 ; "0b" (base 2) with at least one more unit, or no prefix (base 10) and at least one unit.
 ; Returns -1 when the text cannot be an integer, else the index of the first digit in bits 0 to
 ; 31, the base in bits 32 to 39, and 1 in bit 40 for a "-".
-define internal i64 @tz.integer.scan(ptr %input, i64 %length, i1 %signed) noinline nounwind {
+define internal i64 @tz.integer.scan(ptr %input, i64 %length, i1 %signed) nounwind {
 entry:
   %empty = icmp eq i64 %length, 0
   %long = icmp ugt i64 %length, 4096
@@ -517,11 +557,38 @@ lead.exit:
 lead.check:
   %lead.complete = icmp eq i64 %lead.index, %length
   %lead.entered = icmp ne i64 %lead.index, %first
-  br i1 %lead.complete, label %finish, label %prepare
+  br i1 %lead.complete, label %finish, label %lead.check20
+lead.check20:
+  %next20 = add i64 %lead.index, 1
+  %one.more = icmp eq i64 %next20, %length
+  %at.nineteen = icmp eq i64 %lead.index, %lead.end
+  %try20 = and i1 %one.more, %at.nineteen
+  br i1 %try20, label %lead.last, label %prepare
+lead.last:
+  %last.at = getelementptr inbounds i16, ptr %input, i64 %lead.index
+  %last.char = load i16, ptr %last.at
+  %last.offset = sub i16 %last.char, 48
+  %last.is = icmp ult i16 %last.offset, 10
+  br i1 %last.is, label %lead.last.check, label %fail
+lead.last.check:
+  %last.digit = zext i16 %last.offset to i64
+  %c10 = udiv i64 %limit, 10
+  %c10.times = mul i64 %c10, 10
+  %r10 = sub i64 %limit, %c10.times
+  %over10 = icmp ugt i64 %lead.value, %c10
+  %eq10 = icmp eq i64 %lead.value, %c10
+  %past10 = icmp ugt i64 %last.digit, %r10
+  %edge10 = and i1 %eq10, %past10
+  %ovf10 = or i1 %over10, %edge10
+  br i1 %ovf10, label %fail, label %lead.last.ok
+lead.last.ok:
+  %scaled10 = mul i64 %lead.value, 10
+  %final20 = add i64 %scaled10, %last.digit
+  br label %finish
 prepare:
-  %slow.index = phi i64 [ %first, %start ], [ %lead.index, %lead.check ]
-  %slow.value = phi i64 [ 0, %start ], [ %lead.value, %lead.check ]
-  %slow.previous = phi i1 [ false, %start ], [ %lead.entered, %lead.check ]
+  %slow.index = phi i64 [ %first, %start ], [ %lead.index, %lead.check20 ]
+  %slow.value = phi i64 [ 0, %start ], [ %lead.value, %lead.check20 ]
+  %slow.previous = phi i1 [ false, %start ], [ %lead.entered, %lead.check20 ]
   %cutoff = udiv i64 %limit, %base
   %cutoff.times = mul i64 %cutoff, %base
   %last = sub i64 %limit, %cutoff.times
@@ -560,7 +627,7 @@ accumulate:
   %next = add i64 %index, 1
   br label %loop
 finish:
-  %final = phi i64 [ %value, %loop ], [ %lead.value, %lead.check ]
+  %final = phi i64 [ %value, %loop ], [ %lead.value, %lead.check ], [ %final20, %lead.last.ok ]
   %negated = sub i64 0, %final
   %result = select i1 %negative, i64 %negated, i64 %final
   store i64 %result, ptr %out
