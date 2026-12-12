@@ -5036,7 +5036,7 @@ pub(crate) fn removed_feature(
         ("Async", "sleep" | "now" | "yield") => Some((
             DiagnosticKind::RemovedAsync,
             format!("'Async.{name}' was removed"),
-            "use Time.sleep, Time.monotonic_ns, or Routine.yield",
+            "use Time.sleep, Time.mono, or Routine.yield",
             None,
         )),
         ("Async", "start" | "host") => Some((
@@ -5107,6 +5107,49 @@ pub(crate) fn renamed_io_function(name: &str) -> Option<&'static str> {
         "write_line" => "writeln",
         "write_error" => "write_err",
         "write_error_line" => "write_errln",
+        _ => return None,
+    })
+}
+
+const RENAMED_STD_HELP: &str = "standard library functions use concise names without repeating the module name; run 'tsuzuri fix' to update calls";
+
+/// Standard library functions renamed under D-70 (KS03+): reported as `E1040`
+/// (`renamed_std_function`) with a `Certain` fix when `module` resolves to the std module
+/// (`Checker::renamed_std_function`).
+pub(crate) fn renamed_std_function(module: &str, name: &str) -> Option<&'static str> {
+    Some(match (module, name) {
+        ("Dir", "create") => "make",
+        ("Dir", "remove") => "rm",
+        ("Dir", "list") => "ls",
+        ("File", "metadata") => "stat",
+        ("File", "link_metadata") => "lstat",
+        ("File", "remove") => "rm",
+        ("File", "read_bytes") => "read_all",
+        ("File", "read_text") => "reads",
+        ("File", "write_bytes") => "write_all",
+        ("File", "write_text") => "writes",
+        ("File", "append_text") => "append",
+        ("Path", "file_name") => "base",
+        ("Path", "parent") => "up",
+        ("Path", "extension") => "ext",
+        ("Env", "current_dir") => "cwd",
+        ("Env", "executable_path") => "exe",
+        ("Env", "os_version") => "os",
+        ("Time", "monotonic_ns") => "mono",
+        ("Time", "unix_ns") => "unix",
+        ("Time", "sleep_ms") => "msleep",
+        ("Char", "is_ascii_alphabetic") => "is_alpha",
+        ("Char", "is_ascii_digit") => "is_digit",
+        ("Char", "is_ascii_lower") => "is_lower",
+        ("Char", "is_ascii_upper") => "is_upper",
+        ("Char", "to_ascii_lower") => "lower",
+        ("Char", "to_ascii_upper") => "upper",
+        ("Utf8Char", "is_ascii_alphabetic") => "is_alpha",
+        ("Utf8Char", "is_ascii_digit") => "is_digit",
+        ("Utf8Char", "is_ascii_lower") => "is_lower",
+        ("Utf8Char", "is_ascii_upper") => "is_upper",
+        ("Utf8Char", "to_ascii_lower") => "lower",
+        ("Utf8Char", "to_ascii_upper") => "upper",
         _ => return None,
     })
 }

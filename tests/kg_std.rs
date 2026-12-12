@@ -197,14 +197,14 @@ fn std_kg_resolves_public_builtin_callers_and_hides_internal_primitives() {
     };
     let char_callers = tsuzuri::kg::query::calls(&view, "Char.to_u16", &options, false).unwrap();
     // `Gen.string_of` passes `Char.to_u16` as a function value; direct calls like
-    // `Char.to_ascii_lower` must appear alongside it.
+    // `Char.lower` must appear alongside it.
     assert!(
         char_callers.text.contains("1 Gen.string_of  "),
         "{}",
         char_callers.text
     );
     assert!(
-        char_callers.text.contains("1 Char.to_ascii_lower  "),
+        char_callers.text.contains("1 Char.lower  "),
         "{}",
         char_callers.text
     );

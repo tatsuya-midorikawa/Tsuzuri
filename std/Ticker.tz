@@ -8,7 +8,7 @@ instance Drop<Ticker> {
     fn drop ticker = Ticker.__free ticker
 }
 
-/// A ticker that sends the time (`Time.monotonic_ns`'s clock) to its channel every period, the
+/// A ticker that sends the time (`Time.mono`'s clock) to its channel every period, the
 /// first time one period from now (Go's `time.NewTicker`). A period of 0 or less traps.
 ///
 /// ```tsuzuri run=true

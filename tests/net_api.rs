@@ -729,7 +729,7 @@ def main :: [string] -> i32 = \args ->
         | Result.Error err -> assert (is_invalid err)
         | Result.Ok _ -> assert false))
     let _ = DataChannel.recv (ref close_ready_rx)
-    let! _ = Time.sleep_ms 15
+    let! _ = Time.msleep 15
     let! closed_sc = Net.close sc
     assert (Result.is_ok (ref closed_sc))
     WaitGroup.wait (ref wg)
@@ -1069,7 +1069,7 @@ def main :: unit -> i32 = \() ->
         | Result.Error e -> assert (is_invalid e && e.code != 0i32)
         | Result.Ok _ -> assert false))
     let _ = DataChannel.recv (ref ready_rx)
-    let! _ = Time.sleep_ms 15
+    let! _ = Time.msleep 15
     let! _cl_s2 = Net.close s2
     WaitGroup.wait (ref wg)
     let! _cl_c2 = Net.close c2
@@ -1182,7 +1182,7 @@ def main :: Array<string> -> i32 = \args ->
 
     // Seed 2 bytes into server's kernel recv buffer; pre-cancelled Context must NOT consume them!
     assert (Result.is_ok (ref (Net.write_ctx client [55ubyte, 66ubyte] active)))
-    let! _ = Time.sleep_ms 10
+    let! _ = Time.msleep 10
     let canceled = Context.with_cancel root
     Context.cancel canceled
     let mut rbuf = Array.init 16 (\_ -> 0ubyte)
@@ -1332,7 +1332,7 @@ fn is_not_found err =
     | _ -> false
 
 def main :: Array<string> -> i32 = \args ->
-    let! _ = File.remove $"{args[0]}"
+    let! _ = File.rm $"{args[0]}"
 
     // 1. Path validation: empty, NUL, abstract-namespace leading NUL, sun_path overflow, missing path NotFound
     let! b_empty = Net.bind_unix ""
@@ -1382,7 +1382,7 @@ def main :: Array<string> -> i32 = \args ->
     let! _ = Net.close_unix uc
     let! _ = Net.close_unix us
     let! _ = Net.close_unix_listener ul
-    let! _ = File.remove $"{args[0]}"
+    let! _ = File.rm $"{args[0]}"
     do! IO.writeln $"e23-ok allocs={used.allocs}"
     0
 "#;

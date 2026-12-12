@@ -1594,7 +1594,7 @@ static void test_boundary_timers(void) {
 }
 
 #if !defined(_WIN32)
-/* Time.sleep_ms on a tzroutine waits through the hook that the scheduler installs: 2,000 of them
+/* Time.msleep on a tzroutine waits through the hook that the scheduler installs: 2,000 of them
  * sleep at once without holding the Ms. A thread is not a tzroutine: os.c stops it itself. */
 static void hook_sleeper(void *env) {
     (void)env;

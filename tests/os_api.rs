@@ -70,25 +70,25 @@ fn os_primitives_are_private_to_std() {
 fn os_api_signatures_type_check() {
     module(
         "def main :: unit -> i32 = \\() ->
-    let read_bytes: string -> IO<Result<[ubyte], Os.Error>> = File.read_bytes
-    let read_text: string -> IO<Result<string, Os.Error>> = File.read_text
-    let write_bytes: string -> [ubyte] -> IO<Result<unit, Os.Error>> = File.write_bytes
-    let write_text: string -> string -> IO<Result<unit, Os.Error>> = File.write_text
-    let append_text: string -> string -> IO<Result<unit, Os.Error>> = File.append_text
-    let remove_file: string -> IO<Result<unit, Os.Error>> = File.remove
-    let list: string -> IO<Result<[string], Os.Error>> = Dir.list
-    let create: string -> IO<Result<unit, Os.Error>> = Dir.create
-    let remove_dir: string -> IO<Result<unit, Os.Error>> = Dir.remove
+    let read_bytes: string -> IO<Result<[ubyte], Os.Error>> = File.read_all
+    let read_text: string -> IO<Result<string, Os.Error>> = File.reads
+    let write_bytes: string -> [ubyte] -> IO<Result<unit, Os.Error>> = File.write_all
+    let write_text: string -> string -> IO<Result<unit, Os.Error>> = File.writes
+    let append_text: string -> string -> IO<Result<unit, Os.Error>> = File.append
+    let remove_file: string -> IO<Result<unit, Os.Error>> = File.rm
+    let list: string -> IO<Result<[string], Os.Error>> = Dir.ls
+    let create: string -> IO<Result<unit, Os.Error>> = Dir.make
+    let remove_dir: string -> IO<Result<unit, Os.Error>> = Dir.rm
     let join: ref string -> ref string -> string = Path.join
-    let parent: ref string -> Maybe<string> = Path.parent
-    let file_name: ref string -> Maybe<string> = Path.file_name
-    let extension: ref string -> Maybe<string> = Path.extension
+    let parent: ref string -> Maybe<string> = Path.up
+    let file_name: ref string -> Maybe<string> = Path.base
+    let extension: ref string -> Maybe<string> = Path.ext
     let args: unit -> IO<Result<[string], Os.Error>> = Env.args
     let variable: string -> IO<Result<Maybe<string>, Os.Error>> = Env.var
-    let current: unit -> IO<Result<string, Os.Error>> = Env.current_dir
-    let monotonic: unit -> IO<Result<i64, Os.Error>> = Time.monotonic_ns
-    let unix: unit -> IO<Result<i64, Os.Error>> = Time.unix_ns
-    let sleep: i64 -> IO<Result<unit, Os.Error>> = Time.sleep_ms
+    let current: unit -> IO<Result<string, Os.Error>> = Env.cwd
+    let monotonic: unit -> IO<Result<i64, Os.Error>> = Time.mono
+    let unix: unit -> IO<Result<i64, Os.Error>> = Time.unix
+    let sleep: i64 -> IO<Result<unit, Os.Error>> = Time.msleep
     let bytes: i64 -> IO<Result<[ubyte], Os.Error>> = Random.bytes
     let next: unit -> IO<Result<i64u, Os.Error>> = Random.next_u64
     let pcg: i64u -> i64u -> Random.Pcg = Random.pcg
@@ -105,8 +105,8 @@ fn os_api_signatures_type_check() {
     let flush: File.Handle -> IO<Result<unit, Os.Error>> = File.flush
     let close: File.Handle -> IO<Result<unit, Os.Error>> = File.close
     let modes = [File.Read, File.Write, File.Append, File.CreateNew]
-    let describe: string -> IO<Result<File.Metadata, Os.Error>> = File.metadata
-    let describe_link: string -> IO<Result<File.Metadata, Os.Error>> = File.link_metadata
+    let describe: string -> IO<Result<File.Metadata, Os.Error>> = File.stat
+    let describe_link: string -> IO<Result<File.Metadata, Os.Error>> = File.lstat
     let walk: string -> IO<Result<[string], Os.Error>> = Dir.walk
     let run: string -> [string] -> [ubyte] -> IO<Result<Process.Output, Os.Error>> = Process.run
     let kinds = [File.Regular, File.Directory, File.Symlink, File.Other]
@@ -129,7 +129,7 @@ fn os_api_signatures_type_check() {
 #[test]
 fn os_builtins_declare_runtime_only_when_reached() {
     let program = module(
-        "def main :: unit -> i32 = \\() ->\n    let! bytes = File.read_bytes \"a\"\n    do! IO.writeln (Result.is_ok (&bytes))\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! bytes = File.read_all \"a\"\n    do! IO.writeln (Result.is_ok (&bytes))\n    0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&program, llvm::Entry::Library, wasm);
@@ -147,7 +147,7 @@ fn os_builtins_declare_runtime_only_when_reached() {
     }
     // The pure parts of Path, Os, and Random.Pcg need no runtime at all.
     let pure = module(
-        "export def parent_length :: i64\nfn parent_length =\n    let path = \"a/b\"\n    match Path.parent (&path) with\n    | Maybe.Some text -> text.length\n    | Maybe.None -> 0\n",
+        "export def parent_length :: i64\nfn parent_length =\n    let path = \"a/b\"\n    match Path.up (&path) with\n    | Maybe.Some text -> text.length\n    | Maybe.None -> 0\n",
     );
     for wasm in [false, true] {
         let ir = ir(&pure, llvm::Entry::Library, wasm);

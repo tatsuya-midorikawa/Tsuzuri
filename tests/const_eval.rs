@@ -145,9 +145,9 @@ fn scan_utf8 text =
     while offset < Utf8String.length (ref text) do
         let (ch, next) = Utf8String.decode_at offset (ref text)
         let code = Utf8Char.to_u32 ch as i64
-        let upper = Utf8Char.to_u32 (Utf8Char.to_ascii_upper ch) as i64
+        let upper = Utf8Char.to_u32 (Utf8Char.upper ch) as i64
         Vec.push_mut (code * 10 + (next - offset)) (ref mut out)
-        if Utf8Char.is_ascii_lower ch then
+        if Utf8Char.is_lower ch then
             Vec.push_mut upper (ref mut out)
         offset = next
     let bs = Utf8String.as_bytes (ref text)
@@ -286,7 +286,7 @@ fn compile_dfa pattern =
         let mut mask: ubyte = 0ubyte
         if Unicode.is_alphabetic ch then mask = mask | 1ubyte
         if Unicode.is_whitespace ch then mask = mask | 2ubyte
-        if Utf8Char.is_ascii_digit ch then mask = mask | 4ubyte
+        if Utf8Char.is_digit ch then mask = mask | 4ubyte
         mask
     )
     let mut states: Vec<i32> = Vec.empty()
@@ -438,7 +438,7 @@ fn compile_dfa pattern =
         let mut mask: ubyte = 0ubyte
         if Unicode.is_alphabetic ch then mask = mask | 1ubyte
         if Unicode.is_whitespace ch then mask = mask | 2ubyte
-        if Utf8Char.is_ascii_digit ch then mask = mask | 4ubyte
+        if Utf8Char.is_digit ch then mask = mask | 4ubyte
         mask
     )
     let mut states: Vec<i32> = Vec.empty()

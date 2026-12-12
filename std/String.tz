@@ -233,7 +233,7 @@ def trim :: ref string -> string = \text ->
 /// ```tsuzuri run=tsuzuri%20Äb
 /// String.to_ascii_lower "TSUZURI ÄB"
 /// ```
-def to_ascii_lower :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.to_ascii_lower (Char.of_u16 text[index]))))
+def to_ascii_lower :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.lower (Char.of_u16 text[index]))))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other code unit is kept.
 ///
@@ -242,7 +242,7 @@ def to_ascii_lower :: ref string -> string = \text -> String.from_code_units (ne
 /// ```tsuzuri run=STRAßE
 /// String.to_ascii_upper "straße"
 /// ```
-def to_ascii_upper :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.to_ascii_upper (Char.of_u16 text[index]))))
+def to_ascii_upper :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.upper (Char.of_u16 text[index]))))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///

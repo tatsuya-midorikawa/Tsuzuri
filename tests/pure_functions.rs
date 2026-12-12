@@ -546,12 +546,12 @@ fn qualified_pure_functions_weaken_through_the_common_expression_conversion() {
 fn explicit_standard_library_pure_contracts_are_checked_without_narrowing_callbacks() {
     let module = accepted(
         "pure def sample :: own char -> own i64u -> i32u = \\character seed -> {\n\
-         let digit = Char.is_ascii_digit character;\n\
-         let lower = Char.is_ascii_lower character;\n\
-         let upper = Char.is_ascii_upper character;\n\
-         let alphabetic = Char.is_ascii_alphabetic character;\n\
-         let lowered = Char.to_ascii_lower character;\n\
-         let raised = Char.to_ascii_upper character;\n\
+         let digit = Char.is_digit character;\n\
+         let lower = Char.is_lower character;\n\
+         let upper = Char.is_upper character;\n\
+         let alphabetic = Char.is_alpha character;\n\
+         let lowered = Char.lower character;\n\
+         let raised = Char.upper character;\n\
          let wide = Random.pcg_next_u64 (Random.pcg seed 54i64u);\n\
          match Random.pcg_next_u32 (Random.pcg seed 54i64u) with | (word, _) -> word\n}\n",
     );
@@ -559,12 +559,7 @@ fn explicit_standard_library_pure_contracts_are_checked_without_narrowing_callba
         (
             "Char",
             &[
-                "is_ascii_digit",
-                "is_ascii_lower",
-                "is_ascii_upper",
-                "is_ascii_alphabetic",
-                "to_ascii_lower",
-                "to_ascii_upper",
+                "is_digit", "is_lower", "is_upper", "is_alpha", "lower", "upper",
             ][..],
         ),
         (

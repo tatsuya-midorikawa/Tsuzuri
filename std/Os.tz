@@ -52,7 +52,7 @@ def error_of_status :: own i64 -> Error = \status ->
         | _ -> Other
     Error { kind: kind, code: status as i32 }
 
-/// Splits names that each end with a NUL byte, as `Dir.list` and `Env.args` receive them.
+/// Splits names that each end with a NUL byte, as `Dir.ls` and `Env.args` receive them.
 /// Any name that is not UTF-8 makes the whole call `InvalidEncoding`.
 ///
 /// ```tsuzuri run=["a",%20"bc"]

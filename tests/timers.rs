@@ -180,7 +180,7 @@ fn the_timers_load_what_their_types_name() {
     // Time stays always loaded; a program of its old functions or of a sleep loads nothing more.
     for text in [
         "0\n",
-        "Time.sleep_ms 1\n",
+        "Time.msleep 1\n",
         "Time.sleep 1\n",
         "Time.after_all\n",
     ] {
@@ -237,9 +237,9 @@ fn a_sleep_alone_does_not_spawn() {
 
 #[test]
 fn programs_without_timers_keep_their_ir() {
-    // Time.sleep_ms is os.c's sleep, whose hook only the tzroutine runtime sets.
+    // Time.msleep is os.c's sleep, whose hook only the tzroutine runtime sets.
     let module = accepts(
-        "let! slept = Time.sleep_ms 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
+        "let! slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(!ir.contains("tsuzuri_tz_"), "{ir}");
@@ -252,7 +252,7 @@ fn a_sleep_ms_in_a_waiting_program_may_hold_a_lock() {
     // Mutex.with_lock is the runtime's lock of the G, which a tzroutine may hold while it waits,
     // so no thread mark is checked (as for Time.sleep).
     let module = accepts(
-        "tzroutine { () }\nlet! slept = Time.sleep_ms 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
+        "tzroutine { () }\nlet! slept = Time.msleep 1\nmatch slept with\n| Result.Ok _ -> 0\n| Result.Error _ -> 1\n",
     );
     let ir = llvm::emit(&module, llvm::Entry::Console).unwrap();
     assert!(ir.contains("call i64 @tsuzuri_os_sleep(i64 %arg0)"), "{ir}");

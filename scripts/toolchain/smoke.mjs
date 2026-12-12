@@ -119,7 +119,7 @@ try {
   const waiting = path.join(directory, 'waiting');
   await mkdir(waiting);
   await writeFile(path.join(waiting, 'Main.tz'), [
-    // The clock is the timers' (Time.after 0 receives the monotonic time): Time.monotonic_ns reads
+    // The clock is the timers' (Time.after 0 receives the monotonic time): Time.mono reads
     // it through the OS runtime, which Windows builds do not have.
     'def now :: unit -> i64',
     'fn now _ =',

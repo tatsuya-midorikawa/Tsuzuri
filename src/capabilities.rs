@@ -387,7 +387,7 @@ pub struct Link {
 pub struct Site {
     pub capability: Capability,
     pub span: Span,
-    /// The std function (`File.read_text`), extern function or builtin that the code names.
+    /// The std function (`File.reads`), extern function or builtin that the code names.
     pub callee: String,
     /// The declared function that holds the reference (a generated helper's family root).
     pub function: String,
@@ -436,7 +436,7 @@ pub struct Analysis {
     /// `Env`, whose capability the table does not know (appendix A.2; a test pins it at 0).
     pub multiplexed_outside: usize,
     /// The capabilities of each public std function of the program that has any, by declared
-    /// name (`File.read_text`), over all of its instances.
+    /// name (`File.reads`), over all of its instances.
     pub std_functions: BTreeMap<String, CapabilitySet>,
     /// The functions that each package declares with a body, and their effect promises.
     pub declared: BTreeMap<Option<PackageId>, Declared>,

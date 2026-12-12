@@ -351,7 +351,7 @@ try {
   }
 
   // 6. The part of the runtime behind the mappings is compiled only into a program that reaches it (as M15's
-  // Env.executable_path): a program that only reads and writes files does not name it.
+  // Env.exe): a program that only reads and writes files does not name it.
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "Main.tz"), `let t = Tensor.of_array [2] [1.0, 2.0]

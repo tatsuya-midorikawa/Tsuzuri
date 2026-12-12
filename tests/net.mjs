@@ -1269,7 +1269,7 @@ def main :: unit -> i32 = \\() ->
     let! _ = Net.close_listener listener
 
     // 4. AF_UNIX TZ08 concurrent close wakeup + stale socket ConnectionRefused
-    let! _ = File.remove $"{args[0]}"
+    let! _ = File.rm $"{args[0]}"
     let! ul_res = Net.bind_unix $"{args[0]}"
     let ul = Result.get ul_res
     let! uc_res = Net.connect_unix $"{args[0]}" (Maybe.Some 5000)
@@ -1301,7 +1301,7 @@ def main :: unit -> i32 = \\() ->
     match stale_conn with
     | Result.Error e -> assert (Net.error_kind e == Net.ConnectionRefused)
     | Result.Ok _ -> assert false
-    let! _ = File.remove $"{args[0]}"
+    let! _ = File.rm $"{args[0]}"
     do! IO.writeln "e23-portable-ok"
     0
 `);
@@ -1563,7 +1563,7 @@ def main :: Array<string> -> i32 = \\args ->
 
     Debug.print (ref "e26: stage 11")
     // 11. A Unix stream sends the same bytes.
-    let! _ = File.remove $"{args[0]}/e26.sock"
+    let! _ = File.rm $"{args[0]}/e26.sock"
     let! ul_res = Net.bind_unix $"{args[0]}/e26.sock"
     let ul = Result.get ul_res
     let! uc_res = Net.connect_unix $"{args[0]}/e26.sock" (Maybe.Some 5000)
@@ -1611,7 +1611,7 @@ def main :: Array<string> -> i32 = \\args ->
     let! _ = Net.close_unix uc
     let! _ = Net.close_unix us
     let! _ = Net.close_unix_listener ul
-    let! _ = File.remove $"{args[0]}/e26.sock"
+    let! _ = File.rm $"{args[0]}/e26.sock"
     let! _ = File.close file
     do! IO.writeln "e26-portable-ok"
     0
@@ -1745,7 +1745,7 @@ def main :: Array<string> -> i32 = \\args ->
     tzroutine {
         Channel.send started_tx ()
         let res = Net.accept_ctx l_ctx child_ctx
-        let! after_res = Time.monotonic_ns ()
+        let! after_res = Time.mono ()
         let after = Result.get after_res
         match res with
         | Result.Error e ->
@@ -1756,7 +1756,7 @@ def main :: Array<string> -> i32 = \\args ->
     }
     let _ = Channel.recv started
     Time.sleep (15 * Time.millisecond())
-    let! cancel_res = Time.monotonic_ns ()
+    let! cancel_res = Time.mono ()
     let cancel_at = Result.get cancel_res
     Context.cancel cancel_handle
     let woke_at = Maybe.get (Channel.recv woke_ns)

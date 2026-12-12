@@ -1027,7 +1027,7 @@ private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
                 i = i + 3
             else
                 ok = false
-        elif Char.is_ascii_alphabetic c then
+        elif Char.is_alpha c then
             labels = Vec.push_owned (Char.to_u16 c as i64) labels
             i = i + 1
         else

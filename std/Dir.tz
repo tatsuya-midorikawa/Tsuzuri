@@ -18,32 +18,32 @@ private def change :: own i32 -> ref string -> Result<unit, Os.Error> = \operati
 /// A name that is not UTF-8 makes the whole call `InvalidEncoding`.
 ///
 /// ```tsuzuri
-/// let! listed = Dir.list "."
+/// let! listed = Dir.ls "."
 /// match listed with
 /// | Result.Ok names -> IO.writeln (String.join ", " names)
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def list :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() -> list_with (ref path)) (IO.pure ())
+def ls :: own string -> IO<Result<[string], Os.Error>> = \path -> IO.map (\() -> list_with (ref path)) (IO.pure ())
 
 /// Creates one directory; its parent must exist.
 ///
 /// ```tsuzuri
-/// let! created = Dir.create "build"
+/// let! created = Dir.make "build"
 /// match created with
 /// | Result.Ok _ -> IO.writeln "created"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def create :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 2i32 (ref path)) (IO.pure ())
+def make :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 2i32 (ref path)) (IO.pure ())
 
 /// Removes an empty directory.
 ///
 /// ```tsuzuri
-/// let! removed = Dir.remove "build"
+/// let! removed = Dir.rm "build"
 /// match removed with
 /// | Result.Ok _ -> IO.writeln "removed"
 /// | Result.Error error -> IO.writeln (Os.message error)
 /// ```
-def remove :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 3i32 (ref path)) (IO.pure ())
+def rm :: own string -> IO<Result<unit, Os.Error>> = \path -> IO.map (\() -> change 3i32 (ref path)) (IO.pure ())
 
 private def is_directory :: ref string -> Result<bool, Os.Error> = \path ->
     match Os.encode path with
@@ -78,7 +78,7 @@ private def rec visit :: ref string -> ref string -> own Vec<string> -> Result<V
         state
 
 /// Lists everything below a directory, as paths relative to it joined with "/": each entry is followed by
-/// what is inside it, and the entries of one directory come in the order of `list`. A symbolic link is
+/// what is inside it, and the entries of one directory come in the order of `ls`. A symbolic link is
 /// listed but never followed, so a loop cannot make the walk endless. A failure anywhere gives that error.
 ///
 /// ```tsuzuri

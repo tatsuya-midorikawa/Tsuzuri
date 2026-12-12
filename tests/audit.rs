@@ -56,7 +56,7 @@ fn d4(root: &Path) -> PathBuf {
     write(
         root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.monotonic_ns ()\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.mono ()\n",
     );
     root.join("app")
 }
@@ -102,12 +102,12 @@ fn audit_text_matches_the_examples() {
         stdout(&app),
         "audit: app 0.1.0\npolicy: enforced\npackages: 2\n\n\
          package app 0.1.0 (root)\n  allowed: fs stdio\n  used: stdio\n    stdio: 1 site\n      Main.tz:3:9  IO.writeln\n  denied: none\n  unused: fs\n  externs: none\n\n\
-         package fscache 0.2.0 (dependency)\n  allowed: fs\n  granted: app: fs\n  used: fs time\n    fs: 1 site\n      Cache.tz:1:67  File.read_text\n    time: 1 site\n      Cache.tz:3:57  Time.monotonic_ns\n  denied: time\n  unused: none\n  externs: none\n\n\
+         package fscache 0.2.0 (dependency)\n  allowed: fs\n  granted: app: fs\n  used: fs time\n    fs: 1 site\n      Cache.tz:1:67  File.reads\n    time: 1 site\n      Cache.tz:3:57  Time.mono\n  denied: time\n  unused: none\n  externs: none\n\n\
          summary: used=fs,stdio,time denied=1 untrusted_externs=0\n"
     );
     let stderr = String::from_utf8_lossy(&app.stderr);
     assert!(
-        stderr.contains(&format!("{}:3:57: error[E1036]: package 'fscache' may not use capability 'time' ('Time.monotonic_ns'); the root [capabilities] allow does not list \"time\"", native("fscache/Cache.tz"))),
+        stderr.contains(&format!("{}:3:57: error[E1036]: package 'fscache' may not use capability 'time' ('Time.mono'); the root [capabilities] allow does not list \"time\"", native("fscache/Cache.tz"))),
         "{stderr}"
     );
     d5(&root, "");
@@ -180,7 +180,7 @@ fn audit_json_matches_the_examples() {
     );
     assert_eq!(
         lines[2],
-        "{\"type\":\"package\",\"name\":\"fscache\",\"version\":\"0.2.0\",\"root\":false,\"allowed\":[\"fs\"],\"granted\":[{\"by\":\"app\",\"capabilities\":[\"fs\"]}],\"used\":[{\"capability\":\"fs\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":1,\"column\":67,\"callee\":\"File.read_text\",\"function\":\"Fscache.Cache.load\",\"scope\":\"program\"}]},{\"capability\":\"time\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":3,\"column\":57,\"callee\":\"Time.monotonic_ns\",\"function\":\"Fscache.Cache.stamp\",\"scope\":\"program\"}]}],\"denied\":[\"time\"],\"unused\":[],\"effects\":{\"declared\":2,\"asserted\":{\"pure\":0,\"no_alloc\":0,\"no_copy\":0,\"no_trap\":0,\"terminates\":0}}}"
+        "{\"type\":\"package\",\"name\":\"fscache\",\"version\":\"0.2.0\",\"root\":false,\"allowed\":[\"fs\"],\"granted\":[{\"by\":\"app\",\"capabilities\":[\"fs\"]}],\"used\":[{\"capability\":\"fs\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":1,\"column\":67,\"callee\":\"File.reads\",\"function\":\"Fscache.Cache.load\",\"scope\":\"program\"}]},{\"capability\":\"time\",\"count\":1,\"sites\":[{\"path\":\"Cache.tz\",\"line\":3,\"column\":57,\"callee\":\"Time.mono\",\"function\":\"Fscache.Cache.stamp\",\"scope\":\"program\"}]}],\"denied\":[\"time\"],\"unused\":[],\"effects\":{\"declared\":2,\"asserted\":{\"pure\":0,\"no_alloc\":0,\"no_copy\":0,\"no_trap\":0,\"terminates\":0}}}"
     );
     assert_eq!(
         lines[3],

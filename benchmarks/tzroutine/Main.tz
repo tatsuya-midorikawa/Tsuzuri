@@ -74,9 +74,9 @@ fn kernel_sort _ =
 
 def timed :: own string -> own (unit -> i64) -> string
 fn timed name work =
-    let! before = Time.monotonic_ns ()
+    let! before = Time.mono ()
     let value = work ()
-    let! after = Time.monotonic_ns ()
+    let! after = Time.mono ()
     match (before, after) with
     | (Result.Ok first, Result.Ok last) -> $"{name} {last - first} {value}"
     | _ -> $"{name} clock_error {value}"

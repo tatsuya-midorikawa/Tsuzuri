@@ -318,7 +318,7 @@ fn unused_owned_parameters_run_their_destructors() {
 #[test]
 fn file_writes_and_opens_allocate_and_may_wait() {
     for call in [
-        "File.write_text \"out.txt\" \"text\"",
+        "File.writes \"out.txt\" \"text\"",
         "File.open \"out.txt\" File.Write",
     ] {
         let source = format!(
