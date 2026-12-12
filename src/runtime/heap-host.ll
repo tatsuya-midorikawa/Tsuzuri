@@ -5,7 +5,7 @@ declare ptr @tsuzuri_host_realloc(ptr, i64, i64, i64)
 ; --allocator host (F13): the host defines the three functions. Each block starts with a
 ; 16-byte header holding the requested size, so the host receives the same size and
 ; alignment when a block is allocated, resized, and freed, whichever path frees it.
-define internal ptr @tz.alloc(i64 %size) nounwind {
+define internal noalias ptr @tz.alloc(i64 %size) nounwind {
 entry:
   %large = icmp ugt i64 %size, 9223372036854775791
   br i1 %large, label %fail, label %request

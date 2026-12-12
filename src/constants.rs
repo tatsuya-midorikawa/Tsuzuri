@@ -1084,6 +1084,55 @@ fn charge(
     Ok(())
 }
 
+fn literal_string_operand(expr: &TypedExpr) -> Option<&StringLiteral> {
+    match &expr.kind {
+        TypedExprKind::String(text) => Some(text),
+        TypedExprKind::ReferenceOperand(inner) => match &inner.kind {
+            TypedExprKind::Borrow(target, false) => match &target.kind {
+                TypedExprKind::String(text) => Some(text),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn fold_literal_string_concat(expression: &mut TypedExpr) {
+    const MAX_FOLDED_UTF16_UNITS: usize = 131_072;
+    const MAX_FOLDED_UTF8_BYTES: usize = 262_144;
+    if !matches!(expression.ty, Type::String | Type::Utf8String) {
+        return;
+    }
+    let TypedExprKind::Binary(BinaryOp::Add, left, right) = &expression.kind else {
+        return;
+    };
+    let (Some(lhs), Some(rhs)) = (literal_string_operand(left), literal_string_operand(right))
+    else {
+        return;
+    };
+    let folded = match (lhs, rhs) {
+        (StringLiteral::Utf16(a), StringLiteral::Utf16(b))
+            if a.len().saturating_add(b.len()) <= MAX_FOLDED_UTF16_UNITS =>
+        {
+            let mut joined = Vec::with_capacity(a.len() + b.len());
+            joined.extend_from_slice(a);
+            joined.extend_from_slice(b);
+            StringLiteral::Utf16(joined)
+        }
+        (StringLiteral::Utf8(a), StringLiteral::Utf8(b))
+            if a.len().saturating_add(b.len()) <= MAX_FOLDED_UTF8_BYTES =>
+        {
+            let mut joined = String::with_capacity(a.len() + b.len());
+            joined.push_str(a);
+            joined.push_str(b);
+            StringLiteral::Utf8(joined)
+        }
+        _ => return,
+    };
+    expression.kind = TypedExprKind::String(folded);
+}
+
 fn inline(
     expression: &mut TypedExpr,
     values: &BTreeMap<usize, Value>,
@@ -1096,6 +1145,7 @@ fn inline(
     } else {
         expression
             .try_for_each_child_mut(&mut |child| inline(child, values, remaining, depth + 1))?;
+        fold_literal_string_concat(expression);
     }
     Ok(())
 }
