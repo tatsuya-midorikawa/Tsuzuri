@@ -376,6 +376,10 @@ impl Builtin {
         Self::VecPopUnchecked,
         Self::VecSliceWithLen,
         Self::VecMutSliceWithLen,
+        Self::VecInsertAt,
+        Self::VecRemoveAt,
+        Self::VecSplitOff,
+        Self::VecAppend,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -982,6 +986,10 @@ impl Builtin {
             Self::VecPopUnchecked => "Vec.__pop_unchecked",
             Self::VecSliceWithLen => "Vec.__slice_with_len",
             Self::VecMutSliceWithLen => "Vec.__mut_slice_with_len",
+            Self::VecInsertAt => "Vec.__insert_at",
+            Self::VecRemoveAt => "Vec.__remove_at",
+            Self::VecSplitOff => "Vec.__split_off",
+            Self::VecAppend => "Vec.__append",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -2016,7 +2024,11 @@ impl Builtin {
             | Self::VecSetUnchecked
             | Self::VecPopUnchecked
             | Self::VecSliceWithLen
-            | Self::VecMutSliceWithLen => {
+            | Self::VecMutSliceWithLen
+            | Self::VecInsertAt
+            | Self::VecRemoveAt
+            | Self::VecSplitOff
+            | Self::VecAppend => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -2039,12 +2051,17 @@ impl Builtin {
                     Self::VecPushMut | Self::VecPushMutStd => {
                         vec![a(), Reference(Box::new(vector()), true)]
                     }
-                    Self::VecReserve | Self::VecTruncate | Self::VecSetCapacity => {
+                    Self::VecReserve
+                    | Self::VecTruncate
+                    | Self::VecSetCapacity
+                    | Self::VecRemoveAt
+                    | Self::VecSplitOff => {
                         vec![Concrete(Type::I64), vector()]
                     }
-                    Self::VecSet | Self::VecInsert => {
+                    Self::VecSet | Self::VecInsert | Self::VecInsertAt => {
                         vec![Concrete(Type::I64), a(), vector()]
                     }
+                    Self::VecAppend => vec![vector(), vector()],
                     Self::VecPushUnchecked | Self::VecSetUnchecked => {
                         vec![Concrete(Type::I64), a(), exclusive()]
                     }
@@ -2091,6 +2108,8 @@ impl Builtin {
                     | Self::VecReserveMut
                     | Self::VecSetCapacityMut => Concrete(Type::Unit),
                     Self::VecPop => BuiltinType::Tuple(vec![vector(), option()]),
+                    Self::VecRemoveAt => BuiltinType::Tuple(vec![vector(), a()]),
+                    Self::VecSplitOff => BuiltinType::Tuple(vec![vector(), vector()]),
                     Self::VecGet | Self::VecPopMut => option(),
                     Self::VecAtUnchecked | Self::VecPopUnchecked => a(),
                     Self::VecAt => Reference(Box::new(a()), false),

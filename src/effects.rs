@@ -686,6 +686,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecAtMut
         | VecTruncate
         | VecTruncateMut
+        | VecRemoveAt
         | Utf8CharOfU32Unchecked
         | Utf8StringDecodeAt
         | IntClamp
@@ -1204,6 +1205,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         VecSetCapacity
         | VecSetCapacityMut
         | VecInsert
+        | VecInsertAt
+        | VecSplitOff
+        | VecAppend
         | VecSplice
         | VecExtendSlice
         | VecInsertSlice

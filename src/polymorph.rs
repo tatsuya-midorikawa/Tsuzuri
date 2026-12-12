@@ -2901,6 +2901,18 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if matches!(
+            builtin,
+            Builtin::VecInsertAt | Builtin::VecRemoveAt | Builtin::VecSplitOff | Builtin::VecAppend
+        ) && !(matches!(self.module, "Vec" | "Map" | "Set")
+            && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "the Vec chunk primitives are private to the standard library",
+                span,
+            ));
+        }
         let is_soa_generated = self
             .function
             .is_some_and(|fn_id| self.names.soa_generated_fns.contains(&fn_id));

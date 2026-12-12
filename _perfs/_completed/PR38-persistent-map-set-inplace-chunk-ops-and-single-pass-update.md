@@ -6,10 +6,10 @@
 | 分類 | 実行速度（順序付きコレクション `Map` / `Set` の更新・挿入・分割コスト削減） |
 | 優先度 | P1 |
 | 規模 | M |
-| 依存 | [PR12](_completed/PR12-flat-array-slice-memcpy-and-memcmp.md), [PR23](_completed/PR23-vec-push-hot-cold-split-and-single-check.md), ([C23](../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)) |
+| 依存 | [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), [PR23](PR23-vec-push-hot-cold-split-and-single-check.md), ([C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)) |
 | 後続 | – |
-| 関連 | [PM10](_completed/PM10-std-consume-copies.md), [PM14](_completed/PM14-hashmap-compact-slot-indices-and-scalar-keys.md) |
-| 状態 | todo |
+| 関連 | [PM10](PM10-std-consume-copies.md), [PM14](PM14-hashmap-compact-slot-indices-and-scalar-keys.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` `apps/map_count` の最適化後 IR および `std/Map.tz` 実装監査に基づく起票、HEAD `a285eb64`） |
 | 承認 | Phase 1（`std/Map.tz` / `std/Set.tz` / `Vec` 内部シフトの高速化）は公開仕様変更なしのため承認不要。Phase 2（公開 API `Map.update` 追加）は `docs/language.md` 更新を伴うため要承認 |
 | 改善する劣位 | `apps/map_count`（200,000 回の順序付きマップ頻度集計＋集合挿入）が 12.74 ms かかり、Rust（3.62 ms）・C++20（4.91 ms）・C（5.07 ms）・Zig（7.91 ms）に対して 1.6〜3.5 倍遅い。① `std/Map.tz` の `replace_value` が既存キー更新時に `Vec.set` ではなく `take`（末尾 `swap` + `pop` ゼロクリア `memset`）と `put`（容量検査付き `push` + 再 `swap`）を行っている、② チャンク内の `insert_at` / `remove_at` / `split_off` / `join` が 1 要素ずつの `Vec.swap` ループで `@llvm.memmove` になっていない、③ `locate` の二分探索ループ内で毎比較ごとに冗長な `assert (Eq.eq ...)` を実行している |
@@ -86,9 +86,19 @@
 
 ## 受け入れ条件
 
-- [ ] `tz_map_count` の最適化後 IR から `replace_value` 経路の `@tz.vec.grow_one` 分岐および末尾ゼロクリア `llvm.memset` が消滅すること。
-- [ ] `apps/map_count` のウォールタイムが現行（`12.74 ms`）から 30% 以上短縮されること。
-- [ ] native / WASM の `-O0`・`-O3` 全コレクションテストおよび doc-test が通過すること。
+- [x] `tz_map_count` の最適化後 IR から `replace_value` 経路の `@tz.vec.grow_one` 分岐および末尾ゼロクリア `llvm.memset` が消滅すること。
+- [x] `apps/map_count` のウォールタイムが現行（`12.74 ms`）から 30% 以上短縮されること。
+- [x] native / WASM の `-O0`・`-O3` 全コレクションテストおよび doc-test が通過すること。
+
+## 計測結果（完了時、Apple M1 Max `-O3 generic`）
+
+- D1（Phase 1a + Phase 1b、公開 API 追加なし）で目標達成:
+  - Phase 1a: `Map.replace_value` を `Vec.at_mut` 直接フィールド上書き（旧 `value` のみ Drop・`key` 保持）へ置換し、`locate` / `beyond_last` の二分探索を `Vec.as_slice` + サイズ半減ループ + 1 要素時限定 `Eq.eq` 検証へ整理。
+  - Phase 1b: 内部組み込み `Vec.__insert_at`・`Vec.__remove_at`・`Vec.__split_off`・`Vec.__append`（`@llvm.memmove` / `@llvm.memcpy` 所有権移送、クローン／ゼロクリアなし）を追加し `std/Map.tz`・`std/Set.tz` に適用。
+- 最適化後 LLVM IR（`tz_map_count`）: `replace_value` 経路の `@tz.vec.grow_one` 分岐 `0` 件、16B/24B 末尾ゼロクリア `llvm.memset` `0` 件。
+- 変更前（`18f818a6` 実測）→ 変更後（`target/release/tsuzuri` 実測）:
+  - `apps/map_count`: `12.70 ms` → **`8.40 ms`**（**−33.9%**、確保回数 `20`・確保バイト数 `45,056 B`・残存バイト `0 B`、Go `11.72 ms` を 1.40× 上回る）。
+- 回帰テスト: `tests/map_set.rs::owned_map_heavy_churn_leaks_zero_and_nan_traps_preserved`（`Map<string, Vec<string>>`・`Set<string>` 700 キー分割／上書き／削除／併合リーク 0 件＋`f64::NAN` 6 ケース）および `tests/features.mjs`（`map_set`・`map_set_chunks`）・`std_argument_order`・`fast_backend` がすべて通過。
 
 ## 落とし穴
 
