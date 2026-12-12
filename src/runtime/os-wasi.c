@@ -663,23 +663,37 @@ int64_t tsuzuri_os_clock(int32_t operation) {
 int64_t tsuzuri_os_sleep(int64_t milliseconds) {
     if (milliseconds < 0) return tz_invalid_input();
     if (milliseconds == 0) return 0;
+    uint32_t clock = 1;
+    uint64_t start = 0;
+    uint32_t clock_error = tz_wasi_clock_time_get(clock, 1, &start);
+    if (clock_error != 0) return tz_error(clock_error);
+    uint64_t requested_ns = (uint64_t)milliseconds > UINT64_MAX / UINT64_C(1000000)
+        ? UINT64_MAX
+        : (uint64_t)milliseconds * UINT64_C(1000000);
     // A subscription is 48 bytes: userdata, tag 0 (clock), then the clock id, timeout, precision, and flags.
     unsigned char subscription[48];
     unsigned char event[32];
     for (size_t index = 0; index < sizeof subscription; index++) subscription[index] = 0;
-    uint32_t clock = 1;
-    uint64_t timeout = (uint64_t)milliseconds * UINT64_C(1000000);
-    if ((uint64_t)milliseconds > UINT64_MAX / UINT64_C(1000000)) timeout = UINT64_MAX;
     tz_copy(subscription + 16, &clock, sizeof clock);
-    tz_copy(subscription + 24, &timeout, sizeof timeout);
-    uint32_t produced = 0;
-    uint32_t error = tz_wasi_poll_oneoff(subscription, event, 1, &produced);
-    if (error != 0) return tz_error(error);
-    // One subscription must yield one event, and the event's own errno (a u16 after the 8-byte userdata)
-    // tells whether the wait itself failed even though the call succeeded.
-    if (produced != 1) return tz_status(TZ_OS_OTHER, TZ_WASI_IO);
-    uint32_t wait_error = (uint32_t)event[8] | ((uint32_t)event[9] << 8);
-    return wait_error == 0 ? 0 : tz_error(wait_error);
+    uint64_t remaining = requested_ns;
+    for (;;) {
+        tz_copy(subscription + 24, &remaining, sizeof remaining);
+        uint32_t produced = 0;
+        uint32_t error = tz_wasi_poll_oneoff(subscription, event, 1, &produced);
+        if (error != 0 && error != TZ_WASI_INTR) return tz_error(error);
+        if (error == 0) {
+            // One subscription must yield one event, and the event's own errno (a u16 after the 8-byte userdata)
+            // tells whether the wait itself failed even though the call succeeded.
+            if (produced != 1) return tz_status(TZ_OS_OTHER, TZ_WASI_IO);
+            uint32_t wait_error = (uint32_t)event[8] | ((uint32_t)event[9] << 8);
+            if (wait_error != 0 && wait_error != TZ_WASI_INTR) return tz_error(wait_error);
+        }
+        uint64_t now = 0;
+        clock_error = tz_wasi_clock_time_get(clock, 1, &now);
+        if (clock_error != 0) return tz_error(clock_error);
+        if (now >= start && now - start >= requested_ns) return 0;
+        remaining = now > start ? requested_ns - (now - start) : requested_ns;
+    }
 }
 
 // Open files (File.Handle), as in os.c: a handle is (generation << 32) | (slot + 1).
