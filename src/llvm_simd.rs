@@ -125,13 +125,18 @@ fn aligned_access(line: &str, wide: &BTreeSet<&str>) -> Option<String> {
     if !holds_wide_vector(leading_type(accessed)?, wide) {
         return None;
     }
-    let (body, newline) = match line.strip_suffix('\n') {
-        Some(body) => (body, "\n"),
-        None => (line, ""),
+    let (body, newline) = if let Some(body) = line.strip_suffix("\r\n") {
+        (body, "\r\n")
+    } else if let Some(body) = line.strip_suffix('\n') {
+        (body, "\n")
+    } else {
+        (line, "")
     };
     let (code, metadata) = body.split_at(body.find(", !").unwrap_or(body.len()));
     let code = match code.rsplit_once(", align ") {
-        Some((_, align)) if align.parse::<u64>().is_ok_and(|align| align <= 16) => return None,
+        Some((_, align)) if align.trim().parse::<u64>().is_ok_and(|align| align <= 16) => {
+            return None;
+        }
         Some((head, _)) => head,
         None => code,
     };
@@ -1054,5 +1059,17 @@ mod tests {
         let runtime = include_str!("runtime/string_v128.ll");
         assert!(has_wide_vectors(runtime));
         assert_eq!(with_vector_alignment(runtime.to_owned()), runtime);
+        // CRLF checkouts (e.g. Git for Windows default core.autocrlf=true) must keep `align 2`
+        // untouched rather than failing to parse `"2\r"` and upgrading it to `align 16` (`movaps`).
+        let crlf_runtime = include_str!("runtime/string_latin1_v128.ll").replace('\n', "\r\n");
+        assert!(has_wide_vectors(&crlf_runtime));
+        assert_eq!(with_vector_alignment(crlf_runtime.clone()), crlf_runtime);
+        let crlf_cases = "  %v = load <16 x i16>, ptr %p, align 2\r\n  store <16 x i16> %v, ptr %p, align 2\r\n  store <4 x double> %w, ptr %q, align 32\r\n  %u = load <8 x i32>, ptr %r\r\n";
+        let expected = "  %v = load <16 x i16>, ptr %p, align 2\r\n  store <16 x i16> %v, ptr %p, align 2\r\n  store <4 x double> %w, ptr %q, align 16\r\n  %u = load <8 x i32>, ptr %r, align 16\r\n";
+        assert_eq!(with_vector_alignment(crlf_cases.to_owned()), expected);
+        assert_eq!(
+            with_vector_alignment_by_lines(crlf_cases.to_owned()),
+            expected
+        );
     }
 }

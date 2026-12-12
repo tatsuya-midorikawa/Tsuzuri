@@ -167,9 +167,9 @@ try {
   writeFileSync(ir, sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free")
     .replaceAll("@realloc", "@tracked_realloc"));
 
-  // With TSUZURI_STRINGS=compact, UTF-8 text of Latin-1 scalars decodes to a Latin-1 string; the C harness reads
-  // UTF-16 units, so the decode bridge widens that result (tests/compact_strings_raw.mjs checks the Latin-1 form).
-  const compactStrings = environment.TSUZURI_STRINGS === "compact";
+  // PM15: compact strings are the default unless TSUZURI_STRINGS=utf16. UTF-8 text of Latin-1 scalars decodes
+  // to a Latin-1 string; the C harness reads UTF-16 units, so the decode bridge widens that result.
+  const compactStrings = environment.TSUZURI_STRINGS !== "utf16";
   const runtimeBridges = [
     ["decode", "string", "tz.string.from_utf8"],
     ["encode", "utf8string", "tz.utf8string.from_string"],

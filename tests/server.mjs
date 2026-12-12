@@ -750,38 +750,38 @@ int wmain(void) {
     }
     assert.match(run(["check", app, "--no-server", "--no-server"]).stderr, /no-server specified more than once/);
 
-    // 11: the form of the strings (PM03). `TSUZURI_STRINGS` is read by the compiler, so the server compares it: a
-    // server that has `compact` makes the Latin-1 form that a cold build with it makes, and a client that has
-    // another form is refused and gets the build that it asked for.
+    // 11: the form of the strings (PM03, PM15). `TSUZURI_STRINGS` is read by the compiler, so the server compares it:
+    // default builds use `compact`, a server with `utf16` makes the UTF-16 form that a cold build with it makes, and a
+    // client with the default form is refused and gets the build that it asked for.
     const strings = join(root, "strings");
     mkdirSync(strings);
     save(join(strings, "Main.tz"), `"caf\\u00e9".length + "abc".length\n`);
-    const compact = { env: { TSUZURI_STRINGS: "compact" } };
+    const utf16 = { env: { TSUZURI_STRINGS: "utf16" } };
     const stringsBuild = (name) => ["build", strings, "--emit", "llvm", "-O0", "-o", join(out, name)];
-    const coldUtf16 = run([...stringsBuild("strings-utf16.ll"), "--no-server"]);
-    const coldCompact = run([...stringsBuild("strings-cold.ll"), "--no-server"], compact);
-    assert.deepEqual([coldUtf16.status, coldCompact.status], [0, 0], `${coldUtf16.stderr}${coldCompact.stderr}`);
-    const utf16Ir = readFileSync(join(out, "strings-utf16.ll"), "utf8");
-    const compactIr = readFileSync(join(out, "strings-cold.ll"), "utf8");
+    const coldCompact = run([...stringsBuild("strings-compact.ll"), "--no-server"]);
+    const coldUtf16 = run([...stringsBuild("strings-cold.ll"), "--no-server"], utf16);
+    assert.deepEqual([coldCompact.status, coldUtf16.status], [0, 0], `${coldCompact.stderr}${coldUtf16.stderr}`);
+    const compactIr = readFileSync(join(out, "strings-compact.ll"), "utf8");
+    const utf16Ir = readFileSync(join(out, "strings-cold.ll"), "utf8");
     assert.ok(compactIr.includes("@tz.string.allocate_latin1(") && !utf16Ir.includes("@tz.string.allocate_latin1("), "the form changes the IR");
-    const compactServer = startServer([strings], compact);
-    await ready(compactServer, strings, compact);
+    const utf16Server = startServer([strings], utf16);
+    await ready(utf16Server, strings, utf16);
     const requested = (options, name) => {
-      const before = status(strings, compact);
+      const before = status(strings, utf16);
       const result = run(stringsBuild(name), options);
-      const after = status(strings, compact);
+      const after = status(strings, utf16);
       return { result, served: after.served - before.served, refused: refusalsSince(before, after) };
     };
-    const served = requested(compact, "strings-served.ll");
+    const served = requested(utf16, "strings-served.ll");
     assert.equal(served.served, 1, "the server that has the form ran the request");
-    assert.deepEqual(served.result, coldCompact);
-    assert.equal(readFileSync(join(out, "strings-served.ll"), "utf8"), compactIr, "and made the IR of a cold build with that form");
+    assert.deepEqual(served.result, coldUtf16);
+    assert.equal(readFileSync(join(out, "strings-served.ll"), "utf8"), utf16Ir, "and made the IR of a cold build with that form");
     const other = requested({}, "strings-refused.ll");
     assert.equal(other.served, 0, "a client with the default form is not served by it");
     assert.deepEqual(other.refused, { env: 1 });
-    assert.deepEqual(other.result, coldUtf16);
-    assert.equal(readFileSync(join(out, "strings-refused.ll"), "utf8"), utf16Ir, "and gets its own build");
-    await stop(compactServer, strings, compact);
+    assert.deepEqual(other.result, coldCompact);
+    assert.equal(readFileSync(join(out, "strings-refused.ll"), "utf8"), compactIr, "and gets its own build");
+    await stop(utf16Server, strings, utf16);
 
     // 12: a standard error that nobody reads. A server writes its log from a thread of its own, one write per line, and drops
     // what does not fit, so a pipe that is full never holds a client, a status or a stop. (The thread that runs the commands

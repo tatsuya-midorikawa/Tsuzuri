@@ -6,7 +6,7 @@
 | 分類 | 実行速度・省メモリ（文字列分割・置換の二重全文走査廃止と `Vec.to_array` 再確保コピー除去） |
 | 優先度 | P1 |
 | 規模 | M |
-| 依存 | [PR05](PR05-utf-simd.md), [PM03](PM03-compact-strings.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), ([PM15](../PM15-default-compact-strings-and-small-allocator-on-native-exe.md)) |
+| 依存 | [PR05](PR05-utf-simd.md), [PM03](PM03-compact-strings.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), ([PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md)) |
 | 後続 | – |
 | 関連 | [PM16](../PM16-inline-small-string-optimization.md) |
 | 状態 | done |

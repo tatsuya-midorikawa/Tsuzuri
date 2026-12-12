@@ -208,7 +208,7 @@ try {
       // lldb finds the dSYM by the UUID without `target symbols add`: the breakpoint has a source line.
       const lldb = run("lldb", ["--batch", "-o", `target create ${JSON.stringify(debugBundle)}`, "-o", "breakpoint set -n main"]);
       assert.equal(lldb.status, 0, lldb.stderr);
-      assert.match(lldb.stdout, /(Main|Env|IO)\.tz:\d+/, lldb.stdout + lldb.stderr);
+      assert.match(lldb.stdout, /(Main|Env|IO)\.(tz|tc):\d+/, lldb.stdout + lldb.stderr);
       // A build without `-g` replaces the bundle and leaves the dSYM alone.
       const before = statSync(join(dsym, "Contents", "Info.plist")).mtimeMs;
       must(compiler, ["build", source, "--emit", "app", level, "-o", debugBundle]);

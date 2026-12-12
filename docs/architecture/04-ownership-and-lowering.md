@@ -302,7 +302,7 @@ binary 浮動小数点は、既存の `tzrt_big` による Dragon4 アルゴリ�
 
 `Type::String`（UTF-16）と `Type::Utf8String`（UTF-8）は、互いに独立した非 Copy（所有型）の文字列型です。
 構文および型付き IR の `StringLiteral::Utf16(Vec<u16>)` は Rust の標準 `String` を経由せずに生データを保持するため、孤立サロゲートを欠落させることなく完全に表現でき、`StringLiteral::Utf8(String)` は検証済みの妥当な UTF-8 バイト列を保持します。`match` の定数パターン比較においても符号単位を失わずに正確に比較されます。
-LLVM 上では、`%tz.string` および `%tz.utf8string` という独立した `{ ptr, i64 }` 構造体ディスクリプタ（ポインタと長さ）が用いられ、長さフィールドはそれぞれ UTF-16 コード単位数、および UTF-8 バイト数を表します（`TSUZURI_STRINGS=compact` の `%tz.string` の長さの語は、bit 62 が Latin-1 の印で、そのとき低位 62 bit が 1 byte の単位の数です。「コンパクト文字列（PM03）」の段落を参照）。
+LLVM 上では、`%tz.string` および `%tz.utf8string` という独立した `{ ptr, i64 }` 構造体ディスクリプタ（ポインタと長さ）が用いられ、長さフィールドはそれぞれ UTF-16 コード単位数、および UTF-8 バイト数を表します（既定のコンパクト文字列モード `StringForm::Compact`（PM03/PM15、`TSUZURI_STRINGS=utf16` で UTF-16 固定へ切替可能）では、`%tz.string` の長さワードの bit 62 が Latin-1 タグであり、立っているとき低位 62 bit が 1-byte コード単位の個数を表します）。また、`driver::build_complete_keyed` は `--allocator` 未指定かつ `Target::Native`・`Emit::Executable`・`!trap_return`・`!freestanding`・`Domain` 未使用のときに自動的に `Allocator::Small`（PM05/PM11/PM15）を選択し、ライブラリ／オブジェクト／LLVM IR／ヘッダー／バインディング／WASM／`Domain` 出力では `Allocator::System` を維持します。
 `std/String.tz` および `std/Utf8String.tz` の `length` 関数は、共有借用の `.length` を呼び出す通常の標準ライブラリ関数として実装されています。
 ディスクリプタから長さを直接読み出すため、文字列長を取得するだけの操作でランタイム走査、メモリ複製、あるいは文字コード変換が発生することはありません。
 UTF-16 の文字列定数は `[N x i16]` の配列としてバイナリに出力され、ホストマシンのエンディアンに依存した生のバイト列がそのまま埋め込まれることはありません。

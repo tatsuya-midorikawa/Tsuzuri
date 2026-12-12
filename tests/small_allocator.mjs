@@ -163,7 +163,8 @@ define void @probe_escape(i64 %x) {
     assert.ok(/call [^\n]*@tz_small_alloc\(/.test(body("probe_escape")), `${optimization}: an escaping allocation stays\n${body("probe_escape")}`);
   }
 
-  // C. Executables, with the cache: the allocator changes the artifact, both artifacts print the same, and a second build is a hit.
+  // C. Executables, with the cache: PM15 defaults standalone native executables (without Domain) to `small`,
+  // while `--allocator system` keeps the system allocator and Domain executables stay on `system`.
   const program = join(root, "examples/hello");
   const cache = join(work, "cache");
   const executables = {};
@@ -173,11 +174,24 @@ define void @probe_escape(i64 %x) {
     executables[allocator] = output;
     if (!windows) assert.equal(/tz_small/.test(execute("nm", [output]).stdout), allocator === "small", `${allocator} symbols`);
   }
+  const defaultExe = join(work, `hello-default${suffix}`);
+  cli(["build", program, "-o", defaultExe], { TSUZURI_CACHE_DIR: cache });
+  if (!windows) assert.ok(/tz_small/.test(execute("nm", [defaultExe]).stdout), "default native exe uses small allocator");
+  assert.deepEqual(readFileSync(defaultExe), readFileSync(executables.small), "default native exe matches --allocator small");
   assert.equal(execute(executables.small, []).stdout, execute(executables.system, []).stdout);
   const again = join(work, `hello-small-again${suffix}`);
   cli(["build", program, "--allocator", "small", "-o", again], { TSUZURI_CACHE_DIR: cache });
   assert.deepEqual(readFileSync(again), readFileSync(executables.small), "a second build of the same program is the same artifact");
   assert.notDeepEqual(readFileSync(executables.small), readFileSync(executables.system), "the allocator is part of the build");
+
+  // PM15 S2: a native executable using Domain.run stays on the system allocator automatically when --allocator is omitted.
+  const domainDir = join(work, "domain-default-src");
+  mkdirSync(domainDir);
+  writeFileSync(join(domainDir, "Main.tz"), `let r = Domain.run (\\() -> 42i64)\nmatch r with | Result.Ok v -> v | Result.Error _ -> 0\n`);
+  const domainExe = join(work, `domain-default-bin${suffix}`);
+  cli(["build", domainDir, "--no-cache", "-o", domainExe]);
+  if (!windows) assert.ok(!/tz_small/.test(execute("nm", [domainExe]).stdout), "Domain executable defaults to system allocator");
+  assert.equal(execute(domainExe, []).stdout.trim(), "42");
 
   // D. The fixtures of the other suites, and a program whose blocks cross threads, through objects built with --allocator small:
   // the answers are the ones of tests/primitives.mjs and the ones worked out below, and afterwards every block that was cut from a
@@ -267,6 +281,34 @@ fn rec repeated n sum =
         let results = Parallel.init 8 (\\i -> if i % 2 == 0 { "even" } else { "odd" });
         repeated (n - 1) (sum + results[0].length + results[1].length)
     }
+
+// PM15 S1: cross-thread alloc-on-M1 / free-on-M2 churn across size classes (16..512 bytes) via Channel.
+export def cross_thread_churn :: own i64 -> i64
+fn cross_thread_churn count =
+    let ch: Channel<Vec<i64>> = Channel.make 64
+    let tx1 = Channel.share ch
+    let tx2 = Channel.share ch
+    let half = count / 2
+    tzroutine {
+        for i in 0i64 ..< half do
+            let len = 2 + (i % 60)
+            let mut v: Vec<i64> = Vec.with_capacity len
+            for k in 0i64 ..< len do v = Vec.push_owned (i + k) v
+            Channel.send tx1 v
+    }
+    tzroutine {
+        for i in half ..< count do
+            let len = 2 + (i % 60)
+            let mut v: Vec<i64> = Vec.with_capacity len
+            for k in 0i64 ..< len do v = Vec.push_owned (i + k) v
+            Channel.send tx2 v
+    }
+    let mut received = 0i64
+    for _i in 0i64 ..< count do
+        match Channel.recv ch with
+        | Maybe.Some v -> received = received + Vec.length (ref v)
+        | Maybe.None -> ()
+    received
 `);
   // TZ14: a program that calls Parallel.* and spawns nothing (the program above spawns). The outer callback runs on the helper
   // tzroutines of 10 chunks and waits for its inner Parallel.init of 2 chunks; with 8 Ps the helpers often go on on another
@@ -324,7 +366,9 @@ fn grown i =
       body: `    assert(tz_parallel_sum(257) == 5625216); settled();
     assert(tz_heap_cycles(2048) == 3145728); settled();
     assert(tz_parallel_cycles(128) == 896); settled();
-    assert(tz_owned_results() == 12 && tz_list_results() == 42); settled();`,
+    assert(tz_owned_results() == 12 && tz_list_results() == 42); settled();
+    assert(tz_cross_thread_churn(4000) > 0); settled();`,
+      environments: [{}, { TSUZURI_MAXPROCS: "8" }],
     },
     nested: {
       source: nested,

@@ -951,8 +951,11 @@ pub struct BuildOptions {
     pub cache: bool,
     /// `--trap-mode return`: native exports also come as `tsuzuri_try_<name>` (E14 Phase 2).
     pub trap_return: bool,
-    /// `--allocator`: the heap runtime (F13).
+    /// `--allocator`: the heap runtime (F13, PM15).
     pub allocator: llvm::Allocator,
+    /// PM15: whether `--allocator` was explicitly passed (suppresses automatic `Allocator::Small`
+    /// selection on standalone native executables when `--allocator system` is requested).
+    pub allocator_explicit: bool,
     /// `--freestanding`: a native object that needs no C library (F13 Phase 3).
     pub freestanding: bool,
     /// `--strip`: a native executable without local symbols (PM08).
@@ -1016,6 +1019,9 @@ impl std::fmt::Debug for BuildOptions {
             .field("cet_compat", &self.cet_compat)
             .field("cf_guard", &self.cf_guard)
             .field("macos_min_version", &self.macos_min_version);
+        if self.allocator_explicit {
+            s.field("allocator_explicit", &self.allocator_explicit);
+        }
         if self.lto != LtoMode::Full {
             s.field("lto", &self.lto);
         }
@@ -1052,6 +1058,7 @@ impl Default for BuildOptions {
             cache: true,
             trap_return: false,
             allocator: llvm::Allocator::System,
+            allocator_explicit: false,
             freestanding: false,
             strip: false,
             wasm_opt: false,
@@ -1499,6 +1506,7 @@ impl BuildOptions {
             cache: _,
             trap_return,
             allocator: _,
+            allocator_explicit: _,
             freestanding: _,
             strip: _,
             wasm_opt,
@@ -4004,6 +4012,27 @@ fn build_complete_keyed(
     profile.validate(options)?;
     bolt.validate(options)?;
     profile.require_llvm_clang()?;
+    // PM15 D1 / S2: default standalone native executables without `Domain` or `Alloc` to
+    // `Allocator::Small` when `--allocator` was not explicitly specified; keep `Allocator::System`
+    // for objects, shared libraries, LLVM IR, headers, bindings, WebAssembly, `--trap-mode return`,
+    // `Domain`, and programs calling `Alloc` (so `Alloc` still reports `E1018` cleanly).
+    let uses_alloc_counter = module
+        .functions
+        .iter()
+        .any(|f| f.origin.module == crate::check::ModuleOrigin::Std && f.module == "Alloc");
+    let mut options = options;
+    if !options.allocator_explicit
+        && options.allocator == llvm::Allocator::System
+        && options.target == Target::Native
+        && options.emit == Emit::Executable
+        && !options.trap_return
+        && !options.freestanding
+        && !uses_alloc_counter
+        && crate::check::domain_calls(module).is_empty()
+    {
+        options.allocator = llvm::Allocator::Small;
+    }
+    options.allocator_explicit = false;
     // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
     // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
     let codegen_mode = match units::mode()? {
