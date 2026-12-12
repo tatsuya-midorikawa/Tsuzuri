@@ -2726,7 +2726,7 @@ fn cross_hint(platform: Platform, hint: &str) -> String {
     )
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SourceFile {
     /// A file path, or a virtual `std/Name.tz` path for std sources.
     pub path: PathBuf,

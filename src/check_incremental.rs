@@ -31,8 +31,38 @@ pub(super) struct FastOutcome {
     pub(super) copy_facts: Option<crate::ownership::CopyFacts>,
 }
 
+pub(super) struct SourceMeta {
+    pub(super) input_key: [u8; 32],
+    pub(super) module_identities: Vec<(String, String, bool)>,
+    pub(super) user_text_hashes: Vec<[u8; 32]>,
+}
+
+impl SourceMeta {
+    pub(super) fn build(
+        inputs: &[crate::SourceInput<'_>],
+        modules: &[ModuleInput<'_>],
+        user_count: usize,
+        warning_options: warnings::WarningOptions,
+        opt_in_candidates: bool,
+        contract_mode: contracts::ContractMode,
+    ) -> Self {
+        Self {
+            input_key: inputs_key(inputs, warning_options, opt_in_candidates, contract_mode),
+            module_identities: modules[..user_count]
+                .iter()
+                .map(|m| (m.name.to_owned(), m.namespace.to_owned(), m.entry))
+                .collect(),
+            user_text_hashes: inputs[..user_count]
+                .iter()
+                .map(|input| source_text_hash(input.text))
+                .collect(),
+        }
+    }
+}
+
 pub(super) struct ResidentSnapshot {
     pub(super) module_hashes: Vec<([u8; 32], [u8; 32])>,
+    pub(super) source_meta: Option<SourceMeta>,
     pub(super) user_programs: Vec<Program>,
     pub(super) user_count: usize,
     pub(super) decl_owner_source: Vec<usize>,
@@ -50,6 +80,9 @@ pub(super) struct ResidentSnapshot {
     pub(super) asserts_by_decl: BTreeMap<usize, Asserts>,
     pub(super) trusted_by_id: BTreeMap<usize, u8>,
     pub(super) abstract_fns: Vec<CheckedFunction>,
+    /// Pre-`constants::fold` copies of `ModuleOrigin::User` functions so incremental
+    /// `semantic::collect` preserves `const` and `const def` references (PB40).
+    pub(super) semantic_user_fns: Vec<Option<CheckedFunction>>,
     pub(super) name_uses: Vec<Vec<(Span, NameTarget)>>,
     pub(super) fn_warnings: Vec<Vec<Diagnostic>>,
     pub(super) fn_borrows: Vec<Vec<Span>>,
@@ -150,6 +183,64 @@ pub(super) fn options_key(
     hash.finalize()
 }
 
+fn source_text_hash(text: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.field("source", text.as_bytes());
+    hash.finalize()
+}
+
+fn inputs_key(
+    inputs: &[crate::SourceInput<'_>],
+    warning_options: warnings::WarningOptions,
+    opt_in_candidates: bool,
+    contract_mode: contracts::ContractMode,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.field("pb40-inputs-v1", &[1]);
+    hash.field(
+        "warnings",
+        &[
+            u8::from(warning_options.shadowing),
+            u8::from(opt_in_candidates),
+            contract_mode as u8,
+        ],
+    );
+    match crate::package_summary::active_plan_digest() {
+        Some(plan_digest) => hash.field("plan-reduced", &plan_digest),
+        None => hash.field("plan-full", &[]),
+    }
+    hash.field("input-count", &(inputs.len() as u64).to_le_bytes());
+    for input in inputs {
+        hash.field("path", input.path.as_bytes());
+        hash.field(
+            "origin",
+            &[match input.origin {
+                ModuleOrigin::User => 0,
+                ModuleOrigin::Std => 1,
+            }],
+        );
+        hash.field("namespace", input.namespace.as_bytes());
+        hash.field("edition", &input.edition.0.to_le_bytes());
+        if let Some(pkg) = input.package {
+            hash.field("pkg-name", pkg.name.as_bytes());
+            hash.field("pkg-root", pkg.root.as_os_str().as_encoded_bytes());
+        } else {
+            hash.field("pkg-none", &[]);
+        }
+    }
+    hash.finalize()
+}
+
+fn hash_user_program(prog: &Program, idx: usize) -> Option<([u8; 32], [u8; 32])> {
+    let full = syntax_codec::encode(prog, idx, Mode::Full).ok()?;
+    let iface = syntax_codec::encode(prog, idx, Mode::Interface).ok()?;
+    let mut fh = Sha256::new();
+    fh.field("full", &full);
+    let mut ih = Sha256::new();
+    ih.field("iface", &iface);
+    Some((fh.finalize(), ih.finalize()))
+}
+
 pub(super) fn compute_module_hashes(
     modules: &[ModuleInput<'_>],
     user_count: usize,
@@ -163,16 +254,7 @@ pub(super) fn compute_module_hashes(
         workers,
         8,
         None,
-        |idx| {
-            let prog = modules[idx].program;
-            let full = syntax_codec::encode(prog, idx, Mode::Full).ok()?;
-            let iface = syntax_codec::encode(prog, idx, Mode::Interface).ok()?;
-            let mut fh = Sha256::new();
-            fh.field("full", &full);
-            let mut ih = Sha256::new();
-            ih.field("iface", &iface);
-            Some((fh.finalize(), ih.finalize()))
-        },
+        |idx| hash_user_program(modules[idx].program, idx),
         |_, outcome| {
             match outcome.get() {
                 Some(pair) => out.push(pair),
@@ -282,11 +364,75 @@ fn module_body_only_eligible(new_prog: &Program, old_prog: &Program, source: usi
         && new_prog.uses_anonymous_unions == old_prog.uses_anonymous_unions
 }
 
+/// Whether `new_prog`'s `Mode::Interface` differs from `old_prog` (`old_iface`) solely in
+/// source-written parameter names of non-pure, non-const, region-free functions without duplicate
+/// parameter names (e.g. prefixing an unused parameter `b` with `_b`, PB40). Parameter names are
+/// not part of `Scheme` or cross-module calls, so re-checking the edited monomorphic function
+/// preserves cold-identical diagnostics, semantics, and IR.
+fn param_names_only_iface_match(
+    new_prog: &Program,
+    old_prog: &Program,
+    source: usize,
+    old_iface: [u8; 32],
+) -> bool {
+    if new_prog.functions.len() != old_prog.functions.len() {
+        return false;
+    }
+    let mut normalized = new_prog.clone();
+    for (nf, of) in normalized.functions.iter_mut().zip(&old_prog.functions) {
+        if nf.parameters.len() != of.parameters.len() {
+            return false;
+        }
+        let mut user_renamed = false;
+        for (np, op) in nf.parameters.iter().zip(&of.parameters) {
+            match (np.name.provenance, op.name.provenance) {
+                (Provenance::Generated, Provenance::Generated) => {}
+                (Provenance::User, Provenance::User) => {
+                    if np.name.text != op.name.text {
+                        user_renamed = true;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        if !user_renamed {
+            continue;
+        }
+        if nf.pure
+            || of.pure
+            || nf.constant
+            || of.constant
+            || !nf.regions.is_empty()
+            || !of.regions.is_empty()
+        {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        for np in &nf.parameters {
+            if np.name.text != "_" && !seen.insert(np.name.text.as_str()) {
+                return false;
+            }
+        }
+        for (np, op) in nf.parameters.iter_mut().zip(&of.parameters) {
+            if np.name.provenance == Provenance::User {
+                np.name = op.name.clone();
+            }
+        }
+    }
+    let Ok(iface) = syntax_codec::encode(&normalized, source, Mode::Interface) else {
+        return false;
+    };
+    let mut ih = Sha256::new();
+    ih.field("iface", &iface);
+    ih.finalize() == old_iface
+}
+
 const MAX_CHANGED_MODULES: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_reuse_or_update(
     modules: &[ModuleInput<'_>],
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
     warning_options: warnings::WarningOptions,
     wants_semantic: bool,
     capture: Option<&mut kg_capture::Capture>,
@@ -329,36 +475,21 @@ pub(super) fn try_reuse_or_update(
         return None;
     }
     let mut changed_sources = Vec::new();
-    let mut iface_changed = false;
+    let mut iface_changed = Vec::new();
     for (idx, &(full, iface)) in hashes.iter().enumerate() {
         let (old_full, old_iface) = snap.module_hashes[idx];
         if iface != old_iface {
-            iface_changed = true;
-            break;
-        }
-        if full != old_full {
+            iface_changed.push((idx, old_iface));
+            changed_sources.push(idx);
+        } else if full != old_full {
             changed_sources.push(idx);
         }
-    }
-    if iface_changed {
-        restore(snap);
-        return None;
     }
     let wants_capture = capture.is_some();
     // Zero-edit exact match!
     if changed_sources.is_empty() {
         if wants_semantic && snap.final_semantic.is_none() {
-            let types = TypeContext {
-                records: &snap.final_module.records,
-                unions: &snap.final_module.unions,
-            };
-            snap.final_semantic = Some(semantic::collect(
-                modules,
-                &snap.abstract_fns,
-                &snap.name_uses,
-                &snap.names,
-                types,
-            ));
+            snap.final_semantic = Some(collect_snapshot_semantic(&mut snap, modules));
         }
         if let Some(cap) = capture {
             fill_capture_from_snapshot(&mut snap, modules, cap);
@@ -376,6 +507,17 @@ pub(super) fn try_reuse_or_update(
         restore(snap);
         return None;
     }
+    for (src, old_iface) in iface_changed {
+        if !param_names_only_iface_match(
+            modules[src].program,
+            &snap.user_programs[src],
+            src,
+            old_iface,
+        ) {
+            restore(snap);
+            return None;
+        }
+    }
     for &src in &changed_sources {
         if !module_body_only_eligible(modules[src].program, &snap.user_programs[src], src) {
             note_hit("miss-module-not-body-only");
@@ -385,18 +527,33 @@ pub(super) fn try_reuse_or_update(
     }
     // Attempt in-place monomorphic body update; if any check declines, `snap` is dropped and
     // caller runs the full cold path (which will record a fresh snapshot).
-    if update_in_place(
+    let mut old_user_programs = std::mem::take(&mut snap.user_programs);
+    let updated = update_in_place(
         &mut snap,
+        &old_user_programs,
         modules,
         &hashes,
         &changed_sources,
         wants_semantic || wants_capture,
-    )
-    .is_none()
-    {
+    );
+    if updated.is_none() {
         crate::package_summary::reset_counts();
         return None;
     }
+    for &src in &changed_sources {
+        old_user_programs[src] = modules[src].program.clone();
+    }
+    snap.user_programs = old_user_programs;
+    snap.source_meta = source_inputs.map(|inputs| {
+        SourceMeta::build(
+            inputs,
+            modules,
+            user_count,
+            warning_options,
+            opt_in_candidates,
+            contract_mode,
+        )
+    });
     crate::package_summary::reset_counts();
     note_snapshot_counts(&mut snap);
     snap.summary_counts = crate::package_summary::counts();
@@ -408,6 +565,208 @@ pub(super) fn try_reuse_or_update(
     let bytes = snap.approx_bytes();
     crate::resident::put_analysis_snapshot(key, bytes, snap);
     Some(out)
+}
+
+/// Source-hash-driven diagnostics-only fast path for LSP quick-fix and `source.fixAll`
+/// verification (PB40): parses and hashes only user files whose text changed, skips decoding
+/// unchanged user and std ASTs, and skips building `SemanticIndex`, `CopyFacts`, or cloning
+/// `CheckedModule`. Returns `None` when no matching snapshot exists or the edit requires full
+/// cold analysis.
+#[allow(clippy::type_complexity)]
+pub(super) fn try_reuse_or_update_inputs(
+    inputs: &[crate::SourceInput<'_>],
+    opt_in_candidates: bool,
+    embedded_std_from: Option<usize>,
+    mut parse_one: impl FnMut(
+        usize,
+        &crate::SourceInput<'_>,
+    ) -> Result<((String, String, bool), Program), Vec<Diagnostic>>,
+) -> Option<Result<Vec<Diagnostic>, DiagnosticSet>> {
+    if !crate::resident::is_active() || crate::resident::is_reduced() {
+        return None;
+    }
+    let user_count = embedded_std_from.unwrap_or_else(|| {
+        inputs
+            .iter()
+            .position(|input| input.origin == ModuleOrigin::Std)
+            .unwrap_or(inputs.len())
+    });
+    if !inputs[..user_count]
+        .iter()
+        .all(|input| input.origin == ModuleOrigin::User)
+        || !inputs[user_count..]
+            .iter()
+            .all(|input| input.origin == ModuleOrigin::Std)
+    {
+        return None;
+    }
+    let warning_options = warnings::WarningOptions::default();
+    let contract_mode = contracts::ContractMode::Check;
+    let want_key = inputs_key(inputs, warning_options, opt_in_candidates, contract_mode);
+    let (snap_key, mut snap) =
+        crate::resident::take_analysis_snapshot_matching::<ResidentSnapshot>(|snap| {
+            snap.source_meta
+                .as_ref()
+                .is_some_and(|meta| meta.input_key == want_key)
+        })?;
+    let restore = |snap: Box<ResidentSnapshot>| {
+        let bytes = snap.approx_bytes();
+        crate::resident::put_analysis_snapshot(snap_key, bytes, snap);
+    };
+    if snap.user_count != user_count || snap.module_hashes.len() != inputs.len() {
+        restore(snap);
+        return None;
+    }
+    let new_text_hashes: Vec<[u8; 32]> = inputs[..user_count]
+        .iter()
+        .map(|input| source_text_hash(input.text))
+        .collect();
+    let changed_sources: Vec<usize> = {
+        let meta = snap.source_meta.as_ref().expect("matched source_meta");
+        if meta.user_text_hashes.len() != user_count || meta.module_identities.len() != user_count {
+            restore(snap);
+            return None;
+        }
+        new_text_hashes
+            .iter()
+            .zip(&meta.user_text_hashes)
+            .enumerate()
+            .filter_map(|(idx, (new_h, old_h))| (new_h != old_h).then_some(idx))
+            .collect()
+    };
+    if changed_sources.is_empty() {
+        crate::package_summary::set_counts(snap.summary_counts);
+        note_hit("warm-zero-edit");
+        let warnings = snap.final_module.warnings.clone();
+        restore(snap);
+        return Some(Ok(warnings));
+    }
+    if changed_sources.len() > MAX_CHANGED_MODULES {
+        note_hit("miss-too-many-modules");
+        restore(snap);
+        return None;
+    }
+    // Parse only the modified user sources in source order. Every unchanged source already parsed
+    // cleanly when `snap` was recorded, so any parse error here is identical to a full parse.
+    let mut parsed_changed: BTreeMap<usize, Program> = BTreeMap::new();
+    let mut parse_diagnostics = Diagnostics::new(0);
+    for &src in &changed_sources {
+        if parse_diagnostics.is_full() {
+            break;
+        }
+        match parse_one(src, &inputs[src]) {
+            Ok((identity, program)) => {
+                let meta = snap.source_meta.as_ref().expect("matched source_meta");
+                if identity != meta.module_identities[src] {
+                    restore(snap);
+                    return None;
+                }
+                parsed_changed.insert(src, program);
+            }
+            Err(errors) => parse_diagnostics.extend(errors),
+        }
+    }
+    if !parse_diagnostics.is_empty() {
+        restore(snap);
+        let mut set = parse_diagnostics.finish();
+        crate::hints::annotate(&mut set, inputs);
+        return Some(Err(set));
+    }
+    // Compute AST hashes and check body/parameter-name eligibility only for changed sources.
+    let mut new_hashes = snap.module_hashes.clone();
+    let mut ast_changed = Vec::new();
+    for &src in &changed_sources {
+        let prog = &parsed_changed[&src];
+        let meta = snap.source_meta.as_ref().expect("matched source_meta");
+        let (ref name, ref namespace, entry) = meta.module_identities[src];
+        let single = ModuleInput {
+            name,
+            program: prog,
+            origin: inputs[src].origin,
+            namespace,
+            entry,
+            edition: inputs[src].edition,
+            package: inputs[src].package,
+        };
+        if !warnings::deprecations(std::slice::from_ref(&single)).is_empty() {
+            restore(snap);
+            return None;
+        }
+        let Some((full, iface)) = hash_user_program(prog, src) else {
+            restore(snap);
+            return None;
+        };
+        let (old_full, old_iface) = snap.module_hashes[src];
+        if iface != old_iface
+            && !param_names_only_iface_match(prog, &snap.user_programs[src], src, old_iface)
+        {
+            restore(snap);
+            return None;
+        }
+        if iface != old_iface || full != old_full {
+            if !module_body_only_eligible(prog, &snap.user_programs[src], src) {
+                note_hit("miss-module-not-body-only");
+                restore(snap);
+                return None;
+            }
+            new_hashes[src] = (full, iface);
+            ast_changed.push(src);
+        }
+    }
+    if ast_changed.is_empty() {
+        if let Some(meta) = snap.source_meta.as_mut() {
+            meta.user_text_hashes = new_text_hashes;
+        }
+        crate::package_summary::set_counts(snap.summary_counts);
+        note_hit("warm-zero-edit");
+        let warnings = snap.final_module.warnings.clone();
+        restore(snap);
+        return Some(Ok(warnings));
+    }
+    let mut meta = snap.source_meta.take().expect("matched source_meta");
+    let mut old_user_programs = std::mem::take(&mut snap.user_programs);
+    let updated = {
+        let user_modules: Vec<ModuleInput<'_>> = (0..user_count)
+            .map(|idx| {
+                let (ref name, ref namespace, entry) = meta.module_identities[idx];
+                let program = parsed_changed.get(&idx).unwrap_or(&old_user_programs[idx]);
+                ModuleInput {
+                    name,
+                    program,
+                    origin: inputs[idx].origin,
+                    namespace,
+                    entry,
+                    edition: inputs[idx].edition,
+                    package: inputs[idx].package,
+                }
+            })
+            .collect();
+        update_in_place(
+            &mut snap,
+            &old_user_programs,
+            &user_modules,
+            &new_hashes,
+            &ast_changed,
+            false,
+        )
+    };
+    if updated.is_none() {
+        crate::package_summary::reset_counts();
+        return None;
+    }
+    for (src, prog) in parsed_changed {
+        old_user_programs[src] = prog;
+    }
+    meta.user_text_hashes = new_text_hashes;
+    snap.user_programs = old_user_programs;
+    snap.source_meta = Some(meta);
+    crate::package_summary::reset_counts();
+    note_snapshot_counts(&mut snap);
+    snap.summary_counts = crate::package_summary::counts();
+    note_hit("incremental-body-edit");
+    let warnings = snap.final_module.warnings.clone();
+    restore(snap);
+    Some(Ok(warnings))
 }
 
 /// Computes and notes the exact whole-program `package_summary::Counter` values for `snap` so a
@@ -539,6 +898,7 @@ fn build_fast_outcome(
 
 fn update_in_place(
     snap: &mut ResidentSnapshot,
+    old_user_programs: &[Program],
     modules: &[ModuleInput<'_>],
     new_hashes: &[([u8; 32], [u8; 32])],
     changed_sources: &[usize],
@@ -550,7 +910,7 @@ fn update_in_place(
     let mut mono_updates_decls = Vec::new();
     for &src in changed_sources {
         let new_prog = modules[src].program;
-        let old_prog = &snap.user_programs[src];
+        let old_prog = &old_user_programs[src];
         let mut fn_cursor = 0usize;
         let mut test_cursor = 0usize;
         for (decl_id, &owner_src) in snap.decl_owner_source.iter().enumerate() {
@@ -689,6 +1049,8 @@ fn update_in_place(
         {
             return None;
         }
+        let pre_fold_fn =
+            (finished_fn.origin.module == ModuleOrigin::User).then(|| finished_fn.clone());
         constants::fold_single_in_place(
             &mut finished_fn,
             &snap.saved_constants,
@@ -707,6 +1069,9 @@ fn update_in_place(
         )
         .ok()?;
         snap.abstract_fns[decl_id] = finished_fn;
+        if let Some(slot) = snap.semantic_user_fns.get_mut(decl_id) {
+            *slot = pre_fold_fn;
+        }
         snap.name_uses[decl_id] = name_use;
         snap.fn_warnings[decl_id] = warns;
         snap.fn_borrows[decl_id] = borrows;
@@ -867,6 +1232,7 @@ fn update_in_place(
                 fid,
                 old_fn,
                 new_fn,
+                &compound_assigns,
                 &snap.ownership_facts,
             ) {
                 return None;
@@ -917,19 +1283,12 @@ fn update_in_place(
         snap.final_module.compound_assigns = compound_assigns;
     }
 
-    // Update SemanticIndex if requested (`lsp`).
+    // Update SemanticIndex if requested (`lsp`); otherwise clear stale index so a subsequent
+    // semantic request rebuilds it lazily from the updated snapshot.
     if indexing {
-        let types = TypeContext {
-            records: &snap.final_module.records,
-            unions: &snap.final_module.unions,
-        };
-        snap.final_semantic = Some(semantic::collect(
-            modules,
-            &snap.abstract_fns,
-            &snap.name_uses,
-            &snap.names,
-            types,
-        ));
+        snap.final_semantic = Some(collect_snapshot_semantic(snap, modules));
+    } else {
+        snap.final_semantic = None;
     }
 
     // Reassemble sorted warnings!
@@ -953,10 +1312,45 @@ fn update_in_place(
     snap.final_module.noncanonical = noncanonical;
     snap.final_module.unchecked_unwraps = unchecked_unwraps;
     snap.module_hashes = new_hashes.to_vec();
-    for &src in changed_sources {
-        snap.user_programs[src] = modules[src].program.clone();
-    }
     Some(())
+}
+
+/// Runs `semantic::collect` against pre-`constants::fold` user function bodies via in-place swap
+/// so `const` and `const def` references stay intact without cloning `abstract_fns`.
+fn collect_snapshot_semantic(
+    snap: &mut ResidentSnapshot,
+    modules: &[ModuleInput<'_>],
+) -> semantic::SemanticIndex {
+    for (fn_slot, pre_slot) in snap
+        .abstract_fns
+        .iter_mut()
+        .zip(snap.semantic_user_fns.iter_mut())
+    {
+        if let Some(pre) = pre_slot.as_mut() {
+            std::mem::swap(fn_slot, pre);
+        }
+    }
+    let types = TypeContext {
+        records: &snap.final_module.records,
+        unions: &snap.final_module.unions,
+    };
+    let index = semantic::collect(
+        modules,
+        &snap.abstract_fns,
+        &snap.name_uses,
+        &snap.names,
+        types,
+    );
+    for (fn_slot, pre_slot) in snap
+        .abstract_fns
+        .iter_mut()
+        .zip(snap.semantic_user_fns.iter_mut())
+    {
+        if let Some(pre) = pre_slot.as_mut() {
+            std::mem::swap(fn_slot, pre);
+        }
+    }
+    index
 }
 
 fn mentions_zstring_literal(expr: &TypedExpr) -> bool {

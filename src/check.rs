@@ -100,7 +100,7 @@ pub(crate) type RegionSources = Vec<BTreeSet<(usize, usize)>>;
 
 /// A12 Phase 2: a parameter with a region-quantified function type `{r} A -> B`. Calls of the
 /// parameter with `arity` arguments borrow only from the inputs that `sources` names.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CallbackContract {
     pub parameter: usize,
     pub arity: usize,
@@ -110,7 +110,7 @@ pub(crate) struct CallbackContract {
 /// A13 Phase 2: the declared regions of a named function's parameter slots. A parameter or result
 /// written `ref {r} T {s}` has two slots: the reference, and the borrows inside its target, which
 /// the reference's value does not hold itself.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RegionSlots {
     /// Per parameter and slot, the index of the declared region that the slot names.
     pub parameters: Vec<Vec<Option<usize>>>,
@@ -2938,7 +2938,7 @@ pub enum FunctionRef {
     Builtin(BuiltinInstance),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub parameters: Vec<Type>,
     pub result: Type,
@@ -5439,13 +5439,15 @@ pub(crate) fn check_modules_indexed_all(
 #[derive(Default)]
 pub(crate) struct EditorCheck {
     /// Set by the check: the call facts of the ownership check, when the module still has the
-    /// bodies that they describe (O4(b)).
+    /// bodies that they describe (O4(b)) and `want_copy_facts` is true.
     pub(crate) copy_facts: Option<crate::ownership::CopyFacts>,
     /// Whether the candidates of an unresolved name (`value_pool`, `function_pool`) also come from
     /// the opt-in std modules that the check does not load, as those of a check that loads every
     /// std module do (O6). The language server loads only the opt-in modules that the sources
     /// name; its candidates, help and fixes stay those of a check that loads them all.
     pub(crate) opt_in_candidates: bool,
+    /// Whether the caller needs `copy_facts` populated (false for diagnostics-only fix verification, PB40).
+    pub(crate) want_copy_facts: bool,
 }
 
 /// `check_modules_indexed_all` that also fills `capture`, the declaration view of the knowledge
@@ -5525,6 +5527,7 @@ pub(crate) fn check_modules_with_capture_std_owned(
         editor,
         embedded_std_from,
         None,
+        source_inputs,
         source_inputs.is_some().then_some(&mut multiline_candidates),
     ) {
         Ok(module) => Ok(module),
@@ -5558,6 +5561,7 @@ pub(crate) fn check_modules_resident(
     let _check_time = crate::timings::Phase::start("check");
     incremental::try_reuse_or_update(
         modules,
+        None,
         warnings::WarningOptions::default(),
         false,
         capture,
@@ -5568,6 +5572,20 @@ pub(crate) fn check_modules_resident(
         parallelism,
     )
     .map(|fast| fast.module)
+}
+
+/// Source-hash-driven diagnostics-only resident check for LSP quick-fix and `source.fixAll`
+/// verification (PB40).
+#[allow(clippy::type_complexity)]
+pub(crate) fn try_editor_diagnostics_resident(
+    inputs: &[crate::SourceInput<'_>],
+    embedded_std_from: Option<usize>,
+    parse_one: impl FnMut(
+        usize,
+        &crate::SourceInput<'_>,
+    ) -> Result<((String, String, bool), Program), Vec<Diagnostic>>,
+) -> Option<Result<Vec<Diagnostic>, DiagnosticSet>> {
+    incremental::try_reuse_or_update_inputs(inputs, true, embedded_std_from, parse_one)
 }
 
 fn build_std_template_inner(
@@ -5588,6 +5606,7 @@ fn build_std_template_inner(
         None,
         None,
         Some(&mut slot),
+        None,
         None,
     )
     .ok()?;
@@ -5611,6 +5630,7 @@ fn check_modules_collect(
     editor: Option<&mut EditorCheck>,
     embedded_std_from: Option<usize>,
     std_template_out: Option<&mut Option<std_template::StdCheckedTemplate>>,
+    source_inputs: Option<&[crate::SourceInput<'_>]>,
     mut multiline_candidates: Option<&mut Vec<crate::hints::MultilineCallCandidate>>,
 ) -> Result<CheckedModule, Diagnostic> {
     let check_time = std_template_out
@@ -5640,11 +5660,12 @@ fn check_modules_collect(
     if resident_eligible
         && let Some(fast) = incremental::try_reuse_or_update(
             modules,
+            source_inputs,
             warning_options,
             semantic.is_some(),
             capture.as_deref_mut(),
             opt_in_candidates,
-            editor.is_some(),
+            editor.as_ref().is_some_and(|editor| editor.want_copy_facts),
             contract_mode,
             embedded_std_from,
             parallelism,
@@ -8957,6 +8978,16 @@ fn check_modules_collect(
         warnings::collect_unchecked_unwraps(&functions, &root_sources, &names.constants, entry);
     let const_uses =
         constants::const_def_uses(&functions, &names.constants, &names.const_functions);
+    // Preserve pre-fold user function bodies for `ResidentSnapshot` so incremental
+    // `semantic::collect` keeps `const` and `const def` references that `constants::fold` rewrites.
+    let snap_semantic_user_fns: Vec<Option<CheckedFunction>> = if want_resident_snapshot {
+        functions
+            .iter()
+            .map(|f| (f.origin.module == ModuleOrigin::User).then(|| f.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut saved_constants = None;
     let mut statics = constants::fold_saving(
         &mut functions,
@@ -9354,6 +9385,7 @@ fn check_modules_collect(
     // PB08 O4(b): the call facts describe the bodies that the ownership check saw, which nothing
     // after it changes unless `lower_kernels` numbered device calls.
     if let Some(editor) = editor
+        && editor.want_copy_facts
         && !rewritten
     {
         editor.copy_facts = Some(facts.clone());
@@ -9404,8 +9436,19 @@ fn check_modules_collect(
                     let cloned = module.clone();
                     (cloned, Some(module))
                 };
+                let source_meta = source_inputs.map(|inputs| {
+                    incremental::SourceMeta::build(
+                        inputs,
+                        modules,
+                        user_count,
+                        warning_options,
+                        opt_in_candidates,
+                        contract_mode,
+                    )
+                });
                 let snap = Box::new(incremental::ResidentSnapshot {
                     module_hashes,
+                    source_meta,
                     user_programs: modules[..user_count]
                         .iter()
                         .map(|m| m.program.clone())
@@ -9426,6 +9469,7 @@ fn check_modules_collect(
                     asserts_by_decl,
                     trusted_by_id,
                     abstract_fns: snap_abstract_fns,
+                    semantic_user_fns: snap_semantic_user_fns,
                     name_uses,
                     fn_warnings: snap_fn_warnings,
                     fn_borrows: snap_fn_borrows,

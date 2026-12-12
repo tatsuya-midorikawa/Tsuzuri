@@ -518,6 +518,20 @@ pub(crate) fn take_analysis_snapshot<T: 'static>(key: &[u8; 32]) -> Option<Box<T
     })?
 }
 
+pub(crate) fn take_analysis_snapshot_matching<T: 'static>(
+    matches: impl Fn(&T) -> bool,
+) -> Option<([u8; 32], Box<T>)> {
+    with(|state| {
+        let pos = state
+            .analysis_snapshots
+            .iter()
+            .position(|(_, _, boxed)| boxed.downcast_ref::<T>().is_some_and(&matches))?;
+        let (key, bytes, boxed) = state.analysis_snapshots.remove(pos);
+        state.analysis_bytes = state.analysis_bytes.saturating_sub(bytes);
+        boxed.downcast::<T>().ok().map(|snap| (key, snap))
+    })?
+}
+
 pub(crate) fn put_analysis_snapshot<T: 'static>(key: [u8; 32], approx_bytes: u64, value: Box<T>) {
     with(|state| {
         if let Some(pos) = state

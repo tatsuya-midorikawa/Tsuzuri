@@ -618,6 +618,16 @@ pub(crate) fn is_opt_in(module: &str) -> bool {
     OPT_IN.iter().any(|opt_in| opt_in.module == module)
 }
 
+/// Whether editing one source from `before` to `after` leaves the project's opt-in std module
+/// set unchanged (PB40).
+pub(crate) fn same_opt_in_triggers(before: &str, after: &str) -> bool {
+    let left = sources_for([before]);
+    let right = sources_for([after]);
+    left.len() == right.len()
+        && left.iter().zip(&right).all(|((a, _), (b, _))| a == b)
+        && has_bracket_selector(before) == has_bracket_selector(after)
+}
+
 /// The embedded std sources that a program made of `texts` (its user sources)
 /// can reach, in load order: every module that is not opt-in, and the opt-in
 /// modules that the texts name directly or through another opt-in module.
