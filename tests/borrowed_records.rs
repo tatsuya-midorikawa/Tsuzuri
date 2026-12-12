@@ -1914,7 +1914,7 @@ def bad :: ref mut Holder -> unit = \h ->
     let local = "temp"
     let r = ref local
     match h with
-    | Box arr -> Array.write 0 (\() -> String.length r) arr
+    | Box arr -> Array.write 0 (\() -> String.len r) arr
     | Empty -> ()
 let mut h = Box [\() -> 0]
 bad (ref mut h)
@@ -1943,7 +1943,7 @@ def bad :: ref mut Slot -> unit = \h ->
     let local = "temp"
     let r = ref local
     match h with
-    | One p -> deref p = (\() -> String.length r)
+    | One p -> deref p = (\() -> String.len r)
     | Empty -> ()
 let mut h = One (\() -> 0)
 bad (ref mut h)
@@ -2444,7 +2444,7 @@ def lending_sum :: unit -> i64 = \() ->
             "union Tok { r } = Word of ref { r } [ubyte] | End\n\
              record Lex { r } { b: ref { r } [ubyte], done: bool }\n\
              instance Iterator<Lex, Tok> { fn next s = if s.done then Maybe.None else { s.done = true; let b = s.b; Maybe.Some (Tok.Word (ref b[0..])) } }\n\
-             def escape :: unit -> Tok = \\() -> { let hay = [1ubyte]; let mut it = Lex { b: ref hay, done: false }; Maybe.default_value Tok.End (Iterator.next (ref mut it)) }\n0",
+             def escape :: unit -> Tok = \\() -> { let hay = [1ubyte]; let mut it = Lex { b: ref hay, done: false }; Maybe.or Tok.End (Iterator.next (ref mut it)) }\n0",
             "E1013",
         ),
         // Mutating underlying buffer while iterator is live -> E1014.

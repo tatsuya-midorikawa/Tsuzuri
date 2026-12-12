@@ -14,13 +14,13 @@ fn types_and_opacity() {
     let valid = r#"
 def main :: unit -> i32 = \() ->
     let f: ref string -> Result<ZString, ZString.Error> = ZString.of
-    let g: ref ZString -> string = ZString.to_string
+    let g: ref ZString -> string = ZString.str
     let input = "hi"
     match f (ref input) with
-    | Result.Ok z -> g (ref z) |> String.length |> (\n -> n as i32)
+    | Result.Ok z -> g (ref z) |> String.len |> (\n -> n as i32)
     | Result.Error _ -> -1i32
 "#;
-    analyze(valid).expect("ZString.of and ZString.to_string types match");
+    analyze(valid).expect("ZString.of and ZString.str types match");
 
     for bad in [
         "def main :: unit -> i32 = \\() -> { let _z = ZString { units: [0i16u] }; 0i32 }\n",
@@ -204,9 +204,9 @@ fn wasm_rejects_ref_zstring_extern_while_pure_zstring_module_works() {
 export def check_z :: i64 -> i64
 fn check_z _x =
     let lit = ZString.literal "Tsuzuri"
-    let s = ZString.to_string lit
+    let s = ZString.str lit
     match ZString.of (ref s) with
-    | Result.Ok z -> (ZString.to_string (ref z)).length
+    | Result.Ok z -> (ZString.str (ref z)).length
     | Result.Error _ -> -1
 "#;
     let ok_mod = analyze(pure_wasm).unwrap();

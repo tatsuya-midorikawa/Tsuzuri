@@ -47,7 +47,7 @@ extern "TryOpenItem" def try_open_handle :: i64 -> Maybe<CopyHandle> * i32u
 def check_header :: i64 -> i64 = \x ->
     let (s, e1) = read_text x
     let (p, e2) = read_pair x
-    String.length (ref s) + p.a + (e1 as i64) + (e2 as i64)
+    String.len (ref s) + p.a + (e1 as i64) + (e2 as i64)
 "#;
     let module = analyze(accepted).expect("valid @last_error result shapes should check");
     let header = llvm::header(&module);

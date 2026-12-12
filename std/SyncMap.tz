@@ -28,7 +28,7 @@ def load :: (Hash<'k>, Eq<'k>, Copy<'v>, Send<'v>) => ref SyncMap<'k, 'v> -> ref
 /// ```tsuzuri run=5
 /// let map: SyncMap<i64, string> = SyncMap.create ()
 /// SyncMap.store (ref map) 1 "hello"
-/// match SyncMap.with_value (ref map) (ref 1) (\text -> String.length text) with
+/// match SyncMap.with_value (ref map) (ref 1) (\text -> String.len text) with
 /// | Maybe.Some length -> length
 /// | Maybe.None -> 0
 /// ```

@@ -406,7 +406,7 @@ budget 1
   const chainSource = `def pick :: i64 -> i64 -> Maybe<i64>
 fn pick state salt = if (state & 7) == 0 then None else Some (state ^ salt)
 ${Array.from({ length: chainCount }, (_, index) => `def step${index} :: i64 -> i64 -> i64
-fn step${index} state salt = Maybe.default_value (-1) (Maybe { let! a = pick (state + ${index}) salt; let! b = pick a salt; return a + b })`).join("\n")}
+fn step${index} state salt = Maybe.or (-1) (Maybe { let! a = pick (state + ${index}) salt; let! b = pick a salt; return a + b })`).join("\n")}
 export def chains :: i64 -> i64
 fn chains state = {
     let mut total = 0;
@@ -694,17 +694,17 @@ do! IO.writeln (a + b)
 def rec even_m :: i64 -> Maybe<i64> = \n -> if n == 0 then Some 1 else odd_m (n - 1)
 and odd_m :: i64 -> Maybe<i64> = \n -> if n == 0 then None else even_m (n - 1)
 export def parity_deep :: i64 -> i64
-fn parity_deep n = Maybe.default_value 0 (even_m n)
+fn parity_deep n = Maybe.or 0 (even_m n)
 def rec count_down :: i64 -> Maybe<i64>
 fn rec count_down n =
     if n == 0 then Some 7
     else Maybe.bind (\m -> count_down m) (Some (n - 1))
 export def bind_deep :: i64 -> i64
-fn bind_deep n = Maybe.default_value 0 (count_down n)
+fn bind_deep n = Maybe.or 0 (count_down n)
 def rec even_l :: i64 -> Maybe<i64> = \n -> if n == 0 then Some 1 else { let r = odd_l (n - 1); r }
 and odd_l :: i64 -> Maybe<i64> = \n -> if n == 0 then None else { let r = even_l (n - 1); r }
 export def parity_local_deep :: i64 -> i64
-fn parity_local_deep n = Maybe.default_value 0 (even_l n)
+fn parity_local_deep n = Maybe.or 0 (even_l n)
 def guard :: i64 -> (i64 -> Maybe<i64>) -> Maybe<i64>
 fn guard n k = if n < 0 then None else Maybe.bind k (Some (n - 1))
 def rec descend :: i64 -> Maybe<i64>
@@ -712,13 +712,13 @@ fn rec descend n =
     if n == 0 then Some 7
     else guard n (\m -> descend m)
 export def guard_deep :: i64 -> i64
-fn guard_deep n = Maybe.default_value 0 (descend n)
+fn guard_deep n = Maybe.or 0 (descend n)
 def rec self_local :: i64 -> Maybe<i64>
 fn rec self_local n =
     if n == 0 then Some 7
     else { let r = self_local (n - 1); r }
 export def self_local_deep :: i64 -> i64
-fn self_local_deep n = Maybe.default_value 0 (self_local n)
+fn self_local_deep n = Maybe.or 0 (self_local n)
 `);
     // The value of each export at depth 1e8: an even depth ends in `Some 1`, the others in `Some 7`.
     const tailCases = [["parity_deep", 1], ["bind_deep", 7], ["parity_local_deep", 1], ["guard_deep", 7], ["self_local_deep", 7]];

@@ -1390,7 +1390,7 @@ impl UnwrapTarget {
         match (function.module.as_str(), function.name.as_str()) {
             ("Maybe", "get") => Some(Self::MaybeGet),
             ("Result", "get") => Some(Self::ResultGet),
-            ("Result", "get_error") => Some(Self::ResultGetError),
+            ("Result", "err") => Some(Self::ResultGetError),
             _ => None,
         }
     }
@@ -1398,14 +1398,12 @@ impl UnwrapTarget {
     fn message(self) -> &'static str {
         match self {
             Self::MaybeGet => {
-                "'Maybe.get' traps on 'None'; match on the 'Maybe' or use 'Maybe.default_value' / 'Maybe.default_with'"
+                "'Maybe.get' traps on 'None'; match on the 'Maybe' or use 'Maybe.or' / 'Maybe.or_fn'"
             }
             Self::ResultGet => {
-                "'Result.get' traps on 'Error'; match on the 'Result', use 'Result { let! ... }', or use 'Result.default_value'"
+                "'Result.get' traps on 'Error'; match on the 'Result', use 'Result { let! ... }', or use 'Result.or'"
             }
-            Self::ResultGetError => {
-                "'Result.get_error' traps on 'Ok'; match on the 'Result' instead"
-            }
+            Self::ResultGetError => "'Result.err' traps on 'Ok'; match on the 'Result' instead",
         }
     }
 }

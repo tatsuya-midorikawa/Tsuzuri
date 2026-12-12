@@ -617,7 +617,7 @@ console.log("leaked " + await loaded.exports.leak(0n));
 fn run_e25_wasm _unused =
     let loopback = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
     let! bad_rp = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: true }) loopback
-    assert (Result.is_error (ref bad_rp))
+    assert (Result.is_err (ref bad_rp))
     let! bound = Net.bind_with (Net.ListenOptions { backlog: 256, reuse_port: false }) loopback
     let listener = Result.get bound
     let addr = Net.local_addr listener
@@ -725,7 +725,7 @@ fn run_e23_wasm _unused =
         | Result.Error _ -> assert false
     let! bad_u1 = Net.bind_unix ""
     let! bad_u2 = Net.bind_unix "a\\u0000b"
-    assert (Result.is_error (ref bad_u1) && Result.is_error (ref bad_u2))
+    assert (Result.is_err (ref bad_u1) && Result.is_err (ref bad_u2))
     let! _ = Net.close client
     let! _ = Net.close server
     let! _ = Net.close_listener listener

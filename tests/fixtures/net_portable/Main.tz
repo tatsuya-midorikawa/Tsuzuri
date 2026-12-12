@@ -31,7 +31,7 @@ fn read_text result =
 	| Result.Error error -> failure_text error
 
 def bytes_of :: ref string -> [ubyte]
-fn bytes_of text = Utf8String.to_bytes (Utf8String.from_string text)
+fn bytes_of text = Utf8String.to_bytes (Utf8String.of_str text)
 
 def pattern :: own i64 -> [ubyte]
 fn pattern count = Array.init count (\index -> (index % 256) as ubyte)
@@ -719,14 +719,14 @@ def main :: own unit -> i32 = \() ->
 	let! name = IO.readln ()
 	let! port_text = IO.readln ()
 	let! host_text = IO.readln ()
-	let case = Maybe.default_value "" name
-	let extra = Maybe.default_value "127.0.0.1" host_text
+	let case = Maybe.or "" name
+	let extra = Maybe.or "127.0.0.1" host_text
 	if case == "e23" || case == "e26" then
 		let dummy = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
 		do! run_case (ref case) dummy (ref extra)
 	else
-		let port: Maybe<i64> = Parse.parse (ref (Maybe.default_value "0" port_text))
-		match Net.parse_ip (Maybe.default_value 0 port) (ref extra) with
+		let port: Maybe<i64> = Parse.parse (ref (Maybe.or "0" port_text))
+		match Net.parse_ip (Maybe.or 0 port) (ref extra) with
 		| Maybe.None -> do! say "bad target"
 		| Maybe.Some address -> do! run_case (ref case) address (ref extra)
 	0

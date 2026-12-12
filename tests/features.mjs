@@ -3481,7 +3481,7 @@ const suites = {
       const kind = (x % 5n + 5n) % 5n;
       return kind === 0n ? x : kind === 1n ? x > 0n : kind === 2n ? `s${x}` : kind === 3n ? [x, x + 1n] : { x, y: -x };
     };
-    // Compact JSON as Json.to_utf8string writes it: no spaces, the fields of a derived record in declaration order,
+    // Compact JSON as Json.to_utf8 writes it: no spaces, the fields of a derived record in declaration order,
     // and no tag for the member of an anonymous union. The texts here need no escapes.
     const jsonOf = (value) => typeof value === "bigint" || typeof value === "boolean" ? `${value}`
       : typeof value === "string" ? `"${value}"`
@@ -4217,7 +4217,7 @@ const suites = {
       },
     };
   })(),
-  // D25: `Bytes.find_byte`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`.
+  // D25: `Bytes.find`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`.
   // Every expected checksum comes from the plain JavaScript searches below over the data of
   // tests/fixtures/bytes_search/Main.tz; with TSUZURI_TEST_WASM_SIMD=1 the WebAssembly builds read vectors too.
   bytes_search: (() => {
@@ -4285,7 +4285,7 @@ const suites = {
       traps: [],
       inspect(ir) {
         // Each search reads 16-byte vectors natively and has no bounds check, trap or allocation of its own.
-        for (const name of ["find_byte", "find_byte_from", "find_byte2", "find_byte3", "rfind_byte", "find_slice", "rfind_slice"]) {
+        for (const name of ["find", "find_from", "find_byte2", "find_byte3", "rfind", "find_sub", "rfind_sub"]) {
           const header = `@tz.builtin.Bytes.${name}(`;
           const body = ir.split("\n}\n").find((text) => text.includes(`define internal %"tz.union.Maybe.Maybe[i64]" ${header}`)) ?? "";
           assert.match(body, /load <16 x i8>, ptr %v\d+, align 1/, header);

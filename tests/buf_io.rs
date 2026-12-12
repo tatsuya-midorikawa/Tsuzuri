@@ -36,7 +36,7 @@ fn buf_io_static_contracts_borrow_safety_and_ir_reachability() {
 @no_alloc
 def pump_cursor :: ref mut BufIo.BufReader<BufIo.Cursor> -> ref mut [ubyte..] -> i64
 fn pump_cursor r dst =
-    let _ = BufIo.fill_buf r
+    let _ = BufIo.fill r
     let n0 = (BufIo.buffered r).length
     if n0 > 0 then BufIo.consume 1 r
     let _ = BufIo.fill_more r
@@ -51,7 +51,7 @@ fn pump_file r w src dst =
     let _ = BufIo.write_byte 65ubyte w
     let _ = BufIo.write_some src w
     let _ = BufIo.write_bytes src w
-    let pending = (BufIo.writer_buffered w).length
+    let pending = (BufIo.wlen w).length
     let _ = BufIo.flush w
     let _ = BufIo.read_exact dst r
     pending
@@ -78,13 +78,13 @@ fn check_entry = 0
         r#"
 export def parse_pair :: i64
 fn parse_pair =
-    let mut r = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok\r\n"))
+    let mut r = BufIo.reader_cap 8 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok\r\n"))
     let mut line: Vec<ubyte> = Vec.empty()
     let _ = BufIo.read_line 32 (ref mut line) (ref mut r)
     let out: Vec<ubyte> = Vec.empty()
-    let mut w = BufIo.writer_with_capacity 8 out
+    let mut w = BufIo.writer_cap 8 out
     let _ = BufIo.write_bytes (Vec.as_slice (ref line)) (ref mut w)
-    let final_vec = Result.get (BufIo.writer_into_inner w)
+    let final_vec = Result.get (BufIo.into_winner w)
     Vec.length (ref final_vec)
 "#,
     )
@@ -106,8 +106,8 @@ fn parse_pair =
         r#"
 def copy_line :: File.Handle -> File.Handle -> i64
 fn copy_line inp outp =
-    let mut r = BufIo.reader_with_capacity 64 inp
-    let mut w = BufIo.writer_with_capacity 64 outp
+    let mut r = BufIo.reader_cap 64 inp
+    let mut w = BufIo.writer_cap 64 outp
     let mut line: Vec<ubyte> = Vec.empty()
     let _ = BufIo.read_line 256 (ref mut line) (ref mut r)
     let _ = BufIo.write_bytes (Vec.as_slice (ref line)) (ref mut w)
@@ -131,16 +131,16 @@ fn entry_val =
     for (expected, bad) in [
         (
             "E1014",
-            "let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [1ubyte, 2ubyte])\n\
-             let _ = BufIo.fill_buf (ref mut r)\n\
+            "let mut r = BufIo.reader_cap 8 (BufIo.cursor [1ubyte, 2ubyte])\n\
+             let _ = BufIo.fill (ref mut r)\n\
              let slice = BufIo.buffered (ref r)\n\
              BufIo.consume 1 (ref mut r)\n\
              slice[0] as i64\n",
         ),
         (
             "E1014",
-            "let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [1ubyte, 2ubyte])\n\
-             let _ = BufIo.fill_buf (ref mut r)\n\
+            "let mut r = BufIo.reader_cap 8 (BufIo.cursor [1ubyte, 2ubyte])\n\
+             let _ = BufIo.fill (ref mut r)\n\
              let slice = BufIo.buffered (ref r)\n\
              let _ = BufIo.fill_more (ref mut r)\n\
              slice.length\n",
@@ -148,9 +148,9 @@ fn entry_val =
         (
             "E1014",
             "let out: Vec<ubyte> = Vec.empty()\n\
-             let mut w = BufIo.writer_with_capacity 8 out\n\
+             let mut w = BufIo.writer_cap 8 out\n\
              let _ = BufIo.write_byte 1ubyte (ref mut w)\n\
-             let slice = BufIo.writer_buffered (ref w)\n\
+             let slice = BufIo.wlen (ref w)\n\
              let _ = BufIo.flush (ref mut w)\n\
              slice.length\n",
         ),
@@ -174,12 +174,12 @@ fn entry_val =
     analyze(
         r#"
 def session :: File.Handle -> IO<i64> = \h -> IO {
-    let mut r = BufIo.reader_with_capacity 16 h
-    let mut w = BufIo.writer_with_capacity 16 h
+    let mut r = BufIo.reader_cap 16 h
+    let mut w = BufIo.writer_cap 16 h
     let! tick = IO.pure 1
     let _ = BufIo.write_byte (tick as ubyte) (ref mut w)
     let _ = BufIo.flush (ref mut w)
-    return BufIo.reader_capacity (ref r) + BufIo.writer_capacity (ref w)
+    return BufIo.rcap (ref r) + BufIo.wcap (ref w)
 }
 0
 "#,
@@ -279,7 +279,7 @@ test "read_exact across all chunk and buffer boundaries and UnexpectedEof" =
     let mut ok = true
     for cap in [1, 2, 3, 7, 8, 16, 64] do
         for step in [1, 2, 3, 5, 11, 32] do
-            let mut r = BufIo.reader_with_capacity cap (BufIo.chunked_cursor step (Array.copy (ref payload)))
+            let mut r = BufIo.reader_cap cap (BufIo.chunked_cursor step (Array.copy (ref payload)))
             let mut empty_dst: [ubyte] = []
             let e0 = BufIo.read_exact (ref mut empty_dst[0 ..< 0]) (ref mut r)
             if !(is_ok_res (ref e0)) then ok = false
@@ -298,7 +298,7 @@ test "read_exact across all chunk and buffer boundaries and UnexpectedEof" =
             | Result.Error err -> if !(is_unexpected_eof (ref err)) then ok = false
             | Result.Ok _ -> ok = false
 
-    let mut short_r = BufIo.reader_with_capacity 4 (BufIo.chunked_cursor 2 [10ubyte, 20ubyte, 30ubyte])
+    let mut short_r = BufIo.reader_cap 4 (BufIo.chunked_cursor 2 [10ubyte, 20ubyte, 30ubyte])
     let mut need5 = Array.create 5 0ubyte
     match BufIo.read_exact (ref mut need5[0 ..< 5]) (ref mut short_r) with
     | Result.Error err -> if !(is_unexpected_eof (ref err)) then ok = false
@@ -310,7 +310,7 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
     let corpus = Utf8String.to_bytes u8"first\nsecond\r\n\n\r\na\rb\r\ntail-no-nl"
     for cap in [1, 2, 3, 4, 7, 16] do
         for step in [1, 2, 3, 5, 16] do
-            let mut r = BufIo.reader_with_capacity cap (BufIo.chunked_cursor step (Array.copy (ref corpus)))
+            let mut r = BufIo.reader_cap cap (BufIo.chunked_cursor step (Array.copy (ref corpus)))
             let mut line: Vec<ubyte> = Vec.empty()
             let mut got: Vec<string> = Vec.empty()
             while Result.get (BufIo.read_line 64 (ref mut line) (ref mut r)) do
@@ -322,14 +322,14 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
 
     // Pre-existing `\r` at end of `output` before `read_line` on `"\n"` must NOT be stripped.
     let mut pre: Vec<ubyte> = Vec.of_array [65ubyte, 13ubyte]
-    let mut r_lf = BufIo.reader_with_capacity 4 (BufIo.cursor [10ubyte])
+    let mut r_lf = BufIo.reader_cap 4 (BufIo.cursor [10ubyte])
     if !(Result.get (BufIo.read_line 16 (ref mut pre) (ref mut r_lf))) then ok = false
     if Vec.to_array pre != [65ubyte, 13ubyte] then ok = false
 
     // Unterminated final line ending with lone `\r` at EOF keeps the `\r`.
     let mut lone_cr: Vec<ubyte> = Vec.empty()
     let exp_cr = [88ubyte, 13ubyte]
-    let mut r_cr = BufIo.reader_with_capacity 4 (BufIo.chunked_cursor 1 [88ubyte, 13ubyte])
+    let mut r_cr = BufIo.reader_cap 4 (BufIo.chunked_cursor 1 [88ubyte, 13ubyte])
     if !(Result.get (BufIo.read_line 16 (ref mut lone_cr) (ref mut r_cr))) then ok = false
     if !(slices_eq (Vec.as_slice (ref lone_cr)) (ref exp_cr)) then ok = false
     if Result.get (BufIo.read_line 16 (ref mut lone_cr) (ref mut r_cr)) then ok = false
@@ -338,7 +338,7 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
     let big_body = Array.init 10000 (\i -> (65 + (i % 26)) as ubyte)
     let big_tail = [13ubyte, 10ubyte, 90ubyte, 10ubyte]
     let big_wire = Array.append (ref big_body) (ref big_tail)
-    let mut r_big = BufIo.reader_with_capacity 64 (BufIo.chunked_cursor 17 big_wire)
+    let mut r_big = BufIo.reader_cap 64 (BufIo.chunked_cursor 17 big_wire)
     let mut out_big: Vec<ubyte> = Vec.empty()
     if !(Result.get (BufIo.read_line 10002 (ref mut out_big) (ref mut r_big))) then ok = false
     if !(slices_eq (Vec.as_slice (ref out_big)) (ref big_body)) then ok = false
@@ -350,7 +350,7 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
 
     // LimitExceeded boundary: delimiter at index 5 requires 6 bytes; max_bytes = 5 appends 5 bytes,
     // returns LimitExceeded, and leaves the delimiter (`\n`) and rest intact in the reader.
-    let mut r_lim = BufIo.reader_with_capacity 4 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"12345\nok\n"))
+    let mut r_lim = BufIo.reader_cap 4 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"12345\nok\n"))
     let mut out_lim: Vec<ubyte> = Vec.empty()
     let exp_12345 = [49ubyte, 50ubyte, 51ubyte, 52ubyte, 53ubyte]
     let exp_nl = [10ubyte]
@@ -368,7 +368,7 @@ test "read_until and read_line: CRLF, LF, split CRLF, pre-filled Vec, large line
 
     // max_bytes = 0 returns LimitExceeded on non-empty stream (consuming 0 bytes) and Ok 0 at EOF;
     // max_bytes < 0 returns InvalidInput.
-    let mut r_zero = BufIo.reader_with_capacity 4 (BufIo.cursor [65ubyte])
+    let mut r_zero = BufIo.reader_cap 4 (BufIo.cursor [65ubyte])
     let mut z_out: Vec<ubyte> = Vec.empty()
     match BufIo.read_until 10ubyte 0 (ref mut z_out) (ref mut r_zero) with
     | Result.Error err -> if !(is_limit_exceeded (ref err)) then ok = false
@@ -395,8 +395,8 @@ test "fill_more compaction and reader buffer state consistency across transient 
     let exp_hel = [72ubyte, 69ubyte, 76ubyte]
     let exp_el = [69ubyte, 76ubyte]
     let exp_ellor = [69ubyte, 76ubyte, 76ubyte, 79ubyte, 13ubyte]
-    let mut r = BufIo.reader_with_capacity 5 faulty
-    if Result.get (BufIo.fill_buf (ref mut r)) != 3 then ok = false
+    let mut r = BufIo.reader_cap 5 faulty
+    if Result.get (BufIo.fill (ref mut r)) != 3 then ok = false
     if !(slices_eq (BufIo.buffered (ref r)) (ref exp_hel)) then ok = false
     BufIo.consume 1 (ref mut r)
     match BufIo.fill_more (ref mut r) with
@@ -430,19 +430,19 @@ test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recov
         fail_on_call: -1,
         zero_on_call: -1
     }
-    let mut w1 = BufIo.writer_with_capacity 512 sink1
+    let mut w1 = BufIo.writer_cap 512 sink1
     let chunk3 = [65ubyte, 66ubyte, 67ubyte]
     let snap = Alloc.snapshot ()
     for _i in 0 ..< 100 do
         let wr = BufIo.write_bytes (ref chunk3) (ref mut w1)
         if !(is_ok_res (ref wr)) then ok = false
-    if (BufIo.writer_inner (ref w1)).calls != 0 then ok = false
-    if (BufIo.writer_buffered (ref w1)).length != 300 then ok = false
+    if (BufIo.winner (ref w1)).calls != 0 then ok = false
+    if (BufIo.wlen (ref w1)).length != 300 then ok = false
     let fl1 = BufIo.flush (ref mut w1)
     if !(is_ok_res (ref fl1)) then ok = false
     let used = Alloc.since snap
     if used.allocs != 0 || used.bytes != 0 then ok = false
-    let done1 = Result.get (BufIo.writer_into_inner w1)
+    let done1 = Result.get (BufIo.into_winner w1)
     if done1.calls != 1 || done1.flushes != 2 then ok = false
     if Vec.length (ref done1.written) != 300 then ok = false
 
@@ -455,22 +455,22 @@ test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recov
         fail_on_call: 2,
         zero_on_call: -1
     }
-    let mut w2 = BufIo.writer_with_capacity 16 sink2
+    let mut w2 = BufIo.writer_cap 16 sink2
     let ten = [0ubyte, 1ubyte, 2ubyte, 3ubyte, 4ubyte, 5ubyte, 6ubyte, 7ubyte, 8ubyte, 9ubyte]
     let exp_4_9 = [4ubyte, 5ubyte, 6ubyte, 7ubyte, 8ubyte, 9ubyte]
     let wr2 = BufIo.write_bytes (ref ten) (ref mut w2)
     if !(is_ok_res (ref wr2)) then ok = false
-    match BufIo.writer_into_inner w2 with
+    match BufIo.into_winner w2 with
     | Result.Ok _ -> ok = false
     | Result.Error (err, recovered) ->
         let os_e2 = BufIo.os_error (ref err)
         if !(Maybe.is_some (ref os_e2)) then ok = false
         let mut w_retry = recovered
-        if !(slices_eq (BufIo.writer_buffered (ref w_retry)) (ref exp_4_9)) then ok = false
+        if !(slices_eq (BufIo.wlen (ref w_retry)) (ref exp_4_9)) then ok = false
         let twenty = Array.init 20 (\i -> (10 + i) as ubyte)
         let wr2_more = BufIo.write_bytes (ref twenty) (ref mut w_retry)
         if !(is_ok_res (ref wr2_more)) then ok = false
-        let final_sink = Result.get (BufIo.writer_into_inner w_retry)
+        let final_sink = Result.get (BufIo.into_winner w_retry)
         if Vec.to_array final_sink.written != Array.init 30 (\i -> i as ubyte) then ok = false
 
     // WriteZero after a partial write compacts remaining bytes and surfaces WriteZero.
@@ -482,7 +482,7 @@ test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recov
         fail_on_call: -1,
         zero_on_call: 2
     }
-    let mut w3 = BufIo.writer_with_capacity 8 sink3
+    let mut w3 = BufIo.writer_cap 8 sink3
     let five = [10ubyte, 20ubyte, 30ubyte, 40ubyte, 50ubyte]
     let exp_three = [10ubyte, 20ubyte, 30ubyte]
     let wr3 = BufIo.write_bytes (ref five) (ref mut w3)
@@ -490,7 +490,7 @@ test "BufWriter coalescing, large bypass, partial writes, WriteZero, error recov
     match BufIo.flush (ref mut w3) with
     | Result.Error err -> if !(is_write_zero (ref err)) then ok = false
     | Result.Ok _ -> ok = false
-    let (inner3, unsent3) = BufIo.writer_into_parts w3
+    let (inner3, unsent3) = BufIo.into_wparts w3
     if !(slices_eq (Vec.as_slice (ref inner3.written)) (ref exp_three)) then ok = false
     if unsent3 != [40ubyte, 50ubyte] then ok = false
     Test.is_true ok

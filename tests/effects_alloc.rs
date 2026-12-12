@@ -73,7 +73,7 @@ fn new_array_is_alloc() {
 #[test]
 fn string_literal_read_in_place_is_not_alloc() {
     no_alloc("def f :: i64 -> i64 = \\n ->\n    let s = \"hello\"\n    s.length + n");
-    no_alloc("def f :: i64 -> bool = \\n -> String.starts_with \"he\" \"hello\"");
+    no_alloc("def f :: i64 -> bool = \\n -> String.has_pfx \"he\" \"hello\"");
 }
 
 #[test]

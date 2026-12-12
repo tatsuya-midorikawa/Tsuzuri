@@ -3,7 +3,7 @@
 //! one bounds check and one access. tests/features.mjs (`bytes`) runs them natively and on WebAssembly.
 //! C16: `Bytes.push_*` append one word to a `Vec<ubyte>`, the last argument; tests/features.mjs (`vec_extend_words`)
 //! runs them too.
-//! D25: `Bytes.find_byte`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`
+//! D25: `Bytes.find`, `find_byte_from`, `find_byte2`, `find_byte3`, `rfind_byte`, `find_slice` and `rfind_slice`
 //! search the bytes, the last argument, without a bounds check, a trap or an allocation; tests/fixtures/bytes_search
 //! compares them with references here and in tests/features.mjs (`bytes_search`).
 
@@ -11,13 +11,13 @@ use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, llvm};
 
 const SEARCHES: [&str; 7] = [
-    "find_byte",
-    "find_byte_from",
+    "find",
+    "find_from",
     "find_byte2",
     "find_byte3",
-    "rfind_byte",
-    "find_slice",
-    "rfind_slice",
+    "rfind",
+    "find_sub",
+    "rfind_sub",
 ];
 
 const WORDS: [(&str, &str); 6] = [
@@ -389,18 +389,18 @@ fn searches_take_the_bytes_last() {
     let source = "let xs: [ubyte] = [104, 101, 108, 108, 111, 13, 10]\n\
                   let crlf: [ubyte] = [13, 10]\n\
                   let fixed: [ubyte; 4] = FixedArray.init (\\i -> (i + 104) as ubyte)\n\
-                  let a = Bytes.find_byte 108 (ref xs) |> Maybe.default_value (-1)\n\
-                  let b = Bytes.find_byte_from 3 xs[2] (ref xs[1..]) |> Maybe.default_value (-1)\n\
-                  let c = ref xs |> Bytes.find_byte2 13 10 |> Maybe.default_value (-1)\n\
-                  let d = Bytes.find_byte3 1 2 105 fixed |> Maybe.default_value (-1)\n\
-                  let e = Bytes.rfind_byte 108 xs |> Maybe.default_value (-1)\n\
-                  let f = Bytes.find_slice (ref crlf) (ref xs) |> Maybe.default_value (-1)\n\
-                  let g = ref xs |> Bytes.rfind_slice (ref xs[2 ..< 4]) |> Maybe.default_value (-1)\n\
+                  let a = Bytes.find 108 (ref xs) |> Maybe.or (-1)\n\
+                  let b = Bytes.find_from 3 xs[2] (ref xs[1..]) |> Maybe.or (-1)\n\
+                  let c = ref xs |> Bytes.find_byte2 13 10 |> Maybe.or (-1)\n\
+                  let d = Bytes.find_byte3 1 2 105 fixed |> Maybe.or (-1)\n\
+                  let e = Bytes.rfind 108 xs |> Maybe.or (-1)\n\
+                  let f = Bytes.find_sub (ref crlf) (ref xs) |> Maybe.or (-1)\n\
+                  let g = ref xs |> Bytes.rfind_sub (ref xs[2 ..< 4]) |> Maybe.or (-1)\n\
                   a + b + c + d + e + f + g";
     analyze(source).unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
     for source in [
-        "pure def line_end :: ref [ubyte] -> i64\nfn line_end bytes = Maybe.default_value (-1) (Bytes.find_byte2 13 10 bytes)\nlet xs: [ubyte] = [1, 13]\nline_end (ref xs)",
-        "@no_alloc @no_copy @no_trap @terminates\ndef positions :: ref [ubyte] -> ref [ubyte] -> i64\nfn positions needle bytes =\n    let found = \\result -> Maybe.default_value (-1) result\n    found (Bytes.find_byte 1 bytes) + found (Bytes.find_byte_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind_byte 1 bytes) + found (Bytes.find_slice needle bytes) + found (Bytes.rfind_slice needle bytes)\nlet xs: [ubyte] = [1, 2, 3]\npositions (ref xs[1..]) (ref xs)",
+        "pure def line_end :: ref [ubyte] -> i64\nfn line_end bytes = Maybe.or (-1) (Bytes.find_byte2 13 10 bytes)\nlet xs: [ubyte] = [1, 13]\nline_end (ref xs)",
+        "@no_alloc @no_copy @no_trap @terminates\ndef positions :: ref [ubyte] -> ref [ubyte] -> i64\nfn positions needle bytes =\n    let found = \\result -> Maybe.or (-1) result\n    found (Bytes.find 1 bytes) + found (Bytes.find_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind 1 bytes) + found (Bytes.find_sub needle bytes) + found (Bytes.rfind_sub needle bytes)\nlet xs: [ubyte] = [1, 2, 3]\npositions (ref xs[1..]) (ref xs)",
     ] {
         analyze(source)
             .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -413,23 +413,20 @@ fn searches_take_the_bytes_last() {
 fn searches_reject_other_types_and_orders() {
     for (source, code) in [
         (
-            "let xs: [ubyte] = [1, 2]\nBytes.find_byte (ref xs) 1ubyte",
+            "let xs: [ubyte] = [1, 2]\nBytes.find (ref xs) 1ubyte",
             "E1003",
         ),
         (
-            "let xs: [ubyte] = [1, 2]\nBytes.find_byte 1i64 (ref xs)",
+            "let xs: [ubyte] = [1, 2]\nBytes.find 1i64 (ref xs)",
+            "E1003",
+        ),
+        ("let xs: [i8] = [1, 2]\nBytes.rfind 1 (ref xs)", "E1003"),
+        (
+            "let xs: [ubyte] = [1, 2]\nBytes.find_from 1i32 1 (ref xs)",
             "E1003",
         ),
         (
-            "let xs: [i8] = [1, 2]\nBytes.rfind_byte 1 (ref xs)",
-            "E1003",
-        ),
-        (
-            "let xs: [ubyte] = [1, 2]\nBytes.find_byte_from 1i32 1 (ref xs)",
-            "E1003",
-        ),
-        (
-            "let xs: [ubyte] = [1, 2]\nlet ns: [i64] = [1]\nBytes.find_slice (ref ns) (ref xs)",
+            "let xs: [ubyte] = [1, 2]\nlet ns: [i64] = [1]\nBytes.find_sub (ref ns) (ref xs)",
             "E1003",
         ),
         (
@@ -458,8 +455,8 @@ fn searches_reject_other_types_and_orders() {
 fn searches_lower_to_block_scans_without_checks() {
     let source = "def all :: ref [ubyte] -> ref [ubyte] -> i64\n\
                   fn all needle bytes =\n    \
-                  let found = \\result -> Maybe.default_value (-1) result\n    \
-                  found (Bytes.find_byte 1 bytes) + found (Bytes.find_byte_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind_byte 1 bytes) + found (Bytes.find_slice needle bytes) + found (Bytes.rfind_slice needle bytes)\n";
+                  let found = \\result -> Maybe.or (-1) result\n    \
+                  found (Bytes.find 1 bytes) + found (Bytes.find_from 2 1 bytes) + found (Bytes.find_byte2 1 2 bytes) + found (Bytes.find_byte3 1 2 3 bytes) + found (Bytes.rfind 1 bytes) + found (Bytes.find_sub needle bytes) + found (Bytes.rfind_sub needle bytes)\n";
     let module =
         analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
@@ -524,7 +521,7 @@ fn searches_lower_to_block_scans_without_checks() {
         assert!(!scalar.contains("@llvm.trap"), "{name}\n{scalar}");
     }
     // Two-Way: the maximal suffixes for both orders of the bytes, then the filter of the needle's first and last bytes.
-    for name in ["find_slice", "rfind_slice"] {
+    for name in ["find_sub", "rfind_sub"] {
         let text = body(&native, name);
         assert!(
             text.contains("icmp ult i8") && text.contains("icmp ugt i8"),
@@ -590,31 +587,31 @@ fn ascii_integer_functions_satisfy_types_effects_and_ir_contracts() {
 @no_alloc @no_copy @no_trap @terminates
 pure def check_parse :: ref [ubyte] -> i64
 fn check_parse bytes =
-    let a = Maybe.default_value 0 (Bytes.parse_i64_ascii bytes)
-    let b = Maybe.default_value 0i64u (Bytes.parse_u64_ascii bytes)
-    let c = Maybe.default_value 0i64u (Bytes.parse_u64_hex_ascii bytes)
-    let d = match Bytes.read_i64_ascii 0 bytes with | Maybe.Some (v, n) -> v + n | Maybe.None -> 0
-    let e = match Bytes.read_u64_ascii 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
-    let f = match Bytes.read_u64_hex_ascii 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
-    let g = Bytes.ascii_digits_i64 a + Bytes.ascii_digits_u64 b + Bytes.ascii_hex_digits_u64 c
+    let a = Maybe.or 0 (Bytes.parse_i64 bytes)
+    let b = Maybe.or 0i64u (Bytes.parse_u64 bytes)
+    let c = Maybe.or 0i64u (Bytes.parse_hex bytes)
+    let d = match Bytes.read_i64 0 bytes with | Maybe.Some (v, n) -> v + n | Maybe.None -> 0
+    let e = match Bytes.read_u64 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
+    let f = match Bytes.read_hex 0 bytes with | Maybe.Some (v, n) -> (v as i64) + n | Maybe.None -> 0
+    let g = Bytes.digits_i64 a + Bytes.digits_u64 b + Bytes.hex_digits c
     a + (b as i64) + (c as i64) + d + e + f + g
 
 @no_alloc @no_copy @terminates
 def check_write :: own i64 -> own i64u -> ref mut [ubyte..] -> i64
 fn check_write signed_val unsigned_val target =
-    let p1 = Bytes.write_i64_ascii 0 signed_val target
-    let p2 = Bytes.write_u64_ascii p1 unsigned_val target
-    let p3 = Bytes.write_u64_hex_lower_ascii p2 unsigned_val target
-    Bytes.write_u64_hex_upper_ascii p3 unsigned_val target
+    let p1 = Bytes.put_i64 0 signed_val target
+    let p2 = Bytes.put_u64 p1 unsigned_val target
+    let p3 = Bytes.put_hex p2 unsigned_val target
+    Bytes.put_hex_up p3 unsigned_val target
 
 export def entry :: own i64 -> i64
 fn entry seed =
     let mut buf = new [ubyte](80, \_ -> 48ubyte)
     let p = check_write seed (seed as i64u) (ref mut buf)
-    let p_pipe = ref mut buf |> Bytes.write_u64_hex_upper_ascii 0 (seed as i64u)
+    let p_pipe = ref mut buf |> Bytes.put_hex_up 0 (seed as i64u)
     let fixed: [ubyte; 4] = FixedArray.init (\_ -> 49ubyte)
-    let from_fixed = Bytes.parse_i64_ascii fixed |> Maybe.default_value 0
-    let from_slice = ref buf[0 ..< 1] |> Bytes.parse_i64_ascii |> Maybe.default_value 0
+    let from_fixed = Bytes.parse_i64 fixed |> Maybe.or 0
+    let from_slice = ref buf[0 ..< 1] |> Bytes.parse_i64 |> Maybe.or 0
     let leading = Int.leading_zeros (seed as i64u)
     p + p_pipe + from_fixed + from_slice + check_parse (ref buf) + leading
 "#;
@@ -648,31 +645,28 @@ fn entry seed =
     // Wrong argument order, wrong slice/integer types, private writers, and `@no_trap` on writers are rejected.
     for (bad, code) in [
         (
-            "let mut buf: [ubyte] = [0, 0]\nBytes.write_i64_ascii (ref mut buf) 0 1\n0",
+            "let mut buf: [ubyte] = [0, 0]\nBytes.put_i64 (ref mut buf) 0 1\n0",
+            "E1003",
+        ),
+        ("let xs: [ubyte] = [49]\nBytes.read_i64 (ref xs) 0", "E1003"),
+        (
+            "let xs: [ubyte] = [49]\nBytes.put_u64 0 1i64u (ref xs)\n0",
             "E1003",
         ),
         (
-            "let xs: [ubyte] = [49]\nBytes.read_i64_ascii (ref xs) 0",
+            "let mut buf: [ubyte] = [0, 0]\nBytes.put_u64 0 1 (ref mut buf)\n0",
             "E1003",
         ),
         (
-            "let xs: [ubyte] = [49]\nBytes.write_u64_ascii 0 1i64u (ref xs)\n0",
-            "E1003",
-        ),
-        (
-            "let mut buf: [ubyte] = [0, 0]\nBytes.write_u64_ascii 0 1 (ref mut buf)\n0",
-            "E1003",
-        ),
-        (
-            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_i64_ascii 0 1 b\n0",
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.put_i64 0 1 b\n0",
             "E1031",
         ),
         (
-            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_u64_ascii 0 1i64u b\n0",
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.put_u64 0 1i64u b\n0",
             "E1031",
         ),
         (
-            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.write_u64_hex_lower_ascii 0 1i64u b\n0",
+            "@no_trap\ndef w :: ref mut [ubyte..] -> i64\nfn w b = Bytes.put_hex 0 1i64u b\n0",
             "E1031",
         ),
         (
@@ -706,24 +700,24 @@ test "Bytes ASCII parse, read, digits, and write allocate 0 blocks" =
     let s_stream = Utf8String.to_bytes u8"x=-42;u=1024;h=fFf!"
     let mut buf = new [ubyte](64, \_ -> 0ubyte)
     let start = Alloc.snapshot ()
-    let p_min = Bytes.parse_i64_ascii (ref s_min)
-    let p_max = Bytes.parse_i64_ascii (ref s_max)
-    let p_umax = Bytes.parse_u64_ascii (ref s_umax)
-    let p_hex = Bytes.parse_u64_hex_ascii (ref s_hex)
-    let r_i = Bytes.read_i64_ascii 2 (ref s_stream)
-    let r_u = Bytes.read_u64_ascii 8 (ref s_stream)
-    let r_h = Bytes.read_u64_hex_ascii 15 (ref s_stream)
-    let d_i = Bytes.ascii_digits_i64 (-9223372036854775808)
-    let d_u = Bytes.ascii_digits_u64 18446744073709551615i64u
-    let d_h = Bytes.ascii_hex_digits_u64 18446744073709551615i64u
-    let n1 = Bytes.write_i64_ascii 0 (-9223372036854775808) (ref mut buf)
-    let n2 = Bytes.write_u64_ascii n1 18446744073709551615i64u (ref mut buf)
-    let n3 = Bytes.write_u64_hex_lower_ascii n2 3735928559i64u (ref mut buf)
-    let n4 = Bytes.write_u64_hex_upper_ascii n3 3735928559i64u (ref mut buf)
-    let round_min = Bytes.parse_i64_ascii (ref buf[0 ..< n1])
-    let round_umax = Bytes.parse_u64_ascii (ref buf[n1 ..< n2])
-    let round_lo = Bytes.parse_u64_hex_ascii (ref buf[n2 ..< n3])
-    let round_hi = Bytes.parse_u64_hex_ascii (ref buf[n3 ..< n4])
+    let p_min = Bytes.parse_i64 (ref s_min)
+    let p_max = Bytes.parse_i64 (ref s_max)
+    let p_umax = Bytes.parse_u64 (ref s_umax)
+    let p_hex = Bytes.parse_hex (ref s_hex)
+    let r_i = Bytes.read_i64 2 (ref s_stream)
+    let r_u = Bytes.read_u64 8 (ref s_stream)
+    let r_h = Bytes.read_hex 15 (ref s_stream)
+    let d_i = Bytes.digits_i64 (-9223372036854775808)
+    let d_u = Bytes.digits_u64 18446744073709551615i64u
+    let d_h = Bytes.hex_digits 18446744073709551615i64u
+    let n1 = Bytes.put_i64 0 (-9223372036854775808) (ref mut buf)
+    let n2 = Bytes.put_u64 n1 18446744073709551615i64u (ref mut buf)
+    let n3 = Bytes.put_hex n2 3735928559i64u (ref mut buf)
+    let n4 = Bytes.put_hex_up n3 3735928559i64u (ref mut buf)
+    let round_min = Bytes.parse_i64 (ref buf[0 ..< n1])
+    let round_umax = Bytes.parse_u64 (ref buf[n1 ..< n2])
+    let round_lo = Bytes.parse_hex (ref buf[n2 ..< n3])
+    let round_hi = Bytes.parse_hex (ref buf[n3 ..< n4])
     let used = Alloc.since start
     Test.is_true (
         used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
@@ -780,30 +774,30 @@ fn zero_copy_slice_ops_satisfy_types_effects_borrows_and_ir_contracts() {
 @no_alloc @no_copy @no_trap @terminates
 pure def parse_request { r } :: ref { r } [ubyte] -> Maybe<(ref [ubyte] * ref [ubyte])> { r }
 fn parse_request line =
-    let cleaned = Bytes.trim_ascii line
+    let cleaned = Bytes.trim line
     match Bytes.strip_prefix "GET "B cleaned with
     | Maybe.Some after_get ->
         match Bytes.strip_suffix " HTTP/1.1"B after_get with
         | Maybe.Some target -> Bytes.split_once " "B target
-        | Maybe.None -> Bytes.split_once_byte '?'B after_get
-    | Maybe.None -> Bytes.rsplit_once_byte '/'B cleaned
+        | Maybe.None -> Bytes.split_byte '?'B after_get
+    | Maybe.None -> Bytes.rsplit_byte '/'B cleaned
 
 @no_alloc @no_copy @no_trap @terminates
 pure def check_all :: ref [ubyte] -> ref [ubyte] -> i64
 fn check_all other bytes =
     let mut score = 0
-    if Bytes.starts_with other bytes then score = score + 1
-    if Bytes.ends_with other bytes then score = score + 2
-    if Bytes.eq_ignore_ascii_case other bytes then score = score + 4
-    if Bytes.starts_with_ignore_ascii_case other bytes then score = score + 8
-    let s1 = Bytes.trim_ascii_start bytes
-    let s2 = Bytes.trim_ascii_end bytes
-    let s3 = bytes |> Bytes.trim_ascii
+    if Bytes.has_pfx other bytes then score = score + 1
+    if Bytes.has_sfx other bytes then score = score + 2
+    if Bytes.eq_fold other bytes then score = score + 4
+    if Bytes.has_pfx_fold other bytes then score = score + 8
+    let s1 = Bytes.trim_start bytes
+    let s2 = Bytes.trim_end bytes
+    let s3 = bytes |> Bytes.trim
     let s4 = match Bytes.strip_prefix "ab"B bytes with | Maybe.Some rest -> rest.length | Maybe.None -> 0
     let s5 = match Bytes.strip_suffix "yz"B bytes with | Maybe.Some head -> head.length | Maybe.None -> 0
     let s6 = match Bytes.split_once "::"B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
-    let s7 = match Bytes.split_once_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
-    let s8 = match Bytes.rsplit_once_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
+    let s7 = match Bytes.split_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
+    let s8 = match Bytes.rsplit_byte ':'B bytes with | Maybe.Some (a, b) -> a.length + b.length | Maybe.None -> 0
     score + s1.length + s2.length + s3.length + s4 + s5 + s6 + s7 + s8
 
 export def entry :: own i64 -> i64
@@ -855,15 +849,15 @@ fn entry _seed =
         rest[..rest.find("\n}").unwrap()].to_owned()
     };
     for name in [
-        "starts_with",
-        "ends_with",
+        "has_pfx",
+        "has_sfx",
         "strip_prefix",
         "strip_suffix",
-        "trim_ascii_start",
-        "trim_ascii_end",
-        "trim_ascii",
-        "eq_ignore_ascii_case",
-        "starts_with_ignore_ascii_case",
+        "trim_start",
+        "trim_end",
+        "trim",
+        "eq_fold",
+        "has_pfx_fold",
     ] {
         for (label, ir) in [("native", &native), ("wasm", &wasm)] {
             let fn_ir = body(ir, name);
@@ -873,9 +867,9 @@ fn entry _seed =
             );
         }
     }
-    // `split_once_byte`, `rsplit_once_byte`, and `split_once` have only the unreachable default
+    // `split_byte`, `rsplit_byte`, and `split_once` have only the unreachable default
     // arm of the exhaustive `Maybe` tag switch and zero slice bounds checks (`icmp ule i64`).
-    for name in ["split_once_byte", "rsplit_once_byte", "split_once"] {
+    for name in ["split_byte", "rsplit_byte", "split_once"] {
         for (label, ir) in [("native", &native), ("wasm", &wasm)] {
             let fn_ir = body(ir, name);
             assert!(
@@ -885,11 +879,11 @@ fn entry _seed =
         }
     }
     for (label, ir) in [("native", &native), ("wasm", &wasm)] {
-        let eq_ir = body(ir, "eq_ignore_ascii_case");
+        let eq_ir = body(ir, "eq_fold");
         for expected in ["load <16 x i8>", "xor <16 x i8>"] {
             assert!(
                 eq_ir.contains(expected),
-                "{label} eq_ignore_ascii_case missing {expected}:\n{eq_ir}"
+                "{label} eq_fold missing {expected}:\n{eq_ir}"
             );
         }
         assert!(
@@ -897,7 +891,7 @@ fn entry _seed =
                 || (label == "wasm"
                     && eq_ir.contains("@tz.fn.$builtin.Simd.le.")
                     && ir.contains("icmp ule <16 x i8>")),
-            "{label} eq_ignore_ascii_case missing icmp ule <16 x i8>:\n{eq_ir}"
+            "{label} eq_fold missing icmp ule <16 x i8>:\n{eq_ir}"
         );
         assert!(
             ir.contains("@llvm.vector.reduce.and.v16i1"),
@@ -929,11 +923,11 @@ fn entry _seed =
             "E1013",
         ),
         (
-            "let xs: [ubyte] = [1, 2]\nBytes.split_once_byte (ref xs) 1ubyte",
+            "let xs: [ubyte] = [1, 2]\nBytes.split_byte (ref xs) 1ubyte",
             "E1003",
         ),
         (
-            "let xs: [ubyte] = [1, 2]\nBytes.rsplit_once_byte (ref xs) 1ubyte",
+            "let xs: [ubyte] = [1, 2]\nBytes.rsplit_byte (ref xs) 1ubyte",
             "E1003",
         ),
     ] {
@@ -988,18 +982,18 @@ test "split_once_byte, rsplit_once_byte, and split_once edge cases with 0 allocs
     let hdr = "Content-Length: 4096"B
     let start = Alloc.snapshot ()
     let ok_byte =
-        opt_none_pair (Bytes.split_once_byte ':'B (ref empty))
-        && opt_none_pair (Bytes.rsplit_once_byte ':'B (ref empty))
-        && pair_eq (Bytes.split_once_byte ':'B (ref single)) (ref empty) (ref empty)
-        && pair_eq (Bytes.rsplit_once_byte ':'B (ref single)) (ref empty) (ref empty)
-        && pair_eq (Bytes.split_once_byte ':'B (ref lead)) (ref empty) "abc"B
-        && pair_eq (Bytes.rsplit_once_byte ':'B (ref lead)) (ref empty) "abc"B
-        && pair_eq (Bytes.split_once_byte ':'B (ref trail)) "abc"B (ref empty)
-        && pair_eq (Bytes.rsplit_once_byte ':'B (ref trail)) "abc"B (ref empty)
-        && pair_eq (Bytes.split_once_byte ':'B (ref rep)) "a"B ":b"B
-        && pair_eq (Bytes.rsplit_once_byte ':'B (ref rep)) "a:"B "b"B
-        && opt_none_pair (Bytes.split_once_byte ':'B (ref miss))
-        && opt_none_pair (Bytes.rsplit_once_byte ':'B (ref miss))
+        opt_none_pair (Bytes.split_byte ':'B (ref empty))
+        && opt_none_pair (Bytes.rsplit_byte ':'B (ref empty))
+        && pair_eq (Bytes.split_byte ':'B (ref single)) (ref empty) (ref empty)
+        && pair_eq (Bytes.rsplit_byte ':'B (ref single)) (ref empty) (ref empty)
+        && pair_eq (Bytes.split_byte ':'B (ref lead)) (ref empty) "abc"B
+        && pair_eq (Bytes.rsplit_byte ':'B (ref lead)) (ref empty) "abc"B
+        && pair_eq (Bytes.split_byte ':'B (ref trail)) "abc"B (ref empty)
+        && pair_eq (Bytes.rsplit_byte ':'B (ref trail)) "abc"B (ref empty)
+        && pair_eq (Bytes.split_byte ':'B (ref rep)) "a"B ":b"B
+        && pair_eq (Bytes.rsplit_byte ':'B (ref rep)) "a:"B "b"B
+        && opt_none_pair (Bytes.split_byte ':'B (ref miss))
+        && opt_none_pair (Bytes.rsplit_byte ':'B (ref miss))
     let ok_slice =
         opt_none_pair (Bytes.split_once "::"B (ref empty))
         && pair_eq (Bytes.split_once (ref empty) (ref empty)) (ref empty) (ref empty)
@@ -1032,18 +1026,18 @@ test "starts_with, ends_with, strip_prefix, strip_suffix, and trim_ascii with 0 
     let plain = "abc"B
     let start = Alloc.snapshot ()
     let ok_affix =
-        Bytes.starts_with (ref empty) (ref empty)
-        && Bytes.ends_with (ref empty) (ref empty)
-        && Bytes.starts_with (ref empty) (ref line)
-        && Bytes.ends_with (ref empty) (ref line)
-        && Bytes.starts_with "GET "B (ref line)
-        && !(Bytes.starts_with "POST "B (ref line))
-        && !(Bytes.starts_with "GET /catalog HTTP/1.1!"B (ref line))
-        && Bytes.starts_with (ref line) (ref line)
-        && Bytes.ends_with "HTTP/1.1"B (ref line)
-        && !(Bytes.ends_with "HTTP/2"B (ref line))
-        && !(Bytes.ends_with "XGET /catalog HTTP/1.1"B (ref line))
-        && Bytes.ends_with (ref line) (ref line)
+        Bytes.has_pfx (ref empty) (ref empty)
+        && Bytes.has_sfx (ref empty) (ref empty)
+        && Bytes.has_pfx (ref empty) (ref line)
+        && Bytes.has_sfx (ref empty) (ref line)
+        && Bytes.has_pfx "GET "B (ref line)
+        && !(Bytes.has_pfx "POST "B (ref line))
+        && !(Bytes.has_pfx "GET /catalog HTTP/1.1!"B (ref line))
+        && Bytes.has_pfx (ref line) (ref line)
+        && Bytes.has_sfx "HTTP/1.1"B (ref line)
+        && !(Bytes.has_sfx "HTTP/2"B (ref line))
+        && !(Bytes.has_sfx "XGET /catalog HTTP/1.1"B (ref line))
+        && Bytes.has_sfx (ref line) (ref line)
         && opt_eq (Bytes.strip_prefix (ref empty) (ref empty)) (ref empty)
         && opt_eq (Bytes.strip_suffix (ref empty) (ref empty)) (ref empty)
         && opt_eq (Bytes.strip_prefix (ref empty) (ref line)) (ref line)
@@ -1059,21 +1053,21 @@ test "starts_with, ends_with, strip_prefix, strip_suffix, and trim_ascii with 0 
     let stripped_borrow = { let p: [ubyte] = [71, 69, 84, 32]; Bytes.strip_prefix (ref p) (ref line) }
     let ok_trim =
         opt_eq stripped_borrow "/catalog HTTP/1.1"B
-        && Bytes.trim_ascii (ref empty) == ref empty
-        && Bytes.trim_ascii_start (ref empty) == ref empty
-        && Bytes.trim_ascii_end (ref empty) == ref empty
-        && Bytes.trim_ascii (ref ws_all) == ref empty
-        && Bytes.trim_ascii_start (ref ws_all) == ref empty
-        && Bytes.trim_ascii_end (ref ws_all) == ref empty
-        && Bytes.trim_ascii (ref non_ws) == ref non_ws
-        && Bytes.trim_ascii_start (ref non_ws) == ref non_ws
-        && Bytes.trim_ascii_end (ref non_ws) == ref non_ws
-        && Bytes.trim_ascii (ref padded) == "a \tb"B
-        && Bytes.trim_ascii_start (ref lead_only) == "abc"B
-        && Bytes.trim_ascii_end (ref lead_only) == ref lead_only
-        && Bytes.trim_ascii_end (ref trail_only) == "abc"B
-        && Bytes.trim_ascii_start (ref trail_only) == ref trail_only
-        && Bytes.trim_ascii (ref plain) == "abc"B
+        && Bytes.trim (ref empty) == ref empty
+        && Bytes.trim_start (ref empty) == ref empty
+        && Bytes.trim_end (ref empty) == ref empty
+        && Bytes.trim (ref ws_all) == ref empty
+        && Bytes.trim_start (ref ws_all) == ref empty
+        && Bytes.trim_end (ref ws_all) == ref empty
+        && Bytes.trim (ref non_ws) == ref non_ws
+        && Bytes.trim_start (ref non_ws) == ref non_ws
+        && Bytes.trim_end (ref non_ws) == ref non_ws
+        && Bytes.trim (ref padded) == "a \tb"B
+        && Bytes.trim_start (ref lead_only) == "abc"B
+        && Bytes.trim_end (ref lead_only) == ref lead_only
+        && Bytes.trim_end (ref trail_only) == "abc"B
+        && Bytes.trim_start (ref trail_only) == ref trail_only
+        && Bytes.trim (ref plain) == "abc"B
     let used = Alloc.since start
     Test.is_true (
         used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
@@ -1133,17 +1127,17 @@ test "256x256 byte-pair truth table across scalar and 16-byte SIMD lanes" =
             let bb = b as ubyte
             Array.write 0 ba (ref mut s1)
             Array.write 0 bb (ref mut s2)
-            if Bytes.eq_ignore_ascii_case (ref s1) (ref s2) != expected then
+            if Bytes.eq_fold (ref s1) (ref s2) != expected then
                 mismatches = mismatches + 1
-            if Bytes.starts_with_ignore_ascii_case (ref s1) (ref s2) != expected then
+            if Bytes.has_pfx_fold (ref s1) (ref s2) != expected then
                 mismatches = mismatches + 1
             // Exercise every SIMD lane 0..15 across the 65,536 pairs.
             let lane = (a + b) &&& 15
             Array.write lane ba (ref mut v1)
             Array.write lane bb (ref mut v2)
-            if Bytes.eq_ignore_ascii_case (ref v1) (ref v2) != expected then
+            if Bytes.eq_fold (ref v1) (ref v2) != expected then
                 mismatches = mismatches + 1
-            if Bytes.starts_with_ignore_ascii_case (ref v1) (ref v2) != expected then
+            if Bytes.has_pfx_fold (ref v1) (ref v2) != expected then
                 mismatches = mismatches + 1
             Array.write lane 65ubyte (ref mut v1)
             Array.write lane 97ubyte (ref mut v2)
@@ -1178,13 +1172,13 @@ test "lengths 0..=80 SIMD/tail boundaries and tricky non-letter pairs" =
     for len in 0 ..= 80 do
         let sa = ref a[0 ..< len]
         let sb = ref b[0 ..< len]
-        if !(Bytes.eq_ignore_ascii_case sa sb) then ok = false
-        if !(Bytes.starts_with_ignore_ascii_case sa sb) then ok = false
+        if !(Bytes.eq_fold sa sb) then ok = false
+        if !(Bytes.has_pfx_fold sa sb) then ok = false
         if len > 0 then
             let shorter = ref a[0 ..< len - 1]
-            if Bytes.eq_ignore_ascii_case shorter sb then ok = false
-            if !(Bytes.starts_with_ignore_ascii_case shorter sb) then ok = false
-            if Bytes.starts_with_ignore_ascii_case sb shorter then ok = false
+            if Bytes.eq_fold shorter sb then ok = false
+            if !(Bytes.has_pfx_fold shorter sb) then ok = false
+            if Bytes.has_pfx_fold sb shorter then ok = false
     // Inject single-byte mismatches at every position of lengths 1, 15, 16, 17, 31, 32, 33, 64, 80,
     // including the classic `| 0x20` false-match traps (`@`/`\``, `[`/`{`, `0xC1`/`0xE1`).
     let lengths = [1, 15, 16, 17, 31, 32, 33, 64, 80]
@@ -1196,18 +1190,18 @@ test "lengths 0..=80 SIMD/tail boundaries and tricky non-letter pairs" =
             // '@' (0x40) vs '`' (0x60)
             Array.write pos 64ubyte (ref mut a)
             Array.write pos 96ubyte (ref mut b)
-            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
-            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            if Bytes.eq_fold (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.has_pfx_fold (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
             // '[' (0x5B) vs '{' (0x7B)
             Array.write pos 91ubyte (ref mut a)
             Array.write pos 123ubyte (ref mut b)
-            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
-            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            if Bytes.eq_fold (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.has_pfx_fold (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
             // 0xC1 vs 0xE1 (non-ASCII differing by 0x20)
             Array.write pos 193ubyte (ref mut a)
             Array.write pos 225ubyte (ref mut b)
-            if Bytes.eq_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
-            if Bytes.starts_with_ignore_ascii_case (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
+            if Bytes.eq_fold (ref a[0 ..< len]) (ref b[0 ..< len]) then ok = false
+            if Bytes.has_pfx_fold (ref a[0 ..< len]) (ref b[0 ..< 80]) then ok = false
             Array.write pos saved_a (ref mut a)
             Array.write pos saved_b (ref mut b)
     let used = Alloc.since start

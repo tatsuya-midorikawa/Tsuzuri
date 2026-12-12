@@ -10,7 +10,7 @@ fn match_none =
 export def result_error :: i64
 fn result_error =
     let result: Result<i64, string> = Result { let! left: i64 = Error "left" and! right: i64 = Error "right"; return left + right }
-    (Result.get_error result).length
+    (Result.err result).length
 
 export def bind_return :: i64
 fn bind_return = Fused { let! value = 41; return value + 1 }

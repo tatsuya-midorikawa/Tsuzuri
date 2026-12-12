@@ -146,8 +146,8 @@ def contains_key :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \ke
 ///
 /// ```tsuzuri run=3%200
 /// let prices = Map.singleton "tea" 3
-/// let tea = Map.get "tea" prices |> Maybe.default_value 0
-/// let cake = Map.get "cake" prices |> Maybe.default_value 0
+/// let tea = Map.get "tea" prices |> Maybe.or 0
+/// let cake = Map.get "cake" prices |> Maybe.or 0
 /// $"{tea} {cake}"
 /// ```
 def get :: (Ord<'key>, Copy<'value>) => own 'key -> ref Map<'key, 'value> -> Maybe<'value> = \key map ->

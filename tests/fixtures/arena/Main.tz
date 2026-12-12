@@ -383,31 +383,31 @@ fn arena_cyclic_and_optional_chain =
         (a, b, c)
     }
     let cycle_sum = g[g[g[h0].direct].direct].weight + g[g[h2].direct].weight
-    let chain_hit = Maybe.default_value (-1) (g?[g?[h0]?.opt_next]?.weight)
-    let chain_end = Maybe.default_value 7 (g?[g?[g?[h1]?.opt_next]?.opt_next]?.weight)
-    let label_len = Maybe.default_value (-1) (g?[h1]?.label?.length)
+    let chain_hit = Maybe.or (-1) (g?[g?[h0]?.opt_next]?.weight)
+    let chain_end = Maybe.or 7 (g?[g?[g?[h1]?.opt_next]?.opt_next]?.weight)
+    let label_len = Maybe.or (-1) (g?[h1]?.label?.length)
     let mut foreign_g: Arena<CyclicStep> = Arena.empty()
     let foreign_h = Arena.reserve (ref mut foreign_g)
-    let stale_miss = Maybe.default_value 13 (g?[foreign_h]?.weight)
+    let stale_miss = Maybe.or 13 (g?[foreign_h]?.weight)
     let mut side = 0
     let none_arena = if side > 10 then Maybe.Some (ref g) else Maybe.None
-    let short_circuit = Maybe.default_value 5 (none_arena?[{ side = side + 100; h0 }]?.weight)
+    let short_circuit = Maybe.or 5 (none_arena?[{ side = side + 100; h0 }]?.weight)
     let some_arena: Maybe<ref Arena<CyclicStep>> = Maybe.Some (ref g)
-    let eval_once = Maybe.default_value (-1) (some_arena?[{ side = side + 1; h2 }]?.weight)
+    let eval_once = Maybe.or (-1) (some_arena?[{ side = side + 1; h2 }]?.weight)
     let arr = [11, 22, 33]
-    let arr_part = Maybe.default_value 0 arr?[1] + Maybe.default_value 4 arr?[-1] + Maybe.default_value 6 arr?[3]
+    let arr_part = Maybe.or 0 arr?[1] + Maybe.or 4 arr?[-1] + Maybe.or 6 arr?[3]
     let words = ["xy", "z"]
-    let words_part = Maybe.default_value 0 (words?[0]?.length) + Maybe.default_value 8 (words?[5]?.length)
+    let words_part = Maybe.or 0 (words?[0]?.length) + Maybe.or 8 (words?[5]?.length)
     let mut vec: Vec<i64> = Vec.empty()
     Vec.push 44 (ref mut vec)
-    let vec_part = Maybe.default_value 0 vec?[0] + Maybe.default_value 9 vec?[1]
+    let vec_part = Maybe.or 0 vec?[0] + Maybe.or 9 vec?[1]
     let lst = [|55, 66|]
-    let lst_part = Maybe.default_value 0 lst?[1] + Maybe.default_value 3 lst?[2]
+    let lst_part = Maybe.or 0 lst?[1] + Maybe.or 3 lst?[2]
     let mp = Map.insert "k" "hello" (Map.empty())
-    let mp_part = Maybe.default_value 0 (mp?["k"]?.length) + Maybe.default_value 2 (mp?["none"]?.length)
+    let mp_part = Maybe.or 0 (mp?["k"]?.length) + Maybe.or 2 (mp?["none"]?.length)
     let mut hm: HashMap<string, string> = HashMap.empty()
     let _prev = HashMap.insert_mut "k" "world!" (ref mut hm)
-    let hm_part = Maybe.default_value 0 (hm?["k"]?.length) + Maybe.default_value 1 (hm?["none"]?.length)
+    let hm_part = Maybe.or 0 (hm?["k"]?.length) + Maybe.or 1 (hm?["none"]?.length)
     cycle_sum + chain_hit + chain_end + label_len + stale_miss + short_circuit + eval_once + side * 1000 + arr_part + words_part + vec_part + lst_part + mp_part + hm_part
 
 def postfix_at_note :: i64 -> ref mut i64 -> unit = \digit trace -> deref trace = deref trace * 10 + digit
@@ -423,18 +423,18 @@ fn arena_postfix_at_lookup =
     }
     // Left-to-right walks: 30 + 10, then 20, then the None at the end of the chain, then "cde".
     let cycle_sum = h0@[g].direct@[g].direct@[g].weight + h2@[g].direct@[g].weight
-    let chain_hit = Maybe.default_value (-1) (h0?@[g]?.opt_next?@[g]?.weight)
-    let chain_end = Maybe.default_value 7 (h1?@[g]?.opt_next?@[g]?.opt_next?@[g]?.weight)
-    let label_len = Maybe.default_value (-1) (h1?@[g]?.label?.length)
+    let chain_hit = Maybe.or (-1) (h0?@[g]?.opt_next?@[g]?.weight)
+    let chain_end = Maybe.or 7 (h1?@[g]?.opt_next?@[g]?.opt_next?@[g]?.weight)
+    let label_len = Maybe.or (-1) (h1?@[g]?.label?.length)
     let mut foreign_g: Arena<CyclicStep> = Arena.empty()
     let foreign_h = Arena.reserve (ref mut foreign_g)
-    let stale_miss = Maybe.default_value 13 (foreign_h?@[g]?.weight)
+    let stale_miss = Maybe.or 13 (foreign_h?@[g]?.weight)
     // Key first, then container; a None key skips the container.
     let mut trace = 0
     let none_h: Maybe<Arena.Handle<CyclicStep>> = Maybe.None
-    let skipped = Maybe.default_value 5 (none_h?@[{ postfix_at_note 9 (ref mut trace); ref g }]?.weight)
+    let skipped = Maybe.or 5 (none_h?@[{ postfix_at_note 9 (ref mut trace); ref g }]?.weight)
     let some_h = Maybe.Some h2
-    let ordered = Maybe.default_value (-1) ({ postfix_at_note 1 (ref mut trace); some_h }?@[{ postfix_at_note 2 (ref mut trace); ref g }]?.weight)
+    let ordered = Maybe.or (-1) ({ postfix_at_note 1 (ref mut trace); some_h }?@[{ postfix_at_note 2 (ref mut trace); ref g }]?.weight)
     let plain = ({ postfix_at_note 3 (ref mut trace); h1 }@[{ postfix_at_note 4 (ref mut trace); ref g }]).weight
     let arr = [11, 22, 33]
     let built_in = { postfix_at_note 5 (ref mut trace); 2 }@[{ postfix_at_note 6 (ref mut trace); arr }]
@@ -445,12 +445,12 @@ fn arena_postfix_at_lookup =
     first.weight = first.weight + third.weight
     let places = h0@[g].weight + h1@[g].weight + h2@[g].weight
     let words = ["xy", "z"]
-    let safe = Maybe.default_value 0 (1?@[arr]) + Maybe.default_value 4 ((-1)?@[arr]) + Maybe.default_value 6 (3?@[arr]) + Maybe.default_value 0 (0?@[words]?.length)
+    let safe = Maybe.or 0 (1?@[arr]) + Maybe.or 4 ((-1)?@[arr]) + Maybe.or 6 (3?@[arr]) + Maybe.or 0 (0?@[words]?.length)
     let mp = Map.insert "k" "hello" (Map.empty())
     let mut hm: HashMap<string, string> = HashMap.empty()
     let _prev = HashMap.insert_mut "k" "world!" (ref mut hm)
     let counts = Map.insert "k" 5 (Map.empty())
-    let maps = "k"@[counts] + Maybe.default_value 0 ("k"?@[hm]?.length) + Maybe.default_value 2 ("none"?@[mp]?.length)
+    let maps = "k"@[counts] + Maybe.or 0 ("k"?@[hm]?.length) + Maybe.or 2 ("none"?@[mp]?.length)
     cycle_sum + chain_hit + chain_end + label_len + stale_miss + skipped + ordered + plain + built_in + places + safe + maps + trace * 10000
 
 record PipeBag { label: string, count: i64 }
@@ -479,17 +479,17 @@ fn arena_optional_pipe_and_topic =
     let walk = g?[h0]?.opt_next
         |?> g?[$]?.opt_next
         |?> g?[$]?.weight
-    let walked = Maybe.default_value (-1) walk
-    let ended = Maybe.default_value 7 (g?[h1]?.opt_next |?> g?[$]?.opt_next |?> $@[g].weight)
-    let lookup = Maybe.default_value (-1) (Maybe.Some h1 |?> $@[g].weight)
+    let walked = Maybe.or (-1) walk
+    let ended = Maybe.or 7 (g?[h1]?.opt_next |?> g?[$]?.opt_next |?> $@[g].weight)
+    let lookup = Maybe.or (-1) (Maybe.Some h1 |?> $@[g].weight)
     // Point-free stages: a function that returns Maybe is flattened, another result is wrapped.
-    let parsed = Maybe.default_value (-1) (Maybe.Some "4" |?> pipe_digit |?> (\n -> n + 8))
-    let rejected = Maybe.default_value 9 (Maybe.Some "42" |?> pipe_digit |?> (\n -> n + 8))
+    let parsed = Maybe.or (-1) (Maybe.Some "4" |?> pipe_digit |?> (\n -> n + 8))
+    let rejected = Maybe.or 9 (Maybe.Some "42" |?> pipe_digit |?> (\n -> n + 8))
     // A None value evaluates nothing to its right.
     let mut trace = 0
     let none_text: Maybe<string> = Maybe.None
-    let skipped = Maybe.default_value 5 (none_text |?> { postfix_at_note 9 (ref mut trace); pipe_digit $ })
-    let once = Maybe.default_value (-1) ({ postfix_at_note 1 (ref mut trace); Maybe.Some 3 } |?> { postfix_at_note 2 (ref mut trace); $ + $ })
+    let skipped = Maybe.or 5 (none_text |?> { postfix_at_note 9 (ref mut trace); pipe_digit $ })
+    let once = Maybe.or (-1) ({ postfix_at_note 1 (ref mut trace); Maybe.Some 3 } |?> { postfix_at_note 2 (ref mut trace); $ + $ })
     // The topic of an ordinary pipeline: any argument position, one evaluation, nested shadowing.
     let middle = 10 |> pipe_sub $ 3
     let last = 10 |> pipe_sub 3
@@ -498,10 +498,10 @@ fn arena_optional_pipe_and_topic =
     let inner_left = 5 |> ($ + 1 |> pipe_sub $ 2)
     // A lent payload stays lent, and an owned one moves into the stage.
     let bag = Maybe.Some (PipeBag { label: "hello", count: 4 })
-    let lent_length = Maybe.default_value 0 (pipe_label_length (ref bag))
+    let lent_length = Maybe.or 0 (pipe_label_length (ref bag))
     let lent_label = match pipe_label (ref bag) with | Maybe.Some text -> text.length | Maybe.None -> 0
-    let borrowed_argument = Maybe.default_value 0 ((ref bag) |?> pipe_count_of)
-    let moved = Maybe.default_value 0 (bag |?> $.count * 10)
+    let borrowed_argument = Maybe.or 0 ((ref bag) |?> pipe_count_of)
+    let moved = Maybe.or 0 (bag |?> $.count * 10)
     walked + ended + lookup + parsed + rejected + skipped + once + middle + last + squared + nested + inner_left + lent_length + lent_label + borrowed_argument + moved + trace * 10000
 
 record PipeLink { value: i64, next: Maybe<Rc<PipeLink>> }
@@ -514,7 +514,7 @@ def pipe_some :: ref Maybe<i64> -> bool = \m -> Maybe.is_some m
 
 def pipe_bang :: ref string -> string = \text -> text + "!"
 
-def pipe_text_length :: Maybe<string> -> i64 = \m -> Maybe.default_value 0 (m |?> $.length)
+def pipe_text_length :: Maybe<string> -> i64 = \m -> Maybe.or 0 (m |?> $.length)
 
 def pipe_shelf_top :: PipeShelf -> Maybe<i64> = \shelf -> shelf.top |?> $.label.length
 
@@ -537,30 +537,30 @@ fn arena_optional_pipe_lending =
     let text_argument = pipe_text_length ((ref text) |?> pipe_bang)
     // A field or an element that holds a Maybe is lent, and what holds it stays usable.
     let shelf = PipeShelf { top: Maybe.Some (PipeBag { label: "top", count: 9 }), tag: Maybe.Some 3, names: [Maybe.Some "ab", Maybe.None] }
-    let fields = Maybe.default_value 0 (pipe_shelf_top shelf) + Maybe.default_value 0 (pipe_shelf_count (ref shelf)) + Maybe.default_value 0 (shelf.tag |?> $ + 1) + Maybe.default_value 0 (shelf.names[0] |?> $.length) + Maybe.default_value 7 (shelf.names[1] |?> $.length)
+    let fields = Maybe.or 0 (pipe_shelf_top shelf) + Maybe.or 0 (pipe_shelf_count (ref shelf)) + Maybe.or 0 (shelf.tag |?> $ + 1) + Maybe.or 0 (shelf.names[0] |?> $.length) + Maybe.or 7 (shelf.names[1] |?> $.length)
     let mut shelves: Arena<PipeShelf> = Arena.empty()
     let h = Arena.insert (PipeShelf { top: Maybe.None, tag: Maybe.Some 3, names: [] }) (ref mut shelves)
-    let element = Maybe.default_value 0 (shelves[h].tag |?> $ * 2) + Maybe.default_value 5 (shelves[h].top |?> $.count)
+    let element = Maybe.or 0 (shelves[h].tag |?> $ * 2) + Maybe.or 5 (shelves[h].top |?> $.count)
     // A list of Rc links is walked without a closure; the topic itself is handed on as it is.
     let third = Rc.new (PipeLink { value: 30, next: Maybe.None })
     let second = Rc.new (PipeLink { value: 20, next: Maybe.Some third })
     let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some second }))
-    let walked = Maybe.default_value (-1) (pipe_third (ref first))
-    let ended = Maybe.default_value 7 ((ref first) |?> $.next |?> $.next |?> $.next |?> $.value)
+    let walked = Maybe.or (-1) (pipe_third (ref first))
+    let ended = Maybe.or 7 ((ref first) |?> $.next |?> $.next |?> $.next |?> $.value)
     let passed = match pipe_pass first with | Maybe.Some link -> link.value | Maybe.None -> 0
     let bag = PipeBag { label: "abc", count: 2 }
     let ref_label = match pipe_ref_label (Maybe.Some (ref bag)) with | Maybe.Some label -> label.length | Maybe.None -> 0
     let shared = Rc.new (Maybe.Some (PipeBag { label: "rc", count: 6 }))
-    let rc_count = Maybe.default_value 0 (pipe_rc_count (ref shared))
+    let rc_count = Maybe.or 0 (pipe_rc_count (ref shared))
     // A Maybe inside a Maybe is flattened whether it is lent or owned.
     let nested = Maybe.Some (Maybe.Some "four")
-    let lent_nested = Maybe.default_value 0 ((ref nested) |?> $ |?> $.length)
-    let owned_nested = Maybe.default_value 0 (nested |?> $ |?> $.length)
+    let lent_nested = Maybe.or 0 ((ref nested) |?> $ |?> $.length)
+    let owned_nested = Maybe.or 0 (nested |?> $ |?> $.length)
     // The topic takes the postfix forms: `$[i]`, `$?[k]`, `$?.field`.
     let rows = Maybe.Some [[1, 2], [3, 4]]
-    let indexed = Maybe.default_value 0 ((ref rows) |?> $[1][0]) + Maybe.default_value 0 ((ref rows) |?> $?[1] |?> $?[1]) + Maybe.default_value 5 ((ref rows) |?> $?[9] |?> $?[0])
+    let indexed = Maybe.or 0 ((ref rows) |?> $[1][0]) + Maybe.or 0 ((ref rows) |?> $?[1] |?> $?[1]) + Maybe.or 5 ((ref rows) |?> $?[9] |?> $?[0])
     let wrapped = Maybe.Some (Maybe.Some (PipeBag { label: "w", count: 8 }))
-    let optional_field = Maybe.default_value 0 ((ref wrapped) |?> $?.count)
+    let optional_field = Maybe.or 0 ((ref wrapped) |?> $?.count)
     // The stages after `do!` take `|?>` and `$` too.
     let built = Maybe {
         let! n = Maybe.Some 5
@@ -568,7 +568,7 @@ fn arena_optional_pipe_lending =
         do! Maybe.Some n |> pipe_sub $ 1 |> ignore $
         return n + 1
     }
-    as_argument + text_argument * 1000 + fields + element + walked + ended + passed + ref_label + rc_count + lent_nested + owned_nested + indexed + optional_field + Maybe.default_value 0 built
+    as_argument + text_argument * 1000 + fields + element + walked + ended + passed + ref_label + rc_count + lent_nested + owned_nested + indexed + optional_field + Maybe.or 0 built
 
 record PipeLoud { name: string, drops: Arc<Atomic<i64>> }
 
@@ -631,7 +631,7 @@ fn arena_pipe_topic_place =
     let alive = Atomic.load (Arc.get (ref drops))
     let ended = { loud } |> pipe_peek $
     let dropped = Atomic.load (Arc.get (ref drops))
-    kept + field + shadowed + nested + captured + consumed + copied + rebound + Maybe.default_value 0 built + peeked + ended + alive * 100000 + dropped * 1000
+    kept + field + shadowed + nested + captured + consumed + copied + rebound + Maybe.or 0 built + peeked + ended + alive * 100000 + dropped * 1000
 
 record PipeGuard {r} { target: ref {r} string, n: i64 }
 
@@ -707,51 +707,51 @@ def ga05_verify_optional_pipe_compound_and_postfix_at :: unit -> unit = \() ->
     let mut bag = PipeBag { label: "m", count: 1 }
     let m = Maybe.Some (ref mut bag)
     let a = m |?> { $.count += 5; $.count }
-    assert (Maybe.default_value 0 a == 6)
+    assert (Maybe.or 0 a == 6)
     assert (bag.count == 6)
     let rows = Maybe.Some [["a", "bb"], ["ccc"]]
     let b = rows |?> (pipe_one ())@[$].length
-    assert (Maybe.default_value 0 b == 1)
+    assert (Maybe.or 0 b == 1)
 
     let mut bag2 = PipeBag { label: "m", count: 6 }
     let m2 = Maybe.Some (ref mut bag2)
     let a2 = m2 |?> { $.count += $.count; $.label += "x"; (deref $).count += 2; $.count + $.label.length }
     let a3 = m2 |?> $.count
-    assert (Maybe.default_value 0 a2 == 16)
-    assert (Maybe.default_value 0 a3 == 14)
+    assert (Maybe.or 0 a2 == 16)
+    assert (Maybe.or 0 a3 == 14)
     assert (bag2.count == 14 && bag2.label == "mx")
 
     let mut arr = [1, 2, 3]
     let ma = Maybe.Some (ref mut arr)
     let c = ma |?> { $[0] += 9; 0@[$] += 1; $[0] += $[1]; (pipe_one ())@[$] += 10; $[0] + $[1] }
-    assert (Maybe.default_value 0 c == 25)
+    assert (Maybe.or 0 c == 25)
     assert (arr[0] == 13 && arr[1] == 12)
 
     let mut n = 10
     let mn = Maybe.Some (ref mut n)
     let d = mn |?> { deref $ += 5; deref $ += deref $; deref $ }
-    assert (Maybe.default_value 0 d == 30 && n == 30)
+    assert (Maybe.or 0 d == 30 && n == 30)
 
     let holder = Maybe.Some (PipeRowsHolder { rows: [["a", "bb"], ["ccc"]] })
     let mut k = 1
-    assert (Maybe.default_value 0 (holder |?> (pipe_one ())@[$.rows].length) == 1)
-    assert (Maybe.default_value 0 (rows |?> k@[$].length) == 1)
-    assert (Maybe.default_value 0 (rows |?> { let r = ref ((pipe_one ())@[$]); r.length }) == 1)
+    assert (Maybe.or 0 (holder |?> (pipe_one ())@[$.rows].length) == 1)
+    assert (Maybe.or 0 (rows |?> k@[$].length) == 1)
+    assert (Maybe.or 0 (rows |?> { let r = ref ((pipe_one ())@[$]); r.length }) == 1)
     let mut sarr = ["a", "bb"]
     let ms = Maybe.Some (ref mut sarr)
-    assert (Maybe.default_value 0 (ms |?> { (pipe_one ())@[$] = "zzz"; (pipe_one ())@[$].length }) == 3)
+    assert (Maybe.or 0 (ms |?> { (pipe_one ())@[$] = "zzz"; (pipe_one ())@[$].length }) == 3)
     assert (sarr[1] == "zzz")
     let nested = Maybe.Some (Maybe.Some [["a", "bb"], ["ccc"]])
-    assert (Maybe.default_value 0 (nested |?> ($ |?> (pipe_one ())@[$].length)) == 1)
+    assert (Maybe.or 0 (nested |?> ($ |?> (pipe_one ())@[$].length)) == 1)
 
     let mut mut_bag = PipeBag { label: "q", count: 2 }
     let mut mut_m = Maybe.Some (ref mut mut_bag)
     let e1 = mut_m |?> { mut_m = Maybe.None; $.count += 5; $.count }
     assert (Maybe.is_none (ref mut_m))
-    assert (Maybe.default_value 0 e1 == 7 && mut_bag.count == 7)
+    assert (Maybe.or 0 e1 == 7 && mut_bag.count == 7)
     let mut mut_rows = Maybe.Some [["a", "bb"], ["ccc"]]
     let e2 = mut_rows |?> { mut_rows = Maybe.None; (pipe_one ())@[$].length }
-    assert (Maybe.default_value 0 e2 == 1 && Maybe.is_none (ref mut_rows))
+    assert (Maybe.or 0 e2 == 1 && Maybe.is_none (ref mut_rows))
     ()
 
 export def arena_immutable_pipe_places :: i64
@@ -783,46 +783,46 @@ fn arena_immutable_pipe_places =
     let ord_part = p1 + p2 + loop_sum + p3 + p4 + p5 + p6 + p7
 
     let m = Maybe.Some (PipeBag { label: "he" + "llo", count: 4 })
-    let o1 = Maybe.default_value 0 (m |?> pipe_count_of) +
-        Maybe.default_value 0 (m |?> pipe_pad_bag $ 10) +
-        Maybe.default_value 0 (m |?> $.count) +
-        Maybe.default_value 0 (m |?> $.label.length)
+    let o1 = Maybe.or 0 (m |?> pipe_count_of) +
+        Maybe.or 0 (m |?> pipe_pad_bag $ 10) +
+        Maybe.or 0 (m |?> $.count) +
+        Maybe.or 0 (m |?> $.label.length)
     let borrowed_lbl: Maybe<ref string> = m |?> (ref $.label)
     let o2 = match borrowed_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0
-    let o3 = Maybe.default_value 0 (m |?> {
+    let o3 = Maybe.or 0 (m |?> {
         let rec add_bag: i64 -> i64 = \extra -> $.label.length + extra;
         add_bag 6
     })
-    let o4 = Maybe.default_value 0 (m |?> { let m = 3; $.label.length + m })
-    let o5 = Maybe.default_value 0 (m |?> pipe_take_bag)
+    let o4 = Maybe.or 0 (m |?> { let m = 3; $.label.length + m })
+    let o5 = Maybe.or 0 (m |?> pipe_take_bag)
     let rows = Maybe.Some [[1, 2], [3, 4]]
-    let o6 = Maybe.default_value 0 (rows |?> $[1][0]) +
-        Maybe.default_value 0 (rows |?> $?[1] |?> $?[1]) +
-        Maybe.default_value 0 (rows |?> $.length)
+    let o6 = Maybe.or 0 (rows |?> $[1][0]) +
+        Maybe.or 0 (rows |?> $?[1] |?> $?[1]) +
+        Maybe.or 0 (rows |?> $.length)
     let tail = Rc.new (PipeLink { value: 20, next: Maybe.None })
     let first = Maybe.Some (Rc.new (PipeLink { value: 10, next: Maybe.Some tail }))
-    let o7 = Maybe.default_value 0 (first |?> $.next |?> $.value) +
-        Maybe.default_value 0 (first |?> $.value)
+    let o7 = Maybe.or 0 (first |?> $.next |?> $.value) +
+        Maybe.or 0 (first |?> $.value)
     let mut target = PipeBag { label: "mut", count: 1 }
     let m_ref_mut = Maybe.Some (ref mut target)
-    let o8_bumps = Maybe.default_value 0 (m_ref_mut |?> pipe_bump) + Maybe.default_value 0 (m_ref_mut |?> pipe_bump $)
+    let o8_bumps = Maybe.or 0 (m_ref_mut |?> pipe_bump) + Maybe.or 0 (m_ref_mut |?> pipe_bump $)
     let o8 = o8_bumps + target.count
     let maybes = [Maybe.Some (PipeBag { label: "xy", count: 2 }), Maybe.None]
     let mut view_sum = 0
     for elem in maybes do {
         let v_lbl: Maybe<ref string> = elem |?> $.label;
         view_sum = view_sum +
-            Maybe.default_value 0 (elem |?> pipe_count_of) +
-            Maybe.default_value 0 (elem |?> $.label.length) +
+            Maybe.or 0 (elem |?> pipe_count_of) +
+            Maybe.or 0 (elem |?> $.label.length) +
             (match v_lbl with | Maybe.Some t -> t.length | Maybe.None -> 0)
     }
     let nested = Maybe.Some (Maybe.Some ("ab" + "cd"))
-    let o9 = Maybe.default_value 0 (nested |?> ($ |?> $.length)) +
-        Maybe.default_value 0 (nested |?> $ |?> $.length)
+    let o9 = Maybe.or 0 (nested |?> ($ |?> $.length)) +
+        Maybe.or 0 (nested |?> $ |?> $.length)
     let mp = Maybe.Some (PipePair { a: "al" + "pha", b: "be" + "ta!" })
-    let o10 = Maybe.default_value 0 ((mp |?> $.a) |?> $.length)
+    let o10 = Maybe.or 0 ((mp |?> $.a) |?> $.length)
     let mut mut_m = Maybe.Some ("he" + "llo")
-    let o11 = Maybe.default_value 0 (mut_m |?> { mut_m = Maybe.None; $.length }) +
+    let o11 = Maybe.or 0 (mut_m |?> { mut_m = Maybe.None; $.length }) +
         (if Maybe.is_none (ref mut_m) then 1 else 0)
     let opt_part = o1 + o2 + o3 + o4 + o5 + o6 + o7 + o8 + view_sum + o9 + o10 + o11
 
@@ -837,9 +837,9 @@ fn arena_immutable_pipe_places =
     let n = 10
     let sh3 = n |> { let n = 99; $ + n }
     let m_sh = Maybe.Some (PipeBag { label: "he" + "llo", count: 4 })
-    let sh4 = Maybe.default_value 0 (m_sh |?> (\m_sh -> $.label.length + m_sh) 3)
+    let sh4 = Maybe.or 0 (m_sh |?> (\m_sh -> $.label.length + m_sh) 3)
     let nest = (s |> ($ |> pipe_pad $ 1)) + (s |> (pipe_len $ + (10 |> $ + 1))) + (10 |> ($ + (s |> pipe_len $))) + s.length
-    let do_res = Maybe.default_value 0 (Maybe {
+    let do_res = Maybe.or 0 (Maybe {
         let! v = Maybe.Some ("a" + "bc")
         do! Maybe.Some v |> pipe_len $ |> ignore
         do! Maybe.Some (Maybe.Some "xy") |?> pipe_len |> ignore

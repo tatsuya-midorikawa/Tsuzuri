@@ -29,7 +29,7 @@ private def first_nul :: ref string -> Maybe<i64> = \text ->
 ///
 /// ```tsuzuri run=Tsuzuri%201
 /// let ok = match ZString.of "Tsuzuri" with
-///     | Result.Ok z -> ZString.to_string (ref z)
+///     | Result.Ok z -> ZString.str (ref z)
 ///     | Result.Error _ -> "?"
 /// let bad = match ZString.of "a\0b" with
 ///     | Result.Ok _ -> -1
@@ -49,8 +49,8 @@ def of :: ref string -> Result<ZString, Error> = \text ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=hello
-/// ZString.to_string (ZString.literal "hello")
+/// ZString.str (ZString.literal "hello")
 /// ```
-def to_string :: ref ZString -> string = \zstring ->
+def str :: ref ZString -> string = \zstring ->
     let count = zstring.units.length - 1
-    String.from_code_units (Array.truncate count (ref zstring.units))
+    String.of_u16 (Array.truncate count (ref zstring.units))

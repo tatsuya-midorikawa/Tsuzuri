@@ -12,7 +12,7 @@ test "div ties to even" =
     Test.is_true (f2 1.00 / 3.00 == 0.33 && f2 2.00 / 3.00 == 0.67 && f2 (-2.00) / 3.00 == -0.67)
 
 test "exact helpers reject nonzero remainder" =
-    let ok = Fixed.div_exact (f2 1.00) 4.00 |> Maybe.default_value 0.00
+    let ok = Fixed.div_exact (f2 1.00) 4.00 |> Maybe.or 0.00
     let bad_div = Fixed.div_exact (f2 1.00) 3.00
     let bad_mul = Fixed.mul_exact (f2 0.15) 0.10
     Test.is_true (ok == 0.25 && Maybe.is_none (ref bad_div) && Maybe.is_none (ref bad_mul))

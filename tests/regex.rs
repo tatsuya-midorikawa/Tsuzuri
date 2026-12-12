@@ -367,7 +367,7 @@ fn same_spans a b =
         ok
 
 def pair_or :: Maybe<(i64 * i64)> -> (i64 * i64)
-fn pair_or m = Maybe.default_value (-1, -1) m
+fn pair_or m = Maybe.or (-1, -1) m
 
 def eq_pair :: (i64 * i64) -> (i64 * i64) -> bool
 fn eq_pair a b =

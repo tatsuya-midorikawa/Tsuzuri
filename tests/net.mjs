@@ -681,7 +681,7 @@ fn pr26_note side port call count result =
 def pr26_read_note :: ref string -> own i64 -> ref string -> own i64 -> own Net.TcpStream -> ref (Result<[ubyte], Os.Error>) -> unit
 fn pr26_read_note side port call count stream result =
     pr26_note side port call count result
-    if Result.is_error result then
+    if Result.is_err result then
         let mut found = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
         match Net.read_into stream (ref mut found[0..]) (Maybe.Some 0) with
         | Result.Ok length -> Debug.print (ref $"pr26: {side} port {port}: a read without waiting finds {length} bytes")
@@ -1540,7 +1540,7 @@ def main :: Array<string> -> i32 = \\args ->
     assert (expect_range held_in 4096 (size - 4096))
     WaitGroup.wait (ref wg_held)
     assert (Atomic.load (Arc.get (ref held_good)) == 1)
-    assert (Result.is_error (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
+    assert (Result.is_err (ref (Net.send_file held_out victim 0 10 (Maybe.Some 5000))))
     let! _ = File.close other
     let! _ = Net.close held_out
     let! _ = Net.close held_in
@@ -1607,7 +1607,7 @@ def main :: Array<string> -> i32 = \\args ->
         assert (Atomic.load (Arc.get (ref zero_good)) == 1)
         let! _ = File.close zero
         // The standard input of this run is a pipe, which has no offsets to read at.
-        assert (Result.is_error (ref (Net.send_file_unix uc (File.stdin ()) 0 10 (Maybe.Some 5000))))
+        assert (Result.is_err (ref (Net.send_file_unix uc (File.stdin ()) 0 10 (Maybe.Some 5000))))
     let! _ = Net.close_unix uc
     let! _ = Net.close_unix us
     let! _ = Net.close_unix_listener ul
@@ -1719,7 +1719,7 @@ def main :: Array<string> -> i32 = \\args ->
         let! excl1 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) loopback
         let l1 = Result.get excl1
         let! excl2 = Net.bind_with (Net.ListenOptions { backlog: 128, reuse_port: false }) (Net.local_addr l1)
-        assert (Result.is_error (ref excl2))
+        assert (Result.is_err (ref excl2))
         let! _ = Net.close_listener l1
         ()
     else
@@ -1876,17 +1876,17 @@ def main :: Array<string> -> i32 = \\args ->
     let! _nd = Net.set_nodelay stream true
 
     // Coalesce 100 6-byte commands in one 1024-byte BufWriter with zero steady-state allocations.
-    let mut bw = BufIo.writer_with_capacity 1024 stream
+    let mut bw = BufIo.writer_cap 1024 stream
     let cmd = Utf8String.to_bytes u8"PING\\r\\n"
     let w_snap = Alloc.snapshot ()
     for _i in 0 ..< 100 do
         let _ = BufIo.write_bytes (ref cmd) (ref mut bw)
     let _ = BufIo.flush (ref mut bw)
     let w_delta = Alloc.since w_snap
-    let _ = Result.get (BufIo.writer_into_inner bw)
+    let _ = Result.get (BufIo.into_winner bw)
 
     // Read trickled responses with a generous setup deadline, then switch to 30 ms for the deliberate timeout probe.
-    let mut br = BufIo.reader_with_capacity 16 (BufIo.tcp_with_timeout (Maybe.Some 5000) stream)
+    let mut br = BufIo.reader_cap 16 (BufIo.tcp_with_timeout (Maybe.Some 5000) stream)
     let mut line: Vec<ubyte> = Vec.with_capacity 128
     assert (Result.get (BufIo.read_line 64 (ref mut line) (ref mut br)) == true)
     assert (Vec.to_array line == [43ubyte, 80ubyte, 79ubyte, 78ubyte, 71ubyte])
@@ -1901,8 +1901,8 @@ def main :: Array<string> -> i32 = \\args ->
         assert (got > 0)
     let peek1 = BufIo.buffered (ref br)
     assert (peek1.length == 2 && peek1[0] == 80ubyte && peek1[1] == 65ubyte)
-    let raw_stream = BufIo.tcp_stream (deref (BufIo.reader_inner (ref br)))
-    deref (BufIo.reader_inner_mut (ref mut br)) = BufIo.tcp_with_timeout (Maybe.Some 30) raw_stream
+    let raw_stream = BufIo.tcp_stream (deref (BufIo.rinner (ref br)))
+    deref (BufIo.rinner_mut (ref mut br)) = BufIo.tcp_with_timeout (Maybe.Some 30) raw_stream
     let timed = BufIo.fill_more (ref mut br)
     match timed with
     | Result.Error err ->
@@ -1915,7 +1915,7 @@ def main :: Array<string> -> i32 = \\args ->
     // Switch inner timeout back to 5000 ms, signal peer to send "RT\\r\\n" + 4 binary bytes, and finish cleanly.
     let go_msg = u8"GO\\n"
     let _ = Net.write_slice raw_stream (Utf8String.as_bytes (ref go_msg)) (Maybe.Some 5000)
-    let deref_inner = BufIo.reader_inner_mut (ref mut br)
+    let deref_inner = BufIo.rinner_mut (ref mut br)
     deref deref_inner = BufIo.tcp_with_timeout (Maybe.Some 5000) raw_stream
     Vec.clear_mut (ref mut line)
     assert (Result.get (BufIo.read_line 32 (ref mut line) (ref mut br)) == true)

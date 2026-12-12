@@ -23,7 +23,7 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
     accepts(
         "let b = SmallBytes.of_utf8 u8\"+OK\"\n\
          let shared = Arc.new b\n\
-         tzroutine { let _n = SmallBytes.length (Arc.get (ref shared)) }\n\
+         tzroutine { let _n = SmallBytes.len (Arc.get (ref shared)) }\n\
          let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]\n\
          let shared_v = Arc.new v\n\
          tzroutine { let _m = SmallVec.length (Arc.get (ref shared_v)) }\n\
@@ -32,7 +32,7 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
     for source in [
         "let b = SmallBytes.empty()\nb.len",
         "let b = SmallBytes.empty()\nb.spilled",
-        "let b = SmallBytes.empty()\nlet other = { b with len = 1 }\nSmallBytes.length (ref other)",
+        "let b = SmallBytes.empty()\nlet other = { b with len = 1 }\nSmallBytes.len (ref other)",
         "let b = SmallBytes.empty()\nmatch b with | SmallBytes { heap = h, len = l, inline = i, spilled = s } -> l",
         "let v: SmallVec<i64, 4> = SmallVec.empty()\nv.len",
         "let v: SmallVec<i64, 4> = SmallVec.empty()\nv.spilled",
@@ -41,7 +41,7 @@ fn small_bytes_and_small_vec_are_opaque_noncopy_send_sync_and_opt_in() {
         rejects(source, "E1022");
     }
     for source in [
-        "let b = SmallBytes.of_utf8 u8\"hi\"\nlet c = b\nSmallBytes.length (ref b) + SmallBytes.length (ref c)",
+        "let b = SmallBytes.of_utf8 u8\"hi\"\nlet c = b\nSmallBytes.len (ref b) + SmallBytes.len (ref c)",
         "let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2]\nlet w = v\nSmallVec.length (ref v) + SmallVec.length (ref w)",
     ] {
         rejects(source, "E1012");
@@ -83,7 +83,7 @@ fn small_bytes_and_small_vec_enforce_borrow_safety() {
             "let b = SmallBytes.of_utf8 u8\"OK\"\n\
              let s = SmallBytes.as_slice (ref b)\n\
              let moved = b\n\
-             s.length + SmallBytes.length (ref moved)",
+             s.length + SmallBytes.len (ref moved)",
             "E1014",
         ),
         (
@@ -140,10 +140,10 @@ fn make_wrap id byte_len counter =
     DropWrap { id: id, payload: SmallBytes.of_slice (ref raw), vec: v, drops: Arc.share counter }
 
 test "SmallBytes inline and heap boundary transitions" =
-    eq (SmallBytes.inline_capacity()) 30
+    eq (SmallBytes.inline_cap()) 30
     let e = SmallBytes.empty()
-    eq (SmallBytes.length (ref e)) 0
-    eq (SmallBytes.capacity (ref e)) 30
+    eq (SmallBytes.len (ref e)) 0
+    eq (SmallBytes.cap (ref e)) 30
     eq (SmallBytes.is_empty (ref e)) true
     eq (SmallBytes.is_inline (ref e)) true
     eq (SmallBytes.as_slice (ref e)).length 0
@@ -153,9 +153,9 @@ test "SmallBytes inline and heap boundary transitions" =
     for n in [0, 1, 3, 15, 29, 30, 31, 32, 60, 100] do
         let raw = make_bytes n
         let sb = SmallBytes.of_slice (ref raw)
-        eq (SmallBytes.length (ref sb)) n
+        eq (SmallBytes.len (ref sb)) n
         eq (SmallBytes.is_inline (ref sb)) (n <= 30)
-        eq (SmallBytes.capacity (ref sb) >= n) true
+        eq (SmallBytes.cap (ref sb) >= n) true
         let s = SmallBytes.as_slice (ref sb)
         eq s.length n
         for i in 0 ..< n do
@@ -165,22 +165,22 @@ test "SmallBytes inline and heap boundary transitions" =
         eq (Maybe.is_none (ref (SmallBytes.get (-1) (ref sb)))) true
         eq (Maybe.is_none (ref (SmallBytes.get n (ref sb)))) true
 
-        let owned_sb = SmallBytes.of_bytes (Array.copy (ref raw))
+        let owned_sb = SmallBytes.of (Array.copy (ref raw))
         eq (SmallBytes.is_inline (ref owned_sb)) (n <= 30)
         eq (sb == owned_sb) true
         eq (Hash.hash (ref sb)) (Hash.hash (ref owned_sb))
         eq (Hash.hash (ref sb)) (Hash.hash (ref raw))
-        eq (SmallBytes.to_bytes owned_sb) raw
+        eq (SmallBytes.to_array owned_sb) raw
 
 test "SmallBytes push extend_slice pop set clear across inline-heap boundary" =
     let mut b = SmallBytes.empty()
     for i in 0 ..< 30 do
         SmallBytes.push_mut (i as ubyte) (ref mut b)
-    eq (SmallBytes.length (ref b)) 30
+    eq (SmallBytes.len (ref b)) 30
     eq (SmallBytes.is_inline (ref b)) true
     // 31st byte triggers spill seamlessly.
     SmallBytes.push_mut 30ubyte (ref mut b)
-    eq (SmallBytes.length (ref b)) 31
+    eq (SmallBytes.len (ref b)) 31
     eq (SmallBytes.is_inline (ref b)) false
     eq (SmallBytes.at 0 (ref b)) 0ubyte
     eq (SmallBytes.at 30 (ref b)) 30ubyte
@@ -189,11 +189,11 @@ test "SmallBytes push extend_slice pop set clear across inline-heap boundary" =
     for _k in 0 ..< 11 do
         let _p = SmallBytes.pop_mut (ref mut b)
         ()
-    eq (SmallBytes.length (ref b)) 20
+    eq (SmallBytes.len (ref b)) 20
     eq (SmallBytes.is_inline (ref b)) false
     let extra = [100ubyte, 101ubyte, 102ubyte, 103ubyte, 104ubyte]
     SmallBytes.extend_slice (ref extra) (ref mut b)
-    eq (SmallBytes.length (ref b)) 25
+    eq (SmallBytes.len (ref b)) 25
     eq (SmallBytes.at 20 (ref b)) 100ubyte
     eq (SmallBytes.at 24 (ref b)) 104ubyte
 
@@ -205,7 +205,7 @@ test "SmallBytes push extend_slice pop set clear across inline-heap boundary" =
     match SmallBytes.pop p with
     | (rest, Maybe.Some last) ->
         eq last 20ubyte
-        eq (SmallBytes.to_bytes rest) [11ubyte]
+        eq (SmallBytes.to_array rest) [11ubyte]
     | _ -> assert false
 
     // extend_slice staying inline, then spilling on a second call.
@@ -217,15 +217,15 @@ test "SmallBytes push extend_slice pop set clear across inline-heap boundary" =
     let pad = new [ubyte](25, \_ -> 65ubyte)
     SmallBytes.extend_slice (ref pad) (ref mut c)
     eq (SmallBytes.is_inline (ref c)) false
-    eq (SmallBytes.length (ref c)) 36
+    eq (SmallBytes.len (ref c)) 36
 
     // Binary safety: interior NUL and invalid UTF-8 bytes.
-    let invalid = SmallBytes.of_bytes [0ubyte, 255ubyte, 128ubyte]
+    let invalid = SmallBytes.of [0ubyte, 255ubyte, 128ubyte]
     eq (Maybe.is_none (ref (SmallBytes.to_utf8 (ref invalid)))) true
     eq (SmallBytes.at 1 (ref invalid)) 255ubyte
 
     SmallBytes.clear_mut (ref mut c)
-    eq (SmallBytes.length (ref c)) 0
+    eq (SmallBytes.len (ref c)) 0
     eq (SmallBytes.is_empty (ref c)) true
 
 test "SmallBytes Eq Ord Hash Display and HashMap key match identically across inline and spilled" =
@@ -240,7 +240,7 @@ test "SmallBytes Eq Ord Hash Display and HashMap key match identically across in
         let _p = SmallBytes.pop_mut (ref mut spilled_val)
         ()
     eq (SmallBytes.is_inline (ref spilled_val)) false
-    eq (SmallBytes.length (ref spilled_val)) 9
+    eq (SmallBytes.len (ref spilled_val)) 9
 
     eq (inline_val == spilled_val) true
     eq (inline_val != spilled_val) false
@@ -349,7 +349,7 @@ test "SmallBytes 0..=30 bytes and SmallVec inline operations perform zero heap a
         let a = SmallBytes.of_slice slice
         let mut b = SmallBytes.clone (ref a)
         assert (SmallBytes.is_inline (ref a))
-        assert (SmallBytes.length (ref a) == n)
+        assert (SmallBytes.len (ref a) == n)
         assert (a == b)
         assert (!(a < b))
         let h1 = Hash.hash (ref a)

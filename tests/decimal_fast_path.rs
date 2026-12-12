@@ -92,7 +92,7 @@ def math_ops :: d64 -> d64 -> d64 -> d64 = \a b c ->
 def hash_and_text :: d64 -> i64u = \x ->
     let s = $"{x} {x:.2f} {to_string x}"
     let parsed: Maybe<d64> = Parse.parse (ref s)
-    let v = Maybe.default_value 0.0d64 parsed
+    let v = Maybe.or 0.0d64 parsed
     Hash.hash (ref v)
 
 def casts :: i64 -> f64 -> d32 = \n f ->

@@ -110,7 +110,7 @@ fn keys count =
     let mut code = 0
     for key in Map.keys (ref ordered) do
         code = code * 10 + (match key with | Result.Ok n -> n + 1 | Result.Error n -> n + 3)
-    let none = Maybe.default_value (-1) (HashMap.get Maybe.None (ref hashed))
+    let none = Maybe.or (-1) (HashMap.get Maybe.None (ref hashed))
     HashMap.length (ref hashed) * 100000000 + (none + 1) * 100000 + code
 
 // The operators borrow their operands: an owned payload is still there to move after the comparison.
@@ -121,7 +121,7 @@ fn borrowed_operands =
     let failed: Result<string, string> = Result.Error ("ba" + "d")
     let ordered = failed > Result.Ok "zzz"
     let moved = text
-    (if same && ordered then 37 else 0) + (Maybe.get moved).length + (Result.get_error failed).length
+    (if same && ordered then 37 else 0) + (Maybe.get moved).length + (Result.err failed).length
 
 // Default of Maybe is None and needs no Default of the payload (a function type has none).
 export def defaults :: i64

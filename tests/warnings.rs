@@ -26,7 +26,7 @@ fn counts_moves_borrows_guards_and_captures_as_uses() {
     let diagnostics = warnings(
         "def consume :: string -> unit\nfn consume value = { let _ = value; () }\n\
         def moved :: string -> unit\nfn moved value = consume value\n\
-        def borrowed :: string -> i64\nfn borrowed value = String.length (ref value)\n\
+        def borrowed :: string -> i64\nfn borrowed value = String.len (ref value)\n\
         def guarded :: i64 -> i64\nfn guarded value = match 0 with | found when value > 0 -> found | _ -> 0\n\
         def captured :: i64 -> i64\nfn captured value = { let next = argument -> value + argument; next 1 }\n\
         def ignored :: i64 -> i64\nfn ignored _argument = { let _local = 1; 0 }",
@@ -669,7 +669,7 @@ let c = Some 30 |> Maybe.get
 let d = Array.sum (ref (Array.map Maybe.get (ref [Some 1, Some 2])))
 let ok_r: Result<i64, i64> = Result.Ok 5
 let err_r: Result<i64, i64> = Result.Error 6
-let e = Result.get ok_r + Result.get_error err_r
+let e = Result.get ok_r + Result.err err_r
 let f = generic_unwrap (Some 7) + (generic_unwrap (Some \"ab\")).length
 let g = DepLib::Helper.unwrap_dep (Some 8) + Maybe.get 9
 let _json = Json.encode (ref (Item { id: 1 }))
@@ -721,7 +721,7 @@ def run_all :: unit -> i64 = \\() ->
     let d = Array.sum (Array.map Maybe.get [Some 1, Some 2])
     let ok_r: Result<i64, i64> = Result.Ok 5
     let err_r: Result<i64, i64> = Result.Error 6
-    let e = Result.get ok_r + Result.get_error err_r
+    let e = Result.get ok_r + Result.err err_r
     let f = generic_unwrap (Some 7) + (generic_unwrap (Some \"ab\")).length
     let g = DepLib::Helper.unwrap_dep (Some 8) + CustomMaybe.get 9
     let _encoded = Json.encode (Item { id: 1 })
@@ -791,7 +791,7 @@ def run_all :: unit -> i64 = \\() ->
     );
 
     // With `--warn unwrap`, exactly the 8 root-package sites in `UseStd.tz` are reported once each:
-    // generic_unwrap (1), unused_generic (1), a, b, c, d, Result.get, Result.get_error (6) = 8 total.
+    // generic_unwrap (1), unused_generic (1), a, b, c, d, Result.get, Result.err (6) = 8 total.
     let warned = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
         .arg("check")
         .arg(&app)
@@ -828,7 +828,7 @@ def run_all :: unit -> i64 = \\() ->
         items[7]["message"]
             .as_str()
             .unwrap()
-            .contains("'Result.get_error' traps on 'Ok'")
+            .contains("'Result.err' traps on 'Ok'")
     );
 
     // `--deny-warnings` turns `--warn unwrap` into exit status 1.

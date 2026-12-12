@@ -538,7 +538,7 @@ total
         reaches_the_specialization_limit();
     }
 
-    /// D14: `Text.length "abc"` specializes the instance method of `string` and the `String.length` that it calls,
+    /// D14: `Text.length "abc"` specializes the instance method of `string` and the `String.len` that it calls,
     /// one more than the direct call; the `Text` class that every program loads costs nothing unused.
     #[test]
     fn a_text_method_costs_one_more_specialization_than_the_direct_call() {
@@ -556,9 +556,9 @@ total
             source
         };
         let total = SMALL.total;
-        let direct = program(total - 1, "String.length \"abc\"");
+        let direct = program(total - 1, "String.len \"abc\"");
         assert_eq!(analyze_within(&[("Main", &direct)]), Ok(()));
-        let one_too_many_direct = program(total, "String.length \"abc\"");
+        let one_too_many_direct = program(total, "String.len \"abc\"");
         assert_eq!(
             analyze_within(&[("Main", &one_too_many_direct)])
                 .unwrap_err()
@@ -739,7 +739,7 @@ def step_one :: i64 -> i64 = \n ->
     let d_sub: dyn Traits.Derived = Dyn.of (Meter { n: n })
     let d_base: dyn Traits.Base = Dyn.of d_sub
     let eq_ok = if pair_eq (n, 1) (n, 1) then 1 else 0
-    Traits.Base.base (ref d_base) + String.length (ref s) + String.length (ref (Display.display (ref u_arr))) + hold_guard n + eq_ok
+    Traits.Base.base (ref d_base) + String.len (ref s) + String.len (ref (Display.display (ref u_arr))) + hold_guard n + eq_ok
 
 def step_two :: i64 -> i64 = \n ->
     let m = apply_bin Add.add (Meter { n: n + 3 }) (Meter { n: 4 })
@@ -747,7 +747,7 @@ def step_two :: i64 -> i64 = \n ->
     let u_arr: [(i64 | string)] = [u]
     let d_sub: dyn Traits.Derived = Dyn.of (Meter { n: m.n })
     let d_base: dyn Traits.Base = Dyn.of d_sub
-    Traits.Base.base (ref d_base) + String.length (ref (Display.display (ref u_arr))) + hold_guard (n, true)
+    Traits.Base.base (ref d_base) + String.len (ref (Display.display (ref u_arr))) + hold_guard (n, true)
 
 def main :: unit -> i32 = \() ->
     ((step_one 10 + step_two 20) % 100) as i32

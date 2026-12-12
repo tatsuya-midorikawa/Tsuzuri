@@ -336,7 +336,7 @@ test "string literal, length, equality, search: no allocation" =
     let b = String.repeat 40 (ref unit_text)
     let start = Alloc.snapshot ()
     let literal = "hello"
-    let length = String.length (ref a) + String.length (ref literal)
+    let length = String.len (ref a) + String.len (ref literal)
     let same = a == b
     let found = String.contains (ref needle) (ref a)
     let used = Alloc.since start
@@ -349,7 +349,7 @@ test "to_string: one block of two bytes per digit" =
     let text = to_string 12345
     let used = Alloc.since start
     expect "to_string 12345" 1 0 0 10 used
-    assert (String.length (ref text) == 5)
+    assert (String.len (ref text) == 5)
 
 // Rule: repeat returns a new UTF-16 string: 10 x 40 code units x two bytes.
 test "String.repeat: one block of two bytes per character" =
@@ -358,7 +358,7 @@ test "String.repeat: one block of two bytes per character" =
     let text = String.repeat 40 (ref unit_text)
     let used = Alloc.since start
     expect "String.repeat" 1 0 0 800 used
-    assert (String.length (ref text) == 400)
+    assert (String.len (ref text) == 400)
 
 // Rule: interpolation allocates one result: (400+1+400) UTF-16 code units x two bytes.
 test "string interpolation: one block for the whole result" =
@@ -368,7 +368,7 @@ test "string interpolation: one block for the whole result" =
     let text = $"{a}-{a}"
     let used = Alloc.since start
     expect "interpolation" 1 0 0 1602 used
-    assert (String.length (ref text) == 801)
+    assert (String.len (ref text) == 801)
 
 // Rule: a consumed owned heap string on the left of + extends through realloc.
 // The three requests are 2 x (401+402+403) = 2412 bytes (stack-and-heap.md).
@@ -381,7 +381,7 @@ test "s = s + text on an owned string: realloc in place, no new block" =
     s = s + "z"
     let used = Alloc.since start
     expect "3 appends" 0 3 0 2412 used
-    assert (String.length (ref s) == 403)
+    assert (String.len (ref s) == 403)
 
 // Rule: trim returns a new UTF-16 string. 40 x 14 minus four outer spaces = 556 units.
 test "String.trim: one block for the trimmed text" =
@@ -391,7 +391,7 @@ test "String.trim: one block for the trimmed text" =
     let text = String.trim (ref a)
     let used = Alloc.since start
     expect "String.trim" 1 0 0 1112 used
-    assert (String.length (ref text) == 556)
+    assert (String.len (ref text) == 556)
 
 // --- records, unions, Rc, closures ---
 

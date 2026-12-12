@@ -27,7 +27,7 @@ def rename :: ref Hwnd -> ref string -> Result<i32, ZString.Error> = \hwnd text 
 def read_title :: ref Hwnd -> string = \hwnd ->
     let mut units: [i16u] = new [i16u](64, \_ -> 0i16u)
     let n = get_window_text hwnd (ref mut units)
-    String.from_code_units (Array.truncate (n as i64) (ref units))
+    String.of_u16 (Array.truncate (n as i64) (ref units))
 
 def main :: unit -> i32 = \() ->
     let hwnd = create_window ()

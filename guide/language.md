@@ -31,7 +31,7 @@ def main :: unit -> i32 = \() ->
 - `union Color = | Red | Rgb of i64 * i64 * i64`: one payload per case (a tuple for several); unions may be recursive.
 - `type Id = i64` is a transparent alias. `const LIMIT: i64 = 100` (`UPPER_SNAKE_CASE`) is compile-time.
 - `deriving (Eq, Ord, Display, Hash, Default)` follows a record or union; `Ord` needs `Eq`.
-- `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.default_value d m`, `Result.map_error f r`. `Maybe.get` traps on `None`.
+- `Maybe<'a>` (`Some x`/`None`), `Result<'a, 'e>` (`Ok x`/`Error e`), subject last: `Maybe.map f m`, `Maybe.bind f m`, `Maybe.or d m`, `Result.map_err f r`. `Maybe.get` traps on `None`.
 - There is no `let (a, b) = pair`: use `match` or a lambda pattern.
 
 ## Control flow and patterns

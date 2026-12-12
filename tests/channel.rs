@@ -109,7 +109,7 @@ fn checks_the_types_of_a_channel() {
 #[test]
 fn receives_with_for_until_the_channel_is_closed() {
     accepts(
-        "let ch: Channel<string> = Channel.make 2\nChannel.send ch \"a\"\nChannel.close ch\nlet mut total = 0i64\nfor text in ch do\n    if String.length text > 5 then\n        break\n    if String.length text == 0 then\n        continue\n    total = total + String.length text\nfor _again in ch do\n    total = total + 1\ntotal\n",
+        "let ch: Channel<string> = Channel.make 2\nChannel.send ch \"a\"\nChannel.close ch\nlet mut total = 0i64\nfor text in ch do\n    if String.len text > 5 then\n        break\n    if String.len text == 0 then\n        continue\n    total = total + String.len text\nfor _again in ch do\n    total = total + 1\ntotal\n",
     );
     // A borrowed channel and a temporary one.
     accepts(

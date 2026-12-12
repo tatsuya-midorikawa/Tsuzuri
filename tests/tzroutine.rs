@@ -67,7 +67,7 @@ fn formats_tzroutine() {
 fn checks_the_body_and_the_captures() {
     accepts("tzroutine { () }\n0\n");
     accepts("tzroutine {\n    do! IO.writeln \"x\"\n}\n0\n");
-    accepts("let s = \"a\"\ntzroutine {\n    let _n = String.length (ref s)\n}\n0\n");
+    accepts("let s = \"a\"\ntzroutine {\n    let _n = String.len (ref s)\n}\n0\n");
     accepts(
         "let shared = Arc.new (Atomic.create 0i64)\nlet mine = Arc.share (ref shared)\ntzroutine {\n    let _old = Atomic.fetch_add (Arc.get (ref mine)) 1i64\n}\nAtomic.load (Arc.get (ref shared))\n",
     );
@@ -92,7 +92,7 @@ fn checks_the_body_and_the_captures() {
         "E1013",
     );
     rejects(
-        "let s = \"abc\"\ntzroutine {\n    let _n = String.length (ref s)\n}\nString.length (ref s)\n",
+        "let s = \"abc\"\ntzroutine {\n    let _n = String.len (ref s)\n}\nString.len (ref s)\n",
         "E1012",
     );
     rejects("let mut n = 0\ntzroutine {\n    n = 1\n}\nn\n", "E1014");
@@ -126,7 +126,7 @@ fn a_tzroutine_captures_a_share_of_a_function() {
     accepts(
         "let shared = Arc.new (\\value -> value + 1)\nlet weak = Arc.downgrade (ref shared)\ntzroutine {\n    let _n = Arc.weak_count (ref shared)\n}\nmatch Arc.upgrade (ref weak) with\n    | Maybe.Some strong -> (deref (Arc.get (ref strong))) 1\n    | Maybe.None -> 0\n",
     );
-    const BORROWING: &str = "let text = \"abc\"\nlet borrowed = ref text\nlet shared = Arc.new (\\() -> String.length borrowed)\n";
+    const BORROWING: &str = "let text = \"abc\"\nlet borrowed = ref text\nlet shared = Arc.new (\\() -> String.len borrowed)\n";
     for capture in [
         "let mine = Arc.share (ref shared)\ntzroutine {\n    let _n = Arc.strong_count (ref mine)\n}\n0\n",
         "tzroutine {\n    let _n = Arc.strong_count (ref shared)\n}\n0\n",
@@ -156,7 +156,7 @@ fn a_tzroutine_captures_a_share_of_a_function() {
     );
     // A user function that copies a function value out of a reference keeps the borrow.
     rejects_with_kind(
-        "def copy_out :: ref (unit -> i64) -> (unit -> i64)\nfn copy_out f = deref f\nlet text = \"abc\"\nlet borrowed = ref text\nlet g = \\() -> String.length borrowed\nlet h = copy_out (ref g)\ntzroutine {\n    let _n = h ()\n}\n0\n",
+        "def copy_out :: ref (unit -> i64) -> (unit -> i64)\nfn copy_out f = deref f\nlet text = \"abc\"\nlet borrowed = ref text\nlet g = \\() -> String.len borrowed\nlet h = copy_out (ref g)\ntzroutine {\n    let _n = h ()\n}\n0\n",
         "E1013",
         "task_capture_retains_borrow",
     );
@@ -216,7 +216,7 @@ fn rejects_a_borrowing_owned_function(source: &str) {
 
 /// The head of a function that borrows a string it owns and makes `g`, a function value that
 /// captures the borrow (A30).
-const BORROWING_G: &str = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        do! IO.writeln $\"{String.length borrowed} {borrowed}\"\n    }\n";
+const BORROWING_G: &str = "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let g: unit -> unit = \\() -> {\n        do! IO.writeln $\"{String.len borrowed} {borrowed}\"\n    }\n";
 
 #[test]
 fn an_owned_function_from_a_function_value_holds_no_borrow() {
@@ -231,7 +231,7 @@ fn an_owned_function_from_a_function_value_holds_no_borrow() {
         "{BORROWING_G}    let root = Context.background ()\n    let ctx = Context.with_cancel root\n    let _after = Context.after_func ctx (Owned.function g)\n    ()\n\nspawn 4\n0\n"
     ));
     rejects_a_borrowing_owned_function(
-        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let group: ErrGroup<string> = ErrGroup.create ()\n    let g: unit -> Result<unit, string> = \\() ->\n        if String.length borrowed == 3 then Result.Error \"three\" else Result.Ok ()\n    ErrGroup.go group (Owned.function g)\n\nspawn 4\n0\n",
+        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let borrowed = ref text\n    let group: ErrGroup<string> = ErrGroup.create ()\n    let g: unit -> Result<unit, string> = \\() ->\n        if String.len borrowed == 3 then Result.Error \"three\" else Result.Ok ()\n    ErrGroup.go group (Owned.function g)\n\nspawn 4\n0\n",
     );
     // Made and never used: the check is where the owned function is made.
     rejects_a_borrowing_owned_function(&format!(
@@ -278,7 +278,7 @@ fn an_owned_function_from_a_function_value_holds_no_borrow() {
         "def hello :: unit -> unit = \\() -> {\n    do! IO.writeln \"hello\"\n}\nRoutine.go (Owned.function hello)\n0\n",
     );
     accepts(
-        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        do! IO.writeln $\"{String.length (ref text)} {text}\"\n    }\n    Routine.go (Owned.function g)\n\nspawn 4\n0\n",
+        "def spawn :: i64 -> unit\nfn spawn count =\n    let text = String.repeat count (ref \"abcdefgh\")\n    let g: unit -> unit = \\() -> {\n        do! IO.writeln $\"{String.len (ref text)} {text}\"\n    }\n    Routine.go (Owned.function g)\n\nspawn 4\n0\n",
     );
     accepts(
         "record Job { name: string, size: i64 }\ndef spawn :: i64 -> unit\nfn spawn size =\n    let job = Job { name: \"job\", size: size }\n    let g: unit -> unit = \\() -> {\n        do! IO.writeln $\"{job.name} {job.size}\"\n    }\n    Routine.go (g |> Owned.function)\n\nspawn 4\n0\n",
@@ -372,16 +372,16 @@ fn the_result_of_owned_call_borrows_only_its_input() {
     // A function that the owned function returns and that captures a copy outlives the owned
     // function.
     accepts(
-        "let text = String.repeat 4 (ref \"abcdefgh\")\nlet f = Owned.function (\\() -> {\n    let n = String.length (ref text);\n    \\() -> n\n})\nlet r = Owned.call (ref f) ()\nOwned.drop f\nr ()\n",
+        "let text = String.repeat 4 (ref \"abcdefgh\")\nlet f = Owned.function (\\() -> {\n    let n = String.len (ref text);\n    \\() -> n\n})\nlet r = Owned.call (ref f) ()\nOwned.drop f\nr ()\n",
     );
     // What the input lends still flows into the result: `f` is the caller's, so only `text` can
     // keep the result from leaving `keep`.
     rejects(
-        "def keep :: ref Owned.Function<ref string, ref string> -> ref string = \\f ->\n    let text = String.repeat 4 (ref \"abcdefgh\")\n    Owned.call f (ref text)\n\nlet f = Owned.function (\\(s: ref string) -> s)\nString.length (keep (ref f))\n",
+        "def keep :: ref Owned.Function<ref string, ref string> -> ref string = \\f ->\n    let text = String.repeat 4 (ref \"abcdefgh\")\n    Owned.call f (ref text)\n\nlet f = Owned.function (\\(s: ref string) -> s)\nString.len (keep (ref f))\n",
         "E1013",
     );
     accepts(
-        "def keep :: ref Owned.Function<ref string, ref string> -> ref string -> ref string = \\f s ->\n    Owned.call f s\n\nlet f = Owned.function (\\(s: ref string) -> s)\nlet t = \"abc\"\nString.length (keep (ref f) (ref t))\n",
+        "def keep :: ref Owned.Function<ref string, ref string> -> ref string -> ref string = \\f s ->\n    Owned.call f s\n\nlet f = Owned.function (\\(s: ref string) -> s)\nlet t = \"abc\"\nString.len (keep (ref f) (ref t))\n",
     );
     // `Owned.call (ref f)` alone is a function that borrows `f`.
     rejects(
@@ -395,8 +395,8 @@ fn the_result_of_owned_call_borrows_only_its_input() {
         "[ref text]",
         "Maybe.Some (ref text)",
         "(ref text, 1)",
-        "{\n    let b = ref text;\n    let g: unit -> i64 = \\() -> String.length b;\n    g\n}",
-        "\\() -> String.length (ref text)",
+        "{\n    let b = ref text;\n    let g: unit -> i64 = \\() -> String.len b;\n    g\n}",
+        "\\() -> String.len (ref text)",
     ] {
         let source = format!(
             "let text = String.repeat 4 (ref \"abcdefgh\")\nlet f = Owned.function (\\() -> {body})\nlet r = Owned.call (ref f) ()\nOwned.drop f\nr\n"
@@ -625,7 +625,7 @@ fn runtime_pieces_start_on_lines_of_their_own() {
     // that may wait or run long (TZ10). Everything that this loop reaches is a light function of
     // the runtime or an allocation: there is no check, and so no poll at all.
     let counted = accepts(
-        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for _ in 0 ..< n do\n        total = total + String.length (to_string 'x')\n    total\ngo (count 1000)\n",
+        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for _ in 0 ..< n do\n        total = total + String.len (to_string 'x')\n    total\ngo (count 1000)\n",
     );
     for entry in [llvm::Entry::Library, llvm::Entry::Console] {
         let ir = emit_strings(&counted, entry, llvm::StringForm::Utf16);
@@ -635,7 +635,7 @@ fn runtime_pieces_start_on_lines_of_their_own() {
     // The same loop over the text of integers, in a program that also prints with `Debug`: the
     // integer runtime comes right after the runtime of `Debug` (`debug.ll`) in both string forms.
     let debugged = accepts(
-        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for i in 0 ..< n do\n        total = total + String.length (to_string i)\n    total\nDebug.print (ref 1)\ngo (count 1000)\n",
+        "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for i in 0 ..< n do\n        total = total + String.len (to_string i)\n    total\nDebug.print (ref 1)\ngo (count 1000)\n",
     );
     for form in [llvm::StringForm::Utf16, llvm::StringForm::Compact] {
         for entry in [llvm::Entry::Library, llvm::Entry::Console] {

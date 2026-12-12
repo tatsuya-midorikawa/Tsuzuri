@@ -14,18 +14,18 @@ fn rejects(source: &str, code: &str) {
 fn standard_types_constructors_and_functions_need_no_user_modules() {
     for source in [
         "let x: Maybe<i64> = Some 1\nMaybe.get x",
-        "let x: Maybe<i64> = None\nMaybe.default_value 42 x",
+        "let x: Maybe<i64> = None\nMaybe.or 42 x",
         "let x: Result<i64, string> = Ok 42\nResult.get x",
-        "let x: Result<i64, string> = Error \"bad\"\nResult.default_value 42 x",
+        "let x: Result<i64, string> = Error \"bad\"\nResult.or 42 x",
         "Maybe.get (Maybe.map (n -> n + 1) (Some 41))",
         "Maybe.get (Maybe.filter (n -> *n > 0) (Some 42))",
-        "let r: Result<i64, string> = Result.map_error (s -> s + \"!\") (Error \"bad\")\nResult.get_error r",
+        "let r: Result<i64, string> = Result.map_err (s -> s + \"!\") (Error \"bad\")\nResult.err r",
         "Result.get (Maybe.to_result \"missing\" (Some 42))",
         "let r: Result<i64, string> = Ok 42\nMaybe.get (Result.to_maybe r)",
         "let r: Result<Maybe<i64>, string> = Ok (Some 42)\nMaybe.get (Result.get r)",
-        "let xs: [Maybe<i64>] = [None, Some 42]\nMaybe.default_value 0 xs[1]",
+        "let xs: [Maybe<i64>] = [None, Some 42]\nMaybe.or 0 xs[1]",
         "let constructor: i64 -> Maybe<i64> = Some\nMaybe.get (constructor 42)",
-        "let constructor: string -> Result<i64, string> = Error\nResult.get_error (constructor \"bad\")",
+        "let constructor: string -> Result<i64, string> = Error\nResult.err (constructor \"bad\")",
     ] {
         accepts(source);
     }

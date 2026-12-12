@@ -14,7 +14,7 @@ def shifted :: i64 -> ref [i64] -> [i64]
 fn shifted offset values = Array.map (\value -> value + offset) values
 
 def lengths :: ref [string] -> [i64]
-fn lengths texts = Array.mapr String.length texts
+fn lengths texts = Array.mapr String.len texts
 
 def sums :: ref [Monoids.Sum<i64>] -> Monoids.Sum<i64>
 fn sums values = Array.fold_monoid values

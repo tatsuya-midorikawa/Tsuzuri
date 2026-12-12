@@ -2121,7 +2121,7 @@ def compute :: i64 -> i64 = \\n ->
     let f = \\k -> k + Base[1]
     let pair = Pair { left: id (f n), right: id \"ok\" }
     let g = Guard { id: pair.left }
-    g.id + String.length pair.right
+    g.id + String.len pair.right
 ";
         let unreached_extra = "\
 def dead_one :: i64 -> i64 = \\x ->
@@ -2132,7 +2132,7 @@ def dead_one :: i64 -> i64 = \\x ->
     let _ = id [1i64, 2i64]
     let len = match u with
         | :? i64 as n -> n
-        | :? string as s -> String.length s
+        | :? string as s -> String.len s
     len + dg.value.left
 
 def dead_two :: string -> string = \\s ->

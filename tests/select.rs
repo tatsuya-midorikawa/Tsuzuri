@@ -153,7 +153,7 @@ fn types_select() {
 #[test]
 fn the_value_of_a_send_goes_into_the_select() {
     rejects(
-        "let a: Channel<string> = Channel.make 1\nlet text = \"abc\"\nselect\n| send text to a -> ()\n| default -> ()\nString.length text\n",
+        "let a: Channel<string> = Channel.make 1\nlet text = \"abc\"\nselect\n| send text to a -> ()\n| default -> ()\nString.len text\n",
         "E1012",
         "use_after_move",
     );
@@ -214,12 +214,12 @@ fn a_false_guard_skips_its_arm_for_ownership() {
     // The value of a guarded arm may not run, so what it gives back is not given back after the
     // select, and what it moves may be moved.
     rejects(
-        "let a: Channel<i64> = Channel.make 1\nlet mut text = \"abc\"\nlet moved = text\nlet off = String.length moved > 10\nselect\n| send { text = \"new\"; 1i64 } to a when off -> ()\n| default -> ()\nString.length text\n",
+        "let a: Channel<i64> = Channel.make 1\nlet mut text = \"abc\"\nlet moved = text\nlet off = String.len moved > 10\nselect\n| send { text = \"new\"; 1i64 } to a when off -> ()\n| default -> ()\nString.len text\n",
         "E1012",
         "use_after_move",
     );
     rejects(
-        "let a: Channel<string> = Channel.make 1\nlet text = \"abc\"\nlet on = String.length text > 1\nselect\n| send text to a when on -> ()\n| default -> ()\nString.length text\n",
+        "let a: Channel<string> = Channel.make 1\nlet text = \"abc\"\nlet on = String.len text > 1\nselect\n| send text to a when on -> ()\n| default -> ()\nString.len text\n",
         "E1012",
         "use_after_move",
     );

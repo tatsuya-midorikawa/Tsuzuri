@@ -908,7 +908,7 @@ pub(in crate::ownership) const RETENTION_EXTRA_CHECKS: usize = 1024;
 /// can hold the loans of. The body is checked as any body is, with a loan standing for each
 /// parameter's borrows from its caller, and the parameters whose loans reach its result (directly
 /// or as the parents of a loan in it) are retained. Signatures alone cannot tell `pass _key f = f`
-/// from `keep text = \() -> String.length text`; the specialized bodies can, so each instance of a
+/// from `keep text = \() -> String.len text`; the specialized bodies can, so each instance of a
 /// generic function has its own facts.
 ///
 /// The facts are the least fixed point over the call graph: every argument starts temporary and is
@@ -3753,7 +3753,7 @@ pub(in crate::ownership) struct OpaqueCalls {
 /// (`builtin_runs_arguments`: `Owned.call`, `Array.map`, `Mutex.with_lock`, `Parallel.*`, a host
 /// function that takes a callback) gets one that can run code, and when a collection made with
 /// `new` runs its initializer. The callee's environment counts as well (`environment`): a closure
-/// that captured a writer and a borrow (`\() -> w (\() -> String.length text)`) stores the borrow
+/// that captured a writer and a borrow (`\() -> w (\() -> String.len text)`) stores the borrow
 /// when it is called with `()`. In an abstract body, a method of a class whose receiver reaches a dyn
 /// value is opaque too. A type variable counts as neither a value that can run code nor one that
 /// holds loans, and a method of a class whose receiver is one as a named function, as in
@@ -3921,7 +3921,7 @@ pub(in crate::ownership) fn close_marks(marks: &mut [bool], edges: &[Vec<usize>]
 /// it was lifted from, does. Upward: `Array.map` runs the lambda that it makes (in `new`), whose
 /// body calls `transform`. Through calls: a body that calls such a function with all its arguments,
 /// one of which may hold loans and one of which can run code, may hand the first to the second
-/// (`fn pass w text = Array.iter w (ref [\() -> String.length text])` calls `Array.iter`, whose
+/// (`fn pass w text = Array.iter w (ref [\() -> String.len text])` calls `Array.iter`, whose
 /// body calls `w`). The least fixed points over these edges: the first vector counts the calls
 /// that only an environment makes opaque (`OpaqueCalls::environment`), the second does not.
 pub(in crate::ownership) fn opaque_bodies(

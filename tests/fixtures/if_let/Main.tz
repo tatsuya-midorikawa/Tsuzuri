@@ -60,7 +60,7 @@ fn anon_and_computations k =
                 do! IO.pure ()
             return x_or_zero k
         }
-    base + Maybe.default_value (- 9) m + CONST_HITS
+    base + Maybe.or (- 9) m + CONST_HITS
 
 def x_or_zero :: own i64 -> i64
 fn x_or_zero k = if k > 0 then k else 0

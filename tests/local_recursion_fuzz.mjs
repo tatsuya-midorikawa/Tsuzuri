@@ -251,7 +251,7 @@ function render(node) {
     case "apply": return `(apply1 (${node.f} ${render(node.a)}) ${render(node.b)})`;
     case "match": return `(match (${render(node.e)}) with | 0 -> (${render(node.a)}) | 1 -> (${render(node.b)}) | _ -> (${render(node.c)}))`;
     case "smatch": return `(match ${node.n} with | "${node.lit}" -> (${render(node.a)}) | _ -> (${render(node.b)}))`;
-    case "slen": return `(String.length (ref ${node.n}))`;
+    case "slen": return `(String.len (ref ${node.n}))`;
     case "alen": return `${node.n}.length`;
     case "aget": return `${node.n}[(${render(node.i)}) % ${node.len}i64]`;
     case "block": return `({ ${[...node.stmts.map(renderStatement), render(node.r)].join(" ")} })`;

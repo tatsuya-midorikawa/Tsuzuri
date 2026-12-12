@@ -103,24 +103,24 @@ fn implicit_arguments_cover_places_functions_and_pipelines() {
                         def add :: ref i64 -> i64 -> i64\nfn add r n = deref r + n\n";
     same_ir(&[
         &format!(
-            "{declarations}def f :: i64\nfn f = {{ let text = \"hello\"; let length = String.length; let count = apply length (ref text); let increment = add (ref count); increment (ref text |> length) }}"
+            "{declarations}def f :: i64\nfn f = {{ let text = \"hello\"; let length = String.len; let count = apply length (ref text); let increment = add (ref count); increment (ref text |> length) }}"
         ),
         &format!(
-            "{declarations}def f :: i64\nfn f = {{ let text = \"hello\"; let length = String.length; let count = apply length text; let increment = add count; increment (text |> length) }}"
+            "{declarations}def f :: i64\nfn f = {{ let text = \"hello\"; let length = String.len; let count = apply length text; let increment = add count; increment (text |> length) }}"
         ),
     ]);
     let declarations = "record Box { text: string }\n";
     same_ir(&[
         &format!(
-            "{declarations}def f :: i64\nfn f = {{ let box = Box {{ text: \"record\" }}; let array = [\"array\"]; let list = [|\"list\"|]; String.length (ref box.text) + String.length (ref array[0]) + String.length (ref list[0]) }}"
+            "{declarations}def f :: i64\nfn f = {{ let box = Box {{ text: \"record\" }}; let array = [\"array\"]; let list = [|\"list\"|]; String.len (ref box.text) + String.len (ref array[0]) + String.len (ref list[0]) }}"
         ),
         &format!(
-            "{declarations}def f :: i64\nfn f = {{ let box = Box {{ text: \"record\" }}; let array = [\"array\"]; let list = [|\"list\"|]; String.length box.text + String.length array[0] + String.length list[0] }}"
+            "{declarations}def f :: i64\nfn f = {{ let box = Box {{ text: \"record\" }}; let array = [\"array\"]; let list = [|\"list\"|]; String.len box.text + String.len array[0] + String.len list[0] }}"
         ),
     ]);
     same_ir(&[
-        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string ref text; String.length ref text + Utf8String.length ref bytes + copied.length + text.length }",
-        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string text; String.length text + Utf8String.length bytes + copied.length + text.length }",
+        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string ref text; String.len ref text + Utf8String.len ref bytes + copied.length + text.length }",
+        "def f :: i64\nfn f = { let text = \"\\u{1f600}\"; let bytes = u8\"\\u{1f600}\"; let copied = clone_string text; String.len text + Utf8String.len bytes + copied.length + text.length }",
     ]);
     same_ir(&[
         "def f :: i64\nfn f = { let text = \"lambda\"; (\\(value: ref string) -> value.length) (ref text) }",
@@ -171,15 +171,15 @@ fn implicit_arguments_preserve_inference_and_owned_parameters() {
     let identity = "def identity :: 'a -> 'a\nfn identity x = x\n";
     same_ir(&[
         &format!(
-            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; String.length (identity s) + s.length }}"
+            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; String.len (identity s) + s.length }}"
         ),
         &format!(
-            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; String.length (identity (ref s)) + s.length }}"
+            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; String.len (identity (ref s)) + s.length }}"
         ),
     ]);
     rejects(
         &format!(
-            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; let t = identity s; String.length t + s.length }}"
+            "{identity}def f :: i64\nfn f = {{ let s = \"text\"; let t = identity s; String.len t + s.length }}"
         ),
         "E1012",
         "moved",
@@ -470,11 +470,11 @@ fn explicit_ref_rvalue_promotes_to_statement_temporary() {
         ("let r = ref \"hello\"\nr.length", "E1013"),
         // Escaping a block or conditional branch.
         (
-            "let s = \"ok\"\nlet n = String.length (if true then ref (\"a\" + \"b\") else ref s)\nn",
+            "let s = \"ok\"\nlet n = String.len (if true then ref (\"a\" + \"b\") else ref s)\nn",
             "E1013",
         ),
         (
-            "let n = String.length ({ let p = \"a\"; ref (p + \"b\") })\nn",
+            "let n = String.len ({ let p = \"a\"; ref (p + \"b\") })\nn",
             "E1013",
         ),
         // A31 store escape into an outer local `Vec` or through a `ref mut` parameter.
@@ -493,16 +493,16 @@ fn explicit_ref_rvalue_promotes_to_statement_temporary() {
              let mut slot = ref seed\n\
              let ch: Channel<i64> = Channel.make 1\n\
              let out = select\n\
-                 | send (String.length slot) to ch when ({ slot = ref (\"a\" + \"b\"); true }) -> { slot = ref seed; 1 }\n\
+                 | send (String.len slot) to ch when ({ slot = ref (\"a\" + \"b\"); true }) -> { slot = ref seed; 1 }\n\
                  | default -> { slot = ref seed; 0 }\n\
-             out + String.length slot\n",
+             out + String.len slot\n",
             "E1013",
         ),
         (
             "let mut bag: Vec<ref string> = Vec.of_array []\n\
              let ch: Channel<i64> = Channel.make 1\n\
              let out = select\n\
-                 | send (String.length bag[0]) to ch when ({ Vec.push_mut (ref (\"a\" + \"b\")) (ref mut bag); true }) -> { bag = Vec.of_array []; 1 }\n\
+                 | send (String.len bag[0]) to ch when ({ Vec.push_mut (ref (\"a\" + \"b\")) (ref mut bag); true }) -> { bag = Vec.of_array []; 1 }\n\
                  | default -> { bag = Vec.of_array []; 0 }\n\
              out + bag.length\n",
             "E1013",

@@ -151,7 +151,7 @@ def io_chain :: own Maybe<string> -> IO<i64> = \m ->
             return 0
     }
 
-C1 + C2 + Maybe.default_value 0 (maybe_chain (Some 4)) + Result.default_value 0 (result_chain (Ok 5))
+C1 + C2 + Maybe.or 0 (maybe_chain (Some 4)) + Result.or 0 (result_chain (Ok 5))
 "#;
     for edition in [Edition::E2026, Edition::E2027] {
         let module = analyze_with_edition(source, edition)
@@ -375,7 +375,7 @@ def maybe_loop :: Arc<Atomic<i64>> -> Maybe<i64> = \c ->
 
 let c1 = Arc.new (Atomic.create 3i64)
 let c2 = Arc.new (Atomic.create 2i64)
-C_SUM + Maybe.default_value 0 (maybe_loop c1) + Result.default_value 0 (result_loop c2)
+C_SUM + Maybe.or 0 (maybe_loop c1) + Result.or 0 (result_loop c2)
 "#;
     for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
         let module = analyze_with_edition(source, edition)

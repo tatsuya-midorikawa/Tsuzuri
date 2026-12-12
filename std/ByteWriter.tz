@@ -4,7 +4,7 @@
 // last argument (D-59).
 
 /// Failure returned by `ByteWriter` operations (`BufferFull` when a fixed-capacity `SliceWriter`
-/// runs out of space; `InvalidPercentEscape` when `decode_url_into` sees a malformed `%` sequence).
+/// runs out of space; `InvalidPercentEscape` when `url_dec_into` sees a malformed `%` sequence).
 union Error = BufferFull | InvalidPercentEscape deriving (Eq)
 
 /// Lightweight fixed-capacity cursor over a borrowed exclusive byte slice `ref mut [ubyte..]`.
@@ -257,30 +257,30 @@ private def slice_push_utf8_scalar { r } :: own i64 -> ref mut SliceWriter { r }
 ///
 /// ```tsuzuri run=65
 /// let mut out: Vec<ubyte> = Vec.with_capacity 8
-/// ByteWriter.write_byte 65ubyte (ref mut out)
+/// ByteWriter.u8 65ubyte (ref mut out)
 /// out[0] as i64
 /// ```
-def write_byte :: own ubyte -> ref mut Vec<ubyte> -> unit = \byte output -> Vec.push_mut byte output
+def u8 :: own ubyte -> ref mut Vec<ubyte> -> unit = \byte output -> Vec.push_mut byte output
 
 /// Appends all bytes of `bytes` to `output` with a single bulk copy (`Vec.extend_slice`).
 ///
 /// ```tsuzuri run=hi
 /// let mut out: Vec<ubyte> = Vec.with_capacity 8
 /// let src: [ubyte] = [104ubyte, 105ubyte]
-/// ByteWriter.write_bytes (ref src) (ref mut out)
+/// ByteWriter.put (ref src) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output -> Vec.extend_slice bytes output
+def put :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output -> Vec.extend_slice bytes output
 
 /// Appends the UTF-8 bytes of `text` to `output` without copying or re-validating.
 ///
 /// ```tsuzuri run=hello
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
 /// let text = u8"hello"
-/// ByteWriter.write_utf8 (ref text) (ref mut out)
+/// ByteWriter.utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> Vec.extend_slice (Utf8String.as_bytes text) output
+def utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> Vec.extend_slice (Utf8String.as_bytes text) output
 
 /// Directly transcodes UTF-16 `text` into UTF-8 bytes appended to `output` with zero intermediate
 /// `utf8string` heap allocation. Valid surrogate pairs encode as 4-byte UTF-8; lone surrogates
@@ -289,10 +289,10 @@ def write_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output ->
 /// ```tsuzuri run=aé😀
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
 /// let text = "aé😀"
-/// ByteWriter.write_string (ref text) (ref mut out)
+/// ByteWriter.str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_string :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
+def str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
     let mut index = 0
     while index < text.length do
         let unit = text[index] as i64
@@ -315,48 +315,48 @@ def write_string :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
 ///
 /// ```tsuzuri run=-9223372036854775808
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
-/// ByteWriter.write_i64 (-9223372036854775808) (ref mut out)
+/// ByteWriter.i64 (-9223372036854775808) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_i64 :: own i64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_i64 value output
+def i64 :: own i64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_i64 value output
 
 /// Appends the ASCII decimal representation of unsigned `i64u` `value` to `output` with zero
 /// temporary string allocation.
 ///
 /// ```tsuzuri run=18446744073709551615
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
-/// ByteWriter.write_u64 18446744073709551615i64u (ref mut out)
+/// ByteWriter.u64 18446744073709551615i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_u64 :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_u64 value output
+def u64 :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_u64 value output
 
 /// Appends the lowercase ASCII hexadecimal representation of `value` (without `0x`) to `output`.
 ///
 /// ```tsuzuri run=deadbeef
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
-/// ByteWriter.write_hex_lower 3735928559i64u (ref mut out)
+/// ByteWriter.hex 3735928559i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_hex_lower :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_hex value false output
+def hex :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_hex value false output
 
 /// Appends the uppercase ASCII hexadecimal representation of `value` (without `0x`) to `output`.
 ///
 /// ```tsuzuri run=DEADBEEF
 /// let mut out: Vec<ubyte> = Vec.with_capacity 16
-/// ByteWriter.write_hex_upper 3735928559i64u (ref mut out)
+/// ByteWriter.hex_up 3735928559i64u (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_hex_upper :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_hex value true output
+def hex_up :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_hex value true output
 
 /// Appends the shortest round-trip ASCII text of `f64` `value` (identical to `to_string`, including
 /// `nan`, `inf`, `-inf`, and `-0`) directly to `output` with zero temporary string allocation.
 ///
 /// ```tsuzuri run=3.14
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
-/// ByteWriter.write_f64 3.14 (ref mut out)
+/// ByteWriter.f64 3.14 (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_f64 :: own f64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_f64 value output
+def f64 :: own f64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWriter.__write_vec_f64 value output
 
 /// Appends `value` formatted in fixed-point decimal with `precision` (`0..=4096`) digits after the
 /// decimal point, using the same single round-to-nearest-even semantics as standard `Format`
@@ -365,10 +365,10 @@ def write_f64 :: own f64 -> ref mut Vec<ubyte> -> unit = \value output -> ByteWr
 ///
 /// ```tsuzuri run=19.95
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
-/// ByteWriter.write_f64_fixed 2 19.95 (ref mut out)
+/// ByteWriter.f64_fixed 2 19.95 (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_f64_fixed :: own i64 -> own f64 -> ref mut Vec<ubyte> -> unit = \precision value output -> ByteWriter.__write_vec_f64_fixed precision value output
+def f64_fixed :: own i64 -> own f64 -> ref mut Vec<ubyte> -> unit = \precision value output -> ByteWriter.__write_vec_f64_fixed precision value output
 
 // ---- SIMD chunk-scanning HTML / JSON / URL escaping into Vec<ubyte> ----
 
@@ -379,10 +379,10 @@ def write_f64_fixed :: own i64 -> own f64 -> ref mut Vec<ubyte> -> unit = \preci
 /// ```tsuzuri run=&lt;a%20href=&quot;x&quot;&gt;A%20&amp;%20&#39;B&#39;&lt;/a&gt;
 /// let mut out: Vec<ubyte> = Vec.with_capacity 64
 /// let raw = u8"<a href=\"x\">A & 'B'</a>"
-/// ByteWriter.write_html_escaped_bytes (Utf8String.as_bytes (ref raw)) (ref mut out)
+/// ByteWriter.html_esc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_html_escaped_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
+def html_esc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
     let mut pos = 0
     while pos < bytes.length do
         let rel = find_html_special (ref bytes[pos ..])
@@ -399,10 +399,10 @@ def write_html_escaped_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \byt
 /// ```tsuzuri run=1%20&lt;%202%20&amp;%203%20&gt;%200
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
 /// let text = u8"1 < 2 & 3 > 0"
-/// ByteWriter.write_html_escaped_utf8 (ref text) (ref mut out)
+/// ByteWriter.html_esc_utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_html_escaped_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> write_html_escaped_bytes (Utf8String.as_bytes text) output
+def html_esc_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> html_esc (Utf8String.as_bytes text) output
 
 /// Directly transcodes UTF-16 `text` to UTF-8 and appends it with HTML5/OWASP escaping (`& < > " '`)
 /// into `output` with zero intermediate string heap allocation. Surrogate pairs encode as 4-byte
@@ -411,10 +411,10 @@ def write_html_escaped_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \t
 /// ```tsuzuri run=a&amp;b&lt;😀&gt;
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
 /// let text = "a&b<😀>"
-/// ByteWriter.write_html_escaped_string (ref text) (ref mut out)
+/// ByteWriter.html_esc_str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_html_escaped_string :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
+def html_esc_str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
     let mut index = 0
     while index < text.length do
         let unit = text[index] as i64
@@ -442,10 +442,10 @@ def write_html_escaped_string :: ref string -> ref mut Vec<ubyte> -> unit = \tex
 /// ```tsuzuri run=a\"b\\c\nd
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
 /// let raw = u8"a\"b\\c\nd"
-/// ByteWriter.write_json_escaped_bytes (Utf8String.as_bytes (ref raw)) (ref mut out)
+/// ByteWriter.json_esc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_json_escaped_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
+def json_esc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
     let mut pos = 0
     while pos < bytes.length do
         let rel = find_json_special (ref bytes[pos ..])
@@ -461,10 +461,10 @@ def write_json_escaped_bytes :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \byt
 /// ```tsuzuri run=hi\t\"ok\"
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
 /// let text = u8"hi\t\"ok\""
-/// ByteWriter.write_json_escaped_utf8 (ref text) (ref mut out)
+/// ByteWriter.json_esc_utf8 (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_json_escaped_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> write_json_escaped_bytes (Utf8String.as_bytes text) output
+def json_esc_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \text output -> json_esc (Utf8String.as_bytes text) output
 
 /// Directly transcodes UTF-16 `text` to UTF-8 and appends its JSON-escaped content (without
 /// surrounding quotes) to `output` with zero intermediate string heap allocation. Valid surrogate
@@ -473,10 +473,10 @@ def write_json_escaped_utf8 :: ref utf8string -> ref mut Vec<ubyte> -> unit = \t
 /// ```tsuzuri run=line1\n\"😀\"
 /// let mut out: Vec<ubyte> = Vec.with_capacity 32
 /// let text = "line1\n\"😀\""
-/// ByteWriter.write_json_escaped_string (ref text) (ref mut out)
+/// ByteWriter.json_esc_str (ref text) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_json_escaped_string :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
+def json_esc_str :: ref string -> ref mut Vec<ubyte> -> unit = \text output ->
     let mut index = 0
     while index < text.length do
         let unit = text[index] as i64
@@ -503,10 +503,10 @@ def write_json_escaped_string :: ref string -> ref mut Vec<ubyte> -> unit = \tex
 /// ```tsuzuri run=hello%2520world%252F%253Fq%253D1~_.-
 /// let mut out: Vec<ubyte> = Vec.with_capacity 64
 /// let raw = u8"hello world/?q=1~_.-"
-/// ByteWriter.write_url_encoded (Utf8String.as_bytes (ref raw)) (ref mut out)
+/// ByteWriter.url_enc (Utf8String.as_bytes (ref raw)) (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out))
 /// ```
-def write_url_encoded :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
+def url_enc :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes output ->
     let mut pos = 0
     while pos < bytes.length do
         let rel = find_url_special (ref bytes[pos ..])
@@ -528,12 +528,12 @@ def write_url_encoded :: ref [ubyte] -> ref mut Vec<ubyte> -> unit = \bytes outp
 /// let mut q: Vec<ubyte> = Vec.with_capacity 32
 /// let mut p: Vec<ubyte> = Vec.with_capacity 32
 /// let raw = u8"a+b%2Bc"
-/// let _ = ByteWriter.decode_url_into true (Utf8String.as_bytes (ref raw)) (ref mut q)
+/// let _ = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref raw)) (ref mut q)
 /// let raw2 = u8"a+b%20c"
-/// let _ = ByteWriter.decode_url_into false (Utf8String.as_bytes (ref raw2)) (ref mut p)
+/// let _ = ByteWriter.url_dec_into false (Utf8String.as_bytes (ref raw2)) (ref mut p)
 /// $"{Maybe.get (Utf8String.from_bytes (Vec.to_array q))} | {Maybe.get (Utf8String.from_bytes (Vec.to_array p))}"
 /// ```
-def decode_url_into :: own bool -> ref [ubyte] -> ref mut Vec<ubyte> -> Result<unit, Error> = \plus_as_space bytes output ->
+def url_dec_into :: own bool -> ref [ubyte] -> ref mut Vec<ubyte> -> Result<unit, Error> = \plus_as_space bytes output ->
     if !(validate_url_escapes bytes) then Result.Error InvalidPercentEscape
     else
         let mut pos = 0
@@ -560,53 +560,53 @@ def decode_url_into :: own bool -> ref [ubyte] -> ref mut Vec<ubyte> -> Result<u
 ///
 /// ```tsuzuri run=0%208
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let writer = ByteWriter.slice_writer (ref mut buf)
-/// $"{ByteWriter.slice_written (ref writer)} {ByteWriter.slice_remaining (ref writer)}"
+/// let writer = ByteWriter.buf (ref mut buf)
+/// $"{ByteWriter.buf_len (ref writer)} {ByteWriter.buf_rem (ref writer)}"
 /// ```
-def slice_writer { r } :: ref mut { r } [ubyte..] -> SliceWriter { r } = \buf -> SliceWriter { buf: buf, pos: 0 }
+def buf { r } :: ref mut { r } [ubyte..] -> SliceWriter { r } = \buf -> SliceWriter { buf: buf, pos: 0 }
 
 /// Number of bytes written into `writer` so far.
 ///
 /// ```tsuzuri run=2
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let text = u8"ok"
-/// let _ = ByteWriter.slice_write_utf8 (ref text) (ref mut writer)
-/// ByteWriter.slice_written (ref writer)
+/// let _ = ByteWriter.buf_utf8 (ref text) (ref mut writer)
+/// ByteWriter.buf_len (ref writer)
 /// ```
-def slice_written { r } :: ref SliceWriter { r } -> i64 = \writer -> writer.pos
+def buf_len { r } :: ref SliceWriter { r } -> i64 = \writer -> writer.pos
 
 /// Number of free bytes still available in `writer`.
 ///
 /// ```tsuzuri run=6
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let text = u8"ok"
-/// let _ = ByteWriter.slice_write_utf8 (ref text) (ref mut writer)
-/// ByteWriter.slice_remaining (ref writer)
+/// let _ = ByteWriter.buf_utf8 (ref text) (ref mut writer)
+/// ByteWriter.buf_rem (ref writer)
 /// ```
-def slice_remaining { r } :: ref SliceWriter { r } -> i64 = \writer -> writer.buf.length - writer.pos
+def buf_rem { r } :: ref SliceWriter { r } -> i64 = \writer -> writer.buf.length - writer.pos
 
 /// Borrows the written prefix `buf[0 ..< pos]` of `writer` as a shared byte slice without copying.
 ///
 /// ```tsuzuri run=ok
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let text = u8"ok"
-/// let _ = ByteWriter.slice_write_utf8 (ref text) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_utf8 (ref text) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_as_bytes { r } :: ref { r } SliceWriter { r } -> ref { r } [ubyte] = \writer -> ref writer.buf[0 ..< writer.pos]
+def buf_bytes { r } :: ref { r } SliceWriter { r } -> ref { r } [ubyte] = \writer -> ref writer.buf[0 ..< writer.pos]
 
 /// Writes one byte to `writer`, returning `Error BufferFull` without modifying `writer` when full.
 ///
 /// ```tsuzuri run=1
 /// let mut buf = new [ubyte](1, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_byte 65ubyte (ref mut writer)
-/// ByteWriter.slice_written (ref writer)
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_u8 65ubyte (ref mut writer)
+/// ByteWriter.buf_len (ref writer)
 /// ```
-def slice_write_byte { r } :: own ubyte -> ref mut SliceWriter { r } -> Result<unit, Error> = \byte writer ->
+def buf_u8 { r } :: own ubyte -> ref mut SliceWriter { r } -> Result<unit, Error> = \byte writer ->
     if writer.pos >= writer.buf.length then Result.Error BufferFull
     else
         Array.write writer.pos byte writer.buf
@@ -618,12 +618,12 @@ def slice_write_byte { r } :: own ubyte -> ref mut SliceWriter { r } -> Result<u
 ///
 /// ```tsuzuri run=abc
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let src: [ubyte] = [97ubyte, 98ubyte, 99ubyte]
-/// let _ = ByteWriter.slice_write_bytes (ref src) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_put (ref src) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_bytes { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
+def buf_put { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
     if bytes.length > writer.buf.length - writer.pos then Result.Error BufferFull
     else
         if bytes.length > 0 then Array.blit 0 writer.pos bytes.length bytes writer.buf
@@ -634,24 +634,24 @@ def slice_write_bytes { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Resul
 ///
 /// ```tsuzuri run=hi
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let text = u8"hi"
-/// let _ = ByteWriter.slice_write_utf8 (ref text) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_utf8 (ref text) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_utf8 { r } :: ref utf8string -> ref mut SliceWriter { r } -> Result<unit, Error> = \text writer -> slice_write_bytes (Utf8String.as_bytes text) writer
+def buf_utf8 { r } :: ref utf8string -> ref mut SliceWriter { r } -> Result<unit, Error> = \text writer -> buf_put (Utf8String.as_bytes text) writer
 
 /// Directly transcodes UTF-16 `text` into UTF-8 bytes in `writer` with zero heap allocation.
 /// On `BufferFull`, `writer.pos` is restored to its pre-call value.
 ///
 /// ```tsuzuri run=a😀
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let text = "a😀"
-/// let _ = ByteWriter.slice_write_string (ref text) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_str (ref text) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_string { r } :: ref string -> ref mut SliceWriter { r } -> Result<unit, Error> = \text writer ->
+def buf_str { r } :: ref string -> ref mut SliceWriter { r } -> Result<unit, Error> = \text writer ->
     let saved = writer.pos
     let mut index = 0
     let mut ok = true
@@ -686,60 +686,60 @@ def slice_write_string { r } :: ref string -> ref mut SliceWriter { r } -> Resul
 ///
 /// ```tsuzuri run=-42
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_i64 (-42) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_i64 (-42) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_i64 { r } :: own i64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
-    let needed = Bytes.ascii_digits_i64 value
+def buf_i64 { r } :: own i64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
+    let needed = Bytes.digits_i64 value
     if needed > writer.buf.length - writer.pos then Result.Error BufferFull
     else
-        writer.pos = Bytes.write_i64_ascii writer.pos value writer.buf
+        writer.pos = Bytes.put_i64 writer.pos value writer.buf
         Result.Ok ()
 
 /// Writes unsigned decimal `value` into `writer`, returning `Error BufferFull` when full.
 ///
 /// ```tsuzuri run=1024
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_u64 1024i64u (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_u64 1024i64u (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_u64 { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
-    let needed = Bytes.ascii_digits_u64 value
+def buf_u64 { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
+    let needed = Bytes.digits_u64 value
     if needed > writer.buf.length - writer.pos then Result.Error BufferFull
     else
-        writer.pos = Bytes.write_u64_ascii writer.pos value writer.buf
+        writer.pos = Bytes.put_u64 writer.pos value writer.buf
         Result.Ok ()
 
 /// Writes lowercase hexadecimal `value` (no `0x`) into `writer`, returning `Error BufferFull` when full.
 ///
 /// ```tsuzuri run=ff
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_hex_lower 255i64u (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_hex 255i64u (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_hex_lower { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
-    let needed = Bytes.ascii_hex_digits_u64 value
+def buf_hex { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
+    let needed = Bytes.hex_digits value
     if needed > writer.buf.length - writer.pos then Result.Error BufferFull
     else
-        writer.pos = Bytes.write_u64_hex_lower_ascii writer.pos value writer.buf
+        writer.pos = Bytes.put_hex writer.pos value writer.buf
         Result.Ok ()
 
 /// Writes uppercase hexadecimal `value` (no `0x`) into `writer`, returning `Error BufferFull` when full.
 ///
 /// ```tsuzuri run=FF
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_hex_upper 255i64u (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_hex_up 255i64u (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_hex_upper { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
-    let needed = Bytes.ascii_hex_digits_u64 value
+def buf_hex_up { r } :: own i64u -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
+    let needed = Bytes.hex_digits value
     if needed > writer.buf.length - writer.pos then Result.Error BufferFull
     else
-        writer.pos = Bytes.write_u64_hex_upper_ascii writer.pos value writer.buf
+        writer.pos = Bytes.put_hex_up writer.pos value writer.buf
         Result.Ok ()
 
 /// Writes shortest round-trip `f64` text directly into `writer` with zero heap allocation,
@@ -747,11 +747,11 @@ def slice_write_hex_upper { r } :: own i64u -> ref mut SliceWriter { r } -> Resu
 ///
 /// ```tsuzuri run=2.5
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_f64 2.5 (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_f64 2.5 (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_f64 { r } :: own f64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
+def buf_f64 { r } :: own f64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \value writer ->
     let written = ByteWriter.__format_f64 value (ref mut writer.buf[writer.pos ..])
     if written < 0 then Result.Error BufferFull
     else
@@ -764,11 +764,11 @@ def slice_write_f64 { r } :: own f64 -> ref mut SliceWriter { r } -> Result<unit
 ///
 /// ```tsuzuri run=1.50
 /// let mut buf = new [ubyte](8, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
-/// let _ = ByteWriter.slice_write_f64_fixed 2 1.5 (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let mut writer = ByteWriter.buf (ref mut buf)
+/// let _ = ByteWriter.buf_f64_fixed 2 1.5 (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_f64_fixed { r } :: own i64 -> own f64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \precision value writer ->
+def buf_f64_fixed { r } :: own i64 -> own f64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \precision value writer ->
     assert (precision >= 0 && precision <= 4096)
     let written = ByteWriter.__format_f64_fixed precision value (ref mut writer.buf[writer.pos ..])
     if written < 0 then Result.Error BufferFull
@@ -779,31 +779,31 @@ def slice_write_f64_fixed { r } :: own i64 -> own f64 -> ref mut SliceWriter { r
 private def slice_emit_html_entity { r } :: own ubyte -> ref mut SliceWriter { r } -> Result<unit, Error> = \byte writer ->
     if byte == 38ubyte then
         let entity = u8"&amp;"
-        slice_write_utf8 (ref entity) writer
+        buf_utf8 (ref entity) writer
     elif byte == 60ubyte then
         let entity = u8"&lt;"
-        slice_write_utf8 (ref entity) writer
+        buf_utf8 (ref entity) writer
     elif byte == 62ubyte then
         let entity = u8"&gt;"
-        slice_write_utf8 (ref entity) writer
+        buf_utf8 (ref entity) writer
     elif byte == 34ubyte then
         let entity = u8"&quot;"
-        slice_write_utf8 (ref entity) writer
+        buf_utf8 (ref entity) writer
     else
         let entity = u8"&#39;"
-        slice_write_utf8 (ref entity) writer
+        buf_utf8 (ref entity) writer
 
 /// Writes HTML5/OWASP-escaped `bytes` into `writer` via 16-byte SIMD scanning and bulk copies.
 /// Restores `writer.pos` on `Error BufferFull`.
 ///
 /// ```tsuzuri run=&lt;b&gt;
 /// let mut buf = new [ubyte](16, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let raw = u8"<b>"
-/// let _ = ByteWriter.slice_write_html_escaped_bytes (Utf8String.as_bytes (ref raw)) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_html_esc (Utf8String.as_bytes (ref raw)) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_html_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
+def buf_html_esc { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
     let saved = writer.pos
     let mut pos = 0
     let mut ok = true
@@ -811,7 +811,7 @@ def slice_write_html_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter {
         let rel = find_html_special (ref bytes[pos ..])
         let hit = pos + rel
         if rel > 0 then
-            match slice_write_bytes (ref bytes[pos ..< hit]) writer with
+            match buf_put (ref bytes[pos ..< hit]) writer with
             | Result.Ok _ -> ()
             | Result.Error _ -> ok = false
         if ok && hit < bytes.length then
@@ -827,25 +827,25 @@ def slice_write_html_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter {
 private def slice_emit_json_escape { r } :: own i64 -> ref mut SliceWriter { r } -> Result<unit, Error> = \unit writer ->
     if unit == 34 then
         let esc = u8"\\\""
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 92 then
         let esc = u8"\\\\"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 8 then
         let esc = u8"\\b"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 12 then
         let esc = u8"\\f"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 10 then
         let esc = u8"\\n"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 13 then
         let esc = u8"\\r"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     elif unit == 9 then
         let esc = u8"\\t"
-        slice_write_utf8 (ref esc) writer
+        buf_utf8 (ref esc) writer
     else
         if writer.buf.length - writer.pos < 6 then Result.Error BufferFull
         else
@@ -863,12 +863,12 @@ private def slice_emit_json_escape { r } :: own i64 -> ref mut SliceWriter { r }
 ///
 /// ```tsuzuri run=a\"b\nc
 /// let mut buf = new [ubyte](16, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let raw = u8"a\"b\nc"
-/// let _ = ByteWriter.slice_write_json_escaped_bytes (Utf8String.as_bytes (ref raw)) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_json_esc (Utf8String.as_bytes (ref raw)) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_json_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
+def buf_json_esc { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
     let saved = writer.pos
     let mut pos = 0
     let mut ok = true
@@ -876,7 +876,7 @@ def slice_write_json_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter {
         let rel = find_json_special (ref bytes[pos ..])
         let hit = pos + rel
         if rel > 0 then
-            match slice_write_bytes (ref bytes[pos ..< hit]) writer with
+            match buf_put (ref bytes[pos ..< hit]) writer with
             | Result.Ok _ -> ()
             | Result.Error _ -> ok = false
         if ok && hit < bytes.length then
@@ -894,12 +894,12 @@ def slice_write_json_escaped_bytes { r } :: ref [ubyte] -> ref mut SliceWriter {
 ///
 /// ```tsuzuri run=a%2520b
 /// let mut buf = new [ubyte](16, \_ -> 0ubyte)
-/// let mut writer = ByteWriter.slice_writer (ref mut buf)
+/// let mut writer = ByteWriter.buf (ref mut buf)
 /// let raw = u8"a b"
-/// let _ = ByteWriter.slice_write_url_encoded (Utf8String.as_bytes (ref raw)) (ref mut writer)
-/// Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref writer)))
+/// let _ = ByteWriter.buf_url_enc (Utf8String.as_bytes (ref raw)) (ref mut writer)
+/// Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref writer)))
 /// ```
-def slice_write_url_encoded { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
+def buf_url_enc { r } :: ref [ubyte] -> ref mut SliceWriter { r } -> Result<unit, Error> = \bytes writer ->
     let saved = writer.pos
     let mut pos = 0
     let mut ok = true
@@ -907,7 +907,7 @@ def slice_write_url_encoded { r } :: ref [ubyte] -> ref mut SliceWriter { r } ->
         let rel = find_url_special (ref bytes[pos ..])
         let hit = pos + rel
         if rel > 0 then
-            match slice_write_bytes (ref bytes[pos ..< hit]) writer with
+            match buf_put (ref bytes[pos ..< hit]) writer with
             | Result.Ok _ -> ()
             | Result.Error _ -> ok = false
         if ok && hit < bytes.length then

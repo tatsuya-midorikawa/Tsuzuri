@@ -271,7 +271,7 @@ fn borrowed_heap_elements_are_suggested_as_map_ref() {
     let source = "def lengths :: ref [[i64]] -> [i64]\n\
                   fn lengths rows = Array.map Array.length rows\n\
                   def sizes :: ref [string] -> [i64]\n\
-                  fn sizes texts = Array.map String.length texts\n\
+                  fn sizes texts = Array.map String.len texts\n\
                   def copies :: ref [[i64]] -> [[i64]]\n\
                   fn copies rows = Array.map (\\row -> row) rows\n\
                   def firsts :: ref [[i64]] -> [i64]\n\

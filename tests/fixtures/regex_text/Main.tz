@@ -10,7 +10,7 @@ fn sample index = match index with
 def utf8_sample :: i64 -> utf8string
 fn utf8_sample index =
     let text = sample index
-    Utf8String.from_string (ref text)
+    Utf8String.of_str (ref text)
 
 def hash :: own string -> i64
 fn hash text =

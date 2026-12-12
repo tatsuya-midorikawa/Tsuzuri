@@ -263,7 +263,7 @@ def unreached :: i64 -> i64 = \\x ->
     let _ = id [1i64, 2i64]
     let n = match u with
         | :? i64 as a -> a
-        | :? string as s -> String.length s
+        | :? string as s -> String.len s
     if dh.item.value then n else 0
 `);
   writeFileSync(join(pb28Sdk, "Unused.tz"), `def extra :: i64 -> i64 = \\x -> Core.unreached x + 1\n`);

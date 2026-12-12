@@ -187,7 +187,7 @@ fn use_computation =
         use! bound = Maybe.Some (resource 4)
         return bound.id
     }
-    Maybe.default_value 0 first + Maybe.default_value 0 second
+    Maybe.or 0 first + Maybe.or 0 second
 
 export def use_task :: i64
 fn use_task =
@@ -217,7 +217,7 @@ fn owned_function =
 export def owned_task :: i64
 fn owned_task =
     let held = resource 8
-    let length = Owned.function (\extra -> String.length (ref held.name) + extra)
+    let length = Owned.function (\extra -> String.len (ref held.name) + extra)
     let work = Owned.function (\() -> Owned.call (ref length) 1)
     Owned.call (ref work) ()
 
@@ -252,7 +252,7 @@ fn owned_generic =
 private def curried_arc :: own string -> own Arc<Atomic<i64>> -> (unit -> i64) -> i64
 fn curried_arc prefix shared extra =
     let previous = Atomic.fetch_add (Arc.get (ref shared)) (extra ())
-    String.length (ref prefix) + previous
+    String.len (ref prefix) + previous
 
 export def owned_curried :: i64
 fn owned_curried =

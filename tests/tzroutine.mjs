@@ -80,7 +80,7 @@ fn spawn count =
     let text = String.repeat count (ref "abcdefgh")
     let g: unit -> unit = \\() -> {
         Time.sleep 20000000;
-        do! IO.writeln $"{String.length (ref text)} {text}"
+        do! IO.writeln $"{String.len (ref text)} {text}"
     }
     Routine.go (Owned.function g)
 
@@ -569,7 +569,7 @@ Mutex.with_lock (Arc.get (ref second)) (\\_y -> {
     Mutex.with_lock inner (\\x -> deref x)
 })
 `, /all tzroutines are asleep - deadlock! .*Mutex lock/],
-    [`let never: Channel<i64> = Channel.make 0\nlet job = Job.spawn (Owned.function (\\() -> Maybe.default_value 0i64 (Channel.recv never)))\nJob.wait job\n`,
+    [`let never: Channel<i64> = Channel.make 0\nlet job = Job.spawn (Owned.function (\\() -> Maybe.or 0i64 (Channel.recv never)))\nJob.wait job\n`,
       /all tzroutines are asleep - deadlock!/],
   ];
   for (const [source, message] of failing) {

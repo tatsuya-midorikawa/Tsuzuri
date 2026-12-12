@@ -27,8 +27,8 @@ private def name_start :: ref string -> own i64 -> i64 = \path end ->
 /// "a" and "/" and "" have none.
 ///
 /// ```tsuzuri run=/usr%20none
-/// let up = Path.up "/usr/bin/" |> Maybe.default_value "none"
-/// let top = Path.up "a" |> Maybe.default_value "none"
+/// let up = Path.up "/usr/bin/" |> Maybe.or "none"
+/// let top = Path.up "a" |> Maybe.or "none"
 /// $"{up} {top}"
 /// ```
 def up :: ref string -> Maybe<string> = \path ->
@@ -45,8 +45,8 @@ def up :: ref string -> Maybe<string> = \path ->
 /// The last name of a path, or `None` for "", "/", ".", and "..".
 ///
 /// ```tsuzuri run=report.txt%20none
-/// let name = Path.base "docs/report.txt" |> Maybe.default_value "none"
-/// let dots = Path.base "docs/.." |> Maybe.default_value "none"
+/// let name = Path.base "docs/report.txt" |> Maybe.or "none"
+/// let dots = Path.base "docs/.." |> Maybe.or "none"
 /// $"{name} {dots}"
 /// ```
 def base :: ref string -> Maybe<string> = \path ->
@@ -60,8 +60,8 @@ def base :: ref string -> Maybe<string> = \path ->
 /// What follows the last "." of the last name; a name that starts with its only "." has none.
 ///
 /// ```tsuzuri run=gz%20none
-/// let last = Path.ext "backup.tar.gz" |> Maybe.default_value "none"
-/// let hidden = Path.ext ".bashrc" |> Maybe.default_value "none"
+/// let last = Path.ext "backup.tar.gz" |> Maybe.or "none"
+/// let hidden = Path.ext ".bashrc" |> Maybe.or "none"
 /// $"{last} {hidden}"
 /// ```
 def ext :: ref string -> Maybe<string> = \path ->

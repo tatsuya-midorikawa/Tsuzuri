@@ -67,9 +67,9 @@ export def io_actions :: i64 -> i64 = \_n ->
     let _av = IO.Using (\k -> k 1) (\x -> IO.Return (x + 1))
     let _av2 = IO.Bind (IO.Zero()) (\() -> IO.Return 1)
     let _zs = ZString.of "hi"
-    let _zstr = match _zs with | Result.Ok z -> ZString.to_string (ref z) | Result.Error _ -> ""
+    let _zstr = match _zs with | Result.Ok z -> ZString.str (ref z) | Result.Error _ -> ""
     let _zu = ZUtf8String.of u8"hi"
-    let _zustr = match _zu with | Result.Ok z -> ZUtf8String.to_utf8string (ref z) | Result.Error _ -> u8""
+    let _zustr = match _zu with | Result.Ok z -> ZUtf8String.utf8 (ref z) | Result.Error _ -> u8""
     let _osv = Env.os ()
     let _exe = Env.exe ()
     let _c0 = Complex.of 3.0 4.0
@@ -219,7 +219,7 @@ export def json_values :: i64 -> i64 = \_n ->
     match Json.parse (ref u8"[1, 2]") with
     | Result.Ok value ->
         let decoded: Result<[i64], Json.Error> = Json.decode (ref value)
-        let pretty = Json.serialize_pretty 2 (ref [1, 2])
+        let pretty = Json.encode_pretty 2 (ref [1, 2])
         let number = Json.to_i64 (ref Json.Numeral { text: u8"7" })
         (match decoded with
             | Result.Ok items -> items.length
@@ -607,42 +607,42 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let raw_bytes: [ubyte] = [65ubyte, 66ubyte]
     let u8txt = u8"hi"
     let s16txt = "hi"
-    ByteWriter.write_byte 65ubyte (ref mut bw_vec)
-    ByteWriter.write_bytes (ref raw_bytes) (ref mut bw_vec)
-    ByteWriter.write_utf8 (ref u8txt) (ref mut bw_vec)
-    ByteWriter.write_string (ref s16txt) (ref mut bw_vec)
-    ByteWriter.write_i64 (-7i64) (ref mut bw_vec)
-    ByteWriter.write_u64 7i64u (ref mut bw_vec)
-    ByteWriter.write_hex_lower 255i64u (ref mut bw_vec)
-    ByteWriter.write_hex_upper 255i64u (ref mut bw_vec)
-    ByteWriter.write_f64 1.5 (ref mut bw_vec)
-    ByteWriter.write_f64_fixed 2 1.5 (ref mut bw_vec)
-    ByteWriter.write_html_escaped_bytes (ref raw_bytes) (ref mut bw_vec)
-    ByteWriter.write_html_escaped_utf8 (ref u8txt) (ref mut bw_vec)
-    ByteWriter.write_html_escaped_string (ref s16txt) (ref mut bw_vec)
-    ByteWriter.write_json_escaped_bytes (ref raw_bytes) (ref mut bw_vec)
-    ByteWriter.write_json_escaped_utf8 (ref u8txt) (ref mut bw_vec)
-    ByteWriter.write_json_escaped_string (ref s16txt) (ref mut bw_vec)
-    ByteWriter.write_url_encoded (ref raw_bytes) (ref mut bw_vec)
-    let _bw_dec = ByteWriter.decode_url_into false (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.u8 65ubyte (ref mut bw_vec)
+    ByteWriter.put (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.str (ref s16txt) (ref mut bw_vec)
+    ByteWriter.i64 (-7i64) (ref mut bw_vec)
+    ByteWriter.u64 7i64u (ref mut bw_vec)
+    ByteWriter.hex 255i64u (ref mut bw_vec)
+    ByteWriter.hex_up 255i64u (ref mut bw_vec)
+    ByteWriter.f64 1.5 (ref mut bw_vec)
+    ByteWriter.f64_fixed 2 1.5 (ref mut bw_vec)
+    ByteWriter.html_esc (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.html_esc_utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.html_esc_str (ref s16txt) (ref mut bw_vec)
+    ByteWriter.json_esc (ref raw_bytes) (ref mut bw_vec)
+    ByteWriter.json_esc_utf8 (ref u8txt) (ref mut bw_vec)
+    ByteWriter.json_esc_str (ref s16txt) (ref mut bw_vec)
+    ByteWriter.url_enc (ref raw_bytes) (ref mut bw_vec)
+    let _bw_dec = ByteWriter.url_dec_into false (ref raw_bytes) (ref mut bw_vec)
     let mut sw_buf = new [ubyte](128, \_ -> 0ubyte)
     let _sw_len = {
-        let mut sw = ByteWriter.slice_writer (ref mut sw_buf);
-        let _r1 = ByteWriter.slice_write_byte 65ubyte (ref mut sw);
-        let _r2 = ByteWriter.slice_write_bytes (ref raw_bytes) (ref mut sw);
-        let _r3 = ByteWriter.slice_write_utf8 (ref u8txt) (ref mut sw);
-        let _r4 = ByteWriter.slice_write_string (ref s16txt) (ref mut sw);
-        let _r5 = ByteWriter.slice_write_i64 1i64 (ref mut sw);
-        let _r6 = ByteWriter.slice_write_u64 1i64u (ref mut sw);
-        let _r7 = ByteWriter.slice_write_hex_lower 15i64u (ref mut sw);
-        let _r8 = ByteWriter.slice_write_hex_upper 15i64u (ref mut sw);
-        let _r9 = ByteWriter.slice_write_f64 1.5 (ref mut sw);
-        let _r10 = ByteWriter.slice_write_f64_fixed 1 1.5 (ref mut sw);
-        let _r11 = ByteWriter.slice_write_html_escaped_bytes (ref raw_bytes) (ref mut sw);
-        let _r12 = ByteWriter.slice_write_json_escaped_bytes (ref raw_bytes) (ref mut sw);
-        let _r13 = ByteWriter.slice_write_url_encoded (ref raw_bytes) (ref mut sw);
-        let _asb = (ByteWriter.slice_as_bytes (ref sw)).length;
-        ByteWriter.slice_written (ref sw) + ByteWriter.slice_remaining (ref sw) + _asb
+        let mut sw = ByteWriter.buf (ref mut sw_buf);
+        let _r1 = ByteWriter.buf_u8 65ubyte (ref mut sw);
+        let _r2 = ByteWriter.buf_put (ref raw_bytes) (ref mut sw);
+        let _r3 = ByteWriter.buf_utf8 (ref u8txt) (ref mut sw);
+        let _r4 = ByteWriter.buf_str (ref s16txt) (ref mut sw);
+        let _r5 = ByteWriter.buf_i64 1i64 (ref mut sw);
+        let _r6 = ByteWriter.buf_u64 1i64u (ref mut sw);
+        let _r7 = ByteWriter.buf_hex 15i64u (ref mut sw);
+        let _r8 = ByteWriter.buf_hex_up 15i64u (ref mut sw);
+        let _r9 = ByteWriter.buf_f64 1.5 (ref mut sw);
+        let _r10 = ByteWriter.buf_f64_fixed 1 1.5 (ref mut sw);
+        let _r11 = ByteWriter.buf_html_esc (ref raw_bytes) (ref mut sw);
+        let _r12 = ByteWriter.buf_json_esc (ref raw_bytes) (ref mut sw);
+        let _r13 = ByteWriter.buf_url_enc (ref raw_bytes) (ref mut sw);
+        let _asb = (ByteWriter.buf_bytes (ref sw)).length;
+        ByteWriter.buf_len (ref sw) + ByteWriter.buf_rem (ref sw) + _asb
     }
     let pq0: PriorityQueue<i64, i64> = PriorityQueue.empty()
     let pq1: PriorityQueue<i64, i64> = PriorityQueue.with_capacity 4
@@ -664,11 +664,11 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let pq_e = PriorityQueue.trim_excess pq_d
     let _pq_f = (PriorityQueue.clear pq_e, pq0, pq1, pq3)
     let sb0 = SmallBytes.empty
-    let _sb_cap = SmallBytes.inline_capacity
+    let _sb_cap = SmallBytes.inline_cap
     let sb1 = SmallBytes.of_slice (ref raw_bytes)
-    let sb2 = SmallBytes.of_bytes [1ubyte, 2ubyte]
+    let sb2 = SmallBytes.of [1ubyte, 2ubyte]
     let mut sb = SmallBytes.of_utf8 (ref u8txt)
-    let _sb_info = (SmallBytes.length (ref sb), SmallBytes.capacity (ref sb), SmallBytes.is_empty (ref sb), SmallBytes.is_inline (ref sb), (SmallBytes.as_slice (ref sb)).length, SmallBytes.get 0 (ref sb), SmallBytes.at 0 (ref sb), SmallBytes.clone (ref sb), SmallBytes.to_utf8 (ref sb))
+    let _sb_info = (SmallBytes.len (ref sb), SmallBytes.cap (ref sb), SmallBytes.is_empty (ref sb), SmallBytes.is_inline (ref sb), (SmallBytes.as_slice (ref sb)).length, SmallBytes.get 0 (ref sb), SmallBytes.at 0 (ref sb), SmallBytes.clone (ref sb), SmallBytes.to_utf8 (ref sb))
     SmallBytes.push_mut 67ubyte (ref mut sb)
     SmallBytes.extend_slice (ref raw_bytes) (ref mut sb)
     let _sb_pm = SmallBytes.pop_mut (ref mut sb)
@@ -678,7 +678,7 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let sb_b = SmallBytes.set 0 66ubyte sb_a
     let (sb_c, _) = SmallBytes.pop sb_b
     let sb_d = SmallBytes.clear sb_c
-    let _sb_end = (SmallBytes.to_bytes sb_d, sb0, sb1, sb2)
+    let _sb_end = (SmallBytes.to_array sb_d, sb0, sb1, sb2)
     let sv0: SmallVec<i64, 4> = SmallVec.empty()
     let sv1: SmallVec<i64, 4> = SmallVec.with_fill 0i64
     let sv2: SmallVec<i64, 4> = SmallVec.of_slice (ref src_i64)
@@ -702,10 +702,10 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let d30_pref = [71ubyte, 69ubyte, 84ubyte]
     let d30_suf = [47ubyte]
     let d30_lower = [103ubyte, 101ubyte, 116ubyte]
-    let _d30_a = (Bytes.split_once_byte 32ubyte (ref d30_buf), Bytes.rsplit_once_byte 32ubyte (ref d30_buf), Bytes.split_once (ref d30_delim) (ref d30_buf))
-    let _d30_b = (Bytes.starts_with (ref d30_pref) (ref d30_buf), Bytes.ends_with (ref d30_suf) (ref d30_buf), Bytes.strip_prefix (ref d30_pref) (ref d30_buf), Bytes.strip_suffix (ref d30_suf) (ref d30_buf))
-    let _d30_c = (Bytes.trim_ascii_start (ref d30_buf), Bytes.trim_ascii_end (ref d30_buf), Bytes.trim_ascii (ref d30_buf))
-    let _d30_d = (Bytes.eq_ignore_ascii_case (ref d30_lower) (ref d30_pref), Bytes.starts_with_ignore_ascii_case (ref d30_lower) (ref d30_buf))
+    let _d30_a = (Bytes.split_byte 32ubyte (ref d30_buf), Bytes.rsplit_byte 32ubyte (ref d30_buf), Bytes.split_once (ref d30_delim) (ref d30_buf))
+    let _d30_b = (Bytes.has_pfx (ref d30_pref) (ref d30_buf), Bytes.has_sfx (ref d30_suf) (ref d30_buf), Bytes.strip_prefix (ref d30_pref) (ref d30_buf), Bytes.strip_suffix (ref d30_suf) (ref d30_buf))
+    let _d30_c = (Bytes.trim_start (ref d30_buf), Bytes.trim_end (ref d30_buf), Bytes.trim (ref d30_buf))
+    let _d30_d = (Bytes.eq_fold (ref d30_lower) (ref d30_pref), Bytes.has_pfx_fold (ref d30_lower) (ref d30_buf))
     // D27: zero-copy byte slice and reusable-buffer Regex APIs
     match Regex.compile "GET" with
     | Result.Ok d27_re ->
@@ -739,12 +739,12 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _it_txt = (Iter.count (Iter.lines_bytes (ref d30_buf)), Iter.count (Iter.split_bytes (ref d30_delim) (ref d30_buf)), Iter.count (Iter.lines_utf8 (ref it_u8)), Iter.count (Iter.split_utf8 (ref it_u8_sep) (ref it_u8)), Iter.count (Iter.chars_utf8 (ref it_u8)), Iter.count (Iter.chars (ref it_str)), Iter.count (Iter.lines_ranges (ref it_str)), Iter.count (Iter.split_ranges (ref it_str_sep) (ref it_str)))
     // E24: BufIo
     let cur0 = BufIo.cursor [65ubyte, 10ubyte, 66ubyte, 67ubyte]
-    let _cur_meta = (BufIo.cursor_position (ref cur0), BufIo.cursor_remaining (ref cur0))
+    let _cur_meta = (BufIo.pos (ref cur0), BufIo.rem (ref cur0))
     let mut br0 = BufIo.reader cur0
-    let _br_cap0 = BufIo.reader_capacity (ref br0)
-    let _br_in0 = BufIo.reader_into_inner br0
-    let mut br1 = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 2 [65ubyte, 10ubyte, 66ubyte, 67ubyte, 68ubyte])
-    let _br_fb = BufIo.fill_buf (ref mut br1)
+    let _br_cap0 = BufIo.rcap (ref br0)
+    let _br_in0 = BufIo.into_rinner br0
+    let mut br1 = BufIo.reader_cap 8 (BufIo.chunked_cursor 2 [65ubyte, 10ubyte, 66ubyte, 67ubyte, 68ubyte])
+    let _br_fb = BufIo.fill (ref mut br1)
     let _br_fm = BufIo.fill_more (ref mut br1)
     let _br_pk = BufIo.buffered (ref br1)
     BufIo.consume 0 (ref mut br1)
@@ -755,8 +755,8 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let mut br_line: Vec<ubyte> = Vec.empty()
     let _br_ru = BufIo.read_until 10ubyte 16 (ref mut br_line) (ref mut br1)
     let _br_rl = BufIo.read_line 16 (ref mut br_line) (ref mut br1)
-    let _br_ir = BufIo.reader_inner (ref br1)
-    let _br_irm = BufIo.reader_inner_mut (ref mut br1)
+    let _br_ir = BufIo.rinner (ref br1)
+    let _br_irm = BufIo.rinner_mut (ref mut br1)
     match _br_re with
     | Result.Error b_err ->
         let _os_e = BufIo.os_error (ref b_err)
@@ -764,18 +764,18 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     | Result.Ok () -> ()
     let bw_sink0: Vec<ubyte> = Vec.empty()
     let bw0 = BufIo.writer bw_sink0
-    let _bw_cap0 = BufIo.writer_capacity (ref bw0)
-    let _bw_parts = BufIo.writer_into_parts bw0
+    let _bw_cap0 = BufIo.wcap (ref bw0)
+    let _bw_parts = BufIo.into_wparts bw0
     let bw_sink1: Vec<ubyte> = Vec.empty()
-    let mut bw1 = BufIo.writer_with_capacity 8 bw_sink1
+    let mut bw1 = BufIo.writer_cap 8 bw_sink1
     let _bw_wb = BufIo.write_byte 65ubyte (ref mut bw1)
     let _bw_ws = BufIo.write_some (ref d30_pref) (ref mut bw1)
     let _bw_wbs = BufIo.write_bytes (ref d30_pref) (ref mut bw1)
-    let _bw_buf = BufIo.writer_buffered (ref bw1)
-    let _bw_ir = BufIo.writer_inner (ref bw1)
-    let _bw_irm = BufIo.writer_inner_mut (ref mut bw1)
+    let _bw_buf = BufIo.wlen (ref bw1)
+    let _bw_ir = BufIo.winner (ref bw1)
+    let _bw_irm = BufIo.winner_mut (ref mut bw1)
     let _bw_fl = BufIo.flush (ref mut bw1)
-    let _bw_fin = BufIo.writer_into_inner bw1
+    let _bw_fin = BufIo.into_winner bw1
     let (ar0, ar_h0) = Arena.insert_owned 10i64 (Arena.empty())
     let _ar1 = Arena.update_owned ar_h0 (\x -> x + 1) ar0
     _ba2 + _sw_len

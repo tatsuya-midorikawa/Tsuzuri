@@ -3,9 +3,9 @@
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=3%202
-/// $"{String.length "abc"} {String.length "😀"}"
+/// $"{String.len "abc"} {String.len "😀"}"
 /// ```
-def length :: ref string -> i64 = \text -> text.length
+def len :: ref string -> i64 = \text -> text.length
 
 private def append_range :: own Vec<i16u> -> ref string -> own i64 -> own i64 -> Vec<i16u> = \initial text first last ->
     let mut output = initial
@@ -27,8 +27,8 @@ private def matches_at :: ref string -> ref string -> own i64 -> bool = \needle 
 /// @complexity O(n + m)
 ///
 /// ```tsuzuri run=3%20-1
-/// let at = String.find "zu" "Tsuzuri" |> Maybe.default_value (-1)
-/// let missing = String.find "x" "Tsuzuri" |> Maybe.default_value (-1)
+/// let at = String.find "zu" "Tsuzuri" |> Maybe.or (-1)
+/// let missing = String.find "x" "Tsuzuri" |> Maybe.or (-1)
 /// $"{at} {missing}"
 /// ```
 def find :: ref string -> ref string -> Maybe<i64> = \needle text -> String.__find_from 0 needle text
@@ -38,7 +38,7 @@ def find :: ref string -> ref string -> Maybe<i64> = \needle text -> String.__fi
 /// @complexity O(n + m)
 ///
 /// ```tsuzuri run=3
-/// String.rfind "an" "banana" |> Maybe.default_value (-1)
+/// String.rfind "an" "banana" |> Maybe.or (-1)
 /// ```
 def rfind :: ref string -> ref string -> Maybe<i64> = \needle text -> String.__rfind needle text
 
@@ -58,18 +58,18 @@ def contains :: ref string -> ref string -> bool = \needle text ->
 /// @complexity O(m)
 ///
 /// ```tsuzuri run=true%20false
-/// $"{String.starts_with "Tsu" "Tsuzuri"} {String.starts_with "zu" "Tsuzuri"}"
+/// $"{String.has_pfx "Tsu" "Tsuzuri"} {String.has_pfx "zu" "Tsuzuri"}"
 /// ```
-def starts_with :: ref string -> ref string -> bool = \prefix text -> matches_at prefix text 0
+def has_pfx :: ref string -> ref string -> bool = \prefix text -> matches_at prefix text 0
 
 /// Whether `text` ends with `suffix`.
 ///
 /// @complexity O(m)
 ///
 /// ```tsuzuri run=true%20false
-/// $"{String.ends_with "ri" "Tsuzuri"} {String.ends_with "Tsu" "Tsuzuri"}"
+/// $"{String.has_sfx "ri" "Tsuzuri"} {String.has_sfx "Tsu" "Tsuzuri"}"
 /// ```
-def ends_with :: ref string -> ref string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
+def has_sfx :: ref string -> ref string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
 
 /// The code units of `text` from `first` up to, but not including, `last`; `None` when a position is negative,
 /// `last < first`, or `last` is past the end.
@@ -77,22 +77,22 @@ def ends_with :: ref string -> ref string -> bool = \suffix text -> suffix.lengt
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=suz%20?
-/// let piece = String.slice 1 4 "Tsuzuri" |> Maybe.default_value "?"
-/// let reversed = String.slice 4 1 "Tsuzuri" |> Maybe.default_value "?"
+/// let piece = String.slice 1 4 "Tsuzuri" |> Maybe.or "?"
+/// let reversed = String.slice 4 1 "Tsuzuri" |> Maybe.or "?"
 /// $"{piece} {reversed}"
 /// ```
 def slice :: own i64 -> own i64 -> ref string -> Maybe<string> = \first last text ->
     if first < 0 || last < first || last > text.length then Maybe.None else
         let output = append_range (Vec.with_capacity (last - first)) text first last
-        Maybe.Some (String.from_code_units (Vec.to_array output))
+        Maybe.Some (String.of_u16 (Vec.to_array output))
 
 /// The `count` code units of `text` that start at `first`; `None` when the range is negative or not inside `text`.
 ///
 /// @complexity O(k)
 ///
 /// ```tsuzuri run=zu%20?
-/// let piece = String.sub 3 2 "Tsuzuri" |> Maybe.default_value "?"
-/// let outside = String.sub 5 9 "Tsuzuri" |> Maybe.default_value "?"
+/// let piece = String.sub 3 2 "Tsuzuri" |> Maybe.or "?"
+/// let outside = String.sub 5 9 "Tsuzuri" |> Maybe.or "?"
 /// $"{piece} {outside}"
 /// ```
 def sub :: own i64 -> own i64 -> ref string -> Maybe<string> = \first count text ->
@@ -107,15 +107,6 @@ def sub :: own i64 -> own i64 -> ref string -> Maybe<string> = \first count text
 /// String.decode_at 1 "abc"
 /// ```
 def decode_at :: own i64 -> ref string -> (char * i64) = \offset text -> (Char.of_u16 text[offset], offset + 1)
-
-/// The number of `char` values in `text`, which is its number of UTF-16 code units.
-///
-/// @complexity O(1)
-///
-/// ```tsuzuri run=3%202
-/// $"{String.char_count "abc"} {String.char_count "😀"}"
-/// ```
-def char_count :: ref string -> i64 = \text -> text.length
 
 /// The code units of `text` as an array of `char`.
 ///
@@ -142,7 +133,7 @@ def join :: ref string -> ref [string] -> string = \separator parts ->
     for index in 0 ..= (parts.length - 1) do
         if index > 0 then output = append_range output separator 0 separator.length
         output = append_range output (ref parts[index]) 0 parts[index].length
-    String.from_code_units (Vec.to_array output)
+    String.of_u16 (Vec.to_array output)
 
 /// The elements of `parts` joined with nothing between them; an empty array gives `""`.
 ///
@@ -164,7 +155,7 @@ private def split_multi :: ref string -> ref string -> [string] = \separator tex
     while index <= text.length - separator.length do
         match String.__find_from index separator text with
         | Maybe.Some at ->
-            if matches < 32 then Array.write matches at (ref mut inline_buf[0..])
+            if matches < 32 then Array.write matches at (ref mut inline_buf[0 ..])
             else overflow = Vec.push_owned at overflow
             matches = matches + 1
             index = at + separator.length
@@ -239,18 +230,18 @@ def trim :: ref string -> string = \text ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=tsuzuri%20Äb
-/// String.to_ascii_lower "TSUZURI ÄB"
+/// String.lower "TSUZURI ÄB"
 /// ```
-def to_ascii_lower :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.lower (Char.of_u16 text[index]))))
+def lower :: ref string -> string = \text -> String.of_u16 (new [i16u](text.length, \index -> Char.to_u16 (Char.lower (Char.of_u16 text[index]))))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other code unit is kept.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=STRAßE
-/// String.to_ascii_upper "straße"
+/// String.upper "straße"
 /// ```
-def to_ascii_upper :: ref string -> string = \text -> String.from_code_units (new [i16u](text.length, \index -> Char.to_u16 (Char.upper (Char.of_u16 text[index]))))
+def upper :: ref string -> string = \text -> String.of_u16 (new [i16u](text.length, \index -> Char.to_u16 (Char.upper (Char.of_u16 text[index]))))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
@@ -264,7 +255,7 @@ def repeat :: own i64 -> ref string -> string = \count text ->
     if count == 0 || text.length == 0 then "" else
         let size = Maybe.get (Int.checked_mul text.length count)
         assert (size <= 9007199254740991)
-        String.from_code_units (new [i16u](size, \index -> text[index % text.length]))
+        String.of_u16 (new [i16u](size, \index -> text[index % text.length]))
 
 @cold
 private def replace_multi :: ref string -> ref string -> ref string -> string = \needle replacement text ->
@@ -275,7 +266,7 @@ private def replace_multi :: ref string -> ref string -> ref string -> string = 
     while offset <= text.length - needle.length do
         match String.__find_from offset needle text with
         | Maybe.Some at ->
-            if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0..])
+            if occurrences < 32 then Array.write occurrences at (ref mut inline_buf[0 ..])
             else overflow = Vec.push_owned at overflow
             occurrences = occurrences + 1
             offset = at + needle.length
@@ -295,7 +286,7 @@ private def replace_multi :: ref string -> ref string -> ref string -> string = 
                 output = append_range output replacement 0 replacement.length
                 start = at + needle.length
             output = append_range output text start text.length
-            String.from_code_units (Vec.__into_array output)
+            String.of_u16 (Vec.__into_array output)
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`.
 ///
@@ -317,7 +308,7 @@ def replace :: ref string -> ref string -> ref string -> string = \needle replac
                 output = append_range output replacement 0 replacement.length
                 if index < text.length then output = Vec.push_owned text[index] output
                 index = index + 1
-            String.from_code_units (Vec.__into_array output)
+            String.of_u16 (Vec.__into_array output)
     elif needle.length == 1 then
         String.__replace_single needle replacement text
     else
@@ -325,14 +316,14 @@ def replace :: ref string -> ref string -> ref string -> string = \needle replac
 
 // `string` is a `Text`: each method calls the function of the same name in `String` (`clone` calls `clone_string`).
 instance Text<string> {
-    fn length text = String.length text
+    fn length text = String.len text
     fn compare left right = String.compare left right
     fn clone text = clone_string text
     fn find needle text = String.find needle text
     fn rfind needle text = String.rfind needle text
     fn contains needle text = String.contains needle text
-    fn starts_with prefix text = String.starts_with prefix text
-    fn ends_with suffix text = String.ends_with suffix text
+    fn starts_with prefix text = String.has_pfx prefix text
+    fn ends_with suffix text = String.has_sfx suffix text
     fn slice first last text = String.slice first last text
     fn sub first count text = String.sub first count text
     fn join separator parts = String.join separator parts
@@ -341,8 +332,8 @@ instance Text<string> {
     fn trim text = String.trim text
     fn trim_start text = String.trim_start text
     fn trim_end text = String.trim_end text
-    fn to_ascii_lower text = String.to_ascii_lower text
-    fn to_ascii_upper text = String.to_ascii_upper text
+    fn to_ascii_lower text = String.lower text
+    fn to_ascii_upper text = String.upper text
     fn repeat count text = String.repeat count text
     fn replace needle replacement text = String.replace needle replacement text
 }

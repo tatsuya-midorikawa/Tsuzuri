@@ -69,7 +69,7 @@ def tcp_stream :: own TcpTimeout -> Net.TcpStream = \wrapped -> wrapped.stream
 /// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
 /// # let stream = Result.get connected
 /// let timed = BufIo.tcp_with_timeout (Maybe.Some 1500) stream
-/// IO.writeln (to_string (Maybe.default_value 0 (BufIo.tcp_timeout timed)))
+/// IO.writeln (to_string (Maybe.or 0 (BufIo.tcp_timeout timed)))
 /// ```
 def tcp_timeout :: own TcpTimeout -> Maybe<i64> = \wrapped -> wrapped.timeout
 
@@ -81,7 +81,7 @@ record Cursor { data: [ubyte], pos: i64, max_chunk: i64 }
 ///
 /// ```tsuzuri run=0%204
 /// let cur = BufIo.cursor [10ubyte, 20ubyte, 30ubyte, 40ubyte]
-/// $"{BufIo.cursor_position (ref cur)} {(BufIo.cursor_remaining (ref cur)).length}"
+/// $"{BufIo.pos (ref cur)} {(BufIo.rem (ref cur)).length}"
 /// ```
 def cursor :: own [ubyte] -> Cursor = \data ->
     let cap = if data.length > 0 then data.length else 1
@@ -92,7 +92,7 @@ def cursor :: own [ubyte] -> Cursor = \data ->
 ///
 /// ```tsuzuri run=hello
 /// let cur = BufIo.chunked_cursor 1 (Utf8String.to_bytes u8"hello\r\n")
-/// let mut r = BufIo.reader_with_capacity 4 cur
+/// let mut r = BufIo.reader_cap 4 cur
 /// let mut line: Vec<ubyte> = Vec.empty()
 /// let _ = BufIo.read_line 64 (ref mut line) (ref mut r)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array line))
@@ -104,11 +104,11 @@ def chunked_cursor :: own i64 -> own [ubyte] -> Cursor = \max_chunk data ->
 /// Current byte offset (`0 ..= length`) of `source`.
 ///
 /// ```tsuzuri run=2
-/// let mut r = BufIo.reader_with_capacity 2 (BufIo.cursor [1ubyte, 2ubyte, 3ubyte])
+/// let mut r = BufIo.reader_cap 2 (BufIo.cursor [1ubyte, 2ubyte, 3ubyte])
 /// let _ = BufIo.read_byte (ref mut r)
-/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// BufIo.pos (BufIo.rinner (ref r))
 /// ```
-def cursor_position :: ref Cursor -> i64 = \source -> source.pos
+def pos :: ref Cursor -> i64 = \source -> source.pos
 
 /// Unread tail slice of `source` without copying.
 ///
@@ -116,9 +116,9 @@ def cursor_position :: ref Cursor -> i64 = \source -> source.pos
 /// let mut cur = BufIo.chunked_cursor 2 [10ubyte, 20ubyte, 30ubyte, 40ubyte, 50ubyte]
 /// let mut scratch = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
 /// let _ = ByteStream.ByteRead.read_into (ref mut scratch[0 ..< 4]) (ref mut cur)
-/// (BufIo.cursor_remaining (ref cur)).length
+/// (BufIo.rem (ref cur)).length
 /// ```
-def cursor_remaining :: ref Cursor -> ref [ubyte] = \source -> ref source.data[source.pos ..< source.data.length]
+def rem :: ref Cursor -> ref [ubyte] = \source -> ref source.data[source.pos ..< source.data.length]
 
 instance ByteRead<File.Handle> {
     fn read_into buffer handle =
@@ -181,40 +181,40 @@ record BufReader<'r> { inner: 'r, buf: [ubyte], pos: i64, filled: i64 }
 
 /// Buffered byte writer with a fixed-capacity reusable `[ubyte]` buffer.
 /// Invariant: `buf.length >= 1` and `0 <= filled <= buf.length`.
-/// Never flushes implicitly on scope exit; call `BufIo.flush` or `BufIo.writer_into_inner` explicitly.
+/// Never flushes implicitly on scope exit; call `BufIo.flush` or `BufIo.into_winner` explicitly.
 record BufWriter<'w> { inner: 'w, buf: [ubyte], filled: i64 }
 
 /// Wraps `inner` in a `BufReader` with the default 8 KiB (`8192`-byte) buffer.
 ///
 /// ```tsuzuri run=8192
 /// let r = BufIo.reader (BufIo.cursor [])
-/// BufIo.reader_capacity (ref r)
+/// BufIo.rcap (ref r)
 /// ```
-def reader :: own 'r -> BufReader<'r> = \inner -> reader_with_capacity 8192 inner
+def reader :: own 'r -> BufReader<'r> = \inner -> reader_cap 8192 inner
 
 /// Wraps `inner` in a `BufReader` with a fixed buffer of `capacity` bytes (`capacity < 1` traps).
 ///
 /// ```tsuzuri run=64
-/// let r = BufIo.reader_with_capacity 64 (BufIo.cursor [])
-/// BufIo.reader_capacity (ref r)
+/// let r = BufIo.reader_cap 64 (BufIo.cursor [])
+/// BufIo.rcap (ref r)
 /// ```
-def reader_with_capacity :: own i64 -> own 'r -> BufReader<'r> = \capacity inner ->
+def reader_cap :: own i64 -> own 'r -> BufReader<'r> = \capacity inner ->
     assert (capacity >= 1)
     BufReader { inner: inner, buf: Array.create capacity 0ubyte, pos: 0, filled: 0 }
 
 /// Fixed buffer capacity in bytes of `source`.
 ///
 /// ```tsuzuri run=128
-/// let r = BufIo.reader_with_capacity 128 (BufIo.cursor [])
-/// BufIo.reader_capacity (ref r)
+/// let r = BufIo.reader_cap 128 (BufIo.cursor [])
+/// BufIo.rcap (ref r)
 /// ```
-def reader_capacity :: ref BufReader<'r> -> i64 = \source -> source.buf.length
+def rcap :: ref BufReader<'r> -> i64 = \source -> source.buf.length
 
 /// Zero-copy slice of currently buffered, unconsumed bytes (`[pos ..< filled]`).
 ///
 /// ```tsuzuri run=3
-/// let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
-/// let _ = BufIo.fill_buf (ref mut r)
+/// let mut r = BufIo.reader_cap 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let _ = BufIo.fill (ref mut r)
 /// (BufIo.buffered (ref r)).length
 /// ```
 def buffered :: ref BufReader<'r> -> ref [ubyte] = \source -> ref source.buf[source.pos ..< source.filled]
@@ -223,8 +223,8 @@ def buffered :: ref BufReader<'r> -> ref [ubyte] = \source -> ref source.buf[sou
 /// Resets internal offsets to `0` when all buffered bytes are consumed.
 ///
 /// ```tsuzuri run=67
-/// let mut r = BufIo.reader_with_capacity 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
-/// let _ = BufIo.fill_buf (ref mut r)
+/// let mut r = BufIo.reader_cap 8 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let _ = BufIo.fill (ref mut r)
 /// BufIo.consume 2 (ref mut r)
 /// (BufIo.buffered (ref r))[0] as i64
 /// ```
@@ -241,12 +241,12 @@ def consume :: own i64 -> ref mut BufReader<'r> -> unit = \count source ->
 /// byte count immediately when non-empty, or performs one read into the internal buffer (`Ok 0` at EOF).
 ///
 /// ```tsuzuri run=4%204
-/// let mut r = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 4 (Utf8String.to_bytes u8"abcdefgh"))
-/// let first = BufIo.fill_buf (ref mut r) |> Result.default_value (-1)
-/// let again = BufIo.fill_buf (ref mut r) |> Result.default_value (-1)
+/// let mut r = BufIo.reader_cap 8 (BufIo.chunked_cursor 4 (Utf8String.to_bytes u8"abcdefgh"))
+/// let first = BufIo.fill (ref mut r) |> Result.or (-1)
+/// let again = BufIo.fill (ref mut r) |> Result.or (-1)
 /// $"{first} {again}"
 /// ```
-def fill_buf :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error> = \source ->
+def fill :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error> = \source ->
     let avail = source.filled - source.pos
     if avail > 0 then Result.Ok avail
     else
@@ -267,10 +267,10 @@ def fill_buf :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error> = \s
 /// of unconsumed bytes). On `IoError` or `LimitExceeded`, all previously buffered bytes remain intact.
 ///
 /// ```tsuzuri run=2%205
-/// let mut r = BufIo.reader_with_capacity 8 (BufIo.chunked_cursor 3 (Utf8String.to_bytes u8"abcdef"))
-/// let _ = BufIo.fill_buf (ref mut r)
+/// let mut r = BufIo.reader_cap 8 (BufIo.chunked_cursor 3 (Utf8String.to_bytes u8"abcdef"))
+/// let _ = BufIo.fill (ref mut r)
 /// BufIo.consume 1 (ref mut r)
-/// let added = BufIo.fill_more (ref mut r) |> Result.default_value (-1)
+/// let added = BufIo.fill_more (ref mut r) |> Result.or (-1)
 /// $"{added - 1} {(BufIo.buffered (ref r)).length}"
 /// ```
 def fill_more :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error> = \source ->
@@ -293,12 +293,12 @@ def fill_more :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error> = \
         | Result.Error error -> Result.Error (IoError error)
 
 /// Reads up to `target.length` bytes into `target`, draining buffered bytes first and bypassing the
-/// internal buffer when `target` is at least `reader_capacity` and the buffer is empty.
+/// internal buffer when `target` is at least `rcap` and the buffer is empty.
 ///
 /// ```tsuzuri run=3%2065%2067
-/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
+/// let mut r = BufIo.reader_cap 4 (BufIo.cursor [65ubyte, 66ubyte, 67ubyte])
 /// let mut dst = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
-/// let n = BufIo.read_into (ref mut dst[0 ..< 4]) (ref mut r) |> Result.default_value (-1)
+/// let n = BufIo.read_into (ref mut dst[0 ..< 4]) (ref mut r) |> Result.or (-1)
 /// $"{n} {dst[0]} {dst[2]}"
 /// ```
 def read_into :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> Result<i64, Error> = \target source ->
@@ -319,7 +319,7 @@ def read_into :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> R
                 else Result.Ok count
             | Result.Error error -> Result.Error (IoError error)
         else
-            match fill_buf source with
+            match fill source with
             | Result.Error error -> Result.Error error
             | Result.Ok 0 -> Result.Ok 0
             | Result.Ok ready ->
@@ -331,8 +331,8 @@ def read_into :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> R
 /// Reads one byte, returning `Ok None` at end of stream.
 ///
 /// ```tsuzuri run=90%20true
-/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [90ubyte])
-/// let first = BufIo.read_byte (ref mut r) |> Result.get |> Maybe.default_value 0ubyte
+/// let mut r = BufIo.reader_cap 4 (BufIo.cursor [90ubyte])
+/// let first = BufIo.read_byte (ref mut r) |> Result.get |> Maybe.or 0ubyte
 /// let second = BufIo.read_byte (ref mut r) |> Result.get
 /// $"{first} {Maybe.is_none (ref second)}"
 /// ```
@@ -342,7 +342,7 @@ def read_byte :: ByteRead<'r> => ref mut BufReader<'r> -> Result<Maybe<ubyte>, E
         consume 1 source
         Result.Ok (Maybe.Some byte)
     else
-        match fill_buf source with
+        match fill source with
         | Result.Error error -> Result.Error error
         | Result.Ok 0 -> Result.Ok Maybe.None
         | Result.Ok _ ->
@@ -355,7 +355,7 @@ def read_byte :: ByteRead<'r> => ref mut BufReader<'r> -> Result<Maybe<ubyte>, E
 ///
 /// ```tsuzuri run=PONG
 /// let cur = BufIo.chunked_cursor 1 (Utf8String.to_bytes u8"PONG!")
-/// let mut r = BufIo.reader_with_capacity 2 cur
+/// let mut r = BufIo.reader_cap 2 cur
 /// let mut frame = [0ubyte, 0ubyte, 0ubyte, 0ubyte]
 /// let _ = BufIo.read_exact (ref mut frame[0 ..< 4]) (ref mut r)
 /// Maybe.get (Utf8String.from_bytes frame)
@@ -381,7 +381,7 @@ def read_exact :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> 
                 else offset = offset + count
             | Result.Error error -> failure = Maybe.Some (IoError error)
         else
-            match fill_buf source with
+            match fill source with
             | Result.Ok 0 -> failure = Maybe.Some UnexpectedEof
             | Result.Ok _ -> ()
             | Result.Error error -> failure = Maybe.Some error
@@ -389,16 +389,16 @@ def read_exact :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> 
     | Maybe.Some error -> Result.Error error
     | Maybe.None -> Result.Ok ()
 
-/// Scans with SIMD `Bytes.find_byte` and appends bytes up to and including `delimiter` (or EOF)
+/// Scans with SIMD `Bytes.find` and appends bytes up to and including `delimiter` (or EOF)
 /// onto `output`, capped at `max_bytes` appended bytes (`max_bytes < 0` returns `InvalidInput`).
 /// Returns `Ok 0` at immediate EOF, `Ok n` when `delimiter` or EOF is reached within `max_bytes`,
 /// or `Error LimitExceeded` after appending `max_bytes` bytes without seeing `delimiter` (leaving
 /// all subsequent bytes buffered in `source` without loss or duplication).
 ///
 /// ```tsuzuri run=4%20ok:%0A
-/// let mut r = BufIo.reader_with_capacity 3 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok:\nrest"))
+/// let mut r = BufIo.reader_cap 3 (BufIo.chunked_cursor 2 (Utf8String.to_bytes u8"ok:\nrest"))
 /// let mut out: Vec<ubyte> = Vec.empty()
-/// let count = BufIo.read_until 10ubyte 16 (ref mut out) (ref mut r) |> Result.default_value (-1)
+/// let count = BufIo.read_until 10ubyte 16 (ref mut out) (ref mut r) |> Result.or (-1)
 /// $"{count} {Maybe.get (Utf8String.from_bytes (Vec.to_array out))}"
 /// ```
 def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<i64, Error> = \delimiter max_bytes output source ->
@@ -408,7 +408,7 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
         let mut done = false
         let mut failure: Maybe<Error> = Maybe.None
         while !done && Maybe.is_none (ref failure) do
-            match fill_buf source with
+            match fill source with
             | Result.Error error -> failure = Maybe.Some error
             | Result.Ok 0 -> done = true
             | Result.Ok avail ->
@@ -417,7 +417,7 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
                     failure = Maybe.Some LimitExceeded
                 else
                     let scan_len = if avail < budget then avail else budget
-                    match Bytes.find_byte delimiter (ref source.buf[source.pos ..< source.pos + scan_len]) with
+                    match Bytes.find delimiter (ref source.buf[source.pos ..< source.pos + scan_len]) with
                     | Maybe.Some rel ->
                         let take = rel + 1
                         Vec.extend_slice (ref source.buf[source.pos ..< source.pos + take]) output
@@ -441,7 +441,7 @@ def read_until :: ByteRead<'r> => own ubyte -> own i64 -> ref mut Vec<ubyte> -> 
 ///
 /// ```tsuzuri run=alpha|beta||tail|false
 /// let raw = Utf8String.to_bytes u8"alpha\r\nbeta\n\r\ntail"
-/// let mut r = BufIo.reader_with_capacity 3 (BufIo.chunked_cursor 1 raw)
+/// let mut r = BufIo.reader_cap 3 (BufIo.chunked_cursor 1 raw)
 /// let mut line: Vec<ubyte> = Vec.empty()
 /// let mut parts: Vec<string> = Vec.empty()
 /// while BufIo.read_line 64 (ref mut line) (ref mut r) |> Result.get do
@@ -471,9 +471,9 @@ def read_line :: ByteRead<'r> => own i64 -> ref mut Vec<ubyte> -> ref mut BufRea
 ///
 /// ```tsuzuri run=0
 /// let r = BufIo.reader (BufIo.cursor [1ubyte, 2ubyte])
-/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// BufIo.pos (BufIo.rinner (ref r))
 /// ```
-def reader_inner :: ref BufReader<'r> -> ref 'r = \source -> ref source.inner
+def rinner :: ref BufReader<'r> -> ref 'r = \source -> ref source.inner
 
 /// Exclusive reference to the underlying stream of `source`. Reading directly from it bypasses any
 /// bytes already held in `BufIo.buffered`.
@@ -481,39 +481,39 @@ def reader_inner :: ref BufReader<'r> -> ref 'r = \source -> ref source.inner
 /// ```tsuzuri run=1
 /// let mut r = BufIo.reader (BufIo.cursor [10ubyte, 20ubyte])
 /// let mut one = [0ubyte]
-/// let _ = ByteStream.ByteRead.read_into (ref mut one[0 ..< 1]) (BufIo.reader_inner_mut (ref mut r))
-/// BufIo.cursor_position (BufIo.reader_inner (ref r))
+/// let _ = ByteStream.ByteRead.read_into (ref mut one[0 ..< 1]) (BufIo.rinner_mut (ref mut r))
+/// BufIo.pos (BufIo.rinner (ref r))
 /// ```
-def reader_inner_mut :: ref mut BufReader<'r> -> ref mut 'r = \source -> ref mut source.inner
+def rinner_mut :: ref mut BufReader<'r> -> ref mut 'r = \source -> ref mut source.inner
 
 /// Unwraps `source`, returning the underlying stream and discarding any unconsumed bytes still in
 /// `BufIo.buffered`.
 ///
 /// ```tsuzuri run=1
-/// let mut r = BufIo.reader_with_capacity 4 (BufIo.cursor [10ubyte, 20ubyte, 30ubyte])
+/// let mut r = BufIo.reader_cap 4 (BufIo.cursor [10ubyte, 20ubyte, 30ubyte])
 /// let _ = BufIo.read_byte (ref mut r)
-/// let cur = BufIo.reader_into_inner r
-/// (BufIo.cursor_remaining (ref cur)).length + 1
+/// let cur = BufIo.into_rinner r
+/// (BufIo.rem (ref cur)).length + 1
 /// ```
-def reader_into_inner :: own BufReader<'r> -> 'r = \source -> source.inner
+def into_rinner :: own BufReader<'r> -> 'r = \source -> source.inner
 
 /// Wraps `inner` in a `BufWriter` with the default 8 KiB (`8192`-byte) buffer.
 ///
 /// ```tsuzuri run=8192
 /// let out: Vec<ubyte> = Vec.empty()
 /// let w = BufIo.writer out
-/// BufIo.writer_capacity (ref w)
+/// BufIo.wcap (ref w)
 /// ```
-def writer :: own 'w -> BufWriter<'w> = \inner -> writer_with_capacity 8192 inner
+def writer :: own 'w -> BufWriter<'w> = \inner -> writer_cap 8192 inner
 
 /// Wraps `inner` in a `BufWriter` with a fixed buffer of `capacity` bytes (`capacity < 1` traps).
 ///
 /// ```tsuzuri run=32
 /// let out: Vec<ubyte> = Vec.empty()
-/// let w = BufIo.writer_with_capacity 32 out
-/// BufIo.writer_capacity (ref w)
+/// let w = BufIo.writer_cap 32 out
+/// BufIo.wcap (ref w)
 /// ```
-def writer_with_capacity :: own i64 -> own 'w -> BufWriter<'w> = \capacity inner ->
+def writer_cap :: own i64 -> own 'w -> BufWriter<'w> = \capacity inner ->
     assert (capacity >= 1)
     BufWriter { inner: inner, buf: Array.create capacity 0ubyte, filled: 0 }
 
@@ -521,20 +521,20 @@ def writer_with_capacity :: own i64 -> own 'w -> BufWriter<'w> = \capacity inner
 ///
 /// ```tsuzuri run=16
 /// let out: Vec<ubyte> = Vec.empty()
-/// let w = BufIo.writer_with_capacity 16 out
-/// BufIo.writer_capacity (ref w)
+/// let w = BufIo.writer_cap 16 out
+/// BufIo.wcap (ref w)
 /// ```
-def writer_capacity :: ref BufWriter<'w> -> i64 = \target -> target.buf.length
+def wcap :: ref BufWriter<'w> -> i64 = \target -> target.buf.length
 
 /// Zero-copy slice of bytes currently buffered in `target` and not yet flushed to the underlying sink.
 ///
 /// ```tsuzuri run=2
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_bytes (ref [65ubyte, 66ubyte]) (ref mut w)
-/// (BufIo.writer_buffered (ref w)).length
+/// (BufIo.wlen (ref w)).length
 /// ```
-def writer_buffered :: ref BufWriter<'w> -> ref [ubyte] = \target -> ref target.buf[0 ..< target.filled]
+def wlen :: ref BufWriter<'w> -> ref [ubyte] = \target -> ref target.buf[0 ..< target.filled]
 
 private def flush_buf :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error> = \target ->
     let total = target.filled
@@ -567,11 +567,11 @@ private def flush_buf :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, 
 ///
 /// ```tsuzuri run=OK
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_byte 79ubyte (ref mut w)
 /// let _ = BufIo.write_byte 75ubyte (ref mut w)
 /// let _ = BufIo.flush (ref mut w)
-/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// let vec_out = Result.get (BufIo.into_winner w)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array vec_out))
 /// ```
 def flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error> = \target ->
@@ -586,11 +586,11 @@ def flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error> = \ta
 ///
 /// ```tsuzuri run=3
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 2 out
+/// let mut w = BufIo.writer_cap 2 out
 /// let _ = BufIo.write_byte 1ubyte (ref mut w)
 /// let _ = BufIo.write_byte 2ubyte (ref mut w)
 /// let _ = BufIo.write_byte 3ubyte (ref mut w)
-/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// let vec_out = Result.get (BufIo.into_winner w)
 /// Vec.length (ref vec_out)
 /// ```
 def write_byte :: ByteWrite<'w> => own ubyte -> ref mut BufWriter<'w> -> Result<unit, Error> = \byte target ->
@@ -608,15 +608,15 @@ def write_byte :: ByteWrite<'w> => own ubyte -> ref mut BufWriter<'w> -> Result<
             Result.Ok ()
 
 /// Performs a single buffered write of `data`, returning how many bytes of `data` were accepted
-/// (`data.length` when buffered, or the single `ByteWrite.write_some` count when `data.length >= writer_capacity`
+/// (`data.length` when buffered, or the single `ByteWrite.write_some` count when `data.length >= wcap`
 /// bypasses the buffer after flushing).
 ///
 /// ```tsuzuri run=4%204
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let payload = [1ubyte, 2ubyte, 3ubyte, 4ubyte]
-/// let n = BufIo.write_some (ref payload) (ref mut w) |> Result.default_value (-1)
-/// $"{n} {(BufIo.writer_buffered (ref w)).length}"
+/// let n = BufIo.write_some (ref payload) (ref mut w) |> Result.or (-1)
+/// $"{n} {(BufIo.wlen (ref w)).length}"
 /// ```
 def write_some :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<i64, Error> = \data target ->
     if data.length == 0 then Result.Ok 0
@@ -643,15 +643,15 @@ def write_some :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Resul
                     | Result.Error error -> Result.Error (IoError error)
 
 /// Writes all of `data` through `target`: copies into spare buffer space with zero syscalls when it
-/// fits, or flushes buffered bytes first and writes chunks `>= writer_capacity` directly to the sink
+/// fits, or flushes buffered bytes first and writes chunks `>= wcap` directly to the sink
 /// without an intermediate copy.
 ///
 /// ```tsuzuri run=PING%0D%0A
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 4 out
+/// let mut w = BufIo.writer_cap 4 out
 /// let cmd = Utf8String.to_bytes u8"PING\r\n"
 /// let _ = BufIo.write_bytes (ref cmd) (ref mut w)
-/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// let vec_out = Result.get (BufIo.into_winner w)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array vec_out))
 /// ```
 def write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<unit, Error> = \data target ->
@@ -691,36 +691,36 @@ def write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Resu
 ///
 /// ```tsuzuri run=0
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_byte 1ubyte (ref mut w)
-/// Vec.length (BufIo.writer_inner (ref w))
+/// Vec.length (BufIo.winner (ref w))
 /// ```
-def writer_inner :: ref BufWriter<'w> -> ref 'w = \target -> ref target.inner
+def winner :: ref BufWriter<'w> -> ref 'w = \target -> ref target.inner
 
 /// Exclusive reference to the underlying sink of `target`. Writing directly to it precedes any
-/// unflushed bytes still held in `BufIo.writer_buffered`.
+/// unflushed bytes still held in `BufIo.wlen`.
 ///
 /// ```tsuzuri run=2
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
-/// Vec.push_mut 9ubyte (BufIo.writer_inner_mut (ref mut w))
+/// let mut w = BufIo.writer_cap 8 out
+/// Vec.push_mut 9ubyte (BufIo.winner_mut (ref mut w))
 /// let _ = BufIo.write_byte 10ubyte (ref mut w)
-/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// let vec_out = Result.get (BufIo.into_winner w)
 /// Vec.length (ref vec_out)
 /// ```
-def writer_inner_mut :: ref mut BufWriter<'w> -> ref mut 'w = \target -> ref mut target.inner
+def winner_mut :: ref mut BufWriter<'w> -> ref mut 'w = \target -> ref mut target.inner
 
 /// Flushes `target` and returns the underlying sink, or returns `Error (error, writer)` on failure
 /// with both the sink and any remaining unflushed bytes preserved for recovery or inspection.
 ///
 /// ```tsuzuri run=3
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_bytes (ref [10ubyte, 20ubyte, 30ubyte]) (ref mut w)
-/// let vec_out = Result.get (BufIo.writer_into_inner w)
+/// let vec_out = Result.get (BufIo.into_winner w)
 /// Vec.length (ref vec_out)
 /// ```
-def writer_into_inner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)> = \target ->
+def into_winner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)> = \target ->
     let mut owned = target
     match flush (ref mut owned) with
     | Result.Ok _ -> Result.Ok owned.inner
@@ -730,11 +730,11 @@ def writer_into_inner :: ByteWrite<'w> => own BufWriter<'w> -> Result<'w, (Error
 ///
 /// ```tsuzuri run=0%202
 /// let out: Vec<ubyte> = Vec.empty()
-/// let mut w = BufIo.writer_with_capacity 8 out
+/// let mut w = BufIo.writer_cap 8 out
 /// let _ = BufIo.write_bytes (ref [7ubyte, 8ubyte]) (ref mut w)
-/// let (vec_out, pending) = BufIo.writer_into_parts w
+/// let (vec_out, pending) = BufIo.into_wparts w
 /// $"{Vec.length (ref vec_out)} {pending.length}"
 /// ```
-def writer_into_parts :: own BufWriter<'w> -> ('w * [ubyte]) = \target ->
+def into_wparts :: own BufWriter<'w> -> ('w * [ubyte]) = \target ->
     let pending = Array.sub 0 target.filled (ref target.buf)
     (target.inner, pending)

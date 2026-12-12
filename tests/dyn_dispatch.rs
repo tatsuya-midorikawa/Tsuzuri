@@ -921,10 +921,10 @@ instance Measure<ref utf8string> {
     fn peek s =
         let t = deref s
         let bs = Utf8String.as_bytes t
-        Utf8String.length t * 100 + (bs[0] as i64)
+        Utf8String.len t * 100 + (bs[0] as i64)
     fn consume t =
         let bs = Utf8String.as_bytes t
-        Utf8String.length t * 1000 + (bs[bs.length - 1] as i64)
+        Utf8String.len t * 1000 + (bs[bs.length - 1] as i64)
 }
 
 instance Measure<ref i64> {
@@ -938,8 +938,8 @@ instance Measure<[i64]> {
 }
 
 instance Measure<utf8string> {
-    fn peek t = Utf8String.length t + 7
-    fn consume t = Utf8String.length (ref t) + 11
+    fn peek t = Utf8String.len t + 7
+    fn consume t = Utf8String.len (ref t) + 11
 }
 
 def box_slice {r} :: ref {r} [i64] -> dyn Measure {r}

@@ -209,7 +209,7 @@ fn std_kg_resolves_public_builtin_callers_and_hides_internal_primitives() {
         char_callers.text
     );
     let utf8_callers =
-        tsuzuri::kg::query::calls(&view, "Utf8String.from_string", &options, false).unwrap();
+        tsuzuri::kg::query::calls(&view, "Utf8String.of_str", &options, false).unwrap();
     assert!(
         utf8_callers.text.contains("1 IO.try_output  "),
         "{}",

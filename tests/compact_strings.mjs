@@ -253,7 +253,7 @@ fn short_churn k =
     let d = clone_string (ref c)
     let n = to_string (k + 12345)
     let p: Maybe<i64> = Parse.parse (ref n)
-    (if a == b && c == d then 1 else 0) + a.length + c.length + Maybe.default_value 0 p
+    (if a == b && c == d then 1 else 0) + a.length + c.length + Maybe.or 0 p
 `);
   const header = join(scratch, "sso_abi.h");
   execute(compiler, ["build", project, "--emit", "header", "--allocator", "counting", "-o", header]);

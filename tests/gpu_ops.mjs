@@ -163,8 +163,8 @@ fn check_ops dev expected_backend =
 def main :: [string] -> i32
 fn main args =
     // Cuda and Metal always return Error Unavailable
-    assert (Result.is_error (ref (Gpu.request Gpu.Cuda)))
-    assert (Result.is_error (ref (Gpu.request Gpu.Metal)))
+    assert (Result.is_err (ref (Gpu.request Gpu.Cuda)))
+    assert (Result.is_err (ref (Gpu.request Gpu.Metal)))
 
     if args.length == 0 || args[0] == "cpu" then
         let dev = Result.get (Gpu.request Gpu.CpuReference)
@@ -341,7 +341,7 @@ fn run_all x =
     assert (wi == [7i32u, 7i32u, 7i32u, 7i32u])
     let wl = Gpu.to_array (Gpu.map2 (ref dev) (\\_ v -> v) (ref a) (ref b))
     assert (wl == [5, 6, 7, 8])
-    assert (Result.is_error (ref (Gpu.request Gpu.Vulkan)))
+    assert (Result.is_err (ref (Gpu.request Gpu.Vulkan)))
     r + p[0] + p[3] + x
 `;
 

@@ -16,13 +16,13 @@ fn types_and_opacity() {
     let valid = r#"
 def main :: unit -> i32 = \() ->
     let f: ref utf8string -> Result<ZUtf8String, ZUtf8String.Error> = ZUtf8String.of
-    let g: ref ZUtf8String -> utf8string = ZUtf8String.to_utf8string
+    let g: ref ZUtf8String -> utf8string = ZUtf8String.utf8
     let input = u8"hi"
     match f (ref input) with
-    | Result.Ok z -> g (ref z) |> Utf8String.length |> (\n -> n as i32)
+    | Result.Ok z -> g (ref z) |> Utf8String.len |> (\n -> n as i32)
     | Result.Error _ -> -1i32
 "#;
-    analyze(valid).expect("ZUtf8String.of and ZUtf8String.to_utf8string types match");
+    analyze(valid).expect("ZUtf8String.of and ZUtf8String.utf8 types match");
 
     for bad in [
         "def main :: unit -> i32 = \\() -> { let _z = ZUtf8String { bytes: [0i8u] }; 0i32 }\n",
@@ -153,7 +153,7 @@ def main :: unit -> i32 = \() ->
     let z = ZUtf8String.literal "abc"
     let rec_val = Named { label: z, fallback: Maybe.None }
     let got = match getenv z with
-        | Maybe.Some v -> (ZUtf8String.to_utf8string (ref v)).length
+        | Maybe.Some v -> (ZUtf8String.utf8 (ref v)).length
         | Maybe.None -> 0
     (strlen z + opt_strlen (Maybe.Some z) + opt_strlen Maybe.None + take_named (ref rec_val) + got) as i32
 "#;
@@ -228,9 +228,9 @@ fn zutf8string_abi_rejections_and_wasm() {
 export def roundtrip :: i64
 fn roundtrip =
     let lit = ZUtf8String.literal "Tsuzuri"
-    let s = ZUtf8String.to_utf8string lit
+    let s = ZUtf8String.utf8 lit
     match ZUtf8String.of (ref s) with
-    | Result.Ok z -> (ZUtf8String.to_utf8string (ref z)).length
+    | Result.Ok z -> (ZUtf8String.utf8 (ref z)).length
     | Result.Error _ -> -1
 "#;
     let pure_mod = analyze(wasm_pure).unwrap();

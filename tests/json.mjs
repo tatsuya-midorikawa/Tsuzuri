@@ -1,4 +1,4 @@
-// Conformance of `Json.parse` and `Json.to_utf8string` with RFC 8259, checked against
+// Conformance of `Json.parse` and `Json.to_utf8` with RFC 8259, checked against
 // JavaScript's JSON.parse/JSON.stringify and hand-computed expectations (D08).
 // Usage: node tests/json.mjs target/release/tsuzuri
 import assert from "node:assert/strict";
@@ -342,12 +342,12 @@ fn fnv_bytes bytes =
 def error_status :: ref Json.Error -> i64
 fn error_status error = kind_number (ref error.kind) * 1099511627776 + error.offset
 
-/// The FNV-1a hash of the JSON text that \`Json.to_utf8string_pretty\` writes, or 0 when parsing fails.
+/// The FNV-1a hash of the JSON text that \`Json.to_utf8_pretty\` writes, or 0 when parsing fails.
 export def pretty_hash :: i64 -> i64 -> i64
 fn pretty_hash index indent =
     let text = input index
     match Json.parse (ref text) with
-    | Ok value -> fnv (ref (Json.to_utf8string_pretty indent (ref value)))
+    | Ok value -> fnv (ref (Json.to_utf8_pretty indent (ref value)))
     | Error _ -> 0
 
 def replay :: ref utf8string -> ref Json.Event -> own Json.Writer -> Result<Json.Writer, Json.Error>
@@ -417,9 +417,9 @@ fn agrees text bytes event =
             let mut buffer = Vec.empty()
             let unescaped = Json.unescape_into bytes (ref lexeme) (ref mut buffer)
             if String.is_well_formed (ref decoded) then
-                let expected = Utf8String.to_bytes (Utf8String.from_string (ref decoded))
-                let utf8 = Utf8String.from_string (ref decoded)
-                let other = Utf8String.from_string (ref (decoded + "x"))
+                let expected = Utf8String.to_bytes (Utf8String.of_str (ref decoded))
+                let utf8 = Utf8String.of_str (ref decoded)
+                let other = Utf8String.of_str (ref (decoded + "x"))
                 let same = match unescaped with
                     | Ok _ -> Vec.to_array buffer == expected
                     | Error _ -> false
@@ -483,12 +483,12 @@ fn cbor_hash index =
                 | Ok again -> if again == bytes then fnv_bytes (ref bytes) else 2
                 | Error _ -> 3
 
-/// The FNV-1a hash of the JSON text that \`Json.to_utf8string\` writes, or 0 when parsing fails.
+/// The FNV-1a hash of the JSON text that \`Json.to_utf8\` writes, or 0 when parsing fails.
 export def output_hash :: i64 -> i64
 fn output_hash index =
     let text = input index
     match Json.parse (ref text) with
-    | Ok value -> fnv (ref (Json.to_utf8string (ref value)))
+    | Ok value -> fnv (ref (Json.to_utf8 (ref value)))
     | Error _ -> 0
 
 /// D29: direct streaming \`Json.decode_utf8\` -> \`Json.encode_utf8\` on \`Json.Value\`: FNV-1a hash of output, or error status.

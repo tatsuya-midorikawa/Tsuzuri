@@ -165,8 +165,8 @@ export def run :: i64 = \\() ->
         match host_unit () with
         | Ok () -> 0
         | Error _ -> 1
-    let again = String.length (describe (TzThrower.boom (ref thrower)))
-    String.length text + again + value + copied + made + hosted + unit + TzThrower.plain (ref thrower)
+    let again = String.len (describe (TzThrower.boom (ref thrower)))
+    String.len text + again + value + copied + made + hosted + unit + TzThrower.plain (ref thrower)
 ";
 
 #[test]
@@ -1061,7 +1061,7 @@ fn the_readers_ask_the_runtime_and_copy_units() {
 export def run :: i64 = \\() ->
     match host_value 1 with
     | Ok v -> v
-    | Error e -> String.length (ObjC.exception_name (ref e)) + String.length (ObjC.exception_reason (ref e))
+    | Error e -> String.len (ObjC.exception_name (ref e)) + String.len (ObjC.exception_reason (ref e))
 ",
             ),
         )],

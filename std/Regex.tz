@@ -950,7 +950,7 @@ private def byte_freq_rank :: own i64 -> i64 = \b ->
     else 25
 
 /// Chooses two anchor offsets `(a1_off, a1_byte, a2_off, a2_byte)` for a literal of length >= 2.
-/// Pure ASCII literals use `(0, len - 1)` to dispatch directly to LLVM `Bytes.find_slice`;
+/// Pure ASCII literals use `(0, len - 1)` to dispatch directly to LLVM `Bytes.find_sub`;
 /// non-ASCII UTF-8 literals select the two rarest (preferably distinct, trailing continuation) bytes.
 private def pick_literal_anchors :: ref [ubyte] -> (i64 * ubyte * i64 * ubyte) = \lit ->
     let len = lit.length
@@ -1042,7 +1042,7 @@ private def encode_scalars :: ref Vec<i64> -> ([ubyte] * string) = \scalars ->
         push_utf8_scalar c (ref mut u8v)
         push_utf16_scalar c (ref mut u16v)
         i = i + 1
-    (Vec.to_array u8v, String.from_code_units (Vec.to_array u16v))
+    (Vec.to_array u8v, String.of_u16 (Vec.to_array u16v))
 
 private record AsciiClassInfo {
     ok: bool,
@@ -2483,7 +2483,7 @@ def escape :: ref string -> string = \text ->
         if is_syntax (text[index] as i64) then output = Vec.push_owned 92i16u output
         output = Vec.push_owned text[index] output
         index = index + 1
-    String.from_code_units (Vec.to_array output)
+    String.of_u16 (Vec.to_array output)
 
 /// The number of capture groups, group 0 (the whole match) excluded.
 ///
@@ -2674,7 +2674,7 @@ private def bytes_match_at :: ref [ubyte] -> own i64 -> own i64 -> ref [ubyte] -
     while i < n_len && needle[n_off + i] == bytes[pos + i] do i = i + 1
     i == n_len
 
-/// Finds `lit` in `bytes[start..]` using LLVM `Bytes.find_byte_from` / `Bytes.find_slice` for ASCII
+/// Finds `lit` in `bytes[start..]` using LLVM `Bytes.find_from` / `Bytes.find_sub` for ASCII
 /// literals, or 4x-unrolled `i8ux16` rare-byte packed-pair SIMD (with adaptive Two-Way fallback) for
 /// non-ASCII UTF-8 literals such as Japanese text. Returns absolute offset or -1.
 private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64 -> own ubyte -> ref [ubyte] -> own i64 -> i64 = \lit a1_off a1_byte a2_off a2_byte bytes start ->
@@ -2682,9 +2682,9 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
     let n = bytes.length
     if m == 0 then (if start >= 0 && start <= n then start else -1)
     elif start < 0 || m > n - start then -1
-    elif m == 1 then Maybe.default_value (- 1) (Bytes.find_byte_from start lit[0] bytes)
+    elif m == 1 then Maybe.or (- 1) (Bytes.find_from start lit[0] bytes)
     elif a1_off == 0 && a2_off == m - 1 then
-        match Bytes.find_slice lit (ref bytes[start ..]) with
+        match Bytes.find_sub lit (ref bytes[start ..]) with
         | Maybe.Some rel -> start + rel
         | Maybe.None -> -1
     else
@@ -2727,7 +2727,7 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
             pos = pos + 64
         if found >= 0 then found
         elif fallback then
-            match Bytes.find_slice lit (ref bytes[pos ..]) with
+            match Bytes.find_sub lit (ref bytes[pos ..]) with
             | Maybe.Some rel -> pos + rel
             | Maybe.None -> -1
         else
@@ -2753,12 +2753,12 @@ private def find_literal_bytes :: ref [ubyte] -> own i64 -> own ubyte -> own i64
                 found
 
 /// Scans `bytes[start ..< end_pos]` for the first byte equal to any of `anchors[0..count-1]` (1 <= count <= 8).
-/// Uses `Bytes.find_byte*` for 1..=3 bytes and 4x-unrolled `i8ux16` SIMD union for 4..=8 bytes.
+/// Uses `Bytes.find*` for 1..=3 bytes and 4x-unrolled `i8ux16` SIMD union for 4..=8 bytes.
 private def find_any_byte_in :: ref [ubyte] -> ref [ubyte] -> own i64 -> own i64 -> i64 = \anchors bytes start end_pos ->
     let k = anchors.length
     if start >= end_pos || k == 0 then -1
     elif k == 1 then
-        match Bytes.find_byte anchors[0] (ref bytes[start ..< end_pos]) with
+        match Bytes.find anchors[0] (ref bytes[start ..< end_pos]) with
         | Maybe.Some rel -> start + rel
         | Maybe.None -> -1
     elif k == 2 then
@@ -2851,7 +2851,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
     let n = bytes.length
     if start >= n then -1
     elif re.cls_simd_kind == CLS_SIMD_BYTE1 then
-        Maybe.default_value (- 1) (Bytes.find_byte_from start re.cls_simd_p[0] bytes)
+        Maybe.or (- 1) (Bytes.find_from start re.cls_simd_p[0] bytes)
     elif re.cls_simd_kind == CLS_SIMD_BYTE2 then
         match Bytes.find_byte2 re.cls_simd_p[0] re.cls_simd_p[1] (ref bytes[start ..]) with
         | Maybe.Some rel -> start + rel
@@ -4239,7 +4239,7 @@ def is_match :: ref Regex -> ref string -> bool = \re text -> fast_is_match_utf1
 ///
 /// ```tsuzuri run=(6,%208)
 /// let re = Regex.compile "\\d+" |> Result.get
-/// Regex.find re "order 66 shipped" |> Maybe.default_value (-1, -1)
+/// Regex.find re "order 66 shipped" |> Maybe.or (-1, -1)
 /// ```
 def find :: ref Regex -> ref string -> Maybe<(i64 * i64)> = \re text ->
     let mut cache = empty_search_cache ()
@@ -4251,7 +4251,7 @@ def find :: ref Regex -> ref string -> Maybe<(i64 * i64)> = \re text ->
 ///
 /// ```tsuzuri run=(7,%209)
 /// let re = Regex.compile "\\b\\d+" |> Result.get
-/// Regex.find_at re 1 "66 and 77" |> Maybe.default_value (-1, -1)
+/// Regex.find_at re 1 "66 and 77" |> Maybe.or (-1, -1)
 /// ```
 def find_at :: ref Regex -> own i64 -> ref string -> Maybe<(i64 * i64)> = \re start text ->
     if !(boundary_utf16 text start) then Maybe.None
@@ -4286,7 +4286,7 @@ def find_all_into :: ref Regex -> ref string -> ref mut Vec<(i64 * i64)> -> unit
 ///
 /// ```tsuzuri run=[(6,%208),%20(6,%208),%20(-1,%20-1)]
 /// let re = Regex.compile "(\\d+)(px)?" |> Result.get
-/// Regex.captures re "width 42" |> Maybe.default_value []
+/// Regex.captures re "width 42" |> Maybe.or []
 /// ```
 def captures :: ref Regex -> ref string -> Maybe<[(i64 * i64)]> = \re text -> fast_captures_utf16 re text
 
@@ -4339,7 +4339,7 @@ def replace_all :: ref Regex -> ref string -> ref string -> string = \re replace
                 start = m_last
             mi = mi + 1
         output = units output text start text.length
-        String.from_code_units (Vec.to_array output)
+        String.of_u16 (Vec.to_array output)
 
 /// The pieces of `text` between the matches (`find_all`), including the pieces before the first match and
 /// after the last one.
@@ -4389,7 +4389,7 @@ def is_match_utf8 :: ref Regex -> ref utf8string -> bool = \re text -> fast_is_m
 ///
 /// ```tsuzuri run=(7,%2010)
 /// let re = Regex.compile "[a-z]+" |> Result.get
-/// Regex.find_utf8 re u8"日本 abc" |> Maybe.default_value (-1, -1)
+/// Regex.find_utf8 re u8"日本 abc" |> Maybe.or (-1, -1)
 /// ```
 def find_utf8 :: ref Regex -> ref utf8string -> Maybe<(i64 * i64)> = \re text ->
     let mut cache = empty_search_cache ()
@@ -4400,8 +4400,8 @@ def find_utf8 :: ref Regex -> ref utf8string -> Maybe<(i64 * i64)> = \re text ->
 ///
 /// ```tsuzuri run=(4,%205)%20(-1,%20-1)
 /// let re = Regex.compile "[a-z]" |> Result.get
-/// let found = Regex.find_at_utf8 re 1 u8"aé b" |> Maybe.default_value (-1, -1)
-/// let inside = Regex.find_at_utf8 re 2 u8"aé b" |> Maybe.default_value (-1, -1)
+/// let found = Regex.find_at_utf8 re 1 u8"aé b" |> Maybe.or (-1, -1)
+/// let inside = Regex.find_at_utf8 re 2 u8"aé b" |> Maybe.or (-1, -1)
 /// $"{found} {inside}"
 /// ```
 def find_at_utf8 :: ref Regex -> own i64 -> ref utf8string -> Maybe<(i64 * i64)> = \re start text ->
@@ -4437,7 +4437,7 @@ def find_all_utf8_into :: ref Regex -> ref utf8string -> ref mut Vec<(i64 * i64)
 ///
 /// ```tsuzuri run=[(8,%2012),%20(8,%209),%20(10,%2012)]
 /// let re = Regex.compile "(\\w+)=(\\d+)" |> Result.get
-/// Regex.captures_utf8 re u8"größe x=42" |> Maybe.default_value []
+/// Regex.captures_utf8 re u8"größe x=42" |> Maybe.or []
 /// ```
 def captures_utf8 :: ref Regex -> ref utf8string -> Maybe<[(i64 * i64)]> = \re text -> fast_captures_bytes re (Utf8String.as_bytes text)
 
@@ -4535,7 +4535,7 @@ def is_match_bytes :: ref Regex -> ref [ubyte] -> bool = \re bytes -> fast_is_ma
 /// ```tsuzuri run=(7,%2010)
 /// let re = Regex.compile "[a-z]+" |> Result.get
 /// let raw = u8"日本 abc"
-/// Regex.find_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.default_value (-1, -1)
+/// Regex.find_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.or (-1, -1)
 /// ```
 def find_bytes :: ref Regex -> ref [ubyte] -> Maybe<(i64 * i64)> = \re bytes ->
     let mut cache = empty_search_cache ()
@@ -4548,7 +4548,7 @@ def find_bytes :: ref Regex -> ref [ubyte] -> Maybe<(i64 * i64)> = \re bytes ->
 /// ```tsuzuri run=(7,%209)
 /// let re = Regex.compile "\\b\\d+" |> Result.get
 /// let raw = u8"66 and 77"
-/// Regex.find_at_bytes re 1 (Utf8String.as_bytes (ref raw)) |> Maybe.default_value (-1, -1)
+/// Regex.find_at_bytes re 1 (Utf8String.as_bytes (ref raw)) |> Maybe.or (-1, -1)
 /// ```
 def find_at_bytes :: ref Regex -> own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \re start bytes ->
     if !(boundary_bytes bytes start) then Maybe.None
@@ -4586,7 +4586,7 @@ def find_all_bytes_into :: ref Regex -> ref [ubyte] -> ref mut Vec<(i64 * i64)> 
 /// ```tsuzuri run=[(8,%2012),%20(8,%209),%20(10,%2012)]
 /// let re = Regex.compile "(\\w+)=(\\d+)" |> Result.get
 /// let raw = u8"größe x=42"
-/// Regex.captures_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.default_value []
+/// Regex.captures_bytes re (Utf8String.as_bytes (ref raw)) |> Maybe.or []
 /// ```
 def captures_bytes :: ref Regex -> ref [ubyte] -> Maybe<[(i64 * i64)]> = \re bytes -> fast_captures_bytes re bytes
 
@@ -4723,8 +4723,8 @@ def is_match_text :: RegexText<'s> => ref Regex -> ref 's -> bool = \re text -> 
 ///
 /// ```tsuzuri run=[(2,%204),%20(3,%205)]
 /// let re = Regex.compile "\\d+" |> Result.get
-/// let units = Regex.find_text re "é 42" |> Maybe.default_value (-1, -1)
-/// let bytes = Regex.find_text re u8"é 42" |> Maybe.default_value (-1, -1)
+/// let units = Regex.find_text re "é 42" |> Maybe.or (-1, -1)
+/// let bytes = Regex.find_text re u8"é 42" |> Maybe.or (-1, -1)
 /// [units, bytes]
 /// ```
 def find_text :: RegexText<'s> => ref Regex -> ref 's -> Maybe<(i64 * i64)> = \re text -> RegexText.find re text
@@ -4737,7 +4737,7 @@ def find_text :: RegexText<'s> => ref Regex -> ref 's -> Maybe<(i64 * i64)> = \r
 ///
 /// ```tsuzuri run=(7,%209)
 /// let re = Regex.compile "\\b\\d+" |> Result.get
-/// Regex.find_at_text re 1 u8"66 and 77" |> Maybe.default_value (-1, -1)
+/// Regex.find_at_text re 1 u8"66 and 77" |> Maybe.or (-1, -1)
 /// ```
 def find_at_text :: RegexText<'s> => ref Regex -> i64 -> ref 's -> Maybe<(i64 * i64)> = \re start text -> RegexText.find_at re start text
 
@@ -4761,7 +4761,7 @@ def find_all_text :: RegexText<'s> => ref Regex -> ref 's -> [(i64 * i64)] = \re
 ///
 /// ```tsuzuri run=[(6,%208),%20(6,%208),%20(-1,%20-1)]
 /// let re = Regex.compile "(\\d+)(px)?" |> Result.get
-/// Regex.captures_text re "width 42" |> Maybe.default_value []
+/// Regex.captures_text re "width 42" |> Maybe.or []
 /// ```
 def captures_text :: RegexText<'s> => ref Regex -> ref 's -> Maybe<[(i64 * i64)]> = \re text -> RegexText.captures re text
 

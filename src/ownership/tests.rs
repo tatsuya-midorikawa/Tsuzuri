@@ -230,11 +230,11 @@ mod retention_tests {
     fn parameter_retention_is_the_least_fixed_point_of_the_bodies() {
         let module = crate::analyze(
             "def a28_pass :: ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn a28_pass _key f = f\n\
-             def a28_keep :: ref string -> (unit -> i64)\nfn a28_keep text = \\() -> String.length text\n\
+             def a28_keep :: ref string -> (unit -> i64)\nfn a28_keep text = \\() -> String.len text\n\
              def rec a28_ping :: i64 -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn rec a28_ping n text f = if n == 0 then f else a28_pong (n - 1) text f\n\
              def rec a28_pong :: i64 -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn rec a28_pong n text f = a28_ping n text f\n\
              def rec a28_up :: i64 -> ref string -> (unit -> i64)\nfn rec a28_up n text = if n == 0 then \\() -> 0 else a28_down (n - 1) text\n\
-             def rec a28_down :: i64 -> ref string -> (unit -> i64)\nfn rec a28_down n text = if n == 0 then \\() -> String.length text else a28_up n text\n\
+             def rec a28_down :: i64 -> ref string -> (unit -> i64)\nfn rec a28_down n text = if n == 0 then \\() -> String.len text else a28_up n text\n\
              let one = 1\nlet text = \"abc\"\n\
              let a = a28_pass (ref one) (\\() -> 1)\nlet b = a28_keep (ref text)\n\
              let c = a28_ping 2 (ref text) (\\() -> 2)\nlet d = a28_up 2 (ref text)\n\
@@ -270,8 +270,8 @@ mod retention_tests {
     #[test]
     fn a_body_that_lends_an_exclusive_borrow_keeps_what_the_write_stores() {
         let module = crate::analyze(
-            "def a28_stash :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_stash text g =\n    let mut arr = [g]\n    Array.write 0 (\\() -> String.length text) (ref mut arr)\n    arr[0]\n\
-             def a28_piped :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_piped text g =\n    let mut arr = [g]\n    ref mut arr |> Array.set 0 (\\() -> String.length text)\n    arr[0]\n\
+            "def a28_stash :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_stash text g =\n    let mut arr = [g]\n    Array.write 0 (\\() -> String.len text) (ref mut arr)\n    arr[0]\n\
+             def a28_piped :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_piped text g =\n    let mut arr = [g]\n    ref mut arr |> Array.set 0 (\\() -> String.len text)\n    arr[0]\n\
              def a28_read :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_read _text g =\n    let arr = [g]\n    arr[0]\n\
              let text = \"abc\"\n\
              let a = a28_stash (ref text) (\\() -> 1)\nlet b = a28_piped (ref text) (\\() -> 2)\nlet c = a28_read (ref text) (\\() -> 3)\n\
@@ -314,7 +314,7 @@ mod retention_tests {
     #[test]
     fn a_body_that_lends_a_mutable_cell_keeps_what_the_callback_stores() {
         let module = crate::analyze(
-            "def a28_put :: ref string -> ref mut [(unit -> i64)] -> unit\nfn a28_put text slot = Array.write 0 (\\() -> String.length text) slot\n\
+            "def a28_put :: ref string -> ref mut [(unit -> i64)] -> unit\nfn a28_put text slot = Array.write 0 (\\() -> String.len text) slot\n\
              def a28_locked :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_locked text g =\n    let m = Mutex.create [g]\n    Mutex.with_lock (ref m) (a28_put text)\n    let arr = Mutex.into_inner m\n    arr[0]\n\
              def a28_counted :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_counted _text g =\n    let c = Atomic.create 0i64\n    let _n = Atomic.fetch_add (ref c) 1i64\n    g\n\
              let text = \"abc\"\n\
@@ -356,9 +356,9 @@ mod retention_tests {
     #[test]
     fn a_body_that_calls_unseen_code_has_no_facts() {
         let module = crate::analyze(
-            "def a28_calls :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_calls w text r =\n    w (\\() -> String.length text)\n    r\n\
+            "def a28_calls :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_calls w text r =\n    w (\\() -> String.len text)\n    r\n\
              def a28_thunk :: own (unit -> unit) -> own (unit -> i64) -> (unit -> i64)\nfn a28_thunk t r =\n    t ()\n    r\n\
-             def a28_iter :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_iter w text r =\n    let arr = [\\() -> String.length text]\n    Array.iter w (ref arr)\n    r\n\
+             def a28_iter :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_iter w text r =\n    let arr = [\\() -> String.len text]\n    Array.iter w (ref arr)\n    r\n\
              def a28_through :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_through w text r = a28_calls w text r\n\
              def a28_plain :: ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_plain _text g = g\n\
              let text = \"abc\"\n\
@@ -414,7 +414,7 @@ mod retention_tests {
     #[test]
     fn a_dropped_value_keeps_the_loans_that_it_holds() {
         let functions = "def a28_unused :: own Stash -> own (unit -> i64) -> (unit -> i64)\nfn a28_unused _s r = r\n\
-             def a28_local :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_local w text r =\n    let _held = Stash { w: w, f: \\() -> String.length text }\n    r\n\
+             def a28_local :: own ((unit -> i64) -> unit) -> ref string -> own (unit -> i64) -> (unit -> i64)\nfn a28_local w text r =\n    let _held = Stash { w: w, f: \\() -> String.len text }\n    r\n\
              def a28_consume :: own Stash -> unit\nfn a28_consume _s = ()\n\
              def a28_consumes :: own Stash -> own (unit -> i64) -> (unit -> i64)\nfn a28_consumes s r =\n    a28_consume s\n    r\n\
              def a28_key :: ref string -> own Stash -> own (unit -> i64) -> (unit -> i64)\nfn a28_key _key s r =\n    let _held = s\n    r\n\
@@ -486,7 +486,7 @@ mod retention_tests {
         let module = crate::analyze(
             "def a28_pass :: ref i64 -> own (unit -> i64) -> (unit -> i64)\nfn a28_pass _key f = f\n\
              def rec a28_up :: i64 -> ref string -> (unit -> i64)\nfn rec a28_up n text = if n == 0 then \\() -> 0 else a28_down (n - 1) text\n\
-             def rec a28_down :: i64 -> ref string -> (unit -> i64)\nfn rec a28_down n text = if n == 0 then \\() -> String.length text else a28_up n text\n\
+             def rec a28_down :: i64 -> ref string -> (unit -> i64)\nfn rec a28_down n text = if n == 0 then \\() -> String.len text else a28_up n text\n\
              def a28_top :: ref string -> (unit -> i64)\nfn a28_top text = a28_up 1 text\n\
              let one = 1\nlet text = \"abc\"\n\
              let a = a28_pass (ref one) (\\() -> 1)\nlet d = a28_top (ref text)\n\
@@ -647,7 +647,7 @@ mod retention_tests {
         assert_eq!(
             flags(
                 "def a31_keep :: ref string -> ref mut [(unit -> i64)..] -> unit\n\
-                 fn a31_keep s slot = Array.write 0 (\\() -> String.length s) slot\n\
+                 fn a31_keep s slot = Array.write 0 (\\() -> String.len s) slot\n\
                  let text = \"abc\"\nlet mut arr = [\\() -> 1]\na31_keep (ref text) (ref mut arr)\narr[0] ()"
             ),
             (false, false, true, 0)
@@ -852,7 +852,7 @@ mod retention_tests {
     #[test]
     fn shared_self_borrows_through_exclusive_references_are_facts_of_the_module() {
         let holder = "record Holder { cell: Mutex<[unit -> i64]> }\ninstance Drop<Holder> {\n    fn drop h = do! IO.writeln (to_string (Mutex.with_lock (ref h.cell) (\\b -> b[0] ())))\n}\n";
-        let target = "def target :: ref mut Pair -> i64\nfn target p = { let t = ref p.s; Mutex.with_lock (ref p.h.cell) (\\b -> Array.write 0 (\\() -> String.length t) b); 0 }\ndef plain :: ref mut Pair -> i64\nfn plain p = String.length (ref p.s)\n";
+        let target = "def target :: ref mut Pair -> i64\nfn target p = { let t = ref p.s; Mutex.with_lock (ref p.h.cell) (\\b -> Array.write 0 (\\() -> String.len t) b); 0 }\ndef plain :: ref mut Pair -> i64\nfn plain p = String.len (ref p.s)\n";
         // No call: the facts are those of the bodies, whichever order the program checks.
         let run = "0";
         for (pair, ordered) in [

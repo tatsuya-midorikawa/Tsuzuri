@@ -495,8 +495,8 @@ test("C8 concurrent builds", async () => {
 const TRAP_FILES = {
   "Main.tz": `def main :: unit -> i32 = \\() ->
     let! line = IO.readln ()
-    let text = Maybe.default_value "" line
-    let n = String.length text as i64
+    let text = Maybe.or "" line
+    let n = String.len text as i64
     do! IO.writeln (to_string (A.divide 100 n))
     do! IO.writeln (to_string (B.divide 100 (n - 1)))
     do! IO.writeln (to_string (C.divide 100 (n - 2)))
@@ -1345,8 +1345,8 @@ private def total :: i64u -> i64u = \\seed ->
 
 def main :: unit -> i32 = \\() ->
     let! line = IO.readln ()
-    let text = Maybe.default_value "" line
-    do! IO.writeln (to_string (total (String.length text as i64u)))
+    let text = Maybe.or "" line
+    do! IO.writeln (to_string (total (String.len text as i64u)))
     0
 `;
   const space = workspace(0, { "Tsuzuri.toml": manifest("../sdk"), "Main.tz": main(0) });

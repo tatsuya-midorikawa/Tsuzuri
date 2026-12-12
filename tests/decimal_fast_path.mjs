@@ -173,8 +173,8 @@ fn rounding_and_extremes =
     let r_odd = (base + 1d64) + 0.5d64 == 1000000000000002d64
     let r_neg = (-base - 1d64) - 0.5d64 == -1000000000000002d64
     // Extreme exponent gap: 1e384 + 1e-398 == 1e384, and 1e384 > 1e-398
-    let big = Maybe.default_value 0d64 (Parse.parse (ref "1e384"))
-    let tiny = Maybe.default_value 0d64 (Parse.parse (ref "1e-398"))
+    let big = Maybe.or 0d64 (Parse.parse (ref "1e384"))
+    let tiny = Maybe.or 0d64 (Parse.parse (ref "1e-398"))
     let gap_ok = (big + tiny == big) && (big > tiny) && (Math.fma big 1d64 tiny == big)
     // NaN sign rules: + / - takes left sign, * / / takes XOR of signs
     let nan_pos = 0d64 / 0d64

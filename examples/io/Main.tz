@@ -1,6 +1,6 @@
 def main :: own unit -> i32 = \() ->
     do! IO.write "Name: "
     let! line = IO.readln ()
-    let name = Maybe.default_value "world" line
+    let name = Maybe.or "world" line
     do! IO.writeln ("Hello, " + name + "!")
     0

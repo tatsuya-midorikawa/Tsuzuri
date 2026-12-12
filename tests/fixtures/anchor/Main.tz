@@ -73,7 +73,7 @@ fn busy_matrix =
     let seen = Arc.new (Atomic.create 0i64)
     let seen_in = Arc.share (ref seen)
     let r_in_r = match Anchor.read (\(_s: ref string) ->
-        match Anchor.read (\s2 -> String.length s2) tok with
+        match Anchor.read (\s2 -> String.len s2) tok with
         | Result.Ok 5 -> 1
         | _ -> 0) tok with
         | Result.Ok v -> v
@@ -87,7 +87,7 @@ fn busy_matrix =
         | Result.Error _ -> 0
     let _upd = Anchor.update (\(old: string) ->
         let cap1 = clone_string (ref extra2)
-        let c3 = match Anchor.read (\s -> String.length s + String.length (ref cap1)) tok with
+        let c3 = match Anchor.read (\s -> String.len s + String.len (ref cap1)) tok with
             | Result.Error Anchor.Busy -> 3
             | _ -> 0
         let cap2 = clone_string (ref extra2)
@@ -175,7 +175,7 @@ export def wrong_type :: i64
 fn wrong_type =
     let num = Anchor.create 42i64
     let tok = Anchor.token (ref num)
-    let bad = match Anchor.read (\s -> String.length s) tok with
+    let bad = match Anchor.read (\s -> String.len s) tok with
         | Result.Error Anchor.WrongType -> 1
         | _ -> 0
     let shown = if to_string Anchor.WrongType == "anchor token has a different value type" then 10 else 0

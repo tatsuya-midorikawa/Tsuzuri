@@ -5,7 +5,7 @@
 // natively and on WebAssembly at -O0 and -O3.
 
 def found :: Maybe<i64> -> i64
-fn found result = Maybe.default_value (-1) result
+fn found result = Maybe.or (-1) result
 
 // Byte `index` of the data of `seed`: one of `letters` bytes from `base` (past 255 it starts again at 0), in a pattern
 // that tests/features.mjs repeats.
@@ -33,11 +33,11 @@ fn byte_scan kind offset base letters =
             let c = ((base + target + 3) % 256) as ubyte
             let start = (length * target) % (length + 3) - 1
             let result =
-                if kind == 0 then Bytes.find_byte a (ref bytes[offset ..< offset + length])
-                elif kind == 1 then Bytes.rfind_byte a (ref bytes[offset ..< offset + length])
+                if kind == 0 then Bytes.find a (ref bytes[offset ..< offset + length])
+                elif kind == 1 then Bytes.rfind a (ref bytes[offset ..< offset + length])
                 elif kind == 2 then Bytes.find_byte2 a b (ref bytes[offset ..< offset + length])
                 elif kind == 3 then Bytes.find_byte3 a b c (ref bytes[offset ..< offset + length])
-                else Bytes.find_byte_from start a (ref bytes[offset ..< offset + length])
+                else Bytes.find_from start a (ref bytes[offset ..< offset + length])
             total = step total (found result)
     total
 
@@ -61,8 +61,8 @@ fn slice_scan kind offset base letters =
                 for variant in 0 ..< 3 do
                     let needle = new [ubyte](size, \index -> needle_byte base letters variant size from index (ref bytes))
                     let result =
-                        if kind == 0 then Bytes.find_slice (ref needle) (ref bytes[offset ..< offset + length])
-                        else Bytes.rfind_slice (ref needle) (ref bytes[offset ..< offset + length])
+                        if kind == 0 then Bytes.find_sub (ref needle) (ref bytes[offset ..< offset + length])
+                        else Bytes.rfind_sub (ref needle) (ref bytes[offset ..< offset + length])
                     total = step total (found result)
     total
 
@@ -89,7 +89,7 @@ fn periodic shape reverse =
         elif shape == 3 then (if index == 0 then 98ubyte else 97ubyte)
         elif shape == 4 then (if index == m - 1 || index % 2 == 0 then 97ubyte else 98ubyte)
         else 97ubyte)
-    if reverse == 0 then found (Bytes.find_slice (ref needle) (ref hay)) else found (Bytes.rfind_slice (ref needle) (ref hay))
+    if reverse == 0 then found (Bytes.find_sub (ref needle) (ref hay)) else found (Bytes.rfind_sub (ref needle) (ref hay))
 
 // Every length from 0 to 200 of a slice from `offset`, with the byte 7 at every position or nowhere, and 7 in every
 // byte outside the slice: each search must find the position, and nothing outside. A second byte (9, or a second 7) at
@@ -101,12 +101,12 @@ fn sweep_bytes offset =
         let mut buffer = new [ubyte](offset + length + 80, \index -> if index >= offset && index < offset + length then 1ubyte else 7ubyte)
         for hit in -1 ..< length do
             if hit >= 0 then buffer[offset + hit] = 7ubyte
-            if found (Bytes.find_byte 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
-            if found (Bytes.rfind_byte 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
+            if found (Bytes.find 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
+            if found (Bytes.rfind 7ubyte (ref buffer[offset ..< offset + length])) != hit then errors = errors + 1
             if found (Bytes.find_byte2 3ubyte 5ubyte (ref buffer[offset ..< offset + length])) != -1 then errors = errors + 1
             for start in -2 ..= length + 2 do
                 let expected = if hit >= start then hit else -1
-                if found (Bytes.find_byte_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
+                if found (Bytes.find_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
             for delta in [-65, -17, -16, -15, -1, 1, 15, 16, 17, 63, 64] do
                 let other = hit + delta
                 if hit >= 0 && other >= 0 && other < length then
@@ -119,11 +119,11 @@ fn sweep_bytes offset =
                     if found (Bytes.find_byte3 9ubyte 7ubyte 3ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
                     if found (Bytes.find_byte3 3ubyte 5ubyte 9ubyte (ref buffer[offset ..< offset + length])) != other then errors = errors + 1
                     buffer[offset + other] = 7ubyte
-                    if found (Bytes.find_byte 7ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
-                    if found (Bytes.rfind_byte 7ubyte (ref buffer[offset ..< offset + length])) != last then errors = errors + 1
+                    if found (Bytes.find 7ubyte (ref buffer[offset ..< offset + length])) != first then errors = errors + 1
+                    if found (Bytes.rfind 7ubyte (ref buffer[offset ..< offset + length])) != last then errors = errors + 1
                     for start in [first, first + 1, last, last + 1] do
                         let expected = if first >= start then first elif last >= start then last else -1
-                        if found (Bytes.find_byte_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
+                        if found (Bytes.find_from start 7ubyte (ref buffer[offset ..< offset + length])) != expected then errors = errors + 1
                     buffer[offset + other] = 1ubyte
             if hit >= 0 then buffer[offset + hit] = 1ubyte
     errors
@@ -166,9 +166,9 @@ fn sweep_binary longest needles =
                 for word in 0 ..< (1 <<< size) do
                     for index in 0 ..< size do needle[index] = if ((word >>> index) &&& 1) == 1 then 98ubyte else 97ubyte
                     let expected = naive_find (ref needle[0 ..< size]) (ref hay[0 ..< length])
-                    if found (Bytes.find_slice (ref needle[0 ..< size]) (ref hay[0 ..< length])) != expected then errors = errors + 1
+                    if found (Bytes.find_sub (ref needle[0 ..< size]) (ref hay[0 ..< length])) != expected then errors = errors + 1
                     let back = naive_rfind (ref needle[0 ..< size]) (ref hay[0 ..< length])
-                    if found (Bytes.rfind_slice (ref needle[0 ..< size]) (ref hay[0 ..< length])) != back then errors = errors + 1
+                    if found (Bytes.rfind_sub (ref needle[0 ..< size]) (ref hay[0 ..< length])) != back then errors = errors + 1
     errors
 
 // Pseudo-random haystacks of up to 515 bytes over `letters` letters, with needles of up to 63 bytes cut out of them,
@@ -197,8 +197,8 @@ fn sweep_random letters rounds =
             if trial % 3 == 2 && size > 0 then needle[size - 1] = (97 + letters) as ubyte
             for start in 0 ..< 4 do
                 let end = length + 4 - start % 2
-                if found (Bytes.find_slice (ref needle) (ref hay[start ..< end])) != naive_find (ref needle) (ref hay[start ..< end]) then errors = errors + 1
-                if found (Bytes.rfind_slice (ref needle) (ref hay[start ..< end])) != naive_rfind (ref needle) (ref hay[start ..< end]) then errors = errors + 1
+                if found (Bytes.find_sub (ref needle) (ref hay[start ..< end])) != naive_find (ref needle) (ref hay[start ..< end]) then errors = errors + 1
+                if found (Bytes.rfind_sub (ref needle) (ref hay[start ..< end])) != naive_rfind (ref needle) (ref hay[start ..< end]) then errors = errors + 1
     errors
 
 test "the byte searches find every position of every length from every offset" =

@@ -160,7 +160,7 @@ pub(super) const LOOP_GROWING_LARGE: (usize, usize) = (8, 200);
 /// (`Checker::loop_state_loans`), before `Checker::check_loop` stops with `E1017` at an iteration
 /// that counts for `LOOP_GROWING_ITERATIONS`. A part of a loop that settles can hide the doubling
 /// of a `loopplace` loop from the loans that its iterations make: a reference passed along `S`
-/// locals and read through each of them `R` times (`s1 = s0`, `acc = acc + String.length
+/// locals and read through each of them `R` times (`s1 = s0`, `acc = acc + String.len
 /// s1.name`) makes about `R` fewer loans in each iteration than in the one before until the
 /// locals settle, so the loop's loans grow by less in each iteration until the doubling (1, 2, 4,
 /// ... more) outgrows `R`, about `log2 R + 2` iterations in, or the locals settle, and

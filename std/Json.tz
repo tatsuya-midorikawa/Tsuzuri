@@ -128,7 +128,7 @@ private def parse_string :: ref [ubyte] -> own i64 -> Result<(string * i64), Err
                 index = index + 4
     match problem with
     | Maybe.Some error -> Result.Error error
-    | Maybe.None -> Result.Ok (String.from_code_units (Vec.to_array units), index)
+    | Maybe.None -> Result.Ok (String.of_u16 (Vec.to_array units), index)
 
 /// The end of `word` when the input spells it at `start`; it ends at the first byte that differs.
 private def keyword :: ref [ubyte] -> own i64 -> ref utf8string -> Result<i64, Error> = \input start word ->
@@ -354,7 +354,7 @@ private def and parse_object :: ref [ubyte] -> own i64 -> own i64 -> Result<(Val
 ///
 /// ```tsuzuri run={"a":[1,true]}%20|%20json:%20syntax%20error%20at%20byte%203
 /// let good = match Json.parse u8"{\"a\": [1, true]}" with
-///     | Ok value -> String.from_utf8 (Json.to_utf8string value)
+///     | Ok value -> String.from_utf8 (Json.to_utf8 value)
 ///     | Error error -> Display.display error
 /// let bad = match Json.parse u8"[1,]" with | Ok _ -> "ok" | Error error -> Display.display error
 /// $"{good} | {bad}"
@@ -412,7 +412,7 @@ private def rec float_of :: Parse<'a> => ref Numeral -> Result<'a, Error> = \num
 /// let whole = Json.numeral u8"-42" |> Maybe.get
 /// let fraction = Json.numeral u8"1.0" |> Maybe.get
 /// let message = match Json.to_i64 fraction with | Ok _ -> "ok" | Error error -> Display.display error
-/// $"{Result.default_value 0 (Json.to_i64 whole)} | {message}"
+/// $"{Result.or 0 (Json.to_i64 whole)} | {message}"
 /// ```
 def to_i64 :: ref Numeral -> Result<i64, Error> = \numeral -> integer_of numeral
 
@@ -420,7 +420,7 @@ def to_i64 :: ref Numeral -> Result<i64, Error> = \numeral -> integer_of numeral
 ///
 /// ```tsuzuri run=0.25
 /// let quarter = Json.numeral u8"2.5e-1" |> Maybe.get
-/// Json.to_f64 quarter |> Result.default_value 0.0
+/// Json.to_f64 quarter |> Result.or 0.0
 /// ```
 def to_f64 :: ref Numeral -> Result<f64, Error> = \numeral -> float_of numeral
 
@@ -500,9 +500,9 @@ private def text_of :: own Vec<ubyte> -> utf8string = \bytes -> Maybe.get (Utf8S
 ///
 /// ```tsuzuri run={"name":"a\"b","n":null}
 /// let value = Json.Object [("name", Json.Text "a\"b"), ("n", Json.Null)]
-/// Json.to_utf8string value
+/// Json.to_utf8 value
 /// ```
-def to_utf8string :: ref Value -> utf8string = \value -> text_of (emit_value (Vec.empty()) value)
+def to_utf8 :: ref Value -> utf8string = \value -> text_of (emit_value (Vec.empty()) value)
 
 private def push_spaces :: own Vec<ubyte> -> own i64 -> Vec<ubyte> = \output count ->
     let mut bytes = output
@@ -536,11 +536,11 @@ private def rec emit_pretty :: own Vec<ubyte> -> ref Value -> own i64 -> own i64
 ///
 /// ```tsuzuri run={%0A%20%20"a":%20[%0A%20%20%20%201,%0A%20%20%20%202%0A%20%20]%0A}
 /// let value = Json.parse u8"{\"a\":[1,2]}" |> Result.get
-/// Json.to_utf8string_pretty 2 value
+/// Json.to_utf8_pretty 2 value
 /// ```
-def to_utf8string_pretty :: own i64 -> ref Value -> utf8string = \indent value ->
+def to_utf8_pretty :: own i64 -> ref Value -> utf8string = \indent value ->
     let width = if indent > 10 then 10 else indent
-    if width < 1 then to_utf8string value else text_of (emit_pretty (Vec.empty()) value width 0)
+    if width < 1 then to_utf8 value else text_of (emit_pretty (Vec.empty()) value width 0)
 
 private def quoted :: ref string -> string = \text ->
     let bytes = text_of (emit_string (Vec.empty()) text)
@@ -572,7 +572,7 @@ private def expected :: own string -> Error = \name -> failure (ExpectedType nam
 
 /// The number that `value` displays, or `NonFinite` when its text is `nan`, `inf`, or `-inf`.
 private def rec encode_number :: Display<'a> => ref 'a -> Result<Value, Error> = \value ->
-    let text = Utf8String.from_string (ref (Display.display value))
+    let text = Utf8String.of_str (ref (Display.display value))
     if is_numeral (ref text) then Result.Ok (Number (Numeral { text: text })) else Result.Error (failure NonFinite (- 1))
 
 private def rec decode_integer :: Parse<'a> => ref Value -> Result<'a, Error> = \value ->
@@ -587,7 +587,7 @@ private def rec decode_float :: Parse<'a> => ref Value -> Result<'a, Error> = \v
 
 private def rec encode_rational :: Display<'a> => ref 'a -> Result<Value, Error> = \value ->
     let s = Display.display value
-    let utf8 = Utf8String.from_string (ref s)
+    let utf8 = Utf8String.of_str (ref s)
     if is_numeral (ref utf8) then Result.Ok (Number (Numeral { text: utf8 })) else Result.Ok (Text s)
 
 private def rec decode_rational :: Parse<'a> => ref Value -> Result<'a, Error> = \value ->
@@ -892,7 +892,7 @@ private def decode_i128u_from :: ref [ubyte] -> ref mut SliceReader -> Result<i1
 
 private def ascii_string_of :: ref [ubyte] -> own i64 -> own i64 -> string = \input start finish ->
     let len = finish - start
-    String.from_code_units (new [i16u](len, \i -> input[start + i] as i16u))
+    String.of_u16 (new [i16u](len, \i -> input[start + i] as i16u))
 
 private def rec decode_float_from :: Parse<'a> => ref [ubyte] -> ref mut SliceReader -> Result<'a, Error> = \input reader ->
     match next_token input reader with
@@ -1376,7 +1376,7 @@ private def value_text_at :: ref [ubyte] -> own i64 -> string = \input offset ->
     let mut reader = SliceReader { position: offset, depth: 0, objects: 0i64u, deeper: 0i64u, state: 0 }
     match parse_value_from input (ref mut reader) with
     | Result.Ok value ->
-        let utf8 = to_utf8string (ref value)
+        let utf8 = to_utf8 (ref value)
         String.from_utf8 (ref utf8)
     | Result.Error _ -> ""
 
@@ -1789,7 +1789,7 @@ instance Encode<utf8string> {
 instance Decode<utf8string> {
     fn rec decode value =
         match value with
-        | Text text -> if String.is_well_formed text then Result.Ok (Utf8String.from_string text) else Result.Error (failure LoneSurrogate (- 1))
+        | Text text -> if String.is_well_formed text then Result.Ok (Utf8String.of_str text) else Result.Error (failure LoneSurrogate (- 1))
         | _ -> Result.Error (expected "string")
     fn rec decode_from input reader =
         match next_token input reader with
@@ -2272,8 +2272,8 @@ private def entry_name :: ref Value -> own i64 -> string = \value index ->
         | (key, _) -> clone_string (ref key)
     | Items items ->
         let element = match items[index] with
-            | Items pair -> if pair.length == 2 then to_utf8string (ref pair[0]) else to_utf8string (ref items[index])
-            | _ -> to_utf8string (ref items[index])
+            | Items pair -> if pair.length == 2 then to_utf8 (ref pair[0]) else to_utf8 (ref items[index])
+            | _ -> to_utf8 (ref items[index])
         String.from_utf8 (ref element)
     | _ -> ""
 
@@ -2605,7 +2605,7 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
 private def element_name :: ref Value -> own i64 -> string = \value index ->
     match value with
     | Items items ->
-        let text = to_utf8string (ref items[index])
+        let text = to_utf8 (ref items[index])
         String.from_utf8 (ref text)
     | _ -> ""
 
@@ -2643,7 +2643,7 @@ instance Decode<Value> {
 ///
 /// ```tsuzuri run=["a",true]
 /// let value = Json.encode ("a", true) |> Result.get
-/// Json.to_utf8string value
+/// Json.to_utf8 value
 /// ```
 def rec encode :: Encode<'a> => ref 'a -> Result<Value, Error> = \value -> Encode.encode value
 
@@ -2662,21 +2662,21 @@ def rec decode :: Decode<'a> => ref Value -> Result<'a, Error> = \json -> Decode
 ///
 /// ```tsuzuri run={"x":1,"y":0.5}
 /// record Point { x: i64, y: f64 } deriving (Encode)
-/// Json.serialize (Point { x: 1, y: 0.5 }) |> Result.default_value u8"error"
+/// Json.serialize (Point { x: 1, y: 0.5 }) |> Result.or u8"error"
 /// ```
 def rec serialize :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \value ->
     match Encode.encode value with
-    | Result.Ok json -> Result.Ok (to_utf8string (ref json))
+    | Result.Ok json -> Result.Ok (to_utf8 (ref json))
     | Result.Error error -> Result.Error error
 
-/// `value` encoded and written as indented JSON text, as `to_utf8string_pretty` writes it.
+/// `value` encoded and written as indented JSON text, as `to_utf8_pretty` writes it.
 ///
 /// ```tsuzuri run=[%0A%20%201,%0A%20%202%0A]
-/// Json.serialize_pretty 2 [1, 2] |> Result.default_value u8"error"
+/// Json.encode_pretty 2 [1, 2] |> Result.or u8"error"
 /// ```
-def rec serialize_pretty :: Encode<'a> => own i64 -> ref 'a -> Result<utf8string, Error> = \indent value ->
+def rec encode_pretty :: Encode<'a> => own i64 -> ref 'a -> Result<utf8string, Error> = \indent value ->
     match Encode.encode value with
-    | Result.Ok json -> Result.Ok (to_utf8string_pretty indent (ref json))
+    | Result.Ok json -> Result.Ok (to_utf8_pretty indent (ref json))
     | Result.Error error -> Result.Error error
 
 /// The value that the JSON text `text` describes: `parse`, then `Decode`.
@@ -2715,7 +2715,7 @@ def rec encode_into :: Encode<'a> => ref 'a -> ref mut Vec<ubyte> -> Result<unit
 ///
 /// ```tsuzuri run={"x":1,"y":true}
 /// record Item { x: i64, y: bool } deriving (Encode)
-/// Json.encode_utf8 (Item { x: 1, y: true }) |> Result.default_value u8"error"
+/// Json.encode_utf8 (Item { x: 1, y: true }) |> Result.or u8"error"
 /// ```
 def rec encode_utf8 :: Encode<'a> => ref 'a -> Result<utf8string, Error> = \value ->
     let mut output: Vec<ubyte> = Vec.with_capacity 64
@@ -3595,7 +3595,7 @@ def next_token :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
             | Result.Ok _ -> Result.Ok (KeyToken token)
             | Result.Error error -> Result.Error error
         | other -> other
-    if Result.is_error (ref result) then deref reader = saved
+    if Result.is_err (ref result) then deref reader = saved
     result
 
 /// Skips the next value of the bytes `input` (an array or an object with everything in it) and returns its first
@@ -3640,7 +3640,7 @@ def skip_value :: ref [ubyte] -> ref mut SliceReader -> Result<Event, Error> = \
 /// let text = u8"{\"caf\\u00e9\": 1}"
 /// let opened = Json.reader text |> Result.bind (Json.next text) |> Result.map (\(_, reader) -> reader)
 /// match Result.bind (Json.next text) opened with
-/// | Ok (Json.KeyToken token, _) -> Json.token_text text token |> Result.default_value "?"
+/// | Ok (Json.KeyToken token, _) -> Json.token_text text token |> Result.or "?"
 /// | _ -> "not a key"
 /// ```
 def token_text :: ref utf8string -> ref Lexeme -> Result<string, Error> = \text token ->
@@ -3699,7 +3699,7 @@ def token_matches :: ref string -> ref utf8string -> ref Lexeme -> bool = \expec
 /// let text = u8"[2.50]"
 /// let opened = Json.reader text |> Result.bind (Json.next text) |> Result.map (\(_, reader) -> reader)
 /// match Result.bind (Json.next text) opened with
-/// | Ok (Json.NumberToken token, _) -> Json.token_numeral text token |> Result.map (\numeral -> numeral.text) |> Result.default_value u8"?"
+/// | Ok (Json.NumberToken token, _) -> Json.token_numeral text token |> Result.map (\numeral -> numeral.text) |> Result.or u8"?"
 /// | _ -> u8"not a number"
 /// ```
 def token_numeral :: ref utf8string -> ref Lexeme -> Result<Numeral, Error> = \text token ->
@@ -3853,7 +3853,7 @@ record Writer { bytes: Vec<ubyte>, containers: Vec<bool>, state: i64 }
 ///
 /// ```tsuzuri run="hi"
 /// let greeting = "hi"
-/// Json.writer () |> Json.write_text greeting |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.write_text greeting |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def writer :: own unit -> Writer = \_unit -> Writer { bytes: Vec.empty(), containers: Vec.empty(), state: 0 }
 
@@ -3874,7 +3874,7 @@ private def wrote :: own Vec<bool> -> own Vec<ubyte> -> Writer = \containers byt
 /// Writes `null`.
 ///
 /// ```tsuzuri run=null
-/// Json.writer () |> Json.write_null |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.write_null |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_null :: own Writer -> Result<Writer, Error> = \writer ->
     match value_slot writer with
@@ -3886,7 +3886,7 @@ def write_null :: own Writer -> Result<Writer, Error> = \writer ->
 /// Writes `true` or `false`.
 ///
 /// ```tsuzuri run=false
-/// Json.writer () |> Json.write_bool false |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.write_bool false |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_bool :: own bool -> own Writer -> Result<Writer, Error> = \flag writer ->
     match value_slot writer with
@@ -3899,7 +3899,7 @@ def write_bool :: own bool -> own Writer -> Result<Writer, Error> = \flag writer
 ///
 /// ```tsuzuri run=2.50
 /// let number = Json.numeral u8"2.50" |> Maybe.get
-/// Json.writer () |> Json.write_number number |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.write_number number |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_number :: ref Numeral -> own Writer -> Result<Writer, Error> = \numeral writer ->
     if !(is_numeral (ref numeral.text)) then Result.Error (failure Syntax (Vec.length (ref writer.bytes))) else
@@ -3909,11 +3909,11 @@ def write_number :: ref Numeral -> own Writer -> Result<Writer, Error> = \numera
             Result.Ok (wrote ready.containers bytes)
         | Result.Error error -> Result.Error error
 
-/// Writes a string with the escapes of `to_utf8string`.
+/// Writes a string with the escapes of `to_utf8`.
 ///
 /// ```tsuzuri run="say%20\"hi\""
 /// let quote = "say \"hi\""
-/// Json.writer () |> Json.write_text quote |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.write_text quote |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_text :: ref string -> own Writer -> Result<Writer, Error> = \text writer ->
     match value_slot writer with
@@ -3922,13 +3922,13 @@ def write_text :: ref string -> own Writer -> Result<Writer, Error> = \text writ
         Result.Ok (wrote ready.containers bytes)
     | Result.Error error -> Result.Error error
 
-/// Writes a whole value as `to_utf8string` writes it.
+/// Writes a whole value as `to_utf8` writes it.
 ///
 /// ```tsuzuri run=[1,{"a":null}]
 /// let value = Json.parse u8"[1, {\"a\": null}]" |> Result.get
-/// Json.writer () |> Json.write_json value |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.put_raw value |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
-def write_json :: ref Value -> own Writer -> Result<Writer, Error> = \value writer ->
+def put_raw :: ref Value -> own Writer -> Result<Writer, Error> = \value writer ->
     match value_slot writer with
     | Result.Ok ready ->
         let bytes = emit_value ready.bytes value
@@ -3941,7 +3941,7 @@ def write_json :: ref Value -> own Writer -> Result<Writer, Error> = \value writ
 /// let key = "ok"
 /// let built = Json.writer () |> Json.open_object |> Result.bind (Json.write_key key)
 ///     |> Result.bind (Json.write_bool true) |> Result.bind Json.close_object
-/// built |> Result.bind Json.finish |> Result.default_value u8"error"
+/// built |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def write_key :: ref string -> own Writer -> Result<Writer, Error> = \key writer ->
     let count = Vec.length (ref writer.containers)
@@ -3976,7 +3976,7 @@ private def close_writer :: own Writer -> own bool -> Result<Writer, Error> = \w
 /// ```tsuzuri run=[true,null]
 /// let built = Json.writer () |> Json.open_array |> Result.bind (Json.write_bool true)
 ///     |> Result.bind Json.write_null |> Result.bind Json.close_array
-/// built |> Result.bind Json.finish |> Result.default_value u8"error"
+/// built |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def open_array :: own Writer -> Result<Writer, Error> = \writer -> open_writer writer false
 
@@ -3986,14 +3986,14 @@ def open_array :: own Writer -> Result<Writer, Error> = \writer -> open_writer w
 /// let one = Json.numeral u8"1" |> Maybe.get
 /// let built = Json.writer () |> Json.open_array |> Result.bind Json.open_array |> Result.bind Json.close_array
 ///     |> Result.bind (Json.write_number one) |> Result.bind Json.close_array
-/// built |> Result.bind Json.finish |> Result.default_value u8"error"
+/// built |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def close_array :: own Writer -> Result<Writer, Error> = \writer -> close_writer writer false
 
 /// Starts an object.
 ///
 /// ```tsuzuri run={}
-/// Json.writer () |> Json.open_object |> Result.bind Json.close_object |> Result.bind Json.finish |> Result.default_value u8"error"
+/// Json.writer () |> Json.open_object |> Result.bind Json.close_object |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def open_object :: own Writer -> Result<Writer, Error> = \writer -> open_writer writer true
 
@@ -4003,14 +4003,14 @@ def open_object :: own Writer -> Result<Writer, Error> = \writer -> open_writer 
 /// let key = "a"
 /// let built = Json.writer () |> Json.open_object |> Result.bind (Json.write_key key)
 ///     |> Result.bind Json.open_object |> Result.bind Json.close_object |> Result.bind Json.close_object
-/// built |> Result.bind Json.finish |> Result.default_value u8"error"
+/// built |> Result.bind Json.finish |> Result.or u8"error"
 /// ```
 def close_object :: own Writer -> Result<Writer, Error> = \writer -> close_writer writer true
 
 /// The JSON text once exactly one complete value is written; `UnexpectedEnd` at the end of the output otherwise.
 ///
 /// ```tsuzuri run=null%20|%20json:%20unexpected%20end%20of%20input%20at%20byte%201
-/// let complete = Json.writer () |> Json.write_null |> Result.bind Json.finish |> Result.default_value u8"error"
+/// let complete = Json.writer () |> Json.write_null |> Result.bind Json.finish |> Result.or u8"error"
 /// let message = match Json.writer () |> Json.open_array |> Result.bind Json.finish with
 ///     | Ok _ -> "complete"
 ///     | Error error -> Display.display error

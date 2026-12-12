@@ -102,7 +102,7 @@ private def address_of_groups :: ref [i64] -> own i64 -> Address = \groups port 
     Address { v6: true, high: word 0, low: word 4, port: port }
 
 private def ascii_bytes :: ref string -> Maybe<[ubyte]> = \text ->
-    if String.is_well_formed text then Maybe.Some (Utf8String.to_bytes (Utf8String.from_string text)) else Maybe.None
+    if String.is_well_formed text then Maybe.Some (Utf8String.to_bytes (Utf8String.of_str text)) else Maybe.None
 
 /// The address and port of a socket address: "127.0.0.1:80" or "[::1]:80". Only plain dotted-decimal IPv4
 /// ("127.1" and "0x7f.0.0.1" are not accepted) and IPv6 text are read, a port is required, and there is
@@ -485,7 +485,7 @@ private def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Error>
         match Os.encode host with
         | Result.Error error -> Result.Error error
         | Result.Ok name ->
-            let bytes = Utf8String.to_bytes (Utf8String.from_string host)
+            let bytes = Utf8String.to_bytes (Utf8String.of_str host)
             let mut has_nul = false
             let mut index = 0
             while index < bytes.length do

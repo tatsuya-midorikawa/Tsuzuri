@@ -681,13 +681,13 @@ fn f _unit = 1
         kind: "expected_binding_end",
         message_has: &[],
         patterns: &[&["<upper>", "@::", "<ident>"]],
-        help: "reach a module member with '.', as in 'String.length s'; '::' only joins namespace parts",
+        help: "reach a module member with '.', as in 'String.len s'; '::' only joins namespace parts",
         bad: r#"def f :: unit -> i64 = \_ ->
-    let n = String::length "abc"
+    let n = String::len "abc"
     n
 "#,
         good: r#"def f :: unit -> i64 = \_ ->
-    let n = String.length "abc"
+    let n = String.len "abc"
     n
 "#,
         fix: None,
@@ -841,14 +841,14 @@ let p = Point { x: 1, y: 2 }
     },
     Hint {
         id: "module-len",
-        title: "Length is .length or Array.length",
+        title: "Length is .length, String.len, or Array.length",
         kind: "unknown_module_member",
         message_has: &[],
-        patterns: &[&["<upper>", ".", "@len"]],
-        help: "the length of an array, list, or string is 'xs.length' or 'Array.length xs'",
-        bad: r#"def f :: string -> i64 = \s -> String.len s
+        patterns: &[&["<upper>", ".", "@len"], &["<upper>", ".", "@size"]],
+        help: "the length of an array, list, or string is 'xs.length', 'String.len s', or 'Array.length xs'",
+        bad: r#"def f :: [i64] -> i64 = \xs -> Array.len xs
 "#,
-        good: r#"def f :: string -> i64 = \s -> String.length s
+        good: r#"def f :: [i64] -> i64 = \xs -> Array.length xs
 "#,
         fix: None,
     },

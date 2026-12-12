@@ -2974,7 +2974,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the ASCII integer writers are private to the standard Bytes module; use Bytes.write_i64_ascii, Bytes.write_u64_ascii, Bytes.write_u64_hex_lower_ascii, or Bytes.write_u64_hex_upper_ascii",
+                "the ASCII integer writers are private to the standard Bytes module; use Bytes.put_i64, Bytes.put_u64, Bytes.put_hex, or Bytes.put_hex_up",
                 span,
             ));
         }
@@ -2983,7 +2983,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the numeric writers are private to the standard ByteWriter module; use ByteWriter.write_* or ByteWriter.slice_write_* instead",
+                "the numeric writers are private to the standard ByteWriter module; use ByteWriter.i64, ByteWriter.u64, ByteWriter.hex, ByteWriter.hex_up, ByteWriter.f64, ByteWriter.f64_fixed, or ByteWriter.buf_* instead",
                 span,
             ));
         }

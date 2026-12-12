@@ -261,7 +261,7 @@ try {
     assert.equal(built.status, 0, built.stderr);
     assert.equal(execute(out, []).stdout.trim(), "42");
   }
-  // W20: ZString.literal, ZString.of (Latin-1 & non-BMP), ZString.to_string, and Maybe<ref ZString> under default and compact strings.
+  // W20: ZString.literal, ZString.of (Latin-1 & non-BMP), ZString.str, and Maybe<ref ZString> under default and compact strings.
   const w20Dir = join(root, "w20-zstring");
   mkdirSync(w20Dir);
   writeFileSync(join(w20Dir, "Main.tz"), [
@@ -276,7 +276,7 @@ try {
     "    let z_latin = match ZString.of (ref latin) with | Result.Ok z -> zlen (ref z) | Result.Error _ -> -99",
     "    let z_astral = match ZString.of (ref astral) with",
     "        | Result.Ok z ->",
-    "            let back = ZString.to_string (ref z)",
+    "            let back = ZString.str (ref z)",
     "            if back == astral then zlen (ref z) else -88",
     "        | Result.Error _ -> -77",
     '    let nul_err = match ZString.of "ab\\0cd" with',

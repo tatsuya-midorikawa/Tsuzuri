@@ -697,7 +697,7 @@ fn the_io_fix_keeps_the_module_as_written() {
 /// A `main` that uses every renamed function of `IO` under the names that `name` gives.
 fn io_program(name: impl Fn(&str) -> String) -> String {
     format!(
-        "def main :: unit -> i32 = \\() ->\n    let! line = {} ()\n    let! tried = {} ()\n    do! {} (Maybe.default_value \"\" line)\n    do! {} (Result.is_ok tried)\n    do! {} \"a\"\n    do! {} \"b\"\n    let! one = {} \"c\"\n    let! two = {} \"d\"\n    let! three = {} \"e\"\n    do! IO.writeln (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! line = {} ()\n    let! tried = {} ()\n    do! {} (Maybe.or \"\" line)\n    do! {} (Result.is_ok tried)\n    do! {} \"a\"\n    do! {} \"b\"\n    let! one = {} \"c\"\n    let! two = {} \"d\"\n    let! three = {} \"e\"\n    do! IO.writeln (Result.is_ok one && Result.is_ok two && Result.is_ok three)\n    0\n",
         name("read_line"),
         name("try_read_line"),
         name("write_line"),
@@ -1783,6 +1783,581 @@ pure def check_char :: own char -> bool = \\c ->
 
 def main :: unit -> i32 = \\() ->
     if C_ALPHA && C_DIGIT && C_LOWER && C_UPPER && C_TO_LOWER == u8'q' && C_TO_UPPER == u8'Q' && check_char 'A' then 0 else 1
+";
+    analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+}
+
+const KS04_SETUP: &str = "\
+let _m_some: Maybe<i64> = Maybe.Some 5
+let _r_ok: Result<i64, string> = Result.Ok 5
+let _r_err: Result<i64, string> = Result.Error \"e\"
+let _zs = Result.get (ZString.of \"hi\")
+let _zu = Result.get (ZUtf8String.of u8\"hi\")
+let mut _bbuf: [ubyte] = [49ubyte, 50ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
+let _bslice: [ubyte] = [49ubyte, 50ubyte]
+let _sb = SmallBytes.empty()
+let mut _bw_vec: Vec<ubyte> = Vec.empty()
+let mut _sw_arr: [ubyte] = [0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
+let mut _sw = ByteWriter.buf (ref mut _sw_arr)
+let mut _cur = BufIo.cursor [65ubyte, 66ubyte]
+let mut _br = BufIo.reader (BufIo.cursor [65ubyte, 66ubyte])
+let _bw_sink: Vec<ubyte> = Vec.empty()
+let _bw_sink2: Vec<ubyte> = Vec.empty()
+let _bw_sink3: Vec<ubyte> = Vec.empty()
+let mut _bw = BufIo.writer _bw_sink
+let _jv = Result.get (Json.parse u8\"1\")
+";
+
+/// KS04: all 112 renamed std function names across 11 modules (`Maybe`, `Result`, `String`,
+/// `Utf8String`, `ZString`, `ZUtf8String`, `Bytes`, `SmallBytes`, `ByteWriter`, `BufIo`, `Json`),
+/// including the 8 renamed builtins and `String.char_count` -> `String.len`.
+const RENAMED_KS04: [(&str, &str, &str, &str); 112] = [
+    ("Maybe", "default_value", "or", "0 _m_some"),
+    ("Maybe", "default_with", "or_fn", "(\\() -> 0) _m_some"),
+    ("Result", "default_value", "or", "0 _r_ok"),
+    ("Result", "default_with", "or_fn", "(\\() -> 0) _r_ok"),
+    ("Result", "is_error", "is_err", "(ref _r_err)"),
+    ("Result", "get_error", "err", "_r_err"),
+    ("Result", "map_error", "map_err", "(\\e -> e) _r_ok"),
+    ("String", "length", "len", "\"abc\""),
+    ("String", "char_count", "len", "\"abc\""),
+    ("String", "starts_with", "has_pfx", "\"a\" \"abc\""),
+    ("String", "ends_with", "has_sfx", "\"c\" \"abc\""),
+    ("String", "to_ascii_lower", "lower", "\"ABC\""),
+    ("String", "to_ascii_upper", "upper", "\"abc\""),
+    ("String", "from_code_units", "of_u16", "[65i16u]"),
+    ("String", "to_code_units", "to_u16", "\"A\""),
+    ("Utf8String", "length", "len", "u8\"abc\""),
+    ("Utf8String", "char_count", "count_chars", "u8\"abc\""),
+    ("Utf8String", "starts_with", "has_pfx", "u8\"a\" u8\"abc\""),
+    ("Utf8String", "ends_with", "has_sfx", "u8\"c\" u8\"abc\""),
+    ("Utf8String", "to_ascii_lower", "lower", "u8\"ABC\""),
+    ("Utf8String", "to_ascii_upper", "upper", "u8\"abc\""),
+    ("Utf8String", "from_string", "of_str", "\"abc\""),
+    ("Utf8String", "empty_decoder", "decoder", "()"),
+    (
+        "Utf8String",
+        "decoder_has_pending",
+        "has_pending",
+        "(Utf8String.decoder ())",
+    ),
+    ("ZString", "to_string", "str", "(ref _zs)"),
+    ("ZUtf8String", "to_utf8string", "utf8", "(ref _zu)"),
+    ("Bytes", "find_byte", "find", "49ubyte (ref _bslice)"),
+    (
+        "Bytes",
+        "find_byte_from",
+        "find_from",
+        "0 49ubyte (ref _bslice)",
+    ),
+    ("Bytes", "rfind_byte", "rfind", "49ubyte (ref _bslice)"),
+    (
+        "Bytes",
+        "find_slice",
+        "find_sub",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "rfind_slice",
+        "rfind_sub",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "split_once_byte",
+        "split_byte",
+        "49ubyte (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "rsplit_once_byte",
+        "rsplit_byte",
+        "49ubyte (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "starts_with",
+        "has_pfx",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "ends_with",
+        "has_sfx",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "eq_ignore_ascii_case",
+        "eq_fold",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    (
+        "Bytes",
+        "starts_with_ignore_ascii_case",
+        "has_pfx_fold",
+        "(ref _bslice) (ref _bslice)",
+    ),
+    ("Bytes", "trim_ascii", "trim", "(ref _bslice)"),
+    ("Bytes", "trim_ascii_start", "trim_start", "(ref _bslice)"),
+    ("Bytes", "trim_ascii_end", "trim_end", "(ref _bslice)"),
+    ("Bytes", "parse_i64_ascii", "parse_i64", "(ref _bslice)"),
+    ("Bytes", "parse_u64_ascii", "parse_u64", "(ref _bslice)"),
+    ("Bytes", "parse_u64_hex_ascii", "parse_hex", "(ref _bslice)"),
+    ("Bytes", "read_i64_ascii", "read_i64", "0 (ref _bslice)"),
+    ("Bytes", "read_u64_ascii", "read_u64", "0 (ref _bslice)"),
+    ("Bytes", "read_u64_hex_ascii", "read_hex", "0 (ref _bslice)"),
+    ("Bytes", "write_i64_ascii", "put_i64", "0 1 (ref mut _bbuf)"),
+    (
+        "Bytes",
+        "write_u64_ascii",
+        "put_u64",
+        "0 1i64u (ref mut _bbuf)",
+    ),
+    (
+        "Bytes",
+        "write_u64_hex_lower_ascii",
+        "put_hex",
+        "0 1i64u (ref mut _bbuf)",
+    ),
+    (
+        "Bytes",
+        "write_u64_hex_upper_ascii",
+        "put_hex_up",
+        "0 1i64u (ref mut _bbuf)",
+    ),
+    ("Bytes", "ascii_digits_i64", "digits_i64", "1"),
+    ("Bytes", "ascii_digits_u64", "digits_u64", "1i64u"),
+    ("Bytes", "ascii_hex_digits_u64", "hex_digits", "1i64u"),
+    ("SmallBytes", "of_bytes", "of", "[1ubyte]"),
+    ("SmallBytes", "to_bytes", "to_array", "(SmallBytes.empty())"),
+    ("SmallBytes", "inline_capacity", "inline_cap", "()"),
+    ("SmallBytes", "length", "len", "(ref _sb)"),
+    ("SmallBytes", "capacity", "cap", "(ref _sb)"),
+    (
+        "ByteWriter",
+        "write_byte",
+        "u8",
+        "65ubyte (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_bytes",
+        "put",
+        "(ref _bslice) (ref mut _bw_vec)",
+    ),
+    ("ByteWriter", "write_i64", "i64", "1 (ref mut _bw_vec)"),
+    ("ByteWriter", "write_u64", "u64", "1i64u (ref mut _bw_vec)"),
+    ("ByteWriter", "write_f64", "f64", "1.5 (ref mut _bw_vec)"),
+    (
+        "ByteWriter",
+        "write_f64_fixed",
+        "f64_fixed",
+        "2 1.5 (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_string",
+        "str",
+        "\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_utf8",
+        "utf8",
+        "u8\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_hex_lower",
+        "hex",
+        "15i64u (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_hex_upper",
+        "hex_up",
+        "15i64u (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_json_escaped_bytes",
+        "json_esc",
+        "(ref _bslice) (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_json_escaped_string",
+        "json_esc_str",
+        "\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_json_escaped_utf8",
+        "json_esc_utf8",
+        "u8\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_html_escaped_bytes",
+        "html_esc",
+        "(ref _bslice) (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_html_escaped_string",
+        "html_esc_str",
+        "\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_html_escaped_utf8",
+        "html_esc_utf8",
+        "u8\"a\" (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "write_url_encoded",
+        "url_enc",
+        "(ref _bslice) (ref mut _bw_vec)",
+    ),
+    (
+        "ByteWriter",
+        "decode_url_into",
+        "url_dec_into",
+        "false (ref _bslice) (ref mut _bw_vec)",
+    ),
+    ("ByteWriter", "slice_writer", "buf", "(ref mut _bbuf)"),
+    ("ByteWriter", "slice_as_bytes", "buf_bytes", "(ref _sw)"),
+    ("ByteWriter", "slice_written", "buf_len", "(ref _sw)"),
+    ("ByteWriter", "slice_remaining", "buf_rem", "(ref _sw)"),
+    (
+        "ByteWriter",
+        "slice_write_byte",
+        "buf_u8",
+        "65ubyte (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_bytes",
+        "buf_put",
+        "(ref _bslice) (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_i64",
+        "buf_i64",
+        "1 (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_u64",
+        "buf_u64",
+        "1i64u (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_f64",
+        "buf_f64",
+        "1.5 (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_f64_fixed",
+        "buf_f64_fixed",
+        "2 1.5 (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_string",
+        "buf_str",
+        "\"a\" (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_utf8",
+        "buf_utf8",
+        "u8\"a\" (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_hex_lower",
+        "buf_hex",
+        "15i64u (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_hex_upper",
+        "buf_hex_up",
+        "15i64u (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_json_escaped_bytes",
+        "buf_json_esc",
+        "(ref _bslice) (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_html_escaped_bytes",
+        "buf_html_esc",
+        "(ref _bslice) (ref mut _sw)",
+    ),
+    (
+        "ByteWriter",
+        "slice_write_url_encoded",
+        "buf_url_enc",
+        "(ref _bslice) (ref mut _sw)",
+    ),
+    ("BufIo", "fill_buf", "fill", "(ref mut _br)"),
+    ("BufIo", "reader_capacity", "rcap", "(ref _br)"),
+    ("BufIo", "reader_inner", "rinner", "(ref _br)"),
+    ("BufIo", "reader_inner_mut", "rinner_mut", "(ref mut _br)"),
+    ("BufIo", "reader_into_inner", "into_rinner", "_br"),
+    (
+        "BufIo",
+        "reader_with_capacity",
+        "reader_cap",
+        "16 (BufIo.cursor [])",
+    ),
+    ("BufIo", "writer_capacity", "wcap", "(ref _bw)"),
+    ("BufIo", "writer_buffered", "wlen", "(ref _bw)"),
+    ("BufIo", "writer_inner", "winner", "(ref _bw)"),
+    ("BufIo", "writer_inner_mut", "winner_mut", "(ref mut _bw)"),
+    ("BufIo", "writer_into_inner", "into_winner", "_bw"),
+    (
+        "BufIo",
+        "writer_into_parts",
+        "into_wparts",
+        "(BufIo.writer _bw_sink2)",
+    ),
+    (
+        "BufIo",
+        "writer_with_capacity",
+        "writer_cap",
+        "16 _bw_sink3",
+    ),
+    ("BufIo", "cursor_position", "pos", "(ref _cur)"),
+    ("BufIo", "cursor_remaining", "rem", "(ref _cur)"),
+    (
+        "Json",
+        "write_json",
+        "put_raw",
+        "(ref _jv) (Json.writer ())",
+    ),
+    ("Json", "to_utf8string", "to_utf8", "(ref _jv)"),
+    (
+        "Json",
+        "to_utf8string_pretty",
+        "to_utf8_pretty",
+        "2 (ref _jv)",
+    ),
+    (
+        "Json",
+        "serialize_pretty",
+        "encode_pretty",
+        "2 (ref [1, 2])",
+    ),
+];
+
+#[test]
+fn ks04_all_112_old_std_names_report_e1040_and_fix_cleanly() {
+    for chunk in RENAMED_KS04.chunks(40) {
+        let mut source = String::new();
+        for (idx, (module, old, _, args)) in chunk.iter().enumerate() {
+            source.push_str(&format!("def case_{idx} :: unit -> i64 = \\() ->\n"));
+            for line in KS04_SETUP.lines() {
+                source.push_str(&format!("    {line}\n"));
+            }
+            if *args == "()" && *module == "SmallBytes" {
+                source.push_str(&format!("    let _v = {module}.{old}()\n    0\n\n"));
+            } else {
+                source.push_str(&format!("    let _v = {module}.{old} {args}\n    0\n\n"));
+            }
+        }
+        source.push_str("case_0 ()\n");
+        let set = analyze_all(&source).expect_err(&source);
+        assert_eq!(set.diagnostics.len(), chunk.len(), "{:#?}", set.diagnostics);
+        let mut edits = Vec::new();
+        for (error, (module, old, new, _)) in set.diagnostics.iter().zip(chunk.iter()) {
+            assert_eq!(error.code, "E1040", "{}", error.message);
+            assert_eq!(error.kind, Some("renamed_std_function"));
+            assert_eq!(
+                error.message,
+                format!("'{module}.{old}' is now '{module}.{new}'")
+            );
+            assert_eq!(error.fixes.len(), 1);
+            let fix = &error.fixes[0];
+            assert_eq!(fix.applicability.as_str(), "certain");
+            assert_eq!(fix.title, format!("write '{module}.{new}'"));
+            assert_eq!(fix.edits.len(), 1);
+            let edit = &fix.edits[0];
+            assert_eq!(edit.text, *new);
+            assert_eq!(&source[edit.span.start..edit.span.end], *old);
+            edits.push(edit);
+        }
+        let fixed = tsuzuri::diagnostic::apply_edits(&source, &edits).unwrap();
+        analyze(&fixed).unwrap_or_else(|e| panic!("{fixed}\n{}: {}", e.code, e.message));
+    }
+}
+
+#[test]
+fn ks04_tsuzuri_fix_migrates_all_112_names_and_const_in_one_round() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/scratch/ks04-fix-all-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+
+    for (batch_idx, chunk) in RENAMED_KS04.chunks(40).enumerate() {
+        let directory = base.join(format!("batch-{batch_idx}"));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut old_src = String::new();
+        let mut new_src = String::new();
+        let extra_consts = if batch_idx == 0 {
+            old_src.push_str(
+                "const C_LEN: i64 = String.length \"abc\"\n\
+                 const C_CNT: i64 = String.char_count \"abc\"\n\
+                 const C_U8: i64 = Utf8String.char_count u8\"hé\"\n\n",
+            );
+            new_src.push_str(
+                "const C_LEN: i64 = String.len \"abc\"\n\
+                 const C_CNT: i64 = String.len \"abc\"\n\
+                 const C_U8: i64 = Utf8String.count_chars u8\"hé\"\n\n",
+            );
+            3usize
+        } else {
+            0usize
+        };
+
+        for (idx, (module, old, new, args)) in chunk.iter().enumerate() {
+            old_src.push_str(&format!("def case_{idx} :: unit -> i64 = \\() ->\n"));
+            new_src.push_str(&format!("def case_{idx} :: unit -> i64 = \\() ->\n"));
+            for line in KS04_SETUP.lines() {
+                old_src.push_str(&format!("    {line}\n"));
+                new_src.push_str(&format!("    {line}\n"));
+            }
+            let (old_call, new_call) = if *args == "()" && *module == "SmallBytes" {
+                (
+                    format!("std::{module}.{old}()"),
+                    format!("std::{module}.{new}()"),
+                )
+            } else if idx % 3 == 0 {
+                (
+                    format!("std::{module}.{old} {args}"),
+                    format!("std::{module}.{new} {args}"),
+                )
+            } else if idx % 3 == 1 {
+                (
+                    format!("{module} . {old} {args}"),
+                    format!("{module} . {new} {args}"),
+                )
+            } else {
+                (
+                    format!("{module}.{old} {args}"),
+                    format!("{module}.{new} {args}"),
+                )
+            };
+            old_src.push_str(&format!("    let _v = {old_call}\n    0\n\n"));
+            new_src.push_str(&format!("    let _v = {new_call}\n    0\n\n"));
+        }
+        let tail = if batch_idx == 0 {
+            "def main :: unit -> i32 = \\() -> (case_0 () + C_LEN + C_CNT + C_U8 - 8) as i32\n"
+        } else {
+            "def main :: unit -> i32 = \\() -> case_0 () as i32\n"
+        };
+        old_src.push_str(tail);
+        new_src.push_str(tail);
+        std::fs::write(directory.join("Main.tz"), &old_src).unwrap();
+
+        let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["fix", directory.to_str().unwrap(), "--json"])
+            .env("TSUZURI_CACHE_DIR", "")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success(),
+            "batch {batch_idx}: {stdout}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let events: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect(line))
+            .collect();
+        let summary = events.last().expect("summary");
+        assert_eq!(summary["rounds"], 1, "batch {batch_idx}: {stdout}");
+        assert_eq!(
+            summary["stop"], "fixed_point",
+            "batch {batch_idx}: {stdout}"
+        );
+        assert_eq!(
+            summary["applied"],
+            chunk.len() + extra_consts,
+            "batch {batch_idx}: {stdout}"
+        );
+        assert_eq!(
+            summary["remaining_errors"], 0,
+            "batch {batch_idx}: {stdout}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.join("Main.tz")).unwrap(),
+            new_src
+        );
+        let check = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["check", directory.to_str().unwrap()])
+            .env("TSUZURI_CACHE_DIR", "")
+            .output()
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "batch {batch_idx}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn ks04_user_modules_keep_e1002_and_const_deriving_hooks_use_new_names() {
+    let user_str = (
+        "Tools/String.tz",
+        "namespace Tools\n\ndef custom :: unit -> i64 = \\() -> 1\n",
+    );
+    let user_bytes = (
+        "Tools/Bytes.tz",
+        "namespace Tools\n\ndef custom :: unit -> i64 = \\() -> 2\n",
+    );
+    for (call, own) in [
+        ("String.length \"a\"", user_str),
+        ("Tools::String.from_code_units [65i16u]", user_str),
+        ("Bytes.find_byte 0ubyte [0ubyte]", user_bytes),
+        ("Tools::Bytes.trim_ascii [0ubyte]", user_bytes),
+    ] {
+        let main = format!("namespace Tools\n\nlet _x = {call}\n0\n");
+        let error = analyze_modules(&[("Main.tz", &main), own]).unwrap_err();
+        assert_eq!(error.code, "E1002", "{main}\n{}", error.message);
+        assert_eq!(error.kind, Some("unknown_module_member"), "{main}");
+        assert!(error.fixes.is_empty(), "{main}");
+    }
+
+    // Const evaluation & deriving (Encode, Decode) work cleanly with KS04 names.
+    let source = "\
+record Entry { name: string, count: i64 } deriving (Eq, Encode, Decode)
+union Tag = Empty | Named of string deriving (Eq, Encode, Decode)
+
+const U16_LEN: i64 = String.len (String.of_u16 (String.to_u16 \"Tsuzuri\"))
+const UTF8_BYTES: i64 = Utf8String.len (Utf8String.of_str \"hé\")
+const UTF8_SCALARS: i64 = Utf8String.count_chars u8\"hé\"
+
+def main :: unit -> i32 = \\() ->
+    let e = Entry { name: \"ok\", count: U16_LEN + UTF8_BYTES + UTF8_SCALARS }
+    let encoded = Json.encode_pretty 2 (ref e) |> Result.or u8\"\"
+    let decoded: Result<Entry, Json.Error> = Json.deserialize (ref encoded)
+    let t: Result<Tag, Json.Error> = Json.deserialize u8\"{\\\"Named\\\":\\\"x\\\"}\"
+    if !(Result.is_err (ref decoded)) && !(Result.is_err (ref t)) && Result.get decoded == e then 0 else 1
 ";
     analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
 }

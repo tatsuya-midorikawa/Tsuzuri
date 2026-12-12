@@ -30,7 +30,7 @@ fn chunk start step =
         elif code < 55296 || code > 57343 then units = Vec.push_owned (code as i16u) units
         if code < 55296 || code > 57343 then units = Vec.push_owned 32i16u units
         code = code + step
-    String.from_code_units (Vec.to_array units)
+    String.of_u16 (Vec.to_array units)
 
 /// The scalars packed by tests/unicode-cases.mjs: three 21-bit slots of code + 1 per argument.
 private def unpack :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> string
@@ -42,7 +42,7 @@ fn unpack a b c d e =
         let code = slot - 1
         if code >= 65536 then units = Vec.push_owned ((56320 + code % 1024) as i16u) (Vec.push_owned ((55296 + (code - 65536) / 1024) as i16u) units)
         elif code >= 0 then units = Vec.push_owned (code as i16u) units
-    String.from_code_units (Vec.to_array units)
+    String.of_u16 (Vec.to_array units)
 
 private def mask :: ref [i64] -> i64
 fn mask offsets =
@@ -72,7 +72,7 @@ fn category_chunk start =
 export def normalize_chunk :: own i64 -> own i64 -> own i64 -> i64
 fn normalize_chunk start step utf8 =
     let text = chunk start step
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     let mut hash = 0
     for form in 0 ..= 3 do
         if utf8 == 1 then
@@ -87,7 +87,7 @@ fn normalize_chunk start step utf8 =
 /// UTF-16 and, when `utf8`, in UTF-8.
 private def case_hash :: ref string -> own i64 -> own bool -> i64
 fn case_hash text kinds utf8 =
-    let bytes = Utf8String.from_string text
+    let bytes = Utf8String.of_str text
     let mut hash = 0
     for kind in (if kinds == 0 then 0 else kinds) ..= (if kinds == 0 then 2 else kinds) do
         if kind != 1 || kinds == 1 then
@@ -112,7 +112,7 @@ fn case_packed kinds a b c d e =
 export def normalize_packed :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
 fn normalize_packed a b c d e =
     let text = unpack a b c d e
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     let mut hash = 0
     for form in 0 ..= 3 do
         let result = Unicode.normalize (form_of form) (ref text)
@@ -126,7 +126,7 @@ fn normalize_packed a b c d e =
 export def segments_packed :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64
 fn segments_packed which a b c d e =
     let text = unpack a b c d e
-    let bytes = Utf8String.from_string (ref text)
+    let bytes = Utf8String.of_str (ref text)
     let units = if which == 0 then Unicode.grapheme_boundaries (ref text) else Unicode.word_boundaries (ref text)
     let offsets = if which == 0 then Unicode.grapheme_boundaries_utf8 (ref bytes) else Unicode.word_boundaries_utf8 (ref bytes)
     let mut hash = mix (mix 0 (mask (ref units))) (mask (ref offsets))
@@ -154,8 +154,8 @@ fn word_run first middle last run =
     units = Vec.push_owned (middle as i16u) units
     for _index in 1 ..= run do units = Vec.push_owned 769i16u units
     units = Vec.push_owned (last as i16u) units
-    let text = String.from_code_units (Vec.to_array units)
-    let bytes = Utf8String.from_string (ref text)
+    let text = String.of_u16 (Vec.to_array units)
+    let bytes = Utf8String.of_str (ref text)
     let offsets = Unicode.word_boundaries (ref text)
     let offsets8 = Unicode.word_boundaries_utf8 (ref bytes)
     let title = Unicode.to_title (ref text)

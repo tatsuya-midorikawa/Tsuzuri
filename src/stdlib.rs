@@ -866,8 +866,16 @@ mod tests {
                             if member.starts_with("load_u")
                                 || member.starts_with("store_u")
                                 || member.starts_with("push_u")
-                                || member.starts_with("find_")
-                                || member.starts_with("rfind_")
+                                || matches!(
+                                    member.as_str(),
+                                    "find"
+                                        | "find_from"
+                                        | "find_byte2"
+                                        | "find_byte3"
+                                        | "rfind"
+                                        | "find_sub"
+                                        | "rfind_sub"
+                                )
                     ))
         })
     }
@@ -1259,7 +1267,7 @@ mod tests {
             );
         }
         for source in [
-            "IO { let! line = IO.readln (); do! IO.writeln (Maybe.default_value \"\" line) }",
+            "IO { let! line = IO.readln (); do! IO.writeln (Maybe.or \"\" line) }",
             "IO { for number in [1, 2] do do! IO.writeln number }",
             "IO { while false do do! IO.writeln 1 }",
             "IO {\n    let! left = IO.pure 20\n    and! right = IO.pure 22\n    return left + right\n}",

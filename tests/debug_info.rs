@@ -318,7 +318,7 @@ fn member_field(ir: &str, owner: &str, member: &str, field: &str) -> usize {
         .unwrap()
 }
 
-const UNIONS: &str = "union Shape = Empty | Circle of f64 | Rect of f64 * f64\nunion Color = Red | Green\nunion Tree = Leaf | Node of Tree * i64 * Tree\nunion Expr = Lit of i64 | Add of Expr * Expr | Neg of Expr\nunion Even = EZero | ESucc of Odd\nunion Odd = OSucc of Even\n\nexport def answer :: i64 -> i64\nfn answer input =\n    let color = Green\n    let shape = Rect (1.5, 2.0)\n    let tree = Node (Leaf, input, Leaf)\n    let expr = Add (Lit input, Neg (Lit 1))\n    let even = ESucc (OSucc EZero)\n    let maybe = Maybe.Some input\n    let chain = [|input, 2|]\n    let size = match shape with | Rect (w, _) -> w as i64 | _ -> 0\n    let leaf = match tree with | Node (_, value, _) -> value | Leaf -> 0\n    let e_val = match expr with | Lit value -> value | _ -> 1\n    let m_val = match even with | EZero -> 0 | ESucc _ -> 1\n    let first = match color with | Green -> 1 | Red -> 0\n    size + leaf + e_val + m_val + first + Maybe.default_value 0 maybe + chain.length\n";
+const UNIONS: &str = "union Shape = Empty | Circle of f64 | Rect of f64 * f64\nunion Color = Red | Green\nunion Tree = Leaf | Node of Tree * i64 * Tree\nunion Expr = Lit of i64 | Add of Expr * Expr | Neg of Expr\nunion Even = EZero | ESucc of Odd\nunion Odd = OSucc of Even\n\nexport def answer :: i64 -> i64\nfn answer input =\n    let color = Green\n    let shape = Rect (1.5, 2.0)\n    let tree = Node (Leaf, input, Leaf)\n    let expr = Add (Lit input, Neg (Lit 1))\n    let even = ESucc (OSucc EZero)\n    let maybe = Maybe.Some input\n    let chain = [|input, 2|]\n    let size = match shape with | Rect (w, _) -> w as i64 | _ -> 0\n    let leaf = match tree with | Node (_, value, _) -> value | Leaf -> 0\n    let e_val = match expr with | Lit value -> value | _ -> 1\n    let m_val = match even with | EZero -> 0 | ESucc _ -> 1\n    let first = match color with | Green -> 1 | Red -> 0\n    size + leaf + e_val + m_val + first + Maybe.or 0 maybe + chain.length\n";
 
 /// The names of the members of the structure named `owner`, in the order the debug info lists them.
 fn member_names(ir: &str, owner: &str) -> Vec<String> {
@@ -577,7 +577,7 @@ fn debug_function_value_niches_overlay_the_null_descriptor_on_every_target() {
 
 #[test]
 fn debug_codeview_flag_joins_the_module_flags_for_windows_objects() {
-    let source = "export def answer :: i64 -> i64\nfn answer input =\n    let shape: Maybe<i64> = Maybe.Some input\n    Maybe.default_value 0 shape + 2\n";
+    let source = "export def answer :: i64 -> i64\nfn answer input =\n    let shape: Maybe<i64> = Maybe.Some input\n    Maybe.or 0 shape + 2\n";
     let ir = debug_ir(source, tsuzuri::llvm::Entry::Library, false);
     let windows = tsuzuri::llvm::with_codeview(ir.clone());
     let id = ir

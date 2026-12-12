@@ -130,7 +130,7 @@ stderr の最後へ `{"time_passes":1,"phases":[{"name":"load","ms":0.412}],"tot
 （`--allocator host` の WebAssembly は host の allocator が決めます）。
 `for unit in text` の `unit` は、文字列の中の場所ではなく反復ごとの値です。Latin-1 やインライン SSO の文字列には 16 ビットのコード単位が独立したヒープ領域にないので、`ref unit` を反復のあとまで持ち越すことは、
 `utf16` でも `compact` でも `E1013` です（配列の要素は配列の中の場所なので、持ち越せます）。
-`String.to_code_units`／`from_code_units` は、非インラインのヒープ UTF-16 文字列に対する `to_code_units` のみ $O(1)$ のゼロコピー移送であり、インライン SSO 文字列（Latin-1・UTF-16 双方）では新規ヒープ UTF-16 バッファへ実体化し、ヒープ Latin-1 文字列では全単位を広げる（バッファを `realloc` で 2 倍にしてその場で広げる。伸ばせなければ新しいバッファへ移る）・`from_code_units` で狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になり、結果の値は変わりません。
+`String.to_u16`／`of_u16` は、非インラインのヒープ UTF-16 文字列に対する `to_u16` のみ $O(1)$ のゼロコピー移送であり、インライン SSO 文字列（Latin-1・UTF-16 双方）では新規ヒープ UTF-16 バッファへ実体化し、ヒープ Latin-1 文字列では全単位を広げる（バッファを `realloc` で 2 倍にしてその場で広げる。伸ばせなければ新しいバッファへ移る）・`of_u16` で狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になり、結果の値は変わりません。
 native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比較・変換に 128-bit vector の kernel を使い、simd128 なしの WebAssembly は scalar の kernel を使います。
 （測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」、使い方は
 [コンパクト文字列のフラグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります）。
@@ -848,7 +848,7 @@ decimal 型については、リテラル、符号反転、および同一型間
 許容された純粋関数・`const def` 以外の関数や型クラスメソッドの呼び出し、連結リスト、`new` 式、ループ構文、`match` 式、`FixedArray.init` の実引数以外のラムダ式、`tzroutine { }`、排他借用・任意の共有借用束縛、および代入処理は、初期化式に直接は記述できません（`E1026`）。これらを使う計算は `const def` の本体に書き、初期化式から呼び出します。また、トップレベル `const` の最終型に `Vec<T>` を含めることはできません（`const def` 内で `Vec.to_array` により不変配列 `[T]` へ凍結して返却します）。
 
 定数を値として使う箇所（`let t = TABLE`、値の引数、`GREETING + GREETING` など）には、コンパイル時評価が完了した値のリテラルノードが個別に展開され、所有権を持つメモリ実体が不用意に共有されることはありません。例えば `GREETING + GREETING` は 2 つの独立した文字列リテラルとして展開されます（変数への束縛後の move 規則は通常どおり機能します）。
-`String.length (&GREETING)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = GREETING` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
+`String.len (&GREETING)` のような `string` の定数の一時的な借用は、単一段階の完全適用呼び出しであり、かつ戻り値に借用を含まない関数呼び出しの最中にのみ許可されます。`string` など、プレーンデータでない値の定数を関数の戻り値として返したり、データ構造へ格納したり、段階的な部分適用へ引き渡したりしたい場合は、事前に `let value = GREETING` のようにローカル変数へ束縛してから借用してください（`E1013` になります）。
 
 #### 読み取り専用の静的データ
 
@@ -891,7 +891,7 @@ const CRC_TABLE: [i32u] = crc_table()
 | 演算 | 算術（文字列連結 `+` を含む）、比較、論理（`&&`・`\|\|` は短絡）、ビット演算、べき乗、単項演算、パイプライン演算子 `\|>`、数値型の `as`、文字列の `.length`・添字（UTF-16 コード単位、`utf8string` はバイト） | decimal の演算、レコード・タプル・配列・union 全体への演算子（`==` など。フィールドや要素を比べます）、`@checked`、`try` |
 | 束縛と制御 | `let`、`let mut` への再代入および局所 `let mut` をルートとする配列・固定長配列・`Vec` 要素／レコードフィールドへの代入・複合代入（edition 2027 以降：`arr[i] = v`、`v[i] = x`、`grid[y][x] += 1`、`rec.f = v` 等）、`if`、`match`（パターンとガード。active pattern は関数の呼び出しなので使えません）、`while`、範囲の `for`、配列・`Vec`・共有スライス・文字列の `for`、`break`、`continue` | 局所 `let mut` 以外への代入 |
 | 配列・`Vec` | `xs[i]`、`xs.length`、`new [T](n, f)`、`FixedArray.init f`（`f` はラムダか、引数 1 個の `const def` または許容された純粋組み込み関数）、局所 `Vec` 操作（`Vec.empty`、`Vec.with_capacity`、`Vec.of_array`、`Vec.to_array`、`Vec.length`、`Vec.capacity`、`Vec.is_empty`、`Vec.push`／`Vec.push_mut`／`Vec.push_owned`、`Vec.pop`、`Vec.clear`、`Vec.truncate`、`Vec.reserve`、`Vec.set`、`Vec.swap`、`Vec.get`、`Vec.clone` 等） | 上記以外のラムダ、関数値、部分適用、`Vec` を `const`／`const def` の引数や最終結果として使用すること |
-| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String`／`Utf8String` の読み取り・変換関数（`length`・`slice`・`sub`・`decode_at`・`char_count`・`chars`・`to_code_units`・`from_code_units`・`to_bytes`・`as_bytes`・`from_bytes`・`from_slice`・`from_slice_lossy`・`is_valid`・`valid_up_to`・`compare`・`from_utf8`・`from_utf8_lossy`・`from_string`・`is_well_formed`・`to_well_formed`・`clone`）、`Char`／`Utf8Char` 変換・ASCII 判定、`Unicode` の純粋分類・テーブル参照（`version`・`category`・`is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`・`simple_case_folding`・`property_ranges`）（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`to_string` など）、型クラスメソッド、`extern` |
+| 呼び出し | `const def` の完全適用（再帰を含む）、`Int.*` の全純粋整数組み込み、`not`、`FixedArray.init`、`String`／`Utf8String` の読み取り・変換関数（`len`・`slice`・`sub`・`decode_at`・`count_chars`・`chars`・`to_u16`・`of_u16`・`to_bytes`・`as_bytes`・`from_bytes`・`from_slice`・`from_slice_lossy`・`is_valid`・`valid_up_to`・`compare`・`from_utf8`・`from_utf8_lossy`・`of_str`・`is_well_formed`・`to_well_formed`・`clone`）、`Char`／`Utf8Char` 変換・ASCII 判定、`Unicode` の純粋分類・テーブル参照（`version`・`category`・`is_alphabetic`・`is_whitespace`・`is_cased`・`is_case_ignorable`・`is_join_control`・`simple_case_fold`・`simple_case_folding`・`property_ranges`）（`|>` による最終引数供給を含む） | 上記以外の `const def` でない関数・std／組み込み関数（`Array.sum`、`to_string` など）、型クラスメソッド、`extern` |
 
 ループの変数、`match` の束縛、再代入および局所 `let mut` 要素・フィールド更新の意味は実行時と同じです（別のローカル束縛が保持する配列やレコードは値意味論を保ち、更新の影響を受けません）。評価順序も実行時と同じで、引数は左から右、`e |> f a` は `e` の後に `a`、要素代入 `p[i] = v` は右辺 `v` の後に場所・添字、複合代入 `p[i] += v` は場所・添字を 1 回評価してから右辺 `v` を評価、`&&`・`||` は短絡、`if` は選んだブランチだけ、範囲は start・step・finish を一度ずつ、配列の `for` は添字の昇順、`match` は arm の順（ガードが偽なら次の arm）です。
 
@@ -948,7 +948,7 @@ export def answer :: i32 = add 20 22
 借用参照を引数へ渡す際は、括弧なしで `f ref x`、`f ref mut x`、`f deref r` と自然に記述できます。`ref`、`ref mut`、`deref` の被演算子は単一の項を形成するため、後続にさらに別の引数が続く場合は `f (ref mut x) 1` のように括弧でグループ化します（詳細は [Ownership / Borrowing](#ownership--borrowing) 参照）。
 Rust 互換の記号記法においても、空白の後に被演算子を隣接させて記述することで、`f &x y`、`f &mut x 1`、`f *r` のように単一の引数として正しく解釈されます。
 引数の型シグネチャが静的に確定している呼び出しにおいては、借用、再借用、および参照外しの明示的な指定を省略することが可能です。
-例えば `ref string` を受け取る `String.length` 関数に対しては単に `String.length text` と記述でき、これは `String.length ref text` や `String.length &text` と完全に同等の共有借用として処理されます。
+例えば `ref string` を受け取る `String.len` 関数に対しては単に `String.len text` と記述でき、これは `String.len ref text` や `String.len &text` と完全に同等の共有借用として処理されます。
 `ref mut T` 引数に対する可変変数や排他参照の受け渡し、ならびに値引数に対する参照の受け渡しにおいても、必要な操作が自動的に補完されます。
 この自動補完は、通常の関数、関数値、型クラスメソッド、組み込み関数、部分適用、パイプライン演算子 `|>`、およびアクティブパターン認識関数の追加引数のすべてで共通して適用されます（所有権、可変性、および生存期間の安全性制約が損なわれることはありません）。
 なお、`a * b` や `a*b`、`a & b` は従来どおり二項演算子として扱われ、`&&` は常に論理積を表します（`a *b` は `a` に対して `*b` を引数として適用する関数呼び出しとなります）。

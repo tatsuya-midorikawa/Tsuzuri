@@ -9,7 +9,7 @@
 IO {
     do! IO.write "Name: "
     let! line = IO.readln ()
-    do! IO.writeln (Maybe.default_value "world" line)
+    do! IO.writeln (Maybe.or "world" line)
 }
 ```
 
@@ -269,15 +269,15 @@ Windows のネイティブビルド（x64・Arm64、MSVC と MinGW、`--target n
 
 | 区分 | 主な API |
 |---|---|
-| 構築・容量 | `reader :: 'r -> BufReader<'r>`、`reader_with_capacity :: i64 -> 'r -> BufReader<'r>`、`writer :: 'w -> BufWriter<'w>`、`writer_with_capacity :: i64 -> 'w -> BufWriter<'w>`（既定容量はいずれも 8,192 バイト、`capacity < 1` はトラップ）、`reader_capacity`、`writer_capacity` |
-| ゼロコピー先読み | `buffered :: ref BufReader<'r> -> ref [ubyte]`、`consume :: i64 -> ref mut BufReader<'r> -> unit`、`fill_buf :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>`、`fill_more :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>` |
+| 構築・容量 | `reader :: 'r -> BufReader<'r>`、`reader_cap :: i64 -> 'r -> BufReader<'r>`、`writer :: 'w -> BufWriter<'w>`、`writer_cap :: i64 -> 'w -> BufWriter<'w>`（既定容量はいずれも 8,192 バイト、`capacity < 1` はトラップ）、`rcap`、`wcap`、`pos`、`rem` |
+| ゼロコピー先読み | `buffered :: ref BufReader<'r> -> ref [ubyte]`、`consume :: i64 -> ref mut BufReader<'r> -> unit`、`fill :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>`、`fill_more :: ByteRead<'r> => ref mut BufReader<'r> -> Result<i64, Error>` |
 | 読み取り | `read_into :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> Result<i64, Error>`、`read_byte :: ByteRead<'r> => ref mut BufReader<'r> -> Result<Maybe<ubyte>, Error>`、`read_exact :: ByteRead<'r> => ref mut [ubyte..] -> ref mut BufReader<'r> -> Result<unit, Error>`、`read_until :: ByteRead<'r> => ubyte -> i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<i64, Error>`、`read_line :: ByteRead<'r> => i64 -> ref mut Vec<ubyte> -> ref mut BufReader<'r> -> Result<bool, Error>` |
-| 書き込み・フラッシュ | `writer_buffered :: ref BufWriter<'w> -> ref [ubyte]`、`write_byte :: ByteWrite<'w> => ubyte -> ref mut BufWriter<'w> -> Result<unit, Error>`、`write_some :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<i64, Error>`、`write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<unit, Error>`、`flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error>` |
-| 内部ストリーム操作 | `reader_inner`、`reader_inner_mut`、`reader_into_inner`、`writer_inner`、`writer_inner_mut`、`writer_into_inner :: ByteWrite<'w> => BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)>`、`writer_into_parts :: BufWriter<'w> -> ('w * [ubyte])` |
+| 書き込み・フラッシュ | `wlen :: ref BufWriter<'w> -> ref [ubyte]`、`write_byte :: ByteWrite<'w> => ubyte -> ref mut BufWriter<'w> -> Result<unit, Error>`、`write_some :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<i64, Error>`、`write_bytes :: ByteWrite<'w> => ref [ubyte] -> ref mut BufWriter<'w> -> Result<unit, Error>`、`flush :: ByteWrite<'w> => ref mut BufWriter<'w> -> Result<unit, Error>` |
+| 内部ストリーム操作 | `rinner`、`rinner_mut`、`into_rinner`、`winner`、`winner_mut`、`into_winner :: ByteWrite<'w> => BufWriter<'w> -> Result<'w, (Error * BufWriter<'w>)>`、`into_wparts :: BufWriter<'w> -> ('w * [ubyte])` |
 
-- **先読みとバッファ圧縮**: `fill_buf` は未消費バイトが残っていれば下位ストリームを読まずにそのバイト数を返し、空のときのみ 1 回読み込みます（EOF は `Ok 0`）。`fill_more` は未消費スライスを `Array.copy_within` で先頭へ詰めた上で空き領域へ 1 回追記読み込みし、追加されたバイト数を返します（未消費データでバッファが満杯のときは `Error LimitExceeded`、EOF は `Ok 0`）。下位ストリームがタイムアウト等の `IoError` を返した場合も、既存の未消費データは先頭に無傷で保持されます。
-- **上限付きデリミタ走査と改行処理**: `read_until delimiter max_bytes output reader` は SIMD の `Bytes.find_byte` でバッファを走査し、区切りバイトを含む最大 `max_bytes` バイトを `output` へ追記します。`max_bytes` 以内に区切りバイトが現れない場合は `max_bytes` バイトのみを消費・追記して `Error LimitExceeded` を返し、後続バイトは欠落や重複なく `reader` 内に保持されるため、無制限入力によるメモリ枯渇を防止します。`read_line max_bytes output reader` は `\n` およびチャンク境界を跨ぐ `\r\n` を末尾から除去し、空行・改行なしの最終行を含む行読み取り成功時は `Ok true`、直ちの EOF では `Ok false` を返します。
-- **部分書き込みと明示的フラッシュ契約**: `write_bytes` は空き容量に収まる書き込みをシステムコール 0 回のメモリコピーのみで集約し、バッファ容量以上のチャンクは既存バッファをフラッシュした後に中間コピーなしで下位シンクへ直接送信します。フラッシュ中に下位の `ByteWrite.write_some` が `Ok n`（`0 < n < 残長`）を返したのち後続呼び出しでエラーまたは `Ok 0`（`WriteZero`）を返した場合、`BufWriter` は確認済み `n` バイトを除いた未送信末尾バイト列を先頭へ詰めて保持します（ただし `File.Handle`・`Net.TcpStream`・`BufIo.TcpTimeout` の標準インスタンスは全量送信プリミティブ `File.write_slice`／`Net.write_slice` に委譲するため、1 回の呼び出し途中で OS エラーや `TimedOut` が発生した場合は送信済みプレフィックス長が報告されず、再フラッシュすると送信済みバイトが重複しうるためストリーム異常として扱ってください）。`BufReader`・`BufWriter` は `Drop` を実装しないため、`IO` コンピュテーション式の `let!` 継続を跨いで保持でき、スコープ終了時の暗黙フラッシュで書き込み失敗やタイムアウトが握り潰されることもありません。終了時は必ず `BufIo.flush` または失敗時に未送信データ付き `BufWriter` を回収できる `BufIo.writer_into_inner` を明示的に呼び出してください。
+- **先読みとバッファ圧縮**: `fill` は未消費バイトが残っていれば下位ストリームを読まずにそのバイト数を返し、空のときのみ 1 回読み込みます（EOF は `Ok 0`）。`fill_more` は未消費スライスを `Array.copy_within` で先頭へ詰めた上で空き領域へ 1 回追記読み込みし、追加されたバイト数を返します（未消費データでバッファが満杯のときは `Error LimitExceeded`、EOF は `Ok 0`）。下位ストリームがタイムアウト等の `IoError` を返した場合も、既存の未消費データは先頭に無傷で保持されます。
+- **上限付きデリミタ走査と改行処理**: `read_until delimiter max_bytes output reader` は SIMD の `Bytes.find` でバッファを走査し、区切りバイトを含む最大 `max_bytes` バイトを `output` へ追記します。`max_bytes` 以内に区切りバイトが現れない場合は `max_bytes` バイトのみを消費・追記して `Error LimitExceeded` を返し、後続バイトは欠落や重複なく `reader` 内に保持されるため、無制限入力によるメモリ枯渇を防止します。`read_line max_bytes output reader` は `\n` およびチャンク境界を跨ぐ `\r\n` を末尾から除去し、空行・改行なしの最終行を含む行読み取り成功時は `Ok true`、直ちの EOF では `Ok false` を返します。
+- **部分書き込みと明示的フラッシュ契約**: `write_bytes` は空き容量に収まる書き込みをシステムコール 0 回のメモリコピーのみで集約し、バッファ容量以上のチャンクは既存バッファをフラッシュした後に中間コピーなしで下位シンクへ直接送信します。フラッシュ中に下位の `ByteWrite.write_some` が `Ok n`（`0 < n < 残長`）を返したのち後続呼び出しでエラーまたは `Ok 0`（`WriteZero`）を返した場合、`BufWriter` は確認済み `n` バイトを除いた未送信末尾バイト列を先頭へ詰めて保持します（ただし `File.Handle`・`Net.TcpStream`・`BufIo.TcpTimeout` の標準インスタンスは全量送信プリミティブ `File.write_slice`／`Net.write_slice` に委譲するため、1 回の呼び出し途中で OS エラーや `TimedOut` が発生した場合は送信済みプレフィックス長が報告されず、再フラッシュすると送信済みバイトが重複しうるためストリーム異常として扱ってください）。`BufReader`・`BufWriter` は `Drop` を実装しないため、`IO` コンピュテーション式の `let!` 継続を跨いで保持でき、スコープ終了時の暗黙フラッシュで書き込み失敗やタイムアウトが握り潰されることもありません。終了時は必ず `BufIo.flush` または失敗時に未送信データ付き `BufWriter` を回収できる `BufIo.into_winner` を明示的に呼び出してください。
 
 ## トラップ位置
 

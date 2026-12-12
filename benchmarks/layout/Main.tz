@@ -47,7 +47,7 @@ let flags = new [Maybe<bool>](n, \i -> if i % 2 == 0 then Some true else None)
 let tagged = new [Tagged](n, \i -> Tagged { tag: 1, value: 5, ok: i % 2 == 0 })
 let p = Point { x: 7, y: 8 }
 let fallback: Maybe<i64> = Some 41
-let mut total = first_x (Some (ref p)) + Maybe.default_value 0 fallback
+let mut total = first_x (Some (ref p)) + Maybe.or 0 fallback
 for c in colors do
     total = total + code c
 for r in results do

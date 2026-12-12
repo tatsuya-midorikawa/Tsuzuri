@@ -107,7 +107,7 @@ export def format_parse_fix :: i64 -> i64 = \\n ->
         let v: fix64<4> = Fixed.from_raw (((i % 50000) + 1) * 100)
         let s = to_string v
         let parsed: Maybe<fix64<4>> = Parse.parse (ref s)
-        acc += Fixed.to_raw (parsed |> Maybe.default_value 0.0000)
+        acc += Fixed.to_raw (parsed |> Maybe.or 0.0000)
     acc
 `,
   );

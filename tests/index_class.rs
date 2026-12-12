@@ -328,7 +328,7 @@ fn index_view_on_a_temporary_base_is_rejected() {
          instance Index<Grid, i64, (unit -> i64)> {\n\
              fn index k self =\n\
                  let i = deref k\n\
-                 let f = \\() -> String.length self.names[i]\n\
+                 let f = \\() -> String.len self.names[i]\n\
                  f\n\
          }\n\
          def mk :: i64 -> Grid\n\
@@ -636,9 +636,9 @@ def main :: unit -> i32 = \\() ->
     let h = Arena.insert (Node { value: 5, next: Maybe.None }) (ref mut g)
     let d = ((handle \"hkey\" h)@[seen \"arena\" (ref g)]).value
     let none: Maybe<Arena.Handle<Node>> = Maybe.None
-    let e = Maybe.default_value 6 (none?@[seen \"skipped\" (ref g)]?.value)
-    let f = Maybe.default_value 6 ((Maybe.Some (handle \"okey\" h))?@[seen \"oarena\" (ref g)]?.value)
-    let k = Maybe.default_value 6 ((handle \"pkey2\" h)?@[seen \"parena\" (ref g)]?.value)
+    let e = Maybe.or 6 (none?@[seen \"skipped\" (ref g)]?.value)
+    let f = Maybe.or 6 ((Maybe.Some (handle \"okey\" h))?@[seen \"oarena\" (ref g)]?.value)
+    let k = Maybe.or 6 ((handle \"pkey2\" h)?@[seen \"parena\" (ref g)]?.value)
     (handle \"gkey\" h)@[g].value = say \"grhs\" 8
     do! IO.writeln ($\"{a}:{b}:{c}:{v1}:{v2}:{v3}:{d}:{e}:{f}:{k}:{h@[g].value}\")
     0
@@ -690,7 +690,7 @@ def main :: unit -> i32 = \\() ->
     let compound = foo.v
     let tens = [10, 20, 30]
     let mut i = 0
-    let optional = Maybe.default_value 0 (i?@[{ i = 2; ref tens }])
+    let optional = Maybe.or 0 (i?@[{ i = 2; ref tens }])
     let mut j = 0
     let plain = j@[{ j = 1; tens }]
     let mut ws = [1, 2, 3]
@@ -702,10 +702,10 @@ def main :: unit -> i32 = \\() ->
     let c = Arena.insert (Node { value: 30, next: Maybe.None }) (ref mut g)
     let b = Arena.insert (Node { value: 20, next: Maybe.Some c }) (ref mut g)
     let a = Arena.insert (Node { value: 10, next: Maybe.Some b }) (ref mut g)
-    let whole = Maybe.default_value 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
+    let whole = Maybe.or 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
     let _gone = Arena.remove c (ref mut g)
-    let cut = Maybe.default_value 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
-    let gone = Maybe.default_value (-1) (c?@[g]?.value)
+    let cut = Maybe.or 7 (a?@[g]?.next?@[g]?.next?@[g]?.value)
+    let gone = Maybe.or (-1) (c?@[g]?.value)
     do! IO.writeln ($\"{redirected}:{grown}:{read}:{written}:{compound}:{optional}:{i}:{plain}:{j}:{trace}:{ws[0]}:{whole}:{cut}:{gone}\")
     0
 ";

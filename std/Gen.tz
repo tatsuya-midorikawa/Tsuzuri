@@ -238,7 +238,7 @@ def array :: own Gen<'a> -> Gen<['a]> = \element -> array_up_to 32 element
 /// ```
 def string_of :: own Gen<char> -> Gen<string> = \character -> Gen { run: \source ->
     match (array_up_to 32 character).run source with
-    | (characters, rest) -> (String.from_code_units (Array.map_owned Char.to_u16 (ref characters)), rest) }
+    | (characters, rest) -> (String.of_u16 (Array.map_owned Char.to_u16 (ref characters)), rest) }
 
 /// Strings of printable ASCII characters, at most 32 long, shrinking toward "".
 ///
@@ -251,7 +251,7 @@ def string :: Gen<string> = string_of (Gen.char())
 ///
 /// ```tsuzuri test
 /// test "a missing value becomes zero" =
-///     let values = Gen.map (\value -> Maybe.default_value 0 value) (Gen.maybe (Gen.range 1 9))
+///     let values = Gen.map (\value -> Maybe.or 0 value) (Gen.maybe (Gen.range 1 9))
 ///     Gen.for_all values (\n -> n >= 0 && n <= 9)
 /// ```
 def maybe :: own Gen<'a> -> Gen<Maybe<'a>> = \value -> Gen { run: \source ->

@@ -3,7 +3,7 @@ fn maybe_some = Maybe.get (Maybe.map (\n -> n + 1) (Some 41))
 
 export def maybe_none_short_circuit :: i64
 fn maybe_none_short_circuit =
-    Maybe.default_value 42 (Maybe { let! x = None; return x / 0 })
+    Maybe.or 42 (Maybe { let! x = None; return x / 0 })
 
 export def result_ok :: i64
 fn result_ok =
@@ -24,7 +24,7 @@ fn propagation_first_owned_error =
         do! Error ("first" + " error")
         return text + (unreachable ())
     }
-    (Result.get_error result).length
+    (Result.err result).length
 
 export def propagation_explicit_conversion :: i64
 fn propagation_explicit_conversion =
@@ -36,14 +36,14 @@ fn propagation_explicit_conversion =
 
 export def propagation_selected_branch :: own bool -> i64
 fn propagation_selected_branch stop =
-    Maybe.default_value 42 (Maybe {
+    Maybe.or 42 (Maybe {
         if stop then do! None else do! Some (assert false)
         return 1 / 0
     })
 
 export def propagation_eager_let :: own i64 -> i64
 fn propagation_eager_let denominator =
-    Maybe.default_value 42 (Maybe {
+    Maybe.or 42 (Maybe {
         let value = 1 / denominator
         do! None
         return value
@@ -57,7 +57,7 @@ fn trap_propagation_statement = propagation_selected_branch false
 
 export def maybe_loop :: own i64 -> i64
 fn maybe_loop count =
-    Maybe.default_value (-1) (Maybe {
+    Maybe.or (-1) (Maybe {
         for n in new [i64](count, \i -> i) do
             do! if n < 0 then None else Some ()
         return count
@@ -70,7 +70,7 @@ fn result_loop count =
             do! if n < 0 then Error n else Ok ()
         return count
     }
-    Result.default_value (-1) result
+    Result.or (-1) result
 
 export def stopped_loops :: i64
 fn stopped_loops =
@@ -84,7 +84,7 @@ fn stopped_loops =
             do! if n == 0 then Error 22 else Ok (assert (n > 0))
         return 0 / 0
     }
-    Maybe.default_value 20 maybe + Result.get_error result
+    Maybe.or 20 maybe + Result.err result
 
 export def while_and_zero :: i64
 fn while_and_zero =
@@ -106,7 +106,7 @@ export def while_failure :: i64
 fn while_failure =
     let maybe = Maybe { while true do do! None; return 0 / 0 }
     let result: Result<i64, i64> = Result { while true do do! Error 22; return 0 / 0 }
-    Maybe.default_value 20 maybe + Result.get_error result
+    Maybe.or 20 maybe + Result.err result
 
 export def owned_loop_failures :: i64
 fn owned_loop_failures =
@@ -117,27 +117,27 @@ fn owned_loop_failures =
     let second: Result<unit, string> = Result {
         while true do do! Error ("failure" + "!")
     }
-    (Result.get_error first).length + (Result.get_error second).length
+    (Result.err first).length + (Result.err second).length
 
 export def remaining_functions :: i64
 fn remaining_functions =
     let first = Maybe.or_else (\_unit -> Some 10) None
     let missing: Result<i64, string> = Error ("ba" + "d")
-    assert (Result.is_error (ref missing))
+    assert (Result.is_err (ref missing))
     let second = Result.or_else (\_unit -> Ok 11) missing
     let success: Result<i64, string> = Ok 21
     let third = Result.or_else (\_unit -> unreachable ()) success
     assert (Result.is_ok (ref third))
     let third = Result.bind (\n -> Ok (n - 1)) (Result.map (\n -> n + 1) third)
-    Maybe.get first + Result.get second + Result.default_value 0 third
+    Maybe.get first + Result.get second + Result.or 0 third
 
 export def defaults :: i64
 fn defaults =
-    let first = Maybe.default_with (\_unit -> 0 / 0) (Some 10)
-    let second = Maybe.default_with (\_unit -> 10) None
+    let first = Maybe.or_fn (\_unit -> 0 / 0) (Some 10)
+    let second = Maybe.or_fn (\_unit -> 10) None
     let third = Maybe.get (Maybe.or_else (\_unit -> unreachable ()) (Some 10))
     let result: Result<i64, string> = Ok 12
-    let fourth = Result.default_with (\_unit -> 0 / 0) result
+    let fourth = Result.or_fn (\_unit -> 0 / 0) result
     first + second + third + fourth
 
 export def conversions :: i64
@@ -147,8 +147,8 @@ fn conversions =
     let third: Result<i64, string> = Error "bad"
     let fourth: Result<i64, string> = Error "bad"
     Result.get first + Result.get second +
-        Maybe.default_value 11 (Maybe.of_result third) +
-        Maybe.default_value 11 (Result.to_maybe fourth)
+        Maybe.or 11 (Maybe.of_result third) +
+        Maybe.or 11 (Result.to_maybe fourth)
 
 def size :: ref string -> i64
 fn size text = text.length
@@ -166,9 +166,9 @@ fn owned count =
         let mapped = Result.map_ref size (ref result)
         let bound = Result.bind_ref (\text -> Ok (clone_string text)) (ref result)
         let error: Result<string, string> = Error ("ba" + "d")
-        let error = Result.map_error (\text -> text + "!") error
+        let error = Result.map_err (\text -> text + "!") error
         total = total + length + joined.length + Result.get mapped +
-            (Result.get bound).length + (Result.get_error error).length + (Result.get result).length
+            (Result.get bound).length + (Result.err error).length + (Result.get result).length
     total
 
 def take :: ref mut (Maybe<'a>) -> Maybe<'a>
@@ -214,7 +214,7 @@ export def trap_result_get :: i64
 fn trap_result_get = Result.get (Error 1)
 
 export def trap_result_get_error :: i64
-fn trap_result_get_error = Result.get_error (Ok 1)
+fn trap_result_get_error = Result.err (Ok 1)
 
 export def trap_string :: i64
 fn trap_string =
@@ -222,4 +222,4 @@ fn trap_string =
     (Maybe.get value).length
 
 export def trap_eager_default :: i64
-fn trap_eager_default = Maybe.default_value (1 / 0) (Some 42)
+fn trap_eager_default = Maybe.or (1 / 0) (Some 42)

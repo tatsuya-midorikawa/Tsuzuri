@@ -26,7 +26,7 @@ fn heterogeneous_jobs =
         let g = Job.wait guard_job;
         g.value
     }
-    Atomic.load (Arc.get (ref drops)) * 10000i64 + String.length (ref name) * 1000i64 + Array.sum (ref nums) * 10i64 + guard_val
+    Atomic.load (Arc.get (ref drops)) * 10000i64 + String.len (ref name) * 1000i64 + Array.sum (ref nums) * 10i64 + guard_val
 
 private def rec poll_ready :: own Job<i64> -> i64
 fn rec poll_ready job =
@@ -93,7 +93,7 @@ fn select_into_channel =
         | recv item from rx ->
             let _stopped = Timer.stop timer
             match item with
-            | Maybe.Some s -> String.length (ref s)
+            | Maybe.Some s -> String.len (ref s)
             | Maybe.None -> -1i64
         | recv _ from timeout -> -2i64
     // Because the child closes `tx` right after sending, a second receive returns `None`.
@@ -114,5 +114,5 @@ fn function_value_result =
 export def wait_deadlock :: i64
 fn wait_deadlock =
     let never: Channel<i64> = Channel.make 0
-    let job = Job.spawn (Owned.function (\() -> Maybe.default_value 0i64 (Channel.recv never)))
+    let job = Job.spawn (Owned.function (\() -> Maybe.or 0i64 (Channel.recv never)))
     Job.wait job

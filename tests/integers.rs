@@ -182,10 +182,10 @@ fn ascii_writers_beside_number_formatting_declare_each_symbol_once() {
 def format_mix :: own i64 -> own i64u -> own f64 -> string
 fn format_mix signed_val unsigned_val float_val =
     let mut buf = new [ubyte](64, \_ -> 0ubyte)
-    let p1 = Bytes.write_i64_ascii 0 signed_val (ref mut buf)
-    let p2 = Bytes.write_u64_ascii p1 unsigned_val (ref mut buf)
-    let p3 = Bytes.write_u64_hex_lower_ascii p2 unsigned_val (ref mut buf)
-    let p4 = Bytes.write_u64_hex_upper_ascii p3 unsigned_val (ref mut buf)
+    let p1 = Bytes.put_i64 0 signed_val (ref mut buf)
+    let p2 = Bytes.put_u64 p1 unsigned_val (ref mut buf)
+    let p3 = Bytes.put_hex p2 unsigned_val (ref mut buf)
+    let p4 = Bytes.put_hex_up p3 unsigned_val (ref mut buf)
     let lz = Int.leading_zeros unsigned_val
     $"{p4}:{lz}:{float_val}"
 "#;

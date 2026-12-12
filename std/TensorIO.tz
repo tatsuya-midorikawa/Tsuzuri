@@ -231,7 +231,7 @@ private def all_bool :: own i64 -> own i64 -> ref [ubyte] -> bool = \start count
 // Checks that the elements that `header` describes can be used where they are, and takes the mapping.
 private def adopt :: own Maybe<TensorCodec.Dtype> -> own TensorCodec.Header -> own Mapping -> Result<MappedTensor, Error> = \expected header mapping ->
     let found = header.dtype
-    let wanted = Maybe.default_value found expected
+    let wanted = Maybe.or found expected
     let size = TensorCodec.dtype_size (ref found)
     let mut count = 1
     for axis in 0i64 ..< header.shape.length do count = count * header.shape[axis]

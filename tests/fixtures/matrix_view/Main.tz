@@ -68,7 +68,7 @@ fn access rows cols =
     let mut total = 3
     for i in (-1) ..= (MatrixView.rows view) do
         for j in (-1) ..= (MatrixView.cols view) do
-            total = mix total (Maybe.default_value (-1) (MatrixView.get i j view))
+            total = mix total (Maybe.or (-1) (MatrixView.get i j view))
             if i >= 0 && i < MatrixView.rows view && j >= 0 && j < MatrixView.cols view then
                 total = mix total (deref (MatrixView.at i j view))
     total

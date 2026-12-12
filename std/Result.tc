@@ -30,9 +30,9 @@ def is_ok :: ref (Result<'a, 'e>) -> bool = \result ->
 ///
 /// ```tsuzuri run=true
 /// let failed: Result<i64, string> = Result.Error "bad"
-/// Result.is_error failed
+/// Result.is_err failed
 /// ```
-def is_error :: ref (Result<'a, 'e>) -> bool = \result -> !(is_ok result)
+def is_err :: ref (Result<'a, 'e>) -> bool = \result -> !(is_ok result)
 
 /// The value of an `Ok`; traps on an `Error`.
 ///
@@ -49,9 +49,9 @@ def get :: own Result<'a, 'e> -> 'a = \result ->
 ///
 /// ```tsuzuri run=bad%20input
 /// let failed: Result<i64, string> = Result.Error "bad input"
-/// Result.get_error failed
+/// Result.err failed
 /// ```
-def get_error :: own Result<'a, 'e> -> 'e = \result ->
+def err :: own Result<'a, 'e> -> 'e = \result ->
     match result with
     | Error error -> error
     | Ok _ -> unreachable ()
@@ -61,9 +61,9 @@ def get_error :: own Result<'a, 'e> -> 'e = \result ->
 /// ```tsuzuri run=5%200
 /// let parsed: Result<i64, string> = Result.Ok 5
 /// let failed: Result<i64, string> = Result.Error "bad"
-/// $"{Result.default_value 0 parsed} {Result.default_value 0 failed}"
+/// $"{Result.or 0 parsed} {Result.or 0 failed}"
 /// ```
-def default_value :: own 'a -> own Result<'a, 'e> -> 'a = \fallback result ->
+def or :: own 'a -> own Result<'a, 'e> -> 'a = \fallback result ->
     match result with
     | Ok value -> value
     | Error _ -> fallback
@@ -72,9 +72,9 @@ def default_value :: own 'a -> own Result<'a, 'e> -> 'a = \fallback result ->
 ///
 /// ```tsuzuri run=-1
 /// let failed: Result<i64, string> = Result.Error "bad"
-/// Result.default_with (\() -> -1) failed
+/// Result.or_fn (\() -> -1) failed
 /// ```
-def default_with :: own (unit -> 'a) -> own Result<'a, 'e> -> 'a = \fallback result ->
+def or_fn :: own (unit -> 'a) -> own Result<'a, 'e> -> 'a = \fallback result ->
     match result with
     | Ok value -> value
     | Error _ -> fallback ()
@@ -83,7 +83,7 @@ def default_with :: own (unit -> 'a) -> own Result<'a, 'e> -> 'a = \fallback res
 ///
 /// ```tsuzuri run=21
 /// let parsed: Result<i64, string> = Result.Ok 20
-/// parsed |> Result.map (\n -> n + 1) |> Result.default_value 0
+/// parsed |> Result.map (\n -> n + 1) |> Result.or 0
 /// ```
 def map :: own ('a -> 'b) -> own Result<'a, 'e> -> Result<'b, 'e> = \transform result ->
     match result with
@@ -96,7 +96,7 @@ def map :: own ('a -> 'b) -> own Result<'a, 'e> -> Result<'b, 'e> = \transform r
 /// ```tsuzuri run=5%20hello
 /// let parsed: Result<string, i64> = Result.Ok "hello"
 /// let length = Result.map_ref (\text -> text.length) parsed
-/// $"{Result.default_value 0 length} {Result.get parsed}"
+/// $"{Result.or 0 length} {Result.get parsed}"
 /// ```
 def map_ref :: Copy<'e> => own (ref 'a -> 'b) -> ref (Result<'a, 'e>) -> Result<'b, 'e> = \transform result ->
     match result with
@@ -107,11 +107,11 @@ def map_ref :: Copy<'e> => own (ref 'a -> 'b) -> ref (Result<'a, 'e>) -> Result<
 ///
 /// ```tsuzuri run=code%20404
 /// let failed: Result<i64, i64> = Result.Error 404
-/// match Result.map_error (\code -> $"code {code}") failed with
+/// match Result.map_err (\code -> $"code {code}") failed with
 /// | Result.Ok _ -> "ok"
 /// | Result.Error message -> message
 /// ```
-def map_error :: own ('e -> 'f) -> own Result<'a, 'e> -> Result<'a, 'f> = \transform result ->
+def map_err :: own ('e -> 'f) -> own Result<'a, 'e> -> Result<'a, 'f> = \transform result ->
     match result with
     | Ok value -> Ok value
     | Error error -> Error (transform error)
@@ -137,7 +137,7 @@ def bind :: own ('a -> Result<'b, 'e>) -> own Result<'a, 'e> -> Result<'b, 'e> =
 /// ```tsuzuri run=5%20hello
 /// let parsed: Result<string, i64> = Result.Ok "hello"
 /// let long = Result.bind_ref (\text -> if text.length > 3 then Result.Ok text.length else Result.Error 1) parsed
-/// $"{Result.default_value 0 long} {Result.get parsed}"
+/// $"{Result.or 0 long} {Result.get parsed}"
 /// ```
 def bind_ref :: Copy<'e> => own (ref 'a -> Result<'b, 'e>) -> ref (Result<'a, 'e>) -> Result<'b, 'e> = \next result ->
     match result with
@@ -160,7 +160,7 @@ def or_else :: own (unit -> Result<'a, 'e>) -> own Result<'a, 'e> -> Result<'a, 
 /// ```tsuzuri run=5%20true
 /// let parsed: Result<i64, string> = Result.Ok 5
 /// let failed: Result<i64, string> = Result.Error "bad"
-/// $"{Maybe.default_value 0 (Result.to_maybe parsed)} {Maybe.is_none (Result.to_maybe failed)}"
+/// $"{Maybe.or 0 (Result.to_maybe parsed)} {Maybe.is_none (Result.to_maybe failed)}"
 /// ```
 def to_maybe :: own Result<'a, 'e> -> Maybe<'a> = \result ->
     match result with
@@ -193,7 +193,7 @@ def ReturnFrom :: own Result<'a, 'e> -> Result<'a, 'e> = \result -> result
 ///     let! second = Result.Ok 2
 ///     return first + second
 /// }
-/// Result.default_value 0 total
+/// Result.or 0 total
 /// ```
 def Bind :: own Result<'a, 'e> -> own ('a -> Result<'b, 'e>) -> Result<'b, 'e> = \result next -> bind next result
 

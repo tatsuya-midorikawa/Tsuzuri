@@ -269,7 +269,7 @@ def with_capacity :: own i64 -> HashMap<'key, 'value> = \count ->
 ///
 /// ```tsuzuri run=2
 /// let map = HashMap.with_seed 2026i64u |> HashMap.insert "a" 1 |> HashMap.insert "b" 2
-/// HashMap.get "b" map |> Maybe.default_value 0
+/// HashMap.get "b" map |> Maybe.or 0
 /// ```
 def with_seed :: own i64u -> HashMap<'key, 'value> = \seed -> HashMap { entries: Vec.empty(), slots: Empty, key0: split_mix seed, key1: split_mix (seed + 0x9e3779b97f4a7c15i64u), keyed: true }
 
@@ -279,7 +279,7 @@ def with_seed :: own i64u -> HashMap<'key, 'value> = \seed -> HashMap { entries:
 ///
 /// ```tsuzuri run=20
 /// let map = HashMap.with_capacity_and_seed 16 2026i64u |> HashMap.insert 1 10 |> HashMap.insert 2 20
-/// HashMap.get 2 map |> Maybe.default_value 0
+/// HashMap.get 2 map |> Maybe.or 0
 /// ```
 def with_capacity_and_seed :: own i64 -> own i64u -> HashMap<'key, 'value> = \count seed ->
     let size = table_size count
@@ -345,7 +345,7 @@ def contains_key :: (Hash<'key>, Eq<'key>) => own 'key -> ref HashMap<'key, 'val
 /// ```tsuzuri run=5
 /// let key = "cake"
 /// let prices = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5
-/// HashMap.get_ref (ref key) prices |> Maybe.default_value 0
+/// HashMap.get_ref (ref key) prices |> Maybe.or 0
 /// ```
 def get_ref :: (Hash<'key>, Eq<'key>, Copy<'value>) => ref 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map ->
     let index = find map key
@@ -358,8 +358,8 @@ def get_ref :: (Hash<'key>, Eq<'key>, Copy<'value>) => ref 'key -> ref HashMap<'
 ///
 /// ```tsuzuri run=3%200
 /// let prices = HashMap.empty() |> HashMap.insert "tea" 3
-/// let tea = HashMap.get "tea" prices |> Maybe.default_value 0
-/// let cake = HashMap.get "cake" prices |> Maybe.default_value 0
+/// let tea = HashMap.get "tea" prices |> Maybe.or 0
+/// let cake = HashMap.get "cake" prices |> Maybe.or 0
 /// $"{tea} {cake}"
 /// ```
 def get :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> ref HashMap<'key, 'value> -> Maybe<'value> = \key map -> get_ref (ref key) map
@@ -459,7 +459,7 @@ private def clear_slots_mut :: ref mut Slots -> unit = \slots ->
 /// ```tsuzuri run=none%2010%2030
 /// let mut map: HashMap<string, i64> = HashMap.empty()
 /// let first = match HashMap.insert_mut "a" 10 (ref mut map) with | Maybe.None -> "none" | Maybe.Some v -> $"{v}"
-/// let second = HashMap.insert_mut "a" 30 (ref mut map) |> Maybe.default_value 0
+/// let second = HashMap.insert_mut "a" 30 (ref mut map) |> Maybe.or 0
 /// $"{first} {second} {deref (HashMap.at "a" (ref map))}"
 /// ```
 def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own 'value -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key value map ->
@@ -619,7 +619,7 @@ private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'v
 /// ```tsuzuri run=3%201
 /// let mut map = HashMap.empty() |> HashMap.insert "tea" 3 |> HashMap.insert "cake" 5
 /// let key = "tea"
-/// let removed = HashMap.remove_mut (ref key) (ref mut map) |> Maybe.default_value 0
+/// let removed = HashMap.remove_mut (ref key) (ref mut map) |> Maybe.or 0
 /// $"{removed} {HashMap.length (ref map)}"
 /// ```
 def remove_mut :: (Hash<'key>, Eq<'key>) => ref 'key -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \key map ->

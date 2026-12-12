@@ -615,7 +615,7 @@ fn more_than_255_old_values() {
 #[test]
 fn old_values_reach_call_arguments_and_computations() {
     accepts(&format!(
-        "def grow :: i64 -> i64 = \\x ->\n    @ensures \\r -> Int.max (@old (x)) 0 <= r || r < 0\n    @ensures \\r -> {{ let m = Maybe {{ return @old (x) + 1 }}; Maybe.default_value 0 m == r }}\n    x + 1\n{MAIN}"
+        "def grow :: i64 -> i64 = \\x ->\n    @ensures \\r -> Int.max (@old (x)) 0 <= r || r < 0\n    @ensures \\r -> {{ let m = Maybe {{ return @old (x) + 1 }}; Maybe.or 0 m == r }}\n    x + 1\n{MAIN}"
     ));
 }
 

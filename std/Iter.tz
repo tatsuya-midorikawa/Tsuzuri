@@ -193,7 +193,7 @@ instance Iterator<ByteLines, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find_byte 10ubyte (ref bytes[pos ..]) with
+                match Bytes.find 10ubyte (ref bytes[pos ..]) with
                 | Maybe.Some rel ->
                     let nl = pos + rel
                     let line_end =
@@ -225,7 +225,7 @@ instance Iterator<ByteSplitByte, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find_byte self.sep (ref bytes[pos ..]) with
+                match Bytes.find self.sep (ref bytes[pos ..]) with
                 | Maybe.Some rel ->
                     let cut = pos + rel
                     self.pos = cut + 1
@@ -259,7 +259,7 @@ instance Iterator<ByteSplit, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find_slice sep (ref bytes[pos ..]) with
+                match Bytes.find_sub sep (ref bytes[pos ..]) with
                 | Maybe.Some rel ->
                     let cut = pos + rel
                     self.pos = cut + sep.length
@@ -295,7 +295,7 @@ instance Iterator<Utf8Split, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find_slice sep (ref bytes[pos ..]) with
+                match Bytes.find_sub sep (ref bytes[pos ..]) with
                 | Maybe.Some rel ->
                     let cut = pos + rel
                     self.pos = cut + sep.length
@@ -637,7 +637,7 @@ pure def split_ranges { r } :: ref { r } string -> ref { r } string -> SplitRang
 ///
 /// ```tsuzuri run=10
 /// let mut it = Iter.range 10 12
-/// Iter.next (ref mut it) |> Maybe.default_value 0
+/// Iter.next (ref mut it) |> Maybe.or 0
 /// ```
 def next :: Iterator<'it, 'a> => ref mut 'it -> Maybe<'a> = \iter -> Iterator.next iter
 
@@ -764,7 +764,7 @@ def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predi
 /// Returns the first element of `iter` satisfying `predicate`, or `None`.
 ///
 /// ```tsuzuri run=4
-/// Iter.range 1 6 |> Iter.find (\x -> deref x > 3) |> Maybe.default_value (-1)
+/// Iter.range 1 6 |> Iter.find (\x -> deref x > 3) |> Maybe.or (-1)
 /// ```
 def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = \predicate iter ->
     let mut result: Maybe<'a> = Maybe.None
@@ -777,8 +777,8 @@ def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = 
 /// Returns the 0-based `index`-th element of `iter`, or `None` when `index < 0` or `iter` is shorter.
 ///
 /// ```tsuzuri run=12%20-1
-/// let hit = Iter.range 10 15 |> Iter.nth 2 |> Maybe.default_value (-1)
-/// let miss = Iter.range 10 15 |> Iter.nth 9 |> Maybe.default_value (-1)
+/// let hit = Iter.range 10 15 |> Iter.nth 2 |> Maybe.or (-1)
+/// let miss = Iter.range 10 15 |> Iter.nth 9 |> Maybe.or (-1)
 /// $"{hit} {miss}"
 /// ```
 def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
@@ -796,9 +796,9 @@ def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
 /// Consumes `iter` and returns its final element, or `None` when empty.
 ///
 /// ```tsuzuri run=4%20-1
-/// let non_empty = Iter.range 0 5 |> Iter.last |> Maybe.default_value (-1)
+/// let non_empty = Iter.range 0 5 |> Iter.last |> Maybe.or (-1)
 /// let empty_it: Iter.EmptyIter<i64> = Iter.empty()
-/// let none = Iter.last empty_it |> Maybe.default_value (-1)
+/// let none = Iter.last empty_it |> Maybe.or (-1)
 /// $"{non_empty} {none}"
 /// ```
 def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->

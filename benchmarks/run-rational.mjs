@@ -142,7 +142,7 @@ export def format_parse_r64 :: i64 -> i64 = \\n ->
         let v = Rational.make ((i % 50000) + 1) 12
         let s = to_string v
         let p: Maybe<r64> = Parse.parse (ref s)
-        acc += Rational.num (p |> Maybe.default_value 0r64)
+        acc += Rational.num (p |> Maybe.or 0r64)
     acc
 `,
   );

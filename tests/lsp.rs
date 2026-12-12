@@ -4579,8 +4579,8 @@ def run :: i64 =
     let b = bag.label |> pad $ 20
     let b_nested = outer.inner.label |> pad $ 25
     let b_rc = rc.label |> pad $ 26
-    let c = Maybe.default_value 0 (m |?> pad_bag $ 30)
-    a + b + b_nested + b_rc + c + s.length + bag.count + outer.inner.count + rc.count + Maybe.default_value 0 (m |?> $.count)
+    let c = Maybe.or 0 (m |?> pad_bag $ 30)
+    a + b + b_nested + b_rc + c + s.length + bag.count + outer.inner.count + rc.count + Maybe.or 0 (m |?> $.count)
 ";
     let dot_bag = source.replace("bag.label |> pad $ 20", "bag. |> pad $ 20");
     let dot_nested = source.replace("outer.inner.label |> pad $ 25", "outer.inner. |> pad $ 25");
@@ -4755,9 +4755,9 @@ def run :: i64 =
     let nested = Maybe.Some (Maybe.Some \"deep\")
     let a = bag.label |> pad $ 20
     let a_nested = outer.inner.label |> pad $ 25
-    let b = Maybe.default_value 0 (m |?> pad $.label 13)
-    let c = Maybe.default_value 0 (whole |?> $.count)
-    let d = Maybe.default_value 0 (nested |?> ($ |?> len))
+    let b = Maybe.or 0 (m |?> pad $.label 13)
+    let c = Maybe.or 0 (whole |?> $.count)
+    let d = Maybe.or 0 (nested |?> ($ |?> len))
     a + a_nested + b + c + d + bag.count + outer.inner.count
 def generic :: (ref 'a -> i64) -> 'a -> i64 = \\g x -> x |> g (ref $)
 ";
@@ -4819,12 +4819,12 @@ def run :: i64 =
     let a = h.slot?.label
     let b = h.slot |?> $.count
     let d = (ref m)?.count
-    let e = Maybe.default_value 0 ((ref m) |?> $.label.length)
+    let e = Maybe.or 0 ((ref m) |?> $.label.length)
     let f = p.opt?.count
-    let g = Maybe.default_value 0 (whole |?> $.count)
+    let g = Maybe.or 0 (whole |?> $.count)
     let k = shelf.rc |> pad $.label 1
-    let l = Maybe.default_value 0 (first |?> $.next |?> $.value)
-    (match a with | Maybe.Some t -> t.length | Maybe.None -> 0) + Maybe.default_value 0 b + Maybe.default_value 0 d + e + Maybe.default_value 0 f + g + k + l + h.n + p.n + shelf.n
+    let l = Maybe.or 0 (first |?> $.next |?> $.value)
+    (match a with | Maybe.Some t -> t.length | Maybe.None -> 0) + Maybe.or 0 b + Maybe.or 0 d + e + Maybe.or 0 f + g + k + l + h.n + p.n + shelf.n
 ";
     // (the text under the cursor, the hover's type)
     let cases = [
@@ -5026,14 +5026,14 @@ def run :: i64 =
     let nested = Maybe.Some (Maybe.Some \"deep\")
     let nested_copy = Maybe.Some (Maybe.Some 41)
     let hn = NestedHolder { slot: ref nested, n: 3 }
-    let a = Maybe.default_value 0 (h.slot |?> count_of)
-    let b = Maybe.default_value 0 (p.opt |?> count_of)
-    let c = Maybe.default_value 0 (m |?> count_of)
-    let d = Maybe.default_value 0 (nested |?> ($ |?> len))
-    let e = Maybe.default_value 0 (nested_copy |?> ($ |?> inc))
-    let f = Maybe.default_value 0 (hn.slot |?> ($ |?> len))
-    let g = Maybe.default_value 0 (h.slot |?> count_of $)
-    let k = Maybe.default_value 0 (nested |?> ($ |?> $.length))
+    let a = Maybe.or 0 (h.slot |?> count_of)
+    let b = Maybe.or 0 (p.opt |?> count_of)
+    let c = Maybe.or 0 (m |?> count_of)
+    let d = Maybe.or 0 (nested |?> ($ |?> len))
+    let e = Maybe.or 0 (nested_copy |?> ($ |?> inc))
+    let f = Maybe.or 0 (hn.slot |?> ($ |?> len))
+    let g = Maybe.or 0 (h.slot |?> count_of $)
+    let k = Maybe.or 0 (nested |?> ($ |?> $.length))
     a + b + c + d + e + f + g + k + h.n + p.n + hn.n
 ";
     let hover_cases = [
@@ -5129,7 +5129,7 @@ def take_bag :: own Bag -> i64 = \\b -> b.count
 def run :: i64 =
     let m = Maybe.Some (Bag { label: \"opt\", count: 4 })
     let h = Holder { slot: ref m }
-    Maybe.default_value 0 (h.slot |?> take_bag)
+    Maybe.or 0 (h.slot |?> take_bag)
 ";
     let (messages, _) = session(&[("Main.tz", bad)], "utf-16", |uri| {
         vec![

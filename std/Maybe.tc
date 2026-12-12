@@ -47,9 +47,9 @@ def get :: own Maybe<'a> -> 'a = \maybe ->
 ///
 /// ```tsuzuri run=5%200
 /// let missing: Maybe<i64> = Maybe.None
-/// $"{Maybe.default_value 0 (Maybe.Some 5)} {Maybe.default_value 0 missing}"
+/// $"{Maybe.or 0 (Maybe.Some 5)} {Maybe.or 0 missing}"
 /// ```
-def default_value :: own 'a -> own Maybe<'a> -> 'a = \fallback maybe ->
+def or :: own 'a -> own Maybe<'a> -> 'a = \fallback maybe ->
     match maybe with
     | Some value -> value
     | None -> fallback
@@ -58,9 +58,9 @@ def default_value :: own 'a -> own Maybe<'a> -> 'a = \fallback maybe ->
 ///
 /// ```tsuzuri run=7
 /// let missing: Maybe<i64> = Maybe.None
-/// Maybe.default_with (\() -> 7) missing
+/// Maybe.or_fn (\() -> 7) missing
 /// ```
-def default_with :: own (unit -> 'a) -> own Maybe<'a> -> 'a = \fallback maybe ->
+def or_fn :: own (unit -> 'a) -> own Maybe<'a> -> 'a = \fallback maybe ->
     match maybe with
     | Some value -> value
     | None -> fallback ()
@@ -68,7 +68,7 @@ def default_with :: own (unit -> 'a) -> own Maybe<'a> -> 'a = \fallback maybe ->
 /// Applies `transform` to the value of a `Some`; `None` stays `None`.
 ///
 /// ```tsuzuri run=40
-/// Maybe.Some 20 |> Maybe.map (\n -> n * 2) |> Maybe.default_value 0
+/// Maybe.Some 20 |> Maybe.map (\n -> n * 2) |> Maybe.or 0
 /// ```
 def map :: own ('a -> 'b) -> own Maybe<'a> -> Maybe<'b> = \transform maybe ->
     match maybe with
@@ -81,7 +81,7 @@ def map :: own ('a -> 'b) -> own Maybe<'a> -> Maybe<'b> = \transform maybe ->
 /// ```tsuzuri run=7%20tsuzuri
 /// let name = Maybe.Some "tsuzuri"
 /// let length = Maybe.map_ref (\text -> text.length) name
-/// $"{Maybe.default_value 0 length} {Maybe.get name}"
+/// $"{Maybe.or 0 length} {Maybe.get name}"
 /// ```
 def map_ref :: own (ref 'a -> 'b) -> ref (Maybe<'a>) -> Maybe<'b> = \transform maybe ->
     match maybe with
@@ -108,7 +108,7 @@ def bind :: own ('a -> Maybe<'b>) -> own Maybe<'a> -> Maybe<'b> = \next maybe ->
 /// ```tsuzuri run=5%20hello
 /// let word = Maybe.Some "hello"
 /// let long = Maybe.bind_ref (\text -> if text.length > 3 then Maybe.Some text.length else Maybe.None) word
-/// $"{Maybe.default_value 0 long} {Maybe.get word}"
+/// $"{Maybe.or 0 long} {Maybe.get word}"
 /// ```
 def bind_ref :: own (ref 'a -> Maybe<'b>) -> ref (Maybe<'a>) -> Maybe<'b> = \next maybe ->
     match maybe with
@@ -120,7 +120,7 @@ def bind_ref :: own (ref 'a -> Maybe<'b>) -> ref (Maybe<'a>) -> Maybe<'b> = \nex
 /// ```tsuzuri run=4%200
 /// let kept = Maybe.filter (\n -> deref n % 2 == 0) (Maybe.Some 4)
 /// let dropped = Maybe.filter (\n -> deref n % 2 == 0) (Maybe.Some 3)
-/// $"{Maybe.default_value 0 kept} {Maybe.default_value 0 dropped}"
+/// $"{Maybe.or 0 kept} {Maybe.or 0 dropped}"
 /// ```
 def filter :: own (ref 'a -> bool) -> own Maybe<'a> -> Maybe<'a> = \predicate maybe ->
     match maybe with
@@ -156,7 +156,7 @@ def to_result :: own 'e -> own Maybe<'a> -> Result<'a, 'e> = \error maybe ->
 /// ```tsuzuri run=5%20true
 /// let parsed: Result<i64, string> = Result.Ok 5
 /// let failed: Result<i64, string> = Result.Error "bad"
-/// $"{Maybe.default_value 0 (Maybe.of_result parsed)} {Maybe.is_none (Maybe.of_result failed)}"
+/// $"{Maybe.or 0 (Maybe.of_result parsed)} {Maybe.is_none (Maybe.of_result failed)}"
 /// ```
 def of_result :: own Result<'a, 'e> -> Maybe<'a> = \result ->
     match result with
@@ -175,7 +175,7 @@ def ReturnFrom :: own Maybe<'a> -> Maybe<'a> = \maybe -> maybe
 ///     let! second = Maybe.Some 2
 ///     return first + second
 /// }
-/// Maybe.default_value 0 total
+/// Maybe.or 0 total
 /// ```
 def Bind :: own Maybe<'a> -> own ('a -> Maybe<'b>) -> Maybe<'b> = \maybe next -> bind next maybe
 

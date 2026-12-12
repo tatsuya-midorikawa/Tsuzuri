@@ -41,7 +41,7 @@ Once.call (ref once) (\\() -> ())
 let finished: bool = Once.done (ref once)
 let cell: OnceValue<string> = OnceValue.create ()
 let value: ref string = OnceValue.get (ref cell) (\\() -> \"made\")
-let length = String.length value
+let length = String.len value
 let lock: RwMutex<i64> = RwMutex.create 1
 let read: i64 = RwMutex.with_read (ref lock) (\\x -> deref x)
 RwMutex.with_write (ref lock) (\\x -> deref x = read + length)

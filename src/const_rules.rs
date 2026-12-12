@@ -115,7 +115,6 @@ pub(super) enum ConstStdOp {
     StringSlice,
     StringSub,
     StringDecodeAt,
-    StringCharCount,
     StringChars,
     Utf8StringLength,
     Utf8StringSlice,
@@ -130,7 +129,6 @@ impl ConstStdOp {
     pub(super) fn arity(self) -> usize {
         match self {
             Self::StringLength
-            | Self::StringCharCount
             | Self::StringChars
             | Self::Utf8StringLength
             | Self::Utf8StringCharCount
@@ -148,16 +146,15 @@ pub(super) fn const_std_op(function: &CheckedFunction) -> Option<ConstStdOp> {
         return None;
     }
     match (function.module.as_str(), function.name.as_str()) {
-        ("String", "length") => Some(ConstStdOp::StringLength),
+        ("String", "len") => Some(ConstStdOp::StringLength),
         ("String", "slice") => Some(ConstStdOp::StringSlice),
         ("String", "sub") => Some(ConstStdOp::StringSub),
         ("String", "decode_at") => Some(ConstStdOp::StringDecodeAt),
-        ("String", "char_count") => Some(ConstStdOp::StringCharCount),
         ("String", "chars") => Some(ConstStdOp::StringChars),
-        ("Utf8String", "length") => Some(ConstStdOp::Utf8StringLength),
+        ("Utf8String", "len") => Some(ConstStdOp::Utf8StringLength),
         ("Utf8String", "slice") => Some(ConstStdOp::Utf8StringSlice),
         ("Utf8String", "sub") => Some(ConstStdOp::Utf8StringSub),
-        ("Utf8String", "char_count") => Some(ConstStdOp::Utf8StringCharCount),
+        ("Utf8String", "count_chars") => Some(ConstStdOp::Utf8StringCharCount),
         ("Utf8String", "chars") => Some(ConstStdOp::Utf8StringChars),
         ("Utf8String", "valid_up_to") => Some(ConstStdOp::Utf8StringValidUpTo),
         ("Unicode", "property_ranges") => Some(ConstStdOp::UnicodePropertyRanges),

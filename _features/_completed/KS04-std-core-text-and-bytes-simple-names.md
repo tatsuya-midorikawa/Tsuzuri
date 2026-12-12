@@ -7,8 +7,8 @@
 | 規模 | L |
 | 依存 | KS03 |
 | 後続 | KS05 |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
+| 状態 | done（2026-12-13。11 モジュール 112 旧関数名の改名と `String.char_count` → `String.len` 統合、8 組み込みと内部フック同期、`E1040` 1 ラウンド自動移行を完了） |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70。改名一覧および `docs/stability.md` の「既知の例外」扱いを承認） |
 | 改善する劣位 | `Maybe.default_value`（13文字）、`ByteWriter.slice_write_json_escaped_bytes`（30文字・`ByteWriter` に `write_` と `_bytes` が重複）、`Bytes.find_byte`／`trim_ascii`（`Bytes` に `_byte` が重複）、`ZString.to_string`／`ZUtf8String.to_utf8string`、`String.char_count`（`length` と完全重複）など、冗長・重複した名前が多い |
 | 手本にする既存実装 | KS03（`renamed_std_function` による `E1040` + `tsuzuri fix`）、NS05（`--warn unwrap` の `Result.get_error` 検出）、G35（`complexity:String` 生成ブロック） |
@@ -18,7 +18,7 @@
 
 1. **範囲**: `Maybe`, `Result`, `String`, `Utf8String`, `ZString`, `ZUtf8String`, `Bytes`, `SmallBytes`, `ByteWriter`, `BufIo`, `Json` の公開関数名をシンプル化し、モジュール名との意味重複を解消する。コンパイラ組み込み関数（`String.from_code_units` 等）と内部フック（`src/derive.rs`, `src/constants.rs`, `src/ranges.rs`, `--warn unwrap`）を同期し、全旧名を `E1040`（`renamed_std_function`）＋ `tsuzuri fix` に登録する。
 2. **触ってはいけない**: `string`（UTF-16）・`utf8string`（UTF-8）の表現とコンパクト文字列（`TSUZURI_STRINGS=compact`）の意味論・最適化経路、D-59 の引数順序、`String.slice` の `llvm_strings.rs` フック、`Json` の `derive` 用プロトコル関数（`decode_field`, `case_index`）の引数順序。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `src/derive.rs`（`Result.is_error` / `Result.get_error` 参照箇所）、③ `src/constants.rs`・`src/ranges.rs`・`src/llvm_strings.rs`（`String.*` / `Utf8String.*` 参照箇所）、④ `tests/std_argument_order.rs` の `ByteWriter` / `Bytes` / `String` / `Utf8String` エントリ。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② `src/derive.rs`（`Result.is_error` / `Result.get_error` 参照箇所）、③ `src/constants.rs`・`src/ranges.rs`・`src/llvm_strings.rs`（`String.*` / `Utf8String.*` 参照箇所）、④ `tests/std_argument_order.rs` の `ByteWriter` / `Bytes` / `String` / `Utf8String` エントリ。
 4. **完了の見分け方**: 旧名の参照が `E1040` テスト・説明以外で 0 件になり、`TSUZURI_STRINGS=compact` を含む全文字列スイート・T2・`gen-docs.mjs --check`・`check-guide.mjs`・`check-pr-ready.mjs` が通る。
 
 ## 目的
@@ -125,10 +125,10 @@
 
 ## 受け入れ条件
 
-- [ ] 11 モジュールの全対象関数が仕様 1 の新名で動作し、旧名はすべて `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
-- [ ] `ByteWriter` の `write_` / `_bytes`、`Bytes` の `_byte` / `_ascii`、`ZString.to_string` 等の意味重複が解消されている。
-- [ ] `TSUZURI_STRINGS=compact`・`--warn unwrap`・`deriving`・`const` 評価が退行なく通る。
-- [ ] T2 全テスト・`gen-docs.mjs --check`・`check-guide.mjs`・`check-pr-ready.mjs` が通過する。
+- [x] 11 モジュールの全対象関数が仕様 1 の新名で動作し、旧名はすべて `E1040` + `tsuzuri fix` で 1 ラウンド変換される。
+- [x] `ByteWriter` の `write_` / `_bytes`、`Bytes` の `_byte` / `_ascii`、`ZString.to_string` 等の意味重複が解消されている。
+- [x] `TSUZURI_STRINGS=compact`・`--warn unwrap`・`deriving`・`const` 評価が退行なく通る。
+- [x] T2 全テスト・`gen-docs.mjs --check`・`check-guide.mjs`・`check-pr-ready.mjs` が通過する（共有ホットスポット合成 `gen-docs.mjs`・`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_features/GUIDE.md` および `Tsuzuri-Reference` 同期はバッチトレイン Phase 2 統合で実施）。
 
 ## 落とし穴
 
@@ -141,4 +141,16 @@
 
 ## 決定事項
 
-- **D1**: `String.char_count` は `String.len` と完全に同一であるため `String.len` に統合し、`Utf8String` のスカラー数計数のみ別名で残す（D-70）。
+- **D1**: `String.char_count` は `String.len` と完全に同一であるため `String.len` に統合し、`Utf8String` のスカラー数計数のみ別名 `Utf8String.count_chars` で残す（D-70）。
+
+## 実装と検証（2026-12-13）
+
+- 対象 11 モジュール（`Maybe`, `Result`, `String`, `Utf8String`, `ZString`, `ZUtf8String`, `Bytes`, `SmallBytes`, `ByteWriter`, `BufIo`, `Json`）の全 112 旧関数名を改名し、`String.char_count` を `String.len` へ統合（`FLOORS` 21 → 20）。コンパイラ組み込み 8 件（`String.of_u16`/`to_u16`, `Utf8String.of_str`, `Bytes.find`/`find_from`/`rfind`/`find_sub`/`rfind_sub`）と全内部フック（`src/derive.rs`, `src/warnings.rs`, `src/constants.rs`, `src/const_rules.rs`, `src/ranges.rs`, `src/hints.rs`, `src/find.rs`, `src/stdlib.rs`）および `renamed_std_function`（`E1040` + 1 ラウンド `tsuzuri fix`）を同期した。
+- 検証結果:
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`: 警告 0 で通過。
+  - `target/debug/tsuzuri test --doc std`: 1,883 passed, 0 failed。
+  - `cargo nextest run --locked --test suite_stdlib --test suite_frontend`: 923/923 全件通過（新規 `ks04_*` 3 テスト・`warn_unwrap`・`baseline_diagnostics` を含む）。
+  - `node tests/compact_strings.mjs target/debug/tsuzuri`: 12 ビルド（`utf16`/`compact` × native/wasm/wasm-simd128 × `-O0`/`-O3`）全通過・未解放確保 0。
+  - `node tests/features.mjs target/debug/tsuzuri string_library bytes bytes_search bytes_ascii byte_writer maybe_result json`（`compact` および `TSUZURI_STRINGS=utf16`）および `node tests/strings.mjs target/debug/tsuzuri`: 全件通過。
+  - `node tests/ai_cost.mjs target/debug/tsuzuri`: 44 passed, 0 failed。
+  - `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`（9 checked examples, 17 native runs, 2 test projects）および `node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri`（4 checks, 0 failed）通過。

@@ -40,7 +40,7 @@ fn compiled which =
 private def bytes :: own i64 -> utf8string
 fn bytes which =
     let text = Cases.input which
-    Utf8String.from_string (ref text)
+    Utf8String.of_str (ref text)
 
 export def compile_result :: own i64 -> i64
 fn compile_result which =
@@ -158,7 +158,7 @@ fn replace8 which =
     let re = compiled which
     let text = bytes which
     let units = Cases.replacement which
-    let replacement = Utf8String.from_string (ref units)
+    let replacement = Utf8String.of_str (ref units)
     let replaced = Regex.replace_all_utf8 (ref re) (ref replacement) (ref text)
     hash_bytes 0 (ref replaced)
 

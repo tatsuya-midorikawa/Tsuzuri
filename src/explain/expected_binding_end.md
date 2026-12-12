@@ -6,14 +6,14 @@ A `let` binding ends at a line break or at `;`. Here more tokens followed the bo
 ## Bad
 ```tsuzuri
 def f :: unit -> i64 = \_ ->
-    let n = String::length "abc"
+    let n = String::len "abc"
     n
 ```
 
 ## Good
 ```tsuzuri
 def f :: unit -> i64 = \_ ->
-    let n = String.length "abc"
+    let n = String.len "abc"
     n
 ```
 

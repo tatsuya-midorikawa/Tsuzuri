@@ -117,7 +117,7 @@ def head :: Copy<'a> => ref [|'a|] -> 'a = \values ->
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=10
-/// Maybe.default_value 0 (List.try_head [|10, 20, 30|])
+/// Maybe.or 0 (List.try_head [|10, 20, 30|])
 /// ```
 def try_head :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if values.length == 0 then Maybe.None else Maybe.Some values[0]
 
@@ -135,7 +135,7 @@ def item :: Copy<'a> => own i64 -> ref [|'a|] -> 'a = \index values -> values[in
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=-1
-/// Maybe.default_value (-1) (List.try_item 5 [|10, 20, 30|])
+/// Maybe.or (-1) (List.try_item 5 [|10, 20, 30|])
 /// ```
 def try_item :: Copy<'a> => own i64 -> ref [|'a|] -> Maybe<'a> = \index values ->
     if index < 0 || index >= values.length then Maybe.None else Maybe.Some values[index]
@@ -157,7 +157,7 @@ def last :: Copy<'a> => ref [|'a|] -> 'a = \values ->
 ///
 /// ```tsuzuri run=0
 /// let none: [|i32|] = [||]
-/// Maybe.default_value 0 (List.try_last none)
+/// Maybe.or 0 (List.try_last none)
 /// ```
 def try_last :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if values.length == 0 then Maybe.None else Maybe.Some values[values.length - 1]
 
@@ -177,7 +177,7 @@ def exactly_one :: Copy<'a> => ref [|'a|] -> 'a = \values ->
 /// @complexity O(1)
 ///
 /// ```tsuzuri run=0
-/// Maybe.default_value 0 (List.try_exactly_one [|1, 2|])
+/// Maybe.or 0 (List.try_exactly_one [|1, 2|])
 /// ```
 def try_exactly_one :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if values.length == 1 then Maybe.Some values[0] else Maybe.None
 
@@ -790,7 +790,7 @@ private def positionr :: own (ref 'a -> bool) -> ref [|'a|] -> i64 = \predicate 
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=1
-/// Maybe.default_value (-1) (List.try_find_index (\x -> x > 1) [|1, 5, 7|])
+/// Maybe.or (-1) (List.try_find_index (\x -> x > 1) [|1, 5, 7|])
 /// ```
 def try_find_index :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<i64> = \predicate values ->
     let found = position predicate values
@@ -813,7 +813,7 @@ def find_index :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=-1
-/// Maybe.default_value (-1) (List.try_find_index_back (\x -> x > 9) [|1, 5, 7|])
+/// Maybe.or (-1) (List.try_find_index_back (\x -> x > 9) [|1, 5, 7|])
 /// ```
 def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<i64> = \predicate values -> Array.try_find_index_back predicate (List.to_array values)
 
@@ -832,7 +832,7 @@ def find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \pred
 /// @see List.try_findr
 ///
 /// ```tsuzuri run=5
-/// Maybe.default_value 0 (List.try_find (\x -> x > 1) [|1, 5, 7|])
+/// Maybe.or 0 (List.try_find (\x -> x > 1) [|1, 5, 7|])
 /// ```
 def try_find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predicate values ->
     let found = position predicate values
@@ -856,7 +856,7 @@ def find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> 'a = \predicate values
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=7
-/// Maybe.default_value 0 (List.try_find_back (\x -> x > 1) [|1, 5, 7|])
+/// Maybe.or 0 (List.try_find_back (\x -> x > 1) [|1, 5, 7|])
 /// ```
 def try_find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predicate values -> Array.try_find_back predicate (List.to_array values)
 
@@ -906,7 +906,7 @@ def findr :: own (ref 'a -> bool) -> ref [|'a|] -> ref 'a = \predicate values ->
 ///
 /// ```tsuzuri run=20
 /// let tens = \x -> if x > 1 then Maybe.Some (x * 10) else Maybe.None
-/// Maybe.default_value 0 (List.try_pick tens [|1, 2, 3|])
+/// Maybe.or 0 (List.try_pick tens [|1, 2, 3|])
 /// ```
 def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> Maybe<'b> = \chooser values ->
     let mut found: Maybe<'b> = Maybe.None

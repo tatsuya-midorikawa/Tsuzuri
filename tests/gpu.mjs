@@ -411,7 +411,7 @@ export def unavailable :: bool
 fn unavailable = {
   let explicit = Gpu.request Gpu.WebGpu;
   let automatic = Gpu.request Gpu.Auto;
-  Result.is_error (ref explicit) && Result.is_ok (ref automatic)
+  Result.is_err (ref explicit) && Result.is_ok (ref automatic)
 }
 `);
   const ir = join(api, "api.ll");

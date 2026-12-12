@@ -70,16 +70,16 @@ def measure :: (ref 'a -> i64) -> ref 'a -> i64
 fn measure get_length text = get_length text
 let text = "😀\uD800\0"
 let bytes = u8"😀\0"
-let text_length: ref string -> i64 = String.length
-let byte_length: ref utf8string -> i64 = Utf8String.length
-assert (String.length ref text == text.length)
-assert (Utf8String.length ref bytes == bytes.length)
+let text_length: ref string -> i64 = String.len
+let byte_length: ref utf8string -> i64 = Utf8String.len
+assert (String.len ref text == text.length)
+assert (Utf8String.len ref bytes == bytes.length)
 assert (text_length ref text == 4)
 assert (byte_length ref bytes == 5)
-assert ((ref text |> String.length) == 4)
-assert ((ref bytes |> Utf8String.length) == 5)
-assert (measure String.length (ref text) == 4)
-assert (measure Utf8String.length (ref bytes) == 5)
+assert ((ref text |> String.len) == 4)
+assert ((ref bytes |> Utf8String.len) == 5)
+assert (measure String.len (ref text) == 4)
+assert (measure Utf8String.len (ref bytes) == 5)
 text.length + bytes.length
 "#,
     );
@@ -89,7 +89,7 @@ text.length + bytes.length
     ] {
         let ir = accepts(&format!(
             "def by_module :: ref {ty} -> i64\n\
-             fn by_module text = {namespace}.length text\n\
+             fn by_module text = {namespace}.len text\n\
              def by_property :: ref {ty} -> i64\n\
              fn by_property text = text.length"
         ));
@@ -104,7 +104,7 @@ text.length + bytes.length
                 .next()
                 .unwrap()
         };
-        let length = body(&format!("{namespace}.length"));
+        let length = body(&format!("{namespace}.len"));
         assert_eq!(length, body("Main.by_property"));
         // The only call is the length fact of PR09, which code generation drops.
         assert!(
@@ -115,17 +115,17 @@ text.length + bytes.length
             "{length}"
         );
         accepts(&format!(
-            "let text = {literal}\nlet length = {namespace}.length text\nlength + text.length"
+            "let text = {literal}\nlet length = {namespace}.len text\nlength + text.length"
         ));
         rejects(
-            &format!("let text = {literal}\nlet moved = text\n{namespace}.length ref text"),
+            &format!("let text = {literal}\nlet moved = text\n{namespace}.len ref text"),
             "E1012",
         );
     }
-    rejects(r#"let text = u8"x"; String.length ref text"#, "E1003");
-    rejects(r#"let text = "x"; Utf8String.length ref text"#, "E1003");
-    rejects(r#"let text = u8"x"; String.length text"#, "E1003");
-    rejects(r#"let text = "x"; Utf8String.length text"#, "E1003");
+    rejects(r#"let text = u8"x"; String.len ref text"#, "E1003");
+    rejects(r#"let text = "x"; Utf8String.len ref text"#, "E1003");
+    rejects(r#"let text = u8"x"; String.len text"#, "E1003");
+    rejects(r#"let text = "x"; Utf8String.len text"#, "E1003");
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn conversions_and_repair_are_explicit_borrowing_functions_and_first_class_value
     accepts(
         r#"
 let decode: ref utf8string -> string = String.from_utf8
-let encode: ref string -> utf8string = Utf8String.from_string
+let encode: ref string -> utf8string = Utf8String.of_str
 let clone_bytes: ref utf8string -> utf8string = Utf8String.clone
 let valid: ref string -> bool = String.is_well_formed
 let repair: ref string -> string = String.to_well_formed
@@ -268,7 +268,7 @@ text.length + bytes.length + shown.length + consumed.length
         r#"let text = "x"
            String.from_utf8 ref text"#,
         r#"let bytes = u8"x"
-           Utf8String.from_string ref bytes"#,
+           Utf8String.of_str ref bytes"#,
         r#"let bytes = u8"x"
            String.is_well_formed ref bytes"#,
         r#"let bytes = u8"x"
@@ -312,7 +312,7 @@ text == text && bytes == bytes && output.length == 3
 #[test]
 fn string_library_buffer_primitives_preserve_encodings() {
     for source in [
-        "let text = String.from_code_units [55296i16u, 0i16u]\nlet values = String.to_code_units text\nvalues[0] == 55296i16u",
+        "let text = String.of_u16 [55296i16u, 0i16u]\nlet values = String.to_u16 text\nvalues[0] == 55296i16u",
         "let bytes = Utf8String.to_bytes u8\"hello\"\nlet text = Utf8String.from_bytes bytes\n(Maybe.get text).length",
         "let text = u8\"\\u{1f600}\"\nmatch Utf8String.decode_at 0 (ref text) with | (value, next) -> Utf8Char.to_u32 value == 128512i32u && next == 4",
         "let left = u8\"a\"\nlet right = u8\"b\"\nUtf8String.compare (ref left) (ref right)",
@@ -332,8 +332,8 @@ fn string_library_std_apis_preserve_units_and_types() {
             "find (ref needle) (ref text)",
             "rfind (ref needle) (ref text)",
             "contains (ref needle) (ref text)",
-            "starts_with (ref needle) (ref text)",
-            "ends_with (ref needle) (ref text)",
+            "has_pfx (ref needle) (ref text)",
+            "has_sfx (ref needle) (ref text)",
             "slice 0 1 (ref text)",
             "sub 0 1 (ref text)",
             "decode_at 0 (ref text)",
@@ -341,8 +341,8 @@ fn string_library_std_apis_preserve_units_and_types() {
             "trim (ref text)",
             "trim_start (ref text)",
             "trim_end (ref text)",
-            "to_ascii_upper (ref text)",
-            "to_ascii_lower (ref text)",
+            "upper (ref text)",
+            "lower (ref text)",
             "split (ref needle) (ref text)",
             "replace (ref needle) (ref needle) (ref text)",
             "repeat 3 (ref text)",
@@ -570,8 +570,8 @@ fn used count =
     let trimmed = Utf8String.trim (ref joined)
     let left = Utf8String.trim_start (ref text)
     let right = Utf8String.trim_end (ref text)
-    let lower = Utf8String.to_ascii_lower (ref trimmed)
-    let upper = Utf8String.to_ascii_upper (ref trimmed)
+    let lower = Utf8String.lower (ref trimmed)
+    let upper = Utf8String.upper (ref trimmed)
     let many = Utf8String.repeat count (ref lower)
     let replaced = Utf8String.replace (ref o) (ref comma) (ref many)
     let piece = Utf8String.slice 1 3 (ref replaced)
@@ -610,8 +610,8 @@ fn used count =
         "trim",
         "trim_start",
         "trim_end",
-        "to_ascii_lower",
-        "to_ascii_upper",
+        "lower",
+        "upper",
         "repeat",
         "replace",
     ] {
@@ -734,7 +734,7 @@ test "the std functions copy whole characters once" =
     let joined = Utf8String.join (ref comma) (ref parts)
     let replaced = Utf8String.replace (ref umlaut) (ref comma) (ref trimmed)
     let repeated = Utf8String.repeat 3 (ref comma)
-    let lower = Utf8String.to_ascii_upper (ref trimmed)
+    let lower = Utf8String.upper (ref trimmed)
     let used = Alloc.since start
     Test.is_true (used.allocs == 6 && used.reallocs == 0 && Maybe.get piece == u8"hé" && Maybe.is_none (ref inside) && trimmed == u8"héllo, wörld" && joined == u8"a,é,,日" && replaced == u8"héllo, w,rld" && repeated == u8",,," && lower == u8"HéLLO, WöRLD")
 "#;
@@ -765,8 +765,8 @@ test "the std functions copy whole characters once" =
     }
 }
 
-/// D25: `Utf8String.find` and `rfind` are one call of `Bytes.find_slice` and `Bytes.rfind_slice` on the bytes of their
-/// texts, and `split` and `replace` find each match with `Bytes.find_slice` from the end of the one before, so none of
+/// D25: `Utf8String.find` and `rfind` are one call of `Bytes.find_sub` and `Bytes.rfind_sub` on the bytes of their
+/// texts, and `split` and `replace` find each match with `Bytes.find_sub` from the end of the one before, so none of
 /// them compares bytes in a loop of its own. The searches neither allocate, copy nor trap: functions that promise so may
 /// call `find`, `rfind` and `contains`.
 #[test]
@@ -777,17 +777,17 @@ export def used :: own i64 -> i64
 fn used count =
     let text = u8"héllo, wörld"
     let comma = u8","
-    let at = Maybe.default_value (-1) (Utf8String.find (ref comma) (ref text))
-    let back = Maybe.default_value (-1) (Utf8String.rfind (ref comma) (ref text))
+    let at = Maybe.or (-1) (Utf8String.find (ref comma) (ref text))
+    let back = Maybe.or (-1) (Utf8String.rfind (ref comma) (ref text))
     let parts = Utf8String.split (ref comma) (ref text)
     let replaced = Utf8String.replace (ref comma) (ref comma) (ref text)
     at + back + parts.length + replaced.length + count + (if Utf8String.contains (ref comma) (ref text) then 1 else 0)
 "#,
     );
     for (function, search) in [
-        ("find", ".Bytes.find_slice("),
-        ("rfind", ".Bytes.rfind_slice("),
-        ("next_match", ".Bytes.find_slice("),
+        ("find", ".Bytes.find_sub("),
+        ("rfind", ".Bytes.rfind_sub("),
+        ("next_match", ".Bytes.find_sub("),
     ] {
         let body = function_body(&ir, &format!("@tz.fn.Utf8String.{function}("));
         assert!(body.contains(search), "{function}\n{body}");
@@ -802,7 +802,7 @@ fn used count =
         assert!(!body.contains("matches_at"), "{function}\n{body}");
     }
     accepts(
-        "@no_alloc @no_copy @no_trap @terminates\ndef has :: ref utf8string -> ref utf8string -> bool\nfn has needle text = Utf8String.contains needle text && Maybe.is_some (ref (Utf8String.rfind needle text))\npure def first :: ref utf8string -> ref utf8string -> i64\nfn first needle text = Maybe.default_value (-1) (Utf8String.find needle text)\nlet text = u8\"abc\"\nlet b = u8\"b\"\nif has (ref b) (ref text) then first (ref b) (ref text) else 0",
+        "@no_alloc @no_copy @no_trap @terminates\ndef has :: ref utf8string -> ref utf8string -> bool\nfn has needle text = Utf8String.contains needle text && Maybe.is_some (ref (Utf8String.rfind needle text))\npure def first :: ref utf8string -> ref utf8string -> i64\nfn first needle text = Maybe.or (-1) (Utf8String.find needle text)\nlet text = u8\"abc\"\nlet b = u8\"b\"\nif has (ref b) (ref text) then first (ref b) (ref text) else 0",
     );
 }
 
@@ -815,7 +815,7 @@ fn used count =
 fn utf8_searches_keep_their_results_and_finish_on_periodic_texts() {
     let source = r#"
 def at :: Maybe<i64> -> i64
-fn at result = Maybe.default_value (-1) result
+fn at result = Maybe.or (-1) result
 
 test "the searches find what the byte-by-byte searches found" =
     let text = u8"héllo, wörld, héllo"
@@ -1067,7 +1067,7 @@ fn utf16_and_compact_simd_string_search_boundaries() {
 
     let source = r#"
 def at :: Maybe<i64> -> i64
-fn at result = Maybe.default_value (-1) result
+fn at result = Maybe.or (-1) result
 
 export def probe_find :: ref string -> ref string -> i64
 fn probe_find needle text = at (String.find needle text) + at (String.rfind needle text)
@@ -1173,9 +1173,9 @@ test "mixed UTF-16 and compact Latin-1 forms, overlapping needles, and replace/s
 test "periodic UTF-16 input takes linear time" =
     let n = 1048576
     let m = 131072
-    let hay = String.from_code_units (new [i16u](n, \index -> if index == n - 1 then 0x3044i16u else 0x3042i16u))
-    let needle = String.from_code_units (new [i16u](m, \index -> if index == m - 1 then 0x3044i16u else 0x3042i16u))
-    let missing = String.from_code_units (new [i16u](m, \index -> if index == m / 2 then 0x3044i16u else 0x3042i16u))
+    let hay = String.of_u16 (new [i16u](n, \index -> if index == n - 1 then 0x3044i16u else 0x3042i16u))
+    let needle = String.of_u16 (new [i16u](m, \index -> if index == m - 1 then 0x3044i16u else 0x3042i16u))
+    let missing = String.of_u16 (new [i16u](m, \index -> if index == m / 2 then 0x3044i16u else 0x3042i16u))
     Test.is_true (at (String.find (ref needle) (ref hay)) == n - m && at (String.rfind (ref needle) (ref hay)) == n - m && at (String.find (ref missing) (ref hay)) == -1 && at (String.rfind (ref missing) (ref hay)) == -1)
 "#;
 
@@ -1540,7 +1540,7 @@ fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
             "let d = Utf8String.StreamDecoder { packed: 99i32u }\nd",
             "E1022",
         ),
-        ("let d = Utf8String.empty_decoder ()\nd.packed", "E1022"),
+        ("let d = Utf8String.decoder ()\nd.packed", "E1022"),
         // E1013 borrow escape from local buffer via try_borrow, validate, and decode_step
         (
             "def f :: unit -> Maybe<ref utf8string>\nfn f _u =\n    let b: [ubyte] = [0x61, 0x62]\n    Utf8String.try_borrow (ref b)",
@@ -1551,7 +1551,7 @@ fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
             "E1013",
         ),
         (
-            "def f { r } :: ref { r } [ubyte] -> Utf8String.StreamStep { r }\nfn f _outer =\n    let b: [ubyte] = [0x61]\n    Utf8String.decode_step false (ref b) (Utf8String.empty_decoder ())",
+            "def f { r } :: ref { r } [ubyte] -> Utf8String.StreamStep { r }\nfn f _outer =\n    let b: [ubyte] = [0x61]\n    Utf8String.decode_step false (ref b) (Utf8String.decoder ())",
             "E1013",
         ),
         // E1014 mutation while borrowed view is live
@@ -1564,7 +1564,7 @@ fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
             "E1014",
         ),
         (
-            "let mut b: [ubyte] = [0x61, 0x62]\nlet st = Utf8String.decode_step false (ref b) (Utf8String.empty_decoder ())\nb = [0x63]\nst.valid.length",
+            "let mut b: [ubyte] = [0x61, 0x62]\nlet st = Utf8String.decode_step false (ref b) (Utf8String.decoder ())\nb = [0x63]\nst.valid.length",
             "E1014",
         ),
         // Lossy constructors allocate, so @no_alloc rejects them
@@ -1589,9 +1589,9 @@ fn inspect_all bytes =
     let up = Utf8String.valid_up_to bytes
     let n1 = match Utf8String.try_borrow bytes with | Maybe.Some s -> s.length | Maybe.None -> -1
     let n2 = match Utf8String.validate bytes with | Result.Ok s -> s.length | Result.Error e -> e.valid_up_to
-    let dec = Utf8String.empty_decoder ()
+    let dec = Utf8String.decoder ()
     let step = Utf8String.decode_step false bytes dec
-    let pend = if Utf8String.decoder_has_pending step.decoder then 1 else 0
+    let pend = if Utf8String.has_pending step.decoder then 1 else 0
     up + n1 + n2 + step.valid.length + pend
 let sample = "hello"B
 inspect_all (ref sample)
@@ -1624,7 +1624,7 @@ fn eq a b = Test.equal (ref a) (ref b)
 
 def stream_via_step :: ref [ubyte] -> own i64 -> (utf8string * bool * i64)
 fn stream_via_step data width =
-    let mut dec = Utf8String.empty_decoder ()
+    let mut dec = Utf8String.decoder ()
     let mut had_err = false
     let mut step_allocs = 0
     let mut out: Vec<ubyte> = Vec.with_capacity 16
@@ -1637,7 +1637,7 @@ fn stream_via_step data width =
         let mut pos = 0
         while true do
             let rem = ref chunk[pos ..< chunk.length]
-            if rem.length == 0 && (!eof || !(Utf8String.decoder_has_pending dec)) then
+            if rem.length == 0 && (!eof || !(Utf8String.has_pending dec)) then
                 break
             let snap = Alloc.snapshot ()
             let step = Utf8String.decode_step eof rem dec
@@ -1648,13 +1648,13 @@ fn stream_via_step data width =
             match step.prefix with
             | Maybe.Some ch ->
                 let s = to_string ch
-                let u8s = Utf8String.from_string (ref s)
+                let u8s = Utf8String.of_str (ref s)
                 Vec.extend_slice (Utf8String.as_bytes (ref u8s)) (ref mut out)
             | Maybe.None -> ()
             if step.valid.length > 0 then
                 Vec.extend_slice (Utf8String.as_bytes step.valid) (ref mut out)
             pos = pos + step.consumed
-            if pos == chunk.length && (!eof || !(Utf8String.decoder_has_pending dec)) then
+            if pos == chunk.length && (!eof || !(Utf8String.has_pending dec)) then
                 break
         offset = next
         if eof then finished = true
@@ -1689,7 +1689,7 @@ test "const evaluation, valid_up_to, and error_len distinguish incomplete EOF fr
     // `match ref mut` with `when` guard on `utf8string` payload (single-arm and multi-alternative):
     let mut m_hit: Maybe<utf8string> = Maybe.Some u8"hello"
     match ref mut m_hit with
-    | Maybe.Some s when Utf8String.length s == 5 -> deref s = u8"updated"
+    | Maybe.Some s when Utf8String.len s == 5 -> deref s = u8"updated"
     | _ -> ()
     Test.is_true (m_hit == Maybe.Some u8"updated")
 
@@ -1723,17 +1723,17 @@ test "const evaluation, valid_up_to, and error_len distinguish incomplete EOF fr
         match Utf8String.validate (ref bad1) with
         | Result.Error e ->
             eq pad e.valid_up_to
-            eq 1 (Maybe.default_value (-1) e.error_len)
+            eq 1 (Maybe.or (-1) e.error_len)
         | _ -> Test.is_true false
         match Utf8String.validate (ref bad2) with
         | Result.Error e ->
             eq pad e.valid_up_to
-            eq 2 (Maybe.default_value (-1) e.error_len)
+            eq 2 (Maybe.or (-1) e.error_len)
         | _ -> Test.is_true false
         match Utf8String.validate (ref bad3) with
         | Result.Error e ->
             eq pad e.valid_up_to
-            eq 3 (Maybe.default_value (-1) e.error_len)
+            eq 3 (Maybe.or (-1) e.error_len)
         | _ -> Test.is_true false
 
 test "zero-copy validate and try_borrow allocate zero bytes and cross stack frames safely" =
@@ -1747,12 +1747,12 @@ test "zero-copy validate and try_borrow allocate zero bytes and cross stack fram
     let used = Alloc.since snap
     eq 0 used.allocs
     eq 0 used.frees
-    Test.is_true (Result.is_error (ref v_bad))
+    Test.is_true (Result.is_err (ref v_bad))
     match (v1, b1) with
     | (Result.Ok json_view, Maybe.Some head_view) ->
         Test.is_true (head_view == u8"prefix" && json_view == u8"{\"k\":42}")
         let parsed = Result.get (Json.parse json_view)
-        let dumped = Json.to_utf8string (ref parsed)
+        let dumped = Json.to_utf8 (ref parsed)
         Test.is_true (String.from_utf8 (ref dumped) == "{\"k\":42}")
     | _ -> Test.is_true false
 
@@ -2251,11 +2251,11 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
         eq n b.length
         let a_clone = clone_string (ref a)
         Test.is_true (a == a_clone && String.compare (ref a) (ref a_clone) == 0)
-        let units = String.to_code_units (clone_string (ref b))
+        let units = String.to_u16 (clone_string (ref b))
         eq n units.length
-        let back = String.from_code_units units
+        let back = String.of_u16 units
         Test.is_true (back == b)
-        let u8 = Utf8String.from_string (ref b)
+        let u8 = Utf8String.of_str (ref b)
         Test.is_true (String.from_utf8 (ref u8) == b)
         let wide_wrap = "\u3042" + clone_string (ref b) + "\u3042"
         let wide_b = match String.slice 1 (1 + n) (ref wide_wrap) with | Some s -> s | None -> ""
@@ -2282,9 +2282,9 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
         Test.is_true (u == u_clone && String.compare (ref u) (ref u_clone) == 0)
         let some_u: Maybe<string> = Maybe.Some (clone_string (ref u))
         eq n (match some_u with | Some s -> s.length | None -> -1)
-        let u8 = Utf8String.from_string (ref u)
+        let u8 = Utf8String.of_str (ref u)
         Test.is_true (String.from_utf8 (ref u8) == u)
-        let back = String.from_code_units (String.to_code_units (clone_string (ref u)))
+        let back = String.of_u16 (String.to_u16 (clone_string (ref u)))
         Test.is_true (back == u)
         let grown = clone_string (ref u) + "\u3053"
         eq (n + 1) grown.length
@@ -2306,7 +2306,7 @@ test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, mat
     let num_s = to_string 123456789012345i64
     eq 15 num_s.length
     let parsed_i: Maybe<i64> = Parse.parse (ref num_s)
-    eq 123456789012345 (Maybe.default_value 0 parsed_i)
+    eq 123456789012345 (Maybe.or 0 parsed_i)
     let interp = $"k_{42}_v"
     Test.is_true (interp == "k_42_v")
     let repl = String.replace (ref "_") (ref "-") (ref interp)
@@ -2329,7 +2329,7 @@ test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm3
         let formatted = to_string (n * 1234567)
         let parsed: Maybe<i64> = Parse.parse (ref formatted)
         let interp = $"x{n}y"
-        acc = acc + joined.length + Maybe.default_value 0 parsed + interp.length
+        acc = acc + joined.length + Maybe.or 0 parsed + interp.length
     for n in [1i64, 6, 7] do
         let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
         let uc = clone_string (ref u)
@@ -2379,7 +2379,7 @@ test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm3
         let parsed: Maybe<i64> = Parse.parse (ref formatted)
         let interp = $"x{n}y"
         let replaced = String.replace (ref "x") (ref "z") (ref interp)
-        acc = acc + joined.length + Maybe.default_value 0 parsed + replaced.length
+        acc = acc + joined.length + Maybe.or 0 parsed + replaced.length
     for n in [1i64, 6, 7] do
         let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
         let uc = clone_string (ref u)

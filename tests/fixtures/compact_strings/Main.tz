@@ -42,7 +42,7 @@ fn variant which how =
     | 2 ->
         let wide = "\u3042" + text + "\u3042"
         cut (ref wide) 1 (1 + count)
-    | _ -> String.from_code_units (String.to_code_units text)
+    | _ -> String.of_u16 (String.to_u16 text)
 
 export def probe_concat :: own i64 -> own i64 -> i64
 fn probe_concat a b =
@@ -109,8 +109,8 @@ fn probe_slice a b =
     total = total * 3 + (match String.find (ref needle) (ref text) with | Some at -> at | None -> 0 - 1)
     total = total * 3 + (match String.rfind (ref needle) (ref text) with | Some at -> at | None -> 0 - 1)
     total = total * 3 + (if String.contains (ref needle) (ref text) then 1 else 0)
-    total = total * 3 + (if String.starts_with (ref needle) (ref text) then 1 else 0)
-    total = total * 3 + (if String.ends_with (ref needle) (ref text) then 1 else 0)
+    total = total * 3 + (if String.has_pfx (ref needle) (ref text) then 1 else 0)
+    total = total * 3 + (if String.has_sfx (ref needle) (ref text) then 1 else 0)
     total
 
 def digests :: ref [string] -> i64
@@ -141,8 +141,8 @@ fn probe_edit a b =
     let trimmed = String.trim (ref text)
     let start = String.trim_start (ref text)
     let finish = String.trim_end (ref text)
-    let lower = String.to_ascii_lower (ref text)
-    let upper = String.to_ascii_upper (ref text)
+    let lower = String.lower (ref text)
+    let upper = String.upper (ref text)
     let first = digest (ref replaced) + digest (ref repeated) * 3 + digest (ref trimmed) * 5 + digest (ref start) * 7 + digest (ref finish) * 11
     let second = digest (ref lower) * 13 + digest (ref upper) * 17
     first + second
@@ -187,15 +187,15 @@ fn probe_parse a b =
 export def probe_units :: own i64 -> own i64 -> i64
 fn probe_units a b =
     let text = variant a 0 + variant b 1
-    let units = String.to_code_units (clone_string (ref text))
+    let units = String.to_u16 (clone_string (ref text))
     let mut sum = units.length
     for unit in units do sum = sum * 31 + (unit as i64)
-    let back = String.from_code_units units
+    let back = String.of_u16 units
     let equal = if back == text then 1 else 0
     let well = if String.is_well_formed (ref text) then 1 else 0
     let repaired = String.to_well_formed (ref text)
-    let encoded = if well == 1 then Utf8String.length (ref (Utf8String.from_string (ref text))) else 0 - 1
-    let count = String.char_count (ref text)
+    let encoded = if well == 1 then Utf8String.len (ref (Utf8String.of_str (ref text))) else 0 - 1
+    let count = String.len (ref text)
     let chars = String.chars (ref text)
     sum + equal * 3 + well * 5 + digest (ref repaired) * 7 + encoded * 11 + count * 13 + chars.length * 17
 
@@ -221,7 +221,7 @@ fn probe_unit_refs a b =
 // string are not, above). The array is the same in both forms: a Latin-1 string is widened to make it.
 export def probe_kept_refs :: own i64 -> own i64 -> i64
 fn probe_kept_refs a b =
-    let units = String.to_code_units (variant a 0 + variant b 1)
+    let units = String.to_u16 (variant a 0 + variant b 1)
     let zero = 0i16u
     let mut widest = ref zero
     for unit in units do

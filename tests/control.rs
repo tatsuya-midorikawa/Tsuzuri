@@ -1475,7 +1475,7 @@ scan_positive [1, 20, 3] + diverging_and_closures false (Maybe.Some "ab") + tail
             "E1003",
         ),
         (
-            "@no_alloc\ndef leak_lit :: bool -> string = \\c ->\n    let _n = String.length (if c then return \"allocated\" else \"borrowed\")\n    \"\"\nleak_lit true\n",
+            "@no_alloc\ndef leak_lit :: bool -> string = \\c ->\n    let _n = String.len (if c then return \"allocated\" else \"borrowed\")\n    \"\"\nleak_lit true\n",
             "E1031",
         ),
     ] {

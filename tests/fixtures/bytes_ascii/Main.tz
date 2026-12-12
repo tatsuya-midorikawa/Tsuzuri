@@ -58,31 +58,31 @@ fn sample_bytes which =
 export def parse_ok :: own i64 -> own i64 -> i64
 fn parse_ok kind which =
     let bytes = sample_bytes which
-    if kind == 0 then (if Maybe.is_some (Bytes.parse_i64_ascii (ref bytes)) then 1 else 0)
-    elif kind == 1 then (if Maybe.is_some (Bytes.parse_u64_ascii (ref bytes)) then 1 else 0)
-    else (if Maybe.is_some (Bytes.parse_u64_hex_ascii (ref bytes)) then 1 else 0)
+    if kind == 0 then (if Maybe.is_some (Bytes.parse_i64 (ref bytes)) then 1 else 0)
+    elif kind == 1 then (if Maybe.is_some (Bytes.parse_u64 (ref bytes)) then 1 else 0)
+    else (if Maybe.is_some (Bytes.parse_hex (ref bytes)) then 1 else 0)
 
 export def parse_val :: own i64 -> own i64 -> i64
 fn parse_val kind which =
     let bytes = sample_bytes which
-    if kind == 0 then Maybe.default_value 0 (Bytes.parse_i64_ascii (ref bytes))
-    elif kind == 1 then (Maybe.default_value 0i64u (Bytes.parse_u64_ascii (ref bytes))) as i64
-    else (Maybe.default_value 0i64u (Bytes.parse_u64_hex_ascii (ref bytes))) as i64
+    if kind == 0 then Maybe.or 0 (Bytes.parse_i64 (ref bytes))
+    elif kind == 1 then (Maybe.or 0i64u (Bytes.parse_u64 (ref bytes))) as i64
+    else (Maybe.or 0i64u (Bytes.parse_hex (ref bytes))) as i64
 
 // kind: 0 = read_i64, 1 = read_u64, 2 = read_u64_hex
 export def read_next :: own i64 -> own i64 -> own i64 -> i64
 fn read_next kind which start =
     let bytes = sample_bytes which
     if kind == 0 then
-        match Bytes.read_i64_ascii start (ref bytes) with
+        match Bytes.read_i64 start (ref bytes) with
         | Maybe.Some (_, next) -> next
         | Maybe.None -> -1
     elif kind == 1 then
-        match Bytes.read_u64_ascii start (ref bytes) with
+        match Bytes.read_u64 start (ref bytes) with
         | Maybe.Some (_, next) -> next
         | Maybe.None -> -1
     else
-        match Bytes.read_u64_hex_ascii start (ref bytes) with
+        match Bytes.read_hex start (ref bytes) with
         | Maybe.Some (_, next) -> next
         | Maybe.None -> -1
 
@@ -90,26 +90,26 @@ export def read_val :: own i64 -> own i64 -> own i64 -> i64
 fn read_val kind which start =
     let bytes = sample_bytes which
     if kind == 0 then
-        match Bytes.read_i64_ascii start (ref bytes) with
+        match Bytes.read_i64 start (ref bytes) with
         | Maybe.Some (value, _) -> value
         | Maybe.None -> 0
     elif kind == 1 then
-        match Bytes.read_u64_ascii start (ref bytes) with
+        match Bytes.read_u64 start (ref bytes) with
         | Maybe.Some (value, _) -> value as i64
         | Maybe.None -> 0
     else
-        match Bytes.read_u64_hex_ascii start (ref bytes) with
+        match Bytes.read_hex start (ref bytes) with
         | Maybe.Some (value, _) -> value as i64
         | Maybe.None -> 0
 
 export def digits_i64 :: own i64 -> i64
-fn digits_i64 value = Bytes.ascii_digits_i64 value
+fn digits_i64 value = Bytes.digits_i64 value
 
 export def digits_u64 :: own i64 -> i64
-fn digits_u64 bits = Bytes.ascii_digits_u64 (bits as i64u)
+fn digits_u64 bits = Bytes.digits_u64 (bits as i64u)
 
 export def digits_hex :: own i64 -> i64
-fn digits_hex bits = Bytes.ascii_hex_digits_u64 (bits as i64u)
+fn digits_hex bits = Bytes.hex_digits (bits as i64u)
 
 // Pattern `(index * 37 + seed) mod 256` and weighted checksum `(index + 1) * byte`.
 def pattern :: own i64 -> own i64 -> [ubyte]
@@ -125,10 +125,10 @@ fn checksum bytes =
 // kind: 0 = i64, 1 = u64, 2 = hex_lower, 3 = hex_upper
 def write_kind :: own i64 -> own i64 -> own i64 -> ref mut [ubyte..] -> i64
 fn write_kind kind position bits target =
-    if kind == 0 then Bytes.write_i64_ascii position bits target
-    elif kind == 1 then Bytes.write_u64_ascii position (bits as i64u) target
-    elif kind == 2 then Bytes.write_u64_hex_lower_ascii position (bits as i64u) target
-    else Bytes.write_u64_hex_upper_ascii position (bits as i64u) target
+    if kind == 0 then Bytes.put_i64 position bits target
+    elif kind == 1 then Bytes.put_u64 position (bits as i64u) target
+    elif kind == 2 then Bytes.put_hex position (bits as i64u) target
+    else Bytes.put_hex_up position (bits as i64u) target
 
 // Writes into a patterned buffer of `length` bytes at `position`, returning `next * 1_000_000_000 + checksum`.
 export def write_at :: own i64 -> own i64 -> own i64 -> own i64 -> i64
@@ -141,9 +141,9 @@ fn write_at kind position length bits =
 export def write_matches_format :: own i64 -> own i64 -> i64
 fn write_matches_format kind bits =
     let needed =
-        if kind == 0 then Bytes.ascii_digits_i64 bits
-        elif kind == 1 then Bytes.ascii_digits_u64 (bits as i64u)
-        else Bytes.ascii_hex_digits_u64 (bits as i64u)
+        if kind == 0 then Bytes.digits_i64 bits
+        elif kind == 1 then Bytes.digits_u64 (bits as i64u)
+        else Bytes.hex_digits (bits as i64u)
     let mut buf = new [ubyte](needed, \_ -> 0ubyte)
     let next = write_kind kind 0 bits (ref mut buf)
     let expected =
@@ -151,14 +151,14 @@ fn write_matches_format kind bits =
         elif kind == 1 then to_string (bits as i64u)
         elif kind == 2 then $"{bits as i64u:x}"
         else $"{bits as i64u:X}"
-    let expected_bytes = Utf8String.to_bytes (Utf8String.from_string (ref expected))
+    let expected_bytes = Utf8String.to_bytes (Utf8String.of_str (ref expected))
     let mut ok = next == needed && expected_bytes.length == needed
     for index in 0 ..< needed do
         if index < expected_bytes.length && buf[index] != expected_bytes[index] then ok = false
     let parsed_ok =
-        if kind == 0 then Bytes.parse_i64_ascii (ref buf) == Maybe.Some bits
-        elif kind == 1 then Bytes.parse_u64_ascii (ref buf) == Maybe.Some (bits as i64u)
-        else Bytes.parse_u64_hex_ascii (ref buf) == Maybe.Some (bits as i64u)
+        if kind == 0 then Bytes.parse_i64 (ref buf) == Maybe.Some bits
+        elif kind == 1 then Bytes.parse_u64 (ref buf) == Maybe.Some (bits as i64u)
+        else Bytes.parse_hex (ref buf) == Maybe.Some (bits as i64u)
     if ok && parsed_ok then next else -1
 
 // Used by WASM memory scan: writes into a 24-byte patterned buffer with seed `seed`.

@@ -507,7 +507,7 @@ int main(void) { assert(tz_value() == 42); return 0; }
     ['"\\uD800"', null],
     ['"\\uDC00"', null],
     ['let text = "\\uD800"; Display.display ref text', null],
-    ['let text = "\\uDC00\\uD800"; Utf8String.from_string ref text', null],
+    ['let text = "\\uDC00\\uD800"; Utf8String.of_str ref text', null],
   ];
   for (const [expression, expected] of consoleCases) {
     writeFileSync(source, `${expression}\n`);

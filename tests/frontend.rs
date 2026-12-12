@@ -333,7 +333,7 @@ fn a57_optional_pipe_and_pipe_topic_syntax_and_diagnostics() {
         "let x = 3\nlet text = $\"v={x}\"\nlet bytes = u8$\"v={x}\"\ntext.length + bytes.length\n",
         "def show :: i64 -> string = \\n -> $\"n={n}\"\n(7 |> show $).length + (7 |> $\"{$}{$}\").length\n",
         // `|?>` and `|>` have one precedence and associate to the left, across leading lines.
-        "def inc :: i64 -> i64 = \\x -> x + 1\ndef half :: i64 -> Maybe<i64> = \\x -> if x % 2 == 0 then Maybe.Some (x / 2) else Maybe.None\nlet r = 3\n    |> inc\n    |> half\n    |?> inc\n    |?> half $\n    |> Maybe.default_value 0\nr\n",
+        "def inc :: i64 -> i64 = \\x -> x + 1\ndef half :: i64 -> Maybe<i64> = \\x -> if x % 2 == 0 then Maybe.Some (x / 2) else Maybe.None\nlet r = 3\n    |> inc\n    |> half\n    |?> inc\n    |?> half $\n    |> Maybe.or 0\nr\n",
         // A match arm that follows a stage keeps its parse.
         "def pick :: Maybe<i64> -> i64 = \\m ->\n    match m |?> $ + 1 with\n    | Maybe.Some n -> n\n    | Maybe.None -> 0\npick (Maybe.Some 1)\n",
     ];
@@ -359,11 +359,11 @@ fn a57_optional_pipe_and_pipe_topic_syntax_and_diagnostics() {
     assert!(!debug.contains("OptionalPipe"), "{debug}");
     // `a |> b |?> c |> d` is `((a |> b) |?> c) |> d`.
     let mixed = tsuzuri::parser::parse(
-        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = 1 |> f |?> g |> Maybe.default_value 0\ny\n",
+        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = 1 |> f |?> g |> Maybe.or 0\ny\n",
     )
     .unwrap();
     let grouped = tsuzuri::parser::parse(
-        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = ((1 |> f) |?> g) |> Maybe.default_value 0\ny\n",
+        "def f :: i64 -> Maybe<i64> = \\x -> Maybe.Some x\ndef g :: i64 -> i64 = \\x -> x\nlet y = ((1 |> f) |?> g) |> Maybe.or 0\ny\n",
     )
     .unwrap();
     assert_eq!(
@@ -458,15 +458,15 @@ def pick_ref :: bool -> ref 'a -> ref 'a -> ref 'a = \\cond a b -> if cond then 
 
 def main :: unit -> i32 = \\() ->
     let m = Maybe.Some 5
-    Debug.print (Maybe.default_value 0 m)
-    let shown = Maybe.default_value 0 m
+    Debug.print (Maybe.or 0 m)
+    let shown = Maybe.or 0 m
     Debug.print shown
     Debug.print (shown + 1)
     Debug.print (mono_inc 6)
     let ms = Maybe.Some (\"he\" + \"llo\")
-    let s_len = String.length (Maybe.default_value \"\" ms)
-    let b1 = borrow_i64 (Maybe.default_value 0i64 (Maybe.Some 7i64))
-    let b2 = borrow_poly (Maybe.default_value 0 m)
+    let s_len = String.len (Maybe.or \"\" ms)
+    let b1 = borrow_i64 (Maybe.or 0i64 (Maybe.Some 7i64))
+    let b2 = borrow_poly (Maybe.or 0 m)
     let b3 = borrow_poly (id_val (\"a\" + \"b\"))
     let x = 9i64
     let y = 4i64

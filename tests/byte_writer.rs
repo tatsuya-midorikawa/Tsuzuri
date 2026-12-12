@@ -12,32 +12,32 @@ fn exercise seed amount =
     let mut out: Vec<ubyte> = Vec.with_capacity 512
     let lit = u8"hello <world> & \"json\" \\ \n ~_.-"
     let text = "UTF-16 café 😀"
-    ByteWriter.write_byte 91ubyte (ref mut out)
-    ByteWriter.write_bytes (Utf8String.as_bytes (ref lit)) (ref mut out)
-    ByteWriter.write_utf8 (ref lit) (ref mut out)
-    ByteWriter.write_string (ref text) (ref mut out)
-    ByteWriter.write_i64 seed (ref mut out)
-    ByteWriter.write_u64 (seed as i64u) (ref mut out)
-    ByteWriter.write_hex_lower (seed as i64u) (ref mut out)
-    ByteWriter.write_hex_upper (seed as i64u) (ref mut out)
-    ByteWriter.write_f64 amount (ref mut out)
-    ByteWriter.write_f64_fixed 2 amount (ref mut out)
-    ByteWriter.write_html_escaped_utf8 (ref lit) (ref mut out)
-    ByteWriter.write_html_escaped_string (ref text) (ref mut out)
-    ByteWriter.write_json_escaped_utf8 (ref lit) (ref mut out)
-    ByteWriter.write_json_escaped_string (ref text) (ref mut out)
-    ByteWriter.write_url_encoded (Utf8String.as_bytes (ref lit)) (ref mut out)
-    let _ = ByteWriter.decode_url_into true (Utf8String.as_bytes (ref lit)) (ref mut out)
+    ByteWriter.u8 91ubyte (ref mut out)
+    ByteWriter.put (Utf8String.as_bytes (ref lit)) (ref mut out)
+    ByteWriter.utf8 (ref lit) (ref mut out)
+    ByteWriter.str (ref text) (ref mut out)
+    ByteWriter.i64 seed (ref mut out)
+    ByteWriter.u64 (seed as i64u) (ref mut out)
+    ByteWriter.hex (seed as i64u) (ref mut out)
+    ByteWriter.hex_up (seed as i64u) (ref mut out)
+    ByteWriter.f64 amount (ref mut out)
+    ByteWriter.f64_fixed 2 amount (ref mut out)
+    ByteWriter.html_esc_utf8 (ref lit) (ref mut out)
+    ByteWriter.html_esc_str (ref text) (ref mut out)
+    ByteWriter.json_esc_utf8 (ref lit) (ref mut out)
+    ByteWriter.json_esc_str (ref text) (ref mut out)
+    ByteWriter.url_enc (Utf8String.as_bytes (ref lit)) (ref mut out)
+    let _ = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref lit)) (ref mut out)
 
     let mut fixed = new [ubyte](128, \_ -> 0ubyte)
-    let mut sw = ByteWriter.slice_writer (ref mut fixed)
-    let _ = ByteWriter.slice_write_i64 seed (ref mut sw)
-    let _ = ByteWriter.slice_write_f64 amount (ref mut sw)
-    let _ = ByteWriter.slice_write_f64_fixed 2 amount (ref mut sw)
-    let _ = ByteWriter.slice_write_html_escaped_bytes (Utf8String.as_bytes (ref lit)) (ref mut sw)
-    let _ = ByteWriter.slice_write_json_escaped_bytes (Utf8String.as_bytes (ref lit)) (ref mut sw)
-    let _ = ByteWriter.slice_write_url_encoded (Utf8String.as_bytes (ref lit)) (ref mut sw)
-    Vec.length (ref out) + ByteWriter.slice_written (ref sw) + ByteWriter.slice_remaining (ref sw)
+    let mut sw = ByteWriter.buf (ref mut fixed)
+    let _ = ByteWriter.buf_i64 seed (ref mut sw)
+    let _ = ByteWriter.buf_f64 amount (ref mut sw)
+    let _ = ByteWriter.buf_f64_fixed 2 amount (ref mut sw)
+    let _ = ByteWriter.buf_html_esc (Utf8String.as_bytes (ref lit)) (ref mut sw)
+    let _ = ByteWriter.buf_json_esc (Utf8String.as_bytes (ref lit)) (ref mut sw)
+    let _ = ByteWriter.buf_url_enc (Utf8String.as_bytes (ref lit)) (ref mut sw)
+    Vec.length (ref out) + ByteWriter.buf_len (ref sw) + ByteWriter.buf_rem (ref sw)
 "#;
     let module = analyze(source)
         .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -72,15 +72,15 @@ fn exercise seed amount =
     // Wrong argument order, shared borrows where `ref mut` is required, and private builtins are rejected.
     for (bad, code) in [
         (
-            "let mut out: Vec<ubyte> = Vec.empty()\nByteWriter.write_i64 (ref mut out) 42\n0",
+            "let mut out: Vec<ubyte> = Vec.empty()\nByteWriter.i64 (ref mut out) 42\n0",
             "E1003",
         ),
         (
-            "let out: Vec<ubyte> = Vec.empty()\nByteWriter.write_i64 42 (ref out)\n0",
+            "let out: Vec<ubyte> = Vec.empty()\nByteWriter.i64 42 (ref out)\n0",
             "E1003",
         ),
         (
-            "let mut buf = new [ubyte](8, \\_ -> 0ubyte)\nlet mut sw = ByteWriter.slice_writer (ref mut buf)\nByteWriter.slice_write_i64 (ref mut sw) 1",
+            "let mut buf = new [ubyte](8, \\_ -> 0ubyte)\nlet mut sw = ByteWriter.buf (ref mut buf)\nByteWriter.buf_i64 (ref mut sw) 1",
             "E1003",
         ),
         (
@@ -142,24 +142,24 @@ test "24-product HTML catalog renders with 0 heap allocations" =
     let badge_std = "Standard"
     let slug_raw = u8"widget pro/2026?cat=a&b=1~ok"
     let start = Alloc.snapshot ()
-    ByteWriter.write_utf8 (ref open_doc) (ref mut out)
+    ByteWriter.utf8 (ref open_doc) (ref mut out)
     for id in 1 ..= 24 do
-        ByteWriter.write_utf8 (ref tr_open) (ref mut out)
-        ByteWriter.write_i64 id (ref mut out)
-        ByteWriter.write_utf8 (ref td_name) (ref mut out)
-        if id % 3 == 0 then ByteWriter.write_html_escaped_utf8 (ref name_esc) (ref mut out)
-        else ByteWriter.write_html_escaped_utf8 (ref name_plain) (ref mut out)
-        ByteWriter.write_utf8 (ref td_desc) (ref mut out)
-        ByteWriter.write_html_escaped_string (ref desc_text) (ref mut out)
-        ByteWriter.write_utf8 (ref td_price) (ref mut out)
-        ByteWriter.write_f64_fixed 2 ((id as f64) * 12.75 + 0.05) (ref mut out)
-        ByteWriter.write_utf8 (ref td_link) (ref mut out)
-        ByteWriter.write_url_encoded (Utf8String.as_bytes (ref slug_raw)) (ref mut out)
-        ByteWriter.write_utf8 (ref td_badge) (ref mut out)
-        if id % 2 == 0 then ByteWriter.write_html_escaped_string (ref badge_new) (ref mut out)
-        else ByteWriter.write_string (ref badge_std) (ref mut out)
-        ByteWriter.write_utf8 (ref tr_close) (ref mut out)
-    ByteWriter.write_utf8 (ref close_doc) (ref mut out)
+        ByteWriter.utf8 (ref tr_open) (ref mut out)
+        ByteWriter.i64 id (ref mut out)
+        ByteWriter.utf8 (ref td_name) (ref mut out)
+        if id % 3 == 0 then ByteWriter.html_esc_utf8 (ref name_esc) (ref mut out)
+        else ByteWriter.html_esc_utf8 (ref name_plain) (ref mut out)
+        ByteWriter.utf8 (ref td_desc) (ref mut out)
+        ByteWriter.html_esc_str (ref desc_text) (ref mut out)
+        ByteWriter.utf8 (ref td_price) (ref mut out)
+        ByteWriter.f64_fixed 2 ((id as f64) * 12.75 + 0.05) (ref mut out)
+        ByteWriter.utf8 (ref td_link) (ref mut out)
+        ByteWriter.url_enc (Utf8String.as_bytes (ref slug_raw)) (ref mut out)
+        ByteWriter.utf8 (ref td_badge) (ref mut out)
+        if id % 2 == 0 then ByteWriter.html_esc_str (ref badge_new) (ref mut out)
+        else ByteWriter.str (ref badge_std) (ref mut out)
+        ByteWriter.utf8 (ref tr_close) (ref mut out)
+    ByteWriter.utf8 (ref close_doc) (ref mut out)
     let used = Alloc.since start
     let rendered = Vec.length (ref out)
     Test.is_true (
@@ -175,30 +175,30 @@ test "all Vec writers and URL decode allocate 0 blocks when capacity is reserved
     let enc_url = u8"hello+world%21%2F%3Fq%3D1"
     let bad_url = u8"good%20then%2Gbad"
     let start = Alloc.snapshot ()
-    ByteWriter.write_byte 33ubyte (ref mut out)
-    ByteWriter.write_bytes (ref raw_bytes) (ref mut out)
-    ByteWriter.write_utf8 (ref u8_text) (ref mut out)
-    ByteWriter.write_string (ref u16_text) (ref mut out)
-    ByteWriter.write_i64 (-9223372036854775808) (ref mut out)
-    ByteWriter.write_u64 18446744073709551615i64u (ref mut out)
-    ByteWriter.write_hex_lower 0xdeadbeef01234567i64u (ref mut out)
-    ByteWriter.write_hex_upper 0xdeadbeef01234567i64u (ref mut out)
-    ByteWriter.write_f64 3.141592653589793 (ref mut out)
-    ByteWriter.write_f64 (0.0 / 0.0) (ref mut out)
-    ByteWriter.write_f64 (1.0 / 0.0) (ref mut out)
-    ByteWriter.write_f64 (-1.0 / 0.0) (ref mut out)
-    ByteWriter.write_f64_fixed 2 19.95 (ref mut out)
-    ByteWriter.write_f64_fixed 0 (-0.0) (ref mut out)
-    ByteWriter.write_html_escaped_bytes (Utf8String.as_bytes (ref u8_text)) (ref mut out)
-    ByteWriter.write_html_escaped_utf8 (ref u8_text) (ref mut out)
-    ByteWriter.write_html_escaped_string (ref u16_text) (ref mut out)
-    ByteWriter.write_json_escaped_bytes (Utf8String.as_bytes (ref u8_text)) (ref mut out)
-    ByteWriter.write_json_escaped_utf8 (ref u8_text) (ref mut out)
-    ByteWriter.write_json_escaped_string (ref u16_text) (ref mut out)
-    ByteWriter.write_url_encoded (Utf8String.as_bytes (ref u8_text)) (ref mut out)
-    let ok_dec = ByteWriter.decode_url_into true (Utf8String.as_bytes (ref enc_url)) (ref mut out)
+    ByteWriter.u8 33ubyte (ref mut out)
+    ByteWriter.put (ref raw_bytes) (ref mut out)
+    ByteWriter.utf8 (ref u8_text) (ref mut out)
+    ByteWriter.str (ref u16_text) (ref mut out)
+    ByteWriter.i64 (-9223372036854775808) (ref mut out)
+    ByteWriter.u64 18446744073709551615i64u (ref mut out)
+    ByteWriter.hex 0xdeadbeef01234567i64u (ref mut out)
+    ByteWriter.hex_up 0xdeadbeef01234567i64u (ref mut out)
+    ByteWriter.f64 3.141592653589793 (ref mut out)
+    ByteWriter.f64 (0.0 / 0.0) (ref mut out)
+    ByteWriter.f64 (1.0 / 0.0) (ref mut out)
+    ByteWriter.f64 (-1.0 / 0.0) (ref mut out)
+    ByteWriter.f64_fixed 2 19.95 (ref mut out)
+    ByteWriter.f64_fixed 0 (-0.0) (ref mut out)
+    ByteWriter.html_esc (Utf8String.as_bytes (ref u8_text)) (ref mut out)
+    ByteWriter.html_esc_utf8 (ref u8_text) (ref mut out)
+    ByteWriter.html_esc_str (ref u16_text) (ref mut out)
+    ByteWriter.json_esc (Utf8String.as_bytes (ref u8_text)) (ref mut out)
+    ByteWriter.json_esc_utf8 (ref u8_text) (ref mut out)
+    ByteWriter.json_esc_str (ref u16_text) (ref mut out)
+    ByteWriter.url_enc (Utf8String.as_bytes (ref u8_text)) (ref mut out)
+    let ok_dec = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref enc_url)) (ref mut out)
     let len_before_bad = Vec.length (ref out)
-    let bad_dec = ByteWriter.decode_url_into true (Utf8String.as_bytes (ref bad_url)) (ref mut out)
+    let bad_dec = ByteWriter.url_dec_into true (Utf8String.as_bytes (ref bad_url)) (ref mut out)
     let len_after_bad = Vec.length (ref out)
     let used = Alloc.since start
     Test.is_true (
@@ -216,34 +216,34 @@ test "SliceWriter operates with 0 heap allocations and rolls back atomically on 
     let long_url = u8"0123456789abcdef/path?x=1&y=2"
     let long_u16 = "0123456789abcdef😀0123456789abcdef"
     let start = Alloc.snapshot ()
-    let mut w = ByteWriter.slice_writer (ref mut backing)
-    let r1 = ByteWriter.slice_write_utf8 (ref hello) (ref mut w)
-    let r2 = ByteWriter.slice_write_byte 58ubyte (ref mut w)
-    let r3 = ByteWriter.slice_write_i64 (-42) (ref mut w)
-    let r4 = ByteWriter.slice_write_byte 58ubyte (ref mut w)
-    let r5 = ByteWriter.slice_write_u64 7i64u (ref mut w)
-    let r6 = ByteWriter.slice_write_byte 58ubyte (ref mut w)
-    let r7 = ByteWriter.slice_write_hex_lower 255i64u (ref mut w)
-    let r8 = ByteWriter.slice_write_byte 58ubyte (ref mut w)
-    let r9 = ByteWriter.slice_write_hex_upper 255i64u (ref mut w)
-    let r10 = ByteWriter.slice_write_byte 58ubyte (ref mut w)
-    let r11 = ByteWriter.slice_write_f64_fixed 2 1.5 (ref mut w)
-    let pos_ok = ByteWriter.slice_written (ref w)
-    let rem_ok = ByteWriter.slice_remaining (ref w)
+    let mut w = ByteWriter.buf (ref mut backing)
+    let r1 = ByteWriter.buf_utf8 (ref hello) (ref mut w)
+    let r2 = ByteWriter.buf_u8 58ubyte (ref mut w)
+    let r3 = ByteWriter.buf_i64 (-42) (ref mut w)
+    let r4 = ByteWriter.buf_u8 58ubyte (ref mut w)
+    let r5 = ByteWriter.buf_u64 7i64u (ref mut w)
+    let r6 = ByteWriter.buf_u8 58ubyte (ref mut w)
+    let r7 = ByteWriter.buf_hex 255i64u (ref mut w)
+    let r8 = ByteWriter.buf_u8 58ubyte (ref mut w)
+    let r9 = ByteWriter.buf_hex_up 255i64u (ref mut w)
+    let r10 = ByteWriter.buf_u8 58ubyte (ref mut w)
+    let r11 = ByteWriter.buf_f64_fixed 2 1.5 (ref mut w)
+    let pos_ok = ByteWriter.buf_len (ref w)
+    let rem_ok = ByteWriter.buf_rem (ref w)
     // Now force BufferFull across every writer kind; pos must never change.
-    let e1 = ByteWriter.slice_write_i64 (-9223372036854775808) (ref mut w)
-    let e2 = ByteWriter.slice_write_u64 18446744073709551615i64u (ref mut w)
-    let e3 = ByteWriter.slice_write_hex_lower 18446744073709551615i64u (ref mut w)
-    let e4 = ByteWriter.slice_write_hex_upper 18446744073709551615i64u (ref mut w)
-    let e5 = ByteWriter.slice_write_f64 1.7976931348623157e308 (ref mut w)
-    let e6 = ByteWriter.slice_write_f64_fixed 20 1.5 (ref mut w)
-    let e7 = ByteWriter.slice_write_string (ref long_u16) (ref mut w)
-    let e8 = ByteWriter.slice_write_html_escaped_bytes (Utf8String.as_bytes (ref long_html)) (ref mut w)
-    let e9 = ByteWriter.slice_write_json_escaped_bytes (Utf8String.as_bytes (ref long_json)) (ref mut w)
-    let e10 = ByteWriter.slice_write_url_encoded (Utf8String.as_bytes (ref long_url)) (ref mut w)
-    let pos_after = ByteWriter.slice_written (ref w)
+    let e1 = ByteWriter.buf_i64 (-9223372036854775808) (ref mut w)
+    let e2 = ByteWriter.buf_u64 18446744073709551615i64u (ref mut w)
+    let e3 = ByteWriter.buf_hex 18446744073709551615i64u (ref mut w)
+    let e4 = ByteWriter.buf_hex_up 18446744073709551615i64u (ref mut w)
+    let e5 = ByteWriter.buf_f64 1.7976931348623157e308 (ref mut w)
+    let e6 = ByteWriter.buf_f64_fixed 20 1.5 (ref mut w)
+    let e7 = ByteWriter.buf_str (ref long_u16) (ref mut w)
+    let e8 = ByteWriter.buf_html_esc (Utf8String.as_bytes (ref long_html)) (ref mut w)
+    let e9 = ByteWriter.buf_json_esc (Utf8String.as_bytes (ref long_json)) (ref mut w)
+    let e10 = ByteWriter.buf_url_enc (Utf8String.as_bytes (ref long_url)) (ref mut w)
+    let pos_after = ByteWriter.buf_len (ref w)
     let used = Alloc.since start
-    let text = Maybe.get (Utf8String.from_slice (ByteWriter.slice_as_bytes (ref w)))
+    let text = Maybe.get (Utf8String.from_slice (ByteWriter.buf_bytes (ref w)))
     Test.is_true (
         used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0
         && r1 == Result.Ok () && r2 == Result.Ok () && r3 == Result.Ok ()
@@ -297,21 +297,21 @@ test "HTML and JSON SIMD scanners match scalar across all offsets 0..48" =
         let mut src = new [ubyte](48, \_ -> 97ubyte)
         Array.write offset 38ubyte (ref mut src)
         let mut out_html: Vec<ubyte> = Vec.with_capacity 64
-        ByteWriter.write_html_escaped_bytes (ref src) (ref mut out_html)
+        ByteWriter.html_esc (ref src) (ref mut out_html)
         if Vec.length (ref out_html) != 52 then all_ok = false
         if out_html[offset] != 38ubyte || out_html[offset + 1] != 97ubyte || out_html[offset + 2] != 109ubyte || out_html[offset + 3] != 112ubyte || out_html[offset + 4] != 59ubyte then all_ok = false
 
         let mut jsrc = new [ubyte](48, \_ -> 120ubyte)
         Array.write offset 10ubyte (ref mut jsrc)
         let mut out_json: Vec<ubyte> = Vec.with_capacity 64
-        ByteWriter.write_json_escaped_bytes (ref jsrc) (ref mut out_json)
+        ByteWriter.json_esc (ref jsrc) (ref mut out_json)
         if Vec.length (ref out_json) != 49 then all_ok = false
         if out_json[offset] != 92ubyte || out_json[offset + 1] != 110ubyte then all_ok = false
 
         let mut usrc = new [ubyte](48, \_ -> 65ubyte)
         Array.write offset 32ubyte (ref mut usrc)
         let mut out_url: Vec<ubyte> = Vec.with_capacity 64
-        ByteWriter.write_url_encoded (ref usrc) (ref mut out_url)
+        ByteWriter.url_enc (ref usrc) (ref mut out_url)
         if Vec.length (ref out_url) != 50 then all_ok = false
         if out_url[offset] != 37ubyte || out_url[offset + 1] != 50ubyte || out_url[offset + 2] != 48ubyte then all_ok = false
     Test.is_true all_ok
@@ -319,9 +319,9 @@ test "HTML and JSON SIMD scanners match scalar across all offsets 0..48" =
 test "URL encode and decode round-trip all 256 byte values" =
     let raw = new [ubyte](256, \i -> i as ubyte)
     let mut encoded: Vec<ubyte> = Vec.with_capacity 1024
-    ByteWriter.write_url_encoded (ref raw) (ref mut encoded)
+    ByteWriter.url_enc (ref raw) (ref mut encoded)
     let mut decoded: Vec<ubyte> = Vec.with_capacity 256
-    let res = ByteWriter.decode_url_into false (Vec.as_slice (ref encoded)) (ref mut decoded)
+    let res = ByteWriter.url_dec_into false (Vec.as_slice (ref encoded)) (ref mut decoded)
     let mut match_all = res == Result.Ok () && Vec.length (ref decoded) == 256
     for i in 0 ..< 256 do
         if decoded[i] != (i as ubyte) then match_all = false
@@ -329,25 +329,25 @@ test "URL encode and decode round-trip all 256 byte values" =
     Test.is_true (match_all && Vec.length (ref encoded) == 636)
 
 test "UTF-16 surrogate pairs and lone surrogates in string, HTML, and JSON writers" =
-    let lone_hi = String.from_code_units [97i16u, 55296i16u, 98i16u]
-    let lone_lo = String.from_code_units [97i16u, 56320i16u, 98i16u]
-    let pair = String.from_code_units [55357i16u, 56832i16u]
-    let hi_eof = String.from_code_units [55296i16u]
+    let lone_hi = String.of_u16 [97i16u, 55296i16u, 98i16u]
+    let lone_lo = String.of_u16 [97i16u, 56320i16u, 98i16u]
+    let pair = String.of_u16 [55357i16u, 56832i16u]
+    let hi_eof = String.of_u16 [55296i16u]
 
     let mut s_out: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_string (ref lone_hi) (ref mut s_out)
+    ByteWriter.str (ref lone_hi) (ref mut s_out)
     let mut h_out: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_html_escaped_string (ref lone_lo) (ref mut h_out)
+    ByteWriter.html_esc_str (ref lone_lo) (ref mut h_out)
     let mut p_out: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_string (ref pair) (ref mut p_out)
+    ByteWriter.str (ref pair) (ref mut p_out)
     let mut j_hi: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_json_escaped_string (ref lone_hi) (ref mut j_hi)
+    ByteWriter.json_esc_str (ref lone_hi) (ref mut j_hi)
     let mut j_lo: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_json_escaped_string (ref lone_lo) (ref mut j_lo)
+    ByteWriter.json_esc_str (ref lone_lo) (ref mut j_lo)
     let mut j_eof: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_json_escaped_string (ref hi_eof) (ref mut j_eof)
+    ByteWriter.json_esc_str (ref hi_eof) (ref mut j_eof)
     let mut j_pair: Vec<ubyte> = Vec.with_capacity 32
-    ByteWriter.write_json_escaped_string (ref pair) (ref mut j_pair)
+    ByteWriter.json_esc_str (ref pair) (ref mut j_pair)
 
     let u_s = Maybe.get (Utf8String.from_bytes (Vec.to_array s_out))
     let u_h = Maybe.get (Utf8String.from_bytes (Vec.to_array h_out))

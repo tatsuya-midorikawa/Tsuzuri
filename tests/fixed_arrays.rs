@@ -419,12 +419,12 @@ fn fixed_arrays_slice_into_exclusive_borrows_and_preserve_safety() {
             "assignment_extends_borrow",
         ),
         (
-            "def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 2] = [\\() -> 0, \\() -> 1]\n    Array.write 0 (\\() -> String.length borrowed) (ref mut fns[0..1])\n    fns[0]\n",
+            "def leak :: own i64 -> (unit -> i64)\nfn leak n =\n    let text = to_string n\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 2] = [\\() -> 0, \\() -> 1]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns[0..1])\n    fns[0]\n",
             "E1013",
             "borrow_outlives_block",
         ),
         (
-            "def f :: i64\nfn f =\n    let text = to_string 12345\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 1] = [\\() -> 0]\n    Array.write 0 (\\() -> String.length borrowed) (ref mut fns)\n    let moved = text\n    fns[0] () + moved.length\n",
+            "def f :: i64\nfn f =\n    let text = to_string 12345\n    let borrowed = ref text\n    let mut fns: [unit -> i64; 1] = [\\() -> 0]\n    Array.write 0 (\\() -> String.len borrowed) (ref mut fns)\n    let moved = text\n    fns[0] () + moved.length\n",
             "E1014",
             "borrow_conflict",
         ),
@@ -1494,7 +1494,7 @@ test "tzroutine handles 32 KiB fixed array on fiber stack" =
         buf[32767] = 99i8u
         Channel.send (ref tx) ((buf[0] as i64) + (buf[32767] as i64))
     }
-    let got = Maybe.default_value 0 (Channel.recv (ref ch))
+    let got = Maybe.or 0 (Channel.recv (ref ch))
     Test.is_true (got == 141)
 "#;
     let tzr_mod = tsuzuri::analyze_with_edition(tzr, Edition::E2028).unwrap();
@@ -1842,7 +1842,7 @@ test "large aggregate extractvalue and const-def pattern lengths" =
     let _ = st0.tag
     let st1 = { st0 with tag = Result.Ok "ok", pos = 1 + st0.pos }
     let (p0, p1) = st1.pair
-    let e = Maybe.default_value 0 st1.err
+    let e = Maybe.or 0 st1.err
     let c16: [ubyte; 16] = FixedArray.init (\_ -> 1ubyte)
     Test.is_true ((st1.window[0] as i64) + p0 + p1 + e + st1.pos + read_chunks (Maybe.Some c16) [c16] == 120)
 "#;

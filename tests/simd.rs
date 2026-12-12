@@ -172,7 +172,7 @@ assert (Simd.all mask && Simd.sum_lanes singles == 4.0f32 && Simd.sum_lanes halv
 
 #[test]
 fn utf16_vector_copies_preserve_code_unit_alignment() {
-    let source = "export def widen :: ref utf8string -> string\nfn widen text = String.from_utf8 text\nexport def narrow :: ref string -> utf8string\nfn narrow text = Utf8String.from_string text";
+    let source = "export def widen :: ref utf8string -> string\nfn widen text = String.from_utf8 text\nexport def narrow :: ref string -> utf8string\nfn narrow text = Utf8String.of_str text";
     let module = analyze(source).unwrap();
     // The UTF-16 form, whatever TSUZURI_STRINGS says: `compact` writes ASCII text as Latin-1 bytes,
     // which are not widened by a vector copy.

@@ -424,7 +424,7 @@ fn let_destructuring_accepts_irrefutable_patterns_and_rejects_refutable_ones() {
         for source in [
             "let (a, b) = (20, 22)\na + b\n",
             "let (a, _): (i64 * string) = (42, \"ok\")\na\n",
-            "record Point { x: i64, y: string }\nlet p = Point { x: 10, y: \"hello\" }\nlet Point { x: x, y: y } = p\nx + String.length (ref y)\n",
+            "record Point { x: i64, y: string }\nlet p = Point { x: 10, y: \"hello\" }\nlet Point { x: x, y: y } = p\nx + String.len (ref y)\n",
             "union Boxed = Wrap of i64\nlet Wrap n = Wrap 42\nn\n",
             "const def sum_pair :: (i64 * i64) -> i64\nfn sum_pair pair =\n    let (a, b) = pair\n    a + b\nconst TOTAL: i64 = sum_pair (20, 22)\nTOTAL\n",
             "def main :: unit -> i32 = \\() ->\n    let (a, b) = (20i32, 22i32)\n    do! IO.writeln (to_string (a + b))\n    0\n",
@@ -458,7 +458,7 @@ fn let_destructuring_accepts_irrefutable_patterns_and_rejects_refutable_ones() {
     let partial_move = "record Pair { first: string, second: string }\n\
                         let p = Pair { first: \"a\", second: \"b\" }\n\
                         let Pair { first: first } = p\n\
-                        String.length (ref p.first)\n";
+                        String.len (ref p.first)\n";
     assert_eq!(
         tsuzuri::analyze_with_edition(partial_move, Edition::E2027)
             .unwrap_err()
@@ -629,14 +629,14 @@ fn b16_shorthand_match_lambda_semantics_conventions_diagnostics_and_ir() {
              \x20   | Maybe.None -> \"\"\n\
              export def answer :: i64 =\n\
              \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
-             \x20   String.length (ref s)\n",
+             \x20   String.len (ref s)\n",
             "def unwrap_or :: Maybe<string> -> string = \\arg ->\n\
              \x20   match arg with\n\
              \x20   | Maybe.Some s -> s\n\
              \x20   | Maybe.None -> \"\"\n\
              export def answer :: i64 =\n\
              \x20   let s = unwrap_or (Maybe.Some \"hello\")\n\
-             \x20   String.length (ref s)\n",
+             \x20   String.len (ref s)\n",
             Edition::E2026,
         ),
     ] {

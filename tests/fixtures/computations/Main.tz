@@ -244,7 +244,7 @@ fn implicit_option_work valid =
     return first + second
 
 export def implicit_option :: own bool -> i64
-fn implicit_option valid = Maybe.default_value (-1) (implicit_option_work valid)
+fn implicit_option valid = Maybe.or (-1) (implicit_option_work valid)
 
 def implicit_result_work :: own bool -> Result<i64, string>
 fn implicit_result_work valid =
@@ -293,7 +293,7 @@ fn implicit_and_work valid =
     return first + second
 
 export def implicit_and :: own bool -> i64
-fn implicit_and valid = Maybe.default_value (-1) (implicit_and_work valid)
+fn implicit_and valid = Maybe.or (-1) (implicit_and_work valid)
 
 def implicit_match_work :: own bool -> Maybe<i64>
 fn implicit_match_work valid =
@@ -303,7 +303,7 @@ fn implicit_match_work valid =
         return first + second
 
 export def implicit_match :: own bool -> i64
-fn implicit_match valid = Maybe.default_value (-1) (implicit_match_work valid)
+fn implicit_match valid = Maybe.or (-1) (implicit_match_work valid)
 
 // A bound source that is None short-circuits the body: the later binds do not run, so the assert
 // does not run for an invalid input.
@@ -315,7 +315,7 @@ fn implicit_task_work valid =
     return first + second
 
 export def implicit_task :: own bool -> i64
-fn implicit_task valid = Maybe.default_value (-1) (implicit_task_work valid)
+fn implicit_task valid = Maybe.or (-1) (implicit_task_work valid)
 
 // An IO value is cold: making it does not run its body.
 def implicit_cold_work :: IO<i64>
