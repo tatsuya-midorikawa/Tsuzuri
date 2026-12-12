@@ -238,7 +238,7 @@ define void @test_concat(i64 %an, i64 %bn) {
   ret void
 }
 `;
-    ir = ir.replace("define internal ptr @tz.alloc(", "define internal ptr @test.base_alloc(");
+    ir = ir.replace(/define internal (?:noalias )?ptr @tz\.alloc\(/, "define internal ptr @test.base_alloc(");
     ir += `
 @test.scalar16_starts = internal global i64 0
 define i64 @test_scalar16_starts() {

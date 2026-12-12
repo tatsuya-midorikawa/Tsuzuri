@@ -997,10 +997,13 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
             assert_eq!(defines, 1, "{name}");
         }
         // The trap of the unlocked functions is an allocation failure, not a numeric runtime trap.
-        for name in ["tz.heap.alloc.unlocked", "tz.heap.realloc.unlocked"] {
+        for (name, prefix) in [
+            ("tz.heap.alloc.unlocked", "define internal noalias ptr "),
+            ("tz.heap.realloc.unlocked", "define internal ptr "),
+        ] {
             let body = output
                 .ir
-                .split(&format!("define internal ptr @{name}("))
+                .split(&format!("{prefix}@{name}("))
                 .nth(1)
                 .unwrap()
                 .split("\n}")

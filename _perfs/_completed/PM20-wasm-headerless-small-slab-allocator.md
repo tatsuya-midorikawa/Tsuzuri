@@ -6,10 +6,10 @@
 | 分類 | WASM 省メモリ・実行速度（WebAssembly 線形メモリ上の小サイズオブジェクトにおける 16-byte ヘッダ排除） |
 | 優先度 | P2 |
 | 規模 | L |
-| 依存 | [PM05](_completed/PM05-small-allocator.md), [F11](../_features/_completed/F11-wasm-memory-limit.md) |
+| 依存 | [PM05](PM05-small-allocator.md), [F11](../../_features/_completed/F11-wasm-memory-limit.md) |
 | 後続 | – |
-| 関連 | [PM11](_completed/PM11-small-allocator-inline-fast-path.md), [PM18](_completed/PM18-recursive-union-headerless-nodes-and-intrusive-drop.md) |
-| 状態 | todo |
+| 関連 | [PM11](PM11-small-allocator-inline-fast-path.md), [PM18](PM18-recursive-union-headerless-nodes-and-intrusive-drop.md) |
+| 状態 | done（2026-12-13。`heap-wasm.ll` および `heap-wasm64.ll` に 16/32/48/64 B 用 4 KiB アライン・ヘッダレススラブページ層と 16 MiB 単位 2 段ページビットマップ、および `@tz.alloc` の `noalias` 属性を導入。16 B オブジェクト 10 万個保持時の WASM ヒープ領域が 49 ページ `3,211,264 B` から `wasm32` で 25 ページ `1,638,400 B`（`−49.0%`、64 KiB スタック構成の総線形メモリでも `3,276,800 B` → `1,703,936 B` で `−48.0%`）、`wasm64` で 26 ページ `1,703,936 B`（`−46.9%`、総線形メモリ `−46.0%`）へ削減） |
 | 起票 | 2026-12-12（`PM05` 完了時に将来課題 `PM05b` として記録されていた WASM 16B ヘッダオーバーヘッドの正式起票、HEAD `feda2d07`） |
 | 承認 | 不要（`--wasm-max-memory` 上限契約・OOM トラップ種別・WASM インポートゼロ保証を維持した内部ヒープ改善） |
 | 改善する劣位 | `src/runtime/heap-wasm.ll` および `heap-wasm64.ll` は全ブロックに 16 B ヘッダを置き最小容量を 32 B としているため、16 B 以下の小オブジェクト（短文字列・クロージャ環境・再帰ノード・リストチャンク）で 100% のメモリオーバーヘッド（実効サイズ 2 倍）が発生し、既定 16 MiB の WASM 線形メモリ上限内で扱える要素数が半減している |
@@ -77,8 +77,8 @@ WebAssembly（`wasm32` / `wasm64`）における小オブジェクトのメモ�
 
 ## 受け入れ条件
 
-- [ ] 16 B オブジェクト大量確保時の WASM 線形メモリ消費量が現行比 40% 以上削減されること。
-- [ ] `wasm32`・`wasm32 threads`・`wasm64` の全メモリ上限・リーク会計テストが通過すること。
+- [x] 16 B オブジェクト大量確保時の WASM 線形メモリ消費量が現行比 40% 以上削減されること（10 万個確保時、64 KiB スタック総線形メモリが `wasm32` で `3,276,800 B` 50 ページ → **`1,703,936 B` 26 ページ `−48.0%`**、`wasm64` で **`1,769,472 B` 27 ページ `−46.0%`**、ヒープ増分単体で **`−49.0%` / `−46.9%`**）。
+- [x] `wasm32`・`wasm32 threads`・`wasm64` の全メモリ上限・リーク会計テストが通過すること。
 
 ## 落とし穴
 
