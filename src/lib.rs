@@ -530,6 +530,7 @@ pub(crate) fn analyze_inputs_for_editor(
     let mut editor = check::EditorCheck {
         copy_facts: None,
         opt_in_candidates: true,
+        want_copy_facts: true,
     };
     let checked = analyze_inputs_unannotated(
         inputs,
@@ -548,6 +549,46 @@ pub(crate) fn analyze_inputs_for_editor(
     let texts: Vec<_> = inputs.iter().map(|input| input.text).collect();
     index.retain_spelled(&texts);
     checked.map(|module| copies::EditorModule::new(module, editor.copy_facts))
+}
+
+/// Diagnostics-only editor analysis (PB40): verifies a candidate quick-fix or `source.fixAll`
+/// edit without building a `SemanticIndex`, `CopyFacts`, or cloning `CheckedModule`, reusing
+/// `ResidentSnapshot` directly from source text hashes (parsing only modified files) and falling
+/// back to `StdCheckedTemplate`-accelerated full checking when needed.
+pub(crate) fn analyze_inputs_for_editor_diagnostics(
+    inputs: &[SourceInput<'_>],
+    parallelism: parallel::Parallelism,
+) -> Result<Vec<Diagnostic>, DiagnosticSet> {
+    let embedded_std_from = embedded_std_start(inputs);
+    if let Some(fast) =
+        check::try_editor_diagnostics_resident(inputs, embedded_std_from, |id, input| {
+            let (parsed, _, _) = parse_input(id, input, None, None);
+            parsed.map(|(identity, program, _)| (identity, program))
+        })
+    {
+        return fast;
+    }
+    let _check_only = resident::CheckOnlyScope::enter(true);
+    let mut editor = check::EditorCheck {
+        copy_facts: None,
+        opt_in_candidates: true,
+        want_copy_facts: false,
+    };
+    analyze_inputs_unannotated(
+        inputs,
+        None,
+        None,
+        parallelism,
+        None,
+        check::contracts::ContractMode::Check,
+        Some(&mut editor),
+        AnalysisReduction::None,
+    )
+    .map(|module| module.warnings)
+    .map_err(|mut set| {
+        hints::annotate(&mut set, inputs);
+        set
+    })
 }
 
 /// `analyze_inputs_for_editor` with in-memory dependency summary reduction and `DependencySemantic`
@@ -660,6 +701,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                     let mut editor = check::EditorCheck {
                         copy_facts: None,
                         opt_in_candidates: true,
+                        want_copy_facts: true,
                     };
                     package_summary::reset_counts();
                     let _plan_scope = package_summary::PlanScope::enter(&plan);
@@ -745,6 +787,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
     let mut editor = check::EditorCheck {
         copy_facts: None,
         opt_in_candidates: true,
+        want_copy_facts: true,
     };
     let checked = check::check_modules_with_capture_std(
         &modules,

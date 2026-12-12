@@ -6,10 +6,10 @@
 | 分類 | LSP 応答速度（Quick Fix 要求時の不要なプロジェクト全量再読込・再解析の排除） |
 | 優先度 | P1 |
 | 規模 | S |
-| 依存 | [PB08](_completed/PB08-lsp-refresh-cost.md), [PB11](_completed/PB11-resident-incremental-frontend.md), ([G17](../_features/_completed/G17-incremental-compilation.md)) |
+| 依存 | [PB08](PB08-lsp-refresh-cost.md), [PB11](PB11-resident-incremental-frontend.md), ([G17](../../_features/_completed/G17-incremental-compilation.md)) |
 | 後続 | – |
-| 関連 | [PB29](_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
-| 状態 | todo |
+| 関連 | [PB29](PB29-dependency-summary-for-language-server-and-generic-graph-rows.md) |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` LSP ベンチマークにおける `codeAction` 51.9 ms の原因特定に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（LSP `textDocument/codeAction` の返却 JSON 仕様を完全に保った内部計算の高速化） |
 | 改善する劣位 | `benchmarks/run-lsp.mjs` において、診断のないカーソル位置での `textDocument/codeAction` は 0.2 ms である一方、`big` プロジェクトで単一診断レンジを指定した Quick Fix 要求は 51.9 ms かかっている。`src/lsp.rs` の `fix_all` が、既に `state.diagnostics` に計算済みの修正情報があるにもかかわらず、毎回 `Project::load_for_editor` でディスクからプロジェクトを再読込し、`ResidentSnapshot` を使わないコールドな `crate::fix::analyze_project` で全モジュール＋`std` を再解析しているためである |
@@ -78,8 +78,22 @@
 
 ## 受け入れ条件
 
-- [ ] `benchmarks/run-lsp.mjs` における `big` の単一診断 `codeAction` レイテンシが `51.9 ms` から `10 ms` 以下へ短縮されること。
-- [ ] `source.fixAll.tsuzuri` の出力が `tsuzuri fix` と完全一致し、全 LSP テストが通過すること。
+- [x] `benchmarks/run-lsp.mjs` における `big` の単一診断 `codeAction` レイテンシが `51.9 ms` から `10 ms` 以下へ短縮されること（実測 **1.3 ms**）。
+- [x] `source.fixAll.tsuzuri` の出力が `tsuzuri fix` と完全一致し、全 LSP テストが通過すること。
+
+## 計測・検証結果（2026-12-12, Apple M1 Max, release build, 9 サンプル中央値）
+
+| バリアント（`big`, `TSUZURI_THREADS=unset`） | 変更前 (`18f818a6`) | 変更後 (`PB40`) | 倍率 |
+| --- | ---: | ---: | ---: |
+| `codeaction-cursor-auto` | 0.2 ms | **0.1 ms** (0.1–0.2 ms) | 2.0× |
+| `codeaction-diagnostic-auto` | 42.9 ms (起票時 51.9 ms) | **1.3 ms** (1.2–1.4 ms) | 33.0× (起票比 39.9×) |
+| `codeaction-quickfix-auto` (`only: ["quickfix"]`) | 42.8 ms | **1.3 ms** (1.2–1.3 ms) | 32.9× |
+| `codeaction-document-auto` (6 Quick Fix + `fixAll`) | 4,851.6 ms | **52.0 ms** (51.1–52.6 ms) | 93.3× |
+| `codeaction-fixall-auto` (`only: ["source.fixAll"]`) | 1,165.1 ms | **1.4 ms** (1.4–1.6 ms) | 832.2× |
+
+- ゴールデン検証: `node benchmarks/lsp/golden.mjs compare`（`hello` / `hello.types` / `big` / `big.types` / `json` / `json.types`）で 6/6 完全一致（`same: 6, differ: 0`）。
+- テスト: `cargo clippy --workspace --all-targets -- -D warnings`、ユニットテスト 43/43、`suite_tooling` LSP・fix テスト 103/103、`tests/benchmark_lsp_golden.mjs` 全通過。
+- 注記: 共有ホットスポット `docs/benchmarks.md` および `_perfs/README.md` の更新はバッチトレイン Phase 2 統合時に実施する。
 
 ## 落とし穴
 
