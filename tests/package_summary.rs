@@ -727,7 +727,7 @@ fn other_commands_and_policies_analyze_the_whole_program() {
     };
     scratch.write(
         "sdk/Files.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n",
     );
     scratch.write("app/Tsuzuri.toml", &policy("\"fs\""));
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Full));

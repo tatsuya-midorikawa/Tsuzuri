@@ -141,22 +141,22 @@ async function runWindowsSuite() {
   // 1. File round trips, append, raw bytes, remove, IO+OS linking
   const files = winProgram("files", `
 def main :: unit -> i32 = \\() ->
-    let _lazy = File.write_text "lazy.txt" "never"
-    let! first = File.write_text "keep.txt" "h\\u00e9llo\\n"
+    let _lazy = File.writes "lazy.txt" "never"
+    let! first = File.writes "keep.txt" "h\\u00e9llo\\n"
     do! say (unit_text first)
-    let! bytes = File.read_bytes "keep.txt"
+    let! bytes = File.read_all "keep.txt"
     do! say (bytes_text bytes)
-    let! appended = File.append_text "keep.txt" "w\\u00f6rld"
+    let! appended = File.append "keep.txt" "w\\u00f6rld"
     do! say (unit_text appended)
-    let! text = File.read_text "keep.txt"
+    let! text = File.reads "keep.txt"
     do! say (text_text text)
-    let! raw = File.write_bytes "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
+    let! raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
     do! say (unit_text raw)
-    let! raw_back = File.read_bytes "raw.bin"
+    let! raw_back = File.read_all "raw.bin"
     do! say (bytes_text raw_back)
-    let! removed = File.remove "raw.bin"
+    let! removed = File.rm "raw.bin"
     do! say (unit_text removed)
-    let! gone = File.read_bytes "raw.bin"
+    let! gone = File.read_all "raw.bin"
     do! say (bytes_text gone)
     0
 `);
@@ -164,19 +164,19 @@ def main :: unit -> i32 = \\() ->
   // 2-6. Failure kinds and Win32 error codes (NotFound 2, PermissionDenied 5 & 32, InvalidInput 0, InvalidEncoding 0)
   const failures = winProgram("failures", `
 def main :: unit -> i32 = \\() ->
-    let! missing = File.read_text "missing.txt"
+    let! missing = File.reads "missing.txt"
     do! say (text_text missing)
-    let! locked = File.read_bytes "locked.txt"
+    let! locked = File.read_all "locked.txt"
     do! say (bytes_text locked)
-    let! ro_write = File.write_text "readonly.txt" "x"
+    let! ro_write = File.writes "readonly.txt" "x"
     do! say (unit_text ro_write)
-    let! ro_remove = File.remove "readonly.txt"
+    let! ro_remove = File.rm "readonly.txt"
     do! say (unit_text ro_remove)
-    let! bad_utf8 = File.read_text "bad.bin"
+    let! bad_utf8 = File.reads "bad.bin"
     do! say (text_text bad_utf8)
-    let! read_dir = File.read_bytes "sub"
+    let! read_dir = File.read_all "sub"
     do! say (bytes_text read_dir)
-    let! nul_path = File.read_text "a\\0b"
+    let! nul_path = File.reads "a\\0b"
     do! say (text_text nul_path)
     0
 `);
@@ -188,34 +188,34 @@ fn clone_str s = Maybe.get (String.slice 0 s.length s)
 
 def main :: Array<string> -> i32 = \\args ->
     let long_path = clone_str (ref args[0])
-    let! created = Dir.create "made"
+    let! created = Dir.make "made"
     do! say (unit_text created)
-    let! dup = Dir.create "made"
+    let! dup = Dir.make "made"
     do! say (unit_text dup)
-    let! listed = Dir.list "tree"
+    let! listed = Dir.ls "tree"
     do! say (names_text listed)
-    let! empty_path = Dir.list ""
+    let! empty_path = Dir.ls ""
     do! say (names_text empty_path)
-    let! long_w = File.write_text (clone_str (ref long_path)) "deep-ok"
+    let! long_w = File.writes (clone_str (ref long_path)) "deep-ok"
     do! say (unit_text long_w)
-    let! long_r = File.read_text long_path
+    let! long_r = File.reads long_path
     do! say (text_text long_r)
-    let! jmeta = File.link_metadata "junc"
+    let! jmeta = File.lstat "junc"
     do! say (match jmeta with
         | Result.Ok m -> match m.kind with | File.Symlink -> "junc:link" | _ -> "junc:other"
         | Result.Error e -> Os.message (ref e))
     let! walked = Dir.walk "walkroot"
     do! say (names_text walked)
-    let! rm_junc_dir = Dir.remove "junc"
+    let! rm_junc_dir = Dir.rm "junc"
     do! say (unit_text rm_junc_dir)
-    let! rm_junc_file = File.remove "junc"
+    let! rm_junc_file = File.rm "junc"
     do! say (unit_text rm_junc_file)
-    let! rm_made = Dir.remove "made"
+    let! rm_made = Dir.rm "made"
     do! say (unit_text rm_made)
     0
 `);
 
-  // 9. Env.args (same split as main), Env.var, Env.current_dir
+  // 9. Env.args (same split as main), Env.var, Env.cwd
   const envProg = winProgram("env", `
 def main :: Array<string> -> i32 = \\main_args ->
     let! env_args = Env.args ()
@@ -233,11 +233,11 @@ def main :: Array<string> -> i32 = \\main_args ->
     do! say (option_text missing)
     let! bad_eq = Env.var "A=B"
     do! say (option_text bad_eq)
-    let! cwd = Env.current_dir ()
+    let! cwd = Env.cwd ()
     do! say (text_text cwd)
-    let! osv = Env.os_version ()
+    let! osv = Env.os ()
     do! say (text_text osv)
-    let! exe = Env.executable_path ()
+    let! exe = Env.exe ()
     do! say (text_text exe)
     0
 `);
@@ -245,13 +245,13 @@ def main :: Array<string> -> i32 = \\main_args ->
   // 10-11. Clocks, sleep_ms, Random
   const clockRand = winProgram("clockrand", `
 def main :: unit -> i32 = \\() ->
-    let! t0 = Time.monotonic_ns ()
-    let! slept = Time.sleep_ms 50
-    let! t1 = Time.monotonic_ns ()
-    let! u = Time.unix_ns ()
+    let! t0 = Time.mono ()
+    let! slept = Time.msleep 50
+    let! t1 = Time.mono ()
+    let! u = Time.unix ()
     let! rnd = Random.bytes 32
     let! bad_rnd = Random.bytes (-1)
-    let! bad_sleep = Time.sleep_ms (-1)
+    let! bad_sleep = Time.msleep (-1)
     do! say (unit_text slept)
     do! say (to_string (Result.get t1 - Result.get t0))
     do! say (to_string (Result.get u))
@@ -286,7 +286,7 @@ def main :: unit -> i32 = \\() ->
         do! say (bytes_text b1 + "|" + bytes_text b2 + "|" + bytes_text b3 + "|" + unit_text c2)
       }
     | Result.Error e -> say (Os.message (ref e))
-    let! meta = File.metadata "h.bin"
+    let! meta = File.stat "h.bin"
     do! say (match meta with
         | Result.Ok m ->
             let k = match m.kind with | File.Regular -> "file" | File.Directory -> "dir" | File.Symlink -> "link" | File.Other -> "other"
@@ -567,7 +567,7 @@ def main :: unit -> i32 = \\() ->
         `ok:${cwd}`,
       ]);
       assert.match(out[6], /^ok:\d+\.\d+\.\d+$/);
-      // M15: Env.executable_path is the path that GetModuleFileNameW reports, which Windows does not
+      // M15: Env.exe is the path that GetModuleFileNameW reports, which Windows does not
       // normalize (a short name or another letter case may differ), so the file system compares the two.
       assert.match(out[7], /^ok:(?:[A-Za-z]:\\|\\\\)/);
       assert.equal(
@@ -718,30 +718,30 @@ try {
   // 1. Whole-file round trips; an action that is built but never run leaves no file; the IO and OS runtimes link together.
   const files = program("files", `
 def main :: unit -> i32 = \\() ->
-    let _lazy = File.write_text "lazy.txt" "never"
-    let! first = File.write_text "keep.txt" "h\\u00e9llo\\n"
+    let _lazy = File.writes "lazy.txt" "never"
+    let! first = File.writes "keep.txt" "h\\u00e9llo\\n"
     do! say (unit_text first)
-    let! bytes = File.read_bytes "keep.txt"
+    let! bytes = File.read_all "keep.txt"
     do! say (bytes_text bytes)
-    let! appended = File.append_text "keep.txt" "w\\u00f6rld"
+    let! appended = File.append "keep.txt" "w\\u00f6rld"
     do! say (unit_text appended)
-    let! text = File.read_text "keep.txt"
+    let! text = File.reads "keep.txt"
     do! say (text_text text)
-    let! raw = File.write_bytes "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
+    let! raw = File.write_all "raw.bin" [0ubyte, 1ubyte, 255ubyte, 10ubyte]
     do! say (unit_text raw)
-    let! gone = File.write_text "gone.txt" "x"
+    let! gone = File.writes "gone.txt" "x"
     do! say (unit_text gone)
-    let! removed = File.remove "gone.txt"
+    let! removed = File.rm "gone.txt"
     do! say (unit_text removed)
-    let! again = File.read_bytes "gone.txt"
+    let! again = File.read_all "gone.txt"
     do! say (bytes_text again)
-    let! twice = File.remove "gone.txt"
+    let! twice = File.rm "gone.txt"
     do! say (unit_text twice)
-    let! empty = File.write_text "empty.txt" ""
+    let! empty = File.writes "empty.txt" ""
     do! say (unit_text empty)
-    let! none = File.read_bytes "empty.txt"
+    let! none = File.read_all "empty.txt"
     do! say (bytes_text none)
-    let! created = File.append_text "appended.txt" "one"
+    let! created = File.append "appended.txt" "one"
     do! say (unit_text created)
     0
 `);
@@ -761,29 +761,29 @@ def main :: unit -> i32 = \\() ->
   // 2-6. Failure kinds and their errno codes.
   const failures = program("failures", `
 def main :: unit -> i32 = \\() ->
-    let! missing = File.read_text "missing.txt"
+    let! missing = File.reads "missing.txt"
     do! say (text_text missing)
-    let! locked = File.read_bytes "locked.txt"
+    let! locked = File.read_all "locked.txt"
     do! say (bytes_text locked)
-    let! binary = File.read_text "binary.bin"
+    let! binary = File.reads "binary.bin"
     do! say (text_text binary)
-    let! raw = File.read_bytes "binary.bin"
+    let! raw = File.read_all "binary.bin"
     do! say (bytes_text raw)
-    let! directory = File.read_bytes "folder"
+    let! directory = File.read_all "folder"
     do! say (bytes_text directory)
-    let! nul = File.read_bytes "a\\0b"
+    let! nul = File.read_all "a\\0b"
     do! say (bytes_text nul)
-    let! surrogate = File.write_text "\\uD800" "x"
+    let! surrogate = File.writes "\\uD800" "x"
     do! say (unit_text surrogate)
-    let! bad_text = File.write_text "bad-text.txt" "\\uD800"
+    let! bad_text = File.writes "bad-text.txt" "\\uD800"
     do! say (unit_text bad_text)
-    let! nul_write = File.write_text "a\\0b" "x"
+    let! nul_write = File.writes "a\\0b" "x"
     do! say (unit_text nul_write)
-    let! missing_parent = File.write_text "nowhere/x.txt" "x"
+    let! missing_parent = File.writes "nowhere/x.txt" "x"
     do! say (unit_text missing_parent)
-    let! over_folder = File.write_text "folder" "x"
+    let! over_folder = File.writes "folder" "x"
     do! say (unit_text over_folder)
-    let! unlink_folder = File.remove "folder"
+    let! unlink_folder = File.rm "folder"
     do! say (unit_text unlink_folder)
     0
 `);
@@ -816,35 +816,35 @@ def main :: unit -> i32 = \\() ->
   // 7-8. Directories, byte-order listing, and symbolic links.
   const directories = program("directories", `
 def main :: unit -> i32 = \\() ->
-    let! first = Dir.create "made"
+    let! first = Dir.make "made"
     do! say (unit_text first)
-    let! second = Dir.create "made"
+    let! second = Dir.make "made"
     do! say (unit_text second)
-    let! nested = Dir.create "none/inner"
+    let! nested = Dir.make "none/inner"
     do! say (unit_text nested)
-    let! listed = Dir.list "listing"
+    let! listed = Dir.ls "listing"
     do! say (names_text listed)
-    let! empty = Dir.list "made"
+    let! empty = Dir.ls "made"
     do! say (names_text empty)
-    let! missing = Dir.list "absent"
+    let! missing = Dir.ls "absent"
     do! say (names_text missing)
-    let! file_list = Dir.list "listing/a"
+    let! file_list = Dir.ls "listing/a"
     do! say (names_text file_list)
-    let! full = Dir.remove "listing"
+    let! full = Dir.rm "listing"
     do! say (unit_text full)
-    let! removed = Dir.remove "made"
+    let! removed = Dir.rm "made"
     do! say (unit_text removed)
-    let! absent = Dir.remove "made"
+    let! absent = Dir.rm "made"
     do! say (unit_text absent)
-    let! link_text = File.read_text "target/link"
+    let! link_text = File.reads "target/link"
     do! say (text_text link_text)
-    let! link_names = Dir.list "target"
+    let! link_names = Dir.ls "target"
     do! say (names_text link_names)
-    let! unlinked = File.remove "target/link"
+    let! unlinked = File.rm "target/link"
     do! say (unit_text unlinked)
-    let! survivors = Dir.list "target"
+    let! survivors = Dir.ls "target"
     do! say (names_text survivors)
-    let! through_link = Dir.remove "dirlink"
+    let! through_link = Dir.rm "dirlink"
     do! say (unit_text through_link)
     0
 `);
@@ -882,7 +882,7 @@ def main :: unit -> i32 = \\() ->
     // A name that is not UTF-8 makes the whole listing InvalidEncoding (macOS cannot create such a name).
     const invalidNames = program("invalid-names", `
 def main :: unit -> i32 = \\() ->
-    let! listed = Dir.list "invalid-names"
+    let! listed = Dir.ls "invalid-names"
     do! say (names_text listed)
     0
 `);
@@ -908,7 +908,7 @@ def main :: unit -> i32 = \\() ->
     do! say (option_text equals)
     let! empty = Env.var ""
     do! say (option_text empty)
-    let! directory = Env.current_dir ()
+    let! directory = Env.cwd ()
     do! say (text_text directory)
     0
 `);
@@ -934,12 +934,12 @@ fn unix_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! before = Time.monotonic_ns ()
-    let! slept = Time.sleep_ms 50
-    let! after = Time.monotonic_ns ()
-    let! unix = Time.unix_ns ()
-    let! negative = Time.sleep_ms (-1)
-    let! zero = Time.sleep_ms 0
+    let! before = Time.mono ()
+    let! slept = Time.msleep 50
+    let! after = Time.mono ()
+    let! unix = Time.unix ()
+    let! negative = Time.msleep (-1)
+    let! zero = Time.msleep 0
     do! say (clocks_text before after)
     do! say (unit_text slept)
     do! say (unix_text unix)
@@ -1364,11 +1364,11 @@ fn report _unit =
     let mut out = ""
     out = out + joined "a" "b" + "\\n" + joined "a/" "b" + "\\n" + joined "" "b" + "\\n" + joined "a" "/etc" + "\\n"
     for path in ["a/b/c", "/a", "a", "/", "", "a/b/"] do
-        out = out + "parent " + copy path + " -> " + show (Path.parent path) + "\\n"
+        out = out + "parent " + copy path + " -> " + show (Path.up path) + "\\n"
     for path in ["a/b.txt", "a/..", ".", "/", "", "a/b/"] do
-        out = out + "name " + copy path + " -> " + show (Path.file_name path) + "\\n"
+        out = out + "name " + copy path + " -> " + show (Path.base path) + "\\n"
     for path in ["a.tar.gz", ".bashrc", "a.", "a/b.d/c"] do
-        out = out + "ext " + copy path + " -> " + show (Path.extension path) + "\\n"
+        out = out + "ext " + copy path + " -> " + show (Path.ext path) + "\\n"
     let permission = Os.error_of_status ((2i64 <<< 32) | 13i64)
     out = out + Os.message (ref permission) + "\\n"
     let plain = Os.error_of_status (7i64 <<< 32)
@@ -1537,7 +1537,7 @@ def count :: unit -> IO<i64>
 fn count _unit = IO {
     let! where = Env.var "TZ_FD_DIR"
     return! match where with
-        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.list path)
+        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.ls path)
         | _ -> IO.pure (-1)
 }
 
@@ -1627,7 +1627,7 @@ def main :: unit -> i32 = \\() ->
     assert.equal(readFileSync(join(cwd, "scoped.txt")).length, 0);
   }
 
-  // 19. File.metadata and File.link_metadata against Node's stat, including clamped kinds and failures.
+  // 19. File.stat and File.lstat against Node's stat, including clamped kinds and failures.
   const metadataProgram = program("metadata", `
 def kind_text :: File.EntryKind -> string
 fn kind_text kind =
@@ -1644,27 +1644,27 @@ fn meta_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! file = File.metadata "data.txt"
+    let! file = File.stat "data.txt"
     do! say (meta_text file)
-    let! folder = File.metadata "folder"
+    let! folder = File.stat "folder"
     do! say (meta_text folder)
-    let! link = File.metadata "link"
+    let! link = File.stat "link"
     do! say (meta_text link)
-    let! raw = File.link_metadata "link"
+    let! raw = File.lstat "link"
     do! say (meta_text raw)
-    let! broken = File.metadata "broken"
+    let! broken = File.stat "broken"
     do! say (meta_text broken)
-    let! raw_broken = File.link_metadata "broken"
+    let! raw_broken = File.lstat "broken"
     do! say (meta_text raw_broken)
-    let! missing = File.metadata "missing"
+    let! missing = File.stat "missing"
     do! say (meta_text missing)
-    let! nul = File.metadata "a\\0b"
+    let! nul = File.stat "a\\0b"
     do! say (meta_text nul)
-    let! surrogate = File.metadata "\\uD800"
+    let! surrogate = File.stat "\\uD800"
     do! say (meta_text surrogate)
-    let! pipe = File.metadata "pipe"
+    let! pipe = File.stat "pipe"
     do! say (meta_text pipe)
-    let! stamped = File.metadata "stamped.txt"
+    let! stamped = File.stat "stamped.txt"
     do! say (meta_text stamped)
     0
 `);
@@ -1790,7 +1790,7 @@ def count :: unit -> IO<i64>
 fn count _unit = IO {
     let! where = Env.var "TZ_FD_DIR"
     return! match where with
-        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.list path)
+        | Result.Ok (Maybe.Some path) -> IO.map length_of (Dir.ls path)
         | _ -> IO.pure (-1)
 }
 
@@ -1994,10 +1994,10 @@ def main :: unit -> i32 = \\() ->
     assert.equal(runWasi("spawn-wasi", optimization, scratch("wasi-spawn", optimization)).stdout, "other (os error 52)\n");
   }
 
-  // M17: Env.os_version returns sw_vers / uname -r natively and ENOSYS (52) on WASI.
+  // M17: Env.os returns sw_vers / uname -r natively and ENOSYS (52) on WASI.
   const osVersionProg = program("os-version", `
 def main :: unit -> i32 = \\() ->
-    let! v = Env.os_version ()
+    let! v = Env.os ()
     do! say (text_text v)
     0
 `);
@@ -2334,11 +2334,11 @@ def main :: unit -> i32 = \\() ->
     assert.equal(closedOut.stderr, `${wasiClosed}|${wasiClosed}|${wasiClosed}\n`);
   }
 
-  // M15: Env.executable_path is the canonical path of the executable, also when the process was started
+  // M15: Env.exe is the canonical path of the executable, also when the process was started
   // through a symbolic link or with a relative path, and ENOSYS (52) on WASI.
   const executablePathProg = program("executable-path", `
 def main :: unit -> i32 = \\() ->
-    let! path = Env.executable_path ()
+    let! path = Env.exe ()
     do! say (text_text path)
     0
 `);
@@ -2367,7 +2367,7 @@ def absolute :: unit -> bool = \\() ->
     let results: Channel<bool> = Channel.make 1
     let out = Channel.share results
     tzroutine {
-        let! path = Env.executable_path ()
+        let! path = Env.exe ()
         Channel.send out (match path with
             | Result.Ok text -> String.starts_with "/" (ref text)
             | Result.Error _ -> false)
@@ -2385,7 +2385,7 @@ test "the test runner knows its executable" = assert (absolute ())
     assert.match(refused.stderr, /error\[E2000\]: wasm output cannot use the File, Dir, Env/);
   }
   {
-    // D13: the runtime behind Env.executable_path is compiled only into a program that reaches it. The wrapper
+    // D13: the runtime behind Env.exe is compiled only into a program that reaches it. The wrapper
     // records the arguments of every Clang run; only the runs of the program that calls it carry the macro.
     const calls = join(root, "clang-calls.log");
     const wrapper = join(root, "clang-wrapper.mjs");
@@ -2408,7 +2408,7 @@ process.exitCode = result.status ?? 1;
     };
     for (const extra of [[], ["--target", "wasm32", "--wasm-host", "wasi"]]) {
       assert.equal(defined("project-executable-path", extra), 1, "the run that compiles the operating-system runtime");
-      // Env.os_version reaches the operating-system runtime without it.
+      // Env.os reaches the operating-system runtime without it.
       assert.equal(defined("project-os-version", extra), 0);
     }
   }
@@ -2505,7 +2505,7 @@ fn sum_text result =
     | Result.Error error -> Os.message (ref error)
 
 def main :: unit -> i32 = \\() ->
-    let! bytes = File.read_bytes "pipe"
+    let! bytes = File.read_all "pipe"
     do! say (sum_text bytes)
     0
 `);
@@ -2569,11 +2569,11 @@ fn handle_text opened =
 
 def first_part :: unit -> IO<unit>
 fn first_part _unit = IO {
-    let! written = File.write_text "t.txt" "tracked \\u65e5\\u672c"
-    let! read = File.read_text "t.txt"
-    let! bytes = File.read_bytes "t.txt"
-    let! created = Dir.create "tracked-dir"
-    let! listed = Dir.list "."
+    let! written = File.writes "t.txt" "tracked \\u65e5\\u672c"
+    let! read = File.reads "t.txt"
+    let! bytes = File.read_all "t.txt"
+    let! created = Dir.make "tracked-dir"
+    let! listed = Dir.ls "."
     let! args = Env.args ()
     do! say (unit_text written)
     do! say (text_text read)
@@ -2586,11 +2586,11 @@ fn first_part _unit = IO {
 def second_part :: unit -> IO<unit>
 fn second_part _unit = IO {
     let! home = Env.var "TZ_E08"
-    let! cwd = Env.current_dir ()
+    let! cwd = Env.cwd ()
     let! random = Random.bytes 300
-    let! missing = File.read_text "nope"
-    let! removed = File.remove "t.txt"
-    let! dir_removed = Dir.remove "tracked-dir"
+    let! missing = File.reads "nope"
+    let! removed = File.rm "t.txt"
+    let! dir_removed = Dir.rm "tracked-dir"
     do! say (option_text home)
     do! say (text_text cwd)
     do! say (length_text random)
@@ -2603,7 +2603,7 @@ def third_part :: unit -> IO<unit>
 fn third_part _unit = IO {
     let! streamed = File.open "s.bin" File.Write
     let! streams = handle_text streamed
-    let! described = File.metadata "."
+    let! described = File.stat "."
     let! walked = Dir.walk "."
     let! ran = Process.run "cat" ["-"] [104ubyte, 105ubyte]
     do! say streams

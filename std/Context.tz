@@ -50,7 +50,7 @@ def with_cancel :: ref Context -> Context = \parent -> Context.__with_cancel par
 /// ```
 def with_timeout :: ref Context -> own i64 -> Context = \parent nanoseconds -> Context.__with_timeout parent nanoseconds
 
-/// A child whose deadline is the given time of `Time.monotonic_ns`'s clock, or the parent's when
+/// A child whose deadline is the given time of `Time.mono`'s clock, or the parent's when
 /// that is earlier (Go's `context.WithDeadline`). A time that has passed cancels it at once.
 ///
 /// ```tsuzuri run=expired
@@ -117,7 +117,7 @@ def err :: ref Context -> Maybe<Error> = \context ->
 /// ```
 def is_done :: ref Context -> bool = \context -> Context.__err context != 0
 
-/// The deadline (a time of `Time.monotonic_ns`'s clock), if the context has one (Go's
+/// The deadline (a time of `Time.mono`'s clock), if the context has one (Go's
 /// `ctx.Deadline()`). A child inherits an earlier deadline of its parent.
 ///
 /// ```tsuzuri run=true

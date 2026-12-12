@@ -138,7 +138,7 @@ fn wildcards_and_type_variables_match_any_type() {
     );
     let text = stdout(&find(&root, &["--limit", "100", "'a -> 'a"]));
     assert!(
-        text.contains("exact   Char.to_ascii_upper :: own char -> char\n"),
+        text.contains("exact   Char.upper :: own char -> char\n"),
         "{text}"
     );
     let text = stdout(&find(&root, &["(ref 'a -> bool) -> ref ['a] -> i64"]));

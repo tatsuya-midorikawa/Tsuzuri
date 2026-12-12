@@ -8,12 +8,12 @@ fn all_code_units =
         assert (text.length == 1 && text[0] == number as i16u)
         let parsed: Maybe<char> = Parse.parse (ref text)
         assert (Maybe.get parsed == value)
-        let upper = Char.to_u16 (Char.to_ascii_upper value)
-        let lower = Char.to_u16 (Char.to_ascii_lower value)
+        let upper = Char.to_u16 (Char.upper value)
+        let lower = Char.to_u16 (Char.lower value)
         assert (upper == (if number >= 97 && number <= 122 then number - 32 else number) as i16u)
         assert (lower == (if number >= 65 && number <= 90 then number + 32 else number) as i16u)
-        assert (Char.is_ascii_digit value == (number >= 48 && number <= 57))
-        assert (Char.is_ascii_alphabetic value == ((number >= 65 && number <= 90) || (number >= 97 && number <= 122)))
+        assert (Char.is_digit value == (number >= 48 && number <= 57))
+        assert (Char.is_alpha value == ((number >= 65 && number <= 90) || (number >= 97 && number <= 122)))
         count = count + 1
     count
 
@@ -51,7 +51,7 @@ fn parse_characters =
 
 export def utf8_ascii :: bool
 fn utf8_ascii =
-    Utf8Char.to_ascii_upper u8'a' == u8'A' && Utf8Char.to_ascii_lower u8'Z' == u8'z' && Utf8Char.to_ascii_upper u8'\u{1F600}' == u8'\u{1F600}' && Utf8Char.is_ascii_digit u8'9' && Utf8Char.is_ascii_alphabetic u8'Z'
+    Utf8Char.upper u8'a' == u8'A' && Utf8Char.lower u8'Z' == u8'z' && Utf8Char.upper u8'\u{1F600}' == u8'\u{1F600}' && Utf8Char.is_digit u8'9' && Utf8Char.is_alpha u8'Z'
 
 export def trap_surrogate :: i32u
 fn trap_surrogate = Utf8Char.to_u32 (Utf8Char.of_u32_unchecked 55296i32u)

@@ -704,9 +704,9 @@ fn cross_links_the_os_runtime_with_microsoft_sdk_when_requested() {
     ));
     fs::create_dir(&root).unwrap();
     let source = "def main :: unit -> i32 = \\() ->
-    let! _a = File.read_text \"missing.txt\"
+    let! _a = File.reads \"missing.txt\"
     let! _b = Env.var \"PATH\"
-    let! _t = Time.monotonic_ns ()
+    let! _t = Time.mono ()
     let! _r = Random.bytes 8
     0
 ";

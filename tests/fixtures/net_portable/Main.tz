@@ -623,7 +623,7 @@ fn run_e23 sock_path = IO {
 	let! _ = Net.close_unix uc
 	let! _ = Net.close_unix us
 	let! _ = Net.close_unix_listener ul
-	let! _ = File.remove $"{sock_path}"
+	let! _ = File.rm $"{sock_path}"
 
 	// Brackets: with_unix_listener + with_unix_connection + with_unix_accepted
 	let p_inner = $"{sock_path}"
@@ -637,7 +637,7 @@ fn run_e23 sock_path = IO {
 					| Result.Error _ -> -1) (Net.read_unix s 1 (Maybe.Some 5000)))
 			return Result.get got_b
 		}))
-	let! _ = File.remove $"{sock_path}"
+	let! _ = File.rm $"{sock_path}"
 	let br_val = match Result.get br with | Result.Ok v -> v | Result.Error _ -> -1
 	let ru1_sum = if ru1_ok then ru1_acc + ru2_val else -1
 	do! say ("unix-ok: " + dup_kind + " " + (match pre_au with | Result.Error e -> failure_text e | Result.Ok _ -> "ok") + " " + unit_text wu1 + " " + to_string ru1_sum + " " + unit_text wu2 + " " + unit_text wu3 + " " + unit_text wu4 + " " + unit_text wu5 + " " + unit_text wu6 + " " + to_string (sum_of (ref ubuf)) + " " + unit_text shu + " " + count_text eof_u + " " + to_string br_val)
@@ -667,7 +667,7 @@ fn run_e26 files = IO {
 		let! _ = Net.close_listener listener
 		do! say ("tcp: " + count_text sent + " " + to_string got + " " + to_string (sum_of (ref buffer)) + " " + count_text stale)
 	let path = $"{files}/e26-fixture.sock"
-	let! _ = File.remove $"{path}"
+	let! _ = File.rm $"{path}"
 	let! ul_res = Net.bind_unix $"{path}"
 	let ul = Result.get ul_res
 	let! uc_res = Net.connect_unix $"{path}" (Maybe.Some 5000)
@@ -688,7 +688,7 @@ fn run_e26 files = IO {
 	let! _ = Net.close_unix uc
 	let! _ = Net.close_unix us
 	let! _ = Net.close_unix_listener ul
-	let! _ = File.remove $"{path}"
+	let! _ = File.rm $"{path}"
 	do! say ("unix: " + count_text sent_unix + " " + to_string ugot + " " + to_string (sum_of (ref ubuf)) + " " + closed_kind)
 }
 

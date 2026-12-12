@@ -98,7 +98,7 @@ def main :: unit -> i32 = \() ->
         let out = Channel.share lengths
         let path = $"file{i}.txt"
         tzroutine {
-            let! read = File.read_bytes path
+            let! read = File.read_all path
             Channel.send out (match read with
                 | Result.Ok bytes -> bytes.length
                 | Result.Error _ -> -1)

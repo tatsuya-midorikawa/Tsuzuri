@@ -135,5 +135,5 @@ Call std functions qualified, subject last: `Map.insert k v m`. Signatures: `tsu
 - `String`, `Utf8String`: `split`, `join`, `find`, `replace`, `sub`, `trim`. `Char`, `Unicode`.
 - `Maybe`, `Result`, `Seq` (lazy). `Map`, `Set` (ordered), `HashMap`, `HashSet`: `insert`, `get` or `contains`, `remove`, `iter`.
 - `Int` (`abs`, `min`, `checked_add`), `Math` (`sqrt`, `pi`), `BigInt`, `Random`.
-- `IO`, `File` (`read_text`, `write_text`), `Dir`, `Path`, `Env` (`args`), `Process`, `Time`, `Json`, `Regex`, `Format`, `Debug`.
+- `IO`, `File` (`reads`, `writes`), `Dir`, `Path`, `Env` (`args`), `Process`, `Time`, `Json`, `Regex`, `Format`, `Debug`.
 - `Routine`, `Parallel`, `Channel`, `Job`, `Atomic`, `Mutex`, `DataChannel`, `Rc`, `Arc`, `Arena`, `Owned`; `Test`, `Gen`, `Bench`.

@@ -57,8 +57,8 @@ function rejected(args, code, kind, options = {}) {
 }
 
 const PROBE = `def main :: unit -> i32 = \\() ->
-    let! directory = Env.current_dir ()
-    let! executable = Env.executable_path ()
+    let! directory = Env.cwd ()
+    let! executable = Env.exe ()
     do! IO.writeln (match directory with
         | Result.Ok text -> "cwd=" + text
         | Result.Error error -> Os.message (ref error))

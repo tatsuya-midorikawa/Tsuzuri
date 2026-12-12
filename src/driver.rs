@@ -4556,7 +4556,7 @@ fn build_complete_keyed(
         None => crate::runtime_cache::RuntimeSymbols::collect(&text),
     };
     let os_version_runtime = runtime_symbols.contains("tsuzuri_os_version");
-    // M15 D13: the part of the runtime behind `Env.executable_path` is compiled only into the programs that reach it.
+    // M15 D13: the part of the runtime behind `Env.exe` is compiled only into the programs that reach it.
     let executable_path_runtime = runtime_symbols.contains("tsuzuri_os_executable_path");
     // NC11: the mappings behind `TensorIO.open_mmap_npy` are compiled only into the programs that reach them.
     let map_runtime =

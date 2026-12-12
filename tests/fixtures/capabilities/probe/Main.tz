@@ -1,9 +1,9 @@
 extern "abs" def c_abs :: i32 -> i32
 
-def probe_file :: unit -> IO<Result<string, Os.Error>> = \() -> File.read_text "a.txt"
+def probe_file :: unit -> IO<Result<string, Os.Error>> = \() -> File.reads "a.txt"
 def probe_dir :: unit -> IO<Result<[string], Os.Error>> = \() -> Dir.walk "."
 def probe_env :: unit -> IO<Result<Maybe<string>, Os.Error>> = \() -> Env.var "HOME"
-def probe_time :: unit -> IO<Result<i64, Os.Error>> = \() -> Time.monotonic_ns ()
+def probe_time :: unit -> IO<Result<i64, Os.Error>> = \() -> Time.mono ()
 def probe_random :: unit -> IO<Result<i64u, Os.Error>> = \() -> Random.next_u64 ()
 def probe_stdio :: unit -> IO<unit> = \() -> IO.writeln "x"
 def probe_debug :: unit -> unit = \() -> Debug.print (ref "x")

@@ -101,7 +101,7 @@ fn wave n = new [Complex<f64>](n, \\i -> Complex.of (Math.sin ((i * i + 1) as f6
 
 def now :: unit -> IO<i64>
 fn now _ = IO {
-    let! stamp = Time.monotonic_ns ()
+    let! stamp = Time.mono ()
     return (match stamp with
         | Result.Ok value -> value
         | Result.Error _ -> 0)

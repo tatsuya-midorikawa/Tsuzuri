@@ -2743,11 +2743,11 @@ impl<'a> Checker<'a> {
                         end: field.span.end,
                         source: field.span.source,
                     };
-                    if let Some(renamed) = self.renamed_io_function(&spelled, field, whole) {
+                    if let Some(renamed) = self.renamed_std_function(&spelled, field, whole) {
                         // Recovery checks the new name with the module as written (`IO`,
-                        // `std::IO`), so that one analysis finds every old name. The new name is
-                        // the same function, so the function stays unpoisoned and `finish`
-                        // reports its other errors (E18 D1).
+                        // `std::IO`, `Dir`, `std::Dir`), so that one analysis finds every old
+                        // name. The new name is the same function, so the function stays
+                        // unpoisoned and `finish` reports its other errors (E18 D1, KS03).
                         if !self.recovering {
                             return Err(renamed);
                         }
@@ -14369,6 +14369,62 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The `E1040` of `spelled.field` (E17 / KS03) when `spelled` resolves to a standard library
+    /// module (bare or `std::`-qualified) and `field` is one of its renamed functions: `whole`
+    /// covers the qualified name, and the certain fix rewrites the function's name alone, keeping
+    /// the module, spaces, and comments as written. A user-defined module of the same name (e.g.
+    /// `Tools/Dir.tz`) resolves with `ModuleOrigin::User` and keeps its `E1002`.
+    pub(in crate::check) fn renamed_std_function(
+        &self,
+        spelled: &str,
+        field: &Ident,
+        whole: Span,
+    ) -> Option<Diagnostic> {
+        let resolved = self.names.module_path(self.module, spelled)?;
+        if self.names.origin(resolved) != ModuleOrigin::Std {
+            return None;
+        }
+        if resolved == "IO" {
+            return self.renamed_io_function(spelled, field, whole);
+        }
+        let name = renamed_std_function(resolved, &field.text)?;
+        Some(
+            Diagnostic::of(
+                DiagnosticKind::RenamedStdFunction,
+                format!("'{spelled}.{}' is now '{spelled}.{name}'", field.text),
+                whole,
+            )
+            .with_help(RENAMED_STD_HELP)
+            .fix(
+                format!("write '{spelled}.{name}'"),
+                crate::diagnostic::Applicability::Certain,
+                vec![crate::diagnostic::Edit {
+                    span: field.span,
+                    text: name.to_owned(),
+                }],
+            ),
+        )
+    }
+
+    /// Checks a `QualifiedFunction` ident (`Module.member` or `std::Module.member`) against
+    /// `renamed_std_function` (KS03).
+    fn renamed_qualified_function(&self, name: &Ident) -> Option<(Diagnostic, String)> {
+        let (spelled, member) = name.text.rsplit_once('.')?;
+        let member_span = Span {
+            start: name.span.end.saturating_sub(member.len()),
+            end: name.span.end,
+            source: name.span.source,
+        };
+        let field = Ident {
+            text: member.to_owned(),
+            span: member_span,
+            provenance: name.provenance,
+        };
+        let renamed = self.renamed_std_function(spelled, &field, name.span)?;
+        let replacement = format!("{spelled}.{}", renamed.fixes[0].edits[0].text);
+        Some((renamed, replacement))
+    }
+
     /// The `E1040` of `spelled.field` (E17) when `spelled` names the std module `IO` (`IO`,
     /// `std::IO`) and `field` is one of its renamed functions: `whole` covers the qualified name,
     /// and the certain fix rewrites the function's name alone, which keeps the module, the spaces
@@ -14381,7 +14437,9 @@ impl<'a> Checker<'a> {
         whole: Span,
     ) -> Option<Diagnostic> {
         let name = renamed_io_function(&field.text)?;
-        if self.names.module_path(self.module, spelled) != Some("IO") {
+        if self.names.module_path(self.module, spelled) != Some("IO")
+            || self.names.origin("IO") != ModuleOrigin::Std
+        {
             return None;
         }
         Some(
@@ -14455,6 +14513,17 @@ impl<'a> Checker<'a> {
         }
         if let Some(builtin) = qualified_builtin(&name.text) {
             return self.builtin(builtin, name.span);
+        }
+        if let Some((renamed, replacement)) = self.renamed_qualified_function(name) {
+            if !self.recovering {
+                return Err(renamed);
+            }
+            self.recovered.push(renamed);
+            return self.qualified_function(&Ident {
+                text: replacement,
+                span: name.span,
+                provenance: name.provenance,
+            });
         }
         let hint = self
             .names
@@ -14627,13 +14696,24 @@ impl<'a> Checker<'a> {
                         span,
                     ));
                 }
+                if let Some((renamed, replacement)) = self.renamed_qualified_function(ident) {
+                    if !self.recovering {
+                        return Err(renamed);
+                    }
+                    self.recovered.push(renamed);
+                    if let Some(path) = self.names.canonical(self.module, &replacement)
+                        && let Some(id) = self.names.function(self.module, &path, ident.span)?
+                    {
+                        return Ok(id);
+                    }
+                }
                 Err(Diagnostic::of(
                     DiagnosticKind::UnknownFunction,
                     format!("unknown function '{}'", ident.text),
                     ident.span,
                 ))
             }
-            ExprKind::Field(..) => {
+            ExprKind::Field(value, field) => {
                 if let Some(path) = self.value_path(callee) {
                     self.names.check_path(self.module, &path, callee.span)?;
                     if let Some(canonical) = self.names.canonical(self.module, &path) {
@@ -14662,6 +14742,25 @@ impl<'a> Checker<'a> {
                             format!("builtin '{path}' takes no explicit '::<...>' arguments"),
                             span,
                         ));
+                    }
+                    if let Some(module) = self.value_path(value) {
+                        let spelled = namespace_display(&module);
+                        if let Some(renamed) =
+                            self.renamed_std_function(&spelled, field, callee.span)
+                        {
+                            if !self.recovering {
+                                return Err(renamed);
+                            }
+                            let replacement =
+                                format!("{spelled}.{}", renamed.fixes[0].edits[0].text);
+                            self.recovered.push(renamed);
+                            if let Some(canonical) = self.names.canonical(self.module, &replacement)
+                                && let Some(id) =
+                                    self.names.function(self.module, &canonical, callee.span)?
+                            {
+                                return Ok(id);
+                            }
+                        }
                     }
                     return Err(Diagnostic::of(
                         DiagnosticKind::UnknownFunction,

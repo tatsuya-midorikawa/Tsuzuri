@@ -561,7 +561,7 @@ fn runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests() {
     fs::write(
         project.join("Gamma.tz"),
         format!(
-            "test \"reads marker\" =\n    let! res = File.read_text \"{}\"\n    match res with\n    | Ok _ -> assert true\n    | Error _ -> assert false\n",
+            "test \"reads marker\" =\n    let! res = File.reads \"{}\"\n    match res with\n    | Ok _ -> assert true\n    | Error _ -> assert false\n",
             marker.display()
         ),
     )

@@ -80,7 +80,7 @@ fn d4(root: &Path, allow: &str, grant: &str) -> PathBuf {
     write(
         root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.monotonic_ns ()\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n\ndef stamp :: unit -> IO<Result<i64, Os.Error>> = \\() -> Time.mono ()\n",
     );
     root.join("app")
 }
@@ -115,10 +115,10 @@ fn std_probe_matches_the_expected_sites() {
     let mut sites = root_sites(&project, &analysis);
     sites.sort_by_key(|(line, column, _, _)| (*line, *column));
     let expected = [
-        (3, 65, "File.read_text", Fs),
+        (3, 65, "File.reads", Fs),
         (4, 66, "Dir.walk", Fs),
         (5, 71, "Env.var", Env),
-        (6, 62, "Time.monotonic_ns", Time),
+        (6, 62, "Time.mono", Time),
         (7, 65, "Random.next_u64", Random),
         (8, 46, "IO.writeln", Stdio),
         (9, 42, "Debug.print", Stdio),
@@ -367,7 +367,7 @@ fn policy_off_costs_nothing_and_changes_nothing() {
     write(
         &root,
         "fscache/Cache.tz",
-        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.read_text path\n",
+        "def load :: own string -> IO<Result<string, Os.Error>> = \\path -> File.reads path\n",
     );
     let project = Project::load(&root.join("app")).unwrap();
     let policy = project.capabilities.as_ref().unwrap();
@@ -403,7 +403,7 @@ fn root_allow_denies_the_root_itself() {
     write(
         &root,
         "app/Main.tz",
-        "def main :: unit -> i32 = \\() ->\n    let! _t = File.read_text \"notes.txt\"\n    0\n",
+        "def main :: unit -> i32 = \\() ->\n    let! _t = File.reads \"notes.txt\"\n    0\n",
     );
     let errors = check_errors(&root.join("app"));
     let [error] = errors.as_slice() else {
@@ -413,7 +413,7 @@ fn root_allow_denies_the_root_itself() {
     assert_eq!(error.kind, Some("capability_denied"));
     assert_eq!(
         error.message,
-        "the root package may not use capability 'fs' ('File.read_text'); add \"fs\" to allow in [capabilities]"
+        "the root package may not use capability 'fs' ('File.reads'); add \"fs\" to allow in [capabilities]"
     );
     let output = tsuzuri(&["check", "app"], &root);
     assert_eq!(output.status.code(), Some(1));
@@ -477,8 +477,8 @@ fn dependency_grant_is_cut_by_the_root_allow() {
     assert_eq!(
         messages,
         [
-            "package 'fscache' may not use capability 'fs' ('File.read_text'); the root [capabilities] allow does not list \"fs\"",
-            "package 'fscache' may not use capability 'time' ('Time.monotonic_ns'); the root [capabilities] allow does not list \"time\"",
+            "package 'fscache' may not use capability 'fs' ('File.reads'); the root [capabilities] allow does not list \"fs\"",
+            "package 'fscache' may not use capability 'time' ('Time.mono'); the root [capabilities] allow does not list \"time\"",
         ]
     );
     // Appendix C.1, example 1, and its variant: the root allows `time`, the entry does not.
@@ -491,7 +491,7 @@ fn dependency_grant_is_cut_by_the_root_allow() {
     assert_eq!(
         messages,
         [
-            "package 'fscache' may not use capability 'time' ('Time.monotonic_ns'); the root [capabilities] allow does not list \"time\""
+            "package 'fscache' may not use capability 'time' ('Time.mono'); the root [capabilities] allow does not list \"time\""
         ]
     );
     let app = d4(
@@ -506,7 +506,7 @@ fn dependency_grant_is_cut_by_the_root_allow() {
     assert_eq!(
         messages,
         [
-            "package 'fscache' may not use capability 'time' ('Time.monotonic_ns'); grant it with capabilities = [\"time\"] in the entry of 'fscache' in 'app'"
+            "package 'fscache' may not use capability 'time' ('Time.mono'); grant it with capabilities = [\"time\"] in the entry of 'fscache' in 'app'"
         ]
     );
     let app = d4(

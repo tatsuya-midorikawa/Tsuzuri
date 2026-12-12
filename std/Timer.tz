@@ -7,7 +7,7 @@ instance Drop<Timer> {
     fn drop timer = Timer.__free timer
 }
 
-/// A timer that sends the time (`Time.monotonic_ns`'s clock) to its channel once, the given
+/// A timer that sends the time (`Time.mono`'s clock) to its channel once, the given
 /// nanoseconds from now (Go's `time.NewTimer`).
 ///
 /// ```tsuzuri run=fired

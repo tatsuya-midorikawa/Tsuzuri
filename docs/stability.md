@@ -98,6 +98,7 @@ Tsuzuri コンパイラおよび言語仕様は、Edition 制を廃止し、`mai
 - **Windows の `def main :: Array<string> -> i32` と `Env.args` のコマンドライン分割の UCRT 準拠（W33）**: Windows の実行ファイルが `GetCommandLineW()` を分割する規則を、UCRT（Visual Studio 2008 以降の `wmain` の `argv[1..]`）と同じ規則にしました。`"` の直前のバックスラッシュ（`\"` など）と引用中の `""`、および先頭の空白の扱いが変わり、`"C:\dir\"` は以前は `C:\dir\` でしたが、UCRT と同じく `C:\dir"` になります（末尾にバックスラッシュを含むパスを引用符で囲む場合は `"C:\dir\\"` または `"C:\dir"` と指定してください）。生成される LLVM IR は変わりません。
 - **標準ライブラリの予約モジュール `Com` と `extern interface` 構文の追加（W25）**: `Com` を標準ライブラリの予約モジュール名として追加しました。同名の利用者モジュール `Com.tz` は `E1011` となるため改名が必要です。あわせて、`extern` 直後の文脈キーワード `interface`（COM インターフェース宣言）を追加しました。これまで構文エラーであった位置でのみ有効となるため、既存ソースの意味は変化しません。
 - **Windows MSVC バイナリの CET 互換・Control Flow Guard 既定有効化（W30）**: Windows x64 MSVC でリンクする実行ファイルと共有ライブラリに `/CETCOMPAT`（ハードウェア CET シャドウスタック互換）を、Windows MSVC（x64・Arm64）の実行ファイル・共有ライブラリ・オブジェクト・LLVM IR に Control Flow Guard の関数表（`cfguard` フラグ `1` と `/guard:cf`）を既定で付与しました。独自のアセンブリ製スタック切替を持つ C コードを `--link` する場合は `--cet-compat off`、CFG を無効化する場合は `--cf-guard off` を指定してください。POSIX・WebAssembly・同梱 MinGW ツールチェーンの既定出力は変化しません。
+- **標準ライブラリ関数名のシンプル化と重複排除（KS03〜KS06 / D-70）**: 標準ライブラリの公開関数名を、C 標準ライブラリ流の簡潔な語彙かつモジュール名との意味重複がない名称へ段階的に改名します（KS03 では `Dir`・`File`・`Path`・`Env`・`Time`・`Char`・`Utf8Char` の 32 関数を改名）。引数順序（D-59）・型シグネチャ・エラー条件・権限分類・公開ホスト ABI（`tsuzuri_os_*` 等）および組み込み `Time.sleep` の意味論は不変です。旧関数名は `E1040`（`renamed_std_function`）として診断され、`Applicability::Certain` の修正案により `tsuzuri fix` 1 ラウンドで自動移行できます。
 
 ## 公開 API の差分
 

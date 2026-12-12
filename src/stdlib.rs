@@ -1065,7 +1065,7 @@ mod tests {
         assert_eq!(loaded("let b = 99I"), ["BigInt"]);
         assert_eq!(loaded("let b = 0xFFI"), ["BigInt"]);
         assert_eq!(loaded("let b = 0b101I"), ["BigInt"]);
-        assert_eq!(loaded("Dir.list \".\""), ["Dir", "Path"]);
+        assert_eq!(loaded("Dir.ls \".\""), ["Dir", "Path"]);
         assert_eq!(loaded("Env.var \"HOME\""), ["Env"]);
         assert_eq!(loaded("Process.run \"ls\" [] []"), ["Process"]);
         assert_eq!(loaded("Time.after 10"), ["Channel"]);

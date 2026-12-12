@@ -7,11 +7,11 @@
 | 規模 | M |
 | 依存 | KS02 |
 | 後続 | KS04 |
-| 状態 | todo |
-| 起票 | 2026-12-11（[GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
+| 状態 | done |
+| 起票 | 2026-12-11（[GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)。HEAD `434b917f` で確認） |
 | 承認 | 承認済み（2026-12-11、D-70。改名一覧および `docs/stability.md` の「既知の例外」扱いを承認） |
 | 改善する劣位 | `File.metadata`・`Env.executable_path`・`Time.monotonic_ns`・`Char.is_ascii_alphabetic` のように説明語が長い関数名が多く、また POSIX 名をそのまま持ち込むと `Dir.mkdir` のようにモジュール名と意味が重複する |
-| 手本にする既存実装 | [E17](_completed/E17-io-function-names.md)（`src/check/checker_expr.rs` の `renamed_io_function`、`src/diagnostic_kinds.rs`、`src/explain/codes/E1040.md`、`tests/removed_features.rs`、`tests/fixtures/capabilities/std-table.txt`） |
+| 手本にする既存実装 | [E17](E17-io-function-names.md)（`src/check/checker_expr.rs` の `renamed_io_function`、`src/diagnostic_kinds.rs`、`src/explain/codes/E1040.md`、`tests/removed_features.rs`、`tests/fixtures/capabilities/std-table.txt`） |
 | 主な影響ファイル | `std/Dir.tz`, `std/File.tz`, `std/Path.tz`, `std/Env.tz`, `std/Time.tz`, `std/Char.tz`, `std/Utf8Char.tz`, `src/diagnostic_kinds.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/explain/codes/E1040.md`, `tests/removed_features.rs`, `tests/fixtures/capabilities/std-table.txt`, `tests/capabilities.rs`, `tests/os.mjs`, `docs/stability.md`, `docs/language/01-overview-and-declarations.md`, `docs/language/02-io-trap-debug-test.md`, `docs/language/07-diagnostics.md`, `docs/language.md`, `guide/language.md`, `README.md`, `_features/GUIDE.md` |
 
 ## 実装者向け早見
@@ -20,7 +20,7 @@
    - 既存の `IO` 専用改名診断（E17）を一般化し、任意の `std` モジュールの関数改名を `E1040`（新しい kind `renamed_std_function`）＋ `tsuzuri fix`（`Applicability::Certain`）で 1 ラウンド自動置換できる共通テーブル `renamed_std_function(module, name)` を実装する。
    - コンパイラ内部（`src/`）に専用フックを持たない 7 モジュール（`Dir`, `File`, `Path`, `Env`, `Time`, `Char`, `Utf8Char`）の計 32 関数を、C / POSIX 風の簡潔な語彙かつモジュール名との意味重複ゼロの名前へ改名する。
 2. **触ってはいけない**: 各関数の引数順序（D-59）、型シグネチャ、エラー条件、権限導出の種別（`fs`, `env`, `time`）、内部組み込み `Os.__*`、ホスト C ランタイム関数名 `tsuzuri_os_*`、組み込み `Time.sleep`（tzroutine ナノ秒待機）。
-3. **最初に読む**: ① [GUIDE D-70](GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② [E17](_completed/E17-io-function-names.md)、③ `src/check/checker_expr.rs`（14335〜14385 行の `renamed_io_function`）と `tests/removed_features.rs`。
+3. **最初に読む**: ① [GUIDE D-70](../GUIDE.md#d-70-linux-kernel-coding-style-準拠と標準ライブラリ関数名のシンプル化重複排除ks01ks06)、② [E17](E17-io-function-names.md)、③ `src/check/checker_expr.rs`（14335〜14385 行の `renamed_io_function`）と `tests/removed_features.rs`。
 4. **完了の見分け方**: リポジトリ全体（`_features/_completed/`・`_specs/`・`E1040` テストと説明を除く）に旧 32 関数名の参照が 0 件になり、`tsuzuri fix` が旧名を 1 ラウンドで新名へ書き換え、T2・`tests/os.mjs`・`check-pr-ready.mjs` がすべて通る。
 
 ## 目的
@@ -133,10 +133,21 @@
 
 ## 受け入れ条件
 
-- [ ] 7 モジュール 32 関数が仕様 1 の新名で動作し、旧名は `E1040` + `tsuzuri fix` で自動移行できる。
-- [ ] `Dir.mkdir` のようなモジュール名重複が一切ない。
-- [ ] `Utf8Char` / `Char` の新名関数が `const` 初期化式で引き続き評価できる。
-- [ ] T2 全テスト、`tests/os.mjs`、`tsuzuri test --doc std`、`check-guide.mjs`、`check-pr-ready.mjs` が通過する。
+- [x] 7 モジュール 32 関数が仕様 1 の新名で動作し、旧名は `E1040` + `tsuzuri fix` で自動移行できる。
+- [x] `Dir.mkdir` のようなモジュール名重複が一切ない。
+- [x] `Utf8Char` / `Char` の新名関数が `const` 初期化式で引き続き評価できる。
+- [x] T2 全テスト、`tests/os.mjs`、`tsuzuri test --doc std`、`check-guide.mjs`、`check-pr-ready.mjs` が通過する（共有ホットスポット合成 `gen-docs.mjs`・`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_features/GUIDE.md` および `Tsuzuri-Reference` 同期はバッチトレイン Phase 2 統合で実施）。
+
+## 検証結果（2026-12-12）
+
+- `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: すべて警告 0 で通過。
+- `cargo nextest run`: `suite_frontend`・`suite_types`・`suite_tooling`（`docs/language.md` 合成待ちの `explain::the_docs_list_every_kind` 1 件を除き全通過）、関連テスト 247/247（`std_argument_order`, `std_examples`, `std_tags`, `os_api`, `net_api`, `timers`, `const_eval`, `chars`, `windows`, `effects_*`, `audit`, `find`, `kg_std`）および `removed_features` 5 新規 KS03 テスト全通過。
+- `target/debug/tsuzuri test --doc std`: 1,884 passed, 0 failed。
+- `node tests/os.mjs target/debug/tsuzuri`: native・wasm32（`-O0`/`-O3`）全通過。
+- `node tests/tensor_io.mjs target/debug/tsuzuri`: 347 checks 全通過（native・WASI, `-O0`/`-O3`）。
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`: 9 checked examples, 17 native runs, 2 test projects 全通過。
+- `node scripts/conformance.mjs target/debug/tsuzuri`: 283/283 passed。
+- `src/explain/codes/E1040.md`: 1,245 文字（上限 1,500 文字以内）。
 
 ## 落とし穴
 

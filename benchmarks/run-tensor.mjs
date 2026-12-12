@@ -43,7 +43,7 @@ function execute(program, programArgs, env = process.env) {
 
 const tzMain = `def now_ns :: unit -> i64
 fn now_ns _ =
-    let! t = Time.monotonic_ns ()
+    let! t = Time.mono ()
     Result.get t
 
 def emit_sample :: i64 -> i64 -> i64 -> unit

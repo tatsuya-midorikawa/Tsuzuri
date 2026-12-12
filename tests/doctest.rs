@@ -378,7 +378,7 @@ fn rejected_option_combinations_exit_with_2() {
 #[test]
 fn examples_obey_the_capability_policy_of_their_package() {
     // E15: an example is code of the package, so `[capabilities]` binds it as it binds `check`.
-    let source = "/// One.\n///\n/// ```tsuzuri\n/// let _text = File.read_text \"notes.txt\"\n/// ```\n///\n/// ```tsuzuri fails=E1036\n/// let _text = File.read_text \"notes.txt\"\n/// ```\ndef one :: i64 = 1\n";
+    let source = "/// One.\n///\n/// ```tsuzuri\n/// let _text = File.reads \"notes.txt\"\n/// ```\n///\n/// ```tsuzuri fails=E1036\n/// let _text = File.reads \"notes.txt\"\n/// ```\ndef one :: i64 = 1\n";
     let package = Package::new(
         "capabilities",
         &[
