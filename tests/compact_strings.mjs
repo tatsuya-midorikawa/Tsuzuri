@@ -213,10 +213,146 @@ int main(void) {
   console.log(`compact strings imports: ${builds} builds give the host the same units, and a caught overflow leaves no widened copy`);
 }
 
+// PM16: C ABI export/import round-trip across SSO boundaries (0, 1, 6, 7, 8, 14, 15, 16) plus
+// zero-allocation counting-allocator proof for <=15B ASCII & <=7-unit UTF-16 churn on native compact.
+function ssoCAbiAndZeroAlloc() {
+  const project = join(scratch, "sso_abi");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, "Main.tz"), `
+export def make_latin1 :: own i64 -> string
+fn make_latin1 n =
+    let base = "0123456789abcdef0123"
+    match String.slice 0 n (ref base) with
+    | Some s -> s
+    | None -> ""
+
+export def make_utf16 :: own i64 -> string
+fn make_utf16 n =
+    let base = "\\u3042\\u3044\\u3046\\u3048\\u304a\\u304b\\u304d\\u304f"
+    match String.slice 0 n (ref base) with
+    | Some s -> s
+    | None -> ""
+
+extern "pm16_empty_owned_string" def pm16_empty_owned_string :: unit -> string
+
+export def append_empty_extern :: own i64 -> string
+fn append_empty_extern long =
+    let suffix = if long != 0 then "0123456789abcdef_long" else "abc"
+    pm16_empty_owned_string () + suffix
+
+export def roundtrip :: ref string -> string
+fn roundtrip s = clone_string s
+
+export def short_churn :: own i64 -> i64
+fn short_churn k =
+    let base = "0123456789abcdef_0123456789abcdef"
+    let base_u16 = "\\u3042\\u3044\\u3046\\u3048\\u304a\\u304b\\u304d\\u304f\\u3051"
+    let a = match String.slice 0 15 (ref base) with | Some s -> s | None -> ""
+    let b = clone_string (ref a)
+    let c = match String.slice 0 7 (ref base_u16) with | Some s -> s | None -> ""
+    let d = clone_string (ref c)
+    let n = to_string (k + 12345)
+    let p: Maybe<i64> = Parse.parse (ref n)
+    (if a == b && c == d then 1 else 0) + a.length + c.length + Maybe.default_value 0 p
+`);
+  const header = join(scratch, "sso_abi.h");
+  execute(compiler, ["build", project, "--emit", "header", "--allocator", "counting", "-o", header]);
+  const host = join(scratch, "sso_abi.c");
+  writeFileSync(host, `#include <stdint.h>
+#include <stdio.h>
+#include "sso_abi.h"
+static const char ascii[] = "0123456789abcdef0123";
+static const uint16_t wide[] = { 0x3042, 0x3044, 0x3046, 0x3048, 0x304A, 0x304B, 0x304D, 0x304F };
+void pm16_empty_owned_string(tsuzuri_string_buffer *out) {
+    out->ptr = (uint16_t *)tsuzuri_alloc(2);
+    out->len = 0;
+}
+int main(void) {
+    tsuzuri_allocation_stats stats;
+    int64_t l1_lens[] = { 0, 1, 6, 7, 8, 14, 15, 16 };
+    for (size_t i = 0; i < sizeof l1_lens / sizeof l1_lens[0]; ++i) {
+        int64_t n = l1_lens[i];
+        tsuzuri_string_buffer out = { 0, 0 };
+        tz_make_latin1(&out, n);
+        if (out.len != n) { printf("BAD_L1_LEN %lld %lld\\n", (long long)n, (long long)out.len); return 1; }
+        for (int64_t j = 0; j < n; ++j) {
+            if (out.ptr[j] != (uint16_t)(unsigned char)ascii[j]) { printf("BAD_L1_CHAR %lld %lld\\n", (long long)n, (long long)j); return 1; }
+        }
+        tsuzuri_string_buffer rt = { 0, 0 };
+        tz_roundtrip(&rt, out.ptr, out.len);
+        if (rt.len != n) { printf("BAD_RT_L1 %lld\\n", (long long)n); return 1; }
+        for (int64_t j = 0; j < n; ++j) {
+            if (rt.ptr[j] != out.ptr[j]) { printf("BAD_RT_L1_CHAR %lld %lld\\n", (long long)n, (long long)j); return 1; }
+        }
+        tsuzuri_free(rt.ptr);
+        tsuzuri_free(out.ptr);
+        tsuzuri_alloc_stats(&stats);
+        if (stats.live_bytes != 0 || stats.allocations != stats.frees) { printf("LEAK_L1 %lld\\n", (long long)n); return 1; }
+    }
+    int64_t u16_lens[] = { 0, 1, 6, 7, 8 };
+    for (size_t i = 0; i < sizeof u16_lens / sizeof u16_lens[0]; ++i) {
+        int64_t n = u16_lens[i];
+        tsuzuri_string_buffer out = { 0, 0 };
+        tz_make_utf16(&out, n);
+        if (out.len != n) { printf("BAD_U16_LEN %lld %lld\\n", (long long)n, (long long)out.len); return 1; }
+        for (int64_t j = 0; j < n; ++j) {
+            if (out.ptr[j] != wide[j]) { printf("BAD_U16_CHAR %lld %lld\\n", (long long)n, (long long)j); return 1; }
+        }
+        tsuzuri_string_buffer rt = { 0, 0 };
+        tz_roundtrip(&rt, out.ptr, out.len);
+        if (rt.len != n) { printf("BAD_RT_U16 %lld\\n", (long long)n); return 1; }
+        tsuzuri_free(rt.ptr);
+        tsuzuri_free(out.ptr);
+        tsuzuri_alloc_stats(&stats);
+        if (stats.live_bytes != 0 || stats.allocations != stats.frees) { printf("LEAK_U16 %lld\\n", (long long)n); return 1; }
+    }
+    for (int64_t mode = 0; mode < 2; ++mode) {
+        tsuzuri_string_buffer app = { 0, 0 };
+        tz_append_empty_extern(&app, mode);
+        int64_t expected_len = mode ? 21 : 3;
+        if (app.len != expected_len) { printf("BAD_EXT_APP_LEN %lld %lld\\n", (long long)mode, (long long)app.len); return 1; }
+        tsuzuri_free(app.ptr);
+        tsuzuri_alloc_stats(&stats);
+        if (stats.live_bytes != 0 || stats.allocations != stats.frees) {
+            printf("LEAK_EXT_APP %lld live=%llu allocs=%llu frees=%llu\\n", (long long)mode, (unsigned long long)stats.live_bytes, (unsigned long long)stats.allocations, (unsigned long long)stats.frees);
+            return 1;
+        }
+    }
+    tsuzuri_alloc_stats(&stats);
+    uint64_t before_allocs = stats.allocations;
+    int64_t churn = tz_short_churn(77);
+    tsuzuri_alloc_stats(&stats);
+    if (churn != 1 + 15 + 7 + 77 + 12345 || stats.live_bytes != 0 || stats.allocations != stats.frees) {
+        printf("BAD_CHURN %lld live=%llu\\n", (long long)churn, (unsigned long long)stats.live_bytes);
+        return 1;
+    }
+    printf("ok %llu\\n", (unsigned long long)(stats.allocations - before_allocs));
+    return 0;
+}
+`);
+  for (const form of ["utf16", "compact"]) {
+    for (const optimization of [0, 3]) {
+      const label = `${form}-O${optimization}`;
+      const object = join(scratch, `sso-abi-${label}.o`);
+      execute(compiler, ["build", project, "--emit", "object", "--allocator", "counting", `-O${optimization}`, "--no-cache", "-o", object], { env: { TSUZURI_STRINGS: form } });
+      const binary = join(scratch, `sso-abi-${label}`);
+      execute(clang, ["-std=c11", "-O1", `-I${scratch}`, host, object, "-lm", "-o", binary]);
+      const out = execute(binary, []).stdout.trim();
+      assert.ok(out.startsWith("ok "), `sso abi ${label}: ${out}`);
+      const churnAllocs = Number(out.slice(3));
+      if (form === "compact") {
+        assert.equal(churnAllocs, 0, `PM16 SSO short_churn must do 0 heap allocations (${label}): got ${churnAllocs}`);
+      }
+    }
+  }
+  console.log("compact strings sso abi: C ABI round-trip (0..16) and 0-alloc native SSO verified at -O0 and -O3");
+}
+
 try {
   // The sections that need no matrix come first: they are short and fail fast.
   limits();
   imports();
+  ssoCAbiAndZeroAlloc();
   const builds = [];
   for (const form of ["utf16", "compact"]) {
     for (const optimization of [0, 3]) {

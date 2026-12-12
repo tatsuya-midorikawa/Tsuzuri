@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PR05](PR05-utf-simd.md), [PM03](PM03-compact-strings.md), [PR12](PR12-flat-array-slice-memcpy-and-memcmp.md), ([PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md)) |
 | 後続 | – |
-| 関連 | [PM16](../PM16-inline-small-string-optimization.md) |
+| 関連 | [PM16](PM16-inline-small-string-optimization.md) |
 | 状態 | done |
 | 起票 | 2026-12-12（`std/String.tz` の `split` / `replace` / `join` および `Vec.to_array` 実装監査に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（公開 API シグネチャ・空セパレータ挙動・境界条件を一切変更しない内部高速化） |

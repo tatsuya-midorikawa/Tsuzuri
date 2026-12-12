@@ -1439,8 +1439,8 @@ impl FunctionEmitter<'_, '_> {
     fn free_copies(&mut self, copies: &[(String, Option<String>)]) {
         for (copy, word) in copies {
             if let Some(word) = word {
-                let latin1 = self.string_is_latin1(word);
-                let target = self.value(format!("select i1 {latin1}, ptr {copy}, ptr null"));
+                let copied = self.string_needs_utf16_copy(word);
+                let target = self.value(format!("select i1 {copied}, ptr {copy}, ptr null"));
                 self.instruction(format!("call void @tz.free(ptr {target})"));
             } else {
                 self.instruction(format!("call void @tz.free(ptr {copy})"));

@@ -194,7 +194,7 @@ impl FunctionEmitter<'_, '_> {
                 words.push(self.value(format!("or i64 {}, {}", piece.length, strings::LATIN1)));
                 counts.push(piece.length.clone());
             } else {
-                counts.push(self.value(format!("and i64 {}, {}", piece.length, strings::MASK)));
+                counts.push(self.string_count(&Type::String, &piece.length));
                 words.push(piece.length.clone());
             }
         }
@@ -243,10 +243,50 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
         }
-        let allocated = self.value(format!(
-            "call %tz.string @tz.format.allocate(i64 {total}, i1 {wide})"
-        ));
-        let output = self.value(format!("extractvalue %tz.string {allocated}, 0"));
+        let (allocated, output, sso_out) = if self.uses_sso() {
+            let out_slot = self.fresh();
+            self.allocas
+                .push(format!("{out_slot} = alloca %tz.string, align 8"));
+            let max_inl = self.value(format!(
+                "select i1 {wide}, i64 {}, i64 {}",
+                strings::INLINE_UTF16_MAX,
+                strings::INLINE_LATIN1_MAX
+            ));
+            let nonempty = self.value(format!("icmp ne i64 {total}, 0"));
+            let fits_inl = self.value(format!("icmp ule i64 {total}, {max_inl}"));
+            let use_inl = self.value(format!("and i1 {nonempty}, {fits_inl}"));
+            let alloc_inl = self.label();
+            let alloc_heap = self.label();
+            let alloc_done = self.label();
+            self.branch(&use_inl, &alloc_inl, &alloc_heap);
+            self.begin(&alloc_inl);
+            self.instruction(format!(
+                "store %tz.string zeroinitializer, ptr {out_slot}, align 8"
+            ));
+            let inl_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_heap);
+            let heap_alloc = self.value(format!(
+                "call %tz.string @tz.format.allocate(i64 {total}, i1 {wide})"
+            ));
+            let heap_out = self.value(format!("extractvalue %tz.string {heap_alloc}, 0"));
+            let heap_end = self.block.clone();
+            self.jump(&alloc_done);
+            self.begin(&alloc_done);
+            let alloc_phi = self.value(format!(
+                "phi %tz.string [ zeroinitializer, %{inl_end} ], [ {heap_alloc}, %{heap_end} ]"
+            ));
+            let out_phi = self.value(format!(
+                "phi ptr [ {out_slot}, %{inl_end} ], [ {heap_out}, %{heap_end} ]"
+            ));
+            (alloc_phi, out_phi, Some((use_inl, out_slot)))
+        } else {
+            let allocated = self.value(format!(
+                "call %tz.string @tz.format.allocate(i64 {total}, i1 {wide})"
+            ));
+            let output = self.value(format!("extractvalue %tz.string {allocated}, 0"));
+            (allocated, output, None)
+        };
         let mut offset = "0".to_string();
         for (index, text) in interpolation.texts.iter().enumerate() {
             if !text.is_empty() {
@@ -281,7 +321,27 @@ impl FunctionEmitter<'_, '_> {
             }
         }
         self.release_operands(cleanup);
-        allocated
+        if let Some((use_inl, out_slot)) = sso_out {
+            let pack_inl = self.label();
+            let done_out = self.label();
+            let heap_from = self.block.clone();
+            self.branch(&use_inl, &pack_inl, &done_out);
+            self.begin(&pack_inl);
+            let len8 = self.value(format!("trunc i64 {total} to i8"));
+            let tag_base = self.value(format!("select i1 {wide}, i8 32, i8 96"));
+            let tag = self.value(format!("or i8 {len8}, {tag_base}"));
+            let tag_ptr = self.value(format!("getelementptr inbounds i8, ptr {out_slot}, i64 15"));
+            self.instruction(format!("store i8 {tag}, ptr {tag_ptr}, align 1"));
+            let packed = self.value(format!("load %tz.string, ptr {out_slot}, align 8"));
+            let inl_from = self.block.clone();
+            self.jump(&done_out);
+            self.begin(&done_out);
+            self.value(format!(
+                "phi %tz.string [ {packed}, %{inl_from} ], [ {allocated}, %{heap_from} ]"
+            ))
+        } else {
+            allocated
+        }
     }
 
     /// `write_fill` for a result that `wide` says is UTF-16 or Latin-1.
@@ -358,14 +418,24 @@ impl FunctionEmitter<'_, '_> {
             .is_some_and(|spec| spec.plus || spec.precision.is_some() || spec.kind.is_some());
         let mut piece = if !formatted && *inner == text {
             let ty = self.ty(&text);
-            let value = if hole.operand.ty.is_descriptor_ref() {
-                operand
+            let (value, data, length) = if hole.operand.ty.is_descriptor_ref() {
+                let length = self.value(format!("extractvalue {ty} {operand}, 1"));
+                let data = self.string_data(&text, &operand, &length);
+                (operand, data, length)
             } else {
-                self.value(format!("load {ty}, ptr {operand}"))
+                let value = self.value(format!("load {ty}, ptr {operand}"));
+                let length = self.value(format!("extractvalue {ty} {value}, 1"));
+                let data = if text == Type::String {
+                    self.string_data_from_ptr(&operand, &value, &length)
+                } else {
+                    self.value(format!("extractvalue {ty} {value}, 0"))
+                };
+                (value, data, length)
             };
+            let _ = value;
             Piece {
-                data: self.value(format!("extractvalue {ty} {value}, 0")),
-                length: self.value(format!("extractvalue {ty} {value}, 1")),
+                data,
+                length,
                 owned: None,
                 ascii: false,
                 pad: None,
@@ -503,8 +573,8 @@ impl FunctionEmitter<'_, '_> {
 
     /// The text of a `Display.display` result in the encoding of the result.
     fn shown_piece(&mut self, shown: String, utf8: bool) -> Piece {
-        let data = self.value(format!("extractvalue %tz.string {shown}, 0"));
         let length = self.value(format!("extractvalue %tz.string {shown}, 1"));
+        let data = self.string_data(&Type::String, &shown, &length);
         if !utf8 {
             return Piece {
                 data,
@@ -644,15 +714,19 @@ impl FunctionEmitter<'_, '_> {
                 } else {
                     self.value(format!("load {}, ptr %arg0", self.ty(ty)))
                 };
-                let mut data = self.value(format!("extractvalue {} {text}, 0", self.ty(ty)));
                 let mut length = self.value(format!("extractvalue {} {text}, 1", self.ty(ty)));
+                let mut data = if *ty == Type::String {
+                    self.string_data_from_ptr("%arg0", &text, &length)
+                } else {
+                    self.value(format!("extractvalue {} {text}, 0", self.ty(ty)))
+                };
                 if *ty == Type::Utf8String {
                     let decoded = self.value(format!(
                         "call %tz.string @tz.string.from_valid_utf8(ptr {data}, i64 {length})"
                     ));
-                    data = self.value(format!("extractvalue %tz.string {decoded}, 0"));
                     length = self.value(format!("extractvalue %tz.string {decoded}, 1"));
-                    temporary = Some(data.clone());
+                    data = self.string_data(&Type::String, &decoded, &length);
+                    temporary = Some(decoded);
                 }
                 (data, length, usize::from(*ty == Type::Utf8String))
             }
@@ -682,8 +756,8 @@ impl FunctionEmitter<'_, '_> {
         let result = self.value(format!(
             "call %tz.string @tz.display.quote(ptr {data}, i64 {length}, i32 {kind})"
         ));
-        if let Some(data) = temporary {
-            self.instruction(format!("call void @tz.free(ptr {data})"));
+        if let Some(decoded) = temporary {
+            self.drop_value(&Type::String, &decoded);
         }
         result
     }

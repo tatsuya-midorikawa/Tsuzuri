@@ -1,11 +1,11 @@
-; PM03: the display functions for `TSUZURI_STRINGS=compact`; see src/runtime/string_compact.ll. The
-; UTF-16 originals are renamed to `<name>.utf16` when this file is appended.
+; PM03 / PM16: the display functions for `TSUZURI_STRINGS=compact` with inline SSO support.
 
-; The same text as the UTF-16 join, written as a Latin-1 string, when every part is Latin-1 or empty.
-; When a part is UTF-16, the Latin-1 parts, which the call owns like all of them, are widened in
-; place and the UTF-16 join takes over.
+; The same text as the UTF-16 join, written as a Latin-1 string (inline SSO when <= 15 bytes on
+; 64-bit targets), when every part is Latin-1 or empty. When a part is UTF-16, all parts are
+; materialized as heap UTF-16 via `@tz.string.to_utf16` and the UTF-16 join takes over.
 define internal %tz.string @tz.display.join(%tz.array %parts, i32 %kind) nounwind {
 entry:
+  %out_slot = alloca %tz.string, align 8
   %data = extractvalue %tz.array %parts, 0
   %length = extractvalue %tz.array %parts, 1
   %tuple = icmp eq i32 %kind, 0
@@ -29,7 +29,7 @@ size_body:
   %size_utf16 = and i1 %size_plain, %size_full
   br i1 %size_utf16, label %widen, label %size_check
 size_check:
-  %size_length = and i64 %size_word, 4611686018427387903
+  %size_length = call i64 @tz.string.word_count(i64 %size_word)
   %first = icmp eq i64 %size_index, 0
   %separator = select i1 %first, i64 0, i64 2
   %available = sub i64 9007199254740991, %total
@@ -63,8 +63,20 @@ delegate:
   %legacy = call %tz.string @tz.display.join.utf16(%tz.array %parts, i32 %kind)
   ret %tz.string %legacy
 allocate:
-  %result = call %tz.string @tz.string.allocate_latin1(i64 %total)
-  %output = extractvalue %tz.string %result, 0
+  %sso = call i1 @tz.string.sso_enabled()
+  %small = icmp ule i64 %total, 15
+  %use_inline = and i1 %sso, %small
+  br i1 %use_inline, label %alloc_inline, label %alloc_heap
+alloc_inline:
+  store %tz.string zeroinitializer, ptr %out_slot, align 8
+  br label %start_write
+alloc_heap:
+  %heap_result = call %tz.string @tz.string.allocate_latin1(i64 %total)
+  %heap_output = extractvalue %tz.string %heap_result, 0
+  br label %start_write
+start_write:
+  %result = phi %tz.string [ zeroinitializer, %alloc_inline ], [ %heap_result, %alloc_heap ]
+  %output = phi ptr [ %out_slot, %alloc_inline ], [ %heap_output, %alloc_heap ]
   store i8 %open, ptr %output
   br i1 %linked, label %open_bar, label %ready
 open_bar:
@@ -82,9 +94,12 @@ write_test:
 write_body:
   %part_pointer = getelementptr inbounds %tz.string, ptr %data, i64 %index
   %part = load %tz.string, ptr %part_pointer
-  %part_data = extractvalue %tz.string %part, 0
+  %part_raw_data = extractvalue %tz.string %part, 0
   %part_word = extractvalue %tz.string %part, 1
-  %part_length = and i64 %part_word, 4611686018427387903
+  %part_inl_bit = and i64 %part_word, 2305843009213693952
+  %part_inl = icmp ne i64 %part_inl_bit, 0
+  %part_data = select i1 %part_inl, ptr %part_pointer, ptr %part_raw_data
+  %part_length = call i64 @tz.string.word_count(i64 %part_word)
   %write_first = icmp eq i64 %index, 0
   br i1 %write_first, label %copy, label %separate
 separate:
@@ -99,7 +114,8 @@ copy:
   %part_start = phi i64 [ %position, %write_body ], [ %after_separator, %separate ]
   %target = getelementptr inbounds i8, ptr %output, i64 %part_start
   call void @tz.string.copy_bytes(ptr %target, ptr %part_data, i64 %part_length)
-  call void @tz.free(ptr %part_data)
+  %free_part = select i1 %part_inl, ptr null, ptr %part_raw_data
+  call void @tz.free(ptr %free_part)
   %next_position = add i64 %part_start, %part_length
   %next = add i64 %index, 1
   br label %write_test
@@ -115,21 +131,29 @@ closing:
   %close_pointer = getelementptr inbounds i8, ptr %output, i64 %close_position
   store i8 %close, ptr %close_pointer
   call void @tz.free(ptr %data)
+  br i1 %use_inline, label %ret_inline, label %ret_heap
+ret_inline:
+  %tot8 = trunc i64 %total to i8
+  %tag = or i8 %tot8, 96
+  %tag_ptr = getelementptr inbounds i8, ptr %out_slot, i64 15
+  store i8 %tag, ptr %tag_ptr, align 1
+  %packed = load %tz.string, ptr %out_slot, align 8
+  ret %tz.string %packed
+ret_heap:
   ret %tz.string %result
 }
 
 ; A Latin-1 or empty text is quoted as its UTF-16 units and the result, which has only ASCII added to
-; the units, becomes Latin-1 again. The escapes of a unit never look at its neighbours unless it is a
-; surrogate, and no Latin-1 unit is one.
+; the units, becomes Latin-1 again (inline SSO when <= 15 bytes on 64-bit targets).
 define internal %tz.string @tz.display.quote(ptr %input, i64 %word, i32 %kind) nounwind {
 entry:
   %marked = and i64 %word, 4611686018427387904
   %latin1 = icmp ne i64 %marked, 0
   %empty = icmp eq i64 %word, 0
   %compact = or i1 %latin1, %empty
+  %length = call i64 @tz.string.word_count(i64 %word)
   br i1 %compact, label %bytes, label %units
 bytes:
-  %length = and i64 %word, 4611686018427387903
   br i1 %empty, label %nothing, label %widen
 widen:
   %size = mul i64 %length, 2
@@ -148,6 +172,6 @@ narrow:
   %result = call %tz.string @tz.string.from_units(ptr %quoted_data, i64 %quoted_length)
   ret %tz.string %result
 units:
-  %legacy = call %tz.string @tz.display.quote.utf16(ptr %input, i64 %word, i32 %kind)
+  %legacy = call %tz.string @tz.display.quote.utf16(ptr %input, i64 %length, i32 %kind)
   ret %tz.string %legacy
 }

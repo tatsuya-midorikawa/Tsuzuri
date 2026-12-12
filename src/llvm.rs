@@ -3990,6 +3990,7 @@ entry:\n\
     if entry == Entry::Console {
         let entry_id = module.entry.unwrap();
         let entry_name = globals.function_name(entry_id).to_owned();
+        let sso = string_form == StringForm::Compact && (!wasm || instrumentation.memory64);
         output.push_str(&debug::wrapper(
             console_main(
                 module,
@@ -3999,6 +4000,7 @@ entry:\n\
                 mark_main_done,
                 main_thread_boundary,
                 main_pool,
+                sso,
             ),
             module,
             &module.functions[entry_id],
@@ -4620,10 +4622,12 @@ go:\n\
             // The heap of a WebAssembly module refuses a block above a limit, unless the host's allocator
             // is the module's: a Latin-1 string has to fit as UTF-16 (@tz.string.latin1_fits).
             let limited = wasm && allocator != Allocator::Host;
+            let sso = !wasm || instrumentation.memory64;
             output.push_str(&string_form.string_runtime(
                 &utf16,
                 !wasm || instrumentation.wasm_simd128,
                 limited,
+                sso,
             )?);
         }
         let heap: std::borrow::Cow<'static, str> = if instrumentation.wasm_threads {
@@ -9382,23 +9386,54 @@ fn emit_builtin(
             "define internal i64 {symbol}(i64 %table, i64 %index) nounwind alwaysinline {{\nentry:\n  %r = call i64 @tz.unicode.entry(i64 %table, i64 %index)\n  ret i64 %r\n}}\n\n"
         ),
         Builtin::DebugPrintString => {
+            let sso = globals.strings == StringForm::Compact && (!wasm || globals.memory64);
             let mut write = String::new();
             let import = if wasm && debug_output {
                 "declare void @tsuzuri_debug_write(ptr, i64) \"wasm-import-module\"=\"tsuzuri_debug\" \"wasm-import-name\"=\"write\"\n"
             } else {
                 ""
             };
-            if !wasm || debug_output {
-                write.push_str("  %units = extractvalue %tz.string %text, 1\n  %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %data, i64 %units)\n");
-                if wasm {
-                    write.push_str("  %bytes = extractvalue %tz.utf8string %utf8, 0\n  %length = extractvalue %tz.utf8string %utf8, 1\n  call void @tsuzuri_debug_write(ptr %bytes, i64 %length)\n  call void @tz.free(ptr %bytes)\n");
-                } else {
-                    write.push_str("  call void @tz.debug.write(%tz.utf8string %utf8)\n");
+            if sso {
+                let mut body = String::from(
+                    "  %slot = alloca %tz.string, align 8\n\
+                       store %tz.string %text, ptr %slot, align 8\n\
+                       %data = extractvalue %tz.string %text, 0\n\
+                       %units = extractvalue %tz.string %text, 1\n\
+                       %inl_bit = and i64 %units, 2305843009213693952\n\
+                       %is_inl = icmp ne i64 %inl_bit, 0\n",
+                );
+                if !wasm || debug_output {
+                    body.push_str(
+                        "  %src = select i1 %is_inl, ptr %slot, ptr %data\n\
+                           %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %src, i64 %units)\n",
+                    );
+                    if wasm {
+                        body.push_str("  %bytes = extractvalue %tz.utf8string %utf8, 0\n  %length = extractvalue %tz.utf8string %utf8, 1\n  call void @tsuzuri_debug_write(ptr %bytes, i64 %length)\n  call void @tz.free(ptr %bytes)\n");
+                    } else {
+                        body.push_str("  call void @tz.debug.write(%tz.utf8string %utf8)\n");
+                    }
                 }
+                body.push_str(
+                    "  %free_data = select i1 %is_inl, ptr null, ptr %data\n\
+                       call void @tz.free(ptr %free_data)\n\
+                       ret i8 0\n",
+                );
+                format!(
+                    "{import}define internal i8 {symbol}(%tz.string %text) nounwind {{\nentry:\n{body}}}\n"
+                )
+            } else {
+                if !wasm || debug_output {
+                    write.push_str("  %units = extractvalue %tz.string %text, 1\n  %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %data, i64 %units)\n");
+                    if wasm {
+                        write.push_str("  %bytes = extractvalue %tz.utf8string %utf8, 0\n  %length = extractvalue %tz.utf8string %utf8, 1\n  call void @tsuzuri_debug_write(ptr %bytes, i64 %length)\n  call void @tz.free(ptr %bytes)\n");
+                    } else {
+                        write.push_str("  call void @tz.debug.write(%tz.utf8string %utf8)\n");
+                    }
+                }
+                format!(
+                    "{import}define internal i8 {symbol}(%tz.string %text) nounwind {{\nentry:\n  %data = extractvalue %tz.string %text, 0\n{write}  call void @tz.free(ptr %data)\n  ret i8 0\n}}\n"
+                )
             }
-            format!(
-                "{import}define internal i8 {symbol}(%tz.string %text) nounwind {{\nentry:\n  %data = extractvalue %tz.string %text, 0\n{write}  call void @tz.free(ptr %data)\n  ret i8 0\n}}\n"
-            )
         }
         Builtin::StringToCodeUnits
         | Builtin::StringFromCodeUnits
@@ -9508,8 +9543,18 @@ fn emit_builtin(
         {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
-        Builtin::Display | Builtin::ToString => emit_display(instance, module),
-        Builtin::Parse => emit_parse(instance, ty, module, globals.strings),
+        Builtin::Display | Builtin::ToString => emit_display(
+            instance,
+            module,
+            globals.strings == StringForm::Compact && (!wasm || globals.memory64),
+        ),
+        Builtin::Parse => emit_parse(
+            instance,
+            ty,
+            module,
+            globals.strings,
+            globals.strings == StringForm::Compact && (!wasm || globals.memory64),
+        ),
         Builtin::ToFloat => format!(
             "define internal double @tz.builtin.{name}(i64 %x) nounwind {{\n\
              entry:\n  %r = sitofp i64 %x to double\n  ret double %r\n}}\n\n"
@@ -9545,11 +9590,39 @@ fn emit_builtin(
                 Builtin::StringToWellFormed => ("%tz.string", "tz.string.to_well_formed"),
                 _ => unreachable!(),
             };
+            let sso = globals.strings == StringForm::Compact && (!wasm || globals.memory64);
             if matches!(builtin, Builtin::CloneUtf8String | Builtin::StringFromUtf8) {
                 format!(
                     "define internal {result} {symbol}({input} %s) nounwind {{\n\
                      entry:\n  %p = extractvalue {input} %s, 0\n  %n = extractvalue {input} %s, 1\n\
                      %r = call {result} @{runtime}(ptr %p, i64 %n)\n  ret {result} %r\n}}\n\n"
+                )
+            } else if builtin == Builtin::CloneString && sso {
+                format!(
+                    "define internal %tz.string {symbol}(ptr %x) nounwind {{\n\
+                     entry:\n  %s = load %tz.string, ptr %x\n\
+                       %n = extractvalue %tz.string %s, 1\n\
+                       %inl_bit = and i64 %n, {}\n\
+                       %is_inl = icmp ne i64 %inl_bit, 0\n\
+                       br i1 %is_inl, label %inline, label %heap\n\
+                     inline:\n  ret %tz.string %s\n\
+                     heap:\n  %p = extractvalue %tz.string %s, 0\n\
+                       %r = call %tz.string @tz.string.new(ptr %p, i64 %n)\n\
+                       ret %tz.string %r\n}}\n\n",
+                    strings::INLINE,
+                )
+            } else if sso && input == "%tz.string" {
+                format!(
+                    "define internal {result} {symbol}(ptr %x) nounwind {{\n\
+                     entry:\n  %s = load %tz.string, ptr %x\n\
+                       %raw = extractvalue %tz.string %s, 0\n\
+                       %n = extractvalue %tz.string %s, 1\n\
+                       %inl_bit = and i64 %n, {}\n\
+                       %is_inl = icmp ne i64 %inl_bit, 0\n\
+                       %p = select i1 %is_inl, ptr %x, ptr %raw\n\
+                       %r = call {result} @{runtime}(ptr %p, i64 %n)\n\
+                       ret {result} %r\n}}\n\n",
+                    strings::INLINE,
                 )
             } else {
                 format!(
@@ -10204,6 +10277,7 @@ fn library_def_main(
 /// before the call of the entry, and the pop is after the wait for the tzroutines, which keeps
 /// what `main` autoreleased alive for them, and before `@tz.main.done`, so that a callback that a
 /// `dealloc` of the pop makes is not one after `main`.
+#[allow(clippy::too_many_arguments)]
 fn console_main(
     module: &CheckedModule,
     entry_name: &str,
@@ -10212,6 +10286,7 @@ fn console_main(
     mark_main_done: bool,
     main_thread_boundary: bool,
     objc_pool: bool,
+    sso: bool,
 ) -> String {
     let done = if mark_main_done {
         "  store atomic i32 1, ptr @tz.main.done release, align 4\n"
@@ -10295,6 +10370,24 @@ fn console_main(
                 "  %text = select i1 %result, ptr @tz.true, ptr @tz.false\n\
                    %length = select i1 %result, i64 4, i64 5\n\
                    %printed = call i32 @tz.console.write(ptr %text, i64 %length)\n",
+            );
+        }
+        Type::String if sso => {
+            output.push_str(
+                "  %result_slot = alloca %tz.string, align 8\n\
+                   store %tz.string %result, ptr %result_slot, align 8\n\
+                   %data = extractvalue %tz.string %result, 0\n\
+                   %length = extractvalue %tz.string %result, 1\n\
+                   %inl_bit = and i64 %length, 2305843009213693952\n\
+                   %is_inl = icmp ne i64 %inl_bit, 0\n\
+                   %src = select i1 %is_inl, ptr %result_slot, ptr %data\n\
+                   %utf8 = call %tz.utf8string @tz.utf8string.from_string(ptr %src, i64 %length)\n\
+                   %bytes = extractvalue %tz.utf8string %utf8, 0\n\
+                   %byte_length = extractvalue %tz.utf8string %utf8, 1\n\
+                   %printed = call i32 @tz.console.write(ptr %bytes, i64 %byte_length)\n\
+                   call void @tz.free(ptr %bytes)\n\
+                   %free_data = select i1 %is_inl, ptr null, ptr %data\n\
+                   call void @tz.free(ptr %free_data)\n",
             );
         }
         Type::String => {

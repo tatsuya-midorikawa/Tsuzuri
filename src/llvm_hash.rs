@@ -166,8 +166,12 @@ impl FunctionEmitter<'_, '_> {
             self.value(format!("load {}, ptr %arg0", self.ty(ty)))
         };
         if ty.is_string() {
-            let data = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
             let word = self.string_word(ty, &value);
+            let data = if *ty == Type::String {
+                self.string_data_from_ptr("%arg0", &value, &word)
+            } else {
+                self.value(format!("extractvalue {} {value}, 0", self.ty(ty)))
+            };
             let length = self.string_count(ty, &word);
             state = self.hash_word(&state, &length);
             let state_slot = self.spill(&Type::Integer(64, false), &state);

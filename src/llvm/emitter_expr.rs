@@ -2369,11 +2369,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let index = self.expression(index);
                     let ty = self.ty(&string.ty);
                     let element = self.ty(&expression.ty);
-                    let data = self.value(format!("extractvalue {ty} {value}, 0"));
                     let unit = if self.marks_length(&string.ty) {
                         let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        let data = self.string_data(&string.ty, &value, &word);
                         self.string_unit(&data, &word, &index)
                     } else {
+                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
                         let pointer = self.value(format!(
                             "getelementptr inbounds {element}, ptr {data}, i64 {index}"
                         ));
@@ -2386,8 +2387,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                         let ty = self.ty(&string.ty);
                         let element = self.ty(&expression.ty);
-                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
                         let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        let data = self.string_data(&string.ty, &value, &word);
                         let length = self.string_count(&string.ty, &word);
                         let index = self.bound_value(index, &length);
                         (element, data, word, length, index)
@@ -2395,8 +2396,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         let index = self.expression(index);
                         let ty = self.ty(&string.ty);
                         let element = self.ty(&expression.ty);
-                        let data = self.value(format!("extractvalue {ty} {value}, 0"));
                         let word = self.value(format!("extractvalue {ty} {value}, 1"));
+                        let data = self.string_data(&string.ty, &value, &word);
                         let length = self.string_count(&string.ty, &word);
                         (element, data, word, length, index)
                     };
@@ -2869,6 +2870,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // A14: the vtable's drop slot drops the stored value and frees its data.
             Type::Dyn(_) => self.instruction(format!("call void @tz.dyn.drop(%tz.dyn {value})")),
             Type::Shared(shared, kind) => self.drop_shared(shared, *kind, value),
+            Type::String if self.uses_sso() => {
+                // PM16: skip `@tz.free` on a 1-bit check for inline SSO strings.
+                let word = self.value(format!("extractvalue %tz.string {value}, 1"));
+                let is_inline = self.string_is_inline(&word);
+                let free_blk = self.label();
+                let done_blk = self.label();
+                self.branch(&is_inline, &done_blk, &free_blk);
+                self.begin(&free_blk);
+                let pointer = self.value(format!("extractvalue %tz.string {value}, 0"));
+                self.instruction(format!("call void @tz.free(ptr {pointer})"));
+                self.jump(&done_blk);
+                self.begin(&done_blk);
+            }
             Type::String | Type::Utf8String => {
                 let pointer = self.value(format!("extractvalue {} {value}, 0", self.ty(ty)));
                 self.instruction(format!("call void @tz.free(ptr {pointer})"));
@@ -3035,6 +3049,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             Type::Dyn(dyn_type) => {
                 assert!(dyn_type.copy, "dyn values without Copy cannot be cloned");
                 self.value(format!("call %tz.dyn @tz.dyn.clone(%tz.dyn {value})"))
+            }
+            Type::String if self.uses_sso() => {
+                // PM16: inline SSO strings copy bitwise without allocation.
+                let word = self.value(format!("extractvalue %tz.string {value}, 1"));
+                let is_inline = self.string_is_inline(&word);
+                let entry_blk = self.block.clone();
+                let heap_blk = self.label();
+                let done_blk = self.label();
+                self.branch(&is_inline, &done_blk, &heap_blk);
+                self.begin(&heap_blk);
+                let pointer = self.value(format!("extractvalue %tz.string {value}, 0"));
+                let copy = self.value(format!(
+                    "call %tz.string @tz.string.new(ptr {pointer}, i64 {word})"
+                ));
+                let heap_end = self.block.clone();
+                self.jump(&done_blk);
+                self.begin(&done_blk);
+                self.value(format!(
+                    "phi %tz.string [ {value}, %{entry_blk} ], [ {copy}, %{heap_end} ]"
+                ))
             }
             Type::String | Type::Utf8String => {
                 let ty = self.ty(ty);

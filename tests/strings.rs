@@ -1384,16 +1384,27 @@ test "Os.decode and Os.split_names eliminate intermediate allocations and preser
     let s1 = Alloc.snapshot ()
     let good_res = Os.decode good
     let good_stats = Alloc.since s1
-    eq 1 good_stats.allocs
+    // Short Latin-1 ("café", 4 bytes): 0 heap allocs with PM16 inline SSO on 64-bit, 1 on wasm32.
+    Test.is_true (good_stats.allocs <= 1)
     eq 1 good_stats.frees
     Test.is_true (match good_res with | Result.Ok s -> s == "café" | _ -> false)
+
+    // Heap-sized ASCII (>= 16 bytes): exactly 1 final string alloc and 0 intermediate buffers on every target.
+    let long_src: [ubyte] = [0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70]
+    let long_owned = Array.copy (ref long_src)
+    let s1b = Alloc.snapshot ()
+    let long_res = Os.decode long_owned
+    let long_stats = Alloc.since s1b
+    eq 1 long_stats.allocs
+    eq 1 long_stats.frees
+    Test.is_true (match long_res with | Result.Ok s -> s == "abcdefghijklmnop" | _ -> false)
 
     let names_raw: [ubyte] = [0x61, 0x00, 0x00, 0xE6, 0x97, 0xA5, 0x00]
     let s2 = Alloc.snapshot ()
     let split_ok = Os.split_names (ref names_raw)
     let split_stats = Alloc.since s2
-    // 1 Vec/Array backing buffer + 2 non-empty strings ("a" and "日"); "" allocates 0 bytes.
-    eq 3 split_stats.allocs
+    // 1 Vec/Array backing buffer + "日" + optional heap "a" (0 with PM16 SSO on 64-bit, 1 on wasm32); "" allocates 0.
+    Test.is_true (split_stats.allocs == 2 || split_stats.allocs == 3)
     eq 0 split_stats.reallocs
     Test.is_true (match split_ok with | Result.Ok arr -> arr.length == 3 && arr[0] == "a" && arr[1] == "" && arr[2] == "日" | _ -> false)
 
@@ -2201,4 +2212,199 @@ fn probe sep repl text =
         );
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pm16_inline_sso_boundaries_niche_and_zero_alloc_short_strings() {
+    let source = r#"def eq :: own i64 -> own i64 -> unit
+fn eq a b = Test.equal (ref a) (ref b)
+
+def mk_ascii :: own i64 -> string
+fn mk_ascii n =
+    let base = "0123456789abcdef0123"
+    match String.slice 0 n (ref base) with
+    | Some s -> s
+    | None -> ""
+
+def mk_latin1 :: own i64 -> string
+fn mk_latin1 n =
+    let base = "\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e6\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f0"
+    match String.slice 0 n (ref base) with
+    | Some s -> s
+    | None -> ""
+
+def mk_utf16 :: own i64 -> string
+fn mk_utf16 n =
+    let base = "\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f\u3051"
+    match String.slice 0 n (ref base) with
+    | Some s -> s
+    | None -> ""
+
+test "SSO boundaries 0, 1, 6, 7, 8, 14, 15, 16 across Latin-1, UTF-16, hash, match, and Maybe niche" =
+    let lens = [0i64, 1, 6, 7, 8, 14, 15, 16]
+    let mut map: HashMap<string, i64> = HashMap.empty()
+    let mut set: HashSet<string> = HashSet.empty()
+    for n in lens do
+        let a = mk_ascii n
+        let b = mk_latin1 n
+        eq n a.length
+        eq n b.length
+        let a_clone = clone_string (ref a)
+        Test.is_true (a == a_clone && String.compare (ref a) (ref a_clone) == 0)
+        let units = String.to_code_units (clone_string (ref b))
+        eq n units.length
+        let back = String.from_code_units units
+        Test.is_true (back == b)
+        let u8 = Utf8String.from_string (ref b)
+        Test.is_true (String.from_utf8 (ref u8) == b)
+        let wide_wrap = "\u3042" + clone_string (ref b) + "\u3042"
+        let wide_b = match String.slice 1 (1 + n) (ref wide_wrap) with | Some s -> s | None -> ""
+        Test.is_true (wide_b == b && String.compare (ref wide_b) (ref b) == 0)
+        let mut sum_idx = 0i64
+        for i in 0i64 ..< n do sum_idx = sum_idx + (b[i] as i64)
+        let mut sum_for = 0i64
+        for ch in b do sum_for = sum_for + (ch as i64)
+        eq sum_idx sum_for
+        let some_a: Maybe<string> = Maybe.Some (clone_string (ref a))
+        let none_s: Maybe<string> = Maybe.None
+        Test.is_true (Maybe.is_some (ref some_a) && Maybe.is_none (ref none_s))
+        eq n (match some_a with | Some s -> s.length | None -> -1)
+        map = HashMap.insert (clone_string (ref b)) (n + 100) map
+        set = HashSet.insert (clone_string (ref a)) set
+        Test.is_true (HashMap.contains_key_ref (ref wide_b) (ref map))
+        eq (n + 100) (match HashMap.get_ref (ref wide_b) (ref map) with | Some v -> v | None -> -1)
+        Test.is_true (HashSet.contains_ref (ref a_clone) (ref set))
+
+    for n in [0i64, 1, 6, 7, 8] do
+        let u = mk_utf16 n
+        eq n u.length
+        let u_clone = clone_string (ref u)
+        Test.is_true (u == u_clone && String.compare (ref u) (ref u_clone) == 0)
+        let some_u: Maybe<string> = Maybe.Some (clone_string (ref u))
+        eq n (match some_u with | Some s -> s.length | None -> -1)
+        let u8 = Utf8String.from_string (ref u)
+        Test.is_true (String.from_utf8 (ref u8) == u)
+        let back = String.from_code_units (String.to_code_units (clone_string (ref u)))
+        Test.is_true (back == u)
+        let grown = clone_string (ref u) + "\u3053"
+        eq (n + 1) grown.length
+        Test.is_true (grown[n] == 0x3053i16u)
+
+    let hit = \s -> match s with
+        | "0" -> 1
+        | "0123456" -> 7
+        | "0123456789abcde" -> 15
+        | "0123456789abcdef" -> 16
+        | "\u3042\u3044\u3046\u3048\u304a\u304b\u304d" -> 107
+        | _ -> 0
+    eq 1 (hit (mk_ascii 1))
+    eq 7 (hit (mk_ascii 7))
+    eq 15 (hit (mk_ascii 15))
+    eq 16 (hit (mk_ascii 16))
+    eq 107 (hit (mk_utf16 7))
+
+    let num_s = to_string 123456789012345i64
+    eq 15 num_s.length
+    let parsed_i: Maybe<i64> = Parse.parse (ref num_s)
+    eq 123456789012345 (Maybe.default_value 0 parsed_i)
+    let interp = $"k_{42}_v"
+    Test.is_true (interp == "k_42_v")
+    let repl = String.replace (ref "_") (ref "-") (ref interp)
+    Test.is_true (repl == "k-42-v")
+    let ch_s = to_string 'Z'
+    let parsed_c: Maybe<char> = Parse.parse (ref ch_s)
+    Test.is_true (match parsed_c with | Some c -> c == 'Z' | None -> false)
+
+test "inline SSO <= 15 ASCII and <= 7 UTF-16 balanced allocs on native and wasm32" =
+    let big = "0123456789abcdef_0123456789abcdef"
+    let big_u16 = "\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f\u3051\u3053"
+    let s0 = Alloc.snapshot ()
+    let mut acc = 0i64
+    for n in [0i64, 1, 6, 7, 14, 15] do
+        let piece = match String.slice 0 n (ref big) with | Some s -> s | None -> ""
+        let copy = clone_string (ref piece)
+        let left = match String.slice 0 (n / 2) (ref piece) with | Some s -> s | None -> ""
+        let right = match String.slice (n / 2) n (ref copy) with | Some s -> s | None -> ""
+        let joined = left + right
+        let formatted = to_string (n * 1234567)
+        let parsed: Maybe<i64> = Parse.parse (ref formatted)
+        let interp = $"x{n}y"
+        acc = acc + joined.length + Maybe.default_value 0 parsed + interp.length
+    for n in [1i64, 6, 7] do
+        let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
+        let uc = clone_string (ref u)
+        acc = acc + uc.length
+    let stats = Alloc.since s0
+    Test.is_true (acc > 0)
+    Test.is_true (stats.allocs == stats.frees)
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let native_zero = r#"test "native SSO strict zero heap allocs for <=15 ASCII and <=7 UTF-16" =
+    let big = "0123456789abcdef_0123456789abcdef"
+    let big_u16 = "\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f\u3051\u3053"
+    let s0 = Alloc.snapshot ()
+    let mut acc = 0i64
+    for n in [0i64, 1, 6, 7, 14, 15] do
+        let piece = match String.slice 0 n (ref big) with | Some s -> s | None -> ""
+        let copy = clone_string (ref piece)
+        let left = match String.slice 0 (n / 2) (ref piece) with | Some s -> s | None -> ""
+        let right = match String.slice (n / 2) n (ref copy) with | Some s -> s | None -> ""
+        let joined = left + right
+        let formatted = to_string (n * 1234567)
+        let parsed: Maybe<i64> = Parse.parse (ref formatted)
+        let interp = $"x{n}y"
+        let replaced = String.replace (ref "x") (ref "z") (ref interp)
+        acc = acc + joined.length + Maybe.default_value 0 parsed + replaced.length
+    for n in [1i64, 6, 7] do
+        let u = match String.slice 0 n (ref big_u16) with | Some s -> s | None -> ""
+        let uc = clone_string (ref u)
+        acc = acc + uc.length
+    let stats = Alloc.since s0
+    Test.is_true (acc > 0)
+    Test.equal (ref 0i64) (ref stats.allocs)
+    Test.equal (ref 0i64) (ref stats.frees)
+"#;
+    let native_mod = analyze(native_zero).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &native_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "Native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
 }

@@ -16,6 +16,7 @@ LENGTH_LIMIT = 1 << 32
 ADDRESS_LIMIT = 1 << 64
 NEST_LIMIT = 3
 LATIN1 = 1 << 62
+INLINE = 1 << 61
 CATEGORY = "tsuzuri"
 ESCAPES = {0: "\\0", 9: "\\t", 10: "\\n", 13: "\\r", 0x5C: "\\\\"}
 
@@ -116,13 +117,23 @@ def length_of(value, name="length"):
 
 
 def string_length(value):
-    """The number of units of a `string` and whether they are bytes: bit 62 of its length word marks
-    Latin-1 text (`TSUZURI_STRINGS=compact`), and bit 63 is never set."""
+    """The number of units of a `string`, whether they are Latin-1 bytes, and whether they live
+    inline inside the 16-byte descriptor (PM03 bit 62 = Latin-1, PM16 bit 61 = inline SSO,
+    PM01 bit 63 = Maybe<string>::None niche)."""
     word = member(value, "length").GetValueAsSigned()
-    length = word & (LATIN1 - 1)
-    if word < 0 or length >= LENGTH_LIMIT:
+    if word < 0:
         raise Unreadable(f"<invalid length {word}>")
-    return length, bool(word & LATIN1)
+    latin1 = bool(word & LATIN1)
+    if word & INLINE:
+        length = (word >> 56) & 15
+        limit = 15 if latin1 else 7
+        if length == 0 or length > limit:
+            raise Unreadable(f"<invalid inline length {length}>")
+        return length, latin1, True
+    length = word & (INLINE - 1)
+    if length >= LENGTH_LIMIT:
+        raise Unreadable(f"<invalid length {word}>")
+    return length, latin1, False
 
 
 def read(valobj, address, size):
@@ -172,14 +183,29 @@ def utf16(units):
 @guarded
 def string_summary(valobj):
     value = target(valobj)
-    length, latin1 = string_length(value)
+    length, latin1, inline = string_length(value)
     count = min(length, TEXT_LIMIT)
-    address = member(value, "data").GetValueAsUnsigned()
-    if latin1:
-        units = list(read(valobj, address, count))
+    if inline:
+        byte_count = count if latin1 else 2 * count
+        raw = value.GetData()
+        error = lldb.SBError()
+        data = raw.ReadRawData(error, 0, byte_count)
+        if error.Fail() or data is None or len(data) != byte_count:
+            address = value.GetLoadAddress()
+            if address == lldb.LLDB_INVALID_ADDRESS:
+                raise Unreadable()
+            data = read(valobj, address, byte_count)
+        if latin1:
+            units = list(data)
+        else:
+            units = [data[index] | data[index + 1] << 8 for index in range(0, len(data), 2)]
     else:
-        data = read(valobj, address, 2 * count)
-        units = [data[index] | data[index + 1] << 8 for index in range(0, len(data), 2)]
+        address = member(value, "data").GetValueAsUnsigned()
+        if latin1:
+            units = list(read(valobj, address, count))
+        else:
+            data = read(valobj, address, 2 * count)
+            units = [data[index] | data[index + 1] << 8 for index in range(0, len(data), 2)]
     return '"' + text(utf16(units), '"', length > count) + '"'
 
 

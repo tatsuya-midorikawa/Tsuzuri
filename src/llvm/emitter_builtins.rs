@@ -1022,7 +1022,11 @@ pub(in crate::llvm) fn integer_text(value: &str, bits: u16, signed: bool) -> Str
     output
 }
 
-pub(in crate::llvm) fn emit_display(instance: &BuiltinInstance, module: &CheckedModule) -> String {
+pub(in crate::llvm) fn emit_display(
+    instance: &BuiltinInstance,
+    module: &CheckedModule,
+    sso: bool,
+) -> String {
     let symbol = builtin_symbol(instance, module);
     let ty = &instance.types[0];
     let value_type = llvm_type(ty, module);
@@ -1054,6 +1058,23 @@ pub(in crate::llvm) fn emit_display(instance: &BuiltinInstance, module: &Checked
             );
         }
         Type::String if !borrowed => body.push_str("  ret %tz.string %x\n"),
+        Type::String if sso => {
+            let _ = writeln!(
+                body,
+                "  %s = load %tz.string, ptr %x\n\
+                   %length = extractvalue %tz.string %s, 1\n\
+                   %inl_bit = and i64 %length, {}\n\
+                   %is_inl = icmp ne i64 %inl_bit, 0\n\
+                   br i1 %is_inl, label %inline, label %heap\n\
+                 inline:\n\
+                   ret %tz.string %s\n\
+                 heap:\n\
+                   %data = extractvalue %tz.string %s, 0\n\
+                   %r = call %tz.string @tz.string.new(ptr %data, i64 %length)\n\
+                   ret %tz.string %r",
+                strings::INLINE,
+            );
+        }
         Type::String => body.push_str(
             "  %s = load %tz.string, ptr %x\n\
                %data = extractvalue %tz.string %s, 0\n\
@@ -1233,6 +1254,7 @@ pub(in crate::llvm) fn emit_parse(
     ty: &Type,
     module: &CheckedModule,
     form: StringForm,
+    sso: bool,
 ) -> String {
     let symbol = builtin_symbol(instance, module);
     let payload = &instance.types[0];
@@ -1248,6 +1270,40 @@ pub(in crate::llvm) fn emit_parse(
     let tag = tag_type(&result, module);
     let mut globals = String::new();
     let mut body = String::from("  %text = load %tz.string, ptr %x\n");
+    let extract_text = if sso {
+        format!(
+            "  %raw_data = extractvalue %tz.string %text, 0\n\
+               %length = extractvalue %tz.string %text, 1\n\
+               %inl_bit = and i64 %length, {}\n\
+               %is_inl = icmp ne i64 %inl_bit, 0\n\
+               %data = select i1 %is_inl, ptr %x, ptr %raw_data\n",
+            strings::INLINE,
+        )
+    } else {
+        String::from(
+            "  %data = extractvalue %tz.string %text, 0\n\
+               %length = extractvalue %tz.string %text, 1\n",
+        )
+    };
+    let compact_count = || -> (String, &'static str) {
+        match form {
+            StringForm::Utf16 => (String::new(), "%length"),
+            StringForm::Compact if sso => (
+                format!(
+                    "  %heap_count = and i64 %length, {}\n\
+                       %top_byte = lshr i64 %length, 56\n\
+                       %inl_count = and i64 %top_byte, 15\n\
+                       %count = select i1 %is_inl, i64 %inl_count, i64 %heap_count\n",
+                    strings::MASK,
+                ),
+                "%count",
+            ),
+            StringForm::Compact => (
+                format!("  %count = and i64 %length, {}\n", strings::MASK),
+                "%count",
+            ),
+        }
+    };
     if matches!(payload, Type::Char | Type::Utf8Char) {
         let _ = writeln!(
             body,
@@ -1299,24 +1355,16 @@ pub(in crate::llvm) fn emit_parse(
         };
         let _ = writeln!(
             body,
-            "  %data = extractvalue %tz.string %text, 0\n\
-               %length = extractvalue %tz.string %text, 1\n\
+            "{extract_text}\
                %slot = alloca {slot_type}, align 16\n\
                %ok = {call}\n\
                br i1 %ok, label %some, label %none\nsome:\n{load}"
         );
     } else if let Type::Decimal(bits @ (32 | 64)) = payload {
-        let (count, count_operand) = match form {
-            StringForm::Utf16 => (String::new(), "%length"),
-            StringForm::Compact => (
-                format!("  %count = and i64 %length, {}\n", strings::MASK),
-                "%count",
-            ),
-        };
+        let (count, count_operand) = compact_count();
         let _ = writeln!(
             body,
-            "  %data = extractvalue %tz.string %text, 0\n\
-               %length = extractvalue %tz.string %text, 1\n\
+            "{extract_text}\
                %slot = alloca {value_type}, align 16\n\
                %buffer = alloca [4096 x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
@@ -1331,13 +1379,7 @@ pub(in crate::llvm) fn emit_parse(
         let Type::Length(scale) = **scale_ty else {
             unreachable!("specialization substitutes fixed-point scale");
         };
-        let (count, count_operand) = match form {
-            StringForm::Utf16 => (String::new(), "%length"),
-            StringForm::Compact => (
-                format!("  %count = and i64 %length, {}\n", strings::MASK),
-                "%count",
-            ),
-        };
+        let (count, count_operand) = compact_count();
         let load = if *bits == 64 {
             "  %value = load i64, ptr %lo_slot".to_owned()
         } else {
@@ -1351,8 +1393,7 @@ pub(in crate::llvm) fn emit_parse(
         };
         let _ = writeln!(
             body,
-            "  %data = extractvalue %tz.string %text, 0\n\
-               %length = extractvalue %tz.string %text, 1\n\
+            "{extract_text}\
                %lo_slot = alloca i64, align 8\n\
                %hi_slot = alloca i64, align 8\n\
                %buffer = alloca [4096 x i8], align 16\n\
@@ -1365,13 +1406,7 @@ pub(in crate::llvm) fn emit_parse(
              {load}"
         );
     } else if let Type::Rational(bits) = payload {
-        let (count, count_operand) = match form {
-            StringForm::Utf16 => (String::new(), "%length"),
-            StringForm::Compact => (
-                format!("  %count = and i64 %length, {}\n", strings::MASK),
-                "%count",
-            ),
-        };
+        let (count, count_operand) = compact_count();
         let load = if *bits == 64 {
             "  %rn = load i64, ptr %nlo_slot\n\
                %rd = load i64, ptr %dlo_slot\n\
@@ -1397,8 +1432,7 @@ pub(in crate::llvm) fn emit_parse(
         };
         let _ = writeln!(
             body,
-            "  %data = extractvalue %tz.string %text, 0\n\
-               %length = extractvalue %tz.string %text, 1\n\
+            "{extract_text}\
                %nlo_slot = alloca i64, align 8\n\
                %nhi_slot = alloca i64, align 8\n\
                %dlo_slot = alloca i64, align 8\n\
@@ -1413,17 +1447,10 @@ pub(in crate::llvm) fn emit_parse(
              {load}"
         );
     } else {
-        let (count, count_operand) = match form {
-            StringForm::Utf16 => (String::new(), "%length"),
-            StringForm::Compact => (
-                format!("  %count = and i64 %length, {}\n", strings::MASK),
-                "%count",
-            ),
-        };
+        let (count, count_operand) = compact_count();
         let _ = writeln!(
             body,
-            "  %data = extractvalue %tz.string %text, 0\n\
-               %length = extractvalue %tz.string %text, 1\n\
+            "{extract_text}\
                %slot = alloca {value_type}, align 16\n\
                %buffer = alloca [4096 x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\

@@ -505,8 +505,10 @@ test "Array.sort_by with integer and string keys does not allocate per compariso
     let s2 = Alloc.snapshot ()
     let r2 = Array.sort_by (\i -> match Vec.at i tbl_ref with | (k, _) -> String.trim k) (ref idx)
     let u2 = Alloc.since s2
-    // 5 constant structural allocations (keys vec, indices, sort copy, scratch, output) + 1000 projected strings.
-    Test.is_true (u1.allocs == 5 && ok1 && u2.allocs == 1005 && is_sorted_by_tbl tbl_ref (ref r2))
+    // 5 constant structural allocations (keys vec, indices, sort copy, scratch, output) + 1000
+    // projected strings (0 heap allocs per short key with PM16 inline SSO on 64-bit targets,
+    // 1000 heap allocs on wasm32).
+    Test.is_true (u1.allocs == 5 && ok1 && (u2.allocs == 5 || u2.allocs == 1005) && is_sorted_by_tbl tbl_ref (ref r2))
 
 test "owned Drop capture, Copy+Drop elements, NaN, curried factory, and dynamic comparator" =
     let tag = "offset"

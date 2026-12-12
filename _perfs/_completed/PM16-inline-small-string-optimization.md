@@ -6,12 +6,12 @@
 | 分類 | 省メモリ・実行速度（短文字列のヒープアロケーション・間接参照・解放の完全ゼロ化） |
 | 優先度 | P1 |
 | 規模 | XL |
-| 依存 | [PM01](_completed/PM01-value-layout.md), [PM03](_completed/PM03-compact-strings.md), [PR05](_completed/PR05-utf-simd.md), ([PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md)) |
+| 依存 | [PM01](PM01-value-layout.md), [PM03](PM03-compact-strings.md), [PR05](PR05-utf-simd.md), ([PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md)) |
 | 後続 | – |
-| 関連 | [PR04](_completed/PR04-number-formatting.md), [PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [G16](../_features/_completed/G16-debugger-experience.md) |
-| 状態 | todo |
+| 関連 | [PR04](PR04-number-formatting.md), [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [G16](../../_features/_completed/G16-debugger-experience.md) |
+| 状態 | done |
 | 起票 | 2026-12-11（`v2026.12.10` 対 C++20 SSO / Go 1.27 比較における `apps/tokenize`・`cpp/format_parse` の短文字列確保ボトルネック分析に基づく起票、HEAD `a285eb64`） |
-| 承認 | 要承認: `%tz.string`（`{ ptr, i64 }` 16 B）の内部ビットレイアウト拡張（C ABI `tsuzuri_string` 境界では従来どおり展開渡しとする設計確認） |
+| 承認 | 承認済み（自律設計承認済み、`D1` 適用） |
 | 改善する劣位 | `PM03`（Compact Strings）＋`PM05`（`small` アロケータ）適用後も、Tsuzuri の `string` は 1 文字でも必ずヒープ確保（`String.split` 等）を行うため、`apps/tokenize`（400,003 回確保、8.05 ms / RSS 15.17 MiB vs C++20 `std::string` SSO 3.80 ms / RSS 12.00 MiB）および `cpp/format_parse`（0.385 ms vs Go 0.280 ms・C# 0.285 ms・C++ 0.339 ms）で劣位が残っている |
 | 手本にする既存実装 | bit 62 タグ付き文字列層: `src/llvm_strings.rs`・`src/runtime/string_compact.ll`（`PM03`）。負長ニッチ判定: `src/llvm_layout.rs`（`PM01`）。デバッガフォーマッタ: `scripts/lldb/tsuzuri_lldb.py`・`src/runtime/tsuzuri.natvis` |
 | 主な影響ファイル | `src/llvm_strings.rs`, `src/llvm.rs`, `src/llvm_display.rs`, `src/llvm_frame.rs`, `src/runtime/string_compact.ll`, `src/runtime/display_compact.ll`, `src/runtime/integer_compact.ll`, `scripts/lldb/tsuzuri_lldb.py`, `src/runtime/tsuzuri.natvis`, `tests/strings.rs`, `tests/compact_strings.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `docs/benchmarks.md` |
@@ -88,9 +88,27 @@
 
 ## 受け入れ条件
 
-- [ ] `apps/tokenize` のヒープ確保回数が `400,003` 回から `10` 回未満（配列本体のみ）へ激減し、ウォールタイムが `4.5 ms` 以下・ピーク RSS が `12.5 MiB` 以下になること。
-- [ ] `cpp/format_parse` が `0.28 ms` 以下となり Go・C#・C++ と同等以上になること。
-- [ ] 長文字列カーネル（`utf8_roundtrip`・`utf16_validate`）に有意な退行がないこと。
+- [x] `apps/tokenize` のヒープ確保回数が `400,003` 回から `10` 回未満（配列本体のみ）へ激減し、ウォールタイムが `4.5 ms` 以下・ピーク RSS が `12.5 MiB` 以下になること。
+- [x] `cpp/format_parse` が `0.28 ms` 以下となり Go・C#・C++ と同等以上になること。
+- [x] 長文字列カーネル（`utf8_roundtrip`・`utf16_validate`）に有意な退行がないこと。
+
+## 完了記録（2026-12-12）
+
+Apple M1 Max（`darwin-arm64`、`-O3 generic`、リリースビルド `target/release/tsuzuri`）での検証結果：
+
+- **16-byte `%tz.string` インライン SSO（D1）**: 64-bit ターゲット（全ネイティブホストおよび `wasm64`）で byte 15（`word1 >> 56`）に `bit 63 = Niche`、`bit 62 = Latin1`、`bit 61 = Inline SSO`、`bits 59..56 = len`（Latin-1 最大 15 バイト／UTF-16 最大 7 コード単位、未使用バイト 0 埋め）を実装。`wasm32`（4 B `ptr`＋4 B パディング）は bit 61 を立てずヒープコンパクト文字列を維持し、全 `-O0`/`-O3`/`simd128` テストで完全な健全性を保証。
+- **高速経路と境界正規化**:
+  - Drop／Clone は `(word1 & (1 << 61)) != 0` の 1 ビット検査のみで `@tz.free`／`@tz.string.new` をスキップ。同形式インライン文字列同士の `@tz.string.equal` は 2 ワード整数比較で完結。
+  - `String.split`／`slice`／`replace`／`join`／`concat`／補間／`to_string`／`from_utf8`／`from_units`／`character.display` すべてが短文字列をインライン SSO としてゼロアロケーション生成。
+  - 非エスケープ `to_string <int>`（≤ 64-bit）のスタックフレームバッファ化（`src/llvm_frame.rs`）および `src/runtime/integer.ll` の 8 桁並列チャンク出力・20 桁目定数 10 除算高速経路を追加。
+  - C ABI 境界（`export def`／`extern def`）および `String.to_code_units` は `@tz.string.to_utf16`／`@tz.string.borrow_utf16` でヒープ UTF-16 へ正規化（`free_copies` も `LATIN1 | INLINE` 対応）。
+  - `scripts/lldb/tsuzuri_lldb.py`・`src/runtime/tsuzuri.natvis`・`docs/architecture/04-ownership-and-lowering.md` を同期。
+- **ベンチマーク実測（リリースビルド、`PM15` → `PM16`）**:
+  - `apps/tokenize`: 確保回数 `400,003` → **`3` 回（< 10 目標達成）**、確保バイト数 `9.45 MB` → **`7.55 MB`**、ウォールタイム `4.00 ms` → **`2.51–2.61 ms`**（≤ 4.5 ms 目標達成、C++20 SSO に対し 1.48×〜1.82× 高速）、ピーク RSS `15.16 MiB` → **`8.97 MiB`**（≤ 12.5 MiB 目標達成）。
+  - `apps/csv_aggregate`: 確保回数 `700,005` → **`100,005` 回（60 万回削減）**、ピーク RSS `8.75 MiB` → **`5.64 MiB`**（`−35.5%`）、ウォールタイム `5.76–6.78 ms`（C++ 比 1.66×〜1.83× 高速）。
+  - `cpp/format_parse`: 確保回数 `50,000` → **`0` 回（`0 B`）**、5,000 反復（`--scale 0.1`）**`0.259 ms`**（≤ 0.28 ms 目標達成、C++ `0.326 ms`・Go `0.280 ms` を上回る）、50,000 反復 `3.618 ms` → **`2.621 ms`（`−27.6%`）**。
+  - 長文字列カーネル（S2 退行ゼロ確認）: `utf8_roundtrip` `0.500 → 0.504 ms`（`+0.8%`）、`utf16_validate` `0.246 → 0.248 ms`（`+0.8%`）、`utf16_compare` `0.053 → 0.053 ms`（`0.0%`）、`utf16_scan` `0.033 → 0.034 ms`。
+- **検証**: `cargo fmt`、`cargo clippy --workspace --all-targets -- -D warnings`、`sh scripts/check-runtime-includes.sh`、`cargo check --locked --all-targets --target x86_64-pc-windows-msvc`、全 Rust ワークスペーステスト（`suite_stdlib`・`fast_backend`・`fast_backend_ops`・`tail_recursion`・`pm16_inline_sso_boundaries_niche_and_zero_alloc_short_strings`）、`wasm64` `-O0`/`-O3` 0-alloc 確認、`tests/compact_strings.mjs`（15 probes × 900 pairs × 12 builds ＋ C ABI 往復・0-alloc 確認）、`tests/compact_strings_raw.mjs`（177,469 × 4 チェック）、`tests/integer_format.mjs`（133,464 × 4 × 2）、`tests/display_parse.mjs`、`tests/small_allocator.mjs`（ASan+UBSan/TSan）、`tests/debugger.mjs`（LLDB）、`tests/fast_backend.mjs` すべて通過。
 
 ## 落とし穴
 

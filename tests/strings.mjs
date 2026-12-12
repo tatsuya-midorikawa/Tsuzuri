@@ -175,7 +175,7 @@ try {
     ["encode", "utf8string", "tz.utf8string.from_string"],
     ["repair", "string", "tz.string.to_well_formed"],
   ].map(([name, type, implementation]) => {
-    const widen = compactStrings && name === "decode";
+    const widen = compactStrings && (name === "decode" || name === "repair");
     return `
 define i64 @test_${name}(ptr %input, i64 %length, ptr %output) {
   %value = call %tz.${type} @${implementation}(ptr %input, i64 %length)
@@ -202,10 +202,10 @@ define void @test_allocate(i64 %length) {
 define void @test_concat(i64 %left, i64 %right) {
   %a = insertvalue %tz.string zeroinitializer, i64 %left, 1
   %b = insertvalue %tz.string zeroinitializer, i64 %right, 1
-  %value = call %tz.string @tz.string.concat(%tz.string %a, %tz.string %b)
+  %value = call %tz.string @tz.string.concat${compactStrings ? ".utf16" : ""}(%tz.string %a, %tz.string %b)
   ret void
 }
-` + storageBridges();
+` + storageBridges(compactStrings);
   const nativeRuntimeIr = join(scratch, "runtime-native.ll");
   writeFileSync(nativeRuntimeIr, (sourceIr + runtimeBridges)
     .replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free")
