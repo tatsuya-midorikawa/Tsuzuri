@@ -2851,14 +2851,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .unwrap_or_else(|| value.to_owned());
         match ty {
             Type::Union(..) if self.module.types().recursive(ty) => {
-                self.globals.recursive_types.insert(codegen_identity(ty));
-                if let Some(pending) = &self.drop_pending {
-                    self.instruction(format!(
-                        "call void @tz.rec.enqueue(ptr {value}, ptr {pending})"
-                    ));
-                } else {
-                    self.instruction(format!("call void @tz.rec.drop(ptr {value})"));
-                }
+                self.drop_recursive(ty, value);
             }
             Type::Function(..) | Type::Once(_) => {
                 self.instruction(format!("call void @tz.closure.drop(%tz.closure {value})"))
@@ -3011,16 +3004,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "Drop types and owned functions are never cloned"
         );
         match ty {
-            Type::Union(..) if self.module.types().recursive(ty) => {
-                self.globals.recursive_types.insert(codegen_identity(ty));
-                if let Some(pending) = &self.clone_pending {
-                    self.value(format!(
-                        "call ptr @tz.rec.clone.enqueue(ptr {value}, ptr {pending})"
-                    ))
-                } else {
-                    self.value(format!("call ptr @tz.rec.clone(ptr {value})"))
-                }
-            }
+            Type::Union(..) if self.module.types().recursive(ty) => self.clone_recursive(ty, value),
             Type::Vec(element) => self.clone_vector(element, value),
             Type::Shared(shared, kind) => self.clone_shared(shared, *kind, value),
             Type::Once(_) => unreachable!("run-once functions cannot be cloned"),

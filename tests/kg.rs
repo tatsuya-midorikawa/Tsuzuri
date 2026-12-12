@@ -955,6 +955,42 @@ fn layout_union_kinds() {
     assert_eq!(layouts, expected);
 }
 
+#[test]
+fn layout_recursive_union_tag_bytes_match_ir() {
+    let source = r#"union Tree = Leaf | Node of Tree * Tree
+union Expr = Lit of i64 | Add of Expr * Expr | Neg of Expr
+union Even = EZero | ESucc of Odd
+union Odd = OSucc of Even
+
+export def use_all :: own i64 -> i64
+fn use_all x =
+    let _t = Node (Leaf, Leaf)
+    let _e = Add (Lit x, Neg (Lit 2))
+    let _m = ESucc (OSucc EZero)
+    x
+"#;
+    let model = one(source);
+    let layouts = rows(&text(|o| model.write_layout("Main", o)));
+    let find = |id: &str| {
+        layouts
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing layout row {id}: {layouts:?}"))
+    };
+    let tree = find("Main.Tree");
+    assert_eq!(tree["layout"], "node");
+    assert_eq!(tree["tag_bytes"], serde_json::Value::Null);
+    assert_eq!(tree["size"], serde_json::json!([4, 8]));
+
+    let expr = find("Main.Expr");
+    assert_eq!(expr["layout"], "node");
+    assert_eq!(expr["tag_bytes"], 4);
+
+    let even = find("Main.Even");
+    assert_eq!(even["layout"], "node");
+    assert_eq!(even["tag_bytes"], 4);
+}
+
 /// F15 Phase 4: the entries of `check --report parallel`, in the row of the function that holds the call.
 #[test]
 fn facts_rows_carry_parallel_entries() {

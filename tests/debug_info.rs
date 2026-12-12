@@ -318,7 +318,7 @@ fn member_field(ir: &str, owner: &str, member: &str, field: &str) -> usize {
         .unwrap()
 }
 
-const UNIONS: &str = "union Shape = Empty | Circle of f64 | Rect of f64 * f64\nunion Color = Red | Green\nunion Tree = Leaf | Node of Tree * i64 * Tree\n\nexport def answer :: i64 -> i64\nfn answer input =\n    let color = Green\n    let shape = Rect (1.5, 2.0)\n    let tree = Node (Leaf, input, Leaf)\n    let maybe = Maybe.Some input\n    let chain = [|input, 2|]\n    let size = match shape with | Rect (w, _) -> w as i64 | _ -> 0\n    let leaf = match tree with | Node (_, value, _) -> value | Leaf -> 0\n    let first = match color with | Green -> 1 | Red -> 0\n    size + leaf + first + Maybe.default_value 0 maybe + chain.length\n";
+const UNIONS: &str = "union Shape = Empty | Circle of f64 | Rect of f64 * f64\nunion Color = Red | Green\nunion Tree = Leaf | Node of Tree * i64 * Tree\nunion Expr = Lit of i64 | Add of Expr * Expr | Neg of Expr\nunion Even = EZero | ESucc of Odd\nunion Odd = OSucc of Even\n\nexport def answer :: i64 -> i64\nfn answer input =\n    let color = Green\n    let shape = Rect (1.5, 2.0)\n    let tree = Node (Leaf, input, Leaf)\n    let expr = Add (Lit input, Neg (Lit 1))\n    let even = ESucc (OSucc EZero)\n    let maybe = Maybe.Some input\n    let chain = [|input, 2|]\n    let size = match shape with | Rect (w, _) -> w as i64 | _ -> 0\n    let leaf = match tree with | Node (_, value, _) -> value | Leaf -> 0\n    let e_val = match expr with | Lit value -> value | _ -> 1\n    let m_val = match even with | EZero -> 0 | ESucc _ -> 1\n    let first = match color with | Green -> 1 | Red -> 0\n    size + leaf + e_val + m_val + first + Maybe.default_value 0 maybe + chain.length\n";
 
 /// The names of the members of the structure named `owner`, in the order the debug info lists them.
 fn member_names(ir: &str, owner: &str) -> Vec<String> {
@@ -392,7 +392,10 @@ fn debug_unions_expose_cases_and_payloads() {
             "DW_TAG_member, name: \"Rect\"",
             "DW_TAG_member, name: \"Circle\"",
             "DW_TAG_structure_type, name: \"Main.Tree.node\"",
+            "DW_TAG_enumeration_type, name: \"Main.Tree.$empty\"",
             "DW_TAG_typedef, name: \"Main.Tree\"",
+            "DW_TAG_structure_type, name: \"Main.Expr.node\"",
+            "DW_TAG_structure_type, name: \"Main.Even.node\"",
             "DW_TAG_union_type, name: \"Maybe<i64>.$payload\"",
             "DW_TAG_structure_type, name: \"[|i64|].chunk\"",
         ] {
@@ -406,8 +409,11 @@ fn debug_unions_expose_cases_and_payloads() {
 
 #[test]
 fn debug_union_offsets_match_storage() {
-    // Offsets in bits from `union_layout` and the node `{ ptr, ptr, ptr, i32, payload }`.
-    for (wasm, tag, payload) in [(false, 192, 256), (true, 96, 128)] {
+    // Offsets in bits from `union_layout` and recursive node layouts:
+    // - `Tree` (HeaderlessTagless): `{ payload }` (`$payload` and `$empty` overlaid at offset 0).
+    // - `Expr` (HeaderlessTagged): `{ i32, payload }` (`$tag` at 0, `$payload` at 64).
+    // - `Even` (Generic, mutually recursive): `{ ptr, ptr, ptr, i32, payload }`.
+    for (wasm, generic_tag, generic_payload) in [(false, 192, 256), (true, 96, 128)] {
         let ir = debug_ir(UNIONS, tsuzuri::llvm::Entry::Library, wasm);
         // `General`: payloads of different LLVM types share `[2 x i64]` after the one-byte tag,
         // aligned to the largest payload alignment (8): 64 bits in, and 24 bytes in all.
@@ -419,9 +425,21 @@ fn debug_union_offsets_match_storage() {
         );
         // `Common`: `{ i8, i64 }`.
         assert_eq!(member_offset(&ir, "Maybe<i64>", "$payload"), 64);
-        assert_eq!(member_offset(&ir, "Main.Tree.node", "next"), 0);
-        assert_eq!(member_offset(&ir, "Main.Tree.node", "$tag"), tag);
-        assert_eq!(member_offset(&ir, "Main.Tree.node", "$payload"), payload);
+        // Headerless tagless recursive union (`Tree`).
+        assert_eq!(member_names(&ir, "Main.Tree.node"), ["$payload", "$empty"]);
+        assert_eq!(member_offset(&ir, "Main.Tree.node", "$payload"), 0);
+        assert_eq!(member_offset(&ir, "Main.Tree.node", "$empty"), 0);
+        // Headerless tagged recursive union (`Expr`).
+        assert_eq!(member_names(&ir, "Main.Expr.node"), ["$tag", "$payload"]);
+        assert_eq!(member_offset(&ir, "Main.Expr.node", "$tag"), 0);
+        assert_eq!(member_offset(&ir, "Main.Expr.node", "$payload"), 64);
+        // Mutually recursive generic-header union (`Even`).
+        assert_eq!(member_offset(&ir, "Main.Even.node", "next"), 0);
+        assert_eq!(member_offset(&ir, "Main.Even.node", "$tag"), generic_tag);
+        assert_eq!(
+            member_offset(&ir, "Main.Even.node", "$payload"),
+            generic_payload
+        );
         // The list chunk `{ ptr, i64, i64, [0 x i64] }`: a header of 24 bytes on both targets.
         for (member, offset) in [("next", 0), ("rest", 64), ("capacity", 128), ("slots", 192)] {
             assert_eq!(member_offset(&ir, "[|i64|].chunk", member), offset);
@@ -445,12 +463,25 @@ fn debug_union_tags_have_their_stored_width() {
         );
         assert_eq!(member_size(&ir, "Main.Shape", "$tag"), 8);
         assert_eq!(member_size(&ir, "Maybe<i64>", "$tag"), 8);
-        // The node of a recursive union keeps an `i32` tag.
+        // A 2-case tagless recursive union (`Tree`) stores no tag and overlays `$empty`.
         assert!(
-            ir.contains("DW_TAG_enumeration_type, name: \"Main.Tree.$tag\", size: 32, align: 32,"),
+            !ir.contains("DW_TAG_enumeration_type, name: \"Main.Tree.$tag\""),
             "{ir}"
         );
-        assert_eq!(member_size(&ir, "Main.Tree.node", "$tag"), 32);
+        assert!(
+            ir.contains("DW_TAG_enumeration_type, name: \"Main.Tree.$empty\", size: 8, align: 8,"),
+            "{ir}"
+        );
+        // Tagged headerless (`Expr`) and generic-header (`Even`) recursive unions keep an `i32` tag.
+        for owner in ["Main.Expr", "Main.Even"] {
+            assert!(
+                ir.contains(&format!(
+                    "DW_TAG_enumeration_type, name: \"{owner}.$tag\", size: 32, align: 32,"
+                )),
+                "{owner}\n{ir}"
+            );
+            assert_eq!(member_size(&ir, &format!("{owner}.node"), "$tag"), 32);
+        }
     }
 }
 

@@ -897,6 +897,7 @@ pub(in crate::check) fn recovery_module(
         compound_assigns: CompoundOwnershipMeta::default(),
         objc: Default::default(),
         com: Default::default(),
+        generic_recursive_children: std::sync::OnceLock::new(),
     }
 }
 

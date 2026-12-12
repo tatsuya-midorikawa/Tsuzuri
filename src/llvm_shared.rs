@@ -70,7 +70,7 @@ pub(super) fn emit_action(
         globals,
         specializations,
     );
-    drop.drop_pending = Some("%pending".into());
+    drop.drop_pending = Some(recursive::DropPending::Generic("%pending".into()));
     let layout = shared_block(value, module);
     if value.needs_drop(&module.types()) {
         let pointer = drop.shared_field(&layout, "%node", layout.value);
@@ -174,7 +174,7 @@ impl FunctionEmitter<'_, '_> {
                     "store ptr {}, ptr {slot}",
                     action(value, atomic, self.module)
                 ));
-                if let Some(pending) = &self.drop_pending {
+                if let Some(recursive::DropPending::Generic(pending)) = &self.drop_pending {
                     self.instruction(format!(
                         "call void @tz.rec.enqueue(ptr {block}, ptr {pending})"
                     ));

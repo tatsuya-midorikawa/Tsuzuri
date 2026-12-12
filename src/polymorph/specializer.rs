@@ -724,6 +724,7 @@ pub(in crate::check) fn specialize_saving(
         compound_assigns: module.compound_assigns,
         objc,
         com: module.com,
+        generic_recursive_children: std::sync::OnceLock::new(),
     })
 }
 

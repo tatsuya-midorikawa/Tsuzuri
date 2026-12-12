@@ -183,7 +183,11 @@ pub(crate) fn tag_width(ty: &Type, module: &CheckedModule) -> usize {
         unreachable!("tags belong to union types")
     };
     if module.types().recursive(ty) {
-        4
+        if super::recursive::has_node_tag(ty, module) {
+            4
+        } else {
+            0
+        }
     } else {
         tag_bytes(module.unions[*id].cases.len())
     }

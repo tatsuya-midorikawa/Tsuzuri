@@ -142,16 +142,38 @@ fn tags_are_written_in_the_stored_width() {
 
 #[test]
 fn recursive_unions_keep_an_i32_tag_in_their_node() {
-    let source = "union Chain = End | Link of Chain\nexport def depth :: i64\nfn depth =\n    match Link (Link End) with\n    | End -> 0\n    | Link _ -> 1\n";
+    // PM18: a 2-case single self-recursive union with a nullary case omits both the 24-byte
+    // header and the i32 tag; a multi-case single self-recursive union keeps only `{ i32, payload }`;
+    // a mutually recursive SCC keeps the full `{ ptr, ptr, ptr, i32, payload }` header.
+    let tagless = "union Chain = End | Link of Chain\nexport def depth :: i64\nfn depth =\n    match Link (Link End) with\n    | End -> 0\n    | Link _ -> 1\n";
+    let tagged = "union Stops = First | Second | Next of Stops\nexport def depth :: i64\nfn depth =\n    match Next Second with\n    | First -> 0\n    | Second -> 1\n    | Next _ -> 2\n";
+    let mutual = "union Ping = PingEnd | ToPong of Pong\nunion Pong = PongEnd | ToPing of Ping\nexport def depth :: i64\nfn depth =\n    match ToPong (ToPing PingEnd) with\n    | PingEnd -> 0\n    | ToPong _ -> 1\n";
     for wasm in [false, true] {
-        let ir = ir_for(source, wasm);
+        let ir = ir_for(tagless, wasm);
         assert_eq!(
             definition(&ir, "tz.rec.node.Main.Chain"),
-            "%\"tz.rec.node.Main.Chain\" = type { ptr, ptr, ptr, i32, ptr }",
+            "%\"tz.rec.node.Main.Chain\" = type { ptr }",
+        );
+        assert!(!body(&ir, "tz.fn.Main.depth").contains("store i32"), "{ir}");
+
+        let ir = ir_for(tagged, wasm);
+        assert_eq!(
+            definition(&ir, "tz.rec.node.Main.Stops"),
+            "%\"tz.rec.node.Main.Stops\" = type { i32, ptr }",
         );
         assert!(
-            body(&ir, "tz.fn.Main.depth").contains("store i32 1, ptr"),
+            body(&ir, "tz.fn.Main.depth").contains("store i32 2, ptr"),
             "{ir}"
+        );
+
+        let ir = ir_for(mutual, wasm);
+        assert_eq!(
+            definition(&ir, "tz.rec.node.Main.Ping"),
+            "%\"tz.rec.node.Main.Ping\" = type { ptr, ptr, ptr, i32, ptr }",
+        );
+        assert_eq!(
+            definition(&ir, "tz.rec.node.Main.Pong"),
+            "%\"tz.rec.node.Main.Pong\" = type { ptr, ptr, ptr, i32, ptr }",
         );
     }
 }
@@ -161,6 +183,7 @@ fn recursive_unions_with_different_payloads_end_their_node_with_the_payload_area
     // The node ends with the area a non-recursive union would have: `[units x iU]`, where `U` is the
     // largest payload alignment, at most 16 (the child pointer's 8, or an `i128`'s 16), and `units`
     // hold the largest payload (8 bytes, 16 bytes for a string, 16 bytes for an `i128`).
+    // PM18: single self-recursive multi-case unions omit the 3-pointer generic header.
     for (union, case, area) in [
         (
             "union Small = Num of i32 | Next of Small | Flag of bool",
@@ -187,7 +210,7 @@ fn recursive_unions_with_different_payloads_end_their_node_with_the_payload_area
             let ir = ir_for(&source, wasm);
             assert_eq!(
                 definition(&ir, &format!("tz.rec.node.Main.{name}")),
-                format!("%\"tz.rec.node.Main.{name}\" = type {{ ptr, ptr, ptr, i32, {area} }}"),
+                format!("%\"tz.rec.node.Main.{name}\" = type {{ i32, {area} }}"),
                 "{ir}"
             );
         }
