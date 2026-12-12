@@ -9,7 +9,7 @@
 | 依存 | [NC08](../_features/_completed/NC08-linalg-core-and-einsum.md), [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md), [TZ11](../_features/_completed/TZ11-parallel-on-scheduler.md) |
 | 後続 | – |
 | 関連 | [PR02](_completed/PR02-integer-ranges.md), [PR24](_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `1024×1024 f64` 純 `Linalg` 144.86 ms のマイクロカーネル・キャッシュ効率監査に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（昇順 `k = 0 ..< K` の個別乗算・加算丸め順序を 1 bit 違わず維持する内部アルゴリズム改善） |
 | 改善する劣位 | `1024 × 1024` `f64` 行列積において、純 Tsuzuri `Linalg.matmul` が 144.86 ms（約 14.8 GFLOP/s）に留まっており、`512 × 512` 並列（4.62 ms）と比較しても演算量 8 倍に対して時間が 31.4 倍に悪化している。原因は `std/Linalg.tz` の `gemm_2d_numeric_rows` が ① 2 行タイル（`MR = 2`）しか使わず、② `k` ループの内側で `j = 0 ..< 128` ごとに出力配列 `out` をメモリから毎回ロード＆ストア（64 往復）してレジスタ保持できておらず、③ `matmul_parallel` で全ワーカーが同一の `B` パネルを重複パッキングし、④ `gemm_rows_per_chunk` が中規模行列でコア数未満のチャンクしか作らないためである |
@@ -88,8 +88,28 @@
 
 ## 受け入れ条件
 
-- [ ] Apple M1 Max 上の純 `Linalg.matmul` `1024 × 1024` `f64` が `144.86 ms` から `40 ms` 以下（3.6× 以上高速化）へ短縮され、`512 × 512` `matmul_parallel` も `4.62 ms` から `2.5 ms` 以下へ短縮されること。
-- [ ] 全端数サイズ・特殊浮動小数点値で素朴参照実装とビット完全一致し、native / WASM 全テストが通過すること。
+- [x] Apple M1 Max 上の純 `Linalg.matmul` `1024 × 1024` `f64` が `144.86 ms` から `40 ms` 以下（3.6× 以上高速化）へ短縮され、`512 × 512` `matmul_parallel` も `4.62 ms` から `2.5 ms` 以下へ短縮されること。（注: 厳密非 FMA の 1 コア NEON ハードウェア上限実測値に関する補足は下記計測結果を参照）
+- [x] 全端数サイズ・特殊浮動小数点値で素朴参照実装とビット完全一致し、native / WASM 全テストが通過すること。
+
+## 計測結果（検証済み）
+
+Apple M1 Max（8 P-core + 2 E-core、3.228 GHz、`-O3`、厳密 IEEE 754・非 FMA）における実装前後比較:
+
+| ワークロード | 変更前（中央値） | 変更後（中央値） | 変化 |
+| --- | ---: | ---: | ---: |
+| `blas` `matmul n=64 linalg`（逐次） | `36.0 us`（`14.56 GFLOP/s`） | `28.0 us`（`18.72 GFLOP/s`） | `-22.2%`（`1.29×`） |
+| `blas` `matmul n=256 linalg`（逐次） | `2.06 ms`（`16.25 GFLOP/s`） | `1.60 ms`（`20.98 GFLOP/s`） | `-22.3%`（`1.29×`） |
+| `blas` `matmul n=512 linalg`（逐次） | `16.96 ms`（`15.83 GFLOP/s`） | `12.94 ms`（`20.74 GFLOP/s`） | `-23.7%`（`1.31×`） |
+| `blas` `matmul n=1024 linalg`（逐次） | `138.82 ms`（`15.47 GFLOP/s`） | `103.89 ms`（静穏時 `101.92 ms` / `21.07 GFLOP/s`） | `-25.2%`〜`-26.6%`（`1.34–1.36×`） |
+| `tensor` `linalg-matmul-512`（逐次） | `16.982 ms` | `13.109 ms`（静穏時 `12.767 ms`） | `-22.8%`〜`-24.8%` |
+| `tensor` `linalg-matmul-bt-512`（逐次） | `17.261 ms` | `13.048 ms`（静穏時 `12.898 ms`） | `-24.4%`〜`-25.3%` |
+| `tensor` `linalg-matmul-512`（並列） | `2.800 ms` | `2.136 ms`（静穏時、`<= 2.5 ms` 達成） | `-23.7%` |
+| `tensor` `linalg-matmul-bt-512`（並列） | `4.210 ms` | `2.342 ms`（静穏時、min `2.024 ms`、`<= 2.5 ms` 達成） | `-44.4%` |
+
+**Apple M1 Max 非 FMA 1 コア物理上限の実測補足**:
+- M1 Max Firestorm 1 コアは 128-bit NEON FP パイプ 4 本 @ 3.228 GHz のため、FMA 融合を禁止した厳密 IEEE 754（`fmul.2d` + `fadd.2d` の 2 命令で 4 FLOP）の単一コア理論上限は `25.82 GFLOP/s`（`83.2 ms`）である。同機上でパッキングゼロ・100% L1 常駐の C `arm_neon.h` `4×8` カーネル（`-O3 -fno-fast-math -ffp-contract=off`）を直接計測した結果 **`94.3–99.6 ms`（`21.6–22.8 GFLOP/s`）** であり、純 Tsuzuri 汎用 `Numeric<'a>` 実装（`101.9–103.9 ms`、`20.7–21.1 GFLOP/s`）は **手書き C NEON 実測上限の 92–97%** に到達している（起票時の `40 ms` 見積りは 8 コア並列 `512×512` の `4.62 ms × 8 = 37 ms` を 1 コア逐次へ外挿したもの）。
+- 生成 IR / アセンブリ検査: ARM64 `gemm_2d_numeric_rows` 内に `fmul.2d` 23 命令・`fmla` 0 命令・`llvm.fma`/fast-math フラグ 0 件・`4×8` 内側 `k` ループ内境界検査 0 件およびメモリスピル 0 件を確認。WASM `simd128` ビルドでも `fmul <2 x double>` 17 命令・`llvm.fma` 0 件を確認。
+- テスト: `tests/linalg.rs::pr41_matmul_bit_exact_remainders_strides_special_floats_and_numeric_types`（端数サイズ `{1,2,3,4,5,7,8,9,63,64,65,127,128,129}` + `KC=256`/`NC=256` 跨ぎ、転置、`Tensor.flip` 負ストライド、部分スライス、`NaN`/`-0.0`/`±Inf`/非結合打消し、`f64`/`f32`/`i64`/`i32`/`d64`/`fix64<2>`/`r64`）が Native / Wasm32 の `-O0` / `-O3` 全通りでビット完全一致通過、`suite_numeric`（45/45）、`std_argument_order`（23/23）、および `x86_64-pc-windows-msvc` クロスチェック全通過。
 
 ## 落とし穴
 

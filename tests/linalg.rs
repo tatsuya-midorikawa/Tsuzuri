@@ -537,3 +537,344 @@ fn programs_not_naming_linalg_do_not_emit_linalg_ir() {
         "unexpected Linalg IR in program not naming Linalg"
     );
 }
+
+#[test]
+fn pr41_matmul_bit_exact_remainders_strides_special_floats_and_numeric_types() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let suite = r#"using std
+
+def naive_f64 :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> [f64]
+fn naive_f64 a b =
+    let ash = Tensor.shape a
+    let bsh = Tensor.shape b
+    let m = ash[0]
+    let k_len = ash[1]
+    let n = bsh[1]
+    let ad = Tensor.data a
+    let bd = Tensor.data b
+    let ao = Tensor.offset a
+    let bo = Tensor.offset b
+    let ast = Tensor.strides a
+    let bst = Tensor.strides b
+    let mut out = new [f64](m * n, \_ -> 0.0)
+    for i in 0i64 ..< m do
+        for j in 0i64 ..< n do
+            let mut acc = 0.0
+            for k in 0i64 ..< k_len do
+                acc = acc + ad[ao + i * ast[0] + k * ast[1]] * bd[bo + k * bst[0] + j * bst[1]]
+            Array.write (i * n + j) acc (ref mut out)
+    out
+
+def same_f64_bits :: own f64 -> own f64 -> bool
+fn same_f64_bits x y =
+    if Math.is_nan x then Math.is_nan y
+    else x == y && Math.copysign 1.0 x == Math.copysign 1.0 y
+
+def same_f64_array :: ref [f64] -> ref [f64] -> bool
+fn same_f64_array xs ys =
+    if xs.length != ys.length then false
+    else
+        let mut ok = true
+        for i in 0i64 ..< xs.length do
+            if !same_f64_bits xs[i] ys[i] then ok = false
+        ok
+
+def same_f32_bits :: own f32 -> own f32 -> bool
+fn same_f32_bits x y =
+    if Math.is_nan x then Math.is_nan y
+    else x == y && Math.copysign 1.0f32 x == Math.copysign 1.0f32 y
+
+def check_shape :: own i64 -> own i64 -> own i64 -> bool
+fn check_shape m k n =
+    let a = Tensor.init [m, k] (\idx -> (((idx * 17 + 3) % 29) as f64) * 0.125 - 1.75 + ((idx % 7) as f64) * 1.0e-12)
+    let b = Tensor.init [k, n] (\idx -> (((idx * 13 + 5) % 31) as f64) * 0.1 - 1.5 + ((idx % 5) as f64) * 1.0e-12)
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let expected = naive_f64 (ref va) (ref vb)
+    let ok_serial =
+        match Linalg.matmul (ref va) (ref vb) with
+        | Result.Ok t -> same_f64_array (Tensor.as_array (ref t)) (ref expected)
+        | Result.Error _ -> false
+    let ok_par =
+        match Linalg.matmul_parallel (ref va) (ref vb) with
+        | Result.Ok t -> same_f64_array (Tensor.as_array (ref t)) (ref expected)
+        | Result.Error _ -> false
+    ok_serial && ok_par
+
+test "bit-exact match across all remainder sizes and KC/NC tile boundaries" =
+    let sizes = [1, 2, 3, 4, 5, 7, 8, 9, 63, 64, 65, 127, 128, 129]
+    let mut all_ok = true
+    for s in sizes do
+        if !check_shape s s s then all_ok = false
+    // Rectangular cross-combinations across MR=4, NR=8, KC=256, NC=256 boundaries
+    let rects = [
+        (1, 9, 17), (3, 65, 9), (4, 8, 8), (5, 17, 15),
+        (7, 63, 129), (9, 129, 7), (13, 260, 21), (25, 257, 261)
+    ]
+    for (m, k, n) in rects do
+        if !check_shape m k n then all_ok = false
+    Test.is_true all_ok
+
+test "bit-exact match for transposed views, negative strides, and sub-slices" =
+    let a = Tensor.init [19, 15] (\idx -> (((idx * 11 + 1) % 23) as f64) * 0.3 - 2.1)
+    let b = Tensor.init [17, 19] (\idx -> (((idx * 7 + 9) % 19) as f64) * 0.25 - 1.4)
+    let va_raw = Tensor.view (ref a)
+    let vb_raw = Tensor.view (ref b)
+    // A^T is [15, 19], B^T is [19, 17]
+    let vat = Tensor.transpose (ref va_raw)
+    let vbt = Tensor.transpose (ref vb_raw)
+    let exp_tt = naive_f64 (ref vat) (ref vbt)
+    let ok_tt =
+        match (Linalg.matmul (ref vat) (ref vbt), Linalg.matmul_parallel (ref vat) (ref vbt)) with
+        | (Result.Ok s, Result.Ok p) ->
+            same_f64_array (Tensor.as_array (ref s)) (ref exp_tt)
+                && same_f64_array (Tensor.as_array (ref p)) (ref exp_tt)
+        | _ -> false
+
+    // Negative strides via Tensor.flip on both axes
+    let fa = Tensor.flip (ref va_raw)
+    let fb = Tensor.flip (ref vb_raw)
+    // fa is [19, 15], fb is [17, 19] -> flip(B)^T is [19, 17], fa^T is [15, 19]
+    let fat = Tensor.transpose (ref fa)
+    let fbt = Tensor.transpose (ref fb)
+    let exp_neg = naive_f64 (ref fat) (ref fbt)
+    let ok_neg =
+        match (Linalg.matmul (ref fat) (ref fbt), Linalg.matmul_parallel (ref fat) (ref fbt)) with
+        | (Result.Ok s, Result.Ok p) ->
+            same_f64_array (Tensor.as_array (ref s)) (ref exp_neg)
+                && same_f64_array (Tensor.as_array (ref p)) (ref exp_neg)
+        | _ -> false
+
+    // Non-zero offset sub-slice
+    let sub_a = Tensor.strided 17 [9, 13] [15, 1] (Tensor.data (ref va_raw))
+    let sub_b = Tensor.strided 5 [13, 11] [19, 1] (Tensor.data (ref vb_raw))
+    let exp_sub = naive_f64 (ref sub_a) (ref sub_b)
+    let ok_sub =
+        match Linalg.matmul (ref sub_a) (ref sub_b) with
+        | Result.Ok s -> same_f64_array (Tensor.as_array (ref s)) (ref exp_sub)
+        | Result.Error _ -> false
+
+    Test.is_true (ok_tt && ok_neg && ok_sub)
+
+test "bit-exact IEEE 754 special values (NaN, -0.0, +/-Inf, cancellation across KC=256)" =
+    let m = 9i64
+    let k_len = 260i64
+    let n = 17i64
+    let a = Tensor.init [m, k_len] (\idx ->
+        let r = idx / k_len
+        let k = idx % k_len
+        if r == 0 && k == 0 then 1.0e16
+        elif r == 0 && k == 1 then 1.0
+        elif r == 0 && k == 256 then -1.0e16
+        elif r == 1 && k == 5 then 0.0 / 0.0
+        elif r == 2 && k == 0 then -0.0
+        elif r == 3 && k == 2 then 1.0 / 0.0
+        elif r == 4 && k == 2 then -1.0 / 0.0
+        elif r == 5 then 5.0e-324
+        else (((r * 7 + k * 3) % 11) as f64) * 0.5 - 2.0)
+    let b = Tensor.init [k_len, n] (\idx ->
+        let k = idx / n
+        let c = idx % n
+        if k == 0 && c == 0 then 1.0
+        elif k == 1 && c == 0 then 1.0
+        elif k == 256 && c == 0 then 1.0
+        elif k == 0 && c == 1 then -0.0
+        elif k == 2 && c == 3 then 2.0
+        else (((k * 5 + c * 13) % 9) as f64) * 0.25 - 1.0)
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let expected = naive_f64 (ref va) (ref vb)
+    let ok =
+        match (Linalg.matmul (ref va) (ref vb), Linalg.matmul_parallel (ref va) (ref vb)) with
+        | (Result.Ok s, Result.Ok p) ->
+            same_f64_array (Tensor.as_array (ref s)) (ref expected)
+                && same_f64_array (Tensor.as_array (ref p)) (ref expected)
+        | _ -> false
+    Test.is_true ok
+
+test "f32, i64, i32, d64, fix64, and r64 Numeric instances match naive reference" =
+    // f32 bit-exact across 17 x 260 x 19
+    let af = Tensor.init [17, 260] (\idx -> (((idx * 7 + 1) % 13) as f32) * 0.25f32 - 1.5f32)
+    let bf = Tensor.init [260, 19] (\idx -> (((idx * 5 + 3) % 17) as f32) * 0.125f32 - 1.0f32)
+    let vaf = Tensor.view (ref af)
+    let vbf = Tensor.view (ref bf)
+    let af_arr = Tensor.as_array (ref af)
+    let bf_arr = Tensor.as_array (ref bf)
+    let mut f32_ok =
+        match Linalg.matmul (ref vaf) (ref vbf) with
+        | Result.Ok tf ->
+            let got = Tensor.as_array (ref tf)
+            let mut eq = true
+            for i in 0i64 ..< 17 do
+                for j in 0i64 ..< 19 do
+                    let mut acc = 0.0f32
+                    for k in 0i64 ..< 260 do
+                        acc = acc + af_arr[i * 260 + k] * bf_arr[k * 19 + j]
+                    if !same_f32_bits got[i * 19 + j] acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    // i64 and i32 across 9 x 17 x 11
+    let ai64 = Tensor.init [9, 17] (\idx -> (idx % 7) - 3)
+    let bi64 = Tensor.init [17, 11] (\idx -> (idx % 5) - 2)
+    let vai64 = Tensor.view (ref ai64)
+    let vbi64 = Tensor.view (ref bi64)
+    let ai_arr = Tensor.as_array (ref ai64)
+    let bi_arr = Tensor.as_array (ref bi64)
+    let i64_ok =
+        match Linalg.matmul (ref vai64) (ref vbi64) with
+        | Result.Ok ti ->
+            let got = Tensor.as_array (ref ti)
+            let mut eq = true
+            for i in 0i64 ..< 9 do
+                for j in 0i64 ..< 11 do
+                    let mut acc = 0i64
+                    for k in 0i64 ..< 17 do
+                        acc = acc + ai_arr[i * 17 + k] * bi_arr[k * 11 + j]
+                    if got[i * 11 + j] != acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    // d64, fix64<2>, r64, and i32 across 5 x 9 x 10 (exercising 4x8 + remainder rows/cols)
+    let ai32 = Tensor.init [5, 9] (\idx -> ((idx % 7) - 3) as i32)
+    let bi32 = Tensor.init [9, 10] (\idx -> ((idx % 5) - 2) as i32)
+    let vai32 = Tensor.view (ref ai32)
+    let vbi32 = Tensor.view (ref bi32)
+    let ai32_arr = Tensor.as_array (ref ai32)
+    let bi32_arr = Tensor.as_array (ref bi32)
+    let i32_ok =
+        match Linalg.matmul (ref vai32) (ref vbi32) with
+        | Result.Ok t ->
+            let got = Tensor.as_array (ref t)
+            let mut eq = true
+            for i in 0i64 ..< 5 do
+                for j in 0i64 ..< 10 do
+                    let mut acc = 0i32
+                    for k in 0i64 ..< 9 do
+                        acc = acc + ai32_arr[i * 9 + k] * bi32_arr[k * 10 + j]
+                    if got[i * 10 + j] != acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    let ad = Tensor.init [5, 9] (\idx -> ((idx % 5) as d64) * 0.5d64)
+    let bd = Tensor.init [9, 10] (\idx -> ((idx % 4) as d64) * 0.25d64)
+    let vad = Tensor.view (ref ad)
+    let vbd = Tensor.view (ref bd)
+    let ad_arr = Tensor.as_array (ref ad)
+    let bd_arr = Tensor.as_array (ref bd)
+    let d64_ok =
+        match Linalg.matmul (ref vad) (ref vbd) with
+        | Result.Ok t ->
+            let got = Tensor.as_array (ref t)
+            let mut eq = true
+            for i in 0i64 ..< 5 do
+                for j in 0i64 ..< 10 do
+                    let mut acc = 0.0d64
+                    for k in 0i64 ..< 9 do
+                        acc = acc + ad_arr[i * 9 + k] * bd_arr[k * 10 + j]
+                    if got[i * 10 + j] != acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    let ax = Tensor.init [5, 9] (\idx -> ((idx % 4) as fix64<2>))
+    let bx = Tensor.init [9, 10] (\idx -> ((idx % 3) as fix64<2>))
+    let vax = Tensor.view (ref ax)
+    let vbx = Tensor.view (ref bx)
+    let ax_arr = Tensor.as_array (ref ax)
+    let bx_arr = Tensor.as_array (ref bx)
+    let fix64_ok =
+        match Linalg.matmul (ref vax) (ref vbx) with
+        | Result.Ok t ->
+            let got = Tensor.as_array (ref t)
+            let mut eq = true
+            for i in 0i64 ..< 5 do
+                for j in 0i64 ..< 10 do
+                    let mut acc = 0i64 as fix64<2>
+                    for k in 0i64 ..< 9 do
+                        acc = acc + ax_arr[i * 9 + k] * bx_arr[k * 10 + j]
+                    if got[i * 10 + j] != acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    let ar = Tensor.init [5, 9] (\idx -> ((idx % 4) as r64))
+    let br = Tensor.init [9, 10] (\idx -> ((idx % 3) as r64))
+    let var = Tensor.view (ref ar)
+    let vbr = Tensor.view (ref br)
+    let ar_arr = Tensor.as_array (ref ar)
+    let br_arr = Tensor.as_array (ref br)
+    let r64_ok =
+        match Linalg.matmul (ref var) (ref vbr) with
+        | Result.Ok t ->
+            let got = Tensor.as_array (ref t)
+            let mut eq = true
+            for i in 0i64 ..< 5 do
+                for j in 0i64 ..< 10 do
+                    let mut acc = 0i64 as r64
+                    for k in 0i64 ..< 9 do
+                        acc = acc + ar_arr[i * 9 + k] * br_arr[k * 10 + j]
+                    if got[i * 10 + j] != acc then eq = false
+            eq
+        | Result.Error _ -> false
+
+    Test.is_true (f32_ok && i64_ok && i32_ok && d64_ok && fix64_ok && r64_ok)
+
+def check_transposed_b_parallel :: own i64 -> own i64 -> own i64 -> bool
+fn check_transposed_b_parallel m k n =
+    let a = Tensor.init [m, k] (\idx -> (((idx * 17 + 3) % 29) as f64) * 0.125 - 1.75 + ((idx % 7) as f64) * 1.0e-12)
+    let b_raw = Tensor.init [n, k] (\idx -> (((idx * 13 + 5) % 31) as f64) * 0.1 - 1.5 + ((idx % 5) as f64) * 1.0e-12)
+    let va = Tensor.view (ref a)
+    let vb_raw = Tensor.view (ref b_raw)
+    let vbt = Tensor.transpose (ref vb_raw)
+    let expected = naive_f64 (ref va) (ref vbt)
+    let ok_serial =
+        match Linalg.matmul (ref va) (ref vbt) with
+        | Result.Ok t -> same_f64_array (Tensor.as_array (ref t)) (ref expected)
+        | Result.Error _ -> false
+    let ok_par =
+        match Linalg.matmul_parallel (ref va) (ref vbt) with
+        | Result.Ok t -> same_f64_array (Tensor.as_array (ref t)) (ref expected)
+        | Result.Error _ -> false
+    ok_serial && ok_par
+
+test "bit-exact parallel B-packing on transposed views across KC=256 and NC=512 boundaries" =
+    // Both shapes cross the 65,536-element non-unit-stride panel threshold in pack_b_panel_parallel:
+    // - (9, 257, 265): 33 full 8-col strips (short final 1-strip chunk), KC=256 boundary, row/col remainders.
+    // - (17, 257, 513): 64 full strips in panel 0 + 1-col panel 1 across NC=512 and KC=256 boundaries.
+    let ok_small = check_transposed_b_parallel 9 257 265
+    let ok_wide = check_transposed_b_parallel 17 257 513
+    Test.is_true (ok_small && ok_wide)
+"#;
+
+    let module = tsuzuri::analyze(suite).unwrap();
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 5);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}",
+                result.case.name,
+                result.failure
+            );
+        }
+    }
+}
