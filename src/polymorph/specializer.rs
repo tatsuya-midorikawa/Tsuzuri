@@ -902,6 +902,15 @@ pub(in crate::check) fn dyn_layouts(
     for (key, layout) in &mut layouts {
         let list = classes.dyn_slots(key).unwrap_or_default();
         layout.slots = list.len();
+        layout.by_reference = list
+            .iter()
+            .map(|&(class_id, method_idx)| {
+                classes.declarations[class_id].methods[method_idx]
+                    .signature
+                    .as_ref()
+                    .is_ok_and(|sig| matches!(sig.parameters.first(), Some(Type::Reference(..))))
+            })
+            .collect();
         slots.insert(key.clone(), list);
     }
     loop {

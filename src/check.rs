@@ -3295,6 +3295,10 @@ pub type Vtables = BTreeMap<(DynType, Type), Vec<usize>>;
 pub struct DynLayout {
     /// The number of method slots.
     pub slots: usize,
+    /// Whether each method slot's original class declaration takes its receiver by reference
+    /// (`ref 'a` or `ref mut 'a`) rather than by value (`own 'a`), matching `dyn_dispatch`'s
+    /// calling convention even when the stored concrete type is itself a reference (PM19).
+    pub by_reference: Vec<bool>,
     /// The vtable keys that values of this key are upcast to without being stored again, in
     /// the order of the vtable's upcast table (Phase 2).
     pub upcasts: Vec<DynType>,

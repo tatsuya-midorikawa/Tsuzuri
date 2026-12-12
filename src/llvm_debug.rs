@@ -21,6 +21,8 @@ pub(super) struct DebugContext {
     code: Option<usize>,
     /// The pointer to the descriptor that a function value's `descriptor` member has.
     descriptor: Option<usize>,
+    /// The pointer to the vtable header that a `dyn` value's `vtable` member has (PM19).
+    vtable: Option<usize>,
     locations: BTreeMap<(usize, usize, usize), usize>,
 }
 
@@ -251,6 +253,7 @@ impl DebugContext {
             opaque: None,
             code: None,
             descriptor: None,
+            vtable: None,
             locations: BTreeMap::new(),
         }
     }
@@ -503,12 +506,13 @@ impl DebugContext {
                         Member::new("environment", opaque, pointer, pointer),
                     ]
                 }
-                // A14: the owned data and the vtable of a dyn value.
+                // A14 / PM19: the inline or heap data word and the typed vtable header of a dyn value.
                 Type::Dyn(_) => {
                     let opaque = self.opaque_pointer(next, definitions);
+                    let vtable = self.vtable_pointer(module, next, definitions);
                     vec![
                         Member::new("data", opaque, pointer, pointer),
-                        Member::new("vtable", opaque, pointer, pointer),
+                        Member::new("vtable", vtable, pointer, pointer),
                     ]
                 }
                 _ => fields(ty, module)
@@ -638,6 +642,44 @@ impl DebugContext {
         definitions.push(format!("!{descriptor} = {definition}"));
         let id = self.pointer_to(descriptor, next, definitions);
         self.descriptor = Some(id);
+        id
+    }
+
+    /// The pointer to the static vtable header `{ ptr drop, ptr clone, i64 size, i64 align }`
+    /// that a `dyn` value holds (`drop == null` identifies an inline SBO payload, PM19).
+    fn vtable_pointer(
+        &mut self,
+        module: &CheckedModule,
+        next: &mut usize,
+        definitions: &mut Vec<String>,
+    ) -> usize {
+        if let Some(id) = self.vtable {
+            return id;
+        }
+        let pointer = self.pointer();
+        let opaque = self.opaque_pointer(next, definitions);
+        let word = self.ty(&Type::I64, module, next, definitions);
+        let size_offset = (2 * pointer).next_multiple_of(8);
+        let vtable = *next;
+        *next += 1;
+        let members = vec![
+            (Member::new("drop", opaque, pointer, pointer), 0),
+            (Member::new("clone", opaque, pointer, pointer), pointer),
+            (Member::new("size", word, 8, 8), size_offset),
+            (Member::new("align", word, 8, 8), size_offset + 8),
+        ];
+        let definition = composite(
+            "DW_TAG_structure_type",
+            vtable,
+            &quote("dyn.vtable"),
+            (size_offset + 16, 8),
+            members,
+            next,
+            definitions,
+        );
+        definitions.push(format!("!{vtable} = {definition}"));
+        let id = self.pointer_to(vtable, next, definitions);
+        self.vtable = Some(id);
         id
     }
 

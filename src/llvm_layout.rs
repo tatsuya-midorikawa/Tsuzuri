@@ -208,6 +208,17 @@ pub(crate) fn storage_layout(ty: &Type, module: &CheckedModule) -> (usize, usize
     layout_bound(ty, module, false)
 }
 
+/// Target-specific size and alignment in bytes of a type's LLVM representation: 32-bit pointers on
+/// `wasm32` and 64-bit pointers on native/`wasm64`, preserving 16-byte `i128` and native vector
+/// alignments on both ABIs.
+pub(crate) fn target_storage_layout(
+    ty: &Type,
+    module: &CheckedModule,
+    wasm32: bool,
+) -> (usize, usize) {
+    compute_layout(ty, module, wasm32, false)
+}
+
 /// The size and alignment of a structure that stores `fields`, each a `(size, alignment)`, in this
 /// order.
 fn aggregate(fields: &mut dyn Iterator<Item = (usize, usize)>) -> (usize, usize) {
@@ -223,10 +234,19 @@ fn aggregate(fields: &mut dyn Iterator<Item = (usize, usize)>) -> (usize, usize)
 /// Portable lower bounds for reference guarantees, or the existing allocation upper bounds.
 /// Explicit slots and heap blocks are aligned to 16, even for 256-bit SIMD values.
 pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (usize, usize) {
+    compute_layout(ty, module, lower, lower)
+}
+
+fn compute_layout(
+    ty: &Type,
+    module: &CheckedModule,
+    ptr32: bool,
+    cap_wide_align: bool,
+) -> (usize, usize) {
     match ty {
         Type::Simd(vector) => (
             vector.bytes(),
-            if lower {
+            if cap_wide_align {
                 vector.bytes().min(8)
             } else {
                 vector.bytes()
@@ -237,18 +257,18 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
         | Type::Decimal(bits)
         | Type::FixedPoint(bits, _) => {
             let bytes = usize::from(*bits).div_ceil(8);
-            (bytes, if lower { bytes.min(8) } else { bytes })
+            (bytes, if cap_wide_align { bytes.min(8) } else { bytes })
         }
         Type::Rational(bits) => {
             let comp = usize::from(*bits).div_ceil(8);
-            (comp * 2, if lower { comp.min(8) } else { comp })
+            (comp * 2, if cap_wide_align { comp.min(8) } else { comp })
         }
         Type::Bool | Type::Unit => (1, 1),
         Type::Char => (2, 2),
         Type::Utf8Char => (4, 4),
         Type::String | Type::Utf8String | Type::Array(_) | Type::List(_) => (16, 8),
         Type::Function(..) | Type::Once(_) => {
-            if lower {
+            if ptr32 {
                 (8, 4)
             } else {
                 (16, 8)
@@ -256,7 +276,7 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
         }
         Type::Vec(_) => (24, 8),
         Type::Dyn(_) => {
-            if lower {
+            if ptr32 {
                 (8, 4)
             } else {
                 (16, 8)
@@ -264,7 +284,7 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
         }
         Type::Reference(..) if ty.is_descriptor_ref() => (16, 8),
         Type::Reference(..) | Type::Handle(..) | Type::FnPtr(_) | Type::Shared(..) => {
-            if lower {
+            if ptr32 {
                 (4, 4)
             } else {
                 (8, 8)
@@ -274,24 +294,26 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
         Type::Length(_) => unreachable!("a length is not a value"),
         // The stride of `[N x T]` is the element's size, already a multiple of its alignment.
         Type::FixedArray(element, _) => {
-            let (size, align) = layout_bound(element, module, lower);
+            let (size, align) = compute_layout(element, module, ptr32, cap_wide_align);
             (size * fixed_length(ty), align)
         }
-        Type::Tuple(elements) => {
-            aggregate(&mut elements.iter().map(|ty| layout_bound(ty, module, lower)))
-        }
+        Type::Tuple(elements) => aggregate(
+            &mut elements
+                .iter()
+                .map(|ty| compute_layout(ty, module, ptr32, cap_wide_align)),
+        ),
         Type::Record(id, _) if module.records[*id].packed.is_some() => {
             let bits = module.records[*id].packed.as_ref().unwrap().backing.bits();
-            layout_bound(&Type::Integer(bits, false), module, lower)
+            compute_layout(&Type::Integer(bits, false), module, ptr32, cap_wide_align)
         }
         Type::Record(..) => aggregate(
             &mut physical_fields(ty, module)
                 .iter()
-                .map(|(_, field)| layout_bound(field, module, lower))
+                .map(|(_, field)| compute_layout(field, module, ptr32, cap_wide_align))
                 .chain(drop_flag(ty, module).map(|_| (1, 1))),
         ),
         Type::Union(..) if module.types().recursive(ty) => {
-            if lower {
+            if ptr32 {
                 (4, 4)
             } else {
                 (8, 8)
@@ -302,7 +324,7 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
             match union_layout(*id, arguments, module) {
                 UnionLayout::Enum => tag,
                 UnionLayout::Common(payload) => aggregate(
-                    &mut [tag, layout_bound(&payload, module, lower)]
+                    &mut [tag, compute_layout(&payload, module, ptr32, cap_wide_align)]
                         .into_iter()
                         .chain(drop_flag(ty, module).map(|_| (1, 1))),
                 ),
@@ -311,12 +333,21 @@ pub(crate) fn layout_bound(ty: &Type, module: &CheckedModule, lower: bool) -> (u
                 UnionLayout::General { unit, units } => aggregate(
                     &mut [
                         tag,
-                        (unit * units, if lower && unit == 16 { 8 } else { unit }),
+                        (
+                            unit * units,
+                            if cap_wide_align && unit == 16 {
+                                8
+                            } else {
+                                unit
+                            },
+                        ),
                     ]
                     .into_iter()
                     .chain(drop_flag(ty, module).map(|_| (1, 1))),
                 ),
-                UnionLayout::Niche { payload, .. } => layout_bound(&payload, module, lower),
+                UnionLayout::Niche { payload, .. } => {
+                    compute_layout(&payload, module, ptr32, cap_wide_align)
+                }
             }
         }
         Type::Error
