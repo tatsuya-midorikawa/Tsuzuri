@@ -2901,6 +2901,13 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::VecIntoArray && self.names.origin(self.module) != ModuleOrigin::Std {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "Vec.__into_array is private to the standard library; use Vec.to_array instead",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::VecInsertAt | Builtin::VecRemoveAt | Builtin::VecSplitOff | Builtin::VecAppend

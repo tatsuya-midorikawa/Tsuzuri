@@ -994,6 +994,63 @@ impl FunctionEmitter<'_, '_> {
                 ));
                 self.value(format!("insertvalue %tz.array {value}, i64 {length}, 1"))
             }
+            VecIntoArray => {
+                let data = self.value("extractvalue %tz.vec %arg0, 0");
+                let length = self.value("extractvalue %tz.vec %arg0, 1");
+                let capacity = self.value("extractvalue %tz.vec %arg0, 2");
+                let is_empty = self.value(format!("icmp eq i64 {length}, 0"));
+                let empty = self.label();
+                let free_empty = self.label();
+                let make_empty = self.label();
+                let nonempty = self.label();
+                let exact = self.label();
+                let shrink = self.label();
+                let done = self.label();
+                self.branch(&is_empty, &empty, &nonempty);
+                // S1: empty Vec has null ptr (or reserved buffer); empty %tz.array holds a 1B non-null block.
+                self.begin(&empty);
+                let has_buf = self.value(format!("icmp ne i64 {capacity}, 0"));
+                self.branch(&has_buf, &free_empty, &make_empty);
+                self.begin(&free_empty);
+                self.instruction(format!("call void @tz.free(ptr {data})"));
+                self.jump(&make_empty);
+                self.begin(&make_empty);
+                let empty_ptr = self.value("call ptr @tz.alloc(i64 1)");
+                let empty_arr = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {empty_ptr}, 0"
+                ));
+                let empty_block = self.block.clone();
+                self.jump(&done);
+                // Exact-fit transfers `{ ptr, len }` with zero allocation/copy; excess capacity shrinks cleanly.
+                self.begin(&nonempty);
+                let exact_fit = self.value(format!("icmp eq i64 {length}, {capacity}"));
+                self.branch(&exact_fit, &exact, &shrink);
+                self.begin(&exact);
+                let exact_a = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+                ));
+                let exact_arr =
+                    self.value(format!("insertvalue %tz.array {exact_a}, i64 {length}, 1"));
+                let exact_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&shrink);
+                let old_bytes = self.allocation_size(&self.ty(element), &capacity);
+                let new_bytes = self.allocation_size(&self.ty(element), &length);
+                let shrunk_ptr = self.value(format!(
+                    "call ptr @tz.realloc(ptr {data}, i64 {old_bytes}, i64 {new_bytes})"
+                ));
+                let shrink_a = self.value(format!(
+                    "insertvalue %tz.array zeroinitializer, ptr {shrunk_ptr}, 0"
+                ));
+                let shrink_arr =
+                    self.value(format!("insertvalue %tz.array {shrink_a}, i64 {length}, 1"));
+                let shrink_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!(
+                    "phi %tz.array [ {empty_arr}, %{empty_block} ], [ {exact_arr}, %{exact_block} ], [ {shrink_arr}, %{shrink_block} ]"
+                ))
+            }
             VecOfArray => {
                 let data = self.value("extractvalue %tz.array %arg0, 0");
                 let length = self.value("extractvalue %tz.array %arg0, 1");

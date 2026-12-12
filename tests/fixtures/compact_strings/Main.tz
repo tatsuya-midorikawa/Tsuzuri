@@ -257,3 +257,16 @@ fn probe_collections a b =
     for item in array do
         if item < least then least = clone_string (ref item)
     order + digest (ref least) * 3
+
+export def probe_split_replace :: own i64 -> own i64 -> i64
+fn probe_split_replace a b =
+    let sep = if a % 3 == 0 then "," elif a % 3 == 1 then "\u3042" else "::"
+    let seed = [variant a 0, variant b 1, "", variant a 2]
+    let base = String.join (ref sep) (ref seed)
+    let parts = String.split (ref sep) (ref base)
+    let rejoined = String.join (ref sep) (ref parts)
+    let repl = variant b 2
+    let replaced = String.replace (ref sep) (ref repl) (ref base)
+    let mut sum = parts.length * 1000 + (if rejoined == base then 1 else 0)
+    for part in parts do sum = (sum * 31 + digest (ref part)) % 1000000007
+    (sum * 37 + digest (ref replaced)) % 1000000007

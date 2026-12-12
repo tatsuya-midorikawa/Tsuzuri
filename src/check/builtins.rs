@@ -380,6 +380,7 @@ impl Builtin {
         Self::VecRemoveAt,
         Self::VecSplitOff,
         Self::VecAppend,
+        Self::VecIntoArray,
         Self::TensorCodecToBytes,
         Self::TensorCodecOfBytes,
         Self::TensorIOMmapSlice,
@@ -406,6 +407,8 @@ impl Builtin {
         Self::StringCompare,
         Self::StringFindFrom,
         Self::StringRfind,
+        Self::StringSplitSingle,
+        Self::StringReplaceSingle,
         Self::Utf8StringCompare,
         Self::IntMin,
         Self::IntMax,
@@ -990,6 +993,7 @@ impl Builtin {
             Self::VecRemoveAt => "Vec.__remove_at",
             Self::VecSplitOff => "Vec.__split_off",
             Self::VecAppend => "Vec.__append",
+            Self::VecIntoArray => "Vec.__into_array",
             Self::TensorCodecToBytes => "TensorCodec.__to_bytes",
             Self::TensorCodecOfBytes => "TensorCodec.__of_bytes",
             Self::TensorIOMmapSlice => "TensorIO.__mmap_slice",
@@ -1016,6 +1020,8 @@ impl Builtin {
             Self::StringCompare => "String.compare",
             Self::StringFindFrom => "String.__find_from",
             Self::StringRfind => "String.__rfind",
+            Self::StringSplitSingle => "String.__split_single",
+            Self::StringReplaceSingle => "String.__replace_single",
             Self::Utf8StringCompare => "Utf8String.compare",
             Self::IntMin => "Int.min",
             Self::IntMax => "Int.max",
@@ -1939,6 +1945,22 @@ impl Builtin {
                 };
                 (vec![text(), text()], position, Vec::new())
             }
+            Self::StringSplitSingle => {
+                let text = || Reference(Box::new(Concrete(Type::String)), false);
+                (
+                    vec![text(), text()],
+                    Array(Box::new(Concrete(Type::String))),
+                    Vec::new(),
+                )
+            }
+            Self::StringReplaceSingle => {
+                let text = || Reference(Box::new(Concrete(Type::String)), false);
+                (
+                    vec![text(), text(), text()],
+                    Concrete(Type::String),
+                    Vec::new(),
+                )
+            }
             Self::CharToU16 => (
                 vec![Concrete(Type::Char)],
                 Concrete(Type::Integer(16, false)),
@@ -2028,7 +2050,8 @@ impl Builtin {
             | Self::VecInsertAt
             | Self::VecRemoveAt
             | Self::VecSplitOff
-            | Self::VecAppend => {
+            | Self::VecAppend
+            | Self::VecIntoArray => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
                 let borrowed = || Reference(Box::new(vector()), false);
                 let exclusive = || Reference(Box::new(vector()), true);
@@ -2113,7 +2136,7 @@ impl Builtin {
                     Self::VecGet | Self::VecPopMut => option(),
                     Self::VecAtUnchecked | Self::VecPopUnchecked => a(),
                     Self::VecAt => Reference(Box::new(a()), false),
-                    Self::VecToArray => Array(Box::new(a())),
+                    Self::VecToArray | Self::VecIntoArray => Array(Box::new(a())),
                     Self::VecView | Self::VecMutSliceWithLen => {
                         Reference(Box::new(BuiltinType::ArrayView(Box::new(a()))), true)
                     }
@@ -4068,9 +4091,15 @@ impl Builtin {
         )
     }
 
-    /// Whether this builtin is one of the D27 private SIMD substring searches of `String`.
+    /// Whether this builtin is one of the D27/PR40 private SIMD substring searches / split / replace of `String`.
     pub(crate) fn is_string_search(self) -> bool {
-        matches!(self, Self::StringFindFrom | Self::StringRfind)
+        matches!(
+            self,
+            Self::StringFindFrom
+                | Self::StringRfind
+                | Self::StringSplitSingle
+                | Self::StringReplaceSingle
+        )
     }
 
     /// Whether this builtin is one of the D20 private ASCII integer writers of `Bytes`.

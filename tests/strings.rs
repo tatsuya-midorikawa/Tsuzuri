@@ -1924,3 +1924,281 @@ test "Anchor.read, Anchor.read_shared, RwMutex.with_read, and Parallel.map_ref l
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// PR40: single-pass SIMD `String.split` / `String.replace` (1-char SIMD across 15/16/17/64/70
+/// boundaries, empty string/separator, multi-char separators, BMP & surrogate pairs), single-pass
+/// `Utf8String.split` / `Utf8String.replace`, and exact-capacity `Vec.__into_array` single-alloc
+/// promotion (1 alloc instead of 2) across both `Utf16` and `Compact` modes on Native and WASM.
+#[test]
+fn pr40_single_pass_simd_split_replace_and_vec_into_array() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+
+    rejects("let v = Vec.of_array [1i64]\nVec.__into_array v", "E1022");
+    rejects("String.__split_single \",\" \"a,b\"", "E1022");
+    rejects("String.__replace_single \",\" \";\" \"a,b\"", "E1022");
+
+    let source = r#"def eq :: own i64 -> own i64 -> unit
+fn eq a b = Test.equal (ref a) (ref b)
+
+def make_delimited :: own i64 -> own string -> own string -> string
+fn make_delimited count token sep =
+    let parts = new [string](count, \_i -> clone_string (ref token))
+    String.join (ref sep) (ref parts)
+
+test "String.split empty, 1-char SIMD boundaries (15/16/17/64/70), multi-char, BMP, and surrogates" =
+    // Empty text and empty separator
+    let empty_split = String.split (ref ",") (ref "")
+    eq 1 empty_split.length
+    Test.is_true (empty_split[0] == "")
+    let empty_sep = String.split (ref "") (ref "a😀")
+    eq 3 empty_sep.length
+    Test.is_true (empty_sep[0] == "a" && empty_sep[1].length == 1 && empty_sep[2].length == 1)
+    let empty_both = String.split (ref "") (ref "")
+    eq 0 empty_both.length
+
+    // Consecutive, leading, and trailing separators
+    let edge = String.split (ref ",") (ref ",a,,b,")
+    eq 5 edge.length
+    Test.is_true (edge[0] == "" && edge[1] == "a" && edge[2] == "" && edge[3] == "b" && edge[4] == "")
+
+    // 1-char SIMD boundaries: lengths 15, 16, 17, 63, 64, 65 (and >64 stack-overflow matches = 70!)
+    for n in [15i64, 16, 17, 63, 64, 65] do
+        let s = String.repeat (n - 1) (ref "a") + ","
+        let p = String.split (ref ",") (ref s)
+        eq 2 p.length
+        eq (n - 1) p[0].length
+        eq 0 p[1].length
+    for matches in [1i64, 15, 16, 17, 63, 64, 65, 70] do
+        let text = make_delimited (matches + 1) "xy" ","
+        let parts = String.split (ref ",") (ref text)
+        eq (matches + 1) parts.length
+        Test.is_true (parts[0] == "xy" && parts[matches] == "xy" && String.join (ref ",") (ref parts) == text)
+
+    // BMP (>0xFF) separator on Latin-1 text (fast no-match) and UTF-16 text, plus surrogate pairs
+    let bmp_no = String.split (ref "あ") (ref "hello,world,0123456789abcdef")
+    eq 1 bmp_no.length
+    Test.is_true (bmp_no[0] == "hello,world,0123456789abcdef")
+    let bmp_yes = String.split (ref "あ") (ref "xあyあ😀あz")
+    eq 4 bmp_yes.length
+    Test.is_true (bmp_yes[0] == "x" && bmp_yes[1] == "y" && bmp_yes[2] == "😀" && bmp_yes[3] == "z")
+    let surr = String.split (ref "😀") (ref "a😀b😀😀c")
+    eq 4 surr.length
+    Test.is_true (surr[0] == "a" && surr[1] == "b" && surr[2] == "" && surr[3] == "c")
+
+    // Multi-char separator across inline-32 stack buffer and overflow (>32 matches)
+    for matches in [0i64, 1, 31, 32, 33, 40] do
+        let text = make_delimited (matches + 1) "hi" "--"
+        let parts = String.split (ref "--") (ref text)
+        eq (matches + 1) parts.length
+        Test.is_true (String.join (ref "--") (ref parts) == text)
+
+test "String.replace 1-char SIMD, mixed Latin-1/UTF-16, empty result, and multi-char overflow" =
+    Test.is_true (String.replace (ref ",") (ref "") (ref ",,,") == "")
+    Test.is_true (String.replace (ref ",") (ref ";") (ref "no-match-0123456789abcdef") == "no-match-0123456789abcdef")
+    Test.is_true (String.replace (ref "あ") (ref "!") (ref "latin1-0123456789abcdef") == "latin1-0123456789abcdef")
+    Test.is_true (String.replace (ref ",") (ref "あ") (ref "a,b,c") == "aあbあc")
+    Test.is_true (String.replace (ref "あ") (ref ",") (ref "aあbあc") == "a,b,c")
+    Test.is_true (String.replace (ref "あ") (ref "😀") (ref "xあyあz") == "x😀y😀z")
+    Test.is_true (String.replace (ref "") (ref "-") (ref "ab") == "-a-b-")
+    for matches in [15i64, 16, 17, 64, 65, 70] do
+        let src = make_delimited (matches + 1) "ab" ","
+        let dst = String.replace (ref ",") (ref "::") (ref src)
+        let exp = make_delimited (matches + 1) "ab" "::"
+        Test.is_true (dst == exp)
+    for matches in [31i64, 32, 33, 40] do
+        let src = make_delimited (matches + 1) "ab" "=="
+        let dst = String.replace (ref "==") (ref "+") (ref src)
+        let exp = make_delimited (matches + 1) "ab" "+"
+        Test.is_true (dst == exp)
+
+test "Utf8String.split and replace single-pass SIMD boundaries and multi-byte UTF-8" =
+    for matches in [0i64, 1, 15, 16, 17, 31, 32, 33, 40] do
+        let parts = new [utf8string](matches + 1, \_i -> u8"日a")
+        let sep = u8","
+        let joined = Utf8String.join (ref sep) (ref parts)
+        let split = Utf8String.split (ref sep) (ref joined)
+        eq (matches + 1) split.length
+        Test.is_true (Utf8String.join (ref sep) (ref split) == joined)
+        let replaced = Utf8String.replace (ref sep) (ref u8"😀") (ref joined)
+        Test.is_true (replaced == Utf8String.join (ref u8"😀") (ref parts))
+
+test "Vec.with_capacity n + n pushes + array promotion allocates once (exact-fit zero-copy)" =
+    let start = Alloc.snapshot ()
+    let mut v: Vec<i64> = Vec.with_capacity 32
+    for i in 0i64 ..< 32 do
+        v = Vec.push_owned (i * 3) v
+    let arr = Vec.to_array v
+    let used = Alloc.since start
+    eq 1 used.allocs
+    eq 0 used.reallocs
+    eq 32 arr.length
+    eq 93 arr[31]
+
+    // Stdlib callers wired to Vec.__into_array (Map.keys / Utf8String.chars / String.split):
+    // 1 single allocation for exact-fit array promotion and zero leaks across empty & non-empty.
+    let mut m: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 20 do m = Map.insert i (i * 2) m
+    let s1 = Alloc.snapshot ()
+    let keys = Map.keys (ref m)
+    let u1 = Alloc.since s1
+    eq 1 u1.allocs
+    eq 0 u1.reallocs
+    eq 20 keys.length
+
+    let empty_m: Map<i64, i64> = Map.empty()
+    let s2 = Alloc.snapshot ()
+    let empty_keys = Map.keys (ref empty_m)
+    let u2 = Alloc.since s2
+    eq 1 u2.allocs
+    eq 0 empty_keys.length
+
+    let s3 = Alloc.snapshot ()
+    let cs = Utf8String.chars (ref u8"héllo😀")
+    let u3 = Alloc.since s3
+    eq 1 u3.allocs
+    eq 0 u3.reallocs
+    eq 6 cs.length
+
+test "single-pass overflow (>64 matches) split and replace preserve output and leak zero bytes" =
+    for matches in [65i64, 130, 260] do
+        let comma = ","
+        let dot = "."
+        let empty = ""
+        let all_commas = String.repeat matches (ref comma)
+        let s0 = Alloc.snapshot ()
+        let erased = String.replace (ref comma) (ref empty) (ref all_commas)
+        let u0 = Alloc.since s0
+        eq 0 erased.length
+        eq u0.allocs u0.frees
+
+        let items = new [string](matches + 1, \i -> if i % 2 == 0 then "ab" else "cd")
+        let joined = String.join (ref comma) (ref items)
+        let s1 = Alloc.snapshot ()
+        let parts = String.split (ref comma) (ref joined)
+        let replaced = String.replace (ref comma) (ref dot) (ref joined)
+        let expected_rep = String.join (ref dot) (ref items)
+        let ok_l1 = parts.length == matches + 1 && String.join (ref comma) (ref parts) == joined && replaced == expected_rep
+        Test.is_true ok_l1
+        let wide_items = new [string](matches + 1, \i -> if i % 2 == 0 then "あ" else "い")
+        let wide_sep = "、"
+        let wide_dot = "。"
+        let wide_joined = String.join (ref wide_sep) (ref wide_items)
+        let wide_parts = String.split (ref wide_sep) (ref wide_joined)
+        let wide_rep = String.replace (ref wide_sep) (ref wide_dot) (ref wide_joined)
+        Test.is_true (wide_parts.length == matches + 1 && String.join (ref wide_sep) (ref wide_parts) == wide_joined && wide_rep == String.join (ref wide_dot) (ref wide_items))
+        let _keep = (parts.length, replaced.length, wide_parts.length, wide_rep.length)
+        let u1 = Alloc.since s1
+        // Overflow offset buffers are freed before returning; live allocations belong strictly to local outputs.
+        Test.is_true (u1.allocs >= u1.frees)
+    // After a helper scope drops all split/replace outputs, allocs == frees (0 leaked overflow buffers).
+    let run_once = \n ->
+        let big_sep = ","
+        let big_in = String.repeat n (ref "x,")
+        let p = String.split (ref big_sep) (ref big_in)
+        let r = String.replace (ref big_sep) (ref ":") (ref big_in)
+        let all_s = String.repeat n (ref big_sep)
+        let e = String.replace (ref big_sep) (ref "") (ref all_s)
+        p.length + r.length + e.length
+    let s_end = Alloc.snapshot ()
+    let counts = run_once 200
+    let u_end = Alloc.since s_end
+    eq 601 counts
+    eq u_end.allocs u_end.frees
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir_probe = analyze(
+        r#"
+export def probe :: ref string -> ref string -> ref string -> i64
+fn probe sep repl text =
+    let parts = String.split sep text
+    let rep = String.replace sep repl text
+    parts.length + rep.length
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for form in [StringForm::Utf16, StringForm::Compact] {
+        for (wasm, simd) in [(false, false), (true, false), (true, true)] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm,
+                wasm_simd128: simd,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let ir = llvm::emit_with_strings(&ir_probe, options, form).unwrap();
+            assert!(llvm::duplicate_declarations(&ir).is_empty(), "{form:?}");
+            assert_eq!(
+                ir,
+                llvm::emit_with_strings(&ir_probe, options, form).unwrap()
+            );
+            for builtin in [
+                "@tz.builtin.String.__split_single(",
+                "@tz.builtin.String.__replace_single(",
+            ] {
+                let body = function_body(&ir, builtin);
+                assert!(
+                    !body.contains("@llvm.ctpop."),
+                    "{builtin} must retain overflow offsets in a single pass instead of rescanning:\n{body}"
+                );
+                assert!(
+                    body.contains("@tz.realloc("),
+                    "{builtin} must grow overflow offset buffer instead of dropping matches > 64:\n{body}"
+                );
+            }
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 5);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("pr40-compact-split-replace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("Main.tz");
+    std::fs::write(&file, source).unwrap();
+    for args in [
+        &["test", "-O0"][..],
+        &["test", "-O3"][..],
+        &["test", "--target", "wasm32", "-O3"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&file)
+            .env("TSUZURI_STRINGS", "compact")
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
