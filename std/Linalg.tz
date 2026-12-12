@@ -247,8 +247,321 @@ private def rec matmul_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> 
                                 Array.write (dst_base + idx) block[idx] (ref mut out)
                         Result.Ok (Tensor.of_array out_shape out)
 
-// NC13 Phase 3: cache-tiled, panel-packed, 4-row register-blocked 2-D GEMM for `Numeric<'a>`
-// views (`[m, k] x [k, n] -> out[0 ..< m * n]`), strictly preserving k = 0 ..< K evaluation order.
+// PR41: GotoBLAS-style 3-level cache-blocked GEMM with register-resident 4x8 microkernel
+// (`[m, k] x [k, n] -> out[0 ..< m * n]`), strictly preserving ascending k = 0 ..< K IEEE 754
+// rounding order (no FMA contraction, no reassociation; kc > 0 reloads previous `out` cell).
+
+@cpu ["avx2", "avx512"]
+private def pack_b_strip_range :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \b_view kc kb jc s0 count dst_all ->
+    let b_data = Tensor.data b_view
+    let b_off = Tensor.offset b_view
+    let b_st = Tensor.strides b_view
+    let b_rs = b_st[0]
+    let b_cs = b_st[1]
+    let b_unit = b_cs == 1 && b_rs >= 0
+    for si in 0i64 ..< count do
+        let col0 = jc + (s0 + si) * 8
+        let dst = ref mut dst_all[si * kb * 8 ..< (si + 1) * kb * 8]
+        if b_unit then
+            let mut d = 0i64
+            for k in 0i64 ..< kb do
+                let rb = b_off + (kc + k) * b_rs + col0
+                let src = ref b_data[rb ..< rb + 8]
+                if d <= dst.length - 8 && src.length >= 8 then
+                    Array.write d src[0] dst
+                    Array.write (d + 1) src[1] dst
+                    Array.write (d + 2) src[2] dst
+                    Array.write (d + 3) src[3] dst
+                    Array.write (d + 4) src[4] dst
+                    Array.write (d + 5) src[5] dst
+                    Array.write (d + 6) src[6] dst
+                    Array.write (d + 7) src[7] dst
+                d = d + 8
+        else
+            let mut d = 0i64
+            for k in 0i64 ..< kb do
+                let rb = b_off + (kc + k) * b_rs + col0 * b_cs
+                if d <= dst.length - 8 then
+                    Array.write d b_data[rb] dst
+                    Array.write (d + 1) b_data[rb + b_cs] dst
+                    Array.write (d + 2) b_data[rb + 2 * b_cs] dst
+                    Array.write (d + 3) b_data[rb + 3 * b_cs] dst
+                    Array.write (d + 4) b_data[rb + 4 * b_cs] dst
+                    Array.write (d + 5) b_data[rb + 5 * b_cs] dst
+                    Array.write (d + 6) b_data[rb + 6 * b_cs] dst
+                    Array.write (d + 7) b_data[rb + 7 * b_cs] dst
+                d = d + 8
+
+@cpu ["avx2", "avx512"]
+private def pack_b_tail :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \b_view kc kb col0 n_rem dst ->
+    let b_data = Tensor.data b_view
+    let b_off = Tensor.offset b_view
+    let b_st = Tensor.strides b_view
+    let b_rs = b_st[0]
+    let b_cs = b_st[1]
+    if b_cs == 1 && b_rs >= 0 then
+        for k in 0i64 ..< kb do
+            let rb = b_off + (kc + k) * b_rs + col0
+            let src = ref b_data[rb ..< rb + n_rem]
+            let d0 = k * n_rem
+            for c in 0i64 ..< n_rem do
+                Array.write (d0 + c) src[c] dst
+    else
+        for k in 0i64 ..< kb do
+            let rb = b_off + (kc + k) * b_rs + col0 * b_cs
+            let d0 = k * n_rem
+            for c in 0i64 ..< n_rem do
+                Array.write (d0 + c) b_data[rb + c * b_cs] dst
+
+@cpu ["avx2", "avx512"]
+private def pack_b_panel :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \b_view kc kb jc jb pack_b ->
+    let n_full = jb / 8
+    let n_rem = jb - n_full * 8
+    if n_full > 0 then
+        let full_dst = ref mut pack_b[0 ..< n_full * kb * 8]
+        pack_b_strip_range b_view kc kb jc 0 n_full full_dst
+    if n_rem > 0 then
+        let tail_dst = ref mut pack_b[n_full * kb * 8 ..< n_full * kb * 8 + kb * n_rem]
+        pack_b_tail b_view kc kb (jc + n_full * 8) n_rem tail_dst
+
+private def pack_b_panel_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \b_view kc kb jc jb pack_b ->
+    let n_full = jb / 8
+    let n_rem = jb - n_full * 8
+    let b_st = Tensor.strides b_view
+    let b_unit = b_st[1] == 1 && b_st[0] >= 0
+    if n_full < 16 || (b_unit && jb * kb < 262144) || (!b_unit && jb * kb < 65536) then
+        pack_b_panel b_view kc kb jc jb pack_b
+    else
+        let strip_len = kb * 8
+        let spc = if n_full / 16 < 2 then 2 else n_full / 16
+        let full_dst = ref mut pack_b[0 ..< n_full * strip_len]
+        let ctx = (b_view, kc, kb, jc, strip_len)
+        Parallel.for_each_chunk_with (spc * strip_len) (ref ctx) (\shared start chunk ->
+            match shared with
+            | (bv, k0, klen, j0, slen) ->
+                pack_b_strip_range bv k0 klen j0 (start / slen) (chunk.length / slen) chunk) full_dst
+        if n_rem > 0 then
+            let tail_dst = ref mut pack_b[n_full * strip_len ..< n_full * strip_len + kb * n_rem]
+            pack_b_tail b_view kc kb (jc + n_full * 8) n_rem tail_dst
+
+@cpu ["avx2", "avx512"]
+private def pack_a_4rows :: Numeric<'a> => ref Tensor.View<'a> -> own i64 -> own i64 -> own i64 -> ref mut ['a..] -> unit = \a_view row0 kc kb pack_a ->
+    let a_data = Tensor.data a_view
+    let a_off = Tensor.offset a_view
+    let a_st = Tensor.strides a_view
+    let a_rs = a_st[0]
+    let a_cs = a_st[1]
+    let dst = ref mut pack_a[0 ..< kb * 4]
+    let ra0 = a_off + row0 * a_rs
+    let ra1 = a_off + (row0 + 1) * a_rs
+    let ra2 = a_off + (row0 + 2) * a_rs
+    let ra3 = a_off + (row0 + 3) * a_rs
+    if a_cs == 1 && a_rs >= 0 then
+        let s0 = ref a_data[ra0 + kc ..< ra0 + kc + kb]
+        let s1 = ref a_data[ra1 + kc ..< ra1 + kc + kb]
+        let s2 = ref a_data[ra2 + kc ..< ra2 + kc + kb]
+        let s3 = ref a_data[ra3 + kc ..< ra3 + kc + kb]
+        let mut d = 0i64
+        for k in 0i64 ..< kb do
+            if d <= dst.length - 4 then
+                Array.write d s0[k] dst
+                Array.write (d + 1) s1[k] dst
+                Array.write (d + 2) s2[k] dst
+                Array.write (d + 3) s3[k] dst
+            d = d + 4
+    else
+        let mut d = 0i64
+        for k in 0i64 ..< kb do
+            let kc_off = (kc + k) * a_cs
+            if d <= dst.length - 4 then
+                Array.write d a_data[ra0 + kc_off] dst
+                Array.write (d + 1) a_data[ra1 + kc_off] dst
+                Array.write (d + 2) a_data[ra2 + kc_off] dst
+                Array.write (d + 3) a_data[ra3 + kc_off] dst
+            d = d + 4
+
+// Register-resident 4x8 microkernel: splits each row into two 4-element stack-framed halves
+// (`lo[0..4]` and `hi[4..8]`, zero heap allocation) so LLVM SLP/LV cleanly vectorizes all 4 rows
+// into 16 aligned 128-bit (`fmul.2d`+`fadd.2d`) / 8 aligned 256-bit (`vmulpd`+`vaddpd`) registers
+// with zero cross-lane shuffles, zero scalar leftovers, and zero stores to `out` inside the `k` loop.
+@cpu ["avx2", "avx512"]
+private def gemm_micro_4x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool -> own i64 -> own i64 -> ref mut ['a..] -> unit = \a_strip b_strip first_k col0 stride block4 ->
+    let o0 = col0
+    let o1 = stride + col0
+    let o2 = 2 * stride + col0
+    let o3 = 3 * stride + col0
+    let zero: 'a = 0i64 as 'a
+    let mut t0a = [zero, zero, zero, zero]
+    let mut t0b = [zero, zero, zero, zero]
+    let mut t1a = [zero, zero, zero, zero]
+    let mut t1b = [zero, zero, zero, zero]
+    let mut t2a = [zero, zero, zero, zero]
+    let mut t2b = [zero, zero, zero, zero]
+    let mut t3a = [zero, zero, zero, zero]
+    let mut t3b = [zero, zero, zero, zero]
+    if !first_k then
+        let s0 = ref block4[o0 ..< o0 + 8]
+        let s1 = ref block4[o1 ..< o1 + 8]
+        let s2 = ref block4[o2 ..< o2 + 8]
+        let s3 = ref block4[o3 ..< o3 + 8]
+        for j in 0i64 ..< 4 do
+            Array.write j s0[j] (ref mut t0a)
+            Array.write j s0[j + 4] (ref mut t0b)
+            Array.write j s1[j] (ref mut t1a)
+            Array.write j s1[j + 4] (ref mut t1b)
+            Array.write j s2[j] (ref mut t2a)
+            Array.write j s2[j + 4] (ref mut t2b)
+            Array.write j s3[j] (ref mut t3a)
+            Array.write j s3[j + 4] (ref mut t3b)
+    let mut ao = 0i64
+    let mut bo = 0i64
+    while ao <= a_strip.length - 4 && bo <= b_strip.length - 8 do
+        let a_win = ref a_strip[ao ..< ao + 4]
+        let b_lo = ref b_strip[bo ..< bo + 4]
+        let b_hi = ref b_strip[bo + 4 ..< bo + 8]
+        let a0 = a_win[0]
+        let a1 = a_win[1]
+        let a2 = a_win[2]
+        let a3 = a_win[3]
+        for j in 0i64 ..< 4 do
+            let bl = b_lo[j]
+            let bh = b_hi[j]
+            Array.write j (t0a[j] + a0 * bl) (ref mut t0a)
+            Array.write j (t0b[j] + a0 * bh) (ref mut t0b)
+            Array.write j (t1a[j] + a1 * bl) (ref mut t1a)
+            Array.write j (t1b[j] + a1 * bh) (ref mut t1b)
+            Array.write j (t2a[j] + a2 * bl) (ref mut t2a)
+            Array.write j (t2b[j] + a2 * bh) (ref mut t2b)
+            Array.write j (t3a[j] + a3 * bl) (ref mut t3a)
+            Array.write j (t3b[j] + a3 * bh) (ref mut t3b)
+        ao = ao + 4
+        bo = bo + 8
+    let w0a = ref mut block4[o0 ..< o0 + 4]
+    for j in 0i64 ..< 4 do Array.write j t0a[j] w0a
+    let w0b = ref mut block4[o0 + 4 ..< o0 + 8]
+    for j in 0i64 ..< 4 do Array.write j t0b[j] w0b
+    let w1a = ref mut block4[o1 ..< o1 + 4]
+    for j in 0i64 ..< 4 do Array.write j t1a[j] w1a
+    let w1b = ref mut block4[o1 + 4 ..< o1 + 8]
+    for j in 0i64 ..< 4 do Array.write j t1b[j] w1b
+    let w2a = ref mut block4[o2 ..< o2 + 4]
+    for j in 0i64 ..< 4 do Array.write j t2a[j] w2a
+    let w2b = ref mut block4[o2 + 4 ..< o2 + 8]
+    for j in 0i64 ..< 4 do Array.write j t2b[j] w2b
+    let w3a = ref mut block4[o3 ..< o3 + 4]
+    for j in 0i64 ..< 4 do Array.write j t3a[j] w3a
+    let w3b = ref mut block4[o3 + 4 ..< o3 + 8]
+    for j in 0i64 ..< 4 do Array.write j t3b[j] w3b
+
+@cpu ["avx2", "avx512"]
+private def gemm_micro_1x8 :: Numeric<'a> => ref ['a] -> ref ['a] -> own bool -> ref mut ['a..] -> unit = \a_row b_strip first_k r0 ->
+    assert (r0.length >= 8)
+    let zero: 'a = 0i64 as 'a
+    let mut c0 = if first_k then zero else r0[0]
+    let mut c1 = if first_k then zero else r0[1]
+    let mut c2 = if first_k then zero else r0[2]
+    let mut c3 = if first_k then zero else r0[3]
+    let mut c4 = if first_k then zero else r0[4]
+    let mut c5 = if first_k then zero else r0[5]
+    let mut c6 = if first_k then zero else r0[6]
+    let mut c7 = if first_k then zero else r0[7]
+    let mut k = 0i64
+    let mut bo = 0i64
+    while k < a_row.length && bo <= b_strip.length - 8 do
+        let a = a_row[k]
+        c0 = c0 + a * b_strip[bo]
+        c1 = c1 + a * b_strip[bo + 1]
+        c2 = c2 + a * b_strip[bo + 2]
+        c3 = c3 + a * b_strip[bo + 3]
+        c4 = c4 + a * b_strip[bo + 4]
+        c5 = c5 + a * b_strip[bo + 5]
+        c6 = c6 + a * b_strip[bo + 6]
+        c7 = c7 + a * b_strip[bo + 7]
+        k = k + 1
+        bo = bo + 8
+    Array.write 0 c0 r0
+    Array.write 1 c1 r0
+    Array.write 2 c2 r0
+    Array.write 3 c3 r0
+    Array.write 4 c4 r0
+    Array.write 5 c5 r0
+    Array.write 6 c6 r0
+    Array.write 7 c7 r0
+
+// Computes one `(kc ..< kc + kb, jc ..< jc + jb)` panel for rows `first ..< first + rows`
+// using a pre-packed `pack_b` buffer (`n_full` strips of `kb * 8` followed by `kb * n_rem`).
+@cpu ["avx2", "avx512"]
+private def gemm_2d_numeric_panel_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref ['a] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own bool -> own i64 -> own i64 -> ref mut ['a..] -> ref mut ['a..] -> unit = \a_view pack_b kc kb jc jb n first_k first rows pack_a out ->
+    let zero: 'a = 0i64 as 'a
+    let n_full = jb / 8
+    let n_rem = jb - n_full * 8
+    let a_data = Tensor.data a_view
+    let a_off = Tensor.offset a_view
+    let a_st = Tensor.strides a_view
+    let a_rs = a_st[0]
+    let a_cs = a_st[1]
+    let a_unit = a_cs == 1 && a_rs >= 0
+    let mut r = 0i64
+    while r + 4 <= rows do
+        pack_a_4rows a_view (first + r) kc kb pack_a
+        let a_strip = ref pack_a[0 ..< kb * 4]
+        let block4 = ref mut out[r * n ..< (r + 4) * n]
+        for s in 0i64 ..< n_full do
+            let j0 = jc + s * 8
+            let b_strip = ref pack_b[s * kb * 8 ..< (s + 1) * kb * 8]
+            gemm_micro_4x8 a_strip b_strip first_k j0 n block4
+        if n_rem > 0 then
+            let j_rem = jc + n_full * 8
+            let b_tail = ref pack_b[n_full * kb * 8 ..< n_full * kb * 8 + kb * n_rem]
+            for c in 0i64 ..< n_rem do
+                let o0 = j_rem + c
+                let o1 = n + o0
+                let o2 = 2 * n + o0
+                let o3 = 3 * n + o0
+                let mut c0 = if first_k then zero else block4[o0]
+                let mut c1 = if first_k then zero else block4[o1]
+                let mut c2 = if first_k then zero else block4[o2]
+                let mut c3 = if first_k then zero else block4[o3]
+                let mut ao = 0i64
+                let mut bo = c
+                for _k in 0i64 ..< kb do
+                    let b = b_tail[bo]
+                    c0 = c0 + a_strip[ao] * b
+                    c1 = c1 + a_strip[ao + 1] * b
+                    c2 = c2 + a_strip[ao + 2] * b
+                    c3 = c3 + a_strip[ao + 3] * b
+                    ao = ao + 4
+                    bo = bo + n_rem
+                Array.write o0 c0 block4
+                Array.write o1 c1 block4
+                Array.write o2 c2 block4
+                Array.write o3 c3 block4
+        r = r + 4
+    while r < rows do
+        let ra = a_off + (first + r) * a_rs
+        if !a_unit then
+            for k in 0i64 ..< kb do
+                Array.write k a_data[ra + (kc + k) * a_cs] pack_a
+        let a_row = if a_unit then ref a_data[ra + kc ..< ra + kc + kb] else ref pack_a[0 ..< kb]
+        let row_all = ref mut out[r * n ..< (r + 1) * n]
+        for s in 0i64 ..< n_full do
+            let j0 = jc + s * 8
+            let b_strip = ref pack_b[s * kb * 8 ..< (s + 1) * kb * 8]
+            let r0 = ref mut row_all[j0 ..< j0 + 8]
+            gemm_micro_1x8 a_row b_strip first_k r0
+        if n_rem > 0 then
+            let j_rem = jc + n_full * 8
+            let b_tail = ref pack_b[n_full * kb * 8 ..< n_full * kb * 8 + kb * n_rem]
+            for c in 0i64 ..< n_rem do
+                let col = j_rem + c
+                let mut acc = if first_k then zero else row_all[col]
+                let mut bo = c
+                for k in 0i64 ..< kb do
+                    acc = acc + a_row[k] * b_tail[bo]
+                    bo = bo + n_rem
+                Array.write col acc row_all
+        r = r + 1
+
 @cpu ["avx2", "avx512"]
 private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> own i64 -> own i64 -> ref mut ['a..] -> unit = \a_view b_view first rows out ->
     let a_sh = Tensor.shape a_view
@@ -265,7 +578,7 @@ private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Te
     let a_cs = a_st[1]
     let b_rs = b_st[0]
     let b_cs = b_st[1]
-    if rows < 4 || n < 16 || k_len < 16 then
+    if rows < 4 || n < 8 || k_len < 8 then
         if b_cs == 1 && b_rs >= 0 then
             for r in 0i64 ..< rows do
                 let row = ref mut out[r * n ..< (r + 1) * n]
@@ -287,75 +600,21 @@ private def gemm_2d_numeric_rows :: Numeric<'a> => ref Tensor.View<'a> -> ref Te
                         Array.write j (row[j] + aik * b_data[rb + j * b_cs]) row
     else
         let zero: 'a = 0i64 as 'a
-        let max_kb = if k_len < 64 then k_len else 64
-        let max_jb = if n < 128 then n else 128
-        let a_unit = a_cs == 1 && a_rs >= 0
-        let b_unit = b_cs == 1 && b_rs >= 0
+        let kc_block = 256i64
+        let nc_block = 256i64
+        let max_kb = if k_len < kc_block then k_len else kc_block
+        let max_jb = if n < nc_block then n else nc_block
         let mut pack_b = new ['a](max_kb * max_jb, \_ -> zero)
-        let mut pack_a = new ['a](if a_unit then 0 else 2 * max_kb, \_ -> zero)
-        let mut jc = 0
+        let mut pack_a = new ['a](4 * max_kb, \_ -> zero)
+        let mut jc = 0i64
         while jc < n do
-            let jb = if n - jc < 128 then n - jc else 128
-            let mut kc = 0
+            let jb = if n - jc < nc_block then n - jc else nc_block
+            let mut kc = 0i64
             while kc < k_len do
-                let kb = if k_len - kc < 64 then k_len - kc else 64
-                if b_unit then
-                    for k in 0i64 ..< kb do
-                        let rb = b_off + (kc + k) * b_rs + jc
-                        let src_b = ref b_data[rb ..< rb + jb]
-                        let dst_b = ref mut pack_b[k * jb ..< (k + 1) * jb]
-                        for j in 0i64 ..< jb do
-                            Array.write j src_b[j] dst_b
-                else
-                    for k in 0i64 ..< kb do
-                        let rb = b_off + (kc + k) * b_rs + jc * b_cs
-                        let dst_b = ref mut pack_b[k * jb ..< (k + 1) * jb]
-                        for j in 0i64 ..< jb do
-                            Array.write j b_data[rb + j * b_cs] dst_b
-                let mut r = 0
-                while r + 2 <= rows do
-                    let block2 = ref mut out[r * n ..< (r + 2) * n]
-                    match Array.split_at_mut n block2 with
-                    | (r0_all, r1_all) ->
-                        if a_unit then
-                            let p0 = a_off + (first + r) * a_rs + kc
-                            let p1 = a_off + (first + r + 1) * a_rs + kc
-                            let line0 = ref a_data[p0 ..< p0 + kb]
-                            let line1 = ref a_data[p1 ..< p1 + kb]
-                            for k in 0i64 ..< kb do
-                                let a0 = line0[k]
-                                let a1 = line1[k]
-                                let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
-                                for j in 0i64 ..< jb do
-                                    let bj = b_row[j]
-                                    Array.write (jc + j) (r0_all[jc + j] + a0 * bj) r0_all
-                                    Array.write (jc + j) (r1_all[jc + j] + a1 * bj) r1_all
-                        else
-                            for q in 0i64 ..< 2 do
-                                let ra = a_off + (first + r + q) * a_rs + kc * a_cs
-                                let dst_a = ref mut pack_a[q * kb ..< (q + 1) * kb]
-                                for k in 0i64 ..< kb do
-                                    Array.write k a_data[ra + k * a_cs] dst_a
-                            let line0 = ref pack_a[0 ..< kb]
-                            let line1 = ref pack_a[kb ..< 2 * kb]
-                            for k in 0i64 ..< kb do
-                                let a0 = line0[k]
-                                let a1 = line1[k]
-                                let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
-                                for j in 0i64 ..< jb do
-                                    let bj = b_row[j]
-                                    Array.write (jc + j) (r0_all[jc + j] + a0 * bj) r0_all
-                                    Array.write (jc + j) (r1_all[jc + j] + a1 * bj) r1_all
-                    r = r + 2
-                while r < rows do
-                    let row = ref mut out[r * n + jc ..< r * n + jc + jb]
-                    let ra = a_off + (first + r) * a_rs
-                    for k in 0i64 ..< kb do
-                        let a = a_data[ra + (kc + k) * a_cs]
-                        let b_row = ref pack_b[k * jb ..< (k + 1) * jb]
-                        for j in 0i64 ..< row.length do
-                            Array.write j (row[j] + a * b_row[j]) row
-                    r = r + 1
+                let kb = if k_len - kc < kc_block then k_len - kc else kc_block
+                pack_b_panel b_view kc kb jc jb (ref mut pack_b[0 ..< kb * jb])
+                let b_panel = ref pack_b[0 ..< kb * jb]
+                gemm_2d_numeric_panel_rows a_view b_panel kc kb jc jb n (kc == 0) first rows (ref mut pack_a) out
                 kc = kc + kb
             jc = jc + jb
 
@@ -372,9 +631,14 @@ private def gemm_2d_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.
         gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
         out
 
-private def gemm_rows_per_chunk :: own i64 -> own i64 -> i64 = \inner cols ->
-    let rows = 4194304 / (inner * cols)
-    if rows < 16 then 16 else (rows / 4) * 4
+// PR41: MR=4-aligned row chunking that keeps all cores busy on medium matrices (e.g., 256x256,
+// 512x512) while avoiding micro-chunk overhead on very small or very large shapes.
+private def gemm_rows_per_chunk :: own i64 -> own i64 -> own i64 -> i64 = \rows inner cols ->
+    let target = rows / 32
+    let min_work = 65536 / (inner * cols + 1)
+    let raw = if target > min_work then target else min_work
+    let aligned = ((raw + 3) / 4) * 4
+    if aligned < 4 then 4 else aligned
 
 private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.View<'a> -> ref Tensor.View<'a> -> ['a] = \a_view b_view ->
     let a_sh = Tensor.shape a_view
@@ -386,14 +650,32 @@ private def gemm_2d_numeric_parallel :: (Numeric<'a>, Send<'a>) => ref Tensor.Vi
     elif k_len == 0 then new ['a](m * n, \_ -> 0i64 as 'a)
     else
         let mut out = new ['a](m * n, \_ -> 0i64 as 'a)
-        let rpc = gemm_rows_per_chunk k_len n
-        if m <= rpc then
+        let rpc = gemm_rows_per_chunk m k_len n
+        if m <= rpc || n < 8 || k_len < 8 || m * k_len * n < 262144 then
             gemm_2d_numeric_rows a_view b_view 0 m (ref mut out)
         else
-            let shared = (a_view, b_view, n)
-            Parallel.for_each_chunk_with (rpc * n) (ref shared) (\ctx start chunk ->
-                match ctx with
-                | (av, bv, cols) -> gemm_2d_numeric_rows av bv (start / cols) (chunk.length / cols) chunk) (ref mut out)
+            let zero: 'a = 0i64 as 'a
+            let kc_block = 256i64
+            let nc_block = 512i64
+            let max_kb = if k_len < kc_block then k_len else kc_block
+            let max_jb = if n < nc_block then n else nc_block
+            let mut pack_b = new ['a](max_kb * max_jb, \_ -> zero)
+            let mut jc = 0i64
+            while jc < n do
+                let jb = if n - jc < nc_block then n - jc else nc_block
+                let mut kc = 0i64
+                while kc < k_len do
+                    let kb = if k_len - kc < kc_block then k_len - kc else kc_block
+                    pack_b_panel_parallel b_view kc kb jc jb (ref mut pack_b[0 ..< kb * jb])
+                    let b_panel = ref pack_b[0 ..< kb * jb]
+                    let shared = (a_view, b_panel, kc, kb, jc, jb, n, kc == 0)
+                    Parallel.for_each_chunk_with (rpc * n) (ref shared) (\ctx start chunk ->
+                        match ctx with
+                        | (av, bp, k0, klen, j0, jlen, cols, is_first) ->
+                            let mut local_a = new ['a](4 * klen, \_ -> 0i64 as 'a)
+                            gemm_2d_numeric_panel_rows av bp k0 klen j0 jlen cols is_first (start / cols) (chunk.length / cols) (ref mut local_a) chunk) (ref mut out)
+                    kc = kc + kb
+                jc = jc + jb
         out
 
 private def rec matmul_numeric :: Numeric<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \left right ->
