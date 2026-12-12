@@ -252,7 +252,7 @@ fn superclass_and_default_methods_are_dispatched() {
     for slot in [0, 2] {
         assert!(
             ir.contains(&format!(
-                "getelementptr inbounds {{ ptr, ptr, i64, i64, [3 x ptr] }}, ptr %v2, i32 0, i32 4, i64 {slot}"
+                "getelementptr inbounds {{ ptr, ptr, i64, i64, [3 x ptr] }}, ptr %v1, i32 0, i32 4, i64 {slot}"
             )),
             "{ir}"
         );
@@ -469,9 +469,14 @@ fn vtables_are_unique_and_deterministic() {
         "record Rect { w: i64, h: i64 }\ninstance Shape<Rect> { fn area r = r.w * r.h }\ndef a :: dyn Shape = Dyn.of (Square { side: 2 })\ndef b :: dyn Shape = Dyn.of (Rect { w: 2, h: 3 })\ndef c :: dyn Shape = Dyn.of (Square { side: 4 })",
     ));
     assert_eq!(ir.matches("\n@\"tz.vtable.").count(), 2, "{ir}");
+    // PM19: 8-byte Copy `Square` is inline (`drop` slot is null), while 16-byte `Rect` is heap-boxed.
     assert_eq!(
         ir.matches("define internal void @\"tz.dyn.drop[").count(),
-        2,
+        1,
+        "{ir}"
+    );
+    assert!(
+        ir.contains("@\"tz.vtable.Main.Shape[Main.Square]\" = internal unnamed_addr constant { ptr, ptr, i64, i64, [1 x ptr] } { ptr null, ptr null,"),
         "{ir}"
     );
 }
@@ -648,5 +653,419 @@ fn runtime_fixture_lowers_for_both_targets() {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
         assert!(ir.contains("%tz.dyn = type { ptr, ptr }"), "{ir}");
         assert_identifier_symbols(&ir);
+    }
+}
+
+#[test]
+fn pm19_inline_sbo_respects_target_pointer_width_and_zero_allocs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // S1: on 64-bit native, 0B/1B/4B/8B Copy types are inline (`drop == null`), while 16B is heap.
+    // On wasm32 (4-byte pointers), 0B/1B/4B are inline, while 8B (`i64`, `Square`) MUST stay heap!
+    let ir_source = r#"class Shape<'a> {
+    def area :: ref 'a -> i64
+}
+record Empty {}
+record Square { side: i64 }
+record Rect { w: i64, h: i64 }
+instance Shape<unit> { fn area _u = 1 }
+instance Shape<Empty> { fn area _e = 2 }
+instance Shape<bool> { fn area b = if deref b then 3 else 0 }
+instance Shape<i32> { fn area n = deref n as i64 }
+instance Shape<i64> { fn area n = deref n }
+instance Shape<Square> { fn area s = s.side * s.side }
+instance Shape<Rect> { fn area r = r.w * r.h }
+export def touch :: i64
+fn touch =
+    let a: dyn Shape = Dyn.of ()
+    let b: dyn Shape = Dyn.of (Empty {})
+    let c: dyn Shape = Dyn.of true
+    let d: dyn Shape = Dyn.of 4i32
+    let e: dyn Shape = Dyn.of 5i64
+    let f: dyn Shape = Dyn.of (Square { side: 6 })
+    let g: dyn Shape = Dyn.of (Rect { w: 2, h: 3 })
+    Shape.area (ref a) + Shape.area (ref b) + Shape.area (ref c) + Shape.area (ref d) + Shape.area (ref e) + Shape.area (ref f) + Shape.area (ref g)
+"#;
+    let ir_mod = analyze(ir_source).unwrap();
+    let native_ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    let wasm_ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, true).unwrap();
+    for inline_type in ["unit", "Main.Empty", "bool", "i32"] {
+        assert!(
+            native_ir.contains(&format!(
+                "@\"tz.vtable.Main.Shape[{inline_type}]\" = internal unnamed_addr constant {{ ptr, ptr, i64, i64, [1 x ptr] }} {{ ptr null, ptr null,"
+            )),
+            "native {inline_type} should be inline:\n{native_ir}"
+        );
+        assert!(
+            wasm_ir.contains(&format!(
+                "@\"tz.vtable.Main.Shape[{inline_type}]\" = internal unnamed_addr constant {{ ptr, ptr, i64, i64, [1 x ptr] }} {{ ptr null, ptr null,"
+            )),
+            "wasm32 {inline_type} should be inline:\n{wasm_ir}"
+        );
+    }
+    for word8_type in ["i64", "Main.Square"] {
+        assert!(
+            native_ir.contains(&format!(
+                "@\"tz.vtable.Main.Shape[{word8_type}]\" = internal unnamed_addr constant {{ ptr, ptr, i64, i64, [1 x ptr] }} {{ ptr null, ptr null,"
+            )),
+            "native {word8_type} should be inline:\n{native_ir}"
+        );
+        assert!(
+            wasm_ir.contains(&format!(
+                "@\"tz.vtable.Main.Shape[{word8_type}]\" = internal unnamed_addr constant {{ ptr, ptr, i64, i64, [1 x ptr] }} {{ ptr @\"tz.dyn.drop[{word8_type}]\","
+            )),
+            "wasm32 {word8_type} must stay heap-boxed (S1):\n{wasm_ir}"
+        );
+    }
+    assert!(
+        native_ir.contains("@\"tz.vtable.Main.Shape[Main.Rect]\" = internal unnamed_addr constant { ptr, ptr, i64, i64, [1 x ptr] } { ptr @\"tz.dyn.drop[Main.Rect]\","),
+        "native 16B Rect must stay heap-boxed:\n{native_ir}"
+    );
+
+    // End-to-end runtime verification on Native & Wasm32 at -O0 and -O3:
+    // mixed [dyn Shape] with 0B (`unit`, `Empty`), 1B (`bool`), 4B (`i32`), 8B (`i64`, `Square`),
+    // 16B (`Rect`), `ref mut` in-place mutation, by-value `own` dispatch, Clone, Drop, multi-trait
+    // upcast (S2), and exact `Alloc` counts (0 allocs for inline types!).
+    let runtime_suite = |word8_allocs: i64| {
+        format!(
+            r#"class Named<'a> {{
+    def tag :: ref 'a -> i64
+}}
+class Named<'a> => Shape<'a> {{
+    def area :: ref 'a -> i64
+    def bump :: ref mut 'a -> i64 -> unit
+    def into_area :: 'a -> i64
+}}
+class Extra<'a> {{
+    def bonus :: ref 'a -> i64
+}}
+
+record Empty {{}}
+record Square {{ side: i64 }}
+record Rect {{ w: i64, h: i64 }}
+
+instance Named<unit> {{ fn tag _u = 1 }}
+instance Shape<unit> {{
+    fn area _u = 10
+    fn bump _u _d = ()
+    fn into_area _u = 11
+}}
+instance Extra<unit> {{ fn bonus _u = 100 }}
+
+instance Named<Empty> {{ fn tag _e = 2 }}
+instance Shape<Empty> {{
+    fn area _e = 20
+    fn bump _e _d = ()
+    fn into_area _e = 21
+}}
+
+instance Named<bool> {{ fn tag b = if deref b then 3 else 30 }}
+instance Shape<bool> {{
+    fn area b = if deref b then 31 else 32
+    fn bump b _d = {{ deref b = !deref b; }}
+    fn into_area b = if b then 33 else 34
+}}
+
+instance Named<i32> {{ fn tag n = deref n as i64 }}
+instance Shape<i32> {{
+    fn area n = (deref n as i64) * 2
+    fn bump n d = {{ deref n = deref n + d as i32; }}
+    fn into_area n = (n as i64) * 3
+}}
+instance Extra<i32> {{ fn bonus n = (deref n as i64) + 100 }}
+
+instance Named<i64> {{ fn tag n = deref n }}
+instance Shape<i64> {{
+    fn area n = deref n * 10
+    fn bump n d = {{ deref n = deref n + d; }}
+    fn into_area n = n * 10 + 1
+}}
+
+instance Named<Square> {{ fn tag s = s.side }}
+instance Shape<Square> {{
+    fn area s = s.side * s.side
+    fn bump s d = {{ deref s = Square {{ side: s.side + d }}; }}
+    fn into_area s = s.side * s.side + 1
+}}
+instance Extra<Square> {{ fn bonus s = s.side + 1000 }}
+
+instance Named<Rect> {{ fn tag r = r.w + r.h }}
+instance Shape<Rect> {{
+    fn area r = r.w * r.h
+    fn bump r d = {{ deref r = Rect {{ w: r.w + d, h: r.h }}; }}
+    fn into_area r = r.w * r.h + 1
+}}
+instance Extra<Rect> {{ fn bonus r = r.w * 100 + r.h }}
+
+def run_small_inline :: unit -> i64
+fn run_small_inline _u =
+    let a: dyn (Shape, Copy) = Dyn.of ()
+    let b: dyn (Shape, Copy) = Dyn.of (Empty {{}})
+    let mut c: dyn (Shape, Copy) = Dyn.of true
+    let mut d: dyn (Shape, Copy) = Dyn.of 7i32
+    // Clone inline Copy dyn values (0 allocs!)
+    let a2 = a
+    let d2 = d
+    Shape.bump (ref mut c) 1
+    Shape.bump (ref mut d) 3
+    let sum = Shape.area (ref a) + Shape.area (ref a2) + Shape.area (ref b) + Shape.area (ref c) + Shape.area (ref d) + Shape.area (ref d2)
+    sum + Shape.into_area a + Shape.into_area b + Shape.into_area c + Shape.into_area d
+
+def run_word8_and_upcast :: unit -> i64
+fn run_word8_and_upcast _u =
+    let mut n: dyn (Shape, Copy) = Dyn.of 123456789012i64
+    let n2 = n
+    Shape.bump (ref mut n) 1
+    let mut sq: dyn (Shape, Extra, Copy) = Dyn.of (Square {{ side: 5 }})
+    let sq_copy = sq
+    Shape.bump (ref mut sq) 2
+    let bonus = Extra.bonus (ref sq)
+    let up_shape: dyn (Shape, Copy) = Dyn.of sq
+    let up_named: dyn Named = Dyn.of up_shape
+    let sq_copy_shape: dyn Shape = Dyn.of sq_copy
+    let r: dyn (Shape, Extra, Copy) = Dyn.of (Rect {{ w: 4, h: 6 }})
+    let r2 = r
+    let r_shape: dyn Shape = Dyn.of r
+    let r_bonus = Extra.bonus (ref r2)
+    let p1 = if Shape.area (ref n) == 1234567890130 && Shape.area (ref n2) == 1234567890120 then 1 else 0
+    let p2 = if bonus == 1007 && Named.tag (ref up_named) == 7 && Shape.into_area sq_copy_shape == 26 then 10 else 0
+    let p3 = if Shape.area (ref r_shape) == 24 && r_bonus == 406 && Shape.into_area r_shape == 25 then 100 else 0
+    p1 + p2 + p3
+
+test "0B/1B/4B Copy dyn values allocate 0 bytes across create, mutate, clone, consume, and drop" =
+    let start = Alloc.snapshot ()
+    let score = run_small_inline ()
+    let used = Alloc.since start
+    // a:10 + a2:10 + b:20 + c(false):32 + d(10):20 + d2(7):14 = 106
+    // into_area: a:11 + b:21 + c(false):34 + d(10):30 = 96 -> total 202
+    Test.is_true (score == 202 && used.allocs == 0 && used.frees == 0 && used.bytes == 0)
+
+test "8B and 16B dyn values preserve value semantics, upcasts, mutation, and leak-free allocs" =
+    let start = Alloc.snapshot ()
+    let score = run_word8_and_upcast ()
+    let used = Alloc.since start
+    // Rect + r2 clone = 2 heap allocs on native; on wasm32, i64+n2+Square+sq_copy add 4 more = 6.
+    Test.is_true (score == 111 && used.allocs == {word8_allocs} && used.frees == {word8_allocs})
+
+def run_mixed :: unit -> i64
+fn run_mixed _u =
+    let items: [dyn Shape] = [
+        Dyn.of (),
+        Dyn.of (Empty {{}}),
+        Dyn.of true,
+        Dyn.of 4i32,
+        Dyn.of 5i64,
+        Dyn.of (Square {{ side: 6 }}),
+        Dyn.of (Rect {{ w: 3, h: 7 }})
+    ]
+    let mut acc = 0i64
+    for idx in 0i64 ..= (items.length - 1) do
+        acc = acc + Shape.area (ref items[idx]) + Named.tag (ref items[idx])
+    acc
+
+test "mixed [dyn Shape] dispatches across 0B, 1B, 4B, 8B, and 16B types without leaking" =
+    let start = Alloc.snapshot ()
+    let total = run_mixed ()
+    let used = Alloc.since start
+    // areas: 10+20+31+8+50+36+21 = 176; tags: 1+2+3+4+5+6+10 = 31; total = 207
+    Test.is_true (total == 207 && used.allocs == used.frees)
+"#
+        )
+    };
+
+    for (target, word8_allocs) in [(Target::Native, 2), (Target::Wasm32, 6)] {
+        let module = analyze(&runtime_suite(word8_allocs)).unwrap();
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}",
+                    result.case.name,
+                    result.failure
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pm19_consuming_and_borrowed_reference_payloads_slice_and_utf8() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // Regression for consuming (`own 'a`) and borrowing (`ref 'a`) dyn methods when the stored
+    // type itself is a reference (`ref [i64]`, `ref utf8string`, inline `ref i64`) in a
+    // region-bearing `dyn Measure {r}`, plus owned `[i64]` and `utf8string`.
+    let source = r#"class Measure<'a> {
+    def peek :: ref 'a -> i64
+    def consume :: own 'a -> i64
+}
+
+instance Measure<ref [i64]> {
+    fn peek s =
+        let xs = deref s
+        xs.length * 100 + xs[0] * 10 + xs[xs.length - 1]
+    fn consume xs = xs.length * 1000 + Array.sum xs
+}
+
+instance Measure<ref utf8string> {
+    fn peek s =
+        let t = deref s
+        let bs = Utf8String.as_bytes t
+        Utf8String.length t * 100 + (bs[0] as i64)
+    fn consume t =
+        let bs = Utf8String.as_bytes t
+        Utf8String.length t * 1000 + (bs[bs.length - 1] as i64)
+}
+
+instance Measure<ref i64> {
+    fn peek r = deref (deref r) * 2
+    fn consume r = deref r * 3 + 1
+}
+
+instance Measure<[i64]> {
+    fn peek xs = xs.length * 10 + Array.sum xs
+    fn consume xs = Array.sum (ref xs) + 5
+}
+
+instance Measure<utf8string> {
+    fn peek t = Utf8String.length t + 7
+    fn consume t = Utf8String.length (ref t) + 11
+}
+
+def box_slice {r} :: ref {r} [i64] -> dyn Measure {r}
+fn box_slice s = Dyn.of s
+
+def box_u8 {r} :: ref {r} utf8string -> dyn Measure {r}
+fn box_u8 t = Dyn.of t
+
+def box_i64_ref {r} :: ref {r} i64 -> dyn Measure {r}
+fn box_i64_ref p = Dyn.of p
+
+def run_ref_slice :: ref [i64] -> i64
+fn run_ref_slice xs =
+    let d = box_slice xs
+    let p = Measure.peek (ref d)
+    let c = Measure.consume d
+    p * 100000 + c
+
+def run_ref_utf8 :: ref utf8string -> i64
+fn run_ref_utf8 t =
+    let d = box_u8 t
+    let p = Measure.peek (ref d)
+    let c = Measure.consume d
+    p * 100000 + c
+
+def run_ref_i64 :: ref i64 -> i64
+fn run_ref_i64 n =
+    let d = box_i64_ref n
+    let p = Measure.peek (ref d)
+    let c = Measure.consume d
+    p * 1000 + c
+
+def run_owned :: unit -> i64
+fn run_owned _u =
+    let da: dyn Measure = Dyn.of [10i64, 20i64, 30i64]
+    let pa = Measure.peek (ref da)
+    let ca = Measure.consume da
+    let du: dyn Measure = Dyn.of u8"hello"
+    let pu = Measure.peek (ref du)
+    let cu = Measure.consume du
+    pa * 10000 + ca * 100 + pu + cu
+
+test "consuming and borrowing ref [i64] and ref utf8string in region-bearing dyn" =
+    let nums = [4i64, 5i64, 6i64, 7i64]
+    let text = u8"Az"
+    let start = Alloc.snapshot ()
+    let slice_res = run_ref_slice (ref nums[1..4])
+    let utf8_res = run_ref_utf8 (ref text)
+    let owned_res = run_owned ()
+    let used = Alloc.since start
+    // slice [5, 6, 7]: peek = 3*100 + 5*10 + 7 = 357, consume = 3*1000 + 18 = 3018
+    // utf8 "Az" (65, 122): peek = 2*100 + 65 = 265, consume = 2*1000 + 122 = 2122
+    // owned: pa = 30+60=90, ca = 65, pu = 12, cu = 16 -> 90*10000 + 65*100 + 28 = 906528
+    Test.is_true (
+        slice_res == 357 * 100000 + 3018
+            && utf8_res == 265 * 100000 + 2122
+            && owned_res == 906528
+            && used.allocs == used.frees
+    )
+
+test "inline ref i64 in region-bearing dyn allocates 0 bytes on both peek and consume" =
+    let value = 19i64
+    let start = Alloc.snapshot ()
+    let res = run_ref_i64 (ref value)
+    let used = Alloc.since start
+    // peek = 38, consume = 58 -> 38058
+    Test.is_true (res == 38058 && used.allocs == 0 && used.frees == 0 && used.bytes == 0)
+"#;
+
+    let module = analyze(source).unwrap();
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}",
+                result.case.name,
+                result.failure
+            );
+        }
+    }
+}
+
+#[test]
+fn pm19_wasm32_vtable_header_reports_target_i128_layout() {
+    let source = r#"class Tag<'a> {
+    def tag :: ref 'a -> i64
+}
+record Wide { a: i64, b: i128 }
+instance Tag<Wide> {
+    fn tag w = w.a + (w.b as i64)
+}
+export def run :: i64 -> i64
+fn run n =
+    let d: dyn Tag = Dyn.of (Wide { a: n, b: n as i128 })
+    Tag.tag (ref d)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, wasm).unwrap();
+        // Both native and wasm32 ABIs align `i128` to 16 bytes, so `{ i64, i128 }` has size 32
+        // and alignment 16 in the vtable header (never the 24/8 portable lower bound).
+        assert!(
+            ir.contains(
+                "@\"tz.vtable.Main.Tag[Main.Wide]\" = internal unnamed_addr constant { ptr, ptr, i64, i64, [1 x ptr] } { ptr @\"tz.dyn.drop[Main.Wide]\", ptr null, i64 32, i64 16, [1 x ptr]"
+            ),
+            "wasm={wasm}\n{ir}"
+        );
     }
 }

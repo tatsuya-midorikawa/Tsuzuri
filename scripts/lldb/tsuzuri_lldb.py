@@ -36,6 +36,7 @@ def __lldb_init_module(debugger, _dict):
         ("summary", "-v -F", "union_summary", "is_union"),
         ("synthetic", "-p -r -l", "UnionProvider", "is_union"),
         ("summary", "-F", "function_summary", "is_function"),
+        ("summary", "-F", "dyn_summary", "is_dyn"),
     ]
     commands = [
         f"type category define {CATEGORY}",
@@ -684,3 +685,51 @@ def function_name(sbtarget, code):
         return callee
     function = symbol.GetStartAddress().GetFunction()
     return function.GetName() if function.IsValid() and function.GetName() else name
+
+
+def is_dyn(sbtype, _dict):
+    """Only generated `dyn` existential values `{ data, vtable }` whose `vtable` points to the
+    vtable header `{ drop, clone, size, align }` (PM19)."""
+    try:
+        canonical = sbtype.GetCanonicalType()
+        if field_names(canonical) != ["data", "vtable"]:
+            return False
+        name = strip(sbtype).GetName() or ""
+        if not name.startswith("dyn "):
+            return False
+        vtable = canonical.GetFieldAtIndex(1).GetType().GetCanonicalType()
+        if not vtable.IsPointerType():
+            return False
+        entries = vtable.GetPointeeType().GetCanonicalType()
+        return field_names(entries) == ["drop", "clone", "size", "align"]
+    except Exception:
+        return False
+
+
+def dyn_stored_type(sbtarget, vtable_addr):
+    """Extracts the concrete stored type name from a vtable symbol `tz.vtable.<Classes>[<Type>]`."""
+    symbol = sbtarget.ResolveLoadAddress(vtable_addr).GetSymbol()
+    name = symbol.GetName() if symbol.IsValid() else None
+    if name:
+        trimmed = name.lstrip("_")
+        if trimmed.startswith("tz.vtable.") and "[" in trimmed and trimmed.endswith("]"):
+            return trimmed[trimmed.index("[") + 1 : -1]
+    return f"0x{vtable_addr:x}"
+
+
+@guarded
+def dyn_summary(valobj):
+    value = target(valobj)
+    data = member(value, "data")
+    vtable = member(value, "vtable")
+    vtable_addr = vtable.GetValueAsUnsigned()
+    if vtable_addr == 0:
+        return "<moved dyn>"
+    header = vtable.Dereference()
+    drop_addr = member(header, "drop").GetValueAsUnsigned()
+    size = member(header, "size").GetValueAsUnsigned()
+    raw = data.GetValueAsUnsigned()
+    label = dyn_stored_type(valobj.GetTarget(), vtable_addr)
+    if drop_addr == 0:
+        return f"<dyn {label} inline>" if size == 0 else f"<dyn {label} inline=0x{raw:x}>"
+    return f"<dyn {label} heap=0x{raw:x}>"
