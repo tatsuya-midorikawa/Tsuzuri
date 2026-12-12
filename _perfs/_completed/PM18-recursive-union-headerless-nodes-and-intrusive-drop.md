@@ -6,9 +6,9 @@
 | 分類 | 省メモリ・実行速度（再帰データ構造・AST・木構造のヒープ消費量を最大 66.7% 削減＋キャッシュ局所性向上） |
 | 優先度 | P0 |
 | 規模 | L |
-| 依存 | [PM01](_completed/PM01-value-layout.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [B07](../_features/_completed/B07-user-drop.md), ([C10](../_features/_completed/C10-shared-ownership.md)) |
+| 依存 | [PM01](PM01-value-layout.md), [PM09](PM09-stack-and-tail-calls.md), [B07](../../_features/_completed/B07-user-drop.md), ([C10](../../_features/_completed/C10-shared-ownership.md)) |
 | 後続 | – |
-| 関連 | [PM05](_completed/PM05-small-allocator.md), [PM11](_completed/PM11-small-allocator-inline-fast-path.md), [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
+| 関連 | [PM05](PM05-small-allocator.md), [PM11](PM11-small-allocator-inline-fast-path.md), [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
 | 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `apps/binary_trees`・`tree_transform` の生成 IR `%"tz.rec.node.*"` 解析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（言語仕様・パターンマッチ意味論・`Drop` 実行順序・深さ無制限の定数スタック解放保証を一切変えない内部表現の縮小） |

@@ -6,9 +6,9 @@
 | 分類 | 省メモリ・実行速度（動的ディスパッチ `dyn` の小サイズ値ヒープ確保除去とポインタ間接参照削減） |
 | 優先度 | P2 |
 | 規模 | M |
-| 依存 | [A14](../_features/_completed/A14-dynamic-dispatch.md), [PM01](_completed/PM01-value-layout.md), [PM06](_completed/PM06-allocation-elimination.md) |
+| 依存 | [A14](../../_features/_completed/A14-dynamic-dispatch.md), [PM01](PM01-value-layout.md), [PM06](PM06-allocation-elimination.md) |
 | 後続 | – |
-| 関連 | [PM02](_completed/PM02-closure-representation.md) |
+| 関連 | [PM02](PM02-closure-representation.md) |
 | 状態 | done |
 | 起票 | 2026-12-12（`v2026.12.10` `benchmarks/run-dyn.mjs` における `dyn` 16.21 ms vs `generic` 2.35 ms の原因分析に基づく起票、HEAD `feda2d07`） |
 | 承認 | 不要（`%tz.dyn` の 16-byte / WASM 8-byte 外形サイズと公開意味論を維持した内部格納最適化） |

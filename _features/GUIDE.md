@@ -2291,7 +2291,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-70 Linux kernel coding style 準拠と標準ライブラリ関数名のシンプル化・重複排除（KS01〜KS06）
 
-- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](_completed/KS02-std-formatting-and-style-normalization.md)・[KS03](KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
+- **経緯**: 2026-12-11、利用者の依頼「Tsuzuri は Linux kernel coding style のようなコーディングをさせたい。ドキュメントや標準ライブラリが寄せられるか確認してほしい。また、標準ライブラリの関数名については、`printf` のように極力シンプルなものとし、説明的なものを避け、`Dir.make` のようにモジュール名と関数名で意味が重複しない名称にしてほしい」に基づく現状調査・設計承認を経て決定した（HEAD `434b917f`）。チケットは [KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](_completed/KS02-std-formatting-and-style-normalization.md)・[KS03](_completed/KS03-std-sys-and-char-simple-names.md)・[KS04](KS04-std-core-text-and-bytes-simple-names.md)・[KS05](KS05-std-collections-numeric-and-ffi-simple-names.md)・[KS06](KS06-io-and-unqualified-builtins-simple-names.md)。
 - **決定した方針（2026-12-11 承認済み）**:
   1. **コーディングスタイル規約（[KS01](_completed/KS01-linux-kernel-coding-style-docs-and-guide.md)・[KS02](_completed/KS02-std-formatting-and-style-normalization.md)）**:
      - **Ch.1 インデント（案1）**: オフサイド解析との整合のため `tsuzuri fmt` の **4 スペース**に統一し（`std/` 内のタブ 24 ファイル・混在 1 ファイルを正規化）、**制御ネストは原則 3 段以内**、`match` と `|` は同列揃え、**1 行に複数文・複数束縛を書かない**。
@@ -2299,7 +2299,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
      - **Ch.3 関数と分岐の標準形**: **`def name :: Type = \args ->` ＋インデントブロック**に標準スタイルを一本化し、複数行分岐は `elif` を使う（`std/` の `def` + `fn` 分離を段階統合）。
      - **Ch.5 / Ch.12 定数と整数型**: 安易な `type` 別名を避け、**定数（`const`）は `UPPER_SNAKE_CASE` 推奨**（`std/` の全 `private const` を大文字化）。**整数型名（`i8`〜`i128`, `i8u`〜`i128u`, `byte`, `ubyte`, `sbyte`）は現状維持**。
      - **Ch.6–8, 11, 15, 16**: 関数は 48 行・局所変数 5〜10 個目安、`let!` と `Drop` で平坦化、先頭 `///` に WHAT/WHY を書き本体内 HOW コメントを避ける、`Rc`/`Arc` と `Mutex` を分離、3 行超の根拠なき `@inline` 禁止、述語=`bool`／操作=`Result`・`Maybe`。
-  2. **標準ライブラリの命名 2 大原則（[KS03](KS03-std-sys-and-char-simple-names.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md)）**:
+  2. **標準ライブラリの命名 2 大原則（[KS03](_completed/KS03-std-sys-and-char-simple-names.md)〜[KS06](KS06-io-and-unqualified-builtins-simple-names.md)）**:
      - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`, `stat`, `bsearch`, `strdup` のように短く明快な語彙を採用し、`.NET` / `F#` 直訳の説明的長名（`default_value`, `ensure_capacity`, `executable_path` 等）を廃する。
      - **(B) `Module.fn` の意味重複ゼロ**: モジュール名がすでに持つ意味や対象型名を関数名で繰り返さない（`Dir.mkdir` ではなく `Dir.make` / `Dir.rm`、`PriorityQueue.enqueue` ではなく `PriorityQueue.push` / `pop`、`ByteWriter.write_byte` ではなく `ByteWriter.u8` / `put`、`Bytes.find_byte` ではなく `Bytes.find`、`Fft.fft` ではなく `Fft.fwd` / `inv`、`ZString.to_string` ではなく `ZString.str`）。D-59（対象引数は最後）の規約はすべて維持する。
   3. **互換性契約と機械的移行**:
