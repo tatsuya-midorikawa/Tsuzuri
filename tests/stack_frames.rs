@@ -85,8 +85,16 @@ fn assert_bracketed(body: &str, address: &str, bytes: usize) {
         1,
         "{body}"
     );
-    let loop_label = lines.iter().position(|line| *line == "loop:").unwrap();
-    let first_use = lines[loop_label..]
+    let body_start = lines
+        .iter()
+        .position(|line| *line == "loop:")
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|line| line.starts_with("  ") && !line.contains(" = alloca "))
+        })
+        .unwrap();
+    let first_use = lines[body_start..]
         .iter()
         .find(|line| line.contains(&format!("ptr {address}")))
         .unwrap();

@@ -22,7 +22,11 @@ fn legacy_strings_environment_variable_is_ignored_and_compact_is_emitted() {
     let root = std::env::temp_dir().join(format!("tsuzuri-strings-form-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("Main.tz"), "let text = \"hello\"\ntext.length\n").unwrap();
+    std::fs::write(
+        root.join("Main.tz"),
+        "export def make_text :: i64 -> string = \\_ -> \"hello\"\nlet text = \"hello\"\ntext.length\n",
+    )
+    .unwrap();
     let build = |value: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
         command
@@ -66,7 +70,11 @@ fn a_latin1_string_has_the_length_limit_of_the_heap_of_its_wasm_module_and_none_
     let root = std::env::temp_dir().join(format!("tsuzuri-strings-limit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("Main.tz"), "let text = \"hello\"\ntext.length\n").unwrap();
+    std::fs::write(
+        root.join("Main.tz"),
+        "export def make_text :: i64 -> string = \\_ -> \"hello\"\nlet text = \"hello\"\ntext.length\n",
+    )
+    .unwrap();
     let build = |arguments: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .args(["build", "--emit", "llvm", "-O0", "-o"])

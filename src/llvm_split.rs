@@ -4061,15 +4061,15 @@ entry:
         ),
         (
             "Lib.tz",
-            "def rec hop :: i64 -> 'a -> 'a\ndef and skip :: i64 -> 'a -> 'a\nfn rec hop n x = if n == 0 then x else skip (n - 1) x\nand skip n x = if n == 0 then x else hop (n - 1) x\n\ndef rec tick :: i64 -> i64 -> i64\ndef and tock :: i64 -> 'a -> i64\nfn rec tick n acc = if n == 0 then acc else tock (n - 1) (acc + 1)\nand tock n _x = if n == 0 then 100 else tick (n - 1) 5\n",
+            "def rec hop :: i64 -> 'a -> 'a\ndef and skip :: i64 -> 'a -> 'a\nfn rec hop n x = if n == 0 then x else skip (n - 1) x\nand skip n x = if n == 0 then x else hop (n - 1) x\n\ndef rec tick :: i64 -> i64 -> i64\ndef and tock :: i64 -> 'a -> i64\nfn rec tick n acc = if n == 0 then acc else tock (n - 1) (acc + 1)\nand tock n x = if n == 0 then 100 elif n == -1 then (if x == x then 99 else 0) else tick (n - 1) 5\n",
         ),
         (
             "One.tz",
-            "def run :: i64 -> i64\nfn run n = Lib.hop n 7 + Lib.tock n 7\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n\ndef frames :: i64 -> i64\nfn frames n =\n    let xs = [|n, n + 1, n + 2|]\n    List.fold (\\s v -> s + v) 0 xs + List.len xs\n",
+            "def run :: i64 -> i64\nfn run n = Lib.hop n 7 + Lib.tock n n\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n\ndef frames :: i64 -> i64\nfn frames n =\n    let xs = [|n, n + 1, n + 2|]\n    List.fold (\\s v -> s + v) 0 xs + List.len xs\n",
         ),
         (
             "Two.tz",
-            "def run :: i64 -> i64\nfn run n = Lib.skip n 9 + Lib.tock (n + 1) 9\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n",
+            "def run :: i64 -> i64\nfn run n = Lib.skip n 9 + Lib.tock n (n + 1)\n\ndef local :: i64 -> i64\nfn local n =\n    let rec ping = \\k acc -> if k == 0 then acc else pong (k - 1) (acc + 1)\n    and pong = \\k acc -> if k == 0 then acc else ping (k - 1) (acc + 2)\n    ping n 0\n",
         ),
         (
             "Main.tz",

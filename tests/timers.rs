@@ -293,7 +293,7 @@ fn trap_info_keeps_the_signature_of_the_free_that_the_runtime_calls() {
         output.ir
     );
     // A program without timers keeps its instrumented `@tz.free`.
-    let plain = "let values = [1, 2, 3]\nArray.sum values\n";
+    let plain = "let values = new [i64](512, \\i -> i)\nArray.sum values\n";
     let module = accepts(plain);
     let sources = [TrapSource {
         path: "Main.tz",

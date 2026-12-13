@@ -22,8 +22,16 @@ fn known_continuations_use_direct_workers_and_entry_block_storage() {
     assert!(worker.contains("@tz.specialized."));
     assert!(!worker.contains("@tz.alloc("));
     // Storage, if the worker has any, is in the entry block; `offset` and `x` are values (PB16).
-    let entry_end = worker.find("br label %loop").unwrap();
-    assert!(worker.rfind("alloca").is_none_or(|slot| slot < entry_end));
+    let first_non_alloca = worker
+        .lines()
+        .find(|line| line.starts_with("  ") && !line.contains(" = alloca "))
+        .and_then(|line| worker.find(line))
+        .unwrap();
+    assert!(
+        worker
+            .rfind("alloca")
+            .is_none_or(|slot| slot < first_non_alloca)
+    );
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
     llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
 }
@@ -361,9 +369,13 @@ fn union_results_return_through_one_slot() {
             assert_eq!(function.matches("tz.return:\n").count(), 1, "{name}");
             assert_eq!(returns(function), 1, "{name} wasm={wasm}: {function}");
             // The slot is an entry-block allocation, like the other static frames.
+            let first_non_alloca = function
+                .lines()
+                .find(|line| line.starts_with("  ") && !line.contains(" = alloca "))
+                .and_then(|line| function.find(line))
+                .unwrap();
             assert!(
-                function.find("%tz.return.slot = alloca").unwrap()
-                    < function.find("br label %loop").unwrap(),
+                function.find("%tz.return.slot = alloca").unwrap() < first_non_alloca,
                 "{name}"
             );
         }

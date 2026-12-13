@@ -705,7 +705,18 @@ fn negative_buf = {
         assert!(!inited.contains("@tz.alloc("), "{inited}");
 
         let looped = function(&ir, "loop_rezero");
-        let (before, after) = looped.split_once("\nloop:\n").unwrap();
+        let split_at = looped
+            .match_indices('\n')
+            .map(|(i, _)| i + 1)
+            .find(|&i| {
+                !looped[i..].starts_with("entry:")
+                    && looped[i..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| l.ends_with(':') && !l.starts_with(' '))
+            })
+            .unwrap();
+        let (before, after) = looped.split_at(split_at);
         assert!(before.contains("alloca [64 x i8], align 16"), "{looped}");
         assert!(!after.contains(" alloca "), "{looped}");
         assert!(after.contains("@llvm.memset.p0."), "{looped}");

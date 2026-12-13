@@ -419,7 +419,7 @@ fn shared out st = Array.write 0 (st.tab[0] as ubyte) out
             .lines()
             .filter(|line| {
                 line.contains(
-                    "= getelementptr inbounds %tz.record.Main.State, ptr %p2, i32 0, i32 ",
+                    "= getelementptr inbounds %tz.record.Main.State, ptr %arg2, i32 0, i32 ",
                 )
             })
             .map(|line| line.trim().split(' ').next().unwrap())
@@ -826,7 +826,8 @@ test "evaluation order, aliasing, heap UAF guard, closures, and tail calls" =
     let ir = emit(source, false);
     // Forwarding caller-owned promoted parameter keeps `musttail`.
     assert!(
-        function(&ir, "even_fwd").contains("musttail call fastcc i64 @tz.fn.Main.odd_fwd(ptr %p0,"),
+        function(&ir, "even_fwd")
+            .contains("musttail call fastcc i64 @tz.fn.Main.odd_fwd(ptr %arg0,"),
         "{}",
         function(&ir, "even_fwd")
     );

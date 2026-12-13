@@ -64,9 +64,9 @@ fn immutable_register_bindings_and_parameters_have_no_slot() {
         !body.contains("load ") && !body.contains("store "),
         "{body}"
     );
-    // Each use names the value of its binding: the parameters' phis and the two results.
-    let x = defined(&body, "add i64 %p0, %p1");
-    let y = defined(&body, &format!("mul i64 {x}, %p0"));
+    // Each use names the value of its binding: the parameters and the two results.
+    let x = defined(&body, "add i64 %arg0, %arg1");
+    let y = defined(&body, &format!("mul i64 {x}, %arg0"));
     let result = defined(&body, &format!("sub i64 {y}, {x}"));
     assert!(has_line(&body, &format!("ret i64 {result}")), "{body}");
 }
@@ -89,7 +89,7 @@ fn every_register_type_is_held_as_a_value() {
         let body = function_ir(&source, "f");
         assert!(slots(&body).is_empty(), "{ty}\n{body}");
         assert!(
-            has_line(&body, " %p0"),
+            has_line(&body, " %arg0"),
             "{ty}: the result is the parameter\n{body}"
         );
     }
@@ -99,7 +99,7 @@ fn every_register_type_is_held_as_a_value() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    defined(&body, "add i64 %p0, 5");
+    defined(&body, "add i64 %arg0, 5");
 }
 
 #[test]
@@ -191,14 +191,14 @@ fn a_match_switches_on_the_value_of_a_binding() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    let key = defined(&body, "srem i64 %p0, 5");
+    let key = defined(&body, "srem i64 %arg0, 5");
     assert!(
         body.contains(&format!("switch i64 {key}, label %")),
         "{body}"
     );
     // The binding `n` of the last arm is another name of `key`.
     defined(&body, &format!("add i64 {key}, {key}"));
-    defined(&body, &format!("add i64 {key}, 200"));
+    defined(&body, &format!("add nsw i64 {key}, 200"));
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn an_arm_with_one_alternative_binds_without_a_slot() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    let key = defined(&body, "srem i64 %p0, 7");
+    let key = defined(&body, "srem i64 %arg0, 7");
     defined(&body, &format!("icmp sgt i64 {key}, 4"));
     defined(&body, &format!("mul i64 {key}, 2"));
     defined(&body, &format!("add i64 {key}, {key}"));
@@ -236,8 +236,8 @@ fn bindings_keep_the_order_of_their_evaluation() {
         "f",
     );
     assert!(slots(&body).is_empty(), "{body}");
-    let first = defined(&body, "call fastcc i64 @tz.fn.Main.effect(i64 %p0)");
-    let doubled = defined(&body, "mul i64 %p0, 2");
+    let first = defined(&body, "call fastcc i64 @tz.fn.Main.effect(i64 %arg0)");
+    let doubled = defined(&body, "mul i64 %arg0, 2");
     let second = defined(
         &body,
         &format!("call fastcc i64 @tz.fn.Main.effect(i64 {doubled})"),
@@ -411,4 +411,117 @@ fn small_flat_aggregates_and_slices_are_held_as_ssa_values() {
         );
     }
     std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
+fn pb45_elides_nonrecursive_loop_prologues_dead_unowned_drops_and_inlines_std_len() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def plain_add :: i64 -> i64 -> i64
+fn plain_add a b = a + b
+
+def rec tail_countdown :: i64 -> i64 -> i64
+fn rec tail_countdown n acc =
+    if n <= 0 then acc else tail_countdown (n - 1) (acc + n)
+
+def prefix_len :: i64 -> i64
+fn prefix_len x =
+    let s = "m0-" + str x
+    String.len (ref s)
+
+def unowned_locals :: i64 -> i64
+fn unowned_locals x =
+    let lit = "hello"
+    let small = new [i64](4, \i -> i + x)
+    let lit_u8 = u8"abcde"
+    String.len (ref lit) + Array.len (ref small) + Utf8String.len (ref lit_u8) + small[0]
+
+def heap_concat_escape :: i64 -> string
+fn heap_concat_escape x =
+    let big_a = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let big_b = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let s = big_a + big_b + str x
+    s
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        // 1. Non-self-tail-recursive function has no `br label %loop` and no `phi`.
+        let add_body = body_of(&ir, "plain_add");
+        assert!(!add_body.contains("br label %loop"), "{add_body}");
+        assert!(!add_body.contains(" = phi "), "{add_body}");
+
+        // Self-tail-recursive function preserves `%loop` and multi-predecessor `phi`.
+        let rec_body = body_of(&ir, "tail_countdown");
+        assert!(rec_body.contains("br label %loop"), "{rec_body}");
+        assert!(rec_body.contains("%p0 = phi i64"), "{rec_body}");
+
+        // 2. `"m0-" + str x` + `String.len (ref s)`: only `s` (`concat_into` result, which may
+        //    spill to heap if > 128B) keeps 1 `@tz.free`, while the `"m0-"` literal and 40B stack
+        //    `str x` operand emit zero `@tz.free` calls and `String.len` lowers inline without
+        //    calling `@tz.fn.String.len`.
+        let prefix_body = body_of(&ir, "prefix_len");
+        assert!(!prefix_body.contains("br label %loop"), "{prefix_body}");
+        assert!(!prefix_body.contains("@tz.fn.String.len"), "{prefix_body}");
+        if wasm {
+            assert_eq!(prefix_body.matches("@tz.free(").count(), 1, "{prefix_body}");
+        }
+
+        // 3. Static literal, `u8` literal, and PM12 Copy-element stack array emit zero `@tz.free`
+        //    and zero calls to `String.len` / `Array.len` / `Utf8String.len`.
+        let unowned_body = body_of(&ir, "unowned_locals");
+        assert!(!unowned_body.contains("br label %loop"), "{unowned_body}");
+        assert_eq!(
+            unowned_body.matches("@tz.free(").count(),
+            0,
+            "{unowned_body}"
+        );
+        assert!(
+            !unowned_body.contains("@tz.fn.String.len")
+                && !unowned_body.contains("@tz.fn.Array.len")
+                && !unowned_body.contains("@tz.fn.Utf8String.len"),
+            "{unowned_body}"
+        );
+    }
+
+    // 4. End-to-end execution with Counting allocator (native and wasm32, -O0 and -O3) verifies
+    //    zero leaks on >128B `concat_into` heap fallback, PM12 stack arrays with owned elements,
+    //    and inlined `.len` calls.
+    let exec_source = r#"
+test "pb45 execution and counting allocator leak check" =
+    let long80 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let long80_ref = ref long80
+    let check_run = \() ->
+        let mut sum = 0i64
+        for i in 0i64 ..< 20i64 do
+            let short = "m0-" + str i
+            let over128 = (long80_ref + long80_ref) + str i
+            let copy_arr = new [i64](4, \k -> k + i)
+            let owned_arr = new [string](2, \k -> long80_ref + str (i + k))
+            sum = sum + String.len (ref short) + String.len (ref over128) + Array.len (ref copy_arr) + Array.len (ref owned_arr) + String.len (ref owned_arr[0]) + Utf8String.len (ref u8"hello")
+        sum
+    let (stats, total) = Alloc.measure check_run
+    assert (stats.allocs == stats.frees)
+    Test.equal (ref 5170i64) (ref total)
+"#;
+    let exec_mod = analyze(exec_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &exec_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0]
+            );
+        }
+    }
 }

@@ -2210,6 +2210,8 @@ fn pr39_literal_concat_fold_noalias_and_concat_length_boundaries() {
     let b = "0123456789abcdef" + "_more_latin1_bytes_" + "end"
     let c = u8"hello" + u8" " + u8"world"
     a.length + b.length + c.length + n
+
+export def alloc_probe :: i64 -> [i64] = \n -> new [i64](n, \i -> i)
 "#;
     let ir_mod = analyze(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     for wasm in [false, true] {
