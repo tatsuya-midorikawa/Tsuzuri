@@ -2498,20 +2498,57 @@ static void scope_spawner(void *ctx, uint64_t i) {
     (void)ctx;
     tsuzuri_tz_go(incr, (void *)(uintptr_t)(i + 1));
 }
+static void scope_burst_task(void *ctx, uint64_t i) {
+    _Atomic int64_t *acc = (_Atomic int64_t *)ctx;
+    uint64_t state = (i + 1) * 0x9E3779B97F4A7C15ULL;
+    for (int step = 0; step < 64; step++) {
+        state = (state ^ (state >> 13)) * 6364136223846793005ULL + 1442695040888963407ULL;
+    }
+    atomic_fetch_add_explicit(acc, (int64_t)(i + 1 + (state & 0)), memory_order_relaxed);
+}
 static void test_scope_run(void) {
     for (int i = 0; i < RING; i++) ring[i] = chan_make(sizeof(int64_t), 0);
-    CHECK(tsuzuri_tz_scope_run(ring_child, ring, RING) == 0);
+    int32_t rc = tsuzuri_tz_scope_run(ring_child, ring, RING);
+    CHECK(rc == 0);
     CHECK(ring_seen[0] == RING);
     for (int i = 1; i < RING; i++) CHECK(ring_seen[i] == i + 1);
     for (int i = 0; i < RING; i++) {
-        CHECK(tsuzuri_tz_chan_release(ring[i]) == 1);
+        int32_t rel = tsuzuri_tz_chan_release(ring[i]);
+        CHECK(rel == 1);
         free(ring[i]);
     }
-    CHECK(tsuzuri_tz_scope_run(ring_child, ring, 0) == 0);
+    rc = tsuzuri_tz_scope_run(ring_child, ring, 0);
+    CHECK(rc == 0);
     /* the call waits for what the children spawned too */
     atomic_store(&counter, 0);
-    CHECK(tsuzuri_tz_scope_run(scope_spawner, NULL, 100) == 0);
+    rc = tsuzuri_tz_scope_run(scope_spawner, NULL, 100);
+    CHECK(rc == 0);
     CHECK(atomic_load(&counter) == 5050);
+    /* PR46: back-to-back Routine.scope bursts exercise bounded pre-park pause-spin on multicore
+     * and immediate bypass on nprocs == 1, then drain nparkspin / nmspinning cleanly when idle. */
+    _Atomic int64_t burst_sum = 0;
+    for (int round = 0; round < 64; round++) {
+        rc = tsuzuri_tz_scope_run(scope_burst_task, &burst_sum, 16);
+        CHECK(rc == 0);
+        if (tzr_sched.nprocs <= 1) {
+            int single_spin = atomic_load_explicit(&tzr_sched.nparkspin, memory_order_acquire);
+            CHECK(single_spin == 0);
+        }
+    }
+    CHECK(atomic_load_explicit(&burst_sum, memory_order_acquire) == 64 * 136);
+    double t = seconds();
+    int park_spin = 0;
+    while ((park_spin = atomic_load_explicit(&tzr_sched.nparkspin, memory_order_acquire)) != 0
+           && seconds() - t < 10.0) {
+        tzr_os_yield();
+    }
+    CHECK(park_spin == 0);
+    int spinning = 0;
+    while ((spinning = atomic_load_explicit(&tzr_sched.nmspinning, memory_order_acquire)) != 0
+           && seconds() - t < 10.0) {
+        tzr_os_yield();
+    }
+    CHECK(spinning == 0);
     printf("scope run: ok\n");
 }
 

@@ -874,6 +874,7 @@ static struct {
     int nmlocked;                 /* Ms asleep while their locked G waits (TZ08) */
     int mcount;
     _Atomic int nmspinning;
+    _Atomic int nparkspin;        /* Ms in short pre-park pause-spin (PR46: bounded to < nprocs / 2) */
     tzr_p *allp[TZR_MAXPROCS];
     int nprocs;
     _Atomic int64_t ngoroutines;  /* spawned tzroutines that have not finished */
@@ -1590,7 +1591,79 @@ static int tzr_netpoll_should_poll(void);
 static void tzr_netpoll(int64_t delay_ns, tzr_g_list *list);
 #endif
 
+#if defined(TZR_TSAN)
+#define TZR_PARK_SPIN_ITERS 16
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define TZR_PARK_SPIN_ITERS 512
+#else
+#define TZR_PARK_SPIN_ITERS 128
+#endif
+
+static inline void tzr_cpu_pause(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ volatile("yield" ::: "memory");
+#endif
+}
+
+/* PR46: bounded, throttled user-space pause-spin before releasing `m->p` and entering an OS
+ * kernel wait (`ulock` / `futex` / `SleepConditionVariableSRW`). Active only when `nprocs > 1`
+ * and throttled so `spinning * 2 < nprocs` (at least 1 when `nprocs == 2`). Clearing `m->spinning`
+ * before polling lets `tzr_wakep` signal any already-idle peers in parallel when a multi-task
+ * burst arrives, while `iter == 0` rechecks all queues after `nmspinning` drops and the unchanged
+ * post-`tzr_pidleput` barrier still guards final parking. */
+static int tzr_park_spin(tzr_m *m) {
+    int nprocs = tzr_sched.nprocs;
+    if (nprocs <= 1) return 0;
+    if (atomic_load_explicit(&tzr_sched.npwait, memory_order_acquire) != 0) return 0;
+    int cur = atomic_load_explicit(&tzr_sched.nparkspin, memory_order_relaxed);
+    for (;;) {
+        if ((cur + 1) * 2 >= nprocs && !(nprocs == 2 && cur == 0)) return 0;
+        if (atomic_compare_exchange_weak_explicit(
+                &tzr_sched.nparkspin, &cur, cur + 1, memory_order_acquire, memory_order_relaxed))
+            break;
+    }
+    int last_spinner = 0;
+    if (m->spinning) {
+        m->spinning = 0;
+        last_spinner = atomic_fetch_sub_explicit(&tzr_sched.nmspinning, 1, memory_order_acq_rel) == 1;
+    }
+    tzr_p *p = m->p;
+    int found = 0;
+    int aborted_for_pwait = 0;
+    for (int iter = 0; iter < TZR_PARK_SPIN_ITERS; iter++) {
+        if (atomic_load_explicit(&tzr_sched.npwait, memory_order_acquire) != 0) {
+            aborted_for_pwait = 1;
+            break;
+        }
+        if (atomic_load_explicit(&tzr_sched.runq_size, memory_order_acquire) > 0
+            || !tzr_runq_empty(p)) {
+            found = 1;
+            break;
+        }
+        if ((iter & 15) == 0) {
+            for (int i = 0; i < nprocs; i++) {
+                tzr_p *peer = tzr_sched.allp[i];
+                if (peer != p && !tzr_runq_empty(peer)) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        tzr_cpu_pause();
+        tzr_cpu_pause();
+        tzr_cpu_pause();
+        tzr_cpu_pause();
+    }
+    atomic_fetch_sub_explicit(&tzr_sched.nparkspin, 1, memory_order_release);
+    if (aborted_for_pwait && last_spinner) tzr_wakep();
+    return found;
+}
+
 static tzr_g *tzr_findrunnable(tzr_m *m) {
+    int spun = 0;
     for (;;) {
         tzr_p *p = m->p;
         tzr_g *g;
@@ -1636,7 +1709,14 @@ static tzr_g *tzr_findrunnable(tzr_m *m) {
             }
         }
 #endif
-        /* nothing: give the P back and sleep */
+        /* nothing: briefly pause-spin in user space for burst arrivals (PR46), then give P back */
+        if (!spun) {
+            spun = 1;
+            if (tzr_park_spin(m)) {
+                if (!m->spinning) tzr_wakep();
+                continue;
+            }
+        }
         tzr_mutex_lock(&tzr_sched.lock);
         if (atomic_load(&tzr_sched.runq_size) > 0) {
             g = tzr_globrunqget(p, 0);
