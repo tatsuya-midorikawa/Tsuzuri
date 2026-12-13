@@ -114,9 +114,9 @@ ${calls}
 // is, so both forms trap at the same calls and return the same values below them. --wasm-max-memory moves both limits.
 function limits() {
   const project = join(root, "tests/fixtures/compact_strings_limit");
-  const exportsOf = (form, ...options) => {
-    const wasm = join(scratch, `limit-${form}-${options.join("")}.wasm`);
-    execute(compiler, ["build", project, "--target", "wasm32", "-O0", "--no-cache", ...options, "-o", wasm], { env: { TSUZURI_STRINGS: form } });
+  const exportsOf = (...options) => {
+    const wasm = join(scratch, `limit-${options.join("")}.wasm`);
+    execute(compiler, ["build", project, "--target", "wasm32", "-O0", "--no-cache", ...options, "-o", wasm]);
     const module = new WebAssembly.Module(readFileSync(wasm));
     return () => new WebAssembly.Instance(module).exports;
   };
@@ -132,19 +132,17 @@ function limits() {
   // doubled and joined need twice their length in memory, so they are refused at 4,500,000; grown at 9,000,000 units.
   const sizes = { doubled: [0, 1000, 1_000_000, 4_500_000], joined: [0, 1000, 1_000_000, 4_500_000], grown: [0, 1000, 1_000_000, 9_000_000] };
   for (const [options, refused] of [[[], true], [["--wasm-max-memory", "64MiB"], false]]) {
-    const fresh = { utf16: exportsOf("utf16", ...options), compact: exportsOf("compact", ...options) };
+    const fresh = exportsOf(...options);
     for (const [name, lengths] of Object.entries(sizes)) {
       for (const n of lengths) {
-        const utf16 = outcome(fresh.utf16, name, n);
-        const compact = outcome(fresh.compact, name, n);
-        assert.equal(compact, utf16, `${name}(${n}) ${options.join(" ")}: both forms give the same`);
+        const compact = outcome(fresh, name, n);
         const expected = n === lengths.at(-1) && refused ? "trap" : String(name === "grown" ? n : 2 * n);
-        assert.equal(utf16, expected, `${name}(${n}) ${options.join(" ")}`);
+        assert.equal(compact, expected, `${name}(${n}) ${options.join(" ")}`);
         compared += 1;
       }
     }
   }
-  console.log(`compact strings limits: ${compared} calls trap or return the same in both forms at the default and a 64 MiB heap`);
+  console.log(`compact strings limits: ${compared} calls trap or return expected lengths at the default and a 64 MiB heap`);
 }
 
 // A host import that takes a callback is lowered at its call site (tests/fixtures/compact_strings_import), and the
@@ -181,34 +179,31 @@ int main(void) {
 `);
   const expected = `${calls.map(([name, argument, value]) => `${name} ${argument} ${value}`).join("\n")}\n`;
   let builds = 0;
-  for (const form of ["utf16", "compact"]) {
-    for (const optimization of [0, 3]) {
-      const label = `${form}-O${optimization}`;
-      const env = { TSUZURI_STRINGS: form };
-      const object = join(scratch, `import-${label}.o`);
-      execute(compiler, ["build", project, "--emit", "object", "--allocator", "counting", `-O${optimization}`, "--no-cache", "-o", object], { env });
-      const binary = join(scratch, `import-${label}`);
-      execute(clang, ["-std=c11", "-O1", `-I${scratch}`, host, object, "-lm", "-o", binary]);
-      assert.equal(execute(binary, []).stdout, expected, `native ${label}`);
+  for (const optimization of [0, 3]) {
+    const label = `compact-O${optimization}`;
+    const object = join(scratch, `import-${label}.o`);
+    execute(compiler, ["build", project, "--emit", "object", "--allocator", "counting", `-O${optimization}`, "--no-cache", "-o", object]);
+    const binary = join(scratch, `import-${label}`);
+    execute(clang, ["-std=c11", "-O1", `-I${scratch}`, host, object, "-lm", "-o", binary]);
+    assert.equal(execute(binary, []).stdout, expected, `native ${label}`);
 
-      const wasm = join(scratch, `import-${label}.wasm`);
-      execute(compiler, ["build", project, "--target", "wasm32", `-O${optimization}`, "--allocator", "counting", "--no-cache", "-o", wasm], { env });
-      const module = new WebAssembly.Module(readFileSync(wasm));
-      assert.deepEqual(WebAssembly.Module.imports(module).map(({ module, name }) => `${module}.${name}`), ["tsuzuri.pm03_apply"], `wasm ${label}`);
-      let api;
-      const imported = { tsuzuri: { pm03_apply: (callback, first, firstLength, second, secondLength, extra) =>
-        api.__indirect_function_table.get(callback)(firstLength + secondLength) + units(api.memory, first, firstLength) + units(api.memory, second, secondLength) + extra } };
-      api = new WebAssembly.Instance(module, imported).exports;
-      const record = api.tsuzuri_alloc(32n);
-      for (const [name, argument, value] of calls) {
-        assert.equal(api[`tz_${name}`](argument), value, `wasm ${label}: ${name} ${argument}`);
-        api.tsuzuri_alloc_stats(record);
-        const [allocations, frees, live] = new BigUint64Array(api.memory.buffer, record, 4);
-        assert.equal(live, 32n, `wasm ${label}: ${name} ${argument} leaves ${live - 32n} bytes`);
-        assert.equal(allocations, frees + 1n, `wasm ${label}: ${name} ${argument} allocations ${allocations} frees ${frees}`);
-      }
-      builds += 2;
+    const wasm = join(scratch, `import-${label}.wasm`);
+    execute(compiler, ["build", project, "--target", "wasm32", `-O${optimization}`, "--allocator", "counting", "--no-cache", "-o", wasm]);
+    const module = new WebAssembly.Module(readFileSync(wasm));
+    assert.deepEqual(WebAssembly.Module.imports(module).map(({ module, name }) => `${module}.${name}`), ["tsuzuri.pm03_apply"], `wasm ${label}`);
+    let api;
+    const imported = { tsuzuri: { pm03_apply: (callback, first, firstLength, second, secondLength, extra) =>
+      api.__indirect_function_table.get(callback)(firstLength + secondLength) + units(api.memory, first, firstLength) + units(api.memory, second, secondLength) + extra } };
+    api = new WebAssembly.Instance(module, imported).exports;
+    const record = api.tsuzuri_alloc(32n);
+    for (const [name, argument, value] of calls) {
+      assert.equal(api[`tz_${name}`](argument), value, `wasm ${label}: ${name} ${argument}`);
+      api.tsuzuri_alloc_stats(record);
+      const [allocations, frees, live] = new BigUint64Array(api.memory.buffer, record, 4);
+      assert.equal(live, 32n, `wasm ${label}: ${name} ${argument} leaves ${live - 32n} bytes`);
+      assert.equal(allocations, frees + 1n, `wasm ${label}: ${name} ${argument} allocations ${allocations} frees ${frees}`);
     }
+    builds += 2;
   }
   console.log(`compact strings imports: ${builds} builds give the host the same units, and a caught overflow leaves no widened copy`);
 }
@@ -330,20 +325,16 @@ int main(void) {
     return 0;
 }
 `);
-  for (const form of ["utf16", "compact"]) {
-    for (const optimization of [0, 3]) {
-      const label = `${form}-O${optimization}`;
-      const object = join(scratch, `sso-abi-${label}.o`);
-      execute(compiler, ["build", project, "--emit", "object", "--allocator", "counting", `-O${optimization}`, "--no-cache", "-o", object], { env: { TSUZURI_STRINGS: form } });
-      const binary = join(scratch, `sso-abi-${label}`);
-      execute(clang, ["-std=c11", "-O1", `-I${scratch}`, host, object, "-lm", "-o", binary]);
-      const out = execute(binary, []).stdout.trim();
-      assert.ok(out.startsWith("ok "), `sso abi ${label}: ${out}`);
-      const churnAllocs = Number(out.slice(3));
-      if (form === "compact") {
-        assert.equal(churnAllocs, 0, `PM16 SSO short_churn must do 0 heap allocations (${label}): got ${churnAllocs}`);
-      }
-    }
+  for (const optimization of [0, 3]) {
+    const label = `compact-O${optimization}`;
+    const object = join(scratch, `sso-abi-${label}.o`);
+    execute(compiler, ["build", project, "--emit", "object", "--allocator", "counting", `-O${optimization}`, "--no-cache", "-o", object]);
+    const binary = join(scratch, `sso-abi-${label}`);
+    execute(clang, ["-std=c11", "-O1", `-I${scratch}`, host, object, "-lm", "-o", binary]);
+    const out = execute(binary, []).stdout.trim();
+    assert.ok(out.startsWith("ok "), `sso abi ${label}: ${out}`);
+    const churnAllocs = Number(out.slice(3));
+    assert.equal(churnAllocs, 0, `PM16 SSO short_churn must do 0 heap allocations (${label}): got ${churnAllocs}`);
   }
   console.log("compact strings sso abi: C ABI round-trip (0..16) and 0-alloc native SSO verified at -O0 and -O3");
 }
@@ -354,10 +345,8 @@ try {
   imports();
   ssoCAbiAndZeroAlloc();
   const builds = [];
-  for (const form of ["utf16", "compact"]) {
-    for (const optimization of [0, 3]) {
-      builds.push({ label: `${form}-O${optimization}`, compiler, optimization, env: { TSUZURI_STRINGS: form } });
-    }
+  for (const optimization of [0, 3]) {
+    builds.push({ label: `compact-O${optimization}`, compiler, optimization, env: {} });
   }
   if (baseline) builds.push({ label: "baseline-O0", compiler: baseline, optimization: 0, env: {} });
   for (const build of builds) {
@@ -365,12 +354,10 @@ try {
     nativeResults(`native-${build.label}`, build);
   }
   // WebAssembly with simd128 selects the vector kernels (native always has them).
-  for (const form of ["utf16", "compact"]) {
-    for (const optimization of [0, 3]) {
-      await wasmResults(`wasm-simd128-${form}-O${optimization}`, { compiler, optimization, simd: true, env: { TSUZURI_STRINGS: form } });
-    }
+  for (const optimization of [0, 3]) {
+    await wasmResults(`wasm-simd128-compact-O${optimization}`, { compiler, optimization, simd: true, env: {} });
   }
-  const reference = results.get("wasm-utf16-O0");
+  const reference = results.get("wasm-compact-O0");
   assert.equal(reference.size, probes.length * pairs.length);
   for (const [label, values] of results) {
     assert.equal(values.size, reference.size, label);

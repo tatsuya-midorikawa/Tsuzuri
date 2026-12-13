@@ -4594,7 +4594,7 @@ const suites = {
     trapKind: "index out of bounds",
     // Range proofs remove checks and add no facts beside PR09's length facts; overflow flags (PR02) are written only in
     // proven mode.
-    inspect(ir) { assert.doesNotMatch(withoutLengthFacts(ir), process.env.TSUZURI_RANGE_FLAGS === "proven" ? /llvm\.assume|!range/ : /llvm\.assume|!range| nsw | nuw /); },
+    inspect(ir) { assert.doesNotMatch(withoutLengthFacts(ir), process.env.TSUZURI_RANGE_FLAGS !== "off" ? /llvm\.assume|!range/ : /llvm\.assume|!range| nsw | nuw /); },
   },
   // C11: every expected value is computed by tests/matrix-cases.mjs from JavaScript numbers and BigInt.
   matrix: {

@@ -480,9 +480,9 @@ jobs:
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_OBJDUMP="$LLVM_PREFIX/bin/llvm-objdump"
           node tests/utf_simd.mjs --quick
-      # PM03: the compact (Latin-1) string form, which TSUZURI_STRINGS=compact selects, against independent references: the raw
-      # runtime functions, every form pair of every string operation compiled in both modes, the LLDB formatter without a
-      # live session, and the existing string suites run in both modes.
+      # PM03/PB44: the canonical compact (Latin-1 + 64-bit SSO) string representation against independent references: the raw
+      # runtime functions, every form pair of every string operation, the LLDB formatter without a live session, and the
+      # existing string suites.
       - name: Compact strings (PM03)
         if: ${{ !cancelled() && matrix.group == 'strings-tools' && steps.bundle.outcome == 'success' }}
         timeout-minutes: 40
@@ -494,7 +494,7 @@ jobs:
           node tests/compact_strings.mjs target/release/tsuzuri --quick
           python3 tests/lldb_strings.py
           python3 tests/lldb_lists.py
-          node tests/compact_strings_modes.mjs target/release/tsuzuri quick compact utf16
+          node tests/compact_strings_modes.mjs target/release/tsuzuri quick compact
       # G34: the examples of `///` (the fixture of tests/doctest.rs, and every public std function). Each std example is built,
       # linked and run as a program of its own, at -O0 and at -O3: 8 to 20 minutes on the hosted runners, so it is in this
       # group, the shortest that builds the bundle (it was in suites until G65).
@@ -758,14 +758,11 @@ jobs:
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
           cargo test --locked --workspace --no-fail-fast
-      # PM03: the whole Rust suite with every program compiled in the compact string form, on one host, so that the opt-in mode
-      # stays as correct as the default. The tests that pin the UTF-16 IR text fix their form explicitly. Two slices of the whole
-      # list (`--partition slice:N/2`), one per job.
-      - name: Rust tests with compact strings (PM03)
+      # Two slices of the whole Rust suite (`--partition slice:N/2`), one per job on linux-x64.
+      - name: Rust tests
         if: ${{ !cancelled() && startsWith(matrix.group, 'tests-') && matrix.host == 'linux-x64' }}
         env:
           RUST_MIN_STACK: "4194304"
-          TSUZURI_STRINGS: compact
           SLICE: ${{ matrix.group }}
         run: |
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"

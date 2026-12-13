@@ -994,36 +994,33 @@ export def drop_objc_in_tzroutine :: i64 -> i64 = \n ->
         tsuzuri::target::Triple::X86_64LinuxGnu,
     )));
     let specialized_module = analyze(specialized_probe_source).unwrap();
-    for form in [llvm::StringForm::Utf16, llvm::StringForm::Compact] {
-        for entry in [llvm::Entry::Library, llvm::Entry::Console] {
-            let ir = llvm::emit_with_strings(
-                &specialized_module,
-                llvm::EmitOptions {
-                    entry,
-                    wasm: false,
-                    debug_output: false,
-                    runtime_objects: false,
-                    wasm_simd128: false,
-                    allocator: llvm::Allocator::System,
-                    f16: llvm::F16Path::Soft,
-                },
-                form,
-            )
-            .unwrap();
-            let mut saw_specialized = false;
-            for line in ir.lines().filter(|line| line.starts_with("define ")) {
-                if line.contains("@tz.preempt.poll(") || line.contains("@tz.trap.") {
-                    continue;
-                }
-                if line.contains("@tz.specialized.") {
-                    saw_specialized = true;
-                }
-                assert!(
-                    line.contains(" \"probe-stack\"=\"inline-asm\" "),
-                    "{form:?} {entry:?}: {line}"
-                );
+    for entry in [llvm::Entry::Library, llvm::Entry::Console] {
+        let ir = llvm::emit_with_options(
+            &specialized_module,
+            llvm::EmitOptions {
+                entry,
+                wasm: false,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: llvm::Allocator::System,
+                f16: llvm::F16Path::Soft,
+            },
+        )
+        .unwrap();
+        let mut saw_specialized = false;
+        for line in ir.lines().filter(|line| line.starts_with("define ")) {
+            if line.contains("@tz.preempt.poll(") || line.contains("@tz.trap.") {
+                continue;
             }
-            assert!(saw_specialized, "expected @tz.specialized.* in IR");
+            if line.contains("@tz.specialized.") {
+                saw_specialized = true;
+            }
+            assert!(
+                line.contains(" \"probe-stack\"=\"inline-asm\" "),
+                "{entry:?}: {line}"
+            );
         }
+        assert!(saw_specialized, "expected @tz.specialized.* in IR");
     }
 }

@@ -246,10 +246,10 @@ try {
   }
   console.log("WASM memory: root manifest [wasm] matches the options, yields to them, skips dependencies and reports invalid sizes");
 
-  // 70,000 UTF-16 units of static data cannot fit beside a 64 KiB stack in 128 KiB.
+  // 70,000 Latin-1 bytes of live static data cannot fit beside a 64 KiB stack in 128 KiB.
   const crowded = join(directory, "crowded");
   mkdirSync(crowded);
-  writeFileSync(join(crowded, "Main.tz"), `export def size :: i64 -> i64 = \\seed -> seed + "${"a".repeat(70000)}".length\n`);
+  writeFileSync(join(crowded, "Main.tz"), `export def size :: i64 -> i64 = \\seed -> seed + ("${"a".repeat(70000)}")[0] as i64\n`);
   const linkFailure = execute(compiler, ["build", crowded, "--target", "wasm32", "-O0", "--no-cache", "--wasm-max-memory", "128KiB", "--wasm-stack-size", "64KiB", "-o", join(directory, "crowded.wasm")], false);
   assert.notEqual(linkFailure.status, 0);
   assert.match(linkFailure.stderr, /error\[E2002\]/);

@@ -173,7 +173,6 @@ try {
     ["system", "-O0", {}],
     ["system", "-O3", {}],
     ["units", "-O0", { TSUZURI_CODEGEN_UNITS: "split" }],
-    ["compact", "-O3", { TSUZURI_STRINGS: "compact" }],
   ];
   if (existsSync(bundledClang)) {
     builds.push(["bundled", "-O0", { TSUZURI_CLANG: bundledClang }]);
