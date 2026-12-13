@@ -1159,6 +1159,13 @@ impl Checker<'_> {
         let subject = self.match_subject(&matched, span);
         let mut checked = Vec::new();
         let mut result = expected.cloned();
+        let has_guiding_arm = expected.is_none()
+            && match_origin != Some(MatchOrigin::LetElse)
+            && arms
+                .iter()
+                .any(|arm| !Checker::untyped_numeric_tree(&arm.body));
+        let mut deferred_arms = Vec::new();
+        let mut first_typed_span: Option<Span> = None;
         for (arm_index, arm) in arms.iter().enumerate() {
             self.scopes.push(BTreeMap::new());
             let (alternatives, pattern) =
@@ -1337,10 +1344,26 @@ impl Checker<'_> {
                 }
             }
             let guard = guard_result?;
-            if arm_index == 0 {
-                self.soft_hint_class = soft;
-            }
+            let arm_soft = if arm_index == 0 { soft } else { None };
             let is_let_else_fallback = match_origin == Some(MatchOrigin::LetElse) && arm_index == 1;
+            if result.is_none()
+                && has_guiding_arm
+                && !is_let_else_fallback
+                && Checker::untyped_numeric_tree(&arm.body)
+            {
+                self.scopes.pop();
+                deferred_arms.push((arm_index, arm_soft, wrapped));
+                checked.push(TypedMatchArm {
+                    alternatives: plans,
+                    guard,
+                    body: TypedExpr::error(arm.body.span),
+                    borrowed,
+                });
+                continue;
+            }
+            if arm_soft.is_some() {
+                self.soft_hint_class = arm_soft;
+            }
             let mut body = if is_let_else_fallback {
                 let checked_else = self.expression(&arm.body, None)?;
                 if !self.expr_diverges(&checked_else) {
@@ -1373,6 +1396,9 @@ impl Checker<'_> {
                 checked_else
             } else {
                 let body = self.expression(&arm.body, result.as_ref())?;
+                if first_typed_span.is_none() {
+                    first_typed_span = Some(arm.body.span);
+                }
                 if !result.as_ref().is_some_and(Type::contains_error) {
                     result = self.sibling_hint(&body.ty, result.as_ref()).cloned();
                 }
@@ -1414,6 +1440,41 @@ impl Checker<'_> {
                 body,
                 borrowed,
             });
+        }
+        if !deferred_arms.is_empty() {
+            let can_guide = result.as_ref().is_none_or(|ty| self.can_guide_numeric(ty));
+            if can_guide {
+                for (arm_idx, arm_soft, wrapped) in deferred_arms {
+                    self.soft_hint_class = arm_soft;
+                    let mut body = self.expression(&arms[arm_idx].body, result.as_ref())?;
+                    if !result.as_ref().is_some_and(Type::contains_error) {
+                        result = self.sibling_hint(&body.ty, result.as_ref()).cloned();
+                    }
+                    if !wrapped.is_empty() {
+                        body = self.narrowed_body(wrapped, body);
+                    }
+                    checked[arm_idx].body = body;
+                }
+            } else {
+                let target_ty = result.clone().unwrap();
+                let mut lead_ty: Option<Type> = None;
+                for (arm_idx, arm_soft, wrapped) in deferred_arms {
+                    self.soft_hint_class = arm_soft;
+                    let mut body = self.expression(&arms[arm_idx].body, lead_ty.as_ref())?;
+                    if lead_ty.is_none() {
+                        lead_ty = Some(body.ty.clone());
+                    }
+                    if !wrapped.is_empty() {
+                        body = self.narrowed_body(wrapped, body);
+                    }
+                    checked[arm_idx].body = body;
+                }
+                if let Some(ref lead) = lead_ty
+                    && !target_ty.contains_error()
+                {
+                    self.same(&target_ty, lead, first_typed_span.unwrap_or(span))?;
+                }
+            }
         }
         self.scopes.pop();
         if let Some(slot) = slot {

@@ -967,6 +967,13 @@ impl Inference {
         }
     }
 
+    pub(super) fn float_literal_default(&mut self, ty: &Type) {
+        self.default_numeric(ty, Type::F64);
+        if let Type::Infer(root) = self.resolve(ty) {
+            self.literal_roots.insert(root);
+        }
+    }
+
     /// The span of the `unify` that gave the open type `ty` of an integer literal, or the variable
     /// that it was bound to, a type that is no variable (W44): the expression that decided the
     /// literal's type. `None` when the type is open, or when no `unify` decided it (a default).
@@ -4281,6 +4288,25 @@ impl Checker<'_> {
                             Diagnostic::of(DiagnosticKind::TypeMismatch, message, constraint.span)
                         }
                     }
+                } else if self.float_literals.contains(&constraint.span)
+                    && self.classes.declarations[constraint.class].name == "Float"
+                    && self.inference.literal_site(&open).is_some()
+                {
+                    let message = format!(
+                        "expected a floating-point type, found {}",
+                        constraint.ty.display(&self.types)
+                    );
+                    match deciding_site(self.inference.literal_site(&open), constraint.span) {
+                        Some(site) => Diagnostic::of(DiagnosticKind::TypeMismatch, message, site)
+                            .related(
+                                crate::diagnostic::RelatedRole::RequiredBy,
+                                "required by this floating-point literal",
+                                constraint.span,
+                            ),
+                        None => {
+                            Diagnostic::of(DiagnosticKind::TypeMismatch, message, constraint.span)
+                        }
+                    }
                 } else {
                     error
                 };
@@ -4289,8 +4315,70 @@ impl Checker<'_> {
             }
         }
         self.constraints = constraints;
+        self.validate_concrete_deferred_literals(body)?;
         for member in &mut self.members {
             *member = member.resolved(&self.inference);
+        }
+        Ok(())
+    }
+
+    fn validate_concrete_deferred_literals(&self, root: &TypedExpr) -> Result<(), Diagnostic> {
+        let mut stack = vec![root];
+        while let Some(expression) = stack.pop() {
+            if let TypedExprKind::Unary(UnaryOp::Negate, operand) = &expression.kind
+                && let TypedExprKind::GenericFloat(value) = &operand.kind
+            {
+                self.validate_concrete_generic_float(value, true, &expression.ty, expression.span)?;
+                continue;
+            }
+            match &expression.kind {
+                TypedExprKind::GenericInteger(value, negative)
+                    if expression.ty.is_integer()
+                        || expression.ty.is_rational()
+                        || expression.ty.fixed_point_scale().is_some() =>
+                {
+                    Self::integer_literal(
+                        *value,
+                        None,
+                        Some(&expression.ty),
+                        *negative,
+                        expression.span,
+                        &self.types,
+                    )?;
+                }
+                TypedExprKind::GenericFloat(value) => {
+                    self.validate_concrete_generic_float(
+                        value,
+                        false,
+                        &expression.ty,
+                        expression.span,
+                    )?;
+                }
+                _ => {}
+            }
+            stack.extend(expression.children());
+        }
+        Ok(())
+    }
+
+    fn validate_concrete_generic_float(
+        &self,
+        value: &str,
+        negative: bool,
+        ty: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if let Type::Rational(bits) = ty {
+            crate::numeric::rational_literal(value, *bits, negative, span)?;
+        } else if let Some((bits, scale)) = ty.fixed_point_scale() {
+            crate::numeric::fixed_point_literal(value, bits, scale, negative, span)?;
+        } else if ty.is_float() {
+            crate::numeric::float_literal(value, ty, span)?;
+            if !value.contains(['.', 'e', 'E'])
+                && let Ok(mag) = value.parse::<u128>()
+            {
+                crate::numeric::ensure_exact_integer_in_float(mag, negative, ty, span)?;
+            }
         }
         Ok(())
     }

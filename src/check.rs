@@ -13004,6 +13004,7 @@ struct CheckerWatermark {
     pipe_topics_len: usize,
     operand_len: usize,
     integer_literals_len: usize,
+    float_literals_len: usize,
     families_len: usize,
     coverage_len: usize,
     shadowing_warnings_len: usize,
@@ -13124,6 +13125,8 @@ struct Checker<'a> {
     operand: Vec<(Span, usize)>,
     /// Spans of unsuffixed integer literals whose type waits for inference.
     integer_literals: Vec<Span>,
+    /// Spans of unsuffixed floating-point literals whose type waits for inference.
+    float_literals: Vec<Span>,
     /// Builtin result types that wait for a concrete integer argument type.
     families: Vec<polymorph::Family>,
     /// Explicit matches and function guards, in the order the checker reaches

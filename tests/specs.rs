@@ -331,3 +331,187 @@ fn not_and_full_applications_lower_to_the_operator() {
         .unwrap();
     assert!(matches!(function.body.kind, TypedExprKind::Unary(..)));
 }
+
+#[test]
+fn nl02_symmetric_unsuffixed_inference_and_deferred_float_literals() {
+    let d64_defs = "def add_d64 :: d64 -> d64 -> d64 = \\a b -> a + b\n\
+                    def sum_d64 :: ref [d64] -> d64 = \\xs -> Array.fold (\\acc x -> acc + x) 0 xs\n\
+                    def borrow_d64 :: ref d64 -> d64 = \\r -> deref r + 1\n";
+    for (body, expected_ty) in [
+        ("12 |> add_d64 24", Type::Decimal(64)),
+        ("(10 + 2) |> add_d64 24", Type::Decimal(64)),
+        ("12.5 |> add_d64 24.0", Type::Decimal(64)),
+        ("(10 + 2) |> borrow_d64", Type::Decimal(64)),
+        ("(12 + 24) + 36m", Type::Decimal(64)),
+        ("(-12 + 24) + 36m", Type::Decimal(64)),
+        ("(10 / 4) + 0.5m", Type::Decimal(64)),
+        ("(12 * 2) < 30m", Type::Bool),
+        (
+            "let price = 1200m\nlet xs = [0, price]\nxs[0]",
+            Type::Decimal(64),
+        ),
+        (
+            "let price = 1200m\nlet xs = [10 + 2, 24, price]\nxs[0]",
+            Type::Decimal(64),
+        ),
+        (
+            "let price = 1200m\nmatch [|0, price|] with | h :: _ -> h | [||] -> 0",
+            Type::Decimal(64),
+        ),
+        (
+            "let price = 1200m\nif true then 0 else price",
+            Type::Decimal(64),
+        ),
+        (
+            "let price = 1200m\nif false then 0 elif true then 10 + 2 else price",
+            Type::Decimal(64),
+        ),
+        (
+            "let opt: Maybe<d64> = Maybe.Some 1200m\nmatch opt with\n| Maybe.None -> 0\n| Maybe.Some p -> p",
+            Type::Decimal(64),
+        ),
+        (
+            "let u: (i64 | f64 | bool) = true\nmatch u with\n| :? (i64 | f64) as _n -> 0\n| :? bool -> 1m",
+            Type::Decimal(64),
+        ),
+        ("let x = 0.1\nlet y = 0.2\nadd_d64 x y", Type::Decimal(64)),
+        ("let x = -0.1\nlet y = 0.4\nadd_d64 x y", Type::Decimal(64)),
+        ("let xs = [1.5, 2.5]\nsum_d64 (ref xs)", Type::Decimal(64)),
+        ("let z = 1.5\nz", Type::F64),
+    ] {
+        let src = format!("{d64_defs}{body}");
+        assert_eq!(entry_type(&src), expected_ty, "{body}");
+        accepts(&src);
+    }
+
+    // Verify exact decimal preservation (`0.1 + 0.2 == 0.3m`) and symmetric runtime values.
+    let runtime_check = "\
+def add_d64 :: d64 -> d64 -> d64 = \\a b -> a + b
+def poly_add :: Add<'a> => own 'a -> own 'a -> 'a = \\a b -> a + b
+def add_fix2 :: fix64<2> -> fix64<2> -> fix64<2> = \\a b -> a + b
+def add_r64 :: r64 -> r64 -> r64 = \\a b -> a + b
+
+test \"nl02 exact decimal and symmetric inference\" =
+    let x = 0.1
+    let y = 0.2
+    assert (add_d64 x y == 0.3m)
+    assert ((12 |> add_d64 24) == 36m)
+    assert (((10 + 2) |> add_d64 24) == 36m)
+    assert ((0.5 |> poly_add 1) == 1.5)
+    assert ((12 |> poly_add 0.5) == 12.5)
+    let piped_dec: d64 = 0.5 |> poly_add 1
+    assert (piped_dec == 1.5m)
+    assert ((0.5 |> add_fix2 1) == 1.50fx)
+    assert ((0.5 |> add_r64 1) == 1.5r)
+    assert ((12 + 24) + 36m == 72m)
+    assert ((10 / 4) + 0.5m == 3.0m)
+    assert ((12 * 2) < 30m)
+    let price = 50m
+    let xs = [0, 10 + 5, price]
+    assert (xs[0] == 0m && xs[1] == 15m && xs[2] == 50m)
+    assert ((if true then 10 + 5 else price) == 15m)
+    let opt: Maybe<d64> = Maybe.None
+    assert ((match opt with | Maybe.None -> 0 | Maybe.Some p -> p) == 0m)
+";
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("nl02-spec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(&main_tz, runtime_check).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("test")
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Unannotated integer binding stays Integer (`TYP-004` / `TYP-027` preserved).
+    rejects("let n = 0\nlet u: unit = n\n0", "E1003");
+    rejects("let x = 1.5\nlet u: unit = x\n0", "E1003");
+    rejects("let xs = [1.5, true]\n0", "E1003");
+    rejects("let big = 1e500\nbig", "E1009");
+    rejects(
+        "def bad :: own 'a -> 'a = \\x ->\n    let y = 1e500\n    x\n0",
+        "E1009",
+    );
+    rejects(
+        "def bad_int :: own 'a -> 'a = \\x ->\n    let y = 3000000000\n    x\n0",
+        "E1009",
+    );
+}
+
+#[test]
+fn nl02_unsuffixed_integer_inexact_in_float_is_rejected_with_e1009() {
+    for (source, hint) in [
+        ("let a: f16 = 2049\na", "'2049hf'"),
+        ("let a: f32 = 16_777_217\na", "'16777217f'"),
+        ("let a: f32 = -16_777_217\na", "'-16777217f'"),
+        (
+            "def f :: f32 -> f32 = \\x -> x\n16_777_217 |> f",
+            "'16777217f'",
+        ),
+        (
+            "def f :: f32 -> f32 = \\x -> x\n(-16_777_217) |> f",
+            "'-16777217f'",
+        ),
+        (
+            "const def cf :: unit -> f32 = \\() ->\n    let y = 1.0 + (-16_777_217)\n    y\nconst V: f32 = cf ()\nV",
+            "'-16777217f'",
+        ),
+        (
+            "let a: f64 = 9_007_199_254_740_993\na",
+            "'9007199254740993lf'",
+        ),
+        ("let b: d32 = 12_345_678\nb", "'12345678hm'"),
+        (
+            "let c: d64 = 10_000_000_000_000_001\nc",
+            "'10000000000000001m'",
+        ),
+        (
+            "def f :: f32 -> f32 = \\x -> x\nlet y = 1.0 + 16_777_217\nf y",
+            "'16777217f'",
+        ),
+        (
+            "def f :: f32 -> f32 = \\x -> x\nlet y = 1.0 + (-16_777_217)\nf y",
+            "'-16777217f'",
+        ),
+    ] {
+        let err = analyze(source).expect_err(source);
+        assert_eq!(err.code, "E1009", "{source}: {}", err.message);
+        assert_eq!(err.kind, Some("float_literal_inexact"), "{source}");
+        let data = err.into_data();
+        assert!(
+            data.help.as_deref().unwrap_or("").contains(hint),
+            "{source}: {:?}",
+            data.help
+        );
+    }
+
+    // Overflow to infinity still reports out-of-range rather than inexact.
+    let overflow = analyze("let big: f16 = 65536\nbig").unwrap_err();
+    assert_eq!(overflow.code, "E1009");
+    assert_eq!(overflow.kind, Some("float_literal_out_of_range"));
+
+    // Exact integers, explicit float suffixes, and fractional literals remain accepted.
+    for source in [
+        "let a: f16 = 2048\nlet b: f16 = 2050\na + b",
+        "let a: f32 = 16_777_216\nlet b: f32 = 16_777_218\na + b",
+        "let a: f32 = 16_777_217f\na",
+        "let a: f64 = 9_007_199_254_740_992\nlet b: f64 = 9_007_199_254_740_994\na + b",
+        "let a: d32 = 9_999_999\nlet b: d32 = 10_000_000\nlet c: d32 = 12_345_670\na + b + c",
+        "let a: d32 = 12_345_678hm\na",
+        "let a: d64 = 10_000_000_000_000_000\na",
+        "let a: d64 = 10_000_000_000_000_001m\na",
+        "def add_d32 :: d32 -> d32 -> d32 = \\a b -> a + b\nlet x = 12345678.0\nadd_d32 x 1.0",
+    ] {
+        accepts(source);
+    }
+}

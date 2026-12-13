@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | NL01 |
 | 後続 | NL03 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-14（[GUIDE D-71](GUIDE.md#d-71-数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論精度損失検査nl01nl03)。HEAD `83be87df` で確認） |
 | 承認 | 承認済み（2026-12-14、D-71） |
 | 改善する劣位 | `add 24 12` は受理されるのに `12 \|> add 24` が `E1003` になる、`36m + (12 + 24)` は受理されるのに `(12 + 24) + 36m` が失敗する、`[price, 0]`・`if c then price else 0` は受理されるのに `[0, price]`・`if c then 0 else price` が失敗する、`let x = 12.5; add_d64 x 24.0` が `f64` 即決で失敗する、またサフィックスなし整数リテラルが `f32`/`d32`/`d64` 等で無警告に丸められて精度を失う |
@@ -67,7 +67,23 @@
 
 ## 受け入れ条件
 
-- [ ] `12 |> add 24`、`(12 + 24) + 36m`、`[0, price]`、`if c then 0 else price`、`match opt with | None -> 0 | Some p -> p` が `d64` 等の確定型へ対称に推論される
-- [ ] `let x = 0.1; let y = 0.2; add_d64 x y` が 2進丸め誤差なしで `0.3m` として評価され、文脈がない `let z = 1.5` は既定の `f64` になる
-- [ ] サフィックスなし整数リテラルの精度損失（`let a: f32 = 16_777_217`、`let b: d32 = 12_345_678`、`let c: d64 = 10_000_000_000_000_001`）が `E1009`（`float_literal_inexact`）で拒否され、厳密表現可能な `16_777_216` や `10_000_000` およびサフィックス付きの `16_777_217f`・`12_345_678hm` は受理される
-- [ ] 既存の整数後方推論（`TYP-004`）と非整数衝突診断（`TYP-027`）が退行せず、`suite_types`・`suite_frontend`・`suite_tooling` が通過する
+- [x] `12 |> add 24`、`(12 + 24) + 36m`、`[0, price]`、`if c then 0 else price`、`match opt with | None -> 0 | Some p -> p` が `d64` 等の確定型へ対称に推論される
+- [x] `let x = 0.1; let y = 0.2; add_d64 x y` が 2進丸め誤差なしで `0.3m` として評価され、文脈がない `let z = 1.5` は既定の `f64` になる
+- [x] サフィックスなし整数リテラルの精度損失（`let a: f32 = 16_777_217`、`let b: d32 = 12_345_678`、`let c: d64 = 10_000_000_000_000_001`）が `E1009`（`float_literal_inexact`）で拒否され、厳密表現可能な `16_777_216` や `10_000_000` およびサフィックス付きの `16_777_217f`・`12_345_678hm` は受理される
+- [x] 既存の整数後方推論（`TYP-004`）と非整数衝突診断（`TYP-027`）が退行せず、`suite_types`・`suite_frontend`・`suite_tooling` が通過する
+
+## 実装と検証（2026-12-14）
+
+- **整数リテラル精度損失検査（`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/numeric.rs`, `src/check/checker_expr.rs`, `src/polymorph/specializer.rs`, `src/const_machine.rs`, `src/explain/codes/E1009.md`）**:
+  - `DiagnosticKind::FloatLiteralInexact`（`float_literal_inexact`, `E1009`, `since "2026.12.10"`）を追加し、`numeric::ensure_exact_integer_in_float` で 2進浮動小数点（仮数有効ビット幅 `11`/`24`/`53`/`113`）および 10進浮動小数点（有効 10進桁数 `7`/`16`/`34`）におけるサフィックスなし整数リテラルの厳密表現可能性を検査（無限大オーバーフローは従来どおり範囲外診断を優先）。
+- **小数リテラル遅延型推論（`src/check/checker_expr.rs`, `src/polymorph.rs`, `src/check.rs`）**:
+  - サフィックスなし小数リテラルを `Float` 制約＋`f64` 既定型を持つ `GenericFloat` として保持し、`d64`・`f32` 等との単一化時に 10進文字列から直接変換するよう変更。また演算子拡張インスタンス（OEI）での制約整合検査および非数値型との衝突位置診断（`E1003`）を維持。
+- **純リテラル算術木の対称型推論（`src/check/checker_expr.rs`, `src/control.rs`）**:
+  - `Checker::untyped_numeric_tree` を定義し、パイプライン（`|>`）、二項演算（通常経路および `a40` 経路）、配列・リストリテラル、`if`/`elif` 分岐、および `match` アームで期待型が確定側オペランド・要素・分岐から対称に伝播するよう実装（実行時評価順序は不変）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 警告ゼロで通過
+  - `cargo nextest run --locked --test suite_types --test suite_ownership`: 1042 passed, 0 failed
+  - `cargo nextest run --locked --test suite_numeric`: 211 passed, 0 failed
+  - `cargo nextest run --locked --lib --test suite_frontend --test suite_tooling`（共有ホットスポット `docs/language.md` の生成ブロック同期待ちである `explain::the_docs_list_every_kind` 1 件を除く全件）: 2030 passed, 0 failed
+

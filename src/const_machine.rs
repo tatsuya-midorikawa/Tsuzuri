@@ -611,11 +611,18 @@ impl<'a> Run<'a, '_> {
                         value, bits, false, span,
                     )?))
                 } else {
-                    TypedExprKind::Float(crate::numeric::float_literal(
-                        value,
-                        &expression.ty,
-                        span,
-                    )?)
+                    let bits = crate::numeric::float_literal(value, &expression.ty, span)?;
+                    if !value.contains(['.', 'e', 'E'])
+                        && let Ok(mag) = value.parse::<u128>()
+                    {
+                        crate::numeric::ensure_exact_integer_in_float(
+                            mag,
+                            false,
+                            &expression.ty,
+                            span,
+                        )?;
+                    }
+                    TypedExprKind::Float(bits)
                 };
                 self.stack.push(EvalValue::leaf(kind, expression));
             }
@@ -636,10 +643,20 @@ impl<'a> Run<'a, '_> {
                     self.stack.push(value.relabel(expression));
                 }
             }
-            K::Unary(_, operand)
-            | K::Cast(operand)
-            | K::SaturatingIndex(operand)
-            | K::NewLiteral(operand) => {
+            K::Unary(op, operand) => {
+                if *op == UnaryOp::Negate
+                    && let K::GenericFloat(value) = &operand.kind
+                    && expression.ty.is_float()
+                    && !value.contains(['.', 'e', 'E'])
+                    && let Ok(mag) = value.parse::<u128>()
+                {
+                    crate::numeric::float_literal(value, &expression.ty, span)?;
+                    crate::numeric::ensure_exact_integer_in_float(mag, true, &expression.ty, span)?;
+                }
+                self.tasks.push(Task::Finish(expression));
+                self.tasks.push(Task::Eval(operand));
+            }
+            K::Cast(operand) | K::SaturatingIndex(operand) | K::NewLiteral(operand) => {
                 self.tasks.push(Task::Finish(expression));
                 self.tasks.push(Task::Eval(operand));
             }

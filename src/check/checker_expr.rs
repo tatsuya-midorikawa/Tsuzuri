@@ -83,6 +83,7 @@ impl<'a> Checker<'a> {
             pipe_topics: Vec::new(),
             operand: Vec::new(),
             integer_literals: Vec::new(),
+            float_literals: Vec::new(),
             families: Vec::new(),
             coverage: Vec::new(),
             shadowing_warnings: Vec::new(),
@@ -1909,8 +1910,6 @@ impl<'a> Checker<'a> {
         let ExprKind::Binary(operator, left, right) = &expression.kind else {
             unreachable!("binary expressions only")
         };
-        let left_is_lit = Self::untyped_number(left);
-        let right_is_lit = Self::untyped_number(right);
         let expected = expected.map(|ty| self.inference.resolve(ty));
         let expected = expected.as_ref();
         let oei_class = Self::is_oei_binary_op(*operator)
@@ -1922,35 +1921,79 @@ impl<'a> Checker<'a> {
             .filter(|&cid| self.classes.has_oei(cid));
 
         let (left, right) = if *operator == BinaryOp::Pipe {
-            // The piped value is checked first, as it runs first.
-            let open = self.inference.fresh();
-            if matches!(left.kind, ExprKind::Lambda(..))
-                && !self.names_excluded_scoped_pipe_target(right)
-            {
-                self.scoped_callback_lambda = true;
+            if Self::untyped_numeric_tree(left) {
+                if Self::tree_has_float_literal(left) {
+                    let mark = self.begin_watermark();
+                    match self.pipe_left_first(left, right, expected, expression.span) {
+                        Ok(pair)
+                            if self.recovered.len() == mark.recovered_len
+                                && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                        {
+                            self.commit_watermark(mark);
+                            pair
+                        }
+                        Err(err) if err.code == "E1009" => {
+                            self.commit_watermark(mark);
+                            return Err(err);
+                        }
+                        _ => {
+                            self.rollback_watermark(mark);
+                            let mark2 = self.begin_watermark();
+                            match self.pipe_right_first(left, right, expected, expression.span) {
+                                Ok(pair)
+                                    if self.recovered.len() == mark2.recovered_len
+                                        && !self.has_unsatisfied_trial_constraint(
+                                            mark2.constraints_len,
+                                        ) =>
+                                {
+                                    self.commit_watermark(mark2);
+                                    pair
+                                }
+                                Err(err) if err.code == "E1009" => {
+                                    self.commit_watermark(mark2);
+                                    return Err(err);
+                                }
+                                _ => {
+                                    self.rollback_watermark(mark2);
+                                    self.pipe_left_first(left, right, expected, expression.span)?
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let mark = self.begin_watermark();
+                    match self.pipe_right_first(left, right, expected, expression.span) {
+                        Ok(pair)
+                            if self.recovered.len() == mark.recovered_len
+                                && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                        {
+                            self.commit_watermark(mark);
+                            pair
+                        }
+                        Err(err) if err.code == "E1009" => {
+                            self.commit_watermark(mark);
+                            return Err(err);
+                        }
+                        _ => {
+                            self.rollback_watermark(mark);
+                            let mark2 = self.begin_watermark();
+                            if let Ok(pair) =
+                                self.pipe_left_first(left, right, expected, expression.span)
+                                && self.recovered.len() == mark2.recovered_len
+                                && !self.has_unsatisfied_trial_constraint(mark2.constraints_len)
+                            {
+                                self.commit_watermark(mark2);
+                                pair
+                            } else {
+                                self.rollback_watermark(mark2);
+                                self.pipe_right_first(left, right, expected, expression.span)?
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.pipe_left_first(left, right, expected, expression.span)?
             }
-            let left_res = self.argument(left, &open);
-            self.scoped_callback_lambda = false;
-            let left = left_res?;
-            if matches!(right.kind, ExprKind::Call(..)) {
-                self.piped = Some(left.ty.clone());
-            }
-            let right = self.expression(right, None);
-            self.piped = None;
-            let right = right?;
-            let signature = self.call_signature(&right.ty, 1, right.span);
-            let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
-            if let Some(expected) = expected {
-                self.same(&result, expected, expression.span)?;
-            }
-            let spellings = self.data_channel_spellings(&right);
-            let left = self
-                .coerce_argument(left, &parameters[0])
-                .map_err(|mut error| {
-                    Self::name_builtin(&right, spellings, &mut error);
-                    error
-                })?;
-            (left, right)
         } else if let Some(cid) = oei_class {
             let hint = expected;
             let op_sym = Self::binary_op_symbol(*operator);
@@ -2036,6 +2079,16 @@ impl<'a> Checker<'a> {
                     }
                 };
                 (left, right)
+            } else if Self::untyped_numeric_tree(left) && !Self::untyped_numeric_tree(right) {
+                self.soft_hint_class = Some(cid);
+                let marked = self.operand_results(right);
+                let right_res = self.expression(right, hint);
+                self.operand.truncate(marked);
+                let right = right_res?;
+                let sib = self.sibling_hint(&right.ty, hint);
+                self.soft_hint_class = Some(cid);
+                let left = self.expression(left, sib)?;
+                (left, right)
             } else {
                 self.soft_hint_class = Some(cid);
                 let left = self.expression(left, hint)?;
@@ -2060,7 +2113,9 @@ impl<'a> Checker<'a> {
                         | BinaryOp::Or
                 )
             });
-            if Self::untyped_number(left) && !Self::untyped_number(right) {
+            if (Self::untyped_number(left) && !Self::untyped_number(right))
+                || (Self::untyped_numeric_tree(left) && !Self::untyped_numeric_tree(right))
+            {
                 // The number takes the right operand's type: it is injected, never widened.
                 let right = self.expression(right, hint)?;
                 let expected = self.sibling_hint(&right.ty, hint);
@@ -2087,19 +2142,20 @@ impl<'a> Checker<'a> {
             // Step (b): same-type instance head matches -> existing path.
             let classes = self.classes;
             let types = self.types;
-            let same_type_matches = self
-                .inference
-                .unifies(&right_ty, &left_ty, &types, |trial| {
-                    let t = trial.resolve(&left_ty);
-                    classes.has_same_type_operator_head(cid, &t, &types)
-                });
+            let same_type_matches = self.unifies_respecting_constraints(&right_ty, &left_ty)
+                && self
+                    .inference
+                    .unifies(&right_ty, &left_ty, &types, |trial| {
+                        let t = trial.resolve(&left_ty);
+                        classes.has_same_type_operator_head(cid, &t, &types)
+                    });
             if !same_type_matches {
                 // Step (c): query unified operator table when at least one side has a named non-builtin head
                 // and neither side is an unresolved non-literal inference variable.
                 let left_known = !matches!(left_ty, Type::Infer(_))
-                    || (left_is_lit && self.inference.is_numeric_literal(&left_ty));
+                    || self.inference.is_numeric_literal(&left_ty);
                 let right_known = !matches!(right_ty, Type::Infer(_))
-                    || (right_is_lit && self.inference.is_numeric_literal(&right_ty));
+                    || self.inference.is_numeric_literal(&right_ty);
                 if (polymorph::Classes::can_dispatch_oei(&left_ty, self.names)
                     || polymorph::Classes::can_dispatch_oei(&right_ty, self.names))
                     && left_known
@@ -2130,6 +2186,18 @@ impl<'a> Checker<'a> {
                     );
                 }
                 // Step (d): fallback to same-type path + attach OEI candidate hints on E1003/E1005.
+                let mut left_ty = left_ty;
+                let mut right_ty = right_ty;
+                if !self.unifies_respecting_constraints(&right_ty, &left_ty) {
+                    if let Some(def) = self.inference.numeric_default(&left_ty) {
+                        let _ = self.same(&left_ty, &def, left.span);
+                        left_ty = def;
+                    }
+                    if let Some(def) = self.inference.numeric_default(&right_ty) {
+                        let _ = self.same(&right_ty, &def, right.span);
+                        right_ty = def;
+                    }
+                }
                 let result = self
                     .binary_type(*operator, &left, &right, expression.span)
                     .map_err(|err| self.attach_oei_fallback_help(err, cid, &left_ty, &right_ty))?;
@@ -2320,11 +2388,19 @@ impl<'a> Checker<'a> {
                         _ => TypedExprKind::GenericFloat(value.clone()),
                     };
                     (kind, ty.clone())
-                } else if suffix.is_none() && literal_expected.is_some_and(polymorph::is_unknown) {
-                    let ty = literal_expected.unwrap().clone();
+                } else if suffix.is_none() && literal_expected.is_none_or(polymorph::is_unknown) {
+                    let is_fresh = literal_expected.is_none();
+                    let ty = literal_expected
+                        .cloned()
+                        .unwrap_or_else(|| self.inference.fresh());
                     if !self.has_fixed_raw_family(&ty) {
                         self.require("Float", ty.clone(), expression.span)?;
-                        self.inference.default_numeric(&ty, Type::F64);
+                        if is_fresh {
+                            self.inference.float_literal_default(&ty);
+                            self.float_literals.push(expression.span);
+                        } else {
+                            self.inference.default_numeric(&ty, Type::F64);
+                        }
                     }
                     (TypedExprKind::GenericFloat(value.clone()), ty)
                 } else {
@@ -2489,19 +2565,46 @@ impl<'a> Checker<'a> {
                 else_branch,
             } => {
                 let condition = self.expression(condition, Some(&Type::Bool))?;
-                self.soft_hint_class = soft;
-                let then_branch = self.expression(then_branch, expected)?;
-                let branch_expected = self.sibling_hint(&then_branch.ty, expected);
-                let else_branch = self.expression(else_branch, branch_expected)?;
-                let ty = then_branch.ty.clone();
-                (
-                    TypedExprKind::If {
-                        condition: Box::new(condition),
-                        then_branch: Box::new(then_branch),
-                        else_branch: Box::new(else_branch),
-                    },
-                    ty,
-                )
+                if expected.is_none()
+                    && Self::untyped_numeric_tree(then_branch)
+                    && !Self::branch_is_untyped_numeric(else_branch)
+                {
+                    self.soft_hint_class = soft;
+                    let else_branch = self.expression(else_branch, None)?;
+                    let (then_branch, ty) = if self.can_guide_numeric(&else_branch.ty) {
+                        let branch_expected = self.sibling_hint(&else_branch.ty, None);
+                        let then_branch = self.expression(then_branch, branch_expected)?;
+                        let ty = else_branch.ty.clone();
+                        (then_branch, ty)
+                    } else {
+                        let then_branch = self.expression(then_branch, None)?;
+                        self.same(&else_branch.ty, &then_branch.ty, else_branch.span)?;
+                        let ty = then_branch.ty.clone();
+                        (then_branch, ty)
+                    };
+                    (
+                        TypedExprKind::If {
+                            condition: Box::new(condition),
+                            then_branch: Box::new(then_branch),
+                            else_branch: Box::new(else_branch),
+                        },
+                        ty,
+                    )
+                } else {
+                    self.soft_hint_class = soft;
+                    let then_branch = self.expression(then_branch, expected)?;
+                    let branch_expected = self.sibling_hint(&then_branch.ty, expected);
+                    let else_branch = self.expression(else_branch, branch_expected)?;
+                    let ty = then_branch.ty.clone();
+                    (
+                        TypedExprKind::If {
+                            condition: Box::new(condition),
+                            then_branch: Box::new(then_branch),
+                            else_branch: Box::new(else_branch),
+                        },
+                        ty,
+                    )
+                }
             }
             ExprKind::Record { name, fields } => {
                 self.record_literal(name, fields, expected, expression.span)?
@@ -2669,13 +2772,61 @@ impl<'a> Checker<'a> {
                     (_, Some(Type::Error)) => Some(Type::Error),
                     _ => None,
                 };
-                let mut checked = Vec::new();
-                for value in values {
-                    let value = self.expression(value, element_type.as_ref())?;
-                    if !element_type.as_ref().is_some_and(Type::contains_error) {
-                        element_type = self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                let mut checked = Vec::with_capacity(values.len());
+                let first_typed = if element_type.is_none() {
+                    values
+                        .iter()
+                        .position(|v| !Self::untyped_numeric_tree(v))
+                        .filter(|&i| i > 0)
+                } else {
+                    None
+                };
+                if let Some(idx) = first_typed {
+                    let first_val = self.expression(&values[idx], None)?;
+                    if self.can_guide_numeric(&first_val.ty) {
+                        element_type = self.sibling_hint(&first_val.ty, None).cloned();
+                        for value in &values[..idx] {
+                            let value = self.expression(value, element_type.as_ref())?;
+                            if !element_type.as_ref().is_some_and(Type::contains_error) {
+                                element_type =
+                                    self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                            }
+                            checked.push(value);
+                        }
+                        checked.push(first_val);
+                    } else {
+                        for value in &values[..idx] {
+                            let value = self.expression(value, element_type.as_ref())?;
+                            if !element_type.as_ref().is_some_and(Type::contains_error) {
+                                element_type =
+                                    self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                            }
+                            checked.push(value);
+                        }
+                        if let Some(ref elem_ty) = element_type
+                            && !elem_ty.contains_error()
+                        {
+                            self.same(&first_val.ty, elem_ty, first_val.span)?;
+                        }
+                        checked.push(first_val);
                     }
-                    checked.push(value);
+                    for value in &values[idx + 1..] {
+                        let value = self.expression(value, element_type.as_ref())?;
+                        if !element_type.as_ref().is_some_and(Type::contains_error) {
+                            element_type =
+                                self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                        }
+                        checked.push(value);
+                    }
+                } else {
+                    for value in values {
+                        let value = self.expression(value, element_type.as_ref())?;
+                        if !element_type.as_ref().is_some_and(Type::contains_error) {
+                            element_type =
+                                self.sibling_hint(&value.ty, element_type.as_ref()).cloned();
+                        }
+                        checked.push(value);
+                    }
                 }
                 let element = element_type.ok_or_else(|| {
                     Diagnostic::of(
@@ -10502,6 +10653,7 @@ impl<'a> Checker<'a> {
             pipe_topics_len: self.pipe_topics.len(),
             operand_len: self.operand.len(),
             integer_literals_len: self.integer_literals.len(),
+            float_literals_len: self.float_literals.len(),
             families_len: self.families.len(),
             coverage_len: self.coverage.len(),
             shadowing_warnings_len: self.shadowing_warnings.len(),
@@ -10574,6 +10726,7 @@ impl<'a> Checker<'a> {
         self.pipe_topics.truncate(mark.pipe_topics_len);
         self.operand.truncate(mark.operand_len);
         self.integer_literals.truncate(mark.integer_literals_len);
+        self.float_literals.truncate(mark.float_literals_len);
         self.families.truncate(mark.families_len);
         self.coverage.truncate(mark.coverage_len);
         self.shadowing_warnings
@@ -11186,6 +11339,30 @@ impl<'a> Checker<'a> {
                     l_strip |= strip_l;
                     (left, l_strip, right, r_strip)
                 }
+            } else if Self::untyped_numeric_tree(left_ast) && !Self::untyped_numeric_tree(right_ast)
+            {
+                let (right, mut r_strip, from_parent) =
+                    self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
+                parent_sibling_stripped |= from_parent;
+                let mut r_eff = if r_strip {
+                    self.reference_operand(&right.ty).unwrap()
+                } else {
+                    self.inference.resolve(&right.ty)
+                };
+                if let Some(cid) = oei_class
+                    && !r_strip
+                    && let Some(sr) = self.reference_operand(&r_eff)
+                    && !self
+                        .classes
+                        .has_same_type_operator_head(cid, &r_eff, &self.types)
+                {
+                    r_strip = true;
+                    r_eff = sr;
+                }
+                let (left, l_strip, strip_r) =
+                    self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+                r_strip |= strip_r;
+                (left, l_strip, right, r_strip)
             } else {
                 let (left, mut l_strip, from_parent) =
                     self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
@@ -11221,13 +11398,15 @@ impl<'a> Checker<'a> {
                 let t = trial.resolve(l);
                 classes.has_same_type_operator_head(cid, &t, &types)
             };
-            let same_pair = if self
-                .inference
-                .unifies(&right_eff, &left_eff, &types, |tr| same_head(&left_eff, tr))
+            let same_pair = if self.unifies_respecting_constraints(&right_eff, &left_eff)
+                && self
+                    .inference
+                    .unifies(&right_eff, &left_eff, &types, |tr| same_head(&left_eff, tr))
             {
                 true
             } else if !left_stripped
                 && let Some(sl) = self.reference_operand(&left_eff)
+                && self.unifies_respecting_constraints(&right_eff, &sl)
                 && self
                     .inference
                     .unifies(&right_eff, &sl, &types, |tr| same_head(&sl, tr))
@@ -11237,6 +11416,7 @@ impl<'a> Checker<'a> {
                 true
             } else if !right_stripped
                 && let Some(sr) = self.reference_operand(&right_eff)
+                && self.unifies_respecting_constraints(&sr, &left_eff)
                 && self
                     .inference
                     .unifies(&sr, &left_eff, &types, |tr| same_head(&left_eff, tr))
@@ -11250,6 +11430,7 @@ impl<'a> Checker<'a> {
                     self.reference_operand(&left_eff),
                     self.reference_operand(&right_eff),
                 )
+                && self.unifies_respecting_constraints(&sr, &sl)
                 && self
                     .inference
                     .unifies(&sr, &sl, &types, |tr| same_head(&sl, tr))
@@ -11283,11 +11464,9 @@ impl<'a> Checker<'a> {
                     right_eff = sr;
                 }
                 let left_known = !matches!(left_eff, Type::Infer(_))
-                    || (Self::untyped_number(left_ast)
-                        && self.inference.is_numeric_literal(&left_eff));
+                    || self.inference.is_numeric_literal(&left_eff);
                 let right_known = !matches!(right_eff, Type::Infer(_))
-                    || (Self::untyped_number(right_ast)
-                        && self.inference.is_numeric_literal(&right_eff));
+                    || self.inference.is_numeric_literal(&right_eff);
                 if (polymorph::Classes::can_dispatch_oei(&left_eff, self.names)
                     || polymorph::Classes::can_dispatch_oei(&right_eff, self.names))
                     && left_known
@@ -11317,6 +11496,16 @@ impl<'a> Checker<'a> {
                         expression.span,
                     )?;
                     return Ok((finished, parent_sibling_stripped));
+                }
+                if !self.unifies_respecting_constraints(&right_eff, &left_eff) {
+                    if let Some(def) = self.inference.numeric_default(&left_eff) {
+                        let _ = self.same(&left_eff, &def, left.span);
+                        left_eff = def;
+                    }
+                    if let Some(def) = self.inference.numeric_default(&right_eff) {
+                        let _ = self.same(&right_eff, &def, right.span);
+                        right_eff = def;
+                    }
                 }
             }
         }
@@ -14232,6 +14421,128 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// NL02 (D-71): pure unsuffixed literal arithmetic tree containing no variables, calls, or effects.
+    pub(in crate::check) fn untyped_numeric_tree(expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::Integer(_, None) | ExprKind::Float(_, None) => true,
+            ExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus, inner) => {
+                Self::untyped_numeric_tree(inner)
+            }
+            ExprKind::Binary(
+                BinaryOp::Add
+                | BinaryOp::Subtract
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Power,
+                left,
+                right,
+            ) => Self::untyped_numeric_tree(left) && Self::untyped_numeric_tree(right),
+            _ => false,
+        }
+    }
+
+    pub(in crate::check) fn tree_has_float_literal(expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::Float(_, None) => true,
+            ExprKind::Unary(_, inner) => Self::tree_has_float_literal(inner),
+            ExprKind::Binary(_, left, right) => {
+                Self::tree_has_float_literal(left) || Self::tree_has_float_literal(right)
+            }
+            _ => false,
+        }
+    }
+
+    fn pipe_left_first(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(TypedExpr, TypedExpr), Diagnostic> {
+        let open = self.inference.fresh();
+        if matches!(left.kind, ExprKind::Lambda(..))
+            && !self.names_excluded_scoped_pipe_target(right)
+        {
+            self.scoped_callback_lambda = true;
+        }
+        let left_res = self.argument(left, &open);
+        self.scoped_callback_lambda = false;
+        let left = left_res?;
+        if matches!(right.kind, ExprKind::Call(..)) {
+            self.piped = Some(left.ty.clone());
+        }
+        let right = self.expression(right, None);
+        self.piped = None;
+        let right = right?;
+        let signature = self.call_signature(&right.ty, 1, right.span);
+        let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
+        if let Some(expected) = expected {
+            self.same(&result, expected, span)?;
+        }
+        let spellings = self.data_channel_spellings(&right);
+        let left = self
+            .coerce_argument(left, &parameters[0])
+            .map_err(|mut error| {
+                Self::name_builtin(&right, spellings, &mut error);
+                error
+            })?;
+        Ok((left, right))
+    }
+
+    fn pipe_right_first(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Result<(TypedExpr, TypedExpr), Diagnostic> {
+        self.piped = None;
+        let right = self.expression(right, None)?;
+        let signature = self.call_signature(&right.ty, 1, right.span);
+        let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
+        if let Some(expected) = expected {
+            self.same(&result, expected, span)?;
+        }
+        let spellings = self.data_channel_spellings(&right);
+        let left = self.argument(left, &parameters[0]).map_err(|mut error| {
+            Self::name_builtin(&right, spellings, &mut error);
+            error
+        })?;
+        Ok((left, right))
+    }
+
+    pub(in crate::check) fn branch_is_untyped_numeric(expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                Self::branch_is_untyped_numeric(then_branch)
+                    && Self::branch_is_untyped_numeric(else_branch)
+            }
+            _ => Self::untyped_numeric_tree(expression),
+        }
+    }
+
+    pub(in crate::check) fn can_guide_numeric(&self, ty: &Type) -> bool {
+        let resolved = self.inference.resolve(ty);
+        match &resolved {
+            Type::Integer(..)
+            | Type::Binary(_)
+            | Type::Decimal(_)
+            | Type::FixedPoint(..)
+            | Type::Rational(_)
+            | Type::Variable(_)
+            | Type::Infer(_)
+            | Type::Error => true,
+            Type::Record(..) => self.is_bigint(&resolved),
+            Type::Union(id, _) => self.names.is_anonymous_union(*id),
+            _ => false,
+        }
+    }
+
     pub(in crate::check) fn integer(
         &mut self,
         value: u128,
@@ -14268,12 +14579,10 @@ impl<'a> Checker<'a> {
             && let Some(ty) = expected.filter(|ty| ty.is_float())
         {
             // A float context reads an unsuffixed integer as that float: `let r: f64 = 2`.
+            let bits = crate::numeric::float_literal(&value.to_string(), ty, span)?;
+            crate::numeric::ensure_exact_integer_in_float(value, negative, ty, span)?;
             let float = TypedExpr {
-                kind: TypedExprKind::Float(crate::numeric::float_literal(
-                    &value.to_string(),
-                    ty,
-                    span,
-                )?),
+                kind: TypedExprKind::Float(bits),
                 ty: ty.clone(),
                 span,
             };

@@ -3399,6 +3399,13 @@ fn lower_tree_with_sink(
         expression.kind = operator_call_with_sink(sink, class, method, &ty, args, expression.span)?;
         return Ok(());
     }
+    if matches!(
+        &expression.kind,
+        TypedExprKind::Unary(UnaryOp::Negate, operand)
+            if matches!(operand.kind, TypedExprKind::GenericFloat(_))
+    ) {
+        return lower_node_with_sink(expression, sink);
+    }
     expression.try_for_each_child_mut(&mut |child| lower_tree_with_sink(child, sink))?;
     lower_node_with_sink(expression, sink)
 }
@@ -3597,11 +3604,46 @@ fn lower_node_with_sink(
                 expression.span,
             )?))
         }
-        GenericFloat(value) => Some(Float(crate::numeric::float_literal(
-            value,
-            &expression.ty,
-            expression.span,
-        )?)),
+        Unary(UnaryOp::Negate, operand)
+            if matches!(operand.kind, GenericFloat(_)) && expression.ty.is_float() =>
+        {
+            let GenericFloat(value) = &operand.kind else {
+                unreachable!()
+            };
+            let bits = crate::numeric::float_literal(value, &expression.ty, expression.span)?;
+            if !value.contains(['.', 'e', 'E'])
+                && let Ok(mag) = value.parse::<u128>()
+            {
+                crate::numeric::ensure_exact_integer_in_float(
+                    mag,
+                    true,
+                    &expression.ty,
+                    expression.span,
+                )?;
+            }
+            Some(Unary(
+                UnaryOp::Negate,
+                Box::new(TypedExpr {
+                    kind: Float(bits),
+                    ty: expression.ty.clone(),
+                    span: operand.span,
+                }),
+            ))
+        }
+        GenericFloat(value) => {
+            let bits = crate::numeric::float_literal(value, &expression.ty, expression.span)?;
+            if !value.contains(['.', 'e', 'E'])
+                && let Ok(mag) = value.parse::<u128>()
+            {
+                crate::numeric::ensure_exact_integer_in_float(
+                    mag,
+                    false,
+                    &expression.ty,
+                    expression.span,
+                )?;
+            }
+            Some(Float(bits))
+        }
         Binary(operator, left, right)
             if !matches!(operator, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe) =>
         {
