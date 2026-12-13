@@ -51,8 +51,16 @@ fn unproven_arithmetic_is_instrumented_and_proven_arithmetic_is_not() {
             1
         );
         assert!(ir.contains("@tsuzuri_overflow_hits = internal global [1 x i8] zeroinitializer"));
-        // The operation itself stays, without flags.
-        assert!(!ir.contains(" nsw ") && !ir.contains(" nuw "));
+        // The unproven operation uses the overflow intrinsic without flags, while proven ones get `nuw nsw`.
+        let add32 = ir
+            .split("\n\n")
+            .find(|block| block.starts_with("define ") && block.contains("@tz.fn.Main.add32("))
+            .unwrap();
+        assert!(
+            !add32.contains(" nsw ") && !add32.contains(" nuw "),
+            "{add32}"
+        );
+        assert!(ir.contains("add nuw nsw i32"), "{ir}");
     }
 }
 

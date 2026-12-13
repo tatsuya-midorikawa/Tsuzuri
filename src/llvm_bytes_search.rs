@@ -321,118 +321,103 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&longer, &missing, &fits);
         self.begin(&fits);
 
-        if self.globals.strings == StringForm::Utf16 {
-            self.string_search_kernel(
-                ElemWidth::U16,
-                ElemWidth::U16,
-                vector,
-                reverse,
-                &start,
-                (&needle_data, &needle_len),
-                (&text_data, &text_len),
-                &found,
-                &mut hits,
-                &missing,
-            );
-        } else {
-            let needle_latin1 = self.string_is_latin1(&needle_word);
-            let text_latin1 = self.string_is_latin1(&text_word);
-            let text_is_u8 = self.label();
-            let text_is_u16 = self.label();
-            self.branch(&text_latin1, &text_is_u8, &text_is_u16);
+        let needle_latin1 = self.string_is_latin1(&needle_word);
+        let text_latin1 = self.string_is_latin1(&text_word);
+        let text_is_u8 = self.label();
+        let text_is_u16 = self.label();
+        self.branch(&text_latin1, &text_is_u8, &text_is_u16);
 
-            self.begin(&text_is_u8);
-            let u8_u8 = self.label();
-            let u16_u8 = self.label();
-            self.branch(&needle_latin1, &u8_u8, &u16_u8);
+        self.begin(&text_is_u8);
+        let u8_u8 = self.label();
+        let u16_u8 = self.label();
+        self.branch(&needle_latin1, &u8_u8, &u16_u8);
 
-            self.begin(&u8_u8);
-            self.string_search_kernel(
-                ElemWidth::U8,
-                ElemWidth::U8,
-                vector,
-                reverse,
-                &start,
-                (&needle_data, &needle_len),
-                (&text_data, &text_len),
-                &found,
-                &mut hits,
-                &missing,
-            );
+        self.begin(&u8_u8);
+        self.string_search_kernel(
+            ElemWidth::U8,
+            ElemWidth::U8,
+            vector,
+            reverse,
+            &start,
+            (&needle_data, &needle_len),
+            (&text_data, &text_len),
+            &found,
+            &mut hits,
+            &missing,
+        );
 
-            // UTF-16 needle in Latin-1 haystack: any needle unit > 255 cannot match.
-            self.begin(&u16_u8);
-            let scan_entry = self.block.clone();
-            let scan_head = self.label();
-            let scan_body = self.label();
-            let scan_step = self.label();
-            let scan_all_latin1 = self.label();
-            let idx = self.fresh();
-            let next_idx = self.fresh();
-            self.jump(&scan_head);
-            self.begin(&scan_head);
-            self.instruction(format!(
-                "{idx} = phi i64 [ 0, %{scan_entry} ], [ {next_idx}, %{scan_step} ]"
-            ));
-            let more = self.value(format!("icmp slt i64 {idx}, {needle_len}"));
-            self.branch(&more, &scan_body, &scan_all_latin1);
-            self.begin(&scan_body);
-            let ptr = self.value(format!(
-                "getelementptr inbounds i16, ptr {needle_data}, i64 {idx}"
-            ));
-            let unit = self.value(format!("load i16, ptr {ptr}"));
-            let too_wide = self.value(format!("icmp ugt i16 {unit}, 255"));
-            self.branch(&too_wide, &missing, &scan_step);
-            self.begin(&scan_step);
-            self.instruction(format!("{next_idx} = add i64 {idx}, 1"));
-            self.jump(&scan_head);
-            self.begin(&scan_all_latin1);
-            self.string_search_kernel(
-                ElemWidth::U16,
-                ElemWidth::U8,
-                vector,
-                reverse,
-                &start,
-                (&needle_data, &needle_len),
-                (&text_data, &text_len),
-                &found,
-                &mut hits,
-                &missing,
-            );
+        // UTF-16 needle in Latin-1 haystack: any needle unit > 255 cannot match.
+        self.begin(&u16_u8);
+        let scan_entry = self.block.clone();
+        let scan_head = self.label();
+        let scan_body = self.label();
+        let scan_step = self.label();
+        let scan_all_latin1 = self.label();
+        let idx = self.fresh();
+        let next_idx = self.fresh();
+        self.jump(&scan_head);
+        self.begin(&scan_head);
+        self.instruction(format!(
+            "{idx} = phi i64 [ 0, %{scan_entry} ], [ {next_idx}, %{scan_step} ]"
+        ));
+        let more = self.value(format!("icmp slt i64 {idx}, {needle_len}"));
+        self.branch(&more, &scan_body, &scan_all_latin1);
+        self.begin(&scan_body);
+        let ptr = self.value(format!(
+            "getelementptr inbounds i16, ptr {needle_data}, i64 {idx}"
+        ));
+        let unit = self.value(format!("load i16, ptr {ptr}"));
+        let too_wide = self.value(format!("icmp ugt i16 {unit}, 255"));
+        self.branch(&too_wide, &missing, &scan_step);
+        self.begin(&scan_step);
+        self.instruction(format!("{next_idx} = add i64 {idx}, 1"));
+        self.jump(&scan_head);
+        self.begin(&scan_all_latin1);
+        self.string_search_kernel(
+            ElemWidth::U16,
+            ElemWidth::U8,
+            vector,
+            reverse,
+            &start,
+            (&needle_data, &needle_len),
+            (&text_data, &text_len),
+            &found,
+            &mut hits,
+            &missing,
+        );
 
-            self.begin(&text_is_u16);
-            let u8_u16 = self.label();
-            let u16_u16 = self.label();
-            self.branch(&needle_latin1, &u8_u16, &u16_u16);
+        self.begin(&text_is_u16);
+        let u8_u16 = self.label();
+        let u16_u16 = self.label();
+        self.branch(&needle_latin1, &u8_u16, &u16_u16);
 
-            self.begin(&u8_u16);
-            self.string_search_kernel(
-                ElemWidth::U8,
-                ElemWidth::U16,
-                vector,
-                reverse,
-                &start,
-                (&needle_data, &needle_len),
-                (&text_data, &text_len),
-                &found,
-                &mut hits,
-                &missing,
-            );
+        self.begin(&u8_u16);
+        self.string_search_kernel(
+            ElemWidth::U8,
+            ElemWidth::U16,
+            vector,
+            reverse,
+            &start,
+            (&needle_data, &needle_len),
+            (&text_data, &text_len),
+            &found,
+            &mut hits,
+            &missing,
+        );
 
-            self.begin(&u16_u16);
-            self.string_search_kernel(
-                ElemWidth::U16,
-                ElemWidth::U16,
-                vector,
-                reverse,
-                &start,
-                (&needle_data, &needle_len),
-                (&text_data, &text_len),
-                &found,
-                &mut hits,
-                &missing,
-            );
-        }
+        self.begin(&u16_u16);
+        self.string_search_kernel(
+            ElemWidth::U16,
+            ElemWidth::U16,
+            vector,
+            reverse,
+            &start,
+            (&needle_data, &needle_len),
+            (&text_data, &text_len),
+            &found,
+            &mut hits,
+            &missing,
+        );
 
         self.begin(&missing);
         let none = self.construct_value(&result, maybe_case(self.module, &result, "None"), None);

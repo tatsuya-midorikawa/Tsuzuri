@@ -26,8 +26,10 @@ mod debug;
 pub(crate) mod last_use;
 pub use debug::{with_cfguard, with_codeview};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
+pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
-pub use strings::{ENVIRONMENT_VARIABLE as STRINGS_VARIABLE, StringForm};
+#[doc(hidden)]
+pub const STRINGS_VARIABLE: &str = range_flags::ENVIRONMENT_VARIABLE;
 #[path = "llvm_escape.rs"]
 mod escape;
 #[path = "llvm_facts.rs"]
@@ -1444,30 +1446,13 @@ pub fn emit_with_range_flags(
     .map(|(ir, _)| ir)
 }
 
-/// `emit_with_options` with the string form that `form` names, instead of that of
-/// `TSUZURI_STRINGS` or the default (PM03).
+/// `emit_with_options` for the canonical compact string form (PM03, PB44).
 pub fn emit_with_strings(
     module: &CheckedModule,
     options: EmitOptions,
-    form: StringForm,
+    _form: StringForm,
 ) -> Result<String, Diagnostic> {
-    let tests = runner_selection(module, options.entry);
-    emit_program(
-        module,
-        options.entry,
-        options.wasm,
-        tests.as_deref(),
-        options.debug_output,
-        Instrumentation {
-            allocator: options.allocator,
-            runtime_objects: options.runtime_objects,
-            wasm_simd128: options.wasm_simd128,
-            f16: options.f16,
-            strings: Some(form),
-            ..Instrumentation::default()
-        },
-    )
-    .map(|(ir, _)| ir)
+    emit_with_options(module, options)
 }
 
 pub fn emit_with_trap_info(
@@ -2278,7 +2263,6 @@ pub(crate) fn emit_wasm_build(
             coverage: None,
             seed: None,
             range_flags: None,
-            strings: None,
             executable_roots,
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
@@ -2599,8 +2583,6 @@ struct Instrumentation<'a> {
     seed: Option<u64>,
     /// The overflow flags of range proofs (PR02); `None` takes `TSUZURI_RANGE_FLAGS` or the default.
     range_flags: Option<RangeFlags>,
-    /// The form of the strings that the program makes (PM03); `None` takes `TSUZURI_STRINGS` or the default.
-    strings: Option<StringForm>,
     /// A native executable emits only what its entry and exports reach (PB03 D1).
     executable_roots: bool,
     /// Normalize generated serial function names and `@tz.static.N` in reachability visit order
@@ -3299,10 +3281,7 @@ fn emit_program_in_sections(
         Some(flags) => flags,
         None => RangeFlags::from_environment()?,
     };
-    let string_form = match instrumentation.strings {
-        Some(form) => form,
-        None => StringForm::from_environment()?,
-    };
+    let string_form = StringForm::Compact;
     let allocator = instrumentation.allocator;
     if allocator == Allocator::Host && instrumentation.wasm_threads {
         return Err(Diagnostic::of(
@@ -9648,7 +9627,6 @@ fn emit_builtin(
             instance,
             ty,
             module,
-            globals.strings,
             globals.strings == StringForm::Compact && (!wasm || globals.memory64),
         ),
         Builtin::ToFloat => format!(

@@ -1253,7 +1253,6 @@ pub(in crate::llvm) fn emit_parse(
     instance: &BuiltinInstance,
     ty: &Type,
     module: &CheckedModule,
-    form: StringForm,
     sso: bool,
 ) -> String {
     let symbol = builtin_symbol(instance, module);
@@ -1286,9 +1285,8 @@ pub(in crate::llvm) fn emit_parse(
         )
     };
     let compact_count = || -> (String, &'static str) {
-        match form {
-            StringForm::Utf16 => (String::new(), "%length"),
-            StringForm::Compact if sso => (
+        if sso {
+            (
                 format!(
                     "  %heap_count = and i64 %length, {}\n\
                        %top_byte = lshr i64 %length, 56\n\
@@ -1297,11 +1295,12 @@ pub(in crate::llvm) fn emit_parse(
                     strings::MASK,
                 ),
                 "%count",
-            ),
-            StringForm::Compact => (
+            )
+        } else {
+            (
                 format!("  %count = and i64 %length, {}\n", strings::MASK),
                 "%count",
-            ),
+            )
         }
     };
     if matches!(payload, Type::Char | Type::Utf8Char) {

@@ -1,17 +1,9 @@
-// PM03: runs the existing node suites with TSUZURI_STRINGS=compact (and utf16), the way
-// tests/range_flags_audit.mjs runs them with TSUZURI_RANGE_FLAGS. A suite that passes in both forms shows
-// that no program of the suite reads or writes the layout of a `string` behind the compiler's back, and that
-// the Latin-1 strings that `compact` makes behave as the UTF-16 strings of `utf16` do. Run it again after
-// merging anything that touches strings, the runtime's string files, or the emitter's reading of a length.
+// PM03/PB44: runs the existing node suites against the canonical compact string representation.
 //
-//   node tests/compact_strings_modes.mjs [compiler] [quick|full] [utf16|compact ...]
+//   node tests/compact_strings_modes.mjs [compiler] [quick|full] [compact ...]
 //
-// quick: the suites that read or write strings, about 15 minutes on a loaded machine. full: every node suite
-// of the README's test list that a string can reach, an hour or more. TSUZURI_MODES_SUITES=strings,json names
-// the suites to run instead. The suites that read LLVM's tools (debug_info, wasm_simd) need them on PATH; the
-// ones with BigInt-heavy checks are quicker on Node 24. The same check for the Rust tests is
-// `TSUZURI_STRINGS=compact cargo test --locked`: every test that emits IR gets the form, and a test that
-// asserts the IR of the UTF-16 form emits that form itself.
+// quick: the suites that read or write strings. full: every node suite of the README's test list
+// that a string can reach. TSUZURI_MODES_SUITES=strings,json names the suites to run instead.
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,9 +11,9 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = resolve(process.argv[2] ?? join(root, "target/release/tsuzuri"));
 const size = process.argv[3] ?? "quick";
-const modes = process.argv.length > 4 ? process.argv.slice(4) : ["compact", "utf16"];
-if (!["quick", "full"].includes(size) || !modes.every((mode) => ["utf16", "compact"].includes(mode))) {
-  console.error("usage: node tests/compact_strings_modes.mjs [compiler] [quick|full] [utf16|compact ...]");
+const modes = process.argv.length > 4 ? process.argv.slice(4) : ["compact"];
+if (!["quick", "full"].includes(size) || !modes.every((mode) => mode === "compact")) {
+  console.error("usage: node tests/compact_strings_modes.mjs [compiler] [quick|full] [compact ...]");
   process.exit(2);
 }
 
@@ -43,7 +35,7 @@ for (const mode of modes) {
     const start = Date.now();
     const result = spawnSync(process.execPath, args, {
       cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 2 * 60 * 60 * 1000,
-      env: { ...process.env, TSUZURI_STRINGS: mode },
+      env: { ...process.env },
     });
     const seconds = Math.round((Date.now() - start) / 1000);
     const ok = result.status === 0;

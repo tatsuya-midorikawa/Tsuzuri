@@ -41,6 +41,9 @@ fn build_and_drop_tree _unit =
     let tree = Node (Node (Leaf, 2, Leaf), 1, Node (Leaf, 3, Leaf))
     count_nodes (ref tree)
 
+def format_i64 :: own i64 -> string
+fn format_i64 n = str n
+
 // --- Array ---
 
 // Rule: dynamic-length new [T](n, f) takes one block of n elements (10 x 8 bytes), while a small
@@ -343,35 +346,35 @@ test "string literal, length, equality, search: no allocation" =
     expect "string reads" 0 0 0 0 used
     assert (length == 405 && same && found)
 
-// Rule: str returns a new UTF-16 string: five digits x two bytes.
-test "str: one block of two bytes per digit" =
+// Rule: an escaping str of >15 ASCII digits allocates one compact Latin-1 block of one byte per digit (16 bytes).
+test "str: one compact Latin-1 block of one byte per digit above SSO" =
     let start = Alloc.snapshot ()
-    let text = str 12345
+    let text = format_i64 1234567890123456i64
     let used = Alloc.since start
-    expect "str 12345" 1 0 0 10 used
-    assert (String.len (ref text) == 5)
+    expect "str 1234567890123456" 1 0 0 16 used
+    assert (String.len (ref text) == 16)
 
-// Rule: repeat returns a new UTF-16 string: 10 x 40 code units x two bytes.
-test "String.repeat: one block of two bytes per character" =
+// Rule: repeat builds new [i16u](400) (800 bytes) and String.of_u16 narrows ASCII in place via realloc to 400 bytes (800+400=1200).
+test "String.repeat: u16 buffer narrowed in place to compact Latin-1" =
     let unit_text = "abcdefghij"
     let start = Alloc.snapshot ()
     let text = String.repeat 40 (ref unit_text)
     let used = Alloc.since start
-    expect "String.repeat" 1 0 0 800 used
+    expect "String.repeat" 1 1 0 1200 used
     assert (String.len (ref text) == 400)
 
-// Rule: interpolation allocates one result: (400+1+400) UTF-16 code units x two bytes.
+// Rule: interpolation of ASCII text allocates one compact Latin-1 result: (400+1+400) bytes.
 test "string interpolation: one block for the whole result" =
     let unit_text = "abcdefghij"
     let a = String.repeat 40 (ref unit_text)
     let start = Alloc.snapshot ()
     let text = $"{a}-{a}"
     let used = Alloc.since start
-    expect "interpolation" 1 0 0 1602 used
+    expect "interpolation" 1 0 0 801 used
     assert (String.len (ref text) == 801)
 
-// Rule: a consumed owned heap string on the left of + extends through realloc.
-// The three requests are 2 x (401+402+403) = 2412 bytes (stack-and-heap.md).
+// Rule: a consumed owned heap Latin-1 string on the left of + extends through realloc.
+// The three requests are 401+402+403 = 1206 bytes (stack-and-heap.md).
 test "s = s + text on an owned string: realloc in place, no new block" =
     let unit_text = "abcdefghij"
     let mut s = String.repeat 40 (ref unit_text)
@@ -380,17 +383,17 @@ test "s = s + text on an owned string: realloc in place, no new block" =
     s = s + "y"
     s = s + "z"
     let used = Alloc.since start
-    expect "3 appends" 0 3 0 2412 used
+    expect "3 appends" 0 3 0 1206 used
     assert (String.len (ref s) == 403)
 
-// Rule: trim returns a new UTF-16 string. 40 x 14 minus four outer spaces = 556 units.
+// Rule: trim of ASCII text returns a compact Latin-1 string. 40 x 14 minus four outer spaces = 556 bytes.
 test "String.trim: one block for the trimmed text" =
     let unit_text = "  abcdefghij  "
     let a = String.repeat 40 (ref unit_text)
     let start = Alloc.snapshot ()
     let text = String.trim (ref a)
     let used = Alloc.since start
-    expect "String.trim" 1 0 0 1112 used
+    expect "String.trim" 1 0 0 556 used
     assert (String.len (ref text) == 556)
 
 // --- records, unions, Rc, closures ---

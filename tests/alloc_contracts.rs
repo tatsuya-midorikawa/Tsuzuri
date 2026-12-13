@@ -1,5 +1,4 @@
 //! Rule-derived structural contracts, independent of time or optimization (F14 Phase 3).
-use std::process::Command;
 use tsuzuri::driver::{self, Target, TestOptions};
 use tsuzuri::syntax::Edition;
 
@@ -7,25 +6,6 @@ const CONTRACTS: &str = include_str!("fixtures/alloc_contracts/Main.tz");
 
 #[test]
 fn std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3() {
-    // The byte contracts specify UTF-16, independent of the surrounding compact-string suite.
-    if std::env::var(tsuzuri::llvm::STRINGS_VARIABLE).as_deref() != Ok("utf16") {
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3",
-                "--nocapture",
-            ])
-            .env(tsuzuri::llvm::STRINGS_VARIABLE, "utf16")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("running 1 test"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
     assert_eq!(
         CONTRACTS
             .lines()

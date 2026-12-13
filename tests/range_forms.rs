@@ -194,7 +194,7 @@ fn half_open_const_loops_fold() {
                   export def run :: i64 -> i64 = \\n -> A * 1000000 + B * 1000 + C + n\n";
     let text = ir(source, Edition::E2027);
     // 5050 (0 to 100), 0 (an empty range) and 321 (3 down to 1), folded at compile time.
-    assert!(text.contains("mul i64 5050, 1000000"), "{text}");
-    assert!(text.contains("mul i64 0, 1000"), "{text}");
+    assert!(text.contains("mul nuw nsw i64 5050, 1000000"), "{text}");
+    assert!(text.contains("mul nuw nsw i64 0, 1000"), "{text}");
     assert!(text.lines().any(|line| line.ends_with(", 321")), "{text}");
 }

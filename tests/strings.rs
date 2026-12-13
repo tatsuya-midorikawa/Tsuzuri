@@ -886,9 +886,7 @@ test "periodic texts take linear time" =
 
 #[test]
 fn string_literal_match_word_trie_works_in_utf16_compact_and_wasm() {
-    use std::path::Path;
-    use std::process::Command;
-    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 
     let source = r#"
 def classify :: ref string -> i64
@@ -951,44 +949,42 @@ test "utf16 and compact strings match exact units including mixed form" =
     Test.is_true (classify (ref "0123456789abcdefX") == -1)
 "#;
     let module = analyze(source).unwrap();
-    // Verify deterministic IR and absence of @tz.string.equal in both UTF-16 and compact modes.
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        for wasm in [false, true] {
-            let options = EmitOptions {
-                entry: Entry::Library,
-                wasm,
-                wasm_simd128: false,
-                debug_output: false,
-                runtime_objects: false,
-                allocator: Allocator::System,
-                f16: F16Path::Soft,
-            };
-            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
-            assert_eq!(
-                ir,
-                llvm::emit_with_strings(&module, options, form).unwrap(),
-                "deterministic IR ({form:?}, wasm={wasm})"
-            );
-            assert!(llvm::duplicate_declarations(&ir).is_empty());
-            let body = ir
-                .split(" @tz.fn.Main.classify(")
-                .nth(1)
-                .unwrap()
-                .split_once("{\n")
-                .unwrap()
-                .1
-                .split("\n}\n")
-                .next()
-                .unwrap();
-            assert!(body.contains("switch i64 "), "{form:?}\n{body}");
-            assert!(body.contains("load i64, ptr "), "{form:?}\n{body}");
-            assert!(
-                !body.contains("@tz.string.equal"),
-                "string match should avoid @tz.string.equal ({form:?}):\n{body}"
-            );
-        }
+    // Verify deterministic IR and absence of @tz.string.equal on native and WASM.
+    for wasm in [false, true] {
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, options).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_with_options(&module, options).unwrap(),
+            "deterministic IR (wasm={wasm})"
+        );
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        let body = ir
+            .split(" @tz.fn.Main.classify(")
+            .nth(1)
+            .unwrap()
+            .split_once("{\n")
+            .unwrap()
+            .1
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(body.contains("switch i64 "), "{body}");
+        assert!(body.contains("load i64, ptr "), "{body}");
+        assert!(
+            !body.contains("@tz.string.equal"),
+            "string match should avoid @tz.string.equal:\n{body}"
+        );
     }
-    // Run native and WASM at -O0 and -O3 in default (utf16) mode.
+    // Run native and WASM at -O0 and -O3.
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
             let report = run_tests(
@@ -1008,33 +1004,6 @@ test "utf16 and compact strings match exact units including mixed form" =
             );
         }
     }
-    // Run native -O0/-O3 and WASM -O3 in TSUZURI_STRINGS=compact mode via the CLI binary.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("pr28-compact-match-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for args in [
-        &["test", "-O0"][..],
-        &["test", "-O3"][..],
-        &["test", "--target", "wasm32", "-O3"][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(args)
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// D27: `String.find`, `rfind`, `contains`, `split` and `replace` use SIMD packed-pair + Two-Way
@@ -1043,9 +1012,7 @@ test "utf16 and compact strings match exact units including mixed form" =
 /// surrogate pairs, and `const def` evaluation.
 #[test]
 fn utf16_and_compact_simd_string_search_boundaries() {
-    use std::path::Path;
-    use std::process::Command;
-    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 
     // Private primitives are restricted to std String and Regex.
     rejects(
@@ -1180,14 +1147,11 @@ test "periodic UTF-16 input takes linear time" =
 "#;
 
     let module = analyze(source).unwrap();
-    // Verify vector IR emission (<8 x i16> in UTF-16, both <8 x i16> & <16 x i8> in compact, i64 SWAR on scalar WASM).
-    for (form, wasm, simd, has_v8i16, has_v16i8) in [
-        (StringForm::Utf16, false, false, true, false),
-        (StringForm::Utf16, true, false, false, false),
-        (StringForm::Utf16, true, true, true, false),
-        (StringForm::Compact, false, false, true, true),
-        (StringForm::Compact, true, false, false, false),
-        (StringForm::Compact, true, true, true, true),
+    // Verify vector IR emission (both <8 x i16> & <16 x i8> with SIMD, i64 SWAR on scalar WASM).
+    for (wasm, simd, has_v8i16, has_v16i8) in [
+        (false, false, true, true),
+        (true, false, false, false),
+        (true, true, true, true),
     ] {
         let options = EmitOptions {
             entry: Entry::Library,
@@ -1198,23 +1162,23 @@ test "periodic UTF-16 input takes linear time" =
             allocator: Allocator::System,
             f16: F16Path::Soft,
         };
-        let ir = llvm::emit_with_strings(&module, options, form).unwrap();
+        let ir = llvm::emit_with_options(&module, options).unwrap();
         assert!(llvm::duplicate_declarations(&ir).is_empty());
-        assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
+        assert_eq!(ir, llvm::emit_with_options(&module, options).unwrap());
         let find_ir = function_body(&ir, "@tz.builtin.String.__find_from(");
         assert_eq!(
             find_ir.contains("<8 x i16>"),
             has_v8i16,
-            "{form:?} wasm={wasm} simd={simd}"
+            "wasm={wasm} simd={simd}"
         );
         assert_eq!(
             find_ir.contains("<16 x i8>"),
             has_v16i8,
-            "{form:?} wasm={wasm} simd={simd}"
+            "wasm={wasm} simd={simd}"
         );
     }
 
-    // Run on native and WASM at -O0 and -O3 in default (UTF-16) mode.
+    // Run on native and WASM at -O0 and -O3.
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
             let report = run_tests(
@@ -1239,41 +1203,6 @@ test "periodic UTF-16 input takes linear time" =
             }
         }
     }
-
-    // Run in TSUZURI_STRINGS=compact mode (native -O0/-O3 and WASM -O3).
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("d27-compact-string-search-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for args in [
-        &["test", "-O0"][..],
-        &["test", "-O3"][..],
-        &[
-            "test",
-            "--target",
-            "wasm32",
-            "--wasm-max-memory",
-            "64MiB",
-            "-O3",
-        ][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(args)
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// PR30: converting `utf8string` to `string` (`String.from_utf8`, `str`, `Display.display`, `Display.quoted`)
@@ -1282,9 +1211,7 @@ test "periodic UTF-16 input takes linear time" =
 /// intermediate `[ubyte]` / `utf8string` allocations and a single UTF-8 pass.
 #[test]
 fn validated_utf8_fast_decode_and_single_pass_std_boundaries() {
-    use std::path::Path;
-    use std::process::Command;
-    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 
     rejects(
         "let b: [ubyte] = [97]\nString.__try_from_utf8_slice (ref b)",
@@ -1441,21 +1368,19 @@ test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid 
 "#;
 
     let module = analyze(source).unwrap();
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        for wasm in [false, true] {
-            let options = EmitOptions {
-                entry: Entry::Library,
-                wasm,
-                wasm_simd128: wasm,
-                debug_output: false,
-                runtime_objects: false,
-                allocator: Allocator::System,
-                f16: F16Path::Soft,
-            };
-            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
-            assert!(llvm::duplicate_declarations(&ir).is_empty());
-            assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
-        }
+    for wasm in [false, true] {
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            wasm_simd128: wasm,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, options).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        assert_eq!(ir, llvm::emit_with_options(&module, options).unwrap());
     }
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
@@ -1481,39 +1406,6 @@ test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid 
             }
         }
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("pr30-compact-fast-utf8-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for args in [
-        &["test", "-O0"][..],
-        &["test", "-O3"][..],
-        &[
-            "test",
-            "--target",
-            "wasm32",
-            "--wasm-max-memory",
-            "64MiB",
-            "-O3",
-        ][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(args)
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// D32: `Utf8String.Error`, `valid_up_to`, zero-copy `try_borrow` and `validate`, WHATWG/Unicode D93b
@@ -1521,9 +1413,7 @@ test "Cbor.decode text strings allocate once on valid UTF-8 and zero on invalid 
 /// `finish_lossy`).
 #[test]
 fn utf8_error_offset_zero_copy_borrow_lossy_and_streaming() {
-    use std::path::Path;
-    use std::process::Command;
-    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 
     for (bad, code) in [
         // Private primitives rejected outside std Utf8String
@@ -1790,21 +1680,19 @@ test "WHATWG D93b lossy replacement and chunked StreamDecoder agree at 1B, 3B, 7
 "#;
 
     let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        for wasm in [false, true] {
-            let options = EmitOptions {
-                entry: Entry::Library,
-                wasm,
-                wasm_simd128: wasm,
-                debug_output: false,
-                runtime_objects: false,
-                allocator: Allocator::System,
-                f16: F16Path::Soft,
-            };
-            let ir = llvm::emit_with_strings(&module, options, form).unwrap();
-            assert!(llvm::duplicate_declarations(&ir).is_empty());
-            assert_eq!(ir, llvm::emit_with_strings(&module, options, form).unwrap());
-        }
+    for wasm in [false, true] {
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            wasm_simd128: wasm,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, options).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        assert_eq!(ir, llvm::emit_with_options(&module, options).unwrap());
     }
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
@@ -1830,46 +1718,10 @@ test "WHATWG D93b lossy replacement and chunked StreamDecoder agree at 1B, 3B, 7
             }
         }
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("d32-compact-utf8-lossy-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for args in [
-        &["test", "-O0"][..],
-        &["test", "-O3"][..],
-        &[
-            "test",
-            "--target",
-            "wasm32",
-            "--wasm-max-memory",
-            "64MiB",
-            "-O3",
-        ][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(args)
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn utf8string_anchor_read_and_parallel_map_ref_descriptor_regression() {
-    use std::path::Path;
-    use std::process::Command;
-
     let source = r#"
 test "Anchor.read, Anchor.read_shared, RwMutex.with_read, and Parallel.map_ref lend ref utf8string descriptors" =
     let owned = Anchor.create u8"日本語!"
@@ -1909,31 +1761,6 @@ test "Anchor.read, Anchor.read_shared, RwMutex.with_read, and Parallel.map_ref l
             report.results[0].output
         );
     }
-
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "d32-anchor-parallel-compact-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for opt in ["-O0", "-O3"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(["test", opt])
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {opt} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// PR40: single-pass SIMD `String.split` / `String.replace` (1-char SIMD across 15/16/17/64/70
@@ -1942,9 +1769,7 @@ test "Anchor.read, Anchor.read_shared, RwMutex.with_read, and Parallel.map_ref l
 /// promotion (1 alloc instead of 2) across both `Utf16` and `Compact` modes on Native and WASM.
 #[test]
 fn pr40_single_pass_simd_split_replace_and_vec_into_array() {
-    use std::path::Path;
-    use std::process::Command;
-    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 
     rejects("let v = Vec.of_array [1i64]\nVec.__into_array v", "E1022");
     rejects("String.__split_single \",\" \"a,b\"", "E1022");
@@ -2130,37 +1955,32 @@ fn probe sep repl text =
 "#,
     )
     .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        for (wasm, simd) in [(false, false), (true, false), (true, true)] {
-            let options = EmitOptions {
-                entry: Entry::Library,
-                wasm,
-                wasm_simd128: simd,
-                debug_output: false,
-                runtime_objects: false,
-                allocator: Allocator::System,
-                f16: F16Path::Soft,
-            };
-            let ir = llvm::emit_with_strings(&ir_probe, options, form).unwrap();
-            assert!(llvm::duplicate_declarations(&ir).is_empty(), "{form:?}");
-            assert_eq!(
-                ir,
-                llvm::emit_with_strings(&ir_probe, options, form).unwrap()
+    for (wasm, simd) in [(false, false), (true, false), (true, true)] {
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm,
+            wasm_simd128: simd,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&ir_probe, options).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        assert_eq!(ir, llvm::emit_with_options(&ir_probe, options).unwrap());
+        for builtin in [
+            "@tz.builtin.String.__split_single(",
+            "@tz.builtin.String.__replace_single(",
+        ] {
+            let body = function_body(&ir, builtin);
+            assert!(
+                !body.contains("@llvm.ctpop."),
+                "{builtin} must retain overflow offsets in a single pass instead of rescanning:\n{body}"
             );
-            for builtin in [
-                "@tz.builtin.String.__split_single(",
-                "@tz.builtin.String.__replace_single(",
-            ] {
-                let body = function_body(&ir, builtin);
-                assert!(
-                    !body.contains("@llvm.ctpop."),
-                    "{builtin} must retain overflow offsets in a single pass instead of rescanning:\n{body}"
-                );
-                assert!(
-                    body.contains("@tz.realloc("),
-                    "{builtin} must grow overflow offset buffer instead of dropping matches > 64:\n{body}"
-                );
-            }
+            assert!(
+                body.contains("@tz.realloc("),
+                "{builtin} must grow overflow offset buffer instead of dropping matches > 64:\n{body}"
+            );
         }
     }
     for target in [Target::Native, Target::Wasm32] {
@@ -2186,32 +2006,6 @@ fn probe sep repl text =
             }
         }
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("pr40-compact-split-replace-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("Main.tz");
-    std::fs::write(&file, source).unwrap();
-    for args in [
-        &["test", "-O0"][..],
-        &["test", "-O3"][..],
-        &["test", "--target", "wasm32", "-O3"][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-            .args(args)
-            .arg(&file)
-            .env("TSUZURI_STRINGS", "compact")
-            .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "compact {args:?} failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

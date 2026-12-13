@@ -552,12 +552,8 @@ fn probes_the_stack_only_when_the_program_spawns() {
     assert!(last_alloca < first_call, "{main}");
 }
 
-/// The native IR of `module` in the string form `form`, whatever `TSUZURI_STRINGS` says.
-fn emit_strings(
-    module: &tsuzuri::check::CheckedModule,
-    entry: llvm::Entry,
-    form: llvm::StringForm,
-) -> String {
+/// The native IR of `module`.
+fn emit_native_entry(module: &tsuzuri::check::CheckedModule, entry: llvm::Entry) -> String {
     let options = llvm::EmitOptions {
         entry,
         wasm: false,
@@ -567,10 +563,10 @@ fn emit_strings(
         allocator: llvm::Allocator::System,
         f16: llvm::F16Path::Soft,
     };
-    let ir = llvm::emit_with_strings(module, options, form).unwrap();
+    let ir = llvm::emit_with_options(module, options).unwrap();
     assert_eq!(
         ir,
-        llvm::emit_with_strings(module, options, form).unwrap(),
+        llvm::emit_with_options(module, options).unwrap(),
         "IR is deterministic"
     );
     ir
@@ -612,13 +608,12 @@ fn runtime_pieces_start_on_lines_of_their_own() {
             );
         }
     }
-    // A spawning program that shows a Char: `@tz.string.copy` comes right after the last function
-    // of the Char runtime (`character.ll`). The UTF-16 form joins that runtime as it is.
+    // A spawning program that shows a Char: `@tz.string.copy` is defined on a line of its own.
     let shown = accepts(
         "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.puts (str 'x')\ngo 41\n",
     );
     for entry in [llvm::Entry::Library, llvm::Entry::Console] {
-        let ir = emit_strings(&shown, entry, llvm::StringForm::Utf16);
+        let ir = emit_native_entry(&shown, entry);
         assert_lines(&ir, Some("@tz.string.copy("));
     }
     // A loop of a spawning program checks for preemption only when a call in it reaches a function
@@ -628,21 +623,18 @@ fn runtime_pieces_start_on_lines_of_their_own() {
         "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for _ in 0 ..< n do\n        total = total + String.len (str 'x')\n    total\ngo (count 1000)\n",
     );
     for entry in [llvm::Entry::Library, llvm::Entry::Console] {
-        let ir = emit_strings(&counted, entry, llvm::StringForm::Utf16);
+        let ir = emit_native_entry(&counted, entry);
         assert_lines(&ir, Some("@tz.string.copy("));
         assert!(!ir.contains("@tz.preempt.poll"), "{ir}");
     }
-    // The same loop over the text of integers, in a program that also prints with `Debug`: the
-    // integer runtime comes right after the runtime of `Debug` (`debug.ll`) in both string forms.
+    // The same loop over the text of integers, in a program that also prints with `Debug`.
     let debugged = accepts(
         "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndef count :: i64 -> i64\nfn count n =\n    let mut total = 0\n    for i in 0 ..< n do\n        total = total + String.len (str i)\n    total\nDebug.print (ref 1)\ngo (count 1000)\n",
     );
-    for form in [llvm::StringForm::Utf16, llvm::StringForm::Compact] {
-        for entry in [llvm::Entry::Library, llvm::Entry::Console] {
-            let ir = emit_strings(&debugged, entry, form);
-            assert_lines(&ir, None);
-            assert!(!ir.contains("@tz.preempt.poll"), "{form:?}\n{ir}");
-        }
+    for entry in [llvm::Entry::Library, llvm::Entry::Console] {
+        let ir = emit_native_entry(&debugged, entry);
+        assert_lines(&ir, None);
+        assert!(!ir.contains("@tz.preempt.poll"), "{ir}");
     }
 }
 
@@ -1005,7 +997,6 @@ fn wasm_stack_checks_reach_the_function_after_each_runtime_piece() {
     // stacks of a wasm32 module that spawns (TZ09) and the module's stack above 2 GiB of memory.
     const SPAWNS: &str = "def go :: i64 -> i64\nfn go n =\n    tzroutine { () }\n    n\ndo! IO.puts (str 'x')\ngo 41\n";
     const SHOWS: &str = "do! IO.puts (str 'x')\n";
-    let utf16 = [("TSUZURI_STRINGS", "utf16")];
     for (name, source, args, probes) in [
         ("checked-spawn", SPAWNS, &JSPI[..], true),
         (
@@ -1015,7 +1006,7 @@ fn wasm_stack_checks_reach_the_function_after_each_runtime_piece() {
             false,
         ),
     ] {
-        let ir = emitted_ir_with(name, source, args, &utf16);
+        let ir = emitted_ir_with(name, source, args, &[]);
         let continued: Vec<&str> = ir
             .lines()
             .filter(|line| line.starts_with('}') && line.len() > 1)

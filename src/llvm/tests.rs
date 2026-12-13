@@ -464,28 +464,6 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         ir
     }
 
-    /// `library` in the UTF-16 form of `string`, for a test that pins the text of that form's IR
-    /// whatever `TSUZURI_STRINGS` says.
-    fn library_utf16(source: &str) -> String {
-        let module = checked(source);
-        let options = EmitOptions {
-            entry: Entry::Library,
-            wasm: false,
-            wasm_simd128: false,
-            debug_output: false,
-            runtime_objects: false,
-            allocator: Allocator::System,
-            f16: F16Path::Soft,
-        };
-        let ir = emit_with_strings(&module, options, StringForm::Utf16).unwrap();
-        assert_eq!(
-            ir,
-            emit_with_strings(&module, options, StringForm::Utf16).unwrap(),
-            "{source}"
-        );
-        ir
-    }
-
     #[test]
     fn emits_distinct_string_literals_and_indexing() {
         let ir = library(
@@ -518,7 +496,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
 
     #[test]
     fn emits_utf16_display_and_ascii_parse() {
-        let ir = library_utf16(
+        let ir = library(
             "let bytes = u8\"42\"\n\
              let text = Display.display ref bytes\n\
              let consumed = str bytes\n\
@@ -546,7 +524,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(ir.contains("constant [4 x i16] [i16 116, i16 114, i16 117, i16 101]"));
         assert!(ir.contains("call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)"));
         assert!(ir.contains("br i1 %ascii, label %parse, label %none"));
-        assert!(ir.contains("call i32 @tz_soft_parse(ptr %slot, ptr %buffer, i64 %length"));
+        assert!(ir.contains("call i32 @tz_soft_parse(ptr %slot, ptr %buffer, i64 %count"));
         assert_eq!(ir.matches("declare void @llvm.trap()").count(), 1);
     }
 
@@ -849,7 +827,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
 
     #[test]
     fn integers_are_parsed_and_formatted_by_spec_without_the_numeric_runtime() {
-        let ir = library_utf16(
+        let ir = library(
             "def narrow :: &string -> Maybe<i8>\nfn narrow text = Parse.parse text\n\
              def unsigned :: &string -> Maybe<i32u>\nfn unsigned text = Parse.parse text\n\
              def whole :: &string -> Maybe<i64>\nfn whole text = Parse.parse text\n\
@@ -885,7 +863,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(ir.contains("i1 false, i32 96)"), "binary: {ir}");
         // No numeric runtime, no ASCII copy of the text, and no 4 KiB buffer for it.
         assert!(!ir.contains("tz_soft_"), "{ir}");
-        assert!(!ir.contains("call i1 @tz.string.to_ascii"), "{ir}");
+        assert!(!ir.contains("call i1 @tz.string.to_ascii("), "{ir}");
         // A float's spec still uses it.
         let ir = library("def run :: f64 -> string\nfn run x = $\"{x:.2}\"");
         assert!(ir.contains("call i32 @tz_soft_format_spec("), "{ir}");

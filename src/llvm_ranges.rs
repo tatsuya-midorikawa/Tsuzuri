@@ -26,8 +26,8 @@ pub enum RangeFlags {
 }
 
 impl RangeFlags {
-    /// The mode when nothing chooses one.
-    pub const DEFAULT: Self = Self::Off;
+    /// The mode when nothing chooses one (PB44: proven range flags enabled by default).
+    pub const DEFAULT: Self = Self::Proven;
 
     pub fn name(self) -> &'static str {
         match self {
