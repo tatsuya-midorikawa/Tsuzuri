@@ -122,7 +122,7 @@ impl EffectSet {
         self.0 |= 1 << effect as u8;
     }
 
-    pub fn union(self, other: EffectSet) -> EffectSet {
+    pub const fn union(self, other: EffectSet) -> EffectSet {
         EffectSet(self.0 | other.0)
     }
 
@@ -1901,6 +1901,11 @@ impl<'s, 'a> Scan<'s, 'a> {
             && builtin_facts(instance.builtin).trap
         {
             self.source_why(Effect::Trap, span, builtin_why(instance.builtin));
+        }
+        // PR43: inline-lowered `Array.map*` calls emit `@tz.alloc` directly in the caller unless
+        // fused into a consuming fold, so record the direct `alloc` site on the caller as well.
+        if supplied.len() == target.parameters.len() && crate::llvm::is_std_array_map(target) {
+            self.source(Effect::Alloc, span, "new-collection");
         }
         let open: Vec<bool> = target
             .parameters
@@ -4649,6 +4654,748 @@ pub(crate) fn impurities(
 
 fn why_unknown() -> Why {
     why("unresolved")
+}
+
+/// Effects forbidden in `f` for `Array.map f xs |> Array.fold g init` fusion (PR43): `f` runs in
+/// the exact `0 ..< len` forward order so `Trap` and `Diverge` in `f` are preserved, while any
+/// observable side effect (`PURE_FORBIDDEN`) is forbidden.
+pub(crate) const FUSION_FORBIDDEN_MAP: EffectSet = EffectSet::PURE_FORBIDDEN;
+
+/// Effects forbidden in `g` (and reordered `init` / capture expressions) for `map -> fold` fusion
+/// (PR43): `g` must be side-effect-free, non-allocating, non-trapping, and terminating so earlier
+/// iterations of `g` cannot allocate, trap, diverge, or be observed if a later `f(xs[k])` traps.
+pub(crate) const FUSION_FORBIDDEN_FOLD: EffectSet =
+    EffectSet::PURE_FORBIDDEN.union(EffectSet::of(&[
+        Effect::Alloc,
+        Effect::Trap,
+        Effect::Diverge,
+    ]));
+
+#[derive(Clone, Debug)]
+pub(crate) struct FusionEffects {
+    summaries: Vec<Summary>,
+    complete: bool,
+}
+
+#[derive(Clone)]
+enum ResolvedCallee<'a> {
+    Direct(usize, Vec<&'a TypedExpr>),
+    ContainerElement(usize),
+}
+
+impl FusionEffects {
+    pub(crate) fn of(module: &CheckedModule) -> Self {
+        match summarize_with(
+            module,
+            Options::new(Scope::All, FUSION_FORBIDDEN_FOLD),
+            Limits::DEFAULT,
+        ) {
+            Ok(fe) => Self {
+                summaries: fe.summaries,
+                complete: true,
+            },
+            Err(_) => Self {
+                summaries: Vec::new(),
+                complete: false,
+            },
+        }
+    }
+
+    fn reaches_mut_ref(ty: &Type, types: &TypeContext<'_>) -> bool {
+        types.reaches(ty, |part| matches!(part, Type::Reference(_, true)))
+    }
+
+    fn has_foreign_release(ty: &Type, types: &TypeContext<'_>) -> bool {
+        !types.stored_all(ty, |part| {
+            !part.is_objc_object()
+                && !part.is_com_interface()
+                && !part.is_objc_block(types)
+                && part.objc_weak_target(types).is_none()
+        })
+    }
+
+    pub(crate) fn expr_disjoint_from(
+        &self,
+        module: &CheckedModule,
+        expr: &TypedExpr,
+        forbidden: EffectSet,
+        outer_aliases: &BTreeMap<usize, &TypedExpr>,
+    ) -> bool {
+        if !self.complete {
+            return false;
+        }
+        self.expr_disjoint_with_env(
+            module,
+            expr,
+            forbidden,
+            outer_aliases,
+            &BTreeMap::new(),
+            &mut BTreeSet::new(),
+        )
+    }
+
+    pub(crate) fn callback_disjoint_from(
+        &self,
+        module: &CheckedModule,
+        callback: &TypedExpr,
+        forbidden: EffectSet,
+        outer_aliases: &BTreeMap<usize, &TypedExpr>,
+    ) -> bool {
+        if !self.complete {
+            return false;
+        }
+        let mut cur = callback;
+        let mut seen = BTreeSet::new();
+        let (fn_id, supplied): (usize, Vec<&TypedExpr>) = loop {
+            match &cur.kind {
+                TypedExprKind::Function(FunctionRef::User(id)) => break (*id, Vec::new()),
+                TypedExprKind::Closure(id, captures) => break (*id, captures.iter().collect()),
+                TypedExprKind::Call(inner, bound) if matches!(&inner.ty, Type::Function(params, _) if bound.len() < params.len()) => {
+                    match &inner.kind {
+                        TypedExprKind::Function(FunctionRef::User(id)) => {
+                            break (*id, bound.iter().collect());
+                        }
+                        TypedExprKind::Closure(id, captures) => {
+                            break (*id, captures.iter().chain(bound.iter()).collect());
+                        }
+                        _ => return false,
+                    }
+                }
+                TypedExprKind::Local(id) => {
+                    let Some(alias) = outer_aliases.get(id) else {
+                        return false;
+                    };
+                    if !seen.insert(*id) {
+                        return false;
+                    }
+                    cur = alias;
+                }
+                TypedExprKind::Cast(inner)
+                | TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner) => cur = inner,
+                _ => return false,
+            }
+        };
+        for cap in &supplied {
+            if !self.expr_disjoint_from(module, cap, FUSION_FORBIDDEN_FOLD, outer_aliases) {
+                return false;
+            }
+        }
+        self.function_disjoint_from(
+            module,
+            fn_id,
+            &supplied,
+            forbidden,
+            outer_aliases,
+            &mut BTreeSet::new(),
+        )
+    }
+
+    fn function_disjoint_from(
+        &self,
+        module: &CheckedModule,
+        fn_id: usize,
+        supplied_captures: &[&TypedExpr],
+        forbidden: EffectSet,
+        outer_aliases: &BTreeMap<usize, &TypedExpr>,
+        active_fns: &mut BTreeSet<usize>,
+    ) -> bool {
+        if !self.complete || active_fns.len() > 16 {
+            return false;
+        }
+        let Some(func) = module.functions.get(fn_id) else {
+            return false;
+        };
+        let types = module.types();
+        if func
+            .parameters
+            .iter()
+            .any(|p| Self::reaches_mut_ref(&p.ty, &types))
+        {
+            return false;
+        }
+        if !module.user_drops.is_empty()
+            && forbidden.contains(Effect::UserDrop)
+            && func.parameters.iter().any(|p| p.ty.has_user_drop(&types))
+        {
+            return false;
+        }
+        if !active_fns.insert(fn_id) {
+            return !forbidden.contains(Effect::Diverge);
+        }
+        let summary = &self.summaries[fn_id];
+        if summary.unknown.is_none() && summary.calls_params == 0 {
+            active_fns.remove(&fn_id);
+            return !summary.effects.intersects(forbidden);
+        }
+        if forbidden.contains(Effect::Diverge) && summary.effects.contains(Effect::Diverge) {
+            active_fns.remove(&fn_id);
+            return false;
+        }
+        if matches!(func.body.kind, TypedExprKind::HostCall(..)) {
+            active_fns.remove(&fn_id);
+            return false;
+        }
+        let mut param_env = BTreeMap::new();
+        for (param, &arg) in func.parameters.iter().zip(supplied_captures.iter()) {
+            if !param.mutable && !matches!(arg.kind, TypedExprKind::Local(id) if id == param.id) {
+                param_env.insert(param.id, arg);
+            }
+        }
+        let ok = self.expr_disjoint_with_env(
+            module,
+            &func.body,
+            forbidden,
+            outer_aliases,
+            &param_env,
+            active_fns,
+        );
+        active_fns.remove(&fn_id);
+        ok
+    }
+
+    fn resolve_callees<'a>(
+        &self,
+        module: &'a CheckedModule,
+        callee: &'a TypedExpr,
+        outer_aliases: &BTreeMap<usize, &'a TypedExpr>,
+        param_env: &BTreeMap<usize, &'a TypedExpr>,
+        inner_aliases: &BTreeMap<usize, &'a TypedExpr>,
+    ) -> Option<Vec<ResolvedCallee<'a>>> {
+        use TypedExprKind as K;
+        let mut pending: Vec<(&'a TypedExpr, bool)> = vec![(callee, false)];
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut steps = 0usize;
+        while let Some((cur, from_container)) = pending.pop() {
+            steps += 1;
+            if steps > 128 {
+                return None;
+            }
+            match &cur.kind {
+                K::Function(FunctionRef::User(id)) => {
+                    if from_container {
+                        out.push(ResolvedCallee::ContainerElement(*id));
+                    } else {
+                        out.push(ResolvedCallee::Direct(*id, Vec::new()));
+                    }
+                }
+                K::Closure(id, captures) => {
+                    if from_container {
+                        out.push(ResolvedCallee::ContainerElement(*id));
+                    } else {
+                        out.push(ResolvedCallee::Direct(*id, captures.iter().collect()));
+                    }
+                }
+                K::Call(inner, bound)
+                    if !from_container
+                        && matches!(&inner.ty, Type::Function(params, _) if bound.len() < params.len()) =>
+                {
+                    match &inner.kind {
+                        K::Function(FunctionRef::User(id)) => {
+                            out.push(ResolvedCallee::Direct(*id, bound.iter().collect()));
+                        }
+                        K::Closure(id, captures) => {
+                            out.push(ResolvedCallee::Direct(
+                                *id,
+                                captures.iter().chain(bound.iter()).collect(),
+                            ));
+                        }
+                        _ => return None,
+                    }
+                }
+                K::Local(id) if !from_container => {
+                    if !seen.insert(*id) {
+                        return None;
+                    }
+                    if let Some(&alias) = inner_aliases
+                        .get(id)
+                        .or_else(|| param_env.get(id))
+                        .or_else(|| outer_aliases.get(id))
+                    {
+                        pending.push((alias, false));
+                    } else {
+                        return None;
+                    }
+                }
+                K::Borrow(inner, false)
+                | K::BorrowOperand(inner)
+                | K::Dereference(inner)
+                | K::ReferenceOperand(inner)
+                | K::Cast(inner) => pending.push((inner, from_container)),
+                K::Block { result, .. } => pending.push((result, from_container)),
+                K::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    pending.push((then_branch, from_container));
+                    pending.push((else_branch, from_container));
+                }
+                K::Match(m) => {
+                    for arm in &m.arms {
+                        pending.push((&arm.body, from_container));
+                    }
+                }
+                K::Index(container, _) | K::Field(container, _) if !from_container => {
+                    let mut c = container.as_ref();
+                    let mut c_seen = BTreeSet::new();
+                    loop {
+                        match &c.kind {
+                            K::Local(id) => {
+                                if !c_seen.insert(*id) {
+                                    return None;
+                                }
+                                c = inner_aliases
+                                    .get(id)
+                                    .or_else(|| param_env.get(id))
+                                    .or_else(|| outer_aliases.get(id))
+                                    .copied()?;
+                            }
+                            K::Borrow(inner, false)
+                            | K::BorrowOperand(inner)
+                            | K::Dereference(inner)
+                            | K::ReferenceOperand(inner)
+                            | K::Cast(inner)
+                            | K::Block { result: inner, .. } => c = inner,
+                            K::Array(elems) | K::List(elems) | K::Tuple(elems) => {
+                                for elem in elems {
+                                    pending.push((elem, true));
+                                }
+                                break;
+                            }
+                            K::Record(fields) => {
+                                for (_, val) in fields {
+                                    pending.push((val, true));
+                                }
+                                break;
+                            }
+                            K::NewArray(_, init) | K::NewList(_, init) => {
+                                let (init_id, init_bound) = match &init.kind {
+                                    K::Function(FunctionRef::User(id)) => (*id, 0usize),
+                                    K::Closure(id, caps) => (*id, caps.len()),
+                                    K::Call(inner, bound) => match &inner.kind {
+                                        K::Function(FunctionRef::User(id)) => (*id, bound.len()),
+                                        K::Closure(id, caps) => (*id, caps.len() + bound.len()),
+                                        _ => return None,
+                                    },
+                                    _ => return None,
+                                };
+                                let init_fn = module.functions.get(init_id)?;
+                                if init_fn.parameters.len() > init_bound + 1 {
+                                    out.push(ResolvedCallee::ContainerElement(init_id));
+                                } else {
+                                    pending.push((&init_fn.body, true));
+                                }
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn expr_disjoint_with_env<'a>(
+        &self,
+        module: &'a CheckedModule,
+        root: &'a TypedExpr,
+        forbidden: EffectSet,
+        outer_aliases: &BTreeMap<usize, &'a TypedExpr>,
+        param_env: &BTreeMap<usize, &'a TypedExpr>,
+        active_fns: &mut BTreeSet<usize>,
+    ) -> bool {
+        use TypedExprKind as K;
+        let types = module.types();
+        let check_user_drops =
+            !module.user_drops.is_empty() && forbidden.contains(Effect::UserDrop);
+        let check_foreign = forbidden.contains(Effect::Extern)
+            && (module.objc.has_objects()
+                || module.com.has_interfaces()
+                || module.records.iter().rev().any(|record| {
+                    record.origin == ModuleOrigin::Std
+                        && matches!(record.name.as_str(), "ObjC.Weak" | "ObjC.Block")
+                }));
+        let mut inner_aliases: BTreeMap<usize, &'a TypedExpr> = BTreeMap::new();
+        let mut local_decls = BTreeSet::new();
+        let mut stack = vec![root];
+        let mut visited_nodes = 0usize;
+        while let Some(expr) = stack.pop() {
+            visited_nodes += 1;
+            if visited_nodes > 4096 {
+                return false;
+            }
+            if check_user_drops && expr.ty.has_user_drop(&types) {
+                return false;
+            }
+            if check_foreign
+                && matches!(expr.kind, K::Call(..) | K::HostCall(..))
+                && Self::has_foreign_release(&expr.ty, &types)
+            {
+                return false;
+            }
+            let check_resolved_call = |callee: &'a TypedExpr,
+                                       call_args: &[&'a TypedExpr],
+                                       inner_aliases: &BTreeMap<usize, &'a TypedExpr>,
+                                       active_fns: &mut BTreeSet<usize>|
+             -> bool {
+                let Some(targets) =
+                    self.resolve_callees(module, callee, outer_aliases, param_env, inner_aliases)
+                else {
+                    return false;
+                };
+                for target in targets {
+                    match target {
+                        ResolvedCallee::ContainerElement(id) => {
+                            let Some(func) = module.functions.get(id) else {
+                                return false;
+                            };
+                            if func
+                                .parameters
+                                .iter()
+                                .any(|p| Self::reaches_mut_ref(&p.ty, &types))
+                            {
+                                return false;
+                            }
+                            let s = &self.summaries[id];
+                            if s.unknown.is_some()
+                                || s.calls_params != 0
+                                || s.effects.intersects(forbidden)
+                            {
+                                return false;
+                            }
+                        }
+                        ResolvedCallee::Direct(id, mut bound) => {
+                            bound.extend(call_args.iter().copied());
+                            if !self.function_disjoint_from(
+                                module,
+                                id,
+                                &bound,
+                                forbidden,
+                                outer_aliases,
+                                active_fns,
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            };
+            match &expr.kind {
+                K::Int(_)
+                | K::Float(_)
+                | K::Rational(_)
+                | K::Bool(_)
+                | K::ConstParam(_)
+                | K::Unit
+                | K::Static(_)
+                | K::Local(_)
+                | K::Function(FunctionRef::User(_))
+                | K::String(_)
+                | K::ByteString(_) => {}
+                K::Function(FunctionRef::Builtin(inst)) => {
+                    let bf = builtin_facts(inst.builtin);
+                    if bf.dynamic || bf.callbacks {
+                        return false;
+                    }
+                    if let Some(eff) = bf.effect
+                        && forbidden.contains(eff)
+                    {
+                        return false;
+                    }
+                    if bf.trap && bf.exempt_trap.is_none() && forbidden.contains(Effect::Trap) {
+                        return false;
+                    }
+                    if bf.diverge && forbidden.contains(Effect::Diverge) {
+                        return false;
+                    }
+                }
+                K::Closure(id, captures) => {
+                    let Some(func) = module.functions.get(*id) else {
+                        return false;
+                    };
+                    if func.is_once {
+                        return false;
+                    }
+                    stack.extend(captures.iter());
+                }
+                K::Unary(_, operand) => stack.push(operand),
+                K::Binary(op, left, right) => {
+                    let integer = matches!(expr.ty, Type::Integer(..));
+                    match op {
+                        BinaryOp::Add
+                            if expr.ty.is_string()
+                                && (forbidden.contains(Effect::Alloc)
+                                    || forbidden.contains(Effect::Trap)) =>
+                        {
+                            return false;
+                        }
+                        BinaryOp::Add
+                        | BinaryOp::Subtract
+                        | BinaryOp::Multiply
+                        | BinaryOp::Divide
+                        | BinaryOp::Remainder
+                            if expr.ty.is_rational() && forbidden.contains(Effect::Trap) =>
+                        {
+                            return false;
+                        }
+                        BinaryOp::Divide | BinaryOp::Remainder
+                            if (integer || expr.ty.is_fixed_point())
+                                && forbidden.contains(Effect::Trap) =>
+                        {
+                            let safe = match (&right.kind, &right.ty) {
+                                (K::Int(v), Type::Integer(bits, signed)) => {
+                                    *v != 0
+                                        && (!*signed
+                                            || *v != (u128::MAX >> (128 - u32::from(*bits))))
+                                }
+                                (K::Int(v), Type::FixedPoint(bits, _)) => {
+                                    *v != 0
+                                        && (*op == BinaryOp::Divide
+                                            || *v != (u128::MAX >> (128 - u32::from(*bits))))
+                                }
+                                _ => false,
+                            };
+                            if !safe {
+                                return false;
+                            }
+                        }
+                        BinaryOp::Power if integer && forbidden.contains(Effect::Trap) => {
+                            let safe = match (&right.kind, &expr.ty) {
+                                (_, Type::Integer(_, false)) => true,
+                                (K::Int(v), Type::Integer(bits, true)) => {
+                                    *v < (1u128 << (bits - 1))
+                                }
+                                _ => false,
+                            };
+                            if !safe {
+                                return false;
+                            }
+                        }
+                        _ => {}
+                    }
+                    if *op == BinaryOp::Pipe {
+                        let arg_ref = left.as_ref();
+                        if !check_resolved_call(
+                            right,
+                            std::slice::from_ref(&arg_ref),
+                            &inner_aliases,
+                            active_fns,
+                        ) {
+                            return false;
+                        }
+                    }
+                    stack.push(right);
+                    stack.push(left);
+                }
+                K::Call(callee, args) => {
+                    if let K::Function(FunctionRef::Builtin(inst)) = &callee.kind {
+                        let bf = builtin_facts(inst.builtin);
+                        if bf.dynamic || bf.callbacks {
+                            return false;
+                        }
+                        if let Some(eff) = bf.effect
+                            && forbidden.contains(eff)
+                        {
+                            return false;
+                        }
+                        if bf.trap && bf.exempt_trap.is_none() && forbidden.contains(Effect::Trap) {
+                            return false;
+                        }
+                        if bf.diverge && forbidden.contains(Effect::Diverge) {
+                            return false;
+                        }
+                    } else {
+                        let arg_refs: Vec<&TypedExpr> = args.iter().collect();
+                        if !check_resolved_call(callee, &arg_refs, &inner_aliases, active_fns) {
+                            return false;
+                        }
+                    }
+                    stack.extend(args.iter());
+                    stack.push(callee);
+                }
+                K::Block { bindings, result } => {
+                    for (local, init) in bindings {
+                        local_decls.insert(local.id);
+                        if !local.mutable {
+                            inner_aliases.insert(local.id, init);
+                        }
+                    }
+                    stack.push(result);
+                    for (_, init) in bindings.iter().rev() {
+                        stack.push(init);
+                    }
+                }
+                K::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    stack.push(else_branch);
+                    stack.push(then_branch);
+                    stack.push(condition);
+                }
+                K::Match(m) => {
+                    local_decls.insert(m.local.id);
+                    for arm in m.arms.iter().rev() {
+                        for alt in &arm.alternatives {
+                            for (b, _) in &alt.bindings {
+                                local_decls.insert(b.id);
+                            }
+                        }
+                        stack.push(&arm.body);
+                        if let Some(g) = &arm.guard {
+                            stack.push(g);
+                        }
+                        for alt in arm.alternatives.iter().rev() {
+                            for (_, v) in alt.bindings.iter().rev() {
+                                stack.push(v);
+                            }
+                            for step in alt.steps.iter().rev() {
+                                stack.push(step.expression());
+                            }
+                        }
+                    }
+                    stack.push(&m.value);
+                }
+                K::Index(array, index) => {
+                    if forbidden.contains(Effect::Trap) {
+                        let safe_fixed = matches!(
+                            (&array.ty, &index.kind),
+                            (Type::FixedArray(_, len), K::Int(v))
+                                if matches!(len.as_ref(), Type::Length(n) if *v < u128::from(*n))
+                        );
+                        if !safe_fixed {
+                            return false;
+                        }
+                    }
+                    stack.push(index);
+                    stack.push(array);
+                }
+                K::Slice { value, start, end } => {
+                    if forbidden.contains(Effect::Trap) && (start.is_some() || end.is_some()) {
+                        return false;
+                    }
+                    if let Some(e) = end {
+                        stack.push(e);
+                    }
+                    if let Some(s) = start {
+                        stack.push(s);
+                    }
+                    stack.push(value);
+                }
+                K::Assign(place, value) => {
+                    let mut root_place = place.as_ref();
+                    while let K::Field(inner, _) | K::Index(inner, _) = &root_place.kind {
+                        root_place = inner;
+                    }
+                    let K::Local(id) = root_place.kind else {
+                        return false;
+                    };
+                    if !local_decls.contains(&id) {
+                        return false;
+                    }
+                    stack.push(value);
+                    stack.push(place);
+                }
+                K::Borrow(inner, mutable) => {
+                    if *mutable {
+                        let mut root_place = inner.as_ref();
+                        while let K::Field(p, _) | K::Index(p, _) = &root_place.kind {
+                            root_place = p;
+                        }
+                        let K::Local(id) = root_place.kind else {
+                            return false;
+                        };
+                        if !local_decls.contains(&id) {
+                            return false;
+                        }
+                    }
+                    stack.push(inner);
+                }
+                K::BorrowOperand(inner)
+                | K::Dereference(inner)
+                | K::ReferenceOperand(inner)
+                | K::Cast(inner)
+                | K::SaturatingIndex(inner)
+                | K::Length(inner)
+                | K::StringLength(inner)
+                | K::UnionTag(inner)
+                | K::UnionPayload { value: inner, .. }
+                | K::Field(inner, _)
+                | K::Return(inner) => stack.push(inner),
+                K::Tuple(elems) | K::Array(elems) | K::List(elems) => stack.extend(elems.iter()),
+                K::Record(fields) => stack.extend(fields.iter().map(|(_, v)| v)),
+                K::RecordUpdate { base, fields } => {
+                    stack.extend(fields.iter().map(|(_, v)| v));
+                    stack.push(base);
+                }
+                K::Construct { payload, .. } => {
+                    if let Some(p) = payload {
+                        stack.push(p);
+                    }
+                }
+                K::StructuralCompare(_, args) | K::StructuralHash(args) => {
+                    stack.extend(args.iter());
+                }
+                K::StructuralDisplay(args) => {
+                    if forbidden.contains(Effect::Alloc) {
+                        return false;
+                    }
+                    stack.extend(args.iter());
+                }
+                K::Interpolated(interp) => {
+                    if forbidden.contains(Effect::Alloc) {
+                        return false;
+                    }
+                    for hole in &interp.holes {
+                        stack.push(&hole.operand);
+                    }
+                }
+                K::ForEach(fe) => {
+                    local_decls.insert(fe.local.id);
+                    stack.push(&fe.body);
+                    stack.push(&fe.source);
+                }
+                K::ForRange(fr) => {
+                    if forbidden.contains(Effect::Trap)
+                        && !matches!(fr.step.kind, K::Int(v) if v != 0)
+                    {
+                        return false;
+                    }
+                    local_decls.insert(fr.local.id);
+                    stack.push(&fr.body);
+                    stack.push(&fr.step);
+                    stack.push(&fr.finish);
+                    stack.push(&fr.start);
+                }
+                K::While { condition, body } => {
+                    if forbidden.contains(Effect::Diverge) {
+                        return false;
+                    }
+                    stack.push(body);
+                    stack.push(condition);
+                }
+                K::Break | K::Continue => {}
+                K::Checked(_) | K::Reraise => {
+                    if forbidden.contains(Effect::Trap) {
+                        return false;
+                    }
+                    for child in expr.children() {
+                        stack.push(child);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]

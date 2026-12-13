@@ -947,3 +947,241 @@ fn pr39_array_fold_pipeline_falls_back_cleanly_past_specialization_limit() {
         report.results[0].output
     );
 }
+
+#[test]
+fn pr43_direct_array_map_and_effect_proven_map_fold_stream_fusion() {
+    let source = r#"
+def fold_step :: own i64u -> own i64u -> i64u = \total value ->
+    (total ^ value) * 1099511628211i64u
+
+def closure_pipeline_kernel :: own i64 -> own i64u -> (i64u * i64 * i64 * i64)
+fn closure_pipeline_kernel size seed =
+    let functions = new [i64u -> i64u](4, \key -> \value -> value * 6364136223846793005i64u + (seed ^ key as i64u))
+    let pipeline = ref functions
+    let values = new [i64u](size, \index -> seed + index as i64u)
+    let start = Alloc.snapshot ()
+    let mapped = Array.map_owned (\value -> pipeline[(value & 3) as i64] value) (ref values)
+    let acc = Array.fold_owned (\total value -> if (value & 1) == 0 then fold_step total value else total) 0i64u (ref mapped)
+    let used = Alloc.since start
+    let _keep = values.length
+    (acc, used.allocs, used.frees, used.bytes)
+
+test "1. nested and piped map -> fold fusion" =
+    let empty: [i64] = []
+    let xs = new [i64](128, \i -> i + 1)
+    let k = 7i64
+    let s0 = Alloc.snapshot ()
+    let f_empty = Array.fold_owned (\acc x -> acc + x) 42i64 (ref (Array.map_owned (\x -> x * 3) (ref empty)))
+    let f_nested = Array.fold_owned (\acc x -> acc + x) 0i64 (ref (Array.map_owned (\x -> x * 2 + k) (ref xs)))
+    let f_piped = (ref xs) |> Array.map (\x -> x * 3) |> Array.fold_owned (\acc x -> acc + x) 0i64
+    let f_mapr = (ref xs) |> Array.mapr (\x -> deref x * 3) |> Array.fold_owned (\acc x -> acc + x) 0i64
+    let f_mapi = (ref xs) |> Array.mapi_owned (\i x -> i * 10 + x) |> Array.foldr (\acc x -> acc + deref x) 0i64
+    let f_mapir = Array.fold_owned (\acc x -> acc + x) 0i64 (ref (Array.mapir (\i x -> i + deref x + k) (ref xs)))
+    let s_let = Array.map_owned (\x -> x * x) (ref xs)
+    let f_let = Array.fold_owned (\acc x -> acc + x) 0i64 (ref s_let)
+    let fused_stats = Alloc.since s0
+    let _keep = xs.length + empty.length
+    Test.equal (ref 0i64) (ref fused_stats.allocs)
+    Test.equal (ref 0i64) (ref fused_stats.bytes)
+    Test.equal (ref 42i64) (ref f_empty)
+    Test.equal (ref (2 * 8256 + 128 * 7)) (ref f_nested)
+    Test.equal (ref (3 * 8256)) (ref f_piped)
+    Test.equal (ref (3 * 8256)) (ref f_mapr)
+    Test.equal (ref (10 * 8128 + 8256)) (ref f_mapi)
+    Test.equal (ref (8128 + 8256 + 128 * 7)) (ref f_mapir)
+    Test.equal (ref 707264i64) (ref f_let)
+
+test "2. closure_pipeline_kernel fusion" =
+    let (cp0, cp0_allocs, _cp0_frees, cp0_bytes) = closure_pipeline_kernel 0 12346i64u
+    let (cp_odd, odd_allocs, odd_frees, odd_bytes) = closure_pipeline_kernel 1000 12345i64u
+    let (cp1000, cp1000_allocs, cp1000_frees, cp1000_bytes) = closure_pipeline_kernel 1000 12346i64u
+    Test.equal (ref 0i64u) (ref cp0)
+    Test.equal (ref 0i64) (ref cp0_allocs)
+    Test.equal (ref 0i64) (ref cp0_bytes)
+    Test.equal (ref 0i64u) (ref cp_odd)
+    Test.equal (ref 0i64) (ref odd_allocs)
+    Test.equal (ref 0i64) (ref odd_frees)
+    Test.equal (ref 0i64) (ref odd_bytes)
+    Test.is_true (cp1000 != 0i64u)
+    Test.equal (ref 0i64) (ref cp1000_allocs)
+    Test.equal (ref 0i64) (ref cp1000_frees)
+    Test.equal (ref 0i64) (ref cp1000_bytes)
+
+test "3. standalone Array.map* scalar and owned string" =
+    let xs = new [i64](128, \i -> i + 1)
+    let k = 7i64
+    let s1 = Alloc.snapshot ()
+    let ys = Array.map_owned (\x -> x + k) (ref xs)
+    let map_stats = Alloc.since s1
+    let _keep = xs.length
+    Test.equal (ref 1i64) (ref map_stats.allocs)
+    Test.equal (ref 1024i64) (ref map_stats.bytes)
+    Test.equal (ref 8i64) (ref ys[0])
+    Test.equal (ref 135i64) (ref ys[127])
+    let long_prefix = "0123456789abcdef_0123456789abcdef_"
+    let pref = ref long_prefix
+    let run_str_maps = \() ->
+        let words = Array.map_owned (\x -> pref + str x) (ref [10i64, 20, 30])
+        let tagged = Array.mapir (\i w -> $"{i}:{w}") (ref words)
+        tagged[0].length + tagged[2].length
+    let (str_stats, str_len) = Alloc.measure run_str_maps
+    Test.equal (ref str_stats.allocs) (ref str_stats.frees)
+    Test.equal (ref 76i64) (ref str_len)
+
+test "trapping folder g is NOT fused and still allocates intermediate array" =
+    let xs_ok = new [i64](10, \i -> i + 1)
+    let s0 = Alloc.snapshot ()
+    let mapped_ok = Array.map_owned (\x -> x * 2) (ref xs_ok)
+    let div_sum = Array.fold_owned (\acc x -> acc + 1000 / x) 0i64 (ref mapped_ok)
+    let used_ok = Alloc.since s0
+    Test.equal (ref 1i64) (ref used_ok.allocs)
+    Test.equal (ref 80i64) (ref used_ok.bytes)
+    Test.equal (ref 1462i64) (ref div_sum)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::TestRunner,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::Counting,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, emit_opts).unwrap();
+        assert_eq!(ir, llvm::emit_with_options(&module, emit_opts).unwrap());
+        let cp_body = ir
+            .split("@tz.fn.Main.closure_pipeline_kernel(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            !cp_body.contains("@tz.fn.Array.map") && !cp_body.contains("@tz.fn.Array.fold"),
+            "closure_pipeline_kernel should inline-fuse map+fold (wasm={wasm}):\n{cp_body}"
+        );
+        assert_eq!(
+            cp_body.matches("@tz.alloc(").count(),
+            1,
+            "closure_pipeline_kernel should allocate only `values`, with zero intermediate `mapped` allocation (wasm={wasm}):\n{cp_body}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Separate Domain.run test (tracked trap allocator) proving exact trap order when `g` can trap,
+    // plus partial prefix cleanup when `Array.map_owned` traps midway producing owned heap strings.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let trap_order_source = r#"
+test "map traps at index 1 before trapping fold runs on index 0, and owned string map cleans up on trap" =
+    let outcome = Domain.run (\() ->
+        let xs = [0i64, 99]
+        let mapped = Array.map_owned (\x -> { assert (x != 99); x }) (ref xs)
+        Array.fold_owned (\acc x -> acc + 100 / x) 0i64 (ref mapped))
+    match outcome with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err ->
+        Test.is_true (String.contains "assert" (ref err.message))
+        Test.is_true (!(String.contains "division" (ref err.message)))
+
+    let str_trap = Domain.run (\() ->
+        let xs = [1i64, 2, 3, 4]
+        let words = Array.map_owned (\x ->
+            assert (x != 3)
+            "0123456789abcdef_0123456789abcdef_" + str x) (ref xs)
+        words.length)
+    match str_trap with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err -> Test.is_true (String.contains "assert" (ref err.message))
+"#;
+        let trap_mod =
+            analyze(trap_order_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &trap_mod,
+                &TestOptions {
+                    target: Target::Native,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "Native -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+
+    // PR #312 review regressions:
+    // 1. `Array.foldr` whose accumulator carries a loan (`Maybe<ref i64>`) must NOT fuse into a
+    //    single overwritten `mapped_ref_slot` (must keep the heap array alive so the returned
+    //    element reference points at element 0's mapped value `100`, not the last iteration's `300`).
+    // 2. Folder containing string `+` (e.g. `((ref a) + (ref b)).length`) can allocate/trap and
+    //    must NOT reorder ahead of a trapping map callback.
+    let review_source = r#"
+test "foldr loan-carrying state and string concat in folder preserve soundness" =
+    let src = [10i64, 20, 30]
+    let mapped = Array.map (\x -> x * 10) (ref src)
+    let first_ref = Array.foldr (\acc (elem: ref i64) ->
+        match acc with
+        | Maybe.Some r -> Maybe.Some r
+        | Maybe.None -> Maybe.Some elem) Maybe.None (ref mapped)
+    match first_ref with
+    | Maybe.Some r -> Test.equal (ref 100i64) r
+    | Maybe.None -> Test.is_true false
+
+    let prefix = "hello"
+    let suffix = "world"
+    let sum = Array.fold (\acc x -> acc + x + ((ref prefix) + (ref suffix)).length) 0i64 (ref (Array.map (\x -> x + 1) (ref src)))
+    Test.equal (ref 93i64) (ref sum)
+"#;
+    let review_mod = analyze(review_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &review_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
