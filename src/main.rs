@@ -149,11 +149,12 @@ tools that type-check the project (tz_check), read the guide, explain diagnostic
 graph, search by type, compare versions, plan fixes, and draw diagrams. It never writes a file.
 `tsuzuri new` creates Tsuzuri.toml, Main.tz, .gitignore, and for AI agents AGENTS.md and llms.txt
 in an empty folder; --no-agent-files leaves out the last two.
-`tsuzuri check`, `build`, `run`, and `test` of a project (a root with Tsuzuri.toml or Main.tz) write
-its knowledge graph to target/tz/kg: the declarations as nodes (nodes.jsonl), their relations as
-edges (edges.jsonl), facts and layouts per module, diagnostics, and short English brief cards. Sources
-that did not change are not written again. --kg writes it for a loose file too, --no-kg or
-TSUZURI_KG=0 does not write it (TSUZURI_KG=1 writes it), and --kg-dir DIR or TSUZURI_KG_DIR moves it;
+`tsuzuri check`, and `-O0` `build`, `run`, and `test`, of a project (a root with Tsuzuri.toml or
+Main.tz) write its knowledge graph to target/tz/kg: the declarations as nodes (nodes.jsonl), their
+relations as edges (edges.jsonl), facts and layouts per module, diagnostics, and short English brief
+cards. Optimized builds (-O1..-O3, -Os, -Oz) skip it by default. Sources that did not change are not
+written again. --kg or TSUZURI_KG=1 writes it for optimized builds and loose files too, --no-kg or
+TSUZURI_KG=0 does not write it, and --kg-dir DIR or TSUZURI_KG_DIR moves it;
 a failure to write is one warning and changes neither the diagnostics nor the exit code.
 `tsuzuri kg build|verify|clean|export` builds, checks, removes, and prints the graph; --std builds
 the standard library's graph in the compiler's cache. `kg brief`, `show`, `callers`, `callees`,
@@ -4477,6 +4478,8 @@ fn cli(
     // G27: the knowledge graph of check, build, run and test (not of a script). The settings are
     // checked before any source is read.
     // `test --doc` analyzes the package to run its doc examples; it writes no knowledge graph.
+    let default_kg_enabled =
+        arguments.action == Action::Check || arguments.options.optimization == OptLevel::O0;
     let kg_settings = if matches!(
         arguments.action,
         Action::Check | Action::Build | Action::Run | Action::Test
@@ -4488,7 +4491,7 @@ fn cli(
             env::var_os("TSUZURI_KG").as_deref(),
             env::var_os("TSUZURI_KG_DIR").as_deref(),
         ) {
-            Ok(settings) => Some(settings),
+            Ok(settings) => Some(settings.with_default_enabled(default_kg_enabled)),
             Err(error) => {
                 write_diagnostic(err, &error, Path::new("<command line>"), "", json);
                 return EXIT_USAGE;
@@ -4898,13 +4901,31 @@ fn cli(
         0,
     );
     write_diagnostics(err, &warnings, &project, arguments.json);
-    if let Some(pending) = pending {
-        kg_notice = tsuzuri::kg::build::complete(pending, &project, Ok(&module));
-    }
-    write_messages(err, kg_notice.as_slice(), arguments.json);
     if arguments.deny_warnings && !warnings.is_empty() {
+        if let Some(pending) = pending {
+            kg_notice = tsuzuri::kg::build::complete(pending, &project, Ok(&module));
+        }
+        write_messages(err, kg_notice.as_slice(), arguments.json);
         return EXIT_FAILURE;
     }
+    let can_overlap_kg = arguments.action == Action::Build
+        && cli_par.workers(2, 1) >= 2
+        && kg_settings.as_ref().is_some_and(|settings| {
+            let out_path = arguments
+                .output
+                .clone()
+                .unwrap_or_else(|| arguments.options.output_path(project.input()));
+            !tsuzuri::kg::settings::paths_may_overlap(&out_path, &settings.directory(&project))
+        });
+    let deferred_pending = if can_overlap_kg {
+        pending
+    } else {
+        if let Some(pending) = pending {
+            kg_notice = tsuzuri::kg::build::complete(pending, &project, Ok(&module));
+        }
+        write_messages(err, kg_notice.as_slice(), arguments.json);
+        None
+    };
     // F15: the report of a check that passed goes to stdout; diagnostics stay on stderr.
     if arguments.report_parallel {
         let report = tsuzuri::parallel_report::build(&module, &*project);
@@ -4924,13 +4945,63 @@ fn cli(
     if arguments.action == Action::Bench {
         return run_bench_action(&arguments, &project, &module, &links);
     }
-    let result = run_action(
-        &arguments,
-        &project,
-        &module,
-        &links,
-        program_arguments.unwrap_or_default(),
-    );
+    let result = if let Some(pending) = deferred_pending {
+        let project_ref = &*project;
+        let module_ref = &*module;
+        let program_args = program_arguments.unwrap_or_default();
+        let pending_slot = std::sync::Mutex::new(Some(pending));
+        let (build_result, notice) = std::thread::scope(|scope| {
+            let slot_ref = &pending_slot;
+            let spawned = std::thread::Builder::new()
+                .name("tsuzuri-kg".into())
+                .stack_size(tsuzuri::parallel::WORKER_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    let _cli_scope = tsuzuri::parallel::CommandLineScope::enter();
+                    let pending = slot_ref
+                        .lock()
+                        .expect("kg pending mutex poisoned")
+                        .take()
+                        .expect("kg pending taken once");
+                    tsuzuri::timings::without_timings(|| {
+                        tsuzuri::kg::build::complete(pending, project_ref, Ok(module_ref))
+                    })
+                });
+            match spawned {
+                Ok(handle) => {
+                    let build_result =
+                        run_action(&arguments, &project, &module, &links, program_args);
+                    let notice = match handle.join() {
+                        Ok(notice) => notice,
+                        Err(payload) => std::panic::resume_unwind(payload),
+                    };
+                    (build_result, notice)
+                }
+                Err(_) => {
+                    let notice = pending_slot
+                        .lock()
+                        .expect("kg pending mutex poisoned")
+                        .take()
+                        .and_then(|pending| {
+                            tsuzuri::kg::build::complete(pending, project_ref, Ok(module_ref))
+                        });
+                    let build_result =
+                        run_action(&arguments, &project, &module, &links, program_args);
+                    (build_result, notice)
+                }
+            }
+        });
+        kg_notice = notice;
+        write_messages(err, kg_notice.as_slice(), arguments.json);
+        build_result
+    } else {
+        run_action(
+            &arguments,
+            &project,
+            &module,
+            &links,
+            program_arguments.unwrap_or_default(),
+        )
+    };
     match result {
         Ok(messages) => {
             if let (Some(input_key), Some(artifact_key)) =
