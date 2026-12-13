@@ -172,4 +172,27 @@ mod tests {
         let x64_isa = x64.isa(true).unwrap();
         assert_eq!(x64_isa.triple().to_string(), "x86_64-pc-windows-msvc");
     }
+
+    #[test]
+    fn rejects_domain_recovery_on_windows_aarch64_until_unwind_tables_exist() {
+        let ir = "declare ptr @tsuzuri_domain_enter()\ndefine i32 @main() {\nentry:\n  %d = call ptr @tsuzuri_domain_enter()\n  ret i32 0\n}\n";
+        let arm_opts = crate::Options {
+            platform: Platform::new(Some(TzTriple::Aarch64WindowsMsvc)),
+            threads: 1,
+            verify: true,
+        };
+        let err = crate::compile(ir, &arm_opts).unwrap_err();
+        assert_eq!(err.code, "E2002");
+        assert!(
+            err.message
+                .contains("Domain.run or trap-return recovery on Windows ARM64")
+        );
+
+        let x64_opts = crate::Options {
+            platform: Platform::new(Some(TzTriple::X86_64WindowsMsvc)),
+            threads: 1,
+            verify: true,
+        };
+        assert!(crate::compile(ir, &x64_opts).is_ok());
+    }
 }

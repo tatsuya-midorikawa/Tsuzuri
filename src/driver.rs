@@ -4347,7 +4347,9 @@ fn build_complete_keyed(
     };
     // How the native code computes f16 (D10); the IR and the Clang options of this build agree on it.
     let explicit_fast = options.backend == Backend::Fast;
-    let mut auto_fast = !explicit_fast && auto_fast_eligible(options, platform, profile, bolt);
+    let mut auto_fast = !explicit_fast
+        && !(domain && platform.windows() && platform.aarch64())
+        && auto_fast_eligible(options, platform, profile, bolt);
     let f16 = if explicit_fast || auto_fast {
         llvm::F16Path::Soft
     } else {
@@ -5486,7 +5488,6 @@ fn build_complete_keyed(
             && options.lto == LtoMode::Full
             && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
             && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES
-            && env::var_os(CODEGEN_UNITS_VARIABLE).is_none_or(|v| v != "single")
             && is_standard_clang_tool()
             && units::thinlto_eligible(
                 BuildOptions {

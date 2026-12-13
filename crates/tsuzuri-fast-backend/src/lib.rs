@@ -258,6 +258,17 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
     };
 
     // Declare every symbol that is needed, in the order of the IR.
+    if target.format == Format::Coff
+        && target.arch == target::Arch::Aarch64
+        && module.syms.iter().enumerate().any(|(id, sym)| {
+            needed[id]
+                && (sym.name.starts_with("tsuzuri_domain_") || sym.name.starts_with("tsuzuri_try_"))
+        })
+    {
+        return Err(Failure::new(
+            "translate Domain.run or trap-return recovery on Windows ARM64 without .pdata/.xdata unwind tables; use --backend llvm",
+        ));
+    }
     let mut infos: Vec<SymInfo> = Vec::with_capacity(module.syms.len());
     let mut work: Vec<u32> = Vec::new();
     let mut globals: Vec<u32> = Vec::new();

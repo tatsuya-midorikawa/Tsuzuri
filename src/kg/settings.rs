@@ -149,36 +149,40 @@ fn resolve_for_overlap(path: &Path) -> PathBuf {
     if let Ok(real) = crate::cache::real_path(path) {
         return real;
     }
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
+    let (mut resolved, components) = if path.is_absolute() {
+        (PathBuf::new(), path.to_path_buf())
     } else {
-        std::env::current_dir().unwrap_or_default().join(path)
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let real_cwd = crate::cache::real_path(&cwd).unwrap_or(cwd);
+        (real_cwd, path.to_path_buf())
     };
-    let mut normalized = PathBuf::new();
-    for component in joined.components() {
+    let mut missing_depth = 0usize;
+    for component in components.components() {
         match component {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                normalized.pop();
+                if missing_depth > 0 {
+                    resolved.pop();
+                    missing_depth -= 1;
+                } else {
+                    if let Ok(real) = crate::cache::real_path(&resolved) {
+                        resolved = real;
+                    }
+                    resolved.pop();
+                }
             }
-            other => normalized.push(other.as_os_str()),
+            other => {
+                resolved.push(other.as_os_str());
+                if missing_depth == 0 {
+                    match crate::cache::real_path(&resolved) {
+                        Ok(real) => resolved = real,
+                        Err(_) => missing_depth = 1,
+                    }
+                } else {
+                    missing_depth += 1;
+                }
+            }
         }
-    }
-    let mut tail = Vec::new();
-    let mut cursor: &Path = &normalized;
-    while std::fs::symlink_metadata(cursor).is_err() {
-        let Some(name) = cursor.file_name() else {
-            return normalized;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = cursor.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            return normalized;
-        };
-        cursor = parent;
-    }
-    let mut resolved = crate::cache::real_path(cursor).unwrap_or_else(|_| cursor.to_path_buf());
-    for part in tail.into_iter().rev() {
-        resolved.push(part);
     }
     resolved
 }
@@ -280,5 +284,29 @@ mod tests {
         assert!(explicit_on.wants(&project));
         assert!(env_on.wants(&project));
         assert!(!explicit_off.wants(&project));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_parent_traversal_detects_overlap() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp =
+            std::env::temp_dir().join(format!("tz-kg-overlap-{}-{stamp}", std::process::id()));
+        let other_sub = temp.join("other/sub");
+        let other_kg = temp.join("other/kg");
+        let work = temp.join("work");
+        std::fs::create_dir_all(&other_sub).unwrap();
+        std::fs::create_dir_all(&other_kg).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let link = work.join("link");
+        std::os::unix::fs::symlink(&other_sub, &link).unwrap();
+        let out_via_link = link.join("../kg/out.ll");
+        assert!(paths_may_overlap(&out_via_link, &other_kg));
+        let unrelated = link.join("../elsewhere/out.ll");
+        assert!(!paths_may_overlap(&unrelated, &other_kg));
+        let _ = std::fs::remove_dir_all(&temp);
     }
 }

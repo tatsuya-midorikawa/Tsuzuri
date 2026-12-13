@@ -362,6 +362,34 @@ def main :: unit -> i32 = \\() ->
         assert.match(reported.stderr, /error\[E2005\]: program terminated with signal: \d+ \((SIGTRAP|SIGILL)\)/);
       }
       assert.deepEqual(viaRun("fast"), reported);
+
+      // Non-leaf Domain.run trap recovery: default -O0 builds and recovers on every host (routing
+      // Windows ARM64 through LLVM unwind tables), while explicit --backend fast executes on hosts
+      // with unwind support and reports E2002 on Windows ARM64.
+      const domainProj = join(work, "domain-recovery");
+      mkdirSync(domainProj, { recursive: true });
+      writeFileSync(join(domainProj, "Main.tz"), [
+        "def leaf :: [i64] -> i64 -> i64 = \\xs i -> xs[i]",
+        "def middle :: [i64] -> i64 -> i64 = \\xs i -> leaf xs i + 10",
+        "def main :: unit -> i32 = \\() ->",
+        "    let caught = match Domain.run (\\() -> middle [1, 2] 9) with | Result.Ok _ -> 0 | Result.Error _ -> 1",
+        "    let ok = match Domain.run (\\() -> middle [1, 2] 1) with | Result.Ok v -> v | Result.Error _ -> 0",
+        "    do! IO.puts $\"{caught}:{ok}\"",
+        "    0",
+        "",
+      ].join("\n"));
+      const domainDefault = join(work, `domain.default${executable}`);
+      cli(["build", domainProj, "-O0", "-o", domainDefault]);
+      assert.equal(execute(domainDefault, [], { cwd: domainProj }).stdout.replaceAll("\r\n", "\n"), "1:12\n");
+      const domainFast = join(work, `domain.fast${executable}`);
+      if (windows && process.arch === "arm64") {
+        const res = execute(compiler, ["build", domainProj, "-O0", "--backend", "fast", "-o", domainFast]);
+        assert.notEqual(res.status, 0);
+        assert.match(res.stderr, /E2002[\s\S]*Domain\.run or trap-return recovery on Windows ARM64/);
+      } else {
+        cli(["build", domainProj, "-O0", "--backend", "fast", "-o", domainFast]);
+        assert.equal(execute(domainFast, [], { cwd: domainProj }).stdout.replaceAll("\r\n", "\n"), "1:12\n");
+      }
     });
 
     const pureLib = join(work, "pure-lib");
@@ -845,9 +873,11 @@ function projects() {
 // fast build must either succeed like any other project or be E2002 for exactly this reason; any other failure, and
 // this failure in any other project, is still a difference.
 const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value", "fixtures/com_objects"]);
-const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a (?:byval or sret (?:argument of a call|parameter) of an external function|call through a pointer with a byval or sret argument))|merge the Windows trap\/domain C runtime into a single COFF object)/;
+const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a (?:byval or sret (?:argument of a call|parameter) of an external function|call through a pointer with a byval or sret argument)|Domain\.run or trap-return recovery on Windows ARM64)|merge the Windows trap\/domain C runtime into a single COFF object)/;
 const refusedByValue = (name, stderr) =>
-  (BY_VALUE_RECORDS.has(name) || (windows && stderr.includes("merge the Windows trap/domain C runtime")))
+  (BY_VALUE_RECORDS.has(name)
+    || (windows && stderr.includes("merge the Windows trap/domain C runtime"))
+    || (windows && process.arch === "arm64" && stderr.includes("Domain.run or trap-return recovery on Windows ARM64")))
   && BY_VALUE_REFUSAL.test(stderr.trim().split("\n")[0]);
 
 function programs(compilerArgument) {
@@ -871,11 +901,11 @@ function programs(compilerArgument) {
       const label = name.replace("/", "-");
       const llvm = join(work, `${label}.llvm${executable}`);
       const fast = join(work, `${label}.fast${executable}`);
-      const reference = execute(compiler, ["build", directory, "-O0", ...debug, "-o", llvm]);
+      const reference = execute(compiler, ["build", directory, "-O0", "--backend", "llvm", ...debug, "-o", llvm]);
       if (reference.status !== 0) {
         // A library has no entry point: what its object exports must be the same.
         const object = join(work, `${label}.llvm.o`);
-        if (!/E2004/.test(reference.stderr) || execute(compiler, ["build", directory, "-O0", ...debug, "--emit", "object", "-o", object]).status !== 0) {
+        if (!/E2004/.test(reference.stderr) || execute(compiler, ["build", directory, "-O0", "--backend", "llvm", ...debug, "--emit", "object", "-o", object]).status !== 0) {
           skipped.push(`${name}: the LLVM build fails`);
           continue;
         }
