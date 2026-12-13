@@ -60,8 +60,17 @@ enum Step<'a> {
     /// The body of this `for` range loop begins.
     Counter(&'a TypedExpr),
     /// A loop begins: what changes in its body may have changed before the code that it repeats,
-    /// so the windows and floors of the locals that can change end (F19, PR15, PR33).
-    Loop,
+    /// so the windows and floors of the locals that can change end (F19, PR15, PR33, PR45).
+    Loop(BTreeSet<usize>),
+    /// A loop ends: assignments inside its body may have run zero times (PR45).
+    EndLoop(BTreeSet<usize>),
+    /// Body of a verified monobound binary search loop begins (PR45).
+    EnterMonobound(MonoboundActive),
+    /// Verified monobound binary search loop ends (PR45).
+    LeaveMonobound {
+        assigned: BTreeSet<usize>,
+        post_base: Option<(usize, BTreeSet<Target>)>,
+    },
     /// The tracked local has been assigned `value`, which is `local + c` for `Some(c)` (F19,
     /// PR15, PR33).
     Assigned(usize, Option<u64>, &'a TypedExpr),
@@ -76,11 +85,40 @@ enum Step<'a> {
     Join,
 }
 
-/// Live state of windows and floors across branch forks (PR15, PR33).
+/// Pre/post-loop facts of a mutable tracked `i64` local at the current program point (PR45).
+#[derive(Clone, Debug, Default)]
+struct MutLocalState {
+    /// `local == 0` holds here.
+    is_zero: bool,
+    /// `local >= 1` holds here.
+    ge_one: bool,
+    /// Length-stable arrays `arr` with `local <= len(arr)` here.
+    le_arrays: BTreeSet<Target>,
+    /// Length-stable arrays `arr` with `0 <= local < len(arr)` here.
+    lt_arrays: BTreeSet<Target>,
+}
+
+/// Active monobound binary search body scope (`0 <= base < mid < len(arr)`, PR45).
+#[derive(Clone, Debug)]
+struct MonoboundActive {
+    base: usize,
+    mid: usize,
+    arrays: Vec<Target>,
+}
+
+/// Verified structure of a `while rem > C do ...` monobound binary search loop (PR45).
+struct MonoboundPattern {
+    base: usize,
+    rem: usize,
+    mid: usize,
+}
+
+/// Live state of windows, floors, and mutable local facts across branch forks (PR15, PR33, PR45).
 #[derive(Clone)]
 struct FlowState {
     windows: Vec<(bool, u64)>,
     floors: Vec<bool>,
+    mut_locals: BTreeMap<usize, MutLocalState>,
 }
 
 /// The state where the alternatives of an `if` or a `match` begin, and what the alternatives
@@ -121,6 +159,10 @@ struct Walk<'a, 'f> {
     allow_inductive: bool,
     /// Whether any inductive mutable-local bound was entered during this pass (PR33).
     used_inductive: bool,
+    /// Flow-sensitive facts for mutable tracked `i64` locals (PR45).
+    mut_locals: BTreeMap<usize, MutLocalState>,
+    /// Enclosing monobound binary search loops currently visiting their body (PR45).
+    monobound_active: Vec<MonoboundActive>,
 }
 
 /// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
@@ -154,6 +196,8 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
             refuted: &mut refuted,
             allow_inductive,
             used_inductive: false,
+            mut_locals: BTreeMap::new(),
+            monobound_active: Vec::new(),
         };
         walk.run(body);
         let Walk {
@@ -248,7 +292,7 @@ impl<'a> Walk<'a, '_> {
                     self.facts.bounded.truncate(mark.bounded);
                     self.facts.restore(mark.narrowed);
                 }
-                Step::Loop => {
+                Step::Loop(assigned) => {
                     for window in &mut self.facts.windows {
                         if !self.facts.fixed.contains(&window.base) {
                             window.live = false;
@@ -258,6 +302,37 @@ impl<'a> Walk<'a, '_> {
                         if !self.facts.fixed.contains(&floor.base) {
                             floor.live = false;
                         }
+                    }
+                    for id in assigned {
+                        self.mut_locals.remove(&id);
+                    }
+                }
+                Step::EndLoop(assigned) => {
+                    for id in assigned {
+                        self.mut_locals.remove(&id);
+                    }
+                }
+                Step::EnterMonobound(active) => {
+                    self.monobound_active.push(active);
+                }
+                Step::LeaveMonobound {
+                    assigned,
+                    post_base,
+                } => {
+                    self.monobound_active.pop();
+                    for id in assigned {
+                        self.mut_locals.remove(&id);
+                    }
+                    if let Some((base, lt_arrays)) = post_base {
+                        self.mut_locals.insert(
+                            base,
+                            MutLocalState {
+                                is_zero: false,
+                                ge_one: false,
+                                le_arrays: lt_arrays.clone(),
+                                lt_arrays,
+                            },
+                        );
                     }
                 }
                 Step::Assigned(local, step, value) => {
@@ -285,6 +360,8 @@ impl<'a> Walk<'a, '_> {
                             self.refuted.insert((local, array));
                         }
                     }
+                    let next_mut = self.eval_mut_local_state(value);
+                    self.mut_locals.insert(local, next_mut);
                     for floor in &mut self.facts.floors {
                         if floor.base == local {
                             floor.live = false;
@@ -342,6 +419,7 @@ impl<'a> Walk<'a, '_> {
                 .map(|window| (window.live, window.slack))
                 .collect(),
             floors: self.facts.floors.iter().map(|floor| floor.live).collect(),
+            mut_locals: self.mut_locals.clone(),
         }
     }
 
@@ -353,6 +431,7 @@ impl<'a> Walk<'a, '_> {
         for (floor, &live) in self.facts.floors.iter_mut().zip(&state.floors) {
             floor.live = live;
         }
+        self.mut_locals.clone_from(&state.mut_locals);
     }
 
     /// Enters `condition` (`positive == true`) or its negation (`positive == false`), and, when
@@ -530,9 +609,11 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Open);
             }
             TypedExprKind::ForRange(fr) => {
+                let assigned = assigned_locals(expression);
+                stack.push(Step::EndLoop(assigned.clone()));
                 stack.push(Step::Close);
                 stack.push(Step::Visit(&fr.body));
-                stack.push(Step::Loop);
+                stack.push(Step::Loop(assigned));
                 stack.push(Step::Counter(expression));
                 stack.push(Step::Open);
                 stack.push(Step::Visit(&fr.finish));
@@ -540,17 +621,61 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Visit(&fr.start));
             }
             // The body runs where the condition held, which it evaluates again before each turn
-            // (F19).
+            // (F19). When `while rem > C` matches the monobound binary search invariant (PR45),
+            // `0 <= base < mid < len(arr)` holds on every iteration, and `0 <= base < len(arr)`
+            // holds after the loop whenever `rem >= 1` held before it.
             TypedExprKind::While { condition, body } => {
+                let assigned = assigned_locals(expression);
+                if let Some(mono) = match_monobound_while(self.facts, condition, body)
+                    && self
+                        .mut_locals
+                        .get(&mono.base)
+                        .is_some_and(|state| state.is_zero)
+                    && let Some(rem_state) = self.mut_locals.get(&mono.rem)
+                {
+                    let arrays: Vec<Target> = rem_state
+                        .le_arrays
+                        .iter()
+                        .filter(|arr| self.facts.length_stable(arr))
+                        .cloned()
+                        .collect();
+                    if !arrays.is_empty() {
+                        let rem_ge_one = rem_state.ge_one || self.facts.floor_at(mono.rem, 1);
+                        let post_base = rem_ge_one.then(|| {
+                            (
+                                mono.base,
+                                arrays.iter().cloned().collect::<BTreeSet<Target>>(),
+                            )
+                        });
+                        stack.push(Step::LeaveMonobound {
+                            assigned: assigned.clone(),
+                            post_base,
+                        });
+                        stack.push(Step::Leave);
+                        stack.push(Step::Visit(body));
+                        stack.push(Step::EnterMonobound(MonoboundActive {
+                            base: mono.base,
+                            mid: mono.mid,
+                            arrays,
+                        }));
+                        stack.push(Step::Enter(condition));
+                        stack.push(Step::Visit(condition));
+                        stack.push(Step::Loop(assigned));
+                        return;
+                    }
+                }
+                stack.push(Step::EndLoop(assigned.clone()));
                 stack.push(Step::Leave);
                 stack.push(Step::Visit(body));
                 stack.push(Step::Enter(condition));
                 stack.push(Step::Visit(condition));
-                stack.push(Step::Loop);
+                stack.push(Step::Loop(assigned));
             }
             TypedExprKind::ForEach(fe) => {
+                let assigned = assigned_locals(expression);
+                stack.push(Step::EndLoop(assigned.clone()));
                 stack.push(Step::Visit(&fe.body));
-                stack.push(Step::Loop);
+                stack.push(Step::Loop(assigned));
                 stack.push(Step::Visit(&fe.source));
             }
             // The emitter computes the value before the place, whose index can read the local
@@ -715,6 +840,13 @@ impl<'a> Walk<'a, '_> {
             if self.facts.length_stable(target) {
                 arrays.insert(target.clone());
             }
+        }
+        for active in &self.monobound_active {
+            arrays.extend(active.arrays.iter().cloned());
+        }
+        for state in self.mut_locals.values() {
+            arrays.extend(state.le_arrays.iter().cloned());
+            arrays.extend(state.lt_arrays.iter().cloned());
         }
         arrays.into_iter().collect()
     }
@@ -953,6 +1085,14 @@ impl<'a> Walk<'a, '_> {
                         arrays.insert(window.array.clone());
                     }
                 }
+                if let Some(state) = self.mut_locals.get(id) {
+                    let tracked = if strict_required {
+                        &state.lt_arrays
+                    } else {
+                        &state.le_arrays
+                    };
+                    arrays.extend(tracked.iter().cloned());
+                }
             }
             TypedExprKind::Binary(BinaryOp::Subtract, lhs, rhs)
                 if offset_literal(rhs).is_some_and(|c| c >= 1) =>
@@ -1045,8 +1185,39 @@ impl<'a> Walk<'a, '_> {
             if min <= 0 && self.facts.non_negative_local(id) {
                 return true;
             }
+            if let Some(state) = self.mut_locals.get(&id) {
+                if min <= 1 && state.ge_one {
+                    return true;
+                }
+                if min <= 0 && (state.is_zero || state.ge_one || !state.lt_arrays.is_empty()) {
+                    return true;
+                }
+            }
         }
         false
+    }
+
+    fn eval_mut_local_state(&mut self, value: &TypedExpr) -> MutLocalState {
+        if value.ty != Type::I64 || !assigned_locals(value).is_empty() {
+            return MutLocalState::default();
+        }
+        let is_zero = self.facts.interval(self.module, value) == Some(Interval::point(0));
+        let ge_one = self.expr_ge(value, 1);
+        let le_arrays: BTreeSet<Target> = self
+            .arrays_bounding_expr(value, false, 0)
+            .into_iter()
+            .collect();
+        let lt_arrays: BTreeSet<Target> = self
+            .candidate_arrays()
+            .into_iter()
+            .filter(|arr| self.expr_in_bounds(value, arr, 0))
+            .collect();
+        MutLocalState {
+            is_zero,
+            ge_one,
+            le_arrays,
+            lt_arrays,
+        }
     }
 
     /// Guaranteed number of zero low bits (`0..=64`) of `expr` (PR24).
@@ -1217,6 +1388,13 @@ impl<'a> Walk<'a, '_> {
                 if self.facts.below_length.get(id) == Some(array)
                     || self.facts.guarded(*id, array)
                     || self.facts.bounded_mut(*id, array)
+                    || self
+                        .mut_locals
+                        .get(id)
+                        .is_some_and(|state| state.lt_arrays.contains(array))
+                    || self.monobound_active.iter().any(|active| {
+                        (active.mid == *id || active.base == *id) && active.arrays.contains(array)
+                    })
                 {
                     return true;
                 }
@@ -1327,6 +1505,20 @@ impl<'a> Walk<'a, '_> {
                         bounded_any = true;
                     }
                 }
+                for active in &self.monobound_active {
+                    if active.mid == local.id {
+                        for array in &active.arrays {
+                            self.facts.guards.push((local.id, array.clone()));
+                            self.facts.upper_bounds.push(UpperBound {
+                                local: local.id,
+                                target: BoundTarget::Length(array.clone()),
+                                scale: 1,
+                                extra: 1,
+                            });
+                            bounded_any = true;
+                        }
+                    }
+                }
                 if bounded_any {
                     let prev = self.facts.values.get(&local.id).copied();
                     let high = prev.map_or(i128::from(i64::MAX), |iv| iv.high);
@@ -1335,16 +1527,17 @@ impl<'a> Walk<'a, '_> {
                         self.facts.values.insert(local.id, Interval::new(0, high));
                     }
                 }
-            } else if local.mutable
-                && self.facts.tracked.contains(&local.id)
-                && self.allow_inductive
-            {
-                for array in self.candidate_arrays() {
-                    if !self.refuted.contains(&(local.id, array.clone()))
-                        && self.expr_in_bounds(value, &array, 0)
-                    {
-                        self.facts.bounded.push((local.id, array));
-                        self.used_inductive = true;
+            } else if local.mutable && self.facts.tracked.contains(&local.id) {
+                let mut_state = self.eval_mut_local_state(value);
+                self.mut_locals.insert(local.id, mut_state);
+                if self.allow_inductive {
+                    for array in self.candidate_arrays() {
+                        if !self.refuted.contains(&(local.id, array.clone()))
+                            && self.expr_in_bounds(value, &array, 0)
+                        {
+                            self.facts.bounded.push((local.id, array));
+                            self.used_inductive = true;
+                        }
                     }
                 }
             }
@@ -1420,12 +1613,40 @@ impl<'a> Walk<'a, '_> {
     }
 }
 
-/// What two alternatives leave of the windows and floors: live where both are, with the smaller
-/// slack.
+/// What two alternatives leave of the windows, floors, and mutable local facts: live where both
+/// are, with the smaller slack and intersected bounds.
 fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
     let Some(merged) = merged else {
         return state;
     };
+    let mut mut_locals = BTreeMap::new();
+    for (id, left) in merged.mut_locals {
+        if let Some(right) = state.mut_locals.get(&id) {
+            let is_zero = left.is_zero && right.is_zero;
+            let ge_one = left.ge_one && right.ge_one;
+            let le_arrays: BTreeSet<Target> = left
+                .le_arrays
+                .intersection(&right.le_arrays)
+                .cloned()
+                .collect();
+            let lt_arrays: BTreeSet<Target> = left
+                .lt_arrays
+                .intersection(&right.lt_arrays)
+                .cloned()
+                .collect();
+            if is_zero || ge_one || !le_arrays.is_empty() || !lt_arrays.is_empty() {
+                mut_locals.insert(
+                    id,
+                    MutLocalState {
+                        is_zero,
+                        ge_one,
+                        le_arrays,
+                        lt_arrays,
+                    },
+                );
+            }
+        }
+    }
     FlowState {
         windows: merged
             .windows
@@ -1441,6 +1662,211 @@ fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
             .zip(state.floors)
             .map(|(live, other_live)| live && other_live)
             .collect(),
+        mut_locals,
+    }
+}
+
+/// Recognizes a monobound binary search loop `while rem > C do ...` (`C >= 1`, or `rem >= C` with
+/// `C >= 2`) whose body computes `half = rem >>> 1` (or `rem / 2`), `mid = base + half`, updates
+/// `base` only to `mid` (or `base`) after `mid` is bound, and ends with the unique assignment
+/// `rem = rem - half` without any `continue` that could skip it (PR45).
+fn match_monobound_while(
+    facts: &RangeFacts,
+    condition: &TypedExpr,
+    body: &TypedExpr,
+) -> Option<MonoboundPattern> {
+    if !assigned_locals(condition).is_empty() || has_continue_outside_lambda(body) {
+        return None;
+    }
+    let TypedExprKind::Block { bindings, result } = &body.kind else {
+        return None;
+    };
+    let mut stmts: Vec<(Option<&Local>, &TypedExpr)> = bindings
+        .iter()
+        .map(|(local, value)| (Some(local), value))
+        .collect();
+    if !matches!(result.kind, TypedExprKind::Unit) {
+        stmts.push((None, result.as_ref()));
+    }
+    if stmts.len() < 3 {
+        return None;
+    }
+    let last_idx = stmts.len() - 1;
+    let last_expr = unwrap_unit_stmt(stmts[last_idx].1);
+    let TypedExprKind::Assign(rem_target, rem_rhs) = &last_expr.kind else {
+        return None;
+    };
+    let rem = index_local(rem_target)?;
+    if !facts.tracked.contains(&rem) || facts.fixed.contains(&rem) {
+        return None;
+    }
+    let comparisons = extract_condition_comparisons(condition, true);
+    let rem_ge_two = comparisons.iter().any(|&(op, lhs, rhs)| match op {
+        BinaryOp::Greater => {
+            index_local(lhs) == Some(rem) && offset_literal(rhs).is_some_and(|c| c >= 1)
+        }
+        BinaryOp::GreaterEqual => {
+            index_local(lhs) == Some(rem) && offset_literal(rhs).is_some_and(|c| c >= 2)
+        }
+        BinaryOp::Less => {
+            index_local(rhs) == Some(rem) && offset_literal(lhs).is_some_and(|c| c >= 1)
+        }
+        BinaryOp::LessEqual => {
+            index_local(rhs) == Some(rem) && offset_literal(lhs).is_some_and(|c| c >= 2)
+        }
+        _ => false,
+    });
+    if !rem_ge_two || count_local_assigns(body, rem) != 1 {
+        return None;
+    }
+    let TypedExprKind::Binary(BinaryOp::Subtract, sub_l, sub_r) = &rem_rhs.kind else {
+        return None;
+    };
+    if index_local(sub_l) != Some(rem) {
+        return None;
+    }
+    let half = index_local(sub_r)?;
+    if !facts.fixed.contains(&half) {
+        return None;
+    }
+    let idx_half = (0..last_idx).find(|&i| {
+        stmts[i]
+            .0
+            .is_some_and(|local| local.id == half && is_half_of_rem(stmts[i].1, rem))
+    })?;
+    for idx_mid in (idx_half + 1)..last_idx {
+        let (Some(mid_local), mid_expr) = stmts[idx_mid] else {
+            continue;
+        };
+        let mid = mid_local.id;
+        if mid_local.ty != Type::I64 || !facts.fixed.contains(&mid) || mid_expr.ty != Type::I64 {
+            continue;
+        }
+        let TypedExprKind::Binary(BinaryOp::Add, add_l, add_r) = &mid_expr.kind else {
+            continue;
+        };
+        let base = match (index_local(add_l), index_local(add_r)) {
+            (Some(b), Some(h)) if h == half => b,
+            (Some(h), Some(b)) if h == half => b,
+            _ => continue,
+        };
+        if base == rem || !facts.tracked.contains(&base) || facts.fixed.contains(&base) {
+            continue;
+        }
+        if stmts[..=idx_mid]
+            .iter()
+            .any(|(_, expr)| count_local_assigns(expr, base) != 0)
+        {
+            continue;
+        }
+        if stmts[(idx_mid + 1)..last_idx]
+            .iter()
+            .all(|(_, expr)| all_base_writes_are_mid(expr, mid, base, rem))
+        {
+            return Some(MonoboundPattern { base, rem, mid });
+        }
+    }
+    None
+}
+
+fn unwrap_unit_stmt(mut expr: &TypedExpr) -> &TypedExpr {
+    while let TypedExprKind::Block { bindings, result } = &expr.kind {
+        if bindings.len() == 1 && matches!(result.kind, TypedExprKind::Unit) {
+            expr = &bindings[0].1;
+        } else {
+            break;
+        }
+    }
+    expr
+}
+
+fn is_half_of_rem(expr: &TypedExpr, rem: usize) -> bool {
+    if expr.ty != Type::I64 {
+        return false;
+    }
+    match &expr.kind {
+        TypedExprKind::Binary(BinaryOp::ShiftRight | BinaryOp::ShiftRightUnsigned, lhs, rhs) => {
+            index_local(lhs) == Some(rem) && matches!(rhs.kind, TypedExprKind::Int(1))
+        }
+        TypedExprKind::Binary(BinaryOp::Divide, lhs, rhs) => {
+            index_local(lhs) == Some(rem) && offset_literal(rhs) == Some(2)
+        }
+        _ => false,
+    }
+}
+
+fn has_continue_outside_lambda(expr: &TypedExpr) -> bool {
+    let mut work = vec![expr];
+    while let Some(node) = work.pop() {
+        match &node.kind {
+            TypedExprKind::Lambda(..) => continue,
+            TypedExprKind::Continue => return true,
+            _ => {}
+        }
+        work.extend(node.children());
+    }
+    false
+}
+
+fn count_local_assigns(expr: &TypedExpr, target_id: usize) -> usize {
+    let mut count = 0;
+    let mut work = vec![expr];
+    while let Some(node) = work.pop() {
+        match &node.kind {
+            TypedExprKind::Lambda(..) => continue,
+            TypedExprKind::Assign(target, _) if matches!(target.kind, TypedExprKind::Local(id) if id == target_id) =>
+            {
+                count += 1;
+            }
+            _ => {}
+        }
+        work.extend(node.children());
+    }
+    count
+}
+
+fn all_base_writes_are_mid(expr: &TypedExpr, mid: usize, base: usize, rem: usize) -> bool {
+    let mut work = vec![expr];
+    while let Some(node) = work.pop() {
+        match &node.kind {
+            TypedExprKind::Lambda(..) => continue,
+            TypedExprKind::Assign(target, rhs)
+                if matches!(target.kind, TypedExprKind::Local(id) if id == base)
+                    && !rhs_is_mid_or_base(rhs, mid, base, rem) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        work.extend(node.children());
+    }
+    true
+}
+
+fn rhs_is_mid_or_base(expr: &TypedExpr, mid: usize, base: usize, rem: usize) -> bool {
+    if expr.ty != Type::I64 {
+        return false;
+    }
+    match &expr.kind {
+        TypedExprKind::Local(id) => *id == mid || *id == base,
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let assigned = assigned_locals(condition);
+            !assigned.contains(&base)
+                && !assigned.contains(&rem)
+                && rhs_is_mid_or_base(then_branch, mid, base, rem)
+                && rhs_is_mid_or_base(else_branch, mid, base, rem)
+        }
+        TypedExprKind::Block { bindings, result } => {
+            bindings.iter().all(|(_, v)| {
+                let assigned = assigned_locals(v);
+                !assigned.contains(&base) && !assigned.contains(&rem)
+            }) && rhs_is_mid_or_base(result, mid, base, rem)
+        }
+        _ => false,
     }
 }
 
