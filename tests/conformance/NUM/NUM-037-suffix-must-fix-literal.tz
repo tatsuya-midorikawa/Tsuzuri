@@ -1,8 +1,10 @@
 def big :: i64 -> i64 = \a -> a
+def money :: d64 -> d64 = \a -> a
 
-test "i64" = Test.equal (ref 3000000000) (ref (big 3000000000i64))
-test "i8 wraps" = Test.equal (ref (-128)) (ref (127i8 + 1i8))
-test "i32u is unsigned" = Test.equal (ref 4294967295i32u) (ref (0i32u - 1i32u))
+test "i64" = Test.equal (ref 3000000000il) (ref (big 3000000000i64))
+test "i8 wraps" = Test.equal (ref (-128y)) (ref (127y + 1i8))
+test "i32u is unsigned" = Test.equal (ref 4294967295u) (ref (0i32u - 1u))
+test "d64 short and type-name suffixes match" = Test.equal (ref 1200m) (ref (money 1200d64))
 
 // rule: NUM-037
-// expect: tests-pass 3
+// expect: tests-pass 4

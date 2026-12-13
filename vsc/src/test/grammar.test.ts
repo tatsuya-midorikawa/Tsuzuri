@@ -70,10 +70,15 @@ test('TextMate grammar tokenizes namespaces, using, error handling, attributes, 
 		for (const attribute of ['@checked', '@literal']) {
 			assert.ok(scopes(`${attribute} def x :: i32 = 1`, attribute).includes('storage.modifier.attribute.tsuzuri'), attribute);
 		}
-		const literals = 'let a = [86y; 86uy; 86s; 86us; 86u; 86l; 86ul; 86L; 86UL; 99I; 4.14hf; 4.14f; 4.14F; 0.5hm; 0.5m; 0.5M; 1r64; 0.25r128]';
-		for (const literal of literals.slice(9, -1).split('; ')) {
-			const token = grammar.tokenizeLine(literals, INITIAL).tokens.find(candidate => literals.slice(candidate.startIndex, candidate.endIndex) === literal);
+		const literals = 'let a = [127y, 255uy, 1000s, 1000us, 1200i, 1200u, 1200il, 1200ul, 1200q, 1200iq, 1200uq, 99n, 99I, 1.5hf, 1.5f, 1.5lf, 1.5qf, 1200hm, 1200m, 1200qm, 0.1r, 0.1qr, 12.50fx, 1200fx2, 12.50qfx, 1200qfx4, 0xFFf, 0xFFuy, 0xFFil, 0xFFn, 0xFFbyte, 127sbyte, 255ubyte, 255byte, 1r64, 0.25r128]';
+		const literalTokens = grammar.tokenizeLine(literals, INITIAL).tokens;
+		for (const literal of literals.slice(9, -1).split(', ')) {
+			const token = literalTokens.find(candidate => literals.slice(candidate.startIndex, candidate.endIndex) === literal);
 			assert.ok(token?.scopes.includes('constant.numeric.tsuzuri'), literal);
+		}
+		for (const retired of ['86l', '86L', '86UL', '4.14F', '0.5M']) {
+			const retiredLine = `let x = ${retired}`;
+			assert.ok(!grammar.tokenizeLine(retiredLine, INITIAL).tokens.some(candidate => candidate.scopes.includes('constant.numeric.tsuzuri')), retired);
 		}
 		assert.ok(scopes('let b = \'a\'B', '\'a\'B').includes('string.quoted.single.tsuzuri'));
 		assert.ok(scopes('let s = "test"B', '"test"B').includes('string.quoted.double.tsuzuri'));
