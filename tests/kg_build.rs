@@ -601,21 +601,137 @@ fn test_run_and_build_create_the_kg() {
         )],
     );
     let kg = root.join("target/tz/kg");
+    // `test` defaults to `-O0` and creates the KG; `test -O3` skips it by default.
     let output = tsuzuri(&root, &["test", "."], &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(kg.join("tests.jsonl").is_file());
     std::fs::remove_dir_all(&kg).unwrap();
+    let output = tsuzuri(&root, &["test", ".", "-O3"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!kg.exists());
+
+    // `-O0` `build` and `run` create the KG by default (with parallel KG publish on `build -O0`).
+    let output = tsuzuri(
+        &root,
+        &["build", ".", "-O0", "--emit", "llvm", "-o", "out-o0.ll"],
+        &[],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(kg.join("nodes.jsonl").is_file());
+    assert!(tsuzuri(&root, &["kg", "verify", "."], &[]).status.success());
+    std::fs::remove_dir_all(&kg).unwrap();
+
+    let output = tsuzuri(&root, &["run", ".", "-O0"], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(kg.join("nodes.jsonl").is_file());
+    std::fs::remove_dir_all(&kg).unwrap();
+
+    // Optimized `build` (`-O3` default, `-O1`, `-O2`, `-Os`, `-Oz`) and `run` (`-O3` default)
+    // skip KG generation unless `--kg` or `TSUZURI_KG=1` is passed (PB41).
+    for opt in [
+        &[][..],
+        &["-O1"][..],
+        &["-O2"][..],
+        &["-Os"][..],
+        &["-Oz"][..],
+    ] {
+        let mut args = vec!["build", ".", "--emit", "llvm", "-o", "out.ll"];
+        args.extend_from_slice(opt);
+        let output = tsuzuri(&root, &args, &[]);
+        assert!(output.status.success(), "{opt:?}: {}", stderr(&output));
+        assert!(!kg.exists(), "unexpected KG for {opt:?}");
+    }
+    let output = tsuzuri(&root, &["run", "."], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!kg.exists());
+
+    // Explicit `--kg` and `TSUZURI_KG=1` still force KG generation at `-O3`.
+    let output = tsuzuri(
+        &root,
+        &["build", ".", "--kg", "--emit", "llvm", "-o", "out.ll"],
+        &[],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(kg.join("nodes.jsonl").is_file());
+    std::fs::remove_dir_all(&kg).unwrap();
+
+    let output = tsuzuri(
+        &root,
+        &["build", ".", "--emit", "llvm", "-o", "out.ll"],
+        &[("TSUZURI_KG", "1")],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(kg.join("nodes.jsonl").is_file());
+    std::fs::remove_dir_all(&kg).unwrap();
+
+    // After a default `-O3` build (no KG written yet), `kg brief` auto-refreshes via `Refresh::Auto`.
     let output = tsuzuri(
         &root,
         &["build", ".", "--emit", "llvm", "-o", "out.ll"],
         &[],
     );
     assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!kg.exists());
+    let no_refresh = tsuzuri(&root, &["kg", "brief", "--project", "--no-refresh"], &[]);
+    assert_eq!(no_refresh.status.code(), Some(1));
+    assert!(
+        stderr(&no_refresh).contains("E2009"),
+        "{}",
+        stderr(&no_refresh)
+    );
+    let refreshed = tsuzuri(&root, &["kg", "show", "Main.double"], &[]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    assert!(
+        String::from_utf8_lossy(&refreshed.stdout).contains("double"),
+        "{}",
+        String::from_utf8_lossy(&refreshed.stdout)
+    );
     assert!(kg.join("nodes.jsonl").is_file());
-    std::fs::remove_dir_all(&kg).unwrap();
-    let output = tsuzuri(&root, &["run", "."], &[]);
+}
+
+#[test]
+fn parallel_debug_build_kg_publish_keeps_time_passes_non_overlapping() {
+    let root = shop("pb41-parallel-timings");
+    let exe_name = if cfg!(windows) { "shop.exe" } else { "shop" };
+    let exe_path = root.join(exe_name);
+    let output = tsuzuri(
+        &root,
+        &[
+            "build",
+            ".",
+            "-O0",
+            "--no-cache",
+            "-o",
+            exe_path.to_str().unwrap(),
+        ],
+        &[("TSUZURI_TIME_PASSES", "1"), ("TSUZURI_THREADS", "4")],
+    );
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(kg.join("nodes.jsonl").is_file());
+    let text = stderr(&output);
+    let report_line = text
+        .lines()
+        .rfind(|line| line.starts_with("{\"time_passes\":1,"))
+        .expect("missing time_passes report");
+    let report: serde_json::Value = serde_json::from_str(report_line).unwrap();
+    let phases = report["phases"].as_array().unwrap();
+    let sum: f64 = phases
+        .iter()
+        .map(|phase| phase["ms"].as_f64().unwrap())
+        .sum();
+    let total = report["total_ms"].as_f64().unwrap();
+    assert!(
+        sum <= total + 0.0005 * (phases.len() + 1) as f64,
+        "overlapping phases: sum={sum} > total={total}: {report_line}"
+    );
+    assert!(
+        !phases
+            .iter()
+            .any(|phase| phase["name"].as_str().unwrap() == "kg-publish"),
+        "background kg-publish must be suppressed from main phase table: {report_line}"
+    );
+    assert!(root.join("target/tz/kg/nodes.jsonl").is_file());
+    let verify = tsuzuri(&root, &["kg", "verify", "."], &[]);
+    assert!(verify.status.success(), "{}", stderr(&verify));
 }
 
 /// The facts of a module are read from its own file (G28): every row of every facts file is found
