@@ -63,33 +63,6 @@ impl Parser<'_> {
         });
     }
 
-    /// A numeric literal with a short suffix (`86uy`): the type name says the same.
-    #[inline(never)]
-    pub(super) fn record_short_suffix(&mut self, span: Span) {
-        let Some(text) = self.source.get(span.start..span.end) else {
-            return;
-        };
-        let suffix = crate::lexer::numeric_suffix(text);
-        let Some(name) = crate::numeric::short_suffix_type(suffix) else {
-            return;
-        };
-        let digits = &text[..text.len() - suffix.len()];
-        self.push_noncanonical(Noncanonical {
-            kind: NoncanonicalKind::ShortSuffix,
-            span,
-            spelling: text.to_owned(),
-            canonical: format!("{digits}{name}"),
-            level: FixLevel::Certain,
-            edits: vec![TextEdit {
-                span: Span {
-                    start: span.end - suffix.len(),
-                    ..span
-                },
-                text: name.into(),
-            }],
-        });
-    }
-
     /// `&x`, `&mut x`, `*r` or `**r`, whose operand `value` the prefix parsed; `term` is the
     /// argument position (`f &x y`). `mutable` ends at the `mut` of `&mut`.
     #[inline(never)]

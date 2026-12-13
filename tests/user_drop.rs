@@ -376,7 +376,7 @@ fn use_bindings_require_drop_values() {
         "'use' needs a value whose type implements Drop; i64 does not, so bind it with 'let'",
     );
     rejects(
-        "def keep :: 'a -> unit\nfn keep value =\n    use _held = value\n    ()\nexport def call :: unit\nfn call = keep 1l\n",
+        "def keep :: 'a -> unit\nfn keep value =\n    use _held = value\n    ()\nexport def call :: unit\nfn call = keep 1il\n",
         "E1005",
         "no instance for Drop<i64>",
     );

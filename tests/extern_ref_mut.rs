@@ -135,10 +135,10 @@ extern "MakeHwnd" def make_hwnd :: unit -> Hwnd
 
 def main :: unit -> i32 = \() ->
     let h = make_hwnd ()
-    let mut u: [i16u] = [0i16u, 0i16u]
-    let d: [i32u] = [1i32u]
-    let mut b: [ubyte] = [0ubyte, 0ubyte]
-    fill_raw 2i32 (ref mut b)
+    let mut u: [i16u] = [0us, 0us]
+    let d: [i32u] = [1u]
+    let mut b: [ubyte] = [0uy, 0uy]
+    fill_raw 2i (ref mut b)
     get_text (ref h) (ref mut u) + read_u (ref h) (ref d)
 "#;
     let formatted = format_source("Main.tz", source, SourceKind::Code).expect("formats cleanly");

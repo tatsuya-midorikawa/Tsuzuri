@@ -31,24 +31,51 @@ fn entry_type(source: &str) -> Type {
 
 #[test]
 fn literal_suffixes_and_defaults_follow_the_spec() {
+    let fix = |bits, scale| Type::FixedPoint(bits, Box::new(Type::Length(scale)));
     for (source, ty) in [
         ("86y", Type::Integer(8, true)),
         ("86uy", Type::Integer(8, false)),
         ("86s", Type::Integer(16, true)),
         ("86us", Type::Integer(16, false)),
         ("86", Type::Integer(32, true)),
+        ("86i", Type::Integer(32, true)),
         ("86u", Type::Integer(32, false)),
-        ("86l", Type::Integer(64, true)),
+        ("86il", Type::Integer(64, true)),
         ("86ul", Type::Integer(64, false)),
-        ("86L", Type::Integer(128, true)),
-        ("86UL", Type::Integer(128, false)),
+        ("86q", Type::Integer(128, true)),
+        ("86iq", Type::Integer(128, true)),
+        ("86uq", Type::Integer(128, false)),
+        ("0x10il", Type::Integer(64, true)),
+        ("0b101uy", Type::Integer(8, false)),
         ("4.14hf", Type::Binary(16)),
         ("4.14f", Type::Binary(32)),
         ("4.14", Type::Binary(64)),
-        ("4.14F", Type::Binary(128)),
+        ("4.14lf", Type::Binary(64)),
+        ("4.14qf", Type::Binary(128)),
         ("0.7833hm", Type::Decimal(32)),
         ("0.7833m", Type::Decimal(64)),
-        ("0.7833M", Type::Decimal(128)),
+        ("0.7833qm", Type::Decimal(128)),
+        ("0.5r", Type::Rational(64)),
+        ("0.5qr", Type::Rational(128)),
+        ("-0.5r", Type::Rational(64)),
+        ("12.50fx", fix(64, 2)),
+        ("-12.50fx", fix(64, 2)),
+        ("-92233720368547758.08fx", fix(64, 2)),
+        ("1200fx", fix(64, 0)),
+        ("1200fx2", fix(64, 2)),
+        ("1.2e-3fx", fix(64, 4)),
+        ("12.50qfx", fix(128, 2)),
+        ("1qfx38", fix(128, 38)),
+        (
+            "const C: fix64<2> = 12.50fx\nconst D: fix64<2> = -2.50fx\nC + D",
+            fix(64, 2),
+        ),
+        // Type-name suffixes and `I` coexist with short suffixes.
+        ("1200d64", Type::Decimal(64)),
+        ("86i8u", Type::Integer(8, false)),
+        ("86ubyte", Type::Integer(8, false)),
+        ("86sbyte", Type::Integer(8, true)),
+        ("99n == 99I", Type::Bool),
         ("'a'B", Type::Integer(8, false)),
         ("let x: byte = 1\nx", Type::Integer(8, false)),
         ("let x: sbyte = 1\nx", Type::Integer(8, true)),
@@ -63,10 +90,36 @@ fn literal_suffixes_and_defaults_follow_the_spec() {
     accepts(
         "let bytes: [i8u] = \"ab\"B\nlet scalars: [utf8char] = u8\"é\"B\nbytes.length + scalars.length",
     );
+    accepts("let x = 12.50fx\nmatch x with | 12.50fx -> 1 | -12.50fx -> 2 | _ -> 0");
     // A literal outside i32 needs a suffix or a wider use.
     rejects("let big = 3000000000\nbig", "E1009");
     entry_type("let big = 3000000000\nlet wide: i64 = big\nwide");
-    for source in ["0x10hf", "0b1m", "1.5I", "'é'B", "\"é\"B", "$\"x\"B"] {
+    rejects("0.125fx2", "E1003");
+    rejects("-0.125fx2", "E1003");
+    for source in ["12fx19", "12qfx39", "0.1234567890123456789fx"] {
+        assert_eq!(
+            tsuzuri::parser::parse(source).unwrap_err().code,
+            "E1003",
+            "{source}"
+        );
+    }
+    for (legacy, hint) in [
+        ("86l", "'il'"),
+        ("86L", "'q'"),
+        ("86UL", "'uq'"),
+        ("1.5F", "'qf'"),
+        ("1.5M", "'qm'"),
+    ] {
+        let err = tsuzuri::parser::parse(legacy).unwrap_err();
+        assert_eq!(err.code, "E0001", "{legacy}");
+        assert!(
+            err.into_data().help.as_deref().unwrap_or("").contains(hint),
+            "{legacy}"
+        );
+    }
+    for source in [
+        "0x10hf", "0b1m", "0x10fx", "0b10fx", "1.5n", "1.5I", "'é'B", "\"é\"B", "$\"x\"B",
+    ] {
         assert_eq!(
             tsuzuri::parser::parse(source).unwrap_err().code,
             "E0001",
@@ -260,7 +313,7 @@ fn std_higher_order_functions_take_the_callback_first() {
         accepts(source);
     }
     // A temporary passed where a shared reference is expected lives until the call returns.
-    let ir = accepts("Array.sum (Array.map (\\x -> x + 1) (ref [1l, 2]))");
+    let ir = accepts("Array.sum (Array.map (\\x -> x + 1) (ref [1il, 2]))");
     assert!(ir.contains("@tz.fn.Array.sum"), "{ir}");
     rejects(
         "let values = [1, 2]\nlet first = Array.try_findr (\\x -> deref x > 0) (Array.copy (ref values))\n0",

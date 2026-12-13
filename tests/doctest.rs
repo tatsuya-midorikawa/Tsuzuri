@@ -402,7 +402,8 @@ fn examples_obey_the_capability_policy_of_their_package() {
 
 #[test]
 fn examples_reject_noncanonical_spellings() {
-    let source = "/// One.\n///\n/// ```tsuzuri\n/// let _x = 1l\n/// ```\ndef one :: i64 = 1\n";
+    let source =
+        "/// One.\n///\n/// ```tsuzuri\n/// let _f = x -> x\n/// ```\ndef one :: i64 = 1\n";
     let package = Package::new("noncanonical", &[("Lib.tz", source)]);
     let output = tsuzuri(&["test", "--doc", package.path()], &package.cache(), &[]);
     assert_eq!(output.status.code(), Some(1));

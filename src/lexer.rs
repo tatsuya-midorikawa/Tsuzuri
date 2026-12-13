@@ -22,9 +22,9 @@ fn reserved_in(word: &str, edition: Edition, gated: &[(&str, Edition)]) -> bool 
 /// none, since `f` is a hexadecimal digit.
 pub(crate) fn numeric_suffix(text: &str) -> &str {
     let bytes = text.as_bytes();
-    let (radix, mut at) = if text.starts_with("0x") {
+    let (radix, mut at) = if text.starts_with("0x") || text.starts_with("0X") {
         (16, 2)
-    } else if text.starts_with("0b") {
+    } else if text.starts_with("0b") || text.starts_with("0B") {
         (2, 2)
     } else {
         (10, 0)
@@ -788,15 +788,103 @@ impl Lexer<'_> {
         }
         let suffix = &self.source[suffix_start..self.position];
         let digits = self.source[start..suffix_start].replace('_', "");
-        if suffix == "I" {
+        if suffix == "n" || suffix == "I" {
             if float {
                 return Err(Diagnostic::of(
                     DiagnosticKind::BigintSuffixWithFraction,
-                    "the 'I' suffix makes a bigint, which has no fraction or exponent",
+                    format!(
+                        "the '{suffix}' suffix makes a bigint, which has no fraction or exponent"
+                    ),
                     Span::new(start, self.position),
                 ));
             }
             return Ok(TokenKind::BigInteger(digits));
+        }
+        if radix == 16
+            && digits.len() > 3
+            && digits.ends_with(['f', 'F'])
+            && suffix
+                .strip_prefix('x')
+                .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::FloatSuffixOnHexOrBinaryLiteral,
+                "a hexadecimal or binary literal takes an integer suffix, not a floating-point one",
+                Span::new(start, self.position),
+            ));
+        }
+        if let Some((bits, scale_digits)) = suffix
+            .strip_prefix("fx")
+            .map(|rest| (64u16, rest))
+            .or_else(|| suffix.strip_prefix("qfx").map(|rest| (128u16, rest)))
+            .filter(|(_, rest)| rest.bytes().all(|b| b.is_ascii_digit()))
+        {
+            if radix != 10 {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FloatSuffixOnHexOrBinaryLiteral,
+                    "a hexadecimal or binary literal takes an integer suffix, not a floating-point one",
+                    Span::new(start, self.position),
+                ));
+            }
+            let max_scale = crate::numeric::fixed_point_max_scale(bits);
+            let scale_out_of_range = || {
+                Diagnostic::of(
+                    DiagnosticKind::FixedPointScaleOutOfRange,
+                    format!(
+                        "fixed-point literal scale is outside 0..={max_scale} for fix{bits}<S>"
+                    ),
+                    Span::new(start, self.position),
+                )
+            };
+            let scale = if !scale_digits.is_empty() {
+                let explicit = scale_digits
+                    .parse::<u64>()
+                    .map_err(|_| scale_out_of_range())?;
+                if explicit > max_scale {
+                    return Err(scale_out_of_range());
+                }
+                explicit
+            } else {
+                let (mantissa, exp_str) = digits
+                    .split_once(['e', 'E'])
+                    .unwrap_or((digits.as_str(), "0"));
+                let frac_len = mantissa
+                    .split_once('.')
+                    .map_or(0i64, |(_, f)| f.len() as i64);
+                let implied = match exp_str.parse::<i64>() {
+                    Ok(exp) => frac_len
+                        .checked_sub(exp)
+                        .ok_or_else(scale_out_of_range)?
+                        .max(0) as u64,
+                    Err(_) if exp_str.starts_with('-') => return Err(scale_out_of_range()),
+                    Err(_) => 0,
+                };
+                if implied > max_scale {
+                    return Err(scale_out_of_range());
+                }
+                implied
+            };
+            return Ok(TokenKind::Float(format!("{digits}fix{bits}_{scale}")));
+        }
+        let legacy_help = match suffix {
+            "l" => Some("use 'il' (or 'i64') for a 64-bit signed integer literal"),
+            "L" => Some("use 'q' (or 'i128') for a 128-bit signed integer literal"),
+            "UL" => Some("use 'uq' (or 'i128u') for a 128-bit unsigned integer literal"),
+            "F" => Some(
+                "use 'qf' (or 'f128') for a 128-bit binary float, or 'f' (or 'f32') for a 32-bit float",
+            ),
+            "M" => Some(
+                "use 'qm' (or 'd128') for a 128-bit decimal float, or 'm' (or 'd64') for a 64-bit decimal",
+            ),
+            _ => None,
+        };
+        if let Some(help) = legacy_help {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidNumericLiteral,
+                format!("numeric suffix '{suffix}' is not supported"),
+                Span::new(start, self.position),
+            )
+            .with_help(help));
         }
         let name = if suffix.is_empty() {
             ""
@@ -1589,35 +1677,46 @@ mod tests {
 
     #[test]
     fn lexes_short_suffixes_and_byte_literals() {
-        let tokens = lex("86y 86uy 86s 86us 86u 86l 86ul 86L 86UL 99I 4.14hf 4.14f 4.14F 0.5hm 0.5m 0.5M 'a'B \"ab\"B u8\"é\"B").unwrap();
-        let names: Vec<_> = tokens
-            .iter()
-            .take(9)
-            .map(|token| token.kind.clone())
-            .collect();
+        let tokens = lex("86y 86uy 86s 86us 86i 86u 86il 86ul 86q 86iq 86uq 99n 99I \
+             4.14hf 4.14f 4.14lf 4.14qf 0.5hm 0.5m 0.5qm 3r 3qr \
+             12.50fx 1200fx2 1.2e-3fx 12.50qfx 1qfx38 \
+             'a'B \"ab\"B u8\"é\"B")
+        .unwrap();
+        let ints: Vec<_> = tokens[0..11].iter().map(|t| t.kind.clone()).collect();
         assert_eq!(
-            names,
+            ints,
             [
-                "86i8", "86i8u", "86i16", "86i16u", "86i32u", "86i64", "86i64u", "86i128",
-                "86i128u",
+                "86i8", "86i8u", "86i16", "86i16u", "86i32", "86i32u", "86i64", "86i64u", "86i128",
+                "86i128", "86i128u",
             ]
             .map(|text| TokenKind::Integer(text.into()))
         );
-        assert_eq!(tokens[9].kind, TokenKind::BigInteger("99".into()));
-        let floats: Vec<_> = tokens[10..16]
-            .iter()
-            .map(|token| token.kind.clone())
-            .collect();
+        assert_eq!(tokens[11].kind, TokenKind::BigInteger("99".into()));
+        assert_eq!(tokens[12].kind, TokenKind::BigInteger("99".into()));
+        let floats: Vec<_> = tokens[13..27].iter().map(|t| t.kind.clone()).collect();
         assert_eq!(
             floats,
             [
-                "4.14f16", "4.14f32", "4.14f128", "0.5d32", "0.5d64", "0.5d128"
+                "4.14f16",
+                "4.14f32",
+                "4.14f64",
+                "4.14f128",
+                "0.5d32",
+                "0.5d64",
+                "0.5d128",
+                "3r64",
+                "3r128",
+                "12.50fix64_2",
+                "1200fix64_2",
+                "1.2e-3fix64_4",
+                "12.50fix128_2",
+                "1fix128_38",
             ]
             .map(|text| TokenKind::Float(text.into()))
         );
-        assert_eq!(tokens[16].kind, TokenKind::Integer("97i8u".into()));
-        assert_eq!(tokens[17].kind, TokenKind::ByteString(Box::from(*b"ab")));
-        assert_eq!(tokens[18].kind, TokenKind::ScalarString(Box::from([0xE9])));
+        assert_eq!(tokens[27].kind, TokenKind::Integer("97i8u".into()));
+        assert_eq!(tokens[28].kind, TokenKind::ByteString(Box::from(*b"ab")));
+        assert_eq!(tokens[29].kind, TokenKind::ScalarString(Box::from([0xE9])));
         assert_eq!(
             lex(r#"'\xff'B "\r\n\x00\xff"B"#).unwrap()[0..2]
                 .iter()
@@ -1628,9 +1727,29 @@ mod tests {
                 TokenKind::ByteString(Box::from([13, 10, 0, 255])),
             ]
         );
+        for (legacy, hint) in [
+            ("86l", "'il'"),
+            ("86L", "'q'"),
+            ("86UL", "'uq'"),
+            ("4.14F", "'qf'"),
+            ("0.5M", "'qm'"),
+        ] {
+            let err = lex(legacy).unwrap_err();
+            assert_eq!(err.code, "E0001", "{legacy}");
+            assert!(
+                err.into_data().help.as_deref().unwrap_or("").contains(hint),
+                "{legacy}"
+            );
+        }
+        assert_eq!(lex("12fx19").unwrap_err().code, "E1003");
+        assert_eq!(lex("12qfx39").unwrap_err().code, "E1003");
         for source in [
             "0x10hf",
             "0b1hm",
+            "0x10fx",
+            "0b10fx",
+            "0x10qfx",
+            "1.5n",
             "1.5I",
             "'é'B",
             "\"é\"B",
@@ -1641,7 +1760,7 @@ mod tests {
             "\"\\x1\"B",
             "\"\\xzz\"B",
         ] {
-            assert!(lex(source).is_err(), "{source}");
+            assert_eq!(lex(source).unwrap_err().code, "E0001", "{source}");
         }
     }
 

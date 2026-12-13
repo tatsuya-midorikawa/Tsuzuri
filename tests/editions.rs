@@ -80,9 +80,12 @@ fn analyze_current_helpers_use_unified_specification() {
         ("Main.tz", "let s = \"hi\"\nLib.measure s + s.length\n"),
     ])
     .unwrap();
-    let err = tsuzuri::analyze_current("let x = 86uy\nx\n").unwrap_err();
+    tsuzuri::analyze_current("let x = 86uy\nx\n").unwrap();
+    let legacy = tsuzuri::analyze_current("let x = 86l\nx\n").unwrap_err();
+    assert_eq!(legacy.code, "E0001");
+    let err = tsuzuri::analyze_current("let x = 1\nlet r = &x\nderef r\n").unwrap_err();
     assert_eq!(err.code, "E0004");
-    assert_eq!(err.message, "'86uy' is not allowed; write '86i8u'");
+    assert_eq!(err.message, "'&' is not allowed; write 'ref'");
 }
 
 #[test]

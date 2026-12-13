@@ -10,23 +10,56 @@ pub const NUMERIC_NAMES: [&str; 22] = [
 ];
 
 /// The short literal suffixes and the type each one names (`86uy` is `86i8u`).
-const SHORT_SUFFIXES: [(&str, &str); 15] = [
+const SHORT_SUFFIXES: [(&str, &str); 20] = [
     ("y", "i8"),
     ("uy", "i8u"),
     ("s", "i16"),
     ("us", "i16u"),
+    ("i", "i32"),
     ("u", "i32u"),
-    ("l", "i64"),
+    ("il", "i64"),
     ("ul", "i64u"),
-    ("L", "i128"),
-    ("UL", "i128u"),
+    ("q", "i128"),
+    ("iq", "i128"),
+    ("uq", "i128u"),
     ("hf", "f16"),
     ("f", "f32"),
-    ("F", "f128"),
+    ("lf", "f64"),
+    ("qf", "f128"),
     ("hm", "d32"),
     ("m", "d64"),
-    ("M", "d128"),
+    ("qm", "d128"),
+    ("r", "r64"),
+    ("qr", "r128"),
 ];
+
+/// Returns the canonical lowercase short suffix when `suffix` is a full type-name suffix or
+/// non-canonical alias (`iq`, `I`), or `None` when `suffix` is already canonical (or `fx`/`qfx`).
+pub fn canonical_short_suffix(suffix: &str) -> Option<&'static str> {
+    Some(match suffix {
+        "i8" | "sbyte" => "y",
+        "i8u" | "ubyte" | "byte" => "uy",
+        "i16" => "s",
+        "i16u" => "us",
+        "i32" => "i",
+        "i32u" => "u",
+        "i64" => "il",
+        "i64u" => "ul",
+        "i128" | "iq" => "q",
+        "i128u" => "uq",
+        "I" => "n",
+        "f16" => "hf",
+        "f32" => "f",
+        "f64" => "lf",
+        "f128" => "qf",
+        "d32" => "hm",
+        "d64" => "m",
+        "d128" => "qm",
+        "r64" => "r",
+        "r128" => "qr",
+        _ => return None,
+    })
+}
 
 pub fn is_numeric_name(name: &str) -> bool {
     NUMERIC_NAMES.contains(&name)
@@ -157,16 +190,13 @@ pub fn fixed_point_literal(
     })
 }
 
-/// The type name that a short suffix such as `uy` stands for (A22: not a type name itself).
-pub(crate) fn short_suffix_type(suffix: &str) -> Option<&'static str> {
-    SHORT_SUFFIXES
-        .iter()
-        .find(|(short, _)| *short == suffix)
-        .map(|(_, name)| *name)
-}
-
 /// The type name of a literal suffix: a numeric type name or a short suffix such as `uy`.
 pub fn suffix_type(suffix: &str) -> Option<&'static str> {
+    match suffix {
+        "sbyte" => return Some("i8"),
+        "ubyte" | "byte" => return Some("i8u"),
+        _ => {}
+    }
     NUMERIC_NAMES
         .iter()
         .copied()
@@ -202,11 +232,36 @@ pub fn primitive(name: &str) -> Option<Type> {
         _ if name.starts_with('r') && is_numeric_name(name) => {
             Type::Rational(name[1..].parse().unwrap())
         }
+        _ if name.starts_with("fix64_") || name.starts_with("fix128_") => {
+            let (bits, rest) = if let Some(rest) = name.strip_prefix("fix64_") {
+                (64, rest)
+            } else {
+                (128, &name["fix128_".len()..])
+            };
+            if rest.is_empty() || (rest != "0" && rest.starts_with('0')) {
+                return None;
+            }
+            let scale: u64 = rest.parse().ok()?;
+            if scale > fixed_point_max_scale(bits) {
+                return None;
+            }
+            Type::FixedPoint(bits, Box::new(Type::Length(scale)))
+        }
         _ => return crate::simd::SimdType::named(name).map(Type::Simd),
     })
 }
 
 pub fn literal_parts(text: &str) -> (&str, Option<&str>) {
+    if !text.starts_with("0x") && !text.starts_with("0X") {
+        for prefix in ["fix64_", "fix128_"] {
+            if let Some(pos) = text.rfind(prefix) {
+                let scale_part = &text[pos + prefix.len()..];
+                if !scale_part.is_empty() && scale_part.bytes().all(|b| b.is_ascii_digit()) {
+                    return (&text[..pos], Some(&text[pos..]));
+                }
+            }
+        }
+    }
     for name in NUMERIC_NAMES {
         if text.starts_with("0x") && name.starts_with(['f', 'd', 'r']) {
             continue;

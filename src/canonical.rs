@@ -32,7 +32,6 @@ fn diagnostic_kind(kind: NoncanonicalKind, rejected: bool) -> DiagnosticKind {
     use NoncanonicalKind as K;
     match (kind, rejected) {
         (K::BareRange, false) => DiagnosticKind::BareRangeInFor,
-        (K::ShortSuffix, false) => DiagnosticKind::ShortLiteralSuffix,
         (K::SymbolicBorrow, false) => DiagnosticKind::SymbolicBorrow,
         (K::SymbolicDeref, false) => DiagnosticKind::SymbolicDeref,
         (K::SymbolicReferenceType, false) => DiagnosticKind::SymbolicReferenceType,
@@ -40,11 +39,11 @@ fn diagnostic_kind(kind: NoncanonicalKind, rejected: bool) -> DiagnosticKind {
         (K::LegacyBareSliceRange, false) => DiagnosticKind::LegacyBareSliceRange,
         (K::BareSliceRangeMeaningChanged, false) => DiagnosticKind::BareSliceRangeMeaningChanged,
         (K::BareRange, true) => DiagnosticKind::BareRangeInForRejected,
-        (K::ShortSuffix, true) => DiagnosticKind::ShortLiteralSuffixRejected,
         (K::SymbolicBorrow, true) => DiagnosticKind::SymbolicBorrowRejected,
         (K::SymbolicDeref, true) => DiagnosticKind::SymbolicDerefRejected,
         (K::SymbolicReferenceType, true) => DiagnosticKind::SymbolicReferenceTypeRejected,
         (K::LegacyLambda, true) => DiagnosticKind::LegacyLambdaRejected,
+        (K::ShortSuffix, _) => unreachable!("ShortSuffix is retired"),
         (K::LegacyBareSliceRange | K::BareSliceRangeMeaningChanged, true) => {
             unreachable!("W1013 slice kinds are never rejected")
         }
@@ -95,17 +94,10 @@ fn help(finding: &Noncanonical) -> String {
 }
 
 fn title(finding: &Noncanonical) -> String {
-    match finding.kind {
-        NoncanonicalKind::ShortSuffix => {
-            let suffix = crate::lexer::numeric_suffix(&finding.spelling);
-            let name = crate::numeric::short_suffix_type(suffix).unwrap_or_default();
-            format!("Replace the suffix '{suffix}' with '{name}'")
-        }
-        _ => format!(
-            "Replace '{}' with '{}'",
-            finding.spelling, finding.canonical
-        ),
-    }
+    format!(
+        "Replace '{}' with '{}'",
+        finding.spelling, finding.canonical
+    )
 }
 
 /// `W1007` for each noncanonical spelling of the root package's sources (`--warn canonical`),
@@ -208,7 +200,6 @@ mod tests {
         }
         for kind in [
             NoncanonicalKind::BareRange,
-            NoncanonicalKind::ShortSuffix,
             NoncanonicalKind::SymbolicBorrow,
             NoncanonicalKind::SymbolicDeref,
             NoncanonicalKind::SymbolicReferenceType,
@@ -239,22 +230,19 @@ mod tests {
     #[test]
     fn messages_follow_the_templates() {
         let finding = Noncanonical {
-            kind: NoncanonicalKind::ShortSuffix,
-            span: Span::new(0, 4),
-            spelling: "86uy".into(),
-            canonical: "86i8u".into(),
+            kind: NoncanonicalKind::SymbolicBorrow,
+            span: Span::new(0, 1),
+            spelling: "&".into(),
+            canonical: "ref".into(),
             level: FixLevel::Certain,
             edits: Vec::new(),
         };
         assert_eq!(
             message(&finding, false),
-            "'86uy' is not canonical; write '86i8u'"
+            "'&' is not canonical; write 'ref'"
         );
-        assert_eq!(
-            message(&finding, true),
-            "'86uy' is not allowed; write '86i8u'"
-        );
-        assert_eq!(title(&finding), "Replace the suffix 'uy' with 'i8u'");
+        assert_eq!(message(&finding, true), "'&' is not allowed; write 'ref'");
+        assert_eq!(title(&finding), "Replace '&' with 'ref'");
         let range = Noncanonical {
             kind: NoncanonicalKind::BareRange,
             spelling: "..".into(),

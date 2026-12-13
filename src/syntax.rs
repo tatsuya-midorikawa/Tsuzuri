@@ -2306,8 +2306,8 @@ impl NoncanonicalKind {
     /// `W1013` by default in Phase 2+).
     pub fn warned_in(self, edition: Edition) -> bool {
         match self {
+            Self::ShortSuffix => false,
             Self::BareRange
-            | Self::ShortSuffix
             | Self::SymbolicBorrow
             | Self::SymbolicDeref
             | Self::SymbolicReferenceType
@@ -2320,9 +2320,9 @@ impl NoncanonicalKind {
     /// Whether `edition` rejects this kind with `E0004`.
     pub fn rejected_in(self, edition: Edition) -> bool {
         match self {
+            Self::ShortSuffix => false,
             Self::BareRange => edition == Edition::E2027,
-            Self::ShortSuffix
-            | Self::SymbolicBorrow
+            Self::SymbolicBorrow
             | Self::SymbolicDeref
             | Self::SymbolicReferenceType
             | Self::LegacyLambda => edition >= Edition::E2027,

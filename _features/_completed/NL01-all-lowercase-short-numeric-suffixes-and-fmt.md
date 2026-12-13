@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | NL02, NL03 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-14（[GUIDE D-71](GUIDE.md#d-71-数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論精度損失検査nl01nl03)。HEAD `83be87df` で確認） |
 | 承認 | 承認済み（2026-12-14、D-71） |
 | 改善する劣位 | 完全型名サフィックス（`1200d64`・`12i64`）は数値部とビット幅の数字が連続して視認性が低く、かつ `E0004` が短縮サフィックスを一律拒否している。また `i32`・`f64`・`r64`・`r128`・`fix64<S>`・`fix128<S>` に短縮サフィックスが存在せず、旧短縮サフィックス（`l`/`L`・`f`/`F`・`m`/`M`・`I`）にはグリフ混同と大小誤認リスクがあった |
@@ -69,7 +69,23 @@
 
 ## 受け入れ条件
 
-- [ ] 全 21 スカラー型＋`fix64<S>`／`fix128<S>` の短縮サフィックス（`y, uy, s, us, i, u, il, ul, q, iq, uq, n, hf, f, lf, qf, hm, m, qm, r, qr, fx, qfx`）が 10進・16進・2進・負数・`const` を含め仕様どおり型付けされる
-- [ ] 完全型名サフィックス（`1200d64`, `86i8u`, `99I` 等）も `E0004` なしで共存受理され、旧 `l`/`L`/`UL`/`F`/`M` は `E0001`＋`help` で拒否される
-- [ ] `tsuzuri fmt` が完全型名サフィックス・`iq`・`I` を正準短縮サフィックスへ決定的に正規化し、全コーパスでべき等性と `ast_fingerprint` 一致を保つ
-- [ ] `suite_frontend` および `suite_tooling`（`diagnostic_kinds`・`formatter`・`canonical_forms`・`editions` を含む）がすべて通過する
+- [x] 全 21 スカラー型＋`fix64<S>`／`fix128<S>` の短縮サフィックス（`y, uy, s, us, i, u, il, ul, q, iq, uq, n, hf, f, lf, qf, hm, m, qm, r, qr, fx, qfx`）が 10進・16進・2進・負数・`const` を含め仕様どおり型付けされる
+- [x] 完全型名サフィックス（`1200d64`, `86i8u`, `99I` 等）も `E0004` なしで共存受理され、旧 `l`/`L`/`UL`/`F`/`M` は `E0001`＋`help` で拒否される
+- [x] `tsuzuri fmt` が完全型名サフィックス・`iq`・`I` を正準短縮サフィックスへ決定的に正規化し、全コーパスでべき等性と `ast_fingerprint` 一致を保つ
+- [x] `suite_frontend` および `suite_tooling`（`diagnostic_kinds`・`formatter`・`canonical_forms`・`editions` を含む）がすべて通過する
+
+## 実装と検証（2026-12-14）
+
+- **字句解析・数値リテラル体系（`src/numeric.rs`, `src/lexer.rs`, `src/stdlib.rs`, `src/check/checker_expr.rs`）**:
+  - 20 種のスカラー短縮サフィックス（`y`, `uy`, `s`, `us`, `i`, `u`, `il`, `ul`, `q`, `iq`, `uq`, `hf`, `f`, `lf`, `qf`, `hm`, `m`, `qm`, `r`, `qr`）、多倍長整数サフィックス `n`（`I` と共存）、および 10進固定小数点サフィックス `fx`/`fx<S>`（`fix64<S>`）・`qfx`/`qfx<S>`（`fix128<S>`）を実装。
+  - `fx`/`qfx` のスケール省略時は記述小数桁数と指数から実効スケールを導出し、`Checker` の正値・単項負符号（通常経路・`a40` 経路双方）で `numeric::fixed_point_literal` へ接続。また `stdlib::sources_for` で `n`・`r`/`qr`・`fx`/`qfx` リテラルによる `BigInt`・`Rational`・`Fixed` モジュールの遅延ロードに対応。
+  - 旧短縮サフィックス `l`, `L`, `UL`, `F`, `M` を `InvalidNumericLiteral`（`E0001`）＋新サフィックス案内の `help` へ移行。
+- **正準形検査とフォーマッタ正規化（`src/parser.rs`, `src/parse_canonical.rs`, `src/canonical.rs`, `src/formatter.rs`）**:
+  - `ShortSuffix` の非正準記録・診断発行を停止して `ShortLiteralSuffix` / `ShortLiteralSuffixRejected` を `tests/diagnostic_kinds.rs` の `RETIRED` へ登録し、短縮サフィックスと完全型名サフィックスの共存を実現。
+  - `formatter::print_tokens` で `numeric::canonical_short_suffix` を用いて完全型名サフィックス（`i8`〜`r128`, `sbyte`, `ubyte`, `byte`）および別名（`iq`, `I`）を正準短縮形へ正規化し、`suffix_type` での `sbyte`/`ubyte`/`byte` 正規化により全コーパスで `ast_fingerprint` 一致を維持。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 警告ゼロで通過
+  - `cargo nextest run --locked --lib --test suite_frontend --test suite_tooling`: 2031 passed, 0 failed
+  - `cargo nextest run --locked --test suite_types specs::`: 10 passed, 0 failed
+

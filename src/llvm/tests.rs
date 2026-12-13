@@ -588,7 +588,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             "export def unsigned :: i32 -> i32u\nfn unsigned x = Int.test_unsigned x\n\
              export def widen :: i32 -> i64\nfn widen x = Int.test_widen x\n\
              def widen_unsigned :: i64u -> i128u\nfn widen_unsigned x = x |> Int.test_widen\n\
-             let defaulted: i64 = Int.test_widen 1\nlet long: i128 = Int.test_widen 1l\n0",
+             let defaulted: i64 = Int.test_widen 1\nlet long: i128 = Int.test_widen 1il\n0",
         );
         for definition in [
             "define internal i32 @tz.builtin.Int.test_unsigned.i32(i32 %x) nounwind",

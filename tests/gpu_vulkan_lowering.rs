@@ -11,7 +11,7 @@ use tsuzuri::{
 };
 
 const KERNELS: &str = "def mix :: i32 -> i32\nfn mix value = value * 3 + 1\n\
-def wide :: i64 -> i64\nfn wide value = value * 3l + 1l\n\
+def wide :: i64 -> i64\nfn wide value = value * 3il + 1il\n\
 def poly :: f32 -> f32\nfn poly value = value * value + value\n\
 def quotient :: f32 -> f32\nfn quotient value = value / 3.0\n\
 def divide :: i32 -> i32\nfn divide value = value / 3\n";
@@ -36,7 +36,7 @@ fn callback_name(module: &CheckedModule, id: usize) -> String {
 }
 
 const VULKAN_CALLS: &str = "let a = Gpu.to_array (Gpu.map (&device0) mix (Gpu.init (&device0) 8 (\\index -> index * 2)))\n\
-let wides: [i64] = [1l, 2l]\n\
+let wides: [i64] = [1il, 2il]\n\
 let b = Gpu.to_array (Gpu.map (&device0) wide (Gpu.from_array (&device0) (&wides)))\n\
 let floats: [f32] = [1.0, 2.0]\n\
 let c = Gpu.to_array (Gpu.map (&device0) poly (Gpu.from_array (&device0) (&floats)))\n\
@@ -255,7 +255,7 @@ fn only_the_backends_that_a_program_names_get_their_source() {
 
 #[test]
 fn a_kernel_with_both_sources_keeps_the_webgpu_semantics_and_adds_the_vulkan_features() {
-    let calls = "let wides: [i64] = [1l]\nlet a = Gpu.to_array (Gpu.map (&device0) wide (Gpu.from_array (&device0) (&wides)))\nlet floats: [f32] = [1.0]\nlet b = Gpu.to_array (Gpu.map_relaxed (&device0) poly (Gpu.from_array (&device0) (&floats)))\n0";
+    let calls = "let wides: [i64] = [1il]\nlet a = Gpu.to_array (Gpu.map (&device0) wide (Gpu.from_array (&device0) (&wides)))\nlet floats: [f32] = [1.0]\nlet b = Gpu.to_array (Gpu.map_relaxed (&device0) poly (Gpu.from_array (&device0) (&floats)))\n0";
     let module = analyze(&program(&["WebGpu", "Vulkan"], calls)).unwrap();
     // i64 has no WGSL, so its kernel has only a module; the relaxed f32 kernel has both.
     let wide = module

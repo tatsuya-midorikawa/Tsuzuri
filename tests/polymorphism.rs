@@ -85,7 +85,7 @@ fn borrowed_comparison_method_signatures() {
 #[test]
 fn superclasses_are_resolved_and_required() {
     accepts(
-        "class Eq<'a> => Total<'a> { def same :: ref 'a -> ref 'a -> bool }\ninstance Total<i64> { fn same left right = Eq.eq left right }\nlet number = 42l\nTotal.same (ref number) (ref number)",
+        "class Eq<'a> => Total<'a> { def same :: ref 'a -> ref 'a -> bool }\ninstance Total<i64> { fn same left right = Eq.eq left right }\nlet number = 42il\nTotal.same (ref number) (ref number)",
     );
     accepts(
         "class Later<'a> => Earlier<'a> { def first :: 'a -> i64 }\nclass Later<'a> { def last :: 'a -> i64 }\ninstance Earlier<bool> { fn first _value = 1 }\ninstance Later<bool> { fn last _value = 2 }\nEarlier.first true",
@@ -160,7 +160,7 @@ fn default_methods_are_checked_once_even_without_instances() {
         "class C<'a> { def value :: 'a -> i64; fn value _value = 42 }\ninstance C<bool> {}\nC.value true",
     );
     accepts(
-        "class Eq<'a> => Total<'a> { def same :: ref 'a -> ref 'a -> bool; fn same left right = Eq.eq left right }\ninstance Total<i64> {}\nlet number = 42l\nTotal.same (ref number) (ref number)",
+        "class Eq<'a> => Total<'a> { def same :: ref 'a -> ref 'a -> bool; fn same left right = Eq.eq left right }\ninstance Total<i64> {}\nlet number = 42il\nTotal.same (ref number) (ref number)",
     );
     accepts(
         "record Box<'a> { value: 'a }\nclass Size<'a> { def size :: ref 'a -> i64; def empty :: ref 'a -> bool; fn empty value = Size.size value == 0 }\ninstance Size<'a> => Size<Box<'a>> { fn size value = Size.size (ref value.value) }\ninstance Size<string> { fn size value = value.length }\nlet value = Box { value: \"abc\" }\nSize.empty (ref value)",
