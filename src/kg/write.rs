@@ -515,6 +515,28 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     result
 }
 
+/// What the unit tests run in place of the `next → output` rename of `publish_staged` (GA13).
+#[cfg(test)]
+type SwapHook = Box<dyn FnMut(&Path, &Path) -> io::Result<()>>;
+
+#[cfg(test)]
+thread_local! {
+    static SWAP_HOOK: std::cell::RefCell<Option<SwapHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts the staged directory `next` in place of `output`. The unit tests make it fail through
+/// `SWAP_HOOK`, which chooses how each attempt fails; no condition made from outside does that on
+/// every host (GA13).
+fn swap(next: &Path, output: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(result) =
+        SWAP_HOOK.with_borrow_mut(|hook| hook.as_mut().map(|hook| hook(next, output)))
+    {
+        return result;
+    }
+    rename_with_retry(next, output)
+}
+
 /// Writes `bytes` to a newly created exclusive sibling temp file and atomically renames it over `dest`.
 fn write_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
@@ -953,7 +975,7 @@ fn publish_staged(
                 }
             }
         }
-        match rename_with_retry(&next, output) {
+        match swap(&next, output) {
             Ok(()) => {
                 // Release the publish lock before retiring the old directory tree.
                 drop(held_lock);
@@ -969,7 +991,13 @@ fn publish_staged(
                         | io::ErrorKind::PermissionDenied
                 ) =>
             {
-                // Another process put its graph there first; try again.
+                // Another process put its graph there first, or (on Windows) a file below `next`
+                // stays open. Put back the graph this attempt moved away before trying again, so
+                // that no later exit drops it (GA13); the rename fails rather than replace a graph
+                // that another process put there.
+                if moved_away {
+                    let _ = std::fs::rename(&previous, output);
+                }
                 continue;
             }
             Err(error) => {
@@ -1066,5 +1094,121 @@ mod tests {
         let error = publish(&foreign, &files, "22").unwrap_err();
         assert_eq!(error.code, "E2009");
         assert!(foreign.join("x").is_dir());
+    }
+
+    const OLD_NODES: &[u8] = b"{\"id\":\"old\"}\n";
+    const OTHER_NODES: &[u8] = b"{\"id\":\"other\"}\n";
+
+    /// Publishes a graph with stamp `00` at `root/target/tz/kg`, then stages the next one (stamp
+    /// `11`, without reuse) with `hook` in place of the `next → output` rename. `hook` gets how
+    /// many times it ran before and `output`. Returns `output`, the files of the second graph, the
+    /// result, and how many times `hook` ran.
+    fn publish_with_swap(
+        root: &Path,
+        mut hook: impl FnMut(usize, &Path) -> io::Result<()> + 'static,
+    ) -> (PathBuf, Files, Result<usize, Diagnostic>, usize) {
+        let output = root.join("target/tz/kg");
+        let mut files = Files::default();
+        files.put("nodes.jsonl", OLD_NODES.to_vec());
+        publish(&output, &files, "00").unwrap();
+        files.put("nodes.jsonl", b"{\"id\":\"new\"}\n".to_vec());
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = std::rc::Rc::clone(&calls);
+        SWAP_HOOK.set(Some(Box::new(move |_next: &Path, output: &Path| {
+            let call = counted.get();
+            counted.set(call + 1);
+            hook(call, output)
+        })));
+        let result = publish_with(&output, &files, "11", false);
+        SWAP_HOOK.set(None);
+        (output, files, result, calls.get())
+    }
+
+    /// Neither the staging directory nor the publish lock is left next to `output`.
+    fn assert_no_leftovers(output: &Path) {
+        let leftovers: Vec<_> = std::fs::read_dir(output.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".tsuzuri-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn publish_keeps_the_graph_when_every_swap_is_denied() {
+        let root = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let (output, files, result, calls) = publish_with_swap(&root.path, |_, _| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "E2001");
+        assert!(
+            error.message.starts_with("another process keeps replacing"),
+            "{}",
+            error.message
+        );
+        assert_eq!(calls, ATTEMPTS);
+        assert_eq!(marker_stamp(&output).as_deref(), Some("00"));
+        assert_eq!(
+            std::fs::read(output.join("nodes.jsonl")).unwrap(),
+            OLD_NODES
+        );
+        assert_no_leftovers(&output);
+        assert_eq!(publish_with(&output, &files, "11", false).unwrap(), 2);
+        assert_eq!(marker_stamp(&output).as_deref(), Some("11"));
+    }
+
+    #[test]
+    fn publish_keeps_the_graph_when_a_later_swap_fails_otherwise() {
+        let root = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let (output, _, result, calls) = publish_with_swap(&root.path, |call, _| {
+            Err(match call {
+                0 => io::Error::from(io::ErrorKind::PermissionDenied),
+                _ => io::Error::other("injected"),
+            })
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "E2001");
+        assert!(
+            error.message.starts_with("cannot replace"),
+            "{}",
+            error.message
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(marker_stamp(&output).as_deref(), Some("00"));
+        assert_eq!(
+            std::fs::read(output.join("nodes.jsonl")).unwrap(),
+            OLD_NODES
+        );
+        assert_no_leftovers(&output);
+    }
+
+    #[test]
+    fn publish_does_not_put_its_graph_back_over_another() {
+        let root = crate::driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let (output, _, result, calls) = publish_with_swap(&root.path, |call, output| {
+            if call == 0 {
+                // Another process puts its graph in place of the one this publication moved away.
+                std::fs::create_dir(output).unwrap();
+                std::fs::write(output.join(MARKER), marker_text("ff")).unwrap();
+                std::fs::write(output.join("nodes.jsonl"), OTHER_NODES).unwrap();
+                return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+            }
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "E2001");
+        assert!(
+            error.message.starts_with("another process keeps replacing"),
+            "{}",
+            error.message
+        );
+        assert_eq!(calls, ATTEMPTS);
+        assert_eq!(marker_stamp(&output).as_deref(), Some("ff"));
+        assert_eq!(
+            std::fs::read(output.join("nodes.jsonl")).unwrap(),
+            OTHER_NODES
+        );
+        assert_no_leftovers(&output);
     }
 }

@@ -7,7 +7,7 @@
 | 規模 | S（`src/kg/write.rs` の `rename_with_retry` バックオフ上限および Windows NTFS ディレクトリ置換時の競合リトライ条件を見直し） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [PB35](../../_perfs/_completed/PB35-kg-differential-publish-and-memory-decoupling.md)（`PublishLock` とステージング置換を導入したチケット）, [GA13](../GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md)（実装中に見つけた `publish_staged` の既存の不具合） |
+| 関連 | [PB35](../../_perfs/_completed/PB35-kg-differential-publish-and-memory-decoupling.md)（`PublishLock` とステージング置換を導入したチケット）, [GA13](GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md)（実装中に見つけた `publish_staged` の既存の不具合） |
 | 状態 | done（2026-12-13。`src/kg/write.rs` の `rename_with_retry` は、Windows で `ERROR_ACCESS_DENIED`（5）と `ERROR_SHARING_VIOLATION`（32）を 2 ms から倍々に最大 25 ms の間隔で最長 2 秒（`RENAME_RETRY_LIMIT`）再試行する。手元の Windows 11 での反復実行の失敗は、変更前の 30 回中 24 回・同時 8 プロセスで 40 回中 40 回から、30 回中 0 回・40 回中 0 回・同時 16 プロセスで 128 回中 0 回になった。開いたままのハンドルに対して有界時間で `E2001` を返す回帰テスト `kg::publish_reports_a_directory_rename_that_stays_denied` を追加） |
 | 起票 | 2026-12-13（バッチトレイン 18（PR #302）の CI 検証 run `48976843585` で発生を確認したため分離起票） |
 | 承認 | 不要（Windows NTFS 上の並行読取ハンドル保持に対するステージング置換リトライ耐性の改善） |
@@ -64,6 +64,6 @@
   - `cargo nextest run --locked --workspace --no-fail-fast`: 4,476 件すべて通過（4 件 skip）。
   - 新しい検査が変更を戻したときに失敗することの確認: `rename_with_retry` を変更前の本体に戻すと `file: the rename was given up after 25.1086ms` で、再試行する番号から 32 を除くと `directory: the rename was given up after 2.5984ms` で失敗した。
 - 文書: `docs/architecture/02-build-cache-and-platform.md` の知識グラフの書き出しの段落に、Windows の 2 つのエラーが起きる条件、再試行の間隔と上限、公開ロックとの関係を書いた。同じ段落のロックファイル名を、実装の `.tsuzuri-kg-publish.lock`（固定名）に直した（`.tsuzuri-kg-lock-<hash>` のまま古くなっていた）。利用者に見える仕様は変わらないので、`docs/language.md` と Tsuzuri-Reference は変更していない。
-- 実装中に見つけた既存の不具合: `publish_staged` が `next → output` の `PermissionDenied` などによる失敗で試行をやり直した後に失敗すると（試行が尽きたとき、後の試行でのほかの種類のエラーなど）、退避した公開中の知識グラフを戻さずに一時ディレクトリごと削除する。GA12 の受け入れ条件の外で、回帰テストに失敗の注入が要るため、[GA13](../GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md) として起票した。
+- 実装中に見つけた既存の不具合: `publish_staged` が `next → output` の `PermissionDenied` などによる失敗で試行をやり直した後に失敗すると（試行が尽きたとき、後の試行でのほかの種類のエラーなど）、退避した公開中の知識グラフを戻さずに一時ディレクトリごと削除する。GA12 の受け入れ条件の外で、回帰テストに失敗の注入が要るため、[GA13](GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md) として起票した。
 - 自己レビュー（`.github/copilot-instructions.md` の 7 観点を 4 つの観点に分けた並列のレビューと、指摘の反証）で直したこと: 新しい検査に `ERROR_SHARING_VIOLATION` の場合と 1 秒の下限を足し、変更を戻すと決定的に失敗するようにした。`RENAME_RETRY_LIMIT`・`LOCK_WAIT_LIMIT` の説明と設計文書の「上限はロック待ちの上限より十分小さい」という書き方は、1 回の `rename` の上限であって 1 回の公開がロックを持つ時間の上限ではないので、ロックを待つライタも再試行の間待つこと、解消しない拒否では再試行する `rename` ごとに上限まで待つことを書く形に直した。GA13 の説明を、試行をやり直した後のどの失敗の出口でも起きる形に直した。
 - 変更したファイル: `src/kg/write.rs`、`tests/kg.rs`、`docs/architecture/02-build-cache-and-platform.md`、このチケット（`_completed/` へ移動）、`_features/GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md`（新規）。
