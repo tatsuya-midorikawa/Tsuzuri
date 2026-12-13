@@ -28,7 +28,18 @@ const ATTEMPTS: usize = 3;
 const STALE_LOCK_AGE: Duration = Duration::from_secs(5);
 /// Maximum total time a contended staging writer waits to acquire the publish lock before swap.
 /// Strictly exceeds `STALE_LOCK_AGE` so a waiting writer can always recover a crash-orphaned lock.
+/// The writers ahead of it may spend part of it retrying a contended rename (`RENAME_RETRY_LIMIT`).
 const LOCK_WAIT_LIMIT: Duration = Duration::from_secs(10);
+/// How long a rename on Windows keeps retrying a sharing conflict before it reports it (GA12).
+/// Windows refuses to rename a directory while a file below it is open, even one opened with
+/// `FILE_SHARE_DELETE` such as a reader's (`ERROR_ACCESS_DENIED`), and to rename a file or
+/// directory that is open without `FILE_SHARE_DELETE`, for example by an indexer or a virus
+/// scanner (`ERROR_SHARING_VIOLATION`); both clear when the handle closes. A denial that does not
+/// clear, such as a missing permission, is reported once this limit has passed. Every rename runs
+/// under the publish lock, so a writer waiting for it (`LOCK_WAIT_LIMIT`) waits out these retries
+/// too: a denial that does not clear costs the whole limit for each rename that a publish retries.
+#[cfg(windows)]
+const RENAME_RETRY_LIMIT: Duration = Duration::from_secs(2);
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -486,15 +497,18 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     let result = std::fs::rename(from, to);
     #[cfg(windows)]
     let result = {
+        let deadline = std::time::Instant::now() + RENAME_RETRY_LIMIT;
+        let mut delay = Duration::from_millis(2);
         let mut retried = result;
-        if matches!(&retried, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
-            for _ in 0..3 {
-                std::thread::sleep(Duration::from_millis(5));
-                retried = std::fs::rename(from, to);
-                if !matches!(&retried, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
-                    break;
-                }
-            }
+        // ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32), see `RENAME_RETRY_LIMIT`.
+        while retried
+            .as_ref()
+            .is_err_and(|error| matches!(error.raw_os_error(), Some(5 | 32)))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_millis(25));
+            retried = std::fs::rename(from, to);
         }
         retried
     };
