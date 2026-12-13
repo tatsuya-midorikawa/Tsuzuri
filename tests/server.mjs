@@ -750,38 +750,38 @@ int wmain(void) {
     }
     assert.match(run(["check", app, "--no-server", "--no-server"]).stderr, /no-server specified more than once/);
 
-    // 11: the form of the strings (PM03, PM15). `TSUZURI_STRINGS` is read by the compiler, so the server compares it:
-    // default builds use `compact`, a server with `utf16` makes the UTF-16 form that a cold build with it makes, and a
-    // client with the default form is refused and gets the build that it asked for.
-    const strings = join(root, "strings");
-    mkdirSync(strings);
-    save(join(strings, "Main.tz"), `"caf\\u00e9".length + "abc".length\n`);
-    const utf16 = { env: { TSUZURI_STRINGS: "utf16" } };
-    const stringsBuild = (name) => ["build", strings, "--emit", "llvm", "-O0", "-o", join(out, name)];
-    const coldCompact = run([...stringsBuild("strings-compact.ll"), "--no-server"]);
-    const coldUtf16 = run([...stringsBuild("strings-cold.ll"), "--no-server"], utf16);
-    assert.deepEqual([coldCompact.status, coldUtf16.status], [0, 0], `${coldCompact.stderr}${coldUtf16.stderr}`);
-    const compactIr = readFileSync(join(out, "strings-compact.ll"), "utf8");
-    const utf16Ir = readFileSync(join(out, "strings-cold.ll"), "utf8");
-    assert.ok(compactIr.includes("@tz.string.allocate_latin1(") && !utf16Ir.includes("@tz.string.allocate_latin1("), "the form changes the IR");
-    const utf16Server = startServer([strings], utf16);
-    await ready(utf16Server, strings, utf16);
+    // 11: the range-proof flags (PR02, PB44). `TSUZURI_RANGE_FLAGS` is read by the compiler, so the server compares it:
+    // default builds use `proven`, a server with `off` makes the flag-free IR that a cold build with it makes, and a
+    // client with the default mode is refused and gets the build that it asked for.
+    const ranged = join(root, "ranged");
+    mkdirSync(ranged);
+    save(join(ranged, "Main.tz"), `export def bump :: i64 -> i64 = \\x -> if x >= 0 && x < 100 then x + 1 else 0\n`);
+    const flagsOff = { env: { TSUZURI_RANGE_FLAGS: "off" } };
+    const rangedBuild = (name) => ["build", ranged, "--emit", "llvm", "-O0", "-o", join(out, name)];
+    const coldProven = run([...rangedBuild("ranged-proven.ll"), "--no-server"]);
+    const coldOff = run([...rangedBuild("ranged-cold.ll"), "--no-server"], flagsOff);
+    assert.deepEqual([coldProven.status, coldOff.status], [0, 0], `${coldProven.stderr}${coldOff.stderr}`);
+    const provenIr = readFileSync(join(out, "ranged-proven.ll"), "utf8");
+    const offIr = readFileSync(join(out, "ranged-cold.ll"), "utf8");
+    assert.ok(provenIr.includes("add nuw nsw i64") && !offIr.includes("add nuw nsw i64"), "the mode changes the IR");
+    const offServer = startServer([ranged], flagsOff);
+    await ready(offServer, ranged, flagsOff);
     const requested = (options, name) => {
-      const before = status(strings, utf16);
-      const result = run(stringsBuild(name), options);
-      const after = status(strings, utf16);
+      const before = status(ranged, flagsOff);
+      const result = run(rangedBuild(name), options);
+      const after = status(ranged, flagsOff);
       return { result, served: after.served - before.served, refused: refusalsSince(before, after) };
     };
-    const served = requested(utf16, "strings-served.ll");
-    assert.equal(served.served, 1, "the server that has the form ran the request");
-    assert.deepEqual(served.result, coldUtf16);
-    assert.equal(readFileSync(join(out, "strings-served.ll"), "utf8"), utf16Ir, "and made the IR of a cold build with that form");
-    const other = requested({}, "strings-refused.ll");
-    assert.equal(other.served, 0, "a client with the default form is not served by it");
+    const served = requested(flagsOff, "ranged-served.ll");
+    assert.equal(served.served, 1, "the server that has the mode ran the request");
+    assert.deepEqual(served.result, coldOff);
+    assert.equal(readFileSync(join(out, "ranged-served.ll"), "utf8"), offIr, "and made the IR of a cold build with that mode");
+    const other = requested({}, "ranged-refused.ll");
+    assert.equal(other.served, 0, "a client with the default mode is not served by it");
     assert.deepEqual(other.refused, { env: 1 });
-    assert.deepEqual(other.result, coldCompact);
-    assert.equal(readFileSync(join(out, "strings-refused.ll"), "utf8"), compactIr, "and gets its own build");
-    await stop(utf16Server, strings, utf16);
+    assert.deepEqual(other.result, coldProven);
+    assert.equal(readFileSync(join(out, "ranged-refused.ll"), "utf8"), provenIr, "and gets its own build");
+    await stop(offServer, ranged, flagsOff);
 
     // 12: a standard error that nobody reads. A server writes its log from a thread of its own, one write per line, and drops
     // what does not fit, so a pipe that is full never holds a client, a status or a stop. (The thread that runs the commands
@@ -847,7 +847,7 @@ int wmain(void) {
       if (request) { assert.ok(Number(request[1]) > previous, `in order: ${line.slice(0, 60)}`); previous = Number(request[1]); }
     }
 
-    console.log("Server: runs equal the commands alone for every state of the sources and the memory that changes under them, refusals (env, cwd, compiler, root, unsupported, protocol), concurrent clients, impostors, stale sockets, private directories, idle and replaced compiler, time-pass reports, the form of the strings (TSUZURI_STRINGS), a standard error that nobody reads and usage errors passed");
+    console.log("Server: runs equal the commands alone for every state of the sources and the memory that changes under them, refusals (env, cwd, compiler, root, unsupported, protocol), concurrent clients, impostors, stale sockets, private directories, idle and replaced compiler, time-pass reports, the range-proof flags (TSUZURI_RANGE_FLAGS), a standard error that nobody reads and usage errors passed");
   }
 
   // PB27: a project with a dependency package. The server answers an edit of bodies from the analysis that it keeps (PB11), the

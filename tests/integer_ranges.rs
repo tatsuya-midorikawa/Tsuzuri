@@ -746,8 +746,8 @@ fn structural_comparison_loops_count_with_an_unsigned_index() {
 }
 
 #[test]
-fn the_flag_modes_have_names_and_the_default_writes_no_flag() {
-    assert_eq!(RangeFlags::DEFAULT, RangeFlags::Off);
+fn the_flag_modes_have_names_and_the_default_is_proven() {
+    assert_eq!(RangeFlags::DEFAULT, RangeFlags::Proven);
     assert_eq!(RangeFlags::default(), RangeFlags::DEFAULT);
     for mode in [RangeFlags::Off, RangeFlags::Proven, RangeFlags::Audit] {
         assert_eq!(RangeFlags::parse(mode.name()), Some(mode));
@@ -781,13 +781,13 @@ fn the_environment_chooses_the_mode_and_a_wrong_name_is_an_error() {
     };
     // One cache directory serves every build: the mode belongs to the cache key.
     for (value, flags, checks) in [
-        (None, false, false),
+        (None, true, false),
         (Some("proven"), true, false),
         (Some("off"), false, false),
-        (Some(""), false, false),
+        (Some(""), true, false),
         (Some("audit"), false, true),
         (Some("proven"), true, false),
-        (None, false, false),
+        (None, true, false),
     ] {
         let (output, ir) = build(value);
         assert!(output.status.success(), "{value:?}");

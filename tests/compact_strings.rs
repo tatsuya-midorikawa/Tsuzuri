@@ -3,19 +3,22 @@ use tsuzuri::analyze;
 use tsuzuri::llvm::{self, Allocator, EmitOptions, Entry, F16Path, StringForm};
 
 #[test]
-fn the_forms_have_names_and_the_default_is_compact() {
+fn the_canonical_form_is_compact() {
     assert_eq!(StringForm::DEFAULT, StringForm::Compact);
     assert_eq!(StringForm::default(), StringForm::DEFAULT);
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        assert_eq!(StringForm::parse(form.name()), Some(form));
-    }
-    for name in ["", "UTF16", "Compact", "latin1", "utf16 ", "off", "1"] {
+    assert_eq!(
+        StringForm::parse(StringForm::Compact.name()),
+        Some(StringForm::Compact)
+    );
+    for name in [
+        "", "utf16", "UTF16", "Compact", "latin1", "utf16 ", "off", "1",
+    ] {
         assert_eq!(StringForm::parse(name), None, "{name:?}");
     }
 }
 
 #[test]
-fn the_environment_chooses_the_form_and_a_wrong_name_is_an_error() {
+fn legacy_strings_environment_variable_is_ignored_and_compact_is_emitted() {
     let root = std::env::temp_dir().join(format!("tsuzuri-strings-form-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -36,43 +39,25 @@ fn the_environment_chooses_the_form_and_a_wrong_name_is_an_error() {
         let _ = std::fs::remove_file(root.join("out.ll"));
         (output, ir)
     };
-    // The form belongs to the cache key: one cache directory serves every build.
     let mut irs = Vec::new();
     for value in [
         None,
         Some("utf16"),
         Some(""),
         Some("compact"),
-        Some("utf16"),
-        None,
+        Some("latin1"),
     ] {
         let (output, ir) = build(value);
         assert!(output.status.success(), "{value:?}");
-        irs.push((value, ir.expect("the build writes its IR")));
+        let ir = ir.expect("the build writes its IR");
+        assert!(ir.contains("@tz.string.allocate_latin1"), "{value:?}");
+        assert!(ir.contains("c\"\\68\\65\\6C\\6C\\6F\""), "{value:?}");
+        assert!(!ir.contains("[5 x i16]"), "{value:?}");
+        irs.push(ir);
     }
-    for (value, ir) in &irs {
-        let compact = *value != Some("utf16");
-        assert_eq!(
-            ir.contains("@tz.string.allocate_latin1"),
-            compact,
-            "{value:?}"
-        );
-        assert_eq!(
-            ir.contains("c\"\\68\\65\\6C\\6C\\6F\""),
-            compact,
-            "{value:?}"
-        );
-        assert_eq!(ir.contains("[5 x i16]"), !compact, "{value:?}");
+    for ir in &irs[1..] {
+        assert_eq!(&irs[0], ir);
     }
-    let (output, ir) = build(Some("latin1"));
-    assert_eq!(output.status.code(), Some(1));
-    assert!(ir.is_none());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("E2000")
-            && stderr.contains("TSUZURI_STRINGS must be utf16 or compact, not 'latin1'"),
-        "{stderr}"
-    );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -82,14 +67,13 @@ fn a_latin1_string_has_the_length_limit_of_the_heap_of_its_wasm_module_and_none_
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("Main.tz"), "let text = \"hello\"\ntext.length\n").unwrap();
-    let build = |form: &str, arguments: &[&str]| {
+    let build = |arguments: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .args(["build", "--emit", "llvm", "-O0", "-o"])
             .arg(root.join("out.ll"))
             .arg(root.join("Main.tz"))
             .args(arguments)
             .env("TSUZURI_CACHE_DIR", root.join("cache"))
-            .env("TSUZURI_STRINGS", form)
             .output()
             .unwrap();
         assert!(
@@ -100,13 +84,13 @@ fn a_latin1_string_has_the_length_limit_of_the_heap_of_its_wasm_module_and_none_
         std::fs::read_to_string(root.join("out.ll")).unwrap()
     };
     // Native: the allocator gives what it can, so there is nothing to check.
-    let native = build("compact", &[]);
+    let native = build(&[]);
     assert!(native.contains(
         "define internal void @tz.string.latin1_fits(i64 %length) nounwind alwaysinline"
     ));
     assert!(!native.contains("%latin1_fits = icmp"));
     // WebAssembly: the heap's limit, on twice the length, as the UTF-16 string would be asked.
-    let wasm = build("compact", &["--target", "wasm32"]);
+    let wasm = build(&["--target", "wasm32"]);
     assert!(
         wasm.contains(
             "  %size = shl i64 %length, 1\n  %latin1_fits = icmp ule i64 %size, 16777184\n"
@@ -114,23 +98,16 @@ fn a_latin1_string_has_the_length_limit_of_the_heap_of_its_wasm_module_and_none_
     );
     assert!(wasm.contains("  %fits = icmp ule i64 %size, 16777184\n"));
     // --wasm-max-memory moves the limit of the heap and the one of the Latin-1 strings together.
-    let large = build(
-        "compact",
-        &["--target", "wasm32", "--wasm-max-memory", "64MiB"],
-    );
+    let large = build(&["--target", "wasm32", "--wasm-max-memory", "64MiB"]);
     assert!(large.contains("  %latin1_fits = icmp ule i64 %size, 67108832\n"));
     assert!(large.contains("  %fits = icmp ule i64 %size, 67108832\n"));
     assert!(!large.contains("16777184"));
     // The host's allocator has no limit that the module knows.
-    let host = build("compact", &["--target", "wasm32", "--allocator", "host"]);
+    let host = build(&["--target", "wasm32", "--allocator", "host"]);
     assert!(!host.contains("%latin1_fits = icmp"));
     assert!(host.contains(
         "define internal void @tz.string.latin1_fits(i64 %length) nounwind alwaysinline"
     ));
-    // The UTF-16 form has no such function.
-    for arguments in [&[][..], &["--target", "wasm32"][..]] {
-        assert!(!build("utf16", arguments).contains("latin1_fits"));
-    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -223,32 +200,13 @@ fn shape i =
 ];
 
 #[test]
-fn the_utf16_form_never_makes_latin1_and_the_explicit_form_is_the_default() {
-    // `emit_with_options` takes the form of the environment, which a run of the whole suite may set.
-    let environment = std::env::var("TSUZURI_STRINGS").unwrap_or_default();
+fn the_explicit_compact_form_matches_emit_with_options() {
     for source in PROGRAMS {
         for (wasm, simd) in [(false, false), (true, false), (true, true)] {
             let module = analyze(source).unwrap();
-            let utf16 = emit(source, StringForm::Utf16, wasm, simd);
             let compact = emit(source, StringForm::Compact, wasm, simd);
             let default = llvm::emit_with_options(&module, options(wasm, simd)).unwrap();
-            if matches!(environment.as_str(), "" | "compact") {
-                assert_eq!(compact, default, "{source}");
-            } else if environment == "utf16" {
-                assert_eq!(utf16, default, "{source}");
-            }
-            for name in [
-                "allocate_latin1",
-                "tz.format.allocate",
-                "borrow_utf16",
-                "@tz.string.new.utf16(",
-                ".latin1(",
-            ] {
-                assert!(
-                    !utf16.contains(name),
-                    "{name} in the UTF-16 form of\n{source}"
-                );
-            }
+            assert_eq!(compact, default, "{source}");
         }
     }
 }
@@ -455,13 +413,10 @@ fn the_lint_lets_a_word_go_only_to_the_parameter_that_takes_it() {
 #[test]
 fn the_niche_of_a_maybe_string_is_the_sign_of_the_word_and_a_latin1_word_is_positive() {
     let source = "export def shape :: i64 -> i64\nfn shape i =\n    let maybe: Maybe<string> = if i > 0 then Maybe.Some \"hello\" else Maybe.None\n    match maybe with\n    | Some text -> text.length\n    | None -> 0 - 1\n";
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        let ir = emit(source, form, false, false);
-        // None is `{ ptr null, i64 -1 }`, and the case is told by the sign of the word.
-        assert!(ir.contains("{ ptr null, i64 -1 }"), "{form:?}\n{ir}");
-        assert!(ir.contains("icmp slt i64"), "{form:?}\n{ir}");
-    }
     let compact = emit(source, StringForm::Compact, false, false);
+    // None is `{ ptr null, i64 -1 }`, and the case is told by the sign of the word.
+    assert!(compact.contains("{ ptr null, i64 -1 }"), "{compact}");
+    assert!(compact.contains("icmp slt i64"), "{compact}");
     assert!(
         compact.contains("@tz.string.new(ptr @tz.literal.0, i64 4611686018427387909)"),
         "{compact}"
@@ -480,8 +435,6 @@ fn the_host_boundary_stays_utf16() {
         compact.contains("call %tz.string @tz.string.to_utf16("),
         "an exported string is UTF-16 for the host\n{compact}"
     );
-    let utf16 = emit(source, StringForm::Utf16, false, false);
-    assert!(!utf16.contains("@tz.string.to_utf16"));
 }
 
 /// The text of the functions that the program defines, without the runtime that is linked in.
@@ -537,13 +490,6 @@ fn a_host_import_gets_a_utf16_copy_that_is_freed_after_the_call() {
             wrapper.contains(&format!("{freed} = select i1 ")) && wrapper.contains(", ptr null"),
             "{wrapper}"
         );
-        // The UTF-16 form passes the string as it is and frees nothing.
-        let utf16 = emit(source, StringForm::Utf16, wasm, simd);
-        let wrapper = function_body(&utf16, "tz.fn.Main.host_note");
-        assert!(
-            !wrapper.contains("borrow_utf16") && !wrapper.contains("@tz.free"),
-            "{wrapper}"
-        );
     }
 }
 
@@ -582,9 +528,6 @@ fn a_callback_host_call_makes_its_utf16_copies_after_every_argument_is_evaluated
                 .count()
         };
         assert_eq!((selects(&caught[..call]), selects(&caught[call..])), (0, 2));
-        let utf16 = emit(source, StringForm::Utf16, wasm, simd);
-        let caught = function_body(&utf16, "tz.fn.Main.caught");
-        assert!(!caught.contains("borrow_utf16"), "{caught}");
     }
 }
 
@@ -654,41 +597,28 @@ fn shape i =
         assert_eq!(error.code, "E1013", "{source}\n{}", error.message);
         assert!(error.message.contains("iteration binding"), "{error:?}");
     }
-    // The command line refuses it the same way in both forms.
+    // The command line refuses it the same way.
     let root = std::env::temp_dir().join(format!("tsuzuri-strings-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("Main.tz"), KEPT).unwrap();
-    let diagnostics: Vec<String> = ["utf16", "compact"]
-        .iter()
-        .map(|form| {
-            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-                .args(["build", "--emit", "llvm", "-O0", "-o"])
-                .arg(root.join("out.ll"))
-                .arg(root.join("Main.tz"))
-                .env("TSUZURI_CACHE_DIR", root.join("cache"))
-                .env("TSUZURI_STRINGS", form)
-                .output()
-                .unwrap();
-            assert_eq!(output.status.code(), Some(1), "{form}");
-            String::from_utf8(output.stderr).unwrap()
-        })
-        .collect();
-    assert!(
-        diagnostics[0].contains("error[E1013]"),
-        "{}",
-        diagnostics[0]
-    );
-    assert_eq!(diagnostics[0], diagnostics[1]);
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "--emit", "llvm", "-O0", "-o"])
+        .arg(root.join("out.ll"))
+        .arg(root.join("Main.tz"))
+        .env("TSUZURI_CACHE_DIR", root.join("cache"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("error[E1013]"), "{diagnostic}");
     std::fs::remove_dir_all(&root).unwrap();
     // The elements of an array are places in the array, and a borrow of one may outlive the iteration.
     analyze(&KEPT.replace("\"ab\"", "[97i16u, 98i16u]"))
         .expect("an element of an array can be kept");
     analyze(BYTES).expect("a byte of a utf8string can be kept");
-    // A borrow that ends in its iteration is fine, in both forms.
-    for form in [StringForm::Utf16, StringForm::Compact] {
-        emit(SCOPED, form, false, false);
-    }
+    // A borrow that ends in its iteration is fine.
+    emit(SCOPED, StringForm::Compact, false, false);
 }
 
 #[test]

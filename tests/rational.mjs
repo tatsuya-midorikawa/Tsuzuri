@@ -82,15 +82,11 @@ try {
     assert.equal(res.status, 0, `zero-alloc ${opt}:\n${res.stderr}`);
   }
 
-  // 2. Full fixture suite at -O0 and -O3 (both UTF-16 and compact strings)
+  // 2. Full fixture suite at -O0 and -O3
   const fixture = join(root, "tests/fixtures/rational/Main.tz");
   for (const opt of ["-O0", "-O3"]) {
-    for (const strings of ["utf16", "compact"]) {
-      const res = run(bin, ["run", fixture, "--no-cache", opt], {
-        env: { ...process.env, TSUZURI_STRINGS: strings },
-      });
-      assert.equal(res.status, 0, `fixture ${opt} (${strings}):\n${res.stdout}\n${res.stderr}`);
-    }
+    const res = run(bin, ["run", fixture, "--no-cache", opt]);
+    assert.equal(res.status, 0, `fixture ${opt}:\n${res.stdout}\n${res.stderr}`);
   }
 
   // 3. Outside-@checked rational overflow and division-by-zero traps report exact trap kinds

@@ -2668,24 +2668,18 @@ assert.throws(() => exp.tz_vec_trunc_trap(1n), WebAssembly.RuntimeError);
 "#;
     let runner_path = root.join("run_wasm.cjs");
     std::fs::write(&runner_path, wasm_runner).unwrap();
-    for (opt, strings) in [
-        ("-O0", "utf16"),
-        ("-O3", "utf16"),
-        ("-O0", "compact"),
-        ("-O3", "compact"),
-    ] {
-        let wasm_out = root.join(format!("pr24{opt}-{strings}.wasm"));
+    for opt in ["-O0", "-O3"] {
+        let wasm_out = root.join(format!("pr24{opt}.wasm"));
         let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .args(["build", "--target", "wasm32", opt, "-o"])
             .arg(&wasm_out)
             .arg(&lib_src)
             .env("TSUZURI_CACHE_DIR", &cache)
-            .env("TSUZURI_STRINGS", strings)
             .output()
             .unwrap();
         assert!(
             build.status.success(),
-            "wasm build {opt} {strings} failed:\n{}\n{}",
+            "wasm build {opt} failed:\n{}\n{}",
             String::from_utf8_lossy(&build.stdout),
             String::from_utf8_lossy(&build.stderr)
         );
@@ -2696,13 +2690,13 @@ assert.throws(() => exp.tz_vec_trunc_trap(1n), WebAssembly.RuntimeError);
             .unwrap();
         assert!(
             run.status.success(),
-            "wasm run {opt} {strings} failed:\n{}\n{}",
+            "wasm run {opt} failed:\n{}\n{}",
             String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&build.stderr)
+            String::from_utf8_lossy(&run.stderr)
         );
     }
 
-    // 2. Native executables at -O0 and -O3 (including compact strings).
+    // 2. Native executables at -O0 and -O3.
     let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
     let native_prog = format!(
         "{}\ndef main :: own [string] -> i32\nfn main args =\n    let k = args.length - 1\n    let out =\n        if args[k] == \"ok\" then ok_all 1 + ok_all (-5)\n        elif args[k] == \"neg_mask\" then neg_mask_trap (-1)\n        elif args[k] == \"dfa_short\" then dfa_short_trap 127\n        elif args[k] == \"bad_and\" then bad_and_trap (-1)\n        else vec_trunc_trap 1\n    if out == 1100 then 0i32 else 2i32\n",
@@ -2710,33 +2704,28 @@ assert.throws(() => exp.tz_vec_trunc_trap(1n), WebAssembly.RuntimeError);
     );
     let native_src = native_dir.join("Main.tz");
     std::fs::write(&native_src, native_prog).unwrap();
-    for (opt, strings) in [("-O0", "utf16"), ("-O3", "compact")] {
-        let bin = root.join(format!("pr24{opt}-{strings}{exe_suffix}"));
+    for opt in ["-O0", "-O3"] {
+        let bin = root.join(format!("pr24{opt}{exe_suffix}"));
         let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .args(["build", opt, "-o"])
             .arg(&bin)
             .arg(&native_src)
             .env("TSUZURI_CACHE_DIR", &cache)
-            .env("TSUZURI_STRINGS", strings)
             .output()
             .unwrap();
         assert!(
             build.status.success(),
-            "native build {opt} {strings} failed:\n{}\n{}",
+            "native build {opt} failed:\n{}\n{}",
             String::from_utf8_lossy(&build.stdout),
             String::from_utf8_lossy(&build.stderr)
         );
         let run = Command::new(&bin).arg("ok").output().unwrap();
-        assert_eq!(
-            run.status.code(),
-            Some(0),
-            "native ok {opt} {strings} failed"
-        );
+        assert_eq!(run.status.code(), Some(0), "native ok {opt} failed");
         for mode in ["neg_mask", "dfa_short", "bad_and", "vec_trunc"] {
             let run = Command::new(&bin).arg(mode).output().unwrap();
             assert!(
                 !run.status.success() && run.status.code() != Some(2),
-                "native trap {mode} {opt} {strings} did NOT trap (status={:?})",
+                "native trap {mode} {opt} did NOT trap (status={:?})",
                 run.status
             );
         }

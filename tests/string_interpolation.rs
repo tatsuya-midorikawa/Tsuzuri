@@ -2,7 +2,7 @@ use tsuzuri::check::{CheckedModule, TypedExpr, TypedExprKind};
 use tsuzuri::diagnostic::{Diagnostic, Span};
 use tsuzuri::formatter::format_source;
 use tsuzuri::lexer;
-use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path, StringForm};
+use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
 use tsuzuri::parser::parse;
 use tsuzuri::syntax::{
     Edition, FormatAlign, FormatKind, FormatSpec, InterpolationPiece, SourceKind, StringLiteral,
@@ -19,7 +19,6 @@ fn lex_all(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     lexer::lex_all(source, Edition::LATEST)
 }
 
-/// The IR of the UTF-16 form, whatever `TSUZURI_STRINGS` says: the tests that call this pin that form.
 fn emit_utf16(module: &CheckedModule, wasm: bool) -> String {
     let options = EmitOptions {
         entry: Entry::Library,
@@ -30,7 +29,7 @@ fn emit_utf16(module: &CheckedModule, wasm: bool) -> String {
         allocator: Allocator::System,
         f16: F16Path::Soft,
     };
-    llvm::emit_with_strings(module, options, StringForm::Utf16).unwrap()
+    llvm::emit_with_options(module, options).unwrap()
 }
 
 fn accepts(source: &str) {
@@ -252,7 +251,7 @@ fn emits_one_allocation_and_deterministic_ir() {
                 .find("define internal fastcc %tz.string @tz.fn.Main.f(")
                 .expect("f is emitted");
             let body = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
-            assert_eq!(body.matches("@tz.string.allocate(").count(), 1, "{body}");
+            assert_eq!(body.matches("@tz.format.allocate(").count(), 1, "{body}");
             assert!(!body.contains("@tz.string.concat"), "{body}");
             assert!(!body.contains("@tz.string.new"), "{body}");
             assert!(!body.contains("@tz.alloc("), "{body}");
@@ -534,7 +533,7 @@ fn format_holes_pass_the_spec_text_and_leave_padding_to_the_instance() {
         );
         // The runtime defines these helpers; the hole must not call them.
         assert!(!ir.contains("call i32 @tz_soft_format_spec("), "{ir}");
-        assert!(!ir.contains("call i64 @tz.format.fill."), "{ir}");
+        assert!(!ir.contains("call i64 @tz.format.fill("), "{ir}");
         assert_eq!(ir, emit_utf16(&module, wasm));
     }
     // A type with only `Display` is still padded by the compiler.
@@ -543,7 +542,7 @@ fn format_holes_pass_the_spec_text_and_leave_padding_to_the_instance() {
     )
     .unwrap();
     let ir = emit_utf16(&padded, false);
-    assert!(ir.contains("call i64 @tz.format.fill."), "{ir}");
+    assert!(ir.contains("call i64 @tz.format.fill("), "{ir}");
 }
 
 const HOLE_PRELUDE: &str = r#"record Pt { x: i64, name: string }

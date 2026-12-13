@@ -1,9 +1,8 @@
-//! Compact strings (PM03) and inline Small String Optimization (PM16): the form of the code units
-//! of a `string`, and how the compiler chooses it.
+//! Compact strings (PM03, PM15, PB44) and inline Small String Optimization (PM16): the canonical
+//! internal representation of a `string`.
 //!
-//! A `string` is `{ ptr, i64 }` (16 bytes) in both forms. In the UTF-16 form, the second field, the
-//! length word, is the number of 16-bit code units. In the compact form, byte 15 (`word1 >> 56`)
-//! carries tags:
+//! A `string` is `{ ptr, i64 }` (16 bytes). Byte 15 (`word1 >> 56`) of the second field, the
+//! length word, carries tags:
 //! - bit 63 = 1 (`word1 < 0`): `Maybe<string>::None` niche (PM01, `{ ptr null, i64 -1 }`).
 //! - bit 63 = 0, bit 61 = 0: heap/static pointer string (`bit 62 = 1` Latin-1, `bit 62 = 0` UTF-16;
 //!   low 61 bits count units up to `2^53 - 1`, empty string is `{ ptr null, i64 0 }`).
@@ -13,8 +12,8 @@
 //!   `bit 62 = 1`, or `1..=7` UTF-16 code units when `bit 62 = 0`). `wasm32` has 4-byte `ptr` +
 //!   4-byte struct padding in `{ ptr, i64 }` so it never sets bit 61 and stays on heap compact.
 //!
-//! `TSUZURI_STRINGS=compact` (the default, PM15) makes compact/SSO strings and reads all forms
-//! everywhere; `TSUZURI_STRINGS=utf16` never makes Latin-1 or inline strings.
+//! Compact strings are the sole canonical representation (PB44 retired the legacy `utf16` escape
+//! hatch and `TSUZURI_STRINGS`).
 //!
 //! The runtime of the compact form is an additive layer. The runtime files of the UTF-16 form are
 //! included as they are, except that each definition that a function of this layer takes over is
@@ -23,7 +22,6 @@
 //! `@tz.string.new` call inside `@tz.string.to_well_formed.utf16`, which needs a mutable heap buffer).
 
 use super::*;
-use std::borrow::Cow;
 
 /// Bit 62 of the length word: the string is Latin-1.
 pub const LATIN1: u64 = 1 << 62;
@@ -247,135 +245,93 @@ entry:
 }
 ";
 
-/// The environment variable that chooses the form of the compiler's commands and test suites.
-pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_STRINGS";
-
-/// Which strings the emitter makes, and so which forms its code and runtime must read.
+/// The canonical representation of `string` values (PM03, PM15, PM16, PB44).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StringForm {
-    /// Every string has 16-bit units. Escape hatch via `TSUZURI_STRINGS=utf16`.
-    Utf16,
-    /// A string whose units are all at most 0xFF may have one byte per unit (default, PM15).
+    /// A string whose units are all at most 0xFF uses one byte per unit (Latin-1), and 64-bit
+    /// targets store short strings inline inside the 16-byte descriptor (SSO).
     #[default]
     Compact,
 }
 
 impl StringForm {
-    /// The form when nothing chooses one (PM15: compact by default; `TSUZURI_STRINGS=utf16` opts out).
+    /// The canonical string form (PB44).
     pub const DEFAULT: Self = Self::Compact;
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Utf16 => "utf16",
             Self::Compact => "compact",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Utf16, Self::Compact]
-            .into_iter()
-            .find(|form| form.name() == text)
+        (text == "compact").then_some(Self::Compact)
     }
 
-    /// The form that `TSUZURI_STRINGS` names; the default when it is unset or empty. Any other
-    /// value is an error: a form that was asked for and does not exist must not fall back silently.
-    pub fn from_environment() -> Result<Self, Diagnostic> {
-        let invalid = |value: &str| {
-            Diagnostic::of(
-                DiagnosticKind::EnvironmentSettingInvalid,
-                format!("{ENVIRONMENT_VARIABLE} must be utf16 or compact, not '{value}'"),
-                Span::default(),
-            )
-        };
-        match std::env::var(ENVIRONMENT_VARIABLE) {
-            Ok(value) if value.is_empty() => Ok(Self::DEFAULT),
-            Ok(value) => Self::parse(&value).ok_or_else(|| invalid(&value)),
-            Err(std::env::VarError::NotPresent) => Ok(Self::DEFAULT),
-            Err(std::env::VarError::NotUnicode(value)) => Err(invalid(&value.to_string_lossy())),
-        }
-    }
-
-    /// The string runtime for this form: `string.ll`, `utf8string.ll`, and the UTF-16 kernels that
-    /// follow them, up to the heap. `utf16` is that text for the UTF-16 form. The Latin-1 kernels are
-    /// the vector ones when `vector` is set, which is when the UTF-16 runtime is the vector one too:
-    /// native, and WebAssembly with `simd128`. `limited` says that the heap refuses a block above a
-    /// limit that the module has (WebAssembly, unless the allocator is the host's). `sso` enables
-    /// PM16 16-byte inline SSO on 64-bit targets (native hosts and `wasm64`; disabled on `wasm32`).
-    pub(crate) fn string_runtime<'a>(
+    /// The string runtime: `string.ll`, `utf8string.ll`, and the UTF-16 kernels that follow them,
+    /// up to the heap, with the compact/SSO layer added on top. The Latin-1 kernels are the vector
+    /// ones when `vector` is set, which is when the UTF-16 runtime is the vector one too: native,
+    /// and WebAssembly with `simd128`. `limited` says that the heap refuses a block above a limit
+    /// that the module has (WebAssembly, unless the allocator is the host's). `sso` enables PM16
+    /// 16-byte inline SSO on 64-bit targets (native hosts and `wasm64`; disabled on `wasm32`).
+    pub(crate) fn string_runtime(
         self,
-        utf16: &'a str,
+        utf16: &str,
         vector: bool,
         limited: bool,
         sso: bool,
-    ) -> Result<Cow<'a, str>, Diagnostic> {
-        match self {
-            Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => {
-                // `@tz.string.to_well_formed.utf16` mutates the buffer returned by `@tz.string.new`
-                // in place to replace lone surrogates, so it must allocate a heap buffer directly.
-                let utf16 = utf16.replace(
-                    "call %tz.string @tz.string.new(",
-                    "call %tz.string @tz.string.new.utf16(",
-                );
-                layered(
-                    &utf16,
-                    STRING_TAKEN,
-                    STRING_DROPPED,
-                    &[
-                        if vector { KERNELS_V128 } else { KERNELS },
-                        if limited {
-                            LATIN1_FITS_LIMITED
-                        } else {
-                            LATIN1_FITS_UNLIMITED
-                        },
-                        if sso {
-                            SSO_RUNTIME_ENABLED
-                        } else {
-                            SSO_RUNTIME_DISABLED
-                        },
-                        STRING_LAYER,
-                    ],
-                )
-                .map(Cow::Owned)
-            }
-        }
+    ) -> Result<String, Diagnostic> {
+        let Self::Compact = self;
+        // `@tz.string.to_well_formed.utf16` mutates the buffer returned by `@tz.string.new`
+        // in place to replace lone surrogates, so it must allocate a heap buffer directly.
+        let utf16 = utf16.replace(
+            "call %tz.string @tz.string.new(",
+            "call %tz.string @tz.string.new.utf16(",
+        );
+        layered(
+            &utf16,
+            STRING_TAKEN,
+            STRING_DROPPED,
+            &[
+                if vector { KERNELS_V128 } else { KERNELS },
+                if limited {
+                    LATIN1_FITS_LIMITED
+                } else {
+                    LATIN1_FITS_UNLIMITED
+                },
+                if sso {
+                    SSO_RUNTIME_ENABLED
+                } else {
+                    SSO_RUNTIME_DISABLED
+                },
+                STRING_LAYER,
+            ],
+        )
     }
 
-    /// `display.ll` for this form.
-    pub(crate) fn display_runtime<'a>(self, utf16: &'a str) -> Result<Cow<'a, str>, Diagnostic> {
-        match self {
-            Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => layered(utf16, DISPLAY_TAKEN, &[], &[DISPLAY_LAYER]).map(Cow::Owned),
-        }
+    /// `display.ll` with the compact layer.
+    pub(crate) fn display_runtime(self, utf16: &str) -> Result<String, Diagnostic> {
+        let Self::Compact = self;
+        layered(utf16, DISPLAY_TAKEN, &[], &[DISPLAY_LAYER])
     }
 
-    /// `format.ll` for this form: the layer only adds helpers.
-    pub(crate) fn format_runtime<'a>(self, utf16: &'a str) -> Result<Cow<'a, str>, Diagnostic> {
-        match self {
-            Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => layered(utf16, &[], &[], &[FORMAT_LAYER]).map(Cow::Owned),
-        }
+    /// `format.ll` with the compact helpers.
+    pub(crate) fn format_runtime(self, utf16: &str) -> Result<String, Diagnostic> {
+        let Self::Compact = self;
+        layered(utf16, &[], &[], &[FORMAT_LAYER])
     }
 
-    /// `character.ll` for this form.
-    pub(crate) fn character_runtime<'a>(self, utf16: &'a str) -> Result<Cow<'a, str>, Diagnostic> {
-        match self {
-            Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => {
-                layered(utf16, CHARACTER_TAKEN, &[], &[CHARACTER_LAYER]).map(Cow::Owned)
-            }
-        }
+    /// `character.ll` with the compact layer.
+    pub(crate) fn character_runtime(self, utf16: &str) -> Result<String, Diagnostic> {
+        let Self::Compact = self;
+        layered(utf16, CHARACTER_TAKEN, &[], &[CHARACTER_LAYER])
     }
 
-    /// `integer.ll` for this form: the parsers also exist as copies that read Latin-1 bytes.
-    pub(crate) fn integer_runtime<'a>(self, utf16: &'a str) -> Result<Cow<'a, str>, Diagnostic> {
-        match self {
-            Self::Utf16 => Ok(Cow::Borrowed(utf16)),
-            Self::Compact => {
-                let copies = latin1_integer_parsers(utf16)?;
-                layered(utf16, INTEGER_TAKEN, &[], &[&copies, INTEGER_LAYER]).map(Cow::Owned)
-            }
-        }
+    /// `integer.ll` with the compact layer and Latin-1 parser copies.
+    pub(crate) fn integer_runtime(self, utf16: &str) -> Result<String, Diagnostic> {
+        let Self::Compact = self;
+        let copies = latin1_integer_parsers(utf16)?;
+        layered(utf16, INTEGER_TAKEN, &[], &[&copies, INTEGER_LAYER])
     }
 }
 
@@ -753,10 +709,11 @@ mod tests {
     #[test]
     fn forms_have_stable_names() {
         assert_eq!(StringForm::DEFAULT, StringForm::Compact);
-        for form in [StringForm::Utf16, StringForm::Compact] {
-            assert_eq!(StringForm::parse(form.name()), Some(form));
-        }
-        for text in ["", "UTF16", "latin1", "compact ", "off"] {
+        assert_eq!(
+            StringForm::parse(StringForm::Compact.name()),
+            Some(StringForm::Compact)
+        );
+        for text in ["", "utf16", "UTF16", "latin1", "compact ", "off"] {
             assert_eq!(StringForm::parse(text), None, "{text:?}");
         }
     }
@@ -928,13 +885,6 @@ mod tests {
                     }
                 }
             }
-            let borrowed = StringForm::Utf16
-                .string_runtime(&utf16, true, true, true)
-                .unwrap();
-            assert!(
-                matches!(borrowed, Cow::Borrowed(text) if text == utf16),
-                "{shape}"
-            );
         }
     }
 
@@ -1011,28 +961,12 @@ mod tests {
         let format = include_str!("runtime/format.ll");
         let compact_format = StringForm::Compact.format_runtime(format).unwrap();
         assert_layer(format, &compact_format, &[], &[], FORMAT_LAYER);
-        assert!(matches!(
-            StringForm::Utf16.format_runtime(format).unwrap(),
-            Cow::Borrowed(_)
-        ));
         for name in INTEGER_COPIED {
             assert!(
                 defined(&compact).contains(&format!("{name}.latin1").as_str()),
                 "{name}"
             );
         }
-        assert!(matches!(
-            StringForm::Utf16.display_runtime(display).unwrap(),
-            Cow::Borrowed(_)
-        ));
-        assert!(matches!(
-            StringForm::Utf16.character_runtime(character).unwrap(),
-            Cow::Borrowed(_)
-        ));
-        assert!(matches!(
-            StringForm::Utf16.integer_runtime(integer).unwrap(),
-            Cow::Borrowed(_)
-        ));
     }
 
     #[test]

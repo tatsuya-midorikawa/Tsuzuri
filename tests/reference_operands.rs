@@ -77,9 +77,7 @@ fn run_exit_code(source: &str, compact_strings: bool) -> i32 {
     .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
     cmd.arg("test").arg(&root);
-    if compact_strings {
-        cmd.env("TSUZURI_STRINGS", "compact");
-    }
+    let _ = compact_strings;
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&root);
     if !out.status.success() {
@@ -113,9 +111,7 @@ fn build_llvm(source: &str, opt: &str, wasm: bool, compact_strings: bool) -> Str
     if wasm {
         cmd.arg("--target").arg("wasm32-unknown-unknown");
     }
-    if compact_strings {
-        cmd.env("TSUZURI_STRINGS", "compact");
-    }
+    let _ = compact_strings;
     let out = cmd.output().unwrap();
     assert!(
         out.status.success(),
@@ -192,41 +188,37 @@ def main :: unit -> i32 = \\() ->
     let after_base = base + \"d\"
     if s1 == \"abcd\" && n == 30 && joined == \"abc\" && after_base == \"abd\" && mix == \"pqab\" then 0i32 else 1i32
 ";
-    for compact in [false, true] {
-        // Use wasm target so `staying_locals` / `concat_into` runs on Windows hosts too
-        // (`native_windows` disables `staying` stack buffers for SEH stack-probe bounds).
-        let ir = build_llvm(greet_src, "-O0", true, compact);
-        let greet_fn = extract_fn_body(&ir, "tz.fn.Main.greet");
-        assert!(
-            !greet_fn.contains("append("),
-            "greet should not call append (compact={compact}):\n{greet_fn}"
-        );
-        assert!(
-            !greet_fn.contains("@tz.free") && !greet_fn.contains("drop"),
-            "greet should not free borrowed operands (compact={compact}):\n{greet_fn}"
-        );
-        assert_eq!(
-            greet_fn.matches("concat(").count(),
-            1,
-            "greet should call concat once (compact={compact}):\n{greet_fn}"
-        );
-        let framed_fn = extract_fn_body(&ir, "tz.fn.Main.framed");
-        assert!(
-            !framed_fn.contains("append("),
-            "framed should not call append (compact={compact}):\n{framed_fn}"
-        );
-        assert!(
-            framed_fn.contains("concat_into"),
-            "framed should use concat_into for non-escaping frame concat (compact={compact}):\n{framed_fn}"
-        );
-        let mix_fn = extract_fn_body(&ir, "tz.fn.Main.owned_left_ref_right");
-        assert_eq!(
-            mix_fn.matches("@tz.free(").count(),
-            1,
-            "owned_left_ref_right must only have the zeroed own-param scope-exit free, never freeing borrowed right (compact={compact}):\n{mix_fn}"
-        );
-        assert_eq!(run_exit_code(greet_src, compact), 0);
-    }
+    let ir = build_llvm(greet_src, "-O0", true, true);
+    let greet_fn = extract_fn_body(&ir, "tz.fn.Main.greet");
+    assert!(
+        !greet_fn.contains("append("),
+        "greet should not call append:\n{greet_fn}"
+    );
+    assert!(
+        !greet_fn.contains("@tz.free") && !greet_fn.contains("drop"),
+        "greet should not free borrowed operands:\n{greet_fn}"
+    );
+    assert_eq!(
+        greet_fn.matches("concat(").count(),
+        1,
+        "greet should call concat once:\n{greet_fn}"
+    );
+    let framed_fn = extract_fn_body(&ir, "tz.fn.Main.framed");
+    assert!(
+        !framed_fn.contains("append("),
+        "framed should not call append:\n{framed_fn}"
+    );
+    assert!(
+        framed_fn.contains("concat_into"),
+        "framed should use concat_into for non-escaping frame concat:\n{framed_fn}"
+    );
+    let mix_fn = extract_fn_body(&ir, "tz.fn.Main.owned_left_ref_right");
+    assert_eq!(
+        mix_fn.matches("@tz.free(").count(),
+        1,
+        "owned_left_ref_right must only have the zeroed own-param scope-exit free, never freeing borrowed right:\n{mix_fn}"
+    );
+    assert_eq!(run_exit_code(greet_src, true), 0);
 
     // P9: owned `s` is still consumed by `s + "c"`.
     rejects(
