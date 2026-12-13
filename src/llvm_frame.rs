@@ -313,6 +313,7 @@ impl FunctionEmitter<'_, '_> {
                 "insertvalue %tz.string zeroinitializer, ptr {buffer}, 0"
             ));
             let value = self.value(format!("insertvalue %tz.string {first}, i64 {word}, 1"));
+            self.mark_unowned_ssa(&value);
             return (value, vec![Frame::Buffer { buffer }]);
         }
         if matches!(expression.kind, TypedExprKind::Binary(BinaryOp::Add, ..))
@@ -376,6 +377,7 @@ impl FunctionEmitter<'_, '_> {
                 let ty = self.ty(&expression.ty);
                 let value = self.value(format!("insertvalue {ty} zeroinitializer, ptr {data}, 0"));
                 let value = self.value(format!("insertvalue {ty} {value}, i64 {word}, 1"));
+                self.mark_unowned_ssa(&value);
                 (value, vec![Frame::String { data, word }])
             }
             TypedExprKind::ByteString(bytes) if !bytes.is_empty() => {
@@ -385,6 +387,7 @@ impl FunctionEmitter<'_, '_> {
                     "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
                 ));
                 let value = self.value(format!("insertvalue %tz.array {value}, i64 {word}, 1"));
+                self.mark_unowned_ssa(&value);
                 (value, vec![Frame::String { data, word }])
             }
             TypedExprKind::Record(_) if self.packed_layout(&expression.ty).is_some() => {
@@ -715,6 +718,9 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue %tz.array zeroinitializer, ptr {buffer}, 0"
         ));
         let array = self.value(format!("insertvalue %tz.array {array}, i64 {count}, 1"));
+        if !element.needs_drop(&self.module.types()) {
+            self.mark_unowned_ssa(&array);
+        }
         Some((
             array,
             vec![Frame::Array {
@@ -955,6 +961,9 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue %tz.array {array}, i64 {}, 1",
             elements.len()
         ));
+        if !element.needs_drop(&self.module.types()) {
+            self.mark_unowned_ssa(&array);
+        }
         let has_nested = frames.iter().any(|candidates| !candidates.is_empty());
         (
             array,
@@ -1370,6 +1379,12 @@ impl FunctionEmitter<'_, '_> {
     /// Drops a value that may still use the given stack parts; stack storage is never freed.
     pub(super) fn drop_framed(&mut self, ty: &Type, value: &str, frames: &[Frame]) {
         self.forget_temporary(value);
+        if self.is_unowned_ssa(ty, value) {
+            for frame in frames {
+                self.end_frame(frame);
+            }
+            return;
+        }
         if frames.is_empty() {
             return self.drop_value(ty, value);
         }
@@ -1412,7 +1427,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// Ends the lifetime of the stack storage of `frame`, if it has markers (an array or a list).
-    fn end_frame(&mut self, frame: &Frame) {
+    pub(super) fn end_frame(&mut self, frame: &Frame) {
         match frame {
             Frame::Array {
                 buffer: address,

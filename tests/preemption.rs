@@ -124,7 +124,11 @@ fn checks_go_to_cycles_and_to_loops_that_call_and_never_to_leaves() {
         "{fib}"
     );
     assert!(
-        !fib[..fib.find("\nloop:\n").unwrap()].contains(POLL),
+        !fib[..fib
+            .find("\nb0:\n")
+            .or_else(|| fib.find("\nloop:\n"))
+            .unwrap()]
+            .contains(POLL),
         "{fib}"
     );
     // A loop that calls the runtime checks at its back edge; its function has no other check.

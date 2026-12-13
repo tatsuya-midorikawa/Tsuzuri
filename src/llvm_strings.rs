@@ -479,11 +479,13 @@ impl FunctionEmitter<'_, '_> {
                 true
             }
             Some(CompactBody::Join) => {
-                let text = self.value("load %tz.string, ptr %p0");
+                let p0 = self.param_name(0);
+                let p1 = self.param_name(1);
+                let text = self.value(format!("load %tz.string, ptr {p0}"));
                 let word = self.value(format!("extractvalue %tz.string {text}, 1"));
-                let data = self.string_data_from_ptr("%p0", &text, &word);
-                let items = self.value("extractvalue %tz.array %p1, 0");
-                let count = self.value("extractvalue %tz.array %p1, 1");
+                let data = self.string_data_from_ptr(&p0, &text, &word);
+                let items = self.value(format!("extractvalue %tz.array {p1}, 0"));
+                let count = self.value(format!("extractvalue %tz.array {p1}, 1"));
                 let result = self.value(format!(
                     "call %tz.string @tz.string.join(ptr {data}, i64 {word}, ptr {items}, i64 {count})"
                 ));
@@ -505,13 +507,16 @@ impl FunctionEmitter<'_, '_> {
             .iter()
             .position(|(name, _)| name == "None")
             .expect("Maybe.None exists");
-        let text = self.value("load %tz.string, ptr %p2");
+        let p0 = self.param_name(0);
+        let p1 = self.param_name(1);
+        let p2 = self.param_name(2);
+        let text = self.value(format!("load %tz.string, ptr {p2}"));
         let word = self.value(format!("extractvalue %tz.string {text}, 1"));
-        let data = self.string_data_from_ptr("%p2", &text, &word);
+        let data = self.string_data_from_ptr(&p2, &text, &word);
         let length = self.string_count(&Type::String, &word);
-        let before = self.value("icmp slt i64 %p0, 0");
-        let inverted = self.value("icmp slt i64 %p1, %p0");
-        let beyond = self.value(format!("icmp sgt i64 %p1, {length}"));
+        let before = self.value(format!("icmp slt i64 {p0}, 0"));
+        let inverted = self.value(format!("icmp slt i64 {p1}, {p0}"));
+        let beyond = self.value(format!("icmp sgt i64 {p1}, {length}"));
         let rejected = self.value(format!("or i1 {before}, {inverted}"));
         let invalid = self.value(format!("or i1 {rejected}, {beyond}"));
         let missing = self.label();
@@ -522,7 +527,7 @@ impl FunctionEmitter<'_, '_> {
         self.instruction(format!("ret {} {empty}", self.ty(result)));
         self.begin(&present);
         let piece = self.value(format!(
-            "call %tz.string @tz.string.slice(ptr {data}, i64 {word}, i64 %p0, i64 %p1)"
+            "call %tz.string @tz.string.slice(ptr {data}, i64 {word}, i64 {p0}, i64 {p1})"
         ));
         let some = self.integer_some(result, &Type::String, &piece);
         self.instruction(format!("ret {} {some}", self.ty(result)));

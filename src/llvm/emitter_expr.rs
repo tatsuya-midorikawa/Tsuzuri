@@ -92,6 +92,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             debug_switch: false,
             locals: BTreeMap::new(),
             ssa_locals: BTreeMap::new(),
+            has_loop_prologue: true,
+            unowned_ssa: BTreeSet::new(),
+            unowned_slots: BTreeSet::new(),
             addressed_locals: None,
             next_value: 0,
             next_block: 0,
@@ -181,7 +184,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.function,
             self.globals.range_flags != RangeFlags::Off || self.overflow_counted,
         );
-        self.block = "loop".into();
+        self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
+        self.block = if self.has_loop_prologue {
+            "loop".into()
+        } else {
+            "entry".into()
+        };
         if let TypedExprKind::DynDispatch { slot, slots } = self.function.body.kind {
             // A14: the parameters pass on to the slot, which owns them; nothing drops here.
             self.dyn_dispatch(slot, slots);
@@ -191,12 +199,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if facts::promoted_byval_param(&parameter.ty, self.module).is_some() {
                     self.bind_promoted_parameter(parameter, index);
                 } else {
-                    self.bind_local(parameter, &format!("%p{index}"));
+                    let pname = self.param_name(index);
+                    self.bind_local(parameter, &pname);
                 }
             }
             self.cover(crate::coverage::RegionKind::Body, self.function.body.span);
             self.emit_body();
         }
+        debug_assert!(self.has_loop_prologue || self.back_edges.is_empty());
         let facts = facts::apply(
             self.module,
             self.function,
@@ -311,17 +321,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         for declaration in self.debug_declarations {
             let _ = writeln!(output, "  {declaration}");
         }
-        output.push_str("  br label %loop\nloop:\n");
-        for (index, parameter) in self.function.parameters.iter().enumerate() {
-            let mut incoming = format!("[ %arg{index}, %entry ]");
-            for (block, values) in &self.back_edges {
-                let _ = write!(incoming, ", [ {}, %{block} ]", values[index]);
+        if self.has_loop_prologue {
+            output.push_str("  br label %loop\nloop:\n");
+            for (index, parameter) in self.function.parameters.iter().enumerate() {
+                let mut incoming = format!("[ %arg{index}, %entry ]");
+                for (block, values) in &self.back_edges {
+                    let _ = write!(incoming, ", [ {}, %{block} ]", values[index]);
+                }
+                let _ = writeln!(
+                    output,
+                    "  %p{index} = phi {} {incoming}",
+                    facts::param_llvm_type(&parameter.ty, self.module)
+                );
             }
-            let _ = writeln!(
-                output,
-                "  %p{index} = phi {} {incoming}",
-                facts::param_llvm_type(&parameter.ty, self.module)
-            );
         }
         for line in self.lines {
             output.push_str(&line);
@@ -329,6 +341,70 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         output.push_str("}\n\n");
         output
+    }
+
+    pub(in crate::llvm) fn param_name(&self, index: usize) -> String {
+        if self.has_loop_prologue {
+            format!("%p{index}")
+        } else {
+            format!("%arg{index}")
+        }
+    }
+
+    pub(in crate::llvm) fn mark_unowned_ssa(&mut self, value: &str) {
+        if self.debug_scope.is_none() && value.starts_with('%') {
+            self.unowned_ssa.insert(value.to_owned());
+        }
+    }
+
+    pub(in crate::llvm) fn is_unowned_ssa(&self, ty: &Type, value: &str) -> bool {
+        self.debug_scope.is_none()
+            && drop_flag(ty, self.module).is_none()
+            && match ty {
+                Type::String | Type::Utf8String => {
+                    value == "zeroinitializer" || self.unowned_ssa.contains(value)
+                }
+                Type::Array(element) if !element.needs_drop(&self.module.types()) => {
+                    value == "zeroinitializer" || self.unowned_ssa.contains(value)
+                }
+                _ => false,
+            }
+    }
+
+    fn may_self_tail_call(&self) -> bool {
+        if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
+            || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
+            || compact_replacement(self.function).is_some()
+        {
+            return false;
+        }
+        self.expr_has_self_tail(&self.function.body, &self.function.body.ty)
+    }
+
+    fn expr_has_self_tail(&self, expression: &TypedExpr, result_type: &Type) -> bool {
+        match &expression.kind {
+            TypedExprKind::Block { result, .. } => self.expr_has_self_tail(result, result_type),
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.expr_has_self_tail(then_branch, result_type)
+                    || self.expr_has_self_tail(else_branch, result_type)
+            }
+            TypedExprKind::Match(m) => m.arms.iter().any(|arm| {
+                self.ty(&arm.body.ty) == self.ty(result_type)
+                    && self.expr_has_self_tail(&arm.body, result_type)
+            }),
+            TypedExprKind::Call(callee, arguments) => {
+                self.is_self(callee, arguments) && arguments.len() == self.function.parameters.len()
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                self.function.parameters.len() == 1
+                    && self.is_self(callee, std::slice::from_ref(argument.as_ref()))
+            }
+            _ => false,
+        }
     }
 
     /// The body of an ordinary function, whose parameters are bound. A native build with CPU
@@ -340,9 +416,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .then(|| cpu_kernel(self.function))
             .flatten()
         {
+            let p0 = self.param_name(0);
             let result = self.ty(&self.function.signature.result);
-            let data = self.value("extractvalue %tz.array %p0, 0");
-            let length = self.value("extractvalue %tz.array %p0, 1");
+            let data = self.value(format!("extractvalue %tz.array {p0}, 0"));
+            let length = self.value(format!("extractvalue %tz.array {p0}, 1"));
             let value = self.value(format!("call {result} @{symbol}(ptr {data}, i64 {length})"));
             self.instruction(format!("ret {result} {value}"));
         } else if !self.compact_body() {
@@ -355,19 +432,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// slot's adapter converts the data to the method's receiver, so the call has the same
     /// type for every stored type, as WASM's indirect calls require.
     pub(in crate::llvm) fn dyn_dispatch(&mut self, slot: u32, slots: u32) {
+        let p0 = self.param_name(0);
         let (data, vtable) = match &self.function.signature.parameters[0] {
             Type::Reference(..) => {
                 // PM19 D1: pass `%p0` (address of `%tz.dyn` field 0 in caller storage) so inline
                 // payloads are borrowed or mutated in place without a stack copy or dangling ref,
                 // while heap adapters dereference `%p0` once to load the cell pointer.
-                let vtable_slot =
-                    self.value("getelementptr inbounds %tz.dyn, ptr %p0, i32 0, i32 1");
+                let vtable_slot = self.value(format!(
+                    "getelementptr inbounds %tz.dyn, ptr {p0}, i32 0, i32 1"
+                ));
                 let vtable = self.value(format!("load ptr, ptr {vtable_slot}"));
-                ("%p0".to_owned(), vtable)
+                (p0, vtable)
             }
             _ => {
-                let data = self.value("extractvalue %tz.dyn %p0, 0");
-                let vtable = self.value("extractvalue %tz.dyn %p0, 1");
+                let data = self.value(format!("extractvalue %tz.dyn {p0}, 0"));
+                let vtable = self.value(format!("extractvalue %tz.dyn {p0}, 1"));
                 (data, vtable)
             }
         };
@@ -385,12 +464,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .enumerate()
             .skip(1)
         {
+            let pname = self.param_name(index);
             if facts::promoted_byval_param(ty, self.module).is_some() {
                 let llvm = self.ty(ty);
-                let loaded = self.value(format!("load {llvm}, ptr %p{index}"));
+                let loaded = self.value(format!("load {llvm}, ptr {pname}"));
                 arguments.push(format!("{llvm} {loaded}"));
             } else {
-                arguments.push(format!("{} %p{index}", self.ty(ty)));
+                arguments.push(format!("{} {pname}", self.ty(ty)));
             }
         }
         let result = self.ty(&self.function.signature.result);
@@ -776,13 +856,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// Immutable parameters read directly through `%p{index}` with zero copy; mutable parameters
     /// materialize a private stack copy so writes never touch the `readonly` pointer.
     fn bind_promoted_parameter(&mut self, parameter: &Local, index: usize) {
+        let pname = self.param_name(index);
         if parameter.mutable {
             self.mutable_locals.insert(parameter.id);
-            let loaded = self.value(format!("load {}, ptr %p{index}", self.ty(&parameter.ty)));
+            let loaded = self.value(format!("load {}, ptr {pname}", self.ty(&parameter.ty)));
             self.bind_slot(parameter, &loaded);
             return;
         }
-        self.bind_storage(parameter.id, format!("%p{index}"));
+        self.bind_storage(parameter.id, pname.clone());
         if let Some(scope) = self.debug_scope
             && parameter.provenance == crate::syntax::Provenance::User
             && parameter.name != "_"
@@ -794,7 +875,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.allocas
                 .push(format!("{dbg_slot} = alloca ptr, align 8"));
             self.lines
-                .push(format!("  store ptr %p{index}, ptr {dbg_slot}"));
+                .push(format!("  store ptr {pname}, ptr {dbg_slot}"));
             self.intrinsics
                 .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
             self.debug_declarations.push(format!(
@@ -948,6 +1029,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.bind_local(local, &value);
             self.ranges.bind(self.module, local, expression);
             self.bind_frames(local, frames);
+            if !local.mutable
+                && !self.mutated_locals.contains(&local.id)
+                && self.is_unowned_ssa(&local.ty, &value)
+                && (!matches!(local.ty, Type::Array(_))
+                    || (stays_array && self.try_targets.is_empty()))
+                && let Some(slot) = self.locals.get(&local.id)
+            {
+                self.unowned_slots.insert(slot.clone());
+            }
             self.drop_scope(&temp_scope);
             if let Some(target) = target {
                 self.known_closures.insert(local.id, target);
@@ -1299,7 +1389,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if !param.mutable
                     && matches!(argument.kind, TypedExprKind::Local(id) if id == param.id)
                 {
-                    pending.push(Argument::PromotedDirect(format!("%p{index}")));
+                    pending.push(Argument::PromotedDirect(self.param_name(index)));
                 } else if matches!(argument.kind, TypedExprKind::Static(_)) {
                     let ptr = self.place(argument);
                     pending.push(Argument::PromotedDirect(ptr));
@@ -1868,10 +1958,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::String(text) => {
                 let (name, word) = self.string_literal(text);
                 let ty = self.ty(&expression.ty);
-                self.value(format!(
+                let value = self.value(format!(
                     "call {ty} @{}.new(ptr {name}, i64 {word})",
                     &ty[1..]
-                ))
+                ));
+                if expression.ty == Type::String
+                    && self.uses_sso()
+                    && let StringLiteral::Utf16(units) = text
+                    && ((units.len() <= strings::INLINE_LATIN1_MAX
+                        && units.iter().all(|&unit| unit <= 0xFF))
+                        || units.len() <= strings::INLINE_UTF16_MAX)
+                {
+                    self.mark_unowned_ssa(&value);
+                }
+                value
             }
             TypedExprKind::ByteString(bytes) if bytes.is_empty() => "zeroinitializer".into(),
             TypedExprKind::ByteString(bytes) => {
@@ -1916,15 +2016,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
                     let (evaluated, frames) = self.frame_value(value);
                     self.array_heap_initializer = previous_array;
+                    let unowned = self.is_unowned_ssa(&value.ty, &evaluated);
+                    let has_lifetime = frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            Frame::Array { bytes: Some(_), .. }
+                                | Frame::List { bytes: Some(_), .. }
+                        )
+                    });
+                    if unowned && expression.ty.is_descriptor_ref() && !has_lifetime {
+                        self.forget_temporary(&evaluated);
+                        return evaluated;
+                    }
                     let slot = self.spill(&value.ty, &evaluated);
                     if !frames.is_empty() {
                         self.frame_slots.insert(slot.clone(), frames);
                     }
-                    if value.ty.needs_drop(&self.module.types()) {
-                        self.scopes
-                            .last_mut()
-                            .unwrap()
-                            .push((slot.clone(), value.ty.clone()));
+                    if unowned && !has_lifetime {
+                        self.forget_temporary(&evaluated);
+                    } else {
+                        if unowned && self.try_targets.is_empty() {
+                            self.unowned_slots.insert(slot.clone());
+                        }
+                        if value.ty.needs_drop(&self.module.types()) {
+                            self.scopes
+                                .last_mut()
+                                .unwrap()
+                                .push((slot.clone(), value.ty.clone()));
+                        }
                     }
                     if expression.ty.is_descriptor_ref() {
                         return evaluated;
@@ -2373,7 +2492,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Index(string, index) if string.ty.is_string() => {
                 let proven = self.ranges.index_in_bounds(string, index);
-                let (value, frames) = self.read_operand(string);
+                if matches!(string.kind, TypedExprKind::Static(_)) {
+            let value = self.expression_mode(string, false);
+            let word = self.string_word(&string.ty, &value);
+            self.assume_length(&word);
+            return self.string_count(&string.ty, &word);
+        }
+        let (value, frames) = self.read_operand(string);
                 if proven && !matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                     let index = self.expression(index);
                     let ty = self.ty(&string.ty);
@@ -2503,52 +2628,67 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.release_operand(array, &value, &frames);
                 result
             }
-            TypedExprKind::Length(array) if matches!(array.ty, Type::FixedArray(..)) => {
-                // The length is the type's; the operand still runs for its effects and traps.
-                let (_, operand) = self.fixed_base(array);
-                if let Some((value, frames)) = operand {
-                    self.release_operand(array, &value, &frames);
-                }
-                fixed_length(&array.ty).to_string()
-            }
-            TypedExprKind::Length(array) => {
-                if matches!(array.ty, Type::Vec(_))
-                    && self.is_place(array)
-                    && self.ssa_place_value(array).is_none()
-                {
-                    let slot = self.operand_place(array);
-                    let len_field = self.value(format!(
-                        "getelementptr inbounds %tz.vec, ptr {slot}, i32 0, i32 1"
-                    ));
-                    let length = self.value(format!("load i64, ptr {len_field}"));
-                    self.assume_length(&length);
-                    return length;
-                }
-                let (value, frames) = self.read_operand(array);
-                let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
-                self.assume_length(&length);
-                self.release_operand(array, &value, &frames);
-                length
-            }
-            TypedExprKind::StringLength(string) => {
-                let mut source = string.as_ref();
-                while let Some(value) = frame::owned_string_identity(source, self.module) {
-                    source = value;
-                }
-                if let TypedExprKind::Binary(BinaryOp::Add, left, right) = &source.kind {
-                    let previous = std::mem::replace(&mut self.current_span, source.span);
-                    let length = self.concat_length(left, right);
-                    self.current_span = previous;
-                    return length;
-                }
-                let (value, frames) = self.read_operand(string);
-                let word = self.string_word(&string.ty, &value);
-                self.assume_length(&word);
-                let length = self.string_count(&string.ty, &word);
-                self.release_operand(string, &value, &frames);
-                length
-            }
+            TypedExprKind::Length(array) => self.emit_array_length(array),
+            TypedExprKind::StringLength(string) => self.emit_string_length(string),
         }
+    }
+
+    fn emit_array_length(&mut self, array: &TypedExpr) -> String {
+        if matches!(array.ty, Type::FixedArray(..)) {
+            let (_, operand) = self.fixed_base(array);
+            if let Some((value, frames)) = operand {
+                self.release_operand(array, &value, &frames);
+            }
+            return fixed_length(&array.ty).to_string();
+        }
+        if matches!(array.ty, Type::Vec(_))
+            && self.is_place(array)
+            && self.ssa_place_value(array).is_none()
+        {
+            let slot = self.operand_place(array);
+            let len_field = self.value(format!(
+                "getelementptr inbounds %tz.vec, ptr {slot}, i32 0, i32 1"
+            ));
+            let length = self.value(format!("load i64, ptr {len_field}"));
+            self.assume_length(&length);
+            return length;
+        }
+        if let TypedExprKind::Static(id) = array.kind {
+            if let Some(s) = self.module.statics.get(&id)
+                && let TypedExprKind::Array(elements) = &s.value.kind
+            {
+                self.globals.record_static(id, self.module);
+                return elements.len().to_string();
+            }
+            let value = self.expression_mode(array, false);
+            let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
+            self.assume_length(&length);
+            return length;
+        }
+        let (value, frames) = self.read_operand(array);
+        let length = self.value(format!("extractvalue {} {value}, 1", self.ty(&array.ty)));
+        self.assume_length(&length);
+        self.release_operand(array, &value, &frames);
+        length
+    }
+
+    fn emit_string_length(&mut self, string: &TypedExpr) -> String {
+        let mut source = string;
+        while let Some(value) = frame::owned_string_identity(source, self.module) {
+            source = value;
+        }
+        if let TypedExprKind::Binary(BinaryOp::Add, left, right) = &source.kind {
+            let previous = std::mem::replace(&mut self.current_span, source.span);
+            let length = self.concat_length(left, right);
+            self.current_span = previous;
+            return length;
+        }
+        let (value, frames) = self.read_operand(string);
+        let word = self.string_word(&string.ty, &value);
+        self.assume_length(&word);
+        let length = self.string_count(&string.ty, &word);
+        self.release_operand(string, &value, &frames);
+        length
     }
 
     /// Builds an array or list literal on the heap, as for `new [...]` and escaping temporaries.
@@ -2866,6 +3006,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn drop_value(&mut self, ty: &Type, value: &str) {
         self.forget_temporary(value);
+        if self.is_unowned_ssa(ty, value) {
+            return;
+        }
         let value = &self
             .user_drop(ty, value)
             .unwrap_or_else(|| value.to_owned());
@@ -4159,11 +4302,84 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         cleanup: Vec<(Type, String, String, Vec<Frame>)>,
     ) {
         for (ty, slot, value, frames) in cleanup {
+            if self.is_unowned_ssa(&ty, &value) {
+                for frame in &frames {
+                    self.end_frame(frame);
+                }
+                continue;
+            }
             self.drop_framed(&ty, &value, &frames);
             self.instruction(format!(
                 "store {} zeroinitializer, ptr {slot}",
                 self.ty(&ty)
             ));
+        }
+    }
+
+    fn try_emit_std_len(
+        &mut self,
+        id: usize,
+        function: &CheckedFunction,
+        arg: &TypedExpr,
+    ) -> Option<String> {
+        if self.debug_scope.is_some()
+            || function.origin.module != ModuleOrigin::Std
+            || !(function.name == "len" || function.name.starts_with("len.$mono."))
+            || function.signature.parameters.len() != 1
+            || function.signature.result != Type::I64
+        {
+            return None;
+        }
+        let mut peeled = arg;
+        while let TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner) = &peeled.kind
+        {
+            peeled = inner;
+        }
+        match (function.module.as_str(), &function.signature.parameters[0]) {
+            ("String", Type::Reference(inner, false)) if **inner == Type::String => {
+                self.cover_call(id);
+                if peeled.ty == Type::String {
+                    return Some(self.emit_string_length(peeled));
+                }
+                Some(self.with_temp_scope(|this| {
+                    let ptr_val = this.expression(arg);
+                    let loaded = this.value(format!("load %tz.string, ptr {ptr_val}"));
+                    let word = this.string_word(&Type::String, &loaded);
+                    this.assume_length(&word);
+                    this.string_count(&Type::String, &word)
+                }))
+            }
+            ("Utf8String", Type::Reference(inner, false)) if **inner == Type::Utf8String => {
+                self.cover_call(id);
+                if peeled.ty == Type::Utf8String {
+                    return Some(self.emit_string_length(peeled));
+                }
+                Some(self.with_temp_scope(|this| {
+                    let loaded = this.expression_mode(arg, false);
+                    let word = this.string_word(&Type::Utf8String, &loaded);
+                    this.assume_length(&word);
+                    this.string_count(&Type::Utf8String, &word)
+                }))
+            }
+            ("Array", param)
+                if matches!(param, Type::Reference(_, false))
+                    && param.slice_element().is_some() =>
+            {
+                self.cover_call(id);
+                if matches!(peeled.ty, Type::Array(_) | Type::FixedArray(..)) {
+                    return Some(self.emit_array_length(peeled));
+                }
+                Some(self.with_temp_scope(|this| {
+                    let desc = this.expression_mode(arg, false);
+                    let length = this.value(format!("extractvalue %tz.array {desc}, 1"));
+                    this.assume_length(&length);
+                    length
+                }))
+            }
+            _ => None,
         }
     }
 
@@ -4198,6 +4414,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
             let function = &self.module.functions[id];
+            if let [arg] = arguments
+                && let Some(length) = self.try_emit_std_len(id, function, arg)
+            {
+                return length;
+            }
             if arguments.len() == 1
                 && call_specialization::is_domain_run_wrapper(function)
                 && self.specializations.eligible[id].contains(&0)
@@ -5030,6 +5251,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {
         if ty.needs_drop(&self.module.types()) {
+            if self.unowned_slots.contains(slot) {
+                if let Some(frames) = self.frame_slots.get(slot).cloned() {
+                    for frame in &frames {
+                        self.end_frame(frame);
+                    }
+                }
+                return;
+            }
             let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
             let frames = self.frame_slots.get(slot).cloned().unwrap_or_default();
             self.drop_framed(ty, &value, &frames);

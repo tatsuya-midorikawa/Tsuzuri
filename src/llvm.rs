@@ -9110,6 +9110,15 @@ struct FunctionEmitter<'a, 'b> {
     /// that the body neither lends, assigns nor captures (`holds_value`). A local is in `locals` or
     /// here.
     ssa_locals: BTreeMap<usize, String>,
+    /// PB45: whether the function prologue jumps to `%loop` with `%pN` parameter phis (self-tail
+    /// recursion or `-g` debug info); `false` binds `%argN` directly in `entry`.
+    has_loop_prologue: bool,
+    /// PB45: immutable SSA value names proven at creation to hold no heap allocation (static
+    /// string/byte literals, stack-formatted integer strings, inline SSO literals, and PM12
+    /// stack-promoted `Copy`-element arrays). Never includes `concat_into`, `phi`, or `load`.
+    unowned_ssa: BTreeSet<String>,
+    /// PB45: non-mutated stack slots whose stored value is statically non-heap-owning.
+    unowned_slots: BTreeSet<String>,
     /// The locals that keep a slot whatever their type (`escape::addressed_locals`); `None` in an
     /// emitter that `emit` does not drive, where every binding keeps its slot.
     addressed_locals: Option<BTreeSet<usize>>,

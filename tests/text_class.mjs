@@ -37,6 +37,10 @@ const targetNames = {
 };
 for (const [, type, method, body] of bodies) {
   const calls = body.split('\n').filter((line) => /\bcall\b/.test(line) && !line.includes('@llvm.assume('));
+  if (method === 'length') {
+    assert.equal(calls.length, 0, `${type}.length inlines directly without a call`);
+    continue;
+  }
   assert.equal(calls.length, 1, `${type}.${method} makes one call`);
   const target = targetNames[method] ?? method;
   const callee = method === 'clone' ? (type === 'String' ? '@tz.fn.$builtin.strdup' : '@tz.fn.$builtin.Utf8String.clone')

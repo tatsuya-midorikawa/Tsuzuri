@@ -523,24 +523,19 @@ fn lengths_are_assumed_not_negative_after_the_public_checks() {
         let ir = library_ir(LENGTH_GUARDED, wasm);
         assert_eq!(assumes_beyond_lengths(&ir), Vec::<String>::new());
         assert_eq!(ir.matches("declare void @llvm.assume(i1)").count(), 1);
-        // A descriptor parameter has its fact once, before the body, on the phi of the parameter.
+        // A descriptor parameter has its fact once, before the body, on the parameter.
         for name in ["slice4", "slice8", "owned4", "short4"] {
             let body = function(&ir, &format!("@tz.fn.Main.{name}("));
             let lines: Vec<&str> = body.lines().map(str::trim).collect();
             let head = lines
                 .iter()
-                .position(|line| line.starts_with("%p1 = phi"))
-                .unwrap();
-            let (word, _) = lines[head + 1].split_once(" = ").unwrap();
+                .position(|line| line.ends_with("= extractvalue %tz.array %arg0, 1"))
+                .unwrap_or_else(|| panic!("{name}\n{body}"));
+            let (word, _) = lines[head].split_once(" = ").unwrap();
+            let (fact, _) = lines[head + 1].split_once(" = ").unwrap();
+            assert_eq!(lines[head + 1], format!("{fact} = icmp sge i64 {word}, 0"));
             assert_eq!(
-                lines[head + 1],
-                format!("{word} = extractvalue %tz.array %p0, 1"),
-                "{name}"
-            );
-            let (fact, _) = lines[head + 2].split_once(" = ").unwrap();
-            assert_eq!(lines[head + 2], format!("{fact} = icmp sge i64 {word}, 0"));
-            assert_eq!(
-                lines[head + 3],
+                lines[head + 2],
                 format!("call void @llvm.assume(i1 {fact})")
             );
         }

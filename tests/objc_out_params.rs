@@ -261,16 +261,23 @@ export def run :: i64 = \\() ->
     );
     // An `extern def` is called through its function, whose argument is the borrowed place.
     let lines = body(&ir, "@tz.fn.Main.fail(");
+    let entry_end = |lines: &[&str]| {
+        lines
+            .iter()
+            .skip(1)
+            .position(|line| !line.starts_with("  "))
+            .map_or(lines.len(), |i| i + 1)
+    };
+    // The C function: copy-in without a retain, the call with the temporary, the writeback.
+    let call = at(&lines, "call i32 @tzout_fail(ptr ");
     // The temporary is an alloca of the entry, like W13's slots.
     assert!(
-        lines[..at(&lines, "br label")]
+        lines[..call.min(entry_end(&lines))]
             .iter()
             .any(|line| line.contains("= alloca ptr, align 8")),
         "{}",
         lines.join("\n")
     );
-    // The C function: copy-in without a retain, the call with the temporary, the writeback.
-    let call = at(&lines, "call i32 @tzout_fail(ptr ");
     let temporary = lines[call]
         .split("@tzout_fail(ptr ")
         .nth(1)
@@ -313,14 +320,14 @@ export def run :: i64 = \\() ->
     // A member is sent where it is called: the bundle is on the call, the writeback right
     // after it, and the conversion of the result after the writeback.
     let lines = body(&ir, "@tz.fn.Main.run(");
+    let send = at(&lines, "@tz.objc.selref.1");
     assert!(
-        lines[..at(&lines, "br label")]
+        lines[..send.min(entry_end(&lines))]
             .iter()
             .any(|line| line.contains("= alloca ptr, align 8")),
         "{}",
         lines.join("\n")
     );
-    let send = at(&lines, "@tz.objc.selref.1");
     let message = send
         + lines[send..]
             .iter()
