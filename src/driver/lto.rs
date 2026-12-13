@@ -102,12 +102,45 @@ fn without_attribute(list: &str, key: &str) -> String {
 }
 
 /// The attributes that Clang gives a C function compiled with `flags`, read from the LLVM IR of an empty one
-/// (`clang -S -emit-llvm` in `directory`).
+/// (`clang -S -emit-llvm` in `directory`), memoized in-process by `(resolved_clang, mtime, len, flags)` (PB43).
 pub fn probe_target_attributes(
     clang: &OsStr,
     flags: &[OsString],
     directory: &Path,
 ) -> Result<TargetAttributes, Diagnostic> {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct ProbeKey {
+        resolved: PathBuf,
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        flags: Vec<OsString>,
+    }
+    static PROBE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<ProbeKey, TargetAttributes>>,
+    > = std::sync::OnceLock::new();
+
+    let cache_key = crate::cache::executable_path(clang)
+        .ok()
+        .and_then(|resolved| {
+            let meta = fs::metadata(&resolved).ok()?;
+            Some(ProbeKey {
+                resolved,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                flags: flags.to_vec(),
+            })
+        });
+    if let Some(key) = &cache_key
+        && let Some(cached) = PROBE_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .expect("probe cache mutex poisoned")
+            .get(key)
+            .cloned()
+    {
+        return Ok(cached);
+    }
+
     let source = directory.join("probe.c");
     let output = directory.join("probe.ll");
     fs::write(&source, "void tsuzuri_probe(void) {}\n")
@@ -125,11 +158,19 @@ pub fn probe_target_attributes(
     )?;
     let ir =
         fs::read_to_string(&output).map_err(|error| io_error("read probe IR", &output, error))?;
-    probed_attributes(&ir).ok_or_else(|| {
+    let attrs = probed_attributes(&ir).ok_or_else(|| {
         driver_error_of(DiagnosticKind::TargetAttributesUnreadable,
             "cannot read target attributes from Clang output; set TSUZURI_CLANG to a Clang that emits LLVM IR",
         )
-    })
+    })?;
+    if let Some(key) = cache_key {
+        PROBE_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .expect("probe cache mutex poisoned")
+            .insert(key, attrs.clone());
+    }
+    Ok(attrs)
 }
 
 /// The attributes of `@tsuzuri_probe` in the IR of the probe.
@@ -197,16 +238,48 @@ fn group_references(tail: &str) -> Vec<u32> {
     groups
 }
 
-/// Where a new attribute group goes in the tail of a `define` line: before its first metadata attachment
-/// (` !dbg !12`), else before the ` {` that ends it.
+/// Where a new attribute group goes in the tail of a `define` line: before any post-attribute
+/// clause (`section`, `partition`, `comdat`, `align`, `gc`, `prefix`, `prologue`, `personality`)
+/// or metadata attachment (` !dbg !12`), else before the ` {` that ends it.
 fn group_insertion(tail: &str) -> usize {
+    const POST_ATTR_CLAUSES: &[&str] = &[
+        " section ",
+        " partition ",
+        " comdat ",
+        " comdat(",
+        " align ",
+        " gc ",
+        " prefix ",
+        " prologue ",
+        " personality ",
+        " !",
+    ];
     let bytes = tail.as_bytes();
     let mut quoted = false;
-    for (index, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b' ' if !quoted && bytes.get(index + 1) == Some(&b'!') => return index,
-            _ => {}
+    let mut escaped = false;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            quoted = true;
+            continue;
+        }
+        if byte == b' ' {
+            let rest = &tail[index..];
+            if POST_ATTR_CLAUSES
+                .iter()
+                .any(|clause| rest.starts_with(clause))
+            {
+                return index;
+            }
         }
     }
     let end = tail.trim_end();
@@ -552,6 +625,15 @@ mod tests {
         let bare = "define i32 @main() {";
         let tail = &bare[parameters_end(bare).unwrap()..];
         assert_eq!(&tail[group_insertion(tail)..], " {");
+        let sectioned = r#"define internal fastcc void @tz.worker() section "__TEXT,__tz_text,regular,pure_instructions" !dbg !9 {"#;
+        let tail = &sectioned[parameters_end(sectioned).unwrap()..];
+        assert_eq!(
+            &tail[group_insertion(tail)..],
+            r#" section "__TEXT,__tz_text,regular,pure_instructions" !dbg !9 {"#
+        );
+        let comdat_fn = "define linkonce_odr void @tz.stub() unnamed_addr comdat align 16 {";
+        let tail = &comdat_fn[parameters_end(comdat_fn).unwrap()..];
+        assert_eq!(&tail[group_insertion(tail)..], " comdat align 16 {");
         assert_eq!(group_number("attributes #12 = { nounwind }"), Some(12));
         assert_eq!(group_number("attributes #x = {"), None);
         assert_eq!(group_number("declare void @f() #12"), None);
