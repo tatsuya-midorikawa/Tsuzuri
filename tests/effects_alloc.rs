@@ -122,7 +122,7 @@ fn closure_without_captures_is_not_alloc() {
 #[test]
 fn capturing_closure_is_alloc() {
     alloc(
-        "def f :: ref [i64] -> i64 -> [i64] = \\xs n -> Array.map (\\x -> x + n) xs",
+        "def f :: ref [i64] -> i64 -> i64 = \\xs n -> Array.fold (\\acc x -> acc + x + n) 0 xs",
         "needs a closure environment",
     );
 }

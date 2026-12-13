@@ -95,6 +95,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             has_loop_prologue: true,
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
+            deferred_maps: BTreeMap::new(),
+            immutable_inits: BTreeMap::new(),
             addressed_locals: None,
             next_value: 0,
             next_block: 0,
@@ -967,8 +969,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    pub(in crate::llvm) fn bind(&mut self, bindings: &[(Local, TypedExpr)]) {
-        for (local, expression) in bindings {
+    pub(in crate::llvm) fn bind_with_next(
+        &mut self,
+        bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) {
+        for (bind_index, (local, expression)) in bindings.iter().enumerate() {
+            if !local.mutable && !self.mutated_locals.contains(&local.id) {
+                self.immutable_inits.insert(local.id, expression.clone());
+            }
+            if let Some(next_expr) = bindings
+                .get(bind_index + 1)
+                .map(|(_, expr)| expr)
+                .or(block_result)
+                && let Some(deferred) = self.try_defer_fused_map(local, expression, next_expr)
+            {
+                self.deferred_maps.insert(local.id, deferred);
+                continue;
+            }
             if self.function.contracts.ensures > 0
                 && local.name == "$contract.result"
                 && local.provenance == crate::syntax::Provenance::Generated
@@ -1481,7 +1499,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind(bindings);
+                self.bind_with_next(bindings, Some(result));
                 self.tail(result);
                 self.scopes.pop();
             }
@@ -2210,6 +2228,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 {
                     return result;
                 }
+                if let TypedExprKind::Call(inner, partial) = &callee.kind
+                    && let Some((id, indexed, by_ref)) = self.std_array_map_target(inner)
+                    && let [transform] = partial.as_slice()
+                    && let Some(result) = self.try_emit_array_map_pipe(
+                        id,
+                        indexed,
+                        by_ref,
+                        argument,
+                        transform,
+                        &expression.ty,
+                    )
+                {
+                    return result;
+                }
                 if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                     // `temp |> f` borrows the temporary until `f` returns.
                     let mut cleanup = Vec::new();
@@ -2304,7 +2336,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind(bindings);
+                self.bind_with_next(bindings, Some(result));
                 let value = self.expression(result);
                 let scope = self.scopes.pop().unwrap();
                 self.drop_scope(&scope);
@@ -4454,6 +4486,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return result;
         }
+        if let Some((id, indexed, by_ref)) = self.std_array_map_target(callee)
+            && let [transform, values] = arguments
+            && let Some(result) = self.try_emit_array_map_call(
+                id,
+                indexed,
+                by_ref,
+                transform,
+                values,
+                &callee.ty.after_arguments(2),
+            )
+        {
+            return result;
+        }
         if arguments
             .iter()
             .any(|argument| matches!(argument.kind, TypedExprKind::BorrowOperand(_)))
@@ -5079,6 +5124,590 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    fn std_array_map_target(&self, callee: &TypedExpr) -> Option<(usize, bool, bool)> {
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        let function = self.module.functions.get(id)?;
+        if !escape::is_std_array_map(function) {
+            return None;
+        };
+        match function
+            .name
+            .split(".$mono.")
+            .next()
+            .unwrap_or(&function.name)
+        {
+            "map" => Some((id, false, false)),
+            "mapr" => Some((id, false, true)),
+            "mapi" => Some((id, true, false)),
+            "mapir" => Some((id, true, true)),
+            _ => None,
+        }
+    }
+
+    fn peel_shared_borrow(expr: &TypedExpr) -> Option<&TypedExpr> {
+        match &expr.kind {
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                Some(inner.as_ref())
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn extract_array_map<'e>(
+        &self,
+        expr: &'e TypedExpr,
+    ) -> Option<(
+        usize,
+        bool,
+        bool,
+        bool,
+        &'e TypedExpr,
+        &'e TypedExpr,
+        &'e Type,
+        &'e Type,
+    )> {
+        let Type::Array(mapped_elem) = &expr.ty else {
+            return None;
+        };
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) => {
+                let (id, indexed, by_ref) = self.std_array_map_target(callee)?;
+                let [transform, values] = args.as_slice() else {
+                    return None;
+                };
+                let Type::Reference(inner, false) = &values.ty else {
+                    return None;
+                };
+                let Type::Array(src_elem) = inner.as_ref() else {
+                    return None;
+                };
+                if matches!(transform.kind, TypedExprKind::BorrowOperand(_))
+                    || !self.closure_unaffected_by(transform, std::slice::from_ref(values))
+                {
+                    return None;
+                }
+                Some((
+                    id,
+                    indexed,
+                    by_ref,
+                    false,
+                    transform,
+                    values,
+                    src_elem,
+                    mapped_elem,
+                ))
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, values, callee) => {
+                let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+                    return None;
+                };
+                let (id, indexed, by_ref) = self.std_array_map_target(inner_callee)?;
+                let [transform] = partial.as_slice() else {
+                    return None;
+                };
+                let Type::Reference(inner, false) = &values.ty else {
+                    return None;
+                };
+                let Type::Array(src_elem) = inner.as_ref() else {
+                    return None;
+                };
+                if matches!(transform.kind, TypedExprKind::BorrowOperand(_)) {
+                    return None;
+                }
+                Some((
+                    id,
+                    indexed,
+                    by_ref,
+                    true,
+                    transform,
+                    values,
+                    src_elem,
+                    mapped_elem,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_forward_fold<'e>(
+        &self,
+        expr: &'e TypedExpr,
+    ) -> Option<(&'e TypedExpr, &'e TypedExpr, &'e TypedExpr)> {
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) => {
+                let (_, forward, _) = self.std_array_fold_target(callee)?;
+                if !forward {
+                    return None;
+                }
+                let [folder, initial, values] = args.as_slice() else {
+                    return None;
+                };
+                if matches!(folder.kind, TypedExprKind::BorrowOperand(_))
+                    || matches!(initial.kind, TypedExprKind::BorrowOperand(_))
+                    || !self.closure_unaffected_by(folder, &args[1..])
+                {
+                    return None;
+                }
+                Some((folder, initial, values))
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, values, callee) => {
+                let TypedExprKind::Call(inner, partial) = &callee.kind else {
+                    return None;
+                };
+                let (_, forward, _) = self.std_array_fold_target(inner)?;
+                if !forward {
+                    return None;
+                }
+                let [folder, initial] = partial.as_slice() else {
+                    return None;
+                };
+                if matches!(folder.kind, TypedExprKind::BorrowOperand(_))
+                    || matches!(initial.kind, TypedExprKind::BorrowOperand(_))
+                    || !self.closure_unaffected_by(folder, std::slice::from_ref(initial))
+                {
+                    return None;
+                }
+                Some((folder, initial, values))
+            }
+            _ => None,
+        }
+    }
+
+    fn fusion_effects_allow(
+        &self,
+        transform: &TypedExpr,
+        folder: &TypedExpr,
+        reordered_initial: Option<&TypedExpr>,
+    ) -> bool {
+        let alias_refs: BTreeMap<usize, &TypedExpr> = self
+            .immutable_inits
+            .iter()
+            .map(|(&id, expr)| (id, expr))
+            .collect();
+        let fe = self.globals.fusion_effects(self.module);
+        fe.callback_disjoint_from(
+            self.module,
+            transform,
+            crate::check::effects::FUSION_FORBIDDEN_MAP,
+            &alias_refs,
+        ) && fe.callback_disjoint_from(
+            self.module,
+            folder,
+            crate::check::effects::FUSION_FORBIDDEN_FOLD,
+            &alias_refs,
+        ) && reordered_initial.is_none_or(|init| {
+            fe.expr_disjoint_from(
+                self.module,
+                init,
+                crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                &alias_refs,
+            )
+        })
+    }
+
+    fn try_defer_fused_map(
+        &mut self,
+        local: &Local,
+        map_expr: &TypedExpr,
+        next_expr: &TypedExpr,
+    ) -> Option<DeferredFusedMap> {
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || local.mutable
+            || self.mutated_locals.contains(&local.id)
+            || !self.single_use.contains(&local.id)
+        {
+            return None;
+        }
+        let (map_id, indexed, map_by_ref, map_pipe_order, transform, values, src_elem, mapped_elem) =
+            self.extract_array_map(map_expr)?;
+        let types = self.module.types();
+        if mapped_elem.needs_drop(&types) {
+            return None;
+        }
+        let (folder, initial, fold_values) = self.extract_forward_fold(next_expr)?;
+        if initial.ty.needs_drop(&types) || initial.ty.carries_loans(&types) {
+            return None;
+        }
+        let borrowed = Self::peel_shared_borrow(fold_values)?;
+        if !matches!(borrowed.kind, TypedExprKind::Local(id) if id == local.id) {
+            return None;
+        }
+        if !self.fusion_effects_allow(transform, folder, Some(initial)) {
+            return None;
+        }
+        let map_arity = if indexed { 2 } else { 1 };
+        let (map_target, map_symbol) = self.reserve_known_call(transform, map_arity)?;
+        let (fold_target, fold_symbol) = self.reserve_known_call(folder, 2)?;
+        Some(DeferredFusedMap {
+            map_id,
+            indexed,
+            map_by_ref,
+            map_pipe_order,
+            transform: transform.clone(),
+            values: values.clone(),
+            src_elem: src_elem.clone(),
+            mapped_elem: mapped_elem.clone(),
+            map_target,
+            map_symbol,
+            fold_target,
+            fold_symbol,
+        })
+    }
+
+    fn try_emit_array_map_call(
+        &mut self,
+        id: usize,
+        indexed: bool,
+        by_ref: bool,
+        transform: &TypedExpr,
+        values: &TypedExpr,
+        result_ty: &Type,
+    ) -> Option<String> {
+        let Type::Reference(inner, false) = &values.ty else {
+            return None;
+        };
+        let Type::Array(src_elem) = inner.as_ref() else {
+            return None;
+        };
+        let Type::Array(dst_elem) = result_ty else {
+            return None;
+        };
+        if matches!(transform.kind, TypedExprKind::BorrowOperand(_))
+            || !self.closure_unaffected_by(transform, std::slice::from_ref(values))
+        {
+            return None;
+        }
+        let arity = if indexed { 2 } else { 1 };
+        let temporary_base = self.temporaries.len();
+        let direct = self.prepare_known_call(transform, arity)?;
+        let mut operand_cleanup = Vec::new();
+        let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {
+            self.operand_borrow(values, operand, &mut operand_cleanup)
+        } else {
+            self.expression(values)
+        };
+        let result = self.emit_array_map_loop(
+            indexed, by_ref, &direct, src_elem, dst_elem, result_ty, &array_val,
+        );
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&direct);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(result_ty, &result, &[]);
+        self.cover_call(id);
+        Some(result)
+    }
+
+    fn try_emit_array_map_pipe(
+        &mut self,
+        id: usize,
+        indexed: bool,
+        by_ref: bool,
+        values: &TypedExpr,
+        transform: &TypedExpr,
+        result_ty: &Type,
+    ) -> Option<String> {
+        let Type::Reference(inner, false) = &values.ty else {
+            return None;
+        };
+        let Type::Array(src_elem) = inner.as_ref() else {
+            return None;
+        };
+        let Type::Array(dst_elem) = result_ty else {
+            return None;
+        };
+        if matches!(transform.kind, TypedExprKind::BorrowOperand(_)) {
+            return None;
+        }
+        let arity = if indexed { 2 } else { 1 };
+        let (target, symbol) = self.reserve_known_call(transform, arity)?;
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {
+            self.operand_borrow(values, operand, &mut operand_cleanup)
+        } else {
+            self.expression(values)
+        };
+        let direct = self.materialize_borrowed_call(transform, target, symbol);
+        let result = self.emit_array_map_loop(
+            indexed, by_ref, &direct, src_elem, dst_elem, result_ty, &array_val,
+        );
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&direct);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(result_ty, &result, &[]);
+        self.cover_call(id);
+        Some(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_array_map_loop(
+        &mut self,
+        indexed: bool,
+        by_ref: bool,
+        direct: &BorrowedCall,
+        src_elem: &Type,
+        dst_elem: &Type,
+        result_ty: &Type,
+        array_val: &str,
+    ) -> String {
+        let length = self.value(format!("extractvalue %tz.array {array_val}, 1"));
+        self.assume_length(&length);
+        let src_data = self.value(format!("extractvalue %tz.array {array_val}, 0"));
+        let (result_array, dst_data) = self.allocate_array(dst_elem, &length);
+        let src_llvm_ty = self.ty(src_elem);
+        let dst_llvm_ty = self.ty(dst_elem);
+        let loop_temp_base = self.temporaries.len();
+        let track_elems = self.can_jump_out() && dst_elem.needs_drop(&self.module.types());
+        if self.can_jump_out() && !track_elems {
+            self.remember_temporary(result_ty, &result_array, &[]);
+        }
+        self.array_loop(&length, |emitter, idx| {
+            if track_elems {
+                let prefix = emitter.value(format!(
+                    "insertvalue %tz.array {result_array}, i64 {idx}, 1"
+                ));
+                emitter.temporaries.truncate(loop_temp_base);
+                emitter.remember_temporary(result_ty, &prefix, &[]);
+            }
+            let src_ptr = emitter.element_pointer(src_elem, &src_data, idx);
+            let elem_arg = if by_ref {
+                emitter.borrowed_element(src_elem, &src_ptr)
+            } else {
+                let raw = emitter.value(format!("load {src_llvm_ty}, ptr {src_ptr}"));
+                emitter.clone_value(src_elem, &raw)
+            };
+            let mapped = if indexed {
+                emitter.emit_borrowed_call(direct, &[idx.to_owned(), elem_arg])
+            } else {
+                emitter.emit_borrowed_call(direct, &[elem_arg])
+            };
+            let dst_ptr = emitter.element_pointer(dst_elem, &dst_data, idx);
+            emitter.instruction(format!("store {dst_llvm_ty} {mapped}, ptr {dst_ptr}"));
+        });
+        self.temporaries.truncate(loop_temp_base);
+        result_array
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_fused_map_fold(
+        &mut self,
+        fold_id: usize,
+        fold_by_ref: bool,
+        map_first: bool,
+        deferred: DeferredFusedMap,
+        folder: &TypedExpr,
+        initial: &TypedExpr,
+    ) -> String {
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let (map_direct, array_val, fold_direct, init_val) = if map_first {
+            let (map_direct, array_val) = if deferred.map_pipe_order {
+                let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
+                    self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
+                } else {
+                    self.expression(&deferred.values)
+                };
+                let md = self.materialize_borrowed_call(
+                    &deferred.transform,
+                    deferred.map_target,
+                    deferred.map_symbol,
+                );
+                (md, arr)
+            } else {
+                let md = self.materialize_borrowed_call(
+                    &deferred.transform,
+                    deferred.map_target,
+                    deferred.map_symbol,
+                );
+                let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
+                    self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
+                } else {
+                    self.expression(&deferred.values)
+                };
+                (md, arr)
+            };
+            let fd =
+                self.materialize_borrowed_call(folder, deferred.fold_target, deferred.fold_symbol);
+            let iv = self.expression(initial);
+            (map_direct, array_val, fd, iv)
+        } else {
+            let fd =
+                self.materialize_borrowed_call(folder, deferred.fold_target, deferred.fold_symbol);
+            let iv = self.expression(initial);
+            let (map_direct, array_val) = if deferred.map_pipe_order {
+                let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
+                    self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
+                } else {
+                    self.expression(&deferred.values)
+                };
+                let md = self.materialize_borrowed_call(
+                    &deferred.transform,
+                    deferred.map_target,
+                    deferred.map_symbol,
+                );
+                (md, arr)
+            } else {
+                let md = self.materialize_borrowed_call(
+                    &deferred.transform,
+                    deferred.map_target,
+                    deferred.map_symbol,
+                );
+                let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
+                    self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
+                } else {
+                    self.expression(&deferred.values)
+                };
+                (md, arr)
+            };
+            (map_direct, array_val, fd, iv)
+        };
+
+        let length = self.value(format!("extractvalue %tz.array {array_val}, 1"));
+        self.assume_length(&length);
+        let src_data = self.value(format!("extractvalue %tz.array {array_val}, 0"));
+        let mapped_llvm_ty = self.ty(&deferred.mapped_elem);
+        let mapped_bytes = self.allocation_size(&mapped_llvm_ty, &length);
+        if self.globals.wasm_limited_heap {
+            let empty = self.value(format!("icmp eq i64 {length}, 0"));
+            let req = self.value(format!("select i1 {empty}, i64 1, i64 {mapped_bytes}"));
+            self.instruction(format!("call void @tz.wasm.heap_fits(i64 {req})"));
+        }
+
+        let state_llvm_ty = self.ty(&initial.ty);
+        let src_llvm_ty = self.ty(&deferred.src_elem);
+        let state_slot = self.slot(&initial.ty);
+        self.instruction(format!(
+            "store {state_llvm_ty} {init_val}, ptr {state_slot}"
+        ));
+        let mapped_ref_slot = fold_by_ref.then(|| self.slot(&deferred.mapped_elem));
+
+        let preheader = self.block.clone();
+        let header = self.label();
+        let body = self.label();
+        let latch = self.label();
+        let exit = self.label();
+        let idx = self.fresh();
+        let next_idx = self.fresh();
+        self.jump(&header);
+
+        self.begin(&header);
+        self.instruction(format!(
+            "{idx} = phi i64 [ 0, %{preheader} ], [ {next_idx}, %{latch} ]"
+        ));
+        let more = self.value(format!("icmp ult i64 {idx}, {length}"));
+        self.branch(&more, &body, &exit);
+
+        self.begin(&body);
+        let src_ptr = self.element_pointer(&deferred.src_elem, &src_data, &idx);
+        let src_arg = if deferred.map_by_ref {
+            self.borrowed_element(&deferred.src_elem, &src_ptr)
+        } else {
+            let raw = self.value(format!("load {src_llvm_ty}, ptr {src_ptr}"));
+            self.clone_value(&deferred.src_elem, &raw)
+        };
+        let mapped_val = if deferred.indexed {
+            self.emit_borrowed_call(&map_direct, &[idx.clone(), src_arg])
+        } else {
+            self.emit_borrowed_call(&map_direct, &[src_arg])
+        };
+        let cur_state = self.value(format!("load {state_llvm_ty}, ptr {state_slot}"));
+        let fold_elem_arg = if let Some(slot) = &mapped_ref_slot {
+            self.instruction(format!("store {mapped_llvm_ty} {mapped_val}, ptr {slot}"));
+            self.borrowed_element(&deferred.mapped_elem, slot)
+        } else {
+            mapped_val
+        };
+        let updated = self.emit_borrowed_call(&fold_direct, &[cur_state, fold_elem_arg]);
+        self.instruction(format!("store {state_llvm_ty} {updated}, ptr {state_slot}"));
+        self.jump(&latch);
+
+        self.begin(&latch);
+        self.instruction(format!("{next_idx} = add i64 {idx}, 1"));
+        self.jump(&header);
+
+        self.begin(&exit);
+        let result = self.value(format!("load {state_llvm_ty}, ptr {state_slot}"));
+
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&map_direct);
+        self.finish_borrowed_call(&fold_direct);
+        self.temporaries.truncate(temporary_base);
+        self.cover_call(deferred.map_id);
+        self.cover_call(fold_id);
+        result
+    }
+
+    fn try_fuse_inline_map_into_fold(
+        &mut self,
+        fold_id: usize,
+        fold_by_ref: bool,
+        map_first: bool,
+        folder: &TypedExpr,
+        initial: &TypedExpr,
+        values: &TypedExpr,
+    ) -> Option<String> {
+        let types = self.module.types();
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || initial.ty.needs_drop(&types)
+            || initial.ty.carries_loans(&types)
+        {
+            return None;
+        }
+        let borrowed = Self::peel_shared_borrow(values)?;
+        if let TypedExprKind::Local(local_id) = borrowed.kind
+            && let Some(deferred) = self.deferred_maps.remove(&local_id)
+        {
+            return Some(self.emit_fused_map_fold(
+                fold_id,
+                fold_by_ref,
+                true,
+                deferred,
+                folder,
+                initial,
+            ));
+        }
+        let (
+            map_id,
+            indexed,
+            map_by_ref,
+            map_pipe_order,
+            transform,
+            map_values,
+            src_elem,
+            mapped_elem,
+        ) = self.extract_array_map(borrowed)?;
+        if mapped_elem.needs_drop(&self.module.types()) {
+            return None;
+        }
+        let reordered_init = map_first.then_some(initial);
+        if !self.fusion_effects_allow(transform, folder, reordered_init) {
+            return None;
+        }
+        let map_arity = if indexed { 2 } else { 1 };
+        let (map_target, map_symbol) = self.reserve_known_call(transform, map_arity)?;
+        let (fold_target, fold_symbol) = self.reserve_known_call(folder, 2)?;
+        let deferred = DeferredFusedMap {
+            map_id,
+            indexed,
+            map_by_ref,
+            map_pipe_order,
+            transform: transform.clone(),
+            values: map_values.clone(),
+            src_elem: src_elem.clone(),
+            mapped_elem: mapped_elem.clone(),
+            map_target,
+            map_symbol,
+            fold_target,
+            fold_symbol,
+        };
+        Some(self.emit_fused_map_fold(fold_id, fold_by_ref, map_first, deferred, folder, initial))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_emit_array_fold_call(
         &mut self,
@@ -5101,6 +5730,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             || !self.closure_unaffected_by(folder, later)
         {
             return None;
+        }
+        if forward
+            && let Some(fused) =
+                self.try_fuse_inline_map_into_fold(id, by_ref, false, folder, initial, values)
+        {
+            return Some(fused);
         }
         let temporary_base = self.temporaries.len();
         let direct = self.prepare_known_call(folder, 2)?;
@@ -5148,6 +5783,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             || !self.closure_unaffected_by(folder, std::slice::from_ref(initial))
         {
             return None;
+        }
+        if forward
+            && let Some(fused) =
+                self.try_fuse_inline_map_into_fold(id, by_ref, true, folder, initial, values)
+        {
+            return Some(fused);
         }
         let (target, symbol) = self.reserve_known_call(folder, 2)?;
         let temporary_base = self.temporaries.len();

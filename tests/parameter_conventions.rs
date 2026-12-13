@@ -1112,7 +1112,8 @@ fn annotated_reference_lambdas_meet_convention_function_types() {
 fn lambda_functions(ir: &str) -> Vec<&str> {
     ir.split("\n\n")
         .filter(|block| {
-            block.starts_with("define ") && block.lines().next().unwrap().contains("$lambda.")
+            block.starts_with("define ")
+                && block.lines().next().unwrap().contains("@tz.fn.$lambda.")
         })
         .collect()
 }

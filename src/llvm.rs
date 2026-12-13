@@ -37,7 +37,7 @@ mod facts;
 #[path = "llvm_frame.rs"]
 mod frame;
 // A20: the effect summary decides `alloc` with the emitter's own rules for literals in the frame.
-pub(crate) use escape::staying_locals;
+pub(crate) use escape::{is_std_array_map, staying_locals};
 pub(crate) use frame::frame_bytes;
 #[path = "llvm_layout.rs"]
 pub(crate) mod layout;
@@ -5378,6 +5378,7 @@ struct WorkerGlobalsTemplate {
     unroll_hints: bool,
     function_names: std::sync::Arc<[String]>,
     static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
+    fusion_effects: std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>>,
 }
 
 impl WorkerGlobalsTemplate {
@@ -5411,6 +5412,7 @@ impl WorkerGlobalsTemplate {
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
             static_serials: std::sync::Arc::clone(&self.static_serials),
+            fusion_effects: std::sync::Arc::clone(&self.fusion_effects),
             deferred: Some(DeferredGlobals::default()),
             ..Globals::default()
         }
@@ -5826,11 +5828,21 @@ struct Globals {
     function_names: std::sync::Arc<[String]>,
     /// PB28: deterministic `@tz.static.<serial>` numbers assigned in reachability visit order.
     static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
+    /// PR43: lazily computed effect summaries for `Array.map -> Array.fold` fusion.
+    fusion_effects: std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>>,
     /// PB10: worker-local deferred numbering when emitting functions in parallel.
     deferred: Option<DeferredGlobals>,
 }
 
 impl Globals {
+    pub(super) fn fusion_effects(
+        &self,
+        module: &CheckedModule,
+    ) -> &crate::check::effects::FusionEffects {
+        self.fusion_effects
+            .get_or_init(|| crate::check::effects::FusionEffects::of(module))
+    }
+
     pub(super) fn function_name(&self, id: usize) -> &str {
         self.function_names[id].as_str()
     }
@@ -5869,6 +5881,7 @@ impl Globals {
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
             static_serials: std::sync::Arc::clone(&self.static_serials),
+            fusion_effects: std::sync::Arc::clone(&self.fusion_effects),
         }
     }
 
@@ -6012,6 +6025,7 @@ impl Default for Globals {
             unroll_hints: true,
             function_names: std::sync::Arc::new([]),
             static_serials: std::sync::Arc::default(),
+            fusion_effects: std::sync::Arc::default(),
             deferred: None,
         }
     }
@@ -9119,6 +9133,11 @@ struct FunctionEmitter<'a, 'b> {
     unowned_ssa: BTreeSet<String>,
     /// PB45: non-mutated stack slots whose stored value is statically non-heap-owning.
     unowned_slots: BTreeSet<String>,
+    /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
+    /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
+    deferred_maps: BTreeMap<usize, DeferredFusedMap>,
+    /// PR43: immutable `!local.mutable` local initializers in this function for effect resolution.
+    immutable_inits: BTreeMap<usize, TypedExpr>,
     /// The locals that keep a slot whatever their type (`escape::addressed_locals`); `None` in an
     /// emitter that `emit` does not drive, where every binding keeps its slot.
     addressed_locals: Option<BTreeSet<usize>>,
@@ -9158,6 +9177,21 @@ struct BorrowedCall {
     symbol: String,
     captures: Vec<String>,
     cleanup: Vec<(Type, String, Vec<Frame>)>,
+}
+
+struct DeferredFusedMap {
+    map_id: usize,
+    indexed: bool,
+    map_by_ref: bool,
+    map_pipe_order: bool,
+    transform: TypedExpr,
+    values: TypedExpr,
+    src_elem: Type,
+    mapped_elem: Type,
+    map_target: ClosureTarget,
+    map_symbol: String,
+    fold_target: ClosureTarget,
+    fold_symbol: String,
 }
 
 #[path = "llvm/constants.rs"]
@@ -9778,6 +9812,7 @@ fn emit_typed_builtin(
         user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
         function_names: std::sync::Arc::clone(&shared_globals.function_names),
         static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
+        fusion_effects: std::sync::Arc::clone(&shared_globals.fusion_effects),
         // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
         // dropped object) records it in the program's one table, which comes back below.
         objc: if separate {

@@ -445,7 +445,7 @@ impl FunctionEmitter<'_, '_> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind(bindings);
+                self.bind_with_next(bindings, Some(result));
                 let (value, frames) = self.frame_inner(result);
                 let scope = self.scopes.pop().unwrap();
                 self.drop_scope(&scope);
