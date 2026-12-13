@@ -1,0 +1,147 @@
+// CLI benchmark harness for the Tsuzuri DEFLATE implementation.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let! stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let! res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let! res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join (ref sep) (ref parts) + "]"
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    let args = match args_res with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2i32
+    if args.length < 1 then return 2i32
+
+    let cmd = ref args[0]
+    if cmd == "check" then
+        if args.length != 6 then return 2i32
+        let! raw = must_read (ref args[1])
+        let! can = must_read (ref args[4])
+        let raw_len = raw.length
+        let cap = Deflate.bound raw_len
+        let mut out_fast: [ubyte] = Array.zero_create cap
+        let mut out_def: [ubyte] = Array.zero_create cap
+        let mut out_dec: [ubyte] = Array.zero_create (Int.max 1 raw_len)
+        let mut scratch = Deflate.make_scratch ()
+
+        let fn_len = Deflate.compress_fast (ref raw) (ref mut scratch) (ref mut out_fast)
+        let dn_len = Deflate.compress_default (ref raw) (ref mut scratch) (ref mut out_def)
+        let dec_len = Deflate.decompress (ref can) (ref mut out_dec[0 ..< raw_len])
+        if fn_len <= 0 || dn_len <= 0 || dec_len != raw_len then return 1i32
+
+        do! must_write (ref args[2]) (Array.sub 0 fn_len (ref out_fast))
+        do! must_write (ref args[3]) (Array.sub 0 dn_len (ref out_def))
+        do! must_write (ref args[5]) (Array.sub 0 dec_len (ref out_dec))
+        return 0i32
+
+    if cmd == "rss" then
+        if args.length != 4 then return 2i32
+        let mode = ref args[1]
+        let! in_buf = must_read (ref args[2])
+        let expected = parse_int (ref args[3])
+        if mode == "decompress" then
+            let mut out: [ubyte] = Array.zero_create (Int.max 1 expected)
+            let n = Deflate.decompress (ref in_buf) (ref mut out[0 ..< expected])
+            if n != expected then return 1i32
+            if n > 0 && out[n >>> 1] == 255ubyte && n == -1 then return 3i32
+        else
+            let cap = Deflate.bound in_buf.length
+            let mut out: [ubyte] = Array.zero_create cap
+            let mut scratch = Deflate.make_scratch ()
+            let n =
+                if mode == "fast" then Deflate.compress_fast (ref in_buf) (ref mut scratch) (ref mut out)
+                else Deflate.compress_default (ref in_buf) (ref mut scratch) (ref mut out)
+            if n <= 0 then return 1i32
+            if out[n >>> 1] == 255ubyte && n == -1 then return 3i32
+        return 0i32
+
+    if cmd == "bench" then
+        if args.length != 5 then return 2i32
+        let! raw = must_read (ref args[1])
+        let! can = must_read (ref args[2])
+        let warmups = parse_int (ref args[3])
+        let samples = parse_int (ref args[4])
+        let raw_len = raw.length
+        let cap = Deflate.bound raw_len
+        let mut out_fast: [ubyte] = Array.zero_create cap
+        let mut out_def: [ubyte] = Array.zero_create cap
+        let mut out_dec: [ubyte] = Array.zero_create (Int.max 1 raw_len)
+        let mut scratch = Deflate.make_scratch ()
+
+        let fn_len = Deflate.compress_fast (ref raw) (ref mut scratch) (ref mut out_fast)
+        if Deflate.decompress (ref out_fast[0 ..< fn_len]) (ref mut out_dec[0 ..< raw_len]) != raw_len then return 1i32
+        if Array.sub 0 raw_len (ref out_dec) != raw then return 1i32
+
+        let dn_len = Deflate.compress_default (ref raw) (ref mut scratch) (ref mut out_def)
+        if Deflate.decompress (ref out_def[0 ..< dn_len]) (ref mut out_dec[0 ..< raw_len]) != raw_len then return 1i32
+        if Array.sub 0 raw_len (ref out_dec) != raw then return 1i32
+
+        if Deflate.decompress (ref can) (ref mut out_dec[0 ..< raw_len]) != raw_len then return 1i32
+        if Array.sub 0 raw_len (ref out_dec) != raw then return 1i32
+
+        let mut t_fast: [f64] = Array.zero_create samples
+        let mut t_def: [f64] = Array.zero_create samples
+        let mut t_dec: [f64] = Array.zero_create samples
+        let mut sink = 0i64
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let n = Deflate.compress_fast (ref raw) (ref mut scratch) (ref mut out_fast)
+            let! t1 = now_ns ()
+            sink ^= (out_fast[n >>> 1] as i64) ^ n
+            if i >= 0 then t_fast[i] = ((t1 - t0) as f64) / 1000000.0
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let n = Deflate.compress_default (ref raw) (ref mut scratch) (ref mut out_def)
+            let! t1 = now_ns ()
+            sink ^= (out_def[n >>> 1] as i64) ^ n
+            if i >= 0 then t_def[i] = ((t1 - t0) as f64) / 1000000.0
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let n = Deflate.decompress (ref can) (ref mut out_dec[0 ..< raw_len])
+            let! t1 = now_ns ()
+            if n != raw_len then return 1i32
+            if n > 0 then sink ^= out_dec[n >>> 1] as i64
+            if i >= 0 then t_dec[i] = ((t1 - t0) as f64) / 1000000.0
+
+        if sink == -9223372036854775807 then return 3i32
+        let crc = Checksum.crc32 (ref raw)
+        let s_fast = format_ms_array (ref t_fast)
+        let s_def = format_ms_array (ref t_def)
+        let s_dec = format_ms_array (ref t_dec)
+        do! IO.puts ($"{{\"raw_bytes\":{raw_len},\"raw_crc32\":{crc},\"fast_compressed_bytes\":{fn_len},\"default_compressed_bytes\":{dn_len},\"compress_fast_ms\":{s_fast},\"compress_default_ms\":{s_def},\"decompress_ms\":{s_dec}}}")
+        return 0i32
+
+    2i32

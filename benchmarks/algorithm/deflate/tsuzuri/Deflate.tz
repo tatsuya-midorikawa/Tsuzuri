@@ -1,0 +1,912 @@
+// Pure Tsuzuri RFC 1951 DEFLATE (fast greedy + lazy hash-chain compression and table-driven inflate).
+
+const WINDOW_SIZE: i64 = 32768
+const HASH_BITS: i64 = 15
+const HASH_SIZE: i64 = 1 <<< HASH_BITS
+const BLOCK_SIZE: i64 = 65535
+
+const LEN_BASE: [i16u] = [
+    3i16u, 4i16u, 5i16u, 6i16u, 7i16u, 8i16u, 9i16u, 10i16u, 11i16u, 13i16u,
+    15i16u, 17i16u, 19i16u, 23i16u, 27i16u, 31i16u, 35i16u, 43i16u, 51i16u, 59i16u,
+    67i16u, 83i16u, 99i16u, 115i16u, 131i16u, 163i16u, 195i16u, 227i16u, 258i16u
+]
+
+const LEN_EXTRA: [ubyte] = [
+    0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte,
+    1ubyte, 1ubyte, 1ubyte, 1ubyte, 2ubyte, 2ubyte, 2ubyte, 2ubyte,
+    3ubyte, 3ubyte, 3ubyte, 3ubyte, 4ubyte, 4ubyte, 4ubyte, 4ubyte,
+    5ubyte, 5ubyte, 5ubyte, 5ubyte, 0ubyte
+]
+
+const DIST_BASE: [i16u] = [
+    1i16u, 2i16u, 3i16u, 4i16u, 5i16u, 7i16u, 9i16u, 13i16u, 17i16u, 25i16u,
+    33i16u, 49i16u, 65i16u, 97i16u, 129i16u, 193i16u, 257i16u, 385i16u, 513i16u, 769i16u,
+    1025i16u, 1537i16u, 2049i16u, 3073i16u, 4097i16u, 6145i16u, 8193i16u, 12289i16u, 16385i16u, 24577i16u
+]
+
+const DIST_EXTRA: [ubyte] = [
+    0ubyte, 0ubyte, 0ubyte, 0ubyte, 1ubyte, 1ubyte, 2ubyte, 2ubyte, 3ubyte, 3ubyte,
+    4ubyte, 4ubyte, 5ubyte, 5ubyte, 6ubyte, 6ubyte, 7ubyte, 7ubyte, 8ubyte, 8ubyte,
+    9ubyte, 9ubyte, 10ubyte, 10ubyte, 11ubyte, 11ubyte, 12ubyte, 12ubyte, 13ubyte, 13ubyte
+]
+
+const PRECODE_ORDER: [ubyte] = [
+    16ubyte, 17ubyte, 18ubyte, 0ubyte, 8ubyte, 7ubyte, 9ubyte, 6ubyte, 10ubyte, 5ubyte,
+    11ubyte, 4ubyte, 12ubyte, 3ubyte, 13ubyte, 2ubyte, 14ubyte, 1ubyte, 15ubyte
+]
+
+private const def make_len_slot :: unit -> [ubyte] = \() ->
+    let mut tab = new [ubyte](259, \_ -> 0ubyte)
+    for slot in 0 ..< 28 do
+        let base = LEN_BASE[slot] as i64
+        let span = 1 <<< (LEN_EXTRA[slot] as i64)
+        for j in 0 ..< span do
+            tab[base + j] = slot as ubyte
+    tab[258] = 28ubyte
+    tab
+
+private const def make_dist_slot :: unit -> [ubyte] = \() ->
+    let mut tab = new [ubyte](512, \_ -> 0ubyte)
+    for slot in 0 ..< 30 do
+        let base = (DIST_BASE[slot] as i64) - 1
+        let span = 1 <<< (DIST_EXTRA[slot] as i64)
+        if slot < 16 then
+            for j in 0 ..< span do
+                tab[base + j] = slot as ubyte
+        else
+            let first = base >>> 7
+            let last = (base + span - 1) >>> 7
+            for k in first ..= last do
+                tab[256 + k] = slot as ubyte
+    tab
+
+const LEN_SLOT: [ubyte] = make_len_slot ()
+const DIST_SLOT: [ubyte] = make_dist_slot ()
+
+private const def make_fixed_litlen :: unit -> [i32u] = \() ->
+    let mut lens = new [ubyte](288, \_ -> 0ubyte)
+    for i in 0 ..= 143 do lens[i] = 8ubyte
+    for i in 144 ..= 255 do lens[i] = 9ubyte
+    for i in 256 ..= 279 do lens[i] = 7ubyte
+    for i in 280 ..= 287 do lens[i] = 8ubyte
+    let mut count = new [i32](16, \_ -> 0i32)
+    for s in 0 ..< 288 do
+        let l = lens[s] as i64
+        count[l] += 1i32
+    let mut next_code = new [i32](16, \_ -> 0i32)
+    let mut code = 0i32
+    for b in 1 ..= 9 do
+        code = (code + count[b - 1]) <<< 1
+        next_code[b] = code
+    let mut tab = new [i32u](512, \_ -> 0i32u)
+    for s in 0 ..< 288 do
+        let l = lens[s] as i64
+        let c = next_code[l]
+        next_code[l] = c + 1i32
+        let rev = (Int.reverse_bits (c as i16u) >>> (16 - l)) as i64
+        if s <= 285 then
+            let entry =
+                if s < 256 then ((s as i32u) <<< 8) | (l as i32u)
+                elif s == 256 then (2i32u <<< 29) | (l as i32u)
+                else
+                    let idx = s - 257
+                    (1i32u <<< 29) | ((LEN_BASE[idx] as i32u) <<< 8) | ((LEN_EXTRA[idx] as i32u) <<< 4) | (l as i32u)
+            let step = 1 <<< l
+            let mut idx = rev
+            while idx < 512 do
+                tab[idx] = entry
+                idx += step
+    tab
+
+private const def make_fixed_dist :: unit -> [i32u] = \() ->
+    let mut tab = new [i32u](32, \_ -> 0i32u)
+    for s in 0 ..< 30 do
+        let rev = (Int.reverse_bits (s as i16u) >>> 11) as i64
+        tab[rev] = (1i32u <<< 29) | ((DIST_BASE[s] as i32u) <<< 8) | ((DIST_EXTRA[s] as i32u) <<< 4) | 5i32u
+    tab
+
+const FIXED_LITLEN: [i32u] = make_fixed_litlen ()
+const FIXED_DIST: [i32u] = make_fixed_dist ()
+
+record Scratch {
+    head: [i16],
+    prev: [i16u],
+    tokens: [i32u]
+}
+
+record BitWriter {
+    pos: i64,
+    bitbuf: i64u,
+    bitcnt: i64
+}
+
+def make_scratch :: own unit -> Scratch = \_unit ->
+    Scratch {
+        head: Array.zero_create HASH_SIZE,
+        prev: Array.zero_create WINDOW_SIZE,
+        tokens: Array.zero_create BLOCK_SIZE
+    }
+
+pure def bound :: own i64 -> i64 = \src_len ->
+    src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128
+
+@inline(always)
+private pure def bitrev_n :: own i32 -> own i64 -> i16u = \code n ->
+    Int.reverse_bits (code as i16u) >>> (16 - n)
+
+@inline(always)
+private pure def hash4 :: own i32u -> i64 = \v ->
+    ((v * 0x1e35a7bdi32u) >>> (32 - HASH_BITS)) as i64
+
+@inline(always)
+private def bw_put :: own i64u -> own i64 -> ref mut BitWriter -> ref mut [ubyte..] -> unit = \val nbits bw out ->
+    bw.bitbuf |= val <<< bw.bitcnt
+    bw.bitcnt += nbits
+    Bytes.store_u64_le bw.pos bw.bitbuf out
+    let bytes = bw.bitcnt >>> 3
+    bw.pos += bytes
+    bw.bitbuf >>>= bytes <<< 3
+    bw.bitcnt &= 7
+
+@inline(always)
+private def bw_align :: ref mut BitWriter -> ref mut [ubyte..] -> unit = \bw out ->
+    if bw.bitcnt > 0 then
+        out[bw.pos] = (bw.bitbuf & 0xffi64u) as ubyte
+        bw.pos += 1
+        bw.bitbuf = 0i64u
+        bw.bitcnt = 0
+
+private def build_huffman_codes :: ref [i32u] -> own i64 -> own i64 -> ref mut [ubyte..] -> ref mut [i16u..] -> unit = \freqs num_syms max_bits lens codes ->
+    Array.fill 0 num_syms 0ubyte lens
+    Array.fill 0 num_syms 0i16u codes
+    let mut syms: [i16u; 288] = FixedArray.init (\_ -> 0i16u)
+    let mut active = 0
+    for s in 0 ..< num_syms do
+        if freqs[s] > 0i32u then
+            syms[active] = s as i16u
+            active += 1
+    if active == 0 then return ()
+    if active == 1 then
+        let s0 = syms[0] as i64
+        let s1 = Int.select (s0 == 0) 1 0
+        lens[s0] = 1ubyte
+        lens[s1] = 1ubyte
+        codes[0] = 0i16u
+        codes[Int.max s0 s1] = 1i16u
+        return ()
+
+    let mut gap = active >>> 1
+    while gap > 0 do
+        for i in gap ..< active do
+            let cur = syms[i]
+            let cf = freqs[cur as i64]
+            let mut j = i
+            while j >= gap do
+                let prev = syms[j - gap]
+                let pf = freqs[prev as i64]
+                if pf < cf || (pf == cf && prev < cur) then break
+                syms[j] = prev
+                j -= gap
+            syms[j] = cur
+        gap >>>= 1
+
+    let mut weight: [i64u; 576] = FixedArray.init (\_ -> 0i64u)
+    let mut parent: [i16u; 576] = FixedArray.init (\_ -> 0i16u)
+    let mut depth: [ubyte; 576] = FixedArray.init (\_ -> 0ubyte)
+    for i in 0 ..< active do
+        weight[i] = freqs[syms[i] as i64] as i64u
+
+    let mut leaf_i = 0
+    let mut node_i = active
+    for k in 0 ..< (active - 1) do
+        let internal = active + k
+        let a =
+            if leaf_i < active && (node_i >= internal || weight[leaf_i] <= weight[node_i]) then
+                let r = leaf_i
+                leaf_i += 1
+                r
+            else
+                let r = node_i
+                node_i += 1
+                r
+        let b =
+            if leaf_i < active && (node_i >= internal || weight[leaf_i] <= weight[node_i]) then
+                let r = leaf_i
+                leaf_i += 1
+                r
+            else
+                let r = node_i
+                node_i += 1
+                r
+        weight[internal] = weight[a] + weight[b]
+        parent[a] = internal as i16u
+        parent[b] = internal as i16u
+
+    let root = 2 * active - 2
+    depth[root] = 0ubyte
+    let mut node = root - 1
+    while node >= 0 do
+        depth[node] = depth[parent[node] as i64] + 1ubyte
+        node -= 1
+
+    let mut bl_count: [i32; 16] = FixedArray.init (\_ -> 0i32)
+    let mut overflow = 0
+    for i in 0 ..< active do
+        let mut d = depth[i] as i64
+        if d > max_bits then
+            d = max_bits
+            overflow += 1
+        bl_count[d] += 1i32
+
+    if overflow > 0 then
+        let mut kraft = 0i32
+        for b in 1 ..= max_bits do
+            kraft += bl_count[b] <<< (max_bits - b)
+        let target = 1i32 <<< max_bits
+        while kraft > target do
+            let mut b = max_bits - 1
+            while bl_count[b] == 0i32 do b -= 1
+            bl_count[b] -= 1i32
+            bl_count[b + 1] += 2i32
+            bl_count[max_bits] -= 1i32
+            kraft -= 1i32
+
+    let mut idx = active
+    for b in 1 ..= max_bits do
+        let mut cnt = bl_count[b]
+        while cnt > 0i32 do
+            idx -= 1
+            lens[syms[idx] as i64] = b as ubyte
+            cnt -= 1i32
+
+    let mut next_code: [i32; 16] = FixedArray.init (\_ -> 0i32)
+    let mut code = 0i32
+    bl_count[0] = 0i32
+    for b in 1 ..= max_bits do
+        code = (code + bl_count[b - 1]) <<< 1
+        next_code[b] = code
+    for s in 0 ..< num_syms do
+        let l = lens[s] as i64
+        if l > 0 then
+            let c = next_code[l]
+            next_code[l] = c + 1i32
+            codes[s] = bitrev_n c l
+
+@cold
+private def emit_block :: ref [ubyte] -> own i64 -> own i64 -> ref [i32u] -> own i64 -> ref mut [i32u..] -> ref mut [i32u..] -> own bool -> ref mut BitWriter -> ref mut [ubyte..] -> unit = \src block_start block_len tokens num_tokens freq_ll freq_d is_final bw out ->
+    freq_ll[256] = 1i32u
+    let mut ll_lens: [ubyte; 288] = FixedArray.init (\_ -> 0ubyte)
+    let mut ll_codes: [i16u; 288] = FixedArray.init (\_ -> 0i16u)
+    let mut d_lens: [ubyte; 32] = FixedArray.init (\_ -> 0ubyte)
+    let mut d_codes: [i16u; 32] = FixedArray.init (\_ -> 0i16u)
+    build_huffman_codes (ref freq_ll[0 ..< 286]) 286 15 (ref mut ll_lens) (ref mut ll_codes)
+
+    let mut has_dist = false
+    for i in 0 ..< 30 do
+        if freq_d[i] > 0i32u then has_dist = true
+    if not has_dist then
+        d_lens[0] = 1ubyte
+        d_lens[1] = 1ubyte
+        d_codes[0] = 0i16u
+        d_codes[1] = 1i16u
+    else
+        build_huffman_codes (ref freq_d[0 ..< 30]) 30 15 (ref mut d_lens) (ref mut d_codes)
+
+    let mut hlit = 286
+    while hlit > 257 && ll_lens[hlit - 1] == 0ubyte do hlit -= 1
+    let mut hdist = 30
+    while hdist > 1 && d_lens[hdist - 1] == 0ubyte do hdist -= 1
+
+    let mut combined: [ubyte; 320] = FixedArray.init (\_ -> 0ubyte)
+    Array.blit 0 0 hlit (ref ll_lens[0 ..< hlit]) (ref mut combined)
+    Array.blit 0 hlit hdist (ref d_lens[0 ..< hdist]) (ref mut combined)
+    let total_lens = hlit + hdist
+
+    let mut rle: [i32u; 320] = FixedArray.init (\_ -> 0i32u)
+    let mut pre_freq: [i32u; 19] = FixedArray.init (\_ -> 0i32u)
+    let mut rle_cnt = 0
+    let mut i = 0
+    while i < total_lens do
+        let len = combined[i]
+        let mut j = i + 1
+        while j < total_lens && combined[j] == len do j += 1
+        let mut run = j - i
+        i = j
+        if len == 0ubyte then
+            while run >= 11 do
+                let n = Int.min run 138
+                rle[rle_cnt] = (18 | ((n - 11) <<< 8) | (7 <<< 16)) as i32u
+                pre_freq[18] += 1i32u
+                rle_cnt += 1
+                run -= n
+            if run >= 3 then
+                rle[rle_cnt] = (17 | ((run - 3) <<< 8) | (3 <<< 16)) as i32u
+                pre_freq[17] += 1i32u
+                rle_cnt += 1
+                run = 0
+            while run > 0 do
+                rle[rle_cnt] = 0i32u
+                pre_freq[0] += 1i32u
+                rle_cnt += 1
+                run -= 1
+        else
+            let sym_i = len as i64
+            rle[rle_cnt] = sym_i as i32u
+            pre_freq[sym_i] += 1i32u
+            rle_cnt += 1
+            run -= 1
+            while run >= 3 do
+                let n = Int.min run 6
+                rle[rle_cnt] = (16 | ((n - 3) <<< 8) | (2 <<< 16)) as i32u
+                pre_freq[16] += 1i32u
+                rle_cnt += 1
+                run -= n
+            while run > 0 do
+                rle[rle_cnt] = sym_i as i32u
+                pre_freq[sym_i] += 1i32u
+                rle_cnt += 1
+                run -= 1
+
+    let mut pre_lens: [ubyte; 19] = FixedArray.init (\_ -> 0ubyte)
+    let mut pre_codes: [i16u; 19] = FixedArray.init (\_ -> 0i16u)
+    build_huffman_codes (ref pre_freq[0 ..< 19]) 19 7 (ref mut pre_lens) (ref mut pre_codes)
+    let mut hclen = 19
+    while hclen > 4 && pre_lens[PRECODE_ORDER[hclen - 1] as i64] == 0ubyte do hclen -= 1
+
+    let mut dyn_bits = (17 + hclen * 3) as i64u
+    for k in 0 ..< rle_cnt do
+        let pk = rle[k]
+        let sym = (pk & 0xffi32u) as i64
+        let eb = ((pk >>> 16) & 0xffi32u) as i64
+        dyn_bits += ((pre_lens[sym] as i64) + eb) as i64u
+    for s in 0 ..< 286 do
+        let f = freq_ll[s]
+        if f > 0i32u then
+            let eb = if s >= 257 then LEN_EXTRA[s - 257] as i64 else 0
+            dyn_bits += (f as i64u) * (((ll_lens[s] as i64) + eb) as i64u)
+    for s in 0 ..< 30 do
+        let f = freq_d[s]
+        if f > 0i32u then
+            dyn_bits += (f as i64u) * (((d_lens[s] as i64) + (DIST_EXTRA[s] as i64)) as i64u)
+    let pad_to_byte = ((8 - ((bw.bitcnt + 3) & 7)) & 7) as i64u
+    let stored_bits = 35i64u + pad_to_byte + (block_len as i64u) * 8i64u
+
+    let bfinal = Int.select is_final 1i64u 0i64u
+    if block_len <= 65535 && stored_bits <= dyn_bits then
+        bw_put bfinal 3 bw out
+        bw_align bw out
+        let len16 = block_len as i16u
+        Bytes.store_u16_le bw.pos len16 out
+        Bytes.store_u16_le (bw.pos + 2) (~~~ len16) out
+        bw.pos += 4
+        if block_len > 0 then
+            Array.blit block_start bw.pos block_len src out
+            bw.pos += block_len
+        return ()
+
+    bw_put (bfinal | 4i64u) 3 bw out
+    let hdr = ((hlit - 257) | ((hdist - 1) <<< 5) | ((hclen - 4) <<< 10)) as i64u
+    bw_put hdr 14 bw out
+    for idx in 0 ..< hclen do
+        bw_put (pre_lens[PRECODE_ORDER[idx] as i64] as i64u) 3 bw out
+    for k in 0 ..< rle_cnt do
+        let pk = rle[k]
+        let sym = (pk & 0xffi32u) as i64
+        let ext = ((pk >>> 8) & 0xffi32u) as i64u
+        let eb = ((pk >>> 16) & 0xffi32u) as i64
+        let nl = pre_lens[sym] as i64
+        let cw = (pre_codes[sym] as i64u) | (ext <<< nl)
+        bw_put cw (nl + eb) bw out
+
+    for t_idx in 0 ..< num_tokens do
+        let tok = tokens[t_idx]
+        if (tok & 0x80000000i32u) == 0i32u then
+            let lit = tok as i64
+            bw_put (ll_codes[lit] as i64u) (ll_lens[lit] as i64) bw out
+        else
+            let mlen = ((tok >>> 16) & 0x1ffi32u) as i64
+            let dist = (tok & 0xffffi32u) as i64
+            let lslot = LEN_SLOT[mlen] as i64
+            let lsym = 257 + lslot
+            let leb = LEN_EXTRA[lslot] as i64
+            let lex = (mlen - (LEN_BASE[lslot] as i64)) as i64u
+            let dm1 = dist - 1
+            let dslot = (if dm1 < 256 then DIST_SLOT[dm1] else DIST_SLOT[256 + (dm1 >>> 7)]) as i64
+            let deb = DIST_EXTRA[dslot] as i64
+            let dex = (dist - (DIST_BASE[dslot] as i64)) as i64u
+            let n1 = ll_lens[lsym] as i64
+            let n2 = n1 + leb
+            let n3 = n2 + (d_lens[dslot] as i64)
+            let packed =
+                (ll_codes[lsym] as i64u)
+                ||| (lex <<< n1)
+                ||| ((d_codes[dslot] as i64u) <<< n2)
+                ||| (dex <<< n3)
+            bw_put packed (n3 + deb) bw out
+
+    bw_put (ll_codes[256] as i64u) (ll_lens[256] as i64) bw out
+
+@inline(always)
+private pure def extend_match :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \src a b start_len max_len ->
+    let mut len = start_len
+    while len + 8 <= max_len do
+        let diff = (Bytes.load_u64_le (a + len) src) ^ (Bytes.load_u64_le (b + len) src)
+        if diff != 0i64u then
+            return len + (Int.trailing_zeros diff >>> 3)
+        len += 8
+    while len < max_len && src[a + len] == src[b + len] do
+        len += 1
+    len
+
+def compress_fast :: ref [ubyte] -> ref mut Scratch -> ref mut [ubyte..] -> i64 = \src scratch dst ->
+    let src_len = src.length
+    if dst.length < bound src_len then return 0
+    let mut bw = BitWriter { pos: 0, bitbuf: 0i64u, bitcnt: 0 }
+    if src_len == 0 then
+        bw_put 3i64u 3 (ref mut bw) dst
+        bw_put 0i64u 7 (ref mut bw) dst
+        bw_align (ref mut bw) dst
+        return bw.pos
+
+    assert (scratch.head.length >= HASH_SIZE && scratch.tokens.length >= BLOCK_SIZE)
+    Array.fill 0 HASH_SIZE (- 1i16) (ref mut scratch.head)
+    let mut freq_ll: [i32u; 288] = FixedArray.init (\_ -> 0i32u)
+    let mut freq_d: [i32u; 32] = FixedArray.init (\_ -> 0i32u)
+    let mut block_start = 0
+    let mut tok_cnt = 0
+    let mut pos = 0
+
+    while pos < src_len do
+        if pos - block_start >= BLOCK_SIZE || tok_cnt >= BLOCK_SIZE then
+            emit_block src block_start (pos - block_start) (ref scratch.tokens) tok_cnt (ref mut freq_ll) (ref mut freq_d) false (ref mut bw) dst
+            Array.fill 0 288 0i32u (ref mut freq_ll)
+            Array.fill 0 32 0i32u (ref mut freq_d)
+            block_start = pos
+            tok_cnt = 0
+        if pos <= src_len - 4 then
+            let v = Bytes.load_u32_le pos src
+            let h = hash4 v
+            let ref_low = scratch.head[h]
+            scratch.head[h] = (pos & 0x7fff) as i16
+            if ref_low >= 0i16 then
+                let mut cand = (pos & (~~~ 0x7fff)) | (ref_low as i64)
+                if cand >= pos then
+                    cand = if cand >= 0x8000 && pos >= 0x8000 then cand - 0x8000 else pos
+                let dist = pos - cand
+                if dist >= 1 && dist <= WINDOW_SIZE && Bytes.load_u32_le cand src == v then
+                    let max_l = Int.min 258 (src_len - pos)
+                    let mlen = extend_match src pos cand 4 max_l
+                    scratch.tokens[tok_cnt] = 0x80000000i32u | ((mlen as i32u) <<< 16) | (dist as i32u)
+                    tok_cnt += 1
+                    freq_ll[257 + (LEN_SLOT[mlen] as i64)] += 1i32u
+                    let dm1 = dist - 1
+                    let dslot = (if dm1 < 256 then DIST_SLOT[dm1] else DIST_SLOT[256 + (dm1 >>> 7)]) as i64
+                    freq_d[dslot] += 1i32u
+                    if pos + mlen <= src_len - 4 then
+                        let mid = pos + (mlen >>> 1)
+                        scratch.head[hash4 (Bytes.load_u32_le mid src)] = (mid & 0x7fff) as i16
+                    pos += mlen
+                    continue
+        let lit = src[pos]
+        pos += 1
+        scratch.tokens[tok_cnt] = lit as i32u
+        tok_cnt += 1
+        freq_ll[lit as i64] += 1i32u
+
+    emit_block src block_start (pos - block_start) (ref scratch.tokens) tok_cnt (ref mut freq_ll) (ref mut freq_d) true (ref mut bw) dst
+    bw_align (ref mut bw) dst
+    bw.pos
+
+@inline(always)
+private pure def find_chain_match :: ref [ubyte] -> own i64 -> own i16 -> ref [i16u] -> own i64 -> own i64 -> own i64 -> (i64 * i64) = \src pos head_entry prev prev_len max_chain nice_len ->
+    let src_len = src.length
+    let mut best_len = Int.max 3 prev_len
+    let mut best_dist = 0
+    let max_l = Int.min 258 (src_len - pos)
+    if max_l < 4 || best_len >= max_l || head_entry < 0i16 then return (0, 0)
+    assert (prev.length >= WINDOW_SIZE)
+
+    let limit = Int.max 0 (pos - WINDOW_SIZE)
+    let mut cand = (pos & (~~~ 0x7fff)) | (head_entry as i64)
+    if cand >= pos then
+        if cand < 0x8000 then return (0, 0)
+        cand -= 0x8000
+
+    let mut best_end = Bytes.load_u16_le (pos + best_len - 1) src
+    let head4 = Bytes.load_u32_le pos src
+    let mut step = 0
+    while step < max_chain && cand >= limit do
+        if Bytes.load_u16_le (cand + best_len - 1) src == best_end && Bytes.load_u32_le cand src == head4 then
+            let mlen = extend_match src pos cand 4 max_l
+            if mlen > best_len then
+                best_len = mlen
+                best_dist = pos - cand
+                if best_len >= nice_len || best_len == max_l then break
+                best_end = Bytes.load_u16_le (pos + best_len - 1) src
+        let next_low = prev[cand & 0x7fff]
+        if next_low == 0xffffi16u then break
+        let mut prev_cand = (cand & (~~~ 0x7fff)) | (next_low as i64)
+        if prev_cand >= cand then
+            if prev_cand < 0x8000 then break
+            prev_cand -= 0x8000
+        if prev_cand == cand then break
+        cand = prev_cand
+        step += 1
+
+    if best_dist > 0 then (best_len, best_dist) else (0, 0)
+
+def compress_default :: ref [ubyte] -> ref mut Scratch -> ref mut [ubyte..] -> i64 = \src scratch dst ->
+    let src_len = src.length
+    if dst.length < bound src_len then return 0
+    let mut bw = BitWriter { pos: 0, bitbuf: 0i64u, bitcnt: 0 }
+    if src_len == 0 then
+        bw_put 3i64u 3 (ref mut bw) dst
+        bw_put 0i64u 7 (ref mut bw) dst
+        bw_align (ref mut bw) dst
+        return bw.pos
+
+    assert (scratch.head.length >= HASH_SIZE && scratch.prev.length >= WINDOW_SIZE && scratch.tokens.length >= BLOCK_SIZE)
+    Array.fill 0 HASH_SIZE (- 1i16) (ref mut scratch.head)
+    Array.fill 0 WINDOW_SIZE 0xffffi16u (ref mut scratch.prev)
+    let mut freq_ll: [i32u; 288] = FixedArray.init (\_ -> 0i32u)
+    let mut freq_d: [i32u; 32] = FixedArray.init (\_ -> 0i32u)
+    let mut block_start = 0
+    let mut tok_cnt = 0
+    let mut pos = 0
+
+    while pos < src_len do
+        if pos - block_start >= BLOCK_SIZE || tok_cnt >= BLOCK_SIZE then
+            emit_block src block_start (pos - block_start) (ref scratch.tokens) tok_cnt (ref mut freq_ll) (ref mut freq_d) false (ref mut bw) dst
+            Array.fill 0 288 0i32u (ref mut freq_ll)
+            Array.fill 0 32 0i32u (ref mut freq_d)
+            block_start = pos
+            tok_cnt = 0
+
+        let mut mlen = 0
+        let mut mdist = 0
+        if pos <= src_len - 4 then
+            let h = hash4 (Bytes.load_u32_le pos src)
+            let prev_head = scratch.head[h]
+            scratch.prev[pos & 0x7fff] = if prev_head < 0i16 then 0xffffi16u else prev_head as i16u
+            scratch.head[h] = (pos & 0x7fff) as i16
+            (mlen, mdist) = find_chain_match src pos prev_head (ref scratch.prev) 3 24 64
+
+        if mlen >= 4 then
+            if mlen < 32 && pos <= src_len - 5 then
+                let h2 = hash4 (Bytes.load_u32_le (pos + 1) src)
+                let ph2 = scratch.head[h2]
+                let (next_len, next_dist) = find_chain_match src (pos + 1) ph2 (ref scratch.prev) mlen 12 64
+                if next_len > mlen + 1 then
+                    let lit = src[pos]
+                    pos += 1
+                    scratch.tokens[tok_cnt] = lit as i32u
+                    tok_cnt += 1
+                    freq_ll[lit as i64] += 1i32u
+                    scratch.prev[pos & 0x7fff] = if ph2 < 0i16 then 0xffffi16u else ph2 as i16u
+                    scratch.head[h2] = (pos & 0x7fff) as i16
+                    mlen = next_len
+                    mdist = next_dist
+
+            scratch.tokens[tok_cnt] = 0x80000000i32u | ((mlen as i32u) <<< 16) | (mdist as i32u)
+            tok_cnt += 1
+            freq_ll[257 + (LEN_SLOT[mlen] as i64)] += 1i32u
+            let dm1 = mdist - 1
+            let dslot = (if dm1 < 256 then DIST_SLOT[dm1] else DIST_SLOT[256 + (dm1 >>> 7)]) as i64
+            freq_d[dslot] += 1i32u
+
+            let end_ins = pos + mlen
+            pos += 1
+            while pos < end_ins do
+                if pos <= src_len - 4 then
+                    let hk = hash4 (Bytes.load_u32_le pos src)
+                    let ph = scratch.head[hk]
+                    scratch.prev[pos & 0x7fff] = if ph < 0i16 then 0xffffi16u else ph as i16u
+                    scratch.head[hk] = (pos & 0x7fff) as i16
+                pos += 1
+            continue
+
+        let lit = src[pos]
+        pos += 1
+        scratch.tokens[tok_cnt] = lit as i32u
+        tok_cnt += 1
+        freq_ll[lit as i64] += 1i32u
+
+    emit_block src block_start (pos - block_start) (ref scratch.tokens) tok_cnt (ref mut freq_ll) (ref mut freq_d) true (ref mut bw) dst
+    bw_align (ref mut bw) dst
+    bw.pos
+
+private def build_decode_table :: ref [ubyte] -> own i64 -> own i64 -> own bool -> ref mut [i32u..] -> i64 = \lens num_syms primary_bits is_litlen tab ->
+    let mut count: [i32; 16] = FixedArray.init (\_ -> 0i32)
+    let mut max_len = 0
+    for s in 0 ..< num_syms do
+        let l = lens[s] as i64
+        if l > 0 then
+            if l > 15 then return -1
+            count[l] += 1i32
+            if l > max_len then max_len = l
+    let primary_size = 1 <<< primary_bits
+    Array.fill 0 primary_size 0i32u tab
+    if max_len == 0 then return primary_size
+
+    let mut next_code: [i32; 16] = FixedArray.init (\_ -> 0i32)
+    let mut code = 0i32
+    for b in 1 ..= 15 do
+        code = (code + count[b - 1]) <<< 1
+        next_code[b] = code
+    if (next_code[max_len] + count[max_len]) > (1i32 <<< max_len) then return -1
+
+    let mut sub_alloc = primary_size
+    for s in 0 ..< num_syms do
+        let l = lens[s] as i64
+        if l > 0 then
+            let c = next_code[l]
+            next_code[l] = c + 1i32
+            let rev = bitrev_n c l as i64
+            let mut valid_sym = true
+            let mut entry = 0i32u
+            if is_litlen then
+                if s < 256 then
+                    entry = ((s as i32u) <<< 8) | (l as i32u)
+                elif s == 256 then
+                    entry = (2i32u <<< 29) | (l as i32u)
+                elif s <= 285 then
+                    let idx = s - 257
+                    entry = (1i32u <<< 29) | ((LEN_BASE[idx] as i32u) <<< 8) | ((LEN_EXTRA[idx] as i32u) <<< 4) | (l as i32u)
+                else
+                    valid_sym = false
+            else
+                if s < 30 then
+                    entry = (1i32u <<< 29) | ((DIST_BASE[s] as i32u) <<< 8) | ((DIST_EXTRA[s] as i32u) <<< 4) | (l as i32u)
+                else
+                    valid_sym = false
+
+            if valid_sym then
+                if l <= primary_bits then
+                    let step = 1 <<< l
+                    let mut idx = rev
+                    while idx < primary_size do
+                        tab[idx] = entry
+                        idx += step
+                else
+                    let p_idx = rev & (primary_size - 1)
+                    let p_ent = tab[p_idx]
+                    let mut sub_base = 0
+                    let mut sub_bits = 0
+                    if (p_ent & 0x80000000i32u) == 0i32u then
+                        sub_bits = max_len - primary_bits
+                        let sub_size = 1 <<< sub_bits
+                        if sub_alloc + sub_size > tab.length then return -1
+                        sub_base = sub_alloc
+                        Array.fill sub_base sub_size 0i32u tab
+                        sub_alloc += sub_size
+                        tab[p_idx] = 0x80000000i32u | ((sub_base as i32u) <<< 8) | ((sub_bits as i32u) <<< 4) | (primary_bits as i32u)
+                    else
+                        sub_base = ((p_ent >>> 8) & 0x1fffffi32u) as i64
+                        sub_bits = ((p_ent >>> 4) & 15i32u) as i64
+                    let sub_len = l - primary_bits
+                    let step = 1 <<< sub_len
+                    let sub_size = 1 <<< sub_bits
+                    let mut idx = rev >>> primary_bits
+                    while idx < sub_size do
+                        tab[sub_base + idx] = entry
+                        idx += step
+    sub_alloc
+
+@inline(always)
+private def refill_bits :: ref [ubyte] -> ref mut i64 -> ref mut i64u -> ref mut i64 -> unit = \src in_pos bitbuf bitcnt ->
+    let src_len = src.length
+    if deref bitcnt < 56 then
+        if deref in_pos <= src_len - 8 then
+            deref bitbuf |= (Bytes.load_u64_le (deref in_pos) src) <<< (deref bitcnt)
+            deref in_pos += (63 - deref bitcnt) >>> 3
+            deref bitcnt |= 56
+        else
+            while deref bitcnt <= 56 && deref in_pos < src_len do
+                deref bitbuf |= (src[deref in_pos] as i64u) <<< (deref bitcnt)
+                deref in_pos += 1
+                deref bitcnt += 8
+
+@inline(always)
+private def inflate_table_loop :: ref [ubyte] -> ref mut i64 -> ref mut i64u -> ref mut i64 -> ref [i32u] -> own i64 -> ref [i32u] -> own i64 -> ref mut i64 -> ref mut [ubyte..] -> bool = \src in_pos_ref bitbuf_ref bitcnt_ref ll_tab ll_bits d_tab d_bits out_pos_ref dst ->
+    let dst_cap = dst.length
+    let ll_mask = ((1 <<< ll_bits) - 1) as i64u
+    let d_mask = ((1 <<< d_bits) - 1) as i64u
+    let mut in_pos = deref in_pos_ref
+    let mut bitbuf = deref bitbuf_ref
+    let mut bitcnt = deref bitcnt_ref
+    let mut out_pos = deref out_pos_ref
+
+    assert (ll_tab.length >= (1 <<< ll_bits) && d_tab.length >= (1 <<< d_bits))
+
+    while true do
+        if bitcnt < 30 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+
+        let mut entry = ll_tab[(bitbuf & ll_mask) as i64]
+        if entry < 0x20000000i32u then
+            let mut nb = (entry & 15i32u) as i64
+            if nb == 0 || bitcnt < nb || out_pos >= dst_cap then return false
+            dst[out_pos] = ((entry >>> 8) & 0xffi32u) as ubyte
+            out_pos += 1
+            bitbuf >>>= nb
+            bitcnt -= nb
+            entry = ll_tab[(bitbuf & ll_mask) as i64]
+            if entry > 0i32u && entry < 0x20000000i32u then
+                nb = (entry & 15i32u) as i64
+                if bitcnt >= nb && out_pos < dst_cap then
+                    dst[out_pos] = ((entry >>> 8) & 0xffi32u) as ubyte
+                    out_pos += 1
+                    bitbuf >>>= nb
+                    bitcnt -= nb
+            continue
+
+        if (entry & 0x80000000i32u) != 0i32u then
+            let sub_base = ((entry >>> 8) & 0x1fffffi32u) as i64
+            let sub_bits = ((entry >>> 4) & 15i32u) as i64
+            let sub_idx = sub_base + (((bitbuf >>> ll_bits) & (((1 <<< sub_bits) - 1) as i64u)) as i64)
+            entry = ll_tab[sub_idx]
+            if entry < 0x20000000i32u then
+                let nb = (entry & 15i32u) as i64
+                if nb == 0 || bitcnt < nb || out_pos >= dst_cap then return false
+                dst[out_pos] = ((entry >>> 8) & 0xffi32u) as ubyte
+                out_pos += 1
+                bitbuf >>>= nb
+                bitcnt -= nb
+                continue
+
+        let nb = (entry & 15i32u) as i64
+        if nb == 0 || bitcnt < nb then return false
+        bitbuf >>>= nb
+        bitcnt -= nb
+        if (entry & 0x40000000i32u) != 0i32u then
+            deref in_pos_ref = in_pos
+            deref bitbuf_ref = bitbuf
+            deref bitcnt_ref = bitcnt
+            deref out_pos_ref = out_pos
+            return true
+
+        let leb = ((entry >>> 4) & 15i32u) as i64
+        if bitcnt < leb + 28 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+        if bitcnt < leb then return false
+        let mlen = (((entry >>> 8) & 0x1fffffi32u) as i64) + ((bitbuf & (((1 <<< leb) - 1) as i64u)) as i64)
+        bitbuf >>>= leb
+        bitcnt -= leb
+
+        let mut de = d_tab[(bitbuf & d_mask) as i64]
+        if (de & 0x80000000i32u) != 0i32u then
+            let sub_base = ((de >>> 8) & 0x1fffffi32u) as i64
+            let sub_bits = ((de >>> 4) & 15i32u) as i64
+            let sub_idx = sub_base + (((bitbuf >>> d_bits) & (((1 <<< sub_bits) - 1) as i64u)) as i64)
+            de = d_tab[sub_idx]
+        let dnb = (de & 15i32u) as i64
+        let deb = ((de >>> 4) & 15i32u) as i64
+        if dnb == 0 then return false
+        if bitcnt < dnb + deb then
+            refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+            if bitcnt < dnb + deb then return false
+        bitbuf >>>= dnb
+        let dist = (((de >>> 8) & 0x1fffffi32u) as i64) + ((bitbuf & (((1 <<< deb) - 1) as i64u)) as i64)
+        bitbuf >>>= deb
+        bitcnt -= dnb + deb
+
+        if dist <= 0 || dist > out_pos || out_pos + mlen > dst_cap then return false
+        if dist >= 8 && out_pos + mlen <= dst_cap - 8 then
+            let src_base = out_pos - dist
+            let mut copied = 0
+            while copied < mlen do
+                let w = Bytes.load_u64_le (src_base + copied) (ref dst)
+                Bytes.store_u64_le (out_pos + copied) w dst
+                copied += 8
+        else
+            Bytes.copy_within_repeat out_pos dist mlen dst
+        out_pos += mlen
+
+    false
+
+def decompress :: ref [ubyte] -> ref mut [ubyte..] -> i64 = \src dst ->
+    let src_len = src.length
+    let dst_cap = dst.length
+    let mut in_pos: i64 = 0
+    let mut out_pos: i64 = 0
+    let mut bitbuf = 0i64u
+    let mut bitcnt: i64 = 0
+
+    let mut dyn_litlen: [i32u; 2048] = FixedArray.init (\_ -> 0i32u)
+    let mut dyn_dist: [i32u; 1024] = FixedArray.init (\_ -> 0i32u)
+    let mut pre_tab: [i32u; 128] = FixedArray.init (\_ -> 0i32u)
+
+    let mut is_final = false
+    while not is_final do
+        if bitcnt < 3 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+        if bitcnt < 3 then return -1
+        is_final = (bitbuf & 1i64u) != 0i64u
+        let btype = ((bitbuf >>> 1) & 3i64u) as i64
+        bitbuf >>>= 3
+        bitcnt -= 3
+
+        if btype == 0 then
+            let skip = bitcnt & 7
+            bitbuf >>>= skip
+            bitcnt -= skip
+            in_pos -= bitcnt >>> 3
+            bitbuf = 0i64u
+            bitcnt = 0
+            if in_pos + 4 > src_len then return -1
+            let blen = Bytes.load_u16_le in_pos src
+            let nlen = Bytes.load_u16_le (in_pos + 2) src
+            in_pos += 4
+            if (~~~ blen) != nlen then return -1
+            let n = blen as i64
+            if in_pos + n > src_len || out_pos + n > dst_cap then return -1
+            if n > 0 then
+                Array.blit in_pos out_pos n src dst
+                in_pos += n
+                out_pos += n
+        elif btype == 1 then
+            let ok = inflate_table_loop src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt) FIXED_LITLEN 9 FIXED_DIST 5 (ref mut out_pos) dst
+            if not ok then return -1
+        elif btype == 2 then
+            if bitcnt < 14 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+            if bitcnt < 14 then return -1
+            let hlit = ((bitbuf & 31i64u) as i64) + 257
+            let hdist = (((bitbuf >>> 5) & 31i64u) as i64) + 1
+            let hclen = (((bitbuf >>> 10) & 15i64u) as i64) + 4
+            bitbuf >>>= 14
+            bitcnt -= 14
+            if hlit > 286 || hdist > 30 then return -1
+
+            let mut pre_lens: [ubyte; 19] = FixedArray.init (\_ -> 0ubyte)
+            for i in 0 ..< hclen do
+                if bitcnt < 3 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+                if bitcnt < 3 then return -1
+                pre_lens[PRECODE_ORDER[i] as i64] = (bitbuf & 7i64u) as ubyte
+                bitbuf >>>= 3
+                bitcnt -= 3
+
+            if build_decode_table (ref pre_lens[0 ..< 19]) 19 7 true (ref mut pre_tab) < 0 then return -1
+
+            let mut lens: [ubyte; 320] = FixedArray.init (\_ -> 0ubyte)
+            let total = hlit + hdist
+            let mut idx = 0
+            while idx < total do
+                if bitcnt < 15 then refill_bits src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt)
+                let pe = pre_tab[(bitbuf & 127i64u) as i64]
+                let pb = (pe & 15i32u) as i64
+                if pb == 0 || bitcnt < pb then return -1
+                let sym = ((pe >>> 8) & 0xffi32u) as i64
+                bitbuf >>>= pb
+                bitcnt -= pb
+                if sym < 16 then
+                    lens[idx] = sym as ubyte
+                    idx += 1
+                elif sym == 16 then
+                    if idx == 0 || bitcnt < 2 then return -1
+                    let rep = 3 + ((bitbuf & 3i64u) as i64)
+                    bitbuf >>>= 2
+                    bitcnt -= 2
+                    if idx + rep > total then return -1
+                    let prev = lens[idx - 1]
+                    for k in 0 ..< rep do lens[idx + k] = prev
+                    idx += rep
+                elif sym == 17 then
+                    if bitcnt < 3 then return -1
+                    let rep = 3 + ((bitbuf & 7i64u) as i64)
+                    bitbuf >>>= 3
+                    bitcnt -= 3
+                    if idx + rep > total then return -1
+                    idx += rep
+                else
+                    if bitcnt < 7 then return -1
+                    let rep = 11 + ((bitbuf & 127i64u) as i64)
+                    bitbuf >>>= 7
+                    bitcnt -= 7
+                    if idx + rep > total then return -1
+                    idx += rep
+
+            if build_decode_table (ref lens[0 ..< hlit]) hlit 10 true (ref mut dyn_litlen) < 0 then return -1
+            if build_decode_table (ref lens[hlit ..< (hlit + hdist)]) hdist 8 false (ref mut dyn_dist) < 0 then return -1
+            let ok = inflate_table_loop src (ref mut in_pos) (ref mut bitbuf) (ref mut bitcnt) (ref dyn_litlen[0 ..< 2048]) 10 (ref dyn_dist[0 ..< 1024]) 8 (ref mut out_pos) dst
+            if not ok then return -1
+        else
+            return -1
+
+    out_pos
