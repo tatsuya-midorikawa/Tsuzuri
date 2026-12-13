@@ -445,8 +445,11 @@ impl FunctionEmitter<'_, '_> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind_with_next(bindings, Some(result));
+                let created_virtual = self.bind_with_next(bindings, Some(result));
                 let (value, frames) = self.frame_inner(result);
+                for id in created_virtual {
+                    self.virtual_concats.remove(&id);
+                }
                 let scope = self.scopes.pop().unwrap();
                 self.drop_scope(&scope);
                 (value, frames)
