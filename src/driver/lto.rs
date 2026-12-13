@@ -102,12 +102,45 @@ fn without_attribute(list: &str, key: &str) -> String {
 }
 
 /// The attributes that Clang gives a C function compiled with `flags`, read from the LLVM IR of an empty one
-/// (`clang -S -emit-llvm` in `directory`).
+/// (`clang -S -emit-llvm` in `directory`), memoized in-process by `(resolved_clang, mtime, len, flags)` (PB43).
 pub fn probe_target_attributes(
     clang: &OsStr,
     flags: &[OsString],
     directory: &Path,
 ) -> Result<TargetAttributes, Diagnostic> {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    struct ProbeKey {
+        resolved: PathBuf,
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        flags: Vec<OsString>,
+    }
+    static PROBE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<ProbeKey, TargetAttributes>>,
+    > = std::sync::OnceLock::new();
+
+    let cache_key = crate::cache::executable_path(clang)
+        .ok()
+        .and_then(|resolved| {
+            let meta = fs::metadata(&resolved).ok()?;
+            Some(ProbeKey {
+                resolved,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                flags: flags.to_vec(),
+            })
+        });
+    if let Some(key) = &cache_key
+        && let Some(cached) = PROBE_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .expect("probe cache mutex poisoned")
+            .get(key)
+            .cloned()
+    {
+        return Ok(cached);
+    }
+
     let source = directory.join("probe.c");
     let output = directory.join("probe.ll");
     fs::write(&source, "void tsuzuri_probe(void) {}\n")
@@ -125,11 +158,19 @@ pub fn probe_target_attributes(
     )?;
     let ir =
         fs::read_to_string(&output).map_err(|error| io_error("read probe IR", &output, error))?;
-    probed_attributes(&ir).ok_or_else(|| {
+    let attrs = probed_attributes(&ir).ok_or_else(|| {
         driver_error_of(DiagnosticKind::TargetAttributesUnreadable,
             "cannot read target attributes from Clang output; set TSUZURI_CLANG to a Clang that emits LLVM IR",
         )
-    })
+    })?;
+    if let Some(key) = cache_key {
+        PROBE_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .expect("probe cache mutex poisoned")
+            .insert(key, attrs.clone());
+    }
+    Ok(attrs)
 }
 
 /// The attributes of `@tsuzuri_probe` in the IR of the probe.

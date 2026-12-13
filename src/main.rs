@@ -291,11 +291,12 @@ Build options:
                          target only. Included in standard builds on macOS, Linux, and Windows
                          (AArch64 and x86-64; -g stays with llvm on Windows)
   --lto full|thin        Link-time optimization mode for optimized (-O1..-O3, -Os, -Oz) native
-                         executables and wasm32 modules in build and run (default: full). full
-                         optimizes the whole program as one LLVM module; thin splits the IR into
-                         up to 64 deterministic bitcode units compiled in parallel and links with
-                         parallel ThinLTO and <cache>/thinlto/ for fast large release rebuilds
-                         (also supports --profile-generate and --profile-use)
+                         executables and wasm32 modules in build and run (default: adaptive thin
+                         on large -O2/-O3 builds where supported, else full). full optimizes the
+                         whole program as one LLVM module; thin splits the IR into up to 64
+                         deterministic bitcode units compiled in parallel and links with parallel
+                         ThinLTO and <cache>/thinlto/ for fast large release rebuilds (also
+                         supports --profile-generate and --profile-use)
   --cpu generic|native   CPU tuning for native build/run (default: generic)
                          native uses this machine's ISA; not portable to older CPUs
   --link PATH            Link a host object or static library into a native executable
@@ -2049,6 +2050,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         cet_compat,
         cf_guard,
         macos_min_version: None,
+        lto_explicit: lto.is_some(),
         lto: lto.unwrap_or_default(),
         debug_map,
         emit_relocs,

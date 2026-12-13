@@ -38,6 +38,9 @@ pub mod lto;
 /// Native executables built from codegen units (PB07 / PB09 / PB12).
 pub(crate) mod units;
 
+/// Reachability pruning of unreferenced internal/private definitions in textual LLVM IR (PB43).
+mod prune;
+
 /// macOS debug executables whose DWARF stays in the cached objects of their units (`--debug-map`, PB23).
 mod debug_map;
 
@@ -981,6 +984,9 @@ pub struct BuildOptions {
     pub macos_min_version: Option<crate::target::MacosVersion>,
     /// `--lto full|thin` (PB13): omitted from `Debug` when `Full` so existing cache keys do not change.
     pub lto: LtoMode,
+    /// PB43: whether `--lto` was explicitly chosen (when `false` at `-O2`/`-O3`, eligible builds
+    /// with pruned IR `>= 192 KiB` and ThinLTO-capable linkers select `LtoMode::Thin` automatically).
+    pub lto_explicit: bool,
     /// `--debug-map` (PB23): a macOS `-g` executable leaves its DWARF in the objects of its codegen units, which
     /// the build cache keeps, and gets no `<output>.dwarf`. Omitted from `Debug` when unset, like `lto`.
     pub debug_map: bool,
@@ -1031,6 +1037,9 @@ impl std::fmt::Debug for BuildOptions {
         if self.lto != LtoMode::Full {
             s.field("lto", &self.lto);
         }
+        if !self.lto_explicit && matches!(self.optimization, OptLevel::O2 | OptLevel::O3) {
+            s.field("lto_explicit", &self.lto_explicit);
+        }
         if self.debug_map {
             s.field("debug_map", &self.debug_map);
         }
@@ -1076,6 +1085,7 @@ impl Default for BuildOptions {
             cf_guard: None,
             macos_min_version: None,
             lto: LtoMode::Full,
+            lto_explicit: true,
             debug_map: false,
             emit_relocs: false,
         }
@@ -1525,6 +1535,7 @@ impl BuildOptions {
             cf_guard,
             macos_min_version: _,
             lto,
+            lto_explicit: _,
             debug_map: _,
             emit_relocs,
         } = self;
@@ -4312,9 +4323,22 @@ fn build_complete_keyed(
             stable_trap_sites: true,
             ..facts
         };
+        let auto_thin_possible = !options.lto_explicit
+            && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
+            && bytes >= units::AUTO_THINLTO_MIN_BYTES
+            && units::thinlto_eligible(
+                BuildOptions {
+                    lto: LtoMode::Thin,
+                    ..options
+                },
+                platform,
+                profile,
+                stable_facts,
+            );
         if (units::eligible(options, platform, profile, stable_facts)
             && units::wanted(codegen_mode, bytes))
             || units::thinlto_eligible(options, platform, profile, stable_facts)
+            || auto_thin_possible
         {
             llvm::TrapNumbering::Stable
         } else {
@@ -4677,6 +4701,23 @@ fn build_complete_keyed(
         append(include_str!("runtime/wasm.ll"));
         if jspi_tzroutines {
             append(include_str!("runtime/tzroutine-jspi.ll"));
+        }
+    }
+    // PB43: prune unreachable internal/private runtime functions, internal constants, and orphaned
+    // `declare` lines on optimized non-debug standalone executables and WebAssembly modules before
+    // symbol collection, cache hashing, or Clang compilation.
+    if options.optimization != OptLevel::O0
+        && !options.debug_info
+        && direct_sections.is_none()
+        && matches!(
+            (options.target, options.emit),
+            (Target::Native, Emit::Executable) | (Target::Wasm32 | Target::Wasm64, Emit::Wasm)
+        )
+    {
+        let prune_small_stats = options.emit == Emit::Executable && links.is_empty();
+        if let Some(pruned) = prune::prune_unreachable_internal_defs(&text, prune_small_stats) {
+            text = pruned;
+            runtime_symbols = None;
         }
     }
     // `llvm::emit_*` keeps one `declare` per symbol, so a repeat here comes from a pass above (D12).
@@ -5430,14 +5471,56 @@ fn build_complete_keyed(
                 }
             }
         }
+        let split_facts = units::Facts {
+            stable_trap_sites: stable_traps,
+            ..facts
+        };
+        let pre_lto_ir_len = direct_sections
+            .as_ref()
+            .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
+        let clang_for_lto = tool("TSUZURI_CLANG", "clang");
+        let auto_thinlto = !domain
+            && !explicit_fast
+            && !auto_fast
+            && !options.lto_explicit
+            && options.lto == LtoMode::Full
+            && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
+            && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES
+            && env::var_os(CODEGEN_UNITS_VARIABLE).is_none_or(|v| v != "single")
+            && is_standard_clang_tool()
+            && units::thinlto_eligible(
+                BuildOptions {
+                    lto: LtoMode::Thin,
+                    ..options
+                },
+                platform,
+                profile,
+                split_facts,
+            )
+            && linker_supports_thinlto(platform, options.target, &clang_for_lto);
+        let effective_lto = if auto_thinlto {
+            LtoMode::Thin
+        } else {
+            options.lto
+        };
+        let effective_options = BuildOptions {
+            lto: effective_lto,
+            ..options
+        };
+        if auto_thinlto {
+            if let Some(secs) = direct_sections.take() {
+                text = secs.concat();
+            }
+            prune::strip_unroll_enable_hints_in_place(&mut text);
+        }
         // The attributes make a host's inliner accept the functions, and for `+simd128` keep the SIMD of a function
         // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
-        if (options.emit == Emit::Bitcode || options.lto == LtoMode::Thin)
+        if (options.emit == Emit::Bitcode || effective_lto == LtoMode::Thin)
             && (options.target == Target::Native || options.wasm_simd)
         {
             text = bitcode_ir(
                 &text,
-                options,
+                effective_options,
                 platform,
                 macos_choice,
                 f16,
@@ -5464,10 +5547,6 @@ fn build_complete_keyed(
         let mut unit_objects: Option<Vec<PathBuf>> = None;
         // What a relocatable object of the units makes local again.
         let mut unit_symbols: Vec<String> = Vec::new();
-        let split_facts = units::Facts {
-            stable_trap_sites: stable_traps,
-            ..facts
-        };
         let effective_ir_len = direct_sections
             .as_ref()
             .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
@@ -5475,7 +5554,7 @@ fn build_complete_keyed(
             && units::eligible(options, platform, profile, split_facts)
             && units::wanted(codegen_mode, effective_ir_len);
         let can_split_thinlto =
-            !domain && units::thinlto_eligible(options, platform, profile, split_facts);
+            !domain && units::thinlto_eligible(effective_options, platform, profile, split_facts);
         let mut used_fast = explicit_fast;
         if explicit_fast {
             let multivalue = (options.target == Target::Wasm32)
@@ -5763,7 +5842,7 @@ fn build_complete_keyed(
         // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
         let units_linked_by_clang =
             unit_objects.is_some() && options.emit == Emit::Executable && dwarf_sidecar.is_none();
-        let relative_thinlto_units = options.lto == LtoMode::Thin && unit_objects.is_some();
+        let relative_thinlto_units = effective_lto == LtoMode::Thin && unit_objects.is_some();
         let module_input: OsString = match &unit_objects {
             Some(objects) if relative_thinlto_units => {
                 units::relative_response_file(objects, &temporary.path)?
@@ -6331,7 +6410,7 @@ fn build_complete_keyed(
             if options.emit == Emit::Executable && dwarf_sidecar.is_none() {
                 let clang_prog = tool("TSUZURI_CLANG", "clang");
                 let thinlto_args = thinlto_native_link_args(
-                    options,
+                    effective_options,
                     platform,
                     &clang_prog,
                     unit_objects.is_some(),
@@ -6593,7 +6672,7 @@ fn build_complete_keyed(
                 .args(sdk_args(platform)?)
                 .args(final_link_args(platform)?)
                 .args(thinlto_native_link_args(
-                    options,
+                    effective_options,
                     platform,
                     &clang_prog,
                     unit_objects.is_some(),
@@ -6769,7 +6848,7 @@ fn build_complete_keyed(
             if relative_thinlto_units {
                 linker.current_dir(&temporary.path);
             }
-            if options.lto == LtoMode::Thin && unit_objects.is_some() {
+            if effective_lto == LtoMode::Thin && unit_objects.is_some() {
                 linker.arg(format!("--thinlto-jobs={}", units::jobs()));
                 if options.cache
                     && let Some(cache_dir) = crate::cache::thinlto_cache_dir_for(
@@ -8760,12 +8839,15 @@ fn has_lld_for_elf(clang: &OsStr) -> bool {
             }
         }
     }
-    Command::new("ld.lld")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    static PATH_HAS_LLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PATH_HAS_LLD.get_or_init(|| {
+        Command::new("ld.lld")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 fn has_lld_link_for_msvc(clang: &OsStr) -> bool {
@@ -8785,12 +8867,47 @@ fn has_lld_link_for_msvc(clang: &OsStr) -> bool {
             }
         }
     }
-    Command::new("lld-link")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    static PATH_HAS_LLD_LINK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PATH_HAS_LLD_LINK.get_or_init(|| {
+        Command::new("lld-link")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+fn linker_supports_thinlto(platform: Platform, target: Target, clang: &OsStr) -> bool {
+    if target == Target::Wasm32 || bundled_launcher(clang) || platform.mach_o() {
+        return true;
+    }
+    if platform.msvc() {
+        return has_lld_link_for_msvc(clang);
+    }
+    if platform.windows() {
+        return has_lld_for_elf(clang);
+    }
+    if has_lld_for_elf(clang) {
+        return true;
+    }
+    let resolved = crate::cache::executable_path(clang).ok();
+    for bin_dir in [
+        resolved.as_deref().and_then(Path::parent),
+        Path::new(clang)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(prefix) = bin_dir.parent()
+            && prefix.join("lib").join("LLVMgold.so").is_file()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2, PR19): selects LLD where the

@@ -114,6 +114,12 @@ pub(super) fn eligible(
 /// deterministically into up to 64 module buckets.
 pub(crate) const THINLTO_MODULE_BUCKETS: u64 = 64;
 
+/// Minimum pruned LLVM IR byte size at which `-O2`/`-O3` builds without an explicit `--lto` flag
+/// automatically switch from single-module compilation to parallel ThinLTO (PB43). Strictly
+/// IR-size-based (never host CPU count, S2) so small programs (`hello`) avoid multi-unit startup
+/// while multi-module builds parallelize across cores and populate `<cache>/units/` + `<cache>/thinlto/`.
+pub(crate) const AUTO_THINLTO_MIN_BYTES: usize = 192 * 1024;
+
 /// Deterministic IR-size adaptive `(max_module_buckets, generic_buckets)` for `--lto thin` (PB37).
 /// Depends strictly on total IR byte size (never host CPU count, S2) so unit keys and artifacts
 /// are bit-identical across hosts and thread settings while cutting per-unit `clang -cc1` / ThinLTO
