@@ -1474,10 +1474,14 @@ impl FunctionEmitter<'_, '_> {
         if empty_case(ty, self.module) == Some(case) {
             return "null".into();
         }
-        let node = self.value(format!(
-            "call ptr @tz.alloc(i64 {})",
-            node_alloc_size(ty, self.module)
-        ));
+        let node = if let Some(reused) = self.try_reuse_recursive_cell(ty) {
+            reused
+        } else {
+            self.value(format!(
+                "call ptr @tz.alloc(i64 {})",
+                node_alloc_size(ty, self.module)
+            ))
+        };
         match node_layout(ty, self.module) {
             NodeLayout::Generic => {
                 let clone = if ty.can_capture(&self.module.types()) {
@@ -1655,6 +1659,9 @@ impl FunctionEmitter<'_, '_> {
                         }
                     }
                 } else {
+                    if self.try_fast_drop_empty_shell(ty, value) {
+                        return;
+                    }
                     self.instruction(format!(
                         "call void {}(ptr {value})",
                         action(ty, self.module, "drop")
@@ -1758,6 +1765,1428 @@ impl FunctionEmitter<'_, '_> {
                     ))
                 }
             }
+        }
+    }
+
+    fn can_reuse_cell(&self, ty: &Type) -> bool {
+        const MAX_REUSE_IR_LINES: usize = 4_000;
+        let Type::Union(id, _) = ty else {
+            return false;
+        };
+        if self.module.unions[*id].user_drop || self.lines.len() > MAX_REUSE_IR_LINES {
+            return false;
+        }
+        if !matches!(
+            node_layout(ty, self.module),
+            NodeLayout::HeaderlessTagged { .. } | NodeLayout::HeaderlessTagless { .. }
+        ) {
+            return false;
+        }
+        self.drop_pending.is_none()
+            && self.clone_pending.is_none()
+            && (self.symbol.starts_with("@tz.fn.") || self.symbol.starts_with("@tz.specialized."))
+            && self.try_targets.is_empty()
+            && crate::check::domain_calls(self.module).is_empty()
+    }
+
+    fn has_scope_candidate(&self, target_identity: &Type) -> bool {
+        self.scopes.iter().flatten().any(|(_, slot_ty)| {
+            codegen_identity(slot_ty) == *target_identity
+                || matches!(
+                    slot_ty,
+                    Type::Tuple(elems)
+                        if elems.iter().any(|e| codegen_identity(e) == *target_identity)
+                )
+        })
+    }
+
+    fn collect_drop_leaves(
+        &self,
+        cur_ty: &Type,
+        path: &mut Vec<usize>,
+        out: &mut Vec<Vec<usize>>,
+        ok: &mut bool,
+    ) {
+        let types = self.module.types();
+        if !*ok || !cur_ty.needs_drop(&types) {
+            return;
+        }
+        if out.len() >= 64 {
+            *ok = false;
+            return;
+        }
+        match cur_ty {
+            Type::Tuple(elements) => {
+                for (index, element) in elements.iter().enumerate() {
+                    if element.needs_drop(&types) {
+                        path.push(index);
+                        self.collect_drop_leaves(element, path, out, ok);
+                        path.pop();
+                    }
+                }
+            }
+            Type::Record(rec_id, rec_args)
+                if !self.module.records[*rec_id].user_drop
+                    && self.module.records[*rec_id].packed.is_none() =>
+            {
+                for (index, field) in types
+                    .record_fields(*rec_id, rec_args)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if field.needs_drop(&types) {
+                        let pos = self.field_slot(cur_ty, index);
+                        path.push(pos);
+                        self.collect_drop_leaves(&field, path, out, ok);
+                        path.pop();
+                    }
+                }
+            }
+            Type::FixedArray(element, _) => {
+                if element.needs_drop(&types) {
+                    let len = fixed_length(cur_ty);
+                    if out.len().saturating_add(len) > 64 {
+                        *ok = false;
+                        return;
+                    }
+                    for index in 0..len {
+                        path.push(index);
+                        self.collect_drop_leaves(element, path, out, ok);
+                        path.pop();
+                    }
+                }
+            }
+            _ => out.push(path.clone()),
+        }
+    }
+
+    fn case_specs(&self, ty: &Type) -> Vec<Option<CaseSpec>> {
+        let Type::Union(union_id, union_args) = ty else {
+            unreachable!()
+        };
+        let empty = empty_case(ty, self.module);
+        self.module
+            .types()
+            .union_payloads(*union_id, union_args)
+            .into_iter()
+            .enumerate()
+            .map(|(case_id, payload)| {
+                if Some(case_id) == empty {
+                    return None;
+                }
+                let mut leaves = Vec::new();
+                let mut ok = true;
+                if let Some(payload_ty) = payload {
+                    self.collect_drop_leaves(&payload_ty, &mut Vec::new(), &mut leaves, &mut ok);
+                }
+                if !ok || leaves.len() > 64 {
+                    return None;
+                }
+                let required_mask = match leaves.len() {
+                    0 => 0,
+                    64 => u64::MAX,
+                    n => (1u64 << n) - 1,
+                };
+                Some(CaseSpec {
+                    leaves,
+                    required_mask,
+                })
+            })
+            .collect()
+    }
+
+    fn eligible_scrutinees(&self, target_identity: &Type) -> Vec<ReuseSource> {
+        const MAX_TUPLE_BYTES: usize = 4_096;
+        if !self.has_scope_candidate(target_identity) {
+            return Vec::new();
+        }
+        let mut use_counts: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut def_depths: BTreeMap<usize, usize> = BTreeMap::new();
+        for param in &self.function.parameters {
+            if !param.mutable {
+                def_depths.insert(param.id, 0);
+            }
+        }
+        let mut matches: Vec<(&crate::check::TypedMatch, usize)> = Vec::new();
+        collect_ast_facts(
+            &self.function.body,
+            0,
+            &mut use_counts,
+            &mut def_depths,
+            &mut matches,
+        );
+
+        let types = self.module.types();
+        let mut allowed_scalar_slots: BTreeSet<String> = BTreeSet::new();
+        let mut allowed_tuple_elems: BTreeSet<(String, usize)> = BTreeSet::new();
+
+        for (m, match_depth) in matches {
+            let mut pattern_subject_uses = 0usize;
+            let mut arms_ok = true;
+            for arm in &m.arms {
+                if let Some(guard) = &arm.guard
+                    && expr_constructs_identity(guard, target_identity)
+                {
+                    arms_ok = false;
+                    break;
+                }
+                for alt in &arm.alternatives {
+                    for step in &alt.steps {
+                        let step_expr = step.expression();
+                        pattern_subject_uses += count_local_in(step_expr, m.local.id);
+                        if expr_constructs_identity(step_expr, target_identity) {
+                            arms_ok = false;
+                            break;
+                        }
+                    }
+                    if !arms_ok {
+                        break;
+                    }
+                    for (binding, proj) in &alt.bindings {
+                        pattern_subject_uses += count_local_in(proj, m.local.id);
+                        if arm.views(binding, &types) || expr_has_borrow_or_slice(proj) {
+                            arms_ok = false;
+                            break;
+                        }
+                        if matches!(proj.kind, TypedExprKind::Local(id) if id == m.local.id)
+                            && (alt.bindings.len() != 1
+                                || (binding.ty.is_copy(&types)
+                                    && !self.last_uses.moves_binding(binding.span)))
+                        {
+                            arms_ok = false;
+                            break;
+                        }
+                        if let TypedExprKind::Field(inner, field_idx) = &proj.kind
+                            && matches!(inner.kind, TypedExprKind::Local(id) if id == m.local.id)
+                            && ((binding.ty.is_copy(&types)
+                                && !self.last_uses.moves_binding(binding.span))
+                                || alt
+                                    .bindings
+                                    .iter()
+                                    .filter(|(_, other)| {
+                                        proj_touches_tuple_field(other, m.local.id, *field_idx)
+                                    })
+                                    .count()
+                                    != 1)
+                        {
+                            arms_ok = false;
+                            break;
+                        }
+                    }
+                    if !arms_ok {
+                        break;
+                    }
+                }
+                if !arms_ok {
+                    break;
+                }
+            }
+            if !arms_ok || use_counts.get(&m.local.id).copied().unwrap_or(0) != pattern_subject_uses
+            {
+                continue;
+            }
+
+            if !is_ast_place(&m.value) {
+                let id = m.local.id;
+                if self.borrowed_locals.contains(&id)
+                    || self.mutable_locals.contains(&id)
+                    || self.mutated_locals.contains(&id)
+                    || self.frame_locals.contains_key(&id)
+                {
+                    continue;
+                }
+                let Some(slot) = self.locals.get(&id) else {
+                    continue;
+                };
+                if self.frame_slots.contains_key(slot) {
+                    continue;
+                }
+                if codegen_identity(&m.local.ty) == *target_identity {
+                    if self
+                        .allocas
+                        .iter()
+                        .any(|a| a.starts_with(&format!("{slot} = alloca ptr")))
+                    {
+                        allowed_scalar_slots.insert(slot.clone());
+                    }
+                } else if let Type::Tuple(elems) = &m.local.ty
+                    && layout_bound(&m.local.ty, self.module, false).0 <= MAX_TUPLE_BYTES
+                    && self
+                        .allocas
+                        .iter()
+                        .any(|a| a.starts_with(&format!("{slot} = alloca ")))
+                {
+                    for (idx, elem_ty) in elems.iter().enumerate() {
+                        if codegen_identity(elem_ty) == *target_identity {
+                            allowed_tuple_elems.insert((slot.clone(), idx));
+                        }
+                    }
+                }
+            } else if let TypedExprKind::Local(owner_id) = m.value.kind {
+                if def_depths.get(&owner_id) != Some(&match_depth)
+                    || use_counts.get(&owner_id) != Some(&1)
+                    || self.borrowed_locals.contains(&owner_id)
+                    || self.mutable_locals.contains(&owner_id)
+                    || self.mutated_locals.contains(&owner_id)
+                    || self.frame_locals.contains_key(&owner_id)
+                    || codegen_identity(&m.value.ty) != *target_identity
+                {
+                    continue;
+                }
+                let Some(slot) = self.locals.get(&owner_id) else {
+                    continue;
+                };
+                if !self.frame_slots.contains_key(slot)
+                    && self
+                        .allocas
+                        .iter()
+                        .any(|a| a.starts_with(&format!("{slot} = alloca ptr")))
+                {
+                    allowed_scalar_slots.insert(slot.clone());
+                }
+            }
+        }
+
+        if allowed_scalar_slots.is_empty() && allowed_tuple_elems.is_empty() {
+            return Vec::new();
+        }
+
+        let mut sources = Vec::new();
+        for (scope_idx, scope) in self.scopes.iter().enumerate().rev() {
+            for (slot, slot_ty) in scope.iter().rev() {
+                if allowed_scalar_slots.contains(slot)
+                    && codegen_identity(slot_ty) == *target_identity
+                {
+                    sources.push(ReuseSource::Scalar {
+                        slot: slot.clone(),
+                        scope_idx,
+                    });
+                } else if let Type::Tuple(elems) = slot_ty {
+                    let tuple_ty = self.ty(slot_ty);
+                    for (elem, elem_ty) in elems.iter().enumerate().rev() {
+                        if codegen_identity(elem_ty) == *target_identity
+                            && allowed_tuple_elems.contains(&(slot.clone(), elem))
+                        {
+                            sources.push(ReuseSource::TupleElem {
+                                slot: slot.clone(),
+                                tuple_ty: tuple_ty.clone(),
+                                elem,
+                                scope_idx,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        sources
+    }
+
+    fn try_reuse_recursive_cell(&mut self, ty: &Type) -> Option<String> {
+        if !self.can_reuse_cell(ty) {
+            return None;
+        }
+        let target_identity = codegen_identity(ty);
+        let candidates = self.eligible_scrutinees(&target_identity);
+        if candidates.is_empty() {
+            return None;
+        }
+        let cfg = self.analyze_scrutinee_cfg(ty, &candidates);
+        let chosen = candidates
+            .iter()
+            .enumerate()
+            .find(|(idx, src)| {
+                matches!(src, ReuseSource::Scalar { .. })
+                    && cfg.end_states[*idx]
+                        == SlotState::EmptyShell {
+                            guaranteed_nonnull: true,
+                        }
+            })
+            .or_else(|| {
+                candidates.iter().enumerate().find(|(idx, src)| {
+                    matches!(src, ReuseSource::TupleElem { .. })
+                        && cfg.end_states[*idx]
+                            == SlotState::EmptyShell {
+                                guaranteed_nonnull: true,
+                            }
+                })
+            })
+            .or_else(|| {
+                candidates.iter().enumerate().find(|(idx, _)| {
+                    cfg.end_states[*idx]
+                        == SlotState::EmptyShell {
+                            guaranteed_nonnull: false,
+                        }
+                })
+            });
+
+        let (cand_idx, source) = chosen?;
+        let guaranteed_nonnull = matches!(
+            cfg.end_states[cand_idx],
+            SlotState::EmptyShell {
+                guaranteed_nonnull: true
+            }
+        );
+        let slot_ptr = match source {
+            ReuseSource::Scalar { slot, .. } => slot.clone(),
+            ReuseSource::TupleElem {
+                slot,
+                tuple_ty,
+                elem,
+                ..
+            } => self.value(format!(
+                "getelementptr inbounds {tuple_ty}, ptr {slot}, i32 0, i32 {elem}"
+            )),
+        };
+        if guaranteed_nonnull {
+            let node = self.value(format!("load ptr, ptr {slot_ptr}"));
+            self.instruction(format!("store ptr null, ptr {slot_ptr}"));
+            Some(node)
+        } else {
+            let cand = self.value(format!("load ptr, ptr {slot_ptr}"));
+            let hit = self.value(format!("icmp ne ptr {cand}, null"));
+            let hit_lbl = self.label();
+            let miss_lbl = self.label();
+            let done_lbl = self.label();
+            self.branch(&hit, &hit_lbl, &miss_lbl);
+
+            self.begin(&hit_lbl);
+            self.instruction(format!("store ptr null, ptr {slot_ptr}"));
+            self.jump(&done_lbl);
+
+            self.begin(&miss_lbl);
+            let fresh = self.value(format!(
+                "call ptr @tz.alloc(i64 {})",
+                node_alloc_size(ty, self.module)
+            ));
+            self.jump(&done_lbl);
+
+            self.begin(&done_lbl);
+            Some(self.value(format!(
+                "phi ptr [ {cand}, %{hit_lbl} ], [ {fresh}, %{miss_lbl} ]"
+            )))
+        }
+    }
+
+    fn try_fast_drop_empty_shell(&mut self, ty: &Type, value: &str) -> bool {
+        if !self.can_reuse_cell(ty) {
+            return false;
+        }
+        let Some(last_raw) = self.lines.last() else {
+            return false;
+        };
+        let last = clean_ir_inst(last_raw);
+        let lhs_prefix = format!("{value} = ");
+        let Some(rhs) = last.strip_prefix(&lhs_prefix) else {
+            return false;
+        };
+        if !rhs.starts_with("load ptr, ptr ") && !rhs.starts_with("extractvalue ") {
+            return false;
+        }
+        let target_identity = codegen_identity(ty);
+        let candidates = self.eligible_scrutinees(&target_identity);
+        if candidates.is_empty() {
+            return false;
+        }
+        let cfg = self.analyze_scrutinee_cfg(ty, &candidates);
+        match cfg.loaded_values.get(value).copied() {
+            Some(SlotState::Null) => true,
+            Some(SlotState::EmptyShell {
+                guaranteed_nonnull: true,
+            }) => {
+                self.instruction(format!("call void @tz.free(ptr {value})"));
+                true
+            }
+            Some(SlotState::EmptyShell {
+                guaranteed_nonnull: false,
+            }) => {
+                let nonnull = self.value(format!("icmp ne ptr {value}, null"));
+                let free_lbl = self.label();
+                let done_lbl = self.label();
+                self.branch(&nonnull, &free_lbl, &done_lbl);
+                self.begin(&free_lbl);
+                self.instruction(format!("call void @tz.free(ptr {value})"));
+                self.jump(&done_lbl);
+                self.begin(&done_lbl);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn analyze_scrutinee_cfg(&self, ty: &Type, candidates: &[ReuseSource]) -> CfgAnalysisResult {
+        let Type::Union(union_id, _) = ty else {
+            unreachable!()
+        };
+        let total_cases = self.module.unions[*union_id].cases.len();
+        let empty_idx = empty_case(ty, self.module);
+        let layout = node_layout(ty, self.module);
+        let has_tag = !matches!(layout, NodeLayout::HeaderlessTagless { .. });
+        let tagless_payload_case = match layout {
+            NodeLayout::HeaderlessTagless { payload_case, .. } => Some(payload_case),
+            _ => None,
+        };
+        let node_ty = node_type(ty, self.module);
+        let specs = self.case_specs(ty);
+        let loop_enclosed: Vec<bool> = candidates
+            .iter()
+            .map(|c| {
+                self.loop_targets
+                    .iter()
+                    .any(|lt| lt.scope_base > c.scope_idx())
+            })
+            .collect();
+
+        // Partition `self.lines` into basic blocks, stopping each block after its first terminator.
+        let mut blocks: Vec<IrBlock<'_>> = vec![IrBlock {
+            name: "loop",
+            insts: Vec::new(),
+            term: IrTerm::Open,
+            has_backedge_phi: false,
+        }];
+        let mut block_index: BTreeMap<&str, usize> = BTreeMap::from([("loop", 0usize)]);
+        let mut closed = false;
+        let mut line_idx = 0usize;
+        while line_idx < self.lines.len() {
+            let raw = self.lines[line_idx].as_str();
+            let trimmed = raw.trim();
+            if !raw.starts_with(' ')
+                && let Some(label) = trimmed.strip_suffix(':')
+            {
+                let idx = blocks.len();
+                block_index.insert(label, idx);
+                blocks.push(IrBlock {
+                    name: label,
+                    insts: Vec::new(),
+                    term: IrTerm::Open,
+                    has_backedge_phi: false,
+                });
+                closed = false;
+                line_idx += 1;
+                continue;
+            }
+            if closed {
+                line_idx += 1;
+                continue;
+            }
+            let inst = clean_ir_inst(raw);
+            let cur_idx = blocks.len() - 1;
+            if let Some(rest) = inst.strip_prefix("switch i32 ")
+                && let Some((sel_part, def_part)) = rest.split_once(", label %")
+                && let Some(def_lbl) = def_part.strip_suffix(" [")
+            {
+                let selector = sel_part.trim();
+                let mut cases = Vec::new();
+                line_idx += 1;
+                while line_idx < self.lines.len() {
+                    let arm_inst = clean_ir_inst(&self.lines[line_idx]);
+                    if arm_inst == "]" {
+                        break;
+                    }
+                    if let Some(arm_rest) = arm_inst.strip_prefix("i32 ")
+                        && let Some((num_str, target_lbl)) = arm_rest.split_once(", label %")
+                        && let Ok(num) = num_str.trim().parse::<usize>()
+                    {
+                        cases.push((num, target_lbl.trim()));
+                    }
+                    line_idx += 1;
+                }
+                blocks[cur_idx].term = IrTerm::Switch {
+                    selector,
+                    default: def_lbl.trim(),
+                    cases,
+                };
+                closed = true;
+                line_idx += 1;
+                continue;
+            }
+            if let Some(target) = inst.strip_prefix("br label %") {
+                blocks[cur_idx].term = IrTerm::Jump(target.trim());
+                closed = true;
+                line_idx += 1;
+                continue;
+            }
+            if let Some(rest) = inst.strip_prefix("br i1 ")
+                && let Some((cond, labels)) = rest.split_once(", label %")
+                && let Some((yes, no)) = labels.split_once(", label %")
+            {
+                blocks[cur_idx].term = IrTerm::Cond {
+                    cond: cond.trim(),
+                    yes: yes.trim(),
+                    no: no.trim(),
+                };
+                closed = true;
+                line_idx += 1;
+                continue;
+            }
+            if inst == "ret void" || inst.starts_with("ret ") || inst == "unreachable" {
+                blocks[cur_idx].term = IrTerm::Exit;
+                closed = true;
+                line_idx += 1;
+                continue;
+            }
+            if let Some((_, rhs)) = inst.split_once(" = ")
+                && rhs.starts_with("phi ")
+            {
+                for part in rhs.split('[') {
+                    if let Some((_, after_pct)) = part.split_once('%') {
+                        let pred = after_pct.split([']', ' ', ',']).next().unwrap_or_default();
+                        if pred != "entry"
+                            && block_index.get(pred).is_none_or(|&p_idx| p_idx >= cur_idx)
+                        {
+                            blocks[cur_idx].has_backedge_phi = true;
+                        }
+                    }
+                }
+            }
+            blocks[cur_idx].insts.push(inst);
+            line_idx += 1;
+        }
+
+        let num_cands = candidates.len();
+        let num_blocks = blocks.len();
+        let mut in_states: Vec<Vec<SlotState>> =
+            vec![vec![SlotState::Unvisited; num_cands]; num_blocks];
+        in_states[0] = vec![SlotState::Unknown; num_cands];
+        let mut in_backedge: Vec<bool> = vec![false; num_blocks];
+        if blocks[0].has_backedge_phi {
+            in_backedge[0] = true;
+        }
+
+        let mut val_origins: BTreeMap<String, ValOrigin> = BTreeMap::new();
+        let mut cond_origins: BTreeMap<String, CondOrigin> = BTreeMap::new();
+        let mut ptr_forwards: BTreeMap<String, Option<ValOrigin>> = BTreeMap::new();
+
+        let mut worklist: std::collections::VecDeque<usize> =
+            std::collections::VecDeque::from([0usize]);
+        let mut in_queue = vec![false; num_blocks];
+        in_queue[0] = true;
+
+        let cur_block_idx = block_index
+            .get(self.block.as_str())
+            .copied()
+            .unwrap_or(num_blocks - 1);
+        let mut cur_end_states = vec![SlotState::Unknown; num_cands];
+        let mut cur_loaded_values: BTreeMap<String, SlotState> = BTreeMap::new();
+
+        while let Some(b_idx) = worklist.pop_front() {
+            in_queue[b_idx] = false;
+            if in_states[b_idx].iter().all(|s| *s == SlotState::Unvisited) {
+                continue;
+            }
+            let backedge_here = in_backedge[b_idx] || blocks[b_idx].has_backedge_phi;
+            let mut state: Vec<SlotState> = in_states[b_idx]
+                .iter()
+                .enumerate()
+                .map(|(c_idx, &s)| {
+                    let s = if s == SlotState::Unvisited {
+                        SlotState::Unknown
+                    } else {
+                        s
+                    };
+                    if (backedge_here || loop_enclosed[c_idx])
+                        && s == (SlotState::EmptyShell {
+                            guaranteed_nonnull: true,
+                        })
+                    {
+                        SlotState::EmptyShell {
+                            guaranteed_nonnull: false,
+                        }
+                    } else {
+                        s
+                    }
+                })
+                .collect();
+
+            let mut loaded_values: BTreeMap<String, (usize, SlotState)> = BTreeMap::new();
+            let mut tuple_snapshots: BTreeMap<String, Vec<(usize, SlotState)>> = BTreeMap::new();
+
+            for &inst in &blocks[b_idx].insts {
+                simulate_inst(
+                    inst,
+                    candidates,
+                    &node_ty,
+                    has_tag,
+                    &specs,
+                    backedge_here,
+                    &loop_enclosed,
+                    &mut state,
+                    &mut val_origins,
+                    &mut cond_origins,
+                    &mut ptr_forwards,
+                    &mut loaded_values,
+                    &mut tuple_snapshots,
+                );
+            }
+
+            if b_idx == cur_block_idx {
+                cur_end_states.clone_from(&state);
+                cur_loaded_values = loaded_values
+                    .into_iter()
+                    .map(|(k, (_, st))| (k, st))
+                    .collect();
+            }
+
+            let mut propagate = |target_name: &str, edge_state: Vec<SlotState>| {
+                let Some(&t_idx) = block_index.get(target_name) else {
+                    return;
+                };
+                let next_backedge =
+                    backedge_here || t_idx <= b_idx || blocks[t_idx].has_backedge_phi;
+                let mut changed = false;
+                if next_backedge && !in_backedge[t_idx] {
+                    in_backedge[t_idx] = true;
+                    changed = true;
+                }
+                for c_idx in 0..num_cands {
+                    let mut incoming = edge_state[c_idx];
+                    if (in_backedge[t_idx] || loop_enclosed[c_idx])
+                        && incoming
+                            == (SlotState::EmptyShell {
+                                guaranteed_nonnull: true,
+                            })
+                    {
+                        incoming = SlotState::EmptyShell {
+                            guaranteed_nonnull: false,
+                        };
+                    }
+                    let merged = meet_slot_state(in_states[t_idx][c_idx], incoming);
+                    if merged != in_states[t_idx][c_idx] {
+                        in_states[t_idx][c_idx] = merged;
+                        changed = true;
+                    }
+                }
+                if changed && !in_queue[t_idx] {
+                    in_queue[t_idx] = true;
+                    worklist.push_back(t_idx);
+                }
+            };
+
+            match &blocks[b_idx].term {
+                IrTerm::Open | IrTerm::Exit => {}
+                IrTerm::Jump(target) => propagate(target, state),
+                IrTerm::Cond { cond, yes, no } => {
+                    let mut yes_state = state.clone();
+                    let mut no_state = state;
+                    if let Some(origin) = cond_origins.get(*cond).copied() {
+                        match origin {
+                            CondOrigin::TagCmp {
+                                cand,
+                                case_id,
+                                is_eq,
+                            } => {
+                                let nonnull_ok = !backedge_here && !loop_enclosed[cand];
+                                let refined =
+                                    refine_case_state(case_id, empty_idx, &specs, nonnull_ok);
+                                if is_eq {
+                                    if yes_state[cand] == SlotState::Unknown {
+                                        yes_state[cand] = refined;
+                                    }
+                                    if total_cases == 2
+                                        && case_id < 2
+                                        && no_state[cand] == SlotState::Unknown
+                                    {
+                                        no_state[cand] = refine_case_state(
+                                            1 - case_id,
+                                            empty_idx,
+                                            &specs,
+                                            nonnull_ok,
+                                        );
+                                    }
+                                } else {
+                                    if no_state[cand] == SlotState::Unknown {
+                                        no_state[cand] = refined;
+                                    }
+                                    if total_cases == 2
+                                        && case_id < 2
+                                        && yes_state[cand] == SlotState::Unknown
+                                    {
+                                        yes_state[cand] = refine_case_state(
+                                            1 - case_id,
+                                            empty_idx,
+                                            &specs,
+                                            nonnull_ok,
+                                        );
+                                    }
+                                }
+                            }
+                            CondOrigin::PtrNull { cand, is_eq } => {
+                                let nonnull_ok = !backedge_here && !loop_enclosed[cand];
+                                if is_eq {
+                                    yes_state[cand] = SlotState::Null;
+                                    if let Some(p_case) = tagless_payload_case
+                                        && no_state[cand] == SlotState::Unknown
+                                    {
+                                        no_state[cand] = refine_case_state(
+                                            p_case, empty_idx, &specs, nonnull_ok,
+                                        );
+                                    }
+                                } else {
+                                    no_state[cand] = SlotState::Null;
+                                    if let Some(p_case) = tagless_payload_case
+                                        && yes_state[cand] == SlotState::Unknown
+                                    {
+                                        yes_state[cand] = refine_case_state(
+                                            p_case, empty_idx, &specs, nonnull_ok,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    propagate(yes, yes_state);
+                    propagate(no, no_state);
+                }
+                IrTerm::Switch {
+                    selector,
+                    default,
+                    cases,
+                } => {
+                    let tag_cand = match val_origins.get(*selector) {
+                        Some(ValOrigin::Tag(cand)) => Some(*cand),
+                        _ => None,
+                    };
+                    for &(case_id, target) in cases {
+                        let mut arm_state = state.clone();
+                        if let Some(cand) = tag_cand
+                            && arm_state[cand] == SlotState::Unknown
+                        {
+                            let nonnull_ok = !backedge_here && !loop_enclosed[cand];
+                            arm_state[cand] =
+                                refine_case_state(case_id, empty_idx, &specs, nonnull_ok);
+                        }
+                        propagate(target, arm_state);
+                    }
+                    propagate(default, state);
+                }
+            }
+        }
+
+        CfgAnalysisResult {
+            end_states: cur_end_states,
+            loaded_values: cur_loaded_values,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CaseSpec {
+    leaves: Vec<Vec<usize>>,
+    required_mask: u64,
+}
+
+#[derive(Clone, Debug)]
+enum ReuseSource {
+    Scalar {
+        slot: String,
+        scope_idx: usize,
+    },
+    TupleElem {
+        slot: String,
+        tuple_ty: String,
+        elem: usize,
+        scope_idx: usize,
+    },
+}
+
+impl ReuseSource {
+    fn scope_idx(&self) -> usize {
+        match self {
+            ReuseSource::Scalar { scope_idx, .. } | ReuseSource::TupleElem { scope_idx, .. } => {
+                *scope_idx
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotState {
+    Unvisited,
+    Matched { case_id: usize, moved_mask: u64 },
+    EmptyShell { guaranteed_nonnull: bool },
+    Null,
+    Unknown,
+}
+
+struct CfgAnalysisResult {
+    end_states: Vec<SlotState>,
+    loaded_values: BTreeMap<String, SlotState>,
+}
+
+struct IrBlock<'a> {
+    #[allow(dead_code)]
+    name: &'a str,
+    insts: Vec<&'a str>,
+    term: IrTerm<'a>,
+    has_backedge_phi: bool,
+}
+
+enum IrTerm<'a> {
+    Open,
+    Exit,
+    Jump(&'a str),
+    Cond {
+        cond: &'a str,
+        yes: &'a str,
+        no: &'a str,
+    },
+    Switch {
+        selector: &'a str,
+        default: &'a str,
+        cases: Vec<(usize, &'a str)>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ValOrigin {
+    ElemSlot(usize),
+    Node(usize),
+    TagPtr(usize),
+    Tag(usize),
+    PayloadPath(usize, Vec<usize>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CondOrigin {
+    TagCmp {
+        cand: usize,
+        case_id: usize,
+        is_eq: bool,
+    },
+    PtrNull {
+        cand: usize,
+        is_eq: bool,
+    },
+}
+
+fn clean_ir_inst(mut line: &str) -> &str {
+    while let Some(pos) = line.rfind(", !") {
+        line = &line[..pos];
+    }
+    line = line.trim();
+    if let Some(pos) = line.rfind(", align ")
+        && !line[pos + 8..].is_empty()
+        && line[pos + 8..].bytes().all(|b| b.is_ascii_digit())
+    {
+        line = &line[..pos];
+    }
+    line
+}
+
+fn meet_slot_state(a: SlotState, b: SlotState) -> SlotState {
+    use SlotState::*;
+    if a == b {
+        return a;
+    }
+    match (a, b) {
+        (Unvisited, x) | (x, Unvisited) => x,
+        (
+            EmptyShell {
+                guaranteed_nonnull: g1,
+            },
+            EmptyShell {
+                guaranteed_nonnull: g2,
+            },
+        ) => EmptyShell {
+            guaranteed_nonnull: g1 && g2,
+        },
+        (EmptyShell { .. }, Null) | (Null, EmptyShell { .. }) => EmptyShell {
+            guaranteed_nonnull: false,
+        },
+        (
+            Matched {
+                case_id: c1,
+                moved_mask: m1,
+            },
+            Matched {
+                case_id: c2,
+                moved_mask: m2,
+            },
+        ) if c1 == c2 => Matched {
+            case_id: c1,
+            moved_mask: m1 & m2,
+        },
+        _ => Unknown,
+    }
+}
+
+fn refine_case_state(
+    case_id: usize,
+    empty_idx: Option<usize>,
+    specs: &[Option<CaseSpec>],
+    nonnull_ok: bool,
+) -> SlotState {
+    if Some(case_id) == empty_idx {
+        return SlotState::Null;
+    }
+    match specs.get(case_id).and_then(Option::as_ref) {
+        Some(spec) if spec.required_mask == 0 => SlotState::EmptyShell {
+            guaranteed_nonnull: nonnull_ok,
+        },
+        Some(_) => SlotState::Matched {
+            case_id,
+            moved_mask: 0,
+        },
+        None => SlotState::Unknown,
+    }
+}
+
+fn parse_last_gep_index(rhs: &str, base_ptr: &str) -> Option<usize> {
+    let needle = format!(", ptr {base_ptr}, i32 0, i32 ");
+    if let Some((_, idx_str)) = rhs.split_once(&needle) {
+        return idx_str.trim().parse::<usize>().ok();
+    }
+    let needle64 = format!(", ptr {base_ptr}, i64 0, i64 ");
+    if let Some((_, idx_str)) = rhs.split_once(&needle64) {
+        return idx_str.trim().parse::<usize>().ok();
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn simulate_inst(
+    inst: &str,
+    candidates: &[ReuseSource],
+    node_ty: &str,
+    has_tag: bool,
+    specs: &[Option<CaseSpec>],
+    backedge_here: bool,
+    loop_enclosed: &[bool],
+    state: &mut [SlotState],
+    val_origins: &mut BTreeMap<String, ValOrigin>,
+    cond_origins: &mut BTreeMap<String, CondOrigin>,
+    ptr_forwards: &mut BTreeMap<String, Option<ValOrigin>>,
+    loaded_values: &mut BTreeMap<String, (usize, SlotState)>,
+    tuple_snapshots: &mut BTreeMap<String, Vec<(usize, SlotState)>>,
+) {
+    if let Some((lhs, rhs)) = inst.split_once(" = ") {
+        let lhs = lhs.trim();
+        let rhs = rhs.trim();
+        if let Some(ptr_op) = rhs.strip_prefix("load ptr, ptr ") {
+            let ptr_op = ptr_op.trim();
+            for (c_idx, src) in candidates.iter().enumerate() {
+                if let ReuseSource::Scalar { slot, .. } = src
+                    && slot == ptr_op
+                {
+                    val_origins.insert(lhs.to_owned(), ValOrigin::Node(c_idx));
+                    loaded_values.insert(lhs.to_owned(), (c_idx, state[c_idx]));
+                    return;
+                }
+            }
+            if let Some(ValOrigin::ElemSlot(c_idx)) = val_origins.get(ptr_op).cloned() {
+                val_origins.insert(lhs.to_owned(), ValOrigin::Node(c_idx));
+                loaded_values.insert(lhs.to_owned(), (c_idx, state[c_idx]));
+                return;
+            }
+            if let Some(Some(origin)) = ptr_forwards.get(ptr_op) {
+                val_origins.insert(lhs.to_owned(), origin.clone());
+                return;
+            }
+            return;
+        }
+        if rhs.starts_with("load ")
+            && let Some((_, ptr_op)) = rhs.rsplit_once(", ptr ")
+        {
+            let ptr_op = ptr_op.trim();
+            let mut snap = Vec::new();
+            for (c_idx, src) in candidates.iter().enumerate() {
+                if let ReuseSource::TupleElem { slot, tuple_ty, .. } = src
+                    && slot == ptr_op
+                    && rhs == format!("load {tuple_ty}, ptr {slot}")
+                {
+                    snap.push((c_idx, state[c_idx]));
+                }
+            }
+            if !snap.is_empty() {
+                tuple_snapshots.insert(lhs.to_owned(), snap);
+                return;
+            }
+        }
+        if let Some(rest) = rhs.strip_prefix("extractvalue ")
+            && let Some((before_comma, idx_str)) = rest.rsplit_once(", ")
+            && let Ok(elem_idx) = idx_str.trim().parse::<usize>()
+            && let Some((_, agg_val)) = before_comma.rsplit_once(' ')
+            && let Some(snap) = tuple_snapshots.get(agg_val.trim())
+        {
+            for &(c_idx, st) in snap {
+                if let ReuseSource::TupleElem { elem, .. } = &candidates[c_idx]
+                    && *elem == elem_idx
+                {
+                    val_origins.insert(lhs.to_owned(), ValOrigin::Node(c_idx));
+                    loaded_values.insert(lhs.to_owned(), (c_idx, st));
+                    return;
+                }
+            }
+        }
+        if let Some(ptr_op) = rhs.strip_prefix("load i32, ptr ")
+            && let Some(ValOrigin::TagPtr(c_idx)) = val_origins.get(ptr_op.trim())
+        {
+            val_origins.insert(lhs.to_owned(), ValOrigin::Tag(*c_idx));
+            return;
+        }
+        if rhs.starts_with("getelementptr inbounds ") {
+            for (c_idx, src) in candidates.iter().enumerate() {
+                if let ReuseSource::TupleElem {
+                    slot,
+                    tuple_ty,
+                    elem,
+                    ..
+                } = src
+                    && rhs
+                        == format!(
+                            "getelementptr inbounds {tuple_ty}, ptr {slot}, i32 0, i32 {elem}"
+                        )
+                {
+                    val_origins.insert(lhs.to_owned(), ValOrigin::ElemSlot(c_idx));
+                    return;
+                }
+            }
+            let node_prefix = format!("getelementptr inbounds {node_ty}, ptr ");
+            if let Some(after) = rhs.strip_prefix(&node_prefix)
+                && let Some((base_ptr, field_part)) = after.split_once(", i32 0, i32 ")
+                && let Some(ValOrigin::Node(c_idx)) = val_origins.get(base_ptr.trim()).cloned()
+            {
+                match (has_tag, field_part.trim()) {
+                    (true, "0") => {
+                        val_origins.insert(lhs.to_owned(), ValOrigin::TagPtr(c_idx));
+                    }
+                    (true, "1") | (false, "0") => {
+                        val_origins
+                            .insert(lhs.to_owned(), ValOrigin::PayloadPath(c_idx, Vec::new()));
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if let Some((_, after_ptr)) = rhs.rsplit_once(", ptr ")
+                && let Some((base_ptr, _)) = after_ptr.split_once(',')
+                && let Some(ValOrigin::PayloadPath(c_idx, base_path)) =
+                    val_origins.get(base_ptr.trim()).cloned()
+                && let Some(step) = parse_last_gep_index(rhs, base_ptr.trim())
+            {
+                let mut next = base_path;
+                next.push(step);
+                val_origins.insert(lhs.to_owned(), ValOrigin::PayloadPath(c_idx, next));
+                return;
+            }
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("phi i32 ") {
+            for part in rest.split('[') {
+                if let Some((val_part, _)) = part.split_once(',')
+                    && let Some(ValOrigin::Tag(c_idx)) = val_origins.get(val_part.trim())
+                {
+                    val_origins.insert(lhs.to_owned(), ValOrigin::Tag(*c_idx));
+                    return;
+                }
+            }
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("select i1 ")
+            && let Some((cond_str, _)) = rest.split_once(',')
+            && let Some(CondOrigin::PtrNull { cand, .. }) = cond_origins.get(cond_str.trim())
+        {
+            val_origins.insert(lhs.to_owned(), ValOrigin::Tag(*cand));
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("icmp eq i32 ")
+            && let Some((op_a, op_b)) = rest.split_once(", ")
+        {
+            if let Some(ValOrigin::Tag(cand)) = val_origins.get(op_a.trim())
+                && let Ok(case_id) = op_b.trim().parse::<usize>()
+            {
+                cond_origins.insert(
+                    lhs.to_owned(),
+                    CondOrigin::TagCmp {
+                        cand: *cand,
+                        case_id,
+                        is_eq: true,
+                    },
+                );
+            }
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("icmp ne i32 ")
+            && let Some((op_a, op_b)) = rest.split_once(", ")
+        {
+            if let Some(ValOrigin::Tag(cand)) = val_origins.get(op_a.trim())
+                && let Ok(case_id) = op_b.trim().parse::<usize>()
+            {
+                cond_origins.insert(
+                    lhs.to_owned(),
+                    CondOrigin::TagCmp {
+                        cand: *cand,
+                        case_id,
+                        is_eq: false,
+                    },
+                );
+            }
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("icmp eq ptr ")
+            && let Some(ptr_op) = rest.strip_suffix(", null")
+            && let Some(ValOrigin::Node(cand)) = val_origins.get(ptr_op.trim())
+        {
+            cond_origins.insert(
+                lhs.to_owned(),
+                CondOrigin::PtrNull {
+                    cand: *cand,
+                    is_eq: true,
+                },
+            );
+            return;
+        }
+        if let Some(rest) = rhs.strip_prefix("icmp ne ptr ")
+            && let Some(ptr_op) = rest.strip_suffix(", null")
+            && let Some(ValOrigin::Node(cand)) = val_origins.get(ptr_op.trim())
+        {
+            cond_origins.insert(
+                lhs.to_owned(),
+                CondOrigin::PtrNull {
+                    cand: *cand,
+                    is_eq: false,
+                },
+            );
+        }
+        return;
+    }
+
+    if let Some(rest) = inst.strip_prefix("store ")
+        && let Some((val_part, dst_ptr)) = rest.rsplit_once(", ptr ")
+    {
+        let val_part = val_part.trim();
+        let dst_ptr = dst_ptr.trim();
+        let is_zero = val_part == "ptr null"
+            || val_part == "ptr zeroinitializer"
+            || val_part.ends_with(" zeroinitializer");
+
+        for (c_idx, src) in candidates.iter().enumerate() {
+            match src {
+                ReuseSource::Scalar { slot, .. } if slot == dst_ptr => {
+                    loaded_values.retain(|_, (owner, _)| *owner != c_idx);
+                    state[c_idx] = if is_zero {
+                        SlotState::Null
+                    } else {
+                        SlotState::Unknown
+                    };
+                    return;
+                }
+                ReuseSource::TupleElem { slot, .. } if slot == dst_ptr => {
+                    loaded_values.retain(|_, (owner, _)| *owner != c_idx);
+                    state[c_idx] = if is_zero {
+                        SlotState::Null
+                    } else {
+                        SlotState::Unknown
+                    };
+                }
+                _ => {}
+            }
+        }
+        if let Some(ValOrigin::ElemSlot(c_idx)) = val_origins.get(dst_ptr).cloned() {
+            loaded_values.retain(|_, (owner, _)| *owner != c_idx);
+            state[c_idx] = if is_zero {
+                SlotState::Null
+            } else {
+                SlotState::Unknown
+            };
+            return;
+        }
+        if is_zero
+            && let Some(ValOrigin::PayloadPath(c_idx, path)) = val_origins.get(dst_ptr).cloned()
+        {
+            if let SlotState::Matched {
+                case_id,
+                mut moved_mask,
+            } = state[c_idx]
+                && let Some(Some(spec)) = specs.get(case_id)
+            {
+                for (bit, leaf_path) in spec.leaves.iter().enumerate() {
+                    if leaf_path.starts_with(&path) {
+                        moved_mask |= 1u64 << bit;
+                    }
+                }
+                if moved_mask == spec.required_mask {
+                    state[c_idx] = SlotState::EmptyShell {
+                        guaranteed_nonnull: !backedge_here && !loop_enclosed[c_idx],
+                    };
+                } else {
+                    state[c_idx] = SlotState::Matched {
+                        case_id,
+                        moved_mask,
+                    };
+                }
+            }
+            return;
+        }
+        if let Some(src_ptr) = val_part.strip_prefix("ptr ") {
+            if let Some(origin @ ValOrigin::PayloadPath(..)) = val_origins.get(src_ptr.trim()) {
+                let origin = origin.clone();
+                ptr_forwards
+                    .entry(dst_ptr.to_owned())
+                    .and_modify(|slot| {
+                        if slot.as_ref() != Some(&origin) {
+                            *slot = None;
+                        }
+                    })
+                    .or_insert(Some(origin));
+            } else if ptr_forwards.contains_key(dst_ptr) {
+                ptr_forwards.insert(dst_ptr.to_owned(), None);
+            }
+        }
+    }
+}
+
+fn is_ast_place(expression: &TypedExpr) -> bool {
+    match &expression.kind {
+        TypedExprKind::Local(_) | TypedExprKind::Dereference(_) => true,
+        TypedExprKind::Field(value, _)
+        | TypedExprKind::ListTail(value, _)
+        | TypedExprKind::UnionPayload { value, .. } => is_ast_place(value),
+        TypedExprKind::Index(value, _) => {
+            matches!(
+                value.ty,
+                Type::Array(_) | Type::List(_) | Type::Vec(_) | Type::FixedArray(..)
+            ) && is_ast_place(value)
+        }
+        _ => false,
+    }
+}
+
+fn count_local_in(expr: &TypedExpr, target: usize) -> usize {
+    let mut count = usize::from(matches!(expr.kind, TypedExprKind::Local(id) if id == target));
+    let _ = expr.try_for_each_child(&mut |child| {
+        count += count_local_in(child, target);
+        Ok(())
+    });
+    count
+}
+
+fn expr_has_borrow_or_slice(expr: &TypedExpr) -> bool {
+    let mut found = matches!(
+        expr.kind,
+        TypedExprKind::Borrow(..) | TypedExprKind::Slice { .. }
+    );
+    if !found {
+        let _ = expr.try_for_each_child(&mut |child| {
+            if expr_has_borrow_or_slice(child) {
+                found = true;
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
+fn expr_constructs_identity(expr: &TypedExpr, target_identity: &Type) -> bool {
+    let mut found = matches!(expr.kind, TypedExprKind::Construct { .. })
+        && codegen_identity(&expr.ty) == *target_identity;
+    if !found {
+        let _ = expr.try_for_each_child(&mut |child| {
+            if expr_constructs_identity(child, target_identity) {
+                found = true;
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
+fn proj_touches_tuple_field(expr: &TypedExpr, subject: usize, field_idx: usize) -> bool {
+    let mut found = matches!(
+        &expr.kind,
+        TypedExprKind::Field(inner, idx)
+            if *idx == field_idx && matches!(inner.kind, TypedExprKind::Local(id) if id == subject)
+    );
+    if !found {
+        let _ = expr.try_for_each_child(&mut |child| {
+            if proj_touches_tuple_field(child, subject, field_idx) {
+                found = true;
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
+fn collect_ast_facts<'a>(
+    expr: &'a TypedExpr,
+    loop_depth: usize,
+    use_counts: &mut BTreeMap<usize, usize>,
+    def_depths: &mut BTreeMap<usize, usize>,
+    matches: &mut Vec<(&'a crate::check::TypedMatch, usize)>,
+) {
+    match &expr.kind {
+        TypedExprKind::Local(id) => {
+            *use_counts.entry(*id).or_insert(0) += 1;
+        }
+        TypedExprKind::While { condition, body } => {
+            collect_ast_facts(condition, loop_depth + 1, use_counts, def_depths, matches);
+            collect_ast_facts(body, loop_depth + 1, use_counts, def_depths, matches);
+        }
+        TypedExprKind::ForRange(fr) => {
+            collect_ast_facts(&fr.start, loop_depth, use_counts, def_depths, matches);
+            collect_ast_facts(&fr.step, loop_depth, use_counts, def_depths, matches);
+            collect_ast_facts(&fr.finish, loop_depth, use_counts, def_depths, matches);
+            if !fr.local.mutable {
+                def_depths.insert(fr.local.id, loop_depth + 1);
+            }
+            collect_ast_facts(&fr.body, loop_depth + 1, use_counts, def_depths, matches);
+        }
+        TypedExprKind::ForEach(fe) => {
+            collect_ast_facts(&fe.source, loop_depth, use_counts, def_depths, matches);
+            if !fe.local.mutable {
+                def_depths.insert(fe.local.id, loop_depth + 1);
+            }
+            collect_ast_facts(&fe.body, loop_depth + 1, use_counts, def_depths, matches);
+        }
+        TypedExprKind::Block { bindings, result } => {
+            for (local, init) in bindings {
+                collect_ast_facts(init, loop_depth, use_counts, def_depths, matches);
+                if !local.mutable {
+                    def_depths.insert(local.id, loop_depth);
+                }
+            }
+            collect_ast_facts(result, loop_depth, use_counts, def_depths, matches);
+        }
+        TypedExprKind::Match(m) => {
+            collect_ast_facts(&m.value, loop_depth, use_counts, def_depths, matches);
+            if !m.local.mutable {
+                def_depths.insert(m.local.id, loop_depth);
+            }
+            matches.push((m, loop_depth));
+            for arm in &m.arms {
+                for alt in &arm.alternatives {
+                    for step in &alt.steps {
+                        if let crate::check::PatternStep::Bind(local, _) = step
+                            && !local.mutable
+                        {
+                            def_depths.insert(local.id, loop_depth);
+                        }
+                        collect_ast_facts(
+                            step.expression(),
+                            loop_depth,
+                            use_counts,
+                            def_depths,
+                            matches,
+                        );
+                    }
+                    for (local, proj) in &alt.bindings {
+                        collect_ast_facts(proj, loop_depth, use_counts, def_depths, matches);
+                        if !local.mutable {
+                            def_depths.insert(local.id, loop_depth);
+                        }
+                    }
+                }
+                if let Some(guard) = &arm.guard {
+                    collect_ast_facts(guard, loop_depth, use_counts, def_depths, matches);
+                }
+                collect_ast_facts(&arm.body, loop_depth, use_counts, def_depths, matches);
+            }
+        }
+        _ => {
+            let _ = expr.try_for_each_child(&mut |child| {
+                collect_ast_facts(child, loop_depth, use_counts, def_depths, matches);
+                Ok(())
+            });
         }
     }
 }

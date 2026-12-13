@@ -987,3 +987,223 @@ fn recursive_unions_have_finite_values_without_implicit_copy() {
         assert_eq!(analyze(source).unwrap_err().code, code, "{source}");
     }
 }
+
+#[test]
+fn pm21_headerless_fbip_cell_reuse_eliminates_allocs_with_zero_leak() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"union Expr = Lit of i64 | Add of Expr * Expr | Mul of Expr * Expr | Neg of Expr
+union Tree = Leaf | Node of Tree * Tree
+union StrTree = SLeaf of string | SBranch of StrTree * StrTree
+
+def hash_step :: own i64 -> i64
+fn hash_step key =
+    ((key * 1103515245 + 12345) >>> 16) & 32767
+
+def rec build_expr :: own i64 -> own i64 -> Expr
+fn rec build_expr depth key =
+    let value = hash_step key
+    if depth == 0 then Lit (value & 15) else
+        match value & 3 with
+        | 0 -> Neg (build_expr (depth - 1) (key * 2 + 1))
+        | 1 ->
+            let left = build_expr (depth - 1) (key * 2 + 1)
+            let right = build_expr (depth - 1) (key * 2 + 2)
+            Mul (left, right)
+        | _ ->
+            let left = build_expr (depth - 1) (key * 2 + 1)
+            let right = build_expr (depth - 1) (key * 2 + 2)
+            Add (left, right)
+
+def rec simplify :: own Expr -> Expr
+fn rec simplify expression =
+    match expression with
+    | Lit value -> Lit value
+    | Neg child ->
+        match simplify child with
+        | Neg nested -> nested
+        | Lit value -> Lit (0 - value)
+        | other -> Neg other
+    | Add (left, right) ->
+        let first = simplify left
+        let second = simplify right
+        match (first, second) with
+        | (Lit a, Lit b) -> Lit (a + b)
+        | (a, b) -> Add (a, b)
+    | Mul (left, right) ->
+        let first = simplify left
+        let second = simplify right
+        Mul (first, second)
+
+def rec eval :: ref Expr -> i64
+fn rec eval expression =
+    match expression with
+    | Lit value -> value
+    | Neg child -> 0 - eval (ref child)
+    | Add (left, right) -> eval (ref left) + eval (ref right)
+    | Mul (left, right) -> eval (ref left) * eval (ref right)
+
+def rec mirror :: own Tree -> Tree
+fn rec mirror tree =
+    match tree with
+    | Leaf -> Leaf
+    | Node (left, right) -> Node (mirror right, mirror left)
+
+def rec tree_count :: ref Tree -> i64
+fn rec tree_count tree =
+    match tree with
+    | Leaf -> 0
+    | Node (left, right) -> 1 + tree_count (ref left) + tree_count (ref right)
+
+def rec map_str_tree :: own StrTree -> StrTree
+fn rec map_str_tree t =
+    match t with
+    | SLeaf s -> SLeaf (s + "!")
+    | SBranch (l, r) -> SBranch (map_str_tree r, map_str_tree l)
+
+def partial_wildcard :: own StrTree -> StrTree
+fn partial_wildcard t =
+    match t with
+    | SLeaf _ -> SLeaf "fresh_heap_string_payload_value"
+    | SBranch (l, _) -> l
+
+def is_zero_expr :: own Expr -> bool
+fn is_zero_expr e =
+    eval (ref e) == 0
+
+def guarded_and_live_scrutinee :: own Expr -> i64
+fn guarded_and_live_scrutinee e =
+    let cur = Lit 10
+    let pair = match cur with
+        | Lit v ->
+            let tmp = Lit (v + 1)
+            let orig = match ref cur with | Lit w -> w | _ -> 0
+            eval (ref tmp) * 100 + orig
+        | _ -> 0
+    let guarded = match e with
+        | Lit v when is_zero_expr (Lit v) -> Lit (v + 99)
+        | Lit w -> Lit (w + 2)
+        | other -> other
+    pair + eval (ref guarded)
+
+def conditional_branch_reuse :: own bool -> own Expr -> Expr
+fn conditional_branch_reuse flag e =
+    match e with
+    | Lit v ->
+        let first = if flag then Lit (v + 1) else Neg (Lit v)
+        Add (first, Lit 5)
+    | other -> other
+
+def loop_outer_scrutinee :: unit -> i64
+fn loop_outer_scrutinee _u =
+    let outer = Lit 10
+    let mut sum = 0
+    for i in 1i64 ..= 4i64 do
+        let next = match ref outer with
+            | Lit v -> Lit (v + i)
+            | _ -> Lit 0
+        sum = sum + eval (ref next)
+    sum
+
+def run_simplify_and_mirror :: unit -> bool
+fn run_simplify_and_mirror _u =
+    let raw = build_expr 6 42
+    let expected = eval (ref raw)
+    let mid = Alloc.snapshot ()
+    let simplified = simplify raw
+    let step = Alloc.since mid
+    let actual = eval (ref simplified)
+
+    let t0 = Node (Node (Leaf, Node (Leaf, Leaf)), Node (Leaf, Leaf))
+    let m_start = Alloc.snapshot ()
+    let t1 = mirror t0
+    let m_step = Alloc.since m_start
+    let n_nodes = tree_count (ref t1)
+
+    actual == expected
+        && step.allocs == 0
+        && step.frees > 0
+        && m_step.allocs == 0
+        && m_step.frees == 0
+        && n_nodes == 4
+
+def run_soundness_cases :: unit -> bool
+fn run_soundness_cases _u =
+    let st = SBranch (
+        SLeaf "alpha_long_string_on_heap_1",
+        SBranch (SLeaf "beta_long_string_on_heap_2", SLeaf "gamma_long_string_on_heap_3")
+    )
+    let st2 = map_str_tree st
+    let st3 = partial_wildcard st2
+    let st4 = partial_wildcard st3
+    let st5 = partial_wildcard st4
+    let check_str = match st5 with | SLeaf s -> s == "fresh_heap_string_payload_value" | SBranch _ -> false
+    let gl1 = guarded_and_live_scrutinee (Lit 7)
+    let gl2 = guarded_and_live_scrutinee (Lit 0)
+    let cb1 = eval (ref (conditional_branch_reuse true (Lit 10)))
+    let cb2 = eval (ref (conditional_branch_reuse false (Lit 10)))
+    let lp = loop_outer_scrutinee ()
+    check_str
+        && gl1 == 1110 + 9
+        && gl2 == 1110 + 99
+        && cb1 == 16
+        && cb2 == -5
+        && lp == 50
+
+test "simplify and mirror reuse headerless cells in place with 0 allocations and 0 leaks" =
+    let start = Alloc.snapshot ()
+    let ok = run_simplify_and_mirror ()
+    let total = Alloc.since start
+    Test.is_true (ok && total.allocs == total.frees)
+
+test "non-copy payloads, wildcards, guards, live scrutinees, and conditional branches stay sound with 0 leaks" =
+    let start = Alloc.snapshot ()
+    let ok = run_soundness_cases ()
+    let used = Alloc.since start
+    Test.is_true (ok && used.allocs == used.frees)
+"#;
+
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, wasm).unwrap();
+        for fn_name in ["@tz.fn.Main.simplify(", "@tz.fn.Main.mirror("] {
+            let start = ir.find(fn_name).expect(fn_name);
+            let body = ir[start..].split("\n}\n").next().unwrap();
+            assert!(
+                !body.contains("@tz.alloc("),
+                "expected zero @tz.alloc in {fn_name} (wasm={wasm}):\n{body}"
+            );
+        }
+    }
+
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}",
+                result.case.name,
+                result.failure
+            );
+        }
+    }
+}
