@@ -1137,6 +1137,10 @@ diagnostic_kinds! {
         // W2002
         (BindgenSkippedDeclaration, "bindgen_skipped_declaration", "W2002"),
     }
+    since "2026.12.10" {
+        // E1009
+        (FloatLiteralInexact, "float_literal_inexact", "E1009"),
+    }
 }
 
 impl DiagnosticKind {

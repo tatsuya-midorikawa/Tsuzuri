@@ -797,6 +797,72 @@ pub fn float_literal(text: &str, ty: &Type, span: Span) -> Result<String, Diagno
     })
 }
 
+/// NL02 (D-71): verifies that an unsuffixed integer literal `(-)?mag` (already checked to be in
+/// finite range of `ty`) can be represented in `ty` (`Type::Binary` or `Type::Decimal`) without
+/// rounding.
+pub fn ensure_exact_integer_in_float(
+    mag: u128,
+    negative: bool,
+    ty: &Type,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    if mag == 0 {
+        return Ok(());
+    }
+    let sign = if negative { "-" } else { "" };
+    match ty {
+        Type::Binary(bits) => {
+            let (prec_bits, suffix) = match bits {
+                16 => (11u32, "hf"),
+                32 => (24, "f"),
+                64 => (53, "lf"),
+                128 => (113, "qf"),
+                _ => unreachable!("binary float width checked"),
+            };
+            let odd = mag >> mag.trailing_zeros();
+            let sig_bits = 128 - odd.leading_zeros();
+            if sig_bits > prec_bits {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FloatLiteralInexact,
+                    format!(
+                        "integer literal '{sign}{mag}' cannot be represented in f{bits} without rounding"
+                    ),
+                    span,
+                )
+                .with_help(format!(
+                    "write '{sign}{mag}{suffix}' to round explicitly, or use a wider numeric type"
+                )));
+            }
+            Ok(())
+        }
+        Type::Decimal(bits) => {
+            let (prec_digits, _, _, _) = decimal_format(*bits);
+            let suffix = match bits {
+                32 => "hm",
+                64 => "m",
+                128 => "qm",
+                _ => unreachable!("decimal float width checked"),
+            };
+            let digits = mag.to_string();
+            let trimmed = digits.trim_end_matches('0');
+            if trimmed.len() > prec_digits {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FloatLiteralInexact,
+                    format!(
+                        "integer literal '{sign}{mag}' cannot be represented in d{bits} without rounding"
+                    ),
+                    span,
+                )
+                .with_help(format!(
+                    "write '{sign}{mag}{suffix}' to round explicitly, or use a wider decimal type"
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn decimal_format(bits: u16) -> (usize, i32, i32, u32) {
     match bits {
         32 => (7, -101, 90, 23),
