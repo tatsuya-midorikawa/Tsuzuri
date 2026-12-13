@@ -447,7 +447,8 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA09 | [読み取り専用ビューの局所に対する `\|?>` で、ペイロードが `Copy` の段の生成 IR が変わった（A58 の仕様の中の矛盾）](_completed/GA09-optional-pipe-view-local-copy-payload-changes-ir.md) | P3 | S | – | done（2026-12-12。案 (a) を採用: `Copy` ペイロードのビュー局所を値渡し経路（`owned = true`）へ戻し分岐レス `select` IR を復元。50/50 ランダム `-O3` で native 5.73×・wasm32 7.13× 高速化） |
 | GA10 | [`$` を省略した `\|?>` の左辺のホバーが、左辺の型ではなく、ペイロードの型を表示する](_completed/GA10-omitted-pipe-topic-hover-shadows-left-hand-side.md) | P3 | S | – | done（2026-12-12。`src/semantic.rs` で宣言 Span と一致する省略 `$` 使用と同一 Span の合成 `UnionPayload` をホバー項目から除外し、左辺の記述式の型を表示） |
 | GA11 | [`tests/os.mjs` の WASI `timing` 検査が Linux CI で 50 ms 未満の早期起床により不安定に失敗する](_completed/GA11-os-wasi-timing-sleep-early-wakeup-flake.md) | P3 | S | – | done（2026-12-13。`src/runtime/os-wasi.c` の `tsuzuri_os_sleep` で開始時の単調クロックを記録し残余ナノ秒で `poll_oneoff` を再試行するループを導入、`EINTR`・早期起床の決定論的回帰テストを `tests/os.mjs` に追加） |
-| GA12 | [Windows CI で `kg::concurrent_publish_stress_preserves_valid_graph` が並行読取中の `rename` 拒否（`os error 5`）で断続的に失敗する](GA12-kg-windows-concurrent-publish-rename-access-denied.md) | P3 | S | – | todo |
+| GA12 | [Windows CI で `kg::concurrent_publish_stress_preserves_valid_graph` が並行読取中の `rename` 拒否（`os error 5`）で断続的に失敗する](_completed/GA12-kg-windows-concurrent-publish-rename-access-denied.md) | P3 | S | – | done（2026-12-13。`src/kg/write.rs` の `rename_with_retry` は、Windows で `ERROR_ACCESS_DENIED`（5）と `ERROR_SHARING_VIOLATION`（32）を 2 ms から倍々に最大 25 ms の間隔で最長 2 秒（`RENAME_RETRY_LIMIT`）再試行する。手元の Windows 11 での反復実行の失敗は 30 回中 24 回・同時 8 プロセスで 40 回中 40 回から 0 回になった。開いたままのハンドルに対して有界時間で `E2001` を返す回帰テストを追加。見つけた既存の不具合は GA13） |
+| GA13 | [知識グラフのステージング置換が `next → output` の失敗で試行をやり直した後に失敗すると、退避した公開中のグラフを戻さずに削除する](GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
