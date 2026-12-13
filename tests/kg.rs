@@ -1760,6 +1760,105 @@ fn concurrent_publish_stress_preserves_valid_graph() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// GA12: Windows refuses to rename a directory while a file below it is open, even one opened
+/// with `FILE_SHARE_DELETE` like a reader's (`ERROR_ACCESS_DENIED`), or while the directory itself
+/// is open without `FILE_SHARE_DELETE` (`ERROR_SHARING_VIOLATION`). A publish that replaces the
+/// directory retries both for a bounded time: a handle that stays open for the whole call (the
+/// rename cannot tell it from a missing permission) ends in `E2001` and leaves the published graph
+/// in place. The handle is closed only after `publish_with` returns, so the retry can end only at
+/// its limit: the call returns (a retry without a bound would never return), and not before a
+/// second has passed (the old retry gave up after about 15 ms and did not retry
+/// `ERROR_SHARING_VIOLATION`). A slow machine can only make the call take longer.
+#[cfg(windows)]
+#[test]
+fn publish_reports_a_directory_rename_that_stays_denied() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use tsuzuri::kg::write::{Files, MARKER, publish, publish_with};
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    fn denied(name: &str, hold: impl Fn(&Path) -> std::fs::File) {
+        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "kg-publish-denied-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = scratch.join("kg");
+        let revision = |nodes: &str| {
+            let mut files = Files::default();
+            files.put("nodes.jsonl", nodes.as_bytes().to_vec());
+            files
+        };
+        publish(&dir, &revision("{\"rev\":0}\n"), "stamp-denied").unwrap();
+        let marker = std::fs::read_to_string(dir.join(MARKER)).unwrap();
+
+        // `reuse = false` skips the in-place update, which replaces files and never renames `dir`.
+        let held = hold(&dir);
+        let started = std::time::Instant::now();
+        let result = publish_with(&dir, &revision("{\"rev\":1}\n"), "stamp-denied", false);
+        let elapsed = started.elapsed();
+        drop(held);
+        let error = result.expect_err(name);
+        assert_eq!(error.code, "E2001", "{name}: {}", error.message);
+        assert!(
+            error.message.contains("cannot replace"),
+            "{name}: {}",
+            error.message
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1),
+            "{name}: the rename was given up after {elapsed:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(MARKER)).unwrap(),
+            marker,
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("nodes.jsonl")).unwrap(),
+            "{\"rev\":0}\n",
+            "{name}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&scratch)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".tsuzuri-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{name}: {leftovers:?}");
+
+        // Once the handle is closed, the same publish replaces the directory.
+        publish_with(&dir, &revision("{\"rev\":1}\n"), "stamp-denied", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("nodes.jsonl")).unwrap(),
+            "{\"rev\":1}\n",
+            "{name}"
+        );
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    // ERROR_ACCESS_DENIED: a file below the directory, opened the way a reader opens it.
+    denied("file", |dir| {
+        std::fs::File::open(dir.join("nodes.jsonl")).unwrap()
+    });
+    // ERROR_SHARING_VIOLATION: the directory itself, opened without FILE_SHARE_DELETE.
+    denied("directory", |dir| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap()
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn pb35_in_place_publish_refuses_symlinked_facts_directory_and_falls_back_cleanly() {
