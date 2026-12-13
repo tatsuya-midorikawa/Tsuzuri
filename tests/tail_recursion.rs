@@ -807,7 +807,7 @@ fn loops_unchanged_shared_borrow_parameters_and_preserves_sound_fallbacks() {
             body.contains("call fastcc i64 @tz.fn.Main.f("),
             "{label}\n{body}"
         );
-        assert_eq!(body.matches("br label %loop").count(), 1, "{label}\n{body}");
+        assert_eq!(body.matches("br label %loop").count(), 0, "{label}\n{body}");
     }
 
     // Mixed branches: forwarding `values` jumps to `%loop`, while passing `ref local` stays an

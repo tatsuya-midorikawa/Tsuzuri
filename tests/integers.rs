@@ -358,7 +358,9 @@ fn d24_int_select_branchless_ir_types_and_eager_runtime() {
             let end = start + ir[start..].find("\n}\n").unwrap();
             let body = &ir[start..end];
             assert!(
-                body.contains(&format!("select i1 %p0, {llvm_ty} %p1, {llvm_ty} %p2")),
+                body.contains(&format!(
+                    "select i1 %arg0, {llvm_ty} %arg1, {llvm_ty} %arg2"
+                )),
                 "expected single select in {tz_ty}:\n{body}"
             );
             assert!(

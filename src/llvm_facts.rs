@@ -170,8 +170,9 @@ impl FunctionEmitter<'_, '_> {
         let function = self.function;
         for (index, parameter) in function.parameters.iter().enumerate() {
             if has_length_word(&parameter.ty) {
+                let pname = self.param_name(index);
                 let ty = self.ty(&parameter.ty);
-                let word = self.value(format!("extractvalue {ty} %p{index}, 1"));
+                let word = self.value(format!("extractvalue {ty} {pname}, 1"));
                 self.assume_length(&word);
             }
         }
@@ -903,6 +904,7 @@ fn provenance(
                 },
             );
             values.insert(format!("%p{index}"), Origin::ReadOnlyArgument(index));
+            values.insert(format!("%arg{index}"), Origin::ReadOnlyArgument(index));
             continue;
         }
         let Type::Reference(target, exclusive) = ty else {
@@ -963,6 +965,7 @@ fn provenance(
             },
         );
         values.insert(format!("%p{index}"), origin);
+        values.insert(format!("%arg{index}"), origin);
     }
     let mut slots = BTreeSet::new();
     for line in allocas {
