@@ -603,6 +603,14 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | KS05 | [コレクション・数値・FFI モジュールの関数名シンプル化と重複排除](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md) | P2 | L | KS04 | done（2026-12-13。コレクション 16 モジュール・数値 5 モジュール・`ObjC` の計 22 モジュール 138 旧関数名を共通短語彙・重複排除名へ統一し、16 組み込み・`@soa`・`std/Tensor.tz`・`E1040`＋`tsuzuri fix` 1 ラウンド移行を同期） |
 | KS06 | [`IO` モジュールと無修飾組み込み関数の C 風シンプル化](_completed/KS06-io-and-unqualified-builtins-simple-names.md) | P2 | L | KS05 | done（2026-12-13。`IO` 公開 10 関数を `print`/`puts`/`eprint`/`eputs`/`gets` と `try_` 版へ、無修飾組み込み 4 関数を `strdup`/`str`/`int`/`flt` へ改名し、`tsuzuri_io.*` ホスト ABI 保全・`renamed_builtin`（`E1040`）＋KG golden・`vsc/`・全ガイド例の一括同期を完了） |
 
+### NL. 数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論・精度損失検査（D-71）
+
+| ID | チケット | 優先 | 規模 | 依存 | 状態 |
+|---|---|---|---|---|---|
+| NL01 | [数値リテラルの全小文字短縮サフィックス体系（案 A ＋ `fx`／`qfx`）と `tsuzuri fmt` 正規化](_completed/NL01-all-lowercase-short-numeric-suffixes-and-fmt.md) | P1 | M | – | done（2026-12-14。全 21 スカラー型短縮サフィックス＋固定小数点 `fx`／`qfx`、完全型名サフィックス・`I` 共存（`E0004` `short_literal_suffix_rejected` 退役）、`tsuzuri fmt` 短縮形正規化を実装） |
+| NL02 | [サフィックス省略推論の対称化・小数リテラル遅延推論・整数リテラル精度損失検査](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md) | P1 | M | NL01 | done（2026-12-14。`\|>`・入れ子二項演算・配列／リスト・`if`・`match` における `untyped_numeric_tree` 対称推論、未注釈小数リテラルの `GenericFloat` 遅延推論、およびサフィックスなし整数リテラルの精度損失拒否 `float_literal_inexact`（`E1009`）を実装） |
+| NL03 | [数値リテラル短縮サフィックス・省略推論の言語仕様・AI ガイド・適合性規則・VS Code 文法同期](_completed/NL03-numeric-literal-docs-guide-spec-and-vscode.md) | P1 | S | – | done（2026-12-14。`vsc/` TextMate 文法と単体テスト、`docs/language/06-numerics-recursion-abi.md`・`docs/stability.md`、`guide/`、`spec/rules/NUM.md` を更新） |
+
 ## 推奨フェーズ
 
 依存関係と価値の順に並べています。同じフェーズ内でも、上に書いたものから着手してください。

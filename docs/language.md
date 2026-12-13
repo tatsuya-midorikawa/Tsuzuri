@@ -5700,35 +5700,36 @@ let logical = Bits.ushr (-8) 28           // 15
 <!-- rule: LEX-002 --> <!-- rule: LEX-003 --> <!-- rule: LEX-009 --> <!-- rule: NUM-017 --> <!-- rule: NUM-018 --> <!-- rule: NUM-019 --> <!-- rule: NUM-020 --> <!-- rule: NUM-021 --> <!-- rule: NUM-022 --> <!-- rule: NUM-023 --> <!-- rule: NUM-027 --> <!-- rule: STD-009 --> <!-- rule: TYP-016 --> <!-- rule: TYP-027 -->
 
 <!-- rule: NUM-037 -->
-整数リテラルは、通常の 10 進表記のほか、`0x` プレフィックスによる 16 進表記、`0b` プレフィックスによる 2 進表記に対応しており、桁の区切り文字としてアンダースコア `_` を自由に挿入できます。
+整数リテラルは、通常の 10 進表記（先頭ゼロ `0123` も 8 進数ではなく 10 進数の `123` として扱われます）のほか、`0x` プレフィックスによる 16 進表記、`0b` プレフィックスによる 2 進表記に対応しており、数字と数字の間に区切り文字としてアンダースコア `_` を挿入できます（数字以外の位置の `_` は `E0001`）。
 浮動小数点リテラルは `1.5`、`1e3`、`1.2e-3` などの一般的な表記に対応しています。
-数値型の決定は、型注釈、関数の引数・戻り値型、および演算相手の型情報から自動推論されます。リテラルの末尾に `127i8`、
-`340282366920938463463374607431768211455i128u`、`1f16`、`0.1d128` のような完全な型名を接尾辞として付与します（正準形）。edition 2026 は以下の短縮接尾辞も受理します（同じトークンになり、生成コードも同じです）。edition 2027 では `E0004`（`short_literal_suffix_rejected`）で、`byte`・`ubyte`・`sbyte` と `I` は型名・正準形として残ります。
+明示的な数値サフィックスはリテラルの型を一意に固定します。Tsuzuri は全小文字の短縮サフィックス（`y`、`uy`、`s`、`us`、`i`、`u`、`il`、`ul`、`q`／別名 `iq`、`uq`、`bigint` の `n`、`hf`、`f`、`lf`、`qf`、`hm`、`m`、`qm`、`r`、`qr`、`fx`／`fx<S>`、`qfx`／`qfx<S>`）を正準形として優先し、フォーマッタ `tsuzuri fmt` は完全型名サフィックスおよび別名を正準短縮サフィックスへ決定的に正規化します。互換性のため完全型名サフィックス（`i8`〜`r128`、`sbyte`・`ubyte`・`byte`、および `bigint` の旧 `I`）も `E0004` なしで共存受理されます（同一トークン・同一生成コードとなり、`0xFFf` のようなサフィックスなし 16 進リテラルや `fx`／`qfx` リテラルの綴りは不変です）。なお、視認性や意味の曖昧さがある旧サフィックス `l`、`L`、`UL`、`F`、`M` は `E0001`（`invalid_numeric_literal`）で拒否されます。
 
-| 短縮接尾辞（edition 2026 だけ） | 対応する具象型 |
-| --- | --- |
-| `y`／`uy` | `i8`／`i8u` |
-| `s`／`us` | `i16`／`i16u` |
-| `u` | `i32u` |
-| `l`／`ul` | `i64`／`i64u` |
-| `L`／`UL` | `i128`／`i128u` |
-| `I` | `bigint`（例: `9999999999999999999999999999I`、`0xFFI`） |
-| `hf`／`f`／`F` | `f16`／`f32`／`f128` |
-| `hm`／`m`／`M` | `d32`／`d64`／`d128` |
+| 分類 | 正準短縮サフィックス | 共存する型名・別名サフィックス | 対応する具象型 |
+| --- | --- | --- | --- |
+| 符号付き整数 | `y`／`s`／`i`／`il`／`q` | `i8`・`sbyte`／`i16`／`i32`／`i64`／`i128`・`iq` | `i8`／`i16`／`i32`／`i64`／`i128` |
+| 符号なし整数 | `uy`／`us`／`u`／`ul`／`uq` | `i8u`・`ubyte`・`byte`／`i16u`／`i32u`／`i64u`／`i128u` | `i8u`／`i16u`／`i32u`／`i64u`／`i128u` |
+| 多倍長整数 | `n` | `I` | `bigint`（例: `9999999999999999999999999999n`、`0xFFn`） |
+| 2 進浮動小数点 | `hf`／`f`／`lf`／`qf` | `f16`／`f32`／`f64`／`f128` | `f16`／`f32`／`f64`／`f128` |
+| 10 進浮動小数点 | `hm`／`m`／`qm` | `d32`／`d64`／`d128` | `d32`／`d64`／`d128` |
+| 固定幅有理数 | `r`／`qr` | `r64`／`r128` | `r64`／`r128`（例: `0.1r`、`0.1qr`） |
+| 10 進固定小数点 | `fx`・`fx<S>`／`qfx`・`qfx<S>` | —（型注釈では `fix64<S>`／`fix128<S>`） | `fix64<S>`（$0 \le S \le 18$）／`fix128<S>`（$0 \le S \le 38$。`<S>` 省略時は実効小数桁数から導出、例: `12.50fx` → `fix64<2>`、`1200fx2` → `fix64<2>`） |
 
-16 進表記や 2 進表記のリテラルに対して浮動小数点型の接尾辞を付与することはできません（例: `0x10hf` はコンパイルエラー）。
-接尾辞を伴わない整数リテラルの型推論は、Rust と同様に後続の利用文脈からも双方向に推論されます。
-例えば `let values = [3, 5, 8]` は、後続のコードで `[i64]` を要求する関数へ渡された場合は自動的に `[i64]` として解決されます。
-文脈から型を一意に特定できない場合、デフォルトの整数型は `i32` となります（旧仕様のデフォルト i64 から変更されました）。`i32` の表現範囲に収まらず文脈からも型が決まらない巨大な整数リテラルはコンパイルエラーとなるため、`3000000000i64` のように明示的な接尾辞を付与してください。
-浮動小数点型や decimal 型が期待される文脈に接尾辞のない整数リテラルを記述した場合、自動的にその型の値として解釈されます（例: `let r: f64 = 2`）。同様に `bigint` が期待される位置では自動的に `bigint` となります。
-後続の式が接尾辞のない整数リテラルの型を整数でない型に決定した場合（例: `let n = 0` の後の `let u: unit = n`）は、`E1003`（`expected an integer, found unit`）となります。
+16 進表記や 2 進表記のリテラルに対して浮動小数点・有理数・固定小数点サフィックスを付与することはできません（例: `0x10hf`、`0x10fx` はコンパイルエラー `E0001`）。
+
+サフィックスを省略した数値リテラルの型推論は、トップダウンの期待型と後続の利用文脈の双方から対称的に単一化されます。
+型注釈（`let price: d64 = 1200`）や型付き関数引数（`add 12 24`）に加え、サフィックスなしリテラルおよびその純リテラル算術式（単項 `+`／`-` と四則・剰余・べき乗 `+`、`-`、`*`、`/`、`%`、`**` のみで構成される式）に対しては、パイプライン左辺（`12 |> add 24`、`(10 + 2) |> add 24`）、入れ子演算・比較の対称辺（`(12 + 24) + 36m`、`(12 * 2) < price`）、ならびに配列・リスト・`if`／`elif`／`else`・`match` の先頭要素や先行分岐（`[0, price]`、`if cond then 0 else price`、`match opt with | None -> 0 | Some p -> p`）へも確定した期待型が対称的に伝播します。
+また、`let values = [3, 5, 8]` のように束縛時点で未確定のサフィックスなし整数リテラルも、後続のコードで `[i64]` を要求する関数へ渡された場合は自動的に `[i64]` として単一化されます（ただし `let x = 10 / 3` のように未注釈の整数演算束縛が暗黙に非整数型へ変化することはありません）。
+文脈から型を一意に特定できない場合、サフィックスなし整数リテラルの既定型は `i32` となります。`i32` の表現範囲に収まらず文脈からも型が決まらない巨大な整数リテラルはコンパイルエラー（`E1009`）となるため、`3000000000il` のように明示的なサフィックスまたは型注釈を付与してください。
+浮動小数点型・decimal 型・固定小数点型・有理数型・`bigint` が期待される文脈にサフィックスなし整数リテラルを記述した場合、自動的にその型の値として解釈されます（例: `let r: f64 = 2`、`let b: bigint = 2`）。
+ただし、サフィックスなし整数リテラルが 2 進または 10 進浮動小数点型（`f16`〜`f128`、`d32`〜`d128`）へ解決される際、対象型の仮数幅・有効桁数で丸めなしに厳密表現できない値（1 ulp 以上の丸めが発生する値、例: `let x: f32 = 16_777_217`、`let y: d32 = 12_345_678`、`let z: d64 = 10_000_000_000_000_001`）はコンパイル時に `E1009`（`float_literal_inexact`）で拒否されます。IEEE 754 最近接偶数丸めを意図する場合は、明示サフィックス（`16_777_217f`、`12_345_678hm`、`10_000_000_000_000_001m`）を記述します。
+後続の式がサフィックスなし整数リテラルの型を整数でない型に決定した場合（例: `let n = 0` の後の `let u: unit = n`）は、`E1003`（`expected an integer, found unit`）となります。
 診断の主位置は型を決定した式（この例では `let u: unit = n` の `n`）で、リテラルは関連位置（role `required_by`、`required by this integer literal`）として示されます。型を決定した式の位置を特定できない場合は、従来どおりリテラルが主位置で、関連位置はありません。
-小数点または指数表記を含むリテラルは、型を決定する文脈が存在しない場合はデフォルトで `f64` 型となります。
+サフィックスなしの小数点または指数表記を含むリテラル（`let x = 0.1`、`let xs = [1.5, 2.5]` 等）は `Float` 制約と 10 進ソース文字列を保持して遅延型推論され、後続の利用文脈（`d64`、`f32`、`f16`、`d128` 等）から型が決定された時点で 10 進文字列から直接変換されます（中間の `f64` 2 進丸め汚染は発生しません）。型を決定する文脈が存在しない場合の既定型は `f64` です。
 無名関数や部分適用の内部に残存した未確定の型変数は同一スコープ内の使用箇所から解決可能ですが、束縛自身が無原則に多相化されることはありません。
 整数型と浮動小数点型の間、ならびに異なるビット幅を持つ数値型同士の暗黙の型変換は一切行われません。
 型の表現範囲を超過した整数リテラルや、オーバーフローによって無限大へ丸められてしまう浮動小数点リテラルはコンパイルエラーとなります。
 なお、各符号付き整数型の最小値（例: `i32` における `-2147483648`）も単一の負数リテラルとして安全に記述可能です。
-binary リテラルは目的のビット幅へと直接丸められ、中間表現として `f64` を経由して `f128` の精度が劣化するような事故は発生しません。
+2 進浮動小数点リテラルは目的のビット幅へと直接丸められ、中間表現として `f64` を経由して `f128` の精度が劣化するような事故は発生しません。
 
 - 整数に対する `+`、`-`、`*`、`**`、単項負符号、およびビット演算は、指定されたビット幅のモジュロ算術に従って安全に折り返します。コンパイラは、オーバーフローしないと範囲から証明できた演算にだけ LLVM の `nsw`／`nuw` を書けますが（`TSUZURI_RANGE_FLAGS=proven`、既定は書かない）、値は変わりません。一方、`@checked` アノテーションが付与されたスコープ内における加減乗算および単項負符号は、オーバーフロー時にビット折り返しを行わず `OverflowException` を安全に送出します（[検査付き算術と例外](#検査付き算術と例外) 参照）。 <!-- rule: NUM-002 --> <!-- rule: NUM-003 --> <!-- rule: NUM-004 --> <!-- rule: NUM-005 -->
 - 単項負符号 `-` は符号付き整数型および浮動小数点型に対して使用可能です（符号なし整数型に対する単項負符号の適用はコンパイルエラーとなります）。
@@ -5761,7 +5762,7 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
 `fix64<S>`（$0 \le S \le 18$、内部表現 `i64`）および `fix128<S>`（$0 \le S \le 38$、内部表現 `i128`）は、実数値 $m \times 10^{-S}$ を単一の符号付き 2 の補数整数 $m$ として保持する 10 進固定小数点プリミティブ型です。`NaN`・`±inf`・負のゼロ `-0` を持たず、`0` の内部表現は `m == 0` に一意化されています。
 
 - **スケール引数と多相性**: `S` には非負整数リテラル、`i64` リテラル定数、またはスケール型パラメータ（`record Money<const S: i64> { amount: fix64<S> }`、`def sum :: ref [fix64<S>] -> fix64<S>`）を指定できます。型引数欠落や複数指定は `E1004`（`fixed_point_scale_arity`）、上限超過は `E1003`（`fixed_point_scale_out_of_range`）としてコンパイル時に拒否されます。
-- **厳密リテラル検査**: 期待型が `fix64<S>` または `fix128<S>` に解決される文脈では、接尾辞なしの整数・小数・指数リテラルを 2 進浮動小数点数を経由せず直接 10 進文字列から $m = \text{value} \times 10^S$ へ変換します。$10^{-S}$ 未満の非ゼロ有効桁を含むリテラル（例: `let x: fix64<2> = 0.125`）は暗黙の丸めを行わず `E1003`（`fixed_point_literal_inexact`）で拒否し、表現範囲超過は `E1003`（`fixed_point_literal_out_of_range`）で拒否します。
+- **短縮サフィックスと厳密リテラル検査**: 短縮サフィックス `fx`／`fx<S>`（`fix64<S>`、$0 \le S \le 18$）および `qfx`／`qfx<S>`（`fix128<S>`、$0 \le S \le 38$）を使用でき、`<S>` 省略時は記述された実効小数桁数からスケール $S$ を導出します（例: `12.50fx` → `fix64<2>`、`1200fx` → `fix64<0>`、`1.2e-3fx` → `fix64<4>`。明示指定時は `1200fx2` → `fix64<2>`、`12.50qfx` → `fix128<2>`）。また、期待型が `fix64<S>` または `fix128<S>` に解決される文脈では、サフィックスなしの整数・小数・指数リテラルも 2 進浮動小数点数を経由せず直接 10 進文字列から $m = \text{value} \times 10^S$ へ変換します。$10^{-S}$ 未満の非ゼロ有効桁を含むリテラル（例: `let x: fix64<2> = 0.125`、`0.125fx2`）は暗黙の丸めを行わず `E1003`（`fixed_point_literal_inexact`）で拒否し、スケール上限超過は `E1003`（`fixed_point_scale_out_of_range`）、表現範囲超過は `E1003`（`fixed_point_literal_out_of_range`）で拒否します。
 - **算術演算・丸め・オーバーフロー規則**:
   - `+`・`-`・単項 `-`・比較（`==`〜`>=`）は同一型 `fixW<S>` 同士で単一の `i64`／`i128` 命令へ降ろされ、表現誤差・丸め誤差は一切発生しません（`[fix64<S>]` の総和ループは SIMD ベクトル加算命令へ自動ベクトル化されます）。
   - `*`・`/` は倍幅中間整数（`fix64<S>` は 128-bit、`fix128<S>` は 256-bit `u64[4]`）上で正確な積 $m_a \times m_b$ またはスケーリング被除数 $m_a \times 10^S$ を計算したのち、$10^S$ または $m_b$ で対称な**最近接偶数丸め（ties-to-even）**を行います。中間値での早発オーバーフローは発生せず、丸め後の商が $W$-bit を超過したときのみ $2^W$ モジュロ折り返し（`@checked` スコープ内では `OverflowException` 送出、`--overflow-report`／`tsuzuri test` では検出報告）となります。ゼロ除算は `IntegerDivisionByZero` でトラップします。`%` はゼロ方向切り捨て除算に対応する厳密な剰余 $m_a \bmod m_b$ を返します。
@@ -5781,8 +5782,8 @@ CPU の専用拡張命令や SIMD 命令の活用は純粋にコンパイラ内�
 - **内部表現と対称有効範囲（遅延約分モデル）**:
   - 内部表現は常に $d \ge 1$ かつ $|n| \le M_W, 1 \le d \le M_W$（$M_W = 2^{W-1} - 1$）を満たします。2 の補数の最小値 $-2^{W-1}$ を分子・分母双方から除外することで、単項負号 `-x`・絶対値 `abs`・逆数 `1 / x` がオーバーフローしない数学的対称性を保証します。`Default` 値は正準ゼロ `{ 0, 1 }` です。
   - 連続する加減算・乗除算における毎回の GCD 計算コストを回避するため、未約分状態（$\gcd(|n|, d) > 1$）を内部表現として許容する**遅延約分（Lazy Reduction）**を採用しています。未約分状態は外部から観測不能であり、`==`／`<`（倍幅交差乗算 $n_a d_b \lesseqgtr n_b d_a$）・`Hash.hash`・`Display`（整数値は `"k"`、非整数値は既約分数 `"p/q"`）・`Rational.num`／`den`／`to_pair`・`Json` 出力のすべてが既約正準形（$n = 0 \implies d = 1$、$n \ne 0 \implies \gcd(|n|, d) = 1$）と完全に一致します。
-- **リテラルと接尾辞**:
-  - 明示接尾辞 `r64`／`r128`（例: `1r64`・`0.125r64`・`1.5e-3r128`）および型推論による無接尾辞リテラル（例: `let q: r64 = 0.1`）を、2 進浮動小数点数を経由せず直接既約分数へ厳密変換します。既約化後に分子または分母が $M_W$ を超過する場合は暗黙丸めを行わず `E1003`（`rational_literal_out_of_range`）で拒否します。
+- **リテラルとサフィックス**:
+  - 正準短縮サフィックス `r`／`qr`（例: `1r`・`0.125r`・`1.5e-3qr`）、共存受理される型名サフィックス `r64`／`r128`（例: `1r64`・`0.25r128`、`tsuzuri fmt` が `r`／`qr` へ正規化）、および型推論によるサフィックスなしリテラル（例: `let q: r64 = 0.1`）を、2 進浮動小数点数を経由せず直接既約分数へ厳密変換します。既約化後に分子または分母が $M_W$ を超過する場合は暗黙丸めを行わず `E1003`（`rational_literal_out_of_range`）で拒否します。
 - **算術演算・オーバーフロー・スカラー OEI**:
   - `+`・`-`・`*`・`/` は、同分母加減算および半幅範囲内（$< 2^{W/2 - 1}$）の演算をインラインレジスタ命令で直接実行し、半幅上限超過または異分母オーバーフロー時のみランタイムで Binary GCD（Stein 法）と事前約分付き倍幅整数演算（`r64` は 128-bit、`r128` は固定 4 語 256-bit）を実行します。
   - 既約化後も $|n| > M_W$ または $d > M_W$ となる場合は、折り返し（モジュロ演算）が有理数としての意味を持たないため、既定で `RationalOverflow` トラップを送出します。`@checked` スコープ内では `Exception.OverflowException` へ変換され `try` で捕捉可能です。ゼロ除算は `IntegerDivisionByZero` でトラップします。`%` は商の整数切り捨て $\text{trunc}(a / b)$ に対する厳密剰余 $a - \text{trunc}(a / b) \cdot b$ を返します。
@@ -5968,14 +5969,14 @@ DEFLATE・LZ4・Zstd・Brotli 等の LZ77 伸長で高頻度に出現する「�
 
 ### bigint
 
-`bigint` 型は、メモリが許す限り無限の桁数を表現可能な任意精度多倍長整数型であり、標準ライブラリのオペークレコード `BigInt` として定義されています。リテラル表記には接尾辞 `I` を付与した `123I` や `0xFFI` を使用するほか、`bigint` が期待される文脈であれば接尾辞なしの整数リテラルも直接使用可能です（例: `let b: bigint = 2`）。
+`bigint` 型は、メモリが許す限り無限の桁数を表現可能な任意精度多倍長整数型であり、標準ライブラリのオペークレコード `BigInt` として定義されています。リテラル表記には正準短縮サフィックス `n` を付与した `123n` や `0xFFn`（互換サフィックス `I` も受理され、`tsuzuri fmt` により `n` へ正規化されます）を使用するほか、`bigint` が期待される文脈であればサフィックスなしの整数リテラルも直接使用可能です（例: `let b: bigint = 2`）。
 
 ```text
-let a = 9999999999999999999999999999I
-let doubled = a * 2I + 1I       // 19999999999999999999999999999
-let quotient = -7I / 2I         // -3
-let remainder = -7I % 2I        // -1
-let power = 2I ** 100           // 1267650600228229401496703205376
+let a = 9999999999999999999999999999n
+let doubled = a * 2n + 1n       // 19999999999999999999999999999
+let quotient = -7n / 2n         // -3
+let remainder = -7n % 2n        // -1
+let power = 2n ** 100           // 1267650600228229401496703205376
 ```
 
 - 基本的な算術演算子（`+`、`-`、`*`、`/`、`%`、`**`）、単項負符号 `-`、大小比較演算子に対応しており、型クラスとして `Display`、`Parse`、`Hash`、および `Default` を実装しています。
@@ -6579,7 +6580,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1006` | `active_pattern_argument_count`, `active_recognizer_parameters`, `definition_parameter_count_mismatch`, `instance_method_parameter_count`, `owned_function_parameter_count`, `too_many_arguments_applied` |
 | `E1007` | `field_access_non_record`, `missing_record_fields`, `record_has_no_field`, `unknown_field` |
 | `E1008` | `abi_apple_only`, `abi_native_only`, `abi_nullable_payload`, `abi_record_by_value_target`, `c_layout_bool_field`, `c_layout_drop`, `c_layout_empty`, `c_layout_field_type`, `c_layout_generic`, `c_layout_in_plain_record`, `c_layout_input_only`, `c_layout_nested_record`, `c_layout_owned_handle_field`, `com_builtin_not_called`, `com_clsid_not_constant`, `com_duplicate_interface`, `com_iid_mismatch`, `com_interface_base_cycle`, `com_interface_field`, `com_interface_in_export`, `com_interface_position`, `com_interface_result`, `com_invalid_clsid`, `com_method_not_called`, `com_owned_interface_argument`, `com_record_result`, `com_redundant_interface`, `conflicting_extern_declaration`, `count_not_buffer`, `count_position_out_of_range`, `count_repeated`, `data_symbol_signature`, `data_symbol_target`, `export_active_recognizer`, `export_on_extern_declaration`, `extern_callback_argument`, `extern_callback_call_form`, `extern_declaration_constraints`, `extern_view_call_form`, `extern_view_record`, `extern_view_signature`, `fnptr_argument`, `fnptr_call_form`, `fnptr_from_host`, `fnptr_signature`, `invalid_extern_symbol`, `invalid_objc_class_name`, `invalid_wasm_import_module`, `last_error_helper_conflict`, `last_error_repeated`, `last_error_result_shape`, `link_invalid_name`, `link_needs_symbol`, `link_repeated`, `objc_block_not_called`, `objc_block_type`, `objc_builtin_not_called`, `objc_class_base_cycle`, `objc_class_main_base`, `objc_class_sync_base`, `objc_export_class_method_unsupported`, `objc_export_family_unsupported`, `objc_inout_object`, `objc_invalid_selector`, `objc_member_type`, `objc_method_not_called`, `objc_missing_override`, `objc_object_position`, `objc_optional_member_called`, `objc_override_without_base`, `objc_owned_object_argument`, `objc_protocol_base_cycle`, `objc_protocol_member_missing`, `objc_returns_retained_not_object`, `objc_selector_arity`, `objc_selector_not_constant`, `objc_super_outside_export_class`, `objc_variadic_method`, `reserved_extern_symbol`, `unsupported_export_signature`, `unsupported_extern_signature`, `weak_data_symbol_result`, `weak_needs_symbol` |
-| `E1009` | `decimal_literal_out_of_range`, `float_literal_out_of_range`, `float_literal_type`, `integer_literal_out_of_range`, `integer_literal_type`, `invalid_bigint_digit`, `invalid_float_literal` |
+| `E1009` | `decimal_literal_out_of_range`, `float_literal_inexact`, `float_literal_out_of_range`, `float_literal_type`, `integer_literal_out_of_range`, `integer_literal_type`, `invalid_bigint_digit`, `invalid_float_literal` |
 | `E1010` | `fixed_array_too_long`, `infinite_recursive_layout`, `layout_nesting_limit`, `recursive_union_without_base_case`, `value_layout_too_large` |
 | `E1011` | `ambiguous_package_root`, `conflicting_dependency_source`, `cyclic_package_dependency`, `dependency_kind_not_allowed`, `dependency_name_mismatch`, `dependency_path_not_relative`, `duplicate_dependency`, `duplicate_module`, `incompatible_dependency_versions`, `invalid_module_filename`, `invalid_module_name`, `invalid_package_name`, `invalid_package_namespace`, `invalid_publish_version`, `invalid_source_path`, `invalid_std_path`, `invalid_using_declaration`, `manifest_not_regular_file`, `module_namespace_collision`, `module_source_not_regular_file`, `publish_non_registry_dependency`, `reserved_package_namespace`, `reserved_std_namespace`, `source_filename_case_mismatch`, `source_outside_package_root`, `source_without_filename`, `symlink_not_followed` |
 | `E1012` | `assign_to_immutable_place`, `drop_pass_exclusive_value`, `drop_replace_whole_value`, `move_out_of_collection_element`, `move_out_of_drop_type`, `move_out_of_owned_function`, `move_out_of_rec_function`, `move_out_of_reference_binding`, `update_drop_type_value`, `use_after_move` |
