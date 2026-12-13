@@ -130,7 +130,22 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
                     .count(),
                 hints,
             );
-            output.push_str(&source[retained.token.span.start..retained.token.span.end]);
+            let raw = &source[retained.token.span.start..retained.token.span.end];
+            if matches!(
+                retained.token.kind,
+                TokenKind::Integer(_) | TokenKind::Float(_) | TokenKind::BigInteger(_)
+            ) && raw.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            {
+                let suffix = crate::lexer::numeric_suffix(raw);
+                if let Some(short) = crate::numeric::canonical_short_suffix(suffix) {
+                    output.push_str(&raw[..raw.len() - suffix.len()]);
+                    output.push_str(short);
+                } else {
+                    output.push_str(raw);
+                }
+            } else {
+                output.push_str(raw);
+            }
         }
     }
     output.push_str(newline);

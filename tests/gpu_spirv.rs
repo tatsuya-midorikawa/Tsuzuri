@@ -329,7 +329,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "mix64",
-            source: "def helper :: i64 -> i64\nfn helper value = value * 6364136223846793005l + 1442695040888963407l\n\nexport def kernel :: i64 -> i64\nfn kernel value = {\n    let mut state = helper value;\n    state = state ^ (state >>> 13l);\n    state = state ^ (state <<< 7l);\n    if state < 0l && value != 5l then -state else (Bits.ushr state 3l)\n}",
+            source: "def helper :: i64 -> i64\nfn helper value = value * 6364136223846793005il + 1442695040888963407il\n\nexport def kernel :: i64 -> i64\nfn kernel value = {\n    let mut state = helper value;\n    state = state ^ (state >>> 13il);\n    state = state ^ (state <<< 7il);\n    if state < 0il && value != 5il then -state else (Bits.ushr state 3il)\n}",
             relaxed: false,
             inputs: ints64,
             reference: |x| {
@@ -350,7 +350,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "widen",
-            source: "export def kernel :: i32 -> i64\nfn kernel value = ((value as i64) * 3000000000l) + ((value as i32u) as i64)",
+            source: "export def kernel :: i32 -> i64\nfn kernel value = ((value as i64) * 3000000000il) + ((value as i32u) as i64)",
             relaxed: false,
             inputs: ints32,
             reference: |x| {
@@ -362,7 +362,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "narrow",
-            source: "export def kernel :: i64 -> i32\nfn kernel value = (value >>> 17l) as i32",
+            source: "export def kernel :: i64 -> i32\nfn kernel value = (value >>> 17il) as i32",
             relaxed: false,
             inputs: ints64,
             reference: |x| u64::from(((x as i64) >> 17) as u32),
@@ -1022,7 +1022,7 @@ fn spirv_rejects_what_it_cannot_reproduce() {
         ),
         (
             "integer remainder",
-            "export def kernel :: i64 -> i64\nfn kernel value = value % 7l",
+            "export def kernel :: i64 -> i64\nfn kernel value = value % 7il",
             false,
             "division/remainder",
         ),
@@ -1034,7 +1034,7 @@ fn spirv_rejects_what_it_cannot_reproduce() {
         ),
         (
             "relaxed i64 lane",
-            "export def kernel :: i64 -> i64\nfn kernel value = value + 1l",
+            "export def kernel :: i64 -> i64\nfn kernel value = value + 1il",
             true,
             "64-bit",
         ),

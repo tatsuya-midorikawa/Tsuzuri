@@ -111,8 +111,8 @@ fn break_continue_ir_shapes() {
         "while true do break",
         "for index = 0 to 3 do continue",
         "for index = 3 downto 0 do if index == 1 then break else continue",
-        "for index in 9223372036854775806l .. 9223372036854775807l do continue",
-        "for index in -9223372036854775807l .. -1 .. -9223372036854775808l do continue",
+        "for index in 9223372036854775806il .. 9223372036854775807il do continue",
+        "for index in -9223372036854775807il .. -1 .. -9223372036854775808il do continue",
         "for index in 0 .. 3 .. 10 do continue",
         "for index in [1, 2, 3] do if index == 1 then continue else break",
         "for text in [|\"first\", \"second\"|] do if text.length == 5 then continue else break",
@@ -1167,7 +1167,7 @@ fn loops_and_guards_preserve_moves_loans_and_lifetimes() {
         "E1014",
     );
     rejects(
-        "let mut n = 0l\nlet mut r = &n\nfor i = 1i32 to 3 do r = &i\n*r",
+        "let mut n = 0il\nlet mut r = &n\nfor i = 1i32 to 3 do r = &i\n*r",
         "E1003",
     );
     rejects(
@@ -1366,7 +1366,7 @@ fn recursion_checks_include_class_methods_and_operators() {
         "E1019",
     );
     accepts(
-        "class C<'a> { def f :: 'a -> i64 }\ninstance C<i64> { fn rec f n = if n == 0 then 0 else C.f (n - 1) }\nC.f 4l",
+        "class C<'a> { def f :: 'a -> i64 }\ninstance C<i64> { fn rec f n = if n == 0 then 0 else C.f (n - 1) }\nC.f 4il",
     );
 }
 

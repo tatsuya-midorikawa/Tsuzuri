@@ -785,7 +785,7 @@ fn deferred_slice_borrow_and_array_slice_target_diagnostics() {
     }
 
     // Formatter prints `t[1..3] += u` idempotently.
-    let src = "def main :: unit -> i32 = \\() ->\n    let mut t = Tensor.zeros [4]\n    let u = Tensor.ones [3]\n    t[1 .. 3] += u\n    0i32\n";
+    let src = "def main :: unit -> i32 = \\() ->\n    let mut t = Tensor.zeros [4]\n    let u = Tensor.ones [3]\n    t[1 .. 3] += u\n    0i\n";
     let formatted = tsuzuri::formatter::format_source_with_edition(
         "Main.tz",
         src,

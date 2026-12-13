@@ -3645,7 +3645,8 @@ mod tests {
             def h :: i64 -> bool = \\n ->\n    let rec even = \\m -> if m == 0 then true else odd (m - 1)\n    and odd = \\m -> if m == 0 then false else even (m - 1)\n    even n\n";
         seen.extend(round_trips(patterns, 0).expect("the pattern sample parses"));
         // A22: the symbolic notation and the noncanonical records exist only in edition 2026.
-        let legacy = "let x = 1\nlet r = &x\nlet f = v -> *v + 1l\nfor i in 0 .. 2 do ()\nf r\n";
+        let legacy =
+            "let x = 1\nlet r: &i64 = &x\nlet f = v -> *v + 1il\nfor i in 0 .. 2 do ()\nf r\n";
         let program =
             crate::parser::parse_with_source_all(legacy, 0, crate::syntax::Edition::E2026).unwrap();
         assert_eq!(program.noncanonical.len(), 5);

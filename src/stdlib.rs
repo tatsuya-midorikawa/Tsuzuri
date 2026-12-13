@@ -444,10 +444,10 @@ pub(crate) const OPT_IN: &[OptIn] = &[
         uses: &[],
     },
     // PB36 Phase 1: self-contained std modules that define no external-type instances and are
-    // reached only through their module name (or `I` suffix for BigInt literals).
+    // reached only through their module name (or `n`/`I` suffix or `bigint` type for BigInt).
     OptIn {
         module: "BigInt",
-        names: &["BigInt", "I"],
+        names: &["BigInt", "I", "bigint"],
         aliases: &[],
         uses: &[],
     },
@@ -658,9 +658,12 @@ pub fn sources_for<'a>(
             // run after leading digits; scanning both over-approximates the tokens.
             if bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' {
                 let digits_start = index;
-                while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
-                {
-                    index += 1;
+                if bytes[index].is_ascii_digit() {
+                    while index < bytes.len()
+                        && (bytes[index].is_ascii_digit() || bytes[index] == b'_')
+                    {
+                        index += 1;
+                    }
                 }
                 let start = index;
                 while index < bytes.len()
@@ -676,14 +679,43 @@ pub fn sources_for<'a>(
                     if bytes[start].is_ascii_uppercase() || aliases.contains(&word) {
                         words.insert(word);
                     }
-                    if digits_start < start && word.ends_with('I') {
-                        words.insert("I");
-                    }
-                    if let Some(rest) = word.strip_prefix(['e', 'E']) {
-                        let tail =
-                            rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
-                        if aliases.contains(&tail) {
-                            words.insert(tail);
+                    let check_short_opt_in =
+                        |s: &str, words: &mut std::collections::BTreeSet<&str>| {
+                            if matches!(s, "n" | "I") {
+                                words.insert("I");
+                            } else if matches!(s, "r" | "qr") {
+                                words.insert("r64");
+                            } else if s
+                                .strip_prefix("fx")
+                                .or_else(|| s.strip_prefix("qfx"))
+                                .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
+                            {
+                                words.insert("fix64");
+                            }
+                        };
+                    if digits_start < start {
+                        check_short_opt_in(word, &mut words);
+                        if word.ends_with('I') {
+                            words.insert("I");
+                        } else if let Some(hex) = word.strip_prefix(['x', 'X']) {
+                            let tail =
+                                hex.trim_start_matches(|c: char| c.is_ascii_hexdigit() || c == '_');
+                            if tail == "n" {
+                                words.insert("I");
+                            }
+                        } else if let Some(bin) = word.strip_prefix(['b', 'B']) {
+                            let tail = bin.trim_start_matches(['0', '1', '_']);
+                            if tail == "n" {
+                                words.insert("I");
+                            }
+                        }
+                        if let Some(rest) = word.strip_prefix(['e', 'E']) {
+                            let tail =
+                                rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+                            if aliases.contains(&tail) {
+                                words.insert(tail);
+                            }
+                            check_short_opt_in(tail, &mut words);
                         }
                     }
                 }
@@ -1071,8 +1103,27 @@ mod tests {
         );
         assert_eq!(loaded("let a: Arena<i64> = Arena.empty()"), ["Arena"]);
         assert_eq!(loaded("let b = 99I"), ["BigInt"]);
+        assert_eq!(loaded("let b = 99n"), ["BigInt"]);
         assert_eq!(loaded("let b = 0xFFI"), ["BigInt"]);
+        assert_eq!(loaded("let b = 0xFFn"), ["BigInt"]);
         assert_eq!(loaded("let b = 0b101I"), ["BigInt"]);
+        assert_eq!(loaded("let b = 0b101n"), ["BigInt"]);
+        assert_eq!(loaded("let b: bigint = 2"), ["BigInt"]);
+        assert_eq!(loaded("let q = 0.5r"), ["Rational"]);
+        assert_eq!(loaded("let q = 1e2qr"), ["Rational"]);
+        assert_eq!(loaded("let p = 12.50fx"), ["Fixed"]);
+        assert_eq!(loaded("let p = 1200fx2"), ["Fixed"]);
+        assert_eq!(loaded("let p = 1e2qfx"), ["Fixed"]);
+        assert_eq!(
+            loaded("let n = 1\nlet r = 2\nlet qr = 3\nlet fx = 4\nlet qfx = 5"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            loaded(
+                "let _n = 1\nlet _I = 2\nlet _r = 3\nlet _qr = 4\nlet _fx = 5\nlet _qfx = 6\nlet _fx2 = 7\n_n + _I + _r + _qr + _fx + _qfx + _fx2"
+            ),
+            Vec::<&str>::new()
+        );
         assert_eq!(loaded("Dir.ls \".\""), ["Dir", "Path"]);
         assert_eq!(loaded("Env.var \"HOME\""), ["Env"]);
         assert_eq!(loaded("Process.run \"ls\" [] []"), ["Process"]);

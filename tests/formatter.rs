@@ -210,7 +210,7 @@ fn formats_fixed_arrays_and_length_parameters() {
     );
     // A statement's range keeps its spaces (its implicit `unit` annotation is no type text).
     assert!(
-        first.formatted.contains("for index in 0i64 ..= 2 do"),
+        first.formatted.contains("for index in 0il ..= 2 do"),
         "{}",
         first.formatted
     );
@@ -961,8 +961,8 @@ fn elif_after_else_less_if_preserves_outer_chain() {
 fn g69_formats_leading_bitwise_operators_idempotently() {
     for edition in [Edition::E2026, Edition::E2027] {
         for source in [
-            "let word =\n    (1i32u)\n    ||| (2i32u <<< 8)\n    ||| (3i32u <<< 16)\nword\n",
-            "let bits =\n    0xffi64\n    &&& 0x3fi64\n    ^^^ 0x0fi64\n    <<< 4\n    >>> 2\nbits\n",
+            "let word =\n    (1u)\n    ||| (2u <<< 8)\n    ||| (3u <<< 16)\nword\n",
+            "let bits =\n    0xffil\n    &&& 0x3fil\n    ^^^ 0x0fil\n    <<< 4\n    >>> 2\nbits\n",
             "union Tag = A | B\ndef pick :: Tag -> i64 -> i64 -> i64\nfn pick tag a b =\n    match tag with\n    | A ->\n        a\n        ||| b\n    | B ->\n        a\n        ^^^ b\npick Tag.A 1 2\n",
         ] {
             assert_eq!(formatted_in(source, edition), source, "{edition:?}");
@@ -974,7 +974,7 @@ fn g69_formats_leading_bitwise_operators_idempotently() {
 fn g72_formats_contextual_to_and_downto_idempotently() {
     for edition in [Edition::E2026, Edition::E2027] {
         for source in [
-            "record Edge { to: [i32], downto: i32 }\nlet e = Edge { to: [1i32, 2i32], downto: 0i32 }\nlet e2 = { e with to = [3i32], downto = 1i32 }\nlet first = e.to[0]\nmatch e2 with\n| Edge { to = xs, downto = d } -> xs[0] + d + first\n",
+            "record Edge { to: [i32], downto: i32 }\nlet e = Edge { to: [1i, 2i], downto: 0i }\nlet e2 = { e with to = [3i], downto = 1i }\nlet first = e.to[0]\nmatch e2 with\n| Edge { to = xs, downto = d } -> xs[0] + d + first\n",
             "fn to(x: i32) -> i32 {\n    x\n}\ndef downto :: i32 -> i32\nfn downto x = x\n",
             "record Edge { to: i64 }\nlet edge = Edge { to: 1 }\nlet ch: Channel<i64> = Channel.make 1\nselect\n| send edge.to to ch -> 1\n| default -> 0\n",
         ] {
@@ -1038,7 +1038,7 @@ fn d23_formats_bitwise_shift_compound_assign_idempotently() {
     for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
         for source in [
             "let mut x = 1\nx &= 3\nx |= 4\nx ^= 1\nx &&&= 7\nx |||= 8\nx ^^^= 2\nx <<<= 2\nx >>>= 1\nx\n",
-            "let mut bitbuf: i64u = 0i64u\nbitbuf |=\n    (1i64u <<< 8)\nbitbuf >>>=\n    2i64\nbitbuf\n",
+            "let mut bitbuf: i64u = 0ul\nbitbuf |=\n    (1ul <<< 8)\nbitbuf >>>=\n    2il\nbitbuf\n",
             "record Box<'a> { value: 'a }\nlet b: Box<Box<Box<i64>>>= Box { value: Box { value: Box { value: 1 } } }\nb.value.value.value\n",
         ] {
             assert_eq!(formatted_in(source, edition), source, "{edition:?}");
@@ -1078,7 +1078,7 @@ fn b17_formats_while_let_idempotently() {
 #[test]
 fn a44_formats_byte_string_and_array_rest_patterns_idempotently() {
     for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
-        let source = "def classify :: ref [ubyte] -> i64 = \\bs ->\n    match bs with\n    | \"\"B -> 0\n    | \"OK\"B -> 1\n    | ['+'B, ..rest, '\\r'B, '\\n'B] -> rest.length\n    | [..init, 0i8u] -> init.length\n    | [..] -> -1\n";
+        let source = "def classify :: ref [ubyte] -> i64 = \\bs ->\n    match bs with\n    | \"\"B -> 0\n    | \"OK\"B -> 1\n    | ['+'B, ..rest, '\\r'B, '\\n'B] -> rest.length\n    | [..init, 0uy] -> init.length\n    | [..] -> -1\n";
         assert_eq!(formatted_in(source, edition), source, "{edition:?}");
         assert_eq!(
             formatted_in(
@@ -1172,7 +1172,7 @@ fn a55_formats_optional_chaining_and_arena_cyclic_idempotently() {
             "record Node { value: i64, next: Maybe<Arena.Handle<Node>> }\ndef step :: ref Arena.Arena<Node> -> Arena.Handle<Node> -> Maybe<i64> = \\g h -> g?[g?[h]?.next]?.value\n",
             "record Item { id: i64 }\ndef weak_id :: ref Arc.Weak<Item> -> Maybe<i64> = \\w -> (Arc.upgrade w)?.id\n",
             "record Edge { peer: Arena.Handle<Edge>, weight: i64 }\ndef ring :: unit -> i64 = \\() ->\n    let mut g = Arena.empty ()\n    let (h1, h2) = Arena.cyclic g {\n        let a: Edge = Edge { peer: b, weight: 10 }\n        let b = Edge { peer: a, weight: 20 }\n        (a, b)\n    }\n    (Arena.at h1 (ref g)).weight + (Arena.at h2 (ref g)).weight\n",
-            "record Edge { peer: Arena.Handle<Edge> }\ndef build :: ref mut Arena.Arena<Edge> -> unit = \\g -> Arena.cyclic g { let a = Edge { peer: b }; let b = Edge { peer: a }; 42i64; }\n",
+            "record Edge { peer: Arena.Handle<Edge> }\ndef build :: ref mut Arena.Arena<Edge> -> unit = \\g -> Arena.cyclic g { let a = Edge { peer: b }; let b = Edge { peer: a }; 42il; }\n",
         ] {
             assert_eq!(formatted_in(source, edition), source, "{edition:?}");
         }
@@ -1323,7 +1323,7 @@ test \"ga01 lambda block body operators and stage drop\" =
     assert (bump_point (Point { x: 3 }) == 50)
     assert (((\\x -> { x + 1 }) |> apply5) == 6)
     assert ((if true then { 10 } else { 20 } + 3) == 13)
-    let events = Rc.new (Atomic.create 0i64)
+    let events = Rc.new (Atomic.create 0il)
     let r1 = stage_dropped (ref events) (DropLog { events: Rc.share (ref events), tag: 1 })
     assert (r1 == 101)
     assert (Atomic.load (Rc.get (ref events)) == 1)
@@ -1346,4 +1346,31 @@ test \"ga01 lambda block body operators and stage drop\" =
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn nl01_normalizes_type_name_and_alias_suffixes_to_canonical_short_forms() {
+    let input = "\
+let ints = (1i8, 1sbyte, 2i8u, 2ubyte, 2byte, 3i16, 4i16u, 5i32, 6i32u, 7i64, 8i64u, 9i128, 9iq, 10i128u, 11I)
+let floats = (1.5f16, 1.5f32, 1.5f64, 1.5f128, 2.5d32, 2.5d64, 2.5d128, 3r64, 4r128)
+let preserved = (0xFFf, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
+0
+";
+    let expected = "\
+let ints = (1y, 1y, 2uy, 2uy, 2uy, 3s, 4us, 5i, 6u, 7il, 8ul, 9q, 9q, 10uq, 11n)
+let floats = (1.5hf, 1.5f, 1.5lf, 1.5qf, 2.5hm, 2.5m, 2.5qm, 3r, 4qr)
+let preserved = (0xFFf, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
+0
+";
+    let once = format_source("Main.tz", input, SourceKind::Code).unwrap();
+    assert!(once.changed);
+    assert_eq!(once.formatted, expected);
+    let twice = format_source("Main.tz", &once.formatted, SourceKind::Code).unwrap();
+    assert!(!twice.changed);
+    assert_eq!(twice.formatted, expected);
+    assert_eq!(
+        ast_fingerprint(parser::parse(input).unwrap()),
+        ast_fingerprint(parser::parse(&once.formatted).unwrap()),
+    );
+    tsuzuri::analyze(&once.formatted).unwrap();
 }

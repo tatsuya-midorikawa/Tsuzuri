@@ -445,7 +445,7 @@ fn declares_lifetime_intrinsics_once_with_runtime_ir() {
 }
 
 fn list_literal(count: usize) -> String {
-    let values: Vec<_> = (0..count).map(|value| format!("{value}l")).collect();
+    let values: Vec<_> = (0..count).map(|value| format!("{value}il")).collect();
     format!("[|{}|]", values.join(", "))
 }
 

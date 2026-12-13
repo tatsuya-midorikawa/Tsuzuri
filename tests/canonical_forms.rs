@@ -89,40 +89,12 @@ fn every_decision_row_is_reported() {
         &[(LegacyBareSliceRange, "..", "..<", Certain)],
         "let a = ref xs[1..<3]",
     );
-    check(
-        "let a = 86uy",
-        &[(ShortSuffix, "86uy", "86i8u", Certain)],
-        "let a = 86i8u",
-    );
-    for (short, long) in [
-        ("86y", "86i8"),
-        ("86uy", "86i8u"),
-        ("86s", "86i16"),
-        ("86us", "86i16u"),
-        ("86u", "86i32u"),
-        ("86l", "86i64"),
-        ("86ul", "86i64u"),
-        ("86L", "86i128"),
-        ("86UL", "86i128u"),
-        ("1hf", "1f16"),
-        ("1f", "1f32"),
-        ("1F", "1f128"),
-        ("1hm", "1d32"),
-        ("1m", "1d64"),
-        ("1M", "1d128"),
-        ("1_000l", "1_000i64"),
-        ("0x10l", "0x10i64"),
-        ("0b101uy", "0b101i8u"),
-        ("1.5f", "1.5f32"),
-        ("2e3f", "2e3f32"),
+    for canonical in [
+        "86y", "86uy", "86s", "86us", "86i", "86u", "86il", "86ul", "86q", "86iq", "86uq", "86n",
+        "1hf", "1f", "1lf", "1qf", "1hm", "1m", "1qm", "1r", "1qr", "12.50fx", "1200fx2",
+        "12.50qfx", "1_000il", "0x10il", "0b101uy", "1.5f", "2e3f", "86i32u", "86ubyte", "86sbyte",
+        "86I", "1f32", "0xFFf", "3",
     ] {
-        check(
-            &format!("let a = {short}"),
-            &[(ShortSuffix, short, long, Certain)],
-            &format!("let a = {long}"),
-        );
-    }
-    for canonical in ["86i32u", "86ubyte", "86sbyte", "86I", "1f32", "0xFFf", "3"] {
         check(
             &format!("let a = {canonical}"),
             &[],
@@ -241,14 +213,6 @@ fn every_decision_row_is_reported() {
         &[(SymbolicBorrow, "&", "ref", Certain)],
         "let s = $\"{ref x}\"",
     );
-    check(
-        "let n = 2l\nlet m = match n with | 1l -> 0 | _ -> 1",
-        &[
-            (ShortSuffix, "2l", "2i64", Certain),
-            (ShortSuffix, "1l", "1i64", Certain),
-        ],
-        "let n = 2i64\nlet m = match n with | 1i64 -> 0 | _ -> 1",
-    );
 }
 
 #[test]
@@ -339,13 +303,7 @@ fn cli_rejects_noncanonical_spellings_without_edition_wording() {
     let out = tsuzuri(&["check", "app"], &root);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains(&format!(
-            "{}:1:9: error[E0004]: '86uy' is not allowed; write '86i8u'",
-            native("app/Main.tz")
-        )),
-        "{stderr}"
-    );
+    assert!(!stderr.contains("86uy"), "{stderr}");
     assert!(
         stderr.contains(&format!(
             "{}:2:9: error[E0004]: '&' is not allowed; write 'ref'",
@@ -398,15 +356,15 @@ fn corpus_certain_fixes_keep_the_ir() {
 
     let source = "\
 export def sum_to :: i64 -> i64 = \\n ->
-    let mut total = 0l
-    for i in 1l .. n do
+    let mut total = 0il
+    for i in 1il .. n do
         total = total + i
     total
 
 export def stepped :: i64 -> i64 = \\n ->
-    let mut total = 0l
-    for i in 0l .. 3l .. n do
-        total = total * 7l + i
+    let mut total = 0il
+    for i in 0il .. 3il .. n do
+        total = total * 7il + i
     total
 
 export def widths :: i64 -> i64 = \\n ->
@@ -415,45 +373,45 @@ export def widths :: i64 -> i64 = \\n ->
     let c = 0x10us
     let d = 7u
     let e = 2ul
-    let f = 3L
-    let g = 4UL
+    let f = 3q
+    let g = 4uq
     let h = 0b101y
     n + (a as i64) + (b as i64) + (c as i64) + (d as i64) + (e as i64) + (f as i64) + (g as i64) + (h as i64)
 
 export def floats :: i64 -> i64 = \\n ->
     let a = 1.5f
     let b = 2e3f
-    let c = 0.25F
+    let c = 0.25qf
     ((n as f64) * (a as f64) + (b as f64) + (c as f64)) as i64
 
 private def read :: &i64 -> i64 = \\r -> *r
 
-private def bump :: &mut i64 -> unit = \\r -> *r = *r + 1l
+private def bump :: &mut i64 -> unit = \\r -> *r = *r + 1il
 
 export def borrows :: i64 -> i64 = \\n ->
     let mut cell = n
     bump (&mut cell)
     let shared = &cell
     let twice = read &cell + read shared
-    let xs = [1l, 2l, 3l, 4l]
+    let xs = [1il, 2il, 3il, 4il]
     let part = &xs[1..3]
     twice + part.length + *shared
 
 export def lambdas :: i64 -> i64 = \\n ->
-    let one = x -> x + 1l
+    let one = x -> x + 1il
     let two = x -> y -> x * y
     let three = a -> \\b -> a - b
     let four = a -> b -> c -> a + b * c
-    one n + two n 3l + three n 2l + four n 2l 5l
+    one n + two n 3il + three n 2il + four n 2il 5il
 
 private def apply_to :: (i64 -> i64) -> i64 -> i64 = \\f n -> f n
 
-export def compose :: i64 -> i64 = \\n -> apply_to (v -> v * 2l) n
+export def compose :: i64 -> i64 = \\n -> apply_to (v -> v * 2il) n
 ";
     let module = tsuzuri::analyze_with_edition(source, Edition::E2026).unwrap();
     let before = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Library).unwrap();
     assert!(
-        module.noncanonical.len() >= 20,
+        module.noncanonical.len() >= 10,
         "{}",
         module.noncanonical.len()
     );

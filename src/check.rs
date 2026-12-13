@@ -10964,58 +10964,60 @@ fn resolve_type_with_kinds(
                 expression.span,
             ));
         }
-        TypeExprKind::Named(name) => match crate::numeric::primitive(name) {
-            Some(ty) => ty,
-            // `bigint` names the standard arbitrary-precision integer.
-            None if name == "bigint" => {
-                names.std_type("BigInt", "BigInt", Box::default(), expression.span)?
-            }
-            None => {
-                let named = names.named_type(module, name, expression.span)?;
-                record_arity(names, named, name, 0, expression.span).map_err(|error| {
-                    if matches!(named, NamedType::Alias(_)) {
-                        error
-                    } else {
-                        error.recode(DiagnosticKind::MissingTypeArguments)
-                    }
-                })?;
-                match named {
-                    NamedType::Record(info) => Type::Record(info.id, Box::default()),
-                    NamedType::Union(info) => Type::Union(info.id, Box::default()),
-                    NamedType::Handle(info) => {
-                        // M01: `ObjC.Object` is bound to its thread, like a class that is not
-                        // `sync`, and makes the `pinned` analysis run. A std signature that borrows
-                        // one (M12: `Gpu.surface`) does not: a program holds such a value only
-                        // through its own Objective-C declarations, which count.
-                        if info.name == crate::syntax::OBJC_OBJECT
-                            && names.origin(module) != ModuleOrigin::Std
-                        {
-                            names
-                                .objc_object_used
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
+        TypeExprKind::Named(name) => {
+            match crate::numeric::primitive(name).filter(|ty| !ty.is_fixed_point()) {
+                Some(ty) => ty,
+                // `bigint` names the standard arbitrary-precision integer.
+                None if name == "bigint" => {
+                    names.std_type("BigInt", "BigInt", Box::default(), expression.span)?
+                }
+                None => {
+                    let named = names.named_type(module, name, expression.span)?;
+                    record_arity(names, named, name, 0, expression.span).map_err(|error| {
+                        if matches!(named, NamedType::Alias(_)) {
+                            error
+                        } else {
+                            error.recode(DiagnosticKind::MissingTypeArguments)
                         }
-                        // M05: object values exist without a declared class.
-                        if info.name == crate::syntax::OBJC_EXCEPTION {
-                            names
-                                .objc_exception_used
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                    })?;
+                    match named {
+                        NamedType::Record(info) => Type::Record(info.id, Box::default()),
+                        NamedType::Union(info) => Type::Union(info.id, Box::default()),
+                        NamedType::Handle(info) => {
+                            // M01: `ObjC.Object` is bound to its thread, like a class that is not
+                            // `sync`, and makes the `pinned` analysis run. A std signature that borrows
+                            // one (M12: `Gpu.surface`) does not: a program holds such a value only
+                            // through its own Objective-C declarations, which count.
+                            if info.name == crate::syntax::OBJC_OBJECT
+                                && names.origin(module) != ModuleOrigin::Std
+                            {
+                                names
+                                    .objc_object_used
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            // M05: object values exist without a declared class.
+                            if info.name == crate::syntax::OBJC_EXCEPTION {
+                                names
+                                    .objc_exception_used
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            if info.name == crate::syntax::COM_IUNKNOWN {
+                                names
+                                    .com_iunknown_used
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Type::Handle(info.name.as_str().into(), names.handle_kinds[info.id])
                         }
-                        if info.name == crate::syntax::COM_IUNKNOWN {
-                            names
-                                .com_iunknown_used
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        NamedType::Alias(_) => {
+                            let expanded = expand_type_aliases(expression, module, names)?;
+                            let ty = resolve(&expanded)?;
+                            polymorph::bounded_type(&ty, expression.span)?;
+                            ty
                         }
-                        Type::Handle(info.name.as_str().into(), names.handle_kinds[info.id])
-                    }
-                    NamedType::Alias(_) => {
-                        let expanded = expand_type_aliases(expression, module, names)?;
-                        let ty = resolve(&expanded)?;
-                        polymorph::bounded_type(&ty, expression.span)?;
-                        ty
                     }
                 }
             }
-        },
+        }
         TypeExprKind::Apply(head, args) => {
             if let Some(bits) = crate::numeric::fixed_point_bits(&head.text) {
                 let max_s = crate::numeric::fixed_point_max_scale(bits);
@@ -11032,7 +11034,7 @@ fn resolve_type_with_kinds(
                 let scale = resolve_fixed_scale(scale_arg, bits, module, names, expression.span)?;
                 return Ok(Type::FixedPoint(bits, Box::new(scale)));
             }
-            if crate::numeric::primitive(&head.text).is_some() {
+            if crate::numeric::primitive(&head.text).is_some_and(|ty| !ty.is_fixed_point()) {
                 return Err(Diagnostic::of(
                     DiagnosticKind::TypeArgumentCount,
                     format!(

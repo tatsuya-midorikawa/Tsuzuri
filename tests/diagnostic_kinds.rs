@@ -322,6 +322,7 @@ fn emitted_variants(directory: &Path, found: &mut std::collections::BTreeSet<Str
 /// narrowing), which A24 rejected as `type_test_union`.
 const RETIRED: &[&str] = &[
     "unsupported_edition",
+    "short_literal_suffix_rejected",
     "slice_of_fixed_array",
     "borrow_across_async_boundary",
     "implicit_task_needs_builder",
@@ -338,6 +339,7 @@ const RETIRED: &[&str] = &[
     "migration_manifest_update_failed",
     "migration_source_too_large",
     "migration_write_failed",
+    "short_literal_suffix",
 ];
 
 #[test]

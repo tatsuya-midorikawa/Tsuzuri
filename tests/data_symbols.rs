@@ -30,8 +30,8 @@ private extern \"_dispatch_main_q\" address def main_queue :: unit -> Queue
 extern \"c_addr_fn\" def address :: unit -> i64
 
 def main :: unit -> i32 = \\() ->
-    let address = 1i32
-    address - 1i32
+    let address = 1i
+    address - 1i
 ";
     for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
         analyze_with_edition(source, edition)

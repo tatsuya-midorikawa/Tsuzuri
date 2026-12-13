@@ -376,7 +376,7 @@ fn enforces_layout_limits_per_concrete_instance() {
 #[test]
 fn classifies_applied_names_as_constraints_or_records() {
     let module = analyze_modules(&[
-        ("Main.tz", "def f :: Traits.Score<'a> => 'a -> i64\nfn f x = Traits.Score.score x\ndef answer :: i64\nfn answer = f (Shapes.Pair { first: 1l, second: 2l })\nanswer()"),
+        ("Main.tz", "def f :: Traits.Score<'a> => 'a -> i64\nfn f x = Traits.Score.score x\ndef answer :: i64\nfn answer = f (Shapes.Pair { first: 1il, second: 2il })\nanswer()"),
         ("Traits.tt", "class Score<'a> { def score :: 'a -> i64 }"),
         (
             "Shapes.tz",

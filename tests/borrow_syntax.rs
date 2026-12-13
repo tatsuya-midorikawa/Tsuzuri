@@ -310,7 +310,7 @@ fn keyword_ref_reborrows_statically_known_references() {
     );
     // A reborrow keeps one level: `ref rr` on `ref ref i64` is `&*rr`, still `ref ref i64`.
     rejects(
-        "let v = 5l\nlet r = ref v\nlet rr = &r\nlet back: ref i64 = ref rr\n0",
+        "let v = 5il\nlet r = ref v\nlet rr = &r\nlet back: ref i64 = ref rr\n0",
         "E1003",
         "expected i64, found ref i64",
     );

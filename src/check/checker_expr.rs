@@ -2290,6 +2290,22 @@ impl<'a> Checker<'a> {
                         TypedExprKind::Rational(Box::new(pair)),
                         Type::Rational(bits),
                     )
+                } else if let Some(Type::FixedPoint(bits, scale)) =
+                    suffix.as_deref().and_then(crate::numeric::primitive)
+                {
+                    let Type::Length(s) = *scale else {
+                        unreachable!("fixed-point literal suffix carries concrete scale")
+                    };
+                    (
+                        TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                            value,
+                            bits,
+                            s,
+                            false,
+                            expression.span,
+                        )?),
+                        Type::FixedPoint(bits, scale),
+                    )
                 } else if suffix.is_none()
                     && let Some(ty @ Type::FixedPoint(bits, scale)) = literal_expected
                 {
@@ -10334,6 +10350,19 @@ impl<'a> Checker<'a> {
                     span,
                 );
             }
+            if let ExprKind::Float(text, Some(suffix)) = &operand.kind
+                && let Some(Type::FixedPoint(bits, scale)) = crate::numeric::primitive(suffix)
+                && let Type::Length(s) = *scale
+            {
+                let scaled = crate::numeric::fixed_point_literal(text, bits, s, true, span)?;
+                return self.finish_expression_with_soft(
+                    TypedExprKind::Int(scaled),
+                    Type::FixedPoint(bits, scale),
+                    expected,
+                    outer_soft,
+                    span,
+                );
+            }
         }
         if operator == UnaryOp::Negate
             && let Some(Type::FixedPoint(bits, scale)) = expected.map(|t| self.inference.resolve(t))
@@ -11486,6 +11515,21 @@ impl<'a> Checker<'a> {
                 let finished = self.finish_expression_with_soft(
                     TypedExprKind::Rational(Box::new(pair)),
                     Type::Rational(bits),
+                    adjusted_expected.as_ref(),
+                    outer_soft,
+                    expression.span,
+                )?;
+                return Ok((finished, parent_sibling_stripped));
+            }
+            if let ExprKind::Float(raw, Some(suffix)) = &operand_ast.kind
+                && let Some(Type::FixedPoint(bits, scale)) = crate::numeric::primitive(suffix)
+                && let Type::Length(s) = *scale
+            {
+                let scaled =
+                    crate::numeric::fixed_point_literal(raw, bits, s, true, expression.span)?;
+                let finished = self.finish_expression_with_soft(
+                    TypedExprKind::Int(scaled),
+                    Type::FixedPoint(bits, scale),
                     adjusted_expected.as_ref(),
                     outer_soft,
                     expression.span,

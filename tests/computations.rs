@@ -286,8 +286,8 @@ fn recognizes_optional_builder_operations_and_try_expressions() {
     }
     // B07: use and use! bind values whose type implements Drop.
     for source in [
-        "Identity { use value = 1l; return value }",
-        "Identity { use! value = 1l; return value }",
+        "Identity { use value = 1il; return value }",
+        "Identity { use! value = 1il; return value }",
     ] {
         let error = analyze_modules(&[("Identity.tc", IDENTITY), ("Main.tz", source)]).unwrap_err();
         assert_eq!(error.code, "E1005", "{source}");

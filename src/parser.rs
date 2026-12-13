@@ -7015,7 +7015,8 @@ impl Parser<'_> {
                     },
                 ] = values.as_slice()
                 {
-                    if crate::numeric::primitive(&name.text).is_some() {
+                    if crate::numeric::primitive(&name.text).is_some_and(|ty| !ty.is_fixed_point())
+                    {
                         return Err(Diagnostic::of(
                             DiagnosticKind::MalformedNewCollection,
                             format!(
@@ -8661,9 +8662,6 @@ impl Parser<'_> {
 
     fn literal(&mut self) -> Result<Expr, Diagnostic> {
         let token = self.take();
-        if matches!(token.kind, TokenKind::Integer(_) | TokenKind::Float(_)) {
-            self.record_short_suffix(token.span);
-        }
         let kind = match &token.kind {
             TokenKind::Integer(text) => {
                 let suffix = crate::numeric::literal_parts(text).1.map(str::to_owned);
@@ -9098,11 +9096,11 @@ mod tests {
     /// arms `(x: i64, d: dyn Format)` comes before the last `:?`, so the one scan of the arm
     /// (`type_test_ahead`) reads both of its annotations (80 probes), and each `own`
     /// before a type is probed once by `own_type_ahead` (41); at the 40th arm, 79 `dyn` types and
-    /// the noncanonical `86uy` are already parsed. The parse itself is unchanged: 80 `dyn` types
+    /// the noncanonical `&i64` are already parsed. The parse itself is unchanged: 80 `dyn` types
     /// and a type test.
     #[test]
     fn probes_carry_no_records() {
-        let mut source = String::from("def small :: u8 = 86uy\n\n");
+        let mut source = String::from("def small :: &i64 -> i64 = \\r -> deref r\n\n");
         for index in 0..40 {
             source.push_str(&format!(
                 "def f{index} :: own (i64 * dyn Format) -> i64 = \\t ->\n    match t with\n    | (x: i64, d: dyn Format) -> x\n\n"

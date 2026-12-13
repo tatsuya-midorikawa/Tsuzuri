@@ -30,7 +30,7 @@ extern \"abs\" def c_abs :: i32 -> i32
 @weak @trusted
 extern \"m17_after_bodyless\" def after_bodyless :: unit -> i32
 
-def main :: unit -> i32 = \\() -> c_abs 0i32
+def main :: unit -> i32 = \\() -> c_abs 0i
 ";
     let module = analyze(ok).expect("valid @weak declarations must check");
     assert!(module.weak_symbols.contains("m17_new_api"));

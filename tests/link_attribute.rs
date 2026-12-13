@@ -28,7 +28,7 @@ extern \"GdiFlush\" def flush_one :: unit -> bool
 @trusted
 extern \"env\" \"GdiSetBatchLimit\" def set_batch :: i32u -> i32u
 
-def main :: unit -> i32 = \\() -> 0i32
+def main :: unit -> i32 = \\() -> 0i
 ";
     let module = analyze(ok).expect("valid @link declarations must pass check");
     assert_eq!(
@@ -331,7 +331,7 @@ extern \"NSApplicationLoad\" def app_load :: unit -> unit
 @trusted @link(framework = \"Foundation\")
 extern \"NSDefaultRunLoopMode\" view def run_loop_mode :: unit -> CFString
 
-def main :: unit -> i32 = \\() -> 0i32
+def main :: unit -> i32 = \\() -> 0i
 ";
     let module = analyze(ok).expect("valid @link(framework = ...) declarations must check");
     assert_eq!(
@@ -502,7 +502,7 @@ fn set(names: Option<&std::collections::BTreeSet<String>>) -> Vec<&str> {
 
 #[test]
 fn extern_class_link_attribute_names_the_class_object() {
-    let source = format!("{LINKED_CLASSES}\ndef main :: unit -> i32 = \\() -> 0i32\n");
+    let source = format!("{LINKED_CLASSES}\ndef main :: unit -> i32 = \\() -> 0i\n");
     let module = analyze(&source).expect("@link before an extern class must check");
     assert_eq!(
         set(module.link_libraries.get("OBJC_CLASS_$_NSObject")),
