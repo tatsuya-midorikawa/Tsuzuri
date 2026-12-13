@@ -1963,3 +1963,149 @@ fn thinlto_adaptive_buckets_are_deterministic_across_thread_counts() {
     );
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// PB43: default `-O3` without `--lto` keeps small programs (`examples/hello`, pruned IR < 192 KiB)
+/// on single-module compilation while automatically selecting deterministic parallel ThinLTO
+/// (`<cache>/units/` + `<cache>/thinlto/`) on 20-module projects (`>= 192 KiB`), and explicit
+/// `--lto full` / `--lto thin` remain honored.
+#[test]
+fn default_o3_selects_single_module_for_hello_and_auto_thinlto_for_medium_projects() {
+    use std::collections::BTreeMap;
+
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let directory = scratch("pb43-auto-thinlto");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+
+    // 1. Small program (`examples/hello`): pruned IR < 192 KiB -> stays single-module (no units).
+    let hello_cache = directory.join("hello-cache");
+    let hello_out = directory.join(format!("hello{ext}"));
+    let hello_build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-O3", "-o"])
+        .arg(&hello_out)
+        .arg(root().join("examples/hello"))
+        .env("TSUZURI_CACHE_DIR", &hello_cache)
+        .env_remove("TSUZURI_CODEGEN_UNITS")
+        .output()
+        .unwrap();
+    assert!(
+        hello_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&hello_build.stderr)
+    );
+    assert!(
+        !hello_cache.join("units").exists(),
+        "small hello program should stay single-module under default -O3"
+    );
+    let hello_run = Command::new(&hello_out).output().unwrap();
+    assert!(hello_run.status.success());
+
+    // 2. 20-module project with pruned IR >= 192 KiB: default `-O3` auto-selects ThinLTO
+    // deterministically across thread counts, while explicit `--lto full` stays single-module.
+    let proj = directory.join("medium");
+    fs::create_dir_all(&proj).unwrap();
+    for idx in 0..20 {
+        let mut body = String::from("record Pair { left: i64, right: i64 }\n");
+        for f in 0..16 {
+            body.push_str(&format!(
+                "private def f{f} :: i64 -> i64 = \\x ->\n    let p = Pair {{ left: x + {}, right: x * {} + {} }}\n    let s = \"m{idx}-{f}-\" + str (p.left + p.right)\n    p.left + (String.len s)\n",
+                idx * 17 + f + 1,
+                (f % 5) + 2,
+                idx + 3
+            ));
+        }
+        body.push_str("def run :: i64 -> i64 = \\seed ->\n    let mut v = seed\n");
+        for f in 0..16 {
+            body.push_str(&format!("    v = f{f} v\n"));
+        }
+        body.push_str("    v\n");
+        fs::write(proj.join(format!("Mod{idx}.tz")), body).unwrap();
+    }
+    let mut main_src = String::from("def main :: unit -> i32 = \\() ->\n    let mut sum = 0\n");
+    for idx in 0..20 {
+        main_src.push_str(&format!("    sum = sum + Mod{idx}.run {idx}\n"));
+    }
+    main_src.push_str("    do! IO.puts sum\n    0\n");
+    fs::write(proj.join("Main.tz"), main_src).unwrap();
+
+    let full_cache = directory.join("full-cache");
+    let full_out = directory.join(format!("medium-full{ext}"));
+    let full_build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-O3", "--lto", "full", "-o"])
+        .arg(&full_out)
+        .arg(&proj)
+        .env("TSUZURI_CACHE_DIR", &full_cache)
+        .env_remove("TSUZURI_CODEGEN_UNITS")
+        .output()
+        .unwrap();
+    assert!(
+        full_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full_build.stderr)
+    );
+    assert!(
+        !full_cache.join("units").exists(),
+        "explicit --lto full must remain single-module"
+    );
+    let expected_stdout =
+        String::from_utf8_lossy(&Command::new(&full_out).output().unwrap().stdout)
+            .trim()
+            .to_owned();
+
+    let run_auto = |label: &str, jobs: &str| -> (BTreeMap<String, String>, String) {
+        let cdir = directory.join(format!("auto-{label}"));
+        let out = directory.join(format!("medium-{label}{ext}"));
+        let res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "-O3", "-o"])
+            .arg(&out)
+            .arg(&proj)
+            .env("TSUZURI_CACHE_DIR", &cdir)
+            .env("TSUZURI_JOBS", jobs)
+            .env("TSUZURI_THREADS", jobs)
+            .env_remove("TSUZURI_CODEGEN_UNITS")
+            .output()
+            .unwrap();
+        assert!(
+            res.status.success(),
+            "auto {label} failed: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let exec = Command::new(&out).output().unwrap();
+        assert!(exec.status.success());
+        let stdout = String::from_utf8_lossy(&exec.stdout).trim().to_owned();
+        let mut units = BTreeMap::new();
+        if let Ok(rd) = fs::read_dir(cdir.join("units")) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let meta_bytes = fs::read(entry.path().join("metadata.json")).unwrap();
+                    let meta: serde_json::Value = serde_json::from_slice(&meta_bytes).unwrap();
+                    let sha = meta["files"]["artifact"]["sha256"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    units.insert(name, sha);
+                }
+            }
+        }
+        (units, stdout)
+    };
+
+    let (units_1, stdout_1) = run_auto("j1", "1");
+    let (units_8, stdout_8) = run_auto("j8", "8");
+    assert_eq!(stdout_1, expected_stdout);
+    assert_eq!(stdout_8, expected_stdout);
+    assert_eq!(
+        units_1, units_8,
+        "auto ThinLTO units must be deterministic across thread counts"
+    );
+    if cfg!(target_os = "macos") || Command::new("ld.lld").arg("--version").output().is_ok() {
+        assert!(
+            !units_1.is_empty(),
+            "medium >=192 KiB -O3 build should auto-select ThinLTO when supported by host linker"
+        );
+    }
+
+    fs::remove_dir_all(directory).unwrap();
+}
