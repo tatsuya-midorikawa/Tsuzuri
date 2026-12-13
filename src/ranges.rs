@@ -785,6 +785,25 @@ impl RangeFacts {
                 });
             }
         }
+        // PR45: a positive floor on a `fixed` local `x <= len(arr)` implies `len(arr) >= min`.
+        let fixed_floors: Vec<(usize, u64)> = self.floors[floors_before..]
+            .iter()
+            .filter(|floor| self.fixed.contains(&floor.base))
+            .filter_map(|floor| {
+                u64::try_from(floor.min)
+                    .ok()
+                    .filter(|&m| m >= 1)
+                    .map(|m| (floor.base, m))
+            })
+            .collect();
+        for (local, min) in fixed_floors {
+            for array in self.upper_bound_arrays(local, false) {
+                let extra = u64::from(self.has_upper_bound(local, &array, true));
+                if let Some(least) = min.checked_add(extra) {
+                    self.min_lengths.push((array, least));
+                }
+            }
+        }
         for (base, array, slack) in unwrapped {
             if assigned.contains(&base) {
                 continue;
@@ -1581,8 +1600,8 @@ fn upper_term(
     }
 }
 
-/// `len(v) >= n`, `len(v) == n`, `len(v) > n` and their mirrors `n <= len(v)`, `n == len(v)`,
-/// `n < len(v)` (PR10): the array, whether the bound is strict, and `n`.
+/// `len(v) >= n`, `len(v) == n`, `len(v) > n`, `len(v) != 0` and their mirrors (PR10, PR45): the
+/// array, whether the bound is strict, and `n`.
 fn length_term<'a>(
     module: &CheckedModule,
     operator: BinaryOp,
@@ -1596,6 +1615,15 @@ fn length_term<'a>(
             Some(array) => return Some((array, false, right)),
             None => (right, false, left),
         },
+        BinaryOp::NotEqual => {
+            if matches!(right.kind, TypedExprKind::Int(0)) {
+                (left, true, right)
+            } else if matches!(left.kind, TypedExprKind::Int(0)) {
+                (right, true, left)
+            } else {
+                return None;
+            }
+        }
         _ => return None,
     };
     Some((length_root(module, length)?, strict, other))
@@ -2895,6 +2923,244 @@ fn vec_clear_mut v i =
                 ("vec_loop", &[true]),
                 ("vec_truncated", &[false]),
                 ("vec_clear_mut", &[false]),
+            ],
+        );
+    }
+
+    #[test]
+    fn monobound_binary_search_proves_mid_and_rejects_unsafe_mutations() {
+        let source = "\
+def locate_style :: ref [i64] -> i64 -> i64
+fn locate_style slice key =
+    let size = slice.length
+    if size == 0 then -1
+    else
+        let mut base = 0
+        let mut rem = size
+        while rem > 1 do
+            let half = rem >>> 1
+            let mid = base + half
+            if !(key < slice[mid]) then base = mid
+            rem = rem - half
+        if slice[base] < key then -1 - (base + 1)
+        elif base == 0 && key < slice[0] then -1
+        else base
+
+def div_two_and_select :: ref [i64] -> i64 -> i64
+fn div_two_and_select slice key =
+    if slice.length != 0 then
+        let mut base = 0
+        let mut rem = slice.length
+        while rem >= 2 do
+            let half = rem / 2
+            let mid = half + base
+            base = if slice[mid] <= key then mid else base
+            rem = rem - half
+        slice[base]
+    else 0
+
+def vec_monobound :: ref Vec<i64> -> i64 -> i64
+fn vec_monobound v key =
+    let size = Vec.len v
+    if size > 0 then
+        let mut base = 0
+        let mut rem = size
+        while rem > 1 do
+            let half = rem >>> 1
+            let mid = base + half
+            if v[mid] <= key then base = mid
+            rem = rem - half
+        v[base]
+    else 0
+
+def unguarded_empty :: ref [i64] -> i64 -> i64
+fn unguarded_empty slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    slice[base]
+
+def mutated_after_loop :: ref [i64] -> i64 -> i64
+fn mutated_after_loop slice key =
+    if slice.length > 0 then
+        let mut base = 0
+        let mut rem = slice.length
+        while rem > 1 do
+            let half = rem >>> 1
+            let mid = base + half
+            if slice[mid] <= key then base = mid
+            rem = rem - half
+        let ok = slice[base]
+        base = base + 1
+        ok + slice[base]
+    else 0
+
+def bad_base_start :: ref [i64] -> i64 -> i64
+fn bad_base_start slice key =
+    if slice.length > 1 then
+        let mut base = 1
+        let mut rem = slice.length
+        while rem > 1 do
+            let half = rem >>> 1
+            let mid = base + half
+            if slice[mid] <= key then base = mid
+            rem = rem - half
+        slice[base]
+    else 0
+
+def bad_rem_start :: ref [i64] -> i64 -> i64
+fn bad_rem_start slice key =
+    let mut base = 0
+    let mut rem = slice.length + 1
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_cond_gt_zero :: ref [i64] -> i64 -> i64
+fn bad_cond_gt_zero slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 0 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_shift_zero :: ref [i64] -> i64 -> i64
+fn bad_shift_zero slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 0
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_base_plus_one :: ref [i64] -> i64 -> i64
+fn bad_base_plus_one slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid + 1
+        rem = rem - half
+    0
+
+def bad_base_else :: ref [i64] -> i64 -> i64
+fn bad_base_else slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid else base = base + 1
+        rem = rem - half
+    0
+
+def bad_base_before_mid :: ref [i64] -> i64 -> i64
+fn bad_base_before_mid slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        base = base + half
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_rem_twice :: ref [i64] -> i64 -> i64
+fn bad_rem_twice slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then base = mid
+        rem = rem + 1
+        rem = rem - half
+    0
+
+def bad_continue_skips_rem :: ref [i64] -> i64 -> i64
+fn bad_continue_skips_rem slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if slice[mid] <= key then
+            base = mid
+            continue
+        rem = rem - half
+    0
+
+def touch :: ref mut i64 -> unit
+fn touch p = { deref p = deref p + 1; }
+
+def bad_lent_base :: ref [i64] -> i64 -> i64
+fn bad_lent_base slice key =
+    let mut base = 0
+    let mut rem = slice.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        touch (ref mut base)
+        if slice[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_mutated_vec :: ref mut Vec<i64> -> i64 -> i64
+fn bad_mutated_vec v key =
+    let mut base = 0
+    let mut rem = Vec.len v
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        Vec.clear_mut v
+        if v[mid] <= key then base = mid
+        rem = rem - half
+    0
+
+def bad_other_slice :: ref [i64] -> ref [i64] -> i64 -> i64
+fn bad_other_slice a b key =
+    let mut base = 0
+    let mut rem = a.length
+    while rem > 1 do
+        let half = rem >>> 1
+        let mid = base + half
+        if b[mid] <= key then base = mid
+        rem = rem - half
+    0";
+        expect_verdicts(
+            source,
+            &[
+                ("locate_style", &[true, true, true]),
+                ("div_two_and_select", &[true, true]),
+                ("vec_monobound", &[true, true]),
+                ("unguarded_empty", &[true, false]),
+                ("mutated_after_loop", &[true, true, false]),
+                ("bad_base_start", &[false, false]),
+                ("bad_rem_start", &[false]),
+                ("bad_cond_gt_zero", &[false]),
+                ("bad_shift_zero", &[false]),
+                ("bad_base_plus_one", &[false]),
+                ("bad_base_else", &[false]),
+                ("bad_base_before_mid", &[false]),
+                ("bad_rem_twice", &[false]),
+                ("bad_continue_skips_rem", &[false]),
+                ("bad_lent_base", &[false]),
+                ("bad_mutated_vec", &[false]),
+                ("bad_other_slice", &[false]),
             ],
         );
     }

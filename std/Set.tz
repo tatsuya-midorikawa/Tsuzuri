@@ -100,40 +100,49 @@ def chunk_count :: ref Set<'key> -> i64 = \set -> chunk_total set
 /// Chunk `index` in key order: `head` for 0, `rest[index - 1]` after it.
 private def chunk_of :: ref Set<'key> -> i64 -> ref Vec<'key> = \set index -> if index == 0 then ref set.head else ref set.rest[index - 1]
 
-/// Where `key` is (caller already verified `Eq.eq key key`). See `Map.locate_checked` for the singleton check invariant.
 @inline
-private def locate_checked :: Ord<'key> => ref Set<'key> -> ref 'key -> (i64 * i64) = \set key ->
-    let total = chunk_total set
-    if total == 0 then (0, -1)
+private def search_slice :: Ord<'key> => i64 -> ref ['key] -> ref 'key -> (i64 * i64) = \chunk slice key ->
+    let size = slice.length
+    if size == 0 then (chunk, -1)
     else
-        if set.length == 1 then assert (Eq.eq (ref set.head[0]) (ref set.head[0]))
-        let mut low = 0
-        let mut high = total - 1
+        let mut base = 0
+        let mut rem = size
+        while rem > 1 do
+            let half = rem >>> 1
+            let mid = base + half
+            if !(Ord.lt key (ref slice[mid])) then base = mid
+            rem = rem - half
+        if Ord.lt (ref slice[base]) key then (chunk, -1 - (base + 1))
+        elif base == 0 && Ord.lt key (ref slice[0]) then (chunk, -1)
+        else (chunk, base)
+
+private def locate_slices :: Ord<'key> => ref ['key] -> ref [Vec<'key>] -> ref 'key -> (i64 * i64) = \head rest key ->
+    let rest_len = rest.length
+    let mut low = 0
+    if rest_len > 0 then
+        let mut high = rest_len
         while low < high do
             let middle = low + ((high - low) >>> 1)
-            let chunk = chunk_of set middle
-            let last = Vec.len chunk - 1
-            if Ord.lt (ref chunk[last]) key then low = middle + 1 else high = middle
-        let slice = Vec.as_slice (chunk_of set low)
-        let size = slice.length
-        if size == 0 then (low, -1)
-        else
-            let mut base = 0
-            let mut rem = size
-            while rem > 1 do
-                let half = rem >>> 1
-                let mid = base + half
-                if !(Ord.lt key (ref slice[mid])) then base = mid
-                rem = rem - half
-            if Ord.lt (ref slice[base]) key then (low, -1 - (base + 1))
-            elif base == 0 && Ord.lt key (ref slice[0]) then (low, -1)
-            else (low, base)
+            let chunk = if middle == 0 then head else Vec.as_slice (ref rest[middle - 1])
+            if Ord.lt (ref chunk[chunk.length - 1]) key then low = middle + 1 else high = middle
+    let target = if low == 0 then head else Vec.as_slice (ref rest[low - 1])
+    search_slice low target key
+
+/// Where `key` is (caller already verified `Eq.eq key key` and any singleton stored key).
+@inline
+private def locate_checked :: Ord<'key> => ref Set<'key> -> ref 'key -> (i64 * i64) = \set key ->
+    if set.length == 0 then (0, -1)
+    else locate_slices (Vec.as_slice (ref set.head)) (Vec.as_slice (ref set.rest)) key
 
 /// Where `key` is: `(chunk, offset)` when the set has it, and `(chunk, -1 - offset)` when it has not, where `offset` is the place in `chunk`
 /// where it would go. The chunk is the first one whose last key is not less than `key`, or the last chunk. An empty set gives `(0, -1)`.
+@inline
 private def locate :: Ord<'key> => ref Set<'key> -> ref 'key -> (i64 * i64) = \set key ->
     assert (Eq.eq key key)
-    locate_checked set key
+    if set.length == 0 then (0, -1)
+    else
+        if set.length == 1 then assert (Eq.eq (ref set.head[0]) (ref set.head[0]))
+        locate_slices (Vec.as_slice (ref set.head)) (Vec.as_slice (ref set.rest)) key
 
 /// Whether the set has `key`.
 ///
@@ -183,12 +192,15 @@ private def add_key :: own Set<'key> -> i64 -> i64 -> own 'key -> Set<'key> = \s
                         Set { head: restored.head, rest: insert_at restored.rest chunk (insert_at right (offset - middle) key), length: count + 1 }
 
 /// Whether `key` is greater than every key of the set, which makes an insertion an append.
+@inline
 private def beyond_last :: Ord<'key> => ref Set<'key> -> ref 'key -> bool = \set key ->
     assert (Eq.eq key key)
     if set.length == 0 then false
     else
-        let keys = chunk_of set (chunk_total set - 1)
-        let last = Vec.len keys - 1
+        let head = Vec.as_slice (ref set.head)
+        let rest = Vec.as_slice (ref set.rest)
+        let keys = if rest.length == 0 then head else Vec.as_slice (ref rest[rest.length - 1])
+        let last = keys.length - 1
         if set.length == 1 then assert (Eq.eq (ref keys[last]) (ref keys[last]))
         Ord.lt (ref keys[last]) key
 
@@ -199,6 +211,7 @@ private def beyond_last :: Ord<'key> => ref Set<'key> -> ref 'key -> bool = \set
 /// ```tsuzuri run=[1,%203]
 /// Set.empty() |> Set.insert 3 |> Set.insert 1 |> Set.insert 3 |> Set.to_array
 /// ```
+@inline
 def insert :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
     if beyond_last (ref set) (ref key) then
         let chunk = chunk_total (ref set) - 1

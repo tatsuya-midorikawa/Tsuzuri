@@ -269,6 +269,15 @@ test "Set.singleton NaN traps on contains" =
     let nan = 0.0 / 0.0
     let s = Set.singleton nan
     let _ = Set.contains 1.0 (ref s)
+
+test "Map.change NaN traps on empty map" =
+    let nan = 0.0 / 0.0
+    let empty: Map<f64, i64> = Map.empty()
+    let _ = Map.change nan (\_ -> Maybe.None) empty
+
+test "Map.singleton NaN traps on change" =
+    let nan = 0.0 / 0.0
+    let _ = Map.singleton nan 1 |> Map.change 2.0 (\prev -> prev)
 "#;
     let nan_module =
         analyze(nan_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -283,12 +292,111 @@ test "Set.singleton NaN traps on contains" =
                 },
             )
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
-            assert_eq!(report.results.len(), 6);
+            assert_eq!(report.results.len(), 8);
             for result in &report.results {
                 assert!(
                     result.failure.is_some(),
                     "{target:?} -O{optimization} {} should have trapped on NaN",
                     result.case.name
+                );
+            }
+        }
+    }
+}
+
+/// PR45: `Map.search_slice` and `Set.search_slice` monobound binary search loops are proved
+/// bounds-check-free by `ranges.rs`, and `Map.change` performs single-lookup insert/update/remove
+/// with zero allocations on existing `Copy` entries and works with borrowed values.
+#[test]
+fn map_change_and_branchless_binary_search_preserve_semantics_without_slice_traps() {
+    let source = r#"export def probe_ir :: i64 -> i64
+fn probe_ir key =
+    let map = Map.empty() |> Map.change key (\prev -> Maybe.Some (Maybe.or 0 prev + 1))
+    let set = Set.empty() |> Set.insert key
+    Maybe.or 0 (Map.get key (ref map)) + (if Set.contains key (ref set) then 1 else 0)
+
+test "Map.change inserts updates removes and allocates nothing on in-place update" =
+    let bump = \prev -> Maybe.Some (Maybe.or 0 prev + 1)
+    let mut map: Map<i64, i64> = Map.empty()
+    map = Map.change 10 (\_ -> Maybe.None) map
+    let empty_ok = Map.is_empty (ref map)
+    for i in 0i64 ..< 600 do
+        let k = (i * 353) % 600
+        map = Map.change k bump map
+    let start = Alloc.snapshot ()
+    for i in 0i64 ..< 600 do
+        let k = (i * 197) % 600
+        map = Map.change k (\prev -> Maybe.Some (Maybe.or 0 prev + 10)) map
+    let used = Alloc.since start
+    let inplace_ok = used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Maybe.get (Map.get 599 (ref map)) == 11
+    // No-op on missing keys (> max and interior) leaves length and invariants intact.
+    map = Map.change 9999 (\_ -> Maybe.None) map
+    map = Map.change (-5) (\_ -> Maybe.None) map
+    let noop_ok = Map.len (ref map) == 600 && Map.invariants_hold (ref map)
+    let mut set: Set<i64> = Set.empty()
+    for i in 0i64 ..< 600 do
+        set = Set.insert ((i * 251) % 600) set
+    let set_ok = Set.len (ref set) == 600 && Set.contains 0 (ref set) && Set.contains 599 (ref set) && !(Set.contains 600 (ref set))
+    Test.is_true (empty_ok && inplace_ok && noop_ok && set_ok)
+
+test "Map.change works with owned string keys tuple values and signed zero keys" =
+    let words = Map.empty() |> Map.change "tea" (\_ -> Maybe.Some (3, 30)) |> Map.change "tea" (\prev ->
+        match prev with
+        | Maybe.Some (c, s) -> Maybe.Some (c + 1, s + 10)
+        | Maybe.None -> Maybe.None)
+    let (cnt, sum) = Maybe.get (Map.get "tea" (ref words))
+    let words_ok = cnt == 4 && sum == 40
+    let z = Map.singleton (-0.0) 1 |> Map.change 0.0 (\prev -> Maybe.Some (Maybe.or 0 prev + 1))
+    let keys = Map.keys (ref z)
+    let sign_ok = Maybe.get (Map.get 0.0 (ref z)) == 2 && (1.0 / keys[0]) < 0.0
+    Test.is_true (words_ok && sign_ok)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let mut checked_map_slice = false;
+        let mut checked_set_slice = false;
+        if let Some(pos) = ir.find("define internal fastcc ") {
+            for block in ir[pos..].split("define internal fastcc ").skip(1) {
+                let header = block.lines().next().unwrap_or("");
+                let is_map = header.contains("@tz.fn.Map.search_slice.");
+                let is_set = header.contains("@tz.fn.Set.search_slice.");
+                if is_map || is_set {
+                    let body = block.split("\n}\n").next().unwrap();
+                    assert!(
+                        !body.contains("@llvm.trap("),
+                        "search_slice must have zero bounds-check traps (wasm={wasm}):\n{body}"
+                    );
+                    checked_map_slice |= is_map;
+                    checked_set_slice |= is_set;
+                }
+            }
+        }
+        assert!(
+            checked_map_slice && checked_set_slice,
+            "expected both Map.search_slice and Set.search_slice in IR (wasm={wasm})"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
                 );
             }
         }
