@@ -2452,3 +2452,236 @@ test "utf8string concat_length exceeding WASM counting-allocator header budget t
         );
     }
 }
+
+#[test]
+fn pr44_zero_copy_split_loop_swar_parse_and_concat2_compare() {
+    let source = r#"
+def p_u64 :: ref string -> Maybe<i64u> = \s -> Parse.parse s
+def p_i64 :: ref string -> Maybe<i64> = \s -> Parse.parse s
+def p_i8 :: ref string -> Maybe<i8> = \s -> Parse.parse s
+
+def parse_u64 :: ref string -> i64u
+fn parse_u64 text = Maybe.get (p_u64 text)
+
+def make_repeated :: own i64 -> ref string -> string
+fn make_repeated count unit =
+    String.repeat count unit
+
+def utf16_compare_kernel :: own string -> own i64 -> (i64 * i64 * i64)
+fn utf16_compare_kernel text seed =
+    let s0 = Alloc.snapshot ()
+    let left = strdup ref text + (if (seed & 2) == 0 then "a" else "b")
+    let right = text + (if (seed & 4) == 0 then "a" else "b")
+    let code = if left == right then 1 elif left < right then 2 else 4
+    let len_sum = left.length + String.len (ref right)
+    let used = Alloc.since s0
+    (code * 1000000 + len_sum, used.allocs, used.bytes)
+
+test "1. zero-copy String.split for-loop matches stdlib across empty, SIMD, break/continue, and UTF-16 fallback" =
+    // Exact format_join pattern with >15B 20-digit integers: 0 allocations during split + SWAR parse!
+    let parts = new [string](64, \i -> str (10000000000000000000i64u + (i as i64u) * 1234567890123i64u))
+    let sep = ","
+    let csv = String.join (ref sep) (ref parts)
+    let mut expected_sum = 0i64u
+    for i in 0i64 ..< 64 do
+        expected_sum = expected_sum + (10000000000000000000i64u + (i as i64u) * 1234567890123i64u)
+
+    let s0 = Alloc.snapshot ()
+    let fields = String.split (ref sep) (ref csv)
+    let mut total = 0i64u
+    for field in fields do total = total + parse_u64 (ref field)
+    let mut inline_total = 0i64u
+    for field in String.split "," (ref csv) do inline_total = inline_total + parse_u64 (ref field)
+    let mut piped_total = 0i64u
+    for field in ((ref csv) |> String.split (ref sep)) do piped_total = piped_total + parse_u64 (ref field)
+    let used = Alloc.since s0
+    let _keep_csv = csv.length
+    Test.equal (ref expected_sum) (ref total)
+    Test.equal (ref expected_sum) (ref inline_total)
+    Test.equal (ref expected_sum) (ref piped_total)
+    Test.equal (ref 0i64) (ref used.allocs)
+    Test.equal (ref 0i64) (ref used.bytes)
+
+    // Edge cases: "", ",", ",a,,bc,", SSO <=15B, 16/17/32/65B SIMD boundaries, break & continue
+    let s1 = Alloc.snapshot ()
+    let mut empty_cnt = 0i64
+    let mut empty_len = 0i64
+    for tok in String.split "," "" do
+        empty_cnt = empty_cnt + 1
+        empty_len = empty_len + tok.length
+    let mut comma_cnt = 0i64
+    for tok in String.split "," "," do
+        if tok == "" then comma_cnt = comma_cnt + 1
+    let mut edge_acc = 0i64
+    for tok in String.split "," ",a,,bc,0123456789abcdef_tail," do
+        if tok.length == 0 then continue
+        edge_acc = edge_acc * 100 + tok.length
+        if tok.length > 10 then break
+    let used_edge = Alloc.since s1
+    Test.equal (ref 1i64) (ref empty_cnt)
+    Test.equal (ref 0i64) (ref empty_len)
+    Test.equal (ref 2i64) (ref comma_cnt)
+    Test.equal (ref 10221i64) (ref edge_acc)
+    Test.equal (ref 0i64) (ref used_edge.allocs)
+
+    // Fallbacks: empty separator "", multi-char separator "--", UTF-16 text, UTF-16 separator (balanced allocs == frees)
+    let run_fallbacks = \() ->
+        let mut c0 = 0i64
+        for _t in String.split "" "" do c0 = c0 + 1
+        let mut c1 = 0i64
+        for t in String.split "" "ab\u3042" do c1 = c1 * 10 + t.length
+        let mut c2 = 0i64
+        for t in String.split "--" "aa--bbb----c" do c2 = c2 * 10 + t.length
+        let mut c3 = 0i64
+        for t in String.split "," "x,\u3042,\uD83D\uDE00,yz" do c3 = c3 * 10 + t.length
+        let mut c4 = 0i64
+        for t in String.split "\u3001" "\u3042\u3001\u3044\u3046\u3001" do c4 = c4 * 10 + t.length
+        c0 * 100000 + c1 * 100 + c2 + c3 + c4
+    let (fb_stats, fb_val) = Alloc.measure run_fallbacks
+    Test.equal (ref fb_stats.allocs) (ref fb_stats.frees)
+    Test.equal (ref (0 + 111 * 100 + 2301 + 1122 + 120)) (ref fb_val)
+
+test "2. 8-digit SWAR base-10 Latin-1 integer parse across all widths, signs, underscores, and overflow edges" =
+    let none_u64: Maybe<i64u> = Maybe.None
+    let none_i64: Maybe<i64> = Maybe.None
+    let none_i8: Maybe<i8> = Maybe.None
+    Test.equal (ref (Maybe.Some 0i64u)) (ref (p_u64 "0"))
+    Test.equal (ref (Maybe.Some 12345678i64u)) (ref (p_u64 "12345678"))
+    Test.equal (ref (Maybe.Some 123456789i64u)) (ref (p_u64 "123456789"))
+    Test.equal (ref (Maybe.Some 1234567890123456i64u)) (ref (p_u64 "1234567890123456"))
+    Test.equal (ref (Maybe.Some 1234567890123456789i64u)) (ref (p_u64 "1234567890123456789"))
+    Test.equal (ref (Maybe.Some 18446744073709551615i64u)) (ref (p_u64 "18446744073709551615"))
+    Test.equal (ref none_u64) (ref (p_u64 "18446744073709551616"))
+    Test.equal (ref none_u64) (ref (p_u64 "99999999999999999999"))
+    Test.equal (ref (Maybe.Some 9223372036854775807i64)) (ref (p_i64 "9223372036854775807"))
+    Test.equal (ref (Maybe.Some (-9223372036854775807i64 - 1))) (ref (p_i64 "-9223372036854775808"))
+    Test.equal (ref none_i64) (ref (p_i64 "9223372036854775808"))
+    Test.equal (ref none_i64) (ref (p_i64 "-9223372036854775809"))
+    Test.equal (ref (Maybe.Some 123456789i64)) (ref (p_i64 "12345678_9"))
+    Test.equal (ref (Maybe.Some (-123456789012i64))) (ref (p_i64 "-12_345_678_9012"))
+    Test.equal (ref none_i64) (ref (p_i64 "_12345678"))
+    Test.equal (ref none_i64) (ref (p_i64 "12345678_"))
+    Test.equal (ref none_i64) (ref (p_i64 "1234__5678"))
+    Test.equal (ref none_i64) (ref (p_i64 "1234567\u00b0"))
+    Test.equal (ref none_i64) (ref (p_i64 "\u00f01234567"))
+    Test.equal (ref (Maybe.Some 255i64)) (ref (p_i64 "0xff"))
+    Test.equal (ref (Maybe.Some (-10i64))) (ref (p_i64 "-0b1010"))
+    Test.equal (ref (Maybe.Some 127i8)) (ref (p_i8 "00000127"))
+    Test.equal (ref (Maybe.Some (-128i8))) (ref (p_i8 "-00000128"))
+    Test.equal (ref none_i8) (ref (p_i8 "00000128"))
+    Test.equal (ref none_i8) (ref (p_i8 "99999999"))
+
+test "3. zero-allocation 2-segment temporary string concatenation comparisons (Latin-1 and UTF-16)" =
+    let lat_big = make_repeated 250 (ref "01234567")
+    let u16_big = make_repeated 250 (ref "\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f")
+    let (r_eq, a_eq, b_eq) = utf16_compare_kernel (strdup (ref u16_big)) 0
+    let (r_lt, a_lt, b_lt) = utf16_compare_kernel u16_big 4
+    let (r_gt, a_gt, b_gt) = utf16_compare_kernel lat_big 2
+    Test.equal (ref (1 * 1000000 + 4002)) (ref r_eq)
+    Test.equal (ref (2 * 1000000 + 4002)) (ref r_lt)
+    Test.equal (ref (4 * 1000000 + 4002)) (ref r_gt)
+    Test.equal (ref 0i64) (ref (a_eq + a_lt + a_gt))
+    Test.equal (ref 0i64) (ref (b_eq + b_lt + b_gt))
+
+    // Cross-boundary and mixed Latin-1/UTF-16 2-segment comparisons with 0 heap allocations
+    let p_a = "0123456789abcdef_ab"
+    let p_b = "cdef_0123456789abcdef"
+    let q_a = "0123456789abcdef_abcd"
+    let q_b = "ef_0123456789abcdef"
+    let u_tail = "z\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f"
+    let u_only = "\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f"
+    let p_az = "0123456789abcdef_abz"
+    let s0 = Alloc.snapshot ()
+    let cross_eq = ((ref p_a) + (ref p_b)) == ((ref q_a) + (ref q_b))
+    let cross_ne = ((ref p_a) + (ref p_b)) != ((ref q_a) + "ef_0123456789abcdeg")
+    let cross_lt = ((ref p_a) + (ref p_b)) < ((ref q_a) + "ef_0123456789abcdeg")
+    let cross_le = ((ref p_a) + (ref p_b)) <= ((ref q_a) + (ref q_b))
+    let cross_gt = ((ref q_a) + "gz") > ((ref p_a) + (ref p_b))
+    let cross_ge = ((ref p_az) + (ref u_only)) >= ((ref p_a) + (ref u_tail))
+    let mixed_eq = ((ref p_az) + (ref u_only)) == ((ref p_a) + (ref u_tail))
+    let one_side = ((ref p_a) + "!") > p_a
+    let used_cmp = Alloc.since s0
+    let _keep = p_a.length + p_b.length + q_a.length + q_b.length + u_tail.length + u_only.length + p_az.length
+    Test.is_true (cross_eq && cross_ne && cross_lt && cross_le && cross_gt && cross_ge && mixed_eq && one_side)
+    Test.equal (ref 0i64) (ref used_cmp.allocs)
+    Test.equal (ref 0i64) (ref used_cmp.bytes)
+
+    // PR #312 review regressions:
+    // (a) `(ref joined).length` on a virtualized concat reads `total_len` rather than an empty slot
+    let vc_base = make_repeated 4 (ref "01234567")
+    let vc_joined = (ref vc_base) + "!"
+    let vc_ok = vc_joined == "01234567012345670123456701234567!"
+    let vc_ref_len = (ref vc_joined).length
+    Test.is_true vc_ok
+    Test.equal (ref 33i64) (ref vc_ref_len)
+
+    // (b) Escaping `ref field` out of a `String.split` loop falls back to owning split (no dangling slice)
+    let big_csv = "0123456789abcdef_first,0123456789abcdef_second"
+    let first_tok = ""
+    let mut saved: ref string = ref first_tok
+    let split_escaped = String.split "," (ref big_csv)
+    for field in split_escaped do
+        if saved.length == 0 then saved = ref field
+    Test.is_true (deref saved == "0123456789abcdef_first")
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Verify WASM F11 linear-memory ceiling trap is preserved on virtualized 2-segment concat compare.
+    let wasm_trap_source = r#"def make_ascii :: own i64 -> string = \count ->
+    let mut chunk = "x"
+    let mut rem = count
+    let mut out = ""
+    while rem > 0 do
+        if (rem & 1) != 0 then out = out + (ref chunk)
+        rem = rem / 2
+        if rem > 0 then chunk = (ref chunk) + (ref chunk)
+    out
+
+test "concat2 comparison exceeding WASM 16 MiB limit still traps (F11)" =
+    let a = make_ascii 4194298
+    let b = make_ascii 4194298
+    let same = ((ref a) + (ref b)) == ""
+    Test.is_true (!same)
+"#;
+    let wasm_trap_mod =
+        analyze(wasm_trap_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &wasm_trap_mod,
+            &TestOptions {
+                target: Target::Wasm32,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Wasm32 -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_some(),
+            "Wasm32 -O{optimization} must trap when virtual concat exceeds WASM heap limit"
+        );
+    }
+}

@@ -70,8 +70,9 @@ const STRING_DROPPED: &[&str] = &["tz.string.from_ascii"];
 const DISPLAY_TAKEN: &[&str] = &["tz.display.join", "tz.display.quote"];
 const CHARACTER_TAKEN: &[&str] = &["tz.character.display", "tz.character.parse"];
 const INTEGER_TAKEN: &[&str] = &["tz.integer.parse", "tz.integer.parse128"];
-/// The integer parsers that get a copy that reads Latin-1 bytes, in the order that the copies are written.
-const INTEGER_COPIED: &[&str] = &["tz.integer.scan", "tz.integer.parse", "tz.integer.parse128"];
+/// The integer parsers that get a mechanical byte-reading copy (`tz.integer.parse.latin1` lives in
+/// `integer_compact.ll` with the PR44 8-digit SWAR base-10 fast path).
+const INTEGER_COPIED: &[&str] = &["tz.integer.scan", "tz.integer.parse128"];
 
 /// `@tz.string.latin1_fits`, which `allocate_latin1` and the Latin-1 `append` call before they ask the heap
 /// for a block. Where the heap refuses a block above a limit (WebAssembly, whose heap is part of the module),
@@ -245,6 +246,235 @@ entry:
 }
 ";
 
+/// PR44: zero-allocation 2-segment concatenation comparison (`(a0 + a1) == (b0 + b1)` and
+/// `(a0 + a1) <=> (b0 + b1)`), with $O(1)$ length-mismatch and shared-buffer-pointer fast paths
+/// plus 3-piece non-owning subview delegation to `@tz.string.equal` / `@tz.string.compare`.
+const CONCAT_COMPARE_LAYER: &str = "\
+define internal %tz.string @tz.string.subview(ptr %data, i1 %latin1, i64 %start, i64 %len) nounwind alwaysinline {
+entry:
+  %empty = icmp eq i64 %len, 0
+  br i1 %empty, label %zero, label %nonempty
+zero:
+  ret %tz.string zeroinitializer
+nonempty:
+  br i1 %latin1, label %lat, label %u16
+lat:
+  %lp = getelementptr inbounds i8, ptr %data, i64 %start
+  %lw = or i64 %len, 4611686018427387904
+  %la = insertvalue %tz.string zeroinitializer, ptr %lp, 0
+  %lb = insertvalue %tz.string %la, i64 %lw, 1
+  ret %tz.string %lb
+u16:
+  %up = getelementptr inbounds i16, ptr %data, i64 %start
+  %ua = insertvalue %tz.string zeroinitializer, ptr %up, 0
+  %ub = insertvalue %tz.string %ua, i64 %len, 1
+  ret %tz.string %ub
+}
+
+define internal i1 @tz.string.equal_concat2(ptr %a0_slot, ptr %a1_slot, ptr %b0_slot, ptr %b1_slot) nounwind {
+entry:
+  %a0 = load %tz.string, ptr %a0_slot, align 8
+  %a1 = load %tz.string, ptr %a1_slot, align 8
+  %b0 = load %tz.string, ptr %b0_slot, align 8
+  %b1 = load %tz.string, ptr %b1_slot, align 8
+  %a0_raw = extractvalue %tz.string %a0, 0
+  %a0w = extractvalue %tz.string %a0, 1
+  %a1_raw = extractvalue %tz.string %a1, 0
+  %a1w = extractvalue %tz.string %a1, 1
+  %b0_raw = extractvalue %tz.string %b0, 0
+  %b0w = extractvalue %tz.string %b0, 1
+  %b1_raw = extractvalue %tz.string %b1, 0
+  %b1w = extractvalue %tz.string %b1, 1
+  %a0n = call i64 @tz.string.word_count(i64 %a0w)
+  %a1n = call i64 @tz.string.word_count(i64 %a1w)
+  %b0n = call i64 @tz.string.word_count(i64 %b0w)
+  %b1n = call i64 @tz.string.word_count(i64 %b1w)
+  %an = add i64 %a0n, %a1n
+  %bn = add i64 %b0n, %b1n
+  %same_len = icmp eq i64 %an, %bn
+  br i1 %same_len, label %check_prefix, label %ret_false
+ret_false:
+  ret i1 false
+check_prefix:
+  %a0_inl_b = and i64 %a0w, 2305843009213693952
+  %a0_not_inl = icmp eq i64 %a0_inl_b, 0
+  %same_w0 = icmp eq i64 %a0w, %b0w
+  %same_p0 = icmp eq ptr %a0_raw, %b0_raw
+  %same_01 = and i1 %a0_not_inl, %same_w0
+  %same_seg0 = and i1 %same_01, %same_p0
+  br i1 %same_seg0, label %eq_tail, label %check_suffix
+eq_tail:
+  %tail_res = call i1 @tz.string.equal(%tz.string %a1, %tz.string %b1)
+  ret i1 %tail_res
+check_suffix:
+  %a1_inl_b = and i64 %a1w, 2305843009213693952
+  %a1_not_inl = icmp eq i64 %a1_inl_b, 0
+  %same_w1 = icmp eq i64 %a1w, %b1w
+  %same_p1 = icmp eq ptr %a1_raw, %b1_raw
+  %same_11 = and i1 %a1_not_inl, %same_w1
+  %same_seg1 = and i1 %same_11, %same_p1
+  br i1 %same_seg1, label %eq_head, label %pieces
+eq_head:
+  %head_res = call i1 @tz.string.equal(%tz.string %a0, %tz.string %b0)
+  ret i1 %head_res
+pieces:
+  %a0_is_inl = icmp ne i64 %a0_inl_b, 0
+  %a0d = select i1 %a0_is_inl, ptr %a0_slot, ptr %a0_raw
+  %a1_is_inl = icmp ne i64 %a1_inl_b, 0
+  %a1d = select i1 %a1_is_inl, ptr %a1_slot, ptr %a1_raw
+  %b0_inl_b = and i64 %b0w, 2305843009213693952
+  %b0_is_inl = icmp ne i64 %b0_inl_b, 0
+  %b0d = select i1 %b0_is_inl, ptr %b0_slot, ptr %b0_raw
+  %b1_inl_b = and i64 %b1w, 2305843009213693952
+  %b1_is_inl = icmp ne i64 %b1_inl_b, 0
+  %b1d = select i1 %b1_is_inl, ptr %b1_slot, ptr %b1_raw
+  %a0_lat_b = and i64 %a0w, 4611686018427387904
+  %a0_lat = icmp ne i64 %a0_lat_b, 0
+  %a1_lat_b = and i64 %a1w, 4611686018427387904
+  %a1_lat = icmp ne i64 %a1_lat_b, 0
+  %b0_lat_b = and i64 %b0w, 4611686018427387904
+  %b0_lat = icmp ne i64 %b0_lat_b, 0
+  %b1_lat_b = and i64 %b1w, 4611686018427387904
+  %b1_lat = icmp ne i64 %b1_lat_b, 0
+  %a0_ge = icmp uge i64 %a0n, %b0n
+  br i1 %a0_ge, label %left_longer, label %right_longer
+left_longer:
+  %ll_sa0 = call %tz.string @tz.string.subview(ptr %a0d, i1 %a0_lat, i64 0, i64 %b0n)
+  %ll_eq1 = call i1 @tz.string.equal(%tz.string %ll_sa0, %tz.string %b0)
+  br i1 %ll_eq1, label %ll_mid, label %ret_false
+ll_mid:
+  %ll_m = sub i64 %a0n, %b0n
+  %ll_sam = call %tz.string @tz.string.subview(ptr %a0d, i1 %a0_lat, i64 %b0n, i64 %ll_m)
+  %ll_sbm = call %tz.string @tz.string.subview(ptr %b1d, i1 %b1_lat, i64 0, i64 %ll_m)
+  %ll_eq2 = call i1 @tz.string.equal(%tz.string %ll_sam, %tz.string %ll_sbm)
+  br i1 %ll_eq2, label %ll_end, label %ret_false
+ll_end:
+  %ll_sbt = call %tz.string @tz.string.subview(ptr %b1d, i1 %b1_lat, i64 %ll_m, i64 %a1n)
+  %ll_eq3 = call i1 @tz.string.equal(%tz.string %a1, %tz.string %ll_sbt)
+  ret i1 %ll_eq3
+right_longer:
+  %rl_sb0 = call %tz.string @tz.string.subview(ptr %b0d, i1 %b0_lat, i64 0, i64 %a0n)
+  %rl_eq1 = call i1 @tz.string.equal(%tz.string %a0, %tz.string %rl_sb0)
+  br i1 %rl_eq1, label %rl_mid, label %ret_false
+rl_mid:
+  %rl_m = sub i64 %b0n, %a0n
+  %rl_sam = call %tz.string @tz.string.subview(ptr %a1d, i1 %a1_lat, i64 0, i64 %rl_m)
+  %rl_sbm = call %tz.string @tz.string.subview(ptr %b0d, i1 %b0_lat, i64 %a0n, i64 %rl_m)
+  %rl_eq2 = call i1 @tz.string.equal(%tz.string %rl_sam, %tz.string %rl_sbm)
+  br i1 %rl_eq2, label %rl_end, label %ret_false
+rl_end:
+  %rl_sat = call %tz.string @tz.string.subview(ptr %a1d, i1 %a1_lat, i64 %rl_m, i64 %b1n)
+  %rl_eq3 = call i1 @tz.string.equal(%tz.string %rl_sat, %tz.string %b1)
+  ret i1 %rl_eq3
+}
+
+define internal i32 @tz.string.compare_concat2(ptr %a0_slot, ptr %a1_slot, ptr %b0_slot, ptr %b1_slot) nounwind {
+entry:
+  %a0 = load %tz.string, ptr %a0_slot, align 8
+  %a1 = load %tz.string, ptr %a1_slot, align 8
+  %b0 = load %tz.string, ptr %b0_slot, align 8
+  %b1 = load %tz.string, ptr %b1_slot, align 8
+  %a0_raw = extractvalue %tz.string %a0, 0
+  %a0w = extractvalue %tz.string %a0, 1
+  %a1_raw = extractvalue %tz.string %a1, 0
+  %a1w = extractvalue %tz.string %a1, 1
+  %b0_raw = extractvalue %tz.string %b0, 0
+  %b0w = extractvalue %tz.string %b0, 1
+  %b1_raw = extractvalue %tz.string %b1, 0
+  %b1w = extractvalue %tz.string %b1, 1
+  %a0_inl_b = and i64 %a0w, 2305843009213693952
+  %a0_not_inl = icmp eq i64 %a0_inl_b, 0
+  %same_w0 = icmp eq i64 %a0w, %b0w
+  %same_p0 = icmp eq ptr %a0_raw, %b0_raw
+  %same_01 = and i1 %a0_not_inl, %same_w0
+  %same_seg0 = and i1 %same_01, %same_p0
+  br i1 %same_seg0, label %cmp_tail, label %pieces
+cmp_tail:
+  %tail_ord = call i32 @tz.string.compare(%tz.string %a1, %tz.string %b1)
+  ret i32 %tail_ord
+pieces:
+  %a0n = call i64 @tz.string.word_count(i64 %a0w)
+  %a1n = call i64 @tz.string.word_count(i64 %a1w)
+  %b0n = call i64 @tz.string.word_count(i64 %b0w)
+  %b1n = call i64 @tz.string.word_count(i64 %b1w)
+  %a0_is_inl = icmp ne i64 %a0_inl_b, 0
+  %a0d = select i1 %a0_is_inl, ptr %a0_slot, ptr %a0_raw
+  %a1_inl_b = and i64 %a1w, 2305843009213693952
+  %a1_is_inl = icmp ne i64 %a1_inl_b, 0
+  %a1d = select i1 %a1_is_inl, ptr %a1_slot, ptr %a1_raw
+  %b0_inl_b = and i64 %b0w, 2305843009213693952
+  %b0_is_inl = icmp ne i64 %b0_inl_b, 0
+  %b0d = select i1 %b0_is_inl, ptr %b0_slot, ptr %b0_raw
+  %b1_inl_b = and i64 %b1w, 2305843009213693952
+  %b1_is_inl = icmp ne i64 %b1_inl_b, 0
+  %b1d = select i1 %b1_is_inl, ptr %b1_slot, ptr %b1_raw
+  %a0_lat_b = and i64 %a0w, 4611686018427387904
+  %a0_lat = icmp ne i64 %a0_lat_b, 0
+  %a1_lat_b = and i64 %a1w, 4611686018427387904
+  %a1_lat = icmp ne i64 %a1_lat_b, 0
+  %b0_lat_b = and i64 %b0w, 4611686018427387904
+  %b0_lat = icmp ne i64 %b0_lat_b, 0
+  %b1_lat_b = and i64 %b1w, 4611686018427387904
+  %b1_lat = icmp ne i64 %b1_lat_b, 0
+  %a0_ge = icmp uge i64 %a0n, %b0n
+  br i1 %a0_ge, label %left_longer, label %right_longer
+left_longer:
+  %ll_sa0 = call %tz.string @tz.string.subview(ptr %a0d, i1 %a0_lat, i64 0, i64 %b0n)
+  %ll_c1 = call i32 @tz.string.compare(%tz.string %ll_sa0, %tz.string %b0)
+  %ll_z1 = icmp eq i32 %ll_c1, 0
+  br i1 %ll_z1, label %ll_mid, label %ll_r1
+ll_r1:
+  ret i32 %ll_c1
+ll_mid:
+  %ll_rem = sub i64 %a0n, %b0n
+  %ll_short_b = icmp ult i64 %b1n, %ll_rem
+  %ll_m = select i1 %ll_short_b, i64 %b1n, i64 %ll_rem
+  %ll_sam = call %tz.string @tz.string.subview(ptr %a0d, i1 %a0_lat, i64 %b0n, i64 %ll_m)
+  %ll_sbm = call %tz.string @tz.string.subview(ptr %b1d, i1 %b1_lat, i64 0, i64 %ll_m)
+  %ll_c2 = call i32 @tz.string.compare(%tz.string %ll_sam, %tz.string %ll_sbm)
+  %ll_z2 = icmp eq i32 %ll_c2, 0
+  br i1 %ll_z2, label %ll_after_mid, label %ll_r2
+ll_r2:
+  ret i32 %ll_c2
+ll_after_mid:
+  br i1 %ll_short_b, label %ret_pos1, label %ll_end
+ret_pos1:
+  ret i32 1
+ll_end:
+  %ll_b1_rem = sub i64 %b1n, %ll_m
+  %ll_sbt = call %tz.string @tz.string.subview(ptr %b1d, i1 %b1_lat, i64 %ll_m, i64 %ll_b1_rem)
+  %ll_c3 = call i32 @tz.string.compare(%tz.string %a1, %tz.string %ll_sbt)
+  ret i32 %ll_c3
+right_longer:
+  %rl_sb0 = call %tz.string @tz.string.subview(ptr %b0d, i1 %b0_lat, i64 0, i64 %a0n)
+  %rl_c1 = call i32 @tz.string.compare(%tz.string %a0, %tz.string %rl_sb0)
+  %rl_z1 = icmp eq i32 %rl_c1, 0
+  br i1 %rl_z1, label %rl_mid, label %rl_r1
+rl_r1:
+  ret i32 %rl_c1
+rl_mid:
+  %rl_rem = sub i64 %b0n, %a0n
+  %rl_short_a = icmp ult i64 %a1n, %rl_rem
+  %rl_m = select i1 %rl_short_a, i64 %a1n, i64 %rl_rem
+  %rl_sam = call %tz.string @tz.string.subview(ptr %a1d, i1 %a1_lat, i64 0, i64 %rl_m)
+  %rl_sbm = call %tz.string @tz.string.subview(ptr %b0d, i1 %b0_lat, i64 %a0n, i64 %rl_m)
+  %rl_c2 = call i32 @tz.string.compare(%tz.string %rl_sam, %tz.string %rl_sbm)
+  %rl_z2 = icmp eq i32 %rl_c2, 0
+  br i1 %rl_z2, label %rl_after_mid, label %rl_r2
+rl_r2:
+  ret i32 %rl_c2
+rl_after_mid:
+  br i1 %rl_short_a, label %ret_neg1, label %rl_end
+ret_neg1:
+  ret i32 -1
+rl_end:
+  %rl_a1_rem = sub i64 %a1n, %rl_m
+  %rl_sat = call %tz.string @tz.string.subview(ptr %a1d, i1 %a1_lat, i64 %rl_m, i64 %rl_a1_rem)
+  %rl_c3 = call i32 @tz.string.compare(%tz.string %rl_sat, %tz.string %b1)
+  ret i32 %rl_c3
+}
+";
+
 /// The canonical representation of `string` values (PM03, PM15, PM16, PB44).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StringForm {
@@ -305,6 +535,7 @@ impl StringForm {
                     SSO_RUNTIME_DISABLED
                 },
                 STRING_LAYER,
+                CONCAT_COMPARE_LAYER,
             ],
         )
     }
@@ -972,6 +1203,7 @@ mod tests {
                 "{name}"
             );
         }
+        assert!(defined(&compact).contains(&"tz.integer.parse.latin1"));
     }
 
     #[test]

@@ -9136,6 +9136,12 @@ struct FunctionEmitter<'a, 'b> {
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
     /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
     deferred_maps: BTreeMap<usize, DeferredFusedMap>,
+    /// PR44: single-use immutable `let fields = String.split sep text` bindings deferred into a
+    /// non-escaping `for field in fields` zero-copy scan loop in the same block.
+    deferred_splits: BTreeMap<usize, DeferredSplitLoop>,
+    /// PR44: non-escaping immutable `let s = a + b` bindings used only in string comparisons and
+    /// `.length`/`String.len`, materialized as two `%tz.string` stack slots without heap copying.
+    virtual_concats: BTreeMap<usize, VirtualConcat2>,
     /// PR43: immutable `!local.mutable` local initializers in this function for effect resolution.
     immutable_inits: BTreeMap<usize, TypedExpr>,
     /// The locals that keep a slot whatever their type (`escape::addressed_locals`); `None` in an
@@ -9192,6 +9198,19 @@ struct DeferredFusedMap {
     map_symbol: String,
     fold_target: ClosureTarget,
     fold_symbol: String,
+}
+
+struct DeferredSplitLoop {
+    split_fn_id: usize,
+    sep_slot: String,
+    txt_slot: String,
+}
+
+#[derive(Clone)]
+struct VirtualConcat2 {
+    s0_slot: String,
+    s1_slot: String,
+    total_len: String,
 }
 
 #[path = "llvm/constants.rs"]

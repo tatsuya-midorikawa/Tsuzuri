@@ -96,6 +96,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
             deferred_maps: BTreeMap::new(),
+            deferred_splits: BTreeMap::new(),
+            virtual_concats: BTreeMap::new(),
             immutable_inits: BTreeMap::new(),
             addressed_locals: None,
             next_value: 0,
@@ -973,10 +975,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         &mut self,
         bindings: &[(Local, TypedExpr)],
         block_result: Option<&TypedExpr>,
-    ) {
+    ) -> Vec<usize> {
+        let virtual_plan = self.plan_virtual_concats(bindings, block_result);
+        let mut created_virtual = Vec::new();
         for (bind_index, (local, expression)) in bindings.iter().enumerate() {
             if !local.mutable && !self.mutated_locals.contains(&local.id) {
                 self.immutable_inits.insert(local.id, expression.clone());
+            }
+            if let Some(&(peel_lhs, peel_rhs)) = virtual_plan.get(&local.id) {
+                let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
+                self.virtual_concats.insert(local.id, vc);
+                created_virtual.push(local.id);
+                continue;
+            }
+            if let Some(deferred) = self.try_defer_split_loop(
+                local,
+                expression,
+                &bindings[bind_index + 1..],
+                block_result,
+            ) {
+                self.deferred_splits.insert(local.id, deferred);
+                continue;
             }
             if let Some(next_expr) = bindings
                 .get(bind_index + 1)
@@ -1061,6 +1080,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.known_closures.insert(local.id, target);
             }
         }
+        created_virtual
     }
 
     /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
@@ -1499,8 +1519,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind_with_next(bindings, Some(result));
+                let created_virtual = self.bind_with_next(bindings, Some(result));
                 self.tail(result);
+                for id in created_virtual {
+                    self.virtual_concats.remove(&id);
+                }
                 self.scopes.pop();
             }
             TypedExprKind::If {
@@ -1966,7 +1989,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "0".into()
             }
             TypedExprKind::ForEach(fe) => {
-                self.for_each(&fe.local, &fe.source, &fe.body);
+                if !self.try_emit_split_for_each(&fe.local, &fe.source, &fe.body) {
+                    self.for_each(&fe.local, &fe.source, &fe.body);
+                }
                 "0".into()
             }
             TypedExprKind::Match(m) => {
@@ -2336,8 +2361,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Block { bindings, result } => {
                 self.scopes.push(Vec::new());
-                self.bind_with_next(bindings, Some(result));
+                let created_virtual = self.bind_with_next(bindings, Some(result));
                 let value = self.expression(result);
+                for id in created_virtual {
+                    self.virtual_concats.remove(&id);
+                }
                 let scope = self.scopes.pop().unwrap();
                 self.drop_scope(&scope);
                 value
@@ -2524,13 +2552,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Index(string, index) if string.ty.is_string() => {
                 let proven = self.ranges.index_in_bounds(string, index);
-                if matches!(string.kind, TypedExprKind::Static(_)) {
-            let value = self.expression_mode(string, false);
-            let word = self.string_word(&string.ty, &value);
-            self.assume_length(&word);
-            return self.string_count(&string.ty, &word);
-        }
-        let (value, frames) = self.read_operand(string);
+                let (value, frames) = self.read_operand(string);
                 if proven && !matches!(index.kind, TypedExprKind::FromEnd { .. }) {
                     let index = self.expression(index);
                     let ty = self.ty(&string.ty);
@@ -2709,11 +2731,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         while let Some(value) = frame::owned_string_identity(source, self.module) {
             source = value;
         }
+        if let TypedExprKind::Local(id) = Self::peel_ref_operand(source).kind
+            && let Some(vc) = self.virtual_concats.get(&id)
+        {
+            return vc.total_len.clone();
+        }
         if let TypedExprKind::Binary(BinaryOp::Add, left, right) = &source.kind {
             let previous = std::mem::replace(&mut self.current_span, source.span);
             let length = self.concat_length(left, right);
             self.current_span = previous;
             return length;
+        }
+        if matches!(string.kind, TypedExprKind::Static(_)) {
+            let value = self.expression_mode(string, false);
+            let word = self.string_word(&string.ty, &value);
+            self.assume_length(&word);
+            return self.string_count(&string.ty, &word);
         }
         let (value, frames) = self.read_operand(string);
         let word = self.string_word(&string.ty, &value);
@@ -4362,14 +4395,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return None;
         }
-        let mut peeled = arg;
-        while let TypedExprKind::ReferenceOperand(inner)
-        | TypedExprKind::Dereference(inner)
-        | TypedExprKind::Borrow(inner, false)
-        | TypedExprKind::BorrowOperand(inner) = &peeled.kind
-        {
-            peeled = inner;
-        }
+        let peeled = Self::peel_ref_operand(arg);
         match (function.module.as_str(), &function.signature.parameters[0]) {
             ("String", Type::Reference(inner, false)) if **inner == Type::String => {
                 self.cover_call(id);
@@ -7102,6 +7128,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     });
                 }
             }
+            if matches!(
+                operator,
+                Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual
+            ) && left.ty == Type::String
+                && let Some(cmp) = self.try_emit_concat_comparison(operator, left, right)
+            {
+                return cmp;
+            }
             let left_borrowed = matches!(left.kind, TypedExprKind::ReferenceOperand(_));
             let right_borrowed = matches!(right.kind, TypedExprKind::ReferenceOperand(_));
             let take_left = operator == Add && !left_borrowed;
@@ -7503,5 +7537,1241 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "{instruction} {words}{} {lhs}, {rhs}",
             self.ty(&left.ty)
         ))
+    }
+
+    fn peel_ref_operand(mut expr: &TypedExpr) -> &TypedExpr {
+        while let TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner) = &expr.kind
+        {
+            expr = inner;
+        }
+        expr
+    }
+
+    fn is_std_string_len_of(&self, expr: &TypedExpr, target_id: usize) -> bool {
+        let (callee, arg) = match &expr.kind {
+            TypedExprKind::Call(c, args) if args.len() == 1 => (c.as_ref(), &args[0]),
+            TypedExprKind::Binary(BinaryOp::Pipe, a, c) => (c.as_ref(), a.as_ref()),
+            _ => return false,
+        };
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return false;
+        };
+        let Some(func) = self.module.functions.get(id) else {
+            return false;
+        };
+        if func.origin.module != ModuleOrigin::Std
+            || func.module != "String"
+            || !(func.name == "len" || func.name.starts_with("len.$mono."))
+        {
+            return false;
+        }
+        matches!(
+            &arg.kind,
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner)
+                if matches!(inner.kind, TypedExprKind::Local(lid) if lid == target_id)
+        )
+    }
+
+    fn count_virtual_concat_uses(&self, target_id: usize, exprs: &[&TypedExpr]) -> Option<usize> {
+        let mut count = 0usize;
+        let mut cmp_count = 0usize;
+        let mut stack: Vec<&TypedExpr> = exprs.iter().copied().rev().collect();
+        while let Some(expr) = stack.pop() {
+            if let TypedExprKind::Local(id) = expr.kind {
+                if id == target_id {
+                    return None;
+                }
+                continue;
+            }
+            if self.is_std_string_len_of(expr, target_id) {
+                count += 1;
+                continue;
+            }
+            match &expr.kind {
+                TypedExprKind::StringLength(inner)
+                    if matches!(
+                        Self::peel_ref_operand(inner).kind,
+                        TypedExprKind::Local(id) if id == target_id
+                    ) =>
+                {
+                    count += 1;
+                }
+                TypedExprKind::Binary(
+                    BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual,
+                    left,
+                    right,
+                ) if left.ty == Type::String => {
+                    if matches!(
+                        Self::peel_ref_operand(left).kind,
+                        TypedExprKind::Local(id) if id == target_id
+                    ) {
+                        count += 1;
+                        cmp_count += 1;
+                    } else {
+                        stack.push(left);
+                    }
+                    if matches!(
+                        Self::peel_ref_operand(right).kind,
+                        TypedExprKind::Local(id) if id == target_id
+                    ) {
+                        count += 1;
+                        cmp_count += 1;
+                    } else {
+                        stack.push(right);
+                    }
+                }
+                _ => {
+                    for child in expr.children().into_iter().rev() {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        (cmp_count > 0).then_some(count)
+    }
+
+    fn extract_string_add<'e>(
+        &self,
+        mut expr: &'e TypedExpr,
+    ) -> Option<(&'e TypedExpr, &'e TypedExpr)> {
+        if expr.ty != Type::String {
+            return None;
+        }
+        while let Some(inner) = frame::owned_string_identity(expr, self.module) {
+            expr = inner;
+        }
+        let TypedExprKind::Binary(BinaryOp::Add, lhs, rhs) = &expr.kind else {
+            return None;
+        };
+        if frame::literal_concat(lhs, self.module).is_some()
+            && frame::literal_concat(rhs, self.module).is_some()
+        {
+            return None;
+        }
+        Some((lhs, rhs))
+    }
+
+    fn peel_clone_string_local(&self, mut expr: &TypedExpr) -> Option<usize> {
+        while let Some(inner) = frame::owned_string_identity(expr, self.module) {
+            expr = inner;
+        }
+        let TypedExprKind::Call(callee, args) = &expr.kind else {
+            return None;
+        };
+        let [arg] = args.as_slice() else {
+            return None;
+        };
+        let unwrapped = if let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind
+            && self.module.functions[*id].module == "$builtin"
+            && let TypedExprKind::Call(inner, _) = &self.module.functions[*id].body.kind
+        {
+            inner.as_ref()
+        } else {
+            callee.as_ref()
+        };
+        let TypedExprKind::Function(FunctionRef::Builtin(inst)) = &unwrapped.kind else {
+            return None;
+        };
+        if inst.builtin != Builtin::CloneString {
+            return None;
+        }
+        let inner = match &arg.kind {
+            TypedExprKind::Borrow(t, false) | TypedExprKind::BorrowOperand(t) => t.as_ref(),
+            _ => return None,
+        };
+        let TypedExprKind::Local(x_id) = inner.kind else {
+            return None;
+        };
+        (!self.mutated_locals.contains(&x_id)).then_some(x_id)
+    }
+
+    fn local_survives_across_virtual_block(
+        &self,
+        x_id: usize,
+        other_side_of_same_add: &TypedExpr,
+        later_bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+        virtual_set: &BTreeSet<usize>,
+    ) -> bool {
+        let types = self.module.types();
+        if self.mutated_locals.contains(&x_id)
+            || other_side_of_same_add.consuming_use(x_id, &types).is_some()
+        {
+            return false;
+        }
+        for (other_local, other_init) in later_bindings {
+            if virtual_set.contains(&other_local.id)
+                && let Some((oa, ob)) = self.extract_string_add(other_init)
+            {
+                let oa_moves_x = matches!(oa.kind, TypedExprKind::Local(id) if id == x_id);
+                let ob_moves_x = matches!(ob.kind, TypedExprKind::Local(id) if id == x_id);
+                let oa_bad = !oa_moves_x && oa.consuming_use(x_id, &types).is_some();
+                let ob_bad = !ob_moves_x && ob.consuming_use(x_id, &types).is_some();
+                if oa_bad || ob_bad || (oa_moves_x && ob_moves_x) {
+                    return false;
+                }
+                continue;
+            }
+            if other_init.consuming_use(x_id, &types).is_some() {
+                return false;
+            }
+        }
+        if let Some(res) = block_result
+            && res.consuming_use(x_id, &types).is_some()
+        {
+            return false;
+        }
+        true
+    }
+
+    fn plan_virtual_concats(
+        &self,
+        bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) -> BTreeMap<usize, (Option<usize>, Option<usize>)> {
+        let mut plan = BTreeMap::new();
+        if self.debug_scope.is_some() || self.overflow_counted || bindings.is_empty() {
+            return plan;
+        }
+        let mut virtual_set = BTreeSet::new();
+        for idx in (0..bindings.len()).rev() {
+            let (local, init) = &bindings[idx];
+            if local.mutable
+                || self.mutated_locals.contains(&local.id)
+                || self.extract_string_add(init).is_none()
+            {
+                continue;
+            }
+            let mut tail_exprs: Vec<&TypedExpr> =
+                bindings[idx + 1..].iter().map(|(_, e)| e).collect();
+            if let Some(res) = block_result {
+                tail_exprs.push(res);
+            }
+            if self
+                .count_virtual_concat_uses(local.id, &tail_exprs)
+                .is_some()
+            {
+                virtual_set.insert(local.id);
+            }
+        }
+        if virtual_set.is_empty() {
+            return plan;
+        }
+        loop {
+            plan.clear();
+            let mut rejected = Vec::new();
+            for (idx, (local, init)) in bindings.iter().enumerate() {
+                if !virtual_set.contains(&local.id) {
+                    continue;
+                }
+                let Some((lhs, rhs)) = self.extract_string_add(init) else {
+                    rejected.push(local.id);
+                    continue;
+                };
+                let peel_l = self.peel_clone_string_local(lhs).filter(|&x_id| {
+                    self.local_survives_across_virtual_block(
+                        x_id,
+                        rhs,
+                        &bindings[idx + 1..],
+                        block_result,
+                        &virtual_set,
+                    )
+                });
+                let peel_r = self.peel_clone_string_local(rhs).filter(|&x_id| {
+                    self.local_survives_across_virtual_block(
+                        x_id,
+                        lhs,
+                        &bindings[idx + 1..],
+                        block_result,
+                        &virtual_set,
+                    )
+                });
+                if let TypedExprKind::ReferenceOperand(inner) = &lhs.kind {
+                    let ok = matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(x_id)
+                    if self.local_survives_across_virtual_block(
+                        x_id,
+                        rhs,
+                        &bindings[idx + 1..],
+                        block_result,
+                        &virtual_set,
+                    ));
+                    if !ok {
+                        rejected.push(local.id);
+                        continue;
+                    }
+                }
+                if let TypedExprKind::ReferenceOperand(inner) = &rhs.kind {
+                    let ok = matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(x_id)
+                    if self.local_survives_across_virtual_block(
+                        x_id,
+                        lhs,
+                        &bindings[idx + 1..],
+                        block_result,
+                        &virtual_set,
+                    ));
+                    if !ok {
+                        rejected.push(local.id);
+                        continue;
+                    }
+                }
+                plan.insert(local.id, (peel_l, peel_r));
+            }
+            if rejected.is_empty() {
+                break;
+            }
+            for id in rejected {
+                virtual_set.remove(&id);
+            }
+            if virtual_set.is_empty() {
+                plan.clear();
+                break;
+            }
+        }
+        plan
+    }
+
+    fn store_scope_owned_segment(
+        &mut self,
+        expr: &TypedExpr,
+        peeled_local: Option<usize>,
+    ) -> (String, String) {
+        let slot = self.slot(&Type::String);
+        if let Some(x_id) = peeled_local {
+            let local_expr = TypedExpr {
+                kind: TypedExprKind::Local(x_id),
+                ty: Type::String,
+                span: expr.span,
+            };
+            let val = self.expression_mode(&local_expr, false);
+            self.instruction(format!("store %tz.string {val}, ptr {slot}"));
+            let len = self.string_length(&Type::String, &val);
+            return (slot, len);
+        }
+        if matches!(expr.kind, TypedExprKind::ReferenceOperand(_)) {
+            let (val, frames) = self.read_operand(expr);
+            self.instruction(format!("store %tz.string {val}, ptr {slot}"));
+            let len = self.string_length(&Type::String, &val);
+            self.release_operand(expr, &val, &frames);
+            return (slot, len);
+        }
+        let (val, frames) = self.take_operand(expr);
+        self.forget_temporary(&val);
+        self.instruction(format!("store %tz.string {val}, ptr {slot}"));
+        let len = self.string_length(&Type::String, &val);
+        let unowned = self.is_unowned_ssa(&Type::String, &val);
+        if !frames.is_empty() {
+            self.frame_slots.insert(slot.clone(), frames);
+        }
+        if unowned && self.try_targets.is_empty() {
+            self.unowned_slots.insert(slot.clone());
+        }
+        if !unowned || self.frame_slots.contains_key(&slot) {
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .push((slot.clone(), Type::String));
+        }
+        (slot, len)
+    }
+
+    fn emit_concat2_length_and_guards(&mut self, len0: &str, len1: &str) -> String {
+        let total = self.value(format!("add i64 {len0}, {len1}"));
+        let ovf = self.value(format!("icmp ult i64 {total}, {len0}"));
+        let valid = self.value(format!("xor i1 {ovf}, 1"));
+        self.guard(&valid, TrapKind::StringConcatOverflow);
+        let fits = self.value(format!("icmp ule i64 {total}, 9007199254740991"));
+        self.guard(&fits, TrapKind::AllocationSize);
+        if self.globals.wasm_limited_heap {
+            self.instruction(format!("call void @tz.string.latin1_fits(i64 {total})"));
+        }
+        total
+    }
+
+    fn emit_virtual_concat_binding(
+        &mut self,
+        expression: &TypedExpr,
+        peel_lhs: Option<usize>,
+        peel_rhs: Option<usize>,
+    ) -> VirtualConcat2 {
+        let previous = std::mem::replace(&mut self.current_span, expression.span);
+        let (lhs, rhs) = self.extract_string_add(expression).unwrap();
+        let (s0_slot, len0) = self.store_scope_owned_segment(lhs, peel_lhs);
+        let (s1_slot, len1) = self.store_scope_owned_segment(rhs, peel_rhs);
+        let total_len = self.emit_concat2_length_and_guards(&len0, &len1);
+        self.current_span = previous;
+        VirtualConcat2 {
+            s0_slot,
+            s1_slot,
+            total_len,
+        }
+    }
+
+    fn inline_add_safe_before(
+        &self,
+        lhs: &TypedExpr,
+        rhs: &TypedExpr,
+        after: Option<(&TypedExpr, bool)>,
+    ) -> bool {
+        let types = self.module.types();
+        for seg in [lhs, rhs] {
+            if let TypedExprKind::ReferenceOperand(inner) = &seg.kind {
+                let TypedExprKind::Local(x_id) = Self::peel_ref_operand(inner).kind else {
+                    return false;
+                };
+                if self.mutated_locals.contains(&x_id) {
+                    return false;
+                }
+                let other_seg = if std::ptr::eq(seg, lhs) { rhs } else { lhs };
+                if other_seg.consuming_use(x_id, &types).is_some() {
+                    return false;
+                }
+                if let Some((after_expr, after_is_inline_add)) = after {
+                    if after_is_inline_add
+                        && let Some((ra, rb)) = self.extract_string_add(after_expr)
+                    {
+                        let ra_moves = matches!(ra.kind, TypedExprKind::Local(id) if id == x_id);
+                        let rb_moves = matches!(rb.kind, TypedExprKind::Local(id) if id == x_id);
+                        if (!ra_moves && ra.consuming_use(x_id, &types).is_some())
+                            || (!rb_moves && rb.consuming_use(x_id, &types).is_some())
+                            || (ra_moves && rb_moves)
+                        {
+                            return false;
+                        }
+                    } else if !matches!(Self::peel_ref_operand(after_expr).kind, TypedExprKind::Local(id) if id == x_id)
+                        && after_expr.consuming_use(x_id, &types).is_some()
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn try_emit_concat_comparison(
+        &mut self,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+    ) -> Option<String> {
+        if self.debug_scope.is_some() || self.overflow_counted {
+            return None;
+        }
+        let left_vc = match Self::peel_ref_operand(left).kind {
+            TypedExprKind::Local(id) => self.virtual_concats.get(&id).cloned(),
+            _ => None,
+        };
+        let right_vc = match Self::peel_ref_operand(right).kind {
+            TypedExprKind::Local(id) => self.virtual_concats.get(&id).cloned(),
+            _ => None,
+        };
+        let right_add = if right_vc.is_none() {
+            self.extract_string_add(right)
+                .filter(|&(ra, rb)| self.inline_add_safe_before(ra, rb, None))
+        } else {
+            None
+        };
+        let left_add = if left_vc.is_none() {
+            self.extract_string_add(left).filter(|&(la, lb)| {
+                self.inline_add_safe_before(la, lb, Some((right, right_add.is_some())))
+            })
+        } else {
+            None
+        };
+        if left_vc.is_none() && right_vc.is_none() && left_add.is_none() && right_add.is_none() {
+            return None;
+        }
+
+        let mut borrowed_1seg: Vec<(&TypedExpr, String, Vec<Frame>)> = Vec::new();
+        let mut empty_slot: Option<String> = None;
+        let get_empty_slot = |this: &mut Self, slot_opt: &mut Option<String>| -> String {
+            if let Some(s) = slot_opt {
+                return s.clone();
+            }
+            let s = this.slot(&Type::String);
+            this.instruction(format!("store %tz.string zeroinitializer, ptr {s}"));
+            *slot_opt = Some(s.clone());
+            s
+        };
+
+        let eval_inline_seg = |this: &mut Self,
+                               seg: &TypedExpr,
+                               owned_out: &mut Vec<(String, Vec<Frame>)>,
+                               borrowed_out: &mut Vec<(TypedExpr, String, Vec<Frame>)>|
+         -> (String, String) {
+            let slot = this.slot(&Type::String);
+            if matches!(seg.kind, TypedExprKind::ReferenceOperand(_)) {
+                let (val, frames) = this.read_operand(seg);
+                this.instruction(format!("store %tz.string {val}, ptr {slot}"));
+                let len = this.string_length(&Type::String, &val);
+                borrowed_out.push((seg.clone(), val, frames));
+                (slot, len)
+            } else {
+                let (val, frames) = this.take_operand(seg);
+                this.instruction(format!("store %tz.string {val}, ptr {slot}"));
+                let len = this.string_length(&Type::String, &val);
+                owned_out.push((val, frames));
+                (slot, len)
+            }
+        };
+
+        let mut owned_cleanups: Vec<(String, Vec<Frame>)> = Vec::new();
+        let mut borrowed_cleanups: Vec<(TypedExpr, String, Vec<Frame>)> = Vec::new();
+
+        let (l0, l1) = if let Some(vc) = left_vc {
+            (vc.s0_slot, vc.s1_slot)
+        } else if let Some((la, lb)) = left_add {
+            let prev = std::mem::replace(&mut self.current_span, left.span);
+            let (s0, n0) = eval_inline_seg(self, la, &mut owned_cleanups, &mut borrowed_cleanups);
+            let (s1, n1) = eval_inline_seg(self, lb, &mut owned_cleanups, &mut borrowed_cleanups);
+            self.emit_concat2_length_and_guards(&n0, &n1);
+            self.current_span = prev;
+            (s0, s1)
+        } else {
+            let (val, frames) = self.read_operand(left);
+            let s0 = self.slot(&Type::String);
+            self.instruction(format!("store %tz.string {val}, ptr {s0}"));
+            borrowed_1seg.push((left, val, frames));
+            let s1 = get_empty_slot(self, &mut empty_slot);
+            (s0, s1)
+        };
+
+        let (r0, r1) = if let Some(vc) = right_vc {
+            (vc.s0_slot, vc.s1_slot)
+        } else if let Some((ra, rb)) = right_add {
+            let prev = std::mem::replace(&mut self.current_span, right.span);
+            let (s0, n0) = eval_inline_seg(self, ra, &mut owned_cleanups, &mut borrowed_cleanups);
+            let (s1, n1) = eval_inline_seg(self, rb, &mut owned_cleanups, &mut borrowed_cleanups);
+            self.emit_concat2_length_and_guards(&n0, &n1);
+            self.current_span = prev;
+            (s0, s1)
+        } else {
+            let (val, frames) = self.read_operand(right);
+            let s0 = self.slot(&Type::String);
+            self.instruction(format!("store %tz.string {val}, ptr {s0}"));
+            borrowed_1seg.push((right, val, frames));
+            let s1 = get_empty_slot(self, &mut empty_slot);
+            (s0, s1)
+        };
+
+        let raw_result = match operator {
+            BinaryOp::Equal | BinaryOp::NotEqual => self.value(format!(
+                "call i1 @tz.string.equal_concat2(ptr {l0}, ptr {l1}, ptr {r0}, ptr {r1})"
+            )),
+            BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
+                let order = self.value(format!(
+                    "call i32 @tz.string.compare_concat2(ptr {l0}, ptr {l1}, ptr {r0}, ptr {r1})"
+                ));
+                let pred = match operator {
+                    BinaryOp::Less => "slt",
+                    BinaryOp::LessEqual => "sle",
+                    BinaryOp::Greater => "sgt",
+                    BinaryOp::GreaterEqual => "sge",
+                    _ => unreachable!(),
+                };
+                self.value(format!("icmp {pred} i32 {order}, 0"))
+            }
+            _ => unreachable!(),
+        };
+
+        for (expr, val, frames) in borrowed_1seg.into_iter().rev() {
+            self.release_operand(expr, &val, &frames);
+        }
+        for (expr, val, frames) in borrowed_cleanups.into_iter().rev() {
+            self.release_operand(&expr, &val, &frames);
+        }
+        for (val, frames) in owned_cleanups.into_iter().rev() {
+            self.drop_framed(&Type::String, &val, &frames);
+        }
+
+        Some(if operator == BinaryOp::NotEqual {
+            self.value(format!("xor i1 {raw_result}, 1"))
+        } else {
+            raw_result
+        })
+    }
+
+    fn extract_std_string_split<'e>(
+        &self,
+        expr: &'e TypedExpr,
+    ) -> Option<(usize, bool, &'e TypedExpr, &'e TypedExpr)> {
+        if expr.ty != Type::Array(Box::new(Type::String)) {
+            return None;
+        }
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) => {
+                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+                    return None;
+                };
+                let func = self.module.functions.get(id)?;
+                if func.origin.module != ModuleOrigin::Std
+                    || func.module != "String"
+                    || func.name != "split"
+                    || func.parameters.len() != 2
+                {
+                    return None;
+                }
+                let [sep, text] = args.as_slice() else {
+                    return None;
+                };
+                Some((id, false, sep, text))
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, text, callee) => {
+                let TypedExprKind::Call(inner, partial) = &callee.kind else {
+                    return None;
+                };
+                let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
+                    return None;
+                };
+                let func = self.module.functions.get(id)?;
+                if func.origin.module != ModuleOrigin::Std
+                    || func.module != "String"
+                    || func.name != "split"
+                    || func.parameters.len() != 2
+                {
+                    return None;
+                }
+                let [sep] = partial.as_slice() else {
+                    return None;
+                };
+                Some((id, true, sep, text))
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_node_budget_ok(root: &TypedExpr, limit: usize) -> bool {
+        let mut count = 0usize;
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            count += 1;
+            if count > limit {
+                return false;
+            }
+            stack.extend(e.children());
+        }
+        true
+    }
+
+    fn count_local_mentions(target_id: usize, exprs: &[&TypedExpr]) -> usize {
+        let mut count = 0usize;
+        let mut stack: Vec<&TypedExpr> = exprs.to_vec();
+        while let Some(e) = stack.pop() {
+            if matches!(e.kind, TypedExprKind::Local(id) if id == target_id) {
+                count += 1;
+            }
+            stack.extend(e.children());
+        }
+        count
+    }
+
+    fn is_borrowed_split_item(mut expr: &TypedExpr, item_id: usize) -> bool {
+        let mut saw_borrow = false;
+        while let TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner) = &expr.kind
+        {
+            saw_borrow = true;
+            expr = inner;
+        }
+        saw_borrow && matches!(expr.kind, TypedExprKind::Local(id) if id == item_id)
+    }
+
+    fn split_item_stays_borrowed(&self, item_id: usize, body: &TypedExpr) -> bool {
+        if self.mutated_locals.contains(&item_id) {
+            return false;
+        }
+        let types = self.module.types();
+        let mut_arg_carries_loans = |arg: &TypedExpr| matches!(&arg.ty, Type::Reference(inner, true) if inner.carries_loans(&types));
+        let mut stack = vec![body];
+        while let Some(expr) = stack.pop() {
+            if let TypedExprKind::Local(id) = expr.kind {
+                if id == item_id {
+                    return false;
+                }
+                continue;
+            }
+            match &expr.kind {
+                TypedExprKind::StringLength(inner)
+                    if matches!(inner.kind, TypedExprKind::Local(id) if id == item_id)
+                        || Self::is_borrowed_split_item(inner, item_id) => {}
+                TypedExprKind::Binary(
+                    BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual,
+                    l,
+                    r,
+                ) if l.ty == Type::String => {
+                    if !matches!(
+                        Self::peel_ref_operand(l).kind,
+                        TypedExprKind::Local(id) if id == item_id
+                    ) {
+                        stack.push(l);
+                    }
+                    if !matches!(
+                        Self::peel_ref_operand(r).kind,
+                        TypedExprKind::Local(id) if id == item_id
+                    ) {
+                        stack.push(r);
+                    }
+                }
+                TypedExprKind::Index(base, idx)
+                    if matches!(base.kind, TypedExprKind::Local(id) if id == item_id)
+                        || Self::is_borrowed_split_item(base, item_id) =>
+                {
+                    stack.push(idx);
+                }
+                TypedExprKind::Call(callee, args)
+                    if matches!(callee.kind, TypedExprKind::Function(_))
+                        && !expr.ty.carries_loans(&types)
+                        && !args.iter().any(&mut_arg_carries_loans) =>
+                {
+                    stack.push(callee);
+                    for arg in args {
+                        if !Self::is_borrowed_split_item(arg, item_id) {
+                            stack.push(arg);
+                        }
+                    }
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, left, right)
+                    if !expr.ty.carries_loans(&types) && !mut_arg_carries_loans(left) =>
+                {
+                    match &right.kind {
+                        TypedExprKind::Function(_) => {
+                            stack.push(right);
+                            if !Self::is_borrowed_split_item(left, item_id) {
+                                stack.push(left);
+                            }
+                        }
+                        TypedExprKind::Call(callee, partial)
+                            if matches!(callee.kind, TypedExprKind::Function(_))
+                                && !partial.iter().any(&mut_arg_carries_loans) =>
+                        {
+                            stack.push(callee);
+                            for arg in partial {
+                                if !Self::is_borrowed_split_item(arg, item_id) {
+                                    stack.push(arg);
+                                }
+                            }
+                            if !Self::is_borrowed_split_item(left, item_id) {
+                                stack.push(left);
+                            }
+                        }
+                        _ => {
+                            stack.push(right);
+                            stack.push(left);
+                        }
+                    }
+                }
+                _ => stack.extend(expr.children()),
+            }
+        }
+        true
+    }
+
+    fn split_source_root_local(&self, arg: &TypedExpr) -> Option<usize> {
+        let mut cur = arg;
+        let mut seen = BTreeSet::new();
+        loop {
+            match &cur.kind {
+                TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::ReferenceOperand(inner)
+                | TypedExprKind::Dereference(inner) => cur = inner,
+                TypedExprKind::Local(id) => {
+                    if let Some(init) = self.immutable_inits.get(id)
+                        && matches!(init.ty, Type::Reference(_, false))
+                        && seen.insert(*id)
+                    {
+                        cur = init;
+                        continue;
+                    }
+                    return Some(*id);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn split_inputs_stable_across(
+        &self,
+        sep: &TypedExpr,
+        text: &TypedExpr,
+        exprs: &[&TypedExpr],
+    ) -> bool {
+        let types = self.module.types();
+        for arg in [sep, text] {
+            if matches!(Self::peel_ref_operand(arg).kind, TypedExprKind::String(_)) {
+                continue;
+            }
+            let Some(root_id) = self.split_source_root_local(arg) else {
+                return false;
+            };
+            if self.mutated_locals.contains(&root_id) {
+                return false;
+            }
+            for e in exprs {
+                if e.consuming_use(root_id, &types).is_some() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn materialize_split_ref_to_scope_slot(&mut self, arg: &TypedExpr) -> String {
+        let slot = self.slot(&Type::String);
+        if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+            if self.is_place(operand) {
+                let val = self.expression_mode(operand, false);
+                self.instruction(format!("store %tz.string {val}, ptr {slot}"));
+                return slot;
+            }
+            let (val, frames) = self.frame_value(operand);
+            self.forget_temporary(&val);
+            self.instruction(format!("store %tz.string {val}, ptr {slot}"));
+            let unowned = self.is_unowned_ssa(&Type::String, &val);
+            if !frames.is_empty() {
+                self.frame_slots.insert(slot.clone(), frames);
+            }
+            if unowned && self.try_targets.is_empty() {
+                self.unowned_slots.insert(slot.clone());
+            }
+            if !unowned || self.frame_slots.contains_key(&slot) {
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .push((slot.clone(), Type::String));
+            }
+            return slot;
+        }
+        let ptr_val = self.expression(arg);
+        let desc = self.value(format!("load %tz.string, ptr {ptr_val}"));
+        self.instruction(format!("store %tz.string {desc}, ptr {slot}"));
+        slot
+    }
+
+    fn try_defer_split_loop(
+        &mut self,
+        local: &Local,
+        init: &TypedExpr,
+        rest_bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) -> Option<DeferredSplitLoop> {
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || local.mutable
+            || self.mutated_locals.contains(&local.id)
+        {
+            return None;
+        }
+        let mut scope_exprs: Vec<&TypedExpr> = rest_bindings.iter().map(|(_, e)| e).collect();
+        if let Some(res) = block_result {
+            scope_exprs.push(res);
+        }
+        if Self::count_local_mentions(local.id, &scope_exprs) != 1 {
+            return None;
+        }
+        let (split_fn_id, pipe_order, sep, text) = self.extract_std_string_split(init)?;
+        let mut cur_bindings = rest_bindings;
+        let mut cur_result = block_result;
+        let fe = loop {
+            let mut hit = None;
+            for (_, expr) in cur_bindings {
+                if let TypedExprKind::ForEach(fe) = &expr.kind
+                    && matches!(
+                        Self::peel_ref_operand(&fe.source).kind,
+                        TypedExprKind::Local(id) if id == local.id
+                    )
+                {
+                    hit = Some(fe.as_ref());
+                    break;
+                }
+                if !self.is_pure_read_expr(expr)
+                    || Self::count_local_mentions(local.id, &[expr]) != 0
+                {
+                    return None;
+                }
+            }
+            if let Some(fe) = hit {
+                break fe;
+            }
+            match cur_result.map(|e| &e.kind) {
+                Some(TypedExprKind::ForEach(fe))
+                    if matches!(
+                        Self::peel_ref_operand(&fe.source).kind,
+                        TypedExprKind::Local(id) if id == local.id
+                    ) =>
+                {
+                    break fe.as_ref();
+                }
+                Some(TypedExprKind::Block { bindings, result }) => {
+                    cur_bindings = bindings;
+                    cur_result = Some(result);
+                }
+                _ => return None,
+            }
+        };
+        if fe.local.mutable
+            || !Self::expr_node_budget_ok(&fe.body, 256)
+            || !self.split_item_stays_borrowed(fe.local.id, &fe.body)
+            || !self.split_inputs_stable_across(sep, text, &[&fe.body])
+        {
+            return None;
+        }
+        let previous = std::mem::replace(&mut self.current_span, init.span);
+        let (sep_slot, txt_slot) = if pipe_order {
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            (s, t)
+        } else {
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            (s, t)
+        };
+        self.current_span = previous;
+        Some(DeferredSplitLoop {
+            split_fn_id,
+            sep_slot,
+            txt_slot,
+        })
+    }
+
+    fn try_emit_split_for_each(
+        &mut self,
+        local: &Local,
+        source: &TypedExpr,
+        body: &TypedExpr,
+    ) -> bool {
+        if let TypedExprKind::Local(src_id) = Self::peel_ref_operand(source).kind
+            && let Some(deferred) = self.deferred_splits.remove(&src_id)
+        {
+            self.emit_split_scan_loop(
+                local,
+                deferred.split_fn_id,
+                &deferred.sep_slot,
+                &deferred.txt_slot,
+                body,
+            );
+            return true;
+        }
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || local.mutable
+            || !Self::expr_node_budget_ok(body, 256)
+            || !self.split_item_stays_borrowed(local.id, body)
+        {
+            return false;
+        }
+        let Some((split_fn_id, pipe_order, sep, text)) = self.extract_std_string_split(source)
+        else {
+            return false;
+        };
+        if !self.split_inputs_stable_across(sep, text, &[body]) {
+            return false;
+        }
+        self.scopes.push(Vec::new());
+        let (sep_slot, txt_slot) = if pipe_order {
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            (s, t)
+        } else {
+            let s = self.materialize_split_ref_to_scope_slot(sep);
+            let t = self.materialize_split_ref_to_scope_slot(text);
+            (s, t)
+        };
+        self.emit_split_scan_loop(local, split_fn_id, &sep_slot, &txt_slot, body);
+        let scope = self.scopes.pop().unwrap();
+        self.drop_scope(&scope);
+        true
+    }
+
+    fn run_loop_iteration(&mut self, body: &TypedExpr, exit: &str, advance: &str) {
+        self.loop_targets.push(LoopTargets {
+            exit: exit.to_owned(),
+            advance: advance.to_owned(),
+            scope_base: self.scopes.len(),
+            temporary_base: self.temporaries.len(),
+        });
+        self.cover(crate::coverage::RegionKind::Loop, body.span);
+        self.with_temp_scope(|this| {
+            this.expression(body);
+        });
+        self.loop_targets.pop();
+    }
+
+    fn emit_split_scan_loop(
+        &mut self,
+        local: &Local,
+        split_fn_id: usize,
+        sep_slot: &str,
+        txt_slot: &str,
+        body: &TypedExpr,
+    ) {
+        self.cover_call(split_fn_id);
+        let arr_ty = Type::Array(Box::new(Type::String));
+        let arr_slot = self.slot(&arr_ty);
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {arr_slot}"));
+        self.scopes.push(vec![(arr_slot.clone(), arr_ty)]);
+
+        let sep_val = self.value(format!("load %tz.string, ptr {sep_slot}"));
+        let sep_word = self.value(format!("extractvalue %tz.string {sep_val}, 1"));
+        let sep_len = self.string_count(&Type::String, &sep_word);
+        let sep_one = self.value(format!("icmp eq i64 {sep_len}, 1"));
+        let sep_lat = self.string_is_latin1(&sep_word);
+        let sep_fast = self.value(format!("and i1 {sep_one}, {sep_lat}"));
+
+        let txt_val = self.value(format!("load %tz.string, ptr {txt_slot}"));
+        let txt_word = self.value(format!("extractvalue %tz.string {txt_val}, 1"));
+        let txt_len = self.string_count(&Type::String, &txt_word);
+        let txt_data = self.string_data_from_ptr(txt_slot, &txt_val, &txt_word);
+        let txt_empty = self.value(format!("icmp eq i64 {txt_len}, 0"));
+        let txt_lat = self.string_is_latin1(&txt_word);
+        let txt_fast = self.value(format!("or i1 {txt_empty}, {txt_lat}"));
+        let can_fast = self.value(format!("and i1 {sep_fast}, {txt_fast}"));
+
+        let vector = !(self.globals.wasm && !self.globals.wasm_simd128);
+        let sep_byte_slot = self.spill(&Type::Integer(8, false), "0");
+        let splat_slot = vector.then(|| {
+            self.intrinsics
+                .insert("declare i16 @llvm.cttz.i16(i16, i1 immarg)".into());
+            let s = self.fresh();
+            self.allocas
+                .push(format!("{s} = alloca <16 x i8>, align 16"));
+            s
+        });
+        let is_slow_slot = self.spill(&Type::Bool, "0");
+        let pos_slot = self.spill(&Type::I64, "0");
+        let done_slot = self.spill(&Type::Bool, "0");
+        let slow_idx_slot = self.spill(&Type::I64, "0");
+        let slow_len_slot = self.spill(&Type::I64, "0");
+        let slow_data_slot = self.slot(&Type::Reference(Box::new(Type::I64), false));
+        let field_slot = self.slot(&Type::String);
+
+        let fast_entry = self.label();
+        let slow_entry = self.label();
+        let fast_head = self.label();
+        let slow_head = self.label();
+        let iter_body = self.label();
+        let iter_advance = self.label();
+        let all_done = self.label();
+        self.branch(&can_fast, &fast_entry, &slow_entry);
+
+        // Fast path: 1-byte Latin-1 separator over empty or Latin-1 text with zero heap allocations.
+        self.begin(&fast_entry);
+        let sep_data = self.string_data_from_ptr(sep_slot, &sep_val, &sep_word);
+        let entry_sep_byte = self.value(format!("load i8, ptr {sep_data}"));
+        self.instruction(format!("store i8 {entry_sep_byte}, ptr {sep_byte_slot}"));
+        if let Some(sp_slot) = &splat_slot {
+            let ins = self.value(format!(
+                "insertelement <16 x i8> poison, i8 {entry_sep_byte}, i64 0"
+            ));
+            let sp_vec = self.value(format!(
+                "shufflevector <16 x i8> {ins}, <16 x i8> poison, <16 x i32> zeroinitializer"
+            ));
+            self.instruction(format!("store <16 x i8> {sp_vec}, ptr {sp_slot}, align 16"));
+        }
+        if self.globals.wasm_limited_heap {
+            let cnt_pre = self.block.clone();
+            let cnt_head = self.label();
+            let cnt_body = self.label();
+            let cnt_done = self.label();
+            let ci = self.fresh();
+            let ci_next = self.fresh();
+            let cm = self.fresh();
+            let cm_next = self.fresh();
+            self.jump(&cnt_head);
+            self.begin(&cnt_head);
+            self.instruction(format!(
+                "{ci} = phi i64 [ 0, %{cnt_pre} ], [ {ci_next}, %{cnt_body} ]"
+            ));
+            self.instruction(format!(
+                "{cm} = phi i64 [ 0, %{cnt_pre} ], [ {cm_next}, %{cnt_body} ]"
+            ));
+            let c_more = self.value(format!("icmp ult i64 {ci}, {txt_len}"));
+            self.branch(&c_more, &cnt_body, &cnt_done);
+            self.begin(&cnt_body);
+            let cp = self.value(format!(
+                "getelementptr inbounds i8, ptr {txt_data}, i64 {ci}"
+            ));
+            let cb = self.value(format!("load i8, ptr {cp}"));
+            let ceq = self.value(format!("icmp eq i8 {cb}, {entry_sep_byte}"));
+            let cinc = self.value(format!("zext i1 {ceq} to i64"));
+            self.instruction(format!("{cm_next} = add i64 {cm}, {cinc}"));
+            self.instruction(format!("{ci_next} = add i64 {ci}, 1"));
+            self.jump(&cnt_head);
+            self.begin(&cnt_done);
+            let parts = self.value(format!("add i64 {cm}, 1"));
+            let arr_bytes = self.value(format!("shl i64 {parts}, 4"));
+            self.instruction(format!("call void @tz.wasm.heap_fits(i64 {arr_bytes})"));
+        }
+        let fast_scan = self.label();
+        self.jump(&fast_head);
+
+        self.begin(&fast_head);
+        let is_done = self.value(format!("load i1, ptr {done_slot}"));
+        self.branch(&is_done, &all_done, &fast_scan);
+
+        self.begin(&fast_scan);
+        let sep_byte = self.value(format!("load i8, ptr {sep_byte_slot}"));
+        let pos = self.value(format!("load i64, ptr {pos_slot}"));
+        let cur_slot = self.spill(&Type::I64, &pos);
+        let found_tok = self.label();
+        let end_slot = self.slot(&Type::I64);
+
+        if let Some(sp_slot) = &splat_slot {
+            let splat_vec = self.value(format!("load <16 x i8>, ptr {sp_slot}, align 16"));
+            let vec_head = self.label();
+            let vec_body = self.label();
+            let vec_hit = self.label();
+            let vec_step = self.label();
+            let scalar_head = self.label();
+            self.jump(&vec_head);
+
+            self.begin(&vec_head);
+            let vc = self.value(format!("load i64, ptr {cur_slot}"));
+            let vend = self.value(format!("add i64 {vc}, 16"));
+            let has16 = self.value(format!("icmp ule i64 {vend}, {txt_len}"));
+            self.branch(&has16, &vec_body, &scalar_head);
+
+            self.begin(&vec_body);
+            let vp = self.value(format!(
+                "getelementptr inbounds i8, ptr {txt_data}, i64 {vc}"
+            ));
+            let chunk = self.value(format!("load <16 x i8>, ptr {vp}, align 1"));
+            let cmp = self.value(format!("icmp eq <16 x i8> {chunk}, {splat_vec}"));
+            let mask = self.value(format!("bitcast <16 x i1> {cmp} to i16"));
+            let any = self.value(format!("icmp ne i16 {mask}, 0"));
+            self.branch(&any, &vec_hit, &vec_step);
+
+            self.begin(&vec_hit);
+            let tz = self.value(format!("call i16 @llvm.cttz.i16(i16 {mask}, i1 true)"));
+            let tzw = self.value(format!("zext i16 {tz} to i64"));
+            let hit_pos = self.value(format!("add i64 {vc}, {tzw}"));
+            self.instruction(format!("store i64 {hit_pos}, ptr {end_slot}"));
+            self.jump(&found_tok);
+
+            self.begin(&vec_step);
+            self.instruction(format!("store i64 {vend}, ptr {cur_slot}"));
+            self.jump(&vec_head);
+
+            self.begin(&scalar_head);
+        } else {
+            let scalar_head = self.label();
+            self.jump(&scalar_head);
+            self.begin(&scalar_head);
+        }
+        let sc_head_lbl = self.block.clone();
+        let sc_body = self.label();
+        let sc_hit = self.label();
+        let sc_step = self.label();
+        let sc_eof = self.label();
+        let sc = self.value(format!("load i64, ptr {cur_slot}"));
+        let smore = self.value(format!("icmp ult i64 {sc}, {txt_len}"));
+        self.branch(&smore, &sc_body, &sc_eof);
+
+        self.begin(&sc_body);
+        let sp = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {sc}"
+        ));
+        let sb = self.value(format!("load i8, ptr {sp}"));
+        let seq = self.value(format!("icmp eq i8 {sb}, {sep_byte}"));
+        self.branch(&seq, &sc_hit, &sc_step);
+
+        self.begin(&sc_hit);
+        self.instruction(format!("store i64 {sc}, ptr {end_slot}"));
+        self.jump(&found_tok);
+
+        self.begin(&sc_step);
+        let sc_next = self.value(format!("add i64 {sc}, 1"));
+        self.instruction(format!("store i64 {sc_next}, ptr {cur_slot}"));
+        self.jump(&sc_head_lbl);
+
+        self.begin(&sc_eof);
+        self.instruction(format!("store i64 {txt_len}, ptr {end_slot}"));
+        self.instruction(format!("store i1 true, ptr {done_slot}"));
+        let emit_tok = self.label();
+        self.jump(&emit_tok);
+
+        self.begin(&found_tok);
+        let matched_end = self.value(format!("load i64, ptr {end_slot}"));
+        let next_pos = self.value(format!("add i64 {matched_end}, 1"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_slot}"));
+        self.jump(&emit_tok);
+
+        self.begin(&emit_tok);
+        let tok_end = self.value(format!("load i64, ptr {end_slot}"));
+        let tok_len = self.value(format!("sub i64 {tok_end}, {pos}"));
+        let tok_empty = self.value(format!("icmp eq i64 {tok_len}, 0"));
+        let tok_ptr = self.value(format!(
+            "getelementptr inbounds i8, ptr {txt_data}, i64 {pos}"
+        ));
+        let tok_word = self.value(format!("or i64 {tok_len}, {}", strings::LATIN1));
+        let d0 = self.value(format!(
+            "insertvalue %tz.string zeroinitializer, ptr {tok_ptr}, 0"
+        ));
+        let d1 = self.value(format!("insertvalue %tz.string {d0}, i64 {tok_word}, 1"));
+        let slice = self.value(format!(
+            "select i1 {tok_empty}, %tz.string zeroinitializer, %tz.string {d1}"
+        ));
+        self.instruction(format!("store %tz.string {slice}, ptr {field_slot}"));
+        self.jump(&iter_body);
+
+        // Fallback path: empty/multi-unit separator or UTF-16 strings call `String.split`.
+        self.begin(&slow_entry);
+        self.instruction(format!("store i1 true, ptr {is_slow_slot}"));
+        let fn_name = self.globals.function_name(split_fn_id);
+        let fallback_arr = self.value(format!(
+            "call fastcc %tz.array @tz.fn.{fn_name}(ptr {sep_slot}, ptr {txt_slot})"
+        ));
+        self.instruction(format!("store %tz.array {fallback_arr}, ptr {arr_slot}"));
+        let fb_data = self.value(format!("extractvalue %tz.array {fallback_arr}, 0"));
+        let fb_len = self.value(format!("extractvalue %tz.array {fallback_arr}, 1"));
+        self.instruction(format!("store ptr {fb_data}, ptr {slow_data_slot}"));
+        self.instruction(format!("store i64 {fb_len}, ptr {slow_len_slot}"));
+        self.jump(&slow_head);
+
+        self.begin(&slow_head);
+        let s_idx = self.value(format!("load i64, ptr {slow_idx_slot}"));
+        let s_len = self.value(format!("load i64, ptr {slow_len_slot}"));
+        let s_more = self.value(format!("icmp ult i64 {s_idx}, {s_len}"));
+        let slow_load = self.label();
+        self.branch(&s_more, &slow_load, &all_done);
+
+        self.begin(&slow_load);
+        let s_data = self.value(format!("load ptr, ptr {slow_data_slot}"));
+        let elem_ptr = self.element_pointer(&Type::String, &s_data, &s_idx);
+        let elem_val = self.value(format!("load %tz.string, ptr {elem_ptr}"));
+        self.instruction(format!("store %tz.string {elem_val}, ptr {field_slot}"));
+        let s_next = self.value(format!("add i64 {s_idx}, 1"));
+        self.instruction(format!("store i64 {s_next}, ptr {slow_idx_slot}"));
+        self.jump(&iter_body);
+
+        // Single shared loop body emission for both fast and fallback paths.
+        self.begin(&iter_body);
+        self.borrowed_locals.insert(local.id);
+        self.bind_storage(local.id, field_slot);
+        self.run_loop_iteration(body, &all_done, &iter_advance);
+        self.borrowed_locals.remove(&local.id);
+        self.jump(&iter_advance);
+
+        self.begin(&iter_advance);
+        let is_slow = self.value(format!("load i1, ptr {is_slow_slot}"));
+        self.branch(&is_slow, &slow_head, &fast_head);
+
+        self.begin(&all_done);
+        let loop_scope = self.scopes.pop().unwrap();
+        self.drop_scope(&loop_scope);
     }
 }
