@@ -915,9 +915,9 @@ let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`length (&map)`、`is_empty (&map)`、`insert key value map`、`remove key map`、
-`contains_key key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
-`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
+`empty()`、`singleton key value`、`len (&map)`、`is_empty (&map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
+`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
 `to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
 
@@ -2026,6 +2026,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Map.at` | $O(\log n)$ |
 | `Map.insert` | $O(n)$ |
 | `Map.remove` | $O(n)$ |
+| `Map.change` | $O(n)$ |
 | `Map.to_array` | $O(n)$ |
 | `Map.keys` | $O(n)$ |
 | `Map.values` | $O(n)$ |

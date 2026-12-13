@@ -28,8 +28,6 @@ pub use debug::{with_cfguard, with_codeview};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
 pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
-#[doc(hidden)]
-pub const STRINGS_VARIABLE: &str = range_flags::ENVIRONMENT_VARIABLE;
 #[path = "llvm_escape.rs"]
 mod escape;
 #[path = "llvm_facts.rs"]
