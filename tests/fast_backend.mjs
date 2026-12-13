@@ -311,12 +311,17 @@ function checks(compilerArgument) {
     step("hello builds and runs the same", () => {
       const llvm = join(work, `hello.llvm${executable}`);
       const fast = join(work, `hello.fast${executable}`);
-      cli(["build", hello, "-O0", "-o", llvm]);
+      const auto = join(work, `hello.auto${executable}`);
+      cli(["build", hello, "-O0", "--backend", "llvm", "-o", llvm]);
       const built = cli(["build", hello, "-O0", "--backend", "fast", "-o", fast]);
+      const autoBuilt = cli(["build", hello, "-O0", "--no-cache", "-o", auto], { env: { TSUZURI_TIME_PASSES: "1" } });
       assert.equal(built.stderr, "");
+      const report = JSON.parse(autoBuilt.stderr.trim().split("\n").at(-1));
+      assert.ok(report.phases.some((p) => p.name === "tool.backend.fast"), `default -O0 must run in-process fast backend: ${autoBuilt.stderr}`);
       const expected = observe(execute(llvm, []));
       assert.equal(expected.status, 0, expected.stderr);
       assert.deepEqual(observe(execute(fast, [])), expected);
+      assert.deepEqual(observe(execute(auto, [])), expected);
       assert.ok(windows || (statSync(fast).mode & 0o100), "the output is executable");
       const viaRun = cli(["run", hello, "--backend", "fast"]);
       assert.equal(viaRun.stdout, expected.stdout);
@@ -426,7 +431,7 @@ def main :: unit -> i32 = \\() ->
         ? [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"]]
         : [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"], ["--trap-mode", "return"]];
       for (const options of optSets) {
-        const expected = exports(options);
+        const expected = exports(["--backend", "llvm", ...options]);
         assert.ok(expected.length >= 5, options.join(" "));
         assert.deepEqual(exports([...options, "--backend", "fast"]), expected, options.join(" "));
       }
@@ -435,7 +440,7 @@ def main :: unit -> i32 = \\() ->
       }
       const llvm = join(work, `small.llvm${executable}`);
       const fast = join(work, `small.fast${executable}`);
-      cli(["build", hello, "-O0", "--allocator", "small", "-o", llvm]);
+      cli(["build", hello, "-O0", "--backend", "llvm", "--allocator", "small", "-o", llvm]);
       cli(["build", hello, "-O0", "--allocator", "small", "--backend", "fast", "-o", fast]);
       assert.deepEqual(observe(execute(fast, [], { cwd: hello })), observe(execute(llvm, [], { cwd: hello })));
     });
@@ -461,15 +466,37 @@ def main :: unit -> i32 = \\() ->
         return readFileSync(output);
       };
       const before = entries().length;
-      const llvm = build(undefined, "llvm-1");
+      const autoO0 = build(undefined, "auto-1");
       assert.equal(entries().length, before + 1);
+      const llvm = build("llvm", "llvm-1");
+      assert.equal(entries().length, before + 2, "explicit --backend llvm is a different key from default -O0");
+      assert.ok(!autoO0.equals(llvm), "default -O0 uses the fast backend, not the LLVM artifact");
       const fast = build("fast", "fast-1");
-      assert.equal(entries().length, before + 2, "fast is a different key");
+      assert.equal(entries().length, before + 3, "explicit --backend fast has its own key");
       assert.ok(!fast.equals(llvm), "the fast build is not the LLVM artifact");
-      assert.ok(build("llvm", "llvm-2").equals(llvm), "--backend llvm is the default key");
-      assert.ok(build("fast", "fast-2").equals(fast), "a second fast build hits the cache");
-      assert.equal(entries().length, before + 2);
+      assert.ok(build(undefined, "auto-2").equals(autoO0), "a second default -O0 build hits the cache");
+      assert.ok(build("llvm", "llvm-2").equals(llvm), "a second --backend llvm build hits the cache");
+      assert.ok(build("fast", "fast-2").equals(fast), "a second --backend fast build hits the cache");
+      assert.equal(entries().length, before + 3);
+      assert.equal(execute(join(work, `cache-auto-2${executable}`), []).stdout.replaceAll("\r\n", "\n"), "4950\n");
       assert.equal(execute(join(work, `cache-fast-2${executable}`), []).stdout.replaceAll("\r\n", "\n"), "4950\n");
+
+      // PB42: an unsupported IR construct (by-value multi-word @c_layout extern) falls back cleanly
+      // to Backend::Llvm under default -O0 while preserving E2002 under explicit --backend fast.
+      const fallbackDir = join(work, "auto-fallback");
+      mkdirSync(fallbackDir, { recursive: true });
+      writeFileSync(join(fallbackDir, "Main.tz"), [
+        "@c_layout",
+        "record P2D { x: f64, y: f64 }",
+        "extern def host_p2d :: unit -> P2D",
+        "export def call_p2d :: f64 = (host_p2d ()).x",
+        "",
+      ].join("\n"));
+      const fallbackAuto = execute(compiler, ["build", fallbackDir, "-O0", "--emit", "object", "-o", join(work, "fb-auto.o")]);
+      assert.equal(fallbackAuto.status, 0, `default -O0 must fall back to LLVM cleanly:\n${fallbackAuto.stderr}`);
+      const fallbackExplicit = execute(compiler, ["build", fallbackDir, "-O0", "--backend", "fast", "--emit", "object", "-o", join(work, "fb-fast.o")]);
+      assert.equal(fallbackExplicit.status, 1, "explicit --backend fast must still fail with E2002");
+      assert.match(fallbackExplicit.stderr, /error\[E2002\]/);
 
       {
         // PB09 + PB24: `--backend fast` splits into cached units, rebuilds only edited modules, and preserves cross-unit tail calls.
@@ -530,9 +557,11 @@ def main :: unit -> i32 = \\() ->
         assert.equal(result.status, 0, result.stderr);
         return wasmBehavior(JSON.parse(result.stdout));
       };
-      const llvm = output(undefined, "llvm");
+      const autoWasm = output(undefined, "auto");
+      const llvm = output("llvm", "llvm");
       const fast = output("fast", "fast");
       assert.equal(behavior(fast), behavior(llvm));
+      assert.equal(behavior(autoWasm), behavior(llvm));
       assert.ok(behavior(fast).includes("write 1 5050"), behavior(fast));
 
       // PB09 wasm32: multi-module program passing/returning aggregates (`string`) builds from split
@@ -577,8 +606,10 @@ def main :: unit -> i32 = \\() ->
       }
       // The cache keeps the backends apart for wasm32 too.
       assert.ok(!readFileSync(fast).equals(readFileSync(llvm)), "the fast module is not the LLVM artifact");
+      assert.ok(!readFileSync(autoWasm).equals(readFileSync(llvm)), "default -O0 wasm32 uses the fast backend");
+      assert.ok(readFileSync(output(undefined, "auto-again")).equals(readFileSync(autoWasm)), "a second default -O0 wasm32 build");
       assert.ok(readFileSync(output("fast", "fast-again")).equals(readFileSync(fast)), "a second fast build");
-      assert.ok(readFileSync(output("llvm", "llvm-again")).equals(readFileSync(llvm)), "--backend llvm is the default");
+      assert.ok(readFileSync(output("llvm", "llvm-again")).equals(readFileSync(llvm)), "a second --backend llvm build");
     });
 
     step("the wasm32 comparison tells a module that does not finish from a slow one (G56)", () => {

@@ -151,12 +151,19 @@ fn plan_in(
     } else {
         target.call_conv
     });
+    let win_arm64_i128_helper = external
+        && target.format == Format::Coff
+        && target.arch == Arch::Aarch64
+        && ret == Ty::Int(128)
+        && (matches!(params, [(Ty::Int(128), _), (Ty::Int(128), _)])
+            || matches!(params, [(Ty::Int(128), _), (Ty::Int(128), _), (Ty::Ptr, _)])
+            || matches!(params, [(Ty::Int(128), _), (Ty::Int(32), _)]));
     let mut plans = Vec::with_capacity(params.len());
     let mut return_plan = RetPlan::Void;
     if ret != Ty::Void {
         if is_scalar(ret) {
             let ty = scalar_type(types, target, ret)?;
-            if external && ty == types::I128 {
+            if external && ty == types::I128 && !win_arm64_i128_helper {
                 bail!("a 128-bit integer in the signature of an external function");
             }
             return_plan = RetPlan::Scalar(ty);
@@ -216,7 +223,7 @@ fn plan_in(
     for &(ty, ext) in params {
         if is_scalar(ty) {
             let kind = scalar_type(types, target, ty)?;
-            if external && kind == types::I128 {
+            if external && kind == types::I128 && !win_arm64_i128_helper {
                 bail!("a 128-bit integer in the signature of an external function");
             }
             let mut param = AbiParam::new(kind);
@@ -255,4 +262,53 @@ fn plan_in(
         sig,
         external,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module;
+    use tsuzuri_diagnostics::target::{Platform, Triple};
+
+    #[test]
+    fn windows_arm64_returns_two_words_in_registers_and_validates_i128_helpers() {
+        let ir = "%Pair = type { i64, i64 }\n";
+        let scanned = module::scan(ir).unwrap();
+        let types = Types::overlay(&scanned.types, ir);
+        let target = Target::new(Platform::new(Some(Triple::Aarch64WindowsMsvc))).unwrap();
+
+        let pair = Ty::Compound(0);
+        let internal_pair = plan(&types, &target, pair, Ext::None, &[], false).unwrap();
+        assert!(matches!(internal_pair.ret, RetPlan::Leaves(ref leaves) if leaves.len() == 2));
+        assert_eq!(internal_pair.sig.returns.len(), 2);
+
+        // Compiler-rt 128-bit helpers (`__udivti3`, `__udivmodti4`, `__ashlti3`) are accepted.
+        let udiv = plan(
+            &types,
+            &target,
+            Ty::Int(128),
+            Ext::None,
+            &[(Ty::Int(128), Ext::None), (Ty::Int(128), Ext::None)],
+            true,
+        )
+        .unwrap();
+        assert!(matches!(udiv.ret, RetPlan::Scalar(t) if t == types::I128));
+
+        // Arbitrary user external functions with `i128` parameters are still rejected with E2002.
+        let rejected = plan(
+            &types,
+            &target,
+            Ty::Void,
+            Ext::None,
+            &[(Ty::Int(128), Ext::None)],
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            rejected
+                .into_diagnostic()
+                .message
+                .contains("a 128-bit integer in the signature of an external function")
+        );
+    }
 }

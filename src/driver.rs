@@ -923,6 +923,9 @@ pub struct BuildOptions {
     pub optimization: OptLevel,
     /// `--backend`: part of the build cache key through the `Debug` text of the options.
     pub backend: Backend,
+    /// PB42: whether `--backend` was explicitly chosen (when `false` at `-O0`, eligible builds try
+    /// the in-process fast backend automatically and fall back to LLVM on unsupported IR).
+    pub backend_explicit: bool,
     pub cpu: Cpu,
     pub debug_output: bool,
     pub trap_info: bool,
@@ -1019,6 +1022,9 @@ impl std::fmt::Debug for BuildOptions {
             .field("cet_compat", &self.cet_compat)
             .field("cf_guard", &self.cf_guard)
             .field("macos_min_version", &self.macos_min_version);
+        if !self.backend_explicit && self.optimization == OptLevel::O0 {
+            s.field("backend_explicit", &self.backend_explicit);
+        }
         if self.allocator_explicit {
             s.field("allocator_explicit", &self.allocator_explicit);
         }
@@ -1042,6 +1048,7 @@ impl Default for BuildOptions {
             emit: Emit::Executable,
             optimization: OptLevel::O3,
             backend: Backend::Llvm,
+            backend_explicit: true,
             cpu: Cpu::Generic,
             debug_output: false,
             trap_info: false,
@@ -1490,6 +1497,7 @@ impl BuildOptions {
             emit,
             optimization,
             backend: _,
+            backend_explicit: _,
             cpu,
             debug_output: _,
             trap_info: _,
@@ -1643,12 +1651,13 @@ impl BuildOptions {
                 "--backend fast does not support --trap-mode return with --emit object on Windows; build an executable or use --backend llvm",
             ));
         }
-        if !cfg!(any(
-            all(
-                any(target_os = "macos", target_os = "linux"),
-                any(target_arch = "aarch64", target_arch = "x86_64")
+        if !cfg!(all(
+            any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
             ),
-            all(target_os = "windows", target_arch = "x86_64")
+            any(target_arch = "aarch64", target_arch = "x86_64")
         )) {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnavailable,
@@ -2224,6 +2233,86 @@ pub(crate) fn f16_path_for(
         llvm::F16Path::Soft
     } else {
         platform_f16_path(platform, target, cpu)
+    }
+}
+
+pub(crate) fn fast_host_supported() -> bool {
+    cfg!(all(
+        feature = "fast-backend",
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        ),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))
+}
+
+fn is_standard_clang_tool() -> bool {
+    let Some(val) = env::var_os("TSUZURI_CLANG").filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    let path = Path::new(&val);
+    let ext_ok = match path.extension().and_then(OsStr::to_str) {
+        None => true,
+        Some(ext) => ext.eq_ignore_ascii_case("exe"),
+    };
+    if !ext_ok {
+        return false;
+    }
+    let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    if lower == "clang" || lower == "tsuzuri-clang" {
+        return true;
+    }
+    lower
+        .strip_prefix("clang-")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(crate) fn auto_fast_eligible(
+    options: BuildOptions,
+    platform: Platform,
+    profile: &Profile,
+    bolt: &BoltProfile,
+) -> bool {
+    if !fast_host_supported()
+        || options.backend != Backend::Llvm
+        || options.backend_explicit
+        || options.optimization != OptLevel::O0
+        || options.debug_info
+        || options.trap_return
+        || options.freestanding
+        || options.wasm_threads
+        || options.overflow_report
+        || options.emit_relocs
+        || options.lto != LtoMode::Full
+        || options.cet_compat.is_some()
+        || options.cf_guard.is_some()
+        || options.cpu != Cpu::Generic
+        || options.triple.is_some()
+        || platform.cross()
+        || !matches!(profile, Profile::None)
+        || !matches!(bolt, BoltProfile::None)
+        || !is_standard_clang_tool()
+    {
+        return false;
+    }
+    match options.target {
+        Target::Native => matches!(options.emit, Emit::Executable | Emit::Object),
+        Target::Wasm32 => {
+            matches!(options.emit, Emit::Wasm | Emit::Object)
+                && !options.wasm_simd
+                && !options.wasm_jspi
+                && !options.wasm_webgpu
+                && !options.wasm_net
+                && !options.wasm_tail_call
+                && options.wasm_host.is_none()
+                && !options.wasm_opt
+        }
+        Target::Wasm64 => false,
     }
 }
 
@@ -4233,8 +4322,13 @@ fn build_complete_keyed(
         }
     };
     // How the native code computes f16 (D10); the IR and the Clang options of this build agree on it.
-    let fast = options.backend == Backend::Fast;
-    let f16 = f16_path_for(options.backend, platform, options.target, options.cpu);
+    let explicit_fast = options.backend == Backend::Fast;
+    let mut auto_fast = !explicit_fast && auto_fast_eligible(options, platform, profile, bolt);
+    let f16 = if explicit_fast || auto_fast {
+        llvm::F16Path::Soft
+    } else {
+        f16_path_for(options.backend, platform, options.target, options.cpu)
+    };
     let runtime_objects = options.cache
         && !domain
         && !options.debug_info
@@ -4805,7 +4899,11 @@ fn build_complete_keyed(
     // the signal handler where it may stop a thread; the runtime is built with the handler. Objects
     // and libraries leave the host's signals alone (as stack.c does), and the fast backend cannot place
     // a function in a section: both keep the checks of Phase 1 only.
-    let async_preempt = stack_runtime && tzroutine_runtime && !fast && llvm::spawns(module);
+    let async_preempt =
+        stack_runtime && tzroutine_runtime && !explicit_fast && llvm::spawns(module);
+    if async_preempt {
+        auto_fast = false;
+    }
     if async_preempt && let Some(secs) = direct_sections.take() {
         text = secs.concat();
     }
@@ -4972,11 +5070,14 @@ fn build_complete_keyed(
             "Windows COFF objects with embedded tzroutine, CPU, IO, Net, or operating-system runtime are not supported; emit LLVM and link the runtime once, or build an executable",
         ));
     }
-    if options.backend == Backend::Fast && windows_trap_object {
+    if explicit_fast && windows_trap_object {
         return Err(driver_error_of(
             DiagnosticKind::FastBackendUnsupportedConstruct,
             "the fast backend cannot merge the Windows trap/domain C runtime into a single COFF object; build an executable or use --backend llvm",
         ));
+    }
+    if windows_trap_object {
+        auto_fast = false;
     }
     let windows_resources_apply = matches!(action, "build" | "run")
         && options.target == Target::Native
@@ -5375,7 +5476,8 @@ fn build_complete_keyed(
             && units::wanted(codegen_mode, effective_ir_len);
         let can_split_thinlto =
             !domain && units::thinlto_eligible(options, platform, profile, split_facts);
-        if fast {
+        let mut used_fast = explicit_fast;
+        if explicit_fast {
             let multivalue = (options.target == Target::Wasm32)
                 .then(|| wasm_multivalue(&numeric_objects))
                 .transpose()?;
@@ -5453,7 +5555,88 @@ fn build_complete_keyed(
                     translate_fast(&text, platform, &object)?;
                 }
             }
-        } else {
+        } else if auto_fast {
+            let multivalue = (options.target == Target::Wasm32)
+                .then(|| wasm_multivalue(&numeric_objects))
+                .transpose()?;
+            if can_split_units {
+                let names: BTreeSet<&str> = module
+                    .functions
+                    .iter()
+                    .map(|function| function.module.as_str())
+                    .filter(|name| !name.starts_with('$'))
+                    .collect();
+                let names: Vec<&str> = names.into_iter().collect();
+                let backend = units::CompileBackend::Fast {
+                    platform,
+                    wasm_multivalue: multivalue,
+                    cache_enabled: options.cache,
+                };
+                let started = crate::timings::start();
+                let built = crate::timings::without_timings(|| match &direct_sections {
+                    Some(secs) => {
+                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                        units::build_sections_with_backend(
+                            &refs,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            None,
+                            &mut messages,
+                        )
+                    }
+                    None => {
+                        let entry = if options.emit == Emit::Executable {
+                            Entry::Console
+                        } else {
+                            Entry::Library
+                        };
+                        let reachability = llvm::concurrency_reachability_flags(
+                            module,
+                            entry,
+                            options.target.is_wasm(),
+                            entry == Entry::Console,
+                            &text,
+                        );
+                        let reachability = (!reachability.is_empty()).then_some(&reachability);
+                        units::build_with_backend(
+                            &text,
+                            &names,
+                            &temporary.path,
+                            backend,
+                            reachability,
+                            &mut messages,
+                        )
+                    }
+                });
+                if let Ok(Some(built)) = built {
+                    crate::timings::finish("tool.backend.fast", started);
+                    unit_symbols = built.localize;
+                    unit_objects = Some(built.objects);
+                    used_fast = true;
+                }
+            }
+            if !used_fast {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
+                let started = crate::timings::start();
+                let translated = crate::timings::without_timings(|| {
+                    if let Some(mv) = multivalue {
+                        translate_fast_wasm(&text, mv, &object)
+                    } else {
+                        translate_fast(&text, platform, &object)
+                    }
+                });
+                if translated.is_ok() {
+                    crate::timings::finish("tool.backend.fast", started);
+                    used_fast = true;
+                } else {
+                    let _ = fs::remove_file(&object);
+                }
+            }
+        }
+        if !used_fast {
             // A program with failure domains is instrumented like `--trap-mode return`, which is one module.
             if can_split_units || can_split_thinlto {
                 let mut args: Vec<OsString> =
@@ -5590,7 +5773,7 @@ fn build_complete_keyed(
         };
         // The fast backend writes no IR to merge: its object joins the C runtime in the relocatable link below,
         // which on macOS leaves a debug map in place of the DWARF.
-        if fast
+        if used_fast
             && platform.mach_o()
             && options.debug_info
             && native_runtime
@@ -6119,7 +6302,7 @@ fn build_complete_keyed(
             // The units are compiled already: the link reads their objects, and the compile options that no object
             // needs stay out of it.
             clang.arg(options.optimization.flag());
-        } else if !fast {
+        } else if !used_fast {
             clang
                 .arg("-x")
                 .arg("ir")
@@ -6204,7 +6387,7 @@ fn build_complete_keyed(
         if unit_objects.is_some() {
             clang.arg(&module_input);
         } else {
-            clang.arg(if fast { &object } else { &ir });
+            clang.arg(if used_fast { &object } else { &ir });
         }
         clang.arg("-o").arg(
             if matches!(options.emit, Emit::Wasm | Emit::Shared)
@@ -6301,7 +6484,7 @@ fn build_complete_keyed(
             };
             clang.args(pdb_link_args(&staged_pdb, &pdb_published, &temporary.path)?);
         }
-        if fast
+        if used_fast
             && unit_objects.is_none()
             && (options.emit == Emit::Object || options.target.is_wasm() || dwarf_sidecar.is_some())
         {

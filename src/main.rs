@@ -276,7 +276,8 @@ Build options:
   -Os, -Oz               Optimize for size (LLVM -Os or -Oz) with build and run; test and bench
                          take -O0 to -O3. Language semantics, traps, and debug information do
                          not change; the code is usually slower than at -O3
-  --backend llvm|fast    Code generator of build, run, and test (default: llvm). fast translates
+  --backend llvm|fast    Code generator of build, run, and test (default: llvm; eligible -O0
+                         builds try fast automatically and fall back to llvm). fast translates
                          the -O0 IR in the compiler itself instead of running Clang on it, for a
                          quicker edit-build-run loop; the code runs like -O0 code. It takes -O0
                          (its default, and test's) and two targets: native with --emit exe|object
@@ -287,8 +288,8 @@ Build options:
                          --profile-use, --emit-relocs, --bolt-use, wasm64, other targets and
                          --emit kinds, and for wasm32
                          --wasm-feature, --wasm-host, --wasm-opt, and -g; test runs the native
-                         target only. Included in standard builds on macOS/Linux (AArch64,
-                         x86-64) and Windows x86-64 (-g stays with llvm on Windows)
+                         target only. Included in standard builds on macOS, Linux, and Windows
+                         (AArch64 and x86-64; -g stays with llvm on Windows)
   --lto full|thin        Link-time optimization mode for optimized (-O1..-O3, -Os, -Oz) native
                          executables and wasm32 modules in build and run (default: full). full
                          optimizes the whole program as one LLVM module; thin splits the IR into
@@ -2000,6 +2001,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         ));
     }
     let target = target.unwrap_or(Target::Native);
+    let backend_explicit = backend.is_some();
     let backend = backend.unwrap_or_default();
     let options = BuildOptions {
         target,
@@ -2017,6 +2019,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             },
         ),
         backend,
+        backend_explicit,
         cpu: cpu.unwrap_or(Cpu::Generic),
         debug_output,
         trap_info: trap_info
@@ -6253,12 +6256,13 @@ mod tests {
     /// What `validate_fast` says last, to options that pass all of its own checks: a host that has no
     /// translator (checked first), then a `tsuzuri` built without it. None where the backend is there.
     fn fast_unavailable() -> Option<String> {
-        if !cfg!(any(
-            all(
-                any(target_os = "macos", target_os = "linux"),
-                any(target_arch = "aarch64", target_arch = "x86_64")
+        if !cfg!(all(
+            any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
             ),
-            all(target_os = "windows", target_arch = "x86_64")
+            any(target_arch = "aarch64", target_arch = "x86_64")
         )) {
             Some(format!(
                 "--backend fast is not available on {}-{}; use --backend llvm",
