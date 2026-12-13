@@ -7,8 +7,8 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | – |
-| 状態 | todo |
-| 起票 | 2026-12-14（[GUIDE D-71](GUIDE.md#d-71-数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論精度損失検査nl01nl03)。HEAD `83be87df` で確認） |
+| 状態 | done |
+| 起票 | 2026-12-14（[GUIDE D-71](../GUIDE.md#d-71-数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論精度損失検査nl01nl03)。HEAD `83be87df` で確認） |
 | 承認 | 承認済み（2026-12-14、D-71） |
 | 改善する劣位 | `docs/language/06-numerics-recursion-abi.md`・`docs/stability.md`・`guide/`・`spec/rules/NUM.md` が旧来の「短縮サフィックスは `E0004` で拒否、完全型名サフィックスのみ正準」を記述しており、VS Code の TextMate 文法も新短縮サフィックス（`i`, `il`, `q`, `iq`, `uq`, `n`, `lf`, `qf`, `qm`, `r`, `qr`, `fx`, `qfx`）を網羅していない |
 | 手本にする既存実装 | `vsc/syntaxes/tsuzuri.tmLanguage.json`、`vsc/src/test/grammar.test.ts`、`docs/language/06-numerics-recursion-abi.md`、`guide/card.md`・`guide/language.md`、`spec/rules/NUM.md` |
@@ -62,6 +62,12 @@
 
 ## 受け入れ条件
 
-- [ ] `vsc` の `check-types`・`lint`・`test:unit` がすべて通過し、新短縮サフィックス群が `constant.numeric.tsuzuri` として認識される
-- [ ] `docs/language/06-numerics-recursion-abi.md` と `docs/stability.md` が D-71 の仕様を正確に記述している
-- [ ] `guide/card.md` と `guide/language.md` が ASCII のみかつ文字数上限以内で更新されている
+- [x] `vsc` の `check-types`・`lint`・`test:unit` がすべて通過し、新短縮サフィックス群が `constant.numeric.tsuzuri` として認識される
+- [x] `docs/language/06-numerics-recursion-abi.md` と `docs/stability.md` が D-71 の仕様を正確に記述している
+- [x] `guide/card.md` と `guide/language.md` が ASCII のみかつ文字数上限以内で更新されている
+
+## 実装と検証（2026-12-14）
+
+- `vsc/syntaxes/tsuzuri.tmLanguage.json` の `constant.numeric.tsuzuri` 正規表現を更新し、全小文字短縮サフィックス（`qfx[0-9]*`, `fx[0-9]*`, `uy`, `us`, `ul`, `uq`, `il`, `iq`, `hf`, `lf`, `qf`, `hm`, `qm`, `qr`, `[ysiuqnfmr]`）と共存する完全型名サフィックス（`i8`〜`r128`, `ubyte`/`sbyte`/`byte`, `I`）を網羅し、廃止サフィックス `l`・`L`・`UL`・`F`・`M` を除外した。`vsc/src/test/grammar.test.ts` に全短縮サフィックス・16進リテラル（`0xFFf` 等）・廃止サフィックス非認識のアサーションを追加し、`npm run check-types`・`npm run lint`・`npm run test:unit`（48/48 テスト通過）を確認した。
+- `docs/language/06-numerics-recursion-abi.md` の「数値仕様」節、固定小数点節、有理数節、`bigint` 節、および `docs/stability.md` の「バージョンと互換性」節を D-71（正準短縮サフィックス優先・フォーマッタ `tsuzuri fmt` 正規化・対称的サフィックス省略型推論・小数リテラル遅延単一化・精度損失診断 `E1009`）へ更新し、全 `<!-- rule: ... -->` マーカーの保持を検証した。
+- `guide/card.md`（5,936 / 6,000 文字、非 ASCII 0 バイト）・`guide/language.md`（8,459 / 8,500 文字、非 ASCII 0 バイト）・`spec/rules/NUM.md`（`NUM-037`）を更新し、`node scripts/check-spec.mjs --root . --require-markers` の通過を確認した。

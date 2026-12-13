@@ -48,7 +48,7 @@ test "area" = assert (area (Circle 2) == 12)
 
 ## Types and numbers
 - `i8 i16 i32 i64 i128`, unsigned `i8u i16u i32u i64u i128u` (not `u8`), `f32 f64`, `bool char string unit`, `[T]`, `(A * B)`, `Maybe<T>`.
-- A bare integer literal is `i32` and a float literal `f64`, unless the context says otherwise. No implicit conversion: `n as f64`. A literal beyond `i32` needs a type: `let big: i64 = 3000000000` (else E1009).
+- Bare literals infer from context (default `i32` / `f64`); short suffixes fix types (`5il`, `5uy`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`; `5i64` ok, `tsuzuri fmt` normalizes). No implicit cast: `n as f64`. Out-of-`i32` or inexact float int is E1009 (`3000000000il`).
 - Integer `+ - *` wrap around. `/` truncates toward zero. `/` or `%` by zero and `MIN / -1` trap. Floats are IEEE 754.
 - `==` on a record or union needs `deriving (Eq)`.
 

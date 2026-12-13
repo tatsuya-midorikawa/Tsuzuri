@@ -40,5 +40,5 @@ The rules of this area, one sentence each, with the document that states them an
 | NUM-034 | Fixed-width rational `r64` and `r128` arithmetic MUST represent finite decimal literals and repeating-decimal quotients without rounding error. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-034-rational-exact-repeating-fractions | active |
 | NUM-035 | Lazy reduction on `r64` and `r128` MUST NOT affect equality, ordering, hashing, formatting, or canonical `Rational.num` and `Rational.den` results. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-035-rational-lazy-reduction-transparency | active |
 | NUM-036 | Rational literals outside the symmetric bound `2^(W-1) - 1` MUST be rejected at compile time, and `@checked` rational overflow MUST raise `OverflowException`. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-036-rational-symmetric-range-and-checked | active |
-| NUM-037 | A canonical type suffix MUST fix the literal type: `i64`, `i8`, and `i32u`. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-037-suffix-must-fix-literal | active |
+| NUM-037 | An explicit numeric suffix (short suffix such as `il`, `y`, `u`, or `m`, or type-name suffix such as `i64`, `i8`, `i32u`, or `d64`) MUST fix the literal type. | [language.md § 数値仕様](../../docs/language.md#数値仕様) | NUM-037-suffix-must-fix-literal | active |
 
