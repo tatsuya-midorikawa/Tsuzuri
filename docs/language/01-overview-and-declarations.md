@@ -22,7 +22,7 @@ portable 符号化は 16 単位未満、または最初のウィンドウにサ�
 順序比較は UTF-16 の 16 単位未満／UTF-8 の 32 bytes 未満なら従来の 64-bit/scalar 経路を使います。これらは入力の長さと内容に基づく内部選択であり、種目名による切り替えではありません。
 WASM は既定 scalar で、`--wasm-feature simd128` を付けた場合だけ vector IR を選びます。
 UTF-16 の検証と修復の SIMD 経路では、サロゲートを含まない prefix を一括処理した後、最初のサロゲートを含むウィンドウから残りを一度だけ scalar 処理へ渡します。変換・計数の経路とは分けます。変換・計数と UTF-8 検証も、それぞれの一括経路が使えなくなったウィンドウから残りを scalar 処理へ一度だけ渡し、混在入力の各位置で SIMD を試し直しません。その後に長い ASCII 区間があっても、その呼び出しでは scalar のままです。すべての Unicode 入力を SIMD で処理するという保証ではありません。
-変換は全入力の検証・計数後に一度だけ確保し、文字列表現（`TSUZURI_STRINGS=compact` の内部表現は別）、符号なしコード単位の比較、置換とトラップ、ABI、WASM import は変わりません。
+変換は全入力の検証・計数後に一度だけ確保し、文字列表現（コンパクト文字列およびインライン SSO の内部表現は別）、符号なしコード単位の比較、置換とトラップ、ABI、WASM import は変わりません。
 詳細は [String の UTF 処理の実装](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/text/string.md) を参照してください。
 
 内部 LLVM lowering は、所有権と借用から証明できる正サイズの参照に属性と別名情報を付けます。
@@ -110,30 +110,25 @@ stderr の最後へ `{"time_passes":1,"phases":[{"name":"load","ms":0.412}],"tot
 `1` 以外では無効です。`watch` では 1 回ごとに、その回の分だけを 1 行出します。段の定義は [コンパイラ構成](architecture.md#コンパイルの段階別時間) にあります。
 `emit` は target ごとの ABI・WASM host／runtime の IR 処理も含み、外部ツールの時間とは分けます。
 
-コンパイラの環境変数 `TSUZURI_RANGE_FLAGS`（PR02）は、整数の `+ - *` に LLVM の `nsw`／`nuw` を書くかを選びます。
-`off`（既定）は何も書かず、`proven` は、範囲から「その向きでオーバーフローしない」と証明できた命令にだけ書き、
+コンパイラの環境変数 `TSUZURI_RANGE_FLAGS`（PR02・PB44）は、整数の `+ - *` に LLVM の `nsw`／`nuw` を書くかを選びます。
+`proven`（既定）は、範囲から「その向きでオーバーフローしない」と証明できた命令にだけ書き、`off` は何も書かず、
 `audit` はフラグの代わりに、証明が誤っていれば trap で止まる検査を書く試験用です。
-空は既定で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。
+空は既定（`proven`）で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。
 整数は常に型の幅で折り返し、計算の結果、診断、終了コードはどのモードでも同じです。値はビルドキャッシュのキーに入ります。
 証明の規則、限界、検証は [コンパイラ構成](architecture.md) の「整数の範囲証明（PR02）」にあります。
 成果物の検査は、既存の Mach-O UUID／署名と native Windows Clang の COFF object の時刻 4 bytes だけを
 比較対象から除きます。生成物や compiler flags を変える処理ではありません。
 
-コンパイラの環境変数 `TSUZURI_STRINGS`（PM03・PM15・PM16）は、`string` の内部表現を選びます。
-`compact`（既定）は、全コード単位が 0xFF 以下（ASCII と Latin-1）の文字列を 1 単位 1 byte で持ち、そうでない文字列は UTF-16 のまま持ちます。64-bit ターゲットでは、さらに長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列を 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）します。
-`utf16`（opt-in 脱出ハッチ）は、すべての文字列を 1 コード単位 2 bytes のヒープ UTF-16 で持ち、IR と成果物は PM03 より前と同じです。
+`string` の内部表現（PM03・PM15・PM16・PB44）は単一の正規コンパクト表現であり、全コード単位が 0xFF 以下（ASCII と Latin-1）の文字列を 1 単位 1 byte で持ち、そうでない文字列は UTF-16 のまま持ちます（移行期の環境変数 `TSUZURI_STRINGS` は PB44 で廃止されました）。64-bit ターゲットでは、さらに長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列を 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）します。
 `{ ptr, i64 }` の長さの語の bit 62 が Latin-1、bit 61 がインライン SSO のフラグで、bit 63 は常に 0 なので `Maybe<string>` の niche（長さ −1）は変わりません。
-空は既定（`compact`）で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。値はビルドキャッシュのキーに入ります。
-値・長さ・添字・順序・等しさ・hash・表示・孤立サロゲート・所有権・host との ABI（常にヒープ UTF-16。`export` の結果は UTF-16 へ実体化・拡張し、import へ渡す引数は UTF-16 の複製。複製は残りの引数をすべて評価し終えてから作り、呼び出しのあとに解放します）は、どちらのモードでも同じです。
+値・長さ・添字・順序・等しさ・hash・表示・孤立サロゲート・所有権・host との ABI（常にヒープ UTF-16。`export` の結果は UTF-16 へ実体化・拡張し、import へ渡す引数は UTF-16 の複製。複製は残りの引数をすべて評価し終えてから作り、呼び出しのあとに解放します）は UTF-16 コード単位列の意味論と完全に一致します。
 トラップも、長さの上限・孤立サロゲート・不正な入力の条件は同じ呼び出しで起きます。WebAssembly の heap（`--wasm-max-memory`。既定では 1 つの block が 16,777,184 bytes まで）の上限は、Latin-1 の文字列も UTF-16 の大きさ（1 単位 2 bytes）で数えるので、
-上限を超える長さは形式によらず同じ呼び出しで確保の失敗（`AllocationFailure`）の trap になります。heap の空きや native の malloc が実際に出せるかは形式で違い、ASCII・Latin-1 の文字列は半分の bytes で済むぶん、`compact` のほうが大きな文字列を作れる状況があります
+上限を超える長さは同じ呼び出しで確保の失敗（`AllocationFailure`）の trap になります。heap の空きや native の malloc が実際に出せるかは表現で違い、ASCII・Latin-1 の文字列は半分の bytes で済むぶん大きな文字列を作れる状況があります
 （`--allocator host` の WebAssembly は host の allocator が決めます）。
-`for unit in text` の `unit` は、文字列の中の場所ではなく反復ごとの値です。Latin-1 やインライン SSO の文字列には 16 ビットのコード単位が独立したヒープ領域にないので、`ref unit` を反復のあとまで持ち越すことは、
-`utf16` でも `compact` でも `E1013` です（配列の要素は配列の中の場所なので、持ち越せます）。
+`for unit in text` の `unit` は、文字列の中の場所ではなく反復ごとの値です。Latin-1 やインライン SSO の文字列には 16 ビットのコード単位が独立したヒープ領域にないので、`ref unit` を反復のあとまで持ち越すことは `E1013` です（配列の要素は配列の中の場所なので、持ち越せます）。
 `String.to_u16`／`of_u16` は、非インラインのヒープ UTF-16 文字列に対する `to_u16` のみ $O(1)$ のゼロコピー移送であり、インライン SSO 文字列（Latin-1・UTF-16 双方）では新規ヒープ UTF-16 バッファへ実体化し、ヒープ Latin-1 文字列では全単位を広げる（バッファを `realloc` で 2 倍にしてその場で広げる。伸ばせなければ新しいバッファへ移る）・`of_u16` で狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になり、結果の値は変わりません。
-native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比較・変換に 128-bit vector の kernel を使い、simd128 なしの WebAssembly は scalar の kernel を使います。
-（測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」、使い方は
-[コンパクト文字列のフラグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります）。
+native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比較・変換に 128-bit vector の kernel を使い、simd128 なしの WebAssembly は scalar の kernel を使います
+（測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」にあります）。
 
 - ソースファイル拡張子は `.tz`（通常のプログラムコード）、`.tt`（型クラス宣言）、`.tc`（コンピュテーション式ビルダー）です。
   ファイルエンコーディングは UTF-8（先頭 BOM の有無を許容）、改行コードは LF または CRLF に対応します。識別子は ASCII 英字またはアンダースコア `_` で始まり、英数字または `_` が後続します。

@@ -47,7 +47,6 @@ pub(crate) const KEY_ENVIRONMENT: &[&str] = &[
     "TSUZURI_ZIG",
     "TSUZURI_LLVM_CLANG",
     crate::llvm::RANGE_FLAGS_VARIABLE,
-    crate::llvm::STRINGS_VARIABLE,
 ];
 
 pub(crate) struct ToolIdentity {
@@ -698,16 +697,12 @@ pub(crate) fn fast_unit_key_prefix(
         None => hash.field("mode", b"native"),
         Some(mv) => hash.field("mode", if mv { b"wasm32-mv" } else { b"wasm32-ptr" }),
     }
-    for variable in [
-        crate::llvm::RANGE_FLAGS_VARIABLE,
-        crate::llvm::STRINGS_VARIABLE,
-    ] {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    let variable = crate::llvm::RANGE_FLAGS_VARIABLE;
+    let value = std::env::var_os(variable);
+    hash.field(
+        variable,
+        value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+    );
     Some(hash.finalize())
 }
 

@@ -22,7 +22,7 @@ portable 符号化は 16 単位未満、または最初のウィンドウにサ�
 順序比較は UTF-16 の 16 単位未満／UTF-8 の 32 bytes 未満なら従来の 64-bit/scalar 経路を使います。これらは入力の長さと内容に基づく内部選択であり、種目名による切り替えではありません。
 WASM は既定 scalar で、`--wasm-feature simd128` を付けた場合だけ vector IR を選びます。
 UTF-16 の検証と修復の SIMD 経路では、サロゲートを含まない prefix を一括処理した後、最初のサロゲートを含むウィンドウから残りを一度だけ scalar 処理へ渡します。変換・計数の経路とは分けます。変換・計数と UTF-8 検証も、それぞれの一括経路が使えなくなったウィンドウから残りを scalar 処理へ一度だけ渡し、混在入力の各位置で SIMD を試し直しません。その後に長い ASCII 区間があっても、その呼び出しでは scalar のままです。すべての Unicode 入力を SIMD で処理するという保証ではありません。
-変換は全入力の検証・計数後に一度だけ確保し、文字列表現（`TSUZURI_STRINGS=compact` の内部表現は別）、符号なしコード単位の比較、置換とトラップ、ABI、WASM import は変わりません。
+変換は全入力の検証・計数後に一度だけ確保し、文字列表現（コンパクト文字列およびインライン SSO の内部表現は別）、符号なしコード単位の比較、置換とトラップ、ABI、WASM import は変わりません。
 詳細は [String の UTF 処理の実装](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/text/string.md) を参照してください。
 
 内部 LLVM lowering は、所有権と借用から証明できる正サイズの参照に属性と別名情報を付けます。
@@ -110,30 +110,25 @@ stderr の最後へ `{"time_passes":1,"phases":[{"name":"load","ms":0.412}],"tot
 `1` 以外では無効です。`watch` では 1 回ごとに、その回の分だけを 1 行出します。段の定義は [コンパイラ構成](architecture.md#コンパイルの段階別時間) にあります。
 `emit` は target ごとの ABI・WASM host／runtime の IR 処理も含み、外部ツールの時間とは分けます。
 
-コンパイラの環境変数 `TSUZURI_RANGE_FLAGS`（PR02）は、整数の `+ - *` に LLVM の `nsw`／`nuw` を書くかを選びます。
-`off`（既定）は何も書かず、`proven` は、範囲から「その向きでオーバーフローしない」と証明できた命令にだけ書き、
+コンパイラの環境変数 `TSUZURI_RANGE_FLAGS`（PR02・PB44）は、整数の `+ - *` に LLVM の `nsw`／`nuw` を書くかを選びます。
+`proven`（既定）は、範囲から「その向きでオーバーフローしない」と証明できた命令にだけ書き、`off` は何も書かず、
 `audit` はフラグの代わりに、証明が誤っていれば trap で止まる検査を書く試験用です。
-空は既定で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。
+空は既定（`proven`）で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。
 整数は常に型の幅で折り返し、計算の結果、診断、終了コードはどのモードでも同じです。値はビルドキャッシュのキーに入ります。
 証明の規則、限界、検証は [コンパイラ構成](architecture.md) の「整数の範囲証明（PR02）」にあります。
 成果物の検査は、既存の Mach-O UUID／署名と native Windows Clang の COFF object の時刻 4 bytes だけを
 比較対象から除きます。生成物や compiler flags を変える処理ではありません。
 
-コンパイラの環境変数 `TSUZURI_STRINGS`（PM03・PM15・PM16）は、`string` の内部表現を選びます。
-`compact`（既定）は、全コード単位が 0xFF 以下（ASCII と Latin-1）の文字列を 1 単位 1 byte で持ち、そうでない文字列は UTF-16 のまま持ちます。64-bit ターゲットでは、さらに長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列を 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）します。
-`utf16`（opt-in 脱出ハッチ）は、すべての文字列を 1 コード単位 2 bytes のヒープ UTF-16 で持ち、IR と成果物は PM03 より前と同じです。
+`string` の内部表現（PM03・PM15・PM16・PB44）は単一の正規コンパクト表現であり、全コード単位が 0xFF 以下（ASCII と Latin-1）の文字列を 1 単位 1 byte で持ち、そうでない文字列は UTF-16 のまま持ちます（移行期の環境変数 `TSUZURI_STRINGS` は PB44 で廃止されました）。64-bit ターゲットでは、さらに長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列を 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）します。
 `{ ptr, i64 }` の長さの語の bit 62 が Latin-1、bit 61 がインライン SSO のフラグで、bit 63 は常に 0 なので `Maybe<string>` の niche（長さ −1）は変わりません。
-空は既定（`compact`）で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。値はビルドキャッシュのキーに入ります。
-値・長さ・添字・順序・等しさ・hash・表示・孤立サロゲート・所有権・host との ABI（常にヒープ UTF-16。`export` の結果は UTF-16 へ実体化・拡張し、import へ渡す引数は UTF-16 の複製。複製は残りの引数をすべて評価し終えてから作り、呼び出しのあとに解放します）は、どちらのモードでも同じです。
+値・長さ・添字・順序・等しさ・hash・表示・孤立サロゲート・所有権・host との ABI（常にヒープ UTF-16。`export` の結果は UTF-16 へ実体化・拡張し、import へ渡す引数は UTF-16 の複製。複製は残りの引数をすべて評価し終えてから作り、呼び出しのあとに解放します）は UTF-16 コード単位列の意味論と完全に一致します。
 トラップも、長さの上限・孤立サロゲート・不正な入力の条件は同じ呼び出しで起きます。WebAssembly の heap（`--wasm-max-memory`。既定では 1 つの block が 16,777,184 bytes まで）の上限は、Latin-1 の文字列も UTF-16 の大きさ（1 単位 2 bytes）で数えるので、
-上限を超える長さは形式によらず同じ呼び出しで確保の失敗（`AllocationFailure`）の trap になります。heap の空きや native の malloc が実際に出せるかは形式で違い、ASCII・Latin-1 の文字列は半分の bytes で済むぶん、`compact` のほうが大きな文字列を作れる状況があります
+上限を超える長さは同じ呼び出しで確保の失敗（`AllocationFailure`）の trap になります。heap の空きや native の malloc が実際に出せるかは表現で違い、ASCII・Latin-1 の文字列は半分の bytes で済むぶん大きな文字列を作れる状況があります
 （`--allocator host` の WebAssembly は host の allocator が決めます）。
-`for unit in text` の `unit` は、文字列の中の場所ではなく反復ごとの値です。Latin-1 やインライン SSO の文字列には 16 ビットのコード単位が独立したヒープ領域にないので、`ref unit` を反復のあとまで持ち越すことは、
-`utf16` でも `compact` でも `E1013` です（配列の要素は配列の中の場所なので、持ち越せます）。
+`for unit in text` の `unit` は、文字列の中の場所ではなく反復ごとの値です。Latin-1 やインライン SSO の文字列には 16 ビットのコード単位が独立したヒープ領域にないので、`ref unit` を反復のあとまで持ち越すことは `E1013` です（配列の要素は配列の中の場所なので、持ち越せます）。
 `String.to_u16`／`of_u16` は、非インラインのヒープ UTF-16 文字列に対する `to_u16` のみ $O(1)$ のゼロコピー移送であり、インライン SSO 文字列（Latin-1・UTF-16 双方）では新規ヒープ UTF-16 バッファへ実体化し、ヒープ Latin-1 文字列では全単位を広げる（バッファを `realloc` で 2 倍にしてその場で広げる。伸ばせなければ新しいバッファへ移る）・`of_u16` で狭める（その場で詰めて `realloc` で縮める）$O(n)$ の変換になり、結果の値は変わりません。
-native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比較・変換に 128-bit vector の kernel を使い、simd128 なしの WebAssembly は scalar の kernel を使います。
-（測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」、使い方は
-[コンパクト文字列のフラグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります）。
+native と `--wasm-feature simd128` の WebAssembly は Latin-1 の走査・比較・変換に 128-bit vector の kernel を使い、simd128 なしの WebAssembly は scalar の kernel を使います
+（測定と判断は [ベンチマーク](benchmarks.md)、実装は [コンパイラ構成](architecture.md) の「コンパクト文字列（PM03）」および「インライン SSO（PM16）」にあります）。
 
 - ソースファイル拡張子は `.tz`（通常のプログラムコード）、`.tt`（型クラス宣言）、`.tc`（コンピュテーション式ビルダー）です。
   ファイルエンコーディングは UTF-8（先頭 BOM の有無を許容）、改行コードは LF または CRLF に対応します。識別子は ASCII 英字またはアンダースコア `_` で始まり、英数字または `_` が後続します。
@@ -203,7 +198,7 @@ doc コメントの本文の 0 桁目から始まる `` ``` ``（3 個以上）�
 
 ### 知識グラフ（kg）
 
-`tsuzuri check`・`build`・`run`・`test` は、プロジェクト（`Tsuzuri.toml` か `Main.tz` のある根）を解析するたびに、知識グラフを `target/tz/kg/` に書きます（G26・G27、D-60）。宣言がノード（`nodes.jsonl`）、`contains`・`calls`・`uses_type`・`implements`・`instance_of`・`imports`・`tested_by` の関係が辺（`edges.jsonl`）で、テストの番号・関数の事実・型のレイアウト・診断・英語の要約カードが付きます。入力（ソースとマニフェスト）・schema・コンパイラが前回と同じなら何も書かず、書くときは一時ディレクトリから入れ替えるので、リーダが混ざった内容を見ることはありません。`--kg` は単独のファイルでも書き、`--no-kg`（`TSUZURI_KG=0`）は書かず、`--kg-dir DIR`（`TSUZURI_KG_DIR`）は格納先を変えます。`--kg`・`--no-kg`・`--kg-dir` はほかのコマンドでは `E2000` です。書けないときは `W2001` の警告 1 行（`kg not updated: …`）だけで、診断・終了コード・成果物は変わりません。`tsuzuri kg build|verify|clean|export` は明示的に作る・確かめる・消す・出力するコマンドで、`--std` は標準ライブラリの知識グラフ（コンパイラのキャッシュの `kg-std/`）を扱います。`tsuzuri kg brief|show|callers|callees|uses|tests-for|search|path` はソースを読まずにグラフから答え（ID は短く書け、曖昧・未知は `E2000` の `kg_ambiguous_id`・`kg_unknown_id` で終了コード 1）、`tsuzuri kg find TYPE` はシグネチャの型で関数を探します（`exact`・`borrow`・`partial` の段。基本の型に決まった制約は組み込みの class の規則で確かめ、ほかは確かめない）。`tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY`（または `--result TYPE`・`--takes TYPE`）は同じ照合を std の知識グラフと、`--project` のときそのプロジェクトの知識グラフに対して行うコマンドで（G25、D-60）、カレントディレクトリを読まず、0 件でも終了コード 0、引数と読めない問い合わせは `E2000`（`find_bad_arguments`。終了コード 2）、どのモジュールにも当たらない `--module` は `find_unknown_module`（終了コード 2）、`--project` の誤りは `E2009` などで終了コード 1 です。`tsuzuri kg impact (--git REV | --from PATH [--to PATH])` は 2 つの版の差（`api-diff` と同じ文言の公開 API の変更、非公開の変更、効果・箇所・再帰の変化、警告の増減）と、変わったモジュールから呼び出しを逆に深さ 8 までたどって届くテストを出し、終了コードは常に 0 です（G28、D-60）。`tsuzuri test --affected BASE` はそのテストだけを実行し、0 件なら終了コード 0 です。`--git` と `--affected` の未知のリビジョンは `E2000` の `unknown_git_revision`（終了コード 1）です。`tsuzuri mcp [--root DIR] [--kg-dir DIR]`（G29、D-60）は、標準入出力の MCP サーバーで、`check`・`guide`・`explain`・知識グラフの照会・`kg find`・`kg impact`・`fix --dry-run`・`kg diagram` と同じ答えを 12 の読み取り専用のツールで返します（ファイルを書かず、子プロセスとネットワークを使わず、知識グラフが古ければメモリの上に作る）。`tsuzuri kg diagram KIND [ID]`（G30、D-60）は、知識グラフの行だけから 7 種類の図（`module`・`types`・`calls`・`concurrency` は Mermaid か DOT、`ownership`・`layout` は Markdown、`transitions` は共用体の `match` のアームをソースから読む状態図）を決定的に作り、ID の要らない `modules`・`types`・`concurrency` を知識グラフの `views/*.mmd` に入れます。ノードの ID は番号、ラベルは引用してエスケープし、誤りは `E2000` の `diagram_*`（終了コード 2）、`transitions` のソースが知識グラフと違えば `E2009` です。形式は `_tsuzuri/language-reference/compiler/kg-format.md`、使い方は `_tsuzuri/language-reference/compiler/kg.md` にあります。
+`tsuzuri check`、および `-O0` 指定時の `build`・`run`・`test`（`test` は既定 `-O0`）は、プロジェクト（`Tsuzuri.toml` か `Main.tz` のあるルート）を解析するたびに、ナレッジグラフ（知識グラフ）を `target/tz/kg/` に書きます（G26・G27・PB41、D-60）。リリース最適化ビルド（`-O1`〜`-O3`・`-Os`・`-Oz`。`build`・`run` の既定 `-O3` を含む）では既定で生成を省略します。宣言がノード（`nodes.jsonl`）、`contains`・`calls`・`uses_type`・`implements`・`instance_of`・`imports`・`tested_by` の関係が辺（`edges.jsonl`）で、テストの番号・関数の事実・型のレイアウト・診断・英語の要約カードが付きます。入力（ソースとマニフェスト）・schema・コンパイラが前回と同じなら何も書かず、書くときは一時ディレクトリから入れ替えるので、リーダが混ざった内容を見ることはありません。`--kg`（`TSUZURI_KG=1`）は最適化ビルドや単独のファイルでも書き、`--no-kg`（`TSUZURI_KG=0`）は書かず、`--kg-dir DIR`（`TSUZURI_KG_DIR`）は格納先を変えます。`--kg`・`--no-kg`・`--kg-dir` はほかのコマンドでは `E2000` です。書けないときは `W2001` の警告 1 行（`kg not updated: …`）だけで、診断・終了コード・成果物は変わりません。`tsuzuri kg build|verify|clean|export` は明示的に作る・確かめる・消す・出力するコマンドで、`--std` は標準ライブラリの知識グラフ（コンパイラのキャッシュの `kg-std/`）を扱います。`tsuzuri kg brief|show|callers|callees|uses|tests-for|search|path` はソースを読まずにグラフから答え（ID は短く書け、曖昧・未知は `E2000` の `kg_ambiguous_id`・`kg_unknown_id` で終了コード 1）、`tsuzuri kg find TYPE` はシグネチャの型で関数を探します（`exact`・`borrow`・`partial` の段。基本の型に決まった制約は組み込みの class の規則で確かめ、ほかは確かめない）。`tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY`（または `--result TYPE`・`--takes TYPE`）は同じ照合を std の知識グラフと、`--project` のときそのプロジェクトの知識グラフに対して行うコマンドで（G25、D-60）、カレントディレクトリを読まず、0 件でも終了コード 0、引数と読めない問い合わせは `E2000`（`find_bad_arguments`。終了コード 2）、どのモジュールにも当たらない `--module` は `find_unknown_module`（終了コード 2）、`--project` の誤りは `E2009` などで終了コード 1 です。`tsuzuri kg impact (--git REV | --from PATH [--to PATH])` は 2 つの版の差（`api-diff` と同じ文言の公開 API の変更、非公開の変更、効果・箇所・再帰の変化、警告の増減）と、変わったモジュールから呼び出しを逆に深さ 8 までたどって届くテストを出し、終了コードは常に 0 です（G28、D-60）。`tsuzuri test --affected BASE` はそのテストだけを実行し、0 件なら終了コード 0 です。`--git` と `--affected` の未知のリビジョンは `E2000` の `unknown_git_revision`（終了コード 1）です。`tsuzuri mcp [--root DIR] [--kg-dir DIR]`（G29、D-60）は、標準入出力の MCP サーバーで、`check`・`guide`・`explain`・知識グラフの照会・`kg find`・`kg impact`・`fix --dry-run`・`kg diagram` と同じ答えを 12 の読み取り専用のツールで返します（ファイルを書かず、子プロセスとネットワークを使わず、知識グラフが古ければメモリの上に作る）。`tsuzuri kg diagram KIND [ID]`（G30、D-60）は、知識グラフの行だけから 7 種類の図（`module`・`types`・`calls`・`concurrency` は Mermaid か DOT、`ownership`・`layout` は Markdown、`transitions` は共用体の `match` のアームをソースから読む状態図）を決定的に作り、ID の要らない `modules`・`types`・`concurrency` を知識グラフの `views/*.mmd` に入れます。ノードの ID は番号、ラベルは引用してエスケープし、誤りは `E2000` の `diagram_*`（終了コード 2）、`transitions` のソースが知識グラフと違えば `E2009` です。形式は `_tsuzuri/language-reference/compiler/kg-format.md`、使い方は `_tsuzuri/language-reference/compiler/kg.md` にあります。
 
 ### 公開 API の差分（api-diff）
 
@@ -2738,7 +2733,7 @@ Tsuzuri におけるインデックスアクセスは境界検査を伴う厳格
 `split` は両端に不要な空要素を付加せず、空文字列を分割した結果は空配列となります。`replace` は両端の位置にも正しく挿入を行い、空文字列に対しても 1 回の挿入が行われます。
 例えば `String.chars "😀"` は 2 要素の配列を返しますが、`Utf8String.chars u8"😀"` は 1 要素の配列を返します。
 UTF-8 バイト順序は Unicode スカラー値の昇順と完全に一致しますが、UTF-16 コード単位の昇順とはサロゲートペア等の補助平面文字において順序が異なる場合がある点に留意してください。
-部分文字列の検索処理は、追加のアロケーションを伴いません。`String` の `find`・`rfind`・`contains`・`split`・`replace` は、UTF-16 コード単位列に対する 128-bit SIMD（`<8 x i16>`、`TSUZURI_STRINGS=compact` の Latin-1 経路では `<16 x i8>`、非 SIMD WASM では `i64` SWAR）の packed-pair 前段走査と Two-Way 法で照合し、最悪計算量は $O(\text{text.length} + \text{needle.length})$ です（D27）。`Utf8String` の同じ 5 つの関数は、文字列のバイト列を `Bytes.find_sub`・`Bytes.rfind_sub`（[Bytes](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換ゼロコピー操作)、D25）で検索し、最悪でも $O(\text{text.length} + \text{needle.length})$ 時間です（`needle` の先頭と末尾のバイトをベクトルで走査し、Two-Way 法で照合します）。`split` と `replace` は、前の一致の終わりから次の一致を検索します。整形式の UTF-8 では整形式の `needle` の一致は必ず文字の境界で始まって境界で終わるので、結果は 1 バイトずつ比較する従来の探索と同じです。`String` および `Utf8String` の `find`・`rfind`・`contains` は確保・複製・トラップをしないので、`@no_alloc`・`@no_copy`・`@no_trap` の関数と `pure def` から呼べます。
+部分文字列の検索処理は、追加のアロケーションを伴いません。`String` の `find`・`rfind`・`contains`・`split`・`replace` は、UTF-16 コード単位列に対する 128-bit SIMD（`<8 x i16>`、コンパクト Latin-1 経路では `<16 x i8>`、非 SIMD WASM では `i64` SWAR）の packed-pair 前段走査と Two-Way 法で照合し、最悪計算量は $O(\text{text.length} + \text{needle.length})$ です（D27）。`Utf8String` の同じ 5 つの関数は、文字列のバイト列を `Bytes.find_sub`・`Bytes.rfind_sub`（[Bytes](#bytesバイト列のワード読み書き検索ゼロ確保-ascii-整数変換ゼロコピー操作)、D25）で検索し、最悪でも $O(\text{text.length} + \text{needle.length})$ 時間です（`needle` の先頭と末尾のバイトをベクトルで走査し、Two-Way 法で照合します）。`split` と `replace` は、前の一致の終わりから次の一致を検索します。整形式の UTF-8 では整形式の `needle` の一致は必ず文字の境界で始まって境界で終わるので、結果は 1 バイトずつ比較する従来の探索と同じです。`String` および `Utf8String` の `find`・`rfind`・`contains` は確保・複製・トラップをしないので、`@no_alloc`・`@no_copy`・`@no_trap` の関数と `pure def` から呼べます。
 パターンによる検索・置換・分割は [Regex](#regex)、Unicode の文字データ（一般カテゴリーと大文字小文字の畳み込み）は [Unicode](#unicode) です。
 連結、`join`、`replace`、および `repeat` は、結果全体の長さを事前に厳密に検証したうえで、非空の結果バッファを 1 回だけまとめてヒープ確保します（メモリ制限超過時は安全にトラップします）。
 `Utf8String` の `slice`・`sub`・`split`・`trim`・`trim_start`・`trim_end`・`join`・`concat`・`replace`・`repeat`・`lower`・`upper` は、入力が整形式であることと文字境界の確認から結果も整形式と分かるので、文字単位の範囲を一括複製（`llvm.memcpy`）して結果を作り、UTF-8 を再検証しません（D19）。
@@ -2751,7 +2746,7 @@ UTF-8 バイト順序は Unicode スカラー値の昇順と完全に一致し�
 
 これらの所有権移送 API は入力引数の所有権を消費します。すでにヒープ領域上に確保されている所有バッファを渡した場合は、余分なメモリコピーや新規確保を発生させることなく、バッファポインタをそのまま $O(1)$ で安全に移送します。
 スタック上や静的バイナリ領域に配置されたデータに対して適用する場合は、事前に通常のヒープ昇格処理が行われます。なお、これらはデータ構造の表現を変換するのみであり、内部の文字エンコーディング変換を行うものではありません。
-既定のコンパクト文字列モード（PM03/PM15/PM16、`TSUZURI_STRINGS=compact` 既定、`TSUZURI_STRINGS=utf16` で UTF-16 固定へ切替可能）では、全コード単位が 0xFF 以下の `string` は内部的に 1 バイト／単位（Latin-1）で保持され、さらに 64-bit ターゲットでは長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列が 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）されます。そのため、`String.to_u16` が $O(1)$ のゼロコピー移送となるのは非インラインのヒープ UTF-16 文字列に限られます。インライン SSO 文字列（Latin-1・UTF-16 双方）を `String.to_u16` へ渡す場合は新規ヒープ UTF-16 配列へ実体化され、ヒープ Latin-1 文字列を渡す場合は 16-bit 配列への拡張（バッファを `realloc` で 2 倍にしてその場で拡張、伸長不可時は新バッファへ移動）を行う $O(n)$ 変換になります。同様に、全要素が 0xFF 以下の配列を `String.of_u16` へ渡す場合も $O(n)$ で Latin-1（またはインライン SSO）へ変換されます（観測されるコード単位列・辞書順比較・ハッシュ・C ABI は一切変わりません）。
+正規のコンパクト文字列表現（PM03/PM15/PM16/PB44）では、全コード単位が 0xFF 以下の `string` は内部的に 1 バイト／単位（Latin-1）で保持され、さらに 64-bit ターゲットでは長さ 1〜15 の Latin-1 文字列と長さ 1〜7 の UTF-16 文字列が 16-byte ディスクリプタ内にインライン格納（SSO、bit 61）されます。そのため、`String.to_u16` が $O(1)$ のゼロコピー移送となるのは非インラインのヒープ UTF-16 文字列に限られます。インライン SSO 文字列（Latin-1・UTF-16 双方）を `String.to_u16` へ渡す場合は新規ヒープ UTF-16 配列へ実体化され、ヒープ Latin-1 文字列を渡す場合は 16-bit 配列への拡張（バッファを `realloc` で 2 倍にしてその場で拡張、伸長不可時は新バッファへ移動）を行う $O(n)$ 変換になります。同様に、全要素が 0xFF 以下の配列を `String.of_u16` へ渡す場合も $O(n)$ で Latin-1（またはインライン SSO）へ変換されます（観測されるコード単位列・辞書順比較・ハッシュ・C ABI は一切変わりません）。
 
 また、ネイティブ 64-bit ターゲットの単体実行ファイル（`--emit exe`、かつ `Domain`・`--trap-mode return`・`--freestanding` 未使用）では、`--allocator` 未指定時にスレッドローカルサイズクラス別アロケータ（`--allocator small`、PM05/PM11/PM15）が既定で選択されます。オブジェクト・共有ライブラリ・LLVM IR・ヘッダー・バインディング出力、WebAssembly ターゲット、`Domain` 使用プログラムでは引き続き `--allocator system` が既定であり、単体実行ファイルでも `--allocator system` により明示的にシステムアロケータへ切り替えられます。
 
@@ -4276,9 +4271,9 @@ let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`length (&map)`、`is_empty (&map)`、`insert key value map`、`remove key map`、
-`contains_key key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
-`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
+`empty()`、`singleton key value`、`len (&map)`、`is_empty (&map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (&map)`、`get key (&map)`、`at key (&map)`、`to_array (&map)`、`keys (&map)`、`values (&map)`、`fold folder initial (&map)`、診断用の `chunk_count (&map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (&map)`（チャンクの規則を満たすか）。
+`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
 `to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
 
@@ -5387,6 +5382,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Map.at` | $O(\log n)$ |
 | `Map.insert` | $O(n)$ |
 | `Map.remove` | $O(n)$ |
+| `Map.change` | $O(n)$ |
 | `Map.to_array` | $O(n)$ |
 | `Map.keys` | $O(n)$ |
 | `Map.values` | $O(n)$ |

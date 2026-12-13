@@ -434,15 +434,11 @@ Toolchain:
                          It is split at white space; nothing is downloaded or installed.
 
 Code generation:
-  TSUZURI_RANGE_FLAGS    off, proven, or audit (default: off). proven writes nsw/nuw on integer
+  TSUZURI_RANGE_FLAGS    off, proven, or audit (default: proven). proven writes nsw/nuw on integer
                          + - * and on loop counters that a range proof shows cannot overflow;
-                         audit keeps the wrapping instruction and traps where a proof is wrong,
-                         for tests. Any other value is an error.
-  TSUZURI_STRINGS        utf16 or compact (default: compact). compact stores a string whose code
-                         units are all at most 0xFF with one byte per unit (Latin-1) and any other
-                         string as UTF-16; utf16 forces 16-bit UTF-16 storage everywhere. The
-                         values, the order, the hash, the output, and the host ABI (always UTF-16)
-                         do not change. Any other value is an error.
+                         off writes plain wrapping instructions; audit keeps the wrapping
+                         instruction and traps where a proof is wrong, for tests. Any other value
+                         is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit
