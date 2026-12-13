@@ -806,6 +806,7 @@ fn objects_for_other_machines_have_their_formats() {
         ("aarch64-unknown-linux-gnu", "elf 0xb7"),
         ("aarch64-apple-darwin", "macho 0x100000c"),
         ("x86_64-pc-windows-msvc", "coff 0x8664"),
+        ("aarch64-pc-windows-msvc", "coff 0xaa64"),
     ] {
         // The program with a 128-bit division needs the helpers that `windows_abi` adds on Windows.
         for source in [PROGRAMS[0], PROGRAMS[1], PROGRAMS[3]] {
@@ -818,17 +819,6 @@ fn objects_for_other_machines_have_their_formats() {
             assert_eq!(object_kind(&object), expected, "{target}");
         }
     }
-    let options = Options {
-        platform: platform("aarch64-pc-windows-msvc"),
-        ..options(1)
-    };
-    let error = backend::compile(&program_ir(PROGRAMS[0]), &options).unwrap_err();
-    assert_eq!(error.code, "E2002");
-    assert!(
-        error.message.contains("aarch64 on Windows"),
-        "{}",
-        error.message
-    );
 }
 
 /// The IR of a `-g` build, as `tsuzuri build -g` has it.

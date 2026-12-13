@@ -311,12 +311,17 @@ function checks(compilerArgument) {
     step("hello builds and runs the same", () => {
       const llvm = join(work, `hello.llvm${executable}`);
       const fast = join(work, `hello.fast${executable}`);
-      cli(["build", hello, "-O0", "-o", llvm]);
+      const auto = join(work, `hello.auto${executable}`);
+      cli(["build", hello, "-O0", "--backend", "llvm", "-o", llvm]);
       const built = cli(["build", hello, "-O0", "--backend", "fast", "-o", fast]);
+      const autoBuilt = cli(["build", hello, "-O0", "--no-cache", "-o", auto], { env: { TSUZURI_TIME_PASSES: "1" } });
       assert.equal(built.stderr, "");
+      const report = JSON.parse(autoBuilt.stderr.trim().split("\n").at(-1));
+      assert.ok(report.phases.some((p) => p.name === "tool.backend.fast"), `default -O0 must run in-process fast backend: ${autoBuilt.stderr}`);
       const expected = observe(execute(llvm, []));
       assert.equal(expected.status, 0, expected.stderr);
       assert.deepEqual(observe(execute(fast, [])), expected);
+      assert.deepEqual(observe(execute(auto, [])), expected);
       assert.ok(windows || (statSync(fast).mode & 0o100), "the output is executable");
       const viaRun = cli(["run", hello, "--backend", "fast"]);
       assert.equal(viaRun.stdout, expected.stdout);
@@ -357,6 +362,34 @@ def main :: unit -> i32 = \\() ->
         assert.match(reported.stderr, /error\[E2005\]: program terminated with signal: \d+ \((SIGTRAP|SIGILL)\)/);
       }
       assert.deepEqual(viaRun("fast"), reported);
+
+      // Non-leaf Domain.run trap recovery: default -O0 builds and recovers on every host (routing
+      // Windows ARM64 through LLVM unwind tables), while explicit --backend fast executes on hosts
+      // with unwind support and reports E2002 on Windows ARM64.
+      const domainProj = join(work, "domain-recovery");
+      mkdirSync(domainProj, { recursive: true });
+      writeFileSync(join(domainProj, "Main.tz"), [
+        "def leaf :: [i64] -> i64 -> i64 = \\xs i -> xs[i]",
+        "def middle :: [i64] -> i64 -> i64 = \\xs i -> leaf xs i + 10",
+        "def main :: unit -> i32 = \\() ->",
+        "    let caught = match Domain.run (\\() -> middle [1, 2] 9) with | Result.Ok _ -> 0 | Result.Error _ -> 1",
+        "    let ok = match Domain.run (\\() -> middle [1, 2] 1) with | Result.Ok v -> v | Result.Error _ -> 0",
+        "    do! IO.puts $\"{caught}:{ok}\"",
+        "    0",
+        "",
+      ].join("\n"));
+      const domainDefault = join(work, `domain.default${executable}`);
+      cli(["build", domainProj, "-O0", "-o", domainDefault]);
+      assert.equal(execute(domainDefault, [], { cwd: domainProj }).stdout.replaceAll("\r\n", "\n"), "1:12\n");
+      const domainFast = join(work, `domain.fast${executable}`);
+      if (windows && process.arch === "arm64") {
+        const res = execute(compiler, ["build", domainProj, "-O0", "--backend", "fast", "-o", domainFast]);
+        assert.notEqual(res.status, 0);
+        assert.match(res.stderr, /E2002[\s\S]*Domain\.run or trap-return recovery on Windows ARM64/);
+      } else {
+        cli(["build", domainProj, "-O0", "--backend", "fast", "-o", domainFast]);
+        assert.equal(execute(domainFast, [], { cwd: domainProj }).stdout.replaceAll("\r\n", "\n"), "1:12\n");
+      }
     });
 
     const pureLib = join(work, "pure-lib");
@@ -426,7 +459,7 @@ def main :: unit -> i32 = \\() ->
         ? [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"]]
         : [["--allocator", "small"], ["--allocator", "counting"], ["--freestanding", "--allocator", "host"], ["--trap-mode", "return"]];
       for (const options of optSets) {
-        const expected = exports(options);
+        const expected = exports(["--backend", "llvm", ...options]);
         assert.ok(expected.length >= 5, options.join(" "));
         assert.deepEqual(exports([...options, "--backend", "fast"]), expected, options.join(" "));
       }
@@ -435,7 +468,7 @@ def main :: unit -> i32 = \\() ->
       }
       const llvm = join(work, `small.llvm${executable}`);
       const fast = join(work, `small.fast${executable}`);
-      cli(["build", hello, "-O0", "--allocator", "small", "-o", llvm]);
+      cli(["build", hello, "-O0", "--backend", "llvm", "--allocator", "small", "-o", llvm]);
       cli(["build", hello, "-O0", "--allocator", "small", "--backend", "fast", "-o", fast]);
       assert.deepEqual(observe(execute(fast, [], { cwd: hello })), observe(execute(llvm, [], { cwd: hello })));
     });
@@ -461,15 +494,37 @@ def main :: unit -> i32 = \\() ->
         return readFileSync(output);
       };
       const before = entries().length;
-      const llvm = build(undefined, "llvm-1");
+      const autoO0 = build(undefined, "auto-1");
       assert.equal(entries().length, before + 1);
+      const llvm = build("llvm", "llvm-1");
+      assert.equal(entries().length, before + 2, "explicit --backend llvm is a different key from default -O0");
+      assert.ok(!autoO0.equals(llvm), "default -O0 uses the fast backend, not the LLVM artifact");
       const fast = build("fast", "fast-1");
-      assert.equal(entries().length, before + 2, "fast is a different key");
+      assert.equal(entries().length, before + 3, "explicit --backend fast has its own key");
       assert.ok(!fast.equals(llvm), "the fast build is not the LLVM artifact");
-      assert.ok(build("llvm", "llvm-2").equals(llvm), "--backend llvm is the default key");
-      assert.ok(build("fast", "fast-2").equals(fast), "a second fast build hits the cache");
-      assert.equal(entries().length, before + 2);
+      assert.ok(build(undefined, "auto-2").equals(autoO0), "a second default -O0 build hits the cache");
+      assert.ok(build("llvm", "llvm-2").equals(llvm), "a second --backend llvm build hits the cache");
+      assert.ok(build("fast", "fast-2").equals(fast), "a second --backend fast build hits the cache");
+      assert.equal(entries().length, before + 3);
+      assert.equal(execute(join(work, `cache-auto-2${executable}`), []).stdout.replaceAll("\r\n", "\n"), "4950\n");
       assert.equal(execute(join(work, `cache-fast-2${executable}`), []).stdout.replaceAll("\r\n", "\n"), "4950\n");
+
+      // PB42: an unsupported IR construct (by-value multi-word @c_layout extern) falls back cleanly
+      // to Backend::Llvm under default -O0 while preserving E2002 under explicit --backend fast.
+      const fallbackDir = join(work, "auto-fallback");
+      mkdirSync(fallbackDir, { recursive: true });
+      writeFileSync(join(fallbackDir, "Main.tz"), [
+        "@c_layout",
+        "record P2D { x: f64, y: f64 }",
+        "extern def host_p2d :: unit -> P2D",
+        "export def call_p2d :: f64 = (host_p2d ()).x",
+        "",
+      ].join("\n"));
+      const fallbackAuto = execute(compiler, ["build", fallbackDir, "-O0", "--emit", "object", "-o", join(work, "fb-auto.o")]);
+      assert.equal(fallbackAuto.status, 0, `default -O0 must fall back to LLVM cleanly:\n${fallbackAuto.stderr}`);
+      const fallbackExplicit = execute(compiler, ["build", fallbackDir, "-O0", "--backend", "fast", "--emit", "object", "-o", join(work, "fb-fast.o")]);
+      assert.equal(fallbackExplicit.status, 1, "explicit --backend fast must still fail with E2002");
+      assert.match(fallbackExplicit.stderr, /error\[E2002\]/);
 
       {
         // PB09 + PB24: `--backend fast` splits into cached units, rebuilds only edited modules, and preserves cross-unit tail calls.
@@ -530,9 +585,11 @@ def main :: unit -> i32 = \\() ->
         assert.equal(result.status, 0, result.stderr);
         return wasmBehavior(JSON.parse(result.stdout));
       };
-      const llvm = output(undefined, "llvm");
+      const autoWasm = output(undefined, "auto");
+      const llvm = output("llvm", "llvm");
       const fast = output("fast", "fast");
       assert.equal(behavior(fast), behavior(llvm));
+      assert.equal(behavior(autoWasm), behavior(llvm));
       assert.ok(behavior(fast).includes("write 1 5050"), behavior(fast));
 
       // PB09 wasm32: multi-module program passing/returning aggregates (`string`) builds from split
@@ -577,8 +634,10 @@ def main :: unit -> i32 = \\() ->
       }
       // The cache keeps the backends apart for wasm32 too.
       assert.ok(!readFileSync(fast).equals(readFileSync(llvm)), "the fast module is not the LLVM artifact");
+      assert.ok(!readFileSync(autoWasm).equals(readFileSync(llvm)), "default -O0 wasm32 uses the fast backend");
+      assert.ok(readFileSync(output(undefined, "auto-again")).equals(readFileSync(autoWasm)), "a second default -O0 wasm32 build");
       assert.ok(readFileSync(output("fast", "fast-again")).equals(readFileSync(fast)), "a second fast build");
-      assert.ok(readFileSync(output("llvm", "llvm-again")).equals(readFileSync(llvm)), "--backend llvm is the default");
+      assert.ok(readFileSync(output("llvm", "llvm-again")).equals(readFileSync(llvm)), "a second --backend llvm build");
     });
 
     step("the wasm32 comparison tells a module that does not finish from a slow one (G56)", () => {
@@ -814,9 +873,11 @@ function projects() {
 // fast build must either succeed like any other project or be E2002 for exactly this reason; any other failure, and
 // this failure in any other project, is still a difference.
 const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value", "fixtures/com_objects"]);
-const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a (?:byval or sret (?:argument of a call|parameter) of an external function|call through a pointer with a byval or sret argument))|merge the Windows trap\/domain C runtime into a single COFF object)/;
+const BY_VALUE_REFUSAL = /the fast backend cannot (?:translate (?:the (?:result|parameter) type .+ of an external function|a (?:byval or sret (?:argument of a call|parameter) of an external function|call through a pointer with a byval or sret argument)|Domain\.run or trap-return recovery on Windows ARM64)|merge the Windows trap\/domain C runtime into a single COFF object)/;
 const refusedByValue = (name, stderr) =>
-  (BY_VALUE_RECORDS.has(name) || (windows && stderr.includes("merge the Windows trap/domain C runtime")))
+  (BY_VALUE_RECORDS.has(name)
+    || (windows && stderr.includes("merge the Windows trap/domain C runtime"))
+    || (windows && process.arch === "arm64" && stderr.includes("Domain.run or trap-return recovery on Windows ARM64")))
   && BY_VALUE_REFUSAL.test(stderr.trim().split("\n")[0]);
 
 function programs(compilerArgument) {
@@ -840,11 +901,11 @@ function programs(compilerArgument) {
       const label = name.replace("/", "-");
       const llvm = join(work, `${label}.llvm${executable}`);
       const fast = join(work, `${label}.fast${executable}`);
-      const reference = execute(compiler, ["build", directory, "-O0", ...debug, "-o", llvm]);
+      const reference = execute(compiler, ["build", directory, "-O0", "--backend", "llvm", ...debug, "-o", llvm]);
       if (reference.status !== 0) {
         // A library has no entry point: what its object exports must be the same.
         const object = join(work, `${label}.llvm.o`);
-        if (!/E2004/.test(reference.stderr) || execute(compiler, ["build", directory, "-O0", ...debug, "--emit", "object", "-o", object]).status !== 0) {
+        if (!/E2004/.test(reference.stderr) || execute(compiler, ["build", directory, "-O0", "--backend", "llvm", ...debug, "--emit", "object", "-o", object]).status !== 0) {
           skipped.push(`${name}: the LLVM build fails`);
           continue;
         }
