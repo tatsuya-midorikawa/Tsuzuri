@@ -1761,12 +1761,11 @@ mod tests {
         let available = cfg!(all(
             feature = "fast-backend",
             any(
-                all(
-                    any(target_os = "macos", target_os = "linux"),
-                    any(target_arch = "aarch64", target_arch = "x86_64")
-                ),
-                all(target_os = "windows", target_arch = "x86_64")
-            )
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            ),
+            any(target_arch = "aarch64", target_arch = "x86_64")
         ));
         let debug_available = available && !cfg!(target_os = "windows");
         for emit in [Emit::Executable, Emit::Object] {
@@ -1849,7 +1848,15 @@ mod tests {
             backend: Backend::Llvm,
             ..fast
         };
+        let auto_o0 = BuildOptions {
+            backend: Backend::Llvm,
+            backend_explicit: false,
+            optimization: OptLevel::O0,
+            ..BuildOptions::default()
+        };
         assert_ne!(format!("{fast:?}"), format!("{llvm:?}"));
+        assert_ne!(format!("{auto_o0:?}"), format!("{llvm:?}"));
+        assert_ne!(format!("{auto_o0:?}"), format!("{fast:?}"));
     }
 
     #[test]
@@ -1864,12 +1871,11 @@ mod tests {
         let available = cfg!(all(
             feature = "fast-backend",
             any(
-                all(
-                    any(target_os = "macos", target_os = "linux"),
-                    any(target_arch = "aarch64", target_arch = "x86_64")
-                ),
-                all(target_os = "windows", target_arch = "x86_64")
-            )
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            ),
+            any(target_arch = "aarch64", target_arch = "x86_64")
         ));
         for emit in [Emit::Wasm, Emit::Object] {
             let result = BuildOptions { emit, ..wasm }.validate();

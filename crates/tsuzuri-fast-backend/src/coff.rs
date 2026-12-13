@@ -1,4 +1,4 @@
-//! Direct x86-64 PE/COFF and COFF BigObj writer for the fast backend (W47).
+//! Direct x86-64 and AArch64 PE/COFF and COFF BigObj writer for the fast backend (W47, PB42).
 //!
 //! `object 0.36`'s COFF writer only emits standard 16-bit COFF and truncates section counts and
 //! symbol section numbers above `IMAGE_SYM_SECTION_MAX` (`0xFEFF` = 65,279), while also omitting
@@ -20,6 +20,7 @@ use super::data;
 use super::error::{Failure, Res, bail};
 use super::lower::{SymClass, SymInfo};
 use super::module::{Linkage, Module};
+use super::target::{Arch, current_coff_arch};
 
 const STANDARD_HEADER_SIZE: usize = 20;
 const BIGOBJ_HEADER_SIZE: usize = 56;
@@ -158,6 +159,7 @@ struct PendingDataReloc {
 }
 
 pub(crate) struct CoffBuilder {
+    arch: Arch,
     symbol_alignment: u64,
     sections: Vec<Section>,
     symbols: Vec<Symbol>,
@@ -171,6 +173,8 @@ pub(crate) struct CoffBuilder {
     known_symbols: HashMap<ir::KnownSymbol, usize>,
     known_labels: HashMap<(u32, u32), usize>,
     stub_symbols: HashMap<usize, usize>,
+    tls_helpers: HashMap<usize, usize>,
+    brk1_sym: Option<usize>,
     libcall_names: Box<dyn Fn(ir::LibCall) -> String + Send + Sync>,
 }
 
@@ -180,7 +184,22 @@ impl CoffBuilder {
         symbol_alignment: u64,
         libcall_names: Box<dyn Fn(ir::LibCall) -> String + Send + Sync>,
     ) -> Self {
+        Self::new_for_arch(
+            current_coff_arch(),
+            file_name,
+            symbol_alignment,
+            libcall_names,
+        )
+    }
+
+    pub(crate) fn new_for_arch(
+        arch: Arch,
+        file_name: &[u8],
+        symbol_alignment: u64,
+        libcall_names: Box<dyn Fn(ir::LibCall) -> String + Send + Sync>,
+    ) -> Self {
         let mut builder = Self {
+            arch,
             symbol_alignment: symbol_alignment.max(1),
             sections: Vec::new(),
             symbols: Vec::new(),
@@ -194,6 +213,8 @@ impl CoffBuilder {
             known_symbols: HashMap::new(),
             known_labels: HashMap::new(),
             stub_symbols: HashMap::new(),
+            tls_helpers: HashMap::new(),
+            brk1_sym: None,
             libcall_names,
         };
         builder.symbols.push(Symbol {
@@ -205,6 +226,27 @@ impl CoffBuilder {
             aux: SymbolAux::File,
         });
         builder
+    }
+
+    fn machine(&self) -> u16 {
+        match self.arch {
+            Arch::X86_64 => pe::IMAGE_FILE_MACHINE_AMD64,
+            Arch::Aarch64 => pe::IMAGE_FILE_MACHINE_ARM64,
+        }
+    }
+
+    fn addr64_reloc(&self) -> u16 {
+        match self.arch {
+            Arch::X86_64 => pe::IMAGE_REL_AMD64_ADDR64,
+            Arch::Aarch64 => pe::IMAGE_REL_ARM64_ADDR64,
+        }
+    }
+
+    fn addr32nb_reloc(&self) -> u16 {
+        match self.arch {
+            Arch::X86_64 => pe::IMAGE_REL_AMD64_ADDR32NB,
+            Arch::Aarch64 => pe::IMAGE_REL_ARM64_ADDR32NB,
+        }
     }
 
     fn validate_symbol_name(name: &str) -> Res<()> {
@@ -505,6 +547,11 @@ impl CoffBuilder {
                     Ok(self.func_syms[index as usize].pub_sym)
                 } else if namespace == 1 {
                     Ok(self.data_syms[index as usize].pub_sym)
+                } else if namespace == 2 {
+                    let target_sym = self.data_syms[index as usize].pub_sym;
+                    self.get_or_create_arm64_tls_helper(target_sym)
+                } else if namespace == 3 {
+                    Ok(self.get_or_create_arm64_brk1())
                 } else {
                     bail!("unsupported relocation namespace {namespace}");
                 }
@@ -583,6 +630,7 @@ impl CoffBuilder {
         if let Some(&stub) = self.stub_symbols.get(&target_sym) {
             return stub;
         }
+        let reloc_typ = self.addr64_reloc();
         let sec_idx = self.sections.len();
         self.sections.push(Section {
             name: b".rdata$.refptr".to_vec(),
@@ -593,7 +641,7 @@ impl CoffBuilder {
             relocs: vec![CoffReloc {
                 offset: 0,
                 sym_idx: target_sym,
-                typ: pe::IMAGE_REL_AMD64_ADDR64,
+                typ: reloc_typ,
             }],
             comdat_selection: 0,
             associative_section: 0,
@@ -613,6 +661,105 @@ impl CoffBuilder {
         });
         self.stub_symbols.insert(target_sym, stub_sym);
         stub_sym
+    }
+
+    /// Emits a leaf helper computing `&tls_var` on Windows ARM64 via `TEB` (`x18 + 0x58`),
+    /// `_tls_index`, and 24-bit `SECREL_HIGH12A` + `SECREL_LOW12A` section-relative offsets.
+    fn get_or_create_arm64_tls_helper(&mut self, target_sym: usize) -> Res<usize> {
+        if let Some(&sym) = self.tls_helpers.get(&target_sym) {
+            return Ok(sym);
+        }
+        let tls_index_sym = self.resolve_target(&ModuleRelocTarget::KnownSymbol(
+            ir::KnownSymbol::CoffTlsIndex,
+        ))?;
+        const WORDS: [u32; 7] = [
+            0x9000_0008, // adrp x8, _tls_index
+            0xf940_2e49, // ldr  x9, [x18, #0x58]
+            0xb940_0108, // ldr  w8, [x8, :lo12:_tls_index]
+            0xf868_7928, // ldr  x8, [x9, x8, lsl #3]
+            0x9140_0108, // add  x8, x8, :secrel_hi12:sym, lsl #12
+            0x9100_0100, // add  x0, x8, :secrel_lo12:sym
+            0xd65f_03c0, // ret
+        ];
+        let mut code = Vec::with_capacity(WORDS.len() * 4);
+        for word in WORDS {
+            code.extend_from_slice(&word.to_le_bytes());
+        }
+        let sec_idx = self.sections.len();
+        self.sections.push(Section {
+            name: b".text$tz.tls".to_vec(),
+            kind: SectionKind::Text,
+            size: code.len() as u64,
+            align: 4,
+            data: code,
+            relocs: vec![
+                CoffReloc {
+                    offset: 0x00,
+                    sym_idx: tls_index_sym,
+                    typ: pe::IMAGE_REL_ARM64_PAGEBASE_REL21,
+                },
+                CoffReloc {
+                    offset: 0x08,
+                    sym_idx: tls_index_sym,
+                    typ: pe::IMAGE_REL_ARM64_PAGEOFFSET_12L,
+                },
+                CoffReloc {
+                    offset: 0x10,
+                    sym_idx: target_sym,
+                    typ: pe::IMAGE_REL_ARM64_SECREL_HIGH12A,
+                },
+                CoffReloc {
+                    offset: 0x14,
+                    sym_idx: target_sym,
+                    typ: pe::IMAGE_REL_ARM64_SECREL_LOW12A,
+                },
+            ],
+            comdat_selection: 0,
+            associative_section: 0,
+        });
+        let target_name = &self.symbols[target_sym].name;
+        let mut helper_name = Vec::with_capacity(b".tz.tls.".len() + target_name.len());
+        helper_name.extend_from_slice(b".tz.tls.");
+        helper_name.extend_from_slice(target_name);
+        let helper_sym = self.symbols.len();
+        self.symbols.push(Symbol {
+            name: helper_name,
+            value: 0,
+            section: SymbolSection::Section(sec_idx),
+            is_function: true,
+            storage_class: pe::IMAGE_SYM_CLASS_STATIC,
+            aux: SymbolAux::None,
+        });
+        self.tls_helpers.insert(target_sym, helper_sym);
+        Ok(helper_sym)
+    }
+
+    fn get_or_create_arm64_brk1(&mut self) -> usize {
+        if let Some(sym) = self.brk1_sym {
+            return sym;
+        }
+        let sec_idx = self.sections.len();
+        self.sections.push(Section {
+            name: b".text$tz.trap".to_vec(),
+            kind: SectionKind::Text,
+            size: 4,
+            align: 4,
+            data: 0xd420_0020u32.to_le_bytes().to_vec(),
+            relocs: Vec::new(),
+            comdat_selection: 0,
+            associative_section: 0,
+        });
+        let sym = self.symbols.len();
+        self.symbols.push(Symbol {
+            name: b".tz.brk1".to_vec(),
+            value: 0,
+            section: SymbolSection::Section(sec_idx),
+            is_function: true,
+            storage_class: pe::IMAGE_SYM_CLASS_STATIC,
+            aux: SymbolAux::None,
+        });
+        self.brk1_sym = Some(sym);
+        sym
     }
 
     fn patch_addend(data: &mut [u8], offset: u32, width: usize, addend: i64) -> Res<()> {
@@ -635,22 +782,68 @@ impl CoffBuilder {
     }
 
     fn resolve_relocations(&mut self) -> Res<()> {
+        let arch = self.arch;
         let func_relocs = std::mem::take(&mut self.pending_func_relocs);
         for (sec_idx, relocs) in func_relocs {
             for reloc in relocs {
                 let mut target_sym = self.resolve_target(&reloc.name)?;
-                let (typ, width, adjusted) = match reloc.kind {
-                    Reloc::Abs4 => (pe::IMAGE_REL_AMD64_ADDR32, 4usize, reloc.addend),
-                    Reloc::Abs8 => (pe::IMAGE_REL_AMD64_ADDR64, 8usize, reloc.addend),
-                    Reloc::X86SecRel => (pe::IMAGE_REL_AMD64_SECREL, 4usize, reloc.addend),
-                    Reloc::X86PCRel4 | Reloc::X86CallPCRel4 | Reloc::X86CallPLTRel4 => {
-                        Self::translate_rel32(reloc.addend)
+                let (typ, width, adjusted) = match (arch, reloc.kind) {
+                    (Arch::X86_64, Reloc::Abs4) => {
+                        (pe::IMAGE_REL_AMD64_ADDR32, 4usize, reloc.addend)
                     }
-                    Reloc::X86GOTPCRel4 => {
+                    (Arch::X86_64, Reloc::Abs8) => {
+                        (pe::IMAGE_REL_AMD64_ADDR64, 8usize, reloc.addend)
+                    }
+                    (Arch::X86_64, Reloc::X86SecRel) => {
+                        (pe::IMAGE_REL_AMD64_SECREL, 4usize, reloc.addend)
+                    }
+                    (
+                        Arch::X86_64,
+                        Reloc::X86PCRel4 | Reloc::X86CallPCRel4 | Reloc::X86CallPLTRel4,
+                    ) => Self::translate_rel32(reloc.addend),
+                    (Arch::X86_64, Reloc::X86GOTPCRel4) => {
                         target_sym = self.get_or_create_refptr_stub(target_sym);
                         Self::translate_rel32(reloc.addend)
                     }
-                    other => bail!("unsupported COFF relocation {other:?}"),
+                    (Arch::Aarch64, Reloc::Abs4) => {
+                        (pe::IMAGE_REL_ARM64_ADDR32, 4usize, reloc.addend)
+                    }
+                    (Arch::Aarch64, Reloc::Abs8) => {
+                        (pe::IMAGE_REL_ARM64_ADDR64, 8usize, reloc.addend)
+                    }
+                    (Arch::Aarch64, Reloc::X86SecRel) => {
+                        (pe::IMAGE_REL_ARM64_SECREL, 4usize, reloc.addend)
+                    }
+                    (Arch::Aarch64, Reloc::Arm64Call) => {
+                        if reloc.addend != 0 {
+                            bail!(
+                                "non-zero addend ({}) on ARM64 call relocation",
+                                reloc.addend
+                            );
+                        }
+                        (pe::IMAGE_REL_ARM64_BRANCH26, 4usize, 0)
+                    }
+                    (Arch::Aarch64, Reloc::Aarch64AdrGotPage21) => {
+                        if reloc.addend != 0 {
+                            bail!(
+                                "non-zero addend ({}) on ARM64 GOT page relocation",
+                                reloc.addend
+                            );
+                        }
+                        target_sym = self.get_or_create_refptr_stub(target_sym);
+                        (pe::IMAGE_REL_ARM64_PAGEBASE_REL21, 4usize, 0)
+                    }
+                    (Arch::Aarch64, Reloc::Aarch64Ld64GotLo12Nc) => {
+                        if reloc.addend != 0 {
+                            bail!(
+                                "non-zero addend ({}) on ARM64 GOT lo12 relocation",
+                                reloc.addend
+                            );
+                        }
+                        target_sym = self.get_or_create_refptr_stub(target_sym);
+                        (pe::IMAGE_REL_ARM64_PAGEOFFSET_12L, 4usize, 0)
+                    }
+                    (_, other) => bail!("unsupported COFF relocation {other:?} for {arch:?}"),
                 };
                 Self::patch_addend(
                     &mut self.sections[sec_idx].data,
@@ -666,6 +859,7 @@ impl CoffBuilder {
             }
         }
 
+        let data_addr64 = self.addr64_reloc();
         let data_relocs = std::mem::take(&mut self.pending_data_relocs);
         for (sec_idx, relocs) in data_relocs {
             for reloc in relocs {
@@ -678,7 +872,7 @@ impl CoffBuilder {
                 self.sections[sec_idx].relocs.push(CoffReloc {
                     offset: reloc.offset,
                     sym_idx: reloc.target_sym,
-                    typ: pe::IMAGE_REL_AMD64_ADDR64,
+                    typ: data_addr64,
                 });
             }
         }
@@ -728,6 +922,7 @@ impl CoffBuilder {
             });
             let xdata_sym = self.add_section_symbol(xdata_sec);
 
+            let addr32nb = self.addr32nb_reloc();
             let mut pdata = vec![0u8; 12];
             pdata[4..8].copy_from_slice(&code_len.to_le_bytes());
             let pdata_sec = self.sections.len();
@@ -741,17 +936,17 @@ impl CoffBuilder {
                     CoffReloc {
                         offset: 0,
                         sym_idx: func_sym,
-                        typ: pe::IMAGE_REL_AMD64_ADDR32NB,
+                        typ: addr32nb,
                     },
                     CoffReloc {
                         offset: 4,
                         sym_idx: func_sym,
-                        typ: pe::IMAGE_REL_AMD64_ADDR32NB,
+                        typ: addr32nb,
                     },
                     CoffReloc {
                         offset: 8,
                         sym_idx: xdata_sym,
-                        typ: pe::IMAGE_REL_AMD64_ADDR32NB,
+                        typ: addr32nb,
                     },
                 ],
                 comdat_selection,
@@ -892,6 +1087,7 @@ impl CoffBuilder {
             .checked_add(strtab_bytes.len())
             .ok_or_else(|| Failure::new("COFF object exceeds address space"))?;
 
+        let machine = self.machine();
         let mut out = Vec::with_capacity(total_len);
 
         // 1. File header.
@@ -899,7 +1095,7 @@ impl CoffBuilder {
             out.extend_from_slice(&pe::IMAGE_FILE_MACHINE_UNKNOWN.to_le_bytes());
             out.extend_from_slice(&0xffffu16.to_le_bytes());
             out.extend_from_slice(&BIGOBJ_VERSION.to_le_bytes());
-            out.extend_from_slice(&pe::IMAGE_FILE_MACHINE_AMD64.to_le_bytes());
+            out.extend_from_slice(&machine.to_le_bytes());
             out.extend_from_slice(&0u32.to_le_bytes()); // time_date_stamp
             out.extend_from_slice(&pe::ANON_OBJECT_HEADER_BIGOBJ_CLASS_ID.0);
             out.extend_from_slice(&0u32.to_le_bytes()); // size_of_data
@@ -910,7 +1106,7 @@ impl CoffBuilder {
             out.extend_from_slice(&symtab_off.to_le_bytes());
             out.extend_from_slice(&total_syms.to_le_bytes());
         } else {
-            out.extend_from_slice(&pe::IMAGE_FILE_MACHINE_AMD64.to_le_bytes());
+            out.extend_from_slice(&machine.to_le_bytes());
             out.extend_from_slice(&(self.sections.len() as u16).to_le_bytes());
             out.extend_from_slice(&0u32.to_le_bytes()); // time_date_stamp
             out.extend_from_slice(&symtab_off.to_le_bytes());
@@ -1181,7 +1377,21 @@ mod tests {
     use super::*;
 
     fn builder() -> CoffBuilder {
-        CoffBuilder::new(b"tsuzuri", 1, cranelift_module::default_libcall_names())
+        CoffBuilder::new_for_arch(
+            Arch::X86_64,
+            b"tsuzuri",
+            1,
+            cranelift_module::default_libcall_names(),
+        )
+    }
+
+    fn arm64_builder() -> CoffBuilder {
+        CoffBuilder::new_for_arch(
+            Arch::Aarch64,
+            b"tsuzuri",
+            4,
+            cranelift_module::default_libcall_names(),
+        )
     }
 
     fn define_dummy_functions(coff: &mut CoffBuilder, count: usize, weak_last: bool) {
@@ -1417,5 +1627,229 @@ mod tests {
         // Overflow sentinel record holds count + 1.
         let extended_cnt = u32::from_le_bytes(bytes[reloc_ptr..reloc_ptr + 4].try_into().unwrap());
         assert_eq!(extended_cnt, (reloc_count + 1) as u32);
+    }
+
+    #[test]
+    fn emits_arm64_standard_coff_and_bigobj_with_weak_comdat() {
+        use cranelift_object::object::Object as _;
+        let mut std_coff = arm64_builder();
+        let callee = std_coff
+            .declare_function("ext_fn", Linkage::External, false, false)
+            .unwrap();
+        let weak_fn = std_coff
+            .declare_function("weak_fn", Linkage::Weak, false, true)
+            .unwrap();
+        std_coff
+            .define_function(
+                weak_fn,
+                4,
+                vec![0x00, 0x00, 0x00, 0x94, 0xc0, 0x03, 0x5f, 0xd6],
+                vec![ModuleReloc {
+                    offset: 0,
+                    kind: Reloc::Arm64Call,
+                    name: ModuleRelocTarget::user(0, callee),
+                    addend: 0,
+                }],
+                None,
+            )
+            .unwrap();
+        let std_bytes = std_coff.finish().unwrap();
+        assert_eq!(
+            u16::from_le_bytes([std_bytes[0], std_bytes[1]]),
+            pe::IMAGE_FILE_MACHINE_ARM64
+        );
+        let parsed = cranelift_object::object::File::parse(std_bytes.as_slice()).unwrap();
+        assert_eq!(
+            parsed.architecture(),
+            cranelift_object::object::Architecture::Aarch64
+        );
+
+        let mut big = arm64_builder();
+        for i in 0..65_280 {
+            let linkage = if i + 1 == 65_280 {
+                Linkage::Weak
+            } else {
+                Linkage::External
+            };
+            let id = big
+                .declare_function(&format!("a64_{i}"), linkage, false, true)
+                .unwrap();
+            big.define_function(id, 4, vec![0xc0, 0x03, 0x5f, 0xd6], Vec::new(), None)
+                .unwrap();
+        }
+        let big_bytes = big.finish().unwrap();
+        assert_eq!(
+            u16::from_le_bytes([big_bytes[0], big_bytes[1]]),
+            pe::IMAGE_FILE_MACHINE_UNKNOWN
+        );
+        assert_eq!(u16::from_le_bytes([big_bytes[2], big_bytes[3]]), 0xffff);
+        assert_eq!(
+            u16::from_le_bytes([big_bytes[6], big_bytes[7]]),
+            pe::IMAGE_FILE_MACHINE_ARM64
+        );
+        let num_sections = u32::from_le_bytes(big_bytes[44..48].try_into().unwrap());
+        assert_eq!(num_sections, 65_280);
+    }
+
+    #[test]
+    fn compiles_windows_arm64_ir_calls_globals_tls_i128_probestack_and_trap() {
+        use cranelift_object::object::{Object as _, ObjectSection as _, ObjectSymbol as _};
+        use tsuzuri_diagnostics::target::{Platform, Triple};
+
+        let ir = r#"
+%Pair = type { i64, i64 }
+@ext_val = external global i64
+@table = internal constant [2 x ptr] [ptr @helper, ptr @ext_val], align 8
+@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8
+declare i64 @ext_call(i64)
+declare void @llvm.trap()
+
+define weak hidden i128 @__udivti3(i128 %a, i128 %b) nounwind {
+entry:
+  %lo = trunc i128 %a to i64
+  %ext = zext i64 %lo to i128
+  ret i128 %ext
+}
+
+define internal %Pair @make_pair(i64 %a, i64 %b) {
+entry:
+  %p0 = insertvalue %Pair poison, i64 %a, 0
+  %p1 = insertvalue %Pair %p0, i64 %b, 1
+  ret %Pair %p1
+}
+
+define internal i64 @ping(i64 %n, i64 %acc) {
+entry:
+  %done = icmp eq i64 %n, 0
+  br i1 %done, label %ret, label %step
+ret:
+  ret i64 %acc
+step:
+  %n1 = sub i64 %n, 1
+  %a1 = add i64 %acc, 1
+  %r = musttail call i64 @pong(i64 %n1, i64 %a1)
+  ret i64 %r
+}
+
+define internal i64 @pong(i64 %n, i64 %acc) {
+entry:
+  %done = icmp eq i64 %n, 0
+  br i1 %done, label %ret, label %step
+ret:
+  ret i64 %acc
+step:
+  %n1 = sub i64 %n, 1
+  %a1 = add i64 %acc, 2
+  %r = musttail call i64 @ping(i64 %n1, i64 %a1)
+  ret i64 %r
+}
+
+define i64 @helper(i64 %x) {
+entry:
+  %big = alloca [24576 x i8], align 16
+  store i8 7, ptr %big, align 16
+  %pair = call %Pair @make_pair(i64 %x, i64 10)
+  %p0 = extractvalue %Pair %pair, 0
+  %p1 = extractvalue %Pair %pair, 1
+  %g = load i64, ptr @ext_val, align 8
+  %slot = getelementptr [2 x ptr], ptr @table, i64 0, i64 1
+  %ptr_val = load ptr, ptr %slot, align 8
+  %ptr_i = ptrtoint ptr %ptr_val to i64
+  %tc_val = load ptr, ptr @tz_small_tc, align 8
+  %tc_i = ptrtoint ptr %tc_val to i64
+  %c = call i64 @ext_call(i64 %p0)
+  %wa = zext i64 %c to i128
+  %wq = udiv i128 %wa, 3
+  %q = trunc i128 %wq to i64
+  %tail = call i64 @ping(i64 4, i64 %q)
+  %s1 = add i64 %p1, %g
+  %s2 = add i64 %s1, %ptr_i
+  %s3 = add i64 %s2, %tc_i
+  %s4 = add i64 %s3, %tail
+  %bad = icmp slt i64 %x, 0
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @llvm.trap()
+  unreachable
+ok:
+  ret i64 %s4
+}
+"#;
+        let platform = Platform::new(Some(Triple::Aarch64WindowsMsvc));
+        let single = crate::compile(
+            ir,
+            &crate::Options {
+                platform,
+                threads: 1,
+                verify: true,
+            },
+        )
+        .unwrap();
+        let multi = crate::compile(
+            ir,
+            &crate::Options {
+                platform,
+                threads: 4,
+                verify: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            single, multi,
+            "Windows ARM64 COFF output must be deterministic"
+        );
+        assert_eq!(
+            u16::from_le_bytes([single[0], single[1]]),
+            pe::IMAGE_FILE_MACHINE_ARM64
+        );
+
+        let parsed = cranelift_object::object::File::parse(single.as_slice()).unwrap();
+        assert_eq!(
+            parsed.architecture(),
+            cranelift_object::object::Architecture::Aarch64
+        );
+        let sym_names: Vec<_> = parsed
+            .symbols()
+            .filter_map(|s| s.name().ok().map(str::to_owned))
+            .collect();
+        for expected in ["helper", "ext_call", "ext_val", "_tls_index", "__udivti3"] {
+            assert!(
+                sym_names.iter().any(|n| n == expected),
+                "missing symbol {expected} in {sym_names:?}"
+            );
+        }
+
+        // Verify expected ARM64 COFF relocation types appear in the emitted sections.
+        let mut reloc_types = Vec::new();
+        let mut saw_brk1 = false;
+        for section in parsed.sections() {
+            if section
+                .data()
+                .unwrap()
+                .windows(4)
+                .any(|w| w == 0xd420_0020u32.to_le_bytes())
+            {
+                saw_brk1 = true;
+            }
+            for (_, reloc) in section.relocations() {
+                if let cranelift_object::object::RelocationFlags::Coff { typ } = reloc.flags() {
+                    reloc_types.push(typ);
+                }
+            }
+        }
+        assert!(saw_brk1, "expected brk #1 (0xd4200020) trap helper section");
+        for expected_reloc in [
+            pe::IMAGE_REL_ARM64_BRANCH26,
+            pe::IMAGE_REL_ARM64_PAGEBASE_REL21,
+            pe::IMAGE_REL_ARM64_PAGEOFFSET_12L,
+            pe::IMAGE_REL_ARM64_SECREL_HIGH12A,
+            pe::IMAGE_REL_ARM64_SECREL_LOW12A,
+            pe::IMAGE_REL_ARM64_ADDR64,
+        ] {
+            assert!(
+                reloc_types.contains(&expected_reloc),
+                "missing ARM64 COFF relocation 0x{expected_reloc:04x} in {reloc_types:?}"
+            );
+        }
     }
 }

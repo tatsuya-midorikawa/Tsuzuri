@@ -123,19 +123,24 @@ try {
     // Only the public C ABI leaves the library; the runtime and the host's own functions stay inside.
     assert.deepEqual(exported(library), ["tsuzuri_alloc", "tsuzuri_alloc_stats", "tsuzuri_free", ...exportNames.map((name) => `tz_${name}`)].sort());
     if (pythonVersion) {
-      // The bindings find <prefix><name> next to themselves when load() has no path.
-      copyFileSync(library, join(directories.py, `${libPrefix}native.${extension}`));
+      // Unlink first so macOS ARM64 reads the code signature of the new Mach-O dylib inode.
+      const pyLib = join(directories.py, `${libPrefix}native.${extension}`);
+      rmSync(pyLib, { force: true });
+      copyFileSync(library, pyLib);
       if (supportsTrapReturn) {
-        copyFileSync(trapLibrary, join(directories.py, `${libPrefix}native_trap.${extension}`));
-        execute(python, [join(repository, "tests/host_bindings_test.py"), join(directories.py, "native.py"), join(directories.py, `${libPrefix}native.${extension}`), join(directories.py, "native_trap.py"), join(directories.py, `${libPrefix}native_trap.${extension}`), `${trapLibrary}.trap.json`]);
+        const pyTrapLib = join(directories.py, `${libPrefix}native_trap.${extension}`);
+        rmSync(pyTrapLib, { force: true });
+        copyFileSync(trapLibrary, pyTrapLib);
+        execute(python, [join(repository, "tests/host_bindings_test.py"), join(directories.py, "native.py"), pyLib, join(directories.py, "native_trap.py"), pyTrapLib, `${trapLibrary}.trap.json`]);
       } else {
-        execute(python, [join(repository, "tests/host_bindings_test.py"), join(directories.py, "native.py"), join(directories.py, `${libPrefix}native.${extension}`)]);
+        execute(python, [join(repository, "tests/host_bindings_test.py"), join(directories.py, "native.py"), pyLib]);
       }
       execute(python, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(directories.py)}); import native; assert native.load().add(40, 2) == 42`]);
     }
     if (clangxxVersion) {
       const program = join(directories.cpp, `cpp${optimization}${exeExt}`);
       const dstLib = join(directories.cpp, `${libPrefix}native.${extension}`);
+      rmSync(dstLib, { force: true });
       copyFileSync(library, dstLib);
       if (isWindows) copyFileSync(library.replace(/\.dll$/i, ".lib"), dstLib.replace(/\.dll$/i, ".lib"));
       execute(clangxx, [...winTargetArgs, "-std=c++20", "-Wall", "-Wextra", "-Werror", optimization, join(repository, "tests/host_bindings_test.cpp"), "-I", directories.cpp, ...linkLibraryArgs(dstLib, directories.cpp), "-o", program]);
@@ -149,6 +154,7 @@ try {
   if (clangxxVersion && supportsTrapReturn) {
     const program = join(directories.cpp, `cpp-trap${exeExt}`);
     const dstTrapLib = join(directories.cpp, `${libPrefix}native_trap.${extension}`);
+    rmSync(dstTrapLib, { force: true });
     copyFileSync(trapLibrary, dstTrapLib);
     if (isWindows) copyFileSync(trapLibrary.replace(/\.dll$/i, ".lib"), dstTrapLib.replace(/\.dll$/i, ".lib"));
     execute(clangxx, [...winTargetArgs, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O2", "-DTRAP_MODE", join(repository, "tests/host_bindings_test.cpp"), "-I", directories.cpp, ...linkLibraryArgs(dstTrapLib, directories.cpp), "-o", program]);

@@ -19,7 +19,7 @@ use super::abi::{self, Abi, ParamPlan, RetPlan};
 use super::error::{Failure, FxMap, Res, bail};
 use super::func::{Const, Func, Inst, NONE, Op};
 use super::module::Module;
-use super::target::{Arch, Target};
+use super::target::{Arch, Format, Target};
 use super::types::{Compound, Ty, Types};
 
 /// What the main thread knows about a symbol once it has declared it.
@@ -80,6 +80,8 @@ pub(crate) struct Lower<'w, 'a> {
     pub(super) blocks: Vec<Option<ir::Block>>,
     pub(super) func_refs: FxMap<(u32, bool), FuncRef>,
     pub(super) gvs: FxMap<u32, GlobalValue>,
+    tls_helpers: FxMap<u32, FuncRef>,
+    brk1_helper: Option<FuncRef>,
     /// The slot that holds a large aggregate phi, by the phi's value number.
     pub(super) phi_slots: FxMap<u32, StackSlot>,
     pub(super) sret: Option<Value>,
@@ -123,6 +125,8 @@ pub(crate) fn lower_function<'a>(
         blocks: vec![None; func.blocks.len()],
         func_refs: FxMap::default(),
         gvs: FxMap::default(),
+        tls_helpers: FxMap::default(),
+        brk1_helper: None,
         phi_slots: FxMap::default(),
         sret: None,
         debug_anchor: None,
@@ -426,6 +430,9 @@ impl<'w, 'a> Lower<'w, 'a> {
             }
             SymClass::Data { tls } => {
                 let tls = *tls;
+                if tls && self.target.arch == Arch::Aarch64 && self.target.format == Format::Coff {
+                    return Ok(self.coff_arm64_tls_address(info.id));
+                }
                 let global = self.global_value(id)?;
                 Ok(if tls {
                     self.b.ins().tls_value(pointer, global)
@@ -744,10 +751,54 @@ impl<'w, 'a> Lower<'w, 'a> {
         Ok(())
     }
 
+    fn coff_arm64_tls_address(&mut self, data_id: u32) -> Value {
+        let helper = if let Some(&func_ref) = self.tls_helpers.get(&data_id) {
+            func_ref
+        } else {
+            let mut sig = ir::Signature::new(self.target.call_conv);
+            sig.returns.push(ir::AbiParam::new(self.target.pointer));
+            let signature = self.b.import_signature(sig);
+            let name = self.user_name(2, data_id);
+            let func_ref = self.b.import_function(ExtFuncData {
+                name,
+                signature,
+                colocated: true,
+            });
+            self.tls_helpers.insert(data_id, func_ref);
+            func_ref
+        };
+        let call = self.b.ins().call(helper, &[]);
+        self.b.inst_results(call)[0]
+    }
+
+    fn coff_arm64_brk1(&mut self) {
+        let helper = if let Some(func_ref) = self.brk1_helper {
+            func_ref
+        } else {
+            let sig = ir::Signature::new(self.target.call_conv);
+            let signature = self.b.import_signature(sig);
+            let name = self.user_name(3, 0);
+            let func_ref = self.b.import_function(ExtFuncData {
+                name,
+                signature,
+                colocated: true,
+            });
+            self.brk1_helper = Some(func_ref);
+            func_ref
+        };
+        self.b.ins().call(helper, &[]);
+    }
+
     pub(super) fn trap(&mut self) {
         if self.target.arch == Arch::Aarch64 {
-            // `llvm.trap` is `brk #1` there, which raises SIGTRAP; a bare `trap` is SIGILL.
-            self.b.ins().debugtrap();
+            if self.target.format == Format::Coff {
+                // Match LLVM's `brk #1` (`0xd4200020`) on Windows Arm64 so `@tz.trap.veh` and raw
+                // object traps report `STATUS_ILLEGAL_INSTRUCTION` (`0xC000001D`).
+                self.coff_arm64_brk1();
+            } else {
+                // `llvm.trap` is `brk #1` there, which raises SIGTRAP; a bare `trap` is SIGILL.
+                self.b.ins().debugtrap();
+            }
         }
         self.b.ins().trap(TrapCode::unwrap_user(1));
     }
