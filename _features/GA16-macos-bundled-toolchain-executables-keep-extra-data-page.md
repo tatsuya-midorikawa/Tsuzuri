@@ -11,7 +11,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。HEAD `81f331fe`。同梱構成は同日 17:41 に `main` から作った `vsc/toolchain` で計測） |
 | 承認 | 不要（言語の意味と利用者が書くものは変えない。同梱ツールチェーンの Mach-O のリンク経路と検査の変更。ただし Apple の `ld` を使う案を選ぶ場合は、同梱構成の出力が利用者の環境に依存するようになるので、その判断を記録する） |
-| 主な影響ファイル | `tests/size.mjs`, `.github/workflows/targets.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md` |
+| 主な影響ファイル | `tests/size.mjs`, `.github/workflows/targets.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/cache.rs`（LLD の識別をキーに入れる）, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md`, `benchmarks/results.md`, `benchmarks/results.html`, `_features/GUIDE.md`, `_features/README.md`, `vsc/Development.md` |
 
 ## 現状
 
@@ -100,9 +100,11 @@
   - `scripts/toolchain/clang.rs:165-166` の「it brings its own C library, and always links with LLD」。
   - `src/driver.rs:2763` の「The bundled launcher links with LLD whatever it is told」。
   - `src/main.rs:426-428` の `TSUZURI_LINKER` のヘルプの「the bundled Clang always does」。
-- 次の 2 か所の `examples/hello` のサイズは開発構成の値だが、どの構成の値かを書いていない。
+- 次の箇所の `examples/hello` のサイズは開発構成の値だが、どの構成の値かを書いていない。
   - `docs/benchmarks.md:217` の 34,792 bytes と、それを C の実行ファイル（33,432 bytes）と「同等水準」とする比較。
   - `docs/architecture/02-build-cache-and-platform.md:81-83`。
+  - `benchmarks/results.md:20`・`:295`・`:302` の 34,776 B（34.8 KB）と、それを C（33.4 KB）と同等とする比較（`:20` の「C同等」と、`:302` の「PM17 による `__DATA` ページ除去で」C と同等とする文）。
+  - `benchmarks/results.html:1487`・`:1492`・`:2312`・`:2338` の 34.8 KB と、それを C（33.4 KB）と「同等水準」とする比較（`:2338`）。
 
 ### 再現
 
@@ -180,9 +182,9 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
    - 3 つのプログラムの `__DATA` のファイル上の大きさが 0 である。
    - このとき `tests/size.mjs:3-4` の冒頭のコメントを、サイズの検査を合否に使う今の実際に合わせて直す。
 5. **文書と説明を直す。**
-   - `scripts/toolchain/clang.rs:165-166`・`src/driver.rs:2763`・`src/main.rs:426-428` の LLD の記述を、実際のリンカーに合わせる。
+   - `scripts/toolchain/clang.rs:165-166`・`src/driver.rs:2763`・`src/main.rs:426-428` の LLD の記述と、`_features/GUIDE.md:2226`・`_features/README.md:1511` の「同梱の zig（lld）」、`vsc/Development.md:119` の「C runtime とリンクは SDK を内包する Zig が担当します」を、実際のリンカーに合わせる。
    - `docs/architecture/01-overview-and-principles.md:253` の `__dso_handle` の記述は、zig のリンカーで Mach-O をリンクしなくなったら書き直す。
-   - `docs/architecture/02-build-cache-and-platform.md:81-83` と `docs/benchmarks.md:217` には、サイズがどの構成（Apple の `ld` でリンクする開発構成）の値かを書く。同梱構成の値は `docs/architecture/02-build-cache-and-platform.md` にだけ書く（`docs/benchmarks.md` の計測の手順は変えない）。
+   - `docs/architecture/02-build-cache-and-platform.md:81-83`、`docs/benchmarks.md:217`、`benchmarks/results.md:20`・`:295`・`:302`、`benchmarks/results.html:1487`・`:1492`・`:2312`・`:2338` には、サイズがどの構成（Apple の `ld` でリンクする開発構成）の値かを書く。同梱構成の値は `docs/architecture/02-build-cache-and-platform.md` にだけ書く（`docs/benchmarks.md`・`benchmarks/results.md` の計測の手順は変えない）。
    - 利用者に見える `TSUZURI_LINKER` の説明を変えるなら、`docs/language.md` の章の原稿と Tsuzuri-Reference の `docs/compiler/options.md:225` も確かめる。
 
 ## 受け入れ条件
@@ -196,10 +198,10 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
   - `size -m` に `Section __data:` と `Section __la_symbol_ptr:` がない。
   - `otool -l` に `LC_DYLD_CHAINED_FIXUPS` がある。
 - [ ] 既定案 C を入れた場合、同梱構成の `examples/point` と浮動小数点の書式のプログラムの `-O3` も、ファイル上の `__DATA` を持たない（今はそれぞれ 66,600 B と 84,600 B）。
-- [ ] 同梱構成で同じプログラムを 2 回ビルドすると、キャッシュありでも `--no-cache` でも同じバイト列になる（`cmp`）。
+- [ ] 同梱構成で `examples/io` を、毎回新しい空の `TSUZURI_CACHE_DIR` で 2 回と `--no-cache` で 1 回ビルドすると、3 つが同じバイト列になる（`cmp`。「現状」と同じ手順。同じキャッシュでの 2 回目はキャッシュの成果物を返し、リンクしない）。
 - [ ] `vscode.yml` のすべてのホストの `npm run test:toolchain`（同梱構成の `scripts/toolchain/smoke.mjs`）と、`targets.yml`・`windows.yml` の `node tests/size.mjs`（開発構成）が、今までどおり通る。
 - [ ] `scripts/toolchain/clang.rs`・`src/driver.rs`・`src/main.rs` の、同梱構成のリンカーについての記述が、macOS の Mach-O の最終リンクの実際と一致する。
-- [ ] `docs/benchmarks.md` と `docs/architecture/02-build-cache-and-platform.md` の `examples/hello` のサイズに、どの構成の値かが書いてある。
+- [ ] `docs/benchmarks.md`・`docs/architecture/02-build-cache-and-platform.md`・`benchmarks/results.md`・`benchmarks/results.html` の `examples/hello` のサイズに、どの構成の値かが書いてある。
 
 ## 対象外
 
@@ -224,7 +226,7 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
   - `-g` の dSYM（`dsymutil`）。
   - `--strip` の後の署名の検査（`tests/size.mjs` の `--strip` の節）。
 - **PIE のままにする。** 同梱の LLD は arm64 で `-no_pie` を無視し（`wasm-ld: warning: -no_pie ignored for arm64`）、`-fixup_chains` と一緒に渡しても、`PIE` のフラグと `LC_DYLD_CHAINED_FIXUPS` を持つ実行ファイルを作った（レビューで C のプログラムで確かめた）。新しいリンク行でも `tests/macos_hardening.mjs` の PIE の検査が通ることを確かめる。同梱構成でこの suite を走らせると、リンカーに関係なく、`-O3` の C ランタイムの `___stack_chk_guard` の検査（`tests/macos_hardening.mjs:126-128`）で止まる（同梱の runtime の object は `-O0` のものだけがスタック保護を持つ）。PIE の判定（`violations`）は、その前にすべてのプログラムで済んでいる。
-- **キャッシュを入れ替える。** launcher（`tsuzuri-clang`）が変わると、バンドルの同一性が変わり、キャッシュも入れ替わるはずである（`src/bundle_identity.rs`）。古いキャッシュの native の成果物が新しいリンク行の結果として再利用されないことを確かめる。
+- **キャッシュを入れ替える。** launcher（`tsuzuri-clang`）と、`bin/wasm-ld`・`lib/` の LLD の dylib が変わると、バンドルの同一性が変わり、キャッシュも入れ替わる（`src/bundle_identity.rs`。`bin`・`lib` の直下のファイルは署名に入る）。しかし、`TSUZURI_LLD`・`TSUZURI_WASM_LD` が指す配布物の外の LLD は、native のキーに入らない。`TSUZURI_LLD` は `KEY_ENVIRONMENT`（`src/cache.rs:28-50`）になく、`TSUZURI_WASM_LD` は値だけが入り、`wasm-ld` の識別を入れるのは WebAssembly のビルドだけである（`src/cache.rs:1084-1086`・`:1813-1815`）。手順 3 で最終リンクにこの 2 つの変数の LLD を使うなら、`TSUZURI_LLVM_CLANG`・`TSUZURI_ZIG` の上書きのバイナリ（`src/cache.rs:540-558`）と同じく、その LLD の識別を、同梱の launcher でリンクする native の実行ファイル・共有ライブラリ・ランナーのキー（`build_key_chunks`・`input_build_key`・`runner_build_key`）に入れる。変数が未設定のときは何も足さず、今のキーを変えない。LLD の識別は WebAssembly のビルドの `wasm-ld` と同じく `tool_identity`（`<cache>/tools/` のメモ）で求め、上書きのようにバンドルのメモを外さない（`src/cache.rs:373-375`）。外すと、`TSUZURI_WASM_LD` を設定した環境（`targets.yml:139` は macOS の job の後の step すべてに設定する）では、キャッシュを使う同梱の launcher のビルドのたびに配布物全体を読み直す。古いキャッシュの native の成果物が、新しいリンク行や別の LLD の結果として再利用されないことを確かめる。今の ThinLTO のリンク（`scripts/toolchain/clang.rs:521-530`）も同じ変数で LLD を選ぶので同じ欠けがあり、この変更で一緒に直る。
 - **計測の値を前後で比べる。** 計測が CI に入る手順 1 の時点では、同梱構成の値は今の大きさのままなので、手順 4 の検査はまだ有効にしない。手順 1 の出力で今の値（hello 51,368 B）を記録し、手順 3 の後の値と比べる。
 
 ## 決定事項（起票時、委任で決定）

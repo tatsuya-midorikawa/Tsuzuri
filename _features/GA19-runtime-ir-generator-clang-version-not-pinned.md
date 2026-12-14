@@ -41,7 +41,7 @@
 ### CI は生成物を検査しない
 
 - CI は生成スクリプトを実行せず、生成物と生成器が一致するかを検査しない。`targets.yml:549` と `windows.yml:389` の `target/numeric-ci/before.ll` は、古いコミットの `numeric.ll` を基準にした振る舞いの比較で、生成器の検査ではない。
-- CI が入れる LLVM は 21 だけである（`ci.yml:126`・`207` の `clang-21`、`targets.yml:137` の `llvm@21`、`targets.yml:148` の `clang-21`）。
+- CI が入れる clang に 22.1.8 はない。Linux と Windows の job は LLVM 21 だけを入れる（`ci.yml:126`・`207` と `targets.yml:148` の `clang-21`、`windows.yml:157` の LLVM 21.1.8）。macOS の job は `llvm@21` と、版を固定しない Homebrew の `lld` を入れる（`targets.yml:137`・`vscode.yml:121`）。`lld` は Homebrew の `llvm` に依存するので、その版の clang も入る（この機械ではどちらも 23.1.1。`brew deps lld`）。ビルドの `TSUZURI_CLANG` は `llvm@21` の clang で（`targets.yml:163` など）、Homebrew の `lld` は `wasm-ld` と同梱の LLD に使う（GA16）。
 
 ### 再現（2026-12-14、HEAD `81f331fe`、macOS arm64、Python 3.14.7）
 
@@ -111,7 +111,7 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 
 ## 対象外
 
-- CI で `--check` を実行すること（CI の LLVM は 21 だけで、clang 22.1.8 を入れる手順と時間の見積もりが別に要る）。
+- CI で `--check` を実行すること（CI に clang 22.1.8 がなく、それを入れる手順と時間の見積もりが別に要る）。
 - 生成に使う clang の版を上げること（LLVM 23 への移行には、`target_mem: none` などの正規化の追加が要る）。
 - コンパイラがプログラムのビルドに使う LLVM の版（`TSUZURI_CLANG`、同梱のツールチェーンの 21.1.8）。
 - `generate_heap.py`（同じく `TSUZURI_CLANG` を版の検査なしで使う。出力は metadata を持たない。再現するかは確かめていない）と、clang を使わない `generate_checksum.py`・`generate_utf.py`。
@@ -122,8 +122,8 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 - `python3 -I` では、スクリプトのディレクトリが `sys.path` に入らない。2 つのスクリプトで共有する Python のモジュールを置いても `import` できない（作業用の 2 ファイルで `ModuleNotFoundError` を確かめた）。定数は各スクリプトに置き、手順 1 の ident の照合で揃える。
 - Apple clang の版の番号は LLVM の版ではなく、Xcode の更新で変わる（コミットされた `math.ll` は `clang-2100.3.34.2`、この機械の `/usr/bin/clang` は `clang-2100.4.1.1`）。Apple clang 21.0.0 の出力は LLVM 21.1.8 の出力とも違う（`diff` 52,111 行と 49,731 行）。
 - `math.ll` の番号は `numeric.ll` の最大番号で決まる。`numeric.ll` だけを作り直して `math.ll` を作り直さないと、`Math` を使うプログラムのモジュールで metadata の番号が重なる（「再現」の `llvm-as` の結果）。必ず `generate.py`、`generate_math.py` の順に実行する。
-- `docs/architecture/05-llvm-wasm-and-abi.md:65` は、生成する IR の形を「LLVM 17〜22+ で共通に受理される形式」と書く。手順 5 で `math.ll` を作り直すと、Apple clang の出力の部分（NC01 より前の 5,653 行。`git show 42bf607b^:src/runtime/math.ll | wc -l`）が clang 22.1.8 の出力に変わる。コミットされた組は LLVM 21・22 の `llvm-as` が受理した（「再現」）が、作り直した `math.ll` を LLVM 17〜20 が受理するかは確かめていない（手元に LLVM 17〜20 がない）。古い LLVM を対応範囲に残すなら、その `llvm-as` でも受理を確かめる。
-- CI と手元のビルドで `TSUZURI_CLANG` を LLVM 21 にしていると、手順 2 の後は生成スクリプトが拒否する。生成のときだけ、コマンドの前で `TSUZURI_CLANG` を 22.1.8 の clang にする。
+- `README.md:886`・`src/main.rs:409`（`--help`）と Tsuzuri-Reference の `docs/compiler/cli.md:130`・`docs/compiler/options.md:215` は、利用者の Clang を「17 以降」と書く。しかし、コミットされた `numeric.ll`・`math.ll` は、LLVM 19 にない `icmp samesign` をすでに持つ（`grep -c samesign` は 141 と 149。Apple clang で作った NC01 より前の `math.ll` にも 99 ある。LLVM 19.1.7 を持つ Rust 1.85.0 の `librustc_driver` には `samesign` の語がなく、`libLLVM-21.dylib` にはある。Xcode 16.4 の `/usr/bin/clang` は `icmp samesign` を読めなかった（`_completed/G15-platform-targets.md:129`））。したがって LLVM 17〜19 は、手順 5 の前からこの組を受理しないはずである（手元に LLVM 17〜20 の `llvm-as` がなく、確かめていない）。手順 5 で `math.ll` を作り直すと、Apple clang の出力の部分（NC01 より前の 5,653 行。`git show 42bf607b^:src/runtime/math.ll | wc -l`）が clang 22.1.8 の出力に変わるが、LLVM 17〜19 についてのこの状態は変わらない。コミットされた組は LLVM 21・22 の `llvm-as` が受理した（「再現」）。作り直した組を LLVM 20 が受理するかは確かめていない。対応範囲の食い違い（「17 以降」と、生成物が要る LLVM の版）は、このチケットでは直さない。手順 6 で `docs/architecture/06-verification-and-roadmap.md:112` を書き直すときも、生成物を LLVM 17 が受理するとは書かない。`docs/architecture/05-llvm-wasm-and-abi.md:65` の「LLVM 17〜22+ で共通に受理される形式」は、trap の分岐に付ける `!prof` の metadata の記述で、ランタイム IR には当たらない。
+- CI と手元のビルドで `TSUZURI_CLANG` を LLVM 21 にしていると、手順 2 の後は生成スクリプトが拒否する。`generate_math.py` は `TSUZURI_LLVM_LINK`（なければ PATH の `llvm-link`）の版も検査するので、手元のビルドのために LLVM 21 の `llvm-link` にしていても拒否する（コンパイラは Clang と同じ LLVM の `llvm-link` を求める。`src/driver.rs:6110`・`:6112`、`README.md:923`）。生成のときだけ、コマンドの前で `TSUZURI_CLANG` と `TSUZURI_LLVM_LINK` を 22.1.8 のものにする。
 
 ## 決定事項（起票時、委任で決定）
 

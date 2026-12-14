@@ -40,7 +40,7 @@
 - `benchmarks/results.html:940`・`:955`・`:1487`・`:1492`。
 - `docs/benchmarks.md:314-318`。Native・WASM の値は、手元の `target/perf/v2026-12-build/build.jsonl`（2026-12-11T00:59Z、commit `05ef6205`、`dirty: false`）の `build`・`build-wasm` の中央値と一致し、その run が記録した引数には `--no-cache` がある。
 
-次の箇所は `--no-cache` の値ではないので、上の表に入れていない。
+次の箇所は、上の表に入れていない。`--no-cache` の値ではないか、`--no-cache` の値か確かめていないか、値がないからである。
 
 - `benchmarks/algorithm/run.mjs:284-361` の Tsuzuri のビルドは既定の経路で、事前に温めた cache から `runtime`・`tools`・`frontend` を写した cache を使う（`makeColdProjectCache`）。`benchmarks/algorithm/README.md:8` と `benchmarks/results.html:1189`・`:2008`・`:2100` の「コールド」、`benchmarks/results.md:157` などのアルゴリズムのビルド時間の列は、この値である。
 - `docs/benchmarks.md:329` の PB37 の「合成 20 モジュール初回 `-O3 --lto thin`」は、PB37 の記録（`_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md:98`）に cache の条件が書かれていない（`--no-cache` かどうかは確かめていない）。
@@ -117,7 +117,7 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
 3. 手書きの表を `results.md` と揃える。
    - 既定案: `docs/benchmarks.md` の「ビルド速度」の節から、2 つの表（`:312-318`、`:331-341`）と、その値を述べる段落・箇条書き（`:310`、`:320-323`、`:343-344`）を除き、`benchmarks/results.md` §6.1・§6.2 へのリンクに置き換える。計測のコマンド（`:302-308`）と手順 2 の説明は残す。PB35〜PB39 の改善の記録（`:324-329`）は、手順 1 の直しをしたうえで残す。理由: `docs/benchmarks.md:3` が `results.md` を最新スナップショットの一覧と呼んでいる。また、手で書いた 2 つの写しは 3 日で 2 回ずれた（`c57d7f8a` → `979cfb27` → `c601456a`）。どちらの値も、検査（テスト・`gen-docs`）は読まない。
    - 代わりの案: `results.md` の値を写し、`.github/instructions/benchmarks.instructions.md` の同期の対象に、`docs/benchmarks.md` の「ビルド速度」の表を足す。
-4. 「-42%」は削る（既定案）。理由: 基準の 1,600.7 ms がどの run の値か、文書にも手元の `target/perf/` にも残っていない。比較を残すなら、基準の値と、その値を載せた時点（`979cfb27`）を同じ文に書く。
+4. 「-42%」と、合成 200 モジュール `-O3` の「6.4x高速」（`results.md:19`）・「6.38 倍高速・-84.3%」（`results.md:250`。`results.html:955` は「6.38× 高速・-84.3%」）は削る（既定案）。理由: 基準の 1,600.7 ms と 11,883.8 ms は、PB43 の記録が起票時の現状として挙げる `-O3` の値である（`_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md:13`・`:15`。2 つの値を載せた `979cfb27` の `results.md` §2 は、コンパイラを `658dafb6` と書く）。932.8 ms・1,862.6 ms（`59c13af5`）とは別の run の値で、どちらの run も手元の `target/perf/` に残っていない。11,883.8 ms は、`docs/benchmarks.md:317` の同じ欄の 6,958.1 ms とも違う。比較を残すなら、基準の値と、それが PB43 の起票時（コンパイラ `658dafb6`）の値であることを同じ文に書く。
 
 ## 受け入れ条件
 
@@ -126,7 +126,7 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
   - `build`・`build-wasm` の値は、`--no-cache`（`TSUZURI_CACHE_DIR=`）の経路で測ったものである。
   - この経路は、既定の経路を空の cache から始めるビルドより速い。あわせて、それがどの条件（ソースから作った `tsuzuri` とシステムの Clang。同梱 object は読まない）での計測かが書いてある。
 - [ ] 合成 20 モジュールの表と Tsuzuri 単体の表の Tsuzuri の値が、`docs/benchmarks.md` と `benchmarks/results.md` で一致する。または、`docs/benchmarks.md` がこれらの値を持たず、`results.md` §6 へリンクしている。
-- [ ] 「-42%」を残す場合は、基準の値と時点が同じ文にある。
+- [ ] 「-42%」と、合成 200 モジュール `-O3` の「6.4x」「6.38 倍」「6.38×」を残す場合は、基準の値（1,600.7 ms・11,883.8 ms）と、それが PB43 の起票時（コンパイラ `658dafb6`）の値であることが同じ文にある。
 - [ ] `benchmarks/results.html` をブラウザーで開くと、ビルド比較の 6 つの選択肢と、`-O0`・`-O3` の散布図が表示される（コンソールに JavaScript のエラーが出ない）。
 - [ ] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs` が通る。
 
