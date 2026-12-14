@@ -623,7 +623,7 @@ pure def nd_options :: NdOptions = NdOptions { axes: Maybe.None, shape: Maybe.No
 /// ```
 pure def fwd :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `fft` along `axis` (negative counts from the end).
+/// `fwd` along `axis` (negative counts from the end).
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 1.0 0.0, Complex.of 2.0 0.0, Complex.of 3.0 0.0, Complex.of 4.0 0.0]
@@ -635,7 +635,7 @@ pure def fwd :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 /// ```
 pure def fwd_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d false (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `fft` with an axis, a transform length and a scaling.
+/// `fwd` with an axis, a transform length and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 1.0 0.0, Complex.of 1.0 0.0]
@@ -648,7 +648,7 @@ pure def fwd_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -
 /// ```
 pure def fwd_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_1d false (ref options) view
 
-/// The inverse of `fft` along the last axis: `x[j] = (1 / n) sum X[k] exp(2 pi i j k / n)`.
+/// The inverse of `fwd` along the last axis: `x[j] = (1 / n) sum X[k] exp(2 pi i j k / n)`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [4] [Complex.of 4.0 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0]
@@ -660,7 +660,7 @@ pure def fwd_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 /// ```
 pure def inv :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `ifft` along `axis` (negative counts from the end).
+/// `inv` along `axis` (negative counts from the end).
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 1] [Complex.of 4.0 0.0, Complex.of 2.0 0.0]
@@ -672,7 +672,7 @@ pure def inv :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 /// ```
 pure def inv_axis :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> complex_1d true (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `ifft` with an axis, a transform length and a scaling.
+/// `inv` with an axis, a transform length and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 2.0 0.0, Complex.of 0.0 0.0]
@@ -697,7 +697,7 @@ pure def inv_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 /// ```
 pure def fwd2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
 
-/// The inverse of `fft2`.
+/// The inverse of `fwd2`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 10.0 0.0, Complex.of (-2.0) 0.0, Complex.of (-4.0) 0.0, Complex.of 0.0 0.0]
@@ -721,7 +721,7 @@ pure def inv2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 /// ```
 pure def fwdn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd false (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
 
-/// The inverse of `fftn`.
+/// The inverse of `fwdn`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 4.0 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0, Complex.of 0.0 0.0]
@@ -733,7 +733,7 @@ pure def fwdn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 /// ```
 pure def invn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> complex_nd true (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
 
-/// `fftn` over the listed axes with the given lengths and scaling; an axis may be listed once.
+/// `fwdn` over the listed axes with the given lengths and scaling; an axis may be listed once.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 1.0 0.0, Complex.of 2.0 0.0, Complex.of 3.0 0.0, Complex.of 4.0 0.0]
@@ -746,7 +746,7 @@ pure def invn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 /// ```
 pure def fwdn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \options view -> complex_nd false (ref options) view
 
-/// `ifftn` over the listed axes with the given lengths and scaling; an axis may be listed once.
+/// `invn` over the listed axes with the given lengths and scaling; an axis may be listed once.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 4.0 0.0, Complex.of 6.0 0.0, Complex.of (-2.0) 0.0, Complex.of (-2.0) 0.0]
@@ -1003,7 +1003,7 @@ private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
         target[axes[last]] = lengths[last]
         Result.Ok (Tensor.of_array target out)
 
-/// The transform of real samples along the last axis: the first `n / 2 + 1` terms of `fft`; the rest are
+/// The transform of real samples along the last axis: the first `n / 2 + 1` terms of `fwd`; the rest are
 /// their conjugates. An even length costs one complex transform of `n / 2`.
 ///
 /// ```tsuzuri run=true
@@ -1016,7 +1016,7 @@ private def real_inverse_nd :: Elementary<'a> => ref NdOptions -> ref Tensor.Vie
 /// ```
 pure def r2c :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `rfft` along `axis` (negative counts from the end).
+/// `r2c` along `axis` (negative counts from the end).
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 1] [1.0, 3.0]
@@ -1028,7 +1028,7 @@ pure def r2c :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'
 /// ```
 pure def r2c_axis :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \axis view -> real_forward_1d false (ref (Options { axis: axis, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `rfft` with an axis, a number of real samples and a scaling.
+/// `r2c` with an axis, a number of real samples and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [3] [1.0, 2.0, 3.0]
@@ -1041,7 +1041,7 @@ pure def r2c_axis :: Elementary<'a> => own i64 -> ref Tensor.View<'a> -> Result<
 /// ```
 pure def r2c_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d false (ref options) view
 
-/// The inverse of `rfft` along the last axis, for an even number `2 (m - 1)` of real samples.
+/// The inverse of `r2c` along the last axis, for an even number `2 (m - 1)` of real samples.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [3] [Complex.of 10.0 0.0, Complex.of (-2.0) 2.0, Complex.of (-2.0) 0.0]
@@ -1051,7 +1051,7 @@ pure def r2c_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Res
 /// ```
 pure def c2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d false (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `irfft` for `n` real samples, which an odd length needs: the input is cut or padded to `n / 2 + 1` terms.
+/// `c2r` for `n` real samples, which an odd length needs: the input is cut or padded to `n / 2 + 1` terms.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 6.0 0.0, Complex.of 0.0 0.0]
@@ -1061,7 +1061,7 @@ pure def c2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 /// ```
 pure def c2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d false (ref (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward })) view
 
-/// `irfft` with an axis, a number of real samples and a scaling.
+/// `c2r` with an axis, a number of real samples and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 3.0 0.0, Complex.of (-1.0) 0.0]
@@ -1073,7 +1073,7 @@ pure def c2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> ->
 pure def c2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d false (ref options) view
 
 /// The transform of a signal with Hermitian symmetry, given by its first `m` terms: a real spectrum of
-/// `2 (m - 1)` values (`irfft` of the conjugate with the scaling of the other direction).
+/// `2 (m - 1)` values (`c2r` of the conjugate with the scaling of the other direction).
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [3] [Complex.of 1.0 0.0, Complex.of 2.0 0.0, Complex.of 3.0 0.0]
@@ -1083,7 +1083,7 @@ pure def c2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 /// ```
 pure def h2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `hfft` for a real spectrum of `n` values.
+/// `h2r` for a real spectrum of `n` values.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 1.0 0.0, Complex.of 2.0 0.0]
@@ -1095,7 +1095,7 @@ pure def h2r :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<
 /// ```
 pure def h2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \n view -> real_inverse_1d true (ref (Options { axis: -1, n: Maybe.Some n, norm: Norm.Backward })) view
 
-/// `hfft` with an axis, a number of real values and a scaling.
+/// `h2r` with an axis, a number of real values and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [Complex.of 1.0 0.0, Complex.of 2.0 0.0]
@@ -1106,7 +1106,7 @@ pure def h2r_len :: Elementary<'a> => own i64 -> ref Tensor.View<Complex<'a>> ->
 /// ```
 pure def h2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \options view -> real_inverse_1d true (ref options) view
 
-/// The inverse of `hfft`: the first `n / 2 + 1` terms of the Hermitian signal whose spectrum is the real input.
+/// The inverse of `h2r`: the first `n / 2 + 1` terms of the Hermitian signal whose spectrum is the real input.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [4] [8.0, -2.0, 0.0, -2.0]
@@ -1118,7 +1118,7 @@ pure def h2r_with :: Elementary<'a> => own Options -> ref Tensor.View<Complex<'a
 /// ```
 pure def r2h :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_1d true (ref (Options { axis: -1, n: Maybe.None, norm: Norm.Backward })) view
 
-/// `ihfft` with an axis, a number of real values and a scaling.
+/// `r2h` with an axis, a number of real values and a scaling.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2] [1.5, -0.5]
@@ -1131,7 +1131,7 @@ pure def r2h :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'
 /// ```
 pure def r2h_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_1d true (ref options) view
 
-/// The real transform over the last two axes: `rfft` along the last axis, then `fft` along the one before.
+/// The real transform over the last two axes: `r2c` along the last axis, then `fwd` along the one before.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [1.0, 2.0, 3.0, 4.0]
@@ -1143,7 +1143,7 @@ pure def r2h_with :: Elementary<'a> => own Options -> ref Tensor.View<'a> -> Res
 /// ```
 pure def r2c2 :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
 
-/// The inverse of `rfft2`, for an even number of real samples along the last axis.
+/// The inverse of `r2c2`, for an even number of real samples along the last axis.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 10.0 0.0, Complex.of (-2.0) 0.0, Complex.of (-4.0) 0.0, Complex.of 0.0 0.0]
@@ -1153,7 +1153,7 @@ pure def r2c2 :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<
 /// ```
 pure def c2r2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (ref (NdOptions { axes: Maybe.Some [-2, -1], shape: Maybe.None, norm: Norm.Backward })) view
 
-/// The real transform over every axis: `rfft` along the last axis, then `fft` along the others.
+/// The real transform over every axis: `r2c` along the last axis, then `fwd` along the others.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 1, 2] [1.0, 2.0, 3.0, 4.0]
@@ -1165,7 +1165,7 @@ pure def c2r2 :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 /// ```
 pure def r2cn :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view -> real_forward_nd (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
 
-/// The inverse of `rfftn`, for an even number of real samples along the last axis.
+/// The inverse of `r2cn`, for an even number of real samples along the last axis.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.of_array [2, 2] [Complex.of 10.0 0.0, Complex.of (-2.0) 0.0, Complex.of (-4.0) 0.0, Complex.of 0.0 0.0]
@@ -1175,7 +1175,7 @@ pure def r2cn :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<Complex<
 /// ```
 pure def c2rn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<'a>, Error> = \view -> real_inverse_nd (ref (NdOptions { axes: Maybe.None, shape: Maybe.None, norm: Norm.Backward })) view
 
-/// `rfftn` over the listed axes (the last listed one is the real transform) with the given numbers of real
+/// `r2cn` over the listed axes (the last listed one is the real transform) with the given numbers of real
 /// samples and scaling.
 ///
 /// ```tsuzuri run=true
@@ -1189,7 +1189,7 @@ pure def c2rn :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor
 /// ```
 pure def r2cn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \options view -> real_forward_nd (ref options) view
 
-/// `irfftn` over the listed axes with the given numbers of real samples (an odd last length needs them) and
+/// `c2rn` over the listed axes with the given numbers of real samples (an odd last length needs them) and
 /// scaling.
 ///
 /// ```tsuzuri run=true
@@ -1205,7 +1205,7 @@ pure def c2rn_with :: Elementary<'a> => own NdOptions -> ref Tensor.View<Complex
 // Frequencies and shifts
 // ============================================================================
 
-/// The sample frequencies of `fft` for `n` samples spaced `spacing` apart: `0, 1, .., (n - 1) / 2` and then
+/// The sample frequencies of `fwd` for `n` samples spaced `spacing` apart: `0, 1, .., (n - 1) / 2` and then
 /// the negative ones, each times `1 / (n spacing)`; traps unless `n > 0`.
 ///
 /// ```tsuzuri run=[0,%200.25,%20-0.5,%20-0.25]
@@ -1217,7 +1217,7 @@ pure def freq :: own f64 -> own i64 -> Tensor<f64> = \spacing n ->
     let positive = (n - 1) / 2 + 1
     Tensor.of_array [n] (new [f64](n, \index -> if index < positive then (index as f64) * unit else ((index - n) as f64) * unit))
 
-/// The sample frequencies of `rfft` for `n` samples spaced `spacing` apart: `0, 1, .., n / 2`, each times
+/// The sample frequencies of `r2c` for `n` samples spaced `spacing` apart: `0, 1, .., n / 2`, each times
 /// `1 / (n spacing)`; traps unless `n > 0`.
 ///
 /// ```tsuzuri run=[0,%200.25,%200.5]
@@ -1278,7 +1278,7 @@ pure def shift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
     let rank = (Tensor.shape view).length
     shift_axes_impl false (ref (new [i64](rank, \axis -> axis))) view
 
-/// `fftshift` along the listed axes only (negative counts from the end).
+/// `shift` along the listed axes only (negative counts from the end).
 ///
 /// ```tsuzuri run=[3,%204,%201,%202]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
@@ -1291,7 +1291,7 @@ pure def shift_axes :: Copy<'a> => own [i64] -> ref Tensor.View<'a> -> Result<Te
     | Result.Ok resolved -> Result.Ok (shift_axes_impl false (ref resolved) view)
     | Result.Error problem -> Result.Error problem
 
-/// The inverse of `fftshift`: element `i` goes to `(i - n / 2) % n`, which differs for an odd length.
+/// The inverse of `shift`: element `i` goes to `(i - n / 2) % n`, which differs for an odd length.
 ///
 /// ```tsuzuri run=[0,%201,%202,%20-2,%20-1]
 /// let t = Tensor.of_array [5] [-2, -1, 0, 1, 2]
@@ -1301,7 +1301,7 @@ pure def ishift :: Copy<'a> => ref Tensor.View<'a> -> Tensor<'a> = \view ->
     let rank = (Tensor.shape view).length
     shift_axes_impl true (ref (new [i64](rank, \axis -> axis))) view
 
-/// `ifftshift` along the listed axes only (negative counts from the end).
+/// `ishift` along the listed axes only (negative counts from the end).
 ///
 /// ```tsuzuri run=[3,%204,%201,%202]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
@@ -1319,7 +1319,7 @@ pure def ishift_axes :: Copy<'a> => own [i64] -> ref Tensor.View<'a> -> Result<T
 // ============================================================================
 
 /// Plans the transform of `n` complex values in one direction with the scaling of `Norm.Backward` (none for
-/// `Direct`, `1 / n` for `Inverse`). Planning computes the roots of unity once; `execute` then reuses them.
+/// `Direct`, `1 / n` for `Inverse`). Planning computes the roots of unity once; `exec` then reuses them.
 ///
 /// ```tsuzuri run=true
 /// let made: Result<Fft.Plan<f64>, Fft.Error> = Fft.plan 8 Fft.Direction.Direct
@@ -1354,7 +1354,7 @@ pure def plan_with :: Elementary<'a> => own Norm -> own i64 -> own Direction -> 
 /// ```
 pure def plan_len :: ref Plan<'a> -> i64 = \plan -> plan.n
 
-/// The number of elements that `execute_into` and `execute_in_place` need in their work buffer: `n` for a
+/// The number of elements that `exec_into` and `exec_mut` need in their work buffer: `n` for a
 /// length whose prime factors are 2, 3 and 5, and twice the convolution length of Bluestein's algorithm for
 /// any other.
 ///
@@ -1392,7 +1392,7 @@ pure def exec :: Elementary<'a> => ref Plan<'a> -> ref Tensor.View<Complex<'a>> 
         Result.Ok (Tensor.of_array (Array.copy shape) data)
 
 /// Transforms the `n` values of `input` into `output` without allocating: `work` holds the intermediate
-/// values and needs `plan_work_length plan` elements, and its contents afterwards are unspecified. Each thread
+/// values and needs `plan_work_len plan` elements, and its contents afterwards are unspecified. Each thread
 /// that shares a plan brings its own `work` and `output`.
 ///
 /// ```tsuzuri run=true
@@ -1419,7 +1419,7 @@ def exec_into :: Elementary<'a> => ref Plan<'a> -> ref [Complex<'a>] -> ref mut 
         Result.Ok ()
 
 /// Transforms `data` in place without allocating: every `n` consecutive values are one line. `work` needs
-/// `plan_work_length plan` elements, and its contents afterwards are unspecified.
+/// `plan_work_len plan` elements, and its contents afterwards are unspecified.
 ///
 /// ```tsuzuri run=true
 /// let made: Result<Fft.Plan<f64>, Fft.Error> = Fft.plan 2 Fft.Direction.Direct
@@ -1519,8 +1519,8 @@ private def parallel_2d :: Elementary<'a> => own bool -> ref Tensor.View<Complex
             turn_back rows cols (ref turned) (ref mut data)
         Result.Ok (Tensor.of_array (Array.copy shape) data)
 
-/// `fft` along the last axis with the lines shared out over the CPU cores (`Parallel.for_each_chunk_with`).
-/// Every line is computed as `fft` computes it, so the result is the same bit for bit; without threads
+/// `fwd` along the last axis with the lines shared out over the CPU cores (`Parallel.for_each_chunk_with`).
+/// Every line is computed as `fwd` computes it, so the result is the same bit for bit; without threads
 /// (WebAssembly) the lines run one after another.
 ///
 /// ```tsuzuri run=true
@@ -1531,7 +1531,7 @@ private def parallel_2d :: Elementary<'a> => own bool -> ref Tensor.View<Complex
 /// ```
 def fwd_parallel :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> parallel_1d false view
 
-/// `ifft` along the last axis with the lines shared out over the CPU cores; the same bits as `ifft`.
+/// `inv` along the last axis with the lines shared out over the CPU cores; the same bits as `inv`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.init [3, 4] (\i -> Complex.of (i as f64) 1.0)
@@ -1541,8 +1541,8 @@ def fwd_parallel :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Ten
 /// ```
 def inv_parallel :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> parallel_1d true view
 
-/// `fft2` over the last two axes with the rows and then the columns shared out over the CPU cores; the same
-/// bits as `fft2`.
+/// `fwd2` over the last two axes with the rows and then the columns shared out over the CPU cores; the same
+/// bits as `fwd2`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.init [2, 3, 4] (\i -> Complex.of (i as f64) 0.5)
@@ -1552,8 +1552,8 @@ def inv_parallel :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Ten
 /// ```
 def fwd2_parallel :: Elementary<'a> => ref Tensor.View<Complex<'a>> -> Result<Tensor<Complex<'a>>, Error> = \view -> parallel_2d false view
 
-/// `ifft2` over the last two axes with the rows and then the columns shared out over the CPU cores; the same
-/// bits as `ifft2`.
+/// `inv2` over the last two axes with the rows and then the columns shared out over the CPU cores; the same
+/// bits as `inv2`.
 ///
 /// ```tsuzuri run=true
 /// let x = Tensor.init [2, 3, 4] (\i -> Complex.of 1.0 (i as f64))

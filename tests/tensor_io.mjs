@@ -356,8 +356,8 @@ try {
   mkdirSync(plain);
   writeFileSync(join(plain, "Main.tz"), `let t = Tensor.of_array [2] [1.0, 2.0]
 let window = Tensor.view (ref t)
-let! saved = TensorIO.save_npy "x.npy" (ref window)
-let! loaded = TensorIO.load_npy_raw "x.npy"
+let! saved = TensorIO.save "x.npy" (ref window)
+let! loaded = TensorIO.load_raw "x.npy"
 match (saved, loaded) with
 | (Result.Ok _, Result.Ok raw) -> IO.puts raw.data.length
 | _ -> IO.puts "failed"

@@ -331,7 +331,7 @@ static void tz_put_i64(unsigned char *at, int64_t value) {
     for (int index = 0; index < 8; index++) at[index] = (unsigned char)((uint64_t)value >> (8 * index));
 }
 
-// The 24 bytes of File.metadata, as in os.c: the kind (0 file, 1 directory, 2 symbolic link, 3 other),
+// The 24 bytes of File.stat, as in os.c: the kind (0 file, 1 directory, 2 symbolic link, 3 other),
 // then the size and the modification time in Unix nanoseconds. `follow` selects a symbolic link's target.
 static int64_t tz_stat(struct tz_os_buffer *output, uint32_t directory, const char *path, uint32_t path_length, int follow) {
     unsigned char status[64];
@@ -984,7 +984,7 @@ int64_t tsuzuri_os_unmap(int64_t address, int64_t length) {
 }
 #endif
 
-// Env.executable_path (M15): a WASI module has no path that the host tells it.
+// Env.exe (M15): a WASI module has no path that the host tells it.
 #ifdef TZ_OS_EXECUTABLE_PATH
 int64_t tsuzuri_os_executable_path(struct tz_os_buffer *output) {
     tz_clear(output);

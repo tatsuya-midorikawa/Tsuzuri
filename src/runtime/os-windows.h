@@ -76,7 +76,7 @@ static int tz_os_has_device_prefix(const wchar_t *path) {
 }
 
 // Converts a NUL-terminated UTF-8 string to a newly allocated UTF-16 string. When `suffix` is
-// non-NULL (used for Dir.list's "\*"), it is appended after optional long-path expansion (D5:
+// non-NULL (used for Dir.ls's "\*"), it is appended after optional long-path expansion (D5:
 // paths reaching 248 UTF-16 units without \\?\ or \\.\ are expanded via GetFullPathNameW and
 // prefixed with \\?\ or \\?\UNC\).
 static wchar_t *tz_os_wide_ex(const char *utf8, const wchar_t *suffix, int allow_long_prefix, int64_t *status) {
@@ -1990,7 +1990,7 @@ TZ_OS_API int64_t tsuzuri_os_unmap(int64_t address, int64_t length) {
 }
 #endif
 
-// Env.executable_path (M15): the path of the module of the process as the system reports it; it is not
+// Env.exe (M15): the path of the module of the process as the system reports it; it is not
 // normalized. The driver defines the macro only for a program that reaches the function.
 #if defined(TZ_OS_EXECUTABLE_PATH)
 TZ_OS_API int64_t tsuzuri_os_executable_path(struct tz_os_buffer *output) {

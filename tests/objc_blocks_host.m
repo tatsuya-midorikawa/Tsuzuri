@@ -139,7 +139,7 @@ static int64_t g_completion_total = 0;
 // Deliberately construct and pass a stack Block (`__NSConcreteStackBlock`) via non-ARC helper style
 // (under ARC, passing a capturing block literal directly to an `objc_msgSend` C function pointer cast
 // passes the raw `_NSConcreteStackBlock` on the stack without copying it!) to verify Tsuzuri's
-// `ObjC.copy_block` promotes the stack Block to the heap before the C frame returns!
+// `ObjC.dup_block` promotes the stack Block to the heap before the C frame returns!
 __attribute__((noinline))
 static void pass_stack_block_inner(id fetcher, int64_t seed) {
     SEL sel = sel_registerName("fetchWithCompletion:");

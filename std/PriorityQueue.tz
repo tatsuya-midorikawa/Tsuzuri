@@ -3,8 +3,8 @@
 // priorities sort before every non-NaN value, matching `Vec.sort` and .NET.
 //
 // `items[0 ..< count]` holds the active 4-ary heap nodes densely with no wrapper tag. Owned operations work
-// for any `'element` and `'priority` (including non-`Copy` and `Drop` types); `dequeue_mut`,
-// `dequeue_enqueue_mut`, `enqueue_dequeue_mut`, and `ensure_capacity_mut` require `Copy` until `Vec` gains
+// for any `'element` and `'priority` (including non-`Copy` and `Drop` types); `pop_mut`,
+// `pop_push_mut`, `push_pop_mut`, and `grow_mut` require `Copy` until `Vec` gains
 // in-place pop/reserve primitives (C23), and use single-store hole sifting while keeping the backing capacity
 // for zero-reallocation reuse.
 
@@ -353,7 +353,7 @@ def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
                 | _ -> unreachable ()
             | _ -> unreachable ()
 
-/// In-place `dequeue_enqueue` with single-store 4-ary hole sifting and no reallocation when non-empty.
+/// In-place `pop_push` with single-store 4-ary hole sifting and no reallocation when non-empty.
 ///
 /// @complexity amortized O(log n), worst O(n)
 /// @see PriorityQueue.pop_push
@@ -399,7 +399,7 @@ def push_pop :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
         | (next, Maybe.Some popped) -> (next, popped)
         | (_, Maybe.None) -> unreachable ()
 
-/// In-place `enqueue_dequeue` with O(1) fast path when the incoming pair is already minimal, and a single
+/// In-place `push_pop` with O(1) fast path when the incoming pair is already minimal, and a single
 /// hole-sifting `sift_down` otherwise.
 ///
 /// @complexity O(log n)

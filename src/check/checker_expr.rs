@@ -5761,7 +5761,7 @@ impl<'a> Checker<'a> {
                 self.place_argument(expression, expected, pending)
             }
             // A temporary is borrowed like a call's result:
-            // `xs |> Array.map f |> Array.sum`, `String.len "text"` and `List.length [|1, 2|]`.
+            // `xs |> Array.map f |> Array.sum`, `String.len "text"` and `List.len [|1, 2|]`.
             ExprKind::Binary(..)
             | ExprKind::Unary(..)
             | ExprKind::Cast(..)

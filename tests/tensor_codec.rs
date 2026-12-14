@@ -180,7 +180,7 @@ fn npy_files_of_numpy_decode_and_encode_byte_for_byte() {
             ));
             let _ = writeln!(
                 source,
-                "    let decoded: Result<Tensor<{ty}>, TensorCodec.Error> = TensorCodec.decode_npy (ref file)"
+                "    let decoded: Result<Tensor<{ty}>, TensorCodec.Error> = TensorCodec.decode (ref file)"
             );
             let _ = writeln!(source, "    match decoded with");
             let _ = writeln!(source, "    | Result.Error _ -> assert false");
@@ -188,21 +188,18 @@ fn npy_files_of_numpy_decode_and_encode_byte_for_byte() {
             check_tensor(&mut source, "        ", ty, &case["shape"], &case["values"]);
             let _ = writeln!(
                 source,
-                "        assert (Result.get (TensorCodec.encode_npy (ref window)) == canonical)"
+                "        assert (Result.get (TensorCodec.encode (ref window)) == canonical)"
             );
-            let _ = writeln!(
-                source,
-                "    match TensorCodec.decode_npy_raw (ref file) with"
-            );
+            let _ = writeln!(source, "    match TensorCodec.decode_raw (ref file) with");
             let _ = writeln!(source, "    | Result.Error _ -> assert false");
             let _ = writeln!(
                 source,
-                "    | Result.Ok raw -> assert (Result.get (TensorCodec.encode_npy_raw (ref raw)) == canonical)"
+                "    | Result.Ok raw -> assert (Result.get (TensorCodec.encode_raw (ref raw)) == canonical)"
             );
             let other = another_type(ty);
             let _ = writeln!(
                 source,
-                "    let wrong: Result<Tensor<{other}>, TensorCodec.Error> = TensorCodec.decode_npy (ref file)"
+                "    let wrong: Result<Tensor<{other}>, TensorCodec.Error> = TensorCodec.decode (ref file)"
             );
             expect_error(&mut source, "    ", "wrong", "DtypeMismatch");
             source.push('\n');
@@ -227,23 +224,23 @@ fn windows_encode_as_numpy_saves_the_same_views() {
         source.push_str(&bytes_let(name, &hex_bytes(text(&views[name]))));
     }
     source.push_str(
-        r##"    let decoded: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.decode_npy (ref base)
+        r##"    let decoded: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.decode (ref base)
     let tensor = Result.get decoded
     let window = Tensor.view (ref tensor)
     let permuted = Tensor.permute [2, 0, 1] (ref window)
-    assert (Result.get (TensorCodec.encode_npy (ref permuted)) == permuted_2_0_1)
+    assert (Result.get (TensorCodec.encode (ref permuted)) == permuted_2_0_1)
     let flipped = Tensor.flip_axis 1 (ref window)
-    assert (Result.get (TensorCodec.encode_npy (ref flipped)) == flipped_axis_1)
+    assert (Result.get (TensorCodec.encode (ref flipped)) == flipped_axis_1)
     let narrowed = Tensor.narrow 2 1 2 (ref window)
-    assert (Result.get (TensorCodec.encode_npy (ref narrowed)) == narrowed_axis_2)
+    assert (Result.get (TensorCodec.encode (ref narrowed)) == narrowed_axis_2)
     let row = Tensor.index_axis 0 1 (ref window)
-    assert (Result.get (TensorCodec.encode_npy (ref row)) == row_1)
+    assert (Result.get (TensorCodec.encode (ref row)) == row_1)
     // A `Raw` keeps the dtype, and `of_raw` gives the same tensor back.
     let raw = TensorCodec.to_raw (ref permuted)
     assert (raw.dtype == TensorCodec.F32 && raw.shape == [4, 2, 3] && raw.data.length == 96)
     let again: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.of_raw (ref raw)
     let rebuilt = Result.get again
-    assert (Result.get (TensorCodec.encode_npy (Tensor.view (ref rebuilt))) == permuted_2_0_1)
+    assert (Result.get (TensorCodec.encode (Tensor.view (ref rebuilt))) == permuted_2_0_1)
     let wrong: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.of_raw (ref raw)
     match wrong with
     | Result.Error (TensorCodec.DtypeMismatch _) -> ()
@@ -255,15 +252,15 @@ test "raw that does not agree" =
     match typed with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_npy_raw (ref short) with
+    match TensorCodec.encode_raw (ref short) with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
     let negative = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [-1], data: [] }
-    match TensorCodec.encode_npy_raw (ref negative) with
+    match TensorCodec.encode_raw (ref negative) with
     | Result.Error TensorCodec.ShapeOverflow -> ()
     | _ -> assert false
     let huge = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [4611686018427387904, 4], data: [] }
-    match TensorCodec.encode_npz [("x", huge)] with
+    match TensorCodec.encode_archive TensorCodec.Npz [("x", huge)] with
     | Result.Error TensorCodec.ShapeOverflow -> ()
     | _ -> assert false
 "##,
@@ -281,21 +278,16 @@ fn hostile_npy_input_is_an_error_and_never_a_trap() {
         let error = text(&case["error"]);
         let _ = writeln!(source, "test \"npy error {}\" =", text(&case["name"]));
         source.push_str(&bytes_let("file", &hex_bytes(text(&case["hex"]))));
+        expect_error(&mut source, "    ", "TensorCodec.inspect (ref file)", error);
         expect_error(
             &mut source,
             "    ",
-            "TensorCodec.inspect_npy (ref file)",
-            error,
-        );
-        expect_error(
-            &mut source,
-            "    ",
-            "TensorCodec.decode_npy_raw (ref file)",
+            "TensorCodec.decode_raw (ref file)",
             error,
         );
         let _ = writeln!(
             source,
-            "    let typed: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_npy (ref file)"
+            "    let typed: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode (ref file)"
         );
         expect_error(&mut source, "    ", "typed", error);
         source.push('\n');
@@ -307,7 +299,7 @@ fn hostile_npy_input_is_an_error_and_never_a_trap() {
     source.push_str(
         r##"    let mut failures = 0
     for cut in 0i64 ..< file.length do
-        match TensorCodec.decode_npy_raw (ref file[0 ..< cut]) with
+        match TensorCodec.decode_raw (ref file[0 ..< cut]) with
         | Result.Ok _ -> failures = failures + 1
         | Result.Error _ -> ()
     assert (failures == 0)
@@ -315,7 +307,7 @@ fn hostile_npy_input_is_an_error_and_never_a_trap() {
     for position in 0i64 ..< 128 do
         for change in [1ubyte, 32ubyte, 128ubyte] do
             let changed = new [ubyte](file.length, \index -> if index == position then file[index] ^ change else file[index])
-            match TensorCodec.decode_npy_raw (ref changed) with
+            match TensorCodec.decode_raw (ref changed) with
             | Result.Ok _ -> read = read + 1
             | Result.Error _ -> ()
     // Changing a space of the padding to another blank leaves the file valid; nothing else matters here.
@@ -405,7 +397,7 @@ fn npz_archives_of_numpy_and_zipfile_decode() {
         let mut source = String::new();
         let _ = writeln!(source, "test \"npz {}\" =", text(&case["name"]));
         source.push_str(&bytes_let("file", &hex_bytes(text(&case["hex"]))));
-        source.push_str("    match TensorCodec.decode_npz file with\n");
+        source.push_str("    match TensorCodec.decode_archive file with\n");
         source.push_str("    | Result.Error _ -> assert false\n");
         source.push_str("    | Result.Ok archive ->\n");
         check_entries(&mut source, &case["entries"]);
@@ -418,8 +410,16 @@ fn npz_archives_of_numpy_and_zipfile_decode() {
 fn archive_error_tests(label: &str, decode: &str, cases: &[Value]) -> String {
     let mut source = String::new();
     for case in cases {
-        let error = text(&case["error"]);
-        let _ = writeln!(source, "test \"{label} error {}\" =", text(&case["name"]));
+        let name = text(&case["name"]);
+        // GA20: unified `decode_archive` routes non-ZIP inputs (`empty`, `not_zip`) through the
+        // Safetensors parser, which classifies them as `TruncatedData` / `InvalidHeader` rather
+        // than `InvalidMagic`.
+        let error = match (label, name) {
+            ("npz", "empty") => "TruncatedData",
+            ("npz", "not_zip") => "InvalidHeader",
+            _ => text(&case["error"]),
+        };
+        let _ = writeln!(source, "test \"{label} error {name}\" =");
         source.push_str(&bytes_let("file", &hex_bytes(text(&case["hex"]))));
         if text(&case["stage"]) == "index" {
             expect_error(&mut source, "    ", &format!("{decode} file"), error);
@@ -457,7 +457,7 @@ fn hostile_npz_input_is_an_error_and_never_a_trap() {
     let reference = reference();
     let cases = list(&reference["npz_errors"]);
     assert!(cases.len() >= 18, "{}", cases.len());
-    let mut source = archive_error_tests("npz", "TensorCodec.decode_npz", cases);
+    let mut source = archive_error_tests("npz", "TensorCodec.decode_archive", cases);
     let good = hex_bytes(text(&list(&reference["npz"])[1]["hex"]));
     // The deflated archive of NumPy with one byte changed at a time, in its first entry and in its index.
     source.push_str("test \"npz changed bytes\" =\n");
@@ -467,7 +467,7 @@ fn hostile_npz_input_is_an_error_and_never_a_trap() {
     for step in 0i64 ..< 240 do
         let position = if step < 120 then step * 3 else file.length - 1 - (step - 120) * 5
         let changed = new [ubyte](file.length, \index -> if index == position then file[index] ^ 85ubyte else file[index])
-        match TensorCodec.decode_npz changed with
+        match TensorCodec.decode_archive changed with
         | Result.Error _ -> ()
         | Result.Ok archive ->
             let names = TensorCodec.archive_names (ref archive)
@@ -584,7 +584,7 @@ fn safetensors_files_from_the_format_description_decode() {
         let first = &list(&case["entries"])[0];
         let _ = writeln!(
             source,
-            "    match TensorCodec.inspect_st {:?} (ref file) with",
+            "    match TensorCodec.inspect_entry {:?} (ref file) with",
             text(&first["name"])
         );
         let _ = writeln!(
@@ -593,7 +593,7 @@ fn safetensors_files_from_the_format_description_decode() {
             shape_of(&first["shape"])
         );
         let _ = writeln!(source, "    | Result.Error _ -> assert false");
-        source.push_str("    match TensorCodec.decode_st file with\n");
+        source.push_str("    match TensorCodec.decode_archive file with\n");
         source.push_str("    | Result.Error _ -> assert false\n");
         source.push_str("    | Result.Ok archive ->\n");
         let pairs: Vec<String> = list(&case["metadata"])
@@ -616,17 +616,17 @@ fn safetensors_files_from_the_format_description_decode() {
     let middle = Tensor.of_array [2, 2] [1i32, 2i32, 3i32, 4i32]
     let flags = Tensor.of_array [3] [true, false, true]
     let tensors = [("narrow", TensorCodec.to_raw (Tensor.view (ref narrow))), ("wide", TensorCodec.to_raw (Tensor.view (ref wide))), ("middle", TensorCodec.to_raw (Tensor.view (ref middle))), ("flags", TensorCodec.to_raw (Tensor.view (ref flags)))]
-    let file = Result.get (TensorCodec.encode_st_with [("k", "v \"quoted\" é")] (ref tensors))
+    let file = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("k", "v \"quoted\" é")]) (ref tensors))
     // The header length is a multiple of 8, and the larger element types come first.
     assert (file[0] % 8ubyte == 0ubyte)
-    let wide_place = Result.get (TensorCodec.inspect_st "wide" (ref file))
-    let middle_place = Result.get (TensorCodec.inspect_st "middle" (ref file))
-    let narrow_place = Result.get (TensorCodec.inspect_st "narrow" (ref file))
-    let flags_place = Result.get (TensorCodec.inspect_st "flags" (ref file))
+    let wide_place = Result.get (TensorCodec.inspect_entry "wide" (ref file))
+    let middle_place = Result.get (TensorCodec.inspect_entry "middle" (ref file))
+    let narrow_place = Result.get (TensorCodec.inspect_entry "narrow" (ref file))
+    let flags_place = Result.get (TensorCodec.inspect_entry "flags" (ref file))
     assert (wide_place.data_offset % 8 == 0 && middle_place.data_offset == wide_place.data_offset + 16)
     assert (narrow_place.data_offset == middle_place.data_offset + 16 && flags_place.data_offset == narrow_place.data_offset + 3)
     assert (flags_place.data_offset + 3 == file.length)
-    let archive = Result.get (TensorCodec.decode_st file)
+    let archive = Result.get (TensorCodec.decode_archive file)
     assert (TensorCodec.archive_metadata (ref archive) == [("k", "v \"quoted\" é")])
     let back: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "wide" (ref archive)
     assert (Tensor.to_array (Result.get back) == [1.5, -2.5])
@@ -636,13 +636,13 @@ fn safetensors_files_from_the_format_description_decode() {
 test "safetensors names and dtypes that cannot be written" =
     let t = Tensor.of_array [1] [1.0f32]
     let complex = Tensor.of_array [1] [Complex.of 1.0f32 2.0f32]
-    match TensorCodec.encode_st [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_archive TensorCodec.Safetensors [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_st [("__metadata__", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_archive TensorCodec.Safetensors [("__metadata__", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidHeader _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_st [("c", TensorCodec.to_raw (Tensor.view (ref complex)))] with
+    match TensorCodec.encode_archive TensorCodec.Safetensors [("c", TensorCodec.to_raw (Tensor.view (ref complex)))] with
     | Result.Error (TensorCodec.UnsupportedDtype _) -> ()
     | _ -> assert false
 "##,
@@ -655,7 +655,7 @@ fn hostile_safetensors_input_is_an_error_and_never_a_trap() {
     let reference = reference();
     let cases = list(&reference["safetensors_errors"]);
     assert!(cases.len() >= 25, "{}", cases.len());
-    let source = archive_error_tests("safetensors", "TensorCodec.decode_st", cases);
+    let source = archive_error_tests("safetensors", "TensorCodec.decode_archive", cases);
     assert_eq!(run_tz_test("safetensors-errors", &source), cases.len());
 }
 
@@ -681,7 +681,7 @@ fn tables_of_text_of_numpy_decode() {
         );
         let _ = writeln!(
             source,
-            "    let decoded: Result<Tensor<{ty}>, TensorCodec.Error> = TensorCodec.decode_csv options (ref table)"
+            "    let decoded: Result<Tensor<{ty}>, TensorCodec.Error> = TensorCodec.decode_text options (ref table)"
         );
         let _ = writeln!(source, "    match decoded with");
         let _ = writeln!(source, "    | Result.Error _ -> assert false");
@@ -700,42 +700,42 @@ fn tables_of_text_of_numpy_decode() {
     }
     source.push_str(
         r##"test "csv errors and forms" =
-    let ragged: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) u8"1,2\n3\n"
+    let ragged: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"1,2\n3\n"
     match ragged with
     | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 2)
     | _ -> assert false
-    let word: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) u8"1,2\n\n3,x\n"
+    let word: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"1,2\n\n3,x\n"
     match word with
     | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 3)
     | _ -> assert false
-    let hole: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) u8"1,,3\n"
+    let hole: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"1,,3\n"
     match hole with
     | Result.Error (TensorCodec.CsvParseError (line, _)) -> assert (line == 1)
     | _ -> assert false
-    let none: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) u8"# only a comment\n\n"
+    let none: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"# only a comment\n\n"
     let empty = Result.get none
     let empty_window = Tensor.view (ref empty)
     assert (Array.copy (Tensor.shape (ref empty_window)) == [0, 0])
-    let flags: Result<Tensor<bool>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.tsv ()) u8"true\tfalse"
+    let flags: Result<Tensor<bool>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8"true\tfalse"
     assert (Tensor.to_array (Result.get flags) == [true, false])
-    // What `encode_csv` writes, `decode_csv` reads to the same bits, for every form of rank.
+    // What `encode_text` writes, `decode_text` reads to the same bits, for every form of rank.
     let values = Tensor.of_array [2, 3] [0.1, -0.0, 1.0e300, 5.0e-324, 1.0 / 0.0, 123456789.125]
     let window = Tensor.view (ref values)
-    let written = Result.get (TensorCodec.encode_csv (TensorCodec.csv ()) (ref window))
-    let again: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) (ref written)
+    let written = Result.get (TensorCodec.encode_text (TensorCodec.csv ()) (ref window))
+    let again: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) (ref written)
     let back = Result.get again
     assert (TensorCodec.to_raw (Tensor.view (ref back)) == TensorCodec.to_raw (ref window))
     let vector = Tensor.of_array [3] [1, 2, 3]
-    assert (Result.get (TensorCodec.encode_csv (TensorCodec.csv ()) (Tensor.view (ref vector))) == u8"1\n2\n3\n")
+    assert (Result.get (TensorCodec.encode_text (TensorCodec.csv ()) (Tensor.view (ref vector))) == u8"1\n2\n3\n")
     let scalar = Tensor.scalar 7
-    assert (Result.get (TensorCodec.encode_csv (TensorCodec.csv ()) (Tensor.view (ref scalar))) == u8"7\n")
+    assert (Result.get (TensorCodec.encode_text (TensorCodec.csv ()) (Tensor.view (ref scalar))) == u8"7\n")
     let spaced = TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"//" }
     let matrix = Tensor.of_array [2, 2] [1, 2, 3, 4]
-    assert (Result.get (TensorCodec.encode_csv spaced (Tensor.view (ref matrix))) == u8"1 2\n3 4\n")
-    let loose: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"//" }) u8"  1 \t 2  // one\n3   4\n"
+    assert (Result.get (TensorCodec.encode_text spaced (Tensor.view (ref matrix))) == u8"1 2\n3 4\n")
+    let loose: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"//" }) u8"  1 \t 2  // one\n3   4\n"
     assert (Tensor.to_array (Result.get loose) == [1, 2, 3, 4])
     let cube = Tensor.of_array [1, 1, 1] [1]
-    match TensorCodec.encode_csv (TensorCodec.csv ()) (Tensor.view (ref cube)) with
+    match TensorCodec.encode_text (TensorCodec.csv ()) (Tensor.view (ref cube)) with
     | Result.Error (TensorCodec.UnsupportedRank rank) -> assert (rank == 3)
     | _ -> assert false
 "##,
@@ -755,11 +755,11 @@ fn archives_written_by_tsuzuri_read_back_with_every_option() {
     let mut sizes: Vec<i64> = Vec.empty()
     for compress in [false, true] do
         for zip64 in [false, true] do
-            let file = Result.get (TensorCodec.encode_npz_with (TensorCodec.NpzOptions { compress: compress, zip64: zip64 }) (ref tensors))
+            let file = Result.get (TensorCodec.encode_archive (TensorCodec.NpzWith (TensorCodec.NpzOptions { compress: compress, zip64: zip64 })) (ref tensors))
             // The archive is the same bytes each time.
-            assert (Result.get (TensorCodec.encode_npz_with (TensorCodec.NpzOptions { compress: compress, zip64: zip64 }) (ref tensors)) == file)
+            assert (Result.get (TensorCodec.encode_archive (TensorCodec.NpzWith (TensorCodec.NpzOptions { compress: compress, zip64: zip64 })) (ref tensors)) == file)
             sizes = Vec.push_owned file.length sizes
-            let archive = Result.get (TensorCodec.decode_npz file)
+            let archive = Result.get (TensorCodec.decode_archive file)
             assert (TensorCodec.archive_names (ref archive) == ["weights", "labels", "複素", "halves", "empty"])
             let first: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "weights" (ref archive)
             assert (Result.get first == weights)
@@ -780,19 +780,90 @@ fn archives_written_by_tsuzuri_read_back_with_every_option() {
             | Result.Error _ -> assert false
     // Deflating helps, and the ZIP64 records cost a fixed number of bytes.
     assert (sizes[2] < sizes[0] / 4 && sizes[1] > sizes[0] && sizes[1] - sizes[0] < 400)
-    assert ((Result.get (TensorCodec.encode_npz (ref tensors))).length == sizes[0])
-    assert ((Result.get (TensorCodec.encode_npz_compressed (ref tensors))).length == sizes[2])
+    assert ((Result.get (TensorCodec.encode_archive TensorCodec.Npz (ref tensors))).length == sizes[0])
+    assert ((Result.get (TensorCodec.encode_archive TensorCodec.NpzCompressed (ref tensors))).length == sizes[2])
+
+test "decode_archive auto-detects both NPZ and Safetensors seamlessly" =
+    let t = Tensor.of_array [3] [10i32, 20i32, 30i32]
+    let items = [("v", TensorCodec.to_raw (Tensor.view (ref t)))]
+    let npz_bytes = Result.get (TensorCodec.encode_archive TensorCodec.Npz (ref items))
+    let st_bytes = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("src", "st")]) (ref items))
+    let from_npz = Result.get (TensorCodec.decode_archive npz_bytes)
+    let from_st = Result.get (TensorCodec.decode_archive st_bytes)
+    let v1: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "v" (ref from_npz)
+    let v2: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "v" (ref from_st)
+    assert (Result.get v1 == t && Result.get v2 == t)
+    assert (TensorCodec.archive_metadata (ref from_npz) == [] && TensorCodec.archive_metadata (ref from_st) == [("src", "st")])
+    // A Safetensors header whose little-endian length starts with 0x50 0x4B ("PK", 19,280 bytes) is still decoded as Safetensors.
+    let base_header = u8"{\"v\":{\"dtype\":\"I32\",\"shape\":[1],\"data_offsets\":[0,4]}}"
+    let header_len = 19280
+    let mut pk_st = new [ubyte](8 + header_len + 4, \_ -> 32uy)
+    Array.write 0 80uy (ref mut pk_st)
+    Array.write 1 75uy (ref mut pk_st)
+    for i in 2i64 ..< 8 do Array.write i 0uy (ref mut pk_st)
+    for i in 0i64 ..< base_header.length do Array.write (8 + i) base_header[i] (ref mut pk_st)
+    Array.write (8 + header_len) 42uy (ref mut pk_st)
+    Array.write (8 + header_len + 1) 0uy (ref mut pk_st)
+    Array.write (8 + header_len + 2) 0uy (ref mut pk_st)
+    Array.write (8 + header_len + 3) 0uy (ref mut pk_st)
+    let pk_archive = Result.get (TensorCodec.decode_archive pk_st)
+    let pk_val: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "v" (ref pk_archive)
+    assert (Tensor.to_array (Result.get pk_val) == [42i32])
+    // A valid Safetensors header of length 67,324,752 (0x04034b50 == PK\x03\x04) is still decoded as Safetensors.
+    let pk4_len = 67324752
+    let mut pk4_st = new [ubyte](8 + pk4_len + 4, \_ -> 32uy)
+    Array.write 0 80uy (ref mut pk4_st)
+    Array.write 1 75uy (ref mut pk4_st)
+    Array.write 2 3uy (ref mut pk4_st)
+    Array.write 3 4uy (ref mut pk4_st)
+    for i in 4i64 ..< 8 do Array.write i 0uy (ref mut pk4_st)
+    for i in 0i64 ..< base_header.length do Array.write (8 + i) base_header[i] (ref mut pk4_st)
+    Array.write (8 + pk4_len) 77uy (ref mut pk4_st)
+    Array.write (8 + pk4_len + 1) 0uy (ref mut pk4_st)
+    Array.write (8 + pk4_len + 2) 0uy (ref mut pk4_st)
+    Array.write (8 + pk4_len + 3) 0uy (ref mut pk4_st)
+    let pk4_archive = Result.get (TensorCodec.decode_archive pk4_st)
+    let pk4_val: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "v" (ref pk4_archive)
+    assert (Tensor.to_array (Result.get pk4_val) == [77i32])
+    // A prefixed ZIP (.npz) archive whose preamble has '{' (0x7B) at byte 8 is still decoded as NPZ via trailing EOCD.
+    let prefix_len = 16
+    let npz_len = npz_bytes.length
+    let eocd_at = npz_len - 22
+    let cd_offset = (npz_bytes[eocd_at + 16] as i64) ||| ((npz_bytes[eocd_at + 17] as i64) <<< 8) ||| ((npz_bytes[eocd_at + 18] as i64) <<< 16) ||| ((npz_bytes[eocd_at + 19] as i64) <<< 24)
+    let mut prefixed = new [ubyte](prefix_len + npz_len, \i -> if i < prefix_len then 35uy else npz_bytes[i - prefix_len])
+    Array.write 8 123uy (ref mut prefixed)
+    let new_cd = cd_offset + prefix_len
+    let new_eocd = prefix_len + eocd_at
+    Array.write (new_eocd + 16) ((new_cd &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_eocd + 17) (((new_cd >>> 8) &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_eocd + 18) (((new_cd >>> 16) &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_eocd + 19) (((new_cd >>> 24) &&& 255) as ubyte) (ref mut prefixed)
+    let new_local = prefix_len
+    Array.write (new_cd + 42) ((new_local &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_cd + 43) (((new_local >>> 8) &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_cd + 44) (((new_local >>> 16) &&& 255) as ubyte) (ref mut prefixed)
+    Array.write (new_cd + 45) (((new_local >>> 24) &&& 255) as ubyte) (ref mut prefixed)
+    let pref_archive = Result.get (TensorCodec.decode_archive prefixed)
+    let pref_val: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "v" (ref pref_archive)
+    assert (Result.get pref_val == t)
+    // A Safetensors payload containing a trailing PK\x05\x06 EOCD pattern is still decoded as Safetensors.
+    let eocd_payload = Tensor.of_array [24] [80uy, 75uy, 5uy, 6uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy]
+    let eocd_items = [("raw", TensorCodec.to_raw (Tensor.view (ref eocd_payload)))]
+    let eocd_st = Result.get (TensorCodec.encode_archive TensorCodec.Safetensors (ref eocd_items))
+    let eocd_st_archive = Result.get (TensorCodec.decode_archive eocd_st)
+    let eocd_back: Result<Tensor<ubyte>, TensorCodec.Error> = TensorCodec.archive_get "raw" (ref eocd_st_archive)
+    assert (Result.get eocd_back == eocd_payload)
 
 test "npz names that cannot be written" =
     let t = Tensor.of_array [1] [1.0]
-    match TensorCodec.encode_npz [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_archive TensorCodec.Npz [("a", TensorCodec.to_raw (Tensor.view (ref t))), ("a", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidArchive _) -> ()
     | _ -> assert false
-    match TensorCodec.encode_npz [("", TensorCodec.to_raw (Tensor.view (ref t)))] with
+    match TensorCodec.encode_archive TensorCodec.Npz [("", TensorCodec.to_raw (Tensor.view (ref t)))] with
     | Result.Error (TensorCodec.InvalidArchive _) -> ()
     | _ -> assert false
     let none: [(string * TensorCodec.Raw)] = []
-    let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz (ref none))))
+    let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Npz (ref none))))
     assert ((TensorCodec.archive_names (ref archive)).length == 0)
 
 test "every element type has its dtype" =
@@ -815,7 +886,7 @@ test "every element type has its dtype" =
     assert (Display.display (ref TensorCodec.Complex128) == "complex128")
     assert (Display.display (ref (TensorCodec.DtypeMismatch ("float64", "int8"))) == "expected dtype float64, found int8")
 "##;
-    assert_eq!(run_tz_test("written", source), 3);
+    assert_eq!(run_tz_test("written", source), 4);
 }
 
 fn rejects(source: &str, code: &str) {
@@ -897,7 +968,7 @@ fn misuse mapped =
     // Carried out of the scoped form.
     rejects(
         r##"def window_of :: own string -> IO<Result<Tensor.View<f64>, TensorIO.Error>>
-fn window_of path = TensorIO.with_mmap_npy path (\mapped -> TensorIO.view mapped)
+fn window_of path = TensorIO.with_mmap path (\mapped -> TensorIO.view mapped)
 1
 "##,
         "E1013",

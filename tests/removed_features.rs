@@ -2418,14 +2418,15 @@ let mut _marr = [1.0, 2.0, 3.0, 4.0]
 let mut _mvm = MatrixView.of_array_mut 2 2 (ref mut _marr)
 let mut _tarr = [1.0, 2.0, 3.0, 4.0]
 let mut _tm = Tensor.borrow_mut [4] (ref mut _tarr)
-let _raw = TensorCodec.to_raw (Tensor.view _rt1)
-let _st_items: [(string * TensorCodec.Raw)] = [(\"x\", _raw)]
-let _st_meta: [(string * string)] = [(\"k\", \"v\")]
+let _tv = Tensor.view (ref _rt1)
+let _raw = TensorCodec.to_raw (ref _tv)
 let _st_bytes: [ubyte] = [0ubyte]
+let _csv_opts = TensorCodec.csv ()
+let _csv_text: utf8string = u8\"1,2\\n\"
 ";
 
-/// KS05: all 138 renamed std function names across 22 modules.
-const RENAMED_KS05: [(&str, &str, &str, &str); 138] = [
+/// KS05 + GA20: all 156 1-to-1 renamed std function names across 22 modules.
+const RENAMED_KS05: [(&str, &str, &str, &str); 156] = [
     ("Array", "length", "len", "(ref _arr)"),
     ("Array", "binary_search", "bsearch", "(ref 2) (ref _arr)"),
     ("Array", "sort_descending", "rsort", "(ref _arr)"),
@@ -2727,55 +2728,118 @@ const RENAMED_KS05: [(&str, &str, &str, &str); 138] = [
         "map2_mut",
         "(\\x y -> x + y) (Tensor.view _rt1) (ref mut _tm)",
     ),
+    ("TensorCodec", "encode_npy", "encode", "(ref _tv)"),
+    ("TensorCodec", "encode_npy_raw", "encode_raw", "(ref _raw)"),
     (
         "TensorCodec",
-        "encode_safetensors",
-        "encode_st",
-        "(ref _st_items)",
+        "decode_npy",
+        "decode",
+        "(ref _st_bytes) => Result<Tensor<f64>, TensorCodec.Error>",
     ),
     (
         "TensorCodec",
-        "encode_safetensors_with",
-        "encode_st_with",
-        "(ref _st_meta) (ref _st_items)",
+        "decode_npy_raw",
+        "decode_raw",
+        "(ref _st_bytes)",
     ),
-    ("TensorCodec", "decode_safetensors", "decode_st", "[0ubyte]"),
+    ("TensorCodec", "inspect_npy", "inspect", "(ref _st_bytes)"),
+    ("TensorCodec", "decode_npz", "decode_archive", "[0ubyte]"),
+    ("TensorCodec", "decode_st", "decode_archive", "[0ubyte]"),
     (
         "TensorCodec",
-        "inspect_safetensors",
+        "decode_safetensors",
+        "decode_archive",
+        "[0ubyte]",
+    ),
+    (
+        "TensorCodec",
         "inspect_st",
+        "inspect_entry",
         "\"x\" (ref _st_bytes)",
     ),
     (
+        "TensorCodec",
+        "inspect_safetensors",
+        "inspect_entry",
+        "\"x\" (ref _st_bytes)",
+    ),
+    (
+        "TensorCodec",
+        "encode_csv",
+        "encode_text",
+        "_csv_opts (ref _tv)",
+    ),
+    (
+        "TensorCodec",
+        "decode_csv",
+        "decode_text",
+        "_csv_opts (ref _csv_text) => Result<Tensor<f64>, TensorCodec.Error>",
+    ),
+    ("TensorIO", "save_npy", "save", "\"f.npy\" (ref _tv)"),
+    (
+        "TensorIO",
+        "load_npy",
+        "load",
+        "\"f.npy\" => IO<Result<Tensor<f64>, TensorIO.Error>>",
+    ),
+    (
+        "TensorIO",
+        "save_npy_raw",
+        "save_raw",
+        "\"f.npy\" (ref _raw)",
+    ),
+    ("TensorIO", "load_npy_raw", "load_raw", "\"f.npy\""),
+    ("TensorIO", "load_npz", "load_archive", "\"f.npz\""),
+    ("TensorIO", "load_st", "load_archive", "\"f.safetensors\""),
+    (
         "TensorIO",
         "load_safetensors",
-        "load_st",
+        "load_archive",
         "\"f.safetensors\"",
     ),
     (
         "TensorIO",
-        "save_safetensors",
-        "save_st",
-        "\"f.safetensors\" (ref _st_items)",
+        "save_csv",
+        "save_text",
+        "_csv_opts \"f.csv\" (ref _tv)",
     ),
     (
         "TensorIO",
-        "save_safetensors_with",
-        "save_st_with",
-        "(ref _st_meta) \"f.safetensors\" (ref _st_items)",
+        "load_csv",
+        "load_text",
+        "_csv_opts \"f.csv\" => IO<Result<Tensor<f64>, TensorIO.Error>>",
     ),
-    ("TensorIO", "open_mmap_npy", "mmap_npy", "\"f.npy\""),
+    ("TensorIO", "open_mmap_npy", "mmap", "\"f.npy\""),
+    ("TensorIO", "mmap_npy", "mmap", "\"f.npy\""),
     (
         "TensorIO",
         "open_mmap_npy_as",
+        "mmap_as",
+        "TensorCodec.F64 \"f.npy\"",
+    ),
+    (
+        "TensorIO",
         "mmap_npy_as",
+        "mmap_as",
         "TensorCodec.F64 \"f.npy\"",
     ),
     (
         "TensorIO",
         "open_mmap_safetensors",
-        "mmap_st",
+        "mmap_entry",
         "\"x\" \"f.safetensors\"",
+    ),
+    (
+        "TensorIO",
+        "mmap_st",
+        "mmap_entry",
+        "\"x\" \"f.safetensors\"",
+    ),
+    (
+        "TensorIO",
+        "with_mmap_npy",
+        "with_mmap",
+        "\"f.npy\" (\\_m -> 0)",
     ),
     ("ObjC", "exception_name", "exc_name", "_exc"),
     ("ObjC", "exception_reason", "exc_reason", "_exc"),

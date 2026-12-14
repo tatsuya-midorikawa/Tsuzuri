@@ -1,6 +1,6 @@
 /// The element types that `TensorCodec` and `TensorIO` read and write: `bool`, the integers of 8 to 64 bits, `f16`,
 /// `f32`, `f64`, `Complex<f32>` and `Complex<f64>`. The instances are in `TensorCodec`, and there can be no others
-/// (see `element_type`); the functions of that module (`TensorCodec.encode_npy`, `TensorCodec.decode_npy`,
+/// (see `element_type`); the functions of that module (`TensorCodec.encode`, `TensorCodec.decode`,
 /// `TensorCodec.to_raw`, `TensorIO.view`...) call the methods, so write those. User code names the class
 /// `TensorElement.TensorElement`, since `TensorElement` is an opt-in std module.
 ///

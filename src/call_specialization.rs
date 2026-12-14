@@ -424,7 +424,7 @@ pub(super) fn builtin_callback_params(builtin: Builtin) -> &'static [usize] {
 }
 
 /// Callback parameter positions of higher-order builtins that `FunctionEmitter` lowers inline at
-/// full call sites (including `ObjC.with_autorelease_pool`, which drops captures before pool pop).
+/// full call sites (including `ObjC.pool`, which drops captures before pool pop).
 pub(super) fn inline_builtin_callback_params(builtin: Builtin) -> &'static [usize] {
     match builtin {
         Builtin::ObjcWithAutoreleasePool => &[0],

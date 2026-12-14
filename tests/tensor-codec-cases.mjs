@@ -82,9 +82,9 @@ export const cases = [
   ...WINDOWS.map(([shape, positions], kind) => ["npy_window_crc", [BigInt(kind)],
     crc32(npyFile("<f8", shape, raw(new Float64Array(positions.map(f64Element)))))]),
   ...[0, 1, 10, 1000].map((count) => ["npy_round_trip", [BigInt(count)], sumBelow(count)]),
-  // InvalidMagic 1, TruncatedData 6, UnsupportedVersion 2, InvalidHeader 3, DtypeMismatch 4, CorruptData 12,
-  // CsvParseError 10, UnsupportedRank 13.
-  ...[1, 6, 2, 3, 4, 1, 3, 3, 12, 12, 10, 13].map((error, kind) => ["hostile", [BigInt(kind)], BigInt(error)]),
+  // InvalidMagic 1, TruncatedData 6, UnsupportedVersion 2, InvalidHeader 3, DtypeMismatch 4, InvalidArchive 11,
+  // CorruptData 12, CsvParseError 10, UnsupportedRank 13.
+  ...[1, 6, 2, 3, 4, 11, 3, 3, 12, 12, 10, 13].map((error, kind) => ["hostile", [BigInt(kind)], BigInt(error)]),
   ["hostile", [12n], -1n],
   ...[0, 1, 2, 100, 5000, 70000].map((count) => ["deflate_round_trip", [BigInt(count)], crc32(pattern(count))]),
   ...[0, 1, 2].map((kind) => ["inflate_zlib", [BigInt(kind)], crc32(squares)]),

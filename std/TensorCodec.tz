@@ -21,8 +21,8 @@ union Error =
     deriving (Eq)
 
 /// A tensor without its element type: the dtype, the shape, and the elements in row-major (C) order as
-/// little-endian bytes. It carries tensors of different element types in one list (`encode_npz`,
-/// `encode_safetensors`) and holds a tensor whose dtype is only known when it is read (`decode_npy_raw`).
+/// little-endian bytes. It carries tensors of different element types in one list (`encode_archive`) and
+/// holds a tensor whose dtype is only known when it is read (`decode_raw`).
 /// `data.length` is the product of the shape times `dtype_size`; a `Raw` that breaks this is rejected where it
 /// is used.
 record Raw { dtype: Dtype, shape: [i64], data: [ubyte] } deriving (Eq)
@@ -509,12 +509,12 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
 ///
 /// ```tsuzuri run=float64%20[2,%203]%20128
 /// let t = Tensor.init [2, 3] (\i -> flt i)
-/// let bytes = Result.get (TensorCodec.encode_npy (Tensor.view t))
-/// match TensorCodec.inspect_npy bytes with
+/// let bytes = Result.get (TensorCodec.encode (Tensor.view t))
+/// match TensorCodec.inspect bytes with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset}"
 /// | Result.Error error -> Display.display error
 /// ```
-def inspect_npy :: ref [ubyte] -> Result<Header, Error> = \bytes ->
+def inspect :: ref [ubyte] -> Result<Header, Error> = \bytes ->
     let magic = bytes.length >= 6 && bytes[0] == 147uy && bytes[1] == 78uy && bytes[2] == 85uy && bytes[3] == 77uy && bytes[4] == 80uy && bytes[5] == 89uy
     if !magic then Result.Error InvalidMagic
     elif bytes.length < 10 then Result.Error TruncatedData
@@ -575,13 +575,13 @@ private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
 ///
 /// ```tsuzuri run=int16%20[2]
 /// let t = Tensor.of_array [2] [7i16, 9i16]
-/// let bytes = Result.get (TensorCodec.encode_npy (Tensor.view t))
-/// match TensorCodec.decode_npy_raw bytes with
+/// let bytes = Result.get (TensorCodec.encode (Tensor.view t))
+/// match TensorCodec.decode_raw bytes with
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
 /// | Result.Error error -> Display.display error
 /// ```
-def decode_npy_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
-    match inspect_npy bytes with
+def decode_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
+    match inspect bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok header ->
         let data = npy_data (ref header) bytes
@@ -592,16 +592,16 @@ def decode_npy_raw :: ref [ubyte] -> Result<Raw, Error> = \bytes ->
 ///
 /// ```tsuzuri run=[1.5,%202.5,%203.5,%204.5]
 /// let t = Tensor.of_array [2, 2] [1.5, 2.5, 3.5, 4.5]
-/// let bytes = Result.get (TensorCodec.encode_npy (Tensor.view t))
-/// let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_npy bytes
+/// let bytes = Result.get (TensorCodec.encode (Tensor.view t))
+/// let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode bytes
 /// match decoded with
 /// | Result.Ok tensor -> Tensor.to_array tensor
 /// | Result.Error _ -> []
 /// ```
-def decode_npy :: TensorElement<'a> => ref [ubyte] -> Result<Tensor<'a>, Error> = \bytes ->
+def decode :: TensorElement<'a> => ref [ubyte] -> Result<Tensor<'a>, Error> = \bytes ->
     let none: ['a] = []
     let expected = element_dtype (ref none)
-    match inspect_npy bytes with
+    match inspect bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok header ->
         if expected != header.dtype then Result.Error (DtypeMismatch (dtype_name (ref expected), dtype_name (ref header.dtype)))
@@ -643,11 +643,11 @@ private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte> = \dtype shape ->
 ///
 /// ```tsuzuri run=130
 /// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [2], data: [7uy, 9uy] }
-/// match TensorCodec.encode_npy_raw raw with
+/// match TensorCodec.encode_raw raw with
 /// | Result.Ok bytes -> bytes.length
 /// | Result.Error _ -> -1
 /// ```
-def encode_npy_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
+def encode_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
     match raw_count raw with
     | Result.Error error -> Result.Error error
     | Result.Ok _ ->
@@ -658,11 +658,11 @@ def encode_npy_raw :: ref Raw -> Result<[ubyte], Error> = \raw ->
 ///
 /// ```tsuzuri run=152%20147
 /// let t = Tensor.of_array [3] [1.0, 2.0, 3.0]
-/// match TensorCodec.encode_npy (Tensor.view t) with
+/// match TensorCodec.encode (Tensor.view t) with
 /// | Result.Ok bytes -> $"{bytes.length} {bytes[0]}"
 /// | Result.Error error -> Display.display error
 /// ```
-def encode_npy :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error> = \view -> encode_npy_raw (ref (to_raw view))
+def encode :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Result<[ubyte], Error> = \view -> encode_raw (ref (to_raw view))
 
 // ---- CRC-32, Inflate and Deflate (the compression of .npz) ----
 
@@ -1253,15 +1253,23 @@ def deflate :: ref [ubyte] -> [ubyte] = \bytes ->
 // (`dtype` is `None` for a name that has no element type here), and `shape` is its shape.
 private record Entry { name: string, method: i64, crc: i64, packed: i64, size: i64, offset: i64, dtype: Maybe<Dtype>, kind: string, shape: [i64] }
 
-/// A tensor archive that has been read: an `.npz` file (`decode_npz`) or a Safetensors file
-/// (`decode_safetensors`). It owns the bytes of the file and the checked index of its tensors; a tensor is
+/// A tensor archive that has been read: an `.npz` file or a Safetensors file (`decode_archive`).
+/// It owns the bytes of the file and the checked index of its tensors; a tensor is
 /// decompressed, checked and copied when it is taken out (`archive_get`, `archive_raw`).
 record Archive { bytes: [ubyte], entries: [Entry], metadata: [(string * string)], zip: bool }
 
-/// How `encode_npz_with` writes an archive: `compress` deflates every tensor (NumPy's `savez_compressed`), and
+/// How `NpzWith` writes an `.npz` archive: `compress` deflates every tensor (NumPy's `savez_compressed`), and
 /// `zip64` writes the ZIP64 records even when the sizes fit the classic ones (they are always written when the
 /// sizes need them).
 record NpzOptions { compress: bool, zip64: bool }
+
+/// The archive container format for `encode_archive` and `TensorIO.save_archive`.
+union ArchiveFormat =
+    | Safetensors
+    | SafetensorsWith of [(string * string)]
+    | Npz
+    | NpzCompressed
+    | NpzWith of NpzOptions
 
 private def zip_error :: own string -> Result<'a, Error> = \reason -> Result.Error (InvalidArchive reason)
 
@@ -1360,19 +1368,7 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
                 if Set.len (ref names) != count then zip_error "two entries have the same name"
                 else Result.Ok (Vec.to_array entries)
 
-/// Reads the index of an `.npz` file (a ZIP archive of `.npy` files, stored or deflated, with or without the
-/// ZIP64 records) and takes the bytes. Every entry is checked to lie inside the archive; the tensors
-/// themselves are decoded when they are taken out. Encrypted and multi-part archives are `InvalidArchive`.
-///
-/// ```tsuzuri run=["a",%20"b"]
-/// let first = Tensor.of_array [2] [1.0, 2.0]
-/// let second = Tensor.of_array [1] [7i32]
-/// let packed = Result.get (TensorCodec.encode_npz [("a", TensorCodec.to_raw (Tensor.view first)), ("b", TensorCodec.to_raw (Tensor.view second))])
-/// match TensorCodec.decode_npz packed with
-/// | Result.Ok archive -> TensorCodec.archive_names archive
-/// | Result.Error _ -> []
-/// ```
-def decode_npz :: own [ubyte] -> Result<Archive, Error> = \bytes ->
+private def decode_npz_impl :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     match zip_index (ref bytes) with
     | Result.Error error -> Result.Error error
     | Result.Ok entries -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: [], zip: true })
@@ -1477,7 +1473,9 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
     else
         let base = 8 + length
         let room = bytes.length - base
-        match Utf8String.from_bytes (Array.copy (ref bytes[8 ..< base])) with
+        let mut trimmed = base
+        while trimmed > 8 && bytes[trimmed - 1] == 32uy do trimmed = trimmed - 1
+        match Utf8String.from_bytes (Array.copy (ref bytes[8 ..< trimmed])) with
         | Maybe.None -> Result.Error (InvalidHeader "the header is not UTF-8")
         | Maybe.Some text ->
             match Json.parse (ref text) with
@@ -1522,28 +1520,54 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
             | Result.Ok _ -> Result.Error (InvalidHeader "the header is not a JSON object")
             | Result.Error _ -> Result.Error (InvalidHeader "the header is not valid JSON")
 
-/// Reads the index of a Safetensors file and takes the bytes. The header (at most 100 MB of JSON) is checked
-/// completely: every tensor has a dtype, a shape and offsets that agree, and the tensors cover the buffer
-/// without a hole or an overlap. A dtype without an element type here (`BF16`, complex) stays in the index
-/// and is `UnsupportedDtype` when it is taken out.
-///
-/// ```tsuzuri run=["w"]%20[("format",%20"pt")]
-/// let t = Tensor.of_array [2] [1.0f32, 2.0f32]
-/// let packed = Result.get (TensorCodec.encode_st_with [("format", "pt")] [("w", TensorCodec.to_raw (Tensor.view t))])
-/// match TensorCodec.decode_st packed with
-/// | Result.Ok archive -> $"{TensorCodec.archive_names archive} {TensorCodec.archive_metadata archive}"
-/// | Result.Error error -> Display.display error
-/// ```
-def decode_st :: own [ubyte] -> Result<Archive, Error> = \bytes ->
+private def decode_safetensors_impl :: own [ubyte] -> Result<Archive, Error> = \bytes ->
     match safetensors_index (ref bytes) with
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, metadata) -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: metadata, zip: false })
+
+// Whether `bytes` has a ZIP (.npz) signature: starts with a 4-byte ZIP signature (`PK\x03\x04`, `PK\x05\x06`,
+// `PK\x07\x08`) or holds a valid EOCD (`PK\x05\x06`) in its trailing 65,557 bytes.
+private def is_zip_archive :: ref [ubyte] -> bool = \bytes ->
+    let size = bytes.length
+    if size >= 4 && bytes[0] == 80uy && bytes[1] == 75uy && ((bytes[2] == 3uy && bytes[3] == 4uy) || (bytes[2] == 5uy && bytes[3] == 6uy) || (bytes[2] == 7uy && bytes[3] == 8uy)) then true
+    elif size < 22 then false
+    else
+        let lowest = if size > 65557 then size - 65557 else 0
+        let mut found = false
+        let mut at = size - 22
+        while !found && at >= lowest do
+            if u32_at at bytes == 101010256 && at + 22 + u16_at (at + 20) bytes <= size then found = true
+            else at = at - 1
+        found
+
+/// Reads the index of a multi-tensor archive (an `.npz` ZIP archive or a Safetensors file, detected
+/// automatically from the header) and takes ownership of `bytes`. Every entry and header is checked up front;
+/// tensors themselves are decoded or decompressed when taken out with `archive_get` or `archive_raw`.
+///
+/// ```tsuzuri run=["w"]%20[("format",%20"pt")]
+/// let t = Tensor.of_array [2] [1.0f32, 2.0f32]
+/// let packed = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("format", "pt")]) [("w", TensorCodec.to_raw (Tensor.view t))])
+/// match TensorCodec.decode_archive packed with
+/// | Result.Ok archive -> $"{TensorCodec.archive_names archive} {TensorCodec.archive_metadata archive}"
+/// | Result.Error error -> Display.display error
+/// ```
+def decode_archive :: own [ubyte] -> Result<Archive, Error> = \bytes ->
+    let size = bytes.length
+    let st_len = if size >= 9 then u64_at 0 (ref bytes) else -1
+    if size >= 9 && bytes[8] == 123uy && st_len > 0 && st_len <= 100000000 && st_len <= size - 8 then
+        match safetensors_index (ref bytes) with
+        | Result.Ok (entries, metadata) -> Result.Ok (Archive { bytes: bytes, entries: entries, metadata: metadata, zip: false })
+        | Result.Error error ->
+            if is_zip_archive (ref bytes) then decode_npz_impl bytes
+            else Result.Error error
+    elif is_zip_archive (ref bytes) then decode_npz_impl bytes
+    else decode_safetensors_impl bytes
 
 /// The names of the tensors of an archive, in the order of the file (an `.npz` name without its `.npy`).
 ///
 /// ```tsuzuri run=["x"]
 /// let t = Tensor.of_array [1] [1i64]
-/// let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz [("x", TensorCodec.to_raw (Tensor.view t))])))
+/// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Npz [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// TensorCodec.archive_names archive
 /// ```
 def archive_names :: ref Archive -> [string] = \archive -> new [string](archive.entries.length, \index -> $"{archive.entries[index].name}")
@@ -1553,8 +1577,8 @@ def archive_names :: ref Archive -> [string] = \archive -> new [string](archive.
 ///
 /// ```tsuzuri run=[("step",%20"3")]
 /// let t = Tensor.of_array [1] [1.0f32]
-/// let packed = Result.get (TensorCodec.encode_st_with [("step", "3")] [("w", TensorCodec.to_raw (Tensor.view t))])
-/// let archive = Result.get (TensorCodec.decode_st packed)
+/// let packed = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("step", "3")]) [("w", TensorCodec.to_raw (Tensor.view t))])
+/// let archive = Result.get (TensorCodec.decode_archive packed)
 /// TensorCodec.archive_metadata archive
 /// ```
 def archive_metadata :: ref Archive -> [(string * string)] = \archive -> new [(string * string)](archive.metadata.length, \index ->
@@ -1590,7 +1614,7 @@ private def entry_dtype :: ref Entry -> Result<Dtype, Error> = \entry ->
 ///
 /// ```tsuzuri run=float32%20[2,%202]
 /// let t = Tensor.of_array [2, 2] [1.0f32, 2.0f32, 3.0f32, 4.0f32]
-/// let archive = Result.get (TensorCodec.decode_st (Result.get (TensorCodec.encode_st [("w", TensorCodec.to_raw (Tensor.view t))])))
+/// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Safetensors [("w", TensorCodec.to_raw (Tensor.view t))])))
 /// match TensorCodec.archive_inspect "w" archive with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape}"
 /// | Result.Error error -> Display.display error
@@ -1604,23 +1628,23 @@ def archive_inspect :: ref string -> ref Archive -> Result<Header, Error> = \nam
             | Result.Error error -> Result.Error error
             | Result.Ok dtype -> Result.Ok (Header { dtype: dtype, shape: Array.copy (ref entry.shape), fortran_order: false, big_endian: false, data_offset: entry.offset })
         elif entry.method == 0 then
-            match inspect_npy (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) with
+            match inspect (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) with
             | Result.Error error -> Result.Error error
             | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy (ref header.shape), fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: entry.offset + header.data_offset })
         else
             match unpack_entry entry (ref archive.bytes) with
             | Result.Error error -> Result.Error error
             | Result.Ok data ->
-                match inspect_npy (ref data) with
+                match inspect (ref data) with
                 | Result.Error error -> Result.Error error
                 | Result.Ok header -> Result.Ok (Header { dtype: header.dtype, shape: Array.copy (ref header.shape), fortran_order: header.fortran_order, big_endian: header.big_endian, data_offset: -1 })
 
 /// Takes the tensor `name` out of an archive as a `Raw`, whatever its dtype: an `.npz` entry is decompressed
-/// and its CRC-32 checked, then decoded as `decode_npy_raw` does.
+/// and its CRC-32 checked, then decoded as `decode_raw` does.
 ///
 /// ```tsuzuri run=int32%20[3]
 /// let t = Tensor.of_array [3] [1i32, 2i32, 3i32]
-/// let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz_compressed [("x", TensorCodec.to_raw (Tensor.view t))])))
+/// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.NpzCompressed [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// match TensorCodec.archive_raw "x" archive with
 /// | Result.Ok raw -> $"{TensorCodec.dtype_name raw.dtype} {raw.shape}"
 /// | Result.Error error -> Display.display error
@@ -1635,18 +1659,18 @@ def archive_raw :: ref string -> ref Archive -> Result<Raw, Error> = \name archi
             | Result.Ok dtype -> Result.Ok (Raw { dtype: dtype, shape: Array.copy (ref entry.shape), data: Array.copy (ref archive.bytes[entry.offset ..< entry.offset + entry.size]) })
         elif entry.method == 0 then
             if crc_range entry.offset entry.size (ref archive.bytes) != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
-            else decode_npy_raw (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
+            else decode_raw (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
         else
             match unpack_entry entry (ref archive.bytes) with
             | Result.Error error -> Result.Error error
-            | Result.Ok data -> decode_npy_raw (ref data)
+            | Result.Ok data -> decode_raw (ref data)
 
 /// Takes the tensor `name` out of an archive with the element type that the context asks for; a tensor of
 /// another dtype is `DtypeMismatch`, and a name that the archive does not have is `EntryNotFound`.
 ///
 /// ```tsuzuri run=[1.5,%202.5]
 /// let t = Tensor.of_array [2] [1.5, 2.5]
-/// let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz [("x", TensorCodec.to_raw (Tensor.view t))])))
+/// let archive = Result.get (TensorCodec.decode_archive (Result.get (TensorCodec.encode_archive TensorCodec.Npz [("x", TensorCodec.to_raw (Tensor.view t))])))
 /// let found: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "x" archive
 /// match found with
 /// | Result.Ok tensor -> Tensor.to_array tensor
@@ -1666,24 +1690,24 @@ def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tens
                 else Result.Ok (Tensor.of_array (Array.copy (ref entry.shape)) (TensorElement.of_le_bytes entry.offset (checked_count (ref entry.shape)) (ref archive.bytes)))
         elif entry.method == 0 then
             if crc_range entry.offset entry.size (ref archive.bytes) != entry.crc then Result.Error (CorruptData "the CRC-32 of an entry does not match")
-            else decode_npy (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
+            else decode (ref archive.bytes[entry.offset ..< entry.offset + entry.size])
         else
             match unpack_entry entry (ref archive.bytes) with
             | Result.Error error -> Result.Error error
-            | Result.Ok data -> decode_npy (ref data)
+            | Result.Ok data -> decode (ref data)
 
 /// Reads the header of a Safetensors file in `bytes` and returns what it says about the tensor `name`, with
 /// `data_offset` the offset of its first element in `bytes`. It checks the whole header as
-/// `decode_safetensors` does, and copies no tensor.
+/// `decode_archive` does, and copies no tensor.
 ///
 /// ```tsuzuri run=uint8%20[3]%20true
 /// let t = Tensor.of_array [3] [1uy, 2uy, 3uy]
-/// let bytes = Result.get (TensorCodec.encode_st [("w", TensorCodec.to_raw (Tensor.view t))])
-/// match TensorCodec.inspect_st "w" bytes with
+/// let bytes = Result.get (TensorCodec.encode_archive TensorCodec.Safetensors [("w", TensorCodec.to_raw (Tensor.view t))])
+/// match TensorCodec.inspect_entry "w" bytes with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset + 3 == bytes.length}"
 /// | Result.Error error -> Display.display error
 /// ```
-def inspect_st :: ref string -> ref [ubyte] -> Result<Header, Error> = \name bytes ->
+def inspect_entry :: ref string -> ref [ubyte] -> Result<Header, Error> = \name bytes ->
     match safetensors_index bytes with
     | Result.Error error -> Result.Error error
     | Result.Ok (entries, _) ->
@@ -1698,18 +1722,7 @@ def inspect_st :: ref string -> ref [ubyte] -> Result<Header, Error> = \name byt
 // A JSON number of a size.
 private def json_number :: own i64 -> Json.Value = \value -> Json.Number (Maybe.get (Json.numeral (ref (Utf8String.of_str (str value)))))
 
-/// Encodes named tensors as a Safetensors file with a `__metadata__` map of text to text (none when
-/// `metadata` is empty). The tensors are laid out by descending element size class and then by name, so that
-/// each one is aligned, and the header is padded with spaces to a multiple of 8 bytes. A name that is
-/// repeated, not well-formed text or `__metadata__` is `InvalidHeader`; a complex tensor is `UnsupportedDtype`.
-///
-/// ```tsuzuri run=true
-/// let t = Tensor.of_array [2] [1.0f32, 2.0f32]
-/// match TensorCodec.encode_st_with [("format", "pt")] [("w", TensorCodec.to_raw (Tensor.view t))] with
-/// | Result.Ok bytes -> bytes.length % 8 == 0
-/// | Result.Error _ -> false
-/// ```
-def encode_st_with :: ref [(string * string)] -> ref [(string * Raw)] -> Result<[ubyte], Error> = \metadata tensors ->
+private def encode_safetensors_impl :: ref [(string * string)] -> ref [(string * Raw)] -> Result<[ubyte], Error> = \metadata tensors ->
     let mut problem: Maybe<Error> = Maybe.None
     let mut ranks: Vec<i64> = Vec.with_cap tensors.length
     let mut keys: Vec<utf8string> = Vec.with_cap tensors.length
@@ -1766,36 +1779,13 @@ def encode_st_with :: ref [(string * string)] -> ref [(string * Raw)] -> Result<
             | (_, raw) -> output = Vec.add_range (ref raw.data) output
         Result.Ok (Vec.to_array output)
 
-/// Encodes named tensors as a Safetensors file without metadata; see `encode_safetensors_with`.
-///
-/// ```tsuzuri run=[1,%202]
-/// let t = Tensor.of_array [2] [1i16, 2i16]
-/// let archive = Result.get (TensorCodec.decode_st (Result.get (TensorCodec.encode_st [("w", TensorCodec.to_raw (Tensor.view t))])))
-/// let found: Result<Tensor<i16>, TensorCodec.Error> = TensorCodec.archive_get "w" archive
-/// Tensor.to_array (Result.get found)
-/// ```
-def encode_st :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors ->
-    let none: [(string * string)] = []
-    encode_st_with (ref none) tensors
-
 // The parts of one ZIP entry that are ready to be written.
 private record Packed { name: [ubyte], crc: i64, size: i64, data: [ubyte], method: i64, offset: i64 }
 
 // The 16 bytes of the ZIP64 field of a local header: the two sizes.
 private def push_zip64_sizes :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \size packed output -> push_u64 packed (push_u64 size (push_u16 16 (push_u16 1 output)))
 
-/// Encodes named tensors as an `.npz` file: a ZIP archive with one `.npy` file per tensor, named `name.npy`,
-/// as NumPy's `np.savez` writes (and `np.savez_compressed` with `compress`). The archive is the same bytes
-/// for the same tensors: its time stamps are 1980-01-01. A name that is empty, repeated, not well-formed text
-/// or longer than 65,531 bytes of UTF-8 is `InvalidArchive`.
-///
-/// ```tsuzuri run=true
-/// let t = Tensor.init [1000] (\i -> flt (i % 7))
-/// let options = TensorCodec.NpzOptions { compress: true, zip64: false }
-/// let small = Result.get (TensorCodec.encode_npz_with options [("x", TensorCodec.to_raw (Tensor.view t))])
-/// small.length < 1000
-/// ```
-def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte], Error> = \options tensors ->
+private def encode_npz_impl :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte], Error> = \options tensors ->
     let mut problem: Maybe<Error> = Maybe.None
     let mut packed: Vec<Packed> = Vec.with_cap tensors.length
     let mut names: Set<utf8string> = Set.empty()
@@ -1808,7 +1798,7 @@ def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte],
             else
                 let file = Utf8String.to_bytes (Utf8String.of_str $"{name}.npy")
                 if file.length > 65535 then problem = Maybe.Some (InvalidArchive "a tensor name is too long") else
-                    match encode_npy_raw raw with
+                    match encode_raw raw with
                     | Result.Error error -> problem = Maybe.Some error
                     | Result.Ok plain ->
                         let crc = crc_range 0 plain.length (ref plain)
@@ -1869,25 +1859,30 @@ def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte],
         output = push_u32 (if wide then 4294967295 else directory) (push_u32 (if wide then 4294967295 else end - directory) output)
         Result.Ok (Vec.to_array (push_u16 0 output))
 
-/// Encodes named tensors as an uncompressed `.npz` file (NumPy's `np.savez`); see `encode_npz_with`.
+/// Encodes named tensors as a multi-tensor archive in `format`:
+/// - `Safetensors` / `SafetensorsWith metadata`: aligns tensors by descending element size class and name,
+///   pads the JSON header with spaces to a multiple of 8 bytes; duplicate names, `__metadata__`, or ill-formed
+///   text are `InvalidHeader`, and complex dtypes are `UnsupportedDtype`.
+/// - `Npz` / `NpzCompressed` / `NpzWith options`: deterministic ZIP archive with one `name.npy` entry per
+///   tensor (fixed timestamp 1980-01-01, automatic ZIP64 when needed); empty, duplicate, ill-formed, or
+///   overlong names are `InvalidArchive`.
 ///
 /// ```tsuzuri run=[7,%208]
 /// let t = Tensor.of_array [2] [7i64, 8i64]
-/// let archive = Result.get (TensorCodec.decode_npz (Result.get (TensorCodec.encode_npz [("x", TensorCodec.to_raw (Tensor.view t))])))
+/// let packed = Result.get (TensorCodec.encode_archive TensorCodec.Npz [("x", TensorCodec.to_raw (Tensor.view t))])
+/// let archive = Result.get (TensorCodec.decode_archive packed)
 /// let found: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.archive_get "x" archive
 /// Tensor.to_array (Result.get found)
 /// ```
-def encode_npz :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors -> encode_npz_with (NpzOptions { compress: false, zip64: false }) tensors
-
-/// Encodes named tensors as a deflated `.npz` file (NumPy's `np.savez_compressed`); see `encode_npz_with`.
-///
-/// ```tsuzuri run=true
-/// let t = Tensor.init [500] (\_ -> 1.0)
-/// let plain = Result.get (TensorCodec.encode_npz [("x", TensorCodec.to_raw (Tensor.view t))])
-/// let small = Result.get (TensorCodec.encode_npz_compressed [("x", TensorCodec.to_raw (Tensor.view t))])
-/// small.length < plain.length / 10
-/// ```
-def encode_npz_compressed :: ref [(string * Raw)] -> Result<[ubyte], Error> = \tensors -> encode_npz_with (NpzOptions { compress: true, zip64: false }) tensors
+def encode_archive :: own ArchiveFormat -> ref [(string * Raw)] -> Result<[ubyte], Error> = \format tensors ->
+    match format with
+    | Safetensors ->
+        let none: [(string * string)] = []
+        encode_safetensors_impl (ref none) tensors
+    | SafetensorsWith metadata -> encode_safetensors_impl (ref metadata) tensors
+    | Npz -> encode_npz_impl (NpzOptions { compress: false, zip64: false }) tensors
+    | NpzCompressed -> encode_npz_impl (NpzOptions { compress: true, zip64: false }) tensors
+    | NpzWith options -> encode_npz_impl options tensors
 
 // ---- tables of text: CSV and TSV ----
 
@@ -1900,14 +1895,14 @@ record CsvOptions { delimiter: utf8string, skip_rows: i64, comment: utf8string }
 ///
 /// ```tsuzuri run=1,2%0A3,4%0A
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]
-/// Result.get (TensorCodec.encode_csv (TensorCodec.csv ()) (Tensor.view t))
+/// Result.get (TensorCodec.encode_text (TensorCodec.csv ()) (Tensor.view t))
 /// ```
 def csv :: unit -> CsvOptions = \_unit -> CsvOptions { delimiter: u8",", skip_rows: 0, comment: u8"#" }
 
 /// Tab-separated values with `#` comments.
 ///
 /// ```tsuzuri run=[1.5,%202.5]
-/// let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.tsv ()) u8"1.5\t2.5\n"
+/// let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.tsv ()) u8"1.5\t2.5\n"
 /// Tensor.to_array (Result.get decoded)
 /// ```
 def tsv :: unit -> CsvOptions = \_unit -> CsvOptions { delimiter: u8"\t", skip_rows: 0, comment: u8"#" }
@@ -1921,9 +1916,9 @@ def tsv :: unit -> CsvOptions = \_unit -> CsvOptions { delimiter: u8"\t", skip_r
 /// ```tsuzuri run=1.5;-2%0A0.25;inf%0A
 /// let t = Tensor.of_array [2, 2] [1.5, -2.0, 0.25, 1.0 / 0.0]
 /// let options = TensorCodec.CsvOptions { delimiter: u8";", skip_rows: 0, comment: u8"" }
-/// Result.get (TensorCodec.encode_csv options (Tensor.view t))
+/// Result.get (TensorCodec.encode_text options (Tensor.view t))
 /// ```
-def encode_csv :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Result<utf8string, Error> = \options view ->
+def encode_text :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Result<utf8string, Error> = \options view ->
     let shape = Tensor.shape view
     let rank = shape.length
     if rank > 2 then Result.Error (UnsupportedRank rank) else
@@ -1978,12 +1973,12 @@ private def parse_field :: Parse<'a> => own i64 -> own i64 -> ref utf8string -> 
 ///
 /// ```tsuzuri run=[2,%203]%20[1,%202,%203,%204,%205,%206]
 /// let text = u8"# x,y,z\n1,2,3\n\n4, 5, 6 # last\n"
-/// let decoded: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) text
+/// let decoded: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) text
 /// let table = Result.get decoded
 /// let window = Tensor.view table
 /// $"{Tensor.shape window} {Tensor.as_array table}"
 /// ```
-def decode_csv :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tensor<'a>, Error> = \options text ->
+def decode_text :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tensor<'a>, Error> = \options text ->
     let size = text.length
     let mut values: Vec<'a> = Vec.empty()
     let mut problem: Maybe<Error> = Maybe.None

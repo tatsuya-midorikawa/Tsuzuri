@@ -277,7 +277,7 @@ enum Task<'a> {
     AssignPlace(&'a TypedExpr),
     /// Mutates a local `Vec` place in place (`Vec.push_mut`, `Vec.__extend_slice`, `Vec.__insert_slice`).
     MutVecCall(&'a TypedExpr),
-    /// Reads a local `Vec` place in place (`Vec.length`, `Vec.capacity`, `Vec.is_empty`, `Vec.get`, `Vec.clone`, `Vec.__as_slice`).
+    /// Reads a local `Vec` place in place (`Vec.len`, `Vec.cap`, `Vec.is_empty`, `Vec.get`, `Vec.clone`, `Vec.__as_slice`).
     ReadVecPlace(&'a TypedExpr),
     /// Finishes `left |> right` once `left` and any pre-applied arguments of `right` are on the stack.
     FinishPipe(&'a TypedExpr),

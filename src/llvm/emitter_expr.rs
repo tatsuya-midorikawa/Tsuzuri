@@ -3849,7 +3849,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     /// PR31: addresses an element of a memory-resident `%tz.vec` through scalar field GEPs (`ptr`
     /// at field 0, `i64` length at field 1) so `wasm32`'s padded `%tz.vec` never emits an
-    /// unpackable aggregate reload beside `Vec.length`'s scalar `load i64`.
+    /// unpackable aggregate reload beside `Vec.len`'s scalar `load i64`.
     pub(in crate::llvm) fn indexed_vec_slot(
         &mut self,
         proven: bool,
@@ -4718,8 +4718,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.cover_call(id);
                 return value;
             }
-            // PR31: inline scalar field loads for `Vec.length`, `Vec.capacity`, and `Vec.is_empty`
-            // so `Vec.length` matches `.length` and unifies with `v[i]` in EarlyCSE before CVP.
+            // PR31: inline scalar field loads for `Vec.len`, `Vec.cap`, and `Vec.is_empty`
+            // so `Vec.len` matches `.length` and unifies with `v[i]` in EarlyCSE before CVP.
             if arguments.len() == 1
                 && let Some(
                     builtin @ (Builtin::VecLength | Builtin::VecCapacity | Builtin::VecIsEmpty),

@@ -103,9 +103,10 @@ const FLOORS: &[(&str, usize)] = &[
     ("String", 20),
     ("SyncMap", 8),
     ("Tensor", 27),
-    ("TensorCodec", 31),
+    // GA20 unified archive encode/decode and removed format suffixes: 31 -> 26, 19 -> 15.
+    ("TensorCodec", 26),
     ("TensorElement", 0),
-    ("TensorIO", 19),
+    ("TensorIO", 15),
     ("Test", 3),
     ("Text", 0),
     ("Ticker", 4),

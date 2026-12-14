@@ -28,7 +28,7 @@ pub(crate) struct ConcurrencyPlan {
     pub(crate) entry_reaches_spawn: bool,
     /// `CheckedFunction` IDs conservatively reachable from any spawned `tzroutine`,
     /// `Routine.scope` child, or `Parallel.*` worker (including host callbacks and exports when a
-    /// `tzroutine` can invoke a blocking `HostCall` / `ObjC.call_block` / `COM` call).
+    /// `tzroutine` can invoke a blocking `HostCall` / `ObjC.call` / `COM` call).
     pub(crate) tzroutine_reachable_ids: BTreeSet<usize>,
     /// `CheckedFunction` IDs needing stack probes: `tzroutine_reachable_ids` union functions
     /// reachable from any boundary that enters a `tzroutine` scope.

@@ -1534,7 +1534,7 @@ static void tzr_execute(tzr_m *m, tzr_g *g) {
 #if defined(TZR_OBJC_POOLS)
     /* M10: on g0, on this M's thread, where the G runs until it comes back here. A G that is locked
      * to its M waits and yields on its own stack (tzr_park_locked, tzr_yield_locked), so a pool that
-     * it pushed itself (ObjC.with_autorelease_pool) is above this one for as long as it lasts. */
+     * it pushed itself (ObjC.pool) is above this one for as long as it lasts. */
     void *pool = objc_autoreleasePoolPush();
 #endif
     m->curg = g;
@@ -1833,7 +1833,7 @@ static long tzr_env(const char *name, long low, long high, long fallback) {
     return n;
 }
 
-/* Time.sleep_ms (src/runtime/os.c) on a tzroutine waits like Time.sleep instead of stopping the M's
+/* Time.msleep (src/runtime/os.c) on a tzroutine waits like Time.sleep instead of stopping the M's
  * thread (TZ05). os.c and this file are in one translation unit when both are used, so the hook has
  * one definition; a program without tzroutines leaves it null. */
 #ifndef TSUZURI_OS_SLEEP_HOOK_DEFINED

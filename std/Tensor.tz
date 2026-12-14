@@ -487,7 +487,7 @@ def map :: Copy<'a> => own ('a -> 'b) -> ref View<'a> -> Tensor<'b> = \transform
         Tensor { shape: packed.shape, data: new ['b](total, \i -> transform packed.data[i]) }
 
 /// Views a rank 2 window as a matrix window without copying; traps unless the rank is 2 and both
-/// strides are non-negative (materialize negative-stride views with `to_tensor` first).
+/// strides are non-negative (materialize negative-stride views with `own` first).
 ///
 /// ```tsuzuri run=2x3%205
 /// let t = Tensor.init [2, 3] (\i -> i)
@@ -549,7 +549,7 @@ def is_f_contiguous :: ref View<'a> -> bool = \view ->
         expected = expected * view.shape[axis]
     dense || volume (ref view.shape) == 0
 
-/// Copies the elements of a window into a new C-contiguous tensor (alias of `to_tensor`).
+/// Copies the elements of a window into a new C-contiguous tensor (alias of `own`).
 ///
 /// ```tsuzuri run=[0,%203,%201,%204,%202,%205]
 /// let t = Tensor.init [2, 3] (\i -> i)
@@ -597,7 +597,7 @@ def as_fortran :: Copy<'a> => ref View<'a> -> ['a] = \view ->
 /// ```
 def clone :: Copy<'a> => ref Tensor<'a> -> Tensor<'a> = \tensor -> Tensor { shape: Array.copy (ref tensor.shape), data: Array.copy (ref tensor.data) }
 
-/// Explicitly copies a window into a new owned contiguous tensor (alias of `to_tensor`).
+/// Explicitly copies a window into a new owned contiguous tensor (alias of `own`).
 ///
 /// ```tsuzuri run=[1,%202,%203,%204]
 /// let t = Tensor.of_array [2, 2] [1, 2, 3, 4]

@@ -345,7 +345,7 @@ static int64_t tz_os_current_directory(struct tz_os_buffer *output) {
     }
 }
 
-// The 24 bytes of File.metadata: the kind (0 file, 1 directory, 2 symbolic link, 3 other), then the size
+// The 24 bytes of File.stat: the kind (0 file, 1 directory, 2 symbolic link, 3 other), then the size
 // and the modification time in Unix nanoseconds, both little endian. `follow` selects stat over lstat.
 static int64_t tz_os_stat(struct tz_os_buffer *output, const char *name, int follow) {
     struct stat information;
@@ -1337,7 +1337,7 @@ TZ_OS_API int64_t tsuzuri_os_unmap(int64_t address, int64_t length) {
 }
 #endif
 
-// Env.executable_path (M15): the absolute path of the running executable. The driver defines the macro
+// Env.exe (M15): the absolute path of the running executable. The driver defines the macro
 // only for a program that reaches the function, so the object of every other program stays as it was.
 #if defined(TZ_OS_EXECUTABLE_PATH)
 #if defined(__APPLE__)

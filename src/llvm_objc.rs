@@ -44,7 +44,7 @@ const RUNTIME: [(&str, &str); 28] = [
     ),
     ("objc_begin_catch", "declare ptr @objc_begin_catch(ptr)"),
     ("objc_end_catch", "declare void @objc_end_catch()"),
-    // M05: what `ObjC.exception_name` and `ObjC.exception_reason` ask of the caught object.
+    // M05: what `ObjC.exc_name` and `ObjC.exc_reason` ask of the caught object.
     ("objc_lookUpClass", "declare ptr @objc_lookUpClass(ptr)"),
     ("object_getClass", "declare ptr @object_getClass(ptr)"),
     (
@@ -99,7 +99,7 @@ const RUNTIME: [(&str, &str); 28] = [
 /// M05: the type information that a landing pad names to catch every Objective-C object, as
 /// clang's `@catch (id e)` (`struct _objc_typeinfo`).
 const EHTYPE_ID: &str = "@OBJC_EHTYPE_id = external global { ptr, ptr, ptr }";
-/// M05: the runtime name of the class that `ObjC.exception_name` and `ObjC.exception_reason`
+/// M05: the runtime name of the class that `ObjC.exc_name` and `ObjC.exc_reason`
 /// look up.
 const EXCEPTION_CLASS_NAME: &str = "@tz.objc.exception.class = private unnamed_addr constant [12 x i8] c\"NSException\\00\", align 1";
 
@@ -145,7 +145,7 @@ pub(super) struct ObjcGlobals {
     pub(super) block_signatures: BTreeMap<String, usize>,
     /// M04: whether `_NSConcreteStackBlock` is referenced (`ObjC.block`).
     pub(super) block_stack_isa: bool,
-    /// M04: whether `_Block_copy` is referenced (`ObjC.block` or `ObjC.copy_block`).
+    /// M04: whether `_Block_copy` is referenced (`ObjC.block` or `ObjC.dup_block`).
     pub(super) block_copy: bool,
     /// M04: whether `_Block_release` is referenced (`Drop` of `ObjC.Block<F>`).
     pub(super) block_release: bool,
@@ -464,7 +464,7 @@ impl FunctionEmitter<'_, '_> {
         self.construct_value(ty, case, payload.map(|value| (value, llvm)))
     }
 
-    /// M05: the body of `ObjC.exception_name` (`reason` false) and `ObjC.exception_reason`: the
+    /// M05: the body of `ObjC.exc_name` (`reason` false) and `ObjC.exc_reason`: the
     /// `-name` or `-reason` of an NSException, else for the reason the `-description` of an
     /// object that answers it, copied unit for unit into a new string; an empty string when there
     /// is no such text (nil included). Whether the object is an NSException is asked of the
@@ -749,7 +749,7 @@ impl FunctionEmitter<'_, '_> {
         ))
     }
 
-    /// The body of `ObjC.with_autorelease_pool f` (M10): a pool around `f ()`. A pool is a LIFO
+    /// The body of `ObjC.pool f` (M10): a pool around `f ()`. A pool is a LIFO
     /// of one thread, and a tzroutine that waits may go on on another thread, so where code can
     /// run on a tzroutine of the scheduler the thread is kept from before the push to after the
     /// pop (the pop on another thread aborts in libobjc). The closure is dropped before the pop:
@@ -843,7 +843,7 @@ impl FunctionEmitter<'_, '_> {
                     self.expression(argument)
                 };
                 let Type::Reference(block_ty, false) = &argument.ty else {
-                    unreachable!("ObjC.copy_block borrows ObjC.Block")
+                    unreachable!("ObjC.dup_block borrows ObjC.Block")
                 };
                 let rec_llvm = self.ty(block_ty);
                 let rec = self.value(format!("load {rec_llvm}, ptr {borrowed}"));
@@ -1027,7 +1027,7 @@ impl FunctionEmitter<'_, '_> {
         self.objc_block_value(result, &heap)
     }
 
-    /// M04 Phase 2: `ObjC.call_block (ref b) a1 ... an` loads `b->invoke` at byte offset 16 and
+    /// M04 Phase 2: `ObjC.call (ref b) a1 ... an` loads `b->invoke` at byte offset 16 and
     /// calls it with `ptr %b` followed by the lowered arguments.
     pub(super) fn objc_call_block(
         &mut self,
@@ -1043,7 +1043,7 @@ impl FunctionEmitter<'_, '_> {
             self.expression(blk_expr)
         };
         let Type::Reference(block_ty, false) = &blk_expr.ty else {
-            unreachable!("ObjC.call_block first argument is ref ObjC.Block")
+            unreachable!("ObjC.call first argument is ref ObjC.Block")
         };
         let rec_llvm = self.ty(block_ty);
         let rec = self.value(format!("load {rec_llvm}, ptr {borrowed_blk}"));

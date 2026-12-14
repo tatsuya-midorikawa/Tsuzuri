@@ -13,46 +13,46 @@ fn npy_crc kind =
     let shape = [3, 4]
     if kind == 0 then
         let t = Tensor.init shape (\i -> i % 3 == 0)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 1 then
         let t = Tensor.init shape (\i -> (i * 37 - 100) as i8)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 2 then
         let t = Tensor.init shape (\i -> (i * 3700 - 10000) as i16)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 3 then
         let t = Tensor.init shape (\i -> (i * 370000000 - 1000000000) as i32)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 4 then
         let t = Tensor.init shape (\i -> i * 1234567890123456789 - 5)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 5 then
         let t = Tensor.init shape (\i -> (i * 37) as i8u)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 6 then
         let t = Tensor.init shape (\i -> (i * 3700) as i16u)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 7 then
         let t = Tensor.init shape (\i -> (i * 370000000) as i32u)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 8 then
         let t = Tensor.init shape (\i -> (i * 1234567890123456789) as i64u)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 9 then
         let t = Tensor.init shape (\i -> (flt i * 0.25 - 1.5) as f16)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 10 then
         let t = Tensor.init shape (\i -> (flt i * 0.25 - 1.5) as f32)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 11 then
         let t = Tensor.init shape (\i -> flt i * 0.1 - 1.5)
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 12 then
         let t = Tensor.init shape (\i -> Complex.of ((flt i * 0.5) as f32) ((0.0 - flt i) as f32))
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     elif kind == 13 then
         let t = Tensor.init shape (\i -> Complex.of (flt i * 0.1) (0.0 - flt i))
-        crc (ref (Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))))
+        crc (ref (Result.get (TensorCodec.encode (Tensor.view (ref t)))))
     else -1
 
 /// The CRC-32 of the `.npy` file of a window that is not contiguous: the 3 by 4 tensor of `f64` with its axes
@@ -62,20 +62,20 @@ fn npy_window_crc kind =
     let t = Tensor.init [3, 4] (\i -> flt i * 0.1 - 1.5)
     let whole = Tensor.view (ref t)
     let window = if kind == 0 then Tensor.permute [1, 0] (ref whole) elif kind == 1 then Tensor.flip_axis 0 (ref whole) else Tensor.slice [Slice.all(), Slice.every 2] (ref whole)
-    crc (ref (Result.get (TensorCodec.encode_npy (ref window))))
+    crc (ref (Result.get (TensorCodec.encode (ref window))))
 
 /// Encodes and decodes a tensor of `count` elements of `f32` and returns the sum of the decoded elements as
 /// an integer (the elements are `i - 3`).
 export def npy_round_trip :: own i64 -> i64
 fn npy_round_trip count =
     let t = Tensor.init [count] (\i -> (flt (i - 3)) as f32)
-    let file = Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))
-    let header = Result.get (TensorCodec.inspect_npy (ref file))
-    let decoded: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.decode_npy (ref file)
+    let file = Result.get (TensorCodec.encode (Tensor.view (ref t)))
+    let header = Result.get (TensorCodec.inspect (ref file))
+    let decoded: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.decode (ref file)
     let back = Result.get decoded
-    let raw = Result.get (TensorCodec.decode_npy_raw (ref file))
+    let raw = Result.get (TensorCodec.decode_raw (ref file))
     let again: Result<Tensor<f32>, TensorCodec.Error> = TensorCodec.of_raw (ref raw)
-    let same = Result.get again == back && Result.get (TensorCodec.encode_npy_raw (ref raw)) == file
+    let same = Result.get again == back && Result.get (TensorCodec.encode_raw (ref raw)) == file
     let total = Tensor.fold (\sum value -> sum + (value as f64)) 0.0 (Tensor.view (ref back))
     if same && header.data_offset % 64 == 0 && TensorCodec.dtype_of (Tensor.view (ref back)) == header.dtype then total as i64 else -1
 
@@ -112,19 +112,19 @@ fn archive_error outcome =
 export def hostile :: own i64 -> i64
 fn hostile kind =
     let t = Tensor.init [4] (\i -> flt i)
-    let good = Result.get (TensorCodec.encode_npy (Tensor.view (ref t)))
-    if kind == 0 then raw_error (TensorCodec.decode_npy_raw [1ubyte, 2ubyte, 3ubyte])
-    elif kind == 1 then raw_error (TensorCodec.decode_npy_raw (ref good[0 ..< good.length - 1]))
-    elif kind == 2 then raw_error (TensorCodec.decode_npy_raw (ref (new [ubyte](good.length, \i -> if i == 6 then 9ubyte else good[i]))))
-    elif kind == 3 then raw_error (TensorCodec.decode_npy_raw (ref (new [ubyte](good.length, \i -> if i == 10 then 91ubyte else good[i]))))
+    let good = Result.get (TensorCodec.encode (Tensor.view (ref t)))
+    if kind == 0 then raw_error (TensorCodec.decode_raw [1ubyte, 2ubyte, 3ubyte])
+    elif kind == 1 then raw_error (TensorCodec.decode_raw (ref good[0 ..< good.length - 1]))
+    elif kind == 2 then raw_error (TensorCodec.decode_raw (ref (new [ubyte](good.length, \i -> if i == 6 then 9ubyte else good[i]))))
+    elif kind == 3 then raw_error (TensorCodec.decode_raw (ref (new [ubyte](good.length, \i -> if i == 10 then 91ubyte else good[i]))))
     elif kind == 4 then
-        let typed: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.decode_npy (ref good)
+        let typed: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.decode (ref good)
         match typed with
         | Result.Ok _ -> 0
         | Result.Error error -> error_number (ref error)
-    elif kind == 5 then archive_error (TensorCodec.decode_npz (Array.copy (ref good)))
-    elif kind == 6 then archive_error (TensorCodec.decode_st (Array.copy (ref good)))
-    elif kind == 7 then archive_error (TensorCodec.decode_st [255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 123ubyte, 125ubyte])
+    elif kind == 5 then archive_error (TensorCodec.decode_archive [80ubyte, 75ubyte, 3ubyte, 4ubyte])
+    elif kind == 6 then archive_error (TensorCodec.decode_archive (Array.copy (ref good)))
+    elif kind == 7 then archive_error (TensorCodec.decode_archive [255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 255ubyte, 123ubyte, 125ubyte])
     elif kind == 8 then
         match TensorCodec.inflate 100 [7ubyte, 255ubyte, 255ubyte] with
         | Result.Ok _ -> 0
@@ -134,13 +134,13 @@ fn hostile kind =
         | Result.Ok _ -> 0
         | Result.Error error -> error_number (ref error)
     elif kind == 10 then
-        let table: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_csv (TensorCodec.csv ()) u8"1,2\n3,four\n"
+        let table: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) u8"1,2\n3,four\n"
         match table with
         | Result.Ok _ -> 0
         | Result.Error error -> error_number (ref error)
     elif kind == 11 then
         let cube = Tensor.init [1, 1, 1] (\i -> i)
-        match TensorCodec.encode_csv (TensorCodec.tsv ()) (Tensor.view (ref cube)) with
+        match TensorCodec.encode_text (TensorCodec.tsv ()) (Tensor.view (ref cube)) with
         | Result.Ok _ -> 0
         | Result.Error error -> error_number (ref error)
     else -1
@@ -184,9 +184,9 @@ fn npz_round_trip compress zip64 =
     let pairs = Tensor.init [2] (\i -> Complex.of (flt i) (flt (i + 1)))
     let tensors = [("weights", TensorCodec.to_raw (Tensor.view (ref weights))), ("labels", TensorCodec.to_raw (Tensor.view (ref labels))), ("flags", TensorCodec.to_raw (Tensor.view (ref flags))), ("halves", TensorCodec.to_raw (Tensor.view (ref halves))), ("pairs", TensorCodec.to_raw (Tensor.view (ref pairs)))]
     let options = TensorCodec.NpzOptions { compress: compress != 0, zip64: zip64 != 0 }
-    let file = Result.get (TensorCodec.encode_npz_with options (ref tensors))
-    let shorthand = if compress != 0 then Result.get (TensorCodec.encode_npz_compressed (ref tensors)) else Result.get (TensorCodec.encode_npz (ref tensors))
-    let archive = Result.get (TensorCodec.decode_npz file)
+    let file = Result.get (TensorCodec.encode_archive (TensorCodec.NpzWith options) (ref tensors))
+    let shorthand = if compress != 0 then Result.get (TensorCodec.encode_archive TensorCodec.NpzCompressed (ref tensors)) else Result.get (TensorCodec.encode_archive TensorCodec.Npz (ref tensors))
+    let archive = Result.get (TensorCodec.decode_archive file)
     let first: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "weights" (ref archive)
     let second: Result<Tensor<i64>, TensorCodec.Error> = TensorCodec.archive_get "labels" (ref archive)
     let third: Result<Tensor<bool>, TensorCodec.Error> = TensorCodec.archive_get "flags" (ref archive)
@@ -203,7 +203,7 @@ fn npz_round_trip compress zip64 =
     if zip64 != 0 || shorthand.length == archive_size (ref archive) then equal = equal + 1
     equal * 1000 + (TensorCodec.archive_names (ref archive)).length + (TensorCodec.archive_metadata (ref archive)).length
 
-/// The number of bytes that an archive would take again, through its names: used only to touch `encode_npz`.
+/// The number of bytes that an archive would take again, through its names: used only to touch `encode_archive`.
 def archive_size :: ref TensorCodec.Archive -> i64
 fn archive_size archive =
     let names = TensorCodec.archive_names archive
@@ -212,8 +212,8 @@ fn archive_size archive =
         tensors = Vec.push_owned ($"{names[index]}", Result.get (TensorCodec.archive_raw (ref names[index]) archive)) tensors
     let listed = Vec.to_array tensors
     let none = TensorCodec.NpzOptions { compress: false, zip64: false }
-    let plain = Result.get (TensorCodec.encode_npz_with none (ref listed))
-    let packed = Result.get (TensorCodec.encode_npz_compressed (ref listed))
+    let plain = Result.get (TensorCodec.encode_archive (TensorCodec.NpzWith none) (ref listed))
+    let packed = Result.get (TensorCodec.encode_archive TensorCodec.NpzCompressed (ref listed))
     let first = Result.get (TensorCodec.archive_inspect (ref names[0]) archive)
     if first.data_offset < 0 then packed.length else plain.length
 
@@ -225,10 +225,10 @@ fn safetensors_round_trip _unused =
     let narrow = Tensor.init [3] (\i -> (i + 1) as i8u)
     let middle = Tensor.init [2, 2] (\i -> (i * 7) as i32)
     let tensors = [("narrow", TensorCodec.to_raw (Tensor.view (ref narrow))), ("wide", TensorCodec.to_raw (Tensor.view (ref wide))), ("middle", TensorCodec.to_raw (Tensor.view (ref middle)))]
-    let file = Result.get (TensorCodec.encode_st_with [("format", "pt"), ("step", "3")] (ref tensors))
-    let plain = Result.get (TensorCodec.encode_st (ref tensors))
-    let place = Result.get (TensorCodec.inspect_st "wide" (ref file))
-    let archive = Result.get (TensorCodec.decode_st file)
+    let file = Result.get (TensorCodec.encode_archive (TensorCodec.SafetensorsWith [("format", "pt"), ("step", "3")]) (ref tensors))
+    let plain = Result.get (TensorCodec.encode_archive TensorCodec.Safetensors (ref tensors))
+    let place = Result.get (TensorCodec.inspect_entry "wide" (ref file))
+    let archive = Result.get (TensorCodec.decode_archive file)
     let first: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.archive_get "wide" (ref archive)
     let second: Result<Tensor<i8u>, TensorCodec.Error> = TensorCodec.archive_get "narrow" (ref archive)
     let third: Result<Tensor<i32>, TensorCodec.Error> = TensorCodec.archive_get "middle" (ref archive)
@@ -259,8 +259,8 @@ fn csv_round_trip kind =
     let window = Tensor.view (ref t)
     let options = if kind == 0 then TensorCodec.csv () elif kind == 1 then TensorCodec.tsv () else TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"%" }
     let again = if kind == 0 then TensorCodec.csv () elif kind == 1 then TensorCodec.tsv () else TensorCodec.CsvOptions { delimiter: u8"", skip_rows: 0, comment: u8"%" }
-    let written = Result.get (TensorCodec.encode_csv options (ref window))
-    let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_csv again (ref written)
+    let written = Result.get (TensorCodec.encode_text options (ref window))
+    let decoded: Result<Tensor<f64>, TensorCodec.Error> = TensorCodec.decode_text again (ref written)
     let back = Result.get decoded
     let none: [f64] = []
     let same = TensorCodec.to_raw (Tensor.view (ref back)) == TensorCodec.to_raw (ref window) && TensorCodec.element_dtype (ref none) == TensorCodec.F64

@@ -195,7 +195,7 @@ jobs:
       # M01, M02: Objective-C classes and typed message sends against ARC hosts that count their objects, with Apple's
       # ld and with the bundled toolchain, and the type of every objc_msgSend call against Apple clang's lowering of
       # the same message (tests/objc_send_reference.m). The window of the AppKit case is never shown.
-      # M10: ObjC.with_autorelease_pool, the pool of @main and the scheduler's pools against a host without ARC that
+      # M10: ObjC.pool, the pool of @main and the scheduler's pools against a host without ARC that
       # counts its objects (tests/objc_pools_host.m), and the peak resident size of two million autoreleased objects.
       # M05: the exception boundary against a host that throws (tests/objc_exceptions_host.m) and a C++ thrower, at -O0
       # and -O3, with codegen units, compact strings and the bundled toolchain, and the -O3 assembly of the helpers.
@@ -203,7 +203,7 @@ jobs:
       # and weak references (ObjC.Weak) against a host without ARC, with the boxes counted by --allocator counting.
       # M03: Objective-C classes defined in Tsuzuri (extern class export, extern protocol, Super, ObjC.set_state, and
       # Phase 2 struct-by-value IMPs) against an ARC host, Foundation and headless AppKit.
-      # M04: Objective-C / Apple C Blocks (ObjC.Block, ObjC.block, ObjC.copy_block, ObjC.call_block, and Phase 2
+      # M04: Objective-C / Apple C Blocks (ObjC.Block, ObjC.block, ObjC.dup_block, ObjC.call, and Phase 2
       # received/returned Blocks) against an ARC host, Foundation and libdispatch.
       - name: Objective-C classes, message sends, autorelease pools, exceptions, out-parameters, weak references, exported classes and Blocks (M01, M02, M03, M04, M05, M10, M23)
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}

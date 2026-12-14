@@ -1189,7 +1189,7 @@ mod tests {
         for name in ["TensorCodec", "TensorElement", "TensorIO"] {
             assert!(is_reserved_module(name));
         }
-        let with_files = names_of(&["TensorIO.load_npz path"]);
+        let with_files = names_of(&["TensorIO.load_archive path"]);
         assert!(
             ["Tensor", "Json", "TensorCodec", "TensorElement", "TensorIO"]
                 .iter()
