@@ -75,7 +75,7 @@ VERSION="${VERSION:?}" node -e '
 
 `prepare-only` はこの節より前で止める（CI の準備も依頼された場合は上の例外に従う）。
 
-タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。OS・ツールチェーン・コンパイラの動作変更を伴い他ホスト CI の事前確認が必要な場合は、不変の `vsc-v*` タグを切る前に PR の `ci:vscode`（または `windows.yml -f fast=true`）で検証してからタグを作成する。既に push した `vsc-v<VERSION>` タグの CI が公開前に失敗した場合は、既存タグの削除や force push（付け替え）は行わず、原因を修正したうえで `verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった `vsc/CHANGELOG.md` の見出しと `vsc/package.json`・`vsc/package-lock.json` を新バージョンへ更新して新しいタグを作る。
+タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。なお、タグを打つ対象コミットのメッセージに `[skip ci]`（または `[ci skip]` 等）が含まれていると、タグ push（`on: push: tags:`）であっても GitHub Actions が `vscode.yml` をスキップする（G54）。事前に `[skip ci]` 付きでバージョン更新が `main` にマージ済みの場合も、`release/vscode-<VERSION>` 上に `[skip ci]` を含まないリリースコミットを作成してからタグを打つ。OS・ツールチェーン・コンパイラの動作変更を伴い他ホスト CI の事前確認が必要な場合は、不変の `vsc-v*` タグを切る前に PR の `ci:vscode`（または `windows.yml -f fast=true`）で検証してからタグを作成する。既に push した `vsc-v<VERSION>` タグの CI が公開前に失敗した場合は、既存タグの削除や force push（付け替え）は行わず、原因を修正したうえで `verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった `vsc/CHANGELOG.md` の見出しと `vsc/package.json`・`vsc/package-lock.json` を新バージョンへ更新して新しいタグを作る。
 
 ```sh
 git tag -a "vsc-v${VERSION:?}" -m "Tsuzuri VS Code extension $VERSION"
