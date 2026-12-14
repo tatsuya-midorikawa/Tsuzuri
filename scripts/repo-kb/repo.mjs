@@ -47,7 +47,7 @@ export function globToRegExp(glob) {
     return new RegExp(`^${glob.split('*').map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);
 }
 export function expandCell(token, ctx) {
-    const file = /^[A-Za-z0-9_./-]+\.(?:rs|mjs|md|toml|json|jsonl|yml|yaml|tz|tt|tc|ll|c|h|sh|py|ts|mts|cs|cpp|txt|lock|spvasm|js)$/;
+    const file = /^[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
     if (token.includes('/') && !token.includes('::') && /\{[^{}]+\}/.test(token)) {
         const m = /^(.*?)\{([^{}]+)\}(.*)$/.exec(token);
         return m[2].split(',').flatMap(s => expandCell(m[1] + s + m[3], ctx));
@@ -58,7 +58,8 @@ export function expandCell(token, ctx) {
         return found.length ? found.map(path => ({ path, exists: true })) : [{ path: token, exists: false }];
     }
     if (/^[A-Za-z0-9_./-]+\/$/.test(token)) return [{ path: token, exists: ctx.files.some(p => p.startsWith(token)) }];
-    if ((file.test(token) && token.includes('/')) || ['Cargo.toml', 'Cargo.lock', 'README.md', 'AGENTS.md', 'LICENSE'].includes(token)) {
+    if ((file.test(token) && token.includes('/'))
+        || (!token.includes('/') && (['Cargo.toml', 'Cargo.lock', 'README.md', 'AGENTS.md', 'LICENSE'].includes(token) || ctx.fileSet.has(token)))) {
         return [{ path: token, exists: ctx.fileSet.has(token) }];
     }
     return [];
