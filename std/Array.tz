@@ -1896,7 +1896,7 @@ private def indices :: own i64 -> [i64] = \count -> new [i64](count, \index -> i
 
 /// Whether a stable sort by key puts `right` before `left`: when `right` strictly precedes `left`, or when neither
 /// strictly precedes the other and only `left` differs from itself. So a NaN key goes last in both directions, as the
-/// elements of `sort` and `sort_descending` do, while keys that `Ord` orders (such as `(0, nan)` and `(1, 0.0)`) keep
+/// elements of `sort` and `rsort` do, while keys that `Ord` orders (such as `(0, nan)` and `(1, 0.0)`) keep
 /// that order.
 private def key_takes_right :: Ord<'key> => own bool -> ref 'key -> ref 'key -> i64 = \descending left right ->
     if (if descending then Ord.lt left right else Ord.lt right left) then 1i64
@@ -1948,7 +1948,7 @@ private def overwrite :: Copy<'a> => ref mut ['a..] -> ref ['a] -> unit = \targe
         Array.write index source[index] target
         index = index + 1
 
-/// Sorts an exclusive slice in place with a comparer, stably. Unlike `sort_in_place`, it needs a temporary array.
+/// Sorts an exclusive slice in place with a comparer, stably. Unlike `sort_mut`, it needs a temporary array.
 ///
 /// @complexity O(n log n)
 ///
@@ -1961,7 +1961,7 @@ def sort_with_mut :: Copy<'a> => own ('a -> 'a -> i64) -> ref mut ['a..] -> unit
     let sorted = sort_with comparer values
     overwrite values (ref sorted)
 
-/// Sorts an exclusive slice in place by a key, stably. Unlike `sort_in_place`, it needs a temporary array.
+/// Sorts an exclusive slice in place by a key, stably. Unlike `sort_mut`, it needs a temporary array.
 ///
 /// @complexity O(n log n)
 ///
@@ -2236,7 +2236,7 @@ private def shuffle_with :: own Random.Pcg -> ref mut ['a..] -> Random.Pcg = \ge
         index = index + 1
     state
 
-/// Like `random_shuffle_in_place_by`, with a `Random.Pcg` generator in place of `randomizer`. Returns the generator
+/// Like `random_shuffle_by_mut`, with a `Random.Pcg` generator in place of `randomizer`. Returns the generator
 /// to use next, since a `Random.Pcg` is a value. F# `randomShuffleInPlaceWith`.
 ///
 /// @complexity O(n)

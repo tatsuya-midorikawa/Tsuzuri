@@ -2160,23 +2160,23 @@ pub enum Builtin {
     ObjcSel,
     /// `ObjC.literal :: string -> NSString`: a constant NSString object (M02).
     ObjcLiteral,
-    /// `ObjC.with_autorelease_pool :: (unit -> 'a) -> 'a` (M10): calls the function inside an
+    /// `ObjC.pool :: (unit -> 'a) -> 'a` (M10): calls the function inside an
     /// autorelease pool of its own, with the calling tzroutine kept on its OS thread from the push
     /// to the pop (a pool belongs to one thread).
     ObjcWithAutoreleasePool,
-    /// `ObjC.exception_name :: ref ObjC.Exception -> string` (M05): the `-name` of a caught
+    /// `ObjC.exc_name :: ref ObjC.Exception -> string` (M05): the `-name` of a caught
     /// NSException, or an empty string for any other object.
     ObjcExceptionName,
-    /// `ObjC.exception_reason :: ref ObjC.Exception -> string` (M05): the `-reason` of a caught
+    /// `ObjC.exc_reason :: ref ObjC.Exception -> string` (M05): the `-reason` of a caught
     /// NSException, else the `-description` of an object that answers it, else an empty string.
     ObjcExceptionReason,
     /// `ObjC.weak :: ref C -> ObjC.Weak<C>` (M23): a weak reference to the object, whose location
     /// is a heap box that `objc_initWeak` registers.
     ObjcWeak,
-    /// `ObjC.load_weak :: ref ObjC.Weak<C> -> Maybe<C>` (M23): the object retained
+    /// `ObjC.load :: ref ObjC.Weak<C> -> Maybe<C>` (M23): the object retained
     /// (`objc_loadWeakRetained`), or `None` once it is deallocated.
     ObjcLoadWeak,
-    /// `ObjC.copy_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
+    /// `ObjC.dup_weak :: ref ObjC.Weak<C> -> ObjC.Weak<C>` (M23): another weak reference to the
     /// same object, in a box of its own (`objc_copyWeak`).
     ObjcCopyWeak,
     /// `ObjC.set_state :: i64 -> ref C -> unit` (M03): writes an `Anchor` token into the
@@ -2185,10 +2185,10 @@ pub enum Builtin {
     /// `ObjC.block :: (i64 -> P1 -> ... -> Pn -> R) -> i64 -> ObjC.Block<(P1 -> ... -> Pn -> R)>`
     /// (M04): creates a heap-allocated Block capturing the `Anchor` token.
     ObjcBlock,
-    /// `ObjC.copy_block :: ref ObjC.Block<F> -> ObjC.Block<F>` (M04): retains/copies a Block via
+    /// `ObjC.dup_block :: ref ObjC.Block<F> -> ObjC.Block<F>` (M04): retains/copies a Block via
     /// `_Block_copy`.
     ObjcCopyBlock,
-    /// `ObjC.call_block :: ref ObjC.Block<F> -> F` (M04 Phase 2): invokes a Block directly with
+    /// `ObjC.call :: ref ObjC.Block<F> -> F` (M04 Phase 2): invokes a Block directly with
     /// all its arguments.
     ObjcCallBlock,
     /// `Com.clone :: ref I -> I` (W25): calls vtable slot 1 (`AddRef`) and returns a new owned reference.
@@ -2321,7 +2321,7 @@ pub enum Builtin {
     /// `Vec` module (`Vec.reserve_mut`).
     VecReserveMut,
     /// `Vec.__set_capacity_mut :: i64 -> ref mut Vec<'a> -> unit` (C23) reallocates the buffer in place to exactly the
-    /// given capacity (`>= length`). Private to the std `Vec` module (`Vec.ensure_capacity_mut`).
+    /// given capacity (`>= length`). Private to the std `Vec` module (`Vec.grow_mut`).
     VecSetCapacityMut,
     /// `Vec.__push_mut :: 'a -> ref mut Vec<'a> -> unit` (C23) appends an element in place under A31 `store_seed`
     /// without `Vec.push_mut`'s direct-call `region_slots` restriction, for polymorphic std container writers such as
@@ -2499,12 +2499,12 @@ pub enum Builtin {
     /// (`2 <= distance < 16`), and 16B unaligned vector copy (`distance >= 16`) without wild-copy overrun.
     BytesCopyWithinRepeat,
     BytesExtendRepeatWithin,
-    /// `Bytes.find_byte :: ubyte -> ref [ubyte] -> Maybe<i64>` (D25) and the other searches return the first (or,
-    /// `rfind_*`, the last) position of the byte (`find_byte2`, `find_byte3`: of any of the bytes) or of the needle
-    /// (`find_slice needle bytes`; an empty needle is at 0, or at the length for `rfind_slice`). Each scans the bytes
-    /// with 16-byte vectors (8-byte words on WebAssembly without simd128) and no bounds check, and `find_slice` is
+    /// `Bytes.find :: ubyte -> ref [ubyte] -> Maybe<i64>` (D25) and the other searches return the first (or,
+    /// `rfind` / `rfind_sub`, the last) position of the byte (`find_byte2`, `find_byte3`: of any of the bytes) or of the needle
+    /// (`find_sub needle bytes`; an empty needle is at 0, or at the length for `rfind_sub`). Each scans the bytes
+    /// with 16-byte vectors (8-byte words on WebAssembly without simd128) and no bounds check, and `find_sub` is
     /// Two-Way (linear in the worst case) after a vector filter of the needle's first and last bytes; none traps or
-    /// allocates. `find_byte_from start` searches the positions from `start` on (a negative start is 0).
+    /// allocates. `find_from start` searches the positions from `start` on (a negative start is 0).
     BytesFindByte,
     BytesFindByteFrom,
     BytesFindByte2,
@@ -2773,7 +2773,7 @@ pub enum Builtin {
     ChannelTryRecv,
     /// `Channel.close :: ref Channel<'a> -> unit`: traps when it is closed already.
     ChannelClose,
-    /// `Channel.length :: ref Channel<'a> -> i64` and `Channel.capacity`.
+    /// `Channel.len :: ref Channel<'a> -> i64` and `Channel.cap`.
     ChannelLength,
     ChannelCapacity,
     /// `Channel.share :: ref Channel<'a> -> Channel<'a>`: one more handle of the same channel.
@@ -3182,7 +3182,7 @@ pub struct CheckedModule {
     /// A22: the noncanonical spellings of the root package's own sources, by source and start;
     /// a symbolic borrow of a reference has no rewrite.
     pub noncanonical: Vec<crate::syntax::Noncanonical>,
-    /// NS05: unchecked `Maybe.get` / `Result.get` / `Result.get_error` sites in root-package user code.
+    /// NS05: unchecked `Maybe.get` / `Result.get` / `Result.err` sites in root-package user code.
     pub(crate) unchecked_unwraps: Vec<(warnings::UnwrapTarget, Span)>,
     /// E15: the generic functions written in source code. Specialization replaces each with its
     /// instances and drops one that nothing calls, so `audit` counts the declarations from here.
@@ -5435,16 +5435,26 @@ pub(crate) fn renamed_std_function(module: &str, name: &str) -> Option<&'static 
         ("Tensor", "to_tensor") => "own",
         ("Tensor", "map_in_place") => "map_mut",
         ("Tensor", "map2_in_place") => "map2_mut",
-        ("TensorCodec", "encode_safetensors") => "encode_st",
-        ("TensorCodec", "encode_safetensors_with") => "encode_st_with",
-        ("TensorCodec", "decode_safetensors") => "decode_st",
-        ("TensorCodec", "inspect_safetensors") => "inspect_st",
-        ("TensorIO", "load_safetensors") => "load_st",
-        ("TensorIO", "save_safetensors") => "save_st",
-        ("TensorIO", "save_safetensors_with") => "save_st_with",
-        ("TensorIO", "open_mmap_npy") => "mmap_npy",
-        ("TensorIO", "open_mmap_npy_as") => "mmap_npy_as",
-        ("TensorIO", "open_mmap_safetensors") => "mmap_st",
+        ("TensorCodec", "encode_npy") => "encode",
+        ("TensorCodec", "encode_npy_raw") => "encode_raw",
+        ("TensorCodec", "decode_npy") => "decode",
+        ("TensorCodec", "decode_npy_raw") => "decode_raw",
+        ("TensorCodec", "inspect_npy") => "inspect",
+        ("TensorCodec", "decode_npz" | "decode_st" | "decode_safetensors") => "decode_archive",
+        ("TensorCodec", "inspect_st" | "inspect_safetensors") => "inspect_entry",
+        ("TensorCodec", "encode_csv") => "encode_text",
+        ("TensorCodec", "decode_csv") => "decode_text",
+        ("TensorIO", "save_npy") => "save",
+        ("TensorIO", "load_npy") => "load",
+        ("TensorIO", "save_npy_raw") => "save_raw",
+        ("TensorIO", "load_npy_raw") => "load_raw",
+        ("TensorIO", "load_npz" | "load_st" | "load_safetensors") => "load_archive",
+        ("TensorIO", "save_csv") => "save_text",
+        ("TensorIO", "load_csv") => "load_text",
+        ("TensorIO", "open_mmap_npy" | "mmap_npy") => "mmap",
+        ("TensorIO", "open_mmap_npy_as" | "mmap_npy_as") => "mmap_as",
+        ("TensorIO", "open_mmap_safetensors" | "mmap_st") => "mmap_entry",
+        ("TensorIO", "with_mmap_npy") => "with_mmap",
         ("ObjC", "exception_name") => "exc_name",
         ("ObjC", "exception_reason") => "exc_reason",
         ("ObjC", "with_autorelease_pool") => "pool",

@@ -321,7 +321,8 @@ fn corpus_table() -> BTreeMap<String, CapabilitySet> {
 fn std_table_file_lists_the_88_functions() {
     let expected = std::fs::read_to_string("tests/fixtures/capabilities/std-table.txt").unwrap();
     let lines: Vec<&str> = expected.lines().collect();
-    // NC10 added `Random.pcg64_from_os`; NC11 added the 16 functions of TensorIO that read, write or map a file;
+    // NC10 added `Random.pcg64_from_os`; NC11 added the TensorIO functions that read, write or map a file
+    // (16 originally, unified to 12 by GA20);
     // NC12 added the 9 functions of Blas and Lapack, which call the `extern` functions that std declares; M12 added
     // Gpu.surface, Gpu.resize and Gpu.present; E27 added File.stdin, File.stdout and File.stderr (stdio);
     // E22 added `Net.read_into`, `Net.write_slice`, `Net.set_nodelay`, and `Net.nodelay`;
@@ -329,7 +330,7 @@ fn std_table_file_lists_the_88_functions() {
     // `Net.read_into_ctx`, `Net.recv_from_ctx`, `Net.set_keepalive`, `Net.with_listener_with`,
     // `Net.write_ctx`, and `Net.write_slice_ctx`; E23 added the 2 vectored TCP writers and 22
     // Unix domain socket operations; E26 added `Net.send_file` and `Net.send_file_unix`.
-    assert_eq!(lines.len(), 162);
+    assert_eq!(lines.len(), 158);
     let derived: Vec<String> = corpus_table()
         .into_iter()
         .map(|(name, set)| {

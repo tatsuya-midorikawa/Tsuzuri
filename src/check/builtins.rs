@@ -4176,7 +4176,7 @@ impl Builtin {
     }
 
     /// Whether a reached reference to this builtin needs the Objective-C runtime: the functions of
-    /// `is_objc`, `ObjC.with_autorelease_pool` (M10) and the readers of a caught exception (M05),
+    /// `is_objc`, `ObjC.pool` (M10) and the readers of a caught exception (M05),
     /// which are ordinary function values.
     pub(crate) fn needs_objc_runtime(self) -> bool {
         self.is_objc()

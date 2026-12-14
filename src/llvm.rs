@@ -5742,7 +5742,7 @@ struct Globals {
     spawns: bool,
     /// Code of this native program can run on a tzroutine of the scheduler: it spawns, or it
     /// calls `Parallel.*`, whose chunks run on helper tzroutines (the `spawning` of `emit`).
-    /// `ObjC.with_autorelease_pool` keeps the thread only then (M10 D1).
+    /// `ObjC.pool` keeps the thread only then (M10 D1).
     scheduler: bool,
     /// The program can start a tzroutine or wait for a `Channel` (`waits`, TZ03).
     waits: bool,
@@ -8773,7 +8773,7 @@ pub fn uses_main_thread(module: &CheckedModule) -> bool {
     })
 }
 
-/// M10: whether the program reaches `ObjC.with_autorelease_pool`.
+/// M10: whether the program reaches `ObjC.pool`.
 pub fn uses_autorelease_pool(module: &CheckedModule) -> bool {
     fn mentions(expression: &TypedExpr) -> bool {
         matches!(
@@ -8789,7 +8789,7 @@ pub fn uses_autorelease_pool(module: &CheckedModule) -> bool {
     })
 }
 
-/// M23: whether the program makes a weak reference (`ObjC.weak`, `ObjC.copy_weak`) in a user
+/// M23: whether the program makes a weak reference (`ObjC.weak`, `ObjC.dup_weak`) in a user
 /// function or in a function that the program reaches.
 pub fn uses_weak_references(module: &CheckedModule) -> bool {
     fn mentions(expression: &TypedExpr) -> bool {

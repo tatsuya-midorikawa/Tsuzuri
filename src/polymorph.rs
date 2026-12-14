@@ -2873,7 +2873,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the byte primitives are private to the standard TensorCodec module; use its API instead (TensorCodec.to_raw, TensorCodec.of_raw, TensorCodec.encode_npy, ...)",
+                "the byte primitives are private to the standard TensorCodec module; use its API instead (TensorCodec.to_raw, TensorCodec.of_raw, TensorCodec.encode, ...)",
                 span,
             ));
         }
@@ -2884,7 +2884,7 @@ impl Checker<'_> {
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "the mapping primitives are private to the standard TensorIO module; map a file with TensorIO.mmap_npy or TensorIO.with_mmap_npy",
+                "the mapping primitives are private to the standard TensorIO module; map a file with TensorIO.mmap or TensorIO.with_mmap",
                 span,
             ));
         }

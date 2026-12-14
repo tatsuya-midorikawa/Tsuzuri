@@ -1,5 +1,5 @@
 /// A map that many tzroutines read and update at once (Go's `sync.Map`, TZ06 Phase 3): a `HashMap`
-/// behind a `RwMutex`. Reads (`load`, `with_value`, `length`, `for_each`) share the lock; `store`,
+/// behind a `RwMutex`. Reads (`load`, `with_value`, `len`, `each`) share the lock; `store`,
 /// `load_or_store` and `delete` take it alone. Share it with `Arc<SyncMap<K, V>>`. It is not Copy and
 /// no function value can capture it.
 record SyncMap<'k, 'v> { inner: RwMutex<HashMap<'k, 'v>> }

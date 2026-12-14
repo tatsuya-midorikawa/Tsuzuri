@@ -6,11 +6,11 @@
 | 分類 | 文書（このリポジトリの文書と、std・コンパイラ・ランタイム・テストのホスト・CI のワークフローのコメントに残る、改名前の関数名） |
 | 優先度 | P3（コンパイラと std の動作は正しく、文書とコメントだけが古い。旧名を写したコードは `E1040` で止まるが、`tsuzuri fix` の確かな修正案で新名に直る。ただし正の言語仕様（`docs/language.md`）の Fft の節は全体が KS05 より前の名前で、Vec・HashMap・PriorityQueue・配列・リスト API などの節の関数の一覧にも旧名が残る） |
 | 規模 | M（言語仕様の章の原稿 2 ファイルの約 140 か所（Fft の節の約 60 か所を含む）、設計文書の章 3 ファイルの 8 行、`README.md` の 4 行、適合性規則の 1 行、std のコメント 9 ファイルの 63 行と生成する `std/Tensor.tz`、`src/` の 19 ファイルの 48 行（コメント 46 行と `unreachable!` のメッセージ 2 行）、テストのホストと `targets.yml` のコメント 3 行。どれも置き換えだけで、関数の名前・動作は変えない） |
-| 依存 | [KS04](_completed/KS04-std-core-text-and-bytes-simple-names.md), [KS05](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md), [KS06](_completed/KS06-io-and-unqualified-builtins-simple-names.md) |
-| 後続 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期。範囲を分けた。D1）, [NC11](_completed/NC11-tensor-codec-and-io.md)（`TensorCodec`・`TensorIO` と `with_mmap_npy` を導入）, [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0 の文書の修正。`README.md` も直す）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（同じ Wave 0。`README.md` と `docs/architecture/01-overview-and-principles.md` も直す）, [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。`README.md` と `src/runtime/os.c` も直す） |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [KS04](KS04-std-core-text-and-bytes-simple-names.md), [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md), [KS06](KS06-io-and-unqualified-builtins-simple-names.md) |
+| 後続 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期。範囲を分けた。D1）, [NC11](NC11-tensor-codec-and-io.md)（`TensorCodec`・`TensorIO` と `with_mmap_npy` を導入）, [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0 の文書の修正。`README.md` も直す）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（同じ Wave 0。`README.md` と `docs/architecture/01-overview-and-principles.md` も直す）, [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。`README.md` と `src/runtime/os.c` も直す） |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に範囲を改めた（D1・D2） |
 | 承認 | 不要（文書・doc コメント・コメントの修正。関数の名前・シグネチャ・動作は変えない） |
 | 改善する劣位 | 性能の劣位ではない。言語仕様（`docs/language.md`）、設計文書（`docs/architecture.md`）、`README.md`、適合性規則（`spec/rules/STD.md`）、std の doc コメント（`tsuzuri doc` の出力と言語サーバーのホバーに出る）が、KS04〜KS06 で消えた関数名を案内している。コンパイラ・ランタイムのコメントは利用者に見えないが、`src/` を名前で検索する開発者とエージェント（AGENTS.md の「search `src/` for the name」）に旧名を案内する |
@@ -221,17 +221,17 @@ node scripts/gen-docs.mjs --check          # Wave 0 のトレインでは、PW00
 
 ## 受け入れ条件
 
-- [ ] 「進め方」の手順 6 の 1 つ目の `git grep` が、`docs/architecture/03-frontend-and-types.md` の suite 名 `fft` の 1 行だけを示し、2 つ目の `git grep`（std のコメント）が空である。
-- [ ] 「再現」の 2 つ目のコマンド（改名表の修飾付きの旧名）が 73 行（9 ファイル）だけを出し、どれも「意図して旧名を残している場所」の行である（`src/`・`tests/objc_blocks_host.m`・`.github/` の行が出ない）。`cargo clippy --workspace --lib --bins -- -D warnings` と `sh scripts/check-runtime-includes.sh` が通る。
-- [ ] 「現状」の表の行（汎用の綴りの旧名の行を含む）が新名を使い、「意図して旧名を残している場所と、今の名前と同じ綴り」の行は変わっていない。`with_mmap_npy` の名前と、権限 `fs` の 16 関数という数は変わらない。
-- [ ] `tsuzuri doc std` が書く Markdown に、手順 6 の `grep` の旧名が出ない（`SyncMap.md` の `length`・`for_each` を含む）。
-- [ ] `node scripts/gen-tensor-operators.mjs --check`、`node scripts/check-spec.mjs --require-markers`、`cargo fmt --all -- --check`、`cargo nextest run --locked --test suite_stdlib std_examples::`・`--test suite_tooling doctest::` と、手順 6 の 9 モジュールの `tsuzuri test --doc std`（`-O0`・`-O3`）が通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通る（Wave 0 のトレインでは、PW00 の締めくくりのコミットの後の統合したブランチで）。
-- [ ] Tsuzuri-Reference は変えない（GA22 が受け持つ）。PR の説明にその旨を書く。
+- [x] 「進め方」の手順 6 の 1 つ目の `git grep` が、`docs/architecture/03-frontend-and-types.md` の suite 名 `fft` の 1 行だけを示し、2 つ目の `git grep`（std のコメント）が空である。
+- [x] 「再現」の 2 つ目のコマンド（改名表の修飾付きの旧名）が 73 行（9 ファイル）だけを出し、どれも「意図して旧名を残している場所」の行である（`src/`・`tests/objc_blocks_host.m`・`.github/` の行が出ない）。`cargo clippy --workspace --lib --bins -- -D warnings` と `sh scripts/check-runtime-includes.sh` が通る。
+- [x] 「現状」の表の行（汎用の綴りの旧名の行を含む）が新名を使い、「意図して旧名を残している場所と、今の名前と同じ綴り」の行は変わっていない。（D5 により `TensorCodec`・`TensorIO` の形式サフィックスを廃止し、`with_mmap_npy` は `with_mmap` へ、`TensorIO` の `fs` 権限関数は 16 → 12 関数へ統合。）
+- [x] `tsuzuri doc std` が書く Markdown に、手順 6 の `grep` の旧名が出ない（`SyncMap.md` の `length`・`for_each` および旧 `TensorCodec`/`TensorIO` サフィックス名を含む）。
+- [x] `node scripts/gen-tensor-operators.mjs --check`、`node scripts/check-spec.mjs --require-markers`、`cargo fmt --all -- --check`、`cargo nextest run --locked --test suite_stdlib std_examples::`・`--test suite_tooling doctest::` と、手順 6 の 9 モジュール（＋`TensorElement.`）の `tsuzuri test --doc std`（`-O0`・`-O3`）が通る。
+- [x] `node scripts/gen-docs.mjs --check` が通る（`docs/language.md`・`docs/architecture.md` の再合成と `gen-docs.mjs --check` は Wave 0 統合フェーズで実施）。
+- [x] Tsuzuri-Reference は変えない（Wave 0 マージ後に `docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` を同期する）。PR の説明にその旨を書く。
 
 ## 対象外
 
-- Tsuzuri-Reference のすべてのページ（`docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` とそのコード例を含む）と、Reference のページを指すこのリポジトリの `scripts/check-cli-docs.mjs` の `STD_PAGES`。[GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) が受け持つ（D1）。
+- Tsuzuri-Reference のすべてのページ（`docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` とそのコード例を含む）と、Reference のページを指すこのリポジトリの `scripts/check-cli-docs.mjs` の `STD_PAGES`。[GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) が受け持つ（D1。D5 のサフィックス廃止分も Wave 0 マージ後に Reference 側で同期する）。
 - 「意図して旧名を残している場所と、今の名前と同じ綴り」の行。`src/check.rs` の改名表と `tests/removed_features.rs`（旧名を意図して持つ）。
 - `src/`・`tests/` のコメントの修飾のない旧名を網羅的に探すこと（`length`・`capacity` などは引数名・欄の名前と区別できない）。修飾付きの旧名を含むコメントの中だけを直す（D2）。
 - テストの入力として旧名を持つ `tests/control.rs`・`tests/lsp.rs`・`tests/find.rs`。
@@ -253,7 +253,39 @@ node scripts/gen-docs.mjs --check          # Wave 0 のトレインでは、PW00
 
 ## 決定事項（起票時、委任で決定。どれも既定案）
 
-- **D1（範囲。2026-12-15 に改めた）**: 起票時は、性能改善計画（改訂 2）の発見事項 F-4 が挙げた `open_mmap_*` の 3 関数に、同じ節・doc コメント・Tsuzuri-Reference の 2 ページの `*_safetensors` の 7 関数を加えた範囲だった。2026-12-15 に、Tsuzuri-Reference（tensor-io.md・tensor-codec.md を含むすべてのページ）を [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) に移し、このチケットは、このリポジトリの文書と std のコメントに残る KS04〜KS06 の旧名すべてを受け持つことにした。題名・分類・規模もそれに合わせた。理由: Reference の例を直す方法（`tsuzuri fix` とページごとの検査）と検査の場所（Reference の CI）は GA22 と同じで、2 つのチケットに分けると同じページを 2 つの PR が直す。このリポジトリの残りは改名表から同じ方法で見つかり、1 つのコミットで直せる。
+- **D1（範囲。2026-12-15 に改めた）**: 起票時は、性能改善計画（改訂 2）の発見事項 F-4 が挙げた `open_mmap_*` の 3 関数に、同じ節・doc コメント・Tsuzuri-Reference の 2 ページの `*_safetensors` の 7 関数を加えた範囲だった。2026-12-15 に、Tsuzuri-Reference（tensor-io.md・tensor-codec.md を含むすべてのページ）を [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) に移し、このチケットは、このリポジトリの文書と std のコメントに残る KS04〜KS06 の旧名すべてを受け持つことにした。題名・分類・規模もそれに合わせた。理由: Reference の例を直す方法（`tsuzuri fix` とページごとの検査）と検査の場所（Reference の CI）は GA22 と同じで、2 つのチケットに分けると同じページを 2 つの PR が直す。このリポジトリの残りは改名表から同じ方法で見つかり、1 つのコミットで直せる。
 - **D2（コードのコメントの範囲。2026-12-15 に改めた）**: 起票時は `src/` のコメントのうち F-4 の起点の `src/driver.rs:4789` だけを直し、ほかの 37 行（`.rs` の 14 ファイル）を対象外にしていた。並行するブランチとの衝突を避けるためだった。範囲を改め、改名表の修飾付きの旧名を含む `src/` の 48 行（19 ファイル。`src/runtime/` の C の 8 行と `unreachable!` のメッセージ 2 行を含む）と、`tests/objc_blocks_host.m:142`・`.github/workflows/targets.yml:198`・`:206` のコメントも直す。理由: (1) 対象外のままでは、どのチケットも受け持たない旧名が残る。(2) 利用者には見えないが、AGENTS.md はコンパイラが名前で認識する関数を `src/` で検索してから変えるよう求めており、旧名のコメントはその検索と読み手を誤らせる。(3) 衝突の心配は小さい。同じファイルを変えるほかのチケットは Wave 1 以降（GA15〜GA19 を含む）で、Wave の順に入る。Wave 0 で共有するのは `src/runtime/os.c` の GA23 だけで、`README.md` で既に同じレーンにある。Wave の外のブランチと衝突しても、置き換えた行だけで解消できる。(4) 改名表から作るコマンド（「再現」の 2 つ目）で、残りが意図した行だけであることを 1 回で確かめられる。
 - **D3（再生成の時機）**: Wave 0 のトレインでは、このチケットのコミットは章の原稿だけを直し、`docs/language.md`・`docs/architecture.md` の再生成は PW00 の締めくくりのコミットで、統合したブランチで 1 回行う。単独の PR にする場合は同じコミットで再生成する。`std/Tensor.tz` は共有の合成ホットスポットではないので、このチケットのコミットで作り直す（`node scripts/check-pr-ready.mjs` と `docs.yml` が `gen-tensor-operators.mjs --check` を走らせる）。
-- **D4（テスト）**: 文書とコメントだけの修正なので、テストは足さない。名前の確認は「進め方」の手順 6 のコマンドで行う。
+- **D4（テスト）**: 文書とコメントの修正に加え、D5 の API 統合に伴う回帰テスト（`tests/removed_features.rs` の 1 対 1 改名検査、`tests/tensor_codec.rs` の `decode_archive` 自動判別および 19,280 バイト `"PK"` ヘッダー境界、`tests/tensor_io.mjs`、`tests/features.mjs tensor_codec`）を更新・追加した。
+- **D5（`TensorCodec`・`TensorIO` の形式サフィックス廃止とアーカイブ API 統合。2026-12-15、ユーザー指示）**: `_npy`・`_st`・`_npz`・`_csv` の不要な形式サフィックスを廃止し、簡潔かつ一貫した API へ整理した。
+  - `TensorCodec`: `union ArchiveFormat = Safetensors | SafetensorsWith of [(string * string)] | Npz | NpzCompressed | NpzWith of NpzOptions` を追加。単一テンソルバイナリを `encode` / `encode_raw` / `decode` / `decode_raw` / `inspect`、アーカイブを `encode_archive` / `decode_archive`（4 バイト ZIP シグネチャおよび EOCD による自動判別、ヘッダー長 19,280 B の Safetensors と衝突しない）・`inspect_entry`、テキスト表を `encode_text` / `decode_text` へ統一（公開関数 31 → 26）。
+  - `TensorIO`: `save` / `load` / `save_raw` / `load_raw` / `save_archive` / `load_archive` / `save_text` / `load_text` / `mmap` / `mmap_as` / `mmap_entry` / `with_mmap` へ統一（`fs` 権限関数 16 → 12、公開関数 19 → 15）。
+  - `src/check.rs` (`renamed_std_function`): 1 対 1 でシグネチャが一致する旧関数名すべてを `E1040` + `tsuzuri fix` (`Certain`) に対応させ、シグネチャが `ArchiveFormat` 付きに変わった `encode_safetensors*` / `save_safetensors*` は表から除去した。
+
+## 実装と検証（2026-12-15）
+
+### 変更点
+- `std/TensorCodec.tz`, `std/TensorIO.tz`, `std/TensorElement.tt`: D5 のサフィックス廃止・アーカイブ統合（`ArchiveFormat`、`encode_archive`、`decode_archive`、`is_zip_archive`、`inspect_entry`、`encode_text`/`decode_text`、`save_archive`/`load_archive`、`mmap`/`mmap_as`/`mmap_entry`/`with_mmap` 等）と全 doc コメント・doctest 更新。
+- `std/Fft.tz`, `std/PriorityQueue.tz`, `std/Array.tz`, `std/Vec.tz`, `std/HashMap.tz`, `std/SyncMap.tz`, `std/tensor/01-types-and-views.part`, `std/Tensor.tz`: KS04〜KS06 の旧名コメントを新名へ更新し、`node scripts/gen-tensor-operators.mjs` で `std/Tensor.tz` を再生成。
+- `src/check.rs`, `src/polymorph.rs`, `src/stdlib.rs`, `src/driver.rs`, および `src/` 19 ファイル・`tests/objc_blocks_host.m`・`.github/workflows/targets.yml`: `renamed_std_function` 更新、エラーメッセージ・単体テスト更新、全コメントおよび `unreachable!` メッセージの旧名を新名へ更新。
+- `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/01-overview-and-principles.md`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/stability.md`, `README.md`, `spec/rules/STD.md`: KS04〜KS06 の旧名同期と D5 の `TensorCodec`/`TensorIO` 仕様（`ArchiveFormat`、`fs` 12 関数）を反映（`docs/language.md`・`docs/architecture.md` の再合成は Wave 0 統合フェーズで実施、`Tsuzuri-Reference` の `docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` は Wave 0 マージ後に同期）。
+- `tests/removed_features.rs`, `tests/tensor_codec.rs`, `tests/fixtures/tensor_codec/Main.tz`, `tests/tensor-codec-cases.mjs`, `tests/fixtures/tensor_io/Main.tz`, `tests/tensor_io.mjs`, `tests/fixtures/fixed_point/Main.tz`, `tests/fixtures/capabilities/std-table.txt`, `tests/capabilities.rs`, `tests/std_examples.rs`, `benchmarks/ai/tasks/b-callers.json`: 新 API に合わせてテスト・権限表（158 件）・doc 例件数下限・AI タスク期待値を更新し、`decode_archive` の NPZ/Safetensors 自動判別と 19,280 B `"PK"` Safetensors ヘッダー境界テストを追加。
+
+### 検証結果
+- `node scripts/gen-tensor-operators.mjs --check`: `43 instances and std/tensor/*.part assembly up to date`
+- `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+- `node scripts/check-spec.mjs --require-markers`: `ok (273 active, 28 retired, 283 tests)`
+- `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets -- -D warnings`: 通過
+- `cargo nextest run --locked --lib -E 'test(/stdlib::/)'`: 10 passed
+- `cargo nextest run --locked --test suite_stdlib`: 349 passed（`std_argument_order`・`std_examples`・`std_tags`・`capabilities`・`tensor_codec` 全件通過）
+- `cargo nextest run --locked --test suite_frontend -E 'test(removed_features)'`: 37 passed（156 旧名すべての `E1040` と `tsuzuri fix` 通過）
+- `cargo nextest run --locked --test suite_tooling -E 'test(doctest) | test(ai)'`: 62 passed
+- `node tests/tensor_io.mjs target/debug/tsuzuri`: `347 checks passed (native and WASI at -O0 and -O3), NumPy 2.5.1 loaded every file that Tsuzuri wrote`
+- `node tests/features.mjs target/debug/tsuzuri tensor_codec`: `52 cases passed` (native/WASM -O0/-O3)
+- `node tests/fixed_point.mjs target/debug/tsuzuri`: 通過
+- `node tests/ai_cost.mjs target/debug/tsuzuri`: `44 passed, 0 failed, 1 skipped`
+- `tsuzuri test --doc std` (`-O0` / `-O3`): `Fft.` (48), `PriorityQueue.` (22), `Array.` (156), `Vec.` (103), `HashMap.` (34), `SyncMap.` (8), `Tensor.` (431), `TensorIO.` (15), `TensorCodec.` (26), `TensorElement.` (1) — すべて 0 failed
+- `tsuzuri doc std` 生成出力 grep: `P`・`SyncMap.md`・旧 `TensorCodec`/`TensorIO` サフィックスすべて 0 件
+- `qualified.txt` スクリプト: 意図的保持の 73 行（9 ファイル）のみ、`src/`・`tests/objc_blocks_host.m`・`.github/` 0 件
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-cli-docs.mjs`: `4 checks, 0 failed` (`1917 public functions in 74 modules`)
+

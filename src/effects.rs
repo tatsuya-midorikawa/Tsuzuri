@@ -326,7 +326,7 @@ const VALUE_CALL: usize = 18;
 
 /// What an edge to a function carries to the function that refers to it (W19, M09). The edge of a
 /// function value that goes straight to `Routine.with_locked_thread` (or to
-/// `ObjC.with_autorelease_pool`, which keeps the thread too; M10) does not carry `pinned`: the
+/// `ObjC.pool`, which keeps the thread too; M10) does not carry `pinned`: the
 /// thread is fixed there, but it is whichever thread the tzroutine runs on, so `main_thread` goes
 /// on. The edge of one that goes to a callback `extern`, to `FnPtr.of` or to `MainThread.post`
 /// carries neither: the thread is fixed, and it is the main thread or the wrapper checks that it
@@ -341,7 +341,7 @@ enum Boundary {
     /// Anywhere else: the function's effects are those of whoever refers to it.
     #[default]
     None,
-    /// `Routine.with_locked_thread`, `ObjC.with_autorelease_pool`: some one thread.
+    /// `Routine.with_locked_thread`, `ObjC.pool`: some one thread.
     Locked,
     /// A callback `extern`, `FnPtr.of`, `MainThread.post` or `MainThread.after`: one thread, and
     /// the main thread where the function needs it.
@@ -921,7 +921,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             facts(Some(Effect::Extern), true, false, false, false, false, None)
         }
         // M23: a weak reference is a heap box that libobjc registers; making one allocates it.
-        // M04: `ObjC.block` and `ObjC.copy_block` call `_Block_copy` on the heap (`extern` + `alloc`).
+        // M04: `ObjC.block` and `ObjC.dup_block` call `_Block_copy` on the heap (`extern` + `alloc`).
         ObjcWeak | ObjcCopyWeak | ObjcBlock | ObjcCopyBlock => {
             facts(Some(Effect::Extern), true, true, false, false, false, None)
         }
@@ -3051,7 +3051,7 @@ fn posted_argument_mask(builtin: Builtin, arg_count: usize) -> u64 {
 }
 
 /// W19, M09: which boundary the positions of `pinning_argument_mask` of `callee` are.
-/// `Routine.with_locked_thread` and `ObjC.with_autorelease_pool` fix the thread without saying
+/// `Routine.with_locked_thread` and `ObjC.pool` fix the thread without saying
 /// which one it is.
 fn boundary_of(module: &CheckedModule, mut callee: &TypedExpr) -> Boundary {
     while let TypedExprKind::Cast(inner)

@@ -1804,7 +1804,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// `Bytes.push_*` (C16): appends the `W` bytes of the word to the `Vec<ubyte>` in place. With room for them
-    /// (`length + W <= capacity`, which `Vec.with_capacity` of the final size gives every push) this is one
+    /// (`length + W <= capacity`, which `Vec.with_cap` of the final size gives every push) this is one
     /// comparison, one unaligned store of the word and one store of the length; only otherwise does the buffer grow
     /// first, by the rule of `Vec.extend_slice`. A length past `i64::MAX` exceeds every capacity, and the growth traps
     /// on it. As for `Bytes.store_*`, every target is little-endian, so only a big-endian word goes through

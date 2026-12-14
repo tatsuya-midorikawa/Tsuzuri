@@ -464,7 +464,7 @@ fn suggestion(
     {
         // `Parallel.map_ref` gives its callback a `ref` parameter, where the read callback of `Array.map` sees a value:
         // the unchanged body of a lambda may then not check (`\row -> row` would return `ref [i64]`). Only a function
-        // whose parameter is already a shared reference (`Array.length`, `String.len`) keeps its type; for any
+        // whose parameter is already a shared reference (`Array.len`, `String.len`) keeps its type; for any
         // other callback nothing is suggested.
         if !arguments.first().is_some_and(reads_by_reference) {
             return None;

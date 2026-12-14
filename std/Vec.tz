@@ -1004,7 +1004,7 @@ def bsearchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values -> search
 /// ```
 def bsearch :: Ord<'a> => own 'a -> ref Vec<'a> -> i64 = \item values -> bsearchr (ref item) values
 
-/// Like `binary_search_with`, but `comparison` borrows the elements and `item`, so they need not be `Copy`.
+/// Like `bsearch_with`, but `comparison` borrows the elements and `item`, so they need not be `Copy`.
 ///
 /// @complexity O(log n)
 /// @see Vec.bsearch_with
@@ -1029,7 +1029,7 @@ def bsearch_withr :: ref 'a -> own (ref 'a -> ref 'a -> i64) -> ref Vec<'a> -> i
 def bsearch_with :: Copy<'a> => own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64 = \item comparison values ->
     bsearch_range 0 (Vec.len values) item comparison values
 
-/// Searches `count` elements from `index` on, like `binary_search_with`; the result counts from the start of the `Vec`.
+/// Searches `count` elements from `index` on, like `bsearch_with`; the result counts from the start of the `Vec`.
 ///
 /// @complexity O(log n)
 ///
