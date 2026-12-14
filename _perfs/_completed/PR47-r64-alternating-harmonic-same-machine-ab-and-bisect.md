@@ -6,11 +6,11 @@
 | 分類 | 実行速度（退行の確認。退行なら修正） |
 | 優先度 | P1（Wave 2 の PR50 が前提にする結論と値を決める。退行が実在するかを、同じ計測機での比較で先に確かめる） |
 | 規模 | S |
-| 依存 | [D16](../_features/_completed/D16-rational-primitives.md) |
-| 後続 | [PR50](PR50-rational-exact-overflow-fast-path.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PR04](_completed/PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
-| 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [D16](../../_features/_completed/D16-rational-primitives.md) |
+| 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md), [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
+| 親 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に題名と前提を改めた（D5）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（退行の確認と、退行なら D16 完了時の性能に戻す修正。原因が生成コードの変化でも、意味は変えない。原因が意図した変更の副作用なら決定事項に記録して判断を仰ぐ） |
 | 改善する劣位 | `benchmarks/run-rational.mjs` の `rational_mixed_accum`（`r64` の交互調和累積、10^6 回）は、HEAD の再計測で 31.65 ms（Apple M1 Max、高負荷下）、公開値で 31.284 ms（`benchmarks/results.md:326`）である。D16 完了時の記録 20.204 ms（`_features/_completed/D16-rational-primitives.md:201`）は別の計測機（Windows x86-64、AMD Ryzen AI 7 PRO 350、Clang 22.1.8）の値で、同じ計測機での比較はまだない。この差が退行かどうかは分かっていない（「現状と計測」） |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: `r64` の交互調和累積が D16 完了時から遅くなったかを、同じ計測機で D16 完了時のコミット `22578530` と HEAD を比べて確かめる。遅くなっていれば、`git bisect` で原因のコミットと仕組みを特定し、D16 完了時の性能に戻す。遅くなっていなければ、その結論と PR50 に渡す値を決定事項に記録する。
-- Wave の位置づけ: このチケットは Wave 0（親 [PW00](PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。実装は Wave ごとに進め、各 Wave を 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめる。PR には子チケットごとに 1 つの自己完結したコミットを置き、最後に親の締めくくりのコミットを置く。依存（D16）は done なので、`node scripts/repo-kb.mjs train` の最初の計画で候補になる（優先度 P1）。Wave 1 の子チケットは PW00 に依存するので、PW00 が閉じるまで選ばれない。PR50（Wave 2）は、このチケットの結論と値を使う。
+- Wave の位置づけ: このチケットは Wave 0（親 [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。実装は Wave ごとに進め、各 Wave を 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめる。PR には子チケットごとに 1 つの自己完結したコミットを置き、最後に親の締めくくりのコミットを置く。依存（D16）は done なので、`node scripts/repo-kb.mjs train` の最初の計画で候補になる（優先度 P1）。Wave 1 の子チケットは PW00 に依存するので、PW00 が閉じるまで選ばれない。PR50（Wave 2）は、このチケットの結論と値を使う。
 - 最初に読む: ① 本チケットの「現状と計測」（20.204 ms と 31.65 ms は計測機が違う） ② `benchmarks/run-rational.mjs:121-136`（ワークロード） ③ `src/llvm.rs:4883-5039`（高速経路の補助関数 `emit_rational_fast_helper`） ④ `src/runtime/numeric.c:3492-3589`（遅い経路 `tz_rat64_op`）。
 - 最初にすること: 実装手順 1・2 の、同じ計測機での A/B。bisect は、その結果で退行が確かめられてから行う。
 - 完了の見分け方: (a) 退行があった場合: 原因のコミットと仕組みが記録され、修正後の値が同じ計測機の `22578530` の値から 5% 以内に戻っている。(b) 退行がなかった場合: 「M1 Max では退行なし（同じ計測機の比で判断）」と、PR50 に渡す M1 Max での値（中央値・最小・最大、計測機、コミット、コンパイラと clang の版）が決定事項に記録されている。x86-64 の A/B をしていなければ、x86-64 での有無は未確認と書いてある。
@@ -193,13 +193,13 @@ export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
 
 ## 受け入れ条件
 
-- [ ] 同じ計測機（Apple M1 Max）で `22578530` と HEAD を交互に計測した結果（3 試行の中央値・最小・最大・比、計測の前後の `uptime`、`clang --version`）が記録されている。
-- [ ] 結論が決定事項に記録されている。(a) 退行の場合: 原因のコミット・仕組み・修正があり、修正後の中央値が同じ計測機の `22578530` の値から 5% 以内である。(b) 退行なしの場合: 「M1 Max では退行なし」を同じ計測機の比で示している。x86-64 の A/B をしていなければ「x86-64 での退行の有無は未確認（D16 の 20.204 ms は x86-64 の値）」と書いている。
-- [ ] 修正した場合、`rational_chain_6op` と `eager-euclid-gcd` が修正前より遅くなっていない（ノイズの範囲）。
-- [ ] `target/perf/PR47-before`・`-after` があり、`node benchmarks/metrics.mjs report` の表と、PR50 に渡す値（中央値・最小・最大、計測機、コミット、コンパイラと clang の版）が決定事項に記録されている。
-- [ ] `run-rational.mjs` に `rational_mixed_accum` の `f64` の変種がある（D3）。
-- [ ] 修正した場合、テスト計画のテストと T2 が通り、生成 IR が決定的である。
-- [ ] bisect のワークツリーを `git bisect reset` し、`target/scratch/PR47/` を削除した。
+- [x] 同じ計測機（Apple M1 Max）で `22578530` と HEAD を交互に計測した結果（3 試行の中央値・最小・最大・比、計測の前後の `uptime`、`clang --version`）が記録されている。
+- [x] 結論が決定事項に記録されている。(a) 退行の場合: 原因のコミット・仕組み・修正があり、修正後の中央値が同じ計測機の `22578530` の値から 5% 以内である。(b) 退行なしの場合: 「M1 Max では退行なし」を同じ計測機の比で示している。x86-64 の A/B をしていなければ「x86-64 での退行の有無は未確認（D16 の 20.204 ms は x86-64 の値）」と書いている。
+- [x] 修正した場合、`rational_chain_6op` と `eager-euclid-gcd` が修正前より遅くなっていない（ノイズの範囲）。（S1 により退行なしのため修正不要）
+- [x] `target/perf/PR47-before`・`-after` があり、`node benchmarks/metrics.mjs report` の表と、PR50 に渡す値（中央値・最小・最大、計測機、コミット、コンパイラと clang の版）が決定事項に記録されている。
+- [x] `run-rational.mjs` に `rational_mixed_accum` の `f64` の変種がある（D3）。
+- [x] 修正した場合、テスト計画のテストと T2 が通り、生成 IR が決定的である。（コンパイラ無変更・`run-rational.mjs` の `f64` 変種追加のみ検証済み）
+- [x] bisect のワークツリーを `git bisect reset` し、`target/scratch/PR47/` を削除した。
 
 ## 落とし穴
 
@@ -211,7 +211,7 @@ export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
 - `run-rational.mjs` は埋め込みの経路（`--emit object --no-cache`）を測る。修正がランタイムキャッシュやオブジェクトの選択に関わる場合は、実行ファイルの構成でも確かめる（設計 2）。
 - `numeric.c` を直す修正になった場合:
   - `numeric.ll` は生成物で、`src/runtime/generate.py` で作り直す（手で直さない）。`numeric.c` は D16 以降変わっていないので、原因である可能性は低い。
-  - 手順: [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）はこのチケットの時点ではマージされていないので、GA19 の起票時の調査で確かめた手順を使う。コミットされた `numeric.ll` の ident と同じ clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`）で、`generate.py:77` の正規化（`re.sub(r",\s*\n", "\n", text)`）だけを `,[ \t]*\n` に直した作業用の複製（`target/scratch/PR47/`）から作り直し、`generate.py` 自体は変えない。GA19 の調査では、こうすると変えていない部分の差分は ident の 1 行だけになる。GA19 がすでにマージされていれば、その手順（固定した clang の版と `--check`）を使う。
+  - 手順: [GA19](../../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）はこのチケットの時点ではマージされていないので、GA19 の起票時の調査で確かめた手順を使う。コミットされた `numeric.ll` の ident と同じ clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`）で、`generate.py:77` の正規化（`re.sub(r",\s*\n", "\n", text)`）だけを `,[ \t]*\n` に直した作業用の複製（`target/scratch/PR47/`）から作り直し、`generate.py` 自体は変えない。GA19 の調査では、こうすると変えていない部分の差分は ident の 1 行だけになる。GA19 がすでにマージされていれば、その手順（固定した clang の版と `--check`）を使う。
   - Apple clang 21 で作り直すと約 52,000 行が変わるので使わない。変えていない関数の本体が変わったら止める（PR04 の規律）。
   - `!N`・`#N` の最大値（起票時は 526・28）が変わったら、`math.ll` の `!N`・`#N` を同じ量だけずらす。`generate_math.py:46-50` が `math.ll` の番号を `numeric.ll` の最大値の次から振るので、ずらさないと、書式と `Math` を両方使うプログラムのモジュールで番号が重なる（`error: Metadata id is already used`）。GA19 のマージの前は `generate_math.py` を使わない（clang の版が合わないと `math.ll` の全体が変わる。GA19 の「現状」）。D15〜D17 の前例のとおり番号だけをずらし、`!N`・`#N` を伏せた `math.ll` の差分が 0 行であることと、`numeric.ll`＋`math.ll` を LLVM 21・22 の `llvm-as` が受理することを確かめる（PM25 の D4 の最後の項と実装手順 2）。変えていない関数の本体が変わる場合は止める。
   - 作り直した場合は、手順と結果を GA19（Wave 1）と、同じ `numeric.ll` を基準に作り直す PM25・PR50（Wave 2）に伝える。
@@ -230,3 +230,56 @@ export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
 - **D3（既定案）`f64` の変種**: `run-rational.mjs` に、`rational_mixed_accum` の同じループを `f64` で書いた変種を足す。厳密な有理数の計算ではない参考値なので、結果の表にその旨を書く（`_perfs/README.md` の「同じ仕事で比べる」）。
 - **D4（既定案。承認不要の判断の記録）**: 修正が既定の生成 IR を変える場合も、退行の前の生成に戻すもので、観測できる意味は変えない。PR13・PR17 の前例に倣い、承認不要とする。原因が意図した変更の副作用で、その変更を戻す必要がある場合は S2 として判断を仰ぐ。
 - **D5（既定案。2026-12-15、委任で決定）題名と前提**: 起票時の題名は、性能改善計画（改訂 2）の表現（20.204 ms から 31.65 ms への退行）を保っていた。比べた 2 つの値の計測機が違い（20.204 ms は Windows x86-64、31.65 ms と 31.284 ms は Apple M1 Max）、退行は確かめられていないので、題名を「同じ計測機の A/B で確かめ、退行なら特定して直す」に改めた。退行の有無は D1 の判定で決める。
+- **D6（結論・PR50 / PW00 への引き継ぎ値。2026-12-15 確定）**:
+  - **結論（D1 / D2 / S1）**: **M1 Max では退行なし（同じ計測機の比で判断）。x86-64 での退行の有無は未確認（D16 の 20.204 ms は Windows x86-64・AMD Ryzen AI 7 PRO 350・Clang 22.1.8 の値）**。
+  - **計測環境**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`、コンパイラ `origin/main` `7530e6af`（`7530e6af0fd64de56d3b79d29c14eb0a0544c28d`、`tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`）、`TSUZURI_CLANG=/usr/bin/clang`（`Apple clang version 21.0.0 (clang-2100.4.1.1)`）。
+  - **設計 1 同一計測機 A/B（A = D16 `22578530` vs B = `origin/main` `7530e6af`、Apple clang 21.0.0、3 試行 × 9 サンプル交互実行、チェックサム `1508954521`、`uptime` 開始前 `10.06 20.45 26.37` → 終了後 `9.90 20.24 26.26`）**:
+
+    | ワークロード / variant | 試行 | A: `22578530` 中央値 (最小..最大) | B: `7530e6af` 中央値 (最小..最大) | 比 `B / A` |
+    | --- | --- | ---: | ---: | ---: |
+    | `rational_mixed_accum` (`r64-lazy`) | Trial 1 | 31.141 ms (30.106..32.153) | 30.941 ms (30.648..31.532) | 0.9936× |
+    | `rational_mixed_accum` (`r64-lazy`) | Trial 2 | 30.895 ms (30.648..31.276) | 30.972 ms (30.573..31.381) | 1.0025× |
+    | `rational_mixed_accum` (`r64-lazy`) | Trial 3 | 30.923 ms (30.189..31.414) | 30.981 ms (30.260..31.506) | 1.0019× |
+    | `rational_mixed_accum` (`r64-lazy`) | 3 試行中央値 | **30.923 ms** | **30.972 ms** | **全 3 試行 ≤ 1.05（S1: 退行なし）** |
+    | `rational_mixed_accum` (`eager-euclid-gcd`) | 3 試行中央値 | 36.902 ms | 37.024 ms | 1.0041 / 0.9981 / 1.0066× |
+    | `rational_chain_6op` (`r64-lazy`) | 3 試行中央値 | 0.845 ms | 0.485 ms | 0.5767 / 0.5741 / 0.5689× |
+
+  - **設計 2 Clang 版の切り分け（同一コンパイラ `7530e6af`、`/usr/bin/clang` Apple clang 21.0.0 vs `/opt/homebrew/opt/llvm@22/bin/clang` Homebrew clang 22.1.8、3 試行 × 9 サンプル、`uptime` 開始前 `10.47 20.19 26.21` → 終了後 `10.11 19.95 26.09`）**:
+
+    | ワークロード / variant | Apple clang 21.0.0 中央値 | Homebrew clang 22.1.8 中央値 | 比 `clang22 / clang21`（3 試行） |
+    | --- | ---: | ---: | ---: |
+    | `rational_mixed_accum` (`r64-lazy`) | 30.916 ms | 29.617 ms | 0.9556 / 0.9602 / 0.9580× |
+    | `rational_mixed_accum` (`eager-euclid-gcd`) | 37.047 ms | 36.812 ms | 1.0024 / 0.9963 / 0.9900× |
+    | `rational_chain_6op` (`r64-lazy`) | 0.487 ms | 0.249 ms | 0.5157 / 0.5128 / 0.5042× |
+
+  - **PR50・PW00 引き継ぎ値（`target/perf/PR47-after`、`run-rational.mjs --samples 9`、`origin/main` `7530e6af`、`tsuzuri 2026.12.14+stable.1`、Apple clang 21.0.0 `/usr/bin/clang`、Apple M1 Max macOS arm64、`uptime` 開始前 `8.96 18.10 25.05` → 終了後 `8.81 17.77 24.85`）**:
+
+    | ワークロード | variant | 中央値 (ms) | 最小 (ms) | 最大 (ms) | 備考 |
+    | --- | --- | ---: | ---: | ---: | --- |
+    | `rational_chain_6op` (1,000,000) | `r64-lazy` | 0.487 | 0.469 | 0.517 | 遅延約分 `r64` |
+    | `rational_chain_6op` (1,000,000) | `eager-euclid-gcd` | 23.507 | 22.992 | 23.680 | 即時 Euclid GCD |
+    | `rational_chain_6op` (1,000,000) | `d64` | 144.463 | 143.643 | 145.889 | 十進浮動小数点参考値 |
+    | `rational_chain_6op` (1,000,000) | `f64` | 0.898 | 0.881 | 0.957 | 厳密有理数ではない参考値 |
+    | `rational_mixed_accum` (1,000,000) | `r64-lazy` | 30.635 | 29.811 | 31.166 | PR50 改善対象 |
+    | `rational_mixed_accum` (1,000,000) | `eager-euclid-gcd` | 37.023 | 36.614 | 37.477 | 即時 Euclid GCD |
+    | `rational_mixed_accum` (1,000,000) | `f64` | 0.997 | 0.966 | 1.006 | D3 追加: 厳密有理数ではない下限参考値 |
+    | `rational_format_parse` (100,000) | `r64-lazy` | 153.514 | 152.774 | 154.603 | 書式化＋パース |
+
+  - **`node benchmarks/metrics.mjs report target/perf/PR47-after --baseline target/perf/PR47-before`**（同一コンパイラ `7530e6af` で 2 回採取した再現確認）:
+
+    | 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+    | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+    | rational/rational_chain_6op (1000000) | tsuzuri | d64 | native | O3 | wall_time (ms) | 141.820 | 144.463 | 1.019 | 2.246 | 悪化 |
+    | rational/rational_chain_6op (1000000) | tsuzuri | eager-euclid-gcd | native | O3 | wall_time (ms) | 23.140 | 23.507 | 1.016 | 3.752 | 差なし |
+    | rational/rational_chain_6op (1000000) | tsuzuri | f64 | native | O3 | wall_time (ms) | 0.917 | 0.898 | 0.979 | 0.076 | 差なし |
+    | rational/rational_chain_6op (1000000) | tsuzuri | r64-lazy | native | O3 | wall_time (ms) | 0.624 | 0.487 | 0.781 | 0.072 | 改善 |
+    | rational/rational_format_parse (100000) | tsuzuri | r64-lazy | native | O3 | wall_time (ms) | 151.056 | 153.514 | 1.016 | 1.982 | 悪化 |
+    | rational/rational_mixed_accum (1000000) | tsuzuri | eager-euclid-gcd | native | O3 | wall_time (ms) | 36.499 | 37.023 | 1.014 | 1.158 | 差なし |
+    | rational/rational_mixed_accum (1000000) | tsuzuri | f64 | native | O3 | wall_time (ms) | 0.944 | 0.997 | 1.056 | 0.076 | 差なし |
+    | rational/rational_mixed_accum (1000000) | tsuzuri | r64-lazy | native | O3 | wall_time (ms) | 30.306 | 30.635 | 1.011 | 1.355 | 差なし |
+
+## 実装と検証（2026-12-15）
+
+- 同一計測機（Apple M1 Max・Apple clang 21.0.0）での 3 試行 × 9 サンプル交互 A/B により、D16 完了時 `22578530`（30.923 ms）と `origin/main` `7530e6af`（30.972 ms）の比が全 3 試行で 1.05 以下（0.9936× / 1.0025× / 1.0019×）であることを確認し、停止条件 S1・D2 に従い bisect およびコンパイラ修正を行わず完了とした。
+- `benchmarks/run-rational.mjs` に `rational_mixed_accum` の `f64` 参考変種（D3）を追加し、`target/perf/PR47-before`・`target/perf/PR47-after` を PX01 形式で記録した。`docs/benchmarks.md` への反映は共有ホットスポットのため PW00 締めくくりコミットで行う。
+- `target/scratch/PR47/` は削除済みであり、bisect は未実行のためワークツリーに bisect 状態は残っていない。言語仕様・内部表現・生成 IR は無変更のため `docs/language/*.md`・`docs/architecture/*.md`・`Tsuzuri-Reference` の更新は不要。
