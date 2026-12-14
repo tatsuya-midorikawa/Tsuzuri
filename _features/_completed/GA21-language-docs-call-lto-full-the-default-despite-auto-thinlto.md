@@ -6,11 +6,11 @@
 | 分類 | 文書（既定の記述の食い違い） |
 | 優先度 | P3（文書だけの食い違いで、ビルドの結果は変わらない。読み手が `--lto` の既定と、PB15 の統合が効く範囲と、ThinLTO のキャッシュの置き場所を取り違える） |
 | 規模 | S（章の原稿 2 ファイルの 4 か所、`README.md` の 1 行、Tsuzuri-Reference の 2 ページ（options.md の 1 行と、cli.md のビルドキャッシュの表の 1 行の修正と行の追加）。コードは変えない） |
-| 依存 | [PB43](../_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
-| 後続 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PB15](../_perfs/_completed/PB15-deduplicate-identical-generated-functions.md)（同一生成関数の統合）, [PB37](../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（ThinLTO のバケット）, [PB49](../_perfs/PB49-dominant-codegen-unit-deterministic-split.md)（ThinLTO のユニットの分け方だけを扱う。LTO の既定と自動 ThinLTO の条件は変えない）, [PB50](../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（後の Wave で Reference の同じキャッシュの表を直す）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の同期。Reference の PR の順序）, [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（同じ Wave 0 の文書の修正。`README.md` も直す） |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [PB43](../../_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
+| 後続 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PB15](../../_perfs/_completed/PB15-deduplicate-identical-generated-functions.md)（同一生成関数の統合）, [PB37](../../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（ThinLTO のバケット）, [PB49](../../_perfs/PB49-dominant-codegen-unit-deterministic-split.md)（ThinLTO のユニットの分け方だけを扱う。LTO の既定と自動 ThinLTO の条件は変えない）, [PB50](../../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（後の Wave で Reference の同じキャッシュの表を直す）, [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の同期。Reference の PR の順序）, [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（同じ Wave 0 の文書の修正。`README.md` も直す） |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に `README.md` と Reference のキャッシュの表を範囲に加えた（D1・D5） |
 | 承認 | 不要（文書を HEAD の動作に合わせる。既定の LTO モード、統合の条件、同梱ツールチェーンの扱いは変えない） |
 | 改善する劣位 | 性能の劣位ではない。言語仕様と `README.md` の CLI の表は `--lto` の既定を `full` とだけ書き、PB43 の自動 ThinLTO を書いていない。設計文書は同梱ランチャーも自動 ThinLTO の対象と書くが、HEAD は同梱ツールチェーンの Clang では自動で選ばない。Tsuzuri-Reference のビルドキャッシュの表は、ThinLTO の bitcode の unit（`units/`）と `thinlto/` を書いていない |
@@ -120,13 +120,13 @@ node scripts/check-cli-docs.mjs --only cli --bin <Tsuzuri>/target/debug/tsuzuri 
 
 ## 受け入れ条件
 
-- [ ] 言語仕様の章（`docs/language/01-overview-and-declarations.md`）が、`--lto` 未指定の既定（`full`、条件を満たす `-O2`・`-O3` は自動で `thin`）と、自動 ThinLTO の条件（native の実行ファイルと wasm32 の `--emit wasm`、剪定後の IR が 192 KiB 以上、`-g` なし、システムの LLVM Clang、ThinLTO 対応のリンカー、`full` のままの構成）と、同梱ツールチェーンの Clang では自動で選ばないことを書いている。
-- [ ] PB15 の 2 か所（言語仕様と設計文書）が、統合の条件を「`--lto thin` を明示しない」と書き、未指定のビルドが自動で `thin` になる場合も統合が済んでいることを書いている。
-- [ ] 設計文書の `docs/architecture/02-build-cache-and-platform.md` の自動 ThinLTO の対象に、同梱ランチャーが含まれていない。同梱ツールチェーン（`TSUZURI_CLANG` で `tsuzuri-clang` を指定した場合を含む）では自動で選ばないことと、明示の `--lto thin` は使えることが書かれ、除外の理由は書かれていない。
-- [ ] `README.md` の `--lto` の行の既定が、`--help` と同じ決まり方（自動 `thin` と、同梱ツールチェーンの Clang では `full`）を書いている。
-- [ ] 「進め方」の手順 6 の 4 つの `git grep` が空で、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（Wave 0 のトレインでは、PW00 の締めくくりのコミットの後の統合したブランチで）。
-- [ ] Tsuzuri-Reference の `docs/compiler/options.md:43` が同梱ツールチェーンの例外を書き、`docs/compiler/cli.md` の「ビルドキャッシュ機構」の表の `units/` の行が ThinLTO の bitcode の unit を書き、`thinlto/` の行（と既定案の `tools/`・`inputs/` の行）がある。Reference の `check-docs.mjs docs/compiler/options.md docs/compiler/cli.md` と `check-cli-docs.mjs --only cli` が通る。
-- [ ] コード（`src/`）と生成されるバイナリは変わらない（`git diff --stat` に `src/` がない）。
+- [x] 言語仕様の章（`docs/language/01-overview-and-declarations.md`）が、`--lto` 未指定の既定（`full`、条件を満たす `-O2`・`-O3` は自動で `thin`）と、自動 ThinLTO の条件（native の実行ファイルと wasm32 の `--emit wasm`、剪定後の IR が 192 KiB 以上、`-g` なし、システムの LLVM Clang、ThinLTO 対応のリンカー、`full` のままの構成）と、同梱ツールチェーンの Clang では自動で選ばないことを書いている。
+- [x] PB15 の 2 か所（言語仕様と設計文書）が、統合の条件を「`--lto thin` を明示しない」と書き、未指定のビルドが自動で `thin` になる場合も統合が済んでいることを書いている。
+- [x] 設計文書の `docs/architecture/02-build-cache-and-platform.md` の自動 ThinLTO の対象に、同梱ランチャーが含まれていない。同梱ツールチェーン（`TSUZURI_CLANG` で `tsuzuri-clang` を指定した場合を含む）では自動で選ばないことと、明示の `--lto thin` は使えることが書かれ、除外の理由は書かれていない。
+- [x] `README.md` の `--lto` の行の既定が、`--help` と同じ決まり方（自動 `thin` と、同梱ツールチェーンの Clang では `full`）を書いている。
+- [x] 「進め方」の手順 6 の 4 つの `git grep` が空で、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（`docs/language.md`・`docs/architecture.md` の再合成と `gen-docs.mjs --check` は Wave 0 統合フェーズで実施）。
+- [ ] Tsuzuri-Reference の `docs/compiler/options.md:43` が同梱ツールチェーンの例外を書き、`docs/compiler/cli.md` の「ビルドキャッシュ機構」の表の `units/` の行が ThinLTO の bitcode の unit を書き、`thinlto/` の行（と既定案の `tools/`・`inputs/` の行）がある。Reference の `check-docs.mjs docs/compiler/options.md docs/compiler/cli.md` と `check-cli-docs.mjs --only cli` が通る。（Wave 0 統合フェーズで GA22 Reference PR マージ後にスタックして作成）
+- [x] コード（`src/`）と生成されるバイナリは変わらない（`git diff --stat` に `src/` がない）。
 
 ## 対象外
 
@@ -156,3 +156,22 @@ node scripts/check-cli-docs.mjs --only cli --bin <Tsuzuri>/target/debug/tsuzuri 
 - **D3（テスト）**: 文書だけの修正なので、テストは足さない。統合と自動 ThinLTO の順序は、コードの読み（`src/driver.rs:4428-4431`・`:4644`・`:5517-5535`）で確かめた。
 - **D4（再生成の時機）**: Wave 0 のトレインでは、このチケットのコミットは章の原稿と `README.md` だけを直し、`docs/language.md`・`docs/architecture.md` の再生成は PW00 の締めくくりのコミットで、統合したブランチで 1 回行う。単独の PR にする場合は同じコミットで再生成する。
 - **D5（Reference のキャッシュの表。2026-12-15）**: `cli.md` の「ビルドキャッシュ機構」の表もこのチケットで直す。`units/` の行に ThinLTO の bitcode の unit を書き、`thinlto/` の行を足す。同じ表に欠けている `tools/`・`inputs/` の行も足す（既定案）。理由: ThinLTO のキャッシュの欠けは PB13 からのもので、PB43 で system clang の構成の既定の経路になった。後でこの表を直す PB50 は Wave 3 の要承認のチケットで、着手されないことがある。
+
+## 実装と検証（2026-12-15）
+
+### 変更点
+- `docs/language/01-overview-and-declarations.md`:
+  - `:59`: `--lto` 未指定時の既定動作（`full`、および `-O2`/`-O3`・`-g` なし・剪定後 IR ≥ 192 KiB・システム LLVM Clang・ThinLTO 対応リンカー時の自動 `thin`、例外構成、同梱ツールチェーン Clang は常に `full` で明示 `--lto thin` のみ使用可能）を記載。
+  - `:72`: PB15 同一生成関数統合の条件を「`--lto thin` を明示しないビルド（未指定ビルドが自動 `thin` になる場合も分割前に統合完了）」へ更新。
+- `docs/architecture/02-build-cache-and-platform.md`:
+  - `:20`: 自動 ThinLTO 対象から同梱ランチャーを除外し、`is_llvm_clang_tool()` 条件および同梱 `tsuzuri-clang` では自動選択されず明示 `--lto thin` のみ Distributed ThinLTO となる旨を記載（推測理由は非記載）。
+  - `:46`: PB15 の条件を `--lto thin` 非明示に更新し、`merges_generated_functions` が後段の自動 ThinLTO 判定より前に `options.lto == LtoMode::Full` を評価する順序を明記。
+- `README.md`:
+  - `:1027`: `--lto full|thin` の既定を `--help` と一致する自動 `thin`・同梱ツールチェーン Clang は常に `full` の説明へ更新。
+- `docs/language.md`・`docs/architecture.md` の再合成は Wave 0 統合フェーズで実施、`Tsuzuri-Reference`（`docs/compiler/options.md`, `docs/compiler/cli.md`）は GA22 Reference PR マージ後にスタックして更新。
+
+### 検証結果
+- 手順 6 の 4 つの `git grep` チェック: 4 件とも空（0 件一致）
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-cli-docs.mjs`: `check-cli-docs: 4 checks, 0 failed`
+- `src/` の変更なし（`git diff --stat` に `src/` なし）
+
