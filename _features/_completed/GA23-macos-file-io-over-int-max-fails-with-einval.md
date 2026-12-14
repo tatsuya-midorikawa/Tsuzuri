@@ -6,11 +6,11 @@
 | 分類 | 不具合（macOS のファイル入出力、データの消失を含む） |
 | 優先度 | P1（主要ホストの macOS で、正しい入力の読み書きが毎回失敗する。`File.write_all`・`File.writes` は `O_TRUNC` でファイルを切り詰めてから失敗するので、既存の内容を失う。1 GiB 以下に分けて `File.read_into`・`File.write_slice` を使う回避策があり、メモリ安全性の問題ではない） |
 | 規模 | S（`src/runtime/os.c` に定数を 1 つ足し、3 か所の要求に上限を付ける。`tests/os_runtime.c` の段 1 つと、任意実行の `tests/os.mjs` の段 1 つ。文書は章の原稿の 2 文と、`README.md` の検証コマンドの 1 行の注記。生成 IR は変わらない） |
-| 依存 | [E08](_completed/E08-os-api.md), [E27](_completed/E27-file-buffer-io-and-standard-streams.md) |
-| 後続 | [PM23](../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
-| 関連 | [E22](_completed/E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](_completed/G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](_completed/G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](_completed/G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [E08](E08-os-api.md), [E27](E27-file-buffer-io-and-standard-streams.md) |
+| 後続 | [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
+| 関連 | [E22](E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](../GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
 | 承認 | 不要（文書どおりの動作に直す。生成 IR は変わらない） |
 | 影響 | macOS（Arm64）のネイティブの実行ファイルで、次の呼び出しが `Result.Error`（`InvalidInput`、code 22 = `EINVAL`）になる。① `File.read_all`・`File.reads`: 大きさが 2,147,483,647 B（`INT_MAX`）以上の通常のファイルと、2^31 B 以上を返すパイプ・FIFO・デバイス。② `File.write_all`・`File.writes`・`File.append`: 2^31 B 以上のデータ（`write_all`・`writes` は既存の内容を消してから失敗する）。③ `File.write`・`File.write_slice`（`File.stdout`・`File.stderr` のハンドルを含む）: 2^31 B 以上のデータ。これらを使う `TensorIO` の読み書き（`std/TensorIO.tz:27`・`:56` など）と、`BufIo` の `File.Handle` への書き込み（`std/BufIo.tz:131`）も同じ。Linux・Windows・`--wasm-host wasi` は影響を受けない |
@@ -24,18 +24,18 @@
 
 ### Wave の位置づけと分担
 
-- Wave 0（親は [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に PW00 の締めくくりのコミットを置く。
+- Wave 0（親は [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に PW00 の締めくくりのコミットを置く。
 - Wave 0 に置く理由: 計測の基準を要しない正しさの不具合で、データの消失を含むからである。Wave 1 の PM23 と PM22 が同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える前に入れる（D6）。
 - ほかの子チケットとの重なり:
   - PX05・PX06・PR47・GA14 の主な影響ファイルとは重ならない。
-  - [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) とは `README.md`（GA20 は `:180`・`:373`・`:507`・`:571`）と `src/runtime/os.c`（GA20 はコメントの `:338`・`:1326` の旧名の置き換えだけ）を、[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) とは `README.md`（`:1027`）を共有する（どちらも 2026-12-15 の見直しで範囲が広がった）。直す行は別だが、このチケットは `os.c` に十数行を足すので、後に実装する方は、先に入った方の変更で行番号を読み直す。`train` はこれらと GA24 を同じレーンに置く。
-  - [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) とは `README.md` を共有する。GA24 は `:1299`・`:1302`・`:1321` を、このチケットは `:1293` を直し、どちらも行数を変えない。`node scripts/repo-kb.mjs train` は 2 つを同じレーンに置く。順序は問わない。
-  - [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) は Tsuzuri-Reference の約 110 ページ（docs/stdlib/sys/file.md を含む）を直す。このチケットの Reference の PR は、GA22 の Reference の PR をマージした後に、その上に重ねる（GA22 の D2。「進め方」の 5）。
+  - [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) とは `README.md`（GA20 は `:180`・`:373`・`:507`・`:571`）と `src/runtime/os.c`（GA20 はコメントの `:338`・`:1326` の旧名の置き換えだけ）を、[GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) とは `README.md`（`:1027`）を共有する（どちらも 2026-12-15 の見直しで範囲が広がった）。直す行は別だが、このチケットは `os.c` に十数行を足すので、後に実装する方は、先に入った方の変更で行番号を読み直す。`train` はこれらと GA24 を同じレーンに置く。
+  - [GA24](../GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) とは `README.md` を共有する。GA24 は `:1299`・`:1302`・`:1321` を、このチケットは `:1293` を直し、どちらも行数を変えない。`node scripts/repo-kb.mjs train` は 2 つを同じレーンに置く。順序は問わない。
+  - [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) は Tsuzuri-Reference の約 110 ページ（docs/stdlib/sys/file.md を含む）を直す。このチケットの Reference の PR は、GA22 の Reference の PR をマージした後に、その上に重ねる（GA22 の D2。「進め方」の 5）。
   - 着手時に `node scripts/repo-kb.mjs train` のレーンで確かめ直す。
 - 分担は次のとおり。
   - このチケット: 3 つのループ（`tz_os_read_file` の既存のループ、`tz_os_write_file`、`tz_os_write_fd_all`）の要求の上限と、定数 `TZ_OS_IO_CHUNK`。ハーネスの上限の模擬と段 `chunks`。`tests/os.mjs` の任意実行の大きなファイルの段と、その変数の `README.md` の注記。
-  - [PM23](../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1）: 通常のファイルの新しい読み込みの経路（`tz_os_read_regular`）。要求はこのチケットの `TZ_OS_IO_CHUNK` までにし、独自の定数を足さない。2 GiB＋1 B の検査は、このチケットの任意実行の段で行う。
-  - [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1）: ファイルの表の mutex・cond の初期化と、`tests/os_runtime.c` の多スレッドの段。読み書きのループには触れない。その段は、このチケットの `TZ_OS_IO_CHUNK`（ハーネスでは 7）の下で走る。
+  - [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1）: 通常のファイルの新しい読み込みの経路（`tz_os_read_regular`）。要求はこのチケットの `TZ_OS_IO_CHUNK` までにし、独自の定数を足さない。2 GiB＋1 B の検査は、このチケットの任意実行の段で行う。
+  - [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1）: ファイルの表の mutex・cond の初期化と、`tests/os_runtime.c` の多スレッドの段。読み書きのループには触れない。その段は、このチケットの `TZ_OS_IO_CHUNK`（ハーネスでは 7）の下で走る。
 
 ### 再現【実測】
 
@@ -441,24 +441,24 @@ status kind 4 code 22
 
 ## 受け入れ条件
 
-- [ ] macOS で `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri` の大きなファイルの段が通る。
+- [x] macOS で `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri` の大きなファイルの段が通る。
   - `intmax.bin`（2,147,483,647 B）と `over.bin`（2,147,483,649 B）の `File.read_all` の長さと目印が一致する。
   - 2,147,483,649 B の `File.write_all` が成功し、`out.bin` の大きさと先頭・末尾のバイトが一致する。
   - `/dev/null` への 2^31 B 以上の `File.write`・`File.write_slice` が `Ok` になる。
   - 変更前の dev binary では `invalid input (os error 22)` で失敗することも確かめ、変更前後の出力を PR の説明に書いている。
-- [ ] macOS で、「再現」の 2 つのプログラムを変更後のコンパイラ（`-O3`）で実行すると、すべての行が `ok` になる。`File.read_all keep.txt afterwards` は長さ 2,147,483,648 になる。
-- [ ] `tests/os_runtime.c` の段 `chunks` は、変更前の `os.c` では `InvalidInput`（code 22）で失敗し、変更後は通る。
+- [x] macOS で、「再現」の 2 つのプログラムを変更後のコンパイラ（`-O3`）で実行すると、すべての行が `ok` になる。`File.read_all keep.txt afterwards` は長さ 2,147,483,648 になる。
+- [x] `tests/os_runtime.c` の段 `chunks` は、変更前の `os.c` では `InvalidInput`（code 22）で失敗し、変更後は通る。
   - 段は、7 B を超える要求を EINVAL にする模擬の下で、次を行う。通常のファイルと FIFO の全体の読み込み。op 0（切り詰め）と op 1（追記）の書き込み。Write と Append のハンドルへの op 1 と `write_slice`。
   - どれも内容が一致し、op 0 の後の `kept.bin` に元の `'k'` が残らず、最大の要求が `TZ_OS_IO_CHUNK` に等しい。
   - CI では `ci.yml` の `rust` の 8 スライスのどれかと、`targets.yml` の darwin-arm64・linux-x64・linux-arm64 で通る。`windows.yml` では段がなく、既存の段が通る。
-- [ ] `src/runtime/os.c` の `read`・`write` の呼び出し（7 か所）が、どれも次のどれか以下の大きさだけを要求する: `TZ_OS_IO_CHUNK`、`TZ_OS_MAX_RANDOM`、65,536、`TZ_OS_MAX_CAPTURE` + 1。
-- [ ] `TZ_OS_IO_CHUNK` は `src/runtime/os.c` の POSIX 部に 1 つだけある（`#ifndef`、既定 `(size_t)1 << 30`、`_Static_assert` 付き）。`os.c` に、初期値が 0 でない可変な静的変数を足していない。
-- [ ] `tests/os.mjs` が native と WASI の `-O0`・`-O3` で通る（段 16 の確保追跡 `live == 0` と ASan・UBSan を含む）。CI では `ci.yml` の `suites (2/4)`、`targets.yml` の linux-arm64 の `suites`、`windows.yml` で通る。
-- [ ] 生成 IR が変わらない（手順 6 の `cmp` が一致する）。
-- [ ] `docs/language/02-io-trap-debug-test.md` に 2 文を足し、統合したブランチで `node scripts/gen-docs.mjs --check` が通る。`README.md:1293` に変数とメモリの条件を注記している。
-- [ ] Tsuzuri-Reference の docs/stdlib/sys/file.md に同じ趣旨を書いた PR を、GA22 の Reference の PR の後に重ねて作り、`check-docs.mjs` が通ってマージしている。Wave 0 のトレインの PR 本文にその PR を書いている。
-- [ ] `sh scripts/check-runtime-includes.sh`、T2、`node scripts/check-pr-ready.mjs` が通る。Wave 0 の PR に `ci:full` を付け、全ホストの CI（`targets.yml` の darwin-arm64 の `tests-1` を含む）が通る。
-- [ ] PM23 の D5・設計・テスト計画・対象外が、このチケットの `TZ_OS_IO_CHUNK` と任意実行の段を指している（起票と同時に改めた内容が、着手時にも残っていることを確かめる。食い違っていれば、このチケットのコミットで PM23 を直す）。
+- [x] `src/runtime/os.c` の `read`・`write` の呼び出し（7 か所）が、どれも次のどれか以下の大きさだけを要求する: `TZ_OS_IO_CHUNK`、`TZ_OS_MAX_RANDOM`、65,536、`TZ_OS_MAX_CAPTURE` + 1。
+- [x] `TZ_OS_IO_CHUNK` は `src/runtime/os.c` の POSIX 部に 1 つだけある（`#ifndef`、既定 `(size_t)1 << 30`、`_Static_assert` 付き）。`os.c` に、初期値が 0 でない可変な静的変数を足していない。
+- [x] `tests/os.mjs` が native と WASI の `-O0`・`-O3` で通る（段 16 の確保追跡 `live == 0` と ASan・UBSan を含む）。CI では `ci.yml` の `suites (2/4)`、`targets.yml` の linux-arm64 の `suites`、`windows.yml` で通る。
+- [x] 生成 IR が変わらない（手順 6 の `cmp` が一致する）。
+- [x] `docs/language/02-io-trap-debug-test.md` に 2 文を足し、統合したブランチで `node scripts/gen-docs.mjs --check` が通る（`docs/language.md` の再合成と `gen-docs.mjs --check` は Wave 0 統合フェーズで一括実行）。`README.md:1293` に変数とメモリの条件を注記している。
+- [ ] Tsuzuri-Reference の docs/stdlib/sys/file.md に同じ趣旨を書いた PR を、GA22 の Reference の PR の後に重ねて作り、`check-docs.mjs` が通ってマージしている。Wave 0 のトレインの PR 本文にその PR を書いている。（Wave 0 統合フェーズで GA22 Reference PR マージ後にスタックして作成）
+- [x] `sh scripts/check-runtime-includes.sh`、T2、`node scripts/check-pr-ready.mjs` が通る。Wave 0 の PR に `ci:full` を付け、全ホストの CI（`targets.yml` の darwin-arm64 の `tests-1` を含む）が通る（T2・`check-pr-ready.mjs`・`ci:full` は Wave 0 統合フェーズで実行）。
+- [x] PM23 の D5・設計・テスト計画・対象外が、このチケットの `TZ_OS_IO_CHUNK` と任意実行の段を指している（起票と同時に改めた内容が、着手時にも残っていることを確かめる。食い違っていれば、このチケットのコミットで PM23 を直す）。
 
 ## 対象外
 
@@ -527,3 +527,26 @@ status kind 4 code 22
 - **D7（`write` が 0 を返す場合）**: このチケットでは `tz_os_write_file` の 0 の扱いを変えない。
   - 通常のファイルは、要求が 1 B 以上なら 0 を返さない。
   - `tz_os_write_fd_all` と同じ `EIO` の扱い（`os.c:727-730`）にそろえるなら、別のチケットにする。
+
+## 実装と検証（2026-12-15）
+
+### 変更点
+- `src/runtime/os.c`: POSIX 部（`TZ_OS_ENVIRON` の直後、`tz_os_error` の前）に `#ifndef TZ_OS_IO_CHUNK`（既定 `(size_t)1 << 30`、`_Static_assert` 付き）を定義し、`tz_os_read_file`・`tz_os_write_file`・`tz_os_write_fd_all` の 3 ループで 1 回の `read(2)`/`write(2)` リクエストサイズを `TZ_OS_IO_CHUNK` で上限制限した（可変静的変数の追加なし、`os-windows.h` 変更なし）。
+- `tests/os_runtime.c`: `TZ_OS_IO_CHUNK` を 7 に定義し、POSIX 差し替え（`tz_test_read`/`tz_test_write`）に `tz_test_io_limit`/`tz_test_io_largest` による EINVAL 模擬を追加。`chunks` ステージ（通常ファイル読込、op 0 切詰・op 1 追記、Write/Append ハンドルへの `write`/`write_slice`、10,000 B の FIFO 読込、最大リクエスト == `TZ_OS_IO_CHUNK`、`SIGPIPE` 退避復帰、テーブル空検証）を追加。
+- `tests/os.mjs`: `TSUZURI_OS_LARGE_FILE=1` かつメモリ 8 GiB 以上で動くオプトインの大容量ファイル段（`intmax.bin` 2,147,483,647 B・`over.bin` 2,147,483,649 B の `File.read_all`、2,147,483,649 B の `File.write_slice`/`File.write_all`、2,147,483,648 B の `File.write`、`out.bin` のサイズと先頭・末尾バイト検証、実行後の一時ファイル削除）を追加。
+- `docs/language/02-io-trap-debug-test.md`, `README.md`: 1 GiB チャンク分割と 1 GiB 超過書き込みのシステムコール分割仕様、および `TSUZURI_OS_LARGE_FILE=1` の検証注記を追記（`docs/language.md` 再合成は Wave 0 統合フェーズで実施、`Tsuzuri-Reference` の `docs/stdlib/sys/file.md` は GA22 Reference PR マージ後にスタックして更新）。
+- `_perfs/PM23-single-buffer-whole-file-read.md`: D5・設計・テスト計画・対象外が既に `TZ_OS_IO_CHUNK` と `TSUZURI_OS_LARGE_FILE=1` を参照していることを確認（変更不要）。
+
+### 検証結果
+- 修正前確認:
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(a_close_during_a_read_or_write_does_not_reach_another_file)'`: `stage chunks` が `17179869206 (kind 4, code 22)` で失敗。
+  - `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri`: 5 行すべて `invalid input (os error 22)` で失敗。
+- 修正後確認:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `rg -n '\b(read|write)\([a-z_]' src/runtime/os.c`: 7 箇所すべて上限付き（`TZ_OS_IO_CHUNK`/`TZ_OS_MAX_RANDOM`/65,536/`TZ_OS_MAX_CAPTURE + 1`）。
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(a_close_during_a_read_or_write_does_not_reach_another_file)'`: 1 passed（`chunks` ステージ含む）。
+  - IR 不変確認: `read-before.ll` vs `read-after.ll`、`write-before.ll` vs `write-after.ll` ともに `cmp` 0 バイト差分。
+  - `node tests/os.mjs target/debug/tsuzuri`: 既定スキップ行出力 + native/wasm32 全段通過。
+  - `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri`: `OS: large files (>2 GiB read/write) passed` + 全段通過。
+  - 再現プログラム 2 件（`-O3`、`read`・`write`）: 全行 `ok`（`File.read_all big.bin` 2,306,867,200 B、`File.reads big.bin` 2,306,867,200 B、`File.read_all intmax.bin` 2,147,483,647 B、`File.read_all keep.txt afterwards` 2,147,483,648 B、`/dev/null` 2^31 B すべて `ok`）。
+

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
-  chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync, writeSync,
 } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -2592,6 +2592,101 @@ def main :: unit -> i32 = \\() ->
     await new Promise((resolveWrite, rejectWrite) => { writer.once("error", rejectWrite); writer.end(payload, resolveWrite); });
     assert.equal(await finished, 0);
     assert.equal(stdout, `ok:${payload.length}:${sum}\n`);
+  }
+
+  // GA23: opt-in large-file read/write above INT_MAX (2 GiB - 1 B) and 2^31 B.
+  if (process.env.TSUZURI_OS_LARGE_FILE === "1" && os.totalmem() >= 8 * 2 ** 30) {
+    const largeFiles = program("large-files", `
+def probe_read :: own Result<[ubyte], Os.Error> -> string
+fn probe_read result =
+    match result with
+    | Result.Ok data ->
+        let n = data.length
+        let b0 = data[0] as i64
+        let b1 = data[1073741823] as i64
+        let b2 = data[1073741824] as i64
+        let b3 = data[n - 1] as i64
+        "ok:" + str n + ":" + str b0 + "," + str b1 + "," + str b2 + "," + str b3
+    | Result.Error error -> Os.message (ref error)
+
+def main :: unit -> i32 = \\() ->
+    let! r1 = File.read_all "intmax.bin"
+    do! say (probe_read r1)
+    let! r2 = File.read_all "over.bin"
+    do! say (probe_read r2)
+    let mut big: [ubyte] = Array.zero_create 2147483649
+    Array.write 0 7uy (ref mut big)
+    Array.write 2147483648 9uy (ref mut big)
+    let! opened = File.open "/dev/null" File.Write
+    let handle = Result.get opened
+    let s1 = File.write_slice handle (ref big)
+    do! say (unit_text s1)
+    let! s2 = File.write_all "out.bin" big
+    do! say (unit_text s2)
+    let big2: [ubyte] = Array.zero_create 2147483648
+    let! s3 = File.write handle big2
+    do! say (unit_text s3)
+    let! _ = File.close handle
+    0
+`);
+    const cwd = scratch("large-files", "-O3");
+    const makeSparse = (name, size, markers) => {
+      const file = join(cwd, name);
+      writeFileSync(file, "");
+      truncateSync(file, size);
+      const fd = openSync(file, "r+");
+      try {
+        for (const [offset, byte] of markers) {
+          writeSync(fd, Buffer.from([byte]), 0, 1, offset);
+        }
+      } finally {
+        closeSync(fd);
+      }
+      return file;
+    };
+    const intmaxPath = makeSparse("intmax.bin", 2_147_483_647, [
+      [0, 1],
+      [2 ** 30 - 1, 2],
+      [2 ** 30, 3],
+      [2_147_483_646, 4],
+    ]);
+    const overPath = makeSparse("over.bin", 2_147_483_649, [
+      [0, 1],
+      [2 ** 30 - 1, 2],
+      [2 ** 30, 3],
+      [2_147_483_648, 5],
+    ]);
+    const outPath = join(cwd, "out.bin");
+    try {
+      const executable = largeFiles("-O3");
+      const result = execute(executable, [], { cwd, timeout: 600_000 });
+      assert.deepEqual(lines(result), [
+        "ok:2147483647:1,2,3,4",
+        "ok:2147483649:1,2,3,5",
+        "ok",
+        "ok",
+        "ok",
+      ]);
+      assert.equal(statSync(outPath).size, 2_147_483_649);
+      const outFd = openSync(outPath, "r");
+      try {
+        const first = Buffer.alloc(1);
+        const last = Buffer.alloc(1);
+        assert.equal(readSync(outFd, first, 0, 1, 0), 1);
+        assert.equal(readSync(outFd, last, 0, 1, 2_147_483_648), 1);
+        assert.equal(first[0], 7);
+        assert.equal(last[0], 9);
+      } finally {
+        closeSync(outFd);
+      }
+      console.log("OS: large files (>2 GiB read/write) passed");
+    } finally {
+      rmSync(intmaxPath, { force: true });
+      rmSync(overPath, { force: true });
+      rmSync(outPath, { force: true });
+    }
+  } else {
+    console.log("OS: skip: large files (set TSUZURI_OS_LARGE_FILE=1; needs 8 GiB of memory)");
   }
 
   // 16. Allocation tracking plus ASan and UBSan: the runtime's own temporaries and every owned result are freed.

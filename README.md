@@ -1290,7 +1290,7 @@ node tests/lsp_sessions.mjs target/release/tsuzuri
 node tests/io.mjs target/release/tsuzuri
 node tests/repl.mjs target/release/tsuzuri
 node tests/script.mjs target/release/tsuzuri
-node tests/os.mjs target/release/tsuzuri
+node tests/os.mjs target/release/tsuzuri   # 2 GiB を超えるファイルの読み書きの段（macOS・Linux。GA23）は TSUZURI_OS_LARGE_FILE=1 とメモリ 8 GiB 以上で動き、ディスクを約 2 GiB 使う
 node tests/macos_bundle.mjs target/release/tsuzuri   # macOS だけ。--emit app のバンドルの形・Info.plist（plutil の正準形）・ad-hoc の署名（codesign --verify --deep --strict）・dSYM（dwarfdump の UUID と lldb）・置き換えと失敗時の保全・キャッシュ・open での起動（TSUZURI_MACOS_BUNDLE_NO_OPEN=1 で省く）・M16 の署名のキーと notarize の事前の検査（--stage signing）
 node tests/macos_hardening.mjs target/release/tsuzuri   # macOS だけ。実行ファイルの PIE・W+X のセグメント・実行できるスタック・JIT・hardened runtime の下の実行・ライブラリの検証・生成コードの ssp（M16）
 node tests/net.mjs target/release/tsuzuri   # アドレス・名前解決・ソケット・tzroutine の中の待ち（netpoller）・確保の追跡。127.0.0.1 の ephemeral port だけを使い、どのディレクトリからでも動く（CI は vsc/ から）。TSUZURI_TSAN=1 で ThreadSanitizer も。TSUZURI_NO_SANITIZERS=1 で ASan／UBSan を使わない（Homebrew の LLVM 21 は macOS でサニタイザー付きの実行ファイルが起動で止まるため、macOS の CI はこれを付ける）

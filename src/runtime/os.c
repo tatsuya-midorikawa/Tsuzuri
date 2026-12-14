@@ -167,6 +167,14 @@ extern char **environ;
 #define TZ_OS_ENVIRON environ
 #endif
 
+/* GA23: the most bytes that one read(2) or write(2) of a whole-file read, a whole-file write or a handle
+ * write asks for. macOS fails a request above INT_MAX with EINVAL and moves nothing; Linux moves at most
+ * 0x7ffff000 bytes at once. 1 GiB is what os-windows.h and net.c use. tests/os_runtime.c makes it smaller. */
+#ifndef TZ_OS_IO_CHUNK
+#define TZ_OS_IO_CHUNK ((size_t)1 << 30)
+#endif
+_Static_assert(TZ_OS_IO_CHUNK > 0 && TZ_OS_IO_CHUNK <= (size_t)0x7fffffff, "one request fits every host");
+
 static int64_t tz_os_error(int error) {
     int kind;
     switch (error) {
@@ -245,7 +253,9 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
             buffer = larger;
             capacity *= 2;
         }
-        ssize_t count = read(descriptor, buffer + length, capacity - length);
+        size_t request = capacity - length;
+        if (request > TZ_OS_IO_CHUNK) request = TZ_OS_IO_CHUNK;
+        ssize_t count = read(descriptor, buffer + length, request);
         if (count < 0) {
             if (errno == EINTR) continue;
             int error = errno;
@@ -436,7 +446,9 @@ static int64_t tz_os_write_file(const char *name, int flags, const unsigned char
     if (descriptor < 0) return tz_os_error(errno);
     int64_t offset = 0;
     while (offset < length) {
-        ssize_t count = write(descriptor, data + offset, (size_t)(length - offset));
+        size_t request = (size_t)(length - offset);
+        if (request > TZ_OS_IO_CHUNK) request = TZ_OS_IO_CHUNK;
+        ssize_t count = write(descriptor, data + offset, request);
         if (count < 0) {
             if (errno == EINTR) continue;
             int error = errno;
@@ -704,7 +716,9 @@ static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int
     int64_t status = 0;
     int64_t offset = 0;
     while (offset < data_length) {
-        ssize_t count_written = write(descriptor, data + offset, (size_t)(data_length - offset));
+        size_t request = (size_t)(data_length - offset);
+        if (request > TZ_OS_IO_CHUNK) request = TZ_OS_IO_CHUNK;
+        ssize_t count_written = write(descriptor, data + offset, request);
         if (count_written < 0) {
             if (errno == EINTR) continue;
             int write_errno = errno;
