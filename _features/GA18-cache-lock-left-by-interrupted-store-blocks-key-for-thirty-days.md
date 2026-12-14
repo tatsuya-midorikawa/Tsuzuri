@@ -11,7 +11,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、キャッシュの保存の経路を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（言語の意味・診断・成果物は変わらない。中断の後もキャッシュの保存が再開するようにする修正） |
-| 主な影響ファイル | `src/cache.rs`, `tests/cache.mjs`, `docs/architecture/02-build-cache-and-platform.md` |
+| 主な影響ファイル | `src/cache.rs`, `tests/cache.mjs`, `docs/architecture/02-build-cache-and-platform.md`（`docs/architecture.md` は `node scripts/gen-docs.mjs` で作り直す） |
 
 ## 現状
 
@@ -85,7 +85,7 @@
      - 新しいロックでは `store_entry` が `false` を返し、エントリを書かない（今の振る舞い）。
      - `evict` が、10 分より古く 30 日より新しいロックを消し、新しいロックを残す。容量が上限の内で、ほかのエントリが新しいとき（`break` する場合）も消す。
    - `tests/cache.mjs` に検査を足す: ビルドの後でエントリを消し、`.lock-<key>` を置いて `utimesSync` で mtime を 1 時間前にすると、次のビルドがエントリを作り直す。mtime が今のロックでは作り直さない。
-5. 文書: `docs/architecture/02-build-cache-and-platform.md:12-13` に、10 分より古いロックは終わったプロセスが残したものとみなして取り除き、保存を 1 回やり直すこと、`evict` もそのロックを消すことを書く。利用者向けの文書はロックに触れていないので、変えない見込みである（着手時に `docs/language/*.md` と Tsuzuri-Reference を `\.lock-`・`ロック`・`キャッシュ` で検索し直す）。
+5. 文書: `docs/architecture/02-build-cache-and-platform.md:12-13` に、10 分より古いロックは終わったプロセスが残したものとみなして取り除き、保存を 1 回やり直すこと、`evict` もそのロックを消すことを書く。`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直す。利用者向けの文書はロックに触れていないので、変えない見込みである（着手時に `docs/language/*.md` と Tsuzuri-Reference を `\.lock-`・`ロック`・`キャッシュ` で検索し直す）。
 
 ## 受け入れ条件
 
@@ -94,7 +94,7 @@
 - [ ] `evict` が、10 分より古く 30 日より新しい `.lock-<key>` を、容量が上限の内でほかのエントリが新しいときも消し、10 分より新しいロックを残す（単体テスト）。
 - [ ] `tests/cache.mjs` の新しい検査が、macOS か Linux の `node tests/cache.mjs target/debug/tsuzuri` と、`windows.yml` の W6（`node tests/cache.mjs target/release/tsuzuri.exe`）で通る。
 - [ ] 再現 1 の手順でロックの mtime を 11 分前にすると、1 回目のビルドがエントリを保存し、2 回目のビルドは Clang を起動しない。
-- [ ] `docs/architecture/02-build-cache-and-platform.md` の保存と GC の記述（12〜13 行目）が、古いロックの閾値と扱いを書いている。
+- [ ] `docs/architecture/02-build-cache-and-platform.md` の保存と GC の記述（12〜13 行目）が、古いロックの閾値と扱いを書いており、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直して `node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 

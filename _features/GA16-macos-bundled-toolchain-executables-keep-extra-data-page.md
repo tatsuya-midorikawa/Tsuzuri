@@ -11,7 +11,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。HEAD `81f331fe`。同梱構成は同日 17:41 に `main` から作った `vsc/toolchain` で計測） |
 | 承認 | 不要（言語の意味と利用者が書くものは変えない。同梱ツールチェーンの Mach-O のリンク経路と検査の変更。ただし Apple の `ld` を使う案を選ぶ場合は、同梱構成の出力が利用者の環境に依存するようになるので、その判断を記録する） |
-| 主な影響ファイル | `tests/size.mjs`, `.github/workflows/vscode.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md` |
+| 主な影響ファイル | `tests/size.mjs`, `.github/workflows/targets.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md` |
 
 ## 現状
 
@@ -90,7 +90,7 @@
   - darwin: `.github/workflows/targets.yml:514-519`。`target/release/tsuzuri` と `TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"`（Homebrew の `llvm@21`。`targets.yml:136-138`）を使う。
   - Windows: `.github/workflows/windows.yml:378-380`。
 - 同梱構成の hello は 51,368 B で `Section __data: 8` を持つので、このスイートを同梱構成のコンパイラーで走らせれば、2 つの検査は失敗するはずである（スイートは走らせていない。確かめていない）。
-- 同梱構成を検査するのは `vscode.yml` の `npm run test:toolchain`（`.github/workflows/vscode.yml:196`、`vsc/package.json:127` が `scripts/toolchain/smoke.mjs` を走らせる）と、アーカイブの smoke（`.github/workflows/vscode.yml:214`）である。
+- 同梱構成を検査するのは `vscode.yml` の `npm run test:toolchain`（`.github/workflows/vscode.yml:196`、`vsc/package.json:127` が `scripts/toolchain/smoke.mjs` を走らせる）と、アーカイブの smoke（`.github/workflows/vscode.yml:214`）である。ほかに `targets.yml` の darwin-arm64 の `suites`・`strings-tools` の job が `scripts/toolchain/bundle.mjs` で `target/toolchain` を作り（`targets.yml:152-155`）、macOS の suite の一部は `TSUZURI_BUNDLED_CLANG` で同梱の launcher でもビルドする（`targets.yml:173`・`:229` など）。どれもサイズは見ない。
 - `smoke.mjs` は `-Oz --strip` のビルド（`scripts/toolchain/smoke.mjs:267-271`）を含むが、出力の文字列だけを確かめ、サイズも segment も見ない。
 - `tests/size.mjs:3-4` の冒頭のコメントは「size や速度のしきい値は合否の条件にしない」と書いているが、PM17 が足した `<= 35000` の検査（`tests/size.mjs:312`）と食い違っている。
 
@@ -143,14 +143,14 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
    - 既定案: `tests/size.mjs` に同梱構成のモードを足す。理由は 2 つある。
      - PM17 の検査（35,000 B 以下、`__data` なし）がこのスイートにある。
      - 開発構成の値と並べて読める。
-   - モードは明示の引数（たとえば `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`）で選ぶ。`<コンパイラー>/../../manifest.json` がなければ失敗させ、構成の取り違えを防ぐ。
+   - モードは明示の引数（たとえば `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`）で選ぶ。`<コンパイラー>/../../manifest.json` がなければ失敗させ、構成の取り違えを防ぐ。ただし配布物と認められても、環境に `TSUZURI_CLANG` があれば、コンパイラーは同梱の launcher ではなくそれを使う（`src/driver.rs:9168-9171`。`tests/size.mjs:18` は `process.env` を引き継ぎ、`targets.yml:517` は `TSUZURI_CLANG` を export する）。同梱モードでは `TSUZURI_CLANG` を環境から除き（手順 3 の後は、launcher が LLD を選ぶ `TSUZURI_LLD`・`TSUZURI_WASM_LD` も除く）、`<コンパイラー> toolchain info` が `TSUZURI_CLANG: bundled` と出すことも確かめる。
    - このモードは darwin-arm64 で、`examples/hello`・`examples/point`・浮動小数点の書式のプログラムを `-O3` でビルドする。プログラムごとに次の 4 つを出力する。
      - ファイルサイズ。
      - `__DATA` segment のファイル上の大きさ（`otool -l` の `filesize`）。
      - `__DATA` の section の一覧。
      - `LC_DYLD_INFO_ONLY` と `LC_DYLD_CHAINED_FIXUPS` のどちらを持つか。
    - 速度のしきい値は入れない。サイズの検査は手順 4 で入れる（AGENTS.md）。
-   - `vscode.yml` の darwin-arm64 の job に、`npm run test:toolchain` の後でこのモードを走らせる step を足す。
+   - `targets.yml` の darwin-arm64 の `strings-tools` の job に、開発構成の `node tests/size.mjs`（`targets.yml:514-519`）の後でこのモードを走らせる step を足す（D2）。
    - 代わりに `scripts/toolchain/smoke.mjs` にサイズの報告を足す案もある。しかし `smoke.mjs` は配布物が動くことを確かめるスクリプトで、開発構成の値と並ばないので、既定案にしない。
 2. **リンカーを選ぶ。** 次の 3 案を比べる。
 
@@ -163,7 +163,7 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
    - 既定案は C である。配布物だけで決まる出力（再現性）と、Xcode を求めない今の前提を保ったまま、PM17 の削減を VSIX の利用者に届けられるからである。
    - C が「落とし穴」の項目（compiler-rt の関数、framework、共有ライブラリ、ThinLTO、`-g` の dSYM）のどれかで成り立たないと分かったら、B か A に切り替える前に止めて報告する。そのときは、手順 1 の計測と、手順 5 の文書の更新（同梱構成の値と差を書く）だけで閉じる。
 3. **既定案 C を実装する。**
-   - `scripts/toolchain/clang.rs` の launcher は、Mach-O の最終リンクのとき（`-c`・`-S`・`-E` がなく、対象が `aarch64-macos.*` のとき）だけ、`zig cc` ではなく同梱の LLD を起動する。リンカーの場所は、ThinLTO と同じく `TSUZURI_LLD` か `TSUZURI_WASM_LD`、なければ `bin/wasm-ld` とする。
+   - `scripts/toolchain/clang.rs` の launcher は、Mach-O の最終リンクのとき（`-c`・`-S`・`-E`・`-r` がなく、対象が `aarch64-macos.*` のとき）だけ、`zig cc` ではなく同梱の LLD を起動する。`--emit object` が C ランタイムや codegen unit を 1 つの object にまとめる `-r -nostdlib` のリンク（`src/driver.rs:6797-6809`）は、今のまま `zig cc` で行う。同梱の LLD 23.1.1 は `-r` を「not yet implemented」と警告して無視し、実行ファイルとしてリンクしようとする。リンカーの場所は、ThinLTO と同じく `TSUZURI_LLD` か `TSUZURI_WASM_LD`、なければ `bin/wasm-ld` とする。
    - LLD には次の引数を渡す。
      - `-flavor darwin -arch arm64`
      - `-platform_version macos <最小の版> <SDK の版>`
@@ -187,7 +187,7 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
 
 ## 受け入れ条件
 
-- [ ] `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`（または手順 1 で決めた形）が darwin-arm64 で、`examples/hello`・`examples/point`・浮動小数点の書式のプログラムの `-O3` について、次を出力する。`vscode.yml` の darwin-arm64 の job がそれを走らせる。
+- [ ] `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`（または手順 1 で決めた形）が darwin-arm64 で、`examples/hello`・`examples/point`・浮動小数点の書式のプログラムの `-O3` について、次を出力する。`targets.yml` の darwin-arm64 の `strings-tools` の job がそれを走らせる。
   - ファイルサイズ。
   - `__DATA` のファイル上の大きさ。
   - dyld の情報の形式（`LC_DYLD_INFO_ONLY` か `LC_DYLD_CHAINED_FIXUPS`）。
@@ -223,12 +223,12 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
   - ThinLTO（`-flto=thin`）。LLD で要約を作った後に `zig cc` がリンクしている（`scripts/toolchain/clang.rs:517-531`）。
   - `-g` の dSYM（`dsymutil`）。
   - `--strip` の後の署名の検査（`tests/size.mjs` の `--strip` の節）。
-- **PIE のままにする。** 同梱の LLD は arm64 で `-no_pie` を無視し（`wasm-ld: warning: -no_pie ignored for arm64`）、`-fixup_chains` と一緒に渡しても、`PIE` のフラグと `LC_DYLD_CHAINED_FIXUPS` を持つ実行ファイルを作った（レビューで C のプログラムで確かめた）。新しいリンク行でも `tests/macos_hardening.mjs` の PIE の検査が通ることを確かめる。
+- **PIE のままにする。** 同梱の LLD は arm64 で `-no_pie` を無視し（`wasm-ld: warning: -no_pie ignored for arm64`）、`-fixup_chains` と一緒に渡しても、`PIE` のフラグと `LC_DYLD_CHAINED_FIXUPS` を持つ実行ファイルを作った（レビューで C のプログラムで確かめた）。新しいリンク行でも `tests/macos_hardening.mjs` の PIE の検査が通ることを確かめる。同梱構成でこの suite を走らせると、リンカーに関係なく、`-O3` の C ランタイムの `___stack_chk_guard` の検査（`tests/macos_hardening.mjs:126-128`）で止まる（同梱の runtime の object は `-O0` のものだけがスタック保護を持つ）。PIE の判定（`violations`）は、その前にすべてのプログラムで済んでいる。
 - **キャッシュを入れ替える。** launcher（`tsuzuri-clang`）が変わると、バンドルの同一性が変わり、キャッシュも入れ替わるはずである（`src/bundle_identity.rs`）。古いキャッシュの native の成果物が新しいリンク行の結果として再利用されないことを確かめる。
 - **計測の値を前後で比べる。** 計測が CI に入る手順 1 の時点では、同梱構成の値は今の大きさのままなので、手順 4 の検査はまだ有効にしない。手順 1 の出力で今の値（hello 51,368 B）を記録し、手順 3 の後の値と比べる。
 
 ## 決定事項（起票時、委任で決定）
 
 - **D1（リンカー）**: 進め方 2 の既定案は C（同梱の LLD に `-fixup_chains` を付けて最終リンクする）とする。理由: 出力が配布物だけで決まり、Xcode を求めない今の前提を保てる。C のプログラムでしか確かめていないので、落とし穴の項目のどれかで成り立たなければ、止めて報告する。
-- **D2（計測の場所）**: 同梱構成のサイズ計測は、`vscode.yml` の darwin-arm64 の job で走らせる。理由: 同梱の配布物を作るのはその job だけである。`vscode.yml` は、`main` へのマージの後と、`ci:vscode`・`ci:full` のラベルを付けた PR でだけ走る。PR で確かめるときは、ラベルを付ける。
+- **D2（計測の場所。PR のレビューで改めた）**: 同梱構成のサイズ計測は、`targets.yml` の darwin-arm64 の `strings-tools` の job で、開発構成の `node tests/size.mjs`（`targets.yml:514-519`）の後に走らせる。理由: その job は、VS Code 拡張と同じ `scripts/toolchain/bundle.mjs` と、`vscode.yml` と同じ LLVM 21・Homebrew の `lld` で `target/toolchain` を作る（`targets.yml:131-139`・`:150-155`）。開発構成の値と同じログに並ぶ。`targets.yml` は、`src/`・`tests/`・`scripts/toolchain/` などを変えた `main` へのマージの後と、`ci:targets`・`ci:full` のラベルを付けた PR で走る。PR で確かめるときは、ラベルを付ける。起票時は `vscode.yml` の darwin-arm64 の job としていたが、「同梱の配布物を作るのはその job だけ」という前提が誤っていた。
 - **D3（GA15 との順序）**: [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) とは独立に進める。GA15 はコード生成で記述子の置き場所を直し、このチケットはリンカーが足すページを扱う。どちらが先に入ってもよい。

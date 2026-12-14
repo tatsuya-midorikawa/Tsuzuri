@@ -78,7 +78,7 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 1. **期待する版を書く。** `generate.py` と `generate_math.py` の先頭に、期待する LLVM の版の定数（既定案: `CLANG_VERSION = "22.1.8"`）を置く。
    - 既定案の理由: コミットされた `numeric.ll` がすでに 22.1.8 の出力で、手順 3 の正規化で、ident を除きバイト単位で再現できることを確かめた。CI と同梱のツールチェーンの 21.1.8 に揃えると、`numeric.ll` の 49,731 行が書き換わり、数値の全 suite をやり直すことになる。
    - 2 つのスクリプトは別々に実行するので、定数をそれぞれに置く。`generate_math.py` は、`numeric.ll` の正規化した ident が自分の定数と一致することも確かめる（片方だけ版を上げる誤りを検出する）。
-2. **版を検査する。** 生成の前に `clang --version`（`generate_math.py` は `llvm-link --version` も）を実行し、1 行目から版（`clang version (\d+\.\d+\.\d+)`）を取り出す。Apple clang は拒否する（版の番号が LLVM の版ではない）。版が定数と違えば、どのファイルも書かずに 0 以外で終わる。
+2. **版を検査する。** 生成の前に `clang --version` を実行し、1 行目から版（`clang version (\d+\.\d+\.\d+)`）を取り出す。`generate_math.py` は `llvm-link --version` も実行し、出力全体から版（`LLVM version (\d+\.\d+\.\d+)`）を取り出す（`llvm-link` の出力には `clang version` がない。Homebrew の `llvm-link` は 1 行目が `Homebrew LLVM version 22.1.8` だが、配布の名前のない LLVM では 1 行目が `LLVM (http://llvm.org/):` で、版は 2 行目にある）。Apple clang は拒否する（版の番号が LLVM の版ではない）。版が定数と違えば、どのファイルも書かずに 0 以外で終わる。
    - メッセージは英語で、期待する版・見つけた版の行・パスを示す。例: `generate.py: expected clang 22.1.8, found "Homebrew clang version 21.1.8" (/opt/homebrew/opt/llvm@21/bin/clang); set TSUZURI_CLANG to a clang 22.1.8 or pass --allow-clang-mismatch`。
    - `--allow-clang-mismatch` を明示したときだけ、標準エラーに警告を出して書き出す。
    - 配布の名前（`Homebrew` など）は比べない。Homebrew の 22.1.8 がコミットされた 22.1.8 の出力を再現したので、版の番号で足りる。
@@ -87,7 +87,7 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
    - ident の node を `!N = !{!"clang version 22.1.8"}` に置き換える。node は消さずに残し、番号を動かさない。
 4. **`--check` を足す。** 両方のスクリプトに、ファイルを書かずに生成結果とコミットされたファイル（`numeric_tables.h`・`numeric.ll`、`math.ll`）をバイト単位で比べ、一致なら 0、違えば最初に違う行を示して 1 で終わるモードを足す。手元で使う。CI には clang 22 がない（「CI は生成物を検査しない」）ので、CI への組み込みはこのチケットではしない。
 5. **一度だけ作り直す。** 手順 1〜4 と別のコミットにする。clang 22.1.8 で `generate.py` を実行し（`numeric.ll` は ident の 1 行だけが変わる）、続けて clang・llvm-link 22.1.8 で `generate_math.py` を実行して、`math.ll` を 1 回の実行の出力にする。
-   - `math.ll` の確認: `cargo nextest run --locked --test math` と `node tests/math.mjs target/release/tsuzuri`（重い。Node 24）。
+   - `math.ll` の確認: `cargo nextest run --locked --test suite_numeric math::` と、`cargo build --release --locked` の後の `node tests/math.mjs target/release/tsuzuri`（重い。Node 24）。`math.ll` は `include_str!` でコンパイラに埋め込まれるので、作り直した後はリリースのコンパイラも作り直す。
    - `math.ll` の metadata の最大番号が変わると `FIRST_METADATA` がずれる。テストに番号を直接書いた検査は見つからなかった（`rg '"!6[0-9]{2}' tests/*.rs`）が、`cargo nextest run --locked --workspace` で確かめる。
 6. **文書を直す。** 次の 4 か所を、手順 1 の版と `--check` を使う手順に書き換え、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直す。
    - `_features/GUIDE.md:121-125`
@@ -104,9 +104,9 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 - [ ] 22.1.8 以外の clang（llvm@21・`/usr/bin/clang`・clang 23.1.1）では、どちらのスクリプトも 0 以外で終わり、期待する版と見つけた版を表示し、`git status --short src/runtime` が空のままである。
 - [ ] `--allow-clang-mismatch` を付けると、警告を出して書き出す。
 - [ ] `--check` は、一致なら 0、1 バイトでも違えば 1 で終わり、ファイルを書かない（作業用のコピーで 1 行を変えて確かめる）。
-- [ ] `numeric.ll` と `math.ll` の ident が `clang version 22.1.8` の 1 種類だけになる（`grep -h 'clang version' src/runtime/numeric.ll src/runtime/math.ll | sort -u`）。
+- [ ] `numeric.ll` と `math.ll` の ident が `clang version 22.1.8` の 1 種類だけになる（`grep -ho '"[^"]*clang version[^"]*"' src/runtime/numeric.ll src/runtime/math.ll | sort -u` が `"clang version 22.1.8"` の 1 行だけを出す。ident の node の番号はファイルごとに違うので、行全体では比べない）。
 - [ ] 作り直した `numeric.ll` と `math.ll` を続けた IR（`math.ll` の `declare` のうち `numeric.ll` にある名前を除く。「再現」の `llvm-as` の手順）を、LLVM 21 と 22 の `llvm-as` が受理する。
-- [ ] 作り直した `math.ll` で、`cargo nextest run --locked --test math`、`node tests/math.mjs target/release/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
+- [ ] 作り直した `math.ll` で、`cargo nextest run --locked --test suite_numeric math::`、`cargo build --release --locked` で作り直したコンパイラでの `node tests/math.mjs target/release/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
 - [ ] 手順 6 の 4 か所が同じ版と手順を書き、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外

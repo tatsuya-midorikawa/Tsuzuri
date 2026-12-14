@@ -68,7 +68,7 @@
 2. `export TSUZURI_CACHE_DIR=$(mktemp -d)` の後、`tsuzuri build --no-server --backend llvm -O1 Main.tz -o a` を実行する。
 3. `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` を実行する。
 4. `Main.tz` を変えて同じビルドをする。不具合があれば、`$TSUZURI_CACHE_DIR/tools/t-*.json` は増えず、その `version_stdout` は `InstalledDir: /Library/Developer/CommandLineTools/usr/bin` のままで、`$TSUZURI_CACHE_DIR/runtime/` の件数も変わらない。
-5. Xcode の Clang が Command Line Tools の Clang より古い場合、2 の前に `-O2 --lto thin` でもビルドしておき、3 の後にソースを変えて同じビルドをすると、`units/` の新しい bitcode を古い ld の LTO が読めずにリンクが失敗するか（確かめていない）。
+5. Xcode の Clang が Command Line Tools の Clang より古い場合、2 の後、3 の前に、同じ `TSUZURI_CACHE_DIR` で `-O2 --lto thin` でもビルドしておき、3 の後にソースを変えて同じビルドをすると、`units/` の新しい bitcode を古い ld の LTO が読めずにリンクが失敗するか（確かめていない）。
 6. `sudo xcode-select -s /Library/Developer/CommandLineTools` で戻す。
 
 ### 費用（2026-12-14、load average 19.7 / 10 コア。負荷で子プロセスの時間は膨らんでいる）
@@ -94,14 +94,14 @@
    - 既定案の理由: ビルドごとの追加は `readlink` 1 回、環境変数の読み出し、`stat` 1〜3 回（上の計測で 10 µs 程度）で、子プロセスを起動しない。実体を xcrun 自身に探させるので、xcrun の探索の順序や `TOOLCHAINS` の別名の解決（toolchain の `Info.plist`）を作り直さずに済む。別案の「`<developer dir>/Toolchains/XcodeDefault.xctoolchain/usr/bin/<名前>` と `<developer dir>/usr/bin/<名前>` の stat を署名に入れる」は xcrun を起動しないが、`TOOLCHAINS` を扱えず、xcrun の探索の順序に頼る。ビルドごとに `xcrun --find` を実行する案は、毎回 34 ms ほどかかり、メモの効果を消す。
 2. `TOOLCHAINS` をキャッシュキーに入れる。値が設定されて空でないときだけ入れる（既定案）。未設定のときに何も足さない形は、`TSUZURI_LINKER` の先例（`src/cache.rs:1060-1068`）と同じで、既存のキーを変えない。`KEY_ENVIRONMENT` に足すと、どの OS でもすべてのキャッシュが 1 回捨てられる。入れる場所は `KEY_ENVIRONMENT` を入れる 5 か所（`build_key_chunks` の `:1053`、`input_build_key` の `:1788`、`runtime_key` の `:629`、`unit_key_prefix` の `:668`、`runner_build_key` の `:734`）で、1 つの関数にまとめる。`src/server.rs` の `VARIABLES` はすでに `TOOLCHAINS` を含むので、変えない。
 3. 単体テスト（`src/cache.rs` の `tests`）: 署名の関数は、環境変数と `readlink` の結果を引数で受け取る形にする（edition 2024 では `std::env::set_var` が `unsafe` で、workspace は `unsafe_code = "forbid"`）。シムについては、`DEVELOPER_DIR`・`TOOLCHAINS`・`SDKROOT`・リンクの先のどれを変えても署名が変わること、シムでないパスと macOS 以外では署名が変更前と同じであることを確かめる。`TOOLCHAINS` を設定したときだけ 5 つのキーが変わることも確かめる。
-4. E2E（`tests/cache.mjs`、macOS だけ）: 上の再現の 3 と同じ形の developer dir を作り、`usr/bin/clang` には既存の PB18 の検査（`tests/cache.mjs:212-264`）と同じく C で作った native の偽の Clang を置く（`--version` を記録し、版の文字列をバイナリに埋め込む）。`DEVELOPER_DIR` を固定して、(a) 2 回目のビルドで `--version` を起動しないこと、(b) 偽の Clang を別の版のバイナリに置き換える（inode が変わる）と次のビルドで `--version` を 1 回起動し、`runtime/` に新しい項目ができること、(c) 2 つの developer dir の間で `DEVELOPER_DIR` を切り替えると、それぞれのメモの `version_stdout` がそのとき走る偽の Clang の版になることを確かめる。`/usr/bin/clang` がシムでない環境と、xcrun がこの developer dir を受け付けない環境では、理由を出して飛ばす。
+4. E2E（`tests/cache.mjs`、macOS だけ）: 上の再現の 3 と同じ形の developer dir を作り、`usr/bin/clang` には既存の PB18 の検査（`tests/cache.mjs:212-264`）と同じく C で作った native の偽の Clang を置く（`--version` を記録し、版の文字列をバイナリに埋め込む）。それ以外の呼び出しで `exec` する先は、テストのプロセスで模擬の `DEVELOPER_DIR` を付けずに `xcrun --find clang` を実行して得た実体の Clang にする（PB18 の検査の `realClang` は `which clang` で、この Mac では `/usr/bin/clang` のシムなので、模擬の `DEVELOPER_DIR` の下ではシムが偽の Clang をまた起動し、`exec` が終わらない）。`DEVELOPER_DIR` を固定して、(a) 2 回目のビルドで `--version` を起動しないこと、(b) 偽の Clang を別の版のバイナリに置き換える（inode が変わる）と次のビルドで `--version` を 1 回起動し、`runtime/` に新しい項目ができること、(c) 2 つの developer dir の間で `DEVELOPER_DIR` を切り替えると、それぞれのメモの `version_stdout` がそのとき走る偽の Clang の版になることを確かめる。`/usr/bin/clang` がシムでない環境と、xcrun がこの developer dir を受け付けない環境では、理由を出して飛ばす。
 5. `docs/architecture/02-build-cache-and-platform.md:8` の `<cache>/tools/` の段落に、xcrun のシムの署名に入れるものと、当たったときの実体の再確認を書く。利用者向けの `docs/compiler/cli.md`（Tsuzuri-Reference）の「ツール版・関連環境変数」の記述は修正後に正しくなるので、変更は要らない見込みである（`xcode-select`・`TOOLCHAINS`・`DEVELOPER_DIR` は Tsuzuri-Reference の `docs/` に現れないことを確かめた）。
 
 ## 受け入れ条件
 
 - [ ] macOS で `/usr/bin/clang` を使うとき、`/var/db/xcode_select_link` の先、`DEVELOPER_DIR`、`TOOLCHAINS`、`SDKROOT` のどれかが変わると、メモの署名が変わる（単体テスト）。
 - [ ] xcrun が走らせる実体が置き換わると、次のビルドで `--version` を 1 回実行し、新しい識別でキーを作る。2 つの developer dir を `DEVELOPER_DIR` で切り替えると、それぞれのメモの `version_stdout` がそのとき走る Clang のものになる（macOS の手元の `node tests/cache.mjs target/debug/tsuzuri` の新しい E2E）。
-- [ ] 変わらない環境での 2 回目以降のビルドは、`clang --version` を起動しない（同じ E2E の呼び出しの記録）。`examples/hello` の warm ビルドの `cache` 段の時間（`TSUZURI_TIME_PASSES=1` の報告の `cache`）が、変更前と比べて計測の揺れの範囲にあることを、手元の計測（release のバイナリ、中央値と負荷を記録。CI には閾値を置かない）で示す。
+- [ ] 変わらない環境での 2 回目以降のビルドは、`clang --version` を起動しない（同じ E2E の呼び出しの記録）。macOS で `/usr/bin/clang` を使う環境（`TSUZURI_CLANG` を設定せず、`command -v clang` が `/usr/bin/clang`）での `examples/hello` の warm ビルドの `cache` 段の時間（`TSUZURI_TIME_PASSES=1` の報告の `cache`）が、変更前と比べて計測の揺れの範囲にあることを、手元の計測（release のバイナリ、中央値と負荷を記録。CI には閾値を置かない）で示す。
 - [ ] `TOOLCHAINS` を設定しないとき、すべてのキャッシュキーと、シムでないツールのメモの名前は変更前と同じである。設定すると build・input・runtime・unit・runner のキーが変わる（単体テスト。既存の `runtime_keys_follow_contents_flags_and_tool_identity`（`src/cache.rs:2951`）などは無修正で通る）。
 - [ ] `docs/architecture/02-build-cache-and-platform.md` が新しい署名と再確認を書いており、`node scripts/gen-docs.mjs --check` が通る。
 

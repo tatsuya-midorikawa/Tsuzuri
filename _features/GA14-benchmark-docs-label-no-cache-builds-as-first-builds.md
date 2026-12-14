@@ -104,14 +104,14 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
 ## 直し方
 
 1. `--no-cache` の値の名前を、測ったものに直す。
-   - 既定案: 多言語の表（`docs/benchmarks.md:333`、`benchmarks/results.md:254`）の列名から「初回」「コールド」を外し、「`-O0` ビルド」「`-O3` ビルド」「`-O0` ピーク RSS」とする。Tsuzuri の行名は「Tsuzuri（`--no-cache`）」にする。表の直後には、各行で前の生成物をどう消したかを書く（`benchmarks/run-build.mjs:109-121` の `resetReference`。C・C++ は `.o`・`.d`・`app`、Rust は `target/`、Go は `GOCACHE`、Tsuzuri は `--no-cache` と `TSUZURI_CACHE_DIR=`）。理由: この表は Go の条件を行名に書いている（「標準 `std` キャッシュ済」「`GOCACHE` 完全コールド」）。Tsuzuri の条件も行名に書けば同じ形になり、列を分けなくて済む。
+   - 既定案: 多言語の表（`docs/benchmarks.md:333`、`benchmarks/results.md:254`）の列名から「初回」「コールド」を外し、「`-O0` ビルド」「`-O3` ビルド」「`-O0` ピーク RSS」とする。Tsuzuri の行名は「Tsuzuri（`--no-cache`）」にする。表の直後には、各行で前の生成物をどう消したかを書く（`benchmarks/run-build.mjs:109-121` の `resetReference`。C・C++ は `.o`・`.d`・`app`、Rust は `target/`、Go は `GOCACHE`（「`GOCACHE` 完全コールド」の行。「標準 `std` キャッシュ済」の行は `run-build.mjs` の `build` が作る値ではなく、手順も確かめていないので、消し方を書かない。対象外）、Tsuzuri は `--no-cache` と `TSUZURI_CACHE_DIR=`）。理由: この表は Go の条件を行名に書いている（「標準 `std` キャッシュ済」「`GOCACHE` 完全コールド」）。Tsuzuri の条件も行名に書けば同じ形になり、列を分けなくて済む。
    - 本文の表現も同じく直す。対象は、「初回 `-O0` ビルド」（`docs/benchmarks.md:343`）、「コールド `-O0`」（`benchmarks/results.md:264`）、`run-cache.mjs` の値の「コールド 227.8 ms」（`docs/benchmarks.md:322`）で、どれも `--no-cache` の値と書く。
    - `benchmarks/results.html` では、選択肢（`:943`・`:944`・`:948`）、Tsuzuri の名前（`:1276` の `label`）、注記（`:940`・`:1487`・`:1492`）を同じ名前にする。データのキー（`cold_o0`・`cold_o3`）は画面に出ないので、変えなくてよい。
    - `docs/benchmarks.md:329` の PB37 の「初回 `-O3 --lto thin`」については、PB37 の計測が `--no-cache` だったかを確かめ、そうなら同じく直す。確かめられなければ「初回」を外し、PB37 の記録の値だとだけ書く。
 2. 計測の条件を、節ごとに 1 回書く。場所は、`docs/benchmarks.md` の「ビルド速度」（`:302-308` のコマンドの後）と、`benchmarks/results.md` §6 の冒頭である。書く内容は次の 3 点。
    - `run-build.mjs` の `build`・`build-wasm` は、`--no-cache` と `TSUZURI_CACHE_DIR=` で測る。
    - この経路は既定でない。C ランタイムと `numeric.ll` をモジュールに埋め込み、モジュールと一緒に剪定する。ランタイムの object と cache の記録は作らない。
-   - 既定の経路を空の cache から始めるビルドより速い。起票時の計測（合成 20 モジュール、ソースから作った `tsuzuri` とシステムの Clang）では、既定の経路は約 1.7〜2.1 倍（`-O0`）、約 1.5 倍（`-O3`）かかり、差の大半は `TSUZURI_TIME_PASSES` の `cache` の段だった。文書には、この倍率ではなく、どちらの経路の値かを書けばよい。
+   - 既定の経路を空の cache から始めるビルドより速い。起票時の計測（合成 20 モジュール、ソースから作った `tsuzuri` とシステムの Clang）では、既定の経路は約 1.7〜2.1 倍（`-O0`）、約 1.5 倍（`-O3`）かかり、差の大半は `TSUZURI_TIME_PASSES` の `cache` の段だった。文書には、この倍率ではなく、どちらの経路の値かと、どの条件（ソースから作った `tsuzuri` とシステムの Clang。同梱 object は読まない）での計測かを書けばよい。
 
    この注記があれば、§6.1 の Native・WASM の列、`results.md:19`・`:250`、`results.html:955` の値も条件が分かる。
 3. 手書きの表を `results.md` と揃える。
@@ -124,7 +124,7 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
 - [ ] `rg -n '初回|コールド|cold' docs/benchmarks.md benchmarks/results.md benchmarks/results.html` の結果について、表示する文字列（本文、表の列名と行名、`results.html` の選択肢・注記・軸）のどれも、`--no-cache` で測った Tsuzuri の値を指していない。ここで `--no-cache` の値とは、`run-build.mjs` の `build`・`build-wasm` と `run-cache.mjs` の `uncached` を指す。`benchmarks/algorithm` の値と他言語の行は除く。
 - [ ] `docs/benchmarks.md` の「ビルド速度」と `benchmarks/results.md` §6 に、次の 2 点が書いてある。
   - `build`・`build-wasm` の値は、`--no-cache`（`TSUZURI_CACHE_DIR=`）の経路で測ったものである。
-  - この経路は、既定の経路を空の cache から始めるビルドより速い。
+  - この経路は、既定の経路を空の cache から始めるビルドより速い。あわせて、それがどの条件（ソースから作った `tsuzuri` とシステムの Clang。同梱 object は読まない）での計測かが書いてある。
 - [ ] 合成 20 モジュールの表と Tsuzuri 単体の表の Tsuzuri の値が、`docs/benchmarks.md` と `benchmarks/results.md` で一致する。または、`docs/benchmarks.md` がこれらの値を持たず、`results.md` §6 へリンクしている。
 - [ ] 「-42%」を残す場合は、基準の値と時点が同じ文にある。
 - [ ] `benchmarks/results.html` をブラウザーで開くと、ビルド比較の 6 つの選択肢と、`-O0`・`-O3` の散布図が表示される（コンソールに JavaScript のエラーが出ない）。
