@@ -5,15 +5,18 @@
 | ID | GA19 |
 | 優先度 | P3（コミットされた生成物を埋め込むだけの通常のビルドと、利用者のプログラムの振る舞いには影響しない。影響を受けるのは `numeric.c`・`math.c`・`math_ext.c` を変える開発者だけで、文書の手順（Apple Clang 21）どおりに作り直すと、本来の変更と無関係な数万行の差分が出る。LLVM 21 で `numeric.ll` だけを作り直すと、`Math` を使うプログラムのモジュールで metadata の番号が重なる） |
 | 規模 | M（2 つの生成スクリプトへの版の固定・検査・出力の正規化・`--check` の追加、`math.ll` の 1 回の作り直しと `Math` の検査、文書 4 か所の修正） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [G01](_completed/G01-runtime-ir-tracking.md)（`generate.py` の後に `numeric.ll` が byte-identical であることを受け入れ条件にした）, [D16](_completed/D16-rational-primitives.md)（`numeric.ll` を clang 22.1.8 で作り直し、`generate.py` に LLVM 22 の正規化を足した）, [NC01](_completed/NC01-complex-and-extended-math.md)（`math_ext.c` を足し、`math.ll` に clang 22.1.8 の出力が加わった）, [`generate.py`](../src/runtime/generate.py), [`generate_math.py`](../src/runtime/generate_math.py) |
+| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ランタイム IR の生成手順を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（生成スクリプトの検査と正規化、文書の修正。`numeric.ll` は ident の 1 行だけが変わり、`math.ll` は同じ C ソースからの作り直しで、言語の意味は変えない） |
 | 主な影響ファイル | `src/runtime/generate.py`, `src/runtime/generate_math.py`, `src/runtime/numeric.ll`（ident の 1 行）, `src/runtime/math.ll`, `src/runtime/musl/README.md`, `docs/architecture/06-verification-and-roadmap.md`（と生成される `docs/architecture.md`）, `_features/GUIDE.md`, `_features/GUIDE-LITE.md` |
 
 ## 現状
+
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
 
 ### 生成の仕組み
 
@@ -125,7 +128,7 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 - `README.md:886`・`src/main.rs:409`（`--help`）と Tsuzuri-Reference の `docs/compiler/cli.md:130`・`docs/compiler/options.md:215` は、利用者の Clang を「17 以降」と書く。しかし、コミットされた `numeric.ll`・`math.ll` は、LLVM 19 にない `icmp samesign` をすでに持つ（`grep -c samesign` は 141 と 149。Apple clang で作った NC01 より前の `math.ll` にも 99 ある。LLVM 19.1.7 を持つ Rust 1.85.0 の `librustc_driver` には `samesign` の語がなく、`libLLVM-21.dylib` にはある。Xcode 16.4 の `/usr/bin/clang` は `icmp samesign` を読めなかった（`_completed/G15-platform-targets.md:129`））。したがって LLVM 17〜19 は、手順 5 の前からこの組を受理しないはずである（手元に LLVM 17〜20 の `llvm-as` がなく、確かめていない）。手順 5 で `math.ll` を作り直すと、Apple clang の出力の部分（NC01 より前の 5,653 行。`git show 42bf607b^:src/runtime/math.ll | wc -l`）が clang 22.1.8 の出力に変わるが、LLVM 17〜19 についてのこの状態は変わらない。コミットされた組は LLVM 21・22 の `llvm-as` が受理した（「再現」）。作り直した組を LLVM 20 が受理するかは確かめていない。対応範囲の食い違い（「17 以降」と、生成物が要る LLVM の版）は、このチケットでは直さない。手順 6 で `docs/architecture/06-verification-and-roadmap.md:112` を書き直すときも、生成物を LLVM 17 が受理するとは書かない。`docs/architecture/05-llvm-wasm-and-abi.md:65` の「LLVM 17〜22+ で共通に受理される形式」は、trap の分岐に付ける `!prof` の metadata の記述で、ランタイム IR には当たらない。
 - CI と手元のビルドで `TSUZURI_CLANG` を LLVM 21 にしていると、手順 2 の後は生成スクリプトが拒否する。`generate_math.py` は `TSUZURI_LLVM_LINK`（なければ PATH の `llvm-link`）の版も検査するので、手元のビルドのために LLVM 21 の `llvm-link` にしていても拒否する（コンパイラは Clang と同じ LLVM の `llvm-link` を求める。`src/driver.rs:6110`・`:6112`、`README.md:923`）。生成のときだけ、コマンドの前で `TSUZURI_CLANG` と `TSUZURI_LLVM_LINK` を 22.1.8 のものにする。
 
-## 決定事項（起票時、委任で決定）
+## 決定事項（起票時、委任で決定。どれも既定案）
 
 - **D1（固定する clang の版）**: 22.1.8 とする（直し方 1 の既定案）。理由: コミットされた `numeric.ll` がすでに 22.1.8 の出力で、正規化を直せば、ident を除いてバイト単位で再現する。CI と同梱のツールチェーンの 21.1.8 に揃える案は、`numeric.ll` の 49,731 行を書き換え、数値の全 suite のやり直しが要る。
 - **D2（`math.ll` の作り直し）**: このチケットに含める（直し方 5）。理由: `math.ll` は 2 つの clang の出力が混ざっており、版を固定しても、今のままでは再現しない。作り直しは手順 1〜4 と別のコミットにして、差分を読みやすくする。
