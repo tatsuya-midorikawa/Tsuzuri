@@ -1,0 +1,1637 @@
+// Pure Tsuzuri linear-time regular expression engine:
+// AST prefilter analyzer + 16-lane SIMD Teddy (`Simd.swizzle` / `to_bitmask`) + `Bytes.find_sub` +
+// 1-load masked Lazy DFA + One-Pass capture automaton + PikeVM fallback.
+
+const MAX_GROUPS: i64 = 16
+const MAX_LITS: i64 = 16
+const MAX_LIT_LEN: i64 = 32
+const DFA_CAP: i64 = 256
+const DFA_TABLE_SIZE: i64 = 65536
+const DFA_MASK: i64 = 65535
+
+const ASSERT_BOL: ubyte = 1
+const ASSERT_EOL: ubyte = 2
+const ASSERT_WORD: ubyte = 4
+const ASSERT_NOT_WORD: ubyte = 8
+const ASSERT_BOS: ubyte = 16
+const ASSERT_EOS: ubyte = 32
+
+const OP_MATCH: ubyte = 0
+const OP_BYTE: ubyte = 1
+const OP_CLASS: ubyte = 2
+const OP_SPLIT: ubyte = 3
+const OP_JMP: ubyte = 4
+const OP_SAVE: ubyte = 5
+const OP_ASSERT: ubyte = 6
+
+const PRE_NONE: i64 = 0
+const PRE_EXACT_LIT: i64 = 1
+const PRE_MULTI_LIT: i64 = 2
+const PRE_FIXED_INNER: i64 = 3
+
+const DFA_UNCOMPILED: i32 = -1
+const DFA_DEAD: i32 = -2
+const DFA_STOP_MATCH: i32 = -3
+const DFA_OVERFLOW: i32 = -4
+const DFA_MATCH_BASE: i32 = 65536
+
+private const def make_word_table :: unit -> [ubyte] = \() ->
+    let mut t = new [ubyte](256, \_ -> 0)
+    for c in 48 ..= 57 do t[c] = 1
+    for c in 65 ..= 90 do t[c] = 1
+    for c in 97 ..= 122 do t[c] = 1
+    t[95] = 1
+    t
+
+const WORD_TABLE: [ubyte] = make_word_table ()
+
+@inline(always)
+private pure def is_word :: own ubyte -> bool = \b -> WORD_TABLE[b as i64] != 0
+
+@inline(always)
+private pure def bm_empty :: unit -> [i64u; 4] = \() -> [0, 0, 0, 0]
+
+@inline(always)
+private def bm_set :: own ubyte -> ref mut [i64u; 4] -> unit = \c bm ->
+    let idx = (c as i64) >>> 6
+    let bit = (c as i64) & 63
+    bm[idx] |= 1 <<< bit
+
+@inline(always)
+private pure def bm_test :: ref [i64u; 4] -> own ubyte -> bool = \bm c ->
+    let idx = (c as i64) >>> 6
+    let bit = (c as i64) & 63
+    ((bm[idx] >>> bit) & 1) != 0
+
+@inline(always)
+private def bm_invert :: ref mut [i64u; 4] -> unit = \bm ->
+    for i in 0 ..< 4 do bm[i] = ~~~bm[i]
+
+@inline(always)
+private def bm_or :: ref [i64u; 4] -> ref mut [i64u; 4] -> unit = \src dst ->
+    for i in 0 ..< 4 do dst[i] |= src[i]
+
+private def add_byte_ci :: own ubyte -> own bool -> ref mut [i64u; 4] -> unit = \c ci bm ->
+    bm_set c bm
+    if ci then
+        if c >= 97 && c <= 122 then bm_set (c - 32) bm
+        elif c >= 65 && c <= 90 then bm_set (c + 32) bm
+
+private def fill_shorthand :: own ubyte -> ref mut [i64u; 4] -> unit = \esc bm ->
+    let mut tmp = bm_empty ()
+    let lo = esc | 32
+    if lo == 100 then
+        for c in 48 ..= 57 do bm_set (c as ubyte) (ref mut tmp)
+    elif lo == 119 then
+        for c in 97 ..= 122 do bm_set (c as ubyte) (ref mut tmp)
+        for c in 65 ..= 90 do bm_set (c as ubyte) (ref mut tmp)
+        for c in 48 ..= 57 do bm_set (c as ubyte) (ref mut tmp)
+        bm_set 95 (ref mut tmp)
+    elif lo == 115 then
+        bm_set 32 (ref mut tmp)
+        bm_set 9 (ref mut tmp)
+        bm_set 10 (ref mut tmp)
+        bm_set 13 (ref mut tmp)
+        bm_set 12 (ref mut tmp)
+        bm_set 11 (ref mut tmp)
+    if esc >= 65 && esc <= 90 then bm_invert (ref mut tmp)
+    bm_or (ref tmp) bm
+
+const AST_EMPTY: ubyte = 0
+const AST_BYTE: ubyte = 1
+const AST_CLASS: ubyte = 2
+const AST_ASSERT: ubyte = 3
+const AST_GROUP: ubyte = 4
+const AST_CONCAT: ubyte = 5
+const AST_ALT: ubyte = 6
+const AST_REPEAT: ubyte = 7
+
+record AstNode {
+    kind: ubyte,
+    bval: ubyte,
+    greedy: bool,
+    gid: i32,
+    rmin: i32,
+    rmax: i32,
+    cstart: i32,
+    ccount: i32
+}
+
+record ParseState {
+    pos: i64,
+    ci: bool,
+    groups: i64,
+    nodes: Vec<AstNode>,
+    children: Vec<i32>,
+    ast_classes: Vec<[i64u; 4]>
+}
+
+private def push_node :: own AstNode -> ref mut ParseState -> i32 = \node st ->
+    let id = Vec.len (ref st.nodes) as i32
+    Vec.push_mut node (ref mut st.nodes)
+    id
+
+private def mk_empty :: ref mut ParseState -> i32 = \st ->
+    push_node (AstNode { kind: AST_EMPTY, bval: 0, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st
+
+private def mk_class :: own [i64u; 4] -> ref mut ParseState -> i32 = \bm st ->
+    let cid = Vec.len (ref st.ast_classes) as i32
+    Vec.push_mut bm (ref mut st.ast_classes)
+    push_node (AstNode { kind: AST_CLASS, bval: 0, greedy: false, gid: cid, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st
+
+private def push_children :: ref [i32] -> ref mut ParseState -> i32 = \items st ->
+    let start = Vec.len (ref st.children) as i32
+    Vec.extend_slice items (ref mut st.children)
+    start
+
+private pure def hex_val :: own ubyte -> i64 = \c ->
+    if c >= 48 && c <= 57 then (c - 48) as i64
+    elif c >= 97 && c <= 102 then ((c - 97) as i64) + 10
+    elif c >= 65 && c <= 70 then ((c - 65) as i64) + 10
+    else -1
+
+private def parse_escape :: ref [ubyte] -> ref mut ParseState -> (ubyte * bool) = \pat st ->
+    if st.pos >= pat.length then return (92, false)
+    let c = pat[st.pos]
+    st.pos += 1
+    if c == 110 then (10, false)
+    elif c == 114 then (13, false)
+    elif c == 116 then (9, false)
+    elif c == 102 then (12, false)
+    elif c == 118 then (11, false)
+    elif c == 100 || c == 68 || c == 119 || c == 87 || c == 115 || c == 83 then (c, true)
+    elif c == 120 then
+        if st.pos + 2 <= pat.length then
+            let hi = hex_val pat[st.pos]
+            let lo = hex_val pat[st.pos + 1]
+            if hi >= 0 && lo >= 0 then
+                st.pos += 2
+                return (((hi <<< 4) | lo) as ubyte, false)
+        (120, false)
+    else (c, false)
+
+private def parse_char_class :: ref [ubyte] -> ref mut ParseState -> i32 = \pat st ->
+    let mut bm = bm_empty ()
+    let mut neg = false
+    if st.pos < pat.length && pat[st.pos] == 94 then
+        neg = true
+        st.pos += 1
+    let mut first = true
+    let mut have_prev = false
+    let mut prev_b = 0
+    while st.pos < pat.length do
+        let c = pat[st.pos]
+        if c == 93 && !first then
+            st.pos += 1
+            break
+        first = false
+        if c == 45 && have_prev && st.pos + 1 < pat.length && pat[st.pos + 1] != 93 then
+            st.pos += 1
+            let mut end_b = 0
+            let mut is_sh = false
+            if pat[st.pos] == 92 then
+                st.pos += 1
+                let (eb, sh) = parse_escape pat st
+                end_b = eb
+                is_sh = sh
+            else
+                end_b = pat[st.pos]
+                st.pos += 1
+            if is_sh then
+                add_byte_ci 45 st.ci (ref mut bm)
+                fill_shorthand end_b (ref mut bm)
+            elif prev_b <= end_b then
+                for b in (prev_b as i64) ..= (end_b as i64) do
+                    add_byte_ci (b as ubyte) st.ci (ref mut bm)
+            have_prev = false
+        else
+            st.pos += 1
+            if c == 92 then
+                let (eb, is_sh) = parse_escape pat st
+                if is_sh then
+                    fill_shorthand eb (ref mut bm)
+                    have_prev = false
+                else
+                    add_byte_ci eb st.ci (ref mut bm)
+                    prev_b = eb
+                    have_prev = true
+            else
+                add_byte_ci c st.ci (ref mut bm)
+                prev_b = c
+                have_prev = true
+    if neg then bm_invert (ref mut bm)
+    mk_class bm st
+
+private def make_byte_ast :: own ubyte -> ref mut ParseState -> i32 = \b st ->
+    if st.ci && ((b >= 97 && b <= 122) || (b >= 65 && b <= 90)) then
+        let mut bm = bm_empty ()
+        add_byte_ci b true (ref mut bm)
+        mk_class bm st
+    else
+        push_node (AstNode { kind: AST_BYTE, bval: b, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st
+
+private def rec parse_alt :: ref [ubyte] -> ref mut ParseState -> i32 = \pat st ->
+    let mut branches: Vec<i32> = Vec.empty()
+    while true do
+        let br = parse_concat pat st
+        Vec.push_mut br (ref mut branches)
+        if st.pos < pat.length && pat[st.pos] == 124 then st.pos += 1
+        else break
+    let cnt = Vec.len (ref branches)
+    if cnt == 1 then branches[0]
+    else
+        let cstart = push_children (Vec.as_slice (ref branches)) st
+        push_node (AstNode { kind: AST_ALT, bval: 0, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: cstart, ccount: cnt as i32 }) st
+
+and parse_concat :: ref [ubyte] -> ref mut ParseState -> i32 = \pat st ->
+    let mut items: Vec<i32> = Vec.empty()
+    while st.pos < pat.length && pat[st.pos] != 124 && pat[st.pos] != 41 do
+        let sub = parse_quantified pat st
+        if st.nodes[sub as i64].kind != AST_EMPTY then
+            Vec.push_mut sub (ref mut items)
+    let cnt = Vec.len (ref items)
+    if cnt == 0 then mk_empty st
+    elif cnt == 1 then items[0]
+    else
+        let cstart = push_children (Vec.as_slice (ref items)) st
+        push_node (AstNode { kind: AST_CONCAT, bval: 0, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: cstart, ccount: cnt as i32 }) st
+
+and parse_quantified :: ref [ubyte] -> ref mut ParseState -> i32 = \pat st ->
+    let atom = parse_atom pat st
+    if st.pos >= pat.length then return atom
+    let q = pat[st.pos]
+    let mut rmin = -1
+    let mut rmax = -2
+    if q == 42 then
+        rmin = 0
+        rmax = -1
+        st.pos += 1
+    elif q == 43 then
+        rmin = 1
+        rmax = -1
+        st.pos += 1
+    elif q == 63 then
+        rmin = 0
+        rmax = 1
+        st.pos += 1
+    elif q == 123 then
+        let mut cur = st.pos + 1
+        let mut m = 0
+        let mut has_m = false
+        while cur < pat.length && pat[cur] >= 48 && pat[cur] <= 57 do
+            m = m * 10 + ((pat[cur] - 48) as i64)
+            cur += 1
+            has_m = true
+        if has_m && cur < pat.length then
+            if pat[cur] == 125 then
+                rmin = m
+                rmax = m
+                st.pos = cur + 1
+            elif pat[cur] == 44 then
+                cur += 1
+                let mut n = 0
+                let mut has_n = false
+                while cur < pat.length && pat[cur] >= 48 && pat[cur] <= 57 do
+                    n = n * 10 + ((pat[cur] - 48) as i64)
+                    cur += 1
+                    has_n = true
+                if cur < pat.length && pat[cur] == 125 then
+                    rmin = m
+                    rmax = if has_n then n else -1
+                    st.pos = cur + 1
+    if rmin < 0 then return atom
+    let mut greedy = true
+    if st.pos < pat.length && pat[st.pos] == 63 then
+        greedy = false
+        st.pos += 1
+    push_node (AstNode { kind: AST_REPEAT, bval: 0, greedy: greedy, gid: 0, rmin: rmin as i32, rmax: rmax as i32, cstart: atom, ccount: 0 }) st
+
+and parse_atom :: ref [ubyte] -> ref mut ParseState -> i32 = \pat st ->
+    if st.pos >= pat.length then return (mk_empty st)
+    let c = pat[st.pos]
+    st.pos += 1
+    if c == 46 then
+        let mut bm: [i64u; 4] = [0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff]
+        bm[0] &= ~~~(1 <<< 10)
+        mk_class bm st
+    elif c == 94 then
+        push_node (AstNode { kind: AST_ASSERT, bval: ASSERT_BOL, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st
+    elif c == 36 then
+        push_node (AstNode { kind: AST_ASSERT, bval: ASSERT_EOL, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st
+    elif c == 91 then parse_char_class pat st
+    elif c == 40 then
+        let saved_ci = st.ci
+        let mut is_cap = true
+        let mut gid = 0
+        if st.pos < pat.length && pat[st.pos] == 63 then
+            st.pos += 1
+            is_cap = false
+            while st.pos < pat.length && pat[st.pos] != 58 && pat[st.pos] != 41 do
+                if pat[st.pos] == 105 then st.ci = true
+                st.pos += 1
+            if st.pos < pat.length && pat[st.pos] == 41 then
+                st.pos += 1
+                st.ci = saved_ci
+                return (mk_empty st)
+            if st.pos < pat.length && pat[st.pos] == 58 then st.pos += 1
+        else
+            st.groups += 1
+            gid = st.groups
+        let inner = parse_alt pat st
+        if st.pos < pat.length && pat[st.pos] == 41 then st.pos += 1
+        st.ci = saved_ci
+        if is_cap then
+            push_node (AstNode { kind: AST_GROUP, bval: 0, greedy: false, gid: gid as i32, rmin: 0, rmax: 0, cstart: inner, ccount: 0 }) st
+        else inner
+    elif c == 92 then
+        if st.pos < pat.length then
+            let pk = pat[st.pos]
+            if pk == 98 || pk == 66 || pk == 65 || pk == 122 then
+                st.pos += 1
+                let ak =
+                    if pk == 98 then ASSERT_WORD
+                    elif pk == 66 then ASSERT_NOT_WORD
+                    elif pk == 65 then ASSERT_BOS
+                    else ASSERT_EOS
+                return (push_node (AstNode { kind: AST_ASSERT, bval: ak, greedy: false, gid: 0, rmin: 0, rmax: 0, cstart: 0, ccount: 0 }) st)
+        let (eb, is_sh) = parse_escape pat st
+        if is_sh then
+            let mut bm = bm_empty ()
+            fill_shorthand eb (ref mut bm)
+            mk_class bm st
+        else make_byte_ast eb st
+    else make_byte_ast c st
+
+record NfaInst {
+    op: ubyte,
+    byte_val: ubyte,
+    slot_or_cls: i32,
+    out1: i32,
+    out2: i32
+}
+
+record NfaBuilder {
+    insts: Vec<NfaInst>,
+    classes: Vec<[i64u; 4]>
+}
+
+private def nfa_emit :: own ubyte -> own i32 -> own i32 -> ref mut NfaBuilder -> i32 = \op o1 o2 b ->
+    let id = Vec.len (ref b.insts) as i32
+    Vec.push_mut (NfaInst { op: op, byte_val: 0, slot_or_cls: 0, out1: o1, out2: o2 }) (ref mut b.insts)
+    id
+
+private def nfa_patch_out1 :: own i32 -> own i32 -> ref mut NfaBuilder -> unit = \id target b ->
+    let slot = Vec.at_mut (id as i64) (ref mut b.insts)
+    slot.out1 = target
+
+private def nfa_set_meta :: own i32 -> own ubyte -> own i32 -> ref mut NfaBuilder -> unit = \id bv sc b ->
+    let slot = Vec.at_mut (id as i64) (ref mut b.insts)
+    slot.byte_val = bv
+    slot.slot_or_cls = sc
+
+private def nfa_add_class :: ref [i64u; 4] -> ref mut NfaBuilder -> i32 = \bm b ->
+    let n = Vec.len (ref b.classes)
+    for i in 0 ..< n do
+        let c = b.classes[i]
+        if c[0] == bm[0] && c[1] == bm[1] && c[2] == bm[2] && c[3] == bm[3] then
+            return (i as i32)
+    let id = n as i32
+    Vec.push_mut (deref bm) (ref mut b.classes)
+    id
+
+private def rec compile_ast :: ref ParseState -> own i32 -> own bool -> own bool -> ref mut NfaBuilder -> (i32 * i32) = \st node_id rev with_saves b ->
+    let n = st.nodes[node_id as i64]
+    if n.kind == AST_EMPTY then
+        let s = nfa_emit OP_JMP (- 1) (- 1) b
+        (s, s)
+    elif n.kind == AST_BYTE then
+        let s = nfa_emit OP_BYTE (- 1) (- 1) b
+        nfa_set_meta s n.bval 0 b
+        (s, s)
+    elif n.kind == AST_CLASS then
+        let cid = nfa_add_class (ref st.ast_classes[n.gid as i64]) b
+        let s = nfa_emit OP_CLASS (- 1) (- 1) b
+        nfa_set_meta s 0 cid b
+        (s, s)
+    elif n.kind == AST_ASSERT then
+        if rev then
+            let s = nfa_emit OP_JMP (- 1) (- 1) b
+            (s, s)
+        else
+            let s = nfa_emit OP_ASSERT (- 1) (- 1) b
+            nfa_set_meta s n.bval 0 b
+            (s, s)
+    elif n.kind == AST_GROUP then
+        let (is, ie) = compile_ast st n.cstart rev with_saves b
+        let gid = n.gid as i64
+        if !with_saves || rev || gid >= MAX_GROUPS then (is, ie)
+        else
+            let s_open = nfa_emit OP_SAVE is (- 1) b
+            nfa_set_meta s_open 0 ((gid * 2) as i32) b
+            let s_close = nfa_emit OP_SAVE (- 1) (- 1) b
+            nfa_set_meta s_close 0 ((gid * 2 + 1) as i32) b
+            nfa_patch_out1 ie s_close b
+            (s_open, s_close)
+    elif n.kind == AST_CONCAT then
+        let cnt = n.ccount as i64
+        let cstart = n.cstart as i64
+        let first_idx = if rev then cnt - 1 else 0
+        let (cs, ce0) = compile_ast st st.children[cstart + first_idx] rev with_saves b
+        let mut ce = ce0
+        for k in 1 ..< cnt do
+            let idx = if rev then cnt - 1 - k else k
+            let (ns, ne) = compile_ast st st.children[cstart + idx] rev with_saves b
+            nfa_patch_out1 ce ns b
+            ce = ne
+        (cs, ce)
+    elif n.kind == AST_ALT then
+        let cnt = n.ccount as i64
+        let cstart = n.cstart as i64
+        let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+        let (ls, le) = compile_ast st st.children[cstart + cnt - 1] rev with_saves b
+        nfa_patch_out1 le end_jmp b
+        let mut cur_start = ls
+        for k = cnt - 2 downto 0 do
+            let (bs, be) = compile_ast st st.children[cstart + k] rev with_saves b
+            nfa_patch_out1 be end_jmp b
+            cur_start = nfa_emit OP_SPLIT bs cur_start b
+        (cur_start, end_jmp)
+    else
+        let rmin = n.rmin as i64
+        let rmax = n.rmax as i64
+        let greedy = if rev then true else n.greedy
+        if rmax == 0 then
+            let s = nfa_emit OP_JMP (- 1) (- 1) b
+            return (s, s)
+        let mut acc_s = -1
+        let mut acc_e = -1
+        for _i in 0 ..< rmin do
+            let (fs, fe) = compile_ast st n.cstart rev with_saves b
+            if acc_s < 0 then
+                acc_s = fs
+                acc_e = fe
+            else
+                nfa_patch_out1 acc_e fs b
+                acc_e = fe
+        if rmax < 0 then
+            let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+            let (bs, be) = compile_ast st n.cstart rev with_saves b
+            let split = if greedy then nfa_emit OP_SPLIT bs end_jmp b else nfa_emit OP_SPLIT end_jmp bs b
+            nfa_patch_out1 be split b
+            if rmin == 0 then return (split, end_jmp)
+            nfa_patch_out1 acc_e split b
+            return (acc_s, end_jmp)
+        for _i in rmin ..< rmax do
+            let end_jmp = nfa_emit OP_JMP (- 1) (- 1) b
+            let (bs, be) = compile_ast st n.cstart rev with_saves b
+            let split = if greedy then nfa_emit OP_SPLIT bs end_jmp b else nfa_emit OP_SPLIT end_jmp bs b
+            nfa_patch_out1 be end_jmp b
+            if acc_s < 0 then
+                acc_s = split
+                acc_e = end_jmp
+            else
+                nfa_patch_out1 acc_e split b
+                acc_e = end_jmp
+        (acc_s, acc_e)
+
+private pure def rec ast_has_assertions :: ref ParseState -> own i32 -> bool = \st node_id ->
+    let n = st.nodes[node_id as i64]
+    if n.kind == AST_ASSERT then true
+    elif n.kind == AST_GROUP || n.kind == AST_REPEAT then ast_has_assertions st n.cstart
+    elif n.kind == AST_CONCAT || n.kind == AST_ALT then
+        let cstart = n.cstart as i64
+        let cnt = n.ccount as i64
+        for i in 0 ..< cnt do
+            if ast_has_assertions st st.children[cstart + i] then return true
+        false
+    else false
+
+private pure def rec ast_len_bounds :: ref ParseState -> own i32 -> (i64 * i64) = \st node_id ->
+    let n = st.nodes[node_id as i64]
+    if n.kind == AST_EMPTY || n.kind == AST_ASSERT then (0, 0)
+    elif n.kind == AST_BYTE || n.kind == AST_CLASS then (1, 1)
+    elif n.kind == AST_GROUP then ast_len_bounds st n.cstart
+    elif n.kind == AST_REPEAT then
+        let (cmin, cmax) = ast_len_bounds st n.cstart
+        let rmin = n.rmin as i64
+        let rmax = n.rmax as i64
+        let omin = cmin * rmin
+        let omax = if rmax < 0 || cmax < 0 then -1 else cmax * rmax
+        (omin, omax)
+    elif n.kind == AST_CONCAT then
+        let cstart = n.cstart as i64
+        let cnt = n.ccount as i64
+        let mut smin = 0
+        let mut smax = 0
+        for i in 0 ..< cnt do
+            let (cmin, cmax) = ast_len_bounds st st.children[cstart + i]
+            smin += cmin
+            smax = if smax < 0 || cmax < 0 then -1 else smax + cmax
+        (smin, smax)
+    else
+        let cstart = n.cstart as i64
+        let cnt = n.ccount as i64
+        let mut bmin = 2147483647
+        let mut bmax = 0
+        for i in 0 ..< cnt do
+            let (cmin, cmax) = ast_len_bounds st st.children[cstart + i]
+            if cmin < bmin then bmin = cmin
+            if bmax < 0 || cmax < 0 then bmax = -1
+            elif cmax > bmax then bmax = cmax
+        (bmin, bmax)
+
+private def rec extract_exact :: ref ParseState -> own i32 -> ref mut Vec<ubyte> -> bool = \st node_id out ->
+    let n = st.nodes[node_id as i64]
+    if n.kind == AST_GROUP then extract_exact st n.cstart out
+    elif n.kind == AST_BYTE then
+        if Vec.len out >= MAX_LIT_LEN then false
+        else
+            Vec.push_mut n.bval out
+            true
+    elif n.kind == AST_CONCAT then
+        let cstart = n.cstart as i64
+        let cnt = n.ccount as i64
+        for i in 0 ..< cnt do
+            if !(extract_exact st st.children[cstart + i] out) then return false
+        true
+    else false
+
+// One-Pass unambiguous capture DFA entry encoding (`i64u`):
+//   bits 0..15  : next op_state (`0xFFFF` = DEAD)
+//   bits 16..47 : up to 4 save slots (`(slot + 1)` in each byte, `0` = none)
+record OnePass {
+    ok: bool,
+    table: [i64u],
+    has_match: [ubyte],
+    match_wins: [ubyte],
+    match_saves: [i32u]
+}
+
+@inline(always)
+private def apply_saves :: own i32u -> own i64 -> ref mut [i64..] -> unit = \packed pos slots ->
+    let mut p = packed
+    while p != 0 do
+        let s = ((p & 0xff) - 1) as i64
+        slots[s] = pos
+        p >>>= 8
+
+private def build_onepass :: ref [NfaInst] -> own i32 -> ref [[i64u; 4]] -> own bool -> OnePass = \insts start_pc classes enabled ->
+    let empty_op = OnePass { ok: false, table: [], has_match: [], match_wins: [], match_saves: [] }
+    if !enabled || insts.length == 0 || insts.length > 256 then return empty_op
+
+    let mut entry_pcs: [i32; 128] = FixedArray.init (\_ -> -1)
+    let mut pc_to_sid: [i32; 256] = FixedArray.init (\_ -> -1)
+    entry_pcs[0] = start_pc
+    pc_to_sid[start_pc as i64] = 0
+    let mut num_states = 1
+
+    for i in 0 ..< insts.length do
+        let op = insts[i].op
+        if op == OP_BYTE || op == OP_CLASS then
+            let nxt = insts[i].out1
+            if nxt >= 0 && pc_to_sid[nxt as i64] < 0 then
+                if num_states >= 128 then return empty_op
+                pc_to_sid[nxt as i64] = num_states as i32
+                entry_pcs[num_states] = nxt
+                num_states += 1
+
+    let mut table: [i64u] = Array.zero_create (num_states * 256)
+    Array.fill 0 (num_states * 256) 0xffff (ref mut table)
+    let mut has_match: [ubyte] = Array.zero_create num_states
+    let mut match_wins: [ubyte] = Array.zero_create num_states
+    let mut match_saves: [i32u] = Array.zero_create num_states
+
+    // Iterative DFS stack over `(pc, save_count, saves[4])`
+    let mut stk_pc: [i32; 256] = FixedArray.init (\_ -> 0)
+    let mut stk_cnt: [i64; 256] = FixedArray.init (\_ -> 0)
+    let mut stk_sv: [i32u; 256] = FixedArray.init (\_ -> 0)
+    let mut visited: [ubyte; 256] = FixedArray.init (\_ -> 0)
+
+    for sid in 0 ..< num_states do
+        for k in 0 ..< insts.length do visited[k] = 0
+        let mut sp = 1
+        stk_pc[0] = entry_pcs[sid]
+        stk_cnt[0] = 0
+        stk_sv[0] = 0
+        let mut saw_consuming = false
+        let base = sid * 256
+
+        while sp > 0 do
+            sp -= 1
+            let pc = stk_pc[sp] as i64
+            let scnt = stk_cnt[sp]
+            let sbits = stk_sv[sp]
+            if visited[pc] != 0 then return empty_op
+            visited[pc] = 1
+            let ins = insts[pc]
+            if ins.op == OP_JMP then
+                stk_pc[sp] = ins.out1
+                stk_cnt[sp] = scnt
+                stk_sv[sp] = sbits
+                sp += 1
+            elif ins.op == OP_SPLIT then
+                if sp + 2 > 256 then return empty_op
+                stk_pc[sp] = ins.out2
+                stk_cnt[sp] = scnt
+                stk_sv[sp] = sbits
+                stk_pc[sp + 1] = ins.out1
+                stk_cnt[sp + 1] = scnt
+                stk_sv[sp + 1] = sbits
+                sp += 2
+            elif ins.op == OP_SAVE then
+                if scnt >= 4 then return empty_op
+                let nbits = sbits | ((((ins.slot_or_cls as i32u) + 1) & 0xff) <<< (scnt * 8))
+                stk_pc[sp] = ins.out1
+                stk_cnt[sp] = scnt + 1
+                stk_sv[sp] = nbits
+                sp += 1
+            elif ins.op == OP_ASSERT then
+                return empty_op
+            elif ins.op == OP_MATCH then
+                has_match[sid] = 1
+                match_saves[sid] = sbits
+                if !saw_consuming then match_wins[sid] = 1
+                sp = 0
+            elif ins.op == OP_BYTE then
+                saw_consuming = true
+                let c = ins.byte_val as i64
+                if (table[base + c] & 0xffff) != 0xffff then return empty_op
+                let nsid = pc_to_sid[ins.out1 as i64] as i64u
+                table[base + c] = nsid | ((sbits as i64u) <<< 16)
+            elif ins.op == OP_CLASS then
+                saw_consuming = true
+                let bm = ref classes[ins.slot_or_cls as i64]
+                let nsid = pc_to_sid[ins.out1 as i64] as i64u
+                let entry = nsid | ((sbits as i64u) <<< 16)
+                for c in 0 ..< 256 do
+                    if bm_test bm (c as ubyte) then
+                        if (table[base + c] & 0xffff) != 0xffff then return empty_op
+                        table[base + c] = entry
+
+    OnePass { ok: true, table: table, has_match: has_match, match_wins: match_wins, match_saves: match_saves }
+
+record CompiledRegex {
+    num_groups: i64,
+    has_assertions: bool,
+    start_bol: bool,
+    vm_insts: [NfaInst],
+    vm_start: i32,
+    fwd_insts: [NfaInst],
+    fwd_start: i32,
+    rev_insts: [NfaInst],
+    rev_start: i32,
+    classes: [[i64u; 4]],
+    byte_cls: [ubyte],
+    cls_rep: [ubyte],
+    pre_mode: i64,
+    word_left: bool,
+    word_right: bool,
+    lits: [[ubyte]],
+    fixed_offset: i64,
+    teddy_lo0: [ubyte],
+    teddy_hi0: [ubyte],
+    teddy_lo1: [ubyte],
+    teddy_hi1: [ubyte],
+    teddy_two_byte: bool,
+    start_ranges: i64,
+    sr_lo0: ubyte,
+    sr_hi0: ubyte,
+    sr_lo1: ubyte,
+    sr_hi1: ubyte,
+    onepass: OnePass
+}
+
+record LazyDfa {
+    nfa_off: [i32],
+    nfa_len: [i32],
+    nfa_pool: Vec<i32>,
+    is_match: [ubyte],
+    spawn_mode: [ubyte],
+    first_match: [ubyte],
+    state_count: i64,
+    trans: [i32]
+}
+
+record Scratch {
+    fwd: LazyDfa,
+    rev: LazyDfa,
+    curr_states: [i32],
+    next_states: [i32],
+    visited: [i32u],
+    visit_gen: i32u,
+    vm_curr_slots: [i64],
+    vm_next_slots: [i64]
+}
+
+private def make_teddy :: ref [[ubyte]] -> ([ubyte] * [ubyte] * [ubyte] * [ubyte] * bool) = \lits ->
+    let mut lo0: [ubyte] = Array.zero_create 16
+    let mut hi0: [ubyte] = Array.zero_create 16
+    let mut lo1: [ubyte] = Array.zero_create 16
+    let mut hi1: [ubyte] = Array.zero_create 16
+    let mut min_len = 255
+    for i in 0 ..< lits.length do
+        if lits[i].length < min_len then min_len = lits[i].length
+    let two = min_len >= 2
+    for i in 0 ..< lits.length do
+        let bit = (1 <<< (i & 7)) as ubyte
+        let b0 = lits[i][0]
+        lo0[(b0 & 15) as i64] |= bit
+        hi0[(b0 >>> 4) as i64] |= bit
+        if two then
+            let b1 = lits[i][1]
+            lo1[(b1 & 15) as i64] |= bit
+            hi1[(b1 >>> 4) as i64] |= bit
+    (lo0, hi0, lo1, hi1, two)
+
+private pure def unwrap_groups_id :: ref ParseState -> own i32 -> i32 = \st root ->
+    let mut cur = root
+    while st.nodes[cur as i64].kind == AST_GROUP do
+        cur = st.nodes[cur as i64].cstart
+    cur
+
+private def extract_alt_lits :: ref ParseState -> own i32 -> Maybe<[[ubyte]]> = \st alt_id ->
+    let n = st.nodes[alt_id as i64]
+    let cnt = n.ccount as i64
+    let cstart = n.cstart as i64
+    if cnt == 0 || cnt > MAX_LITS then return Maybe.None
+    let mut out: Vec<[ubyte]> = Vec.empty()
+    for i in 0 ..< cnt do
+        let mut buf: Vec<ubyte> = Vec.empty()
+        if !(extract_exact st st.children[cstart + i] (ref mut buf)) || Vec.len (ref buf) == 0 then
+            return Maybe.None
+        out = Vec.push_owned (Vec.to_array buf) out
+    Maybe.Some (Vec.to_array out)
+
+private def analyze_prefilter_ast :: ref ParseState -> own i32 -> own i64 -> own bool -> (i64 * bool * bool * bool * [[ubyte]] * i64) = \st root num_groups has_assertions ->
+    let core = unwrap_groups_id st root
+    let cn = st.nodes[core as i64]
+    if cn.kind == AST_CONCAT then
+        let cstart = cn.cstart as i64
+        let cnt = cn.ccount as i64
+        if cnt >= 2 && num_groups == 1 then
+            let first = st.nodes[st.children[cstart] as i64]
+            let last = st.nodes[st.children[cstart + cnt - 1] as i64]
+            let wl = first.kind == AST_ASSERT && first.bval == ASSERT_WORD
+            let wr = last.kind == AST_ASSERT && last.bval == ASSERT_WORD
+            if wl || wr then
+                let s_idx = if wl then 1 else 0
+                let e_idx = if wr then cnt - 1 else cnt
+                if e_idx - s_idx == 1 then
+                    let inner = unwrap_groups_id st st.children[cstart + s_idx]
+                    let mut single_buf: Vec<ubyte> = Vec.empty()
+                    if extract_exact st inner (ref mut single_buf) && Vec.len (ref single_buf) >= 1 then
+                        return (PRE_EXACT_LIT, wl, wr, false, [Vec.to_array single_buf], 0)
+                    if st.nodes[inner as i64].kind == AST_ALT then
+                        match extract_alt_lits st inner with
+                        | Maybe.Some extracted -> return (PRE_MULTI_LIT, wl, wr, false, extracted, 0)
+                        | Maybe.None -> ()
+        let s_bol = cnt > 0 && st.nodes[st.children[cstart] as i64].kind == AST_ASSERT && st.nodes[st.children[cstart] as i64].bval == ASSERT_BOL
+        let mut prefix_exact = 0
+        let mut best_lit: [ubyte] = []
+        let mut best_off = 0
+        let mut cur_buf: Vec<ubyte> = Vec.empty()
+        let mut cur_off = 0
+        for i in 0 ..< cnt do
+            let cid = st.children[cstart + i]
+            let sub = st.nodes[cid as i64]
+            if sub.kind == AST_BYTE && prefix_exact >= 0 && Vec.len (ref cur_buf) < MAX_LIT_LEN then
+                if Vec.len (ref cur_buf) == 0 then cur_off = prefix_exact
+                Vec.push_mut sub.bval (ref mut cur_buf)
+                if Vec.len (ref cur_buf) > best_lit.length then
+                    best_lit = Vec.to_array (Vec.clone (ref cur_buf))
+                    best_off = cur_off
+                prefix_exact += 1
+            else
+                Vec.clear_mut (ref mut cur_buf)
+                let (cmin, cmax) = ast_len_bounds st cid
+                if prefix_exact >= 0 && cmin == cmax && cmax >= 0 && prefix_exact + cmax <= 256 then
+                    prefix_exact += cmax
+                else prefix_exact = -1
+        if best_lit.length >= 2 || (best_lit.length == 1 && best_off == 0) then
+            return (PRE_FIXED_INNER, false, false, s_bol, [best_lit], best_off)
+        return (PRE_NONE, false, false, s_bol, [], 0)
+
+    if cn.kind == AST_ALT && num_groups == 1 && !has_assertions then
+        match extract_alt_lits st core with
+        | Maybe.Some extracted -> return (PRE_MULTI_LIT, false, false, false, extracted, 0)
+        | Maybe.None -> ()
+    (PRE_NONE, false, false, false, [], 0)
+
+private def build_byte_classes :: ref [NfaInst] -> ref [[i64u; 4]] -> ([ubyte] * [ubyte]) = \fwd_insts classes ->
+    let mut sig_lo: [i64u; 256] = FixedArray.init (\_ -> 0)
+    let mut sig_hi: [i64u; 256] = FixedArray.init (\_ -> 0)
+    let mut bit = 0
+    for i in 0 ..< fwd_insts.length do
+        if bit < 128 then
+            let ins = fwd_insts[i]
+            if ins.op == OP_BYTE then
+                let c = ins.byte_val as i64
+                if bit < 64 then sig_lo[c] |= 1 <<< bit
+                else sig_hi[c] |= 1 <<< (bit - 64)
+                bit += 1
+            elif ins.op == OP_CLASS then
+                let bm = ref classes[ins.slot_or_cls as i64]
+                for c in 0 ..< 256 do
+                    if bm_test bm (c as ubyte) then
+                        if bit < 64 then sig_lo[c] |= 1 <<< bit
+                        else sig_hi[c] |= 1 <<< (bit - 64)
+                bit += 1
+    let mut byte_cls: [ubyte] = Array.zero_create 256
+    let mut cls_rep: [ubyte] = Array.zero_create 256
+    if bit >= 128 then
+        for c in 0 ..< 256 do
+            byte_cls[c] = c as ubyte
+            cls_rep[c] = c as ubyte
+        return (byte_cls, cls_rep)
+    let mut rep_lo: [i64u; 256] = FixedArray.init (\_ -> 0)
+    let mut rep_hi: [i64u; 256] = FixedArray.init (\_ -> 0)
+    let mut ncls = 0
+    for c in 0 ..< 256 do
+        let mut found = -1
+        for k in 0 ..< ncls do
+            if rep_lo[k] == sig_lo[c] && rep_hi[k] == sig_hi[c] then
+                found = k
+                break
+        if found < 0 then
+            found = ncls
+            rep_lo[found] = sig_lo[c]
+            rep_hi[found] = sig_hi[c]
+            cls_rep[found] = c as ubyte
+            ncls += 1
+        byte_cls[c] = found as ubyte
+    (byte_cls, cls_rep)
+
+private def compute_start_ranges :: ref [NfaInst] -> own i32 -> ref [[i64u; 4]] -> (i64 * ubyte * ubyte * ubyte * ubyte) = \insts start_pc classes ->
+    let mut visited: [i32u; 512] = FixedArray.init (\_ -> 0)
+    let mut list: [i32; 512] = FixedArray.init (\_ -> 0)
+    if insts.length > 512 then return (0, 0, 0, 0, 0)
+    let (cnt, _hm) = dfa_eps_closure insts start_pc 1 true (ref mut visited) (ref mut list) 0
+    let mut active: [ubyte; 256] = FixedArray.init (\_ -> 0)
+    for i in 0 ..< cnt do
+        let ins = insts[list[i] as i64]
+        if ins.op == OP_MATCH then return (0, 0, 0, 0, 0)
+        elif ins.op == OP_BYTE then active[ins.byte_val as i64] = 1
+        elif ins.op == OP_CLASS then
+            let bm = ref classes[ins.slot_or_cls as i64]
+            for c in 0 ..< 256 do
+                if bm_test bm (c as ubyte) then active[c] = 1
+    let mut rcnt = 0
+    let mut lo0 = 0
+    let mut hi0 = 0
+    let mut lo1 = 0
+    let mut hi1 = 0
+    let mut c = 0
+    while c < 256 do
+        if active[c] != 0 then
+            let s = c as ubyte
+            while c + 1 < 256 && active[c + 1] != 0 do c += 1
+            let e = c as ubyte
+            if rcnt == 0 then
+                lo0 = s
+                hi0 = e
+                rcnt = 1
+            elif rcnt == 1 then
+                lo1 = s
+                hi1 = e
+                rcnt = 2
+            else return (0, 0, 0, 0, 0)
+        c += 1
+    (rcnt, lo0, hi0, lo1, hi1)
+
+def compile :: ref [ubyte] -> CompiledRegex = \pat ->
+    let mut st = ParseState { pos: 0, ci: false, groups: 0, nodes: Vec.with_cap 64, children: Vec.with_cap 64, ast_classes: Vec.with_cap 8 }
+    if pat.length >= 4 && pat[0] == 40 && pat[1] == 63 && pat[2] == 105 && pat[3] == 41 then
+        st.ci = true
+        st.pos = 4
+    let root = parse_alt pat (ref mut st)
+    let num_groups = Int.min MAX_GROUPS (st.groups + 1)
+    let has_assertions = ast_has_assertions (ref st) root
+
+    let (pm0, word_left, word_right, start_bol, lits0, fixed_offset) = analyze_prefilter_ast (ref st) root num_groups has_assertions
+    let mut pre_mode = pm0
+    let mut lits = lits0
+
+    if pre_mode == PRE_NONE && num_groups == 1 && !has_assertions then
+        let mut single_buf: Vec<ubyte> = Vec.empty()
+        if extract_exact (ref st) root (ref mut single_buf) && Vec.len (ref single_buf) >= 1 then
+            pre_mode = PRE_EXACT_LIT
+            lits = [Vec.to_array single_buf]
+
+    let (tlo0, thi0, tlo1, thi1, ttwo) =
+        if pre_mode == PRE_MULTI_LIT then make_teddy (ref lits)
+        else ([], [], [], [], false)
+
+    let mut b_vm = NfaBuilder { insts: Vec.empty(), classes: Vec.empty() }
+    let s0 = nfa_emit OP_SAVE (- 1) (- 1) (ref mut b_vm)
+    nfa_set_meta s0 0 0 (ref mut b_vm)
+    let (vms, vme) = compile_ast (ref st) root false true (ref mut b_vm)
+    nfa_patch_out1 s0 vms (ref mut b_vm)
+    let s1 = nfa_emit OP_SAVE (- 1) (- 1) (ref mut b_vm)
+    nfa_set_meta s1 0 1 (ref mut b_vm)
+    nfa_patch_out1 vme s1 (ref mut b_vm)
+    let m_vm = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_vm)
+    nfa_patch_out1 s1 m_vm (ref mut b_vm)
+
+    let mut b_fwd = NfaBuilder { insts: Vec.empty(), classes: b_vm.classes }
+    let (fws, fwe) = compile_ast (ref st) root false false (ref mut b_fwd)
+    let m_fwd = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_fwd)
+    nfa_patch_out1 fwe m_fwd (ref mut b_fwd)
+
+    let mut b_rev = NfaBuilder { insts: Vec.empty(), classes: b_fwd.classes }
+    let (rvs, rve) = compile_ast (ref st) root true false (ref mut b_rev)
+    let m_rev = nfa_emit OP_MATCH (- 1) (- 1) (ref mut b_rev)
+    nfa_patch_out1 rve m_rev (ref mut b_rev)
+
+    let vm_insts = Vec.to_array b_vm.insts
+    let fwd_insts = Vec.to_array b_fwd.insts
+    let rev_insts = Vec.to_array b_rev.insts
+    let classes = Vec.to_array b_rev.classes
+    let (byte_cls, cls_rep) = build_byte_classes (ref fwd_insts) (ref classes)
+    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (! has_assertions)
+    let (sr_cnt, sr_lo0, sr_hi0, sr_lo1, sr_hi1) =
+        if !has_assertions then compute_start_ranges (ref fwd_insts) fws (ref classes)
+        else (0, 0, 0, 0, 0)
+
+    CompiledRegex {
+        num_groups: num_groups,
+        has_assertions: has_assertions,
+        start_bol: start_bol,
+        vm_insts: vm_insts,
+        vm_start: s0,
+        fwd_insts: fwd_insts,
+        fwd_start: fws,
+        rev_insts: rev_insts,
+        rev_start: rvs,
+        classes: classes,
+        byte_cls: byte_cls,
+        cls_rep: cls_rep,
+        pre_mode: pre_mode,
+        word_left: word_left,
+        word_right: word_right,
+        lits: lits,
+        fixed_offset: fixed_offset,
+        teddy_lo0: tlo0,
+        teddy_hi0: thi0,
+        teddy_lo1: tlo1,
+        teddy_hi1: thi1,
+        teddy_two_byte: ttwo,
+        start_ranges: sr_cnt,
+        sr_lo0: sr_lo0,
+        sr_hi0: sr_hi0,
+        sr_lo1: sr_lo1,
+        sr_hi1: sr_hi1,
+        onepass: onepass
+    }
+
+private def make_lazy_dfa :: unit -> LazyDfa = \() ->
+    LazyDfa {
+        nfa_off: Array.zero_create DFA_CAP,
+        nfa_len: Array.zero_create DFA_CAP,
+        nfa_pool: Vec.with_cap 4096,
+        is_match: Array.zero_create DFA_CAP,
+        spawn_mode: Array.zero_create DFA_CAP,
+        first_match: Array.zero_create DFA_CAP,
+        state_count: 0,
+        trans: new [i32](DFA_TABLE_SIZE, \_ -> DFA_UNCOMPILED)
+    }
+
+private def reset_lazy_dfa :: ref mut LazyDfa -> unit = \d ->
+    if d.state_count > 0 then
+        Array.fill 0 (d.state_count * 256) DFA_UNCOMPILED (ref mut d.trans)
+    d.state_count = 1
+    Array.fill 0 256 DFA_UNCOMPILED (ref mut d.trans)
+    Vec.clear_mut (ref mut d.nfa_pool)
+
+def make_scratch :: ref CompiledRegex -> Scratch = \re ->
+    let max_nfa = re.vm_insts.length + re.fwd_insts.length + re.rev_insts.length + 16
+    let slots = re.num_groups * 2
+    Scratch {
+        fwd: make_lazy_dfa (),
+        rev: make_lazy_dfa (),
+        curr_states: Array.zero_create max_nfa,
+        next_states: Array.zero_create max_nfa,
+        visited: Array.zero_create max_nfa,
+        visit_gen: 1,
+        vm_curr_slots: Array.zero_create (max_nfa * slots),
+        vm_next_slots: Array.zero_create (max_nfa * slots)
+    }
+
+private def bump_gen :: ref mut Scratch -> i32u = \sc ->
+    sc.visit_gen += 1
+    if Bool.unlikely (sc.visit_gen == 0) then
+        Array.fill 0 sc.visited.length 0 (ref mut sc.visited)
+        sc.visit_gen = 1
+    sc.visit_gen
+
+private def dfa_eps_closure :: ref [NfaInst] -> own i32 -> own i32u -> own bool -> ref mut [i32u..] -> ref mut [i32..] -> own i64 -> (i64 * bool) = \insts pc gen trunc visited out_list start_cnt ->
+    let mut stk: [i32; 256] = FixedArray.init (\_ -> 0)
+    let mut sp = 1
+    stk[0] = pc
+    let mut cnt = start_cnt
+    while sp > 0 do
+        sp -= 1
+        let id = stk[sp] as i64
+        if visited[id] != gen then
+            visited[id] = gen
+            let ins = insts[id]
+            if ins.op == OP_JMP then
+                stk[sp] = ins.out1
+                sp += 1
+            elif ins.op == OP_SPLIT then
+                stk[sp] = ins.out2
+                stk[sp + 1] = ins.out1
+                sp += 2
+            else
+                out_list[cnt] = id as i32
+                cnt += 1
+                if ins.op == OP_MATCH && trunc then return (cnt, true)
+    (cnt, false)
+
+private def dfa_intern_state :: ref mut LazyDfa -> ref [NfaInst] -> ref [i32] -> own i64 -> own ubyte -> i64 = \d insts list cnt parent_spawn ->
+    let first_m = cnt > 0 && insts[list[0] as i64].op == OP_MATCH
+    let mut filtered: [i32; 512] = FixedArray.init (\_ -> 0)
+    let mut fcnt = 0
+    let mut has_m = 0
+    for i in 0 ..< cnt do
+        let st_id = list[i]
+        if insts[st_id as i64].op == OP_MATCH then has_m = 1
+        elif fcnt < 512 then
+            filtered[fcnt] = st_id
+            fcnt += 1
+    if first_m then return -1000
+    if fcnt == 0 then return (if has_m != 0 then -1000 else -2000)
+    let next_spawn = if parent_spawn != 0 && has_m == 0 then 1 else 0
+
+    let pool_slice = Vec.as_slice (ref d.nfa_pool)
+    for sid in 1 ..< d.state_count do
+        if (d.nfa_len[sid] as i64) == fcnt && d.is_match[sid] == has_m && d.spawn_mode[sid] == next_spawn then
+            let off = d.nfa_off[sid] as i64
+            let mut same = true
+            for k in 0 ..< fcnt do
+                if pool_slice[off + k] != filtered[k] then
+                    same = false
+                    break
+            if same then return sid
+
+    if d.state_count >= DFA_CAP then return -3000
+    let sid = d.state_count
+    d.state_count += 1
+    d.nfa_off[sid] = Vec.len (ref d.nfa_pool) as i32
+    d.nfa_len[sid] = fcnt as i32
+    for k in 0 ..< fcnt do Vec.push_mut filtered[k] (ref mut d.nfa_pool)
+    d.is_match[sid] = has_m
+    d.spawn_mode[sid] = next_spawn
+    d.first_match[sid] = 0
+    Array.fill (sid * 256) 256 DFA_UNCOMPILED (ref mut d.trans)
+    sid
+
+private pure def encode_dfa_target :: ref LazyDfa -> own i64 -> i32 = \d res ->
+    if res == -1000 then DFA_STOP_MATCH
+    elif res == -2000 then DFA_DEAD
+    elif res < 0 then DFA_OVERFLOW
+    elif d.is_match[res] != 0 then -(DFA_MATCH_BASE | ((res as i32) <<< 8))
+    else (res as i32) <<< 8
+
+@cold
+private def dfa_compile_step :: ref CompiledRegex -> ref mut Scratch -> own bool -> own i64 -> own ubyte -> own bool -> i32 = \re sc is_fwd sid byte_val trunc ->
+    sc.visit_gen += 1
+    if sc.visit_gen == 0 then
+        Array.fill 0 sc.visited.length 0 (ref mut sc.visited)
+        sc.visit_gen = 1
+    let gen = sc.visit_gen
+    let cls_id = re.byte_cls[byte_val as i64]
+    let rep = re.cls_rep[cls_id as i64]
+    let insts = if is_fwd then ref re.fwd_insts else ref re.rev_insts
+    let nfa_start = if is_fwd then re.fwd_start else re.rev_start
+    let d = if is_fwd then ref mut sc.fwd else ref mut sc.rev
+
+    let spawn_start = d.spawn_mode[sid]
+    let off = d.nfa_off[sid] as i64
+    let src_len = d.nfa_len[sid] as i64
+    let mut out_cnt = 0
+    let mut hit_match = false
+
+    for i in 0 ..< src_len do
+        let pc = d.nfa_pool[off + i] as i64
+        let ins = insts[pc]
+        let ok = (ins.op == OP_BYTE && ins.byte_val == rep) || (ins.op == OP_CLASS && bm_test (ref re.classes[ins.slot_or_cls as i64]) rep)
+        if ok then
+            let (nc, hm) = dfa_eps_closure insts ins.out1 gen trunc (ref mut sc.visited) (ref mut sc.next_states) out_cnt
+            out_cnt = nc
+            if hm then
+                hit_match = true
+                break
+
+    if !hit_match && spawn_start != 0 then
+        for i in 0 ..< out_cnt do
+            if insts[sc.next_states[i] as i64].op == OP_MATCH then
+                hit_match = true
+                break
+        if !hit_match then
+            let (nc, _hm) = dfa_eps_closure insts nfa_start gen trunc (ref mut sc.visited) (ref mut sc.next_states) out_cnt
+            out_cnt = nc
+
+    let target_sid = dfa_intern_state d insts (ref sc.next_states) out_cnt spawn_start
+    let encoded = encode_dfa_target (ref d) target_sid
+    if encoded != DFA_OVERFLOW then
+        let row_base = sid * 256
+        for c in 0 ..< 256 do
+            if re.byte_cls[c] == cls_id then
+                d.trans[row_base + c] = encoded
+    encoded
+
+private def ensure_dfa_seeded :: ref CompiledRegex -> ref mut Scratch -> unit = \re sc ->
+    if sc.fwd.state_count > 1 then return ()
+    let gen1 = bump_gen sc
+    let (cnt1, _hm1) = dfa_eps_closure (ref re.fwd_insts) re.fwd_start gen1 true (ref mut sc.visited) (ref mut sc.next_states) 0
+    let first_m = if cnt1 > 0 && re.fwd_insts[sc.next_states[0] as i64].op == OP_MATCH then 1 else 0
+    let mut has_m = 0
+    let mut fcnt = 0
+    for i in 0 ..< cnt1 do
+        let st_id = sc.next_states[i]
+        if re.fwd_insts[st_id as i64].op == OP_MATCH then has_m = 1
+        else
+            sc.curr_states[fcnt] = st_id
+            fcnt += 1
+    sc.fwd.state_count = 3
+    sc.fwd.nfa_off[1] = 0
+    sc.fwd.nfa_len[1] = fcnt as i32
+    for k in 0 ..< fcnt do Vec.push_mut sc.curr_states[k] (ref mut sc.fwd.nfa_pool)
+    sc.fwd.is_match[1] = has_m
+    sc.fwd.spawn_mode[1] = if has_m != 0 then 0 else 1
+    sc.fwd.first_match[1] = first_m
+
+    sc.fwd.nfa_off[2] = fcnt as i32
+    sc.fwd.nfa_len[2] = fcnt as i32
+    for k in 0 ..< fcnt do Vec.push_mut sc.curr_states[k] (ref mut sc.fwd.nfa_pool)
+    sc.fwd.is_match[2] = has_m
+    sc.fwd.spawn_mode[2] = 0
+    sc.fwd.first_match[2] = first_m
+    Array.fill 256 512 DFA_UNCOMPILED (ref mut sc.fwd.trans)
+
+    let gen2 = bump_gen sc
+    let (cnt2, _hm2) = dfa_eps_closure (ref re.rev_insts) re.rev_start gen2 false (ref mut sc.visited) (ref mut sc.next_states) 0
+    let mut rhas_m = 0
+    let mut rfcnt = 0
+    for i in 0 ..< cnt2 do
+        let st_id = sc.next_states[i]
+        if re.rev_insts[st_id as i64].op == OP_MATCH then rhas_m = 1
+        else
+            sc.curr_states[rfcnt] = st_id
+            rfcnt += 1
+    sc.rev.state_count = 2
+    sc.rev.nfa_off[1] = 0
+    sc.rev.nfa_len[1] = rfcnt as i32
+    for k in 0 ..< rfcnt do Vec.push_mut sc.curr_states[k] (ref mut sc.rev.nfa_pool)
+    sc.rev.is_match[1] = rhas_m
+    sc.rev.spawn_mode[1] = 0
+    sc.rev.first_match[1] = 0
+    Array.fill 256 256 DFA_UNCOMPILED (ref mut sc.rev.trans)
+
+@inline(always)
+private pure def check_assert :: own ubyte -> ref [ubyte] -> own i64 -> bool = \kind text pos ->
+    let len = text.length
+    if kind == ASSERT_BOL then pos == 0 || text[pos - 1] == 10
+    elif kind == ASSERT_EOL then pos == len || text[pos] == 10
+    elif kind == ASSERT_BOS then pos == 0
+    elif kind == ASSERT_EOS then pos == len
+    elif kind == ASSERT_WORD then
+        let l = if pos > 0 then is_word text[pos - 1] else false
+        let r = if pos < len then is_word text[pos] else false
+        l != r
+    else
+        let l = if pos > 0 then is_word text[pos - 1] else false
+        let r = if pos < len then is_word text[pos] else false
+        l == r
+
+private def rec vm_add_thread :: ref CompiledRegex -> ref mut Scratch -> own i32 -> ref [ubyte] -> own i64 -> own i32u -> ref [i64] -> own i64 -> own i64 -> (i64 * bool) = \re sc pc text pos gen slots nslots cur_cnt ->
+    let id = pc as i64
+    if sc.visited[id] == gen then return (cur_cnt, false)
+    sc.visited[id] = gen
+    let ins = re.vm_insts[id]
+    if ins.op == OP_JMP then
+        vm_add_thread re sc ins.out1 text pos gen slots nslots cur_cnt
+    elif ins.op == OP_SPLIT then
+        let (c1, m1) = vm_add_thread re sc ins.out1 text pos gen slots nslots cur_cnt
+        if m1 then (c1, true)
+        else vm_add_thread re sc ins.out2 text pos gen slots nslots c1
+    elif ins.op == OP_ASSERT then
+        if !(check_assert ins.byte_val text pos) then (cur_cnt, false)
+        else vm_add_thread re sc ins.out1 text pos gen slots nslots cur_cnt
+    elif ins.op == OP_SAVE then
+        let mut tmp: [i64; 32] = FixedArray.init (\_ -> -1)
+        for k in 0 ..< nslots do tmp[k] = slots[k]
+        tmp[ins.slot_or_cls as i64] = pos
+        vm_add_thread re sc ins.out1 text pos gen (ref tmp[0 ..< nslots]) nslots cur_cnt
+    else
+        sc.next_states[cur_cnt] = pc
+        let dst_off = cur_cnt * nslots
+        for k in 0 ..< nslots do sc.vm_next_slots[dst_off + k] = slots[k]
+        (cur_cnt + 1, ins.op == OP_MATCH)
+
+private def pikevm_exec :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own bool -> ref mut Scratch -> ref mut [i64..] -> bool = \re text start_pos limit_end anchored sc out_slots ->
+    let nslots = re.num_groups * 2
+    let init_slots: [i64; 32] = FixedArray.init (\_ -> -1)
+    for i in 0 ..< nslots do out_slots[i] = -1
+    let mut curr_cnt = 0
+    let mut matched = false
+
+    for pos in start_pos ..= limit_end do
+        if pos == start_pos then
+            let gen0 = bump_gen sc
+            let (scnt, _m0) = vm_add_thread re sc re.vm_start text pos gen0 (ref init_slots[0 ..< nslots]) nslots 0
+            for i in 0 ..< scnt do sc.curr_states[i] = sc.next_states[i]
+            Array.blit 0 0 (scnt * nslots) (ref sc.vm_next_slots) (ref mut sc.vm_curr_slots)
+            curr_cnt = scnt
+
+        let mut hit_now = false
+        for i in 0 ..< curr_cnt do
+            let pc = sc.curr_states[i] as i64
+            if re.vm_insts[pc].op == OP_MATCH then
+                let off = i * nslots
+                for k in 0 ..< nslots do out_slots[k] = sc.vm_curr_slots[off + k]
+                matched = true
+                hit_now = true
+                break
+
+        if curr_cnt == 0 && (matched || (anchored && pos > start_pos)) then break
+        if hit_now && curr_cnt > 0 && re.vm_insts[sc.curr_states[0] as i64].op == OP_MATCH then break
+        if pos == limit_end then break
+
+        let b = text[pos]
+        let gen = bump_gen sc
+        let mut next_cnt = 0
+        let mut stop_spawn = matched
+        for i in 0 ..< curr_cnt do
+            let pc = sc.curr_states[i] as i64
+            let ins = re.vm_insts[pc]
+            if ins.op == OP_MATCH then break
+            let ok = (ins.op == OP_BYTE && ins.byte_val == b) || (ins.op == OP_CLASS && bm_test (ref re.classes[ins.slot_or_cls as i64]) b)
+            if ok then
+                let off = i * nslots
+                let mut cur_sl: [i64; 32] = FixedArray.init (\_ -> -1)
+                for k in 0 ..< nslots do cur_sl[k] = sc.vm_curr_slots[off + k]
+                let (nc, hm) = vm_add_thread re sc ins.out1 text (pos + 1) gen (ref cur_sl[0 ..< nslots]) nslots next_cnt
+                next_cnt = nc
+                if hm then
+                    stop_spawn = true
+                    break
+        if !anchored && !stop_spawn then
+            let (nc, _hm) = vm_add_thread re sc re.vm_start text (pos + 1) gen (ref init_slots[0 ..< nslots]) nslots next_cnt
+            next_cnt = nc
+
+        for i in 0 ..< next_cnt do sc.curr_states[i] = sc.next_states[i]
+        Array.blit 0 0 (next_cnt * nslots) (ref sc.vm_next_slots) (ref mut sc.vm_curr_slots)
+        curr_cnt = next_cnt
+    matched
+
+private def onepass_exec_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> ref mut [i64..] -> bool = \re text start_pos limit_end out_slots ->
+    let op = ref re.onepass
+    let nslots = re.num_groups * 2
+    let mut work: [i64; 32] = FixedArray.init (\_ -> -1)
+    for i in 0 ..< nslots do out_slots[i] = -1
+    work[0] = start_pos
+
+    let mut matched = false
+    let mut sid = 0
+    let mut pos = start_pos
+    while pos < limit_end do
+        if op.has_match[sid] != 0 then
+            for k in 0 ..< nslots do out_slots[k] = work[k]
+            apply_saves op.match_saves[sid] pos (ref mut out_slots)
+            matched = true
+            if op.match_wins[sid] != 0 then return true
+        let entry = op.table[(sid <<< 8) | (text[pos] as i64)]
+        let next_sid = (entry & 0xffff) as i64
+        if next_sid == 65535 then return matched
+        let saves = ((entry >>> 16) & 0xffffffff) as i32u
+        if saves != 0 then apply_saves saves pos (ref mut work[0 ..< nslots])
+        sid = next_sid
+        pos += 1
+
+    if op.has_match[sid] != 0 then
+        for k in 0 ..< nslots do out_slots[k] = work[k]
+        apply_saves op.match_saves[sid] pos (ref mut out_slots)
+        matched = true
+    matched
+
+@inline(always)
+private pure def check_word_bounds :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> bool = \re text s e ->
+    let len = text.length
+    if re.word_left then
+        let l = if s > 0 then is_word text[s - 1] else false
+        let r = if s < len then is_word text[s] else false
+        if l == r then return false
+    if re.word_right then
+        let l = if e > 0 then is_word text[e - 1] else false
+        let r = if e < len then is_word text[e] else false
+        if l == r then return false
+    true
+
+private pure def verify_multi_lit_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own ubyte -> i64 = \re text pos bucket_mask ->
+    let len = text.length
+    for i in 0 ..< re.lits.length do
+        let bit = (1 <<< (i & 7)) as ubyte
+        if (bucket_mask & bit) != 0 then
+            let lit = ref re.lits[i]
+            let m = lit.length
+            if pos >= 0 && pos + m <= len then
+                if ref text[pos ..< pos + m] == lit && check_word_bounds re text pos (pos + m) then
+                    return (pos + m)
+    -1
+
+private pure def find_multi_lit :: ref CompiledRegex -> ref [ubyte] -> own i64 -> (i64 * i64) = \re text start_pos ->
+    let len = text.length
+    let mut pos = start_pos
+    if re.teddy_two_byte && len >= 17 && re.teddy_lo0.length >= 16 && re.teddy_hi0.length >= 16 && re.teddy_lo1.length >= 16 && re.teddy_hi1.length >= 16 then
+        let vlo0: i8ux16 = Simd.load (ref re.teddy_lo0) 0
+        let vhi0: i8ux16 = Simd.load (ref re.teddy_hi0) 0
+        let vlo1: i8ux16 = Simd.load (ref re.teddy_lo1) 0
+        let vhi1: i8ux16 = Simd.load (ref re.teddy_hi1) 0
+        let mask0f: i8ux16 = Simd.splat 15
+        let zero: i8ux16 = Simd.splat 0
+        while pos >= 0 && pos + 17 <= len do
+            let c0: i8ux16 = Simd.load text pos
+            let c1: i8ux16 = Simd.load text (pos + 1)
+            let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
+            let r1 = Simd.swizzle vlo1 (c1 &&& mask0f) &&& Simd.swizzle vhi1 (c1 >>> 4)
+            let cand = r0 &&& r1
+            let mut bits: i32u = Simd.to_bitmask (Simd.gt cand zero)
+            if Bool.unlikely (bits != 0) then
+                while bits != 0 do
+                    let k = Int.trailing_zeros bits
+                    let bmask = Simd.extract cand k
+                    let end_pos = verify_multi_lit_at re text (pos + k) bmask
+                    if end_pos >= 0 then return (pos + k, end_pos)
+                    bits &= bits - 1
+            pos += 16
+
+    while pos < len do
+        let b0 = text[pos]
+        let mut m = re.teddy_lo0[(b0 & 15) as i64] & re.teddy_hi0[(b0 >>> 4) as i64]
+        if m != 0 && re.teddy_two_byte then
+            if pos + 1 >= len then break
+            let b1 = text[pos + 1]
+            m &= re.teddy_lo1[(b1 & 15) as i64] & re.teddy_hi1[(b1 >>> 4) as i64]
+        if m != 0 then
+            let end_pos = verify_multi_lit_at re text pos m
+            if end_pos >= 0 then return (pos, end_pos)
+        pos += 1
+    (-1, -1)
+
+@cold
+private def pikevm_pair_fallback :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own bool -> ref mut Scratch -> (i64 * i64) = \re text start_pos limit_end anchored sc ->
+    let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+    if pikevm_exec re text start_pos limit_end anchored sc (ref mut slots) then (slots[0], slots[1])
+    else (-1, -1)
+
+private def dfa_find_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> i64 = \re text start_pos sc ->
+    if start_pos < 0 || start_pos > text.length then return -1
+    ensure_dfa_seeded re sc
+    if sc.fwd.first_match[2] != 0 then return start_pos
+    let mut last_end = if sc.fwd.is_match[2] != 0 then start_pos else -1
+    if sc.fwd.nfa_len[2] == 0 || sc.fwd.trans.length < DFA_TABLE_SIZE then return last_end
+
+    let len = text.length
+    let mut state = 2 <<< 8
+    for p in start_pos ..< len do
+        let b = text[p]
+        let idx = (state | (b as i64)) & DFA_MASK
+        let mut next = sc.fwd.trans[idx]
+        if Bool.likely (next >= 0) then
+            state = next as i64
+        else
+            if next == DFA_UNCOMPILED then
+                next = dfa_compile_step re sc true (state >>> 8) b true
+                if next == DFA_OVERFLOW then
+                    let (_s, e) = pikevm_pair_fallback re text start_pos len true sc
+                    return e
+            if next >= 0 then
+                state = next as i64
+            elif next == DFA_STOP_MATCH then
+                last_end = p + 1
+                break
+            elif next == DFA_DEAD then
+                break
+            else
+                last_end = p + 1
+                state = ((- next) as i64) & 0xff00
+    last_end
+
+private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> (i64 * i64) = \re text start_pos sc ->
+    let len = text.length
+    if start_pos < 0 || start_pos > len then return (-1, -1)
+    ensure_dfa_seeded re sc
+    if sc.fwd.first_match[1] != 0 then return (start_pos, start_pos)
+    if sc.fwd.trans.length < DFA_TABLE_SIZE || sc.rev.trans.length < DFA_TABLE_SIZE then return (-1, -1)
+    let mut last_end = if sc.fwd.is_match[1] != 0 then start_pos else -1
+    let mut state = 1 <<< 8
+    let mut p = start_pos
+    let sr_cnt = re.start_ranges
+    let vlo0: i8ux16 = Simd.splat re.sr_lo0
+    let vhi0: i8ux16 = Simd.splat re.sr_hi0
+    let vlo1: i8ux16 = Simd.splat re.sr_lo1
+    let vhi1: i8ux16 = Simd.splat re.sr_hi1
+
+    while p < len do
+        if state == 256 && sr_cnt > 0 && last_end < 0 then
+            if sr_cnt == 1 then
+                while p >= 0 && p + 16 <= len do
+                    let chunk: i8ux16 = Simd.load text p
+                    let bits = Simd.to_bitmask (Simd.ge chunk vlo0 &&& Simd.le chunk vhi0)
+                    if bits != 0 then
+                        p += Int.trailing_zeros bits
+                        break
+                    p += 16
+            else
+                while p >= 0 && p + 16 <= len do
+                    let chunk: i8ux16 = Simd.load text p
+                    let m = (Simd.ge chunk vlo0 &&& Simd.le chunk vhi0) ||| (Simd.ge chunk vlo1 &&& Simd.le chunk vhi1)
+                    let bits = Simd.to_bitmask m
+                    if bits != 0 then
+                        p += Int.trailing_zeros bits
+                        break
+                    p += 16
+            if p >= len then break
+        let ftrans = ref sc.fwd.trans
+        if ftrans.length >= DFA_TABLE_SIZE then
+            while p >= 0 && p < len do
+                let next = ftrans[(state | (text[p] as i64)) & DFA_MASK]
+                if Bool.unlikely (next < 0) then break
+                state = next as i64
+                p += 1
+        if p >= len then break
+        let b = text[p]
+        let mut next = sc.fwd.trans[(state | (b as i64)) & DFA_MASK]
+        if next == DFA_UNCOMPILED then
+            next = dfa_compile_step re sc true (state >>> 8) b true
+            if next == DFA_OVERFLOW then
+                return (pikevm_pair_fallback re text start_pos len false sc)
+        if next >= 0 then
+            state = next as i64
+            p += 1
+        elif next == DFA_STOP_MATCH then
+            last_end = p + 1
+            break
+        elif next == DFA_DEAD then
+            break
+        else
+            last_end = p + 1
+            state = ((- next) as i64) & 0xff00
+            p += 1
+
+    if last_end < 0 || last_end > len then return (-1, -1)
+    if last_end == start_pos then return (start_pos, start_pos)
+
+    let mut best_start = if sc.rev.is_match[1] != 0 then last_end else start_pos
+    let mut rstate = 1 <<< 8
+    let mut q = last_end
+    while q > start_pos do
+        let rtrans = ref sc.rev.trans
+        if rtrans.length >= DFA_TABLE_SIZE then
+            while q > start_pos && q <= len do
+                let rnext = rtrans[(rstate | (text[q - 1] as i64)) & DFA_MASK]
+                if Bool.unlikely (rnext < 0) then break
+                rstate = rnext as i64
+                q -= 1
+        if q <= start_pos then break
+        q -= 1
+        let rb = text[q]
+        let mut rnext = sc.rev.trans[(rstate | (rb as i64)) & DFA_MASK]
+        if rnext == DFA_UNCOMPILED then
+            rnext = dfa_compile_step re sc false (rstate >>> 8) rb false
+            if rnext == DFA_OVERFLOW then
+                return (pikevm_pair_fallback re text start_pos last_end false sc)
+        if rnext >= 0 then
+            rstate = rnext as i64
+        elif rnext == DFA_DEAD then
+            break
+        elif rnext == DFA_STOP_MATCH then
+            best_start = q
+            break
+        else
+            best_start = q
+            rstate = ((- rnext) as i64) & 0xff00
+    (best_start, last_end)
+
+def find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> (i64 * i64) = \re text start_pos sc ->
+    let len = text.length
+    if start_pos > len then return (-1, -1)
+    if re.pre_mode == PRE_EXACT_LIT then
+        let lit = ref re.lits[0]
+        let m = lit.length
+        let mut cur = start_pos
+        while cur + m <= len do
+            match Bytes.find_sub lit (ref text[cur ..< len]) with
+            | Maybe.Some rel ->
+                let s = cur + rel
+                if check_word_bounds re text s (s + m) then return (s, s + m)
+                cur = s + 1
+            | Maybe.None -> return (-1, -1)
+        return (-1, -1)
+
+    if re.pre_mode == PRE_MULTI_LIT then
+        return find_multi_lit re text start_pos
+
+    if re.pre_mode == PRE_FIXED_INNER then
+        let k = re.fixed_offset
+        let lit = ref re.lits[0]
+        let m = lit.length
+        let mut search_from = start_pos + k
+        while search_from + m <= len do
+            match Bytes.find_sub lit (ref text[search_from ..< len]) with
+            | Maybe.Some rel ->
+                let hit = search_from + rel
+                let cand = hit - k
+                if !re.has_assertions then
+                    let end_pos = dfa_find_anchored re text cand sc
+                    if end_pos >= 0 then return (cand, end_pos)
+                else
+                    let (ps, pe) = pikevm_pair_fallback re text cand len true sc
+                    if ps >= 0 then return (ps, pe)
+                search_from = hit + 1
+            | Maybe.None -> return (-1, -1)
+        return (-1, -1)
+
+    if re.start_bol then
+        let mut cur = start_pos
+        if cur > 0 && cur <= len && text[cur - 1] != 10 then
+            match Bytes.find_from cur 10 text with
+            | Maybe.Some nl -> cur = nl + 1
+            | Maybe.None -> return (-1, -1)
+        while cur <= len do
+            let (ps, pe) = pikevm_pair_fallback re text cur len true sc
+            if ps >= 0 then return (ps, pe)
+            if cur >= len then break
+            match Bytes.find_from cur 10 text with
+            | Maybe.Some nl -> cur = nl + 1
+            | Maybe.None -> break
+        return (-1, -1)
+
+    if !re.has_assertions then
+        return dfa_find_at re text start_pos sc
+
+    pikevm_pair_fallback re text start_pos len false sc
+
+def captures_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> ref mut Scratch -> ref mut [i64..] -> bool = \re text start_pos sc out_slots ->
+    let len = text.length
+    if re.pre_mode == PRE_FIXED_INNER then
+        let k = re.fixed_offset
+        let lit = ref re.lits[0]
+        let m = lit.length
+        let mut search_from = start_pos + k
+        while search_from + m <= len do
+            match Bytes.find_sub lit (ref text[search_from ..< len]) with
+            | Maybe.Some rel ->
+                let hit = search_from + rel
+                let cand = hit - k
+                if re.onepass.ok then
+                    if onepass_exec_anchored re text cand len out_slots then return true
+                elif !re.has_assertions then
+                    let end_pos = dfa_find_anchored re text cand sc
+                    if end_pos >= 0 then
+                        return pikevm_exec re text cand end_pos true sc out_slots
+                elif pikevm_exec re text cand len true sc out_slots then
+                    return true
+                search_from = hit + 1
+            | Maybe.None -> return false
+        return false
+
+    let (s, e) = find_at re text start_pos sc
+    if s < 0 then return false
+    if re.onepass.ok then onepass_exec_anchored re text s e out_slots
+    else pikevm_exec re text s e true sc out_slots
+
+def scan_stats :: ref CompiledRegex -> ref [ubyte] -> own bool -> ref mut Scratch -> (i64 * i32u) = \re text with_captures sc ->
+    reset_lazy_dfa (ref mut sc.fwd)
+    reset_lazy_dfa (ref mut sc.rev)
+    let len = text.length
+    let mut h = 2166136261
+    let mut count = 0
+    let mut pos = 0
+
+    if !with_captures then
+        while pos <= len do
+            let (s, e) = find_at re text pos sc
+            if s < 0 then break
+            h = Int.wrapping_mul (h ^ (s as i32u)) 16777619
+            h = Int.wrapping_mul (h ^ (e as i32u)) 16777619
+            count += 1
+            pos = if e > s then e else s + 1
+    else
+        let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+        let ng = re.num_groups
+        while pos <= len do
+            if !(captures_at re text pos sc (ref mut slots)) then break
+            for g in 0 ..< ng do
+                let raw_s = slots[2 * g]
+                let raw_e = slots[2 * g + 1]
+                let gs = if raw_s < 0 then 0xffffffff else raw_s as i32u
+                let ge = if raw_e < 0 then 0xffffffff else raw_e as i32u
+                h = Int.wrapping_mul (h ^ gs) 16777619
+                h = Int.wrapping_mul (h ^ ge) 16777619
+            count += 1
+            let s = slots[0]
+            let e = slots[1]
+            pos = if e > s then e else s + 1
+    (count, h)
