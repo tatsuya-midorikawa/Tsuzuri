@@ -1,12 +1,12 @@
 # Changelog
 
-## 2026.12.14+stable.2 - 2026-12-14
+## 2026.1214.1 - 2026-12-14
 
 - Refresh the bundled compiler (`2026.12.14+stable.1`), standard library, completions, and offline handbook with the latest language, runtime, and optimization updates:
   - Numeric literal short suffixes and inference (`NL01`–`NL04`): canonical lowercase suffixes (`y` / `uy` preferred for `sbyte` / `byte` / `ubyte`, `0x...byte` hex literals, and `tsuzuri fmt` normalization), symmetric suffix-omission inference, deferred decimal-fraction inference, integer-to-float precision-loss checks, and updated VS Code syntax highlighting and completions.
   - Build and runtime performance (`PB41`–`PB45`, `PM21`, `PR43`–`PR46`): skip default knowledge-graph emission in optimized builds and publish debug-build KGs in parallel (`PB41`), enable the in-process `--backend fast` by default at `-O0` including Windows ARM64 COFF and CRLF runtime IR fragments on Windows (`PB42`), prune unreachable embedded runtime definitions and enable adaptive parallel ThinLTO by default (`PB43`), retire `TSUZURI_STRINGS=utf16` and enable proven integer range flags by default (`PB44`), elide nonrecursive loop prologues and static dead drops (`PB45`), reuse dead headerless recursive union cells in place (`PM21`), lower `Array.map*` directly with effect-proven `map -> fold` fusion (`PR43`), zero-copy `String.split` loops / SWAR integer parsing / `concat2` comparisons (`PR44`), unchecked binary search in `Map` / `Set` with single-lookup `Map.change` (`PR45`), and bounded adaptive pre-park worker spin in `tzroutine` (`PR46`).
   - Knowledge-graph reliability (`GA12`, `GA13`): retry transient Windows sharing violations during KG directory replacement and restore backed-up graphs before retrying failed staging swaps.
-  - Adopt `YYYY.MM.DD+stable.N` build-date versioning across the compiler, extension, and bundled specification handbook, and remove remaining legacy edition references from documentation.
+  - Adopt build-date versioning (`YYYY.MM.DD+stable.N` for the compiler and specification handbook, and Marketplace-compatible `YYYY.MMDD.N` for the VS Code extension), and remove remaining legacy edition references from documentation.
 
 ## 2026.12.13 - 2026-12-13
 

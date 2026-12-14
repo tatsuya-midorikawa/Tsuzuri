@@ -3,7 +3,7 @@
 この文書は、Tsuzuri の VS Code 拡張を OS／CPU 別の VSIX にまとめ、Visual Studio Marketplace に公開するための手順です。
 利用者向けの操作説明は [README.md](README.md)、開発環境と検証の詳細は [Development.md](Development.md) を参照してください。
 
-Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、ビルド日に基づくバージョン（例: `2026.12.14+stable.1`、同日リリース済みがある場合は `2026.12.14+stable.2` …）の自動採番、5環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
+Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、ビルド日に基づくバージョン（`YYYY.MMDD.N`、例: `2026.1214.1`、同日リリース済みがある場合は `2026.1214.2` …）の自動採番、5環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
 
 確認日: 2026-12-14。認証や Marketplace の制約は変更されるため、公開前に[公式の公開ガイド](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)も確認してください。
 
@@ -114,8 +114,8 @@ $env:LLVM_PREFIX = 'C:\Program Files\LLVM'
 - [media/icon.png](media/icon.png): 採用済みの A 案。512 × 512 PNG。
 - [../LICENSE](../LICENSE): Apache-2.0。LLVM・Zig・CodeLLDB 等の再配布条件と同梱ライセンスも確認。
 
-現在の拡張 ID は `tmidorikawa.tsuzuri` です。バージョンはビルド当日の日付に基づく `YYYY.MM.DD+stable.N`（先頭ゼロなし 10 進数、`N` は 1 始まりの同日リリース連番、例: `2026.12.14+stable.1`、同日 2 回目なら `2026.12.14+stable.2`）で採番します。
-コンパイラ自身のバージョンは [../Cargo.toml](../Cargo.toml) にあり、拡張機能のバージョンとは別に管理します。
+現在の拡張 ID は `tmidorikawa.tsuzuri` です。Visual Studio Marketplace サーバーは各セグメント `0..2147483647` の数値のみを受理し（`+stable.N` 等の SemVer ビルドメタデータは拒否）、`@vscode/vsce` は先頭ゼロなし 3 セグメント SemVer（`X.Y.Z`、prerelease 不可）を要求するため、拡張機能のバージョンはビルド当日の日付に基づく `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、`N` は 1 始まりの同日リリース連番、例: 2026-12-14 は `2026.1214.1` → 同日 2 回目は `2026.1214.2`、2027-01-05 は `2027.105.1`）で採番します。
+コンパイラ自身のバージョン（`YYYY.MM.DD+stable.N`）は [../Cargo.toml](../Cargo.toml) にあり、拡張機能のバージョンとは別に管理します。
 
 未使用の次期バージョンは、同梱チェッカーで自動算出できます（リポジトリルートで実行）。
 
@@ -123,14 +123,14 @@ $env:LLVM_PREFIX = 'C:\Program Files\LLVM'
 node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 ```
 
-更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。`npm version` は内部の `semver.clean` により `+stable.N` ビルドメタデータを削除してしまうため使用せず、[package.json](package.json) と [package-lock.json](package-lock.json) の `"version"` を直接更新します（例: `2026.12.14+stable.1`）。
+更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。自動コミットや不要な整形差分を避けるため、[package.json](package.json) と [package-lock.json](package-lock.json) の `"version"` を直接更新します（例: `2026.1214.1`）。
 
 ```sh
-VERSION="2026.12.14+stable.1" node -e '
+VERSION="2026.1214.1" node -e '
   const assert = require("node:assert/strict");
   const fs = require("node:fs");
   const v = process.env.VERSION;
-  assert.match(v, /^[1-9]\d{3}\.(?:1[0-2]|[1-9])\.(?:3[01]|[12]\d|[1-9])\+stable\.[1-9]\d*$/);
+  assert.match(v, /^[1-9]\d{3}\.(?:1[0-2](?:0[1-9]|[12]\d|3[01])|[1-9](?:0[1-9]|[12]\d|3[01]))\.[1-9]\d*$/);
   const pkgText = fs.readFileSync("package.json", "utf8")
     .replace(/^(\s*"version":\s*)"[^"]*"/m, (_, p) => p + JSON.stringify(v));
   assert.equal(JSON.parse(pkgText).version, v);
@@ -146,9 +146,9 @@ VERSION="2026.12.14+stable.1" node -e '
 ```
 
 このコマンドはパッケージのバージョンと lockfile を更新しますが、コミットやタグは作りません。
-以降のファイル名の例は `2026.12.14+stable.1` なので、公開するバージョンに読み替えてください。
+以降の VSIX ファイル名の例は `2026.1214.1` なので、公開するバージョンに読み替えてください。
 `vsce publish patch` のように公開時に自動でバージョンを上げる方法は使いません。事前検証した VSIX と公開されるバージョンがずれるのを防ぎます。
-また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MM.DD+stable.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しと `package.json`・`package-lock.json` を新バージョンへ更新してから新しいタグを作成します。
+また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しと `package.json`・`package-lock.json` を新バージョンへ更新してから新しいタグを作成します。
 
 ## 5. VSIX の作成と検証
 
@@ -185,8 +185,8 @@ Windows ARM64 の IDE 試験は、デバッグが利用不能であることと�
 macOS ARM64 の成果物の例です。
 
 ```text
-dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
-dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix.sha256
+dist/tsuzuri-2026.1214.1-darwin-arm64.vsix
+dist/tsuzuri-2026.1214.1-darwin-arm64.vsix.sha256
 ```
 
 既存 VSIX を再検証する場合は、同じホストと対応する `toolchain` を用意して `npm run vsix:verify` を実行します。
@@ -195,7 +195,7 @@ dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix.sha256
 
 ```sh
 cd dist
-shasum -a 256 -c tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix.sha256
+shasum -a 256 -c tsuzuri-2026.1214.1-darwin-arm64.vsix.sha256
 cd ..
 ```
 
@@ -205,7 +205,7 @@ Linux では `sha256sum -c`、Windows では `Get-FileHash -Algorithm SHA256` �
 手元の VS Code に導入する場合は **Extensions > Install from VSIX...** を使うか、次を実行します。
 
 ```sh
-code --install-extension ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
+code --install-extension ./dist/tsuzuri-2026.1214.1-darwin-arm64.vsix
 ```
 
 ### CLI 配布物
@@ -289,13 +289,13 @@ PAT をコマンド引数、ソース、`.env`、Markdown、チャット、ス�
 PAT でログイン済みの場合の例です。
 
 ```sh
-npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
+npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.1214.1-darwin-arm64.vsix
 ```
 
 Entra ID 認証を構成済みの環境では、次を使います。
 
 ```sh
-npx --no-install vsce publish --azure-credential --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
+npx --no-install vsce publish --azure-credential --packagePath ./dist/tsuzuri-2026.1214.1-darwin-arm64.vsix
 ```
 
 `--packagePath` では既存の VSIX を公開するため、このマシンで再ビルドする必要はありません。
@@ -305,7 +305,7 @@ target はアーカイブのメタデータに含まれます。**公開時に `
 全5種類を `vsc/dist` に集めた場合の例です。すべて同じバージョンのファイルを明示します。
 
 ```sh
-npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-linux-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-linux-x64.vsix ./dist/tsuzuri-2026.12.14+stable.1-win32-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-win32-x64.vsix
+npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.1214.1-darwin-arm64.vsix ./dist/tsuzuri-2026.1214.1-linux-arm64.vsix ./dist/tsuzuri-2026.1214.1-linux-x64.vsix ./dist/tsuzuri-2026.1214.1-win32-arm64.vsix ./dist/tsuzuri-2026.1214.1-win32-x64.vsix
 ```
 
 Entra ID 方式なら同じコマンドに `--azure-credential` を追加します。
@@ -357,6 +357,7 @@ code --install-extension tmidorikawa.tsuzuri
 | ZIP 作成前に非常に長時間かかる | 独自の `npm run vsix` を使用。通常の vsce に巨大な LLVM バイナリの文字列走査をさせない |
 | `Secret scan failed` | 原因を調査して秘密情報を除去する。検査を無効化して公開しない |
 | `401`／`403` | Publisher 権限、認証 ID、PAT の期限・組織・Marketplace Manage scope、認証方式の廃止状況 |
+| `doesn't conform to the requirements for a version` | Marketplace は `+stable.N` 等の SemVer ビルドメタデータを拒否し、`vsce` は 3 セグメント `X.Y.Z` を要求する。拡張機能は `YYYY.MMDD.N`（例: `2026.1214.1`）で採番する |
 | Publisher／拡張名が既に存在する | 管理権限と ID を確認。初回公開前なら実際に利用できる ID に揃えて作り直す |
 | 同じバージョン・target が既に存在する | 不足 target の追加か、内容変更による新バージョンかを区別する |
 | アイコン／README 画像で公開エラー | アイコンは PNG。README／CHANGELOG の画像 URL は HTTPS で、独自 SVG を使わない |

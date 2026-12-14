@@ -52,7 +52,7 @@ Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン
 
 <!-- rule: EDN-004 --> <!-- rule: EDN-009 -->
 
-Tsuzuri コンパイラ・VS Code 拡張・言語仕様は、ビルド当日の日付に基づく `YYYY.MM.DD+stable.N`（先頭ゼロなし 10 進数、`N` は 1 始まりの整数、現行バージョンは Tsuzuri 2026.12.14+stable.1）で管理します。同一日に初回リリース（`+stable.1`）のあとに追加リリースを行う場合は、末尾をインクリメントして `+stable.2`、`+stable.3` … と採番します。
+Tsuzuri コンパイラおよび言語仕様は、ビルド当日の日付に基づく `YYYY.MM.DD+stable.N`（先頭ゼロなし 10 進数、`N` は 1 始まりの整数、現行バージョンは Tsuzuri 2026.12.14+stable.1）で管理します。同一日に初回リリース（`+stable.1`）のあとに追加リリースを行う場合は、末尾をインクリメントして `+stable.2`、`+stable.3` … と採番します。なお、Visual Studio Marketplace で配布する VS Code 拡張機能は Marketplace および `vsce` の 3 セグメント数値バージョン制約に合わせてビルド日ベースの `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、例: `2026.1214.1` → `2026.1214.2`、1 月 5 日は `2027.105.1`）で採番します。
 
 - すべてのパッケージ、マニフェストを持たないプロジェクト、単独ファイル、`tsuzuri script`、`tsuzuri repl`、`tsuzuri fmt`、および標準ライブラリは、同一の現行言語仕様で解析されます。
 - `Tsuzuri.toml` は先頭に `[package]` セクションを必須とし、`[package]` を欠くマニフェストは `E0002` で拒否されます。`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみであり、それ以外の未知のキーはすべて `E0002`（`unknown_manifest_key`）で拒否されます（[パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
