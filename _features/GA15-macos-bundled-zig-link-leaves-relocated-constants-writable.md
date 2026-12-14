@@ -5,15 +5,18 @@
 | ID | GA15 |
 | 優先度 | P2（セキュリティの多層防御の欠け。VSIX の同梱ツールチェーンは、macOS で Xcode なしに使う主な配布である。調べた 10 本のうち 6 本（`IO.puts` だけの hello を含む）に記述子があり、記述子は関数ポインタ（`apply`・`clone`・`drop`）を持つ。Apple ld でリンクすると fixup の後に読み取り専用になるが、同梱ツールチェーンでは書き込めるまま残る。これだけで悪用できる欠陥ではない） |
 | 規模 | M（Mach-O のときだけ再配置の要る定数にセクションを付けるコード生成（`@tz.desc.*` ほか 2 種）と、それを読む IR の処理の確認と単体テスト、fast backend（`crates/tsuzuri-fast-backend`）がそのセクションを読んで同じ場所に置く変更、C ランタイムの定数のポインタの表（4 ファイル）、`tests/macos_hardening.mjs` と同梱ツールチェーンの検査、文書） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [G14](_completed/G14-toolchain-distribution.md)（同梱ツールチェーン。macOS では zig cc でリンクする）, [M16](_completed/M16-macos-signing-notarization-hardening.md)（macOS のハードニングの記録と `tests/macos_hardening.mjs`）, [M19](_completed/M19-macos-trap-report-os-log.md)（Apple ターゲットの IR だけを書き換える前例 `darwin_report_in_place`）, [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ zig のリンカーが足す `__DATA` のページ。その既定案の同梱 LLD でのリンクは、`__DATA,__const` も `__DATA_CONST` へ移す） |
+| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。同梱ツールチェーンと Apple ld の実行ファイルのセグメントを比べて確認した。HEAD `81f331fe`） |
 | 承認 | 不要（言語の意味は変えない。Mach-O の出力のセクションの配置を Apple ld の結果に揃えるだけで、ELF・COFF・WebAssembly の IR とオブジェクトは変えない） |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm/constants.rs`, `src/llvm_objc.rs`, `src/llvm_split.rs`, `src/llvm_dedup.rs`, `src/llvm_tzroutine_stack.rs`, `crates/tsuzuri-fast-backend/src/module.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `src/runtime/cpu.c`, `src/runtime/tzroutine.c`, `src/runtime/gpu.c`, `src/runtime/gpu-vulkan.c`, `tests/macos_hardening.mjs`, `scripts/toolchain/smoke.mjs`, `docs/language/06-numerics-recursion-abi.md`, Tsuzuri-Reference の `docs/compiler/platforms.md` |
 
 ## 現状
+
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) と `scripts/toolchain/smoke.mjs` を共有するからである。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 ### 同梱ツールチェーンのリンクの経路
 
@@ -202,7 +205,7 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 - `tests/macos_hardening.mjs` の CI の手順は `TSUZURI_CLANG` に Homebrew の clang を与えるが、リンカーは Apple ld である。この検査を足しただけでは、同梱の構成の退行は見つからない。
 - `-Wl,-segprot,__DATA,r,r` は直し方にならない。書き換える変数も読み取り専用になる。
 
-## 決定事項（起票時、委任で決定）
+## 決定事項（起票時、委任で決定。どれも既定案）
 
 - **D1（GA16 との関係）**: [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C（同梱の LLD での最終リンク）でも、同梱構成の置き場所は Apple ld と同じになる。それでもこのチケットは GA16 を待たず、コード生成で明示的にセクションを付ける案を既定案とする。理由: 書き込めないことはセキュリティの性質なので、どのリンカーを使うかに頼らない。GA16 は P3 で、既定案 C は確認の結果次第で採らないことがある。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
 - **D2（優先度）**: P2 とする。理由: 単独で悪用できる欠陥ではない。しかし、関数ポインタを持つ定数が、主な配布である VSIX の構成でだけ、実行中ずっと書き込める。Apple ld の構成では読み取り専用になるので、構成によって守りが変わる。

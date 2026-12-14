@@ -10,9 +10,9 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 - 起票: 2026-09-29。調査時点のコミットは `9012e92`。計測機は Apple M1 Max（10 コア）、macOS 27.0、Apple Clang 21.0.0。
 - 状態: `todo`（未着手）／`doing`（実装中）／`done`（完了）／`blocked`（依存待ち・要判断）／`rejected`（却下。実装せずに閉じ、`_completed/` に置く）。
 - 配置: `done` のチケットは [_completed/](_completed/) へ移し、この一覧のリンクを更新します。
-- ID: **PX** 計測基盤、**PR** 実行速度、**PM** メモリと成果物サイズ、**PB** ビルド速度。
+- ID: **PX** 計測基盤、**PR** 実行速度、**PM** メモリと成果物サイズ、**PB** ビルド速度、**PW** Wave（実装単位の親チケット。[推奨フェーズ](#推奨フェーズ)の第6フェーズ）。
 - 優先度・規模の定義は [_features/README.md](../_features/README.md) と同じです（P0 が最優先、S〜XL）。
-- どのチケットも独立レビューは未実施です。着手前に、その時点のコードと計測でレビューします。
+- 独立レビューの有無は各チケットの「起票」の欄に書きます。着手前に、その時点のコードと計測でレビューします。
 
 ## 目標
 
@@ -44,6 +44,18 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 ## 一覧
 
+### PW. Wave（実装単位の親チケット）
+
+実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)にあります。
+
+| ID | チケット | 優先 | 規模 | 依存 | 状態 |
+| --- | --- | --- | --- | --- | --- |
+| PW00 | [Wave 0: 計測の是正と再基準化、後の Wave の前提になる既存の不具合の修正（性能改善計画（改訂 2）の第 1 段）](PW00-wave0-measurement-correction-and-rebaseline.md) | P0 | L | PX05, PX06, PR47, GA14, GA20, GA21, GA22, GA23, GA24 | todo |
+| PW01 | [Wave 1: 承認の要らない優先施策（`FixedArray.init` の直接下降、`__data` の全廃、GPU 行列積の退行の修正、単一バッファの読み込み、成果物キャッシュの掃除）と、同じコードに重なる既存の不具合（GA15〜GA19）](PW01-wave1-approval-free-p0-measures.md) | P0 | XL | PW00, PB46, PM22, PR49, PM23, PB51, GA15, GA16, GA17, GA18, GA19 | todo |
+| PW02 | [Wave 2: ランタイムのコンパイルの並行化、定数出力の直接下降、書式の入口の分割、`r64` の高速経路の拡張](PW02-wave2-runtime-and-formatter-measures.md) | P1 | L | PW01, PB47, PM24, PM25, PR50 | todo |
+| PW03 | [Wave 3: Wave 2 の後の再計測で選ぶ条件付きの施策（ビルドの分割と再ビルド、WebAssembly のエクスポート、文字列の引き継ぎ、GPU・パイプライン・`dyn`・`Map` の高速化）](PW03-wave3-conditional-measures-after-remeasurement.md) | P2 | XL | PW02, PB48, PB49, PB50, PM26, PM27, PR51, PR52, PR53, PR54 | todo |
+
 ### PX. 計測基盤
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
@@ -52,6 +64,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PX02 | [実アプリ型ベンチマークと比較対象の拡充](_completed/PX02-workloads.md) | P0 | L | PX01 | done |
 | PX03 | [ビルド速度ベンチマーク](_completed/PX03-build-benchmarks.md) | P0 | M | PX01 | done |
 | PX04 | [知識グラフ `kg callers` の組込み関数ノード対応（完了率 6/6 化）と `tsuzuri fix` 無変更時の省トークン出力](_completed/PX04-kg-builtin-caller-nodes-and-compact-noop-fix-output.md) | P2 | S | G27, G31 | done（2026-12-12。`kg_capture` で `FunctionRef::Builtin` 関数値参照も `calls` 辺へ記録し `kg::query::resolve` に公開組込みターゲットを統合、`fix --json` 無変更時の重複 stderr 省略と `diagFix` の `certain` 判定を実装。`callers / kb` 完了率 2/6 → 6/6・中央値 107 tok、`diag-fix` 489 → 324 tok） |
+| PX05 | [アルゴリズム・ビルド速度ベンチマークのキャッシュ条件を是正し、Tsuzuri のビルド時間を再基準化する](PX05-benchmark-cache-conditions-and-build-rebaseline.md) | P0 | M | PX01, PX03, (GA14) | todo |
+| PX06 | [性能計測の記録を是正する（main のコミットと生データの記録、ベンチ構成と VSIX 構成の差、`regex_dfa` の順位の再計測、台帳の最新実測サマリー）](PX06-measurement-records-config-notes-and-ledger-summary.md) | P1 | S | PX01, PX05 | todo |
 
 ### PR. 実行速度
 
@@ -103,6 +117,13 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PR44 | [非エスケープ `String.split` ループのゼロコピー借用走査化・8桁 SWAR 整数パース・一時文字列連結の直接比較下降](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md) | P1 | L | PR04, PM03, PM16, PR39, PR40, PR43 | done（2026-12-14。非エスケープ `String.split` ループの `<16 x i8>` ゼロコピー走査、8 桁 SWAR 基数 10 整数パーサ、および 2 セグメント仮想連結比較 `equal_concat2`/`compare_concat2` を実装。`apps/format_join` 7.35 → 4.71 ms・10 万回確保除去、`cpp/utf16_compare` 9.31 → 4.36 µs） |
 | PR45 | [`Map` / `Set` の monobound 二分探索境界検査除去（完全 `csel` 化）と単一探索 `Map.change` / upsert 高速化](_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) | P1 | M | F12, PR10, PR24, PR33, PR38 | done（2026-12-13。`ranges.rs` の monobound 二分探索ループ不変条件証明による 9 命令ブランチレス `csel` 化、単一チャンク高速パス、および単一探索 `Map.change` API を実装。`apps/map_count` 8.39 → 4.83 ms） |
 | PR46 | [`tzroutine` ワーカースレッドのバースト限定・遊休コア認識型短時間適応スピン](_completed/PR46-tzroutine-worker-burst-adaptive-spin.md) | P2 | S | PR06, TZ01, TZ02 | done（2026-12-13。ネイティブ `nprocs > 1` 環境の park 前経路に `spinning * 2 < nprocs` スロットル付き有界適応スピン `tzr_park_spin` を実装。`cpp/task_parallel` 0.282 → 0.246 ms） |
+| PR47 | [`r64` の交互調和累積が D16 の記録（20.204 ms、Windows x86-64）より遅い差を同じ計測機の A/B で確かめ、退行なら特定して直す](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md) | P1 | S | D16 | todo |
+| PR49 | [`Gpu.matmul_on` が std 要約の保持リストから漏れ、ウォームキャッシュのビルドで `Gpu.matmul` が CPU 参照実装になる退行（PB36）を直し、キャッシュの有無によるビルドの同値テストを足す](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md) | P0 | M | PW00, PB36 | todo |
+| PR50 | [`r64`・`r128` の四則演算の高速経路を、半幅閾値の判定から、未約分の結果が収まるかの判定（成分のビット長の和。D2）へ広げる（D16 の拡張）](PR50-rational-exact-overflow-fast-path.md) | P1 | M | PW01, PR47, D16, (PM25) | todo |
+| PR51 | [`Gpu.matmul`・`matmul_relaxed` の GPU カーネルをレジスタブロッキングでタイル化し直す（厳密版は k の順序を保つ）](PR51-gpu-matmul-register-blocked-tiles.md) | P2 | L | PW02, PR49, NC13 | todo |
+| PR52 | [`filter` を含む、または `map*` を 2 段以上つないだ `Array` パイプライン（`map \|> filter \|> fold` など）を 1 つのループに融合し（PR43 の対象外項目）、名前つきの関数を読み取りの callback へ渡すときの adapter を捕捉しない形にする](PR52-three-stage-array-pipeline-fusion.md) | P2 | M | PW02, PR43 | todo |
+| PR53 | [閉世界の `dyn` 呼び出しを、到達する具象型による分岐へ脱仮想化する](PR53-closed-world-dyn-devirtualization.md) | P2 | M | PW02, A14, (PR52) | todo |
+| PR54 | [`Map`・`Set` の探索で、チャンク記述子をたどる外側の段をなくす（小さいマップの単層表現、またはチャンク末尾のエントリのフェンス配列）](PR54-map-set-single-level-chunk-lookup.md) | P2 | M | PW02, PR38, PR45 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -129,6 +150,12 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PM19 | [存在型 `dyn`（`%tz.dyn`）におけるポインタ幅 `Copy` 値のインライン SBO（ヒープ確保ゼロ化）](_completed/PM19-dyn-existential-inline-small-buffer-optimization.md) | P2 | M | A14, PM01, PM06 | done（2026-12-12。`target_storage_layout` に基づき 64bit `<= 8 B` / `wasm32` `<= 4 B` の `Copy` ペイロードを `%tz.dyn` 先頭ワードへインライン格納し、`null` drop/clone vtable 短絡と多段アップキャスト vtable 閉包を実装。対象型の確保・解放回数 -100%、`disassemblyBytes` -6.6%） |
 | PM20 | [WebAssembly ヒープアロケータの小サイズ確保向けヘッダレス・スラブページ導入（`PM05b`）](_completed/PM20-wasm-headerless-small-slab-allocator.md) | P2 | L | PM05, F11 | done（2026-12-13。`heap-wasm.ll` / `heap-wasm64.ll` に 16/32/48/64 B 用 4 KiB ヘッダレススラブページ層と 16 MiB 単位遅延 2 段ページビットマップを導入。16 B オブジェクト 10 万個確保時の総線形メモリが `wasm32` で `50 → 26 pages`（`-48.0%`）・`wasm64` で `50 → 27 pages`（`-46.0%`）） |
 | PM21 | [所有再帰 `union` の Late-Drop FBIP（コンストラクタセル再利用）最適化](_completed/PM21-recursive-union-late-drop-fbip-cell-reuse.md) | P1 | M | PM01, PM18 | done（2026-12-13。非 `Drop` ヘッダレス再帰 `union` の CFG 空シェル再利用および直接 `@tz.free` 解放を実装。`simplify` 機械語 `1,156 → 416 B`、`apps/tree_transform` `19.06 → 11.20 ms`（-41.2%、RSS 1.83 MiB で Go・C・Rust・C++ を凌駕）） |
+| PM22 | [単一スレッドの実行ファイルで残る `__DATA,__data` を全廃する（PM17 の拡張。CRC 表の遅延生成は Phase 2）](PM22-eliminate-remaining-data-section-in-single-thread-executables.md) | P1 | M | PW00, PM17, (PM23) | todo |
+| PM23 | [ファイル全体の読み込み（`tz_os_read_file`）を単一バッファにして、一時バッファと複写をなくす（POSIX・Windows）](PM23-single-buffer-whole-file-read.md) | P0 | S | PW00, E08, GA23 | todo |
+| PM24 | [リテラル・整数・`bool` を出力する `IO.puts` などの呼び出しを、コンパイル時の UTF-8 で `tsuzuri_io_write` へ直接下降する（PM17 の設計項目 2。旧名 `IO.writeln`）](PM24-literal-and-integer-io-puts-direct-utf8-write.md) | P2 | M | PW01, PM17 | todo |
+| PM25 | [書式指定から静的にフォーマッタの入口を選び、固定小数だけを使うプログラムに shortest・exponent の変換と Schubfach 表をリンクしない（Phase 2: 厳密な u128 固定小数）](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) | P1 | M | PW01, PR04, D07 | todo |
+| PM26 | [書き出しだけを行う WebAssembly モジュールから `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す](PM26-wasm-write-only-module-allocator-exports.md) | P3 | S | PW02, PM24 | todo |
+| PM27 | [`File.reads` が ASCII のファイルの読み込みバッファを複写せずに文字列のバッファとして引き継ぎ、ピーク RSS を減らす](PM27-os-decode-ascii-buffer-adoption.md) | P3 | M | PW02, PM23, PM15 | todo |
 
 ### PB. ビルド速度
 
@@ -179,6 +206,12 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PB43 | [埋め込み `.ll` ランタイムの到達可能性剪定とリリースビルド（`-O2`/`-O3`）の適応的並列 ThinLTO 既定化](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) | P0 | L | PB03, PB13, PB37, (PB41), (PB42) | done（2026-12-13。`driver::prune` による未到達内部定義・宣言の $O(\|IR\|)$ 剪定、`probe_target_attributes` メモ化、および `>= 192 KiB` 自動並列 ThinLTO 選択を実装。`hello -O3` IR -66.6%、`syn20 -O3` -41.0%、`syn200 -O3` 12,523.6 → 2,615.9 ms（-79.1%）） |
 | PB44 | [レガシー `TSUZURI_STRINGS=utf16` 移行モードの廃止と `TSUZURI_RANGE_FLAGS=proven` 算術フラグの既定化](_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) | P1 | M | PM03, PM15, PM16, PR02 | done（2026-12-13。`StringForm::Utf16` および `TSUZURI_STRINGS` 環境変数を廃止して単一正規コンパクト文字列に統一し、`RangeFlags::DEFAULT = Proven` へ昇格） |
 | PB45 | [静的非ヒーププロヴェナンスによるデッド Drop 分岐除去と非再帰関数のダミー `loop` ブロック廃止](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md) | P1 | M | PB16, PM12, PM16, PB44 | done（2026-12-13。非自己末尾再帰関数の冗長な `loop` プロローグ除去、リテラル・スタックバッファ・PM12 配列のデッド `@tz.free` 分岐除去、および `String`/`Utf8String`/`Array.len` 直接展開を実装） |
+| PB46 | [`FixedArray.init` の直接呼び出しを要素数によらずインラインで下降し、定数の初期化子を memset にする（A45 の拡張）](PB46-fixed-array-init-direct-lowering-for-all-lengths.md) | P0 | S | PW00, PX05, A45, PR13 | todo |
+| PB47 | [ランタイムキャッシュが空のときの `numeric`・C ランタイム・report のコンパイルを、コード生成ユニットのコンパイルと並行に行う](PB47-overlap-runtime-object-compiles-with-codegen-units.md) | P1 | M | PW01, PX05, PB51, PB01 | todo |
+| PB48 | [`numeric.ll` を族単位の決定的な分割にし、埋め込みランタイムの経路と事前ビルドのない構成のコンパイル時間を減らす](PB48-numeric-runtime-family-partition-for-embedded-builds.md) | P2 | M | PW02, PX05, PB01, PB43, (PB49) | todo |
+| PB49 | [支配的なコード生成ユニットを決定的に分割し、`-O3` ビルドの critical path を短くする（PB46 の後の再計測で可否を決める）](PB49-dominant-codegen-unit-deterministic-split.md) | P2 | L | PW02, PB46, PX05, PB43, PB37 | todo |
+| PB50 | [ThinLTO の分割を細かくし、1 行の編集の後の `-O3` 再ビルドで作り直す範囲を減らす](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) | P3 | L | PW02, PX05, PB13, PB20, (PB49), (PB48) | todo |
+| PB51 | [成果物キャッシュの保存のたびに `BuildCache::evict` が最大 4,096 項目の `metadata.json` を読み直し、コールドビルドの `cache` 段が項目数に比例して伸びる（4,096 項目を超えると 2 GiB の上限も効かない。`TSUZURI_CACHE_DIR=""` でもキーを計算する）](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) | P1 | M | PW00, PB07, PB38, (GA18) | todo |
 
 ## `_features` との関係
 
@@ -208,6 +241,75 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第6フェーズ（Wave 0〜3）の実装方針（2026-12-14）
+
+2026-12-14 の性能改善計画（改訂 2。ビルド時間・成果物サイズ・実行速度・メモリの 4 軸）の施策を、HEAD `81f331fe` のコードと実測で独立に検証してから起票しました。
+各チケットは計画書がなくても読めるように、根拠のコード行・計測値・変えてはいけない意味を自身に書いています。
+実装は Wave 単位で進めます。1 つの Wave を 1 つのバッチトレインの PR（子チケットごとに 1 コミット。[AGENTS.md](../AGENTS.md) の G70。例外は PW01 の D4 と PW03 の D2）にし、
+親チケットがその Wave の着手条件、レーンと統合の順序、完了の判定を持ちます。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 0. 計測の是正と再基準化、後の Wave の前提になる既存の不具合 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) | [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md)・[PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)・[PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)・[GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)・[GA20](../_features/GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](../_features/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)・[GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md)・[GA23](../_features/GA23-macos-file-io-over-int-max-fails-with-einval.md)・[GA24](../_features/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | 不要 |
+| 1. 承認の要らない優先施策と、同じコードに重なる既存の不具合 | [PW01](PW01-wave1-approval-free-p0-measures.md) | [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md)・[PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)・[PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md)・[PM23](PM23-single-buffer-whole-file-read.md)・[PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)・[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)・[GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)・[GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md) | 不要（既定の出力や文書化された挙動が変わる PB46・PM22・PR49・PM23・PB51 は判断を決定事項に記録。PW01 の承認の欄） |
+| 2. ランタイムのコンパイル・定数出力・書式・`r64` | [PW02](PW02-wave2-runtime-and-formatter-measures.md) | [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md)・[PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)・[PR50](PR50-rational-exact-overflow-fast-path.md) | PM25・PR50 は要承認 |
+| 3. Wave 2 の後の再計測で選ぶ条件付きの施策 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) | [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB49](PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PM26](PM26-wasm-write-only-module-allocator-exports.md)・[PM27](PM27-os-decode-ascii-buffer-adoption.md)・[PR51](PR51-gpu-matmul-register-blocked-tiles.md)・[PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR53](PR53-closed-world-dyn-devirtualization.md)・[PR54](PR54-map-set-single-level-chunk-lookup.md) | PB48・PB49・PB50・PM26・PM27・PR54 は要承認（PB48・PB49・PB50・PR54 の Phase 1 は不要） |
+
+承認不要とした子チケットのうち、既定の生成コード・出力や文書化された挙動を変えるもの（Wave 1 の上記と、Wave 2 の PM24、Wave 3 の PR51・PR52・PR53 など）は、PR13・PR17・PR43 などの前例に倣い、観測できる意味・トラップ・ABI・文書化された契約を変えない判断（PR49・PM23・PB51 は、実装を文書化された契約に揃える判断。PR51 は、文書が値を約束していない上限の超過によるトラップが減る判断）を各チケットの決定事項に記録しています。
+運用ルールの「要承認」に当たると利用者が判断する場合は、そのチケットの承認の欄を要承認に改めます。
+
+順序の規則:
+
+- 親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。このため `node scripts/repo-kb.mjs train` は、前の Wave の親が `done` になるまで次の Wave の子を選びません。Wave の中の順序は、子チケットの弱い依存（括弧で書いた依存。着手は止めない）で表します。
+- 効果は Wave 0 で作り直す基準で測ります。各 Wave の before は、直前の親チケットが締めくくりで測る after（`target/perf/PW00-after` など）です。その after を測ったコンパイラ（`target/perf/PW00-compiler/tsuzuri` など）に含まれない、Wave の外のコンパイラの変更（GA25 の修正など。前の Wave のトレインの起点より後に `main` へ入ったもの）が次のトレインの起点の `main` にあれば完了の記録に書き、測る指標に効く場合だけ、測り直して `target/perf/PWnn-before` にします（PW01 の着手条件、PW02・PW03 の D4）。
+- 承認の要る子チケットは、承認がなければその Wave から外し、状態を `blocked`（理由と再判断の時機）にします（承認の要らない Phase 1 だけを進める場合を除く。PW03 の D6）。`todo` のまま残すと、次の `repo-kb train` が選びます。進めるときは、その時点の Wave の親の依存と子チケットの表へ移します。
+  承認は実装の許可で、測定で効果を確認できない既定の切り替えの許可ではありません。
+- 別の調査で起票された [GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)〜[GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（#322 で main に入った）も Wave に入れました。GA14 は PX05・PX06 と同じ公開文書を直すので Wave 0 に入れました。GA15〜GA18 は Wave 1 の子チケットと同じコード（Mach-O のリンク、キャッシュ）を変え、GA19（ランタイムの IR の生成スクリプトの clang の版の固定）は Wave 2 の PM25・PR50 が `numeric.ll` を作り直す前に要るので、GA15〜GA19 を Wave 1 に入れ、PW00 に依存させました（PW01 の D3）。どのチケットも Wave の外に残すと、どのトレインでも選ばれるためです（`repo-kb train --exclude` は、外したチケットのファイルをすべてロックし、Wave の子チケットまで外すので使いません）。
+- Wave の外のチケットは [GA25](../_features/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（最優先の不具合。単独の PR で先に直す）と [GA26](../_features/GA26-repo-kb-files-cell-ignores-html-and-part-paths.md)（`repo-kb` の解析の漏れ）です。まだ `todo` なら、Wave 0 のトレインに含めてかまいません（GA25 はトレインの最初のコミットにする。PW00 の D4）。
+
+計画の施策と計画外の発見事項の対応（F-1〜F-11 は計画書の改訂 2 の発見事項、F-12〜F-22 は起票時の検証で見つけて改訂 2.1 で足したもの）:
+
+| チケット | 計画の施策 | 計画外の発見事項 |
+| --- | --- | --- |
+| PX05 | X-01（アルゴリズムベンチのキャッシュ欠陥）、X-02（`run-build.mjs` のキャッシュ条件。`build-std-warm` を新設し、`build-runtime-warm` では代えない） | – |
+| PX06 | X-03（計測の記録）、X-04（ベンチの構成と VSIX の構成の差） | F-5（最新実測サマリーが古い）、F-7（`regex_dfa` の C の値の変動）、F-8（基準のスナップショットが main の祖先でない）、F-18（`docs/benchmarks.md` と `benchmarks/run-apps.mjs` の古い公開値と説明） |
+| PR47 | R-06 の第 1 段（同じ計測機での A/B。退行が確かめられたときだけ bisect して直す） | F-1（`r64` の交互調和累積の 20.204 ms（D16、Windows x86-64）と 31.65 ms（HEAD、Apple M1 Max）の差。計測機が違い、退行は確かめられていない） |
+| GA20 | – | F-4（KS04〜KS06 で改名する前の名前が、このリポジトリの文書・std とコードのコメントに残る） |
+| GA21 | – | F-9（`--lto full`（既定）の記述） |
+| PB46 | B-01 | F-3（`docs/architecture.md` の `FixedArray.init` の記述） |
+| PM22 | S-01 | F-10（hello の `-O0` の `_tz_small_tc`）、F-16（`generate_checksum.py` の出力が `cpu.c` と食い違う） |
+| PR49 | R-02 | F-2（ウォームキャッシュとコールドで異なるバイナリ）、F-17（`Gpu.last_backend` の doc コメント） |
+| PM23 | M-01 | – |
+| PB47 | B-06 | – |
+| PM24 | S-02 | – |
+| PM25 | S-03 | F-6（`{x:.6f}` の経路の約 38.4 KiB のスタック。Phase 2） |
+| PR50 | R-06 の第 2・3 段 | – |
+| PB48 | B-02b | – |
+| PB49 | B-03 | – |
+| PB50 | B-04 | – |
+| PM26 | S-02b | – |
+| PM27 | M-03 | – |
+| PR51 | R-04a | – |
+| PR52 | R-05a | F-22（名前つきの関数を読み取りの callback へ渡すと、要素ごとに確保する。項目 A） |
+| PR53 | R-05b | – |
+| PR54 | R-07 | – |
+| GA22 | – | F-12（Tsuzuri-Reference が KS03〜KS06 の改名に追従していない。コード例 244 件が `tsuzuri check` に失敗する） |
+| GA23 | – | F-13（macOS で 2 GiB 前後以上のファイルの読み書きが EINVAL で失敗し、`File.write_all` は元の内容を失う） |
+| GA24 | – | F-14（CPU カーネル・CPU dispatch・スタックオーバーフロー報告・JS バインディングのスイートを、どの CI も走らせない） |
+| PB51 | – | F-15（成果物キャッシュの保存のたびに `metadata.json` を最大 4,096 件読み直し、2 GiB の上限も 4,096 項目を超えると効かない） |
+| GA25 | – | F-20（macOS arm64 の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS で落ちる。PR36 からの退行。Wave の外。最優先） |
+| GA26 | – | F-21（`repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、それらのファイルがレーンの計算と `files` の照会から漏れる。Wave の外） |
+| 起票しない | B-05・S-04・S-05・R-04b（見送り）、R-01・R-03・M-02（取り下げ。既存の実装と重なるか、前提が誤り）、R-04c（言語の変更として `_features` で扱う。未起票） | F-11（GA14〜GA19 との重なり。上の規則と各チケットの「関連」で扱う）、F-19（同梱ツールチェーンで自動 ThinLTO を使わない理由が記録されていない。下の委任の最後の項） |
+
+起票時に委任で決定した点:
+
+- 計画書の ID 案は起票時の空き番号で確定し直しました。R-06 は、同じ計測機での退行の確認（PR47、承認不要。退行が確かめられたときだけ特定して直す）と高速経路の拡張（PR50、要承認）に分け、R-02 は不具合票ではなく PR49 にしました（PB36 の退行で、性能の台帳で追う）。
+- 計画は R-02 のビルド同値テストの設計を Wave 0 に置いていましたが、修正と同じ PR49（Wave 1）に置きました（PW00 の決定事項）。
+- `PR48` は欠番にします。GitHub の PR #48 として本文に多数登場し、`repo-kb` の ID の正規表現が拾うためです。
+- F-4・F-9 は文書だけの不具合なので `_features/` の GA20・GA21 にしました。GA20 はこのリポジトリの文書と std・コードのコメント、GA22 は Tsuzuri-Reference を受け持ちます。
+- 起票時の検証で見つけた既存の問題のうち、後の Wave の前提になるもの（GA22・GA23・GA24）は Wave 0 に、PB51 は Wave 1 に入れ、GA25（最優先の不具合）と GA26 は Wave の外にしました。
+- 自動 ThinLTO の閾値・`--lto` を指定しないときの既定の方式・同梱ツールチェーンでの自動 ThinLTO の有効化は、この計画のどのチケットも扱いません（PW03 の対象外）。
 
 ### 第5フェーズ2件の実装方針（2026-10-20）
 
@@ -626,6 +728,176 @@ graph LR
   A17 --> PM10
 ```
 
+### 第6フェーズ（Wave 0〜3）の依存関係
+
+親チケット（PWnn）とその子チケット、子チケットの依存（完了済みのチケットを含む）です。点線は弱い依存（Wave の中の順序）です。
+
+```mermaid
+graph LR
+  subgraph W0["Wave 0"]
+    PX05
+    PX06
+    PR47
+    GA14
+    GA20
+    GA21
+    GA22
+    GA23
+    GA24
+    PW00
+  end
+  subgraph W1["Wave 1"]
+    PB46
+    PM22
+    PR49
+    PM23
+    PB51
+    GA15
+    GA16
+    GA17
+    GA18
+    GA19
+    PW01
+  end
+  subgraph W2["Wave 2"]
+    PB47
+    PM24
+    PM25
+    PR50
+    PW02
+  end
+  subgraph W3["Wave 3"]
+    PB48
+    PB49
+    PB50
+    PM26
+    PM27
+    PR51
+    PR52
+    PR53
+    PR54
+    PW03
+  end
+  PX01 --> PX05
+  PX03 --> PX05
+  GA14 -.-> PX05
+  PX01 --> PX06
+  PX05 --> PX06
+  D16 --> PR47
+  KS04 --> GA20
+  KS05 --> GA20
+  KS06 --> GA20
+  PB43 --> GA21
+  KS03 --> GA22
+  KS04 --> GA22
+  KS05 --> GA22
+  KS06 --> GA22
+  E08 --> GA23
+  E27 --> GA23
+  G74 --> GA24
+  PX05 --> PW00
+  PX06 --> PW00
+  PR47 --> PW00
+  GA14 --> PW00
+  GA20 --> PW00
+  GA21 --> PW00
+  GA22 --> PW00
+  GA23 --> PW00
+  GA24 --> PW00
+  PW00 --> PB46
+  PX05 --> PB46
+  A45 --> PB46
+  PR13 --> PB46
+  PW00 --> PM22
+  PM17 --> PM22
+  PM23 -.-> PM22
+  PW00 --> PR49
+  PB36 --> PR49
+  PW00 --> PM23
+  E08 --> PM23
+  GA23 --> PM23
+  PW00 --> PB51
+  PB07 --> PB51
+  PB38 --> PB51
+  GA18 -.-> PB51
+  PW00 --> GA15
+  PW00 --> GA16
+  PW00 --> GA17
+  PW00 --> GA18
+  PW00 --> GA19
+  PW00 --> PW01
+  PB46 --> PW01
+  PM22 --> PW01
+  PR49 --> PW01
+  PM23 --> PW01
+  PB51 --> PW01
+  GA15 --> PW01
+  GA16 --> PW01
+  GA17 --> PW01
+  GA18 --> PW01
+  GA19 --> PW01
+  PW01 --> PB47
+  PX05 --> PB47
+  PB51 --> PB47
+  PB01 --> PB47
+  PW01 --> PM24
+  PM17 --> PM24
+  PW01 --> PM25
+  PR04 --> PM25
+  D07 --> PM25
+  PW01 --> PR50
+  PR47 --> PR50
+  D16 --> PR50
+  PM25 -.-> PR50
+  PW01 --> PW02
+  PB47 --> PW02
+  PM24 --> PW02
+  PM25 --> PW02
+  PR50 --> PW02
+  PW02 --> PB48
+  PX05 --> PB48
+  PB01 --> PB48
+  PB43 --> PB48
+  PB49 -.-> PB48
+  PW02 --> PB49
+  PB46 --> PB49
+  PX05 --> PB49
+  PB43 --> PB49
+  PB37 --> PB49
+  PW02 --> PB50
+  PX05 --> PB50
+  PB13 --> PB50
+  PB20 --> PB50
+  PB49 -.-> PB50
+  PB48 -.-> PB50
+  PW02 --> PM26
+  PM24 --> PM26
+  PW02 --> PM27
+  PM23 --> PM27
+  PM15 --> PM27
+  PW02 --> PR51
+  PR49 --> PR51
+  NC13 --> PR51
+  PW02 --> PR52
+  PR43 --> PR52
+  PW02 --> PR53
+  A14 --> PR53
+  PR52 -.-> PR53
+  PW02 --> PR54
+  PR38 --> PR54
+  PR45 --> PR54
+  PW02 --> PW03
+  PB48 --> PW03
+  PB49 --> PW03
+  PB50 --> PW03
+  PM26 --> PW03
+  PM27 --> PW03
+  PR51 --> PW03
+  PR52 --> PW03
+  PR53 --> PW03
+  PR54 --> PW03
+```
+
 ## 運用ルール
 
 - 着手時に状態を `doing`、完了時に `done` にし、`done` のチケットは `git mv` で `_completed/` へ移してリンクを更新する。
@@ -672,7 +944,7 @@ graph LR
 | PB08 | なし（D7（Phase 2: 言語サーバーも名前を書いた opt-in の std だけを読む。D-40 の変更）は 2026-11-19 に承認済み。Phase 1 の計測で目標に届かないときだけ行うという条件は、2026-11-20 の利用者の指示で外れた） |
 | PB09 | Phase 1 はなし。D4（Phase 2: `--backend fast` 時の `TSUZURI_CODEGEN_UNITS` 未設定の既定を `auto` に切り替えるか） |
 | PB10・PB11・PB12・PB14 | なし（意味論・公開仕様・既定の単一モジュール出力を変えない） |
-| PB13 | D1（CLI `--lto full|thin` の公開フラグ名）、D5（Phase 2 以降: 大規模時の既定切り替えの可否） |
+| PB13 | D1（CLI `--lto full\|thin` の公開フラグ名）、D5（Phase 2 以降: 大規模時の既定切り替えの可否） |
 | PB15 | D1（既定の `-O1`〜`-O3` / `-Os` / `-Oz` における同一本文の生成関数統合による生成 IR の変更） |
 | PB16 | なし（D1（既定の生成 LLVM IR における不変・非借用 Copy ローカル変数の直接 SSA 化）は、2026-12-03 の依頼による委任で承認済み） |
 | PB17・PB18・PB19・PB21・PB22 | なし（意味論・公開仕様・生成物を変えない内部最適化） |
@@ -690,6 +962,16 @@ graph LR
 | PB34 | なし（出力を変えない、frontend cache の知識グラフの行の記録の持ち方の変更） |
 | PR01・PR02・PR07・PR08・PM07 | なし |
 | PM10 | なし（D1・D3〜D7 は 2026-11-25 に [GUIDE D-66](../_features/GUIDE.md#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20) の委任で決定。D2 は既定案） |
+| PM25 | D1: 書式指定のために `numeric` へ関数を足すのは D07 の範囲で要承認。`_perfs/README.md` の「`_features` との関係」の表の D07 の行。Phase 2 の入口を PM13 の監査済みの表へ登録する D5 も、別に要承認。D5 は着手条件ではなく、承認がなければ登録だけをしない |
+| PR50 | D1: 高速経路の判定条件の変更と、文書化された半幅閾値の記述の改訂。D16 の「観測できる差を出さない」不変条件（オーバーフローの有無を含む）を再検証する |
+| PB48 | D1: 埋め込みの経路の IR と、残る関数の機械語（インライン化の文脈が変わる。`decimal_scaled` 228 → 454 命令）と、ランタイムキャッシュの単位名とキーの契約が変わる。事前ビルドのマニフェストは D4 の既定案では変えない（族のオブジェクトを事前ビルドする場合は改めて承認を得る）。Phase 1 は承認不要 |
+| PB49 | D1: 自動 ThinLTO と明示の `--lto thin` の既定の分割を変える。ThinLTO を使うかの判定と LTO の方式は変えない（D2・対象外）。PB07 の D1・PB37 の D2 の前例と、PB13 の実行性能ゲート。Phase 1 の再計測・判定・試作は承認不要 |
+| PB50 | D1: 分割の規則はキャッシュの状態によらず常に同じにするので、キャッシュのないコールドのビルドも含めて既定の出力が変わる。unit のキーの数が増える（キャッシュキーの契約）。PB13 の実行性能ゲート（S2）とコールドのビルドの非退行（S3）が条件。Phase 1 の比較ベンチマークと内訳は承認不要 |
+| PM26 | D1: 書き出しだけの WebAssembly モジュールから、公開 ABI（`docs/stability.md:15`）の `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す。生成する JS バインディングは `tsuzuri_io` を import するモジュールを受け付けないので影響しないが、利用者が書いたホストが使いうる |
+| PM27 | D1: compact 文字列の所有権の規則を std の内部で変える。`File.reads` だけが、読み込んだすべて ASCII のバイト列のバッファを、複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ。公開 API と `Os.decode` は変えない。承認または委任による決定が記録されるまで着手しない |
+| PR51 | なし（既定案。D6・D7 は要承認の別案で、既定案では行わない） |
+| PR53 | なし（既定案。D7・D8 は要承認の別案で、既定案では行わない。作り直す unit が増える場合は S5 で判断を仰ぐ） |
+| PR54 | D1: オペークな `Map`・`Set` の内部表現（`rest` が空の間の `head` の上限、またはチャンクの構造）を変える。PR45 の停止条件 S2（`MAX_CHUNK = 512` を維持し、`std/Map.tz:84-88` の `chunk_count` の doctest を壊さない）と、`docs/language.md:4287-4288`（章の原稿 `docs/language/05-control-and-expressions.md:930-931`）のチャンクの記述に触れる。Phase 1 の計測と、表現を変えない外側の探索の分岐の除去（D2）は承認不要で、PR38 の Phase 1 の前例に倣う |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件
 （PM01・PM05・PR03・PB03・PB04・PR06・PM08・PR02）の `要承認` は 2026-10-16 の全フェーズ実装の依頼で、第4フェーズの 7 件

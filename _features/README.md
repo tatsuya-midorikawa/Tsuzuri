@@ -450,11 +450,18 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA12 | [Windows CI で `kg::concurrent_publish_stress_preserves_valid_graph` が並行読取中の `rename` 拒否（`os error 5`）で断続的に失敗する](_completed/GA12-kg-windows-concurrent-publish-rename-access-denied.md) | P3 | S | – | done（2026-12-13。`src/kg/write.rs` の `rename_with_retry` は、Windows で `ERROR_ACCESS_DENIED`（5）と `ERROR_SHARING_VIOLATION`（32）を 2 ms から倍々に最大 25 ms の間隔で最長 2 秒（`RENAME_RETRY_LIMIT`）再試行する。手元の Windows 11 での反復実行の失敗は 30 回中 24 回・同時 8 プロセスで 40 回中 40 回から 0 回になった。開いたままのハンドルに対して有界時間で `E2001` を返す回帰テストを追加。見つけた既存の不具合は GA13） |
 | GA13 | [知識グラフのステージング置換が `next → output` の失敗で試行をやり直した後に失敗すると、退避した公開中のグラフを戻さずに削除する](_completed/GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md) | P3 | S | – | done（2026-12-13。`publish_staged` は、`next → output` の失敗で次の試行を始める前に、その試行で退避した公開中の知識グラフを `output` へ復元する。試行が尽きたときも後の試行で失敗したときも公開中の知識グラフが残り、別のプロセスが置いた知識グラフは上書きしない。`next → output` の `rename` を単体テストで失敗させるフック（`SWAP_HOOK`）と回帰テスト 3 件を追加） |
 | GA14 | [ベンチマーク文書が `--no-cache` のビルド時間を「初回」「コールド」と示し、`docs/benchmarks.md` の手書きのビルド比較表が `benchmarks/results.md` と食い違う](GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) | P2 | S | – | todo |
-| GA15 | [同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | P2 | M | – | todo |
-| GA16 | [macOS の同梱ツールチェーン（VSIX）で作る実行ファイルが、zig のリンカーのために 16 KiB の `__DATA` ページを余分に持ち、PM17 のサイズ削減が届かない](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | P3 | M | – | todo |
-| GA17 | [macOS で xcrun のシム `/usr/bin/clang` のツール識別のメモがシムの stat だけで引かれ、`xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても古い識別でキャッシュを再利用する](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | P2 | S | – | todo |
-| GA18 | [キャッシュの保存中にプロセスが終わると `.lock-<key>` が残り、そのキーは少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | P3 | S | – | todo |
-| GA19 | [`src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる](GA19-runtime-ir-generator-clang-version-not-pinned.md) | P3 | M | – | todo |
+| GA15 | [同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | P2 | M | PW00 | todo |
+| GA16 | [macOS の同梱ツールチェーン（VSIX）で作る実行ファイルが、zig のリンカーのために 16 KiB の `__DATA` ページを余分に持ち、PM17 のサイズ削減が届かない](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | P3 | M | PW00 | todo |
+| GA17 | [macOS で xcrun のシム `/usr/bin/clang` のツール識別のメモがシムの stat だけで引かれ、`xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても古い識別でキャッシュを再利用する](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | P2 | S | PW00 | todo |
+| GA18 | [キャッシュの保存中にプロセスが終わると `.lock-<key>` が残り、そのキーは少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | P3 | S | PW00 | todo |
+| GA19 | [`src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる](GA19-runtime-ir-generator-clang-version-not-pinned.md) | P3 | M | PW00 | todo |
+| GA20 | [言語仕様・設計文書・README・std とコードのコメントが、KS04〜KS06 で改名する前の関数名（`TensorIO.open_mmap_*`・`Fft.fft` など）を使っている](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) | P3 | M | KS04, KS05, KS06 | todo |
+| GA21 | [`docs/language.md` の PB15 の説明が `--lto full` を既定と書き、system clang の構成で 192 KiB 以上の IR を自動で thin にする現在の動作（PB43）と食い違う](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) | P3 | S | PB43 | todo |
+| GA22 | [Tsuzuri-Reference が KS03〜KS06 の改名に追従しておらず、コード例 244 件が E1040 などで `tsuzuri check` に失敗し、本文にも改名前の名前が残る](GA22-reference-not-synced-with-ks03-ks06-renames.md) | P1 | L | KS03, KS04, KS05, KS06 | todo |
+| GA23 | [macOS で、INT_MAX（2 GiB − 1 B）以上のファイル全体の読み込みと 2 GiB 以上の書き込みが `InvalidInput`（os error 22）で失敗し、`File.write_all`・`File.writes` は既存の内容を失う（`src/runtime/os.c` が残り全部を 1 回の `read(2)`・`write(2)` で要求する）](GA23-macos-file-io-over-int-max-fails-with-einval.md) | P1 | S | E08, E27 | todo |
+| GA24 | [CI が CPU カーネル・CPU dispatch・スタックオーバーフロー報告・JS バインディングの Node スイート（`cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs`・`bindings.mjs`）をどのワークフローでも実行しない](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | P2 | S | G74 | todo |
+| GA25 | [macOS（Arm64）の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS（SP の整列違反）で落ちる（PR36 から、`@main` の表示用の `alloca` が入口の関数の呼び出しの後ろに残る）](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) | P0 | S | PR36, TZ02 | todo |
+| GA26 | [`repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、`benchmarks/results.html` や `std/tensor/*.part` を変えるチケットがレーンの計算と `files` の照会から漏れる](GA26-repo-kb-files-cell-ignores-html-and-part-paths.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1665,19 +1672,33 @@ graph LR
 
 ### 進め方
 
-- 6 件は互いに依存せず、どれから着手してもよい。優先度は、GA14・GA15・GA17 が P2、GA16・GA18・GA19 が P3 です。
+- 6 件は、性能改善計画（改訂 2）の Wave に入りました（[_perfs/README.md](../_perfs/README.md) の第6フェーズ）。GA14 は Wave 0（親 PW00。GA14 → PX05 → PX06 の順）、GA15〜GA19 は Wave 1（親 PW01。PW00 に依存する）の子チケットで、着手の順序は依存で決まります。優先度は、GA14・GA15・GA17 が P2、GA16・GA18・GA19 が P3 です。
 - GA15 と GA16 は、どちらも同梱ツールチェーンの macOS のリンクに関わります。GA16 の既定案（同梱の LLD での最終リンク）は GA15 の置き場所も Apple ld と同じにしますが、GA15 はリンカーに頼らずコード生成で直すので、GA16 を待ちません（GA15 の D1）。
-- GA17 と GA18 は、どちらも `src/cache.rs` を変えます。同じバッチトレインに入れる場合は、同じレーンで順に進めます。
-- GA14 は `docs/benchmarks.md`（共有の合成ホットスポット）を変えます。バッチトレインの並列のレーンでは編集せず、統合したブランチか単独の PR で直します（G70）。
+- GA17 と GA18 は、どちらも `src/cache.rs` を変えます。Wave 1 のトレインでは、PM23・PM22・GA15・PB51・GA16 と同じレーンで順に進めます（PW01 の設計のレーン A）。
+- GA14 は `docs/benchmarks.md`（共有の合成ホットスポット）を変えます。バッチトレインの並列のレーンでは編集せず、Wave 0 の統合したブランチで直します（PW00 の設計、G70）。
 - GA19 の `math.ll` の作り直しは、版の固定と検査とは別のコミットにします（GA19 の D2）。
 
 ### 委任で決定したこと（2026-12-14）
 
 起票の際に選んだ既定案は、理由とともに各チケットの「決定事項」に書きました。
 
-- GA14 の D1・D2: 手書きの表をリンクに置き換える。既定の経路の初回ビルドの値を計測して載せることは、計測の手順の見直しで扱う。
+- GA14 の D1・D2: 手書きの表をリンクに置き換える。既定の経路の初回ビルドの値を計測して載せることは、計測の手順の見直し（PX05。Wave 0）で扱う。
 - GA15 の D1・D2: GA16 を待たずコード生成で直す。優先度は P2。
 - GA16 の D1〜D3: 同梱の LLD で最終リンクする。計測は `targets.yml` の darwin-arm64 の `strings-tools` の job で走らせる（D2 は PR のレビューで改めた）。GA15 とは独立に進める。
 - GA17 の D1・D2: `TOOLCHAINS` は設定されたときだけキーに入れる。キャッシュの形式の番号は上げない。
 - GA18 の D1: ロックの年齢で判定し、閾値は 10 分。
 - GA19 の D1・D2: clang 22.1.8 に固定する。`math.ll` の作り直しを含める。
+
+## 追加チケット（2026-12-14〜15。性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題：GA20〜GA26）
+
+性能改善計画（改訂 2）の検証と、その施策を起票する中で、`main` にすでにある問題を 7 つ見つけ、HEAD で再現してから起票しました（GA20・GA21 は計画書の発見事項 F-4・F-9 を起点にし、GA22〜GA26 は起票時の検証で見つけた）。どれも承認は要りません。文書だけを直す GA20・GA21 と、後の Wave の前提になる GA22〜GA24 は、性能の Wave 0（親 [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）が束ねます（[_perfs/README.md](../_perfs/README.md) の第6フェーズ。PW00 の D2）。前の節の GA14 も Wave 0 に、GA15〜GA19 は Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）に入れました。GA25 は最優先の不具合として Wave の外で先に直し、GA26 も Wave の外です。
+
+| チケット | 種別 | 概要 |
+| --- | --- | --- |
+| [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) | 文書 | このリポジトリの文書（`docs/language/*.md`・`docs/architecture/*.md`・`README.md`・`spec/rules/STD.md`）と std・コードのコメントに、KS04〜KS06 で改名する前の関数名が残っている（`TensorIO.open_mmap_*`、`Fft` の節など） |
+| [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) | 文書 | 言語仕様の PB15 の説明と `README.md` の CLI の表が `--lto full` を既定と書いているが、system clang の構成では 192 KiB 以上の IR を自動で ThinLTO にする（PB43）。Tsuzuri-Reference のキャッシュの表に `thinlto/` がない |
+| [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) | 文書 | Tsuzuri-Reference が KS03〜KS06 の改名に追従しておらず、コード例 244 件が `tsuzuri check` に失敗する |
+| [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md) | 不具合 | macOS で、2 GiB 前後以上のファイルの読み込みと書き込みが EINVAL（os error 22）で失敗する。`File.write_all` は元の内容を消してから失敗する |
+| [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | CI | `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/stack_overflow.mjs`・`tests/bindings.mjs` を、どのワークフローも走らせない |
+| [GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) | 不具合（最優先） | macOS arm64 の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS で落ちる（PR36 からの退行。Tsuzuri-Reference の導入の例も落ちる） |
+| [GA26](GA26-repo-kb-files-cell-ignores-html-and-part-paths.md) | ツール | `repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、それらのファイルがバッチトレインのレーンの計算と `files` の照会から漏れる |

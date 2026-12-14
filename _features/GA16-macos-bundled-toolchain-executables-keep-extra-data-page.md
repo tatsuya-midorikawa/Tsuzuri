@@ -5,15 +5,18 @@
 | ID | GA16 |
 | 優先度 | P3（サイズだけの問題で、実行結果は変わらない。macOS で VSIX の同梱ツールチェーンを使う利用者の小さな実行ファイルが 16 KiB 大きくなる。`examples/hello` の `-O3` では 34,776 B が 51,368 B（+47.7%）になる） |
 | 規模 | M（同梱構成のサイズ計測を `tests/size.mjs` に足して CI で走らせる部分は S。Mach-O の最終リンクを chained fixups を出せるリンカーへ切り替える部分は、launcher の変更と同梱構成の native の検査の確認を含む） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [PM17](../_perfs/_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md)（非並行の実行ファイルから `__DATA,__data` を除いた。その削減は開発構成でだけ確かめている）, [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（クロージャの記述子が同梱構成で `__DATA,__const` に入る問題。このチケットの既定案 C は、その置き場所も Apple ld と同じにする）, [PM08](../_perfs/_completed/PM08-binary-size.md)（`tests/size.mjs`）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（launcher の ThinLTO が同梱の LLD を使う経路）, [PB03](../_perfs/_completed/PB03-llvm-handoff.md)（`TSUZURI_LINKER`） |
+| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。HEAD `81f331fe`。同梱構成は同日 17:41 に `main` から作った `vsc/toolchain` で計測） |
 | 承認 | 不要（言語の意味と利用者が書くものは変えない。同梱ツールチェーンの Mach-O のリンク経路と検査の変更。ただし Apple の `ld` を使う案を選ぶ場合は、同梱構成の出力が利用者の環境に依存するようになるので、その判断を記録する） |
 | 主な影響ファイル | `tests/size.mjs`, `.github/workflows/targets.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/cache.rs`（LLD の識別をキーに入れる）, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md`, `benchmarks/results.md`, `benchmarks/results.html`, `_features/GUIDE.md`, `_features/README.md`, `vsc/Development.md` |
 
 ## 現状
+
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) が単一スレッドの実行ファイルから `__DATA,__data` を除いても、VSIX の macOS の構成では、このチケットの既定案 C が入るまで `__DATA` のページが残り、削減が利用者に届かないからである。PM22 と `tests/size.mjs`・`src/driver.rs`・`docs/architecture/01-overview-and-principles.md`・`02-build-cache-and-platform.md` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs` を共有するので、依存を [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) にした。`node scripts/repo-kb.mjs train` は、Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンの最後に置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。`docs/benchmarks.md`・`_features/GUIDE.md`・`_features/README.md` の部分は、並列のレーンではなく統合したブランチで、このチケットのコミットに入れる。`docs/benchmarks.md` の hello の構成は、Wave 0 の [PX06](../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md) が同じ形ですでに書いていれば、書き直さない。
 
 ### 2 つの構成のサイズ
 
@@ -182,7 +185,7 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
    - 3 つのプログラムの `__DATA` のファイル上の大きさが 0 である。
    - このとき `tests/size.mjs:3-4` の冒頭のコメントを、サイズの検査を合否に使う今の実際に合わせて直す。
 5. **文書と説明を直す。**
-   - `scripts/toolchain/clang.rs:165-166`・`src/driver.rs:2763`・`src/main.rs:426-428` の LLD の記述と、`_features/GUIDE.md:2226`・`_features/README.md:1511` の「同梱の zig（lld）」、`vsc/Development.md:119` の「C runtime とリンクは SDK を内包する Zig が担当します」を、実際のリンカーに合わせる。
+   - `scripts/toolchain/clang.rs:165-166`・`src/driver.rs:2763`・`src/main.rs:426-428` の LLD の記述と、`_features/GUIDE.md:2226`・`_features/README.md:1518` の「同梱の zig（lld）」、`vsc/Development.md:119` の「C runtime とリンクは SDK を内包する Zig が担当します」を、実際のリンカーに合わせる。
    - `docs/architecture/01-overview-and-principles.md:253` の `__dso_handle` の記述は、zig のリンカーで Mach-O をリンクしなくなったら書き直す。
    - `docs/architecture/02-build-cache-and-platform.md:81-83`、`docs/benchmarks.md:217`、`benchmarks/results.md:20`・`:295`・`:302`、`benchmarks/results.html:1487`・`:1492`・`:2312`・`:2338` には、サイズがどの構成（Apple の `ld` でリンクする開発構成）の値かを書く。同梱構成の値は `docs/architecture/02-build-cache-and-platform.md` にだけ書く（`docs/benchmarks.md`・`benchmarks/results.md` の計測の手順は変えない）。
    - 利用者に見える `TSUZURI_LINKER` の説明を変えるなら、`docs/language.md` の章の原稿と Tsuzuri-Reference の `docs/compiler/options.md:225` も確かめる。
@@ -229,7 +232,7 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
 - **キャッシュを入れ替える。** launcher（`tsuzuri-clang`）と、`bin/wasm-ld`・`lib/` の LLD の dylib が変わると、バンドルの同一性が変わり、キャッシュも入れ替わる（`src/bundle_identity.rs`。`bin`・`lib` の直下のファイルは署名に入る）。しかし、`TSUZURI_LLD`・`TSUZURI_WASM_LD` が指す配布物の外の LLD は、native のキーに入らない。`TSUZURI_LLD` は `KEY_ENVIRONMENT`（`src/cache.rs:28-50`）になく、`TSUZURI_WASM_LD` は値だけが入り、`wasm-ld` の識別を入れるのは WebAssembly のビルドだけである（`src/cache.rs:1084-1086`・`:1813-1815`）。手順 3 で最終リンクにこの 2 つの変数の LLD を使うなら、`TSUZURI_LLVM_CLANG`・`TSUZURI_ZIG` の上書きのバイナリ（`src/cache.rs:540-558`）と同じく、その LLD の識別を、同梱の launcher でリンクする native の実行ファイル・共有ライブラリ・ランナーのキー（`build_key_chunks`・`input_build_key`・`runner_build_key`）に入れる。変数が未設定のときは何も足さず、今のキーを変えない。LLD の識別は WebAssembly のビルドの `wasm-ld` と同じく `tool_identity`（`<cache>/tools/` のメモ）で求め、上書きのようにバンドルのメモを外さない（`src/cache.rs:373-375`）。外すと、`TSUZURI_WASM_LD` を設定した環境（`targets.yml:139` は macOS の job の後の step すべてに設定する）では、キャッシュを使う同梱の launcher のビルドのたびに配布物全体を読み直す。古いキャッシュの native の成果物が、新しいリンク行や別の LLD の結果として再利用されないことを確かめる。今の ThinLTO のリンク（`scripts/toolchain/clang.rs:521-530`）も同じ変数で LLD を選ぶので同じ欠けがあり、この変更で一緒に直る。
 - **計測の値を前後で比べる。** 計測が CI に入る手順 1 の時点では、同梱構成の値は今の大きさのままなので、手順 4 の検査はまだ有効にしない。手順 1 の出力で今の値（hello 51,368 B）を記録し、手順 3 の後の値と比べる。
 
-## 決定事項（起票時、委任で決定）
+## 決定事項（起票時、委任で決定。どれも既定案）
 
 - **D1（リンカー）**: 進め方 2 の既定案は C（同梱の LLD に `-fixup_chains` を付けて最終リンクする）とする。理由: 出力が配布物だけで決まり、Xcode を求めない今の前提を保てる。C のプログラムでしか確かめていないので、落とし穴の項目のどれかで成り立たなければ、止めて報告する。
 - **D2（計測の場所。PR のレビューで改めた）**: 同梱構成のサイズ計測は、`targets.yml` の darwin-arm64 の `strings-tools` の job で、開発構成の `node tests/size.mjs`（`targets.yml:514-519`）の後に走らせる。理由: その job は、VS Code 拡張と同じ `scripts/toolchain/bundle.mjs` と、`vscode.yml` と同じ LLVM 21・Homebrew の `lld` で `target/toolchain` を作る（`targets.yml:131-139`・`:150-155`）。開発構成の値と同じログに並ぶ。`targets.yml` は、`src/`・`tests/`・`scripts/toolchain/` などを変えた `main` へのマージの後と、`ci:targets`・`ci:full` のラベルを付けた PR で走る。PR で確かめるときは、ラベルを付ける。起票時は `vscode.yml` の darwin-arm64 の job としていたが、「同梱の配布物を作るのはその job だけ」という前提が誤っていた。
