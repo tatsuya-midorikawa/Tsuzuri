@@ -1,0 +1,168 @@
+// CLI benchmark harness for the Tsuzuri road-network Dijkstra engine.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let! stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let! res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let! res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join (ref sep) (ref parts) + "]"
+
+private def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let mut p = start
+    let mut v = 0
+    while p < buf.length && buf[p] != delim do
+        v = v * 10 + ((buf[p] - 48uy) as i64)
+        p += 1
+    (v, p + 1)
+
+private def format_route_line :: own i32 -> ref [i32] -> own i64 -> string = \dist route rlen ->
+    if dist < 0 then return "UNREACHABLE"
+    let hops = if rlen > 0 then rlen - 1 else 0
+    let parts = new [string](rlen, \i -> $"{route[i]}")
+    let arrow = "->"
+    $"{dist} {hops} " + String.join (ref arrow) (ref parts)
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10uy
+    let mut p = p0
+    let mut lines: Vec<string> = Vec.with_cap num_cases
+
+    for _c in 0 ..< num_cases do
+        let is_sssp = buf[p] == 115uy
+        while p < buf.length && buf[p] != 32uy do p += 1
+        p += 1
+        let (src_id, p1) = read_uint_until buf p 32uy
+        let (dst_id, p2) = read_uint_until buf p1 32uy
+        let (clen, p3) = read_uint_until buf p2 10uy
+        let csv = ref buf[p3 ..< p3 + clen]
+        p = p3 + clen + 1
+
+        let g = Dijkstra.build_graph csv
+        let mut sc = Dijkstra.make_scratch (ref g)
+        if is_sssp then
+            let (dist, _vis, rlen) = Dijkstra.query_sssp (ref g) (ref mut sc) (src_id as i32) (dst_id as i32)
+            Vec.push_mut (format_route_line dist (ref sc.route) rlen) (ref mut lines)
+        else
+            let (dist, rlen) = Dijkstra.query_bidir (ref g) (ref mut sc) (src_id as i32) (dst_id as i32)
+            Vec.push_mut (format_route_line dist (ref sc.route) rlen) (ref mut lines)
+
+    let line_arr = Vec.to_array lines
+    let nl = "\n"
+    let full = String.join (ref nl) (ref line_arr) + "\n"
+    Utf8String.to_bytes (Utf8String.of_str (ref full))
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    let args = match args_res with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+
+    let cmd = ref args[0]
+    if cmd == "check" then
+        if args.length != 3 then return 2
+        let! bundle = must_read (ref args[1])
+        let out_bytes = run_check_bundle (ref bundle)
+        do! must_write (ref args[2]) out_bytes
+        return 0
+
+    if cmd == "rss" then
+        if args.length != 4 then return 2
+        let mode = ref args[1]
+        let! csv = must_read (ref args[2])
+        let expected = parse_int (ref args[3])
+        let g = Dijkstra.build_graph (ref csv)
+        let mut sc = Dijkstra.make_scratch (ref g)
+        if mode == "sssp" then
+            let (vis, csum, racc) = Dijkstra.run_sssp_batch (ref g) (ref mut sc)
+            if vis != expected then return 1
+            if csum == 1u && racc == -1 then return 3
+        else
+            let (reach, csum, racc) = Dijkstra.run_bidir_batch (ref g) (ref mut sc)
+            if reach != expected then return 1
+            if csum == 1u && racc == -1 then return 3
+        return 0
+
+    if cmd == "bench" then
+        if args.length != 4 then return 2
+        let! csv = must_read (ref args[1])
+        let warmups = parse_int (ref args[2])
+        let samples = parse_int (ref args[3])
+
+        let mut t_build: [f64] = Array.zero_create samples
+        let mut t_sssp: [f64] = Array.zero_create samples
+        let mut t_bidir: [f64] = Array.zero_create samples
+
+        let mut g = Dijkstra.build_graph (ref csv)
+        let mut build_csum: i32u = 0
+        let mut sssp_vis = 0il
+        let mut sssp_csum: i32u = 0
+        let mut bidir_reach = 0il
+        let mut bidir_csum: i32u = 0
+        let mut sink = 0il
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let built = Dijkstra.build_graph (ref csv)
+            let! t1 = now_ns ()
+            sink ^= built.num_nodes ^ built.num_edges
+            if i >= 0 then t_build[i] = ((t1 - t0) as f64) / 1000000.0
+            g = built
+        build_csum = Dijkstra.graph_checksum (ref g)
+
+        let mut sc = Dijkstra.make_scratch (ref g)
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (vis, csum, racc) = Dijkstra.run_sssp_batch (ref g) (ref mut sc)
+            let! t1 = now_ns ()
+            sssp_vis = vis
+            sssp_csum = csum
+            sink ^= vis ^ (csum as i64) ^ racc
+            if i >= 0 then t_sssp[i] = ((t1 - t0) as f64) / 1000000.0
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (reach, csum, racc) = Dijkstra.run_bidir_batch (ref g) (ref mut sc)
+            let! t1 = now_ns ()
+            bidir_reach = reach
+            bidir_csum = csum
+            sink ^= reach ^ (csum as i64) ^ racc
+            if i >= 0 then t_bidir[i] = ((t1 - t0) as f64) / 1000000.0
+
+        if sink == -9223372036854775807 then return 3
+        let s_build = format_ms_array (ref t_build)
+        let s_sssp = format_ms_array (ref t_sssp)
+        let s_bidir = format_ms_array (ref t_bidir)
+        do! IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
+        return 0
+
+    2

@@ -816,7 +816,7 @@
   <section class="section" id="sec-explorer">
     <div class="section-head">
       <div>
-        <h2 class="section-title">3. 全言語 横断バーチャート・エクスプローラ（全 54 ワークロード × 9 言語）</h2>
+        <h2 class="section-title">3. 全言語 横断バーチャート・エクスプローラ（全 57 ワークロード × 9 言語）</h2>
         <p class="section-desc">正規化スピード指数（最速実装 = 100%）・対数ウォールタイム・線形ウォールタイムを切り替えて全 9 言語を横並び比較できます。</p>
       </div>
     </div>
@@ -828,14 +828,14 @@
         <button class="pill" data-mode="linear" type="button">ウォールタイム (線形 ms)</button>
       </div>
       <div class="pill-group" id="expSuiteTabs">
-        <button class="pill active" data-suite="all" type="button">全 54 種目</button>
+        <button class="pill active" data-suite="all" type="button">全 57 種目</button>
         <button class="pill" data-suite="control" type="button">control (16)</button>
         <button class="pill" data-suite="cpp" type="button">cpp (12)</button>
         <button class="pill" data-suite="computations" type="button">computations (10)</button>
         <button class="pill" data-suite="apps" type="button">apps (10)</button>
-        <button class="pill" data-suite="algorithm" type="button">algorithm (6)</button>
+        <button class="pill" data-suite="algorithm" type="button">algorithm (9)</button>
       </div>
-      <input class="search-input" id="expSearch" type="search" placeholder="ワークロード検索 (例: regex, deflate, utf, array)...">
+      <input class="search-input" id="expSearch" type="search" placeholder="ワークロード検索 (例: dijkstra, regex, deflate, utf)...">
     </div>
     <div class="controls" id="expLangChecks"></div>
 
@@ -874,7 +874,7 @@
     <div class="section-head">
       <div>
         <h2 class="section-title">5. アルゴリズム 9言語 × 5観点比較（<code>benchmarks/algorithm</code>）</h2>
-        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン等）不使用・各言語の最適イディオムによる自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。</p>
+        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン・グラフ探索等）不使用・各言語の最適イディオムによる自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。</p>
       </div>
       <div class="pill-group" id="algoSuiteTabs"></div>
     </div>
@@ -999,7 +999,7 @@
   ];
   const LANG_MAP = Object.fromEntries(LANGS.map(l => [l.id, l]));
 
-  // All 54 cross-language runtime workloads (38 managed + 10 apps + 6 algorithm), latest 2026-12-14 medians (ms)
+  // All 57 cross-language runtime workloads (38 managed + 10 apps + 9 algorithm), latest 2026-12-14 medians (ms)
   const WORKLOADS = [
     // control (16)
     { suite: "control", name: "while_mix", size: "800,000", times: { tsuzuri: 1.271906, c: 1.269714, cpp: 1.279800, rust: 1.272875, go: 1.550274, csharp: 1.530364, javascript: 38.074105 } },
@@ -1057,13 +1057,16 @@
     { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 3.8010, c: 3.6335, cpp: 3.6244, rust: 3.7860, go: 4.4566, zig: 8.0057 }, rss: { tsuzuri: 14.72, c: 14.69, cpp: 14.70, rust: 14.77, go: 18.11, zig: 14.77 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、Go の 1.17×・Zig の 2.11× 高速" },
     { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.2573, c: 8.8810, cpp: 8.9188, rust: 8.9522, go: 9.3205, zig: 9.8225 }, rss: { tsuzuri: 1.75, c: 1.70, cpp: 1.72, rust: 1.78, go: 4.34, zig: 1.73 }, note: "厳密 IEEE 754 昇順 f64 行列反復（RSS は Go の約 1/2.5）" },
 
-    // algorithm (6) - benchmarks/algorithm/{deflate,regex} (1 MiB mixed corpora, 9 languages)
+    // algorithm (9) - benchmarks/algorithm/{deflate,regex,dijkstra} (1 MiB mixed corpora, 9 languages)
     { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.014, c: 2.114, cpp: 2.005, rust: 1.876, zig: 2.321, go: 3.377, csharp: 2.954, javascript: 4.838, python: 215.895 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 高速圧縮 L1 相当（496.5 MiB/s、C/Zig/C#/Go/JS/Python より高速）" },
     { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.263, c: 8.837, cpp: 8.808, rust: 9.182, zig: 9.377, go: 11.256, csharp: 11.150, javascript: 14.559, python: 874.415 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、108.0 MiB/s・Rust と同速）" },
     { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.940, c: 0.835, cpp: 0.879, rust: 0.997, zig: 0.919, go: 0.991, csharp: 1.024, javascript: 2.135, python: 56.002 }, rss: { tsuzuri: 3.34, c: 2.89, cpp: 2.94, rust: 3.06, zig: 3.05, go: 5.52, csharp: 42.06, javascript: 57.56, python: 20.66 }, note: "RFC 1951 高速展開（1,063.8 MiB/s：Bytes.copy_within_repeat により Rust・Go・C# より高速）" },
     { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.386, c: 0.480, cpp: 0.426, rust: 0.685, zig: 0.787, go: 0.764, csharp: 1.379, javascript: 2.305, python: 18.392 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 複合リテラル走査（2,590.7 MiB/s：Simd.swizzle 2-byte Teddy + Lazy DFA で全 9 言語最速）" },
     { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 3.081, c: 3.871, cpp: 2.372, rust: 3.132, zig: 2.852, go: 3.759, csharp: 3.823, javascript: 4.702, python: 99.597 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 遅延DFA状態遷移（324.6 MiB/s、24,407 件一致：C・Rust・Go・C#・JS・Python より高速）" },
     { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.559, c: 0.527, cpp: 0.497, rust: 0.801, zig: 0.531, go: 0.546, csharp: 0.547, javascript: 0.951, python: 21.508 }, rss: { tsuzuri: 4.86, c: 2.98, cpp: 3.41, rust: 3.61, zig: 3.97, go: 6.16, csharp: 43.25, javascript: 38.56, python: 22.39 }, note: "正規表現 6グループ捕捉抽出（1,788.9 MiB/s：OnePass DFA により Rust の 1.43×・JS の 1.70× 高速）" },
+    { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 0.816, c: 0.752, cpp: 0.726, rust: 0.846, zig: 1.108, go: 1.131, csharp: 1.101, javascript: 1.963, python: 21.684 }, rss: { tsuzuri: 5.20, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.23, csharp: 43.19, javascript: 38.70, python: 27.52 }, note: "道路網 CSV パース + 双方向 CSR 構築（1,225.5 MiB/s：Rust・C#・Zig・Go・JS・Python より高速）" },
+    { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.160, c: 3.895, cpp: 3.909, rust: 4.058, zig: 4.296, go: 8.733, csharp: 8.055, javascript: 10.991, python: 94.807 }, rss: { tsuzuri: 5.20, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.23, csharp: 43.19, javascript: 38.70, python: 27.52 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（Zig・C#・Go・JS・Python より高速）" },
+    { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.469, c: 5.182, cpp: 5.318, rust: 5.419, zig: 5.989, go: 10.040, csharp: 9.383, javascript: 14.032, python: 146.742 }, rss: { tsuzuri: 5.78, c: 4.94, cpp: 5.27, rust: 5.11, zig: 5.77, go: 8.20, csharp: 43.72, javascript: 41.27, python: 27.38 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（11,702 Q/s：Rust 同等、Zig 1.10×・C# 1.72×・Go 1.84× 高速）" },
   ];
 
   // Multi-language 5-dimension algorithm benchmark suites (benchmarks/algorithm/*)
@@ -1196,6 +1199,74 @@
         { id: "csharp",  w1Ms: 1.379, w1MibS: 725.3,  w2Ms: 3.823, w2MibS: 261.6, w3Ms: 0.547, w3MibS: 1828.8, gmMs: 1.423, rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1062.4, buildO0: 1050.5, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
         { id: "javascript", w1Ms: 2.305, w1MibS: 433.8, w2Ms: 4.702, w2MibS: 212.7, w3Ms: 0.951, w3MibS: 1051.5, gmMs: 2.176, rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 49.0, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
         { id: "python",  w1Ms: 18.392, w1MibS: 54.4,  w2Ms: 99.597, w2MibS: 10.0, w3Ms: 21.508, w3MibS: 46.5, gmMs: 34.027, rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 648.6, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
+      ],
+    },
+    {
+      id: "dijkstra",
+      label: "dijkstra (道路網 最短経路探索 · 1 MiB)",
+      corpusBytes: 1048576,
+      w1Tab: "CSR 構築 (MiB/s)",
+      w2Tab: "SSSP 探索 (Q/s)",
+      w3Tab: "双方向探索 (Q/s)",
+      w1Col: "CSR 構築 (MiB/s)",
+      w2Col: "SSSP 16Q (Q/s)",
+      w3Col: "双方向 64Q (Q/s)",
+      w1Short: "CSR 構築",
+      w2Short: "SSSP 16Q",
+      w3Short: "双方向 64Q",
+      w1Unit: "MiB/s",
+      w2Unit: "Q/s",
+      w3Unit: "Q/s",
+      rssCol: "ピーク RSS (SSSP/Bidir)",
+      rssAxisLabel: "SSSP 実行時ピーク RSS (MiB・下ほど省メモリ)",
+      rssTipA: "SSSP",
+      rssTipB: "双方向",
+      gmSub: "dijkstra_build・dijkstra_sssp・dijkstra_bidir の幾何平均（Python は 67.1 ms）",
+      w1Title: "9言語ランキング：道路網 CSV パース + CSR 構築 dijkstra_build スループット (MiB/s・大きいほど高速)",
+      w1Sub: "1 MiB 道路網 CSV（V=9,131 頂点・E=22,629 有向辺）インターニング + 順方向・逆方向 CSR 構築",
+      w2Title: "9言語ランキング：単一始点全頂点最短経路 dijkstra_sssp スループット (Q/s・大きいほど高速)",
+      w2Sub: "16 クエリ全頂点確定（合計 130,338 頂点確定）+ 最短経路ノード列復元",
+      w3Title: "9言語ランキング：双方向 Dijkstra dijkstra_bidir スループット (Q/s・大きいほど高速)",
+      w3Sub: "64 点対点クエリ・エポックパック双方向探索 + 合流経路ステッチ復元（59/64 到達）",
+      rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（SSSP 時 / 双方向探索時）",
+      scatter: {
+        slocMin: 260, slocMax: 690, slocTicks: [300, 400, 500, 600],
+        speedMin: 2.0, speedMax: 95, speedTicks: [2.5, 5, 12, 30, 70],
+        speedMainMin: 2.25, speedMainMax: 7.8, speedMainTicks: [2.5, 3.2, 4.5, 6.5],
+        speedOutMin: 52, speedOutMax: 88, speedOutTicks: [67],
+        rssMin: 3.8, rssMax: 56, rssTicks: [4.5, 8, 16, 30, 45],
+        buildMin: 200, buildMax: 9800, buildTicks: [300, 1000, 3000, 7700],
+        binMin: 26, binMax: 3200, binTicks: [35, 140, 500, 2400],
+        posSloc: { c: [-10, -4, "end"], zig: [11, -3, "start"], go: [11, 4, "start"], tsuzuri: [11, -9, "start"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { c: [-10, -4, "end"], zig: [11, -3, "start"], go: [11, 4, "start"], tsuzuri: [11, -9, "start"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], zig: [11, -3, "start"], cpp: [-9, -8, "end"], tsuzuri: [11, -7, "start"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], zig: [11, -3, "start"], cpp: [-9, -8, "end"], tsuzuri: [11, -7, "start"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
+        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, -6, "end"], tsuzuri: [0, 17, "middle"], zig: [-11, 4, "end"] },
+      },
+      notes: [
+        {
+          title: "処理速度（全9言語中3位・Rust 同等 / Zig・C#・Go・JS・Python 超）",
+          body: "Tsuzuri は <code>Bytes.find_from</code> SIMD 改行探索・64-bit パック CSR・2 段トーナメント 4 分木ヒープ・64-bit エポックパック双方向探索により、<code>unsafe</code> ゼロのまま 3 種目幾何平均 <strong>2.648 ms</strong>（Rust 2.649 ms と同等、Zig <code>ReleaseSafe</code> の <strong>1.15×</strong>・C# の <strong>1.65×</strong>・Go の <strong>1.75×</strong>・JS の <strong>2.54×</strong>・Python の <strong>25.3×</strong> 高速）を達成しています。<code>dijkstra_build</code> は <strong>1,225.5 MiB/s</strong> で Rust・C#・Zig・Go を凌駕します。",
+        },
+        {
+          title: "メモリ効率と記述簡潔性（SLOC）",
+          body: "<code>(epoch &lt;&lt; 32) | dist</code> の 64-bit パック状態配列によりクエリごとの $O(V)$ 配列クリアを不要化し、ピーク RSS は <strong>5.20 MiB</strong>（C++ 5.25 MiB と同等、Go 8.23 MiB 比 <strong>-37%</strong>・C#/JS の約 <strong>1/8</strong>）に収まります。コア SLOC も <strong>589 行</strong>（C 比 <strong>-9.1%</strong>・Go 602 行 / Zig 610 行以下）です。",
+        },
+        {
+          title: "単体バイナリサイズ（Rust 比 1/3.4・Go 比 1/17.8）とビルド速度",
+          body: "単体実行バイナリは <strong>138.1 KB</strong>（<code>--strip</code> 時 131.6 KB、<code>__text</code> 80.4 KB）と Rust（472.7 KB）の <strong>1/3.4</strong>・Zig（499.1 KB）の <strong>1/3.6</strong>・Go（2,456.1 KB）の <strong>1/17.8</strong> です。<code>-O3</code> ビルドは <strong>3.06 秒</strong>（Zig 7.74 秒の <strong>2.53×</strong> 高速）、<code>-O0</code> ビルドは <strong>1.09 秒</strong>（ウォーム約 32 ms）です。",
+        },
+      ],
+      rows: [
+        { id: "tsuzuri", w1Ms: 0.816, w1MibS: 1225.5, w2Ms: 4.160, w2MibS: 3846.2, w3Ms: 5.469, w3MibS: 11702.3, gmMs: 2.648, rssA: 5.20, rssB: 5.78, coreSloc: 589, totalSloc: 733, buildO3: 3059.7, buildO0: 1086.4, buildNote: "ウォーム ~32 ms", binKB: 138.1, stripKB: 131.6, textKB: 80.4, kind: "executable" },
+        { id: "c",       w1Ms: 0.752, w1MibS: 1329.8, w2Ms: 3.895, w2MibS: 4107.8, w3Ms: 5.182, w3MibS: 12350.4, gmMs: 2.476, rssA: 4.69, rssB: 4.94, coreSloc: 648, totalSloc: 807, buildO3: 261.6,  buildO0: 154.7,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.726, w1MibS: 1376.9, w2Ms: 3.909, w2MibS: 4093.1, w3Ms: 5.318, w3MibS: 12034.6, gmMs: 2.472, rssA: 5.25, rssB: 5.27, coreSloc: 541, totalSloc: 676, buildO3: 1331.4, buildO0: 1128.3, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
+        { id: "rust",    w1Ms: 0.846, w1MibS: 1182.7, w2Ms: 4.058, w2MibS: 3942.8, w3Ms: 5.419, w3MibS: 11810.3, gmMs: 2.649, rssA: 4.88, rssB: 5.11, coreSloc: 585, totalSloc: 709, buildO3: 2733.7, buildO0: 287.0,  buildNote: "forbid(unsafe_code)", binKB: 472.7, stripKB: 380.9, textKB: 245.7, kind: "executable" },
+        { id: "zig",     w1Ms: 1.108, w1MibS: 902.8,  w2Ms: 4.296, w2MibS: 3724.4, w3Ms: 5.989, w3MibS: 10686.3, gmMs: 3.055, rssA: 5.78, rssB: 5.77, coreSloc: 610, totalSloc: 780, buildO3: 7736.9, buildO0: 1812.9, buildNote: "ReleaseSafe", binKB: 499.1, stripKB: 250.0, textKB: 297.2, kind: "executable" },
+        { id: "go",      w1Ms: 1.131, w1MibS: 883.9,  w2Ms: 8.733, w2MibS: 1832.1, w3Ms: 10.040, w3MibS: 6374.5, gmMs: 4.629, rssA: 8.23, rssB: 8.20, coreSloc: 602, totalSloc: 773, buildO3: 382.2,  buildO0: 350.7,  buildNote: "go build", binKB: 2456.1, stripKB: 1599.2, textKB: 649.7, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.101, w1MibS: 908.5,  w2Ms: 8.055, w2MibS: 1986.3, w3Ms: 9.383, w3MibS: 6820.8,  gmMs: 4.365, rssA: 43.19, rssB: 43.72, coreSloc: 571, totalSloc: 708, buildO3: 984.4,  buildO0: 1002.7, buildNote: "dotnet build -c Release", binKB: 15.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 1.963, w1MibS: 509.5, w2Ms: 10.991, w2MibS: 1455.7, w3Ms: 14.032, w3MibS: 4561.0, gmMs: 6.714, rssA: 38.70, rssB: 41.27, coreSloc: 522, totalSloc: 637, buildO3: 43.3, buildO0: 0, buildNote: "node --check", binKB: 17.8, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 21.684, w1MibS: 46.1,  w2Ms: 94.807, w2MibS: 168.8,  w3Ms: 146.742, w3MibS: 436.1, gmMs: 67.068, rssA: 27.52, rssB: 27.38, coreSloc: 300, totalSloc: 406, buildO3: 463.3, buildO0: 0, buildNote: "py_compile", binKB: 12.8, stripKB: null, textKB: null, kind: "script" },
       ],
     },
   ];
@@ -1809,12 +1880,15 @@
     const binDesc = r.kind === "executable"
       ? `${r.binKB.toFixed(1)} KB (strip ${r.stripKB.toFixed(1)} KB / __text ${r.textKB.toFixed(1)} KB)`
       : `${r.binKB.toFixed(1)} KB (${r.kind === "managed-dll" ? ".dll + .NET Runtime" : "スクリプト + VM"})`;
+    const u1 = suite.w1Unit || "MiB/s";
+    const u2 = suite.w2Unit || "MiB/s";
+    const u3 = suite.w3Unit || "MiB/s";
     return `
       <strong>${l.label}</strong> — <code>algorithm/${suite.id}</code><br>
       処理速度 (幾何平均): <strong>${r.gmMs.toFixed(3)} ms</strong><br>
-      ・${suite.w1Short}: <strong>${r.w1Ms.toFixed(3)} ms</strong> (${r.w1MibS.toFixed(1)} MiB/s)<br>
-      ・${suite.w2Short}: <strong>${r.w2Ms.toFixed(3)} ms</strong> (${r.w2MibS.toFixed(1)} MiB/s)<br>
-      ・${suite.w3Short}: <strong>${r.w3Ms.toFixed(3)} ms</strong> (${r.w3MibS.toFixed(1)} MiB/s)<br>
+      ・${suite.w1Short}: <strong>${r.w1Ms.toFixed(3)} ms</strong> (${r.w1MibS.toFixed(1)} ${u1})<br>
+      ・${suite.w2Short}: <strong>${r.w2Ms.toFixed(3)} ms</strong> (${r.w2MibS.toFixed(1)} ${u2})<br>
+      ・${suite.w3Short}: <strong>${r.w3Ms.toFixed(3)} ms</strong> (${r.w3MibS.toFixed(1)} ${u3})<br>
       ピーク RSS (${suite.rssTipA}): <strong>${r.rssA.toFixed(2)} MiB</strong> (${suite.rssTipB} ${r.rssB.toFixed(2)} MiB)<br>
       SLOC: <strong>コア ${r.coreSloc} 行</strong> / 全体 ${r.totalSloc} 行<br>
       ビルド時間: <strong>-O3 ${r.buildO3.toFixed(1)} ms</strong> / -O0 ${r.buildO0.toFixed(1)} ms (${r.buildNote})<br>
@@ -1991,21 +2065,21 @@
         sub: suite.w1Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w1MibS,
-        fmt: r => `${r.w1MibS.toFixed(1)} MiB/s (${r.w1Ms.toFixed(2)} ms)`,
+        fmt: r => `${r.w1MibS.toFixed(1)} ${suite.w1Unit || "MiB/s"} (${r.w1Ms.toFixed(2)} ms)`,
       },
       tput_w2: {
         title: `${suite.w2Title} / 対数幅`,
         sub: suite.w2Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w2MibS,
-        fmt: r => `${r.w2MibS.toFixed(1)} MiB/s (${r.w2Ms.toFixed(2)} ms)`,
+        fmt: r => `${r.w2MibS.toFixed(1)} ${suite.w2Unit || "MiB/s"} (${r.w2Ms.toFixed(2)} ms)`,
       },
       tput_w3: {
         title: `${suite.w3Title} / 対数幅`,
         sub: suite.w3Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w3MibS,
-        fmt: r => `${r.w3MibS.toFixed(1)} MiB/s (${r.w3Ms.toFixed(2)} ms)`,
+        fmt: r => `${r.w3MibS.toFixed(1)} ${suite.w3Unit || "MiB/s"} (${r.w3Ms.toFixed(2)} ms)`,
       },
       rss: {
         title: "9言語ランキング：ピークメモリ RSS (MiB・小さいほど省メモリ / 対数幅)",
