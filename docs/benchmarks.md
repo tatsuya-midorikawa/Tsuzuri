@@ -314,6 +314,32 @@ node benchmarks/run-cache.mjs target/release/tsuzuri
 
 最新スナップショットの実測表（Tsuzuri 単体のフロントエンド・フルビルド・キャッシュ応答、および合成 20 モジュールの多言語ビルド速度比較）は、[benchmarks/results.md §6.1](../benchmarks/results.md#61-tsuzuri-フロントエンドフルビルドキャッシュ応答9-サンプル中央値) および [benchmarks/results.md §6.2](../benchmarks/results.md#62-多言語ビルド速度比較合成-20-モジュール同一ロジックms) を参照してください。
 
+### ビルド時間の計測条件
+
+Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録します。
+
+| 条件 | Tsuzuri | 対応する他言語の条件 |
+| --- | --- | --- |
+| **完全コールド** | 既定経路、空のキャッシュ（`run-build.mjs` の `build-runtime-cold`） | Go の `GOCACHE` 完全コールド（`build`） |
+| **std・ランタイム warm** | 既定経路。キャッシュはルートマーカー `.tsuzuri-cache`・`runtime/`・`tools/`・`frontend/std-*.tzs` のみを保持し、計測対象プログラムを捨てるキャッシュで計測と同一引数でビルドして作成する。プロジェクトキャッシュ（`units/`・`thinlto/`・`inputs/`・whole-build・`frontend/` の `p-`/`m-`/`s-`）は空（`run-build.mjs` の `build-std-warm`、およびアルゴリズムベンチマークの計測ビルド） | Go の標準 `std` キャッシュ済（使用 `std` パッケージのみを入れた最適化段別 `GOCACHE`）、C・C++・Rust のクリーンビルド（標準ライブラリはツールチェーンに事前ビルド済み） |
+| **`--no-cache`** | `--no-cache` と `TSUZURI_CACHE_DIR=`（`run-build.mjs` の `build`・`build-wasm`・`emit-llvm`） | 該当なし（既定でない経路） |
+
+- **ハーネスごとの適用**:
+  - `benchmarks/algorithm/run.mjs`（`deflate`・`regex`・`dijkstra`）: Tsuzuri は `std・ランタイム warm` 条件で計測し、各標本ビルド（`--strip` を含む）の直後に stderr に `cache disabled` が出ないこと、および `runtime/` と `frontend/std-*.tzs` のエントリが増えないことを自動検証します。他言語はプロジェクトキャッシュなし（Go は使用 `std` のみの `GOCACHE`、Zig はグローバルキャッシュ）です。
+  - `benchmarks/run-build.mjs`: Tsuzuri は上記 3 条件（`build-std-warm`・`build-runtime-cold`・`build`）と増分系列（`build-warm`・`build-edit-body`・`build-edit-signature`）、Go は `build-std-warm`・`build` と増分系列を計測します。既存の `build-runtime-warm` は whole-build エントリのみを削除し `units/`・`thinlto/`・`frontend/` を残すため、公開比較表には掲載しません。
+- **空に近いキャッシュと段別計上に関する注意**:
+  - `std・ランタイム warm` のキャッシュには whole-build エントリがほぼ存在しないため、保存ごとに全メタデータを走査する `BuildCache::evict` のコスト（エントリ数に比例）はこの条件の計測値に現れません。多数のエントリを蓄積した既定キャッシュでは、コールドビルドの `cache` 段がこの条件の値より長くなりえます（[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) で是正予定）。
+  - `run-build.mjs` の段別列（`breakdown`）の `cache` は `TSUZURI_TIME_PASSES` の `cache`・`units` 段の合計であり、入力メモの書き込み（`record_pre_analysis_cache`）とランタイムオブジェクトの読み出し（`compile_runtime_object`）は含まず、どちらも `other` に計上されます。
+- **PX05 再基準化の記録（ハーネス条件是正であり、コンパイラの高速化ではない）**:
+  - **計測日**: `2026-12-15`
+  - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
+  - **コンパイラ**: `origin/main` コミット `7530e6af`（`7530e6af0fd64de56d3b79d29c14eb0a0544c28d`）、版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`
+  - **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_DSYMUTIL: /usr/bin/dsymutil (Apple LLVM version 21.0.0)`、`node: /opt/homebrew/Cellar/node@20/20.19.6/bin/node (v20.19.6)`
+  - **ハーネス**: PX05（Wave 0 バッチトレイン PR）
+  - **計測前後の負荷（`uptime`）**: `PX05-before` `21.46 19.91 25.35` → `20.16 30.99 31.48`、`PX05-after` `16.68 29.30 30.86` → `29.47 49.99 53.79`（競合ビルドなし。デスクトップ常駐サービス `UpdateBrainService` / DLP / Edge / `mds_stores` により macOS 負荷平均が高い状態での 9 サンプル中央値）
+  - **生データ保存先**: `target/perf/PX05-before`・`target/perf/PX05-after`（アルゴリズム比較レポート: `target/perf/PX05-after/algorithm.md`・`algorithm.json`）
+  - **変化の解釈**: 旧公開値（`deflate` `-O3` 3,913.3 ms、`regex` `-O3` 4,737.7 ms、`dijkstra` `-O3` 3,059.7 ms 等）は、アルゴリズムハーネスが `.tsuzuri-cache` を複製せず全キャッシュを無効化していた欠陥と、`run-build.mjs` の比較表が `--no-cache` 経路を用いていた条件不整合によるものです。PX05 の値の変化はハーネスと計測条件の訂正であり、コンパイラの高速化ではありません。また単一実行の値であるため、ビルド時間に関する言語間の順位・倍率は記述しません。
+
 - **ビルド・フロントエンド改善の記録（PB35〜PB39、2026-12-12 実測）**:
   - **差分 in-place `kg-publish` とピーク RSS 分離（PB35）**: 合成 20 モジュール `-O0` 1 モジュール本体編集の `kg-publish` が `400.1 ms → 19.7 ms`（合計 **435.0 ms**、Go 554.0 ms 未満）、合成 200 モジュール `-O3 --lto thin` 編集の `kg-publish` が **19.3 ms**・ピーク RSS が `312.2 → 244.5 MiB` へ短縮されました。
   - **単発 CLI `std` 要約キャッシュと未到達本体スキップ（PB36）**: `examples/hello` の単発ウォーム `tsuzuri check --no-server` がウォール `110 ms → 20 ms`（`total_ms` `85.8 → 18.1 ms`）、ピーク RSS `61.8 → 23.9 MiB`（PB39 適用後 **21.2 MiB**）へ短縮されました。
