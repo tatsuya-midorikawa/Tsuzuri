@@ -277,6 +277,11 @@ jobs:
       - name: Examples
         if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
         run: node tests/examples.mjs target/debug/tsuzuri
+      # E14: the stack-overflow report on the main thread and in tzroutines, its -g and `run --json` forms, no handler in a
+      # program that cannot recurse or in an object, and a foreign SIGSEGV or SIGBUS that is not taken for an overflow (GA24).
+      - name: Stack overflow reports (E14)
+        if: ${{ !cancelled() && matrix.slice == 3 && steps.build.outcome == 'success' }}
+        run: node tests/stack_overflow.mjs target/debug/tsuzuri
       - name: Control flow and ownership cleanup
         if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: node tests/control.mjs target/debug/tsuzuri
@@ -296,3 +301,25 @@ jobs:
       - name: JSON conformance
         if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
         run: node tests/json.mjs target/debug/tsuzuri
+      # F08, F21: the integer Array.sum/min/max kernels at every forced level against a BigInt reference, tests/cpu_runtime.c
+      # at -O0 and -O3, and the `@cpu` versions against WebAssembly. TSUZURI_CPU_EXPECT turns a detection that misses SSE4.2
+      # or AVX2 into a failure instead of a pass that never runs the x86 levels; AVX-512 runs where the VM has it.
+      # tests/platforms.mjs requires this step and its TSUZURI_CPU_EXPECT (GA24).
+      - name: CPU kernels and dispatch (F08, F21)
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
+        env:
+          TSUZURI_CPU_EXPECT: sse4.2,avx2
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          node tests/cpu_kernels.mjs target/debug/tsuzuri
+          node tests/cpu_dispatch.mjs target/debug/tsuzuri
+      # E13: the generated JavaScript glue at -O0 and -O3, and its .d.mts checked by TypeScript 6.0.3. Without TSUZURI_TSC the
+      # type check is skipped, so tests/platforms.mjs requires it (GA24).
+      - name: Generated JavaScript bindings (E13)
+        if: ${{ !cancelled() && matrix.slice == 4 && steps.build.outcome == 'success' }}
+        env:
+          TSUZURI_TSC: ${{ github.workspace }}/target/scratch/tsc/node_modules/typescript/bin/tsc
+        run: |
+          mkdir -p target/scratch/tsc
+          npm install --no-save --no-audit --no-fund --ignore-scripts --prefix target/scratch/tsc typescript@6.0.3
+          node tests/bindings.mjs target/debug/tsuzuri

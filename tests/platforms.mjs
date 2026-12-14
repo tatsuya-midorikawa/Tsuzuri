@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -207,11 +207,12 @@ function activeSlicesForCondition(condition, slices) {
   return { ok: false, slices: [] };
 }
 
-export function checkFeatureSuiteCoverage({ suites, workflows }) {
+export function checkFeatureSuiteCoverage({ suites, workflows, required = {} }) {
   const errors = [];
   const coveredDefault = new Set();
   const simdSuites = new Set();
   const wasm64Suites = new Set();
+  const standaloneRuns = new Map();
   let hasWasmSimdScript = false;
   let hasWasmHeap64 = false;
   let hasPosixOsSuite = false;
@@ -286,6 +287,20 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
                 } else if (workflowName === 'ci.yml') {
                   hasPosixOsSuite = true;
                 }
+              }
+            }
+            const standalone = /^((?:[A-Z0-9_]+=\S+\s+)*)node\s+tests\/([A-Za-z0-9_-]+)\.mjs(?:\s|$)/.exec(segment);
+            if (standalone) {
+              const active = activeMatrixCombosForCondition(stepIf, jobMatrixCombos, stepOutcomes);
+              if (active.ok && active.combos.length > 0) {
+                const inlineEnv = {};
+                for (const [, key, value] of standalone[1].matchAll(/([A-Z0-9_]+)=(\S+)/g)) {
+                  inlineEnv[key] = value.replace(/^['"]|['"]$/g, '');
+                }
+                const key = `${workflowName}:${standalone[2]}`;
+                const runs = standaloneRuns.get(key) ?? [];
+                runs.push({ ...stepEnv, ...runEnv, ...inlineEnv });
+                standaloneRuns.set(key, runs);
               }
             }
             const invoke = /^((?:[A-Z0-9_]+=\S+\s+)*)node\s+tests\/features\.mjs(?:\s+(.*))?$/.exec(segment);
@@ -364,6 +379,28 @@ export function checkFeatureSuiteCoverage({ suites, workflows }) {
   if ('windows.yml' in workflows && !hasWindowsOsSuite) {
     errors.push('windows.yml lacks Windows tests/os.mjs execution');
   }
+  for (const [workflowName, entries] of Object.entries(required)) {
+    for (const { suite, env: requiredEnv = {} } of entries) {
+      const runs = standaloneRuns.get(`${workflowName}:${suite}`) ?? [];
+      if (runs.length === 0) {
+        errors.push(`${workflowName} lacks tests/${suite}.mjs execution`);
+        continue;
+      }
+      for (const [varName, requiredItems] of Object.entries(requiredEnv)) {
+        const matched = runs.some(env => {
+          const raw = (env[varName] ?? '').trim();
+          if (!raw) return false;
+          if (requiredItems.length === 0) return true;
+          const items = new Set(raw.split(',').map(item => item.trim()).filter(Boolean));
+          return requiredItems.every(item => items.has(item));
+        });
+        if (!matched) {
+          const detail = requiredItems.length > 0 ? ` listing ${requiredItems.join(', ')}` : '';
+          errors.push(`${workflowName} runs tests/${suite}.mjs without ${varName}${detail}`);
+        }
+      }
+    }
+  }
   return {
     ok: errors.length === 0,
     errors,
@@ -401,11 +438,27 @@ assert.ifError(listedShard.error);
 assert.equal(listedShard.status, 0, listedShard.stderr);
 assert.deepEqual(listedShard.stdout.trim().split(/\r?\n/), selectShard(suiteNames, 2, 4));
 
+// GA24: standalone suites that must run in ci.yml on every pull request, with the variables that make them check what
+// they are there for. cpu_kernels and cpu_dispatch: F08, F21. stack_overflow: E14. bindings: E13.
+const REQUIRED_CI_SUITES = {
+  'ci.yml': [
+    { suite: 'cpu_kernels', env: { TSUZURI_CPU_EXPECT: ['sse4.2', 'avx2'] } },
+    { suite: 'cpu_dispatch' },
+    { suite: 'stack_overflow' },
+    { suite: 'bindings', env: { TSUZURI_TSC: [] } },
+  ],
+};
+for (const entries of Object.values(REQUIRED_CI_SUITES)) {
+  for (const { suite } of entries) {
+    assert.ok(existsSync(new URL(`./${suite}.mjs`, import.meta.url)), `required CI suite tests/${suite}.mjs does not exist`);
+  }
+}
+
 const workflows = Object.fromEntries(['ci', 'targets', 'windows'].map(name => [
   `${name}.yml`,
   readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'),
 ]));
-const coverage = checkFeatureSuiteCoverage({ suites: suiteNames, workflows });
+const coverage = checkFeatureSuiteCoverage({ suites: suiteNames, workflows, required: REQUIRED_CI_SUITES });
 assert.ok(coverage.ok, coverage.errors.join('\n'));
 for (const required of ['bytes', 'bytes_search', 'string_library']) {
   assert.ok(coverage.simdSuites.includes(required), `TSUZURI_TEST_WASM_SIMD=1 must cover ${required}`);
@@ -513,4 +566,76 @@ assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.
 const unreachableStepOutcomeWindows = `${windowsMatrixBase}      - name: build\n        id: build\n        if: matrix.group == 'nonexistent'\n        run: cargo build --release\n      - name: win os\n        if: steps.build.outcome == 'success'\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
 assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': unreachableStepOutcomeWindows } }).ok, false);
 
-console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, and tests/os.mjs are covered in CI');
+// Regression checks for GA24: required standalone suites and required env vars in ci.yml.
+const validRequiredCi = `${validSampleCi}      - name: stack overflow
+        if: matrix.slice == 1
+        run: node tests/stack_overflow.mjs target/debug/tsuzuri
+      - name: cpu kernels and dispatch
+        if: matrix.slice == 2
+        env:
+          TSUZURI_CPU_EXPECT: sse4.2,avx2
+        run: |
+          node tests/cpu_kernels.mjs target/debug/tsuzuri
+          node tests/cpu_dispatch.mjs target/debug/tsuzuri
+      - name: bindings
+        if: matrix.slice == 2
+        run: TSUZURI_TSC=target/scratch/tsc/tsc node tests/bindings.mjs target/debug/tsuzuri
+`;
+assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validRequiredCi }, required: REQUIRED_CI_SUITES }).ok);
+
+for (const suite of ['stack_overflow', 'cpu_kernels', 'cpu_dispatch', 'bindings']) {
+  const dropped = validRequiredCi.replace(new RegExp(`^.*node tests/${suite}\\.mjs.*\\n`, 'm'), '');
+  const droppedResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': dropped }, required: REQUIRED_CI_SUITES });
+  assert.equal(droppedResult.ok, false, `dropping ${suite} must fail`);
+  assert.ok(droppedResult.errors.includes(`ci.yml lacks tests/${suite}.mjs execution`), droppedResult.errors.join('\n'));
+
+  const disabledFalse = `${dropped}      - name: disabled ${suite}\n        if: false\n        run: node tests/${suite}.mjs target/debug/tsuzuri\n`;
+  const disabledResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': disabledFalse }, required: REQUIRED_CI_SUITES });
+  assert.equal(disabledResult.ok, false);
+  assert.ok(disabledResult.errors.includes(`ci.yml lacks tests/${suite}.mjs execution`), disabledResult.errors.join('\n'));
+
+  const deadSlice = `${dropped}      - name: dead slice ${suite}\n        if: matrix.slice == 9\n        run: node tests/${suite}.mjs target/debug/tsuzuri\n`;
+  const deadSliceResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': deadSlice }, required: REQUIRED_CI_SUITES });
+  assert.equal(deadSliceResult.ok, false);
+  assert.ok(deadSliceResult.errors.includes(`ci.yml lacks tests/${suite}.mjs execution`), deadSliceResult.errors.join('\n'));
+
+  const deadPrereq = `${dropped}      - name: build\n        id: build\n        if: matrix.slice == 9\n        run: echo ok\n      - name: dead prereq ${suite}\n        if: \${{ !cancelled() && matrix.slice == 2 && steps.build.outcome == 'success' }}\n        run: node tests/${suite}.mjs target/debug/tsuzuri\n`;
+  const deadPrereqResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': deadPrereq }, required: REQUIRED_CI_SUITES });
+  assert.equal(deadPrereqResult.ok, false);
+  assert.ok(deadPrereqResult.errors.includes(`ci.yml lacks tests/${suite}.mjs execution`), deadPrereqResult.errors.join('\n'));
+
+  const targetsOnly = `name: targets\njobs:\n  suites:\n    steps:\n      - name: ${suite}\n        run: TSUZURI_CPU_EXPECT=sse4.2,avx2 TSUZURI_TSC=/tsc node tests/${suite}.mjs target/release/tsuzuri\n`;
+  const targetsOnlyResult = checkFeatureSuiteCoverage({
+    suites: sampleSuites,
+    workflows: { 'ci.yml': dropped, 'targets.yml': targetsOnly },
+    required: REQUIRED_CI_SUITES,
+  });
+  assert.equal(targetsOnlyResult.ok, false);
+  assert.ok(targetsOnlyResult.errors.includes(`ci.yml lacks tests/${suite}.mjs execution`), targetsOnlyResult.errors.join('\n'));
+}
+
+const noCpuExpectCi = validRequiredCi.replace('          TSUZURI_CPU_EXPECT: sse4.2,avx2\n', '');
+const noCpuExpectResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noCpuExpectCi }, required: REQUIRED_CI_SUITES });
+assert.equal(noCpuExpectResult.ok, false);
+assert.ok(
+  noCpuExpectResult.errors.includes('ci.yml runs tests/cpu_kernels.mjs without TSUZURI_CPU_EXPECT listing sse4.2, avx2'),
+  noCpuExpectResult.errors.join('\n'),
+);
+
+const partialCpuExpectCi = validRequiredCi.replace('TSUZURI_CPU_EXPECT: sse4.2,avx2', 'TSUZURI_CPU_EXPECT: sse4.2');
+const partialCpuExpectResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': partialCpuExpectCi }, required: REQUIRED_CI_SUITES });
+assert.equal(partialCpuExpectResult.ok, false);
+assert.ok(
+  partialCpuExpectResult.errors.includes('ci.yml runs tests/cpu_kernels.mjs without TSUZURI_CPU_EXPECT listing sse4.2, avx2'),
+  partialCpuExpectResult.errors.join('\n'),
+);
+
+const noTscCi = validRequiredCi.replace('TSUZURI_TSC=target/scratch/tsc/tsc ', '');
+const noTscResult = checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': noTscCi }, required: REQUIRED_CI_SUITES });
+assert.equal(noTscResult.ok, false);
+assert.ok(
+  noTscResult.errors.includes('ci.yml runs tests/bindings.mjs without TSUZURI_TSC'),
+  noTscResult.errors.join('\n'),
+);
+
+console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, tests/os.mjs, and required standalone CI suites (cpu_kernels, cpu_dispatch, stack_overflow, bindings) are covered in CI');

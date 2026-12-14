@@ -2,7 +2,7 @@
 // loads the fixture's .wasm at -O0 and -O3, converts every ABI type, imports and callbacks, keeps
 // the heap balanced, classifies traps and rebuilds the instance, and its .d.mts type-checks.
 // usage: node tests/bindings.mjs target/release/tsuzuri
-// TSUZURI_TSC may name TypeScript's bin/tsc; the default is vsc/node_modules/typescript/bin/tsc.
+// TSUZURI_TSC may name TypeScript's bin/tsc (relative paths are resolved; missing files fail); default is vsc/node_modules/typescript/bin/tsc.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -446,7 +446,10 @@ try {
   console.log("bindings: load checks passed");
 
   // TypeScript 6.0.3 type-checks the declarations with the consumer and rejects its mistakes.
-  const tsc = process.env.TSUZURI_TSC ?? join(repository, "vsc/node_modules/typescript/bin/tsc");
+  // TSUZURI_TSC accepts relative paths (resolved from cwd) and fails if missing; ci.yml runs this check (GA24).
+  const explicitTsc = process.env.TSUZURI_TSC;
+  const tsc = explicitTsc ? resolve(explicitTsc) : join(repository, "vsc/node_modules/typescript/bin/tsc");
+  if (explicitTsc && !existsSync(tsc)) assert.fail(`TSUZURI_TSC names no file: ${tsc}`);
   if (existsSync(tsc)) {
     copyFileSync(join(repository, "tests/bindings_consumer.mts"), join(glue, "consumer.mts"));
     const typed = spawnSync(process.execPath, [tsc, "--noEmit", "--strict", "--module", "nodenext", "--moduleResolution", "nodenext", "--target", "es2022", join(glue, "consumer.mts")], { encoding: "utf8", cwd: glue });
