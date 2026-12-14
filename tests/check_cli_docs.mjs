@@ -81,6 +81,7 @@ test('versionMentions and checkVersion', () => {
 test('checkStd looks for each function on its module page', () => {
     assert.equal(stdPage('MatrixView'), 'stdlib/numeric/matrix-view.md');
     assert.equal(stdPage('Array'), 'stdlib/collections/array.md');
+    assert.equal(stdPage('PriorityQueue'), 'stdlib/collections/priority-queue.md');
     const pages = { 'stdlib/sample.md': 'Use `a` or `Sample.b`.' };
     const read = page => pages[page] ?? null;
     assert.deepEqual(checkStd({ Sample: [{ name: 'a' }, { name: 'b' }, { name: 'c' }], Empty: [] }, read), ['Sample.c is not mentioned in stdlib/sample.md']);

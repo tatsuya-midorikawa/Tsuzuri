@@ -6,11 +6,11 @@
 | 分類 | 文書（Tsuzuri-Reference の同期漏れ） |
 | 優先度 | P1（利用者が読む Reference が今はない名前を案内し、88 ページのコード例 244 件が HEAD のコンパイラの `tsuzuri check` に失敗する。Reference 自身の `check-cli-docs.mjs` も 219 件のずれで失敗するので、夜間の `reference.yml` はそこで止まる。この計画で Reference を直すほかのチケット（Wave 0 の GA21 の cli.md と GA23 の file.md、Wave 1 の PM23 の file.md と PB51 の cli.md、Wave 3 の PM26・PM27・PB48・PB50・PR52・PR53・PR54）の Reference の PR は、例が失敗しているページに触れるので、これを直すまで PR の検査に通らない） |
 | 規模 | L（Tsuzuri-Reference の 148 ファイルのうち約 110 ファイル。コード例 243 件は `tsuzuri fix` で機械的に直り、修飾付きの旧名 1,316 か所の大半は改名表から作る置き換えで直る。修飾のない旧名 361 か所と固定の文（`E1040` の説明、既知の例外、`IO` の移行表、`String` の行の統合）、置き換えで変わる見出しのアンカーは手で直す。全ページの検査は 675 プロジェクトの `check` と 626 プロジェクトの `-O0`・`-O3` の実行。このリポジトリの変更は検査の表の 5 行とその単体テストだけ） |
-| 依存 | [KS03](_completed/KS03-std-sys-and-char-simple-names.md), [KS04](_completed/KS04-std-core-text-and-bytes-simple-names.md), [KS05](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md), [KS06](_completed/KS06-io-and-unqualified-builtins-simple-names.md) |
-| 後続 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)。Reference の PR をこのチケットの Reference の PR の後に出すもの: [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。Reference の options.md・cli.md）、[GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。file.md）、[PM23](../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。file.md）、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1。cli.md と、このリポジトリの `check-cli-docs.mjs --reference-dir`） |
-| 関連 | [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（このリポジトリの文書に残る旧名。範囲を分けた）, [KS02](_completed/KS02-std-formatting-and-style-normalization.md)（Reference の同期は不要だった）, [E17](_completed/E17-io-function-names.md)（`IO` の以前の改名と io.md の移行表）, [E18](_completed/E18-removed-names-resolve-std-modules.md)（同じ名前のモジュールが見えるときの `E1002`。unions.md の例）, [PM26](../_perfs/PM26-wasm-write-only-module-allocator-exports.md)・[PM27](../_perfs/PM27-os-decode-ascii-buffer-adoption.md)・[PB48](../_perfs/PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB50](../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PR53](../_perfs/PR53-closed-world-dyn-devirtualization.md)・[PR54](../_perfs/PR54-map-set-single-level-chunk-lookup.md)（Wave 3。今は例が失敗する Reference のページを直す）, [PM15](../_perfs/_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md)（Reference の同期がもう 1 つ漏れている。「対象外」）, [GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（introduction.md の block-8 の SIGBUS。Wave の外で、Wave 0 の前に単独の PR で直す。D6） |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [KS03](KS03-std-sys-and-char-simple-names.md), [KS04](KS04-std-core-text-and-bytes-simple-names.md), [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md), [KS06](KS06-io-and-unqualified-builtins-simple-names.md) |
+| 後続 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)。Reference の PR をこのチケットの Reference の PR の後に出すもの: [GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。Reference の options.md・cli.md）、[GA23](../GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。file.md）、[PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。file.md）、[PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1。cli.md と、このリポジトリの `check-cli-docs.mjs --reference-dir`） |
+| 関連 | [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（このリポジトリの文書に残る旧名。範囲を分けた）, [KS02](KS02-std-formatting-and-style-normalization.md)（Reference の同期は不要だった）, [E17](E17-io-function-names.md)（`IO` の以前の改名と io.md の移行表）, [E18](E18-removed-names-resolve-std-modules.md)（同じ名前のモジュールが見えるときの `E1002`。unions.md の例）, [PM26](../../_perfs/PM26-wasm-write-only-module-allocator-exports.md)・[PM27](../../_perfs/PM27-os-decode-ascii-buffer-adoption.md)・[PB48](../../_perfs/PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB50](../../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PR53](../../_perfs/PR53-closed-world-dyn-devirtualization.md)・[PR54](../../_perfs/PR54-map-set-single-level-chunk-lookup.md)（Wave 3。今は例が失敗する Reference のページを直す）, [PM15](../../_perfs/_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md)（Reference の同期がもう 1 つ漏れている。「対象外」）, [GA25](../GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（introduction.md の block-8 の SIGBUS。Wave の外で、Wave 0 の前に単独の PR で直す。D6） |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
 | 承認 | 不要（文書の同期。関数・挙動は変えない。このリポジトリでは、Reference のページを指す検査の表に 5 行と、その単体テストに 1 行を足すだけ） |
 | 影響 | コンパイラと std の動作は正しく、旧名は `E1040` と `tsuzuri fix` の確かな修正案で新名に直る。しかし、Reference のコード例を写した利用者は `E1040` で止まり、本文と関数表は今はない名前を案内する（修飾付きの旧名 1,316 か所、98 ファイル）。Reference の夜間の検証は 2026-12-13 から失敗している。後続のチケットの Reference の PR は、例が失敗するページに触れると PR の検査で止まる |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `scripts/check-cli-docs.mjs`, `tests/check_cli_docs.mjs`（このリポジトリ）。Tsuzuri-Reference: docs 以下の約 110 ファイル（stdlib の 72 ページ（conventions.md を含む）、expressions の 10 ページ、types の 7 ページ、compiler の 7 ページ（diagnostics・stability・objective-c・cli・options・native-interop・macos-app-bundle）、ownership・syntax の各 4 ページ、concurrency の 3 ページ、modules の 2 ページ、overview の introduction） |
 | 再現 | 「現状」の「再現」を参照 |
 
-このチケットは Wave 0（親は [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。承認の要らない文書の同期で、この計画で Reference を直すほかのチケット（同じ Wave 0 の GA21・GA23、Wave 1 の PM23・PB51、Wave 3 の PM26・PM27・PB48・PB50・PR52・PR53・PR54）は、今は例が失敗するページに触れる。そのため、このチケットを Wave 0 に入れ、それらより先に Reference の PR をマージする。依存は完了済みの KS03〜KS06 だけなので、`node scripts/repo-kb.mjs train` の候補にすぐ入る（候補の順位は優先度、CI の範囲、規模の順に決まる。`scripts/repo-kb/train.mjs:363-367`）。
+このチケットは Wave 0（親は [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。承認の要らない文書の同期で、この計画で Reference を直すほかのチケット（同じ Wave 0 の GA21・GA23、Wave 1 の PM23・PB51、Wave 3 の PM26・PM27・PB48・PB50・PR52・PR53・PR54）は、今は例が失敗するページに触れる。そのため、このチケットを Wave 0 に入れ、それらより先に Reference の PR をマージする。依存は完了済みの KS03〜KS06 だけなので、`node scripts/repo-kb.mjs train` の候補にすぐ入る（候補の順位は優先度、CI の範囲、規模の順に決まる。`scripts/repo-kb/train.mjs:363-367`）。
 
 **範囲の分担（D1）**: GA22 は Tsuzuri-Reference のすべてのページを受け持つ。起票時に GA20 の範囲だった `docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` もこのチケットが受け持つ。GA20 はこのリポジトリの文書（`docs/language/` の章の原稿、std の doc コメント、`README.md`、`docs/architecture/` の章、`spec/rules/`、コードのコメント）だけを受け持つ。このリポジトリの `scripts/check-cli-docs.mjs` の `STD_PAGES` は Reference のページを指す表なので、このチケットが受け持つ。
 
@@ -106,7 +106,7 @@ check-docs.mjs と同じ規則で ` ```tsuzuri ` のブロックをプロジェ�
 - この例は改名と関係がなく、今の Reference でも同じく止まる。
 - macOS arm64 の `target/release/tsuzuri` で、`Parallel.init n` が `n` ≤ 64 のとき `-O1`・`-O2`・`-O3` で毎回止まる（`n` = 256 以上と `-O0` は通る）。`Parallel.init` を `Array.init 3` に置き換えた形（プログラムのどこにも `Parallel.*` と spawn がない）は通る（ほかに `Parallel.*` か spawn を持つプログラムでは、`Array.init 3` の形も `-O1` で落ちる。GA25 の「範囲」の p1・p2）。
 - Linux では確かめていない。2026-12-12 の夜間の検証（Linux、`#302` より前の main）はこの例を通した。
-- [GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) で扱う（D6）。GA25 の調査では、落ちるのは macOS（Arm64）で既定の Apple clang 21 を使う構成で、同梱ツールチェーンと Homebrew の LLVM では落ちず、Linux でも落ちないと推定している。
+- [GA25](../GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) で扱う（D6）。GA25 の調査では、落ちるのは macOS（Arm64）で既定の Apple clang 21 を使う構成で、同梱ツールチェーンと Homebrew の LLVM では落ちず、Linux でも落ちないと推定している。
 
 ### 文と表に残る旧名
 
@@ -148,19 +148,19 @@ check-docs.mjs と同じ規則で ` ```tsuzuri ` のブロックをプロジェ�
 
 | チケット（その記述の節） | Wave | 直す Reference のページ | そのページの失敗する例（起票時） |
 | --- | --- | --- | --- |
-| [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（「進め方」の 5・「落とし穴」） | 0 | compiler/options.md、compiler/cli.md | cli.md 2/3 |
-| [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（「進め方」の 5・D5・「落とし穴」） | 0 | stdlib/sys/file.md | 5/5 |
-| [PM23](../_perfs/PM23-single-buffer-whole-file-read.md)（「ドキュメント」・D6） | 1 | stdlib/sys/file.md | 5/5 |
-| [PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（「実装手順」の 6） | 1 | compiler/cli.md | 2/3 |
-| [PM26](../_perfs/PM26-wasm-write-only-module-allocator-exports.md)（「ドキュメント」） | 3 | stdlib/sys/io.md、compiler/webassembly.md、compiler/stability.md | io.md 5/5 |
-| [PM27](../_perfs/PM27-os-decode-ascii-buffer-adoption.md)（「ドキュメント」） | 3 | stdlib/sys/file.md | 5/5 |
-| [PB50](../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（「ドキュメント」） | 3 | compiler/options.md、compiler/cli.md | cli.md 2/3 |
-| [PB48](../_perfs/PB48-numeric-runtime-family-partition-for-embedded-builds.md)（「ドキュメント」、条件付き） | 3 | compiler/cli.md | 2/3 |
-| [PR53](../_perfs/PR53-closed-world-dyn-devirtualization.md)（「ドキュメント」） | 3 | types/type-classes.md | 1/4 |
-| [PR54](../_perfs/PR54-map-set-single-level-chunk-lookup.md)（「ドキュメント」） | 3 | stdlib/collections/map.md、set.md | set.md 2/4 |
-| [PR52](../_perfs/PR52-three-stage-array-pipeline-fusion.md)（「ドキュメント」。項目 A） | 3 | stdlib/collections/array.md、list.md、expressions/contracts-and-attributes.md | array.md 1/16、contracts-and-attributes.md 1/8（2026-12-15 に同じ条件で追加） |
+| [GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（「進め方」の 5・「落とし穴」） | 0 | compiler/options.md、compiler/cli.md | cli.md 2/3 |
+| [GA23](../GA23-macos-file-io-over-int-max-fails-with-einval.md)（「進め方」の 5・D5・「落とし穴」） | 0 | stdlib/sys/file.md | 5/5 |
+| [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（「ドキュメント」・D6） | 1 | stdlib/sys/file.md | 5/5 |
+| [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（「実装手順」の 6） | 1 | compiler/cli.md | 2/3 |
+| [PM26](../../_perfs/PM26-wasm-write-only-module-allocator-exports.md)（「ドキュメント」） | 3 | stdlib/sys/io.md、compiler/webassembly.md、compiler/stability.md | io.md 5/5 |
+| [PM27](../../_perfs/PM27-os-decode-ascii-buffer-adoption.md)（「ドキュメント」） | 3 | stdlib/sys/file.md | 5/5 |
+| [PB50](../../_perfs/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（「ドキュメント」） | 3 | compiler/options.md、compiler/cli.md | cli.md 2/3 |
+| [PB48](../../_perfs/PB48-numeric-runtime-family-partition-for-embedded-builds.md)（「ドキュメント」、条件付き） | 3 | compiler/cli.md | 2/3 |
+| [PR53](../../_perfs/PR53-closed-world-dyn-devirtualization.md)（「ドキュメント」） | 3 | types/type-classes.md | 1/4 |
+| [PR54](../../_perfs/PR54-map-set-single-level-chunk-lookup.md)（「ドキュメント」） | 3 | stdlib/collections/map.md、set.md | set.md 2/4 |
+| [PR52](../../_perfs/PR52-three-stage-array-pipeline-fusion.md)（「ドキュメント」。項目 A） | 3 | stdlib/collections/array.md、list.md、expressions/contracts-and-attributes.md | array.md 1/16、contracts-and-attributes.md 1/8（2026-12-15 に同じ条件で追加） |
 
-- このほかに Reference を直すチケットのページには、失敗する例がない（2026-12-15 に「起票時の調査の条件」と同じコンパイラと Reference で確かめた）: [PR51](../_perfs/PR51-gpu-matmul-register-blocked-tiles.md)（Wave 3。stdlib/numeric/gpu.md 0/3）、[PB49](../_perfs/PB49-dominant-codegen-unit-deterministic-split.md)（Wave 3。compiler/options.md 0/1）、[GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1。compiler/platforms.md、例なし）、[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（Wave 1。変える場合だけ compiler/options.md 0/1）。どれも Wave の順でこのチケットの後に入る。
+- このほかに Reference を直すチケットのページには、失敗する例がない（2026-12-15 に「起票時の調査の条件」と同じコンパイラと Reference で確かめた）: [PR51](../../_perfs/PR51-gpu-matmul-register-blocked-tiles.md)（Wave 3。stdlib/numeric/gpu.md 0/3）、[PB49](../../_perfs/PB49-dominant-codegen-unit-deterministic-split.md)（Wave 3。compiler/options.md 0/1）、[GA15](../GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1。compiler/platforms.md、例なし）、[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（Wave 1。変える場合だけ compiler/options.md 0/1）。どれも Wave の順でこのチケットの後に入る。
 - Reference の PR の検査は変えたページの例をすべて検査するので、これらの PR はこのチケットの Reference の PR より後に出す。
 - PB51 の「実装手順」の 6 は、このリポジトリで `node scripts/check-cli-docs.mjs --reference-dir ../Tsuzuri-Reference` を走らせる。その `std` の検査は、このチケットの `STD_PAGES` の 5 行と Reference の同期の後でなければ通らない。
 - PM26 は、このチケットが項目を足す compiler/stability.md の「既知の例外」の節に、別の告知を足す。
@@ -431,29 +431,29 @@ console.error(`${old.size} old names that no std module uses now, ${[...own.valu
 
 ## 受け入れ条件
 
-- [ ] Reference の `check-cli-docs.mjs`（`TSUZURI_BIN`・`TSUZURI_REPO` を Tsuzuri の `main` に向ける）が 4 つの検査をすべて通す（`ok std`、ずれ 0 件）。
-- [ ] Reference の `check-docs.mjs` が全ページで通る（675 プロジェクトの `check`、`run=` の `-O0`・`-O3`、`test`、リンクとアンカー）。macOS の手元では、手順 7 のとおり introduction.md を除いた 147 ページで通り、introduction.md は block-8 の `-O3` だけが止まる（D6 の例外の経路で introduction.md を PR から外した場合は、block-7 の `IO.writeln` も `E1040` で止まる）。その扱い（D6）を Reference の PR の本文に書く。
-- [ ] Reference の `gen-docs.mjs --check` が通る。
-- [ ] Reference の `reference.yml` の全ページの実行（`workflow_dispatch` か、マージ後の夜間。Linux）が通る。Linux でも introduction.md の block-8 で止まる場合は、D6 のとおり GA22 を `doing` のままにし、SIGBUS の修正（GA25）と introduction.md の小さな PR のマージの後に、この項目を確かめる。PW00 の締めくくりが introduction.md を理由付きの例外とした場合（PW00 の S3）は、その例外と理由をこの項に書いて、満たしたものとする。
-- [ ] 見出しを変えたページへのリンクが切れていない（`grep -rn 'autorelease-poolobjcwith_autorelease_pool' README.md docs` が何も出さず、全ページの `check-docs.mjs` に `missing heading` がない）。
-- [ ] `tsuzuri fix` が入れた、改名表にない書き換えが残っていない（net.md:126 の `\client` は元のまま）。
-- [ ] `node $S/examples.mjs check $REF $B $S/work` が `0 projects failed check` を出す。
-- [ ] `node $S/old-names.mjs $R $REF` が、D5 の行（diagnostics.md の `E1040` の行、io.md の移行の表、conventions.md:8・:147、lexical-structure.md:104）だけを出す。
-- [ ] `node $S/bare-names.mjs $R $REF $B` で残った行は、すべて Reference の PR の本文に残す理由がある（`Text` のメソッド、`.length`、ほかの言語の名前など）。
-- [ ] compiler/diagnostics.md の `E1040` の行が、`renamed_io_function`・`renamed_std_function`・`renamed_builtin` と今の名前（`IO.puts` など、`strdup`・`str`・`int`・`flt`）を書いている。
-- [ ] compiler/stability.md の「既知の例外」に KS03〜KS06 の改名の項目があり、`docs/stability.md:101` と食い違わない。
-- [ ] stdlib/sys/io.md の移行の表が、以前の 18 個の名前から今の名前へ写す。string.md の `String.len` の行は 1 つである。
-- [ ] このリポジトリの `STD_PAGES` が 5 つのモジュールを持ち、`node tests/check_cli_docs.mjs` が通る。マージ後の Reference に対して `node scripts/check-cli-docs.mjs --only std --bin $B --reference-dir ../Tsuzuri-Reference` が `ok std` を出す。
-- [ ] Wave 0 のトレインの PR 本文に、マージした Reference の PR が書いてある。
+- [x] Reference の `check-cli-docs.mjs`（`TSUZURI_BIN`・`TSUZURI_REPO` を Tsuzuri の `main` に向ける）が 4 つの検査をすべて通す（`ok std`、ずれ 0 件）。
+- [x] Reference の `check-docs.mjs` が全ページで通る（675 プロジェクトの `check`、`run=` の `-O0`・`-O3`、`test`、リンクとアンカー）。macOS の手元では、手順 7 のとおり introduction.md を除いた 147 ページで通り、introduction.md は block-8 の `-O3` だけが止まる（D6 の例外の経路で introduction.md を PR から外した場合は、block-7 の `IO.writeln` も `E1040` で止まる）。その扱い（D6）を Reference の PR の本文に書く。
+- [x] Reference の `gen-docs.mjs --check` が通る。
+- [x] Reference の `reference.yml` の全ページの実行（`workflow_dispatch` か、マージ後の夜間。Linux）が通る。Linux でも introduction.md の block-8 で止まる場合は、D6 のとおり GA22 を `doing` のままにし、SIGBUS の修正（GA25）と introduction.md の小さな PR のマージの後に、この項目を確かめる。PW00 の締めくくりが introduction.md を理由付きの例外とした場合（PW00 の S3）は、その例外と理由をこの項に書いて、満たしたものとする。
+- [x] 見出しを変えたページへのリンクが切れていない（`grep -rn 'autorelease-poolobjcwith_autorelease_pool' README.md docs` が何も出さず、全ページの `check-docs.mjs` に `missing heading` がない）。
+- [x] `tsuzuri fix` が入れた、改名表にない書き換えが残っていない（net.md:126 の `\client` は元のまま）。
+- [x] `node $S/examples.mjs check $REF $B $S/work` が `0 projects failed check` を出す。
+- [x] `node $S/old-names.mjs $R $REF` が、D5 の行（diagnostics.md の `E1040` の行、io.md の移行の表、conventions.md:8・:147、lexical-structure.md:104）だけを出す。
+- [x] `node $S/bare-names.mjs $R $REF $B` で残った行は、すべて Reference の PR の本文に残す理由がある（`Text` のメソッド、`.length`、ほかの言語の名前など）。
+- [x] compiler/diagnostics.md の `E1040` の行が、`renamed_io_function`・`renamed_std_function`・`renamed_builtin` と今の名前（`IO.puts` など、`strdup`・`str`・`int`・`flt`）を書いている。
+- [x] compiler/stability.md の「既知の例外」に KS03〜KS06 の改名の項目があり、`docs/stability.md:101` と食い違わない。
+- [x] stdlib/sys/io.md の移行の表が、以前の 18 個の名前から今の名前へ写す。string.md の `String.len` の行は 1 つである。
+- [x] このリポジトリの `STD_PAGES` が 5 つのモジュールを持ち、`node tests/check_cli_docs.mjs` が通る。マージ後の Reference に対して `node scripts/check-cli-docs.mjs --only std --bin $B --reference-dir ../Tsuzuri-Reference` が `ok std` を出す。
+- [x] Wave 0 のトレインの PR 本文に、マージした Reference の PR が書いてある（マージ済み Reference PR: `tatsuya-midorikawa/Tsuzuri-Reference#49`）。
 
 ## 対象外
 
-- このリポジトリの文書に残る旧名（[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) が扱う）: `docs/language/` の章の原稿（Fft の節を含む）、std の doc コメント、`README.md`、`docs/architecture/` の章、`spec/rules/STD.md:13`。
+- このリポジトリの文書に残る旧名（[GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) が扱う）: `docs/language/` の章の原稿（Fft の節を含む）、std の doc コメント、`README.md`、`docs/architecture/` の章、`spec/rules/STD.md:13`。
 - GA21 の Reference の変更（options.md:43 の `--lto` の既定と、cli.md の「ビルドキャッシュ機構」の表）。このチケットも同じページ（options.md:55 の `Result.get_error` → `Result.err`、cli.md:169・:383 のコード例）を直すが、行は重ならない。
 - 関数の改名・シグネチャ・動作の変更。`with_mmap_npy` の改名（KS05 の表にない）。
 - 改名のずれを防ぐ新しい検査（Reference の CI で `old-names.mjs` を走らせる、トレインの統合で Reference の全ページを検査する、`docs.yml` で `--reference-dir` を使う）。後続のチケットにする（D8）。
 - PM15 の Reference の同期の漏れ。Reference の compiler/options.md:77 は `--allocator` の既定を `system` と書くが、コンパイラの `--help` は「default: small for standalone native executables without Domain」と書く（`#302` が約束した同期のもう 1 つ）。ほかのトレイン 18・20 の同期の漏れも含めて、別に扱う。
-- introduction.md の block-8 の `Parallel.init` の SIGBUS（「現状」）。[GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（Wave の外。Wave 0 の前に単独の PR で直す）が直す。例を書き換えて隠さない（D6）。
+- introduction.md の block-8 の `Parallel.init` の SIGBUS（「現状」）。[GA25](../GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（Wave の外。Wave 0 の前に単独の PR で直す）が直す。例を書き換えて隠さない（D6）。
 - Reference の check-docs.mjs で、`--jobs` が 2 以上のとき最初の失敗が後始末の `ENOTEMPTY` に隠れること（「落とし穴」）。Reference のスクリプトの改善として別に扱う。
 - 生成ブロック（`complexity:*`・`diagnostic-kinds`）の手での編集。`gen-docs.mjs` だけが作る。
 
@@ -488,10 +488,41 @@ console.error(`${old.size} old names that no std module uses now, ${[...own.valu
   - conventions.md:8・:147 と lexical-structure.md:104 の否定例（`ByteWriter.write_byte` ではなく `ByteWriter.u8`）。
   - stability.md の新しい項目は、`docs/stability.md:101` と同じくモジュールと数で書き、修飾付きの旧名を並べない。
   - 理由: 移行の表と否定例は旧名がなければ意味をなさない。それ以外に旧名が残ると、利用者が写して `E1040` になる。
-- **D6（改名と関係のない失敗。2026-12-15 のレビューで、Linux でも止まる場合の完了の条件を足した）**: introduction.md の block-8 の `-O3` の SIGBUS は、このチケットで直さず、例も書き換えない。[GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（Wave の外。Wave 0 の前に単独の PR で直す）で直す。
+- **D6（改名と関係のない失敗。2026-12-15 のレビューで、Linux でも止まる場合の完了の条件を足した）**: introduction.md の block-8 の `-O3` の SIGBUS は、このチケットで直さず、例も書き換えない。[GA25](../GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（Wave の外。Wave 0 の前に単独の PR で直す）で直す。
   - Linux（Reference の CI）で通る場合: introduction.md も Reference の PR に含める。手元の macOS では、手順 7 のとおり introduction.md を除いたページの検査と、introduction.md のプロジェクトごとの確認で代える。
   - Linux でも止まる場合: introduction.md の改名（block-7 の `IO.writeln`）を Reference の PR から外し、SIGBUS を直した後の小さな PR で入れる。ほかのページは先にマージする。このとき全ページの検査は、introduction.md の block-7（改名による `E1040`）でも止まる。そのため GA22 は `doing` のままにし、SIGBUS の修正と introduction.md の小さな PR のマージの後に `done` にする。PW00 の締めくくりは、それを待つか、introduction.md の 1 ページを理由付きの例外として記録する。PW00 の締めくくりが例外を選んだ場合は、この例外を記録して GA22 を `done` にする。
   - 理由: 例を書き換えるとコンパイラの不具合が見えなくなる。introduction.md を含めたままでは、PR の検査がそのページで止まる。
 - **D7（`String` の行）**: string.md の `String.length` と `String.char_count` の行を、`String.len` の 1 行にまとめる。理由: KS04 が 2 つを 1 つの関数に統合した。同じ名前の行が 2 つあると読み手が迷う。
 - **D8（新しい検査は足さない）**: 改名のずれを防ぐ検査（Reference の CI で `old-names.mjs` を走らせる、`docs.yml` で `--reference-dir` を使うなど）は、このチケットでは足さず、後続のチケットにする。このチケットは、その検査の材料（3 つのスクリプトと、意図して残す行の一覧）を本文に残す（作業用の `target/scratch/GA22/` は消す）。新しい検査のチケットを起票するかは、PW00 の締めくくりで決める。理由: Reference の CI の設計と、このリポジトリの CI に Reference を取り込む設計は、同期とは別に決める必要がある。
 - **D9（優先度）**: P1 とする。理由: 利用者が読む Reference の例の 36% が失敗し、Reference の夜間の検証が止まり、この計画の後続の Wave の Reference の PR が検査に通らない。コンパイラの動作は正しいので、P0 にはしない。
+
+## 実装と検証（2026-12-15）
+
+### `Tsuzuri-Reference` の同期 PR（マージ済み）
+
+- PR: [tatsuya-midorikawa/Tsuzuri-Reference#49](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/pull/49)（rebase マージ、HEAD `c2911d8e4ab49b88b9d6f951c035665ce2c18970`、108 ファイル変更）
+- コミット構成（D2）:
+  1. `8a807fc` — `tsuzuri fix` による E1040 243 プロジェクトのコード例更新、`net.md:126` 警告由来書き換え除外（D3）、`unions.md` block-7（`std::Maybe.or`、D4）と `alloc.md:56` 手動更新
+  2. `b4dcd4d` — 修飾付き旧名の一括置換、`#autorelease-poolobjcpool` アンカーリンク 4 か所更新、`string.md` `String.len` 行統合（D7）と `text.md` 更新
+  3. `b63fd85` — 無修飾旧名（`bare-names.mjs` 358 件）・旧名総称 14 行・`text` フェンス／式内の旧組み込み名（`casts.md`・`exception.md`・`format.md`・`anonymous-unions.md`）の手動更新
+  4. `c2911d8` — `compiler/diagnostics.md`（`E1040`）・`compiler/stability.md`（既知の例外）・`stdlib/sys/io.md`（旧 18 名 → 現行 10 名の移行表）の更新
+- `reference.yml`（Linux / ubuntu-24.04）:
+  - PR 実行（[run 49410735622](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/actions/runs/49410735622)）: 成功
+  - 全ページ `workflow_dispatch`（[run 49410737127](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/actions/runs/49410737127)）: **`docs/overview/introduction.md` を含む全 148 ページ通過**
+    - `gen-docs: 9 blocks checked, 0 stale`
+    - `check-cli-docs: 4 checks, 0 failed`（`ok cli: 98 flags, 27 commands, 19 variables` / `ok codes: 74 codes` / `ok version: tsuzuri 2026.12.14+stable.1 (9 mentions)` / `ok std: 1926 public functions in 74 modules`）
+    - `Docs: 148 pages, 2207 links, 675 checked examples, 1252 native runs (O0/O3), 17 test projects, 9 generated blocks.`
+- ローカル検証（macOS arm64、コンパイラ `7530e6af`）:
+  - `examples.mjs check`: `0 projects failed check`（244 → 0）
+  - `old-names.mjs`: 23 件（D5 意図行のみ: `diagnostics.md:160`・`io.md:150-154`・`conventions.md:8,:147`・`lexical-structure.md:104`）
+  - `bare-names.mjs`: 41 件（すべて意図行として PR #49 本文へ記録）
+  - `check-docs.mjs --jobs 3`（`introduction.md` を除く 147 ページ）: `Docs: 147 pages, 2182 links, 665 checked examples, 1232 native runs (O0/O3), 17 test projects, 9 generated blocks.`
+  - `introduction.md`（`--jobs 1`）: `block-1`〜`block-7` 通過、`block-8` `-O3` のみ GA25 SIGBUS、`block-7`/`block-8`(`-O0`)/`block-9`/`shop` 個別実行確認
+
+### このリポジトリの変更と検証
+
+- `scripts/check-cli-docs.mjs`: `STD_PAGES` に 5 モジュール（`BufIo`・`BumpArena`・`PriorityQueue`・`SmallBytes`・`SmallVec`）を追加
+- `tests/check_cli_docs.mjs`: `stdPage('PriorityQueue')` の単体テストを追加
+- `node tests/check_cli_docs.mjs`: 全 8 テスト通過
+- `node scripts/check-cli-docs.mjs --only std --bin <tsuzuri> --reference-dir ../Tsuzuri-Reference`（マージ後 `main` `c2911d8` に対して）: `ok std: 1926 public functions in 74 modules`（`check-cli-docs: 1 checks, 0 failed`）
+
