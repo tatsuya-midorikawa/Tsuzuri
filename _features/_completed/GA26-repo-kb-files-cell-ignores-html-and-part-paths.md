@@ -8,9 +8,9 @@
 | 規模 | S（`scripts/repo-kb/repo.mjs` の `expandCell` の正規表現 1 つと条件 1 つ、`tests/repo_kb.mjs` のテスト 2 つ） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G32](_completed/G32-repo-kb-and-ticket-brief.md)（`repo-kb` と影響ファイルのセルの規則。決定表 T3b が拡張子の一覧を決めた）, [G70](_completed/G70-batch-train-workflow-and-ci-sharding.md)（`repo-kb train` のレーンの計算）, [PX05](../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)・[PX06](../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md)・[GA14](GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)・[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`benchmarks/results.html` を挙げる）, [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（`std/tensor/01-types-and-views.part` と `tests/objc_blocks_host.m` を挙げる）, [PR52](../_perfs/PR52-three-stage-array-pipeline-fusion.md)（`benchmarks/apps/reference.go`・`reference.zig` を挙げる）, [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（このチケットを含めてよい Wave 0 のトレイン） |
+| 関連 | [G32](G32-repo-kb-and-ticket-brief.md)（`repo-kb` と影響ファイルのセルの規則。決定表 T3b が拡張子の一覧を決めた）, [G70](G70-batch-train-workflow-and-ci-sharding.md)（`repo-kb train` のレーンの計算）, [PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)・[PX06](../../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md)・[GA14](../GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)・[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`benchmarks/results.html` を挙げる）, [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（`std/tensor/01-types-and-views.part` と `tests/objc_blocks_host.m` を挙げる）, [PR52](../../_perfs/PR52-three-stage-array-pipeline-fusion.md)（`benchmarks/apps/reference.go`・`reference.zig` を挙げる）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（このチケットを含めてよい Wave 0 のトレイン） |
 | 親 | なし（Wave の外。Wave 0 のトレインに含めてよい） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `c4c1db8e`） |
 | 承認 | 不要（開発用のツールの解析の修正。製品・言語・生成物・CI の合否は変えない） |
 | 影響 | `repo-kb` は、チケットの「主な影響ファイル」のバッククォートのトークンを `expandCell` で展開し、`train` のレーン（ファイルを共有するチケットを同じレーンに置く）、CI のラベルの推定、`files <path>` の照会、`ticket`・`brief` のファイルの一覧に使う。拡張子が一覧にないパスは、警告なしに捨てられる。起票時は、未完了のチケットでは `benchmarks/results.html`（GA14・GA16・PX05・PX06・PW01・PW02・PW03）、`std/tensor/01-types-and-views.part`・`tests/objc_blocks_host.m`（GA20）、`benchmarks/apps/reference.go`・`reference.zig`（PR52）が漏れ、完了したチケットを含めると 38 チケットの 43 個のパスが漏れる |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `scripts/repo-kb/repo.mjs`, `tests/repo_kb.mjs` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave の外のチケットで、親はない。Wave 0 のトレイン（親 [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）に含めてよい。影響ファイルが Wave 0 の子チケットと重ならないので、`node scripts/repo-kb.mjs train` はほかのチケットとつながない（`--lanes 4` の計画では、ファイルを共有しない PR47 と同じレーンに、PR47 の前に並ぶ。PW00 の設計）。入れれば Wave 1 以降のレーンの計算と `files` の照会が正しくなる。入れなくても、起票時の計画のレーンは変わらない（「修正の確かめ」）。
+Wave の外のチケットで、親はない。Wave 0 のトレイン（親 [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）に含めてよい。影響ファイルが Wave 0 の子チケットと重ならないので、`node scripts/repo-kb.mjs train` はほかのチケットとつながない（`--lanes 4` の計画では、ファイルを共有しない PR47 と同じレーンに、PR47 の前に並ぶ。PW00 の設計）。入れれば Wave 1 以降のレーンの計算と `files` の照会が正しくなる。入れなくても、起票時の計画のレーンは変わらない（「修正の確かめ」）。
 
 ## 現状
 
@@ -113,11 +113,11 @@ for (const p of ['_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md
 
 ## 受け入れ条件
 
-- [ ] `expandCell` が、`/` を含み文字の集合に収まる、拡張子のあるトークンを拡張子によらずファイルとして返し、`/` のないトークンは今の 5 つの名前と、一覧（`listFiles`）にある最上位のファイルの名前だけを受ける。
-- [ ] 「進め方」の 2 のテスト 2 つが通り、既存の `files_cell_forms` も変えずに通る。
-- [ ] `node scripts/repo-kb.mjs build` が警告なしで終わり、`verify` が通る。
-- [ ] `files benchmarks/results.html` が、このファイルを挙げる未完了のチケットを `cell` で返し、`files std/tensor/01-types-and-views.part` が GA20 を `cell` で返す（GA20 が完了していれば `_completed/` のもの）。
-- [ ] `train --limit 30 --lanes 8` のレーンの構成が修正の前後で同じか、違いが PR の説明に書いてある。
+- [x] `expandCell` が、`/` を含み文字の集合に収まる、拡張子のあるトークンを拡張子によらずファイルとして返し、`/` のないトークンは今の 5 つの名前と、一覧（`listFiles`）にある最上位のファイルの名前だけを受ける。
+- [x] 「進め方」の 2 のテスト 2 つが通り、既存の `files_cell_forms` も変えずに通る。
+- [x] `node scripts/repo-kb.mjs build` が警告なしで終わり、`verify` が通る。
+- [x] `files benchmarks/results.html` が、このファイルを挙げる未完了のチケットを `cell` で返し、`files std/tensor/01-types-and-views.part` が GA20 を `cell` で返す（GA20 が完了していれば `_completed/` のもの）。
+- [x] `train --limit 30 --lanes 8` のレーンの構成が修正の前後で同じか、違いが PR の説明に書いてある。
 
 ## 対象外
 
@@ -141,3 +141,17 @@ for (const p of ['_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md
 - **D2（`/` のない名前）**: 今の 5 つの名前に加えて、一覧（`listFiles`。追跡しているファイルと、無視されていない未追跡のファイル）にある最上位のファイルの名前を受ける。最上位にない裸の名前（`check.rs`）は記号のままにする。理由: `.gitignore` などは最上位にしかなく、パスが一意に決まる。裸の名前は、どのディレクトリのファイルかが決まらない。
 - **D3（優先度と Wave）**: P3 とし、Wave の外に置く。Wave 0 のトレインに含めてよい。理由: 製品と CI の合否に影響せず、起票時の計画のレーンも変わらない（「修正の確かめ」）。影響ファイルが Wave 0 の子チケットと重ならないので、トレインに入れても子チケットのコミットと衝突せず、Wave 1 以降のレーンの計算を正しくできる。
 - **D4（テストの形）**: mini の文脈での形の網羅に加えて、リポジトリの追跡しているパスを名指せることを確かめるテストを置く。理由: 規則を一覧の形に戻す変更や、文字の集合を狭める変更を、実際のパスで捉えるため。リポジトリの内容に依存するが、`git ls-files` の結果だけを読み、文字の集合の外のパスと拡張子のないパスは除くので、ファイルを足すだけでは失敗しない。
+
+## 実装と検証（2026-12-15）
+
+- `scripts/repo-kb/repo.mjs` の `expandCell` を更新し、`/` を含むパストークンの拡張子判定を固定リストから `^[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$` に変更した（D1）。`/` を含まないトークンについては、既存の 5 ファイル名に加えて `ctx.fileSet.has(token)` でリポジトリ直下の追跡対象・非無視ファイルを受理するようにした（D2）。
+- `tests/repo_kb.mjs` に `files_cell_accepts_any_extension` と `every_tracked_path_can_be_named_in_a_files_cell` を追加した（D4）。
+- 検証結果:
+  - `node tests/repo_kb.mjs`: 94 tests passed。
+  - `node scripts/repo-kb.mjs build` / `verify`: `tickets=576 decisions=72 modules=183 diagnostics=89 tests=505 docs=6 warnings=0`、`fresh`。
+  - `node scripts/check-guide-lite.mjs`: 87 references checked, 0 failed。
+  - `node scripts/repo-kb.mjs files benchmarks/results.html`: `GA14`, `GA16`, `PW01`, `PW02`, `PW03`, `PX05`, `PX06` が `cell`、`GA26`, `PB49`, `PW00` が `mention` として返却された。
+  - `node scripts/repo-kb.mjs files std/tensor/01-types-and-views.part`: `GA20`, `KS02`, `KS05` が `cell`、`GA26` が `mention` として返却された。
+  - `node scripts/repo-kb.mjs files tests/objc_blocks_host.m`: `GA20`, `M04` が `cell`、`GA26` が `mention` として返却された。
+  - `node scripts/repo-kb.mjs train --limit 30 --lanes 8` の修正前後比較: レーン構成・順序に変化はなく、lane 1 に `std/tensor/01-types-and-views.part` と `tests/objc_blocks_host.m`、lane 3 に `benchmarks/results.html` が `code_files` として追加されたのみ。
+

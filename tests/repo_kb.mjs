@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseMarkdown, splitRow } from '../scripts/repo-kb/markdown.mjs';
 import { cp, inputText, MAX_INPUT_BYTES, slug } from '../scripts/repo-kb/text.mjs';
-import { inputFiles, listFiles } from '../scripts/repo-kb/repo.mjs';
+import { expandCell, inputFiles, listFiles } from '../scripts/repo-kb/repo.mjs';
 import { scanRust, diagSites, kindRegistry, publicItems } from '../scripts/repo-kb/rust.mjs';
 import { classify, filterPhase, parseDeps, parseFilesCell, parseTicket, roleHeading } from '../scripts/repo-kb/tickets.mjs';
 import { mentions, parseDecisions } from '../scripts/repo-kb/decisions.mjs';
@@ -169,6 +169,31 @@ test('files_cell_forms', () => {
             { path: 'src/diagnostic_kinds.rs', exists: true }, { path: 'src/lib.rs', exists: true }, { path: 'src/ownership.rs', exists: true },
             { path: 'src/recursion.rs', exists: true }, { path: 'tests/fixtures/', exists: true }]);
     assert.deepEqual(parseFilesCell('`src/{check,lib}.rs`', ctx).map(f => f.path), ['src/check.rs', 'src/lib.rs']);
+});
+test('files_cell_accepts_any_extension', () => {
+    const base = context();
+    const files = [...base.files, '.gitignore'];
+    const ctx = { ...base, files, fileSet: new Set(files) };
+    const cell = '`benchmarks/results.html` `std/tensor/01-types-and-views.part` `tests/objc_blocks_host.m` `guide/AGENTS.md.tmpl` `src/runtime/tsuzuri.natvis` `benchmarks/apps/reference.zig` `.gitignore` `check.rs` `Array.fold` `Checker::name` `src/check.rs:12`';
+    assert.deepEqual(parseFilesCell(cell, ctx), [
+        { path: 'benchmarks/results.html', exists: false },
+        { path: 'std/tensor/01-types-and-views.part', exists: false },
+        { path: 'tests/objc_blocks_host.m', exists: false },
+        { path: 'guide/AGENTS.md.tmpl', exists: false },
+        { path: 'src/runtime/tsuzuri.natvis', exists: false },
+        { path: 'benchmarks/apps/reference.zig', exists: false },
+        { path: '.gitignore', exists: true },
+    ]);
+});
+test('every_tracked_path_can_be_named_in_a_files_cell', () => {
+    const files = listFiles(root);
+    const ctx = { files, fileSet: new Set(files) };
+    const named = files.filter(p => /^[A-Za-z0-9_./-]+$/.test(p)
+        && (!p.includes('/') || /\.[A-Za-z0-9]+$/.test(p.slice(p.lastIndexOf('/') + 1))));
+    assert.ok(named.length > 0);
+    for (const p of named) {
+        assert.deepEqual(expandCell(p, ctx), [{ path: p, exists: true }], p);
+    }
 });
 test('ticket_sections_roles_and_aliases', () => {
     assert.equal(roleHeading(parseMarkdown('## 確定した仕様\nbody'), 'spec').title, '確定した仕様');
