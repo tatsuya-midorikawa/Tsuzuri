@@ -39,7 +39,7 @@
 
 ### 再現（2026-12-14、`target/release/tsuzuri`（`2026.12.14+stable.1`）、load average 17〜27 / 10 コア）
 
-作業ディレクトリは `/private/tmp/claude-501/s/270524618740/scratchpad/tickets/GA17/`（以下 `$S`）。手順は `$S/demo.sh`、メモの読み出しは `$S/decode-memo.mjs`（`tool_path` などの hex を文字列に戻す）。
+作業ディレクトリは任意の空のディレクトリ（例: `target/scratch/GA17/`。以下 `$S`）。メモの `tool_path`・`version_stdout`・`version_stderr` は UTF-8 の hex で書かれているので、`Buffer.from(<hex>, "hex").toString("utf8")`（Node）などで文字列に戻して読む。
 
 1. メモの中身: `TSUZURI_CACHE_DIR=$S/cacheA tsuzuri build --no-server --backend llvm -O1 $S/proj/Main.tz -o $S/out-a1`（`examples/hello/Main.tz` の写し）の後の `$S/cacheA/tools/t-5385bff4….json` は次のとおり。`tool_binary` は `shasum -a 256 /usr/bin/clang` と一致し、シムの SHA-256 である。
    - `tool_path` = `/usr/bin/clang`
@@ -60,7 +60,7 @@
 
    どの手順も終了コード 0 で、実行ファイルは `5050`（2c と 3 は `5151`）を出す。
 
-   独立した再確認（2026-12-14 21:02、load average 16.8〜19.3）: 別の作業ディレクトリ（`/private/tmp/claude-501/s/270524618740/scratchpad/tickets/review-pair-cache/ga17/`）で、`--version` に `Review clang version 77.0.0 (<v>)` を出す同じ形の developer dir を作り直し、手順 1・2a〜2c・3 を再実行した。結果は上の表と同じだった。メモの名前は、既定の Clang、模擬の `v1`、模擬の `v2` のどれでも `t-5385bff43bdae027….json` だった。2c では偽の Clang の呼び出しが 1 回（`-x ir …`）、`--version` は 0 回で、メモは `v1` のまま、`runtime/` は 1 件のままだった。手順 1 では呼び出しが 2 回、`--version` は 0 回で、メモは 1 件、`runtime/` は 2 件だった。
+   独立した再確認（2026-12-14 21:02、load average 16.8〜19.3）: 別の作業ディレクトリで、`--version` に `Review clang version 77.0.0 (<v>)` を出す同じ形の developer dir を作り直し、手順 1・2a〜2c・3 を再実行した。結果は上の表と同じだった。メモの名前は、既定の Clang、模擬の `v1`、模擬の `v2` のどれでも `t-5385bff43bdae027….json` だった。2c では偽の Clang の呼び出しが 1 回（`-x ir …`）、`--version` は 0 回で、メモは `v1` のまま、`runtime/` は 1 件のままだった。手順 1 では呼び出しが 2 回、`--version` は 0 回で、メモは 1 件、`runtime/` は 2 件だった。
 
 ### 人が行う再現（`sudo` が要る。この起票では実施していない）
 

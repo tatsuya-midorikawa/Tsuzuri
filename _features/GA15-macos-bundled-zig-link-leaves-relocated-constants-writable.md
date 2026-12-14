@@ -43,7 +43,7 @@
 - 同梱の構成: `vsc/toolchain` を使った（2026-12-14 17:41 に作られ、`target/toolchain`（2026-10-11）より新しい）。zig 0.16.0、`manifest.json` の `compiler` は `tsuzuri 2026.12.14+stable.1`。
 - 開発の構成: Apple clang 21.0.0（clang-2100.4.1.1）と Apple ld（ld-27106.1）。
 - コンパイラ: どちらの構成も `target/release/tsuzuri` を使った（sha256 `5c1df84c…`。`vsc/toolchain/bin/tsuzuri` と同じ）。
-- 作業場所: `/private/tmp/claude-501/s/270524618740/scratchpad/tickets/GA15/`（`build.sh`・`inventory.sh`・`segs.sh`）。
+- 作業場所: 任意の空のディレクトリ（例: `target/scratch/GA15/`）。下の手順の `S` に入れる。
 
 ```sh
 S=<作業場所>; REPO=<Tsuzuri のチェックアウト>
@@ -100,7 +100,7 @@ otool -l $S/out/bundle-io-O3; llvm-objdump --section-headers $S/out/bundle-io-O3
   - `-Wl,-data_const`
 - zig の実行ファイルの `strings` に `-no_lazy_binding` はなく、`-segprot`・`-sectcreate`・`-bind_at_load`・`-read_only_relocs` はある。`-segprot` で `__DATA` を読み取り専用にすると、書き換える変数も読み取り専用になる。
 - 一方、zig は `__DATA_CONST` という名前のセクションを `__DATA_CONST`（`SG_READ_ONLY`）に置く。zig 自身の `__DATA_CONST,__got` もそこにある。
-- IR で確かめた（`$S/irfix/`）。
+- IR で確かめた。
   - `d.ll` は、同じ記述子の形の定数を 2 つ持つ。`@fixed` には `section "__DATA_CONST,__const"` を付け、`@plain` には付けない。
   - Homebrew clang 23.1.1 で `-c` した。モジュールの triple は `arm64-apple-macosx27.2.0` に上書きされた（警告）。それを `zig cc -target aarch64-macos.12.0` でリンクした。
   - 結果: `_fixed` は `(__DATA_CONST,__const)`、`_plain` は `(__DATA,__const)` に置かれた。上の検査の関数では、`__DATA,__const` は書き込めた。`__DATA_CONST,__const` への書き込みは終了コード 138（SIGBUS）になった。
