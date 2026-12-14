@@ -1,0 +1,131 @@
+# GA19: `src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GA19 |
+| 優先度 | P3（コミットされた生成物を埋め込むだけの通常のビルドと、利用者のプログラムの振る舞いには影響しない。影響を受けるのは `numeric.c`・`math.c`・`math_ext.c` を変える開発者だけで、文書の手順（Apple Clang 21）どおりに作り直すと、本来の変更と無関係な数万行の差分が出る。LLVM 21 で `numeric.ll` だけを作り直すと、`Math` を使うプログラムのモジュールで metadata の番号が重なる） |
+| 規模 | M（2 つの生成スクリプトへの版の固定・検査・出力の正規化・`--check` の追加、`math.ll` の 1 回の作り直しと `Math` の検査、文書 4 か所の修正） |
+| 依存 | – |
+| 後続 | – |
+| 関連 | [G01](_completed/G01-runtime-ir-tracking.md)（`generate.py` の後に `numeric.ll` が byte-identical であることを受け入れ条件にした）, [D16](_completed/D16-rational-primitives.md)（`numeric.ll` を clang 22.1.8 で作り直し、`generate.py` に LLVM 22 の正規化を足した）, [NC01](_completed/NC01-complex-and-extended-math.md)（`math_ext.c` を足し、`math.ll` に clang 22.1.8 の出力が加わった）, [`generate.py`](../src/runtime/generate.py), [`generate_math.py`](../src/runtime/generate_math.py) |
+| 状態 | todo |
+| 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ランタイム IR の生成手順を読んで発見。HEAD `81f331fe`） |
+| 承認 | 不要（生成スクリプトの検査と正規化、文書の修正。`numeric.ll` は ident の 1 行だけが変わり、`math.ll` は同じ C ソースからの作り直しで、言語の意味は変えない） |
+| 主な影響ファイル | `src/runtime/generate.py`, `src/runtime/generate_math.py`, `src/runtime/numeric.ll`（ident の 1 行）, `src/runtime/math.ll`, `src/runtime/musl/README.md`, `docs/architecture/06-verification-and-roadmap.md`（と生成される `docs/architecture.md`）, `_features/GUIDE.md`, `_features/GUIDE-LITE.md` |
+
+## 現状
+
+### 生成の仕組み
+
+- `src/runtime/generate.py:55-60` は `os.environ.get("TSUZURI_CLANG", "clang")` の clang を `--target=x86_64-unknown-linux-gnu -std=c11 -O1 ...` で実行し、出力を正規化して `numeric.ll` に書く。期待する clang の版を書いた定数も、`clang --version` を読む検査もない。target を固定しているので、1 つの `numeric.ll` がすべての target に使われる（`src/llvm.rs:4539` の `include_str!`）。
+- `generate.py:62-77` の正規化は、新しい LLVM の構文を古い形に戻す（`captures`・`nuw`・`target_mem\d+`、大きさのない `llvm.lifetime.*` を `i64 -1` へ、など）。どの版の出力を前提にするかは、コードにも文書にも書いていない。`generate.py:62` は `!llvm.ident` などの名前付き metadata の行を消すが、番号付きの ident の node（`!3 = !{!"... clang version ..."}`）は残る。
+- `src/runtime/generate_math.py:9-10` も、`TSUZURI_CLANG`・`TSUZURI_LLVM_LINK`（既定は PATH の `clang`・`llvm-link`）を版の検査なしで使う。`generate_math.py:46-50` は、コミットされた `numeric.ll` の metadata と attribute の最大番号を読み、`math.ll` の番号をその後ろへずらす。2 つのファイルは同じモジュールに続けて入る（`src/llvm.rs:4539`・`4549`）ので、`numeric.ll` の最大番号が変わったら `math.ll` も作り直す必要がある。`src/llvm.rs:5959-5973` の `FIRST_METADATA` は両ファイルの最大番号 + 1 を実行時に求めるので、最大番号が変わると、すべてのプログラムの生成 IR の metadata の番号もずれる。
+- `TSUZURI_CLANG` は、コンパイラがプログラムをビルドするときの変数でもある（`src/cache.rs:29`、`src/bindgen_driver.rs:49`）。CI はこれを LLVM 21 の clang にする（`.github/workflows/targets.yml:540` など）。ビルドのためにこの変数を設定したまま生成スクリプトを実行すると、その clang で黙って作り直す。
+
+### コミットされた生成物を作った clang
+
+- `src/runtime/numeric.ll:34771` は `!3 = !{!"clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)"}`。D16（`22578530`）で作り直したものである。どの配布の clang かは確かめていない（Homebrew の clang の ident は `Homebrew clang version 22.1.8` で、この形ではない）。
+- `numeric.ll` を生成した clang は、2026-11-30 の 3 つのコミットで、Apple clang 21.0.0 から clang 21.1.8（`0a46570c`、D17）、clang 21.1.8（`2666bc94`、D15）、clang 22.1.8（`22578530`、D16）と変わった（`git show <commit>:src/runtime/numeric.ll | grep 'clang version'`）。
+- `src/runtime/math.ll:5586` は `!527 = !{!"Apple clang version 21.0.0 (clang-2100.3.34.2)"}`、`math.ll:8160` は `!598 = !{!"clang version 22.1.8 (...)"}` で、2 つの clang の出力が混ざっている。
+  - NC01（`42bf607b`）は `math.ll` に 2,529 行を足しただけで、既存の行を消していない（`git show --stat 42bf607b`）。
+  - その後の 3 回（`0a46570c`・`2666bc94`・`22578530`）の `math.ll` の差分は、どれも 762 行の置き換えだった。`!N`・`#N` の番号を伏せて前後を比べると、差は 0 行である。`generate_math.py` の出力ではなく、番号だけをずらしたものである（どの手順でずらしたかは確かめていない）。
+
+### 文書の手順はコミットされた生成物と食い違う
+
+- `_features/GUIDE.md:121-125` は `TSUZURI_CLANG=/usr/bin/clang` と llvm-link 21 の組で作り直すよう指示し、「Apple Clang 21 と llvm-link 21 の組だけを使う（LLVM 22／23 は（中略）生成 IR が大きく変わる）」と書く。
+- `docs/architecture/06-verification-and-roadmap.md:83`（生成される `docs/architecture.md:2327`）は「検証済みのビルド環境は Apple Clang 21 および llvm-link 21」と書く。
+- 同じ章の `:111`（`docs/architecture.md:2355`）は「同梱の `numeric.ll` は Apple Clang 21 で生成されており、同一バージョンであればバイト単位で完全に一致します」と書き、`:112` は「再生成には LLVM 17〜21 系の Clang を `TSUZURI_CLANG` で明示指定し」と書く。
+- `src/runtime/musl/README.md:14-16` は「Verified regeneration: Apple Clang 21 with LLVM 21 `llvm-link`」と書く。
+- G01 の受け入れ条件（`_completed/G01-runtime-ir-tracking.md:334`）は「`python3 src/runtime/generate.py` 後に `numeric.ll` が byte-identical」だが、今はどの clang でも満たさない（下の再現）。
+
+### CI は生成物を検査しない
+
+- CI は生成スクリプトを実行せず、生成物と生成器が一致するかを検査しない。`targets.yml:549` と `windows.yml:389` の `target/numeric-ci/before.ll` は、古いコミットの `numeric.ll` を基準にした振る舞いの比較で、生成器の検査ではない。
+- CI が入れる LLVM は 21 だけである（`ci.yml:126`・`207` の `clang-21`、`targets.yml:137` の `llvm@21`、`targets.yml:148` の `clang-21`）。
+
+### 再現（2026-12-14、HEAD `81f331fe`、macOS arm64、Python 3.14.7）
+
+各 clang について、`generate.py` と `numeric.c` を空のディレクトリにコピーし、そこで実行した（`generate.py` は自分のディレクトリに書くので、作業ツリーは変わらない）。1 回の実行は 0〜1 秒だった（`node scripts/slot.mjs --` で実行。開始時の `uptime` の load average は 55.77）。レビューのときに clang 22.1.8 と llvm@21 の 21.1.8 で同じ手順を繰り返し（load average 8.9〜9.1）、表の `diff`・`diff -B`・行数・metadata の最大番号は同じ値になった。
+
+```sh
+d=<scratch>/numeric-<name>; mkdir -p $d
+cp src/runtime/generate.py src/runtime/numeric.c $d/
+TSUZURI_CLANG=<clang> python3 -I $d/generate.py
+diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
+```
+
+| clang（`--version` の 1 行目） | パス | `diff` の行数 | `diff -B` の行数 | 全体の行数 | metadata の最大番号 | `llvm.lifetime.*` の呼び出し |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| （コミットされたファイル） | – | – | – | 35,294 | 526 | `i64 -1` が 662 |
+| Homebrew clang version 22.1.8 | `/opt/homebrew/opt/llvm@22/bin/clang` | 918 | 4 | 34,837 | 526 | `i64 -1` が 662 |
+| Homebrew clang version 21.1.8 | `/opt/homebrew/opt/llvm@21/bin/clang` | 49,731 | 49,373 | 35,761 | 541 | 大きさ付き（`i64 36` など）が 671 |
+| Homebrew clang version 21.1.8 | `target/toolchain/bin/clang` | 49,731 | 49,373 | 35,761 | 541 | 大きさ付きが 671 |
+| Apple clang version 21.0.0 (clang-2100.4.1.1) | `/usr/bin/clang` | 52,111 | 51,861 | 35,727 | 541 | 大きさ付きが 671 |
+| Homebrew clang version 23.1.1 | `/opt/homebrew/opt/llvm/bin/clang` | 30,426 | 29,865 | 34,999 | 527 | `i64 -1` が 662 |
+
+- `numeric_tables.h`（Python だけで作る）は、どの clang でもバイト単位で一致した。
+- clang 22.1.8 との差は、ident の 1 行と空行 457 行だけである。
+  - ident: 同じ 22.1.8 でも、配布ごとに文字列が違う（`Homebrew clang version 22.1.8` と、コミットされた `clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e4...)`）。
+  - 空行: clang の出力では、ループの latch の `br ..., !llvm.loop !N` の後に、次のブロックの前の空行がある。`generate.py:76` が `!llvm.loop !N` を消した後、`generate.py:77` の `re.sub(r",\s*\n", "\n", text)` の `\s*` が改行にも一致するので、行末の `,` と一緒に次の空行まで消える。コミットされた `numeric.ll` はこの空行を残しているので、HEAD の `generate.py` をそのまま実行した出力ではない（`generate.py:76-77` は `e2e83e3a`（2026-09-21）から変わっていない）。どう作ったかは確かめていない。D15 の `numeric.ll`（`2666bc94`、clang 21.1.8）は、同じコミットの `generate.py` と Homebrew の llvm@21 で、ident の 1 行を除いて再現した（`diff` 4 行）。
+- 正規化を直した場合の試し: 作業用のコピーで `generate.py:77` を `re.sub(r",[ \t]*\n", "\n", text)` に変えると、Homebrew の clang 22.1.8 の出力とコミットされたファイルの差は ident の 1 行だけになった（`diff` 4 行）。さらに両方の ident を `clang version 22.1.8` に置き換えると、`cmp` で一致した。
+- 別の版で作り直した場合の結果:
+  - clang 21.1.8 で作った `numeric.ll` は metadata の最大番号が 526 から 541 に増える。コミットされた `math.ll`（`!527` から始まる）と続けると（コンパイラと同じく `declare` を名前で重複除去）、LLVM 21・22 の `llvm-as` が `error: Metadata id is already used`（`!528 = !{i32 1, !"wchar_size", i32 4}`）で拒否した。コミットされた 2 つのファイルの組は、同じ手順で通った。
+  - clang 23.1.1 で作った `numeric.ll` は、単独でも LLVM 21・22 の `llvm-as` が拒否した（`numeric.ll:34447:84: error: expected memory location (argmem, inaccessiblemem, errnomem) or access kind`。`memory(..., target_mem: none)` が残る。`generate.py:68` は `target_mem\d+` しか消さない）。同梱のツールチェーンは clang 21.1.8 である。
+- `math.ll`: `generate_math.py` と C ソース、`math-include/`・`musl/`、コミットされた `numeric.ll` をコピーして実行した（1 回 4〜7 秒）。コミットされた `math.ll`（8,182 行）との `diff` は、clang・llvm-link 22.1.8 で 15,399 行、GUIDE.md の組（Apple clang と llvm-link 21.1.8）で 15,387 行、clang・llvm-link 21.1.8 で 15,394 行だった。1 種類の clang では再現できない。
+
+## 直し方
+
+1. **期待する版を書く。** `generate.py` と `generate_math.py` の先頭に、期待する LLVM の版の定数（既定案: `CLANG_VERSION = "22.1.8"`）を置く。
+   - 既定案の理由: コミットされた `numeric.ll` がすでに 22.1.8 の出力で、手順 3 の正規化で、ident を除きバイト単位で再現できることを確かめた。CI と同梱のツールチェーンの 21.1.8 に揃えると、`numeric.ll` の 49,731 行が書き換わり、数値の全 suite をやり直すことになる。
+   - 2 つのスクリプトは別々に実行するので、定数をそれぞれに置く。`generate_math.py` は、`numeric.ll` の正規化した ident が自分の定数と一致することも確かめる（片方だけ版を上げる誤りを検出する）。
+2. **版を検査する。** 生成の前に `clang --version`（`generate_math.py` は `llvm-link --version` も）を実行し、1 行目から版（`clang version (\d+\.\d+\.\d+)`）を取り出す。Apple clang は拒否する（版の番号が LLVM の版ではない）。版が定数と違えば、どのファイルも書かずに 0 以外で終わる。
+   - メッセージは英語で、期待する版・見つけた版の行・パスを示す。例: `generate.py: expected clang 22.1.8, found "Homebrew clang version 21.1.8" (/opt/homebrew/opt/llvm@21/bin/clang); set TSUZURI_CLANG to a clang 22.1.8 or pass --allow-clang-mismatch`。
+   - `--allow-clang-mismatch` を明示したときだけ、標準エラーに警告を出して書き出す。
+   - 配布の名前（`Homebrew` など）は比べない。Homebrew の 22.1.8 がコミットされた 22.1.8 の出力を再現したので、版の番号で足りる。
+3. **出力を正規化する。**
+   - `generate.py:77` を `re.sub(r",[ \t]*\n", "\n", text)` にして、行末の `,` を消すときに次の空行を消さないようにする（`generate_math.py` に同じ処理を足す場合も同じ形にする）。
+   - ident の node を `!N = !{!"clang version 22.1.8"}` に置き換える。node は消さずに残し、番号を動かさない。
+4. **`--check` を足す。** 両方のスクリプトに、ファイルを書かずに生成結果とコミットされたファイル（`numeric_tables.h`・`numeric.ll`、`math.ll`）をバイト単位で比べ、一致なら 0、違えば最初に違う行を示して 1 で終わるモードを足す。手元で使う。CI には clang 22 がない（「CI は生成物を検査しない」）ので、CI への組み込みはこのチケットではしない。
+5. **一度だけ作り直す。** 手順 1〜4 と別のコミットにする。clang 22.1.8 で `generate.py` を実行し（`numeric.ll` は ident の 1 行だけが変わる）、続けて clang・llvm-link 22.1.8 で `generate_math.py` を実行して、`math.ll` を 1 回の実行の出力にする。
+   - `math.ll` の確認: `cargo nextest run --locked --test math` と `node tests/math.mjs target/release/tsuzuri`（重い。Node 24）。
+   - `math.ll` の metadata の最大番号が変わると `FIRST_METADATA` がずれる。テストに番号を直接書いた検査は見つからなかった（`rg '"!6[0-9]{2}' tests/*.rs`）が、`cargo nextest run --locked --workspace` で確かめる。
+6. **文書を直す。** 次の 4 か所を、手順 1 の版と `--check` を使う手順に書き換え、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直す。
+   - `_features/GUIDE.md:121-125`
+   - `docs/architecture/06-verification-and-roadmap.md:78-83`・`:111-112`
+   - `src/runtime/musl/README.md:14-16`
+   - `_features/GUIDE-LITE.md:94`（§7 の生成物の項。版は `generate.py` の定数、確認は `--check`）
+
+   Tsuzuri-Reference には生成スクリプトと `numeric.ll` に触れるページがない（`grep -rln 'generate\.py\|numeric\.ll\|generate_math' docs/` が空）ので、変えない。
+
+## 受け入れ条件
+
+- [ ] clang 22.1.8（Homebrew の llvm@22）で `python3 -I src/runtime/generate.py` を実行した後、`git diff --exit-code -- src/runtime/numeric.ll src/runtime/numeric_tables.h` が 0 で終わる。
+- [ ] 続けて clang・llvm-link 22.1.8 で `python3 -I src/runtime/generate_math.py` を実行した後、`git diff --exit-code -- src/runtime/math.ll` が 0 で終わる。
+- [ ] 22.1.8 以外の clang（llvm@21・`/usr/bin/clang`・clang 23.1.1）では、どちらのスクリプトも 0 以外で終わり、期待する版と見つけた版を表示し、`git status --short src/runtime` が空のままである。
+- [ ] `--allow-clang-mismatch` を付けると、警告を出して書き出す。
+- [ ] `--check` は、一致なら 0、1 バイトでも違えば 1 で終わり、ファイルを書かない（作業用のコピーで 1 行を変えて確かめる）。
+- [ ] `numeric.ll` と `math.ll` の ident が `clang version 22.1.8` の 1 種類だけになる（`grep -h 'clang version' src/runtime/numeric.ll src/runtime/math.ll | sort -u`）。
+- [ ] 作り直した `numeric.ll` と `math.ll` を続けた IR（`math.ll` の `declare` のうち `numeric.ll` にある名前を除く。「再現」の `llvm-as` の手順）を、LLVM 21 と 22 の `llvm-as` が受理する。
+- [ ] 作り直した `math.ll` で、`cargo nextest run --locked --test math`、`node tests/math.mjs target/release/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
+- [ ] 手順 6 の 4 か所が同じ版と手順を書き、`node scripts/gen-docs.mjs --check` が通る。
+
+## 対象外
+
+- CI で `--check` を実行すること（CI の LLVM は 21 だけで、clang 22.1.8 を入れる手順と時間の見積もりが別に要る）。
+- 生成に使う clang の版を上げること（LLVM 23 への移行には、`target_mem: none` などの正規化の追加が要る）。
+- コンパイラがプログラムのビルドに使う LLVM の版（`TSUZURI_CLANG`、同梱のツールチェーンの 21.1.8）。
+- `generate_heap.py`（同じく `TSUZURI_CLANG` を版の検査なしで使う。出力は metadata を持たない。再現するかは確かめていない）と、clang を使わない `generate_checksum.py`・`generate_utf.py`。
+- `numeric.c`・`math.c`・`math_ext.c` の内容と、数値・数学の経路の性能。
+
+## 落とし穴
+
+- `python3 -I` では、スクリプトのディレクトリが `sys.path` に入らない。2 つのスクリプトで共有する Python のモジュールを置いても `import` できない（作業用の 2 ファイルで `ModuleNotFoundError` を確かめた）。定数は各スクリプトに置き、手順 1 の ident の照合で揃える。
+- Apple clang の版の番号は LLVM の版ではなく、Xcode の更新で変わる（コミットされた `math.ll` は `clang-2100.3.34.2`、この機械の `/usr/bin/clang` は `clang-2100.4.1.1`）。Apple clang 21.0.0 の出力は LLVM 21.1.8 の出力とも違う（`diff` 52,111 行と 49,731 行）。
+- `math.ll` の番号は `numeric.ll` の最大番号で決まる。`numeric.ll` だけを作り直して `math.ll` を作り直さないと、`Math` を使うプログラムのモジュールで metadata の番号が重なる（「再現」の `llvm-as` の結果）。必ず `generate.py`、`generate_math.py` の順に実行する。
+- `docs/architecture/05-llvm-wasm-and-abi.md:65` は、生成する IR の形を「LLVM 17〜22+ で共通に受理される形式」と書く。手順 5 で `math.ll` を作り直すと、Apple clang の出力の部分（NC01 より前の 5,653 行。`git show 42bf607b^:src/runtime/math.ll | wc -l`）が clang 22.1.8 の出力に変わる。コミットされた組は LLVM 21・22 の `llvm-as` が受理した（「再現」）が、作り直した `math.ll` を LLVM 17〜20 が受理するかは確かめていない（手元に LLVM 17〜20 がない）。古い LLVM を対応範囲に残すなら、その `llvm-as` でも受理を確かめる。
+- CI と手元のビルドで `TSUZURI_CLANG` を LLVM 21 にしていると、手順 2 の後は生成スクリプトが拒否する。生成のときだけ、コマンドの前で `TSUZURI_CLANG` を 22.1.8 の clang にする。
+
+## 決定事項（起票時、委任で決定）
+
+- **D1（固定する clang の版）**: 22.1.8 とする（直し方 1 の既定案）。理由: コミットされた `numeric.ll` がすでに 22.1.8 の出力で、正規化を直せば、ident を除いてバイト単位で再現する。CI と同梱のツールチェーンの 21.1.8 に揃える案は、`numeric.ll` の 49,731 行を書き換え、数値の全 suite のやり直しが要る。
+- **D2（`math.ll` の作り直し）**: このチケットに含める（直し方 5）。理由: `math.ll` は 2 つの clang の出力が混ざっており、版を固定しても、今のままでは再現しない。作り直しは手順 1〜4 と別のコミットにして、差分を読みやすくする。

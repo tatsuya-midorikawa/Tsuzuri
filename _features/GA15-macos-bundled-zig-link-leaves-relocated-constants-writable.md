@@ -1,0 +1,195 @@
+# GA15: 同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GA15 |
+| 優先度 | P2（セキュリティの多層防御の欠け。VSIX の同梱ツールチェーンは、macOS で Xcode なしに使う主な配布である。調べた 10 本のうち 6 本（`IO.puts` だけの hello を含む）に記述子があり、記述子は関数ポインタ（`apply`・`clone`・`drop`）を持つ。Apple ld でリンクすると fixup の後に読み取り専用になるが、同梱ツールチェーンでは書き込めるまま残る。これだけで悪用できる欠陥ではない） |
+| 規模 | M（Mach-O のときだけ再配置の要る定数にセクションを付けるコード生成（`@tz.desc.*` ほか 2 種）と、それを読む IR の処理の確認と単体テスト、C ランタイムの定数のポインタの表（4 ファイル）、`tests/macos_hardening.mjs` と同梱ツールチェーンの検査、文書） |
+| 依存 | – |
+| 後続 | – |
+| 関連 | [G14](_completed/G14-toolchain-distribution.md)（同梱ツールチェーン。macOS では zig cc でリンクする）, [M16](_completed/M16-macos-signing-notarization-hardening.md)（macOS のハードニングの記録と `tests/macos_hardening.mjs`）, [M19](_completed/M19-macos-trap-report-os-log.md)（Apple ターゲットの IR だけを書き換える前例 `darwin_report_in_place`）, [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ zig のリンカーが足す `__DATA` のページ。その既定案の同梱 LLD でのリンクは、`__DATA,__const` も `__DATA_CONST` へ移す） |
+| 状態 | todo |
+| 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。同梱ツールチェーンと Apple ld の実行ファイルのセグメントを比べて確認した。HEAD `81f331fe`） |
+| 承認 | 不要（言語の意味は変えない。Mach-O の出力のセクションの配置を Apple ld の結果に揃えるだけで、ELF・COFF・WebAssembly の IR とオブジェクトは変えない） |
+| 主な影響ファイル | `src/llvm.rs`, `src/llvm/constants.rs`, `src/llvm_objc.rs`, `src/llvm_split.rs`, `src/llvm_dedup.rs`, `src/llvm_tzroutine_stack.rs`, `src/runtime/cpu.c`, `src/runtime/tzroutine.c`, `src/runtime/gpu.c`, `src/runtime/gpu-vulkan.c`, `tests/macos_hardening.mjs`, `scripts/toolchain/smoke.mjs`, `docs/language/06-numerics-recursion-abi.md`, Tsuzuri-Reference の `docs/compiler/platforms.md` |
+
+## 現状
+
+### 同梱ツールチェーンのリンクの経路
+
+- `src/driver.rs:8772-8779` の `distribution_root` は、コンパイラの 2 つ上のディレクトリに `manifest.json` があれば配布物とみなす。`src/driver.rs:9167-9186` の `resolve_tool` は、`TSUZURI_CLANG` が未設定なら `<distribution>/bin/tsuzuri-clang` を選ぶ。
+- `tsuzuri-clang` は zig cc を呼ぶ。`scripts/toolchain/clang.rs:21` は `arm64-apple-macosx12.0.0` を zig の `aarch64-macos.12.0` に対応づける。VSIX の macOS のホストは `darwin-arm64` だけである（`.github/workflows/vscode.yml:64`）。
+
+### 書き込めるまま残る定数
+
+- `src/llvm.rs:6237-6251` の `closure_descriptor_definition` は、記述子を `@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.…, ptr {clone}, ptr {drop} }` として出す。セクションは指定しない。
+- Apple ld は、再配置の要る定数の `__DATA,__const` を `__DATA_CONST` へ移す。対照として、C の定数のポインタの表（`static const char *const names[]`）を Apple clang でリンクすると、既定では `(__DATA_CONST,__const)` に、`-Wl,-no_data_const` を付けると `(__DATA,__const)` に置かれた。`__DATA_CONST` はセグメントのフラグ `0x10`（`SG_READ_ONLY`）を持ち、dyld が fixup の後に読み取り専用にする。
+- zig 0.16.0 のリンカーは `__DATA,__const` を書き込める `__DATA`（フラグ `0x0`）に残す。dyld の情報は、Apple ld が `LC_DYLD_CHAINED_FIXUPS`、zig が従来の `LC_DYLD_INFO_ONLY`（`__stub_helper` と `__la_symbol_ptr` による遅延束縛）である。
+- 同じ形の再配置の要る定数は、ほかにも生成する。どれも `private` なので `llvm-nm` には出ず、今回の 10 本では観測していない（確かめていない）。
+  - `src/llvm/constants.rs:175-177` と `:199-201` の `@tz.static.N`（`ptr @tz.static.N.data` を持つ）。
+  - `src/llvm_objc.rs:1495` の `@tz.objc.block.descriptor.N`。
+  - `src/llvm_com.rs:849` の `@tz.com.vtable.*` は Windows の COM 用で、Mach-O には出ない。
+- C ランタイムにも定数のポインタの表がある。
+  - `src/runtime/cpu.c:170` の `names`。`-O0` の実行ファイルで `_tz_cpu_forced_level.names` として観測した。
+  - `src/runtime/tzroutine.c:3692` の `messages`。
+  - `src/runtime/gpu.c:166`・`:168`・`:890`。
+  - `src/runtime/gpu-vulkan.c:958`・`:960`・`:995`・`:1971`・`:2444`。
+  - `cpu.c` 以外の表が、それぞれのプログラムでリンクされるかは確かめていない。
+
+### 再現（2026-12-14）
+
+環境: MacBookPro18,2（Apple M1 Max）、macOS 27.2.1。ほかのセッションと共有している機械で、`uptime` の load average は 17〜54 だった（時間の比較はしていない）。
+
+- 同梱の構成: `vsc/toolchain` を使った（2026-12-14 17:41 に作られ、`target/toolchain`（2026-10-11）より新しい）。zig 0.16.0、`manifest.json` の `compiler` は `tsuzuri 2026.12.14+stable.1`。
+- 開発の構成: Apple clang 21.0.0（clang-2100.4.1.1）と Apple ld（ld-27106.1）。
+- コンパイラ: どちらの構成も `target/release/tsuzuri` を使った（sha256 `5c1df84c…`。`vsc/toolchain/bin/tsuzuri` と同じ）。
+- 作業場所: `/private/tmp/claude-501/s/270524618740/scratchpad/tickets/GA15/`（`build.sh`・`inventory.sh`・`segs.sh`）。
+
+```sh
+S=<作業場所>; REPO=<Tsuzuri のチェックアウト>
+D=$S/dist; T=$REPO/vsc/toolchain; mkdir -p $D/bin; cp $REPO/target/release/tsuzuri $D/bin/tsuzuri
+for f in $(ls $T/bin); do [ "$f" != tsuzuri ] && ln -sf $T/bin/$f $D/bin/$f; done
+for f in zig lib licenses share manifest.json; do ln -sf $T/$f $D/$f; done
+unset MACOSX_DEPLOYMENT_TARGET TSUZURI_CLANG
+TSUZURI_CACHE_DIR=$S/cache-bundle $D/bin/tsuzuri build $S/src/io -O3 -o $S/out/bundle-io-O3          # 同梱（zig）
+TSUZURI_CACHE_DIR=$S/cache-dev $REPO/target/release/tsuzuri build $S/src/io -O3 -o $S/out/dev-io-O3  # 開発（Apple ld）
+otool -l $S/out/bundle-io-O3; llvm-objdump --section-headers $S/out/bundle-io-O3; llvm-nm -m $S/out/bundle-io-O3
+```
+
+`src/io` は `examples/io/Main.tz` の写しである。同じ手順で次の 10 本を作った。
+
+- hello（`IO.puts "hello"` だけ）、`examples/io`、`examples/currying`、定数の配列とレコードを持つプログラム: `-O0`・`-O3`。
+- `examples/computations`・`control`・`functional`・`point`・`tzroutines`: `-O3`。
+- 書き込みの検査（下記）: `-O3`。
+
+`examples/io` の `-O3` の結果（`otool -l`、`llvm-nm -m`、`vmmap`）:
+
+| 構成 | 記述子 4 個（`_tz.desc.Result.get.$mono.1.0` ほか）の場所 | そのセグメントのフラグ | dyld の情報 | 実行中の保護（`vmmap`） |
+| --- | --- | --- | --- | --- |
+| 同梱（zig） | `(__DATA,__const)`、0x78 バイト | `__DATA`: `0x0` | `LC_DYLD_INFO_ONLY` | `__DATA` は `rw-/rw-`（`__DATA_CONST` は `__got` だけで `r--/rw-`） |
+| 開発（Apple ld） | `(__DATA_CONST,__const)`、0x78 バイト | `__DATA_CONST`: `0x10` | `LC_DYLD_CHAINED_FIXUPS` | `__DATA_CONST` は `r--/rw-` |
+
+ほかのプログラムも同じだった。
+
+- 同梱の構成では、記述子のある 6 本のどれでも、記述子が `(__DATA,__const)` にあった。
+  - `__DATA,__const` の大きさ: hello `-O0` 0x48、`examples/io` `-O0` 0xc0（記述子 6 個と `_tz_cpu_forced_level.names`）、`examples/currying` `-O0` 0x78、`examples/functional` `-O3` 0x98、定数のプログラム `-O3` 0x58。
+  - 開発の構成では、同じ大きさの `__DATA_CONST,__const` に置かれた。
+- `examples/computations`・`control`・`point`・`tzroutines` の `-O3` には記述子がなかった。
+
+実行中に書き込めることも確かめた。
+
+- 検査の仕方: `examples/currying` と同じ本体の最後で、`--link` した C の関数 `ga15_probe`（`src/wtest/probe.c`）を呼んだ。この関数は、`getsectiondata(_dyld_get_image_header(0), seg, "__const", …)` の先頭の 1 語を同じ値で書き戻す。
+- 同梱: `__DATA,__const at 0x1047f8050 size 56: writing...`、`__DATA,__const WRITABLE (write succeeded)`、終了コード 0。
+- 開発: `__DATA_CONST,__const at 0x1006b8000 size 56: writing...` の後、終了コード 138（SIGBUS）。
+
+同梱の構成で書き込めるまま残るもの（`llvm-nm -m`、`otool -l`）:
+
+| 内容 | 同梱（zig） | 開発（Apple ld） |
+| --- | --- | --- |
+| クロージャの記述子 `_tz.desc.*` | `__DATA,__const` | `__DATA_CONST,__const` |
+| C ランタイムの `names`（`src/runtime/cpu.c:170`。`-O0` で観測） | `__DATA,__const` | `__DATA_CONST,__const` |
+| 遅延束縛の import のポインタ | `__DATA,__la_symbol_ptr`（hello `-O0` 0x38、`examples/io` 0xc0、`examples/tzroutines` `-O3` 0x200） | なし（import はすべて `__DATA_CONST,__got`） |
+| `___dso_handle`・`dyld_private` | `__DATA,__data` | なし |
+| 書き換える前提の変数（`_tsuzuri_trap_hooks`・`_tsuzuri_blocking_enter_hook`・`_tz_cpu_forced_cache` など） | `__DATA,__data` | `__DATA,__data`（同じ） |
+
+### zig のリンカーの選択肢
+
+- `zig cc -target aarch64-macos.12.0` に Apple ld の同等の指定を渡すと、どれも `error: unsupported linker arg: …` で止まった。
+  - `-Wl,-rename_section,__DATA,__const,__DATA_CONST,__const`
+  - `-Wl,-fixup_chains`
+  - `-Wl,-data_const`
+- zig の実行ファイルの `strings` に `-no_lazy_binding` はなく、`-segprot`・`-sectcreate`・`-bind_at_load`・`-read_only_relocs` はある。`-segprot` で `__DATA` を読み取り専用にすると、書き換える変数も読み取り専用になる。
+- 一方、zig は `__DATA_CONST` という名前のセクションを `__DATA_CONST`（`SG_READ_ONLY`）に置く。zig 自身の `__DATA_CONST,__got` もそこにある。
+- IR で確かめた（`$S/irfix/`）。
+  - `d.ll` は、同じ記述子の形の定数を 2 つ持つ。`@fixed` には `section "__DATA_CONST,__const"` を付け、`@plain` には付けない。
+  - Homebrew clang 23.1.1 で `-c` した。モジュールの triple は `arm64-apple-macosx27.2.0` に上書きされた（警告）。それを `zig cc -target aarch64-macos.12.0` でリンクした。
+  - 結果: `_fixed` は `(__DATA_CONST,__const)`、`_plain` は `(__DATA,__const)` に置かれた。上の検査の関数では、`__DATA,__const` は書き込めた。`__DATA_CONST,__const` への書き込みは終了コード 138（SIGBUS）になった。
+  - 調査の前段では、C の `__attribute__((section("__DATA_CONST,__const")))` も試した。Apple ld・`ld64.lld`・zig のどれでも `__DATA_CONST,__const` に置かれ、書き込みは SIGBUS になった（今回は `llvm-nm -m` で配置だけを見直した）。
+  - レビューで zig について C で再現した。関数ポインタ 2 つの定数の表を、`section("__DATA_CONST,__const")` を付けたもの（`fixed`）と付けないもの（`plain`）の 2 つ持つ C のプログラムを `zig cc -target aarch64-macos.12.0 -O2` でリンクした。`_fixed` は `(__DATA_CONST,__const)`（フラグ `0x10`）、`_plain` は `(__DATA,__const)` に置かれた。先頭の 1 語を同じ値で書き戻すと、`plain` は成功して終了コード 0、`fixed` は終了コード 138（SIGBUS）だった。
+- 同梱の LLD（`vsc/toolchain/bin/wasm-ld -flavor darwin`、`Homebrew LLD 23.1.1`）は、移す。定数のポインタの表を持つ C のオブジェクト（`zig cc -c`）を、`-arch arm64 -platform_version macos 12.0 12.0 -syslibroot <zig>/lib/libc/darwin -lSystem` でリンクした。
+  - `-fixup_chains` なし: 表は `(__DATA_CONST,__const)` に置かれた。`LC_DYLD_INFO_ONLY` で、`__DATA,__la_symbol_ptr` と `__DATA,__data` は残った（50,272 B）。
+  - `-fixup_chains` あり: 表は `(__DATA_CONST,__const)` に置かれ、`LC_DYLD_CHAINED_FIXUPS` で、`__DATA` のセグメントがなかった（33,776 B）。
+  - 同じ C を `zig cc` でリンクすると、表は `(__DATA,__const)` だった（50,136 B）。
+  - 同梱の LLD で最終リンクする案は [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C である。
+
+### 検査と文書
+
+- `tests/macos_hardening.mjs:73-83` の `violations` が調べるのは、PIE、実行できるスタック、W+X のセグメント（`:79`）、JIT である。再配置の要る定数が書き込めるセグメントにあるかは調べない。
+- CI は、`.github/workflows/targets.yml:189-194` でこの検査を実行する。このとき `TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"` と `target/release/tsuzuri` を使うので、リンカーは Apple ld であり、同梱の構成は調べない。
+- 同梱の構成を CI で動かすのは `scripts/toolchain/smoke.mjs`（`vscode.yml:214`）だが、セグメントは調べない（`otool`・`__DATA` を含まない）。
+- Tsuzuri-Reference の `docs/compiler/platforms.md:106-119` の表と、このリポジトリの `docs/language/06-numerics-recursion-abi.md:634`（`docs/language.md` の章の原稿）は、Apple ld の構成だけを記録している（「Apple ld の既定で成り立ちます」「Apple ld … で確認」）。
+  - 表の W+X の行（`:114`）は、`__DATA_CONST`・`__DATA` を `rw-` と書く。これはファイルの中の `maxprot`・`initprot` の値である。
+  - fixup の後の読み取り専用化と、同梱の構成には触れていない。
+
+## 原因
+
+- Apple ld は `__DATA,__const` を `__DATA_CONST`（`SG_READ_ONLY`）へ移すが、zig 0.16.0 の Mach-O のリンカーは移さず、移すための指定も受け付けない。
+- Tsuzuri のコード生成と C ランタイムは、記述子とポインタの表を既定の `__DATA,__const` に置く前提で、Apple ld が移すことに頼っている。
+
+## 直し方
+
+1. コード生成（既定案）: Mach-O のターゲットでだけ、初期値にポインタを含む定数に `section "__DATA_CONST,__const"` を付ける。
+   - 対象: `@tz.desc.*`（`src/llvm.rs:6249`）、ポインタを持つ `@tz.static.N` と入れ子の `sub.K`（`src/llvm/constants.rs`）、`@tz.objc.block.descriptor.N`（`src/llvm_objc.rs:1495`）。
+   - 理由:
+     - Apple ld の構成では、最終的な配置が今と同じである。
+     - zig も従う（上の IR の実験）。
+     - ELF・COFF・WebAssembly の IR は変わらない。
+     - 生成のときに付けるので、`--emit llvm`・`--emit object`・実行ファイルで同じ IR になる。
+   - 代案 A: M19 の `darwin_report_in_place`（`src/driver.rs:4715`）と同じ場所で、Mach-O の IR のテキストを書き換える。変更は 1 か所で済むが、M19 の処理は実行ファイルの IR だけが対象なので、`--emit object` の出力と食い違う。
+   - 代案 B: 同梱ツールチェーンの macOS の最終リンクを同梱の LLD に替える（[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C）。C のプログラムでは、LLD は `__DATA,__const` を `__DATA_CONST` へ移し、`-fixup_chains` を付ければ `__la_symbol_ptr` もなくなった（「現状」）。ただし、`zig cc` が暗黙に足しているものの扱いなど、GA16 の落とし穴の確認が済むまで採れるかは決まらない。
+   - 既定案を代案 B に任せない理由: GA16 は P3 で、その既定案 C は確認の結果次第で採らないことがある（GA16 の「進め方」2）。明示したセクションは Apple ld・zig・LLD のどれでも守られるので（「現状」）、コード生成で付ければリンカーの既定に頼らない。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
+2. IR を読む処理が、`, section "…"` の付いた記述子の行をこれまでと同じに扱うことを確かめ、Mach-O の形の単体テストを足す。
+   - 対象: `src/llvm_tzroutine_stack.rs:522`（`parse_closure_descs`。`@tz.desc.` で始まる行）、`src/llvm_split.rs`（`GlobalForm::Copyable` の判定。`:3000` の検査）、`src/llvm_dedup.rs`（記述子の重複の除去。`:716`・`:935` の検査）。
+   - コードを読んだ限りでは、変更は要らない見込みである（確かめていない）。`parse_closure_descs` は `%tz.closure.desc {` から最初の `}` までを読む（`:532`・`:535`）。`src/llvm_split.rs:736-761` の `GlobalForm` は、リンケージ・`constant`・`unnamed_addr`・`thread_local` だけで決まる。ObjC のコード生成は、すでに `section` 付きのグローバルを出している（`src/llvm_objc.rs:1526`・`:1545`・`:1599`）。
+   - `src/llvm_tzroutine_stack.rs:1134` は記述子の定義ではなく、`ptr @tz.desc.…` という使用を読むので、セクションの影響を受けない。
+3. C ランタイム（既定案）: 短い固定の文字列の表は、ポインタの表から 2 次元の `char` の配列へ変える。
+   - 対象: `cpu.c:170` の `names`。`tzroutine.c:3692` の `messages` も、できれば同じにする。
+   - 理由: 再配置が要らなくなるので、どのリンカーと OS でも読み取り専用の `__TEXT,__const` に置かれ、ターゲットごとの分岐が要らない。
+   - `NULL` で終わるライブラリ名の一覧（`gpu.c`・`gpu-vulkan.c`）は、`__APPLE__` のときだけ `__attribute__((section("__DATA_CONST,__const")))` に展開するマクロで印を付ける。
+   - 変更の後は `sh scripts/check-runtime-includes.sh` を実行する。
+4. 検査: `tests/macos_hardening.mjs` の `violations` に「書き込めるセグメントの定数」を足す。
+   - 違反: `__const` という名前のセクションを持つセグメントが `SG_READ_ONLY`（`flags & 0x10`）を持たないこと。たとえば `__DATA,__const`。
+   - 対照: 定数のポインタの表を持つ C を `clang … -Wl,-no_data_const` でリンクすると、ちょうどこの違反だけが出ることを確かめる。
+   - 今回の `ga15_probe` と同じ書き込みの検査（`__DATA_CONST,__const` の先頭の 1 語を同じ値で書き戻すと、シグナルで終わる）も足す。
+   - 同梱の構成の検査（既定案）: `scripts/toolchain/smoke.mjs` が `darwin-arm64` で hello とクロージャを作るプログラムをビルドし、同じ判定を行う。判定の関数は 2 つの検査で共有する。理由: `macos_hardening.mjs` の CI の手順は Apple ld を使うので、同梱の構成は `vscode.yml` の検査でしか通らない。
+5. 文書: このリポジトリの `docs/language/06-numerics-recursion-abi.md`（`docs/language.md` の章の原稿。`node scripts/gen-docs.mjs` で `docs/language.md` を作り直す）と、Tsuzuri-Reference の `docs/compiler/platforms.md` の表に、次のことを書く。
+   - 再配置の要る定数（クロージャの記述子など）は、どちらの構成でも `__DATA_CONST`（`SG_READ_ONLY`、fixup の後は読み取り専用）に置かれる。
+   - 表が同梱ツールチェーンの構成も対象にすること。
+   - 同梱の構成では、遅延束縛の import のポインタ（`__DATA,__la_symbol_ptr`）が書き込めるまま残ること（下の「対象外」。既知の制約として書く）。
+
+## 受け入れ条件
+
+- [ ] 同梱ツールチェーン（zig）で、hello（`IO.puts`）、`examples/io`、`examples/currying` を `-O0`・`-O3` でビルドすると、次がすべて成り立つ。
+  - `llvm-nm -m` に `(__DATA,__const)` の行がない。
+  - `_tz.desc.*` が `(__DATA_CONST,__const)` にある。
+  - `otool -l` の `__DATA_CONST` が `flags 0x00000010` を持つ。
+  - `cpu.c` の `names` が書き込めるセグメントにない。
+- [ ] Apple ld の構成では、同じプログラムの配置が変わらない。ELF・COFF・WebAssembly のターゲットの `--emit llvm` の出力は、変更の前とバイト単位で同じである。
+- [ ] `__DATA_CONST,__const` の先頭の 1 語を書き戻す検査が、どちらの構成でもシグナル（この機械では SIGBUS）で終わる。
+- [ ] `tests/macos_hardening.mjs` が書き込めるセグメントの定数を違反として報告し、`-Wl,-no_data_const` の対照がちょうどその違反で失敗する。
+- [ ] 同梱の構成の検査が CI（`vscode.yml` の `darwin-arm64`）で通る。
+- [ ] このリポジトリの `docs/language/06-numerics-recursion-abi.md` と Tsuzuri-Reference の `docs/compiler/platforms.md` を更新し、`node scripts/gen-docs.mjs --check` が通る。
+
+## 対象外
+
+- 同梱の構成の `__DATA,__la_symbol_ptr`（遅延束縛）と `__DATA,__data` の `___dso_handle`・`dyld_private`。zig の従来の dyld の情報によるリンクの形で、直すにはリンカーを替える必要がある（「直し方」の代案 B。GA16 で扱う）。
+- 書き換える前提の変数（`_tsuzuri_trap_hooks` など）。どちらの構成でも `__DATA,__data` にある。
+- サイズを減らすために、書き換える変数や表を定数にして `__DATA_CONST` へ移すことと、ランタイムを変えて `__DATA` のページをなくすこと。このチケットは、すでに定数で、Apple ld なら `__DATA_CONST` に入るものだけを扱う。
+- Linux の ELF の RELRO と Windows のハードニング（Tsuzuri-Reference の表も対象外としている）。
+- 同梱ツールチェーンのリンカーや zig の版を替えること（リンカーは GA16 で扱う）。
+
+## 落とし穴
+
+- 対象は再配置の要る定数だけである。`@tz.literal.*` や `@tz.static.N.data` のようにポインタを含まない定数は、今の `__TEXT,__const`・`__cstring` に残す。付けすぎると、読み取り専用の `__TEXT` から外れる。
+- Mach-O の `segment,section` の形のセクション名を、ELF・COFF・WebAssembly のターゲットに出さない。共有するコード生成の分岐を、`--target` ごとの IR の比較で確かめる。
+- 記述子の重複の除去（`src/llvm_dedup.rs`）は、セクションの付いた行どうしを同じものとして扱う必要がある。分割（`src/llvm_split.rs`）と tzroutine のスタックの解析（`src/llvm_tzroutine_stack.rs`）は、行の先頭や形で記述子を見分ける。
+- 明示したセクションを持つ定数を LLVM が統合するかどうかと、`__DATA_CONST,__const` の大きさが今の Apple ld の構成と同じになるかは確かめていない。変更の前後で大きさを比べる。
+- 従来の dyld の情報（`LC_DYLD_INFO_ONLY`）の実行ファイルで dyld が `__DATA_CONST` を読み取り専用にすることは、macOS 27.2.1 で確かめた（zig 自身の `__got` もこれに頼っている）。CI の `macos-15` で確かめる。同梱のデプロイメントターゲットの macOS 12 では確かめていない。
+- 書き込みの検査が受けるシグナルは、この機械では SIGBUS（終了コード 138）だった。ほかの版の macOS で SIGSEGV になるかは確かめていないので、どちらも受け入れる。書き込む値は元の値にする。
+- `tests/macos_hardening.mjs` の CI の手順は `TSUZURI_CLANG` に Homebrew の clang を与えるが、リンカーは Apple ld である。この検査を足しただけでは、同梱の構成の退行は見つからない。
+- `-Wl,-segprot,__DATA,r,r` は直し方にならない。書き換える変数も読み取り専用になる。
+
+## 決定事項（起票時、委任で決定）
+
+- **D1（GA16 との関係）**: [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C（同梱の LLD での最終リンク）でも、同梱構成の置き場所は Apple ld と同じになる。それでもこのチケットは GA16 を待たず、コード生成で明示的にセクションを付ける案を既定案とする。理由: 書き込めないことはセキュリティの性質なので、どのリンカーを使うかに頼らない。GA16 は P3 で、既定案 C は確認の結果次第で採らないことがある。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
+- **D2（優先度）**: P2 とする。理由: 単独で悪用できる欠陥ではない。しかし、関数ポインタを持つ定数が、主な配布である VSIX の構成でだけ、実行中ずっと書き込める。Apple ld の構成では読み取り専用になるので、構成によって守りが変わる。

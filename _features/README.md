@@ -449,6 +449,12 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA11 | [`tests/os.mjs` の WASI `timing` 検査が Linux CI で 50 ms 未満の早期起床により不安定に失敗する](_completed/GA11-os-wasi-timing-sleep-early-wakeup-flake.md) | P3 | S | – | done（2026-12-13。`src/runtime/os-wasi.c` の `tsuzuri_os_sleep` で開始時の単調クロックを記録し残余ナノ秒で `poll_oneoff` を再試行するループを導入、`EINTR`・早期起床の決定論的回帰テストを `tests/os.mjs` に追加） |
 | GA12 | [Windows CI で `kg::concurrent_publish_stress_preserves_valid_graph` が並行読取中の `rename` 拒否（`os error 5`）で断続的に失敗する](_completed/GA12-kg-windows-concurrent-publish-rename-access-denied.md) | P3 | S | – | done（2026-12-13。`src/kg/write.rs` の `rename_with_retry` は、Windows で `ERROR_ACCESS_DENIED`（5）と `ERROR_SHARING_VIOLATION`（32）を 2 ms から倍々に最大 25 ms の間隔で最長 2 秒（`RENAME_RETRY_LIMIT`）再試行する。手元の Windows 11 での反復実行の失敗は 30 回中 24 回・同時 8 プロセスで 40 回中 40 回から 0 回になった。開いたままのハンドルに対して有界時間で `E2001` を返す回帰テストを追加。見つけた既存の不具合は GA13） |
 | GA13 | [知識グラフのステージング置換が `next → output` の失敗で試行をやり直した後に失敗すると、退避した公開中のグラフを戻さずに削除する](_completed/GA13-kg-staged-publish-drops-previous-graph-after-failed-attempts.md) | P3 | S | – | done（2026-12-13。`publish_staged` は、`next → output` の失敗で次の試行を始める前に、その試行で退避した公開中の知識グラフを `output` へ復元する。試行が尽きたときも後の試行で失敗したときも公開中の知識グラフが残り、別のプロセスが置いた知識グラフは上書きしない。`next → output` の `rename` を単体テストで失敗させるフック（`SWAP_HOOK`）と回帰テスト 3 件を追加） |
+| GA14 | [ベンチマーク文書が `--no-cache` のビルド時間を「初回」「コールド」と示し、`docs/benchmarks.md` の手書きのビルド比較表が `benchmarks/results.md` と食い違う](GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) | P2 | S | – | todo |
+| GA15 | [同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | P2 | M | – | todo |
+| GA16 | [macOS の同梱ツールチェーン（VSIX）で作る実行ファイルが、zig のリンカーのために 16 KiB の `__DATA` ページを余分に持ち、PM17 のサイズ削減が届かない](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | P3 | M | – | todo |
+| GA17 | [macOS で xcrun のシム `/usr/bin/clang` のツール識別のメモがシムの stat だけで引かれ、`xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても古い識別でキャッシュを再利用する](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | P2 | S | – | todo |
+| GA18 | [キャッシュの保存中にプロセスが終わると `.lock-<key>` が残り、そのキーは少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | P3 | S | – | todo |
+| GA19 | [`src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる](GA19-runtime-ir-generator-clang-version-not-pinned.md) | P3 | M | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1644,4 +1650,34 @@ graph LR
   KS05 --> KS06
 ```
 
+## 追加チケット（2026-12-14。リリースビルド時間とバイナリサイズの調査で見つけた既存の問題）
 
+`benchmarks/results.md` のリリースビルド時間とバイナリサイズを C・C++・Go に近づける改善案を調べる中で、改善案とは別に、`main` にすでにある問題を 6 つ見つけました。利用者の指示「調査中に見つかった既存の問題について、`_features/` に修正のためのチケットを作成して」に基づき、HEAD `81f331fe` で再現してから起票しました。各チケットの事実・再現・書式は、起票した担当とは別の担当が確かめ直しています。どれも言語の意味を変えず、承認は要りません。再現の手順と結果、原因のコード参照は各チケットの「現状」にあります。
+
+| チケット | 種別 | 概要 |
+| --- | --- | --- |
+| [GA14](GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) | 文書 | `docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` が、`--no-cache`（ランタイムをモジュールに埋め込む、既定でない経路）で測った Tsuzuri のビルド時間を「初回」「コールド」と表示している。既定の経路を空の cache から始めるビルドは、手元の計測でこの値の約 1.7〜2.1 倍（`-O0`）、約 1.5 倍（`-O3`）かかった。`docs/benchmarks.md` の手書きのビルド比較表は、`results.md` と値が食い違う。名前と計測条件の注記を直し、手書きの表を `results.md` へのリンクに置き換える |
+| [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | セキュリティ（多層防御） | VSIX の同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルでは、関数ポインタを持つクロージャの記述子 `_tz.desc.*` と C ランタイムのポインタの表が、実行中ずっと書き込める `__DATA,__const` に残る。Apple ld でリンクすると、fixup の後に読み取り専用になる `__DATA_CONST` に入り、書き込むと SIGBUS になる。Mach-O のときだけ、再配置の要る定数に `section "__DATA_CONST,__const"` を付け、同梱構成も検査する |
+| [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | 性能（サイズ） | 同梱ツールチェーンの zig 0.16 のリンカーは古い形式の遅延バインドを使い、`__DATA,__data` に `dyld_private` を置く。そのため小さな実行ファイルが開発構成より 16 KiB 大きく（`examples/hello` の `-O3` で 34,776 B に対し 51,368 B）、PM17 のサイズ削減が VSIX の利用者に届いていない。同梱構成のサイズ計測を足し、Mach-O の最終リンクを同梱の LLD（`-fixup_chains`）へ切り替える |
+| [GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | 不具合（キャッシュの正しさ） | macOS の xcrun のシム `/usr/bin/clang` のツール識別のメモ（PB18）は、シムの stat だけを署名にする。そのため `xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても、古い識別のままビルド・ランタイム・codegen unit のキャッシュを再利用する。xcrun の選択の入力をメモの署名に加え、実体を `xcrun --find` で確かめ直し、`TOOLCHAINS` は設定されたときだけキーに入れる |
+| [GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | 不具合（性能の劣化） | キャッシュの保存中に Ctrl-C や SIGKILL でプロセスが終わると `.lock-<key>` が残り、そのキーは警告なしに少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される。10 分より古いロックを取り除いて保存を 1 回やり直し、`evict` でも消す |
+| [GA19](GA19-runtime-ir-generator-clang-version-not-pinned.md) | 再現性 | ランタイム IR の生成スクリプト（`generate.py`・`generate_math.py`）は clang の版を固定も検査もしない。文書の手順（Apple Clang 21）どおりに作り直すと、本来の変更と無関係な数万行の差分が出る。コミット済みの `math.ll` には、2 つの clang の出力が混ざっている。版を 22.1.8 に固定して検査し、出力を正規化し、`--check` を足して、`math.ll` を一度作り直す |
+
+### 進め方
+
+- 6 件は互いに依存せず、どれから着手してもよい。優先度は、GA14・GA15・GA17 が P2、GA16・GA18・GA19 が P3 です。
+- GA15 と GA16 は、どちらも同梱ツールチェーンの macOS のリンクに関わります。GA16 の既定案（同梱の LLD での最終リンク）は GA15 の置き場所も Apple ld と同じにしますが、GA15 はリンカーに頼らずコード生成で直すので、GA16 を待ちません（GA15 の D1）。
+- GA17 と GA18 は、どちらも `src/cache.rs` を変えます。同じバッチトレインに入れる場合は、同じレーンで順に進めます。
+- GA14 は `docs/benchmarks.md`（共有の合成ホットスポット）を変えます。バッチトレインの並列のレーンでは編集せず、統合したブランチか単独の PR で直します（G70）。
+- GA19 の `math.ll` の作り直しは、版の固定と検査とは別のコミットにします（GA19 の D2）。
+
+### 委任で決定したこと（2026-12-14）
+
+起票の際に選んだ既定案は、理由とともに各チケットの「決定事項」に書きました。
+
+- GA14 の D1・D2: 手書きの表をリンクに置き換える。既定の経路の初回ビルドの値を計測して載せることは、計測の手順の見直しで扱う。
+- GA15 の D1・D2: GA16 を待たずコード生成で直す。優先度は P2。
+- GA16 の D1〜D3: 同梱の LLD で最終リンクする。計測は `vscode.yml` で走らせる。GA15 とは独立に進める。
+- GA17 の D1・D2: `TOOLCHAINS` は設定されたときだけキーに入れる。キャッシュの形式の番号は上げない。
+- GA18 の D1: ロックの年齢で判定し、閾値は 10 分。
+- GA19 の D1・D2: clang 22.1.8 に固定する。`math.ll` の作り直しを含める。
