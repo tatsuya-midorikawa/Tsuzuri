@@ -1351,15 +1351,15 @@ test \"ga01 lambda block body operators and stage drop\" =
 #[test]
 fn nl01_normalizes_type_name_and_alias_suffixes_to_canonical_short_forms() {
     let input = "\
-let ints = (1i8, 1sbyte, 2i8u, 2ubyte, 2byte, 3i16, 4i16u, 5i32, 6i32u, 7i64, 8i64u, 9i128, 9iq, 10i128u, 11I)
+let ints = (1i8, 1sbyte, 0x7Fsbyte, 2i8u, 2ubyte, 2byte, 0xFFubyte, 0xFFbyte, 3i16, 4i16u, 5i32, 6i32u, 7i64, 8i64u, 9i128, 9iq, 10i128u, 11I)
 let floats = (1.5f16, 1.5f32, 1.5f64, 1.5f128, 2.5d32, 2.5d64, 2.5d128, 3r64, 4r128)
-let preserved = (0xFFf, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
+let preserved = (0xFFf, 0xFFb, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
 0
 ";
     let expected = "\
-let ints = (1y, 1y, 2uy, 2uy, 2uy, 3s, 4us, 5i, 6u, 7il, 8ul, 9q, 9q, 10uq, 11n)
+let ints = (1y, 1y, 0x7Fy, 2uy, 2uy, 2uy, 0xFFuy, 0xFFuy, 3s, 4us, 5i, 6u, 7il, 8ul, 9q, 9q, 10uq, 11n)
 let floats = (1.5hf, 1.5f, 1.5lf, 1.5qf, 2.5hm, 2.5m, 2.5qm, 3r, 4qr)
-let preserved = (0xFFf, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
+let preserved = (0xFFf, 0xFFb, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50qfx, 'a'B)
 0
 ";
     let once = format_source("Main.tz", input, SourceKind::Code).unwrap();

@@ -1001,8 +1001,9 @@ Tsuzuri の公式コーディング規約は、Linux kernel coding style の設�
    - **公開関数・標準ライブラリ関数の命名 2 大原則**（推奨および標準ライブラリ設計基準）:
      - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`・`stat`・`bsearch` のように短く明快な名称とし、`calculate_total`・`distance_of` のような冗長な説明語を避けます（例: `sum`, `dist`）。
      - **(B) `Module.fn` の意味重複禁止**: モジュール名がすでに表現している概念や対象型名を関数名で繰り返しません（例: `Dir.mkdir` ではなく `Dir.make`、`ByteWriter.write_byte` ではなく `ByteWriter.u8`）。
-5. **型別名・関数規模・コメント・データ構造・属性・戻り値・エディタ設定（Ch.5, 6, 8, 11, 15, 16, 18）**:
+5. **型別名・数値リテラル表記・関数規模・コメント・データ構造・属性・戻り値・エディタ設定（Ch.5, 6, 8, 11, 15, 16, 18）**:
    - 構造を隠蔽するだけの不透明なラッパー的 `type` エイリアスは作成しないことを推奨します（Ch.5。型システム上で区別が必要な場合は単一ケース `union` を使用します）。整数型名は既存の `i8`〜`i128`・`i8u`〜`i128u`（および `byte`／`ubyte`／`sbyte`）を維持します（`u8` 等は引き続きコンパイラが `E1004` で拒否します）。
+   - **数値リテラルのサフィックス 2 段階優先ルール**: ① 宣言の型注釈・関数の仮引数／戻り値型・配列要素型・演算相手などから期待型が確定している箇所では**サフィックス省略を第 1 優先**とします（例: `const LEN_BASE: [i16u] = [3, 4, 5]`、`const LEN_EXTRA: [ubyte] = [0, 1, 2]`、`let price: d64 = 1200`）。② リテラル自身で型を確定させる必要がある箇所では、`10sbyte`・`10byte`・`10ubyte`・`3i16u`・`1200d64` のような型名・別名サフィックスではなく、**全小文字の正準短縮サフィックス**（`10y`（`i8`／`sbyte`）、`10uy`（`i8u`／`byte`／`ubyte`）、`3us`（`i16u`）、`0il`（`i64`）、`1200m`（`d64`）等）を第 2 優先として使用します（`tsuzuri fmt` は型名・別名サフィックスを短縮形へ正規化します）。
    - 関数は単一責務で **1〜2 画面（48 行前後）以内・局所変数 5〜10 個以内** を目安とすることを推奨します（Ch.6）。
    - コメントは関数先頭の `///` に **WHAT / WHY** を簡潔に記述し、関数本体内に **HOW** を説明するコメントを過剰に書かないことを推奨します（Ch.8）。
    - スレッドやスコープを跨ぐ共有所有権は明示的な参照カウント（`Rc`／`Arc`）で行い、排他制御（`Mutex`／`RwMutex`）と役割を分離します（Ch.11。なお、非 `Send`／非 `Sync` の `Rc` を `tzroutine` へ捕捉させる操作はコンパイラが `E1013` で強制拒否します）。
@@ -1159,10 +1160,10 @@ fn scan_kernel hay start =
     while i < hay.length && found < 0 do
         let b = hay[i]
         let hit =
-            if KIND == 1 then b == 0x20ubyte
-            elif KIND == 2 then b >= 0x30ubyte && b <= 0x39ubyte
-            else b != 0ubyte
-        let matched = if STOPS then hit || b >= 0x80ubyte else hit
+            if KIND == 1 then b == 0x20
+            elif KIND == 2 then b >= 0x30 && b <= 0x39
+            else b != 0
+        let matched = if STOPS then hit || b >= 0x80 else hit
         if matched then found = i
         i = i + 1
     found
@@ -1866,7 +1867,7 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104ubyte, 105ubyte])
+    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
     let! text = File.reads "data.txt"
     do! IO.puts (match (outcome, text) with
         | (Result.Ok (Result.Ok _), Result.Ok content) -> content
@@ -3904,7 +3905,7 @@ def sum3 :: [f64; 3] -> f64 = \v -> v[0] + v[1] + v[2]
 
 let point: [f64; 3] = [1.0, 2.0, 3.0]
 let table: [i32u; TABLE_LEN] = FixedArray.init (\i -> i as i32u)
-let padded: [ubyte; (HEADER_LEN + 8)] = FixedArray.init (\_ -> 0ubyte)
+let padded: [ubyte; (HEADER_LEN + 8)] = FixedArray.init (\_ -> 0)
 let total = sum3 point            // point は Copy なのでこの後も使える
 ```
 
@@ -5698,7 +5699,7 @@ let logical = Bits.ushr (-8) 28           // 15
 <!-- rule: NUM-037 -->
 整数リテラルは、通常の 10 進表記（先頭ゼロ `0123` も 8 進数ではなく 10 進数の `123` として扱われます）のほか、`0x` プレフィックスによる 16 進表記、`0b` プレフィックスによる 2 進表記に対応しており、数字と数字の間に区切り文字としてアンダースコア `_` を挿入できます（数字以外の位置の `_` は `E0001`）。
 浮動小数点リテラルは `1.5`、`1e3`、`1.2e-3` などの一般的な表記に対応しています。
-明示的な数値サフィックスはリテラルの型を一意に固定します。Tsuzuri は全小文字の短縮サフィックス（`y`、`uy`、`s`、`us`、`i`、`u`、`il`、`ul`、`q`／別名 `iq`、`uq`、`bigint` の `n`、`hf`、`f`、`lf`、`qf`、`hm`、`m`、`qm`、`r`、`qr`、`fx`／`fx<S>`、`qfx`／`qfx<S>`）を正準形として優先し、フォーマッタ `tsuzuri fmt` は完全型名サフィックスおよび別名を正準短縮サフィックスへ決定的に正規化します。互換性のため完全型名サフィックス（`i8`〜`r128`、`sbyte`・`ubyte`・`byte`、および `bigint` の旧 `I`）も `E0004` なしで共存受理されます（同一トークン・同一生成コードとなり、`0xFFf` のようなサフィックスなし 16 進リテラルや `fx`／`qfx` リテラルの綴りは不変です）。なお、視認性や意味の曖昧さがある旧サフィックス `l`、`L`、`UL`、`F`、`M` は `E0001`（`invalid_numeric_literal`）で拒否されます。
+数値リテラルの記述では、① 型注釈・関数シグネチャ・配列要素型・演算相手などから期待型が確定している場合は**サフィックス省略を第 1 優先**とし（例: `const LEN_BASE: [i16u] = [3, 4, 5]`、`let price: d64 = 1200`、`add 12 24`）、② リテラル自身で型を一意に固定する必要がある場合は**全小文字の短縮サフィックス**（`y`、`uy`、`s`、`us`、`i`、`u`、`il`、`ul`、`q`／別名 `iq`、`uq`、`bigint` の `n`、`hf`、`f`、`lf`、`qf`、`hm`、`m`、`qm`、`r`、`qr`、`fx`／`fx<S>`、`qfx`／`qfx<S>`）を正準形として第 2 優先で使用します。型別名 `sbyte`（`= i8`）や `byte`・`ubyte`（`= i8u`）をサフィックス付きで表現する場合も、`10sbyte` ではなく `10y`、`10byte`・`10ubyte` ではなく `10uy` を優先して使用します。フォーマッタ `tsuzuri fmt` は完全型名サフィックスおよび型別名サフィックス（`10sbyte` → `10y`、`10byte`／`10ubyte`／`0xFFbyte` → `10uy`／`0xFFuy`、`3i16u` → `3us` を含む）を正準短縮サフィックスへ決定的に正規化します。互換性のため完全型名・別名サフィックス（`i8`〜`r128`、`sbyte`・`ubyte`・`byte`、および `bigint` の旧 `I`）も `E0004` なしで共存受理されます（同一トークン・同一生成コードとなり、`0xFFf`・`0xFFb` のようなサフィックスなし 16 進リテラルや `fx`／`qfx` リテラルの綴りは不変です）。なお、視認性や意味の曖昧さがある旧サフィックス `l`、`L`、`UL`、`F`、`M` は `E0001`（`invalid_numeric_literal`）で拒否されます。
 
 | 分類 | 正準短縮サフィックス | 共存する型名・別名サフィックス | 対応する具象型 |
 | --- | --- | --- | --- |

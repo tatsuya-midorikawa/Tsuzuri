@@ -38,6 +38,14 @@ pub(crate) fn numeric_suffix(text: &str) -> &str {
         }
     };
     digits(&mut at);
+    if radix == 16
+        && at > 3
+        && bytes.get(at - 1) == Some(&b'b')
+        && bytes.get(at - 2).is_some_and(u8::is_ascii_hexdigit)
+        && &text[at..] == "yte"
+    {
+        at -= 1;
+    }
     if radix == 10 {
         if bytes.get(at) == Some(&b'.') && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
             at += 1;
@@ -777,7 +785,7 @@ impl Lexer<'_> {
                 self.digits(10)?;
             }
         }
-        let suffix_start = self.position;
+        let mut suffix_start = self.position;
         while self
             .source
             .as_bytes()
@@ -785,6 +793,18 @@ impl Lexer<'_> {
             .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
         {
             self.position += 1;
+        }
+        if radix == 16
+            && suffix_start - start > 3
+            && self.source.as_bytes().get(suffix_start - 1) == Some(&b'b')
+            && self
+                .source
+                .as_bytes()
+                .get(suffix_start - 2)
+                .is_some_and(u8::is_ascii_hexdigit)
+            && &self.source[suffix_start..self.position] == "yte"
+        {
+            suffix_start -= 1;
         }
         let suffix = &self.source[suffix_start..self.position];
         let digits = self.source[start..suffix_start].replace('_', "");
@@ -1743,12 +1763,31 @@ mod tests {
         }
         assert_eq!(lex("12fx19").unwrap_err().code, "E1003");
         assert_eq!(lex("12qfx39").unwrap_err().code, "E1003");
+        assert_eq!(
+            lex("0xFFbyte 0xFFubyte 0x7Fsbyte 0xFFb").unwrap()[0..4]
+                .iter()
+                .map(|t| t.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                TokenKind::Integer("0xFFi8u".into()),
+                TokenKind::Integer("0xFFi8u".into()),
+                TokenKind::Integer("0x7Fi8".into()),
+                TokenKind::Integer("0xFFb".into()),
+            ]
+        );
+        assert_eq!(numeric_suffix("0xFFbyte"), "byte");
+        assert_eq!(numeric_suffix("0xFFubyte"), "ubyte");
+        assert_eq!(numeric_suffix("0x7Fsbyte"), "sbyte");
+        assert_eq!(numeric_suffix("0xFFb"), "");
         for source in [
             "0x10hf",
             "0b1hm",
             "0x10fx",
             "0b10fx",
             "0x10qfx",
+            "0xbyte",
+            "0xFF_byte",
+            "0xFFByte",
             "1.5n",
             "1.5I",
             "'é'B",

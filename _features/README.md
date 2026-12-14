@@ -610,6 +610,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | NL01 | [数値リテラルの全小文字短縮サフィックス体系（案 A ＋ `fx`／`qfx`）と `tsuzuri fmt` 正規化](_completed/NL01-all-lowercase-short-numeric-suffixes-and-fmt.md) | P1 | M | – | done（2026-12-14。全 21 スカラー型短縮サフィックス＋固定小数点 `fx`／`qfx`、完全型名サフィックス・`I` 共存（`E0004` `short_literal_suffix_rejected` 退役）、`tsuzuri fmt` 短縮形正規化を実装） |
 | NL02 | [サフィックス省略推論の対称化・小数リテラル遅延推論・整数リテラル精度損失検査](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md) | P1 | M | NL01 | done（2026-12-14。`\|>`・入れ子二項演算・配列／リスト・`if`・`match` における `untyped_numeric_tree` 対称推論、未注釈小数リテラルの `GenericFloat` 遅延推論、およびサフィックスなし整数リテラルの精度損失拒否 `float_literal_inexact`（`E1009`）を実装） |
 | NL03 | [数値リテラル短縮サフィックス・省略推論の言語仕様・AI ガイド・適合性規則・VS Code 文法同期](_completed/NL03-numeric-literal-docs-guide-spec-and-vscode.md) | P1 | S | – | done（2026-12-14。`vsc/` TextMate 文法と単体テスト、`docs/language/06-numerics-recursion-abi.md`・`docs/stability.md`、`guide/`、`spec/rules/NUM.md` を更新） |
+| NL04 | [サフィックス省略最優先・`sbyte`/`byte`/`ubyte` の `y`/`uy` 短縮形優先ルール徹底と `0x...byte` 対応](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md) | P1 | S | NL01, NL02, NL03 | done（2026-12-14。`0xFFbyte` 字句・`fmt` 正規化対応、`Deflate.tz`・`std/`・`examples/` の IR 完全一致検証付きサフィックス省略＋`y`/`uy` 化、`README.md`・`docs/language/`・`guide/`・`Tsuzuri-Reference` の 2 段階優先規約反映を完了） |
 
 ## 推奨フェーズ
 

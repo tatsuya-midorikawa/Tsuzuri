@@ -4,9 +4,9 @@ record Address { v6: bool, high: i64u, low: i64u, port: i64 } deriving (Eq, Hash
 
 /// The value of an ASCII hexadecimal digit, or -1.
 private def hex_digit_value :: own ubyte -> i64 = \byte ->
-    if byte >= 48ubyte && byte <= 57ubyte then (byte as i64) - 48
-    elif byte >= 97ubyte && byte <= 102ubyte then (byte as i64) - 87
-    elif byte >= 65ubyte && byte <= 70ubyte then (byte as i64) - 55
+    if byte >= 48uy && byte <= 57uy then (byte as i64) - 48
+    elif byte >= 97uy && byte <= 102uy then (byte as i64) - 87
+    elif byte >= 65uy && byte <= 70uy then (byte as i64) - 55
     else -1
 
 /// The port that is all of `bytes[start, stop)`: 1 to 5 decimal digits, no leading zero, at most 65535; else -1.
@@ -14,10 +14,10 @@ private def parse_port :: ref [ubyte] -> own i64 -> own i64 -> i64 = \bytes star
     let digits = stop - start
     let mut value = 0
     let mut index = start
-    let mut valid = digits >= 1 && digits <= 5 && !(digits > 1 && bytes[start] == 48ubyte)
+    let mut valid = digits >= 1 && digits <= 5 && !(digits > 1 && bytes[start] == 48uy)
     while valid && index < stop do
         let byte = bytes[index]
-        if byte >= 48ubyte && byte <= 57ubyte then value = value * 10 + (byte as i64) - 48 else valid = false
+        if byte >= 48uy && byte <= 57uy then value = value * 10 + (byte as i64) - 48 else valid = false
         index = index + 1
     if valid && value <= 65535 then value else -1
 
@@ -31,16 +31,16 @@ private def parse_v4 :: ref [ubyte] -> own i64 -> own i64 -> i64 = \bytes start 
     while valid && parts < 4 do
         let begin = index
         let mut number = 0
-        while index < stop && bytes[index] >= 48ubyte && bytes[index] <= 57ubyte do
+        while index < stop && bytes[index] >= 48uy && bytes[index] <= 57uy do
             number = number * 10 + (bytes[index] as i64) - 48
             index = index + 1
         let digits = index - begin
-        if digits < 1 || digits > 3 || number > 255 || (digits > 1 && bytes[begin] == 48ubyte) then valid = false
+        if digits < 1 || digits > 3 || number > 255 || (digits > 1 && bytes[begin] == 48uy) then valid = false
         else
             result = result * 256 + number
             parts = parts + 1
             if parts < 4 then
-                if index < stop && bytes[index] == 46ubyte then index = index + 1 else valid = false
+                if index < stop && bytes[index] == 46uy then index = index + 1 else valid = false
     if valid && parts == 4 && index == stop then result else -1
 
 /// The eight 16-bit groups of the IPv6 address that is all of `bytes[start, stop)`, or `None`. Groups are
@@ -51,8 +51,8 @@ private def parse_v6 :: ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \byt
     let mut gap = -1
     let mut index = start
     let mut valid = stop > start
-    if valid && bytes[index] == 58ubyte then
-        if index + 1 < stop && bytes[index + 1] == 58ubyte then
+    if valid && bytes[index] == 58uy then
+        if index + 1 < stop && bytes[index + 1] == 58uy then
             gap = 0
             index = index + 2
         else valid = false
@@ -64,7 +64,7 @@ private def parse_v6 :: ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \byt
             value = value * 16 + hex_digit_value bytes[index]
             index = index + 1
         let digits = index - begin
-        if index < stop && bytes[index] == 46ubyte then
+        if index < stop && bytes[index] == 46uy then
             let tail = parse_v4 bytes begin stop
             if tail >= 0 && Vec.len (ref groups) <= 6 then
                 groups = Vec.push_owned (tail / 65536) groups
@@ -75,8 +75,8 @@ private def parse_v6 :: ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \byt
         elif digits >= 1 && digits <= 4 && Vec.len (ref groups) < 8 then
             groups = Vec.push_owned value groups
             if index == stop then more = false
-            elif bytes[index] == 58ubyte then
-                if index + 1 < stop && bytes[index + 1] == 58ubyte then
+            elif bytes[index] == 58uy then
+                if index + 1 < stop && bytes[index + 1] == 58uy then
                     if gap >= 0 then valid = false
                     else
                         gap = Vec.len (ref groups)
@@ -119,12 +119,12 @@ def parse_address :: ref string -> Maybe<Address> = \text ->
     | Maybe.None -> Maybe.None
     | Maybe.Some bytes ->
         let length = bytes.length
-        if length >= 3 && bytes[0] == 91ubyte then
+        if length >= 3 && bytes[0] == 91uy then
             let mut close = 1
             let mut searching = true
             while searching do
-                if close >= length || bytes[close] == 93ubyte then searching = false else close = close + 1
-            let port = if close + 2 < length && bytes[close + 1] == 58ubyte then parse_port (ref bytes) (close + 2) length else -1
+                if close >= length || bytes[close] == 93uy then searching = false else close = close + 1
+            let port = if close + 2 < length && bytes[close + 1] == 58uy then parse_port (ref bytes) (close + 2) length else -1
             if port < 0 then Maybe.None
             else
                 match parse_v6 (ref bytes) 1 close with
@@ -135,7 +135,7 @@ def parse_address :: ref string -> Maybe<Address> = \text ->
             let mut colons = 0
             let mut index = 0
             while index < length do
-                if bytes[index] == 58ubyte then
+                if bytes[index] == 58uy then
                     colons = colons + 1
                     colon = index
                 index = index + 1
@@ -160,7 +160,7 @@ def parse_ip :: own i64 -> ref string -> Maybe<Address> = \port text ->
             let mut colons = 0
             let mut index = 0
             while index < bytes.length do
-                if bytes[index] == 58ubyte then colons = colons + 1
+                if bytes[index] == 58uy then colons = colons + 1
                 index = index + 1
             if colons > 0 then
                 match parse_v6 (ref bytes) 0 bytes.length with
@@ -351,7 +351,7 @@ private def be_value :: ref [ubyte] -> own i64 -> own i64 -> i64u = \bytes at co
 
 /// The address of the 20-byte record at `at`: its family (4 or 6), 0, the port, and 16 bytes of address.
 private def address_at :: ref [ubyte] -> own i64 -> Address = \bytes at ->
-    let v6 = bytes[at] == 6ubyte
+    let v6 = bytes[at] == 6uy
     let port = (be_value bytes (at + 2) 2) as i64
     if v6 then Address { v6: true, high: be_value bytes (at + 4) 8, low: be_value bytes (at + 12) 8, port: port }
     else Address { v6: false, high: 0i64u, low: be_value bytes (at + 16) 4, port: port }
@@ -459,23 +459,23 @@ private def recv_with :: own UdpSocket -> own i64 -> own Maybe<i64> -> Result<([
 /// every such host to `parse_ip` alone, and writes an international name in its ASCII "xn--" form.
 private def numeric_looking :: ref [ubyte] -> bool = \bytes ->
     let length = bytes.length
-    let stop = if length > 0 && bytes[length - 1] == 46ubyte then length - 1 else length
+    let stop = if length > 0 && bytes[length - 1] == 46uy then length - 1 else length
     let mut looks = false
     let mut index = 0
     while index < length do
         let byte = bytes[index]
-        if byte == 58ubyte || byte == 37ubyte || byte <= 32ubyte || byte >= 127ubyte then looks = true
+        if byte == 58uy || byte == 37uy || byte <= 32uy || byte >= 127uy then looks = true
         index = index + 1
     let mut start = stop
-    while start > 0 && bytes[start - 1] != 46ubyte do start = start - 1
+    while start > 0 && bytes[start - 1] != 46uy do start = start - 1
     let label = stop - start
     if label > 0 then
         let mut digits = true
         index = start
         while index < stop do
-            if bytes[index] < 48ubyte || bytes[index] > 57ubyte then digits = false
+            if bytes[index] < 48uy || bytes[index] > 57uy then digits = false
             index = index + 1
-        let hexadecimal = label >= 2 && bytes[start] == 48ubyte && (bytes[start + 1] == 120ubyte || bytes[start + 1] == 88ubyte)
+        let hexadecimal = label >= 2 && bytes[start] == 48uy && (bytes[start + 1] == 120uy || bytes[start + 1] == 88uy)
         if digits || hexadecimal then looks = true
     looks
 
@@ -489,7 +489,7 @@ private def resolve_with :: ref string -> own i64 -> Result<[Address], Os.Error>
             let mut has_nul = false
             let mut index = 0
             while index < bytes.length do
-                if bytes[index] == 0ubyte then has_nul = true
+                if bytes[index] == 0uy then has_nul = true
                 index = index + 1
             if bytes.length == 0 || bytes.length > 253 || has_nul then Result.Error (invalid ())
             elif numeric_looking (ref bytes) then
@@ -567,7 +567,7 @@ def write :: own TcpStream -> own [ubyte] -> own Maybe<i64> -> IO<Result<unit, O
 /// ```tsuzuri
 /// # let! connected = Net.connect (Maybe.get (Net.parse_address "127.0.0.1:8080")) (Maybe.Some 5000)
 /// # let stream = Result.get connected
-/// let mut buffer = Array.init 4096 (\_ -> 0ubyte)
+/// let mut buffer = Array.init 4096 (\_ -> 0uy)
 /// match Net.read_into stream (ref mut buffer[0..]) (Maybe.Some 5000) with
 /// | Result.Ok count -> IO.puts (if count == 0 then "end of stream" else str count + " bytes")
 /// | Result.Error error -> IO.puts (Os.message error)
@@ -981,7 +981,7 @@ def read_ctx :: own TcpStream -> own i64 -> ref Context -> Result<[ubyte], Os.Er
 /// # let stream = Result.get connected
 /// let root = Context.background ()
 /// let ctx = Context.with_timeout root (5 * Time.second())
-/// let mut buffer = Array.init 4096 (\_ -> 0ubyte)
+/// let mut buffer = Array.init 4096 (\_ -> 0uy)
 /// match Net.read_into_ctx stream (ref mut buffer[0..]) ctx with
 /// | Result.Ok count -> IO.puts (str count)
 /// | Result.Error error -> IO.puts (Os.message error)
@@ -1244,7 +1244,7 @@ def read_unix_ctx :: own UnixStream -> own i64 -> ref Context -> Result<[ubyte],
 /// ```tsuzuri
 /// # let! connected = Net.connect_unix "service.sock" (Maybe.Some 5000)
 /// # let stream = Result.get connected
-/// let mut buffer = Array.init 1024 (\_ -> 0ubyte)
+/// let mut buffer = Array.init 1024 (\_ -> 0uy)
 /// match Net.read_into_unix stream (ref mut buffer[0..]) (Maybe.Some 5000) with
 /// | Result.Ok count -> IO.puts (str count)
 /// | Result.Error error -> IO.puts (Os.message error)
@@ -1263,7 +1263,7 @@ def read_into_unix :: own UnixStream -> ref mut [ubyte..] -> own Maybe<i64> -> R
 /// # let stream = Result.get connected
 /// let root = Context.background ()
 /// let ctx = Context.with_timeout root (5 * Time.second())
-/// let mut buffer = Array.init 1024 (\_ -> 0ubyte)
+/// let mut buffer = Array.init 1024 (\_ -> 0uy)
 /// match Net.read_into_unix_ctx stream (ref mut buffer[0..]) ctx with
 /// | Result.Ok count -> IO.puts (str count)
 /// | Result.Error error -> IO.puts (Os.message error)

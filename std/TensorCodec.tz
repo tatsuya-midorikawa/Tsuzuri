@@ -129,8 +129,8 @@ private def dtype_descr :: ref Dtype -> utf8string = \dtype ->
 
 instance TensorElement<bool> {
     fn element_type _unit = ElementType { dtype: Bool }
-    fn to_le_bytes values = new [ubyte](values.length, \index -> if values[index] then 1ubyte else 0ubyte)
-    fn of_le_bytes offset count bytes = new [bool](count, \index -> bytes[offset + index] != 0ubyte)
+    fn to_le_bytes values = new [ubyte](values.length, \index -> if values[index] then 1uy else 0uy)
+    fn of_le_bytes offset count bytes = new [bool](count, \index -> bytes[offset + index] != 0uy)
 }
 
 instance TensorElement<i8> {
@@ -298,7 +298,7 @@ def to_raw :: (TensorElement<'a>, Copy<'a>) => ref Tensor.View<'a> -> Raw = \vie
 /// and its parts must agree.
 ///
 /// ```tsuzuri run=[1,%20258]
-/// let raw = TensorCodec.Raw { dtype: TensorCodec.I16, shape: [2], data: [1ubyte, 0ubyte, 2ubyte, 1ubyte] }
+/// let raw = TensorCodec.Raw { dtype: TensorCodec.I16, shape: [2], data: [1uy, 0uy, 2uy, 1uy] }
 /// let decoded: Result<Tensor<i16>, TensorCodec.Error> = TensorCodec.of_raw raw
 /// match decoded with
 /// | Result.Ok tensor -> Tensor.to_array tensor
@@ -336,17 +336,17 @@ private def push_number :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \value outp
 
 private def push_spaces :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \count output ->
     let mut bytes = output
-    for _step in 0i64 ..< count do bytes = Vec.push_owned 32ubyte bytes
+    for _step in 0i64 ..< count do bytes = Vec.push_owned 32uy bytes
     bytes
 
 // The bytes `[start, start + count)` of `bytes` as text; the range is inside the bytes.
 private def ascii_text :: own i64 -> own i64 -> ref [ubyte] -> string = \start count bytes ->
-    let units = new [i16u](count, \index -> if bytes[start + index] < 128ubyte then bytes[start + index] as i16u else 63i16u)
+    let units = new [i16u](count, \index -> if bytes[start + index] < 128uy then bytes[start + index] as i16u else 63i16u)
     String.of_u16 units
 
 // ---- the .npy format ----
 
-private def is_space :: own ubyte -> bool = \byte -> byte == 32ubyte || byte == 9ubyte || byte == 10ubyte || byte == 13ubyte
+private def is_space :: own ubyte -> bool = \byte -> byte == 32uy || byte == 9uy || byte == 10uy || byte == 13uy
 
 private def skip_space :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end bytes ->
     let mut index = start
@@ -362,7 +362,7 @@ private def string_end :: own i64 -> own i64 -> ref [ubyte] -> i64 = \start end 
     let mut found = -1
     while found < 0 && index < end do
         if bytes[index] == quote then found = index
-        elif bytes[index] == 92ubyte then index = end
+        elif bytes[index] == 92uy then index = end
         else index = index + 1
     found
 
@@ -413,14 +413,14 @@ private def parse_shape :: own i64 -> own i64 -> ref [ubyte] -> Result<([i64] * 
     let mut open = true
     while open && Maybe.is_none (ref problem) do
         if index >= end then problem = Maybe.Some (InvalidHeader "the shape is not closed")
-        elif bytes[index] == 41ubyte then
+        elif bytes[index] == 41uy then
             index = index + 1
             open = false
         else
             let first = index
             let mut extent = 0
             let mut overflow = false
-            while index < end && bytes[index] >= 48ubyte && bytes[index] <= 57ubyte do
+            while index < end && bytes[index] >= 48uy && bytes[index] <= 57uy do
                 let digit = (bytes[index] as i64) - 48
                 if extent > (9223372036854775807 - digit) / 10 then overflow = true else extent = extent * 10 + digit
                 index = index + 1
@@ -430,10 +430,10 @@ private def parse_shape :: own i64 -> own i64 -> ref [ubyte] -> Result<([i64] * 
             else
                 extents = Vec.push_owned extent extents
                 // Python 2 wrote a long as `3L`.
-                if index < end && bytes[index] == 76ubyte then index = index + 1
+                if index < end && bytes[index] == 76uy then index = index + 1
                 index = skip_space index end bytes
-                if index < end && bytes[index] == 44ubyte then index = skip_space (index + 1) end bytes
-                elif index < end && bytes[index] != 41ubyte then problem = Maybe.Some (InvalidHeader "the sizes of the shape are not separated by commas")
+                if index < end && bytes[index] == 44uy then index = skip_space (index + 1) end bytes
+                elif index < end && bytes[index] != 41uy then problem = Maybe.Some (InvalidHeader "the sizes of the shape are not separated by commas")
     match problem with
     | Maybe.Some error -> Result.Error error
     | Maybe.None -> Result.Ok (Vec.to_array extents, index)
@@ -446,27 +446,27 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
     let mut descr: Maybe<(Dtype * bool)> = Maybe.None
     let mut fortran: Maybe<bool> = Maybe.None
     let mut shape: Maybe<[i64]> = Maybe.None
-    if index >= end || bytes[index] != 123ubyte then problem = Maybe.Some (InvalidHeader "the header is not a dictionary")
+    if index >= end || bytes[index] != 123uy then problem = Maybe.Some (InvalidHeader "the header is not a dictionary")
     else index = skip_space (index + 1) end bytes
     let mut open = Maybe.is_none (ref problem)
     while open && Maybe.is_none (ref problem) do
         if index >= end then problem = Maybe.Some (InvalidHeader "the dictionary is not closed")
-        elif bytes[index] == 125ubyte then
+        elif bytes[index] == 125uy then
             index = index + 1
             open = false
-        elif bytes[index] != 39ubyte && bytes[index] != 34ubyte then problem = Maybe.Some (InvalidHeader "a key is not a string")
+        elif bytes[index] != 39uy && bytes[index] != 34uy then problem = Maybe.Some (InvalidHeader "a key is not a string")
         else
             let key_end = string_end index end bytes
             if key_end < 0 then problem = Maybe.Some (InvalidHeader "a key is not closed") else
                 let key = ascii_text (index + 1) (key_end - index - 1) bytes
                 index = skip_space (key_end + 1) end bytes
-                if index >= end || bytes[index] != 58ubyte then problem = Maybe.Some (InvalidHeader "a key has no value") else
+                if index >= end || bytes[index] != 58uy then problem = Maybe.Some (InvalidHeader "a key has no value") else
                     index = skip_space (index + 1) end bytes
                     if index >= end then problem = Maybe.Some (InvalidHeader "a key has no value")
                     elif key == "descr" then
                         if Maybe.is_some (ref descr) then problem = Maybe.Some (InvalidHeader "the key descr is repeated")
-                        elif bytes[index] == 91ubyte || bytes[index] == 40ubyte then problem = Maybe.Some (UnsupportedDtype "a structured dtype")
-                        elif bytes[index] != 39ubyte && bytes[index] != 34ubyte then problem = Maybe.Some (InvalidHeader "descr is not a string")
+                        elif bytes[index] == 91uy || bytes[index] == 40uy then problem = Maybe.Some (UnsupportedDtype "a structured dtype")
+                        elif bytes[index] != 39uy && bytes[index] != 34uy then problem = Maybe.Some (InvalidHeader "descr is not a string")
                         else
                             let value_end = string_end index end bytes
                             if value_end < 0 then problem = Maybe.Some (InvalidHeader "descr is not closed") else
@@ -485,7 +485,7 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
                         else problem = Maybe.Some (InvalidHeader "fortran_order is not True or False")
                     elif key == "shape" then
                         if Maybe.is_some (ref shape) then problem = Maybe.Some (InvalidHeader "the key shape is repeated")
-                        elif bytes[index] != 40ubyte then problem = Maybe.Some (InvalidHeader "the shape is not a tuple")
+                        elif bytes[index] != 40uy then problem = Maybe.Some (InvalidHeader "the shape is not a tuple")
                         else
                             match parse_shape index end bytes with
                             | Result.Ok (extents, after) ->
@@ -495,8 +495,8 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
                     else problem = Maybe.Some (InvalidHeader ("unexpected key " + key))
                     if Maybe.is_none (ref problem) then
                         index = skip_space index end bytes
-                        if index < end && bytes[index] == 44ubyte then index = skip_space (index + 1) end bytes
-                        elif index < end && bytes[index] != 125ubyte then problem = Maybe.Some (InvalidHeader "the entries are not separated by commas")
+                        if index < end && bytes[index] == 44uy then index = skip_space (index + 1) end bytes
+                        elif index < end && bytes[index] != 125uy then problem = Maybe.Some (InvalidHeader "the entries are not separated by commas")
     if Maybe.is_none (ref problem) && skip_space index end bytes != end then problem = Maybe.Some (InvalidHeader "text follows the dictionary")
     match (problem, descr, fortran, shape) with
     | (Maybe.Some error, _, _, _) -> Result.Error error
@@ -515,7 +515,7 @@ private def parse_dictionary :: own i64 -> own i64 -> ref [ubyte] -> Result<(Dty
 /// | Result.Error error -> Display.display error
 /// ```
 def inspect_npy :: ref [ubyte] -> Result<Header, Error> = \bytes ->
-    let magic = bytes.length >= 6 && bytes[0] == 147ubyte && bytes[1] == 78ubyte && bytes[2] == 85ubyte && bytes[3] == 77ubyte && bytes[4] == 80ubyte && bytes[5] == 89ubyte
+    let magic = bytes.length >= 6 && bytes[0] == 147uy && bytes[1] == 78uy && bytes[2] == 85uy && bytes[3] == 77uy && bytes[4] == 80uy && bytes[5] == 89uy
     if !magic then Result.Error InvalidMagic
     elif bytes.length < 10 then Result.Error TruncatedData
     else
@@ -561,7 +561,7 @@ private def npy_data :: ref Header -> ref [ubyte] -> [ubyte] = \header bytes ->
     if !reorder && !header.big_endian then Array.copy (ref bytes[start ..< start + count * size])
     elif !reorder then new [ubyte](count * size, \index -> bytes[start + (index / unit) * unit + (unit - 1 - index % unit)])
     else
-        let mut output = new [ubyte](count * size, \_ -> 0ubyte)
+        let mut output = new [ubyte](count * size, \_ -> 0uy)
         for element in 0i64 ..< count do
             let source = start + fortran_position element (ref header.shape) * size
             for part in 0i64 ..< size do
@@ -629,20 +629,20 @@ private def npy_header :: ref Dtype -> ref [i64] -> Vec<ubyte> = \dtype shape ->
     let prefix = if wide then 12 else 10
     let padding = 64 - (prefix + body) % 64
     let mut output = Vec.with_cap (prefix + body + padding)
-    output = Vec.push_owned 147ubyte output
+    output = Vec.push_owned 147uy output
     output = push_text u8"NUMPY" output
-    output = Vec.push_owned (if wide then 2ubyte else 1ubyte) output
-    output = Vec.push_owned 0ubyte output
+    output = Vec.push_owned (if wide then 2uy else 1uy) output
+    output = Vec.push_owned 0uy output
     output = if wide then push_u32 (body + padding) output else push_u16 (body + padding) output
     for index in 0i64 ..< Vec.len (ref text) do output = Vec.push_owned text[index] output
     output = push_spaces padding output
-    Vec.push_owned 10ubyte output
+    Vec.push_owned 10uy output
 
 /// Encodes a `Raw` as an `.npy` file, byte for byte what NumPy's `np.save` writes for the same array
 /// (format version 1.0, little-endian, row-major).
 ///
 /// ```tsuzuri run=130
-/// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [2], data: [7ubyte, 9ubyte] }
+/// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [2], data: [7uy, 9uy] }
 /// match TensorCodec.encode_npy_raw raw with
 /// | Result.Ok bytes -> bytes.length
 /// | Result.Error _ -> -1
@@ -882,7 +882,7 @@ private def inflate_tables :: own i64 -> ref [ubyte] -> (i64 * Huffman * Huffman
 ///
 /// ```tsuzuri run=[97,%2097,%2097,%2097,%2097,%2097]
 /// // A block of the fixed codes: the literal `a`, then a match of length 5 at distance 1.
-/// match TensorCodec.inflate 100 [75ubyte, 76ubyte, 4ubyte, 1ubyte, 0ubyte] with
+/// match TensorCodec.inflate 100 [75uy, 76uy, 4uy, 1uy, 0uy] with
 /// | Result.Ok bytes -> bytes
 /// | Result.Error _ -> []
 /// ```
@@ -1308,7 +1308,7 @@ private def zip_entry :: own i64 -> own i64 -> own i64 -> ref [ubyte] -> Result<
             else
                 // NumPy stores the array `x` as the file `x.npy`.
                 let last = at + 46 + name_length
-                let suffixed = name_length > 4 && bytes[last - 4] == 46ubyte && bytes[last - 3] == 110ubyte && bytes[last - 2] == 112ubyte && bytes[last - 1] == 121ubyte
+                let suffixed = name_length > 4 && bytes[last - 4] == 46uy && bytes[last - 3] == 110uy && bytes[last - 2] == 112uy && bytes[last - 1] == 121uy
                 match Utf8String.from_bytes (Array.copy (ref bytes[at + 46 ..< (if suffixed then last - 4 else last)])) with
                 | Maybe.None -> zip_error "a name is not UTF-8"
                 | Maybe.Some text -> Result.Ok (Entry { name: String.from_utf8 (ref text), method: method, crc: crc, packed: packed, size: size, offset: data, dtype: Maybe.None, kind: "", shape: [] }, next)
@@ -1321,7 +1321,7 @@ private def zip_index :: ref [ubyte] -> Result<[Entry], Error> = \bytes ->
     let mut at = size - 22
     while end < 0 && at >= lowest do
         if u32_at at bytes == 101010256 && at + 22 + u16_at (at + 20) bytes <= size then end = at else at = at - 1
-    if end < 0 then (if size >= 2 && bytes[0] == 80ubyte && bytes[1] == 75ubyte then zip_error "the end of the central directory is missing" else Result.Error InvalidMagic)
+    if end < 0 then (if size >= 2 && bytes[0] == 80uy && bytes[1] == 75uy then zip_error "the end of the central directory is missing" else Result.Error InvalidMagic)
     else
         let mut count = u16_at (end + 10) bytes
         let mut directory_size = u32_at (end + 12) bytes
@@ -1473,7 +1473,7 @@ private def safetensors_index :: ref [ubyte] -> Result<([Entry] * [(string * str
     if bytes.length < 8 then Result.Error TruncatedData
     elif length < 0 || length > 100000000 then Result.Error (InvalidHeader "the header is larger than 100 MB")
     elif length > bytes.length - 8 then Result.Error TruncatedData
-    elif length == 0 || bytes[8] != 123ubyte then Result.Error (InvalidHeader "the header is not a JSON object")
+    elif length == 0 || bytes[8] != 123uy then Result.Error (InvalidHeader "the header is not a JSON object")
     else
         let base = 8 + length
         let room = bytes.length - base
@@ -1677,7 +1677,7 @@ def archive_get :: TensorElement<'a> => ref string -> ref Archive -> Result<Tens
 /// `decode_safetensors` does, and copies no tensor.
 ///
 /// ```tsuzuri run=uint8%20[3]%20true
-/// let t = Tensor.of_array [3] [1ubyte, 2ubyte, 3ubyte]
+/// let t = Tensor.of_array [3] [1uy, 2uy, 3uy]
 /// let bytes = Result.get (TensorCodec.encode_st [("w", TensorCodec.to_raw (Tensor.view t))])
 /// match TensorCodec.inspect_st "w" bytes with
 /// | Result.Ok header -> $"{TensorCodec.dtype_name header.dtype} {header.shape} {header.data_offset + 3 == bytes.length}"
@@ -1830,7 +1830,7 @@ def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte],
             let file = ref files[index]
             let mut plain = true
             for position in 0i64 ..< file.name.length do
-                if file.name[position] >= 128ubyte then plain = false
+                if file.name[position] >= 128uy then plain = false
             Array.write index (Vec.len (ref output)) (ref mut offsets)
             output = push_u16 version (push_u32 67324752 output)
             output = push_u16 file.method (push_u16 (if plain then 0 else 2048) output)
@@ -1846,7 +1846,7 @@ def encode_npz_with :: own NpzOptions -> ref [(string * Raw)] -> Result<[ubyte],
             let file = ref files[index]
             let mut plain = true
             for position in 0i64 ..< file.name.length do
-                if file.name[position] >= 128ubyte then plain = false
+                if file.name[position] >= 128uy then plain = false
             output = push_u16 version (push_u16 version (push_u32 33639248 output))
             output = push_u16 file.method (push_u16 (if plain then 0 else 2048) output)
             output = push_u32 file.crc (push_u16 33 (push_u16 0 output))
@@ -1936,7 +1936,7 @@ def encode_csv :: Display<'a> => own CsvOptions -> ref Tensor.View<'a> -> Result
                 if column > 0 then output = push_text (ref separator) output
                 let index: [i64] = if rank == 0 then [] elif rank == 1 then [row] else [row, column]
                 output = push_text (ref (Utf8String.of_str (ref (Display.display (Tensor.at index view))))) output
-            output = Vec.push_owned 10ubyte output
+            output = Vec.push_owned 10uy output
         Result.Ok (Maybe.get (Utf8String.from_bytes (Vec.to_array output)))
 
 // Whether `word` starts at `index` of `text`.
@@ -1947,7 +1947,7 @@ private def starts_at :: own i64 -> own i64 -> ref utf8string -> ref utf8string 
             if text[index + position] != word[position] then same = false
         same
 
-private def is_blank :: own ubyte -> bool = \byte -> byte == 32ubyte || byte == 9ubyte || byte == 13ubyte
+private def is_blank :: own ubyte -> bool = \byte -> byte == 32uy || byte == 9uy || byte == 13uy
 
 // The field `[start, end)` of `text` without the blanks around it, read as a value. Letters are read without
 // regard to case, and `infinity` as `inf`, so that the spellings of other tools are understood.
@@ -1962,8 +1962,8 @@ private def parse_field :: Parse<'a> => own i64 -> own i64 -> ref utf8string -> 
         if last > first && is_blank text[last - 1] then last = last - 1 else trimming = false
     let units = new [i16u](last - first, \index ->
         let byte = text[first + index]
-        if byte >= 65ubyte && byte <= 90ubyte then (byte as i16u) + 32i16u
-        elif byte < 128ubyte then byte as i16u
+        if byte >= 65uy && byte <= 90uy then (byte as i16u) + 32i16u
+        elif byte < 128uy then byte as i16u
         else 63i16u)
     let word = String.of_u16 units
     if word == "infinity" || word == "+infinity" then Parse.parse "inf"
@@ -1996,7 +1996,7 @@ def decode_csv :: Parse<'a> => own CsvOptions -> ref utf8string -> Result<Tensor
         let mut end = start
         let mut scanning = true
         while scanning do
-            if end < size && text[end] != 10ubyte then end = end + 1 else scanning = false
+            if end < size && text[end] != 10uy then end = end + 1 else scanning = false
         // The line without its comment.
         let mut stop = end
         if options.comment.length > 0 then

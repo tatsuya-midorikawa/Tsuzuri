@@ -122,7 +122,7 @@ def main :: unit -> i32 = \() ->
 ## Strings, characters, numbers
 - `string` is UTF-16: `s.length` and `s[i]` (`i16u`) count units. `u8"..."` is `utf8string` (bytes). `char` (`'a'`) is a UTF-16 unit, `utf8char` a scalar. Copy with `strdup s`.
 - `$"x = {x}, {f:.2}, {n:>4}"` interpolates (`{{` is a brace). `str v` uses `Display`.
-- Bare literals infer from context (else `i32`/`f64`); short suffixes: `5il`, `5uy`, `1.5f`, `1200m`, `5n` (`bigint`), `0.1r`/`0.1qr` (`Rational`), `12.50fx` (`fix64<S>` `0..=18`, `qfx` `fix128<S>` `0..=38`, `Fixed`); `5i64` ok (`tsuzuri fmt` normalizes).
+- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else short suffixes: `10y` (`i8`/`sbyte`), `10uy` (`i8u`/`byte`/`ubyte`), `3us`, `5il`, `1.5f`, `1200m`, `5n` (`bigint`), `0.1r`/`0.1qr`, `12.50fx`/`qfx` (`0..=18`/`38`); `tsuzuri fmt` normalizes.
 - `as` converts numbers: narrowing wraps, float to int truncates/saturates (NaN -> 0). For `char` use `Char.to_u16`.
 
 ## Style

@@ -56,7 +56,7 @@ def error_of_status :: own i64 -> Error = \status ->
 /// Any name that is not UTF-8 makes the whole call `InvalidEncoding`.
 ///
 /// ```tsuzuri run=["a",%20"bc"]
-/// let bytes = [97ubyte, 0ubyte, 98ubyte, 99ubyte, 0ubyte]
+/// let bytes = [97uy, 0uy, 98uy, 99uy, 0uy]
 /// match Os.split_names bytes with
 /// | Result.Ok names -> names
 /// | Result.Error _ -> []
@@ -65,14 +65,14 @@ def split_names :: ref [ubyte] -> Result<[string], Error> = \bytes ->
     let mut count = 0
     let mut index = 0
     while index < bytes.length do
-        if bytes[index] == 0ubyte then count = count + 1
+        if bytes[index] == 0uy then count = count + 1
         index = index + 1
     let mut names: Vec<string> = Vec.with_cap count
     let mut start = 0
     let mut failed = false
     index = 0
     while index < bytes.length && !failed do
-        if bytes[index] == 0ubyte then
+        if bytes[index] == 0uy then
             match String.__try_from_utf8_slice (ref bytes[start ..< index]) with
             | Maybe.Some text -> names = Vec.push_owned text names
             | Maybe.None -> failed = true
@@ -84,7 +84,7 @@ def split_names :: ref [ubyte] -> Result<[string], Error> = \bytes ->
 /// Decodes the bytes a system call returned as UTF-8 text. Invalid UTF-8 is `InvalidEncoding`.
 ///
 /// ```tsuzuri run=hi
-/// match Os.decode [104ubyte, 105ubyte] with
+/// match Os.decode [104uy, 105uy] with
 /// | Result.Ok text -> text
 /// | Result.Error error -> Os.message error
 /// ```
@@ -96,7 +96,7 @@ def decode :: own [ubyte] -> Result<string, Error> = \bytes ->
 /// Reads eight little-endian bytes at `offset` as a number, as the runtime lays out sizes, times, and codes.
 ///
 /// ```tsuzuri run=513
-/// let bytes = [0ubyte, 0ubyte, 1ubyte, 2ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
+/// let bytes = [0uy, 0uy, 1uy, 2uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy]
 /// Os.decode_i64 2 bytes
 /// ```
 def decode_i64 :: own i64 -> ref [ubyte] -> i64 = \offset bytes ->

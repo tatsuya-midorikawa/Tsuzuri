@@ -46,7 +46,7 @@ def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() -
 /// Creates or truncates a file and writes the bytes. A failure part way leaves a partial file.
 ///
 /// ```tsuzuri
-/// let! written = File.write_all "data.bin" [1ubyte, 2ubyte, 3ubyte]
+/// let! written = File.write_all "data.bin" [1uy, 2uy, 3uy]
 /// match written with
 /// | Result.Ok _ -> IO.puts "saved"
 /// | Result.Error error -> IO.puts (Os.message error)
@@ -160,7 +160,7 @@ def write :: own Handle -> own [ubyte] -> IO<Result<unit, Os.Error>> = \handle d
 /// ```tsuzuri
 /// # let! opened = File.open "data.bin" File.Read
 /// # let handle = Result.get opened
-/// let mut buffer = Array.create 4096 0ubyte
+/// let mut buffer = Array.create 4096 0uy
 /// match File.read_into handle (ref mut buffer) with
 /// | Result.Ok 0 -> IO.puts "end of file"
 /// | Result.Ok count -> IO.puts (str count + " bytes")
@@ -176,7 +176,7 @@ def read_into :: own Handle -> ref mut [ubyte..] -> Result<i64, Os.Error> = \han
 /// ```tsuzuri
 /// # let! opened = File.open "app.log" File.Append
 /// # let handle = Result.get opened
-/// let data = [104ubyte, 105ubyte, 10ubyte]
+/// let data = [104uy, 105uy, 10uy]
 /// match File.write_slice handle (ref data) with
 /// | Result.Ok _ -> IO.puts "written"
 /// | Result.Error error -> IO.puts (Os.message (ref error))
@@ -190,7 +190,7 @@ def write_slice :: own Handle -> ref [ubyte] -> Result<unit, Os.Error> = \handle
 /// closing the underlying descriptor.
 ///
 /// ```tsuzuri
-/// let mut buffer = Array.create 4096 0ubyte
+/// let mut buffer = Array.create 4096 0uy
 /// match File.read_into (File.stdin ()) (ref mut buffer) with
 /// | Result.Ok count -> IO.puts (str count + " bytes")
 /// | Result.Error error -> IO.puts (Os.message (ref error))
@@ -202,7 +202,7 @@ def stdin :: own unit -> Handle = \_unit -> Handle { id: -1 }
 /// closing the underlying descriptor.
 ///
 /// ```tsuzuri
-/// let data = [104ubyte, 105ubyte, 10ubyte]
+/// let data = [104uy, 105uy, 10uy]
 /// match File.write_slice (File.stdout ()) (ref data) with
 /// | Result.Ok _ -> IO.pure ()
 /// | Result.Error error -> IO.puts (Os.message (ref error))
@@ -214,7 +214,7 @@ def stdout :: own unit -> Handle = \_unit -> Handle { id: -2 }
 /// closing the underlying descriptor.
 ///
 /// ```tsuzuri
-/// let data = [101ubyte, 114ubyte, 114ubyte, 10ubyte]
+/// let data = [101uy, 114uy, 114uy, 10uy]
 /// match File.write_slice (File.stderr ()) (ref data) with
 /// | Result.Ok _ -> IO.pure ()
 /// | Result.Error error -> IO.puts (Os.message (ref error))
@@ -284,9 +284,9 @@ private def metadata_with :: own i32 -> ref string -> Result<Metadata, Os.Error>
         | (0, bytes) ->
             let kind =
                 match bytes[0] with
-                | 0ubyte -> Regular
-                | 1ubyte -> Directory
-                | 2ubyte -> Symlink
+                | 0uy -> Regular
+                | 1uy -> Directory
+                | 2uy -> Symlink
                 | _ -> Other
             Result.Ok (Metadata { kind: kind, size: Os.decode_i64 8 (ref bytes), modified_ns: Os.decode_i64 16 (ref bytes) })
         | (status, _) -> Result.Error (Os.error_of_status status)

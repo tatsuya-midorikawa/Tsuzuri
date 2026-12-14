@@ -150,11 +150,11 @@ let sized = new [i64](4, i -> i) // 実行時に長さを決定してヒープ�
 
 #### 数値型とリテラル
 
-- **整数型**: `i8`〜`i128`、符号なしの `i8u`〜`i128u`。別名として `byte`／`ubyte`（`i8u`）、`sbyte`（`i8`）が利用可能です。
+- **整数型**: `i8`〜`i128`、符号なしの `i8u`〜`i128u`。型別名として `byte`／`ubyte`（`i8u`）、`sbyte`（`i8`）が利用可能です（数値リテラル表記では `10sbyte`・`10byte`・`10ubyte` ではなく `10y`・`10uy` を優先使用します）。
 - **浮動小数点型**: `f16`、`f32`、`f64`、`f128`。十進浮動小数点型として `d32`、`d64`、`d128` もサポートしています。`f16` の演算と変換は、AArch64 では LLVM の `half` 命令、x86-64 の `--cpu native` では F16C と AVX512-FP16 の命令、それ以外（WASM を含む）では同梱のソフトウェア実装で計算し、結果のビット（NaN を含む）はどれも同じです。詳細は [`f16` の計算の経路](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/primitive-types.md) を参照してください。
-- **固定小数点型・有理数型**: `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）はコンパイル時スケール $10^{-S}$ を持つ 10 進固定小数点プリミティブ型（`Fixed` モジュール）、`r64`・`r128` は分子・分母ペアとして循環小数も丸め誤差ゼロで保持するヒープ確保ゼロの厳密有理数プリミティブ型（`Rational` モジュール、`1r64`・`0.1r128` 接尾辞対応）です。
-- **任意精度整数 (`bigint`)**: `123I` のように `I` 接尾辞で記述し、加減乗除（`+`, `-`, `*`, `/`, `%`）、累乗（`**`）、比較演算、文字列変換に対応します。詳細は [BigInt](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/bigint.md) を参照してください。
-- **リテラルの接尾辞**: `1i32` や `0.1d128` などの標準的な接尾辞に加え、F# 互換の短い接尾辞（`1y`, `1uy`, `1s`, `1us`, `1u`, `1l`, `1ul`, `1L`, `1UL`, `1.5hf`, `1.5f`, `1.5F`, `0.1hm`, `0.1m`, `0.1M`）が利用できます。バイトリテラルは `'a'B`（`byte`）、`"text"B`（`[byte]`）です。接尾辞のない整数は文脈から推論され、未確定時は `i32`、小数は `f64` に決定されます。
+- **固定小数点型・有理数型**: `fix64<S>`（$0 \le S \le 18$）・`fix128<S>`（$0 \le S \le 38$）はコンパイル時スケール $10^{-S}$ を持つ 10 進固定小数点プリミティブ型（`Fixed` モジュール、`12.50fx`・`1200fx2`・`12.50qfx` サフィックス対応）、`r64`・`r128` は分子・分母ペアとして循環小数も丸め誤差ゼロで保持するヒープ確保ゼロの厳密有理数プリミティブ型（`Rational` モジュール、`1r`・`0.1qr` サフィックス対応）です。
+- **任意精度整数 (`bigint`)**: `123n` のように `n` サフィックスで記述し（旧 `I` も互換受理）、加減乗除（`+`, `-`, `*`, `/`, `%`）、累乗（`**`）、比較演算、文字列変換に対応します。詳細は [BigInt](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/bigint.md) を参照してください。
+- **リテラルの省略と短縮サフィックス**: 型注釈や関数シグネチャから期待型が確定している箇所ではサフィックス省略を最優先とし（例: `const LEN_BASE: [i16u] = [3, 4, 5]`、`let price: d64 = 1200`）、リテラル側で型を明示する必要がある箇所では全小文字の短縮サフィックス（`1y`（`i8`/`sbyte`）, `1uy`（`i8u`/`byte`/`ubyte`）, `1s`, `1us`, `1i`, `1u`, `1il`, `1ul`, `1q`, `1uq`, `1n`, `1.5hf`, `1.5f`, `1.5lf`, `1.5qf`, `0.1hm`, `0.1m`, `0.1qm`, `0.1r`, `0.1qr`, `12.50fx`, `12.50qfx`）を優先使用します（`1i32`・`0.1d128`・`10ubyte` 等の型名・別名サフィックスも受理され、`tsuzuri fmt` により正準短縮サフィックスへ正規化されます）。バイトリテラルは `'a'B`（`byte`）、`"text"B`（`[byte]`）です。未確定時は整数が `i32`、小数が `f64` に決定されます。
 
 #### 文字列と文字
 
@@ -193,9 +193,9 @@ def add :: Add<'a> -> 'a -> 'a = \x -> \y -> x + y
 
 def identity :: 'a -> 'a = \x -> x
 
-let add20 = add 20i32
+let add20 = add 20
 let integer = add20 22
-let decimal: d128 = add 0.1d128 0.2d128
+let decimal: d128 = add 0.1 0.2
 let text = identity "こんにちは"
 integer
 ```
@@ -219,7 +219,7 @@ def dist :: 'T -> 'U
 
 - **純粋性の契約**: `pure def` と関数型 `pure (T -> U)` は、観測できる副作用がないことをコンパイラが検査する契約です。引数は共有借用かプレーンデータの `own` で、generic・純粋 callback・class／instance・`@cpu` にも対応します。停止・トラップしないこと・割り当てがないことは保証しません（[純粋関数](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/functions.md)）。
 - **契約**: 関数の本体の先頭に `@requires 条件`・`@ensures \r -> 条件` を書くと、`run`・`test` は入口と出口で検査し（`build` の既定は検査コードなし）、`tsuzuri test --contracts test` は性質テストを生成し、`tsuzuri prove` は z3 などの SMT ソルバーで証明します（[契約](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
-- **正準形**: 範囲は `a .. b` / `a ..= b`（終端を含む）と `a ..< b`（終端を含まない）および `<..`・`<..<`、数値接尾辞は型名（`86i8u`・`1.5f32`）、借用はキーワード（`ref x`・`deref r`・`ref T`）、ラムダは `\x y -> e` の正準形に統一されており、非正準な旧表記は `E0004` で拒否されます（[for...in](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/loops.md)）。
+- **正準形**: 範囲は `a .. b` / `a ..= b`（終端を含む）と `a ..< b`（終端を含まない）および `<..`・`<..<`、数値サフィックスは全小文字短縮形（`86uy`・`1.5f`・`1200m`、`tsuzuri fmt` が型名・別名サフィックスを正規化）、借用はキーワード（`ref x`・`deref r`・`ref T`）、ラムダは `\x y -> e` の正準形に統一されており、非正準な旧借用・ラムダ表記は `E0004` で拒否されます（[for...in](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/loops.md)）。
 - **信頼境界と権限**: `extern` の宣言に `@trusted [pure no_alloc ...]` を付けて、人が確かめた外部関数を記録します（`@trusted` のない使用は `--warn untrusted-extern` と `tsuzuri audit` の `W1010`）。マニフェストの `[capabilities]` と依存の `capabilities = [...]` で、パッケージごとに `fs`・`net`・`env`・`time` など 9 個の権限を許すと、許可の外の静的な使用を `E1036` で拒否します。`tsuzuri audit` はパッケージごとの使用・許可・`extern` の信頼をテキストと JSON Lines（`tz-audit/1`）で報告します。実行時のサンドボックスではありません（[パッケージ: 権限](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
 - **効果の表明**: `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` を `def` に付けると、コンパイラが関数の効果（確保・暗黙の複製・論理のトラップ・停止しない可能性）を型付き IR から推論し、表明を破れば `E1031` で拒否します。属性は検査だけで、生成コードは変わりません（[属性: 効果の表明](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/expressions/contracts-and-attributes.md)）。
 - **カリー化と静的単相化**: すべての関数は自動的にカリー化されており、部分適用を自然に行えます。型クラスによるメソッド解決はコンパイル時に完全に完了し、動的ディスパッチやランタイム辞書渡しのコストを一切発生させません（明示した [`dyn` 型](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/types/type-classes.md) を除きます）。呼び出しに使われた具体的な型の組み合わせごとに最適化されたコードを生成します。
@@ -357,7 +357,7 @@ for index in 0 ..< 2 do
     tzroutine {
         Channel.send out value
     }
-let mut total = 0i64
+let mut total = 0il
 for _ in 0 ..< 2 do
     total = total + (match Channel.recv results with
         | Maybe.Some value -> value

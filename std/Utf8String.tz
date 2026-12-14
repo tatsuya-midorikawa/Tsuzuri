@@ -30,7 +30,7 @@ def len :: ref utf8string -> i64 = \text -> text.length
 ///
 /// ```tsuzuri run=5%202
 /// let ok = Utf8String.valid_up_to "hello"B
-/// let bad = [0x68ubyte, 0x69ubyte, 0xFFubyte, 0x61ubyte]
+/// let bad = [0x68uy, 0x69uy, 0xFFuy, 0x61uy]
 /// $"{ok} {Utf8String.valid_up_to (ref bad)}"
 /// ```
 pure def valid_up_to :: ref [ubyte] -> i64 = \bytes ->
@@ -41,8 +41,8 @@ pure def valid_up_to :: ref [ubyte] -> i64 = \bytes ->
 /// UTF-8, or returns `None` otherwise.
 ///
 /// ```tsuzuri run=hé%20none
-/// let good = [0x68ubyte, 0xC3ubyte, 0xA9ubyte]
-/// let bad = [0xFFubyte]
+/// let good = [0x68uy, 0xC3uy, 0xA9uy]
+/// let bad = [0xFFuy]
 /// let a = match Utf8String.try_borrow (ref good) with | Maybe.Some s -> String.from_utf8 s | Maybe.None -> "none"
 /// let b = match Utf8String.try_borrow (ref bad) with | Maybe.Some s -> String.from_utf8 s | Maybe.None -> "none"
 /// $"{a} {b}"
@@ -57,8 +57,8 @@ pure def try_borrow :: ref [ubyte] -> Maybe<ref utf8string> = \bytes ->
 ///
 /// ```tsuzuri run=ok:3%20cut:1:true%20bad:1:1
 /// let good = "abc"B
-/// let cut = [0x61ubyte, 0xE6ubyte, 0x97ubyte]
-/// let bad = [0x61ubyte, 0xE0ubyte, 0x80ubyte]
+/// let cut = [0x61uy, 0xE6uy, 0x97uy]
+/// let bad = [0x61uy, 0xE0uy, 0x80uy]
 /// let s1 = match Utf8String.validate (ref good) with | Result.Ok t -> $"ok:{t.length}" | Result.Error _ -> "err"
 /// let s2 = match Utf8String.validate (ref cut) with | Result.Ok _ -> "ok" | Result.Error e -> $"cut:{e.valid_up_to}:{Maybe.is_none (ref e.error_len)}"
 /// let s3 = match Utf8String.validate (ref bad) with | Result.Ok _ -> "ok" | Result.Error e -> $"bad:{e.valid_up_to}:{Maybe.or (-1) e.error_len}"
@@ -81,7 +81,7 @@ pure def decoder :: unit -> StreamDecoder = \_unit -> StreamDecoder { packed: 0i
 /// Whether `decoder` currently holds 1 to 3 incomplete trailing UTF-8 bytes from a previous chunk.
 ///
 /// ```tsuzuri run=true
-/// let chunk = [0xE6ubyte, 0x97ubyte]
+/// let chunk = [0xE6uy, 0x97uy]
 /// let step = Utf8String.decode_step false (ref chunk) (Utf8String.decoder ())
 /// Utf8String.has_pending step.decoder
 /// ```
@@ -99,27 +99,27 @@ private pure def pending_byte :: own StreamDecoder -> own i64 -> ubyte = \decode
 private pure def make_pending :: ref [ubyte] -> own i64 -> StreamDecoder = \src start ->
     let rem = src.length - start
     let n = if rem <= 0 then 0 elif rem >= 3 then 3 else rem
-    let b0 = if n >= 1 then Maybe.or 0ubyte (Array.try_item start src) else 0ubyte
-    let b1 = if n >= 2 then Maybe.or 0ubyte (Array.try_item (start + 1) src) else 0ubyte
-    let b2 = if n >= 3 then Maybe.or 0ubyte (Array.try_item (start + 2) src) else 0ubyte
+    let b0 = if n >= 1 then Maybe.or 0uy (Array.try_item start src) else 0uy
+    let b1 = if n >= 2 then Maybe.or 0uy (Array.try_item (start + 1) src) else 0uy
+    let b2 = if n >= 3 then Maybe.or 0uy (Array.try_item (start + 2) src) else 0uy
     pack_pending n b0 b1 b2
 
 private pure def combined_byte :: own StreamDecoder -> own i64 -> ref [ubyte] -> own i64 -> own i64 -> ubyte = \decoder p chunk take idx ->
     if idx < p then pending_byte decoder idx
     else
         let ci = idx - p
-        if ci >= 0 && ci < take then Maybe.or 0ubyte (Array.try_item ci chunk) else 0ubyte
+        if ci >= 0 && ci < take then Maybe.or 0uy (Array.try_item ci chunk) else 0uy
 
-private pure def is_cont_byte :: own ubyte -> bool = \b -> (b &&& 0xC0ubyte) == 0x80ubyte
+private pure def is_cont_byte :: own ubyte -> bool = \b -> (b &&& 0xC0uy) == 0x80uy
 
 private pure def valid_second_byte :: own ubyte -> own ubyte -> bool = \b0 b1 ->
-    if b0 < 0xE0ubyte then is_cont_byte b1
-    elif b0 == 0xE0ubyte then b1 >= 0xA0ubyte && b1 <= 0xBFubyte
-    elif b0 == 0xEDubyte then b1 >= 0x80ubyte && b1 <= 0x9Fubyte
-    elif b0 < 0xF0ubyte then is_cont_byte b1
-    elif b0 == 0xF0ubyte then b1 >= 0x90ubyte && b1 <= 0xBFubyte
-    elif b0 < 0xF4ubyte then is_cont_byte b1
-    else b1 >= 0x80ubyte && b1 <= 0x8Fubyte
+    if b0 < 0xE0uy then is_cont_byte b1
+    elif b0 == 0xE0uy then b1 >= 0xA0uy && b1 <= 0xBFuy
+    elif b0 == 0xEDuy then b1 >= 0x80uy && b1 <= 0x9Fuy
+    elif b0 < 0xF0uy then is_cont_byte b1
+    elif b0 == 0xF0uy then b1 >= 0x90uy && b1 <= 0xBFuy
+    elif b0 < 0xF4uy then is_cont_byte b1
+    else b1 >= 0x80uy && b1 <= 0x8Fuy
 
 private pure def validate_combined :: own ubyte -> own ubyte -> own ubyte -> own ubyte -> own i64 -> own i64 -> i64 = \b0 b1 b2 b3 expected_len total ->
     if !(valid_second_byte b0 b1) then 1
@@ -169,8 +169,8 @@ private pure def finish_step_with_prefix { r } :: own utf8char -> own bool -> ow
 /// the longest well-formed UTF-8 run of `chunk` in `valid`.
 ///
 /// ```tsuzuri run=日本語
-/// let c1 = [0xE6ubyte, 0x97ubyte]
-/// let c2 = [0xA5ubyte, 0xE6ubyte, 0x9Cubyte, 0xACubyte, 0xE8ubyte, 0xAAubyte, 0x9Eubyte]
+/// let c1 = [0xE6uy, 0x97uy]
+/// let c2 = [0xA5uy, 0xE6uy, 0x9Cuy, 0xACuy, 0xE8uy, 0xAAuy, 0x9Euy]
 /// let s1 = Utf8String.decode_step false (ref c1) (Utf8String.decoder ())
 /// let s2 = Utf8String.decode_step true (ref c2) s1.decoder
 /// let head = match s2.prefix with | Maybe.Some ch -> str ch | Maybe.None -> ""
@@ -185,7 +185,7 @@ pure def decode_step { r } :: own bool -> ref { r } [ubyte] -> own StreamDecoder
             else StreamStep { decoder: empty, prefix: Maybe.Some u8'\u{FFFD}', valid: Utf8String.__borrow_valid_bytes 0 0 chunk, consumed: 0, malformed: true }
         else
             let b0 = pending_byte decoder 0
-            let expected_len = if b0 < 0xE0ubyte then 2 elif b0 < 0xF0ubyte then 3 else 4
+            let expected_len = if b0 < 0xE0uy then 2 elif b0 < 0xF0uy then 3 else 4
             let need = expected_len - p
             let take = if chunk.length < need then chunk.length else need
             let total = p + take
@@ -247,9 +247,9 @@ private def push_utf8_char :: own utf8char -> ref mut Vec<ubyte> -> unit = \ch o
 /// ```tsuzuri run=true
 /// let mut dec = Utf8String.decoder ()
 /// let mut out: Vec<ubyte> = Vec.with_cap 16
-/// Utf8String.push_lossy (ref mut dec) [0xE6ubyte, 0x97ubyte] (ref mut out)
-/// Utf8String.push_lossy (ref mut dec) [0xA5ubyte, 0xE4ubyte, 0xB8ubyte] (ref mut out)
-/// Utf8String.push_lossy (ref mut dec) [0x41ubyte] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0xE6uy, 0x97uy] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0xA5uy, 0xE4uy, 0xB8uy] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0x41uy] (ref mut out)
 /// Utf8String.finish_lossy dec (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"日\u{FFFD}A"
 /// ```
@@ -274,15 +274,15 @@ def push_lossy :: ref mut StreamDecoder -> ref [ubyte] -> ref mut Vec<ubyte> -> 
 /// ```tsuzuri run=true
 /// let mut dec = Utf8String.decoder ()
 /// let mut out: Vec<ubyte> = Vec.with_cap 16
-/// Utf8String.push_lossy (ref mut dec) [0x61ubyte, 0xF0ubyte, 0x9Fubyte] (ref mut out)
+/// Utf8String.push_lossy (ref mut dec) [0x61uy, 0xF0uy, 0x9Fuy] (ref mut out)
 /// Utf8String.finish_lossy dec (ref mut out)
 /// Maybe.get (Utf8String.from_bytes (Vec.to_array out)) == u8"a\u{FFFD}"
 /// ```
 def finish_lossy :: own StreamDecoder -> ref mut Vec<ubyte> -> unit = \decoder output ->
     if decoder.packed != 0i32u then
-        Vec.push_mut 0xEFubyte output
-        Vec.push_mut 0xBFubyte output
-        Vec.push_mut 0xBDubyte output
+        Vec.push_mut 0xEFuy output
+        Vec.push_mut 0xBFuy output
+        Vec.push_mut 0xBDuy output
 
 // D19: the functions below build their results from whole characters of valid texts (or change ASCII bytes only), so
 // they copy byte ranges with `Vec.extend_slice` (one `llvm.memcpy`) and wrap the buffer with the private
@@ -301,7 +301,7 @@ private def matches_at :: ref utf8string -> ref utf8string -> own i64 -> bool = 
         while index < needle.length && needle[index] == text[offset + index] do index = index + 1
         index == needle.length
 
-private def boundary :: ref utf8string -> own i64 -> bool = \text offset -> offset == 0 || offset == text.length || (text[offset] & 192ubyte) != 128ubyte
+private def boundary :: ref utf8string -> own i64 -> bool = \text offset -> offset == 0 || offset == text.length || (text[offset] & 192uy) != 128uy
 
 // D25: the searches use `Bytes.find_sub` and `Bytes.rfind_sub` (a vector scan and Two-Way, linear in the worst
 // case). In valid UTF-8 a match of a valid needle starts and ends between characters, so the byte offsets are the
@@ -479,7 +479,7 @@ def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text 
         output = Vec.push_owned (Utf8String.__from_valid_slice start text.length text) output
         Vec.__into_array output
 
-private def whitespace :: own ubyte -> bool = \value -> value == 32ubyte || (value >= 9ubyte && value <= 13ubyte)
+private def whitespace :: own ubyte -> bool = \value -> value == 32uy || (value >= 9uy && value <= 13uy)
 
 /// `text` without its leading ASCII whitespace (bytes 9 to 13 and 32).
 ///
@@ -518,14 +518,14 @@ def trim :: ref utf8string -> utf8string = \text ->
 /// ```tsuzuri run=tsuzuri%20Äb
 /// Utf8String.lower u8"TSUZURI ÄB"
 /// ```
-def lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65ubyte && text[index] <= 90ubyte then text[index] + 32ubyte else text[index]))
+def lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65uy && text[index] <= 90uy then text[index] + 32uy else text[index]))
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other byte is kept.
 ///
 /// ```tsuzuri run=STRAßE
 /// Utf8String.upper u8"straße"
 /// ```
-def upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97ubyte && text[index] <= 122ubyte then text[index] - 32ubyte else text[index]))
+def upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97uy && text[index] <= 122uy then text[index] - 32uy else text[index]))
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///

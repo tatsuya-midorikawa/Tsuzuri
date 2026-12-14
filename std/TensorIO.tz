@@ -58,7 +58,7 @@ def load_npy :: TensorElement<'a> => own string -> IO<Result<Tensor<'a>, Error>>
 /// Writes a `TensorCodec.Raw` as an `.npy` file.
 ///
 /// ```tsuzuri
-/// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [3], data: [1ubyte, 2ubyte, 3ubyte] }
+/// let raw = TensorCodec.Raw { dtype: TensorCodec.U8, shape: [3], data: [1uy, 2uy, 3uy] }
 /// let! saved = TensorIO.save_npy_raw "bytes.npy" (ref raw)
 /// match saved with
 /// | Result.Ok _ -> IO.puts "saved"
@@ -225,7 +225,7 @@ private def alignment :: ref TensorCodec.Dtype -> i64 = \dtype ->
 private def all_bool :: own i64 -> own i64 -> ref [ubyte] -> bool = \start count bytes ->
     let mut valid = true
     for index in start ..< start + count do
-        if bytes[index] > 1ubyte then valid = false
+        if bytes[index] > 1uy then valid = false
     valid
 
 // Checks that the elements that `header` describes can be used where they are, and takes the mapping.
