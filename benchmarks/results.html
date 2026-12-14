@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tsuzuri ベンチマーク比較ダッシュボード (2026-12-13 / tsuzuri 2026.12.10)</title>
+<title>Tsuzuri ベンチマーク比較ダッシュボード (2026-12-14 / tsuzuri 2026.12.10)</title>
 <style>
   :root {
     --bg: #0b1020;
@@ -753,7 +753,7 @@
       <div class="chart-panel">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
           <div>
-            <h3 class="panel-title">言語特性トレードオフ・マップ（実行速度 × ビルド時間 × バイナリサイズ）</h3>
+            <h3 class="panel-title">言語特性トレードオフ・マップ（ビルド時間 × 実行速度指数 × バイナリサイズ）</h3>
             <p class="panel-sub" style="margin:0;">左上ほど「高速ビルド かつ 高速実行」、円が小さいほど「省バイナリサイズ（<code>hello</code> 実行ファイル）」</p>
           </div>
           <div class="pill-group" id="scatterBuildModeTabs">
@@ -857,13 +857,13 @@
 
     <div class="two-col">
       <div class="chart-panel">
-        <h3 class="panel-title">実アプリ 10種目 幾何平均パレート図（速度 × 省メモリ）</h3>
-        <p class="panel-sub">左下にあるほど「実行時間が短く、かつピークメモリ RSS が小さい」効率的な実装です。</p>
+        <h3 class="panel-title">実アプリ 10種目 幾何平均パレート図（速度 × 省メモリ・対数軸）</h3>
+        <p class="panel-sub">左下にあるほど「実行時間が短く、かつピークメモリ RSS が小さい」効率的な実装です（両軸とも対数スケール）。</p>
         <div class="svg-wrap" id="appsParetoSvg"></div>
       </div>
       <div class="chart-panel">
-        <h3 class="panel-title" id="appsBarsTitle">ワークロード別 6言語比較（ウォールタイム ms・小さいほど高速）</h3>
-        <p class="panel-sub">右上のタブで「実行ウォールタイム」と「ピークメモリ RSS」を切り替えられます。</p>
+        <h3 class="panel-title" id="appsBarsTitle">ワークロード別 6言語比較（ウォールタイム ms・対数幅）</h3>
+        <p class="panel-sub">右上のタブで「実行ウォールタイム」と「ピークメモリ RSS」を切り替えられます（対数スケール幅）。</p>
         <div class="multi-list" id="appsDetailBars" style="max-height:420px;"></div>
       </div>
     </div>
@@ -896,13 +896,16 @@
       <div class="chart-panel">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
           <div>
-            <h3 class="panel-title" id="algoScatterTitle">多観点トレードオフ散布図（SLOC × 処理速度）</h3>
-            <p class="panel-sub" id="algoScatterSub" style="margin:0;">左下にあるほど「少ないコード行数 かつ 高速実行」（円面積はピーク RSS）</p>
+            <h3 class="panel-title" id="algoScatterTitle">多観点トレードオフ散布図（処理速度 × SLOC）</h3>
+            <p class="panel-sub" id="algoScatterSub" style="margin:0;">左下にあるほど「高速実行 かつ 少ないコード行数」（円面積はピーク RSS）</p>
           </div>
-          <div class="pill-group" id="algoAxisTabs">
-            <button class="pill active" data-aaxis="sloc_speed" type="button">SLOC × 速度</button>
-            <button class="pill" data-aaxis="rss_speed" type="button">メモリ × 速度</button>
-            <button class="pill" data-aaxis="build_bin" type="button">ビルド × サイズ</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <div class="pill-group" id="algoAxisTabs">
+              <button class="pill active" data-aaxis="sloc_speed" type="button">速度 × SLOC</button>
+              <button class="pill" data-aaxis="rss_speed" type="button">速度 × メモリ</button>
+              <button class="pill" data-aaxis="build_bin" type="button">ビルド × サイズ</button>
+            </div>
+            <button class="pill active" id="algoBreakToggle" type="button" title="Python の外れ値区間を軸省略 (//) して 8 言語の対数差を拡大表示します">軸省略 //</button>
           </div>
         </div>
         <div class="svg-wrap" id="algoScatterSvg"></div>
@@ -933,7 +936,7 @@
       <div class="chart-panel">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
-            <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較（Go 含む）</h3>
+            <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較（Go 含む・対数スケール）</h3>
             <p class="panel-sub" style="margin:0;"><code>-O0</code> 326 ms・ウォーム 20.8 ms（全言語最速）・本体編集 268 ms、<code>-O3</code> も 933 ms（従来比 -42%・C++ / Rust workspace 超え）</p>
           </div>
           <select class="select-input" id="buildScenarioSelect">
@@ -1079,7 +1082,7 @@
       w2Short: "Default",
       w3Short: "Inflate",
       rssCol: "ピーク RSS (圧縮/展開)",
-      rssAxisLabel: "圧縮時ピーク RSS (MiB・左ほど省メモリ)",
+      rssAxisLabel: "圧縮時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "圧縮",
       rssTipB: "展開",
       gmSub: "deflate_fast・deflate_default・inflate の幾何平均（Python は 219.5 ms）",
@@ -1093,11 +1096,15 @@
       scatter: {
         slocMin: 720, slocMax: 1140, slocTicks: [750, 850, 950, 1050],
         speedMin: 1.8, speedMax: 310, speedTicks: [2.5, 5, 15, 50, 200],
+        speedMainMin: 2.25, speedMainMax: 6.2, speedMainTicks: [2.5, 3, 4, 5.5],
+        speedOutMin: 150, speedOutMax: 310, speedOutTicks: [220],
         rssMin: 2.3, rssMax: 68, rssTicks: [3, 6, 15, 30, 60],
         buildMin: 250, buildMax: 9800, buildTicks: [350, 1000, 3000, 7500],
         binMin: 38, binMax: 3200, binTicks: [50, 150, 500, 2000],
-        posSloc: { javascript: [-10, -10, "end"], cpp: [-10, 4, "end"], tsuzuri: [-8, -13, "end"], c: [0, 17, "middle"], python: [12, 4, "start"], csharp: [0, -13, "middle"], zig: [10, 12, "start"], go: [10, 4, "start"], rust: [-10, -10, "end"] },
-        posRss: { c: [-10, 12, "end"], rust: [-6, -12, "end"], tsuzuri: [8, -13, "start"], cpp: [0, 18, "middle"], zig: [11, 5, "start"], go: [11, 4, "start"], python: [-11, 4, "end"], csharp: [-11, 10, "end"], javascript: [-11, -10, "end"] },
+        posSloc: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [13, 4, "start"], cpp: [11, 3, "start"], javascript: [-20, -4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [12, 4, "start"], cpp: [11, 1, "start"], javascript: [21, 5, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], zig: [11, 2, "start"], cpp: [-9, -6, "end"], rust: [11, 5, "start"], c: [-9, 10, "end"], javascript: [-11, 4, "end"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], zig: [11, 3, "start"], cpp: [-9, 11, "end"], rust: [11, -1, "start"], c: [-9, 10, "end"], javascript: [11, 4, "start"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
         posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, 4, "end"], tsuzuri: [0, -13, "middle"], zig: [-11, 4, "end"] },
       },
       notes: [
@@ -1140,7 +1147,7 @@
       w2Short: "Lazy DFA",
       w3Short: "Captures",
       rssCol: "ピーク RSS (DFA/Captures)",
-      rssAxisLabel: "DFA 実行時ピーク RSS (MiB・左ほど省メモリ)",
+      rssAxisLabel: "DFA 実行時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "DFA",
       rssTipB: "Captures",
       gmSub: "regex_prefilter・regex_dfa・regex_captures の幾何平均（Python は 34.0 ms）",
@@ -1154,11 +1161,15 @@
       scatter: {
         slocMin: 1000, slocMax: 1960, slocTicks: [1100, 1300, 1500, 1700, 1900],
         speedMin: 0.55, speedMax: 55, speedTicks: [0.8, 1.5, 4, 12, 35],
+        speedMainMin: 0.72, speedMainMax: 2.65, speedMainTicks: [0.8, 1.0, 1.3, 1.7, 2.2],
+        speedOutMin: 24, speedOutMax: 48, speedOutTicks: [34],
         rssMin: 2.3, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
         buildMin: 320, buildMax: 11500, buildTicks: [450, 1200, 3500, 8500],
         binMin: 42, binMax: 3400, binTicks: [60, 200, 600, 2000],
-        posSloc: { javascript: [12, 4, "start"], python: [14, 5, "start"], csharp: [-12, -10, "end"], cpp: [-10, 12, "end"], tsuzuri: [10, 12, "start"], zig: [-10, 4, "end"], rust: [10, -8, "start"], c: [-10, 14, "end"], go: [-10, -10, "end"] },
-        posRss: { c: [-8, -11, "end"], cpp: [0, 16, "middle"], rust: [-10, -10, "end"], zig: [10, 4, "start"], tsuzuri: [10, 11, "start"], go: [10, -8, "start"], python: [-10, 4, "end"], javascript: [-10, -10, "end"], csharp: [-10, 14, "end"] },
+        posSloc: { c: [-10, 5, "end"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], rust: [11, -4, "start"], zig: [-10, 4, "end"], cpp: [11, 4, "start"], csharp: [19, 5, "start"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { c: [-10, 5, "end"], go: [11, 3, "start"], tsuzuri: [0, -14, "middle"], rust: [11, -4, "start"], zig: [10, 12, "start"], cpp: [0, 18, "middle"], csharp: [19, 6, "start"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], zig: [0, -11, "middle"], rust: [10, 4, "start"], cpp: [10, 4, "start"], c: [0, 16, "middle"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], zig: [10, -4, "start"], rust: [10, 10, "start"], cpp: [-4, -12, "middle"], c: [-9, 12, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
         posBuild: { go: [11, 4, "start"], c: [11, 4, "start"], cpp: [11, 4, "start"], tsuzuri: [-11, 4, "end"], rust: [-11, 10, "end"], zig: [-11, -10, "end"] },
       },
       notes: [
@@ -1248,6 +1259,7 @@
   let selectedAlgoId = ALGO_SUITES[0].id;
   let algoMetric = "speed_gm";
   let algoAxis = "sloc_speed";
+  let algoBreakOutlier = true;
 
   // Compute Head-to-Head stats
   const COMPARISONS = LANGS.filter(l => l.id !== "tsuzuri").map(lang => {
@@ -1438,7 +1450,7 @@
 
     // Sweet-spot highlight zone
     grid += `<rect x="${padL + 2}" y="${padT + 2}" width="${xOf(isO3 ? 1700 : 800) - padL}" height="${yOf(95.0) - padT}" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-dasharray="4,4" stroke-width="1"/>`;
-    grid += `<text x="${padL + 10}" y="${padT + 15}" fill="var(--accent)" font-size="10" font-weight="700">高速実行 × 高速ビルド領域</text>`;
+    grid += `<text x="${padL + 10}" y="${padT + 15}" fill="var(--accent)" font-size="10" font-weight="700">高速ビルド × 高速実行領域</text>`;
 
     let nodes = "";
     for (const p of points) {
@@ -1690,25 +1702,25 @@
       gmRss: geomean(apps.map(a => a.rss[l.id])),
     }));
     const W = 485, H = 320, padL = 78, padR = 32, padT = 26, padB = 46;
-    const minX = 4.6, maxX = 16.0;
-    const minY = 4.5, maxY = 11.8;
-    const xOf = v => padL + ((v - minX) / (maxX - minX)) * (W - padL - padR);
-    const yBottomBetter = v => H - padB - ((v - minY) / (maxY - minY)) * (H - padT - padB);
+    const minLogX = Math.log10(4.7), maxLogX = Math.log10(16.5);
+    const minLogY = Math.log10(4.5), maxLogY = Math.log10(12.2);
+    const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
+    const yBottomBetter = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
     let svg = "";
-    for (const xt of [5, 7, 10, 13, 16]) {
+    for (const xt of [5, 6.5, 8.5, 11, 15]) {
       const x = xOf(xt);
       svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
       svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
     }
-    for (const yt of [5.0, 6.5, 8.0, 9.5, 11.0]) {
+    for (const yt of [4.8, 6.0, 7.5, 9.5, 11.5]) {
       const y = yBottomBetter(yt);
       svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
       svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt.toFixed(1)} MiB</text>`;
     }
     svg += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="var(--border)" stroke-width="1.2"/>`;
-    svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">10種目 幾何平均ウォールタイム (ms・左ほど高速)</text>`;
-    svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">幾何平均ピーク RSS (MiB・下ほど省メモリ)</text>`;
+    svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">10種目 幾何平均ウォールタイム (ms・対数・左ほど高速)</text>`;
+    svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">幾何平均ピーク RSS (MiB・対数・下ほど省メモリ)</text>`;
 
     for (const p of summaryPts) {
       const x = xOf(p.gmWall), y = yBottomBetter(p.gmRss);
@@ -1744,13 +1756,15 @@
     const appLangs = ["tsuzuri", "c", "cpp", "rust", "go", "zig"].map(id => LANG_MAP[id]);
     const isWall = appsMetric === "wall";
     document.getElementById("appsBarsTitle").textContent = isWall
-      ? "ワークロード別 6言語比較（ウォールタイム ms・小さいほど高速）"
-      : "ワークロード別 6言語比較（ピークメモリ RSS MiB・小さいほど省メモリ）";
+      ? "ワークロード別 6言語比較（ウォールタイム ms・対数幅・小さいほど高速）"
+      : "ワークロード別 6言語比較（ピークメモリ RSS MiB・対数幅・小さいほど省メモリ）";
 
     document.getElementById("appsDetailBars").innerHTML = apps.map(w => {
       const vals = appLangs.map(l => ({ ...l, v: isWall ? w.times[l.id] : w.rss[l.id] }));
       const minV = Math.min(...vals.map(x => x.v));
       const maxV = Math.max(...vals.map(x => x.v));
+      const minLog = Math.log10(Math.max(1e-4, minV));
+      const maxLog = Math.max(minLog + 0.05, Math.log10(maxV));
       return `
         <div class="multi-item">
           <div class="multi-item-head">
@@ -1760,10 +1774,11 @@
           <div class="lang-bars">
             ${vals.map(x => {
               const best = Math.abs(x.v - minV) < 1e-6;
+              const widthPct = minV === maxV ? 100 : 12 + ((Math.log10(Math.max(1e-4, x.v)) - minLog) / (maxLog - minLog)) * 88;
               return `
                 <div class="lang-bar-row">
                   <div class="lang-bar-label ${x.id === "tsuzuri" ? "is-tz" : ""}"><span class="swatch" style="background:${x.color}"></span>${x.label}</div>
-                  <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${(x.v / maxV) * 100}%;background:${x.color};"></div></div>
+                  <div class="lang-bar-track"><div class="lang-bar-fill" style="width:${widthPct}%;background:${x.color};opacity:${x.id === "tsuzuri" || best ? 1 : 0.76};"></div></div>
                   <div class="lang-bar-val ${best ? "fastest" : ""}">${x.v.toFixed(2)} ${isWall ? "ms" : "MiB"}</div>
                 </div>
               `;
@@ -1813,68 +1828,93 @@
     const W = 500, H = 330, padL = 72, padR = 36, padT = 26, padB = 48;
     const titleEl = document.getElementById("algoScatterTitle");
     const subEl = document.getElementById("algoScatterSub");
+    const brkBtn = document.getElementById("algoBreakToggle");
+    brkBtn.style.display = algoAxis === "build_bin" ? "none" : "";
     let svg = "";
     let pts = [];
+    let hasBreak = false;
+    const mainW = 304;
+    const brkL = padL + mainW;
+    const brkR = brkL + 16;
+
+    const makeSpeedAxis = () => {
+      if (algoBreakOutlier) {
+        hasBreak = true;
+        const lMin = Math.log10(sc.speedMainMin), lMax = Math.log10(sc.speedMainMax);
+        const oMin = Math.log10(sc.speedOutMin), oMax = Math.log10(sc.speedOutMax);
+        const xOf = v => v <= sc.speedMainMax
+          ? padL + ((Math.log10(v) - lMin) / (lMax - lMin)) * mainW
+          : brkR + ((Math.log10(v) - oMin) / (oMax - oMin)) * (W - padR - brkR);
+        for (const xt of [...sc.speedMainTicks, ...sc.speedOutTicks]) {
+          const x = xOf(xt);
+          svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
+          svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
+        }
+        return xOf;
+      }
+      const minLogX = Math.log10(sc.speedMin), maxLogX = Math.log10(sc.speedMax);
+      const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
+      for (const xt of sc.speedTicks) {
+        const x = xOf(xt);
+        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
+        svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
+      }
+      return xOf;
+    };
 
     if (algoAxis === "sloc_speed") {
-      titleEl.textContent = "多観点トレードオフ散布図（SLOC × 処理速度）";
-      subEl.textContent = "左下にあるほど「少ないコード行数 かつ 高速実行」（円半径はピーク RSS、速度軸は対数）";
-      const minX = sc.slocMin, maxX = sc.slocMax;
-      const minLogY = Math.log10(sc.speedMin), maxLogY = Math.log10(sc.speedMax);
-      const xOf = v => padL + ((v - minX) / (maxX - minX)) * (W - padL - padR);
-      const yOf = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
+      titleEl.textContent = "多観点トレードオフ散布図（処理速度 × SLOC）";
+      subEl.textContent = algoBreakOutlier
+        ? "左下にあるほど「高速実行 かつ 少ないコード行数」（横軸は対数＋Python外れ値 // 軸省略、円半径はピーク RSS）"
+        : "左下にあるほど「高速実行 かつ 少ないコード行数」（横軸は連続対数スケール、円半径はピーク RSS）";
+      const xOf = makeSpeedAxis();
+      const minY = sc.slocMin, maxY = sc.slocMax;
+      const yOf = v => H - padB - ((v - minY) / (maxY - minY)) * (H - padT - padB);
 
-      for (const xt of sc.slocTicks) {
-        const x = xOf(xt);
-        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
-        svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} 行</text>`;
-      }
-      for (const yt of sc.speedTicks) {
+      for (const yt of sc.slocTicks) {
         const y = yOf(yt);
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
-        svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} ms</text>`;
+        svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} 行</text>`;
       }
-      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コア実装 SLOC (左ほど簡潔)</text>`;
-      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・下ほど高速)</text>`;
+      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・対数${algoBreakOutlier ? " / // 軸省略" : ""}・左ほど高速)</text>`;
+      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コア実装 SLOC (行・下ほど簡潔)</text>`;
 
+      const posMap = algoBreakOutlier ? sc.posSloc : sc.posSlocFull;
       pts = suite.rows.map(r => ({
         row: r,
-        x: xOf(r.coreSloc),
-        y: yOf(r.gmMs),
+        x: xOf(r.gmMs),
+        y: yOf(r.coreSloc),
         rad: Math.max(6, Math.min(18, 4.2 + Math.sqrt(r.rssA) * 1.9)),
-        pos: sc.posSloc[r.id] || [10, 4, "start"],
+        pos: posMap[r.id] || [10, 4, "start"],
       }));
     } else if (algoAxis === "rss_speed") {
-      titleEl.textContent = "多観点トレードオフ散布図（ピーク RSS × 処理速度）";
-      subEl.textContent = "左下にあるほど「省メモリ かつ 高速実行」（両軸とも対数スケール）";
-      const minLogX = Math.log10(sc.rssMin), maxLogX = Math.log10(sc.rssMax);
-      const minLogY = Math.log10(sc.speedMin), maxLogY = Math.log10(sc.speedMax);
-      const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
+      titleEl.textContent = "多観点トレードオフ散布図（処理速度 × ピーク RSS）";
+      subEl.textContent = algoBreakOutlier
+        ? "左下にあるほど「高速実行 かつ 省メモリ」（両軸とも対数スケール、横軸は Python 外れ値 // 軸省略）"
+        : "左下にあるほど「高速実行 かつ 省メモリ」（両軸とも連続対数スケール）";
+      const xOf = makeSpeedAxis();
+      const minLogY = Math.log10(sc.rssMin), maxLogY = Math.log10(sc.rssMax);
       const yOf = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
-      for (const xt of sc.rssTicks) {
-        const x = xOf(xt);
-        svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
-        svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} MiB</text>`;
-      }
-      for (const yt of sc.speedTicks) {
+      for (const yt of sc.rssTicks) {
         const y = yOf(yt);
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
-        svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} ms</text>`;
+        svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} MiB</text>`;
       }
-      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">${suite.rssAxisLabel}</text>`;
-      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・下ほど高速)</text>`;
+      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・対数${algoBreakOutlier ? " / // 軸省略" : ""}・左ほど高速)</text>`;
+      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">${suite.rssAxisLabel}</text>`;
 
+      const posMap = algoBreakOutlier ? sc.posRss : sc.posRssFull;
       pts = suite.rows.map(r => ({
         row: r,
-        x: xOf(r.rssA),
-        y: yOf(r.gmMs),
+        x: xOf(r.gmMs),
+        y: yOf(r.rssA),
         rad: 7.5,
-        pos: sc.posRss[r.id] || [10, 4, "start"],
+        pos: posMap[r.id] || [10, 4, "start"],
       }));
     } else {
       titleEl.textContent = "ネイティブ単体バイナリ比較（リリースビルド時間 × 実行ファイルサイズ）";
-      subEl.textContent = "左下にあるほど「高速ビルド かつ 小さい単体バイナリ」（C#/.dll・JS・Python は外部 VM 要のため除外）";
+      subEl.textContent = "左下にあるほど「高速ビルド かつ 小さい単体バイナリ」（両軸とも対数スケール、C#/.dll・JS・Python は除外）";
       const nativeRows = suite.rows.filter(r => r.kind === "executable");
       const minLogX = Math.log10(sc.buildMin), maxLogX = Math.log10(sc.buildMax);
       const minLogY = Math.log10(sc.binMin), maxLogY = Math.log10(sc.binMax);
@@ -1891,8 +1931,8 @@
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} KB</text>`;
       }
-      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コールド -O3 ビルド時間 (ms・左ほど高速)</text>`;
-      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">単体実行バイナリサイズ (KB・下ほどコンパクト)</text>`;
+      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コールド -O3 ビルド時間 (ms・対数・左ほど高速)</text>`;
+      svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">単体実行バイナリサイズ (KB・対数・下ほどコンパクト)</text>`;
 
       pts = nativeRows.map(r => ({
         row: r,
@@ -1904,6 +1944,15 @@
     }
 
     svg += `<rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${H - padT - padB}" fill="none" stroke="var(--border)" stroke-width="1.2"/>`;
+    if (hasBreak) {
+      const bm = (brkL + brkR) / 2;
+      svg += `
+        <rect x="${brkL}" y="${padT - 2}" width="${brkR - brkL}" height="${H - padT - padB + 4}" fill="var(--bg-card)" opacity="0.88"/>
+        <line x1="${brkL}" y1="${padT}" x2="${brkL}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="3,3"/>
+        <line x1="${brkR}" y1="${padT}" x2="${brkR}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="3,3"/>
+        <text x="${bm}" y="${H - padB + 15}" text-anchor="middle" fill="var(--accent)" font-size="11" font-weight="700">//</text>
+      `;
+    }
     for (const p of pts) {
       const l = LANG_MAP[p.row.id];
       const isTz = p.row.id === "tsuzuri";
@@ -1938,30 +1987,30 @@
         fmt: r => `${r.gmMs.toFixed(2)} ms`,
       },
       tput_w1: {
-        title: suite.w1Title,
+        title: `${suite.w1Title} / 対数幅`,
         sub: suite.w1Sub,
-        higherBetter: true, logScale: false,
+        higherBetter: true, logScale: true,
         valOf: r => r.w1MibS,
         fmt: r => `${r.w1MibS.toFixed(1)} MiB/s (${r.w1Ms.toFixed(2)} ms)`,
       },
       tput_w2: {
-        title: suite.w2Title,
+        title: `${suite.w2Title} / 対数幅`,
         sub: suite.w2Sub,
-        higherBetter: true, logScale: false,
+        higherBetter: true, logScale: true,
         valOf: r => r.w2MibS,
         fmt: r => `${r.w2MibS.toFixed(1)} MiB/s (${r.w2Ms.toFixed(2)} ms)`,
       },
       tput_w3: {
-        title: suite.w3Title,
+        title: `${suite.w3Title} / 対数幅`,
         sub: suite.w3Sub,
-        higherBetter: true, logScale: false,
+        higherBetter: true, logScale: true,
         valOf: r => r.w3MibS,
         fmt: r => `${r.w3MibS.toFixed(1)} MiB/s (${r.w3Ms.toFixed(2)} ms)`,
       },
       rss: {
-        title: "9言語ランキング：ピークメモリ RSS (MiB・小さいほど省メモリ)",
+        title: "9言語ランキング：ピークメモリ RSS (MiB・小さいほど省メモリ / 対数幅)",
         sub: suite.rssSub,
-        higherBetter: false, logScale: false,
+        higherBetter: false, logScale: true,
         valOf: r => r.rssA,
         fmt: r => `${r.rssA.toFixed(2)} / ${r.rssB.toFixed(2)} MiB`,
       },
@@ -2135,16 +2184,25 @@
     });
   });
 
+  document.getElementById("algoBreakToggle").addEventListener("click", ev => {
+    algoBreakOutlier = !algoBreakOutlier;
+    ev.currentTarget.classList.toggle("active", algoBreakOutlier);
+    renderAlgoScatter();
+  });
+
   // 5. Build & Binary Size Section
   function renderBuildChart() {
     const key = document.getElementById("buildScenarioSelect").value;
     const unit = key === "rss" ? "MiB" : "ms";
     const maxV = Math.max(...BUILD_DATA.map(d => d[key]));
     const minV = Math.min(...BUILD_DATA.map(d => d[key]));
+    const minLog = Math.log10(Math.max(1e-3, minV));
+    const maxLog = Math.max(minLog + 0.05, Math.log10(maxV));
 
     document.getElementById("buildChartArea").innerHTML = BUILD_DATA.map(d => {
       const v = d[key];
       const best = Math.abs(v - minV) < 1e-6;
+      const pct = 12 + ((Math.log10(Math.max(1e-3, v)) - minLog) / (maxLog - minLog)) * 88;
       const ratioVsTz = v / BUILD_DATA[0][key];
       const sub = d.id === "tsuzuri"
         ? "基準 (1.00×)"
@@ -2162,7 +2220,7 @@
           </div>
           <div class="lang-bar-row" style="grid-template-columns: 1fr 100px;">
             <div class="lang-bar-track" style="height:16px;">
-              <div class="lang-bar-fill" style="width:${(v / maxV) * 100}%;background:${d.color};"></div>
+              <div class="lang-bar-fill" style="width:${pct}%;background:${d.color};"></div>
             </div>
             <div class="lang-bar-val ${best ? "fastest" : ""}">${v.toFixed(1)} ${unit}</div>
           </div>
@@ -2227,21 +2285,32 @@
 
   // 6. Domain Cards (Parallel, GPU/BLAS/FFT, Exact Numerics, AI Cost)
   function renderDomainGrid() {
-    const barBlock = (title, subtitle, rows, maxVal, unit) => `
-      <div class="chart-panel">
-        <h3 class="panel-title">${title}</h3>
-        <p class="panel-sub">${subtitle}</p>
-        <div class="lang-bars">
-          ${rows.map(r => `
-            <div class="lang-bar-row" style="grid-template-columns: 195px 1fr 115px;">
-              <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
-              <div class="lang-bar-track" style="height:14px;"><div class="lang-bar-fill" style="width:${Math.max(2, (r.val / maxVal) * 100)}%;background:${r.color};"></div></div>
-              <div class="lang-bar-val"><strong>${r.display ?? `${r.val} ${unit}`}</strong></div>
-            </div>
-          `).join("")}
+    const barBlock = (title, subtitle, rows, maxVal, unit) => {
+      const minVal = Math.min(...rows.map(r => r.val));
+      const useLog = maxVal / Math.max(1e-6, minVal) >= 8;
+      const minLog = Math.log10(Math.max(1e-6, minVal));
+      const maxLog = Math.max(minLog + 0.05, Math.log10(maxVal));
+      return `
+        <div class="chart-panel">
+          <h3 class="panel-title">${title}</h3>
+          <p class="panel-sub">${subtitle}${useLog ? "（対数スケール幅）" : ""}</p>
+          <div class="lang-bars">
+            ${rows.map(r => {
+              const pct = useLog
+                ? 10 + ((Math.log10(Math.max(1e-6, r.val)) - minLog) / (maxLog - minLog)) * 90
+                : Math.max(2, (r.val / maxVal) * 100);
+              return `
+                <div class="lang-bar-row" style="grid-template-columns: 195px 1fr 115px;">
+                  <div class="lang-bar-label"><span class="swatch" style="background:${r.color}"></span>${r.label}</div>
+                  <div class="lang-bar-track" style="height:14px;"><div class="lang-bar-fill" style="width:${pct}%;background:${r.color};"></div></div>
+                  <div class="lang-bar-val"><strong>${r.display ?? `${r.val} ${unit}`}</strong></div>
+                </div>
+              `;
+            }).join("")}
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    };
 
     document.getElementById("domainGrid").innerHTML = [
       barBlock(
