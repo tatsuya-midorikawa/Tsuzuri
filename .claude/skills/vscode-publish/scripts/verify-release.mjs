@@ -19,7 +19,7 @@ const {
 const { ContractSerializer } = require('azure-devops-node-api/Serialization');
 export const hosts = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
 
-const VERSION_PATTERN = /^([1-9]\d{3})\.(1[0-2]|[1-9])\.(3[01]|[12]\d|[1-9])\+stable\.([1-9]\d*)$/;
+const VERSION_PATTERN = /^([1-9]\d{3})\.(1[0-2](?:0[1-9]|[12]\d|3[01])|[1-9](?:0[1-9]|[12]\d|3[01]))\.([1-9]\d*)$/;
 const ISO_DATE_PATTERN = /^([1-9]\d{3})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 function escapeRegExp(value) {
@@ -35,21 +35,23 @@ function assertCalendarDate(year, month, day, label) {
 }
 
 export function parseReleaseVersion(version) {
-  assert.equal(typeof version, 'string', 'Use a build-date stable version without leading zeros, such as 2026.12.14+stable.1');
+  assert.equal(typeof version, 'string', 'Use a build-date YYYY.MMDD.N version without leading zeros, such as 2026.1214.1 or 2027.105.1');
   const match = VERSION_PATTERN.exec(version);
-  assert.ok(match, 'Use a build-date stable version without leading zeros, such as 2026.12.14+stable.1');
+  assert.ok(match, 'Use a build-date YYYY.MMDD.N version without leading zeros, such as 2026.1214.1 or 2027.105.1');
   const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const sequence = Number(match[4]);
+  const mmdd = Number(match[2]);
+  const month = Math.floor(mmdd / 100);
+  const day = mmdd % 100;
+  const sequence = Number(match[3]);
   assertCalendarDate(year, month, day, `version: ${version}`);
   return {
     version,
     year,
     month,
     day,
+    mmdd,
     sequence,
-    datePrefix: `${year}.${month}.${day}`,
+    datePrefix: `${year}.${mmdd}`,
     isoDate: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
   };
 }
@@ -61,11 +63,13 @@ function parseBuildDate(dateInput = new Date()) {
     const month = dateInput.getMonth() + 1;
     const day = dateInput.getDate();
     assertCalendarDate(year, month, day, 'build date');
+    const mmdd = month * 100 + day;
     return {
       year,
       month,
       day,
-      datePrefix: `${year}.${month}.${day}`,
+      mmdd,
+      datePrefix: `${year}.${mmdd}`,
       isoDate: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     };
   }
@@ -76,11 +80,13 @@ function parseBuildDate(dateInput = new Date()) {
   const month = Number(match[2]);
   const day = Number(match[3]);
   assertCalendarDate(year, month, day, `date: ${dateInput}`);
+  const mmdd = month * 100 + day;
   return {
     year,
     month,
     day,
-    datePrefix: `${year}.${month}.${day}`,
+    mmdd,
+    datePrefix: `${year}.${mmdd}`,
     isoDate: dateInput,
   };
 }
@@ -107,7 +113,7 @@ export function extractGitTagVersions(tagOutput) {
 
 export function resolveNextVersion(existingVersions, dateInput = new Date()) {
   const { datePrefix, isoDate } = parseBuildDate(dateInput);
-  const prefix = `${datePrefix}+stable.`;
+  const prefix = `${datePrefix}.`;
   const sameDay = new Set();
   let maxSequence = 0;
   for (const candidate of existingVersions) {
@@ -271,8 +277,6 @@ export function verifyMarketplace(version, metadata, latestMetadata) {
 
 async function collectReleasedVersions() {
   const found = new Set();
-  const changelog = await readFile(path.join(repository, 'vsc', 'CHANGELOG.md'), 'utf8');
-  for (const item of extractChangelogVersions(changelog)) found.add(item);
   const localTags = execFileSync('git', ['--no-pager', 'tag', '-l', 'vsc-v*'], {
     cwd: repository,
     encoding: 'utf8',

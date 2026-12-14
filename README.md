@@ -545,7 +545,7 @@ index = "https://example.org/tsuzuri-index.git"
 
 依存パッケージのモジュールは `GeometryCore::Point`（依存先が `namespace` を持てばその名前空間）のように完全修飾名で参照します。git 依存は commit を固定し、registry 依存（`version`）は `[registry]` の git の index から最小版選択で版を決めます。`tsuzuri fetch app` が `git` で取得して内容の SHA-256 と選んだ版を `Tsuzuri.lock` に記録します。index は利用者や組織が置き（Tsuzuri は公開の registry を運営しません）、`tsuzuri publish` が index に足す項目を出力します。ネットワークに触れるのは `fetch` と `publish` だけで、`check`・`build`・`run` などは `Tsuzuri.lock` とキャッシュ内のストアだけを読み、内容の一致を検証します。詳細は [ローカルパッケージの仕様](docs/language.md#ローカルパッケージ) と [パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md) を参照してください。
 
-`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様を日付バージョン（`YYYY.MM.DD`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
+`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン（`YYYY.MM.DD+stable.N`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
 

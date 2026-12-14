@@ -23,7 +23,7 @@ import { platforms, mingwChecksums } from '../../../../scripts/toolchain/bundle.
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const require = createRequire(path.join(repository, 'vsc', 'package.json'));
 const { ZipFile } = require('yazl');
-const version = '2026.12.14+stable.1';
+const version = '2026.1214.1';
 
 async function fixture(directory, host, toolsArch, identityHost = host, targetVersion = version, releaseDate = '2026-12-14') {
   const [platform, arch] = host.split('-');
@@ -51,59 +51,63 @@ async function fixture(directory, host, toolsArch, identityHost = host, targetVe
   return file;
 }
 
-test('build-date +stable.N versioning parses valid dates and increments same-day releases', () => {
-  assert.deepEqual(parseReleaseVersion('2026.12.14+stable.1'), {
-    version: '2026.12.14+stable.1',
+test('build-date YYYY.MMDD.N versioning parses valid dates and increments same-day releases', () => {
+  assert.deepEqual(parseReleaseVersion('2026.1214.1'), {
+    version: '2026.1214.1',
     year: 2026,
     month: 12,
     day: 14,
+    mmdd: 1214,
     sequence: 1,
-    datePrefix: '2026.12.14',
+    datePrefix: '2026.1214',
     isoDate: '2026-12-14',
   });
-  assert.deepEqual(parseReleaseVersion('2027.1.5+stable.12'), {
-    version: '2027.1.5+stable.12',
+  assert.deepEqual(parseReleaseVersion('2027.105.12'), {
+    version: '2027.105.12',
     year: 2027,
     month: 1,
     day: 5,
+    mmdd: 105,
     sequence: 12,
-    datePrefix: '2027.1.5',
+    datePrefix: '2027.105',
     isoDate: '2027-01-05',
   });
   for (const invalid of [
     '0.1.9',
     '2026.12.14',
-    '2026.01.14+stable.1',
-    '2026.1.05+stable.1',
-    '2026.12.14+stable.0',
-    '2026.12.14+stable.01',
-    '2026.2.30+stable.1',
-    '2026.12.14-preview.1',
+    '2026.12.14.1',
+    '2026.12.14+stable.1',
+    '2027.0105.1',
+    '2026.1214.0',
+    '2026.1214.01',
+    '2026.230.1',
+    '2026.1301.1',
+    '2026.1214.1-preview.1',
   ]) {
-    assert.throws(() => parseReleaseVersion(invalid), /build-date stable version|Invalid calendar date/, invalid);
+    assert.throws(() => parseReleaseVersion(invalid), /build-date YYYY\.MMDD\.N version|Invalid calendar date/, invalid);
   }
 
-  assert.deepEqual(resolveNextVersion(['0.1.9', '2026.12.13'], '2026-12-14'), {
+  assert.deepEqual(resolveNextVersion(['0.1.9', '2026.12.13', '2026.12.14+stable.2'], '2026-12-14'), {
     date: '2026-12-14',
-    version: '2026.12.14+stable.1',
+    version: '2026.1214.1',
     sequence: 1,
     existingSameDay: [],
   });
-  assert.deepEqual(resolveNextVersion(['2026.12.14+stable.1', '2026.12.13+stable.3'], '2026-12-14'), {
+  assert.deepEqual(resolveNextVersion(['2026.1214.1', '2026.1213.3'], '2026-12-14'), {
     date: '2026-12-14',
-    version: '2026.12.14+stable.2',
+    version: '2026.1214.2',
     sequence: 2,
-    existingSameDay: ['2026.12.14+stable.1'],
+    existingSameDay: ['2026.1214.1'],
   });
-  assert.deepEqual(resolveNextVersion(['2026.12.14+stable.3', '2026.12.14+stable.1'], new Date(2026, 11, 14, 11, 30)), {
+  assert.deepEqual(resolveNextVersion(['2026.1214.3', '2026.1214.1'], new Date(2026, 11, 14, 11, 30)), {
     date: '2026-12-14',
-    version: '2026.12.14+stable.4',
+    version: '2026.1214.4',
     sequence: 4,
-    existingSameDay: ['2026.12.14+stable.1', '2026.12.14+stable.3'],
+    existingSameDay: ['2026.1214.1', '2026.1214.3'],
   });
   assert.deepEqual(resolveNextVersion([], '2027-01-05'), {
     date: '2027-01-05',
-    version: '2027.1.5+stable.1',
+    version: '2027.105.1',
     sequence: 1,
     existingSameDay: [],
   });
@@ -111,14 +115,14 @@ test('build-date +stable.N versioning parses valid dates and increments same-day
   assert.throws(() => resolveNextVersion([], '2026/12/14'), /Invalid --date/);
 
   assert.deepEqual(
-    extractChangelogVersions('# Changelog\n\n## Unreleased\n\n## 2026.12.14+stable.1 - 2026-12-14\n\n## 2026.12.13 - 2026-12-13\n'),
-    ['2026.12.14+stable.1', '2026.12.13'],
+    extractChangelogVersions('# Changelog\n\n## Unreleased\n\n## 2026.1214.1 - 2026-12-14\n\n## 2026.12.13 - 2026-12-13\n'),
+    ['2026.1214.1', '2026.12.13'],
   );
   assert.deepEqual(
     extractGitTagVersions(
-      'vsc-v2026.12.13\n0123456789abcdef\trefs/tags/vsc-v2026.12.14+stable.1\nfedcba9876543210\trefs/tags/vsc-v2026.12.14+stable.1^{}\n',
+      'vsc-v2026.12.13\n0123456789abcdef\trefs/tags/vsc-v2026.1214.1\nfedcba9876543210\trefs/tags/vsc-v2026.1214.1^{}\n',
     ),
-    ['2026.12.13', '2026.12.14+stable.1'],
+    ['2026.12.13', '2026.1214.1'],
   );
 });
 
@@ -224,8 +228,8 @@ test('catalog visibility is not completion until every exact target is validated
   const wrongPublisher = copy();
   wrongPublisher.publisher.publisherName = 'other';
   assert.throws(() => verifyMarketplace(version, wrongPublisher), /publisher mismatch/);
-  assert.throws(() => verifyMarketplace('2026.12.14-preview.1', metadata), /build-date stable version/);
-  assert.throws(() => verifyMarketplace('2026.12.14', metadata), /build-date stable version/);
+  assert.throws(() => verifyMarketplace('2026.12.14+stable.1', metadata), /build-date YYYY\.MMDD\.N version/);
+  assert.throws(() => verifyMarketplace('2026.12.14', metadata), /build-date YYYY\.MMDD\.N version/);
 });
 
 test('VSIX checks cover all five hosts and reject mismatched or tampered packages', async () => {
@@ -249,10 +253,10 @@ test('VSIX checks cover all five hosts and reject mismatched or tampered package
     await mkdir(identity);
     const wrongTarget = await fixture(identity, 'darwin-arm64', undefined, 'linux-x64');
     await assert.rejects(verifyVsix(version, 'darwin-arm64', wrongTarget), /VSIX TargetPlatform mismatch/);
-    const unescapedPlus = path.join(directory, 'plus-check');
-    await mkdir(unescapedPlus);
-    const missingPlusInNotes = await fixture(unescapedPlus, 'darwin-arm64', undefined, 'darwin-arm64', '2026.12.14+stable.2', '2026-12-13');
-    await assert.rejects(verifyVsix('2026.12.14+stable.2', 'darwin-arm64', missingPlusInNotes), /Missing release notes/);
+    const wrongDateNotes = path.join(directory, 'wrong-date');
+    await mkdir(wrongDateNotes);
+    const mismatchedNotes = await fixture(wrongDateNotes, 'darwin-arm64', undefined, 'darwin-arm64', '2026.1214.2', '2026-12-13');
+    await assert.rejects(verifyVsix('2026.1214.2', 'darwin-arm64', mismatchedNotes), /Missing release notes/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
