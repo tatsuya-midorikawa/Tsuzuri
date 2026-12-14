@@ -18,7 +18,7 @@
 ### 計測の条件
 
 - `benchmarks/run-build.mjs:86` は、variant `build`・`build-wasm`・`emit-llvm` の Tsuzuri のコマンドに `--no-cache` を付ける。`:439-441` は、Tsuzuri の cache を使わない variant を `TSUZURI_CACHE_DIR=""` で実行する。
-- `--no-cache` は `options.build.cache` を偽にする（`src/main.rs:4180-4182`）。`src/driver.rs:4391-4401` の `runtime_objects` は `options.cache` が偽なら偽になる。このとき C ランタイムと `numeric.ll` はモジュールに埋め込まれ、モジュールと一緒に剪定される（PB43）。`README.md:132` は、通常の native／wasm32 ビルドはランタイムの object を再利用し、`--no-cache` は同梱 object と cache のどちらも使わないと書く。PB03 の対応表（`_perfs/_completed/PB03-llvm-handoff.md:51`）は、`--no-cache` を「既定でない経路」、既定の経路を `build-runtime-{cold,warm}` と記録している。
+- `--no-cache` は `options.build.cache` を偽にする（`src/main.rs:4180-4182`）。`src/driver.rs:4391-4401` の `runtime_objects` は `options.cache` が偽なら偽になる。このとき IR のランタイム（`numeric.ll` など）はモジュールに埋め込まれ、モジュールと一緒に剪定される（PB43）。native の C ランタイム（`runtime.c`）は、ビルドのたびに一時ディレクトリで object にコンパイルされ、cache には保存も再利用もされない（`src/driver.rs:6064-6087`）。`README.md:132` は、通常の native／wasm32 ビルドはランタイムの object を再利用し、`--no-cache` は同梱 object と cache のどちらも使わないと書く。PB03 の対応表（`_perfs/_completed/PB03-llvm-handoff.md:51`）は、`--no-cache` を「既定でない経路」、既定の経路を `build-runtime-{cold,warm}` と記録している。
 - 利用者の最初のビルドは、既定の経路を空の cache で実行する。`run-build.mjs` はこれを variant `build-runtime-cold` として測れる（`:21-22`。`:448` が標本ごとに cache の root を消す）。しかし、`docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` には、`build-runtime`・`no-cache`・`TSUZURI_CACHE_DIR` の語が 1 つもない（`rg -c 'build-runtime|no-cache|TSUZURI_CACHE_DIR' docs/benchmarks.md benchmarks/results.md benchmarks/results.html` は 0 件）。つまり、この variant の値も、`build` の計測の条件も載っていない。
 - 「初回」という名前は PX03 に由来する。`_perfs/_completed/PX03-build-benchmarks.md:147` は、「B1 初回ビルド」を `build`・`build-wasm`（すべて `--no-cache`）と定義した。`docs/benchmarks.md` も以前は「初回の組は両 cache を無効にし、warm と編集の組は専用の一時 cache を使います。」と説明していた（`git show 3fe7d852^:docs/benchmarks.md` の 2815 行）。この文は `3fe7d852`（#292、2026-12-11）の書き直しでなくなった。
 
@@ -110,7 +110,7 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
    - `docs/benchmarks.md:329` の PB37 の「初回 `-O3 --lto thin`」については、PB37 の計測が `--no-cache` だったかを確かめ、そうなら同じく直す。確かめられなければ「初回」を外し、PB37 の記録の値だとだけ書く。
 2. 計測の条件を、節ごとに 1 回書く。場所は、`docs/benchmarks.md` の「ビルド速度」（`:302-308` のコマンドの後）と、`benchmarks/results.md` §6 の冒頭である。書く内容は次の 3 点。
    - `run-build.mjs` の `build`・`build-wasm` は、`--no-cache` と `TSUZURI_CACHE_DIR=` で測る。
-   - この経路は既定でない。C ランタイムと `numeric.ll` をモジュールに埋め込み、モジュールと一緒に剪定する。ランタイムの object と cache の記録は作らない。
+   - この経路は既定でない。IR のランタイム（`numeric.ll` など）をモジュールに埋め込み、モジュールと一緒に剪定する。native の C ランタイム（`runtime.c`）は、ビルドのたびに一時的な object にコンパイルする。どちらも cache には保存せず、再利用もしない。
    - 既定の経路を空の cache から始めるビルドより速い。起票時の計測（合成 20 モジュール、ソースから作った `tsuzuri` とシステムの Clang）では、既定の経路は約 1.7〜2.1 倍（`-O0`）、約 1.5 倍（`-O3`）かかり、差の大半は `TSUZURI_TIME_PASSES` の `cache` の段だった。文書には、この倍率ではなく、どちらの経路の値かと、どの条件（ソースから作った `tsuzuri` とシステムの Clang。同梱 object は読まない）での計測かを書けばよい。
 
    この注記があれば、§6.1 の Native・WASM の列、`results.md:19`・`:250`、`results.html:955` の値も条件が分かる。

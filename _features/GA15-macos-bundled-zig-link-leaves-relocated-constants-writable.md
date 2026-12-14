@@ -27,6 +27,7 @@
 - zig 0.16.0 のリンカーは `__DATA,__const` を書き込める `__DATA`（フラグ `0x0`）に残す。dyld の情報は、Apple ld が `LC_DYLD_CHAINED_FIXUPS`、zig が従来の `LC_DYLD_INFO_ONLY`（`__stub_helper` と `__la_symbol_ptr` による遅延束縛）である。
 - 同じ形の再配置の要る定数は、ほかにも生成する。どれも `private` なので `llvm-nm` には出ず、今回の 10 本では観測していない（確かめていない）。
   - `src/llvm/constants.rs:175-177` と `:199-201` の `@tz.static.N`（`ptr @tz.static.N.data` を持つ）。
+  - 要素に配列を含む `@tz.static.N.data` と、入れ子の `@tz.static.N.sub.K.data`（`src/llvm/constants.rs:104-117`・`:217-222`）。たとえば `const GRID: [[i64]] = [[1], [2]]` の外側の `.data` は、内側の `.sub.K.data` へのポインタを持つ。
   - `src/llvm_objc.rs:1495` の `@tz.objc.block.descriptor.N`。
   - `src/llvm_com.rs:849` の `@tz.com.vtable.*` は Windows の COM 用で、Mach-O には出ない。
 - C ランタイムにも定数のポインタの表がある。
@@ -129,7 +130,7 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 ## 直し方
 
 1. コード生成（既定案）: Mach-O のターゲットでだけ、初期値にポインタを含む定数に `section "__DATA_CONST,__const"` を付ける。
-   - 対象: `@tz.desc.*`（`src/llvm.rs:6249`）、ポインタを持つ `@tz.static.N` と入れ子の `sub.K`（`src/llvm/constants.rs`）、`@tz.objc.block.descriptor.N`（`src/llvm_objc.rs:1495`）。
+   - 対象: `@tz.desc.*`（`src/llvm.rs:6249`）、`src/llvm/constants.rs` の定数のうち初期値にポインタを持つもの（`@tz.static.N`、要素に配列を含む `@tz.static.N.data`、入れ子の `@tz.static.N.sub.K.data`。名前ではなく初期値で決める）、`@tz.objc.block.descriptor.N`（`src/llvm_objc.rs:1495`）。
    - 理由:
      - Apple ld の構成では、最終的な配置が今と同じである。
      - zig も従う（上の IR の実験）。
@@ -169,12 +170,13 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 
 ## 受け入れ条件
 
-- [ ] 同梱ツールチェーン（zig）で、hello（`IO.puts`）、`examples/io`、`examples/currying` を `-O0`・`-O3` でビルドすると、次がすべて成り立つ。
-  - `llvm-nm -m` に `(__DATA,__const)` の行がない。
+- [ ] 同梱ツールチェーン（zig）で、hello（`IO.puts`）、`examples/io`、`examples/currying`、入れ子の配列の定数（`const GRID: [[i64]] = [[1], [2]]` など）を使うプログラムを `-O0`・`-O3` でビルドすると、次がすべて成り立つ。
+  - `llvm-nm -m` に `(__DATA,__const)` の行がなく、`otool -l` に `__DATA` セグメントの `__const` セクションがない（`@tz.static.*` などの `private` な定数は `llvm-nm` に出ないので、セクションでも確かめる）。
   - `_tz.desc.*` が `(__DATA_CONST,__const)` にある。
   - `otool -l` の `__DATA_CONST` のセグメントが `flags 0x10` を持つ。
   - `cpu.c` の `names` が書き込めるセグメントにない。
 - [ ] Apple ld の構成では、同じプログラムの配置が変わらない（ただし `cpu.c` の `names` は、手順 3 のとおり `__DATA_CONST,__const` から `__TEXT,__const` へ移る）。ELF・COFF・WebAssembly のターゲットの `--emit llvm` の出力は、変更の前とバイト単位で同じである。
+- [ ] Mach-O の `--emit llvm` で、初期値にポインタを持つ定数（`@tz.desc.*`、`@tz.static.N`、要素に配列を含む `@tz.static.N.data`、入れ子の `@tz.static.N.sub.K.data`、`@tz.objc.block.descriptor.N`）に `section "__DATA_CONST,__const"` が付き、数値だけの `@tz.static.N.data` と `@tz.literal.*` には付かない（入れ子の配列の定数を持つプログラムの単体テスト）。
 - [ ] `__DATA_CONST,__const` の先頭の 1 語を書き戻す検査が、どちらの構成でもシグナル（この機械では SIGBUS）で終わる。
 - [ ] `tests/macos_hardening.mjs` が書き込めるセグメントの定数を違反として報告し、`-Wl,-no_data_const` の対照がちょうどその違反で失敗する。
 - [ ] 同梱の構成の検査が CI（`vscode.yml` の `darwin-arm64`）で通る。
@@ -191,7 +193,7 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 
 ## 落とし穴
 
-- 対象は再配置の要る定数だけである。`@tz.literal.*` や `@tz.static.N.data` のようにポインタを含まない定数は、今の `__TEXT,__const`・`__cstring` に残す。付けすぎると、読み取り専用の `__TEXT` から外れる。
+- 対象は再配置の要る定数だけである。初期値にポインタを含まない定数（`@tz.literal.*` や、数値や文字だけの配列の `@tz.static.N.data` など）は、今の `__TEXT,__const`・`__cstring` に残す。付けすぎると、読み取り専用の `__TEXT` から外れる。名前では決めない。`@tz.static.N.data` も、要素に配列を含めば、内側の `.sub.K.data` へのポインタを持つ（「現状」）。
 - Mach-O の `segment,section` の形のセクション名を、ELF・COFF・WebAssembly のターゲットに出さない。共有するコード生成の分岐を、`--target` ごとの IR の比較で確かめる。
 - 記述子の重複の除去（`src/llvm_dedup.rs`）は、セクションの付いた行どうしを同じものとして扱う必要がある。分割（`src/llvm_split.rs`）と tzroutine のスタックの解析（`src/llvm_tzroutine_stack.rs`）は、行の先頭や形で記述子を見分ける。fast backend（`crates/tsuzuri-fast-backend/src/module.rs:544`）は、今は `section` の付いたグローバルを断り、`-O0` では黙って LLVM に戻る（手順 2）。
 - 明示したセクションを持つ定数を LLVM が統合するかどうかと、`__DATA_CONST,__const` の大きさが今の Apple ld の構成と同じになるかは確かめていない。変更の前後で大きさを比べる。
