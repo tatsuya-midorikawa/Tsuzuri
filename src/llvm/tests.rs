@@ -706,6 +706,45 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
     }
 
     #[test]
+    fn ga25_stack_probes_hoist_entry_allocas_for_unprobed_scoped_functions() {
+        let ir = concat!(
+            "define i32 @main() {\n",
+            "entry:\n",
+            "  %r = call i64 @f()\n",
+            "  %b = alloca [40 x i8], align 16\n",
+            "  ret i32 0\n",
+            "}\n",
+            "define internal fastcc i64 @tz.fn.Main.pure() nounwind {\n",
+            "entry:\n",
+            "  %r = call i64 @f()\n",
+            "  %s = alloca i64, align 8\n",
+            "  ret i64 %r\n",
+            "}\n",
+        );
+        let probed = BTreeSet::new();
+        let exports = BTreeSet::new();
+        for probe in [true, false] {
+            let out = with_stack_probes_for(ir.to_owned(), probe, Some((&probed, &exports)));
+            assert!(
+                !out.contains("probe-stack"),
+                "probe={probe} must not add attribute to unscoped targets:\n{out}"
+            );
+            assert!(
+                out.contains(
+                    "define i32 @main() {\nentry:\n  %b = alloca [40 x i8], align 16\n  %r = call i64 @f()\n  ret i32 0\n}\n"
+                ),
+                "probe={probe}:\n{out}"
+            );
+            assert!(
+                out.contains(
+                    "define internal fastcc i64 @tz.fn.Main.pure() nounwind {\nentry:\n  %s = alloca i64, align 8\n  %r = call i64 @f()\n  ret i64 %r\n}\n"
+                ),
+                "probe={probe}:\n{out}"
+            );
+        }
+    }
+
+    #[test]
     fn unique_declarations_keep_the_first_and_leave_clean_ir_unchanged() {
         // IR without a repeated symbol is returned byte for byte, with or without a final newline.
         for clean in [

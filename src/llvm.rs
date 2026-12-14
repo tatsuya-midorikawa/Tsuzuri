@@ -2908,8 +2908,11 @@ pub(crate) fn with_stack_probes(ir: String, probe: bool) -> String {
     with_stack_probes_for(ir, probe, None)
 }
 
-/// PR36: [`with_stack_probes`] scoped so source functions, export wrappers, and entry boundaries
-/// outside `probed` are left untouched, while shared IR runtime helpers stay probed.
+/// PR36 / GA25: [`with_stack_probes`] scoped so source functions, export wrappers, and entry
+/// boundaries outside `probed` do not receive `"probe-stack"`, while shared IR runtime helpers
+/// stay probed. Constant entry-block allocas are still hoisted to the top of `entry:` for every
+/// `define` regardless of whether it receives `"probe-stack"`, because inlining a probed helper
+/// propagates `"probe-stack"` into its caller.
 pub(crate) fn with_stack_probes_for(
     ir: String,
     probe: bool,
@@ -2927,7 +2930,7 @@ pub(crate) fn with_stack_probes_for(
             output.push_str(line);
             continue;
         };
-        if let Some((probed, all_exports)) = scoped
+        let skip_probe = if let Some((probed, all_exports)) = scoped
             && let Some(call) = traps::callable(header, true)
         {
             let sym = call.name;
@@ -2942,19 +2945,23 @@ pub(crate) fn with_stack_probes_for(
                     bare,
                     "main" | "tsuzuri_main" | "tsuzuri_test_run" | "tsuzuri_bench_sample"
                 );
-            if is_scoped && !probed.contains(sym) {
-                output.push_str(line);
-                continue;
-            }
-        }
-        output.push_str(&line[..at]);
-        if probe {
+            is_scoped && !probed.contains(sym)
+        } else {
+            false
+        };
+        if probe && !skip_probe {
+            output.push_str(&line[..at]);
             output.push_str(PROBE);
+            output.push_str(&line[at..]);
+        } else {
+            output.push_str(line);
         }
-        output.push_str(&line[at..]);
-        // The constant allocas of the entry block go to its top. One after a call would leave the
-        // entry block when the call is inlined and become a dynamic alloca, which the probed
-        // lowering of AArch64 can leave misaligned.
+        // The constant allocas of the entry block go to its top independently of whether this
+        // function itself receives `"probe-stack"` (GA25). Even after PR36 scoping, shared IR
+        // runtime helpers keep `"probe-stack"` and LLVM propagates it into any caller that inlines
+        // them; an alloca left after an inlined call leaves the entry block and becomes a dynamic
+        // alloca, whose size Apple clang 21.0.0's Darwin AArch64 lowering fails to round up to a
+        // 16-byte multiple (triggering SIGBUS / EXC_ARM_SP_ALIGN).
         if let Some(label) = lines.next_if(|next| {
             let label = next.split(';').next().unwrap_or_default().trim_end();
             !label.starts_with([' ', '\t']) && label.ends_with(':')
@@ -8710,8 +8717,9 @@ fn expression_spawns(expression: &TypedExpr) -> bool {
     }
 }
 
-/// Whether a function that the program reaches calls `Parallel.*` (TZ11), whose chunks run on helper
-/// tzroutines in a native program that uses the tzroutine runtime.
+/// Whether a user function (tests and benches included) or a std function that the program reaches
+/// calls `Parallel.*` (TZ11), whose chunks run on helper tzroutines in a native program that uses
+/// the tzroutine runtime.
 fn scheduler_parallel(module: &CheckedModule) -> bool {
     let reachable = reachable_functions(module, None, true);
     module.functions.iter().enumerate().any(|(id, function)| {
@@ -10311,6 +10319,7 @@ fn console_def_main(
     main_thread_boundary: bool,
     objc_pool: bool,
 ) -> String {
+    let mut allocas = String::new();
     let mut body = String::new();
     if uses_args {
         body.push_str("  call void @tsuzuri_os_set_args(i32 %argc, ptr %argv)\n");
@@ -10318,8 +10327,9 @@ fn console_def_main(
     let mut output = String::new();
     let argument = if main_arguments(module) {
         output.push_str("declare void @tsuzuri_arguments(i32, ptr, ptr)\n");
+        allocas.push_str("  %slot = alloca %tz.array, align 8\n");
         body.push_str(
-            "  %slot = alloca %tz.array, align 8\n  call void @tsuzuri_arguments(i32 %argc, ptr %argv, ptr %slot)\n  %arguments = load %tz.array, ptr %slot\n",
+            "  call void @tsuzuri_arguments(i32 %argc, ptr %argv, ptr %slot)\n  %arguments = load %tz.array, ptr %slot\n",
         );
         "%tz.array %arguments"
     } else {
@@ -10354,7 +10364,7 @@ fn console_def_main(
     };
     let _ = write!(
         output,
-        "define i32 @main({parameters}) {{\nentry:\n{enter}{body}{push}  %code = call fastcc i32 @tz.fn.{entry_name}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
+        "define i32 @main({parameters}) {{\nentry:\n{allocas}{enter}{body}{push}  %code = call fastcc i32 @tz.fn.{entry_name}({argument})\n{posted}{leave}{pop}{done}  ret i32 %code\n}}\n",
     );
     if spawns {
         output.push_str(TZROUTINE_SCOPE_DECLARATIONS);
@@ -10474,9 +10484,23 @@ fn console_main(
     } else {
         ""
     };
+    let allocas = match ty {
+        Type::Char | Type::Utf8Char => "  %buffer = alloca [4 x i8], align 4\n".to_owned(),
+        Type::String if sso => "  %result_slot = alloca %tz.string, align 8\n".to_owned(),
+        Type::Integer(_, _) => INTEGER_TEXT_BUFFER.to_owned(),
+        Type::Decimal(32 | 64) => "  %buffer = alloca [128 x i8], align 16\n".to_owned(),
+        Type::FixedPoint(_, _) => "  %buffer = alloca [64 x i8], align 16\n".to_owned(),
+        Type::Rational(_) => "  %buffer = alloca [96 x i8], align 16\n".to_owned(),
+        Type::Bool | Type::String | Type::Utf8String | Type::Unit => String::new(),
+        _ if ty.is_numeric() => format!(
+            "  %slot = alloca {}, align 16\n  %buffer = alloca [128 x i8], align 16\n",
+            llvm_type(ty, module),
+        ),
+        _ => unreachable!("main validated"),
+    };
     let _ = writeln!(
         output,
-        "define i32 @main() {{\nentry:\n{enter}{push}  %result = call fastcc {} @tz.fn.{entry_name}()",
+        "define i32 @main() {{\nentry:\n{allocas}{enter}{push}  %result = call fastcc {} @tz.fn.{entry_name}()",
         llvm_type(ty, module),
     );
     if main_thread_boundary {
@@ -10489,7 +10513,6 @@ fn console_main(
     output.push_str(done);
     match ty {
         Type::Char | Type::Utf8Char => {
-            output.push_str("  %buffer = alloca [4 x i8], align 4\n");
             let value = if *ty == Type::Char {
                 output.push_str("  %wide = zext i16 %result to i32\n");
                 "%wide"
@@ -10510,8 +10533,7 @@ fn console_main(
         }
         Type::String if sso => {
             output.push_str(
-                "  %result_slot = alloca %tz.string, align 8\n\
-                   store %tz.string %result, ptr %result_slot, align 8\n\
+                "store %tz.string %result, ptr %result_slot, align 8\n\
                    %data = extractvalue %tz.string %result, 0\n\
                    %length = extractvalue %tz.string %result, 1\n\
                    %inl_bit = and i64 %length, 2305843009213693952\n\
@@ -10548,13 +10570,13 @@ fn console_main(
         }
         Type::Unit => {}
         Type::Integer(bits, signed) => {
-            output.push_str(&integer_text("%result", *bits, *signed));
+            output.push_str(&integer_text_in_buffer("%result", *bits, *signed));
             output.push_str("  %printed = call i32 @tz.console.write(ptr %text, i64 %length)\n");
         }
         Type::Decimal(bits @ (32 | 64)) => {
             let _ = writeln!(
                 output,
-                "  %buffer = alloca [128 x i8], align 16\n  %count = call i32 @tz_bid{bits}_format(ptr %buffer, i{bits} %result)\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "  %count = call i32 @tz_bid{bits}_format(ptr %buffer, i{bits} %result)\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         Type::FixedPoint(bits, scale_ty) => {
@@ -10572,7 +10594,7 @@ fn console_main(
             };
             let _ = writeln!(
                 output,
-                "  %buffer = alloca [64 x i8], align 16\n{split}  %count = call i32 @tz_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "{split}  %count = call i32 @tz_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         Type::Rational(bits) => {
@@ -10596,14 +10618,13 @@ fn console_main(
             };
             let _ = writeln!(
                 output,
-                "  %buffer = alloca [96 x i8], align 16\n{split}  %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "{split}  %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         _ if ty.is_numeric() => {
             let _ = writeln!(
                 output,
-                "  %slot = alloca {}, align 16\n  %buffer = alloca [128 x i8], align 16\n  store {} %result, ptr %slot\n  %count = call i32 @tz_soft_format(ptr %buffer, ptr %slot, i32 {})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)",
-                llvm_type(ty, module),
+                "  store {} %result, ptr %slot\n  %count = call i32 @tz_soft_format(ptr %buffer, ptr %slot, i32 {})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)",
                 llvm_type(ty, module),
                 numeric_kind(ty)
             );

@@ -532,24 +532,257 @@ fn probes_the_stack_only_when_the_program_spawns() {
             .contains("probe-stack")
     );
     // The entry block's allocas come before its calls: inlining a call would otherwise move an
-    // alloca out of the entry block, and a probed dynamic alloca can be misaligned on AArch64.
-    let printing = accepts("tzroutine { () }\n42\n");
-    let console = llvm::emit(&printing, llvm::Entry::Console).unwrap();
-    let main = definition(&console, "main");
-    let entry: Vec<&str> = main
-        .lines()
-        .skip(2)
-        .take_while(|line| !line.trim_start().starts_with("ret"))
-        .collect();
-    let first_call = entry
-        .iter()
-        .position(|line| line.contains(" call "))
-        .unwrap();
-    let last_alloca = entry
-        .iter()
-        .rposition(|line| line.contains(" = alloca "))
-        .unwrap();
-    assert!(last_alloca < first_call, "{main}");
+    // alloca out of the entry block, and a probed dynamic alloca can be misaligned on AArch64
+    // (Apple clang 21 Darwin lowering, GA25).
+    let mut failed = Vec::new();
+    for (name, source) in ga25_console_programs() {
+        let module = accepts(source);
+        let console = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert_eq!(
+            console,
+            llvm::emit(&module, llvm::Entry::Console).unwrap(),
+            "{name}: console IR is deterministic"
+        );
+        let main = definition(&console, "main");
+        if let Err(reason) = check_entry_allocas_before_calls(name, main, true) {
+            failed.push(reason);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} program(s) failed:\n{}",
+        failed.len(),
+        failed.join("\n---\n")
+    );
+}
+
+fn ga25_console_programs() -> [(&'static str, &'static str); 17] {
+    [
+        ("tzroutine_i64", "tzroutine { () }\n42\n"),
+        (
+            "parallel_i64",
+            "let t = Parallel.init 3 (\\i -> i)\nArray.sum t\n",
+        ),
+        (
+            "parallel_i32",
+            "let t = Parallel.init 3 (\\i -> i)\n(Array.sum t) as i32\n",
+        ),
+        (
+            "parallel_i128",
+            "let t = Parallel.init 3 (\\i -> i)\n(Array.sum t) as i128\n",
+        ),
+        (
+            "parallel_char",
+            "let t = Parallel.init 3 (\\i -> i)\nif Array.sum t > 0 then 'y' else 'n'\n",
+        ),
+        (
+            "parallel_f64",
+            "let t = Parallel.init 3 (\\i -> (i + 1) as f64)\nArray.sum t\n",
+        ),
+        (
+            "parallel_f32",
+            "let t = Parallel.init 3 (\\i -> (i + 1) as f32)\nArray.sum t\n",
+        ),
+        (
+            "p4_unused_spawn",
+            "def helper :: unit -> i64 = \\() ->\n    tzroutine { () }\n    0\n\nlet mut n = 27\nlet mut steps = 0\nwhile n != 1 do\n    n = if n % 2 == 0 then n / 2 else 3 * n + 1\n    steps = steps + 1\nsteps\n",
+        ),
+        (
+            "p6_unused_parallel",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\nlet mut n = 27\nlet mut steps = 0\nwhile n != 1 do\n    n = if n % 2 == 0 then n / 2 else 3 * n + 1\n    steps = steps + 1\nsteps\n",
+        ),
+        (
+            "p6_utf8char",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\nu8'y'\n",
+        ),
+        (
+            "p6_string_sso",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\n\"abc\"\n",
+        ),
+        (
+            "p6_d64",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\n1.5m\n",
+        ),
+        (
+            "p6_fix64",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\n12.50fx\n",
+        ),
+        (
+            "p6_r64",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\n0.1r\n",
+        ),
+        (
+            "def_main_args_and_env",
+            "def main :: Array<string> -> i32 = \\args ->\n    let! all = Env.args ()\n    do! IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
+        ),
+        (
+            "def_main_args_env_spawn",
+            "def main :: Array<string> -> i32 = \\args ->\n    tzroutine { () }\n    let! all = Env.args ()\n    do! IO.puts (Result.is_ok (&all))\n    args.length as i32\n",
+        ),
+        (
+            "p5_no_concurrency",
+            "let mut n = 27\nlet mut steps = 0\nwhile n != 1 do\n    n = if n % 2 == 0 then n / 2 else 3 * n + 1\n    steps = steps + 1\nsteps\n",
+        ),
+    ]
+}
+
+fn is_constant_alloca(trimmed: &str) -> bool {
+    trimmed.split_once(" = ").is_some_and(|(_, value)| {
+        value.starts_with("alloca ") && !value.contains(", i32 %") && !value.contains(", i64 %")
+    })
+}
+
+fn is_non_debug_call(trimmed: &str) -> bool {
+    let is_call = trimmed.starts_with("call ")
+        || trimmed.starts_with("tail call ")
+        || trimmed.starts_with("musttail call ")
+        || trimmed.starts_with("notail call ")
+        || trimmed.starts_with("invoke ")
+        || trimmed.contains(" = call ")
+        || trimmed.contains(" = tail call ")
+        || trimmed.contains(" = musttail call ")
+        || trimmed.contains(" = notail call ")
+        || trimmed.contains(" = invoke ");
+    is_call && !trimmed.contains("@llvm.dbg.")
+}
+
+fn check_entry_allocas_before_calls(
+    label: &str,
+    function: &str,
+    require_alloca: bool,
+) -> Result<(), String> {
+    let mut lines = function.lines();
+    let header = lines
+        .next()
+        .ok_or_else(|| format!("{label}: missing header"))?;
+    if !header.starts_with("define ") {
+        return Err(format!("{label}: {header}"));
+    }
+    let mut in_entry = true;
+    let mut saw_entry_body = false;
+    let mut saw_call = false;
+    let mut saw_alloca = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed == "}" {
+            break;
+        }
+        let no_comment = line.split(';').next().unwrap_or_default().trim_end();
+        let is_label = !no_comment.starts_with([' ', '\t']) && no_comment.ends_with(':');
+        if is_label {
+            if saw_entry_body {
+                in_entry = false;
+            } else {
+                saw_entry_body = true;
+            }
+            continue;
+        }
+        saw_entry_body = true;
+        if is_constant_alloca(trimmed) {
+            if !in_entry {
+                return Err(format!(
+                    "{label}: constant alloca outside entry block: {trimmed}"
+                ));
+            }
+            if saw_call {
+                return Err(format!(
+                    "{label}: constant alloca after call in entry block: {trimmed}"
+                ));
+            }
+            saw_alloca = true;
+        } else if in_entry && is_non_debug_call(trimmed) {
+            saw_call = true;
+        }
+        if in_entry
+            && ["br ", "ret", "switch ", "unreachable", "indirectbr "]
+                .iter()
+                .any(|end| trimmed.starts_with(end))
+        {
+            in_entry = false;
+        }
+    }
+    if require_alloca {
+        if !saw_alloca {
+            return Err(format!("{label}: expected an alloca"));
+        }
+        if !saw_call {
+            return Err(format!("{label}: expected a call"));
+        }
+    }
+    Ok(())
+}
+
+fn assert_entry_allocas_before_calls(label: &str, function: &str, require_alloca: bool) {
+    if let Err(err) = check_entry_allocas_before_calls(label, function, require_alloca) {
+        panic!("{err}\n{function}");
+    }
+}
+
+#[test]
+fn every_defined_function_places_constant_allocas_before_calls_in_entry() {
+    let _linux = cfg!(windows).then(|| {
+        tsuzuri::target::PlatformScope::enter(tsuzuri::target::Platform::new(Some(
+            tsuzuri::target::Triple::X86_64LinuxGnu,
+        )))
+    });
+    for (name, source) in ga25_console_programs() {
+        let module = accepts(source);
+        for entry in [llvm::Entry::Console, llvm::Entry::Library] {
+            for debug_output in [false, true] {
+                let options = llvm::EmitOptions {
+                    entry,
+                    wasm: false,
+                    wasm_simd128: false,
+                    debug_output,
+                    runtime_objects: false,
+                    allocator: llvm::Allocator::System,
+                    f16: llvm::F16Path::Soft,
+                };
+                let ir = llvm::emit_with_options(&module, options).unwrap();
+                if !debug_output {
+                    assert_eq!(
+                        ir,
+                        llvm::emit_with_options(&module, options).unwrap(),
+                        "{name} ({entry:?}): IR is deterministic"
+                    );
+                }
+                let mut rest = ir.as_str();
+                let mut count = 0usize;
+                while let Some(pos) = rest.find("\ndefine ").or_else(|| {
+                    if rest.starts_with("define ") {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }) {
+                    let start = if rest[pos..].starts_with('\n') {
+                        pos + 1
+                    } else {
+                        pos
+                    };
+                    let slice = &rest[start..];
+                    let end = slice
+                        .find("\n}\n")
+                        .map(|i| i + 2)
+                        .or_else(|| slice.find("\n}").map(|i| i + 2))
+                        .unwrap_or(slice.len());
+                    let func = &slice[..end];
+                    let header = func.lines().next().unwrap_or("");
+                    assert_entry_allocas_before_calls(
+                        &format!("{name} ({entry:?}, dbg={debug_output}): {header}"),
+                        func,
+                        false,
+                    );
+                    count += 1;
+                    rest = &slice[end..];
+                }
+                assert!(count > 0, "{name}: expected at least one define");
+            }
+        }
+    }
 }
 
 /// The native IR of `module`.

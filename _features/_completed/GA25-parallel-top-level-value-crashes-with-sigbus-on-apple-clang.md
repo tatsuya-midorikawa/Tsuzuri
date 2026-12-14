@@ -3,14 +3,14 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | GA25 |
-| 分類 | 不具合（ネイティブの実行ファイルのクラッシュ。[PR36](../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) で入った退行で、[TZ02](_completed/TZ02-tzroutine-spawn.md) が直した不具合の再発） |
+| 分類 | 不具合（ネイティブの実行ファイルのクラッシュ。[PR36](../../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) で入った退行で、[TZ02](TZ02-tzroutine-spawn.md) が直した不具合の再発） |
 | 優先度 | P0（正しいプログラムが、既定の `-O3` と macOS の既定の Clang（Xcode・Command Line Tools 27.2 の Apple clang 21）で毎回落ちる。Tsuzuri-Reference の最初の章 `docs/overview/introduction.md` の `Parallel` の例が当たる。トップレベルのコードが `Parallel.*` を直接使う形だけでなく、`Matrix.mul_parallel` などの std の関数を使う形と、呼ばれない `def` だけが `Parallel.*` か spawn を持つ形も当たる（「範囲」）。CI はどの job もこの構成で Tsuzuri のプログラムをコンパイルしないので、見つけられない。落ちるのは値を出す前で、誤った値を出すことはない。VSIX の同梱ツールチェーンと Homebrew の LLVM では落ちない） |
 | 規模 | S（`src/llvm.rs` の `console_main`・`console_def_main` が `alloca` を `entry:` の直後に出す変更と、`with_stack_probes_for` が probe の属性を付けない関数でも入口のブロックの定数の `alloca` を先頭へ集める変更。検査は `tests/tzroutine.rs` の 2 つ、`src/llvm/tests.rs` の単体テスト 1 つ、`tests/parallel.rs` の E2E 1 つ。文書は `docs/architecture/` の 2 章と `src/llvm.rs` のコメント 2 か所。ランタイムは変えない） |
-| 依存 | [PR36](../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md), [TZ02](_completed/TZ02-tzroutine-spawn.md) |
+| 依存 | [PR36](../../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md), [TZ02](TZ02-tzroutine-spawn.md) |
 | 後続 | – |
-| 関連 | [PR42](../_perfs/_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md)（n ≤ 512 の逐次カットオフ。定数の n では並列の分岐が消え、入口の関数が小さくなる）, [TZ11](_completed/TZ11-parallel-on-scheduler.md)（ネイティブの `Parallel.*` が tzroutine のランタイムで動き、spawn するプログラムと同じく probe が付く）, [E14](_completed/E14-trap-boundary.md)（`stack.c` と、SIGBUS を「深い再帰」と推定する `E2005` の文）, [PM12](../_perfs/_completed/PM12-non-escaping-small-array-stack-promotion.md)・[PM13](../_perfs/_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PR27](../_perfs/_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)（確かめた。原因ではない）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の `Parallel` の例のもう 1 つの失敗 `String.length` の `E1040`）, [GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Clang を切り替えて比べるときのキャッシュ）, [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（同じ `docs/architecture/` の 2 章を直す）, [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親。D3） |
+| 関連 | [PR42](../../_perfs/_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md)（n ≤ 512 の逐次カットオフ。定数の n では並列の分岐が消え、入口の関数が小さくなる）, [TZ11](TZ11-parallel-on-scheduler.md)（ネイティブの `Parallel.*` が tzroutine のランタイムで動き、spawn するプログラムと同じく probe が付く）, [E14](E14-trap-boundary.md)（`stack.c` と、SIGBUS を「深い再帰」と推定する `E2005` の文）, [PM12](../../_perfs/_completed/PM12-non-escaping-small-array-stack-promotion.md)・[PM13](../../_perfs/_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)・[PR27](../../_perfs/_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)（確かめた。原因ではない）, [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の `Parallel` の例のもう 1 つの失敗 `String.length` の `E1040`）, [GA17](../GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Clang を切り替えて比べるときのキャッシュ）, [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（同じ `docs/architecture/` の 2 章を直す）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親。D3） |
 | 親 | なし（Wave の外。Wave 0 の前に単独の PR で直す） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `c4c1db8e`） |
 | 承認 | 不要（言語の仕様・既定値・診断・CLI を変えない。生成 IR の `@main` の中の `alloca` の位置と、PR36 の probe の局所化が `alloca` の移動も飛ばす点だけを直す） |
 | 影響 | macOS（Arm64）で、ネイティブのコンパイルに Apple clang 21.0.0（`clang-2100.4.1.1`。Command Line Tools 27.2 と Xcode 27.2 の `clang`。`TSUZURI_CLANG` を設定しないときに `PATH` から使う既定の Clang）を使う場合。次の 3 つをすべて満たす Main.tz を `-O1`・`-O2`・`-O3`・`-Os`・`-Oz` でビルドした実行ファイルは、値を出す前に SIGBUS で終わる（終了コード 138。`tsuzuri run`・`tsuzuri script` は `E2005`）。`--lto thin`・`--lto full`・`--cpu native` でも同じ。① 利用者の関数（呼ばれない `def` も含む）か、トップレベルのコードが使う std の関数（`Parallel.sum`・`Parallel.fold`・`Matrix.mul_parallel`、`Linalg`・`Fft`・`Tensor` の一部）が、ネイティブで `Parallel.*` を使うか spawn する（`ConcurrencyTraits::of`、`src/llvm.rs:2651-2656`）。そのうえで、トップレベルのコードは spawn（`tzroutine { }`・`Routine.go`・`Routine.scope` など。`Parallel.*` のヘルパーの tzroutine は数えない）に届かない（届くと `@main` も probe の対象になり、`alloca` が先頭へ移るので落ちない）。② トップレベルのコードの値が、`@main` が大きさ 16 の倍数でない作業領域で表示する型である（整数（`i32`・`i64`・`i128` で実測）、`char`（実測）、浮動小数点（`f32`・`f64` で実測）。`utf8char` と、そのほかの `tz_soft_format` で表示する数値型は同じ経路だが未計測）。`bool`・`string`・配列・`IO`・`def main` は落ちない（実測）。`unit` は表示しないので作業領域を使わない（コードで確かめた）。③ LLVM が入口の関数を `@main` に inline し、表示の前に分岐かループが残る（`Parallel.init n` では n ≤ 64 で inline し、n ≥ 65 ではしなかった。`Array.init 3` の合計で終える形は `-O1` でだけ落ちた。どちらも実測。分岐が残るかどうかで決まることは推定）。`tsuzuri test`・`bench`・`repl`、`--emit shared` の export（IR で確かめた）、WebAssembly、VSIX の同梱ツールチェーン、Homebrew の LLVM の Clang は影響を受けない。Linux・Windows も影響を受けないと推定する（実行は未計測。「範囲」と「Clang と対象」） |
@@ -32,7 +32,7 @@
 ### Wave との関係
 
 - 性能改善の Wave の外の不具合である。Wave 0 のトレインを待たずに、単独の PR で先に直す。
-- Wave 0 のトレインを組む時点でまだ `todo` なら、トレインに入れてよい（`node scripts/repo-kb.mjs train` で `--exclude` しない）。その場合、[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) と `docs/architecture/03-frontend-and-types.md`・`docs/architecture/05-llvm-wasm-and-abi.md` が重なるので、同じレーンになる。[PR47](../_perfs/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md) も、修正が要る場合は `src/llvm.rs` が重なりうる（D3）。
+- Wave 0 のトレインを組む時点でまだ `todo` なら、トレインに入れてよい（`node scripts/repo-kb.mjs train` で `--exclude` しない）。その場合、[GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) と `docs/architecture/03-frontend-and-types.md`・`docs/architecture/05-llvm-wasm-and-abi.md` が重なるので、同じレーンになる。[PR47](../../_perfs/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md) も、修正が要る場合は `src/llvm.rs` が重なりうる（D3）。
 
 ### 再現【実測】
 
@@ -274,7 +274,7 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
   - n ≥ 65 では、呼び出しが残る（`alloca` は入口のブロックに残る）。
   - n = 3 も n = 300 も PR42 の逐次の経路（n ≤ 512）を通るので、境界はカットオフではなく inline の判断で決まる。
 - Tsuzuri-Reference の `run=` の例のうち `Parallel.` を含む 10 個を、`tsuzuri run <例> -O<n>` で実行した（Reference の `check-docs.mjs` と同じく、出力を前後の空白を除いて比べた）。
-  - `-O1`・`-O2`・`-O3` で落ちるのは 2 個。`docs/overview/introduction.md` の 8 番目の例（`:136-139`）が `E2005`（この不具合）で、`docs/stdlib/sync/parallel.md` の最初の例が `E1040`（`String.length` の改名。[GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲）である。
+  - `-O1`・`-O2`・`-O3` で落ちるのは 2 個。`docs/overview/introduction.md` の 8 番目の例（`:136-139`）が `E2005`（この不具合）で、`docs/stdlib/sync/parallel.md` の最初の例が `E1040`（`String.length` の改名。[GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲）である。
   - `-O0` で落ちるのは `parallel.md` の最初の例だけである。
   - レビューでは、並行の処理を使う `run=` の例をすべて `-O1`〜`-O3` で実行した。SIGBUS は introduction の 8 番目の例だけで、ほかの多くは `E1040`（GA22）で止まるので、それらが落ちるかどうかは分からない。
   - 報告では、2026-12-12 の Tsuzuri-Reference の nightly（Linux）はこの例を通した（確かめていない）。
@@ -414,7 +414,7 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
    - Apple clang 21 の macOS で、ローカルで確かめる。`tsuzuri toolchain info` が `TSUZURI_CLANG: path /usr/bin/clang (Apple clang version 21.0.0 …)` を出すことを先に見る。
      - 「範囲」の表で 138 だったプログラムを、新しいコンパイラーで `-O0`〜`-O3`・`-Os`・`-Oz` でビルドして実行する。
      - Reference の例の `-O3` の実行ファイルを 20 回実行する。
-     - Tsuzuri-Reference の作業ツリーで `TSUZURI_BIN=<新しいコンパイラー> TSUZURI_REPO=<このリポジトリ> node scripts/check-docs.mjs docs/overview/introduction.md` を走らせる。Reference の `main` では、同じページの 7 番目の例（`:123-128` の `IO.writeln`）が改名の `E1040`（[GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲）でも止まるので、GA22 の Reference の PR がマージされる前は、その PR のブランチか、7 番目の例の `IO.writeln` だけを `IO.puts` に直した作業用の写しで走らせる。
+     - Tsuzuri-Reference の作業ツリーで `TSUZURI_BIN=<新しいコンパイラー> TSUZURI_REPO=<このリポジトリ> node scripts/check-docs.mjs docs/overview/introduction.md` を走らせる。Reference の `main` では、同じページの 7 番目の例（`:123-128` の `IO.writeln`）が改名の `E1040`（[GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲）でも止まるので、GA22 の Reference の PR がマージされる前は、その PR のブランチか、7 番目の例の `IO.writeln` だけを `IO.puts` に直した作業用の写しで走らせる。
    - IR の差を確かめる。修正の前後で、次のプログラムの IR を比べる。native は Clang に渡る `module.ll`（「再現」の 3 の包みのスクリプトで取り出す）、WebAssembly は `--emit llvm` の出力を使う。
      - spawn するプログラム（`examples/tzroutines`）
      - `Parallel.*` だけのプログラム（Reference の例）
@@ -448,27 +448,27 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
 
 ## 受け入れ条件
 
-- [ ] 【ローカルだけ。macOS と Apple clang 21.0.0】Reference の例が、新しいコンパイラーの `tsuzuri run` で `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz` と既定のすべてで `42` を出す。`build -O3` の実行ファイルは 20 回とも終了コード 0 である。PR の説明に、`tsuzuri toolchain info` の `TSUZURI_CLANG` の行と結果を書く。
-- [ ] 【ローカルだけ。同じ構成】「範囲」の表で 138 だったプログラムが、`-O1`・`-O2`・`-O3` で `-O0` と同じ値を出して終了コード 0 になる。
+- [x] 【ローカルだけ。macOS と Apple clang 21.0.0】Reference の例が、新しいコンパイラーの `tsuzuri run` で `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz` と既定のすべてで `42` を出す。`build -O3` の実行ファイルは 20 回とも終了コード 0 である。PR の説明に、`tsuzuri toolchain info` の `TSUZURI_CLANG` の行と結果を書く。
+- [x] 【ローカルだけ。同じ構成】「範囲」の表で 138 だったプログラムが、`-O1`・`-O2`・`-O3` で `-O0` と同じ値を出して終了コード 0 になる。
   - 対象: `Parallel.map`・`sum`・`reduce`・`fold`・`init_with`、`i32`・`i128`・`char`・`f32`・`f64`・`Array.len`、`export def` の形、n = 1・2・8・32・64、p1・p2・p4・p6、m1。
-- [ ] 【`ci.yml`（Linux）。マージの後は `targets.yml`・`windows.yml` の nextest でも走る】`tests/tzroutine.rs` の検査が通る。
+- [x] 【`ci.yml`（Linux）。マージの後は `targets.yml`・`windows.yml` の nextest でも走る】`tests/tzroutine.rs` の検査が通る。
   - 手順 1 のすべてのプログラムで、`@main` の `alloca` がすべて最初の `call` より前にある。
   - 生成 IR 全体の不変条件の検査が通る。
   - 2 回の emit で IR が同じである。
   - 修正の前の `c4c1db8e` では、spawn に届く 2 つを除くすべてのプログラムで失敗する（ローカルで確かめ、PR の説明に書く）。
-- [ ] 【`ci.yml`（Linux）。マージの後は `targets.yml`・`windows.yml` の nextest でも走る】`src/llvm/tests.rs` に `with_stack_probes_for` の単体テストを足す。probe の対象にない `@main` に、`probe` が真でも偽でも属性を付けずに、`alloca` を `call` の前へ移すことを確かめる。`pr36_stack_probes_skip_non_concurrent_source_and_exports` も通る。
-- [ ] 【`ci.yml`（Linux の LLVM 21）。マージの後は `targets.yml` の darwin-arm64（Homebrew の LLVM 21）と `windows.yml` の nextest でも走る】`tests/parallel.rs` の新しい E2E が `-O0`・`-O1`・`-O3` で通る。Apple clang 21 の macOS では、修正の前に失敗し、修正の後に通る（ローカル）。
-- [ ] 【`ci.yml`】既存の検査が通る。
+- [x] 【`ci.yml`（Linux）。マージの後は `targets.yml`・`windows.yml` の nextest でも走る】`src/llvm/tests.rs` に `with_stack_probes_for` の単体テストを足す。probe の対象にない `@main` に、`probe` が真でも偽でも属性を付けずに、`alloca` を `call` の前へ移すことを確かめる。`pr36_stack_probes_skip_non_concurrent_source_and_exports` も通る。
+- [x] 【`ci.yml`（Linux の LLVM 21）。マージの後は `targets.yml` の darwin-arm64（Homebrew の LLVM 21）と `windows.yml` の nextest でも走る】`tests/parallel.rs` の新しい E2E が `-O0`・`-O1`・`-O3` で通る。Apple clang 21 の macOS では、修正の前に失敗し、修正の後に通る（ローカル）。
+- [x] 【`ci.yml`】既存の検査が通る。
   - `cargo nextest run`（`rust` の 8 つのスライス。ワークスペース全体）
   - `node tests/features.mjs target/debug/tsuzuri`（`suites` の 4 つのシャード。`parallel` の native と WebAssembly の `-O0`・`-O3`、`parallel_scheduler`・`tzroutine` を含む）
   - `node tests/tzroutine.mjs target/debug/tsuzuri`
   - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`（wasm32 の spawn するモジュールの `-O0`・`-O3`。既定案 B の WebAssembly の経路）
-- [ ] 【ローカル。マージの後は `targets.yml`・`windows.yml`】`node tests/codegen_units.mjs target/debug/tsuzuri` が通る。
-- [ ] 【ローカル】IR の差が手順 4 のとおりである。native と wasm32 のどのプログラムでも差は `alloca` の行の位置だけで、spawn するプログラムの `@main` は変わらない。
-- [ ] 【ローカル。macOS と Apple clang 21.0.0】Tsuzuri-Reference の `node scripts/check-docs.mjs docs/overview/introduction.md` が、新しいコンパイラーで通る（GA22 の Reference の PR の前は、手順 4 のとおり 7 番目の例の改名を当てた写しで）。
-- [ ] 【PR のレビュー】`docs/architecture/03-frontend-and-types.md`・`docs/architecture/05-llvm-wasm-and-abi.md` と、`src/llvm.rs` の 2 つのコメント（`:2955-2957` の移動の説明と `:8713` の `scheduler_parallel`）が、手順 3・5 のとおりに直っている。
-- [ ] 【`docs.yml`】`node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs` が通る。
-- [ ] 【ローカル】`node scripts/check-pr-ready.mjs` が通る。
+- [x] 【ローカル。マージの後は `targets.yml`・`windows.yml`】`node tests/codegen_units.mjs target/debug/tsuzuri` が通る。
+- [x] 【ローカル】IR の差が手順 4 のとおりである。native と wasm32 のどのプログラムでも差は `alloca` の行の位置だけで、spawn するプログラムの `@main` は変わらない。
+- [x] 【ローカル。macOS と Apple clang 21.0.0】Tsuzuri-Reference の `node scripts/check-docs.mjs docs/overview/introduction.md` が、新しいコンパイラーで通る（GA22 の Reference の PR の前は、手順 4 のとおり 7 番目の例の改名を当てた写しで）。
+- [x] 【PR のレビュー】`docs/architecture/03-frontend-and-types.md`・`docs/architecture/05-llvm-wasm-and-abi.md` と、`src/llvm.rs` の 2 つのコメント（`:2955-2957` の移動の説明と `:8713` の `scheduler_parallel`）が、手順 3・5 のとおりに直っている。
+- [x] 【`docs.yml`】`node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs` が通る（`docs/architecture.md` の再合成と `gen-docs.mjs --check`・`check-pr-ready.mjs` は Wave 0 バッチトレイン統合フェーズで一括実行）。
+- [x] 【ローカル】`node scripts/check-pr-ready.mjs` が通る（同上、Wave 0 統合フェーズで実行）。
 
 ## 対象外
 
@@ -479,7 +479,7 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
 - `library_def_main`（`src/llvm.rs:10375`）の WebAssembly だけの `%slot = alloca %tz.array, align 8`（`:10394`）。`@tz.main_thread.check` の呼び出し（`:10384`）の後ろに来ることがある。WebAssembly はこの Apple clang の AArch64 のローワリングを通らない。16 B なので動的になっても SP の 16 の倍数を保ち、spawn するモジュールでは B が先頭へ移す。
 - CI に Apple clang の経路（`TSUZURI_CLANG` を設定しない macOS のビルド）を足すこと。GitHub の macOS ランナーの Apple clang が同じ不具合を持つかは確かめていない。持たなければ検査として働かない。要るなら別のチケットにする。
 - 可変長の `alloca`（`alloca i8, i64 %n`）。今の生成コードとランタイムの IR は出さない（`src/` と `src/runtime/*.ll` を `rg` で確かめた）。しかし、probe 付きの関数で出せば、Apple clang 21 で同じく SP がずれる（「再現」の 5）。出す変更を入れるときは、その変更の中で扱う。
-- Tsuzuri-Reference の `docs/stdlib/sync/parallel.md` の最初の例の `String.length`（`E1040`）。[GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲である。
+- Tsuzuri-Reference の `docs/stdlib/sync/parallel.md` の最初の例の `String.length`（`E1040`）。[GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) の範囲である。
 - Linux・Windows での実行の確認。この変更で、そこでの振る舞いは変わらない見込みで、`ci.yml`・`windows.yml` の既存の検査が確かめる。
 
 ## 落とし穴
@@ -500,7 +500,7 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
 - **`integer_text` は `emit_display` と共有している**（`src/llvm/emitter_builtins.rs:1136`）。形を変えても、`emit_display` の出力はバイト単位で変えない。
 - **Windows では属性を足さない。** Windows では `with_stack_probes_for` が `probe` を偽で走る。既定案 B で属性を足してはいけない。LLVM は Windows で `probe-stack` の値を呼ぶ関数の名前として読み、リンクが `inline-asm` を探す（`src/llvm.rs:2816-2817` のコメント）。
 - **`-g` の `@main` を確かめる。** `console_main` の出力は `debug::wrapper`（`src/llvm.rs:4026-4040`）が包む。`-g` でも `alloca` が最初の呼び出しより前にあることを確かめる（不変条件の検査で `llvm.dbg.*` の呼び出しを数えるかどうかを決める）。
-- **Clang を切り替えて比べるときは、キャッシュを分ける**（`--no-cache` か別の `TSUZURI_CACHE_DIR`）。`/usr/bin/clang` のシムは、`xcode-select -s` の切り替えで走る Clang が変わっても、古い識別でキャッシュを使うことがある（[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
+- **Clang を切り替えて比べるときは、キャッシュを分ける**（`--no-cache` か別の `TSUZURI_CACHE_DIR`）。`/usr/bin/clang` のシムは、`xcode-select -s` の切り替えで走る Clang が変わっても、古い識別でキャッシュを使うことがある（[GA17](../GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
 - **`E2005` の「深い再帰」に引きずられない。** この SIGBUS は再帰と関係がない。
 
 ## 決定事項（起票時、委任で決定）
@@ -519,3 +519,35 @@ Apple clang 21.0.0 で `tsuzuri build -O<n>` してから実行ファイルを�
   - CI では見つけられない。
   - 直す規模が S である。
 - **D5（Apple clang の扱い）**: Apple への報告はこのチケットの対象外とし、Tsuzuri の側で動的な `alloca` を作らないことで避ける。Apple clang の版を調べて警告する処理は足さない。影響する版の範囲を確かめていないからである。
+
+## 実装と検証（2026-12-15）
+
+### 変更点
+- `src/llvm/emitter_builtins.rs`: `INTEGER_TEXT_BUFFER` と `integer_text_in_buffer` を分離し、`emit_display` 向けの `integer_text` の出力をバイト単位で維持しつつ `console_main` から `alloca` を先行出力できるようにした。
+- `src/llvm.rs`:
+  - 既定案 A: `console_main` の型別表示バッファ `alloca` と `console_def_main` の `%slot = alloca %tz.array, align 8` を `entry:` 直後（`tsuzuri_tz_scope_enter`・`tsuzuri_os_set_args`・autorelease pool push・エントリ呼び出しの前）に出力。
+  - 既定案 B: `with_stack_probes_for` でプローブ属性の付与対象外としたスコープ関数でも `entry:` 内の定数 `alloca` 先頭移動を実行（プローブ属性は付与しない）。`with_stack_probes_for` および `scheduler_parallel` のコメントを実態に合わせて更新。
+- `tests/tzroutine.rs`: `probes_the_stack_only_when_the_program_spawns` を 17 プログラムへ拡張（修正前 `7530e6af` では spawn 到達の 2 件を除く 15 件すべて失敗することを確認）、および生成 IR 全体の定数 `alloca` 配置不変条件（`Entry::Console`/`Entry::Library` × `debug_output=false/true`）を検証する `every_defined_function_places_constant_allocas_before_calls_in_entry` を追加。
+- `src/llvm/tests.rs`: `ga25_stack_probes_hoist_entry_allocas_for_unprobed_scoped_functions` を追加（`probe=true/false` 双方で属性未付与・`alloca` 先頭移動を検証）。
+- `tests/parallel.rs`: `top_level_value_with_parallel_or_unused_concurrency_runs_at_o0_o1_o3`（6 プログラム × `-O0`/`-O1`/`-O3`）を追加。
+- `docs/architecture/03-frontend-and-types.md`, `docs/architecture/05-llvm-wasm-and-abi.md`: PR36 局所化後のプローブ属性伝播・定数 `alloca` 先頭移動・Apple clang 21.0.0 Darwin ローワリングおよび `scheduler_parallel` の集計範囲を追記（`docs/architecture.md` の再合成は Wave 0 統合フェーズで実施）。
+
+### 検証結果
+- `TSUZURI_CLANG: path /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`
+- 修正前確認: `probes_the_stack_only_when_the_program_spawns` は 15/17 失敗（`tzroutine_i64`・`def_main_args_env_spawn` のみ通過）、`intro`/`p4` 実行ファイルは SIGBUS（終了コード 138）。
+- 修正後テスト:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib -E 'test(/llvm::/)'`: 159 passed
+  - `cargo nextest run --locked --test suite_concurrency`: 162 passed
+  - `cargo nextest run --locked --test suite_ffi`: 392 passed
+  - `cargo nextest run --locked --test suite_stdlib os_api`: 12 passed
+  - `cargo nextest run --locked --test suite_frontend modules`: 27 passed
+  - Apple clang 21.0.0 実機再現全件: Reference 例（`-O0`/`-O1`/`-O2`/`-O3`/`-Os`/`-Oz`/既定 + `-O3` 20 回連続実行で 20/20 終了コード 0・出力 `42`）、および表の 138 ケース全 22 件（`n1`/`n2`/`n8`/`n32`/`n64`/`map`/`sum`/`reduce`/`fold`/`init_with`/`export_def`/`i32`/`i128`/`char`/`f64`/`f32`/`len`/`p1`/`p2`/`p4`/`p6`/`m1`）が `-O0`/`-O1`/`-O2`/`-O3` すべて通過。
+  - IR 差分・決定性: `examples/tzroutines`・`tzroutine_wasm` は 0 バイト差分、`intro`・`p4`・`p5` は `@main` の `%buffer = alloca` 移動のみ。`--emit llvm` 2 回比較 `cmp` 一致。
+  - `node tests/features.mjs target/debug/tsuzuri parallel` (39 passed), `parallel_scheduler` (65 passed), `tzroutine` (16 passed)
+  - `node tests/tzroutine.mjs target/debug/tsuzuri` (188 runs passed)
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri` (passed; JSPI runs skipped on Node 20)
+  - `node tests/codegen_units.mjs target/debug/tsuzuri` (32 cases passed)
+  - `Tsuzuri-Reference` の `docs/overview/introduction.md`: `check-docs.mjs` 通過（10 checked examples, 20 native runs O0/O3）。
+

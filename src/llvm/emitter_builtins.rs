@@ -995,10 +995,23 @@ pub(in crate::llvm) fn emit_character_conversion(
     format!("define internal {llvm} {symbol}({input} %value) nounwind {{\nentry:\n{body}}}\n\n")
 }
 
+/// Entry-block buffer allocation paired with [`integer_text_in_buffer`].
+pub(in crate::llvm) const INTEGER_TEXT_BUFFER: &str = "  %buffer = alloca [40 x i8], align 16\n";
+
 /// The IR that writes the decimal text of the integer `value` (of `bits` bits) into a new 40-byte
 /// `%buffer` with `tz.integer.format`; it leaves the text in `%text` and its length in `%length`
 /// (an i64). The formatter writes from the end of the buffer backwards.
 pub(in crate::llvm) fn integer_text(value: &str, bits: u16, signed: bool) -> String {
+    integer_text_with(value, bits, signed, true)
+}
+
+/// Same as [`integer_text`], writing into a `%buffer` already allocated at the top of `entry:` via
+/// [`INTEGER_TEXT_BUFFER`] so callers like `console_main` keep allocas before every call (GA25).
+pub(in crate::llvm) fn integer_text_in_buffer(value: &str, bits: u16, signed: bool) -> String {
+    integer_text_with(value, bits, signed, false)
+}
+
+fn integer_text_with(value: &str, bits: u16, signed: bool, allocate: bool) -> String {
     let flag = if signed { "true" } else { "false" };
     let mut output = String::new();
     let call = if bits == 128 {
@@ -1010,10 +1023,12 @@ pub(in crate::llvm) fn integer_text(value: &str, bits: u16, signed: bool) -> Str
         let _ = writeln!(output, "  %wide = {extension} i{bits} {value} to i64");
         format!("call i32 @tz.integer.format(ptr %end, i64 %wide, i1 {flag})")
     };
+    if allocate {
+        output.push_str(INTEGER_TEXT_BUFFER);
+    }
     let _ = write!(
         output,
-        "  %buffer = alloca [40 x i8], align 16\n\
-           %end = getelementptr inbounds i8, ptr %buffer, i64 40\n\
+        "%end = getelementptr inbounds i8, ptr %buffer, i64 40\n\
            %count = {call}\n\
            %length = zext i32 %count to i64\n\
            %offset = sub i64 40, %length\n\
