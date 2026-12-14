@@ -135,6 +135,14 @@ export def harmonic_accum_eager :: i64 -> i64 = \\n ->
         acc = eager_add acc (EagerRat { n: sign, d: d })
     acc.n + acc.d
 
+export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
+    let mut acc = 0.0
+    for i in 0 ..< n do
+        let d = ((i % 12) + 1) as f64
+        let sign = if (i &&& 1) == 0 then 1.0 else -1.0
+        acc += sign / d
+    acc as i64
+
 // Workload 3: Display + Parse round-trip
 export def format_parse_r64 :: i64 -> i64 = \\n ->
     let mut acc = 0i64
@@ -167,6 +175,7 @@ extern int64_t tz_chain_d64(int64_t n);
 extern int64_t tz_chain_f64(int64_t n);
 extern int64_t tz_harmonic_accum_r64(int64_t n);
 extern int64_t tz_harmonic_accum_eager(int64_t n);
+extern int64_t tz_harmonic_accum_f64(int64_t n);
 extern int64_t tz_format_parse_r64(int64_t n);
 
 static double now_ms(void) {
@@ -194,6 +203,7 @@ int main(int argc, char **argv) {
         {"rational_chain_6op", "f64", tz_chain_f64, n},
         {"rational_mixed_accum", "r64-lazy", tz_harmonic_accum_r64, n},
         {"rational_mixed_accum", "eager-euclid-gcd", tz_harmonic_accum_eager, n},
+        {"rational_mixed_accum", "f64", tz_harmonic_accum_f64, n},
         {"rational_format_parse", "r64-lazy", tz_format_parse_r64, ns},
     };
     int num_cases = (int)(sizeof(cases) / sizeof(cases[0]));
@@ -245,8 +255,12 @@ int main(int argc, char **argv) {
   );
   writeRecords(out, "rational", records);
   for (const r of records) {
+    const note =
+      r.workload === "rational_mixed_accum" && r.variant === "f64"
+        ? " [reference: non-exact IEEE 754 f64, not exact rational]"
+        : "";
     console.log(
-      `${r.workload} [${r.variant}] (N=${r.size}): median=${r.median.toFixed(3)} ms (min=${r.min.toFixed(3)}, max=${r.max.toFixed(3)})`,
+      `${r.workload} [${r.variant}] (N=${r.size}): median=${r.median.toFixed(3)} ms (min=${r.min.toFixed(3)}, max=${r.max.toFixed(3)})${note}`,
     );
   }
 } finally {
