@@ -2308,7 +2308,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-71 数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論・精度損失検査（NL01〜NL03）
 
-- **経緯**: 2026-12-14、利用者の依頼「数値リテラルについて、サフィックスは F# 風の短縮サフィックスを優先して使うルールに変更したい。また、型が定義などで確定的である場合、サフィックスなしでも許容するように変更したい」に基づく設計検討および案出しを経て、全小文字・直交ハイブリッド体系（案 A ＋ `fx`／`qfx`）、型名サフィックスとの共存＋`tsuzuri fmt` 正規化、サフィックス省略の対称推論範囲、およびサフィックスなし整数リテラルの精度損失検査が承認された（HEAD `83be87df`）。チケットは [NL01](_completed/NL01-all-lowercase-short-numeric-suffixes-and-fmt.md)・[NL02](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)・[NL03](_completed/NL03-numeric-literal-docs-guide-spec-and-vscode.md)。
+- **経緯**: 2026-12-14、利用者の依頼「数値リテラルについて、サフィックスは F# 風の短縮サフィックスを優先して使うルールに変更したい。また、型が定義などで確定的である場合、サフィックスなしでも許容するように変更したい」および追補指示「`sbyte` を数値表現するときも `10sbyte` ではなく `10y`、`byte` / `ubyte` も `10byte` / `10ubyte` ではなく `10uy` を優先して使うようにし、サフィックス省略が使えるときは優先的に使うこと（例: `const LEN_BASE: [i16u] = [3, 4, ...]`）」に基づき決定した（HEAD `83be87df`・`07f666e7`）。チケットは [NL01](_completed/NL01-all-lowercase-short-numeric-suffixes-and-fmt.md)・[NL02](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)・[NL03](_completed/NL03-numeric-literal-docs-guide-spec-and-vscode.md)・[NL04](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md)。
 - **決定した方針（2026-12-14 承認済み）**:
   1. **全小文字短縮サフィックス語彙（案 A ＋ 固定小数点 `fx`／`qfx`。NL01）**:
      - 1 文字大小差による 128-bit 誤認および単体 `l`／`I` と数字 `1` のグリフ混同を排除し、全 21 具象スカラー型＋固定小数点 2 型族を網羅する全小文字体系を採用する:
@@ -2328,6 +2328,9 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
      - 未注釈 `let x = 10 / 3` の整数リテラル束縛から非整数型への暗黙変化は、除算意味論の変化事故と `TYP-027` 診断維持のため行わない。
   4. **サフィックスなし整数リテラルの精度損失検査（NL02）**:
      - サフィックスなし整数リテラルが 2進・10進浮動小数点型（`f16`〜`f128`、`d32`〜`d128`）へ解決される際、対象型の有効桁数・仮数幅で厳密表現不能な値（1 ulp 以上の丸めが発生する値、例: `let x: f32 = 16_777_217`、`let y: d32 = 12_345_678`、`let z: d64 = 10_000_000_000_000_001`）を新診断 kind `float_literal_inexact`（`E1009`、明示サフィックス付与や拡大型を案内する `help` 付き）で拒否する。
+  5. **サフィックス省略最優先＋`sbyte`／`byte`／`ubyte` の `y`／`uy` 短縮形優先ルールと `0x...byte` 対応（NL04）**:
+     - コーディングスタイルおよびガイドにおける数値リテラルの記述優先順位を **① 期待型が確定している文脈ではサフィックス省略を第 1 優先**（例: `const LEN_BASE: [i16u] = [3, 4, 5]`）、**② リテラル側で型確定が必要な箇所では全小文字短縮サフィックス（`sbyte` は `10y`、`byte`／`ubyte` は `10uy`、`i16u` は `3us` 等）を第 2 優先**と明文化する。
+     - 16 進リテラル `0xFFbyte` で先頭 `b` が 16 進数字に消費されていた字句解析・`numeric_suffix` の境界を修正して `0xFFuy` への `tsuzuri fmt` 正規化を完結させ（`FRONTEND_FORMAT = 60`）、`benchmarks/`（`Deflate.tz` 等）・`examples/`・`std/`・`docs/`・`README.md`・`guide/`・`Tsuzuri-Reference` を同規約へ揃える。
 
 ### D-72 ビルド速度の抜本高速化・移行期脱出ハッチ撤廃・横断ベンチマーク劣後項目の解消（PB41〜PB45, PR43〜PR46, PM21）
 

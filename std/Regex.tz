@@ -954,13 +954,13 @@ private def byte_freq_rank :: own i64 -> i64 = \b ->
 /// non-ASCII UTF-8 literals select the two rarest (preferably distinct, trailing continuation) bytes.
 private def pick_literal_anchors :: ref [ubyte] -> (i64 * ubyte * i64 * ubyte) = \lit ->
     let len = lit.length
-    if len == 0 then (-1, 0ubyte, -1, 0ubyte)
-    elif len == 1 then (0, lit[0], -1, 0ubyte)
+    if len == 0 then (-1, 0uy, -1, 0uy)
+    elif len == 1 then (0, lit[0], -1, 0uy)
     else
         let mut has_non_ascii = false
         let mut i = 0
         while i < len do
-            if lit[i] >= 128ubyte then
+            if lit[i] >= 128uy then
                 has_non_ascii = true
                 break
             i = i + 1
@@ -971,7 +971,7 @@ private def pick_literal_anchors :: ref [ubyte] -> (i64 * ubyte * i64 * ubyte) =
             i = 0
             while i < len do
                 let b = lit[i] as i64
-                let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192ubyte) != 128ubyte)
+                let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192uy) != 128uy)
                 let rank = byte_freq_rank b - (if is_last_cont then 15 else 0)
                 if rank < best1_rank then
                     best1_rank = rank
@@ -984,7 +984,7 @@ private def pick_literal_anchors :: ref [ubyte] -> (i64 * ubyte * i64 * ubyte) =
             while i < len do
                 if i != best1_off then
                     let b = lit[i] as i64
-                    let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192ubyte) != 128ubyte)
+                    let is_last_cont = b >= 128 && b <= 191 && (i + 1 == len || (lit[i + 1] &&& 192uy) != 128uy)
                     let same_penalty = if lit[i] == b1 then 40 else 0
                     let rank = byte_freq_rank b - (if is_last_cont then 15 else 0) + same_penalty
                     if rank < best2_rank then
@@ -1059,12 +1059,12 @@ private def empty_ascii_class :: unit -> AsciiClassInfo = \_ -> AsciiClassInfo {
 private def extract_ascii_class :: ref [i64] -> ref [i64] -> ref [i64] -> own i64 -> AsciiClassInfo = \nodes classes ranges id ->
     let cur = unwrap_node nodes id
     let kind = nodes[cur]
-    let mut table = new [ubyte](256, \_ -> 0ubyte)
+    let mut table = new [ubyte](256, \_ -> 0uy)
     let mut ok = false
     if kind == NODE_CHAR then
         let c = nodes[cur + 1]
         if c >= 0 && c < 128 then
-            table[c] = 1ubyte
+            table[c] = 1uy
             ok = true
     elif kind == NODE_CLASS then
         let cid = nodes[cur + 1]
@@ -1081,7 +1081,7 @@ private def extract_ascii_class :: ref [i64] -> ref [i64] -> ref [i64] -> own i6
                     break
                 let mut b = lo
                 while b <= hi do
-                    table[b] = 1ubyte
+                    table[b] = 1uy
                     b = b + 1
                 i = i + 1
             ok = all_ascii
@@ -1092,9 +1092,9 @@ private def extract_ascii_class :: ref [i64] -> ref [i64] -> ref [i64] -> own i6
         let mut ranges_v: Vec<ubyte> = Vec.empty()
         let mut b = 0
         while b < 128 do
-            if table[b] != 0ubyte then
+            if table[b] != 0uy then
                 let lo = b
-                while b < 128 && table[b] != 0ubyte do
+                while b < 128 && table[b] != 0uy do
                     if total < 8 then Vec.push_mut (b as ubyte) (ref mut bytes_v)
                     total = total + 1
                     b = b + 1
@@ -1108,9 +1108,9 @@ private def extract_ascii_class :: ref [i64] -> ref [i64] -> ref [i64] -> own i6
         let mut total_runs = 0
         b = 0
         while b < 128 do
-            if table[b] != 0ubyte then
+            if table[b] != 0uy then
                 total_runs = total_runs + 1
-                while b < 128 && table[b] != 0ubyte do b = b + 1
+                while b < 128 && table[b] != 0uy do b = b + 1
             else b = b + 1
         if total == 1 then AsciiClassInfo { ok: true, table: table, simd_kind: CLS_SIMD_BYTE1, simd_count: 1, simd_p: Vec.to_array bytes_v }
         elif total == 2 then AsciiClassInfo { ok: true, table: table, simd_kind: CLS_SIMD_BYTE2, simd_count: 2, simd_p: Vec.to_array bytes_v }
@@ -1180,14 +1180,14 @@ private def extract_multi_literal :: ref [i64] -> own i64 -> MultiLitInfo = \nod
                 let mut best_score = 1000000000
                 let mut d = 0
                 while d < max_off do
-                    let mut seen = new [ubyte](256, \_ -> 0ubyte)
+                    let mut seen = new [ubyte](256, \_ -> 0uy)
                     let mut distinct = 0
                     let mut score = 0
                     let mut k = 0
                     while k < count do
                         let b = flat[off_arr[k] + d] as i64
-                        if seen[b] == 0ubyte then
-                            seen[b] = 1ubyte
+                        if seen[b] == 0uy then
+                            seen[b] = 1uy
                             distinct = distinct + 1
                             score = score + byte_freq_rank b
                         k = k + 1
@@ -1200,14 +1200,14 @@ private def extract_multi_literal :: ref [i64] -> own i64 -> MultiLitInfo = \nod
                     d = d + 1
                 if best_off < 0 then empty_multi_lit ()
                 else
-                    let mut seen = new [ubyte](256, \_ -> 0ubyte)
+                    let mut seen = new [ubyte](256, \_ -> 0uy)
                     let mut anchors_v: Vec<ubyte> = Vec.empty()
                     let mut bcounts = new [i64](256, \_ -> 0)
                     let mut k = 0
                     while k < count do
                         let b = flat[off_arr[k] + best_off] as i64
-                        if seen[b] == 0ubyte then
-                            seen[b] = 1ubyte
+                        if seen[b] == 0uy then
+                            seen[b] = 1uy
                             Vec.push_mut (b as ubyte) (ref mut anchors_v)
                         bcounts[b] = bcounts[b] + 1
                         k = k + 1
@@ -1283,9 +1283,9 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
         lit_utf8: [],
         lit_utf16: "",
         a1_off: -1,
-        a1_byte: 0ubyte,
+        a1_byte: 0uy,
         a2_off: -1,
-        a2_byte: 0ubyte,
+        a2_byte: 0uy,
         mlit: empty_multi_lit (),
         cls: empty_ascii_class (),
         pre_kind: PRE_NONE
@@ -1329,7 +1329,7 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
             if ml.ok then
                 plan = FastPlan {
                     fast_kind: FAST_MULTI_LITERAL, fast_min: 0, fast_word_class: -1,
-                    lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+                    lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
                     mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_NONE
                 }
         // 4. Pure ASCII class loop: C+ / C{min,} (greedy, min >= 1).
@@ -1340,7 +1340,7 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                 if ci.ok then
                     plan = FastPlan {
                         fast_kind: FAST_ASCII_CLASS_PLUS, fast_min: nodes[n0 + 2], fast_word_class: -1,
-                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
                         mlit: empty_multi_lit (), cls: ci, pre_kind: PRE_NONE
                     }
         // 5. Pure ASCII class loop + literal suffix: C{min,} + lit (greedy, min >= 0).
@@ -1414,7 +1414,7 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                 if ml.ok then
                     plan = FastPlan {
                         fast_kind: FAST_NONE, fast_min: 0, fast_word_class: -1,
-                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
                         mlit: ml, cls: empty_ascii_class (), pre_kind: PRE_MULTI_LITERAL_PREFIX
                     }
             // 6b2. Unbounded greedy class C{min,} followed immediately by a disjoint required literal (e.g. (\w+)@(\w+)).
@@ -1484,7 +1484,7 @@ private def build_fast_plan :: ref [i64] -> own i64 -> ref [i64] -> ref [i64] ->
                 if ci.ok then
                     plan = FastPlan {
                         fast_kind: FAST_NONE, fast_min: 0, fast_word_class: -1,
-                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0ubyte, a2_off: -1, a2_byte: 0ubyte,
+                        lit_utf8: [], lit_utf16: "", a1_off: -1, a1_byte: 0uy, a2_off: -1, a2_byte: 0uy,
                         mlit: empty_multi_lit (), cls: ci, pre_kind: PRE_ASCII_FIRST_CLASS
                     }
         plan
@@ -1850,8 +1850,8 @@ private def bclass_contains :: ref [i64] -> own i64 -> own i64 -> bool = \bclass
 /// transitions of `fwd_bnfa` (and assertion boundaries when `dfa_mode == 2`).
 private def compute_byte_classes :: ref [i64] -> ref [i64] -> own i64 -> own bool -> (i64 * [i64] * [i64]) = \bnfa bclasses dfa_mode quit_non_ascii ->
     // splits[b] == 1 means byte b starts a new equivalence class.
-    let mut splits = new [ubyte](257, \_ -> 0ubyte)
-    splits[0] = 1ubyte
+    let mut splits = new [ubyte](257, \_ -> 0uy)
+    splits[0] = 1uy
     let n = bnfa.length / 4
     let mut pc = 0
     while pc < n do
@@ -1860,37 +1860,37 @@ private def compute_byte_classes :: ref [i64] -> ref [i64] -> own i64 -> own boo
             let lo = bnfa[4 * pc + 1]
             let hi = bnfa[4 * pc + 2]
             if lo <= hi then
-                splits[lo] = 1ubyte
-                splits[hi + 1] = 1ubyte
+                splits[lo] = 1uy
+                splits[hi + 1] = 1uy
         elif op == BOP_BYTE_CLASS then
             let cid = bnfa[4 * pc + 1]
             let mut prev_in = false
             let mut b = 0
             while b < 256 do
                 let cur_in = bclass_contains bclasses cid b
-                if b > 0 && cur_in != prev_in then splits[b] = 1ubyte
+                if b > 0 && cur_in != prev_in then splits[b] = 1uy
                 prev_in = cur_in
                 b = b + 1
         pc = pc + 1
     if dfa_mode == 2 then
         // Keep newline (10) and ASCII \w boundaries separated so every byte in a class has identical byte_kind.
-        splits[10] = 1ubyte
-        splits[11] = 1ubyte
-        splits[48] = 1ubyte
-        splits[58] = 1ubyte
-        splits[65] = 1ubyte
-        splits[91] = 1ubyte
-        splits[95] = 1ubyte
-        splits[96] = 1ubyte
-        splits[97] = 1ubyte
-        splits[123] = 1ubyte
-        if quit_non_ascii then splits[128] = 1ubyte
+        splits[10] = 1uy
+        splits[11] = 1uy
+        splits[48] = 1uy
+        splits[58] = 1uy
+        splits[65] = 1uy
+        splits[91] = 1uy
+        splits[95] = 1uy
+        splits[96] = 1uy
+        splits[97] = 1uy
+        splits[123] = 1uy
+        if quit_non_ascii then splits[128] = 1uy
     let mut byte_class = new [i64](256, \_ -> 0)
     let mut reps: Vec<i64> = Vec.empty()
     let mut cur_cls = -1
     let mut b = 0
     while b < 256 do
-        if splits[b] != 0ubyte then
+        if splits[b] != 0uy then
             cur_cls = cur_cls + 1
             Vec.push_mut b (ref mut reps)
         byte_class[b] = cur_cls
@@ -2649,13 +2649,13 @@ private def boundary_utf16 :: ref string -> own i64 -> bool = \text index ->
     index >= 0 && index <= text.length && !(index > 0 && is_low (unit text index) && is_high (unit text (index - 1)))
 
 private def boundary_utf8 :: ref [ubyte] -> own i64 -> bool = \bytes index ->
-    index >= 0 && index <= bytes.length && (index == bytes.length || (bytes[index] &&& 192ubyte) != 128ubyte)
+    index >= 0 && index <= bytes.length && (index == bytes.length || (bytes[index] &&& 192uy) != 128uy)
 
 /// Whether `index` is a valid search start offset in raw `[ubyte]`: in bounds and not inside a valid
 /// multi-byte UTF-8 sequence (lone/invalid continuation bytes are treated as 1-byte boundaries).
 private def boundary_bytes :: ref [ubyte] -> own i64 -> bool = \bytes index ->
     if index < 0 || index > bytes.length then false
-    elif index == bytes.length || (bytes[index] &&& 192ubyte) != 128ubyte then true
+    elif index == bytes.length || (bytes[index] &&& 192uy) != 128uy then true
     else
         let mut inside_valid = false
         let mut back = 1
@@ -2901,7 +2901,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
                     break
                 pos = pos + 16
         while hit < 0 && pos < n do
-            if re.cls_table[bytes[pos] as i64] != 0ubyte then
+            if re.cls_table[bytes[pos] as i64] != 0uy then
                 hit = pos
                 break
             pos = pos + 1
@@ -2910,7 +2910,7 @@ private def find_ascii_class_bytes :: ref Regex -> ref [ubyte] -> own i64 -> i64
         let mut pos = start
         let mut hit = -1
         while pos < n do
-            if re.cls_table[bytes[pos] as i64] != 0ubyte then
+            if re.cls_table[bytes[pos] as i64] != 0uy then
                 hit = pos
                 break
             pos = pos + 1
@@ -3377,7 +3377,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             let hit = find_ascii_class_bytes re bytes scan
             if hit < 0 then break
             let mut end_p = hit + 1
-            while end_p < n && re.cls_table[bytes[end_p] as i64] != 0ubyte do end_p = end_p + 1
+            while end_p < n && re.cls_table[bytes[end_p] as i64] != 0uy do end_p = end_p + 1
             if end_p - hit >= min_c then
                 res_s = hit
                 res_e = end_p
@@ -3395,13 +3395,13 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
             let lit_pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes lit_scan
             if lit_pos < 0 then break
             let mut run_start = lit_pos
-            while run_start > start && re.cls_table[bytes[run_start - 1] as i64] != 0ubyte do
+            while run_start > start && re.cls_table[bytes[run_start - 1] as i64] != 0uy do
                 run_start = run_start - 1
             if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
             else
                 // Greedy extension: find furthest occurrence of `lit` reachable through `C`.
                 let mut c_end = lit_pos
-                while c_end < max_lit_start && re.cls_table[bytes[c_end] as i64] != 0ubyte do
+                while c_end < max_lit_start && re.cls_table[bytes[c_end] as i64] != 0uy do
                     c_end = c_end + 1
                 let mut best_lit = lit_pos
                 let mut probe = c_end
@@ -3422,7 +3422,7 @@ private def fast_find_bytes :: ref Regex -> ref mut SearchCache -> ref [ubyte] -
         while scan <= n - m do
             let pos = find_literal_bytes (ref re.fast_lit_utf8) re.fast_a1_off re.fast_a1_byte re.fast_a2_off re.fast_a2_byte bytes scan
             if pos < 0 then break
-            if pos == 0 || bytes[pos - 1] == 10ubyte then
+            if pos == 0 || bytes[pos - 1] == 10uy then
                 res_s = pos
                 res_e = pos + m
                 break
@@ -3954,9 +3954,9 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
         let mut res_e = -1
         while scan <= n - min_c do
             let u = text[scan] as i64
-            if u < 128 && re.cls_table[u] != 0ubyte then
+            if u < 128 && re.cls_table[u] != 0uy then
                 let mut end_p = scan + 1
-                while end_p < n && (text[end_p] as i64) < 128 && re.cls_table[text[end_p] as i64] != 0ubyte do
+                while end_p < n && (text[end_p] as i64) < 128 && re.cls_table[text[end_p] as i64] != 0uy do
                     end_p = end_p + 1
                 if end_p - scan >= min_c then
                     res_s = scan
@@ -3977,12 +3977,12 @@ private def fast_find_utf16 :: ref Regex -> ref mut SearchCache -> ref string ->
             | Maybe.None -> break
             | Maybe.Some lit_pos ->
                 let mut run_start = lit_pos
-                while run_start > start && (text[run_start - 1] as i64) < 128 && re.cls_table[text[run_start - 1] as i64] != 0ubyte do
+                while run_start > start && (text[run_start - 1] as i64) < 128 && re.cls_table[text[run_start - 1] as i64] != 0uy do
                     run_start = run_start - 1
                 if lit_pos - run_start < min_c then lit_scan = lit_pos + 1
                 else
                     let mut c_end = lit_pos
-                    while c_end < max_lit_start && (text[c_end] as i64) < 128 && re.cls_table[text[c_end] as i64] != 0ubyte do
+                    while c_end < max_lit_start && (text[c_end] as i64) < 128 && re.cls_table[text[c_end] as i64] != 0uy do
                         c_end = c_end + 1
                     let mut best_lit = lit_pos
                     let mut probe = c_end

@@ -1001,8 +1001,9 @@ Tsuzuri の公式コーディング規約は、Linux kernel coding style の設�
    - **公開関数・標準ライブラリ関数の命名 2 大原則**（推奨および標準ライブラリ設計基準）:
      - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`・`stat`・`bsearch` のように短く明快な名称とし、`calculate_total`・`distance_of` のような冗長な説明語を避けます（例: `sum`, `dist`）。
      - **(B) `Module.fn` の意味重複禁止**: モジュール名がすでに表現している概念や対象型名を関数名で繰り返しません（例: `Dir.mkdir` ではなく `Dir.make`、`ByteWriter.write_byte` ではなく `ByteWriter.u8`）。
-5. **型別名・関数規模・コメント・データ構造・属性・戻り値・エディタ設定（Ch.5, 6, 8, 11, 15, 16, 18）**:
+5. **型別名・数値リテラル表記・関数規模・コメント・データ構造・属性・戻り値・エディタ設定（Ch.5, 6, 8, 11, 15, 16, 18）**:
    - 構造を隠蔽するだけの不透明なラッパー的 `type` エイリアスは作成しないことを推奨します（Ch.5。型システム上で区別が必要な場合は単一ケース `union` を使用します）。整数型名は既存の `i8`〜`i128`・`i8u`〜`i128u`（および `byte`／`ubyte`／`sbyte`）を維持します（`u8` 等は引き続きコンパイラが `E1004` で拒否します）。
+   - **数値リテラルのサフィックス 2 段階優先ルール**: ① 宣言の型注釈・関数の仮引数／戻り値型・配列要素型・演算相手などから期待型が確定している箇所では**サフィックス省略を第 1 優先**とします（例: `const LEN_BASE: [i16u] = [3, 4, 5]`、`const LEN_EXTRA: [ubyte] = [0, 1, 2]`、`let price: d64 = 1200`）。② リテラル自身で型を確定させる必要がある箇所では、`10sbyte`・`10byte`・`10ubyte`・`3i16u`・`1200d64` のような型名・別名サフィックスではなく、**全小文字の正準短縮サフィックス**（`10y`（`i8`／`sbyte`）、`10uy`（`i8u`／`byte`／`ubyte`）、`3us`（`i16u`）、`0il`（`i64`）、`1200m`（`d64`）等）を第 2 優先として使用します（`tsuzuri fmt` は型名・別名サフィックスを短縮形へ正規化します）。
    - 関数は単一責務で **1〜2 画面（48 行前後）以内・局所変数 5〜10 個以内** を目安とすることを推奨します（Ch.6）。
    - コメントは関数先頭の `///` に **WHAT / WHY** を簡潔に記述し、関数本体内に **HOW** を説明するコメントを過剰に書かないことを推奨します（Ch.8）。
    - スレッドやスコープを跨ぐ共有所有権は明示的な参照カウント（`Rc`／`Arc`）で行い、排他制御（`Mutex`／`RwMutex`）と役割を分離します（Ch.11。なお、非 `Send`／非 `Sync` の `Rc` を `tzroutine` へ捕捉させる操作はコンパイラが `E1013` で強制拒否します）。
@@ -1159,10 +1160,10 @@ fn scan_kernel hay start =
     while i < hay.length && found < 0 do
         let b = hay[i]
         let hit =
-            if KIND == 1 then b == 0x20ubyte
-            elif KIND == 2 then b >= 0x30ubyte && b <= 0x39ubyte
-            else b != 0ubyte
-        let matched = if STOPS then hit || b >= 0x80ubyte else hit
+            if KIND == 1 then b == 0x20
+            elif KIND == 2 then b >= 0x30 && b <= 0x39
+            else b != 0
+        let matched = if STOPS then hit || b >= 0x80 else hit
         if matched then found = i
         i = i + 1
     found

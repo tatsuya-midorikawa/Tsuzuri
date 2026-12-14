@@ -193,11 +193,11 @@ instance Iterator<ByteLines, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find 10ubyte (ref bytes[pos ..]) with
+                match Bytes.find 10uy (ref bytes[pos ..]) with
                 | Maybe.Some rel ->
                     let nl = pos + rel
                     let line_end =
-                        if nl > pos && nl <= n && bytes[nl - 1] == 13ubyte then nl - 1
+                        if nl > pos && nl <= n && bytes[nl - 1] == 13uy then nl - 1
                         else nl
                     let next_pos = nl + 1
                     self.pos = next_pos
@@ -209,7 +209,7 @@ instance Iterator<ByteLines, ref [ubyte]> {
                     self.pos = n
                     self.done = true
                     let line_end =
-                        if n > pos && bytes[n - 1] == 13ubyte then n - 1
+                        if n > pos && bytes[n - 1] == 13uy then n - 1
                         else n
                     Maybe.Some (ref bytes[pos ..< line_end])
 }

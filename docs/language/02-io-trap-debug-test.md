@@ -147,7 +147,7 @@ Tsuzuri はパス文字列の正規化やシンボリックリンクの完全解
 
 ```text
 def main :: unit -> i32 = \() ->
-    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104ubyte, 105ubyte])
+    let! outcome = File.with_open "data.txt" File.Write (\handle -> File.write handle [104, 105])
     let! text = File.reads "data.txt"
     do! IO.puts (match (outcome, text) with
         | (Result.Ok (Result.Ok _), Result.Ok content) -> content

@@ -548,7 +548,7 @@ def sum3 :: [f64; 3] -> f64 = \v -> v[0] + v[1] + v[2]
 
 let point: [f64; 3] = [1.0, 2.0, 3.0]
 let table: [i32u; TABLE_LEN] = FixedArray.init (\i -> i as i32u)
-let padded: [ubyte; (HEADER_LEN + 8)] = FixedArray.init (\_ -> 0ubyte)
+let padded: [ubyte; (HEADER_LEN + 8)] = FixedArray.init (\_ -> 0)
 let total = sum3 point            // point は Copy なのでこの後も使える
 ```
 

@@ -6,12 +6,12 @@
 // reads or writes a byte slice or vector takes that subject as its last parameter (D-59).
 
 private pure def hex_nibble :: own ubyte -> i64u = \byte ->
-    let dec = Int.wrapping_sub byte 48ubyte
-    if dec < 10ubyte then dec as i64u
+    let dec = Int.wrapping_sub byte 48uy
+    if dec < 10uy then dec as i64u
     else
-        let folded = byte ||| 32ubyte
-        let hex = Int.wrapping_sub folded 97ubyte
-        if hex < 6ubyte then (hex as i64u) + 10i64u
+        let folded = byte ||| 32uy
+        let hex = Int.wrapping_sub folded 97uy
+        if hex < 6uy then (hex as i64u) + 10i64u
         else 255i64u
 
 /// Reads a signed ASCII decimal `i64` starting at `start` in `bytes` (optional `+` or `-` followed
@@ -28,8 +28,8 @@ private pure def hex_nibble :: own ubyte -> i64u = \byte ->
 pure def read_i64 :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \start bytes ->
     if start >= 0 && start < bytes.length then
         let first = bytes[start]
-        let negative = first == 45ubyte
-        let digit_start = if negative || first == 43ubyte then start + 1 else start
+        let negative = first == 45uy
+        let digit_start = if negative || first == 43uy then start + 1 else start
         let max_last = if negative then 8i64u else 7i64u
         let mut magnitude = 0i64u
         let mut next = digit_start
@@ -37,8 +37,8 @@ pure def read_i64 :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \start bytes
         for index in digit_start ..< bytes.length do
             if index >= 0 && index < bytes.length then
                 let byte = bytes[index]
-                if byte < 48ubyte || byte > 57ubyte then break
-                let digit = (byte - 48ubyte) as i64u
+                if byte < 48uy || byte > 57uy then break
+                let digit = (byte - 48uy) as i64u
                 if magnitude > 922337203685477580i64u || (magnitude == 922337203685477580i64u && digit > max_last) then
                     overflow = true
                     break
@@ -64,15 +64,15 @@ pure def read_i64 :: own i64 -> ref [ubyte] -> Maybe<(i64 * i64)> = \start bytes
 pure def read_u64 :: own i64 -> ref [ubyte] -> Maybe<(i64u * i64)> = \start bytes ->
     if start >= 0 && start < bytes.length then
         let first = bytes[start]
-        let digit_start = if first == 43ubyte then start + 1 else start
+        let digit_start = if first == 43uy then start + 1 else start
         let mut value = 0i64u
         let mut next = digit_start
         let mut overflow = false
         for index in digit_start ..< bytes.length do
             if index >= 0 && index < bytes.length then
                 let byte = bytes[index]
-                if byte < 48ubyte || byte > 57ubyte then break
-                let digit = (byte - 48ubyte) as i64u
+                if byte < 48uy || byte > 57uy then break
+                let digit = (byte - 48uy) as i64u
                 if value > 1844674407370955161i64u || (value == 1844674407370955161i64u && digit > 5i64u) then
                     overflow = true
                     break
@@ -241,9 +241,9 @@ def put_hex :: own i64 -> own i64u -> ref mut [ubyte..] -> i64 = \position value
 /// ```
 def put_hex_up :: own i64 -> own i64u -> ref mut [ubyte..] -> i64 = \position value bytes -> Bytes.__write_u64_hex_ascii position value true bytes
 
-private pure def is_ascii_whitespace :: own ubyte -> bool = \byte -> byte == 32ubyte || (byte >= 9ubyte && byte <= 13ubyte)
+private pure def is_ascii_whitespace :: own ubyte -> bool = \byte -> byte == 32uy || (byte >= 9uy && byte <= 13uy)
 
-private pure def ascii_lower_byte :: own ubyte -> ubyte = \byte -> if byte >= 65ubyte && byte <= 90ubyte then byte + 32ubyte else byte
+private pure def ascii_lower_byte :: own ubyte -> ubyte = \byte -> if byte >= 65uy && byte <= 90uy then byte + 32uy else byte
 
 /// Splits `bytes` at the first occurrence of `delimiter`, returning zero-copy slices before and
 /// after the delimiter (excluding `delimiter` itself), or `None` when `delimiter` does not appear.
@@ -440,10 +440,10 @@ pure def eq_fold :: ref [ubyte] -> ref [ubyte] -> bool = \other bytes ->
     if other.length != bytes.length then false
     else
         let chunks = bytes.length >>> 4
-        let v_0: i8ux16 = Simd.splat 0ubyte
-        let v_32: i8ux16 = Simd.splat 32ubyte
-        let v_a: i8ux16 = Simd.splat 97ubyte
-        let v_25: i8ux16 = Simd.splat 25ubyte
+        let v_0: i8ux16 = Simd.splat 0uy
+        let v_32: i8ux16 = Simd.splat 32uy
+        let v_a: i8ux16 = Simd.splat 97uy
+        let v_25: i8ux16 = Simd.splat 25uy
         let mut equal = true
         for block in 0 ..< chunks do
             let offset = block <<< 4

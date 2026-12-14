@@ -47,8 +47,8 @@ test "area" = assert (area (Circle 2) == 12)
 - Style: 4 spaces, <=3 indent levels, 80 cols, `def f :: T = \x ->` + indented blocks, `UPPER_SNAKE_CASE` `const`, short names (do not repeat module name).
 
 ## Types and numbers
-- `i8 i16 i32 i64 i128`, unsigned `i8u i16u i32u i64u i128u` (not `u8`), `f32 f64`, `bool char string unit`, `[T]`, `(A * B)`, `Maybe<T>`.
-- Bare literals infer from context (default `i32` / `f64`); short suffixes fix types (`5il`, `5uy`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`; `5i64` ok, `tsuzuri fmt` normalizes). No implicit cast: `n as f64`. Out-of-`i32` or inexact float int is E1009 (`3000000000il`).
+- `i8 i16 i32 i64 i128` (`sbyte`=`i8`), unsigned `i8u i16u i32u i64u i128u` (`byte`/`ubyte`=`i8u`, no `u8`), `f32 f64`, `bool char string unit`, `[T]`, `(A * B)`, `Maybe<T>`.
+- Omit suffixes when context fixes type (`const XS: [i16u] = [3, 4]`, else `i32`/`f64`); else short suffixes (`10y` `i8`/`sbyte`, `10uy` `i8u`/`byte`/`ubyte`, `3us`, `5il`, `1.5f`, `1200m`, `5n`, `0.1r`, `12.50fx`; `tsuzuri fmt` normalizes). Cast: `n as f64`. Out-of-range/inexact: E1009.
 - Integer `+ - *` wrap around. `/` truncates toward zero. `/` or `%` by zero and `MIN / -1` trap. Floats are IEEE 754.
 - `==` on a record or union needs `deriving (Eq)`.
 

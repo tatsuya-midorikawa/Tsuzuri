@@ -6,7 +6,7 @@
 /// ```tsuzuri run=5
 /// def pull_len :: ByteStream.ByteRead<'r> => ref mut 'r -> i64
 /// fn pull_len source =
-///     let mut buf = [0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte, 0ubyte]
+///     let mut buf = [0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy, 0uy]
 ///     ByteStream.ByteRead.read_into (ref mut buf[0 ..< buf.length]) source |> Result.or (-1)
 ///
 /// let mut cur = BufIo.cursor (Utf8String.to_bytes u8"hello")
@@ -27,7 +27,7 @@ class ByteRead<'r> {
 /// ```tsuzuri run=2
 /// def emit_ok :: ByteStream.ByteWrite<'w> => ref mut 'w -> i64
 /// fn emit_ok sink =
-///     let data = [79ubyte, 75ubyte]
+///     let data = [79uy, 75uy]
 ///     ByteStream.ByteWrite.write_some (ref data) sink |> Result.or (-1)
 ///
 /// let mut out: Vec<ubyte> = Vec.empty()

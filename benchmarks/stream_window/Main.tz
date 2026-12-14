@@ -7,7 +7,7 @@
 // their checks.
 def decode :: ref [ubyte] -> i64
 fn decode data =
-    let zero: i8ux16 = Simd.splat 0ubyte
+    let zero: i8ux16 = Simd.splat 0
     let mut pos = 0
     let mut total = 0
     while pos >= 0 && pos <= data.length - 18 do

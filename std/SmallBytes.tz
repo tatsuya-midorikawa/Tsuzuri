@@ -8,7 +8,7 @@ private const INLINE_CAPACITY: i64 = 30
 
 record SmallBytes { heap: Vec<ubyte>, len: i64, inline: [ubyte; INLINE_CAPACITY], spilled: bool }
 
-private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY] = \_unit -> FixedArray.init (\_i -> 0ubyte)
+private def zero_inline :: unit -> [ubyte; INLINE_CAPACITY] = \_unit -> FixedArray.init (\_i -> 0uy)
 
 private def spill_capacity :: own i64 -> i64 = \needed ->
     let minimum = INLINE_CAPACITY * 2
@@ -80,7 +80,7 @@ def inline_cap :: i64 = INLINE_CAPACITY
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=3%20true
-/// let raw = [43ubyte, 79ubyte, 75ubyte]
+/// let raw = [43uy, 79uy, 75uy]
 /// let b = SmallBytes.of_slice (ref raw)
 /// $"{SmallBytes.len b} {SmallBytes.is_inline b}"
 /// ```
@@ -100,7 +100,7 @@ def of_slice :: ref [ubyte] -> SmallBytes = \slice ->
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=2%20true
-/// let b = SmallBytes.of [10ubyte, 20ubyte]
+/// let b = SmallBytes.of [10uy, 20uy]
 /// $"{SmallBytes.len b} {SmallBytes.is_inline b}"
 /// ```
 def of :: own [ubyte] -> SmallBytes = \bytes ->
@@ -242,8 +242,8 @@ def to_utf8 :: ref SmallBytes -> Maybe<utf8string> = \bytes -> Utf8String.from_s
 ///
 /// ```tsuzuri run=2
 /// let mut b = SmallBytes.empty()
-/// SmallBytes.push_mut 65ubyte (ref mut b)
-/// SmallBytes.push_mut 66ubyte (ref mut b)
+/// SmallBytes.push_mut 65uy (ref mut b)
+/// SmallBytes.push_mut 66uy (ref mut b)
 /// SmallBytes.len (ref b)
 /// ```
 def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
@@ -271,7 +271,7 @@ def push_mut :: own ubyte -> ref mut SmallBytes -> unit = \byte bytes ->
 /// @see SmallBytes.push_mut
 ///
 /// ```tsuzuri run=[1,%202]
-/// SmallBytes.empty() |> SmallBytes.push 1ubyte |> SmallBytes.push 2ubyte |> SmallBytes.to_array
+/// SmallBytes.empty() |> SmallBytes.push 1uy |> SmallBytes.push 2uy |> SmallBytes.to_array
 /// ```
 def push :: own ubyte -> own SmallBytes -> SmallBytes = \byte bytes ->
     let mut owned = bytes
@@ -284,7 +284,7 @@ def push :: own ubyte -> own SmallBytes -> SmallBytes = \byte bytes ->
 ///
 /// ```tsuzuri run=5
 /// let mut b = SmallBytes.of_utf8 u8"hi"
-/// let more = [33ubyte, 33ubyte, 33ubyte]
+/// let more = [33uy, 33uy, 33uy]
 /// SmallBytes.extend_slice (ref more) (ref mut b)
 /// SmallBytes.len (ref b)
 /// ```
@@ -312,7 +312,7 @@ def extend_slice :: ref [ubyte] -> ref mut SmallBytes -> unit = \items bytes ->
 /// @see SmallBytes.pop
 ///
 /// ```tsuzuri run=2%201
-/// let mut b = SmallBytes.of [1ubyte, 2ubyte]
+/// let mut b = SmallBytes.of [1uy, 2uy]
 /// let last = match SmallBytes.pop_mut (ref mut b) with | Maybe.Some v -> v as i64 | Maybe.None -> -1
 /// $"{last} {SmallBytes.len (ref b)}"
 /// ```
@@ -330,7 +330,7 @@ def pop_mut :: ref mut SmallBytes -> Maybe<ubyte> = \bytes ->
 /// @see SmallBytes.pop_mut
 ///
 /// ```tsuzuri run=2%201
-/// let b = SmallBytes.of [1ubyte, 2ubyte]
+/// let b = SmallBytes.of [1uy, 2uy]
 /// match SmallBytes.pop b with
 /// | (rest, Maybe.Some v) -> $"{v as i64} {SmallBytes.len rest}"
 /// | _ -> ""
@@ -346,8 +346,8 @@ def pop :: own SmallBytes -> (SmallBytes * Maybe<ubyte>) = \bytes ->
 /// @see SmallBytes.set
 ///
 /// ```tsuzuri run=99
-/// let mut b = SmallBytes.of [1ubyte, 2ubyte]
-/// SmallBytes.set_mut 1 99ubyte (ref mut b)
+/// let mut b = SmallBytes.of [1uy, 2uy]
+/// SmallBytes.set_mut 1 99uy (ref mut b)
 /// SmallBytes.at 1 (ref b)
 /// ```
 def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit = \index value bytes ->
@@ -361,7 +361,7 @@ def set_mut :: own i64 -> own ubyte -> ref mut SmallBytes -> unit = \index value
 /// @see SmallBytes.set_mut
 ///
 /// ```tsuzuri run=[1,%2099]
-/// SmallBytes.of [1ubyte, 2ubyte] |> SmallBytes.set 1 99ubyte |> SmallBytes.to_array
+/// SmallBytes.of [1uy, 2uy] |> SmallBytes.set 1 99uy |> SmallBytes.to_array
 /// ```
 def set :: own i64 -> own ubyte -> own SmallBytes -> SmallBytes = \index value bytes ->
     let mut owned = bytes
