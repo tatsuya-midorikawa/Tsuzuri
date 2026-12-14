@@ -367,7 +367,7 @@ mod tests {
     fn sample() -> Manifest {
         Manifest {
             schema: SCHEMA.into(),
-            compiler: "tsuzuri 2026.12.10".into(),
+            compiler: "tsuzuri 2026.12.14+stable.1".into(),
             edition: "2028".into(),
             project: "shop".into(),
             version: Some("0.1.0".into()),
@@ -390,7 +390,7 @@ mod tests {
         let manifest = sample();
         let text = manifest.render();
         assert!(text.starts_with(
-            "{\n  \"schema\": \"tz-kg/1\",\n  \"compiler\": \"tsuzuri 2026.12.10\",\n"
+            "{\n  \"schema\": \"tz-kg/1\",\n  \"compiler\": \"tsuzuri 2026.12.14+stable.1\",\n"
         ));
         assert!(text.contains("  \"counts\": {\n    \"modules\": 3,\n    \"nodes\": 14\n  },\n"));
         assert!(text.contains("    {\"name\":\"Acme::Shop::Cart\",\"key\":\"Cart\",\"origin\":\"project\",\"path\":\"Cart.tz\",\"source\":\""));

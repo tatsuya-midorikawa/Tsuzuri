@@ -23,7 +23,7 @@ Tsuzuri コンパイラは、コンパイル成功時には終了コード 0 を
 このオプションによって生成されるマシンコードに差異が生じることはなく、同一のソース位置が複数のジェネリック特殊化によってコピーされた場合であっても警告は 1 件のみに集約されます。
 単一使用・最後の使用・非重複の match 束縛によって move する位置には、`W1006` も複製のインレイヒントも出ません。
 なお `--json` 指定時における警告の重要度は `warning` のまま維持され、ソースコードにエラーが存在する場合は警告は出力されません。
-`tsuzuri check PATH --report parallel [--json]`（`--report` は `check` だけ。値は `parallel` だけで、ほかのサブコマンド・値なし・未知の値・2 回目と、同じ標準出力に証明の結果を書く `--contracts prove` との組み合わせは終了コード 2 の `E2000`）は、検査が通ったあと、警告を従来どおり標準エラーに出してから、並列化の報告を標準出力に出して終了コード 0 で終わります（検査の失敗と `--deny-warnings` で終了コード 1 になるときは報告を出しません。`--report` のない `check` の出力は変わりません）。報告の提案（`suggestion`）は、利用者のモジュールの関数の中の `Array.map`・`Array.mapr`・`Array.fold_monoid`・整数の `Array.sum` の完全な呼び出しで、名前がソースにそのまま書かれ、コールバックが純粋（`pure def` と同じ効果の規則。引数・結果・捕捉に関数値を持つもの、局所の関数値は純粋としない）、要素・結果の型が `Send`（`map` は要素が Copy）、ラムダが借用・`Atomic`・`Mutex` を捕捉せず、入力の長さが静的に 4,096 未満（配列リテラル・整数リテラルの長さの `new`）でないものを、`Parallel.map`・`Parallel.map_ref`・`Parallel.fold`・`Parallel.sum` に置き換える `maybe` の修正案です（edition 2027 の `Array.map` は要素を参照で読むので、要素がヒープを持つときは `Parallel.map` の複製を避けて `Parallel.map_ref`。コールバックの引数が `ref` になるので、引数がもともと共有参照の名前のある関数のときだけで、ラムダは提案しない。プロジェクトに利用者のモジュール `Parallel` があれば、修正案は `std::Parallel.sum` のように修飾する）。浮動小数点の `Array.sum` は提案しません。呼び出し地点（`site`）は既存の `Parallel.init`・`map`・`map_ref`・`reduce`・`for_each_chunk`・`sum`・`fold` の呼び出しで、`parallel_safe` はそのコールバック（`for_each_chunk` の本体は自分のチャンクへの書き込みを除く。`sum`・`fold` は std の本体全体で、reducer と `Monoid.empty`・`Monoid.combine` を含む。関数値を返して段階的に適用されるコールバックは、後の段の本体を辿れないので純粋としない）が純粋と示せるかです。`false` の理由は閉じた文（`the callback reaches 'NAME' (effect: EFFECT)` など。効果の名前は D-53 か `dyn`・`unresolved`・`unknown_call`・`analysis_limit`）です。テキストは要約の行 `parallel report: N suggestions, M sites` と 1 件 1 行（提案は次の行に `  fix (maybe): replace 'A' with 'B'`）、`--json` は `tz-report-parallel/1` の JSON Lines（要約の行 `schema`・`suggestions`・`sites`・`truncated` と、`kind`・`call`・`replacement`・`parallel_safe`・`reason`・`path`・`span`・`fixes`）です。エントリは（パス・位置・種類）の順で決定的で、特殊化の複製は 1 件にまとめ、1,000 件を超えた分は `truncated` に数えます。
+`tsuzuri check PATH --report parallel [--json]`（`--report` は `check` だけ。値は `parallel` だけで、ほかのサブコマンド・値なし・未知の値・2 回目と、同じ標準出力に証明の結果を書く `--contracts prove` との組み合わせは終了コード 2 の `E2000`）は、検査が通ったあと、警告を従来どおり標準エラーに出してから、並列化の報告を標準出力に出して終了コード 0 で終わります（検査の失敗と `--deny-warnings` で終了コード 1 になるときは報告を出しません。`--report` のない `check` の出力は変わりません）。報告の提案（`suggestion`）は、利用者のモジュールの関数の中の `Array.map`・`Array.mapr`・`Array.fold_monoid`・整数の `Array.sum` の完全な呼び出しで、名前がソースにそのまま書かれ、コールバックが純粋（`pure def` と同じ効果の規則。引数・結果・捕捉に関数値を持つもの、局所の関数値は純粋としない）、要素・結果の型が `Send`（`map` は要素が Copy）、ラムダが借用・`Atomic`・`Mutex` を捕捉せず、入力の長さが静的に 4,096 未満（配列リテラル・整数リテラルの長さの `new`）でないものを、`Parallel.map`・`Parallel.map_ref`・`Parallel.fold`・`Parallel.sum` に置き換える `maybe` の修正案です（`Array.map` は要素を参照で読むので、要素がヒープを持つときは `Parallel.map` の複製を避けて `Parallel.map_ref`。コールバックの引数が `ref` になるので、引数がもともと共有参照の名前のある関数のときだけで、ラムダは提案しない。プロジェクトに利用者のモジュール `Parallel` があれば、修正案は `std::Parallel.sum` のように修飾する）。浮動小数点の `Array.sum` は提案しません。呼び出し地点（`site`）は既存の `Parallel.init`・`map`・`map_ref`・`reduce`・`for_each_chunk`・`sum`・`fold` の呼び出しで、`parallel_safe` はそのコールバック（`for_each_chunk` の本体は自分のチャンクへの書き込みを除く。`sum`・`fold` は std の本体全体で、reducer と `Monoid.empty`・`Monoid.combine` を含む。関数値を返して段階的に適用されるコールバックは、後の段の本体を辿れないので純粋としない）が純粋と示せるかです。`false` の理由は閉じた文（`the callback reaches 'NAME' (effect: EFFECT)` など。効果の名前は D-53 か `dyn`・`unresolved`・`unknown_call`・`analysis_limit`）です。テキストは要約の行 `parallel report: N suggestions, M sites` と 1 件 1 行（提案は次の行に `  fix (maybe): replace 'A' with 'B'`）、`--json` は `tz-report-parallel/1` の JSON Lines（要約の行 `schema`・`suggestions`・`sites`・`truncated` と、`kind`・`call`・`replacement`・`parallel_safe`・`reason`・`path`・`span`・`fixes`）です。エントリは（パス・位置・種類）の順で決定的で、特殊化の複製は 1 件にまとめ、1,000 件を超えた分は `truncated` に数えます。
 未使用のローカル変数は、識別子名を `_` または `_name` のようにアンダースコアで開始することで警告を抑制できます（所有権の move、借用、ガード条件、およびクロージャへのキャプチャも正当な使用としてカウントされます）。
 標準ライブラリの内部変数およびコンパイラが自動生成した内部束縛に対する未使用警告は自動的に抑制されます。非公開宣言の到達性は、公開 API、エントリーポイント、型クラスインスタンス、およびアクティブパターンからの静的コールグラフに基づいて判定されます。
 静的検証コマンド `tsuzuri check` は、エントリーポイントの有無、戻り値型、および LLVM のバックエンドコード生成を伴わずに、
@@ -60,8 +60,8 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 
 | エラー・警告コード | 分類および対象領域 |
 |---|---|
-| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・マニフェストの `edition` が対応する値でないこと／ソースファイルサイズ制限超過 |
-| `E0004` | edition 2027 が拒否する表記（ベアの `..` の範囲、短い数値接尾辞、`&x`・`&mut x`・`*r`、型の `&T`、旧ラムダ `x -> e`）。kind は `*_rejected` の 6 種で、修正案はない |
+| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反／ソースファイルサイズ制限超過 |
+| `E0004` | 非正準表記の拒否（記号による借用・参照外し `&x`・`&mut x`・`*r`、参照型 `&T`、バックスラッシュなしの旧ラムダ `x -> e`）。kind は `*_rejected` で、修正案はない |
 | `E1001`–`E1010` | 識別子名（複数のビルダーが宣言する別名の曖昧さを含む）、型シグネチャ、演算子、引数構成、レコードフィールド、公開 ABI、リテラル、インラインレイアウト |
 | `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス |
 | `E1012` | 所有権 move 後の不正な再利用、不正な代入先（Drop 型からのフィールド・共用体ペイロードの部分 move および更新、`Owned.function` 本体でのキャプチャ値の不正 move を含む） |
@@ -73,7 +73,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1018` | ソースファイル種別の規則違反（`.tc` 以外の `@alias` を含む）、未知のビルダー、必要なビルダー操作の未定義、標準ライブラリからの不正な `export` |
 | `E1019` | 再帰関数に必要な `rec` 修飾子の欠落、宣言と実装の再帰契約の不一致、先行関数を持たない単独の `and` |
 | `E1020` | 不正なパターン構文、OR パターン間での束縛変数の不一致、未対応のアクティブパターン形式、共用体バリアントのペイロード不整合 |
-| `E1021` | 明示的な `match` 式、関数ガード、不変 `let` のパターン分解、および edition 2027 のラムダ引数・`for...in`・計算式束縛におけるパターンの網羅性不足（不足している具体的なケース例を提示） |
+| `E1021` | 明示的な `match` 式、関数ガード、不変 `let` のパターン分解、ラムダ引数、`for...in`、および計算式束縛におけるパターンの網羅性不足（不足している具体的なケース例を提示） |
 | `E1022` | 他モジュールの private 識別子の不正参照、public 宣言のシグネチャでの private 型の使用（リーク）、不正な `private` 修飾、オペークな標準ライブラリレコード（`HashMap`、`Random.Pcg`、`Random.Pcg64`、`Random.SeedSequence`、`File.Handle`、`BigInt`、`Arena`、`Arena.Handle`、`BumpArena`、`Net.Address`、`Atomic`、`Mutex` 等）の不正な直接構築・フィールドアクセス、内部 `Os.__*`・`Net.__*`・`Arena.__next_id`・`BumpArena.__*`・`Array.__blit`・`Array.__fill`・`Array.__copy_within` プリミティブの不正参照 |
 | `E1023` | ループ外での脱出、関数・tzroutine の本体・ビルダー境界を越える不正な `break`／`continue`、`finally` 節を持つ `try` 式から抜け出す不正なジャンプ |
 | `E1024` | 型宣言における型パラメータ・長さパラメーター（`const N: i64`）の重複・未使用・未宣言、union／case／型エイリアスの大文字始まり規則違反、同一 union 内でのバリアント名重複、型エイリアスの循環参照・型引数の個数不一致 |
@@ -101,13 +101,13 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `W1004` | 同一字句スコープ内での変数シャドーイング（コンパイラ内部オプション時のみ有効、デフォルト無効） |
 | `W1005` | 別のパッケージまたは標準ライブラリが `@deprecated` にした `def`・`record`・`union` の使用（警告。デフォルトで有効。同じパッケージの中の使用には出ない） |
 | `W1006` | コレクションサイズに比例した暗黙のディープコピーの発生（`--warn implicit-copy` 指定時のみ報告される警告） |
-| `W1007` | edition 2026 のソースの、`E0004` と同じ 6 種の表記（`--warn canonical` 指定時のみ。正準形への書き換えを修正案として持つ） |
+| `W1007` | 予約済み診断コード（正準形への書き換え警告の互換維持用。現行仕様では発行されない） |
 | `W1008` | 効果の属性が検査されない（インスタンスのないジェネリック関数）か、`const def` の実行時の本体だけを検査する |
 | `W1009` | 契約の行が何も確かめない（常に真・使わない結果の名前）か、`--contracts test` で性質テストを作れない |
 | `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ） |
 | `W1011` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）における標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` の使用（`--warn unwrap` 指定時のみ） |
-| `W1012` | edition 2026 におけるラムダ引数・`for...in`・計算式束縛の反駁可能パターン（edition 2027 以降では `E1021` エラー） |
-| `W1013` | editions 2026・2027 のルートのソースにおける終端ありのベアの `..` スライス（`legacy_bare_slice_range`、既定で有効、`..<` への `certain` 修正案）、およびマニフェストなしの最新 edition ソースのベアの `..` スライス（`bare_slice_range_meaning_changed`） |
+| `W1012` | 予約済み診断コード（反駁可能パターンの互換維持用。現行仕様では `E1021` エラー） |
+| `W1013` | 予約済み診断コード（ベア `..` スライスの互換維持用。現行仕様では終端を含む閉区間として正準形であり発行されない） |
 | `W1014` | スライスの境界・`^` のオフセット（`negative_literal_range_bound`）、または組み込みの 6 型の添字（`negative_literal_index`）に書かれた値が 0 でない負の整数リテラル（既定で有効） |
 | `W2001` | キャッシュや知識グラフを使えなかったときのツール警告（ソースの警告ではない。`--json` のときだけ、このコードの JSON オブジェクトになる） |
 | `W2002` | `tsuzuri bindgen` が変換できずに省いた C／Win32／Objective-C 宣言（警告。理由をメッセージに示し、出力にも `// skipped` 行を残す） |
@@ -116,7 +116,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E2003` / `E2004` / `E2005` | 出力ファイル保護エラー／エントリーポイント要件不一致（`Main.tz` の `main` シグネチャ違反等）／プログラム実行時の異常終了（`def main` または `IO<i32>` のエントリーポイントが非ゼロのステータスで終了した場合の `E2005` を含む） |
 | `E2006` | 言語内テストケースの実行失敗（アサーション不一致等） |
 | `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致） |
-| `E2008` | `tsuzuri fix` の中止（修正案を適用すると診断が増える、実行中にファイルが変わった、置き換えの失敗）と、`tsuzuri fix --edition` による edition の移行の失敗（`--from` とマニフェストの版の食い違い、古い版への移行、移行後のソースの大きさの上限、マニフェストの更新や置き換えの失敗） |
+| `E2008` | `tsuzuri fix` の中止（修正案を適用すると診断が増える、実行中にファイルが変わった、置き換えの失敗） |
 | `E2010` | `tsuzuri mcp` の致命的な誤り（ルートがディレクトリでない `mcp_root_unusable`、入出力の失敗 `mcp_io_failed`、作業のスレッドを作れない `mcp_worker_failed`）。終了コード 1 |
 | `E2009` | 知識グラフ（`tsuzuri kg`）の欠落・古い・壊れた・格納先が知識グラフでない・型検査の通らないプロジェクトのもの（kind は `kg_missing`・`kg_stale`・`kg_broken`・`kg_not_ours`・`kg_incomplete`）。`check`・`build`・`run`・`test` が自動で書くときの失敗は `W2001` の警告 1 行で、終了コードは変わらない |
 | `E2011` | `tsuzuri test --doc` の doc の例の記法の誤り（`doc_example_invalid`。未知・重複・併用した属性、`fails=` の値、`run=` の符号化、インデント・閉じのない・空のフェンス） |

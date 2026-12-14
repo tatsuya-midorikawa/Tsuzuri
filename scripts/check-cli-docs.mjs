@@ -83,7 +83,7 @@ export function emittedCodes(context) {
 }
 
 // ---- version --------------------------------------------------------------------------------------
-export const versionMentions = (text) => [...text.matchAll(/\b[Tt]suzuri v?(\d+\.\d+\.\d+)\b/g)].map((match) => match[1]);
+export const versionMentions = (text) => [...text.matchAll(/\b[Tt]suzuri v?(\d+\.\d+\.\d+(?:\+[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)(?![A-Za-z0-9_+])/g)].map((match) => match[1]);
 export function checkVersion(version, versionOutput, mentions) {
     const messages = mentions.filter((mention) => mention.version !== version).map((mention) => `${mention.file} says ${mention.version}, Cargo.toml says ${version}`);
     if (versionOutput !== `tsuzuri ${version}`) messages.push(`--version prints '${versionOutput}', expected 'tsuzuri ${version}'`);
@@ -233,7 +233,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
                 messages: checkCodes(emitted, pages) };
         }
         if (name === 'version') {
-            const version = /^version = "(\d+\.\d+\.\d+)"/m.exec(read('Cargo.toml'))[1];
+            const version = /^version = "(\d+\.\d+\.\d+(?:\+stable\.[1-9]\d*)?)"/m.exec(read('Cargo.toml'))[1];
             const files = ['README.md', ...readdirSync(resolve(context.root, 'docs')).filter((file) => file.endsWith('.md') && file !== 'benchmarks.md' && file !== 'ai-cost.md').map((file) => `docs/${file}`)];
             const mentions = files.flatMap((file) => versionMentions(read(file)).map((found) => ({ file, version: found })));
             if (refDocs && existsSync(refDocs)) {

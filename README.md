@@ -77,7 +77,7 @@ def main :: unit -> i32 = \() ->
 
 <!-- rule: CLI-009 -->
 
-現在は **2026.12.10 — 単一仕様および日付バージョン（CalVer）管理版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
+現在は **2026.12.14+stable.1 — 単一仕様およびビルド日バージョン（`YYYY.MM.DD+stable.N`）管理版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
 C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であり、現時点での完全な達成を保証するものではありません。
 
 **Tsuzuri は性能を最優先の設計要件の一つとしており、CPU 命令・SIMD・並列 CPU・GPU のうち、プログラムの意味を保ちつつ実処理が最も速くなる経路をコンパイラ内部で選択することを目指しています。**
@@ -95,7 +95,7 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | 多相性 | `'a` によるパラメトリック多相、ジェネリックなレコード・union、透過的な型エイリアス（`type`）、型クラスおよび具体型インスタンスによるアドホック多相。制約推論と静的単相化。ランク1高階型（HKT）。`dyn C` と `Dyn.of` による vtable を使った動的ディスパッチ。 |
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
 | 並行処理と並列処理 | `tzroutine { ... }` と `Routine`（M:N のスケジューラー、P の数は `TSUZURI_MAXPROCS`）、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、`Channel`・`select`・`WaitGroup`・`ErrGroup`・`Context`・`Mutex`・`Atomic`。macOS では、処理をメインスレッドへ戻す `MainThread.post`・`after` と、メインスレッド専用のハンドル（`extern type main`・`extern class main`）。旧 `task { ... }`・`Task<T>`・`Task.*` は削除済み（`E1040`）。 |
-| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。言語版（`Tsuzuri.toml` の `edition`）、非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
+| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
 | メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
 | 最適化 | 既定で LLVM `-O3`、自動 SIMD 化、基本数値変換の直接 lowering。所有権・借用から証明した内部参照属性、scoped alias、限定した scalar TBAA・値・memory effects の情報を付与（public wrapper・slice ABI は維持）。`--cpu native` によるビルド機向け最適化。直接の自己末尾再帰は `-O0` でもループ化し、同じ再帰グループへの末尾呼び出しは native で保証された末尾呼び出し（`musttail`）。 |
 | 安全性 | ゼロ除算や配列・リスト境界アクセスの実行時検査。LLVM の未定義動作に依存しない数値仕様。`@checked` による整数オーバーフローは `try` で `Result` に変換可能。 |
@@ -697,7 +697,7 @@ tsuzuri serve --stop app/
 
 ```text
 $ tsuzuri repl
-Tsuzuri 2026.12.10 REPL; enter :quit to exit
+Tsuzuri 2026.12.14+stable.1 REPL; enter :quit to exit
 > def square :: i64 -> i64 = \x -> x * x
 > square 6
 it: i64 = 36
@@ -1001,7 +1001,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--cpu generic\|native` | CPU 命令セットの特化（既定: `generic`。`native` はビルド機の命令セットとスケジューリングに最適化）。 |
 | `--deny-warnings` | 警告が存在する場合にコンパイルを失敗させ、コード生成や実行を行わずに停止します。 |
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
-| `--version` | コンパイラのバージョン（`tsuzuri 2026.12.10` の形式）を出力して終了します。 |
+| `--version` | コンパイラのバージョン（`tsuzuri 2026.12.14+stable.1` の形式）を出力して終了します。 |
 | `--warn implicit-copy` | 配列およびリストの暗黙のディープコピーに `W1006` を報告します。 |
 | `--warn untrusted-extern` | ルートのパッケージで宣言して使っている、`@trusted` のない `extern` の関数に `W1010` を出します。 |
 | `--warn unwrap` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）で標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` を参照している箇所に `W1011` を出します。 |
@@ -1077,7 +1077,7 @@ LLDB とサーバーの検証用 `TMPDIR` は、Unix socket のパス長制限�
 この補正は公開 API・代表キー・NaN の検査を変えません。先に配列キーの回帰試験を追加し、
 既存の WASM 16 MiB 上限で、入力と選択された結果は収まるが比較用の余分な clone は収まらない境界を検証します。
 
-A18 上の統合では、2027 edition の読み取り既定に合わせ、消費する内部引数には `own`、
+現行の読み取り既定の引数規約に合わせ、消費する内部引数には `own`、
 読み取りには `ref` を保ち、消費する Vec 操作は現行の `Vec.push_owned` に合わせます。
 公開 API は積み元 A18 の実効規約を維持し、チャンクのアルゴリズム・定数・比較／drop の順序は変えません。
 付録の std・fixture・benchmark の全文も同じ所有規約へ同期します。従来の性能表は記録した版の測定であり、
@@ -1160,7 +1160,7 @@ cargo test --locked --lib honors_the_exact_specialization_limit
 
 | 変更の種類 | Rust テスト（代表ファイル） | E2E（`node tests/<名前>.mjs target/debug/tsuzuri`） |
 | --- | --- | --- |
-| 字句・構文・予約語 | `tests/frontend.rs`、`tests/diagnostics.rs`、`src/parser.rs` の test module、`tests/formatter.rs`、`tests/editions.rs`（edition ごとの予約語・manifest の `edition`） | `examples.mjs`、`features.mjs`（関係する suite） |
+| 字句・構文・予約語 | `tests/frontend.rs`、`tests/diagnostics.rs`、`src/parser.rs` の test module、`tests/formatter.rs`、`tests/editions.rs`（予約語・正準構文・マニフェスト `[package]` 検査） | `examples.mjs`、`features.mjs`（関係する suite） |
 | 型・型クラス・多相 | `tests/polymorphism.rs`、`tests/higher_kinds.rs`、`tests/deriving.rs`、`tests/union_types.rs` | `features.mjs typeclasses`・`deriving`・`higher_kinds` |
 | 匿名共用体（A24・A25・A26。`src/anonymous_union.rs`、拡大と絞り込みは `src/control.rs` の `retag`・`narrowing_pattern`、インスタンスの本体は `src/polymorph.rs` の `Specializer::union_method`・`union_codec`） | `tests/anonymous_unions.rs`（構文・正規化・注入・型テスト・網羅性・インスタンス・名前の隠蔽・api-diff・find・拡大・絞り込み・組み込みの `Eq`／`Ord`／`Hash`／`Display`・`Encode`／`Decode` と JSON の種類の重なり）、`tests/formatter.rs`、`tests/debug_info.rs`、`src/syntax_codec.rs` の test module | `features.mjs anonymous_unions`（native と WASM の `-O0`／`-O3`、`live == 0`）、`debugger.mjs`、`frontend_cache.mjs` |
 | 所有権・借用・region | `tests/types_ownership.rs`、`tests/borrowed_records.rs`、`tests/slices.rs`、`tests/mutable_slices.rs`（排他スライスと、その場の書き込みが残す借用。A31）、`tests/rc.rs`（`Rc`・`Arc` と lock のコールバックの書き込み）、`tests/loop_growth.rs`（収束するループの借用の増え方の上限余裕。A35） | `features.mjs borrowed_records`・`mutable_slices`・`in_place_writes`・`rc`、`control.mjs`、`TSUZURI_PROGFUZZ_KIND=owned progfuzz.mjs` |
@@ -1406,178 +1406,3 @@ node benchmarks/run-f16.mjs BASELINE_COMPILER target/release/tsuzuri   # f16 の
 - [コンパイラ構成と開発指針](docs/architecture.md) — パイプライン設計、IR 生成、コントリビューション基準
 - [安定性と互換性の方針](docs/stability.md) — 保証対象・非保証対象、バージョンと互換性、非推奨宣言の手順
 - [ベンチマークの条件と読み方](docs/benchmarks.md) — 各種目における測定環境と性能データ
-# A18 / A19 実装時の契約の照合（2026-10-23）
-
-- A19 の照合: `own` は積み元の A18 で実装済みなので、通常の `def` でも引き続き受理します。
-  D-53 の効果の語彙と純粋性の問い合わせ口を優先し、検査を最適化の属性には変換しません。
-  Phase 2 の並行・メモ化・共通部分式の除去は、純粋性だけではトラップ・停止・一意所有を保存できません。
-  保証のない呼び出し消去や結果共有は実装せず、必要な追加条件と未実装の範囲を区別します。
-- A19 の後続項目のうち診断の強化は A18 と同じ補完マスクを共有します。
-  明示の `ref` の診断は変えず、`pure def` の補完による拒否にだけ `own` の案内を付けます。
-- A19 の明示した `Parallel` の許可は、入力からオペーク関数・dyn を受け取らない
-  閉じたルートに限定し、生成・参照するコールバックをすべて検査します。外部の問い合わせもこのルート条件を検査します。
-  ランタイム（スケジューラ）の内部状態だけを例外とし、利用者の Atomic／Rc や非同期の時計・入出力は引き続き拒否します。
-  通常の Array 呼び出しを並列化する変更ではありません。明示した並行 API の既存のトラップ・待機の意味を保ち、
-  逐次との失敗順の同一性や停止は保証しません。純粋性だけで呼び出しを消す・並べ替える最適化は行いません。
-- 利用者は A18 の D1〜D4 と、両チケットの全 Phase（設計だけの項目も含む）への着手を承認しました。
-  A18 と A19 は別ブランチ・別 PR とし、A19 は A18 の上に積みます。
-- D-54 の「edition は意味を変えない」は A18 D1 と衝突します。今回承認された例外は
-  edition 2027 の読み取り・可変引数規約と、その規約を使う Array／List の callback 入口および
-  `Vec.push` の排他更新・unit 戻り値です。2026 の所有権・借用・診断・生成 IR は保ちます。
-  A22 の正準形の受理・拒否は今回変更しません。
-- Phase 1 では `LATEST`・`MANIFEST_DEFAULT`・std を 2026 に保ちます。Phase 2 の既定版の更新は、
-  移行ツールと std・fixture・文書の移行の検証後に限ります。古い manifest の既定は変更しません。
-- 古いチケットの引数例より D-59（41f80bc7）の対象が最後という規則を優先します。
-  `Array.update_at 0 value xs` など、現行 API の順序を使用します。
-- `own` は共有構文を一度だけ実装します。純粋性だけを理由に LLVM 属性、未使用呼び出しやトラップの消去、
-  所有結果の共有は許可しません。全 Phase の追加実装では、独立した既存のメモリ効果の証明もある整数呼び出しだけを局所的に再利用します。
-- 新しい crate、stack・解析上限の引き上げは行いません。未実装の Phase を完了とは記録しません。
-- A18 の review で明示 region を持つ record 引数の補完が既存の複数 lifetime 契約と衝突したため、
-  明示 region の引数は固定シグネチャとして補完しません。region 推論や所有権規則は変えません。
-  class method の whole-parameter `own` は、固定シグネチャを変えずに所有権マーカーだけを除いて受理します。
-- api-diff の既定は構文比較のまま保ち、edition による引数の既定の差を保守的な breaking change として報告します。
-  明示した `--effective` では両方を依存込みで検査し、alias 解決後の型と実際の引数規約、純粋性の呼び出し段階、region の対応を比べます。
-  editor は `own` と補完前の引数表記を保ち、無関係な型不一致には所有権の修正を勧めません。
-- A18 Phase 2 の移行は、本体から所有権を推測せず、旧シグネチャの値渡しを `own` で保存します。
-  型変数・callback も明示し、後続の規約変更から旧 API を守ります。変更後を対象 edition で解析してから、
-  通常ファイル・内容一致の保護付きでソースを書き、manifest は最後に更新します。
-  単一ファイル入力では他のモジュールを無断で edition 移行しないため manifest を変更しません。
-  manifest のない旧入力は `--from 2026` で明示します。G24 の一般の warning fix は今回実装しません。
-  std は埋め込みソースと一致する開発用ツリーだけを移行対象にし、依存パッケージは書き換えません。
-- 後から main に統合された G31 の固定コーパスは 2026 の測定契約を保ちます。
-  コピーした検証用 project にだけ明示 edition の manifest を置き、元の 6 ファイル・行番号・手計算の
-  golden は変更しません。現在の std を探すタスクは実際の `own` シグネチャへ追従させます。
-  edition 移行だけの `fix` を G31 の一般の診断修正能力として数えません。
-- A18 Phase 3 は型変数そのものを参照型に単一化せず、宣言ごとの読み取り規約を保持して
-  引数 ABI にだけ共有借用を補います。generic／関数引数の本体は読み取り view を使い、
-  値として取り出す場合の Copy 要件は既存の所有権推論に任せます。明示の `own` は従来の値 ABI です。
-  矢印で書いた callback 型と型クラスの契約は既存のまま保ち、所有する callback 引数から
-  読み取り callback へ安全に貸す adapter を挿入します。これにより `Array.map` は読み取り callback も受けられ、
-  `map_ref` は互換 API として残します。adapter は callback の構築を再評価せず、借用結果の escape も既存の検査に通します。
-- 規約は関数の引数リストの metadata として保持し、値の型変数へ押し込みません。
-  関数を変数・戻り値・部分適用経由で渡しても、読み取り callback の lambda 束縛が参照値へ変わらないようにします。
-  関数の引数リストは box に置き、`Type` の大きさを増やしません。LLVM へは従来と同じ物理引数型を渡します。
-  2027 の `Array.map` は読み取り実装を使い、値 callback との変換は Copy と既存の借用検査で検証します。
-  古い ticket の `map_ref`／`fold_ref` は現在の API 名 `mapr`／`foldr` と読み替えます。
-  std 内部の既存の呼び出し規約は保存し、2027 の利用者側だけで読み取り API の入口を選択します。
-- A18 Phase 4 は 2027 の whole-parameter `mut T` を `ref mut T` の ABI と値 view に展開します。
-  明示の `ref mut` と 2026 の規約は保存します。2027 の可変な所有者または排他参照からの
-  field・collection 要素への代入を許可します（文字列の要素は引き続き不変）。
-  RHS、代入先、古い値の drop、store の順を保存し、添字は既存と同じ範囲検査を通します。
-  射影先への書き込みは兄弟の loan を消しません。新旧 loan を保守的に合わせ、移動済みの射影は再初期化しません。
-  要素単位の排他参照を追加するものではありません。`Vec.push` は 2027 では排他借用して unit を返し、
-  従来の消費する操作は `Vec.push_owned` で明示できます。移行ツールは解決済みの builtin 参照だけを変更します。
-- Phase 2 の最終切り替えでは `LATEST = 2027` とし、manifest なしの CLI 入力・新規パッケージ・
-  script・REPL・文書・埋め込み std を新しい版で読みます。既存 manifest の省略時は引き続き 2026 です。
-  Rust の版を受け取らない `analyze*` と単独 checker は既存の利用者の意味を保つ 2026 の互換入口とし、
-  明示版の解析入口も提供します。テスト専用の環境変数や隠れた既定変更は使いません。
-  `SourceInput`／project の明示 edition はそのまま優先します。
-- 読み取り callback と値 callback の入口が異なる Array／List の map・mapi・iter・iteri・fold・
-  fold_back は、2027 では読み取り側を既定に統合します。移行時の契約を保存する `_owned` 入口と、
-  既存の `mapr`／`foldr` などの明示参照入口を残します。移行は解決された std 定義と builtin だけを対象にし、
-  同名の利用者定義は変更しません。`get` と `get_ref` のように返す値の所有権が異なる API は別の契約のままです。
-  std の内部呼び出しも消費する入口を明示してから移行し、2026 と同じ ABI と IR を検証します。
-- D-54 の A22 向けの「2027 を追加しても LATEST は 2026」という記述は、A18 Phase 1 の足場の
-  方針として扱います。全 Phase を承認された今回の既定版切り替えには適用しません。
-  未実装の A22 の正準形拒否・一般の `check/build --edition`・`NEW_PROJECT` 定数は先取りしません。
-  リリースして凍結した edition にあとから非互換な正準形拒否を追加することも許可しません。
-- `Drop.drop` は既存の固定プロトコルを保ち、自己の field・要素への代入も禁止します。
-  通常の mutable borrow と異なり destructor の呼び出しは frame をそのまま渡すため、
-  新しい射影代入を無条件に許すと呼び出し元の stack buffer を解放し得ることを tracking allocator で確認しました。
-  2026 の IR を変える一律の heap 昇格で隠さず、禁止を共有の ownership 検査で守ります。
-  通常の可変な所有者の Drop field の置換と、置換後の destructor／field 解放は検証します。
-- 既存の型名 `own` は型エイリアスと union payload でも保持します。凍結した 2026 の
-  compiler で、これらの宣言と entry 式を同じ行に書く形も有効だと確認しました。
-  whole-parameter の所有権マーカーを許可しないこの文脈では `own` を型名として読み、
-  次の式をマーカーの引数として取り込みません。新しい予約語や 2026 の文の区切りを追加しません。
-- extern の返却型 `own` と後続の呼び出しも、2026 では改行の有無によらず有効でした。
-  所有権マーカーの先読み（ルックアヘッド）は token の種類だけで決めず、既存の型 parser で候補の終端まで試し読みします。
-  entry 式が続けられる宣言では、矢印などで引数と判定できる候補だけをマーカーとして扱います。
-  parser の試し読みは token 列を共有し、再字句解析や token 列全体の複製をしません。
-- Phase 3 の一時 callback の借用も、既存の「一段で完全適用し、結果が借用を持たない」という条件を保ちます。
-  callback を受け取って関数値として返す旧 identity のような消費する契約には `own` を明示します。
-  関数を返すからといって temporary operand を直接作り、借用の escape 検査を迂回しません。
-- F14 の `Alloc.__counter` は割り当てではなく debug 効果として扱います。独立したブランチを統合するときは
-  `Builtin::AllocCounter` の網羅 match に Debug を足し、counter の観測を pure から許可しません。
-
-## A18 の完了（2026-10-24）
-
-上の照合に基づき、A18 の Phase 1〜4（2027 と `own`、checked migration と既定版の更新、
-generic／関数の引数別規約、`mut` と射影代入・版別 `Vec.push`）をすべて実装・検証しました。
-[チケットと最終の完了報告](_features/_completed/A18-parameter-conventions.md)をアーカイブし、
-[PR48](https://github.com/tatsuya-midorikawa/Tsuzuri/pull/48) は未マージのままにします。
-最終の実装 head `b3343ed1` は Rust **1772 通過・2 skip**、全 features **19740 ケース**、
-旧版と移行後各 **114 入力の byte 同一 IR**、リファレンス **52 頁・702 native 実行**、
-CI **14 項目 green**。Copilot は未解決の指摘なしで、人による review は別途必要です。
-固定 Drop protocol の自己置換と const evaluator の射影代入は拒否する安全な制限を残し、
-新しい速度向上は主張しません。A19 の実装・統合は別担当・別 PR です。
-
-## A19 全 Phase の追加設計の照合（2026-10-23、実装前）
-
-- 利用者の全 Phase 承認に従い、旧 D8・D9・D12 の Phase 1 限定をここで更新します。
-  generic、純粋 callback、明示の閉じた並行処理、`@cpu`、class／instance を実装対象とします。
-  `const pure` は別の契約なので引き続き拒否します。D-53 の不明な呼び先を拒否する規則と解析上限は変えません。
-- `pure (T -> U)` は既存の矢印型に呼び出し時の効果の保証だけを加えます。矢印型の物理的な引数規約は変えません。
-  したがって無修飾の `pure def size :: string -> i64` の実効型は `pure (ref string -> i64)` です。
-  通常の矢印型と同様、型の中に `own` は導入しません。純粋な関数値は通常の関数値に弱められますが、
-  逆向きは閉じた関数／lambda の本体を検証できる場合だけです。未知の通常 callback の格上げは拒否します。
-  関数を返す段階と返された関数を呼ぶ段階の保証を混ぜないため、純粋な戻り値の境界では矢印を平坦化しません。
-- generic の型変数はテンプレートの保留条件として扱います。未使用の本体でも既知の外部効果を拒否し、
-  実際の特殊化では `own` の plain-data 条件と全呼び先を再検証します。特殊化は元の純粋性の証明ルートを保持します。
-  明示した純粋関数値の本体・捕捉も、未使用の generic template が捨てられる前に検査します。
-  外側の通常 factory の効果を禁止したり、純粋性を付けていない戻り関数の実行まで純粋と要求したりはしません。
-  未解決の型クラス呼び出しをそのままコード生成することや、未知の実行時呼び先を純粋と仮定することはしません。
-- `IO` の構築だけは標準 `IO` のオペークな遅延アクションとして扱い、closure の本体を実行効果と混ぜません。
-  捕捉値の評価・所有・解放は通常どおり検査します。`IO.Run` や取り出した未知の thunk の実行は許可しません。
-  利用者の同名 record、通常の callback の実行までこの例外を広げません。
-- 2026-10-24 のレビュー照合: 純粋な宣言の呼び出し段階と実装の引数数を一致させます。
-  `pure def f :: A -> B -> C` の実装は同じ段階で両引数を束縛し、本体の block から残りの関数を返して
-  段階を短縮する形は `E1029` です。途中の計算を後ろへ移す eta 展開は行いません。
-  途中で計算して関数を返す実装には `A -> (B -> C)`、返る段階も純粋なら `A -> pure (B -> C)` を使います。
-  通常の `def` の途中評価、class の factory の戻り lambda、括弧で指定した段階は保持します。
-- class の純粋メソッドの契約は既定実装とすべての instance に適用します。
-  instance が独自に付ける純粋性も本体を検証します。未知の `dyn` dispatch をこの契約から推測しません。
-- std のうち検証できる読み取り／数値 API に明示した純粋契約を付けます。
-  通常の callback を受け取れる既存 API を一律に純粋 callback 専用へ狭めません。
-- 最適化の共有は、意味上の純粋性と既存の実メモリ効果の証明の両方を使います。
-  同じ基本ブロックで既に実行した、外部メモリに依存しない scalar 呼び出しの局所的な再利用だけを対象にし、
-  最初の呼び出しを残します。これは停止・トラップの証明を省略した未使用呼び出しの削除ではありません。
-  所有コレクションの共有、永続的なグローバル memo cache、投機実行、自動の GPU／並列 offload は行いません。
-  明示した既存 backend の検査で同じ問い合わせを再利用し、未対応 backend のエラーと portable path を保ちます。
-- API 比較は、既定の構文だけの比較を維持し、明示した `api-diff --effective` で
-  解決した型・別名・補完後の引数規約を比較します。既定モードは従来どおり本体の型検査や依存の取得を必要としません。
-  `--effective` は doc と同じ依存解決を使って両側を完全に解析し、解析・依存のエラーを構文比較で隠しません。
-  純粋性の追加が実効 ABI も変えるときは互換な追加と報告しません。ABI が同じでも、generic template に
-  純粋性の特殊化証明を新しく課す追加は保守的に破壊的とします。所有引数の plain-data 条件だけでなく、
-  共有入力のオペークな callback や、結果・呼び先を含む特殊化の効果検査もあるためです。
-  特殊化義務のない、解決済みの共有入力やプレーン所有型だけの追加とは区別します。
-  非公開 helper を経由する保留義務も型引数の対応に沿って公開関数・class の既定実装・instance へ伝播し、再帰でも固定点まで求めます。
-  通常の generic 関数内の明示的な純粋 callback についても、値の型・capture・実行する本体の型に由来する保留義務を同じ伝播へ含めます。
-  具体型の呼び出しは、途中の通常 helper も含め既存の特殊化・効果検査で証明してから充足とし、不正な場合は解析エラーを返します。
-  充足した部分を公開側の別の型変数へ誤って転嫁せず、型変数名の変更だけでは差分を出しません。
-  純粋な factory の戻り段階、
-  明示した領域、制約、型変数の対応と class メソッドの純粋契約を保ち、内部の package 識別子を公開しません。
-  制約はソースの明示節だけでなく、型検査済みの inline／alias 経由の class 要求を解決し、
-  呼び出し側に残る要求を集合として比較します。表記・順序・重複や、すでに満たされた本体内の具体型の要求では差分を出しません。
-  モジュール関数の要求は推論・伝播されたシグネチャも含め、公開 alias 自体の制約も、ローカルな使用箇所の有無にかかわらず比較します。
-  snapshot は所有権による Copy 推論と class 要求の固定点伝播が完了した後、generic 特殊化の直前に保存します。
-  A18 の診断・移行・2026 の固定契約は保存します。
-  全 Phase の実装とローカル受入を完了しました。初回は Rust 1,816 件（2 skipped）＋targets 12 件、
-  features 20,012 cases（native／WASM × O0／O3）、既存 114 プログラムの IR byte 一致、
-  リファレンス 12 ページ／75 例／134 native 実行を確認しました。
-  PR #50 の 4 指摘を修正後、全 Rust 1,832 件（targets 12 件を含む、2 skipped）、
-  pure 302＋parallel 12 ケース（native／WASM × O0／O3）、関連 E2E・cache・LSP と
-  manual 4 ページ／32 例／58 native 実行を再確認しました。
-  Windows CI で見つかった標準ライブラリ自身の実効 API 入力も、仮想パスを全 OS 共通の `std/Name.tz` に修正し、
-  関連 62 テストと usage の例を確認しました。推論・公開 alias・Copy の要求を含む最終修正後は全 Rust 1,839 件（targets 12 件を含む、2 skipped）、
-  Clippy・fmt・build、pure 302＋parallel 12（native／WASM × O0／O3）、E2E・cache・LSP、usage と docgen を再確認しました。
-  未使用 generic の純粋 callback 検査の修正後は全 Rust 1,841 件（targets 12 件を含む、2 skipped）、
-  Clippy・fmt・build、pure 302＋parallel 12、関連 E2E・cache・LSP・docgen と manual 2 ページ／29 例／52 native 実行を確認しました。
-  AI 測定の字句的な callers／impact では宣言接頭辞を参照から除き、関数名 `pure` と `pure def` の修飾子を区別します。
-  宣言と同じ行の本体にある通常・修飾付きの呼び出しは保持します。
-  generic の純粋性の特殊化義務を実効 API に含めた最終差分で、全 Rust 1,843 件（targets 12 件を含む、2 skipped）、
-  Clippy・fmt・build、pure 302＋parallel 12＋Map/Set 33、cache・LSP・docgen、AI 全 suite の Node20／24 各 44 件を確認しました。
-  usage の 5 例／4 native 実行／1 test project と guide-lite 85 件も成功しました。
-  最終 head の x64／arm64 CI は PR で追跡します。速度向上は未計測です。
-  実装範囲・例外・検証コマンドと変更一覧は [A19 の完了記録](_features/_completed/A19-pure-functions.md)、
-  最終 head の CI・Copilot レビューと 7 件の統合結果は各 PR で追跡します。

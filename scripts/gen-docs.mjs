@@ -102,7 +102,7 @@ export function parseStdPage(text) {
     return entries;
 }
 
-const SINCE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+const SINCE = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\+stable\.[1-9][0-9]*)?$/;
 const SEE = /^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 export function complexityTable(module, entries) {
     const rows = entries.map(({ name, doc }) => {

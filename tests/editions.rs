@@ -41,10 +41,24 @@ const HELPER: &str = "[package]\nname = \"helper\"\nversion = \"0.1.0\"\n";
 
 #[test]
 fn calver_version_and_repl_banner_match_crate_version() {
-    assert_eq!(env!("CARGO_PKG_VERSION"), "2026.12.10");
+    let version = env!("CARGO_PKG_VERSION");
+    let (date, build) = version
+        .split_once("+stable.")
+        .expect("compiler version must carry +stable.N metadata");
+    let parts: Vec<&str> = date.split('.').collect();
+    assert!(
+        parts.len() == 3
+            && parts.iter().all(|part| !part.is_empty()
+                && !part.starts_with('0')
+                && part.bytes().all(|b| b.is_ascii_digit()))
+            && !build.is_empty()
+            && !build.starts_with('0')
+            && build.bytes().all(|b| b.is_ascii_digit()),
+        "{version}"
+    );
     let (status, stdout, stderr) = tsuzuri(&["--version".as_ref()]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""));
-    assert_eq!(stdout, "tsuzuri 2026.12.10\n");
+    assert_eq!(stdout, format!("tsuzuri {version}\n"));
 
     let mut repl_out = Vec::new();
     let mut repl_err = Vec::new();
@@ -63,7 +77,7 @@ fn calver_version_and_repl_banner_match_crate_version() {
     );
     let banner = String::from_utf8(repl_out).unwrap();
     assert!(
-        banner.starts_with("Tsuzuri 2026.12.10 REPL; enter :quit to exit"),
+        banner.starts_with(&format!("Tsuzuri {version} REPL; enter :quit to exit")),
         "{banner}"
     );
 }

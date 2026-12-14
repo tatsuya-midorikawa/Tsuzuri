@@ -3,9 +3,9 @@
 この文書は、Tsuzuri の VS Code 拡張を OS／CPU 別の VSIX にまとめ、Visual Studio Marketplace に公開するための手順です。
 利用者向けの操作説明は [README.md](README.md)、開発環境と検証の詳細は [Development.md](Development.md) を参照してください。
 
-Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish patch` または「vsc を指定の版に更新して Publish」と依頼すると、版更新、5環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼では公開しません。
+Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、ビルド日に基づくバージョン（例: `2026.12.14+stable.1`、同日リリース済みがある場合は `2026.12.14+stable.2` …）の自動採番、5環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
 
-確認日: 2026-09-29。認証や Marketplace の制約は変更されるため、公開前に[公式の公開ガイド](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)も確認してください。
+確認日: 2026-12-14。認証や Marketplace の制約は変更されるため、公開前に[公式の公開ガイド](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)も確認してください。
 
 ## 1. パッケージと公開の違い
 
@@ -114,18 +114,40 @@ $env:LLVM_PREFIX = 'C:\Program Files\LLVM'
 - [media/icon.png](media/icon.png): 採用済みの A 案。512 × 512 PNG。
 - [../LICENSE](../LICENSE): Apache-2.0。LLVM・Zig・CodeLLDB 等の再配布条件と同梱ライセンスも確認。
 
-現在の拡張 ID は `tmidorikawa.tsuzuri`、バージョンは `0.1.0` です。
+現在の拡張 ID は `tmidorikawa.tsuzuri` です。バージョンはビルド当日の日付に基づく `YYYY.MM.DD+stable.N`（先頭ゼロなし 10 進数、`N` は 1 始まりの同日リリース連番、例: `2026.12.14+stable.1`、同日 2 回目なら `2026.12.14+stable.2`）で採番します。
 コンパイラ自身のバージョンは [../Cargo.toml](../Cargo.toml) にあり、拡張機能のバージョンとは別に管理します。
 
-更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。例えば次のコマンドは `0.1.1` に更新します。
+未使用の次期バージョンは、同梱チェッカーで自動算出できます（リポジトリルートで実行）。
 
 ```sh
-npm version 0.1.1 --no-git-tag-version
+node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
+```
+
+更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。`npm version` は内部の `semver.clean` により `+stable.N` ビルドメタデータを削除してしまうため使用せず、[package.json](package.json) と [package-lock.json](package-lock.json) の `"version"` を直接更新します（例: `2026.12.14+stable.1`）。
+
+```sh
+VERSION="2026.12.14+stable.1" node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const v = process.env.VERSION;
+  assert.match(v, /^[1-9]\d{3}\.(?:1[0-2]|[1-9])\.(?:3[01]|[12]\d|[1-9])\+stable\.[1-9]\d*$/);
+  const pkgText = fs.readFileSync("package.json", "utf8")
+    .replace(/^(\s*"version":\s*)"[^"]*"/m, (_, p) => p + JSON.stringify(v));
+  assert.equal(JSON.parse(pkgText).version, v);
+  const lockText = fs.readFileSync("package-lock.json", "utf8")
+    .replace(/^(\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v))
+    .replace(/("":\s*\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v));
+  const lock = JSON.parse(lockText);
+  assert.equal(lock.version, v);
+  assert.equal(lock.packages?.[""]?.version, v);
+  fs.writeFileSync("package.json", pkgText);
+  fs.writeFileSync("package-lock.json", lockText);
+'
 ```
 
 このコマンドはパッケージのバージョンと lockfile を更新しますが、コミットやタグは作りません。
-以降のファイル名の例は `0.1.0` なので、公開する版に読み替えてください。
-`vsce publish patch` のように公開時に自動で版を上げる方法は使いません。事前検証した VSIX と公開される版がずれるのを防ぎます。
+以降のファイル名の例は `2026.12.14+stable.1` なので、公開するバージョンに読み替えてください。
+`vsce publish patch` のように公開時に自動でバージョンを上げる方法は使いません。事前検証した VSIX と公開されるバージョンがずれるのを防ぎます。
 
 ## 5. VSIX の作成と検証
 
@@ -162,8 +184,8 @@ Windows ARM64 の IDE 試験は、デバッグが利用不能であることと�
 macOS ARM64 の成果物の例です。
 
 ```text
-dist/tsuzuri-0.1.0-darwin-arm64.vsix
-dist/tsuzuri-0.1.0-darwin-arm64.vsix.sha256
+dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
+dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix.sha256
 ```
 
 既存 VSIX を再検証する場合は、同じホストと対応する `toolchain` を用意して `npm run vsix:verify` を実行します。
@@ -172,7 +194,7 @@ dist/tsuzuri-0.1.0-darwin-arm64.vsix.sha256
 
 ```sh
 cd dist
-shasum -a 256 -c tsuzuri-0.1.0-darwin-arm64.vsix.sha256
+shasum -a 256 -c tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix.sha256
 cd ..
 ```
 
@@ -182,7 +204,7 @@ Linux では `sha256sum -c`、Windows では `Get-FileHash -Algorithm SHA256` �
 手元の VS Code に導入する場合は **Extensions > Install from VSIX...** を使うか、次を実行します。
 
 ```sh
-code --install-extension ./dist/tsuzuri-0.1.0-darwin-arm64.vsix
+code --install-extension ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
 ```
 
 ### CLI 配布物
@@ -191,7 +213,7 @@ code --install-extension ./dist/tsuzuri-0.1.0-darwin-arm64.vsix
 
 ```sh
 node ../scripts/toolchain/archive.mjs toolchain ../target/dist
-node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-0.1.0-darwin-arm64.tar.gz --discover
+node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.tar.gz --discover
 ```
 
 `archive.mjs` は `toolchain/` を検証して `tsuzuri-<version>-<host>.tar.gz`（Windows は `.zip`）と `.sha256` を書き、展開した中身をもう一度検証します。
@@ -208,7 +230,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-0.1.0-darwin-arm64.ta
 4. 各ジョブの `tsuzuri-<target>` artifact をダウンロードし、VSIX とチェックサムを保存します。
 5. CLI 配布物は `tsuzuri-cli-<target>` artifact です。各ジョブは archive を展開し、配布物だけの環境で `Standalone archive smoke` を通します。Windows の archive も、同じ smoke を `windows-2022`（x64）と `windows-11-arm`（ARM64）の CI で通します。コンパイラ本体の MSVC での実行は、[Windows MSVC](../.github/workflows/windows.yml) が同じ 2 環境で検証します。
 
-ワークフローは、main への push、`ci:full` ラベルを付けた PR、`vsc-v*` タグの push でも起動します。
+ワークフローは、`main` への push、`ci:vscode` または `ci:full` ラベルを付けた PR、`vsc-v*` タグの push でも起動します。
 **現在の CI は成果物を保存するだけで、Marketplace には公開しません。** 公開用の認証情報も要求しません。
 未検証の target を公開済みとして案内しないでください。一部の target だけ公開する場合は対応状況を掲載情報に明記します。
 
@@ -233,9 +255,8 @@ Publisher を変更する場合、少なくとも以下も更新してから VSI
 
 ### 認証方式の選択
 
-公式ガイドでは、自動公開に Microsoft Entra ID と Workload Identity Federation を使う方式を推奨しています。
-**グローバル PAT は 2026-12-01 に廃止予定と案内されています。** 以下の PAT 手順は移行期間の手動公開向けです。
-廃止後の運用や新しい自動公開パイプラインは、[公式の Entra ID 認証手順](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#secure-automated-publishing-to-visual-studio-marketplace)に従って構成してください。
+公式ガイドでは、自動公開に Trusted Publishing（OIDC）や Microsoft Entra ID と Workload Identity Federation を使う方式を推奨しています。
+**グローバル PAT は 2026-12-01 に廃止されています。** 手動公開で PAT を用いる場合は組織スコープ付きの PAT を使用し、自動公開パイプラインを構成する場合は[公式のフェデレーション認証手順](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#secure-automated-publishing-to-visual-studio-marketplace)に従ってください。
 
 Entra ID 方式では、公開に用いる ID を Marketplace Publisher のメンバーに追加し、必要な公開権限を付与して、実行環境で認証を成立させます。
 その設定済み環境で `vsce verify-pat --azure-credential`／`vsce publish --azure-credential` を使用できます。
@@ -267,13 +288,13 @@ PAT をコマンド引数、ソース、`.env`、Markdown、チャット、ス�
 PAT でログイン済みの場合の例です。
 
 ```sh
-npx --no-install vsce publish --packagePath ./dist/tsuzuri-0.1.0-darwin-arm64.vsix
+npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
 ```
 
 Entra ID 認証を構成済みの環境では、次を使います。
 
 ```sh
-npx --no-install vsce publish --azure-credential --packagePath ./dist/tsuzuri-0.1.0-darwin-arm64.vsix
+npx --no-install vsce publish --azure-credential --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix
 ```
 
 `--packagePath` では既存の VSIX を公開するため、このマシンで再ビルドする必要はありません。
@@ -283,7 +304,7 @@ target はアーカイブのメタデータに含まれます。**公開時に `
 全5種類を `vsc/dist` に集めた場合の例です。すべて同じバージョンのファイルを明示します。
 
 ```sh
-npx --no-install vsce publish --packagePath ./dist/tsuzuri-0.1.0-darwin-arm64.vsix ./dist/tsuzuri-0.1.0-linux-arm64.vsix ./dist/tsuzuri-0.1.0-linux-x64.vsix ./dist/tsuzuri-0.1.0-win32-arm64.vsix ./dist/tsuzuri-0.1.0-win32-x64.vsix
+npx --no-install vsce publish --packagePath ./dist/tsuzuri-2026.12.14+stable.1-darwin-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-linux-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-linux-x64.vsix ./dist/tsuzuri-2026.12.14+stable.1-win32-arm64.vsix ./dist/tsuzuri-2026.12.14+stable.1-win32-x64.vsix
 ```
 
 Entra ID 方式なら同じコマンドに `--azure-credential` を追加します。

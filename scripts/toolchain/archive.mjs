@@ -8,7 +8,9 @@ if (!toolchain || !output) { throw new Error('usage: node scripts/toolchain/arch
 
 const manifest = await verify(toolchain);
 const version = manifest.compiler.replace(/^tsuzuri /, '');
-if (!/^\d+\.\d+\.\d+/.test(version)) { throw new Error(`Unexpected compiler version: ${manifest.compiler}`); }
+if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\+stable\.[1-9]\d*)?$/.test(version)) {
+  throw new Error(`Unexpected compiler version: ${manifest.compiler}`);
+}
 const name = `tsuzuri-${version}-${manifest.platform}-${manifest.arch}`;
 await mkdir(output, { recursive: true });
 const archive = path.join(output, `${name}${manifest.platform === 'win32' ? '.zip' : '.tar.gz'}`);
