@@ -438,7 +438,10 @@ impl<'a> Metadata<'a> {
             return None;
         }
         let rest = &self.text[at as usize..];
-        let line = rest.find('\n').map_or(rest, |end| &rest[..end]);
+        let line = rest
+            .find('\n')
+            .map_or(rest, |end| &rest[..end])
+            .trim_end_matches('\r');
         split_node(line)
     }
 

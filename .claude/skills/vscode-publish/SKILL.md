@@ -67,7 +67,7 @@ VERSION="${VERSION:?}" node -e '
 
 3. `git diff -- vsc/package.json vsc/package-lock.json` で `"version"` の 3 箇所だけが変わっていることを確認する。
 4. `vsc/CHANGELOG.md` に `## <VERSION> - <RELEASE_DATE>`（`<RELEASE_DATE>` は `<VERSION>` のビルド日 `YYYY-MM-DD`）を用意し、実際の差分だけを記録する。過去のリリース記録を改変しない。
-5. 作業規約の T0/T1/T2 を守り、拡張の `test:unit`、`check-types`、`lint`、`node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs` を実行する。開発機の VSIX 作成・再検証と `test:installed` も確認する。開発機で作った VSIX は公開しない。
+5. 作業規約の T0/T1/T2 を守り、拡張の `test:unit`、`check-types`、`lint`、`node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs` を実行する。`vsc/` 以外のファイル（`Cargo.toml`、`src/`、`crates/`、`std/`、`scripts/`、`tests/`）も変更している場合は、タグ作成前にワークスペース全体の `cargo nextest run --locked --workspace` と `node tests/e2e.mjs target/debug/tsuzuri`（および変更領域の Node E2E スイート）を実行し、Windows の CRLF 改行（`core.autocrlf=true` で埋め込まれる `.ll` 断片）や SemVer `+stable.N` ビルドメタデータのパース漏れがないことを確認する。開発機の VSIX 作成・再検証と `test:installed` も確認し、確認後に開発機で作った VSIX と `.sha256` は削除して公開対象に混ぜない。
 6. VS Code がログインシェル解決で停止した場合だけ、テストの起動を `VSCODE_CLI=1 SHELL=/bin/sh` で試せる。利用者のシェル設定、テストの条件、タイムアウトを変更して成功扱いにしない。
 7. バージョンと `vsc/CHANGELOG.md` の変更を branch にコミットする（PR レビュー往復中のコミットには `[skip ci]` を使い、最終コミット・PR タイトル・PR 本文には `[skip ci]` を残さない。G54）。コミットメッセージ末尾に作業規約の `Co-authored-by` を付ける。
 
@@ -75,7 +75,7 @@ VERSION="${VERSION:?}" node -e '
 
 `prepare-only` はこの節より前で止める（CI の準備も依頼された場合は上の例外に従う）。
 
-タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。
+タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。OS・ツールチェーン・コンパイラの動作変更を伴い他ホスト CI の事前確認が必要な場合は、不変の `vsc-v*` タグを切る前に PR の `ci:vscode`（または `windows.yml -f fast=true`）で検証してからタグを作成する。既に push した `vsc-v<VERSION>` タグの CI が公開前に失敗した場合は、既存タグの削除や force push（付け替え）は行わず、原因を修正したうえで `verify-release.mjs next-version` で次の `YYYY.MM.DD+stable.(N+1)` を採番し、未公開だった `vsc/CHANGELOG.md` の見出しと `vsc/package.json`・`vsc/package-lock.json` を新バージョンへ更新して新しいタグを作る。
 
 ```sh
 git tag -a "vsc-v${VERSION:?}" -m "Tsuzuri VS Code extension $VERSION"

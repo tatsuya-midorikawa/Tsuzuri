@@ -698,4 +698,47 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn crlf_ir_translates_identically_to_lf_on_wasm_and_native_targets() {
+        use tsuzuri_diagnostics::target::{Platform, Triple};
+
+        let lf = "; header comment\n\n%Pair = type { i64, i64 }\n\ndefine weak i64 @helper(i64 %x) {\nentry:\n  %r = add i64 %x, 1\n  ret i64 %r\n}\n\ndefine i64 @tz_entry(i64 %x) {\nentry:\n  %y = call i64 @helper(i64 %x)\n  ret i64 %y\n}\n";
+        let crlf = lf.replace('\n', "\r\n");
+
+        for multivalue in [false, true] {
+            let expected = translate(lf, Parallelism::fixed(1), multivalue).unwrap();
+            let actual = translate(&crlf, Parallelism::fixed(1), multivalue).unwrap();
+            assert_eq!(actual, expected, "wasm32 multivalue={multivalue}");
+        }
+        for triple in [
+            Triple::Aarch64AppleDarwin,
+            Triple::X86_64LinuxGnu,
+            Triple::Aarch64LinuxGnu,
+            Triple::X86_64WindowsMsvc,
+            Triple::Aarch64WindowsMsvc,
+        ] {
+            let options = crate::Options {
+                platform: Platform::new(Some(triple)),
+                threads: 1,
+                verify: true,
+            };
+            let expected = crate::compile(lf, &options).unwrap();
+            let actual = crate::compile(&crlf, &options).unwrap();
+            assert_eq!(actual, expected, "{triple:?}");
+        }
+
+        let coff_lf = "$tz.weak.helper = comdat any\n@helper = weak alias i64 (i64), ptr @tz.weak.helper\n\ndefine hidden i64 @tz.weak.helper(i64 %x) comdat {\nentry:\n  %r = add i64 %x, 1\n  ret i64 %r\n}\n\ndefine i64 @tz_entry(i64 %x) {\nentry:\n  %y = call i64 @helper(i64 %x)\n  ret i64 %y\n}\n";
+        let coff_crlf = coff_lf.replace('\n', "\r\n");
+        for triple in [Triple::X86_64WindowsMsvc, Triple::Aarch64WindowsMsvc] {
+            let options = crate::Options {
+                platform: Platform::new(Some(triple)),
+                threads: 1,
+                verify: true,
+            };
+            let expected = crate::compile(coff_lf, &options).unwrap();
+            let actual = crate::compile(&coff_crlf, &options).unwrap();
+            assert_eq!(actual, expected, "coff comdat {triple:?}");
+        }
+    }
 }

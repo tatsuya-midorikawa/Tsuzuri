@@ -148,6 +148,7 @@ VERSION="2026.12.14+stable.1" node -e '
 このコマンドはパッケージのバージョンと lockfile を更新しますが、コミットやタグは作りません。
 以降のファイル名の例は `2026.12.14+stable.1` なので、公開するバージョンに読み替えてください。
 `vsce publish patch` のように公開時に自動でバージョンを上げる方法は使いません。事前検証した VSIX と公開されるバージョンがずれるのを防ぎます。
+また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MM.DD+stable.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しと `package.json`・`package-lock.json` を新バージョンへ更新してから新しいタグを作成します。
 
 ## 5. VSIX の作成と検証
 
