@@ -622,6 +622,71 @@ fn run_worker count =
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// GA25: a top-level console program returning a scalar value in a module that uses `Parallel.*`
+/// or has an unused spawning/parallel `def` must not crash with SIGBUS on Apple clang 21 at
+/// `-O1`/`-O3` (its `@main` display `alloca`s stay at the top of `entry:`).
+#[test]
+fn top_level_value_with_parallel_or_unused_concurrency_runs_at_o0_o1_o3() {
+    let cases = [
+        (
+            "intro",
+            "let totals = Parallel.init 3 (\\index -> (index + 1) * 7)\nArray.sum totals\n",
+            "42",
+        ),
+        (
+            "char",
+            "let totals = Parallel.init 3 (\\index -> (index + 1) * 7)\nif Array.sum totals > 0 then 'y' else 'n'\n",
+            "y",
+        ),
+        (
+            "f64",
+            "let totals = Parallel.init 3 (\\index -> ((index + 1) * 7) as f64)\nArray.sum totals\n",
+            "42",
+        ),
+        (
+            "parallel_map",
+            "let doubled = Parallel.map (\\x -> x * 2) (ref [1, 2, 3])\nArray.sum (ref doubled)\n",
+            "12",
+        ),
+        (
+            "p4",
+            "def helper :: unit -> i64 = \\() ->\n    tzroutine { () }\n    0\n\nlet mut n = 27\nlet mut steps = 0\nwhile n != 1 do\n    n = if n % 2 == 0 then n / 2 else 3 * n + 1\n    steps = steps + 1\nsteps\n",
+            "111",
+        ),
+        (
+            "p6",
+            "def helper :: unit -> i64 = \\() ->\n    let t = Parallel.init 3 (\\i -> i)\n    Array.sum t\n\nlet mut n = 27\nlet mut steps = 0\nwhile n != 1 do\n    n = if n % 2 == 0 then n / 2 else 3 * n + 1\n    steps = steps + 1\nsteps\n",
+            "111",
+        ),
+    ];
+    let dir = scratch_dir("ga25-top-level");
+    for (name, source, expected) in cases {
+        let case_dir = dir.join(name);
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let main_tz = case_dir.join("Main.tz");
+        std::fs::write(&main_tz, source).unwrap();
+        for opt in ["-O0", "-O1", "-O3"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&main_tz)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name} {opt}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                expected,
+                "{name} {opt}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// F22: borrow escape, non-Sync shared, non-Send worker/result, A31 in-place store escape,
 /// thread-pinned calls, purity, and partial application are all rejected.
 #[test]
