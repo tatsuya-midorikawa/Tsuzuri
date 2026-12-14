@@ -75,17 +75,34 @@ static BOOL tz_test_write_file(HANDLE file, LPCVOID data, DWORD size, LPDWORD do
 #define ReadFile tz_test_read_file
 #define WriteFile tz_test_write_file
 #else
+// GA23: while a stage sets the limit, a request above it fails with EINVAL and moves nothing, as macOS
+// refuses one above INT_MAX; the largest request is kept for the check.
+static size_t tz_test_io_limit;
+static size_t tz_test_io_largest;
+
+static int tz_test_refuses(size_t size) {
+    if (tz_test_io_limit == 0) return 0;
+    if (size > tz_test_io_largest) tz_test_io_largest = size;
+    if (size <= tz_test_io_limit) return 0;
+    errno = EINVAL;
+    return 1;
+}
+
 static ssize_t tz_test_read(int descriptor, void *data, size_t size) {
     tz_test_fire();
+    if (tz_test_refuses(size)) return -1;
     return read(descriptor, data, size);
 }
 static ssize_t tz_test_write(int descriptor, const void *data, size_t size) {
     tz_test_fire();
+    if (tz_test_refuses(size)) return -1;
     return write(descriptor, data, size);
 }
 #define read tz_test_read
 #define write tz_test_write
 #endif
+
+#define TZ_OS_IO_CHUNK ((size_t)7)
 
 #include "../src/runtime/os.c"
 
@@ -170,6 +187,39 @@ static void put_file(const char *name, const char *text) {
 static const unsigned char *bytes(const char *text) {
     return (const unsigned char *)text;
 }
+
+#if !defined(_WIN32)
+static void expect_bytes(const char *name, const unsigned char *expected, size_t expected_length) {
+    FILE *file = fopen(path_of(name), "rb");
+    CHECK(file != NULL);
+    unsigned char *actual = malloc(expected_length + 1);
+    CHECK(actual != NULL);
+    size_t length = fread(actual, 1, expected_length + 1, file);
+    int error = ferror(file);
+    CHECK(fclose(file) == 0);
+    CHECK(error == 0);
+    if (length != expected_length || memcmp(actual, expected, expected_length) != 0) {
+        fprintf(stderr, "os_runtime: stage %s: %s length %zu (expected %zu) or content mismatch\n",
+                stage, name, length, expected_length);
+        free(actual);
+        exit(1);
+    }
+    free(actual);
+}
+
+static char chunks_fifo_path[2304];
+static unsigned char chunks_fifo_payload[10000];
+
+static void *write_chunks_fifo(void *unused) {
+    (void)unused;
+    FILE *file = fopen(chunks_fifo_path, "wb");
+    if (file == NULL) return NULL;
+    size_t written = fwrite(chunks_fifo_payload, 1, sizeof chunks_fifo_payload, file);
+    (void)written;
+    fclose(file);
+    return NULL;
+}
+#endif
 
 static int64_t victim;
 static int64_t other;
@@ -588,6 +638,87 @@ int main(int argc, char **argv) {
 #if defined(__APPLE__)
         CHECK(close(unmarked[0]) == 0 && close(unmarked[1]) == 0);
 #endif
+        CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
+
+    // GA23: whole-file read/write and handle writes split requests at TZ_OS_IO_CHUNK so no single
+    // read(2)/write(2) exceeds the limit (simulating macOS refusing requests above INT_MAX with EINVAL).
+    stage = "chunks";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+    {
+        struct sigaction ignore_pipe;
+        memset(&ignore_pipe, 0, sizeof ignore_pipe);
+        ignore_pipe.sa_handler = SIG_IGN;
+        struct sigaction previous_pipe;
+        CHECK(sigaction(SIGPIPE, &ignore_pipe, &previous_pipe) == 0);
+
+        unsigned char pattern[1000];
+        for (size_t i = 0; i < sizeof pattern; i++) {
+            pattern[i] = (unsigned char)((i * 7 + 3) & 255);
+        }
+        unsigned char doubled[2000];
+        memcpy(doubled, pattern, sizeof pattern);
+        memcpy(doubled + sizeof pattern, pattern, sizeof pattern);
+        unsigned char tripled[3000];
+        memcpy(tripled, doubled, sizeof doubled);
+        memcpy(tripled + sizeof doubled, pattern, sizeof pattern);
+
+        FILE *seed = fopen(path_of("chunks.bin"), "wb");
+        CHECK(seed != NULL);
+        CHECK(fwrite(pattern, 1, sizeof pattern, seed) == sizeof pattern);
+        CHECK(fclose(seed) == 0);
+
+        char kept_seed[1501];
+        memset(kept_seed, 'k', 1500);
+        kept_seed[1500] = '\0';
+        put_file("kept.bin", kept_seed);
+
+        int path_len = snprintf(chunks_fifo_path, sizeof chunks_fifo_path, "%s", path_of("chunks-fifo"));
+        CHECK(path_len > 0 && (size_t)path_len < sizeof chunks_fifo_path);
+        CHECK(mkfifo(chunks_fifo_path, 0600) == 0);
+        for (size_t i = 0; i < sizeof chunks_fifo_payload; i++) {
+            chunks_fifo_payload[i] = (unsigned char)((i * 13 + 5) & 255);
+        }
+
+        tz_test_io_limit = TZ_OS_IO_CHUNK;
+        tz_test_io_largest = 0;
+
+        // Whole-file read of a regular file (initial st_size + 1 exceeds TZ_OS_IO_CHUNK).
+        struct tz_os_buffer output;
+        const char *chunks_path = path_of("chunks.bin");
+        CHECK_STATUS(tsuzuri_os_read(&output, 0, bytes(chunks_path), (int64_t)strlen(chunks_path)), 0);
+        CHECK(output.length == (int64_t)sizeof pattern && memcmp(output.data, pattern, sizeof pattern) == 0);
+        tsuzuri_free(output.data);
+
+        // Whole-file write (op 0 truncate, op 1 append).
+        const char *kept_path = path_of("kept.bin");
+        CHECK_STATUS(tsuzuri_os_write(0, bytes(kept_path), (int64_t)strlen(kept_path), pattern, (int64_t)sizeof pattern), 0);
+        expect_bytes("kept.bin", pattern, sizeof pattern);
+        CHECK_STATUS(tsuzuri_os_write(1, bytes(kept_path), (int64_t)strlen(kept_path), pattern, (int64_t)sizeof pattern), 0);
+        expect_bytes("kept.bin", doubled, sizeof doubled);
+
+        // Handle writes (Write handle op 1 + write_slice, then Append handle write_slice).
+        int64_t handle = open_file(1, "handle.bin");
+        CHECK_STATUS(tsuzuri_os_handle(&output, 1, handle, 0, pattern, (int64_t)sizeof pattern), 0);
+        CHECK_STATUS(tsuzuri_os_write_slice(handle, pattern, (int64_t)sizeof pattern), 0);
+        CHECK_STATUS(tsuzuri_os_close(handle), 0);
+        int64_t append_handle = open_file(2, "handle.bin");
+        CHECK_STATUS(tsuzuri_os_write_slice(append_handle, pattern, (int64_t)sizeof pattern), 0);
+        CHECK_STATUS(tsuzuri_os_close(append_handle), 0);
+        expect_bytes("handle.bin", tripled, sizeof tripled);
+
+        // Unknown-size input (FIFO, exercises initial 4096-byte buffer growth).
+        test_thread fifo_writer;
+        start_thread(&fifo_writer, write_chunks_fifo);
+        CHECK_STATUS(tsuzuri_os_read(&output, 0, bytes(chunks_fifo_path), (int64_t)strlen(chunks_fifo_path)), 0);
+        CHECK(output.length == (int64_t)sizeof chunks_fifo_payload
+              && memcmp(output.data, chunks_fifo_payload, sizeof chunks_fifo_payload) == 0);
+        tsuzuri_free(output.data);
+        join_thread(fifo_writer);
+
+        CHECK(tz_test_io_largest == TZ_OS_IO_CHUNK);
+        tz_test_io_limit = 0;
+        CHECK(sigaction(SIGPIPE, &previous_pipe, NULL) == 0);
         CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
     }
 
