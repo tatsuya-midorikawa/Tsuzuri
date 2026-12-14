@@ -1,5 +1,7 @@
 // F08: CPU kernels for the integer Array.sum, Array.min, and Array.max, end to end.
 // Usage: node tests/cpu_kernels.mjs target/release/tsuzuri
+// TSUZURI_CPU_EXPECT (test-only; the runtime only reads TSUZURI_CPU_FORCE) lists comma-separated
+// required feature levels (sse4.2, avx2, avx512, sve) that tsuzuri_cpu_features() must report (GA24).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -11,6 +13,19 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = resolve(process.argv[2] ?? join(root, "target/release/tsuzuri"));
 const clang = process.env.TSUZURI_CLANG ?? "clang";
 const fixture = join(root, "tests/fixtures/cpu_kernels");
+
+const CPU_FEATURE_BITS = { "sse4.2": 1, avx2: 2, avx512: 4, sve: 65536 };
+const expectedCpuFeatures = (process.env.TSUZURI_CPU_EXPECT ?? "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
+for (const name of expectedCpuFeatures) {
+  if (!(name in CPU_FEATURE_BITS)) {
+    assert.fail(
+      `unknown TSUZURI_CPU_EXPECT level '${name}' (expected one of: ${Object.keys(CPU_FEATURE_BITS).join(", ")})`,
+    );
+  }
+}
 
 function execute(program, args, env = process.env, success = true) {
   const result = spawnSync(program, args, { cwd: root, encoding: "utf8", env, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 });
@@ -137,6 +152,11 @@ ${types.map(([name, bits, signed]) => `    for (int pattern = 0; pattern < 5; ++
     const featureProbe = join(work, `features${cpu}${optimization}`);
     execute(clang, ["-std=c11", probe, object, "-lm", "-o", featureProbe]);
     const features = Number(execute(featureProbe, []).stdout.trim());
+    for (const name of expectedCpuFeatures) {
+      if ((features & CPU_FEATURE_BITS[name]) === 0) {
+        assert.fail(`TSUZURI_CPU_EXPECT wants ${name}, but tsuzuri_cpu_features() is ${features}`);
+      }
+    }
     for (const [variant, supported] of variants(features)) {
       const env = { ...process.env };
       if (variant) env.TSUZURI_CPU_FORCE = variant; else delete env.TSUZURI_CPU_FORCE;

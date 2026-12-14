@@ -246,7 +246,9 @@ try {
   console.log("bindings threads: load checks passed");
 
   // TypeScript 6.0.3 type-checks the declarations of the thread pool with a small consumer.
-  const tsc = process.env.TSUZURI_TSC ?? join(repository, "vsc/node_modules/typescript/bin/tsc");
+  const explicitTsc = process.env.TSUZURI_TSC;
+  const tsc = explicitTsc ? resolve(explicitTsc) : join(repository, "vsc/node_modules/typescript/bin/tsc");
+  if (explicitTsc && !existsSync(tsc)) assert.fail(`TSUZURI_TSC names no file: ${tsc}`);
   if (existsSync(tsc)) {
     writeFileSync(join(root, "consumer.mts"), `import { load, TsuzuriTrap, type CreateImports, type ThreadBindings } from "./threads.mjs";
 declare const bytes: ArrayBuffer;

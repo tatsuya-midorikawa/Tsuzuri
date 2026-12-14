@@ -1296,10 +1296,10 @@ node tests/macos_hardening.mjs target/release/tsuzuri   # macOS だけ。実行�
 node tests/net.mjs target/release/tsuzuri   # アドレス・名前解決・ソケット・tzroutine の中の待ち（netpoller）・確保の追跡。127.0.0.1 の ephemeral port だけを使い、どのディレクトリからでも動く（CI は vsc/ から）。TSUZURI_TSAN=1 で ThreadSanitizer も。TSUZURI_NO_SANITIZERS=1 で ASan／UBSan を使わない（Homebrew の LLVM 21 は macOS でサニタイザー付きの実行ファイルが起動で止まるため、macOS の CI はこれを付ける）
 node tests/tzroutine_wasm.mjs target/release/tsuzuri   # wasm32 の tzroutine（--wasm-feature jspi）をグルーで -O0／-O3。スケジューラーの fixture の native の suite と、ソケットの tzroutine。Node.js 24 未満なら実行を省く
 node tests/net_wasm.mjs target/release/tsuzuri   # wasm32 のソケット（--wasm-feature jspi --wasm-feature net）を Node.js 24 の JSPI で。Node.js 24 未満なら省く。2 GiB を超えるアドレスの case はメモリ 8 GiB 以上で動き、TSUZURI_NET_WASM_HIGH=0 で省ける
-node tests/platforms.mjs   # 配布物・CI マトリクスが対応する 5 環境だけを含むこと、および tests/features.mjs 全スイート・simd128・wasm64 が CI で実行されること（G74）
+node tests/platforms.mjs   # 配布物・CI マトリクスが対応する 5 環境だけを含むこと、および tests/features.mjs 全スイート・simd128・wasm64・必須単独スイート（os・cpu_kernels・cpu_dispatch・stack_overflow・bindings と必須環境変数）が CI で実行されること（G74・GA24）
 node tests/targets.mjs target/release/tsuzuri   # --target TRIPLE の 9 個を、実行・リンク・オブジェクトのどこまで確かめたか 1 行ずつ出す。TSUZURI_CROSS_LINK=1 と TSUZURI_CROSS_CLANG=<同梱の tsuzuri-clang> で、同梱ツールチェーンのリンクも（無ければ失敗）。TSUZURI_CROSS_EXECUTE=1 で Linux の qemu-user による静的 musl の実行も。CI は .github/workflows/targets.yml
 node tests/windows.mjs target/release/tsuzuri.exe   # Windows x64 / Arm64（MSVC）。PowerShell で。native の -O0／-O3、ホストの MSVC triple の build・run・test、Win32 の task と失敗の注入、トラップの報告、UTF-8、hard link の拒否、既存出力の置換、object の ABI、WASM を確かめる。CI は .github/workflows/windows.yml（cache.mjs・examples.mjs・wasm_threads.mjs・cargo test も）
-node tests/cpu_kernels.mjs target/release/tsuzuri
+node tests/cpu_kernels.mjs target/release/tsuzuri   # 整数 Array.sum・min・max の CPU カーネルを全強制水準で BigInt 参照と照合し、tests/cpu_runtime.c（-O0／-O3）と @cpu 版も検証（F08）。TSUZURI_CPU_EXPECT=sse4.2,avx2（sse4.2・avx2・avx512・sve のコンマ区切り。テスト専用でランタイムは TSUZURI_CPU_FORCE のみ参照）で期待水準が未検出なら失敗（`.github/workflows/ci.yml` は `sse4.2,avx2` を指定して PR ごとに実行、GA24）
 node tests/f16_hardware.mjs target/release/tsuzuri   # f16 の経路（ソフトウェア・F16C の変換・half 命令）を JS の参照実装とビット単位で照合し、実行した経路を表示する（D10）。--quick は件数を減らす。TSUZURI_F16_EXPECT=hardware|conversions|soft（既定の CPU と native を分けるなら generic=…,native=…。各値は `|` で複数許可できる）を付けると、期待した経路が実行されなかったときに失敗する。`.github/workflows/targets.yml` が macOS arm64・Linux x86-64・Linux arm64 の runner でこのコマンドを実行し、Linux x86-64 の `native` は runner の機能に応じ `conversions` または `hardware` を許可し、現時点で `conversions` の実行を確認済み（AVX512-FP16 の `hardware` 実行は未確認）。実行した経路は参照と照合するが速度は測らない。Windows の実行も未確認。cargo test --locked の tests/f16_hardware.rs は clang で生成コードを確かめる
 node tests/packages.mjs target/release/tsuzuri
 node tests/bindgen.mjs target/release/tsuzuri
@@ -1318,7 +1318,7 @@ node tests/wasm_threads.mjs target/release/tsuzuri
 node tests/wasm_threads_stress.mjs target/release/tsuzuri   # WASM threads の pool を 1〜7 ワーカーで、グループ・入れ子・共有状態・pipeline の厳密な値と照合する（PR06）。引数は [コンパイラ] [rounds（既定 12）]。止まったら watchdog が終了させる
 node tests/wasm_memory.mjs target/release/tsuzuri
 node tests/wasm_heap.mjs   # WASM の heap だけを wasm32・wasm64 で検査（compiler は不要。wasm64 は Node.js 24 以降。PM05）。手で導いたアドレス、不変条件の検査、穴を複数残す確保（大きな一時配列を解放したあとに小さなブロックが生き残る列）、取っておく穴の上限（最近の最大の要求の 2 倍まで、1/64 ずつ忘れる）、生きているデータが一定の乱数列や、数十 KB のブロックの無作為な置き換えで heap が上限まで伸びないこと
-node tests/bindings.mjs target/release/tsuzuri   # 生成グルー（TSUZURI_TSC で TypeScript の bin/tsc を指定できる）
+node tests/bindings.mjs target/release/tsuzuri   # 生成グルー（TSUZURI_TSC で TypeScript の bin/tsc を指定できる。相対パスも解決し、存在しないパスは失敗。CI は .github/workflows/ci.yml で TypeScript 6.0.3 を入れて PR ごとに実行、GA24）
 node tests/bindings_threads.mjs target/release/tsuzuri   # スレッドのグルー（TSUZURI_BROWSER か TSUZURI_PLAYWRIGHT で実ブラウザも）
 node tests/host_bindings.mjs target/release/tsuzuri   # 共有ライブラリと C#・Python・C++ のバインディング（dotnet が無ければ C# を飛ばす）
 node tests/gpu.mjs target/release/tsuzuri   # TSUZURI_WEBGPU=1 と TSUZURI_WEBGPU_MODULE で実アダプタ（Dawn）も

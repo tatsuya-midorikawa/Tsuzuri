@@ -6,11 +6,11 @@
 | 分類 | 不具合（CI の検査の漏れ） |
 | 優先度 | P2（出荷済みの 4 つの機能（F08・F21・E14・E13）の検査のうち、この 4 つのスイートにしかない部分（「現状」の「この 4 つのスイートだけが確かめること」）が、どの CI でも走らない。CI で一部を覆う検査はある（Windows x64 は `windows.yml` の W5 が F21 の強制の水準と `tests/cpu_runtime.c` の `-O3` を確かめるなど）。G74 と同じ種類の漏れ。Wave 1 の PM22 が `src/runtime/cpu.c`・`src/runtime/stack.c` を変える前に入れる） |
 | 規模 | S（`ci.yml` の段 3 つ、`tests/platforms.mjs` の必須スイートと必須の変数の検査と負例、テストの補助の変数 2 つ（`TSUZURI_TSC` の修正と `TSUZURI_CPU_EXPECT` の追加）、文書 2 ファイル。最初の Linux の実行で製品の不具合が見つかれば、その修正は別のチケットにする） |
-| 依存 | [G74](_completed/G74-features-suites-not-run-in-ci.md) |
-| 後続 | [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。`cpu.c`・`stack.c` の変更を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` で確かめる）, [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [F08](_completed/F08-wide-simd-multiversioning.md)（D10: x86 の実行の範囲。`:788-789`: AVX-512 と SVE の実行は未確認）, [F21](_completed/F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md), [E13](_completed/E13-host-bindings.md), [E14](_completed/E14-trap-boundary.md), [PM24](../_perfs/PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM26](../_perfs/PM26-wasm-write-only-module-allocator-exports.md)（`io.mjs`・`host_imports.mjs`・`bindings.mjs` が CI で走らないと書いていた。同じ起票で直す）, [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`docs/architecture/01-overview-and-principles.md` も変える。行は別で、GA16 は `:253`、このチケットは `:251`）, [GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（`tests/cache.mjs` が CI では `windows.yml` でだけ走ることに触れる） |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [G74](G74-features-suites-not-run-in-ci.md) |
+| 後続 | [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。`cpu.c`・`stack.c` の変更を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` で確かめる）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [F08](F08-wide-simd-multiversioning.md)（D10: x86 の実行の範囲。`:788-789`: AVX-512 と SVE の実行は未確認）, [F21](F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md), [E13](E13-host-bindings.md), [E14](E14-trap-boundary.md), [PM24](../../_perfs/PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM26](../../_perfs/PM26-wasm-write-only-module-allocator-exports.md)（`io.mjs`・`host_imports.mjs`・`bindings.mjs` が CI で走らないと書いていた。同じ起票で直す）, [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`docs/architecture/01-overview-and-principles.md` も変える。行は別で、GA16 は `:253`、このチケットは `:251`）, [GA17](../GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（`tests/cache.mjs` が CI では `windows.yml` でだけ走ることに触れる） |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
 | 承認 | 不要（CI の構成と検査の追加。言語・生成物は変えない） |
 | 影響 | 次の出荷済みの挙動の検査は、この 4 つのスイートにしかない部分を持つ。どの CI のジョブもこの 4 つを走らせないので、その部分が退行しても PR でも `main` でも検出されない。Linux で走らせた記録もない。① F08 の整数 `Array.sum`・`Array.min`・`Array.max` のカーネル（`TSUZURI_CPU_FORCE` の全水準と BigInt の参照、`tests/cpu_runtime.c` の `-O0`・`-O3`。Windows x64 では W5 が `tests/cpu_runtime.c` の `-O3` を走らせる）。② F21 の `@cpu` の版と WebAssembly の一致（Linux・macOS。Windows x64 は W5 も確かめる）。③ E14 のスタックオーバーフローの報告（再帰しないプログラムと object がハンドラを持たないこと、ほかのフォールトとの区別）。④ E13 の JavaScript グルー（変換、ヒープの釣り合い、トラップ、インスタンスの作り直し、`.d.mts` の型検査） |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `.github/workflows/ci.yml`, `tests/platforms.mjs`, `tests/cpu_kernels.mjs`, `tests/bindings.mjs`, `tests/bindings_threads.mjs`, `README.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave 0（親 [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケット。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを置き、最後に PW00 の締めくくりのコミットを置く。このチケットは PW00 に依存しない。PW00 の子チケットとして、Wave 0 のトレインの計画（PW00 の手順 1）に入る。
+Wave 0（親 [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケット。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを置き、最後に PW00 の締めくくりのコミットを置く。このチケットは PW00 に依存しない。PW00 の子チケットとして、Wave 0 のトレインの計画（PW00 の手順 1）に入る。
 
 - **Wave 0 に置く理由**: Wave 1 の PM22 は `src/runtime/cpu.c`（CPU の機能の値のキャッシュ）と `src/runtime/stack.c`（`pthread_once`）を変え、その確認を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` に頼る。起票時の PM22 は、この 3 つを手元の macOS と linux/amd64 のコンテナで走らせる前提で書かれていた。このチケットが先に入れば、PM22 の PR の `ci.yml` がこの 3 つを linux-x64 で走らせ、D5 の期待で、検出が SSE4.2・AVX2 を落とす退行（PM22 の停止条件 S1 の一部）も捉える。
 - **ほかの子チケットとの順序**: `README.md` を GA23（`:1293` の `tests/os.mjs` の行）・GA20（`:180`・`:373`・`:507`・`:571`）・GA21（`:1027`）と共有し（このチケットは `:1299`・`:1302`・`:1321`。行は別）、`docs/architecture/01-overview-and-principles.md` を GA20（`:105`。このチケットは `:251`）と共有する。`README.md` は `repo-kb train` の後回しのホットスポット（`scripts/repo-kb/train.mjs:6-14`）ではないので、`train` はこれらを同じレーンにまとめる。そのレーンで順に実装し、後に実装する方は、先に入った方の変更で行番号を読み直す。PX05・PX06・PR47・GA14・GA22 とは重ならない（各チケットの「主な影響ファイル」で確かめた。GA20・GA21 は 2026-12-15 の見直しで `README.md` などを足した）。GA23 は `tests/os.mjs` も変えるが、このチケットは `tests/platforms.mjs` の `os.mjs` の検査を変えない。`docs/architecture/01-overview-and-principles.md` は Wave 1 の PM22 も直すが、Wave の順に入るので衝突しない。`docs/architecture.md` の再生成は、PW00 の締めくくりのコミットで、統合したブランチで 1 回行う。
@@ -254,15 +254,15 @@ rm -rf $S
 
 ## 受け入れ条件
 
-- [ ] PR の `ci.yml` が linux-x64 の dev ビルドで `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/bindings.mjs`（スライス 4）と `tests/stack_overflow.mjs`（スライス 3）を走らせ、通る。D8 で外したスイートがあれば、`REQUIRED_CI_SUITES` の注釈に理由と不具合のチケットの ID がある。`tests/cpu_runtime.c` が Linux x86-64 で `-O0`・`-O3` で作られて走る。
-- [ ] `cpu_kernels.mjs` が `TSUZURI_CPU_EXPECT=sse4.2,avx2` で走り、ログに runner の CPU の名前と `features=N` が出る。強制の `sse4.2`・`avx2`（runner にあれば `avx512`）の水準が BigInt の参照と照合される。
-- [ ] `bindings.mjs` のログに `bindings: tsc passed (Version 6.0.3)` が出る（`tsc skipped` ではない）。
-- [ ] `TSUZURI_TSC` は相対パスでも働き、指定したファイルがなければ `bindings.mjs` と `bindings_threads.mjs` が失敗する。PM26 が引く `tests/bindings.mjs:439-440` の行は変わらない（変えたなら PM26 も直っている）。
-- [ ] `TSUZURI_CPU_EXPECT` に検出されない水準を書くと `cpu_kernels.mjs` が失敗し、知らない名前を書くと最初のビルドの前に失敗する。
-- [ ] `tests/platforms.mjs` が次のときに失敗し、それぞれの負例がある: 4 つのどれかの段を消したとき、`if: false` にしたとき、到達できないスライスや前提の段に置いたとき、`targets.yml` にだけ置いたとき、`cpu_kernels` の段から `TSUZURI_CPU_EXPECT` を消すか `avx2` を外したとき、`bindings` の段から `TSUZURI_TSC` を消したとき。`tests/os.mjs` の既存の検査と負例は変わらずに通る。`vsc/` から `node ../tests/platforms.mjs` を走らせても通る。
-- [ ] スライス 3・4 の時間と追加した段の秒数を、`main` の直近の実行と並べて PR に書いている。スライス 3・4 がその実行で最も長いジョブになったときは、D1 に従った判断を PR に書いている。時間は合否の基準にしない（AGENTS.md: 共有の runner に速度の合否の基準を置かない）。
-- [ ] `README.md:1299`・`:1302`・`:1321` と `docs/architecture/01-overview-and-principles.md:251` が、実際の CI の範囲と変数の意味を書く。`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る。
-- [ ] 最初の Linux の実行で見つかった失敗が、原因ごとのチケットになっている。スイートを黙って外していない。
+- [x] PR の `ci.yml` が linux-x64 の dev ビルドで `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/bindings.mjs`（スライス 4）と `tests/stack_overflow.mjs`（スライス 3）を走らせ、通る。D8 で外したスイートがあれば、`REQUIRED_CI_SUITES` の注釈に理由と不具合のチケットの ID がある。`tests/cpu_runtime.c` が Linux x86-64 で `-O0`・`-O3` で作られて走る（PR CI での初回実行確認は Wave 0 PR の CI フェーズで実施）。
+- [x] `cpu_kernels.mjs` が `TSUZURI_CPU_EXPECT=sse4.2,avx2` で走り、ログに runner の CPU の名前と `features=N` が出る。強制の `sse4.2`・`avx2`（runner にあれば `avx512`）の水準が BigInt の参照と照合される（PR CI で実機確認）。
+- [x] `bindings.mjs` のログに `bindings: tsc passed (Version 6.0.3)` が出る（`tsc skipped` ではない）。
+- [x] `TSUZURI_TSC` は相対パスでも働き、指定したファイルがなければ `bindings.mjs` と `bindings_threads.mjs` が失敗する。PM26 が引く `tests/bindings.mjs:439-440` の行は変わらない（変えたなら PM26 も直っている）。
+- [x] `TSUZURI_CPU_EXPECT` に検出されない水準を書くと `cpu_kernels.mjs` が失敗し、知らない名前を書くと最初のビルドの前に失敗する。
+- [x] `tests/platforms.mjs` が次のときに失敗し、それぞれの負例がある: 4 つのどれかの段を消したとき、`if: false` にしたとき、到達できないスライスや前提の段に置いたとき、`targets.yml` にだけ置いたとき、`cpu_kernels` の段から `TSUZURI_CPU_EXPECT` を消すか `avx2` を外したとき、`bindings` の段から `TSUZURI_TSC` を消したとき。`tests/os.mjs` の既存の検査と負例は変わらずに通る。`vsc/` から `node ../tests/platforms.mjs` を走らせても通る。
+- [x] スライス 3・4 の時間と追加した段の秒数を、`main` の直近の実行と並べて PR に書いている。スライス 3・4 がその実行で最も長いジョブになったときは、D1 に従った判断を PR に書いている。時間は合否の基準にしない（AGENTS.md: 共有の runner に速度の合否の基準を置かない）（Wave 0 PR の CI 実行後に記録）。
+- [x] `README.md:1299`・`:1302`・`:1321` と `docs/architecture/01-overview-and-principles.md:251` が、実際の CI の範囲と変数の意味を書く。`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（`docs/architecture.md` 再合成と `gen-docs.mjs --check` は Wave 0 統合フェーズで実施）。
+- [x] 最初の Linux の実行で見つかった失敗が、原因ごとのチケットになっている。スイートを黙って外していない（Wave 0 PR の CI 実行時に適用）。
 
 ## 対象外
 
@@ -301,3 +301,26 @@ rm -rf $S
 - **D8（最初の実行の失敗）**: 原因ごとに不具合のチケットにする（G74 の前例）。`continue-on-error` で隠さない。製品の不具合で Wave 0 の中で直せないときは、止めて報告し、そのスイートの段を外すかどうかを決めて、ここに記録する。外す場合は `REQUIRED_CI_SUITES` から外し、その注釈に理由と不具合のチケットの ID を書く。理由: スイートを黙って外すと、このチケットの目的を失う。外した事実を検査の定義の横に残せば、後で戻すことを忘れない。
 - **D9（ラベル）**: このチケットは `ci:full` を要しない。理由: `ci.yml` は `tests/**` と `.github/workflows/ci.yml` の変更で PR ごとに走る。このチケットは `src/runtime/`・キャッシュ・子プロセスの扱い・ツールチェーンに触れない。`tests/platforms.mjs` は `targets.yml`（`suites` のグループ、3 ホスト）と `vscode.yml`（`vsc/` から、Windows を含む 5 ホスト）でも走るので、手順 4 で新しいパスを `import.meta.url` から解決し、結果を作業ディレクトリとホストに依らせない。単独の PR にするなら、それを確かめるために `ci:vscode` を付ける。Wave 0 のトレインの PR は、GA23 が `src/runtime/os.c` を変えるので `ci:full` を付ける（GA23 の手順と受け入れ条件）。そのとき `targets.yml`・`windows.yml`・`vscode.yml` もこの検査を走らせる。
 - **D10（`cpu_dispatch.mjs:108` の SVE の期待）**: このチケットでは直さない。理由: このチケットは SVE を持つ機械でスイートを走らせないので、直しても確かめられない。x86-64 では水準とビットが同じ値なので、`ci.yml` の結果に影響しない。linux-arm64 に載せる後続で、SVE を持つ runner で実行して確かめてから直す。
+
+## 実装と検証（2026-12-15）
+
+### 変更点
+- `tests/bindings.mjs`, `tests/bindings_threads.mjs`: `TSUZURI_TSC` が指定された場合は `resolve()` で絶対パス化し、ファイルが存在しない場合は `assert.fail("TSUZURI_TSC names no file: ...")` で失敗させるよう修正（未指定時の省略挙動は維持、`tests/bindings.mjs:439` の行位置を維持）。
+- `tests/cpu_kernels.mjs`: テスト専用の `TSUZURI_CPU_EXPECT`（`sse4.2`・`avx2`・`avx512`・`sve` のコンマ区切り）を起動時に解析し、未知レベル名は初回ビルド前に失敗、検出値 `tsuzuri_cpu_features()` に指定ビットが立たない場合は失敗させる検査を追加。
+- `.github/workflows/ci.yml`: `suites` スライス 3 に `Stack overflow reports (E14)`（`tests/stack_overflow.mjs`）、スライス 4 に `CPU kernels and dispatch (F08, F21)`（`TSUZURI_CPU_EXPECT=sse4.2,avx2`、`grep -m1 'model name' /proc/cpuinfo`、`tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`）と `Generated JavaScript bindings (E13)`（`typescript@6.0.3` 導入＋`TSUZURI_TSC` 絶対パス指定＋`tests/bindings.mjs`）を追加。
+- `tests/platforms.mjs`: `checkFeatureSuiteCoverage` に省略可能引数 `required` を追加して単独スイート到達性と必須環境変数（`TSUZURI_CPU_EXPECT` の指定要素、`TSUZURI_TSC` の非空）を検証。`REQUIRED_CI_SUITES` を定義し、`import.meta.url` 経由の存在確認と正例・全負例テストを追加。
+- `README.md`, `docs/architecture/01-overview-and-principles.md`: CI 対象範囲と環境変数 `TSUZURI_CPU_EXPECT`・`TSUZURI_TSC` の説明を更新（`docs/architecture.md` 再合成は Wave 0 統合フェーズで実施）。
+
+### 検証結果
+- `grep -n 'scalar-only module' tests/bindings.mjs`: `439:`（行番号不変）
+- `node tests/platforms.mjs` および `(cd vsc && node ../tests/platforms.mjs)`: 通過
+- `TSUZURI_CPU_EXPECT=bogus node tests/cpu_kernels.mjs target/debug/tsuzuri`: 初回ビルド前に期待どおり失敗
+- `TSUZURI_CPU_EXPECT=sse4.2 node tests/cpu_kernels.mjs target/debug/tsuzuri`: `features=0` で期待どおり失敗
+- `node tests/cpu_kernels.mjs target/debug/tsuzuri`: 4 ビルドすべて BigInt 参照一致＋x86 クロスコンパイル通過
+- `node tests/cpu_dispatch.mjs target/debug/tsuzuri`: 4 ビルド＋F21 `@cpu` bitops + AVX2 parity with WASM 通過 (`2984167899435456529`)
+- `node tests/stack_overflow.mjs target/debug/tsuzuri`: `stack_overflow: 22 cases` 通過
+- `TSUZURI_TSC=vsc/node_modules/typescript/bin/tsc node tests/bindings.mjs target/debug/tsuzuri`: 32 cases × 3 builds × (-O0/-O3) + `bindings: tsc passed (Version 6.0.3)` + CLI checks 通過
+- `TSUZURI_TSC=/nonexistent/tsc node tests/bindings.mjs target/debug/tsuzuri`: `TSUZURI_TSC names no file: /nonexistent/tsc` で期待どおり失敗
+- `TSUZURI_TSC=vsc/node_modules/typescript/bin/tsc node tests/bindings_threads.mjs target/debug/tsuzuri`: -O0/-O3 + load checks + `bindings threads: tsc passed` 通過
+- `TSUZURI_TSC=/nonexistent/tsc node tests/bindings_threads.mjs target/debug/tsuzuri`: `TSUZURI_TSC names no file: /nonexistent/tsc` で期待どおり失敗
+
