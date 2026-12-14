@@ -937,22 +937,22 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
             <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較（Go 含む・対数スケール）</h3>
-            <p class="panel-sub" style="margin:0;"><code>-O0</code> 326 ms・ウォーム 20.8 ms（全言語最速）・本体編集 268 ms、<code>-O3</code> も 933 ms（従来比 -42%・C++ / Rust workspace 超え）</p>
+            <p class="panel-sub" style="margin:0;">Tsuzuri（<code>--no-cache</code>）は <code>-O0</code> 326 ms・<code>-O3</code> 933 ms（C++ / Rust workspace 超え）、キャッシュ利用時のウォーム 20.8 ms（全言語最速）・本体編集 268 ms</p>
           </div>
           <select class="select-input" id="buildScenarioSelect">
-            <option value="cold_o0">コールド -O0 (デバッグビルド ms)</option>
-            <option value="cold_o3">コールド -O3 (リリースビルド ms)</option>
+            <option value="cold_o0">-O0 ビルド (デバッグビルド ms)</option>
+            <option value="cold_o3">-O3 ビルド (リリースビルド ms)</option>
             <option value="warm">無変更ウォームビルド (ms)</option>
             <option value="edit_body">1モジュール本体編集 再ビルド (ms)</option>
             <option value="edit_api">1モジュール公開API編集 再ビルド (ms)</option>
-            <option value="rss">初回 -O0 コンパイラ ピーク RSS (MiB)</option>
+            <option value="rss">-O0 ピーク RSS (MiB)</option>
           </select>
         </div>
         <div class="metric-bar-group" id="buildChartArea"></div>
 
         <div class="note-box" style="margin-top:14px;">
-          <strong>大規模ビルド高速化 &amp; 依存パッケージ縮小解析</strong>
-          合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルドは到達可能性剪定＋適応的並列 ThinLTO＋KG 省略により <strong>1,862.6 ms（従来比 6.38× 高速・-84.3%）</strong>、<code>-O0</code> は <strong>689.4 ms</strong>。合成 1,000 モジュール <code>check</code> は <strong>1,344.8 ms（103,365 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>check --no-kg</code> <strong>181.5 ms</strong>・<code>build -O3</code> <strong>447.4 ms</strong>。
+          <strong>大規模ビルド構成 &amp; 依存パッケージ縮小解析</strong>
+          合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルド（<code>--no-cache</code>）は到達可能性剪定＋適応的並列 ThinLTO＋KG 省略により <strong>1,862.6 ms</strong>、<code>-O0</code> は <strong>689.4 ms</strong>。合成 1,000 モジュール <code>check</code> は <strong>1,344.8 ms（103,365 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>check --no-kg</code> <strong>181.5 ms</strong>・<code>build -O3</code> <strong>447.4 ms</strong>。なお、Tsuzuri の <code>build</code>・<code>build-wasm</code> は既定でない <code>--no-cache</code>（<code>TSUZURI_CACHE_DIR=</code>）経路の値であり、ソースビルドの <code>tsuzuri</code> とシステム Clang を用いる環境（同梱オブジェクト不使用）では既定経路の空キャッシュ開始より高速です。
         </div>
       </div>
 
@@ -1273,7 +1273,7 @@
 
   // Multi-language build dataset (20 modules identical logic)
   const BUILD_DATA = [
-    { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)", cold_o0: 325.9, cold_o3: 932.8, warm: 20.8, edit_body: 267.8, edit_api: 274.5, rss: 56.0 },
+    { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", cold_o0: 325.9, cold_o3: 932.8, warm: 20.8, edit_body: 267.8, edit_api: 274.5, rss: 56.0 },
     { id: "c", label: "C (make -j10 + Clang)", color: "var(--c-c)", cold_o0: 309.0, cold_o3: 351.5, warm: 34.5, edit_body: 187.2, edit_api: 188.4, rss: 37.5 },
     { id: "go_std", label: "Go 1.27 (標準 std キャッシュ済)", color: "var(--c-go)", cold_o0: 616.9, cold_o3: 605.4, warm: 294.0, edit_body: 501.8, edit_api: 514.3, rss: 63.3 },
     { id: "rust_single", label: "Rust (単一 crate)", color: "var(--c-rust)", cold_o0: 920.7, cold_o3: 805.2, warm: 42.5, edit_body: 519.7, edit_api: 558.2, rss: 156.2 },
@@ -1484,12 +1484,12 @@
       { id: "c",       label: "C (Clang)",       color: "var(--c-c)",       buildMs: 351.5,  speedIdx: 97.8, binKB: 33.4,   pos: "right",        note: "-O3 ビルド 351 ms / バイナリ 33.4 KB" },
       { id: "go",      label: "Go (std済)",      color: "var(--c-go)",      buildMs: 605.4,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "go build 605 ms / バイナリ 2,430 KB" },
       { id: "rust_s",  label: "Rust (単一crate)", color: "var(--c-rust)",   buildMs: 805.2,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O3 ビルド 805 ms / バイナリ 434.2 KB" },
-      { id: "tsuzuri", label: "Tsuzuri",         color: "var(--c-tsuzuri)", buildMs: 932.8,  speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "-O3 ビルド 933 ms (-42% 短縮!) / バイナリ 34.8 KB / 最速級" },
+      { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", buildMs: 932.8,  speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "--no-cache -O3 ビルド 933 ms / バイナリ 34.8 KB / 最速級" },
       { id: "rust_w",  label: "Rust (workspace)", color: "#fb923c",         buildMs: 1003.3, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-right", note: "-O3 ビルド 1,003 ms / バイナリ 434.2 KB" },
       { id: "cpp",     label: "C++20 (Clang)",   color: "var(--c-cpp)",     buildMs: 1422.0, speedIdx: 99.0, binKB: 68.0,   pos: "right",        note: "-O3 ビルド 1,422 ms / バイナリ 68.0 KB" },
     ] : [
       { id: "c",       label: "C (Clang)",       color: "var(--c-c)",       buildMs: 309.0,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O0 ビルド 309 ms / バイナリ 33.4 KB" },
-      { id: "tsuzuri", label: "Tsuzuri",         color: "var(--c-tsuzuri)", buildMs: 325.9,  speedIdx: 99.6, binKB: 34.8,   pos: "right",        note: "-O0 ビルド 326 ms (C 同等・Go 比 1.9× 高速!) / バイナリ 34.8 KB" },
+      { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", buildMs: 325.9,  speedIdx: 99.6, binKB: 34.8,   pos: "right",        note: "--no-cache -O0 ビルド 326 ms (C 同等・Go 比 1.9× 高速) / バイナリ 34.8 KB" },
       { id: "go",      label: "Go (std済)",      color: "var(--c-go)",      buildMs: 616.9,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "-O0 (-N -l) 617 ms (GOCACHE 空時は 6,807 ms) / バイナリ 2,430 KB" },
       { id: "rust_s",  label: "Rust (単一crate)", color: "var(--c-rust)",   buildMs: 920.7,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom",       note: "-O0 ビルド 921 ms / バイナリ 434.2 KB" },
       { id: "cpp",     label: "C++20 (Clang)",   color: "var(--c-cpp)",     buildMs: 1301.0, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O0 ビルド 1,301 ms (ヘッダ解析コスト大)" },

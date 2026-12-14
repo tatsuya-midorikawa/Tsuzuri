@@ -6,17 +6,17 @@
 | 優先度 | P2（公開している性能の数値に、測った条件と違う名前が付いている。「初回」「コールド」と書いた Tsuzuri の値は `--no-cache` の経路の値である。手元の 2 回の計測では、既定の経路を空の cache から始めるビルド（ソースから作った `tsuzuri` とシステムの Clang）は、この経路の約 1.7〜2.1 倍（`-O0`）、約 1.5 倍（`-O3`）の時間がかかった。`docs/benchmarks.md:343` の Go との比較（「Go（594.1 ms）をも上回り」）もこの値に基づく。さらに同じ比較の値が 2 つの文書で違う。AGENTS.md は、計測を条件どおりに報告することを求める） |
 | 規模 | S（`docs/benchmarks.md` の「ビルド速度」の節、`benchmarks/results.md` の §1・§6、`benchmarks/results.html` のビルド比較について、名前と注記を直し、手書きの表を揃える） |
 | 依存 | – |
-| 後続 | [PX05](../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（弱い依存。同じレーンで GA14 の後に入る）, [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PX03](../_perfs/_completed/PX03-build-benchmarks.md)（`--no-cache` のビルドを「B1 初回ビルド」と名付けたビルド比較）, [PB01](../_perfs/_completed/PB01-prebuilt-runtime.md)（variant `build-runtime-cold`・`build-runtime-warm`）, [PB03](../_perfs/_completed/PB03-llvm-handoff.md)（`--no-cache` は既定でない経路という記録）, [PB43](../_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（埋め込んだランタイムの剪定）, [PB37](../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（`docs/benchmarks.md:329` の「初回 `-O3 --lto thin`」の出典）, [docs/benchmarks.md](../docs/benchmarks.md), [benchmarks/results.md](../benchmarks/results.md), [benchmarks/results.html](../benchmarks/results.html) |
-| 親 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 後続 | [PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（弱い依存。同じレーンで GA14 の後に入る）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PX03](../../_perfs/_completed/PX03-build-benchmarks.md)（`--no-cache` のビルドを「B1 初回ビルド」と名付けたビルド比較）, [PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（variant `build-runtime-cold`・`build-runtime-warm`）, [PB03](../../_perfs/_completed/PB03-llvm-handoff.md)（`--no-cache` は既定でない経路という記録）, [PB43](../../_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（埋め込んだランタイムの剪定）, [PB37](../../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（`docs/benchmarks.md:329` の「初回 `-O3 --lto thin`」の出典）, [docs/benchmarks.md](../../docs/benchmarks.md), [benchmarks/results.md](../../benchmarks/results.md), [benchmarks/results.html](../../benchmarks/results.html) |
+| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。HEAD `81f331fe`。値の出どころは手元の `target/perf/` と `git log -L` で調べた） |
 | 承認 | 不要（文書の名前・注記・値の修正。コンパイラの動作と計測の手順は変えない） |
 | 主な影響ファイル | `docs/benchmarks.md`, `benchmarks/results.md`, `benchmarks/results.html` |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 0（親 [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）が子チケットとして引き受ける（2026-12-15）。同じ Wave 0 の [PX05](../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（ビルド時間の再基準化）と [PX06](../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測の記録の是正）が、同じ公開文書（`docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html`）を直し、PX05 はこのチケットと同じビルド時間の表を直すからである。順序は GA14 → PX05 → PX06 で、GA14 が名前・注記・手書きの表を直し、PX05 はその形の上で値と条件を差し替える（PX05 の弱い依存 `(GA14)` と D7）。依存は `–` のままなので、`node scripts/repo-kb.mjs train` の最初の計画で選ばれる。
+このチケットは性能改善計画（改訂 2）の Wave 0（親 [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）が子チケットとして引き受ける（2026-12-15）。同じ Wave 0 の [PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（ビルド時間の再基準化）と [PX06](../../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測の記録の是正）が、同じ公開文書（`docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html`）を直し、PX05 はこのチケットと同じビルド時間の表を直すからである。順序は GA14 → PX05 → PX06 で、GA14 が名前・注記・手書きの表を直し、PX05 はその形の上で値と条件を差し替える（PX05 の弱い依存 `(GA14)` と D7）。依存は `–` のままなので、`node scripts/repo-kb.mjs train` の最初の計画で選ばれる。
 
 ### 計測の条件
 
@@ -124,18 +124,18 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
 
 ## 受け入れ条件
 
-- [ ] `rg -n '初回|コールド|cold' docs/benchmarks.md benchmarks/results.md benchmarks/results.html` の結果について、表示する文字列（本文、表の列名と行名、`results.html` の選択肢・注記・軸）のどれも、`--no-cache` で測った Tsuzuri の値を指していない。ここで `--no-cache` の値とは、`run-build.mjs` の `build`・`build-wasm` と `run-cache.mjs` の `uncached` を指す。`benchmarks/algorithm` の値と他言語の行は除く。
-- [ ] `docs/benchmarks.md` の「ビルド速度」と `benchmarks/results.md` §6 に、次の 2 点が書いてある。
+- [x] `rg -n '初回|コールド|cold' docs/benchmarks.md benchmarks/results.md benchmarks/results.html` の結果について、表示する文字列（本文、表の列名と行名、`results.html` の選択肢・注記・軸）のどれも、`--no-cache` で測った Tsuzuri の値を指していない。ここで `--no-cache` の値とは、`run-build.mjs` の `build`・`build-wasm` と `run-cache.mjs` の `uncached` を指す。`benchmarks/algorithm` の値と他言語の行は除く。
+- [x] `docs/benchmarks.md` の「ビルド速度」と `benchmarks/results.md` §6 に、次の 2 点が書いてある。
   - `build`・`build-wasm` の値は、`--no-cache`（`TSUZURI_CACHE_DIR=`）の経路で測ったものである。
   - この経路は、既定の経路を空の cache から始めるビルドより速い。あわせて、それがどの条件（ソースから作った `tsuzuri` とシステムの Clang。同梱 object は読まない）での計測かが書いてある。
-- [ ] 合成 20 モジュールの表と Tsuzuri 単体の表の Tsuzuri の値が、`docs/benchmarks.md` と `benchmarks/results.md` で一致する。または、`docs/benchmarks.md` がこれらの値を持たず、`results.md` §6 へリンクしている。
-- [ ] 「-42%」と、合成 200 モジュール `-O3` の「6.4x」「6.38 倍」「6.38×」を残す場合は、基準の値（1,600.7 ms・11,883.8 ms）と、それが PB43 の起票時（コンパイラ `658dafb6`）の値であることが同じ文にある。
-- [ ] `benchmarks/results.html` をブラウザーで開くと、ビルド比較の 6 つの選択肢と、`-O0`・`-O3` の散布図が表示される（コンソールに JavaScript のエラーが出ない）。
-- [ ] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs` が通る。
+- [x] 合成 20 モジュールの表と Tsuzuri 単体の表の Tsuzuri の値が、`docs/benchmarks.md` と `benchmarks/results.md` で一致する。または、`docs/benchmarks.md` がこれらの値を持たず、`results.md` §6 へリンクしている。
+- [x] 「-42%」と、合成 200 モジュール `-O3` の「6.4x」「6.38 倍」「6.38×」を残す場合は、基準の値（1,600.7 ms・11,883.8 ms）と、それが PB43 の起票時（コンパイラ `658dafb6`）の値であることが同じ文にある。
+- [x] `benchmarks/results.html` をブラウザーで開くと、ビルド比較の 6 つの選択肢と、`-O0`・`-O3` の散布図が表示される（コンソールに JavaScript のエラーが出ない）。
+- [x] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs` が通る。
 
 ## 対象外
 
-- 計測の手順の変更（既定の経路を空の cache から始める `build-runtime-cold` の値を計測して載せること、ツールチェーンを温めた行の追加、事前の温め、`build-runtime-warm` の定義の見直し）。これは [PX05](../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（Wave 0。このチケットの後に入る）が扱う（完全コールドの `build-runtime-cold` の値の公開と、std・ランタイムを温めた系列 `build-std-warm` の新設。`build-runtime-warm` の定義は変えない。PX05 の D3）。
+- 計測の手順の変更（既定の経路を空の cache から始める `build-runtime-cold` の値を計測して載せること、ツールチェーンを温めた行の追加、事前の温め、`build-runtime-warm` の定義の見直し）。これは [PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（Wave 0。このチケットの後に入る）が扱う（完全コールドの `build-runtime-cold` の値の公開と、std・ランタイムを温めた系列 `build-std-warm` の新設。`build-runtime-warm` の定義は変えない。PX05 の D3）。
 - `benchmarks/algorithm` の「コールド」の名前と手順（既定の経路で、温めた cache から `runtime`・`tools`・`frontend` を写す）。
 - Go の「標準 `std` キャッシュ済」の行の出典。`run-build.mjs` の Go の `build` は標本ごとに `GOCACHE` を消す（`:114-116`）ので、この行の値（`docs/benchmarks.md:337` の 594.1 ms、`benchmarks/results.md:258` の 616.9 ms）を作らない。`v2026-12-go-build-ref` の Go の `build` は 4,253.2 / 4,889.5 ms で、「`GOCACHE` 完全コールド」の行と一致する。「標準 `std` キャッシュ済」の値がどの手順で測られたかは確かめていない。
 - `--no-cache` の動作と、既定の経路の最初のビルドの速さ（コンパイラの変更）。
@@ -152,4 +152,11 @@ rm -rf $S/cache; TSUZURI_TIME_PASSES=1 TSUZURI_CACHE_DIR=$S/cache target/release
 ## 決定事項（起票時、委任で決定。どれも既定案）
 
 - **D1（手書きの表の扱い）**: 既定案は、`docs/benchmarks.md` の手書きの 2 つの表を `benchmarks/results.md` §6 へのリンクに置き換える案とする（直し方 3）。理由: 同じ値の手書きの写しが 3 日で 2 回ずれ、どの検査も値を読まない。値を写して同期の規則を足す案は、代わりの案として残す。
-- **D2（既定の経路の最初のビルドの値）**: 下書きにあった任意の手順「`build-runtime-cold` を計測して載せる」は、このチケットから外した。理由: このチケットは名前・注記・値の食い違いを直すもので、新しい計測の行を足すことは、計測の手順の見直し（[PX05](../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)。Wave 0 で、このチケットの後に入る）で扱う。
+- **D2（既定の経路の最初のビルドの値）**: 下書きにあった任意の手順「`build-runtime-cold` を計測して載せる」は、このチケットから外した。理由: このチケットは名前・注記・値の食い違いを直すもので、新しい計測の行を足すことは、計測の手順の見直し（[PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)。Wave 0 で、このチケットの後に入る）で扱う。
+
+## 実装と検証（2026-12-15）
+
+- `docs/benchmarks.md`（生成ブロック外の手書き部分）: 「ビルド速度」節に `--no-cache`（`TSUZURI_CACHE_DIR=`）経路の定義と、ソースビルドの `tsuzuri`＋システム Clang（同梱オブジェクト不使用）では既定経路の空キャッシュ開始（`build-runtime-cold`）より高速である旨の注記を追加した。D1 の既定案に従い、2 つの手書きの表および対応する段落・箇条書きを `benchmarks/results.md` §6.1・§6.2 へのリンクへ置き換え、PB37 の記録から未確認の「初回」を外した。
+- `benchmarks/results.md`: §1 スコアカードおよび §6.1・§6.2 で `--no-cache` 経路を明示し、基準不明の「-42%」「6.4x」「6.38 倍・-84.3%」を削除した。§6 冒頭に計測条件の注記を追加し、§6.2 の列名を「`-O0` ビルド」「`-O3` ビルド」「`-O0` ピーク RSS」、Tsuzuri 行名を「Tsuzuri（`--no-cache`）」に改め、表直後に各行の前回生成物削除条件（`run-build.mjs` の `resetReference`）を記載した。
+- `benchmarks/results.html`: ビルド比較の選択肢・`BUILD_DATA` の Tsuzuri ラベル・トレードオフ散布図（`-O0` / `-O3`）のラベルと注記・大規模ビルド注記ボックスから「初回」「コールド」「-42%」「6.38×・-84.3%」を外し、`--no-cache` 条件を明記した。
+- 検証: `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-links.mjs --into docs/benchmarks.md --into benchmarks/results.md`、移動後チケットの相対リンク検査、`benchmarks/results.html` `<script>` の構文・描画検証（6 選択肢および `-O0`/`-O3` 散布図）、受け入れ条件の `rg` 検査を通過した。
