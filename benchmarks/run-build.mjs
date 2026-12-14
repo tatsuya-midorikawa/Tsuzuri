@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactFingerprint, captureRun, makeRecord, measureProcess, parseTimePasses, processRecords, summarize, unsupportedReason, writeRecords } from "./metrics.mjs";
 import { expectedOutput, moduleFiles, writeProject } from "./build/generate.mjs";
+import { checkStdCacheBuild, copyStdCache, primeStdCache } from "./tsuzuri-cache.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const REAL_PROJECTS = Object.freeze(["examples/computations", "examples/control", "examples/currying", "examples/functional",
@@ -18,7 +19,7 @@ export const VARIANTS = Object.freeze([
   // (`check-edit-body-server` and `build-edit-body-server` measure both, one sample of each in turn;
   // `watch-edit-body` is the time from the save to the end of the run of `tsuzuri watch check`).
   ["check-edit-body-server", "native", "none"], ["build-edit-body-server", "native", "O0"], ["watch-edit-body", "native", "none"],
-  ...["build-runtime-cold", "build-runtime-warm"].flatMap(variant =>
+  ...["build-std-warm", "build-runtime-cold", "build-runtime-warm"].flatMap(variant =>
     ["native", "wasm32"].flatMap(target => ["O0", "O3"].map(opt => [variant, target, opt]))),
 ]);
 const languages = ["tsuzuri", "c", "cpp", "rust", "rust-workspace", "go", "zig"];
@@ -76,7 +77,7 @@ function sourceStats(project) {
   return { files, lines, bytes };
 }
 
-function tsuzuriCommand(compiler, project, temporary, variant, target, opt) {
+export function tsuzuriCommand(compiler, project, temporary, variant, target, opt) {
   const output = join(temporary, `app-${variant}-${opt}${target === "wasm32" ? ".wasm" : ""}`);
   if (variant === "check") return { program: compiler, args: ["check", project], output: null };
   const args = ["build", project, `-${opt}`];
@@ -86,6 +87,12 @@ function tsuzuriCommand(compiler, project, temporary, variant, target, opt) {
   if (["emit-llvm", "build", "build-wasm"].includes(variant)) args.push("--no-cache");
   args.push("-o", output);
   return { program: compiler, args, output };
+}
+
+export function tsuzuriVariantEnv(env, variant) {
+  const usesCache = variant === "build-warm" || variant === "build-std-warm"
+    || variant.startsWith("build-runtime") || variant.startsWith("build-edit");
+  return usesCache ? env : { ...env, TSUZURI_CACHE_DIR: "" };
 }
 
 function referenceCommand(language, project, opt, tools, jobs) {
@@ -378,9 +385,30 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
       }
       const variants = language === "tsuzuri" ? VARIANTS : VARIANTS.filter(([name, target]) =>
         target === "native" && name.startsWith("build") && !name.startsWith("build-runtime") && !name.endsWith("-server"));
+      const tzStdBase = join(work, "tz-std-base");
+      const goStdBases = new Map();
+      let goStdPkgs = null;
       for (const [variant, target, opt] of variants) {
         if (only !== null && !only.includes(variant)) continue;
         if (modules === null && variant.startsWith("build-edit")) continue;
+        if (variant === "build-std-warm") {
+          if (language === "tsuzuri" && modules === null && workload.workload !== "examples/hello") {
+            const reason = "build-std-warm is measured only for synthetic projects and examples/hello (not in published tables)";
+            skippedVariants.push({ workload: workload.workload, size: modules, language: options.language, variant, target, opt, reason });
+            continue;
+          }
+          if (language !== "tsuzuri" && language !== "go") {
+            const reason = language === "zig"
+              ? "Zig build-std-warm is not in published tables"
+              : "standard library is prebuilt in the toolchain; the build variant already measures this condition";
+            skippedVariants.push({
+              workload: workload.workload, size: modules, language: options.language,
+              variant: language.startsWith("rust") ? `${options.rustLayout}-${variant}` : variant,
+              target, opt, reason,
+            });
+            continue;
+          }
+        }
         if (variant === "check-edit-body-server" || variant === "build-edit-body-server" || variant === "watch-edit-body") {
           // PB06: a resident process, on the synthetic projects (an edit of the module in the middle).
           if (modules === null) continue;
@@ -433,18 +461,53 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
             throw error;
           }
         }
+        if (variant === "build-std-warm") {
+          if (language === "tsuzuri") {
+            const primeArgs = [`-${opt}`, ...(target === "wasm32" ? ["--target", "wasm32"] : ["--cpu", "generic"])];
+            const primeWork = join(work, "tz-prime-work");
+            mkdirSync(primeWork, { recursive: true });
+            try {
+              primeStdCache({ compiler, base: tzStdBase, project, args: primeArgs, env, work: primeWork, cwd: project });
+            } finally {
+              rmSync(primeWork, { recursive: true, force: true });
+            }
+          } else if (language === "go") {
+            if (goStdPkgs === null) {
+              const listed = execute(tools.go.executable, ["list", "-deps", "-f", "{{if .Standard}}{{.ImportPath}}{{end}}", "./..."], { cwd: project, env });
+              goStdPkgs = [...new Set(listed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))].sort();
+              assert.ok(goStdPkgs.length > 0, "go list returned no standard library packages");
+            }
+            if (!goStdBases.has(opt)) {
+              const goBase = join(work, `go-std-base-${opt}`);
+              rmSync(goBase, { recursive: true, force: true });
+              mkdirSync(goBase, { recursive: true });
+              execute(tools.go.executable, ["build", ...(opt === "O0" ? ["-gcflags=all=-N -l"] : []), ...goStdPkgs], {
+                cwd: project, env: { ...env, GOCACHE: goBase },
+              });
+              goStdBases.set(opt, goBase);
+            }
+          }
+        }
         const recordedCommand = { variant: fields.variant, target, opt, program: command.program, args: [...command.args] };
         commands.push(recordedCommand);
+        let stdSnapshot = null;
         try {
           const measured = measureVariant(context, fields, command, {
-            cwd: project, env: language === "tsuzuri" && !cached && !variant.startsWith("build-runtime")
-              ? { ...env, TSUZURI_CACHE_DIR: "" } : env, quick,
+            cwd: project, env: language === "tsuzuri" ? tsuzuriVariantEnv(env, variant) : env, quick,
             compilerPhases: language === "tsuzuri", allowSkip: modules === null,
             sizeMetric: variant === "build" || variant === "build-wasm" ? target === "wasm32" ? "wasm_bytes" : "executable_bytes" : null,
             deterministic: !variant.startsWith("build-edit"),
             knownLinkVariation: platform() === "darwin" && language === "tsuzuri" && modules === 1000
               && variant === "build" && target === "native" && opt === "O0",
             before: (sample) => {
+              if (variant === "build-std-warm") {
+                if (language === "tsuzuri") stdSnapshot = copyStdCache(tzStdBase, env.TSUZURI_CACHE_DIR);
+                else if (language === "go") {
+                  rmSync(env.GOCACHE, { recursive: true, force: true });
+                  cpSync(goStdBases.get(opt), env.GOCACHE, { recursive: true });
+                  rmSync(join(project, "app"), { force: true });
+                }
+              }
               if (variant === "build-runtime-cold") rmSync(env.TSUZURI_CACHE_DIR, { recursive: true, force: true });
               if (variant === "build-runtime-warm") {
                 for (const name of readdirSync(env.TSUZURI_CACHE_DIR).filter(name => /^[a-f0-9]{64}$/.test(name))) {
@@ -463,6 +526,19 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
               }
             },
             after: (sample, report, result) => {
+              if (variant === "build-std-warm" && language === "tsuzuri") {
+                checkStdCacheBuild({
+                  stderr: result.stderr[0],
+                  dst: env.TSUZURI_CACHE_DIR,
+                  snapshot: stdSnapshot,
+                  label: `${workload.workload} size=${modules ?? "-"} build-std-warm ${target} ${opt} sample=${sample}`,
+                });
+                assert.ok(report, `${fields.workload} build-std-warm ${target} ${opt}: missing TSUZURI_TIME_PASSES report`);
+                const phaseNames = new Set(report.phases.map((phase) => phase.name));
+                assert.ok(phaseNames.has("std-summary-plan"), `${fields.workload} build-std-warm ${target} ${opt}: missing std-summary-plan phase`);
+                assert.ok(!phaseNames.has("std-summary-record"), `${fields.workload} build-std-warm ${target} ${opt}: unexpectedly recorded std summary`);
+                assert.ok(report.phases.some((phase) => phase.name.startsWith("tool.")), `${fields.workload} build-std-warm ${target} ${opt}: unexpectedly hit artifact cache`);
+              }
               if (report) {
                 const toolPhases = report.phases.filter((phase) => phase.name.startsWith("tool."));
                 if (variant === "emit-llvm" || variant === "check" || variant === "build-warm") assert.equal(toolPhases.length, 0, `${variant} unexpectedly ran a tool`);

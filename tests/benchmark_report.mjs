@@ -12,7 +12,8 @@ import { allocatorVariants, artifactFingerprint, captureRun, compareRuns, instru
   unsupportedReason, validateGnuTimeVersion, validateRecord, writeRecords } from "../benchmarks/metrics.mjs";
 import { BUILD_LANGUAGES, FUNCTIONS_PER_MODULE, expectedOutput, generateProject, mainSource, moduleSource,
   writeProject } from "../benchmarks/build/generate.mjs";
-import { breakdown, REAL_PROJECTS, skipLargeWasm, VARIANTS } from "../benchmarks/run-build.mjs";
+import { breakdown, REAL_PROJECTS, skipLargeWasm, tsuzuriCommand, tsuzuriVariantEnv, VARIANTS } from "../benchmarks/run-build.mjs";
+import { checkStdCacheBuild, copyStdCache, mergeStdCache } from "../benchmarks/tsuzuri-cache.mjs";
 import { parseSections, sectionSizes, SIZE_PROJECTS } from "../benchmarks/size.mjs";
 import { assemblyLines, difference } from "../benchmarks/assembly.mjs";
 
@@ -604,13 +605,138 @@ int main(int argc,char **argv) {
     assert.deepEqual(breakdown({ phases: [{ name: "parse", ms: 0.001 }], total_ms: 0 }), { frontend: 0.001, cache: 0, tools: 0, other: 0 });
   });
   test("large WASM guard includes runtime cache variants", () => {
-    for (const [, target, opt] of VARIANTS.filter(([, target, opt]) => target === "wasm32" && opt === "O3")) {
+    const wasmO3 = VARIANTS.filter(([, target, opt]) => target === "wasm32" && opt === "O3");
+    assert.ok(wasmO3.some(([variant]) => variant === "build-std-warm"), "VARIANTS missing build-std-warm wasm32 O3");
+    for (const [, target, opt] of wasmO3) {
       for (const modules of [1001, 2000]) assert.equal(skipLargeWasm(modules, target, opt, false), true);
       for (const modules of [null, 10, 200, 1000]) assert.equal(skipLargeWasm(modules, target, opt, false), false);
       assert.equal(skipLargeWasm(2000, target, opt, true), false);
     }
     assert.equal(skipLargeWasm(1000, "native", "O3", false), false);
     assert.equal(skipLargeWasm(1000, "wasm32", "O0", false), false);
+  });
+  test("build-std-warm variant command and cache environment (PX05)", () => {
+    for (const target of ["native", "wasm32"]) {
+      for (const opt of ["O0", "O3"]) {
+        assert.ok(VARIANTS.some(([v, t, o]) => v === "build-std-warm" && t === target && o === opt),
+          `VARIANTS missing build-std-warm ${target} ${opt}`);
+        const cmd = tsuzuriCommand("tsuzuri", "/proj", "/tmp-out", "build-std-warm", target, opt);
+        assert.ok(!cmd.args.includes("--no-cache"), `build-std-warm ${target} ${opt} must not pass --no-cache`);
+      }
+    }
+    assert.ok(tsuzuriCommand("tsuzuri", "/proj", "/tmp-out", "build", "native", "O0").args.includes("--no-cache"));
+    const baseEnv = { TSUZURI_CACHE_DIR: "/path/to/cache", OTHER: "1" };
+    assert.equal(tsuzuriVariantEnv(baseEnv, "build-std-warm").TSUZURI_CACHE_DIR, "/path/to/cache");
+    assert.equal(tsuzuriVariantEnv(baseEnv, "build-runtime-cold").TSUZURI_CACHE_DIR, "/path/to/cache");
+    assert.equal(tsuzuriVariantEnv(baseEnv, "build-warm").TSUZURI_CACHE_DIR, "/path/to/cache");
+    assert.equal(tsuzuriVariantEnv(baseEnv, "build").TSUZURI_CACHE_DIR, "");
+    assert.equal(tsuzuriVariantEnv(baseEnv, "build-wasm").TSUZURI_CACHE_DIR, "");
+    assert.equal(tsuzuriVariantEnv(baseEnv, "emit-llvm").TSUZURI_CACHE_DIR, "");
+  });
+  test("std cache copy, prime merge, lock rejection, wasm32 no-runtime and build verification (PX05)", () => {
+    const cacheWork = join(metricTemporary, "std-cache-tests");
+    const wholeKey = "a".repeat(64);
+    const rtKey1 = "1".repeat(64);
+    const rtKey2 = "2".repeat(64);
+    const prime1 = join(cacheWork, "prime1");
+    const prime2 = join(cacheWork, "prime2");
+    const base = join(cacheWork, "base");
+
+    // Populate throwaway prime1 with std/runtime entries AND project entries that must not be copied.
+    mkdirSync(join(prime1, "runtime", rtKey1), { recursive: true });
+    mkdirSync(join(prime1, "tools"), { recursive: true });
+    mkdirSync(join(prime1, "frontend"), { recursive: true });
+    mkdirSync(join(prime1, "units", "u1"), { recursive: true });
+    mkdirSync(join(prime1, "thinlto", "t1"), { recursive: true });
+    mkdirSync(join(prime1, "inputs", "i1"), { recursive: true });
+    mkdirSync(join(prime1, wholeKey), { recursive: true });
+    writeFileSync(join(prime1, ".tsuzuri-cache"), "tsuzuri-cache-v1\n");
+    writeFileSync(join(prime1, "runtime", ".tsuzuri-cache"), "tsuzuri-cache-v1\n");
+    writeFileSync(join(prime1, "runtime", rtKey1, "artifact"), "obj1");
+    writeFileSync(join(prime1, "tools", "clang.json"), "{}");
+    writeFileSync(join(prime1, "frontend", "std-aaaa.tzs"), "std1");
+    writeFileSync(join(prime1, "frontend", "p-1111.tzp"), "proj-parse");
+    writeFileSync(join(prime1, "frontend", "m-2222.json"), "proj-meta");
+    writeFileSync(join(prime1, "frontend", "s-3333.tzs"), "proj-summary");
+    writeFileSync(join(prime1, wholeKey, "artifact"), "whole");
+
+    // Prime merge (the copy half of primeStdCache) copies only marker, runtime/, tools/, frontend/std-*.tzs.
+    const merged1 = mergeStdCache(prime1, base);
+    assert.deepEqual([...merged1.runtime].sort(), [".tsuzuri-cache", rtKey1]);
+    assert.deepEqual([...merged1.stdSummaries].sort(), ["std-aaaa.tzs"]);
+    for (const forbidden of ["units", "thinlto", "inputs", wholeKey, "frontend/p-1111.tzp", "frontend/m-2222.json", "frontend/s-3333.tzs"]) {
+      assert.ok(!existsSync(join(base, forbidden)), `mergeStdCache must not copy ${forbidden}`);
+    }
+
+    // A second prime merges additional runtime and std summary entries into the same base.
+    mkdirSync(join(prime2, "runtime", rtKey2), { recursive: true });
+    mkdirSync(join(prime2, "frontend"), { recursive: true });
+    writeFileSync(join(prime2, ".tsuzuri-cache"), "tsuzuri-cache-v1\n");
+    writeFileSync(join(prime2, "runtime", ".tsuzuri-cache"), "tsuzuri-cache-v1\n");
+    writeFileSync(join(prime2, "runtime", rtKey2, "artifact"), "obj2");
+    writeFileSync(join(prime2, "frontend", "std-bbbb.tzs"), "std2");
+    writeFileSync(join(prime2, "frontend", "s-4444.tzs"), "proj-summary-2");
+    const merged2 = mergeStdCache(prime2, base);
+    assert.deepEqual([...merged2.runtime].sort(), [".tsuzuri-cache", rtKey1, rtKey2]);
+    assert.deepEqual([...merged2.stdSummaries].sort(), ["std-aaaa.tzs", "std-bbbb.tzs"]);
+    assert.ok(!existsSync(join(base, "frontend", "s-4444.tzs")));
+
+    // copyStdCache copies only allowed entries even if polluted entries are placed in base.
+    mkdirSync(join(base, "units"), { recursive: true });
+    mkdirSync(join(base, "thinlto"), { recursive: true });
+    mkdirSync(join(base, "inputs"), { recursive: true });
+    mkdirSync(join(base, wholeKey), { recursive: true });
+    writeFileSync(join(base, "frontend", "p-pollute.tzp"), "x");
+    writeFileSync(join(base, "frontend", "m-pollute.json"), "x");
+    writeFileSync(join(base, "frontend", "s-pollute.tzs"), "x");
+    const dst = join(cacheWork, "dst");
+    const snap = copyStdCache(base, dst);
+    assert.ok(existsSync(join(dst, ".tsuzuri-cache")));
+    assert.ok(existsSync(join(dst, "tools", "clang.json")));
+    assert.deepEqual([...snap.runtime].sort(), [".tsuzuri-cache", rtKey1, rtKey2]);
+    assert.deepEqual([...snap.stdSummaries].sort(), ["std-aaaa.tzs", "std-bbbb.tzs"]);
+    for (const forbidden of ["units", "thinlto", "inputs", wholeKey, "frontend/p-pollute.tzp", "frontend/m-pollute.json", "frontend/s-pollute.tzs"]) {
+      assert.ok(!existsSync(join(dst, forbidden)), `copyStdCache must not copy ${forbidden}`);
+    }
+
+    // checkStdCacheBuild passes when only project entries are created during the build.
+    mkdirSync(join(dst, "units"), { recursive: true });
+    writeFileSync(join(dst, "frontend", "p-new.tzp"), "ok");
+    writeFileSync(join(dst, "frontend", "m-new.json"), "ok");
+    writeFileSync(join(dst, "frontend", "s-new.tzs"), "ok");
+    checkStdCacheBuild({ stderr: '{"time_passes":1,"phases":[],"total_ms":1}\n', dst, snapshot: snap });
+
+    // checkStdCacheBuild detects stderr cache disabled, added runtime/, and added frontend/std-*.tzs.
+    assert.throws(() => checkStdCacheBuild({ stderr: "build cache disabled: existing nonempty directory is not a Tsuzuri cache\n", dst, snapshot: snap }), /cache disabled/);
+    assert.throws(() => checkStdCacheBuild({ stderr: "runtime object cache disabled: nope\n", dst, snapshot: snap }), /cache disabled/);
+    const extraRt = join(dst, "runtime", "3".repeat(64));
+    mkdirSync(extraRt);
+    assert.throws(() => checkStdCacheBuild({ stderr: "", dst, snapshot: snap }), /runtime\/ entries changed/);
+    rmSync(extraRt, { recursive: true });
+    const extraStd = join(dst, "frontend", "std-cccc.tzs");
+    writeFileSync(extraStd, "new");
+    assert.throws(() => checkStdCacheBuild({ stderr: "", dst, snapshot: snap }), /frontend\/std-\*\.tzs entries changed/);
+    rmSync(extraStd);
+
+    // copyStdCache rejects runtime/.lock-* entries (GA18).
+    writeFileSync(join(base, "runtime", `.lock-${"f".repeat(64)}`), "pid");
+    assert.throws(() => copyStdCache(base, join(cacheWork, "dst-locked")), /lock file/);
+
+    // Missing runtime/ (wasm32 prime) succeeds and returns an empty runtime Set.
+    const wasmBase = join(cacheWork, "wasm-base");
+    mkdirSync(join(wasmBase, "tools"), { recursive: true });
+    mkdirSync(join(wasmBase, "frontend"), { recursive: true });
+    writeFileSync(join(wasmBase, ".tsuzuri-cache"), "tsuzuri-cache-v1\n");
+    writeFileSync(join(wasmBase, "tools", "wasm-ld.json"), "{}");
+    writeFileSync(join(wasmBase, "frontend", "std-wasm.tzs"), "stdw");
+    const wasmDst = join(cacheWork, "wasm-dst");
+    const wasmSnap = copyStdCache(wasmBase, wasmDst);
+    assert.equal(wasmSnap.runtime.size, 0);
+    assert.deepEqual([...wasmSnap.stdSummaries], ["std-wasm.tzs"]);
+    assert.ok(!existsSync(join(wasmDst, "runtime")));
+    checkStdCacheBuild({ stderr: "", dst: wasmDst, snapshot: wasmSnap });
+    mkdirSync(join(wasmDst, "runtime", "4".repeat(64)), { recursive: true });
+    assert.throws(() => checkStdCacheBuild({ stderr: "", dst: wasmDst, snapshot: wasmSnap }), /runtime\/ entries changed/);
   });
   test("size and build suites reference only existing project directories", () => {
     const repoRoot = fileURLToPath(new URL("..", import.meta.url));

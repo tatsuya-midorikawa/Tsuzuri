@@ -937,7 +937,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
           <div>
             <h3 class="panel-title">合成 20 モジュール 多言語ビルド比較（Go 含む・対数スケール）</h3>
-            <p class="panel-sub" style="margin:0;">Tsuzuri（<code>--no-cache</code>）は <code>-O0</code> 326 ms・<code>-O3</code> 933 ms（C++ / Rust workspace 超え）、キャッシュ利用時のウォーム 20.8 ms（全言語最速）・本体編集 268 ms</p>
+            <p class="panel-sub" style="margin:0;">Tsuzuri（<code>std・ランタイム warm</code>）は <code>-O0</code> 254.3 ms・<code>-O3</code> 708.3 ms・無変更ウォーム 20.2 ms・本体編集 276.1 ms（<code>完全コールド</code>: <code>-O0</code> 698.9 ms / <code>-O3</code> 1,449.6 ms、<code>--no-cache</code>: §6.1 参照）</p>
           </div>
           <select class="select-input" id="buildScenarioSelect">
             <option value="cold_o0">-O0 ビルド (デバッグビルド ms)</option>
@@ -951,8 +951,8 @@
         <div class="metric-bar-group" id="buildChartArea"></div>
 
         <div class="note-box" style="margin-top:14px;">
-          <strong>大規模ビルド構成 &amp; 依存パッケージ縮小解析</strong>
-          合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルド（<code>--no-cache</code>）は到達可能性剪定＋適応的並列 ThinLTO＋KG 省略により <strong>1,862.6 ms</strong>、<code>-O0</code> は <strong>689.4 ms</strong>。合成 1,000 モジュール <code>check</code> は <strong>1,344.8 ms（103,365 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>check --no-kg</code> <strong>181.5 ms</strong>・<code>build -O3</code> <strong>447.4 ms</strong>。なお、Tsuzuri の <code>build</code>・<code>build-wasm</code> は既定でない <code>--no-cache</code>（<code>TSUZURI_CACHE_DIR=</code>）経路の値であり、ソースビルドの <code>tsuzuri</code> とシステム Clang を用いる環境（同梱オブジェクト不使用）では既定経路の空キャッシュ開始より高速です。
+          <strong>計測条件の区別（PX05 再基準化） &amp; 大規模ビルド構成</strong>
+          合成 20 モジュールの比較表は 2026-12-15 の PX05 再計測値（ハーネス条件是正による基準訂正であり、コンパイラの高速化ではありません）。Tsuzuri は <code>std・ランタイム warm</code>（<code>build-std-warm</code>）と <code>完全コールド</code>（<code>build-runtime-cold</code>）の 2 行で記載し、既定でない <code>--no-cache</code>（<code>TSUZURI_CACHE_DIR=</code>）経路の値（合成 20 モジュール: <code>-O0</code> 393.5 ms / <code>-O3</code> 1,005.9 ms）は <a href="results.md" style="color:var(--accent);">results.md §6.1</a> に掲載しています。合成 200 モジュール（27,810 行）の Native <code>-O3</code> ビルド（<code>--no-cache</code>）は <strong>1,862.6 ms</strong>、<code>-O0</code> は <strong>689.4 ms</strong>、合成 1,000 モジュール <code>check</code> は <strong>1,344.8 ms（103,365 行/秒）</strong>、500 モジュール SDK 縮小解析は <code>check --no-kg</code> <strong>181.5 ms</strong>・<code>build -O3</code> <strong>447.4 ms</strong> です。
         </div>
       </div>
 
@@ -1120,20 +1120,20 @@
           body: "<code>const def</code> 静的テーブル生成（D22）・スタック固定長配列 <code>[T; N]</code>（A45）・<code>Bytes.load_u64_le</code> / <code>copy_within_repeat</code>（D18/D24）により、Tsuzuri のコア SLOC は <strong>829 行</strong>（Python 832 行と同等、Rust 1,085 行比 <strong>-24%</strong>・Go 1,018 行比 <strong>-19%</strong>）、ピーク RSS も <strong>4.13 MiB</strong>（C# / JS の約 1/10〜1/14）です。",
         },
         {
-          title: "バイナリサイズとビルド速度",
-          body: "単体実行ファイルは <strong>186.9 KB</strong>（<code>--strip</code> 時 180.0 KB）と Rust（488.8 KB）の <strong>1/2.6</strong>・Go（2,490.5 KB）の <strong>1/13.3</strong> に収まります。デバッグビルド <code>-O0</code> は <strong>0.93 秒</strong>（C++ 1.15 秒・Zig 1.71 秒より高速、ウォーム時約 21 ms）です。",
+          title: "バイナリサイズとビルド速度（std・ランタイム warm）",
+          body: "単体実行ファイルは <strong>186.9 KB</strong>（<code>--strip</code> 時 180.0 KB）と Rust（488.8 KB）の <strong>1/2.6</strong>・Go（2,490.5 KB）の <strong>1/13.3</strong> に収まります。<code>std・ランタイム warm</code> 条件でのビルド時間は <code>-O3</code> <strong>1,937.1 ms</strong>・<code>-O0</code> <strong>291.4 ms</strong>（ウォーム時約 21 ms、PX05 ハーネス条件是正による再計測値でありコンパイラ高速化ではありません）です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 2.014, w1MibS: 496.5, w2Ms: 9.263, w2MibS: 108.0, w3Ms: 0.940, w3MibS: 1063.8, gmMs: 2.598, rssA: 4.13, rssB: 3.34, coreSloc: 829, totalSloc: 955, buildO3: 3913.3, buildO0: 929.1,  buildNote: "ウォーム ~21 ms", binKB: 186.9, stripKB: 180.0, textKB: 104.1, kind: "executable" },
-        { id: "c",       w1Ms: 2.114, w1MibS: 473.0, w2Ms: 8.837, w2MibS: 113.2, w3Ms: 0.835, w3MibS: 1197.6, gmMs: 2.499, rssA: 3.06, rssB: 2.89, coreSloc: 836, totalSloc: 971, buildO3: 325.0,  buildO0: 127.2,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
-        { id: "cpp",     w1Ms: 2.005, w1MibS: 498.9, w2Ms: 8.808, w2MibS: 113.5, w3Ms: 0.879, w3MibS: 1137.8, gmMs: 2.494, rssA: 4.11, rssB: 2.94, coreSloc: 795, totalSloc: 924, buildO3: 1415.2, buildO0: 1152.8, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
-        { id: "rust",    w1Ms: 1.876, w1MibS: 533.1, w2Ms: 9.182, w2MibS: 108.9, w3Ms: 0.997, w3MibS: 1003.4, gmMs: 2.580, rssA: 3.23, rssB: 3.06, coreSloc: 1085, totalSloc: 1241, buildO3: 2789.3, buildO0: 303.1, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
-        { id: "zig",     w1Ms: 2.321, w1MibS: 430.9, w2Ms: 9.377, w2MibS: 106.6, w3Ms: 0.919, w3MibS: 1087.7, gmMs: 2.715, rssA: 4.22, rssB: 3.05, coreSloc: 926, totalSloc: 1082, buildO3: 7361.3, buildO0: 1707.3, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
-        { id: "go",      w1Ms: 3.377, w1MibS: 296.1, w2Ms: 11.256, w2MibS: 88.8, w3Ms: 0.991, w3MibS: 1009.4, gmMs: 3.352, rssA: 5.88, rssB: 5.52, coreSloc: 1018, totalSloc: 1177, buildO3: 347.4, buildO0: 326.1,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
-        { id: "csharp",  w1Ms: 2.954, w1MibS: 338.6, w2Ms: 11.150, w2MibS: 89.7, w3Ms: 1.024, w3MibS: 976.8,  gmMs: 3.230, rssA: 42.59, rssB: 42.06, coreSloc: 891, totalSloc: 1006, buildO3: 974.9,  buildO0: 974.8,  buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 4.838, w1MibS: 206.7, w2Ms: 14.559, w2MibS: 68.7, w3Ms: 2.135, w3MibS: 468.3, gmMs: 5.318, rssA: 59.56, rssB: 57.56, coreSloc: 764, totalSloc: 866, buildO3: 47.9, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 215.895, w1MibS: 4.6, w2Ms: 874.415, w2MibS: 1.1, w3Ms: 56.002, w3MibS: 17.9, gmMs: 219.476, rssA: 24.34, rssB: 20.66, coreSloc: 832, totalSloc: 955, buildO3: 512.1, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 2.014, w1MibS: 496.5, w2Ms: 9.263, w2MibS: 108.0, w3Ms: 0.940, w3MibS: 1063.8, gmMs: 2.598, rssA: 4.13, rssB: 3.34, coreSloc: 829, totalSloc: 955, buildO3: 1937.1, buildO0: 291.4,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 186.9, stripKB: 180.0, textKB: 104.1, kind: "executable" },
+        { id: "c",       w1Ms: 2.114, w1MibS: 473.0, w2Ms: 8.837, w2MibS: 113.2, w3Ms: 0.835, w3MibS: 1197.6, gmMs: 2.499, rssA: 3.06, rssB: 2.89, coreSloc: 836, totalSloc: 971, buildO3: 341.4,  buildO0: 154.1,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
+        { id: "cpp",     w1Ms: 2.005, w1MibS: 498.9, w2Ms: 8.808, w2MibS: 113.5, w3Ms: 0.879, w3MibS: 1137.8, gmMs: 2.494, rssA: 4.11, rssB: 2.94, coreSloc: 795, totalSloc: 924, buildO3: 1484.1, buildO0: 1175.0, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
+        { id: "rust",    w1Ms: 1.876, w1MibS: 533.1, w2Ms: 9.182, w2MibS: 108.9, w3Ms: 0.997, w3MibS: 1003.4, gmMs: 2.580, rssA: 3.23, rssB: 3.06, coreSloc: 1085, totalSloc: 1241, buildO3: 2832.5, buildO0: 310.1, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
+        { id: "zig",     w1Ms: 2.321, w1MibS: 430.9, w2Ms: 9.377, w2MibS: 106.6, w3Ms: 0.919, w3MibS: 1087.7, gmMs: 2.715, rssA: 4.22, rssB: 3.05, coreSloc: 926, totalSloc: 1082, buildO3: 7640.7, buildO0: 1821.4, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
+        { id: "go",      w1Ms: 3.377, w1MibS: 296.1, w2Ms: 11.256, w2MibS: 88.8, w3Ms: 0.991, w3MibS: 1009.4, gmMs: 3.352, rssA: 5.88, rssB: 5.52, coreSloc: 1018, totalSloc: 1177, buildO3: 390.7, buildO0: 352.3,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
+        { id: "csharp",  w1Ms: 2.954, w1MibS: 338.6, w2Ms: 11.150, w2MibS: 89.7, w3Ms: 1.024, w3MibS: 976.8,  gmMs: 3.230, rssA: 42.59, rssB: 42.06, coreSloc: 891, totalSloc: 1006, buildO3: 1065.1, buildO0: 1057.1, buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 4.838, w1MibS: 206.7, w2Ms: 14.559, w2MibS: 68.7, w3Ms: 2.135, w3MibS: 468.3, gmMs: 5.318, rssA: 59.56, rssB: 57.56, coreSloc: 764, totalSloc: 866, buildO3: 49.8, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 215.895, w1MibS: 4.6, w2Ms: 874.415, w2MibS: 1.1, w3Ms: 56.002, w3MibS: 17.9, gmMs: 219.476, rssA: 24.34, rssB: 20.66, coreSloc: 832, totalSloc: 955, buildO3: 558.2, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
     {
@@ -1185,20 +1185,20 @@
           body: "アリーナ添字型 <code>Copy</code> AST・<code>const def</code> 静的テーブル・<code>Bytes.find_sub</code> により、Tsuzuri のコア SLOC は <strong>1,512 行</strong>と C（1,832 行比 <strong>-17.5%</strong>）・Go（1,859 行比 <strong>-18.7%</strong>）より大幅に簡潔で Rust（1,539 行）・Zig（1,513 行）以下です。ピーク RSS も <strong>4.64 MiB</strong>（Go 6.05 MiB・C# 43.42 MiB）に収まります。",
         },
         {
-          title: "リリースビルド速度（Rust / Zig より 1.7〜1.8× 高速）と単体バイナリ",
-          body: "コールド <code>-O3</code> ビルドは <strong>4.74 秒</strong>と Rust（7.89 秒）の <strong>1.67×</strong>・Zig <code>ReleaseSafe</code>（8.51 秒）の <strong>1.80×</strong> 高速で、<code>-O0</code> ビルドは <strong>1.02 秒</strong>（ウォーム約 21 ms）です。単体実行バイナリも <strong>220.6 KB</strong>（Rust 比 <strong>1/2.2</strong>・Zig 比 <strong>1/3.6</strong>・Go 比 <strong>1/11.5</strong>）とコンパクトです。",
+          title: "ビルド速度（std・ランタイム warm）と単体バイナリ",
+          body: "<code>std・ランタイム warm</code> 条件（プロジェクトキャッシュなし）でのビルド時間は <code>-O3</code> <strong>2,862.1 ms</strong>・<code>-O0</code> <strong>440.0 ms</strong>（ウォーム約 21 ms、PX05 ハーネス条件是正による再計測値でありコンパイラ高速化ではありません）です。単体実行バイナリは <strong>220.6 KB</strong>（Rust 比 <strong>1/2.2</strong>・Zig 比 <strong>1/3.6</strong>・Go 比 <strong>1/11.5</strong>）です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 0.386, w1MibS: 2590.7, w2Ms: 3.081, w2MibS: 324.6, w3Ms: 0.559, w3MibS: 1788.9, gmMs: 0.873, rssA: 4.64, rssB: 4.86, coreSloc: 1512, totalSloc: 1684, buildO3: 4737.7, buildO0: 1021.8, buildNote: "ウォーム ~21 ms", binKB: 220.6, stripKB: 212.8, textKB: 156.1, kind: "executable" },
-        { id: "c",       w1Ms: 0.480, w1MibS: 2083.3, w2Ms: 3.871, w2MibS: 258.3, w3Ms: 0.527, w3MibS: 1897.5, gmMs: 0.993, rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 715.4,  buildO0: 613.3,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
-        { id: "cpp",     w1Ms: 0.426, w1MibS: 2348.6, w2Ms: 2.372, w2MibS: 421.5, w3Ms: 0.497, w3MibS: 2013.8, gmMs: 0.795, rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 2011.7, buildO0: 1500.1, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
-        { id: "rust",    w1Ms: 0.685, w1MibS: 1459.4, w2Ms: 3.132, w2MibS: 319.3, w3Ms: 0.801, w3MibS: 1248.0, gmMs: 1.198, rssA: 3.47, rssB: 3.61, coreSloc: 1539, totalSloc: 1682, buildO3: 7892.7, buildO0: 400.2,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
-        { id: "zig",     w1Ms: 0.787, w1MibS: 1270.7, w2Ms: 2.852, w2MibS: 350.6, w3Ms: 0.531, w3MibS: 1884.7, gmMs: 1.060, rssA: 3.81, rssB: 3.97, coreSloc: 1513, totalSloc: 1711, buildO3: 8507.6, buildO0: 1978.9, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
-        { id: "go",      w1Ms: 0.764, w1MibS: 1309.5, w2Ms: 3.759, w2MibS: 266.0, w3Ms: 0.546, w3MibS: 1831.6, gmMs: 1.162, rssA: 6.05, rssB: 6.16, coreSloc: 1859, totalSloc: 2055, buildO3: 487.6,  buildO0: 430.7,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
-        { id: "csharp",  w1Ms: 1.379, w1MibS: 725.3,  w2Ms: 3.823, w2MibS: 261.6, w3Ms: 0.547, w3MibS: 1828.8, gmMs: 1.423, rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1062.4, buildO0: 1050.5, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 2.305, w1MibS: 433.8, w2Ms: 4.702, w2MibS: 212.7, w3Ms: 0.951, w3MibS: 1051.5, gmMs: 2.176, rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 49.0, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 18.392, w1MibS: 54.4,  w2Ms: 99.597, w2MibS: 10.0, w3Ms: 21.508, w3MibS: 46.5, gmMs: 34.027, rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 648.6, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 0.386, w1MibS: 2590.7, w2Ms: 3.081, w2MibS: 324.6, w3Ms: 0.559, w3MibS: 1788.9, gmMs: 0.873, rssA: 4.64, rssB: 4.86, coreSloc: 1512, totalSloc: 1684, buildO3: 2862.1, buildO0: 440.0,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 220.6, stripKB: 212.8, textKB: 156.1, kind: "executable" },
+        { id: "c",       w1Ms: 0.480, w1MibS: 2083.3, w2Ms: 3.871, w2MibS: 258.3, w3Ms: 0.527, w3MibS: 1897.5, gmMs: 0.993, rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 510.7,  buildO0: 227.4,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.426, w1MibS: 2348.6, w2Ms: 2.372, w2MibS: 421.5, w3Ms: 0.497, w3MibS: 2013.8, gmMs: 0.795, rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 1856.3, buildO0: 1377.8, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
+        { id: "rust",    w1Ms: 0.685, w1MibS: 1459.4, w2Ms: 3.132, w2MibS: 319.3, w3Ms: 0.801, w3MibS: 1248.0, gmMs: 1.198, rssA: 3.47, rssB: 3.61, coreSloc: 1539, totalSloc: 1682, buildO3: 2973.5, buildO0: 364.8,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
+        { id: "zig",     w1Ms: 0.787, w1MibS: 1270.7, w2Ms: 2.852, w2MibS: 350.6, w3Ms: 0.531, w3MibS: 1884.7, gmMs: 1.060, rssA: 3.81, rssB: 3.97, coreSloc: 1513, totalSloc: 1711, buildO3: 8196.7, buildO0: 1978.9, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
+        { id: "go",      w1Ms: 0.764, w1MibS: 1309.5, w2Ms: 3.759, w2MibS: 266.0, w3Ms: 0.546, w3MibS: 1831.6, gmMs: 1.162, rssA: 6.05, rssB: 6.16, coreSloc: 1859, totalSloc: 2055, buildO3: 460.3,  buildO0: 369.6,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.379, w1MibS: 725.3,  w2Ms: 3.823, w2MibS: 261.6, w3Ms: 0.547, w3MibS: 1828.8, gmMs: 1.423, rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1159.7, buildO0: 1130.1, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 2.305, w1MibS: 433.8, w2Ms: 4.702, w2MibS: 212.7, w3Ms: 0.951, w3MibS: 1051.5, gmMs: 2.176, rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 50.6, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 18.392, w1MibS: 54.4,  w2Ms: 99.597, w2MibS: 10.0, w3Ms: 21.508, w3MibS: 46.5, gmMs: 34.027, rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 604.5, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
     {
@@ -1253,33 +1253,34 @@
           body: "<code>(epoch &lt;&lt; 32) | dist</code> の 64-bit パック状態配列によりクエリごとの <code>O(V)</code> 配列クリアを不要化し、ピーク RSS は <strong>5.20 MiB</strong>（C++ 5.25 MiB と同等、Go 8.23 MiB 比 <strong>-37%</strong>・C#/JS の約 <strong>1/8</strong>）に収まります。コア SLOC も <strong>589 行</strong>（C 比 <strong>-9.1%</strong>・Go 602 行 / Zig 610 行以下）です。",
         },
         {
-          title: "単体バイナリサイズ（Rust 比 1/3.4・Go 比 1/17.8）とビルド速度",
-          body: "単体実行バイナリは <strong>138.1 KB</strong>（<code>--strip</code> 時 131.6 KB、<code>__text</code> 80.4 KB）と Rust（472.7 KB）の <strong>1/3.4</strong>・Zig（499.1 KB）の <strong>1/3.6</strong>・Go（2,456.1 KB）の <strong>1/17.8</strong> です。<code>-O3</code> ビルドは <strong>3.06 秒</strong>（Zig 7.74 秒の <strong>2.53×</strong> 高速）、<code>-O0</code> ビルドは <strong>1.09 秒</strong>（ウォーム約 32 ms）です。",
+          title: "単体バイナリサイズ（Rust 比 1/3.4・Go 比 1/17.8）とビルド速度（std・ランタイム warm）",
+          body: "単体実行バイナリは <strong>138.1 KB</strong>（<code>--strip</code> 時 131.6 KB、<code>__text</code> 80.4 KB）と Rust（472.7 KB）の <strong>1/3.4</strong>・Zig（499.1 KB）の <strong>1/3.6</strong>・Go（2,456.1 KB）の <strong>1/17.8</strong> です。<code>std・ランタイム warm</code> 条件でのビルド時間は <code>-O3</code> <strong>811.4 ms</strong>・<code>-O0</code> <strong>293.5 ms</strong>（ウォーム約 32 ms、PX05 ハーネス条件是正による再計測値でありコンパイラ高速化ではありません）です。",
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 0.816, w1MibS: 1225.5, w2Ms: 4.160, w2MibS: 3846.2, w3Ms: 5.469, w3MibS: 11702.3, gmMs: 2.648, rssA: 5.20, rssB: 5.78, coreSloc: 589, totalSloc: 733, buildO3: 3059.7, buildO0: 1086.4, buildNote: "ウォーム ~32 ms", binKB: 138.1, stripKB: 131.6, textKB: 80.4, kind: "executable" },
-        { id: "c",       w1Ms: 0.752, w1MibS: 1329.8, w2Ms: 3.895, w2MibS: 4107.8, w3Ms: 5.182, w3MibS: 12350.4, gmMs: 2.476, rssA: 4.69, rssB: 4.94, coreSloc: 648, totalSloc: 807, buildO3: 261.6,  buildO0: 154.7,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
-        { id: "cpp",     w1Ms: 0.726, w1MibS: 1376.9, w2Ms: 3.909, w2MibS: 4093.1, w3Ms: 5.318, w3MibS: 12034.6, gmMs: 2.472, rssA: 5.25, rssB: 5.27, coreSloc: 541, totalSloc: 676, buildO3: 1331.4, buildO0: 1128.3, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
-        { id: "rust",    w1Ms: 0.846, w1MibS: 1182.7, w2Ms: 4.058, w2MibS: 3942.8, w3Ms: 5.419, w3MibS: 11810.3, gmMs: 2.649, rssA: 4.88, rssB: 5.11, coreSloc: 585, totalSloc: 709, buildO3: 2733.7, buildO0: 287.0,  buildNote: "forbid(unsafe_code)", binKB: 472.7, stripKB: 380.9, textKB: 245.7, kind: "executable" },
-        { id: "zig",     w1Ms: 1.108, w1MibS: 902.8,  w2Ms: 4.296, w2MibS: 3724.4, w3Ms: 5.989, w3MibS: 10686.3, gmMs: 3.055, rssA: 5.78, rssB: 5.77, coreSloc: 610, totalSloc: 780, buildO3: 7736.9, buildO0: 1812.9, buildNote: "ReleaseSafe", binKB: 499.1, stripKB: 250.0, textKB: 297.2, kind: "executable" },
-        { id: "go",      w1Ms: 1.131, w1MibS: 883.9,  w2Ms: 8.733, w2MibS: 1832.1, w3Ms: 10.040, w3MibS: 6374.5, gmMs: 4.629, rssA: 8.23, rssB: 8.20, coreSloc: 602, totalSloc: 773, buildO3: 382.2,  buildO0: 350.7,  buildNote: "go build", binKB: 2456.1, stripKB: 1599.2, textKB: 649.7, kind: "executable" },
-        { id: "csharp",  w1Ms: 1.101, w1MibS: 908.5,  w2Ms: 8.055, w2MibS: 1986.3, w3Ms: 9.383, w3MibS: 6820.8,  gmMs: 4.365, rssA: 43.19, rssB: 43.72, coreSloc: 571, totalSloc: 708, buildO3: 984.4,  buildO0: 1002.7, buildNote: "dotnet build -c Release", binKB: 15.0, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 1.963, w1MibS: 509.5, w2Ms: 10.991, w2MibS: 1455.7, w3Ms: 14.032, w3MibS: 4561.0, gmMs: 6.714, rssA: 38.70, rssB: 41.27, coreSloc: 522, totalSloc: 637, buildO3: 43.3, buildO0: 0, buildNote: "node --check", binKB: 17.8, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 21.684, w1MibS: 46.1,  w2Ms: 94.807, w2MibS: 168.8,  w3Ms: 146.742, w3MibS: 436.1, gmMs: 67.068, rssA: 27.52, rssB: 27.38, coreSloc: 300, totalSloc: 406, buildO3: 463.3, buildO0: 0, buildNote: "py_compile", binKB: 12.8, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 0.816, w1MibS: 1225.5, w2Ms: 4.160, w2MibS: 3846.2, w3Ms: 5.469, w3MibS: 11702.3, gmMs: 2.648, rssA: 5.20, rssB: 5.78, coreSloc: 589, totalSloc: 733, buildO3: 811.4,  buildO0: 293.5,  buildNote: "std・ランタイム warm / ウォーム ~32 ms", binKB: 138.1, stripKB: 131.6, textKB: 80.4, kind: "executable" },
+        { id: "c",       w1Ms: 0.752, w1MibS: 1329.8, w2Ms: 3.895, w2MibS: 4107.8, w3Ms: 5.182, w3MibS: 12350.4, gmMs: 2.476, rssA: 4.69, rssB: 4.94, coreSloc: 648, totalSloc: 807, buildO3: 275.4,  buildO0: 139.6,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.726, w1MibS: 1376.9, w2Ms: 3.909, w2MibS: 4093.1, w3Ms: 5.318, w3MibS: 12034.6, gmMs: 2.472, rssA: 5.25, rssB: 5.27, coreSloc: 541, totalSloc: 676, buildO3: 1259.3, buildO0: 1072.3, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
+        { id: "rust",    w1Ms: 0.846, w1MibS: 1182.7, w2Ms: 4.058, w2MibS: 3942.8, w3Ms: 5.419, w3MibS: 11810.3, gmMs: 2.649, rssA: 4.88, rssB: 5.11, coreSloc: 585, totalSloc: 709, buildO3: 2789.2, buildO0: 287.2,  buildNote: "forbid(unsafe_code)", binKB: 472.7, stripKB: 380.9, textKB: 245.7, kind: "executable" },
+        { id: "zig",     w1Ms: 1.108, w1MibS: 902.8,  w2Ms: 4.296, w2MibS: 3724.4, w3Ms: 5.989, w3MibS: 10686.3, gmMs: 3.055, rssA: 5.78, rssB: 5.77, coreSloc: 610, totalSloc: 780, buildO3: 7712.0, buildO0: 1818.9, buildNote: "ReleaseSafe", binKB: 499.1, stripKB: 250.0, textKB: 297.2, kind: "executable" },
+        { id: "go",      w1Ms: 1.131, w1MibS: 883.9,  w2Ms: 8.733, w2MibS: 1832.1, w3Ms: 10.040, w3MibS: 6374.5, gmMs: 4.629, rssA: 8.23, rssB: 8.20, coreSloc: 602, totalSloc: 773, buildO3: 334.3,  buildO0: 324.9,  buildNote: "go build", binKB: 2456.1, stripKB: 1599.2, textKB: 649.7, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.101, w1MibS: 908.5,  w2Ms: 8.055, w2MibS: 1986.3, w3Ms: 9.383, w3MibS: 6820.8,  gmMs: 4.365, rssA: 43.19, rssB: 43.72, coreSloc: 571, totalSloc: 708, buildO3: 993.6,  buildO0: 1031.5, buildNote: "dotnet build -c Release", binKB: 15.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 1.963, w1MibS: 509.5, w2Ms: 10.991, w2MibS: 1455.7, w3Ms: 14.032, w3MibS: 4561.0, gmMs: 6.714, rssA: 38.70, rssB: 41.27, coreSloc: 522, totalSloc: 637, buildO3: 46.2, buildO0: 0, buildNote: "node --check", binKB: 17.8, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 21.684, w1MibS: 46.1,  w2Ms: 94.807, w2MibS: 168.8,  w3Ms: 146.742, w3MibS: 436.1, gmMs: 67.068, rssA: 27.52, rssB: 27.38, coreSloc: 300, totalSloc: 406, buildO3: 510.5, buildO0: 0, buildNote: "py_compile", binKB: 12.8, stripKB: null, textKB: null, kind: "script" },
       ],
     },
   ];
 
-  // Multi-language build dataset (20 modules identical logic)
+  // Multi-language build dataset (20 modules identical logic, PX05 2026-12-15)
   const BUILD_DATA = [
-    { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", cold_o0: 325.9, cold_o3: 932.8, warm: 20.8, edit_body: 267.8, edit_api: 274.5, rss: 56.0 },
-    { id: "c", label: "C (make -j10 + Clang)", color: "var(--c-c)", cold_o0: 309.0, cold_o3: 351.5, warm: 34.5, edit_body: 187.2, edit_api: 188.4, rss: 37.5 },
-    { id: "go_std", label: "Go 1.27 (標準 std キャッシュ済)", color: "var(--c-go)", cold_o0: 616.9, cold_o3: 605.4, warm: 294.0, edit_body: 501.8, edit_api: 514.3, rss: 63.3 },
-    { id: "rust_single", label: "Rust (単一 crate)", color: "var(--c-rust)", cold_o0: 920.7, cold_o3: 805.2, warm: 42.5, edit_body: 519.7, edit_api: 558.2, rss: 156.2 },
-    { id: "cpp", label: "C++20 (make -j10 + Clang)", color: "var(--c-cpp)", cold_o0: 1301.0, cold_o3: 1422.0, warm: 33.1, edit_body: 533.2, edit_api: 552.1, rss: 92.7 },
-    { id: "rust_ws", label: "Rust (モジュール別 workspace)", color: "#fb923c", cold_o0: 1692.9, cold_o3: 1003.3, warm: 55.9, edit_body: 616.6, edit_api: 673.7, rss: 123.6 },
-    { id: "go_cold", label: "Go 1.27 (GOCACHE 空・std 再ビルド込)", color: "#0e7490", cold_o0: 6806.9, cold_o3: 11075.8, warm: 1501.7, edit_body: 1886.7, edit_api: 1684.7, rss: 218.4 },
+    { id: "tsuzuri_std_warm", label: "Tsuzuri (std・ランタイム warm)", cond: "build-std-warm / プロジェクトキャッシュなし", color: "var(--c-tsuzuri)", cold_o0: 254.3, cold_o3: 708.3, warm: 20.2, edit_body: 276.1, edit_api: 272.2, rss: 45.0 },
+    { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)", cond: "build-runtime-cold / 既定経路・空キャッシュ", color: "#6366f1", cold_o0: 698.9, cold_o3: 1449.6, warm: null, edit_body: null, edit_api: null, rss: 57.4 },
+    { id: "c", label: "C (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-c)", cold_o0: 532.4, cold_o3: 445.3, warm: 45.2, edit_body: 233.9, edit_api: 230.3, rss: 37.4 },
+    { id: "go_std", label: "Go 1.27 (標準 std キャッシュ済)", cond: "build-std-warm / std のみ GOCACHE", color: "var(--c-go)", cold_o0: 692.9, cold_o3: 772.2, warm: 270.2, edit_body: 516.1, edit_api: 553.6, rss: 64.1 },
+    { id: "rust_single", label: "Rust (単一 crate)", cond: "クリーンビルド (target/ 削除)", color: "var(--c-rust)", cold_o0: 1080.2, cold_o3: 901.5, warm: 40.5, edit_body: 575.5, edit_api: 556.9, rss: 156.2 },
+    { id: "cpp", label: "C++20 (make -j10 + Clang)", cond: "クリーンビルド (.o/.d/app 削除)", color: "var(--c-cpp)", cold_o0: 1937.1, cold_o3: 2108.6, warm: 51.6, edit_body: 649.0, edit_api: 640.8, rss: 92.7 },
+    { id: "rust_ws", label: "Rust (モジュール別 workspace)", cond: "クリーンビルド (target/ 削除)", color: "#fb923c", cold_o0: 2115.1, cold_o3: 1373.5, warm: 59.8, edit_body: 677.1, edit_api: 607.4, rss: 121.0 },
+    { id: "go_cold", label: "Go 1.27 (GOCACHE 完全コールド)", cond: "build / GOCACHE・app 削除", color: "#0e7490", cold_o0: 4133.6, cold_o3: 5671.5, warm: null, edit_body: null, edit_api: null, rss: 214.6 },
   ];
 
   const tooltip = document.getElementById("tooltip");
@@ -1481,28 +1482,30 @@
   function renderTradeoffScatter() {
     const isO3 = scatterBuildMode === "o3";
     const points = isO3 ? [
-      { id: "c",       label: "C (Clang)",       color: "var(--c-c)",       buildMs: 351.5,  speedIdx: 97.8, binKB: 33.4,   pos: "right",        note: "-O3 ビルド 351 ms / バイナリ 33.4 KB" },
-      { id: "go",      label: "Go (std済)",      color: "var(--c-go)",      buildMs: 605.4,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "go build 605 ms / バイナリ 2,430 KB" },
-      { id: "rust_s",  label: "Rust (単一crate)", color: "var(--c-rust)",   buildMs: 805.2,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O3 ビルド 805 ms / バイナリ 434.2 KB" },
-      { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", buildMs: 932.8,  speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "--no-cache -O3 ビルド 933 ms / バイナリ 34.8 KB / 最速級" },
-      { id: "rust_w",  label: "Rust (workspace)", color: "#fb923c",         buildMs: 1003.3, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-right", note: "-O3 ビルド 1,003 ms / バイナリ 434.2 KB" },
-      { id: "cpp",     label: "C++20 (Clang)",   color: "var(--c-cpp)",     buildMs: 1422.0, speedIdx: 99.0, binKB: 68.0,   pos: "right",        note: "-O3 ビルド 1,422 ms / バイナリ 68.0 KB" },
+      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 445.3,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O3 ビルド 445.3 ms / バイナリ 33.4 KB" },
+      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 708.3,  speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "std・ランタイム warm -O3 ビルド 708.3 ms / バイナリ 34.8 KB" },
+      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 772.2,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O3 772.2 ms (GOCACHE 完全コールド 5,671.5 ms) / バイナリ 2,430 KB" },
+      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 901.5,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O3 ビルド 901.5 ms / バイナリ 434.2 KB" },
+      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 1373.5, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-right", note: "-O3 ビルド 1,373.5 ms / バイナリ 434.2 KB" },
+      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 1449.6, speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "完全コールド -O3 ビルド 1,449.6 ms / バイナリ 34.8 KB" },
+      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 2108.6, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O3 ビルド 2,108.6 ms / バイナリ 68.0 KB" },
     ] : [
-      { id: "c",       label: "C (Clang)",       color: "var(--c-c)",       buildMs: 309.0,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O0 ビルド 309 ms / バイナリ 33.4 KB" },
-      { id: "tsuzuri", label: "Tsuzuri (--no-cache)", color: "var(--c-tsuzuri)", buildMs: 325.9,  speedIdx: 99.6, binKB: 34.8,   pos: "right",        note: "--no-cache -O0 ビルド 326 ms (C 同等・Go 比 1.9× 高速) / バイナリ 34.8 KB" },
-      { id: "go",      label: "Go (std済)",      color: "var(--c-go)",      buildMs: 616.9,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "-O0 (-N -l) 617 ms (GOCACHE 空時は 6,807 ms) / バイナリ 2,430 KB" },
-      { id: "rust_s",  label: "Rust (単一crate)", color: "var(--c-rust)",   buildMs: 920.7,  speedIdx: 96.4, binKB: 434.2,  pos: "bottom",       note: "-O0 ビルド 921 ms / バイナリ 434.2 KB" },
-      { id: "cpp",     label: "C++20 (Clang)",   color: "var(--c-cpp)",     buildMs: 1301.0, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O0 ビルド 1,301 ms (ヘッダ解析コスト大)" },
-      { id: "rust_w",  label: "Rust (workspace)", color: "#fb923c",         buildMs: 1692.9, speedIdx: 96.4, binKB: 434.2,  pos: "bottom",       note: "-O0 ビルド 1,693 ms / バイナリ 434.2 KB" },
+      { id: "tsuzuri",      label: "Tsuzuri (std・ランタイム warm)", color: "var(--c-tsuzuri)", buildMs: 254.3,  speedIdx: 99.6, binKB: 34.8,   pos: "right",        note: "std・ランタイム warm -O0 ビルド 254.3 ms / バイナリ 34.8 KB" },
+      { id: "c",            label: "C (Clang)",                      color: "var(--c-c)",       buildMs: 532.4,  speedIdx: 97.8, binKB: 33.4,   pos: "bottom",       note: "-O0 ビルド 532.4 ms / バイナリ 33.4 KB" },
+      { id: "go",           label: "Go (std済)",                     color: "var(--c-go)",      buildMs: 692.9,  speedIdx: 85.0, binKB: 2429.7, pos: "right",        note: "std キャッシュ済 -O0 (-N -l) 692.9 ms (GOCACHE 完全コールド 4,133.6 ms) / バイナリ 2,430 KB" },
+      { id: "tsuzuri_cold", label: "Tsuzuri (完全コールド)",         color: "#6366f1",          buildMs: 698.9,  speedIdx: 99.6, binKB: 34.8,   pos: "top",          note: "完全コールド -O0 ビルド 698.9 ms / バイナリ 34.8 KB" },
+      { id: "rust_s",       label: "Rust (単一crate)",               color: "var(--c-rust)",    buildMs: 1080.2, speedIdx: 96.4, binKB: 434.2,  pos: "bottom",       note: "-O0 ビルド 1,080.2 ms / バイナリ 434.2 KB" },
+      { id: "cpp",          label: "C++20 (Clang)",                  color: "var(--c-cpp)",     buildMs: 1937.1, speedIdx: 99.0, binKB: 68.0,   pos: "left",         note: "-O0 ビルド 1,937.1 ms (ヘッダ解析コスト含む)" },
+      { id: "rust_w",       label: "Rust (workspace)",               color: "#fb923c",          buildMs: 2115.1, speedIdx: 96.4, binKB: 434.2,  pos: "bottom-left",  note: "-O0 ビルド 2,115.1 ms / バイナリ 434.2 KB" },
     ];
     const W = 510, H = 315, padL = 66, padR = 30, padT = 24, padB = 48;
-    const minX = Math.log10(260), maxX = Math.log10(2400);
+    const minX = Math.log10(210), maxX = Math.log10(2600);
     const minY = 81, maxY = 101.5;
     const xOf = ms => padL + ((Math.log10(ms) - minX) / (maxX - minX)) * (W - padL - padR);
     const yOf = s => padT + ((maxY - s) / (maxY - minY)) * (H - padT - padB);
 
     let grid = "";
-    for (const tick of [350, 500, 800, 1300, 2200]) {
+    for (const tick of [250, 400, 700, 1200, 2200]) {
       const x = xOf(tick);
       grid += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)" stroke-width="1"/>`;
       grid += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${tick} ms</text>`;
@@ -2005,7 +2008,7 @@
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} KB</text>`;
       }
-      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コールド -O3 ビルド時間 (ms・対数・左ほど高速)</text>`;
+      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">-O3 ビルド時間 (ms・対数・Tsuzuri は std・ランタイム warm、他言語はプロジェクトキャッシュなし)</text>`;
       svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">単体実行バイナリサイズ (KB・対数・下ほどコンパクト)</text>`;
 
       pts = nativeRows.map(r => ({
@@ -2096,8 +2099,8 @@
         fmt: r => `${r.coreSloc} / ${r.totalSloc} 行`,
       },
       build: {
-        title: "9言語ランキング：リリースビルド / 事前コンパイル時間 (ms・小さいほど高速)",
-        sub: "ネイティブ言語はコールド -O3 / -O0 ビルド、JS/Python は構文検査・バイトコード変換時間",
+        title: "9言語比較：リリースビルド / 事前コンパイル時間 (ms・小さいほど高速)",
+        sub: "Tsuzuri は std・ランタイム warm（プロジェクトキャッシュなし）、他ネイティブ言語はプロジェクトキャッシュなし、JS/Python は構文検査・バイトコード変換時間",
         higherBetter: false, logScale: true,
         valOf: r => r.buildO3,
         fmt: r => `${r.buildO3.toFixed(0)} ms (-O0: ${r.buildO0.toFixed(0)} ms)`,
@@ -2268,35 +2271,30 @@
   function renderBuildChart() {
     const key = document.getElementById("buildScenarioSelect").value;
     const unit = key === "rss" ? "MiB" : "ms";
-    const maxV = Math.max(...BUILD_DATA.map(d => d[key]));
-    const minV = Math.min(...BUILD_DATA.map(d => d[key]));
+    const rows = BUILD_DATA.filter(d => d[key] !== null && d[key] !== undefined);
+    const maxV = Math.max(...rows.map(d => d[key]));
+    const minV = Math.min(...rows.map(d => d[key]));
     const minLog = Math.log10(Math.max(1e-3, minV));
     const maxLog = Math.max(minLog + 0.05, Math.log10(maxV));
 
-    document.getElementById("buildChartArea").innerHTML = BUILD_DATA.map(d => {
+    document.getElementById("buildChartArea").innerHTML = rows.map(d => {
       const v = d[key];
-      const best = Math.abs(v - minV) < 1e-6;
       const pct = 12 + ((Math.log10(Math.max(1e-3, v)) - minLog) / (maxLog - minLog)) * 88;
-      const ratioVsTz = v / BUILD_DATA[0][key];
-      const sub = d.id === "tsuzuri"
-        ? "基準 (1.00×)"
-        : ratioVsTz > 1
-          ? `Tsuzuri が ${ratioVsTz.toFixed(2)}× 高速/省資源`
-          : `${(1 / ratioVsTz).toFixed(2)}×`;
+      const isTz = d.id.startsWith("tsuzuri");
       return `
         <div class="mcard">
           <div class="mcard-title">
             <div style="display:flex;align-items:center;gap:7px;">
               <span class="swatch" style="background:${d.color}"></span>
-              <strong style="color:${d.id === "tsuzuri" ? "var(--c-tsuzuri)" : "var(--text)"}">${d.label}</strong>
+              <strong style="color:${isTz ? "var(--c-tsuzuri)" : "var(--text)"}">${d.label}</strong>
             </div>
-            <span>${sub}</span>
+            <span>${d.cond}</span>
           </div>
           <div class="lang-bar-row" style="grid-template-columns: 1fr 100px;">
             <div class="lang-bar-track" style="height:16px;">
               <div class="lang-bar-fill" style="width:${pct}%;background:${d.color};"></div>
             </div>
-            <div class="lang-bar-val ${best ? "fastest" : ""}">${v.toFixed(1)} ${unit}</div>
+            <div class="lang-bar-val">${v.toFixed(1)} ${unit}</div>
           </div>
         </div>
       `;

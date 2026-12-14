@@ -13,13 +13,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { captureRun, makeRecord, measureProcess, summarize, writeRecords } from "../metrics.mjs";
 import { artifactSections } from "../size.mjs";
+import { checkStdCacheBuild, copyStdCache, primeStdCache } from "../tsuzuri-cache.mjs";
 import { DEFAULT_CORPUS_BYTES, QUICK_CORPUS_BYTES, boundaryCases, crc32, generateCanonicalDeflate, generateCorpus } from "./corpus.mjs";
 import {
   DEFAULT_DIJKSTRA_CORPUS_BYTES,
@@ -282,16 +283,30 @@ function trySections(file, objdumpTool) {
   }
 }
 
-function prepareSharedCaches(tools, languages, cpu, workDir) {
+function prepareSharedCaches(tools, suites, languages, cpu, workDir) {
   const caches = { tzStdBase: null, zigGlobal: null, goStd: null };
   if (languages.includes("tsuzuri") && tools.tsuzuri) {
     const stdBaseCache = join(workDir, "tz-std-base");
-    runChecked(tools.tsuzuri.program, ["build", join(root, "examples/io"), "-O3", "--cpu", cpu, "--no-kg", "-o", join(workDir, `tz-hello-o3${exeSuffix}`)], {
-      env: { ...process.env, TSUZURI_CACHE_DIR: stdBaseCache },
-    });
-    runChecked(tools.tsuzuri.program, ["build", join(root, "examples/io"), "-O0", "--cpu", cpu, "--no-kg", "-o", join(workDir, `tz-hello-o0${exeSuffix}`)], {
-      env: { ...process.env, TSUZURI_CACHE_DIR: stdBaseCache },
-    });
+    const primeWork = join(workDir, "tz-prime-work");
+    mkdirSync(primeWork, { recursive: true });
+    try {
+      for (const suiteName of suites) {
+        const projectDir = join(SUITE_SOURCES[suiteName].dir, "tsuzuri");
+        for (const opt of ["O3", "O0"]) {
+          primeStdCache({
+            compiler: tools.tsuzuri.program,
+            base: stdBaseCache,
+            project: projectDir,
+            args: [`-${opt}`, "--cpu", cpu, "--no-kg"],
+            env: process.env,
+            work: primeWork,
+            cwd: root,
+          });
+        }
+      }
+    } finally {
+      rmSync(primeWork, { recursive: true, force: true });
+    }
     caches.tzStdBase = stdBaseCache;
   }
   if (languages.includes("zig") && tools.zig) {
@@ -327,40 +342,49 @@ function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
     const outStrip = join(suiteWork, `${suiteName}-tsuzuri-strip${exeSuffix}`);
     const outO0 = join(suiteWork, `${suiteName}-tsuzuri-O0${exeSuffix}`);
     const warmCache = join(suiteWork, "tz-warm-cache");
-    const makeColdProjectCache = (tag) => {
+    const makeStdWarmCache = (tag) => {
       const dst = join(suiteWork, `tz-cold-${tag}`);
-      mkdirSync(dst, { recursive: true });
-      for (const sub of ["runtime", "tools", "frontend"]) {
-        if (existsSync(join(sharedCaches.tzStdBase, sub))) cpSync(join(sharedCaches.tzStdBase, sub), join(dst, sub), { recursive: true });
-      }
-      return dst;
+      const snapshot = copyStdCache(sharedCaches.tzStdBase, dst);
+      return { dst, snapshot };
     };
     return {
       kind: "native",
       version: tools.tsuzuri.version,
-      buildO3: (i) => ({
-        cmd: tools.tsuzuri.program,
-        args: ["build", dir, "-O3", "--cpu", cpu, "--no-kg", "-o", outO3],
-        env: { ...process.env, TSUZURI_CACHE_DIR: makeColdProjectCache(`o3-${i}`) },
-        out: outO3,
-      }),
-      buildO0: (i) => ({
-        cmd: tools.tsuzuri.program,
-        args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", outO0],
-        env: { ...process.env, TSUZURI_CACHE_DIR: makeColdProjectCache(`o0-${i}`) },
-        out: outO0,
-      }),
+      buildO3: (i) => {
+        const { dst, snapshot } = makeStdWarmCache(`o3-${i}`);
+        return {
+          cmd: tools.tsuzuri.program,
+          args: ["build", dir, "-O3", "--cpu", cpu, "--no-kg", "-o", outO3],
+          env: { ...process.env, TSUZURI_CACHE_DIR: dst },
+          out: outO3,
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O3 (${i})` }),
+        };
+      },
+      buildO0: (i) => {
+        const { dst, snapshot } = makeStdWarmCache(`o0-${i}`);
+        return {
+          cmd: tools.tsuzuri.program,
+          args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", outO0],
+          env: { ...process.env, TSUZURI_CACHE_DIR: dst },
+          out: outO0,
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O0 (${i})` }),
+        };
+      },
       buildWarm: () => ({
         cmd: tools.tsuzuri.program,
         args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", join(suiteWork, `${suiteName}-tsuzuri-warm${exeSuffix}`)],
         env: { ...process.env, TSUZURI_CACHE_DIR: warmCache },
       }),
-      buildStripped: () => ({
-        cmd: tools.tsuzuri.program,
-        args: ["build", dir, "-O3", "--cpu", cpu, "--strip", "--no-kg", "-o", outStrip],
-        env: { ...process.env, TSUZURI_CACHE_DIR: makeColdProjectCache("strip") },
-        out: outStrip,
-      }),
+      buildStripped: () => {
+        const { dst, snapshot } = makeStdWarmCache("strip");
+        return {
+          cmd: tools.tsuzuri.program,
+          args: ["build", dir, "-O3", "--cpu", cpu, "--strip", "--no-kg", "-o", outStrip],
+          env: { ...process.env, TSUZURI_CACHE_DIR: dst },
+          out: outStrip,
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O3 --strip` }),
+        };
+      },
       execCmd: outO3,
       execPrefix: [],
       execEnv: process.env,
@@ -583,17 +607,21 @@ function measureBuildRuns(builderFn, runs, quick) {
   const startIdx = quick ? 0 : -1;
   for (let i = startIdx; i < runs; i++) {
     const step = builderFn(i < 0 ? "warmup" : i);
+    let stderr = "";
     if (["darwin", "linux"].includes(platform())) {
       const m = measureProcess(step.cmd, step.args, { cwd: root, env: step.env, runs: 1, warmups: 0 });
+      stderr = m.stderr[0] ?? "";
       if (i >= 0) {
         wallMs.push(m.wall_ms[0]);
         rssBytes.push(m.peak_rss_bytes[0]);
       }
     } else {
       const t0 = process.hrtime.bigint();
-      runChecked(step.cmd, step.args, { env: step.env });
+      const child = runChecked(step.cmd, step.args, { env: step.env });
+      stderr = child.stderr ?? "";
       if (i >= 0) wallMs.push(Number(process.hrtime.bigint() - t0) / 1e6);
     }
+    if (step.afterBuild) step.afterBuild(stderr);
     lastOut = step.out;
   }
   return {
@@ -617,7 +645,8 @@ function measureCommonBuildAndSize(spec, slocEntry, options, tools) {
   let strippedBytes = null;
   if (spec.buildStripped) {
     const sStep = spec.buildStripped();
-    runChecked(sStep.cmd, sStep.args, { env: sStep.env });
+    const child = runChecked(sStep.cmd, sStep.args, { env: sStep.env });
+    if (sStep.afterBuild) sStep.afterBuild(child.stderr ?? "");
     strippedBytes = statSync(sStep.out).size;
   }
   const executableBytes = spec.kind === "native" && releaseBuild.output ? statSync(releaseBuild.output).size : null;
@@ -1220,7 +1249,7 @@ export function runAlgorithmBenchmark(options) {
   const metricRecords = [];
 
   try {
-    const sharedCaches = prepareSharedCaches(tools, options.languages, options.cpu, workDir);
+    const sharedCaches = prepareSharedCaches(tools, options.suites, options.languages, options.cpu, workDir);
     const suites = {};
     if (options.suites.includes("deflate")) {
       suites.deflate = runDeflateSuite(options, tools, workDir, sharedCaches, context, metricRecords);

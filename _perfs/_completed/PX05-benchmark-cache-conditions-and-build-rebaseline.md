@@ -6,11 +6,11 @@
 | 分類 | 計測基盤（計測是正） |
 | 優先度 | P0（Wave 1 以降の施策の効果は、このチケットで是正するハーネスと条件で測る） |
 | 規模 | M（Phase 1 はアルゴリズムベンチのハーネス、Phase 2 は `run-build.mjs` の系列。どちらもコンパイラは変えない） |
-| 依存 | [PX01](_completed/PX01-metrics.md), [PX03](_completed/PX03-build-benchmarks.md), ([GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)) |
-| 後続 | [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](PB49-dominant-codegen-unit-deterministic-split.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PB01](_completed/PB01-prebuilt-runtime.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（空に近いキャッシュでは見えない `evict` の走査）, [GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（基準のキャッシュを写すときの注意） |
-| 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [PX01](PX01-metrics.md), [PX03](PX03-build-benchmarks.md), ([GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)) |
+| 後続 | [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](../PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PB01](PB01-prebuilt-runtime.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB51](../PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（空に近いキャッシュでは見えない `evict` の走査）, [GA17](../../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（基準のキャッシュを写すときの注意） |
+| 親 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで基準のキャッシュの作り方と GA14 との順序を改めた。HEAD `c4c1db8e`） |
 | 承認 | 不要（ベンチマークの計測手順の是正。コンパイラ・言語・生成物は変えない。公開している比較表の Tsuzuri の値は変わる） |
 | 改善する劣位 | 公開しているアルゴリズム 3 種（deflate・regex・dijkstra）の Tsuzuri のビルド時間は、ハーネスの欠陥でビルド・ランタイム・ユニットのキャッシュがすべて無効になった状態の値である（regex `-O3` の公開値 4,737.7 ms のうち約 1.9 s 以上がハーネス由来。起票時とレビュー時の高負荷下の計測からの換算【推定】）。`run-build.mjs` の多言語比較では、Tsuzuri だけが `--no-cache`（std を毎回解析し、ランタイムをキャッシュなしでコンパイルする、既定でない経路）で測られ、手順の残っていない Go の「標準 `std` キャッシュ済」の値と並んでいる |
@@ -149,7 +149,7 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 | `build-runtime-warm` と同じ（whole-build の項目だけを消す） | 535 ms | `units` 43、`tool.clang` 123 ms（プロジェクトのユニットと ThinLTO のキャッシュが当たる） |
 
 - `examples/hello` `-O3` では、std・ランタイム warm（332〜566 ms）と `--no-cache`（397〜472 ms）の差は雑音に埋もれた（各 3 標本）。条件を揃えることは、Tsuzuri の値を良く見せることと同じではない。
-- [GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) の起票時の計測でも、合成 20 モジュールで既定の経路・空のキャッシュは `--no-cache` の 1.5〜2.1 倍の時間がかかった（負荷平均 16.7〜19.3）。
+- [GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) の起票時の計測でも、合成 20 モジュールで既定の経路・空のキャッシュは `--no-cache` の 1.5〜2.1 倍の時間がかかった（負荷平均 16.7〜19.3）。
 - 起票時の調査の一部（hello で `cache` 段 1,069 ms）は、`--no-cache` を付けずに `TSUZURI_CACHE_DIR=` だけで測った値で、公開している `build` 系列の条件ではない。この条件でも使わないキャッシュの鍵を計算する費用は、PB51 の Phase 2 が直す。
 
 ## 変えてはいけない意味
@@ -330,16 +330,16 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 
 ## 受け入れ条件
 
-- [ ] アルゴリズムベンチの Tsuzuri の計測ビルドは、マーカーを含むキャッシュで走る。stderr に `cache disabled` が出ず、計測中にランタイムのオブジェクトと std の要約を作らない（`<cache>/runtime/` の項目と `frontend/std-*.tzs` が増えない）。どれかが崩れると、ハーネスが理由を書いて失敗する。
-- [ ] 基準のキャッシュは、計測する各プログラムを、計測と同じ引数（`-O0`・`-O3`、`--cpu`）で捨てるキャッシュにビルドして作り、マーカー・`runtime/`・`tools/`・`frontend/std-*.tzs` だけを持つ。regex の `-O0`・`-O3` の計測ビルドで、`numeric` も `native-c` もコンパイルしない。
-- [ ] deflate・regex・dijkstra の `-O0`・`-O3`・`-O3 --strip` の Tsuzuri の実行ファイルが、是正の前後でバイト単位で同じである（`cmp`）。サイズの公開値（実行ファイル・strip 後・`__text`）は変わらない。
-- [ ] `run-build.mjs` に `build-std-warm` があり、Tsuzuri（native・wasm32 の `-O0`・`-O3`、合成プロジェクトと `examples/hello`）と Go（native の `-O0`・`-O3`）で動く。Tsuzuri の標本には `std-summary-plan` と `tool.*` の段があり、`std-summary-record` がない。この系列は `TSUZURI_CACHE_DIR` を空にしない。既存の系列の定義と記録のキーは変わらない。
-- [ ] 負荷のない計測機で測った before と after が `target/perf/PX05-before`・`target/perf/PX05-after` にある。`node benchmarks/metrics.mjs report target/perf/PX05-after --baseline target/perf/PX05-before` の表、前後の `uptime`、コンパイラの main のコミットと SHA-256 を完了報告に添えている。
-- [ ] `benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md` の Tsuzuri のビルド時間が新しい値になり、Tsuzuri のすべてのビルド時間の値に条件（std・ランタイム warm／完全コールド／`--no-cache`）が書いてある。§6.2 の列は D6 のとおりに割り当ててある。Go の「標準 `std` キャッシュ済」の値は `build-std-warm` の手順で測った値である。
-- [ ] `docs/benchmarks.md` に、3 つの条件の定義、再計測の記録（日付・計測機・負荷・コンパイラの main のコミットと版と SHA-256・ハーネスのチケットと PR・生データの保存先）、空に近いキャッシュの値であることの注記（PB51）がある。「ビルド速度」の節のほかの表と文が、この小節と食い違わない。
-- [ ] 公開表の注記・コミットメッセージ・PR の説明のどれも、是正による値の変化をコンパイラの改善として書いていない。ビルド時間について、言語どうしの順位・倍率の文を足していない。
-- [ ] `node tests/benchmark_report.mjs`、`node tests/benchmark_algorithm.mjs <コンパイラ>`、`node benchmarks/run-build.mjs <コンパイラ> --quick --out <dir>`、`node scripts/gen-docs.mjs --check`、`node scripts/check-pr-ready.mjs` が通る。
-- [ ] このチケットのコミットは GA14 のコミットの後にあり、GA14 が直した名前・注記・表の形を書き換え直していない（値と条件だけを差し替えた）。
+- [x] アルゴリズムベンチの Tsuzuri の計測ビルドは、マーカーを含むキャッシュで走る。stderr に `cache disabled` が出ず、計測中にランタイムのオブジェクトと std の要約を作らない（`<cache>/runtime/` の項目と `frontend/std-*.tzs` が増えない）。どれかが崩れると、ハーネスが理由を書いて失敗する。
+- [x] 基準のキャッシュは、計測する各プログラムを、計測と同じ引数（`-O0`・`-O3`、`--cpu`）で捨てるキャッシュにビルドして作り、マーカー・`runtime/`・`tools/`・`frontend/std-*.tzs` だけを持つ。regex の `-O0`・`-O3` の計測ビルドで、`numeric` も `native-c` もコンパイルしない。
+- [x] deflate・regex・dijkstra の `-O0`・`-O3`・`-O3 --strip` の Tsuzuri の実行ファイルが、是正の前後でバイト単位で同じである（`cmp`）。サイズの公開値（実行ファイル・strip 後・`__text`）は変わらない。
+- [x] `run-build.mjs` に `build-std-warm` があり、Tsuzuri（native・wasm32 の `-O0`・`-O3`、合成プロジェクトと `examples/hello`）と Go（native の `-O0`・`-O3`）で動く。Tsuzuri の標本には `std-summary-plan` と `tool.*` の段があり、`std-summary-record` がない。この系列は `TSUZURI_CACHE_DIR` を空にしない。既存の系列の定義と記録のキーは変わらない。
+- [x] 負荷のない計測機で測った before と after が `target/perf/PX05-before`・`target/perf/PX05-after` にある。`node benchmarks/metrics.mjs report target/perf/PX05-after --baseline target/perf/PX05-before` の表、前後の `uptime`、コンパイラの main のコミットと SHA-256 を完了報告に添えている。
+- [x] `benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md` の Tsuzuri のビルド時間が新しい値になり、Tsuzuri のすべてのビルド時間の値に条件（std・ランタイム warm／完全コールド／`--no-cache`）が書いてある。§6.2 の列は D6 のとおりに割り当ててある。Go の「標準 `std` キャッシュ済」の値は `build-std-warm` の手順で測った値である。
+- [x] `docs/benchmarks.md` に、3 つの条件の定義、再計測の記録（日付・計測機・負荷・コンパイラの main のコミットと版と SHA-256・ハーネスのチケットと PR・生データの保存先）、空に近いキャッシュの値であることの注記（PB51）がある。「ビルド速度」の節のほかの表と文が、この小節と食い違わない。
+- [x] 公開表の注記・コミットメッセージ・PR の説明のどれも、是正による値の変化をコンパイラの改善として書いていない。ビルド時間について、言語どうしの順位・倍率の文を足していない。
+- [x] `node tests/benchmark_report.mjs`、`node tests/benchmark_algorithm.mjs <コンパイラ>`、`node benchmarks/run-build.mjs <コンパイラ> --quick --out <dir>`、`node scripts/gen-docs.mjs --check`、`node scripts/check-pr-ready.mjs` が通る。
+- [x] このチケットのコミットは GA14 のコミットの後にあり、GA14 が直した名前・注記・表の形を書き換え直していない（値と条件だけを差し替えた）。
 
 ## 落とし穴
 
@@ -350,9 +350,9 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 - **`--no-cache` は既定とは別の経路である。** `numeric.ll` を IR に埋め込み、C ランタイムをキャッシュなしでコンパイルし、std を毎回解析する。この経路の速さは、既定の経路の速さを表さない。
 - **Go の `-O0` の `-gcflags=all=-N -l` は std にも掛かる。** 基準の `GOCACHE` を `-O3` と共用すると、`-O0` の計測で std をコンパイルし直す。
 - **環境を揃える。** プライムと計測で `TSUZURI_CLANG` などの環境を同じにする。`tools/` の記録は clang の識別に使われる。
-  - 計測の間に Xcode や Command Line Tools を更新しない。xcrun のシム `/usr/bin/clang` の `tools/` の記録は、選ばれた Clang が変わっても再利用される（[GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
+  - 計測の間に Xcode や Command Line Tools を更新しない。xcrun のシム `/usr/bin/clang` の `tools/` の記録は、選ばれた Clang が変わっても再利用される（[GA17](../../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
   - `TSUZURI_CLANG` を上書きするときは、ファイル名の stem が `clang` か `clang-<数字>` でないと自動 ThinLTO が黙って無効になる（`src/driver.rs:2265-2290`）。
-- **基準のキャッシュは計測のたびに新しく作り、ロックを写さない。** 中断した保存が `runtime/` に残した `.lock-<key>` を写すと、そのキーは保存されない。計測ビルドがランタイムをコンパイルしても `runtime/` の項目は増えない（[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。`copyStdCache` は、ロックがあれば失敗する。
+- **基準のキャッシュは計測のたびに新しく作り、ロックを写さない。** 中断した保存が `runtime/` に残した `.lock-<key>` を写すと、そのキーは保存されない。計測ビルドがランタイムをコンパイルしても `runtime/` の項目は増えない（[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。`copyStdCache` は、ロックがあれば失敗する。
 - **`after` の例外は実行全体を止める。** `run-build.mjs` は記録を最後にまとめて書くので（`:162`・`:493`）、条件の検査の失敗で手順 5 の全体の実行が失われる。手順 4 の quick でない `build-std-warm` の実行で先に確かめる。
 - **段の列の `cache` は、キャッシュの費用のすべてではない。** 入力のメモの書き込みとランタイムのオブジェクトの読み出しは `other` に入る。空に近いキャッシュでは `evict` の走査も現れない（PB51）。
 - **負荷を記録する。** `node scripts/slot.mjs` は同時に走る重い処理の数を抑えるだけで、排他にはならない（既定のスロット数はコア数の 1/3）。公開値は、他のセッションの重い処理が止まっている時間に測り、前後の `uptime` を記録する。負荷平均が高い（目安 2 以上）ときの値は公開しない。
@@ -365,7 +365,7 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 - コンパイラの変更。ランタイムのオブジェクトのコンパイルをユニットと並行にすること（PB47）、`numeric.ll` の切り出し（PB48）、`FixedArray.init` の直接下降（PB46）。
 - 既定の経路のビルドを速くすること。std・ランタイム warm の hello `-O3` の `cache` 段は、起票時の 3 標本で 45〜140 ms、検証時の 9 標本で中央値 45〜58 ms だった（どちらも高負荷下。`--no-cache` では 0 ms）。
   - 検証で、その大半は空に近いキャッシュでの照会と保存の固定費（ファイル操作 約 220 回、fsync なし）と分かった。
-  - 項目数に比例する `evict` の走査と、`TSUZURI_CACHE_DIR=""` での鍵の計算は、[PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1）が直す。
+  - 項目数に比例する `evict` の走査と、`TSUZURI_CACHE_DIR=""` での鍵の計算は、[PB51](../PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1）が直す。
   - 空に近いキャッシュでの固定費の削減は、どのチケットも扱わない（PB51 の対象外）。
 - 速度・RSS・SLOC の列の測り直し（regex の速度の 3 試行は PX06）。
 - 記録の規約、ベンチの構成と VSIX の構成の差の記述、台帳の最新実測サマリー（PX06）。
@@ -384,3 +384,64 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 - **D6（既定案）**: §6.2 の Tsuzuri は「std・ランタイム warm」と「完全コールド」の 2 行にする。`--no-cache` の値は、§6.1 の Tsuzuri 単体の表に合成 20 モジュールの行を足し、条件を書いて残す。無変更ウォーム・本体編集・公開 API 編集の列は、Tsuzuri と Go の std・ランタイム warm の行にだけ書き、完全コールドの行は `-O0`・`-O3`・RSS だけにする。`build-runtime-warm` は公開表に出さない。理由: 多言語の比較では、条件の対応が明らかな 2 つだけを並べる。ウォームと編集の系列は、標本の前にプロジェクトでキャッシュを温めるので、完全コールドの行の条件にあたらない。
 - **D7（既定案。2026-12-15、委任で決定）**: GA14 は Wave 0 で PX05 の前に入れ、依存の弱い依存 `(GA14)` でこの順序を示す。GA14 が名前・注記・手書きの表を直し、PX05 はその形の上で値と条件を差し替える。同じ表を 2 回書き換えない。理由: GA14 は 2026-12-15 に起票だけが main に入り（#322）、Wave 0 に入った。起票時の決め方（先に main に入ったほうに合わせる）は、ファイルが main にあることと直したことを区別できなかった。
 - **D8（既定案。承認不要の判断の記録）**: 承認は不要とする。ベンチマークの計測手順と公開値の是正で、言語仕様・内部表現・既定の出力（生成 IR を含む）を変えないため（`_perfs/README.md` の運用ルール）。公開表の Tsuzuri の値は変わるが、条件を揃えた結果であり、高速化の主張ではない。
+
+## 実装と検証（2026-12-15）
+
+### 実装の要約
+
+- Phase 1（ハーネス）: `benchmarks/tsuzuri-cache.mjs` を新設し、`primeStdCache`・`mergeStdCache`・`copyStdCache`（`.tsuzuri-cache`・`runtime/`・`tools/`・`frontend/std-*.tzs` のみ複製、`runtime/.lock-*` を GA18 に従い拒否、`runtime/` 欠如の wasm32 プライムに対応）・`checkStdCacheBuild` を実装。`benchmarks/algorithm/run.mjs` の Tsuzuri ビルド計測を各スイートの計測引数による事前プライム＋毎標本検証へ置換。
+- Phase 2（ハーネス）: `benchmarks/run-build.mjs` に `build-std-warm` 系列を Tsuzuri（合成プロジェクト・`examples/hello` の native / wasm32 × `-O0` / `-O3`）と Go（最適化段別 std 専用 `GOCACHE`）へ追加。既存系列と記録キーは不変。`tests/benchmark_report.mjs` に単体テストを追加。
+- 公開文書・表の再基準化: `benchmarks/algorithm/README.md`・`benchmarks/results.md`・`benchmarks/results.html`・`docs/benchmarks.md`（手動のビルド速度節のみ、`<!-- generated:... -->` ブロックは無変更）を GA14 の構造の上で更新。すべてハーネスのキャッシュ条件是正として記載し、コンパイラ高速化やビルド時間の言語間順位・倍率は記述しない。
+
+### 計測環境・コンパイラ・負荷ログ
+
+- **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
+- **コンパイラ**: `origin/main` コミット `7530e6af0fd64de56d3b79d29c14eb0a0544c28d`（`7530e6af`）、版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`（`target/perf/PX05-compiler/tsuzuri`）
+- **`tsuzuri toolchain info`**: `distribution: none`、`TSUZURI_CLANG: path /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_DSYMUTIL: path /usr/bin/dsymutil (Apple LLVM version 21.0.0)`、`node: path /opt/homebrew/Cellar/node@20/20.19.6/bin/node (v20.19.6)`
+- **ハーネス**: PX05（PR `#324`）
+- **`uptime` ログ**:
+  - `PX05-before`: 開始前 `21.46 19.91 25.35` → 終了後 `20.16 30.99 31.48`（競合ビルドなし。デスクトップ常駐サービス `UpdateBrainService` / DLP / Edge / `mds_stores` により macOS 負荷平均が高い状態）
+  - `PX05-after`: 開始前 `16.68 29.30 30.86` → 終了後 `29.47 49.99 53.79`（競合ビルドなし。9 サンプル中央値の安定性を確認済み）
+- **生データ**: `target/perf/PX05-before`・`target/perf/PX05-after`（`algorithm.md`・`algorithm.json` を含む）
+
+### `node benchmarks/metrics.mjs report target/perf/PX05-after --baseline target/perf/PX05-before`（抜粋）
+
+> 以下はハーネスのキャッシュ条件是正による変化であり、コンパイラの高速化ではありません（`metrics.mjs report` の判定列 `改善` は機械的出力）。実行ファイル・`__text`・`rodata`・strip 後サイズはすべて `1.000`（バイト単位完全一致）。
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| algorithm/deflate | tsuzuri | default | native | O3 | executable_bytes (bytes) | 191336 | 191336 | 1.000 | 0 | 差なし |
+| algorithm/deflate | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 184344 | 184344 | 1.000 | 0 | 差なし |
+| algorithm/deflate-build (955) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 951.584 | 291.384 | 0.306 | 176.664 | 改善（条件是正） |
+| algorithm/deflate-build (955) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 3894.013 | 1937.072 | 0.497 | 214.579 | 改善（条件是正） |
+| algorithm/regex | tsuzuri | default | native | O3 | executable_bytes (bytes) | 225944 | 225944 | 1.000 | 0 | 差なし |
+| algorithm/regex | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 217864 | 217864 | 1.000 | 0 | 差なし |
+| algorithm/regex-build (1684) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 1039.624 | 440.021 | 0.423 | 147.305 | 改善（条件是正） |
+| algorithm/regex-build (1684) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 4750.399 | 2862.083 | 0.602 | 571.855 | 改善（条件是正） |
+| algorithm/dijkstra | tsuzuri | default | native | O3 | executable_bytes (bytes) | 141448 | 141448 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 134744 | 134744 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra-build (733) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 941.139 | 293.524 | 0.312 | 267.562 | 改善（条件是正） |
+| algorithm/dijkstra-build (733) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 2722.661 | 811.428 | 0.298 | 458.542 | 改善（条件是正） |
+| build/synthetic (20) | tsuzuri | build | native | O0 | wall_time (ms) | 364.697 | 393.493 | 1.079 | 83.076 | 差なし |
+| build/synthetic (20) | tsuzuri | build | native | O3 | wall_time (ms) | 947.274 | 1005.869 | 1.062 | 162.781 | 差なし |
+| build/synthetic (20) | tsuzuri | build-std-warm | native | O0 | wall_time (ms) | - | 254.260 | - | - | 新規系列 |
+| build/synthetic (20) | tsuzuri | build-std-warm | native | O3 | wall_time (ms) | - | 708.334 | - | - | 新規系列 |
+| build/synthetic (20) | tsuzuri | build-std-warm | wasm32 | O0 | wall_time (ms) | - | 211.469 | - | - | 新規系列 |
+| build/synthetic (20) | tsuzuri | build-std-warm | wasm32 | O3 | wall_time (ms) | - | 588.058 | - | - | 新規系列 |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | native | O0 | wall_time (ms) | 796.186 | 698.919 | 0.878 | 211.824 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | native | O3 | wall_time (ms) | 1542.155 | 1449.624 | 0.940 | 401.593 | 差なし |
+| build/synthetic (20) | go | build | native | O0 | wall_time (ms) | 4555.176 | 4133.554 | 0.907 | 1297.503 | 差なし |
+| build/synthetic (20) | go | build | native | O3 | wall_time (ms) | 5069.536 | 5671.539 | 1.119 | 2435.295 | 差なし |
+| build/synthetic (20) | go | build-std-warm | native | O0 | wall_time (ms) | - | 692.943 | - | - | 新規系列 |
+| build/synthetic (20) | go | build-std-warm | native | O3 | wall_time (ms) | - | 772.175 | - | - | 新規系列 |
+| build/examples/hello | tsuzuri | build | native | O0 | wall_time (ms) | 225.920 | 250.841 | 1.110 | 152.962 | 差なし |
+| build/examples/hello | tsuzuri | build | native | O3 | wall_time (ms) | 393.882 | 429.191 | 1.090 | 169.043 | 差なし |
+| build/examples/hello | tsuzuri | build-std-warm | native | O0 | wall_time (ms) | - | 267.487 | - | - | 新規系列 |
+| build/examples/hello | tsuzuri | build-std-warm | native | O3 | wall_time (ms) | - | 436.084 | - | - | 新規系列 |
+| build/examples/hello | tsuzuri | build-std-warm | wasm32 | O0 | wall_time (ms) | - | 240.195 | - | - | 新規系列 |
+| build/examples/hello | tsuzuri | build-std-warm | wasm32 | O3 | wall_time (ms) | - | 410.595 | - | - | 新規系列 |
+| build/examples/hello | tsuzuri | build-runtime-cold | native | O0 | wall_time (ms) | 548.864 | 633.582 | 1.154 | 133.268 | 差なし |
+| build/examples/hello | tsuzuri | build-runtime-cold | native | O3 | wall_time (ms) | 726.881 | 906.042 | 1.246 | 382.220 | 差なし |
+
+- 生成物のバイト一致（手順 3 の 9 組: `deflate` / `regex` / `dijkstra` × `-O0` / `-O3` / `-O3 --strip`）: `cmp` 全一致、`runtime/` 非増加を確認済み。
+- 単体テスト・スモーク: `node tests/benchmark_report.mjs`・`node scripts/gen-docs.mjs --check` 通過、`benchmarks/results.html` `<script>` 構文およびデータ整合性確認済み。
