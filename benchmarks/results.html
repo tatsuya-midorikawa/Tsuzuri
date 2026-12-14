@@ -816,7 +816,7 @@
   <section class="section" id="sec-explorer">
     <div class="section-head">
       <div>
-        <h2 class="section-title">3. 全言語 横断バーチャート・エクスプローラ（全 51 ワークロード × 9 言語）</h2>
+        <h2 class="section-title">3. 全言語 横断バーチャート・エクスプローラ（全 54 ワークロード × 9 言語）</h2>
         <p class="section-desc">正規化スピード指数（最速実装 = 100%）・対数ウォールタイム・線形ウォールタイムを切り替えて全 9 言語を横並び比較できます。</p>
       </div>
     </div>
@@ -828,14 +828,14 @@
         <button class="pill" data-mode="linear" type="button">ウォールタイム (線形 ms)</button>
       </div>
       <div class="pill-group" id="expSuiteTabs">
-        <button class="pill active" data-suite="all" type="button">全 51 種目</button>
+        <button class="pill active" data-suite="all" type="button">全 54 種目</button>
         <button class="pill" data-suite="control" type="button">control (16)</button>
         <button class="pill" data-suite="cpp" type="button">cpp (12)</button>
         <button class="pill" data-suite="computations" type="button">computations (10)</button>
         <button class="pill" data-suite="apps" type="button">apps (10)</button>
-        <button class="pill" data-suite="algorithm" type="button">algorithm (3)</button>
+        <button class="pill" data-suite="algorithm" type="button">algorithm (6)</button>
       </div>
-      <input class="search-input" id="expSearch" type="search" placeholder="ワークロード検索 (例: deflate, utf, array)...">
+      <input class="search-input" id="expSearch" type="search" placeholder="ワークロード検索 (例: regex, deflate, utf, array)...">
     </div>
     <div class="controls" id="expLangChecks"></div>
 
@@ -874,7 +874,7 @@
     <div class="section-head">
       <div>
         <h2 class="section-title">5. アルゴリズム 9言語 × 5観点比較（<code>benchmarks/algorithm</code>）</h2>
-        <p class="section-desc">外部圧縮ライブラリ不使用・各言語の最適イディオムによる自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。</p>
+        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン等）不使用・各言語の最適イディオムによる自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。</p>
       </div>
       <div class="pill-group" id="algoSuiteTabs"></div>
     </div>
@@ -882,9 +882,9 @@
     <div class="controls">
       <div class="pill-group" id="algoMetricTabs">
         <button class="pill active" data-ametric="speed_gm" type="button">処理速度: 3種目幾何平均 (ms)</button>
-        <button class="pill" data-ametric="tput_fast" type="button">圧縮 Fast (MiB/s)</button>
-        <button class="pill" data-ametric="tput_default" type="button">圧縮 Default (MiB/s)</button>
-        <button class="pill" data-ametric="tput_inflate" type="button">展開 Inflate (MiB/s)</button>
+        <button class="pill" data-ametric="tput_w1" id="algoTabW1" type="button">圧縮 Fast (MiB/s)</button>
+        <button class="pill" data-ametric="tput_w2" id="algoTabW2" type="button">圧縮 Default (MiB/s)</button>
+        <button class="pill" data-ametric="tput_w3" id="algoTabW3" type="button">展開 Inflate (MiB/s)</button>
         <button class="pill" data-ametric="rss" type="button">メモリ: ピーク RSS (MiB)</button>
         <button class="pill" data-ametric="sloc" type="button">SLOC: コード行数</button>
         <button class="pill" data-ametric="build" type="button">ビルド速度: -O3 (ms)</button>
@@ -917,20 +917,7 @@
 
     <div class="algo-table-wrap" id="algoTableWrap"></div>
 
-    <div class="note-grid">
-      <div class="note-box">
-        <strong>処理速度 &amp; 安全性（<code>unsafe</code> ゼロで C / Rust 同等）</strong>
-        Tsuzuri は境界検査を維持したまま 3 種目幾何平均 <strong>2.60 ms</strong> を記録し、<code>#![forbid(unsafe_code)]</code> の Rust（2.58 ms）と同等、Zig <code>ReleaseSafe</code>（2.72 ms）・C#（3.23 ms）・Go（3.35 ms）・JS（5.32 ms）・Python（219.5 ms）を上回ります。特に <code>deflate_fast</code> は <strong>496.5 MiB/s</strong> で C（473.0 MiB/s）より高速です。
-      </div>
-      <div class="note-box">
-        <strong>記述簡潔性（SLOC）とメモリ効率の両立</strong>
-        <code>const def</code> 静的テーブル生成（D22）・スタック固定長配列 <code>[T; N]</code>（A45）・<code>Bytes.load_u64_le</code> / <code>copy_within_repeat</code>（D18/D24）により、Tsuzuri のコア SLOC は <strong>829 行</strong>（Python 832 行と同等、Rust 1,085 行比 <strong>-24%</strong>・Go 1,018 行比 <strong>-19%</strong>）、ピーク RSS も <strong>4.13 MiB</strong>（C# / JS の約 1/10〜1/14）です。
-      </div>
-      <div class="note-box">
-        <strong>バイナリサイズとビルド速度</strong>
-        単体実行ファイルは <strong>186.9 KB</strong>（<code>--strip</code> 時 180.0 KB）と Rust（488.8 KB）の <strong>1/2.6</strong>・Go（2,490.5 KB）の <strong>1/13.3</strong> に収まります。デバッグビルド <code>-O0</code> は <strong>0.93 秒</strong>（C++ 1.15 秒・Zig 1.71 秒より高速、ウォーム時約 21 ms）です。
-      </div>
-    </div>
+    <div class="note-grid" id="algoNotesGrid"></div>
   </section>
 
   <!-- 6. Multi-Language Build Speed & Binary Footprint -->
@@ -1009,7 +996,7 @@
   ];
   const LANG_MAP = Object.fromEntries(LANGS.map(l => [l.id, l]));
 
-  // All 51 cross-language runtime workloads (38 managed + 10 apps + 3 algorithm), latest 2026-12-14 medians (ms)
+  // All 54 cross-language runtime workloads (38 managed + 10 apps + 6 algorithm), latest 2026-12-14 medians (ms)
   const WORKLOADS = [
     // control (16)
     { suite: "control", name: "while_mix", size: "800,000", times: { tsuzuri: 1.271906, c: 1.269714, cpp: 1.279800, rust: 1.272875, go: 1.550274, csharp: 1.530364, javascript: 38.074105 } },
@@ -1067,10 +1054,13 @@
     { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 3.8010, c: 3.6335, cpp: 3.6244, rust: 3.7860, go: 4.4566, zig: 8.0057 }, rss: { tsuzuri: 14.72, c: 14.69, cpp: 14.70, rust: 14.77, go: 18.11, zig: 14.77 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、Go の 1.17×・Zig の 2.11× 高速" },
     { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.2573, c: 8.8810, cpp: 8.9188, rust: 8.9522, go: 9.3205, zig: 9.8225 }, rss: { tsuzuri: 1.75, c: 1.70, cpp: 1.72, rust: 1.78, go: 4.34, zig: 1.73 }, note: "厳密 IEEE 754 昇順 f64 行列反復（RSS は Go の約 1/2.5）" },
 
-    // algorithm (3) - benchmarks/algorithm/deflate (1 MiB mixed corpus, 9 languages)
+    // algorithm (6) - benchmarks/algorithm/{deflate,regex} (1 MiB mixed corpora, 9 languages)
     { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.014, c: 2.114, cpp: 2.005, rust: 1.876, zig: 2.321, go: 3.377, csharp: 2.954, javascript: 4.838, python: 215.895 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 高速圧縮 L1 相当（496.5 MiB/s、C/Zig/C#/Go/JS/Python より高速）" },
     { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.263, c: 8.837, cpp: 8.808, rust: 9.182, zig: 9.377, go: 11.256, csharp: 11.150, javascript: 14.559, python: 874.415 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、108.0 MiB/s・Rust と同速）" },
     { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.940, c: 0.835, cpp: 0.879, rust: 0.997, zig: 0.919, go: 0.991, csharp: 1.024, javascript: 2.135, python: 56.002 }, rss: { tsuzuri: 3.34, c: 2.89, cpp: 2.94, rust: 3.06, zig: 3.05, go: 5.52, csharp: 42.06, javascript: 57.56, python: 20.66 }, note: "RFC 1951 高速展開（1,063.8 MiB/s：Bytes.copy_within_repeat により Rust・Go・C# より高速）" },
+    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.386, c: 0.480, cpp: 0.426, rust: 0.685, zig: 0.787, go: 0.764, csharp: 1.379, javascript: 2.305, python: 18.392 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 複合リテラル走査（2,590.7 MiB/s：Simd.swizzle 2-byte Teddy + Lazy DFA で全 9 言語最速）" },
+    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 3.081, c: 3.871, cpp: 2.372, rust: 3.132, zig: 2.852, go: 3.759, csharp: 3.823, javascript: 4.702, python: 99.597 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 遅延DFA状態遷移（324.6 MiB/s、24,407 件一致：C・Rust・Go・C#・JS・Python より高速）" },
+    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.559, c: 0.527, cpp: 0.497, rust: 0.801, zig: 0.531, go: 0.546, csharp: 0.547, javascript: 0.951, python: 21.508 }, rss: { tsuzuri: 4.86, c: 2.98, cpp: 3.41, rust: 3.61, zig: 3.97, go: 6.16, csharp: 43.25, javascript: 38.56, python: 22.39 }, note: "正規表現 6グループ捕捉抽出（1,788.9 MiB/s：OnePass DFA により Rust の 1.43×・JS の 1.70× 高速）" },
   ];
 
   // Multi-language 5-dimension algorithm benchmark suites (benchmarks/algorithm/*)
@@ -1079,16 +1069,122 @@
       id: "deflate",
       label: "deflate (RFC 1951 Raw DEFLATE · 1 MiB)",
       corpusBytes: 1048576,
+      w1Tab: "圧縮 Fast (MiB/s)",
+      w2Tab: "圧縮 Default (MiB/s)",
+      w3Tab: "展開 Inflate (MiB/s)",
+      w1Col: "Fast 圧縮 (MiB/s)",
+      w2Col: "Default 圧縮 (MiB/s)",
+      w3Col: "Inflate 展開 (MiB/s)",
+      w1Short: "Fast",
+      w2Short: "Default",
+      w3Short: "Inflate",
+      rssCol: "ピーク RSS (圧縮/展開)",
+      rssAxisLabel: "圧縮時ピーク RSS (MiB・左ほど省メモリ)",
+      rssTipA: "圧縮",
+      rssTipB: "展開",
+      gmSub: "deflate_fast・deflate_default・inflate の幾何平均（Python は 219.5 ms）",
+      w1Title: "9言語ランキング：高速圧縮 deflate_fast スループット (MiB/s・大きいほど高速)",
+      w1Sub: "1 MiB 混合コーパス L1 相当（全言語 230,360 B に圧縮）",
+      w2Title: "9言語ランキング：標準圧縮 deflate_default スループット (MiB/s・大きいほど高速)",
+      w2Sub: "1 MiB 混合コーパス L6 相当・Lazy マッチング（全言語 204,610 B に圧縮）",
+      w3Title: "9言語ランキング：展開 inflate スループット (MiB/s・大きいほど高速)",
+      w3Sub: "カノニカル zlib -6 ストリーム (194,181 B → 1 MiB) 展開速度",
+      rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（圧縮時 / 展開時）",
+      scatter: {
+        slocMin: 720, slocMax: 1140, slocTicks: [750, 850, 950, 1050],
+        speedMin: 1.8, speedMax: 310, speedTicks: [2.5, 5, 15, 50, 200],
+        rssMin: 2.3, rssMax: 68, rssTicks: [3, 6, 15, 30, 60],
+        buildMin: 250, buildMax: 9800, buildTicks: [350, 1000, 3000, 7500],
+        binMin: 38, binMax: 3200, binTicks: [50, 150, 500, 2000],
+        posSloc: { javascript: [-10, -10, "end"], cpp: [-10, 4, "end"], tsuzuri: [-8, -13, "end"], c: [0, 17, "middle"], python: [12, 4, "start"], csharp: [0, -13, "middle"], zig: [10, 12, "start"], go: [10, 4, "start"], rust: [-10, -10, "end"] },
+        posRss: { c: [-10, 12, "end"], rust: [-6, -12, "end"], tsuzuri: [8, -13, "start"], cpp: [0, 18, "middle"], zig: [11, 5, "start"], go: [11, 4, "start"], python: [-11, 4, "end"], csharp: [-11, 10, "end"], javascript: [-11, -10, "end"] },
+        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, 4, "end"], tsuzuri: [0, -13, "middle"], zig: [-11, 4, "end"] },
+      },
+      notes: [
+        {
+          title: "処理速度 &amp; 安全性（<code>unsafe</code> ゼロで C / Rust 同等）",
+          body: "Tsuzuri は境界検査を維持したまま 3 種目幾何平均 <strong>2.60 ms</strong> を記録し、<code>#![forbid(unsafe_code)]</code> の Rust（2.58 ms）と同等、Zig <code>ReleaseSafe</code>（2.72 ms）・C#（3.23 ms）・Go（3.35 ms）・JS（5.32 ms）・Python（219.5 ms）を上回ります。特に <code>deflate_fast</code> は <strong>496.5 MiB/s</strong> で C（473.0 MiB/s）より高速です。",
+        },
+        {
+          title: "記述簡潔性（SLOC）とメモリ効率の両立",
+          body: "<code>const def</code> 静的テーブル生成（D22）・スタック固定長配列 <code>[T; N]</code>（A45）・<code>Bytes.load_u64_le</code> / <code>copy_within_repeat</code>（D18/D24）により、Tsuzuri のコア SLOC は <strong>829 行</strong>（Python 832 行と同等、Rust 1,085 行比 <strong>-24%</strong>・Go 1,018 行比 <strong>-19%</strong>）、ピーク RSS も <strong>4.13 MiB</strong>（C# / JS の約 1/10〜1/14）です。",
+        },
+        {
+          title: "バイナリサイズとビルド速度",
+          body: "単体実行ファイルは <strong>186.9 KB</strong>（<code>--strip</code> 時 180.0 KB）と Rust（488.8 KB）の <strong>1/2.6</strong>・Go（2,490.5 KB）の <strong>1/13.3</strong> に収まります。デバッグビルド <code>-O0</code> は <strong>0.93 秒</strong>（C++ 1.15 秒・Zig 1.71 秒より高速、ウォーム時約 21 ms）です。",
+        },
+      ],
       rows: [
-        { id: "tsuzuri", fastMs: 2.014, fastMibS: 496.5, defMs: 9.263, defMibS: 108.0, infMs: 0.940, infMibS: 1063.8, gmMs: 2.598, rssComp: 4.13, rssDec: 3.34, coreSloc: 829, totalSloc: 955, buildO3: 3913.3, buildO0: 929.1,  buildNote: "ウォーム ~21 ms", binKB: 186.9, stripKB: 180.0, textKB: 104.1, kind: "executable" },
-        { id: "c",       fastMs: 2.114, fastMibS: 473.0, defMs: 8.837, defMibS: 113.2, infMs: 0.835, infMibS: 1197.6, gmMs: 2.499, rssComp: 3.06, rssDec: 2.89, coreSloc: 836, totalSloc: 971, buildO3: 325.0,  buildO0: 127.2,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
-        { id: "cpp",     fastMs: 2.005, fastMibS: 498.9, defMs: 8.808, defMibS: 113.5, infMs: 0.879, infMibS: 1137.8, gmMs: 2.494, rssComp: 4.11, rssDec: 2.94, coreSloc: 795, totalSloc: 924, buildO3: 1415.2, buildO0: 1152.8, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
-        { id: "rust",    fastMs: 1.876, fastMibS: 533.1, defMs: 9.182, defMibS: 108.9, infMs: 0.997, infMibS: 1003.4, gmMs: 2.580, rssComp: 3.23, rssDec: 3.06, coreSloc: 1085, totalSloc: 1241, buildO3: 2789.3, buildO0: 303.1, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
-        { id: "zig",     fastMs: 2.321, fastMibS: 430.9, defMs: 9.377, defMibS: 106.6, infMs: 0.919, infMibS: 1087.7, gmMs: 2.715, rssComp: 4.22, rssDec: 3.05, coreSloc: 926, totalSloc: 1082, buildO3: 7361.3, buildO0: 1707.3, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
-        { id: "go",      fastMs: 3.377, fastMibS: 296.1, defMs: 11.256, defMibS: 88.8, infMs: 0.991, infMibS: 1009.4, gmMs: 3.352, rssComp: 5.88, rssDec: 5.52, coreSloc: 1018, totalSloc: 1177, buildO3: 347.4, buildO0: 326.1,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
-        { id: "csharp",  fastMs: 2.954, fastMibS: 338.6, defMs: 11.150, defMibS: 89.7, infMs: 1.024, infMibS: 976.8,  gmMs: 3.230, rssComp: 42.59, rssDec: 42.06, coreSloc: 891, totalSloc: 1006, buildO3: 974.9,  buildO0: 974.8,  buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", fastMs: 4.838, fastMibS: 206.7, defMs: 14.559, defMibS: 68.7, infMs: 2.135, infMibS: 468.3, gmMs: 5.318, rssComp: 59.56, rssDec: 57.56, coreSloc: 764, totalSloc: 866, buildO3: 47.9, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  fastMs: 215.895, fastMibS: 4.6, defMs: 874.415, defMibS: 1.1, infMs: 56.002, infMibS: 17.9, gmMs: 219.476, rssComp: 24.34, rssDec: 20.66, coreSloc: 832, totalSloc: 955, buildO3: 512.1, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 2.014, w1MibS: 496.5, w2Ms: 9.263, w2MibS: 108.0, w3Ms: 0.940, w3MibS: 1063.8, gmMs: 2.598, rssA: 4.13, rssB: 3.34, coreSloc: 829, totalSloc: 955, buildO3: 3913.3, buildO0: 929.1,  buildNote: "ウォーム ~21 ms", binKB: 186.9, stripKB: 180.0, textKB: 104.1, kind: "executable" },
+        { id: "c",       w1Ms: 2.114, w1MibS: 473.0, w2Ms: 8.837, w2MibS: 113.2, w3Ms: 0.835, w3MibS: 1197.6, gmMs: 2.499, rssA: 3.06, rssB: 2.89, coreSloc: 836, totalSloc: 971, buildO3: 325.0,  buildO0: 127.2,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
+        { id: "cpp",     w1Ms: 2.005, w1MibS: 498.9, w2Ms: 8.808, w2MibS: 113.5, w3Ms: 0.879, w3MibS: 1137.8, gmMs: 2.494, rssA: 4.11, rssB: 2.94, coreSloc: 795, totalSloc: 924, buildO3: 1415.2, buildO0: 1152.8, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
+        { id: "rust",    w1Ms: 1.876, w1MibS: 533.1, w2Ms: 9.182, w2MibS: 108.9, w3Ms: 0.997, w3MibS: 1003.4, gmMs: 2.580, rssA: 3.23, rssB: 3.06, coreSloc: 1085, totalSloc: 1241, buildO3: 2789.3, buildO0: 303.1, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
+        { id: "zig",     w1Ms: 2.321, w1MibS: 430.9, w2Ms: 9.377, w2MibS: 106.6, w3Ms: 0.919, w3MibS: 1087.7, gmMs: 2.715, rssA: 4.22, rssB: 3.05, coreSloc: 926, totalSloc: 1082, buildO3: 7361.3, buildO0: 1707.3, buildNote: "ReleaseSafe", binKB: 498.5, stripKB: 266.0, textKB: 299.0, kind: "executable" },
+        { id: "go",      w1Ms: 3.377, w1MibS: 296.1, w2Ms: 11.256, w2MibS: 88.8, w3Ms: 0.991, w3MibS: 1009.4, gmMs: 3.352, rssA: 5.88, rssB: 5.52, coreSloc: 1018, totalSloc: 1177, buildO3: 347.4, buildO0: 326.1,  buildNote: "go build", binKB: 2490.5, stripKB: 1631.9, textKB: 661.4, kind: "executable" },
+        { id: "csharp",  w1Ms: 2.954, w1MibS: 338.6, w2Ms: 11.150, w2MibS: 89.7, w3Ms: 1.024, w3MibS: 976.8,  gmMs: 3.230, rssA: 42.59, rssB: 42.06, coreSloc: 891, totalSloc: 1006, buildO3: 974.9,  buildO0: 974.8,  buildNote: "dotnet build -c Release", binKB: 21.0, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 4.838, w1MibS: 206.7, w2Ms: 14.559, w2MibS: 68.7, w3Ms: 2.135, w3MibS: 468.3, gmMs: 5.318, rssA: 59.56, rssB: 57.56, coreSloc: 764, totalSloc: 866, buildO3: 47.9, buildO0: 0, buildNote: "node --check", binKB: 29.9, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 215.895, w1MibS: 4.6, w2Ms: 874.415, w2MibS: 1.1, w3Ms: 56.002, w3MibS: 17.9, gmMs: 219.476, rssA: 24.34, rssB: 20.66, coreSloc: 832, totalSloc: 955, buildO3: 512.1, buildO0: 0, buildNote: "py_compile", binKB: 33.4, stripKB: null, textKB: null, kind: "script" },
+      ],
+    },
+    {
+      id: "regex",
+      label: "regex (線形時間 正規表現エンジン · 1 MiB)",
+      corpusBytes: 1048576,
+      w1Tab: "Prefilter 走査 (MiB/s)",
+      w2Tab: "Lazy DFA 遷移 (MiB/s)",
+      w3Tab: "Captures 抽出 (MiB/s)",
+      w1Col: "Prefilter (MiB/s)",
+      w2Col: "Lazy DFA (MiB/s)",
+      w3Col: "Captures (MiB/s)",
+      w1Short: "Prefilter",
+      w2Short: "Lazy DFA",
+      w3Short: "Captures",
+      rssCol: "ピーク RSS (DFA/Captures)",
+      rssAxisLabel: "DFA 実行時ピーク RSS (MiB・左ほど省メモリ)",
+      rssTipA: "DFA",
+      rssTipB: "Captures",
+      gmSub: "regex_prefilter・regex_dfa・regex_captures の幾何平均（Python は 34.0 ms）",
+      w1Title: "9言語ランキング：複合リテラル regex_prefilter スループット (MiB/s・大きいほど高速)",
+      w1Sub: "1 MiB 複合テキスト走査・Teddy 2-byte SIMD / 高速部分列スキップ + Lazy DFA（一致 2,151 件）",
+      w2Title: "9言語ランキング：高密度トークン regex_dfa スループット (MiB/s・大きいほど高速)",
+      w2Sub: "1 MiB 複合テキスト走査・初期バイト範囲スキップ + 1-Load マスク付き Lazy DFA（一致 24,407 件）",
+      w3Title: "9言語ランキング：6グループ構造化ログ regex_captures スループット (MiB/s・大きいほど高速)",
+      w3Sub: "1 MiB 複合テキスト走査・アンカー探索 + OnePass キャプチャ DFA / PikeVM（一致 2,616 件）",
+      rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（DFA 時 / Captures 時）",
+      scatter: {
+        slocMin: 1000, slocMax: 1960, slocTicks: [1100, 1300, 1500, 1700, 1900],
+        speedMin: 0.55, speedMax: 55, speedTicks: [0.8, 1.5, 4, 12, 35],
+        rssMin: 2.3, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
+        buildMin: 320, buildMax: 11500, buildTicks: [450, 1200, 3500, 8500],
+        binMin: 42, binMax: 3400, binTicks: [60, 200, 600, 2000],
+        posSloc: { javascript: [12, 4, "start"], python: [14, 5, "start"], csharp: [-12, -10, "end"], cpp: [-10, 12, "end"], tsuzuri: [10, 12, "start"], zig: [-10, 4, "end"], rust: [10, -8, "start"], c: [-10, 14, "end"], go: [-10, -10, "end"] },
+        posRss: { c: [-8, -11, "end"], cpp: [0, 16, "middle"], rust: [-10, -10, "end"], zig: [10, 4, "start"], tsuzuri: [10, 11, "start"], go: [10, -8, "start"], python: [-10, 4, "end"], javascript: [-10, -10, "end"], csharp: [-10, 14, "end"] },
+        posBuild: { go: [11, 4, "start"], c: [11, 4, "start"], cpp: [11, 4, "start"], tsuzuri: [-11, 4, "end"], rust: [-11, 10, "end"], zig: [-11, -10, "end"] },
+      },
+      notes: [
+        {
+          title: "処理速度（<code>regex_prefilter</code> 全9言語1位・幾何平均で C / Rust / Zig / Go 超）",
+          body: "Tsuzuri は <code>Simd.swizzle</code> + <code>Simd.to_bitmask</code> による 16 レーン Teddy SIMD スキップとマスク添字 Lazy DFA + OnePass により、<code>regex_prefilter</code> で <strong>2,590.7 MiB/s（0.386 ms・全9言語最速）</strong>、3 種目幾何平均でも <strong>0.873 ms</strong>（C の <strong>1.14×</strong>・Zig の <strong>1.21×</strong>・Go の <strong>1.33×</strong>・Rust の <strong>1.37×</strong>・C# の <strong>1.63×</strong>・JS の <strong>2.49×</strong>・Python の <strong>39.0×</strong> 高速）を記録しています。",
+        },
+        {
+          title: "記述簡潔性（SLOC）と省メモリ性（<code>unsafe</code> ゼロ）",
+          body: "アリーナ添字型 <code>Copy</code> AST・<code>const def</code> 静的テーブル・<code>Bytes.find_sub</code> により、Tsuzuri のコア SLOC は <strong>1,512 行</strong>と C（1,832 行比 <strong>-17.5%</strong>）・Go（1,859 行比 <strong>-18.7%</strong>）より大幅に簡潔で Rust（1,539 行）・Zig（1,513 行）以下です。ピーク RSS も <strong>4.64 MiB</strong>（Go 6.05 MiB・C# 43.42 MiB）に収まります。",
+        },
+        {
+          title: "リリースビルド速度（Rust / Zig より 1.7〜1.8× 高速）と単体バイナリ",
+          body: "コールド <code>-O3</code> ビルドは <strong>4.74 秒</strong>と Rust（7.89 秒）の <strong>1.67×</strong>・Zig <code>ReleaseSafe</code>（8.51 秒）の <strong>1.80×</strong> 高速で、<code>-O0</code> ビルドは <strong>1.02 秒</strong>（ウォーム約 21 ms）です。単体実行バイナリも <strong>220.6 KB</strong>（Rust 比 <strong>1/2.2</strong>・Zig 比 <strong>1/3.6</strong>・Go 比 <strong>1/11.5</strong>）とコンパクトです。",
+        },
+      ],
+      rows: [
+        { id: "tsuzuri", w1Ms: 0.386, w1MibS: 2590.7, w2Ms: 3.081, w2MibS: 324.6, w3Ms: 0.559, w3MibS: 1788.9, gmMs: 0.873, rssA: 4.64, rssB: 4.86, coreSloc: 1512, totalSloc: 1684, buildO3: 4737.7, buildO0: 1021.8, buildNote: "ウォーム ~21 ms", binKB: 220.6, stripKB: 212.8, textKB: 156.1, kind: "executable" },
+        { id: "c",       w1Ms: 0.480, w1MibS: 2083.3, w2Ms: 3.871, w2MibS: 258.3, w3Ms: 0.527, w3MibS: 1897.5, gmMs: 0.993, rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 715.4,  buildO0: 613.3,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.426, w1MibS: 2348.6, w2Ms: 2.372, w2MibS: 421.5, w3Ms: 0.497, w3MibS: 2013.8, gmMs: 0.795, rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 2011.7, buildO0: 1500.1, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
+        { id: "rust",    w1Ms: 0.685, w1MibS: 1459.4, w2Ms: 3.132, w2MibS: 319.3, w3Ms: 0.801, w3MibS: 1248.0, gmMs: 1.198, rssA: 3.47, rssB: 3.61, coreSloc: 1539, totalSloc: 1682, buildO3: 7892.7, buildO0: 400.2,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
+        { id: "zig",     w1Ms: 0.787, w1MibS: 1270.7, w2Ms: 2.852, w2MibS: 350.6, w3Ms: 0.531, w3MibS: 1884.7, gmMs: 1.060, rssA: 3.81, rssB: 3.97, coreSloc: 1513, totalSloc: 1711, buildO3: 8507.6, buildO0: 1978.9, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
+        { id: "go",      w1Ms: 0.764, w1MibS: 1309.5, w2Ms: 3.759, w2MibS: 266.0, w3Ms: 0.546, w3MibS: 1831.6, gmMs: 1.162, rssA: 6.05, rssB: 6.16, coreSloc: 1859, totalSloc: 2055, buildO3: 487.6,  buildO0: 430.7,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.379, w1MibS: 725.3,  w2Ms: 3.823, w2MibS: 261.6, w3Ms: 0.547, w3MibS: 1828.8, gmMs: 1.423, rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1062.4, buildO0: 1050.5, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 2.305, w1MibS: 433.8, w2Ms: 4.702, w2MibS: 212.7, w3Ms: 0.951, w3MibS: 1051.5, gmMs: 2.176, rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 49.0, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 18.392, w1MibS: 54.4,  w2Ms: 99.597, w2MibS: 10.0, w3Ms: 21.508, w3MibS: 46.5, gmMs: 34.027, rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 648.6, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
   ];
@@ -1693,17 +1789,18 @@
   }
 
   function algoTooltipHtml(r) {
+    const suite = getAlgoSuite();
     const l = LANG_MAP[r.id];
     const binDesc = r.kind === "executable"
       ? `${r.binKB.toFixed(1)} KB (strip ${r.stripKB.toFixed(1)} KB / __text ${r.textKB.toFixed(1)} KB)`
       : `${r.binKB.toFixed(1)} KB (${r.kind === "managed-dll" ? ".dll + .NET Runtime" : "スクリプト + VM"})`;
     return `
-      <strong>${l.label}</strong> — <code>algorithm/${getAlgoSuite().id}</code><br>
+      <strong>${l.label}</strong> — <code>algorithm/${suite.id}</code><br>
       処理速度 (幾何平均): <strong>${r.gmMs.toFixed(3)} ms</strong><br>
-      ・Fast: <strong>${r.fastMs.toFixed(3)} ms</strong> (${r.fastMibS.toFixed(1)} MiB/s)<br>
-      ・Default: <strong>${r.defMs.toFixed(3)} ms</strong> (${r.defMibS.toFixed(1)} MiB/s)<br>
-      ・Inflate: <strong>${r.infMs.toFixed(3)} ms</strong> (${r.infMibS.toFixed(1)} MiB/s)<br>
-      ピーク RSS: <strong>${r.rssComp.toFixed(2)} MiB</strong> (展開 ${r.rssDec.toFixed(2)} MiB)<br>
+      ・${suite.w1Short}: <strong>${r.w1Ms.toFixed(3)} ms</strong> (${r.w1MibS.toFixed(1)} MiB/s)<br>
+      ・${suite.w2Short}: <strong>${r.w2Ms.toFixed(3)} ms</strong> (${r.w2MibS.toFixed(1)} MiB/s)<br>
+      ・${suite.w3Short}: <strong>${r.w3Ms.toFixed(3)} ms</strong> (${r.w3MibS.toFixed(1)} MiB/s)<br>
+      ピーク RSS (${suite.rssTipA}): <strong>${r.rssA.toFixed(2)} MiB</strong> (${suite.rssTipB} ${r.rssB.toFixed(2)} MiB)<br>
       SLOC: <strong>コア ${r.coreSloc} 行</strong> / 全体 ${r.totalSloc} 行<br>
       ビルド時間: <strong>-O3 ${r.buildO3.toFixed(1)} ms</strong> / -O0 ${r.buildO0.toFixed(1)} ms (${r.buildNote})<br>
       成果物サイズ: <strong>${binDesc}</strong>
@@ -1712,6 +1809,7 @@
 
   function renderAlgoScatter() {
     const suite = getAlgoSuite();
+    const sc = suite.scatter;
     const W = 500, H = 330, padL = 72, padR = 36, padT = 26, padB = 48;
     const titleEl = document.getElementById("algoScatterTitle");
     const subEl = document.getElementById("algoScatterSub");
@@ -1721,17 +1819,17 @@
     if (algoAxis === "sloc_speed") {
       titleEl.textContent = "多観点トレードオフ散布図（SLOC × 処理速度）";
       subEl.textContent = "左下にあるほど「少ないコード行数 かつ 高速実行」（円半径はピーク RSS、速度軸は対数）";
-      const minX = 720, maxX = 1140;
-      const minLogY = Math.log10(1.8), maxLogY = Math.log10(310);
+      const minX = sc.slocMin, maxX = sc.slocMax;
+      const minLogY = Math.log10(sc.speedMin), maxLogY = Math.log10(sc.speedMax);
       const xOf = v => padL + ((v - minX) / (maxX - minX)) * (W - padL - padR);
       const yOf = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
-      for (const xt of [750, 850, 950, 1050]) {
+      for (const xt of sc.slocTicks) {
         const x = xOf(xt);
         svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} 行</text>`;
       }
-      for (const yt of [2.5, 5, 15, 50, 200]) {
+      for (const yt of sc.speedTicks) {
         const y = yOf(yt);
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} ms</text>`;
@@ -1739,78 +1837,56 @@
       svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コア実装 SLOC (左ほど簡潔)</text>`;
       svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・下ほど高速)</text>`;
 
-      const labelPos = {
-        javascript: [-10, -10, "end"],
-        cpp: [-10, 4, "end"],
-        tsuzuri: [-8, -13, "end"],
-        c: [0, 17, "middle"],
-        python: [12, 4, "start"],
-        csharp: [0, -13, "middle"],
-        zig: [10, 12, "start"],
-        go: [10, 4, "start"],
-        rust: [-10, -10, "end"],
-      };
       pts = suite.rows.map(r => ({
         row: r,
         x: xOf(r.coreSloc),
         y: yOf(r.gmMs),
-        rad: Math.max(6, Math.min(18, 4.2 + Math.sqrt(r.rssComp) * 1.9)),
-        pos: labelPos[r.id] || [10, 4, "start"],
+        rad: Math.max(6, Math.min(18, 4.2 + Math.sqrt(r.rssA) * 1.9)),
+        pos: sc.posSloc[r.id] || [10, 4, "start"],
       }));
     } else if (algoAxis === "rss_speed") {
       titleEl.textContent = "多観点トレードオフ散布図（ピーク RSS × 処理速度）";
       subEl.textContent = "左下にあるほど「省メモリ かつ 高速実行」（両軸とも対数スケール）";
-      const minLogX = Math.log10(2.3), maxLogX = Math.log10(58);
-      const minLogY = Math.log10(1.8), maxLogY = Math.log10(310);
+      const minLogX = Math.log10(sc.rssMin), maxLogX = Math.log10(sc.rssMax);
+      const minLogY = Math.log10(sc.speedMin), maxLogY = Math.log10(sc.speedMax);
       const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
       const yOf = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
-      for (const xt of [3, 5, 10, 20, 45]) {
+      for (const xt of sc.rssTicks) {
         const x = xOf(xt);
         svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} MiB</text>`;
       }
-      for (const yt of [2.5, 5, 15, 50, 200]) {
+      for (const yt of sc.speedTicks) {
         const y = yOf(yt);
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} ms</text>`;
       }
-      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">圧縮時ピーク RSS (MiB・左ほど省メモリ)</text>`;
+      svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">${suite.rssAxisLabel}</text>`;
       svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">3種目幾何平均時間 (ms・下ほど高速)</text>`;
 
-      const labelPos = {
-        c: [-10, 12, "end"],
-        rust: [-6, -12, "end"],
-        tsuzuri: [8, -13, "start"],
-        cpp: [0, 18, "middle"],
-        zig: [11, 5, "start"],
-        go: [11, 4, "start"],
-        python: [-11, 4, "end"],
-        csharp: [-11, 10, "end"],
-        javascript: [-11, -10, "end"],
-      };
       pts = suite.rows.map(r => ({
         row: r,
-        x: xOf(r.rssComp),
+        x: xOf(r.rssA),
         y: yOf(r.gmMs),
         rad: 7.5,
-        pos: labelPos[r.id] || [10, 4, "start"],
+        pos: sc.posRss[r.id] || [10, 4, "start"],
       }));
     } else {
       titleEl.textContent = "ネイティブ単体バイナリ比較（リリースビルド時間 × 実行ファイルサイズ）";
       subEl.textContent = "左下にあるほど「高速ビルド かつ 小さい単体バイナリ」（C#/.dll・JS・Python は外部 VM 要のため除外）";
       const nativeRows = suite.rows.filter(r => r.kind === "executable");
-      const minLogX = Math.log10(250), maxLogX = Math.log10(9800);
-      const minLogY = Math.log10(38), maxLogY = Math.log10(3200);
+      const minLogX = Math.log10(sc.buildMin), maxLogX = Math.log10(sc.buildMax);
+      const minLogY = Math.log10(sc.binMin), maxLogY = Math.log10(sc.binMax);
       const xOf = v => padL + ((Math.log10(v) - minLogX) / (maxLogX - minLogX)) * (W - padL - padR);
       const yOf = v => H - padB - ((Math.log10(v) - minLogY) / (maxLogY - minLogY)) * (H - padT - padB);
 
-      for (const xt of [350, 1000, 3000, 7500]) {
+      for (const xt of sc.buildTicks) {
         const x = xOf(xt);
         svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${x}" y="${H - padB + 16}" text-anchor="middle" fill="var(--text-muted)" font-size="11">${xt} ms</text>`;
       }
-      for (const yt of [50, 150, 500, 2000]) {
+      for (const yt of sc.binTicks) {
         const y = yOf(yt);
         svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border-subtle)"/>`;
         svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-muted)" font-size="11">${yt} KB</text>`;
@@ -1818,20 +1894,12 @@
       svg += `<text x="${(padL + W - padR) / 2}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">コールド -O3 ビルド時間 (ms・左ほど高速)</text>`;
       svg += `<text x="15" y="${(padT + H - padB) / 2}" transform="rotate(-90 15 ${(padT + H - padB) / 2})" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="600">単体実行バイナリサイズ (KB・下ほどコンパクト)</text>`;
 
-      const labelPos = {
-        c: [11, 4, "start"],
-        go: [11, 4, "start"],
-        cpp: [11, 4, "start"],
-        rust: [-11, 4, "end"],
-        tsuzuri: [0, -13, "middle"],
-        zig: [-11, 4, "end"],
-      };
       pts = nativeRows.map(r => ({
         row: r,
         x: xOf(r.buildO3),
         y: yOf(r.binKB),
         rad: 8.5,
-        pos: labelPos[r.id] || [10, 4, "start"],
+        pos: sc.posBuild[r.id] || [10, 4, "start"],
       }));
     }
 
@@ -1864,38 +1932,38 @@
     const specs = {
       speed_gm: {
         title: "9言語ランキング：3種目幾何平均ウォールタイム (ms・小さいほど高速 / 対数幅)",
-        sub: "deflate_fast・deflate_default・inflate の幾何平均（Python は 229.3 ms）",
+        sub: suite.gmSub,
         higherBetter: false, logScale: true,
         valOf: r => r.gmMs,
         fmt: r => `${r.gmMs.toFixed(2)} ms`,
       },
-      tput_fast: {
-        title: "9言語ランキング：高速圧縮 deflate_fast スループット (MiB/s・大きいほど高速)",
-        sub: "1 MiB 混合コーパス L1 相当（全言語 230,360 B に圧縮）",
+      tput_w1: {
+        title: suite.w1Title,
+        sub: suite.w1Sub,
         higherBetter: true, logScale: false,
-        valOf: r => r.fastMibS,
-        fmt: r => `${r.fastMibS.toFixed(1)} MiB/s (${r.fastMs.toFixed(2)} ms)`,
+        valOf: r => r.w1MibS,
+        fmt: r => `${r.w1MibS.toFixed(1)} MiB/s (${r.w1Ms.toFixed(2)} ms)`,
       },
-      tput_default: {
-        title: "9言語ランキング：標準圧縮 deflate_default スループット (MiB/s・大きいほど高速)",
-        sub: "1 MiB 混合コーパス L6 相当・Lazy マッチング（全言語 204,610 B に圧縮）",
+      tput_w2: {
+        title: suite.w2Title,
+        sub: suite.w2Sub,
         higherBetter: true, logScale: false,
-        valOf: r => r.defMibS,
-        fmt: r => `${r.defMibS.toFixed(1)} MiB/s (${r.defMs.toFixed(2)} ms)`,
+        valOf: r => r.w2MibS,
+        fmt: r => `${r.w2MibS.toFixed(1)} MiB/s (${r.w2Ms.toFixed(2)} ms)`,
       },
-      tput_inflate: {
-        title: "9言語ランキング：展開 inflate スループット (MiB/s・大きいほど高速)",
-        sub: "カノニカル zlib -6 ストリーム (194,181 B → 1 MiB) 展開速度",
+      tput_w3: {
+        title: suite.w3Title,
+        sub: suite.w3Sub,
         higherBetter: true, logScale: false,
-        valOf: r => r.infMibS,
-        fmt: r => `${r.infMibS.toFixed(1)} MiB/s (${r.infMs.toFixed(2)} ms)`,
+        valOf: r => r.w3MibS,
+        fmt: r => `${r.w3MibS.toFixed(1)} MiB/s (${r.w3Ms.toFixed(2)} ms)`,
       },
       rss: {
         title: "9言語ランキング：ピークメモリ RSS (MiB・小さいほど省メモリ)",
-        sub: "単一ワークロード実行プロセスの最大常駐セットサイズ（圧縮時 / 展開時）",
+        sub: suite.rssSub,
         higherBetter: false, logScale: false,
-        valOf: r => r.rssComp,
-        fmt: r => `${r.rssComp.toFixed(2)} / ${r.rssDec.toFixed(2)} MiB`,
+        valOf: r => r.rssA,
+        fmt: r => `${r.rssA.toFixed(2)} / ${r.rssB.toFixed(2)} MiB`,
       },
       sloc: {
         title: "9言語ランキング：ソースコード行数 Core / Total SLOC (小さいほど簡潔)",
@@ -1920,7 +1988,7 @@
       },
     };
 
-    const sp = specs[algoMetric];
+    const sp = specs[algoMetric] || specs.speed_gm;
     document.getElementById("algoBarsTitle").textContent = sp.title;
     document.getElementById("algoBarsSub").textContent = sp.sub;
 
@@ -1972,11 +2040,11 @@
 
   function renderAlgoTable() {
     const suite = getAlgoSuite();
-    const minFast = Math.min(...suite.rows.map(r => r.fastMs));
-    const minDef = Math.min(...suite.rows.map(r => r.defMs));
-    const minInf = Math.min(...suite.rows.map(r => r.infMs));
+    const minW1 = Math.min(...suite.rows.map(r => r.w1Ms));
+    const minW2 = Math.min(...suite.rows.map(r => r.w2Ms));
+    const minW3 = Math.min(...suite.rows.map(r => r.w3Ms));
     const minGm = Math.min(...suite.rows.map(r => r.gmMs));
-    const minRss = Math.min(...suite.rows.map(r => r.rssComp));
+    const minRss = Math.min(...suite.rows.map(r => r.rssA));
     const minSloc = Math.min(...suite.rows.map(r => r.coreSloc));
     const nativeRows = suite.rows.filter(r => r.kind === "executable");
     const minBuild = Math.min(...nativeRows.map(r => r.buildO3));
@@ -1987,11 +2055,11 @@
         <thead>
           <tr>
             <th>言語</th>
-            <th>Fast 圧縮 (MiB/s)</th>
-            <th>Default 圧縮 (MiB/s)</th>
-            <th>Inflate 展開 (MiB/s)</th>
+            <th>${suite.w1Col}</th>
+            <th>${suite.w2Col}</th>
+            <th>${suite.w3Col}</th>
             <th>速度 幾何平均</th>
-            <th>ピーク RSS (圧縮/展開)</th>
+            <th>${suite.rssCol}</th>
             <th>SLOC (コア/全体)</th>
             <th>ビルド (-O3 / -O0)</th>
             <th>成果物 (-O3 / Strip)</th>
@@ -2007,11 +2075,11 @@
             return `
               <tr class="${r.id === "tsuzuri" ? "is-tz-row" : ""}">
                 <td><span class="swatch" style="background:${l.color};vertical-align:middle;margin-right:6px;"></span><strong>${l.label}</strong></td>
-                <td class="${Math.abs(r.fastMs - minFast) < 1e-6 ? "best-cell" : ""}">${r.fastMs.toFixed(2)} ms (${r.fastMibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.defMs - minDef) < 1e-6 ? "best-cell" : ""}">${r.defMs.toFixed(2)} ms (${r.defMibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.infMs - minInf) < 1e-6 ? "best-cell" : ""}">${r.infMs.toFixed(2)} ms (${r.infMibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.gmMs - minGm) < 1e-6 ? "best-cell" : ""}">${r.gmMs.toFixed(2)} ms</td>
-                <td class="${Math.abs(r.rssComp - minRss) < 1e-6 ? "best-cell" : ""}">${r.rssComp.toFixed(2)} / ${r.rssDec.toFixed(2)} MiB</td>
+                <td class="${Math.abs(r.w1Ms - minW1) < 1e-6 ? "best-cell" : ""}">${r.w1Ms.toFixed(3)} ms (${r.w1MibS.toFixed(1)})</td>
+                <td class="${Math.abs(r.w2Ms - minW2) < 1e-6 ? "best-cell" : ""}">${r.w2Ms.toFixed(3)} ms (${r.w2MibS.toFixed(1)})</td>
+                <td class="${Math.abs(r.w3Ms - minW3) < 1e-6 ? "best-cell" : ""}">${r.w3Ms.toFixed(3)} ms (${r.w3MibS.toFixed(1)})</td>
+                <td class="${Math.abs(r.gmMs - minGm) < 1e-6 ? "best-cell" : ""}">${r.gmMs.toFixed(3)} ms</td>
+                <td class="${Math.abs(r.rssA - minRss) < 1e-6 ? "best-cell" : ""}">${r.rssA.toFixed(2)} / ${r.rssB.toFixed(2)} MiB</td>
                 <td class="${r.coreSloc === minSloc ? "best-cell" : ""}">${r.coreSloc} / ${r.totalSloc}</td>
                 <td class="${isNat && Math.abs(r.buildO3 - minBuild) < 1e-6 ? "best-cell" : ""}">${r.buildO3.toFixed(0)} / ${r.buildO0.toFixed(0)} ms</td>
                 <td class="${isNat && Math.abs(r.binKB - minBin) < 1e-6 ? "best-cell" : ""}">${binCell}</td>
@@ -2021,9 +2089,16 @@
         </tbody>
       </table>
     `;
+    document.getElementById("algoNotesGrid").innerHTML = suite.notes.map(n => `
+      <div class="note-box">
+        <strong>${n.title}</strong>
+        ${n.body}
+      </div>
+    `).join("");
   }
 
   function renderAlgoSection() {
+    const suite = getAlgoSuite();
     const suiteTabs = document.getElementById("algoSuiteTabs");
     suiteTabs.innerHTML = ALGO_SUITES.map(s =>
       `<button class="pill ${selectedAlgoId === s.id ? "active" : ""}" data-asuite="${s.id}" type="button">${s.label}</button>`
@@ -2034,6 +2109,9 @@
         renderAlgoSection();
       });
     });
+    document.getElementById("algoTabW1").textContent = suite.w1Tab;
+    document.getElementById("algoTabW2").textContent = suite.w2Tab;
+    document.getElementById("algoTabW3").textContent = suite.w3Tab;
     renderAlgoScatter();
     renderAlgoBars();
     renderAlgoTable();

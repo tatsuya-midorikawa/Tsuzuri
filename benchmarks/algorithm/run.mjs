@@ -1,6 +1,6 @@
-// Multi-language algorithm benchmark suite: `benchmarks/algorithm/deflate`
+// Multi-language algorithm benchmark runner: `benchmarks/algorithm/{deflate,regex}`
 // Compares Tsuzuri, C, C++, Rust, Zig, Go, C#, JavaScript, and Python across 5 dimensions:
-//   1. Execution speed (`compress_fast`, `compress_default`, `decompress` wall time & MiB/s)
+//   1. Execution speed (in-process monotonic wall time & MiB/s across 3 sub-workloads per suite)
 //   2. Memory (`peak_rss` via `/usr/bin/time` on dedicated single-workload processes)
 //   3. SLOC (`core` algorithm SLOC and `total` SLOC including CLI harness)
 //   4. Build speed (cold `-O3` release and `-O0` debug wall time & compiler peak RSS)
@@ -8,8 +8,8 @@
 //
 // Usage:
 //   node benchmarks/algorithm/run.mjs [compiler] [--quick] [--scale S] [--samples N]
-//     [--build-runs M] [--rss-runs R] [--cpu generic|native] [--languages a,b,...]
-//     [--out result.json] [--markdown report.md] [--metrics dir]
+//     [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex]
+//     [--languages a,b,...] [--out result.json] [--markdown report.md] [--metrics dir]
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -18,15 +18,25 @@ import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
-import { captureRun, makeRecord, measureProcess, median, summarize, writeRecords } from "../metrics.mjs";
+import { captureRun, makeRecord, measureProcess, summarize, writeRecords } from "../metrics.mjs";
 import { artifactSections } from "../size.mjs";
 import { DEFAULT_CORPUS_BYTES, QUICK_CORPUS_BYTES, boundaryCases, crc32, generateCanonicalDeflate, generateCorpus } from "./corpus.mjs";
+import {
+  DEFAULT_REGEX_CORPUS_BYTES,
+  QUICK_REGEX_CORPUS_BYTES,
+  computeExpectedBenchmarkMetrics,
+  generateRegexCorpus,
+  regexBoundaryCases,
+  serializeBoundaryBundle,
+} from "./regex_corpus.mjs";
 import { countFilesSloc } from "./sloc.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const root = resolve(dirname(__filename), "../..");
-const deflateRoot = join(root, "benchmarks/algorithm/deflate");
+const algoRoot = join(root, "benchmarks/algorithm");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
+
+export const ALL_SUITES = Object.freeze(["deflate", "regex"]);
 
 export const ALL_LANGUAGES = Object.freeze([
   "tsuzuri", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python",
@@ -44,55 +54,52 @@ const LABELS = Object.freeze({
   python: "Python",
 });
 
-const SOURCE_LAYOUT = Object.freeze({
-  tsuzuri: {
-    syntax: "tsuzuri",
-    core: ["tsuzuri/Deflate.tz"],
-    harness: ["tsuzuri/Main.tz"],
+const SUITE_SOURCES = Object.freeze({
+  deflate: {
+    dir: join(algoRoot, "deflate"),
+    cFiles: ["deflate.c", "main.c"],
+    cppFiles: ["deflate.cpp", "main.cpp"],
+    goFiles: ["go.mod", "deflate.go", "main.go"],
+    csproj: "DeflateBench.csproj",
+    dllName: "DeflateBench.dll",
+    jsCore: "deflate.mjs",
+    pyCore: "deflate.py",
+    layout: {
+      tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/Deflate.tz"], harness: ["tsuzuri/Main.tz"] },
+      c: { syntax: "c", core: ["c/deflate.h", "c/deflate.c"], harness: ["c/main.c"] },
+      cpp: { syntax: "cpp", core: ["cpp/deflate.hpp", "cpp/deflate.cpp"], harness: ["cpp/main.cpp"] },
+      rust: { syntax: "rust", core: ["rust/deflate.rs"], harness: ["rust/main.rs"] },
+      zig: { syntax: "zig", core: ["zig/deflate.zig"], harness: ["zig/main.zig"] },
+      go: { syntax: "go", core: ["go/deflate.go"], harness: ["go/main.go"] },
+      csharp: { syntax: "csharp", core: ["csharp/Deflate.cs"], harness: ["csharp/Program.cs"] },
+      javascript: { syntax: "javascript", core: ["javascript/deflate.mjs"], harness: ["javascript/main.mjs"] },
+      python: { syntax: "python", core: ["python/deflate.py"], harness: ["python/main.py"] },
+    },
   },
-  c: {
-    syntax: "c",
-    core: ["c/deflate.h", "c/deflate.c"],
-    harness: ["c/main.c"],
-  },
-  cpp: {
-    syntax: "cpp",
-    core: ["cpp/deflate.hpp", "cpp/deflate.cpp"],
-    harness: ["cpp/main.cpp"],
-  },
-  rust: {
-    syntax: "rust",
-    core: ["rust/deflate.rs"],
-    harness: ["rust/main.rs"],
-  },
-  zig: {
-    syntax: "zig",
-    core: ["zig/deflate.zig"],
-    harness: ["zig/main.zig"],
-  },
-  go: {
-    syntax: "go",
-    core: ["go/deflate.go"],
-    harness: ["go/main.go"],
-  },
-  csharp: {
-    syntax: "csharp",
-    core: ["csharp/Deflate.cs"],
-    harness: ["csharp/Program.cs"],
-  },
-  javascript: {
-    syntax: "javascript",
-    core: ["javascript/deflate.mjs"],
-    harness: ["javascript/main.mjs"],
-  },
-  python: {
-    syntax: "python",
-    core: ["python/deflate.py"],
-    harness: ["python/main.py"],
+  regex: {
+    dir: join(algoRoot, "regex"),
+    cFiles: ["regex_engine.c", "main.c"],
+    cppFiles: ["regex_engine.cpp", "main.cpp"],
+    goFiles: ["go.mod", "regex_engine.go", "main.go"],
+    csproj: "RegexBench.csproj",
+    dllName: "RegexBench.dll",
+    jsCore: "regex_engine.mjs",
+    pyCore: "regex_engine.py",
+    layout: {
+      tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/RegexEngine.tz"], harness: ["tsuzuri/Main.tz"] },
+      c: { syntax: "c", core: ["c/regex_engine.h", "c/regex_engine.c"], harness: ["c/main.c"] },
+      cpp: { syntax: "cpp", core: ["cpp/regex_engine.hpp", "cpp/regex_engine.cpp"], harness: ["cpp/main.cpp"] },
+      rust: { syntax: "rust", core: ["rust/regex_engine.rs"], harness: ["rust/main.rs"] },
+      zig: { syntax: "zig", core: ["zig/regex_engine.zig"], harness: ["zig/main.zig"] },
+      go: { syntax: "go", core: ["go/regex_engine.go"], harness: ["go/main.go"] },
+      csharp: { syntax: "csharp", core: ["csharp/RegexEngine.cs"], harness: ["csharp/Program.cs"] },
+      javascript: { syntax: "javascript", core: ["javascript/regex_engine.mjs"], harness: ["javascript/main.mjs"] },
+      python: { syntax: "python", core: ["python/regex_engine.py"], harness: ["python/main.py"] },
+    },
   },
 });
 
-const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
+const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
 
 export function parseArguments(argv) {
   const defaultCompiler = existsSync(join(root, "target/release", `tsuzuri${exeSuffix}`))
@@ -106,6 +113,7 @@ export function parseArguments(argv) {
     buildRuns: null,
     rssRuns: null,
     cpu: "generic",
+    suites: [...ALL_SUITES],
     languages: [...ALL_LANGUAGES],
     out: null,
     markdown: null,
@@ -142,6 +150,10 @@ export function parseArguments(argv) {
     } else if (arg === "--cpu") {
       assert.ok(["generic", "native"].includes(next), `invalid --cpu: ${next}`);
       options.cpu = next;
+    } else if (arg === "--suites" || arg === "--suite") {
+      const picked = next === "all" ? [...ALL_SUITES] : next.split(",").map((s) => s.trim()).filter(Boolean);
+      assert.ok(picked.length > 0 && picked.every((s) => ALL_SUITES.includes(s)), `invalid --suites: ${next}`);
+      options.suites = [...new Set(picked)];
     } else if (arg === "--languages") {
       const picked = next.split(",").map((s) => s.trim()).filter(Boolean);
       assert.ok(picked.length > 0 && picked.every((l) => ALL_LANGUAGES.includes(l)), `invalid --languages: ${next}`);
@@ -216,12 +228,14 @@ export function discoverTools(compiler) {
   };
 }
 
-export function collectSloc(languages = ALL_LANGUAGES) {
+export function collectSloc(languages = ALL_LANGUAGES, suite = "deflate") {
+  const suiteCfg = SUITE_SOURCES[suite];
+  assert.ok(suiteCfg, `unknown algorithm suite: ${suite}`);
   const result = {};
   for (const lang of languages) {
-    const spec = SOURCE_LAYOUT[lang];
-    const coreFiles = spec.core.map((p) => join(deflateRoot, p));
-    const allFiles = [...coreFiles, ...spec.harness.map((p) => join(deflateRoot, p))];
+    const spec = suiteCfg.layout[lang];
+    const coreFiles = spec.core.map((p) => join(suiteCfg.dir, p));
+    const allFiles = [...coreFiles, ...spec.harness.map((p) => join(suiteCfg.dir, p))];
     result[lang] = {
       core: countFilesSloc(coreFiles, spec.syntax),
       total: countFilesSloc(allFiles, spec.syntax),
@@ -239,19 +253,9 @@ function trySections(file, objdumpTool) {
   }
 }
 
-function buildLanguageSpec(lang, tools, cpu, workDir) {
-  const nativeArchFlag = ["x64", "ia32"].includes(arch()) ? "-march=native" : "-mcpu=native";
-  const dir = join(deflateRoot, lang);
-
-  if (lang === "tsuzuri") {
-    if (!tools.tsuzuri) return null;
-    const outO3 = join(workDir, `deflate-tsuzuri-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-tsuzuri-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-tsuzuri-O0${exeSuffix}`);
-    const warmCache = join(workDir, "tz-warm-cache");
-    // Pre-populate only prebuilt C/IR runtime objects and frozen `std` summary on `examples/hello`
-    // (same stdlib/runtime cache baseline as libc, libstd, Go GOCACHE `std`, and Zig `compiler_rt`),
-    // while keeping `deflate` user sources 100% cold in each fresh per-run cache copy.
+function prepareSharedCaches(tools, languages, cpu, workDir) {
+  const caches = { tzStdBase: null, zigGlobal: null, goStd: null };
+  if (languages.includes("tsuzuri") && tools.tsuzuri) {
     const stdBaseCache = join(workDir, "tz-std-base");
     runChecked(tools.tsuzuri.program, ["build", join(root, "examples/io"), "-O3", "--cpu", cpu, "--no-kg", "-o", join(workDir, `tz-hello-o3${exeSuffix}`)], {
       env: { ...process.env, TSUZURI_CACHE_DIR: stdBaseCache },
@@ -259,11 +263,46 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
     runChecked(tools.tsuzuri.program, ["build", join(root, "examples/io"), "-O0", "--cpu", cpu, "--no-kg", "-o", join(workDir, `tz-hello-o0${exeSuffix}`)], {
       env: { ...process.env, TSUZURI_CACHE_DIR: stdBaseCache },
     });
+    caches.tzStdBase = stdBaseCache;
+  }
+  if (languages.includes("zig") && tools.zig) {
+    const globalCache = join(workDir, "zig-global-cache");
+    const mcpu = `-mcpu=${cpu === "native" ? "native" : "baseline"}`;
+    const sampleZig = join(SUITE_SOURCES.deflate.dir, "zig/main.zig");
+    runChecked(tools.zig.program, ["build-exe", sampleZig, "-lc", "-O", "ReleaseSafe", mcpu, `-femit-bin=${join(workDir, `zig-prewarm${exeSuffix}`)}`], {
+      env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: globalCache, ZIG_LOCAL_CACHE_DIR: join(workDir, "zig-prewarm-local") },
+    });
+    caches.zigGlobal = globalCache;
+  }
+  if (languages.includes("go") && tools.go) {
+    const goCache = join(workDir, "go-std-cache");
+    const baseEnv = { ...process.env, GOENV: "off", GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOCACHE: goCache };
+    runChecked(tools.go.program, ["build", "os", "time", "fmt", "bytes", "sort", "strconv", "strings", "encoding/binary", "math/bits", "sync/atomic"], {
+      cwd: join(SUITE_SOURCES.deflate.dir, "go"), env: baseEnv,
+    });
+    caches.goStd = goCache;
+  }
+  return caches;
+}
+
+function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
+  const suiteCfg = SUITE_SOURCES[suiteName];
+  const nativeArchFlag = ["x64", "ia32"].includes(arch()) ? "-march=native" : "-mcpu=native";
+  const dir = join(suiteCfg.dir, lang);
+  const suiteWork = join(workDir, suiteName);
+  mkdirSync(suiteWork, { recursive: true });
+
+  if (lang === "tsuzuri") {
+    if (!tools.tsuzuri) return null;
+    const outO3 = join(suiteWork, `${suiteName}-tsuzuri-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-tsuzuri-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-tsuzuri-O0${exeSuffix}`);
+    const warmCache = join(suiteWork, "tz-warm-cache");
     const makeColdProjectCache = (tag) => {
-      const dst = join(workDir, `tz-cold-${tag}`);
+      const dst = join(suiteWork, `tz-cold-${tag}`);
       mkdirSync(dst, { recursive: true });
       for (const sub of ["runtime", "tools", "frontend"]) {
-        if (existsSync(join(stdBaseCache, sub))) cpSync(join(stdBaseCache, sub), join(dst, sub), { recursive: true });
+        if (existsSync(join(sharedCaches.tzStdBase, sub))) cpSync(join(sharedCaches.tzStdBase, sub), join(dst, sub), { recursive: true });
       }
       return dst;
     };
@@ -284,7 +323,7 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
       }),
       buildWarm: () => ({
         cmd: tools.tsuzuri.program,
-        args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", join(workDir, `deflate-tsuzuri-warm${exeSuffix}`)],
+        args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", join(suiteWork, `${suiteName}-tsuzuri-warm${exeSuffix}`)],
         env: { ...process.env, TSUZURI_CACHE_DIR: warmCache },
       }),
       buildStripped: () => ({
@@ -301,10 +340,10 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
 
   if (lang === "c") {
     if (!tools.clang) return null;
-    const outO3 = join(workDir, `deflate-c-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-c-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-c-O0${exeSuffix}`);
-    const srcs = [join(dir, "deflate.c"), join(dir, "main.c")];
+    const outO3 = join(suiteWork, `${suiteName}-c-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-c-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-c-O0${exeSuffix}`);
+    const srcs = suiteCfg.cFiles.map((f) => join(dir, f));
     const cpuArgs = cpu === "native" ? [nativeArchFlag] : [];
     const stripArgs = platform() === "darwin" ? ["-Wl,-dead_strip", "-Wl,-x"] : platform() === "linux" ? ["-Wl,--gc-sections", "-s"] : [];
     return {
@@ -321,10 +360,10 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
 
   if (lang === "cpp") {
     if (!tools.clang) return null;
-    const outO3 = join(workDir, `deflate-cpp-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-cpp-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-cpp-O0${exeSuffix}`);
-    const srcs = [join(dir, "deflate.cpp"), join(dir, "main.cpp")];
+    const outO3 = join(suiteWork, `${suiteName}-cpp-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-cpp-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-cpp-O0${exeSuffix}`);
+    const srcs = suiteCfg.cppFiles.map((f) => join(dir, f));
     const cpuArgs = cpu === "native" ? [nativeArchFlag] : [];
     const stripArgs = platform() === "darwin" ? ["-Wl,-dead_strip", "-Wl,-x"] : platform() === "linux" ? ["-Wl,--gc-sections", "-s"] : [];
     return {
@@ -341,9 +380,9 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
 
   if (lang === "rust") {
     if (!tools.rustc) return null;
-    const outO3 = join(workDir, `deflate-rust-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-rust-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-rust-O0${exeSuffix}`);
+    const outO3 = join(suiteWork, `${suiteName}-rust-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-rust-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-rust-O0${exeSuffix}`);
     const src = join(dir, "main.rs");
     const cpuArgs = cpu === "native" ? ["-C", "target-cpu=native"] : [];
     return {
@@ -360,36 +399,30 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
 
   if (lang === "zig") {
     if (!tools.zig) return null;
-    const outO3 = join(workDir, `deflate-zig-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-zig-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-zig-O0${exeSuffix}`);
+    const outO3 = join(suiteWork, `${suiteName}-zig-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-zig-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-zig-O0${exeSuffix}`);
     const src = join(dir, "main.zig");
     const mcpu = `-mcpu=${cpu === "native" ? "native" : "baseline"}`;
-    const globalCache = join(workDir, "zig-global-cache");
-    // Pre-populate Zig's compiler_rt global cache once so per-run measurements measure user code compilation
-    // (same standard-library cache policy as Go's GOCACHE in `run-build.mjs`).
-    runChecked(tools.zig.program, ["build-exe", src, "-lc", "-O", "ReleaseSafe", mcpu, `-femit-bin=${join(workDir, `zig-prewarm${exeSuffix}`)}`], {
-      env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: globalCache, ZIG_LOCAL_CACHE_DIR: join(workDir, "zig-prewarm-local") },
-    });
     return {
       kind: "native",
       version: `zig ${tools.zig.version}`,
       buildO3: (i) => ({
         cmd: tools.zig.program,
         args: ["build-exe", src, "-lc", "-O", "ReleaseSafe", mcpu, `-femit-bin=${outO3}`],
-        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: globalCache, ZIG_LOCAL_CACHE_DIR: join(workDir, `zig-local-o3-${i}`) },
+        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: sharedCaches.zigGlobal, ZIG_LOCAL_CACHE_DIR: join(suiteWork, `zig-local-o3-${i}`) },
         out: outO3,
       }),
       buildO0: (i) => ({
         cmd: tools.zig.program,
         args: ["build-exe", src, "-lc", "-O", "Debug", mcpu, `-femit-bin=${outO0}`],
-        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: globalCache, ZIG_LOCAL_CACHE_DIR: join(workDir, `zig-local-o0-${i}`) },
+        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: sharedCaches.zigGlobal, ZIG_LOCAL_CACHE_DIR: join(suiteWork, `zig-local-o0-${i}`) },
         out: outO0,
       }),
       buildStripped: () => ({
         cmd: tools.zig.program,
         args: ["build-exe", src, "-lc", "-O", "ReleaseSafe", "-fstrip", mcpu, `-femit-bin=${outStrip}`],
-        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: globalCache, ZIG_LOCAL_CACHE_DIR: join(workDir, "zig-local-strip") },
+        env: { ...process.env, ZIG_GLOBAL_CACHE_DIR: sharedCaches.zigGlobal, ZIG_LOCAL_CACHE_DIR: join(suiteWork, "zig-local-strip") },
         out: outStrip,
       }),
       execCmd: outO3,
@@ -400,22 +433,18 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
 
   if (lang === "go") {
     if (!tools.go) return null;
-    const outO3 = join(workDir, `deflate-go-O3${exeSuffix}`);
-    const outStrip = join(workDir, `deflate-go-strip${exeSuffix}`);
-    const outO0 = join(workDir, `deflate-go-O0${exeSuffix}`);
-    const goCache = join(workDir, "go-std-cache");
-    const baseEnv = { ...process.env, GOENV: "off", GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOCACHE: goCache };
-    // Prewarm standard library in GOCACHE once; build commands pass `-a`? No, without `-a` Go caches the main package too!
-    // Prewarming `std` (`go build std`) caches only the standard library so `main` compiles fresh when we touch/clean or pass unique buildid!
-    runChecked(tools.go.program, ["build", "os", "time", "fmt", "bytes", "sort", "strconv", "strings", "encoding/binary", "math/bits", "sync/atomic"], {
-      cwd: dir, env: baseEnv,
-    });
+    const outO3 = join(suiteWork, `${suiteName}-go-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-go-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-go-O0${exeSuffix}`);
+    const baseEnv = { ...process.env, GOENV: "off", GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOCACHE: sharedCaches.goStd };
     const copyGoPkg = (tag) => {
-      const sub = join(workDir, `go-src-${tag}`);
+      const sub = join(suiteWork, `go-src-${tag}`);
       mkdirSync(sub, { recursive: true });
-      writeFileSync(join(sub, "go.mod"), readFileSync(join(dir, "go.mod")));
-      writeFileSync(join(sub, "deflate.go"), readFileSync(join(dir, "deflate.go")));
-      writeFileSync(join(sub, "main.go"), readFileSync(join(dir, "main.go")) + `\n// build-salt-${tag}\n`);
+      for (const f of suiteCfg.goFiles) {
+        const content = readFileSync(join(dir, f));
+        if (f === "main.go") writeFileSync(join(sub, f), content.toString("utf8") + `\n// build-salt-${suiteName}-${tag}\n`);
+        else writeFileSync(join(sub, f), content);
+      }
       return sub;
     };
     return {
@@ -442,35 +471,35 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
   if (lang === "csharp") {
     if (!tools.dotnet) return null;
     const csEnv = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" };
-    const csproj = join(dir, "DeflateBench.csproj");
-    const outO3Dir = join(workDir, "cs-out-O3");
-    const outO0Dir = join(workDir, "cs-out-O0");
+    const csproj = join(dir, suiteCfg.csproj);
+    const outO3Dir = join(suiteWork, "cs-out-O3");
+    const outO0Dir = join(suiteWork, "cs-out-O0");
     return {
       kind: "managed-il",
       version: `.NET SDK ${tools.dotnet.version}`,
       buildO3: (i) => {
-        const art = join(workDir, `cs-art-o3-${i}`);
+        const art = join(suiteWork, `cs-art-o3-${i}`);
         runChecked(tools.dotnet.program, ["restore", csproj, "--nologo", `--packages=${join(workDir, "nuget-pkgs")}`, "--artifacts-path", art], { env: csEnv });
         return {
           cmd: tools.dotnet.program,
           args: ["build", csproj, "-c", "Release", "--no-restore", "--nologo", "--artifacts-path", art, "-o", outO3Dir],
           env: csEnv,
-          out: join(outO3Dir, "DeflateBench.dll"),
+          out: join(outO3Dir, suiteCfg.dllName),
         };
       },
       buildO0: (i) => {
-        const art = join(workDir, `cs-art-o0-${i}`);
+        const art = join(suiteWork, `cs-art-o0-${i}`);
         runChecked(tools.dotnet.program, ["restore", csproj, "--nologo", `--packages=${join(workDir, "nuget-pkgs")}`, "--artifacts-path", art], { env: csEnv });
         return {
           cmd: tools.dotnet.program,
           args: ["build", csproj, "-c", "Debug", "--no-restore", "--nologo", "--artifacts-path", art, "-o", outO0Dir],
           env: csEnv,
-          out: join(outO0Dir, "DeflateBench.dll"),
+          out: join(outO0Dir, suiteCfg.dllName),
         };
       },
       buildStripped: null,
       execCmd: tools.dotnet.program,
-      execPrefix: [join(outO3Dir, "DeflateBench.dll")],
+      execPrefix: [join(outO3Dir, suiteCfg.dllName)],
       execEnv: csEnv,
     };
   }
@@ -478,7 +507,7 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
   if (lang === "javascript") {
     if (!tools.node) return null;
     const mainFile = join(dir, "main.mjs");
-    const coreFile = join(dir, "deflate.mjs");
+    const coreFile = join(dir, suiteCfg.jsCore);
     return {
       kind: "jit-script",
       version: `Node.js ${tools.node.version}`,
@@ -495,8 +524,8 @@ function buildLanguageSpec(lang, tools, cpu, workDir) {
   if (lang === "python") {
     if (!tools.python) return null;
     const mainFile = join(dir, "main.py");
-    const coreFile = join(dir, "deflate.py");
-    const pycCache = join(workDir, "pycache");
+    const coreFile = join(dir, suiteCfg.pyCore);
+    const pycCache = join(suiteWork, "pycache");
     return {
       kind: "interpreted-bytecode",
       version: tools.python.version,
@@ -545,7 +574,70 @@ function measureBuildRuns(builderFn, runs, quick) {
   };
 }
 
-function verifyLanguageCompliance(lang, spec, cases, scratchDir) {
+function measureCommonBuildAndSize(spec, slocEntry, options, tools) {
+  const debugBuild = spec.buildO0 ? measureBuildRuns(spec.buildO0, options.buildRuns, options.quick) : null;
+  const releaseBuild = measureBuildRuns(spec.buildO3, options.buildRuns, options.quick);
+  let warmBuildMs = null;
+  if (spec.buildWarm) {
+    const wStep = spec.buildWarm();
+    runChecked(wStep.cmd, wStep.args, { env: wStep.env });
+    const warmMeasured = measureBuildRuns(() => spec.buildWarm(), options.buildRuns, true);
+    warmBuildMs = warmMeasured.wall_ms;
+  }
+
+  let strippedBytes = null;
+  if (spec.buildStripped) {
+    const sStep = spec.buildStripped();
+    runChecked(sStep.cmd, sStep.args, { env: sStep.env });
+    strippedBytes = statSync(sStep.out).size;
+  }
+  const executableBytes = spec.kind === "native" && releaseBuild.output ? statSync(releaseBuild.output).size : null;
+  const assemblyDllBytes = spec.kind === "managed-il" && releaseBuild.output ? statSync(releaseBuild.output).size : null;
+  const sections = spec.kind === "native" && releaseBuild.output ? trySections(releaseBuild.output, tools.objdump) : null;
+
+  return {
+    sloc: slocEntry,
+    build: {
+      release_o3: { wall_ms: releaseBuild.wall_ms, peak_rss_bytes: releaseBuild.peak_rss_bytes },
+      debug_o0: debugBuild ? { wall_ms: debugBuild.wall_ms, peak_rss_bytes: debugBuild.peak_rss_bytes } : null,
+      warm_o0_ms: warmBuildMs,
+    },
+    size: {
+      executable_bytes: executableBytes,
+      stripped_bytes: strippedBytes,
+      assembly_dll_bytes: assemblyDllBytes,
+      script_bytes: spec.scriptBytes ?? null,
+      text_bytes: sections?.code ?? null,
+      rodata_bytes: sections?.data ?? null,
+    },
+    rawBuildSize: { releaseBuild, debugBuild, executableBytes, strippedBytes, sections },
+  };
+}
+
+function appendCommonMetrics(metricRecords, context, suitePrefix, lang, cpu, slocEntry, rawBuildSize, kind) {
+  const base = { suite: "algorithm", language: lang, cpu_mode: cpu };
+  const { releaseBuild, debugBuild, executableBytes, strippedBytes, sections } = rawBuildSize;
+  if (kind === "native" || kind === "managed-il") {
+    metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: "build-cold", opt: "O3", metric: "wall_time", samples: releaseBuild.wall_ms.samples }));
+    if (debugBuild) {
+      metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: "build-cold", opt: "O0", metric: "wall_time", samples: debugBuild.wall_ms.samples }));
+    }
+  }
+  if (executableBytes !== null) {
+    metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "executable_bytes", samples: [executableBytes] }));
+    if (strippedBytes !== null) {
+      metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, variant: "strip", opt: "O3", metric: "executable_bytes", samples: [strippedBytes] }));
+    }
+    if (sections) {
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "text_bytes", samples: [sections.code] }),
+        makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "rodata_bytes", samples: [sections.data] }),
+      );
+    }
+  }
+}
+
+function verifyDeflateCompliance(lang, spec, cases, scratchDir) {
   const inPath = join(scratchDir, "chk-in.bin");
   const fastPath = join(scratchDir, "chk-fast.bin");
   const defPath = join(scratchDir, "chk-def.bin");
@@ -567,17 +659,248 @@ function verifyLanguageCompliance(lang, spec, cases, scratchDir) {
   }
 }
 
-export function renderMarkdownReport(report) {
-  const mib = report.corpus.raw_bytes / (1024 * 1024);
-  const sizeLabel = report.corpus.raw_bytes % (1024 * 1024) === 0
-    ? `${report.corpus.raw_bytes / (1024 * 1024)} MiB`
-    : `${(report.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
-  const toMibS = (ms) => (mib / (ms / 1000)).toFixed(1);
+function verifyRegexCompliance(lang, spec, cases, bundlePath, scratchDir) {
+  const outPath = join(scratchDir, `regex-chk-${lang}.txt`);
+  runChecked(spec.execCmd, [...spec.execPrefix, "check", bundlePath, outPath], {
+    env: spec.execEnv,
+  });
+  const lines = readFileSync(outPath, "utf8").trim().split(/\r?\n/);
+  assert.equal(lines.length, cases.length, `${lang}: regex boundary line count mismatch`);
+  for (let i = 0; i < cases.length; i++) {
+    assert.equal(
+      lines[i],
+      cases[i].expectedLine,
+      `${lang}: regex boundary mismatch on '${cases[i].name}'\n  got:      ${lines[i]}\n  expected: ${cases[i].expectedLine}`,
+    );
+  }
+}
+
+function runDeflateSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
+  const slocMap = collectSloc(options.languages, "deflate");
+  const corpusBytes = options.quick ? QUICK_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_CORPUS_BYTES * options.scale));
+  const rawCorpus = generateCorpus(corpusBytes);
+  const canonicalDeflate = generateCanonicalDeflate(rawCorpus);
+  const expectedCrc = crc32(rawCorpus);
+  const cases = boundaryCases();
+
+  const rawPath = join(workDir, "deflate-corpus.raw");
+  const canPath = join(workDir, "deflate-corpus.deflate");
+  writeFileSync(rawPath, rawCorpus);
+  writeFileSync(canPath, canonicalDeflate);
+
+  const results = {};
+  for (const lang of options.languages) {
+    const spec = buildLanguageSpec("deflate", lang, tools, options.cpu, workDir, sharedCaches);
+    if (!spec) {
+      console.error(`[algorithm/deflate] skip ${lang}: toolchain not available`);
+      continue;
+    }
+    console.error(`[algorithm/deflate] measuring ${LABELS[lang]} (${spec.version})...`);
+
+    const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
+    verifyDeflateCompliance(lang, spec, cases, workDir);
+
+    const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
+    const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", rawPath, canPath, String(warmups), String(options.samples)], {
+      env: spec.execEnv,
+      timeout: 600_000,
+    });
+    const parsed = JSON.parse(benchOut.stdout.trim());
+    assert.equal(parsed.raw_bytes, rawCorpus.length, `${lang}: raw_bytes mismatch`);
+    assert.equal(parsed.raw_crc32 >>> 0, expectedCrc, `${lang}: CRC-32 mismatch`);
+
+    const fastSummary = summarize(parsed.compress_fast_ms);
+    const defSummary = summarize(parsed.compress_default_ms);
+    const decSummary = summarize(parsed.decompress_ms);
+
+    let compRss = null;
+    let decRss = null;
+    if (["darwin", "linux"].includes(platform())) {
+      const mComp = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "default", rawPath, String(rawCorpus.length)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      const mDec = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "decompress", canPath, String(rawCorpus.length)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      compRss = summarize(mComp.peak_rss_bytes);
+      decRss = summarize(mDec.peak_rss_bytes);
+    }
+
+    results[lang] = {
+      language: lang,
+      label: LABELS[lang],
+      kind: spec.kind,
+      toolchain: spec.version,
+      sloc: common.sloc,
+      build: common.build,
+      size: common.size,
+      memory: {
+        compress_default_rss: compRss,
+        decompress_rss: decRss,
+      },
+      speed: {
+        fast_compressed_bytes: parsed.fast_compressed_bytes,
+        default_compressed_bytes: parsed.default_compressed_bytes,
+        fast_ratio: Number((parsed.fast_compressed_bytes / rawCorpus.length).toFixed(6)),
+        default_ratio: Number((parsed.default_compressed_bytes / rawCorpus.length).toFixed(6)),
+        compress_fast: fastSummary,
+        compress_default: defSummary,
+        decompress: decSummary,
+      },
+    };
+
+    if (context) {
+      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: "deflate-compress-fast", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_fast_ms }),
+        makeRecord(context, { ...base, workload: "deflate-compress-default", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_default_ms }),
+        makeRecord(context, { ...base, workload: "deflate-decompress", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.decompress_ms }),
+      );
+      if (compRss) metricRecords.push(makeRecord(context, { ...base, workload: "deflate-compress-default", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: compRss.samples }));
+      if (decRss) metricRecords.push(makeRecord(context, { ...base, workload: "deflate-decompress", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: decRss.samples }));
+      appendCommonMetrics(metricRecords, context, "deflate", lang, options.cpu, slocMap[lang], common.rawBuildSize, spec.kind);
+    }
+  }
+
+  return {
+    suite: "algorithm/deflate",
+    boundary_cases_verified: cases.length,
+    corpus: {
+      raw_bytes: rawCorpus.length,
+      raw_crc32: expectedCrc,
+      canonical_deflate_bytes: canonicalDeflate.length,
+    },
+    results,
+  };
+}
+
+function runRegexSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
+  const slocMap = collectSloc(options.languages, "regex");
+  const corpusBytes = options.quick ? QUICK_REGEX_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_REGEX_CORPUS_BYTES * options.scale));
+  const rawCorpus = generateRegexCorpus(corpusBytes);
+  const expected = computeExpectedBenchmarkMetrics(rawCorpus);
+  const cases = regexBoundaryCases();
+
+  const corpusPath = join(workDir, "regex-corpus.txt");
+  const bundlePath = join(workDir, "regex-boundary.bin");
+  writeFileSync(corpusPath, rawCorpus);
+  writeFileSync(bundlePath, serializeBoundaryBundle(cases));
+
+  const results = {};
+  for (const lang of options.languages) {
+    const spec = buildLanguageSpec("regex", lang, tools, options.cpu, workDir, sharedCaches);
+    if (!spec) {
+      console.error(`[algorithm/regex] skip ${lang}: toolchain not available`);
+      continue;
+    }
+    console.error(`[algorithm/regex] measuring ${LABELS[lang]} (${spec.version})...`);
+
+    const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
+    verifyRegexCompliance(lang, spec, cases, bundlePath, workDir);
+
+    const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
+    const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {
+      env: spec.execEnv,
+      timeout: 600_000,
+    });
+    const parsed = JSON.parse(benchOut.stdout.trim());
+    assert.equal(parsed.raw_bytes, expected.raw_bytes, `${lang}: regex raw_bytes mismatch`);
+    assert.equal(parsed.prefilter_matches, expected.prefilter_matches, `${lang}: prefilter_matches mismatch`);
+    assert.equal(parsed.prefilter_checksum >>> 0, expected.prefilter_checksum, `${lang}: prefilter_checksum mismatch`);
+    assert.equal(parsed.dfa_matches, expected.dfa_matches, `${lang}: dfa_matches mismatch`);
+    assert.equal(parsed.dfa_checksum >>> 0, expected.dfa_checksum, `${lang}: dfa_checksum mismatch`);
+    assert.equal(parsed.captures_matches, expected.captures_matches, `${lang}: captures_matches mismatch`);
+    assert.equal(parsed.captures_checksum >>> 0, expected.captures_checksum, `${lang}: captures_checksum mismatch`);
+
+    const preSummary = summarize(parsed.prefilter_ms);
+    const dfaSummary = summarize(parsed.dfa_ms);
+    const capSummary = summarize(parsed.captures_ms);
+
+    let dfaRss = null;
+    let capRss = null;
+    if (["darwin", "linux"].includes(platform())) {
+      const mDfa = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "dfa", corpusPath, String(expected.dfa_matches)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      const mCap = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "captures", corpusPath, String(expected.captures_matches)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      dfaRss = summarize(mDfa.peak_rss_bytes);
+      capRss = summarize(mCap.peak_rss_bytes);
+    }
+
+    results[lang] = {
+      language: lang,
+      label: LABELS[lang],
+      kind: spec.kind,
+      toolchain: spec.version,
+      sloc: common.sloc,
+      build: common.build,
+      size: common.size,
+      memory: {
+        dfa_rss: dfaRss,
+        captures_rss: capRss,
+      },
+      speed: {
+        prefilter_matches: parsed.prefilter_matches,
+        dfa_matches: parsed.dfa_matches,
+        captures_matches: parsed.captures_matches,
+        prefilter: preSummary,
+        dfa: dfaSummary,
+        captures: capSummary,
+      },
+    };
+
+    if (context) {
+      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: "regex-prefilter", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.prefilter_ms }),
+        makeRecord(context, { ...base, workload: "regex-dfa", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.dfa_ms }),
+        makeRecord(context, { ...base, workload: "regex-captures", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.captures_ms }),
+      );
+      if (dfaRss) metricRecords.push(makeRecord(context, { ...base, workload: "regex-dfa", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: dfaRss.samples }));
+      if (capRss) metricRecords.push(makeRecord(context, { ...base, workload: "regex-captures", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: capRss.samples }));
+      appendCommonMetrics(metricRecords, context, "regex", lang, options.cpu, slocMap[lang], common.rawBuildSize, spec.kind);
+    }
+  }
+
+  return {
+    suite: "algorithm/regex",
+    boundary_cases_verified: cases.length,
+    corpus: expected,
+    results,
+  };
+}
+
+function formatCommonRow(r, rssA, rssB) {
   const toMibMem = (bytes) => (bytes / (1024 * 1024)).toFixed(2);
   const toKib = (bytes) => (bytes / 1024).toFixed(1);
-  const langs = Object.keys(report.results);
+  const rssStr = rssA && rssB ? `${toMibMem(rssA.median)} / ${toMibMem(rssB.median)}` : "-";
+  const slocStr = `${r.sloc.core.sloc} / ${r.sloc.total.sloc}`;
+  const bO3 = r.build.release_o3 ? (r.kind === "native" || r.kind === "managed-il"
+    ? `${r.build.release_o3.wall_ms.median.toFixed(1)}`
+    : `${r.build.release_o3.wall_ms.median.toFixed(1)} (check/pyc)`) : "-";
+  const bO0 = r.build.debug_o0 ? `${r.build.debug_o0.wall_ms.median.toFixed(1)}` : "0 (AOT不要)";
+  let sizeStr = "-";
+  if (r.size.executable_bytes !== null) {
+    sizeStr = `${toKib(r.size.executable_bytes)} KB` + (r.size.stripped_bytes !== null ? ` / ${toKib(r.size.stripped_bytes)} KB` : "");
+  } else if (r.size.assembly_dll_bytes !== null) {
+    sizeStr = `${toKib(r.size.assembly_dll_bytes)} KB (.dll)`;
+  } else if (r.size.script_bytes !== null) {
+    sizeStr = `${toKib(r.size.script_bytes)} KB (script)`;
+  }
+  const textKb = r.size.text_bytes !== null ? `${toKib(r.size.text_bytes)}` : "-";
+  return `| **${LABELS[r.language]}** | ${rssStr} | ${slocStr} | ${bO3} | ${bO0} | ${sizeStr} | ${textKb} |`;
+}
 
-  const bestOf = (getter) => Math.min(...langs.map((l) => getter(report.results[l])).filter((v) => Number.isFinite(v) && v > 0));
+function renderDeflateSection(report, suiteReport) {
+  const mib = suiteReport.corpus.raw_bytes / (1024 * 1024);
+  const sizeLabel = suiteReport.corpus.raw_bytes % (1024 * 1024) === 0
+    ? `${suiteReport.corpus.raw_bytes / (1024 * 1024)} MiB`
+    : `${(suiteReport.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
+  const toMibS = (ms) => (mib / (ms / 1000)).toFixed(1);
+  const langs = Object.keys(suiteReport.results);
+  const bestOf = (getter) => Math.min(...langs.map((l) => getter(suiteReport.results[l])).filter((v) => Number.isFinite(v) && v > 0));
   const bestFast = bestOf((r) => r.speed.compress_fast.median);
   const bestDef = bestOf((r) => r.speed.compress_default.median);
   const bestDec = bestOf((r) => r.speed.decompress.median);
@@ -587,7 +910,7 @@ export function renderMarkdownReport(report) {
     "",
     `- **測定日時**: \`${report.measured_at}\``,
     `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
-    `- **入力コーパス**: **${report.corpus.raw_bytes.toLocaleString("en-US")} bytes** (CRC-32: \`0x${report.corpus.raw_crc32.toString(16).padStart(8, "0")}\`, 正規圧縮ストリーム: **${report.corpus.canonical_deflate_bytes.toLocaleString("en-US")} B**) + RFC 1951 境界検証 **${report.boundary_cases_verified} ケース全通過**`,
+    `- **入力コーパス**: **${suiteReport.corpus.raw_bytes.toLocaleString("en-US")} bytes** (CRC-32: \`0x${suiteReport.corpus.raw_crc32.toString(16).padStart(8, "0")}\`, 正規圧縮ストリーム: **${suiteReport.corpus.canonical_deflate_bytes.toLocaleString("en-US")} B**) + RFC 1951 境界検証 **${suiteReport.boundary_cases_verified} ケース全通過**`,
     `- **反復数**: 処理速度 **${report.samples} サンプル中央値** / ビルド **${report.build_runs} 回中央値** / ピーク RSS **${report.rss_runs} 回中央値**`,
     "",
     `## 1. 処理速度（Execution Speed: ${sizeLabel} コーパス中央値）`,
@@ -597,7 +920,7 @@ export function renderMarkdownReport(report) {
   ];
 
   for (const lang of langs) {
-    const r = report.results[lang];
+    const r = suiteReport.results[lang];
     const fm = r.speed.compress_fast.median;
     const dm = r.speed.compress_default.median;
     const im = r.speed.decompress.median;
@@ -617,41 +940,77 @@ export function renderMarkdownReport(report) {
   );
 
   for (const lang of langs) {
-    const r = report.results[lang];
-    const rssStr = r.memory.compress_default_rss && r.memory.decompress_rss
-      ? `${toMibMem(r.memory.compress_default_rss.median)} / ${toMibMem(r.memory.decompress_rss.median)}`
-      : "-";
-    const slocStr = `${r.sloc.core.sloc} / ${r.sloc.total.sloc}`;
-    const bO3 = r.build.release_o3 ? (r.kind === "native" || r.kind === "managed-il"
-      ? `${r.build.release_o3.wall_ms.median.toFixed(1)}`
-      : `${r.build.release_o3.wall_ms.median.toFixed(1)} (check/pyc)`) : "-";
-    const bO0 = r.build.debug_o0 ? `${r.build.debug_o0.wall_ms.median.toFixed(1)}` : "0 (AOT不要)";
-    let sizeStr = "-";
-    if (r.size.executable_bytes !== null) {
-      sizeStr = `${toKib(r.size.executable_bytes)} KB` + (r.size.stripped_bytes !== null ? ` / ${toKib(r.size.stripped_bytes)} KB` : "");
-    } else if (r.size.assembly_dll_bytes !== null) {
-      sizeStr = `${toKib(r.size.assembly_dll_bytes)} KB (.dll)`;
-    } else if (r.size.script_bytes !== null) {
-      sizeStr = `${toKib(r.size.script_bytes)} KB (script)`;
-    }
-    const textKb = r.size.text_bytes !== null ? `${toKib(r.size.text_bytes)}` : "-";
-    lines.push(`| **${LABELS[lang]}** | ${rssStr} | ${slocStr} | ${bO3} | ${bO0} | ${sizeStr} | ${textKb} |`);
+    const r = suiteReport.results[lang];
+    lines.push(formatCommonRow(r, r.memory.compress_default_rss, r.memory.decompress_rss));
   }
-
   lines.push("");
   return lines.join("\n");
 }
 
+function renderRegexSection(report, suiteReport) {
+  const mib = suiteReport.corpus.raw_bytes / (1024 * 1024);
+  const sizeLabel = suiteReport.corpus.raw_bytes % (1024 * 1024) === 0
+    ? `${suiteReport.corpus.raw_bytes / (1024 * 1024)} MiB`
+    : `${(suiteReport.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
+  const toMibS = (ms) => (mib / (ms / 1000)).toFixed(1);
+  const langs = Object.keys(suiteReport.results);
+  const bestOf = (getter) => Math.min(...langs.map((l) => getter(suiteReport.results[l])).filter((v) => Number.isFinite(v) && v > 0));
+  const bestPre = bestOf((r) => r.speed.prefilter.median);
+  const bestDfa = bestOf((r) => r.speed.dfa.median);
+  const bestCap = bestOf((r) => r.speed.captures.median);
+
+  const lines = [
+    "# アルゴリズムベンチマーク: Regex (`benchmarks/algorithm/regex`)",
+    "",
+    `- **測定日時**: \`${report.measured_at}\``,
+    `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
+    `- **入力コーパス**: **${suiteReport.corpus.raw_bytes.toLocaleString("en-US")} bytes** (一致数: \`prefilter=${suiteReport.corpus.prefilter_matches}\`, \`dfa=${suiteReport.corpus.dfa_matches}\`, \`captures=${suiteReport.corpus.captures_matches}\`) + 正規表現境界検証 **${suiteReport.boundary_cases_verified} ケース全通過**`,
+    `- **反復数**: 処理速度 **${report.samples} サンプル中央値** / ビルド **${report.build_runs} 回中央値** / ピーク RSS **${report.rss_runs} 回中央値**`,
+    "",
+    `## 1. 処理速度（Execution Speed: ${sizeLabel} コーパス中央値）`,
+    "",
+    "| 言語 | `regex_prefilter` (ms) | Prefilter (MiB/s) | `regex_dfa` (ms) | DFA (MiB/s) | `regex_captures` (ms) | Captures (MiB/s) | 3種目幾何平均 (ms) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    const pm = r.speed.prefilter.median;
+    const dm = r.speed.dfa.median;
+    const cm = r.speed.captures.median;
+    const geomean = Math.cbrt(pm * dm * cm);
+    const fmtWin = (val, best) => Math.abs(val - best) <= 1e-6 ? `**${val.toFixed(3)}**` : val.toFixed(3);
+    lines.push(
+      `| **${LABELS[lang]}** | ${fmtWin(pm, bestPre)} | ${toMibS(pm)} | ${fmtWin(dm, bestDfa)} | ${toMibS(dm)} | ${fmtWin(cm, bestCap)} | ${toMibS(cm)} | ${geomean.toFixed(3)} |`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## 2. メモリ・SLOC・ビルド速度・バイナリサイズ（5 観点総合比較）",
+    "",
+    "| 言語 | ピーク RSS: DFA / Captures (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+  );
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    lines.push(formatCommonRow(r, r.memory.dfa_rss, r.memory.captures_rss));
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function renderMarkdownReport(report) {
+  const sections = [];
+  if (report.suites?.deflate) sections.push(renderDeflateSection(report, report.suites.deflate));
+  if (report.suites?.regex) sections.push(renderRegexSection(report, report.suites.regex));
+  return sections.join("\n---\n\n");
+}
+
 export function runAlgorithmBenchmark(options) {
   const tools = discoverTools(options.compiler);
-  const slocMap = collectSloc(options.languages);
-  const corpusBytes = options.quick ? QUICK_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_CORPUS_BYTES * options.scale));
-  const rawCorpus = generateCorpus(corpusBytes);
-  const canonicalDeflate = generateCanonicalDeflate(rawCorpus);
-  const expectedCrc = crc32(rawCorpus);
-  const cases = boundaryCases();
-
-  const workDir = mkdtempSync(join(tmpdir(), "tsuzuri-algo-deflate-"));
+  const workDir = mkdtempSync(join(tmpdir(), "tsuzuri-algo-bench-"));
   const context = options.metrics ? captureRun(options.metrics, {
     compiler: options.compiler,
     mode: options.quick ? "quick" : "benchmark",
@@ -659,139 +1018,13 @@ export function runAlgorithmBenchmark(options) {
   const metricRecords = [];
 
   try {
-    const rawPath = join(workDir, "corpus.raw");
-    const canPath = join(workDir, "corpus.deflate");
-    writeFileSync(rawPath, rawCorpus);
-    writeFileSync(canPath, canonicalDeflate);
-
-    const results = {};
-    for (const lang of options.languages) {
-      const spec = buildLanguageSpec(lang, tools, options.cpu, workDir);
-      if (!spec) {
-        console.error(`skip ${lang}: toolchain not available`);
-        continue;
-      }
-      console.error(`[algorithm/deflate] measuring ${LABELS[lang]} (${spec.version})...`);
-
-      // 1. Build speed (Debug -O0 & Release -O3 + Stripped / Warm)
-      const debugBuild = spec.buildO0 ? measureBuildRuns(spec.buildO0, options.buildRuns, options.quick) : null;
-      const releaseBuild = measureBuildRuns(spec.buildO3, options.buildRuns, options.quick);
-      let warmBuildMs = null;
-      if (spec.buildWarm) {
-        const wStep = spec.buildWarm();
-        runChecked(wStep.cmd, wStep.args, { env: wStep.env }); // populate cache
-        const warmMeasured = measureBuildRuns(() => spec.buildWarm(), options.buildRuns, true);
-        warmBuildMs = warmMeasured.wall_ms;
-      }
-
-      // 2. Binary / artifact size
-      let strippedBytes = null;
-      if (spec.buildStripped) {
-        const sStep = spec.buildStripped();
-        runChecked(sStep.cmd, sStep.args, { env: sStep.env });
-        strippedBytes = statSync(sStep.out).size;
-      }
-      const executableBytes = spec.kind === "native" && releaseBuild.output ? statSync(releaseBuild.output).size : null;
-      const assemblyDllBytes = spec.kind === "managed-il" && releaseBuild.output ? statSync(releaseBuild.output).size : null;
-      const sections = spec.kind === "native" && releaseBuild.output ? trySections(releaseBuild.output, tools.objdump) : null;
-
-      // 3. RFC 1951 correctness & interoperability (25 boundary cases + node:zlib)
-      verifyLanguageCompliance(lang, spec, cases, workDir);
-
-      // 4. Execution speed (in-process monotonic clock after warmup)
-      const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
-      const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", rawPath, canPath, String(warmups), String(options.samples)], {
-        env: spec.execEnv,
-        timeout: 600_000,
-      });
-      const parsed = JSON.parse(benchOut.stdout.trim());
-      assert.equal(parsed.raw_bytes, rawCorpus.length, `${lang}: raw_bytes mismatch`);
-      assert.equal(parsed.raw_crc32 >>> 0, expectedCrc, `${lang}: CRC-32 mismatch`);
-
-      const fastSummary = summarize(parsed.compress_fast_ms);
-      const defSummary = summarize(parsed.compress_default_ms);
-      const decSummary = summarize(parsed.decompress_ms);
-
-      // 5. Peak RSS (dedicated single-workload OS processes via /usr/bin/time)
-      let compRss = null;
-      let decRss = null;
-      if (["darwin", "linux"].includes(platform())) {
-        const mComp = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "default", rawPath, String(rawCorpus.length)], {
-          cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
-        });
-        const mDec = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "decompress", canPath, String(rawCorpus.length)], {
-          cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
-        });
-        compRss = summarize(mComp.peak_rss_bytes);
-        decRss = summarize(mDec.peak_rss_bytes);
-      }
-
-      results[lang] = {
-        language: lang,
-        label: LABELS[lang],
-        kind: spec.kind,
-        toolchain: spec.version,
-        sloc: slocMap[lang],
-        build: {
-          release_o3: { wall_ms: releaseBuild.wall_ms, peak_rss_bytes: releaseBuild.peak_rss_bytes },
-          debug_o0: debugBuild ? { wall_ms: debugBuild.wall_ms, peak_rss_bytes: debugBuild.peak_rss_bytes } : null,
-          warm_o0_ms: warmBuildMs,
-        },
-        size: {
-          executable_bytes: executableBytes,
-          stripped_bytes: strippedBytes,
-          assembly_dll_bytes: assemblyDllBytes,
-          script_bytes: spec.scriptBytes ?? null,
-          text_bytes: sections?.code ?? null,
-          rodata_bytes: sections?.data ?? null,
-        },
-        memory: {
-          compress_default_rss: compRss,
-          decompress_rss: decRss,
-        },
-        speed: {
-          fast_compressed_bytes: parsed.fast_compressed_bytes,
-          default_compressed_bytes: parsed.default_compressed_bytes,
-          fast_ratio: Number((parsed.fast_compressed_bytes / rawCorpus.length).toFixed(6)),
-          default_ratio: Number((parsed.default_compressed_bytes / rawCorpus.length).toFixed(6)),
-          compress_fast: fastSummary,
-          compress_default: defSummary,
-          decompress: decSummary,
-        },
-      };
-
-      if (context) {
-        const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
-        metricRecords.push(
-          makeRecord(context, { ...base, workload: "deflate-compress-fast", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_fast_ms }),
-          makeRecord(context, { ...base, workload: "deflate-compress-default", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_default_ms }),
-          makeRecord(context, { ...base, workload: "deflate-decompress", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.decompress_ms }),
-        );
-        if (compRss) {
-          metricRecords.push(makeRecord(context, { ...base, workload: "deflate-compress-default", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: compRss.samples }));
-        }
-        if (decRss) {
-          metricRecords.push(makeRecord(context, { ...base, workload: "deflate-decompress", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: decRss.samples }));
-        }
-        if (spec.kind === "native" || spec.kind === "managed-il") {
-          metricRecords.push(makeRecord(context, { ...base, workload: "deflate-build", size: slocMap[lang].total.sloc, variant: "build-cold", opt: "O3", metric: "wall_time", samples: releaseBuild.wall_ms.samples }));
-          if (debugBuild) {
-            metricRecords.push(makeRecord(context, { ...base, workload: "deflate-build", size: slocMap[lang].total.sloc, variant: "build-cold", opt: "O0", metric: "wall_time", samples: debugBuild.wall_ms.samples }));
-          }
-        }
-        if (executableBytes !== null) {
-          metricRecords.push(makeRecord(context, { ...base, workload: "deflate", opt: "O3", metric: "executable_bytes", samples: [executableBytes] }));
-          if (strippedBytes !== null) {
-            metricRecords.push(makeRecord(context, { ...base, workload: "deflate", variant: "strip", opt: "O3", metric: "executable_bytes", samples: [strippedBytes] }));
-          }
-          if (sections) {
-            metricRecords.push(
-              makeRecord(context, { ...base, workload: "deflate", opt: "O3", metric: "text_bytes", samples: [sections.code] }),
-              makeRecord(context, { ...base, workload: "deflate", opt: "O3", metric: "rodata_bytes", samples: [sections.data] }),
-            );
-          }
-        }
-      }
+    const sharedCaches = prepareSharedCaches(tools, options.languages, options.cpu, workDir);
+    const suites = {};
+    if (options.suites.includes("deflate")) {
+      suites.deflate = runDeflateSuite(options, tools, workDir, sharedCaches, context, metricRecords);
+    }
+    if (options.suites.includes("regex")) {
+      suites.regex = runRegexSuite(options, tools, workDir, sharedCaches, context, metricRecords);
     }
 
     if (context && metricRecords.length > 0) {
@@ -799,15 +1032,15 @@ export function runAlgorithmBenchmark(options) {
     }
 
     const processors = cpus();
+    const primary = suites.deflate ?? suites[options.suites[0]];
     const report = {
-      suite: "algorithm/deflate",
+      suite: options.suites.length === 1 ? `algorithm/${options.suites[0]}` : "algorithm",
       mode: options.quick ? "quick" : "benchmark",
       measured_at: new Date().toISOString(),
       cpu_mode: options.cpu,
       samples: options.samples,
       build_runs: options.buildRuns,
       rss_runs: options.rssRuns,
-      boundary_cases_verified: cases.length,
       host: {
         os: platform(),
         os_version: platform() === "darwin" ? runChecked("sw_vers", ["-productVersion"]).stdout.trim() : release(),
@@ -815,18 +1048,10 @@ export function runAlgorithmBenchmark(options) {
         cpu: processors[0]?.model ?? "unknown",
         cores: processors.length,
       },
-      corpus: {
-        raw_bytes: rawCorpus.length,
-        raw_crc32: expectedCrc,
-        canonical_deflate_bytes: canonicalDeflate.length,
-      },
-      results,
-      notes: [
-        "All 9 languages implement self-contained RFC 1951 raw DEFLATE (fast hash-table greedy, default hash-chain lazy, and table-driven inflate) without external compression libraries.",
-        "Every implementation's compressed outputs are verified against node:zlib.inflateRawSync across 25 boundary cases, and decompress timings decode the identical canonical RFC 1951 stream.",
-        "Execution speed measures in-process monotonic wall time after warmup (excluding process startup and file I/O). Peak RSS measures dedicated single-workload processes via /usr/bin/time.",
-        "Zig uses ReleaseSafe so bounds/safety checks match Tsuzuri, Rust, Go, and C#. JavaScript and Python have no AOT native binary; script sizes and syntax/bytecode check times are reported separately.",
-      ],
+      suites,
+      boundary_cases_verified: primary.boundary_cases_verified,
+      corpus: primary.corpus,
+      results: primary.results,
     };
 
     if (options.out) {

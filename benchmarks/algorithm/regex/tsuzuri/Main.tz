@@ -1,0 +1,195 @@
+// CLI benchmark harness for the Tsuzuri regular expression engine.
+
+const PAT_PREFILTER: [ubyte] = "\\b(?:ERROR|WARN|FATAL|CRITICAL|TIMEOUT|REFUSED)\\b"B
+const PAT_DFA: [ubyte] = "[a-z]{3,12}_[a-z]{3,12}(?:_[0-9]{1,4})?"B
+const PAT_CAPTURES: [ubyte] = "\\[(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})Z\\]\\s+(INFO|WARN|ERROR)\\s+svc=([a-z0-9-]+)\\s+lat=(\\d+)us"B
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let! stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let! res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let! res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join (ref sep) (ref parts) + "]"
+
+private def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let mut p = start
+    let mut v = 0
+    while p < buf.length && buf[p] != delim do
+        v = v * 10 + ((buf[p] - 48) as i64)
+        p += 1
+    (v, p + 1)
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10
+    let mut p = p0
+    let mut lines: Vec<string> = Vec.empty()
+
+    for _c in 0 ..< num_cases do
+        let is_find = buf[p] == 102
+        while p < buf.length && buf[p] != 32 do p += 1
+        p += 1
+        let (plen, p1) = read_uint_until buf p 32
+        let (tlen, p2) = read_uint_until buf p1 10
+        let pat = ref buf[p2 ..< p2 + plen]
+        let tstart = p2 + plen + 1
+        let text = ref buf[tstart ..< tstart + tlen]
+        p = tstart + tlen + 1
+
+        let re = RegexEngine.compile pat
+        let mut sc = RegexEngine.make_scratch (ref re)
+        if is_find then
+            let mut spans: Vec<string> = Vec.empty()
+            let mut pos = 0
+            while pos <= tlen do
+                let (s, e) = RegexEngine.find_at (ref re) text pos (ref mut sc)
+                if s < 0 then break
+                spans = Vec.push_owned ($"{s}:{e}") spans
+                pos = if e > s then e else s + 1
+            let arr = Vec.to_array spans
+            if arr.length == 0 then
+                lines = Vec.push_owned "0" lines
+            else
+                let sp = " "
+                lines = Vec.push_owned ($"{arr.length} " + String.join (ref sp) (ref arr)) lines
+        else
+            let ng = re.num_groups
+            let mut matches_str: Vec<string> = Vec.empty()
+            let mut slots: [i64; 32] = FixedArray.init (\_ -> -1)
+            let mut pos = 0
+            while pos <= tlen do
+                if !(RegexEngine.captures_at (ref re) text pos (ref mut sc) (ref mut slots)) then break
+                let gparts = new [string](ng, \g -> $"{slots[2 * g]}:{slots[2 * g + 1]}")
+                let comma = ","
+                matches_str = Vec.push_owned (String.join (ref comma) (ref gparts)) matches_str
+                let s = slots[0]
+                let e = slots[1]
+                pos = if e > s then e else s + 1
+            let arr = Vec.to_array matches_str
+            if arr.length == 0 then
+                lines = Vec.push_owned "0" lines
+            else
+                let sp = " "
+                lines = Vec.push_owned ($"{arr.length} " + String.join (ref sp) (ref arr)) lines
+
+    let line_arr = Vec.to_array lines
+    let nl = "\n"
+    let full = String.join (ref nl) (ref line_arr) + "\n"
+    let u16s = String.to_u16 full
+    new [ubyte](u16s.length, \i -> u16s[i] as ubyte)
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    let args = match args_res with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+
+    let cmd = ref args[0]
+    if cmd == "check" then
+        if args.length != 3 then return 2
+        let! bundle = must_read (ref args[1])
+        let out_bytes = run_check_bundle (ref bundle)
+        do! must_write (ref args[2]) out_bytes
+        return 0
+
+    if cmd == "rss" then
+        if args.length != 4 then return 2
+        let mode = ref args[1]
+        let! text = must_read (ref args[2])
+        let expected = parse_int (ref args[3])
+        let is_caps = mode == "captures"
+        let pat = if is_caps then ref PAT_CAPTURES else ref PAT_DFA
+        let re = RegexEngine.compile pat
+        let mut sc = RegexEngine.make_scratch (ref re)
+        let (cnt, csum) = RegexEngine.scan_stats (ref re) (ref text) is_caps (ref mut sc)
+        if cnt != expected then return 1
+        if csum == 1 && cnt == -1 then return 3
+        return 0
+
+    if cmd == "bench" then
+        if args.length != 4 then return 2
+        let! text = must_read (ref args[1])
+        let warmups = parse_int (ref args[2])
+        let samples = parse_int (ref args[3])
+
+        let re_pre = RegexEngine.compile (ref PAT_PREFILTER)
+        let re_dfa = RegexEngine.compile (ref PAT_DFA)
+        let re_cap = RegexEngine.compile (ref PAT_CAPTURES)
+        let mut sc_pre = RegexEngine.make_scratch (ref re_pre)
+        let mut sc_dfa = RegexEngine.make_scratch (ref re_dfa)
+        let mut sc_cap = RegexEngine.make_scratch (ref re_cap)
+
+        let mut t_pre: [f64] = Array.zero_create samples
+        let mut t_dfa: [f64] = Array.zero_create samples
+        let mut t_cap: [f64] = Array.zero_create samples
+        let mut pre_cnt = 0
+        let mut dfa_cnt = 0
+        let mut cap_cnt = 0
+        let mut pre_sum = 0
+        let mut dfa_sum = 0
+        let mut cap_sum = 0
+        let mut sink = 0il
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (c, h) = RegexEngine.scan_stats (ref re_pre) (ref text) false (ref mut sc_pre)
+            let! t1 = now_ns ()
+            pre_cnt = c
+            pre_sum = h
+            sink ^= (h as i64) ^ c
+            if i >= 0 then t_pre[i] = ((t1 - t0) as f64) / 1000000.0
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (c, h) = RegexEngine.scan_stats (ref re_dfa) (ref text) false (ref mut sc_dfa)
+            let! t1 = now_ns ()
+            dfa_cnt = c
+            dfa_sum = h
+            sink ^= (h as i64) ^ c
+            if i >= 0 then t_dfa[i] = ((t1 - t0) as f64) / 1000000.0
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (c, h) = RegexEngine.scan_stats (ref re_cap) (ref text) true (ref mut sc_cap)
+            let! t1 = now_ns ()
+            cap_cnt = c
+            cap_sum = h
+            sink ^= (h as i64) ^ c
+            if i >= 0 then t_cap[i] = ((t1 - t0) as f64) / 1000000.0
+
+        if sink == -9223372036854775807 then return 3
+        let s_pre = format_ms_array (ref t_pre)
+        let s_dfa = format_ms_array (ref t_dfa)
+        let s_cap = format_ms_array (ref t_cap)
+        do! IO.puts ($"{{\"raw_bytes\":{text.length},\"prefilter_matches\":{pre_cnt},\"prefilter_checksum\":{pre_sum},\"dfa_matches\":{dfa_cnt},\"dfa_checksum\":{dfa_sum},\"captures_matches\":{cap_cnt},\"captures_checksum\":{cap_sum},\"prefilter_ms\":{s_pre},\"dfa_ms\":{s_dfa},\"captures_ms\":{s_cap}}}")
+        return 0
+
+    2
