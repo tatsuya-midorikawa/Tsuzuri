@@ -794,7 +794,10 @@ try {
     assert.equal(cli(["run", input]).stdout, expected);
   }
   assert.equal(cli([], { success: false }).status, 2);
-  assert.match(cli(["--version"]).stdout, /^tsuzuri 2026\.12\.10/);
+  const cargoVersion = /^version = "([^"]+)"$/m.exec(readFileSync(join(root, "Cargo.toml"), "utf8"))?.[1];
+  assert.ok(cargoVersion, "Cargo.toml package version");
+  assert.match(cargoVersion, /^[1-9]\d{3}\.(?:1[0-2]|[1-9])\.(?:3[01]|[12]\d|[1-9])(?:\+stable\.[1-9]\d*)?$/);
+  assert.equal(cli(["--version"]).stdout.replace(/\r\n/g, "\n"), `tsuzuri ${cargoVersion}\n`);
   assert.match(cli(["--help"]).stdout, /TSUZURI_WASM_LD/);
   assert.equal(cli(["run", fixture, "--target", "wasm32"], { success: false }).status, 2);
   assert.equal(diagnostic("// 日本語\r\nfn answer() -> i64 { true }\r\n", "E1003").span.line, 2);

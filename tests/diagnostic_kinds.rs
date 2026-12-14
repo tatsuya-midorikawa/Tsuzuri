@@ -44,7 +44,20 @@ fn registry_is_consistent() {
             Severity::Error
         };
         assert_eq!(kind.severity(), expected, "{id}");
-        let since: Vec<&str> = kind.since().split('.').collect();
+        let since_base = match kind.since().split_once("+stable.") {
+            Some((date, seq)) => {
+                assert!(
+                    !seq.is_empty()
+                        && !seq.starts_with('0')
+                        && seq.bytes().all(|b| b.is_ascii_digit()),
+                    "{id}: {}",
+                    kind.since()
+                );
+                date
+            }
+            None => kind.since(),
+        };
+        let since: Vec<&str> = since_base.split('.').collect();
         assert!(
             since.len() == 3
                 && since

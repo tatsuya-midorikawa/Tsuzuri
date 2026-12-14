@@ -189,8 +189,12 @@ try {
           ...(target === 'wasm32-simd' ? ['--wasm-feature', 'simd128'] : []),
           optimization, '-o', artifact], { env: bundled });
         const report = JSON.parse(result.stderr.trim().split(/\r?\n/).at(-1));
-        assert.equal(report.phases.filter(phase => phase.name.startsWith('tool.')).length,
-          target === 'native' ? 1 : 2, 'bundled objects must avoid runtime compiler invocations');
+        const externalTools = report.phases.filter(phase => phase.name.startsWith('tool.') && phase.name !== 'tool.backend.fast');
+        assert.equal(
+          externalTools.length,
+          target === 'native' || (target === 'wasm32' && optimization === '-O0') ? 1 : 2,
+          `bundled objects must avoid runtime compiler invocations (${target} ${optimization}: ${externalTools.map(phase => phase.name).join(', ')})`,
+        );
         const cachedObjects = await readdir(path.join(bundled.TSUZURI_CACHE_DIR, 'runtime')).catch(error => {
           if (error.code === 'ENOENT') return [];
           throw error;

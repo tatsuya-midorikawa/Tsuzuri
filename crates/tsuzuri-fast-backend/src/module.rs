@@ -592,7 +592,7 @@ fn add_symbol<'a>(syms: &mut Vec<Sym<'a>>, by_name: &mut FxMap<&'a str, u32>, sy
 pub(crate) fn strip_coff_comdats(ir: &str) -> Cow<'_, str> {
     use std::collections::BTreeSet;
     use std::fmt::Write as _;
-    if !ir.contains(" = comdat any\n") {
+    if !ir.contains(" = comdat any") {
         return Cow::Borrowed(ir);
     }
     let mut hidden_weak = BTreeSet::new();
@@ -674,7 +674,10 @@ pub(crate) fn scan_for(text: &str, pointer: u8, win64_i128: bool) -> Res<Module<
             types.declare_named(name, lex.pos);
             order.push(name);
             item_end(text, pos)
-        } else if matches!(lex.peek(), b'\n' | b';' | b'!' | b' ' | b'\t' | b'$') {
+        } else if matches!(
+            lex.peek(),
+            b'\n' | b'\r' | b';' | b'!' | b' ' | b'\t' | b'$'
+        ) {
             lex.skip_line();
             lex.pos
         } else {
@@ -728,7 +731,7 @@ pub(crate) fn scan_for(text: &str, pointer: u8, win64_i128: bool) -> Res<Module<
                 }
             }
             b'@' => parse_global(&mut lex, &mut types, &mut syms, &mut by_name)?,
-            b'%' | b'!' | b'\n' | b';' | b'}' | b' ' | b'\t' | b'$' => {}
+            b'%' | b'!' | b'\n' | b'\r' | b';' | b'}' | b' ' | b'\t' | b'$' => {}
             b'a' if rest.starts_with("attributes ") => {}
             b's' if rest.starts_with("source_filename") => {}
             b't' if rest.starts_with("target ") => {}
@@ -953,7 +956,7 @@ impl<'a> Module<'a> {
                 if let Some(&target) = self.by_name.get(name)
                     && tail[target as usize]
                     && !self.text[after..end]
-                        .trim_start_matches([' ', '\t'])
+                        .trim_start_matches([' ', '\t', '\r'])
                         .starts_with('(')
                 {
                     tail[target as usize] = false;

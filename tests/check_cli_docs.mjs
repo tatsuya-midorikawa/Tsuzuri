@@ -68,11 +68,14 @@ test('scanEmittedCodes reads the code literals of sources', () => {
     assert.deepEqual(scanEmittedCodes([source]), ['E1001', 'W2001']);
 });
 test('versionMentions and checkVersion', () => {
-    assert.deepEqual(versionMentions('Tsuzuri 0.1.0 と tsuzuri v0.2.1 と Tsuzuri 1.0'), ['0.1.0', '0.2.1']);
-    assert.deepEqual(checkVersion('0.1.0', 'tsuzuri 0.1.0', [{ file: 'a.md', version: '0.1.0' }]), []);
-    assert.deepEqual(checkVersion('0.1.0', 'tsuzuri 0.2.0', [{ file: 'a.md', version: '0.0.9' }]), [
-        'a.md says 0.0.9, Cargo.toml says 0.1.0',
-        "--version prints 'tsuzuri 0.2.0', expected 'tsuzuri 0.1.0'",
+    assert.deepEqual(
+        versionMentions('Tsuzuri 0.1.0 と tsuzuri v0.2.1 と Tsuzuri 2026.12.14+stable.1. と Tsuzuri 1.0'),
+        ['0.1.0', '0.2.1', '2026.12.14+stable.1'],
+    );
+    assert.deepEqual(checkVersion('2026.12.14+stable.1', 'tsuzuri 2026.12.14+stable.1', [{ file: 'a.md', version: '2026.12.14+stable.1' }]), []);
+    assert.deepEqual(checkVersion('2026.12.14+stable.2', 'tsuzuri 2026.12.14+stable.1', [{ file: 'a.md', version: '2026.12.14+stable.1' }]), [
+        'a.md says 2026.12.14+stable.1, Cargo.toml says 2026.12.14+stable.2',
+        "--version prints 'tsuzuri 2026.12.14+stable.1', expected 'tsuzuri 2026.12.14+stable.2'",
     ]);
 });
 test('checkStd looks for each function on its module page', () => {

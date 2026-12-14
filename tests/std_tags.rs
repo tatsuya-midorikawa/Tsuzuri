@@ -39,13 +39,23 @@ fn public_functions() -> Vec<(&'static str, Vec<FunctionDecl>)> {
         .collect()
 }
 
-fn version(text: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = text.split('.').map(|part| {
+fn version(text: &str) -> Option<(u64, u64, u64, u64)> {
+    let (core, build) = match text.split_once('+') {
+        Some((core, meta)) => {
+            let seq = meta.strip_prefix("stable.")?;
+            if seq.is_empty() || seq.starts_with('0') || !seq.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (core, seq.parse::<u64>().ok()?)
+        }
+        None => (text, 0),
+    };
+    let mut parts = core.split('.').map(|part| {
         (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
             .then(|| part.parse().ok())
             .flatten()
     });
-    let version = (parts.next()??, parts.next()??, parts.next()??);
+    let version = (parts.next()??, parts.next()??, parts.next()??, build);
     parts.next().is_none().then_some(version)
 }
 
@@ -82,7 +92,7 @@ fn since_tags_are_versions_not_newer_than_the_crate() {
             };
             let parsed = version(since).unwrap_or_else(|| {
                 panic!(
-                    "{module}.{}: @since {since:?} is not X.Y.Z",
+                    "{module}.{}: @since {since:?} is not X.Y.Z(+stable.N)",
                     function.name.text
                 )
             });
@@ -93,6 +103,11 @@ fn since_tags_are_versions_not_newer_than_the_crate() {
             );
         }
     }
+    assert_eq!(version("0.1.0"), Some((0, 1, 0, 0)));
+    assert_eq!(version("2026.12.14+stable.1"), Some((2026, 12, 14, 1)));
+    assert!(version("2026.12.14+stable.1") < version("2026.12.14+stable.2"));
+    assert_eq!(version("2026.12.14+stable.0"), None);
+    assert_eq!(version("2026.12.14+rc.1"), None);
 }
 
 #[test]
