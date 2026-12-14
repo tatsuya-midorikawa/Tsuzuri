@@ -1,4 +1,4 @@
-// Multi-language algorithm benchmark runner: `benchmarks/algorithm/{deflate,regex}`
+// Multi-language algorithm benchmark runner: `benchmarks/algorithm/{deflate,regex,dijkstra}`
 // Compares Tsuzuri, C, C++, Rust, Zig, Go, C#, JavaScript, and Python across 5 dimensions:
 //   1. Execution speed (in-process monotonic wall time & MiB/s across 3 sub-workloads per suite)
 //   2. Memory (`peak_rss` via `/usr/bin/time` on dedicated single-workload processes)
@@ -8,7 +8,7 @@
 //
 // Usage:
 //   node benchmarks/algorithm/run.mjs [compiler] [--quick] [--scale S] [--samples N]
-//     [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex]
+//     [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex,dijkstra]
 //     [--languages a,b,...] [--out result.json] [--markdown report.md] [--metrics dir]
 
 import assert from "node:assert/strict";
@@ -21,6 +21,14 @@ import { inflateRawSync } from "node:zlib";
 import { captureRun, makeRecord, measureProcess, summarize, writeRecords } from "../metrics.mjs";
 import { artifactSections } from "../size.mjs";
 import { DEFAULT_CORPUS_BYTES, QUICK_CORPUS_BYTES, boundaryCases, crc32, generateCanonicalDeflate, generateCorpus } from "./corpus.mjs";
+import {
+  DEFAULT_DIJKSTRA_CORPUS_BYTES,
+  QUICK_DIJKSTRA_CORPUS_BYTES,
+  computeExpectedDijkstraMetrics,
+  dijkstraBoundaryCases,
+  generateDijkstraCorpus,
+  serializeDijkstraBundle,
+} from "./dijkstra_corpus.mjs";
 import {
   DEFAULT_REGEX_CORPUS_BYTES,
   QUICK_REGEX_CORPUS_BYTES,
@@ -36,7 +44,7 @@ const root = resolve(dirname(__filename), "../..");
 const algoRoot = join(root, "benchmarks/algorithm");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
 
-export const ALL_SUITES = Object.freeze(["deflate", "regex"]);
+export const ALL_SUITES = Object.freeze(["deflate", "regex", "dijkstra"]);
 
 export const ALL_LANGUAGES = Object.freeze([
   "tsuzuri", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python",
@@ -97,9 +105,30 @@ const SUITE_SOURCES = Object.freeze({
       python: { syntax: "python", core: ["python/regex_engine.py"], harness: ["python/main.py"] },
     },
   },
+  dijkstra: {
+    dir: join(algoRoot, "dijkstra"),
+    cFiles: ["dijkstra.c", "main.c"],
+    cppFiles: ["dijkstra.cpp", "main.cpp"],
+    goFiles: ["go.mod", "dijkstra.go", "main.go"],
+    csproj: "DijkstraBench.csproj",
+    dllName: "DijkstraBench.dll",
+    jsCore: "dijkstra.mjs",
+    pyCore: "dijkstra.py",
+    layout: {
+      tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/Dijkstra.tz"], harness: ["tsuzuri/Main.tz"] },
+      c: { syntax: "c", core: ["c/dijkstra.h", "c/dijkstra.c"], harness: ["c/main.c"] },
+      cpp: { syntax: "cpp", core: ["cpp/dijkstra.hpp", "cpp/dijkstra.cpp"], harness: ["cpp/main.cpp"] },
+      rust: { syntax: "rust", core: ["rust/dijkstra.rs"], harness: ["rust/main.rs"] },
+      zig: { syntax: "zig", core: ["zig/dijkstra.zig"], harness: ["zig/main.zig"] },
+      go: { syntax: "go", core: ["go/dijkstra.go"], harness: ["go/main.go"] },
+      csharp: { syntax: "csharp", core: ["csharp/Dijkstra.cs"], harness: ["csharp/Program.cs"] },
+      javascript: { syntax: "javascript", core: ["javascript/dijkstra.mjs"], harness: ["javascript/main.mjs"] },
+      python: { syntax: "python", core: ["python/dijkstra.py"], harness: ["python/main.py"] },
+    },
+  },
 });
 
-const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
+const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex,dijkstra] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
 
 export function parseArguments(argv) {
   const defaultCompiler = existsSync(join(root, "target/release", `tsuzuri${exeSuffix}`))
@@ -675,6 +704,22 @@ function verifyRegexCompliance(lang, spec, cases, bundlePath, scratchDir) {
   }
 }
 
+function verifyDijkstraCompliance(lang, spec, cases, bundlePath, scratchDir) {
+  const outPath = join(scratchDir, `dijkstra-chk-${lang}.txt`);
+  runChecked(spec.execCmd, [...spec.execPrefix, "check", bundlePath, outPath], {
+    env: spec.execEnv,
+  });
+  const lines = readFileSync(outPath, "utf8").trim().split(/\r?\n/);
+  assert.equal(lines.length, cases.length, `${lang}: dijkstra boundary line count mismatch`);
+  for (let i = 0; i < cases.length; i++) {
+    assert.equal(
+      lines[i],
+      cases[i].expectedLine,
+      `${lang}: dijkstra boundary mismatch on '${cases[i].name}'\n  got:      ${lines[i]}\n  expected: ${cases[i].expectedLine}`,
+    );
+  }
+}
+
 function runDeflateSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
   const slocMap = collectSloc(options.languages, "deflate");
   const corpusBytes = options.quick ? QUICK_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_CORPUS_BYTES * options.scale));
@@ -872,6 +917,106 @@ function runRegexSuite(options, tools, workDir, sharedCaches, context, metricRec
   };
 }
 
+function runDijkstraSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
+  const slocMap = collectSloc(options.languages, "dijkstra");
+  const corpusBytes = options.quick ? QUICK_DIJKSTRA_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_DIJKSTRA_CORPUS_BYTES * options.scale));
+  const rawCorpus = generateDijkstraCorpus(corpusBytes);
+  const expected = computeExpectedDijkstraMetrics(rawCorpus);
+  const cases = dijkstraBoundaryCases();
+
+  const corpusPath = join(workDir, "dijkstra-corpus.csv");
+  const bundlePath = join(workDir, "dijkstra-boundary.bin");
+  writeFileSync(corpusPath, rawCorpus);
+  writeFileSync(bundlePath, serializeDijkstraBundle(cases));
+
+  const results = {};
+  for (const lang of options.languages) {
+    const spec = buildLanguageSpec("dijkstra", lang, tools, options.cpu, workDir, sharedCaches);
+    if (!spec) {
+      console.error(`[algorithm/dijkstra] skip ${lang}: toolchain not available`);
+      continue;
+    }
+    console.error(`[algorithm/dijkstra] measuring ${LABELS[lang]} (${spec.version})...`);
+
+    const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
+    verifyDijkstraCompliance(lang, spec, cases, bundlePath, workDir);
+
+    const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
+    const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {
+      env: spec.execEnv,
+      timeout: 600_000,
+    });
+    const parsed = JSON.parse(benchOut.stdout.trim());
+    assert.equal(parsed.raw_bytes, expected.raw_bytes, `${lang}: dijkstra raw_bytes mismatch`);
+    assert.equal(parsed.num_nodes, expected.num_nodes, `${lang}: num_nodes mismatch`);
+    assert.equal(parsed.num_edges, expected.num_edges, `${lang}: num_edges mismatch`);
+    assert.equal(parsed.build_checksum >>> 0, expected.build_checksum, `${lang}: build_checksum mismatch`);
+    assert.equal(parsed.sssp_visited, expected.sssp_visited, `${lang}: sssp_visited mismatch`);
+    assert.equal(parsed.sssp_checksum >>> 0, expected.sssp_checksum, `${lang}: sssp_checksum mismatch`);
+    assert.equal(parsed.bidir_reachable, expected.bidir_reachable, `${lang}: bidir_reachable mismatch`);
+    assert.equal(parsed.bidir_checksum >>> 0, expected.bidir_checksum, `${lang}: bidir_checksum mismatch`);
+
+    const buildSummary = summarize(parsed.build_ms);
+    const ssspSummary = summarize(parsed.sssp_ms);
+    const bidirSummary = summarize(parsed.bidir_ms);
+
+    let ssspRss = null;
+    let bidirRss = null;
+    if (["darwin", "linux"].includes(platform())) {
+      const mSssp = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "sssp", corpusPath, String(expected.sssp_visited)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      const mBidir = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "bidir", corpusPath, String(expected.bidir_reachable)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      ssspRss = summarize(mSssp.peak_rss_bytes);
+      bidirRss = summarize(mBidir.peak_rss_bytes);
+    }
+
+    results[lang] = {
+      language: lang,
+      label: LABELS[lang],
+      kind: spec.kind,
+      toolchain: spec.version,
+      sloc: common.sloc,
+      build: common.build,
+      size: common.size,
+      memory: {
+        sssp_rss: ssspRss,
+        bidir_rss: bidirRss,
+      },
+      speed: {
+        num_nodes: parsed.num_nodes,
+        num_edges: parsed.num_edges,
+        sssp_visited: parsed.sssp_visited,
+        bidir_reachable: parsed.bidir_reachable,
+        graph_build: buildSummary,
+        sssp: ssspSummary,
+        bidir: bidirSummary,
+      },
+    };
+
+    if (context) {
+      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: "dijkstra-graph-build", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.build_ms }),
+        makeRecord(context, { ...base, workload: "dijkstra-sssp", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.sssp_ms }),
+        makeRecord(context, { ...base, workload: "dijkstra-bidir", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.bidir_ms }),
+      );
+      if (ssspRss) metricRecords.push(makeRecord(context, { ...base, workload: "dijkstra-sssp", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: ssspRss.samples }));
+      if (bidirRss) metricRecords.push(makeRecord(context, { ...base, workload: "dijkstra-bidir", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: bidirRss.samples }));
+      appendCommonMetrics(metricRecords, context, "dijkstra", lang, options.cpu, slocMap[lang], common.rawBuildSize, spec.kind);
+    }
+  }
+
+  return {
+    suite: "algorithm/dijkstra",
+    boundary_cases_verified: cases.length,
+    corpus: expected,
+    results,
+  };
+}
+
 function formatCommonRow(r, rssA, rssB) {
   const toMibMem = (bytes) => (bytes / (1024 * 1024)).toFixed(2);
   const toKib = (bytes) => (bytes / 1024).toFixed(1);
@@ -1001,10 +1146,67 @@ function renderRegexSection(report, suiteReport) {
   return lines.join("\n");
 }
 
+function renderDijkstraSection(report, suiteReport) {
+  const mib = suiteReport.corpus.raw_bytes / (1024 * 1024);
+  const sizeLabel = suiteReport.corpus.raw_bytes % (1024 * 1024) === 0
+    ? `${suiteReport.corpus.raw_bytes / (1024 * 1024)} MiB`
+    : `${(suiteReport.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
+  const toMibS = (ms) => (mib / (ms / 1000)).toFixed(1);
+  const langs = Object.keys(suiteReport.results);
+  const bestOf = (getter) => Math.min(...langs.map((l) => getter(suiteReport.results[l])).filter((v) => Number.isFinite(v) && v > 0));
+  const bestBuild = bestOf((r) => r.speed.graph_build.median);
+  const bestSssp = bestOf((r) => r.speed.sssp.median);
+  const bestBidir = bestOf((r) => r.speed.bidir.median);
+
+  const lines = [
+    "# アルゴリズムベンチマーク: Dijkstra (`benchmarks/algorithm/dijkstra`)",
+    "",
+    `- **測定日時**: \`${report.measured_at}\``,
+    `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
+    `- **入力コーパス**: **${suiteReport.corpus.raw_bytes.toLocaleString("en-US")} bytes** (頂点数: \`V=${suiteReport.corpus.num_nodes}\`, 有向辺数: \`E=${suiteReport.corpus.num_edges}\`, \`sssp_visited=${suiteReport.corpus.sssp_visited}\`, \`bidir_reachable=${suiteReport.corpus.bidir_reachable}/64\`) + 最短経路境界検証 **${suiteReport.boundary_cases_verified} ケース全通過**`,
+    `- **反復数**: 処理速度 **${report.samples} サンプル中央値** / ビルド **${report.build_runs} 回中央値** / ピーク RSS **${report.rss_runs} 回中央値**`,
+    "",
+    `## 1. 処理速度（Execution Speed: ${sizeLabel} 道路網コーパス中央値）`,
+    "",
+    "| 言語 | `dijkstra_build` (ms) | Build (MiB/s) | `dijkstra_sssp` 16Q (ms) | SSSP (queries/s) | `dijkstra_bidir` 64Q (ms) | Bidir (queries/s) | 3種目幾何平均 (ms) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    const bm = r.speed.graph_build.median;
+    const sm = r.speed.sssp.median;
+    const dm = r.speed.bidir.median;
+    const geomean = Math.cbrt(bm * sm * dm);
+    const fmtWin = (val, best) => Math.abs(val - best) <= 1e-6 ? `**${val.toFixed(3)}**` : val.toFixed(3);
+    const ssspQps = (16000 / sm).toFixed(0);
+    const bidirQps = (64000 / dm).toFixed(0);
+    lines.push(
+      `| **${LABELS[lang]}** | ${fmtWin(bm, bestBuild)} | ${toMibS(bm)} | ${fmtWin(sm, bestSssp)} | ${ssspQps} | ${fmtWin(dm, bestBidir)} | ${bidirQps} | ${geomean.toFixed(3)} |`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## 2. メモリ・SLOC・ビルド速度・バイナリサイズ（5 観点総合比較）",
+    "",
+    "| 言語 | ピーク RSS: SSSP / Bidir (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+  );
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    lines.push(formatCommonRow(r, r.memory.sssp_rss, r.memory.bidir_rss));
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
 export function renderMarkdownReport(report) {
   const sections = [];
   if (report.suites?.deflate) sections.push(renderDeflateSection(report, report.suites.deflate));
   if (report.suites?.regex) sections.push(renderRegexSection(report, report.suites.regex));
+  if (report.suites?.dijkstra) sections.push(renderDijkstraSection(report, report.suites.dijkstra));
   return sections.join("\n---\n\n");
 }
 
@@ -1025,6 +1227,9 @@ export function runAlgorithmBenchmark(options) {
     }
     if (options.suites.includes("regex")) {
       suites.regex = runRegexSuite(options, tools, workDir, sharedCaches, context, metricRecords);
+    }
+    if (options.suites.includes("dijkstra")) {
+      suites.dijkstra = runDijkstraSuite(options, tools, workDir, sharedCaches, context, metricRecords);
     }
 
     if (context && metricRecords.length > 0) {

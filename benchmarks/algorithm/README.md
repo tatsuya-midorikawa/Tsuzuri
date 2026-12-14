@@ -8,19 +8,19 @@
 4. **ビルド速度（Build Speed）**: ユーザーコードのコールドリリースビルド（`-O3`）およびデバッグビルド（`-O0`）の所要時間
 5. **バイナリサイズ（Binary / Artifact Size）**: 生成された単体実行ファイルサイズ・Strip 後サイズ・コードセクション（`__text` / `.text`）サイズ（IL / スクリプト言語は成果物種別を明記）
 
-> 最新スナップショットの全体統合レポートは [../results.md](../results.md) およびインタラクティブ可視化版 [../results.html](../results.html) に収録されています。本ディレクトリ配下のベンチマーク（`deflate`・`regex` ほか今後追加されるスイートを含む）はすべて両ファイルの反映対象です。
+> 最新スナップショットの全体統合レポートは [../results.md](../results.md) およびインタラクティブ可視化版 [../results.html](../results.html) に収録されています。本ディレクトリ配下のベンチマーク（`deflate`・`regex`・`dijkstra` ほか今後追加されるスイートを含む）はすべて両ファイルの反映対象です。
 
 ---
 
 ## 実行方法
 
 ```sh
-# クイックスモーク実行（deflate + regex 両スイート・64 KiB コーパス + 境界ケース全検証）
+# クイックスモーク実行（deflate + regex + dijkstra 全スイート・64 KiB コーパス + 境界ケース全検証）
 node benchmarks/run-algorithm.mjs target/release/tsuzuri --quick
 
 # フルベンチマーク実行（1 MiB コーパス・9 サンプル中央値 + JSON / Markdown 出力）
 node benchmarks/run-algorithm.mjs target/release/tsuzuri \
-  --suites deflate,regex \
+  --suites deflate,regex,dijkstra \
   --samples 9 --build-runs 5 --rss-runs 5 \
   --out target/perf/algorithm/result.json \
   --markdown target/perf/algorithm/report.md
@@ -146,4 +146,63 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **C#** | 43.42 / 43.25 | 1412 / 1559 | 1062.4 | 1050.5 | 33.5 KB (.dll) | - |
 | **JavaScript** | 39.16 / 38.56 | **1070 / 1186** | 49.0 (`--check`) | 0 (AOT不要) | 45.1 KB (script) | - |
 | **Python** | 22.36 / 22.39 | 1109 / 1235 | 648.6 (`py_compile`) | 0 (AOT不要) | 45.4 KB (script) | - |
+
+---
+
+## 収録アルゴリズム 3: `dijkstra`（道路網グラフ構築 & 最短経路探索）
+
+[`reki2000/langs-bench-dijkstra`](https://github.com/reki2000/langs-bench-dijkstra) の都市道路網 CSV 最短経路ベンチマークを題材に、外部グラフライブラリを一切使用せず各言語の標準プリミティブと最速イディオムのみで **CSV パース＋頂点インターニング＋順方向・逆方向 CSR（Compressed Sparse Row）構築＋4 分木トーナメントヒープ単一始点最短経路（SSSP）＋エポックスタンプ付き双方向 Dijkstra** を自己完結実装しています。
+
+- **`dijkstra_build`（CSV パース & 双方向 CSR 構築）**: `XCoord,YCoord,START_NODE,END_NODE,EDGE,LENGTH` 形式の 1 MiB 道路網 CSV（22,629 有向辺・9,131 頂点）をインメモリで走査し、非連番 `NodeId` を出現順 `0..V-1` へインターニング（2 のべき乗 Fibonacci オープンアドレス表／C バックエンド `dict`）した上で、小数第 2 位切り捨て整数重み（$\lfloor \text{LENGTH} \times 100 \rfloor$）の順方向・逆方向フラット CSR グラフを構築。
+- **`dijkstra_sssp`（単一始点全頂点最短経路・16 クエリ）**: 16 組の始点・終点ペアに対し、早期終了なしで到達可能全頂点を確定する標準単一始点 Dijkstra（合計 `130,338` 頂点確定）＋最短経路ノード列の完全復元を実行。
+- **`dijkstra_bidir`（点対点 双方向 Dijkstra・64 クエリ）**: 順方向 CSR・逆方向 CSR の両方から交互展開し、`(epoch << 32) | dist` パック状態配列によりクエリごとの $O(V)$ ゼロクリアを完全排除、厳密停止条件 $\text{top}_f + \text{top}_b \ge \mu$ で打ち切り、合流頂点から始点〜終点の完全最短経路を復元（64 クエリ中 59 件到達）。
+
+すべての実行において、独立 JavaScript オラクルと最短距離・ホップ数・復元ノード列を完全照合する **28 個の境界ケース検証**（空グラフ・自己ループ・多重平行辺・ゼロ重み鎖・非連結成分・有向一方通行の非対称性・10 段階ダイヤモンド DAG・双方向探索で誤った早期終了が起きやすい長距離直接辺 vs 短距離多段迂回路・CRLF 空白行等）および 1 MiB コーパスの全 FNV-1a チェックサム一致検証が自動実行されます。
+
+### 各言語実装における主なイディオム・高速化手法
+
+| 言語 | ディレクトリ | 採用した言語固有イディオム・最適化 |
+| --- | --- | --- |
+| **Tsuzuri** | [dijkstra/tsuzuri](./dijkstra/tsuzuri) | `Bytes.find_from` SIMD 改行探索、2 のべき乗マスク Fibonacci ハッシュ表、64-bit パック CSR 辺 `((w << 32) \| dst)`、2 段トーナメント比較＋ホールシフト 4 分木ヒープ、64-bit パック `(epoch << 32) \| dist` 双方向状態配列、`Array.fill`・`@inline(always)`・`Bool.unlikely`（`unsafe` ゼロ） |
+| **C (C11)** | [dijkstra/c](./dijkstra/c) | `restrict` ポインタ修飾、`memchr` SIMD 改行探索、2 のべき乗 Fibonacci ハッシュ表、64-bit パック CSR・4 分木トーナメントヒープ・64-bit エポックパック双方向探索 |
+| **C++ (C++20)** | [dijkstra/cpp](./dijkstra/cpp) | `std::span<const uint8_t>`、`std::memchr`、`__restrict` ポインタ、`[[likely]]` / `[[unlikely]]`、`noexcept`、事前確保 `Scratch` 再利用 + 4 分木トーナメントヒープ |
+| **Rust** | [dijkstra/rust](./dijkstra/rust) | `#![forbid(unsafe_code)]` 安全 Rust、単一パス高速 CSV 走査、`& mask` スライス添字による境界検査消去、`&data[c0..c0+4]` 固定幅スライスによる 4 子一括境界検査 4 分木ヒープ |
+| **Zig (0.16)** | [dijkstra/zig](./dijkstra/zig) | 単一パス CSV 走査、`@memset`、`data[c0..][0..4]` 固定長スライス 4 分木トーナメントヒープ、64-bit パック CSR・双方向探索、`ReleaseSafe`（安全性検査維持） |
+| **Go (1.27)** | [dijkstra/go](./dijkstra/go) | 単一パス CSV 走査、BCE ヒント `data[c0 : c0+4 : c0+4]`＋コールド末尾分離（`//go:noinline`）4 分木ヒープ、事前確保 `Scratch` によるクエリあたり GC 確保ゼロ化 |
+| **C# (.NET 10)** | [dijkstra/csharp](./dijkstra/csharp) | `AllowUnsafeBlocks=false` 安全 C#、`ReadOnlySpan<byte>.IndexOf` ベクトル化改行探索、`AsSpan(c0, 4)` 境界検査集約、`AggressiveOptimization` + TieredPGO |
+| **JavaScript** | [dijkstra/javascript](./dijkstra/javascript) | `Buffer.prototype.indexOf` ネイティブ探索、`Int32Array` / `Uint32Array` SoA フラット CSR、`Math.imul` 32-bit SMI Fibonacci ハッシュ・SMI 並列配列 4 分木ヒープ（`BigInt` ボクシング回避） |
+| **Python 3** | [dijkstra/python](./dijkstra/python) | C 実装 `bytes.splitlines` / `split` / `dict` による高速 CSV 構築、C 拡張 `_heapq`（`heappush` / `heappop`）＋単一整数ビットパック `(dist << shift) \| node`、エポックスタンプ配列 |
+
+### 最新実測スナップショット: `dijkstra`（Apple M1 Max / macOS arm64 / 1 MiB コーパス）
+
+- **環境**: `tsuzuri 2026.12.10`、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
+- **入力**: 1,048,576 bytes（多階層都市道路網 CSV、`V=9,131` 頂点・`E=22,629` 有向辺、`sssp_visited=130,338`・`bidir_reachable=59/64`・全 FNV-1a チェックサム全言語完全一致）
+
+#### 1. 処理速度（9 サンプル中央値）
+
+| 言語 | `dijkstra_build` (ms) | Build (MiB/s) | `dijkstra_sssp` 16Q (ms) | SSSP (queries/s) | `dijkstra_bidir` 64Q (ms) | Bidir (queries/s) | 3種目幾何平均 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | 0.816 | 1225.5 | 4.160 | 3846 | 5.469 | 11702 | 2.648 |
+| **C** | 0.752 | 1329.8 | **3.895** | **4108** | **5.182** | **12350** | 2.476 |
+| **C++** | **0.726** | **1376.9** | 3.909 | 4093 | 5.318 | 12036 | **2.472** |
+| **Rust** | 0.846 | 1182.7 | 4.058 | 3943 | 5.419 | 11811 | 2.649 |
+| **Zig** | 1.108 | 902.8 | 4.296 | 3724 | 5.989 | 10687 | 3.055 |
+| **Go** | 1.131 | 883.9 | 8.733 | 1832 | 10.040 | 6374 | 4.629 |
+| **C#** | 1.101 | 908.5 | 8.055 | 1986 | 9.383 | 6821 | 4.365 |
+| **JavaScript** | 1.963 | 509.5 | 10.991 | 1456 | 14.032 | 4561 | 6.714 |
+| **Python** | 21.684 | 46.1 | 94.807 | 169 | 146.742 | 436 | 67.068 |
+
+#### 2. メモリ・SLOC・ビルド速度・バイナリサイズ（5 回中央値）
+
+| 言語 | ピーク RSS: SSSP / Bidir (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | 5.20 / 5.78 | 589 / 733 | 3059.7 | 1086.4（ウォーム ~32 ms） | 138.1 KB / 131.6 KB | 80.4 |
+| **C** | **4.69 / 4.94** | 648 / 807 | **261.6** | **154.7** | **34.4 KB / 34.2 KB** | **9.8** |
+| **C++** | 5.25 / 5.27 | 541 / 676 | 1331.4 | 1128.3 | 53.5 KB / 51.7 KB | 13.6 |
+| **Rust** | 4.88 / 5.11 | 585 / 709 | 2733.7 | 287.0 | 472.7 KB / 380.9 KB | 245.7 |
+| **Zig** | 5.78 / 5.77 | 610 / 780 | 7736.9 | 1812.9 | 499.1 KB / 250.0 KB | 297.2 |
+| **Go** | 8.23 / 8.20 | 602 / 773 | 382.2 | 350.7 | 2456.1 KB / 1599.2 KB | 649.7 |
+| **C#** | 43.19 / 43.72 | 571 / 708 | 984.4 | 1002.7 | 15.0 KB (.dll) | - |
+| **JavaScript** | 38.70 / 41.27 | 522 / 637 | 43.3 (`--check`) | 0 (AOT不要) | 17.8 KB (script) | - |
+| **Python** | 27.52 / 27.38 | **300 / 406** | 463.3 (`py_compile`) | 0 (AOT不要) | 12.8 KB (script) | - |
 

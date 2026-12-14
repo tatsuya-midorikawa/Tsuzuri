@@ -1,0 +1,651 @@
+// Pure Tsuzuri road-network shortest-path engine:
+// - SIMD newline-accelerated CSV parser (`Bytes.find_from` + fixed-point x100 distance parser)
+// - Power-of-2 Fibonacci-hash open-addressing node table (PR10/PR24 mask bounds elimination)
+// - Forward & Reverse Compressed Sparse Row (CSR) static graph layout (packed 64-bit edges)
+// - 4-ary min-heap with 2-level tournament selection, hole sifting & Scoped noalias slices
+// - Full-graph SSSP + route reconstruction & Epoch-packed 64-bit Bidirectional Dijkstra
+
+const DIST_INF: i32 = 0x7fffffff
+const SSSP_QUERIES: i64 = 16
+const BIDIR_QUERIES: i64 = 64
+
+record IdSlot {
+    key: i32,
+    val: i32
+}
+
+record Graph {
+    num_nodes: i64,
+    num_edges: i64,
+    idx2id: [i32],
+    id_slots: [IdSlot],
+    id_mask: i64,
+    id_shift: i32u,
+    fwd_head: [i32],
+    fwd_edges: [i64u],
+    rev_head: [i32],
+    rev_edges: [i64u]
+}
+
+record Scratch {
+    dist: [i32],
+    prev: [i32],
+    state_f: [i64u],
+    state_b: [i64u],
+    prev_f: [i32],
+    prev_b: [i32],
+    epoch: i32u,
+    heap_a: [i64u],
+    heap_b: [i64u],
+    route: [i32]
+}
+
+@inline(always)
+private pure def fnv1a :: own i32u -> own i32u -> i32u = \h val ->
+    (h ^ val) * 16777619u
+
+@inline(always)
+private pure def pack_key :: own i32 -> own i32 -> i64u = \dist node ->
+    (((dist as i32u) as i64u) <<< 32) | ((node as i32u) as i64u)
+
+@inline(always)
+private pure def pack_edge :: own i32 -> own i32 -> i64u = \dst w ->
+    (((w as i32u) as i64u) <<< 32) | ((dst as i32u) as i64u)
+
+@inline(always)
+private pure def parse_dist100 :: ref [ubyte] -> own i64 -> own i64 -> i32 = \buf start stop ->
+    let mut res = 0i
+    let mut place = 2i
+    let mut p = start
+    while p < stop do
+        let b = buf[p]
+        p += 1
+        if b == 46uy then break
+        res = res * 10 + ((b - 48uy) as i32)
+    while p < stop && place > 0 do
+        res = res * 10 + ((buf[p] - 48uy) as i32)
+        p += 1
+        place -= 1
+    while place > 0 do
+        res *= 10
+        place -= 1
+    res
+
+@cold
+private def grow_id_table :: ref [IdSlot] -> own i32u -> ([IdSlot] * i64 * i32u) = \old_slots old_shift ->
+    let next_log2 = (32u - old_shift) + 1
+    let cap = 1il <<< (next_log2 as i64)
+    let next_mask = cap - 1
+    let next_shift = 32u - next_log2
+    let mut next = Array.create cap (IdSlot { key: 0, val: -1 })
+    assert (next_mask >= 0 && next_mask < next.length)
+    for i in 0 ..< old_slots.length do
+        let s = old_slots[i]
+        if s.val >= 0 then
+            let mut pos = ((((s.key as i32u) * 0x9E3779B9u) >>> next_shift) as i64) & next_mask
+            while next[pos & next_mask].val >= 0 do
+                pos = (pos + 1) & next_mask
+            next[pos & next_mask] = s
+    (next, next_mask, next_shift)
+
+@inline(always)
+private def intern_slot :: ref mut [IdSlot..] -> own i64 -> own i32u -> own i32 -> own i32 -> (i32 * bool) = \slots mask shift key next_id ->
+    assert (mask >= 0 && mask < slots.length)
+    let mut pos = ((((key as i32u) * 0x9E3779B9u) >>> shift) as i64) & mask
+    while true do
+        let s = slots[pos & mask]
+        if s.val < 0 then
+            slots[pos & mask] = IdSlot { key, val: next_id }
+            return (next_id, true)
+        if s.key == key then
+            return (s.val, false)
+        pos = (pos + 1) & mask
+    (-1, false)
+
+@inline(always)
+pure def find_node :: ref Graph -> own i32 -> i32 = \g key ->
+    if g.num_nodes == 0 then return -1
+    let slots = ref g.id_slots
+    let mask = g.id_mask
+    let shift = g.id_shift
+    assert (mask >= 0 && mask < slots.length)
+    let mut pos = ((((key as i32u) * 0x9E3779B9u) >>> shift) as i64) & mask
+    while true do
+        let s = slots[pos & mask]
+        if s.val < 0 then return -1
+        if s.key == key then return s.val
+        pos = (pos + 1) & mask
+    -1
+
+def build_graph :: ref [ubyte] -> Graph = \csv ->
+    let n = csv.length
+    let est_edges = if n > 64 then (n - 46) / 32 + 32 else 32
+    let mut log2: i32u = 6
+    while (1il <<< (log2 as i64)) < est_edges * 2 do
+        log2 += 1
+    let init_cap = 1il <<< (log2 as i64)
+    let mut id_slots = Array.create init_cap (IdSlot { key: 0, val: -1 })
+    let mut id_mask = init_cap - 1
+    let mut id_shift = 32u - log2
+
+    let mut idx2id: Vec<i32> = Vec.with_cap est_edges
+    let mut fwd_deg: Vec<i32> = Vec.with_cap est_edges
+    let mut rev_deg: Vec<i32> = Vec.with_cap est_edges
+    let mut raw_uv: Vec<i64u> = Vec.with_cap est_edges
+    let mut raw_w: Vec<i32> = Vec.with_cap est_edges
+    let mut num_nodes = 0i
+
+    let mut p = match Bytes.find_from 0 10uy csv with
+        | Maybe.Some nl -> nl + 1
+        | Maybe.None -> n
+
+    while p < n do
+        let (line_raw_end, next_p) = match Bytes.find_from p 10uy csv with
+            | Maybe.Some nl -> (nl, nl + 1)
+            | Maybe.None -> (n, n)
+        let mut stop = line_raw_end
+        while stop > p && csv[stop - 1] <= 32uy do
+            stop -= 1
+        if stop > p then
+            let mut c = p
+            while csv[c] != 44uy do c += 1
+            c += 1
+            while csv[c] != 44uy do c += 1
+            c += 1
+            let mut s_id = 0i
+            while csv[c] != 44uy do
+                s_id = s_id * 10 + ((csv[c] - 48uy) as i32)
+                c += 1
+            c += 1
+            let mut e_id = 0i
+            while csv[c] != 44uy do
+                e_id = e_id * 10 + ((csv[c] - 48uy) as i32)
+                c += 1
+            c += 1
+            while csv[c] != 44uy do c += 1
+            c += 1
+            let w = parse_dist100 csv c stop
+
+            if Bool.unlikely (((num_nodes as i64) + 2) * 2 >= id_slots.length) then
+                let (ns, nm, nsh) = grow_id_table (ref id_slots) id_shift
+                id_slots = ns
+                id_mask = nm
+                id_shift = nsh
+
+            let (u, ins_u) = intern_slot (ref mut id_slots) id_mask id_shift s_id num_nodes
+            if ins_u then
+                num_nodes += 1
+                Vec.push_mut s_id (ref mut idx2id)
+                Vec.push_mut 0 (ref mut fwd_deg)
+                Vec.push_mut 0 (ref mut rev_deg)
+
+            let (v, ins_v) = intern_slot (ref mut id_slots) id_mask id_shift e_id num_nodes
+            if ins_v then
+                num_nodes += 1
+                Vec.push_mut e_id (ref mut idx2id)
+                Vec.push_mut 0 (ref mut fwd_deg)
+                Vec.push_mut 0 (ref mut rev_deg)
+
+            let fdeg = Vec.as_mut_slice (ref mut fwd_deg)
+            fdeg[u as i64] += 1
+            let rdeg = Vec.as_mut_slice (ref mut rev_deg)
+            rdeg[v as i64] += 1
+            Vec.push_mut ((((u as i32u) as i64u) <<< 32) | ((v as i32u) as i64u)) (ref mut raw_uv)
+            Vec.push_mut w (ref mut raw_w)
+        p = next_p
+
+    let v_cnt = num_nodes as i64
+    let uv_s = Vec.as_slice (ref raw_uv)
+    let w_s = Vec.as_slice (ref raw_w)
+    let e_cnt = uv_s.length
+    assert (w_s.length >= e_cnt)
+
+    let mut fwd_head: [i32] = Array.zero_create (v_cnt + 1)
+    let mut rev_head: [i32] = Array.zero_create (v_cnt + 1)
+    let fdeg_s = Vec.as_slice (ref fwd_deg)
+    let rdeg_s = Vec.as_slice (ref rev_deg)
+    assert (fdeg_s.length >= v_cnt && rdeg_s.length >= v_cnt)
+
+    let mut f_off = 0i
+    let mut r_off = 0i
+    for i in 0 ..< v_cnt do
+        fwd_head[i] = f_off
+        f_off += fdeg_s[i]
+        rev_head[i] = r_off
+        r_off += rdeg_s[i]
+    fwd_head[v_cnt] = f_off
+    rev_head[v_cnt] = r_off
+
+    let mut f_cur = Array.copy (ref fwd_head)
+    let mut r_cur = Array.copy (ref rev_head)
+    let mut fwd_edges: [i64u] = Array.zero_create e_cnt
+    let mut rev_edges: [i64u] = Array.zero_create e_cnt
+
+    for i in 0 ..< e_cnt do
+        let uv = uv_s[i]
+        let wt = w_s[i]
+        let u = (uv >>> 32) as i32
+        let v = (uv & 0xffffffff) as i32
+        let ui = u as i64
+        let vi = v as i64
+        let fp = f_cur[ui]
+        f_cur[ui] = fp + 1
+        fwd_edges[fp as i64] = pack_edge v wt
+        let rp = r_cur[vi]
+        r_cur[vi] = rp + 1
+        rev_edges[rp as i64] = pack_edge u wt
+
+    Graph {
+        num_nodes: v_cnt,
+        num_edges: e_cnt,
+        idx2id: Vec.to_array idx2id,
+        id_slots,
+        id_mask,
+        id_shift,
+        fwd_head,
+        fwd_edges,
+        rev_head,
+        rev_edges
+    }
+
+pure def graph_checksum :: ref Graph -> i32u = \g ->
+    let v_cnt = g.num_nodes
+    let mut h: i32u = 0x811c9dc5
+    h = fnv1a h (v_cnt as i32u)
+    h = fnv1a h (g.num_edges as i32u)
+    let head = ref g.fwd_head
+    let edges = ref g.fwd_edges
+    let ids = ref g.idx2id
+    assert (head.length >= v_cnt + 1 && ids.length >= v_cnt)
+    for u in 0 ..< v_cnt do
+        let beg = head[u] as i64
+        let fin = head[u + 1] as i64
+        assert (beg >= 0 && fin <= edges.length)
+        let mut w_sum: i32u = 0
+        for e in beg ..< fin do
+            w_sum = Int.wrapping_add w_sum ((edges[e] >>> 32) as i32u)
+        h = fnv1a h (ids[u] as i32u)
+        h = fnv1a h ((fin - beg) as i32u)
+        h = fnv1a h w_sum
+    h
+
+def make_scratch :: ref Graph -> Scratch = \g ->
+    let v = if g.num_nodes > 0 then g.num_nodes else 1
+    let hcap = if g.num_edges + 16 > 64 then g.num_edges + 16 else 64
+    Scratch {
+        dist: Array.zero_create v,
+        prev: Array.zero_create v,
+        state_f: Array.zero_create v,
+        state_b: Array.zero_create v,
+        prev_f: Array.zero_create v,
+        prev_b: Array.zero_create v,
+        epoch: 0,
+        heap_a: Array.zero_create hcap,
+        heap_b: Array.zero_create hcap,
+        route: Array.zero_create v
+    }
+
+@inline(always)
+private def sift_up :: ref mut [i64u..] -> own i64 -> own i64u -> unit = \data start_i key ->
+    assert (start_i >= 0 && start_i < data.length)
+    let mut i = start_i
+    while i > 0 do
+        let p = (i - 1) >>> 2
+        let pv = data[p]
+        if key >= pv then break
+        data[i] = pv
+        i = p
+    data[i] = key
+
+@inline(always)
+private def sift_down :: ref mut [i64u..] -> own i64 -> i64u = \data new_len ->
+    assert (new_len >= 0 && new_len < data.length)
+    let top = data[0]
+    if new_len > 0 then
+        let moved = data[new_len]
+        let mut i = 0il
+        let full_end = new_len - 3
+        while (i <<< 2) + 1 < full_end do
+            let c0 = (i <<< 2) + 1
+            assert (c0 >= 0 && c0 + 3 < data.length)
+            let v0 = data[c0]
+            let v1 = data[c0 + 1]
+            let v2 = data[c0 + 2]
+            let v3 = data[c0 + 3]
+            let m01_v = if v1 < v0 then v1 else v0
+            let m01_i = if v1 < v0 then c0 + 1 else c0
+            let m23_v = if v3 < v2 then v3 else v2
+            let m23_i = if v3 < v2 then c0 + 3 else c0 + 2
+            let best_v = if m23_v < m01_v then m23_v else m01_v
+            let best_i = if m23_v < m01_v then m23_i else m01_i
+            if moved <= best_v then
+                data[i] = moved
+                return top
+            data[i] = best_v
+            i = best_i
+        let c0 = (i <<< 2) + 1
+        if c0 < new_len then
+            assert (c0 >= 0 && c0 < new_len)
+            let mut best_i = c0
+            let mut best_v = data[c0]
+            for c in c0 + 1 ..< new_len do
+                let cv = data[c]
+                if cv < best_v then
+                    best_i = c
+                    best_v = cv
+            if moved > best_v then
+                data[i] = best_v
+                i = best_i
+        data[i] = moved
+    top
+
+private def sssp_core :: ref [i32] -> ref [i64u] -> ref mut [i32..] -> ref mut [i32..] -> ref mut [i64u..] -> own i32 -> i32 = \head edges dist prev heap src ->
+    dist[src as i64] = 0
+    prev[src as i64] = -1
+    heap[0] = pack_key 0 src
+    let mut hlen = 1il
+    let mut visited = 0i
+
+    while hlen > 0 do
+        hlen -= 1
+        let top = sift_down heap hlen
+        let d = (top >>> 32) as i32
+        let u = (top & 0xffffffff) as i32
+        let ui = u as i64
+        if d <= dist[ui] then
+            visited += 1
+            let beg = head[ui] as i64
+            let fin = head[ui + 1] as i64
+            assert (beg >= 0 && fin <= edges.length)
+            for idx in beg ..< fin do
+                let e = edges[idx]
+                let dst = (e & 0xffffffff) as i32
+                let to_i = dst as i64
+                let nd = d + ((e >>> 32) as i32)
+                if nd < dist[to_i] then
+                    dist[to_i] = nd
+                    prev[to_i] = u
+                    sift_up heap hlen (pack_key nd dst)
+                    hlen += 1
+    visited
+
+private def extract_sssp_route :: ref [i32] -> ref [i32] -> own i32 -> own i32 -> ref mut [i32..] -> i64 = \ids prev src dst out_route ->
+    let mut len = 0il
+    let mut cur = dst
+    while cur >= 0 do
+        out_route[len] = ids[cur as i64]
+        len += 1
+        if cur == src then break
+        cur = prev[cur as i64]
+    let mut lo = 0il
+    let mut hi = len - 1
+    while lo < hi do
+        Array.swap_in lo hi out_route
+        lo += 1
+        hi -= 1
+    len
+
+def query_sssp :: ref Graph -> ref mut Scratch -> own i32 -> own i32 -> (i32 * i32 * i64) = \g sc src_id dst_id ->
+    let s = find_node g src_id
+    let t = find_node g dst_id
+    if s < 0 || t < 0 then return (-1, 0, 0)
+    let v_cnt = g.num_nodes
+    let mut dist = sc.dist
+    let mut prev = sc.prev
+    let mut heap = sc.heap_a
+    sc.dist = []
+    sc.prev = []
+    sc.heap_a = []
+    Array.fill 0 v_cnt DIST_INF (ref mut dist)
+    let visited = sssp_core (ref g.fwd_head) (ref g.fwd_edges) (ref mut dist) (ref mut prev) (ref mut heap) s
+    let ans = dist[t as i64]
+    let rlen = if ans < DIST_INF then extract_sssp_route (ref g.idx2id) (ref prev) s t (ref mut sc.route) else 0
+    sc.dist = dist
+    sc.prev = prev
+    sc.heap_a = heap
+    if ans == DIST_INF then (-1, visited, 0) else (ans, visited, rlen)
+
+def run_sssp_batch :: ref Graph -> ref mut Scratch -> (i64 * i32u * i64) = \g sc ->
+    let v_cnt = g.num_nodes
+    if v_cnt == 0 then return (0, 0x811c9dc5, 0)
+    let mut h: i32u = 0x811c9dc5
+    let mut total_visited = 0il
+    let mut route_acc = 0il
+
+    let mut dist = sc.dist
+    let mut prev = sc.prev
+    let mut heap = sc.heap_a
+    sc.dist = []
+    sc.prev = []
+    sc.heap_a = []
+
+    for q in 0 ..< SSSP_QUERIES do
+        let s = ((q * 997 + 17) % v_cnt) as i32
+        let t = ((q * 2027 + 521) % v_cnt) as i32
+        Array.fill 0 v_cnt DIST_INF (ref mut dist)
+        let vis = sssp_core (ref g.fwd_head) (ref g.fwd_edges) (ref mut dist) (ref mut prev) (ref mut heap) s
+        let d = dist[t as i64]
+        total_visited += vis as i64
+        h = fnv1a h (vis as i32u)
+        if d < DIST_INF then
+            h = fnv1a h (d as i32u)
+            let rlen = extract_sssp_route (ref g.idx2id) (ref prev) s t (ref mut sc.route)
+            route_acc += rlen
+        else
+            h = fnv1a h 0xffffffffu
+
+    sc.dist = dist
+    sc.prev = prev
+    sc.heap_a = heap
+    (total_visited, h, route_acc)
+
+private def bidir_core :: ref Graph -> ref mut [i64u..] -> ref mut [i64u..] -> ref mut [i32..] -> ref mut [i32..] -> ref mut [i64u..] -> ref mut [i64u..] -> own i32u -> own i32 -> own i32 -> (i32 * i32) = \g st_f st_b pf pb hf hb ep s t ->
+    let ep64 = (ep as i64u) <<< 32
+    let si = s as i64
+    let ti = t as i64
+    st_f[si] = ep64
+    pf[si] = -1
+    st_b[ti] = ep64
+    pb[ti] = -1
+
+    hf[0] = pack_key 0 s
+    hb[0] = pack_key 0 t
+    let mut len_f = 1il
+    let mut len_b = 1il
+
+    let f_head = ref g.fwd_head
+    let f_edges = ref g.fwd_edges
+    let r_head = ref g.rev_head
+    let r_edges = ref g.rev_edges
+
+    let mut mu = DIST_INF as i64
+    let mut meet = -1i
+
+    while len_f > 0 && len_b > 0 do
+        while len_f > 0 do
+            let top = hf[0]
+            let cur = st_f[(top & 0xffffffff) as i64]
+            if ((top >>> 32) as i32) <= ((cur & 0xffffffff) as i32) then break
+            len_f -= 1
+            let _ = sift_down hf len_f
+        if len_f == 0 then break
+
+        while len_b > 0 do
+            let top = hb[0]
+            let cur = st_b[(top & 0xffffffff) as i64]
+            if ((top >>> 32) as i32) <= ((cur & 0xffffffff) as i32) then break
+            len_b -= 1
+            let _ = sift_down hb len_b
+        if len_b == 0 then break
+
+        let top_f = (hf[0] >>> 32) as i64
+        let top_b = (hb[0] >>> 32) as i64
+        if top_f + top_b >= mu then break
+
+        if top_f <= top_b then
+            len_f -= 1
+            let top = sift_down hf len_f
+            let d = (top >>> 32) as i32
+            let u = (top & 0xffffffff) as i32
+            let ui = u as i64
+            let beg = f_head[ui] as i64
+            let fin = f_head[ui + 1] as i64
+            assert (beg >= 0 && fin <= f_edges.length)
+            for idx in beg ..< fin do
+                let e = f_edges[idx]
+                let dst = (e & 0xffffffff) as i32
+                let to_i = dst as i64
+                let nd = d + ((e >>> 32) as i32)
+                let raw_f = st_f[to_i]
+                let cur_f = if (raw_f & 0xffffffff00000000ul) == ep64 then (raw_f & 0xffffffff) as i32 else DIST_INF
+                if nd < cur_f then
+                    st_f[to_i] = ep64 | ((nd as i32u) as i64u)
+                    pf[to_i] = u
+                    sift_up hf len_f (pack_key nd dst)
+                    len_f += 1
+                    let raw_b = st_b[to_i]
+                    if (raw_b & 0xffffffff00000000ul) == ep64 then
+                        let cand = (nd as i64) + ((raw_b & 0xffffffff) as i64)
+                        if cand < mu then
+                            mu = cand
+                            meet = dst
+        else
+            len_b -= 1
+            let top = sift_down hb len_b
+            let d = (top >>> 32) as i32
+            let u = (top & 0xffffffff) as i32
+            let ui = u as i64
+            let beg = r_head[ui] as i64
+            let fin = r_head[ui + 1] as i64
+            assert (beg >= 0 && fin <= r_edges.length)
+            for idx in beg ..< fin do
+                let e = r_edges[idx]
+                let frm = (e & 0xffffffff) as i32
+                let frm_i = frm as i64
+                let nd = d + ((e >>> 32) as i32)
+                let raw_b = st_b[frm_i]
+                let cur_b = if (raw_b & 0xffffffff00000000ul) == ep64 then (raw_b & 0xffffffff) as i32 else DIST_INF
+                if nd < cur_b then
+                    st_b[frm_i] = ep64 | ((nd as i32u) as i64u)
+                    pb[frm_i] = u
+                    sift_up hb len_b (pack_key nd frm)
+                    len_b += 1
+                    let raw_f = st_f[frm_i]
+                    if (raw_f & 0xffffffff00000000ul) == ep64 then
+                        let cand = ((raw_f & 0xffffffff) as i64) + (nd as i64)
+                        if cand < mu then
+                            mu = cand
+                            meet = frm
+
+    if meet < 0 then (-1, -1) else (mu as i32, meet)
+
+private def stitch_bidir_route :: ref [i32] -> ref [i32] -> ref [i32] -> own i32 -> ref mut [i32..] -> i64 = \ids pf pb meet out_route ->
+    let mut len = 0il
+    let mut cur = meet
+    while cur >= 0 do
+        out_route[len] = ids[cur as i64]
+        len += 1
+        cur = pf[cur as i64]
+    let mut lo = 0il
+    let mut hi = len - 1
+    while lo < hi do
+        Array.swap_in lo hi out_route
+        lo += 1
+        hi -= 1
+    cur = pb[meet as i64]
+    while cur >= 0 do
+        out_route[len] = ids[cur as i64]
+        len += 1
+        cur = pb[cur as i64]
+    len
+
+def query_bidir :: ref Graph -> ref mut Scratch -> own i32 -> own i32 -> (i32 * i64) = \g sc src_id dst_id ->
+    let s = find_node g src_id
+    let t = find_node g dst_id
+    if s < 0 || t < 0 then return (-1, 0)
+    if s == t then
+        sc.route[0] = src_id
+        return (0, 1)
+
+    let mut st_f = sc.state_f
+    let mut st_b = sc.state_b
+    let mut pf = sc.prev_f
+    let mut pb = sc.prev_b
+    let mut hf = sc.heap_a
+    let mut hb = sc.heap_b
+    sc.state_f = []
+    sc.state_b = []
+    sc.prev_f = []
+    sc.prev_b = []
+    sc.heap_a = []
+    sc.heap_b = []
+
+    let mut ep = Int.wrapping_add sc.epoch 1u
+    if Bool.unlikely (ep == 0u) then
+        Array.fill 0 st_f.length 0ul (ref mut st_f)
+        Array.fill 0 st_b.length 0ul (ref mut st_b)
+        ep = 1u
+    sc.epoch = ep
+
+    let (ans, meet) = bidir_core g (ref mut st_f) (ref mut st_b) (ref mut pf) (ref mut pb) (ref mut hf) (ref mut hb) ep s t
+    let rlen = if ans >= 0 then stitch_bidir_route (ref g.idx2id) (ref pf) (ref pb) meet (ref mut sc.route) else 0
+
+    sc.state_f = st_f
+    sc.state_b = st_b
+    sc.prev_f = pf
+    sc.prev_b = pb
+    sc.heap_a = hf
+    sc.heap_b = hb
+    (ans, rlen)
+
+def run_bidir_batch :: ref Graph -> ref mut Scratch -> (i64 * i32u * i64) = \g sc ->
+    let v_cnt = g.num_nodes
+    if v_cnt == 0 then return (0, 0x811c9dc5, 0)
+    let mut h: i32u = 0x811c9dc5
+    let mut reachable = 0il
+    let mut route_acc = 0il
+
+    let mut st_f = sc.state_f
+    let mut st_b = sc.state_b
+    let mut pf = sc.prev_f
+    let mut pb = sc.prev_b
+    let mut hf = sc.heap_a
+    let mut hb = sc.heap_b
+    sc.state_f = []
+    sc.state_b = []
+    sc.prev_f = []
+    sc.prev_b = []
+    sc.heap_a = []
+    sc.heap_b = []
+
+    for q in 0 ..< BIDIR_QUERIES do
+        let s = ((q * 613 + 7) % v_cnt) as i32
+        let t = ((q * 1493 + 311) % v_cnt) as i32
+        if s == t then
+            sc.route[0] = g.idx2id[s as i64]
+            reachable += 1
+            route_acc += 1
+            h = fnv1a h 0u
+        else
+            let mut ep = Int.wrapping_add sc.epoch 1u
+            if Bool.unlikely (ep == 0u) then
+                Array.fill 0 st_f.length 0ul (ref mut st_f)
+                Array.fill 0 st_b.length 0ul (ref mut st_b)
+                ep = 1u
+            sc.epoch = ep
+            let (ans, meet) = bidir_core g (ref mut st_f) (ref mut st_b) (ref mut pf) (ref mut pb) (ref mut hf) (ref mut hb) ep s t
+            if ans >= 0 then
+                reachable += 1
+                h = fnv1a h (ans as i32u)
+                let rlen = stitch_bidir_route (ref g.idx2id) (ref pf) (ref pb) meet (ref mut sc.route)
+                route_acc += rlen
+            else
+                h = fnv1a h 0xffffffffu
+
+    sc.state_f = st_f
+    sc.state_b = st_b
+    sc.prev_f = pf
+    sc.prev_b = pb
+    sc.heap_a = hf
+    sc.heap_b = hb
+    (reachable, h, route_acc)
