@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 
 use super::{
@@ -192,11 +193,85 @@ pub(crate) fn jobs() -> usize {
     }
 }
 
+/// Shared concurrency budget bounding simultaneous runtime Clang jobs and codegen-unit
+/// workers (Clang or fast-backend translation threads) to [`jobs()`] (PB47 D2).
+pub(crate) struct SlotPool {
+    state: Mutex<usize>,
+    ready: Condvar,
+}
+
+pub(crate) struct SlotGuard<'a> {
+    pool: &'a SlotPool,
+    count: usize,
+}
+
+impl SlotPool {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(capacity.max(1)),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Waits until at least 1 slot is free and claims 1 slot.
+    pub(crate) fn acquire(&self) -> SlotGuard<'_> {
+        self.acquire_up_to(1)
+    }
+
+    /// Waits until at least 1 slot is free and claims between `1` and `max.max(1)` slots.
+    pub(crate) fn acquire_up_to(&self, max: usize) -> SlotGuard<'_> {
+        let max = max.max(1);
+        let mut available = self.state.lock().expect("job slot pool poisoned");
+        while *available == 0 {
+            available = self.ready.wait(available).expect("job slot pool poisoned");
+        }
+        let taken = (*available).min(max);
+        *available -= taken;
+        SlotGuard {
+            pool: self,
+            count: taken,
+        }
+    }
+}
+
+impl SlotGuard<'_> {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut available = self.pool.state.lock().expect("job slot pool poisoned");
+        *available += self.count;
+        if self.count > 1 {
+            self.pool.ready.notify_all();
+        } else {
+            self.pool.ready.notify_one();
+        }
+    }
+}
+
 /// `work` over `items` on up to `jobs` threads; the results come back in the order of the items.
 fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    parallel_with_slots(items, None, work)
+}
+
+/// Like [`parallel`], but each active invocation holds 1 permit from `slots` when provided.
+fn parallel_with_slots<T: Sync, R: Send>(
+    items: &[T],
+    slots: Option<&SlotPool>,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let threads = jobs().min(items.len());
     if threads <= 1 {
-        return items.iter().map(work).collect();
+        return items
+            .iter()
+            .map(|item| {
+                let _permit = slots.map(SlotPool::acquire);
+                work(item)
+            })
+            .collect();
     }
     let next = AtomicUsize::new(0);
     let work = &work;
@@ -207,11 +282,17 @@ fn parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec
                 scope.spawn(|| {
                     let mut done = Vec::new();
                     loop {
+                        if next.load(Ordering::Relaxed) >= items.len() {
+                            return done;
+                        }
+                        let permit = slots.map(SlotPool::acquire);
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         if index >= items.len() {
                             return done;
                         }
-                        done.push((index, work(&items[index])));
+                        let result = work(&items[index]);
+                        drop(permit);
+                        done.push((index, result));
                     }
                 })
             })
@@ -373,6 +454,7 @@ pub(crate) fn build_with_backend(
         backend,
         None,
         reachability,
+        None,
         messages,
     )
 }
@@ -383,6 +465,7 @@ pub(crate) fn build_sections_with_backend(
     parent_directory: &Path,
     backend: CompileBackend<'_>,
     bucket_caps: Option<(u64, u64)>,
+    slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
@@ -399,9 +482,10 @@ pub(crate) fn build_sections_with_backend(
         Err(_) => return Ok(None),
     };
     drop(split_time);
-    compile_split_units(units, parent_directory, backend, messages)
+    compile_split_units(units, parent_directory, backend, slots, messages)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_with_options(
     text: &str,
     modules: &[&str],
@@ -409,6 +493,7 @@ pub(crate) fn build_with_options(
     backend: CompileBackend<'_>,
     bucket_caps: Option<(u64, u64)>,
     reachability: Option<&BTreeMap<String, u8>>,
+    slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
@@ -437,13 +522,14 @@ pub(crate) fn build_with_options(
         }
     }
     drop(split_time);
-    compile_split_units(units, parent_directory, backend, messages)
+    compile_split_units(units, parent_directory, backend, slots, messages)
 }
 
 fn compile_split_units(
     units: Vec<Unit>,
     parent_directory: &Path,
     backend: CompileBackend<'_>,
+    slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
@@ -569,27 +655,15 @@ fn compile_split_units(
                 // The Clang runs in the unit directory, from where a relative path to it would not lead to it.
                 let clang_cmd = anchored(clang);
                 let started = crate::timings::start();
-                let outcomes: Vec<Result<String, Diagnostic>> = thread::scope(|scope| {
-                    let workers: Vec<_> = bundles
-                        .iter()
-                        .map(|bundle| {
-                            let (args, hint, working, clang_cmd) =
-                                (args, hint, &working, &clang_cmd);
-                            scope.spawn(move || {
-                                let mut command = Command::new(clang_cmd);
-                                command.current_dir(working).args(args).arg("-c");
-                                for index in bundle {
-                                    command.arg(source_name(*index));
-                                }
-                                run_tool_untimed(&mut command, hint)
-                            })
-                        })
-                        .collect();
-                    workers
-                        .into_iter()
-                        .map(|worker| worker.join().expect("a Clang worker does not panic"))
-                        .collect()
-                });
+                let outcomes: Vec<Result<String, Diagnostic>> =
+                    parallel_with_slots(&bundles, slots, |bundle| {
+                        let mut command = Command::new(&clang_cmd);
+                        command.current_dir(&working).args(args).arg("-c");
+                        for index in bundle {
+                            command.arg(source_name(*index));
+                        }
+                        run_tool_untimed(&mut command, hint)
+                    });
                 if started.is_some() {
                     let stem = Path::new(clang)
                         .file_stem()
@@ -637,7 +711,7 @@ fn compile_split_units(
                 {
                     let started = crate::timings::start();
                     let translated: Vec<Result<Vec<u8>, Diagnostic>> =
-                        parallel(&misses, |&index| {
+                        parallel_with_slots(&misses, slots, |&index| {
                             crate::timings::without_timings(|| {
                                 let ir_text = &units[index].text;
                                 match wasm_multivalue {
