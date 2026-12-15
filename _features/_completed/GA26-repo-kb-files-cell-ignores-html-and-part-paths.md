@@ -8,7 +8,7 @@
 | 規模 | S（`scripts/repo-kb/repo.mjs` の `expandCell` の正規表現 1 つと条件 1 つ、`tests/repo_kb.mjs` のテスト 2 つ） |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [G32](G32-repo-kb-and-ticket-brief.md)（`repo-kb` と影響ファイルのセルの規則。決定表 T3b が拡張子の一覧を決めた）, [G70](G70-batch-train-workflow-and-ci-sharding.md)（`repo-kb train` のレーンの計算）, [PX05](../../_perfs/PX05-benchmark-cache-conditions-and-build-rebaseline.md)・[PX06](../../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md)・[GA14](../GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)・[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`benchmarks/results.html` を挙げる）, [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（`std/tensor/01-types-and-views.part` と `tests/objc_blocks_host.m` を挙げる）, [PR52](../../_perfs/PR52-three-stage-array-pipeline-fusion.md)（`benchmarks/apps/reference.go`・`reference.zig` を挙げる）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（このチケットを含めてよい Wave 0 のトレイン） |
+| 関連 | [G32](G32-repo-kb-and-ticket-brief.md)（`repo-kb` と影響ファイルのセルの規則。決定表 T3b が拡張子の一覧を決めた）, [G70](G70-batch-train-workflow-and-ci-sharding.md)（`repo-kb train` のレーンの計算）, [PX05](../../_perfs/_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md)・[PX06](../../_perfs/_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)・[GA14](GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)・[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`benchmarks/results.html` を挙げる）, [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)（`std/tensor/01-types-and-views.part` と `tests/objc_blocks_host.m` を挙げる）, [PR52](../../_perfs/PR52-three-stage-array-pipeline-fusion.md)（`benchmarks/apps/reference.go`・`reference.zig` を挙げる）, [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)（このチケットを含めてよい Wave 0 のトレイン） |
 | 親 | なし（Wave の外。Wave 0 のトレインに含めてよい） |
 | 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `c4c1db8e`） |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `scripts/repo-kb/repo.mjs`, `tests/repo_kb.mjs` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave の外のチケットで、親はない。Wave 0 のトレイン（親 [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）に含めてよい。影響ファイルが Wave 0 の子チケットと重ならないので、`node scripts/repo-kb.mjs train` はほかのチケットとつながない（`--lanes 4` の計画では、ファイルを共有しない PR47 と同じレーンに、PR47 の前に並ぶ。PW00 の設計）。入れれば Wave 1 以降のレーンの計算と `files` の照会が正しくなる。入れなくても、起票時の計画のレーンは変わらない（「修正の確かめ」）。
+Wave の外のチケットで、親はない。Wave 0 のトレイン（親 [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)）に含めてよい。影響ファイルが Wave 0 の子チケットと重ならないので、`node scripts/repo-kb.mjs train` はほかのチケットとつながない（`--lanes 4` の計画では、ファイルを共有しない PR47 と同じレーンに、PR47 の前に並ぶ。PW00 の設計）。入れれば Wave 1 以降のレーンの計算と `files` の照会が正しくなる。入れなくても、起票時の計画のレーンは変わらない（「修正の確かめ」）。
 
 ## 現状
 

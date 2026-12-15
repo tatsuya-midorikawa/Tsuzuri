@@ -6,7 +6,7 @@
 | 分類 | 実行速度 |
 | 優先度 | P1（C の模擬で、`r64` の混合累積が約 3.5 倍速くなる。要承認） |
 | 規模 | M（Phase 1 の判定の置き換えは S。Phase 2 の遅い経路の削減は、計測で項目ごとに採否を決める） |
-| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md), [D16](../_features/_completed/D16-rational-primitives.md), ([PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)) |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR47](_completed/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md), [D16](../_features/_completed/D16-rational-primitives.md), ([PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)) |
 | 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 関連 | [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` を作り直す clang 22.1.8 の固定と `--check`）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（`numeric.c`・`numeric.ll`・`math.ll` を共有する同じレーン。PM25 が先に作り直し、PR50 はその後の版を基準にして、PM25 の D4 と同じ手順で作り直す。弱い依存）, [PR04](_completed/PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律） |
 | 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |

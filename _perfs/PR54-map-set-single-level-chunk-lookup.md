@@ -89,7 +89,7 @@
 - 計画の初版にあった「`rc == 1` でのその場の更新」で 2.7 ms とする案は、前提が誤りで、取り下げた。参照カウントも構造の共有もなく、更新は既にその場で、確保は全体で 20 回である。
 - 「Rust は BTreeMap・HashMap」は誤り。Rust・C・C++ は平坦なソート済みの配列と二分探索である。
 - 「2.7 ms で 1 位」は根拠がない。2.9 ms は、キーと値を別の配列にした平坦な表現（SoA）の値で、本チケットの範囲より大きい表現の変更である（対象外）。
-- 誤りの出所: `_perfs/README.md:40` の「残課題は…永続 `Map` の更新コスト」（2026-12-11）は PR38・PR45 より前の記述で、PR45 の「`Vec.set` in-place CoW 意味論」も言葉が緩い。`Map`・`Set`・`Vec` に CoW はない。`_perfs/README.md` の最新実測サマリーは、Wave 0 の [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) が新しくする。
+- 誤りの出所: `_perfs/README.md:40` の「残課題は…永続 `Map` の更新コスト」（2026-12-11）は PR38・PR45 より前の記述で、PR45 の「`Vec.set` in-place CoW 意味論」も言葉が緩い。`Map`・`Set`・`Vec` に CoW はない。`_perfs/README.md` の最新実測サマリーは、Wave 0 の [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が新しくする。
 
 ## 変えてはいけない意味
 
@@ -180,7 +180,7 @@
 - `README.md:173`（順序付きマップ・セット）の「1〜512 エントリのチャンクの列」「1 チャンク内の移動（最大 511 エントリ）」を Phase 2 の規則に合わせる（AGENTS.md: README の機能の一覧を誤りにする変更は、同じ PR で README を直す）。案 A だけなら変えない。
 - 生成は `node scripts/gen-docs.mjs` で行う（バッチトレインでは統合したブランチで 1 回。AGENTS.md の G70）。`docs/language.md`・`docs/architecture.md` を直接編集しない。`std` の `@complexity` を変えた場合は、生成される計算量の表も `gen-docs` で更新される。
 - Tsuzuri-Reference の `docs/stdlib/collections/map.md`（:3、:113、:115-117 の「1〜512エントリごとの整列済みチャンク配列」「検索はチャンク末尾キーに対する二分探索とチャンク内二分探索の2段階」）と `docs/stdlib/collections/set.md`（:3、:103、:107）を、同じ PR で直す。Phase 1 の案 A だけなら、Reference の記述は正しいままである。
-- 古い値と誤った記述（`docs/benchmarks.md:189` の `map_count` の行の 12.743 ms と「永続関数型チャンク B-Tree」、`benchmarks/run-apps.mjs:358` の「sorted-vector Map/Set … in every language」）は、Wave 0 の [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) が直す（PX06 の D9。値は書き換えずに出所を書き、誤った記述を「Tsuzuri はチャンクに分けたソート済みの配列、他の言語は平坦なソート済みの配列」に直す）。本チケットでは直さない。
+- 古い値と誤った記述（`docs/benchmarks.md:189` の `map_count` の行の 12.743 ms と「永続関数型チャンク B-Tree」、`benchmarks/run-apps.mjs:358` の「sorted-vector Map/Set … in every language」）は、Wave 0 の [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が直す（PX06 の D9。値は書き換えずに出所を書き、誤った記述を「Tsuzuri はチャンクに分けたソート済みの配列、他の言語は平坦なソート済みの配列」に直す）。本チケットでは直さない。
 - 本チケットの後の値（`benchmarks/results.md:121` の `map_count` と表の注記、`docs/benchmarks.md` の `map_count` の行の構造の記述）は、PW03 の締めくくりのコミットで Phase 2 の表現と after の値に合わせる（`docs/benchmarks.md` は G70 の共有ホットスポット）。`benchmarks/run-apps.mjs` の `note` は、Phase 2 で表現を変えた場合に本チケットが直す（実装手順 7）。
 
 ## 受け入れ条件

@@ -7,9 +7,9 @@
 | 優先度 | P2（出荷済みの 4 つの機能（F08・F21・E14・E13）の検査のうち、この 4 つのスイートにしかない部分（「現状」の「この 4 つのスイートだけが確かめること」）が、どの CI でも走らない。CI で一部を覆う検査はある（Windows x64 は `windows.yml` の W5 が F21 の強制の水準と `tests/cpu_runtime.c` の `-O3` を確かめるなど）。G74 と同じ種類の漏れ。Wave 1 の PM22 が `src/runtime/cpu.c`・`src/runtime/stack.c` を変える前に入れる） |
 | 規模 | S（`ci.yml` の段 3 つ、`tests/platforms.mjs` の必須スイートと必須の変数の検査と負例、テストの補助の変数 2 つ（`TSUZURI_TSC` の修正と `TSUZURI_CPU_EXPECT` の追加）、文書 2 ファイル。最初の Linux の実行で製品の不具合が見つかれば、その修正は別のチケットにする） |
 | 依存 | [G74](G74-features-suites-not-run-in-ci.md) |
-| 後続 | [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。`cpu.c`・`stack.c` の変更を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` で確かめる）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。`cpu.c`・`stack.c` の変更を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` で確かめる）, [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 関連 | [F08](F08-wide-simd-multiversioning.md)（D10: x86 の実行の範囲。`:788-789`: AVX-512 と SVE の実行は未確認）, [F21](F21-x86-64-v3-bmi2-and-windows-cpu-dispatch.md), [E13](E13-host-bindings.md), [E14](E14-trap-boundary.md), [PM24](../../_perfs/PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM26](../../_perfs/PM26-wasm-write-only-module-allocator-exports.md)（`io.mjs`・`host_imports.mjs`・`bindings.mjs` が CI で走らないと書いていた。同じ起票で直す）, [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（`docs/architecture/01-overview-and-principles.md` も変える。行は別で、GA16 は `:253`、このチケットは `:251`）, [GA17](../GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（`tests/cache.mjs` が CI では `windows.yml` でだけ走ることに触れる） |
-| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 親 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
 | 承認 | 不要（CI の構成と検査の追加。言語・生成物は変えない） |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `.github/workflows/ci.yml`, `tests/platforms.mjs`, `tests/cpu_kernels.mjs`, `tests/bindings.mjs`, `tests/bindings_threads.mjs`, `README.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave 0（親 [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケット。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを置き、最後に PW00 の締めくくりのコミットを置く。このチケットは PW00 に依存しない。PW00 の子チケットとして、Wave 0 のトレインの計画（PW00 の手順 1）に入る。
+Wave 0（親 [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケット。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを置き、最後に PW00 の締めくくりのコミットを置く。このチケットは PW00 に依存しない。PW00 の子チケットとして、Wave 0 のトレインの計画（PW00 の手順 1）に入る。
 
 - **Wave 0 に置く理由**: Wave 1 の PM22 は `src/runtime/cpu.c`（CPU の機能の値のキャッシュ）と `src/runtime/stack.c`（`pthread_once`）を変え、その確認を `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs` に頼る。起票時の PM22 は、この 3 つを手元の macOS と linux/amd64 のコンテナで走らせる前提で書かれていた。このチケットが先に入れば、PM22 の PR の `ci.yml` がこの 3 つを linux-x64 で走らせ、D5 の期待で、検出が SSE4.2・AVX2 を落とす退行（PM22 の停止条件 S1 の一部）も捉える。
 - **ほかの子チケットとの順序**: `README.md` を GA23（`:1293` の `tests/os.mjs` の行）・GA20（`:180`・`:373`・`:507`・`:571`）・GA21（`:1027`）と共有し（このチケットは `:1299`・`:1302`・`:1321`。行は別）、`docs/architecture/01-overview-and-principles.md` を GA20（`:105`。このチケットは `:251`）と共有する。`README.md` は `repo-kb train` の後回しのホットスポット（`scripts/repo-kb/train.mjs:6-14`）ではないので、`train` はこれらを同じレーンにまとめる。そのレーンで順に実装し、後に実装する方は、先に入った方の変更で行番号を読み直す。PX05・PX06・PR47・GA14・GA22 とは重ならない（各チケットの「主な影響ファイル」で確かめた。GA20・GA21 は 2026-12-15 の見直しで `README.md` などを足した）。GA23 は `tests/os.mjs` も変えるが、このチケットは `tests/platforms.mjs` の `os.mjs` の検査を変えない。`docs/architecture/01-overview-and-principles.md` は Wave 1 の PM22 も直すが、Wave の順に入るので衝突しない。`docs/architecture.md` の再生成は、PW00 の締めくくりのコミットで、統合したブランチで 1 回行う。

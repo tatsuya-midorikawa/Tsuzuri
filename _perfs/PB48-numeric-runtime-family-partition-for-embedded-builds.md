@@ -6,7 +6,7 @@
 | 分類 | ビルド速度（`numeric.ll` の族単位の切り出し。埋め込みランタイムの経路のビルドごとの費用と、事前ビルドのない構成のランタイムキャッシュの初回の費用） |
 | 優先度 | P2（ビルドごとの費用が減るのは埋め込みランタイムの経路（`run`・`-g`・`--trap-info`・`--no-cache`、`Domain` のプログラム、wasm64）だけで、キャッシュキーごとの費用は事前ビルドの組がない構成に限られる。実行ファイルの大きさは減らない） |
 | 規模 | M（Phase 1 の族の表と計測は S） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB01](_completed/PB01-prebuilt-runtime.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB01](_completed/PB01-prebuilt-runtime.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
 | 関連 | [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
