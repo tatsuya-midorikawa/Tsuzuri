@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -5,7 +6,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::check::contracts::ContractMode;
 use crate::check::{CheckedModule, ModuleOrigin};
@@ -5325,7 +5327,7 @@ fn build_complete_keyed(
     // C runtime is merged as IR, which the runtime object cache does not hold.
     let cache_time = crate::timings::Phase::start("cache");
     let has_cache_root = crate::cache::default_root().is_some();
-    let clang_identity = if options.cache
+    let clang_identity: Option<Arc<crate::cache::ToolIdentity>> = if options.cache
         && (has_cache_root || crate::runtime_cache::prebuilt_possible())
         && !matches!(options.emit, Emit::Llvm | Emit::Header | Emit::Bitcode)
         && !options.emit.is_kernel()
@@ -5334,9 +5336,9 @@ fn build_complete_keyed(
             .with(|slot| slot.borrow_mut().take())
             .and_then(|(cpu, id)| (cpu == options.cpu).then_some(id));
         match pre {
-            Some(identity) => Some(identity),
+            Some(identity) => Some(Arc::new(identity)),
             None => match crate::cache::tool_identity("TSUZURI_CLANG", "clang", options.cpu) {
-                Ok(identity) => Some(identity),
+                Ok(identity) => Some(Arc::new(identity)),
                 Err(error) => {
                     messages.push(format!("runtime object cache disabled: {error}"));
                     None
@@ -5369,7 +5371,7 @@ fn build_complete_keyed(
                         &refs,
                         key_output,
                         links,
-                        clang_identity.as_ref(),
+                        clang_identity.as_deref(),
                         staged_profile
                             .as_ref()
                             .map(profile::PreparedProfile::cache_field),
@@ -5384,7 +5386,7 @@ fn build_complete_keyed(
                     &text,
                     key_output,
                     links,
-                    clang_identity.as_ref(),
+                    clang_identity.as_deref(),
                     staged_profile
                         .as_ref()
                         .map(profile::PreparedProfile::cache_field),
@@ -5459,643 +5461,548 @@ fn build_complete_keyed(
         // The C names that a shared library exports, read from the IR before it is written.
         let shared_symbols = (options.emit == Emit::Shared)
             .then(|| shared_exports(&text, module, options.trap_return));
-        let mut ir = temporary.path.join("module.ll");
-        let mut numeric_objects = Vec::new();
-        if runtime_objects {
-            let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module"]
-                .into_iter()
-                .map(OsString::from)
-                .collect();
-            args.push(options.optimization.flag().into());
-            if options.target.is_wasm() {
-                args.extend(
-                    [
-                        "--target=wasm32-unknown-unknown",
-                        "-mbulk-memory",
-                        if options.wasm_simd {
-                            "-msimd128"
-                        } else {
-                            "-mno-simd128"
-                        },
-                    ]
-                    .into_iter()
-                    .map(OsString::from),
-                );
-            } else {
-                args.extend(compile_args(platform, macos_choice));
-                args.extend(no_sdk_args(platform));
-                if options.cpu == Cpu::Native {
-                    args.extend(
-                        native_ir_cpu_args(platform.arch_name(), f16, fma)?
-                            .into_iter()
-                            .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
-                            .map(OsString::from),
-                    );
-                }
-            }
-            args.extend(
-                ["-ffunction-sections", "-fdata-sections"]
-                    .into_iter()
-                    .map(OsString::from),
-            );
-            for (unit, source, prefixes) in [
-                (
-                    "numeric",
-                    include_str!("runtime/numeric.ll"),
-                    &["tz_soft_", "tz_bid", "tz_fix", "tz_rat"][..],
-                ),
-                (
-                    "math",
-                    crate::runtime_cache::math_source(),
-                    &["tz_math_"][..],
-                ),
-            ] {
-                if prefixes.iter().any(|prefix| runtime_symbols.prefix(prefix)) {
-                    numeric_objects.push(compile_runtime_object(
-                        unit,
-                        source,
-                        &format!("{unit}.ll"),
-                        &args,
-                        &temporary.path,
-                        clang_identity.as_ref(),
-                        RUNTIME_OBJECT_HINT,
-                        &mut messages,
-                    )?);
-                }
-            }
-        }
-        let split_facts = units::Facts {
-            stable_trap_sites: stable_traps,
-            ..facts
-        };
-        let pre_lto_ir_len = direct_sections
-            .as_ref()
-            .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
-        let clang_for_lto = tool("TSUZURI_CLANG", "clang");
-        let auto_thinlto = !domain
-            && !explicit_fast
-            && !auto_fast
-            && !options.lto_explicit
-            && !options.debug_info
-            && options.lto == LtoMode::Full
-            && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
-            && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES
-            && is_llvm_clang_tool()
-            && units::thinlto_eligible(
-                BuildOptions {
-                    lto: LtoMode::Thin,
-                    ..options
-                },
-                platform,
-                profile,
-                split_facts,
-            )
-            && linker_supports_thinlto(platform, options.target, &clang_for_lto);
-        let effective_lto = if auto_thinlto {
-            LtoMode::Thin
-        } else {
-            options.lto
-        };
-        let effective_options = BuildOptions {
-            lto: effective_lto,
-            ..options
-        };
-        if auto_thinlto {
-            if let Some(secs) = direct_sections.take() {
-                text = secs.concat();
-            }
-            prune::strip_unroll_enable_hints_in_place(&mut text);
-        }
-        // The attributes make a host's inliner accept the functions, and for `+simd128` keep the SIMD of a function
-        // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
-        if (options.emit == Emit::Bitcode || effective_lto == LtoMode::Thin)
-            && (options.target == Target::Native || options.wasm_simd)
-        {
-            text = bitcode_ir(
-                &text,
-                effective_options,
-                platform,
-                macos_choice,
-                f16,
-                fma,
-                &temporary.path,
-                clang_identity.as_ref(),
-            )?;
-        }
-        // The merge of the C runtime hides every symbol that only the runtime defines, so the ones a host calls are
-        // named to keep (PR08 D5).
-        let kept_exports = if options.emit == Emit::Bitcode && native_runtime {
-            let exports = shared_exports(&text, module, options.trap_return);
-            lto::keep_runtime_exports(&mut text, &exports)?
-        } else {
-            Vec::new()
-        };
-        let mut text = match &staged_profile {
-            Some(staged) if staged.instruments_wasm() => profile::wasm_instrumented_ir(text),
-            _ => text,
-        };
-        let object = temporary.path.join("module.o");
-        // A native `-O0` executable or object, or a wasm32 module, is built from codegen units (PB07), unless the text
-        // has a form that a unit cannot hold.
-        let mut unit_objects: Option<Vec<PathBuf>> = None;
-        // What a relocatable object of the units makes local again.
-        let mut unit_symbols: Vec<String> = Vec::new();
-        let effective_ir_len = direct_sections
-            .as_ref()
-            .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
-        let can_split_units = !domain
-            && units::eligible(options, platform, profile, split_facts)
-            && units::wanted(codegen_mode, effective_ir_len);
-        let can_split_thinlto =
-            !domain && units::thinlto_eligible(effective_options, platform, profile, split_facts);
-        let mut used_fast = explicit_fast;
-        if explicit_fast {
-            let multivalue = (options.target == Target::Wasm32)
-                .then(|| wasm_multivalue(&numeric_objects))
-                .transpose()?;
-            if can_split_units {
-                let names: BTreeSet<&str> = module
-                    .functions
-                    .iter()
-                    .map(|function| function.module.as_str())
-                    .filter(|name| !name.starts_with('$'))
-                    .collect();
-                let names: Vec<&str> = names.into_iter().collect();
-                let backend = units::CompileBackend::Fast {
-                    platform,
-                    wasm_multivalue: multivalue,
-                    cache_enabled: options.cache && has_cache_root,
-                };
-                let built = match &direct_sections {
-                    Some(secs) => {
-                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
-                        units::build_sections_with_backend(
-                            &refs,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            None,
-                            &mut messages,
-                        )?
-                    }
-                    None => {
-                        let entry = if options.emit == Emit::Executable {
-                            Entry::Console
-                        } else {
-                            Entry::Library
-                        };
-                        let reachability = llvm::concurrency_reachability_flags(
-                            module,
-                            entry,
-                            options.target.is_wasm(),
-                            entry == Entry::Console,
-                            &text,
-                        );
-                        let reachability = (!reachability.is_empty()).then_some(&reachability);
-                        units::build_with_backend(
-                            &text,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            reachability,
-                            &mut messages,
-                        )?
-                    }
-                };
-                if let Some(built) = built {
-                    unit_symbols = built.localize;
-                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
-                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
-                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
-                    // write the `.dwarf`.
-                    let linkable = built
-                        .cached
-                        .as_deref()
-                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
-                        .and_then(debug_map::linkable);
-                    debug_map = linkable.is_some();
-                    unit_objects = Some(linkable.unwrap_or(built.objects));
-                }
-            }
-            if unit_objects.is_none() {
-                if let Some(secs) = direct_sections.take() {
-                    text = secs.concat();
-                }
-                if let Some(mv) = multivalue {
-                    translate_fast_wasm(&text, mv, &object)?;
-                } else {
-                    translate_fast(&text, platform, &object)?;
-                }
-            }
-        } else if auto_fast {
-            let multivalue = (options.target == Target::Wasm32)
-                .then(|| wasm_multivalue(&numeric_objects))
-                .transpose()?;
-            if can_split_units {
-                let names: BTreeSet<&str> = module
-                    .functions
-                    .iter()
-                    .map(|function| function.module.as_str())
-                    .filter(|name| !name.starts_with('$'))
-                    .collect();
-                let names: Vec<&str> = names.into_iter().collect();
-                let backend = units::CompileBackend::Fast {
-                    platform,
-                    wasm_multivalue: multivalue,
-                    cache_enabled: options.cache && has_cache_root,
-                };
-                let started = crate::timings::start();
-                let built = crate::timings::without_timings(|| match &direct_sections {
-                    Some(secs) => {
-                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
-                        units::build_sections_with_backend(
-                            &refs,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            None,
-                            &mut messages,
-                        )
-                    }
-                    None => {
-                        let entry = if options.emit == Emit::Executable {
-                            Entry::Console
-                        } else {
-                            Entry::Library
-                        };
-                        let reachability = llvm::concurrency_reachability_flags(
-                            module,
-                            entry,
-                            options.target.is_wasm(),
-                            entry == Entry::Console,
-                            &text,
-                        );
-                        let reachability = (!reachability.is_empty()).then_some(&reachability);
-                        units::build_with_backend(
-                            &text,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            reachability,
-                            &mut messages,
-                        )
-                    }
-                });
-                if let Ok(Some(built)) = built {
-                    crate::timings::finish("tool.backend.fast", started);
-                    unit_symbols = built.localize;
-                    unit_objects = Some(built.objects);
-                    used_fast = true;
-                }
-            }
-            if !used_fast {
-                if let Some(secs) = direct_sections.take() {
-                    text = secs.concat();
-                }
-                let started = crate::timings::start();
-                let translated = crate::timings::without_timings(|| {
-                    if let Some(mv) = multivalue {
-                        translate_fast_wasm(&text, mv, &object)
-                    } else {
-                        translate_fast(&text, platform, &object)
-                    }
-                });
-                if translated.is_ok() {
-                    crate::timings::finish("tool.backend.fast", started);
-                    used_fast = true;
-                } else {
-                    let _ = fs::remove_file(&object);
-                }
-            }
-        }
-        if !used_fast {
-            // A program with failure domains is instrumented like `--trap-mode return`, which is one module.
-            if can_split_units || can_split_thinlto {
-                let mut args: Vec<OsString> =
-                    ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
-                        .into_iter()
-                        .map(OsString::from)
-                        .collect();
-                args.push(options.optimization.flag().into());
-                if can_split_thinlto {
-                    args.push("-flto=thin".into());
-                }
-                if let Some(staged) = &staged_profile {
-                    args.extend(staged.args().into_iter().map(OsStr::to_owned));
-                }
-                if options.debug_info {
-                    args.push("-g".into());
-                }
-                if options.target.is_wasm() {
-                    args.extend(wasm_target_args(&options));
-                } else {
-                    args.extend(compile_args(platform, macos_choice));
-                    if options.cpu == Cpu::Native {
-                        args.extend(
-                            native_ir_cpu_args(platform.arch_name(), f16, fma)?
-                                .into_iter()
-                                .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
-                                .map(OsString::from),
-                        );
-                    }
-                    if gc_sections && !platform.mach_o() {
-                        args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
-                    }
-                    args.extend(no_sdk_args(platform));
-                }
-                let names: BTreeSet<&str> = module
-                    .functions
-                    .iter()
-                    .map(|function| function.module.as_str())
-                    .filter(|name| !name.starts_with('$'))
-                    .collect();
-                let names: Vec<&str> = names.into_iter().collect();
-                let base_unit_hint = cross_hint(
-                    platform,
-                    "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
-                );
-                let unit_hint = match &staged_profile {
-                    Some(staged) => staged.hint(base_unit_hint),
-                    None => base_unit_hint,
-                };
-                let backend = units::CompileBackend::Clang {
-                    clang: tool("TSUZURI_CLANG", "clang"),
-                    args,
-                    hint: unit_hint,
-                    identity: clang_identity.as_ref(),
-                    profile: staged_profile.as_ref(),
-                };
-                let bucket_caps =
-                    can_split_thinlto.then(|| units::thinlto_buckets(effective_ir_len));
-                let built = match &direct_sections {
-                    Some(secs) => {
-                        let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
-                        units::build_sections_with_backend(
-                            &refs,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            bucket_caps,
-                            &mut messages,
-                        )?
-                    }
-                    None => {
-                        let entry = if options.emit == Emit::Executable {
-                            Entry::Console
-                        } else {
-                            Entry::Library
-                        };
-                        let reachability = llvm::concurrency_reachability_flags(
-                            module,
-                            entry,
-                            options.target.is_wasm(),
-                            entry == Entry::Console,
-                            &text,
-                        );
-                        let reachability = (!reachability.is_empty()).then_some(&reachability);
-                        units::build_with_options(
-                            &text,
-                            &names,
-                            &temporary.path,
-                            backend,
-                            bucket_caps,
-                            reachability,
-                            &mut messages,
-                        )?
-                    }
-                };
-                if let Some(built) = built {
-                    unit_symbols = built.localize;
-                    // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
-                    // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
-                    // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
-                    // write the `.dwarf`.
-                    let linkable = built
-                        .cached
-                        .as_deref()
-                        .filter(|_| options.debug_map && can_split_units && links.is_empty())
-                        .and_then(debug_map::linkable);
-                    debug_map = linkable.is_some();
-                    unit_objects = Some(linkable.unwrap_or(built.objects));
-                }
-            }
-            if unit_objects.is_none() {
-                if let Some(secs) = direct_sections.take() {
-                    text = secs.concat();
-                }
-                fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
-            }
-        }
-        let runtime_object = temporary.path.join(if windows_trap_object {
-            "runtime.bc"
-        } else {
-            "runtime.o"
-        });
-        // The Clang run that links the units reads their objects; a debug build on macOS links in a step of its own,
-        // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
-        let units_linked_by_clang =
-            unit_objects.is_some() && options.emit == Emit::Executable && dwarf_sidecar.is_none();
-        let relative_thinlto_units = effective_lto == LtoMode::Thin && unit_objects.is_some();
-        let module_input: OsString = match &unit_objects {
-            Some(objects) if relative_thinlto_units => {
-                units::relative_response_file(objects, &temporary.path)?
-            }
-            Some(objects) => units::response_file(objects, &temporary.path)?,
-            None => object.clone().into_os_string(),
-        };
-        // The fast backend writes no IR to merge: its object joins the C runtime in the relocatable link below,
-        // which on macOS leaves a debug map in place of the DWARF.
-        if used_fast
-            && platform.mach_o()
-            && options.debug_info
-            && native_runtime
-            && options.emit == Emit::Object
-        {
-            return Err(driver_error_of(
-                DiagnosticKind::FastBackendUnsupportedConstruct,
-                "--backend fast cannot put the C runtime that this program needs into a macOS debug object, because the relocatable link drops the DWARF; build an executable, drop -g, or use --backend llvm",
-            ));
-        }
         let merge_debug_ir = platform.mach_o()
             && options.debug_info
             && native_runtime
             && options.emit == Emit::Object;
         // Bitcode is one file, so its C runtime is merged as IR too (PR08 D4).
         let merge_runtime_ir = merge_debug_ir || options.emit == Emit::Bitcode;
-        if native_runtime {
-            let runtime_source = temporary.path.join("runtime.c");
-            let os_source = if os_runtime && options.target == Target::Native {
-                os_runtime_source_for(platform)
-            } else {
-                String::new()
-            };
-            let arguments_source = if arguments_runtime {
-                arguments_runtime_source_for(platform)
-            } else {
-                String::new()
-            };
-            let net_part = net_runtime && options.target == Target::Native;
-            let mut source = format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-                // The feature macros of os.c and net.c are the same and must precede every include, so
-                // they come first.
-                os_source,
-                if net_part {
-                    include_str!("runtime/net.c")
-                } else {
-                    ""
-                },
-                // The third part was the reactor of the removed async computations (async.c, TZ13): it
-                // stays empty for the prebuilt runtimes, as the sixth does.
-                String::new(),
-                gpu_source,
-                if trap_runtime {
-                    include_str!("runtime/trap.c")
-                } else {
-                    ""
-                },
-                // The sixth part was the task pool (task.c), which TZ12 removed: the parts keep their
-                // places, so that the text of a unit matches the prebuilt runtimes.
-                String::new(),
-                if cpu_runtime {
-                    include_str!("runtime/cpu.c")
-                } else {
-                    ""
-                },
-                if io_runtime {
-                    include_str!("runtime/io.c")
-                } else {
-                    ""
-                },
-                arguments_source
-            );
-            // After the nine parts, and only when used: the prebuilt runtimes are matched by the text
-            // of the other programs' units (TZ02). The scheduler's feature macros go before every
-            // include of the unit, as glibc fixes its features at the first header.
-            if tzroutine_runtime {
-                source.insert_str(0, TZROUTINE_FEATURES);
-                source.push('\n');
-                source.push_str(&tzroutine_runtime_source_for(platform));
-            }
-            // M09: after everything else, and only when used, for the same reason.
-            if main_thread_runtime {
-                source.push('\n');
-                source.push_str(MAIN_THREAD_RUNTIME);
-            }
-            // G94: the UCRT's macro goes before every include of a Windows unit too. A unit of cpu.c and io.c alone
-            // begins with cpu.c, which defines it, and keeps the text of the bundle's prebuilt objects.
-            let other_parts = !os_source.is_empty()
-                || net_part
-                || !gpu_source.is_empty()
-                || trap_runtime
-                || !arguments_source.is_empty()
-                || tzroutine_runtime;
-            if platform.windows() && other_parts {
-                source.insert_str(0, WINDOWS_CRT_FEATURES);
-            }
-            fs::write(&runtime_source, &source)
-                .map_err(|error| io_error("write C runtime", &runtime_source, error))?;
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            // `-S -emit-llvm` writes the IR; `-c` beside it is an unused argument that Clang warns about.
-            runtime.arg("-std=c11");
-            if !merge_runtime_ir {
-                runtime.arg("-c");
-            }
-            runtime
-                .args(compile_args(platform, macos_choice))
-                .args(sdk_args(platform)?)
-                .arg(options.optimization.flag());
-            if (tzroutine_runtime
-                || trap_runtime
-                || net_runtime
-                || gpu_runtime
-                || main_thread_runtime)
-                && !platform.windows()
-            {
-                runtime.arg("-pthread");
-            }
-            if trap_runtime {
-                runtime.arg("-DTZ_TRAP_BOUNDARY");
-            }
-            if stack_runtime {
-                runtime.arg("-DTZ_STACK_GUARD");
-            }
-            // M19: only a unit with a C runtime that reports (tzroutine.c, cpu.c, mainthread-darwin.c). A unit
-            // of io.c alone keeps its arguments, which are the ones of the prebuilt object.
-            if report_runtime && (tzroutine_runtime || cpu_runtime || main_thread_runtime) {
-                runtime.arg("-DTZ_REPORT_OSLOG");
-            }
-            // PM17: a standalone executable without tzroutines or external/attribute link inputs
-            // elides the weak blocking-call hook globals and atomic loads in io.c, os.c, net.c, and gpu.c.
-            if options.emit == Emit::Executable
+        let runtime_object = temporary.path.join(if windows_trap_object {
+            "runtime.bc"
+        } else {
+            "runtime.o"
+        });
+        let stack_source = temporary.path.join("stack.c");
+        let stack_object = temporary.path.join(if options.cache && options.debug_info {
+            "stack-debug.o"
+        } else {
+            "stack.o"
+        });
+        let backtrace_source = temporary.path.join("backtrace.c");
+        let backtrace_object = temporary.path.join(if options.cache && options.debug_info {
+            "backtrace-debug.o"
+        } else {
+            "backtrace.o"
+        });
+        let report_object = temporary.path.join(format!("{REPORT_UNIT}.o"));
+        let wasi_object = temporary.path.join("wasi.o");
+        let single_object = temporary.path.join("tzroutine-single.o");
+        let jspi_object = temporary.path.join("tzroutine-jspi.o");
+        let threads_object = temporary.path.join("threads.o");
+        let native_c_cfg = NativeCConfig {
+            options,
+            platform,
+            macos_choice,
+            merge_runtime_ir,
+            windows_trap_object,
+            gc_sections,
+            os_runtime,
+            net_runtime,
+            gpu_runtime,
+            gpu_source: &gpu_source,
+            trap_runtime,
+            cpu_runtime,
+            io_runtime,
+            arguments_runtime,
+            tzroutine_runtime,
+            main_thread_runtime,
+            stack_runtime,
+            report_runtime,
+            no_blocking_hooks: options.emit == Emit::Executable
                 && !tzroutine_runtime
                 && links.is_empty()
                 && sys_libraries.is_empty()
                 && sys_frameworks.is_empty()
-                && (io_runtime || os_runtime || net_runtime || gpu_runtime)
-            {
-                runtime.arg("-DTZ_NO_BLOCKING_HOOKS");
-            }
-            if async_preempt {
-                runtime.arg("-DTZ_ASYNC_PREEMPT");
-            }
-            if objc_pools {
-                runtime.arg(OBJC_POOLS_DEFINE);
-            }
-            if os_version_runtime {
-                runtime.arg("-DTZ_OS_VERSION");
-            }
-            if executable_path_runtime {
-                runtime.arg("-DTZ_OS_EXECUTABLE_PATH");
-            }
-            if map_runtime {
-                runtime.arg("-DTZ_OS_MAP");
-            }
-            if platform.windows() {
-                let cf = effective_cf_guard_for(
+                && (io_runtime || os_runtime || net_runtime || gpu_runtime),
+            async_preempt,
+            objc_pools,
+            os_version_runtime,
+            executable_path_runtime,
+            map_runtime,
+        };
+        let runtime_specs = build_runtime_job_specs(
+            &RuntimeJobsPlan {
+                options,
+                platform,
+                macos_choice,
+                f16,
+                fma,
+                x86_simd,
+                runtime_objects,
+                runtime_symbols: &runtime_symbols,
+                native_runtime,
+                merge_runtime_ir,
+                native_c: &native_c_cfg,
+                runtime_object: &runtime_object,
+                backtrace_runtime,
+                backtrace_object: &backtrace_object,
+                stack_runtime,
+                stack_object: &stack_object,
+                report_runtime,
+                report_object: &report_object,
+                wasi_runtime,
+                wasi_command,
+                wasi_exit_code: llvm::exit_code_entry(module),
+                arguments_runtime,
+                os_version_runtime,
+                executable_path_runtime,
+                map_runtime,
+                wasi_object: &wasi_object,
+                tzroutine_single,
+                single_object: &single_object,
+                tzroutine_jspi,
+                jspi_object: &jspi_object,
+                threads_object: &threads_object,
+            },
+            &temporary.path,
+        )?;
+        let numeric_objects: Vec<PathBuf> = runtime_specs
+            .iter()
+            .filter(|spec| spec.stage == RuntimeJobStage::PreUnit)
+            .map(|spec| spec.output.clone())
+            .collect();
+        let mut runtime_jobs = RuntimeJobs::start(
+            runtime_specs,
+            temporary.path.clone(),
+            clang_identity.clone(),
+        );
+        runtime_jobs.run_pre_unit_if_serial()?;
+        let mut unit_messages = Vec::new();
+        let stage2 = (|| -> Result<_, Diagnostic> {
+            let mut ir = temporary.path.join("module.ll");
+            let mut stage2_debug_map = debug_map;
+            let split_facts = units::Facts {
+                stable_trap_sites: stable_traps,
+                ..facts
+            };
+            let pre_lto_ir_len = direct_sections
+                .as_ref()
+                .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
+            let clang_for_lto = tool("TSUZURI_CLANG", "clang");
+            let auto_thinlto = !domain
+                && !explicit_fast
+                && !auto_fast
+                && !options.lto_explicit
+                && !options.debug_info
+                && options.lto == LtoMode::Full
+                && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
+                && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES
+                && is_llvm_clang_tool()
+                && units::thinlto_eligible(
+                    BuildOptions {
+                        lto: LtoMode::Thin,
+                        ..options
+                    },
                     platform,
-                    options.target,
-                    options.emit,
-                    options.cf_guard,
-                    cfg!(windows),
-                    &tool("TSUZURI_CLANG", "clang"),
-                );
-                runtime.args(windows_c_cfguard_args(cf));
-            }
-            // The runtime has no debug information, like the stack guard below: stepping never
-            // stops in it, and the program's DWARF is the compiler's unit alone, whose version a
-            // runtime unit at Clang's default (DWARF 5) would otherwise raise when merged (G16).
-            if merge_runtime_ir {
-                // `zig cc` adds its own `-c` to a `-S` compile, and then reports it as unused.
-                runtime.args(["-S", "-emit-llvm", "-Wno-unused-command-line-argument"]);
-            } else if windows_trap_object {
-                // `zig cc` enables `-fsanitize=undefined` at `-O0`, whose runtime symbols an `-O1`/`-O3`
-                // or MSVC host link does not carry; a shipped trap-return object stays self-contained.
-                runtime.args(["-emit-llvm", "-fno-sanitize=undefined"]);
-            }
-            if options.cpu == Cpu::Native {
-                runtime.arg(native_cpu_flag(platform.arch_name())?);
-            }
-            if gc_sections {
-                runtime.args(["-ffunction-sections", "-fdata-sections"]);
-            }
-            if options.cache && !merge_runtime_ir {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                let cached = compile_runtime_object(
-                    "native-c",
-                    &source,
-                    "runtime.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    RUNTIME_OBJECT_HINT,
-                    &mut messages,
-                )?;
-                stage_runtime_object(&cached, &runtime_object, "stage native runtime")?;
+                    profile,
+                    split_facts,
+                )
+                && linker_supports_thinlto(platform, options.target, &clang_for_lto);
+            let effective_lto = if auto_thinlto {
+                LtoMode::Thin
             } else {
-                runtime.arg(&runtime_source).arg("-o").arg(&runtime_object);
+                options.lto
+            };
+            let effective_options = BuildOptions {
+                lto: effective_lto,
+                ..options
+            };
+            if auto_thinlto {
+                if let Some(secs) = direct_sections.take() {
+                    text = secs.concat();
+                }
+                prune::strip_unroll_enable_hints_in_place(&mut text);
+            }
+            // The attributes make a host's inliner accept the functions, and for `+simd128` keep the SIMD of a function
+            // through the link. A WebAssembly function without SIMD carries none: it inlines without them.
+            if (options.emit == Emit::Bitcode || effective_lto == LtoMode::Thin)
+                && (options.target == Target::Native || options.wasm_simd)
+            {
+                text = bitcode_ir(
+                    &text,
+                    effective_options,
+                    platform,
+                    macos_choice,
+                    f16,
+                    fma,
+                    &temporary.path,
+                    clang_identity.as_deref(),
+                )?;
+            }
+            // The merge of the C runtime hides every symbol that only the runtime defines, so the ones a host calls are
+            // named to keep (PR08 D5).
+            let kept_exports = if options.emit == Emit::Bitcode && native_runtime {
+                let exports = shared_exports(&text, module, options.trap_return);
+                lto::keep_runtime_exports(&mut text, &exports)?
+            } else {
+                Vec::new()
+            };
+            let mut text = match &staged_profile {
+                Some(staged) if staged.instruments_wasm() => profile::wasm_instrumented_ir(text),
+                _ => text,
+            };
+            let object = temporary.path.join("module.o");
+            // A native `-O0` executable or object, or a wasm32 module, is built from codegen units (PB07), unless the text
+            // has a form that a unit cannot hold.
+            let mut unit_objects: Option<Vec<PathBuf>> = None;
+            // What a relocatable object of the units makes local again.
+            let mut unit_symbols: Vec<String> = Vec::new();
+            let effective_ir_len = direct_sections
+                .as_ref()
+                .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
+            let can_split_units = !domain
+                && units::eligible(options, platform, profile, split_facts)
+                && units::wanted(codegen_mode, effective_ir_len);
+            let can_split_thinlto = !domain
+                && units::thinlto_eligible(effective_options, platform, profile, split_facts);
+            let mut used_fast = explicit_fast;
+            if explicit_fast {
+                let multivalue = if options.target == Target::Wasm32 {
+                    runtime_jobs.wait_pre_unit()?;
+                    Some(wasm_multivalue(&numeric_objects)?)
+                } else {
+                    None
+                };
+                if can_split_units {
+                    let names: BTreeSet<&str> = module
+                        .functions
+                        .iter()
+                        .map(|function| function.module.as_str())
+                        .filter(|name| !name.starts_with('$'))
+                        .collect();
+                    let names: Vec<&str> = names.into_iter().collect();
+                    let backend = units::CompileBackend::Fast {
+                        platform,
+                        wasm_multivalue: multivalue,
+                        cache_enabled: options.cache && has_cache_root,
+                    };
+                    let built = match &direct_sections {
+                        Some(secs) => {
+                            let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                            units::build_sections_with_backend(
+                                &refs,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                None,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )?
+                        }
+                        None => {
+                            let entry = if options.emit == Emit::Executable {
+                                Entry::Console
+                            } else {
+                                Entry::Library
+                            };
+                            let reachability = llvm::concurrency_reachability_flags(
+                                module,
+                                entry,
+                                options.target.is_wasm(),
+                                entry == Entry::Console,
+                                &text,
+                            );
+                            let reachability = (!reachability.is_empty()).then_some(&reachability);
+                            units::build_with_options(
+                                &text,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                None,
+                                reachability,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )?
+                        }
+                    };
+                    if let Some(built) = built {
+                        unit_symbols = built.localize;
+                        // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                        // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                        // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                        // write the `.dwarf`.
+                        let linkable = built
+                            .cached
+                            .as_deref()
+                            .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                            .and_then(debug_map::linkable);
+                        stage2_debug_map = linkable.is_some();
+                        unit_objects = Some(linkable.unwrap_or(built.objects));
+                    }
+                }
+                if unit_objects.is_none() {
+                    if let Some(secs) = direct_sections.take() {
+                        text = secs.concat();
+                    }
+                    let max_threads =
+                        crate::parallel::Parallelism::command_line().workers(usize::MAX, 1);
+                    let permit = runtime_jobs.acquire_slots_up_to_timed(max_threads);
+                    let parallelism = match &permit {
+                        Some(guard) => crate::parallel::Parallelism::fixed(guard.count()),
+                        None => crate::parallel::Parallelism::command_line(),
+                    };
+                    if let Some(mv) = multivalue {
+                        translate_fast_wasm_with(&text, mv, &object, parallelism)?;
+                    } else {
+                        translate_fast_with(&text, platform, &object, parallelism)?;
+                    }
+                }
+            } else if auto_fast {
+                let multivalue = if options.target == Target::Wasm32 {
+                    runtime_jobs.wait_pre_unit()?;
+                    Some(wasm_multivalue(&numeric_objects)?)
+                } else {
+                    None
+                };
+                if can_split_units {
+                    let names: BTreeSet<&str> = module
+                        .functions
+                        .iter()
+                        .map(|function| function.module.as_str())
+                        .filter(|name| !name.starts_with('$'))
+                        .collect();
+                    let names: Vec<&str> = names.into_iter().collect();
+                    let backend = units::CompileBackend::Fast {
+                        platform,
+                        wasm_multivalue: multivalue,
+                        cache_enabled: options.cache && has_cache_root,
+                    };
+                    let started = crate::timings::start();
+                    let built = crate::timings::without_timings(|| match &direct_sections {
+                        Some(secs) => {
+                            let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                            units::build_sections_with_backend(
+                                &refs,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                None,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )
+                        }
+                        None => {
+                            let entry = if options.emit == Emit::Executable {
+                                Entry::Console
+                            } else {
+                                Entry::Library
+                            };
+                            let reachability = llvm::concurrency_reachability_flags(
+                                module,
+                                entry,
+                                options.target.is_wasm(),
+                                entry == Entry::Console,
+                                &text,
+                            );
+                            let reachability = (!reachability.is_empty()).then_some(&reachability);
+                            units::build_with_options(
+                                &text,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                None,
+                                reachability,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )
+                        }
+                    });
+                    if let Ok(Some(built)) = built {
+                        crate::timings::finish("tool.backend.fast", started);
+                        unit_symbols = built.localize;
+                        unit_objects = Some(built.objects);
+                        used_fast = true;
+                    }
+                }
+                if !used_fast {
+                    if let Some(secs) = direct_sections.take() {
+                        text = secs.concat();
+                    }
+                    let max_threads =
+                        crate::parallel::Parallelism::command_line().workers(usize::MAX, 1);
+                    let permit = runtime_jobs.acquire_slots_up_to_timed(max_threads);
+                    let parallelism = match &permit {
+                        Some(guard) => crate::parallel::Parallelism::fixed(guard.count()),
+                        None => crate::parallel::Parallelism::command_line(),
+                    };
+                    let started = crate::timings::start();
+                    let translated = crate::timings::without_timings(|| {
+                        if let Some(mv) = multivalue {
+                            translate_fast_wasm_with(&text, mv, &object, parallelism)
+                        } else {
+                            translate_fast_with(&text, platform, &object, parallelism)
+                        }
+                    });
+                    drop(permit);
+                    if translated.is_ok() {
+                        crate::timings::finish("tool.backend.fast", started);
+                        used_fast = true;
+                    } else {
+                        let _ = fs::remove_file(&object);
+                    }
+                }
+            }
+            if !used_fast {
+                // A program with failure domains is instrumented like `--trap-mode return`, which is one module.
+                if can_split_units || can_split_thinlto {
+                    let mut args: Vec<OsString> =
+                        ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
+                            .into_iter()
+                            .map(OsString::from)
+                            .collect();
+                    args.push(options.optimization.flag().into());
+                    if can_split_thinlto {
+                        args.push("-flto=thin".into());
+                    }
+                    if let Some(staged) = &staged_profile {
+                        args.extend(staged.args().into_iter().map(OsStr::to_owned));
+                    }
+                    if options.debug_info {
+                        args.push("-g".into());
+                    }
+                    if options.target.is_wasm() {
+                        args.extend(wasm_target_args(&options));
+                    } else {
+                        args.extend(compile_args(platform, macos_choice));
+                        if options.cpu == Cpu::Native {
+                            args.extend(
+                                native_ir_cpu_args(platform.arch_name(), f16, fma)?
+                                    .into_iter()
+                                    .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
+                                    .map(OsString::from),
+                            );
+                        }
+                        if gc_sections && !platform.mach_o() {
+                            args.extend(
+                                ["-ffunction-sections", "-fdata-sections"].map(OsString::from),
+                            );
+                        }
+                        args.extend(no_sdk_args(platform));
+                    }
+                    let names: BTreeSet<&str> = module
+                        .functions
+                        .iter()
+                        .map(|function| function.module.as_str())
+                        .filter(|name| !name.starts_with('$'))
+                        .collect();
+                    let names: Vec<&str> = names.into_iter().collect();
+                    let base_unit_hint = cross_hint(
+                        platform,
+                        "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+                    );
+                    let unit_hint = match &staged_profile {
+                        Some(staged) => staged.hint(base_unit_hint),
+                        None => base_unit_hint,
+                    };
+                    let backend = units::CompileBackend::Clang {
+                        clang: tool("TSUZURI_CLANG", "clang"),
+                        args,
+                        hint: unit_hint,
+                        identity: clang_identity.as_deref(),
+                        profile: staged_profile.as_ref(),
+                    };
+                    let bucket_caps =
+                        can_split_thinlto.then(|| units::thinlto_buckets(effective_ir_len));
+                    let built = match &direct_sections {
+                        Some(secs) => {
+                            let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                            units::build_sections_with_backend(
+                                &refs,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                bucket_caps,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )?
+                        }
+                        None => {
+                            let entry = if options.emit == Emit::Executable {
+                                Entry::Console
+                            } else {
+                                Entry::Library
+                            };
+                            let reachability = llvm::concurrency_reachability_flags(
+                                module,
+                                entry,
+                                options.target.is_wasm(),
+                                entry == Entry::Console,
+                                &text,
+                            );
+                            let reachability = (!reachability.is_empty()).then_some(&reachability);
+                            units::build_with_options(
+                                &text,
+                                &names,
+                                &temporary.path,
+                                backend,
+                                bucket_caps,
+                                reachability,
+                                runtime_jobs.slots(),
+                                &mut unit_messages,
+                            )?
+                        }
+                    };
+                    if let Some(built) = built {
+                        unit_symbols = built.localize;
+                        // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
+                        // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
+                        // link input may hold DWARF of its own, which nothing here keeps or watches: both builds
+                        // write the `.dwarf`.
+                        let linkable = built
+                            .cached
+                            .as_deref()
+                            .filter(|_| options.debug_map && can_split_units && links.is_empty())
+                            .and_then(debug_map::linkable);
+                        stage2_debug_map = linkable.is_some();
+                        unit_objects = Some(linkable.unwrap_or(built.objects));
+                    }
+                }
+                if unit_objects.is_none() {
+                    if let Some(secs) = direct_sections.take() {
+                        text = secs.concat();
+                    }
+                    fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
+                }
+            }
+            // The Clang run that links the units reads their objects; a debug build on macOS links in a step of its own,
+            // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
+            let units_linked_by_clang = unit_objects.is_some()
+                && options.emit == Emit::Executable
+                && dwarf_sidecar.is_none();
+            let relative_thinlto_units = effective_lto == LtoMode::Thin && unit_objects.is_some();
+            let module_input: OsString = match &unit_objects {
+                Some(objects) if relative_thinlto_units => {
+                    units::relative_response_file(objects, &temporary.path)?
+                }
+                Some(objects) => units::response_file(objects, &temporary.path)?,
+                None => object.clone().into_os_string(),
+            };
+            // The fast backend writes no IR to merge: its object joins the C runtime in the relocatable link below,
+            // which on macOS leaves a debug map in place of the DWARF.
+            if used_fast
+                && platform.mach_o()
+                && options.debug_info
+                && native_runtime
+                && options.emit == Emit::Object
+            {
+                return Err(driver_error_of(
+                    DiagnosticKind::FastBackendUnsupportedConstruct,
+                    "--backend fast cannot put the C runtime that this program needs into a macOS debug object, because the relocatable link drops the DWARF; build an executable, drop -g, or use --backend llvm",
+                ));
+            }
+            if native_runtime && merge_runtime_ir {
+                let runtime_source = temporary.path.join("runtime.c");
+                let source = native_c_source(&native_c_cfg);
+                fs::write(&runtime_source, &source)
+                    .map_err(|error| io_error("write C runtime", &runtime_source, error))?;
+                let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
+                runtime
+                    .args(native_c_args(&native_c_cfg)?)
+                    .arg(&runtime_source)
+                    .arg("-o")
+                    .arg(&runtime_object);
                 collect_message(
-                    &mut messages,
+                    &mut unit_messages,
                     run_tool(
                         &mut runtime,
                         &cross_hint(
@@ -6104,8 +6011,6 @@ fn build_complete_keyed(
                         ),
                     )?,
                 );
-            }
-            if merge_runtime_ir {
                 let combined = temporary.path.join("combined.ll");
                 let bitcode = options.emit == Emit::Bitcode;
                 let mut linker = Command::new(if bitcode {
@@ -6121,7 +6026,7 @@ fn build_complete_keyed(
                 }
                 linker.arg("-S").arg("-o").arg(&combined);
                 collect_message(
-                    &mut messages,
+                    &mut unit_messages,
                     run_tool(
                         &mut linker,
                         if bitcode {
@@ -6134,113 +6039,96 @@ fn build_complete_keyed(
                 lto::check_kept_exports(&combined, &kept_exports)?;
                 ir = combined;
             }
-        }
-        let stack_source = temporary.path.join("stack.c");
-        let mut stack_object = temporary.path.join("stack.o");
-        if stack_runtime {
-            fs::write(&stack_source, include_str!("runtime/stack.c"))
-                .map_err(|error| io_error("write stack runtime", &stack_source, error))?;
-        }
-        let backtrace_source = temporary.path.join("backtrace.c");
-        let mut backtrace_object = temporary.path.join("backtrace.o");
-        if backtrace_runtime {
-            fs::write(&backtrace_source, include_str!("runtime/backtrace.c"))
-                .map_err(|error| io_error("write backtrace runtime", &backtrace_source, error))?;
-        }
-        if backtrace_runtime && options.debug_info {
-            // Its own object without debug information, like the stack guard's below.
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .args(["-std=c11", "-c", "-O1"])
-                .args(compile_args(platform, macos_choice))
-                .args(sdk_args(platform)?);
-            let hint = cross_hint(
-                platform,
-                "native runtime requires Clang and the platform C/OS SDK headers",
-            );
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                backtrace_object = compile_runtime_object(
-                    "backtrace-debug",
-                    include_str!("runtime/backtrace.c"),
-                    "backtrace.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    &hint,
-                    &mut messages,
+            if stack_runtime && !options.debug_info {
+                fs::write(&stack_source, include_str!("runtime/stack.c"))
+                    .map_err(|error| io_error("write stack runtime", &stack_source, error))?;
+            }
+            if backtrace_runtime && !options.debug_info {
+                fs::write(&backtrace_source, include_str!("runtime/backtrace.c")).map_err(
+                    |error| io_error("write backtrace runtime", &backtrace_source, error),
                 )?;
-            } else {
-                runtime
-                    .arg(&backtrace_source)
-                    .arg("-o")
-                    .arg(&backtrace_object);
-                collect_message(&mut messages, run_tool(&mut runtime, &hint)?);
             }
-        }
-        if stack_runtime && options.debug_info {
-            // Its own object, without debug information: the guard is not source a debugger should show.
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .args(["-std=c11", "-c", "-O1"])
-                .args(compile_args(platform, macos_choice))
-                .args(sdk_args(platform)?);
-            if report_runtime {
-                runtime.arg("-DTZ_REPORT_OSLOG");
+            Ok((
+                effective_lto,
+                effective_options,
+                ir,
+                object,
+                unit_objects,
+                unit_symbols,
+                used_fast,
+                units_linked_by_clang,
+                relative_thinlto_units,
+                module_input,
+                stage2_debug_map,
+            ))
+        })();
+        let (
+            effective_lto,
+            effective_options,
+            ir,
+            object,
+            unit_objects,
+            unit_symbols,
+            used_fast,
+            units_linked_by_clang,
+            relative_thinlto_units,
+            module_input,
+            stage2_debug_map,
+        ) = match stage2 {
+            Ok(output) => output,
+            Err(error) => return Err(runtime_jobs.fail_stage2(error)),
+        };
+        debug_map = stage2_debug_map;
+        runtime_jobs.run_post_unit_if_serial(&mut unit_messages, &mut messages)?;
+        let final_clang_needs_runtime =
+            (options.emit == Emit::Executable && dwarf_sidecar.is_none()) || windows_trap_object;
+        // PB47 Phase 2 (D4): when a sidecar-less native single-module optimized build has pending
+        // background runtime compiles, overlap `module.ll -> module.o` with those runtime compiles
+        // under the shared `SlotPool`, then link `module.o` with the completed runtime objects.
+        // Warm runtime builds (`!has_pending_compiles()`) keep the single combined Clang run.
+        let split_single_module_compile = final_clang_needs_runtime
+            && options.target == Target::Native
+            && options.emit == Emit::Executable
+            && dwarf_sidecar.is_none()
+            && !used_fast
+            && unit_objects.is_none()
+            && !options.debug_info
+            && options.optimization != OptLevel::O0
+            && staged_profile.is_none()
+            && runtime_jobs.has_pending_compiles();
+        if split_single_module_compile {
+            let mut compile_module = Command::new(tool("TSUZURI_CLANG", "clang"));
+            compile_module
+                .args(["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF])
+                .arg(options.optimization.flag())
+                .args(compile_args(platform, macos_choice));
+            if options.cpu == Cpu::Native {
+                compile_module
+                    .args(native_ir_cpu_args(platform.arch_name(), f16, fma)?)
+                    .args(x86_simd_cpu_flags(x86_simd));
             }
-            let hint = cross_hint(
+            if gc_sections && !platform.mach_o() {
+                compile_module.args(["-ffunction-sections", "-fdata-sections"]);
+            }
+            compile_module
+                .args(no_sdk_args(platform))
+                .arg("-c")
+                .arg(&ir)
+                .arg("-o")
+                .arg(&object);
+            let compile_hint = linker_hint(cross_hint(
                 platform,
-                "native runtime requires Clang and the platform C/OS SDK headers",
-            );
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                stack_object = compile_runtime_object(
-                    "stack-debug",
-                    include_str!("runtime/stack.c"),
-                    "stack.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    &hint,
-                    &mut messages,
-                )?;
-            } else {
-                runtime.arg(&stack_source).arg("-o").arg(&stack_object);
-                collect_message(&mut messages, run_tool(&mut runtime, &hint)?);
-            }
-        }
-        // M19: the report destination of an Apple executable is an object of its own in every build, so that
-        // the runtime cache (or a distribution's prebuilt object) saves the compile of <os/log.h>.
-        let mut report_object = temporary.path.join(format!("{REPORT_UNIT}.o"));
-        if report_runtime {
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .args(["-std=c11", "-c", "-O1"])
-                .args(compile_args(platform, macos_choice))
-                .args(sdk_args(platform)?);
-            let hint = cross_hint(
-                platform,
-                "native runtime requires Clang and the platform C/OS SDK headers",
-            );
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                report_object = compile_runtime_object(
-                    REPORT_UNIT,
-                    include_str!("runtime/oslog-darwin.c"),
-                    "oslog-darwin.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    &hint,
-                    &mut messages,
-                )?;
-            } else {
-                let report_source = temporary.path.join("oslog-darwin.c");
-                fs::write(&report_source, include_str!("runtime/oslog-darwin.c"))
-                    .map_err(|error| io_error("write report runtime", &report_source, error))?;
-                runtime.arg(&report_source).arg("-o").arg(&report_object);
-                collect_message(&mut messages, run_tool(&mut runtime, &hint)?);
-            }
+                "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+            ));
+            let permit = runtime_jobs.acquire_slot_timed();
+            let compile_result = run_tool(&mut compile_module, &compile_hint);
+            drop(permit);
+            let compile_output = runtime_jobs
+                .finish(&mut unit_messages, Some(compile_result), &mut messages)?
+                .expect("split single-module compile output");
+            collect_message(&mut messages, compile_output);
+        } else if final_clang_needs_runtime {
+            runtime_jobs.finish(&mut unit_messages, None, &mut messages)?;
         }
         let raw_clang = tool("TSUZURI_CLANG", "clang");
         let mut clang = Command::new(if relative_thinlto_units {
@@ -6251,188 +6139,9 @@ fn build_complete_keyed(
         if relative_thinlto_units {
             clang.current_dir(&temporary.path);
         }
-        let wasi_object = temporary.path.join("wasi.o");
-        if wasi_runtime {
-            let source = temporary.path.join("wasi.c");
-            let text = if arguments_runtime {
-                format!(
-                    "{}\n{}",
-                    include_str!("runtime/os-wasi.c"),
-                    include_str!("runtime/arguments.c")
-                )
-            } else {
-                include_str!("runtime/os-wasi.c").to_owned()
-            };
-            fs::write(&source, &text)
-                .map_err(|error| io_error("write WASI runtime", &source, error))?;
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime.args([
-                "--target=wasm32-unknown-unknown",
-                "-std=c11",
-                "-ffreestanding",
-                "-fno-builtin",
-                "-fno-stack-protector",
-                "-mbulk-memory",
-                "-c",
-            ]);
-            if wasi_command {
-                runtime.arg("-DTZ_WASI_START");
-                if llvm::exit_code_entry(module) {
-                    runtime.arg("-DTZ_WASI_EXIT_CODE");
-                }
-            }
-            if os_version_runtime {
-                runtime.arg("-DTZ_OS_VERSION");
-            }
-            if executable_path_runtime {
-                runtime.arg("-DTZ_OS_EXECUTABLE_PATH");
-            }
-            if map_runtime {
-                runtime.arg("-DTZ_OS_MAP");
-            }
-            runtime.arg(options.optimization.flag());
-            let hint = "the WASI host needs Clang with WebAssembly support";
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                let cached = compile_runtime_object(
-                    "wasi",
-                    &text,
-                    "wasi.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    hint,
-                    &mut messages,
-                )?;
-                stage_runtime_object(&cached, &wasi_object, "stage WASI runtime")?;
-            } else {
-                runtime.arg(&source).arg("-o").arg(&wasi_object);
-                collect_message(&mut messages, run_tool(&mut runtime, hint)?);
-            }
-        }
-        let single_object = temporary.path.join("tzroutine-single.o");
-        if tzroutine_single {
-            let source = temporary.path.join("tzroutine-single.c");
-            fs::write(&source, include_str!("runtime/tzroutine.c")).map_err(|error| {
-                io_error("write the one-thread tzroutine runtime", &source, error)
-            })?;
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .arg(if options.target == Target::Wasm64 {
-                    "--target=wasm64-unknown-unknown"
-                } else {
-                    "--target=wasm32-unknown-unknown"
-                })
-                .args([
-                    "-std=c11",
-                    "-ffreestanding",
-                    "-fno-stack-protector",
-                    "-mbulk-memory",
-                    "-DTZR_SINGLE",
-                    "-c",
-                ])
-                .arg(options.optimization.flag());
-            let hint =
-                "Channel on WebAssembly needs Clang with WebAssembly and bulk-memory support";
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                let cached = compile_runtime_object(
-                    "wasm-tzroutine-single",
-                    include_str!("runtime/tzroutine.c"),
-                    "tzroutine-single.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    hint,
-                    &mut messages,
-                )?;
-                stage_runtime_object(
-                    &cached,
-                    &single_object,
-                    "stage the one-thread tzroutine runtime",
-                )?;
-            } else {
-                runtime.arg(&source).arg("-o").arg(&single_object);
-                collect_message(&mut messages, run_tool(&mut runtime, hint)?);
-            }
-        }
-        let jspi_object = temporary.path.join("tzroutine-jspi.o");
-        if tzroutine_jspi {
-            let text = tzroutine_jspi_source();
-            let source = temporary.path.join("tzroutine-jspi.c");
-            fs::write(&source, &text)
-                .map_err(|error| io_error("write the tzroutine runtime of JSPI", &source, error))?;
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .args([
-                    "--target=wasm32-unknown-unknown",
-                    "-std=c11",
-                    "-ffreestanding",
-                    "-fno-stack-protector",
-                    "-mbulk-memory",
-                    "-DTZR_JSPI",
-                    "-c",
-                ])
-                .arg(options.optimization.flag());
-            let hint =
-                "tzroutine on WebAssembly needs Clang with WebAssembly and bulk-memory support";
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                let cached = compile_runtime_object(
-                    "wasm-tzroutine-jspi",
-                    &text,
-                    "tzroutine-jspi.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    hint,
-                    &mut messages,
-                )?;
-                stage_runtime_object(&cached, &jspi_object, "stage the tzroutine runtime of JSPI")?;
-            } else {
-                runtime.arg(&source).arg("-o").arg(&jspi_object);
-                collect_message(&mut messages, run_tool(&mut runtime, hint)?);
-            }
-        }
-        let threads_object = temporary.path.join("threads.o");
-        if options.wasm_threads {
-            let source = temporary.path.join("threads.c");
-            fs::write(&source, include_str!("runtime/task-wasm-threads.c"))
-                .map_err(|error| io_error("write WASM thread runtime", &source, error))?;
-            let mut runtime = Command::new(tool("TSUZURI_CLANG", "clang"));
-            runtime
-                .args([
-                    "--target=wasm32-unknown-unknown",
-                    "-std=c11",
-                    "-ffreestanding",
-                    "-fno-stack-protector",
-                    "-matomics",
-                    "-mbulk-memory",
-                    "-c",
-                ])
-                .arg(options.optimization.flag());
-            let hint = "WASM threads require Clang atomics and bulk-memory support";
-            if options.cache {
-                let args: Vec<_> = runtime.get_args().map(OsStr::to_owned).collect();
-                let cached = compile_runtime_object(
-                    "wasm-threads",
-                    include_str!("runtime/task-wasm-threads.c"),
-                    "threads.c",
-                    &args,
-                    &temporary.path,
-                    clang_identity.as_ref(),
-                    hint,
-                    &mut messages,
-                )?;
-                stage_runtime_object(&cached, &threads_object, "stage WASM thread runtime")?;
-            } else {
-                runtime.arg(&source).arg("-o").arg(&threads_object);
-                collect_message(&mut messages, run_tool(&mut runtime, hint)?);
-            }
-        }
-        if unit_objects.is_some() {
-            // The units are compiled already: the link reads their objects, and the compile options that no object
-            // needs stay out of it.
+        if unit_objects.is_some() || split_single_module_compile {
+            // The units (or split single-module object) are compiled already: the link reads their
+            // objects, and the compile options that no object needs stay out of it.
             clang.arg(options.optimization.flag());
         } else if !used_fast {
             clang
@@ -6519,7 +6228,11 @@ fn build_complete_keyed(
         if unit_objects.is_some() {
             clang.arg(&module_input);
         } else {
-            clang.arg(if used_fast { &object } else { &ir });
+            clang.arg(if used_fast || split_single_module_compile {
+                &object
+            } else {
+                &ir
+            });
         }
         clang.arg("-o").arg(
             if matches!(options.emit, Emit::Wasm | Emit::Shared)
@@ -6620,6 +6333,9 @@ fn build_complete_keyed(
             && unit_objects.is_none()
             && (options.emit == Emit::Object || options.target.is_wasm() || dwarf_sidecar.is_some())
         {
+            if !final_clang_needs_runtime {
+                runtime_jobs.finish(&mut unit_messages, None, &mut messages)?;
+            }
             // The translated object is the output, and with the C runtime it is merged below; or it is
             // what the debug link below or the link of the module reads, so that no compile of it remains.
             if options.emit == Emit::Object && !native_runtime {
@@ -6627,6 +6343,9 @@ fn build_complete_keyed(
                     .map_err(|error| io_error("write object", &artifact, error))?;
             }
         } else if unit_objects.is_some() && !units_linked_by_clang {
+            if !final_clang_needs_runtime {
+                runtime_jobs.finish(&mut unit_messages, None, &mut messages)?;
+            }
             // The units are compiled; the step that follows links their objects.
         } else {
             let mut clang_hint = linker_hint(cross_hint(
@@ -6641,11 +6360,23 @@ fn build_complete_keyed(
                 Some(staged) => staged.hint(clang_hint),
                 None => clang_hint,
             };
-            let clang_output =
+            let clang_output = if final_clang_needs_runtime {
                 run_tool(&mut clang, &clang_hint).map_err(|error| match &staged_profile {
                     Some(staged) => staged.clang_error(error),
                     None => error,
-                })?;
+                })?
+            } else {
+                let permit = runtime_jobs.acquire_slot_timed();
+                let clang_result =
+                    run_tool(&mut clang, &clang_hint).map_err(|error| match &staged_profile {
+                        Some(staged) => staged.clang_error(error),
+                        None => error,
+                    });
+                drop(permit);
+                runtime_jobs
+                    .finish(&mut unit_messages, Some(clang_result), &mut messages)?
+                    .expect("final clang output")
+            };
             collect_message(
                 &mut messages,
                 match &staged_profile {
@@ -8826,19 +8557,33 @@ const RUNTIME_OBJECT_HINT: &str =
 const REPORT_UNIT: &str = "report-darwin";
 
 /// Translates the module's IR with the fast backend and writes the object (PB05).
-#[cfg(feature = "fast-backend")]
 fn translate_fast(text: &str, platform: Platform, object: &Path) -> Result<(), Diagnostic> {
-    let bytes = crate::backend::translate(
+    translate_fast_with(
         text,
         platform,
+        object,
         crate::parallel::Parallelism::command_line(),
-        cfg!(debug_assertions),
-    )?;
+    )
+}
+
+#[cfg(feature = "fast-backend")]
+fn translate_fast_with(
+    text: &str,
+    platform: Platform,
+    object: &Path,
+    parallelism: crate::parallel::Parallelism,
+) -> Result<(), Diagnostic> {
+    let bytes = crate::backend::translate(text, platform, parallelism, cfg!(debug_assertions))?;
     fs::write(object, bytes).map_err(|error| io_error("write object", object, error))
 }
 
 #[cfg(not(feature = "fast-backend"))]
-fn translate_fast(_: &str, _: Platform, _: &Path) -> Result<(), Diagnostic> {
+fn translate_fast_with(
+    _: &str,
+    _: Platform,
+    _: &Path,
+    _: crate::parallel::Parallelism,
+) -> Result<(), Diagnostic> {
     Err(driver_error_of(
         DiagnosticKind::FastBackendUnavailable,
         "this tsuzuri was built without the fast backend; rebuild with cargo build --release --features fast-backend or use --backend llvm",
@@ -8846,18 +8591,33 @@ fn translate_fast(_: &str, _: Platform, _: &Path) -> Result<(), Diagnostic> {
 }
 
 /// Translates the module's IR with the fast backend to a `wasm32` object (PB05, D13).
-#[cfg(feature = "fast-backend")]
 fn translate_fast_wasm(text: &str, multivalue: bool, object: &Path) -> Result<(), Diagnostic> {
-    let bytes = crate::backend::translate_wasm(
+    translate_fast_wasm_with(
         text,
-        crate::parallel::Parallelism::command_line(),
         multivalue,
-    )?;
+        object,
+        crate::parallel::Parallelism::command_line(),
+    )
+}
+
+#[cfg(feature = "fast-backend")]
+fn translate_fast_wasm_with(
+    text: &str,
+    multivalue: bool,
+    object: &Path,
+    parallelism: crate::parallel::Parallelism,
+) -> Result<(), Diagnostic> {
+    let bytes = crate::backend::translate_wasm(text, parallelism, multivalue)?;
     fs::write(object, bytes).map_err(|error| io_error("write object", object, error))
 }
 
 #[cfg(not(feature = "fast-backend"))]
-fn translate_fast_wasm(_: &str, _: bool, _: &Path) -> Result<(), Diagnostic> {
+fn translate_fast_wasm_with(
+    _: &str,
+    _: bool,
+    _: &Path,
+    _: crate::parallel::Parallelism,
+) -> Result<(), Diagnostic> {
     Err(driver_error_of(
         DiagnosticKind::FastBackendUnavailable,
         "this tsuzuri was built without the fast backend; rebuild with cargo build --release --features fast-backend or use --backend llvm",
@@ -9097,6 +8857,1322 @@ fn bitcode_ir(
     lto::stamp_target_attributes(ir, &attributes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeJobStage {
+    PreUnit,
+    PostUnit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeJobKind {
+    Numeric,
+    Math,
+    NativeC,
+    BacktraceDebug,
+    StackDebug,
+    ReportDarwin,
+    Wasi,
+    WasmTzroutineSingle,
+    WasmTzroutineJspi,
+    WasmThreads,
+}
+
+impl RuntimeJobKind {
+    /// Longest expected compile time first (PB47 D2).
+    fn priority(self) -> u8 {
+        match self {
+            Self::Numeric => 0,
+            Self::NativeC => 1,
+            Self::Math => 2,
+            Self::BacktraceDebug
+            | Self::StackDebug
+            | Self::ReportDarwin
+            | Self::Wasi
+            | Self::WasmTzroutineSingle
+            | Self::WasmTzroutineJspi
+            | Self::WasmThreads => 3,
+        }
+    }
+}
+
+struct NativeCConfig<'a> {
+    options: BuildOptions,
+    platform: Platform,
+    macos_choice: MacosChoice,
+    merge_runtime_ir: bool,
+    windows_trap_object: bool,
+    gc_sections: bool,
+    os_runtime: bool,
+    net_runtime: bool,
+    gpu_runtime: bool,
+    gpu_source: &'a str,
+    trap_runtime: bool,
+    cpu_runtime: bool,
+    io_runtime: bool,
+    arguments_runtime: bool,
+    tzroutine_runtime: bool,
+    main_thread_runtime: bool,
+    stack_runtime: bool,
+    report_runtime: bool,
+    no_blocking_hooks: bool,
+    async_preempt: bool,
+    objc_pools: bool,
+    os_version_runtime: bool,
+    executable_path_runtime: bool,
+    map_runtime: bool,
+}
+
+struct RuntimeJobsPlan<'a> {
+    options: BuildOptions,
+    platform: Platform,
+    macos_choice: MacosChoice,
+    f16: llvm::F16Path,
+    fma: bool,
+    x86_simd: u8,
+    runtime_objects: bool,
+    runtime_symbols: &'a crate::runtime_cache::RuntimeSymbols,
+    native_runtime: bool,
+    merge_runtime_ir: bool,
+    native_c: &'a NativeCConfig<'a>,
+    runtime_object: &'a Path,
+    backtrace_runtime: bool,
+    backtrace_object: &'a Path,
+    stack_runtime: bool,
+    stack_object: &'a Path,
+    report_runtime: bool,
+    report_object: &'a Path,
+    wasi_runtime: bool,
+    wasi_command: bool,
+    wasi_exit_code: bool,
+    arguments_runtime: bool,
+    os_version_runtime: bool,
+    executable_path_runtime: bool,
+    map_runtime: bool,
+    wasi_object: &'a Path,
+    tzroutine_single: bool,
+    single_object: &'a Path,
+    tzroutine_jspi: bool,
+    jspi_object: &'a Path,
+    threads_object: &'a Path,
+}
+
+struct RuntimeJobSpec {
+    kind: RuntimeJobKind,
+    stage: RuntimeJobStage,
+    unit: &'static str,
+    input: &'static str,
+    source: Cow<'static, str>,
+    args: Vec<OsString>,
+    output: PathBuf,
+    stage_label: &'static str,
+    write_label: &'static str,
+    hint: String,
+    cached: bool,
+}
+
+struct RuntimeJobOutcome {
+    result: Result<(), Diagnostic>,
+    messages: Vec<String>,
+    wrote_cache: bool,
+}
+
+fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
+    let os_source = if cfg.os_runtime && cfg.options.target == Target::Native {
+        os_runtime_source_for(cfg.platform)
+    } else {
+        String::new()
+    };
+    let arguments_source = if cfg.arguments_runtime {
+        arguments_runtime_source_for(cfg.platform)
+    } else {
+        String::new()
+    };
+    let net_part = cfg.net_runtime && cfg.options.target == Target::Native;
+    let mut source = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        // The feature macros of os.c and net.c are the same and must precede every include, so
+        // they come first.
+        os_source,
+        if net_part {
+            include_str!("runtime/net.c")
+        } else {
+            ""
+        },
+        // The third part was the reactor of the removed async computations (async.c, TZ13): it
+        // stays empty for the prebuilt runtimes, as the sixth does.
+        "",
+        cfg.gpu_source,
+        if cfg.trap_runtime {
+            include_str!("runtime/trap.c")
+        } else {
+            ""
+        },
+        // The sixth part was the task pool (task.c), which TZ12 removed: the parts keep their
+        // places, so that the text of a unit matches the prebuilt runtimes.
+        "",
+        if cfg.cpu_runtime {
+            include_str!("runtime/cpu.c")
+        } else {
+            ""
+        },
+        if cfg.io_runtime {
+            include_str!("runtime/io.c")
+        } else {
+            ""
+        },
+        arguments_source
+    );
+    // After the nine parts, and only when used: the prebuilt runtimes are matched by the text
+    // of the other programs' units (TZ02). The scheduler's feature macros go before every
+    // include of the unit, as glibc fixes its features at the first header.
+    if cfg.tzroutine_runtime {
+        source.insert_str(0, TZROUTINE_FEATURES);
+        source.push('\n');
+        source.push_str(&tzroutine_runtime_source_for(cfg.platform));
+    }
+    // M09: after everything else, and only when used, for the same reason.
+    if cfg.main_thread_runtime {
+        source.push('\n');
+        source.push_str(MAIN_THREAD_RUNTIME);
+    }
+    // G94: the UCRT's macro goes before every include of a Windows unit too. A unit of cpu.c and io.c alone
+    // begins with cpu.c, which defines it, and keeps the text of the bundle's prebuilt objects.
+    let other_parts = !os_source.is_empty()
+        || net_part
+        || !cfg.gpu_source.is_empty()
+        || cfg.trap_runtime
+        || !arguments_source.is_empty()
+        || cfg.tzroutine_runtime;
+    if cfg.platform.windows() && other_parts {
+        source.insert_str(0, WINDOWS_CRT_FEATURES);
+    }
+    source
+}
+
+fn native_c_args(cfg: &NativeCConfig<'_>) -> Result<Vec<OsString>, Diagnostic> {
+    let mut args: Vec<OsString> = vec![OsString::from("-std=c11")];
+    // `-S -emit-llvm` writes the IR; `-c` beside it is an unused argument that Clang warns about.
+    if !cfg.merge_runtime_ir {
+        args.push(OsString::from("-c"));
+    }
+    args.extend(compile_args(cfg.platform, cfg.macos_choice));
+    args.extend(sdk_args(cfg.platform)?);
+    args.push(cfg.options.optimization.flag().into());
+    if (cfg.tzroutine_runtime
+        || cfg.trap_runtime
+        || cfg.net_runtime
+        || cfg.gpu_runtime
+        || cfg.main_thread_runtime)
+        && !cfg.platform.windows()
+    {
+        args.push(OsString::from("-pthread"));
+    }
+    if cfg.trap_runtime {
+        args.push(OsString::from("-DTZ_TRAP_BOUNDARY"));
+    }
+    if cfg.stack_runtime {
+        args.push(OsString::from("-DTZ_STACK_GUARD"));
+    }
+    // M19: only a unit with a C runtime that reports (tzroutine.c, cpu.c, mainthread-darwin.c). A unit
+    // of io.c alone keeps its arguments, which are the ones of the prebuilt object.
+    if cfg.report_runtime && (cfg.tzroutine_runtime || cfg.cpu_runtime || cfg.main_thread_runtime) {
+        args.push(OsString::from("-DTZ_REPORT_OSLOG"));
+    }
+    // PM17: a standalone executable without tzroutines or external/attribute link inputs
+    // elides the weak blocking-call hook globals and atomic loads in io.c, os.c, net.c, and gpu.c.
+    if cfg.no_blocking_hooks {
+        args.push(OsString::from("-DTZ_NO_BLOCKING_HOOKS"));
+    }
+    if cfg.async_preempt {
+        args.push(OsString::from("-DTZ_ASYNC_PREEMPT"));
+    }
+    if cfg.objc_pools {
+        args.push(OsString::from(OBJC_POOLS_DEFINE));
+    }
+    if cfg.os_version_runtime {
+        args.push(OsString::from("-DTZ_OS_VERSION"));
+    }
+    if cfg.executable_path_runtime {
+        args.push(OsString::from("-DTZ_OS_EXECUTABLE_PATH"));
+    }
+    if cfg.map_runtime {
+        args.push(OsString::from("-DTZ_OS_MAP"));
+    }
+    if cfg.platform.windows() {
+        let cf = effective_cf_guard_for(
+            cfg.platform,
+            cfg.options.target,
+            cfg.options.emit,
+            cfg.options.cf_guard,
+            cfg!(windows),
+            &tool("TSUZURI_CLANG", "clang"),
+        );
+        args.extend(windows_c_cfguard_args(cf).iter().map(OsString::from));
+    }
+    // The runtime has no debug information, like the stack guard below: stepping never
+    // stops in it, and the program's DWARF is the compiler's unit alone, whose version a
+    // runtime unit at Clang's default (DWARF 5) would otherwise raise when merged (G16).
+    if cfg.merge_runtime_ir {
+        // `zig cc` adds its own `-c` to a `-S` compile, and then reports it as unused.
+        args.extend(["-S", "-emit-llvm", "-Wno-unused-command-line-argument"].map(OsString::from));
+    } else if cfg.windows_trap_object {
+        // `zig cc` enables `-fsanitize=undefined` at `-O0`, whose runtime symbols an `-O1`/`-O3`
+        // or MSVC host link does not carry; a shipped trap-return object stays self-contained.
+        args.extend(["-emit-llvm", "-fno-sanitize=undefined"].map(OsString::from));
+    }
+    if cfg.options.cpu == Cpu::Native {
+        args.push(native_cpu_flag(cfg.platform.arch_name())?.into());
+    }
+    if cfg.gc_sections {
+        args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
+    }
+    Ok(args)
+}
+
+fn build_runtime_job_specs(
+    plan: &RuntimeJobsPlan<'_>,
+    directory: &Path,
+) -> Result<Vec<RuntimeJobSpec>, Diagnostic> {
+    let mut specs = Vec::new();
+    if plan.runtime_objects {
+        let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        args.push(plan.options.optimization.flag().into());
+        if plan.options.target.is_wasm() {
+            args.extend(
+                [
+                    "--target=wasm32-unknown-unknown",
+                    "-mbulk-memory",
+                    if plan.options.wasm_simd {
+                        "-msimd128"
+                    } else {
+                        "-mno-simd128"
+                    },
+                ]
+                .into_iter()
+                .map(OsString::from),
+            );
+        } else {
+            args.extend(compile_args(plan.platform, plan.macos_choice));
+            args.extend(no_sdk_args(plan.platform));
+            if plan.options.cpu == Cpu::Native {
+                args.extend(
+                    native_ir_cpu_args(plan.platform.arch_name(), plan.f16, plan.fma)?
+                        .into_iter()
+                        .chain(x86_simd_cpu_flags(plan.x86_simd).iter().copied())
+                        .map(OsString::from),
+                );
+            }
+        }
+        args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
+        for (kind, unit, input, source, prefixes) in [
+            (
+                RuntimeJobKind::Numeric,
+                "numeric",
+                "numeric.ll",
+                include_str!("runtime/numeric.ll"),
+                &["tz_soft_", "tz_bid", "tz_fix", "tz_rat"][..],
+            ),
+            (
+                RuntimeJobKind::Math,
+                "math",
+                "math.ll",
+                crate::runtime_cache::math_source(),
+                &["tz_math_"][..],
+            ),
+        ] {
+            if prefixes
+                .iter()
+                .any(|prefix| plan.runtime_symbols.prefix(prefix))
+            {
+                specs.push(RuntimeJobSpec {
+                    kind,
+                    stage: RuntimeJobStage::PreUnit,
+                    unit,
+                    input,
+                    source: Cow::Borrowed(source),
+                    args: args.clone(),
+                    output: directory.join(format!("{unit}.o")),
+                    stage_label: "",
+                    write_label: "",
+                    hint: RUNTIME_OBJECT_HINT.to_owned(),
+                    cached: true,
+                });
+            }
+        }
+    }
+    let native_c_hint = cross_hint(
+        plan.platform,
+        "native runtime requires Clang and the platform C/OS SDK headers",
+    );
+    if plan.native_runtime && !plan.merge_runtime_ir {
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::NativeC,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "native-c",
+            input: "runtime.c",
+            source: Cow::Owned(native_c_source(plan.native_c)),
+            args: native_c_args(plan.native_c)?,
+            output: plan.runtime_object.to_path_buf(),
+            stage_label: "stage native runtime",
+            write_label: "write C runtime",
+            hint: if plan.options.cache {
+                RUNTIME_OBJECT_HINT.to_owned()
+            } else {
+                native_c_hint.clone()
+            },
+            cached: plan.options.cache,
+        });
+    }
+    if plan.backtrace_runtime && plan.options.debug_info {
+        let mut args: Vec<OsString> = ["-std=c11", "-c", "-O1"].map(OsString::from).to_vec();
+        args.extend(compile_args(plan.platform, plan.macos_choice));
+        args.extend(sdk_args(plan.platform)?);
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::BacktraceDebug,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "backtrace-debug",
+            input: "backtrace.c",
+            source: Cow::Borrowed(include_str!("runtime/backtrace.c")),
+            args,
+            output: plan.backtrace_object.to_path_buf(),
+            stage_label: "",
+            write_label: "write backtrace runtime",
+            hint: native_c_hint.clone(),
+            cached: plan.options.cache,
+        });
+    }
+    if plan.stack_runtime && plan.options.debug_info {
+        let mut args: Vec<OsString> = ["-std=c11", "-c", "-O1"].map(OsString::from).to_vec();
+        args.extend(compile_args(plan.platform, plan.macos_choice));
+        args.extend(sdk_args(plan.platform)?);
+        if plan.report_runtime {
+            args.push(OsString::from("-DTZ_REPORT_OSLOG"));
+        }
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::StackDebug,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "stack-debug",
+            input: "stack.c",
+            source: Cow::Borrowed(include_str!("runtime/stack.c")),
+            args,
+            output: plan.stack_object.to_path_buf(),
+            stage_label: "",
+            write_label: "write stack runtime",
+            hint: native_c_hint.clone(),
+            cached: plan.options.cache,
+        });
+    }
+    if plan.report_runtime {
+        let mut args: Vec<OsString> = ["-std=c11", "-c", "-O1"].map(OsString::from).to_vec();
+        args.extend(compile_args(plan.platform, plan.macos_choice));
+        args.extend(sdk_args(plan.platform)?);
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::ReportDarwin,
+            stage: RuntimeJobStage::PostUnit,
+            unit: REPORT_UNIT,
+            input: "oslog-darwin.c",
+            source: Cow::Borrowed(include_str!("runtime/oslog-darwin.c")),
+            args,
+            output: plan.report_object.to_path_buf(),
+            stage_label: "",
+            write_label: "write report runtime",
+            hint: native_c_hint,
+            cached: plan.options.cache,
+        });
+    }
+    if plan.wasi_runtime {
+        let source = if plan.arguments_runtime {
+            Cow::Owned(format!(
+                "{}\n{}",
+                include_str!("runtime/os-wasi.c"),
+                include_str!("runtime/arguments.c")
+            ))
+        } else {
+            Cow::Borrowed(include_str!("runtime/os-wasi.c"))
+        };
+        let mut args: Vec<OsString> = [
+            "--target=wasm32-unknown-unknown",
+            "-std=c11",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-mbulk-memory",
+            "-c",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        if plan.wasi_command {
+            args.push(OsString::from("-DTZ_WASI_START"));
+            if plan.wasi_exit_code {
+                args.push(OsString::from("-DTZ_WASI_EXIT_CODE"));
+            }
+        }
+        if plan.os_version_runtime {
+            args.push(OsString::from("-DTZ_OS_VERSION"));
+        }
+        if plan.executable_path_runtime {
+            args.push(OsString::from("-DTZ_OS_EXECUTABLE_PATH"));
+        }
+        if plan.map_runtime {
+            args.push(OsString::from("-DTZ_OS_MAP"));
+        }
+        args.push(plan.options.optimization.flag().into());
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::Wasi,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "wasi",
+            input: "wasi.c",
+            source,
+            args,
+            output: plan.wasi_object.to_path_buf(),
+            stage_label: "stage WASI runtime",
+            write_label: "write WASI runtime",
+            hint: "the WASI host needs Clang with WebAssembly support".to_owned(),
+            cached: plan.options.cache,
+        });
+    }
+    if plan.tzroutine_single {
+        let mut args: Vec<OsString> =
+            vec![OsString::from(if plan.options.target == Target::Wasm64 {
+                "--target=wasm64-unknown-unknown"
+            } else {
+                "--target=wasm32-unknown-unknown"
+            })];
+        args.extend(
+            [
+                "-std=c11",
+                "-ffreestanding",
+                "-fno-stack-protector",
+                "-mbulk-memory",
+                "-DTZR_SINGLE",
+                "-c",
+            ]
+            .map(OsString::from),
+        );
+        args.push(plan.options.optimization.flag().into());
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::WasmTzroutineSingle,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "wasm-tzroutine-single",
+            input: "tzroutine-single.c",
+            source: Cow::Borrowed(include_str!("runtime/tzroutine.c")),
+            args,
+            output: plan.single_object.to_path_buf(),
+            stage_label: "stage the one-thread tzroutine runtime",
+            write_label: "write the one-thread tzroutine runtime",
+            hint: "Channel on WebAssembly needs Clang with WebAssembly and bulk-memory support"
+                .to_owned(),
+            cached: plan.options.cache,
+        });
+    }
+    if plan.tzroutine_jspi {
+        let mut args: Vec<OsString> = [
+            "--target=wasm32-unknown-unknown",
+            "-std=c11",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-mbulk-memory",
+            "-DTZR_JSPI",
+            "-c",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        args.push(plan.options.optimization.flag().into());
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::WasmTzroutineJspi,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "wasm-tzroutine-jspi",
+            input: "tzroutine-jspi.c",
+            source: Cow::Owned(tzroutine_jspi_source()),
+            args,
+            output: plan.jspi_object.to_path_buf(),
+            stage_label: "stage the tzroutine runtime of JSPI",
+            write_label: "write the tzroutine runtime of JSPI",
+            hint: "tzroutine on WebAssembly needs Clang with WebAssembly and bulk-memory support"
+                .to_owned(),
+            cached: plan.options.cache,
+        });
+    }
+    if plan.options.wasm_threads {
+        let mut args: Vec<OsString> = [
+            "--target=wasm32-unknown-unknown",
+            "-std=c11",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-matomics",
+            "-mbulk-memory",
+            "-c",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        args.push(plan.options.optimization.flag().into());
+        specs.push(RuntimeJobSpec {
+            kind: RuntimeJobKind::WasmThreads,
+            stage: RuntimeJobStage::PostUnit,
+            unit: "wasm-threads",
+            input: "threads.c",
+            source: Cow::Borrowed(include_str!("runtime/task-wasm-threads.c")),
+            args,
+            output: plan.threads_object.to_path_buf(),
+            stage_label: "stage WASM thread runtime",
+            write_label: "write WASM thread runtime",
+            hint: "WASM threads require Clang atomics and bulk-memory support".to_owned(),
+            cached: plan.options.cache,
+        });
+    }
+    Ok(specs)
+}
+
+fn run_runtime_job(
+    spec: &RuntimeJobSpec,
+    directory: &Path,
+    identity: Option<&crate::cache::ToolIdentity>,
+) -> RuntimeJobOutcome {
+    let mut messages = Vec::new();
+    if spec.cached {
+        match compile_runtime_object_inner(
+            spec.unit,
+            &spec.source,
+            spec.input,
+            &spec.args,
+            directory,
+            identity,
+            &spec.hint,
+            false,
+            &mut messages,
+        ) {
+            Ok((compiled, wrote_cache)) => {
+                let result = stage_runtime_object(&compiled, &spec.output, spec.stage_label);
+                RuntimeJobOutcome {
+                    result,
+                    messages,
+                    wrote_cache,
+                }
+            }
+            Err(error) => RuntimeJobOutcome {
+                result: Err(error),
+                messages,
+                wrote_cache: false,
+            },
+        }
+    } else {
+        let source_path = directory.join(spec.input);
+        if let Err(error) = fs::write(&source_path, spec.source.as_ref()) {
+            return RuntimeJobOutcome {
+                result: Err(io_error(spec.write_label, &source_path, error)),
+                messages,
+                wrote_cache: false,
+            };
+        }
+        let mut command = Command::new(tool("TSUZURI_CLANG", "clang"));
+        command
+            .args(&spec.args)
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&spec.output);
+        let result = run_tool(&mut command, &spec.hint).map(|output| {
+            collect_message(&mut messages, output);
+        });
+        RuntimeJobOutcome {
+            result,
+            messages,
+            wrote_cache: false,
+        }
+    }
+}
+
+struct RuntimeJobTask {
+    index: usize,
+    cache_entry: Option<(Arc<crate::cache::BuildCache>, String)>,
+    prefix_messages: Vec<String>,
+}
+
+fn compile_missed_runtime_job(
+    spec: &RuntimeJobSpec,
+    cache_entry: Option<&(Arc<crate::cache::BuildCache>, String)>,
+    mut messages: Vec<String>,
+    directory: &Path,
+) -> RuntimeJobOutcome {
+    if spec.cached {
+        let output = directory.join(format!("{}.o", spec.unit));
+        let real_dir = match crate::cache::real_path(directory) {
+            Ok(dir) => dir,
+            Err(error) => {
+                return RuntimeJobOutcome {
+                    result: Err(io_error("resolve runtime directory", directory, error)),
+                    messages,
+                    wrote_cache: false,
+                };
+            }
+        };
+        if let Err(error) = fs::write(real_dir.join(spec.input), spec.source.as_ref()) {
+            return RuntimeJobOutcome {
+                result: Err(io_error(
+                    "write runtime source",
+                    &real_dir.join(spec.input),
+                    error,
+                )),
+                messages,
+                wrote_cache: false,
+            };
+        }
+        let mut command = Command::new(units::anchored(&tool("TSUZURI_CLANG", "clang")));
+        command
+            .current_dir(&real_dir)
+            .args(&spec.args)
+            .args(["-c", spec.input, "-o"])
+            .arg(format!("{}.o", spec.unit));
+        let message = match run_tool(&mut command, &spec.hint) {
+            Ok(message) => message,
+            Err(error) => {
+                return RuntimeJobOutcome {
+                    result: Err(error),
+                    messages,
+                    wrote_cache: false,
+                };
+            }
+        };
+        collect_message(&mut messages, message.clone());
+        let mut wrote_cache = false;
+        if let Some((cache, key)) = cache_entry {
+            let paths = std::collections::BTreeMap::from([("artifact".to_owned(), output.clone())]);
+            let diagnostics = if message.is_empty() {
+                Vec::new()
+            } else {
+                vec![message]
+            };
+            match cache.store_entry(key, &paths, &diagnostics) {
+                Ok(written) => wrote_cache = written,
+                Err(error) => messages.push(format!("runtime object cache write failed: {error}")),
+            }
+        }
+        let result = stage_runtime_object(&output, &spec.output, spec.stage_label);
+        RuntimeJobOutcome {
+            result,
+            messages,
+            wrote_cache,
+        }
+    } else {
+        let source_path = directory.join(spec.input);
+        if let Err(error) = fs::write(&source_path, spec.source.as_ref()) {
+            return RuntimeJobOutcome {
+                result: Err(io_error(spec.write_label, &source_path, error)),
+                messages,
+                wrote_cache: false,
+            };
+        }
+        let mut command = Command::new(tool("TSUZURI_CLANG", "clang"));
+        command
+            .args(&spec.args)
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&spec.output);
+        let result = run_tool(&mut command, &spec.hint).map(|output| {
+            collect_message(&mut messages, output);
+        });
+        RuntimeJobOutcome {
+            result,
+            messages,
+            wrote_cache: false,
+        }
+    }
+}
+
+struct RuntimeJobsShared {
+    specs: Vec<RuntimeJobSpec>,
+    tasks: Vec<RuntimeJobTask>,
+    next: AtomicUsize,
+    directory: PathBuf,
+    slots: Arc<units::SlotPool>,
+    outcomes: Mutex<Vec<Option<RuntimeJobOutcome>>>,
+    completed: Condvar,
+}
+
+/// Manages runtime object compiles overlapped with codegen-unit compilation under `units::jobs()`
+/// (PB47). Preserves exact serial artifact paths, message ordering, first-error semantics, single
+/// deferred `evict_if_due(EVICT_INTERVAL_MS)` cleanup, and joins all workers on `Drop`.
+struct RuntimeJobs {
+    clang: OsString,
+    serial: Vec<RuntimeJobSpec>,
+    serial_directory: PathBuf,
+    serial_identity: Option<Arc<crate::cache::ToolIdentity>>,
+    /// Outcomes already resolved synchronously on the main thread when every job hit prebuilt or
+    /// `<cache>/runtime/` (zero worker threads spawned on warm runtime builds).
+    ready_outcomes: Vec<(RuntimeJobStage, RuntimeJobOutcome)>,
+    parallel: Option<Arc<RuntimeJobsShared>>,
+    runtime_cache: Option<Arc<crate::cache::BuildCache>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    pre_unit_done: bool,
+    serial_post_done: bool,
+    pre_unit_messages: Vec<String>,
+    any_wrote_cache: bool,
+    evicted: bool,
+    finished: bool,
+}
+
+impl RuntimeJobs {
+    fn start(
+        specs: Vec<RuntimeJobSpec>,
+        directory: PathBuf,
+        identity: Option<Arc<crate::cache::ToolIdentity>>,
+    ) -> Self {
+        let clang = tool("TSUZURI_CLANG", "clang");
+        if specs.is_empty() {
+            return Self {
+                clang,
+                serial: Vec::new(),
+                serial_directory: directory,
+                serial_identity: identity,
+                ready_outcomes: Vec::new(),
+                parallel: None,
+                runtime_cache: None,
+                workers: Vec::new(),
+                pre_unit_done: true,
+                serial_post_done: true,
+                pre_unit_messages: Vec::new(),
+                any_wrote_cache: false,
+                evicted: true,
+                finished: false,
+            };
+        }
+        let jobs = units::jobs();
+        if jobs <= 1 {
+            return Self {
+                clang,
+                serial: specs,
+                serial_directory: directory,
+                serial_identity: identity,
+                ready_outcomes: Vec::new(),
+                parallel: None,
+                runtime_cache: None,
+                workers: Vec::new(),
+                pre_unit_done: false,
+                serial_post_done: false,
+                pre_unit_messages: Vec::new(),
+                any_wrote_cache: false,
+                evicted: false,
+                finished: false,
+            };
+        }
+        // Resolve fast prebuilt / `<cache>/runtime/` hits on the main thread and open the runtime
+        // cache directory at most once before spawning workers, preventing concurrent
+        // `BuildCache::open` races on a fresh cache and avoiding worker threads on warm builds.
+        let mut outcome_slots: Vec<Option<RuntimeJobOutcome>> =
+            (0..specs.len()).map(|_| None).collect();
+        let mut tasks = Vec::new();
+        let mut opened_cache: Option<Result<Arc<crate::cache::BuildCache>, String>> = None;
+        for (index, spec) in specs.iter().enumerate() {
+            if !spec.cached {
+                tasks.push(RuntimeJobTask {
+                    index,
+                    cache_entry: None,
+                    prefix_messages: Vec::new(),
+                });
+                continue;
+            }
+            let output = directory.join(format!("{}.o", spec.unit));
+            let mut prefix_messages = Vec::new();
+            match crate::runtime_cache::prebuilt(
+                spec.unit,
+                &spec.source,
+                &spec.args,
+                identity.as_deref(),
+            ) {
+                Ok(Some(bytes)) => {
+                    let result = fs::write(&output, bytes)
+                        .map_err(|error| io_error("stage bundled runtime", &output, error))
+                        .and_then(|()| {
+                            stage_runtime_object(&output, &spec.output, spec.stage_label)
+                        });
+                    outcome_slots[index] = Some(RuntimeJobOutcome {
+                        result,
+                        messages: prefix_messages,
+                        wrote_cache: false,
+                    });
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => prefix_messages.push(format!(
+                    "bundled runtime object unavailable; rebuilding: {error}"
+                )),
+            }
+            let mut cache_entry = None;
+            if let Some(id) = identity.as_deref()
+                && let Some(root) = crate::cache::default_root()
+                && let Some(key) =
+                    crate::cache::runtime_key(spec.unit, spec.source.as_bytes(), &spec.args, id)
+            {
+                let cache_res = opened_cache.get_or_insert_with(|| {
+                    crate::cache::BuildCache::open(&root)
+                        .and_then(|_| crate::cache::BuildCache::open(&root.join("runtime")))
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
+                });
+                match cache_res {
+                    Ok(cache) => match cache.load(&key) {
+                        Ok(Some(mut artifact)) if artifact.files.len() == 1 => {
+                            let bytes = artifact
+                                .files
+                                .remove("artifact")
+                                .expect("cache artifact")
+                                .bytes;
+                            let result = fs::write(&output, bytes)
+                                .map_err(|error| io_error("restore runtime object", &output, error))
+                                .and_then(|()| {
+                                    stage_runtime_object(&output, &spec.output, spec.stage_label)
+                                });
+                            prefix_messages.extend(artifact.messages);
+                            outcome_slots[index] = Some(RuntimeJobOutcome {
+                                result,
+                                messages: prefix_messages,
+                                wrote_cache: false,
+                            });
+                            continue;
+                        }
+                        Ok(_) => cache_entry = Some((Arc::clone(cache), key)),
+                        Err(error) => {
+                            prefix_messages.push(format!(
+                                "runtime object cache read failed; rebuilding: {error}"
+                            ));
+                            cache_entry = Some((Arc::clone(cache), key));
+                        }
+                    },
+                    Err(error) => {
+                        prefix_messages.push(format!("runtime object cache disabled: {error}"));
+                    }
+                }
+            }
+            tasks.push(RuntimeJobTask {
+                index,
+                cache_entry,
+                prefix_messages,
+            });
+        }
+        let runtime_cache = opened_cache.and_then(Result::ok);
+        if tasks.is_empty() {
+            let ready_outcomes: Vec<(RuntimeJobStage, RuntimeJobOutcome)> = specs
+                .iter()
+                .zip(outcome_slots)
+                .map(|(spec, outcome)| (spec.stage, outcome.expect("all warm jobs resolved")))
+                .collect();
+            return Self {
+                clang,
+                serial: Vec::new(),
+                serial_directory: PathBuf::new(),
+                serial_identity: None,
+                ready_outcomes,
+                parallel: None,
+                runtime_cache,
+                workers: Vec::new(),
+                pre_unit_done: false,
+                serial_post_done: true,
+                pre_unit_messages: Vec::new(),
+                any_wrote_cache: false,
+                evicted: true,
+                finished: false,
+            };
+        }
+        tasks.sort_by_key(|task| (specs[task.index].kind.priority(), task.index));
+        let worker_count = tasks.len().min(jobs);
+        let shared = Arc::new(RuntimeJobsShared {
+            specs,
+            tasks,
+            next: AtomicUsize::new(0),
+            directory,
+            slots: Arc::new(units::SlotPool::new(jobs)),
+            outcomes: Mutex::new(outcome_slots),
+            completed: Condvar::new(),
+        });
+        let mut workers = Vec::with_capacity(worker_count);
+        for worker_index in 0..worker_count {
+            let shared = Arc::clone(&shared);
+            workers.push(
+                std::thread::Builder::new()
+                    .name(format!("tsuzuri-runtime-{worker_index}"))
+                    .spawn(move || {
+                        crate::timings::without_timings(|| {
+                            loop {
+                                if shared.next.load(Ordering::Relaxed) >= shared.tasks.len() {
+                                    return;
+                                }
+                                let permit = shared.slots.acquire();
+                                let pos = shared.next.fetch_add(1, Ordering::Relaxed);
+                                if pos >= shared.tasks.len() {
+                                    return;
+                                }
+                                let task = &shared.tasks[pos];
+                                let outcome = compile_missed_runtime_job(
+                                    &shared.specs[task.index],
+                                    task.cache_entry.as_ref(),
+                                    task.prefix_messages.clone(),
+                                    &shared.directory,
+                                );
+                                drop(permit);
+                                let mut guard = shared
+                                    .outcomes
+                                    .lock()
+                                    .expect("runtime job outcomes poisoned");
+                                guard[task.index] = Some(outcome);
+                                shared.completed.notify_all();
+                            }
+                        });
+                    })
+                    .expect("spawn runtime worker thread"),
+            );
+        }
+        Self {
+            clang,
+            serial: Vec::new(),
+            serial_directory: PathBuf::new(),
+            serial_identity: None,
+            ready_outcomes: Vec::new(),
+            parallel: Some(shared),
+            runtime_cache,
+            workers,
+            pre_unit_done: false,
+            serial_post_done: false,
+            pre_unit_messages: Vec::new(),
+            any_wrote_cache: false,
+            evicted: false,
+            finished: false,
+        }
+    }
+
+    /// True iff at least one runtime unit missed prebuilt / `<cache>/runtime/` and is compiling
+    /// on background workers (`jobs > 1`).
+    fn has_pending_compiles(&self) -> bool {
+        self.parallel.is_some()
+    }
+
+    fn slots(&self) -> Option<&units::SlotPool> {
+        self.parallel.as_deref().map(|shared| shared.slots.as_ref())
+    }
+
+    fn acquire_slot_timed(&self) -> Option<units::SlotGuard<'_>> {
+        let pool = self.slots()?;
+        let started = crate::timings::start();
+        let guard = pool.acquire();
+        finish_tool_timing(&self.clang, started);
+        Some(guard)
+    }
+
+    fn acquire_slots_up_to_timed(&self, max: usize) -> Option<units::SlotGuard<'_>> {
+        let pool = self.slots()?;
+        let started = crate::timings::start();
+        let guard = pool.acquire_up_to(max);
+        finish_tool_timing(&self.clang, started);
+        Some(guard)
+    }
+
+    fn run_pre_unit_if_serial(&mut self) -> Result<(), Diagnostic> {
+        if self.parallel.is_some() || self.pre_unit_done || !self.ready_outcomes.is_empty() {
+            return Ok(());
+        }
+        for spec in &self.serial {
+            if spec.stage != RuntimeJobStage::PreUnit {
+                continue;
+            }
+            let outcome = run_runtime_job(
+                spec,
+                &self.serial_directory,
+                self.serial_identity.as_deref(),
+            );
+            self.any_wrote_cache |= outcome.wrote_cache;
+            self.pre_unit_messages.extend(outcome.messages);
+            if let Err(error) = outcome.result {
+                self.evict_runtime_cache_if_needed();
+                return Err(error);
+            }
+        }
+        self.pre_unit_done = true;
+        Ok(())
+    }
+
+    fn wait_pre_unit(&mut self) -> Result<(), Diagnostic> {
+        if self.pre_unit_done {
+            return Ok(());
+        }
+        if !self.ready_outcomes.is_empty() {
+            let pre_err = self.ready_outcomes.iter_mut().find_map(|(stage, outcome)| {
+                (*stage == RuntimeJobStage::PreUnit && outcome.result.is_err())
+                    .then(|| std::mem::replace(&mut outcome.result, Ok(())).unwrap_err())
+            });
+            if let Some(error) = pre_err {
+                self.ready_outcomes.clear();
+                self.finished = true;
+                return Err(error);
+            }
+            self.pre_unit_done = true;
+            return Ok(());
+        }
+        let Some(shared) = self.parallel.clone() else {
+            return Ok(());
+        };
+        let pre_indices: Vec<usize> = shared
+            .specs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, spec)| (spec.stage == RuntimeJobStage::PreUnit).then_some(i))
+            .collect();
+        if pre_indices.is_empty() {
+            self.pre_unit_done = true;
+            return Ok(());
+        }
+        let already_done = {
+            let guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            pre_indices.iter().all(|&i| guard[i].is_some())
+        };
+        if !already_done {
+            let started = crate::timings::start();
+            let mut guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            while !pre_indices.iter().all(|&i| guard[i].is_some()) {
+                guard = shared
+                    .completed
+                    .wait(guard)
+                    .expect("runtime job outcomes poisoned");
+            }
+            drop(guard);
+            finish_tool_timing(&self.clang, started);
+        }
+        let pre_failed = {
+            let guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            pre_indices
+                .iter()
+                .any(|&i| matches!(guard[i].as_ref(), Some(o) if o.result.is_err()))
+        };
+        if pre_failed {
+            self.parallel = None;
+            self.join_workers_strict();
+            let mut guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            for outcome in guard.iter().flatten() {
+                self.any_wrote_cache |= outcome.wrote_cache;
+            }
+            self.evict_runtime_cache_if_needed();
+            self.finished = true;
+            for &i in &pre_indices {
+                if let Some(outcome) = guard[i].take()
+                    && let Err(error) = outcome.result
+                {
+                    return Err(error);
+                }
+            }
+        }
+        self.pre_unit_done = true;
+        Ok(())
+    }
+
+    fn fail_stage2(&mut self, stage2_err: Diagnostic) -> Diagnostic {
+        if let Some(shared) = self.parallel.take() {
+            self.join_workers_strict();
+            let mut guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            for outcome in guard.iter().flatten() {
+                self.any_wrote_cache |= outcome.wrote_cache;
+            }
+            self.evict_runtime_cache_if_needed();
+            for (i, spec) in shared.specs.iter().enumerate() {
+                if spec.stage == RuntimeJobStage::PreUnit
+                    && let Some(outcome) = guard[i].take()
+                    && let Err(error) = outcome.result
+                {
+                    return error;
+                }
+            }
+        } else if !self.ready_outcomes.is_empty() {
+            for (stage, outcome) in &mut self.ready_outcomes {
+                if *stage == RuntimeJobStage::PreUnit && outcome.result.is_err() {
+                    return std::mem::replace(&mut outcome.result, Ok(())).unwrap_err();
+                }
+            }
+        } else {
+            self.evict_runtime_cache_if_needed();
+        }
+        stage2_err
+    }
+
+    fn run_post_unit_if_serial(
+        &mut self,
+        unit_messages: &mut Vec<String>,
+        messages: &mut Vec<String>,
+    ) -> Result<(), Diagnostic> {
+        if self.parallel.is_some() || self.serial_post_done {
+            return Ok(());
+        }
+        messages.append(&mut self.pre_unit_messages);
+        messages.append(unit_messages);
+        for spec in &self.serial {
+            if spec.stage != RuntimeJobStage::PostUnit {
+                continue;
+            }
+            let outcome = run_runtime_job(
+                spec,
+                &self.serial_directory,
+                self.serial_identity.as_deref(),
+            );
+            self.any_wrote_cache |= outcome.wrote_cache;
+            messages.extend(outcome.messages);
+            if let Err(error) = outcome.result {
+                self.evict_runtime_cache_if_needed();
+                return Err(error);
+            }
+        }
+        self.evict_runtime_cache_if_needed();
+        self.serial_post_done = true;
+        self.finished = true;
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        unit_messages: &mut Vec<String>,
+        final_clang: Option<Result<String, Diagnostic>>,
+        messages: &mut Vec<String>,
+    ) -> Result<Option<String>, Diagnostic> {
+        if self.finished {
+            return final_clang.transpose();
+        }
+        if let Some(shared) = self.parallel.take() {
+            let already_done = {
+                let guard = shared
+                    .outcomes
+                    .lock()
+                    .expect("runtime job outcomes poisoned");
+                guard.iter().all(Option::is_some)
+            };
+            let started = (!already_done).then(crate::timings::start).flatten();
+            self.join_workers_strict();
+            finish_tool_timing(&self.clang, started);
+            let mut guard = shared
+                .outcomes
+                .lock()
+                .expect("runtime job outcomes poisoned");
+            let mut outcomes: Vec<RuntimeJobOutcome> = guard
+                .drain(..)
+                .map(|o| o.expect("every runtime job completed"))
+                .collect();
+            drop(guard);
+            for outcome in &outcomes {
+                self.any_wrote_cache |= outcome.wrote_cache;
+            }
+            self.evict_runtime_cache_if_needed();
+            // Serial error precedence: PreUnit -> PostUnit -> final compile-only Clang.
+            for (spec, outcome) in shared.specs.iter().zip(&mut outcomes) {
+                if spec.stage == RuntimeJobStage::PreUnit && outcome.result.is_err() {
+                    return Err(std::mem::replace(&mut outcome.result, Ok(())).unwrap_err());
+                }
+            }
+            for (spec, outcome) in shared.specs.iter().zip(&mut outcomes) {
+                if spec.stage == RuntimeJobStage::PostUnit && outcome.result.is_err() {
+                    return Err(std::mem::replace(&mut outcome.result, Ok(())).unwrap_err());
+                }
+            }
+            let clang_output = final_clang.transpose()?;
+            // Serial message order: PreUnit -> unit_messages -> PostUnit.
+            for (spec, outcome) in shared.specs.iter().zip(&mut outcomes) {
+                if spec.stage == RuntimeJobStage::PreUnit {
+                    messages.append(&mut outcome.messages);
+                }
+            }
+            messages.append(unit_messages);
+            for (spec, outcome) in shared.specs.iter().zip(&mut outcomes) {
+                if spec.stage == RuntimeJobStage::PostUnit {
+                    messages.append(&mut outcome.messages);
+                }
+            }
+            self.finished = true;
+            return Ok(clang_output);
+        }
+        if !self.ready_outcomes.is_empty() {
+            let mut ready = std::mem::take(&mut self.ready_outcomes);
+            for (stage, outcome) in &mut ready {
+                if *stage == RuntimeJobStage::PreUnit && outcome.result.is_err() {
+                    return Err(std::mem::replace(&mut outcome.result, Ok(())).unwrap_err());
+                }
+            }
+            for (stage, outcome) in &mut ready {
+                if *stage == RuntimeJobStage::PostUnit && outcome.result.is_err() {
+                    return Err(std::mem::replace(&mut outcome.result, Ok(())).unwrap_err());
+                }
+            }
+            let clang_output = final_clang.transpose()?;
+            for (stage, outcome) in &mut ready {
+                if *stage == RuntimeJobStage::PreUnit {
+                    messages.append(&mut outcome.messages);
+                }
+            }
+            messages.append(unit_messages);
+            for (stage, outcome) in &mut ready {
+                if *stage == RuntimeJobStage::PostUnit {
+                    messages.append(&mut outcome.messages);
+                }
+            }
+            self.finished = true;
+            return Ok(clang_output);
+        }
+        // Empty specs case: just flush unit_messages and check final_clang.
+        messages.append(&mut self.pre_unit_messages);
+        messages.append(unit_messages);
+        self.evict_runtime_cache_if_needed();
+        self.finished = true;
+        final_clang.transpose()
+    }
+
+    fn evict_runtime_cache_if_needed(&mut self) {
+        if self.evicted || !self.any_wrote_cache {
+            return;
+        }
+        self.evicted = true;
+        if let Some(cache) = &self.runtime_cache {
+            let _ = cache.evict_if_due(crate::cache::EVICT_INTERVAL_MS);
+        } else if let Some(root) = crate::cache::default_root()
+            && let Ok(cache) = crate::cache::BuildCache::open(&root.join("runtime"))
+        {
+            let _ = cache.evict_if_due(crate::cache::EVICT_INTERVAL_MS);
+        }
+    }
+
+    fn join_workers_strict(&mut self) {
+        for worker in self.workers.drain(..) {
+            worker.join().expect("a runtime worker does not panic");
+        }
+    }
+}
+
+impl Drop for RuntimeJobs {
+    fn drop(&mut self) {
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn finish_tool_timing(program: &OsStr, started: Option<std::time::Instant>) {
+    if started.is_some() {
+        let stem = Path::new(program)
+            .file_stem()
+            .unwrap_or(program)
+            .to_string_lossy();
+        crate::timings::finish(&format!("tool.{stem}"), started);
+    }
+}
+
 /// The object of `source`, compiled with `args` for `unit`: the bundled one, the one in the runtime cache, or a
 /// fresh compile of `input` in `directory` (which a failure reports with `hint`) that is then stored.
 #[allow(clippy::too_many_arguments)]
@@ -9110,12 +10186,30 @@ pub(crate) fn compile_runtime_object(
     hint: &str,
     messages: &mut Vec<String>,
 ) -> Result<PathBuf, Diagnostic> {
+    let (output, _) = compile_runtime_object_inner(
+        unit, source, input, args, directory, identity, hint, true, messages,
+    )?;
+    Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_runtime_object_inner(
+    unit: &str,
+    source: &str,
+    input: &str,
+    args: &[OsString],
+    directory: &Path,
+    identity: Option<&crate::cache::ToolIdentity>,
+    hint: &str,
+    evict: bool,
+    messages: &mut Vec<String>,
+) -> Result<(PathBuf, bool), Diagnostic> {
     let output = directory.join(format!("{unit}.o"));
     match crate::runtime_cache::prebuilt(unit, source, args, identity) {
         Ok(Some(bytes)) => {
             fs::write(&output, bytes)
                 .map_err(|error| io_error("stage bundled runtime", &output, error))?;
-            return Ok(output);
+            return Ok((output, false));
         }
         Ok(None) => {}
         Err(error) => messages.push(format!(
@@ -9146,7 +10240,7 @@ pub(crate) fn compile_runtime_object(
                 fs::write(&output, bytes)
                     .map_err(|error| io_error("restore runtime object", &output, error))?;
                 messages.extend(artifact.messages);
-                return Ok(output);
+                return Ok((output, false));
             }
             Ok(_) => {}
             Err(error) => messages.push(format!(
@@ -9166,6 +10260,7 @@ pub(crate) fn compile_runtime_object(
         .arg(format!("{unit}.o"));
     let message = run_tool(&mut command, hint)?;
     collect_message(messages, message.clone());
+    let mut wrote_cache = false;
     if let Some((cache, key)) = cache {
         let paths = std::collections::BTreeMap::from([("artifact".to_owned(), output.clone())]);
         let diagnostics = if message.is_empty() {
@@ -9173,11 +10268,17 @@ pub(crate) fn compile_runtime_object(
         } else {
             vec![message]
         };
-        if let Err(error) = cache.store(&key, &paths, &diagnostics) {
-            messages.push(format!("runtime object cache write failed: {error}"));
+        match cache.store_entry(&key, &paths, &diagnostics) {
+            Ok(written) => {
+                wrote_cache = written;
+                if written && evict {
+                    let _ = cache.evict_if_due(crate::cache::EVICT_INTERVAL_MS);
+                }
+            }
+            Err(error) => messages.push(format!("runtime object cache write failed: {error}")),
         }
     }
-    Ok(output)
+    Ok((output, wrote_cache))
 }
 
 /// Moves the object of a runtime unit to where the link looks for it. A unit that is named like its

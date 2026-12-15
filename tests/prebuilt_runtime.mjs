@@ -54,7 +54,8 @@ fn main() {
  }
  if !args.iter().any(|a| a=="--version" || a=="-dM") {
   let mut f=OpenOptions::new().create(true).append(true).open(env::var_os("PB01_LOG").unwrap()).unwrap();
-  writeln!(f,"{:?}",args).unwrap();
+  let line=format!("{:?}\n",args);
+  f.write_all(line.as_bytes()).unwrap();
  }
  let status=Command::new(compiler).args(args).status().unwrap();
  exit(status.code().unwrap_or(1));
@@ -185,6 +186,31 @@ fn main() {
   writeFileSync(brokenRoot, 'not a cache');
   run(compiler, ['build', project, '-O0', '-o', native], { ...env, TSUZURI_CACHE_DIR: brokenRoot });
   assert.equal(run(native, []).stdout.replaceAll('\r\n', '\n'), '42\n');
+  // PB47: wasm32 fast-backend builds (auto -O0 and explicit --backend fast) without the clang-spy
+  // wrapper must wait for numeric/math runtime objects before wasm_multivalue inspects them.
+  const fastWasmProject = join(directory, 'fast-wasm-float');
+  mkdirSync(fastWasmProject);
+  writeFileSync(
+    join(fastWasmProject, 'Main.tz'),
+    'export def format_check :: bool =\n'
+      + '    str 3.25 == "3.25" && str (-0.5) == "-0.5" && Math.sin 0.0 == 0.0\n'
+      + '    && (((7i64 as i128) * 1000000007i128) / 7i128) as i64 == 1000000007\n'
+  );
+  const directEnv = { ...process.env, TSUZURI_CODEGEN_UNITS: 'single', TMPDIR: directory, TMP: directory, TEMP: directory };
+  for (const [label, extra] of [['auto', []], ['explicit', ['--backend', 'fast']]]) {
+    const coldCache = join(directory, `fast-wasm-cache-${label}`);
+    const wasmOut = join(directory, `fast-wasm-${label}.wasm`);
+    const built = run(
+      compiler,
+      ['build', fastWasmProject, '-O0', '--target', 'wasm32', ...extra, '-o', wasmOut],
+      { ...directEnv, TSUZURI_CACHE_DIR: coldCache },
+    );
+    assert.equal(built.stderr, '', `wasm32 fast-backend (${label}) must emit no wasm-ld warnings`);
+    const module = new WebAssembly.Module(readFileSync(wasmOut));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const instance = new WebAssembly.Instance(module);
+    assert.equal(instance.exports.tz_format_check(), 1, `wasm32 fast-backend (${label}) output mismatch`);
+  }
   console.log('PB01: native/WASM O0/O3 cold/warm objects, no-cache independence, corruption, atomic races and unavailable-cache fallback passed.');
 } finally {
   rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

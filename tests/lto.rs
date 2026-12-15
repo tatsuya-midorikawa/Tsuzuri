@@ -2109,3 +2109,658 @@ fn default_o3_selects_single_module_for_hello_and_auto_thinlto_for_medium_projec
 
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// Normalizes only wall-clock PE timestamps (COFF header, Export Directory, and Debug Directory
+/// entries emitted e.g. by `/CETCOMPAT`) on Windows so cross-build comparisons stay strict on
+/// code, data, symbols, and headers while macOS/Linux/WASM compare raw bytes verbatim.
+fn normalize_artifact_bytes(mut bytes: Vec<u8>) -> Vec<u8> {
+    let read_u16 = |buf: &[u8], off: usize| u16::from_le_bytes([buf[off], buf[off + 1]]);
+    let read_u32 = |buf: &[u8], off: usize| {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+    if cfg!(windows) && bytes.len() >= 64 && read_u16(&bytes, 0) == 0x5a4d {
+        let pe = read_u32(&bytes, 0x3c) as usize;
+        if pe >= 64
+            && pe.checked_add(24).is_some_and(|e| e <= bytes.len())
+            && read_u32(&bytes, pe) == 0x0000_4550
+        {
+            let sections = read_u16(&bytes, pe + 6) as usize;
+            let opt_size = read_u16(&bytes, pe + 20) as usize;
+            let opt_offset = pe + 24;
+            let sec_offset = opt_offset + opt_size;
+            assert!(
+                sections > 0
+                    && sec_offset
+                        .checked_add(sections * 40)
+                        .is_some_and(|e| e <= bytes.len()),
+                "invalid PE section headers"
+            );
+            bytes[pe + 8..pe + 12].fill(0);
+            let rva_to_offset = |buf: &[u8], rva: u32, size: u32| -> Option<usize> {
+                for i in 0..sections {
+                    let sh = sec_offset + i * 40;
+                    let vsize = read_u32(buf, sh + 8);
+                    let vaddr = read_u32(buf, sh + 12);
+                    let raw_size = read_u32(buf, sh + 16);
+                    let raw_ptr = read_u32(buf, sh + 20);
+                    let span = if vsize > 0 {
+                        vsize.min(raw_size)
+                    } else {
+                        raw_size
+                    };
+                    if rva >= vaddr
+                        && rva
+                            .checked_add(size)
+                            .is_some_and(|end| end <= vaddr.saturating_add(span))
+                    {
+                        let off = (raw_ptr as usize).checked_add((rva - vaddr) as usize)?;
+                        if off.checked_add(size as usize)? <= buf.len() {
+                            return Some(off);
+                        }
+                    }
+                }
+                None
+            };
+            let magic = if opt_size >= 2 {
+                read_u16(&bytes, opt_offset)
+            } else {
+                0
+            };
+            let dd_base = match magic {
+                0x20b => 112usize,
+                0x10b => 96usize,
+                _ => 0usize,
+            };
+            if dd_base > 0 && opt_size >= dd_base {
+                let num_rva = read_u32(&bytes, opt_offset + dd_base - 4) as usize;
+                assert!(
+                    dd_base
+                        .checked_add(num_rva * 8)
+                        .is_some_and(|e| e <= opt_size),
+                    "invalid PE data directories"
+                );
+                if num_rva > 0 {
+                    let exp_rva = read_u32(&bytes, opt_offset + dd_base);
+                    let exp_size = read_u32(&bytes, opt_offset + dd_base + 4);
+                    if exp_rva > 0
+                        && exp_size >= 40
+                        && let Some(exp_off) = rva_to_offset(&bytes, exp_rva, 40)
+                    {
+                        bytes[exp_off + 4..exp_off + 8].fill(0);
+                    }
+                }
+                if num_rva > 6 {
+                    let dbg_rva = read_u32(&bytes, opt_offset + dd_base + 48);
+                    let dbg_size = read_u32(&bytes, opt_offset + dd_base + 52);
+                    if dbg_rva > 0 && dbg_size > 0 {
+                        assert_eq!(dbg_size % 28, 0, "invalid PE debug directory size");
+                        let dbg_off = rva_to_offset(&bytes, dbg_rva, dbg_size)
+                            .expect("invalid PE debug directory RVA");
+                        for off in (0..dbg_size as usize).step_by(28) {
+                            bytes[dbg_off + off + 4..dbg_off + off + 8].fill(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bytes
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hash = tsuzuri::cache::Sha256::new();
+    hash.update(bytes);
+    hash.hex()
+}
+
+fn read_runtime_cache_digests(cache_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let Ok(rd) = fs::read_dir(cache_dir.join("runtime")) else {
+        return map;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let meta_bytes = fs::read(entry.path().join("metadata.json")).unwrap();
+            let meta: serde_json::Value = serde_json::from_slice(&meta_bytes).unwrap();
+            let expected_sha = meta["files"]["artifact"]["sha256"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let mut artifact = fs::read(entry.path().join("artifact")).unwrap();
+            assert_eq!(
+                sha256_hex(&artifact),
+                expected_sha,
+                "runtime cache artifact SHA-256 mismatch for {name}"
+            );
+            if cfg!(windows) && artifact.len() >= 20 {
+                let machine = u16::from_le_bytes(artifact[0..2].try_into().unwrap());
+                let sections = usize::from(u16::from_le_bytes(artifact[2..4].try_into().unwrap()));
+                if matches!(machine, 0x14c | 0x8664 | 0xaa64)
+                    && artifact[16..18] == [0, 0]
+                    && sections > 0
+                    && 20 + sections * 40 <= artifact.len()
+                {
+                    // Native Clang COFF `.o` embeds wall-clock TimeDateStamp at bytes 4..8.
+                    artifact[4..8].fill(0);
+                }
+            }
+            map.insert(name, sha256_hex(&artifact));
+        }
+    }
+    map
+}
+
+fn strip_whole_build_entries(cache_dir: &Path) {
+    if let Ok(rd) = fs::read_dir(cache_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(cache_dir.join("inputs"));
+}
+
+/// PB47 S1/S2 & Phase 2 (D4): parallel runtime object compilation (and Phase 2 split single-module
+/// compile + link) produces byte-identical artifacts, stderr messages, and `<cache>/runtime/`
+/// entries across cold runtime cache, warm runtime cache (whole-build entry removed),
+/// `TSUZURI_THREADS=1`, and `TSUZURI_THREADS=8` for native `-O3` (ThinLTO and single-module
+/// `--lto full` / `--strip`), wasm32 `-O3 --wasm-host wasi`, and `examples/tzroutines` native `-g`.
+#[test]
+fn pb47_parallel_runtime_objects_are_byte_identical_across_cache_and_threads() {
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let directory = scratch("pb47-identity");
+    let proj = directory.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    for idx in 0..8 {
+        fs::write(
+            proj.join(format!("Mod{idx}.tz")),
+            format!(
+                "def step :: f64 -> f64\nfn step x = Math.sin (x + {}.0) + {}.25\n",
+                idx + 1,
+                idx
+            ),
+        )
+        .unwrap();
+    }
+    let sum_expr: String = (0..8)
+        .map(|idx| format!("Mod{idx}.step 0.5"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    fs::write(
+        proj.join("Main.tz"),
+        format!(
+            "def main :: unit -> i32 = \\() ->\n    let total = {sum_expr}\n    do! IO.puts (str total)\n    0\n"
+        ),
+    )
+    .unwrap();
+
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+
+    let run_mode = |project: &Path,
+                    extra_args: &[&str],
+                    out_path: &Path,
+                    cache_dir: &Path,
+                    threads: Option<&str>|
+     -> (Vec<u8>, Vec<u8>) {
+        let _ = fs::remove_file(out_path);
+        let mut dwarf = out_path.as_os_str().to_owned();
+        dwarf.push(".dwarf");
+        let _ = fs::remove_file(PathBuf::from(&dwarf));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        cmd.arg("build")
+            .arg(project)
+            .args(extra_args)
+            .arg("--no-kg")
+            .arg("-o")
+            .arg(out_path)
+            .env("TSUZURI_CACHE_DIR", cache_dir)
+            .env_remove("TSUZURI_CODEGEN_UNITS");
+        match threads {
+            Some(value) => {
+                cmd.env("TSUZURI_THREADS", value);
+            }
+            None => {
+                cmd.env_remove("TSUZURI_THREADS");
+            }
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "build {:?} (threads={threads:?}) failed:\n{}",
+            extra_args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (fs::read(out_path).unwrap(), output.stderr)
+    };
+
+    let check_4modes = |label: &str, project: &Path, extra_args: &[&str], is_wasm: bool| {
+        let work = directory.join(label);
+        fs::create_dir_all(&work).unwrap();
+        let out = work.join(if is_wasm {
+            "app.wasm".to_owned()
+        } else {
+            format!("app{ext}")
+        });
+        let c_cold = work.join("cache-cold");
+        let c_t1 = work.join("cache-t1");
+        let c_t8 = work.join("cache-t8");
+
+        let (cold_bytes, cold_err) = run_mode(project, extra_args, &out, &c_cold, None);
+        let cold_rt = read_runtime_cache_digests(&c_cold);
+        let expected_run = (!is_wasm).then(|| {
+            let r = Command::new(&out).output().unwrap();
+            assert!(r.status.success());
+            r.stdout
+        });
+
+        strip_whole_build_entries(&c_cold);
+        let (warm_bytes, warm_err) = run_mode(project, extra_args, &out, &c_cold, None);
+        let (t1_bytes, t1_err) = run_mode(project, extra_args, &out, &c_t1, Some("1"));
+        let t1_rt = read_runtime_cache_digests(&c_t1);
+        let (t8_bytes, t8_err) = run_mode(project, extra_args, &out, &c_t8, Some("8"));
+        let t8_rt = read_runtime_cache_digests(&c_t8);
+        if let Some(ref expected) = expected_run {
+            let r = Command::new(&out).output().unwrap();
+            assert!(r.status.success());
+            assert_eq!(&r.stdout, expected, "{label}: t8 stdout diverged");
+        }
+
+        assert_eq!(cold_err, warm_err, "{label}: cold vs warm stderr diverged");
+        assert_eq!(cold_err, t1_err, "{label}: cold vs t1 stderr diverged");
+        assert_eq!(cold_err, t8_err, "{label}: cold vs t8 stderr diverged");
+        assert!(
+            !cold_rt.is_empty(),
+            "{label}: expected runtime cache entries"
+        );
+        assert_eq!(
+            cold_rt, t1_rt,
+            "{label}: cold vs t1 runtime cache digests diverged"
+        );
+        assert_eq!(
+            cold_rt, t8_rt,
+            "{label}: cold vs t8 runtime cache digests diverged"
+        );
+
+        let n_cold = normalize_artifact_bytes(cold_bytes);
+        let n_warm = normalize_artifact_bytes(warm_bytes);
+        let n_t1 = normalize_artifact_bytes(t1_bytes);
+        let n_t8 = normalize_artifact_bytes(t8_bytes);
+        assert_eq!(n_cold, n_warm, "{label}: cold vs warm artifact diverged");
+        assert_eq!(n_cold, n_t1, "{label}: cold vs t1 artifact diverged");
+        assert_eq!(n_cold, n_t8, "{label}: cold vs t8 artifact diverged");
+    };
+
+    // 1. Native -O3 ThinLTO (Phase 1 overlap with codegen units)
+    check_4modes("native-o3-thin", &proj, &["-O3", "--lto", "thin"], false);
+    // 2. Native -O3 --lto full (Phase 2 split single-module compile+link cold/t8 vs combined warm/t1)
+    check_4modes("native-o3-full", &proj, &["-O3", "--lto", "full"], false);
+    if !cfg!(windows) {
+        check_4modes(
+            "native-o3-full-strip",
+            &proj,
+            &["-O3", "--lto", "full", "--strip"],
+            false,
+        );
+    }
+
+    // 3. WebAssembly -O3 --wasm-host wasi (overlaps numeric + math + wasi with module.ll -c)
+    let wasm_ld = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
+    let probe_c = directory.join("pb47_wasm_probe.c");
+    let probe_o = directory.join("pb47_wasm_probe.o");
+    fs::write(&probe_c, "int tz_pb47_probe(void) { return 0; }\n").unwrap();
+    let clang_supports_wasm32 = Command::new(clang())
+        .args(["--target=wasm32-unknown-unknown", "-c"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_o)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if clang_supports_wasm32
+        && Command::new(&wasm_ld)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    {
+        check_4modes(
+            "wasm-o3-wasi",
+            &proj,
+            &["-O3", "--target", "wasm32", "--wasm-host", "wasi"],
+            true,
+        );
+    }
+
+    // 4. `examples/tzroutines` native `-g` (`native-c` + `stack-debug` + `report-darwin` on macOS).
+    let tz_work = directory.join("tzroutines-g");
+    fs::create_dir_all(&tz_work).unwrap();
+    let tz_out = tz_work.join(format!("tz{ext}"));
+    let tz_proj = root().join("examples/tzroutines");
+    let tz_cold = tz_work.join("cache-cold");
+    let tz_t1 = tz_work.join("cache-t1");
+    let tz_t8 = tz_work.join("cache-t8");
+
+    let (tz_cold_bytes, tz_cold_err) = run_mode(&tz_proj, &["-O0", "-g"], &tz_out, &tz_cold, None);
+    let tz_cold_rt = read_runtime_cache_digests(&tz_cold);
+    let tz_text_cold = cfg!(target_os = "macos").then(|| {
+        let out = Command::new("otool")
+            .args(["-t"])
+            .arg(&tz_out)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let tz_run_cold = Command::new(&tz_out).output().unwrap();
+    assert!(tz_run_cold.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&tz_run_cold.stdout).trim(),
+        "21325334000"
+    );
+
+    strip_whole_build_entries(&tz_cold);
+    let (tz_warm_bytes, tz_warm_err) = run_mode(&tz_proj, &["-O0", "-g"], &tz_out, &tz_cold, None);
+    let (tz_t1_bytes, tz_t1_err) = run_mode(&tz_proj, &["-O0", "-g"], &tz_out, &tz_t1, Some("1"));
+    let tz_t1_rt = read_runtime_cache_digests(&tz_t1);
+    let (tz_t8_bytes, tz_t8_err) = run_mode(&tz_proj, &["-O0", "-g"], &tz_out, &tz_t8, Some("8"));
+    let tz_t8_rt = read_runtime_cache_digests(&tz_t8);
+    let tz_text_t8 = cfg!(target_os = "macos").then(|| {
+        let out = Command::new("otool")
+            .args(["-t"])
+            .arg(&tz_out)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let tz_run_t8 = Command::new(&tz_out).output().unwrap();
+    assert!(tz_run_t8.status.success());
+    assert_eq!(tz_run_t8.stdout, tz_run_cold.stdout);
+
+    assert_eq!(tz_cold_err, tz_warm_err);
+    assert_eq!(tz_cold_err, tz_t1_err);
+    assert_eq!(tz_cold_err, tz_t8_err);
+    assert!(!tz_cold_rt.is_empty());
+    assert_eq!(tz_cold_rt, tz_t1_rt);
+    assert_eq!(tz_cold_rt, tz_t8_rt);
+    if cfg!(target_os = "macos") {
+        // Apple ld records per-invocation N_OSO temp-dir path/mtime in Mach-O `-g` symbol tables;
+        // verify code bytes (`__TEXT,__text`) and every cached runtime object are bit-identical.
+        assert_eq!(tz_text_cold, tz_text_t8);
+    } else if !cfg!(windows) {
+        assert_eq!(tz_cold_bytes, tz_warm_bytes);
+        assert_eq!(tz_cold_bytes, tz_t1_bytes);
+        assert_eq!(tz_cold_bytes, tz_t8_bytes);
+    }
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+/// PB47: `TSUZURI_THREADS=1` preserves serial Clang invocation order (`numeric.ll` before units,
+/// `runtime.c` after units), and failure precedence under `TSUZURI_THREADS=8` matches
+/// `TSUZURI_THREADS=1` across concurrent runtime + unit/module failures.
+#[test]
+fn pb47_serial_order_and_failure_precedence_match_single_thread() {
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let directory = scratch("pb47-order-errors");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    // Wrapper MUST be named `clang` so `is_llvm_clang_tool()` and `is_standard_clang_tool()` stay true.
+    let wrapper_dir = directory.join("bin");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let wrapper_src = directory.join("clang_wrap.rs");
+    let wrapper = wrapper_dir.join(format!("clang{ext}"));
+    fs::write(
+        &wrapper_src,
+        r#"
+use std::{env, fs::OpenOptions, io::Write, path::Path, process::{Command, exit}};
+fn main() {
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let compiler = env::var_os("PB47_REAL_CLANG").unwrap();
+    if cfg!(windows) && Path::new(&compiler).file_stem().is_some_and(|n| n == "tsuzuri-clang") {
+        for arg in &mut args {
+            if arg == "-Wl,/OPT:REF" { *arg = "-Wl,--gc-sections".into(); }
+        }
+    }
+    let is_probe = args.iter().any(|a| a == "--version" || a == "-dM");
+    let joined: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if !is_probe {
+        if let Ok(log_path) = env::var("PB47_LOG") {
+            let mut f = OpenOptions::new().create(true).append(true).open(log_path).unwrap();
+            let line = format!("{joined:?}\n");
+            f.write_all(line.as_bytes()).unwrap();
+        }
+        if let Ok(fail_spec) = env::var("PB47_FAIL") {
+            for pat in fail_spec.split(',').filter(|s| !s.is_empty()) {
+                if joined.iter().any(|a| a == pat || a.ends_with(&format!("/{pat}")) || a.ends_with(&format!("\\{pat}"))) {
+                    eprintln!("pb47 injected failure on {pat}");
+                    exit(1);
+                }
+            }
+        }
+    }
+    let status = Command::new(compiler).args(args).status().unwrap();
+    exit(status.code().unwrap_or(1));
+}
+"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compiled = Command::new(rustc)
+        .args(["--edition=2024", "-O"])
+        .arg(&wrapper_src)
+        .arg("-o")
+        .arg(&wrapper)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "failed to compile wrapper: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+
+    let proj = directory.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    for idx in 0..4 {
+        fs::write(
+            proj.join(format!("Mod{idx}.tz")),
+            format!(
+                "def calc :: f64 -> f64\nfn calc x = Math.sin x + {}.25\n",
+                idx + 1
+            ),
+        )
+        .unwrap();
+    }
+    fs::write(
+        proj.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Mod0.calc 1.0 + Mod1.calc 2.0 + Mod2.calc 3.0 + Mod3.calc 4.0))\n    0\n",
+    )
+    .unwrap();
+
+    // 1. Verify `TSUZURI_THREADS=1` invokes `numeric.ll` and `math.ll` before units and `runtime.c` after units.
+    let order_log = directory.join("order.log");
+    let order_out = directory.join(format!("order{ext}"));
+    let order_cache = directory.join("order-cache");
+    let order_res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-O3", "--lto", "thin", "--no-kg", "-o"])
+        .arg(&order_out)
+        .arg(&proj)
+        .env("TSUZURI_CACHE_DIR", &order_cache)
+        .env("TSUZURI_CLANG", &wrapper)
+        .env("PB47_REAL_CLANG", clang())
+        .env("PB47_LOG", &order_log)
+        .env("TSUZURI_THREADS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        order_res.status.success(),
+        "serial build failed: {}",
+        String::from_utf8_lossy(&order_res.stderr)
+    );
+    let lines: Vec<String> = fs::read_to_string(&order_log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let numeric_pos = lines
+        .iter()
+        .position(|l| l.contains("\"numeric.ll\""))
+        .expect("numeric.ll invocation logged");
+    let math_pos = lines
+        .iter()
+        .position(|l| l.contains("\"math.ll\""))
+        .expect("math.ll invocation logged");
+    let first_unit_pos = lines
+        .iter()
+        .position(|l| l.contains("\"u00000.ll\""))
+        .expect("unit invocation logged");
+    let last_unit_pos = lines
+        .iter()
+        .rposition(|l| l.contains(".ll\"") && l.contains("\"u000"))
+        .expect("last unit invocation logged");
+    let runtime_c_pos = lines
+        .iter()
+        .position(|l| l.contains("\"runtime.c\""))
+        .expect("runtime.c invocation logged");
+    assert!(
+        numeric_pos < math_pos && math_pos < first_unit_pos,
+        "TSUZURI_THREADS=1 must compile numeric.ll then math.ll before units:\n{lines:#?}"
+    );
+    assert!(
+        last_unit_pos < runtime_c_pos,
+        "TSUZURI_THREADS=1 must compile runtime.c after units:\n{lines:#?}"
+    );
+
+    // 2. Verify failure precedence under TSUZURI_THREADS=8 matches TSUZURI_THREADS=1.
+    let scenarios: &[(&str, &Path, &[&str], &str, &str)] = &[
+        (
+            "numeric-and-math-thin",
+            &proj,
+            &["-O3", "--lto", "thin"],
+            "numeric.ll,math.ll",
+            "pb47 injected failure on numeric.ll",
+        ),
+        (
+            "numeric-and-unit",
+            &proj,
+            &["-O3", "--lto", "thin"],
+            "numeric.ll,u00000.ll",
+            "pb47 injected failure on numeric.ll",
+        ),
+        (
+            "numeric-only",
+            &proj,
+            &["-O3", "--lto", "thin"],
+            "numeric.ll",
+            "pb47 injected failure on numeric.ll",
+        ),
+        (
+            "runtime-c-only",
+            &proj,
+            &["-O3", "--lto", "thin"],
+            "runtime.c",
+            "pb47 injected failure on runtime.c",
+        ),
+        (
+            "runtime-c-and-module",
+            &proj,
+            &["-O3", "--lto", "full"],
+            "runtime.c,module.ll",
+            "pb47 injected failure on runtime.c",
+        ),
+    ];
+    let check_fail_scenario =
+        |name: &str, target_proj: &Path, flags: &[&str], fail_spec: &str, expected_needle: &str| {
+            let run_fail = |threads: &str| {
+                let cache_dir = directory.join(format!("cache-{name}-t{threads}"));
+                let out = directory.join(format!("out-{name}-t{threads}{ext}"));
+                let res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                    .arg("build")
+                    .arg(target_proj)
+                    .args(flags)
+                    .args(["--no-kg", "-o"])
+                    .arg(&out)
+                    .env("TSUZURI_CACHE_DIR", &cache_dir)
+                    .env("TSUZURI_CLANG", &wrapper)
+                    .env("PB47_REAL_CLANG", clang())
+                    .env("PB47_FAIL", fail_spec)
+                    .env("TSUZURI_THREADS", threads)
+                    .output()
+                    .unwrap();
+                assert!(
+                    !res.status.success(),
+                    "{name} (t={threads}) unexpectedly succeeded"
+                );
+                (res.status.code(), res.stderr)
+            };
+            let (code1, err1) = run_fail("1");
+            let (code8, err8) = run_fail("8");
+            assert_eq!(
+                code1, code8,
+                "{name}: exit code diverged between t=1 and t=8"
+            );
+            let text1 = String::from_utf8_lossy(&err1);
+            let text8 = String::from_utf8_lossy(&err8);
+            assert_eq!(
+                text1, text8,
+                "{name}: diagnostic stderr diverged between t=1 and t=8"
+            );
+            assert!(
+                text8.contains(expected_needle),
+                "{name}: expected `{expected_needle}` in stderr, got:\n{text8}"
+            );
+        };
+    for &(name, target_proj, flags, fail_spec, expected_needle) in scenarios {
+        check_fail_scenario(name, target_proj, flags, fail_spec, expected_needle);
+    }
+
+    // 3. Regression for `wait_pre_unit` -> `fail_stage2`: when both PreUnit jobs (`numeric.ll` and
+    // `math.ll`) fail during a wasm32 `--backend fast` build, `wait_pre_unit` must not leave the
+    // second error in `RuntimeJobs` for `fail_stage2` to overwrite `numeric.ll`'s first error.
+    let wasm_ld = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
+    let probe_c = directory.join("pb47_fail_wasm_probe.c");
+    let probe_o = directory.join("pb47_fail_wasm_probe.o");
+    fs::write(&probe_c, "int tz_pb47_fail_probe(void) { return 0; }\n").unwrap();
+    let clang_supports_wasm32 = Command::new(clang())
+        .args(["--target=wasm32-unknown-unknown", "-c"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_o)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if clang_supports_wasm32
+        && Command::new(&wasm_ld)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    {
+        let wasm_proj = directory.join("wasm_dual_preunit");
+        fs::create_dir_all(&wasm_proj).unwrap();
+        fs::write(
+            wasm_proj.join("Main.tz"),
+            "export def check :: bool = str 3.25 == \"3.25\" && Math.sin 0.0 == 0.0\n",
+        )
+        .unwrap();
+        check_fail_scenario(
+            "numeric-and-math-wasm-fast",
+            &wasm_proj,
+            &["-O0", "--target", "wasm32", "--backend", "fast"],
+            "numeric.ll,math.ll",
+            "pb47 injected failure on numeric.ll",
+        );
+    }
+
+    fs::remove_dir_all(directory).unwrap();
+}

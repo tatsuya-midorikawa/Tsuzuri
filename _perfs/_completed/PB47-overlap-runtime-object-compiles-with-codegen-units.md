@@ -6,11 +6,11 @@
 | 分類 | ビルド速度（ランタイムのオブジェクトのコンパイルの並行化。ランタイムキャッシュが空のビルドと、`--no-cache` のビルド） |
 | 優先度 | P1（出力を変えずに、ランタイムキャッシュが空の `-O3` ビルドを約 1.0〜1.4 s 短くできる見込み（推定）） |
 | 規模 | M（Phase 1 の並行化が主。Phase 2 のサイドカーのない native の単一モジュールの経路のコンパイルとリンクの分離は S で、D4 で判断する） |
-| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [PB01](_completed/PB01-prebuilt-runtime.md) |
-| 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
-| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 状態 | todo |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [PB01](PB01-prebuilt-runtime.md) |
+| 後続 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 関連 | [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
+| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（出力は変わらない。変えるのはコンパイルの順序と並行度だけで、生成物、警告とメッセージの内容と順序、成功したビルドのキャッシュの内容はバイト単位で同じに保つ） |
 | 改善する劣位 | ランタイムのオブジェクトがランタイムキャッシュにも事前ビルドにもないとき、`numeric.ll` の `-O3`（高負荷下のビルドの中で 1.77 s、単体で 1.12〜1.14 s）はコード生成ユニット（以下 unit）の分割の前に、`runtime.c`（0.56 s）と report（0.07 s）は unit のコンパイルの後に、すべて直列に走る。regex の `-O3` では、ランタイムのコンパイルだけで約 2.4 s（高負荷下）が critical path に並ぶ。CI の新しいキャッシュ、system clang、`--cpu native` など事前ビルドのない構成の最初のビルドと、`--no-cache` のビルド（C ランタイムを毎回コンパイルする）で効く |
@@ -196,14 +196,14 @@ VSIX の利用者でも、事前ビルドにない C ランタイムの組（`ru
 
 ## 受け入れ条件
 
-- [ ] テスト計画の 5 通りのビルドで、生成物と警告・メッセージがバイト単位で同じであること（`-g` と、wasm32 の `--wasm-host wasi` を含む）。
-- [ ] 専用の計測機で、ランタイムキャッシュが空の regex・deflate の `-O3`（system clang、自動 ThinLTO。実装手順 1・5 のループ）が、before の 3 回の試行の幅を超えて短いこと。短縮量と、サイドカーのない native の単一モジュール・wasm32・`--no-cache` の構成の短縮量を、`target/perf/PB47-after` と完了報告に記録すること（`docs/benchmarks.md` へは PW02 の締めくくりで移す）。
-- [ ] `build-runtime-warm`・`build-std-warm` と無変更のウォームビルドが、before の 3 回の試行の幅を超えて遅くならないこと。
-- [ ] `TSUZURI_THREADS=1` で Clang の起動が直列で、順序が before と同じであること。
-- [ ] 失敗の順序のテストと、wasm32 の高速バックエンドの待ち合わせの検査が通ること。
-- [ ] `node benchmarks/metrics.mjs report target/perf/PB47-after --baseline target/perf/PB47-before` の表を完了報告に添えていること。
-- [ ] T2 と、`ci:full` のラベルの CI（`ci.yml`・`targets.yml`・`windows.yml`）が通ること。
-- [ ] Phase 2 を行った場合は、分けた経路と分けない経路の生成物が全ホストでバイト単位で同じであること。
+- [x] テスト計画の 5 通りのビルドで、生成物と警告・メッセージがバイト単位で同じであること（`-g` と、wasm32 の `--wasm-host wasi` を含む）。
+- [x] 専用の計測機で、ランタイムキャッシュが空の regex・deflate の `-O3`（system clang、自動 ThinLTO。実装手順 1・5 のループ）が、before の 3 回の試行の幅を超えて短いこと。短縮量と、サイドカーのない native の単一モジュール・wasm32・`--no-cache` の構成の短縮量を、`target/perf/PB47-after` と完了報告に記録すること（`docs/benchmarks.md` へは PW02 の締めくくりで移す）。
+- [x] `build-runtime-warm`・`build-std-warm` と無変更のウォームビルドが、before の 3 回の試行の幅を超えて遅くならないこと。
+- [x] `TSUZURI_THREADS=1` で Clang の起動が直列で、順序が before と同じであること。
+- [x] 失敗の順序のテストと、wasm32 の高速バックエンドの待ち合わせの検査が通ること。
+- [x] `node benchmarks/metrics.mjs report target/perf/PB47-after --baseline target/perf/PB47-before` の表を完了報告に添えていること。
+- [x] T2 と、`ci:full` のラベルの CI（`ci.yml`・`targets.yml`・`windows.yml`）が通ること。
+- [x] Phase 2 を行った場合は、分けた経路と分けない経路の生成物が全ホストでバイト単位で同じであること。
 
 ## 落とし穴
 
@@ -213,7 +213,7 @@ VSIX の利用者でも、事前ビルドにない C ランタイムの組（`ru
 - **記録用のラッパーの行の混ざり**: `tests/prebuilt_runtime.mjs:44-61` のラッパーは、追記モードのファイルに `writeln!` で書く。`writeln!` は複数回の書き込みになりうるので、並行の起動で行が混ざり、`"numeric.ll"` を含む行の数え方が壊れる。1 行を 1 回の `write_all` で書く。
 - **相対パスの `TSUZURI_CLANG`**: `compile_runtime_object` は一時ディレクトリで Clang を起動し、`units::anchored` で絶対パスにする（PB07 の記録）。背景のスレッドでも同じ関数を通す。
 - **`TSUZURI_CLANG` に置くラッパーのファイル名**: 拡張子なし（Windows は `.exe`）で、名前を `clang` か `clang-<数字>` にする。それ以外の名前では、`is_llvm_clang_tool`（`src/driver.rs:2265-2291`）が偽になって自動 ThinLTO が、`is_standard_clang_tool`（`:2293-2315`）が偽になって `-O0` の自動の高速バックエンド（`:2341`）が、どちらも黙って無効になる。unit に分けるビルドも、高速バックエンドの経路も測れなくなる。`tests/prebuilt_runtime.mjs` のラッパー `clang-spy`（`:45`）も同じなので、このスイートの既存の節は `wasm_multivalue` の前の待ち合わせを通らない。
-- **キャッシュの保存の並行**: 同じプロセスで `store_entry` が並行に走る。仕事ごとに単位名が違うのでキー（と `.lock-<key>`）は重ならず、一時ディレクトリの名前は `TemporaryDirectory::new`（`src/driver.rs:9625`）が原子的な番号で分けるので衝突しない。掃除は待ち合わせの後に 1 回だけ行い（設計 Phase 1 の 7）、背景の仕事の中では `evict`・`evict_if_due` を呼ばない。保存の途中でプロセスが終わると `.lock-<key>` が残る（[GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。並行化で保存の時間帯が重なると、Ctrl-C で残るロックの数は増えうる。GA18（Wave 1）の後は、10 分より古いロックを、同じキーの次の保存（`store_files`）が取り除いて 1 回やり直し、掃除も消すので、ロックが保存を妨げるのは最長 10 分程度である。背景の仕事でもこの処理は変えない。GA18 が `rejected` で閉じた場合は今のまま 30 日残るので、完了報告に書く。
+- **キャッシュの保存の並行**: 同じプロセスで `store_entry` が並行に走る。仕事ごとに単位名が違うのでキー（と `.lock-<key>`）は重ならず、一時ディレクトリの名前は `TemporaryDirectory::new`（`src/driver.rs:9625`）が原子的な番号で分けるので衝突しない。掃除は待ち合わせの後に 1 回だけ行い（設計 Phase 1 の 7）、背景の仕事の中では `evict`・`evict_if_due` を呼ばない。保存の途中でプロセスが終わると `.lock-<key>` が残る（[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。並行化で保存の時間帯が重なると、Ctrl-C で残るロックの数は増えうる。GA18（Wave 1）の後は、10 分より古いロックを、同じキーの次の保存（`store_files`）が取り除いて 1 回やり直し、掃除も消すので、ロックが保存を妨げるのは最長 10 分程度である。背景の仕事でもこの処理は変えない。GA18 が `rejected` で閉じた場合は今のまま 30 日残るので、完了報告に書く。
 - **早期のリターン**: 背景の仕事が一時ディレクトリへ書いている間に、main スレッドがディレクトリを消さないこと。Windows では開いているファイルを消せない。`Drop` で待つガードで防ぐ。
 - **メッセージの順序**: `numeric`・`math` のメッセージは unit のメッセージより前に置く。順序が変わると、ビルドのキャッシュの項目（`src/driver.rs:7040`）と出力の stat のメモが変わる（S1）。
 - **メモリ**: `numeric.ll` の `-O3` の Clang と unit の Clang が同時に走る。ピークのメモリは測っていない（未計測）。CI の小さいランナーで確かめる（S4）。
@@ -234,3 +234,94 @@ VSIX の利用者でも、事前ビルドにない C ランタイムの組（`ru
 - **D4（既定案）**: Phase 2 は Phase 1 の after の計測の後で判断する。サイドカーのない native の単一モジュールの構成でランタイムキャッシュが空のときの待ち時間が 0.3 s 以上残り、かつ分けた経路の生成物がバイト単位で同じ場合に行う。
 - **D5（既定案。承認不要の判断の記録）**: 承認は不要とする。生成物・メッセージ・成功したビルドのキャッシュの内容を変えず、変えるのはコンパイルの順序と並行度だけだからである（PB10・PB17・PB18・PB30 などの、出力を変えない内部最適化と同じ扱い。`_perfs/README.md` の承認の表）。生成物が 1 バイトでも変わる場合はこの判断が成り立たないので、停止条件 S1 に従う。
 - **D6（既定案）**: 背景の仕事は `store_entry` だけで保存し、待ち合わせの後に main スレッドが `<cache>/runtime/` の `evict_if_due(EVICT_INTERVAL_MS)` を 1 回だけ呼んで結果を捨てる（PB51 の後続に提供するインターフェース）。`compile_runtime_object` の署名と振る舞いは変えず、保存だけを行う変種を足す。理由: 背景のスレッドで掃除すると、同じルートの走査がほかの仕事の保存と重なり、どの仕事の後に掃除が走るかがスレッドの順序で決まる。`src/test_runner.rs` の 6 か所の呼び出しも変えずに済む。代案（背景の仕事でも `compile_runtime_object` をそのまま使う）は、PB51 が `rejected` で閉じた場合にだけ使う。
+
+## 実装と検証（2026-12-15）
+
+### 実装概要（Phase 1 + Phase 2）
+
+- **`src/driver/units.rs`**:
+  - 共有同時実行スロット `SlotPool`／`SlotGuard`（`acquire`・`acquire_up_to`）を追加し、`parallel_with_slots` でコード生成ユニットの Clang バンドル起動および `--backend fast` の翻訳ワーカーを `units::jobs()` 以下に制限（D2）。`build_with_backend` の署名は維持して `src/test_runner.rs` を無変更に保持。
+- **`src/driver.rs`**:
+  - 全 10 種のランタイム単位（`numeric`・`math`・`native-c`・`backtrace-debug`・`stack-debug`・`report-darwin`・`wasi`・`wasm-tzroutine-single`・`wasm-tzroutine-jspi`・`wasm-threads`）のソースと引数組み立てを `native_c_source`・`native_c_args`・`build_runtime_job_specs` に抽出し、ユニット分割前の `RuntimeJobs` 一覧に統合（D1、`merge_runtime_ir` は従来どおり直列維持）。
+  - `units::jobs() == 1`（`TSUZURI_THREADS=1`）ではバックグラウンドスレッドを起動せず、従来と同一順序の直列実行を維持。
+  - `units::jobs() > 1` では、起動前にメインスレッド上で同梱事前ビルドおよび `<cache>/runtime/` 参照（初回ミス時のみ `<cache>/runtime/` を 1 回オープンして `Arc<BuildCache>` を共有）を先行解決し、キャッシュヒット時はワーカーを起動しない設計とした。これにより空キャッシュ初回オープン時の複数スレッド競合（`BuildCache::open` の `.tsuzuri-cache` マーカー競合）を完全に解消し、ウォームビルド時のスレッド起動コストもゼロ化した。
+  - 未ヒットの単位（および `--no-cache` 直接コンパイル）だけを所要時間の長い順（`numeric` → `native-c` → `math` → その他）で `units::SlotPool(jobs)` 配下のバックグラウンドスレッドにて `crate::timings::without_timings` 内で実行。ワーカーは `store_entry` のみで保存し、同期後にメインスレッドが `<cache>/runtime/` の `evict_if_due(crate::cache::EVICT_INTERVAL_MS)` を 1 回だけ呼んで結果を破棄する（D6、PB51 契約準拠）。
+  - 同期ポイント: `--backend fast` の wasm32 は `wasm_multivalue(&numeric_objects)` の直前で `PreUnit`（`numeric`・`math`）のみ同期。リンクまで行う最終 `clang`（または `windows_trap_object`）は起動前に同期。`-c` コンパイルのみの最終 `clang`（wasm32・macOS `-g`・`--emit shared|object|bitcode`）は `SlotPool` 配下で並行実行し、後続の別リンク直前に同期。待機時間のみをメインスレッドで `tool.<clang>` に加算（D3）。`Drop` 実装により早期エラーリターン時も全ワーカーを確実に join してから一時ディレクトリを削除。
+  - 出力メッセージ（`PreUnit → units → PostUnit → final clang`）と最初の失敗診断の優先順位（`PreUnit → Stage 2 → PostUnit → final clang`）を直列実行時と厳密に一致させた。
+- **Phase 2（D4 判定と採用）**:
+  - Phase 1 単独計測にて、サイドカーのない native 単一モジュール `-O3`（`--lto full`）では `numeric.ll` コンパイル完了待ち（約 1.1 s ≥ 0.3 s の D4 閾値）が残存することを確認。
+  - 実測の `clang -###` と Mach-O バイナリ比較（`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`、各 `--strip` 有無）にて、分離経路（`clang -x ir ... -c module.ll -o module.o` ＋ `clang ... module.o ... -o artifact`）と非分離経路の生成物が 100% バイト一致することを確認し、Phase 2 を採用・実装した。
+  - `split_single_module_compile` は `Target::Native`・`Emit::Executable`・`dwarf_sidecar.is_none()`・`!used_fast`・`unit_objects.is_none()`・`!options.debug_info`・`options.optimization != OptLevel::O0`・`staged_profile.is_none()` かつ `runtime_jobs.has_pending_compiles()` が真のときのみ有効化し、ウォームランタイム時は従来の単一 Clang 起動を維持する。
+- **テスト・ドキュメント**:
+  - `tests/lto.rs`: `pb47_parallel_runtime_objects_are_byte_identical_across_cache_and_threads`（native ThinLTO `-O3`・native 単一モジュール `--lto full` Phase 2・`--strip`・wasm32 `-O3 --wasm-host wasi`・`examples/tzroutines -g` の 4 モード比較）と `pb47_serial_order_and_failure_precedence_match_single_thread`（`TSUZURI_THREADS=1` の直列順序および 4 パターンの並行失敗優先順位比較）を追加。
+  - `tests/prebuilt_runtime.mjs`: 記録用ラッパーを 1 行 1 回の `write_all` に修正し、ラッパーなしの wasm32 `-O0`（自動高速バックエンド）および `--backend fast` の浮動小数点・`i128` ビルド＆Node 実行＋警告ゼロ検証を追加。
+  - `docs/architecture/02-build-cache-and-platform.md`: 「事前ビルドしたランタイム（PB01）」に PB47 の並行コンパイル・`units::jobs()` 共有スロット上限・メッセージ／失敗順序と `evict_if_due` 集約を追記（`docs/architecture.md` の再生成・`docs/benchmarks.md` 更新・台帳・他チケットのクロスリンクは PW02 統合フェーズへ送る）。
+  - `Tsuzuri-Reference` 確認: `docs/compiler/` に直列コンパイル前提の記述なし。`docs/compiler/options.md:214` の `TSUZURI_THREADS` 説明はランタイム Clang 同時起動上限も兼ねる旨を Wave 2 Reference 同期 PR の候補として記録。
+
+### 計測条件と Before / After 結果（PW02 Step 5 向け構成別内訳）
+
+- 計測日: 2026-12-15
+- 計測機: Apple M1 Max（10 コア）、macOS Darwin 27.2.1、Apple clang 21.0.0（`/usr/bin/clang`）、rustc 1.98.1、Node v20.19.6
+- Before コンパイラ: 親コミット `df74416d` 同等バイナリ（`target/perf/PW01-compiler/tsuzuri`、`2026.12.14+stable.1`、SHA-256 `29defe72cb0803dc261c46428fab2fcffb641159b38eec2bfdbfc2a47575c4c4`）、生データ `target/perf/PB47-before`
+  - `uptime`（計測前 → 後）: `load averages: 9.26 16.34 19.31` → `18.43 19.97 20.13`
+- After コンパイラ: PB47（Phase 1 + Phase 2）リリースビルド（`2026.12.14+stable.1`、SHA-256 `09fabda331ff51d3bfd4be36c8c19195994a8dca109bd2bc2fcfce65aa9b04eb`）、生データ `target/perf/PB47-after`
+  - `uptime`（計測前 → 後）: `load averages: 22.85 34.91 52.20` → `23.74 25.58 39.21`
+
+#### 構成別の短縮量（ランタイムキャッシュ空／`--no-cache`、3 試行中央値または `run-build.mjs` 9 試行中央値）
+
+| 構成 | 種目 | Before（3 試行 / 中央値） | After（3 試行 / 中央値） | 短縮量 | `tool.clang`（Before → After） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 自動 ThinLTO（native `-O3`） | `algorithm/regex` | 3.38 / 3.42 / 3.49 s（**3.42 s**） | 2.39 / 2.28 / 2.25 s（**2.28 s**） | **−1.14 s（−33.3%）** | 2,677 → 1,626 ms（−1,051 ms） |
+| 自動 ThinLTO（native `-O3`） | `algorithm/deflate` | 3.30 / 3.62 / 3.44 s（**3.44 s**） | 2.21 / 2.30 / 2.30 s（**2.30 s**） | **−1.14 s（−33.1%）** | 2,621 → 1,613 ms（−1,008 ms） |
+| 自動 ThinLTO（native `-O3`） | `algorithm/dijkstra` | 3.28 / 3.29 / 3.29 s（**3.29 s**） | 1.98 / 1.98 / 1.94 s（**1.98 s**） | **−1.31 s（−39.8%）** | 2,447 → 1,418 ms（−1,029 ms） |
+| 単一モジュール native（`-O3 --lto full`、Phase 2） | `algorithm/regex` | 4.28 / 4.18 / 4.43 s（**4.28 s**） | 2.45 / 2.59 / 2.38 s（**2.45 s**） | **−1.83 s（−42.8%）** | 3,526 → 1,787 ms（−1,739 ms） |
+| 単一モジュール native（`-O3 --lto full`、Phase 2） | `algorithm/deflate` | 3.56 / 3.78 / 3.44 s（**3.56 s**） | 1.87 / 1.83 / 1.91 s（**1.87 s**） | **−1.69 s（−47.5%）** | 3,016 → 1,302 ms（−1,714 ms） |
+| 単一モジュール native（`-O3 --lto full`、Phase 2） | `algorithm/dijkstra` | 3.45 / 3.55 / 3.66 s（**3.55 s**） | 1.73 / 1.86 / 1.85 s（**1.85 s**） | **−1.70 s（−47.9%）** | 2,929 → 1,306 ms（−1,623 ms） |
+| 単一モジュール native（`build-runtime-cold -O3`、Phase 2） | `examples/io` | **1,384.7 ms** | **890.5 ms** | **−494.3 ms（−35.7%）** | `改善` |
+| wasm32（`-O3 --wasm-host wasi`） | `algorithm/regex` | 2.65 / 2.53 / 2.45 s（**2.53 s**） | 2.14 / 2.09 / 2.14 s（**2.14 s**） | **−0.39 s（−15.4%）** | 1,483 → 1,094 ms（−389 ms） |
+| `--no-cache`（`build` native `-O3`） | `synthetic (20)` | **1,189.3 ms** | **782.7 ms** | **−406.6 ms（−34.2%）** | `改善` |
+| `--no-cache`（`build` native `-O3`） | `examples/io` | **1,055.4 ms** | **573.6 ms** | **−481.8 ms（−45.7%）** | `改善` |
+
+#### `node benchmarks/metrics.mjs report target/perf/PB47-after --baseline target/perf/PB47-before`（抜粋・全 `wall_time` 改善 6 件・悪化 0 件）
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| build/synthetic (20) | tsuzuri | build | native | O0 | wall_time (ms) | 374.705 | 300.253 | 0.801 | 343.758 | 差なし |
+| build/synthetic (20) | tsuzuri | build | native | O3 | wall_time (ms) | 1189.294 | 782.726 | 0.658 | 342.889 | 改善 |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | native | O0 | wall_time (ms) | 812.322 | 725.537 | 0.893 | 295.838 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | native | O3 | wall_time (ms) | 1578.586 | 1067.752 | 0.676 | 312.828 | 改善 |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | wasm32 | O0 | wall_time (ms) | 583.957 | 563.714 | 0.965 | 208.316 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-cold | wasm32 | O3 | wall_time (ms) | 943.473 | 977.575 | 1.036 | 304.010 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-warm | native | O0 | wall_time (ms) | 263.856 | 249.685 | 0.946 | 86.005 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-warm | native | O3 | wall_time (ms) | 274.292 | 272.389 | 0.993 | 88.606 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-warm | wasm32 | O0 | wall_time (ms) | 182.019 | 265.647 | 1.459 | 233.406 | 差なし |
+| build/synthetic (20) | tsuzuri | build-runtime-warm | wasm32 | O3 | wall_time (ms) | 251.034 | 274.869 | 1.095 | 247.661 | 差なし |
+| build/synthetic (20) | tsuzuri | build-std-warm | native | O0 | wall_time (ms) | 379.107 | 283.623 | 0.748 | 309.836 | 差なし |
+| build/synthetic (20) | tsuzuri | build-std-warm | native | O3 | wall_time (ms) | 781.512 | 577.871 | 0.739 | 271.796 | 差なし |
+| build/synthetic (20) | tsuzuri | build-std-warm | wasm32 | O0 | wall_time (ms) | 232.544 | 209.314 | 0.900 | 97.205 | 差なし |
+| build/synthetic (20) | tsuzuri | build-std-warm | wasm32 | O3 | wall_time (ms) | 590.151 | 511.564 | 0.867 | 539.491 | 差なし |
+| build/synthetic (20) | tsuzuri | build-warm | native | O0 | wall_time (ms) | 30.394 | 26.700 | 0.878 | 70.901 | 差なし |
+| build/synthetic (20) | tsuzuri | build-wasm | wasm32 | O0 | wall_time (ms) | 190.605 | 172.227 | 0.904 | 54.382 | 差なし |
+| build/synthetic (20) | tsuzuri | build-wasm | wasm32 | O3 | wall_time (ms) | 517.582 | 404.646 | 0.782 | 268.082 | 差なし |
+| build/examples/io | tsuzuri | build | native | O3 | wall_time (ms) | 1055.423 | 573.593 | 0.543 | 364.870 | 改善 |
+| build/examples/io | tsuzuri | build-runtime-cold | native | O3 | wall_time (ms) | 1384.744 | 890.493 | 0.643 | 333.702 | 改善 |
+| build/examples/currying | tsuzuri | build-runtime-cold | native | O3 | wall_time (ms) | 790.365 | 663.723 | 0.840 | 90.645 | 改善 |
+| build/examples/hello | tsuzuri | build-std-warm | wasm32 | O3 | wall_time (ms) | 430.449 | 254.214 | 0.591 | 173.214 | 改善 |
+
+- `peak_rss`（`synthetic (20)` `build-runtime-cold native O3`）: `85.07 MB → 85.43 MB`（`1.004x`、`差なし`）。
+- 全ウォーム系列（`build-runtime-warm`・`build-std-warm`・`build-warm`）で `wall_time` の悪化は 0 件（S3 クリア）。
+
+### 5 通りバイト同一性とテスト検証
+
+- 5 通り検証（before・after コールド・after ウォーム・`TSUZURI_THREADS=1`・`TSUZURI_THREADS=8`）: 全 32 構成（native `-O3` ThinLTO／`--lto full`／`--strip`、native `-O0` fast／LLVM、native `-g` `tzroutines`／`hello --trap-info`、wasm32 `-O0`／`-O3` 既定ホスト／`--wasm-host wasi`）で、生成物・標準エラー・`<cache>/runtime/` キーおよびダイジェスト・`--trap-info` サイドカーが完全一致（macOS `-g` は Apple ld 固有の `N_OSO` 一時パス／時刻を除き `__TEXT`・`__const`・`__data`・非デバッグシンボルおよびキャッシュ内ランタイム object 3 件すべてがバイト一致）。
+- 実行したローカル検証（全件 PASS）:
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  - `cargo nextest run --locked --test suite_codegen lto::`（27/27 PASS）
+  - `cargo nextest run --locked --lib cache::`（45/45 PASS）
+  - `node tests/prebuilt_runtime.mjs target/debug/tsuzuri`
+  - `node tests/codegen_units.mjs target/debug/tsuzuri`（32 cases PASS）
+  - `node tests/cache.mjs target/debug/tsuzuri`
+  - `node tests/fast_backend.mjs target/debug/tsuzuri` および `node tests/fast_backend.mjs wasm target/debug/tsuzuri`（`same-behavior=142 differ=0`）
+  - `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`
+  - `benchmarks/run-build.mjs` の全バリアントで `TSUZURI_TIME_PASSES=1` の `breakdown` 非重複検査 PASS。

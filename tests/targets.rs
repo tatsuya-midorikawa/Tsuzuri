@@ -1609,6 +1609,7 @@ fn a_different_triple_or_sysroot_never_reuses_a_cached_build() {
             .command(&["build", "--target", triple.name(), "-o", "program"])
             .current_dir(&setup.root)
             .env("TSUZURI_SYSROOT", sysroot)
+            .env("TSUZURI_THREADS", "2")
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", text(&output).1);
@@ -1618,15 +1619,15 @@ fn a_different_triple_or_sysroot_never_reuses_a_cached_build() {
             .filter(|line| line.starts_with("clang "))
             .count()
     };
-    // Each cold configuration compiles its numeric object, then the user module.
-    assert_eq!(build(first, "/a"), 2);
+    // Each cold -O3 configuration compiles its numeric object and user module in parallel, then links (PB47 Phase 2).
+    assert_eq!(build(first, "/a"), 3);
     // The same build again is a cache hit: the compiler runs no Clang.
-    assert_eq!(build(first, "/a"), 2);
+    assert_eq!(build(first, "/a"), 3);
     // Another sysroot, another target, or both make another artifact.
-    assert_eq!(build(first, "/b"), 4);
-    assert_eq!(build(second, "/b"), 6);
-    assert_eq!(build(second, "/b"), 6);
-    assert_eq!(build(first, "/a"), 6);
+    assert_eq!(build(first, "/b"), 6);
+    assert_eq!(build(second, "/b"), 9);
+    assert_eq!(build(second, "/b"), 9);
+    assert_eq!(build(first, "/a"), 9);
     fs::remove_dir_all(setup.root).unwrap();
 }
 
