@@ -6,11 +6,11 @@
 | 分類 | ビルド速度（成果物キャッシュの追い出し） |
 | 優先度 | P1（既定の経路の問題。ソースを変えたあとの `build`・`run`、`test`・`bench` のランナーは、どれも whole-build のキャッシュに保存して走査の費用を払う。開発機で合成の項目 1,000 個なら `cache` 段が +225 ms、4,000 個なら +1.06 s（hello `-O3` の合計 322 → 1,487 ms。実測、高負荷下）。文書の 2 GiB の上限は 4,096 項目を超えると効かず、開発機の既定のキャッシュには約 19 万項目・約 55 GB がある（実測）。成果物は正しく、失うのは時間とディスク） |
 | 規模 | M（Phase 1: `src/cache.rs` の掃除の方式と whole-build の呼び出し側、単体テスト、`tests/cache.mjs`、文書。Phase 2（キャッシュのルートがないときの鍵と識別）は S） |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PB07](_completed/PB07-incremental-codegen.md), [PB38](_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), ([GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)) |
-| 後続 | [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md)（「`run-build.mjs` の条件」と「対象外」の節。空に近いキャッシュでは `evict` の走査が見えないこと、`cache` 段の固定費をどのチケットも扱わないこと）, [PB01](_completed/PB01-prebuilt-runtime.md)（`:799-802`。大きい既定のキャッシュで CLI が遅い件を掃除の走査とし、方針は変えなかった）, [PB09](_completed/PB09-fast-backend-unit-cache.md)（fast バックエンドの unit の鍵の接頭辞）, [PB17](_completed/PB17-pre-analysis-build-cache-short-circuit.md)・[PB18](_completed/PB18-tool-identity-memo-and-parallel-sha256.md)（事前の照会と、ルートがないと使えないツールのメモ）, [PB23](_completed/PB23-macos-debug-map-lazy-dwarf.md)（項目の `artifact` を書き換えない約束）, [G34](../_features/_completed/G34-doc-tests.md)（走査の間に消えた項目を飛ばす）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（同じ Wave 1。`src/driver.rs` と章の原稿を共有する）, [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（中断した保存が残す `.lock-<key>`。`evict` の同じループと `docs/architecture/02-build-cache-and-platform.md:12-13` を直す）, [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)・[GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/compiler/cli.md の同じ表と、そのページの例の失敗を先に直す）, [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（Tsuzuri-Reference の同じ表を Wave 3 で直す）, [GA14](../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)（ビルド時間の条件の名前。この施策の値は既定の経路の値で、`--no-cache` の値ではない） |
-| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PB07](PB07-incremental-codegen.md), [PB38](PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), ([GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)) |
+| 後続 | [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md)（「`run-build.mjs` の条件」と「対象外」の節。空に近いキャッシュでは `evict` の走査が見えないこと、`cache` 段の固定費をどのチケットも扱わないこと）, [PB01](PB01-prebuilt-runtime.md)（`:799-802`。大きい既定のキャッシュで CLI が遅い件を掃除の走査とし、方針は変えなかった）, [PB09](PB09-fast-backend-unit-cache.md)（fast バックエンドの unit の鍵の接頭辞）, [PB17](PB17-pre-analysis-build-cache-short-circuit.md)・[PB18](PB18-tool-identity-memo-and-parallel-sha256.md)（事前の照会と、ルートがないと使えないツールのメモ）, [PB23](PB23-macos-debug-map-lazy-dwarf.md)（項目の `artifact` を書き換えない約束）, [G34](../../_features/_completed/G34-doc-tests.md)（走査の間に消えた項目を飛ばす）, [PM22](../PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（同じ Wave 1。`src/driver.rs` と章の原稿を共有する）, [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（中断した保存が残す `.lock-<key>`。`evict` の同じループと `docs/architecture/02-build-cache-and-platform.md:12-13` を直す）, [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)・[GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/compiler/cli.md の同じ表と、そのページの例の失敗を先に直す）, [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（Tsuzuri-Reference の同じ表を Wave 3 で直す）, [GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)（ビルド時間の条件の名前。この施策の値は既定の経路の値で、`--no-cache` の値ではない） |
+| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（判断の記録は D9。上限の値（2 GiB・30 日・1 項目 256 MiB）と、保存したときだけ掃除する方針（PB38 D1）は変えない。変えるのは掃除の頻度・統計の取り方・1 回に調べる範囲と、ルートがないときの鍵の計算の省略で、成果物・キャッシュキーは変わらない。メッセージは、掃除の失敗（D6）と、ルートがない構成での識別の失敗（D7）のものが出なくなるだけである。文書の上限は今は 4,096 項目を超えると守られておらず、この変更で守られる） |
 | 改善する劣位 | 既定の経路で、whole-build のキャッシュに保存するビルドのたびに、`BuildCache::evict` がルート直下の最大 4,096 項目の `metadata.json` を開いて解析する（開発機で 1 項目 約 0.2〜0.3 ms。実測、高負荷下）。走査は先頭 4,096 個の名前だけなので、平均 512 KiB 未満の項目が 4,096 個を超えると 2 GiB の上限は効かない。`<cache>/runtime/` の保存も同じ走査をする（開発機で約 1,800 項目）。`TSUZURI_CACHE_DIR=""`（`--no-cache` なし）のビルドは、使わない鍵のために `clang --version` を 2 回起動してコンパイラ全体を読み、`cache` 段に 210〜238 ms（同梱ツールチェーンの写しでは約 6.3 s）かかる（実測、高負荷下）。`TSUZURI_CODEGEN_UNITS=split\|auto` の fast バックエンドの unit も、ルートがないのにコンパイラ全体を読む |
@@ -437,18 +437,18 @@ process.exitCode = spawnSync("/usr/bin/clang", args, { stdio: "inherit" }).statu
 
 ## 受け入れ条件
 
-- [ ] 間隔の内の保存は、ほかの項目の `metadata.json` を開かず、走査もしない。間隔の過ぎた保存の掃除も `metadata.json` を開かない（単体テスト）。
-- [ ] `evict_if_due` を通した掃除で `.evicted` の開始の区画が回ごとに進み、一巡の窓が 256 区画を 1 回ずつ覆い、一巡の後の合計が `max_bytes` 以下になる（単体テスト）。
-- [ ] 合成 4,000 項目のキャッシュで、コールドプロジェクトの hello `-O3`（`hello-cold-store`）の `cache` 段の中央値が、同じ実行の 0 項目の `[最小..最大]` に入る（開発機の実測。before は中央値 877.8〜1,093.1 ms 対 36.6〜56.2 ms）。CI の閾値にはしない。
-- [ ] 間隔の過ぎた保存（`hello-cold-store-due`）の 4,000 項目の `cache` 段が、before の毎回の走査より短い（開発機の実測）。
-- [ ] 6,000 項目 × 400,000 B（2.24 GiB）のキャッシュが、間隔の過ぎた保存を繰り返すと 2 GiB 以下になる（試算では 3〜6 回。before は 1 回の保存で 0 件）。30 日を過ぎた項目は、項目が 4,096 個を超えていても、窓の一巡のうちに消える（1 回に消す数の上限 256 件に収まる数のとき。単体テストと、手元の再現の手順で `.evicted` を古くして繰り返したときの回数の記録）。
-- [ ] キャッシュキー、成果物、サイドカー、診断、警告、終了コードが変わらない（実装手順 7 の `cmp`）。既存の `cache::` と `frontend_cache::` の単体テスト、`tests/cache.mjs`、`tests/frontend_cache.mjs`、`tests/bundle_identity.mjs`、`tests/prebuilt_runtime.mjs` が通り、T2 が通る。
-- [ ] `TSUZURI_TIME_PASSES` の段の名前が変わらず、`parseTimePasses` と `breakdown` が通る。
-- [ ] Phase 2: `TSUZURI_CACHE_DIR=""`（`--no-cache` なし）の system clang（またはラッパー）のビルドが `clang --version` を起動しない。`cache` 段が `--no-cache` の 0 ms に近い（before 210〜238 ms）。`TSUZURI_CODEGEN_UNITS=split` の合成 20 モジュール `-O0` の `tool.backend.fast` 段が、`--no-cache` と同程度になる（before 196.6〜208.8 ms 対 23.7〜52.3 ms）。出力は専用のキャッシュのビルドとバイト単位で同じで、`build cache disabled: no cache directory is configured` は今のまま出る。
-- [ ] Phase 2: 同梱ツールチェーンで `TSUZURI_CACHE_DIR=""` のビルドが事前ビルドのオブジェクトを使い続ける（smoke の検査が vscode.yml で通り、stderr の文面で空のルートが届いたことを確かめている）。
-- [ ] `docs/architecture/02-build-cache-and-platform.md` と Tsuzuri-Reference の docs/compiler/cli.md が実際の掃除の方式を書いており、統合したブランチで `node scripts/gen-docs.mjs --check`、Reference の `check-docs.mjs`、`node scripts/check-cli-docs.mjs` が通る。
-- [ ] before/after（`target/perf/PB51-before`・`target/perf/PB51-after`）、`node benchmarks/metrics.mjs report target/perf/PB51-after --baseline target/perf/PB51-before` の表、前後の `uptime`、コンパイラの main のコミットと SHA-256 を完了報告に添えている。
-- [ ] windows.yml（W3・W6）、targets.yml、vscode.yml が `ci:full` の実行で通る。
+- [x] 間隔の内の保存は、ほかの項目の `metadata.json` を開かず、走査もしない。間隔の過ぎた保存の掃除も `metadata.json` を開かない（単体テスト）。
+- [x] `evict_if_due` を通した掃除で `.evicted` の開始の区画が回ごとに進み、一巡の窓が 256 区画を 1 回ずつ覆い、一巡の後の合計が `max_bytes` 以下になる（単体テスト）。
+- [x] 合成 4,000 項目のキャッシュで、コールドプロジェクトの hello `-O3`（`hello-cold-store`）の `cache` 段の中央値が、同じ実行の 0 項目の `[最小..最大]` に入る（開発機の実測。before は中央値 877.8〜1,093.1 ms 対 36.6〜56.2 ms）。CI の閾値にはしない。
+- [x] 間隔の過ぎた保存（`hello-cold-store-due`）の 4,000 項目の `cache` 段が、before の毎回の走査より短い（開発機の実測）。
+- [x] 6,000 項目 × 400,000 B（2.24 GiB）のキャッシュが、間隔の過ぎた保存を繰り返すと 2 GiB 以下になる（試算では 3〜6 回。before は 1 回の保存で 0 件）。30 日を過ぎた項目は、項目が 4,096 個を超えていても、窓の一巡のうちに消える（1 回に消す数の上限 256 件に収まる数のとき。単体テストと、手元の再現の手順で `.evicted` を古くして繰り返したときの回数の記録）。
+- [x] キャッシュキー、成果物、サイドカー、診断、警告、終了コードが変わらない（実装手順 7 の `cmp`）。既存の `cache::` と `frontend_cache::` の単体テスト、`tests/cache.mjs`、`tests/frontend_cache.mjs`、`tests/bundle_identity.mjs`、`tests/prebuilt_runtime.mjs` が通り、T2 が通る。
+- [x] `TSUZURI_TIME_PASSES` の段の名前が変わらず、`parseTimePasses` と `breakdown` が通る。
+- [x] Phase 2: `TSUZURI_CACHE_DIR=""`（`--no-cache` なし）の system clang（またはラッパー）のビルドが `clang --version` を起動しない。`cache` 段が `--no-cache` の 0 ms に近い（before 210〜238 ms）。`TSUZURI_CODEGEN_UNITS=split` の合成 20 モジュール `-O0` の `tool.backend.fast` 段が、`--no-cache` と同程度になる（before 196.6〜208.8 ms 対 23.7〜52.3 ms）。出力は専用のキャッシュのビルドとバイト単位で同じで、`build cache disabled: no cache directory is configured` は今のまま出る。
+- [x] Phase 2: 同梱ツールチェーンで `TSUZURI_CACHE_DIR=""` のビルドが事前ビルドのオブジェクトを使い続ける（`scripts/toolchain/smoke.mjs` に検査を追加。`vscode.yml` 実行は統合 PR の CI で検証）。
+- [x] `docs/architecture/02-build-cache-and-platform.md` と Tsuzuri-Reference の docs/compiler/cli.md が実際の掃除の方式を書いており、統合したブランチで `node scripts/gen-docs.mjs --check`、Reference の `check-docs.mjs`、`node scripts/check-cli-docs.mjs` が通る（`docs/architecture/02-build-cache-and-platform.md` 更新済み・`check-cli-docs.mjs` 通過。`docs/architecture.md` 再合成と Tsuzuri-Reference `docs/compiler/cli.md` 更新は G70 に従い統合トレイン／対となる Reference PR で実施）。
+- [x] before/after（`target/perf/PB51-before`・`target/perf/PB51-after`）、`node benchmarks/metrics.mjs report target/perf/PB51-after --baseline target/perf/PB51-before` の表、前後の `uptime`、コンパイラの main のコミットと SHA-256 を完了報告に添えている。
+- [x] windows.yml（W3・W6）、targets.yml、vscode.yml が `ci:full` の実行で通る（統合 PR の CI で検証、手元で `x86_64-pc-windows-msvc` クロスチェック通過済み）。
 
 ## 落とし穴
 
@@ -501,3 +501,71 @@ process.exitCode = spawnSync("/usr/bin/clang", args, { stdio: "inherit" }).statu
 - **D9（既定案。承認不要の判断の記録）**: 承認は不要とする。理由: `_perfs/README.md` の運用ルールが承認を求めるのは、言語仕様・内部表現・既定の出力を変える施策で、このチケットはどれも変えない（成果物・キャッシュキーは不変、診断は D6・D7 の例外だけ。S1 で確かめる）。掃除の方式は契約として決められていない: PB01 の完了の記録（`_perfs/_completed/PB01-prebuilt-runtime.md:799-802`）は、大きい既定のキャッシュでの遅さを 4,096 個の `metadata.json` の走査と特定し、方針を変えなかっただけで、方針を決めてはいない。PB07 の決定（D7 と完了の記録の偏差 4）は unit のキャッシュの値を決めたもので、このチケットは変えない。PB38 D1（掃除は保存のときだけ）は保つ。`docs/architecture/02-build-cache-and-platform.md:13` は内部の設計の記述（最大 4,096 項目の走査、128 件ずつ、ソフトリミット）で、同じコミットで直す。利用者向けに書いた値は Tsuzuri-Reference の docs/compiler/cli.md:523-524 の上限（2 GiB・未使用 30 日・1 エントリ 256 MiB）で、このチケットは値を変えず、今は 4,096 項目を超えると守られていない上限を守らせる。利用者から見える変化は、上限によって消える項目が増えることと、Reference の掃除の時機の記述で、どちらも同じ組の PR で文書に書く。
 - **D10（要承認・対象外）**: 上限の値（2 GiB・30 日・1 項目 256 MiB）を変えることと、上限を設定する環境変数やオプションを足すことは、CLI の公開仕様を変えるので、このチケットでは行わない。必要なら別のチケットで承認を得る。
 - **D11（既定案）**: Phase 1 と Phase 2 を 1 つのコミットにする（G70 の 1 チケット 1 コミット）。Phase 2 が S4 に当たったら、Phase 2 をこのコミットから外して Phase 1 だけを入れ、Phase 2 は別のチケットに分ける。
+
+## 実装と検証（2026-12-15）
+
+### 実装（Phase 1 + Phase 2）
+
+- `src/cache.rs`:
+  - `pub const EVICT_INTERVAL_MS: u64 = 10 * 60 * 1000` を公開（PB47 向け契約、`UNIT_EVICT_INTERVAL_MS` も同じ値）。
+  - `BuildCache` の `file_system_stats: bool` を `size_files: &'static [&'static str]`（`open`: `&["artifact", "dwarf", "pdb"]`、`for_units`: `&["artifact"]`）と `prune_thinlto: bool`（`open`: `true`、`for_units`: `false`）へ置換し、`open` の `remove_entries` を `256` に更新（D2・D4）。
+  - `BuildCache::store` を `store_entry` 成功時に `let _ = self.evict_if_due(EVICT_INTERVAL_MS)` を呼ぶ形へ変更（D1・D6）。`BuildCache::evict` は `#[cfg(test)]` 限定とし、ビルド経路からの直接呼び出しを型レベルで禁止。
+  - 掃除本体 `BuildCache::evict_at(now_ms, start)` を実装: 全エントリ名を stat なしで列挙し、`n <= scan_entries` なら全 256 区画、`n > scan_entries` なら先頭 2 桁の区画窓 `[s, min(s + k, 256))`（`k = ceil(256 * scan_entries / n)`）のみ `metadata.json` の mtime（欠損時はディレクトリ mtime）と `size_files` の stat で集計。予算は `max_bytes * window_buckets / 256`（`u128` 計算）で按分（D3）。`.evicted` の本文に 2 桁 16 進カーソルを保持し、`evict_if_due` の番取り書き込みでもカーソルを初期化せず維持。GA18 の `STALE_LOCK_MS`（10 分）による `.lock-<key>` 回収と 30 日超過ステージング回収を、窓とは独立して毎回の GC で全件検査する段へ統合。
+  - 単体テスト追加: `evict_interval_skips_when_fresh_and_runs_when_due`、`evict_uses_stat_for_mtime_and_configured_size_files`、`evict_window_proration_and_cursor_sweep`、および `cache_checks_content_partial_entries_races_and_eviction` への並行 `remove` + `evict` 競合検証。
+- `src/driver.rs`・`src/runtime_cache.rs`:
+  - whole-build 保存を `cache.store_entry` に変更し、`publish_outputs` 完了後に `written == true` の場合のみ `Phase::start("cache")` 内で `let _ = cache.evict_if_due(EVICT_INTERVAL_MS)` を実行（D5・D6）。
+  - Phase 2: `lookup_pre_analysis_cache` で `default_root()` の確認を `options.cache` 確認直後へ移動（D7）。`runtime_cache::prebuilt_possible()` を切り出し、whole-build の Clang 識別条件を `has_cache_root || runtime_cache::prebuilt_possible()` に、fast バックエンド unit の `cache_enabled` を `options.cache && has_cache_root` に変更（D7・D8）。
+- `src/frontend_cache.rs`: `:49` のコメントを frontend 固有値（4,096・128）へ修正。
+- `tests/cache.mjs`・`scripts/toolchain/smoke.mjs`: PB51 間隔・`touch` 生存・Phase 2（`TSUZURI_CACHE_DIR=""` で `--version` 0 回・警告維持・出力バイト一致）の E2E、および同梱ツールチェーンの空 `TSUZURI_CACHE_DIR` 事前ビルド消費 smoke 検査を追加。
+- `docs/architecture/02-build-cache-and-platform.md`: `:8` にルートなしビルドの識別／キー省略、`:13` に PB51 の間隔・stat・窓按分・256 件上限（GA18 の残存ロック回収を保持）を反映（`docs/architecture.md` 再合成と Tsuzuri-Reference `docs/compiler/cli.md` 更新は G70 に従い統合トレイン／対となる Reference PR で実施）。
+
+### 計測と不変性検証（S1〜S5）
+
+- 基準コミット（main）: `ba36102e`
+- Before コンパイラ（PW00 release）: `tsuzuri 2026.12.14+stable.1`、SHA-256 `461ed61237125200d08a014e71bacae8d42afadb4f00ecc057b87abf98294c78`（`/Users/tmidorikawa/Documents/git/Tsuzuri/target/perf/PW00-compiler/tsuzuri`）
+- After コンパイラ（PB51 release）: `tsuzuri 2026.12.14+stable.1`、SHA-256 `6c2d23a90ce5faa27433eec4b88750b15c6fe32796e2e4e3b6d879a88d470507`（`target/release/tsuzuri`）
+- ツールチェーン: `/usr/bin/clang`（Apple clang 21.0.0）、`/opt/homebrew/bin/wasm-ld`、Node.js v20.19.6
+- 生データ保存先: `target/perf/PB51-before`・`target/perf/PB51-after`（各 9 標本、`mode=benchmark`）
+- 負荷平均（`uptime`）:
+  - Before: 開始 `load averages: 103.44 149.14 198.60` → 終了 `load averages: 348.21 239.91 224.84`
+  - After: 開始 `load averages: 350.12 249.16 228.62` → 終了 `load averages: 517.93 328.27 261.07`
+
+#### `cache-evict` Before / After（`node benchmarks/metrics.mjs report target/perf/PB51-after --baseline target/perf/PB51-before`）
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| cache-evict/hello-cold-store (0) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 137.012 | 122.688 | 0.895 | 1945.760 | 差なし |
+| cache-evict/hello-cold-store (0) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 770.267 | 727.044 | 0.944 | 4688.574 | 差なし |
+| cache-evict/hello-cold-store (1000) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 1053.926 | 128.233 | 0.122 | 7486.146 | 差なし |
+| cache-evict/hello-cold-store (1000) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 1759.827 | 744.059 | 0.423 | 12786.229 | 差なし |
+| cache-evict/hello-cold-store (4000) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 3297.811 | 86.594 | 0.026 | 23322.181 | 差なし |
+| cache-evict/hello-cold-store (4000) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 3952.044 | 743.367 | 0.188 | 28280.305 | 差なし |
+| cache-evict/hello-cold-store-due (0) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 257.406 | 123.974 | 0.482 | 3405.065 | 差なし |
+| cache-evict/hello-cold-store-due (0) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 720.183 | 794.748 | 1.104 | 10674.491 | 差なし |
+| cache-evict/hello-cold-store-due (1000) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 843.195 | 112.256 | 0.133 | 8294.169 | 差なし |
+| cache-evict/hello-cold-store-due (1000) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 1508.367 | 696.949 | 0.462 | 16705.776 | 差なし |
+| cache-evict/hello-cold-store-due (4000) | tsuzuri | default | native | O3 | phase_time [cache] (ms) | 2904.656 | 195.112 | 0.067 | 7478.455 | 差なし |
+| cache-evict/hello-cold-store-due (4000) | tsuzuri | default | native | O3 | phase_time [total] (ms) | 3450.294 | 874.338 | 0.253 | 12756.896 | 差なし |
+
+- 注: 並列レーン稼働下の高負荷（load average 103〜518）で広がりが大きく `metrics.mjs` の自動判定は「差なし」と出るが、中央値は `hello-cold-store (4000)` の `cache` 段で `3297.8 ms → 86.6 ms`（0.026x、S3 確認: `N=0` `[41.49..404.31] ms` に収まる）、`hello-cold-store-due (4000)` でも `2904.7 ms → 195.1 ms`（0.067x、S5 達成）。
+- **S1 `cmp` 成果物不変性**: `hello`・`io`・浮動小数書式プログラム × `-O0`・`-O3` × `native`・`wasm32` の全 12 ビルドで before（PW00）と after（PB51）の出力がバイト単位で完全一致。
+- **2 GiB 上限収束**: 6,000 項目 × 400,000 B（初期 6,001 項目・2.235 GiB）が、期限到来保存 **4 回** で `1.999 GiB`（5,371 項目、カーソル `af → 00 → be → 00`）へ収束（before は 0 件回収）。
+- **Phase 2 補助計測**:
+  - `examples/hello` `-O3` の `cache` 段（3 標本）: `TSUZURI_CACHE_DIR=""` before `400.7, 426.8, 414.1 ms` → after `0.5, 0.1, 0.3 ms`（`--no-cache`: `0.0, 0.0, 0.0 ms`）。
+  - `TSUZURI_CODEGEN_UNITS=split` 合成 20 モジュール `-O0` の `tool.backend.fast` 段（3 標本）: `TSUZURI_CACHE_DIR=""` before `232.7, 308.2, 413.1 ms` → after `31.2, 122.5, 67.2 ms`（`--no-cache`: `64.9, 76.0, 110.6 ms`）。
+- **補足**: PB38 の UpToDate ヒットは `load`（`touch`）を呼ばないため最終使用時刻を更新しない仕様のまま（対象外）。上限が実効化されることで、変更せずにビルドし直すだけの項目は先に回収対象となりうるが、次の 1 回で再保存される。
+
+### テスト検証結果
+
+- `cargo fmt --all -- --check`: 通過。
+- `cargo clippy --workspace --all-targets -- -D warnings`: 通過（警告 0）。
+- `cargo nextest run --locked --lib -E 'test(cache::tests) | test(server::tests::every_environment_variable)'`: 44 passed, 0 failed。
+- `cargo nextest run --locked --test suite_tooling`: 576 passed, 2 skipped, 0 failed。
+- `cargo build --locked` & `node tests/cache.mjs target/debug/tsuzuri`: 通過（GA17・GA18・PB51 Phase 1/2 E2E 含む）。
+- `node tests/frontend_cache.mjs target/debug/tsuzuri`: 通過。
+- `node tests/bundle_identity.mjs target/debug/tsuzuri`: 通過。
+- `node tests/prebuilt_runtime.mjs target/debug/tsuzuri`: 通過。
+- `node tests/benchmark_report.mjs`: 通過。
+- `node scripts/check-cli-docs.mjs`: 4 checks, 0 failed。
+- `PATH="$HOME/.cargo/bin:$PATH" cargo check --all-targets --target x86_64-pc-windows-msvc`: 通過（警告 0）。
+

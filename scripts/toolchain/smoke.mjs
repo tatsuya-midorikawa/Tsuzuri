@@ -241,6 +241,18 @@ try {
       { env: { ...bundled, TSUZURI_CACHE_DIR: disabledRoot } });
     assert.equal(run(fallback, []).stdout, '43\n');
     await assert.rejects(readdir(disabledRoot), { code: 'ENOENT' });
+    // PB51 Phase 2: empty TSUZURI_CACHE_DIR (without --no-cache) skips build-cache work while still
+    // consuming prebuilt runtime objects from the bundled distribution.
+    const emptyRootOut = path.join(directory, `prebuilt-empty-cache-dir${suffix}`);
+    const emptyRootResult = run(compiler, ['build', numeric, '-O0', '-o', emptyRootOut],
+      { env: { ...bundled, TSUZURI_CACHE_DIR: '' } });
+    assert.match(emptyRootResult.stderr, /build cache disabled: no cache directory is configured/,
+      'empty TSUZURI_CACHE_DIR must reach the compiler and report disabled build cache');
+    const emptyRootReport = JSON.parse(emptyRootResult.stderr.trim().split(/\r?\n/).at(-1));
+    const emptyRootTools = emptyRootReport.phases.filter(phase => phase.name.startsWith('tool.') && phase.name !== 'tool.backend.fast');
+    assert.equal(emptyRootTools.length, 1,
+      `empty TSUZURI_CACHE_DIR must still consume bundled prebuilt objects (${emptyRootTools.map(phase => phase.name).join(', ')})`);
+    assert.equal(run(emptyRootOut, []).stdout, '43\n');
     // The bundle holds no -Os/-Oz objects: the runtime compiles from its embedded source with the bundled tools.
     for (const target of ['native', 'wasm32']) {
       const artifact = path.join(directory, `prebuilt-size${target === 'native' ? suffix : '.wasm'}`);

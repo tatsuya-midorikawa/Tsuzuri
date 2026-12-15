@@ -3570,6 +3570,10 @@ pub fn lookup_pre_analysis_cache(
     if !options.cache {
         return PreAnalysisLookup::Miss { input_key: None };
     }
+    // PB51 Phase 2: avoid tool identity / compiler digest work when no cache root is configured.
+    let Some(root) = crate::cache::default_root() else {
+        return PreAnalysisLookup::Miss { input_key: None };
+    };
     let platform = options.platform();
     let eligible_emit = matches!(
         options.emit,
@@ -3663,9 +3667,6 @@ pub fn lookup_pre_analysis_cache(
         return PreAnalysisLookup::Miss { input_key: None };
     };
     drop(temp_for_res);
-    let Some(root) = crate::cache::default_root() else {
-        return PreAnalysisLookup::Miss { input_key: None };
-    };
     let Ok(cache) = crate::cache::BuildCache::open(&root) else {
         return PreAnalysisLookup::Miss { input_key: None };
     };
@@ -5322,7 +5323,9 @@ fn build_complete_keyed(
     // Bitcode is not cached (PR08 D7): it runs `llvm-link`, whose identity the key does not hold, and its
     // C runtime is merged as IR, which the runtime object cache does not hold.
     let cache_time = crate::timings::Phase::start("cache");
+    let has_cache_root = crate::cache::default_root().is_some();
     let clang_identity = if options.cache
+        && (has_cache_root || crate::runtime_cache::prebuilt_possible())
         && !matches!(options.emit, Emit::Llvm | Emit::Header | Emit::Bitcode)
         && !options.emit.is_kernel()
     {
@@ -5620,7 +5623,7 @@ fn build_complete_keyed(
                 let backend = units::CompileBackend::Fast {
                     platform,
                     wasm_multivalue: multivalue,
-                    cache_enabled: options.cache,
+                    cache_enabled: options.cache && has_cache_root,
                 };
                 let built = match &direct_sections {
                     Some(secs) => {
@@ -5698,7 +5701,7 @@ fn build_complete_keyed(
                 let backend = units::CompileBackend::Fast {
                     platform,
                     wasm_multivalue: multivalue,
-                    cache_enabled: options.cache,
+                    cache_enabled: options.cache && has_cache_root,
                 };
                 let started = crate::timings::start();
                 let built = crate::timings::without_timings(|| match &direct_sections {
@@ -7049,10 +7052,14 @@ fn build_complete_keyed(
         .chain(profile_writer.as_ref().map(|path| (&staged_writer, path)))
         .collect();
     let mut stored_in_cache = cache_hit;
+    let mut wrote_cache_entry = false;
     if !cache_hit && let Some((cache, key)) = &cache {
         let _cache_time = crate::timings::Phase::start("cache");
-        match cache.store(key, &cache_paths, &messages) {
-            Ok(_) => stored_in_cache = true,
+        match cache.store_entry(key, &cache_paths, &messages) {
+            Ok(written) => {
+                stored_in_cache = true;
+                wrote_cache_entry = written;
+            }
             Err(error) => messages.push(format!("build cache write failed: {error}")),
         }
     }
@@ -7067,6 +7074,10 @@ fn build_complete_keyed(
             })?;
         }
         _ => publish_outputs(project, &artifact, output, &sidecars, &mut temporary)?,
+    }
+    if wrote_cache_entry && let Some((cache, _)) = &cache {
+        let _cache_time = crate::timings::Phase::start("cache");
+        let _ = cache.evict_if_due(crate::cache::EVICT_INTERVAL_MS);
     }
     if stored_in_cache && let Some((_, key)) = &cache {
         LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = Some(key.clone()));

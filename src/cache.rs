@@ -20,11 +20,14 @@ const INPUT_MEMO_MAX_ENTRIES: usize = 512;
 const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// How long a unit object counts as used after a load (see `BuildCache::for_units`).
 const UNIT_TOUCH_MS: u64 = 10 * 60 * 1000;
+/// The shortest time between two cleanups of a build cache (PB51).
+pub const EVICT_INTERVAL_MS: u64 = 10 * 60 * 1000;
 /// The shortest time between two cleanups of the unit cache.
-pub(crate) const UNIT_EVICT_INTERVAL_MS: u64 = 10 * 60 * 1000;
+pub(crate) const UNIT_EVICT_INTERVAL_MS: u64 = EVICT_INTERVAL_MS;
 /// A `.lock-<key>` regular file older than this is treated as left behind by an interrupted store (GA18).
 const STALE_LOCK_MS: u64 = 10 * 60 * 1000;
-/// The file whose time is that of the last cleanup of a cache (`BuildCache::evict_if_due`).
+/// The file whose time is that of the last cleanup of a cache (`BuildCache::evict_if_due`), and
+/// whose body holds the next 2-hex-digit bucket cursor (PB51).
 const EVICTED: &str = ".evicted";
 
 pub(crate) const KEY_ENVIRONMENT: &[&str] = &[
@@ -1075,13 +1078,24 @@ pub(crate) struct BuildCache {
     root: PathBuf,
     max_bytes: u64,
     max_age_ms: u64,
-    /// How many entries a cleanup looks at, and how many it removes.
+    /// Target number of entries a cleanup stats per turn, and the maximum number it removes.
     scan_entries: usize,
     remove_entries: usize,
     /// A load writes the last use of an entry again only when the one that is written is older than this.
     touch_ms: u64,
-    /// A cleanup takes the time and the size of an entry from the file system, without reading its metadata.
-    file_system_stats: bool,
+    /// Entry files whose stat sizes contribute to the cache byte total during cleanup (PB51 D2).
+    size_files: &'static [&'static str],
+    /// Whether due cleanups also prune `<root>/thinlto/` (PB51 Phase 1 §7).
+    prune_thinlto: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EvictSummary {
+    #[cfg_attr(not(test), allow(dead_code))]
+    stat_entries: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    removed: usize,
+    next_start: u8,
 }
 
 struct CacheLock(PathBuf);
@@ -2372,6 +2386,22 @@ fn is_lock_contended(error: &io::Error) -> bool {
     }
 }
 
+/// Whether an error on an individual cache entry indicates contention or an in-use /
+/// delete-pending path (Windows `ERROR_ACCESS_DENIED` (5), `ERROR_SHARING_VIOLATION` (32),
+/// `ERROR_LOCK_VIOLATION` (33), or `PermissionDenied`) that eviction should skip per-entry rather
+/// than aborting the cleanup turn (PB51).
+fn is_path_contended(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.kind() == io::ErrorKind::PermissionDenied
+            || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == io::ErrorKind::PermissionDenied
+    }
+}
+
 impl BuildCache {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root)?;
@@ -2410,21 +2440,23 @@ impl BuildCache {
             max_bytes: 2 * 1024 * 1024 * 1024,
             max_age_ms: 30 * 24 * 60 * 60 * 1000,
             scan_entries: 4096,
-            remove_entries: 128,
+            remove_entries: 256,
             touch_ms: 0,
-            file_system_stats: false,
+            size_files: &["artifact", "dwarf", "pdb"],
+            prune_thinlto: true,
         })
     }
 
     /// The same cache for the objects of codegen units (PB07), of which a build reads and writes thousands: the
-    /// last use of an entry is kept to ten minutes, a cleanup looks at 32,768 entries without reading their
-    /// metadata, and `evict_if_due` runs it at most once in ten minutes.
+    /// last use of an entry is kept to ten minutes, a cleanup looks at ~32,768 entries via stat (`artifact` only),
+    /// removes up to 1,024 entries per turn, and `evict_if_due` runs it at most once in ten minutes.
     pub(crate) fn for_units(self) -> Self {
         Self {
             scan_entries: 32768,
             remove_entries: 1024,
             touch_ms: UNIT_TOUCH_MS,
-            file_system_stats: true,
+            size_files: &["artifact"],
+            prune_thinlto: false,
             ..self
         }
     }
@@ -2595,10 +2627,9 @@ impl BuildCache {
         messages: &[String],
     ) -> io::Result<()> {
         if self.store_entry(key, paths, messages)? {
-            self.evict()
-        } else {
-            Ok(())
+            let _ = self.evict_if_due(EVICT_INTERVAL_MS);
         }
+        Ok(())
     }
 
     /// [`store`](Self::store) without the cleanup, which a caller that stores many entries runs once at the end.
@@ -2718,121 +2749,252 @@ impl BuildCache {
         if !due {
             return Ok(());
         }
-        fs::write(&marker, b"")?;
-        self.evict()
+        let start = read_evict_cursor(&marker);
+        // Refresh `.evicted`'s mtime to claim this cleanup turn while preserving the bucket cursor.
+        write_evict_cursor(&marker, start)?;
+        let summary = self.evict_at(now_ms(), start)?;
+        write_evict_cursor(&marker, summary.next_start)?;
+        Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn evict(&self) -> io::Result<()> {
-        let mut entries = Vec::new();
-        let mut total = 0u64;
-        let now = now_ms();
-        let mut removed = 0usize;
-        for entry in fs::read_dir(&self.root)?.take(self.scan_entries) {
+        let marker = self.root.join(EVICTED);
+        let start = read_evict_cursor(&marker);
+        let summary = self.evict_at(now_ms(), start)?;
+        write_evict_cursor(&marker, summary.next_start)?;
+        Ok(())
+    }
+
+    /// Runs one windowed cleanup turn at synthetic time `now_ms`, starting from key prefix bucket
+    /// `start` (0x00..=0xff), without reading `metadata.json` (PB51).
+    fn evict_at(&self, now_ms: u64, start: u8) -> io::Result<EvictSummary> {
+        let mut keys = Vec::new();
+        let mut locks = Vec::new();
+        let mut staging = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(key) = name.to_str().filter(|key| {
-                key_name(key)
-                    || key.strip_prefix(".lock-").is_some_and(key_name)
-                    // Staging directories, but never the ownership marker.
-                    || key.starts_with(".tsuzuri-") && *key != ".tsuzuri-cache"
-            }) else {
+            let Some(key) = name.to_str() else {
                 continue;
             };
-            // GA18: reclaim regular `.lock-<key>` files older than `STALE_LOCK_MS` directly in the
-            // scan loop so they do not wait 30 days or get skipped when total bytes are under budget.
-            if key.strip_prefix(".lock-").is_some_and(key_name) {
-                let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-                    continue;
-                };
-                if metadata.is_file() && !metadata.file_type().is_symlink() {
-                    let modified = metadata
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map_or(now, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
-                    if now.saturating_sub(modified) >= STALE_LOCK_MS
-                        && removed < self.remove_entries
-                    {
-                        match fs::remove_file(entry.path()) {
-                            Ok(()) => removed += 1,
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                            Err(_) => {}
-                        }
-                    }
-                    continue;
-                }
+            if key_name(key) {
+                let bucket = u8::from_str_radix(&key[..2], 16).unwrap_or(0);
+                keys.push((bucket, entry, key.to_owned()));
+            } else if key.strip_prefix(".lock-").is_some_and(key_name) {
+                locks.push(key.to_owned());
+            } else if key.starts_with(".tsuzuri-") && key != ".tsuzuri-cache" {
+                staging.push(key.to_owned());
             }
-            let from_file_system = |entry: &fs::DirEntry| -> io::Result<(u64, u64)> {
-                let metadata = fs::symlink_metadata(entry.path())?;
-                let modified = metadata
-                    .modified()?
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis()
-                    .min(u128::from(u64::MAX)) as u64;
-                let size = if metadata.is_dir() && key_name(key) {
-                    fs::metadata(entry.path().join("artifact")).map_or(0, |artifact| artifact.len())
-                } else {
-                    0
-                };
-                Ok((size, modified))
-            };
-            // Another build (a thread of this process, or another process) may remove its staging
-            // directory or lock between the listing and this look: such an entry is skipped.
-            let stats = if self.file_system_stats {
-                from_file_system(&entry)
-            } else {
-                match self.metadata(key) {
-                    Ok(metadata) => Ok((
-                        metadata["files"]
-                            .as_object()
-                            .map(|files| {
-                                files
-                                    .values()
-                                    .filter_map(|file| file["size"].as_u64())
-                                    .fold(0u64, u64::saturating_add)
-                            })
-                            .unwrap_or(0),
-                        metadata["last_used_unix_ms"].as_u64().unwrap_or(0),
-                    )),
-                    Err(_) => from_file_system(&entry).map(|(_, modified)| (0, modified)),
+        }
+
+        let n = keys.len();
+        let (window_start, window_end, next_start) = if n <= self.scan_entries {
+            (0u16, 256u16, 0u8)
+        } else {
+            let k = (256u128 * (self.scan_entries as u128))
+                .div_ceil(n as u128)
+                .clamp(1, 256) as u16;
+            let s = u16::from(start);
+            let end = (s + k).min(256);
+            let next = if end >= 256 { 0 } else { end as u8 };
+            (s, end, next)
+        };
+        let window_buckets = window_end - window_start;
+        let window_budget =
+            ((u128::from(self.max_bytes) * u128::from(window_buckets)) / 256) as u64;
+
+        let mut stat_entries = 0usize;
+        let mut window_entries = Vec::new();
+        let mut window_total = 0u64;
+        for (bucket, entry, key) in keys {
+            let bucket_u16 = u16::from(bucket);
+            if bucket_u16 < window_start || bucket_u16 >= window_end {
+                continue;
+            }
+            stat_entries += 1;
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) =>
+                {
+                    continue;
                 }
-            };
-            let (size, used) = match stats {
-                Ok(stats) => stats,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            total = total.saturating_add(size);
-            entries.push((used, key.to_owned(), size));
+            let path = entry.path();
+            let (size, used) = if file_type.is_dir() && !file_type.is_symlink() {
+                let used = match fs::symlink_metadata(path.join("metadata.json")) {
+                    Ok(meta) => modified_unix_ms(&meta)?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        match fs::symlink_metadata(&path) {
+                            Ok(meta) => modified_unix_ms(&meta)?,
+                            Err(error)
+                                if error.kind() == io::ErrorKind::NotFound
+                                    || is_path_contended(&error) =>
+                            {
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(error) if is_path_contended(&error) => continue,
+                    Err(error) => return Err(error),
+                };
+                let mut size = 0u64;
+                for &file_name in self.size_files {
+                    if let Ok(meta) = fs::symlink_metadata(path.join(file_name))
+                        && meta.is_file()
+                        && !meta.file_type().is_symlink()
+                    {
+                        size = size.saturating_add(meta.len());
+                    }
+                }
+                (size, used)
+            } else {
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                (0, modified_unix_ms(&meta)?)
+            };
+            window_total = window_total.saturating_add(size);
+            window_entries.push((used, key, size));
         }
-        entries.sort();
-        for (used, key, size) in entries
-            .into_iter()
-            .take(self.remove_entries.saturating_sub(removed))
-        {
-            if total <= self.max_bytes && now.saturating_sub(used) <= self.max_age_ms {
+
+        let mut removed = 0usize;
+        locks.sort();
+        for name in locks {
+            if removed >= self.remove_entries {
                 break;
             }
-            if !key_name(&key) && now.saturating_sub(used) <= self.max_age_ms {
-                continue;
+            let path = self.root.join(&name);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let modified = modified_unix_ms(&meta).unwrap_or(now_ms);
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                // GA18: reclaim regular `.lock-<key>` files older than `STALE_LOCK_MS` on every cleanup turn.
+                if now_ms.saturating_sub(modified) >= STALE_LOCK_MS {
+                    match fs::remove_file(&path) {
+                        Ok(()) => removed += 1,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => {}
+                    }
+                }
+            } else if now_ms.saturating_sub(modified) > self.max_age_ms {
+                let temporary = stage(&self.root)?;
+                match fs::rename(&path, temporary.path.join("expired")) {
+                    Ok(()) => removed += 1,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) => {
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        staging.sort();
+        for name in staging {
+            if removed >= self.remove_entries {
+                break;
+            }
+            let path = self.root.join(&name);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let modified = modified_unix_ms(&meta).unwrap_or(now_ms);
+            if now_ms.saturating_sub(modified) > self.max_age_ms {
+                let temporary = stage(&self.root)?;
+                match fs::rename(&path, temporary.path.join("expired")) {
+                    Ok(()) => removed += 1,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::NotFound || is_path_contended(&error) => {
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        window_entries.sort();
+        for (used, key, size) in window_entries {
+            if removed >= self.remove_entries {
+                break;
+            }
+            if window_total <= window_budget && now_ms.saturating_sub(used) <= self.max_age_ms {
+                break;
             }
             let temporary = stage(&self.root)?;
             match fs::rename(self.root.join(key), temporary.path.join("expired")) {
-                Ok(()) => total = total.saturating_sub(size),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(()) => {
+                    window_total = window_total.saturating_sub(size);
+                    removed += 1;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    window_total = window_total.saturating_sub(size);
+                }
+                Err(error) if is_path_contended(&error) => {}
                 Err(error) => return Err(error),
             }
         }
-        if !self.file_system_stats {
+        if self.prune_thinlto {
             prune_distributed_thinlto(
                 &self.root.join("thinlto"),
                 DIST_THINLTO_MAX_BYTES,
                 self.max_age_ms,
             );
         }
-        Ok(())
+        Ok(EvictSummary {
+            stat_entries,
+            removed,
+            next_start,
+        })
     }
+}
+
+fn modified_unix_ms(metadata: &fs::Metadata) -> io::Result<u64> {
+    Ok(metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64)
+}
+
+fn parse_evict_cursor(text: &str) -> u8 {
+    let trimmed = text.trim();
+    if trimmed.len() == 2 {
+        u8::from_str_radix(trimmed, 16).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+fn read_evict_cursor(marker: &Path) -> u8 {
+    fs::read_to_string(marker)
+        .ok()
+        .map_or(0, |text| parse_evict_cursor(&text))
+}
+
+fn write_evict_cursor(marker: &Path, start: u8) -> io::Result<()> {
+    fs::write(marker, format!("{start:02x}"))
 }
 
 const ROUND: [u32; 64] = [
@@ -3118,6 +3280,33 @@ mod tests {
         fs::write(root.join("do-not-delete"), b"user file").unwrap();
         tiny.evict().unwrap();
         assert!(root.join("do-not-delete").exists());
+
+        // PB51 / G34: entries vanishing concurrently during `evict` must be skipped without error.
+        let mut race_keys = Vec::new();
+        for index in 0..32u32 {
+            let mut h = Sha256::new();
+            h.field("evict-remove-race", &index.to_le_bytes());
+            let k = h.hex();
+            tiny.store_entry(&k, &paths, &[]).unwrap();
+            race_keys.push(k);
+        }
+        std::thread::scope(|scope| {
+            let remover = scope.spawn(|| {
+                for k in &race_keys {
+                    // On Windows NTFS, `rename` in `remove` can report contention when `evict`
+                    // concurrently accesses or renames the same entry.
+                    match tiny.remove(k) {
+                        Ok(()) => {}
+                        Err(error) if is_path_contended(&error) => {}
+                        Err(error) => panic!("unexpected remove error: {error}"),
+                    }
+                }
+            });
+            for _ in 0..4 {
+                tiny.evict().unwrap();
+            }
+            remover.join().unwrap();
+        });
     }
 
     #[test]
@@ -4138,5 +4327,411 @@ mod tests {
             assert_eq!(loaded.messages, ["ok"]);
             assert!(!lock.exists(), "round {round}: lock must not remain");
         }
+    }
+
+    #[test]
+    fn evict_interval_skips_when_fresh_and_runs_when_due() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let root = temporary.path.join("cache");
+        let cache = BuildCache::open(&root).unwrap();
+        let source = temporary.path.join("artifact");
+        fs::write(&source, b"payload").unwrap();
+        let paths = BTreeMap::from([("artifact".to_owned(), source)]);
+
+        let key = |label: &[u8]| {
+            let mut hash = Sha256::new();
+            hash.field("pb51-interval", label);
+            hash.hex()
+        };
+
+        let old_key = key(b"old");
+        assert!(cache.store_entry(&old_key, &paths, &[]).unwrap());
+        let thirty_one_days_ago =
+            SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 60 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(&old_key).join("metadata.json"))
+            .unwrap()
+            .set_modified(thirty_one_days_ago)
+            .unwrap();
+
+        // Fresh `.evicted` marker: `store` does not run cleanup, so the 31-day-old entry stays.
+        let marker = root.join(EVICTED);
+        fs::write(&marker, "00").unwrap();
+        let second_key = key(b"second");
+        cache.store(&second_key, &paths, &[]).unwrap();
+        assert!(
+            root.join(&old_key).exists(),
+            "fresh .evicted must skip cleanup on store"
+        );
+
+        // Age `.evicted` past `EVICT_INTERVAL_MS` (11 min): next `store` runs cleanup and evicts old_key.
+        let eleven_min_ago = SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(eleven_min_ago)
+            .unwrap();
+        let third_key = key(b"third");
+        cache.store(&third_key, &paths, &[]).unwrap();
+        assert!(
+            !root.join(&old_key).exists(),
+            "due .evicted must run cleanup and remove 31-day-old entry"
+        );
+        assert!(root.join(&second_key).exists());
+        assert!(root.join(&third_key).exists());
+    }
+
+    #[test]
+    fn evict_uses_stat_for_mtime_and_configured_size_files() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let root = temporary.path.join("cache");
+        let cache = BuildCache::open(&root).unwrap();
+        let write_bytes = |name: &str, len: usize| {
+            let p = temporary.path.join(name);
+            fs::write(&p, vec![b'x'; len]).unwrap();
+            p
+        };
+
+        let key = |label: &[u8]| {
+            let mut hash = Sha256::new();
+            hash.field("pb51-stats", label);
+            hash.hex()
+        };
+
+        // 1. Corrupt `metadata.json` does not fail `evict_at`; stat size & mtime still work.
+        let corrupt_key = key(b"corrupt");
+        let paths_small = BTreeMap::from([("artifact".to_owned(), write_bytes("a1", 500))]);
+        assert!(cache.store_entry(&corrupt_key, &paths_small, &[]).unwrap());
+        let corrupt_meta = root.join(&corrupt_key).join("metadata.json");
+        fs::write(&corrupt_meta, b"{not valid json").unwrap();
+        let summary = cache.evict_at(now_ms(), 0).unwrap();
+        assert_eq!(summary.stat_entries, 1);
+        assert_eq!(summary.removed, 0);
+        assert!(root.join(&corrupt_key).exists());
+
+        // 2. `load` (`touch`) updates `metadata.json` mtime (also verified on Windows NTFS in W3).
+        let touch_key = key(b"touch");
+        assert!(cache.store_entry(&touch_key, &paths_small, &[]).unwrap());
+        let touch_meta = root.join(&touch_key).join("metadata.json");
+        let two_hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&touch_meta)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        let before_mtime = fs::symlink_metadata(&touch_meta)
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(cache.load(&touch_key).unwrap().is_some());
+        let after_mtime = fs::symlink_metadata(&touch_meta)
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(
+            after_mtime > before_mtime,
+            "load/touch must advance metadata.json mtime"
+        );
+
+        // 3. `open` counts `artifact` + `dwarf` + `pdb` and ignores `traps`; `for_units` counts only `artifact`.
+        let root_size = temporary.path.join("cache-size");
+        let base_cache = BuildCache::open(&root_size).unwrap();
+        let whole_budget = BuildCache {
+            max_bytes: 1000,
+            ..BuildCache::open(&root_size).unwrap()
+        };
+        let unit_budget = BuildCache {
+            max_bytes: 1000,
+            ..BuildCache::open(&root_size).unwrap().for_units()
+        };
+        let k_traps = key(b"traps-ignored");
+        let traps_paths = BTreeMap::from([
+            ("artifact".to_owned(), write_bytes("art-400", 400)),
+            ("traps".to_owned(), write_bytes("traps-2000", 2000)),
+        ]);
+        assert!(base_cache.store_entry(&k_traps, &traps_paths, &[]).unwrap());
+        // 400 B artifact + 2000 B traps -> counted as 400 B <= 1000 B, so NOT evicted.
+        assert_eq!(whole_budget.evict_at(now_ms(), 0).unwrap().removed, 0);
+        assert!(root_size.join(&k_traps).exists());
+
+        // Adding a 700 B `dwarf` file makes artifact + dwarf = 1100 B > 1000 B for whole-build,
+        // while `for_units` still sees only 400 B <= 1000 B.
+        let k_dwarf = key(b"dwarf-counted");
+        let dwarf_paths = BTreeMap::from([
+            ("artifact".to_owned(), write_bytes("art-400b", 400)),
+            ("dwarf".to_owned(), write_bytes("dwarf-700", 700)),
+        ]);
+        base_cache.remove(&k_traps).unwrap();
+        assert!(base_cache.store_entry(&k_dwarf, &dwarf_paths, &[]).unwrap());
+        assert_eq!(
+            unit_budget.evict_at(now_ms(), 0).unwrap().removed,
+            0,
+            "for_units must count only artifact"
+        );
+        assert!(root_size.join(&k_dwarf).exists());
+        assert_eq!(
+            whole_budget.evict_at(now_ms(), 0).unwrap().removed,
+            1,
+            "whole-build must count artifact + dwarf + pdb"
+        );
+        assert!(!root_size.join(&k_dwarf).exists());
+
+        // Same check for `pdb` (650 B + 400 B = 1050 B > 1000 B).
+        let k_pdb = key(b"pdb-counted");
+        let pdb_paths = BTreeMap::from([
+            ("artifact".to_owned(), write_bytes("art-400c", 400)),
+            ("pdb".to_owned(), write_bytes("pdb-650", 650)),
+        ]);
+        assert!(base_cache.store_entry(&k_pdb, &pdb_paths, &[]).unwrap());
+        assert_eq!(unit_budget.evict_at(now_ms(), 0).unwrap().removed, 0);
+        assert_eq!(whole_budget.evict_at(now_ms(), 0).unwrap().removed, 1);
+        assert!(!root_size.join(&k_pdb).exists());
+    }
+
+    #[test]
+    fn evict_window_proration_and_cursor_sweep() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let root = temporary.path.join("cache");
+        let cache = BuildCache {
+            max_bytes: 32_000,
+            scan_entries: 8,
+            ..BuildCache::open(&root).unwrap()
+        };
+        let source = temporary.path.join("art-1000");
+        fs::write(&source, vec![b'a'; 1000]).unwrap();
+        let paths = BTreeMap::from([("artifact".to_owned(), source)]);
+
+        // Create 64 entries whose first 2 hex digits are 00, 04, 08, ..., fc (total 64,000 B = 2x max_bytes).
+        for index in 0..64u8 {
+            let key = format!("{:02x}{}", index * 4, "0".repeat(62));
+            assert!(cache.store_entry(&key, &paths, &[]).unwrap());
+        }
+
+        // Also place a stale lock in bucket `ff` (outside the first window [00, 20)) to verify
+        // GA18 stale-lock reclamation runs on every cleanup turn regardless of bucket window.
+        let far_lock = root.join(format!(".lock-ff{}", "1".repeat(62)));
+        let fifteen_min_ago = SystemTime::now() - std::time::Duration::from_secs(15 * 60);
+        fs::File::create(&far_lock)
+            .unwrap()
+            .set_modified(fifteen_min_ago)
+            .unwrap();
+
+        // First `evict_at` stats only the first window (~8 entries, far below 64), removes the far stale lock,
+        // and advances `next_start` to 32 (0x20).
+        let first = cache.evict_at(now_ms(), 0).unwrap();
+        assert_eq!(first.stat_entries, 8);
+        assert_eq!(first.next_start, 32);
+        assert!(
+            !far_lock.exists(),
+            "stale lock outside bucket window must still be reclaimed on first turn"
+        );
+        write_evict_cursor(&root.join(EVICTED), first.next_start).unwrap();
+
+        // Continue calling `evict_if_due` (aging `.evicted` past 10 min before each call) until cursor returns to 00.
+        // This verifies both full-sweep budget convergence and that claiming a turn does NOT reset `.evicted` to 00.
+        let marker = root.join(EVICTED);
+        let eleven_min_ago = SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        let mut turns = 1usize;
+        let mut cursors = vec![first.next_start];
+        while read_evict_cursor(&marker) != 0 && turns < 64 {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&marker)
+                .unwrap()
+                .set_modified(eleven_min_ago)
+                .unwrap();
+            cache.evict_if_due(EVICT_INTERVAL_MS).unwrap();
+            cursors.push(read_evict_cursor(&marker));
+            turns += 1;
+        }
+        assert_eq!(
+            read_evict_cursor(&marker),
+            0,
+            "cursor must complete a full sweep back to 00: {cursors:?}"
+        );
+        assert!(
+            (2..=16).contains(&turns),
+            "expected multi-turn sweep, got {turns} turns ({cursors:?})"
+        );
+        // Verify cursors advanced monotonically before wrapping to 0.
+        for pair in cursors[..cursors.len() - 1].windows(2) {
+            assert!(
+                pair[1] > pair[0],
+                "evict_if_due must advance cursor monotonically without resetting to 0: {cursors:?}"
+            );
+        }
+
+        let remaining_entries = || -> Vec<String> {
+            fs::read_dir(&root)
+                .unwrap()
+                .filter_map(|e| {
+                    let name = e.ok()?.file_name().into_string().ok()?;
+                    key_name(&name).then_some(name)
+                })
+                .collect()
+        };
+        let after_sweep = remaining_entries();
+        let remaining_bytes: u64 = after_sweep
+            .iter()
+            .map(|k| fs::metadata(root.join(k).join("artifact")).unwrap().len())
+            .sum();
+        assert!(
+            remaining_bytes <= cache.max_bytes,
+            "one full sweep must bring total ({remaining_bytes} B) within max_bytes ({})",
+            cache.max_bytes
+        );
+        assert!(
+            !after_sweep.is_empty(),
+            "sweep must keep entries within budget"
+        );
+
+        // Age-expired (> 30 days) entries are removed within one full sweep even while under max_bytes.
+        let future_now = now_ms().saturating_add(31 * 24 * 60 * 60 * 1000);
+        let mut start = 0u8;
+        for _ in 0..64 {
+            let summary = cache.evict_at(future_now, start).unwrap();
+            start = summary.next_start;
+            if start == 0 {
+                break;
+            }
+        }
+        assert_eq!(start, 0);
+        assert!(
+            remaining_entries().is_empty(),
+            "31-day-old entries must all be removed within one full sweep even under max_bytes"
+        );
+    }
+
+    #[test]
+    fn evict_skips_contended_entry_and_advances_cursor() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+
+        // On Unix running as root, chmod 0o555 does not block cross-parent `rename`; probe first.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let probe_dir = temporary.path.join("probe-ro");
+            let probe_stage = temporary.path.join("probe-stage");
+            fs::create_dir_all(&probe_dir).unwrap();
+            fs::create_dir_all(&probe_stage).unwrap();
+            fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let denied = fs::rename(&probe_dir, probe_stage.join("moved"))
+                .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+            let _ = fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o755));
+            let _ =
+                fs::set_permissions(probe_stage.join("moved"), fs::Permissions::from_mode(0o755));
+            if !denied {
+                return;
+            }
+        }
+
+        let root = temporary.path.join("cache");
+        // 4 entries across buckets 00, 01, 80, 81 with scan_entries=2 => window [0x00, 0x80),
+        // next_start = 0x80, window_budget = 2000 * 128 / 256 = 1000 B.
+        // Window 0 holds 2 entries of 1000 B each (window_total = 2000 B). If the contended oldest
+        // entry erroneously subtracted its size from window_total, window_total would drop to 1000
+        // (<= window_budget) and the second entry would NOT be evicted.
+        let cache = BuildCache {
+            max_bytes: 2000,
+            scan_entries: 2,
+            ..BuildCache::open(&root).unwrap()
+        };
+        let source = temporary.path.join("art-1000");
+        fs::write(&source, vec![b'z'; 1000]).unwrap();
+        let paths = BTreeMap::from([("artifact".to_owned(), source)]);
+
+        let k_locked = format!("00{}", "a".repeat(62));
+        let k_evictable = format!("01{}", "b".repeat(62));
+        let k_other1 = format!("80{}", "c".repeat(62));
+        let k_other2 = format!("81{}", "d".repeat(62));
+        for key in [&k_locked, &k_evictable, &k_other1, &k_other2] {
+            assert!(cache.store_entry(key, &paths, &[]).unwrap());
+        }
+        // Make `k_locked` strictly older than `k_evictable` so eviction tries `k_locked` first.
+        let two_hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        let one_hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(&k_locked).join("metadata.json"))
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(&k_evictable).join("metadata.json"))
+            .unwrap()
+            .set_modified(one_hour_ago)
+            .unwrap();
+
+        // Seed an expired distributed ThinLTO artifact to verify pruning still runs after skipping.
+        let thinlto = root.join("thinlto");
+        fs::create_dir_all(&thinlto).unwrap();
+        let expired_lto = thinlto.join("dt-expired.o");
+        fs::write(&expired_lto, b"old-lto").unwrap();
+        let thirty_one_days_ago =
+            SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 60 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&expired_lto)
+            .unwrap()
+            .set_modified(thirty_one_days_ago)
+            .unwrap();
+
+        // Prepare `.evicted` at cursor 00 and aged past `EVICT_INTERVAL_MS`.
+        let marker = root.join(EVICTED);
+        write_evict_cursor(&marker, 0).unwrap();
+        let eleven_min_ago = SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(eleven_min_ago)
+            .unwrap();
+
+        #[cfg(unix)]
+        struct RestoreMode(PathBuf);
+        #[cfg(unix)]
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let locked_dir = root.join(&k_locked);
+        #[cfg(unix)]
+        let _guard = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            RestoreMode(locked_dir.clone())
+        };
+        #[cfg(windows)]
+        let _open_handle = fs::File::open(locked_dir.join("artifact")).unwrap();
+
+        // Cleanup must succeed, skip `k_locked` without subtracting its size, evict `k_evictable`,
+        // prune expired `thinlto/`, and advance `.evicted` to 0x80.
+        cache.evict_if_due(EVICT_INTERVAL_MS).unwrap();
+        assert!(
+            locked_dir.exists(),
+            "contended entry must remain untouched on disk"
+        );
+        assert!(
+            !root.join(&k_evictable).exists(),
+            "subsequent entry must still be evicted because contended entry's size stays in window_total"
+        );
+        assert!(
+            !expired_lto.exists(),
+            "prune_distributed_thinlto must still run after skipping a contended entry"
+        );
+        assert_eq!(
+            read_evict_cursor(&marker),
+            0x80,
+            ".evicted cursor must advance to next_start after skipping a contended entry"
+        );
+        assert!(root.join(&k_other1).exists());
+        assert!(root.join(&k_other2).exists());
     }
 }

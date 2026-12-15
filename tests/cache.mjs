@@ -110,6 +110,23 @@ try {
     symlinkSync(cache, protectedDirectory);
     const warning = cli(["build", source, "--emit", "llvm", "-o", second], true, { TSUZURI_CACHE_DIR: protectedDirectory });
     assert.match(warning.stderr, /cache disabled/);
+
+    // PB51 Phase 2: empty TSUZURI_CACHE_DIR (without --no-cache) does not spawn `clang --version`,
+    // still emits `build cache disabled: no cache directory is configured`, and produces byte-identical output.
+    const p2Log = join(directory, "pb51-p2-clang.log");
+    writeFileSync(p2Log, "");
+    const p2Wrap = join(directory, "pb51-p2-clang.mjs");
+    writeFileSync(p2Wrap, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nimport { spawnSync } from "node:child_process";\nconst args = process.argv.slice(2);\nif (args.includes("--version")) { appendFileSync(${JSON.stringify(p2Log)}, "version\\n"); console.log("pb51-p2 clang 1"); } else { appendFileSync(${JSON.stringify(p2Log)}, "compile\\n"); const r = spawnSync(${JSON.stringify(realClang)}, args, { stdio: "inherit" }); process.exitCode = r.status ?? 1; }\n`);
+    chmodSync(p2Wrap, 0o755);
+    const p2OutEmpty = join(directory, "pb51-p2-empty");
+    const p2OutCached = join(directory, "pb51-p2-cached");
+    const p2Cache = join(directory, "pb51-p2-cache");
+    const p2EmptyRes = cli(["build", source, "-O1", "-o", p2OutEmpty], true, { TSUZURI_CACHE_DIR: "", TSUZURI_CLANG: p2Wrap });
+    assert.match(p2EmptyRes.stderr, /build cache disabled: no cache directory is configured/);
+    const p2Lines = readFileSync(p2Log, "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(p2Lines.filter(line => line === "version").length, 0, `PB51 Phase 2: empty TSUZURI_CACHE_DIR must not run clang --version, got: ${p2Lines.join(",")}`);
+    cli(["build", source, "-O1", "-o", p2OutCached], true, { TSUZURI_CACHE_DIR: p2Cache, TSUZURI_CLANG: p2Wrap });
+    assert.deepEqual(readFileSync(p2OutEmpty), readFileSync(p2OutCached), "PB51 Phase 2: output with empty TSUZURI_CACHE_DIR must match cached build byte-for-byte");
   }
   const unrelated = join(directory, "unrelated");
   mkdirSync(unrelated); writeFileSync(join(unrelated, "keep"), "preserved");
@@ -463,6 +480,68 @@ int main(int argc, char **argv) {
     const timed = cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache, TSUZURI_TIME_PASSES: "1" });
     const phases = JSON.parse(timed.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
     assert.ok(!phases.some(name => name.startsWith("tool.")), `GA18: build after recovery must hit cache without invoking tools, got: ${phases.join(", ")}`);
+  }
+
+  // PB51: whole-build cleanup runs at most once per 10 minutes (`.evicted`), uses `metadata.json`
+  // mtime updated by `touch`, and preserves recently-loaded entries while evicting 31-day-old entries.
+  {
+    const pb51Cache = join(directory, "pb51-cache");
+    const pb51Proj = join(directory, "pb51-proj");
+    mkdirSync(pb51Proj);
+    const pb51Main = join(pb51Proj, "Main.tz");
+    const pb51Out1 = join(directory, "pb51-out1.ll");
+    const pb51Out2 = join(directory, "pb51-out2.ll");
+    const pb51Entries = () => readdirSync(pb51Cache).filter(name => /^[0-9a-f]{64}$/.test(name));
+    const thirtyOneDaysAgo = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    const elevenMinAgo = new Date(Date.now() - 11 * 60 * 1000);
+    const writeSynthetic = (hexPrefix, ageDate) => {
+      const k = `${hexPrefix}${"b".repeat(64 - hexPrefix.length)}`;
+      const dir = join(pb51Cache, k);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "artifact"), "synthetic");
+      const metaPath = join(dir, "metadata.json");
+      writeFileSync(metaPath, JSON.stringify({ format: 1, key: k, files: { artifact: { size: 9, sha256: "0".repeat(64), mode: 420 } }, messages: [], created_unix_ms: ageDate.getTime(), last_used_unix_ms: ageDate.getTime() }));
+      utimesSync(metaPath, ageDate, ageDate);
+      return k;
+    };
+
+    // 1. Interval: fresh `.evicted` skips cleanup; aged `.evicted` (11 min) evicts all 8 old entries.
+    writeFileSync(pb51Main, "export def answer :: i64 = 510\n510\n");
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out1], true, { TSUZURI_CACHE_DIR: pb51Cache });
+    const oldKeys = Array.from({ length: 8 }, (_, idx) => writeSynthetic(`${idx.toString(16).padStart(2, "0")}aa`, thirtyOneDaysAgo));
+    const evictedMarker = join(pb51Cache, ".evicted");
+    writeFileSync(evictedMarker, "00");
+    writeFileSync(pb51Main, "export def answer :: i64 = 511\n511\n");
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out1], true, { TSUZURI_CACHE_DIR: pb51Cache });
+    for (const k of oldKeys) assert.ok(existsSync(join(pb51Cache, k)), `PB51: fresh .evicted must keep old synthetic entry ${k}`);
+    utimesSync(evictedMarker, elevenMinAgo, elevenMinAgo);
+    writeFileSync(pb51Main, "export def answer :: i64 = 512\n512\n");
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out1], true, { TSUZURI_CACHE_DIR: pb51Cache });
+    for (const k of oldKeys) assert.ok(!existsSync(join(pb51Cache, k)), `PB51: due .evicted must remove 31-day-old synthetic entry ${k}`);
+    assert.ok(pb51Entries().length >= 1, "PB51: new build entry must remain after due cleanup");
+
+    // 2. Used entry survives: age X's `metadata.json` to 31 days ago, hit X via `load` (different output path)
+    // so `touch` refreshes `metadata.json` mtime, then trigger due cleanup with another build.
+    const pb51TouchCache = join(directory, "pb51-touch-cache");
+    const touchEntries = () => readdirSync(pb51TouchCache).filter(name => /^[0-9a-f]{64}$/.test(name));
+    writeFileSync(pb51Main, "export def answer :: i64 = 513\n513\n");
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out1], true, { TSUZURI_CACHE_DIR: pb51TouchCache });
+    assert.equal(touchEntries().length, 1);
+    const keyX = touchEntries()[0];
+    const metaX = join(pb51TouchCache, keyX, "metadata.json");
+    utimesSync(metaX, thirtyOneDaysAgo, thirtyOneDaysAgo);
+    const staleSynth = `${"cd"}${"e".repeat(62)}`;
+    mkdirSync(join(pb51TouchCache, staleSynth));
+    writeFileSync(join(pb51TouchCache, staleSynth, "artifact"), "old");
+    writeFileSync(join(pb51TouchCache, staleSynth, "metadata.json"), "{}");
+    utimesSync(join(pb51TouchCache, staleSynth, "metadata.json"), thirtyOneDaysAgo, thirtyOneDaysAgo);
+    // Rebuild X to a distinct output path -> `load` hit -> `touch` refreshes `metadata.json` mtime.
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out2], true, { TSUZURI_CACHE_DIR: pb51TouchCache });
+    utimesSync(join(pb51TouchCache, ".evicted"), elevenMinAgo, elevenMinAgo);
+    writeFileSync(pb51Main, "export def answer :: i64 = 514\n514\n");
+    cli(["build", pb51Main, "--emit", "llvm", "-o", pb51Out1], true, { TSUZURI_CACHE_DIR: pb51TouchCache });
+    assert.ok(existsSync(join(pb51TouchCache, keyX)), "PB51: touched entry X must survive due cleanup");
+    assert.ok(!existsSync(join(pb51TouchCache, staleSynth)), "PB51: untouched 31-day-old entry must be removed");
   }
 
   console.log("Cache: SHA-256, byte-identical hits, Stage-1 input short-circuit, tool memoization, link file caching, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");
