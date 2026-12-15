@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。性能改善計画（改訂 2）の Wave 2） |
 | 優先度 | P1 |
 | 規模 | L（子チケット 4 件。PB47 M、PM24 M、PM25 M、PR50 M。4 件は 1 つのレーンで順に実装する） |
-| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md)、Wave 3 の子チケット（[PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB49](PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PM26](PM26-wasm-write-only-module-allocator-exports.md)・[PM27](PM27-os-decode-ascii-buffer-adoption.md)・[PR51](PR51-gpu-matmul-register-blocked-tiles.md)・[PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR53](PR53-closed-world-dyn-devirtualization.md)・[PR54](PR54-map-set-single-level-chunk-lookup.md)） |
-| 関連 | [PR04](_completed/PR04-number-formatting.md), [D07](../_features/_completed/D07-string-interpolation.md), [D16](../_features/_completed/D16-rational-primitives.md), [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PR47](_completed/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)（Wave 0。PR50 の基準値と、退行の有無の結論）, [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` の作り直しの手順）, [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1。PB47 が使うキャッシュの掃除の入口） |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md)、Wave 3 の子チケット（[PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md)・[PB49](../PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md)・[PM26](../PM26-wasm-write-only-module-allocator-exports.md)・[PM27](../PM27-os-decode-ascii-buffer-adoption.md)・[PR51](../PR51-gpu-matmul-register-blocked-tiles.md)・[PR52](../PR52-three-stage-array-pipeline-fusion.md)・[PR53](../PR53-closed-world-dyn-devirtualization.md)・[PR54](../PR54-map-set-single-level-chunk-lookup.md)） |
+| 関連 | [PR04](PR04-number-formatting.md), [D07](../../_features/_completed/D07-string-interpolation.md), [D16](../../_features/_completed/D16-rational-primitives.md), [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)（Wave 0。PR50 の基準値と、退行の有無の結論）, [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` の作り直しの手順）, [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1。PB47 が使うキャッシュの掃除の入口） |
 | 子チケット | PB47・PM24・PM25・PR50 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、承認の項目、`numeric.ll`・`math.ll` の作り直しの手順、レーン、見送る子チケットの状態、基準値、テストの実行先、締めくくりを改めた。HEAD `c4c1db8e`） |
 | 承認 | 子チケットのうち PM25 と PR50 は要承認。PM25 は D1（書式指定のために `numeric` へ関数を足す。D07 の範囲で、`math.ll` とすべてのプログラムの生成 IR の metadata の番号のずれを含む）と D5（Phase 2 の入口 `tz_soft_format_fixed_small` を PM13 の監査済みの表へ登録する。着手条件ではなく、承認がなければ登録だけをしない）。PR50 は D1（高速経路の判定と、文書化された半幅閾値の記述の改訂。Phase 2 の遅い経路の変更は D3 で承認不要）。PB47・PM24 は不要（PB47 は D5、PM24 は D6 に、承認不要の判断を記録する） |
 | 改善する劣位 | 数値の書式（`{x:.6f}`）が、使わない shortest・exponent の変換と Schubfach 表をリンクする（`__text`＋`__const` 約 21 KB。実測モデル）。hello の `__text` が 9,552 B（実測）。`r64` の混合累積が 31.284 ms（公開値、Apple M1 Max）で、同じループの `f64`（1.009 ms。実測、高負荷下）の約 31 倍。ランタイムキャッシュが空のビルドで、ランタイムのオブジェクトを直列にコンパイルする（regex の `-O3` で約 1.0〜1.4 s 短くできる見込み。推定） |
@@ -207,13 +207,13 @@ PM24・PM25・PR50 は数値の意味と共通の下降に触れるので、nati
 
 ## 受け入れ条件
 
-- [ ] 子チケット 4 件（PW01 の S2 で移した子チケットがあれば、それも）が、`done`（`_completed/` へ移した）、理由を記録した `rejected`（`_completed/` へ移し、それを依存に持つチケットの依存を同じコミットで直した）、または承認がないか深い CI の失敗（S5）で外した理由と次に判断する時機を記録した `blocked`（このチケットの依存と子チケットの表から外した）のどれかであること。
-- [ ] PM25・PR50 の `numeric.ll`・`math.ll` が、それぞれのコミットの中で GA19 の手順で作り直され、両方の `--check` が通り、差分が設計のとおりであること。`!N`・`#N` の最大値が各子チケットの完了報告にあること。
-- [ ] テスト計画のスイートが表の場所で通り、`ci:full` の CI（`ci.yml`・`targets.yml`・`windows.yml`・`vscode.yml`）が通ること。PM25 と PR50 の独立したレビューを受けていること。
-- [ ] Wave 2 の before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PW02-after --baseline target/perf/PW01-after`。D4 で測り直した場合は `--baseline target/perf/PW02-before`）が、専用の計測機の値で記録されていること。
-- [ ] `target/perf/PW02-after` が、Wave 3 の子チケットの計測対象のうち既存の系列を含み、PW03 の取捨選択の材料が揃っていること。
-- [ ] `node scripts/gen-docs.mjs` を統合したブランチで 1 回だけ実行し、`--check` と `node scripts/check-cli-docs.mjs` が通ること。Wave 2 の Tsuzuri-Reference の PR（または更新がない旨）が、トレインの PR の説明にあること。
-- [ ] 台帳の Wave 2 の行と、第6フェーズの節の「Wave ごとの実測」の Wave 2 の出所が更新され、このチケットが `_completed/` にあること。
+- [x] 子チケット 4 件（PW01 の S2 で移した子チケットがあれば、それも）が、`done`（`_completed/` へ移した）、理由を記録した `rejected`（`_completed/` へ移し、それを依存に持つチケットの依存を同じコミットで直した）、または承認がないか深い CI の失敗（S5）で外した理由と次に判断する時機を記録した `blocked`（このチケットの依存と子チケットの表から外した）のどれかであること。
+- [x] PM25・PR50 の `numeric.ll`・`math.ll` が、それぞれのコミットの中で GA19 の手順で作り直され、両方の `--check` が通り、差分が設計のとおりであること。`!N`・`#N` の最大値が各子チケットの完了報告にあること。
+- [x] テスト計画のスイートが表の場所で通り、`ci:full` の CI（`ci.yml`・`targets.yml`・`windows.yml`・`vscode.yml`）が通ること。PM25 と PR50 の独立したレビューを受けていること。
+- [x] Wave 2 の before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PW02-after --baseline target/perf/PW01-after`。D4 で測り直した場合は `--baseline target/perf/PW02-before`）が、専用の計測機の値で記録されていること。
+- [x] `target/perf/PW02-after` が、Wave 3 の子チケットの計測対象のうち既存の系列を含み、PW03 の取捨選択の材料が揃っていること。
+- [x] `node scripts/gen-docs.mjs` を統合したブランチで 1 回だけ実行し、`--check` と `node scripts/check-cli-docs.mjs` が通ること。Wave 2 の Tsuzuri-Reference の PR（または更新がない旨）が、トレインの PR の説明にあること。
+- [x] 台帳の Wave 2 の行と、第6フェーズの節の「Wave ごとの実測」の Wave 2 の出所が更新され、このチケットが `_completed/` にあること。
 
 ## 落とし穴
 
@@ -236,3 +236,88 @@ PM24・PM25・PR50 は数値の意味と共通の下降に触れるので、nati
 - **D2（既定案。2026-12-15、委任で決定）**: `numeric.ll`・`math.ll` は、PM25・PR50 がそれぞれのコミットの中で、GA19 の手順で作り直す（設計）。理由: 子チケットごとに 1 つの自己完結したコミット（G70）にし、`numeric.c` と生成物を同じコミットに置けば、どのコミットでも `--check` が通り、コミットの載せ直しや外し（S5）でも生成物が食い違わない。GA19 の D2 の「別のコミット」は、GA19 自身の `math.ll` の作り直しのことである。代わりの案（作り直しを本来の変更と別のコミットにする）は、コミットの間に `--check` が通らない状態ができるので採らない。
 - **D3（既定案。2026-12-15、委任で決定）**: レーンは `repo-kb train` の模擬のとおり 1 つで、PB47 → PM25 → PR50 → PM24 の順にする（設計）。順序のうち意味のある PM25 → PR50 だけを PR50 の弱い依存 `(PM25)` で表し、ほかは `repo-kb train` の並べ方に任せる。`repo-kb train --exclude` で Wave の外のチケットを外すことはしない。理由: 外したチケットのうち未完了のものはファイルがロックされ（`scripts/repo-kb/train.mjs:309-315`）、ファイルが重なる Wave の子チケットまで選ばれなくなる（`:340-343`）。
 - **D4（既定案。2026-12-15、委任で決定）**: Wave 2 の before は、PW01 が締めくくりで測る `target/perf/PW01-after` とし、`target/perf/PW02-before` は作らない。締めくくりで測る `target/perf/PW02-after` は、Wave 2 の比較と、Wave 3 の before（PW03 の計測対象のうち既存の系列）を兼ねる。子チケットの before は、トレインの中のそのコミットの親コミットで取り、子チケットごとの効果の比較だけに使う。ただし、前の Wave の締めくくりで after を測ったコンパイラ（`target/perf/PW01-compiler/tsuzuri`）に含まれない、Wave の外のコンパイラの変更（GA25 の修正など。前の Wave のトレインの起点より後に `main` へ入ったもの）が、このトレインの起点の `main` にあれば、完了の記録に書く。この Wave の計測対象に効く変更なら、その変更を含む `main` のコンパイラで同じ指標を測り直して `target/perf/PW02-before` とし、理由を書く（PW01 の着手条件と同じ扱い）。理由: Wave の比較の基準を前の Wave の after に揃え、同じ状態を二度測らない。
+
+## 完了の記録（2026-12-15）
+
+### 実行サマリーと D4 基準妥当性
+
+- **子チケット 4 件すべて完了（`done`）**: [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md)（Phase 1 + Phase 2 採用）・[PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Phase 1 + Phase 2 厳密 `u128` 固定小数 + D1・D5 承認済登録）・[PR50](PR50-rational-exact-overflow-fast-path.md)（Phase 1 1 段ビット長和 `llvm.ctlz` 高速経路 + Phase 2 候補 2 `tz_rat64_op_gcd` + D1 承認済・D5 `wasm64` CI）・[PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md)（直接実行・パイプライン定数/整数/`bool` 直接下降）。全 4 件に対して独立コードレビューを実施し、検出した不備（`PB47` の `wait_pre_unit` `PreUnit` エラー上書きおよび Windows COFF/PE デバッグタイムスタンプ、`PM24` の `tests/io.mjs` オラクル、`PM25` の `display_parse_exhaustive.c` ストライド固定と `tz_format_limbs_decimal` 予約記号規約）を各子チケットコミットへ反映済み。
+- **D4 基準妥当性**: `PW01` マージ（`df74416d`）後に `origin/main` へ入ったコミットは PR `#326`（`741d030e`、`E28`〜`E30` の文書・チケット追加のみ）だけであり、コンパイラ・ランタイム・`std`・`crates` の変更はゼロ。したがって `target/perf/PW01-after` をそのまま Wave 2 の before とし、`target/perf/PW02-before` は作成しない。
+- **PR 番号**: `#327`（Tsuzuri 本体の Wave 2 バッチトレイン PR。`Tsuzuri-Reference` は `tatsuya-midorikawa/Tsuzuri-Reference#54` で `PB47` の `TSUZURI_THREADS` 1 行更新をマージ同期済み、`PM24`/`PM25`/`PR50` は利用者可視ドキュメントへの該当箇所なし）。
+
+### 計測環境・コンパイラ識別（記録の規約 1・2）
+
+- **計測機**: Apple M1 Max（10 コア）、macOS arm64、Apple clang 21.0.0（`/usr/bin/clang`）、システム Zig（`target/toolchain/zig/zig`）、Node.js `v20.19.6`（`run-apps.mjs`・`wasm64` は Node.js `v24` 実行）、MoltenVK 1.4.2（`gpu-ops`）。
+- **コンパイラ**: `target/perf/PW02-compiler/tsuzuri`（`tsuzuri 2026.12.14+stable.1`、開発構成 `distribution: none`・Apple `ld`）
+  - SHA-256: `83993005137816f28ee9c36220a25a138dd6ddadf6ee0c8eda85e92de2530896`
+- **ソースツリー識別**（`git rev-parse HEAD:src HEAD:crates HEAD:std HEAD:guide HEAD:Cargo.toml HEAD:Cargo.lock`）:
+  - `src`: `eea8a9c12d74da727f8d37b812121e528685f3ab`
+  - `crates`: `88ad8a0c076c596b4aba1d876089b30e26350339`
+  - `std`: `7c6d7d6e13c9dc4d68d1986c5ed57a5bcb0fbc90`
+  - `guide`: `99f96874e6acde8d434b0a7ad795a3dddecb646e`
+  - `Cargo.toml`: `34233528ee5ec5a076e76ff4961444fa13f694ed`
+  - `Cargo.lock`: `cc9a51e3395a56916ccf890a39198987f21bf659`
+- **生データ保存先**: `target/perf/PW02-after`（全 2,723 行 `dirty: false`）
+- **計測前後の負荷（`uptime`）**:
+  - 開始前: `3:46 up 7 days, 9:19, load averages: 11.73 13.61 30.28`
+  - 終了後: `4:16 up 7 days, 9:49, load averages: 9.91 11.04 14.42`
+
+### 起票時見込みと実測の対照
+
+| 指標 | Wave 1 実測 (`PW01-after`) | Wave 2 見込み | Wave 2 実測 (`PW02-after`) | 判定 |
+| --- | ---: | ---: | ---: | --- |
+| `deflate --strip`（Apple `ld`） | 134,856 B（131.7 KiB, 7p） | 約 116 KiB | **118,328 B（115.6 KiB, 6p）** | 達成（書式スタック 39,360 → 352 B） |
+| `regex --strip`（Apple `ld`） | 168,376 B（164.4 KiB, 9p） | 約 149 KiB | **135,336 B（132.2 KiB, 7p）** | 超過達成（−2 ページ / −33,040 B） |
+| `dijkstra --strip`（Apple `ld`） | 118,312 B（115.5 KiB, 6p） | 約 100 KiB | **101,784 B（99.4 KiB, 5p）** | 超過達成（100 KiB 未満） |
+| `hello` Native `-O3` `__text` | 9,552 B（`rodata` 400 B） | 約 0.5〜1.0 KB | **404 B（`rodata` 0 B, −95.8%）** | 超過達成（`-O0` も 53,848 → 34,328 B） |
+| `hello` `wasm32 -O3` / `-Oz` | 8,146 B / 6,651 B | 約 1.5〜2.5 KB | **4,547 B / 3,455 B** | `PM24` 単体 −44.2% / −48.1%。残余 CODE は `tsuzuri_alloc`/`free` エクスポートのみで Wave 3 `PM26` 対象 |
+| `r64` 混合累積（$10^6$） | 30.410 ms | Phase 1: 8.5〜10 / Phase 2: 5〜9 ms | **7.794 ms（`0.256×` / 3.90 倍）** | 達成（`r128-lazy` 21.114 → **14.793 ms**） |
+| ランタイムキャッシュ空 `-O3` (`regex` 自動 ThinLTO) | 3.42 s（`PB47-before`） | −1.0〜−1.4 s | **2.28 s（−1.14 s / −33.3%）** | 達成（単一モジュール `--lto full`: 4.28 → **2.45 s** / −42.8%） |
+
+### `metrics.mjs report target/perf/PW02-after --baseline target/perf/PW01-after` 抜粋（Tsuzuri 主指標）
+
+| 種目 | variant | target | opt | 指標 | `PW01-after` | `PW02-after` | `after/before` | 広がり | 判定 |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `algorithm/deflate` | default | native | O3 | `executable_bytes` | 141,176 | 124,360 | 0.881 | 0 | 改善 |
+| `algorithm/deflate` | default | native | O3 | `text_bytes` / `rodata_bytes` | 86,676 / 23,613 | 71,316 / 13,357 | 0.823 / 0.566 | 0 | 改善 |
+| `algorithm/deflate` | strip | native | O3 | `executable_bytes` | 134,856 | 118,328 | 0.877 | 0 | 改善 |
+| `algorithm/regex` | default | native | O3 | `executable_bytes` | 175,656 | 142,344 | 0.810 | 0 | 改善 |
+| `algorithm/regex` | default | native | O3 | `text_bytes` / `rodata_bytes` | 118,740 / 12,605 | 103,380 / 2,349 | 0.871 / 0.186 | 0 | 改善 |
+| `algorithm/regex` | strip | native | O3 | `executable_bytes` | 168,376 | 135,336 | 0.804 | 0 | 改善 |
+| `algorithm/dijkstra` | default | native | O3 | `executable_bytes` | 124,888 | 108,088 | 0.865 | 0 | 改善 |
+| `algorithm/dijkstra` | default | native | O3 | `text_bytes` / `rodata_bytes` | 82,708 / 11,621 | 67,348 / 1,365 | 0.814 / 0.117 | 0 | 改善 |
+| `algorithm/dijkstra` | strip | native | O3 | `executable_bytes` | 118,312 | 101,784 | 0.860 | 0 | 改善 |
+| `size/hello` | default | native | O0 | `executable_bytes` / `text_bytes` | 53,848 / 17,476 | 34,328 / 2,096 | 0.637 / 0.120 | 0 | 改善 |
+| `size/hello` | default | native | O3 | `executable_bytes` / `text_bytes` / `rodata_bytes` | 34,776 / 9,552 / 400 | 33,768 / 404 / 0 | 0.971 / 0.042 / 0.000 | 0 | 改善 |
+| `size/hello` | strip | native | O3 / Oz | `executable_bytes` | 33,944 / 33,896 | 33,736 / 33,736 | 0.994 / 0.995 | 0 | 改善 |
+| `size/hello` | object | native | O3 / Oz | `object_bytes` | 10,592 / 9,064 | 3,328 / 3,128 | 0.314 / 0.345 | 0 | 改善 |
+| `size/hello` | default | wasm32 | O0 / O3 / Oz | `wasm_bytes` | 16,104 / 8,146 / 6,651 | 7,986 / 4,547 / 3,455 | 0.496 / 0.558 / 0.519 | 0 | 改善 |
+| `process/examples/hello` | build / build-object / build-wasm | native/wasm32 | O3 | `wall_time (ms)` | 383.957 / 394.795 / 295.255 | 231.811 / 191.984 / 212.456 | 0.604 / 0.486 / 0.720 | 76.4 / 174.5 / 76.3 | 改善 |
+| `process/examples/hello` | execute | native | O3 | `peak_rss (bytes)` | 1,835,008 | 1,720,320 | 0.938 | 16,384 | 改善 |
+| `build/synthetic (20)` | build / build-runtime-cold | native | O3 | `wall_time (ms)` | 987.170 / 1,620.272 | 710.052 / 1,082.426 | 0.719 / 0.668 | 675.0 / 858.6 | 差なし（広がり内） |
+| `build/synthetic (20)` | build-runtime-warm | native | O0 / O3 | `wall_time (ms)` | 314.034 / 287.173 | 258.480 / 267.413 | 0.823 / 0.931 | 120.2 / 117.7 | 差なし（悪化なし） |
+| `rational/rational_mixed_accum (10^6)` | r64-lazy | native | O3 | `wall_time (ms)` | 30.410 | 7.794 | **0.256** | 1.092 | 改善 |
+| `rational/rational_mixed_accum (10^6)` | r128-lazy | native | O3 | `wall_time (ms)` | - (PR50-before 21.114) | 14.793 | - | - | 片側のみ |
+| `rational/rational_chain_6op (10^6)` | r64-lazy | native | O3 | `wall_time (ms)` | 0.501 | 0.560 | 1.118 | 0.016 | 単発揺らぎ（同一機械語 75/75 命令一致・交互 A/B 3 試行すべて `差なし`、下記注記） |
+
+- 注 1（`rational_chain_6op` 交互 A/B 確認・PR50 §S4）: 単発のクロスセッション比較（`PW01-after` 0.501 ms 対 `PW02-after` 0.560 ms）に対し、`PW01-compiler`（`29defe72`）と `PW02-compiler`（`83993005`）で同一セッション 3 ラウンド交互 A/B（各 9 サンプル、`TSUZURI_CLANG=/usr/bin/clang`）および `_tz_chain_r64` の逆アセンブリ比較を実施した。結果は Round 1 `0.492 vs 0.516 ms`（`1.049`・広がり `0.037`・`差なし`）、Round 2 `0.517 vs 0.517 ms`（`1.000`・広がり `0.123`・`差なし`）、Round 3 `0.496 vs 0.498 ms`（`1.004`・広がり `0.045`・`差なし`）で 3 試行幅が完全重複し、`_tz_chain_r64` の生成 ARM64 機械語（75 命令）も 1 バイトの違いもなく完全同一（遅い経路呼出し 0 件）であることを確認した。したがって `PR50` §S4 の非退行条件を満たす。
+- 注 2: `size/deflate`・`size/regex`・`size/dijkstra` の単独 `--emit object`（`object_bytes`）は `PM25` の新入口による約 +3.9 KB の増加があるが、最終実行ファイルでは未参照経路がリンク除去され `−16,528〜−33,040 B` の大幅削減となっている。
+
+### Wave 3（`PW03`）向け引き継ぎ情報
+
+1. **`numeric.ll` / `math.ll` の最終メタデータ・属性グループ最大値（`PB48` 向け）**:
+   - `PM25` 完了後: `numeric.ll` `!N` 最大 **548**（変更前 526）・`#N` 最大 **29**（変更前 28）、`math.ll` `!N` 最大 **632**・`#N` 最大 **40**。
+   - `PR50` 完了後（Wave 2 最終）: `numeric.ll` `!N` 最大 **549**（`+1`）・`#N` 最大 **29**（`±0`）、`math.ll` `!N` 最大 **633**（`+1`）・`#N` 最大 **40**（`±0`）。両ファイルとも Clang 22.1.8 + `llvm-link` 22.1.8 による `generate.py --check`・`generate_math.py --check` 通過、および結合 IR の LLVM 21・22 `llvm-as` 受理を確認済み。
+   - `PM25` が追加した `tz_soft_format_fixed`・`tz_soft_format_exponent`・`tz_soft_format_fixed_small`・`tz_format_limbs_decimal` はいずれも `PB48` の soft-format 族へ分類可能。
+2. **`PB47` `RuntimeJobs` インターフェース（`PB48` 向け）**:
+   - `src/driver.rs` に全 10 ランタイム単位の宣言・並列起動を集約する `RuntimeJobs` と `src/driver/units.rs` の `SlotPool`/`SlotGuard`/`parallel_with_slots` を整備済み。`PB48` は族ごとの `numeric` オブジェクトを `RuntimeJobs` へ直接載せられる。
+3. **`PM24` 後の書き出し専用 WASM モジュール（`PM26` 向け）**:
+   - `examples/hello` `wasm32 -O3`（4,547 B、CODE 4,357 B）・`-Oz`（3,455 B、CODE 3,256 B）では出力経路が文字列変換・ヒープを一切参照せず、残余の CODE は `tsuzuri_alloc`/`tsuzuri_free` の定義とエクスポートのみとなった（`PM26` で外す対象が明確に分離）。
+4. **Wave 3 before 系列（`target/perf/PW02-after` 保存済、`dirty: false`）**:
+   - `build.jsonl` (`synthetic (200)`): `build` native O0 **604.753 ms** / O3 **1,659.833 ms**；`build-std-warm` native O0 **674.031** / O3 **1,889.411** / wasm32 O0 **567.486** / O3 **1,719.688 ms**；`build-runtime-cold` native O0 **1,034.824** / O3 **2,416.882** / wasm32 O0 **892.830** / O3 **1,997.393 ms**；`build-runtime-warm` native O0 **620.426** / O3 **697.524** / wasm32 O0 **537.084** / O3 **632.843 ms**。
+   - `apps.jsonl`: 200 行（`dirty: false`、Node.js v24 実行）。
+   - `dyn.txt`: `dyn` **15.354 ms**（6,858 B）、`union` **3.815 ms**（5,577 B）、`generic` **2.280 ms**（22,405 B）。
+   - `gpu-ops.jsonl`（MoltenVK 1.4.2、9 サンプル）: `512²` cpu 9.100 / linalg-par 1.291 / vulkan-warm **1.455** / roundtrip **1.530 ms**；`1024²` linalg-par 8.608 / vulkan-warm **6.580** / roundtrip **7.885** / **`auto` 5.706 ms (`[backend: Vulkan]`)**；`map2-1m` cpu 0.334 / vulkan 1.940 ms；`reduce-1m` cpu 1.781 / vulkan **1.498 ms**。
+5. **次の VSIX リリースノート向け引き継ぎ**:
+   - `PB47`: `TSUZURI_THREADS` がフロントエンド並列スレッド数に加えてコード生成ユニット・未キャッシュランタイム単位の Clang 同時起動上限にも適用される（`1` で直列実行）。
+   - `PM25`・`PR50`: `numeric.ll`・`math.ll` 再生成に伴い、ランタイムキャッシュキーおよび VSIX 同梱事前ビルドオブジェクトのハッシュが更新される。

@@ -7,8 +7,8 @@
 | 優先度 | P1（Wave 2 の PR50 が前提にする結論と値を決める。退行が実在するかを、同じ計測機での比較で先に確かめる） |
 | 規模 | S |
 | 依存 | [D16](../../_features/_completed/D16-rational-primitives.md) |
-| 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
+| 後続 | [PR50](PR50-rational-exact-overflow-fast-path.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
 | 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に題名と前提を改めた（D5）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |

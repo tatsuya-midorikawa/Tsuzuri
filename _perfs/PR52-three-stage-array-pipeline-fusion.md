@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（`Array` の正格なパイプラインで、中間配列の確保と DRAM の往復を除く。名前つきの関数の callback の adapter が要素ごとに確保するのを除く） |
 | 優先度 | P2（項目 A: 名前つきの 2 引数の関数（利用者の `def` と `Int.max` などの組み込み）を既定の `Array.fold`・`List.fold` に渡すと要素ごとに 1 回確保し、同じ意味のラムダより約 5.5 倍遅い【実測】。AGENTS.md の「同じ意味の書き方が別の性能の経路を選ばない」に反する。融合の拡張（Phase 1・2）だけなら P3: PR43 と `Iter`（C19）が主な場合を既に扱い、この形を使う既存のベンチマークがない） |
 | 規模 | M（項目 A は S、Phase 1 は入れ子の呼び出しとパイプラインの形で M、Phase 2 は単一使用の `let` の連鎖で S） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md) |
+| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md) |
 | 後続 | [PR53](PR53-closed-world-dyn-devirtualization.md)（弱い依存。同じレーンで PR52 の後に入る）, [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [F11](../_features/_completed/F11-wasm-memory-limit.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |

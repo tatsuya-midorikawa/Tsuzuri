@@ -6,7 +6,7 @@
 | 分類 | 実行速度（`Map`・`Set` の探索で、チャンク記述子をたどる依存した読み出しをなくす。既定案では `SINGLE_LIMIT` 以下のマップの探索を 1 段にする） |
 | 優先度 | P2 |
 | 規模 | M（Phase 1 の計測と、表現を変えない外側の探索の分岐の除去は S。Phase 2 の表現の変更は M） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR38](_completed/PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md), [PR45](_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) |
+| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR38](_completed/PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md), [PR45](_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM21](_completed/PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
