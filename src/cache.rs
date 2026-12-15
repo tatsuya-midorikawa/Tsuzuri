@@ -230,12 +230,140 @@ fn hash_file_metadata(
     Some(())
 }
 
-/// Stat-based identity signature of `(invoked, real)` and whether either file is within `RACY_NS`.
+/// Apple's xcrun shims live directly under `/usr/bin` on macOS (e.g. `/usr/bin/clang`,
+/// `/usr/bin/dsymutil`). They are native Mach-O binaries that dispatch to the active developer
+/// directory / toolchain, so their `stat` alone does not identify the underlying tool (GA17).
+fn is_xcrun_shim_path(path: &Path) -> bool {
+    path.parent() == Some(Path::new("/usr/bin")) && path.file_name().is_some()
+}
+
+fn is_xcrun_shim(path: &Path) -> bool {
+    cfg!(target_os = "macos") && is_xcrun_shim_path(path)
+}
+
+/// Inputs that choose which tool an Apple xcrun shim dispatches to (GA17).
+struct XcrunSelection {
+    xcode_select_link: Option<PathBuf>,
+    developer_dir: Option<std::ffi::OsString>,
+    toolchains: Option<std::ffi::OsString>,
+    sdkroot: Option<std::ffi::OsString>,
+    toolchain_dirs: Vec<PathBuf>,
+}
+
+impl XcrunSelection {
+    fn current() -> Self {
+        let toolchains = std::env::var_os("TOOLCHAINS");
+        let mut toolchain_dirs = Vec::new();
+        if toolchains.is_some() {
+            toolchain_dirs.push(PathBuf::from("/Library/Developer/Toolchains"));
+            if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+                toolchain_dirs.push(PathBuf::from(home).join("Library/Developer/Toolchains"));
+            }
+        }
+        Self {
+            xcode_select_link: fs::read_link("/var/db/xcode_select_link").ok(),
+            developer_dir: std::env::var_os("DEVELOPER_DIR"),
+            toolchains,
+            sdkroot: std::env::var_os("SDKROOT"),
+            toolchain_dirs,
+        }
+    }
+}
+
+fn trim_trailing_newlines(mut bytes: &[u8]) -> &[u8] {
+    while let Some(&last) = bytes.last() {
+        if last == b'\n' || last == b'\r' {
+            bytes = &bytes[..bytes.len() - 1];
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    if bytes.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(PathBuf::from)
+    }
+}
+
+fn xcrun_find(shim_real: &Path, invoked: &Path) -> Option<PathBuf> {
+    let tool_name = invoked.file_name().or_else(|| shim_real.file_name())?;
+    let xcrun = shim_real
+        .parent()
+        .map(|dir| dir.join("xcrun"))
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/xcrun"));
+    let output = std::process::Command::new(&xcrun)
+        .arg("--find")
+        .arg(tool_name)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let target = path_from_bytes(trim_trailing_newlines(&output.stdout))?;
+    if real_path(&target).ok().as_deref() == Some(shim_real) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Stat signature of the real tool that an xcrun shim resolves to (both symlink and resolved target
+/// when symlinked), and whether any stat'd path is within `RACY_NS`.
+fn xcrun_target_signature(target: &Path) -> Option<(String, bool)> {
+    let link_meta = fs::symlink_metadata(target).ok()?;
+    let is_symlink = link_meta.file_type().is_symlink();
+    if !is_symlink && !link_meta.is_file() {
+        return None;
+    }
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let mut newest = metadata_newest_ns(&link_meta)?;
+    let mut hash = Sha256::new();
+    hash.field("xcrun-target-symlink", &[u8::from(is_symlink)]);
+    hash_file_metadata(&mut hash, "xcrun-target", target, &link_meta)?;
+    if is_symlink {
+        let real = real_path(target).ok()?;
+        let real_meta = fs::metadata(&real).ok()?;
+        if !real_meta.is_file() {
+            return None;
+        }
+        hash_file_metadata(&mut hash, "xcrun-target-real", &real, &real_meta)?;
+        newest = newest.max(metadata_newest_ns(&real_meta)?);
+    }
+    let racy = now_ns < newest.saturating_add(crate::bundle_identity::RACY_NS);
+    Some((hash.hex(), racy))
+}
+
+/// Stat-based identity signature of `(invoked, real)` and whether any stat'd path is within `RACY_NS`.
 fn tool_memo_signature(
     kind: &str,
     invoked: &Path,
     real: &Path,
     cpu_native: bool,
+) -> Option<(String, bool)> {
+    let xcrun = (kind == "tool" && is_xcrun_shim(real)).then(XcrunSelection::current);
+    tool_memo_signature_with_xcrun(kind, invoked, real, cpu_native, xcrun.as_ref())
+}
+
+fn tool_memo_signature_with_xcrun(
+    kind: &str,
+    invoked: &Path,
+    real: &Path,
+    cpu_native: bool,
+    xcrun: Option<&XcrunSelection>,
 ) -> Option<(String, bool)> {
     let inv_meta = fs::symlink_metadata(invoked).ok()?;
     let real_meta = fs::metadata(real).ok()?;
@@ -243,14 +371,71 @@ fn tool_memo_signature(
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_nanos();
-    let newest = metadata_newest_ns(&inv_meta)?.max(metadata_newest_ns(&real_meta)?);
-    let racy = now_ns < newest.saturating_add(crate::bundle_identity::RACY_NS);
+    let mut newest = metadata_newest_ns(&inv_meta)?.max(metadata_newest_ns(&real_meta)?);
     let mut hash = Sha256::new();
     hash.field("format", &TOOL_MEMO_FORMAT.to_le_bytes());
     hash.field("kind", kind.as_bytes());
     hash.field("cpu-native", &[u8::from(cpu_native)]);
     hash_file_metadata(&mut hash, "invoked", invoked, &inv_meta)?;
     hash_file_metadata(&mut hash, "real", real, &real_meta)?;
+    if let Some(selection) = xcrun {
+        match &selection.xcode_select_link {
+            Some(target) => {
+                hash.field("xcrun-select-link", &[1]);
+                hash.field("xcrun-select-target", target.as_os_str().as_encoded_bytes());
+            }
+            None => hash.field("xcrun-select-link", &[0]),
+        }
+        for (name, value) in [
+            ("DEVELOPER_DIR", selection.developer_dir.as_deref()),
+            ("TOOLCHAINS", selection.toolchains.as_deref()),
+            ("SDKROOT", selection.sdkroot.as_deref()),
+        ] {
+            match value {
+                Some(bytes) => {
+                    hash.field("xcrun-env-set", name.as_bytes());
+                    hash.field(name, bytes.as_encoded_bytes());
+                }
+                None => hash.field("xcrun-env-unset", name.as_bytes()),
+            }
+        }
+        if selection.toolchains.is_some() {
+            for dir in &selection.toolchain_dirs {
+                if let Ok(link_meta) = fs::symlink_metadata(dir) {
+                    hash.field("xcrun-toolchain-dir-present", &[1]);
+                    hash_file_metadata(&mut hash, "xcrun-toolchain-dir-link", dir, &link_meta)?;
+                    newest = newest.max(metadata_newest_ns(&link_meta)?);
+                    if link_meta.file_type().is_symlink() {
+                        if let Ok(real_dir) = real_path(dir)
+                            && let Ok(real_dir_meta) = fs::metadata(&real_dir)
+                        {
+                            hash.field("xcrun-toolchain-dir-real-present", &[1]);
+                            hash_file_metadata(
+                                &mut hash,
+                                "xcrun-toolchain-dir-real",
+                                &real_dir,
+                                &real_dir_meta,
+                            )?;
+                            newest = newest.max(metadata_newest_ns(&real_dir_meta)?);
+                        } else {
+                            hash.field("xcrun-toolchain-dir-real-present", &[0]);
+                            hash.field(
+                                "xcrun-toolchain-dir-missing-target",
+                                dir.as_os_str().as_encoded_bytes(),
+                            );
+                        }
+                    }
+                } else {
+                    hash.field("xcrun-toolchain-dir-present", &[0]);
+                    hash.field(
+                        "xcrun-toolchain-dir-absent",
+                        dir.as_os_str().as_encoded_bytes(),
+                    );
+                }
+            }
+        }
+    }
+    let racy = now_ns < newest.saturating_add(crate::bundle_identity::RACY_NS);
     Some((hash.hex(), racy))
 }
 
@@ -379,6 +564,7 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
         && let Some(tools_dir) = open_cache_subdir("tools")
         && let Some((sig, racy)) = tool_memo_signature("tool", &invoked, &path, cpu_native)
     {
+        let xcrun_shim = is_xcrun_shim(&path);
         let memo_name = format!("t-{sig}.json");
         if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 4 * 1024 * 1024)
             && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
@@ -393,40 +579,68 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
         {
             let features_hex = parsed["cpu_features"].as_str().unwrap_or("");
             let diag_hex = parsed["cpu_diagnostics"].as_str().unwrap_or("");
-            let mut verify = Sha256::new();
-            verify.field("p", p_hex.as_bytes());
-            verify.field("b", b_hex.as_bytes());
-            verify.field("o", out_hex.as_bytes());
-            verify.field("e", err_hex.as_bytes());
-            verify.field("cf", features_hex.as_bytes());
-            verify.field("cd", diag_hex.as_bytes());
-            if verify.hex() == sum
-                && let (Some(p), Some(b), Some(o), Some(e)) = (
-                    hex_decode(p_hex),
-                    hex_decode(b_hex),
-                    hex_decode(out_hex),
-                    hex_decode(err_hex),
-                )
-            {
-                let mut fields = vec![
-                    ("tool-path", p),
-                    ("tool-binary", b),
-                    ("tool-version-stdout", o),
-                    ("tool-version-stderr", e),
-                ];
-                let valid = if cpu_native {
-                    if let (Some(cf), Some(cd)) = (hex_decode(features_hex), hex_decode(diag_hex)) {
-                        fields.push(("native-cpu-features", cf));
-                        fields.push(("native-cpu-diagnostics", cd));
-                        true
+            let xcrun_fields = if xcrun_shim {
+                match (
+                    parsed["xcrun_target_path"]
+                        .as_str()
+                        .filter(|value| !value.is_empty()),
+                    parsed["xcrun_target_sig"]
+                        .as_str()
+                        .filter(|value| !value.is_empty()),
+                ) {
+                    (Some(target_path), Some(target_sig)) => Some((target_path, target_sig)),
+                    _ => None,
+                }
+            } else {
+                Some(("", ""))
+            };
+            if let Some((xtp_hex, xts_hex)) = xcrun_fields {
+                let mut verify = Sha256::new();
+                verify.field("p", p_hex.as_bytes());
+                verify.field("b", b_hex.as_bytes());
+                verify.field("o", out_hex.as_bytes());
+                verify.field("e", err_hex.as_bytes());
+                verify.field("cf", features_hex.as_bytes());
+                verify.field("cd", diag_hex.as_bytes());
+                if xcrun_shim {
+                    verify.field("xtp", xtp_hex.as_bytes());
+                    verify.field("xts", xts_hex.as_bytes());
+                }
+                if verify.hex() == sum
+                    && (!xcrun_shim
+                        || hex_decode(xtp_hex)
+                            .and_then(|bytes| path_from_bytes(&bytes))
+                            .and_then(|target| xcrun_target_signature(&target))
+                            .is_some_and(|(current_sig, _)| current_sig == xts_hex))
+                    && let (Some(p), Some(b), Some(o), Some(e)) = (
+                        hex_decode(p_hex),
+                        hex_decode(b_hex),
+                        hex_decode(out_hex),
+                        hex_decode(err_hex),
+                    )
+                {
+                    let mut fields = vec![
+                        ("tool-path", p),
+                        ("tool-binary", b),
+                        ("tool-version-stdout", o),
+                        ("tool-version-stderr", e),
+                    ];
+                    let valid = if cpu_native {
+                        if let (Some(cf), Some(cd)) =
+                            (hex_decode(features_hex), hex_decode(diag_hex))
+                        {
+                            fields.push(("native-cpu-features", cf));
+                            fields.push(("native-cpu-diagnostics", cd));
+                            true
+                        } else {
+                            false
+                        }
                     } else {
-                        false
+                        true
+                    };
+                    if valid {
+                        return Ok(ToolIdentity::new(fields, None));
                     }
-                } else {
-                    true
-                };
-                if valid {
-                    return Ok(ToolIdentity::new(fields, None));
                 }
             }
         }
@@ -434,7 +648,20 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
         if cpu_native {
             query_native_cpu(&invoked, &mut identity)?;
         }
-        if !racy {
+        let xcrun_resolved = if xcrun_shim && !racy {
+            xcrun_find(&path, &invoked)
+                .filter(|target| is_native_binary_file(target))
+                .and_then(|target| {
+                    let (target_sig, target_racy) = xcrun_target_signature(&target)?;
+                    (!target_racy).then_some((
+                        hex_encode(target.as_os_str().as_encoded_bytes()),
+                        target_sig,
+                    ))
+                })
+        } else {
+            None
+        };
+        if !racy && (!xcrun_shim || xcrun_resolved.is_some()) {
             let get = |key: &str| {
                 identity
                     .fields
@@ -457,16 +684,33 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
             sum.field("e", err_hex.as_bytes());
             sum.field("cf", cf_hex.as_bytes());
             sum.field("cd", cd_hex.as_bytes());
-            let record = json!({
-                "format": TOOL_MEMO_FORMAT,
-                "tool_path": p_hex,
-                "tool_binary": b_hex,
-                "version_stdout": out_hex,
-                "version_stderr": err_hex,
-                "cpu_features": cf_hex,
-                "cpu_diagnostics": cd_hex,
-                "checksum": sum.hex(),
-            });
+            let record = if let Some((xtp_hex, xts_hex)) = xcrun_resolved {
+                sum.field("xtp", xtp_hex.as_bytes());
+                sum.field("xts", xts_hex.as_bytes());
+                json!({
+                    "format": TOOL_MEMO_FORMAT,
+                    "tool_path": p_hex,
+                    "tool_binary": b_hex,
+                    "version_stdout": out_hex,
+                    "version_stderr": err_hex,
+                    "cpu_features": cf_hex,
+                    "cpu_diagnostics": cd_hex,
+                    "xcrun_target_path": xtp_hex,
+                    "xcrun_target_sig": xts_hex,
+                    "checksum": sum.hex(),
+                })
+            } else {
+                json!({
+                    "format": TOOL_MEMO_FORMAT,
+                    "tool_path": p_hex,
+                    "tool_binary": b_hex,
+                    "version_stdout": out_hex,
+                    "version_stderr": err_hex,
+                    "cpu_features": cf_hex,
+                    "cpu_diagnostics": cd_hex,
+                    "checksum": sum.hex(),
+                })
+            };
             if let Ok(bytes) = serde_json::to_vec(&record) {
                 write_memo_atomic(&tools_dir, &memo_name, &bytes);
                 evict_tools_dir(&tools_dir);
@@ -610,11 +854,43 @@ fn bundled_identity(path: &Path) -> io::Result<ToolIdentity> {
     ))
 }
 
+fn read_key_env(variable: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(variable)
+}
+
+fn hash_key_environment_with(
+    hash: &mut Sha256,
+    mut read_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) {
+    for &variable in KEY_ENVIRONMENT {
+        let value = read_env(variable);
+        hash.field(
+            variable,
+            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+        );
+    }
+    // `TOOLCHAINS` chooses the Xcode toolchain behind macOS xcrun shims (GA17 D1). Unset and empty
+    // add nothing so existing cache keys on every OS stay identical.
+    if let Some(toolchains) = read_env("TOOLCHAINS").filter(|value| !value.is_empty()) {
+        hash.field("TOOLCHAINS", toolchains.as_encoded_bytes());
+    }
+}
+
 pub(crate) fn runtime_key(
     unit: &str,
     source: &[u8],
     args: &[std::ffi::OsString],
     clang: &ToolIdentity,
+) -> Option<String> {
+    runtime_key_with_env(unit, source, args, clang, read_key_env)
+}
+
+fn runtime_key_with_env(
+    unit: &str,
+    source: &[u8],
+    args: &[std::ffi::OsString],
+    clang: &ToolIdentity,
+    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Option<String> {
     let mut hash = Sha256::new();
     hash.field("format", &RUNTIME_FORMAT.to_le_bytes());
@@ -626,13 +902,7 @@ pub(crate) fn runtime_key(
     for arg in args {
         hash.field("arg", arg.as_encoded_bytes());
     }
-    for &variable in KEY_ENVIRONMENT {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_key_environment_with(&mut hash, var_os);
     if !clang.hash_into(&mut hash) {
         return None;
     }
@@ -651,6 +921,15 @@ pub(crate) fn unit_key_prefix(
     clang: &ToolIdentity,
     profile: Option<(&str, &[u8])>,
 ) -> Option<[u8; 32]> {
+    unit_key_prefix_with_env(args, clang, profile, read_key_env)
+}
+
+fn unit_key_prefix_with_env(
+    args: &[std::ffi::OsString],
+    clang: &ToolIdentity,
+    profile: Option<(&str, &[u8])>,
+    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
     hash.field("format", &UNIT_FORMAT.to_le_bytes());
     hash.field("kind", b"codegen-unit");
@@ -665,13 +944,7 @@ pub(crate) fn unit_key_prefix(
     if let Some((tag, bytes)) = profile {
         hash.field(tag, bytes);
     }
-    for &variable in KEY_ENVIRONMENT {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_key_environment_with(&mut hash, var_os);
     if !clang.hash_into(&mut hash) {
         return None;
     }
@@ -716,6 +989,27 @@ pub(crate) fn runner_build_key(
     clang: &ToolIdentity,
     wasm_ld: Option<&ToolIdentity>,
 ) -> Option<String> {
+    runner_build_key_with_env(
+        action,
+        ir,
+        options_summary,
+        links,
+        clang,
+        wasm_ld,
+        read_key_env,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runner_build_key_with_env(
+    action: &str,
+    ir: &str,
+    options_summary: &str,
+    links: &crate::driver::LinkInputs,
+    clang: &ToolIdentity,
+    wasm_ld: Option<&ToolIdentity>,
+    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<String> {
     let digest = compiler_digest().ok()?;
     let mut hash = Sha256::new();
     hash.field("format", &FORMAT.to_le_bytes());
@@ -731,13 +1025,7 @@ pub(crate) fn runner_build_key(
         hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
         hash.field("link-digest", &file_digest(link_path).ok()?);
     }
-    for &variable in KEY_ENVIRONMENT {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_key_environment_with(&mut hash, var_os);
     if let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
         .filter(|value| !value.is_empty() && value != "default")
     {
@@ -1006,6 +1294,35 @@ pub(crate) fn build_key_chunks(
     bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
     windows_resources: Option<&[u8]>,
 ) -> io::Result<String> {
+    build_key_chunks_with_env(
+        project,
+        options,
+        action,
+        ir_chunks,
+        output,
+        links,
+        clang,
+        profile,
+        bolt,
+        windows_resources,
+        read_key_env,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_key_chunks_with_env(
+    project: &crate::driver::Project,
+    options: crate::driver::BuildOptions,
+    action: &str,
+    ir_chunks: &[&str],
+    output: &Path,
+    links: &crate::driver::LinkInputs,
+    clang: Option<&ToolIdentity>,
+    profile: Option<(&str, &[u8])>,
+    bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
+    windows_resources: Option<&[u8]>,
+    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<String> {
     use crate::driver::{Emit, Target};
     let mut hash = Sha256::new();
     hash.field("format", &FORMAT.to_le_bytes());
@@ -1050,13 +1367,7 @@ pub(crate) fn build_key_chunks(
             format!("{:?}:{:?}", source.origin, source.package).as_bytes(),
         );
     }
-    for &variable in KEY_ENVIRONMENT {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_key_environment_with(&mut hash, var_os);
     // The linker that `TSUZURI_LINKER` asks for changes a native executable or shared library. Unset and `default`
     // add nothing, so their keys are the ones that were made before the variable existed.
     if options.target == Target::Native
@@ -1731,6 +2042,31 @@ pub(crate) fn input_build_key(
     clang: Option<&ToolIdentity>,
     windows_resources: Option<&[u8]>,
 ) -> io::Result<String> {
+    input_build_key_with_env(
+        project,
+        options,
+        frontend,
+        action,
+        output,
+        links,
+        clang,
+        windows_resources,
+        read_key_env,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn input_build_key_with_env(
+    project: &crate::driver::Project,
+    options: crate::driver::BuildOptions,
+    frontend: InputFrontendSettings,
+    action: &str,
+    output: &Path,
+    links: &crate::driver::LinkInputs,
+    clang: Option<&ToolIdentity>,
+    windows_resources: Option<&[u8]>,
+    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<String> {
     use crate::driver::{Emit, Target};
     let mut hash = Sha256::new();
     hash.field("input-format", &INPUT_MEMO_FORMAT.to_le_bytes());
@@ -1785,13 +2121,7 @@ pub(crate) fn input_build_key(
             .as_bytes(),
         );
     }
-    for &variable in KEY_ENVIRONMENT {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_key_environment_with(&mut hash, var_os);
     if options.target == Target::Native
         && matches!(options.emit, Emit::Executable | Emit::Shared)
         && let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
@@ -3214,5 +3544,381 @@ mod tests {
         );
         assert_ne!(gen_a, gen_b);
         assert_ne!(gen_a, use_a);
+    }
+
+    #[test]
+    fn xcrun_shim_memo_signature_tracks_selection_and_leaves_non_shims_unchanged() {
+        assert!(is_xcrun_shim_path(Path::new("/usr/bin/clang")));
+        assert!(is_xcrun_shim_path(Path::new("/usr/bin/dsymutil")));
+        assert!(!is_xcrun_shim_path(Path::new("/usr/local/bin/clang")));
+        assert!(!is_xcrun_shim_path(Path::new("/opt/homebrew/bin/clang")));
+        assert!(!is_xcrun_shim_path(Path::new("/usr/bin/sub/clang")));
+        assert_eq!(
+            is_xcrun_shim(Path::new("/usr/bin/clang")),
+            cfg!(target_os = "macos")
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-ga17-sig-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let binary = root.join("clang");
+        fs::write(&binary, b"\xcf\xfa\xed\xfehello").unwrap();
+
+        // Non-shim signature is identical to the pre-GA17 layout (no xcrun fields added).
+        let (non_shim_sig, _) =
+            tool_memo_signature_with_xcrun("tool", &binary, &binary, false, None).unwrap();
+        let inv_meta = fs::symlink_metadata(&binary).unwrap();
+        let real_meta = fs::metadata(&binary).unwrap();
+        let mut expected = Sha256::new();
+        expected.field("format", &TOOL_MEMO_FORMAT.to_le_bytes());
+        expected.field("kind", b"tool");
+        expected.field("cpu-native", &[0]);
+        hash_file_metadata(&mut expected, "invoked", &binary, &inv_meta).unwrap();
+        hash_file_metadata(&mut expected, "real", &binary, &real_meta).unwrap();
+        assert_eq!(non_shim_sig, expected.hex());
+        // Direct call on a non-`/usr/bin/*` path matches `xcrun: None` on every OS.
+        let (direct_sig, _) = tool_memo_signature("tool", &binary, &binary, false).unwrap();
+        assert_eq!(direct_sig, non_shim_sig);
+
+        let base = XcrunSelection {
+            xcode_select_link: Some(PathBuf::from("/Library/Developer/CommandLineTools")),
+            developer_dir: None,
+            toolchains: None,
+            sdkroot: None,
+            toolchain_dirs: Vec::new(),
+        };
+        let sig_of = |sel: &XcrunSelection| {
+            tool_memo_signature_with_xcrun("tool", &binary, &binary, false, Some(sel))
+                .unwrap()
+                .0
+        };
+        let base_sig = sig_of(&base);
+        assert_ne!(base_sig, non_shim_sig);
+
+        // Changing `/var/db/xcode_select_link` target (or removing it) changes the signature.
+        let no_link = XcrunSelection {
+            xcode_select_link: None,
+            ..XcrunSelection {
+                xcode_select_link: base.xcode_select_link.clone(),
+                developer_dir: None,
+                toolchains: None,
+                sdkroot: None,
+                toolchain_dirs: Vec::new(),
+            }
+        };
+        let xcode_link = XcrunSelection {
+            xcode_select_link: Some(PathBuf::from("/Applications/Xcode.app/Contents/Developer")),
+            developer_dir: None,
+            toolchains: None,
+            sdkroot: None,
+            toolchain_dirs: Vec::new(),
+        };
+        assert_ne!(base_sig, sig_of(&no_link));
+        assert_ne!(base_sig, sig_of(&xcode_link));
+        assert_ne!(sig_of(&no_link), sig_of(&xcode_link));
+
+        // Unset vs empty vs distinct non-empty values for DEVELOPER_DIR, TOOLCHAINS, SDKROOT.
+        let dev_empty = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: Some(std::ffi::OsString::new()),
+            toolchains: None,
+            sdkroot: None,
+            toolchain_dirs: Vec::new(),
+        };
+        let dev_a = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: Some("/dev/a".into()),
+            toolchains: None,
+            sdkroot: None,
+            toolchain_dirs: Vec::new(),
+        };
+        let dev_b = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: Some("/dev/b".into()),
+            toolchains: None,
+            sdkroot: None,
+            toolchain_dirs: Vec::new(),
+        };
+        assert_ne!(base_sig, sig_of(&dev_empty));
+        assert_ne!(sig_of(&dev_empty), sig_of(&dev_a));
+        assert_ne!(sig_of(&dev_a), sig_of(&dev_b));
+
+        let sdk_empty = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: None,
+            toolchains: None,
+            sdkroot: Some(std::ffi::OsString::new()),
+            toolchain_dirs: Vec::new(),
+        };
+        let sdk_a = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: None,
+            toolchains: None,
+            sdkroot: Some("/sdk/a".into()),
+            toolchain_dirs: Vec::new(),
+        };
+        assert_ne!(base_sig, sig_of(&sdk_empty));
+        assert_ne!(sig_of(&sdk_empty), sig_of(&sdk_a));
+
+        let tc_dir = root.join("Toolchains");
+        let tc_empty = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: None,
+            toolchains: Some(std::ffi::OsString::new()),
+            sdkroot: None,
+            toolchain_dirs: vec![tc_dir.clone()],
+        };
+        let tc_absent = XcrunSelection {
+            xcode_select_link: base.xcode_select_link.clone(),
+            developer_dir: None,
+            toolchains: Some("com.example.tc".into()),
+            sdkroot: None,
+            toolchain_dirs: vec![tc_dir.clone()],
+        };
+        let sig_tc_absent = sig_of(&tc_absent);
+        assert_ne!(base_sig, sig_of(&tc_empty));
+        assert_ne!(sig_of(&tc_empty), sig_tc_absent);
+        // Creating the toolchain directory changes the signature when TOOLCHAINS is set.
+        fs::create_dir_all(&tc_dir).unwrap();
+        let sig_tc_created = sig_of(&tc_absent);
+        assert_ne!(sig_tc_absent, sig_tc_created);
+
+        // `xcrun_target_signature` detects target replacement and symlink retargeting.
+        let target_a = root.join("real-clang-a");
+        let target_b = root.join("real-clang-b");
+        fs::write(&target_a, b"\xcf\xfa\xed\xfe-a").unwrap();
+        fs::write(&target_b, b"\xcf\xfa\xed\xfe-bb").unwrap();
+        let (target_sig_a, _) = xcrun_target_signature(&target_a).unwrap();
+        let (target_sig_b, _) = xcrun_target_signature(&target_b).unwrap();
+        assert_ne!(target_sig_a, target_sig_b);
+        assert!(xcrun_target_signature(&root.join("missing")).is_none());
+        #[cfg(unix)]
+        {
+            let link = root.join("clang-link");
+            std::os::unix::fs::symlink(&target_a, &link).unwrap();
+            let (link_sig_a, _) = xcrun_target_signature(&link).unwrap();
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&target_b, &link).unwrap();
+            let (link_sig_b, _) = xcrun_target_signature(&link).unwrap();
+            assert_ne!(link_sig_a, link_sig_b);
+        }
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn toolchains_env_changes_all_five_cache_keys_only_when_non_empty() {
+        use crate::check::ModuleOrigin;
+        use crate::driver::{BuildOptions, Emit, Project, SourceFile};
+        use std::ffi::OsString;
+
+        // Verify unset and empty TOOLCHAINS produce the exact same hash as KEY_ENVIRONMENT alone.
+        let mut legacy = Sha256::new();
+        for &variable in KEY_ENVIRONMENT {
+            legacy.field(variable, &[]);
+        }
+        let legacy_hex = legacy.hex();
+        let mut unset_env = Sha256::new();
+        hash_key_environment_with(&mut unset_env, |_| None);
+        let mut empty_env = Sha256::new();
+        hash_key_environment_with(&mut empty_env, |name| {
+            (name == "TOOLCHAINS").then(OsString::new)
+        });
+        assert_eq!(unset_env.hex(), legacy_hex);
+        assert_eq!(empty_env.hex(), legacy_hex);
+
+        let clang = ToolIdentity::new(vec![("tool-path", b"/usr/bin/clang".to_vec())], None);
+        let args = [OsString::from("-O2")];
+        let links = crate::driver::LinkInputs::default();
+        let project = Project {
+            sources: vec![SourceFile {
+                path: PathBuf::from("Main.tz"),
+                relative_path: PathBuf::from("Main.tz"),
+                name: "Main".into(),
+                text: "42\n".into(),
+                origin: ModuleOrigin::User,
+                package: None,
+                namespace: String::new(),
+                edition: crate::syntax::Edition::LATEST,
+            }],
+            manifests: Vec::new(),
+            root: 0,
+            root_package: None,
+            wasm: Default::default(),
+            native: Default::default(),
+            capabilities: None,
+            windows: Default::default(),
+            macos: Default::default(),
+        };
+        let options = BuildOptions {
+            emit: Emit::Object,
+            ..BuildOptions::default()
+        };
+        let frontend = InputFrontendSettings {
+            contract_mode: crate::check::contracts::ContractMode::Check,
+            warn_implicit_copy: false,
+            warn_untrusted_extern: false,
+            warn_unwrap: false,
+            is_script: false,
+        };
+        let out = Path::new("app.o");
+
+        let env_unset = |_: &str| None;
+        let env_empty = |name: &str| (name == "TOOLCHAINS").then(OsString::new);
+        let env_a = |name: &str| (name == "TOOLCHAINS").then(|| OsString::from("com.example.a"));
+        let env_b = |name: &str| (name == "TOOLCHAINS").then(|| OsString::from("com.example.b"));
+
+        // 1. runtime_key
+        let rt_unset = runtime_key_with_env("numeric", b"src", &args, &clang, env_unset).unwrap();
+        let rt_empty = runtime_key_with_env("numeric", b"src", &args, &clang, env_empty).unwrap();
+        let rt_a = runtime_key_with_env("numeric", b"src", &args, &clang, env_a).unwrap();
+        let rt_b = runtime_key_with_env("numeric", b"src", &args, &clang, env_b).unwrap();
+        assert_eq!(rt_unset, rt_empty);
+        assert_ne!(rt_unset, rt_a);
+        assert_ne!(rt_a, rt_b);
+
+        // 2. unit_key_prefix
+        let unit_unset = unit_key_prefix_with_env(&args, &clang, None, env_unset).unwrap();
+        let unit_empty = unit_key_prefix_with_env(&args, &clang, None, env_empty).unwrap();
+        let unit_a = unit_key_prefix_with_env(&args, &clang, None, env_a).unwrap();
+        let unit_b = unit_key_prefix_with_env(&args, &clang, None, env_b).unwrap();
+        assert_eq!(unit_unset, unit_empty);
+        assert_ne!(unit_unset, unit_a);
+        assert_ne!(unit_a, unit_b);
+
+        // 3. runner_build_key
+        let run_unset =
+            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_unset)
+                .unwrap();
+        let run_empty =
+            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_empty)
+                .unwrap();
+        let run_a =
+            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_a).unwrap();
+        let run_b =
+            runner_build_key_with_env("test", "; ir", "opts", &links, &clang, None, env_b).unwrap();
+        assert_eq!(run_unset, run_empty);
+        assert_ne!(run_unset, run_a);
+        assert_ne!(run_a, run_b);
+
+        // 4. build_key_chunks
+        let bld_unset = build_key_chunks_with_env(
+            &project,
+            options,
+            "build",
+            &["; ir"],
+            out,
+            &links,
+            Some(&clang),
+            None,
+            None,
+            None,
+            env_unset,
+        )
+        .unwrap();
+        let bld_empty = build_key_chunks_with_env(
+            &project,
+            options,
+            "build",
+            &["; ir"],
+            out,
+            &links,
+            Some(&clang),
+            None,
+            None,
+            None,
+            env_empty,
+        )
+        .unwrap();
+        let bld_a = build_key_chunks_with_env(
+            &project,
+            options,
+            "build",
+            &["; ir"],
+            out,
+            &links,
+            Some(&clang),
+            None,
+            None,
+            None,
+            env_a,
+        )
+        .unwrap();
+        let bld_b = build_key_chunks_with_env(
+            &project,
+            options,
+            "build",
+            &["; ir"],
+            out,
+            &links,
+            Some(&clang),
+            None,
+            None,
+            None,
+            env_b,
+        )
+        .unwrap();
+        assert_eq!(bld_unset, bld_empty);
+        assert_ne!(bld_unset, bld_a);
+        assert_ne!(bld_a, bld_b);
+
+        // 5. input_build_key
+        let inp_unset = input_build_key_with_env(
+            &project,
+            options,
+            frontend,
+            "build",
+            out,
+            &links,
+            Some(&clang),
+            None,
+            env_unset,
+        )
+        .unwrap();
+        let inp_empty = input_build_key_with_env(
+            &project,
+            options,
+            frontend,
+            "build",
+            out,
+            &links,
+            Some(&clang),
+            None,
+            env_empty,
+        )
+        .unwrap();
+        let inp_a = input_build_key_with_env(
+            &project,
+            options,
+            frontend,
+            "build",
+            out,
+            &links,
+            Some(&clang),
+            None,
+            env_a,
+        )
+        .unwrap();
+        let inp_b = input_build_key_with_env(
+            &project,
+            options,
+            frontend,
+            "build",
+            out,
+            &links,
+            Some(&clang),
+            None,
+            env_b,
+        )
+        .unwrap();
+        assert_eq!(inp_unset, inp_empty);
+        assert_ne!(inp_unset, inp_a);
+        assert_ne!(inp_a, inp_b);
     }
 }

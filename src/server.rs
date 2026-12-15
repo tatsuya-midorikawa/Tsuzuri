@@ -2855,11 +2855,7 @@ mod tests {
         assert_eq!(
             dynamic,
             [
-                // The loops over `KEY_ENVIRONMENT` and the range-flags variable in `cache.rs`.
-                ("cache.rs", "var_os(", "variable"),
-                ("cache.rs", "var_os(", "variable"),
-                ("cache.rs", "var_os(", "variable"),
-                ("cache.rs", "var_os(", "variable"),
+                // The loop over `KEY_ENVIRONMENT` (`hash_key_environment_with`) and the range-flags variable in `cache.rs`.
                 ("cache.rs", "var_os(", "variable"),
                 ("cache.rs", "var_os(", "variable"),
                 ("driver.rs", "var_os(", "variable"),
