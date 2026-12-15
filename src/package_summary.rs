@@ -1987,8 +1987,8 @@ impl StdSummary {
             }
         };
         if saw_gpu_trigger {
-            for func in ["request_on", "init_on", "map_on", "map2_on", "reduce_on"] {
-                keep_named("Gpu", func);
+            for form in crate::gpu_devices::DEVICE_FORMS {
+                keep_named("Gpu", form.target);
             }
         }
         if saw_opt_index {

@@ -9,9 +9,9 @@ use super::*;
 /// needs a named type to be defined before the functions that use it.
 const KERNEL: &str = "{ i32, i32, i32, ptr, i32, ptr, i32, i32 }";
 const TABLE: &str = "@tz.gpu.kernels = private constant";
-/// The backend tag of the most recent device call (F09 Phase 3): `Gpu.__select` writes it and
-/// `Gpu.__last` reads it. Accesses are atomic, so concurrent calls never race on it; their order is
-/// unspecified.
+/// The backend tag of the most recent device call (F09 Phase 3, NC13): `Gpu.__select` and
+/// `Gpu.__select_op` write it and `Gpu.__last` reads it. Accesses are atomic, so concurrent calls
+/// never race on it; their order is unspecified.
 const LAST: &str = "@tz.gpu.last = internal global i32 0, align 4";
 /// What makes the driver add the Vulkan runtime to the GPU runtime: the program names `Gpu.Vulkan`
 /// or `Gpu.Auto` (F09 Phase 3).
@@ -37,9 +37,11 @@ const SURFACE_RESIZE_DECLARATION: &str = "declare i32 @tsuzuri_gpu_surface_resiz
 const SURFACE_PRESENT_DECLARATION: &str = "declare i32 @tsuzuri_gpu_surface_present(i64, ptr, i64)";
 const SURFACE_RELEASE_DECLARATION: &str = "declare void @tsuzuri_gpu_surface_release(i64)";
 
-/// Defines `Gpu.__open`, `Gpu.__features`, `Gpu.__run`, `Gpu.__select`, and `Gpu.__last` (F09
-/// Phases 2 and 3). The runtime functions are declared plainly for every target;
-/// `with_wasm_gpu_host` and the driver decide who defines them.
+/// Defines `Gpu.__open`, `Gpu.__features`, `Gpu.__run`, `Gpu.__select`, `Gpu.__select_op`,
+/// `Gpu.__run_map2`, `Gpu.__run_reduce`, `Gpu.__run_matmul`, `Gpu.__last`, and the surface
+/// builtins (`Gpu.__surface`, `Gpu.__resize`, `Gpu.__present`, `Gpu.__surface_release`) (F09
+/// Phases 2 and 3, NC13 Phase 4, M12 Phase 2). The runtime functions are declared plainly for
+/// every target; `with_wasm_gpu_host` and the driver decide who defines them.
 pub(super) fn emit(
     instance: &BuiltinInstance,
     module: &CheckedModule,

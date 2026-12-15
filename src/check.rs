@@ -2633,8 +2633,8 @@ pub enum Builtin {
     GpuRunReduce,
     /// `Gpu.__run_matmul :: i32 -> i64 -> i64 -> i64 -> i64 -> ref ['a] -> ref ['a] -> ['a]` (NC13 Phase 4).
     GpuRunMatmul,
-    /// `Gpu.__last :: i32`, called as `Gpu.__last()`: the backend tag that `Gpu.__select` chose
-    /// for the most recent device call (0 before any) (F09 Phase 3).
+    /// `Gpu.__last :: i32`, called as `Gpu.__last()`: the backend tag that `Gpu.__select` or
+    /// `Gpu.__select_op` chose for the most recent device call (0 before any) (F09 Phase 3, NC13).
     GpuLast,
     /// `Gpu.__surface :: i32 -> i64 -> i64 -> ref ObjC.Object -> i64` makes a surface of the device of a backend tag
     /// (1 WebGpu, 2 Vulkan) on a CAMetalLayer, `width` x `height` pixels: its number (1 or more), or 0 when it is

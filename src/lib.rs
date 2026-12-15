@@ -1627,6 +1627,7 @@ fn run_std_reduced(
     };
     match accepted {
         Some(outcome) => {
+            timings::finish("std-summary-reduced", timings::start());
             for lookup in lookups {
                 cache.commit(lookup);
             }

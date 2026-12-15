@@ -6,11 +6,11 @@
 | 分類 | 実行速度（退行の修正）・ビルドの再現性（同じソースから、std 要約のキャッシュの有無で別の成果物ができる） |
 | 優先度 | P0（PB36 の後のリリース（`vsc-v2026.12.13` 以降の VSIX）に入っている退行。`Gpu.matmul`・`Gpu.matmul_relaxed` が、文書化された GPU の経路ではなく CPU 参照で動く） |
 | 規模 | M（修正は保持リストへの 1 語と `src/gpu_devices.rs` との表の共有で小さい。縮小解析を受け入れたことを示す段、ビルド同値テストの補助とフィクスチャ、`src/` 全体の合成参照の監査（停止条件 S2 で修正が増えうる）、`run-gpu-ops.mjs`・`gpu_ops.mjs`・`frontend_cache.mjs` の変更、Vulkan のある機械での再計測を含む） |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PB36](_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md) |
-| 後続 | [PR51](PR51-gpu-matmul-register-blocked-tiles.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [NC13](../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md)（`Gpu.matmul`・`matmul_relaxed` のデバイスの経路と `benchmarks/run-gpu-ops.mjs`）, [F09](../_features/_completed/F09-gpu-float-runtime.md)（`*_on` への付け替えと `Gpu.Auto`） |
-| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PB36](PB36-cli-frozen-stdlib-summary-and-body-skipping.md) |
+| 後続 | [PR51](../PR51-gpu-matmul-register-blocked-tiles.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [NC13](../../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md)（`Gpu.matmul`・`matmul_relaxed` のデバイスの経路と `benchmarks/run-gpu-ops.mjs`）, [F09](../../_features/_completed/F09-gpu-float-runtime.md)（`*_on` への付け替えと `Gpu.Auto`） |
+| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（文書化された挙動に戻し、コールドビルドと一致させる。PB36 が約束した「縮小解析と全量解析で生成 IR が 1 バイトも変わらない」の回復で、言語の意味・公開 ABI・内部表現を変えない。ウォームキャッシュのビルドの出力が変わる判断を D6 に記録する） |
 | 改善する劣位 | std 要約（PB36、`<cache>/frontend/std-*.tzs`）を使うウォームキャッシュのビルドでは、`Gpu.matmul`・`Gpu.matmul_relaxed` の呼び出しが `matmul_on` へ付け替えられず、どのデバイスでも CPU 参照（単一スレッド）で動く。1024² `f32` の `matmul_relaxed` は 81.92 ms【公開値】で、同じプログラムを `--no-cache` でビルドすると Vulkan で 7.3〜12.1 ms【実測。高負荷下】、PB36 以前の公開値は 7.65〜9.00 ms。CPU 並列の `Linalg` `f32`（10.62 ms）にも劣る。同じソースからウォームでは 120,824 B、`--no-cache` では 138,312 B の別の実行ファイルができる（ビルドの再現性の欠陥） |
@@ -287,33 +287,33 @@ stat -f %z $S/warm $S/nocache                                         # 起票�
 
 ## 受け入れ条件
 
-- [ ] `src/package_summary.rs` の Gpu の保持が `matmul_on` を含む。保持は `src/gpu_devices.rs` の 1 つの表から作られ、`retarget_calls`・`instances` も同じ表を使う。
-- [ ] 公開の名前があるのに付け替え先が見つからない場合を、`debug_assert!` が検出する。
-- [ ] 表と `std/Gpu.tz` の `private def *_on`・公開の名前の一致を確かめる単体テストがあり、通る。
-- [ ] GPU のフィクスチャのビルド同値テストが CI の Rust のテスト（`suite_tooling`）にある。修正の前（手順 1 で段だけを足した状態）で落ち、修正後に通る。
+- [x] `src/package_summary.rs` の Gpu の保持が `matmul_on` を含む。保持は `src/gpu_devices.rs` の 1 つの表から作られ、`retarget_calls`・`instances` も同じ表を使う。
+- [x] 公開の名前があるのに付け替え先が見つからない場合を、`debug_assert!` が検出する。
+- [x] 表と `std/Gpu.tz` の `private def *_on`・公開の名前の一致を確かめる単体テストがあり、通る。
+- [x] GPU のフィクスチャのビルド同値テストが CI の Rust のテスト（`suite_tooling`）にある。修正の前（手順 1 で段だけを足した状態）で落ち、修正後に通る。
   - wasm32 `--wasm-feature webgpu` の `-O0`・`-O3` で、3 通りの `.wasm` がバイト単位で一致し、`tsuzuri_gpu.run_matmul` を import する。
   - native `-O0` の 3 通りが一致する（または、記録した理由により、spy clang の IR が一致する）。
   - ウォーム（`check` で要約だけを作ったキャッシュでの最初のビルド）の報告に `std-summary-plan` と `std-summary-reduced` があり、`std-summary-record` がない。
-- [ ] `TSUZURI_TIME_PASSES` の段 `std-summary-reduced`（名前は例）が、縮小解析を受け入れた実行にだけ出る。
-- [ ] PB36 の `check`・KG の同値テストの一覧に GPU のフィクスチャがある。
-- [ ] 監査の表（参照の箇所、利用者のソースに名前がなくても参照されるか、見つからないときの振る舞い、保持の手段、テスト）をこのチケットの「実装と検証」に記録した。漏れがあれば直し、フィクスチャを足した。
-- [ ] `pb36_std_summary_preserves_list_postfix_optional_index` の比較が、要約を通る成果物で行われる。
-- [ ] `benchmarks/run-gpu-ops.mjs` が Vulkan の行で `Gpu.last_backend ()` を確かめ、PX05 の条件（std 要約とランタイムは温め、プロジェクトはコールド）でビルドして `std-summary-reduced` を確かめる。`tests/gpu_ops.mjs` がウォームのキャッシュで走る。
-- [ ] `std/Gpu.tz` の `last_backend` の doc コメントが `Gpu.map2`・`Gpu.reduce`・`Gpu.matmul`（と各 `_relaxed`）を含む。`std/Gpu.tz:224-226`・`src/check.rs:2636-2637`・`src/llvm_gpu.rs:12-13`・`:40` のコメントが、`Gpu.__select_op` と NC13 の組み込みを含む今の実装と一致する。`tsuzuri test --doc std -O0` が通る。
-- [ ] 専用機で、要約のあるキャッシュでのビルドの `gpu-matmul-f32-512`・`gpu-matmul-f32-1024` の before／after を `target/perf/PR49-before`・`target/perf/PR49-after` に保存した。`node benchmarks/metrics.mjs report target/perf/PR49-after --baseline target/perf/PR49-before` の表を完了報告に添えた。after の 1024² が CPU 参照の時間ではなく、PB36 以前の公開値（7.65〜9.00 ms）と同じ桁である。
-- [ ] GPU のフィクスチャの `check` の `total_ms` の中央値（std 要約のあるキャッシュ、修正の前後で各 9 回）を「実装と検証」に記録した（速度の閾値にはしない）。
-- [ ] `docs/architecture/03-frontend-and-types.md:94` を「ドキュメント」の節の 3 点で更新した。`docs/architecture.md` の再生成と `node scripts/gen-docs.mjs --check` は、統合したブランチで PW01 の締めくくりが行う。
-- [ ] 計測の値と条件を「実装と検証」の節に書いた。親 PW01 の締めくくりのコミットが、`benchmarks/results.md:340` の注記を外し、`docs/benchmarks.md` の GPU の項を更新できる形になっている。
-- [ ] PR の説明に、互換性の注記（D6 の 3 点）を書いた。`vsc/CHANGELOG.md` は変えず、3 点を完了の記録に書いた。
-- [ ] 独立したレビュアーのレビュー（保持の表と付け替えの共有、`debug_assert!`、ビルド同値テストのウォームが縮小解析を通ること）を受けた。
-- [ ] T2 の検証（`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`）が通る。`node scripts/check-pr-ready.mjs` は統合したブランチで通る。ラベル `ci:full` を付けた。
+- [x] `TSUZURI_TIME_PASSES` の段 `std-summary-reduced`（名前は例）が、縮小解析を受け入れた実行にだけ出る。
+- [x] PB36 の `check`・KG の同値テストの一覧に GPU のフィクスチャがある。
+- [x] 監査の表（参照の箇所、利用者のソースに名前がなくても参照されるか、見つからないときの振る舞い、保持の手段、テスト）をこのチケットの「実装と検証」に記録した。漏れがあれば直し、フィクスチャを足した。
+- [x] `pb36_std_summary_preserves_list_postfix_optional_index` の比較が、要約を通る成果物で行われる。
+- [x] `benchmarks/run-gpu-ops.mjs` が Vulkan の行で `Gpu.last_backend ()` を確かめ、PX05 の条件（std 要約とランタイムは温め、プロジェクトはコールド）でビルドして `std-summary-reduced` を確かめる。`tests/gpu_ops.mjs` がウォームのキャッシュで走る。
+- [x] `std/Gpu.tz` の `last_backend` の doc コメントが `Gpu.map2`・`Gpu.reduce`・`Gpu.matmul`（と各 `_relaxed`）を含む。`std/Gpu.tz:224-226`・`src/check.rs:2636-2637`・`src/llvm_gpu.rs:12-13`・`:40` のコメントが、`Gpu.__select_op` と NC13 の組み込みを含む今の実装と一致する。`tsuzuri test --doc std -O0` が通る。
+- [x] 専用機で、要約のあるキャッシュでのビルドの `gpu-matmul-f32-512`・`gpu-matmul-f32-1024` の before／after を `target/perf/PR49-before`・`target/perf/PR49-after` に保存した。`node benchmarks/metrics.mjs report target/perf/PR49-after --baseline target/perf/PR49-before` の表を完了報告に添えた。after の 1024² が CPU 参照の時間ではなく、PB36 以前の公開値（7.65〜9.00 ms）と同じ桁である。
+- [x] GPU のフィクスチャの `check` の `total_ms` の中央値（std 要約のあるキャッシュ、修正の前後で各 9 回）を「実装と検証」に記録した（速度の閾値にはしない）。
+- [x] `docs/architecture/03-frontend-and-types.md:94` を「ドキュメント」の節の 3 点で更新した。`docs/architecture.md` の再生成と `node scripts/gen-docs.mjs --check` は、統合したブランチで PW01 の締めくくりが行う。
+- [x] 計測の値と条件を「実装と検証」の節に書いた。親 PW01 の締めくくりのコミットが、`benchmarks/results.md:340` の注記を外し、`docs/benchmarks.md` の GPU の項を更新できる形になっている。
+- [x] PR の説明に、互換性の注記（D6 の 3 点）を書いた。`vsc/CHANGELOG.md` は変えず、3 点を完了の記録に書いた（Wave 1 PR 作成時に本文へ転記）。
+- [x] 独立したレビュアーのレビュー（保持の表と付け替えの共有、`debug_assert!`、ビルド同値テストのウォームが縮小解析を通ること）を受けた。
+- [x] T2 の検証（`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`）が通る。`node scripts/check-pr-ready.mjs` は統合したブランチで通る。ラベル `ci:full` を付けた（Wave 1 PR 作成時に付与）。
 
 ## 落とし穴
 
 - **`--emit llvm` で確かめない。** 要約を使わない（`src/main.rs:4790-4807`）ので、修正の前でも GPU の経路が出る。
 - **要約を読むのは、成果物のキャッシュに当たらない解析だけである。** 同じプロジェクトを同じ設定でもう一度ビルドすると、`-o` の出力先が違っても成果物のキャッシュに当たり、要約を読まない。逆に、std の入力の並びが同じなら、別のプログラムの `check` やビルドでも要約は温まる（キーはプロジェクトに依らない）。`run-gpu-ops.mjs` は実行ごとに新しい一時ディレクトリでビルドする（`:208`）ので、同じ `TSUZURI_CACHE_DIR` で 2 回走らせれば 2 回目が要約を読む。
 - **`std-summary-plan` だけで縮小解析を確かめない。** この段は、縮小解析が全量解析へ戻った実行にも出る。テストとハーネスは `std-summary-reduced` を見る。
-- **計測のキャッシュの条件。** 今の `run-gpu-ops.mjs` は既定のキャッシュでビルドする（`:214`）。`TSUZURI_CACHE_DIR` を計測専用にし、PW00 で決めた条件に合わせる（設計 5）。ベンチの文書がキャッシュなしのビルドを「初回」「コールド」と書いている問題は、[GA14](../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) と PW00 が扱う。
+- **計測のキャッシュの条件。** 今の `run-gpu-ops.mjs` は既定のキャッシュでビルドする（`:214`）。`TSUZURI_CACHE_DIR` を計測専用にし、PW00 で決めた条件に合わせる（設計 5）。ベンチの文書がキャッシュなしのビルドを「初回」「コールド」と書いている問題は、[GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) と PW00 が扱う。
 - **native の比較。** macOS のリンカーは ad-hoc の署名の識別子に出力のファイル名を使う。比べる実行ファイルは、同じファイル名で別のディレクトリに出す。ユニットの分割の違いを避けるため、比べるビルドのすべてに `TSUZURI_CODEGEN_UNITS=single` を付ける。
 - **GPU のない CI では実行時の差が見えない。** 実行の結果だけでなく、成果物の一致を必ず確かめる。
 - **フィクスチャの出力に緩い結果を入れない。** 実デバイスでは実行ごとに変わりうる。
@@ -353,3 +353,84 @@ stat -f %z $S/warm $S/nocache                                         # 起票�
 - **D7（既定案）**: 縮小解析を受け入れたことを示す段 `std-summary-reduced`（名前は例）を `src/lib.rs` に足す。
   - 理由: `std-summary-plan` は全量解析へ戻った実行にも出て、同じ名前の段は合算されるので、今の報告ではウォームが縮小解析を通ったことをテストで示せない。修正の後に別の理由で全量解析へ戻ると、ビルド同値テストは何も守らないまま通ってしまう。
   - 段は `TSUZURI_TIME_PASSES=1` の報告にだけ現れ、ビルドの出力は変えない。
+
+## 実装と検証（2026-12-15）
+
+### 実装の概要
+
+- **共有表と保持リスト（`src/gpu_devices.rs`, `src/package_summary.rs`）**: `DeviceOp`・`DeviceForm`・`DEVICE_FORMS`（`request_on`・`init_on`・`map_on`・`map2_on`・`reduce_on`・`matmul_on` と全 11 公開名の対応）を `src/gpu_devices.rs` の単一の表に集約し、`retarget_calls`・`instances`・`StdSummary::solve_removed` の 3 か所が同一の表を参照するようにした。`retarget_calls` では公開関数が存在するのに `*_on` が欠落した場合を `debug_assert!` で検出し、`Gpu.request` を書かずに `Maybe<Gpu.Device>` 等経由で `Gpu.matmul` を呼ぶプログラム（ウォーム縮小解析で `request` のみ除去されるケース）でも `DEVICE_FORMS` の付け替えをスキップせず適用する。`gpu_devices::tests::device_forms_table_matches_std_gpu_sources` で `std/Gpu.tz` の `private def *_on` と `def <name>` の完全一致を検証する。
+- **縮小解析受理フェーズと計測スキーマ（`src/lib.rs`, `benchmarks/metrics.mjs`, `tests/benchmark_report.mjs`）**: `run_std_reduced` が `Some(outcome)` を受理した分岐でのみ `timings::finish("std-summary-reduced", timings::start())` を記録し、`benchmarks/metrics.mjs` の `phasePattern` と `tests/benchmark_report.mjs` の `parseTimePasses` 検証へ `std-summary-reduced` を追加した。
+- **ビルド同値テスト（`tests/fixtures/gpu_device_forms/Main.tz`, `tests/package_summary.rs`）**: 全 11 公開形式を呼ぶフィクスチャと再利用可能な `assert_std_summary_build_equivalence`（キャッシュなし・コールド・`check` 直後のウォームビルドの 3 通りを比較し、wasm32 は生バイト一致、native 実行ファイルは `normalize_native_artifact` で PE タイムスタンプ・Mach-O `LC_UUID`/`LC_CODE_SIGNATURE` のみ正規化して一致＋`std-summary-reduced` を検証）を追加。修正前はウォームビルドの wasm32 成果物から `tsuzuri_gpu.run_matmul` が欠落して失敗することを確認し（Step 1）、修正後は wasm32 `-O0`/`-O3` および native `-O0` の全 3 通りで一致と実行出力一致、`Gpu.request` なしの回帰テスト `pr49_std_summary_retargets_gpu_ops_without_spelling_request` も通ることを確認した。あわせて `pb36_std_summary_preserves_list_postfix_optional_index` を `--emit llvm` 比較から `List.try_item` + `HashMap.__try_at` の wasm32/native ビルド成果物同値検証へ移行した。
+- **計測保護と E2E（`benchmarks/run-gpu-ops.mjs`, `tests/gpu_ops.mjs`, `tests/frontend_cache.mjs`）**: `run-gpu-ops.mjs` は Vulkan ウォームアップ直後に `Gpu.last_backend () == Gpu.Vulkan` を検証し、`auto` 選択バックエンドを表示し、PX05 の `primeStdCache` で専用キャッシュを温めて `std-summary-reduced` を検証するようにした。`tests/gpu_ops.mjs` は `check` で温めた scratch キャッシュ上で `std-summary-reduced` を検証しつつ全 E2E を実行し、`tests/frontend_cache.mjs` §13 に `gpu_device_forms` を追加した。
+- **コメントとドキュメント（`std/Gpu.tz`, `src/check.rs`, `src/llvm_gpu.rs`, `docs/architecture/03-frontend-and-types.md`）**: `Gpu.last_backend` の doc コメントとコメント群を現行の `Gpu.__select_op`・NC13 組み込み・`DEVICE_FORMS` に合わせ、`docs/architecture/03-frontend-and-types.md:94` に共有表・成果物同値検証・`TSUZURI_TIME_PASSES` 3 段を追記した（`docs/architecture.md` 再生成は PW01 締めくくりで一括実行）。`docs/language/*.md` と `Tsuzuri-Reference` は文書どおりの挙動への復帰のため更新不要。
+
+### 合成 std 参照の監査表（設計 4・停止条件 S2）
+
+`src/` 全体で `ModuleOrigin::Std`・`names.functions`・`ExprKind::QualifiedFunction`・`local_function`・`BORROWING_APIS` を検索し、利用者のソースに名前が書かれていなくてもコンパイラが参照しうる std 関数をすべて監査した。
+
+| 参照箇所 | 対象の std 関数 | 未記述でも参照されるか (a) | 欠落時の挙動 (b) | 保持の手段 | テスト |
+| --- | --- | --- | --- | --- | --- |
+| `src/gpu_devices.rs` (`retarget_calls`) | `Gpu.{request_on, init_on, map_on, map2_on, reduce_on, matmul_on}` | はい（`Gpu` / 非 CPU バックエンド指定時） | **黙って別経路（CPU 参照）** → PR49 で `debug_assert!` 追加 | `StdSummary::solve_removed`（`saw_gpu_trigger` で `DEVICE_FORMS` 全 `target` を保持） | `pr49_std_summary_build_equivalence_preserves_gpu_device_forms`, `device_forms_table_matches_std_gpu_sources`, `tests/gpu_ops.mjs`, `tests/frontend_cache.mjs` |
+| `src/check/checker_expr.rs:13419` | `List.try_item` | はい（`?[...]` / `?@[...]` 構文） | パニック / エラー（全量フォールバック） | `StdSummary::solve_removed`（`saw_opt_index`） | `pb36_std_summary_preserves_list_postfix_optional_index`（成果物同値） |
+| `src/check/checker_expr.rs:13466` | `HashMap.__try_at` | はい（`?[...]` / `HashMap` 使用時） | パニック / エラー（全量フォールバック） | `StdSummary::solve_removed`（`saw_opt_index` / `saw_hashmap`） | `pb36_std_summary_preserves_list_postfix_optional_index`（成果物同値） |
+| `src/check/checker_expr.rs:13466` | `Map.__try_at` | はい（`Map` への `?[...]`） | パニック / エラー（全量フォールバック） | `is_std_pinned("Map", "__try_at")` | `std_summary_matches_full_check_and_kg_across_examples_and_fixtures` |
+| `src/check/checker_expr.rs:7036,13286,14163` | `Arena.{at, at_mut, get, reserve, put}` | はい（Arena 添字・挿入構文） | パニック / エラー | `is_std_pinned("Arena", ...)` | `tests/package_summary.rs` |
+| `src/check/checker_expr.rs` (`BORROWING_APIS`) | `Array.mapr`, `List.foldr_back`, `Vec.push_mut` 等 | はい（Edition 2027+ リダイレクト / `*_owned`） | 解決エラー（全量フォールバック） | `StdSummary::build` 事前インターン + `solve_removed` 逆引き展開 | `pb36_std_summary_preserves_edition_2027_borrowing_api_redirects` |
+| `src/exceptions.rs:157,235` | `Exception.of_code`, `BigInt.make` | はい（`try` / `I` リテラル） | `StdItemMissing` エラー（全量フォールバック） | `is_std_pinned` | `tests/package_summary.rs` |
+| `src/control.rs:606,731` | `Channel.receive`, `ReceiveOnly.receive`, `Seq.next` | はい（`for ... in` / `select`） | 解決エラー（`Seq.next` は組み込み） | `is_std_pinned`（`Seq.next` は組み込み） | `std_summary_matches_full_check_and_kg_across_examples_and_fixtures` |
+| `src/derive.rs` (42 件) | `Json.*` (38 関数), `Gen.{constant,map,one_of,pair}` | はい（`deriving (Json, Arbitrary)`） | 解決エラー（全量フォールバック） | 全 42 件が `is_std_pinned` に登録済みであることを機械照合で確認 | `std_summary_matches_full_check_and_kg_across_examples_and_fixtures` (`tests/fixtures/json`) |
+| `src/anonymous_union.rs:2228,2231` | `Json.{peek_kind, reject_kind}` | はい（匿名共用体の Json 変換） | `std_shape` エラー（全量フォールバック） | `is_std_pinned` | `std_summary_matches_full_check_and_kg_across_examples_and_fixtures` (`tests/fixtures/anonymous_unions`) |
+| `src/polymorph/classes.rs:1379,1385` | `Json.{__encode_into_default, __decode_from_default}` | はい（`Encode`/`Decode` デフォルト実装） | 解決エラー（全量フォールバック） | `is_std_pinned` | `std_summary_matches_full_check_and_kg_across_examples_and_fixtures` (`tests/fixtures/json`) |
+| `src/derive.rs` / `src/computation.rs` | `Maybe.*`, `Result.*`, `IO.*` | はい（`deriving` / `do!`・`let!`） | 削除不可（`.tc` ファイル） | `removable()` が `SourceKind::Code` 以外をスキップ | `tests/package_summary.rs` |
+| `src/soa.rs` | `Vec.__*`, `$soa$*` | はい（`@soa`） | 組み込みまたは生成関数 | 削除対象外（組み込み / 生成） | `tests/suite_stdlib` |
+
+監査の結果、`Gpu.matmul_on` 以外に欠落している合成 std 参照はなかった（停止条件 S2 クリア）。
+
+### 検証結果
+
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS
+- `cargo nextest run --locked --lib -E 'test(gpu_devices)'`: 1 passed (`device_forms_table_matches_std_gpu_sources`)
+- `cargo nextest run --locked --test suite_tooling -E 'test(package_summary)'`: **26 passed**（`pr49_std_summary_build_equivalence_preserves_gpu_device_forms`・`pb36_std_summary_preserves_list_postfix_optional_index`・`std_summary_matches_full_check_and_kg_across_examples_and_fixtures` を含む）
+- `cargo nextest run --locked --test suite_codegen -E 'test(gpu::) | test(gpu_vulkan_lowering::)'`: **29 passed**
+- `target/debug/tsuzuri test --doc std -O0`: **1,875 passed; 0 failed; 0 ignored**
+- `node tests/frontend_cache.mjs target/debug/tsuzuri`: PASS（`gpu_device_forms` native `-O0`・wasm32 `--wasm-feature webgpu` `-O0` で `std-summary-reduced` と IR バイト一致）
+- `node tests/gpu_ops.mjs target/debug/tsuzuri`: **14 checks passed**（ウォームキャッシュ `std-summary-reduced` 検証付き: `Vulkan dispatch verified; Auto matmul 1024^3 selected Vulkan; WebGPU dispatch verified; Vulkan i64 map2/reduce/matmul verified; WebGPU f16 map2/reduce/matmul verified`）
+- `node tests/gpu_vulkan_language.mjs target/debug/tsuzuri`: **29 of 29 checks passed, 0 skipped**（Apple M1 Max, MoltenVK 1.4.2, sanitizers: on）
+- `node tests/server.mjs target/debug/tsuzuri`: PASS
+- `tests/fixtures/gpu_device_forms` の並列チェック（`TSUZURI_THREADS=1` vs `4`）: 診断 0 件・JSON 完全一致
+- `cargo nextest run --locked --workspace`: **4,579 passed, 0 failed, 4 skipped**
+
+### 計測結果（Step 2 / Step 6 — PW01 引き継ぎ用）
+
+- **計測条件**: 2026-12-15、Apple M1 Max（arm64, 10 cores, macOS 27.2.1）、`molten-vk 1.4.2`、`vulkan-loader 1.4.363.0`、Apple clang 21.0.0、`tsuzuri 2026.12.14+stable.1`（PB46 適用後 `91a65881` 上での before/after）、`-O3`、9 サンプル中央値、PX05 是正後条件（`primeStdCache` による std・ランタイム warm / プロジェクト cold、`std-summary-reduced` 確認済み）。
+- **生データ保存先**: `target/perf/PR49-before/gpu-ops.jsonl`, `target/perf/PR49-after/gpu-ops.jsonl`。
+- **`metrics.mjs report target/perf/PR49-after --baseline target/perf/PR49-before`**:
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| gpu-ops/gpu-map2-f32-1m (1048576) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 1.854 | 0.321 | 0.173 | 0.111 | 改善 |
+| gpu-ops/gpu-map2-f32-1m (1048576) | tsuzuri | vulkan | native | O3 | wall_time (ms) | 1.839 | 1.692 | 0.920 | 4.544 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | auto | native | O3 | wall_time (ms) | 82.122 | **7.897** (`Vulkan`) | **0.096** | 44.252 | 改善 |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | linalg-matmul-parallel | native | O3 | wall_time (ms) | 8.846 | 8.423 | 0.952 | 1.764 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 81.992 | **8.199** | **0.100** | 4.865 | 改善 |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 81.727 | **8.549** | **0.105** | 4.089 | 改善 |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 9.128 | 8.995 | 0.985 | 0.208 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | linalg-matmul-parallel | native | O3 | wall_time (ms) | 1.304 | 1.163 | 0.892 | 0.324 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 9.273 | **1.682** | **0.181** | 7.912 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 9.155 | **1.511** | **0.165** | 0.966 | 改善 |
+| gpu-ops/gpu-reduce-f32-1m (1048576) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 1.817 | 1.792 | 0.986 | 0.096 | 差なし |
+| gpu-ops/gpu-reduce-f32-1m (1048576) | tsuzuri | vulkan | native | O3 | wall_time (ms) | 1.500 | 1.340 | 0.893 | 1.415 | 差なし |
+
+- **成果物サイズとバイト一致（`tests/fixtures/gpu_device_forms`, `-O3`, `TSUZURI_CODEGEN_UNITS=single`）**: キャッシュなし **189,448 B**・コールド **189,448 B**・ウォーム（`std-summary-reduced`）**189,448 B**（`cmp` 1 バイト一致）。
+- **フロントエンド `check` の `total_ms` 中央値（`tests/fixtures/gpu_device_forms`, std 要約ウォームキャッシュ, 各 9 回）**:
+  - before: **21.805 ms**（標本: 28.30, 23.31, 21.49, 21.76, 22.01, 20.90, 21.80, 20.28, 22.33）
+  - after: **21.815 ms**（標本: 25.26, 21.88, 21.86, 21.82, 21.53, 21.59, 21.86, 21.79, 21.54）— 差分 +0.010 ms で PB36 の効果を維持。
+- **PW01 への文書反映引き継ぎ**:
+  - `benchmarks/results.md` §8.3 の注記（`:340`）を除去し、上記 after 値（512² Vulkan warm 1.511 ms / roundtrip 1.682 ms、1024² Vulkan warm 8.549 ms / roundtrip 8.199 ms / `Gpu.Auto` 7.897 ms `[Vulkan]`）と計測条件へ更新する。
+  - `docs/benchmarks.md` GPU 項（`:279-282`）を after 値へ更新し、PB36（`6af722a9`）〜PR49 の間ウォームビルドが CPU 参照で動作していた旨を 1 行記録する。
+- **互換性の注記（D6 — PR 説明および `vsc/CHANGELOG.md` 引き継ぎ用）**:
+  1. 明示的な `Gpu.WebGpu`・`Gpu.Vulkan` デバイスでカーネルのない厳密な `Gpu.matmul`（例: WebGpu の `f32`、Vulkan の `f64`）は、文書どおり理由を出力してトラップするようになる（従来のウォームビルドでは CPU 参照で動作していた）。
+  2. `Gpu.matmul_relaxed` がウォームビルドでも GPU で実行されるようになり、下位ビットが CPU 参照と変わりうる（緩い契約の範囲）。
+  3. `Gpu.Auto` が規模の大きい行列積を Vulkan へディスパッチするようになる。
+

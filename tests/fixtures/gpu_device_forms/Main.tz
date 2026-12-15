@@ -1,0 +1,32 @@
+def run_forms :: ref Gpu.Device -> i32
+fn run_forms dev =
+    let a = Gpu.init dev 4 (\i -> i + 1)
+    let b = Gpu.map dev (\x -> x + 4) (Gpu.init dev 4 (\i -> i + 1))
+    let s = Gpu.map2 dev (\x y -> x + y) (ref a) (ref b)
+    let r = Gpu.reduce dev 0 (\x y -> x + y) (ref s)
+    let p = Gpu.to_array (Gpu.matmul dev 2 2 2 (ref a) (ref b))
+
+    let fa = Gpu.init_relaxed dev 4 (\i -> (i as f32) + 1.0f32)
+    let fb = Gpu.map_relaxed dev (\x -> x + 4.0f32) (Gpu.init_relaxed dev 4 (\i -> (i as f32) + 1.0f32))
+    let fs = Gpu.map2_relaxed dev (\x y -> x + y) (ref fa) (ref fb)
+    let _fr = Gpu.reduce_relaxed dev 0.0f32 (\x y -> x + y) (ref fs)
+    let fp = Gpu.to_array (Gpu.matmul_relaxed dev 2 2 2 (ref fa) (ref fb))
+    r + p[0] + p[3] + (fp.length as i32)
+
+def try_backend :: Gpu.Backend -> i32
+fn try_backend backend =
+    match Gpu.request backend with
+    | Result.Ok dev -> run_forms (ref dev)
+    | Result.Error _ -> 0
+
+export def run_gpu_forms :: i32 -> i32
+fn run_gpu_forms z =
+    let auto_sum = try_backend Gpu.Auto
+    let _vk = try_backend Gpu.Vulkan
+    let _wg = try_backend Gpu.WebGpu
+    auto_sum + z
+
+def main :: unit -> i32
+fn main _unit =
+    do! IO.puts (str (run_gpu_forms 0))
+    0

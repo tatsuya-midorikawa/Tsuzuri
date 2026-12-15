@@ -460,20 +460,25 @@ process.exitCode = result.status ?? 1;
   const pb36Cache = join(pb28Root, "cache-pb36");
   const helloDir = join(repository, "examples/hello");
   const polyDir = join(repository, "examples/polymorphism");
+  const gpuDir = join(repository, "tests/fixtures/gpu_device_forms");
   // Cold check records `std-*.tzs` in `pb36Cache`.
   cli(["check", helloDir, "--no-server"], {
     overrides: { TSUZURI_CACHE_DIR: pb36Cache, TSUZURI_KG: "0" },
   });
   const stdSummaries = readdirSync(join(pb36Cache, "frontend")).filter(name => name.startsWith("std-") && name.endsWith(".tzs"));
   assert.ok(stdSummaries.length >= 1, `expected std-*.tzs in ${pb36Cache}/frontend`);
-  for (const [tag, projDir, targets] of [
-    ["hello", helloDir, [
+  for (const [tag, projDir, requireReduced, targets] of [
+    ["hello", helloDir, false, [
       ["native-o0", ["-O0", "--no-kg"], `pb36-hello-native-o0${exeSuffix}`],
       ["native-o3", ["-O3", "--no-kg"], `pb36-hello-native-o3${exeSuffix}`],
       ["wasm32-o0", ["--target", "wasm32", "-O0", "--no-kg"], "pb36-hello-wasm32.wasm"],
     ]],
-    ["poly", polyDir, [
+    ["poly", polyDir, false, [
       ["native-o0", ["-O0", "--no-kg"], `pb36-poly-native-o0${exeSuffix}`],
+    ]],
+    ["gpu", gpuDir, true, [
+      ["native-o0", ["-O0", "--no-kg"], `pb36-gpu-native-o0${exeSuffix}`],
+      ["wasm32-webgpu-o0", ["--target", "wasm32", "--wasm-feature", "webgpu", "-O0", "--no-kg"], "pb36-gpu-wasm32.wasm"],
     ]],
   ]) {
     for (const [label, extraArgs, artifact] of targets) {
@@ -499,6 +504,9 @@ process.exitCode = result.status ?? 1;
         },
       });
       assert.match(reduced.stderr, /"name":"std-summary-plan"/, `pb36 ${tag} ${label}: expected std-summary-plan`);
+      if (requireReduced) {
+        assert.match(reduced.stderr, /"name":"std-summary-reduced"/, `pr49 ${tag} ${label}: expected std-summary-reduced`);
+      }
       same(refIr, redIr);
     }
   }

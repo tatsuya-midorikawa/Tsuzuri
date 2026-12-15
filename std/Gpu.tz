@@ -221,9 +221,10 @@ def matmul :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref 
 def matmul_relaxed :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own i64 -> ref Buffer<'a> -> ref Buffer<'a> -> Buffer<'a> = \device m k n left right ->
     matmul device m k n left right
 
-// The device-aware forms (F09 Phases 2 and 3), private to this module. A program that builds a non-CPU
-// backend calls them instead of request, init, map, init_relaxed, and map_relaxed; the compiler adds the
-// number of the call's kernel (-1: the call has no kernel for a device) as the last argument. A device of
+// The device-aware forms (F09 Phases 2 and 3, NC13 Phase 4), private to this module. A program that builds
+// a non-CPU backend calls them instead of the public functions listed in `src/gpu_devices.rs::DEVICE_FORMS`
+// (`request`, `init`, `map`, `map2`, `reduce`, `matmul`, and their `_relaxed` variants); the compiler adds
+// the number of the call's kernel (-1: the call has no kernel for a device) as the last argument. A device of
 // the WebGpu or Vulkan backend can only exist where the runtime opened one, and it runs the kernel of the
 // call site: there is no run on the CPU, and a call without a kernel for that backend (a strict call whose
 // lanes or operations the backend cannot reproduce) traps there after the runtime says why. A device of the
@@ -297,9 +298,10 @@ private def matmul_on :: Numeric<'a> => ref Device -> own i64 -> own i64 -> own 
     | 0 -> Buffer { values: matmul_cpu m k n (ref left.values) (ref right.values) }
     | _ -> Buffer { values: Gpu.__run_matmul backend kernel m k n (ref left.values) (ref right.values) }
 
-/// The backend that served the most recent `Gpu.init` or `Gpu.map` call (relaxed or not) of a program
-/// that names a non-CPU backend: `CpuReference` before any such call, and the backend that actually ran
-/// the call when the device was a `Gpu.Auto` one. Calls of other threads can come in any order.
+/// The backend that served the most recent `Gpu.init`, `Gpu.map`, `Gpu.map2`, `Gpu.reduce`, or
+/// `Gpu.matmul` call (relaxed or not) of a program that names a non-CPU backend: `CpuReference`
+/// before any such call, and the backend that actually ran the call when the device was a
+/// `Gpu.Auto` one. Calls of other threads can come in any order.
 ///
 /// ```tsuzuri
 /// let device = Result.get (Gpu.request Gpu.Auto)
