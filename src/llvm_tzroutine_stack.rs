@@ -359,6 +359,13 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         "@__multi3" | "@__divti3" | "@__udivti3" | "@__modti3" | "@__umodti3" | "@__ashlti3"
         | "@__ashrti3" | "@__lshrti3" => Some(1024),
 
+        // PM25 Phase 2 (D5): exact fixed-point formatter for f16/f32/f64 with precision <= 22.
+        // Audited across all 5 native hosts x `-O0..-O3` via `-fstack-usage`: deepest call chain
+        // `tz_soft_format_fixed_small -> tz_format_limbs_decimal` (zero other callees) peaks at
+        // 1,232 B (arm64-apple-macos -O0, Apple clang) / 1,184 B (x86_64-pc-windows-msvc -O0,
+        // clang 22.1.8); 2x rounded up to 1 KiB = 3,072 B.
+        "@tz_soft_format_fixed_small" => Some(3072),
+
         // Scalar libm functions (`math.c` / `math_ext.c` / libm).
         "@sin" | "@cos" | "@tan" | "@asin" | "@acos" | "@atan" | "@atan2" | "@sinh" | "@cosh"
         | "@tanh" | "@asinh" | "@acosh" | "@atanh" | "@exp" | "@exp2" | "@expm1" | "@log"

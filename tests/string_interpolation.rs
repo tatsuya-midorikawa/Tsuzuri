@@ -533,6 +533,12 @@ fn format_holes_pass_the_spec_text_and_leave_padding_to_the_instance() {
         );
         // The runtime defines these helpers; the hole must not call them.
         assert!(!ir.contains("call i32 @tz_soft_format_spec("), "{ir}");
+        assert!(!ir.contains("call i32 @tz_soft_format_fixed("), "{ir}");
+        assert!(
+            !ir.contains("call i32 @tz_soft_format_fixed_small("),
+            "{ir}"
+        );
+        assert!(!ir.contains("call i32 @tz_soft_format_exponent("), "{ir}");
         assert!(!ir.contains("call i64 @tz.format.fill("), "{ir}");
         assert_eq!(ir, emit_utf16(&module, wasm));
     }

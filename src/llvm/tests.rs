@@ -950,10 +950,74 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         // No numeric runtime, no ASCII copy of the text, and no 4 KiB buffer for it.
         assert!(!ir.contains("tz_soft_"), "{ir}");
         assert!(!ir.contains("call i1 @tz.string.to_ascii("), "{ir}");
-        // A float's spec still uses it.
-        let ir = library("def run :: f64 -> string\nfn run x = $\"{x:.2}\"");
-        assert!(ir.contains("call i32 @tz_soft_format_spec("), "{ir}");
-        assert!(!ir.contains("tz.integer."), "{ir}");
+        // Float format specs select dedicated entry points statically (PM25).
+        let emit_with_objects = |source: &str| {
+            let module = analyze(source).unwrap();
+            emit_with_options(
+                &module,
+                EmitOptions {
+                    entry: Entry::Library,
+                    wasm: false,
+                    wasm_simd128: false,
+                    debug_output: false,
+                    runtime_objects: true,
+                    allocator: Allocator::default(),
+                    f16: F16Path::Soft,
+                },
+            )
+            .unwrap()
+        };
+        let fixed_small = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.2}\"");
+        assert!(
+            fixed_small.contains("call i32 @tz_soft_format_fixed_small("),
+            "{fixed_small}"
+        );
+        assert!(
+            !fixed_small.contains("call i32 @tz_soft_format_spec(")
+                && !fixed_small.contains("call i32 @tz_soft_format_fixed(")
+                && !fixed_small.contains("call i32 @tz_soft_format_exponent("),
+            "{fixed_small}"
+        );
+        assert!(!fixed_small.contains("tz.integer."), "{fixed_small}");
+
+        let fixed_wide = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.23f}\"");
+        assert!(
+            fixed_wide.contains("call i32 @tz_soft_format_fixed("),
+            "{fixed_wide}"
+        );
+        assert!(
+            !fixed_wide.contains("call i32 @tz_soft_format_spec(")
+                && !fixed_wide.contains("call i32 @tz_soft_format_fixed_small("),
+            "{fixed_wide}"
+        );
+
+        let fixed_f128 = emit_with_objects("def run :: f128 -> string\nfn run x = $\"{x:.6f}\"");
+        assert!(
+            fixed_f128.contains("call i32 @tz_soft_format_fixed("),
+            "{fixed_f128}"
+        );
+        assert!(
+            !fixed_f128.contains("call i32 @tz_soft_format_fixed_small(")
+                && !fixed_f128.contains("call i32 @tz_soft_format_spec("),
+            "{fixed_f128}"
+        );
+
+        let exponent = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.3e}\"");
+        assert!(
+            exponent.contains("call i32 @tz_soft_format_exponent("),
+            "{exponent}"
+        );
+        assert!(
+            !exponent.contains("call i32 @tz_soft_format_spec(")
+                && !exponent.contains("call i32 @tz_soft_format_fixed("),
+            "{exponent}"
+        );
+
+        let shortest_plus = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:+}\"");
+        assert!(
+            shortest_plus.contains("call i32 @tz_soft_format_spec("),
+            "{shortest_plus}"
+        );
     }
 
     #[test]

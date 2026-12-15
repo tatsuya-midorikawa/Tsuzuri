@@ -1482,6 +1482,53 @@ fn f s1 s2 =
         "IO.puts routine should select Class 0 (<= 48 KiB), got {io_bytes}"
     );
 
+    // PM25 Phase 2 (D5): `{x:.6f}` lowers to `@tz_soft_format_fixed_small`, which stays in Class 0
+    // (<= 48 KiB) both with embedded `numeric.ll` and with prebuilt runtime objects (`runtime_objects: true`).
+    let fixed_module = accepts(
+        "\
+let ch: Channel<string> = Channel.make 1
+let c = Channel.share (ref ch)
+tzroutine {
+    let x = 1.23456789
+    Channel.send c $\"{x:.6f}\"
+}
+match Channel.recv ch with
+| Maybe.Some s -> s.length
+| Maybe.None -> 0
+",
+    );
+    for runtime_objects in [false, true] {
+        let fixed_ir = llvm::emit_with_options(
+            &fixed_module,
+            llvm::EmitOptions {
+                entry: llvm::Entry::Console,
+                wasm: false,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects,
+                allocator: llvm::Allocator::default(),
+                f16: llvm::F16Path::Soft,
+            },
+        )
+        .unwrap();
+        let fixed_bytes: u64 = fixed_ir
+            .lines()
+            .find(|line| line.contains("call void @tsuzuri_tz_spawn_sized("))
+            .unwrap_or_else(|| {
+                panic!("expected @tsuzuri_tz_spawn_sized (runtime_objects={runtime_objects}):\n{fixed_ir}")
+            })
+            .rsplit_once("i64 ")
+            .unwrap()
+            .1
+            .trim_end_matches(')')
+            .parse()
+            .unwrap();
+        assert!(
+            fixed_bytes <= 48 * 1024,
+            "fixed-point small routine (runtime_objects={runtime_objects}) should select Class 0 (<= 48 KiB), got {fixed_bytes}"
+        );
+    }
+
     // Fallback cases: direct recursion, indirect function call, and `extern` C call all emit `@tsuzuri_tz_go`.
     for (label, fallback_source) in [
         (

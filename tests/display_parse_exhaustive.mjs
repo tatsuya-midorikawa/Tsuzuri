@@ -80,11 +80,18 @@ try {
     if (failure) throw failure;
     for (const total of totals) if (total.status === "rejected") throw total.reason;
     assert.equal(totals.reduce((sum, total) => sum + total.value, 0), count);
-    console.log(`f${kind === 2 ? 64 : 32}${kind === 3 ? " sampled" : ""}: ${count} values, 0 mismatches (display/parse/round-trip/canonical NaN)`);
+    const label = kind === 4 ? "f16 fixed/exp exhaustive"
+      : kind === 5 ? "spec 5-kind random"
+      : `f${kind === 2 ? 64 : 32}${kind === 3 ? " sampled" : ""}`;
+    console.log(`${label}: ${count} values, 0 mismatches`);
   }
   if (f32) await compare(1, range[0], range[1] - range[0]);
   if (f32Samples) await compare(3, 0, f32Samples);
-  if (f64) await compare(2, 0, f64);
+  if (f64) {
+    await compare(2, 0, f64);
+    await compare(4, 0, 65536);
+    await compare(5, 0, f64);
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

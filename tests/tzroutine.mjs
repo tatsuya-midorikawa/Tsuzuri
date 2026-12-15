@@ -979,6 +979,34 @@ $"fallback={sum}"
       assert.equal(lines(res.stdout), "fallback=185\n", `PM13 fallback ${optimization}`);
       runs++;
     }
+
+    // PM25 Phase 2 (D5): a tzroutine formatting `{x:.6f}` via `@tz_soft_format_fixed_small`
+    // stays within PM13 Class 0 (<= 48 KiB) and runs cleanly at -O0 and -O3 on all hosts.
+    const fixedSmallDir = project(`let out: Channel<string> = Channel.make 1
+let sender = Channel.share (ref out)
+tzroutine {
+    let a = 1.23456789
+    let b = -0.0
+    let c = 0.125
+    let d = 0.375
+    let big = 1e100
+    let big_text = $"{big:.0f}"
+    Channel.send sender $"{a:.6f}|{b:.6f}|{c:.2f}|{d:.2f}|{big_text.length}"
+}
+match Channel.recv out with
+| Maybe.Some text -> text
+| Maybe.None -> "missing"
+`);
+    const expectedFixedSmall = "1.234568|-0.000000|0.12|0.38|101\n";
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(temporary, `pm25-fixed-class0${optimization}${process.platform === "win32" ? ".exe" : ""}`);
+      cli(["build", fixedSmallDir, optimization, "-o", exe]);
+      const built = execute(exe, [], true, { TSUZURI_MAXPROCS: "4" });
+      assert.equal(lines(built.stdout), expectedFixedSmall, `PM25 Class 0 build ${optimization}`);
+      const ran = cli(["run", fixedSmallDir, optimization], true, { TSUZURI_MAXPROCS: "4" });
+      assert.equal(lines(ran.stdout), expectedFixedSmall, `PM25 Class 0 run ${optimization}`);
+      runs += 2;
+    }
   }
 
   console.log(`tzroutine: ${runs} runs passed`);

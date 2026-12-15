@@ -80,11 +80,105 @@ try {
       }
     }
   }
+  const f64Bits = (x) => {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, x, true);
+    return view.getBigUint64(0, true);
+  };
+  const f32Bits = (x) => {
+    const view = new DataView(new ArrayBuffer(4));
+    view.setFloat32(0, x, true);
+    return BigInt(view.getUint32(0, true));
+  };
+  // PM25: differential boundary + ties matrix comparing tz_soft_format_fixed,
+  // tz_soft_format_exponent, and tz_soft_format_fixed_small against tz_soft_format_spec.
+  const specCases = [];
+  const addSpec = (kind, raw, style, plus, precision) => {
+    const checkSmall = style === 1 && kind <= 2 && precision <= 22 ? 1 : 0;
+    specCases.push([kind, raw & mask(64), raw >> 64n, style, plus, precision, checkSmall]);
+  };
+  const f16Bounds = [
+    0x0000n, 0x8000n, 0x0001n, 0x8001n, 0x03ffn, 0x83ffn, 0x0400n, 0x8400n,
+    0x7bffn, 0xfbffn, 0x7c00n, 0xfc00n, 0x7e00n, 0xfe00n, 0x7c01n, 0xfdffn,
+    0x2e66n, 0x3800n, 0x3c00n, 0x3e00n, 0x4100n, 0x4300n, 0x3000n, 0x3600n,
+  ];
+  const f32Bounds = [
+    0x00000000n, 0x80000000n, 0x00000001n, 0x80000001n, 0x007fffffn, 0x807fffffn,
+    0x00800000n, 0x80800000n, 0x7f7fffffn, 0xff7fffffn, 0x7f800000n, 0xff800000n,
+    0x7fc00000n, 0xffc00000n, 0x7f800001n, 0xffd55555n,
+    f32Bits(0.1), f32Bits(1e-7), f32Bits(1e21), f32Bits(1e22), f32Bits(-1e-30),
+    f32Bits(0.5), f32Bits(1.5), f32Bits(2.5), f32Bits(0.125), f32Bits(0.375),
+    f32Bits(2 ** 23 - 1), f32Bits(2 ** 23), f32Bits(2 ** 24), f32Bits(2 ** 127),
+  ];
+  const f64Bounds = [
+    0x0000000000000000n, 0x8000000000000000n, 0x0000000000000001n, 0x8000000000000001n,
+    0x000fffffffffffffn, 0x800fffffffffffffn, 0x0010000000000000n, 0x8010000000000000n,
+    0x7fefffffffffffffn, 0xffefffffffffffffn, 0x7ff0000000000000n, 0xfff0000000000000n,
+    0x7ff8000000000000n, 0xfff8000000000000n, 0x7ff0000000000001n, 0xfffdeadbeef01234n,
+    f64Bits(0.1), f64Bits(1e-7), f64Bits(1e21), f64Bits(1e22), f64Bits(-1e-300),
+    f64Bits(2 ** 53 - 1), f64Bits(2 ** 53), f64Bits(2 ** 53 + 2),
+    f64Bits(2 ** 74), f64Bits(2 ** 75), f64Bits(2 ** 76),
+    f64Bits((2 ** 53 - 1) * 2 ** 75), f64Bits(2 ** 127), f64Bits(2 ** 128), f64Bits(2 ** 1023),
+    // Exact k=127 vs k=128 boundary for precision 22 in tz_soft_format_fixed_small:
+    f64Bits((2 ** 53 - 1) * 2 ** -127), f64Bits((2 ** 53 - 1) * 2 ** -128),
+    f64Bits(-(2 ** 53 - 1) * 2 ** -127), f64Bits(-(2 ** 53 - 1) * 2 ** -128),
+  ];
+  const f128Bounds = [
+    0n, 1n << 127n, 1n, (1n << 127n) | 1n,
+    (1n << 112n) - 1n, 1n << 112n,
+    (0x3fffn << 112n), (0xbfffn << 112n), (0x3ffen << 112n), (0x3ffdn << 112n),
+    (0x7ffen << 112n) | ((1n << 112n) - 1n),
+    0x7fffn << 112n, 0xffffn << 112n,
+    (0x7fffn << 112n) | (1n << 111n), (0xffffn << 112n) | (1n << 111n), (0x7fffn << 112n) | 7n,
+  ];
+  const d128Bounds = [
+    0n, 1n << 127n,
+    (6176n << 113n) | 0n, (1n << 127n) | (6176n << 113n) | 0n,
+    (6176n << 113n) | 1n, (6175n << 113n) | 15n, (6175n << 113n) | 25n,
+    (6173n << 113n) | 125n, (6173n << 113n) | 375n,
+    (1n << 127n) | (6175n << 113n) | 5n,
+    30n << 122n, (1n << 127n) | (30n << 122n),
+    31n << 122n, (1n << 127n) | (31n << 122n), (31n << 122n) | 42n,
+  ];
+  const specPrecisions = [...Array.from({ length: 24 }, (_, p) => p), 30, 100];
+  for (const [kind, values] of [[0, f16Bounds], [1, f32Bounds], [2, f64Bounds], [3, f128Bounds], [6, d128Bounds]]) {
+    for (const raw of values) {
+      for (const precision of specPrecisions) {
+        for (const style of [1, 2]) {
+          for (const plus of [0, 1]) addSpec(kind, raw, style, plus, precision);
+        }
+      }
+    }
+  }
+  for (const raw of [0n, 0x8000000000000000n, f64Bits(0.1), f64Bits(-1e-300), f64Bits(1.5), 0x7fefffffffffffffn, 0x7ff0000000000000n, 0x7ff8000000000000n]) {
+    for (const style of [1, 2]) {
+      for (const plus of [0, 1]) addSpec(2, raw, style, plus, 4096);
+    }
+  }
+  // Exact binary ties x = (2j + 1) / 2^(N + 1) for j = 0..1000 across precisions N = 0..8, plus N = 9..22.
+  for (let precision = 0; precision <= 8; ++precision) {
+    const scale = 2 ** -(precision + 1);
+    for (let j = 0; j <= 1000; ++j) {
+      const x = (2 * j + 1) * scale;
+      addSpec(2, f64Bits(x), 1, j & 1, precision);
+      if (j <= 20) addSpec(2, f64Bits(-x), 1, 0, precision);
+      if (j <= 64 && precision <= 5) addSpec(1, f32Bits(x), 1, j & 1, precision);
+    }
+  }
+  for (let precision = 9; precision <= 22; ++precision) {
+    const scale = 2 ** -(precision + 1);
+    for (const j of [0, 1, 2, 3, 4, 5, 17, 100, 1000, 65535]) {
+      addSpec(2, f64Bits((2 * j + 1) * scale), 1, j & 1, precision);
+      addSpec(2, f64Bits(-(2 * j + 1) * scale), 1, 0, precision);
+    }
+  }
   const protocol = reference.formats.map(([kind, hex]) => {
     const raw = BigInt(`0x${hex}`);
     return `f ${kind} ${(raw & mask(64)).toString(16)} ${(raw >> 64n).toString(16)}\n`;
   }).join("") + reference.parses.map(([kind, text]) =>
-    `p ${kind} ${Buffer.from(text).toString("hex") || "-"}\n`).join("");
+    `p ${kind} ${Buffer.from(text).toString("hex") || "-"}\n`).join("") +
+    specCases.map(([kind, lo, hi, style, plus, precision, checkSmall]) =>
+      `s ${kind} ${lo.toString(16)} ${hi.toString(16)} ${style} ${plus} ${precision} ${checkSmall}\n`).join("");
   const runtime = join(root, "src/runtime/numeric.ll");
   const harness = join(root, "tests/display_parse_runtime.c");
   for (const optimization of [0, 3]) {
@@ -101,7 +195,7 @@ try {
       assert.equal(actual, checksum, "runtime timing protocol checksum");
     }
     const lines = execute(native, [], protocol).replaceAll("\r\n", "\n").trimEnd().split("\n");
-    assert.equal(lines.length, reference.formats.length + reference.parses.length);
+    assert.equal(lines.length, reference.formats.length + reference.parses.length + specCases.length);
     let index = 0;
     for (const [kind, hex, expected] of reference.formats) {
       assert.equal(lines[index++], expected, `native O${optimization}: format ${kind} ${hex}`);
@@ -110,6 +204,10 @@ try {
       const [ok, raw] = lines[index++].split(" ");
       checkParse(kind, text, expected, Number(ok), BigInt(`0x${raw}`));
     }
+    for (const [kind, lo, hi, style, plus, precision, checkSmall] of specCases) {
+      assert.equal(lines[index++], "0",
+        `native O${optimization}: spec kind=${kind} lo=${lo.toString(16)} hi=${hi.toString(16)} style=${style} plus=${plus} prec=${precision} small=${checkSmall}`);
+    }
 
     const wasm = join(temporary, `runtime-O${optimization}.wasm`);
     execute(clang, [
@@ -117,7 +215,7 @@ try {
       "-Wno-override-module", "-mbulk-memory", "-nostdlib", harness, runtime,
       join(root, "src/runtime/wasm.ll"), "-Wl,--no-entry", "-Wl,--export-memory",
       "-Wl,-z,stack-size=1048576", "-Wl,--max-memory=16777216",
-      ...["input_pointer", "output_pointer", "result_low", "result_high", "format_value", "parse_value"]
+      ...["input_pointer", "output_pointer", "result_low", "result_high", "format_value", "parse_value", "check_spec_entry"]
         .map((name) => `-Wl,--export=${name}`),
       "-o", wasm,
     ]);
@@ -141,19 +239,36 @@ try {
       const raw = BigInt.asUintN(64, api.result_low()) | BigInt.asUintN(64, api.result_high()) << 64n;
       checkParse(kind, text, expected, ok, raw);
     }
+    for (const [kind, lo, hi, style, plus, precision, checkSmall] of specCases) {
+      assert.equal(api.check_spec_entry(kind, lo, hi, style, plus, precision, checkSmall), 0,
+        `WASM O${optimization}: spec kind=${kind} lo=${lo.toString(16)} hi=${hi.toString(16)} style=${style} plus=${plus} prec=${precision} small=${checkSmall}`);
+    }
     assert.ok(api.memory.buffer.byteLength <= 16 * 1024 * 1024);
-    console.log(`display/parse O${optimization}: ${reference.formats.length} exact displays, ${reference.parses.length} parse/round-trip cases on native/WASM`);
+    console.log(`display/parse O${optimization}: ${reference.formats.length} exact displays, ${reference.parses.length} parse/round-trip, ${specCases.length} spec-entry differential cases on native/WASM`);
   }
 
   if (!process.argv.includes("--runtime-only")) {
     execute(process.execPath, [join(root, "tests/features.mjs"), compiler, "display_parse"]);
-    for (const [name, source, expected, symbol] of [
+    const userFunctionsOnly = (ir) => {
+      const out = [];
+      let skip = false;
+      for (const line of ir.replaceAll("\r\n", "\n").split("\n")) {
+        if (line.startsWith("define weak hidden ") || (line.startsWith("define hidden ") && line.includes("@tz.weak."))) skip = true;
+        if (!skip) out.push(line);
+        if (skip && line === "}") skip = false;
+      }
+      return out.join("\n");
+    };
+    for (const [name, source, expected, symbol, forbidden] of [
       // A float's text is parsed by the numeric runtime, an integer's by the integer runtime in the module.
-      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); int (Maybe.get n) }', 42, "tz_soft_parse"],
-      ["integer-parse", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<i64> = Parse.parse (ref text); Maybe.get n }', 42, "tz.integer.parse"],
-      ["display-only", "export def value :: i64\nfn value = (str 4.5).length", 3, "tz_soft_format"],
+      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); int (Maybe.get n) }', 42, "tz_soft_parse", []],
+      ["integer-parse", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<i64> = Parse.parse (ref text); Maybe.get n }', 42, "tz.integer.parse", []],
+      ["display-only", "export def value :: i64\nfn value = (str 4.5).length", 3, "tz_soft_format", []],
+      ["fixed-small-only", 'export def value :: i64\nfn value = ($"{1.25:.6f}").length', 8, "tz_soft_format_fixed_small", ["tz_soft_format_spec", "tz_soft_format_fixed", "tz_soft_format_exponent"]],
+      ["fixed-wide-only", 'export def value :: i64\nfn value = ($"{1.25:.23f}").length', 25, "tz_soft_format_fixed", ["tz_soft_format_spec", "tz_soft_format_fixed_small", "tz_soft_format_exponent"]],
+      ["exponent-only", 'export def value :: i64\nfn value = ($"{1.25:.3e}").length', 7, "tz_soft_format_exponent", ["tz_soft_format_spec", "tz_soft_format_fixed", "tz_soft_format_fixed_small"]],
       // An integer's text comes from the integer formatter in the module, with no numeric runtime.
-      ["integer-display", "export def value :: i64\nfn value = (str 42).length + (str (-7i8)).length", 4, "tz.integer.format"],
+      ["integer-display", "export def value :: i64\nfn value = (str 42).length + (str (-7i8)).length", 4, "tz.integer.format", []],
     ]) {
       const directory = join(temporary, name);
       mkdirSync(directory);
@@ -161,7 +276,11 @@ try {
       const ir = join(directory, "program.ll");
       cli(["build", directory, "--emit", "llvm", "-o", ir]);
       const text = readFileSync(ir, "utf8");
-      assert.match(text, new RegExp(`call \\S+ @${symbol.replaceAll(".", "\\.")}\\(`), `${name}: ${symbol}`);
+      const userText = userFunctionsOnly(text);
+      assert.match(userText, new RegExp(`call \\S+ @${symbol.replaceAll(".", "\\.")}\\(`), `${name}: ${symbol}`);
+      for (const avoid of forbidden) {
+        assert.doesNotMatch(userText, new RegExp(`call \\S+ @${avoid.replaceAll(".", "\\.")}\\(`), `${name}: must not call ${avoid}`);
+      }
       if (symbol.startsWith("tz.integer.")) assert.ok(!text.includes("tz_soft_"), "the numeric runtime is not linked");
       const host = join(directory, "host.c");
       writeFileSync(host, `#undef NDEBUG\n#include <assert.h>\nextern long long tz_value(void);\nint main(void) { assert(tz_value() == ${expected}); }\n`);

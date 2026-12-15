@@ -651,9 +651,61 @@ section("a float still uses the numeric runtime to parse, with the ASCII copy", 
   const ir = join(directory, `float-parse${counter++}.ll`);
   tsuzuri(["build", project, "--emit", "llvm", "-o", ir]);
   const emitted = readFileSync(ir, "utf8");
-  assert.ok(emitted.includes("call i32 @tz_soft_parse(") && emitted.includes("call i32 @tz_soft_format_spec("));
-  assert.ok(emitted.includes("call i1 @tz.string.to_ascii("));
+  const userIr = (() => {
+    const out = [];
+    let skip = false;
+    for (const line of emitted.replaceAll("\r\n", "\n").split("\n")) {
+      if (line.startsWith("define weak hidden ") || (line.startsWith("define hidden ") && line.includes("@tz.weak."))) skip = true;
+      if (!skip) out.push(line);
+      if (skip && line === "}") skip = false;
+    }
+    return out.join("\n");
+  })();
+  assert.ok(userIr.includes("call i32 @tz_soft_parse(") && userIr.includes("call i32 @tz_soft_format_fixed_small("));
+  assert.ok(!userIr.includes("call i32 @tz_soft_format_spec("), "fixed-point hole uses dedicated entry point");
+  assert.ok(userIr.includes("call i1 @tz.string.to_ascii("));
   assert.equal(execute(build(project, ["-Oz"])).stdout.replaceAll("\r\n", "\n"), "2.5\n2.500\n");
+});
+
+section("a fixed-point-only float program does not link Schubfach tables or shortest/exponent formatters (PM25)", () => {
+  const project = join(directory, "fixed-only");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, "Main.tz"), [
+    "def main :: unit -> i32 = \\() ->",
+    "    let x = 1.23456789",
+    '    do! IO.puts $"{x:.6f}"',
+    "    0",
+    "",
+  ].join("\n"));
+  const ir = join(directory, `fixed-only-${counter++}.ll`);
+  tsuzuri(["build", project, "--emit", "llvm", "-o", ir]);
+  const userIr = (() => {
+    const out = [];
+    let skip = false;
+    for (const line of readFileSync(ir, "utf8").replaceAll("\r\n", "\n").split("\n")) {
+      if (line.startsWith("define weak hidden ") || (line.startsWith("define hidden ") && line.includes("@tz.weak."))) skip = true;
+      if (!skip) out.push(line);
+      if (skip && line === "}") skip = false;
+    }
+    return out.join("\n");
+  })();
+  assert.ok(userIr.includes("call i32 @tz_soft_format_fixed_small("));
+  assert.ok(!userIr.includes("call i32 @tz_soft_format_spec("));
+  const binary = build(project, ["-O3"]);
+  assert.equal(execute(binary).stdout.replaceAll("\r\n", "\n"), "1.234568\n");
+  if (process.platform !== "win32") {
+    const syms = execute("nm", ["-n", binary]).stdout;
+    for (const dead of ["tzrt_schubfach_g", "tz_soft_format_spec", "format_exponent", "format_float", "format_binary_fast"]) {
+      assert.ok(!syms.includes(dead), `unexpected dead symbol ${dead} linked into fixed-only binary`);
+    }
+  }
+  const wasmProj = join(directory, "wasm-fixed-only");
+  mkdirSync(wasmProj, { recursive: true });
+  writeFileSync(join(wasmProj, "Main.tz"), 'export def value :: f64 -> i64\nfn value x = ($"{x:.6f}").length\n');
+  const wasmFile = build(wasmProj, ["--target", "wasm32", "-O3"], ".wasm");
+  const mod = new WebAssembly.Module(readFileSync(wasmFile));
+  assert.deepEqual(WebAssembly.Module.imports(mod), []);
+  assert.equal(new WebAssembly.Instance(mod).exports.tz_value(1.23456789), 8n);
 });
 
 section("an integer-only WASM module parses and formats specs without the numeric runtime", () => {
