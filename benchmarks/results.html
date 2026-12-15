@@ -705,7 +705,7 @@
       <span class="brand-badge">TSUZURI</span>
       <div>
         <h1 class="brand-title">多言語比較ベンチマーク・ダッシュボード</h1>
-        <div class="brand-sub">最新スナップショット <code>2026-12-14</code> (<code>tsuzuri 2026.12.10</code> · <code>59c13af5</code>) ・ Apple M1 Max (macOS arm64, <code>-O3 generic</code>)</div>
+        <div class="brand-sub">最新スナップショット <code>2026-12-15</code> (再計測節: <code>tsuzuri 2026.12.14+stable.1</code> · <code>origin/main</code> <code>7530e6af</code> / 未再計測節: <code>2026.12.10</code> · <code>59c13af5</code>) ・ Apple M1 Max (macOS arm64, <code>-O3 generic</code>)</div>
       </div>
     </div>
     <nav class="nav-links">
@@ -725,8 +725,8 @@
 
   <!-- Environment & Global Palette -->
   <div class="env-strip">
-    <div><strong>計測対象:</strong> <code>tsuzuri 2026.12.10</code> (<code>59c13af5</code>, <code>dirty: false</code>)</div>
-    <div><strong>比較言語:</strong> Clang 21 (C11 / C++20) ・ <code>rustc 1.98.1</code> ・ Go <code>1.27.5</code> ・ Zig <code>0.16.0</code> ・ .NET <code>10.0.2</code> ・ Node.js <code>v24.21.0</code> ・ Python <code>3.14.7</code></div>
+    <div><strong>計測対象:</strong> 再計測節（ビルド・<code>regex</code> 3試行・<code>hello</code> サイズ/RSS）<code>tsuzuri 2026.12.14+stable.1</code> (<code>origin/main</code> <code>7530e6af</code>, 開発構成 Apple <code>ld</code>) / 未再計測節 <code>tsuzuri 2026.12.10</code> (<code>59c13af5</code>, <code>main</code> 非祖先)</div>
+    <div><strong>比較言語:</strong> Clang 21 (C11 / C++20) ・ <code>rustc 1.98.1</code> ・ Go <code>1.27.5</code> ・ Zig <code>0.16.0</code> ・ .NET <code>10.0.2</code> ・ Node.js <code>v24.21.0</code>（アルゴリズム JS: <code>v20.19.6</code>） ・ Python <code>3.14.7</code></div>
     <div><strong>演算条件:</strong> 厳密 IEEE 754 (<code>-fno-fast-math -ffp-contract=off</code>)・全境界検査有効・チェックサム完全一致</div>
     <div class="lang-legend" id="globalLegend"></div>
   </div>
@@ -979,7 +979,7 @@
 </main>
 
 <footer class="footer">
-  Tsuzuri Benchmark Interactive Report (<code>2026-12-14</code> · <code>tsuzuri 2026.12.10</code> · <code>59c13af5</code>) ・ Markdown 版: <a href="results.md" style="color:var(--accent);">results.md</a> ・ 詳細仕様: <a href="../docs/benchmarks.md" style="color:var(--accent);">docs/benchmarks.md</a>
+  Tsuzuri Benchmark Interactive Report (<code>2026-12-15</code> · 再計測節 <code>tsuzuri 2026.12.14+stable.1</code> · <code>7530e6af</code> / 未再計測節 <code>59c13af5</code>) ・ Markdown 版: <a href="results.md" style="color:var(--accent);">results.md</a> ・ 詳細仕様: <a href="../docs/benchmarks.md" style="color:var(--accent);">docs/benchmarks.md</a>
 </footer>
 
 <div id="tooltip"></div>
@@ -1061,9 +1061,9 @@
     { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.014, c: 2.114, cpp: 2.005, rust: 1.876, zig: 2.321, go: 3.377, csharp: 2.954, javascript: 4.838, python: 215.895 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 高速圧縮 L1 相当（496.5 MiB/s、C/Zig/C#/Go/JS/Python より高速）" },
     { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.263, c: 8.837, cpp: 8.808, rust: 9.182, zig: 9.377, go: 11.256, csharp: 11.150, javascript: 14.559, python: 874.415 }, rss: { tsuzuri: 4.13, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.22, go: 5.88, csharp: 42.59, javascript: 59.56, python: 24.34 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、108.0 MiB/s・Rust と同速）" },
     { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.940, c: 0.835, cpp: 0.879, rust: 0.997, zig: 0.919, go: 0.991, csharp: 1.024, javascript: 2.135, python: 56.002 }, rss: { tsuzuri: 3.34, c: 2.89, cpp: 2.94, rust: 3.06, zig: 3.05, go: 5.52, csharp: 42.06, javascript: 57.56, python: 20.66 }, note: "RFC 1951 高速展開（1,063.8 MiB/s：Bytes.copy_within_repeat により Rust・Go・C# より高速）" },
-    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.386, c: 0.480, cpp: 0.426, rust: 0.685, zig: 0.787, go: 0.764, csharp: 1.379, javascript: 2.305, python: 18.392 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 複合リテラル走査（2,590.7 MiB/s：Simd.swizzle 2-byte Teddy + Lazy DFA で全 9 言語最速）" },
-    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 3.081, c: 3.871, cpp: 2.372, rust: 3.132, zig: 2.852, go: 3.759, csharp: 3.823, javascript: 4.702, python: 99.597 }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 遅延DFA状態遷移（324.6 MiB/s、24,407 件一致：C・Rust・Go・C#・JS・Python より高速）" },
-    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.559, c: 0.527, cpp: 0.497, rust: 0.801, zig: 0.531, go: 0.546, csharp: 0.547, javascript: 0.951, python: 21.508 }, rss: { tsuzuri: 4.86, c: 2.98, cpp: 3.41, rust: 3.61, zig: 3.97, go: 6.16, csharp: 43.25, javascript: 38.56, python: 22.39 }, note: "正規表現 6グループ捕捉抽出（1,788.9 MiB/s：OnePass DFA により Rust の 1.43×・JS の 1.70× 高速）" },
+    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.381, c: 0.554, cpp: 0.459, rust: 0.799, zig: 0.770, go: 0.775, csharp: 1.351, javascript: 2.334, python: 18.364 }, ranges: { tsuzuri: [0.377, 0.417], c: [0.443, 0.557], cpp: [0.438, 0.485], rust: [0.732, 0.875], zig: [0.769, 0.903], go: [0.724, 0.856], csharp: [1.347, 1.384], javascript: [2.284, 2.971], python: [17.591, 24.391] }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 複合リテラル走査（独立3試行中央値 0.381 ms / 幅 0.377〜0.417 ms、2,624.7 MiB/s：全9言語と幅非重複で第1位）" },
+    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 3.132, c: 2.486, cpp: 2.374, rust: 3.025, zig: 2.834, go: 3.520, csharp: 3.809, javascript: 4.695, python: 104.118 }, ranges: { tsuzuri: [3.091, 3.192], c: [2.431, 2.501], cpp: [2.344, 2.448], rust: [2.986, 3.084], zig: [2.771, 2.865], go: [3.425, 3.562], csharp: [3.806, 3.850], javascript: [4.654, 5.747], python: [98.673, 107.443] }, rss: { tsuzuri: 4.64, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.81, go: 6.05, csharp: 43.42, javascript: 39.16, python: 22.36 }, note: "正規表現 遅延DFA状態遷移（3試行中央値 3.132 ms / 幅 3.091〜3.192 ms、319.3 MiB/s。注: C・C++ はマスクも境界検査もなしで表を引き、ほかの7実装は & DFA_MASK でマスクするため同じ仕事ではない）" },
+    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.569, c: 0.515, cpp: 0.501, rust: 0.783, zig: 0.526, go: 0.534, csharp: 0.549, javascript: 0.973, python: 20.641 }, ranges: { tsuzuri: [0.560, 0.581], c: [0.495, 0.516], cpp: [0.496, 0.507], rust: [0.768, 0.798], zig: [0.504, 0.526], go: [0.521, 0.537], csharp: [0.548, 0.569], javascript: [0.947, 1.016], python: [20.344, 22.808] }, rss: { tsuzuri: 4.86, c: 2.98, cpp: 3.41, rust: 3.61, zig: 3.97, go: 6.16, csharp: 43.25, javascript: 38.56, python: 22.39 }, note: "正規表現 6グループ捕捉抽出（3試行中央値 0.569 ms / 幅 0.560〜0.581 ms、1,757.5 MiB/s：C# と同等、Rust・JS・Python より高速）" },
     { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 0.816, c: 0.752, cpp: 0.726, rust: 0.846, zig: 1.108, go: 1.131, csharp: 1.101, javascript: 1.963, python: 21.684 }, rss: { tsuzuri: 5.20, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.23, csharp: 43.19, javascript: 38.70, python: 27.52 }, note: "道路網 CSV パース + 双方向 CSR 構築（1,225.5 MiB/s：Rust・C#・Zig・Go・JS・Python より高速）" },
     { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.160, c: 3.895, cpp: 3.909, rust: 4.058, zig: 4.296, go: 8.733, csharp: 8.055, javascript: 10.991, python: 94.807 }, rss: { tsuzuri: 5.20, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.78, go: 8.23, csharp: 43.19, javascript: 38.70, python: 27.52 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（Zig・C#・Go・JS・Python より高速）" },
     { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.469, c: 5.182, cpp: 5.318, rust: 5.419, zig: 5.989, go: 10.040, csharp: 9.383, javascript: 14.032, python: 146.742 }, rss: { tsuzuri: 5.78, c: 4.94, cpp: 5.27, rust: 5.11, zig: 5.77, go: 8.20, csharp: 43.72, javascript: 41.27, python: 27.38 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（11,702 Q/s：Rust 同等、Zig 1.10×・C# 1.72×・Go 1.84× 高速）" },
@@ -1153,19 +1153,19 @@
       rssAxisLabel: "DFA 実行時ピーク RSS (MiB・下ほど省メモリ)",
       rssTipA: "DFA",
       rssTipB: "Captures",
-      gmSub: "regex_prefilter・regex_dfa・regex_captures の幾何平均（Python は 34.0 ms）",
+      gmSub: "regex_prefilter・regex_dfa・regex_captures の独立 3 試行幾何平均中央値（Python は 35.2 ms。C・C++ は regex_dfa 無マスク・無境界検査）",
       w1Title: "9言語ランキング：複合リテラル regex_prefilter スループット (MiB/s・大きいほど高速)",
-      w1Sub: "1 MiB 複合テキスト走査・Teddy 2-byte SIMD / 高速部分列スキップ + Lazy DFA（一致 2,151 件）",
-      w2Title: "9言語ランキング：高密度トークン regex_dfa スループット (MiB/s・大きいほど高速)",
-      w2Sub: "1 MiB 複合テキスト走査・初期バイト範囲スキップ + 1-Load マスク付き Lazy DFA（一致 24,407 件）",
-      w3Title: "9言語ランキング：6グループ構造化ログ regex_captures スループット (MiB/s・大きいほど高速)",
-      w3Sub: "1 MiB 複合テキスト走査・アンカー探索 + OnePass キャプチャ DFA / PikeVM（一致 2,616 件）",
+      w1Sub: "1 MiB 複合テキスト走査・独立 3 試行中央値（一致 2,151 件・Tsuzuri は全 9 言語と幅非重複で 1 位）",
+      w2Title: "9言語比較：高密度トークン regex_dfa スループット (MiB/s・大きいほど高速)",
+      w2Sub: "1 MiB 複合テキスト走査・独立 3 試行中央値（一致 24,407 件。注: C・C++ はマスクも境界検査もなしで表を引き、他 7 実装は & DFA_MASK でマスクするため同じ仕事ではない）",
+      w3Title: "9言語比較：6グループ構造化ログ regex_captures スループット (MiB/s・大きいほど高速)",
+      w3Sub: "1 MiB 複合テキスト走査・独立 3 試行中央値（一致 2,616 件・アンカー探索 + OnePass キャプチャ DFA / PikeVM）",
       rssSub: "単一ワークロード実行プロセスの最大常駐セットサイズ（DFA 時 / Captures 時）",
       scatter: {
         slocMin: 1000, slocMax: 1960, slocTicks: [1100, 1300, 1500, 1700, 1900],
         speedMin: 0.55, speedMax: 55, speedTicks: [0.8, 1.5, 4, 12, 35],
         speedMainMin: 0.72, speedMainMax: 2.65, speedMainTicks: [0.8, 1.0, 1.3, 1.7, 2.2],
-        speedOutMin: 24, speedOutMax: 48, speedOutTicks: [34],
+        speedOutMin: 24, speedOutMax: 48, speedOutTicks: [35],
         rssMin: 2.3, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
         buildMin: 320, buildMax: 11500, buildTicks: [450, 1200, 3500, 8500],
         binMin: 42, binMax: 3400, binTicks: [60, 200, 600, 2000],
@@ -1177,8 +1177,8 @@
       },
       notes: [
         {
-          title: "処理速度（<code>regex_prefilter</code> 全9言語1位・幾何平均で C / Rust / Zig / Go 超）",
-          body: "Tsuzuri は <code>Simd.swizzle</code> + <code>Simd.to_bitmask</code> による 16 レーン Teddy SIMD スキップとマスク添字 Lazy DFA + OnePass により、<code>regex_prefilter</code> で <strong>2,590.7 MiB/s（0.386 ms・全9言語最速）</strong>、3 種目幾何平均でも <strong>0.873 ms</strong>（C の <strong>1.14×</strong>・Zig の <strong>1.21×</strong>・Go の <strong>1.33×</strong>・Rust の <strong>1.37×</strong>・C# の <strong>1.63×</strong>・JS の <strong>2.49×</strong>・Python の <strong>39.0×</strong> 高速）を記録しています。",
+          title: "処理速度（独立 3 試行: <code>regex_prefilter</code> 全 9 言語 1 位・幾何平均で C 同等 / Zig・Go・Rust 超）",
+          body: "2026-12-15 PX06 独立 3 試行（言語順ローテーション、<code>target/perf/PX06-regex-t1..t3</code>）において、Tsuzuri は <code>regex_prefilter</code> で <strong>2,624.7 MiB/s（0.381 ms、幅 0.377〜0.417 ms）</strong> と全 9 言語と幅が重ならない第 1 位です。3 種目幾何平均は <strong>0.891 ms（幅 0.867〜0.906 ms）</strong> で C（0.882 ms、幅 0.822〜0.894 ms）と<strong>同等</strong>、Zig（1.18×、1.16〜1.25×）・Go（1.28×、1.21〜1.34×）・Rust（1.42×、1.33〜1.44×）・C#（1.60×、1.57〜1.64×）・JS（2.54×、2.42〜2.86×）・Python（40.58×、36.83〜41.75×）に対して幅非重複で高速です。<strong>DFA 表の差異:</strong> C・C++ はマスクも境界検査もなしで表を引き、ほかの 7 実装は <code>&amp; DFA_MASK</code> でマスクする。<code>regex_dfa</code> は同じ仕事ではない。",
         },
         {
           title: "記述簡潔性（SLOC）と省メモリ性（<code>unsafe</code> ゼロ）",
@@ -1190,15 +1190,15 @@
         },
       ],
       rows: [
-        { id: "tsuzuri", w1Ms: 0.386, w1MibS: 2590.7, w2Ms: 3.081, w2MibS: 324.6, w3Ms: 0.559, w3MibS: 1788.9, gmMs: 0.873, rssA: 4.64, rssB: 4.86, coreSloc: 1512, totalSloc: 1684, buildO3: 2862.1, buildO0: 440.0,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 220.6, stripKB: 212.8, textKB: 156.1, kind: "executable" },
-        { id: "c",       w1Ms: 0.480, w1MibS: 2083.3, w2Ms: 3.871, w2MibS: 258.3, w3Ms: 0.527, w3MibS: 1897.5, gmMs: 0.993, rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 510.7,  buildO0: 227.4,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
-        { id: "cpp",     w1Ms: 0.426, w1MibS: 2348.6, w2Ms: 2.372, w2MibS: 421.5, w3Ms: 0.497, w3MibS: 2013.8, gmMs: 0.795, rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 1856.3, buildO0: 1377.8, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
-        { id: "rust",    w1Ms: 0.685, w1MibS: 1459.4, w2Ms: 3.132, w2MibS: 319.3, w3Ms: 0.801, w3MibS: 1248.0, gmMs: 1.198, rssA: 3.47, rssB: 3.61, coreSloc: 1539, totalSloc: 1682, buildO3: 2973.5, buildO0: 364.8,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
-        { id: "zig",     w1Ms: 0.787, w1MibS: 1270.7, w2Ms: 2.852, w2MibS: 350.6, w3Ms: 0.531, w3MibS: 1884.7, gmMs: 1.060, rssA: 3.81, rssB: 3.97, coreSloc: 1513, totalSloc: 1711, buildO3: 8196.7, buildO0: 1978.9, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
-        { id: "go",      w1Ms: 0.764, w1MibS: 1309.5, w2Ms: 3.759, w2MibS: 266.0, w3Ms: 0.546, w3MibS: 1831.6, gmMs: 1.162, rssA: 6.05, rssB: 6.16, coreSloc: 1859, totalSloc: 2055, buildO3: 460.3,  buildO0: 369.6,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
-        { id: "csharp",  w1Ms: 1.379, w1MibS: 725.3,  w2Ms: 3.823, w2MibS: 261.6, w3Ms: 0.547, w3MibS: 1828.8, gmMs: 1.423, rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1159.7, buildO0: 1130.1, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
-        { id: "javascript", w1Ms: 2.305, w1MibS: 433.8, w2Ms: 4.702, w2MibS: 212.7, w3Ms: 0.951, w3MibS: 1051.5, gmMs: 2.176, rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 50.6, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
-        { id: "python",  w1Ms: 18.392, w1MibS: 54.4,  w2Ms: 99.597, w2MibS: 10.0, w3Ms: 21.508, w3MibS: 46.5, gmMs: 34.027, rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 604.5, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
+        { id: "tsuzuri", w1Ms: 0.381, w1Range: [0.377, 0.417], w1MibS: 2624.7, w2Ms: 3.132, w2Range: [3.091, 3.192], w2MibS: 319.3, w3Ms: 0.569, w3Range: [0.560, 0.581], w3MibS: 1757.5, gmMs: 0.891, gmRange: [0.867, 0.906], rssA: 4.64, rssB: 4.86, coreSloc: 1512, totalSloc: 1684, buildO3: 2862.1, buildO0: 440.0,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 220.6, stripKB: 212.8, textKB: 156.1, kind: "executable" },
+        { id: "c",       w1Ms: 0.554, w1Range: [0.443, 0.557], w1MibS: 1805.1, w2Ms: 2.486, w2Range: [2.431, 2.501], w2MibS: 402.3, w3Ms: 0.515, w3Range: [0.495, 0.516], w3MibS: 1941.7, gmMs: 0.882, gmRange: [0.822, 0.894], rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 510.7,  buildO0: 227.4,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
+        { id: "cpp",     w1Ms: 0.459, w1Range: [0.438, 0.485], w1MibS: 2177.5, w2Ms: 2.374, w2Range: [2.344, 2.448], w2MibS: 421.3, w3Ms: 0.501, w3Range: [0.496, 0.507], w3MibS: 1995.5, gmMs: 0.821, gmRange: [0.798, 0.841], rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 1856.3, buildO0: 1377.8, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
+        { id: "rust",    w1Ms: 0.799, w1Range: [0.732, 0.875], w1MibS: 1251.9, w2Ms: 3.025, w2Range: [2.986, 3.084], w2MibS: 330.6, w3Ms: 0.783, w3Range: [0.768, 0.798], w3MibS: 1276.4, gmMs: 1.229, gmRange: [1.204, 1.284], rssA: 3.47, rssB: 3.61, coreSloc: 1539, totalSloc: 1682, buildO3: 2973.5, buildO0: 364.8,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
+        { id: "zig",     w1Ms: 0.770, w1Range: [0.769, 0.903], w1MibS: 1298.4, w2Ms: 2.834, w2Range: [2.771, 2.865], w2MibS: 352.9, w3Ms: 0.526, w3Range: [0.504, 0.526], w3MibS: 1901.9, gmMs: 1.050, gmRange: [1.047, 1.080], rssA: 3.81, rssB: 3.97, coreSloc: 1513, totalSloc: 1711, buildO3: 8196.7, buildO0: 1978.9, buildNote: "ReleaseSafe", binKB: 790.3, stripKB: 538.5, textKB: 322.0, kind: "executable" },
+        { id: "go",      w1Ms: 0.775, w1Range: [0.724, 0.856], w1MibS: 1290.5, w2Ms: 3.520, w2Range: [3.425, 3.562], w2MibS: 284.1, w3Ms: 0.534, w3Range: [0.521, 0.537], w3MibS: 1873.4, gmMs: 1.140, gmRange: [1.099, 1.161], rssA: 6.05, rssB: 6.16, coreSloc: 1859, totalSloc: 2055, buildO3: 460.3,  buildO0: 369.6,  buildNote: "go build", binKB: 2539.0, stripKB: 1664.6, textKB: 678.9, kind: "executable" },
+        { id: "csharp",  w1Ms: 1.351, w1Range: [1.347, 1.384], w1MibS: 740.2,  w2Ms: 3.809, w2Range: [3.806, 3.850], w2MibS: 262.5, w3Ms: 0.549, w3Range: [0.548, 0.569], w3MibS: 1819.8, gmMs: 1.424, gmRange: [1.419, 1.429], rssA: 43.42, rssB: 43.25, coreSloc: 1412, totalSloc: 1559, buildO3: 1159.7, buildO0: 1130.1, buildNote: "dotnet build -c Release", binKB: 33.5, stripKB: null, textKB: null, kind: "managed-dll" },
+        { id: "javascript", w1Ms: 2.334, w1Range: [2.284, 2.971], w1MibS: 428.4, w2Ms: 4.695, w2Range: [4.654, 5.747], w2MibS: 213.0, w3Ms: 0.973, w3Range: [0.947, 1.016], w3MibS: 1027.4, gmMs: 2.201, gmRange: [2.159, 2.588], rssA: 39.16, rssB: 38.56, coreSloc: 1070, totalSloc: 1186, buildO3: 50.6, buildO0: 0, buildNote: "node --check", binKB: 45.1, stripKB: null, textKB: null, kind: "script" },
+        { id: "python",  w1Ms: 18.364, w1Range: [17.591, 24.391], w1MibS: 54.5,  w2Ms: 104.118, w2Range: [98.673, 107.443], w2MibS: 9.6, w3Ms: 20.641, w3Range: [20.344, 22.808], w3MibS: 48.4, gmMs: 35.199, gmRange: [32.808, 37.819], rssA: 22.36, rssB: 22.39, coreSloc: 1109, totalSloc: 1235, buildO3: 604.5, buildO0: 0, buildNote: "py_compile", binKB: 45.4, stripKB: null, textKB: null, kind: "script" },
       ],
     },
     {
@@ -1333,6 +1333,20 @@
   let algoAxis = "sloc_speed";
   let algoBreakOutlier = true;
 
+  // Rule 4 (PX06): overlapping independent 3-trial ranges are equivalent (同等) and have no sole winner.
+  const rangesOverlap = (a, b) => Boolean(a && b && a[0] <= b[1] && b[0] <= a[1]);
+  const fmtRange = (r) => r ? ` [${r[0].toFixed(3)}〜${r[1].toFixed(3)}]` : "";
+  const isSoleFastest = (entries, getMs, getRange) => {
+    if (!entries.length) return () => false;
+    const minVal = Math.min(...entries.map(getMs));
+    const best = entries.find(e => Math.abs(getMs(e) - minVal) < 1e-12);
+    const bestRange = getRange(best);
+    if (bestRange && entries.some(e => e !== best && rangesOverlap(bestRange, getRange(e)))) {
+      return () => false;
+    }
+    return e => Math.abs(getMs(e) - minVal) < 1e-12;
+  };
+
   // Compute Head-to-Head stats
   const COMPARISONS = LANGS.filter(l => l.id !== "tsuzuri").map(lang => {
     const shared = WORKLOADS.filter(w => w.times[lang.id] !== undefined);
@@ -1341,8 +1355,10 @@
       .filter(w => w.name !== "list_sum" && w.name !== "std_option_owned")
       .map(w => w.times[lang.id] / w.times.tsuzuri);
     let win = 0, tie = 0, loss = 0;
-    for (const r of ratios) {
-      if (r > 1.03) win++;
+    for (const w of shared) {
+      const r = w.times[lang.id] / w.times.tsuzuri;
+      if (rangesOverlap(w.ranges?.tsuzuri, w.ranges?.[lang.id])) tie++;
+      else if (r > 1.03) win++;
       else if (r < 1 / 1.03) loss++;
       else tie++;
     }
@@ -1620,14 +1636,17 @@
     list.innerHTML = items.map((it, idx) => {
       const logVal = Math.max(-Math.log10(120), Math.min(Math.log10(120), Math.log10(it.ratio)));
       const pct = Math.min(49, (Math.abs(logVal) / maxAbsLog) * 48);
-      const isWin = it.ratio > 1.03;
-      const isLoss = it.ratio < 1 / 1.03;
+      const overlap = rangesOverlap(it.ranges?.tsuzuri, it.ranges?.[selectedH2HLang]);
+      const isWin = !overlap && it.ratio > 1.03;
+      const isLoss = !overlap && it.ratio < 1 / 1.03;
       const left = it.ratio >= 1 ? 50 : 50 - pct;
       const barColor = isWin ? "var(--win)" : isLoss ? "var(--loss)" : "var(--accent)";
       const badgeCls = isWin ? "ratio-win" : isLoss ? "ratio-loss" : "ratio-tie";
-      const ratioText = it.ratio >= 1
-        ? `Tz ${it.ratio >= 10 ? it.ratio.toFixed(1) : it.ratio.toFixed(2)}×`
-        : `${target.label} ${(1 / it.ratio).toFixed(2)}×`;
+      const ratioText = overlap
+        ? "同等"
+        : it.ratio >= 1
+          ? `Tz ${it.ratio >= 10 ? it.ratio.toFixed(1) : it.ratio.toFixed(2)}×`
+          : `${target.label} ${(1 / it.ratio).toFixed(2)}×`;
 
       return `
         <div class="div-row" data-idx="${idx}">
@@ -1649,12 +1668,15 @@
 
     list.querySelectorAll(".div-row").forEach(row => {
       const it = items[Number(row.dataset.idx)];
+      const overlap = rangesOverlap(it.ranges?.tsuzuri, it.ranges?.[selectedH2HLang]);
+      const tzRng = fmtRange(it.ranges?.tsuzuri);
+      const otherRng = fmtRange(it.ranges?.[selectedH2HLang]);
       row.addEventListener("mouseenter", ev => {
         showTip(ev, `
           <strong><code>${it.suite}/${it.name}</code></strong> (入力サイズ: ${it.size})<br>
-          Tsuzuri: <strong>${fmtMs(it.tz)}</strong><br>
-          ${target.label}: <strong>${fmtMs(it.other)}</strong><br>
-          スピード比 (${target.label} / Tsuzuri): <strong>${it.ratio.toFixed(3)}×</strong>
+          Tsuzuri: <strong>${fmtMs(it.tz)}</strong>${tzRng}<br>
+          ${target.label}: <strong>${fmtMs(it.other)}</strong>${otherRng}<br>
+          ${overlap ? `判定: <strong>同等（独立 3 試行の幅が重複）</strong>` : `スピード比 (${target.label} / Tsuzuri): <strong>${it.ratio.toFixed(3)}×</strong>`}
           ${it.note ? `<br><span style="color:var(--accent)">※ ${it.note}</span>` : ""}
         `);
       });
@@ -1721,20 +1743,22 @@
       const maxMs = Math.max(...entries.map(e => e.ms));
       const minLog = Math.log10(minMs);
       const maxLog = Math.max(minLog + 0.05, Math.log10(maxMs));
+      const fastestCheck = isSoleFastest(entries, e => e.ms, e => w.ranges?.[e.id]);
 
       const bars = entries.map(e => {
         let widthPct = 100;
-        let valueLabel = fmtMs(e.ms);
+        const rng = fmtRange(w.ranges?.[e.id]);
+        let valueLabel = `${fmtMs(e.ms)}${rng}`;
         if (expMode === "norm") {
           const score = (minMs / e.ms) * 100;
           widthPct = Math.max(1.2, score);
-          valueLabel = `${score.toFixed(1)}% (${fmtMs(e.ms)})`;
+          valueLabel = `${score.toFixed(1)}% (${fmtMs(e.ms)}${rng})`;
         } else if (expMode === "log") {
           widthPct = minMs === maxMs ? 100 : 12 + ((Math.log10(e.ms) - minLog) / (maxLog - minLog)) * 88;
         } else {
           widthPct = Math.max(1.2, (e.ms / maxMs) * 100);
         }
-        const isFastest = Math.abs(e.ms - minMs) < 1e-12;
+        const isFastest = fastestCheck(e);
         return `
           <div class="lang-bar-row">
             <div class="lang-bar-label ${e.id === "tsuzuri" ? "is-tz" : ""}">
@@ -2061,28 +2085,36 @@
         sub: suite.gmSub,
         higherBetter: false, logScale: true,
         valOf: r => r.gmMs,
-        fmt: r => `${r.gmMs.toFixed(2)} ms`,
+        msOf: r => r.gmMs,
+        rangeOf: r => r.gmRange,
+        fmt: r => `${r.gmMs.toFixed(3)} ms${fmtRange(r.gmRange)}`,
       },
       tput_w1: {
         title: `${suite.w1Title} / 対数幅`,
         sub: suite.w1Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w1MibS,
-        fmt: r => `${r.w1MibS.toFixed(1)} ${suite.w1Unit || "MiB/s"} (${r.w1Ms.toFixed(2)} ms)`,
+        msOf: r => r.w1Ms,
+        rangeOf: r => r.w1Range,
+        fmt: r => `${r.w1MibS.toFixed(1)} ${suite.w1Unit || "MiB/s"} (${r.w1Ms.toFixed(3)} ms${fmtRange(r.w1Range)})`,
       },
       tput_w2: {
         title: `${suite.w2Title} / 対数幅`,
         sub: suite.w2Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w2MibS,
-        fmt: r => `${r.w2MibS.toFixed(1)} ${suite.w2Unit || "MiB/s"} (${r.w2Ms.toFixed(2)} ms)`,
+        msOf: r => r.w2Ms,
+        rangeOf: r => r.w2Range,
+        fmt: r => `${r.w2MibS.toFixed(1)} ${suite.w2Unit || "MiB/s"} (${r.w2Ms.toFixed(3)} ms${fmtRange(r.w2Range)})`,
       },
       tput_w3: {
         title: `${suite.w3Title} / 対数幅`,
         sub: suite.w3Sub,
         higherBetter: true, logScale: true,
         valOf: r => r.w3MibS,
-        fmt: r => `${r.w3MibS.toFixed(1)} ${suite.w3Unit || "MiB/s"} (${r.w3Ms.toFixed(2)} ms)`,
+        msOf: r => r.w3Ms,
+        rangeOf: r => r.w3Range,
+        fmt: r => `${r.w3MibS.toFixed(1)} ${suite.w3Unit || "MiB/s"} (${r.w3Ms.toFixed(3)} ms${fmtRange(r.w3Range)})`,
       },
       rss: {
         title: "9言語ランキング：ピークメモリ RSS (MiB・小さいほど省メモリ / 対数幅)",
@@ -2128,6 +2160,7 @@
     const bestVal = sp.higherBetter
       ? Math.max(...bestCandidates.map(sp.valOf))
       : Math.min(...bestCandidates.map(sp.valOf));
+    const soleSpeedWinner = sp.msOf && sp.rangeOf ? isSoleFastest(bestCandidates, sp.msOf, sp.rangeOf) : null;
 
     const area = document.getElementById("algoBarsArea");
     area.innerHTML = sorted.map((r, idx) => {
@@ -2142,7 +2175,11 @@
       } else {
         pct = Math.max(2, (v / maxV) * 100);
       }
-      const isBest = (algoMetric !== "binary" && algoMetric !== "build" || r.kind === "executable") && Math.abs(v - bestVal) < 1e-6;
+      const isBest = algoMetric === "build"
+        ? false
+        : soleSpeedWinner
+          ? soleSpeedWinner(r)
+          : (algoMetric !== "binary" || r.kind === "executable") && Math.abs(v - bestVal) < 1e-6;
       return `
         <div class="lang-bar-row algo-bar-row" data-lang="${r.id}" style="grid-template-columns: 112px 1fr 185px;cursor:pointer;">
           <div class="lang-bar-label ${r.id === "tsuzuri" ? "is-tz" : ""}">
@@ -2166,14 +2203,13 @@
 
   function renderAlgoTable() {
     const suite = getAlgoSuite();
-    const minW1 = Math.min(...suite.rows.map(r => r.w1Ms));
-    const minW2 = Math.min(...suite.rows.map(r => r.w2Ms));
-    const minW3 = Math.min(...suite.rows.map(r => r.w3Ms));
-    const minGm = Math.min(...suite.rows.map(r => r.gmMs));
+    const bestW1 = isSoleFastest(suite.rows, r => r.w1Ms, r => r.w1Range);
+    const bestW2 = isSoleFastest(suite.rows, r => r.w2Ms, r => r.w2Range);
+    const bestW3 = isSoleFastest(suite.rows, r => r.w3Ms, r => r.w3Range);
+    const bestGm = isSoleFastest(suite.rows, r => r.gmMs, r => r.gmRange);
     const minRss = Math.min(...suite.rows.map(r => r.rssA));
     const minSloc = Math.min(...suite.rows.map(r => r.coreSloc));
     const nativeRows = suite.rows.filter(r => r.kind === "executable");
-    const minBuild = Math.min(...nativeRows.map(r => r.buildO3));
     const minBin = Math.min(...nativeRows.map(r => r.binKB));
 
     document.getElementById("algoTableWrap").innerHTML = `
@@ -2201,13 +2237,13 @@
             return `
               <tr class="${r.id === "tsuzuri" ? "is-tz-row" : ""}">
                 <td><span class="swatch" style="background:${l.color};vertical-align:middle;margin-right:6px;"></span><strong>${l.label}</strong></td>
-                <td class="${Math.abs(r.w1Ms - minW1) < 1e-6 ? "best-cell" : ""}">${r.w1Ms.toFixed(3)} ms (${r.w1MibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.w2Ms - minW2) < 1e-6 ? "best-cell" : ""}">${r.w2Ms.toFixed(3)} ms (${r.w2MibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.w3Ms - minW3) < 1e-6 ? "best-cell" : ""}">${r.w3Ms.toFixed(3)} ms (${r.w3MibS.toFixed(1)})</td>
-                <td class="${Math.abs(r.gmMs - minGm) < 1e-6 ? "best-cell" : ""}">${r.gmMs.toFixed(3)} ms</td>
+                <td class="${bestW1(r) ? "best-cell" : ""}">${r.w1Ms.toFixed(3)} ms${fmtRange(r.w1Range)} (${r.w1MibS.toFixed(1)})</td>
+                <td class="${bestW2(r) ? "best-cell" : ""}">${r.w2Ms.toFixed(3)} ms${fmtRange(r.w2Range)} (${r.w2MibS.toFixed(1)})</td>
+                <td class="${bestW3(r) ? "best-cell" : ""}">${r.w3Ms.toFixed(3)} ms${fmtRange(r.w3Range)} (${r.w3MibS.toFixed(1)})</td>
+                <td class="${bestGm(r) ? "best-cell" : ""}">${r.gmMs.toFixed(3)} ms${fmtRange(r.gmRange)}</td>
                 <td class="${Math.abs(r.rssA - minRss) < 1e-6 ? "best-cell" : ""}">${r.rssA.toFixed(2)} / ${r.rssB.toFixed(2)} MiB</td>
                 <td class="${r.coreSloc === minSloc ? "best-cell" : ""}">${r.coreSloc} / ${r.totalSloc}</td>
-                <td class="${isNat && Math.abs(r.buildO3 - minBuild) < 1e-6 ? "best-cell" : ""}">${r.buildO3.toFixed(0)} / ${r.buildO0.toFixed(0)} ms</td>
+                <td>${r.buildO3.toFixed(0)} / ${r.buildO0.toFixed(0)} ms</td>
                 <td class="${isNat && Math.abs(r.binKB - minBin) < 1e-6 ? "best-cell" : ""}">${binCell}</td>
               </tr>
             `;
