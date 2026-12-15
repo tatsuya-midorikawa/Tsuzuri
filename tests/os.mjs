@@ -114,6 +114,39 @@ const message = (text, code) => (code ? `${text} (os error ${code})` : text);
 const lines = result => result.stdout.split("\n").slice(0, -1);
 const bytesText = buffer => `ok:${[...buffer].join(",")}`;
 
+const wholeReadCountingSource = `
+def measure :: own string -> IO<string>
+fn measure name = IO {
+    let start = Alloc.snapshot ()
+    let! loaded = File.read_all name
+    let used = Alloc.since start
+    let len = match loaded with
+        | Result.Ok bytes -> bytes.length
+        | Result.Error _ -> -1
+    return str len + ":" + str used.allocs + ":" + str used.reallocs + ":" + str used.frees + ":" + str used.bytes
+}
+
+def main :: unit -> i32 = \\() ->
+    let! full = measure "full.bin"
+    let! empty = measure "none.bin"
+    do! say full
+    do! say empty
+    0
+` + prelude;
+
+function checkWholeReadCounting(outLines) {
+  assert.equal(outLines.length, 2);
+  const parse = line => line.split(":").map(Number);
+  const [fullLen, fullAllocs, fullReallocs, fullFrees, fullBytes] = parse(outLines[0]);
+  const [emptyLen, emptyAllocs, emptyReallocs, emptyFrees, emptyBytes] = parse(outLines[1]);
+  assert.equal(fullLen, 100_000);
+  assert.equal(emptyLen, 0);
+  assert.equal(fullAllocs - emptyAllocs, 1);
+  assert.equal(fullReallocs - emptyReallocs, 0);
+  assert.equal(fullFrees - emptyFrees, 0);
+  assert.equal(fullBytes - emptyBytes, 100_000);
+}
+
 async function runWindowsSuite() {
   const isBundledClang = /tsuzuri-clang(?:\.exe)?$/i.test(clang);
   const cFlags = isBundledClang
@@ -708,7 +741,19 @@ def main :: unit -> i32 = \\() ->
     const cwd = scratch("w-e24", optimization);
     assert.deepEqual(lines(run(exe, cwd)), ["e24:true:5,4,0,200:90,88:0:0"]);
   }
-  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, E27 buffer/stdio, and E24 BufIo at -O0 and -O3 passed");
+  // 24. PM23: single-buffer whole-file read allocates exact file size once under --allocator counting.
+  const winWholeDir = join(root, "win-pm23-whole");
+  mkdirSync(winWholeDir, { recursive: true });
+  writeFileSync(join(winWholeDir, "Main.tz"), wholeReadCountingSource);
+  for (const optimization of optimizations) {
+    const exe = join(winWholeDir, `whole${optimization}.exe`);
+    execute(compiler, ["build", winWholeDir, "--no-cache", "--allocator", "counting", optimization, "-o", exe]);
+    const cwd = scratch("w-pm23-whole", optimization);
+    writeFileSync(join(cwd, "full.bin"), Buffer.alloc(100_000, 0x5a));
+    writeFileSync(join(cwd, "none.bin"), Buffer.alloc(0));
+    checkWholeReadCounting(lines(run(exe, cwd)));
+  }
+  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, E27 buffer/stdio, E24 BufIo, and PM23 single-buffer read at -O0 and -O3 passed");
 }
 
 try {
@@ -2592,6 +2637,82 @@ def main :: unit -> i32 = \\() ->
     await new Promise((resolveWrite, rejectWrite) => { writer.once("error", rejectWrite); writer.end(payload, resolveWrite); });
     assert.equal(await finished, 0);
     assert.equal(stdout, `ok:${payload.length}:${sum}\n`);
+  }
+
+  // PM23: single-buffer whole-file read allocates exact file size once under --allocator counting.
+  {
+    const wholeDir = join(root, "project-pm23-whole");
+    mkdirSync(wholeDir, { recursive: true });
+    writeFileSync(join(wholeDir, "Main.tz"), wholeReadCountingSource);
+    for (const optimization of optimizations) {
+      const exe = join(wholeDir, `whole${optimization}`);
+      execute(compiler, ["build", wholeDir, "--allocator", "counting", optimization, "-o", exe]);
+      const cwd = scratch("pm23-whole", optimization);
+      writeFileSync(join(cwd, "full.bin"), Buffer.alloc(100_000, 0x5a));
+      writeFileSync(join(cwd, "none.bin"), Buffer.alloc(0));
+      checkWholeReadCounting(lines(run(exe, cwd)));
+    }
+  }
+
+  // PM23 (D4): whole-file read of a regular file whose size cannot be allocated traps (exits by signal without printing a Result).
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const oomSize = process.platform === "darwin" ? 2 ** 46 : 2 * 2 ** 30;
+    const oomProbeC = join(root, "oom-probe.c");
+    const oomProbeBin = join(root, "oom-probe");
+    writeFileSync(oomProbeC, `#include <stdint.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    size_t n = (size_t)strtoull(argv[1], NULL, 10);
+    void *volatile p = malloc(n);
+    if (p != NULL) { free(p); return 1; }
+    return 0;
+}
+`);
+    execute(clang, ["-O0", oomProbeC, "-o", oomProbeBin]);
+    const runMaybeLimited = (exe, args, cwd) => {
+      if (process.platform === "linux") {
+        return spawnSync("/bin/sh", ["-c", 'ulimit -v 1048576 && exec "$@"', "_", exe, ...args], {
+          cwd, encoding: "utf8", timeout: 60_000,
+        });
+      }
+      return spawnSync(exe, args, { cwd, encoding: "utf8", timeout: 60_000 });
+    };
+    const probeResult = runMaybeLimited(oomProbeBin, [String(oomSize)], root);
+    if (probeResult.error || probeResult.status !== 0) {
+      console.log(`OS: skip: allocation-failure trap (malloc(${oomSize}) did not fail in probe: status=${probeResult.status} signal=${probeResult.signal})`);
+    } else {
+      const oomReader = program("oom-read", `
+def main :: unit -> i32 = \\() ->
+    let! loaded = File.read_all "huge.bin"
+    do! say (length_text loaded)
+    0
+`);
+      for (const optimization of optimizations) {
+        const cwd = scratch("oom-read", optimization);
+        const huge = join(cwd, "huge.bin");
+        let created = false;
+        try {
+          writeFileSync(huge, "");
+          truncateSync(huge, oomSize);
+          created = statSync(huge).size === oomSize;
+        } catch (error) {
+          console.log(`OS: skip: allocation-failure trap (cannot create ${oomSize}-byte sparse file: ${error.code ?? error.message})`);
+        }
+        if (!created) {
+          rmSync(huge, { force: true });
+          break;
+        }
+        try {
+          const res = runMaybeLimited(oomReader(optimization), [], cwd);
+          assert.ifError(res.error);
+          assert.equal(res.stdout, "", `expected trap without File.read_all result:\n${res.stdout}\n${res.stderr}`);
+          assert.ok(res.signal !== null, `expected termination by signal, got status=${res.status}\n${res.stderr}`);
+        } finally {
+          rmSync(huge, { force: true });
+        }
+      }
+    }
   }
 
   // GA23: opt-in large-file read/write above INT_MAX (2 GiB - 1 B) and 2^31 B.

@@ -215,6 +215,56 @@ static int tz_os_open(const char *name, int flags) {
     }
 }
 
+// PM23: a regular file of `size` bytes, read straight into the block that the caller will own.
+// A read asks for at most TZ_OS_IO_CHUNK (GA23), as the loop of tz_os_read_file does.
+static int64_t tz_os_read_regular(struct tz_os_buffer *output, int descriptor, size_t size) {
+    size_t capacity = size, length = 0;
+    unsigned char *buffer = tsuzuri_alloc((int64_t)capacity); /* a failure traps (D4) */
+    int64_t status = 0;
+    for (;;) {
+        if (length == capacity) {
+            unsigned char probe; /* one byte: @tsuzuri_os_read has 4,096 B of stack (PM13) */
+            ssize_t extra = read(descriptor, &probe, 1);
+            if (extra < 0) {
+                if (errno == EINTR) continue;
+                status = tz_os_error(errno);
+                break;
+            }
+            if (extra == 0) break; /* the end that fstat reported */
+            if (capacity > (size_t)INT64_MAX / 2) {
+                status = tz_os_status(TZ_OS_OTHER, EFBIG);
+                break;
+            }
+            /* The file grew after fstat: a new block, as io.c and os-wasi.c grow theirs. */
+            unsigned char *larger = tsuzuri_alloc((int64_t)(capacity * 2));
+            memcpy(larger, buffer, length);
+            tsuzuri_free(buffer);
+            buffer = larger;
+            capacity *= 2;
+            buffer[length++] = probe;
+            continue;
+        }
+        size_t request = capacity - length;
+        if (request > TZ_OS_IO_CHUNK) request = TZ_OS_IO_CHUNK;
+        ssize_t count = read(descriptor, buffer + length, request);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            status = tz_os_error(errno);
+            break;
+        }
+        if (count == 0) break; /* the file shrank after fstat: keep the block (D3) */
+        length += (size_t)count;
+    }
+    close(descriptor);
+    if (status != 0 || length == 0) {
+        tsuzuri_free(buffer); /* the output stays NULL and 0 (tz_os_read_now cleared it) */
+        return status;
+    }
+    output->data = buffer;
+    output->length = (int64_t)length;
+    return 0;
+}
+
 static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
     int descriptor = tz_os_open(name, O_RDONLY);
     if (descriptor < 0) return tz_os_error(errno);
@@ -227,6 +277,9 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
     if (S_ISDIR(information.st_mode)) {
         close(descriptor);
         return tz_os_error(EISDIR);
+    }
+    if (S_ISREG(information.st_mode) && information.st_size > 0) {
+        return tz_os_read_regular(output, descriptor, (size_t)information.st_size);
     }
     size_t capacity = information.st_size > 0 && (uint64_t)information.st_size < (uint64_t)SIZE_MAX / 2
         ? (size_t)information.st_size + 1
