@@ -227,7 +227,7 @@ test("assembly comparison keeps immediates, operands and order", () => {
   }
 });
 test("size metrics and the size optimization levels", () => {
-  for (const metric of ["executable_bytes", "object_bytes", "wasm_bytes", "text_bytes", "rodata_bytes", "wasm_code_bytes", "wasm_data_bytes"]) {
+  for (const metric of ["executable_bytes", "object_bytes", "wasm_bytes", "text_bytes", "rodata_bytes", "writable_data_bytes", "wasm_code_bytes", "wasm_data_bytes"]) {
     for (const opt of ["O0", "O3", "Os", "Oz"]) assert.equal(record({ suite: "size", variant: "default", metric, opt, samples: [33768] }).median, 33768);
     // Sizes are deterministic: two different samples mean a nondeterministic build.
     assert.throws(() => record({ suite: "size", metric, samples: [1, 2] }), /nondeterministic/);
@@ -247,7 +247,11 @@ Idx Name          Size     VMA              Type
   4 __unwind_info 00000080 0000000100006068 DATA
 `;
   // 0x33f8 = 13,304 bytes of code; 0x27b0 + 0x08 = 10,168 bytes of constants and strings.
-  assert.deepEqual(sectionSizes(machO, "hello"), { kind: "macho", code: 13304, data: 10168 });
+  assert.deepEqual(sectionSizes(machO, "hello"), { kind: "macho", code: 13304, data: 10168, writable: 0 });
+  assert.deepEqual(
+    sectionSizes(`${machO}  5 __data        000000b0 000000010000c000 DATA\n`, "deflate"),
+    { kind: "macho", code: 13304, data: 10168, writable: 0xb0 },
+  );
   assert.equal(parseSections(machO).sections.get("__stubs"), 0x54);
   const wasm = `hello.wasm:\tfile format wasm
 
@@ -257,9 +261,9 @@ Idx Name          Size     VMA      Type
   8 CODE          000063dc 00000109 TEXT
   9 DATA          0000269a 000064e8 DATA
 `;
-  assert.deepEqual(sectionSizes(wasm, "hello.wasm"), { kind: "wasm", code: 25564, data: 9882 });
+  assert.deepEqual(sectionSizes(wasm, "hello.wasm"), { kind: "wasm", code: 25564, data: 9882, writable: 0 });
   // A module without a DATA section has no read-only data; one without CODE is not a module of ours.
-  assert.deepEqual(sectionSizes(wasm.replace(/.*DATA.*\n/, ""), "point.wasm"), { kind: "wasm", code: 25564, data: 0 });
+  assert.deepEqual(sectionSizes(wasm.replace(/.*DATA.*\n/, ""), "point.wasm"), { kind: "wasm", code: 25564, data: 0, writable: 0 });
   assert.throws(() => sectionSizes(wasm.replace(/.*CODE.*\n/, ""), "empty.wasm"), /section CODE not found in empty\.wasm/);
   const elf = `a.out:\tfile format elf64-x86-64
 
@@ -268,8 +272,9 @@ Idx Name            Size     VMA              Type
   0                 00000000 0000000000000000
   1 .rodata         00002a50 0000000000200000 DATA
   2 .text           00004080 0000000000202a50 TEXT
+  3 .data           00000038 0000000000208000 DATA
 `;
-  assert.deepEqual(sectionSizes(elf, "a.out"), { kind: "elf", code: 0x4080, data: 0x2a50 });
+  assert.deepEqual(sectionSizes(elf, "a.out"), { kind: "elf", code: 0x4080, data: 0x2a50, writable: 0x38 });
   assert.throws(() => sectionSizes(elf.replace(/.*\.text.*\n/, ""), "a.out"), /section \.text not found in a\.out/);
   assert.throws(() => sectionSizes("x:\tfile format unknown\n", "x"), /unrecognized object format/);
 });

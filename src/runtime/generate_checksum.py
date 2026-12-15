@@ -69,11 +69,13 @@ static uint32_t tz_crc32c_raw_sb8(uint32_t c, const uint8_t *data, int64_t lengt
 #define TZ_CRC_HW_PCLMUL 1u
 #define TZ_CRC_HW_ARM_CRC 2u
 #define TZ_CRC_HW_ARM_PMULL 4u
+#define TZ_CRC_HW_READY (1u << 31)
 
 static uint32_t tz_checksum_hw_flags(void) {
-    static _Atomic uint32_t cached = UINT32_MAX;
+    /* PM22: mutable statics stay zero-initialized (0 = uncached; bit 31 marks ready). */
+    static _Atomic uint32_t cached;
     uint32_t flags = atomic_load_explicit(&cached, memory_order_acquire);
-    if (flags != UINT32_MAX) return flags;
+    if (flags != 0) return flags & ~TZ_CRC_HW_READY;
     flags = 0;
 #if defined(__x86_64__)
     unsigned eax, ebx, ecx, edx;
@@ -93,7 +95,7 @@ static uint32_t tz_checksum_hw_flags(void) {
     if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) flags |= TZ_CRC_HW_ARM_PMULL;
 #endif
 #endif
-    atomic_store_explicit(&cached, flags, memory_order_release);
+    atomic_store_explicit(&cached, flags | TZ_CRC_HW_READY, memory_order_release);
     return flags;
 }
 

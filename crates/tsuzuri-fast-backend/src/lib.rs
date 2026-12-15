@@ -465,6 +465,7 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         let sym = &module.syms[id as usize];
         let SymKind::Global {
             ty,
+            constant,
             init: Some((start, _)),
             align,
             ..
@@ -472,8 +473,26 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         else {
             continue;
         };
-        let init = data::evaluate(&mut cx, *ty, *start)
+        let mut init = data::evaluate(&mut cx, *ty, *start)
             .map_err(|failure| failure.in_function(sym.name))?;
+        // PM22: writable globals whose bytes are all zero with no relocations (`ptr null`, `i64 0`,
+        // etc.) belong in zerofill/.bss rather than initialized __DATA,__data. Constants stay
+        // `Init::Bytes` so they remain in read-only data (cranelift-object and coff.rs place
+        // `Init::Zero` in writable BSS).
+        if *constant {
+            if let data::Init::Zero(size) = init {
+                let len = usize::try_from(size)
+                    .map_err(|_| Failure::new(format!("the global @{} is too large", sym.name)))?;
+                init = data::Init::Bytes {
+                    bytes: vec![0u8; len],
+                    relocs: Vec::new(),
+                };
+            }
+        } else if init.is_all_zero_bytes()
+            && let data::Init::Bytes { bytes, .. } = &init
+        {
+            init = data::Init::Zero(bytes.len() as u64);
+        }
         let natural = u64::from(
             cx.types
                 .align_of(*ty)
@@ -705,4 +724,95 @@ fn compile_in(shared: &Shared<'_>, state: &mut State, id: u32) -> Res<Compiled> 
         lines,
         win64_unwind,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift_object::object::{
+        Object as _, ObjectSection as _, ObjectSymbol as _, SectionKind,
+    };
+    use tsuzuri_diagnostics::target::Triple as TzTriple;
+
+    #[test]
+    fn writable_zero_globals_use_zerofill_and_constant_zeros_stay_read_only() {
+        let ir = "\
+@w_null = global ptr null, align 8
+@w_zero_i64 = global i64 0, align 8
+@w_zeroinit = global [16 x i8] zeroinitializer, align 8
+@w_nonzero = global i64 7, align 8
+@c_null = constant ptr null, align 8
+@c_zero_i64 = constant i64 0, align 8
+@c_zeroinit = constant [16 x i8] zeroinitializer, align 8
+
+define i64 @use_all() {
+entry:
+  %a = load ptr, ptr @w_null, align 8
+  %b = load i64, ptr @w_zero_i64, align 8
+  %c = load i8, ptr @w_zeroinit, align 1
+  %d = load i64, ptr @w_nonzero, align 8
+  %e = load ptr, ptr @c_null, align 8
+  %f = load i64, ptr @c_zero_i64, align 8
+  %g = load i8, ptr @c_zeroinit, align 1
+  %p1 = ptrtoint ptr %a to i64
+  %p2 = ptrtoint ptr %e to i64
+  %c64 = zext i8 %c to i64
+  %g64 = zext i8 %g to i64
+  %s1 = add i64 %p1, %b
+  %s2 = add i64 %s1, %c64
+  %s3 = add i64 %s2, %d
+  %s4 = add i64 %s3, %p2
+  %s5 = add i64 %s4, %f
+  %s6 = add i64 %s5, %g64
+  ret i64 %s6
+}
+";
+        let triples = [
+            TzTriple::Aarch64AppleDarwin,
+            TzTriple::X86_64LinuxGnu,
+            TzTriple::X86_64WindowsMsvc,
+            TzTriple::Aarch64WindowsMsvc,
+        ];
+        for triple in triples {
+            let bytes = compile(
+                ir,
+                &Options {
+                    platform: Platform::new(Some(triple)),
+                    threads: 1,
+                    verify: true,
+                },
+            )
+            .unwrap_or_else(|err| panic!("{triple:?}: {}", err.message));
+            let parsed = cranelift_object::object::File::parse(bytes.as_slice()).unwrap();
+            let kind_of = |name: &str| -> SectionKind {
+                let sym = parsed
+                    .symbols()
+                    .find(|s| s.name().ok().map(|n| n.strip_prefix('_').unwrap_or(n)) == Some(name))
+                    .unwrap_or_else(|| panic!("{triple:?}: missing symbol {name}"));
+                let sec = parsed
+                    .section_by_index(sym.section_index().unwrap())
+                    .unwrap();
+                sec.kind()
+            };
+            for writable_zero in ["w_null", "w_zero_i64", "w_zeroinit"] {
+                assert_eq!(
+                    kind_of(writable_zero),
+                    SectionKind::UninitializedData,
+                    "{triple:?}: {writable_zero} should be in BSS/zerofill"
+                );
+            }
+            assert_eq!(
+                kind_of("w_nonzero"),
+                SectionKind::Data,
+                "{triple:?}: w_nonzero should stay in writable Data"
+            );
+            for const_zero in ["c_null", "c_zero_i64", "c_zeroinit"] {
+                assert_eq!(
+                    kind_of(const_zero),
+                    SectionKind::ReadOnlyData,
+                    "{triple:?}: {const_zero} should stay in ReadOnlyData"
+                );
+            }
+        }
+    }
 }

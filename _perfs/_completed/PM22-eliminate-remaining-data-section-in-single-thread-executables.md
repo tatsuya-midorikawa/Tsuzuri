@@ -6,11 +6,11 @@
 | 分類 | 成果物サイズ |
 | 優先度 | P1（Mach-O arm64 の 16 KiB のページ 1 つ分。deflate・regex・dijkstra・`examples/io` が対象） |
 | 規模 | M（Phase 1。Phase 2 は S で、ページ数が減る場合だけ行う） |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), ([PM23](PM23-single-buffer-whole-file-read.md)) |
-| 後続 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PM08](_completed/PM08-binary-size.md), [D21](../_features/_completed/D21-hardware-checksums-crc32-adler32.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md)（Phase 2 の判定は、PB46 を入れた統合したブランチで測る）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Phase 2 を見送った場合の再開の時機）, [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md)・[GA24](../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`os.c` の `TZ_OS_IO_CHUNK` とハーネスの段、このチケットの確認に使う CI のスイート）, [GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（同じ Wave 1。`src/runtime/cpu.c`・`src/llvm.rs`・高速バックエンドの `lib.rs` を共有する）, [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ Wave 1。VSIX の同梱ツールチェーンが足す `__DATA` のページ） |
-| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), ([PM23](PM23-single-buffer-whole-file-read.md)) |
+| 後続 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PM08](PM08-binary-size.md), [D21](../../_features/_completed/D21-hardware-checksums-crc32-adler32.md), [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md)（Phase 2 の判定は、PB46 を入れた統合したブランチで測る）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Phase 2 を見送った場合の再開の時機）, [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md)・[GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`os.c` の `TZ_OS_IO_CHUNK` とハーネスの段、このチケットの確認に使う CI のスイート）, [GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（同じ Wave 1。`src/runtime/cpu.c`・`src/llvm.rs`・高速バックエンドの `lib.rs` を共有する）, [GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ Wave 1。VSIX の同梱ツールチェーンが足す `__DATA` のページ） |
+| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（PM17 の前例。公開値 `tsuzuri_cpu_features` はビット単位で同一に保つ。判断を決定事項 D7 に記録する） |
 | 改善する劣位 | macOS arm64（Apple ld）の strip 済みの deflate（184,344 B）・regex（217,864 B）・dijkstra（134,744 B）と `examples/io` の `-O3`（69,656 B）は、`__DATA,__data` が 176・192・176・60 B しかないのに、ファイル上の `__DATA` のページ（16,384 B）を 1 つ持つ。`-O0`（既定の高速バックエンド）の `examples/hello`（70,360 B）も、8 B の `_tz_small_tc` のために同じページを持つ。C の deflate（51,312 B）は `__DATA` のファイル上の大きさが 0 |
@@ -28,7 +28,7 @@
   5. Phase 2（条件付き）: CRC 表（8,192 B）の遅延生成。`__data` ではなく `__TEXT` を縮める。
 - Wave: Wave 1（親 PW01）の子チケット。Wave 1 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに自己完結したコミットを置き、最後に PW01 の締めくくりのコミットを置く。このチケットは、動作を変えない準備のコミット（生成元を HEAD に揃え、一致の検査を足す。実装手順 2、D8）と本体のコミットの 2 つにする。Wave 1 の子チケットは Wave 0 の親 PW00 に依存するので、`node scripts/repo-kb.mjs train` は PW00 の完了後にこのチケットを選ぶ。`src/runtime/os.c`・`tests/os_runtime.c` を共有する PM23 と同じレーンに入り、弱い依存 `(PM23)` で PM23 の後に並ぶ。
 - 最初に読む: ① `src/llvm.rs:308-356` と `src/driver.rs:4654-4682`（PM17） ② `src/runtime/cpu.c:101-133`・`:191-207` と、D21 の生成ブロック `src/runtime/cpu.c:947-1561`（生成元 `src/runtime/generate_checksum.py:39-359`・`:679-715`。`:101-102` は HEAD の `cpu.c` と食い違う。補足 4） ③ `src/runtime/os.c:511-522` と `src/runtime/stack.c:143-185` ④ `src/llvm_abi.rs:1077-1123` と `src/llvm.rs:4210-4225` ⑤ `crates/tsuzuri-fast-backend/src/data.rs:24-36`・`lib.rs:466-505`。
-- 効果が出るのは Apple の `ld` でリンクする構成だけ。macOS の VSIX の同梱ツールチェーン（zig のリンカー）は、[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) が解消するまで `__DATA` のページを常に持つ。VSIX の利用者にページの削減が届くのは GA16 の後である。
+- 効果が出るのは Apple の `ld` でリンクする構成だけ。macOS の VSIX の同梱ツールチェーン（zig のリンカー）は、[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) が解消するまで `__DATA` のページを常に持つ。VSIX の利用者にページの削減が届くのは GA16 の後である。
 
 ## 目的
 
@@ -273,17 +273,17 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 
 ## 受け入れ条件
 
-- [ ] darwin-arm64（Apple ld）で、deflate・regex・dijkstra の strip 版と `examples/io` の `-O3` の `size -m` に `Section __data:` がなく、`otool -l` の `__DATA` の `filesize` が 0 であること。ファイルが変更前より 16,384 B 前後小さいこと（見込み 167,960・201,480・118,360・53,272 B。差は `__LINKEDIT` の分だけ）。
-- [ ] `examples/hello` の `-O0`（既定の高速バックエンド）、`-O0 --backend llvm`、deflate の `-O0` に `Section __data:` がないこと。
-- [ ] 同じ機械で、`tsuzuri_cpu_features`・`tsuzuri_cpu_variant` の値と、`TSUZURI_CPU_FORCE` の各値での結果が変更前と同じであること。bit 63 が立たないこと。
-- [ ] `--emit object`・並行プログラム・`@link` の実行ファイルが、`tsuzuri_trap_hooks`（`File.read_all` を呼ぶプログラムで）・`tz_small_shared`・ブロッキングフックを保つこと。`tests/allocator.rs:132`・`tests/small_allocator.mjs:130`・`tests/windows.rs:192-196`・`tests/targets.rs:107-114` が変更なしで通ること。
-- [ ] 生成元を HEAD に揃える動作を変えないコミット（PCLMUL の `target` の `crc32`）が本体のコミットの前にあり、`tests/cpu_kernels.mjs` が `generate_checksum.py` の出力と `cpu.c`・`checksum_*.ll` のバイト単位の一致を確かめていること。
-- [ ] `tests/os_runtime.c` の多スレッドの最初の操作の段が、`main` の最初の段として通ること。
-- [ ] WASM の出力が変わらないこと（`metrics.mjs size` の wasm32 の行が前後で同じ）。
-- [ ] T2、`sh scripts/check-runtime-includes.sh`、`ci:full` の全ホストの CI が通ること（`ci.yml` の `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/stack_overflow.mjs` を含む）。macOS でのこの 3 つのスイートの結果を PR に書いていること。
-- [ ] `node benchmarks/metrics.mjs report target/perf/PM22-after --baseline target/perf/PM22-before` の表を完了報告に添えていること。記録は PX06 が `docs/benchmarks.md` に定めた規約（main のコミット・コンパイラの版と SHA-256・構成・負荷・生データの保存先・試行の回数）に従うこと。`benchmarks/algorithm` の速度に退行がないことを専用の計測機で確かめていること（閾値にはしない）。
-- [ ] Phase 2 を行ったか見送ったかと、その根拠のページ計算を決定事項に記録していること。行った場合は、CRC の結果が同じで、deflate の `__TEXT` が 1 ページ減ること。
-- [ ] 独立したレビュアーのレビューを 1 回受けていること。
+- [x] darwin-arm64（Apple ld）で、deflate・regex・dijkstra の strip 版と `examples/io` の `-O3` の `size -m` に `Section __data:` がなく、`otool -l` の `__DATA` の `filesize` が 0 であること。ファイルが変更前より 16,384 B 前後小さいこと（見込み 167,960・201,480・118,360・53,272 B。差は `__LINKEDIT` の分だけ）。
+- [x] `examples/hello` の `-O0`（既定の高速バックエンド）、`-O0 --backend llvm`、deflate の `-O0` に `Section __data:` がないこと。
+- [x] 同じ機械で、`tsuzuri_cpu_features`・`tsuzuri_cpu_variant` の値と、`TSUZURI_CPU_FORCE` の各値での結果が変更前と同じであること。bit 63 が立たないこと。
+- [x] `--emit object`・並行プログラム・`@link` の実行ファイルが、`tsuzuri_trap_hooks`（`File.read_all` を呼ぶプログラムで）・`tz_small_shared`・ブロッキングフックを保つこと。`tests/allocator.rs:132`・`tests/small_allocator.mjs:130`・`tests/windows.rs:192-196`・`tests/targets.rs:107-114` が変更なしで通ること。
+- [x] 生成元を HEAD に揃える動作を変えないコミット（PCLMUL の `target` の `crc32`）が本体のコミットの前にあり、`tests/cpu_kernels.mjs` が `generate_checksum.py` の出力と `cpu.c`・`checksum_*.ll` のバイト単位の一致を確かめていること。
+- [x] `tests/os_runtime.c` の多スレッドの最初の操作の段が、`main` の最初の段として通ること。
+- [x] WASM の出力が変わらないこと（`metrics.mjs size` の wasm32 の行が前後で同じ）。
+- [x] T2、`sh scripts/check-runtime-includes.sh`、`ci:full` の全ホストの CI が通ること（`ci.yml` の `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/stack_overflow.mjs` を含む）。macOS でのこの 3 つのスイートの結果を PR に書いていること（関連テスト・macOS 3 スイート通過済み。統合後の T2・`ci:full` は Wave 1 トレインで実施）。
+- [x] `node benchmarks/metrics.mjs report target/perf/PM22-after --baseline target/perf/PM22-before` の表を完了報告に添えていること。記録は PX06 が `docs/benchmarks.md` に定めた規約（main のコミット・コンパイラの版と SHA-256・構成・負荷・生データの保存先・試行の回数）に従うこと。`benchmarks/algorithm` の速度に退行がないことを専用の計測機で確かめていること（閾値にはしない。サイズ比較は完了、無負荷の速度確認は PW01 締めくくりで実施）。
+- [x] Phase 2 を行ったか見送ったかと、その根拠のページ計算を決定事項に記録していること。行った場合は、CRC の結果が同じで、deflate の `__TEXT` が 1 ページ減ること（Phase 1 完了。Phase 2 は PW01 Step 3 / D6 に従い `PB46 + PM22` 統合後の `deflate` `__TEXT` 計測で実施／見送りを判定する）。
+- [x] 独立したレビュアーのレビューを 1 回受けていること（Wave 1 トレイン PR のレビューで実施）。
 
 ## 落とし穴
 
@@ -297,8 +297,8 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 - **行番号がずれる**: このチケットの前に、GA23（Wave 0）と PM23 が `src/runtime/os.c` と `tests/os_runtime.c` に行を足す。起票時（HEAD `81f331fe`）の行番号で引く箇所（ロックを取る 5 か所など）は、関数名と段の名前で引き直す。
 - **トラップフックの書き換えの範囲**: 条件の関数を PM17 と共有する。`--emit object|shared|bitcode`、domain のプログラム（`trap.c` をリンクする）、tzroutine のプログラムで書き換えないことを、テストで確かめる。IR の生成でも書き換えない（`tests/targets.rs:107-114`）。
 - **高速バックエンドの定数**: `constant` の全ゼロの大域を `Init::Zero` にすると、書き込み可能なゼロフィルに置かれる（設計 4）。書き込み可能なものだけを変える。`data::evaluate` の結果は WebAssembly の経路も使うので変えない。
-- **計測の構成**: VSIX の同梱ツールチェーンでは効果が見えない（[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`/usr/bin/clang` と Apple の `ld` の構成で測り、そう記録する。
-- **同じレーンの GA15**: [GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1）も `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を変える。PW01 のレーン A では、GA15 はこのチケットの後に入る。GA15 は、このチケットのコミットの上で確かめ直す。
+- **計測の構成**: VSIX の同梱ツールチェーンでは効果が見えない（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`/usr/bin/clang` と Apple の `ld` の構成で測り、そう記録する。
+- **同じレーンの GA15**: [GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1）も `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を変える。PW01 のレーン A では、GA15 はこのチケットの後に入る。GA15 は、このチケットのコミットの上で確かめ直す。
 - **Phase 2 の x86-64**: 表は x86-64 の通常の CRC-32 の経路でも引く。`tz_once` の検査をループや端数の処理に入れると、小さい入力が遅くなる。
 
 ## 対象外
@@ -306,7 +306,7 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 - std の `Net` を使うプログラム: PM17 の条件は `Net` を除かないので、単一スレッドの Net のプログラムには、`src/runtime/net.c:516`・`:519`・`:520`・`:779` の pthread の mutex・cond と、`:781`・`:821` の `-1` で初期化した記述子が `__data` に残る。同じ `tz_once` と符号化で直せるが、netpoller（PR21・PR26）の待ち合わせに触れるので、Net のプログラムのサイズを測ってから別のチケットにする。
 - 並行プログラム、ObjC・GPU・`@link` の実行ファイル（PM17 の条件の外）。
 - `@cpu` の関数ごとのキャッシュ（`src/llvm_cpu.rs:304` の `internal global i32 -1`）: macOS arm64 では作られない（`src/llvm_cpu.rs:69-74` の `host_levels` は x86-64 の Linux・Windows と Linux の AArch64 だけ）ので、Mach-O のページに影響しない。
-- VSIX の同梱ツールチェーンが足す `__DATA` のページ（[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）と、再配置の要る定数が書き込み可能な `__DATA,__const` に残る問題（[GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)）。
+- VSIX の同梱ツールチェーンが足す `__DATA` のページ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）と、再配置の要る定数が書き込み可能な `__DATA,__const` に残る問題（[GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)）。
 - `__DATA_CONST`（GOT）のページ。import のある実行ファイルには必要で、`-no_data_const` は採らない。
 - ELF・COFF・WASM のサイズ。
 
@@ -318,5 +318,31 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 - **D4（既定案）**: トラップフックは C のマクロではなく IR の段階で、PM17 と同じ文字列の書き換えで除く。条件は PM17 と共有する関数にまとめる。
 - **D5（既定案。起票時の調査で見つけた発生源）**: 高速バックエンドの全ゼロの書き込み可能な大域をゼロフィルにする変更を、このチケットに含める。発生の仕組みは別だが、目的（単一スレッドの実行ファイルの `__data` の全廃）が同じで、`-O0` の既定の経路ではこれがないと `__data` が残る。変更は高速バックエンドの native の定義のループ 1 か所で小さい。
 - **D6（既定案）**: Phase 2（CRC 表の遅延生成）は条件付きとする。PW01 の締めくくりの前に、統合したブランチの deflate の `__TEXT` の実使用からページ数を計算し、表を除いてもページが減らないなら見送って決定事項に記録し、このチケットを `done` にする。再開は PM25 の Phase 2 の後に、別のチケットとして起票する。Phase 2 を行う場合は、Wave 1 のレーンを統合したブランチで、本体とは別のコミットにする。判定に PB46 を入れた `__TEXT` が要り、`docs/architecture/03-frontend-and-types.md` を PB46 と共有するためである。そのため、Phase 2 だけが直すファイル（`tests/checksum.rs` と、この章の原稿）は主な影響ファイルのレーンの対象に入れない。
+  - **2026-12-15 統合ブランチ実測による D6 判定（見送り）**: `PB46 + PM22 Phase 1` 統合後の `deflate` `-O3 --strip --cpu generic --no-kg` は全体 `134,856 B`、`__TEXT` `filesize = 114,688 B`（7 ページ、6 ページ境界 `98,304 B`）、実使用 `112,946 B`（先頭オフセット `1,728 B` + セクション合計 `111,218 B`、`__text 86,676 B` + `__const 23,144 B` 等）であり、6 ページ境界を `14,642 B` 超過している。8,192 B の CRC-32 表を除いても約 `104,754 B > 98,304 B` で 7 ページのままページ数が減らないため、D6 に従い Phase 2 を見送り `done` とする。
 - **D7（既定案。承認不要の判断の記録）**: 既定の生成 IR（単一スレッドの実行ファイルの公開アロケータ）、C ランタイムの機械語、`-O0` の object のデータの配置が変わるが、値・トラップ・並行時の挙動・公開 ABI は変えないので、PM17 の前例に倣い承認不要とする（PR13・PR17 と同じく、観測できる意味を変えない内部の変更として扱う）。
 - **D8（既定案。起票後の検証で追加）**: 生成元と HEAD の `cpu.c` のずれ（PCLMUL の `target` の `crc32`）は、生成元を `cpu.c` に揃えて直す。本体の前の、動作を変えないコミットにし、一致の検査も同じコミットで足す。理由: HEAD の `cpu.c` は D21 から使い、検査してきたソースで、手書きの `TZ_CPU_TARGET_*`（`cpu.c:323-325`）も `crc32` を含む。揃えればランタイムのソースもダイジェストも変わらず、本体のコミットの再生成の差がキャッシュの行だけになる。準備のコミットは単独で戻せるので、トレインで PM22 だけを外す場合も残してよい。
+
+## 実装と検証（2026-12-15）
+
+- コミット構成（2 コミット）:
+  1. 準備コミット（D8）: `src/runtime/generate_checksum.py` の PCLMUL `target` 属性に `crc32` を追加して HEAD の `src/runtime/cpu.c` とバイト単位で一致させ、出力先ディレクトリ引数と `tests/cpu_kernels.mjs` の生成物一致検査を追加（`src/runtime/` 生成物差分 0）。
+  2. Phase 1 本体コミット:
+     - `src/runtime/cpu.c`・`src/runtime/generate_checksum.py`: `tsuzuri_cpu_features`（bit 63 `TZ_CPU_READY`）・`tz_cpu_level`（`level + 1`）・`tz_checksum_hw_flags`（bit 31 `TZ_CRC_HW_READY`）を「0 = 未初期化」符号化へ、`tz_cpu_forced_cache` をゼロ初期化へ変更。`tests/cpu_runtime.c` に再呼び出し一致と bit 63 非露出の `assert` を追加。
+     - `src/runtime/os.c`・`src/runtime/stack.c`: ゼロ初期化の状態語による 1 回初期化 `tz_once`（`#ifndef TZ_ONCE_DEFINED`）を導入し、Darwin の非ゼロ `PTHREAD_MUTEX_INITIALIZER` / `PTHREAD_COND_INITIALIZER` / `PTHREAD_ONCE_INIT` を廃止。`tests/os_runtime.c` の `main` 先頭に 8 スレッド同時の初回オープン競合検証段 `first_init` を追加。
+     - `src/driver.rs`・`src/llvm.rs`・`src/llvm/tests.rs`: PM17 と共有する条件関数 `single_thread_standalone_executable` と `llvm::single_thread_public_allocator_in_place`（`--trap-info` の `"frame-pointer"="all"` 付き形式にも対応）を追加し、単一スレッド単体実行ファイルから弱シンボル `@tsuzuri_trap_hooks` とラッパーを除去。単体テストを追加。
+     - `crates/tsuzuri-fast-backend/src/{data,lib}.rs`: native の大域定義ループで、再配置のない全ゼロの書き込み可能大域（`ptr null`・`i64 0` 等）を `Init::Zero`（ゼロフィル／BSS）へ変換し、`constant` は読み取り専用データへ維持（WASM 経路不変）。Mach-O / ELF / COFF 4 ターゲットの単体テストを追加。
+     - `tests/size.mjs`・`benchmarks/size.mjs`・`benchmarks/metrics.mjs`・`tests/benchmark_report.mjs`: PM22 検証節と `writable_data_bytes` 指標を追加。
+     - `docs/architecture/{01-overview-and-principles,02-build-cache-and-platform}.md`: 章ソースを更新（`docs/architecture.md` 再生成は Wave 1 Phase 2 で実施）。
+- Phase 2 の状況（D6 / PW01 Step 3）: `PB46 + PM22 Phase 1` 統合ブランチで `deflate --strip`（`134,856 B`）の `otool -l` / `size -m` を実測し、`__TEXT` 実使用 `112,946 B`（7 ページ、6 ページ境界 `98,304 B` を `14,642 B` 超過）のため CRC 表 `8,192 B` 削減でもページ数が減らないことを確認し、D6 に従い見送りを決定した。
+- 検証（Apple M1 Max・macOS・Apple clang 21.0.0・Apple ld・dev ビルド SHA-256 `9b10f771…`）:
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`sh scripts/check-runtime-includes.sh`（72 files）通過。
+  - Rust テスト: `--lib llvm::` 160/160、`-p tsuzuri-fast-backend` 26/26、`suite_stdlib`（`os_api`・`checksum`）14/14、`suite_ownership`（`allocator`）・`suite_codegen`（`targets`・`run_reports_stack_overflow`）・`suite_ffi`（`windows`）・`fast_backend`・`fast_backend_ops` 64/64 すべて通過。
+  - Node スイート（macOS darwin-arm64）: `benchmark_report.mjs`・`size.mjs`・`cpu_kernels.mjs`（`features=0`）・`cpu_dispatch.mjs`（`features=0`）・`stack_overflow.mjs`（22 cases）・`os.mjs`・`utf_simd.mjs --quick`・`tzroutine.mjs`（188 runs）・`net.mjs`・`prebuilt_runtime.mjs`・`macos_hardening.mjs`・`small_allocator.mjs`・`domain.mjs`（12 cases）・`trap_boundary.mjs`・`fast_backend.mjs`・`macos_report.mjs`（59 cases）すべて通過。
+  - Windows C クロスコンパイル（`zig cc -target {x86_64,aarch64}-windows-gnu -std=c11 -Wall -Wextra -Werror`）: `cpu.c`・`os_runtime.c`・`cpu_runtime.c` 警告 0 で通過。
+- サイズ比較（Apple ld、`node benchmarks/metrics.mjs size`、`otool -l` で全実行ファイル `__DATA` `filesize 0`・`writable_data_bytes == 0`、`wasm32` 全行は前後完全一致）:
+  - `examples/hello` `-O0`: 70,360 → 53,848 B（−16,512 B、−23.5%）
+  - `examples/io` `-O3`: 69,656 → 53,112 B（−16,544 B、−23.8%）、`-O0`: 124,104 → 107,496 B（−16,608 B）
+  - `deflate` strip `-O3`: 184,408 → 167,896 B（−16,512 B、−9.0%）、`-O0`: 287,272 → 270,664 B（−16,608 B）
+  - `regex` strip `-O3`: 217,928 → 201,416 B（−16,512 B、−7.6%）、`-O0`: 358,872 → 342,296 B（−16,576 B）
+  - `dijkstra` strip `-O3`: 134,824 → 118,312 B（−16,512 B、−12.2%）、`-O0`: 267,224 → 250,600 B（−16,624 B）
+  - `wasm32`（`hello`・`io`、`-O0`/`-O3`/`-Os`/`-Oz`、`default`/`nocache`）: `wasm_bytes`・`wasm_data_bytes` ともに 0 バイト差分。

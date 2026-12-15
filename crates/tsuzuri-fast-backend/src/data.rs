@@ -20,6 +20,13 @@ pub(crate) enum Init {
     },
 }
 
+impl Init {
+    /// Whether this initializer holds only zero bytes and no relocations (PM22).
+    pub(crate) fn is_all_zero_bytes(&self) -> bool {
+        matches!(self, Self::Bytes { bytes, relocs } if relocs.is_empty() && bytes.iter().all(|&b| b == 0))
+    }
+}
+
 /// Reads the initializer of type `ty` that starts at `start`.
 pub(crate) fn evaluate<'a>(cx: &mut Cx<'a>, ty: Ty, start: usize) -> Res<Init> {
     let mut lexer = Lexer::new(cx.module.text, start);

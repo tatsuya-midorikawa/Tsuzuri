@@ -318,6 +318,130 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
   }
 });
 
+section("single-threaded executables eliminate remaining __DATA,__data across OS, stack, CPU, and fast backend while objects/concurrent/@link keep trap hooks (PM22)", () => {
+  const helloO0 = build(example("hello"), ["-O0"]);
+  assert.equal(execute(helloO0).stdout.trim(), "5050");
+  const ioO3 = build(example("io"), ["-O3"]);
+  assert.equal(execute(ioO3).status, 0);
+
+  // Exercises non-tail recursion (stack.c), File.open/close + File.read_all (os.c file table + public allocator), and Checksum.crc32 (cpu.c).
+  const full = join(directory, "pm22-full");
+  mkdirSync(full, { recursive: true });
+  writeFileSync(
+    join(full, "Main.tz"),
+    [
+      "def rec fib :: i64 -> i64 = \\n ->",
+      "    if n <= 1 then n else fib (n - 1) + fib (n - 2)",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      '    let! wrote = File.writes "pm22.txt" "hello"',
+      '    let! opened = File.open "pm22.txt" File.Read',
+      "    let! closed = match opened with",
+      "        | Result.Ok handle -> File.close handle",
+      "        | Result.Error error -> IO.pure (Result.Error error)",
+      '    let! loaded = File.read_all "pm22.txt"',
+      "    let sum = match loaded with",
+      "        | Result.Ok bytes -> Checksum.crc32 (ref bytes)",
+      "        | Result.Error _ -> 0i32u",
+      '    let! _ = File.rm "pm22.txt"',
+      "    let ok = match (wrote, closed) with | (Result.Ok _, Result.Ok _) -> 1 | _ -> 0",
+      '    do! IO.puts $"{ok}:{fib 10}:{sum}"',
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  const fullO0 = build(full, ["-O0"]);
+  const fullO0Llvm = build(full, ["-O0", "--backend", "llvm"]);
+  const fullO3 = build(full, ["-O3"]);
+  const fullStrip = build(full, ["-O3", "--strip"]);
+  const expectedOut = "1:55:907060870\n";
+  for (const [label, exe] of [["-O0", fullO0], ["-O0 --backend llvm", fullO0Llvm], ["-O3", fullO3], ["-O3 --strip", fullStrip]]) {
+    const res = spawnSync(exe, [], { cwd: directory, encoding: "utf8", timeout: 120000 });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, `${label}\n${res.stderr}`);
+    assert.equal(res.stdout.replaceAll("\r\n", "\n"), expectedOut, label);
+  }
+
+  if (process.platform !== "win32") {
+    // Confirm pm22-full actually links stack.c and os.c's handle-table symbols (not dead-stripped).
+    const fullO3Syms = symbolNames(fullO3);
+    if (fullO3Syms !== null) {
+      assert.ok(fullO3Syms.has("tz_stack_install"), "pm22-full links stack.c (tz_stack_install)");
+      assert.ok(fullO3Syms.has("tsuzuri_os_open"), "pm22-full links os.c file table (tsuzuri_os_open)");
+    }
+    // `--emit object` keeps tsuzuri_trap_hooks (public ABI / host trap boundary linking).
+    const fullObj = build(full, ["-O3", "--emit", "object"], ".o");
+    const objSyms = symbolNames(fullObj);
+    if (objSyms !== null) {
+      assert.ok(objSyms.has("tsuzuri_trap_hooks"), "--emit object preserves tsuzuri_trap_hooks");
+    }
+    // Concurrent tzroutines executable keeps tsuzuri_trap_hooks when it reaches public allocator.
+    const concurrentOs = join(directory, "pm22-concurrent-os");
+    mkdirSync(concurrentOs, { recursive: true });
+    writeFileSync(
+      join(concurrentOs, "Main.tz"),
+      [
+        "def main :: unit -> i32 = \\() ->",
+        "    let seed = 3",
+        "    let results = Routine.scope (ref seed) 2 (\\s idx -> deref s + idx)",
+        '    let! r = File.read_all "missing-pm22-file"',
+        "    let tag = match r with | Result.Ok _ -> 1 | Result.Error _ -> 0",
+        '    do! IO.puts $"{results[0] + results[1]}:{tag}"',
+        "    0",
+        "",
+      ].join("\n"),
+    );
+    const concExe = build(concurrentOs, ["-O3"]);
+    assert.equal(execute(concExe).stdout.trim(), "7:0");
+    const concSyms = symbolNames(concExe);
+    if (concSyms !== null) {
+      assert.ok(concSyms.has("tsuzuri_trap_hooks"), "concurrent executable preserves tsuzuri_trap_hooks");
+      assert.ok(concSyms.has("tz_small_shared"), "concurrent executable preserves tz_small_shared");
+      assert.ok(concSyms.has("tsuzuri_blocking_enter_hook"), "concurrent executable preserves blocking hooks");
+    }
+    // `@link` executable that calls File.read_all preserves tsuzuri_trap_hooks, tz_small_shared, and blocking hooks.
+    const attrOs = join(directory, "pm22-attr-link-os");
+    mkdirSync(attrOs, { recursive: true });
+    writeFileSync(
+      join(attrOs, "Main.tz"),
+      [
+        '@link("c")',
+        'extern "abs" def c_abs :: i32 -> i32',
+        "def main :: unit -> i32 = \\() ->",
+        '    let! r = File.read_all "missing-pm22-attr"',
+        "    let tag = match r with | Result.Ok _ -> 1 | Result.Error _ -> 0",
+        '    do! IO.puts $"{c_abs (-9i32)}:{tag}"',
+        "    0",
+        "",
+      ].join("\n"),
+    );
+    const attrOsExe = build(attrOs, ["-O3"]);
+    assert.equal(execute(attrOsExe).stdout.trim(), "9:0");
+    const attrOsSyms = symbolNames(attrOsExe);
+    if (attrOsSyms !== null) {
+      assert.ok(attrOsSyms.has("tsuzuri_trap_hooks"), "@link executable with File.read_all preserves tsuzuri_trap_hooks");
+      assert.ok(attrOsSyms.has("tz_small_shared"), "@link executable preserves tz_small_shared");
+      assert.ok(attrOsSyms.has("tsuzuri_blocking_enter_hook"), "@link executable preserves blocking hooks");
+    }
+  }
+
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    for (const [label, file] of [
+      ["hello -O0", helloO0],
+      ["io -O3", ioO3],
+      ["full -O0", fullO0],
+      ["full -O0 --backend llvm", fullO0Llvm],
+      ["full -O3", fullO3],
+      ["full -O3 --strip", fullStrip],
+    ]) {
+      const layout = spawnSync("size", ["-m", file], { encoding: "utf8" });
+      if (!layout.error && layout.status === 0) {
+        assert.ok(!/Section __data:/m.test(layout.stdout), `darwin-arm64 ${label} has no __DATA,__data:\n${layout.stdout}`);
+      }
+    }
+  }
+});
+
 section("--strip drops the local symbols and leaves the program as it is", () => {
   const project = example("hello");
   for (const extra of [[], ["--no-cache"], ["-Oz"]]) {

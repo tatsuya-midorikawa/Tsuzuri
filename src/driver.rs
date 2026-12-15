@@ -366,6 +366,33 @@ pub fn system_libraries(module: &CheckedModule, ir: &str, links: &LinkInputs) ->
     system_libraries_from_symbols(module, &symbols, links)
 }
 
+/// PM17 / PM22: whether this build is a standalone single-threaded native executable without
+/// external or attribute link inputs, concurrent/domain runtimes, or host callbacks. Shared by
+/// `single_thread_small_heap_in_place` (which additionally requires `Allocator::Small`) and
+/// `single_thread_public_allocator_in_place`.
+fn single_thread_standalone_executable(
+    options: &BuildOptions,
+    module: &CheckedModule,
+    syms: &crate::runtime_cache::RuntimeSymbols,
+    links: &LinkInputs,
+) -> bool {
+    options.target == Target::Native
+        && options.emit == Emit::Executable
+        && links.is_empty()
+        && system_libraries_from_symbols(module, syms, links).is_empty()
+        && system_frameworks_from_symbols(module, syms, links).is_empty()
+        && !syms.prefix("tsuzuri_tz_")
+        && !syms.prefix("tsuzuri_parallel_")
+        && !syms.prefix("tsuzuri_domain_")
+        && !syms.prefix("tsuzuri_channel_")
+        && !syms.prefix("tsuzuri_mainthread_")
+        && !syms.prefix("tsuzuri_gpu_")
+        && !syms.prefix("tz.callback.")
+        && !syms.prefix("tz.com.")
+        && !syms.contains("tz.objc.register_classes")
+        && !syms.prefix("OBJC_CLASS_$_")
+}
+
 pub(crate) fn system_libraries_from_symbols(
     module: &CheckedModule,
     symbols: &crate::runtime_cache::RuntimeSymbols,
@@ -4651,33 +4678,20 @@ fn build_complete_keyed(
     if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
-    if options.target == Target::Native
-        && options.emit == Emit::Executable
-        && options.allocator == llvm::Allocator::Small
-        && links.is_empty()
-    {
+    if options.target == Target::Native && options.emit == Emit::Executable && links.is_empty() {
         let syms = runtime_symbols.get_or_insert_with(|| match &direct_sections {
             Some(sections) => crate::runtime_cache::RuntimeSymbols::collect_sections(sections, ""),
             None => crate::runtime_cache::RuntimeSymbols::collect(&text),
         });
-        if system_libraries_from_symbols(module, syms, links).is_empty()
-            && system_frameworks_from_symbols(module, syms, links).is_empty()
-            && !syms.prefix("tsuzuri_tz_")
-            && !syms.prefix("tsuzuri_parallel_")
-            && !syms.prefix("tsuzuri_domain_")
-            && !syms.prefix("tsuzuri_channel_")
-            && !syms.prefix("tsuzuri_mainthread_")
-            && !syms.prefix("tsuzuri_gpu_")
-            && !syms.prefix("tz.callback.")
-            && !syms.prefix("tz.com.")
-            && !syms.contains("tz.objc.register_classes")
-            && !syms.prefix("OBJC_CLASS_$_")
-        {
+        if single_thread_standalone_executable(&options, module, syms, links) {
             let tail = direct_sections
                 .as_mut()
                 .and_then(|secs| secs.last_mut())
                 .unwrap_or(&mut text);
-            llvm::single_thread_small_heap_in_place(tail, runtime_symbols.as_mut());
+            if options.allocator == llvm::Allocator::Small {
+                llvm::single_thread_small_heap_in_place(tail, runtime_symbols.as_mut());
+            }
+            llvm::single_thread_public_allocator_in_place(tail, runtime_symbols.as_mut());
         }
     }
     if platform.windows()

@@ -265,7 +265,7 @@ static void lock_table(void) {
 #if defined(_WIN32)
     AcquireSRWLockExclusive(&tz_os_files_lock);
 #else
-    CHECK(pthread_mutex_lock(&tz_os_files_lock) == 0);
+    tz_os_files_enter();
 #endif
 }
 
@@ -487,6 +487,30 @@ static void whole_truncate_before_read(void) {
 #endif
 }
 
+// PM22: multiple threads race on the very first file-table lock initialization (`tz_once`).
+static atomic_int first_init_ready;
+static atomic_int first_init_go;
+static char first_init_path[2304];
+
+static TEST_THREAD_RESULT first_init_worker(void *unused) {
+    (void)unused;
+    atomic_fetch_add(&first_init_ready, 1);
+    while (!atomic_load(&first_init_go)) {
+#if defined(_WIN32)
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+    int64_t handle = tsuzuri_os_open(0, bytes(first_init_path), (int64_t)strlen(first_init_path));
+    CHECK(handle > 0);
+    unsigned char buf[4];
+    int64_t got = tsuzuri_os_read_into(handle, buf, 2);
+    CHECK(got == 2 && buf[0] == 'o' && buf[1] == 'k');
+    CHECK_STATUS(tsuzuri_os_close(handle), 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
 #if !defined(_WIN32)
     if (argc == 3 && strcmp(argv[1], "--spawn-child") == 0) {
@@ -522,6 +546,30 @@ int main(int argc, char **argv) {
     int lowest = dup(0);
     CHECK(lowest >= 0 && close(lowest) == 0);
 #endif
+
+    // PM22: must run before any other stage so tz_os_files_ready is still 0 when all threads call open_file.
+    stage = "first_init";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+    {
+        int path_len = snprintf(first_init_path, sizeof first_init_path, "%s", path_of("first_init.txt"));
+        CHECK(path_len > 0 && (size_t)path_len < sizeof first_init_path);
+        put_file("first_init.txt", "ok");
+        enum { FIRST_INIT_THREADS = 8 };
+        test_thread starters[FIRST_INIT_THREADS];
+        atomic_store(&first_init_ready, 0);
+        atomic_store(&first_init_go, 0);
+        for (int i = 0; i < FIRST_INIT_THREADS; i++) start_thread(&starters[i], first_init_worker);
+        while (atomic_load(&first_init_ready) < FIRST_INIT_THREADS) {
+#if defined(_WIN32)
+            SwitchToThread();
+#else
+            sched_yield();
+#endif
+        }
+        atomic_store(&first_init_go, 1);
+        for (int i = 0; i < FIRST_INIT_THREADS; i++) join_thread(starters[i]);
+        CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
 
     stage = "write_slice";
     fprintf(stderr, "os_runtime: %s\n", stage);

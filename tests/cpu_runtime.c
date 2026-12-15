@@ -183,9 +183,14 @@ int main(void) {
 #endif
     /* A multiversioned function runs the newest clone the CPU supports, or the portable one. */
     uint64_t features = tsuzuri_cpu_features();
+    /* PM22: cached features stay identical across calls and never expose the READY sentinel (bit 63). */
+    assert((features & (UINT64_C(1) << 63)) == 0);
+    assert(tsuzuri_cpu_features() == features);
     int picked = tsuzuri_cpu_pick((UINT64_C(1) << TZ_CPU_AVX2) | (UINT64_C(1) << TZ_CPU_SVE));
     assert(picked == ((features & TZ_CPU_HAS_AVX2) ? TZ_CPU_AVX2 : (features & TZ_CPU_HAS_SVE) ? TZ_CPU_SVE : 0));
     assert(tsuzuri_cpu_pick(0) == TZ_CPU_BASELINE);
-    printf("features=%llu variant=%d\n", (unsigned long long)features, tsuzuri_cpu_variant());
+    int variant = tsuzuri_cpu_variant();
+    assert(tsuzuri_cpu_variant() == variant);
+    printf("features=%llu variant=%d\n", (unsigned long long)features, variant);
     return 0;
 }

@@ -15,7 +15,7 @@ export const METRICS = Object.freeze({
   wall_time: "ms", cpu_time: "ms", user_time: "ms", sys_time: "ms", phase_time: "ms",
   peak_rss: "bytes", alloc_calls: "count", alloc_bytes: "bytes",
   executable_bytes: "bytes", object_bytes: "bytes", wasm_bytes: "bytes",
-  text_bytes: "bytes", rodata_bytes: "bytes", wasm_code_bytes: "bytes", wasm_data_bytes: "bytes",
+  text_bytes: "bytes", rodata_bytes: "bytes", writable_data_bytes: "bytes", wasm_code_bytes: "bytes", wasm_data_bytes: "bytes",
 });
 export const LANGUAGES = Object.freeze(["tsuzuri", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python"]);
 const labels = ["Tsuzuri", "C", "C++", "Rust", "Zig", "Go", "C#", "JavaScript", "Python"];
