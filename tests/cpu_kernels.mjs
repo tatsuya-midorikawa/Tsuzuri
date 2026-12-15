@@ -99,6 +99,17 @@ expected.push(`forms ${forms}`);
 
 const work = mkdtempSync(join(tmpdir(), "tsuzuri-cpu-kernels-"));
 try {
+  // PM22 (D8): generate_checksum.py must reproduce cpu.c and checksum_*.ll byte-for-byte with LF endings.
+  const generated = join(work, "generated-checksum");
+  mkdirSync(generated, { recursive: true });
+  execute(process.env.TSUZURI_PYTHON ?? "python3", [join(root, "src/runtime/generate_checksum.py"), generated]);
+  for (const file of ["cpu.c", "checksum_scalar.ll", "checksum_v128.ll", "checksum_cpu.ll"]) {
+    const actual = readFileSync(join(generated, file), "utf8");
+    const committed = readFileSync(join(root, "src/runtime", file), "utf8");
+    assert.ok(!actual.includes("\r"), `${file} must be written with LF endings`);
+    assert.equal(actual, committed, `${file} must match src/runtime/generate_checksum.py output`);
+  }
+
   // The C host calls every export, and the min and max kernels directly for their indices.
   const cType = { i8: "int8_t", i16: "int16_t", i32: "int32_t", i64: "int64_t", i8u: "uint8_t", i16u: "uint16_t", i32u: "uint32_t", i64u: "uint64_t" };
   const host = join(work, "host.c");
