@@ -4289,6 +4289,213 @@ int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     return 1;
 }
 
+/* Dedicated fixed-point and exponent format spec entry points so programs
+   using only one style do not link shortest (Schubfach tables) or other
+   styles (PM25). Placed at the end of numeric.c so existing functions keep
+   their LLVM IR attribute/metadata numbering. */
+__attribute__((visibility("hidden")))
+int tz_soft_format_fixed(char *out, const unsigned char *input, int kind, int flags, int precision) {
+    tzrt_format f = format(kind);
+    int plus = flags & 1;
+    tzrt_number value = decode(input, f);
+    if (value.special == 2) {
+        out[0] = 'n'; out[1] = 'a'; out[2] = 'n';
+        return 3;
+    }
+    if (value.special) {
+        int length = signed_prefix(out, value.negative, plus);
+        out[length++] = 'i'; out[length++] = 'n'; out[length++] = 'f';
+        return length;
+    }
+    return format_fixed(out, &value, f, plus, precision);
+}
+
+__attribute__((visibility("hidden")))
+int tz_soft_format_exponent(char *out, const unsigned char *input, int kind, int flags, int precision) {
+    tzrt_format f = format(kind);
+    int plus = flags & 1;
+    tzrt_number value = decode(input, f);
+    if (value.special == 2) {
+        out[0] = 'n'; out[1] = 'a'; out[2] = 'n';
+        return 3;
+    }
+    if (value.special) {
+        int length = signed_prefix(out, value.negative, plus);
+        out[length++] = 'i'; out[length++] = 'n'; out[length++] = 'f';
+        return length;
+    }
+    return format_exponent(out, &value, f, plus, precision);
+}
+
+/* Converts little-endian base-2^32 limbs w[0..n) into decimal digits at out.
+   Used by tz_soft_format_fixed_small so it needs neither tzrt_big nor u128 division. */
+static __attribute__((minsize)) int tz_format_limbs_decimal(char *out, u32 *w, int n) {
+    if (n <= 0) {
+        out[0] = '0';
+        return 1;
+    }
+    /* At most ceil(309 / 9) = 35 chunks for finite f64 (< 2^1024). */
+    u32 chunks[36];
+    int nc = 0;
+    while (n > 0) {
+        u64 rem = 0;
+        for (int i = n - 1; i >= 0; --i) {
+            u64 cur = (rem << 32) | w[i];
+            w[i] = (u32)(cur / 1000000000U);
+            rem = cur % 1000000000U;
+        }
+        while (n > 0 && w[n - 1] == 0) --n;
+        chunks[nc++] = (u32)rem;
+    }
+    int len = 0;
+    u32 top = chunks[--nc];
+    char tmp[10];
+    int tn = 0;
+    do {
+        tmp[tn++] = (char)('0' + top % 10U);
+        top /= 10U;
+    } while (top);
+    while (tn > 0) out[len++] = tmp[--tn];
+    while (nc > 0) {
+        u32 c = chunks[--nc];
+        for (int i = 8; i >= 0; --i) {
+            out[len + i] = (char)('0' + c % 10U);
+            c /= 10U;
+        }
+        len += 9;
+    }
+    return len;
+}
+
+/* Exact fixed-point formatter for f16/f32/f64 (kind 0..2) with precision 0..22
+   (PM25 Phase 2). Uses exact integer (m, e) arithmetic in u128 (and a 33-limb
+   fixed buffer for f64 integers with e > 75) with zero lookup tables and zero
+   tzrt_big stack frames. */
+__attribute__((visibility("hidden"), minsize))
+int tz_soft_format_fixed_small(char *out, const unsigned char *input, int kind, int flags, int precision) {
+    int plus = flags & 1;
+    int frac_bits, bias, exp_max, width;
+    u64 raw = 0;
+    if (kind == 0) {
+        frac_bits = 10; bias = 15; exp_max = 0x1f; width = 16;
+    } else if (kind == 1) {
+        frac_bits = 23; bias = 127; exp_max = 0xff; width = 32;
+    } else {
+        frac_bits = 52; bias = 1023; exp_max = 0x7ff; width = 64;
+    }
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (kind == 0) {
+        unsigned short r16;
+        __builtin_memcpy(&r16, input, sizeof(r16));
+        raw = r16;
+    } else if (kind == 1) {
+        u32 r32;
+        __builtin_memcpy(&r32, input, sizeof(r32));
+        raw = r32;
+    } else {
+        __builtin_memcpy(&raw, input, sizeof(raw));
+    }
+#else
+    for (int i = width / 8; i--;) raw = (raw << 8) | input[i];
+#endif
+    int neg = (int)(raw >> (width - 1));
+    int exp_bits = (int)((raw >> frac_bits) & (u64)exp_max);
+    u64 frac = raw & ((1ULL << frac_bits) - 1ULL);
+    if (exp_bits == exp_max) {
+        if (frac) {
+            out[0] = 'n'; out[1] = 'a'; out[2] = 'n';
+            return 3;
+        }
+        int length = 0;
+        if (neg) out[length++] = '-';
+        else if (plus) out[length++] = '+';
+        out[length++] = 'i'; out[length++] = 'n'; out[length++] = 'f';
+        return length;
+    }
+    int length = 0;
+    if (neg) out[length++] = '-';
+    else if (plus) out[length++] = '+';
+    char *digits = out + length;
+    u64 m;
+    int e;
+    if (exp_bits) {
+        m = frac | (1ULL << frac_bits);
+        e = exp_bits - bias - frac_bits;
+    } else {
+        m = frac;
+        e = 1 - bias - frac_bits;
+    }
+    if (!m) {
+        digits[0] = '0';
+        length += 1;
+        if (precision > 0) {
+            digits[1] = '.';
+            for (int i = 0; i < precision; ++i) digits[2 + i] = '0';
+            length += 1 + precision;
+        }
+        return length;
+    }
+    u32 w[33];
+    if (e >= 0) {
+        int n;
+        if (e <= 75 || kind != 2) {
+            u128 v = (u128)m << e;
+            w[0] = (u32)v;
+            w[1] = (u32)(v >> 32);
+            w[2] = (u32)(v >> 64);
+            w[3] = (u32)(v >> 96);
+            n = 4;
+        } else {
+            int word_shift = e / 32, bit_shift = e % 32;
+            for (int i = 0; i < word_shift; ++i) w[i] = 0;
+            u128 shifted = (u128)m << bit_shift;
+            w[word_shift] = (u32)shifted;
+            w[word_shift + 1] = (u32)(shifted >> 32);
+            w[word_shift + 2] = (u32)(shifted >> 64);
+            n = word_shift + 3;
+        }
+        while (n > 0 && w[n - 1] == 0) --n;
+        length += tz_format_limbs_decimal(digits, w, n);
+        if (precision > 0) {
+            out[length++] = '.';
+            for (int i = 0; i < precision; ++i) out[length++] = '0';
+        }
+        return length;
+    }
+    /* e < 0: |x| = m / 2^k. Since m < 2^53 and precision <= 22, P = m * 10^precision < 2^127. */
+    int k = -e;
+    u128 q = 0;
+    if (k < 128) {
+        u128 p = (u128)m;
+        for (int i = 0; i < precision; ++i) p = (p << 3) + (p << 1);
+        q = p >> k;
+        u128 half = (u128)1 << (k - 1);
+        u128 r = p & (((u128)1 << k) - 1);
+        if (r > half || (r == half && (q & 1))) ++q;
+    }
+    w[0] = (u32)q;
+    w[1] = (u32)(q >> 32);
+    w[2] = (u32)(q >> 64);
+    w[3] = (u32)(q >> 96);
+    int n = 4;
+    while (n > 0 && w[n - 1] == 0) --n;
+    int count = tz_format_limbs_decimal(digits, w, n);
+    if (!precision) return length + count;
+    if (count > precision) {
+        for (int i = count - 1; i >= count - precision; --i) digits[i + 1] = digits[i];
+        digits[count - precision] = '.';
+        return length + count + 1;
+    }
+    int shifted = precision - count + 2;
+    for (int i = count - 1; i >= 0; --i) digits[i + shifted] = digits[i];
+    digits[0] = '0';
+    digits[1] = '.';
+    for (int i = 2; i < shifted; ++i) digits[i] = '0';
+    return length + precision + 2;
+}
+
+
+
 
 
 

@@ -21,7 +21,7 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   %9 = alloca %struct.tzrt_big, align 4
   %10 = alloca %struct.tzrt_big, align 4
   %11 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   switch i32 %3, label %75 [
     i32 0, label %12
     i32 1, label %21
@@ -202,10 +202,10 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   %91 = phi i32 [ 10, %12 ], [ 23, %21 ], [ 52, %30 ], [ 112, %39 ], [ 23, %48 ], [ 53, %57 ], [ 113, %66 ], [ 0, %75 ]
   %92 = phi i1 [ true, %12 ], [ true, %21 ], [ true, %30 ], [ true, %39 ], [ false, %48 ], [ false, %57 ], [ false, %66 ], [ true, %75 ]
   %93 = phi i32 [ 2, %12 ], [ 2, %21 ], [ 2, %30 ], [ 2, %39 ], [ 10, %48 ], [ 10, %57 ], [ 10, %66 ], [ 2, %75 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %94 = icmp eq i32 %4, 1
   br i1 %94, label %95, label %99
 
@@ -394,9 +394,9 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   br i1 %206, label %473, label %199
 
 207:                                              ; preds = %156
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, ptr noundef nonnull align 4 dereferenceable(5604) %7, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !31
   %208 = getelementptr inbounds i8, ptr %10, i64 4
   store i32 1, ptr %10, align 4, !tbaa !34, !alias.scope !31
@@ -410,9 +410,9 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   %213 = load i32, ptr %212, align 4, !tbaa !35
   %214 = tail call i32 @llvm.smin.i32(i32 %211, i32 %213)
   %215 = sub nsw i32 %211, %214
-  call fastcc void @power(ptr noundef %9, i32 noundef %93, i32 noundef %215) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef %93, i32 noundef %215) #29
   %216 = sub nsw i32 %213, %214
-  call fastcc void @power(ptr noundef %8, i32 noundef %93, i32 noundef %216) #28
+  call fastcc void @power(ptr noundef %8, i32 noundef %93, i32 noundef %216) #29
   %217 = load i32, ptr %103, align 4, !tbaa !21
   %218 = icmp eq i32 %102, %217
   %219 = load i32, ptr %9, align 4, !tbaa !34
@@ -661,7 +661,7 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   br i1 %373, label %374, label %441
 
 374:                                              ; preds = %372
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !40)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !40
   %375 = load i32, ptr %7, align 4, !tbaa !34, !noalias !40
@@ -757,7 +757,7 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
 
 435:                                              ; preds = %403, %408, %398
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, ptr noundef nonnull align 4 dereferenceable(5604) %11, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   %436 = getelementptr inbounds i8, ptr %7, i64 5604
   %437 = load i32, ptr %436, align 4, !tbaa !35
   %438 = getelementptr inbounds i8, ptr %8, i64 5604
@@ -777,7 +777,7 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
 447:                                              ; preds = %259, %230, %221, %435, %441, %367
   %448 = phi i32 [ %446, %441 ], [ %214, %367 ], [ %440, %435 ], [ %214, %221 ], [ %214, %230 ], [ %214, %259 ]
   %449 = phi i32 [ %158, %441 ], [ %371, %367 ], [ %158, %435 ], [ %158, %221 ], [ %158, %230 ], [ %158, %259 ]
-  %450 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef %448, i32 noundef %449, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %450 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef %448, i32 noundef %449, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %451 = tail call i32 @llvm.cttz.i32(i32 %89, i1 true)
   switch i32 %451, label %461 [
     i32 3, label %452
@@ -828,14 +828,14 @@ define weak hidden void @tz_soft_op(ptr noundef writeonly %0, ptr noundef readon
   br i1 %471, label %472, label %464
 
 472:                                              ; preds = %464, %452, %454, %456, %458, %460
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %473
 
 473:                                              ; preds = %199, %195, %193, %191, %189, %187, %472
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   ret void
 }
 
@@ -929,7 +929,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
   %56 = load i32, ptr %55, align 8, !tbaa !20
   %57 = and i32 %56, %49
   store i32 %57, ptr %50, align 4, !tbaa !21
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %58 = icmp eq i32 %57, 0
   br i1 %58, label %67, label %59
 
@@ -968,7 +968,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
 
 81:                                               ; preds = %72, %67
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %0, ptr noundef nonnull align 4 dereferenceable(5604) %4, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %306
 
 82:                                               ; preds = %44
@@ -1015,7 +1015,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
   %116 = select i1 %111, i32 %115, i32 %113
   %117 = getelementptr inbounds i8, ptr %0, i64 5604
   store i32 %116, ptr %117, align 4, !tbaa !35
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   %118 = shl nuw i128 1, %93
   %119 = select i1 %111, i128 0, i128 %118
   %120 = or i128 %119, %100
@@ -1042,7 +1042,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
 
 133:                                              ; preds = %124, %110
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %0, ptr noundef nonnull align 4 dereferenceable(5604) %5, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %306
 
 134:                                              ; preds = %82
@@ -1108,7 +1108,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
 183:                                              ; preds = %174, %153
   %184 = phi i128 [ %173, %153 ], [ %182, %174 ]
   %185 = phi i32 [ %165, %153 ], [ %177, %174 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %6, i8 0, i64 5604, i1 false), !alias.scope !53
   %186 = icmp eq i128 %184, 0
   br i1 %186, label %198, label %187
@@ -1132,8 +1132,8 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
 
 198:                                              ; preds = %189, %183
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %0, ptr noundef nonnull align 4 dereferenceable(5604) %6, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %7, i8 0, i64 5604, i1 false), !alias.scope !56
   %199 = getelementptr inbounds i8, ptr %7, i64 4
   store i32 1, ptr %7, align 4, !tbaa !34, !alias.scope !56
@@ -1308,7 +1308,7 @@ define internal fastcc void @decode(ptr noalias nonnull sret(%struct.tzrt_number
   %304 = sub nsw i32 %185, %303
   %305 = getelementptr inbounds i8, ptr %0, i64 5604
   store i32 %304, ptr %305, align 4, !tbaa !35
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %306
 
 306:                                              ; preds = %133, %106, %301, %140, %81
@@ -1721,7 +1721,7 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
   br label %374
 
 39:                                               ; preds = %5
-  %40 = tail call fastcc i32 @magnitude(ptr noundef %0, ptr noundef %1, i32 noundef %19) #28
+  %40 = tail call fastcc i32 @magnitude(ptr noundef %0, ptr noundef %1, i32 noundef %19) #29
   %41 = getelementptr inbounds i8, ptr %4, i64 4
   %42 = load i32, ptr %41, align 4, !tbaa !13
   %43 = add i32 %2, 1
@@ -1760,27 +1760,27 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
   br label %374
 
 70:                                               ; preds = %39
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   %71 = sub nsw i32 %2, %48
   tail call void @llvm.experimental.noalias.scope.decl(metadata !65)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27, !noalias !65
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28, !noalias !65
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %6, ptr noundef nonnull readonly align 4 dereferenceable(5604) %0, i64 5604, i1 false), !tbaa.struct !30, !noalias !65
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27, !noalias !65
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28, !noalias !65
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %7, ptr noundef nonnull readonly align 4 dereferenceable(5604) %1, i64 5604, i1 false), !tbaa.struct !30, !noalias !65
   %72 = icmp sgt i32 %71, -1
   br i1 %72, label %73, label %74
 
 73:                                               ; preds = %70
-  call fastcc void @power(ptr noundef %6, i32 noundef %19, i32 noundef %71) #28, !noalias !65
+  call fastcc void @power(ptr noundef %6, i32 noundef %19, i32 noundef %71) #29, !noalias !65
   br label %76
 
 74:                                               ; preds = %70
   %75 = sub nsw i32 0, %71
-  call fastcc void @power(ptr noundef %7, i32 noundef %19, i32 noundef %75) #28, !noalias !65
+  call fastcc void @power(ptr noundef %7, i32 noundef %19, i32 noundef %75) #29, !noalias !65
   br label %76
 
 76:                                               ; preds = %74, %73
-  call fastcc void @divide(ptr nonnull sret(%struct.tzrt_big) align 4 %8, ptr noundef %6, ptr noundef %7) #28
+  call fastcc void @divide(ptr nonnull sret(%struct.tzrt_big) align 4 %8, ptr noundef %6, ptr noundef %7) #29
   %77 = load i32, ptr %6, align 4, !tbaa !34, !noalias !65
   %78 = icmp sgt i32 %77, 0
   br i1 %78, label %79, label %102
@@ -1932,14 +1932,14 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
   br label %170
 
 170:                                              ; preds = %143, %167, %127, %132
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27, !noalias !65
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27, !noalias !65
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28, !noalias !65
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28, !noalias !65
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !68
   %171 = getelementptr inbounds i8, ptr %9, i64 4
   store i32 1, ptr %9, align 4, !tbaa !34, !alias.scope !68
   store i32 1, ptr %171, align 4, !tbaa !4, !alias.scope !68
-  call fastcc void @power(ptr noundef %9, i32 noundef %19, i32 noundef %42) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef %19, i32 noundef %42) #29
   %172 = load i32, ptr %8, align 4, !tbaa !34
   %173 = load i32, ptr %9, align 4, !tbaa !34
   %174 = icmp eq i32 %172, %173
@@ -2068,7 +2068,7 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
   br i1 %256, label %257, label %295
 
 257:                                              ; preds = %252
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, ptr noundef nonnull align 4 dereferenceable(5604) %8, i64 5604, i1 false), !tbaa.struct !30
   %258 = load i32, ptr %10, align 4, !tbaa !34
   %259 = icmp eq i32 %258, 0
@@ -2130,7 +2130,7 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
 
 293:                                              ; preds = %290, %291
   %294 = phi i32 [ %292, %291 ], [ %250, %290 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br i1 %265, label %249, label %295
 
 295:                                              ; preds = %293, %249, %252, %246
@@ -2235,8 +2235,8 @@ define internal fastcc i128 @pack(ptr noundef nonnull readonly %0, ptr noundef n
 
 372:                                              ; preds = %241, %230, %317, %364, %348
   %373 = phi i128 [ %371, %364 ], [ %336, %317 ], [ %363, %348 ], [ %245, %241 ], [ %240, %230 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %374
 
 374:                                              ; preds = %22, %20, %65, %54, %372
@@ -2252,7 +2252,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   %9 = alloca %struct.tzrt_number, align 4
   %10 = alloca %struct.tzrt_big, align 4
   %11 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   switch i32 %4, label %75 [
     i32 0, label %12
     i32 1, label %21
@@ -2436,12 +2436,12 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   %94 = phi i32 [ 41, %12 ], [ 80, %21 ], [ 167, %30 ], [ 347, %39 ], [ 29, %48 ], [ 56, %57 ], [ 110, %66 ], [ %89, %75 ]
   %95 = phi i1 [ true, %12 ], [ true, %21 ], [ true, %30 ], [ true, %39 ], [ false, %48 ], [ false, %57 ], [ false, %66 ], [ true, %75 ]
   %96 = phi i32 [ 2, %12 ], [ 2, %21 ], [ 2, %30 ], [ 2, %39 ], [ 10, %48 ], [ 10, %57 ], [ 10, %66 ], [ 2, %75 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %9, ptr noundef %3, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %9, ptr noundef %3, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %97 = getelementptr inbounds i8, ptr %7, i64 5608
   %98 = load i32, ptr %97, align 4, !tbaa !21
   %99 = getelementptr inbounds i8, ptr %8, i64 5608
@@ -2582,7 +2582,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   br i1 %183, label %502, label %176
 
 184:                                              ; preds = %136
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !76)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !76
   %185 = load i32, ptr %7, align 4, !tbaa !34, !noalias !76
@@ -2677,7 +2677,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   br i1 %244, label %222, label %229
 
 245:                                              ; preds = %213, %218, %208
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !79
   %246 = getelementptr inbounds i8, ptr %11, i64 4
   store i32 1, ptr %11, align 4, !tbaa !34, !alias.scope !79
@@ -2702,7 +2702,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   %262 = getelementptr inbounds i8, ptr %9, i64 5604
   %263 = load i32, ptr %262, align 4, !tbaa !35
   %264 = tail call i32 @llvm.smin.i32(i32 %263, i32 %251)
-  %265 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %264, i32 noundef %261, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %265 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %264, i32 noundef %261, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %266 = tail call i32 @llvm.cttz.i32(i32 %91, i1 true)
   switch i32 %266, label %276 [
     i32 3, label %267
@@ -2760,7 +2760,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   %290 = load i32, ptr %289, align 4, !tbaa !35
   %291 = getelementptr inbounds i8, ptr %9, i64 5608
   %292 = load i32, ptr %291, align 4, !tbaa !21
-  %293 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %11, i32 noundef %290, i32 noundef %292, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %293 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %11, i32 noundef %290, i32 noundef %292, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %294 = tail call i32 @llvm.cttz.i32(i32 %91, i1 true)
   switch i32 %294, label %304 [
     i32 3, label %295
@@ -2814,7 +2814,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   br i1 %255, label %339, label %316
 
 316:                                              ; preds = %315
-  %317 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %251, i32 noundef %139, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %317 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %251, i32 noundef %139, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %318 = tail call i32 @llvm.cttz.i32(i32 %91, i1 true)
   switch i32 %318, label %328 [
     i32 3, label %319
@@ -2900,9 +2900,9 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   %357 = load i32, ptr %340, align 4, !tbaa !35
   %358 = tail call i32 @llvm.smin.i32(i32 %356, i32 %357)
   %359 = sub nsw i32 %356, %358
-  call fastcc void @power(ptr noundef %10, i32 noundef %96, i32 noundef %359) #28
+  call fastcc void @power(ptr noundef %10, i32 noundef %96, i32 noundef %359) #29
   %360 = sub nsw i32 %357, %358
-  call fastcc void @power(ptr noundef %9, i32 noundef %96, i32 noundef %360) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef %96, i32 noundef %360) #29
   %361 = getelementptr inbounds i8, ptr %9, i64 5608
   %362 = load i32, ptr %361, align 4, !tbaa !21
   %363 = icmp eq i32 %139, %362
@@ -3076,7 +3076,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   br i1 %469, label %437, label %450
 
 470:                                              ; preds = %427
-  call fastcc void @subtract(ptr noundef %9, ptr noundef %10) #28
+  call fastcc void @subtract(ptr noundef %9, ptr noundef %10) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, ptr noundef nonnull align 4 dereferenceable(5604) %9, i64 5604, i1 false), !tbaa.struct !30
   %471 = load i32, ptr %361, align 4, !tbaa !21
   br label %472
@@ -3090,7 +3090,7 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
 
 477:                                              ; preds = %404, %375, %366, %472
   %478 = phi i32 [ %476, %472 ], [ %139, %366 ], [ %139, %375 ], [ %139, %404 ]
-  %479 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %358, i32 noundef %478, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %479 = call fastcc i128 @pack(ptr noundef %10, ptr noundef %11, i32 noundef %358, i32 noundef %478, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %480 = tail call i32 @llvm.cttz.i32(i32 %91, i1 true)
   switch i32 %480, label %490 [
     i32 3, label %481
@@ -3141,15 +3141,15 @@ define weak hidden void @tz_soft_fma(ptr noundef writeonly %0, ptr noundef reado
   br i1 %500, label %501, label %493
 
 501:                                              ; preds = %279, %307, %331, %493, %489, %487, %485, %483, %481, %327, %325, %323, %321, %319, %303, %301, %299, %297, %295, %275, %273, %271, %269, %267
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %502
 
 502:                                              ; preds = %176, %172, %170, %168, %166, %164, %501
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   ret void
 }
 
@@ -3158,7 +3158,7 @@ define weak hidden i32 @tz_soft_cmp(ptr noundef readonly %0, ptr noundef readonl
   %4 = alloca %struct.tzrt_format, align 8
   %5 = alloca %struct.tzrt_number, align 4
   %6 = alloca %struct.tzrt_number, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   switch i32 %2, label %70 [
     i32 0, label %7
     i32 1, label %16
@@ -3335,10 +3335,10 @@ define weak hidden i32 @tz_soft_cmp(ptr noundef readonly %0, ptr noundef readonl
 
 83:                                               ; preds = %7, %16, %25, %34, %43, %52, %61, %70
   %84 = phi i32 [ 2, %7 ], [ 2, %16 ], [ 2, %25 ], [ 2, %34 ], [ 10, %43 ], [ 10, %52 ], [ 10, %61 ], [ 2, %70 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %5, ptr noundef %0, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %6, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %5, ptr noundef %0, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %6, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #29
   %85 = getelementptr inbounds i8, ptr %5, i64 5612
   %86 = load i32, ptr %85, align 4, !tbaa !24
   %87 = icmp eq i32 %86, 2
@@ -3387,9 +3387,9 @@ define weak hidden i32 @tz_soft_cmp(ptr noundef readonly %0, ptr noundef readonl
   %118 = load i32, ptr %117, align 4, !tbaa !35
   %119 = tail call i32 @llvm.smin.i32(i32 %116, i32 %118)
   %120 = sub nsw i32 %116, %119
-  call fastcc void @power(ptr noundef %5, i32 noundef %84, i32 noundef %120) #28
+  call fastcc void @power(ptr noundef %5, i32 noundef %84, i32 noundef %120) #29
   %121 = sub nsw i32 %118, %119
-  call fastcc void @power(ptr noundef %6, i32 noundef %84, i32 noundef %121) #28
+  call fastcc void @power(ptr noundef %6, i32 noundef %84, i32 noundef %121) #29
   %122 = load i32, ptr %5, align 4, !tbaa !34
   %123 = load i32, ptr %6, align 4, !tbaa !34
   %124 = icmp eq i32 %122, %123
@@ -3433,9 +3433,9 @@ define weak hidden i32 @tz_soft_cmp(ptr noundef readonly %0, ptr noundef readonl
 
 149:                                              ; preds = %92, %83, %143, %108
   %150 = phi i32 [ 2, %83 ], [ %110, %108 ], [ %148, %143 ], [ 0, %92 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret i32 %150
 }
 
@@ -3443,7 +3443,7 @@ define weak hidden i32 @tz_soft_cmp(ptr noundef readonly %0, ptr noundef readonl
 define weak hidden void @tz_soft_hash_canonical(ptr noundef writeonly %0, ptr noundef readonly %1, i32 noundef %2) local_unnamed_addr #2 {
   %4 = alloca %struct.tzrt_format, align 8
   %5 = alloca %struct.tzrt_number, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   switch i32 %2, label %69 [
     i32 0, label %6
     i32 1, label %15
@@ -3624,8 +3624,8 @@ define weak hidden void @tz_soft_hash_canonical(ptr noundef writeonly %0, ptr no
   %85 = phi i32 [ 10, %6 ], [ 23, %15 ], [ 52, %24 ], [ 112, %33 ], [ 23, %42 ], [ 53, %51 ], [ 113, %60 ], [ 0, %69 ]
   %86 = phi i32 [ 5, %6 ], [ 104, %15 ], [ 971, %24 ], [ 16271, %33 ], [ 90, %42 ], [ 369, %51 ], [ 6111, %60 ], [ 0, %69 ]
   %87 = phi i1 [ true, %6 ], [ true, %15 ], [ true, %24 ], [ true, %33 ], [ false, %42 ], [ false, %51 ], [ false, %60 ], [ true, %69 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %5, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %5, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %4) #29
   %88 = getelementptr inbounds i8, ptr %5, i64 5612
   %89 = load i32, ptr %88, align 4, !tbaa !24
   %90 = icmp eq i32 %89, 0
@@ -3918,8 +3918,8 @@ define weak hidden void @tz_soft_hash_canonical(ptr noundef writeonly %0, ptr no
   br i1 %260, label %261, label %253
 
 261:                                              ; preds = %134, %253, %187, %249, %247, %245, %243, %241, %183, %181, %179, %177, %175, %130, %128, %126, %124, %122
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret void
 }
 
@@ -3941,7 +3941,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   %18 = alloca %struct.tzrt_big, align 4
   %19 = alloca %struct.tzrt_big, align 4
   %20 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   switch i32 %2, label %84 [
     i32 0, label %21
     i32 1, label %30
@@ -4124,8 +4124,8 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   %102 = phi i32 [ 11, %21 ], [ 24, %30 ], [ 53, %39 ], [ 113, %48 ], [ 7, %57 ], [ 16, %66 ], [ 34, %75 ], [ %86, %84 ]
   %103 = phi i1 [ true, %21 ], [ true, %30 ], [ true, %39 ], [ true, %48 ], [ false, %57 ], [ false, %66 ], [ false, %75 ], [ true, %84 ]
   %104 = phi i32 [ 2, %21 ], [ 2, %30 ], [ 2, %39 ], [ 2, %48 ], [ 10, %57 ], [ 10, %66 ], [ 10, %75 ], [ 2, %84 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %6, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %6, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   %105 = tail call i32 @llvm.cttz.i32(i32 %98, i1 true)
   switch i32 %105, label %120 [
     i32 3, label %106
@@ -4331,12 +4331,12 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %211, label %801, label %204
 
 212:                                              ; preds = %172
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %7, i8 0, i64 5604, i1 false), !alias.scope !92
   %213 = getelementptr inbounds i8, ptr %7, i64 4
   store i32 1, ptr %7, align 4, !tbaa !34, !alias.scope !92
   store i32 1, ptr %213, align 4, !tbaa !4, !alias.scope !92
-  %214 = call fastcc i32 @magnitude(ptr noundef %6, ptr noundef %7, i32 noundef %104) #28
+  %214 = call fastcc i32 @magnitude(ptr noundef %6, ptr noundef %7, i32 noundef %104) #29
   %215 = getelementptr inbounds i8, ptr %6, i64 5604
   %216 = load i32, ptr %215, align 4, !tbaa !35
   %217 = add nsw i32 %216, %214
@@ -4359,20 +4359,20 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   %228 = tail call i32 @llvm.smax.i32(i32 %227, i32 %101)
   %229 = shl nsw i32 %228, 1
   %230 = sub nsw i32 %216, %229
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %8, ptr noundef nonnull align 4 dereferenceable(5604) %6, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, ptr noundef nonnull align 4 dereferenceable(5604) %7, i64 5604, i1 false), !tbaa.struct !30
   %231 = icmp sgt i32 %230, -1
   br i1 %231, label %232, label %233
 
 232:                                              ; preds = %224
-  call fastcc void @power(ptr noundef %8, i32 noundef %104, i32 noundef %230) #28
+  call fastcc void @power(ptr noundef %8, i32 noundef %104, i32 noundef %230) #29
   br label %235
 
 233:                                              ; preds = %224
   %234 = sub nsw i32 0, %230
-  call fastcc void @power(ptr noundef %9, i32 noundef %104, i32 noundef %234) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef %104, i32 noundef %234) #29
   br label %235
 
 235:                                              ; preds = %233, %232
@@ -4412,7 +4412,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   %261 = phi i128 [ %255, %239 ], [ %400, %398 ]
   %262 = lshr i128 %259, 1
   %263 = add i128 %262, %260
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !96
   %264 = icmp eq i128 %263, 0
   br i1 %264, label %274, label %265
@@ -4431,7 +4431,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %273, label %274, label %265
 
 274:                                              ; preds = %265, %258
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !99)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !99
   %275 = load i32, ptr %10, align 4, !tbaa !34, !noalias !99
@@ -4513,7 +4513,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %325, label %305, label %310
 
 326:                                              ; preds = %296, %301, %291
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !102)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !102
   %327 = load i32, ptr %11, align 4, !tbaa !34, !noalias !102
@@ -4601,7 +4601,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
 
 379:                                              ; preds = %347, %352, %342
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, ptr noundef nonnull align 4 dereferenceable(5604) %12, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   %380 = load i32, ptr %11, align 4, !tbaa !34
   %381 = icmp eq i32 %380, %251
   br i1 %381, label %382, label %384
@@ -4636,15 +4636,15 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   %399 = phi i1 [ %385, %384 ], [ %397, %396 ], [ true, %386 ]
   %400 = select i1 %399, i128 %261, i128 %263
   %401 = select i1 %399, i128 %263, i128 %260
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   %402 = sub i128 %400, %401
   %403 = icmp ugt i128 %402, 1
   br i1 %403, label %258, label %404
 
 404:                                              ; preds = %398, %237
   %405 = phi i128 [ 0, %237 ], [ %401, %398 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   %406 = shl i128 %405, 1
   %407 = or i128 %406, 1
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !106
@@ -4665,7 +4665,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %417, label %418, label %409
 
 418:                                              ; preds = %409
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !109)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %14, i8 0, i64 5604, i1 false), !alias.scope !109
   %419 = load i32, ptr %13, align 4, !tbaa !34, !noalias !109
@@ -4749,8 +4749,8 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
 
 471:                                              ; preds = %441, %446, %436
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, ptr noundef nonnull align 4 dereferenceable(5604) %14, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !112)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %15, i8 0, i64 5604, i1 false), !alias.scope !112
   %472 = load i32, ptr %13, align 4, !tbaa !34, !noalias !112
@@ -4845,7 +4845,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
 
 531:                                              ; preds = %499, %504, %494
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, ptr noundef nonnull align 4 dereferenceable(5604) %15, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
   %532 = load i32, ptr %8, align 4, !tbaa !34
   %533 = icmp sgt i32 %532, 0
   br i1 %533, label %534, label %537
@@ -4945,7 +4945,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
 
 593:                                              ; preds = %591, %586
   %594 = phi i128 [ %592, %591 ], [ %405, %586 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %16, i8 0, i64 5604, i1 false), !alias.scope !115
   %595 = icmp eq i128 %594, 0
   br i1 %595, label %607, label %596
@@ -4968,7 +4968,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %606, label %607, label %598
 
 607:                                              ; preds = %598, %593
-  %608 = call fastcc i128 @pack(ptr noundef %16, ptr noundef %7, i32 noundef %228, i32 noundef 0, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %608 = call fastcc i128 @pack(ptr noundef %16, ptr noundef %7, i32 noundef %228, i32 noundef 0, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   %609 = tail call i32 @llvm.cttz.i32(i32 %98, i1 true)
   switch i32 %609, label %619 [
     i32 3, label %610
@@ -5019,11 +5019,11 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %629, label %630, label %622
 
 630:                                              ; preds = %622, %610, %612, %614, %616, %618
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %801
 
 631:                                              ; preds = %170
@@ -5083,17 +5083,17 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %656, label %801, label %649
 
 657:                                              ; preds = %631
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %17, i8 0, i64 5604, i1 false), !alias.scope !118
   %658 = getelementptr inbounds i8, ptr %17, i64 4
   store i32 1, ptr %17, align 4, !tbaa !34, !alias.scope !118
   store i32 1, ptr %658, align 4, !tbaa !4, !alias.scope !118
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %18, ptr noundef nonnull align 4 dereferenceable(5604) %6, i64 5604, i1 false), !tbaa.struct !30
   %659 = sub nsw i32 0, %633
-  call fastcc void @power(ptr noundef %17, i32 noundef %104, i32 noundef %659) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %19, ptr noundef %18, ptr noundef %17) #28
+  call fastcc void @power(ptr noundef %17, i32 noundef %104, i32 noundef %659) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %19, ptr noundef %18, ptr noundef %17) #29
   %660 = load i32, ptr %18, align 4, !tbaa !34
   %661 = icmp eq i32 %660, 0
   br i1 %661, label %662, label %684
@@ -5161,7 +5161,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %693, label %694, label %731
 
 694:                                              ; preds = %684
-  call fastcc void @multiply_small(ptr noundef %18, i32 noundef 2) #28
+  call fastcc void @multiply_small(ptr noundef %18, i32 noundef 2) #29
   %695 = load i32, ptr %18, align 4, !tbaa !34
   %696 = load i32, ptr %17, align 4, !tbaa !34
   %697 = icmp eq i32 %695, %696
@@ -5218,7 +5218,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
 
 731:                                              ; preds = %716, %723, %719, %684
   %732 = phi i1 [ %690, %684 ], [ true, %716 ], [ %722, %719 ], [ %730, %723 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %20, i8 0, i64 5604, i1 false), !alias.scope !121
   %733 = getelementptr inbounds i8, ptr %20, i64 4
   store i32 1, ptr %20, align 4, !tbaa !34, !alias.scope !121
@@ -5295,7 +5295,7 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br label %776
 
 776:                                              ; preds = %773, %744, %734, %731
-  %777 = call fastcc i128 @pack(ptr noundef %19, ptr noundef %20, i32 noundef 0, i32 noundef %687, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %777 = call fastcc i128 @pack(ptr noundef %19, ptr noundef %20, i32 noundef 0, i32 noundef %687, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   %778 = tail call i32 @llvm.cttz.i32(i32 %98, i1 true)
   switch i32 %778, label %788 [
     i32 3, label %779
@@ -5346,18 +5346,18 @@ define weak hidden void @tz_soft_math_unary(ptr noundef writeonly %0, ptr nounde
   br i1 %798, label %799, label %791
 
 799:                                              ; preds = %791, %779, %781, %783, %785, %787
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #28
   br label %800
 
 800:                                              ; preds = %676, %672, %670, %668, %666, %664, %799
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #28
   br label %801
 
 801:                                              ; preds = %162, %649, %204, %645, %643, %641, %639, %637, %200, %198, %196, %194, %192, %158, %156, %154, %152, %150, %800, %630
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   ret void
 }
 
@@ -5417,12 +5417,12 @@ define internal fastcc i32 @magnitude(ptr noundef nonnull readonly %0, ptr nound
 
 42:                                               ; preds = %84, %39
   %43 = phi i32 [ %40, %39 ], [ %85, %84 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   %44 = icmp sgt i32 %43, -1
   %45 = select i1 %44, ptr %1, ptr %0
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %5, ptr noundef nonnull readonly align 4 dereferenceable(5604) %45, i64 5604, i1 false)
   %46 = tail call i32 @llvm.abs.i32(i32 %43, i1 true)
-  call fastcc void @power(ptr noundef %5, i32 noundef %2, i32 noundef %46) #28
+  call fastcc void @power(ptr noundef %5, i32 noundef %2, i32 noundef %46) #29
   %47 = load i32, ptr %5, align 4, !tbaa !34
   br i1 %44, label %48, label %64
 
@@ -5484,7 +5484,7 @@ define internal fastcc i32 @magnitude(ptr noundef nonnull readonly %0, ptr nound
 
 82:                                               ; preds = %50, %62, %68, %80
   %83 = phi i1 [ %81, %80 ], [ %51, %50 ], [ %63, %62 ], [ %69, %68 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br i1 %83, label %84, label %87
 
 84:                                               ; preds = %82
@@ -5492,7 +5492,7 @@ define internal fastcc i32 @magnitude(ptr noundef nonnull readonly %0, ptr nound
   br label %42
 
 86:                                               ; preds = %70, %52
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %87
 
 87:                                               ; preds = %82, %86
@@ -5502,12 +5502,12 @@ define internal fastcc i32 @magnitude(ptr noundef nonnull readonly %0, ptr nound
 89:                                               ; preds = %87, %134
   %90 = phi i32 [ %91, %134 ], [ %43, %87 ]
   %91 = add nsw i32 %90, 1
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %92 = icmp sgt i32 %90, -2
   %93 = select i1 %92, ptr %1, ptr %0
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %4, ptr noundef nonnull readonly align 4 dereferenceable(5604) %93, i64 5604, i1 false)
   %94 = tail call i32 @llvm.abs.i32(i32 %91, i1 true)
-  call fastcc void @power(ptr noundef %4, i32 noundef %2, i32 noundef %94) #28
+  call fastcc void @power(ptr noundef %4, i32 noundef %2, i32 noundef %94) #29
   %95 = load i32, ptr %4, align 4, !tbaa !34
   br i1 %92, label %96, label %114
 
@@ -5573,7 +5573,7 @@ define internal fastcc i32 @magnitude(ptr noundef nonnull readonly %0, ptr nound
 
 134:                                              ; preds = %121, %101, %98, %111, %118, %131
   %135 = phi i32 [ 0, %101 ], [ %100, %98 ], [ %113, %111 ], [ %120, %118 ], [ %133, %131 ], [ 0, %121 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   %136 = icmp sgt i32 %135, -1
   br i1 %136, label %89, label %137
 
@@ -5639,7 +5639,7 @@ define internal fastcc void @multiply_small(ptr noundef nonnull %0, i32 noundef 
 define internal fastcc void @divide(ptr noalias nonnull sret(%struct.tzrt_big) align 4 %0, ptr noundef nonnull %1, ptr noundef nonnull readonly %2) unnamed_addr #2 {
   %4 = alloca %struct.tzrt_big, align 4
   tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %0, i8 0, i64 5604, i1 false)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %4, ptr noundef nonnull align 4 dereferenceable(5604) %2, i64 5604, i1 false), !tbaa.struct !30
   %5 = load i32, ptr %2, align 4, !tbaa !34
   %6 = icmp eq i32 %5, 0
@@ -5960,7 +5960,7 @@ define internal fastcc void @divide(ptr noalias nonnull sret(%struct.tzrt_big) a
   br i1 %215, label %114, label %103
 
 216:                                              ; preds = %110, %105, %21
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret void
 }
 
@@ -5969,7 +5969,7 @@ define weak hidden void @tz_soft_math_binary(ptr noundef writeonly %0, ptr nound
   %6 = alloca %struct.tzrt_format, align 8
   %7 = alloca %struct.tzrt_number, align 4
   %8 = alloca %struct.tzrt_number, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   switch i32 %3, label %72 [
     i32 0, label %9
     i32 1, label %18
@@ -6149,10 +6149,10 @@ define weak hidden void @tz_soft_math_binary(ptr noundef writeonly %0, ptr nound
   %87 = phi i32 [ 31, %9 ], [ 255, %18 ], [ 2047, %27 ], [ 32767, %36 ], [ 203, %45 ], [ 797, %54 ], [ 12353, %63 ], [ 1, %72 ]
   %88 = phi i32 [ 10, %9 ], [ 23, %18 ], [ 52, %27 ], [ 112, %36 ], [ 23, %45 ], [ 53, %54 ], [ 113, %63 ], [ 0, %72 ]
   %89 = phi i1 [ true, %9 ], [ true, %18 ], [ true, %27 ], [ true, %36 ], [ false, %45 ], [ false, %54 ], [ false, %63 ], [ true, %72 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %90 = getelementptr inbounds i8, ptr %7, i64 5612
   %91 = load i32, ptr %90, align 4, !tbaa !24
   %92 = icmp eq i32 %91, 2
@@ -6374,7 +6374,7 @@ define weak hidden void @tz_soft_math_binary(ptr noundef writeonly %0, ptr nound
   br i1 %215, label %277, label %208
 
 216:                                              ; preds = %133
-  %217 = tail call i32 @tz_soft_cmp(ptr noundef %1, ptr noundef %2, i32 noundef %3) #28
+  %217 = tail call i32 @tz_soft_cmp(ptr noundef %1, ptr noundef %2, i32 noundef %3) #29
   %218 = icmp eq i32 %4, 0
   br i1 %218, label %221, label %219
 
@@ -6493,9 +6493,9 @@ define weak hidden void @tz_soft_math_binary(ptr noundef writeonly %0, ptr nound
   br i1 %276, label %277, label %269
 
 277:                                              ; preds = %208, %269, %125, %265, %263, %261, %259, %257, %204, %202, %200, %198, %196, %121, %119, %117, %115, %113
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   ret void
 }
 
@@ -6510,7 +6510,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   %11 = alloca %struct.tzrt_big, align 4
   %12 = alloca %struct.tzrt_big, align 4
   %13 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   switch i32 %2, label %77 [
     i32 0, label %14
     i32 1, label %23
@@ -6687,7 +6687,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
 
 90:                                               ; preds = %14, %23, %32, %41, %50, %59, %68, %77
   %91 = phi i32 [ 2, %14 ], [ 2, %23 ], [ 2, %32 ], [ 2, %41 ], [ 10, %50 ], [ 10, %59 ], [ 10, %68 ], [ 2, %77 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   switch i32 %3, label %155 [
     i32 0, label %92
     i32 1, label %101
@@ -6870,8 +6870,8 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   %173 = phi i32 [ 10, %92 ], [ 23, %101 ], [ 52, %110 ], [ 112, %119 ], [ 23, %128 ], [ 53, %137 ], [ 113, %146 ], [ 0, %155 ]
   %174 = phi i1 [ true, %92 ], [ true, %101 ], [ true, %110 ], [ true, %119 ], [ false, %128 ], [ false, %137 ], [ false, %146 ], [ true, %155 ]
   %175 = phi i32 [ 2, %92 ], [ 2, %101 ], [ 2, %110 ], [ 2, %119 ], [ 10, %128 ], [ 10, %137 ], [ 10, %146 ], [ 2, %155 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   br i1 %170, label %376, label %176
 
 176:                                              ; preds = %168
@@ -6952,14 +6952,14 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %222, label %468, label %215
 
 223:                                              ; preds = %176
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %8, ptr noundef nonnull align 4 dereferenceable(5604) %7, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !137
   %224 = getelementptr inbounds i8, ptr %9, i64 4
   store i32 1, ptr %9, align 4, !tbaa !34, !alias.scope !137
   store i32 1, ptr %224, align 4, !tbaa !4, !alias.scope !137
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !140
   %225 = icmp eq i128 %196, 0
   br i1 %225, label %237, label %226
@@ -6988,16 +6988,16 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %240, label %241, label %242
 
 241:                                              ; preds = %237
-  call fastcc void @power(ptr noundef %8, i32 noundef %91, i32 noundef %239) #28
+  call fastcc void @power(ptr noundef %8, i32 noundef %91, i32 noundef %239) #29
   br label %244
 
 242:                                              ; preds = %237
   %243 = sub nsw i32 0, %239
-  call fastcc void @power(ptr noundef %9, i32 noundef %91, i32 noundef %243) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef %91, i32 noundef %243) #29
   br label %244
 
 244:                                              ; preds = %242, %241
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !143)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !143
   %245 = load i32, ptr %10, align 4, !tbaa !34, !noalias !143
@@ -7092,7 +7092,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
 
 304:                                              ; preds = %272, %277, %267
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, ptr noundef nonnull align 4 dereferenceable(5604) %11, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   %305 = load i32, ptr %8, align 4, !tbaa !34
   %306 = load i32, ptr %10, align 4, !tbaa !34
   %307 = icmp eq i32 %305, %306
@@ -7132,8 +7132,8 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %328, label %349, label %329
 
 329:                                              ; preds = %326
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %12, ptr noundef %8, ptr noundef %9) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %12, ptr noundef %8, ptr noundef %9) #29
   %330 = load i32, ptr %12, align 4, !tbaa !34
   %331 = icmp sgt i32 %330, 4
   br i1 %331, label %336, label %332
@@ -7164,7 +7164,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
 
 347:                                              ; preds = %337, %332
   %348 = phi i128 [ 0, %332 ], [ %345, %337 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %349
 
 349:                                              ; preds = %326, %347
@@ -7222,9 +7222,9 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %374, label %375, label %367
 
 375:                                              ; preds = %367, %355, %357, %359, %361, %363
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %468
 
 376:                                              ; preds = %168
@@ -7319,7 +7319,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %428, label %468, label %421
 
 429:                                              ; preds = %376
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !146
   %430 = getelementptr inbounds i8, ptr %13, i64 4
   store i32 1, ptr %13, align 4, !tbaa !34, !alias.scope !146
@@ -7334,12 +7334,12 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %435, label %436, label %437
 
 436:                                              ; preds = %432
-  call fastcc void @power(ptr noundef %7, i32 noundef %91, i32 noundef %434) #28
+  call fastcc void @power(ptr noundef %7, i32 noundef %91, i32 noundef %434) #29
   br label %439
 
 437:                                              ; preds = %432
   %438 = sub nsw i32 0, %434
-  call fastcc void @power(ptr noundef %13, i32 noundef %91, i32 noundef %438) #28
+  call fastcc void @power(ptr noundef %13, i32 noundef %91, i32 noundef %438) #29
   br label %439
 
 439:                                              ; preds = %437, %436
@@ -7351,7 +7351,7 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   %442 = load i32, ptr %441, align 4, !tbaa !35
   %443 = getelementptr inbounds i8, ptr %7, i64 5608
   %444 = load i32, ptr %443, align 4, !tbaa !21
-  %445 = call fastcc i128 @pack(ptr noundef %7, ptr noundef %13, i32 noundef %442, i32 noundef %444, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #28
+  %445 = call fastcc i128 @pack(ptr noundef %7, ptr noundef %13, i32 noundef %442, i32 noundef %444, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
   %446 = tail call i32 @llvm.cttz.i32(i32 %171, i1 true)
   switch i32 %446, label %456 [
     i32 3, label %447
@@ -7402,13 +7402,13 @@ define weak hidden void @tz_soft_cast(ptr noundef writeonly %0, ptr noundef read
   br i1 %466, label %467, label %459
 
 467:                                              ; preds = %459, %447, %449, %451, %453, %455
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   br label %468
 
 468:                                              ; preds = %215, %421, %417, %415, %413, %411, %409, %211, %209, %207, %205, %203, %375, %467
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   ret void
 }
 
@@ -7417,7 +7417,7 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
   %4 = alloca [4 x i32], align 16
   %5 = alloca %struct.tzrt_format, align 8
   %6 = alloca [40 x i8], align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   switch i32 %2, label %70 [
     i32 0, label %7
     i32 1, label %16
@@ -7671,7 +7671,7 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
 
 132:                                              ; preds = %124, %117
   %133 = phi i128 [ %131, %124 ], [ %118, %117 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   %134 = icmp ult i128 %133, 18446744073709551616
   %135 = trunc i128 %133 to i64
   br i1 %134, label %193, label %136
@@ -7695,7 +7695,7 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
   %150 = phi i32 [ %142, %136 ], [ %174, %166 ]
   %151 = phi i32 [ %144, %136 ], [ %170, %166 ]
   %152 = phi i32 [ %146, %136 ], [ %167, %166 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i32 %149, ptr %4, align 16, !tbaa !4
   store i32 %150, ptr %137, align 4, !tbaa !4
   store i32 %151, ptr %138, align 8, !tbaa !4
@@ -7729,7 +7729,7 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
   %174 = load i32, ptr %137, align 4, !tbaa !4
   %175 = load i32, ptr %4, align 16, !tbaa !4
   %176 = trunc i64 %163 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   %177 = urem i32 %176, 10
   %178 = trunc i32 %177 to i8
   %179 = or i8 %178, 48
@@ -7847,7 +7847,7 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
 
 257:                                              ; preds = %248
   %258 = trunc i64 %254 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   br label %314
 
 259:                                              ; preds = %83
@@ -7940,23 +7940,23 @@ define weak hidden i32 @tz_soft_format(ptr noundef writeonly %0, ptr noundef rea
   br i1 %309, label %310, label %312
 
 310:                                              ; preds = %307
-  %311 = tail call fastcc i32 @format_binary_fast(ptr noundef %0, ptr noundef %1, i32 noundef %2) #28
+  %311 = tail call fastcc i32 @format_binary_fast(ptr noundef %0, ptr noundef %1, i32 noundef %2) #29
   br label %314
 
 312:                                              ; preds = %307
-  %313 = tail call fastcc i32 @format_float(ptr noundef %0, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %313 = tail call fastcc i32 @format_float(ptr noundef %0, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   br label %314
 
 314:                                              ; preds = %305, %312, %310, %257
   %315 = phi i32 [ %258, %257 ], [ %311, %310 ], [ %313, %312 ], [ %306, %305 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   ret i32 %315
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(argmem: readwrite)
 define internal fastcc i32 @divide_u128_small(ptr noundef nonnull %0, i32 noundef %1) unnamed_addr #5 {
   %3 = alloca [4 x i32], align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   %4 = load i128, ptr %0, align 16, !tbaa !156
   %5 = trunc i128 %4 to i32
   store i32 %5, ptr %3, align 16, !tbaa !4
@@ -7992,7 +7992,7 @@ define internal fastcc i32 @divide_u128_small(ptr noundef nonnull %0, i32 nounde
   %30 = or i128 %27, %29
   store i128 %30, ptr %0, align 16, !tbaa !156
   %31 = trunc i64 %42 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   ret i32 %31
 
 32:                                               ; preds = %2, %32
@@ -8285,7 +8285,7 @@ define internal fastcc i32 @format_binary_fast(ptr noundef writeonly %0, ptr nou
 223:                                              ; preds = %217, %213, %211, %190, %64
   %224 = phi i32 [ 0, %64 ], [ %79, %190 ], [ %79, %211 ], [ %79, %213 ], [ %79, %217 ]
   %225 = phi i64 [ %65, %64 ], [ %201, %190 ], [ %212, %211 ], [ %188, %213 ], [ %222, %217 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   br label %226
 
 226:                                              ; preds = %226, %223
@@ -8303,8 +8303,8 @@ define internal fastcc i32 @format_binary_fast(ptr noundef writeonly %0, ptr nou
 
 236:                                              ; preds = %226
   %237 = trunc i64 %232 to i32
-  %238 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %37, ptr noundef %4, i32 noundef %237, i32 noundef %224) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  %238 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %37, ptr noundef %4, i32 noundef %237, i32 noundef %224) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %239
 
 239:                                              ; preds = %236, %38, %28
@@ -8322,8 +8322,8 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
   %9 = alloca %struct.tzrt_big, align 4
   %10 = alloca %struct.tzrt_number, align 4
   %11 = alloca [48 x i8], align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %10, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %2) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %10, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %2) #29
   %12 = getelementptr inbounds i8, ptr %10, i64 5608
   %13 = load i32, ptr %12, align 4, !tbaa !21
   %14 = icmp ne i32 %13, 0
@@ -8408,7 +8408,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 65:                                               ; preds = %55
   %66 = and i128 %62, 1
   %67 = icmp eq i128 %66, 0
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %68 = shl i128 %63, 2
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %4, i8 0, i64 5604, i1 false), !alias.scope !162
   %69 = icmp eq i128 %68, 0
@@ -8432,12 +8432,12 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
   br i1 %80, label %81, label %72
 
 81:                                               ; preds = %72, %65
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %5, i8 0, i64 5604, i1 false), !alias.scope !165
   %82 = getelementptr inbounds i8, ptr %5, i64 4
   store i32 1, ptr %5, align 4, !tbaa !34, !alias.scope !165
   store i32 4, ptr %82, align 4, !tbaa !4, !alias.scope !165
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   %83 = zext i32 %50 to i128
   %84 = shl nuw i128 1, %83
   %85 = icmp eq i128 %63, %84
@@ -8450,7 +8450,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
   %91 = getelementptr inbounds i8, ptr %6, i64 4
   store i32 1, ptr %6, align 4, !tbaa !34, !alias.scope !168
   store i32 %90, ptr %91, align 4, !tbaa !4, !alias.scope !168
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %7, i8 0, i64 5604, i1 false), !alias.scope !171
   %92 = getelementptr inbounds i8, ptr %7, i64 4
   store i32 1, ptr %7, align 4, !tbaa !34, !alias.scope !171
@@ -8748,7 +8748,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
   br label %282
 
 282:                                              ; preds = %273, %155, %258, %219
-  %283 = call fastcc i32 @magnitude(ptr noundef %4, ptr noundef %5, i32 noundef 10) #28
+  %283 = call fastcc i32 @magnitude(ptr noundef %4, ptr noundef %5, i32 noundef 10) #29
   %284 = icmp sgt i32 %283, -1
   br i1 %284, label %285, label %354
 
@@ -9371,7 +9371,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 
 668:                                              ; preds = %655, %665, %652
   %669 = phi i32 [ %654, %652 ], [ %667, %665 ], [ 0, %655 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %8, ptr noundef nonnull align 4 dereferenceable(5604) %5, i64 5604, i1 false), !tbaa.struct !30
   %670 = load i32, ptr %8, align 4, !tbaa !34
   %671 = icmp sgt i32 %670, 0
@@ -9588,7 +9588,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 
 802:                                              ; preds = %800, %795, %790
   %803 = phi i128 [ %801, %800 ], [ %647, %795 ], [ %647, %790 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !175
   %804 = icmp eq i128 %803, 0
   br i1 %804, label %814, label %805
@@ -9608,7 +9608,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 
 814:                                              ; preds = %805, %802
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, ptr noundef nonnull align 4 dereferenceable(5604) %9, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   %815 = sub i32 %570, %574
   br label %896
 
@@ -9752,20 +9752,20 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 896:                                              ; preds = %891, %873, %814
   %897 = phi i32 [ %815, %814 ], [ %573, %873 ], [ %573, %891 ]
   %898 = phi i128 [ %803, %814 ], [ %647, %873 ], [ %647, %891 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   %899 = add nuw nsw i32 %574, 1
   br i1 %744, label %900, label %572
 
 900:                                              ; preds = %896
   store i32 %897, ptr %93, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %901
 
 901:                                              ; preds = %900, %43
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   br label %902
 
 902:                                              ; preds = %937, %901
@@ -9833,8 +9833,8 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
   %943 = trunc i64 %938 to i32
   %944 = getelementptr inbounds i8, ptr %10, i64 5604
   %945 = load i32, ptr %944, align 4, !tbaa !35
-  %946 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %21, ptr noundef %11, i32 noundef %943, i32 noundef %945) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  %946 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %21, ptr noundef %11, i32 noundef %943, i32 noundef %945) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %949
 
 947:                                              ; preds = %27
@@ -9843,7 +9843,7 @@ define internal fastcc i32 @format_float(ptr noundef writeonly %0, ptr noundef r
 
 949:                                              ; preds = %947, %942, %39
   %950 = phi i32 [ %40, %39 ], [ %946, %942 ], [ %948, %947 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   ret i32 %950
 }
 
@@ -9852,7 +9852,7 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
   %6 = alloca [128 x i8], align 16
   %7 = alloca %struct.tzrt_format, align 8
   %8 = alloca %struct.tzrt_number, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   switch i32 %2, label %72 [
     i32 0, label %9
     i32 1, label %18
@@ -10140,7 +10140,7 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
   %154 = phi i32 [ 0, %149 ], [ 1, %152 ]
   %155 = zext i32 %154 to i64
   %156 = getelementptr inbounds i8, ptr %0, i64 %155
-  %157 = tail call i32 @tz_soft_format(ptr noundef %156, ptr noundef %1, i32 noundef %2) #28
+  %157 = tail call i32 @tz_soft_format(ptr noundef %156, ptr noundef %1, i32 noundef %2) #29
   %158 = add nsw i32 %157, %154
   br label %244
 
@@ -10158,7 +10158,7 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
 
 164:                                              ; preds = %162, %160
   %165 = phi i32 [ 0, %160 ], [ 1, %162 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   %166 = zext i32 %147 to i128
   %167 = select i1 %138, i32 55, i32 87
   br label %168
@@ -10205,13 +10205,13 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
 
 200:                                              ; preds = %192
   %201 = trunc i64 %183 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   %202 = add nsw i32 %165, %201
   br label %244
 
 203:                                              ; preds = %85
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #29
   %204 = getelementptr inbounds i8, ptr %8, i64 5612
   %205 = load i32, ptr %204, align 4, !tbaa !24
   switch i32 %205, label %209 [
@@ -10261,11 +10261,11 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
   ]
 
 225:                                              ; preds = %224
-  %226 = call fastcc i32 @format_fixed(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7, i32 noundef %89, i32 noundef %4) #28
+  %226 = call fastcc i32 @format_fixed(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7, i32 noundef %89, i32 noundef %4) #29
   br label %242
 
 227:                                              ; preds = %224
-  %228 = call fastcc i32 @format_exponent(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7, i32 noundef %89, i32 noundef %4) #28
+  %228 = call fastcc i32 @format_exponent(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7, i32 noundef %89, i32 noundef %4) #29
   br label %242
 
 229:                                              ; preds = %224
@@ -10284,18 +10284,18 @@ define weak hidden i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef readonly
   %237 = phi i32 [ 0, %229 ], [ 1, %235 ]
   %238 = zext i32 %237 to i64
   %239 = getelementptr inbounds i8, ptr %0, i64 %238
-  %240 = tail call i32 @tz_soft_format(ptr noundef %239, ptr noundef %1, i32 noundef %2) #28
+  %240 = tail call i32 @tz_soft_format(ptr noundef %239, ptr noundef %1, i32 noundef %2) #29
   %241 = add nsw i32 %240, %237
   br label %242
 
 242:                                              ; preds = %236, %227, %225, %217, %206
   %243 = phi i32 [ 3, %206 ], [ %222, %217 ], [ %226, %225 ], [ %228, %227 ], [ %241, %236 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %244
 
 244:                                              ; preds = %153, %200, %242
   %245 = phi i32 [ %243, %242 ], [ %158, %153 ], [ %202, %200 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret i32 %245
 }
 
@@ -10357,8 +10357,8 @@ define internal fastcc i32 @format_fixed(ptr noundef %0, ptr noundef nonnull rea
   br i1 %38, label %30, label %33
 
 39:                                               ; preds = %16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   %40 = load i32, ptr %2, align 8, !tbaa !8
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %6, ptr noundef nonnull readonly align 4 dereferenceable(5604) %1, i64 5604, i1 false), !tbaa.struct !30
   store i32 1, ptr %7, align 4, !tbaa !4
@@ -10372,17 +10372,17 @@ define internal fastcc i32 @format_fixed(ptr noundef %0, ptr noundef nonnull rea
   br i1 %45, label %46, label %47
 
 46:                                               ; preds = %39
-  call fastcc void @power(ptr noundef nonnull %6, i32 noundef %40, i32 noundef %44) #28
+  call fastcc void @power(ptr noundef nonnull %6, i32 noundef %40, i32 noundef %44) #29
   br label %49
 
 47:                                               ; preds = %39
   %48 = sub nsw i32 0, %44
-  call fastcc void @power(ptr noundef nonnull %7, i32 noundef %40, i32 noundef %48) #28
+  call fastcc void @power(ptr noundef nonnull %7, i32 noundef %40, i32 noundef %48) #29
   br label %49
 
 49:                                               ; preds = %46, %47
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %8, ptr noundef %6, ptr noundef %7, i32 noundef %4) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %8, ptr noundef %6, ptr noundef %7, i32 noundef %4) #29
   br label %50
 
 50:                                               ; preds = %93, %49
@@ -10595,9 +10595,9 @@ define internal fastcc i32 @format_fixed(ptr noundef %0, ptr noundef nonnull rea
 
 182:                                              ; preds = %174, %141, %131
   %183 = phi i32 [ %145, %141 ], [ %176, %174 ], [ %132, %131 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   br label %184
 
 184:                                              ; preds = %22, %30, %182
@@ -10665,8 +10665,8 @@ define internal fastcc i32 @format_exponent(ptr noundef %0, ptr noundef nonnull 
   br i1 %42, label %283, label %38
 
 43:                                               ; preds = %18
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   %44 = load i32, ptr %2, align 8, !tbaa !8
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %7, ptr noundef nonnull readonly align 4 dereferenceable(5604) %1, i64 5604, i1 false), !tbaa.struct !30
   store i32 1, ptr %8, align 4, !tbaa !4
@@ -10680,21 +10680,21 @@ define internal fastcc i32 @format_exponent(ptr noundef %0, ptr noundef nonnull 
   br i1 %49, label %50, label %51
 
 50:                                               ; preds = %43
-  call fastcc void @power(ptr noundef nonnull %7, i32 noundef %44, i32 noundef %48) #28
+  call fastcc void @power(ptr noundef nonnull %7, i32 noundef %44, i32 noundef %48) #29
   br label %53
 
 51:                                               ; preds = %43
   %52 = sub nsw i32 0, %48
-  call fastcc void @power(ptr noundef nonnull %8, i32 noundef %44, i32 noundef %52) #28
+  call fastcc void @power(ptr noundef nonnull %8, i32 noundef %44, i32 noundef %52) #29
   br label %53
 
 53:                                               ; preds = %50, %51
   %54 = add nsw i32 %4, 1
-  %55 = call fastcc i32 @magnitude(ptr noundef %7, ptr noundef %8, i32 noundef 10) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  %55 = call fastcc i32 @magnitude(ptr noundef %7, ptr noundef %8, i32 noundef 10) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %56 = sub nsw i32 %4, %55
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %9, ptr noundef %7, ptr noundef %8, i32 noundef %56) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %9, ptr noundef %7, ptr noundef %8, i32 noundef %56) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !192
   %57 = getelementptr inbounds i8, ptr %10, i64 4
   store i32 1, ptr %10, align 4, !tbaa !34, !alias.scope !192
@@ -11054,10 +11054,10 @@ define internal fastcc i32 @format_exponent(ptr noundef %0, ptr noundef nonnull 
 280:                                              ; preds = %270, %264
   %281 = phi i32 [ %272, %270 ], [ %19, %264 ]
   %282 = add nsw i32 %281, %54
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %285
 
 283:                                              ; preds = %38
@@ -11084,7 +11084,7 @@ define internal fastcc i32 @format_exponent(ptr noundef %0, ptr noundef nonnull 
 296:                                              ; preds = %292, %285
   %297 = phi i32 [ %293, %292 ], [ %288, %285 ]
   %298 = tail call i32 @llvm.abs.i32(i32 %286, i1 true)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   br label %299
 
 299:                                              ; preds = %299, %296
@@ -11122,7 +11122,7 @@ define internal fastcc i32 @format_exponent(ptr noundef %0, ptr noundef nonnull 
 
 324:                                              ; preds = %316
   %325 = trunc i64 %306 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   %326 = add nsw i32 %297, %325
   ret i32 %326
 }
@@ -11138,7 +11138,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
   br i1 %10, label %333, label %11
 
 11:                                               ; preds = %4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   switch i32 %3, label %75 [
     i32 0, label %12
     i32 1, label %21
@@ -11382,7 +11382,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
   %133 = and i1 %132, %96
   %134 = zext i1 %133 to i128
   %135 = add i128 %131, %134
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   %136 = icmp samesign ult i32 %91, 65
   br i1 %136, label %137, label %144
 
@@ -11398,12 +11398,12 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
 
 144:                                              ; preds = %125
   store i128 %135, ptr %6, align 16, !tbaa !156
-  %145 = call fastcc i32 @divide_u128_small(ptr noundef %6, i32 noundef %122) #28
+  %145 = call fastcc i32 @divide_u128_small(ptr noundef %6, i32 noundef %122) #29
   br label %146
 
 146:                                              ; preds = %144, %137
   %147 = phi i32 [ %143, %137 ], [ %145, %144 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   %148 = sub nsw i64 %2, %123
   %149 = icmp ugt i64 %148, 7
   %150 = select i1 %121, i1 %149, i1 false
@@ -11411,12 +11411,12 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
 
 151:                                              ; preds = %146
   %152 = getelementptr inbounds i8, ptr %1, i64 %123
-  %153 = call fastcc i32 @eight_decimal_digits(ptr noundef nonnull %152, ptr noundef %7) #28
+  %153 = call fastcc i32 @eight_decimal_digits(ptr noundef nonnull %152, ptr noundef %7) #29
   %154 = icmp eq i32 %153, 0
   br i1 %154, label %205, label %155
 
 155:                                              ; preds = %151
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   br i1 %136, label %156, label %162
 
 156:                                              ; preds = %155
@@ -11430,7 +11430,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
 
 162:                                              ; preds = %155
   store i128 %135, ptr %8, align 16, !tbaa !156
-  %163 = call fastcc i32 @divide_u128_small(ptr noundef %8, i32 noundef 100000000) #28
+  %163 = call fastcc i32 @divide_u128_small(ptr noundef %8, i32 noundef 100000000) #29
   br label %164
 
 164:                                              ; preds = %162, %156
@@ -11485,7 +11485,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
 
 204:                                              ; preds = %182, %175
   store i32 %171, ptr %7, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %205
 
 205:                                              ; preds = %204, %151, %146
@@ -11578,19 +11578,19 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
   %264 = phi i128 [ %206, %205 ], [ %259, %258 ]
   %265 = sub i128 0, %264
   %266 = select i1 %96, i128 %265, i128 %264
-  tail call fastcc void @store(ptr noundef %0, i128 noundef %266, i32 noundef %91) #28
+  tail call fastcc void @store(ptr noundef %0, i128 noundef %266, i32 noundef %91) #29
   br label %269
 
 267:                                              ; preds = %168, %190
   %268 = phi i32 [ %171, %168 ], [ %202, %190 ]
   store i32 %268, ptr %7, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %269
 
 269:                                              ; preds = %220, %254, %267, %263
   %270 = phi i32 [ 0, %267 ], [ 1, %263 ], [ 0, %254 ], [ 0, %220 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   br label %331
 
 271:                                              ; preds = %102
@@ -11631,7 +11631,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
   %295 = shl nuw i128 %293, %294
   %296 = select i1 %94, i128 %295, i128 %292
   %297 = or i128 %289, %296
-  tail call fastcc void @store(ptr noundef %0, i128 noundef %297, i32 noundef %91) #28
+  tail call fastcc void @store(ptr noundef %0, i128 noundef %297, i32 noundef %91) #29
   br label %331
 
 298:                                              ; preds = %274
@@ -11667,7 +11667,7 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
 
 319:                                              ; preds = %307, %315
   %320 = phi i128 [ %314, %307 ], [ %318, %315 ]
-  tail call fastcc void @store(ptr noundef %0, i128 noundef %320, i32 noundef %91) #28
+  tail call fastcc void @store(ptr noundef %0, i128 noundef %320, i32 noundef %91) #29
   br label %331
 
 321:                                              ; preds = %277, %281, %274, %302, %298, %271
@@ -11678,17 +11678,17 @@ define weak hidden i32 @tz_soft_parse(ptr noundef writeonly %0, ptr noundef read
   br i1 %325, label %326, label %329
 
 326:                                              ; preds = %321
-  %327 = tail call fastcc i32 @parse_binary_fast(ptr noundef %0, ptr noundef nonnull %1, i64 noundef %2, i64 noundef %100, i32 noundef %97, i32 noundef %3) #28
+  %327 = tail call fastcc i32 @parse_binary_fast(ptr noundef %0, ptr noundef nonnull %1, i64 noundef %2, i64 noundef %100, i32 noundef %97, i32 noundef %3) #29
   %328 = icmp slt i32 %327, 1
   br i1 %328, label %329, label %331
 
 329:                                              ; preds = %326, %321
-  %330 = tail call fastcc i32 @parse_float(ptr noundef %0, ptr noundef nonnull %1, i64 noundef %2, i64 noundef %100, i32 noundef %97, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %330 = tail call fastcc i32 @parse_float(ptr noundef %0, ptr noundef nonnull %1, i64 noundef %2, i64 noundef %100, i32 noundef %97, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   br label %331
 
 331:                                              ; preds = %285, %319, %269, %120, %103, %88, %326, %329
   %332 = phi i32 [ 0, %120 ], [ 0, %103 ], [ 0, %88 ], [ %330, %329 ], [ 1, %326 ], [ %270, %269 ], [ 1, %319 ], [ 1, %285 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %333
 
 333:                                              ; preds = %4, %331
@@ -11894,7 +11894,7 @@ define internal fastcc i32 @parse_binary_fast(ptr noundef writeonly %0, ptr noun
 
 110:                                              ; preds = %106
   %111 = icmp eq i32 %5, 1
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   store i64 0, ptr %7, align 8, !tbaa !158
   %112 = icmp eq i64 %49, 0
   br i1 %112, label %118, label %113
@@ -11902,7 +11902,7 @@ define internal fastcc i32 @parse_binary_fast(ptr noundef writeonly %0, ptr noun
 113:                                              ; preds = %110
   %114 = sub nsw i32 %107, %46
   %115 = select i1 %111, i32 23, i32 52
-  %116 = call fastcc i32 @eisel_lemire(i64 noundef %49, i32 noundef %114, i32 noundef %115, ptr noundef %7) #28
+  %116 = call fastcc i32 @eisel_lemire(i64 noundef %49, i32 noundef %114, i32 noundef %115, ptr noundef %7) #29
   %117 = icmp eq i32 %116, 0
   br i1 %117, label %127, label %118
 
@@ -11925,7 +11925,7 @@ define internal fastcc i32 @parse_binary_fast(ptr noundef writeonly %0, ptr noun
 
 127:                                              ; preds = %126, %124, %113
   %128 = phi i32 [ -1, %113 ], [ 1, %124 ], [ 1, %126 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %130
 
 129:                                              ; preds = %44
@@ -11942,14 +11942,14 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
   %8 = alloca %struct.tzrt_big, align 4
   %9 = alloca %struct.tzrt_big, align 4
   store i64 %3, ptr %7, align 8, !tbaa !158
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %8, i8 0, i64 5604, i1 false), !alias.scope !205
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !208
   %10 = getelementptr inbounds i8, ptr %9, i64 4
   store i32 1, ptr %9, align 4, !tbaa !34, !alias.scope !208
   store i32 1, ptr %10, align 4, !tbaa !4, !alias.scope !208
-  %11 = call fastcc i32 @decimal_digits(ptr noundef %1, i64 noundef %2, ptr noundef %7, ptr noundef nonnull %8, ptr noundef null) #28
+  %11 = call fastcc i32 @decimal_digits(ptr noundef %1, i64 noundef %2, ptr noundef %7, ptr noundef nonnull %8, ptr noundef null) #29
   %12 = icmp slt i32 %11, 0
   br i1 %12, label %238, label %13
 
@@ -11967,7 +11967,7 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
 20:                                               ; preds = %16
   %21 = add nuw nsw i64 %14, 1
   store i64 %21, ptr %7, align 8, !tbaa !158
-  %22 = call fastcc i32 @decimal_digits(ptr noundef %1, i64 noundef %2, ptr noundef %7, ptr noundef nonnull %8, ptr noundef null) #28
+  %22 = call fastcc i32 @decimal_digits(ptr noundef %1, i64 noundef %2, ptr noundef %7, ptr noundef nonnull %8, ptr noundef null) #29
   %23 = icmp slt i32 %22, 0
   br i1 %23, label %238, label %24
 
@@ -12118,7 +12118,7 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
   br i1 %108, label %109, label %139
 
 109:                                              ; preds = %104
-  %110 = call fastcc i128 @pack(ptr noundef %8, ptr noundef %9, i32 noundef %106, i32 noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %110 = call fastcc i128 @pack(ptr noundef %8, ptr noundef %9, i32 noundef %106, i32 noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   %111 = getelementptr inbounds i8, ptr %5, i64 24
   %112 = load i32, ptr %111, align 8, !tbaa !18
   %113 = call i32 @llvm.ctpop.i32(i32 %112)
@@ -12180,7 +12180,7 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
   br i1 %138, label %238, label %131
 
 139:                                              ; preds = %104
-  %140 = call fastcc i32 @magnitude(ptr noundef %8, ptr noundef %9, i32 noundef 10) #28
+  %140 = call fastcc i32 @magnitude(ptr noundef %8, ptr noundef %9, i32 noundef 10) #29
   %141 = add nsw i32 %140, %106
   %142 = load i32, ptr %5, align 8, !tbaa !8
   %143 = icmp eq i32 %142, 10
@@ -12242,17 +12242,17 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
   br i1 %177, label %178, label %179
 
 178:                                              ; preds = %176
-  call fastcc void @power(ptr noundef %8, i32 noundef 10, i32 noundef %106) #28
+  call fastcc void @power(ptr noundef %8, i32 noundef 10, i32 noundef %106) #29
   br label %181
 
 179:                                              ; preds = %176
   %180 = sub nsw i32 0, %106
-  call fastcc void @power(ptr noundef %9, i32 noundef 10, i32 noundef %180) #28
+  call fastcc void @power(ptr noundef %9, i32 noundef 10, i32 noundef %180) #29
   br label %181
 
 181:                                              ; preds = %178, %179, %174, %171
   %182 = phi i32 [ %173, %171 ], [ %106, %174 ], [ 0, %179 ], [ 0, %178 ]
-  %183 = call fastcc i128 @pack(ptr noundef %8, ptr noundef %9, i32 noundef %182, i32 noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #28
+  %183 = call fastcc i128 @pack(ptr noundef %8, ptr noundef %9, i32 noundef %182, i32 noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %5) #29
   %184 = getelementptr inbounds i8, ptr %5, i64 24
   %185 = load i32, ptr %184, align 8, !tbaa !18
   %186 = add nsw i32 %185, -1
@@ -12352,14 +12352,14 @@ define internal fastcc i32 @parse_float(ptr noundef writeonly %0, ptr noundef re
 
 238:                                              ; preds = %229, %131, %237, %50, %97, %102, %204, %166, %95, %117, %119, %121, %123, %125, %126, %215, %217, %219, %221, %223, %224, %20, %24, %6
   %239 = phi i32 [ 0, %6 ], [ 0, %20 ], [ 0, %24 ], [ 0, %204 ], [ 0, %102 ], [ 0, %95 ], [ 0, %97 ], [ 0, %166 ], [ 1, %131 ], [ 1, %117 ], [ 1, %119 ], [ 1, %121 ], [ 1, %123 ], [ 1, %125 ], [ 1, %126 ], [ 1, %215 ], [ 1, %217 ], [ 1, %219 ], [ 1, %221 ], [ 1, %223 ], [ 1, %224 ], [ 0, %237 ], [ 0, %50 ], [ 1, %229 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   ret i32 %239
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define weak hidden i32 @tz_bid32_add(i32 noundef %0, i32 noundef %1) local_unnamed_addr #12 {
-  %3 = tail call fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 noundef 0) #28
+  %3 = tail call fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 noundef 0) #29
   ret i32 %3
 }
 
@@ -12531,7 +12531,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 124:                                              ; preds = %117
   %125 = and i64 %66, 4294967295
-  %126 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %125, i32 noundef %119, i32 noundef %120) #28
+  %126 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %125, i32 noundef %119, i32 noundef %120) #29
   br label %319
 
 127:                                              ; preds = %117
@@ -12545,7 +12545,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
   %133 = getelementptr inbounds i64, ptr @tz_bid_pow10_u64, i64 %132
   %134 = load i64, ptr %133, align 8, !tbaa !158
   %135 = mul i64 %134, %130
-  %136 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %135, i32 noundef %122, i32 noundef %120) #28
+  %136 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %135, i32 noundef %122, i32 noundef %120) #29
   br label %319
 
 137:                                              ; preds = %127
@@ -12566,7 +12566,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
   %152 = load i64, ptr %151, align 8, !tbaa !158
   %153 = mul i64 %152, %130
   %154 = sub nsw i32 %119, %149
-  %155 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %153, i32 noundef %154, i32 noundef %120) #28
+  %155 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %153, i32 noundef %154, i32 noundef %120) #29
   br label %319
 
 156:                                              ; preds = %116
@@ -12582,7 +12582,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 163:                                              ; preds = %160
   %164 = and i64 %33, 4294967295
-  %165 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %164, i32 noundef %158, i32 noundef %34) #28
+  %165 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %164, i32 noundef %158, i32 noundef %34) #29
   br label %319
 
 166:                                              ; preds = %160
@@ -12596,7 +12596,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
   %172 = getelementptr inbounds i64, ptr @tz_bid_pow10_u64, i64 %171
   %173 = load i64, ptr %172, align 8, !tbaa !158
   %174 = mul i64 %173, %169
-  %175 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %174, i32 noundef %161, i32 noundef %34) #28
+  %175 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %174, i32 noundef %161, i32 noundef %34) #29
   br label %319
 
 176:                                              ; preds = %166
@@ -12617,7 +12617,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
   %191 = load i64, ptr %190, align 8, !tbaa !158
   %192 = mul i64 %191, %169
   %193 = sub nsw i32 %158, %188
-  %194 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %192, i32 noundef %193, i32 noundef %34) #28
+  %194 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %192, i32 noundef %193, i32 noundef %34) #29
   br label %319
 
 195:                                              ; preds = %156
@@ -12656,7 +12656,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 217:                                              ; preds = %200
   %218 = zext i32 %201 to i64
-  %219 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %218, i32 noundef %158, i32 noundef %34) #28
+  %219 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %218, i32 noundef %158, i32 noundef %34) #29
   br label %319
 
 220:                                              ; preds = %197
@@ -12753,7 +12753,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 290:                                              ; preds = %282
   %291 = add i64 %287, %289
-  %292 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %291, i32 noundef %263, i32 noundef %262) #28
+  %292 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %291, i32 noundef %263, i32 noundef %262) #29
   br label %319
 
 293:                                              ; preds = %282
@@ -12773,12 +12773,12 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 302:                                              ; preds = %300
   %303 = sub nuw i64 %287, %289
-  %304 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %303, i32 noundef %263, i32 noundef %262) #28
+  %304 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %303, i32 noundef %263, i32 noundef %262) #29
   br label %319
 
 305:                                              ; preds = %300
   %306 = sub nuw nsw i64 %289, %287
-  %307 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %306, i32 noundef %263, i32 noundef %265) #28
+  %307 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %306, i32 noundef %263, i32 noundef %265) #29
   br label %319
 
 308:                                              ; preds = %256
@@ -12791,7 +12791,7 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
   %315 = select i1 %314, i64 1, i64 -1
   %316 = add i64 %313, %315
   %317 = sub nsw i32 %260, %309
-  %318 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %316, i32 noundef %317, i32 noundef %262) #28
+  %318 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %316, i32 noundef %317, i32 noundef %262) #29
   br label %319
 
 319:                                              ; preds = %252, %246, %238, %232, %213, %207, %176, %170, %163, %137, %131, %124, %308, %305, %302, %295, %290, %217, %222, %102, %91, %88, %80
@@ -12801,13 +12801,13 @@ define internal fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define weak hidden i32 @tz_bid32_sub(i32 noundef %0, i32 noundef %1) local_unnamed_addr #12 {
-  %3 = tail call fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 noundef 1) #28
+  %3 = tail call fastcc i32 @tz_bid32_addsub(i32 noundef %0, i32 noundef %1, i32 noundef 1) #29
   ret i32 %3
 }
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(none)
 define weak hidden i64 @tz_bid64_add(i64 noundef %0, i64 noundef %1) local_unnamed_addr #13 {
-  %3 = tail call fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 noundef 0) #28
+  %3 = tail call fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 noundef 0) #29
   ret i64 %3
 }
 
@@ -12951,14 +12951,14 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
   br i1 %88, label %105, label %103
 
 103:                                              ; preds = %102
-  %104 = tail call fastcc i64 @tz_bid64_add_zero(i64 noundef %59, i32 noundef %61, i32 noundef %62, i32 noundef %30) #28
+  %104 = tail call fastcc i64 @tz_bid64_add_zero(i64 noundef %59, i32 noundef %61, i32 noundef %62, i32 noundef %30) #29
   br label %256
 
 105:                                              ; preds = %102
   br i1 %89, label %108, label %106
 
 106:                                              ; preds = %105
-  %107 = tail call fastcc i64 @tz_bid64_add_zero(i64 noundef %31, i32 noundef %30, i32 noundef %5, i32 noundef %61) #28
+  %107 = tail call fastcc i64 @tz_bid64_add_zero(i64 noundef %31, i32 noundef %30, i32 noundef %5, i32 noundef %61) #29
   br label %256
 
 108:                                              ; preds = %105
@@ -12997,7 +12997,7 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
 
 130:                                              ; preds = %112
   %131 = zext i64 %113 to i128
-  %132 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %131, i32 noundef %30, i32 noundef %5) #28
+  %132 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %131, i32 noundef %30, i32 noundef %5) #29
   br label %256
 
 133:                                              ; preds = %110
@@ -13129,7 +13129,7 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
 
 226:                                              ; preds = %221
   %227 = add i128 %223, %225
-  %228 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %227, i32 noundef %180, i32 noundef %178) #28
+  %228 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %227, i32 noundef %180, i32 noundef %178) #29
   br label %256
 
 229:                                              ; preds = %221
@@ -13149,12 +13149,12 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
 
 238:                                              ; preds = %236
   %239 = sub nuw i128 %223, %225
-  %240 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %239, i32 noundef %180, i32 noundef %178) #28
+  %240 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %239, i32 noundef %180, i32 noundef %178) #29
   br label %256
 
 241:                                              ; preds = %236
   %242 = sub nuw nsw i128 %225, %223
-  %243 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %242, i32 noundef %180, i32 noundef %179) #28
+  %243 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %242, i32 noundef %180, i32 noundef %179) #29
   br label %256
 
 244:                                              ; preds = %192
@@ -13168,7 +13168,7 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
   %252 = add i64 %249, %251
   %253 = zext i64 %252 to i128
   %254 = sub nsw i32 %177, %245
-  %255 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %253, i32 noundef %254, i32 noundef %178) #28
+  %255 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %253, i32 noundef %254, i32 noundef %178) #29
   br label %256
 
 256:                                              ; preds = %170, %164, %153, %147, %126, %120, %244, %241, %238, %231, %226, %130, %135, %106, %103, %91, %81, %78, %71
@@ -13178,7 +13178,7 @@ define internal fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 
 
 ; Function Attrs: nofree norecurse nosync nounwind memory(none)
 define weak hidden i64 @tz_bid64_sub(i64 noundef %0, i64 noundef %1) local_unnamed_addr #13 {
-  %3 = tail call fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 noundef 1) #28
+  %3 = tail call fastcc i64 @tz_bid64_addsub(i64 noundef %0, i64 noundef %1, i32 noundef 1) #29
   ret i64 %3
 }
 
@@ -13318,7 +13318,7 @@ define weak hidden i32 @tz_bid32_mul(i32 noundef %0, i32 noundef %1) local_unnam
   %96 = lshr i64 %62, 32
   %97 = trunc i64 %96 to i32
   %98 = add nsw i32 %97, %95
-  %99 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %93, i32 noundef %98, i32 noundef %90) #28
+  %99 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %93, i32 noundef %98, i32 noundef %90) #29
   br label %100
 
 100:                                              ; preds = %89, %86, %83, %72
@@ -13626,7 +13626,7 @@ define weak hidden i64 @tz_bid64_mul(i64 noundef %0, i64 noundef %1) local_unnam
   %84 = zext i64 %56 to i128
   %85 = mul nuw nsw i128 %84, %83
   %86 = add nsw i32 %55, %28
-  %87 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %85, i32 noundef %86, i32 noundef %82) #28
+  %87 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %85, i32 noundef %86, i32 noundef %82) #29
   br label %88
 
 88:                                               ; preds = %80, %78, %76, %66
@@ -13806,7 +13806,7 @@ define internal fastcc i64 @tz_bid64_pack_u128(i128 noundef %0, i32 noundef %1, 
   br label %155
 
 125:                                              ; preds = %115
-  %126 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %116) #28
+  %126 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %116) #29
   %127 = icmp ugt i128 %126, 9999999999999999
   %128 = trunc i128 %126 to i64
   br i1 %127, label %129, label %137
@@ -14449,7 +14449,7 @@ define weak hidden i64 @tz_bid64_div(i64 noundef %0, i64 noundef %1) local_unnam
   br i1 %182, label %183, label %213
 
 183:                                              ; preds = %180
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   %184 = zext i64 %28 to i128
   %185 = icmp slt i32 %181, 20
   %186 = zext i32 %181 to i64
@@ -14472,7 +14472,7 @@ define weak hidden i64 @tz_bid64_div(i64 noundef %0, i64 noundef %1) local_unnam
   %197 = phi i128 [ %190, %188 ], [ %195, %191 ]
   %198 = mul i128 %197, %184
   store i128 %198, ptr %3, align 16, !tbaa !156
-  %199 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %3, i64 noundef %57) #28
+  %199 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %3, i64 noundef %57) #29
   %200 = load i128, ptr %3, align 16, !tbaa !156
   %201 = trunc i128 %200 to i64
   %202 = shl i64 %199, 1
@@ -14492,7 +14492,7 @@ define weak hidden i64 @tz_bid64_div(i64 noundef %0, i64 noundef %1) local_unnam
 
 211:                                              ; preds = %209, %204
   %212 = phi i64 [ %210, %209 ], [ %201, %204 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %237
 
 213:                                              ; preds = %180
@@ -14620,7 +14620,7 @@ define internal fastcc i64 @tz_bid_div128_u64(ptr noundef nonnull %0, i64 nounde
   br i1 %14, label %15, label %53
 
 15:                                               ; preds = %13
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   %16 = trunc i128 %4 to i32
   store i32 %16, ptr %3, align 16, !tbaa !4
   %17 = getelementptr inbounds i8, ptr %3, i64 4
@@ -14668,7 +14668,7 @@ define internal fastcc i64 @tz_bid_div128_u64(ptr noundef nonnull %0, i64 nounde
   %51 = zext i32 %50 to i128
   %52 = or i128 %49, %51
   store i128 %52, ptr %0, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %134
 
 53:                                               ; preds = %13
@@ -15245,7 +15245,7 @@ define weak hidden i32 @tz_bid32_minmax(i32 noundef %0, i32 noundef %1, i32 noun
   br label %82
 
 74:                                               ; preds = %57
-  %75 = tail call i32 @tz_bid32_cmp(i32 noundef %0, i32 noundef %1) #28
+  %75 = tail call i32 @tz_bid32_cmp(i32 noundef %0, i32 noundef %1) #29
   %76 = icmp eq i32 %2, 0
   br i1 %76, label %79, label %77
 
@@ -15349,7 +15349,7 @@ define weak hidden i64 @tz_bid64_minmax(i64 noundef %0, i64 noundef %1, i32 noun
   br label %67
 
 59:                                               ; preds = %45
-  %60 = tail call i32 @tz_bid64_cmp(i64 noundef %0, i64 noundef %1) #28
+  %60 = tail call i32 @tz_bid64_cmp(i64 noundef %0, i64 noundef %1) #29
   %61 = icmp eq i32 %2, 0
   br i1 %61, label %64, label %62
 
@@ -15595,14 +15595,14 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
 161:                                              ; preds = %160
   %162 = lshr i64 %93, 32
   %163 = trunc i64 %162 to i32
-  %164 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %145, i32 noundef %163, i32 noundef %94) #28
+  %164 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %145, i32 noundef %163, i32 noundef %94) #29
   br label %311
 
 165:                                              ; preds = %160
   br i1 %146, label %168, label %166
 
 166:                                              ; preds = %165
-  %167 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %138, i32 noundef %143, i32 noundef %96) #28
+  %167 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %138, i32 noundef %143, i32 noundef %96) #29
   br label %311
 
 168:                                              ; preds = %165
@@ -15674,7 +15674,7 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
 
 217:                                              ; preds = %212
   %218 = add i128 %214, %216
-  %219 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %218, i32 noundef %170, i32 noundef %96) #28
+  %219 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %218, i32 noundef %170, i32 noundef %96) #29
   br label %311
 
 220:                                              ; preds = %212
@@ -15694,12 +15694,12 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
 
 229:                                              ; preds = %227
   %230 = sub nuw i128 %214, %216
-  %231 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %230, i32 noundef %170, i32 noundef %96) #28
+  %231 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %230, i32 noundef %170, i32 noundef %96) #29
   br label %311
 
 232:                                              ; preds = %227
   %233 = sub nuw nsw i128 %216, %214
-  %234 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %233, i32 noundef %170, i32 noundef %94) #28
+  %234 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %233, i32 noundef %170, i32 noundef %94) #29
   br label %311
 
 235:                                              ; preds = %183
@@ -15712,7 +15712,7 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
   %242 = select i1 %241, i64 1, i64 -1
   %243 = add i64 %240, %242
   %244 = sub nsw i32 %143, %236
-  %245 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %243, i32 noundef %244, i32 noundef %96) #28
+  %245 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %243, i32 noundef %244, i32 noundef %96) #29
   br label %311
 
 246:                                              ; preds = %168
@@ -15763,7 +15763,7 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
 
 282:                                              ; preds = %277
   %283 = add i128 %279, %281
-  %284 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %283, i32 noundef %143, i32 noundef %94) #28
+  %284 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %283, i32 noundef %143, i32 noundef %94) #29
   br label %311
 
 285:                                              ; preds = %277
@@ -15783,12 +15783,12 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
 
 294:                                              ; preds = %292
   %295 = sub nuw i128 %279, %281
-  %296 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %295, i32 noundef %143, i32 noundef %94) #28
+  %296 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %295, i32 noundef %143, i32 noundef %94) #29
   br label %311
 
 297:                                              ; preds = %292
   %298 = sub nuw nsw i128 %281, %279
-  %299 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %298, i32 noundef %143, i32 noundef %96) #28
+  %299 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %298, i32 noundef %143, i32 noundef %96) #29
   br label %311
 
 300:                                              ; preds = %246
@@ -15801,7 +15801,7 @@ define weak hidden i32 @tz_bid32_fma(i32 noundef %0, i32 noundef %1, i32 noundef
   %307 = select i1 %306, i64 1, i64 -1
   %308 = add i64 %305, %307
   %309 = sub nsw i32 %170, %301
-  %310 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %308, i32 noundef %309, i32 noundef %94) #28
+  %310 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %308, i32 noundef %309, i32 noundef %94) #29
   br label %311
 
 311:                                              ; preds = %148, %161, %166, %217, %222, %229, %232, %235, %282, %287, %294, %297, %300, %132, %128, %126, %118, %102
@@ -15816,7 +15816,7 @@ define internal fastcc i32 @tz_bid32_pack_u128(i128 noundef %0, i32 noundef %1, 
 
 5:                                                ; preds = %3
   %6 = trunc i128 %0 to i64
-  %7 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %6, i32 noundef %1, i32 noundef %2) #28
+  %7 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %6, i32 noundef %1, i32 noundef %2) #29
   br label %81
 
 8:                                                ; preds = %3
@@ -15883,7 +15883,7 @@ define internal fastcc i32 @tz_bid32_pack_u128(i128 noundef %0, i32 noundef %1, 
   br label %81
 
 53:                                               ; preds = %45
-  %54 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %46) #28
+  %54 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %46) #29
   %55 = trunc i128 %54 to i64
   %56 = icmp ugt i64 %55, 9999999
   br i1 %56, label %57, label %64
@@ -16133,14 +16133,14 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
 
 150:                                              ; preds = %149
   %151 = zext i64 %90 to i128
-  %152 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %151, i32 noundef %89, i32 noundef %63) #28
+  %152 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %151, i32 noundef %89, i32 noundef %63) #29
   br label %379
 
 153:                                              ; preds = %149
   br i1 %136, label %156, label %154
 
 154:                                              ; preds = %153
-  %155 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %133, i32 noundef %134, i32 noundef %93) #28
+  %155 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %133, i32 noundef %134, i32 noundef %93) #29
   br label %379
 
 156:                                              ; preds = %153
@@ -16149,13 +16149,13 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
 
 158:                                              ; preds = %156
   %159 = sub nsw i32 %134, %89
-  %160 = tail call fastcc i32 @tz_bid_digits128(i128 noundef %133) #28
+  %160 = tail call fastcc i32 @tz_bid_digits128(i128 noundef %133) #29
   %161 = add nuw nsw i32 %160, %159
   %162 = icmp slt i32 %161, 57
   br i1 %162, label %163, label %236
 
 163:                                              ; preds = %158
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %164 = trunc i128 %133 to i64
   store i64 %164, ptr %4, align 8, !tbaa !158, !alias.scope !216
   %165 = getelementptr inbounds i8, ptr %4, i64 8
@@ -16164,8 +16164,8 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   store i64 %167, ptr %165, align 8, !tbaa !158, !alias.scope !216
   %168 = getelementptr inbounds i8, ptr %4, i64 16
   store i64 0, ptr %168, align 8, !tbaa !158, !alias.scope !216
-  call fastcc void @tz_bid_u192_mul_pow10(ptr noundef %4, i32 noundef %159) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call fastcc void @tz_bid_u192_mul_pow10(ptr noundef %4, i32 noundef %159) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   store i64 %90, ptr %5, align 8, !tbaa !158, !alias.scope !219
   %169 = getelementptr inbounds i8, ptr %5, i64 8
   store i64 0, ptr %169, align 8, !tbaa !158, !alias.scope !219
@@ -16190,7 +16190,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   %183 = trunc i128 %182 to i64
   %184 = add i64 %181, %183
   store i64 %184, ptr %168, align 8, !tbaa !158
-  %185 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %4, i32 noundef %89, i32 noundef %93) #28
+  %185 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %4, i32 noundef %89, i32 noundef %93) #29
   br label %234
 
 186:                                              ; preds = %163
@@ -16241,7 +16241,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   store i64 %217, ptr %165, align 8, !tbaa !158
   %218 = add i64 %187, %215
   store i64 %218, ptr %168, align 8, !tbaa !158
-  %219 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %4, i32 noundef %89, i32 noundef %93) #28
+  %219 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %4, i32 noundef %89, i32 noundef %93) #29
   br label %234
 
 220:                                              ; preds = %206
@@ -16260,13 +16260,13 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   store i64 %231, ptr %169, align 8, !tbaa !158
   %232 = sub i64 %229, %187
   store i64 %232, ptr %170, align 8, !tbaa !158
-  %233 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %5, i32 noundef %89, i32 noundef %63) #28
+  %233 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %5, i32 noundef %89, i32 noundef %63) #29
   br label %234
 
 234:                                              ; preds = %201, %209, %220, %172
   %235 = phi i64 [ %185, %172 ], [ %219, %209 ], [ %233, %220 ], [ %205, %201 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %379
 
 236:                                              ; preds = %158
@@ -16297,7 +16297,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   %255 = select i1 %254, i128 1, i128 -1
   %256 = add i128 %253, %255
   %257 = sub nsw i32 %134, %237
-  %258 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %256, i32 noundef %257, i32 noundef %93) #28
+  %258 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %256, i32 noundef %257, i32 noundef %93) #29
   br label %379
 
 259:                                              ; preds = %156
@@ -16334,14 +16334,14 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   br i1 %283, label %284, label %367
 
 284:                                              ; preds = %270
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   store i64 %90, ptr %6, align 8, !tbaa !158, !alias.scope !222
   %285 = getelementptr inbounds i8, ptr %6, i64 8
   store i64 0, ptr %285, align 8, !tbaa !158, !alias.scope !222
   %286 = getelementptr inbounds i8, ptr %6, i64 16
   store i64 0, ptr %286, align 8, !tbaa !158, !alias.scope !222
-  call fastcc void @tz_bid_u192_mul_pow10(ptr noundef %6, i32 noundef %260) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call fastcc void @tz_bid_u192_mul_pow10(ptr noundef %6, i32 noundef %260) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   %287 = trunc i128 %133 to i64
   store i64 %287, ptr %7, align 8, !tbaa !158, !alias.scope !225
   %288 = getelementptr inbounds i8, ptr %7, i64 8
@@ -16370,7 +16370,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   %305 = trunc i128 %304 to i64
   %306 = add i64 %303, %305
   store i64 %306, ptr %286, align 8, !tbaa !158
-  %307 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %6, i32 noundef %134, i32 noundef %63) #28
+  %307 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %6, i32 noundef %134, i32 noundef %63) #29
   br label %365
 
 308:                                              ; preds = %284
@@ -16433,7 +16433,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   store i64 %347, ptr %285, align 8, !tbaa !158
   %348 = add i64 %309, %344
   store i64 %348, ptr %286, align 8, !tbaa !158
-  %349 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %6, i32 noundef %134, i32 noundef %63) #28
+  %349 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %6, i32 noundef %134, i32 noundef %63) #29
   br label %365
 
 350:                                              ; preds = %332
@@ -16453,13 +16453,13 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   store i64 %362, ptr %288, align 8, !tbaa !158
   %363 = sub i64 %359, %309
   store i64 %363, ptr %291, align 8, !tbaa !158
-  %364 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %7, i32 noundef %134, i32 noundef %93) #28
+  %364 = tail call fastcc i64 @tz_bid64_pack_u192(ptr noundef nonnull byval(%struct.tz_bid_u192) align 8 %7, i32 noundef %134, i32 noundef %93) #29
   br label %365
 
 365:                                              ; preds = %326, %335, %350, %293
   %366 = phi i64 [ %307, %293 ], [ %349, %335 ], [ %364, %350 ], [ %331, %326 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   br label %379
 
 367:                                              ; preds = %270
@@ -16473,7 +16473,7 @@ define weak hidden i64 @tz_bid64_fma(i64 noundef %0, i64 noundef %1, i64 noundef
   %375 = add i64 %372, %374
   %376 = zext i64 %375 to i128
   %377 = sub nsw i32 %89, %368
-  %378 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %376, i32 noundef %377, i32 noundef %63) #28
+  %378 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %376, i32 noundef %377, i32 noundef %63) #29
   br label %379
 
 379:                                              ; preds = %138, %150, %154, %251, %234, %367, %365, %127, %123, %121, %113, %99
@@ -16652,11 +16652,11 @@ define internal fastcc i64 @tz_bid64_pack_u192(ptr noundef byval(%struct.tz_bid_
   %13 = load i64, ptr %0, align 8, !tbaa !158
   %14 = zext i64 %13 to i128
   %15 = or i128 %12, %14
-  %16 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %15, i32 noundef %1, i32 noundef %2) #28
+  %16 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %15, i32 noundef %1, i32 noundef %2) #29
   br label %221
 
 17:                                               ; preds = %3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(24) %4, ptr noundef nonnull align 8 dereferenceable(24) %0, i64 24, i1 false), !tbaa.struct !229
   %18 = getelementptr inbounds i8, ptr %4, i64 16
   %19 = load i64, ptr %18, align 8, !tbaa !158
@@ -16934,7 +16934,7 @@ define internal fastcc i64 @tz_bid64_pack_u192(ptr noundef byval(%struct.tz_bid_
 
 219:                                              ; preds = %215, %209, %119, %197, %110
   %220 = phi i64 [ %113, %110 ], [ %125, %119 ], [ %200, %197 ], [ %214, %209 ], [ %218, %215 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %221
 
 221:                                              ; preds = %219, %8
@@ -17073,7 +17073,7 @@ define weak hidden i32 @tz_bid32_unary(i32 noundef %0, i32 noundef %1) local_unn
   %94 = icmp ugt i64 %93, %88
   %95 = zext i1 %94 to i64
   %96 = add i64 %88, %95
-  %97 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %96, i32 noundef %72, i32 noundef 0) #28
+  %97 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %96, i32 noundef %72, i32 noundef 0) #29
   br label %152
 
 98:                                               ; preds = %43
@@ -17315,7 +17315,7 @@ define weak hidden i64 @tz_bid64_unary(i64 noundef %0, i32 noundef %1) local_unn
   %111 = zext i1 %110 to i64
   %112 = add i64 %103, %111
   %113 = zext i64 %112 to i128
-  %114 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %113, i32 noundef %73, i32 noundef 0) #28
+  %114 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %113, i32 noundef %73, i32 noundef 0) #29
   br label %166
 
 115:                                              ; preds = %38
@@ -17647,7 +17647,7 @@ define weak hidden i32 @tz_bid32_from_i64(i64 noundef %0, i32 noundef %1) local_
   %6 = zext i1 %5 to i32
   %7 = sub i64 0, %0
   %8 = select i1 %5, i64 %7, i64 %0
-  %9 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %8, i32 noundef 0, i32 noundef %6) #28
+  %9 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %8, i32 noundef 0, i32 noundef %6) #29
   ret i32 %9
 }
 
@@ -17660,7 +17660,7 @@ define weak hidden i64 @tz_bid64_from_i64(i64 noundef %0, i32 noundef %1) local_
   %7 = sub i64 0, %0
   %8 = select i1 %5, i64 %7, i64 %0
   %9 = zext i64 %8 to i128
-  %10 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %9, i32 noundef 0, i32 noundef %6) #28
+  %10 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %9, i32 noundef 0, i32 noundef %6) #29
   ret i64 %10
 }
 
@@ -17676,7 +17676,7 @@ define weak hidden i32 @tz_bid32_from_i128(i64 noundef %0, i64 noundef %1, i32 n
   %11 = sub i128 0, %7
   %12 = select i1 %10, i128 %11, i128 %7
   %13 = zext i1 %10 to i32
-  %14 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %12, i32 noundef 0, i32 noundef %13) #28
+  %14 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %12, i32 noundef 0, i32 noundef %13) #29
   ret i32 %14
 }
 
@@ -17692,7 +17692,7 @@ define weak hidden i64 @tz_bid64_from_i128(i64 noundef %0, i64 noundef %1, i32 n
   %11 = sub i128 0, %7
   %12 = select i1 %10, i128 %11, i128 %7
   %13 = zext i1 %10 to i32
-  %14 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %12, i32 noundef 0, i32 noundef %13) #28
+  %14 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %12, i32 noundef 0, i32 noundef %13) #29
   ret i64 %14
 }
 
@@ -17744,7 +17744,7 @@ define weak hidden i64 @tz_bid32_to_i64(i32 noundef %0, i32 noundef %1, i32 noun
   %35 = and i64 %33, 4294967295
   %36 = lshr i64 %33, 32
   %37 = trunc i64 %36 to i32
-  %38 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %35, i32 noundef %37, i32 noundef %34, i32 noundef %32, i32 noundef %1, i32 noundef %2) #28
+  %38 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %35, i32 noundef %37, i32 noundef %34, i32 noundef %32, i32 noundef %1, i32 noundef %2) #29
   %39 = trunc i128 %38 to i64
   ret i64 %39
 }
@@ -17855,9 +17855,9 @@ define internal fastcc i128 @tz_bid_to_uint128(i64 noundef %0, i32 noundef %1, i
 
 79:                                               ; preds = %71, %74
   %80 = phi i128 [ %73, %71 ], [ %78, %74 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   store i128 %18, ptr %7, align 16, !tbaa !156
-  %81 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %7, i64 noundef %0) #28
+  %81 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %7, i64 noundef %0) #29
   %82 = load i128, ptr %7, align 16, !tbaa !156
   %83 = icmp ugt i128 %80, %82
   br i1 %83, label %87, label %84
@@ -17869,7 +17869,7 @@ define internal fastcc i128 @tz_bid_to_uint128(i64 noundef %0, i32 noundef %1, i
 
 87:                                               ; preds = %79, %84
   %88 = phi i128 [ %86, %84 ], [ %18, %79 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %116
 
 89:                                               ; preds = %58, %56
@@ -17963,7 +17963,7 @@ define weak hidden i64 @tz_bid64_to_i64(i64 noundef %0, i32 noundef %1, i32 noun
   %30 = phi i64 [ 0, %6 ], [ %21, %13 ], [ %26, %22 ]
   %31 = lshr i64 %0, 63
   %32 = trunc i64 %31 to i32
-  %33 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %30, i32 noundef %29, i32 noundef %32, i32 noundef %28, i32 noundef %1, i32 noundef %2) #28
+  %33 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %30, i32 noundef %29, i32 noundef %32, i32 noundef %28, i32 noundef %1, i32 noundef %2) #29
   %34 = trunc i128 %33 to i64
   ret i64 %34
 }
@@ -18016,7 +18016,7 @@ define weak hidden void @tz_bid32_to_i128(ptr noundef writeonly %0, ptr noundef 
   %36 = and i64 %34, 4294967295
   %37 = lshr i64 %34, 32
   %38 = trunc i64 %37 to i32
-  %39 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %36, i32 noundef %38, i32 noundef %35, i32 noundef %33, i32 noundef 128, i32 noundef %3) #28
+  %39 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %36, i32 noundef %38, i32 noundef %35, i32 noundef %33, i32 noundef 128, i32 noundef %3) #29
   %40 = trunc i128 %39 to i64
   store i64 %40, ptr %0, align 8, !tbaa !158
   %41 = lshr i128 %39, 64
@@ -18066,7 +18066,7 @@ define weak hidden void @tz_bid64_to_i128(ptr noundef writeonly %0, ptr noundef 
   %31 = phi i64 [ 0, %7 ], [ %22, %14 ], [ %27, %23 ]
   %32 = lshr i64 %2, 63
   %33 = trunc i64 %32 to i32
-  %34 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %31, i32 noundef %30, i32 noundef %33, i32 noundef %29, i32 noundef 128, i32 noundef %3) #28
+  %34 = tail call fastcc i128 @tz_bid_to_uint128(i64 noundef %31, i32 noundef %30, i32 noundef %33, i32 noundef %29, i32 noundef 128, i32 noundef %3) #29
   %35 = trunc i128 %34 to i64
   store i64 %35, ptr %0, align 8, !tbaa !158
   %36 = lshr i128 %34, 64
@@ -18136,7 +18136,7 @@ define weak hidden i64 @tz_bid32_to_bid64(i32 noundef %0) local_unnamed_addr #13
   %42 = zext i64 %41 to i128
   %43 = lshr i64 %31, 32
   %44 = trunc i64 %43 to i32
-  %45 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %42, i32 noundef %44, i32 noundef %32) #28
+  %45 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %42, i32 noundef %44, i32 noundef %32) #29
   br label %46
 
 46:                                               ; preds = %40, %34
@@ -18196,7 +18196,7 @@ define weak hidden i32 @tz_bid64_to_bid32(i64 noundef %0) local_unnamed_addr #12
   br label %39
 
 37:                                               ; preds = %27
-  %38 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %30, i32 noundef %29, i32 noundef %3) #28
+  %38 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %30, i32 noundef %29, i32 noundef %3) #29
   br label %39
 
 39:                                               ; preds = %37, %32
@@ -18271,11 +18271,11 @@ define weak hidden i32 @tz_bid32_to_f32(i32 noundef %0) local_unnamed_addr #15 {
   br i1 %42, label %56, label %43
 
 43:                                               ; preds = %40
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
   store i64 0, ptr %2, align 8, !tbaa !158
   %44 = lshr i64 %34, 32
   %45 = trunc i64 %44 to i32
-  %46 = call fastcc i32 @eisel_lemire(i64 noundef %41, i32 noundef %45, i32 noundef 23, ptr noundef %2) #28
+  %46 = call fastcc i32 @eisel_lemire(i64 noundef %41, i32 noundef %45, i32 noundef 23, ptr noundef %2) #29
   %47 = icmp eq i32 %46, 0
   br i1 %47, label %52, label %48
 
@@ -18286,18 +18286,18 @@ define weak hidden i32 @tz_bid32_to_f32(i32 noundef %0) local_unnamed_addr #15 {
   br label %54
 
 52:                                               ; preds = %43
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i32 %0, ptr %3, align 4
-  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 4, i32 noundef 1) #28
+  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 4, i32 noundef 1) #29
   %53 = load i32, ptr %4, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %54
 
 54:                                               ; preds = %52, %48
   %55 = phi i32 [ %51, %48 ], [ %53, %52 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %56
 
 56:                                               ; preds = %40, %54, %38, %36
@@ -18527,11 +18527,11 @@ define weak hidden i64 @tz_bid32_to_f64(i32 noundef %0) local_unnamed_addr #15 {
   br i1 %44, label %57, label %45
 
 45:                                               ; preds = %42
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
   store i64 0, ptr %2, align 8, !tbaa !158
   %46 = lshr i64 %34, 32
   %47 = trunc i64 %46 to i32
-  %48 = call fastcc i32 @eisel_lemire(i64 noundef %43, i32 noundef %47, i32 noundef 52, ptr noundef %2) #28
+  %48 = call fastcc i32 @eisel_lemire(i64 noundef %43, i32 noundef %47, i32 noundef 52, ptr noundef %2) #29
   %49 = icmp eq i32 %48, 0
   br i1 %49, label %53, label %50
 
@@ -18541,18 +18541,18 @@ define weak hidden i64 @tz_bid32_to_f64(i32 noundef %0) local_unnamed_addr #15 {
   br label %55
 
 53:                                               ; preds = %45
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i32 %0, ptr %3, align 4
-  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 4, i32 noundef 2) #28
+  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 4, i32 noundef 2) #29
   %54 = load i64, ptr %4, align 8
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %55
 
 55:                                               ; preds = %53, %50
   %56 = phi i64 [ %52, %50 ], [ %54, %53 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %57
 
 57:                                               ; preds = %42, %55, %40, %38
@@ -18623,9 +18623,9 @@ define weak hidden i32 @tz_bid64_to_f32(i64 noundef %0) local_unnamed_addr #15 {
   br i1 %40, label %52, label %41
 
 41:                                               ; preds = %39
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
   store i64 0, ptr %2, align 8, !tbaa !158
-  %42 = call fastcc i32 @eisel_lemire(i64 noundef %31, i32 noundef %30, i32 noundef 23, ptr noundef %2) #28
+  %42 = call fastcc i32 @eisel_lemire(i64 noundef %31, i32 noundef %30, i32 noundef 23, ptr noundef %2) #29
   %43 = icmp eq i32 %42, 0
   br i1 %43, label %48, label %44
 
@@ -18636,18 +18636,18 @@ define weak hidden i32 @tz_bid64_to_f32(i64 noundef %0) local_unnamed_addr #15 {
   br label %50
 
 48:                                               ; preds = %41
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i64 %0, ptr %3, align 8
-  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 5, i32 noundef 1) #28
+  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 5, i32 noundef 1) #29
   %49 = load i32, ptr %4, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %50
 
 50:                                               ; preds = %48, %44
   %51 = phi i32 [ %47, %44 ], [ %49, %48 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %52
 
 52:                                               ; preds = %39, %50, %37, %35
@@ -18716,9 +18716,9 @@ define weak hidden i64 @tz_bid64_to_f64(i64 noundef %0) local_unnamed_addr #15 {
   br i1 %38, label %49, label %39
 
 39:                                               ; preds = %37
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
   store i64 0, ptr %2, align 8, !tbaa !158
-  %40 = call fastcc i32 @eisel_lemire(i64 noundef %32, i32 noundef %31, i32 noundef 52, ptr noundef %2) #28
+  %40 = call fastcc i32 @eisel_lemire(i64 noundef %32, i32 noundef %31, i32 noundef 52, ptr noundef %2) #29
   %41 = icmp eq i32 %40, 0
   br i1 %41, label %45, label %42
 
@@ -18728,18 +18728,18 @@ define weak hidden i64 @tz_bid64_to_f64(i64 noundef %0) local_unnamed_addr #15 {
   br label %47
 
 45:                                               ; preds = %39
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i64 %0, ptr %3, align 8
-  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 5, i32 noundef 2) #28
+  call void @tz_soft_cast(ptr noundef nonnull %4, ptr noundef nonnull %3, i32 noundef 5, i32 noundef 2) #29
   %46 = load i64, ptr %4, align 8
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %47
 
 47:                                               ; preds = %45, %42
   %48 = phi i64 [ %44, %42 ], [ %46, %45 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %49
 
 49:                                               ; preds = %37, %47, %35, %33
@@ -18790,7 +18790,7 @@ define weak hidden i32 @tz_bid32_from_f32(i32 noundef %0) local_unnamed_addr #15
 30:                                               ; preds = %18
   %31 = zext i32 %28 to i64
   %32 = shl nuw i64 %27, %31
-  %33 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %32, i32 noundef 0, i32 noundef %4) #28
+  %33 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %32, i32 noundef 0, i32 noundef %4) #29
   br label %47
 
 34:                                               ; preds = %18
@@ -18805,17 +18805,17 @@ define weak hidden i32 @tz_bid32_from_f32(i32 noundef %0) local_unnamed_addr #15
   %41 = load i64, ptr %40, align 8, !tbaa !158
   %42 = zext i64 %41 to i128
   %43 = mul nuw nsw i128 %42, %38
-  %44 = tail call fastcc i32 @tz_bid32_pack_dyadic(i128 noundef %43, i32 noundef %28, i32 noundef %4) #28
+  %44 = tail call fastcc i32 @tz_bid32_pack_dyadic(i128 noundef %43, i32 noundef %28, i32 noundef %4) #29
   br label %47
 
 45:                                               ; preds = %34
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i32 %0, ptr %2, align 4
-  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 1, i32 noundef 4) #28
+  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 1, i32 noundef 4) #29
   %46 = load i32, ptr %3, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %47
 
 47:                                               ; preds = %30, %36, %45, %16, %9
@@ -18918,7 +18918,7 @@ define internal fastcc i32 @tz_bid32_pack_dyadic(i128 noundef %0, i32 noundef %1
   br i1 %68, label %72, label %69
 
 69:                                               ; preds = %66
-  %70 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %67) #28
+  %70 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %67) #29
   %71 = trunc i128 %70 to i64
   br label %72
 
@@ -19031,7 +19031,7 @@ define weak hidden i64 @tz_bid64_from_f32(i32 noundef %0) local_unnamed_addr #15
   %34 = zext i64 %30 to i128
   %35 = zext i32 %31 to i128
   %36 = shl nuw nsw i128 %34, %35
-  %37 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %36, i32 noundef 0, i32 noundef %4) #28
+  %37 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %36, i32 noundef 0, i32 noundef %4) #29
   br label %51
 
 38:                                               ; preds = %21
@@ -19046,17 +19046,17 @@ define weak hidden i64 @tz_bid64_from_f32(i32 noundef %0) local_unnamed_addr #15
   %45 = load i64, ptr %44, align 8, !tbaa !158
   %46 = zext i64 %45 to i128
   %47 = mul nuw nsw i128 %46, %42
-  %48 = tail call fastcc i64 @tz_bid64_pack_dyadic(i128 noundef %47, i32 noundef %31, i32 noundef %4) #28
+  %48 = tail call fastcc i64 @tz_bid64_pack_dyadic(i128 noundef %47, i32 noundef %31, i32 noundef %4) #29
   br label %51
 
 49:                                               ; preds = %38
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i32 %0, ptr %2, align 4
-  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 1, i32 noundef 5) #28
+  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 1, i32 noundef 5) #29
   %50 = load i64, ptr %3, align 8
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %51
 
 51:                                               ; preds = %33, %40, %49, %17, %9
@@ -19156,7 +19156,7 @@ define internal fastcc i64 @tz_bid64_pack_dyadic(i128 noundef %0, i32 noundef %1
   br i1 %68, label %72, label %69
 
 69:                                               ; preds = %66
-  %70 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %67) #28
+  %70 = tail call fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 noundef %67) #29
   %71 = trunc i128 %70 to i64
   br label %72
 
@@ -19278,7 +19278,7 @@ define weak hidden i32 @tz_bid32_from_f64(i64 noundef %0) local_unnamed_addr #15
   %46 = zext i64 %42 to i128
   %47 = zext i32 %43 to i128
   %48 = shl nuw nsw i128 %46, %47
-  %49 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %48, i32 noundef 0, i32 noundef 0) #28
+  %49 = tail call fastcc i32 @tz_bid32_pack_u128(i128 noundef %48, i32 noundef 0, i32 noundef 0) #29
   %50 = shl nuw i32 %5, 31
   %51 = or i32 %49, %50
   br label %65
@@ -19295,17 +19295,17 @@ define weak hidden i32 @tz_bid32_from_f64(i64 noundef %0) local_unnamed_addr #15
   %59 = load i64, ptr %58, align 8, !tbaa !158
   %60 = zext i64 %59 to i128
   %61 = mul nuw nsw i128 %60, %56
-  %62 = tail call fastcc i32 @tz_bid32_pack_dyadic(i128 noundef %61, i32 noundef %43, i32 noundef %5) #28
+  %62 = tail call fastcc i32 @tz_bid32_pack_dyadic(i128 noundef %61, i32 noundef %43, i32 noundef %5) #29
   br label %65
 
 63:                                               ; preds = %52
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i64 %0, ptr %2, align 8
-  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 2, i32 noundef 4) #28
+  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 2, i32 noundef 4) #29
   %64 = load i32, ptr %3, align 4
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %65
 
 65:                                               ; preds = %45, %54, %63, %18, %11
@@ -19377,7 +19377,7 @@ define weak hidden i64 @tz_bid64_from_f64(i64 noundef %0) local_unnamed_addr #15
   %45 = zext i64 %41 to i128
   %46 = zext i32 %42 to i128
   %47 = shl nuw nsw i128 %45, %46
-  %48 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %47, i32 noundef 0, i32 noundef %5) #28
+  %48 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %47, i32 noundef 0, i32 noundef %5) #29
   br label %62
 
 49:                                               ; preds = %37
@@ -19392,17 +19392,17 @@ define weak hidden i64 @tz_bid64_from_f64(i64 noundef %0) local_unnamed_addr #15
   %56 = load i64, ptr %55, align 8, !tbaa !158
   %57 = zext i64 %56 to i128
   %58 = mul nuw nsw i128 %57, %53
-  %59 = tail call fastcc i64 @tz_bid64_pack_dyadic(i128 noundef %58, i32 noundef %42, i32 noundef %5) #28
+  %59 = tail call fastcc i64 @tz_bid64_pack_dyadic(i128 noundef %58, i32 noundef %42, i32 noundef %5) #29
   br label %62
 
 60:                                               ; preds = %49
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i64 %0, ptr %2, align 8
-  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 2, i32 noundef 5) #28
+  call void @tz_soft_cast(ptr noundef nonnull %3, ptr noundef nonnull %2, i32 noundef 2, i32 noundef 5) #29
   %61 = load i64, ptr %3, align 8
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2) #28
   br label %62
 
 62:                                               ; preds = %44, %51, %60, %18, %11
@@ -19503,7 +19503,7 @@ define weak hidden i32 @tz_bid32_format(ptr noundef writeonly %0, i32 noundef %1
   br label %104
 
 57:                                               ; preds = %50
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   %58 = icmp samesign ugt i64 %51, 99
   br i1 %58, label %59, label %77
 
@@ -19566,8 +19566,8 @@ define weak hidden i32 @tz_bid32_format(ptr noundef writeonly %0, i32 noundef %1
   %100 = phi i32 [ %91, %81 ], [ %96, %93 ]
   %101 = lshr i64 %33, 32
   %102 = trunc i64 %101 to i32
-  %103 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %42, ptr noundef %3, i32 noundef %100, i32 noundef %102) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  %103 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %42, ptr noundef %3, i32 noundef %100, i32 noundef %102) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %104
 
 104:                                              ; preds = %44, %53, %99, %35
@@ -19758,7 +19758,7 @@ define internal fastcc i32 @layout_decimal(ptr noundef writeonly %0, i32 noundef
   store i8 %125, ptr %126, align 1, !tbaa !26
   %127 = sub nsw i32 1, %29
   %128 = select i1 %124, i32 %127, i32 %30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   br label %129
 
 129:                                              ; preds = %129, %120
@@ -19797,7 +19797,7 @@ define internal fastcc i32 @layout_decimal(ptr noundef writeonly %0, i32 noundef
 
 155:                                              ; preds = %147
   %156 = trunc i64 %136 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   %157 = add nsw i32 %142, %156
   br label %169
 
@@ -19909,7 +19909,7 @@ define weak hidden i32 @tz_bid64_format(ptr noundef writeonly %0, i64 noundef %1
   br label %98
 
 53:                                               ; preds = %47
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   %54 = icmp ugt i64 %30, 99
   br i1 %54, label %55, label %73
 
@@ -19970,8 +19970,8 @@ define weak hidden i32 @tz_bid64_format(ptr noundef writeonly %0, i64 noundef %1
 
 95:                                               ; preds = %77, %89
   %96 = phi i32 [ %87, %77 ], [ %92, %89 ]
-  %97 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %39, ptr noundef %3, i32 noundef %96, i32 noundef %29) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  %97 = call fastcc i32 @layout_decimal(ptr noundef %0, i32 noundef %39, ptr noundef %3, i32 noundef %96, i32 noundef %29) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %98
 
 98:                                               ; preds = %41, %49, %95, %32
@@ -20049,15 +20049,15 @@ define weak hidden i32 @tz_bid32_format_spec(ptr noundef %0, i32 noundef %1, i32
   %41 = phi i32 [ 0, %34 ], [ 1, %39 ]
   %42 = zext i32 %41 to i64
   %43 = getelementptr inbounds i8, ptr %0, i64 %42
-  %44 = tail call i32 @tz_bid32_format(ptr noundef %43, i32 noundef %1) #28
+  %44 = tail call i32 @tz_bid32_format(ptr noundef %43, i32 noundef %1) #29
   %45 = add nsw i32 %44, %41
   br label %48
 
 46:                                               ; preds = %29
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   store i32 %1, ptr %5, align 4
-  %47 = call i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef nonnull %5, i32 noundef 4, i32 noundef %2, i32 noundef %3) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  %47 = call i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef nonnull %5, i32 noundef 4, i32 noundef %2, i32 noundef %3) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %48
 
 48:                                               ; preds = %46, %40, %22, %13
@@ -20134,15 +20134,15 @@ define weak hidden i32 @tz_bid64_format_spec(ptr noundef %0, i64 noundef %1, i32
   %40 = phi i32 [ 0, %34 ], [ 1, %38 ]
   %41 = zext i32 %40 to i64
   %42 = getelementptr inbounds i8, ptr %0, i64 %41
-  %43 = tail call i32 @tz_bid64_format(ptr noundef %42, i64 noundef %1) #28
+  %43 = tail call i32 @tz_bid64_format(ptr noundef %42, i64 noundef %1) #29
   %44 = add nsw i32 %43, %40
   br label %47
 
 45:                                               ; preds = %29
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   store i64 %1, ptr %5, align 8
-  %46 = call i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef nonnull %5, i32 noundef 5, i32 noundef %2, i32 noundef %3) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  %46 = call i32 @tz_soft_format_spec(ptr noundef %0, ptr noundef nonnull %5, i32 noundef 5, i32 noundef %2, i32 noundef %3) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %47
 
 47:                                               ; preds = %45, %39, %22, %13
@@ -20154,9 +20154,9 @@ define weak hidden i32 @tz_bid64_format_spec(ptr noundef %0, i64 noundef %1, i32
 define weak hidden i32 @tz_bid32_parse(ptr noundef writeonly %0, ptr noundef readonly %1, i64 noundef %2) local_unnamed_addr #9 {
   %4 = alloca i64, align 8
   %5 = alloca [4 x i8], align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i64 0, ptr %4, align 8, !tbaa !158
-  %6 = call fastcc i32 @tz_bid_parse_fast(ptr noundef %1, i64 noundef %2, i32 noundef 0, ptr noundef %4) #28
+  %6 = call fastcc i32 @tz_bid_parse_fast(ptr noundef %1, i64 noundef %2, i32 noundef 0, ptr noundef %4) #29
   %7 = icmp sgt i32 %6, -1
   br i1 %7, label %8, label %13
 
@@ -20171,8 +20171,8 @@ define weak hidden i32 @tz_bid32_parse(ptr noundef writeonly %0, ptr noundef rea
   br label %20
 
 13:                                               ; preds = %3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
-  %14 = call i32 @tz_soft_parse(ptr noundef nonnull %5, ptr noundef %1, i64 noundef %2, i32 noundef 4) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
+  %14 = call i32 @tz_soft_parse(ptr noundef nonnull %5, ptr noundef %1, i64 noundef %2, i32 noundef 4) #29
   %15 = icmp eq i32 %14, 0
   br i1 %15, label %18, label %16
 
@@ -20183,12 +20183,12 @@ define weak hidden i32 @tz_bid32_parse(ptr noundef writeonly %0, ptr noundef rea
 
 18:                                               ; preds = %13, %16
   %19 = phi i32 [ 1, %16 ], [ 0, %13 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %20
 
 20:                                               ; preds = %8, %10, %18
   %21 = phi i32 [ %19, %18 ], [ 1, %10 ], [ 0, %8 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret i32 %21
 }
 
@@ -20583,7 +20583,7 @@ define internal fastcc i32 @tz_bid_parse_fast(ptr noundef readonly %0, i64 nound
 
 256:                                              ; preds = %253
   %257 = zext i64 %254 to i128
-  %258 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %257, i32 noundef %255, i32 noundef %10) #28
+  %258 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %257, i32 noundef %255, i32 noundef %10) #29
   %259 = and i64 %258, 9223372036854775807
   %260 = icmp eq i64 %259, 8646911284551352320
   br i1 %260, label %262, label %261
@@ -20597,7 +20597,7 @@ define internal fastcc i32 @tz_bid_parse_fast(ptr noundef readonly %0, i64 nound
   br i1 %260, label %274, label %272
 
 264:                                              ; preds = %253
-  %265 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %254, i32 noundef %255, i32 noundef %10) #28
+  %265 = tail call fastcc i32 @tz_bid32_pack_u64(i64 noundef %254, i32 noundef %255, i32 noundef %10) #29
   %266 = and i32 %265, 2147483647
   %267 = icmp eq i32 %266, 2013265920
   br i1 %267, label %270, label %268
@@ -20626,9 +20626,9 @@ define internal fastcc i32 @tz_bid_parse_fast(ptr noundef readonly %0, i64 nound
 define weak hidden i32 @tz_bid64_parse(ptr noundef writeonly %0, ptr noundef readonly %1, i64 noundef %2) local_unnamed_addr #9 {
   %4 = alloca i64, align 8
   %5 = alloca [8 x i8], align 8
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i64 0, ptr %4, align 8, !tbaa !158
-  %6 = call fastcc i32 @tz_bid_parse_fast(ptr noundef %1, i64 noundef %2, i32 noundef 1, ptr noundef %4) #28
+  %6 = call fastcc i32 @tz_bid_parse_fast(ptr noundef %1, i64 noundef %2, i32 noundef 1, ptr noundef %4) #29
   %7 = icmp sgt i32 %6, -1
   br i1 %7, label %8, label %12
 
@@ -20642,8 +20642,8 @@ define weak hidden i32 @tz_bid64_parse(ptr noundef writeonly %0, ptr noundef rea
   br label %19
 
 12:                                               ; preds = %3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
-  %13 = call i32 @tz_soft_parse(ptr noundef nonnull %5, ptr noundef %1, i64 noundef %2, i32 noundef 5) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
+  %13 = call i32 @tz_soft_parse(ptr noundef nonnull %5, ptr noundef %1, i64 noundef %2, i32 noundef 5) #29
   %14 = icmp eq i32 %13, 0
   br i1 %14, label %17, label %15
 
@@ -20654,12 +20654,12 @@ define weak hidden i32 @tz_bid64_parse(ptr noundef writeonly %0, ptr noundef rea
 
 17:                                               ; preds = %12, %15
   %18 = phi i32 [ 1, %15 ], [ 0, %12 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %19
 
 19:                                               ; preds = %8, %10, %17
   %20 = phi i32 [ %18, %17 ], [ 1, %10 ], [ 0, %8 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret i32 %20
 }
 
@@ -20672,7 +20672,7 @@ define weak hidden i64 @tz_fix64_mul_mode(i64 noundef %0, i64 noundef %1, i32 no
   %10 = zext i64 %8 to i128
   %11 = zext i64 %9 to i128
   %12 = mul nuw nsw i128 %11, %10
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   store i128 %12, ptr %6, align 16, !tbaa !156
   %13 = icmp sgt i32 %2, 0
   br i1 %13, label %14, label %37
@@ -20681,7 +20681,7 @@ define weak hidden i64 @tz_fix64_mul_mode(i64 noundef %0, i64 noundef %1, i32 no
   %15 = zext i32 %2 to i64
   %16 = getelementptr inbounds i64, ptr @tz_bid_pow10_u64, i64 %15
   %17 = load i64, ptr %16, align 8, !tbaa !158
-  %18 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %6, i64 noundef %17) #28
+  %18 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %6, i64 noundef %17) #29
   %19 = icmp ne i32 %3, 2
   %20 = icmp eq i64 %18, 0
   %21 = select i1 %19, i1 true, i1 %20
@@ -20748,7 +20748,7 @@ define weak hidden i64 @tz_fix64_mul_mode(i64 noundef %0, i64 noundef %1, i32 no
 
 54:                                               ; preds = %36, %41, %40
   %55 = phi i64 [ %53, %41 ], [ 0, %40 ], [ 0, %36 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   ret i64 %55
 }
 
@@ -20766,7 +20766,7 @@ define weak hidden i64 @tz_fix64_div_mode(i64 noundef %0, i64 noundef %1, i32 no
   %10 = xor i64 %1, %0
   %11 = tail call i64 @llvm.abs.i64(i64 %0, i1 false)
   %12 = tail call i64 @llvm.abs.i64(i64 %1, i1 false)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   %13 = zext i64 %11 to i128
   %14 = sext i32 %2 to i64
   %15 = getelementptr inbounds i64, ptr @tz_bid_pow10_u64, i64 %14
@@ -20774,7 +20774,7 @@ define weak hidden i64 @tz_fix64_div_mode(i64 noundef %0, i64 noundef %1, i32 no
   %17 = zext i64 %16 to i128
   %18 = mul nuw nsw i128 %17, %13
   store i128 %18, ptr %6, align 16, !tbaa !156
-  %19 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %6, i64 noundef %12) #28
+  %19 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %6, i64 noundef %12) #29
   %20 = load i128, ptr %6, align 16, !tbaa !156
   %21 = icmp eq i32 %3, 2
   %22 = icmp ne i64 %19, 0
@@ -20831,7 +20831,7 @@ define weak hidden i64 @tz_fix64_div_mode(i64 noundef %0, i64 noundef %1, i32 no
 
 53:                                               ; preds = %43, %42, %24
   %54 = phi i64 [ 0, %24 ], [ %52, %43 ], [ 0, %42 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   br label %55
 
 55:                                               ; preds = %53, %8
@@ -20857,7 +20857,7 @@ define weak hidden i32 @tz_fix128_mul_mode(ptr noundef writeonly %0, ptr noundef
   %22 = sub i128 0, %17
   %23 = icmp slt i64 %5, 0
   %24 = select i1 %23, i128 %22, i128 %17
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %25 = lshr i128 %21, 64
   %26 = lshr i128 %24, 64
   %27 = and i128 %21, 18446744073709551615
@@ -20894,7 +20894,7 @@ define weak hidden i32 @tz_fix128_mul_mode(ptr noundef writeonly %0, ptr noundef
   store i64 %53, ptr %54, align 8, !tbaa !158, !alias.scope !247
   %55 = icmp eq i32 %7, 3
   %56 = select i1 %55, i32 0, i32 %7
-  %57 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef nonnull %9, i32 noundef %6, i32 noundef %56, i32 noundef 0) #28
+  %57 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef nonnull %9, i32 noundef %6, i32 noundef %56, i32 noundef 0) #29
   %58 = icmp eq i32 %57, 2
   br i1 %58, label %59, label %60
 
@@ -20945,7 +20945,7 @@ define weak hidden i32 @tz_fix128_mul_mode(ptr noundef writeonly %0, ptr noundef
 
 90:                                               ; preds = %74, %75, %59
   %91 = phi i32 [ 2, %59 ], [ %89, %75 ], [ 0, %74 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   ret i32 %91
 }
 
@@ -20979,7 +20979,7 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
   %28 = sub i128 0, %16
   %29 = icmp slt i64 %5, 0
   %30 = select i1 %29, i128 %28, i128 %16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %31 = trunc i128 %27 to i64
   store i64 %31, ptr %9, align 8, !tbaa !158, !alias.scope !250
   %32 = getelementptr inbounds i8, ptr %9, i64 8
@@ -21053,8 +21053,8 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
   br i1 %80, label %81, label %67
 
 81:                                               ; preds = %54, %67, %59
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %10, ptr noundef %9, i128 noundef %30) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %10, ptr noundef %9, i128 noundef %30) #29
   %82 = load i64, ptr %9, align 8, !tbaa !158
   %83 = load i64, ptr %32, align 8, !tbaa !158
   %84 = or i64 %83, %82
@@ -21078,7 +21078,7 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
   br i1 %95, label %96, label %153
 
 96:                                               ; preds = %93
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %11, ptr noundef nonnull align 8 dereferenceable(32) %9, i64 32, i1 false), !tbaa.struct !255
   br label %97
 
@@ -21107,7 +21107,7 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
   br i1 %111, label %112, label %97
 
 112:                                              ; preds = %108
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   %113 = trunc i128 %30 to i64
   store i64 %113, ptr %12, align 8, !tbaa !158, !alias.scope !257
   %114 = getelementptr inbounds i8, ptr %12, i64 8
@@ -21171,8 +21171,8 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
   br i1 %151, label %152, label %143
 
 152:                                              ; preds = %143, %138, %136
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %153
 
 153:                                              ; preds = %152, %93
@@ -21218,8 +21218,8 @@ define weak hidden i32 @tz_fix128_div_mode(ptr noundef writeonly %0, ptr noundef
 
 184:                                              ; preds = %170, %171, %92
   %185 = phi i32 [ 2, %92 ], [ %183, %171 ], [ 0, %170 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %186
 
 186:                                              ; preds = %184, %18
@@ -21307,7 +21307,7 @@ define internal fastcc i32 @tz_fix_u256_mul_pow10(ptr noundef nonnull %0, i32 no
 define internal fastcc void @tz_fix_u256_div128(ptr noalias nonnull sret(%struct.tz_fix_u256) align 8 %0, ptr noundef nonnull %1, i128 noundef %2) unnamed_addr #5 {
   %4 = alloca %struct.tz_fix_u256, align 8
   tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %0, i8 0, i64 32, i1 false), !alias.scope !262
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %5 = trunc i128 %2 to i64
   store i64 %5, ptr %4, align 8, !tbaa !158, !alias.scope !265
   %6 = getelementptr inbounds i8, ptr %4, i64 8
@@ -21534,7 +21534,7 @@ define internal fastcc void @tz_fix_u256_div128(ptr noalias nonnull sret(%struct
   br i1 %156, label %105, label %157
 
 157:                                              ; preds = %150, %61
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret void
 }
 
@@ -21574,7 +21574,7 @@ define weak hidden i32 @tz_fix_rescale_mode(ptr noundef writeonly %0, ptr nounde
 30:                                               ; preds = %20
   %31 = sub i128 0, %22
   %32 = select i1 %23, i128 %22, i128 %31
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   %33 = trunc i128 %32 to i64
   store i64 %33, ptr %11, align 8, !tbaa !158, !alias.scope !271
   %34 = getelementptr inbounds i8, ptr %11, i64 8
@@ -21665,7 +21665,7 @@ define weak hidden i32 @tz_fix_rescale_mode(ptr noundef writeonly %0, ptr nounde
 
 91:                                               ; preds = %89
   %92 = sub nsw i32 %5, %7
-  %93 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef nonnull %11, i32 noundef %92, i32 noundef %8, i32 noundef 0) #28
+  %93 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef nonnull %11, i32 noundef %92, i32 noundef %8, i32 noundef 0) #29
   %94 = icmp eq i32 %93, 2
   br i1 %94, label %95, label %96
 
@@ -21720,7 +21720,7 @@ define weak hidden i32 @tz_fix_rescale_mode(ptr noundef writeonly %0, ptr nounde
 
 130:                                              ; preds = %112, %113, %95
   %131 = phi i32 [ 2, %95 ], [ %129, %113 ], [ 0, %112 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %132
 
 132:                                              ; preds = %130, %29
@@ -21736,7 +21736,7 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
   %10 = alloca %struct.tzrt_big, align 4
   %11 = alloca %struct.tzrt_big, align 4
   %12 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   switch i32 %3, label %76 [
     i32 0, label %13
     i32 1, label %22
@@ -21913,8 +21913,8 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
 
 89:                                               ; preds = %13, %22, %31, %40, %49, %58, %67, %76
   %90 = phi i32 [ 2, %13 ], [ 2, %22 ], [ 2, %31 ], [ 2, %40 ], [ 10, %49 ], [ 10, %58 ], [ 10, %67 ], [ 2, %76 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %8, ptr noundef %2, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #29
   %91 = getelementptr inbounds i8, ptr %8, i64 5612
   %92 = load i32, ptr %91, align 4, !tbaa !24
   %93 = icmp eq i32 %92, 2
@@ -21937,8 +21937,8 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
   br i1 %105, label %181, label %106
 
 106:                                              ; preds = %103
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, ptr noundef nonnull readonly align 4 dereferenceable(5604) %8, i64 5604, i1 false), !tbaa.struct !30
   store i32 1, ptr %10, align 4, !tbaa !4
   %107 = getelementptr inbounds i8, ptr %10, i64 4
@@ -21951,18 +21951,18 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
   br i1 %111, label %112, label %113
 
 112:                                              ; preds = %106
-  call fastcc void @power(ptr noundef nonnull %9, i32 noundef %90, i32 noundef %110) #28
+  call fastcc void @power(ptr noundef nonnull %9, i32 noundef %90, i32 noundef %110) #29
   br label %115
 
 113:                                              ; preds = %106
   %114 = sub nsw i32 0, %110
-  call fastcc void @power(ptr noundef nonnull %10, i32 noundef %90, i32 noundef %114) #28
+  call fastcc void @power(ptr noundef nonnull %10, i32 noundef %90, i32 noundef %114) #29
   br label %115
 
 115:                                              ; preds = %112, %113
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %11, ptr noundef %9, ptr noundef %10, i32 noundef %5) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %11, ptr noundef %9, ptr noundef %10, i32 noundef %5) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !277
   %116 = getelementptr inbounds i8, ptr %12, i64 4
   br label %117
@@ -22049,10 +22049,10 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
 
 168:                                              ; preds = %158, %153, %148
   %169 = phi i128 [ %101, %148 ], [ 0, %153 ], [ %166, %158 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %170
 
 170:                                              ; preds = %94, %168
@@ -22075,8 +22075,8 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
   %183 = phi i64 [ 0, %89 ], [ 0, %103 ], [ %180, %173 ], [ 0, %170 ]
   store i64 %182, ptr %0, align 8, !tbaa !158
   store i64 %183, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret void
 }
 
@@ -22084,9 +22084,9 @@ define weak hidden void @tz_fix_from_numeric(ptr noundef writeonly %0, ptr nound
 define internal fastcc void @decimal_scaled(ptr noalias nonnull sret(%struct.tzrt_big) align 4 %0, ptr noundef nonnull readonly %1, ptr noundef nonnull readonly %2, i32 noundef %3) unnamed_addr #2 {
   %5 = alloca %struct.tzrt_big, align 4
   %6 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %5, ptr noundef nonnull align 4 dereferenceable(5604) %1, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %6, ptr noundef nonnull align 4 dereferenceable(5604) %2, i64 5604, i1 false), !tbaa.struct !30
   %7 = icmp sgt i32 %3, -1
   br i1 %7, label %8, label %81
@@ -22335,7 +22335,7 @@ define internal fastcc void @decimal_scaled(ptr noalias nonnull sret(%struct.tzr
   br i1 %154, label %123, label %155
 
 155:                                              ; preds = %153, %79, %86, %12
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %0, ptr noundef %5, ptr noundef %6) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %0, ptr noundef %5, ptr noundef %6) #29
   %156 = load i32, ptr %5, align 4, !tbaa !34
   %157 = icmp sgt i32 %156, 0
   br i1 %157, label %158, label %183
@@ -22489,8 +22489,8 @@ define internal fastcc void @decimal_scaled(ptr noalias nonnull sret(%struct.tzr
   br label %251
 
 251:                                              ; preds = %248, %224, %213, %208
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   ret void
 }
 
@@ -22500,7 +22500,7 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   %8 = alloca %struct.tz_fix_u256, align 8
   %9 = alloca %struct.tzrt_big, align 4
   %10 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   switch i32 %5, label %74 [
     i32 0, label %11
     i32 1, label %20
@@ -22763,7 +22763,7 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %135, label %363, label %131
 
 136:                                              ; preds = %108
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   %137 = trunc i128 %107 to i64
   store i64 %137, ptr %8, align 8, !tbaa !158, !alias.scope !283
   %138 = getelementptr inbounds i8, ptr %8, i64 8
@@ -22912,11 +22912,11 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %229, label %230, label %222
 
 230:                                              ; preds = %222, %210, %212, %214, %216, %218
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %363
 
 231:                                              ; preds = %100
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !288
   %232 = icmp eq i128 %107, 0
   br i1 %232, label %244, label %233
@@ -22939,7 +22939,7 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %243, label %244, label %235
 
 244:                                              ; preds = %235, %231
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !291
   %245 = getelementptr inbounds i8, ptr %10, i64 4
   store i32 1, ptr %10, align 4, !tbaa !34, !alias.scope !291
@@ -23060,7 +23060,7 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %314, label %283, label %315
 
 315:                                              ; preds = %313, %248
-  %316 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef 0, i32 noundef %104, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #28
+  %316 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef 0, i32 noundef %104, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #29
   %317 = tail call i32 @llvm.cttz.i32(i32 %90, i1 true)
   switch i32 %317, label %327 [
     i32 3, label %318
@@ -23112,7 +23112,7 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
 
 338:                                              ; preds = %244
   %339 = sub nsw i32 0, %4
-  %340 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef %339, i32 noundef %104, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #28
+  %340 = call fastcc i128 @pack(ptr noundef %9, ptr noundef %10, i32 noundef %339, i32 noundef %104, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %7) #29
   %341 = tail call i32 @llvm.cttz.i32(i32 %90, i1 true)
   switch i32 %341, label %351 [
     i32 3, label %342
@@ -23163,12 +23163,12 @@ define weak hidden void @tz_fix_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %361, label %362, label %354
 
 362:                                              ; preds = %354, %330, %350, %348, %346, %344, %342, %326, %324, %322, %320, %318
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %363
 
 363:                                              ; preds = %131, %127, %126, %125, %124, %123, %230, %362
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret void
 }
 
@@ -23196,7 +23196,7 @@ define weak hidden i32 @tz_fix_format(ptr noundef writeonly %0, i64 noundef %1, 
   %19 = icmp sgt i64 %17, -1
   %20 = sub i128 0, %18
   %21 = select i1 %19, i128 %18, i128 %20
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   %22 = icmp ult i128 %21, 18446744073709551616
   %23 = trunc i128 %21 to i64
   br i1 %22, label %81, label %24
@@ -23220,7 +23220,7 @@ define weak hidden i32 @tz_fix_format(ptr noundef writeonly %0, i64 noundef %1, 
   %38 = phi i32 [ %30, %24 ], [ %62, %54 ]
   %39 = phi i32 [ %32, %24 ], [ %58, %54 ]
   %40 = phi i32 [ %34, %24 ], [ %55, %54 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
   store i32 %37, ptr %6, align 16, !tbaa !4
   store i32 %38, ptr %25, align 4, !tbaa !4
   store i32 %39, ptr %26, align 8, !tbaa !4
@@ -23254,7 +23254,7 @@ define weak hidden i32 @tz_fix_format(ptr noundef writeonly %0, i64 noundef %1, 
   %62 = load i32, ptr %25, align 4, !tbaa !4
   %63 = load i32, ptr %6, align 16, !tbaa !4
   %64 = trunc i64 %51 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   %65 = urem i32 %64, 10
   %66 = trunc i32 %65 to i8
   %67 = or i8 %66, 48
@@ -23503,7 +23503,7 @@ define weak hidden i32 @tz_fix_format(ptr noundef writeonly %0, i64 noundef %1, 
 
 235:                                              ; preds = %233, %231, %229, %209, %163, %134
   %236 = phi i32 [ %230, %229 ], [ %232, %231 ], [ %132, %134 ], [ %167, %163 ], [ %210, %209 ], [ %234, %233 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret i32 %236
 }
 
@@ -23550,7 +23550,7 @@ define weak hidden i32 @tz_fix_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %33 = phi i32 [ 0, %27 ], [ 1, %31 ]
   %34 = zext i32 %33 to i64
   %35 = getelementptr inbounds i8, ptr %0, i64 %34
-  %36 = tail call i32 @tz_fix_format(ptr noundef %35, i64 noundef %1, i64 noundef %2, i32 noundef %3, i32 noundef %4) #28
+  %36 = tail call i32 @tz_fix_format(ptr noundef %35, i64 noundef %1, i64 noundef %2, i32 noundef %3, i32 noundef %4) #29
   %37 = add nsw i32 %36, %33
   br label %75
 
@@ -23560,9 +23560,9 @@ define weak hidden i32 @tz_fix_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %41 = sub i128 0, %24
   %42 = icmp slt i64 %23, 0
   %43 = select i1 %42, i128 %41, i128 %24
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5616) %8, i8 0, i64 5616, i1 false)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %9, i8 0, i64 5604, i1 false), !alias.scope !300
   %44 = icmp eq i128 %43, 0
   br i1 %44, label %56, label %45
@@ -23586,13 +23586,13 @@ define weak hidden i32 @tz_fix_format_spec(ptr noundef %0, i64 noundef %1, i64 n
 
 56:                                               ; preds = %47, %38
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %8, ptr noundef nonnull align 4 dereferenceable(5604) %9, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   %57 = sub nsw i32 0, %4
   %58 = getelementptr inbounds i8, ptr %8, i64 5604
   store i32 %57, ptr %58, align 4, !tbaa !35
   %59 = getelementptr inbounds i8, ptr %8, i64 5608
   store i32 %40, ptr %59, align 4, !tbaa !21
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   store i32 10, ptr %10, align 8, !tbaa !8
   %60 = getelementptr inbounds i8, ptr %10, i64 4
   store i32 39, ptr %60, align 4, !tbaa !13
@@ -23614,17 +23614,17 @@ define weak hidden i32 @tz_fix_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   br i1 %68, label %69, label %71
 
 69:                                               ; preds = %56
-  %70 = call fastcc i32 @format_fixed(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %10, i32 noundef %11, i32 noundef %6) #28
+  %70 = call fastcc i32 @format_fixed(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %10, i32 noundef %11, i32 noundef %6) #29
   br label %73
 
 71:                                               ; preds = %56
-  %72 = call fastcc i32 @format_exponent(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %10, i32 noundef %11, i32 noundef %6) #28
+  %72 = call fastcc i32 @format_exponent(ptr noundef %0, ptr noundef %8, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %10, i32 noundef %11, i32 noundef %6) #29
   br label %73
 
 73:                                               ; preds = %71, %69
   %74 = phi i32 [ %70, %69 ], [ %72, %71 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %75
 
 75:                                               ; preds = %73, %32
@@ -23653,7 +23653,7 @@ define weak hidden i32 @tz_fix_parse(ptr noundef writeonly %0, ptr noundef write
   br i1 %17, label %250, label %18
 
 18:                                               ; preds = %10
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %7, i8 0, i64 32, i1 false), !alias.scope !303
   %19 = icmp ugt i64 %3, %16
   br i1 %19, label %20, label %117
@@ -23926,7 +23926,7 @@ define weak hidden i32 @tz_fix_parse(ptr noundef writeonly %0, ptr noundef write
 
 201:                                              ; preds = %199
   %202 = trunc i64 %190 to i32
-  %203 = call fastcc i32 @tz_fix_u256_mul_pow10(ptr noundef %7, i32 noundef %202) #28
+  %203 = call fastcc i32 @tz_fix_u256_mul_pow10(ptr noundef %7, i32 noundef %202) #29
   %204 = icmp eq i32 %203, 0
   br i1 %204, label %211, label %248
 
@@ -23937,7 +23937,7 @@ define weak hidden i32 @tz_fix_parse(ptr noundef writeonly %0, ptr noundef write
 207:                                              ; preds = %205
   %208 = trunc i64 %190 to i32
   %209 = sub i32 0, %208
-  %210 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef %7, i32 noundef %209, i32 noundef 0, i32 noundef %118) #28
+  %210 = call fastcc i32 @tz_fix_u256_div_pow10_sticky(ptr noundef %7, i32 noundef %209, i32 noundef 0, i32 noundef %118) #29
   br label %211
 
 211:                                              ; preds = %205, %207, %201
@@ -23991,7 +23991,7 @@ define weak hidden i32 @tz_fix_parse(ptr noundef writeonly %0, ptr noundef write
 
 248:                                              ; preds = %245, %173, %180, %228, %231, %201, %186, %117
   %249 = phi i32 [ 0, %117 ], [ 0, %173 ], [ 0, %231 ], [ 0, %180 ], [ 0, %201 ], [ 0, %228 ], [ 0, %186 ], [ 1, %245 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %250
 
 250:                                              ; preds = %248, %10, %6
@@ -24171,7 +24171,7 @@ define weak hidden void @tz_fix_round_unit(ptr noundef writeonly %0, ptr noundef
 26:                                               ; preds = %20
   %27 = sub i128 0, %22
   %28 = select i1 %23, i128 %27, i128 %22
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   %29 = trunc i128 %28 to i64
   store i64 %29, ptr %8, align 8, !tbaa !158, !alias.scope !310
   %30 = getelementptr inbounds i8, ptr %8, i64 8
@@ -24392,7 +24392,7 @@ define weak hidden void @tz_fix_round_unit(ptr noundef writeonly %0, ptr noundef
   %182 = select i1 %178, i64 0, i64 %181
   store i64 %179, ptr %0, align 8, !tbaa !158
   store i64 %182, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %183
 
 183:                                              ; preds = %25, %169, %10
@@ -24541,7 +24541,7 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   %30 = sub i128 0, %25
   %31 = icmp slt i64 %7, 0
   %32 = select i1 %31, i128 %30, i128 %25
-  %33 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %29, i128 noundef %32) #28
+  %33 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %29, i128 noundef %32) #29
   %34 = icmp ugt i128 %33, 1
   %35 = trunc i128 %32 to i64
   %36 = lshr i128 %32, 64
@@ -24553,16 +24553,16 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   br i1 %39, label %40, label %44
 
 40:                                               ; preds = %38
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   store i128 %29, ptr %12, align 16, !tbaa !156
   %41 = trunc i128 %33 to i64
-  %42 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %12, i64 noundef %41) #28
+  %42 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %12, i64 noundef %41) #29
   %43 = load i128, ptr %12, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %58
 
 44:                                               ; preds = %38
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   %45 = trunc i128 %29 to i64
   store i64 %45, ptr %13, align 8, !tbaa !158, !alias.scope !315
   %46 = getelementptr inbounds i8, ptr %13, i64 8
@@ -24573,8 +24573,8 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   store i64 0, ptr %49, align 8, !tbaa !158, !alias.scope !315
   %50 = getelementptr inbounds i8, ptr %13, i64 24
   store i64 0, ptr %50, align 8, !tbaa !158, !alias.scope !315
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %14, ptr noundef %13, i128 noundef %33) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %14, ptr noundef %13, i128 noundef %33) #29
   %51 = getelementptr inbounds i8, ptr %14, i64 8
   %52 = load i64, ptr %51, align 8, !tbaa !158
   %53 = zext i64 %52 to i128
@@ -24582,8 +24582,8 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   %55 = load i64, ptr %14, align 8, !tbaa !158
   %56 = zext i64 %55 to i128
   %57 = or i128 %54, %56
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   br label %58
 
 58:                                               ; preds = %40, %44
@@ -24591,19 +24591,19 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   br i1 %39, label %60, label %67
 
 60:                                               ; preds = %58
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   store i128 %32, ptr %9, align 16, !tbaa !156
   %61 = trunc i128 %33 to i64
-  %62 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %61) #28
+  %62 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %61) #29
   %63 = load i128, ptr %9, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   %64 = trunc i128 %63 to i64
   %65 = lshr i128 %63, 64
   %66 = trunc i128 %65 to i64
   br label %74
 
 67:                                               ; preds = %58
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   store i64 %35, ptr %10, align 8, !tbaa !158, !alias.scope !318
   %68 = getelementptr inbounds i8, ptr %10, i64 8
   store i64 %37, ptr %68, align 8, !tbaa !158, !alias.scope !318
@@ -24611,13 +24611,13 @@ define weak hidden void @tz_rat128_canonical(ptr noundef writeonly %0, ptr nound
   store i64 0, ptr %69, align 8, !tbaa !158, !alias.scope !318
   %70 = getelementptr inbounds i8, ptr %10, i64 24
   store i64 0, ptr %70, align 8, !tbaa !158, !alias.scope !318
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %33) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %33) #29
   %71 = getelementptr inbounds i8, ptr %11, i64 8
   %72 = load i64, ptr %71, align 8, !tbaa !158
   %73 = load i64, ptr %11, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %74
 
 74:                                               ; preds = %67, %60, %21
@@ -24900,10 +24900,10 @@ define internal fastcc i128 @tz_rat_divmod128(i128 noundef %0, i128 noundef %1, 
   br i1 %7, label %8, label %16
 
 8:                                                ; preds = %3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   store i128 %0, ptr %4, align 16, !tbaa !156
   %9 = trunc i128 %1 to i64
-  %10 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef %9) #28
+  %10 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef %9) #29
   %11 = icmp eq ptr %2, null
   br i1 %11, label %14, label %12
 
@@ -24914,11 +24914,11 @@ define internal fastcc i128 @tz_rat_divmod128(i128 noundef %0, i128 noundef %1, 
 
 14:                                               ; preds = %12, %8
   %15 = load i128, ptr %4, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   br label %39
 
 16:                                               ; preds = %3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   %17 = trunc i128 %0 to i64
   store i64 %17, ptr %5, align 8, !tbaa !158, !alias.scope !322
   %18 = getelementptr inbounds i8, ptr %5, i64 8
@@ -24929,8 +24929,8 @@ define internal fastcc i128 @tz_rat_divmod128(i128 noundef %0, i128 noundef %1, 
   store i64 0, ptr %21, align 8, !tbaa !158, !alias.scope !322
   %22 = getelementptr inbounds i8, ptr %5, i64 24
   store i64 0, ptr %22, align 8, !tbaa !158, !alias.scope !322
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %6, ptr noundef %5, i128 noundef %1) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %6, ptr noundef %5, i128 noundef %1) #29
   %23 = icmp eq ptr %2, null
   br i1 %23, label %31, label %24
 
@@ -24952,8 +24952,8 @@ define internal fastcc i128 @tz_rat_divmod128(i128 noundef %0, i128 noundef %1, 
   %36 = load i64, ptr %6, align 8, !tbaa !158
   %37 = zext i64 %36 to i128
   %38 = or i128 %35, %37
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   br label %39
 
 39:                                               ; preds = %31, %14
@@ -25118,7 +25118,7 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   %33 = sub i128 0, %18
   %34 = icmp slt i64 %7, 0
   %35 = select i1 %34, i128 %33, i128 %18
-  %36 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %32, i128 noundef %35) #28
+  %36 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %32, i128 noundef %35) #29
   %37 = icmp ugt i128 %36, 1
   br i1 %37, label %38, label %78
 
@@ -25127,16 +25127,16 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   br i1 %39, label %40, label %44
 
 40:                                               ; preds = %38
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   store i128 %32, ptr %12, align 16, !tbaa !156
   %41 = trunc i128 %36 to i64
-  %42 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %12, i64 noundef %41) #28
+  %42 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %12, i64 noundef %41) #29
   %43 = load i128, ptr %12, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %58
 
 44:                                               ; preds = %38
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   %45 = trunc i128 %32 to i64
   store i64 %45, ptr %13, align 8, !tbaa !158, !alias.scope !325
   %46 = getelementptr inbounds i8, ptr %13, i64 8
@@ -25147,8 +25147,8 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   store i64 0, ptr %49, align 8, !tbaa !158, !alias.scope !325
   %50 = getelementptr inbounds i8, ptr %13, i64 24
   store i64 0, ptr %50, align 8, !tbaa !158, !alias.scope !325
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %14, ptr noundef %13, i128 noundef %36) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %14, ptr noundef %13, i128 noundef %36) #29
   %51 = getelementptr inbounds i8, ptr %14, i64 8
   %52 = load i64, ptr %51, align 8, !tbaa !158
   %53 = zext i64 %52 to i128
@@ -25156,8 +25156,8 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   %55 = load i64, ptr %14, align 8, !tbaa !158
   %56 = zext i64 %55 to i128
   %57 = or i128 %54, %56
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   br label %58
 
 58:                                               ; preds = %40, %44
@@ -25165,16 +25165,16 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   br i1 %39, label %60, label %64
 
 60:                                               ; preds = %58
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   store i128 %35, ptr %9, align 16, !tbaa !156
   %61 = trunc i128 %36 to i64
-  %62 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %61) #28
+  %62 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %61) #29
   %63 = load i128, ptr %9, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %78
 
 64:                                               ; preds = %58
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   %65 = trunc i128 %35 to i64
   store i64 %65, ptr %10, align 8, !tbaa !158, !alias.scope !328
   %66 = getelementptr inbounds i8, ptr %10, i64 8
@@ -25185,8 +25185,8 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   store i64 0, ptr %69, align 8, !tbaa !158, !alias.scope !328
   %70 = getelementptr inbounds i8, ptr %10, i64 24
   store i64 0, ptr %70, align 8, !tbaa !158, !alias.scope !328
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %36) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %36) #29
   %71 = getelementptr inbounds i8, ptr %11, i64 8
   %72 = load i64, ptr %71, align 8, !tbaa !158
   %73 = zext i64 %72 to i128
@@ -25194,8 +25194,8 @@ define weak hidden i32 @tz_rat128_make(ptr noundef writeonly %0, ptr noundef wri
   %75 = load i64, ptr %11, align 8, !tbaa !158
   %76 = zext i64 %75 to i128
   %77 = or i128 %74, %76
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %78
 
 78:                                               ; preds = %64, %60, %28
@@ -25791,16 +25791,16 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   br i1 %375, label %376, label %380
 
 376:                                              ; preds = %365
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   store i128 %371, ptr %11, align 16, !tbaa !156
   %377 = trunc i128 %374 to i64
-  %378 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %11, i64 noundef %377) #28
+  %378 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %11, i64 noundef %377) #29
   %379 = zext i64 %378 to i128
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %393
 
 380:                                              ; preds = %365
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   %381 = trunc i128 %371 to i64
   store i64 %381, ptr %12, align 8, !tbaa !158, !alias.scope !331
   %382 = getelementptr inbounds i8, ptr %12, i64 8
@@ -25811,16 +25811,16 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   store i64 0, ptr %385, align 8, !tbaa !158, !alias.scope !331
   %386 = getelementptr inbounds i8, ptr %12, i64 24
   store i64 0, ptr %386, align 8, !tbaa !158, !alias.scope !331
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %13, ptr noundef %12, i128 noundef %374) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %13, ptr noundef %12, i128 noundef %374) #29
   %387 = load i64, ptr %382, align 8, !tbaa !158
   %388 = zext i64 %387 to i128
   %389 = shl nuw i128 %388, 64
   %390 = load i64, ptr %12, align 8, !tbaa !158
   %391 = zext i64 %390 to i128
   %392 = or i128 %389, %391
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %393
 
 393:                                              ; preds = %376, %380
@@ -25834,9 +25834,9 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   br label %761
 
 397:                                              ; preds = %393
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   store i128 %394, ptr %14, align 16, !tbaa !156
-  %398 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %367) #28
+  %398 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %367) #29
   %399 = icmp eq i64 %398, 0
   br i1 %399, label %451, label %400
 
@@ -25919,14 +25919,14 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
 
 451:                                              ; preds = %397, %400, %448
   %452 = phi i64 [ %450, %448 ], [ %367, %397 ], [ %398, %400 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   store i128 %394, ptr %10, align 16, !tbaa !156
-  %453 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %10, i64 noundef %452) #28
+  %453 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %10, i64 noundef %452) #29
   %454 = load i128, ptr %10, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   %455 = udiv i64 %367, %452
   store i128 %454, ptr %14, align 16, !tbaa !156
-  %456 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %368) #28
+  %456 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %368) #29
   %457 = icmp eq i64 %456, 0
   br i1 %457, label %509, label %458
 
@@ -26009,14 +26009,14 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
 
 509:                                              ; preds = %451, %458, %506
   %510 = phi i64 [ %508, %506 ], [ %368, %451 ], [ %456, %458 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   store i128 %454, ptr %9, align 16, !tbaa !156
-  %511 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %510) #28
+  %511 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %510) #29
   %512 = load i128, ptr %9, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   %513 = udiv i64 %368, %510
   store i128 %512, ptr %14, align 16, !tbaa !156
-  %514 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %366) #28
+  %514 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %14, i64 noundef %366) #29
   %515 = icmp eq i64 %514, 0
   br i1 %515, label %565, label %516
 
@@ -26095,11 +26095,11 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
 
 565:                                              ; preds = %509, %562
   %566 = phi i64 [ %564, %562 ], [ %366, %509 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   store i128 %512, ptr %8, align 16, !tbaa !156
-  %567 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %8, i64 noundef %566) #28
+  %567 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %8, i64 noundef %566) #29
   %568 = load i128, ptr %8, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   %569 = tail call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %455, i64 %513)
   %570 = extractvalue { i64, i1 } %569, 1
   br i1 %570, label %571, label %572
@@ -26135,7 +26135,7 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   %588 = phi i64 [ %586, %582 ], [ 1, %581 ], [ 1, %571 ]
   %589 = phi i32 [ 0, %582 ], [ 1, %581 ], [ 1, %571 ]
   store i64 %588, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
   br label %761
 
 590:                                              ; preds = %308
@@ -26257,7 +26257,7 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   %664 = zext i64 %170 to i128
   %665 = zext i64 %659 to i128
   %666 = mul nuw nsw i128 %665, %664
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
   %667 = icmp eq i32 %593, %165
   br i1 %667, label %668, label %670
 
@@ -26293,9 +26293,9 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   br i1 %682, label %683, label %743
 
 683:                                              ; preds = %681
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
   store i128 %677, ptr %16, align 16, !tbaa !156
-  %684 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %16, i64 noundef %658) #28
+  %684 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %16, i64 noundef %658) #29
   %685 = icmp eq i64 %684, 0
   br i1 %685, label %735, label %686
 
@@ -26378,13 +26378,13 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   br i1 %737, label %738, label %741
 
 738:                                              ; preds = %735
-  %739 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %15, i64 noundef %736) #28
+  %739 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %15, i64 noundef %736) #29
   %740 = udiv i64 %156, %736
   br label %741
 
 741:                                              ; preds = %738, %735
   %742 = phi i64 [ %740, %738 ], [ %156, %735 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
   br label %743
 
 743:                                              ; preds = %741, %681
@@ -26414,7 +26414,7 @@ define weak hidden i32 @tz_rat64_op(ptr noundef writeonly %0, ptr noundef writeo
   %759 = phi i64 [ 1, %680 ], [ %757, %752 ], [ 1, %751 ]
   %760 = phi i32 [ 0, %680 ], [ 0, %752 ], [ 1, %751 ]
   store i64 %759, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
   br label %761
 
 761:                                              ; preds = %396, %587, %179, %305, %311, %595, %601, %758, %162
@@ -26477,16 +26477,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %64 = alloca %struct.tz_fix_u256, align 8
   %65 = alloca %struct.tz_fix_u256, align 8
   %66 = alloca i128, align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %47) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %48) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %49) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %50) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %51) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %52) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %53) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %54) #27
-  call void @tz_rat128_canonical(ptr noundef nonnull %47, ptr noundef nonnull %48, ptr noundef nonnull %49, ptr noundef nonnull %50, i64 noundef %4, i64 noundef %5, i64 noundef %6, i64 noundef %7) #28
-  call void @tz_rat128_canonical(ptr noundef nonnull %51, ptr noundef nonnull %52, ptr noundef nonnull %53, ptr noundef nonnull %54, i64 noundef %8, i64 noundef %9, i64 noundef %10, i64 noundef %11) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %47) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %48) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %49) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %50) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %51) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %52) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %53) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %54) #28
+  call void @tz_rat128_canonical(ptr noundef nonnull %47, ptr noundef nonnull %48, ptr noundef nonnull %49, ptr noundef nonnull %50, i64 noundef %4, i64 noundef %5, i64 noundef %6, i64 noundef %7) #29
+  call void @tz_rat128_canonical(ptr noundef nonnull %51, ptr noundef nonnull %52, ptr noundef nonnull %53, ptr noundef nonnull %54, i64 noundef %8, i64 noundef %9, i64 noundef %10, i64 noundef %11) #29
   %67 = load i64, ptr %50, align 8, !tbaa !158
   %68 = zext i64 %67 to i128
   %69 = shl nuw i128 %68, 64
@@ -26556,8 +26556,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br label %891
 
 117:                                              ; preds = %110
-  %118 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %104, i128 noundef %112) #28
-  %119 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %111, i128 noundef %72) #28
+  %118 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %104, i128 noundef %112) #29
+  %119 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %111, i128 noundef %72) #29
   %120 = icmp ugt i128 %118, 1
   br i1 %120, label %121, label %141
 
@@ -26566,16 +26566,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %122, label %123, label %127
 
 123:                                              ; preds = %121
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %44) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %44) #28
   store i128 %104, ptr %44, align 16, !tbaa !156
   %124 = trunc i128 %118 to i64
-  %125 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %44, i64 noundef %124) #28
+  %125 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %44, i64 noundef %124) #29
   %126 = load i128, ptr %44, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %44) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %44) #28
   br label %141
 
 127:                                              ; preds = %121
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %45) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %45) #28
   %128 = trunc i128 %104 to i64
   store i64 %128, ptr %45, align 8, !tbaa !158, !alias.scope !334
   %129 = getelementptr inbounds i8, ptr %45, i64 8
@@ -26586,8 +26586,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %132, align 8, !tbaa !158, !alias.scope !334
   %133 = getelementptr inbounds i8, ptr %45, i64 24
   store i64 0, ptr %133, align 8, !tbaa !158, !alias.scope !334
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %46) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %46, ptr noundef %45, i128 noundef %118) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %46) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %46, ptr noundef %45, i128 noundef %118) #29
   %134 = getelementptr inbounds i8, ptr %46, i64 8
   %135 = load i64, ptr %134, align 8, !tbaa !158
   %136 = zext i64 %135 to i128
@@ -26595,8 +26595,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %138 = load i64, ptr %46, align 8, !tbaa !158
   %139 = zext i64 %138 to i128
   %140 = or i128 %137, %139
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %46) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %45) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %46) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %45) #28
   br label %141
 
 141:                                              ; preds = %127, %123, %117
@@ -26608,16 +26608,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %144, label %145, label %149
 
 145:                                              ; preds = %143
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %41) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %41) #28
   store i128 %112, ptr %41, align 16, !tbaa !156
   %146 = trunc i128 %118 to i64
-  %147 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %41, i64 noundef %146) #28
+  %147 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %41, i64 noundef %146) #29
   %148 = load i128, ptr %41, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %41) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %41) #28
   br label %163
 
 149:                                              ; preds = %143
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %42) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %42) #28
   %150 = trunc i128 %112 to i64
   store i64 %150, ptr %42, align 8, !tbaa !158, !alias.scope !337
   %151 = getelementptr inbounds i8, ptr %42, i64 8
@@ -26628,8 +26628,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %154, align 8, !tbaa !158, !alias.scope !337
   %155 = getelementptr inbounds i8, ptr %42, i64 24
   store i64 0, ptr %155, align 8, !tbaa !158, !alias.scope !337
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %43) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %43, ptr noundef %42, i128 noundef %118) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %43) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %43, ptr noundef %42, i128 noundef %118) #29
   %156 = getelementptr inbounds i8, ptr %43, i64 8
   %157 = load i64, ptr %156, align 8, !tbaa !158
   %158 = zext i64 %157 to i128
@@ -26637,8 +26637,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %160 = load i64, ptr %43, align 8, !tbaa !158
   %161 = zext i64 %160 to i128
   %162 = or i128 %159, %161
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %43) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %42) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %43) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %42) #28
   br label %163
 
 163:                                              ; preds = %149, %145, %141
@@ -26651,16 +26651,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %167, label %168, label %172
 
 168:                                              ; preds = %166
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %38) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %38) #28
   store i128 %111, ptr %38, align 16, !tbaa !156
   %169 = trunc i128 %119 to i64
-  %170 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %38, i64 noundef %169) #28
+  %170 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %38, i64 noundef %169) #29
   %171 = load i128, ptr %38, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %38) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %38) #28
   br label %186
 
 172:                                              ; preds = %166
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %39) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %39) #28
   %173 = trunc i128 %111 to i64
   store i64 %173, ptr %39, align 8, !tbaa !158, !alias.scope !340
   %174 = getelementptr inbounds i8, ptr %39, i64 8
@@ -26671,8 +26671,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %177, align 8, !tbaa !158, !alias.scope !340
   %178 = getelementptr inbounds i8, ptr %39, i64 24
   store i64 0, ptr %178, align 8, !tbaa !158, !alias.scope !340
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %40) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %40, ptr noundef %39, i128 noundef %119) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %40) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %40, ptr noundef %39, i128 noundef %119) #29
   %179 = getelementptr inbounds i8, ptr %40, i64 8
   %180 = load i64, ptr %179, align 8, !tbaa !158
   %181 = zext i64 %180 to i128
@@ -26680,8 +26680,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %183 = load i64, ptr %40, align 8, !tbaa !158
   %184 = zext i64 %183 to i128
   %185 = or i128 %182, %184
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %40) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %39) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %40) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %39) #28
   br label %186
 
 186:                                              ; preds = %172, %168, %163
@@ -26693,16 +26693,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %189, label %190, label %194
 
 190:                                              ; preds = %188
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %35) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %35) #28
   store i128 %72, ptr %35, align 16, !tbaa !156
   %191 = trunc i128 %119 to i64
-  %192 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %35, i64 noundef %191) #28
+  %192 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %35, i64 noundef %191) #29
   %193 = load i128, ptr %35, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %35) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %35) #28
   br label %205
 
 194:                                              ; preds = %188
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %36) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %36) #28
   store i64 %70, ptr %36, align 8, !tbaa !158, !alias.scope !343
   %195 = getelementptr inbounds i8, ptr %36, i64 8
   store i64 %67, ptr %195, align 8, !tbaa !158, !alias.scope !343
@@ -26710,8 +26710,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %196, align 8, !tbaa !158, !alias.scope !343
   %197 = getelementptr inbounds i8, ptr %36, i64 24
   store i64 0, ptr %197, align 8, !tbaa !158, !alias.scope !343
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %37) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %37, ptr noundef %36, i128 noundef %119) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %37) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %37, ptr noundef %36, i128 noundef %119) #29
   %198 = getelementptr inbounds i8, ptr %37, i64 8
   %199 = load i64, ptr %198, align 8, !tbaa !158
   %200 = zext i64 %199 to i128
@@ -26719,8 +26719,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %202 = load i64, ptr %37, align 8, !tbaa !158
   %203 = zext i64 %202 to i128
   %204 = or i128 %201, %203
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %37) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %36) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %37) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %36) #28
   br label %205
 
 205:                                              ; preds = %194, %190, %186
@@ -26861,7 +26861,7 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br label %891
 
 302:                                              ; preds = %299
-  %303 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %72, i128 noundef %84) #28
+  %303 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %72, i128 noundef %84) #29
   %304 = icmp ugt i128 %303, 1
   br i1 %304, label %305, label %322
 
@@ -26870,16 +26870,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %306, label %307, label %311
 
 307:                                              ; preds = %305
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %32) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %32) #28
   store i128 %72, ptr %32, align 16, !tbaa !156
   %308 = trunc i128 %303 to i64
-  %309 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %32, i64 noundef %308) #28
+  %309 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %32, i64 noundef %308) #29
   %310 = load i128, ptr %32, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %32) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %32) #28
   br label %322
 
 311:                                              ; preds = %305
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %33) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %33) #28
   store i64 %70, ptr %33, align 8, !tbaa !158, !alias.scope !346
   %312 = getelementptr inbounds i8, ptr %33, i64 8
   store i64 %67, ptr %312, align 8, !tbaa !158, !alias.scope !346
@@ -26887,8 +26887,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %313, align 8, !tbaa !158, !alias.scope !346
   %314 = getelementptr inbounds i8, ptr %33, i64 24
   store i64 0, ptr %314, align 8, !tbaa !158, !alias.scope !346
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %34) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %34, ptr noundef %33, i128 noundef %303) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %34) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %34, ptr noundef %33, i128 noundef %303) #29
   %315 = getelementptr inbounds i8, ptr %34, i64 8
   %316 = load i64, ptr %315, align 8, !tbaa !158
   %317 = zext i64 %316 to i128
@@ -26896,8 +26896,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %319 = load i64, ptr %34, align 8, !tbaa !158
   %320 = zext i64 %319 to i128
   %321 = or i128 %318, %320
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %34) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %33) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %34) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %33) #28
   br label %322
 
 322:                                              ; preds = %311, %307, %302
@@ -26909,16 +26909,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %325, label %326, label %330
 
 326:                                              ; preds = %324
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %29) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %29) #28
   store i128 %84, ptr %29, align 16, !tbaa !156
   %327 = trunc i128 %303 to i64
-  %328 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %29, i64 noundef %327) #28
+  %328 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %29, i64 noundef %327) #29
   %329 = load i128, ptr %29, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %29) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %29) #28
   br label %341
 
 330:                                              ; preds = %324
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %30) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %30) #28
   store i64 %82, ptr %30, align 8, !tbaa !158, !alias.scope !349
   %331 = getelementptr inbounds i8, ptr %30, i64 8
   store i64 %79, ptr %331, align 8, !tbaa !158, !alias.scope !349
@@ -26926,8 +26926,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %332, align 8, !tbaa !158, !alias.scope !349
   %333 = getelementptr inbounds i8, ptr %30, i64 24
   store i64 0, ptr %333, align 8, !tbaa !158, !alias.scope !349
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %31) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %31, ptr noundef %30, i128 noundef %303) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %31) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %31, ptr noundef %30, i128 noundef %303) #29
   %334 = getelementptr inbounds i8, ptr %31, i64 8
   %335 = load i64, ptr %334, align 8, !tbaa !158
   %336 = zext i64 %335 to i128
@@ -26935,13 +26935,13 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %338 = load i64, ptr %31, align 8, !tbaa !158
   %339 = zext i64 %338 to i128
   %340 = or i128 %337, %339
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %31) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %30) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %31) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %30) #28
   br label %341
 
 341:                                              ; preds = %330, %326, %322
   %342 = phi i128 [ %84, %322 ], [ %340, %330 ], [ %329, %326 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %55) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %55) #28
   %343 = lshr i128 %104, 64
   %344 = lshr i128 %342, 64
   %345 = and i128 %104, 18446744073709551615
@@ -27003,10 +27003,10 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %397 = lshr i128 %380, 64
   %398 = add nuw nsw i128 %396, %397
   %399 = trunc i128 %398 to i64
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %56) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %56) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !355)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %56, i8 0, i64 32, i1 false), !alias.scope !358
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %28) #27, !noalias !355
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %28) #28, !noalias !355
   store i64 %381, ptr %28, align 8, !noalias !355
   %400 = getelementptr inbounds i8, ptr %28, i64 8
   store i64 %387, ptr %400, align 8, !noalias !355
@@ -27230,8 +27230,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %548, label %497, label %549
 
 549:                                              ; preds = %542, %453
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %28) #27, !noalias !355
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %56) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %28) #28, !noalias !355
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %56) #28
   %550 = load i64, ptr %55, align 8, !tbaa !158
   %551 = load i64, ptr %358, align 8, !tbaa !158
   %552 = or i64 %551, %550
@@ -27254,11 +27254,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %560, label %570, label %561
 
 561:                                              ; preds = %559
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %26) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %26) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %26, ptr noundef nonnull readonly align 8 dereferenceable(32) %55, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %27) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %27, ptr noundef %26, i128 noundef %323) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %27) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %27) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %27, ptr noundef %26, i128 noundef %323) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %27) #28
   %562 = getelementptr inbounds i8, ptr %26, i64 8
   %563 = load i64, ptr %562, align 8, !tbaa !158
   %564 = zext i64 %563 to i128
@@ -27266,8 +27266,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %566 = load i64, ptr %26, align 8, !tbaa !158
   %567 = zext i64 %566 to i128
   %568 = or i128 %565, %567
-  %569 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %568, i128 noundef %323) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %26) #27
+  %569 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %568, i128 noundef %323) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %26) #28
   br label %570
 
 570:                                              ; preds = %559, %561
@@ -27276,11 +27276,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %572, label %573, label %575
 
 573:                                              ; preds = %570
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %57) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %57, ptr noundef %55, i128 noundef %571) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %57) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %57, ptr noundef %55, i128 noundef %571) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %55, ptr noundef nonnull align 8 dereferenceable(32) %57, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %57) #27
-  %574 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %323, i128 noundef %571, ptr noundef null) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %57) #28
+  %574 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %323, i128 noundef %571, ptr noundef null) #29
   br label %575
 
 575:                                              ; preds = %573, %570
@@ -27289,11 +27289,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %577, label %587, label %578
 
 578:                                              ; preds = %575
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %24) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %24) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %24, ptr noundef nonnull readonly align 8 dereferenceable(32) %55, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %25) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %25, ptr noundef %24, i128 noundef %342) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %25) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %25) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %25, ptr noundef %24, i128 noundef %342) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %25) #28
   %579 = getelementptr inbounds i8, ptr %24, i64 8
   %580 = load i64, ptr %579, align 8, !tbaa !158
   %581 = zext i64 %580 to i128
@@ -27301,8 +27301,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %583 = load i64, ptr %24, align 8, !tbaa !158
   %584 = zext i64 %583 to i128
   %585 = or i128 %582, %584
-  %586 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %585, i128 noundef %342) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %24) #27
+  %586 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %585, i128 noundef %342) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %24) #28
   br label %587
 
 587:                                              ; preds = %575, %578
@@ -27311,11 +27311,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %589, label %590, label %592
 
 590:                                              ; preds = %587
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %58) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %58, ptr noundef %55, i128 noundef %588) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %58) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %58, ptr noundef %55, i128 noundef %588) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %55, ptr noundef nonnull align 8 dereferenceable(32) %58, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %58) #27
-  %591 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %342, i128 noundef %588, ptr noundef null) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %58) #28
+  %591 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %342, i128 noundef %588, ptr noundef null) #29
   br label %592
 
 592:                                              ; preds = %590, %587
@@ -27324,11 +27324,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %594, label %604, label %595
 
 595:                                              ; preds = %592
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %22) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %22) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %22, ptr noundef nonnull readonly align 8 dereferenceable(32) %55, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %23) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %23, ptr noundef %22, i128 noundef %303) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %23) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %23) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %23, ptr noundef %22, i128 noundef %303) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %23) #28
   %596 = getelementptr inbounds i8, ptr %22, i64 8
   %597 = load i64, ptr %596, align 8, !tbaa !158
   %598 = zext i64 %597 to i128
@@ -27336,8 +27336,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %600 = load i64, ptr %22, align 8, !tbaa !158
   %601 = zext i64 %600 to i128
   %602 = or i128 %599, %601
-  %603 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %602, i128 noundef %303) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %22) #27
+  %603 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %602, i128 noundef %303) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %22) #28
   br label %604
 
 604:                                              ; preds = %592, %595
@@ -27346,11 +27346,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %606, label %607, label %609
 
 607:                                              ; preds = %604
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %59) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %59, ptr noundef %55, i128 noundef %605) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %59) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %59, ptr noundef %55, i128 noundef %605) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %55, ptr noundef nonnull align 8 dereferenceable(32) %59, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %59) #27
-  %608 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %303, i128 noundef %605, ptr noundef null) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %59) #28
+  %608 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %303, i128 noundef %605, ptr noundef null) #29
   br label %609
 
 609:                                              ; preds = %607, %604
@@ -27375,19 +27375,19 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %620 = load i64, ptr %55, align 8, !tbaa !158
   %621 = zext i64 %620 to i128
   %622 = or i128 %619, %621
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %60) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %61) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %60) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %61) #28
   %623 = icmp slt i128 %619, 0
   br i1 %623, label %631, label %624
 
 624:                                              ; preds = %616
-  %625 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %576, i128 noundef %593, i128 noundef 170141183460469231731687303715884105727, ptr noundef %60) #28
+  %625 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %576, i128 noundef %593, i128 noundef 170141183460469231731687303715884105727, ptr noundef %60) #29
   %626 = icmp eq i32 %625, 0
   br i1 %626, label %631, label %627
 
 627:                                              ; preds = %624
   %628 = load i128, ptr %60, align 16, !tbaa !156
-  %629 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %628, i128 noundef %610, i128 noundef 170141183460469231731687303715884105727, ptr noundef %61) #28
+  %629 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %628, i128 noundef %610, i128 noundef 170141183460469231731687303715884105727, ptr noundef %61) #29
   %630 = icmp eq i32 %629, 0
   br i1 %630, label %631, label %632
 
@@ -27416,13 +27416,13 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %643 = phi i64 [ %641, %632 ], [ 0, %631 ]
   %644 = phi i32 [ 0, %632 ], [ 1, %631 ]
   store i64 %643, ptr %3, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %61) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %60) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %61) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %60) #28
   br label %645
 
 645:                                              ; preds = %615, %642, %558
   %646 = phi i32 [ 0, %558 ], [ 1, %615 ], [ %644, %642 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %55) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %55) #28
   br label %891
 
 647:                                              ; preds = %298
@@ -27459,7 +27459,7 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br label %891
 
 662:                                              ; preds = %659
-  %663 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %72, i128 noundef %84) #28
+  %663 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %72, i128 noundef %84) #29
   %664 = icmp ugt i128 %663, 1
   br i1 %664, label %665, label %682
 
@@ -27468,16 +27468,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %666, label %667, label %671
 
 667:                                              ; preds = %665
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #28
   store i128 %72, ptr %19, align 16, !tbaa !156
   %668 = trunc i128 %663 to i64
-  %669 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %19, i64 noundef %668) #28
+  %669 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %19, i64 noundef %668) #29
   %670 = load i128, ptr %19, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #28
   br label %682
 
 671:                                              ; preds = %665
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #28
   store i64 %70, ptr %20, align 8, !tbaa !158, !alias.scope !362
   %672 = getelementptr inbounds i8, ptr %20, i64 8
   store i64 %67, ptr %672, align 8, !tbaa !158, !alias.scope !362
@@ -27485,8 +27485,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %673, align 8, !tbaa !158, !alias.scope !362
   %674 = getelementptr inbounds i8, ptr %20, i64 24
   store i64 0, ptr %674, align 8, !tbaa !158, !alias.scope !362
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %21) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %21, ptr noundef %20, i128 noundef %663) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %21) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %21, ptr noundef %20, i128 noundef %663) #29
   %675 = getelementptr inbounds i8, ptr %21, i64 8
   %676 = load i64, ptr %675, align 8, !tbaa !158
   %677 = zext i64 %676 to i128
@@ -27494,8 +27494,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %679 = load i64, ptr %21, align 8, !tbaa !158
   %680 = zext i64 %679 to i128
   %681 = or i128 %678, %680
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %21) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %21) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #28
   br label %682
 
 682:                                              ; preds = %671, %667, %662
@@ -27507,16 +27507,16 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %685, label %686, label %690
 
 686:                                              ; preds = %684
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
   store i128 %84, ptr %16, align 16, !tbaa !156
   %687 = trunc i128 %663 to i64
-  %688 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %16, i64 noundef %687) #28
+  %688 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %16, i64 noundef %687) #29
   %689 = load i128, ptr %16, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
   br label %701
 
 690:                                              ; preds = %684
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #28
   store i64 %82, ptr %17, align 8, !tbaa !158, !alias.scope !365
   %691 = getelementptr inbounds i8, ptr %17, i64 8
   store i64 %79, ptr %691, align 8, !tbaa !158, !alias.scope !365
@@ -27524,8 +27524,8 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   store i64 0, ptr %692, align 8, !tbaa !158, !alias.scope !365
   %693 = getelementptr inbounds i8, ptr %17, i64 24
   store i64 0, ptr %693, align 8, !tbaa !158, !alias.scope !365
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %18, ptr noundef %17, i128 noundef %663) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %18, ptr noundef %17, i128 noundef %663) #29
   %694 = getelementptr inbounds i8, ptr %18, i64 8
   %695 = load i64, ptr %694, align 8, !tbaa !158
   %696 = zext i64 %695 to i128
@@ -27533,13 +27533,13 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %698 = load i64, ptr %18, align 8, !tbaa !158
   %699 = zext i64 %698 to i128
   %700 = or i128 %697, %699
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #28
   br label %701
 
 701:                                              ; preds = %690, %686, %682
   %702 = phi i128 [ %84, %682 ], [ %700, %690 ], [ %689, %686 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %62) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %62) #28
   %703 = lshr i128 %104, 64
   %704 = lshr i128 %702, 64
   %705 = and i128 %104, 18446744073709551615
@@ -27574,7 +27574,7 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %731 = trunc i128 %730 to i64
   %732 = getelementptr inbounds i8, ptr %62, i64 24
   store i64 %731, ptr %732, align 8, !tbaa !158, !alias.scope !368
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %63) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %63) #28
   %733 = lshr i128 %107, 64
   %734 = lshr i128 %683, 64
   %735 = and i128 %107, 18446744073709551615
@@ -27609,7 +27609,7 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %761 = trunc i128 %760 to i64
   %762 = getelementptr inbounds i8, ptr %63, i64 24
   store i64 %761, ptr %762, align 8, !tbaa !158, !alias.scope !371
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %64) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %64) #28
   %763 = icmp eq i32 %650, %99
   br i1 %763, label %764, label %785
 
@@ -27728,11 +27728,11 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   br i1 %664, label %844, label %856
 
 844:                                              ; preds = %843
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %14, ptr noundef nonnull readonly align 8 dereferenceable(32) %64, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %15, ptr noundef %14, i128 noundef %663) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %15, ptr noundef %14, i128 noundef %663) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
   %845 = getelementptr inbounds i8, ptr %14, i64 8
   %846 = load i64, ptr %845, align 8, !tbaa !158
   %847 = zext i64 %846 to i128
@@ -27740,17 +27740,17 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %849 = load i64, ptr %14, align 8, !tbaa !158
   %850 = zext i64 %849 to i128
   %851 = or i128 %848, %850
-  %852 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %851, i128 noundef %663) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
+  %852 = tail call fastcc i128 @tz_rat_gcd128(i128 noundef %851, i128 noundef %663) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
   %853 = icmp ugt i128 %852, 1
   br i1 %853, label %854, label %856
 
 854:                                              ; preds = %844
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %65) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %65, ptr noundef %64, i128 noundef %852) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %65) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %65, ptr noundef %64, i128 noundef %852) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 8 dereferenceable(32) %64, ptr noundef nonnull align 8 dereferenceable(32) %65, i64 32, i1 false), !tbaa.struct !255
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %65) #27
-  %855 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %84, i128 noundef %852, ptr noundef null) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %65) #28
+  %855 = tail call fastcc i128 @tz_rat_divmod128(i128 noundef %84, i128 noundef %852, ptr noundef null) #29
   br label %856
 
 856:                                              ; preds = %844, %854, %843
@@ -27775,12 +27775,12 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %867 = load i64, ptr %64, align 8, !tbaa !158
   %868 = zext i64 %867 to i128
   %869 = or i128 %866, %868
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %66) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %66) #28
   %870 = icmp slt i128 %866, 0
   br i1 %870, label %874, label %871
 
 871:                                              ; preds = %863
-  %872 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %683, i128 noundef %857, i128 noundef 170141183460469231731687303715884105727, ptr noundef %66) #28
+  %872 = call fastcc i32 @tz_rat_mul128_fits(i128 noundef %683, i128 noundef %857, i128 noundef 170141183460469231731687303715884105727, ptr noundef %66) #29
   %873 = icmp eq i32 %872, 0
   br i1 %873, label %874, label %875
 
@@ -27810,26 +27810,26 @@ define weak hidden i32 @tz_rat128_op(ptr noundef writeonly %0, ptr noundef write
   %887 = phi i64 [ %885, %875 ], [ 0, %874 ]
   %888 = phi i32 [ 0, %875 ], [ 1, %874 ]
   store i64 %887, ptr %3, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %66) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %66) #28
   br label %889
 
 889:                                              ; preds = %886, %862, %842
   %890 = phi i32 [ 1, %862 ], [ %888, %886 ], [ 0, %842 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %64) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %63) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %62) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %64) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %63) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %62) #28
   br label %891
 
 891:                                              ; preds = %116, %293, %301, %645, %652, %661, %889, %90
   %892 = phi i32 [ 3, %90 ], [ %297, %293 ], [ 0, %116 ], [ %646, %645 ], [ 0, %301 ], [ %890, %889 ], [ 0, %661 ], [ 0, %652 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %54) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %53) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %52) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %51) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %50) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %49) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %48) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %47) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %54) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %53) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %52) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %51) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %50) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %49) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %48) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %47) #28
   ret i32 %892
 }
 
@@ -27939,7 +27939,7 @@ define weak hidden i32 @tz_rat128_cmp(i64 noundef %0, i64 noundef %1, i64 nounde
   %43 = zext i64 %2 to i128
   %44 = zext i64 %7 to i128
   %45 = zext i64 %6 to i128
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %46 = lshr i128 %38, 64
   %47 = and i128 %38, 18446744073709551615
   %48 = mul nuw i128 %47, %45
@@ -27972,7 +27972,7 @@ define weak hidden i32 @tz_rat128_cmp(i64 noundef %0, i64 noundef %1, i64 nounde
   %72 = trunc i128 %71 to i64
   %73 = getelementptr inbounds i8, ptr %9, i64 24
   store i64 %72, ptr %73, align 8, !tbaa !158, !alias.scope !375
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   %74 = lshr i128 %41, 64
   %75 = and i128 %41, 18446744073709551615
   %76 = mul nuw i128 %75, %43
@@ -28031,8 +28031,8 @@ define weak hidden i32 @tz_rat128_cmp(i64 noundef %0, i64 noundef %1, i64 nounde
   %117 = phi i32 [ %115, %113 ], [ 0, %102 ]
   %118 = sub nsw i32 0, %117
   %119 = select i1 %33, i32 %117, i32 %118
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %120
 
 120:                                              ; preds = %8, %116, %34, %27, %23
@@ -28048,10 +28048,10 @@ define weak hidden i32 @tz_rat_powi(ptr noundef writeonly %0, ptr noundef writeo
   %14 = alloca i64, align 8
   %15 = icmp eq i32 %8, 128
   %16 = select i1 %15, i128 170141183460469231731687303715884105727, i128 9223372036854775807
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   %17 = icmp eq i32 %8, 64
   br i1 %17, label %18, label %90
 
@@ -28168,7 +28168,7 @@ define weak hidden i32 @tz_rat_powi(ptr noundef writeonly %0, ptr noundef writeo
   br label %91
 
 90:                                               ; preds = %10
-  call void @tz_rat128_canonical(ptr noundef nonnull %11, ptr noundef nonnull %12, ptr noundef nonnull %13, ptr noundef nonnull %14, i64 noundef %4, i64 noundef %5, i64 noundef %6, i64 noundef %7) #28
+  call void @tz_rat128_canonical(ptr noundef nonnull %11, ptr noundef nonnull %12, ptr noundef nonnull %13, ptr noundef nonnull %14, i64 noundef %4, i64 noundef %5, i64 noundef %6, i64 noundef %7) #29
   br label %91
 
 91:                                               ; preds = %90, %86
@@ -28487,10 +28487,10 @@ define weak hidden i32 @tz_rat_powi(ptr noundef writeonly %0, ptr noundef writeo
 
 309:                                              ; preds = %128, %133, %222, %294, %299, %102, %93
   %310 = phi i32 [ 0, %93 ], [ %104, %102 ], [ 1, %128 ], [ 1, %133 ], [ 1, %294 ], [ 1, %222 ], [ 0, %299 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   ret i32 %310
 }
 
@@ -28546,17 +28546,17 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
   br i1 %41, label %42, label %47
 
 42:                                               ; preds = %39
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   store i128 %31, ptr %9, align 16, !tbaa !156
   %43 = trunc i128 %40 to i64
-  %44 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %43) #28
+  %44 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %9, i64 noundef %43) #29
   %45 = zext i64 %44 to i128
   %46 = load i128, ptr %9, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %67
 
 47:                                               ; preds = %39
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   %48 = trunc i128 %31 to i64
   store i64 %48, ptr %10, align 8, !tbaa !158, !alias.scope !382
   %49 = getelementptr inbounds i8, ptr %10, i64 8
@@ -28567,8 +28567,8 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
   store i64 0, ptr %52, align 8, !tbaa !158, !alias.scope !382
   %53 = getelementptr inbounds i8, ptr %10, i64 24
   store i64 0, ptr %53, align 8, !tbaa !158, !alias.scope !382
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %40) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %11, ptr noundef %10, i128 noundef %40) #29
   %54 = load i64, ptr %49, align 8, !tbaa !158
   %55 = zext i64 %54 to i128
   %56 = shl nuw i128 %55, 64
@@ -28582,8 +28582,8 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
   %64 = load i64, ptr %11, align 8, !tbaa !158
   %65 = zext i64 %64 to i128
   %66 = or i128 %63, %65
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %67
 
 67:                                               ; preds = %42, %47
@@ -28608,7 +28608,7 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
   br i1 %76, label %77, label %135
 
 77:                                               ; preds = %74
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   %78 = trunc i128 %68 to i64
   store i64 %78, ptr %12, align 8, !tbaa !158, !alias.scope !385
   %79 = getelementptr inbounds i8, ptr %12, i64 8
@@ -28647,7 +28647,7 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
 
 99:                                               ; preds = %95
   %100 = icmp eq i32 %7, 3
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   %101 = trunc i128 %40 to i64
   store i64 %101, ptr %13, align 8, !tbaa !158, !alias.scope !388
   %102 = getelementptr inbounds i8, ptr %13, i64 8
@@ -28702,8 +28702,8 @@ define weak hidden void @tz_rat_round_unit(ptr noundef writeonly %0, ptr noundef
 132:                                              ; preds = %125, %127, %123
   %133 = phi i1 [ %124, %123 ], [ true, %125 ], [ %131, %127 ]
   %134 = zext i1 %133 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %135
 
 135:                                              ; preds = %71, %132, %74, %72, %67
@@ -28810,7 +28810,7 @@ define weak hidden i32 @tz_rat_approximate(ptr noundef writeonly %0, ptr noundef
 
 56:                                               ; preds = %54, %49
   %57 = phi i128 [ %53, %49 ], [ %55, %54 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !391
   %58 = getelementptr inbounds i8, ptr %12, i64 4
   br label %59
@@ -28829,7 +28829,7 @@ define weak hidden i32 @tz_rat_approximate(ptr noundef writeonly %0, ptr noundef
   br i1 %67, label %68, label %59
 
 68:                                               ; preds = %59
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !394
   %69 = icmp eq i128 %57, 0
   br i1 %69, label %81, label %70
@@ -28852,11 +28852,11 @@ define weak hidden i32 @tz_rat_approximate(ptr noundef writeonly %0, ptr noundef
   br i1 %80, label %81, label %72
 
 81:                                               ; preds = %72, %68
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   store i128 0, ptr %14, align 16, !tbaa !156
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
   store i128 1, ptr %15, align 16, !tbaa !156
-  call fastcc void @tz_rat_approx_big(ptr noundef %14, ptr noundef %15, ptr noundef %12, ptr noundef %13, i128 noundef %32, i128 noundef %26) #28
+  call fastcc void @tz_rat_approx_big(ptr noundef %14, ptr noundef %15, ptr noundef %12, ptr noundef %13, i128 noundef %32, i128 noundef %26) #29
   %82 = load i128, ptr %14, align 16, !tbaa !156
   %83 = sub i128 0, %82
   %84 = select i1 %46, i128 %83, i128 %82
@@ -28873,10 +28873,10 @@ define weak hidden i32 @tz_rat_approximate(ptr noundef writeonly %0, ptr noundef
   %92 = lshr i128 %90, 64
   %93 = trunc i128 %92 to i64
   store i64 %93, ptr %3, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %94
 
 94:                                               ; preds = %43, %81, %30
@@ -28925,7 +28925,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br label %1065
 
 39:                                               ; preds = %6
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !397
   %40 = getelementptr inbounds i8, ptr %13, i64 4
   br label %41
@@ -28944,7 +28944,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %49, label %50, label %41
 
 50:                                               ; preds = %41
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !400)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %14, i8 0, i64 5604, i1 false), !alias.scope !400
   %51 = load i32, ptr %3, align 4, !tbaa !34, !noalias !400
@@ -29083,7 +29083,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
 135:                                              ; preds = %131
   call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15)
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %15, ptr noundef nonnull align 4 dereferenceable(5604) %2, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %16, ptr noundef nonnull align 4 dereferenceable(5604) %3, i64 5604, i1 false), !tbaa.struct !30
   %136 = getelementptr inbounds i8, ptr %11, i64 8
   %137 = getelementptr inbounds i8, ptr %11, i64 16
@@ -29140,10 +29140,10 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %185, label %1061, label %186
 
 186:                                              ; preds = %179
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %17, ptr noundef nonnull align 4 dereferenceable(5604) %15, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %18, ptr noundef %17, ptr noundef %16) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %18) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %18, ptr noundef %17, ptr noundef %16) #29
   %187 = icmp eq i128 %180, 0
   br i1 %187, label %205, label %188
 
@@ -29153,16 +29153,16 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %190, label %191, label %195
 
 191:                                              ; preds = %188
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   store i128 %189, ptr %10, align 16, !tbaa !156
   %192 = trunc i128 %180 to i64
-  %193 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %10, i64 noundef %192) #28
+  %193 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %10, i64 noundef %192) #29
   %194 = load i128, ptr %10, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %205
 
 195:                                              ; preds = %188
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   %196 = trunc i128 %189 to i64
   store i64 %196, ptr %11, align 8, !tbaa !158, !alias.scope !403
   %197 = lshr i128 %189, 64
@@ -29170,16 +29170,16 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   store i64 %198, ptr %136, align 8, !tbaa !158, !alias.scope !403
   store i64 0, ptr %137, align 8, !tbaa !158, !alias.scope !403
   store i64 0, ptr %138, align 8, !tbaa !158, !alias.scope !403
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %12, ptr noundef %11, i128 noundef %180) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %12, ptr noundef %11, i128 noundef %180) #29
   %199 = load i64, ptr %139, align 8, !tbaa !158
   %200 = zext i64 %199 to i128
   %201 = shl nuw i128 %200, 64
   %202 = load i64, ptr %12, align 8, !tbaa !158
   %203 = zext i64 %202 to i128
   %204 = or i128 %201, %203
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %205
 
 205:                                              ; preds = %195, %191, %186
@@ -29193,16 +29193,16 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %210, label %211, label %215
 
 211:                                              ; preds = %208
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
   store i128 %209, ptr %7, align 16, !tbaa !156
   %212 = trunc i128 %181 to i64
-  %213 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %7, i64 noundef %212) #28
+  %213 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %7, i64 noundef %212) #29
   %214 = load i128, ptr %7, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   br label %225
 
 215:                                              ; preds = %208
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   %216 = trunc i128 %209 to i64
   store i64 %216, ptr %8, align 8, !tbaa !158, !alias.scope !406
   %217 = lshr i128 %209, 64
@@ -29210,22 +29210,22 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   store i64 %218, ptr %140, align 8, !tbaa !158, !alias.scope !406
   store i64 0, ptr %141, align 8, !tbaa !158, !alias.scope !406
   store i64 0, ptr %142, align 8, !tbaa !158, !alias.scope !406
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %9, ptr noundef %8, i128 noundef %181) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %9, ptr noundef %8, i128 noundef %181) #29
   %219 = load i64, ptr %143, align 8, !tbaa !158
   %220 = zext i64 %219 to i128
   %221 = shl nuw i128 %220, 64
   %222 = load i64, ptr %9, align 8, !tbaa !158
   %223 = zext i64 %222 to i128
   %224 = or i128 %221, %223
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %225
 
 225:                                              ; preds = %215, %211, %205
   %226 = phi i128 [ %4, %205 ], [ %224, %215 ], [ %214, %211 ]
   %227 = tail call i128 @llvm.umin.i128(i128 %206, i128 %226)
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %19) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %19, i8 0, i64 5604, i1 false), !alias.scope !409
   %228 = icmp eq i128 %227, 0
   br i1 %228, label %238, label %229
@@ -29297,7 +29297,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %187, label %269, label %457
 
 269:                                              ; preds = %264
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %20) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %20, i8 0, i64 5604, i1 false), !alias.scope !412
   %270 = icmp eq i128 %268, 0
   br i1 %270, label %280, label %271
@@ -29316,7 +29316,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %279, label %280, label %271
 
 280:                                              ; preds = %271, %269
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %21) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %21) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %21, i8 0, i64 5604, i1 false), !alias.scope !415
   %281 = icmp eq i128 %266, 0
   br i1 %281, label %291, label %282
@@ -29335,7 +29335,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %290, label %291, label %282
 
 291:                                              ; preds = %282, %280
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %22) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %22) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !418)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %22, i8 0, i64 5604, i1 false), !alias.scope !418
   %292 = load i32, ptr %2, align 4, !tbaa !34, !noalias !418
@@ -29471,7 +29471,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br label %375
 
 375:                                              ; preds = %354, %349, %358, %372
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %23) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %23) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !421)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %23, i8 0, i64 5604, i1 false), !alias.scope !421
   %376 = load i32, ptr %3, align 4, !tbaa !34, !noalias !421
@@ -29600,14 +29600,14 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   %456 = select i1 %454, i128 1, i128 %268
   store i128 %455, ptr %0, align 16, !tbaa !156
   store i128 %456, ptr %1, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %23) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %22) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %21) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %23) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %22) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %21) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %20) #28
   br label %1056
 
 457:                                              ; preds = %264
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %24) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %24) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %24, i8 0, i64 5604, i1 false), !alias.scope !424
   br i1 %207, label %467, label %458
 
@@ -29625,7 +29625,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %466, label %467, label %458
 
 467:                                              ; preds = %458, %457
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %25) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %25) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %25, i8 0, i64 5604, i1 false), !alias.scope !427
   br label %468
 
@@ -29643,7 +29643,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %476, label %477, label %468
 
 477:                                              ; preds = %468
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %26) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %26) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %26, i8 0, i64 5604, i1 false), !alias.scope !430
   %478 = icmp eq i128 %266, 0
   br i1 %478, label %488, label %479
@@ -29662,7 +29662,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %487, label %488, label %479
 
 488:                                              ; preds = %479, %477
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %27) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %27) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %27, i8 0, i64 5604, i1 false), !alias.scope !433
   %489 = icmp eq i128 %268, 0
   br i1 %489, label %499, label %490
@@ -29681,7 +29681,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %498, label %499, label %490
 
 499:                                              ; preds = %490, %488
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %28) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %28) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !436)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %28, i8 0, i64 5604, i1 false), !alias.scope !436
   %500 = load i32, ptr %2, align 4, !tbaa !34, !noalias !436
@@ -29773,7 +29773,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %556, label %534, label %541
 
 557:                                              ; preds = %525, %530, %520
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %29) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %29) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !439)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %29, i8 0, i64 5604, i1 false), !alias.scope !439
   %558 = load i32, ptr %3, align 4, !tbaa !34, !noalias !439
@@ -29865,7 +29865,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %614, label %592, label %599
 
 615:                                              ; preds = %583, %588, %578
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %30) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %30) #28
   %616 = load i32, ptr %28, align 4, !tbaa !34
   %617 = load i32, ptr %29, align 4, !tbaa !34
   %618 = icmp eq i32 %616, %617
@@ -29995,7 +29995,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %698, label %666, label %679
 
 699:                                              ; preds = %670, %675, %666
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %31) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %31) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !442)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %31, i8 0, i64 5604, i1 false), !alias.scope !442
   %700 = load i32, ptr %27, align 4, !tbaa !34, !noalias !442
@@ -30085,7 +30085,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %754, label %732, label %739
 
 755:                                              ; preds = %723, %728, %718
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %32) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %32) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !445)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %32, i8 0, i64 5604, i1 false), !alias.scope !445
   %756 = load i32, ptr %26, align 4, !tbaa !34, !noalias !445
@@ -30175,7 +30175,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %810, label %788, label %795
 
 811:                                              ; preds = %779, %784, %774
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %33) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %33) #28
   %812 = load i32, ptr %31, align 4, !tbaa !34
   %813 = load i32, ptr %32, align 4, !tbaa !34
   %814 = icmp eq i32 %812, %813
@@ -30305,7 +30305,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %894, label %862, label %875
 
 895:                                              ; preds = %866, %871, %862
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %34) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %34) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !448)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %34, i8 0, i64 5604, i1 false), !alias.scope !448
   %896 = load i32, ptr %30, align 4, !tbaa !34, !noalias !448
@@ -30396,7 +30396,7 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br i1 %951, label %929, label %936
 
 952:                                              ; preds = %920, %925, %915
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %35) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %35) #28
   tail call void @llvm.experimental.noalias.scope.decl(metadata !451)
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %35, i8 0, i64 5604, i1 false), !alias.scope !451
   %953 = load i32, ptr %33, align 4, !tbaa !34, !noalias !451
@@ -30524,18 +30524,18 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   %1032 = select i1 %1030, i128 %180, i128 %268
   store i128 %1031, ptr %0, align 16, !tbaa !156
   store i128 %1032, ptr %1, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %35) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %34) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %33) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %32) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %31) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %30) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %29) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %28) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %27) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %26) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %25) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %24) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %35) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %34) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %33) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %32) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %31) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %30) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %29) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %28) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %27) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %26) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %25) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %24) #28
   br label %1056
 
 1033:                                             ; preds = %258
@@ -30581,9 +30581,9 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   %1058 = phi i128 [ %181, %261 ], [ %1053, %1050 ], [ %181, %1029 ], [ %181, %453 ]
   %1059 = phi i128 [ %182, %261 ], [ %180, %1050 ], [ %182, %1029 ], [ %182, %453 ]
   %1060 = phi i128 [ %183, %261 ], [ %181, %1050 ], [ %183, %1029 ], [ %183, %453 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %19) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %18) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #28
   br i1 %259, label %179, label %1063
 
 1061:                                             ; preds = %179
@@ -30593,13 +30593,13 @@ define internal fastcc void @tz_rat_approx_big(ptr noundef nonnull writeonly %0,
   br label %1063
 
 1063:                                             ; preds = %1056, %1061
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
   call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15)
   br label %1064
 
 1064:                                             ; preds = %1063, %134
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   br label %1065
 
 1065:                                             ; preds = %1064, %38
@@ -30616,11 +30616,11 @@ define weak hidden void @tz_rat128_to_rat64(ptr noundef writeonly %0, ptr nounde
   %12 = alloca %struct.tzrt_big, align 4
   %13 = alloca i128, align 16
   %14 = alloca i128, align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
-  call void @tz_rat128_canonical(ptr noundef nonnull %7, ptr noundef nonnull %8, ptr noundef nonnull %9, ptr noundef nonnull %10, i64 noundef %2, i64 noundef %3, i64 noundef %4, i64 noundef %5) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
+  call void @tz_rat128_canonical(ptr noundef nonnull %7, ptr noundef nonnull %8, ptr noundef nonnull %9, ptr noundef nonnull %10, i64 noundef %2, i64 noundef %3, i64 noundef %4, i64 noundef %5) #29
   %15 = load i64, ptr %8, align 8, !tbaa !158
   %16 = zext i64 %15 to i128
   %17 = shl nuw i128 %16, 64
@@ -30659,7 +30659,7 @@ define weak hidden void @tz_rat128_to_rat64(ptr noundef writeonly %0, ptr nounde
   br label %71
 
 40:                                               ; preds = %23
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !455
   %41 = getelementptr inbounds i8, ptr %11, i64 4
   br label %42
@@ -30678,7 +30678,7 @@ define weak hidden void @tz_rat128_to_rat64(ptr noundef writeonly %0, ptr nounde
   br i1 %50, label %51, label %42
 
 51:                                               ; preds = %42
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !458
   %52 = icmp eq i128 %32, 0
   br i1 %52, label %64, label %53
@@ -30701,11 +30701,11 @@ define weak hidden void @tz_rat128_to_rat64(ptr noundef writeonly %0, ptr nounde
   br i1 %63, label %64, label %55
 
 64:                                               ; preds = %55, %51
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   store i128 0, ptr %13, align 16, !tbaa !156
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   store i128 1, ptr %14, align 16, !tbaa !156
-  call fastcc void @tz_rat_approx_big(ptr noundef %13, ptr noundef %14, ptr noundef %11, ptr noundef %12, i128 noundef 9223372036854775807, i128 noundef 9223372036854775807) #28
+  call fastcc void @tz_rat_approx_big(ptr noundef %13, ptr noundef %14, ptr noundef %11, ptr noundef %12, i128 noundef 9223372036854775807, i128 noundef 9223372036854775807) #29
   %65 = load i128, ptr %13, align 16, !tbaa !156
   %66 = trunc i128 %65 to i64
   %67 = sub i64 0, %66
@@ -30714,17 +30714,17 @@ define weak hidden void @tz_rat128_to_rat64(ptr noundef writeonly %0, ptr nounde
   %69 = load i128, ptr %14, align 16, !tbaa !156
   %70 = trunc i128 %69 to i64
   store i64 %70, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %71
 
 71:                                               ; preds = %36, %64, %22
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret void
 }
 
@@ -30736,7 +30736,7 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
   %11 = alloca i128, align 16
   %12 = alloca %struct.tzrt_big, align 4
   %13 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   switch i32 %5, label %77 [
     i32 0, label %14
     i32 1, label %23
@@ -30913,8 +30913,8 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
 
 90:                                               ; preds = %14, %23, %32, %41, %50, %59, %68, %77
   %91 = phi i32 [ 2, %14 ], [ 2, %23 ], [ 2, %32 ], [ 2, %41 ], [ 10, %50 ], [ 10, %59 ], [ 10, %68 ], [ 2, %77 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %9, ptr noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %8) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %9, ptr noundef %4, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %8) #29
   %92 = getelementptr inbounds i8, ptr %9, i64 5612
   %93 = load i32, ptr %92, align 4, !tbaa !24
   %94 = icmp eq i32 %93, 2
@@ -30937,9 +30937,9 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
 101:                                              ; preds = %95
   %102 = icmp eq i32 %6, 128
   %103 = select i1 %102, i128 170141183460469231731687303715884105727, i128 9223372036854775807
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   store i128 0, ptr %10, align 16, !tbaa !156
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   store i128 1, ptr %11, align 16, !tbaa !156
   %104 = icmp eq i32 %93, 1
   br i1 %104, label %105, label %106
@@ -30950,8 +30950,8 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
   br label %116
 
 106:                                              ; preds = %101
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, ptr noundef nonnull readonly align 4 dereferenceable(5604) %9, i64 5604, i1 false), !tbaa.struct !30
   store i32 1, ptr %13, align 4, !tbaa !4
   %107 = getelementptr inbounds i8, ptr %13, i64 4
@@ -30964,18 +30964,18 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
   br i1 %111, label %112, label %113
 
 112:                                              ; preds = %106
-  call fastcc void @power(ptr noundef nonnull %12, i32 noundef %91, i32 noundef %110) #28
+  call fastcc void @power(ptr noundef nonnull %12, i32 noundef %91, i32 noundef %110) #29
   br label %115
 
 113:                                              ; preds = %106
   %114 = sub nsw i32 0, %110
-  call fastcc void @power(ptr noundef nonnull %13, i32 noundef %91, i32 noundef %114) #28
+  call fastcc void @power(ptr noundef nonnull %13, i32 noundef %91, i32 noundef %114) #29
   br label %115
 
 115:                                              ; preds = %112, %113
-  call fastcc void @tz_rat_approx_big(ptr noundef %10, ptr noundef %11, ptr noundef %12, ptr noundef %13, i128 noundef %103, i128 noundef %103) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call fastcc void @tz_rat_approx_big(ptr noundef %10, ptr noundef %11, ptr noundef %12, ptr noundef %13, i128 noundef %103, i128 noundef %103) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %116
 
 116:                                              ; preds = %115, %105
@@ -31000,13 +31000,13 @@ define weak hidden void @tz_rat_from_numeric(ptr noundef writeonly %0, ptr nound
   %132 = lshr i128 %130, 64
   %133 = trunc i128 %132 to i64
   store i64 %133, ptr %3, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %134
 
 134:                                              ; preds = %116, %100
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   ret void
 }
 
@@ -31018,7 +31018,7 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   %11 = alloca %struct.tzrt_format, align 8
   %12 = alloca %struct.tzrt_big, align 4
   %13 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   switch i32 %6, label %77 [
     i32 0, label %14
     i32 1, label %23
@@ -31299,16 +31299,16 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %148, label %149, label %153
 
 149:                                              ; preds = %147
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
   store i128 %109, ptr %8, align 16, !tbaa !156
   %150 = trunc i128 %118 to i64
-  %151 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %8, i64 noundef %150) #28
+  %151 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %8, i64 noundef %150) #29
   %152 = load i128, ptr %8, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %167
 
 153:                                              ; preds = %147
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %154 = trunc i128 %109 to i64
   store i64 %154, ptr %9, align 8, !tbaa !158, !alias.scope !467
   %155 = getelementptr inbounds i8, ptr %9, i64 8
@@ -31319,8 +31319,8 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   store i64 0, ptr %158, align 8, !tbaa !158, !alias.scope !467
   %159 = getelementptr inbounds i8, ptr %9, i64 24
   store i64 0, ptr %159, align 8, !tbaa !158, !alias.scope !467
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
-  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %10, ptr noundef %9, i128 noundef %118) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
+  call fastcc void @tz_fix_u256_div128(ptr sret(%struct.tz_fix_u256) align 8 %10, ptr noundef %9, i128 noundef %118) #29
   %160 = getelementptr inbounds i8, ptr %10, i64 8
   %161 = load i64, ptr %160, align 8, !tbaa !158
   %162 = zext i64 %161 to i128
@@ -31328,8 +31328,8 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   %164 = load i64, ptr %10, align 8, !tbaa !158
   %165 = zext i64 %164 to i128
   %166 = or i128 %163, %165
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   br label %167
 
 167:                                              ; preds = %149, %153
@@ -31387,7 +31387,7 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %192, label %243, label %185
 
 193:                                              ; preds = %117
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !470
   %194 = icmp eq i128 %109, 0
   br i1 %194, label %206, label %195
@@ -31410,7 +31410,7 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %205, label %206, label %197
 
 206:                                              ; preds = %197, %193
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !473
   %207 = icmp eq i128 %118, 0
   br i1 %207, label %219, label %208
@@ -31433,7 +31433,7 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %218, label %219, label %210
 
 219:                                              ; preds = %210, %206
-  %220 = call fastcc i128 @pack(ptr noundef %12, ptr noundef %13, i32 noundef 0, i32 noundef %106, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %11) #28
+  %220 = call fastcc i128 @pack(ptr noundef %12, ptr noundef %13, i32 noundef 0, i32 noundef %106, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %11) #29
   %221 = tail call i32 @llvm.cttz.i32(i32 %93, i1 true)
   switch i32 %221, label %231 [
     i32 3, label %222
@@ -31484,12 +31484,12 @@ define weak hidden void @tz_rat_to_numeric(ptr noundef writeonly %0, i64 noundef
   br i1 %241, label %242, label %234
 
 242:                                              ; preds = %234, %222, %224, %226, %228, %230
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %243
 
 243:                                              ; preds = %185, %142, %181, %179, %177, %175, %173, %138, %137, %136, %135, %134, %242
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   ret void
 }
 
@@ -31530,7 +31530,7 @@ define weak hidden void @tz_rat_from_fix(ptr noundef writeonly %0, ptr noundef w
   %28 = icmp slt i64 %27, 0
   %29 = sub i128 0, %23
   %30 = select i1 %28, i128 %29, i128 %23
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !476
   %31 = getelementptr inbounds i8, ptr %10, i64 4
   br label %32
@@ -31551,7 +31551,7 @@ define weak hidden void @tz_rat_from_fix(ptr noundef writeonly %0, ptr noundef w
 41:                                               ; preds = %32
   %42 = icmp eq i32 %8, 128
   %43 = select i1 %42, i128 170141183460469231731687303715884105727, i128 9223372036854775807
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !479
   %44 = getelementptr inbounds i8, ptr %11, i64 4
   store i32 1, ptr %11, align 4, !tbaa !34, !alias.scope !479
@@ -31669,11 +31669,11 @@ define weak hidden void @tz_rat_from_fix(ptr noundef writeonly %0, ptr noundef w
   br i1 %112, label %81, label %113
 
 113:                                              ; preds = %111, %46
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   store i128 0, ptr %12, align 16, !tbaa !156
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   store i128 1, ptr %13, align 16, !tbaa !156
-  call fastcc void @tz_rat_approx_big(ptr noundef %12, ptr noundef %13, ptr noundef %10, ptr noundef %11, i128 noundef %43, i128 noundef %43) #28
+  call fastcc void @tz_rat_approx_big(ptr noundef %12, ptr noundef %13, ptr noundef %10, ptr noundef %11, i128 noundef %43, i128 noundef %43) #29
   %114 = load i128, ptr %12, align 16, !tbaa !156
   %115 = sub i128 0, %114
   %116 = select i1 %28, i128 %115, i128 %114
@@ -31690,10 +31690,10 @@ define weak hidden void @tz_rat_from_fix(ptr noundef writeonly %0, ptr noundef w
   %124 = lshr i128 %122, 64
   %125 = trunc i128 %124 to i64
   store i64 %125, ptr %3, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %126
 
 126:                                              ; preds = %113, %25
@@ -31750,7 +31750,7 @@ define weak hidden void @tz_rat_to_fix(ptr noundef writeonly %0, ptr noundef wri
 
 38:                                               ; preds = %36, %31
   %39 = phi i128 [ %35, %31 ], [ %37, %36 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !482
   %40 = getelementptr inbounds i8, ptr %10, i64 4
   br label %41
@@ -31773,7 +31773,7 @@ define weak hidden void @tz_rat_to_fix(ptr noundef writeonly %0, ptr noundef wri
   %52 = select i1 %51, i128 -170141183460469231731687303715884105728, i128 9223372036854775808
   %53 = sext i1 %28 to i128
   %54 = add i128 %52, %53
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !485
   %55 = icmp eq i128 %39, 0
   br i1 %55, label %67, label %56
@@ -31796,9 +31796,9 @@ define weak hidden void @tz_rat_to_fix(ptr noundef writeonly %0, ptr noundef wri
   br i1 %66, label %67, label %58
 
 67:                                               ; preds = %58, %50
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %12, ptr noundef %10, ptr noundef %11, i32 noundef %8) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %12, ptr noundef %10, ptr noundef %11, i32 noundef %8) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !488
   %68 = getelementptr inbounds i8, ptr %13, i64 4
   br label %69
@@ -31903,10 +31903,10 @@ define weak hidden void @tz_rat_to_fix(ptr noundef writeonly %0, ptr noundef wri
   %133 = phi i64 [ %130, %123 ], [ 0, %120 ]
   store i64 %132, ptr %0, align 8, !tbaa !158
   store i64 %133, ptr %1, align 8, !tbaa !158
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %134
 
 134:                                              ; preds = %131, %25
@@ -31919,10 +31919,10 @@ define weak hidden i32 @tz_rat_format(ptr noundef writeonly %0, i64 noundef %1, 
   %8 = alloca i64, align 8
   %9 = alloca i64, align 8
   %10 = alloca i64, align 8
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   %11 = icmp eq i32 %5, 64
   br i1 %11, label %12, label %84
 
@@ -32039,7 +32039,7 @@ define weak hidden i32 @tz_rat_format(ptr noundef writeonly %0, i64 noundef %1, 
   br label %85
 
 84:                                               ; preds = %6
-  call void @tz_rat128_canonical(ptr noundef nonnull %7, ptr noundef nonnull %8, ptr noundef nonnull %9, ptr noundef nonnull %10, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #28
+  call void @tz_rat128_canonical(ptr noundef nonnull %7, ptr noundef nonnull %8, ptr noundef nonnull %9, ptr noundef nonnull %10, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #29
   br label %85
 
 85:                                               ; preds = %84, %80
@@ -32076,7 +32076,7 @@ define weak hidden i32 @tz_rat_format(ptr noundef writeonly %0, i64 noundef %1, 
   %106 = phi i32 [ 1, %104 ], [ 0, %94 ]
   %107 = zext i32 %106 to i64
   %108 = getelementptr inbounds i8, ptr %0, i64 %107
-  %109 = tail call fastcc i32 @tz_rat_write_u128(ptr noundef %108, i128 noundef %97) #28
+  %109 = tail call fastcc i32 @tz_rat_write_u128(ptr noundef %108, i128 noundef %97) #29
   %110 = add nsw i32 %109, %106
   %111 = icmp eq i128 %103, 1
   br i1 %111, label %120, label %112
@@ -32088,16 +32088,16 @@ define weak hidden i32 @tz_rat_format(ptr noundef writeonly %0, i64 noundef %1, 
   store i8 47, ptr %115, align 1, !tbaa !26
   %116 = sext i32 %113 to i64
   %117 = getelementptr inbounds i8, ptr %0, i64 %116
-  %118 = tail call fastcc i32 @tz_rat_write_u128(ptr noundef %117, i128 noundef %103) #28
+  %118 = tail call fastcc i32 @tz_rat_write_u128(ptr noundef %117, i128 noundef %103) #29
   %119 = add nsw i32 %118, %113
   br label %120
 
 120:                                              ; preds = %105, %112, %93
   %121 = phi i32 [ 1, %93 ], [ %119, %112 ], [ %110, %105 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
   ret i32 %121
 }
 
@@ -32105,7 +32105,7 @@ define weak hidden i32 @tz_rat_format(ptr noundef writeonly %0, i64 noundef %1, 
 define internal fastcc i32 @tz_rat_write_u128(ptr noundef writeonly %0, i128 noundef %1) unnamed_addr #4 {
   %3 = alloca [4 x i32], align 16
   %4 = alloca [48 x i8], align 16
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   %5 = icmp ult i128 %1, 18446744073709551616
   %6 = trunc i128 %1 to i64
   br i1 %5, label %64, label %7
@@ -32129,7 +32129,7 @@ define internal fastcc i32 @tz_rat_write_u128(ptr noundef writeonly %0, i128 nou
   %21 = phi i32 [ %13, %7 ], [ %45, %37 ]
   %22 = phi i32 [ %15, %7 ], [ %41, %37 ]
   %23 = phi i32 [ %17, %7 ], [ %38, %37 ]
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i32 %20, ptr %3, align 16, !tbaa !4
   store i32 %21, ptr %8, align 4, !tbaa !4
   store i32 %22, ptr %9, align 8, !tbaa !4
@@ -32163,7 +32163,7 @@ define internal fastcc i32 @tz_rat_write_u128(ptr noundef writeonly %0, i128 nou
   %45 = load i32, ptr %8, align 4, !tbaa !4
   %46 = load i32, ptr %3, align 16, !tbaa !4
   %47 = trunc i64 %34 to i32
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   %48 = urem i32 %47, 10
   %49 = trunc i32 %48 to i8
   %50 = or i8 %49, 48
@@ -32281,7 +32281,7 @@ define internal fastcc i32 @tz_rat_write_u128(ptr noundef writeonly %0, i128 nou
   br label %132
 
 131:                                              ; preds = %132, %124
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
   ret i32 %125
 
 132:                                              ; preds = %127, %132
@@ -32310,10 +32310,10 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %18 = and i32 %6, 1
   %19 = lshr i32 %6, 4
   %20 = and i32 %19, 15
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   %21 = icmp eq i32 %5, 64
   br i1 %21, label %22, label %94
 
@@ -32430,7 +32430,7 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   br label %95
 
 94:                                               ; preds = %8
-  call void @tz_rat128_canonical(ptr noundef nonnull %9, ptr noundef nonnull %10, ptr noundef nonnull %11, ptr noundef nonnull %12, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #28
+  call void @tz_rat128_canonical(ptr noundef nonnull %9, ptr noundef nonnull %10, ptr noundef nonnull %11, ptr noundef nonnull %12, i64 noundef %1, i64 noundef %2, i64 noundef %3, i64 noundef %4) #29
   br label %95
 
 95:                                               ; preds = %94, %90
@@ -32460,7 +32460,7 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %112 = getelementptr inbounds i8, ptr %0, i64 %111
   %113 = load i64, ptr %11, align 8, !tbaa !158
   %114 = load i64, ptr %12, align 8, !tbaa !158
-  %115 = tail call i32 @tz_rat_format(ptr noundef %112, i64 noundef %99, i64 noundef %96, i64 noundef %113, i64 noundef %114, i32 noundef %5) #28
+  %115 = tail call i32 @tz_rat_format(ptr noundef %112, i64 noundef %99, i64 noundef %96, i64 noundef %113, i64 noundef %114, i32 noundef %5) #29
   %116 = add nsw i32 %115, %110
   br label %608
 
@@ -32542,7 +32542,7 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %162 = select i1 %161, i128 %160, i128 %101
   %163 = load i64, ptr %12, align 8, !tbaa !158
   %164 = load i64, ptr %11, align 8, !tbaa !158
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !495
   %165 = getelementptr inbounds i8, ptr %13, i64 4
   br label %166
@@ -32565,7 +32565,7 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %177 = shl nuw i128 %176, 64
   %178 = zext i64 %164 to i128
   %179 = or i128 %177, %178
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %14) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %14, i8 0, i64 5604, i1 false), !alias.scope !498
   %180 = icmp eq i128 %179, 0
   br i1 %180, label %192, label %181
@@ -32594,8 +32594,8 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
 194:                                              ; preds = %192
   %195 = zext i32 %124 to i64
   %196 = getelementptr inbounds i8, ptr %0, i64 %195
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #27
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %15, ptr noundef %13, ptr noundef %14, i32 noundef %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %15) #28
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %15, ptr noundef %13, ptr noundef %14, i32 noundef %7) #29
   br label %197
 
 197:                                              ; preds = %240, %194
@@ -32808,16 +32808,16 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
 
 329:                                              ; preds = %321, %288, %278
   %330 = phi i32 [ %292, %288 ], [ %323, %321 ], [ %279, %278 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %15) #28
   br label %606
 
 331:                                              ; preds = %192
   %332 = add nsw i32 %7, 1
-  %333 = call fastcc i32 @magnitude(ptr noundef %13, ptr noundef %14, i32 noundef 10) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #27
+  %333 = call fastcc i32 @magnitude(ptr noundef %13, ptr noundef %14, i32 noundef 10) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %16) #28
   %334 = sub nsw i32 %7, %333
-  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %16, ptr noundef %13, ptr noundef %14, i32 noundef %334) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #27
+  call fastcc void @decimal_scaled(ptr sret(%struct.tzrt_big) align 4 %16, ptr noundef %13, ptr noundef %14, i32 noundef %334) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %17) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %17, i8 0, i64 5604, i1 false), !alias.scope !504
   %335 = getelementptr inbounds i8, ptr %17, i64 4
   store i32 1, ptr %17, align 4, !tbaa !34, !alias.scope !504
@@ -33243,22 +33243,22 @@ define weak hidden i32 @tz_rat_format_spec(ptr noundef %0, i64 noundef %1, i64 n
   %604 = add nsw i32 %594, 2
   %605 = getelementptr i8, ptr %600, i64 1
   store i8 %603, ptr %605, align 1, !tbaa !26
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %17) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %16) #28
   br label %606
 
 606:                                              ; preds = %593, %329
   %607 = phi i32 [ %330, %329 ], [ %604, %593 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %14) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
   br label %608
 
 608:                                              ; preds = %606, %152, %149, %109
   %609 = phi i32 [ %116, %109 ], [ %607, %606 ], [ %157, %152 ], [ %150, %149 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
   ret i32 %609
 }
 
@@ -33318,11 +33318,11 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
   br i1 %44, label %45, label %539
 
 45:                                               ; preds = %42
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #28
   %46 = getelementptr inbounds i8, ptr %4, i64 %39
   %47 = sub nuw nsw i64 %33, %39
-  %48 = call fastcc i32 @tz_rat_parse_uint(ptr noundef nonnull %46, i64 noundef %47, ptr noundef %8) #28
+  %48 = call fastcc i32 @tz_rat_parse_uint(ptr noundef nonnull %46, i64 noundef %47, ptr noundef %8) #29
   %49 = icmp eq i32 %48, 0
   br i1 %49, label %174, label %50
 
@@ -33330,7 +33330,7 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
   %51 = getelementptr inbounds i8, ptr %4, i64 %33
   %52 = getelementptr inbounds i8, ptr %51, i64 1
   %53 = sub nsw i64 %5, %43
-  %54 = call fastcc i32 @tz_rat_parse_uint(ptr noundef nonnull %52, i64 noundef %53, ptr noundef %9) #28
+  %54 = call fastcc i32 @tz_rat_parse_uint(ptr noundef nonnull %52, i64 noundef %53, ptr noundef %9) #29
   %55 = icmp eq i32 %54, 0
   %56 = load i32, ptr %9, align 4
   %57 = icmp eq i32 %56, 0
@@ -33350,8 +33350,8 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
   br label %174
 
 63:                                               ; preds = %59
-  call fastcc void @tz_rat_reduce_big(ptr noundef %8, ptr noundef %9) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #27
+  call fastcc void @tz_rat_reduce_big(ptr noundef %8, ptr noundef %9) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %10) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %10, i8 0, i64 5604, i1 false), !alias.scope !509
   %64 = getelementptr inbounds i8, ptr %10, i64 4
   br label %65
@@ -33527,13 +33527,13 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
 
 172:                                              ; preds = %96, %120, %162
   %173 = phi i32 [ 1, %162 ], [ 0, %120 ], [ 0, %96 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %10) #28
   br label %174
 
 174:                                              ; preds = %50, %45, %172, %62
   %175 = phi i32 [ %173, %172 ], [ 1, %62 ], [ 0, %50 ], [ 0, %45 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %539
 
 176:                                              ; preds = %32
@@ -33541,7 +33541,7 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
   br i1 %177, label %178, label %539
 
 178:                                              ; preds = %176
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %11) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %11, i8 0, i64 5604, i1 false), !alias.scope !512
   %179 = getelementptr inbounds i8, ptr %11, i64 4
   %180 = getelementptr inbounds i8, ptr %11, i64 4
@@ -33926,7 +33926,7 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
   br i1 %415, label %537, label %416
 
 416:                                              ; preds = %412
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %12) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %12, i8 0, i64 5604, i1 false), !alias.scope !518
   %417 = getelementptr inbounds i8, ptr %12, i64 4
   store i32 1, ptr %12, align 4, !tbaa !34, !alias.scope !518
@@ -33936,7 +33936,7 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
 
 419:                                              ; preds = %416
   %420 = trunc i64 %413 to i32
-  call fastcc void @power(ptr noundef %11, i32 noundef 10, i32 noundef %420) #28
+  call fastcc void @power(ptr noundef %11, i32 noundef 10, i32 noundef %420) #29
   br label %426
 
 421:                                              ; preds = %416
@@ -33946,12 +33946,12 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
 423:                                              ; preds = %421
   %424 = trunc i64 %413 to i32
   %425 = sub i32 0, %424
-  call fastcc void @power(ptr noundef %12, i32 noundef 10, i32 noundef %425) #28
+  call fastcc void @power(ptr noundef %12, i32 noundef 10, i32 noundef %425) #29
   br label %426
 
 426:                                              ; preds = %421, %423, %419
-  call fastcc void @tz_rat_reduce_big(ptr noundef %11, ptr noundef %12) #28
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #27
+  call fastcc void @tz_rat_reduce_big(ptr noundef %11, ptr noundef %12) #29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %13) #28
   call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %13, i8 0, i64 5604, i1 false), !alias.scope !521
   %427 = getelementptr inbounds i8, ptr %13, i64 4
   br label %428
@@ -34127,13 +34127,13 @@ define weak hidden i32 @tz_rat_parse(ptr noundef writeonly %0, ptr noundef write
 
 535:                                              ; preds = %459, %483, %525
   %536 = phi i32 [ 1, %525 ], [ 0, %483 ], [ 0, %459 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %13) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %12) #28
   br label %537
 
 537:                                              ; preds = %411, %397, %404, %412, %535, %343
   %538 = phi i32 [ 0, %343 ], [ 0, %397 ], [ 0, %404 ], [ 1, %411 ], [ %536, %535 ], [ 0, %412 ]
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %11) #28
   br label %539
 
 539:                                              ; preds = %26, %40, %42, %174, %176, %537, %7
@@ -34300,23 +34300,23 @@ define internal fastcc void @tz_rat_reduce_big(ptr noundef nonnull %0, ptr nound
   %6 = alloca %struct.tzrt_big, align 4
   %7 = alloca %struct.tzrt_big, align 4
   %8 = alloca %struct.tzrt_big, align 4
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %3, ptr noundef nonnull align 4 dereferenceable(5604) %0, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %4, ptr noundef nonnull align 4 dereferenceable(5604) %1, i64 5604, i1 false), !tbaa.struct !30
   %9 = load i32, ptr %4, align 4, !tbaa !34
   %10 = icmp eq i32 %9, 0
   br i1 %10, label %14, label %11
 
 11:                                               ; preds = %2, %11
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %5, ptr noundef nonnull align 4 dereferenceable(5604) %3, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %6, ptr noundef %5, ptr noundef %4) #28
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %6, ptr noundef %5, ptr noundef %4) #29
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %3, ptr noundef nonnull align 4 dereferenceable(5604) %4, i64 5604, i1 false), !tbaa.struct !30
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %4, ptr noundef nonnull align 4 dereferenceable(5604) %5, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
   %12 = load i32, ptr %4, align 4, !tbaa !34
   %13 = icmp eq i32 %12, 0
   br i1 %13, label %14, label %11
@@ -34335,24 +34335,1119 @@ define internal fastcc void @tz_rat_reduce_big(ptr noundef nonnull %0, ptr nound
   br i1 %22, label %23, label %24
 
 23:                                               ; preds = %17, %14
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %7, ptr noundef %0, ptr noundef %3) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %7, ptr noundef %0, ptr noundef %3) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %0, ptr noundef nonnull align 4 dereferenceable(5604) %7, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #27
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #27
-  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %8, ptr noundef %1, ptr noundef %3) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #28
+  call fastcc void @divide(ptr sret(%struct.tzrt_big) align 4 %8, ptr noundef %1, ptr noundef %3) #29
   call void @llvm.memcpy.p0.p0.i64(ptr noundef nonnull align 4 dereferenceable(5604) %1, ptr noundef nonnull align 4 dereferenceable(5604) %8, i64 5604, i1 false), !tbaa.struct !30
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #28
   br label %24
 
 24:                                               ; preds = %23, %17
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #27
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   ret void
 }
 
+; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)
+define weak hidden i32 @tz_soft_format_fixed(ptr noundef %0, ptr noundef readonly %1, i32 noundef %2, i32 noundef %3, i32 noundef %4) local_unnamed_addr #2 {
+  %6 = alloca %struct.tzrt_format, align 8
+  %7 = alloca %struct.tzrt_number, align 4
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  switch i32 %2, label %71 [
+    i32 0, label %8
+    i32 1, label %17
+    i32 2, label %26
+    i32 3, label %35
+    i32 4, label %44
+    i32 5, label %53
+    i32 6, label %62
+  ]
+
+8:                                                ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %9 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 11, ptr %9, align 4, !tbaa !13, !alias.scope !526
+  %10 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -24, ptr %10, align 8, !tbaa !14, !alias.scope !526
+  %11 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 5, ptr %11, align 4, !tbaa !15, !alias.scope !526
+  %12 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 10, ptr %12, align 8, !tbaa !16, !alias.scope !526
+  %13 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 15, ptr %13, align 4, !tbaa !17, !alias.scope !526
+  %14 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 16, ptr %14, align 8, !tbaa !18, !alias.scope !526
+  %15 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %15, align 4, !tbaa !19, !alias.scope !526
+  %16 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %16, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+17:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %18 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 24, ptr %18, align 4, !tbaa !13, !alias.scope !526
+  %19 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -149, ptr %19, align 8, !tbaa !14, !alias.scope !526
+  %20 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 104, ptr %20, align 4, !tbaa !15, !alias.scope !526
+  %21 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 23, ptr %21, align 8, !tbaa !16, !alias.scope !526
+  %22 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 127, ptr %22, align 4, !tbaa !17, !alias.scope !526
+  %23 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 32, ptr %23, align 8, !tbaa !18, !alias.scope !526
+  %24 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %24, align 4, !tbaa !19, !alias.scope !526
+  %25 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %25, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+26:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %27 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 53, ptr %27, align 4, !tbaa !13, !alias.scope !526
+  %28 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -1074, ptr %28, align 8, !tbaa !14, !alias.scope !526
+  %29 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 971, ptr %29, align 4, !tbaa !15, !alias.scope !526
+  %30 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 52, ptr %30, align 8, !tbaa !16, !alias.scope !526
+  %31 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 1023, ptr %31, align 4, !tbaa !17, !alias.scope !526
+  %32 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 64, ptr %32, align 8, !tbaa !18, !alias.scope !526
+  %33 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %33, align 4, !tbaa !19, !alias.scope !526
+  %34 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %34, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+35:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %36 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 113, ptr %36, align 4, !tbaa !13, !alias.scope !526
+  %37 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -16494, ptr %37, align 8, !tbaa !14, !alias.scope !526
+  %38 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 16271, ptr %38, align 4, !tbaa !15, !alias.scope !526
+  %39 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 112, ptr %39, align 8, !tbaa !16, !alias.scope !526
+  %40 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 16383, ptr %40, align 4, !tbaa !17, !alias.scope !526
+  %41 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 128, ptr %41, align 8, !tbaa !18, !alias.scope !526
+  %42 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %42, align 4, !tbaa !19, !alias.scope !526
+  %43 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %43, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+44:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %45 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 7, ptr %45, align 4, !tbaa !13, !alias.scope !526
+  %46 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -101, ptr %46, align 8, !tbaa !14, !alias.scope !526
+  %47 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 90, ptr %47, align 4, !tbaa !15, !alias.scope !526
+  %48 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 23, ptr %48, align 8, !tbaa !16, !alias.scope !526
+  %49 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 101, ptr %49, align 4, !tbaa !17, !alias.scope !526
+  %50 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 32, ptr %50, align 8, !tbaa !18, !alias.scope !526
+  %51 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %51, align 4, !tbaa !19, !alias.scope !526
+  %52 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %52, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+53:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %54 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 16, ptr %54, align 4, !tbaa !13, !alias.scope !526
+  %55 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -398, ptr %55, align 8, !tbaa !14, !alias.scope !526
+  %56 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 369, ptr %56, align 4, !tbaa !15, !alias.scope !526
+  %57 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 53, ptr %57, align 8, !tbaa !16, !alias.scope !526
+  %58 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 398, ptr %58, align 4, !tbaa !17, !alias.scope !526
+  %59 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 64, ptr %59, align 8, !tbaa !18, !alias.scope !526
+  %60 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %60, align 4, !tbaa !19, !alias.scope !526
+  %61 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %61, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+62:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %63 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 34, ptr %63, align 4, !tbaa !13, !alias.scope !526
+  %64 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -6176, ptr %64, align 8, !tbaa !14, !alias.scope !526
+  %65 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 6111, ptr %65, align 4, !tbaa !15, !alias.scope !526
+  %66 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 113, ptr %66, align 8, !tbaa !16, !alias.scope !526
+  %67 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 6176, ptr %67, align 4, !tbaa !17, !alias.scope !526
+  %68 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 128, ptr %68, align 8, !tbaa !18, !alias.scope !526
+  %69 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %69, align 4, !tbaa !19, !alias.scope !526
+  %70 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %70, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+71:                                               ; preds = %5
+  %72 = and i32 %2, 7
+  %73 = shl nuw nsw i32 8, %72
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !526
+  %74 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 %73, ptr %74, align 4, !tbaa !13, !alias.scope !526
+  %75 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 0, ptr %75, align 8, !tbaa !14, !alias.scope !526
+  %76 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 0, ptr %76, align 4, !tbaa !15, !alias.scope !526
+  %77 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 0, ptr %77, align 8, !tbaa !16, !alias.scope !526
+  %78 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 0, ptr %78, align 4, !tbaa !17, !alias.scope !526
+  %79 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 %73, ptr %79, align 8, !tbaa !18, !alias.scope !526
+  %80 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 1, ptr %80, align 4, !tbaa !19, !alias.scope !526
+  %81 = getelementptr inbounds i8, ptr %6, i64 32
+  %82 = icmp slt i32 %2, 24
+  %83 = zext i1 %82 to i32
+  store i32 %83, ptr %81, align 8, !tbaa !20, !alias.scope !526
+  br label %84
+
+84:                                               ; preds = %8, %17, %26, %35, %44, %53, %62, %71
+  %85 = and i32 %3, 1
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  %86 = getelementptr inbounds i8, ptr %7, i64 5612
+  %87 = load i32, ptr %86, align 4, !tbaa !24
+  switch i32 %87, label %91 [
+    i32 2, label %88
+    i32 0, label %106
+  ]
+
+88:                                               ; preds = %84
+  store i8 110, ptr %0, align 1, !tbaa !26
+  %89 = getelementptr inbounds i8, ptr %0, i64 1
+  store i8 97, ptr %89, align 1, !tbaa !26
+  %90 = getelementptr inbounds i8, ptr %0, i64 2
+  store i8 110, ptr %90, align 1, !tbaa !26
+  br label %108
+
+91:                                               ; preds = %84
+  %92 = getelementptr inbounds i8, ptr %7, i64 5608
+  %93 = load i32, ptr %92, align 4, !tbaa !21
+  %94 = icmp eq i32 %93, 0
+  br i1 %94, label %95, label %97
+
+95:                                               ; preds = %91
+  %96 = icmp eq i32 %85, 0
+  br i1 %96, label %99, label %97
+
+97:                                               ; preds = %95, %91
+  %98 = phi i8 [ 45, %91 ], [ 43, %95 ]
+  store i8 %98, ptr %0, align 1, !tbaa !26
+  br label %99
+
+99:                                               ; preds = %97, %95
+  %100 = phi i32 [ 0, %95 ], [ 1, %97 ]
+  %101 = zext i32 %100 to i64
+  %102 = getelementptr inbounds i8, ptr %0, i64 %101
+  store i8 105, ptr %102, align 1, !tbaa !26
+  %103 = getelementptr inbounds i8, ptr %102, i64 1
+  store i8 110, ptr %103, align 1, !tbaa !26
+  %104 = add nuw nsw i32 %100, 3
+  %105 = getelementptr inbounds i8, ptr %102, i64 2
+  store i8 102, ptr %105, align 1, !tbaa !26
+  br label %108
+
+106:                                              ; preds = %84
+  %107 = call fastcc i32 @format_fixed(ptr noundef %0, ptr noundef %7, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6, i32 noundef %85, i32 noundef %4) #29
+  br label %108
+
+108:                                              ; preds = %106, %99, %88
+  %109 = phi i32 [ 3, %88 ], [ %104, %99 ], [ %107, %106 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  ret i32 %109
+}
+
+; Function Attrs: nounwind memory(argmem: readwrite, inaccessiblemem: write)
+define weak hidden i32 @tz_soft_format_exponent(ptr noundef %0, ptr noundef readonly %1, i32 noundef %2, i32 noundef %3, i32 noundef %4) local_unnamed_addr #2 {
+  %6 = alloca %struct.tzrt_format, align 8
+  %7 = alloca %struct.tzrt_number, align 4
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  switch i32 %2, label %71 [
+    i32 0, label %8
+    i32 1, label %17
+    i32 2, label %26
+    i32 3, label %35
+    i32 4, label %44
+    i32 5, label %53
+    i32 6, label %62
+  ]
+
+8:                                                ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %9 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 11, ptr %9, align 4, !tbaa !13, !alias.scope !529
+  %10 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -24, ptr %10, align 8, !tbaa !14, !alias.scope !529
+  %11 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 5, ptr %11, align 4, !tbaa !15, !alias.scope !529
+  %12 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 10, ptr %12, align 8, !tbaa !16, !alias.scope !529
+  %13 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 15, ptr %13, align 4, !tbaa !17, !alias.scope !529
+  %14 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 16, ptr %14, align 8, !tbaa !18, !alias.scope !529
+  %15 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %15, align 4, !tbaa !19, !alias.scope !529
+  %16 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %16, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+17:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %18 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 24, ptr %18, align 4, !tbaa !13, !alias.scope !529
+  %19 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -149, ptr %19, align 8, !tbaa !14, !alias.scope !529
+  %20 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 104, ptr %20, align 4, !tbaa !15, !alias.scope !529
+  %21 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 23, ptr %21, align 8, !tbaa !16, !alias.scope !529
+  %22 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 127, ptr %22, align 4, !tbaa !17, !alias.scope !529
+  %23 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 32, ptr %23, align 8, !tbaa !18, !alias.scope !529
+  %24 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %24, align 4, !tbaa !19, !alias.scope !529
+  %25 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %25, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+26:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %27 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 53, ptr %27, align 4, !tbaa !13, !alias.scope !529
+  %28 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -1074, ptr %28, align 8, !tbaa !14, !alias.scope !529
+  %29 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 971, ptr %29, align 4, !tbaa !15, !alias.scope !529
+  %30 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 52, ptr %30, align 8, !tbaa !16, !alias.scope !529
+  %31 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 1023, ptr %31, align 4, !tbaa !17, !alias.scope !529
+  %32 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 64, ptr %32, align 8, !tbaa !18, !alias.scope !529
+  %33 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %33, align 4, !tbaa !19, !alias.scope !529
+  %34 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %34, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+35:                                               ; preds = %5
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %36 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 113, ptr %36, align 4, !tbaa !13, !alias.scope !529
+  %37 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -16494, ptr %37, align 8, !tbaa !14, !alias.scope !529
+  %38 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 16271, ptr %38, align 4, !tbaa !15, !alias.scope !529
+  %39 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 112, ptr %39, align 8, !tbaa !16, !alias.scope !529
+  %40 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 16383, ptr %40, align 4, !tbaa !17, !alias.scope !529
+  %41 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 128, ptr %41, align 8, !tbaa !18, !alias.scope !529
+  %42 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %42, align 4, !tbaa !19, !alias.scope !529
+  %43 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %43, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+44:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %45 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 7, ptr %45, align 4, !tbaa !13, !alias.scope !529
+  %46 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -101, ptr %46, align 8, !tbaa !14, !alias.scope !529
+  %47 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 90, ptr %47, align 4, !tbaa !15, !alias.scope !529
+  %48 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 23, ptr %48, align 8, !tbaa !16, !alias.scope !529
+  %49 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 101, ptr %49, align 4, !tbaa !17, !alias.scope !529
+  %50 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 32, ptr %50, align 8, !tbaa !18, !alias.scope !529
+  %51 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %51, align 4, !tbaa !19, !alias.scope !529
+  %52 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %52, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+53:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %54 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 16, ptr %54, align 4, !tbaa !13, !alias.scope !529
+  %55 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -398, ptr %55, align 8, !tbaa !14, !alias.scope !529
+  %56 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 369, ptr %56, align 4, !tbaa !15, !alias.scope !529
+  %57 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 53, ptr %57, align 8, !tbaa !16, !alias.scope !529
+  %58 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 398, ptr %58, align 4, !tbaa !17, !alias.scope !529
+  %59 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 64, ptr %59, align 8, !tbaa !18, !alias.scope !529
+  %60 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %60, align 4, !tbaa !19, !alias.scope !529
+  %61 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %61, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+62:                                               ; preds = %5
+  store i32 10, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %63 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 34, ptr %63, align 4, !tbaa !13, !alias.scope !529
+  %64 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 -6176, ptr %64, align 8, !tbaa !14, !alias.scope !529
+  %65 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 6111, ptr %65, align 4, !tbaa !15, !alias.scope !529
+  %66 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 113, ptr %66, align 8, !tbaa !16, !alias.scope !529
+  %67 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 6176, ptr %67, align 4, !tbaa !17, !alias.scope !529
+  %68 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 128, ptr %68, align 8, !tbaa !18, !alias.scope !529
+  %69 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 0, ptr %69, align 4, !tbaa !19, !alias.scope !529
+  %70 = getelementptr inbounds i8, ptr %6, i64 32
+  store i32 1, ptr %70, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+71:                                               ; preds = %5
+  %72 = and i32 %2, 7
+  %73 = shl nuw nsw i32 8, %72
+  store i32 2, ptr %6, align 8, !tbaa !8, !alias.scope !529
+  %74 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 %73, ptr %74, align 4, !tbaa !13, !alias.scope !529
+  %75 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 0, ptr %75, align 8, !tbaa !14, !alias.scope !529
+  %76 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 0, ptr %76, align 4, !tbaa !15, !alias.scope !529
+  %77 = getelementptr inbounds i8, ptr %6, i64 16
+  store i32 0, ptr %77, align 8, !tbaa !16, !alias.scope !529
+  %78 = getelementptr inbounds i8, ptr %6, i64 20
+  store i32 0, ptr %78, align 4, !tbaa !17, !alias.scope !529
+  %79 = getelementptr inbounds i8, ptr %6, i64 24
+  store i32 %73, ptr %79, align 8, !tbaa !18, !alias.scope !529
+  %80 = getelementptr inbounds i8, ptr %6, i64 28
+  store i32 1, ptr %80, align 4, !tbaa !19, !alias.scope !529
+  %81 = getelementptr inbounds i8, ptr %6, i64 32
+  %82 = icmp slt i32 %2, 24
+  %83 = zext i1 %82 to i32
+  store i32 %83, ptr %81, align 8, !tbaa !20, !alias.scope !529
+  br label %84
+
+84:                                               ; preds = %8, %17, %26, %35, %44, %53, %62, %71
+  %85 = and i32 %3, 1
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #28
+  call fastcc void @decode(ptr sret(%struct.tzrt_number) align 4 %7, ptr noundef %1, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6) #29
+  %86 = getelementptr inbounds i8, ptr %7, i64 5612
+  %87 = load i32, ptr %86, align 4, !tbaa !24
+  switch i32 %87, label %91 [
+    i32 2, label %88
+    i32 0, label %106
+  ]
+
+88:                                               ; preds = %84
+  store i8 110, ptr %0, align 1, !tbaa !26
+  %89 = getelementptr inbounds i8, ptr %0, i64 1
+  store i8 97, ptr %89, align 1, !tbaa !26
+  %90 = getelementptr inbounds i8, ptr %0, i64 2
+  store i8 110, ptr %90, align 1, !tbaa !26
+  br label %108
+
+91:                                               ; preds = %84
+  %92 = getelementptr inbounds i8, ptr %7, i64 5608
+  %93 = load i32, ptr %92, align 4, !tbaa !21
+  %94 = icmp eq i32 %93, 0
+  br i1 %94, label %95, label %97
+
+95:                                               ; preds = %91
+  %96 = icmp eq i32 %85, 0
+  br i1 %96, label %99, label %97
+
+97:                                               ; preds = %95, %91
+  %98 = phi i8 [ 45, %91 ], [ 43, %95 ]
+  store i8 %98, ptr %0, align 1, !tbaa !26
+  br label %99
+
+99:                                               ; preds = %97, %95
+  %100 = phi i32 [ 0, %95 ], [ 1, %97 ]
+  %101 = zext i32 %100 to i64
+  %102 = getelementptr inbounds i8, ptr %0, i64 %101
+  store i8 105, ptr %102, align 1, !tbaa !26
+  %103 = getelementptr inbounds i8, ptr %102, i64 1
+  store i8 110, ptr %103, align 1, !tbaa !26
+  %104 = add nuw nsw i32 %100, 3
+  %105 = getelementptr inbounds i8, ptr %102, i64 2
+  store i8 102, ptr %105, align 1, !tbaa !26
+  br label %108
+
+106:                                              ; preds = %84
+  %107 = call fastcc i32 @format_exponent(ptr noundef %0, ptr noundef %7, ptr noundef nonnull byval(%struct.tzrt_format) align 8 %6, i32 noundef %85, i32 noundef %4) #29
+  br label %108
+
+108:                                              ; preds = %106, %99, %88
+  %109 = phi i32 [ 3, %88 ], [ %104, %99 ], [ %107, %106 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  ret i32 %109
+}
+
+; Function Attrs: minsize nofree norecurse nosync nounwind memory(argmem: readwrite)
+define weak hidden i32 @tz_soft_format_fixed_small(ptr noundef %0, ptr noundef readonly %1, i32 noundef %2, i32 noundef %3, i32 noundef %4) local_unnamed_addr #23 {
+  %6 = alloca [33 x i32], align 16
+  %7 = and i32 %3, 1
+  %8 = icmp eq i32 %2, 0
+  br i1 %8, label %15, label %9
+
+9:                                                ; preds = %5
+  %10 = icmp eq i32 %2, 1
+  %11 = select i1 %10, i64 31, i64 63
+  %12 = select i1 %10, i32 255, i32 2047
+  %13 = select i1 %10, i32 -127, i32 -1023
+  %14 = select i1 %10, i32 23, i32 52
+  br label %15
+
+15:                                               ; preds = %9, %5
+  %16 = phi i64 [ 15, %5 ], [ %11, %9 ]
+  %17 = phi i32 [ 31, %5 ], [ %12, %9 ]
+  %18 = phi i32 [ -15, %5 ], [ %13, %9 ]
+  %19 = phi i32 [ 10, %5 ], [ %14, %9 ]
+  br i1 %8, label %20, label %23
+
+20:                                               ; preds = %15
+  %21 = load i16, ptr %1, align 1
+  %22 = zext i16 %21 to i64
+  br label %30
+
+23:                                               ; preds = %15
+  %24 = icmp eq i32 %2, 1
+  br i1 %24, label %25, label %28
+
+25:                                               ; preds = %23
+  %26 = load i32, ptr %1, align 1
+  %27 = zext i32 %26 to i64
+  br label %30
+
+28:                                               ; preds = %23
+  %29 = load i64, ptr %1, align 1
+  br label %30
+
+30:                                               ; preds = %25, %28, %20
+  %31 = phi i64 [ %22, %20 ], [ %27, %25 ], [ %29, %28 ]
+  %32 = lshr i64 %31, %16
+  %33 = trunc i64 %32 to i32
+  %34 = zext i32 %19 to i64
+  %35 = lshr i64 %31, %34
+  %36 = trunc i64 %35 to i32
+  %37 = and i32 %17, %36
+  %38 = shl nuw nsw i64 1, %34
+  %39 = add nsw i64 %38, -1
+  %40 = and i64 %31, %39
+  %41 = icmp eq i32 %37, %17
+  br i1 %41, label %42, label %60
+
+42:                                               ; preds = %30
+  %43 = icmp eq i64 %40, 0
+  br i1 %43, label %47, label %44
+
+44:                                               ; preds = %42
+  store i8 110, ptr %0, align 1, !tbaa !26
+  %45 = getelementptr inbounds i8, ptr %0, i64 1
+  store i8 97, ptr %45, align 1, !tbaa !26
+  %46 = getelementptr inbounds i8, ptr %0, i64 2
+  store i8 110, ptr %46, align 1, !tbaa !26
+  br label %290
+
+47:                                               ; preds = %42
+  %48 = icmp eq i32 %33, 0
+  br i1 %48, label %49, label %51
+
+49:                                               ; preds = %47
+  %50 = icmp eq i32 %7, 0
+  br i1 %50, label %53, label %51
+
+51:                                               ; preds = %49, %47
+  %52 = phi i8 [ 45, %47 ], [ 43, %49 ]
+  store i8 %52, ptr %0, align 1, !tbaa !26
+  br label %53
+
+53:                                               ; preds = %51, %49
+  %54 = phi i32 [ 0, %49 ], [ 1, %51 ]
+  %55 = zext i32 %54 to i64
+  %56 = getelementptr inbounds i8, ptr %0, i64 %55
+  store i8 105, ptr %56, align 1, !tbaa !26
+  %57 = getelementptr inbounds i8, ptr %56, i64 1
+  store i8 110, ptr %57, align 1, !tbaa !26
+  %58 = add nuw nsw i32 %54, 3
+  %59 = getelementptr inbounds i8, ptr %56, i64 2
+  store i8 102, ptr %59, align 1, !tbaa !26
+  br label %290
+
+60:                                               ; preds = %30
+  %61 = icmp eq i32 %33, 0
+  br i1 %61, label %62, label %64
+
+62:                                               ; preds = %60
+  %63 = icmp eq i32 %7, 0
+  br i1 %63, label %66, label %64
+
+64:                                               ; preds = %62, %60
+  %65 = phi i8 [ 45, %60 ], [ 43, %62 ]
+  store i8 %65, ptr %0, align 1, !tbaa !26
+  br label %66
+
+66:                                               ; preds = %64, %62
+  %67 = phi i32 [ 0, %62 ], [ 1, %64 ]
+  %68 = zext i32 %67 to i64
+  %69 = getelementptr inbounds i8, ptr %0, i64 %68
+  %70 = icmp eq i32 %37, 0
+  br i1 %70, label %75, label %71
+
+71:                                               ; preds = %66
+  %72 = or i64 %40, %38
+  %73 = sub nuw nsw i32 %18, %19
+  %74 = add nsw i32 %73, %37
+  br label %78
+
+75:                                               ; preds = %66
+  %76 = add nuw nsw i32 %18, 1
+  %77 = sub nuw nsw i32 %76, %19
+  br label %78
+
+78:                                               ; preds = %75, %71
+  %79 = phi i64 [ %72, %71 ], [ %40, %75 ]
+  %80 = phi i32 [ %74, %71 ], [ %77, %75 ]
+  %81 = icmp eq i64 %79, 0
+  br i1 %81, label %82, label %98
+
+82:                                               ; preds = %78
+  store i8 48, ptr %69, align 1, !tbaa !26
+  %83 = add nuw nsw i32 %67, 1
+  %84 = icmp sgt i32 %4, 0
+  br i1 %84, label %85, label %290
+
+85:                                               ; preds = %82
+  %86 = getelementptr inbounds i8, ptr %69, i64 1
+  store i8 46, ptr %86, align 1, !tbaa !26
+  %87 = zext i32 %4 to i64
+  br label %88
+
+88:                                               ; preds = %94, %85
+  %89 = phi i64 [ %97, %94 ], [ 0, %85 ]
+  %90 = icmp eq i64 %89, %87
+  br i1 %90, label %91, label %94
+
+91:                                               ; preds = %88
+  %92 = add nuw nsw i32 %4, 1
+  %93 = add nuw nsw i32 %92, %83
+  br label %290
+
+94:                                               ; preds = %88
+  %95 = getelementptr inbounds i8, ptr %69, i64 %89
+  %96 = getelementptr inbounds i8, ptr %95, i64 2
+  store i8 48, ptr %96, align 1, !tbaa !26
+  %97 = add nuw nsw i64 %89, 1
+  br label %88
+
+98:                                               ; preds = %78
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #28
+  %99 = icmp sgt i32 %80, -1
+  br i1 %99, label %100, label %172
+
+100:                                              ; preds = %98
+  %101 = icmp slt i32 %80, 76
+  %102 = icmp ne i32 %2, 2
+  %103 = or i1 %102, %101
+  br i1 %103, label %104, label %120
+
+104:                                              ; preds = %100
+  %105 = zext i64 %79 to i128
+  %106 = zext i32 %80 to i128
+  %107 = shl i128 %105, %106
+  %108 = trunc i128 %107 to i32
+  store i32 %108, ptr %6, align 16, !tbaa !4
+  %109 = lshr i128 %107, 32
+  %110 = trunc i128 %109 to i32
+  %111 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 %110, ptr %111, align 4, !tbaa !4
+  %112 = lshr i128 %107, 64
+  %113 = trunc i128 %112 to i32
+  %114 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 %113, ptr %114, align 8, !tbaa !4
+  %115 = lshr i128 %107, 96
+  %116 = trunc i128 %115 to i32
+  %117 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 %116, ptr %117, align 4, !tbaa !4
+  br label %118
+
+118:                                              ; preds = %126, %104
+  %119 = phi i32 [ %140, %126 ], [ 4, %104 ]
+  br label %144
+
+120:                                              ; preds = %100
+  %121 = lshr i32 %80, 5
+  %122 = zext i32 %121 to i64
+  br label %123
+
+123:                                              ; preds = %141, %120
+  %124 = phi i64 [ %143, %141 ], [ 0, %120 ]
+  %125 = icmp eq i64 %124, %122
+  br i1 %125, label %126, label %141
+
+126:                                              ; preds = %123
+  %127 = and i32 %80, 31
+  %128 = zext i64 %79 to i128
+  %129 = zext i32 %127 to i128
+  %130 = shl nuw nsw i128 %128, %129
+  %131 = trunc i128 %130 to i32
+  %132 = zext i32 %121 to i64
+  %133 = getelementptr inbounds i32, ptr %6, i64 %132
+  store i32 %131, ptr %133, align 4, !tbaa !4
+  %134 = lshr i128 %130, 32
+  %135 = trunc i128 %134 to i32
+  %136 = getelementptr inbounds i8, ptr %133, i64 4
+  store i32 %135, ptr %136, align 4, !tbaa !4
+  %137 = lshr i128 %130, 64
+  %138 = trunc i128 %137 to i32
+  %139 = getelementptr inbounds i8, ptr %133, i64 8
+  store i32 %138, ptr %139, align 4, !tbaa !4
+  %140 = add nuw nsw i32 %121, 3
+  br label %118
+
+141:                                              ; preds = %123
+  %142 = getelementptr inbounds i32, ptr %6, i64 %124
+  store i32 0, ptr %142, align 4, !tbaa !4
+  %143 = add nuw nsw i64 %124, 1
+  br label %123
+
+144:                                              ; preds = %118, %153
+  %145 = phi i32 [ %154, %153 ], [ %119, %118 ]
+  %146 = icmp sgt i32 %145, 0
+  br i1 %146, label %147, label %155
+
+147:                                              ; preds = %144
+  %148 = zext i32 %145 to i64
+  %149 = getelementptr i32, ptr %6, i64 %148
+  %150 = getelementptr i8, ptr %149, i64 -4
+  %151 = load i32, ptr %150, align 4, !tbaa !4
+  %152 = icmp eq i32 %151, 0
+  br i1 %152, label %153, label %155
+
+153:                                              ; preds = %147
+  %154 = add nsw i32 %145, -1
+  br label %144
+
+155:                                              ; preds = %144, %147
+  %156 = phi i32 [ 0, %144 ], [ %145, %147 ]
+  %157 = call fastcc i32 @tz_format_limbs_decimal(ptr noundef %69, ptr noundef %6, i32 noundef %156) #29
+  %158 = add i32 %157, %67
+  %159 = icmp sgt i32 %4, 0
+  br i1 %159, label %160, label %288
+
+160:                                              ; preds = %155
+  %161 = sext i32 %158 to i64
+  %162 = getelementptr inbounds i8, ptr %0, i64 %161
+  store i8 46, ptr %162, align 1, !tbaa !26
+  %163 = sext i32 %158 to i64
+  br label %164
+
+164:                                              ; preds = %169, %160
+  %165 = phi i64 [ %167, %169 ], [ %163, %160 ]
+  %166 = phi i32 [ %171, %169 ], [ 0, %160 ]
+  %167 = add nsw i64 %165, 1
+  %168 = icmp eq i32 %166, %4
+  br i1 %168, label %286, label %169
+
+169:                                              ; preds = %164
+  %170 = getelementptr inbounds i8, ptr %0, i64 %167
+  store i8 48, ptr %170, align 1, !tbaa !26
+  %171 = add nuw i32 %166, 1
+  br label %164
+
+172:                                              ; preds = %98
+  %173 = sub nsw i32 0, %80
+  %174 = icmp sgt i32 %80, -128
+  br i1 %174, label %175, label %216
+
+175:                                              ; preds = %172
+  %176 = zext i64 %79 to i128
+  %177 = tail call i32 @llvm.smax.i32(i32 %4, i32 0)
+  br label %178
+
+178:                                              ; preds = %192, %175
+  %179 = phi i128 [ %176, %175 ], [ %193, %192 ]
+  %180 = phi i32 [ 0, %175 ], [ %194, %192 ]
+  %181 = icmp eq i32 %180, %177
+  br i1 %181, label %182, label %192
+
+182:                                              ; preds = %178
+  %183 = zext i32 %173 to i128
+  %184 = lshr i128 %179, %183
+  %185 = xor i32 %80, -1
+  %186 = zext i32 %185 to i128
+  %187 = shl nuw nsw i128 1, %186
+  %188 = shl nsw i128 -1, %183
+  %189 = xor i128 %188, -1
+  %190 = and i128 %179, %189
+  %191 = icmp samesign ugt i128 %190, %187
+  br i1 %191, label %207, label %195
+
+192:                                              ; preds = %178
+  %193 = mul i128 %179, 10
+  %194 = add nuw i32 %180, 1
+  br label %178
+
+195:                                              ; preds = %182
+  %196 = icmp ne i128 %190, %187
+  %197 = trunc i128 %184 to i32
+  %198 = lshr i128 %184, 32
+  %199 = trunc i128 %198 to i32
+  %200 = lshr i128 %184, 64
+  %201 = trunc i128 %200 to i32
+  %202 = lshr i128 %184, 96
+  %203 = trunc i128 %202 to i32
+  %204 = and i128 %184, 1
+  %205 = icmp eq i128 %204, 0
+  %206 = select i1 %196, i1 true, i1 %205
+  br i1 %206, label %216, label %207
+
+207:                                              ; preds = %195, %182
+  %208 = add nuw i128 %184, 1
+  %209 = trunc i128 %208 to i32
+  %210 = lshr i128 %208, 32
+  %211 = trunc i128 %210 to i32
+  %212 = lshr i128 %208, 64
+  %213 = trunc i128 %212 to i32
+  %214 = lshr i128 %208, 96
+  %215 = trunc i128 %214 to i32
+  br label %216
+
+216:                                              ; preds = %195, %207, %172
+  %217 = phi i32 [ 0, %172 ], [ %209, %207 ], [ %197, %195 ]
+  %218 = phi i32 [ 0, %172 ], [ %211, %207 ], [ %199, %195 ]
+  %219 = phi i32 [ 0, %172 ], [ %213, %207 ], [ %201, %195 ]
+  %220 = phi i32 [ 0, %172 ], [ %215, %207 ], [ %203, %195 ]
+  store i32 %217, ptr %6, align 16, !tbaa !4
+  %221 = getelementptr inbounds i8, ptr %6, i64 4
+  store i32 %218, ptr %221, align 4, !tbaa !4
+  %222 = getelementptr inbounds i8, ptr %6, i64 8
+  store i32 %219, ptr %222, align 8, !tbaa !4
+  %223 = getelementptr inbounds i8, ptr %6, i64 12
+  store i32 %220, ptr %223, align 4, !tbaa !4
+  br label %224
+
+224:                                              ; preds = %233, %216
+  %225 = phi i32 [ 4, %216 ], [ %234, %233 ]
+  %226 = icmp eq i32 %225, 0
+  br i1 %226, label %235, label %227
+
+227:                                              ; preds = %224
+  %228 = zext i32 %225 to i64
+  %229 = getelementptr i32, ptr %6, i64 %228
+  %230 = getelementptr i8, ptr %229, i64 -4
+  %231 = load i32, ptr %230, align 4, !tbaa !4
+  %232 = icmp eq i32 %231, 0
+  br i1 %232, label %233, label %235
+
+233:                                              ; preds = %227
+  %234 = add nsw i32 %225, -1
+  br label %224
+
+235:                                              ; preds = %224, %227
+  %236 = phi i32 [ 0, %224 ], [ %225, %227 ]
+  %237 = call fastcc i32 @tz_format_limbs_decimal(ptr noundef %69, ptr noundef %6, i32 noundef %236) #29
+  %238 = icmp eq i32 %4, 0
+  br i1 %238, label %239, label %241
+
+239:                                              ; preds = %235
+  %240 = add nsw i32 %237, %67
+  br label %288
+
+241:                                              ; preds = %235
+  %242 = icmp sgt i32 %237, %4
+  br i1 %242, label %243, label %260
+
+243:                                              ; preds = %241
+  %244 = sub nsw i32 %237, %4
+  %245 = sext i32 %237 to i64
+  %246 = zext i32 %244 to i64
+  br label %247
+
+247:                                              ; preds = %243, %255
+  %248 = phi i64 [ %245, %243 ], [ %256, %255 ]
+  %249 = icmp sgt i64 %248, %246
+  br i1 %249, label %255, label %250
+
+250:                                              ; preds = %247
+  %251 = sext i32 %244 to i64
+  %252 = getelementptr inbounds i8, ptr %69, i64 %251
+  store i8 46, ptr %252, align 1, !tbaa !26
+  %253 = add nuw nsw i32 %67, 1
+  %254 = add i32 %253, %237
+  br label %288
+
+255:                                              ; preds = %247
+  %256 = add nsw i64 %248, -1
+  %257 = getelementptr inbounds i8, ptr %69, i64 %256
+  %258 = load i8, ptr %257, align 1, !tbaa !26
+  %259 = getelementptr inbounds i8, ptr %69, i64 %248
+  store i8 %258, ptr %259, align 1, !tbaa !26
+  br label %247
+
+260:                                              ; preds = %241
+  %261 = sub nsw i32 %4, %237
+  %262 = add nuw nsw i32 %261, 2
+  %263 = sext i32 %237 to i64
+  %264 = zext i32 %262 to i64
+  %265 = getelementptr i8, ptr %69, i64 %264
+  br label %266
+
+266:                                              ; preds = %272, %260
+  %267 = phi i64 [ %273, %272 ], [ %263, %260 ]
+  %268 = icmp sgt i64 %267, 0
+  br i1 %268, label %272, label %269
+
+269:                                              ; preds = %266
+  store i8 48, ptr %69, align 1, !tbaa !26
+  %270 = getelementptr inbounds i8, ptr %69, i64 1
+  store i8 46, ptr %270, align 1, !tbaa !26
+  %271 = sext i32 %262 to i64
+  br label %277
+
+272:                                              ; preds = %266
+  %273 = add nsw i64 %267, -1
+  %274 = getelementptr inbounds i8, ptr %69, i64 %273
+  %275 = load i8, ptr %274, align 1, !tbaa !26
+  %276 = getelementptr i8, ptr %265, i64 %273
+  store i8 %275, ptr %276, align 1, !tbaa !26
+  br label %266
+
+277:                                              ; preds = %283, %269
+  %278 = phi i64 [ %285, %283 ], [ 2, %269 ]
+  %279 = icmp slt i64 %278, %271
+  br i1 %279, label %283, label %280
+
+280:                                              ; preds = %277
+  %281 = add i32 %4, 2
+  %282 = add i32 %281, %67
+  br label %288
+
+283:                                              ; preds = %277
+  %284 = getelementptr inbounds i8, ptr %69, i64 %278
+  store i8 48, ptr %284, align 1, !tbaa !26
+  %285 = add nuw nsw i64 %278, 1
+  br label %277
+
+286:                                              ; preds = %164
+  %287 = trunc i64 %167 to i32
+  br label %288
+
+288:                                              ; preds = %286, %239, %250, %280, %155
+  %289 = phi i32 [ %240, %239 ], [ %158, %155 ], [ %254, %250 ], [ %282, %280 ], [ %287, %286 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #28
+  br label %290
+
+290:                                              ; preds = %288, %91, %82, %53, %44
+  %291 = phi i32 [ 3, %44 ], [ %58, %53 ], [ %289, %288 ], [ %93, %91 ], [ %83, %82 ]
+  ret i32 %291
+}
+
+; Function Attrs: minsize nofree norecurse nosync nounwind memory(argmem: readwrite)
+define internal fastcc i32 @tz_format_limbs_decimal(ptr noundef writeonly %0, ptr noundef nonnull %1, i32 noundef %2) unnamed_addr #23 {
+  %4 = alloca [36 x i32], align 16
+  %5 = alloca [10 x i8], align 1
+  %6 = icmp slt i32 %2, 1
+  br i1 %6, label %7, label %8
+
+7:                                                ; preds = %3
+  store i8 48, ptr %0, align 1, !tbaa !26
+  br label %106
+
+8:                                                ; preds = %3
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #28
+  br label %9
+
+9:                                                ; preds = %41, %8
+  %10 = phi i32 [ %46, %41 ], [ -1, %8 ]
+  %11 = phi i64 [ %44, %41 ], [ 0, %8 ]
+  %12 = phi i32 [ %42, %41 ], [ %2, %8 ]
+  %13 = icmp sgt i32 %12, 0
+  br i1 %13, label %14, label %47
+
+14:                                               ; preds = %9
+  %15 = zext i32 %12 to i64
+  br label %16
+
+16:                                               ; preds = %14, %20
+  %17 = phi i64 [ %15, %14 ], [ %21, %20 ]
+  %18 = phi i64 [ 0, %14 ], [ %29, %20 ]
+  %19 = icmp sgt i64 %17, 0
+  br i1 %19, label %20, label %30
+
+20:                                               ; preds = %16
+  %21 = add nsw i64 %17, -1
+  %22 = shl nuw nsw i64 %18, 32
+  %23 = getelementptr inbounds i32, ptr %1, i64 %21
+  %24 = load i32, ptr %23, align 4, !tbaa !4
+  %25 = zext i32 %24 to i64
+  %26 = or i64 %22, %25
+  %27 = udiv i64 %26, 1000000000
+  %28 = trunc i64 %27 to i32
+  store i32 %28, ptr %23, align 4, !tbaa !4
+  %29 = urem i64 %26, 1000000000
+  br label %16
+
+30:                                               ; preds = %16, %39
+  %31 = phi i32 [ %40, %39 ], [ %12, %16 ]
+  %32 = icmp sgt i32 %31, 0
+  br i1 %32, label %33, label %41
+
+33:                                               ; preds = %30
+  %34 = zext i32 %31 to i64
+  %35 = getelementptr i32, ptr %1, i64 %34
+  %36 = getelementptr i8, ptr %35, i64 -4
+  %37 = load i32, ptr %36, align 4, !tbaa !4
+  %38 = icmp eq i32 %37, 0
+  br i1 %38, label %39, label %41
+
+39:                                               ; preds = %33
+  %40 = add nsw i32 %31, -1
+  br label %30
+
+41:                                               ; preds = %30, %33
+  %42 = phi i32 [ 0, %30 ], [ %31, %33 ]
+  %43 = trunc i64 %18 to i32
+  %44 = add nuw nsw i64 %11, 1
+  %45 = getelementptr inbounds i32, ptr %4, i64 %11
+  store i32 %43, ptr %45, align 4, !tbaa !4
+  %46 = add nsw i32 %10, 1
+  br label %9
+
+47:                                               ; preds = %9
+  %48 = shl i64 %11, 32
+  %49 = add i64 %48, -4294967296
+  %50 = ashr exact i64 %49, 30
+  %51 = getelementptr inbounds i8, ptr %4, i64 %50
+  %52 = load i32, ptr %51, align 4, !tbaa !4
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5) #28
+  br label %53
+
+53:                                               ; preds = %53, %47
+  %54 = phi i64 [ %64, %53 ], [ 1, %47 ]
+  %55 = phi i64 [ %60, %53 ], [ 0, %47 ]
+  %56 = phi i32 [ %62, %53 ], [ %52, %47 ]
+  %57 = urem i32 %56, 10
+  %58 = trunc i32 %57 to i8
+  %59 = or i8 %58, 48
+  %60 = add nuw nsw i64 %55, 1
+  %61 = getelementptr inbounds i8, ptr %5, i64 %55
+  store i8 %59, ptr %61, align 1, !tbaa !26
+  %62 = udiv i32 %56, 10
+  %63 = icmp ult i32 %56, 10
+  %64 = add nuw i64 %54, 1
+  br i1 %63, label %65, label %53
+
+65:                                               ; preds = %53, %73
+  %66 = phi i64 [ %74, %73 ], [ %54, %53 ]
+  %67 = phi i64 [ %78, %73 ], [ 0, %53 ]
+  %68 = trunc i64 %66 to i32
+  %69 = icmp sgt i32 %68, 0
+  br i1 %69, label %73, label %70
+
+70:                                               ; preds = %65
+  %71 = trunc i64 %67 to i32
+  %72 = zext i32 %10 to i64
+  br label %80
+
+73:                                               ; preds = %65
+  %74 = add nsw i64 %66, -1
+  %75 = getelementptr i8, ptr %5, i64 %66
+  %76 = getelementptr i8, ptr %75, i64 -1
+  %77 = load i8, ptr %76, align 1, !tbaa !26
+  %78 = add nuw nsw i64 %67, 1
+  %79 = getelementptr inbounds i8, ptr %0, i64 %67
+  store i8 %77, ptr %79, align 1, !tbaa !26
+  br label %65
+
+80:                                               ; preds = %70, %94
+  %81 = phi i64 [ %72, %70 ], [ %86, %94 ]
+  %82 = phi i32 [ %71, %70 ], [ %95, %94 ]
+  %83 = trunc i64 %81 to i32
+  %84 = icmp sgt i32 %83, 0
+  br i1 %84, label %85, label %105
+
+85:                                               ; preds = %80
+  %86 = add nsw i64 %81, -1
+  %87 = getelementptr i32, ptr %4, i64 %81
+  %88 = getelementptr i8, ptr %87, i64 -4
+  %89 = load i32, ptr %88, align 4, !tbaa !4
+  br label %90
+
+90:                                               ; preds = %96, %85
+  %91 = phi i32 [ %89, %85 ], [ %103, %96 ]
+  %92 = phi i32 [ 8, %85 ], [ %104, %96 ]
+  %93 = icmp sgt i32 %92, -1
+  br i1 %93, label %96, label %94
+
+94:                                               ; preds = %90
+  %95 = add nuw nsw i32 %82, 9
+  br label %80
+
+96:                                               ; preds = %90
+  %97 = urem i32 %91, 10
+  %98 = trunc i32 %97 to i8
+  %99 = or i8 %98, 48
+  %100 = add nuw nsw i32 %92, %82
+  %101 = zext i32 %100 to i64
+  %102 = getelementptr inbounds i8, ptr %0, i64 %101
+  store i8 %99, ptr %102, align 1, !tbaa !26
+  %103 = udiv i32 %91, 10
+  %104 = add nsw i32 %92, -1
+  br label %90
+
+105:                                              ; preds = %80
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5) #28
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #28
+  br label %106
+
+106:                                              ; preds = %105, %7
+  %107 = phi i32 [ 1, %7 ], [ %82, %105 ]
+  ret i32 %107
+}
+
 ; Function Attrs: cold noreturn nounwind memory(inaccessiblemem: write)
-declare void @llvm.trap() #23
+declare void @llvm.trap() #24
 
 ; Function Attrs: mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.ctlz.i32(i32, i1 immarg) #17
@@ -34542,7 +35637,7 @@ define internal fastcc i64 @tz_bid64_add_zero(i64 noundef %0, i32 noundef %1, i3
 
 6:                                                ; preds = %4
   %7 = zext i64 %0 to i128
-  %8 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %7, i32 noundef %1, i32 noundef %2) #28
+  %8 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %7, i32 noundef %1, i32 noundef %2) #29
   br label %50
 
 9:                                                ; preds = %4
@@ -34557,7 +35652,7 @@ define internal fastcc i64 @tz_bid64_add_zero(i64 noundef %0, i32 noundef %1, i3
   %16 = load i64, ptr %15, align 8, !tbaa !158
   %17 = zext i64 %16 to i128
   %18 = mul nuw i128 %17, %13
-  %19 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %18, i32 noundef %3, i32 noundef %2) #28
+  %19 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %18, i32 noundef %3, i32 noundef %2) #29
   br label %50
 
 20:                                               ; preds = %9
@@ -34595,7 +35690,7 @@ define internal fastcc i64 @tz_bid64_add_zero(i64 noundef %0, i32 noundef %1, i3
   %46 = mul i64 %45, %0
   %47 = zext i64 %46 to i128
   %48 = sub nsw i32 %1, %42
-  %49 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %47, i32 noundef %48, i32 noundef %2) #28
+  %49 = tail call fastcc i64 @tz_bid64_pack_u128(i128 noundef %47, i32 noundef %48, i32 noundef %2) #29
   br label %50
 
 50:                                               ; preds = %12, %30, %6
@@ -34614,9 +35709,9 @@ define internal fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 nounde
   %7 = sext i32 %1 to i64
   %8 = getelementptr inbounds i64, ptr @tz_bid_pow10_u64, i64 %7
   %9 = load i64, ptr %8, align 8, !tbaa !158
-  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #28
   store i128 %0, ptr %3, align 16, !tbaa !156
-  %10 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %3, i64 noundef %9) #28
+  %10 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %3, i64 noundef %9) #29
   %11 = lshr i64 %9, 1
   %12 = icmp ugt i64 %10, %11
   br i1 %12, label %19, label %13
@@ -34639,17 +35734,17 @@ define internal fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 nounde
 
 22:                                               ; preds = %19, %15, %13
   %23 = load i128, ptr %3, align 16, !tbaa !156
-  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #27
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #28
   br label %46
 
 24:                                               ; preds = %2
   store i128 %0, ptr %4, align 16
-  %25 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef -8446744073709551616) #28
+  %25 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef -8446744073709551616) #29
   %26 = zext i32 %1 to i64
   %27 = getelementptr i64, ptr @tz_bid_pow10_u64, i64 %26
   %28 = getelementptr i8, ptr %27, i64 -152
   %29 = load i64, ptr %28, align 8, !tbaa !158
-  %30 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef %29) #28
+  %30 = call fastcc i64 @tz_bid_div128_u64(ptr noundef %4, i64 noundef %29) #29
   %31 = lshr i64 %29, 1
   %32 = icmp ugt i64 %30, %31
   br i1 %32, label %41, label %33
@@ -34684,55 +35779,55 @@ define internal fastcc i128 @tz_bid_round_pow10_u128(i128 noundef %0, i32 nounde
 }
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.ctpop.i32(i32) #24
+declare i32 @llvm.ctpop.i32(i32) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.smin.i32(i32, i32) #24
+declare i32 @llvm.smin.i32(i32, i32) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.scmp.i32.i32(i32, i32) #24
+declare i32 @llvm.scmp.i32.i32(i32, i32) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.abs.i32(i32, i1 immarg) #25
+declare i32 @llvm.abs.i32(i32, i1 immarg) #26
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.smax.i32(i32, i32) #24
+declare i32 @llvm.smax.i32(i32, i32) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64) #24
+declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.ucmp.i32.i64(i64, i64) #24
+declare i32 @llvm.ucmp.i32.i64(i64, i64) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.ucmp.i32.i32(i32, i32) #24
+declare i32 @llvm.ucmp.i32.i32(i32, i32) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i32 @llvm.ucmp.i32.i128(i128, i128) #24
+declare i32 @llvm.ucmp.i32.i128(i128, i128) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i128 @llvm.umin.i128(i128, i128) #24
+declare i128 @llvm.umin.i128(i128, i128) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.smin.i64(i64, i64) #24
+declare i64 @llvm.smin.i64(i64, i64) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.abs.i64(i64, i1 immarg) #25
+declare i64 @llvm.abs.i64(i64, i1 immarg) #26
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.fshl.i64(i64, i64, i64) #24
+declare i64 @llvm.fshl.i64(i64, i64, i64) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i128 @llvm.umax.i128(i128, i128) #24
+declare i128 @llvm.umax.i128(i128, i128) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite)
-declare void @llvm.experimental.noalias.scope.decl(metadata) #26
+declare void @llvm.experimental.noalias.scope.decl(metadata) #27
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.umax.i64(i64, i64) #24
+declare i64 @llvm.umax.i64(i64, i64) #25
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.umin.i64(i64, i64) #24
+declare i64 @llvm.umin.i64(i64, i64) #25
 
 attributes #0 = { nounwind memory(argmem: readwrite, inaccessiblemem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
@@ -34757,12 +35852,13 @@ attributes #19 = { mustprogress nocallback nofree nounwind willreturn memory(arg
 attributes #20 = { nofree norecurse nosync nounwind memory(write, inaccessiblemem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #21 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: write) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #22 = { nounwind memory(argmem: write, inaccessiblemem: write) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #23 = { cold noreturn nounwind memory(inaccessiblemem: write) }
-attributes #24 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #23 = { minsize nofree norecurse nosync nounwind memory(argmem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
+attributes #24 = { cold noreturn nounwind memory(inaccessiblemem: write) }
 attributes #25 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #26 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite) }
-attributes #27 = { nounwind }
-attributes #28 = { nobuiltin "no-builtins" }
+attributes #26 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #27 = { nocallback nofree nosync nounwind willreturn memory(inaccessiblemem: readwrite) }
+attributes #28 = { nounwind }
+attributes #29 = { nobuiltin "no-builtins" }
 
 
 !0 = !{i32 1, !"wchar_size", i32 4}
@@ -35291,4 +36387,26 @@ attributes #28 = { nobuiltin "no-builtins" }
 !523 = distinct !{!523, !"small"}
 !524 = distinct !{!524, !28, !29}
 !525 = distinct !{!525, !28, !29}
-!526 = distinct !{!526, !28, !29}
+!526 = !{!527}
+!527 = distinct !{!527, !528, !"format: argument 0"}
+!528 = distinct !{!528, !"format"}
+!529 = !{!530}
+!530 = distinct !{!530, !531, !"format: argument 0"}
+!531 = distinct !{!531, !"format"}
+!532 = distinct !{!532, !28, !29}
+!533 = distinct !{!533, !28, !29}
+!534 = distinct !{!534, !28, !29}
+!535 = distinct !{!535, !28, !29}
+!536 = distinct !{!536, !28, !29}
+!537 = distinct !{!537, !28, !29}
+!538 = distinct !{!538, !28, !29}
+!539 = distinct !{!539, !28, !29}
+!540 = distinct !{!540, !28, !29}
+!541 = distinct !{!541, !28, !29}
+!542 = distinct !{!542, !28, !29}
+!543 = distinct !{!543, !28, !29}
+!544 = distinct !{!544, !28, !29}
+!545 = distinct !{!545, !28, !29}
+!546 = distinct !{!546, !28, !29}
+!547 = distinct !{!547, !28, !29}
+!548 = distinct !{!548, !28, !29}

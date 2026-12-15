@@ -555,10 +555,18 @@ impl FunctionEmitter<'_, '_> {
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))
         } else {
+            let precision = spec.precision.unwrap_or(0);
+            let symbol = match style {
+                1 if matches!(ty, Type::Binary(16 | 32 | 64)) && precision <= 22 => {
+                    "@tz_soft_format_fixed_small"
+                }
+                1 => "@tz_soft_format_fixed",
+                2 => "@tz_soft_format_exponent",
+                _ => "@tz_soft_format_spec",
+            };
             let count = self.value(format!(
-                "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 {}, i32 {flags}, i32 {})",
+                "call i32 {symbol}(ptr {buffer}, ptr {operand}, i32 {}, i32 {flags}, i32 {precision})",
                 numeric_kind(ty),
-                spec.precision.unwrap_or(0)
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))
         };

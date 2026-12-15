@@ -858,7 +858,7 @@ impl FunctionEmitter<'_, '_> {
                 let count32 = if fixed {
                     let precision = self.value("trunc i64 %arg0 to i32");
                     self.value(format!(
-                        "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+                        "call i32 @tz_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
                     ))
                 } else {
                     self.value(format!(
@@ -929,7 +929,7 @@ impl FunctionEmitter<'_, '_> {
         let count32 = if fixed {
             let precision = self.value("trunc i64 %arg0 to i32");
             self.value(format!(
-                "call i32 @tz_soft_format_spec(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+                "call i32 @tz_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
             ))
         } else {
             self.value(format!(

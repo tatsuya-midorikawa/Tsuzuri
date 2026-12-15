@@ -1818,8 +1818,21 @@ const suites = {
     ],
     traps: [["trap_utf8_surrogate", []], ["trap_display", []]],
     inspect(ir) {
-      assert.match(ir, /@tz_soft_format_spec/);
-      assert.match(ir, /@tz\.format\./);
+      const userIr = (() => {
+        const out = [];
+        let skip = false;
+        for (const line of ir.replaceAll("\r\n", "\n").split("\n")) {
+          if (line.startsWith("define weak hidden ") || (line.startsWith("define hidden ") && line.includes("@tz.weak."))) skip = true;
+          if (!skip) out.push(line);
+          if (skip && line === "}") skip = false;
+        }
+        return out.join("\n");
+      })();
+      assert.match(userIr, /call i32 @tz_soft_format_fixed_small\(/);
+      assert.match(userIr, /call i32 @tz_soft_format_fixed\(/);
+      assert.match(userIr, /call i32 @tz_soft_format_exponent\(/);
+      assert.doesNotMatch(userIr, /call i32 @tz_soft_format_spec\(/);
+      assert.match(userIr, /@tz\.format\./);
       assert.doesNotMatch(ir, /@printf|@snprintf|@strtod|@strtof/);
     },
   },

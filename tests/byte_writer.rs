@@ -52,6 +52,24 @@ fn exercise seed amount =
             Vec::<String>::new(),
             "wasm={wasm}\n{ir}"
         );
+        // Inspect only user/stdlib function definitions (skipping embedded `define weak hidden`
+        // numeric runtime bodies, which themselves contain `tz_soft_format_spec`).
+        let mut user_ir = String::new();
+        let mut in_weak_runtime = false;
+        for line in ir.lines() {
+            if line.starts_with("define weak hidden ")
+                || (line.starts_with("define hidden ") && line.contains("@tz.weak."))
+            {
+                in_weak_runtime = true;
+            }
+            if !in_weak_runtime {
+                user_ir.push_str(line);
+                user_ir.push('\n');
+            }
+            if in_weak_runtime && line == "}" {
+                in_weak_runtime = false;
+            }
+        }
         for symbol in [
             "<16 x i8>",
             "@tz.builtin.Simd.to_bitmask.mask8x16(",
@@ -60,13 +78,20 @@ fn exercise seed amount =
             "@tz.fn.ByteWriter.find_url_special(",
             "@tz.fn.ByteWriter.find_url_decode_special(",
             "@tz_soft_format(",
-            "@tz_soft_format_spec(",
+            "@tz_soft_format_fixed(",
             "@tz.integer.format(",
             "@tz.integer.digits(",
             "@tz.integer.radix(",
         ] {
-            assert!(ir.contains(symbol), "wasm={wasm}: missing {symbol}\n{ir}");
+            assert!(
+                user_ir.contains(symbol),
+                "wasm={wasm}: missing {symbol}\n{user_ir}"
+            );
         }
+        assert!(
+            !user_ir.contains("call i32 @tz_soft_format_spec("),
+            "wasm={wasm}: ByteWriter fixed-point must not call tz_soft_format_spec\n{user_ir}"
+        );
     }
 
     // Wrong argument order, shared borrows where `ref mut` is required, and private builtins are rejected.

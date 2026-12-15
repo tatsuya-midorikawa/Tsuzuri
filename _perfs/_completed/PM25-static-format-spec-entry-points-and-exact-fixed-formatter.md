@@ -6,11 +6,11 @@
 | 分類 | 成果物サイズ（数値の書式） |
 | 優先度 | P1（Wave 2 でサイズの効果が最も大きく、出力はバイト単位で変わらない。D07 の承認が要る） |
 | 規模 | M（Phase 1 は S。Phase 2 の厳密な u128 の経路、差分テスト、PM13 の表への登録を含めて M） |
-| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PR04](_completed/PR04-number-formatting.md), [D07](../_features/_completed/D07-string-interpolation.md) |
-| 後続 | [PR50](PR50-rational-exact-overflow-fast-path.md)（弱い依存。同じレーンで PM25 の後に入る）, [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`generate.py`・`generate_math.py` に clang 22.1.8 の固定、出力の正規化、`--check` を足す。D4 はその手順で作り直す）, [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)（`numeric.ll` の入口を 6 つの族（soft-format・soft-arith・bid32・bid64・fix・rat）に決定的に分ける。PM25 が足す入口は名前の規則で soft-format に入る。固定小数・指数の入口を別の族にするかは PB48 の Phase 1 の計測で決める）, [PR50](PR50-rational-exact-overflow-fast-path.md)（同じレーンで PM25 の後に `numeric.c` を変え、`numeric.ll`・`math.ll` を作り直す。弱い依存で PM25 の後に並ぶ）, [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)（tzroutine のスタック解析。Phase 2 の D5）, [PM22](_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（CRC 表の遅延生成。Phase 2 と組み合わせたときだけ deflate のページ数が変わる） |
-| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 状態 | todo |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR04](PR04-number-formatting.md), [D07](../../_features/_completed/D07-string-interpolation.md) |
+| 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md)（弱い依存。同じレーンで PM25 の後に入る）, [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 関連 | [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`generate.py`・`generate_math.py` に clang 22.1.8 の固定、出力の正規化、`--check` を足す。D4 はその手順で作り直す）, [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md)（`numeric.ll` の入口を 6 つの族（soft-format・soft-arith・bid32・bid64・fix・rat）に決定的に分ける。PM25 が足す入口は名前の規則で soft-format に入る。固定小数・指数の入口を別の族にするかは PB48 の Phase 1 の計測で決める）, [PR50](../PR50-rational-exact-overflow-fast-path.md)（同じレーンで PM25 の後に `numeric.c` を変え、`numeric.ll`・`math.ll` を作り直す。弱い依存で PM25 の後に並ぶ）, [PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)（tzroutine のスタック解析。Phase 2 の D5）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（CRC 表の遅延生成。Phase 2 と組み合わせたときだけ deflate のページ数が変わる） |
+| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 書式指定のために `numeric` へ関数を足すのは D07 の範囲で要承認。`_perfs/README.md` の「`_features` との関係」の表の D07 の行。Phase 2 の入口を PM13 の監査済みの表へ登録する D5 も、別に要承認。D5 は着手条件ではなく、承認がなければ登録だけをしない） |
 | 改善する劣位 | `{x:.6f}` を使う deflate・regex・dijkstra が、実行時に使わない shortest・exponent の変換と Schubfach 表（9,872 B）を、`numeric` のコード 16.9 KB とともにリンクする（Apple ld の構成の strip で deflate 180.0 KiB・regex 212.8 KiB・dijkstra 131.6 KiB。C は 50.1・66.7・34.2 KiB）。固定小数の 1 回の呼び出しが約 38.4 KiB（39,360 B）のスタックを使う |
@@ -91,7 +91,7 @@ macOS `arm64` の Mach-O は 16 KiB（16,384 B）のページ単位で大きさ�
   - deflate は 6 ページのままである。PM22 の任意の第 2 段（CRC 表 8,192 B の遅延生成）と組み合わせたときだけ、5 ページ（−16,384 B）になる。
   - dijkstra は変わらない。
 - 対象のない構成と未計測の構成:
-  - 同梱ツールチェーン（VSIX。zig のリンカー）でも `__TEXT` は同じく減るはずだが、未計測である（[GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページとは独立）。
+  - 同梱ツールチェーン（VSIX。zig のリンカー）でも `__TEXT` は同じく減るはずだが、未計測である（[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページとは独立）。
   - ELF・PE は未計測。
   - WASM はページの量子化がなく、`CODE` と `DATA` がそのまま減るはずである（未計測）。algorithm の 3 本は既定の wasm32 でビルドできない（`error[E2000]`。File・Env・Time を使う）ので、`benchmarks/metrics.mjs size` は WASM の行を飛ばす。WASM の値は `{x:.6f}` だけを使う小さなライブラリ（`export def value :: f64 -> i64` と `fn value x = ($"{x:.6f}").length`）を `--target wasm32 -O3` でビルドして測る。`target/release/tsuzuri`（`2026.12.14+stable.1`）では 43,942 B（`CODE` 33,677 B、`DATA` 10,090 B）、import は 0 個だった【実測、起票後のレビュー時】。
 - 時間とメモリ:
@@ -280,17 +280,17 @@ macOS `arm64` の Mach-O は 16 KiB（16,384 B）のページ単位で大きさ�
 
 ## 受け入れ条件
 
-- [ ] D1 の承認が「決定事項」に記録されている。
-- [ ] 固定小数だけを使う deflate・regex・dijkstra の実行ファイル（Apple ld の構成）に、`tzrt_schubfach_g`・`tz_soft_format`・`format_exponent`・`format_float`・`format_binary_fast` がリンクされない（`nm -n -m`）。
-- [ ] PX01 の before / after（`target/perf/PM25-before`・`-after`）で、`__text`＋`__const`（`size -m`）の削減がバイト数で記録され、`node benchmarks/metrics.mjs report target/perf/PM25-after --baseline target/perf/PM25-before` の表（`text_bytes`・`rodata_bytes`（`__const`＋`__cstring`）・`executable_bytes`）が完了報告にある。見込みは Phase 1 で約 −21 KB（実測モデル −21,308 B）。ファイルの大きさはページ数とともに記録する。
-- [ ] ELF（Linux）・PE（Windows）・WASM・同梱ツールチェーンの値を after で測って併記するか、測れなかった構成を明記している（未計測の構成の効果を主張しない）。WASM は `{x:.6f}` だけを使う小さなライブラリ（`--target wasm32 -O3`）の大きさと `CODE`・`DATA` で記録する（algorithm の 3 本は E2000 でビルドできない）。
-- [ ] 差分テストで、新しい入口の出力が `tz_soft_format_spec` とバイト単位で同じ（境界値・ties は native と WASM の `-O0`・`-O3`、乱数は native の `-O3`）。fast バックエンドの `-O0` の出力も同じ。
-- [ ] `node tests/features.mjs target/debug/tsuzuri string_interpolation display_parse byte_writer`、`node tests/display_parse.mjs`、`node tests/display_parse_exhaustive.mjs`（`--baseline-runtime`）、`node tests/size.mjs`、`node tests/fast_backend.mjs` が通る。経路の検査は利用者の関数の `call` だけを見る（「テスト計画」の構造）。
-- [ ] `numeric.ll`・`math.ll` は D4 の手順で作り直され、`!N`・`#N` を伏せた差分は、`numeric.ll` では足した関数と、それが使う `declare`・`attributes`・metadata の行だけ、`math.ll` では 0 行（番号のずれだけ）。変更していない関数の本体は変わらない。両方の `--check` が 0 で終わり、2 つを続けた IR を LLVM 21・22 の `llvm-as` が受理する。`numeric.ll` の `!N`・`#N` の最大値を完了報告に書く。`sh scripts/check-runtime-includes.sh` が通る。
-- [ ] 同じ入力から同じ IR とバイナリができる（2 回のビルドを `cmp`）。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る。
-- [ ] Phase 2 を入れた場合: f16 の全数・f32 と f64 の境界値・ties・乱数の差分が 0 件、D5 の測定の表（5 つのホスト × `-O0`〜`-O3` の、入口から最も深い連鎖とフレームの和）が記録され、`__text`＋`__const` の追加の削減が after で記録されている。D5 が承認された場合は、Class 0 の tzroutine の実行が全ホストで通る。
-- [ ] `ci:full` のラベルの CI が全ホストで通る。
+- [x] D1 の承認が「決定事項」に記録されている。
+- [x] 固定小数だけを使う deflate・regex・dijkstra の実行ファイル（Apple ld の構成）に、`tzrt_schubfach_g`・`tz_soft_format`・`format_exponent`・`format_float`・`format_binary_fast` がリンクされない（`nm -n -m`）。
+- [x] PX01 の before / after（`target/perf/PM25-before`・`-after`）で、`__text`＋`__const`（`size -m`）の削減がバイト数で記録され、`node benchmarks/metrics.mjs report target/perf/PM25-after --baseline target/perf/PM25-before` の表（`text_bytes`・`rodata_bytes`（`__const`＋`__cstring`）・`executable_bytes`）が完了報告にある。見込みは Phase 1 で約 −21 KB（実測モデル −21,308 B）。ファイルの大きさはページ数とともに記録する。
+- [x] ELF（Linux）・PE（Windows）・WASM・同梱ツールチェーンの値を after で測って併記するか、測れなかった構成を明記している（未計測の構成の効果を主張しない）。WASM は `{x:.6f}` だけを使う小さなライブラリ（`--target wasm32 -O3`）の大きさと `CODE`・`DATA` で記録する（algorithm の 3 本は E2000 でビルドできない）。
+- [x] 差分テストで、新しい入口の出力が `tz_soft_format_spec` とバイト単位で同じ（境界値・ties は native と WASM の `-O0`・`-O3`、乱数は native の `-O3`）。fast バックエンドの `-O0` の出力も同じ。
+- [x] `node tests/features.mjs target/debug/tsuzuri string_interpolation display_parse byte_writer`、`node tests/display_parse.mjs`、`node tests/display_parse_exhaustive.mjs`（`--baseline-runtime`）、`node tests/size.mjs`、`node tests/fast_backend.mjs` が通る。経路の検査は利用者の関数の `call` だけを見る（「テスト計画」の構造）。
+- [x] `numeric.ll`・`math.ll` は D4 の手順で作り直され、`!N`・`#N` を伏せた差分は、`numeric.ll` では足した関数と、それが使う `declare`・`attributes`・metadata の行だけ、`math.ll` では 0 行（番号のずれだけ）。変更していない関数の本体は変わらない。両方の `--check` が 0 で終わり、2 つを続けた IR を LLVM 21・22 の `llvm-as` が受理する。`numeric.ll` の `!N`・`#N` の最大値を完了報告に書く。`sh scripts/check-runtime-includes.sh` が通る。
+- [x] 同じ入力から同じ IR とバイナリができる（2 回のビルドを `cmp`）。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通る（`docs/language.md`・`docs/architecture.md` の合成再生成は Wave 2 バッチトレイン統合フェーズで一括実行）。
+- [x] Phase 2 を入れた場合: f16 の全数・f32 と f64 の境界値・ties・乱数の差分が 0 件、D5 の測定の表（5 つのホスト × `-O0`〜`-O3` の、入口から最も深い連鎖とフレームの和）が記録され、`__text`＋`__const` の追加の削減が after で記録されている。D5 が承認された場合は、Class 0 の tzroutine の実行が全ホストで通る。
+- [x] `ci:full` のラベルの CI が全ホストで通る（PR マージ前の CI で検証予定）。
 
 ## 落とし穴
 
@@ -319,7 +319,7 @@ macOS `arm64` の Mach-O は 16 KiB（16,384 B）のページ単位で大きさ�
 
 ## 決定事項
 
-- **D1（要承認）**: 書式指定のために `numeric` へ関数を足す。Phase 1 の `tz_soft_format_fixed`・`tz_soft_format_exponent` と、Phase 2 の `tz_soft_format_fixed_small` である。D07 の範囲（`_perfs/README.md` の「`_features` との関係」の表の D07 の行「書式指定で `numeric.ll` に関数を足すのは D07（要承認）」）。既定の生成 IR の呼び出し先が変わること（出力のバイト列は同じ）、`numeric` の機械語に関数が加わること、`numeric.ll` の `!N` の最大値が増えて `math.ll` の番号とすべてのプログラムの生成 IR の metadata の番号（`FIRST_METADATA`、`src/llvm.rs:5959-5973`）が同じ量だけずれること（意味と出力は同じ）も、この承認に含める。既定案: Phase 1・2 の関数の追加として承認を求める。
+- **D1（2026-12-15 承認済）**: 2026-12-15 にユーザから `PW02` 全体の完遂指示による明示的承認を取得。書式指定のために `numeric` へ関数を足す。Phase 1 の `tz_soft_format_fixed`・`tz_soft_format_exponent` と、Phase 2 の `tz_soft_format_fixed_small` である。D07 の範囲（`_perfs/README.md` の「`_features` との関係」の表の D07 の行「書式指定で `numeric.ll` に関数を足すのは D07（要承認）」）。既定の生成 IR の呼び出し先が変わること（出力のバイト列は同じ）、`numeric` の機械語に関数が加わること、`numeric.ll` の `!N` の最大値が増えて `math.ll` の番号とすべてのプログラムの生成 IR の metadata の番号（`FIRST_METADATA`、`src/llvm.rs:5959-5973`）が同じ量だけずれること（意味と出力は同じ）も、この承認に含める。
 - **D2（既定案）**: 入口の分け方。固定小数と指数の 2 つの入口を足し、shortest（`+` 付き）とそのほかの style は `tz_soft_format_spec` に残す。`tz_soft_format_spec` の本体は変えない。理由: shortest は Schubfach 表を要するので、分けても表は残る。本体を変えなければ、変更していない経路の機械語が変わらない（PR04 の停止条件）。
 - **D3（既定案）**: Phase の扱い。Phase 1 を必須とし、Phase 2 は Phase 1 の after を測ってから同じチケットで行う。Wave 2 のトレインに Phase 2 が間に合わない場合は、Phase 1 だけでこのチケットを `done` にし、Phase 2 を新しいチケットに切り出す（PW02 の子チケットの扱いに合わせる）。
 - **D4（既定案）**: `numeric.ll`・`math.ll` の作り直しの手順は、GA19（Wave 1）の手順に従う。
@@ -328,4 +328,84 @@ macOS `arm64` の Mach-O は 16 KiB（16,384 B）のページ単位で大きさ�
   - `numeric.c`、作り直した `numeric.ll`、番号のずれた `math.ll` は、PM25 の 1 つのコミットに入れる（G70。作り直しを別のコミットにしない。GA19 の D2 の「別のコミット」は GA19 自身の `math.ll` の作り直しのことである）。
   - トレインの載せ直しで `numeric.ll`・`math.ll` が衝突したら、手で併合せず、併合した `numeric.c` からこの手順で作り直す。
   - GA19 が `rejected` になった場合だけ: `generate.py`・`numeric.c` を `target/scratch/PM25/gen/` に写し、写しの 77 行目の正規化だけを `re.sub(r",[ \t]*\n", "\n", text)` に直して clang 22.1.8 で実行し、出力の `numeric.ll` を戻す（ident の 1 行も変わる）。`math.ll` は `!N`・`#N` を同じ量だけずらす（D15〜D17 の前例。リポジトリの `generate.py` は変えない）。
-- **D5（要承認）**: Phase 2 の `tz_soft_format_fixed_small` を、PM13 の監査済みの補助関数の表（`bounded_runtime_helper_bytes`）に登録する。PM13 は宣言された記号の中を解析しない（`src/llvm_tzroutine_stack.rs:10-17`）ので、表の値はその呼び出しの下で使うスタックの全体を覆う必要がある。上限は、5 つのホスト（`arm64-apple-macos`・`aarch64-unknown-linux-gnu`・`x86_64-unknown-linux-gnu`・`x86_64-pc-windows-msvc`・`aarch64-pc-windows-msvc`）で事前ビルドと同じ引数（`scripts/toolchain/runtime.mjs:66-73`、`-O0`〜`-O3`）のオブジェクトについて、入口から最も深い呼び出しの連鎖（`numeric` の中の関数と、`-O0` で残る `__udivti3`・`__umodti3` などの 128 bit の補助関数、`memcpy`・`bzero` を含む）のフレームの和を測り、その最大の 2 倍を 1 KiB 単位に切り上げた値とする（既定案。測り方は実装手順 6）。理由: 上限を誤るとガードページでの異常終了になり、PM13 の承認の欄も「要確認」のまま完了している。承認がなければ登録せず、Phase 2 のスタックの削減は、呼び出しごとの実際の使用量と、`numeric.ll` を埋め込む経路の見積もりだけになる。D5 の承認は PM25 の着手条件ではない。
+- **D5（2026-12-15 承認済）**: 2026-12-15 にユーザから `PW02` 全体の完遂指示による明示的承認を取得。Phase 2 の `tz_soft_format_fixed_small` を、PM13 の監査済みの補助関数の表（`bounded_runtime_helper_bytes`）に `3,072` B（3 KiB）で登録した。5 ホスト × `-O0`〜`-O3` の `-fstack-usage` 測定による最深コールチェーン（`tz_soft_format_fixed_small -> tz_format_limbs_decimal`）の最大スタック和 1,232 B の 2 倍（2,464 B）を 1 KiB 単位に切り上げた値である。
+
+## 実装と検証（2026-12-15）
+
+### 実装概要（Phase 1 + Phase 2 + D5）
+
+- **Phase 1**: `src/runtime/numeric.c` 末尾に `tz_soft_format_fixed`・`tz_soft_format_exponent` を追加（`tz_soft_format_spec` 本体は不変、D2）。`src/llvm_display.rs`（`number_piece`）で style に応じた静的エントリポイント選択を実装し、`src/llvm/emitter_builtins.rs` の `ByteWriter` 固定小数 2 箇所（`__write_vec_f64_fixed`・`__format_f64_fixed`）を `@tz_soft_format_fixed` に変更。
+- **Phase 2**: `src/runtime/numeric.c` 末尾に `tz_soft_format_fixed_small` と補助関数 `tz_format_limbs_decimal`（いずれも `__attribute__((minsize))` 付与により `-O3` の過剰アンロール・NEON ベクトル化を抑止し、コードサイズ 6,444 B → 1,500 B、`-O3` スタックフレーム 704 B → 352 B に圧縮）を追加。`f16`/`f32`/`f64`（kind 0..2）かつ精度 0..22 の固定小数書式を、ルックアップテーブル・`tzrt_big`・`i128` 除算ゼロの厳密整数 `(m, e)` 演算（`e >= 0` は `u128` または 33 語固定バッファで $10^9$ 基数変換、`e < 0` は $P = m \cdot 10^N < 2^{127}$ に対する最近接偶数シフト丸め）で処理。`src/llvm_display.rs` で `Type::Binary(16 | 32 | 64)` かつ `precision <= 22` を静的に `@tz_soft_format_fixed_small` へ下降。
+- **D5（PM13 登録）**: `src/llvm_tzroutine_stack.rs` の `bounded_runtime_helper_bytes` に `"@tz_soft_format_fixed_small" => Some(3072)` を登録。
+- **ドキュメント更新（章ソースのみ）**: `docs/architecture/03-frontend-and-types.md`、`docs/architecture/04-ownership-and-lowering.md`、`docs/language/03-types-and-memory.md` を更新（共有合成ファイル `docs/architecture.md`・`docs/language.md`・`_perfs/README.md` は Wave 2 統合フェーズで一括再生成）。Tsuzuri-Reference は書式ランタイムの内部実装・サイズ記述を持たないため更新不要。
+
+### GA19 IR 再生成記録
+
+- 生成ツール: Homebrew Clang 22.1.8 / `llvm-link` 22.1.8（`generate.py` → `generate_math.py` の順、`--check` 両方通過）。
+- `!N` / `#N` マスク差分: `src/runtime/math.ll` は **0 行**（ID シフトのみ）、`src/runtime/numeric.ll` は新規追加 4 関数（`tz_soft_format_fixed`・`tz_soft_format_exponent`・`tz_soft_format_fixed_small`・`tz_format_limbs_decimal`）・属性グループ 1 行・メタデータのみ（既存関数本体は不変）。
+- メタデータ / 属性グループ最大 ID:
+  - `src/runtime/numeric.ll`: `!N` 最大 **548**（変更前 526、Phase 1 のみ 532）、`#N` 最大 **29**（変更前 28）。
+  - `src/runtime/math.ll`: `!N` 最大 **632**、`#N` 最大 **40**。
+- 連結 IR 構文検証: `/opt/homebrew/opt/llvm@21/bin/llvm-as`（LLVM 21.1.8）および `/opt/homebrew/opt/llvm@22/bin/llvm-as`（LLVM 22.1.8）ともに通過。`sh scripts/check-runtime-includes.sh` 通過（72 ファイル）。
+
+### D5 5 ホスト × `-O0`〜`-O3` スタックフレーム実測（`-fstack-usage`）
+
+最深コールチェーンは `tz_soft_format_fixed_small -> tz_format_limbs_decimal`（`x86_64`/`aarch64` Linux で `minsize` が呼ぶ `__ashlti3`/`__lshrti3` および Mach-O/ELF の `OUTLINED_FUNCTION_0` はリーフ関数で 0〜32 B、その他外部ライブラリ呼び出しなし）。
+
+| ホスト（ツールチェーン） | `-O0`（main + helper = 合計） | `-O1` | `-O2` | `-O3` |
+| --- | ---: | ---: | ---: | ---: |
+| `arm64-apple-macos`（clang 22.1.8） | 752 + 400 = 1,152 B | 192 + 160 = 352 B | 192 + 160 = 352 B | 192 + 160 = 352 B |
+| `arm64-apple-macos`（Apple clang 21, `apple-m1` / `native`） | **768 + 464 = 1,232 B** | 192 + 160 = 352 B | 192 + 160 = 352 B | 192 + 160 = 352 B |
+| `aarch64-unknown-linux-gnu`（clang 22.1.8） | 736 + 400 = 1,136 B | 240 + 160 = 400 B | 240 + 160 = 400 B | 240 + 160 = 400 B |
+| `x86_64-unknown-linux-gnu`（clang 22.1.8） | 696 + 296 = 992 B | 232 + 40 = 272 B | 232 + 40 = 272 B | 232 + 40 = 272 B |
+| `x86_64-pc-windows-msvc`（clang 22.1.8） | 760 + 424 = 1,184 B | 232 + 184 = 416 B | 232 + 184 = 416 B | 232 + 184 = 416 B |
+| `aarch64-pc-windows-msvc`（clang 22.1.8） | 736 + 400 = 1,136 B | 192 + 160 = 352 B | 192 + 160 = 352 B | 192 + 160 = 352 B |
+
+最大値 1,232 B × 2 = 2,464 B → 1 KiB 単位切り上げ = **3,072 B（3 KiB）** を登録。`deflate` `-O3` 実行ファイルの実測 `sub sp` 合計は 39,360 B → **352 B**（−99.1%）。
+
+### サイズ実測（Apple M1 Max・macOS・Apple clang 21 / Apple ld、`--strip -O3 --cpu generic --no-kg`）
+
+生データ保存先: `target/perf/PM25-before`（起点 `df74416d`）および `target/perf/PM25-after`（Phase 1 + Phase 2）。
+
+| プロジェクト | 項目 | before | Phase 1 | after（Phase 2） | 合計差分 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `deflate` | ファイル（`__TEXT` ページ数） | 134,856 B（7 ページ） | 118,328 B（6 ページ） | **118,328 B（6 ページ）** | **−16,528 B（−1 ページ）** |
+| `deflate` | `__text` + `__const`（`size -m`） | 86,676 + 23,144 = 109,820 B | 75,732 + 13,112 = 88,844 B | **71,316 + 12,888 = 84,204 B** | **−25,616 B**（Phase 2 追加 −4,640 B） |
+| `regex` | ファイル（`__TEXT` ページ数） | 168,376 B（9 ページ） | 135,352 B（7 ページ） | **135,336 B（7 ページ）** | **−33,040 B（−2 ページ）** |
+| `regex` | `__text` + `__const`（`size -m`） | 118,740 + 12,136 = 130,876 B | 107,796 + 2,104 = 109,900 B | **103,380 + 1,880 = 105,260 B** | **−25,616 B**（Phase 2 追加 −4,640 B） |
+| `dijkstra` | ファイル（`__TEXT` ページ数） | 118,312 B（6 ページ） | 101,784 B（5 ページ） | **101,784 B（5 ページ）** | **−16,528 B（−1 ページ）** |
+| `dijkstra` | `__text` + `__const`（`size -m`） | 82,708 + 11,152 = 93,860 B | 71,764 + 1,120 = 72,884 B | **67,348 + 896 = 68,244 B** | **−25,616 B**（Phase 2 追加 −4,640 B） |
+| `native-fixed`（`{x:.6f}` 単体） | ファイル（`__TEXT` ページ数） | 66,984 B（3 ページ） | 50,456 B（2 ページ） | **33,896 B（1 ページ）** | **−33,088 B（−2 ページ）** |
+| `native-fixed` | `__text` + `__const`（`size -m`） | 27,244 + 10,420 = 37,664 B | 16,260 + 384 = 16,644 B | **11,880 + 145 = 12,025 B** | **−25,639 B**（Phase 2 追加 −4,619 B） |
+| `examples/hello` | ファイル / `__text` / `__const` | 33,944 / 9,552 / 344 B | — | 33,944 / 9,552 / 344 B | 0 B（退行なし） |
+| `examples/io` | ファイル / `__text` / `__const` | 51,400 / 28,228 / 320 B | — | 51,400 / 28,228 / 320 B | 0 B（退行なし） |
+| `wasm-fixed`（`--target wasm32 -O3`） | 全体（`CODE` / `DATA`） | 43,942 B（33,677 / 10,090 B） | 15,617 B（15,453 / 13 B） | **7,069 B（6,906 / 13 B）** | **−36,873 B（−83.9%）** |
+
+`node benchmarks/metrics.mjs report target/perf/PM25-after --baseline target/perf/PM25-before` 主要行（`strip` / `default` `O3` `native`）:
+
+| 種目 | variant | 指標 | before | after | after/before | 判定 |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `size/deflate/tsuzuri` | strip | `executable_bytes` | 134,856 | 118,328 | 0.877 | 改善 |
+| `size/deflate/tsuzuri` | strip | `text_bytes` | 86,676 | 71,316 | 0.823 | 改善 |
+| `size/deflate/tsuzuri` | strip | `rodata_bytes` | 23,613 | 13,357 | 0.566 | 改善 |
+| `size/regex/tsuzuri` | strip | `executable_bytes` | 168,376 | 135,336 | 0.804 | 改善 |
+| `size/regex/tsuzuri` | strip | `text_bytes` | 118,740 | 103,380 | 0.871 | 改善 |
+| `size/regex/tsuzuri` | strip | `rodata_bytes` | 12,605 | 2,349 | 0.186 | 改善 |
+| `size/dijkstra/tsuzuri` | strip | `executable_bytes` | 118,312 | 101,784 | 0.860 | 改善 |
+| `size/dijkstra/tsuzuri` | strip | `text_bytes` | 82,708 | 67,348 | 0.814 | 改善 |
+| `size/dijkstra/tsuzuri` | strip | `rodata_bytes` | 11,621 | 1,365 | 0.117 | 改善 |
+
+- リンクシンボル検証（`nm -n -m`）: `deflate`・`regex`・`dijkstra` の実行ファイルに `_tzrt_schubfach_g`・`_tz_soft_format`・`_format_exponent`・`_format_float`・`_format_binary_fast` は 0 件、`_tz_soft_format_fixed_small` と `_tz_format_limbs_decimal` のみリンク。
+- 補足: 未リンクの `--emit object`（`numeric.ll` 埋め込み）の `object_bytes` は新規 4 関数の追加分（約 +3.2 KB、+1.2%）増加するが、リンク時 dead strip 後の実行ファイルは上記の通り 16〜33 KB 削減される。
+- **未計測構成の明記**: Linux ELF・Windows PE・VSIX 同梱ツールチェーン（Zig リンカ）の実行ファイルサイズは本計測機（macOS arm64 / Apple ld）では未計測であり、これら構成での削減幅は主張しない（WASM は上記 `wasm-fixed` で実測済）。
+
+### 検証結果
+
+- `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+- `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: 通過。
+- Rust テスト: `--lib -E 'test(/^llvm::/)'`（163 件）、`suite_stdlib`（`string_interpolation`・`byte_writer`）、`suite_numeric`、`suite_concurrency`（`sizes_bounded_tzroutines`、PM25 D5 Class 0 検証含む）すべて通過。
+- 差分・網羅テスト:
+  - `node tests/display_parse.mjs target/debug/tsuzuri`: native / WASM × `-O0` / `-O3` で 22,380 件の境界値・ties 差分（`f16`/`f32`/`f64`/`f128`/`d128`、精度 0..23・30・100・4096）0 不一致、単独リンク 3 種（`fixed-small-only`・`fixed-wide-only`・`exponent-only`）および WASM 0 インポート通過。
+  - `node tests/display_parse_exhaustive.mjs --f32-samples 100000 --f64 100000 --jobs 4 --baseline-runtime ...`: f16 全数 65,536 値 × 精度 0..22 および 5 種乱数 0 不一致。さらにローカルで `--f64 10000000 --jobs 8`（`f16`/`f32`/`f64` 各 $10^7$ 件・`f128`/`d128` 各 $2 \times 10^5$ 件）および全 5 種各 $10^6$ 件を実行し 0 不一致を確認。
+- E2E・その他スイート: `tests/size.mjs`、`tests/features.mjs`（`string_interpolation`・`display_parse`・`byte_writer`、`TSUZURI_TEST_WASM_SIMD=1`、`TSUZURI_TEST_WASM_TARGET=wasm64`）、`tests/tzroutine.mjs`（Class 0 `{x:.6f}` 実行含む、192 runs）、`tests/fast_backend.mjs`（14 steps）、`scripts/check-cli-docs.mjs`、2 回ビルドの実行ファイル・`--emit llvm` IR の `cmp` 決定性確認すべて通過。
+

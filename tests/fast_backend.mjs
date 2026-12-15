@@ -471,6 +471,25 @@ def main :: unit -> i32 = \\() ->
       cli(["build", hello, "-O0", "--backend", "llvm", "--allocator", "small", "-o", llvm]);
       cli(["build", hello, "-O0", "--allocator", "small", "--backend", "fast", "-o", fast]);
       assert.deepEqual(observe(execute(fast, [], { cwd: hello })), observe(execute(llvm, [], { cwd: hello })));
+
+      // PM25: fixed-point small/wide, exponent, and shortest+ format spec entry points agree between fast and LLVM at -O0.
+      const fmtDir = join(work, "pm25-format-specs");
+      mkdirSync(fmtDir, { recursive: true });
+      writeFileSync(join(fmtDir, "Main.tz"), [
+        "def main :: unit -> i32 = \\() ->",
+        "    let x = 1.23456789",
+        "    let neg0 = -0.0",
+        '    do! IO.puts $"{x:.6f}|{x:.23f}|{x:.3e}|{x:+}|{neg0:.6f}"',
+        "    0",
+        "",
+      ].join("\n"));
+      const fmtLlvm = join(work, `pm25-fmt.llvm${executable}`);
+      const fmtFast = join(work, `pm25-fmt.fast${executable}`);
+      cli(["build", fmtDir, "-O0", "--backend", "llvm", "-o", fmtLlvm]);
+      cli(["build", fmtDir, "-O0", "--backend", "fast", "-o", fmtFast]);
+      const fmtObs = observe(execute(fmtFast, []));
+      assert.deepEqual(fmtObs, observe(execute(fmtLlvm, [])));
+      assert.match(fmtObs.stdout, /^1\.234568\|1\.23456788999999989009382\|1\.235e0\|\+1\.23456789\|-0\.000000\r?\n$/);
     });
 
     step("the cache keeps the backends apart", () => {
