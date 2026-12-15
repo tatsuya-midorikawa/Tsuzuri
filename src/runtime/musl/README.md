@@ -11,9 +11,13 @@ without FMA, fast math, host libm, or excess precision and links a portable IR
 module. The generator needs Clang and llvm-link; Cargo builds only include the
 checked-in IR. No user code depends on musl's C ABI or a system musl installation.
 
-Verified regeneration: Apple Clang 21 with LLVM 21 `llvm-link`. Newer LLVM
-versions change literal syntax and intrinsic signatures.
-Set `TSUZURI_CLANG` and `TSUZURI_LLVM_LINK` explicitly when regenerating.
+Pinned regeneration: Clang 22.1.8 with LLVM 22.1.8 `llvm-link` (defined by
+`CLANG_VERSION` in `../generate.py` and `../generate_math.py`; Apple Clang is
+rejected because its version numbers are not upstream LLVM versions). Newer
+LLVM versions change literal syntax and intrinsic signatures. Set
+`TSUZURI_CLANG` and `TSUZURI_LLVM_LINK` explicitly to LLVM 22.1.8 tools when
+regenerating, run `../generate.py` before `../generate_math.py`, and use
+`--check` on both scripts to verify byte-identical output without writing.
 
 `../math.c` refines ordinary finite binary64 atan2 with compensated division,
 range reduction to |r| <= 1/8, and a degree-31 series. The unmodified upstream

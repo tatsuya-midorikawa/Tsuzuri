@@ -1,9 +1,13 @@
 """Regenerate target-neutral numeric IR using Clang; no build-time C dependency."""
+import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 
+CLANG_VERSION = "22.1.8"
 directory = Path(__file__).resolve().parent
 
 
@@ -13,7 +17,7 @@ def floor_log2_ten(exponent):
     return -(10**-exponent).bit_length()
 
 
-def write_tables():
+def build_tables():
     schubfach = []
     for k in range(-324, 293):
         scale = floor_log2_ten(-k) - 125
@@ -48,32 +52,131 @@ def write_tables():
         text += f"static const u64 {name}[{len(words)}] = {{\n"
         text += "".join(f"    0x{word:016x}ULL,\n" for word in words)
         text += "};\n"
-    (directory / "numeric_tables.h").write_text(text)
+    return text
 
 
-write_tables()
-result = subprocess.run(
-    [os.environ.get("TSUZURI_CLANG", "clang"), "--target=x86_64-unknown-linux-gnu",
-     "-std=c11", "-O1", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
-     "-S", "-emit-llvm", str(directory / "numeric.c"), "-o", "-"],
-    check=True, capture_output=True, text=True,
-)
-text = result.stdout
-text = re.sub(r"^(source_filename|target |!llvm\.|; ModuleID).*?\n", "", text, flags=re.M)
-text = re.sub(r' "target-[^"]+"="[^"]*"', "", text)
-text = re.sub(r" captures\([^)]*\)", "", text)
-text = re.sub(r" range\([^)]*\)", "", text)
-text = re.sub(r" initializes\(\([^)]*\)\)", "", text)
-text = text.replace(" dead_on_unwind", "").replace(" writable", "").replace(" nocreateundeforpoison", "")
-text = re.sub(r", target_mem\d+: [a-z]+", "", text)
-text = re.sub(r"declare void @llvm\.lifetime\.(start|end)\.p0\(ptr\)", r"declare void @llvm.lifetime.\1.p0(i64 immarg, ptr)", text)
-text = re.sub(r"call void @llvm\.lifetime\.(start|end)\.p0\(ptr ", r"call void @llvm.lifetime.\1.p0(i64 -1, ptr ", text)
-text = text.replace("getelementptr inbounds nuw", "getelementptr inbounds")
-text = text.replace("getelementptr nuw", "getelementptr")
-text = text.replace("or disjoint", "or").replace("zext nneg", "zext")
-text = re.sub(r"trunc (?:nuw |nsw )+", "trunc ", text)
-text = text.replace("define hidden ", "define weak hidden ")
-text = re.sub(r"!llvm\.loop !\d+", "", text)
-text = re.sub(r",\s*\n", "\n", text)
-text = "; Generated from numeric.c by generate.py. Do not edit.\n" + text
-(directory / "numeric.ll").write_text(text)
+def check_clang_version(clang, allow_mismatch):
+    resolved = shutil.which(clang) or clang
+    try:
+        result = subprocess.run([clang, "--version"], capture_output=True, text=True)
+    except OSError as error:
+        print(f"generate.py: failed to run {clang} --version: {error}", file=sys.stderr)
+        sys.exit(1)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        print(f"generate.py: {clang} --version failed ({result.returncode}): {detail}", file=sys.stderr)
+        sys.exit(1)
+    output = result.stdout or result.stderr
+    lines = output.splitlines()
+    first_line = lines[0].strip() if lines else ""
+    is_apple = bool(re.search(r"\bApple\s+clang\b", first_line))
+    match = re.search(r"clang version (\d+\.\d+\.\d+)(?![0-9A-Za-z])", first_line)
+    version = None if is_apple or not match else match.group(1)
+    if version != CLANG_VERSION:
+        message = (
+            f'generate.py: expected clang {CLANG_VERSION}, found "{first_line}" ({resolved}); '
+            f"set TSUZURI_CLANG to a clang {CLANG_VERSION} or pass --allow-clang-mismatch"
+        )
+        if allow_mismatch:
+            print(f"warning: {message}", file=sys.stderr)
+        else:
+            print(message, file=sys.stderr)
+            sys.exit(1)
+
+
+def generate_ir(clang):
+    result = subprocess.run(
+        [clang, "--target=x86_64-unknown-linux-gnu",
+         "-std=c11", "-O1", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+         "-S", "-emit-llvm", str(directory / "numeric.c"), "-o", "-"],
+        check=True, capture_output=True, text=True,
+    )
+    text = result.stdout
+    text = re.sub(r"^(source_filename|target |!llvm\.|; ModuleID).*?\n", "", text, flags=re.M)
+    text = re.sub(r' "target-[^"]+"="[^"]*"', "", text)
+    text = re.sub(r" captures\([^)]*\)", "", text)
+    text = re.sub(r" range\([^)]*\)", "", text)
+    text = re.sub(r" initializes\(\([^)]*\)\)", "", text)
+    text = text.replace(" dead_on_unwind", "").replace(" writable", "").replace(" nocreateundeforpoison", "")
+    text = re.sub(r", target_mem\d+: [a-z]+", "", text)
+    text = re.sub(r"declare void @llvm\.lifetime\.(start|end)\.p0\(ptr\)", r"declare void @llvm.lifetime.\1.p0(i64 immarg, ptr)", text)
+    text = re.sub(r"call void @llvm\.lifetime\.(start|end)\.p0\(ptr ", r"call void @llvm.lifetime.\1.p0(i64 -1, ptr ", text)
+    text = text.replace("getelementptr inbounds nuw", "getelementptr inbounds")
+    text = text.replace("getelementptr nuw", "getelementptr")
+    text = text.replace("or disjoint", "or").replace("zext nneg", "zext")
+    text = re.sub(r"trunc (?:nuw |nsw )+", "trunc ", text)
+    text = text.replace("define hidden ", "define weak hidden ")
+    text = re.sub(r"!llvm\.loop !\d+", "", text)
+    text = re.sub(r",[ \t]*\n", "\n", text)
+    text = re.sub(
+        r'^(!\d+ = !\{!")(?![^"]*Apple )[^"]*clang version (\d+\.\d+\.\d+)[^"]*("\})$',
+        r'\1clang version \2\3',
+        text,
+        flags=re.M,
+    )
+    return "; Generated from numeric.c by generate.py. Do not edit.\n" + text
+
+
+def check_file(path, expected):
+    expected_bytes = expected.encode("utf-8")
+    try:
+        actual_bytes = path.read_bytes()
+    except FileNotFoundError:
+        print(f"generate.py: {path} does not exist", file=sys.stderr)
+        return False
+    if actual_bytes == expected_bytes:
+        return True
+    actual_lines = actual_bytes.splitlines(keepends=True)
+    expected_lines = expected_bytes.splitlines(keepends=True)
+    limit = min(len(actual_lines), len(expected_lines))
+    line_no = limit + 1
+    actual_line = actual_lines[limit] if len(actual_lines) > limit else None
+    expected_line = expected_lines[limit] if len(expected_lines) > limit else None
+    for index in range(limit):
+        if actual_lines[index] != expected_lines[index]:
+            line_no = index + 1
+            actual_line = actual_lines[index]
+            expected_line = expected_lines[index]
+            break
+
+    def show(line):
+        return "<EOF>" if line is None else repr(line.decode("utf-8", errors="replace"))
+
+    print(
+        f"generate.py: {path}:{line_no} differs\n"
+        f"  expected: {show(expected_line)}\n"
+        f"  actual:   {show(actual_line)}",
+        file=sys.stderr,
+    )
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Regenerate or check numeric_tables.h and numeric.ll.")
+    parser.add_argument("--check", action="store_true", help="compare generated output without writing files")
+    parser.add_argument("--allow-clang-mismatch", action="store_true", help="warn instead of failing on clang version mismatch")
+    args = parser.parse_args()
+
+    clang = os.environ.get("TSUZURI_CLANG", "clang")
+    check_clang_version(clang, args.allow_clang_mismatch)
+
+    tables_path = directory / "numeric_tables.h"
+    ir_path = directory / "numeric.ll"
+    tables_text = build_tables()
+
+    if args.check:
+        if not check_file(tables_path, tables_text):
+            sys.exit(1)
+        ir_text = generate_ir(clang)
+        if not check_file(ir_path, ir_text):
+            sys.exit(1)
+        print("generate.py: numeric_tables.h and numeric.ll are up to date")
+        return
+
+    tables_path.write_bytes(tables_text.encode("utf-8"))
+    ir_text = generate_ir(clang)
+    ir_path.write_bytes(ir_text.encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()
