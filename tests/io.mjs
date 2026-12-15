@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const clang = process.env.TSUZURI_CLANG ?? "clang";
@@ -51,6 +52,9 @@ function host(module, lines = [], { readFailure = false, readUnavailable = false
     get reads() { return reads; },
     get stdout() { return Buffer.concat(writes[0]).toString(); },
     get stderr() { return Buffer.concat(writes[1]).toString(); },
+    get stdoutBytes() { return Buffer.concat(writes[0]); },
+    get stderrBytes() { return Buffer.concat(writes[1]); },
+    get stdoutWrites() { return writes[0].length; },
   };
 }
 
@@ -813,6 +817,289 @@ do! IO.puts (Helpers.functions())
     }
   }
   console.log("Implicit computations: IO/Maybe/Result/custom builders, short circuiting, preserved errors and owned results passed on native/WASM -O0/-O3");
+
+  // PM24: direct-execution literal, integer, and bool output (`def main` and top-level 2nd+ statements).
+  const directDir = mkdtempSync(join(tmpdir(), "tsuzuri-io-direct-"));
+  try {
+    const writeMain = (name, text) => {
+      const dir = join(directDir, name);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, "Main.tz");
+      writeFileSync(file, text);
+      return file;
+    };
+    const wasiHost = fileURLToPath(new URL("./os-wasi-host.mjs", import.meta.url));
+    const reportResult = [
+      "def tag_result :: Result<unit, IO.Error> -> i64 = \\r -> match r with",
+      "    | Result.Ok () -> 0",
+      "    | Result.Error IO.Unavailable -> 2",
+      "    | Result.Error IO.InvalidEncoding -> 3",
+      "    | Result.Error _ -> 1",
+    ].join("\n");
+    const directBodyLines = [
+      "    let n_i8: i8 = -128i8",
+      "    let n_u8: i8u = 255i8u",
+      "    let n_i16: i16 = -32768i16",
+      "    let n_u16: i16u = 65535i16u",
+      "    let n_i32: i32 = -2147483648i32",
+      "    let n_u32: i32u = 4294967295i32u",
+      "    let n_i64_min: i64 = -9223372036854775808i64",
+      "    let n_i64_max: i64 = 9223372036854775807i64",
+      "    let n_u64_max: i64u = 18446744073709551615i64u",
+      "    let n_i128_min: i128 = -170141183460469231731687303715884105728i128",
+      "    let n_i128_max: i128 = 170141183460469231731687303715884105727i128",
+      "    let n_u128_max: i128u = 340282366920938463463374607431768211455i128u",
+      "    let b_t: bool = is_pos 1",
+      "    let b_f: bool = is_pos (-1)",
+      '    do! IO.print ""',
+      '    do! IO.print "ascii"',
+      '    do! IO.puts "こんにちは😀\\0end"',
+      '    do! IO.puts u8"utf8-こんにちは😀\\0!"',
+      '    do! IO.eprint "err-"',
+      '    do! IO.eputs "line"',
+      "    do! IO.print n_i8",
+      "    do! IO.puts n_u8",
+      "    do! IO.puts n_i16",
+      "    do! IO.puts n_u16",
+      "    do! IO.puts n_i32",
+      "    do! IO.puts n_u32",
+      "    do! IO.puts n_i64_min",
+      "    do! IO.puts n_i64_max",
+      "    do! IO.puts n_u64_max",
+      "    do! IO.puts n_i128_min",
+      "    do! IO.puts n_i128_max",
+      "    do! IO.puts n_u128_max",
+      "    do! IO.puts 0i64",
+      "    do! IO.puts (neg_call 99)",
+      "    do! (neg_call 7 |> IO.puts)",
+      "    do! IO.print b_t",
+      "    do! IO.puts b_f",
+      "    do! IO.puts true",
+      "    do! IO.puts false",
+      '    let! r1 = IO.try_print "tp"',
+      '    let! r2 = IO.try_puts "tl"',
+      '    let! r3 = IO.try_eprint "ep"',
+      '    let! r4 = IO.try_eputs "el"',
+      "    let! r5 = 123i64 |> IO.try_puts",
+      "    let! r6 = true |> IO.try_eputs",
+      "    do! IO.puts (tag_result r1 * 100000 + tag_result r2 * 10000 + tag_result r3 * 1000 + tag_result r4 * 100 + tag_result r5 * 10 + tag_result r6)",
+    ];
+    const helpers = [
+      reportResult,
+      "def is_pos :: i64 -> bool = \\n -> n > 0",
+      "def neg_call :: i64 -> i64 = \\n -> -n",
+    ].join("\n");
+    const generalBodyLines = directBodyLines.flatMap((line, idx) => {
+      const doMatch = /^    do! (.+)$/.exec(line);
+      if (doMatch) return [`    let _a${idx} = ${doMatch[1]}`, `    do! _a${idx}`];
+      const letBangMatch = /^    let! (\w+) = (.+)$/.exec(line);
+      if (letBangMatch) return [`    let _a${idx} = ${letBangMatch[2]}`, `    let! ${letBangMatch[1]} = _a${idx}`];
+      return [line];
+    });
+    const directMainSrc = `${helpers}\ndef main :: own unit -> i32 = \\() ->\n${directBodyLines.join("\n")}\n    0\n`;
+    const generalMainSrc = `${helpers}\ndef main :: own unit -> i32 = \\() ->\n${generalBodyLines.join("\n")}\n    0\n`;
+    const topLevelSrc = `${helpers}\n${directBodyLines.map((l) => l.slice(4)).join("\n")}\n0\n`;
+
+    const directMainFile = writeMain("direct-main", directMainSrc);
+    const generalMainFile = writeMain("general-main", generalMainSrc);
+    const topLevelFile = writeMain("top-level", topLevelSrc);
+
+    const generalMainIr = join(directDir, "general-main.ll");
+    execute(compiler, ["build", generalMainFile, "-O0", "--emit", "llvm", "-o", generalMainIr]);
+    const generalMainIrText = readFileSync(generalMainIr, "utf8");
+    const gmStart = generalMainIrText.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
+    const gmEnd = generalMainIrText.indexOf("\n}\n", gmStart);
+    const gmBody = generalMainIrText.slice(gmStart, gmEnd);
+    assert.ok(!generalMainIrText.includes("@tz.io.write_integer."), "general-path oracle must not emit @tz.io.write_integer.*");
+    assert.ok(!gmBody.includes("@tsuzuri_io_write("), "general-path oracle Main.main must not call @tsuzuri_io_write directly");
+    assert.ok(gmBody.includes("@tz.fn.IO.run") && gmBody.includes("@tz.fn.IO.puts"), "general-path oracle Main.main must call IO.puts and IO.run");
+
+    const generalRefExe = join(directDir, `general-ref${exeSuffix}`);
+    execute(compiler, ["build", generalMainFile, "-O3", "-o", generalRefExe]);
+    const refOut = execute(generalRefExe, [], { encoding: null });
+
+    for (const [label, file, extraStdout, testWasm] of [
+      ["def main", directMainFile, Buffer.alloc(0), true],
+      ["top-level", topLevelFile, Buffer.from("0\n"), false],
+    ]) {
+      const expectedStdout = Buffer.concat([refOut.stdout, extraStdout]);
+      for (const args of [["-O0"], ["-O0", "--backend", "llvm"], ["-O3"]]) {
+        const exe = join(directDir, `${label.replace(/\s+/g, "-")}-${args.join("")}${exeSuffix}`);
+        execute(compiler, ["build", file, ...args, "-o", exe]);
+        const actual = execute(exe, [], { encoding: null });
+        assert.deepEqual(actual.stdout, expectedStdout, `${label} native ${args.join(" ")} stdout bytes`);
+        assert.deepEqual(actual.stderr, refOut.stderr, `${label} native ${args.join(" ")} stderr bytes`);
+      }
+      if (testWasm) {
+        for (const opt of ["-O0", "-O3"]) {
+          const wasm = join(directDir, `${label.replace(/\s+/g, "-")}${opt}.wasm`);
+          execute(compiler, ["build", file, "--target", "wasm32", opt, "-o", wasm]);
+          const result = host(new WebAssembly.Module(readFileSync(wasm)));
+          assert.equal(result.instance.exports.tsuzuri_main(), 0, `${label} wasm32 ${opt}`);
+          assert.deepEqual(result.stdoutBytes, expectedStdout, `${label} wasm32 ${opt} stdout bytes`);
+          assert.deepEqual(result.stderrBytes, refOut.stderr, `${label} wasm32 ${opt} stderr bytes`);
+        }
+      }
+    }
+
+    // Lone surrogate in direct position falls back to the general path: `try_puts` gives InvalidEncoding and `puts` traps.
+    const surrogateTryFile = writeMain("surrogate-try", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let! r = IO.try_puts "\\uD800"\n    do! IO.puts (tag_result r)\n    0\n`);
+    const surrogateTrapFile = writeMain("surrogate-trap", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "before"\n    do! IO.puts "\\uD800"\n    do! IO.puts "after"\n    0\n');
+    for (const opt of ["-O0", "-O3"]) {
+      const tryExe = join(directDir, `surrogate-try${opt}${exeSuffix}`);
+      execute(compiler, ["build", surrogateTryFile, opt, "-o", tryExe]);
+      assert.equal(execute(tryExe, []).stdout, "3\n", `surrogate try_puts ${opt}`);
+      const trapExe = join(directDir, `surrogate-trap${opt}${exeSuffix}`);
+      execute(compiler, ["build", surrogateTrapFile, opt, "-o", trapExe]);
+      const trapped = execute(trapExe, [], {}, false);
+      assert.notEqual(trapped.status, 0, `surrogate puts traps ${opt}`);
+      assert.equal(trapped.stdout, "before\n", `surrogate puts preserves prior output ${opt}`);
+      const trapJson = execute(compiler, ["run", surrogateTrapFile, opt, "--json"], {}, false);
+      assert.equal(trapJson.status, 1, `surrogate run --json status ${opt}`);
+      assert.equal(JSON.parse(trapJson.stderr.trim()).code, "E2005", `surrogate run --json E2005 ${opt}`);
+    }
+
+    // Call form and pipeline form emit the same direct helper call and identical output.
+    const callPipeFile = writeMain("call-pipe", "def main :: own unit -> i32 = \\() ->\n    let n = 42i64\n    do! IO.puts n\n    do! (n |> IO.puts)\n    let! r = n |> IO.try_puts\n    do! IO.puts (if Result.is_ok (ref r) then 1i64 else 0i64)\n    0\n");
+    const callPipeIr = join(directDir, "call-pipe.ll");
+    execute(compiler, ["build", callPipeFile, "-O0", "--emit", "llvm", "-o", callPipeIr]);
+    const callPipeIrText = readFileSync(callPipeIr, "utf8");
+    const cpMainStart = callPipeIrText.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
+    const cpMainEnd = callPipeIrText.indexOf("\n}\n", cpMainStart);
+    const cpMainBody = callPipeIrText.slice(cpMainStart, cpMainEnd);
+    assert.equal((cpMainBody.match(/@tz\.io\.write_integer\.64s\.ln\(/g) ?? []).length, 4, "all four integer writes use direct helper");
+    assert.ok(!cpMainBody.includes("@tz.fn.IO.puts") && !cpMainBody.includes("@tz.fn.IO.run"), "Main.main skips IO.puts/IO.run");
+
+    // Failure parity: read-only / closed stdout, `--trap-info` 1-line report, and WASM host writeFailure/writeUnavailable.
+    const failDirectFile = writeMain("fail-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts 5050\n    do! IO.eprint "after"\n    0\n');
+    const failGeneralFile = writeMain("fail-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts 5050\n    do! a\n    do! IO.eprint "after"\n    0\n');
+    for (const opt of ["-O0", "-O3"]) {
+      const dExe = join(directDir, `fail-direct${opt}${exeSuffix}`);
+      const gExe = join(directDir, `fail-general${opt}${exeSuffix}`);
+      execute(compiler, ["build", failDirectFile, opt, "--trap-info", "-o", dExe]);
+      execute(compiler, ["build", failGeneralFile, opt, "--trap-info", "-o", gExe]);
+      const ro = openSync(failDirectFile, "r");
+      try {
+        const dRes = execute(dExe, [], { stdio: ["pipe", ro, "pipe"] }, false);
+        const gRes = execute(gExe, [], { stdio: ["pipe", ro, "pipe"] }, false);
+        assert.notEqual(dRes.status, 0, `direct read-only stdout traps ${opt}`);
+        assert.equal(dRes.status, gRes.status, `read-only stdout exit status parity ${opt}`);
+        assert.equal(dRes.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:9`, `direct trap line ${opt}`);
+        assert.equal(gRes.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:3:9`, `general trap line ${opt}`);
+      } finally {
+        closeSync(ro);
+      }
+      if (!isWin) {
+        const dClosed = execute("sh", ["-c", 'exec "$1" >&-', "sh", dExe], {}, false);
+        const gClosed = execute("sh", ["-c", 'exec "$1" >&-', "sh", gExe], {}, false);
+        assert.notEqual(dClosed.status, 0, `direct closed stdout traps ${opt}`);
+        assert.equal(dClosed.status, gClosed.status, `closed stdout exit status parity ${opt}`);
+        assert.equal(dClosed.stderr.trim(), `trap: non-exhaustive match at ${failDirectFile}:2:9`, `direct closed trap line ${opt}`);
+        assert.equal(gClosed.stderr.trim(), `trap: non-exhaustive match at ${failGeneralFile}:3:9`, `general closed trap line ${opt}`);
+      }
+      const dWasm = join(directDir, `fail-direct${opt}.wasm`);
+      execute(compiler, ["build", failDirectFile, "--target", "wasm32", opt, "-o", dWasm]);
+      const dMod = new WebAssembly.Module(readFileSync(dWasm));
+      for (const opts of [{ writeFailure: true }, { writeUnavailable: true }]) {
+        const h = host(dMod, [], opts);
+        assert.throws(() => h.instance.exports.tsuzuri_main(), WebAssembly.RuntimeError, `direct wasm trap ${opt}`);
+        assert.equal(h.stderr, "", `direct wasm stops before eprint ${opt}`);
+      }
+    }
+
+    // Direct `try_print ""` still calls `tsuzuri_io_write` and reports Unavailable / WriteFailed.
+    const tryFailFile = writeMain("try-fail", `${reportResult}\ndef main :: own unit -> i32 = \\() ->\n    let! r0 = IO.try_print ""\n    let! r1 = IO.try_puts 5050\n    let! r2 = IO.try_puts true\n    do! IO.eputs (tag_result r0 * 100 + tag_result r1 * 10 + tag_result r2)\n    0\n`);
+    for (const opt of ["-O0", "-O3"]) {
+      const wasm = join(directDir, `try-fail${opt}.wasm`);
+      execute(compiler, ["build", tryFailFile, "--target", "wasm32", opt, "-o", wasm]);
+      const mod = new WebAssembly.Module(readFileSync(wasm));
+      const okH = host(mod);
+      assert.equal(okH.instance.exports.tsuzuri_main(), 0);
+      assert.equal(okH.stdout, "5050\ntrue\n");
+      assert.equal(okH.stdoutWrites, 3, `length-0 print still calls write (${opt})`);
+      assert.equal(okH.stderr, "0\n");
+      const failH = host(mod, [], { writeFailure: true });
+      assert.equal(failH.instance.exports.tsuzuri_main(), 0);
+      assert.equal(failH.stderr, "111\n", `direct try_ WriteFailed (${opt})`);
+      const unavailH = host(mod, [], { writeUnavailable: true });
+      assert.equal(unavailH.instance.exports.tsuzuri_main(), 0);
+      assert.equal(unavailH.stderr, "222\n", `direct try_ Unavailable (${opt})`);
+      if (!isWin) {
+        const exe = join(directDir, `try-fail${opt}${exeSuffix}`);
+        execute(compiler, ["build", tryFailFile, opt, "-o", exe]);
+        const closed = execute("sh", ["-c", 'exec "$1" >&-', "sh", exe]);
+        assert.equal(closed.stderr, "222\n", `native closed stdout direct try_ Unavailable (${opt})`);
+      }
+    }
+
+    // WASI: `--wasm-host wasi` strips `tsuzuri_io` import and produces the same output via Node WASI.
+    const wasiDirectFile = writeMain("wasi-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.print ""\n    do! IO.puts "wasi-こんにちは"\n    do! IO.puts (-9223372036854775808i64)\n    do! IO.puts true\n    0\n');
+    const wasiGeneralFile = writeMain("wasi-general", 'def main :: own unit -> i32 = \\() ->\n    let a0 = IO.print ""\n    do! a0\n    let a1 = IO.puts "wasi-こんにちは"\n    do! a1\n    let a2 = IO.puts (-9223372036854775808i64)\n    do! a2\n    let a3 = IO.puts true\n    do! a3\n    0\n');
+    const wasiGeneralIr = join(directDir, "wasi-general.ll");
+    execute(compiler, ["build", wasiGeneralFile, "--target", "wasm32", "-O0", "--emit", "llvm", "-o", wasiGeneralIr]);
+    const wasiGeneralIrText = readFileSync(wasiGeneralIr, "utf8");
+    const wgStart = wasiGeneralIrText.indexOf("define internal fastcc i32 @tz.fn.Main.main(");
+    const wgEnd = wasiGeneralIrText.indexOf("\n}\n", wgStart);
+    const wgBody = wasiGeneralIrText.slice(wgStart, wgEnd);
+    assert.ok(!wasiGeneralIrText.includes("@tz.io.write_integer."), "WASI general-path oracle must not emit @tz.io.write_integer.*");
+    assert.ok(!wgBody.includes("@tsuzuri_io_write("), "WASI general-path oracle Main.main must not call @tsuzuri_io_write directly");
+    assert.ok(wgBody.includes("@tz.fn.IO.run") && wgBody.includes("@tz.fn.IO.puts"), "WASI general-path oracle Main.main must call IO.puts and IO.run");
+    const wasiGeneral = join(directDir, "wasi-general.wasm");
+    execute(compiler, ["build", wasiGeneralFile, "--target", "wasm32", "--wasm-host", "wasi", "-O3", "-o", wasiGeneral]);
+    const wasiExpected = execute(process.execPath, [wasiHost, wasiGeneral, ".", directDir]).stdout;
+    for (const opt of ["-O0", "-O3"]) {
+      const wasiDirect = join(directDir, `wasi-direct${opt}.wasm`);
+      execute(compiler, ["build", wasiDirectFile, "--target", "wasm32", "--wasm-host", "wasi", opt, "-o", wasiDirect]);
+      const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(wasiDirect)));
+      assert.ok(!imports.some((entry) => entry.module === "tsuzuri_io"), `WASI ${opt} must not import tsuzuri_io`);
+      const wasiActual = execute(process.execPath, [wasiHost, wasiDirect, ".", directDir]).stdout;
+      assert.equal(wasiActual, wasiExpected, `WASI ${opt} stdout parity`);
+    }
+
+    // Structure: direct-only native `-O3` omits UTF-8 conversion and heap-small; wasm32 is smaller than general path.
+    const slimDirectFile = writeMain("slim-direct", 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    do! IO.puts 5050i64\n    do! IO.puts true\n    0\n');
+    const slimGeneralFile = writeMain("slim-general", 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts "hello"\n    let b = IO.puts 5050i64\n    let c = IO.puts true\n    do! a\n    do! b\n    do! c\n    0\n');
+    if (!isWin) {
+      const slimExe = join(directDir, "slim-direct.bin");
+      execute(compiler, ["build", slimDirectFile, "-O3", "-o", slimExe]);
+      const nmOut = spawnSync(process.env.TSUZURI_NM ?? "nm", ["-a", slimExe], { encoding: "utf8" });
+      if (!nmOut.error && nmOut.status === 0) {
+        for (const forbidden of ["Utf8String.of_str", "tz.utf8string.from_string.bulk", "tz.string.concat_into", "tz_small_"]) {
+          assert.ok(!nmOut.stdout.includes(forbidden), `direct-only -O3 executable should not link ${forbidden}`);
+        }
+      }
+    }
+    const slimDirectWasm = join(directDir, "slim-direct.wasm");
+    const slimGeneralWasm = join(directDir, "slim-general.wasm");
+    execute(compiler, ["build", slimDirectFile, "--target", "wasm32", "-O3", "-o", slimDirectWasm]);
+    execute(compiler, ["build", slimGeneralFile, "--target", "wasm32", "-O3", "-o", slimGeneralWasm]);
+    assert.ok(statSync(slimDirectWasm).size < statSync(slimGeneralWasm).size,
+      `direct wasm32 (${statSync(slimDirectWasm).size} B) < general wasm32 (${statSync(slimGeneralWasm).size} B)`);
+
+    // Determinism across repeated runs and parallel emit (>= 64 functions, TSUZURI_THREADS=1 vs 8).
+    const parallelLines = [];
+    for (let i = 0; i < 68; i += 1) {
+      parallelLines.push(`def emit_${i} :: i64 -> unit = \\x ->\n    do! IO.puts "f${i}"\n    do! IO.puts (x + ${i}i64)\n    do! IO.print (x > ${i}i64)\n    ()`);
+    }
+    parallelLines.push("def main :: own unit -> i32 = \\() ->");
+    for (let i = 0; i < 68; i += 1) parallelLines.push(`    let _ = emit_${i} 1i64`);
+    parallelLines.push("    0\n");
+    const parallelFile = writeMain("parallel-direct", parallelLines.join("\n"));
+    const ir1 = join(directDir, "parallel-t1.ll");
+    const ir2 = join(directDir, "parallel-t1-again.ll");
+    const ir8 = join(directDir, "parallel-t8.ll");
+    execute(compiler, ["build", parallelFile, "-O0", "--emit", "llvm", "-o", ir1], { env: { ...process.env, TSUZURI_THREADS: "1" } });
+    execute(compiler, ["build", parallelFile, "-O0", "--emit", "llvm", "-o", ir2], { env: { ...process.env, TSUZURI_THREADS: "1" } });
+    execute(compiler, ["build", parallelFile, "-O0", "--emit", "llvm", "-o", ir8], { env: { ...process.env, TSUZURI_THREADS: "8" } });
+    const ir1Text = readFileSync(ir1, "utf8");
+    assert.equal(readFileSync(ir2, "utf8"), ir1Text, "repeated --emit llvm is deterministic");
+    assert.equal(readFileSync(ir8, "utf8"), ir1Text, "parallel emit (68 functions, TSUZURI_THREADS=1 vs 8) is deterministic");
+    assert.equal((ir1Text.match(/^declare i32 @tsuzuri_io_write\(/gm) ?? []).length, 1, "tsuzuri_io_write declared once across 68 functions");
+    assert.equal((ir1Text.match(/^define internal i32 @tz\.io\.write_integer\.64s\.ln\(/gm) ?? []).length, 1, "write_integer.64s.ln defined once across 68 functions");
+    console.log("IO: PM24 direct literal/integer/bool output, pipes, traps, WASI, structure and parallel IR determinism passed");
+  } finally {
+    rmSync(directDir, { recursive: true, force: true });
+  }
   console.log("IO: EOF/CRLF/long lines, encoding/errors, ABI guards, composition, interactive prompts, object linking and ASan/UBSan zero-live allocations passed");
 } finally {
   rmSync(root, { recursive: true, force: true });

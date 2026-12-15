@@ -165,7 +165,21 @@ define void @probe_escape(i64 %x) {
 
   // C. Executables, with the cache: PM15 defaults standalone native executables (without Domain) to `small`,
   // while `--allocator system` keeps the system allocator and Domain executables stay on `system`.
-  const program = join(root, "examples/hello");
+  // Use an allocating program (examples/hello is allocation-free after PM24 direct IO lowering).
+  const program = join(work, "alloc-default-src");
+  mkdirSync(program);
+  writeFileSync(
+    join(program, "Main.tz"),
+    [
+      "def main :: unit -> i32 = \\() ->",
+      "    let mut v: Vec<i64> = Vec.empty()",
+      "    for i in 0i64 ..< 64i64 do",
+      "        v = Vec.push_owned i v",
+      "    do! IO.puts (str (Vec.len (ref v)))",
+      "    0",
+      "",
+    ].join("\n"),
+  );
   const cache = join(work, "cache");
   const executables = {};
   for (const allocator of ["system", "small"]) {

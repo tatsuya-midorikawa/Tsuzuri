@@ -680,3 +680,309 @@ fn emitted_ir_keeps_the_plain_report_writer_on_every_target() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn direct_io_output_lowers_call_and_pipe_identically_and_preserves_bytes_and_traps() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-pm24-direct-io-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+
+    // 1. IR checks: direct call and pipeline both lower to `@tz.io.write_integer.*` -> `@tsuzuri_io_write`,
+    // declare `@tsuzuri_io_write` exactly once, and leave non-direct IO action values on the general path.
+    let ir_source = "\
+def main :: own unit -> i32 = \\() ->
+    let x = 42i64
+    do! IO.puts x
+    do! (x |> IO.puts)
+    do! IO.print \"\"
+    let! _ = x |> IO.try_puts
+    0
+";
+    let ir_module = tsuzuri::analyze(ir_source).unwrap();
+    for wasm in [false, true] {
+        let ir =
+            tsuzuri::llvm::emit_target(&ir_module, tsuzuri::llvm::Entry::Console, wasm).unwrap();
+        let main_start = ir
+            .find("define internal fastcc i32 @tz.fn.Main.main(")
+            .expect("Main.main emitted");
+        let main_end = ir[main_start..].find("\n}\n").unwrap() + main_start + 3;
+        let main_body = &ir[main_start..main_end];
+        assert!(
+            !main_body.contains("@tz.fn.IO.puts") && !main_body.contains("@tz.fn.IO.run"),
+            "direct Main.main should not call IO.puts or IO.run (wasm={wasm}):\n{main_body}"
+        );
+        assert_eq!(
+            main_body.matches("@tz.io.write_integer.64s.ln(").count(),
+            3,
+            "call, pipe, and try_puts pipe all lower to @tz.io.write_integer.64s.ln (wasm={wasm}):\n{main_body}"
+        );
+        assert!(
+            main_body.contains("call i32 @tsuzuri_io_write(i32 1, ptr null, i64 0)"),
+            "empty IO.print still calls tsuzuri_io_write with length 0 (wasm={wasm}):\n{main_body}"
+        );
+        assert_eq!(
+            ir.matches("define internal i32 @tz.io.write_integer.64s.ln(")
+                .count(),
+            1,
+            "integer write helper defined once (wasm={wasm})"
+        );
+        assert_eq!(
+            ir.matches("declare i32 @tsuzuri_io_write(").count(),
+            1,
+            "tsuzuri_io_write declared once (wasm={wasm})"
+        );
+        if wasm {
+            assert!(
+                ir.contains(
+                    "declare i32 @tsuzuri_io_write(i32, ptr, i64) \"wasm-import-module\"=\"tsuzuri_io\" \"wasm-import-name\"=\"write\""
+                ),
+                "wasm declaration keeps exact WASI-rewritable import attributes"
+            );
+        }
+    }
+
+    // Non-direct IO action value (`let action = IO.puts x; do! action`) stays on the general path.
+    let deferred_source = "\
+def main :: own unit -> i32 = \\() ->
+    let action = IO.puts 42i64
+    do! action
+    0
+";
+    let deferred_ir = tsuzuri::llvm::emit_target(
+        &tsuzuri::analyze(deferred_source).unwrap(),
+        tsuzuri::llvm::Entry::Console,
+        false,
+    )
+    .unwrap();
+    let deferred_main_start = deferred_ir
+        .find("define internal fastcc i32 @tz.fn.Main.main(")
+        .unwrap();
+    let deferred_main_end =
+        deferred_ir[deferred_main_start..].find("\n}\n").unwrap() + deferred_main_start + 3;
+    let deferred_main = &deferred_ir[deferred_main_start..deferred_main_end];
+    assert!(
+        deferred_main.contains("@tz.fn.IO.puts") && deferred_main.contains("@tz.fn.IO.run"),
+        "non-direct action variable must remain on general path:\n{deferred_main}"
+    );
+    assert!(
+        !deferred_ir.contains("@tz.io.write_integer."),
+        "non-direct action variable should not emit direct integer write helper"
+    );
+
+    // 2. Exact bytes for integer boundaries (i128 min, u128 max, i64 min, i8 min, u8 max),
+    // bool, pipeline, and `IO.print ""` across native (-O0 fast, -O0 llvm, -O3) and wasm32 (-O0, -O3).
+    let boundaries_dir = root.join("boundaries");
+    fs::create_dir(&boundaries_dir).unwrap();
+    let boundaries_path = boundaries_dir.join("Main.tz");
+    let boundaries_source = "\
+def pick_bool :: i64 -> bool = \\n -> n > 0
+def main :: own unit -> i32 = \\() ->
+    let min128 = -170141183460469231731687303715884105728i128
+    let max128 = 340282366920938463463374607431768211455i128u
+    let min64 = -9223372036854775808i64
+    let min8 = -128i8
+    let max8 = 255i8u
+    do! IO.print \"\"
+    do! IO.print min128
+    do! IO.puts min128
+    do! IO.print max128
+    do! (max128 |> IO.puts)
+    do! IO.print min64
+    do! IO.puts min64
+    do! IO.puts min8
+    do! IO.puts max8
+    do! IO.print (pick_bool 1)
+    do! IO.puts (pick_bool 0)
+    do! IO.puts \"こんにちは😀\"
+    0
+";
+    fs::write(&boundaries_path, boundaries_source).unwrap();
+    let expected = concat!(
+        "-170141183460469231731687303715884105728",
+        "-170141183460469231731687303715884105728\n",
+        "340282366920938463463374607431768211455",
+        "340282366920938463463374607431768211455\n",
+        "-9223372036854775808",
+        "-9223372036854775808\n",
+        "-128\n",
+        "255\n",
+        "truefalse\n",
+        "こんにちは😀\n",
+    );
+    let boundaries_project = tsuzuri::driver::Project::load(&boundaries_path).unwrap();
+    let boundaries_module = boundaries_project.analyze().unwrap();
+    let native_configs = [
+        ("o0-fast", 0u8, tsuzuri::driver::Backend::Fast),
+        ("o0-llvm", 0u8, tsuzuri::driver::Backend::Llvm),
+        ("o3-llvm", 3u8, tsuzuri::driver::Backend::Llvm),
+    ];
+    for (label, level, backend) in native_configs {
+        let exe = root.join(format!(
+            "boundaries-{label}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        tsuzuri::driver::build(
+            &boundaries_module,
+            &boundaries_project,
+            &exe,
+            tsuzuri::driver::BuildOptions {
+                optimization: tsuzuri::driver::OptLevel::from_speed_level(level).unwrap(),
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = Command::new(&exe).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            expected.as_bytes(),
+            "{label} exact bytes mismatch"
+        );
+    }
+    let wasm_script = "\
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+const chunks = [];
+const instance = new WebAssembly.Instance(mod, {
+  tsuzuri_io: {
+    write(dest, ptr, len) {
+      assert.equal(dest, 1);
+      chunks.push(Buffer.from(new Uint8Array(instance.exports.memory.buffer, ptr, Number(len))));
+      return 0;
+    },
+  },
+});
+assert.equal(instance.exports.tsuzuri_main(), 0);
+assert.equal(chunks.length, 12, 'including empty IO.print \"\" write');
+assert.equal(chunks[0].length, 0, 'first write is length-0 IO.print \"\"');
+process.stdout.write(Buffer.concat(chunks));
+";
+    for level in [0u8, 3u8] {
+        let wasm = root.join(format!("boundaries-o{level}.wasm"));
+        tsuzuri::driver::build(
+            &boundaries_module,
+            &boundaries_project,
+            &wasm,
+            tsuzuri::driver::BuildOptions {
+                target: tsuzuri::driver::Target::Wasm32,
+                emit: tsuzuri::driver::Emit::Wasm,
+                optimization: tsuzuri::driver::OptLevel::from_speed_level(level).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let output = Command::new("node")
+            .args(["-e", wasm_script])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "wasm32 -O{level}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            expected.as_bytes(),
+            "wasm32 -O{level} exact bytes mismatch"
+        );
+    }
+
+    // 3. Closed stdout + `--trap-info` matches general path exit status and 1-line trap report (Unix).
+    #[cfg(unix)]
+    {
+        let direct_dir = root.join("trap-direct");
+        let general_dir = root.join("trap-general");
+        fs::create_dir(&direct_dir).unwrap();
+        fs::create_dir(&general_dir).unwrap();
+        let direct_path = direct_dir.join("Main.tz");
+        let general_path = general_dir.join("Main.tz");
+        fs::write(
+            &direct_path,
+            "def main :: own unit -> i32 = \\() ->\n    do! IO.puts 5050\n    0\n",
+        )
+        .unwrap();
+        fs::write(
+            &general_path,
+            "def main :: own unit -> i32 = \\() ->\n    let action = IO.puts 5050\n    do! action\n    0\n",
+        )
+        .unwrap();
+        let direct_project = tsuzuri::driver::Project::load(&direct_path).unwrap();
+        let direct_module = direct_project.analyze().unwrap();
+        let general_project = tsuzuri::driver::Project::load(&general_path).unwrap();
+        let general_module = general_project.analyze().unwrap();
+        for level in [0u8, 3u8] {
+            let direct_exe = root.join(format!("trap-direct-o{level}"));
+            let general_exe = root.join(format!("trap-general-o{level}"));
+            for (module, project, exe) in [
+                (&direct_module, &direct_project, &direct_exe),
+                (&general_module, &general_project, &general_exe),
+            ] {
+                tsuzuri::driver::build(
+                    module,
+                    project,
+                    exe,
+                    tsuzuri::driver::BuildOptions {
+                        optimization: tsuzuri::driver::OptLevel::from_speed_level(level).unwrap(),
+                        trap_info: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let direct_out = Command::new("sh")
+                .args(["-c", "exec \"$1\" >&-", "sh"])
+                .arg(&direct_exe)
+                .output()
+                .unwrap();
+            let general_out = Command::new("sh")
+                .args(["-c", "exec \"$1\" >&-", "sh"])
+                .arg(&general_exe)
+                .output()
+                .unwrap();
+            assert!(!direct_out.status.success(), "-O{level} direct must trap");
+            assert_eq!(
+                direct_out.status.code(),
+                general_out.status.code(),
+                "-O{level} exit status matches general path"
+            );
+            let direct_err = String::from_utf8(direct_out.stderr).unwrap();
+            let general_err = String::from_utf8(general_out.stderr).unwrap();
+            assert_eq!(
+                direct_err.trim(),
+                format!(
+                    "trap: non-exhaustive match at {}:2:9",
+                    direct_path.display()
+                ),
+                "-O{level} direct trap report"
+            );
+            assert_eq!(
+                general_err.trim(),
+                format!(
+                    "trap: non-exhaustive match at {}:3:9",
+                    general_path.display()
+                ),
+                "-O{level} general trap report"
+            );
+        }
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

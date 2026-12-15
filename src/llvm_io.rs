@@ -35,28 +35,348 @@ pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
     output
 }
 
+#[derive(Clone, Copy)]
+struct DirectOutput {
+    output_id: usize,
+    destination: i32,
+    newline: bool,
+    tries: bool,
+}
+
+enum DirectOutputArg<'a> {
+    Literal(Vec<u8>),
+    Integer(&'a TypedExpr, u16, bool),
+    Bool(&'a TypedExpr),
+}
+
+fn std_io_name(function: &CheckedFunction) -> Option<&str> {
+    if function.origin.module != ModuleOrigin::Std || function.module != "IO" {
+        return None;
+    }
+    Some(
+        function
+            .name
+            .split(".$mono.")
+            .next()
+            .unwrap_or(&function.name),
+    )
+}
+
 impl FunctionEmitter<'_, '_> {
-    pub(super) fn io_builtin(&mut self, builtin: Builtin, signature: &Type) -> String {
-        let (name, parameters) = match builtin {
-            Builtin::IOReadLine => ("read_line", "ptr"),
-            Builtin::IOWrite => ("write", "i32, ptr, i64"),
-            _ => unreachable!(),
-        };
+    fn declare_io_write(&mut self) {
         let attributes = if self.globals.wasm {
-            format!(" \"wasm-import-module\"=\"tsuzuri_io\" \"wasm-import-name\"=\"{name}\"")
+            " \"wasm-import-module\"=\"tsuzuri_io\" \"wasm-import-name\"=\"write\""
         } else {
-            String::new()
+            ""
         };
         self.intrinsics.insert(format!(
-            "declare i32 @tsuzuri_io_{name}({parameters}){attributes}"
+            "declare i32 @tsuzuri_io_write(i32, ptr, i64){attributes}"
         ));
+    }
+
+    /// PM24: lowers a direct-execution `IO.run (IO.<writer> value)` or `IO.run (value |> IO.<writer>)`
+    /// call for a well-formed string literal, integer, or `bool` straight to one `tsuzuri_io_write`,
+    /// avoiding string/UTF-8 allocation and closure environments.
+    pub(in crate::llvm) fn try_emit_direct_output(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        let TypedExprKind::Function(FunctionRef::User(run_id)) = callee.kind else {
+            return None;
+        };
+        if arguments.len() != 1 {
+            return None;
+        }
+        let run_fn = self.module.functions.get(run_id)?;
+        if run_fn.parameters.len() != 1 || std_io_name(run_fn) != Some("run") {
+            return None;
+        }
+        let (inner_callee, value) = match &arguments[0].kind {
+            TypedExprKind::Call(callee, args) if args.len() == 1 => (callee.as_ref(), &args[0]),
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => (callee.as_ref(), arg.as_ref()),
+            _ => return None,
+        };
+        let TypedExprKind::Function(FunctionRef::User(output_id)) = inner_callee.kind else {
+            return None;
+        };
+        let output_fn = self.module.functions.get(output_id)?;
+        if output_fn.parameters.len() != 1 {
+            return None;
+        }
+        let (destination, newline, tries) = match std_io_name(output_fn)? {
+            "print" => (1, false, false),
+            "puts" => (1, true, false),
+            "eprint" => (2, false, false),
+            "eputs" => (2, true, false),
+            "try_print" => (1, false, true),
+            "try_puts" => (1, true, true),
+            "try_eprint" => (2, false, true),
+            "try_eputs" => (2, true, true),
+            _ => return None,
+        };
+        let output = DirectOutput {
+            output_id,
+            destination,
+            newline,
+            tries,
+        };
+        let arg = match &value.kind {
+            TypedExprKind::String(literal)
+                if matches!(value.ty, Type::String | Type::Utf8String) =>
+            {
+                let mut bytes = match literal {
+                    StringLiteral::Utf8(text) => text.as_bytes().to_vec(),
+                    StringLiteral::Utf16(units) => String::from_utf16(units).ok()?.into_bytes(),
+                };
+                if output.newline {
+                    bytes.push(b'\n');
+                }
+                DirectOutputArg::Literal(bytes)
+            }
+            _ => match value.ty {
+                Type::Integer(bits, signed) => DirectOutputArg::Integer(value, bits, signed),
+                Type::Bool => DirectOutputArg::Bool(value),
+                _ => return None,
+            },
+        };
+        let try_layout = if output.tries {
+            let result_ty = run_fn.signature.result.clone();
+            let layout = self.io_output_result_layout(&result_ty)?;
+            Some((result_ty, layout))
+        } else {
+            if run_fn.signature.result != Type::Unit {
+                return None;
+            }
+            None
+        };
+        let result_get = if output.tries {
+            None
+        } else {
+            self.find_result_get(&output_fn.body)
+        };
+
+        let temporary_base = self.temporaries.len();
+        self.declare_io_write();
+        let status = match arg {
+            DirectOutputArg::Literal(bytes) => {
+                if bytes.is_empty() {
+                    self.value(format!(
+                        "call i32 @tsuzuri_io_write(i32 {}, ptr null, i64 0)",
+                        output.destination
+                    ))
+                } else {
+                    let data = self.byte_string_constant(&bytes);
+                    self.value(format!(
+                        "call i32 @tsuzuri_io_write(i32 {}, ptr {data}, i64 {})",
+                        output.destination,
+                        bytes.len()
+                    ))
+                }
+            }
+            DirectOutputArg::Integer(expr, bits, signed) => {
+                let number = self.expression(expr);
+                let helper = self.define_io_write_integer(bits, signed, output.newline);
+                self.value(format!(
+                    "call i32 {helper}(i32 {}, i{bits} {number})",
+                    output.destination
+                ))
+            }
+            DirectOutputArg::Bool(expr) => {
+                let flag = self.expression(expr);
+                let (true_bytes, false_bytes): (&[u8], &[u8]) = if output.newline {
+                    (b"true\n", b"false\n")
+                } else {
+                    (b"true", b"false")
+                };
+                let true_ptr = self.byte_string_constant(true_bytes);
+                let false_ptr = self.byte_string_constant(false_bytes);
+                let data = self.value(format!("select i1 {flag}, ptr {true_ptr}, ptr {false_ptr}"));
+                let length = self.value(format!(
+                    "select i1 {flag}, i64 {}, i64 {}",
+                    true_bytes.len(),
+                    false_bytes.len()
+                ));
+                self.value(format!(
+                    "call i32 @tsuzuri_io_write(i32 {}, ptr {data}, i64 {length})",
+                    output.destination
+                ))
+            }
+        };
+        let emitted = if let Some((result_ty, (ok_case, err_case, error_ty))) = try_layout {
+            self.emit_output_result(&result_ty, ok_case, err_case, &error_ty, &status)
+        } else if let Some((result_get_id, result_ty, (ok_case, err_case, error_ty))) = result_get {
+            let result = self.emit_output_result(&result_ty, ok_case, err_case, &error_ty, &status);
+            let result_llvm = self.ty(&result_ty);
+            let symbol = self.globals.function_name(result_get_id).to_owned();
+            self.value(format!(
+                "call fastcc i8 @tz.fn.{symbol}({result_llvm} {result})"
+            ))
+        } else {
+            let ok = self.value(format!("icmp eq i32 {status}, 0"));
+            self.guard(&ok, TrapKind::MatchFailure);
+            "0".into()
+        };
+        self.temporaries.truncate(temporary_base);
+        self.cover_call(output.output_id);
+        self.cover_call(run_id);
+        Some(emitted)
+    }
+
+    fn io_output_result_layout(&self, result_ty: &Type) -> Option<(usize, usize, Type)> {
+        let Type::Union(result_union_id, result_args) = result_ty else {
+            return None;
+        };
+        if result_args.len() != 2 || result_args[0] != Type::Unit {
+            return None;
+        }
+        let error_ty = &result_args[1];
+        let Type::Union(error_union_id, _) = error_ty else {
+            return None;
+        };
+        let result_union = self.module.unions.get(*result_union_id)?;
+        let ok_case = result_union
+            .cases
+            .iter()
+            .position(|(name, _)| name == "Ok")?;
+        let err_case = result_union
+            .cases
+            .iter()
+            .position(|(name, _)| name == "Error")?;
+        let error_union = self.module.unions.get(*error_union_id)?;
+        let has_nullary = |target: &str| {
+            error_union
+                .cases
+                .iter()
+                .any(|(name, payload)| name == target && payload.is_none())
+        };
+        if !has_nullary("Unavailable") || !has_nullary("WriteFailed") {
+            return None;
+        }
+        Some((ok_case, err_case, error_ty.clone()))
+    }
+
+    fn find_result_get(&self, expr: &TypedExpr) -> Option<(usize, Type, (usize, usize, Type))> {
+        if let TypedExprKind::Function(FunctionRef::User(id)) = expr.kind {
+            let function = self.module.functions.get(id)?;
+            if function.origin.module == ModuleOrigin::Std
+                && function.module == "Result"
+                && function
+                    .name
+                    .split(".$mono.")
+                    .next()
+                    .unwrap_or(&function.name)
+                    == "get"
+                && function.signature.parameters.len() == 1
+                && function.signature.result == Type::Unit
+                && facts::promoted_byval_param(&function.signature.parameters[0], self.module)
+                    .is_none()
+            {
+                let result_ty = function.signature.parameters[0].clone();
+                if let Some(layout) = self.io_output_result_layout(&result_ty) {
+                    return Some((id, result_ty, layout));
+                }
+            }
+        }
+        for child in expr.children() {
+            if let Some(found) = self.find_result_get(child) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn emit_output_result(
+        &mut self,
+        result_ty: &Type,
+        ok_case: usize,
+        err_case: usize,
+        error_ty: &Type,
+        status: &str,
+    ) -> String {
+        let ok_block = self.label();
+        let unavail_block = self.label();
+        let failed_block = self.label();
+        let join_block = self.label();
+        self.instruction(format!("switch i32 {status}, label %{failed_block} ["));
+        self.instruction(format!("  i32 0, label %{ok_block}"));
+        self.instruction(format!("  i32 2, label %{unavail_block}"));
+        self.instruction("]");
+
+        self.begin(&ok_block);
+        let ok_val =
+            self.construct_value(result_ty, ok_case, Some(("0".into(), self.ty(&Type::Unit))));
+        let ok_end = self.block.clone();
+        self.jump(&join_block);
+
+        self.begin(&unavail_block);
+        let unavail_err = self.nullary_value(error_ty, "Unavailable");
+        let unavail_val =
+            self.construct_value(result_ty, err_case, Some((unavail_err, self.ty(error_ty))));
+        let unavail_end = self.block.clone();
+        self.jump(&join_block);
+
+        self.begin(&failed_block);
+        let failed_err = self.nullary_value(error_ty, "WriteFailed");
+        let failed_val =
+            self.construct_value(result_ty, err_case, Some((failed_err, self.ty(error_ty))));
+        let failed_end = self.block.clone();
+        self.jump(&join_block);
+
+        self.begin(&join_block);
+        let result_llvm = self.ty(result_ty);
+        self.value(format!(
+            "phi {result_llvm} [ {ok_val}, %{ok_end} ], [ {unavail_val}, %{unavail_end} ], [ {failed_val}, %{failed_end} ]"
+        ))
+    }
+
+    fn define_io_write_integer(&mut self, bits: u16, signed: bool, newline: bool) -> String {
+        let sign = if signed { 's' } else { 'u' };
+        let suffix = if newline { ".ln" } else { "" };
+        let symbol = format!("@tz.io.write_integer.{bits}{sign}{suffix}");
+        let mut body = format!(
+            "define internal i32 {symbol}(i32 %destination, i{bits} %value) nounwind {{\nentry:\n  %buffer = alloca [41 x i8], align 16\n"
+        );
+        body.push_str(&integer_text_in_buffer("%value", bits, signed));
+        if newline {
+            body.push_str(concat!(
+                "  store i8 10, ptr %end\n",
+                "  %total = add i64 %length, 1\n",
+                "  %status = call i32 @tsuzuri_io_write(i32 %destination, ptr %text, i64 %total)\n",
+                "  ret i32 %status\n",
+                "}",
+            ));
+        } else {
+            body.push_str(concat!(
+                "  %status = call i32 @tsuzuri_io_write(i32 %destination, ptr %text, i64 %length)\n",
+                "  ret i32 %status\n",
+                "}",
+            ));
+        }
+        self.intrinsics.insert(body);
+        symbol
+    }
+
+    pub(super) fn io_builtin(&mut self, builtin: Builtin, signature: &Type) -> String {
         if builtin == Builtin::IOWrite {
+            self.declare_io_write();
             let pointer = self.value("extractvalue %tz.utf8string %arg1, 0");
             let length = self.value("extractvalue %tz.utf8string %arg1, 1");
             return self.value(format!(
                 "call i32 @tsuzuri_io_write(i32 %arg0, ptr {pointer}, i64 {length})"
             ));
         }
+        let Builtin::IOReadLine = builtin else {
+            unreachable!()
+        };
+        let attributes = if self.globals.wasm {
+            " \"wasm-import-module\"=\"tsuzuri_io\" \"wasm-import-name\"=\"read_line\""
+        } else {
+            ""
+        };
+        self.intrinsics.insert(format!(
+            "declare i32 @tsuzuri_io_read_line(ptr){attributes}"
+        ));
         let bytes = Type::Array(Box::new(Type::Integer(8, false)));
         let slot = self.host_result_slot(&bytes);
         let status = self.value(format!("call i32 @tsuzuri_io_read_line(ptr {slot})"));

@@ -4613,6 +4613,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         {
             return self.higher_order_builtin_call(instance, &callee.ty, arguments);
         }
+        if let Some(result) = self.try_emit_direct_output(callee, arguments) {
+            return result;
+        }
         if let Some((id, forward, by_ref)) = self.std_array_fold_target(callee)
             && let [folder, initial, values] = arguments
             && let Some(result) = self.try_emit_array_fold_call(
