@@ -5,18 +5,18 @@
 | ID | GA16 |
 | 優先度 | P3（サイズだけの問題で、実行結果は変わらない。macOS で VSIX の同梱ツールチェーンを使う利用者の小さな実行ファイルが 16 KiB 大きくなる。`examples/hello` の `-O3` では 34,776 B が 51,368 B（+47.7%）になる） |
 | 規模 | M（同梱構成のサイズ計測を `tests/size.mjs` に足して CI で走らせる部分は S。Mach-O の最終リンクを chained fixups を出せるリンカーへ切り替える部分は、launcher の変更と同梱構成の native の検査の確認を含む） |
-| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PM17](../_perfs/_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md)（非並行の実行ファイルから `__DATA,__data` を除いた。その削減は開発構成でだけ確かめている）, [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（クロージャの記述子が同梱構成で `__DATA,__const` に入る問題。このチケットの既定案 C は、その置き場所も Apple ld と同じにする）, [PM08](../_perfs/_completed/PM08-binary-size.md)（`tests/size.mjs`）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（launcher の ThinLTO が同梱の LLD を使う経路）, [PB03](../_perfs/_completed/PB03-llvm-handoff.md)（`TSUZURI_LINKER`） |
-| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PM17](../../_perfs/_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md)（非並行の実行ファイルから `__DATA,__data` を除いた。その削減は開発構成でだけ確かめている）, [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（クロージャの記述子が同梱構成で `__DATA,__const` に入る問題。このチケットの既定案 C は、その置き場所も Apple ld と同じにする）, [PM08](../../_perfs/_completed/PM08-binary-size.md)（`tests/size.mjs`）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（launcher の ThinLTO が同梱の LLD を使う経路）, [PB03](../../_perfs/_completed/PB03-llvm-handoff.md)（`TSUZURI_LINKER`） |
+| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。HEAD `81f331fe`。同梱構成は同日 17:41 に `main` から作った `vsc/toolchain` で計測） |
 | 承認 | 不要（言語の意味と利用者が書くものは変えない。同梱ツールチェーンの Mach-O のリンク経路と検査の変更。ただし Apple の `ld` を使う案を選ぶ場合は、同梱構成の出力が利用者の環境に依存するようになるので、その判断を記録する） |
 | 主な影響ファイル | `tests/size.mjs`, `.github/workflows/targets.yml`, `scripts/toolchain/clang.rs`, `scripts/toolchain/smoke.mjs`, `src/cache.rs`（LLD の識別をキーに入れる）, `src/driver.rs`（コメント）, `src/main.rs`（`TSUZURI_LINKER` のヘルプ）, `docs/architecture/02-build-cache-and-platform.md`, `docs/architecture/01-overview-and-principles.md`, `docs/benchmarks.md`, `benchmarks/results.md`, `benchmarks/results.html`, `_features/GUIDE.md`, `_features/README.md`, `vsc/Development.md` |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) が単一スレッドの実行ファイルから `__DATA,__data` を除いても、VSIX の macOS の構成では、このチケットの既定案 C が入るまで `__DATA` のページが残り、削減が利用者に届かないからである。PM22 と `tests/size.mjs`・`src/driver.rs`・`docs/architecture/01-overview-and-principles.md`・`02-build-cache-and-platform.md` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs` を共有するので、依存を [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にした。`node scripts/repo-kb.mjs train` は、Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンの最後に置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。`docs/benchmarks.md`・`_features/GUIDE.md`・`_features/README.md` の部分は、並列のレーンではなく統合したブランチで、このチケットのコミットに入れる。`docs/benchmarks.md` の hello の構成は、Wave 0 の [PX06](../_perfs/_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が同じ形ですでに書いていれば、書き直さない。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../../_perfs/_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) が単一スレッドの実行ファイルから `__DATA,__data` を除いても、VSIX の macOS の構成では、このチケットの既定案 C が入るまで `__DATA` のページが残り、削減が利用者に届かないからである。PM22 と `tests/size.mjs`・`src/driver.rs`・`docs/architecture/01-overview-and-principles.md`・`02-build-cache-and-platform.md` を、[PB51](../../_perfs/_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs` を共有するので、依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にした。`node scripts/repo-kb.mjs train` は、Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンの最後に置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。`docs/benchmarks.md`・`_features/GUIDE.md`・`_features/README.md` の部分は、並列のレーンではなく統合したブランチで、このチケットのコミットに入れる。`docs/benchmarks.md` の hello の構成は、Wave 0 の [PX06](../../_perfs/_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が同じ形ですでに書いていれば、書き直さない。
 
 ### 2 つの構成のサイズ
 
@@ -192,19 +192,19 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
 
 ## 受け入れ条件
 
-- [ ] `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`（または手順 1 で決めた形）が darwin-arm64 で、`examples/hello`・`examples/point`・浮動小数点の書式のプログラムの `-O3` について、次を出力する。`targets.yml` の darwin-arm64 の `strings-tools` の job がそれを走らせる。
+- [x] `node tests/size.mjs <配布物>/bin/tsuzuri --bundle`（または手順 1 で決めた形）が darwin-arm64 で、`examples/hello`・`examples/point`・浮動小数点の書式のプログラムの `-O3` について、次を出力する。`targets.yml` の darwin-arm64 の `strings-tools` の job がそれを走らせる。
   - ファイルサイズ。
   - `__DATA` のファイル上の大きさ。
   - dyld の情報の形式（`LC_DYLD_INFO_ONLY` か `LC_DYLD_CHAINED_FIXUPS`）。
-- [ ] 既定案 C を入れた場合、同梱構成の `examples/hello` `-O3` は次を満たし、同梱モードがそれを検査する。
+- [x] 既定案 C を入れた場合、同梱構成の `examples/hello` `-O3` は次を満たし、同梱モードがそれを検査する。
   - 35,000 B 以下である。
   - `size -m` に `Section __data:` と `Section __la_symbol_ptr:` がない。
   - `otool -l` に `LC_DYLD_CHAINED_FIXUPS` がある。
-- [ ] 既定案 C を入れた場合、同梱構成の `examples/point` と浮動小数点の書式のプログラムの `-O3` も、ファイル上の `__DATA` を持たない（今はそれぞれ 66,600 B と 84,600 B）。
-- [ ] 同梱構成で `examples/io` を、毎回新しい空の `TSUZURI_CACHE_DIR` で 2 回と `--no-cache` で 1 回ビルドすると、3 つが同じバイト列になる（`cmp`。「現状」と同じ手順。同じキャッシュでの 2 回目はキャッシュの成果物を返し、リンクしない）。
-- [ ] `vscode.yml` のすべてのホストの `npm run test:toolchain`（同梱構成の `scripts/toolchain/smoke.mjs`）と、`targets.yml`・`windows.yml` の `node tests/size.mjs`（開発構成）が、今までどおり通る。
-- [ ] `scripts/toolchain/clang.rs`・`src/driver.rs`・`src/main.rs` の、同梱構成のリンカーについての記述が、macOS の Mach-O の最終リンクの実際と一致する。
-- [ ] `docs/benchmarks.md`・`docs/architecture/02-build-cache-and-platform.md`・`benchmarks/results.md`・`benchmarks/results.html` の `examples/hello` のサイズに、どの構成の値かが書いてある。
+- [x] 既定案 C を入れた場合、同梱構成の `examples/point` と浮動小数点の書式のプログラムの `-O3` も、ファイル上の `__DATA` を持たない（今はそれぞれ 66,600 B と 84,600 B）。
+- [x] 同梱構成で `examples/io` を、毎回新しい空の `TSUZURI_CACHE_DIR` で 2 回と `--no-cache` で 1 回ビルドすると、3 つが同じバイト列になる（`cmp`。「現状」と同じ手順。同じキャッシュでの 2 回目はキャッシュの成果物を返し、リンクしない）。
+- [x] `vscode.yml` のすべてのホストの `npm run test:toolchain`（同梱構成の `scripts/toolchain/smoke.mjs`）と、`targets.yml`・`windows.yml` の `node tests/size.mjs`（開発構成）が、今までどおり通る。
+- [x] `scripts/toolchain/clang.rs`・`src/driver.rs`・`src/main.rs` の、同梱構成のリンカーについての記述が、macOS の Mach-O の最終リンクの実際と一致する。
+- [x] `docs/benchmarks.md`・`docs/architecture/02-build-cache-and-platform.md`・`benchmarks/results.md`・`benchmarks/results.html` の `examples/hello` のサイズに、どの構成の値かが書いてある。
 
 ## 対象外
 
@@ -237,3 +237,42 @@ $T/bin/wasm-ld -flavor darwin -arch arm64 -platform_version macos 12.0 12.0 \
 - **D1（リンカー）**: 進め方 2 の既定案は C（同梱の LLD に `-fixup_chains` を付けて最終リンクする）とする。理由: 出力が配布物だけで決まり、Xcode を求めない今の前提を保てる。C のプログラムでしか確かめていないので、落とし穴の項目のどれかで成り立たなければ、止めて報告する。
 - **D2（計測の場所。PR のレビューで改めた）**: 同梱構成のサイズ計測は、`targets.yml` の darwin-arm64 の `strings-tools` の job で、開発構成の `node tests/size.mjs`（`targets.yml:514-519`）の後に走らせる。理由: その job は、VS Code 拡張と同じ `scripts/toolchain/bundle.mjs` と、`vscode.yml` と同じ LLVM 21・Homebrew の `lld` で `target/toolchain` を作る（`targets.yml:131-139`・`:150-155`）。開発構成の値と同じログに並ぶ。`targets.yml` は、`src/`・`tests/`・`scripts/toolchain/` などを変えた `main` へのマージの後と、`ci:targets`・`ci:full` のラベルを付けた PR で走る。PR で確かめるときは、ラベルを付ける。起票時は `vscode.yml` の darwin-arm64 の job としていたが、「同梱の配布物を作るのはその job だけ」という前提が誤っていた。
 - **D3（GA15 との順序）**: [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) とは独立に進める。GA15 はコード生成で記述子の置き場所を直し、このチケットはリンカーが足すページを扱う。どちらが先に入ってもよい。
+
+## 実装と検証（2026-12-15）
+
+### 実装の概要（既定案 C）
+
+- **`tests/size.mjs` `--bundle` モード & `.github/workflows/targets.yml`（手順 1・4）**:
+  - `node tests/size.mjs <配布物>/bin/tsuzuri --bundle` を追加した。`<compiler>/../../manifest.json` の存在を必須とし、子環境から `TSUZURI_CLANG`・`TSUZURI_LLD`・`TSUZURI_WASM_LD` を除去して `<compiler> toolchain info` が `TSUZURI_CLANG: bundled` を報告することを確認したうえで、`darwin-arm64` にて `examples/hello`・`examples/point`・5 行の浮動小数点書式プログラムを `-O3` でビルド・実行し、ファイルサイズ・`__DATA` `filesize`・`__DATA` セクション一覧・dyld コマンドを出力する。
+  - `examples/hello <= 35,000 B`、全 3 プログラムで `__DATA` `filesize == 0`、`LC_DYLD_CHAINED_FIXUPS`、`size -m` に `Section __data:` と `Section __la_symbol_ptr:` が無いことをアサートする。冒頭コメントも現行仕様へ更新した。
+  - `.github/workflows/targets.yml` の `darwin-arm64` `strings-tools` ジョブに開発構成の `node tests/size.mjs` の直後で `node tests/size.mjs target/toolchain/bin/tsuzuri --bundle` を実行するステップを追加した（D2）。
+- **`scripts/toolchain/clang.rs`（手順 3）**:
+  - `plan_macho_lld_link` / `execute_macho_lld_link` を追加し、`aarch64-macos.*` の最終リンク（`-c`・`-S`・`-E`・`-r`・サニタイザ・問い合わせフラグ等がない場合）を同梱のマルチコール LLD（`TSUZURI_LLD` → `TSUZURI_WASM_LD` → `bin/wasm-ld`）へ `-flavor darwin -arch arm64 -platform_version macos <min> <sdk> -syslibroot <darwin_dir> -L<darwin_dir> -fixup_chains ... -lSystem` として直接ディスパッチするようにした（`SDKSettings.json` の `MinimalDisplayName` を参照し、不在時は `<min>` を使用）。
+  - `-Wl,...`・`-Xlinker`・`-dynamiclib`/`-shared`（`-dylib`）・`-F`/`-L`/`-l`/`-framework`/`-weak_framework`/`-rpath`/`-install_name`/`-exported_symbols_list`/`-oso_prefix` 等を翻訳し、macOS の `libSystem` エイリアス（`-lm`・`-lc`・`-lpthread`・`-ldl` 等）と `-pthread` は `-lSystem` に統合した。同一リンク行に混在する C ソース（`stack.c`・`backtrace.c`・`smoke.mjs` の `ub-main.c`）は `zig cc -target <zig_target> -c`（`UBSAN_TRAP` / `NO_DEBUG_INFO` 適用）でオブジェクト化してから LLD に渡す。`-r -nostdlib`・C コンパイル・非 Mach-O リンクは従来どおり `zig cc` に残した。
+- **`src/cache.rs`（落とし穴: 外部 LLD 上書きのキャッシュキー）**:
+  - `TSUZURI_LLD` を `KEY_ENVIRONMENT` に追加し、`ToolIdentity::is_bundled_launcher` と `bundled_lld_override_with` を追加した。同梱ランチャーのネイティブ実行ファイル・共有ライブラリ・テスト／ベンチマークランナー（`build_key_chunks`・`input_build_key`・`runner_build_key`）で `TSUZURI_LLD` または `TSUZURI_WASM_LD` が非空のときのみ、`<cache>/bundle/` メモを無効化せずに `tool_identity_of`（`<cache>/tools/` メモ経由。汎用 `lld` バイナリ向けの `-flavor darwin --version` フォールバック付き）をキーに含める。未設定・空のときは追加しない。
+- **文書・ヘルプ・ベンチマーク構成注記（手順 5）**:
+  - `scripts/toolchain/clang.rs`・`src/driver.rs`・`src/main.rs`（`TSUZURI_LINKER` ヘルプ）・`docs/architecture/01-overview-and-principles.md`・`docs/architecture/02-build-cache-and-platform.md`・`vsc/Development.md`・`_features/GUIDE.md`・`_features/README.md` のリンカー記述を実態へ更新した。
+  - `benchmarks/results.md`・`benchmarks/results.html` の `examples/hello` サイズ表記に Apple `ld` 開発構成である旨を明記した（`docs/benchmarks.md` は PX06 記載済みの開発構成注記を保持）。`Tsuzuri-Reference/docs/compiler/options.md:225` は同梱 Clang が常に LLD を使うとは書いておらず更新不要（`TSUZURI_LINKER` の説明変更なし）。
+
+### 同梱構成サイズ前後比較（`darwin-arm64`、`-O3`、`wave1/all` コンパイラ + `vsc/toolchain` ベース）
+
+| プログラム（`-O3`） | 変更前（旧 `tsuzuri-clang` / zig リンカー） | 変更後（新 `tsuzuri-clang` / 同梱 LLD `-fixup_chains`） | 差分 | 変更後 `__DATA` `filesize` / セクション / dyld |
+| --- | ---: | ---: | ---: | --- |
+| `examples/hello` | 51,368 B（`filesize=80`, `LC_DYLD_INFO_ONLY`） | **34,704 B**（`--strip`: 33,968 B） | **−16,664 B（−32.4%）** | `0 B` / `[__bss]` / `LC_DYLD_CHAINED_FIXUPS` |
+| `examples/point` | 66,600 B（`filesize=32`, `LC_DYLD_INFO_ONLY`） | **50,368 B** | **−16,232 B（−24.4%）** | `0 B` / `[]` / `LC_DYLD_CHAINED_FIXUPS` |
+| 浮動小数点の書式（5 行） | 84,616 B（`filesize=88`, `LC_DYLD_INFO_ONLY`） | **68,128 B** | **−16,488 B（−19.5%）** | `0 B` / `[__bss]` / `LC_DYLD_CHAINED_FIXUPS` |
+| `examples/io` | 70,008 B（`filesize=200`, `LC_DYLD_INFO_ONLY`） | **69,504 B**（3 回 `cmp` 0 B 差） | **−504 B** | `0 B` / `[__bss]` / `LC_DYLD_CHAINED_FIXUPS` |
+
+- `examples/io` は `__DATA` のファイル裏付けページが完全に消えた（`filesize=0`）一方、LLD の `__unwind_info`（4,200 B）により `__TEXT` が 32 KiB 境界を約 1 KiB 跨いで 49,152 B（3 ページ）となったため合計差分は −504 B となった。新しい空の `TSUZURI_CACHE_DIR` 2 回と `--no-cache` 1 回の 3 ビルドはすべて 69,504 B で `cmp` 差分 0 バイトだった。
+
+### 検証結果
+
+- `node tests/size.mjs <staged>/bin/tsuzuri --bundle`（親環境に `TSUZURI_CLANG` / `TSUZURI_LLD` / `TSUZURI_WASM_LD` を混入した状態でも通過、非配布物 `target/debug/tsuzuri --bundle` は `manifest.json` 不在で拒否）: PASS
+- `node tests/size.mjs target/debug/tsuzuri`（開発構成 21 セクション）: PASS
+- `node scripts/toolchain/smoke.mjs <staged>` および `--discover`（53 事前ビルドランタイム、`--strip`・`-g` dSYM・Debug UBSan トラップ・GA15 `__DATA_CONST`・G51 再現性・PB51 空キャッシュ）: PASS
+- macOS 同梱構成 E2E スイート（`TSUZURI_BUNDLED_CLANG` / `TSUZURI_CROSS_CLANG`）: `tests/macos_link_inputs.mjs`, `tests/weak_import.mjs`, `tests/macos_report.mjs`（63 ケース）, `tests/objc_classes.mjs`, `tests/objc_send.mjs`, `tests/objc_export_classes.mjs`, `tests/objc_blocks.mjs`, `tests/objc_exceptions.mjs`, `tests/objc_pools.mjs`, `tests/objc_out_params.mjs`, `tests/objc_weak.mjs`, `tests/main_thread.mjs`, `tests/data_symbols.mjs`, `tests/targets.mjs`（9 ターゲット、6 クロスリンク）, `tests/macos_hardening.mjs`, 実行時 `i128` 除算（`___divti3` / `___udivti3`）, `--emit shared`, `-g` dSYM, `--strip`（ローカルシンボル 0・`codesign -v` OK）: ALL PASS
+- `tests/cache.mjs`, `tests/bundle_identity.mjs`, `tests/handoff_tools.mjs`, および実配布物での `TSUZURI_LLD` 同パス上書きによるキャッシュ無効化 E2E: PASS
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --locked --lib -E 'test(cache::tests) | test(server::tests::every_environment_variable)'`（46/46 PASS）, `cargo nextest run --locked --workspace -E 'test(bundled_launcher)'`（10/10 PASS）, `cargo check --all-targets --target x86_64-pc-windows-msvc`: PASS
+- `node tests/platforms.mjs`, `node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri`, `node scripts/check-guide-lite.mjs`: PASS
+

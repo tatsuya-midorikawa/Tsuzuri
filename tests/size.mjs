@@ -1,7 +1,9 @@
-// PM08: the size optimization levels, --strip, the integer runtime split (text, format specs, Parse), and the size of the artifacts.
-//   node tests/size.mjs [path/to/tsuzuri]
-// Sizes are deterministic, so the checks compare bytes exactly where a fixed relation is promised and
-// say "not larger" where it is not; no size or speed threshold is a pass or fail condition of the suite.
+// PM08 / PM17 / PM22 / GA16: the size optimization levels, --strip, the integer runtime split (text, format specs,
+// Parse), Mach-O __DATA elimination, and bundled distribution size checks.
+//   node tests/size.mjs [path/to/tsuzuri] [--bundle]
+// Sizes are deterministic, so the checks compare bytes exactly where a fixed relation is promised and say
+// "not larger" where it is not; on darwin-arm64, PM17/PM22/GA16 also enforce the 35,000 B ceiling and __DATA
+// layout of examples/hello (and bundled Mach-O executables under --bundle), while no speed threshold is checked.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -10,7 +12,20 @@ import { fileURLToPath } from "node:url";
 import { artifactFingerprint } from "../benchmarks/metrics.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const compiler = resolve(process.argv[2] ?? join(root, "target/release/tsuzuri"));
+let compilerArg = null;
+let bundleMode = false;
+for (const arg of process.argv.slice(2)) {
+  if (arg === "--bundle") {
+    bundleMode = true;
+  } else if (arg.startsWith("-")) {
+    throw new Error(`unknown option '${arg}'\nusage: node tests/size.mjs [path/to/tsuzuri] [--bundle]`);
+  } else if (compilerArg === null) {
+    compilerArg = arg;
+  } else {
+    throw new Error(`unexpected argument '${arg}'\nusage: node tests/size.mjs [path/to/tsuzuri] [--bundle]`);
+  }
+}
+const compiler = resolve(compilerArg ?? join(root, "target/release/tsuzuri"));
 const scratch = join(root, "target/size-tests");
 mkdirSync(scratch, { recursive: true });
 const directory = mkdtempSync(join(scratch, "run-"));
@@ -842,19 +857,129 @@ section("the option errors of -Os and -Oz", () => {
   assert.match(help, /-Os, -Oz\s+Optimize for size/);
 });
 
+function inspectMachoLayout(file) {
+  const otool = spawnSync("otool", ["-l", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  assert.ifError(otool.error);
+  assert.equal(otool.status, 0, `otool -l ${file}\n${otool.stderr}`);
+  const size = spawnSync("size", ["-m", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  assert.ifError(size.error);
+  assert.equal(size.status, 0, `size -m ${file}\n${size.stderr}`);
+  let dataFilesize = 0;
+  const dataSections = [];
+  let dyldCmd = null;
+  for (const block of otool.stdout.split(/^Load command \d+$/m).slice(1)) {
+    const cmd = /^\s+cmd\s+(\S+)$/m.exec(block)?.[1] ?? "";
+    if (cmd === "LC_DYLD_INFO_ONLY" || cmd === "LC_DYLD_CHAINED_FIXUPS") {
+      dyldCmd = cmd;
+    } else if (cmd === "LC_SEGMENT_64" && /^\s+segname\s+__DATA$/m.test(block)) {
+      const filesizeMatch = /^\s+filesize\s+(\d+)$/m.exec(block);
+      assert.ok(filesizeMatch, `missing filesize in __DATA segment of ${file}`);
+      dataFilesize = Number(filesizeMatch[1]);
+      for (const sectionBlock of block.split(/^Section$/m).slice(1)) {
+        const sect = /^\s+sectname\s+(\S+)$/m.exec(sectionBlock)?.[1];
+        if (sect) dataSections.push(sect);
+      }
+    }
+  }
+  return {
+    bytes: statSync(file).size,
+    dataFilesize,
+    dataSections,
+    dyldCmd,
+    sizeOutput: size.stdout,
+    otoolOutput: otool.stdout,
+  };
+}
+
+function runBundleMode() {
+  const manifest = resolve(compiler, "..", "..", "manifest.json");
+  assert.ok(existsSync(manifest), `--bundle requires a distribution manifest at ${manifest}`);
+  const bundleEnv = { ...env };
+  for (const key of ["TSUZURI_CLANG", "TSUZURI_LLD", "TSUZURI_WASM_LD"]) {
+    delete bundleEnv[key];
+  }
+  const info = tsuzuri(["toolchain", "info"], { environment: bundleEnv });
+  assert.match(
+    info.stdout,
+    /^TSUZURI_CLANG:\s+bundled\b/m,
+    `expected bundled TSUZURI_CLANG in toolchain info:\n${info.stdout}`,
+  );
+  if (process.platform !== "darwin" || process.arch !== "arm64") {
+    console.log("Size (--bundle): Mach-O size check applies to darwin-arm64 only; bundled toolchain verified.");
+    return;
+  }
+  const floatFormat = join(directory, "bundle-float-format");
+  mkdirSync(floatFormat, { recursive: true });
+  writeFileSync(
+    join(floatFormat, "Main.tz"),
+    [
+      "def main :: unit -> i32 = \\() ->",
+      "    let x = 3.14159",
+      '    let text = $"{x:.2}"',
+      "    do! IO.puts text",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  const cases = [
+    ["examples/hello", example("hello"), (out) => assert.equal(out.trim(), "5050")],
+    ["examples/point", example("point"), (out) => assert.ok(out.length > 0)],
+    ["float-format", floatFormat, (out) => assert.equal(out.trim(), "3.14")],
+  ];
+  for (const [label, project, checkOutput] of cases) {
+    const exe = build(project, ["-O3"], suffix, bundleEnv);
+    const ran = execute(exe);
+    assert.equal(ran.status, 0, `${label} -O3 execution failed:\n${ran.stderr}`);
+    checkOutput(ran.stdout);
+    const layout = inspectMachoLayout(exe);
+    console.log(
+      `Bundle size (${label} -O3): ${layout.bytes} B, __DATA filesize=${layout.dataFilesize}, __DATA sections=[${layout.dataSections.join(", ")}], dyld=${layout.dyldCmd ?? "none"}`,
+    );
+    assert.equal(
+      layout.dataFilesize,
+      0,
+      `bundled darwin-arm64 ${label} -O3 must have __DATA filesize 0 (got ${layout.dataFilesize}, sections=[${layout.dataSections.join(", ")}])`,
+    );
+    assert.equal(
+      layout.dyldCmd,
+      "LC_DYLD_CHAINED_FIXUPS",
+      `bundled darwin-arm64 ${label} -O3 must use LC_DYLD_CHAINED_FIXUPS:\n${layout.otoolOutput}`,
+    );
+    assert.ok(
+      !/Section __data:/m.test(layout.sizeOutput),
+      `bundled darwin-arm64 ${label} -O3 has no __DATA,__data:\n${layout.sizeOutput}`,
+    );
+    assert.ok(
+      !/Section __la_symbol_ptr:/m.test(layout.sizeOutput),
+      `bundled darwin-arm64 ${label} -O3 has no __DATA,__la_symbol_ptr:\n${layout.sizeOutput}`,
+    );
+    if (label === "examples/hello") {
+      assert.ok(
+        layout.bytes <= 35000,
+        `bundled darwin-arm64 hello -O3 size ${layout.bytes} <= 35000 B`,
+      );
+    }
+  }
+  console.log("Size: bundled darwin-arm64 Mach-O layout (--bundle) passed");
+}
+
 let failed = 0;
 // TSUZURI_TEST_SECTION=text runs only the sections whose name contains the text.
 const only = process.env.TSUZURI_TEST_SECTION ?? "";
 try {
-  for (const [name, body] of sections) {
-    if (!name.includes(only)) continue;
-    try {
-      body();
-      console.log(`Size: ${name} passed`);
-    } catch (error) {
-      failed += 1;
-      console.error(`Size: ${name} FAILED`);
-      console.error(error);
+  if (bundleMode) {
+    runBundleMode();
+  } else {
+    for (const [name, body] of sections) {
+      if (!name.includes(only)) continue;
+      try {
+        body();
+        console.log(`Size: ${name} passed`);
+      } catch (error) {
+        failed += 1;
+        console.error(`Size: ${name} FAILED`);
+        console.error(error);
+      }
     }
   }
 } finally {

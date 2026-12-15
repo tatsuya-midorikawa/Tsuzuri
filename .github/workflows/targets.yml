@@ -517,6 +517,9 @@ jobs:
           export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
           node tests/size.mjs target/release/tsuzuri
+      - name: Bundled macOS artifact size (GA16)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.group == 'strings-tools' && steps.bundle.outcome == 'success' }}
+        run: node tests/size.mjs target/toolchain/bin/tsuzuri --bundle
       - name: Integer text against a Python reference
         if: ${{ !cancelled() && matrix.group == 'strings-tools' && steps.bundle.outcome == 'success' }}
         run: |

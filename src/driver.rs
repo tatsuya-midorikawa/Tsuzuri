@@ -2787,7 +2787,8 @@ fn final_link_args(platform: Platform) -> Result<Vec<OsString>, Diagnostic> {
 }
 
 /// [`final_link_args`] for the value of `TSUZURI_LINKER`: unset, empty or `default` leave the choice to Clang.
-/// The bundled launcher links with LLD whatever it is told, so `lld` changes nothing there.
+/// The bundled launcher ignores `-fuse-ld=lld` and always uses its own linker (bundled LLD for macOS Mach-O
+/// final links and Windows ARM64, Zig's linker elsewhere), so `lld` changes nothing there.
 fn final_link_args_for(
     platform: Platform,
     linker: Option<&OsStr>,

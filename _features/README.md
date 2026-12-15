@@ -1515,7 +1515,7 @@ D-67 の「共通の綴りと規則」とチケットの「共通の綴り」は
 - **メインスレッド**: M09 の Phase 2（`main` の型と効果 `main_thread`）は、D-53 の改訂と D-55 の `main` の承認（M09 の D11・D12）の後で、`extern class main` の段は M01 の後。Phase 3（別のスレッドから引ける預け先。M09 の D16）は M14 の着手より前に決める。M09 は 2026-11-28 に Phase 1〜3 を完了した（D1・D11・D12・D16 は委任で決定。Phase 3 は `Anchor.Shared` と `Anchor.create_shared`・`shared_token`・`read_shared`・`detach_shared`・`release_shared`）。
 - **生成器**: M07 は M01・M02・M06 の Phase 1・M20 の Phase 2（と W17）の後で、どれも done。M03・M04・M05・M09・M17・M23 も done なので、写し方をすべて入れる。2026-12-04 に M07 の D2・D6・D9・D14 が承認され、あわせて「Apple の SDK を言語から切り離す」方針が決まった: Tsuzuri 本体に入れるのは M07 の Phase 1 の生成器だけで、生成器は開発者の手元の SDK のヘッダーを clang 経由で読み、SDK もその宣言も同梱しない。起票時の M07 の Phase 2（公式の `apple` パッケージ）と M13・M14 は、言語から独立したライブラリとして別に開発し、このリポジトリの範囲から外した（M13・M14 は 2026-12-09 に rejected。言語側に残る作業はなく、ライブラリの開発で言語に足りないものが見つかれば新しいチケットを起票する）。M07 の旧 Phase 3（ルートが依存の `extern` を信頼する印）は W27 の Phase 3 が作る。W27 の D3・D5・D9 は W27 自身の決定として残る。M07 は 2026-12-05 に Phase 1 を完了した（`extern class` の `@link` は M24、通常の `extern class` の適合の検査の欠落は G63 として起票した）。
 - **外側**: M11 は独立（NS02 の後なら `Maybe` を Optional に写せる）。M12 の Phase 1 は独立で、Phase 2 は NC13 の Metal の判断（D2）を見てから。
-- **macOS の挙動を変える PR には `ci:full` を付ける**（`targets.yml` は main への merge の後と `ci:full` でだけ動く）。GUI の E2E は headless（Prohibited か Accessory のポリシー、alphaValue 0、時間制限）で走らせ、残ったプロセスがないことを確かめる。Apple の ld と同梱の zig（lld）の両方でリンクを確かめる。
+- **macOS の挙動を変える PR には `ci:full` を付ける**（`targets.yml` は main への merge の後と `ci:full` でだけ動く）。GUI の E2E は headless（Prohibited か Accessory のポリシー、alphaValue 0、時間制限）で走らせ、残ったプロセスがないことを確かめる。Apple の ld と同梱ツールチェーン（macOS の最終リンクは同梱 LLD、再配置可能リンクは zig）の両方でリンクを確かめる。
 
 ```mermaid
 graph LR

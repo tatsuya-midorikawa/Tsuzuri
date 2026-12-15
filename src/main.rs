@@ -424,7 +424,8 @@ Toolchain:
   TSUZURI_RC             Windows resource compiler for [windows] .rc files (default: zig rc of the
                          bundled toolchain, llvm-rc beside Clang or on PATH, then rc.exe on PATH)
   TSUZURI_LINKER         Linker of a native executable or shared library: 'lld' makes Clang link with
-                         LLD (-fuse-ld=lld; needs ld.lld or ld64.lld; the bundled Clang always does);
+                         LLD (-fuse-ld=lld; needs ld.lld or ld64.lld; the bundled Clang ignores it and
+                         uses its own linker: bundled LLD on macOS Mach-O and Windows ARM64, Zig elsewhere);
                          'default' or unset leaves it to Clang. Windows targets reject 'lld'.
   TSUZURI_SYSROOT        Sysroot of a TRIPLE target (its C headers and libraries): Clang gets
                          --sysroot, or -isysroot for Apple targets. A build for the machine

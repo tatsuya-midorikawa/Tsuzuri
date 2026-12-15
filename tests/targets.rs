@@ -849,6 +849,211 @@ fn bundled_launcher_recognizes_freestanding_wasm_c_compiles() {
 }
 
 #[test]
+fn bundled_launcher_plans_macho_lld_final_links_and_keeps_other_paths_on_zig() {
+    use std::ffi::OsString;
+    let dir = scratch("macho_lld_plan");
+    let darwin_dir = dir.join("darwin");
+    fs::create_dir_all(&darwin_dir).unwrap();
+    fs::write(
+        darwin_dir.join("SDKSettings.json"),
+        r#"{"MinimalDisplayName":"26.4"}"#,
+    )
+    .unwrap();
+    let args = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+    // Executable link with -Wl, flags, SDK -F/-L, framework, libobjc, -lm/-lc/-pthread,
+    // C runtime source input (`-x c -std=c11 stack.c -DTZ_REPORT_OSLOG`), and `-oso_prefix`.
+    let plan = shim::plan_macho_lld_link(
+        &args(&[
+            "-Wno-override-module",
+            "-O3",
+            "-fPIC",
+            "module.o",
+            "-o",
+            "out/app",
+            "-lm",
+            "-lc",
+            "-Wl,-x",
+            "-Wl,-dead_strip",
+            "-Wl,-u,_tz_answer",
+            "-x",
+            "none",
+            "runtime.o",
+            "-x",
+            "c",
+            "-std=c11",
+            "stack.c",
+            "-DTZ_REPORT_OSLOG",
+            "-pthread",
+            "-x",
+            "none",
+            "report.o",
+            "-F/sdk/System/Library/Frameworks",
+            "-L/sdk/usr/lib",
+            "-lobjc",
+            "-framework",
+            "AppKit",
+            "-Wl,-rpath,@executable_path/fw",
+            "-oso_prefix",
+            "/build/",
+        ]),
+        "aarch64-macos.13.0",
+        &darwin_dir,
+    )
+    .expect("executable link must use bundled LLD");
+    let lld: Vec<String> = plan
+        .lld_args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        &lld[..12],
+        &[
+            "-flavor",
+            "darwin",
+            "-arch",
+            "arm64",
+            "-platform_version",
+            "macos",
+            "13.0",
+            "26.4",
+            "-syslibroot",
+            darwin_dir.to_str().unwrap(),
+            &format!("-L{}", darwin_dir.display()),
+            "-fixup_chains",
+        ]
+    );
+    assert!(lld.windows(2).any(|w| w == ["-o", "out/app"]));
+    assert!(lld.contains(&"-x".to_owned()));
+    assert!(lld.contains(&"-dead_strip".to_owned()));
+    assert!(lld.windows(2).any(|w| w == ["-u", "_tz_answer"]));
+    assert!(lld.contains(&"-lobjc".to_owned()));
+    assert!(lld.windows(2).any(|w| w == ["-framework", "AppKit"]));
+    assert!(
+        lld.windows(2)
+            .any(|w| w == ["-rpath", "@executable_path/fw"])
+    );
+    assert!(lld.windows(2).any(|w| w == ["-oso_prefix", "/build/"]));
+    assert!(!lld.contains(&"-lm".to_owned()));
+    assert!(!lld.contains(&"-lc".to_owned()));
+    assert!(!lld.contains(&"-pthread".to_owned()));
+    assert_eq!(lld.last().map(String::as_str), Some("-lSystem"));
+    assert_eq!(plan.sources.len(), 1);
+    assert_eq!(plan.sources[0].lang.as_deref(), Some("c"));
+    assert_eq!(plan.sources[0].source, PathBuf::from("stack.c"));
+    assert!(plan.c_compile_flags.contains(&OsString::from("-O3")));
+    assert!(plan.c_compile_flags.contains(&OsString::from("-std=c11")));
+    assert!(
+        plan.c_compile_flags
+            .contains(&OsString::from("-DTZ_REPORT_OSLOG"))
+    );
+
+    // Shared library (`--emit shared`) maps `-dynamiclib` to `-dylib` and keeps `@rpath/...`.
+    let shared = shim::plan_macho_lld_link(
+        &args(&[
+            "-dynamiclib",
+            "-Wl,-exported_symbols_list,/tmp/exports.txt",
+            "-Wl,-install_name,@rpath/libdemo.dylib",
+            "-x",
+            "none",
+            "demo.o",
+            "-lm",
+            "-o",
+            "libdemo.dylib",
+        ]),
+        "aarch64-macos.12.0",
+        &darwin_dir,
+    )
+    .expect("shared link must use bundled LLD");
+    let shared_lld: Vec<String> = shared
+        .lld_args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(shared_lld.contains(&"-dylib".to_owned()));
+    assert!(
+        shared_lld
+            .windows(2)
+            .any(|w| w == ["-exported_symbols_list", "/tmp/exports.txt"])
+    );
+    assert!(
+        shared_lld
+            .windows(2)
+            .any(|w| w == ["-install_name", "@rpath/libdemo.dylib"])
+    );
+    assert!(shared.sources.is_empty());
+
+    // Response files expand cleanly, while `@rpath/...` operands are never misread as response files.
+    let rsp = dir.join("units.rsp");
+    fs::write(&rsp, "u0.o\nu1.o\n").unwrap();
+    let rsp_plan = shim::plan_macho_lld_link(
+        &args(&[
+            &format!("@{}", rsp.display()),
+            "-install_name",
+            "@rpath/libx.dylib",
+            "-o",
+            "app",
+        ]),
+        "aarch64-macos.12.0",
+        &darwin_dir,
+    )
+    .expect("response-file link must use bundled LLD");
+    assert!(rsp_plan.lld_args.contains(&OsString::from("u0.o")));
+    assert!(rsp_plan.lld_args.contains(&OsString::from("u1.o")));
+
+    // Missing SDKSettings.json falls back to min_version for the SDK version field.
+    let no_sdk_dir = dir.join("no-sdk");
+    fs::create_dir_all(&no_sdk_dir).unwrap();
+    let fallback = shim::plan_macho_lld_link(
+        &args(&["a.o", "-o", "a"]),
+        "aarch64-macos.14.2",
+        &no_sdk_dir,
+    )
+    .unwrap();
+    assert_eq!(fallback.lld_args[6], OsString::from("14.2"));
+    assert_eq!(fallback.lld_args[7], OsString::from("14.2"));
+
+    // Non-final links, relocatable `-r`, sanitizers, queries, and non-Mach-O targets stay on zig cc.
+    for (target, case) in [
+        ("aarch64-linux-musl", &["a.o", "-o", "a"][..]),
+        ("x86_64-windows-gnu", &["a.o", "-o", "a.exe"]),
+        ("aarch64-macos.12.0", &["-c", "a.c", "-o", "a.o"]),
+        ("aarch64-macos.12.0", &["-S", "a.c", "-o", "a.s"]),
+        ("aarch64-macos.12.0", &["-E", "a.c"]),
+        (
+            "aarch64-macos.12.0",
+            &[
+                "-r",
+                "-nostdlib",
+                "-Wl,-keep_private_externs",
+                "a.o",
+                "b.o",
+                "-o",
+                "out.o",
+            ],
+        ),
+        ("aarch64-macos.12.0", &["-Wl,-r", "a.o", "-o", "out.o"]),
+        (
+            "aarch64-macos.12.0",
+            &["-Xlinker", "-r", "a.o", "-o", "out.o"],
+        ),
+        ("aarch64-macos.12.0", &["--version"]),
+        (
+            "aarch64-macos.12.0",
+            &["-fsanitize=address", "a.o", "-o", "a"],
+        ),
+        ("aarch64-macos.12.0", &["-O3"]),
+    ] {
+        assert!(
+            shim::plan_macho_lld_link(&args(case), target, &darwin_dir).is_none(),
+            "expected None for target={target} args={case:?}"
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn bundled_launcher_distributed_thinlto_compiles_and_caches_units() {
     use std::ffi::OsString;
     let clang_bin = std::env::var_os("TSUZURI_CLANG")
