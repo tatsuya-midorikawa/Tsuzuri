@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。性能改善計画（改訂 2）の Wave 1） |
 | 優先度 | P0（効果を実測モデルで確かめた、承認の要らない施策の束） |
 | 規模 | XL（子チケット 10 件。PB46 S、PM22 M、PR49 M、PM23 S、PB51 M、GA15 M、GA16 M、GA17 S、GA18 S、GA19 M。最も長いレーンは 7 件（S 3 件・M 4 件）を順に進める。独立レビューと全ホストの CI を含む） |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md), [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [PM23](PM23-single-buffer-whole-file-read.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md), [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md), [GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md) |
-| 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md)、Wave 2 の子チケット（[PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md)・[PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)・[PR50](PR50-rational-exact-overflow-fast-path.md)） |
-| 関連 | [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PB36](_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md), [A45](../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（記録の規約。完了の記録と公開値の更新が従う） |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md), [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [PM23](PM23-single-buffer-whole-file-read.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA15](../../_features/_completed/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md), [GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md), [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md) |
+| 後続 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md)、Wave 2 の子チケット（[PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md)・[PM24](../PM24-literal-and-integer-io-puts-direct-utf8-write.md)・[PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)・[PR50](../PR50-rational-exact-overflow-fast-path.md)） |
+| 関連 | [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PB36](PB36-cli-frozen-stdlib-summary-and-body-skipping.md), [A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（記録の規約。完了の記録と公開値の更新が従う） |
 | 子チケット | PB46・PM22・PR49・PM23・PB51（`_perfs/`）、GA15・GA16・GA17・GA18・GA19（`_features/`） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に PB51 を加え、GA15〜GA19 を引き受けた（D2・D3。HEAD `c4c1db8e`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（子チケット 10 件はすべて承認不要。既定の出力や文書化された挙動が変わる 5 件は、その判断を決定事項に記録する: PB46 の D6（既定の生成 IR と `-O0` の機械語）、PM22 の D7（単一スレッドの実行ファイルの生成 IR、C ランタイムの機械語、`-O0` のデータの配置）、PR49 の D6（ウォームキャッシュのビルドの出力）、PM23 の D4（確保の失敗がトラップになる）、PB51 の D9（文書の上限を、値を変えずに守らせる）。GA16 は、進め方 2 で Apple の `ld` の案を選ぶ場合に、その判断を記録する） |
 | 改善する劣位 | regex・deflate の `-O3` ビルドが C・Go より約 4〜6 倍遅い（PX05 の是正後の推定）主因の 1 つ（`FixedArray.init` のラッパー）、Mach-O の `__DATA` の 1 ページ（16 KiB）、`Gpu.matmul` のウォームビルドでの CPU フォールバック（81.92 ms）、ファイル読み込みの二重バッファによるピーク RSS（deflate で +0.81 MiB）、項目の多い成果物キャッシュで保存のたびに走る `evict` の走査（合成 4,000 項目で、コールドビルドの `cache` 段が +0.82〜1.06 s【実測、高負荷下】）と、4,096 項目を超えると効かない 2 GiB の上限。あわせて、同じコードに重なる既存の不具合 5 件を直す: VSIX の macOS の構成で、関数ポインタを持つ定数が実行中ずっと書き込める（GA15。セキュリティの多層防御の欠け）。VSIX の macOS の実行ファイルが 16 KiB の `__DATA` ページを余分に持ち、PM17・PM22 のサイズの削減が届かない（GA16）。xcrun のシムのツール識別のメモが、選ばれた Clang の切り替えを見ない（GA17）。中断した保存が残したロックが、そのキーの保存を 30 日止める（GA18）。ランタイム IR の生成スクリプトが clang の版を固定しない（GA19） |
@@ -72,14 +72,14 @@ Wave 1 の before は、PW00 の締めくくりで測った値（`target/perf/PW
 | --- | --- | --- | --- | --- |
 | [PM23](PM23-single-buffer-whole-file-read.md) | ファイル全体の読み込み（`tz_os_read_file`）を単一バッファにして、一時バッファと複写をなくす（POSIX・Windows） | S | 不要（判断を記録。D4） | A（最初） |
 | [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md) | 単一スレッドの実行ファイルで残る `__DATA,__data` を全廃する（PM17 の拡張。CRC 表の遅延生成は Phase 2） | M | 不要（判断を記録。D7） | A（PM23 の後。弱い依存 `(PM23)`。コミットは 2 つ。D4） |
-| [GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | macOS で xcrun のシム `/usr/bin/clang` のツール識別のメモがシムの stat だけで引かれ、`xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても古い識別でキャッシュを再利用する | S | 不要 | A |
-| [GA15](../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | 同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る | M | 不要 | A |
-| [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | キャッシュの保存中にプロセスが終わると `.lock-<key>` が残り、そのキーは少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される | S | 不要 | A（PB51 の前） |
+| [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) | macOS で xcrun のシム `/usr/bin/clang` のツール識別のメモがシムの stat だけで引かれ、`xcode-select -s` や Command Line Tools・Xcode の更新で走る Clang が変わっても古い識別でキャッシュを再利用する | S | 不要 | A |
+| [GA15](../../_features/_completed/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md) | 同梱ツールチェーン（zig cc）でリンクした macOS の実行ファイルで、再配置の要る定数（クロージャの記述子 `_tz.desc.*` など）が実行中ずっと書き込める `__DATA,__const` に残る | M | 不要 | A |
+| [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) | キャッシュの保存中にプロセスが終わると `.lock-<key>` が残り、そのキーは少なくとも 30 日保存されず、ビルドのたびにコンパイルし直される | S | 不要 | A（PB51 の前） |
 | [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) | 成果物キャッシュの保存のたびに `BuildCache::evict` が最大 4,096 項目の `metadata.json` を読み直し、コールドビルドの `cache` 段が項目数に比例して伸びる（4,096 項目を超えると 2 GiB の上限も効かない。`TSUZURI_CACHE_DIR=""` でもキーを計算する） | M | 不要（判断を記録。D9） | A（GA18 の後） |
-| [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | macOS の同梱ツールチェーン（VSIX）で作る実行ファイルが、zig のリンカーのために 16 KiB の `__DATA` ページを余分に持ち、PM17 のサイズ削減が届かない | M | 不要（Apple の `ld` の案を選ぶ場合は判断を記録） | A（最後） |
+| [GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) | macOS の同梱ツールチェーン（VSIX）で作る実行ファイルが、zig のリンカーのために 16 KiB の `__DATA` ページを余分に持ち、PM17 のサイズ削減が届かない | M | 不要（Apple の `ld` の案を選ぶ場合は判断を記録） | A（最後） |
 | [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md) | `FixedArray.init` の直接呼び出しを要素数によらずインラインで下降し、定数の初期化子を memset にする（A45 の拡張） | S | 不要（判断を記録。D6） | B |
 | [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md) | `Gpu.matmul_on` が std 要約の保持リストから漏れ、ウォームキャッシュのビルドで `Gpu.matmul` が CPU 参照実装になる退行（PB36）を直し、キャッシュの有無によるビルドの同値テストを足す | M | 不要（判断を記録。D6） | B（PB46 の後） |
-| [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md) | `src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる | M | 不要 | C（コミットは 2 つ。D4） |
+| [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md) | `src/runtime/generate.py`・`generate_math.py` が clang の版を固定も検査もせず、別の版で `numeric.ll`・`math.ll` を作り直すとファイル全体が書き換わる | M | 不要 | C（コミットは 2 つ。D4） |
 
 ## 変えてはいけない意味
 
@@ -184,12 +184,12 @@ Wave 1 の before は、PW00 の締めくくりで測った値（`target/perf/PW
 
 ## 受け入れ条件
 
-- [ ] 子チケット 10 件と PW00 の S4 で移した子チケットのうち、S2 でトレインから外したものを除くすべてが `done`（または理由を記録した `rejected`）であること。S2 で外した子チケットは `blocked` で、PW01 の依存と子チケットの表から外し、PW02 の依存と子チケットの表へ移してあること。`rejected` にした子チケットに依存するチケット（PB46 → PB49、PR49 → PR51、PM23 → PM27、PB51 → PB47）は、同じコミットで依存を直すか `rejected` にする（`node scripts/repo-kb.mjs train` は `rejected` の依存を満たされたとみなさない）。GA19 を `rejected` にする場合は、Wave 2 の `numeric.ll` の作り直しの手順を PW02 で決め直す。
-- [ ] Wave 1 の after（`target/perf/PW01-after`）が、PW00-after と同じ計測機で測られ、`report --baseline target/perf/PW00-after`（着手条件の 3 つ目で測り直した場合は `--baseline target/perf/PW01-before`）の表と、コンパイラの SHA-256・ソースの識別・PR の番号・前後の負荷が、このチケットの完了の記録にある。
-- [ ] `_perfs/README.md` の第6フェーズの節の「Wave ごとの実測」に、Wave 1 の before / after の出所（`docs/benchmarks.md` の節へのリンク）と、見込み（この「現状と計測」）との違いが 1 行で書かれている。
-- [ ] PR49 の `Gpu.matmul_relaxed` の行と注記、PM22 の成果物サイズの構成、PB51 の `cache-evict` の表が、公開文書に反映されている。
-- [ ] Wave 1 の Tsuzuri-Reference の PR（PM23・PB51・GA15、変える場合は GA16）がマージされ、トレインの PR の説明に書いてある。
-- [ ] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/repo-kb.mjs build`（警告なし）、`node scripts/repo-kb.mjs verify`、`node scripts/check-pr-ready.mjs` が通り、`ci:full` の CI がすべて通る。
+- [x] 子チケット 10 件と PW00 の S4 で移した子チケットのうち、S2 でトレインから外したものを除くすべてが `done`（または理由を記録した `rejected`）であること。S2 で外した子チケットは `blocked` で、PW01 の依存と子チケットの表から外し、PW02 の依存と子チケットの表へ移してあること。`rejected` にした子チケットに依存するチケット（PB46 → PB49、PR49 → PR51、PM23 → PM27、PB51 → PB47）は、同じコミットで依存を直すか `rejected` にする（`node scripts/repo-kb.mjs train` は `rejected` の依存を満たされたとみなさない）。GA19 を `rejected` にする場合は、Wave 2 の `numeric.ll` の作り直しの手順を PW02 で決め直す。
+- [x] Wave 1 の after（`target/perf/PW01-after`）が、PW00-after と同じ計測機で測られ、`report --baseline target/perf/PW00-after`（着手条件の 3 つ目で測り直した場合は `--baseline target/perf/PW01-before`）の表と、コンパイラの SHA-256・ソースの識別・PR の番号・前後の負荷が、このチケットの完了の記録にある。
+- [x] `_perfs/README.md` の第6フェーズの節の「Wave ごとの実測」に、Wave 1 の before / after の出所（`docs/benchmarks.md` の節へのリンク）と、見込み（この「現状と計測」）との違いが 1 行で書かれている。
+- [x] PR49 の `Gpu.matmul_relaxed` の行と注記、PM22 の成果物サイズの構成、PB51 の `cache-evict` の表が、公開文書に反映されている。
+- [x] Wave 1 の Tsuzuri-Reference の PR（PM23・PB51・GA15、変える場合は GA16）がマージされ、トレインの PR の説明に書いてある。
+- [x] `node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/repo-kb.mjs build`（警告なし）、`node scripts/repo-kb.mjs verify`、`node scripts/check-pr-ready.mjs` が通り、`ci:full` の CI がすべて通る。
 
 ## 落とし穴
 
@@ -211,3 +211,96 @@ Wave 1 の before は、PW00 の締めくくりで測った値（`target/perf/PW
 - **D2（2026-12-15、委任で決定。既定案）**: PB51（P1、承認不要）を Wave 1 に加える。理由: 既定の経路（ソースを変えた後のビルド）の `cache` 段が項目数に比例して伸び、文書の 2 GiB の上限が 4,096 項目を超えると効かない既存の問題で、承認が要らない。Wave 2 の PB47 が PB51 の `evict_if_due(EVICT_INTERVAL_MS)` を使うので、PB47 より前の Wave に置く。
 - **D3（2026-12-15、委任で決定。既定案）**: 別の調査で起票された GA15〜GA19（#322 で `main` に入った）を Wave 1 の子チケットにし、依存を PW00 にする。理由: どれも Wave 1 の子チケットと同じコードを変える。GA15 は PM22 と `src/runtime/cpu.c`・`src/llvm.rs`・高速バックエンドの `lib.rs` を、GA16 は PM22・PB51 と `src/driver.rs`・`src/cache.rs`・`tests/size.mjs`・章の原稿を、GA17・GA18 は PB51 と `src/cache.rs`・`tests/cache.mjs` を共有する。GA19 は、Wave 2 の PM25・PR50 が `numeric.ll` を作り直す前に、clang の版の固定と `--check` を入れる。GA16 の既定案 C は、PM22 の `__DATA` の削減を VSIX の利用者に届ける。Wave の外に残すと、どの Wave のトレインの計画にも出る。`--exclude` で外すと、外したチケットの影響ファイルがロックされ、Wave の子チケットの大半が選ばれなくなる（PW00 の D4）。どれも承認は要らない（GA16 は、Apple の `ld` の案を選ぶ場合に判断を記録する）。
 - **D4（2026-12-15、委任で決定。既定案）**: 子チケットごとに 1 つの自己完結したコミット（G70）の例外として、PM22 と GA19 を 2 つのコミットにする。PM22 は、動作を変えない準備のコミット（生成元を HEAD の `cpu.c` に揃え、一致の検査を足す。PM22 の D8）を本体の前に置き、Phase 2 を行う場合は統合したブランチで 3 つ目のコミットにする（PM22 の D6）。GA19 は、生成スクリプトの変更と `math.ll` の作り直しを分ける（GA19 の D2）。理由: PM22 は、生成元のずれを先に直すと、本体のコミットの再生成の差分がキャッシュの行だけになり、準備のコミットは単独で戻せる（PM22 の D8）。GA19 は、`math.ll` の約 1.5 万行の再生成の差分を、生成スクリプトの変更と分けてレビューできるようにする（GA19 の D2）。同じチケットのコミットは並べて置き、トレインから外すときは一緒に外す。
+
+## 完了の記録（2026-12-15）
+
+### トレイン構成と決定事項の確定
+
+- **起点 `main` コミット**: `ba36102e`（Wave 0 PR `#324` マージ後）。`PW00-compiler`（SHA-256 `461ed612…`）から `ba36102e` までのコード差分は opt-in の `std/TensorCodec.tz` のみであり Wave 1 計測対象に影響しないため、Wave 1 の before は `target/perf/PW00-after` をそのまま採用した（着手条件 3）。
+- **子チケット全 10 件完了（12 コミット＋締めくくり 1 コミット、S2 除外 0 件）**: `PM23`、`PM22`（準備＋Phase 1）、`GA17`、`GA15`、`GA18`、`PB51`、`GA19`（スクリプト固定＋`numeric.ll`/`math.ll` 再生成）、`GA16`（既定案 C 採用）、`PB46`、`PR49`。
+- **`PM22` Phase 2（D6）の確定**: `PB46 + PM22 Phase 1` 統合状態で `deflate --strip`（`134,856 B`）の `otool -l` / `size -m` を実測し、`__TEXT` 実使用 `112,946 B`（7 ページ、6 ページ境界 `98,304 B` を `14,642 B` 超過）のため CRC 表 `8,192 B` 削減でもページ数が減らないことを確認し、D6 に従い Phase 2 は見送りとした。
+- **`GA16`（D1）の確定**: 既定案 C（同梱 LLD `wasm-ld -flavor darwin -fixup_chains` による macOS Mach-O 最終リンク）を実装し、`examples/hello -O3` が `51,368 → 34,704 B`（`__DATA filesize = 0`、`LC_DYLD_CHAINED_FIXUPS`）となり、`PM17`/`PM22` のサイズ削減が VSIX 利用者にも届くようになった。
+- **独立コードレビュー 6/6 完了**: `PM23`/`PM22`、`PB51`/`GA18`/`GA17`、`GA15`、`PB46`、`PR49` の全 6 件で独立レビューを実施し、検出された実害指摘 10 件（Windows NTFS ロック競合 3 件、`PR49` `phasePattern`・PE タイムスタンプ・`Gpu.request` 非記述時リターゲット 3 件、`GA15` `const_eval`/`driver::prune`/`llvm_gpu` 3 件、`PM22` `tests/size.mjs` リンク検証 1 件）をすべて修正・検証・該当コミットへ統合した。
+
+### `PW01-after` 計測メタデータ（PX06 記録の規約 1・2）
+
+- **PR 番号**: `#325`
+- **計測日**: `2026-12-15`（`git status --porcelain` 空、`dirty: false` 全 2,432 行、競合ビルドなし）
+- **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS 27.2.1（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
+- **コンパイラ**: `target/perf/PW01-compiler/tsuzuri`（版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `29defe72cb0803dc261c46428fab2fcffb641159b38eec2bfdbfc2a47575c4c4`）
+- **ソースツリー識別（`PW01-compiler` 計測時点、`git rev-parse HEAD:src HEAD:crates HEAD:std HEAD:guide HEAD:Cargo.toml HEAD:Cargo.lock`。最終 PR ヘッドは `src/cache.rs` の `#[cfg(test)]` に Windows NTFS 並行削除競合許容の 3 行を追加したのみで製品バイナリは不変）**:
+  - `src`: `1390154417f479a5cf3ce21b685cd98921f1c6d3`
+  - `crates`: `88ad8a0c076c596b4aba1d876089b30e26350339`
+  - `std`: `7c6d7d6e13c9dc4d68d1986c5ed57a5bcb0fbc90`
+  - `guide`: `99f96874e6acde8d434b0a7ad795a3dddecb646e`
+  - `Cargo.toml`: `34233528ee5ec5a076e76ff4961444fa13f694ed`
+  - `Cargo.lock`: `cc9a51e3395a56916ccf890a39198987f21bf659`
+- **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_DSYMUTIL: /usr/bin/dsymutil (Apple LLVM version 21.0.0)`、`node: /opt/homebrew/Cellar/node@20/20.19.6/bin/node (v20.19.6)`、MoltenVK `1.4.2` / `vulkan-loader 1.4.363.0`
+- **計測前後の負荷（`uptime`）**: 開始前 `20:27 up 7 days, 2 hrs, load averages: 24.19 29.72 35.70` → 終了後 `21:05 up 7 days, 2:39, load averages: 18.46 22.41 26.82`（企業デスクトップ常駐サービスあり、競合ビルドなし）
+- **生データ保存先**: `target/perf/PW01-after`（`algorithm`・`build`・`size`・`process`・`rational`・`gpu-ops`）および `target/perf/PW01-regex-t2`・`target/perf/PW01-regex-t3`（`regex` 順序ローテーション独立 3 試行）
+
+### 見込みとの対比（主要 11 指標）
+
+| 指標 | Wave 0 (`PW00-after`) | 起票時見込み | Wave 1 実測 (`PW01-after`) | 判定 |
+| --- | ---: | ---: | ---: | --- |
+| `regex` `-O3` ビルド (`std・ランタイム warm`) | 2,732.4 ms | 約 900〜1,350 ms | **1,277.2 ms** (`0.467×`) | 達成（`PB46`） |
+| `deflate` `-O3` ビルド (`std・ランタイム warm`) | 1,912.6 ms | 約 1,250〜1,400 ms | **1,190.6 ms** (`0.622×`) | 超過達成（`PB46`） |
+| `deflate` strip（Mach-O、Apple `ld`） | 184,344 B (180.0 KiB) | 約 132 KiB | **134,856 B (131.7 KiB)** (`0.732×`, `writable_data=0`) | 達成（`PB46`・`PM22`） |
+| `regex` strip（Mach-O、Apple `ld`） | 217,864 B (212.8 KiB) | 約 165 KiB | **168,376 B (164.4 KiB)** (`0.773×`, `writable_data=0`) | 達成（`PB46`・`PM22`） |
+| `dijkstra` strip（Mach-O、Apple `ld`） | 134,744 B (131.6 KiB) | 約 116 KiB | **118,312 B (115.5 KiB)** (`0.878×`, `writable_data=0`) | 達成（`PM22`） |
+| `examples/hello` `-O3`（macOS VSIX 同梱構成） | 51,368 B | 35,000 B 以下（案 C） | **34,704 B** (`__DATA filesize=0`) | 達成（`GA16` 案 C） |
+| `deflate` ピーク RSS（圧縮 / 展開） | 4.13 / 3.31 MiB | 約 3.31 MiB | **3.30 / 3.09 MiB** (`0.799×` / `0.934×`) | 達成（`PM23`） |
+| `regex` ピーク RSS（DFA / Captures） | 4.66 / 4.86 MiB | 約 3.83 MiB | **3.59 / 3.78 MiB** (`0.772×` / `0.778×`) | 超過達成（`PM23`） |
+| `regex_dfa` / `regex_captures`（独立 3 試行） | 3.132 / 0.569 ms | 約 2.87〜2.93 / 0.52〜0.53 ms | **2.959 / 0.513 ms**（幾何平均 `0.817 ms [0.814〜0.822]`） | 達成（`PB46`） |
+| `Gpu.matmul_relaxed` 1024²（`Gpu.Auto`） | 81.92 ms（CPU 参照） | 約 7.6〜9.0 ms | **8.053 ms**（`backend: Vulkan`） | 達成（`PR49`） |
+| `hello-cold-store (4000)` `cache` 段（`PB51`） | 3,297.8 ms（高負荷下） | 0 項目と同程度 | **86.6 ms**（`N=0` 範囲 `[41.5..404.3] ms` 内） | 達成（`PB51`） |
+
+### `metrics.mjs report target/perf/PW01-after --baseline target/perf/PW00-after` 抜粋
+
+| 種目 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `algorithm/deflate` | default | native | O3 | `executable_bytes` | 191,336 | 141,176 | 0.738 | 0 | 改善 |
+| `algorithm/deflate` | default | native | O3 | `text_bytes` | 106,628 | 86,676 | 0.813 | 0 | 改善 |
+| `algorithm/deflate` | strip | native | O3 | `executable_bytes` | 184,344 | 134,856 | 0.732 | 0 | 改善 |
+| `algorithm/deflate-build (955)` | build-cold | native | O3 | `wall_time (ms)` | 1912.638 | 1190.588 | 0.622 | 288.983 | 改善 |
+| `algorithm/deflate-compress-default` | default | native | O3 | `peak_rss (bytes)` | 4,325,376 | 3,457,024 | 0.799 | 32,768 | 改善 |
+| `algorithm/deflate-decompress` | default | native | O3 | `peak_rss (bytes)` | 3,473,408 | 3,244,032 | 0.934 | 32,768 | 改善 |
+| `algorithm/dijkstra` | strip | native | O3 | `executable_bytes` | 134,744 | 118,312 | 0.878 | 0 | 改善 |
+| `algorithm/dijkstra-build (733)` | build-cold | native | O3 | `wall_time (ms)` | 681.943 | 715.142 | 1.049 | 231.532 | 差なし |
+| `algorithm/regex` | default | native | O3 | `executable_bytes` | 225,944 | 175,656 | 0.777 | 0 | 改善 |
+| `algorithm/regex` | default | native | O3 | `text_bytes` | 159,812 | 118,740 | 0.743 | 0 | 改善 |
+| `algorithm/regex` | strip | native | O3 | `executable_bytes` | 217,864 | 168,376 | 0.773 | 0 | 改善 |
+| `algorithm/regex-build (1684)` | build-cold | native | O3 | `wall_time (ms)` | 2732.377 | 1277.174 | 0.467 | 409.851 | 改善 |
+| `algorithm/regex-captures` | default | native | O3 | `peak_rss (bytes)` | 5,095,424 | 3,964,928 | 0.778 | 32,768 | 改善 |
+| `algorithm/regex-captures` | default | native | O3 | `wall_time (ms)` | 0.566 | 0.501 | 0.885 | 0.025 | 改善 |
+| `algorithm/regex-dfa` | default | native | O3 | `peak_rss (bytes)` | 4,882,432 | 3,768,320 | 0.772 | 507,904 | 改善 |
+| `algorithm/regex-dfa` | default | native | O3 | `wall_time (ms)` | 3.151 | 2.959 | 0.939 | 0.213 | 差なし |
+| `size/hello` | default | native | O0 | `executable_bytes` | 70,360 | 53,848 | 0.765 | 0 | 改善 |
+| `size/hello` | default / strip | native | O3 | `executable_bytes` | 34,776 / 33,944 | 34,776 / 33,944 | 1.000 | 0 | 差なし |
+| `size/io` | default | native | O3 | `executable_bytes` | 69,656 | 53,160 | 0.763 | 0 | 改善 |
+| `size/hello` | default | wasm32 | O3 / Oz | `wasm_bytes` | 8,146 / 6,651 | 8,146 / 6,651 | 1.000 | 0 | 差なし |
+| `build/synthetic (20)` | build-std-warm | native | O0 / O3 | `wall_time (ms)` | 305.729 / 694.593 | 302.202 / 594.358 | 0.988 / 0.856 | 166.9 / 230.8 | 差なし |
+| `build/synthetic (20)` | build-std-warm | wasm32 | O0 / O3 | `wall_time (ms)` | 229.190 / 564.630 | 195.315 / 492.992 | 0.852 / 0.873 | 71.8 / 124.0 | 差なし |
+
+- **Wave 2 向け新規系列（`target/perf/PW01-after`）**:
+  - `build-runtime-warm`（`synthetic (20)`、`PB47` before）: native `-O0` **314.034 ms**・`-O3` **287.173 ms**、wasm32 `-O0` **214.097 ms**・`-O3` **192.390 ms**。
+  - `run-rational.mjs`（`PR50` before、9 サンプル、`TSUZURI_CLANG=/usr/bin/clang`）: `rational_chain_6op [r64-lazy]` **0.501 ms**（`eager-euclid-gcd` 23.182 ms・`d64` 143.324 ms・`f64` 0.937 ms）、`rational_mixed_accum [r64-lazy]` **30.410 ms**（`eager-euclid-gcd` 36.799 ms・`f64` 0.998 ms）、`rational_format_parse [r64-lazy]` **152.262 ms**。
+  - `run-gpu-ops.mjs`（MoltenVK 1.4.2、9 サンプル、`std-summary-reduced` 検証済）: `512²` `cpu-reference` 9.156 / `linalg-matmul-parallel` 1.262 / `vulkan-warm` **1.449** / `vulkan-roundtrip` **1.481 ms**；`1024²` `linalg-matmul-parallel` 8.507 / `vulkan-warm` **9.136** / `vulkan-roundtrip` **8.447** / `auto` **8.053 ms (`[backend: Vulkan]`)**；`map2-1m` cpu 0.314 / vulkan 1.911 ms；`reduce-1m` cpu 1.775 / vulkan **1.434 ms**。
+
+### `PB46` 支配ユニットの記録（Wave 3 `PB49` / `PW03` 向け引き継ぎ）
+
+`PB46` 手順 9（stem=`clang` ラッパー計測、`-O3 --cpu generic --no-kg`）の実測を [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md) から引き継ぐ。
+
+| 対象 | 支配ユニット | before `.ll` / `.bc` (B) | after `.ll` / `.bc` (B) | before / after pre-link (ms) | before / after ThinLTO リンク (ms) | 支配ユニット単独 `-ftime-report` (before → after) |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `regex`（全 10 ユニット） | `u00005.ll` | 535,434 / 485,440 | 522,779 / **147,360** | 541.2 / **228.9** | 2,497.6 / **533.5** | `1.8687 s`（wall 2,078.9 ms, ISel 450.7 ms）→ **`0.4307 s`**（wall 573.0 ms, ISel 77.5 ms） |
+| `deflate`（全 10 ユニット） | `u00008.ll` | 457,896 / 410,864 | 435,779 / **148,656** | 727.7 / **266.7** | 1,015.8 / **481.2** | `1.5200 s`（wall 1,811.1 ms, ISel 421.0 ms）→ **`0.5194 s`**（wall 655.3 ms, ISel 77.6 ms） |
+
+- `PB46` 後も両ベンチの支配ユニット 1 個が ThinLTO リンク（481〜534 ms）と単独 `-O3 -c`（573〜655 ms）の大半を占めており、Wave 3 `PB49` の分割余地が残る。
+
+### 次の VSIX リリースノート向け引き継ぎ項目（`vsc/CHANGELOG.md` はリリース時に記載）
+
+1. **`PR49`（D6 互換性注記 3 点）**: (a) 明示的な `Gpu.WebGpu`・`Gpu.Vulkan` デバイスでカーネルのない厳密 `Gpu.matmul` はウォームビルドでも文書どおり理由を出してトラップする、(b) `Gpu.matmul_relaxed` はウォームビルドでも GPU で動き下位ビットが CPU 参照と変わりうる、(c) `Gpu.Auto` は大規模行列積を Vulkan へディスパッチする。
+2. **`GA17`（D2）**: 修正前に `xcode-select -s` や Command Line Tools / Xcode の更新を行った環境では、既存キャッシュを一度消去することを推奨。
+3. **`PB51`**: 4,096 項目を超える大規模キャッシュで 2 GiB 上限が実効化されるようになり、従来より多くの古い項目が自動回収される。
+4. **`GA16`（既定案 C）**: macOS 同梱ツールチェーン（VSIX）の Mach-O 最終リンクを同梱 LLD（`-fixup_chains`）へ切替え、`examples/hello -O3` が `51,368 → 34,704 B`（`__DATA` ファイルページ 0）へ縮小。

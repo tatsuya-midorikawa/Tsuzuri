@@ -6,9 +6,9 @@
 | 分類 | ビルド速度（ランタイムのオブジェクトのコンパイルの並行化。ランタイムキャッシュが空のビルドと、`--no-cache` のビルド） |
 | 優先度 | P1（出力を変えずに、ランタイムキャッシュが空の `-O3` ビルドを約 1.0〜1.4 s 短くできる見込み（推定）） |
 | 規模 | M（Phase 1 の並行化が主。Phase 2 のサイドカーのない native の単一モジュールの経路のコンパイルとリンクの分離は S で、D4 で判断する） |
-| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [PB01](_completed/PB01-prebuilt-runtime.md) |
+| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [PB01](_completed/PB01-prebuilt-runtime.md) |
 | 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
+| 関連 | [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
 | 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -213,7 +213,7 @@ VSIX の利用者でも、事前ビルドにない C ランタイムの組（`ru
 - **記録用のラッパーの行の混ざり**: `tests/prebuilt_runtime.mjs:44-61` のラッパーは、追記モードのファイルに `writeln!` で書く。`writeln!` は複数回の書き込みになりうるので、並行の起動で行が混ざり、`"numeric.ll"` を含む行の数え方が壊れる。1 行を 1 回の `write_all` で書く。
 - **相対パスの `TSUZURI_CLANG`**: `compile_runtime_object` は一時ディレクトリで Clang を起動し、`units::anchored` で絶対パスにする（PB07 の記録）。背景のスレッドでも同じ関数を通す。
 - **`TSUZURI_CLANG` に置くラッパーのファイル名**: 拡張子なし（Windows は `.exe`）で、名前を `clang` か `clang-<数字>` にする。それ以外の名前では、`is_llvm_clang_tool`（`src/driver.rs:2265-2291`）が偽になって自動 ThinLTO が、`is_standard_clang_tool`（`:2293-2315`）が偽になって `-O0` の自動の高速バックエンド（`:2341`）が、どちらも黙って無効になる。unit に分けるビルドも、高速バックエンドの経路も測れなくなる。`tests/prebuilt_runtime.mjs` のラッパー `clang-spy`（`:45`）も同じなので、このスイートの既存の節は `wasm_multivalue` の前の待ち合わせを通らない。
-- **キャッシュの保存の並行**: 同じプロセスで `store_entry` が並行に走る。仕事ごとに単位名が違うのでキー（と `.lock-<key>`）は重ならず、一時ディレクトリの名前は `TemporaryDirectory::new`（`src/driver.rs:9625`）が原子的な番号で分けるので衝突しない。掃除は待ち合わせの後に 1 回だけ行い（設計 Phase 1 の 7）、背景の仕事の中では `evict`・`evict_if_due` を呼ばない。保存の途中でプロセスが終わると `.lock-<key>` が残る（[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。並行化で保存の時間帯が重なると、Ctrl-C で残るロックの数は増えうる。GA18（Wave 1）の後は、10 分より古いロックを、同じキーの次の保存（`store_files`）が取り除いて 1 回やり直し、掃除も消すので、ロックが保存を妨げるのは最長 10 分程度である。背景の仕事でもこの処理は変えない。GA18 が `rejected` で閉じた場合は今のまま 30 日残るので、完了報告に書く。
+- **キャッシュの保存の並行**: 同じプロセスで `store_entry` が並行に走る。仕事ごとに単位名が違うのでキー（と `.lock-<key>`）は重ならず、一時ディレクトリの名前は `TemporaryDirectory::new`（`src/driver.rs:9625`）が原子的な番号で分けるので衝突しない。掃除は待ち合わせの後に 1 回だけ行い（設計 Phase 1 の 7）、背景の仕事の中では `evict`・`evict_if_due` を呼ばない。保存の途中でプロセスが終わると `.lock-<key>` が残る（[GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。並行化で保存の時間帯が重なると、Ctrl-C で残るロックの数は増えうる。GA18（Wave 1）の後は、10 分より古いロックを、同じキーの次の保存（`store_files`）が取り除いて 1 回やり直し、掃除も消すので、ロックが保存を妨げるのは最長 10 分程度である。背景の仕事でもこの処理は変えない。GA18 が `rejected` で閉じた場合は今のまま 30 日残るので、完了報告に書く。
 - **早期のリターン**: 背景の仕事が一時ディレクトリへ書いている間に、main スレッドがディレクトリを消さないこと。Windows では開いているファイルを消せない。`Drop` で待つガードで防ぐ。
 - **メッセージの順序**: `numeric`・`math` のメッセージは unit のメッセージより前に置く。順序が変わると、ビルドのキャッシュの項目（`src/driver.rs:7040`）と出力の stat のメモが変わる（S1）。
 - **メモリ**: `numeric.ll` の `-O3` の Clang と unit の Clang が同時に走る。ピークのメモリは測っていない（未計測）。CI の小さいランナーで確かめる（S4）。

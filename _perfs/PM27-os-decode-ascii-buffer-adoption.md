@@ -6,7 +6,7 @@
 | 分類 | メモリ（ピーク RSS） |
 | 優先度 | P3 |
 | 規模 | M |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM23](PM23-single-buffer-whole-file-read.md), [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM23](_completed/PM23-single-buffer-whole-file-read.md), [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM03](_completed/PM03-compact-strings.md), [PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |

@@ -7,9 +7,9 @@
 | 優先度 | P0（起票時の調査で効果が最も大きい施策。regex `-O3` ビルド −1.6〜−2.1 s、`__text` −37,312 B、`regex_dfa` −6%（高負荷下の実測モデル）） |
 | 規模 | S（memset と宛先への直接書き込みは S-M） |
 | 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PR13](PR13-zero-init-array-calloc-and-memset.md) |
-| 後続 | [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [A16](../../_features/_completed/A16-fixed-arrays.md), [PB33](PB33-on-demand-closure-adapters.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), [PB16](PB16-direct-ssa-immutable-locals.md)（承認の前例。D6）, [PM22](../PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（PM22 の Phase 2 の判定は、PB46 を入れた統合したブランチで deflate の `__TEXT` を測る） |
-| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [A16](../../_features/_completed/A16-fixed-arrays.md), [PB33](PB33-on-demand-closure-adapters.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), [PB16](PB16-direct-ssa-immutable-locals.md)（承認の前例。D6）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（PM22 の Phase 2 の判定は、PB46 を入れた統合したブランチで deflate の `__TEXT` を測る） |
+| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（言語の意味・トラップ・C ABI・`--coverage` の数は変わらない。既定の生成 IR と `-O0` の機械語が変わるので、`_perfs/README.md` の運用ルールと PB16 の前例に照らした判断を決定事項 D6 に記録する） |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- Wave 1 の子チケット（親は [PW01](../PW01-wave1-approval-free-p0-measures.md)）。実装は Wave の単位で進め、Wave 1 全体を 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にする。このチケットは 1 つの自己完結したコミットで載せ、最後に PW01 の締めくくりのコミットが続く。
+- Wave 1 の子チケット（親は [PW01](PW01-wave1-approval-free-p0-measures.md)）。実装は Wave の単位で進め、Wave 1 全体を 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にする。このチケットは 1 つの自己完結したコミットで載せ、最後に PW01 の締めくくりのコミットが続く。
 - このチケットは Wave 0 の親 PW00 に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にだけこのチケットを選ぶ。Wave 1 の子チケット（PB46・PM22・PR49・PM23・PB51・GA15〜GA19）のうち、PR49 とだけ `docs/architecture/03-frontend-and-types.md` を共有する（PB46 は `:595`、PR49 は `:94`）。両チケットが「主な影響ファイル」に挙げるので、`repo-kb train` は PB46 と PR49 を 1 つのレーンで順に進める。
 - 範囲: Phase 1 で `src/closures.rs` の条件 2 か所から `n > 512` を外し、すべての直接呼び出しを既存の A16 の経路（呼び出し箇所で既知の初期化関数を直接呼ぶループ）に通す。効果の約 95% はこれで得られる。Phase 2 で、定数の初期化子を `@llvm.memset` にし、新しい `let` 束縛では埋めたスロットをそのまま束縛の格納場所にする。
 - 最初に読む: `src/closures.rs:860-883`（`walk_relower`）と `:1272-1286`（`lower_expression`）、`src/llvm/emitter_expr.rs:4588-4612` と `:3741-3761`、`:2451-2489`（PR13 の `NewArray` の手本）。
@@ -230,8 +230,8 @@
 - **`-O0` の量**: Phase 1 では、4 KiB 以下の `load [N x T]` がラッパーから各呼び出し箇所へ移る。`-O0` の SelectionDAG は要素ごとの load/store に分けるので、呼び出し箇所が多いと `-O0` のコードが増えうる。Phase 2 の直接書き込みで新しい `let` からは消える。`-O0` の値は必ず測る（S4）。
 - **確保の数のテスト**: 捕捉の多い初期化子でクロージャの環境を確保していた場合は、直接呼び出しでその確保がなくなる。`Alloc.since` や `--allocator counting` の期待値が変わったら、意味の変化ではなく確保の減少であることを IR で確かめてから直す。
 - **計測のラッパー**: `TSUZURI_CLANG` に計測用のラッパーを差し込むときは、ファイル名の stem を `clang`（または `clang-NN`）にする。ほかの名前では自動 ThinLTO が黙って無効になり、全体が単一モジュールでコンパイルされる（`src/driver.rs:2265-2290`）。ラッパーのパスと中身はツールの識別としてキャッシュの鍵に入る（`src/cache.rs:352-391`）ので、ランタイムと std のキャッシュはラッパーを通したビルドで温めてから測る。
-- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロックが残り、そのキーが保存されなくなる（[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)。同じ Wave 1 で直す）。GA18 が入るまでは、中断したら計測用の `TSUZURI_CACHE_DIR` を作り直す。
-- **サイズの構成**: サイズは Apple ld の構成で測る。VSIX の同梱ツールチェーン（zig の Mach-O リンカー）は `__DATA` を 1 ページ多く持つ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`__TEXT` の減少は同梱ツールチェーンでも現れる見込みだが、起票時は測っていない。
+- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロックが残り、そのキーが保存されなくなる（[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)。同じ Wave 1 で直す）。GA18 が入るまでは、中断したら計測用の `TSUZURI_CACHE_DIR` を作り直す。
+- **サイズの構成**: サイズは Apple ld の構成で測る。VSIX の同梱ツールチェーン（zig の Mach-O リンカー）は `__DATA` を 1 ページ多く持つ（[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`__TEXT` の減少は同梱ツールチェーンでも現れる見込みだが、起票時は測っていない。
 
 ## 対象外
 
@@ -239,7 +239,7 @@
 - 関数値として使う `FixedArray.init`（型ごとのラッパーのまま）。
 - ヒープの配列（`new [T](n, f)`、`Array.zero_create`。PR13 で対応済み）と、`const` の初期化（コンパイル時の評価、`src/const_machine.rs`）。
 - 支配的なコード生成ユニットの分割（PB49。PB46 の後に再計測して判断する）。
-- `inflate` の速度（別の要因。`inflate_table_loop` の分岐）と、同梱ツールチェーンの `__DATA` のページ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。
+- `inflate` の速度（別の要因。`inflate_table_loop` の分岐）と、同梱ツールチェーンの `__DATA` のページ（[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。
 
 ## 決定事項
 

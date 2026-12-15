@@ -7,8 +7,8 @@
 | 優先度 | P1（主要ホストの macOS で、正しい入力の読み書きが毎回失敗する。`File.write_all`・`File.writes` は `O_TRUNC` でファイルを切り詰めてから失敗するので、既存の内容を失う。1 GiB 以下に分けて `File.read_into`・`File.write_slice` を使う回避策があり、メモリ安全性の問題ではない） |
 | 規模 | S（`src/runtime/os.c` に定数を 1 つ足し、3 か所の要求に上限を付ける。`tests/os_runtime.c` の段 1 つと、任意実行の `tests/os.mjs` の段 1 つ。文書は章の原稿の 2 文と、`README.md` の検証コマンドの 1 行の注記。生成 IR は変わらない） |
 | 依存 | [E08](E08-os-api.md), [E27](E27-file-buffer-io-and-standard-streams.md) |
-| 後続 | [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
-| 関連 | [E22](E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
+| 後続 | [PM23](../../_perfs/_completed/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
+| 関連 | [E22](E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../../_perfs/_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
 | 親 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
@@ -34,8 +34,8 @@
   - 着手時に `node scripts/repo-kb.mjs train` のレーンで確かめ直す。
 - 分担は次のとおり。
   - このチケット: 3 つのループ（`tz_os_read_file` の既存のループ、`tz_os_write_file`、`tz_os_write_fd_all`）の要求の上限と、定数 `TZ_OS_IO_CHUNK`。ハーネスの上限の模擬と段 `chunks`。`tests/os.mjs` の任意実行の大きなファイルの段と、その変数の `README.md` の注記。
-  - [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1）: 通常のファイルの新しい読み込みの経路（`tz_os_read_regular`）。要求はこのチケットの `TZ_OS_IO_CHUNK` までにし、独自の定数を足さない。2 GiB＋1 B の検査は、このチケットの任意実行の段で行う。
-  - [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1）: ファイルの表の mutex・cond の初期化と、`tests/os_runtime.c` の多スレッドの段。読み書きのループには触れない。その段は、このチケットの `TZ_OS_IO_CHUNK`（ハーネスでは 7）の下で走る。
+  - [PM23](../../_perfs/_completed/PM23-single-buffer-whole-file-read.md)（Wave 1）: 通常のファイルの新しい読み込みの経路（`tz_os_read_regular`）。要求はこのチケットの `TZ_OS_IO_CHUNK` までにし、独自の定数を足さない。2 GiB＋1 B の検査は、このチケットの任意実行の段で行う。
+  - [PM22](../../_perfs/_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1）: ファイルの表の mutex・cond の初期化と、`tests/os_runtime.c` の多スレッドの段。読み書きのループには触れない。その段は、このチケットの `TZ_OS_IO_CHUNK`（ハーネスでは 7）の下で走る。
 
 ### 再現【実測】
 

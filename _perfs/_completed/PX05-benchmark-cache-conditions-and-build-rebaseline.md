@@ -7,8 +7,8 @@
 | 優先度 | P0（Wave 1 以降の施策の効果は、このチケットで是正するハーネスと条件で測る） |
 | 規模 | M（Phase 1 はアルゴリズムベンチのハーネス、Phase 2 は `run-build.mjs` の系列。どちらもコンパイラは変えない） |
 | 依存 | [PX01](PX01-metrics.md), [PX03](PX03-build-benchmarks.md), ([GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)) |
-| 後続 | [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PB01](PB01-prebuilt-runtime.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB51](../PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（空に近いキャッシュでは見えない `evict` の走査）, [GA17](../../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（基準のキャッシュを写すときの注意） |
+| 後続 | [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PB01](PB01-prebuilt-runtime.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（空に近いキャッシュでは見えない `evict` の走査）, [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（基準のキャッシュを写すときの注意） |
 | 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで基準のキャッシュの作り方と GA14 との順序を改めた。HEAD `c4c1db8e`） |
@@ -350,9 +350,9 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 - **`--no-cache` は既定とは別の経路である。** `numeric.ll` を IR に埋め込み、C ランタイムをキャッシュなしでコンパイルし、std を毎回解析する。この経路の速さは、既定の経路の速さを表さない。
 - **Go の `-O0` の `-gcflags=all=-N -l` は std にも掛かる。** 基準の `GOCACHE` を `-O3` と共用すると、`-O0` の計測で std をコンパイルし直す。
 - **環境を揃える。** プライムと計測で `TSUZURI_CLANG` などの環境を同じにする。`tools/` の記録は clang の識別に使われる。
-  - 計測の間に Xcode や Command Line Tools を更新しない。xcrun のシム `/usr/bin/clang` の `tools/` の記録は、選ばれた Clang が変わっても再利用される（[GA17](../../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
+  - 計測の間に Xcode や Command Line Tools を更新しない。xcrun のシム `/usr/bin/clang` の `tools/` の記録は、選ばれた Clang が変わっても再利用される（[GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)）。
   - `TSUZURI_CLANG` を上書きするときは、ファイル名の stem が `clang` か `clang-<数字>` でないと自動 ThinLTO が黙って無効になる（`src/driver.rs:2265-2290`）。
-- **基準のキャッシュは計測のたびに新しく作り、ロックを写さない。** 中断した保存が `runtime/` に残した `.lock-<key>` を写すと、そのキーは保存されない。計測ビルドがランタイムをコンパイルしても `runtime/` の項目は増えない（[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。`copyStdCache` は、ロックがあれば失敗する。
+- **基準のキャッシュは計測のたびに新しく作り、ロックを写さない。** 中断した保存が `runtime/` に残した `.lock-<key>` を写すと、そのキーは保存されない。計測ビルドがランタイムをコンパイルしても `runtime/` の項目は増えない（[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)）。`copyStdCache` は、ロックがあれば失敗する。
 - **`after` の例外は実行全体を止める。** `run-build.mjs` は記録を最後にまとめて書くので（`:162`・`:493`）、条件の検査の失敗で手順 5 の全体の実行が失われる。手順 4 の quick でない `build-std-warm` の実行で先に確かめる。
 - **段の列の `cache` は、キャッシュの費用のすべてではない。** 入力のメモの書き込みとランタイムのオブジェクトの読み出しは `other` に入る。空に近いキャッシュでは `evict` の走査も現れない（PB51）。
 - **負荷を記録する。** `node scripts/slot.mjs` は同時に走る重い処理の数を抑えるだけで、排他にはならない（既定のスロット数はコア数の 1/3）。公開値は、他のセッションの重い処理が止まっている時間に測り、前後の `uptime` を記録する。負荷平均が高い（目安 2 以上）ときの値は公開しない。
@@ -365,7 +365,7 @@ Tsuzuri のビルド時間を、他言語と同じ条件（標準ライブラリ
 - コンパイラの変更。ランタイムのオブジェクトのコンパイルをユニットと並行にすること（PB47）、`numeric.ll` の切り出し（PB48）、`FixedArray.init` の直接下降（PB46）。
 - 既定の経路のビルドを速くすること。std・ランタイム warm の hello `-O3` の `cache` 段は、起票時の 3 標本で 45〜140 ms、検証時の 9 標本で中央値 45〜58 ms だった（どちらも高負荷下。`--no-cache` では 0 ms）。
   - 検証で、その大半は空に近いキャッシュでの照会と保存の固定費（ファイル操作 約 220 回、fsync なし）と分かった。
-  - 項目数に比例する `evict` の走査と、`TSUZURI_CACHE_DIR=""` での鍵の計算は、[PB51](../PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1）が直す。
+  - 項目数に比例する `evict` の走査と、`TSUZURI_CACHE_DIR=""` での鍵の計算は、[PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（Wave 1）が直す。
   - 空に近いキャッシュでの固定費の削減は、どのチケットも扱わない（PB51 の対象外）。
 - 速度・RSS・SLOC の列の測り直し（regex の速度の 3 試行は PX06）。
 - 記録の規約、ベンチの構成と VSIX の構成の差の記述、台帳の最新実測サマリー（PX06）。

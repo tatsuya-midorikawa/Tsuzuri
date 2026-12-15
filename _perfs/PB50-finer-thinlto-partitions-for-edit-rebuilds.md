@@ -8,7 +8,7 @@
 | 規模 | L（Phase 1 の同じ仕事の比較ベンチマークと内訳は M、Phase 2 の分割の規則の変更は L） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)), ([PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PB07](_completed/PB07-incremental-codegen.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB17](_completed/PB17-pre-analysis-build-cache-short-circuit.md), [PB38](_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
+| 関連 | [PB07](_completed/PB07-incremental-codegen.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB17](_completed/PB17-pre-analysis-build-cache-short-circuit.md), [PB38](_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -217,8 +217,8 @@ unit のキーは「Clang の識別・引数・環境・PGO のプロファイ�
 - **同梱ツールチェーン**: VSIX の既定の `-O3` は単一モジュールなので、本チケットの効果は出ない（明示の `--lto thin` だけに効く）。同梱ツールチェーンで自動 ThinLTO を有効にするかは、本チケットでは変えない（D5）。
 - **閉世界の情報**: PR53 の脱仮想化の後は、実装型の集合が変わったときだけでなく、`dyn` の実装の本体を 1 つ直しただけでも、連番を持つ名前の付け直し（`src/llvm_split.rs:10-13`）が実装・adapter・dispatch 関数に及び、dispatch 関数を呼ぶすべての unit の本文が変わる（PR53 の設計 5・S5）。編集後の再ビルドの計測では PR53 の有無を記録する。
 - **キャッシュの正しさと頑健さ**: unit が増えるほど、次の問題の影響を受けるキーが増える。
-  - [GA17](../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Wave 1。macOS の xcrun のシム `/usr/bin/clang` の識別のメモが、選ばれた Clang の変化を見ない）: 直らないまま（`rejected` で閉じたなど）macOS の system clang で測る場合は、計測の間に Xcode・Command Line Tools を切り替えず、更新しない。
-  - [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1。中断した保存が残すロック）: GA18 の後も、10 分より新しいロックは残る。計測を中断したら、計測用のキャッシュを作り直す。
+  - [GA17](../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Wave 1。macOS の xcrun のシム `/usr/bin/clang` の識別のメモが、選ばれた Clang の変化を見ない）: 直らないまま（`rejected` で閉じたなど）macOS の system clang で測る場合は、計測の間に Xcode・Command Line Tools を切り替えず、更新しない。
+  - [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1。中断した保存が残すロック）: GA18 の後も、10 分より新しいロックは残る。計測を中断したら、計測用のキャッシュを作り直す。
   - 両者の状況を完了報告に書く。
 - **IR の大きさは時間の代わりにならない**: deflate の 54,352 B の unit の前段が、457,896 B の unit より長かった（0.61 s 対 0.46 s）。規則の閾値は時間の実測で決める。
 

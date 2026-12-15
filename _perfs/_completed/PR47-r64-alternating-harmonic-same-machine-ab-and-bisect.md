@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [D16](../../_features/_completed/D16-rational-primitives.md) |
 | 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
+| 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
 | 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に題名と前提を改めた（D5）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -211,7 +211,7 @@ export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
 - `run-rational.mjs` は埋め込みの経路（`--emit object --no-cache`）を測る。修正がランタイムキャッシュやオブジェクトの選択に関わる場合は、実行ファイルの構成でも確かめる（設計 2）。
 - `numeric.c` を直す修正になった場合:
   - `numeric.ll` は生成物で、`src/runtime/generate.py` で作り直す（手で直さない）。`numeric.c` は D16 以降変わっていないので、原因である可能性は低い。
-  - 手順: [GA19](../../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）はこのチケットの時点ではマージされていないので、GA19 の起票時の調査で確かめた手順を使う。コミットされた `numeric.ll` の ident と同じ clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`）で、`generate.py:77` の正規化（`re.sub(r",\s*\n", "\n", text)`）だけを `,[ \t]*\n` に直した作業用の複製（`target/scratch/PR47/`）から作り直し、`generate.py` 自体は変えない。GA19 の調査では、こうすると変えていない部分の差分は ident の 1 行だけになる。GA19 がすでにマージされていれば、その手順（固定した clang の版と `--check`）を使う。
+  - 手順: [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）はこのチケットの時点ではマージされていないので、GA19 の起票時の調査で確かめた手順を使う。コミットされた `numeric.ll` の ident と同じ clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`）で、`generate.py:77` の正規化（`re.sub(r",\s*\n", "\n", text)`）だけを `,[ \t]*\n` に直した作業用の複製（`target/scratch/PR47/`）から作り直し、`generate.py` 自体は変えない。GA19 の調査では、こうすると変えていない部分の差分は ident の 1 行だけになる。GA19 がすでにマージされていれば、その手順（固定した clang の版と `--check`）を使う。
   - Apple clang 21 で作り直すと約 52,000 行が変わるので使わない。変えていない関数の本体が変わったら止める（PR04 の規律）。
   - `!N`・`#N` の最大値（起票時は 526・28）が変わったら、`math.ll` の `!N`・`#N` を同じ量だけずらす。`generate_math.py:46-50` が `math.ll` の番号を `numeric.ll` の最大値の次から振るので、ずらさないと、書式と `Math` を両方使うプログラムのモジュールで番号が重なる（`error: Metadata id is already used`）。GA19 のマージの前は `generate_math.py` を使わない（clang の版が合わないと `math.ll` の全体が変わる。GA19 の「現状」）。D15〜D17 の前例のとおり番号だけをずらし、`!N`・`#N` を伏せた `math.ll` の差分が 0 行であることと、`numeric.ll`＋`math.ll` を LLVM 21・22 の `llvm-as` が受理することを確かめる（PM25 の D4 の最後の項と実装手順 2）。変えていない関数の本体が変わる場合は止める。
   - 作り直した場合は、手順と結果を GA19（Wave 1）と、同じ `numeric.ll` を基準に作り直す PM25・PR50（Wave 2）に伝える。

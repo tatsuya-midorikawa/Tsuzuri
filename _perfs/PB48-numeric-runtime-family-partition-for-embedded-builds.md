@@ -8,7 +8,7 @@
 | 規模 | M（Phase 1 の族の表と計測は S） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB01](_completed/PB01-prebuilt-runtime.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) |
+| 関連 | [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -246,7 +246,7 @@ PB47 の後は、ランタイムオブジェクトの経路の `numeric` のコ�
 - **`--backend fast` の wasm32**: 128 bit の結果の返し方は、リンクする `numeric` のオブジェクトから決まる（`src/driver.rs:5596`・`:5674`）。
 - **PB47 の後の効果**: ランタイムオブジェクトの経路では、`numeric` のコンパイルが unit と並行に走るので、壁時計時間の短縮は `numeric` が critical path を決めている場合に限られる。CPU 時間の短縮は残る。
 - **計測用のラッパーのファイル名**: Clang に渡る IR を複写したり時刻を記録したりするために `TSUZURI_CLANG` に置くラッパーは、ファイル名の stem を `clang` か `clang-<数字>` にする。それ以外の名前では自動 ThinLTO が黙って無効になり（`src/driver.rs:2265-2290`）、`run` の経路を測り違える。
-- **生成物の手編集**: 本チケットは `numeric.c`・`generate.py`・`numeric.ll` を変えない。再生成が要る変更は別のチケットにし、[GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）の手順（clang 22.1.8 の固定、出力の正規化、`--check`）で作り直す。GA19 が見送られた場合だけ、PM25 の D4 と PR50 の手順（clang 22.1.8 と `generate.py:77` の正規化だけを直した作業用の複製から作り直し、`generate.py` は変えない）に従う。族の表はコミット済みのテキストからビルド時に作るので、再生成でテキストが変わっても表は作り直される（単体テストで確かめる）。
+- **生成物の手編集**: 本チケットは `numeric.c`・`generate.py`・`numeric.ll` を変えない。再生成が要る変更は別のチケットにし、[GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）の手順（clang 22.1.8 の固定、出力の正規化、`--check`）で作り直す。GA19 が見送られた場合だけ、PM25 の D4 と PR50 の手順（clang 22.1.8 と `generate.py:77` の正規化だけを直した作業用の複製から作り直し、`generate.py` は変えない）に従う。族の表はコミット済みのテキストからビルド時に作るので、再生成でテキストが変わっても表は作り直される（単体テストで確かめる）。
 - **Phase 1 のコード**: テストからしか使わない関数を `#[cfg(test)]` の外に置くと、lib の対象で `dead_code` になり、`cargo clippy --workspace --lib --bins -- -D warnings` が失敗する（D7）。
 
 ## 対象外

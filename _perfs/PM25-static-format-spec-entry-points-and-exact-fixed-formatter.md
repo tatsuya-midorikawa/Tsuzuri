@@ -6,9 +6,9 @@
 | 分類 | 成果物サイズ（数値の書式） |
 | 優先度 | P1（Wave 2 でサイズの効果が最も大きく、出力はバイト単位で変わらない。D07 の承認が要る） |
 | 規模 | M（Phase 1 は S。Phase 2 の厳密な u128 の経路、差分テスト、PM13 の表への登録を含めて M） |
-| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR04](_completed/PR04-number-formatting.md), [D07](../_features/_completed/D07-string-interpolation.md) |
+| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PR04](_completed/PR04-number-formatting.md), [D07](../_features/_completed/D07-string-interpolation.md) |
 | 後続 | [PR50](PR50-rational-exact-overflow-fast-path.md)（弱い依存。同じレーンで PM25 の後に入る）, [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [GA19](../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`generate.py`・`generate_math.py` に clang 22.1.8 の固定、出力の正規化、`--check` を足す。D4 はその手順で作り直す）, [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)（`numeric.ll` の入口を 6 つの族（soft-format・soft-arith・bid32・bid64・fix・rat）に決定的に分ける。PM25 が足す入口は名前の規則で soft-format に入る。固定小数・指数の入口を別の族にするかは PB48 の Phase 1 の計測で決める）, [PR50](PR50-rational-exact-overflow-fast-path.md)（同じレーンで PM25 の後に `numeric.c` を変え、`numeric.ll`・`math.ll` を作り直す。弱い依存で PM25 の後に並ぶ）, [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)（tzroutine のスタック解析。Phase 2 の D5）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（CRC 表の遅延生成。Phase 2 と組み合わせたときだけ deflate のページ数が変わる） |
+| 関連 | [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`generate.py`・`generate_math.py` に clang 22.1.8 の固定、出力の正規化、`--check` を足す。D4 はその手順で作り直す）, [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)（`numeric.ll` の入口を 6 つの族（soft-format・soft-arith・bid32・bid64・fix・rat）に決定的に分ける。PM25 が足す入口は名前の規則で soft-format に入る。固定小数・指数の入口を別の族にするかは PB48 の Phase 1 の計測で決める）, [PR50](PR50-rational-exact-overflow-fast-path.md)（同じレーンで PM25 の後に `numeric.c` を変え、`numeric.ll`・`math.ll` を作り直す。弱い依存で PM25 の後に並ぶ）, [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md)（tzroutine のスタック解析。Phase 2 の D5）, [PM22](_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（CRC 表の遅延生成。Phase 2 と組み合わせたときだけ deflate のページ数が変わる） |
 | 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -91,7 +91,7 @@ macOS `arm64` の Mach-O は 16 KiB（16,384 B）のページ単位で大きさ�
   - deflate は 6 ページのままである。PM22 の任意の第 2 段（CRC 表 8,192 B の遅延生成）と組み合わせたときだけ、5 ページ（−16,384 B）になる。
   - dijkstra は変わらない。
 - 対象のない構成と未計測の構成:
-  - 同梱ツールチェーン（VSIX。zig のリンカー）でも `__TEXT` は同じく減るはずだが、未計測である（[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページとは独立）。
+  - 同梱ツールチェーン（VSIX。zig のリンカー）でも `__TEXT` は同じく減るはずだが、未計測である（[GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページとは独立）。
   - ELF・PE は未計測。
   - WASM はページの量子化がなく、`CODE` と `DATA` がそのまま減るはずである（未計測）。algorithm の 3 本は既定の wasm32 でビルドできない（`error[E2000]`。File・Env・Time を使う）ので、`benchmarks/metrics.mjs size` は WASM の行を飛ばす。WASM の値は `{x:.6f}` だけを使う小さなライブラリ（`export def value :: f64 -> i64` と `fn value x = ($"{x:.6f}").length`）を `--target wasm32 -O3` でビルドして測る。`target/release/tsuzuri`（`2026.12.14+stable.1`）では 43,942 B（`CODE` 33,677 B、`DATA` 10,090 B）、import は 0 個だった【実測、起票後のレビュー時】。
 - 時間とメモリ:
