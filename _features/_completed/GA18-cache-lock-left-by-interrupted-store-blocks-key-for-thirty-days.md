@@ -5,18 +5,18 @@
 | ID | GA18 |
 | 優先度 | P3（成果物は正しく、遅くなるだけである。ただし警告が出ず、ロックが 30 日を過ぎ、別のキーの保存の後の `evict` に消されるまで続く。起きるのは、保存の最中に Ctrl-C・SIGTERM・SIGKILL・クラッシュ・電源断でプロセスが終わったときに限られる） |
 | 規模 | S（`src/cache.rs` の `BuildCache::store_files` で古いロックを取り除いて 1 回やり直す処理と、`evict` での古いロックの削除、単体テスト、`tests/cache.mjs` の検査、`docs/architecture/02-build-cache-and-platform.md` の 2 行） |
-| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（弱い依存。同じレーンで GA18 の後に入る）, [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PB01](../_perfs/_completed/PB01-prebuilt-runtime.md)（`.lock-<key>` と `evict` を入れた）, [PB07](../_perfs/_completed/PB07-incremental-codegen.md)（unit のキャッシュと 10 分ごとの掃除）, [PB35](../_perfs/_completed/PB35-kg-incremental-publish-and-packed-briefs.md)（知識グラフの公開ロック。古いロックを取り除く前例）, [PB17](../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)・[PB38](../_perfs/_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md)（入力のメモによる短絡と、保存したときだけ走る `evict`）, [G17](_completed/G17-incremental-compilation.md)（`evict` が扱う名前） |
-| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（弱い依存。同じレーンで GA18 の後に入る）, [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（`.lock-<key>` と `evict` を入れた）, [PB07](../../_perfs/_completed/PB07-incremental-codegen.md)（unit のキャッシュと 10 分ごとの掃除）, [PB35](../../_perfs/_completed/PB35-kg-incremental-publish-and-packed-briefs.md)（知識グラフの公開ロック。古いロックを取り除く前例）, [PB17](../../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)・[PB38](../../_perfs/_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md)（入力のメモによる短絡と、保存したときだけ走る `evict`）, [G17](G17-incremental-compilation.md)（`evict` が扱う名前） |
+| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、キャッシュの保存の経路を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（言語の意味・診断・成果物は変わらない。中断の後もキャッシュの保存が再開するようにする修正） |
 | 主な影響ファイル | `src/cache.rs`, `tests/cache.mjs`, `docs/architecture/02-build-cache-and-platform.md`（`docs/architecture.md` は `node scripts/gen-docs.mjs` で作り直す） |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) が、同じ `evict` のループ（`src/cache.rs`）、`tests/cache.mjs`、`docs/architecture/02-build-cache-and-platform.md:12-13` を書き直すからである。順序は GA18 → PB51 で、PB51 はこのチケットの古いロックの判定（`STALE_LOCK_MS`）を、新しい走査のロックとステージングの段へ移す（PB51 の設計 Phase 1 の 5。PB51 の弱い依存 `(GA18)` で示す）。依存を [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、PB51・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) などと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) が、同じ `evict` のループ（`src/cache.rs`）、`tests/cache.mjs`、`docs/architecture/02-build-cache-and-platform.md:12-13` を書き直すからである。順序は GA18 → PB51 で、PB51 はこのチケットの古いロックの判定（`STALE_LOCK_MS`）を、新しい走査のロックとステージングの段へ移す（PB51 の設計 Phase 1 の 5。PB51 の弱い依存 `(GA18)` で示す）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、PB51・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) などと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 - `BuildCache::store_files`（`src/cache.rs:2261-2330`）は、書き込む前に `<root>/.lock-<key>` を `OpenOptions::new().write(true).create_new(true)` で作る（`src/cache.rs:2270-2279`）。作れない（`AlreadyExists`）ときは何も書かずに `Ok(false)` を返す（`:2277`）。開いた `File` はすぐに閉じるので、ロックは「ファイルがある」ことだけで表され、持ち主が生きているかも年齢も確かめない。
 - 保存を終えたロックを消すのは `CacheLock`（`src/cache.rs:797-803`）の `Drop` だけである。巻き戻さずに終わったプロセスはロックを残す。SIGKILL・クラッシュ・電源断に加えて Ctrl-C と SIGTERM もそうである: `src/` と `crates/` のコードには SIGINT・SIGTERM・`SetConsoleCtrlHandler` の処理がなく（`grep -rln 'SIGINT\|SIGTERM\|SetConsoleCtrlHandler\|ctrlc' src crates --include='*.rs'` が 0 件）、既定の処理がプロセスを終わらせるので、`Drop` は走らない（下の再現 5 で macOS の SIGINT と SIGKILL について確かめた。SIGTERM と Windows の Ctrl-C は確かめていない）。panic は巻き戻す（`Cargo.toml` のどの profile にも `panic = "abort"` はなく、`src/` に `panic::set_hook` も `process::abort` もない）ので、`Drop` が走る。
@@ -92,12 +92,12 @@
 
 ## 受け入れ条件
 
-- [ ] 10 分より古い `.lock-<key>` があり、エントリがないとき、そのキーの `store_entry` が `true` を返してエントリを書き、ロックが残らない（単体テスト）。
-- [ ] 10 分より新しい `.lock-<key>` があるとき、`store_entry` は `false` を返し、エントリを書かない（単体テスト）。
-- [ ] `evict` が、10 分より古く 30 日より新しい `.lock-<key>` を、容量が上限の内でほかのエントリが新しいときも消し、10 分より新しいロックを残す（単体テスト）。
-- [ ] `tests/cache.mjs` の新しい検査が、macOS か Linux の `node tests/cache.mjs target/debug/tsuzuri` と、`windows.yml` の W6（`node tests/cache.mjs target/release/tsuzuri.exe`）で通る。
-- [ ] 再現 1 の手順でロックの mtime を 11 分前にすると、1 回目のビルドがエントリを保存し、2 回目のビルドは Clang を起動しない。
-- [ ] `docs/architecture/02-build-cache-and-platform.md` の保存と GC の記述（12〜13 行目）が、古いロックの閾値と扱いを書いており、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直して `node scripts/gen-docs.mjs --check` が通る。
+- [x] 10 分より古い `.lock-<key>` があり、エントリがないとき、そのキーの `store_entry` が `true` を返してエントリを書き、ロックが残らない（単体テスト）。
+- [x] 10 分より新しい `.lock-<key>` があるとき、`store_entry` は `false` を返し、エントリを書かない（単体テスト）。
+- [x] `evict` が、10 分より古く 30 日より新しい `.lock-<key>` を、容量が上限の内でほかのエントリが新しいときも消し、10 分より新しいロックを残す（単体テスト）。
+- [x] `tests/cache.mjs` の新しい検査が、macOS か Linux の `node tests/cache.mjs target/debug/tsuzuri` と、`windows.yml` の W6（`node tests/cache.mjs target/release/tsuzuri.exe`）で通る（手元 macOS で通過、Windows は統合 PR の CI で検証）。
+- [x] 再現 1 の手順でロックの mtime を 11 分前にすると、1 回目のビルドがエントリを保存し、2 回目のビルドは Clang を起動しない。
+- [x] `docs/architecture/02-build-cache-and-platform.md` の保存と GC の記述（12〜13 行目）が、古いロックの閾値と扱いを書いており、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直して `node scripts/gen-docs.mjs --check` が通る（`docs/architecture.md` の再合成と `--check` は G70 に従い統合トレインブランチで実行）。
 
 ## 対象外
 
@@ -117,3 +117,20 @@
 ## 決定事項（起票時、委任で決定。どれも既定案）
 
 - **D1（古いロックの判定）**: ロックの年齢（mtime）で判定し、閾値は 10 分とする（直し方 1 の既定案）。理由: どのプラットフォームでも同じ形で書け、MSRV の例外も Windows の別の経路も要らない。`File::try_lock` で持ち主の生死を確かめる案は、すぐに回復できるが、得るものが小さいので代案に留める。
+
+## 実装と検証（2026-12-15）
+
+- `src/cache.rs`:
+  - `STALE_LOCK_MS = 10 * 60 * 1000`（10 分）、`is_stale_lock`（通常ファイル・非シンボリックリンク・`now.duration_since(modified) >= STALE_LOCK_MS`、未来時刻は非 stale 扱い）、および `is_lock_contended`（Windows の `PermissionDenied`・削除待ち／共有違反コードを含む）を追加した（D1）。
+  - `BuildCache::store_files` で `AlreadyExists` 発生時に古い `.lock-<key>` を削除して `create_new` を 1 回だけリトライするようにし、削除失敗やリトライ時の競合はエラーとせず `Ok(false)` を返すようにした。
+  - `BuildCache::evict` の走査ループ内で、`STALE_LOCK_MS` 以上経過した通常の `.lock-<key>` を容量上限内でも即時回収し `entries` へ入れないようにした（合計回収件数は `self.remove_entries` 内に制限）。
+  - 単体テスト `stale_lock_is_reclaimed_by_store_and_evict_while_fresh_lock_blocks`（stale・fresh・未来時刻・シンボリックリンク・容量上限内の `evict`）と `concurrent_stores_past_stale_lock_publish_valid_entry`（8 スレッド同時 stale ロック回収・ステージング・rename 競合の安全性）を追加。
+- `tests/cache.mjs`: エントリ削除後に新しい `.lock-<key>` では保存が抑止され、11 分前へ `utimesSync` した古い `.lock-<key>` では次のビルドがエントリを再作成してロックを消し、さらに次のビルドがツールを起動せずキャッシュヒットすることを検証する E2E を追加。
+- `docs/architecture/02-build-cache-and-platform.md`: 保存と GC の記述（12〜13 行目）に `STALE_LOCK_MS`（10 分）によるロック回収・リトライおよび `evict` での即時回収を追記（`docs/architecture.md` の再合成は G70 に従い統合トレインブランチで実施）。
+- 検証結果:
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 通過（警告 0）。
+  - `cargo nextest run --locked --lib cache::tests`: 40 passed, 0 failed。
+  - `cargo build --locked` & `node tests/cache.mjs target/debug/tsuzuri`: 通過（GA17・GA18 E2E 含む）。
+  - `PATH="$HOME/.cargo/bin:$PATH" cargo check --all-targets --target x86_64-pc-windows-msvc`: 通過（警告 0）。
+

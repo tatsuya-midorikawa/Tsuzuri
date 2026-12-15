@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -427,6 +427,42 @@ int main(int argc, char **argv) {
         assert.ok(runtimeEntries().length > rtAfterDevB, "GA17: replaced clang under devA must produce a new runtime cache entry");
       }
     }
+  }
+
+  // GA18: a `.lock-<key>` left by an interrupted store blocks storing while fresh (< 10 min),
+  // and is reclaimed automatically once older than 10 minutes so the next build repopulates the entry.
+  {
+    const ga18Cache = join(directory, "ga18-cache");
+    const ga18Proj = join(directory, "ga18-proj");
+    mkdirSync(ga18Proj);
+    const ga18Main = join(ga18Proj, "Main.tz");
+    const ga18Out = join(directory, process.platform === "win32" ? "ga18-app.exe" : "ga18-app");
+    writeFileSync(ga18Main, "export def answer :: i64 = 18\ndef main :: own unit -> i32 = \\() ->\n    do! IO.puts (answer())\n    0\n");
+    const ga18Entries = () => readdirSync(ga18Cache).filter(name => /^[0-9a-f]{64}$/.test(name));
+
+    cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache });
+    assert.equal(ga18Entries().length, 1);
+    const ga18Key = ga18Entries()[0];
+    const ga18Lock = join(ga18Cache, `.lock-${ga18Key}`);
+
+    // Remove the cached entry and leave a fresh `.lock-<key>`: build succeeds without recreating entry.
+    rmSync(join(ga18Cache, ga18Key), { recursive: true, force: true });
+    writeFileSync(ga18Lock, "");
+    cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache });
+    assert.equal(ga18Entries().length, 0, "GA18: fresh lock must prevent storing entry");
+    assert.ok(existsSync(ga18Lock), "GA18: fresh lock must remain untouched");
+
+    // Age `.lock-<key>` to 11 minutes ago (past STALE_LOCK_MS = 10 min): build reclaims lock and stores entry.
+    const elevenMinAgo = new Date(Date.now() - 11 * 60 * 1000);
+    utimesSync(ga18Lock, elevenMinAgo, elevenMinAgo);
+    cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache });
+    assert.deepEqual(ga18Entries(), [ga18Key], "GA18: stale lock must be reclaimed and entry recreated");
+    assert.ok(!existsSync(ga18Lock), "GA18: reclaimed lock must be removed");
+
+    // Subsequent build hits cache cleanly without running Clang.
+    const timed = cli(["build", ga18Main, "-O1", "-o", ga18Out], true, { TSUZURI_CACHE_DIR: ga18Cache, TSUZURI_TIME_PASSES: "1" });
+    const phases = JSON.parse(timed.stderr.trim().split("\n").at(-1)).phases.map(p => p.name);
+    assert.ok(!phases.some(name => name.startsWith("tool.")), `GA18: build after recovery must hit cache without invoking tools, got: ${phases.join(", ")}`);
   }
 
   console.log("Cache: SHA-256, byte-identical hits, Stage-1 input short-circuit, tool memoization, link file caching, corruption repair, concurrent writes, no-cache, output protection, executable permissions and sidecars passed");

@@ -22,6 +22,8 @@ const INPUT_MEMO_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const UNIT_TOUCH_MS: u64 = 10 * 60 * 1000;
 /// The shortest time between two cleanups of the unit cache.
 pub(crate) const UNIT_EVICT_INTERVAL_MS: u64 = 10 * 60 * 1000;
+/// A `.lock-<key>` regular file older than this is treated as left behind by an interrupted store (GA18).
+const STALE_LOCK_MS: u64 = 10 * 60 * 1000;
 /// The file whose time is that of the last cleanup of a cache (`BuildCache::evict_if_due`).
 const EVICTED: &str = ".evicted";
 
@@ -2344,6 +2346,32 @@ fn invoked_path_in(tool: &std::ffi::OsStr, search: &std::ffi::OsStr) -> io::Resu
     ))
 }
 
+fn is_stale_lock(path: &Path, now: SystemTime) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age.as_millis() >= u128::from(STALE_LOCK_MS))
+}
+
+fn is_lock_contended(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.kind() == io::ErrorKind::AlreadyExists
+            || error.kind() == io::ErrorKind::PermissionDenied
+            || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 183))
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == io::ErrorKind::AlreadyExists
+    }
+}
+
 impl BuildCache {
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root)?;
@@ -2598,17 +2626,34 @@ impl BuildCache {
             return Err(invalid("invalid build cache key"));
         }
         let lock = self.root.join(format!(".lock-{key}"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
+        let open_lock = || {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+        };
+        match open_lock() {
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !is_stale_lock(&lock, SystemTime::now()) {
+                    return Ok(false);
+                }
+                match fs::remove_file(&lock) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Ok(false),
+                }
+                match open_lock() {
+                    Ok(_) => {}
+                    Err(error) if is_lock_contended(&error) => return Ok(false),
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) if is_lock_contended(&error) => return Ok(false),
             Err(error) => return Err(error),
         }
         let _lock = CacheLock(lock);
-        if self.load(key)?.is_some() {
+        if self.read(key)?.is_some() {
             return Ok(false);
         }
         let temporary = stage(&self.root)?;
@@ -2644,16 +2689,19 @@ impl BuildCache {
         }
         fs::write(entry.join("metadata.json"), bytes)?;
         let destination = self.root.join(key);
-        if destination.exists() && self.load(key)?.is_none() {
+        if destination.exists() && self.read(key)?.is_none() {
             match fs::rename(&destination, temporary.path.join("previous")) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) if self.read(key)?.is_some() => return Ok(false),
+                Err(error) if is_lock_contended(&error) => return Ok(false),
                 Err(error) => return Err(error),
             }
         }
         match fs::rename(entry, &destination) {
             Ok(()) => {}
-            Err(_) if self.load(key)?.is_some() => {}
+            Err(_) if self.read(key)?.is_some() => {}
+            Err(error) if is_lock_contended(&error) => return Ok(false),
             Err(error) => return Err(error),
         }
         Ok(true)
@@ -2677,6 +2725,8 @@ impl BuildCache {
     pub(crate) fn evict(&self) -> io::Result<()> {
         let mut entries = Vec::new();
         let mut total = 0u64;
+        let now = now_ms();
+        let mut removed = 0usize;
         for entry in fs::read_dir(&self.root)?.take(self.scan_entries) {
             let entry = entry?;
             let name = entry.file_name();
@@ -2688,6 +2738,30 @@ impl BuildCache {
             }) else {
                 continue;
             };
+            // GA18: reclaim regular `.lock-<key>` files older than `STALE_LOCK_MS` directly in the
+            // scan loop so they do not wait 30 days or get skipped when total bytes are under budget.
+            if key.strip_prefix(".lock-").is_some_and(key_name) {
+                let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                    continue;
+                };
+                if metadata.is_file() && !metadata.file_type().is_symlink() {
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(now, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
+                    if now.saturating_sub(modified) >= STALE_LOCK_MS
+                        && removed < self.remove_entries
+                    {
+                        match fs::remove_file(entry.path()) {
+                            Ok(()) => removed += 1,
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(_) => {}
+                        }
+                    }
+                    continue;
+                }
+            }
             let from_file_system = |entry: &fs::DirEntry| -> io::Result<(u64, u64)> {
                 let metadata = fs::symlink_metadata(entry.path())?;
                 let modified = metadata
@@ -2733,8 +2807,10 @@ impl BuildCache {
             entries.push((used, key.to_owned(), size));
         }
         entries.sort();
-        let now = now_ms();
-        for (used, key, size) in entries.into_iter().take(self.remove_entries) {
+        for (used, key, size) in entries
+            .into_iter()
+            .take(self.remove_entries.saturating_sub(removed))
+        {
             if total <= self.max_bytes && now.saturating_sub(used) <= self.max_age_ms {
                 break;
             }
@@ -3920,5 +3996,147 @@ mod tests {
         assert_eq!(inp_unset, inp_empty);
         assert_ne!(inp_unset, inp_a);
         assert_ne!(inp_a, inp_b);
+    }
+
+    #[test]
+    fn stale_lock_is_reclaimed_by_store_and_evict_while_fresh_lock_blocks() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let root = temporary.path.join("cache");
+        let cache = BuildCache::open(&root).unwrap();
+        let source = temporary.path.join("artifact");
+        fs::write(&source, b"payload").unwrap();
+        let paths = BTreeMap::from([("artifact".to_owned(), source)]);
+
+        let key = |label: &[u8]| {
+            let mut hash = Sha256::new();
+            hash.field("ga18", label);
+            hash.hex()
+        };
+
+        // 1. Stale lock (> 10 minutes old) with no entry: store_entry reclaims lock, writes entry, removes lock.
+        let stale_key = key(b"stale");
+        let stale_lock = root.join(format!(".lock-{stale_key}"));
+        let stale_time = SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+        fs::File::create(&stale_lock)
+            .unwrap()
+            .set_modified(stale_time)
+            .unwrap();
+        assert!(cache.store_entry(&stale_key, &paths, &[]).unwrap());
+        assert_eq!(
+            cache.load(&stale_key).unwrap().unwrap().files["artifact"].bytes,
+            b"payload"
+        );
+        assert!(!stale_lock.exists());
+
+        // 2. Fresh lock (< 10 minutes old): store_entry skips and does not create entry.
+        let fresh_key = key(b"fresh");
+        let fresh_lock = root.join(format!(".lock-{fresh_key}"));
+        fs::File::create(&fresh_lock).unwrap();
+        assert!(!cache.store_entry(&fresh_key, &paths, &[]).unwrap());
+        assert!(cache.load(&fresh_key).unwrap().is_none());
+        assert!(fresh_lock.exists());
+
+        // 3. Future-dated lock: treated as not stale (store_entry skips).
+        let future_key = key(b"future");
+        let future_lock = root.join(format!(".lock-{future_key}"));
+        let future_time = SystemTime::now() + std::time::Duration::from_secs(10 * 60);
+        fs::File::create(&future_lock)
+            .unwrap()
+            .set_modified(future_time)
+            .unwrap();
+        assert!(!cache.store_entry(&future_key, &paths, &[]).unwrap());
+        assert!(cache.load(&future_key).unwrap().is_none());
+        assert!(future_lock.exists());
+
+        // 4. Symlink lock: never removed as a stale regular lock file.
+        #[cfg(unix)]
+        {
+            let sym_key = key(b"symlink");
+            let sym_target = temporary.path.join("sym-target");
+            fs::File::create(&sym_target)
+                .unwrap()
+                .set_modified(stale_time)
+                .unwrap();
+            let sym_lock = root.join(format!(".lock-{sym_key}"));
+            std::os::unix::fs::symlink(&sym_target, &sym_lock).unwrap();
+            assert!(!cache.store_entry(&sym_key, &paths, &[]).unwrap());
+            assert!(cache.load(&sym_key).unwrap().is_none());
+            assert!(fs::symlink_metadata(&sym_lock).is_ok());
+            fs::remove_file(&sym_lock).unwrap();
+        }
+
+        // 5. `evict` removes a lock older than 10 minutes (and newer than 30 days) even while total
+        // bytes are under budget and existing entries are fresh, while keeping fresh/future locks.
+        let orphan_key = key(b"orphan");
+        let orphan_lock = root.join(format!(".lock-{orphan_key}"));
+        let fifteen_min_ago = SystemTime::now() - std::time::Duration::from_secs(15 * 60);
+        fs::File::create(&orphan_lock)
+            .unwrap()
+            .set_modified(fifteen_min_ago)
+            .unwrap();
+        cache.evict().unwrap();
+        assert!(
+            !orphan_lock.exists(),
+            "evict must remove 15-minute-old lock"
+        );
+        assert!(fresh_lock.exists(), "evict must preserve fresh lock");
+        assert!(future_lock.exists(), "evict must preserve future lock");
+        assert!(
+            cache.load(&stale_key).unwrap().is_some(),
+            "evict must preserve fresh cached entry"
+        );
+    }
+
+    #[test]
+    fn concurrent_stores_past_stale_lock_publish_valid_entry() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let root = temporary.path.join("cache");
+        let cache = BuildCache::open(&root).unwrap();
+        let source = temporary.path.join("artifact");
+        fs::write(&source, b"concurrent-payload").unwrap();
+        let paths = BTreeMap::from([("artifact".to_owned(), source)]);
+        let stale_time = SystemTime::now() - std::time::Duration::from_secs(15 * 60);
+
+        for round in 0..4u32 {
+            let mut hash = Sha256::new();
+            hash.field("ga18-race", &round.to_le_bytes());
+            let key = hash.hex();
+            // On odd rounds, seed a corrupted pre-existing entry so concurrent writers also race
+            // through replacing `destination -> previous` alongside stale-lock reclamation.
+            if round % 2 == 1 {
+                let dir = root.join(&key);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("artifact"), b"corrupt").unwrap();
+                fs::write(dir.join("metadata.json"), b"{corrupt").unwrap();
+            }
+            let lock = root.join(format!(".lock-{key}"));
+            fs::File::create(&lock)
+                .unwrap()
+                .set_modified(stale_time)
+                .unwrap();
+
+            let barrier = std::sync::Barrier::new(8);
+            let stored = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for _ in 0..8 {
+                    handles.push(scope.spawn(|| {
+                        barrier.wait();
+                        cache.store_entry(&key, &paths, &["ok".into()])
+                    }));
+                }
+                let mut any_true = false;
+                for handle in handles {
+                    if handle.join().unwrap().unwrap() {
+                        any_true = true;
+                    }
+                }
+                any_true
+            });
+            assert!(stored, "round {round}: at least one thread must store");
+            let loaded = cache.load(&key).unwrap().unwrap();
+            assert_eq!(loaded.files["artifact"].bytes, b"concurrent-payload");
+            assert_eq!(loaded.messages, ["ok"]);
+            assert!(!lock.exists(), "round {round}: lock must not remain");
+        }
     }
 }
