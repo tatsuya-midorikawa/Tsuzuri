@@ -1862,3 +1862,343 @@ test "large aggregate extractvalue and const-def pattern lengths" =
         }
     }
 }
+
+#[test]
+fn pb46_direct_and_pipe_init_lower_inline_with_memset_and_direct_binding() {
+    use tsuzuri::trap::TrapSource;
+
+    let source = r#"
+record ZeroRec { a: i64, b: bool }
+
+def make_0 :: i64 -> [i64; 0]
+fn make_0 k = FixedArray.init (\i -> i + k)
+
+def make_1 :: i64 -> [i64; 1]
+fn make_1 k = FixedArray.init (\i -> i + k)
+
+def make_32 :: i64 -> [i64; 32]
+fn make_32 k = FixedArray.init (\i -> i + k)
+
+def make_256 :: i64 -> [i64; 256]
+fn make_256 k = FixedArray.init (\i -> i + k)
+
+def make_512 :: i64 -> [i64; 512]
+fn make_512 k = FixedArray.init (\i -> i + k)
+
+def make_513 :: i64 -> [i64; 513]
+fn make_513 k = FixedArray.init (\i -> i + k)
+
+def make_600 :: i64 -> [i64; 600]
+fn make_600 k = FixedArray.init (\i -> i + k)
+
+def pipe_16 :: i64 -> i64
+fn pipe_16 k =
+    let xs: [i64; 16] = (\i -> i * k) |> FixedArray.init
+    xs[15]
+
+def const_zero_i64 :: i64
+fn const_zero_i64 =
+    let a: [i64; 32] = FixedArray.init (\_ -> 0i64)
+    a[31]
+
+def const_zero_f64 :: f64
+fn const_zero_f64 =
+    let a: [f64; 16] = FixedArray.init (\_ -> 0.0)
+    a[15]
+
+def const_zero_bool :: bool
+fn const_zero_bool =
+    let a: [bool; 16] = FixedArray.init (\_ -> false)
+    a[15]
+
+def const_zero_rec :: i64
+fn const_zero_rec =
+    let a: [ZeroRec; 8] = FixedArray.init (\_ -> ZeroRec { a: 0, b: false })
+    a[7].a
+
+def const_neg1_i32 :: i32
+fn const_neg1_i32 =
+    let a: [i32; 32] = FixedArray.init (\_ -> -1i32)
+    a[31]
+
+def const_neg1_i64 :: i64
+fn const_neg1_i64 =
+    let a: [i64; 32] = FixedArray.init (\_ -> -1i64)
+    a[31]
+
+def non_memset_one_i32 :: i32
+fn non_memset_one_i32 =
+    let a: [i32; 32] = FixedArray.init (\_ -> 1i32)
+    a[31]
+
+def non_memset_neg_zero_f64 :: f64
+fn non_memset_neg_zero_f64 =
+    let a: [f64; 16] = FixedArray.init (\_ -> -0.0)
+    a[15]
+
+def direct_let_64 :: i64 -> i64
+fn direct_let_64 k =
+    let a: [i64; 64] = FixedArray.init (\i -> i + k)
+    a[0] + a[63]
+
+def zero_fn :: i64 -> i64
+fn zero_fn _ = 0
+
+test "coverage keeps initializer loop" =
+    let a: [i64; 8] = FixedArray.init zero_fn
+    Test.is_true (a[0] == 0 && a[7] == 0 && const_zero_i64() == 0)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        // Determinism across repeated emissions.
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap(),
+            "IR determinism (wasm={wasm})"
+        );
+        // No shared FixedArray.init wrapper for any direct or pipe call.
+        assert!(
+            !ir.contains("@tz.fn.$builtin.FixedArray.init"),
+            "unexpected FixedArray.init wrapper (wasm={wasm}):\n{ir}"
+        );
+        // Constant zero and uniform -1 fills emit @llvm.memset.
+        for name in [
+            "const_zero_i64",
+            "const_zero_f64",
+            "const_zero_bool",
+            "const_zero_rec",
+            "const_neg1_i32",
+            "const_neg1_i64",
+        ] {
+            let body = function(&ir, name);
+            assert!(
+                body.contains("@llvm.memset"),
+                "expected @llvm.memset in {name} (wasm={wasm}):\n{body}"
+            );
+        }
+        // Non-uniform integer (1i32) and -0.0 keep the element loop without @llvm.memset.
+        for name in ["non_memset_one_i32", "non_memset_neg_zero_f64"] {
+            let body = function(&ir, name);
+            assert!(
+                !body.contains("@llvm.memset"),
+                "unexpected @llvm.memset in {name} (wasm={wasm}):\n{body}"
+            );
+        }
+        // Direct write into new `let a: [i64; 64]`: single slot, no aggregate load/store/memcpy.
+        let direct = function(&ir, "direct_let_64");
+        assert_eq!(direct.matches("alloca [64 x i64]").count(), 1, "{direct}");
+        assert!(!direct.contains("load [64 x i64]"), "{direct}");
+        assert!(!direct.contains("store [64 x i64]"), "{direct}");
+        assert!(!direct.contains("@llvm.memcpy"), "{direct}");
+        let pipe = function(&ir, "pipe_16");
+        assert_eq!(pipe.matches("alloca [16 x i64]").count(), 1, "{pipe}");
+        assert!(!pipe.contains("load [16 x i64]"), "{pipe}");
+        assert!(!pipe.contains("store [16 x i64]"), "{pipe}");
+    }
+
+    // Coverage runner disables the constant memset shortcut so the initializer body is counted.
+    let plan = tsuzuri::coverage::plan(&module);
+    let covered = tsuzuri::llvm::emit_test_runner_covered(&module, &[0], &plan).unwrap();
+    assert_eq!(
+        covered,
+        tsuzuri::llvm::emit_test_runner_covered(&module, &[0], &plan).unwrap(),
+        "covered IR determinism"
+    );
+    let covered_zero = function(&covered, "const_zero_i64");
+    assert!(
+        !covered_zero.contains("@llvm.memset"),
+        "coverage mode must not use memset:\n{covered_zero}"
+    );
+    assert!(
+        !covered.contains("@llvm.memset"),
+        "coverage runner must not use memset for constant FixedArray.init:\n{covered}"
+    );
+    assert!(
+        covered.contains("call fastcc i64 @tz.fn.Main.zero_fn("),
+        "coverage mode must call zero_fn in the loop"
+    );
+
+    // `-g` debug info keeps `llvm.dbg.declare` on direct-written `let` bindings.
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let dbg_opts = llvm::EmitOptions {
+        entry: llvm::Entry::Library,
+        wasm: false,
+        debug_output: false,
+        runtime_objects: false,
+        wasm_simd128: false,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let dbg = llvm::emit_with_debug_info(&module, dbg_opts, &sources, false, false).unwrap();
+    let dbg_direct = function(&dbg.ir, "direct_let_64");
+    assert!(
+        dbg_direct.contains("@llvm.dbg.declare"),
+        "expected llvm.dbg.declare for direct-written let:\n{dbg_direct}"
+    );
+    assert!(
+        dbg.ir.contains("!DILocalVariable(name: \"a\""),
+        "expected DILocalVariable for 'a'"
+    );
+}
+
+#[test]
+fn pb46_fixed_array_init_e2e_boundaries_drops_coverage_and_fast_backend() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+    use tsuzuri::syntax::Edition;
+
+    let source = r#"
+record ZeroRec { a: i64, b: bool }
+
+def const_zero_fn :: i64 -> i64
+fn const_zero_fn _ = 0
+
+def early_try :: own i64 -> Result<i64, Exception>
+fn early_try step =
+    try
+        let xs: [string; 6] = FixedArray.init (\i -> "early-try-element-" + str i)
+        let _z = @checked 9223372036854775807 + step
+        xs[5].length
+    with
+    | e -> e
+
+def early_return :: own bool -> i64
+fn early_return bail =
+    let xs: [string; 6] = FixedArray.init (\i -> "early-return-element-" + str i)
+    if bail then return 77
+    xs[0].length
+
+def early_break :: unit -> i64
+fn early_break _ =
+    let mut out = 0
+    for step in 0i64 ..< 4i64 do
+        let xs: [string; 4] = FixedArray.init (\i -> "early-break-element-" + str (step * 10 + i))
+        out = out + xs[0].length
+        if step == 2 then break
+    out
+
+test "PB46 boundaries, order, pipe, memset, reassignment, and owned early-exit drops" =
+    // 1. N = 0 must not invoke the initializer; N = 1, 512, 513 and pipe match ascending order.
+    let zero_calls = Arc.new (Atomic.create 0i64)
+    let zero_handle = Arc.share (ref zero_calls)
+    let empty: [i64; 0] = FixedArray.init (\_ -> {
+        let cell = Arc.get (ref zero_handle);
+        Atomic.store cell (Atomic.load cell + 1);
+        99
+    })
+    Test.is_true (empty.length == 0 && Atomic.load (Arc.get (ref zero_calls)) == 0)
+
+    let order_log = Arc.new (Atomic.create 0i64)
+    let order_count = Arc.new (Atomic.create 0i64)
+    let log_handle = Arc.share (ref order_log)
+    let count_handle = Arc.share (ref order_count)
+    let seq5: [i64; 5] = FixedArray.init (\i -> {
+        let log = Arc.get (ref log_handle);
+        let cnt = Arc.get (ref count_handle);
+        Atomic.store log (Atomic.load log * 10 + (i + 1));
+        Atomic.store cnt (Atomic.load cnt + 1);
+        i * 10
+    })
+    Test.is_true (Atomic.load (Arc.get (ref order_log)) == 12345)
+    Test.is_true (Atomic.load (Arc.get (ref order_count)) == 5)
+    Test.is_true (seq5[0] == 0 && seq5[4] == 40)
+
+    let one: [i64; 1] = FixedArray.init (\i -> i + 42)
+    let a512: [i64; 512] = FixedArray.init (\i -> i * 2)
+    let a513: [i64; 513] = FixedArray.init (\i -> i * 3)
+    let k = 7i64
+    let piped: [i64; 16] = (\i -> i * k) |> FixedArray.init
+    Test.is_true (one[0] == 42 && a512[511] == 1022 && a513[512] == 1536)
+    Test.is_true (piped[0] == 0 && piped[15] == 105)
+
+    // 2. Zero allocations for Copy elements (constant memset and non-constant loop).
+    let copy_before = Alloc.snapshot ()
+    let z64: [i64; 32] = FixedArray.init const_zero_fn
+    let zf: [f64; 16] = FixedArray.init (\_ -> 0.0)
+    let zb: [bool; 16] = FixedArray.init (\_ -> false)
+    let zr: [ZeroRec; 8] = FixedArray.init (\_ -> ZeroRec { a: 0, b: false })
+    let n32: [i32; 32] = FixedArray.init (\_ -> -1i32)
+    let n64: [i64; 32] = FixedArray.init (\_ -> -1i64)
+    let ones: [i32; 32] = FixedArray.init (\_ -> 1i32)
+    let negz: [f64; 8] = FixedArray.init (\_ -> -0.0)
+    let mut rev: [i64; 64] = FixedArray.init (\i -> i)
+    rev = FixedArray.init (\i -> rev[63 - i])
+    let copy_used = Alloc.since copy_before
+    Test.is_true (copy_used.allocs == 0 && copy_used.bytes == 0)
+    Test.is_true (z64[0] == 0 && z64[31] == 0 && zf[0] == 0.0 && zf[15] == 0.0)
+    Test.is_true (not zb[0] && not zb[15] && zr[0].a == 0 && not zr[7].b)
+    Test.is_true (n32[0] == -1i32 && n32[31] == -1i32 && n64[0] == -1i64 && n64[31] == -1i64)
+    Test.is_true (ones[0] == 1i32 && ones[31] == 1i32)
+    Test.is_true (1.0 / negz[0] < 0.0 && 1.0 / negz[7] < 0.0 && 1.0 / zf[0] > 0.0)
+    Test.is_true (rev[0] == 63 && rev[1] == 62 && rev[63] == 0)
+
+    // 3. Owned `[string; N]` direct-written `let` bindings free every element on normal & early exits.
+    let drop_before = Alloc.snapshot ()
+    let ok_early = {
+        let r_err = early_try 1;
+        let r_ok = early_try 0;
+        let ret_early = early_return true;
+        let ret_late = early_return false;
+        let broke = early_break ();
+        Result.is_err (ref r_err) && Result.get r_ok == 19 && ret_early == 77 && ret_late == 22 && broke > 0
+    }
+    let drop_used = Alloc.since drop_before
+    Test.is_true ok_early
+    Test.is_true (drop_used.allocs > 0 && drop_used.allocs == drop_used.frees)
+"#;
+    let module = tsuzuri::analyze_with_edition(source, Edition::E2028).unwrap();
+    for (target, optimization, backend) in [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Native, 3, Backend::Llvm),
+        (Target::Wasm32, 0, Backend::Llvm),
+        (Target::Wasm32, 3, Backend::Llvm),
+        (Target::Native, 0, Backend::Fast),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!("{target:?} -O{optimization} {backend:?}: {}", error.message)
+        });
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization} {backend:?}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // Native coverage run: verifies `const_zero_fn` is executed all 32 times despite being a
+    // constant initializer.
+    let cov_report = run_tests(
+        &module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 0,
+            coverage: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(cov_report.results[0].failure.is_none(), "{cov_report:?}");
+    let cov = cov_report.coverage.expect("coverage run");
+    let zero_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "const_zero_fn")
+        .expect("const_zero_fn");
+    let zero_idx = cov
+        .plan
+        .region(tsuzuri::coverage::RegionKind::Body, zero_fn.body.span)
+        .expect("const_zero_fn coverage region");
+    assert_eq!(cov.counts[zero_idx], 32, "{:?}", cov.counts);
+}

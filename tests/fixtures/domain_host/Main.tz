@@ -9,3 +9,14 @@ fn guarded count divisor =
     match Domain.run (\() -> risky count divisor) with
     | Result.Ok value -> value
     | Result.Error failure -> 0 - failure.kind
+
+export def fixed_init_risky :: own i64 -> i64
+fn fixed_init_risky divisor =
+    let items: [string; 8] = FixedArray.init (\i -> "fixed-array-item-" + str (100 / (if i == 4 then divisor else 1)))
+    items[0].length + items[7].length
+
+export def fixed_init_guarded :: own i64 -> i64
+fn fixed_init_guarded divisor =
+    match Domain.run (\() -> fixed_init_risky divisor) with
+    | Result.Ok value -> value
+    | Result.Error failure -> 0 - failure.kind

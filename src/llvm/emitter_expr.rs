@@ -888,13 +888,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    /// Binds `local` to a new slot that holds `value`.
-    pub(in crate::llvm) fn bind_slot(&mut self, local: &Local, value: &str) {
-        if local.mutable {
-            self.mutable_locals.insert(local.id);
-        }
-        self.forget_temporary(value);
-        let slot = self.slot(&local.ty);
+    fn declare_debug_slot(&mut self, local: &Local, slot: &str) {
         if let Some(scope) = self.debug_scope
             && local.provenance == crate::syntax::Provenance::User
             && local.name != "_"
@@ -911,9 +905,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             {
                 self.intrinsics
                     .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-                self.debug_declarations.push(format!("call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"));
+                self.debug_declarations.push(format!(
+                    "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
+                ));
             }
         }
+    }
+
+    /// Binds `local` to a new slot that holds `value`.
+    pub(in crate::llvm) fn bind_slot(&mut self, local: &Local, value: &str) {
+        if local.mutable {
+            self.mutable_locals.insert(local.id);
+        }
+        self.forget_temporary(value);
+        let slot = self.slot(&local.ty);
+        self.declare_debug_slot(local, &slot);
         let store = format!("store {} {value}, ptr {slot}", self.ty(&local.ty));
         if self.debug_scope.is_some()
             && self
@@ -1058,22 +1064,54 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let unmarked = usize::from(local.mutable && !stays_array);
             self.unmarked_frames += unmarked;
             self.scopes.push(Vec::new());
-            let (value, frames) = self.frame_value(expression);
+            let direct_slot = if !self.holds_value(local)
+                && let Some((init_ty, initializer)) = Self::direct_fixed_array_init(expression)
+                && init_ty == local.ty
+            {
+                let previous_span = std::mem::replace(&mut self.current_span, expression.span);
+                let temp_base = self.temporaries.len();
+                let slot = self.emit_fixed_array_init_slot(&local.ty, initializer);
+                self.temporaries.truncate(temp_base);
+                self.current_span = previous_span;
+                Some(slot)
+            } else {
+                None
+            };
+            let value_and_frames = direct_slot.is_none().then(|| self.frame_value(expression));
             let temp_scope = self.scopes.pop().unwrap();
             self.unmarked_frames -= unmarked;
             self.array_heap_initializer = previous_array;
             self.heap_initializer = previous;
-            self.bind_local(local, &value);
-            self.ranges.bind(self.module, local, expression);
-            self.bind_frames(local, frames);
-            if !local.mutable
-                && !self.mutated_locals.contains(&local.id)
-                && self.is_unowned_ssa(&local.ty, &value)
-                && (!matches!(local.ty, Type::Array(_))
-                    || (stays_array && self.try_targets.is_empty()))
-                && let Some(slot) = self.locals.get(&local.id)
-            {
-                self.unowned_slots.insert(slot.clone());
+            if let Some(slot) = direct_slot {
+                if local.mutable {
+                    self.mutable_locals.insert(local.id);
+                }
+                self.declare_debug_slot(local, &slot);
+                self.bind_storage(local.id, slot.clone());
+                if local.ty.needs_drop(&self.module.types())
+                    && !self.borrowed_locals.contains(&local.id)
+                {
+                    self.scopes
+                        .last_mut()
+                        .unwrap()
+                        .push((slot, local.ty.clone()));
+                }
+                self.ranges.bind(self.module, local, expression);
+                self.bind_frames(local, Vec::new());
+            } else {
+                let (value, frames) = value_and_frames.unwrap();
+                self.bind_local(local, &value);
+                self.ranges.bind(self.module, local, expression);
+                self.bind_frames(local, frames);
+                if !local.mutable
+                    && !self.mutated_locals.contains(&local.id)
+                    && self.is_unowned_ssa(&local.ty, &value)
+                    && (!matches!(local.ty, Type::Array(_))
+                        || (stays_array && self.try_targets.is_empty()))
+                    && let Some(slot) = self.locals.get(&local.id)
+                {
+                    self.unowned_slots.insert(slot.clone());
+                }
             }
             self.drop_scope(&temp_scope);
             if let Some(target) = target {
@@ -3738,18 +3776,31 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.value(format!("insertvalue %tz.dyn {value}, ptr {upcast}, 1"))
     }
 
-    /// `FixedArray.init` (A16): stores `element(index)` for index 0, 1, ..., N - 1 into a slot of
-    /// the array type `ty` and reads the filled array back.
-    pub(in crate::llvm) fn fill_fixed_array(
+    /// `FixedArray.init` (A16, PB46): allocates a slot of array type `ty`, fills it either with
+    /// `@llvm.memset` when `fill` is `Some` (a constant initializer without `--coverage`) or by
+    /// storing `element(index)` for index 0, 1, ..., N - 1, and returns the slot pointer.
+    pub(in crate::llvm) fn fill_fixed_array_slot(
         &mut self,
         ty: &Type,
+        fill: Option<Option<u8>>,
         mut element: impl FnMut(&mut Self, &str) -> String,
     ) -> String {
         let Type::FixedArray(element_type, _) = ty else {
             unreachable!("FixedArray.init creates a fixed-length array")
         };
         let slot = self.slot(ty);
-        self.array_loop(&fixed_length(ty).to_string(), |emitter, index| {
+        let length = fixed_length(ty);
+        if let Some(fill) = fill {
+            if length > 0 {
+                let array_ty = self.ty(ty);
+                let byte = fill.unwrap_or(0).to_string();
+                let bytes =
+                    format!("ptrtoint (ptr getelementptr ({array_ty}, ptr null, i32 1) to i64)");
+                self.memset_bytes(&slot, &byte, &bytes);
+            }
+            return slot;
+        }
+        self.array_loop(&length.to_string(), |emitter, index| {
             let value = element(emitter, index);
             let pointer = emitter.fixed_pointer(ty, &slot, index);
             emitter.instruction(format!(
@@ -3757,7 +3808,71 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 emitter.ty(element_type)
             ));
         });
+        slot
+    }
+
+    /// `FixedArray.init` (A16): stores `element(index)` for index 0, 1, ..., N - 1 into a slot of
+    /// the array type `ty` and reads the filled array back.
+    pub(in crate::llvm) fn fill_fixed_array(
+        &mut self,
+        ty: &Type,
+        element: impl FnMut(&mut Self, &str) -> String,
+    ) -> String {
+        let slot = self.fill_fixed_array_slot(ty, None, element);
         self.value(format!("load {}, ptr {slot}", self.ty(ty)))
+    }
+
+    /// Recognizes a direct `FixedArray.init f` call (A16, PB46), returning `(array_ty, initializer)`.
+    fn direct_fixed_array_init(expression: &TypedExpr) -> Option<(Type, &TypedExpr)> {
+        let mut inner = expression;
+        while let TypedExprKind::Cast(sub) = &inner.kind
+            && inner.ty == sub.ty
+        {
+            inner = sub;
+        }
+        if let TypedExprKind::Call(callee, arguments) = &inner.kind
+            && let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin == Builtin::FixedArrayInit
+            && let [initializer] = arguments.as_slice()
+        {
+            Some((callee.ty.after_arguments(1), initializer))
+        } else {
+            None
+        }
+    }
+
+    /// Emits a direct `FixedArray.init f` into a freshly allocated slot and returns the slot
+    /// pointer (A16, PB46). Constant initializers (PR13) use `@llvm.memset` unless `--coverage`
+    /// is active.
+    fn emit_fixed_array_init_slot(&mut self, ty: &Type, initializer: &TypedExpr) -> String {
+        let Type::FixedArray(element, _) = ty else {
+            unreachable!("FixedArray.init creates a fixed-length array")
+        };
+        if self.globals.coverage.is_none()
+            && let Some(fill) = self.constant_array_fill(element, initializer)
+        {
+            return self.fill_fixed_array_slot(ty, Some(fill), |_, _| unreachable!());
+        }
+        let direct = self.prepare_known_call(initializer, 1);
+        let function = direct.is_none().then(|| self.expression(initializer));
+        let slot = self.fill_fixed_array_slot(ty, None, |emitter, index| match &direct {
+            Some(call) => emitter.emit_borrowed_call(call, &[index.to_owned()]),
+            None => {
+                emitter
+                    .apply_value(
+                        function.as_ref().unwrap(),
+                        &initializer.ty,
+                        Some((&Type::I64, index)),
+                        true,
+                    )
+                    .0
+            }
+        });
+        match &direct {
+            Some(call) => self.finish_borrowed_call(call),
+            None => self.drop_value(&initializer.ty, function.as_ref().unwrap()),
+        }
+        slot
     }
 
     /// The address of a fixed-length array operand (A16): a place stays where it is, and any other
@@ -4585,32 +4700,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.globals.callbacks.insert(id);
             return format!("@tz.callback.{}", self.globals.function_name(id));
         }
-        // A16: a direct `FixedArray.init f` fills the array in place, calling a known `f` directly.
+        // A16, PB46: a direct `FixedArray.init f` fills the array in place, calling a known `f`
+        // directly or using `@llvm.memset` for a constant initializer.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
             && instance.builtin == Builtin::FixedArrayInit
             && let [initializer] = arguments
         {
             let ty = callee.ty.after_arguments(1);
-            let direct = self.prepare_known_call(initializer, 1);
-            let function = direct.is_none().then(|| self.expression(initializer));
-            let array = self.fill_fixed_array(&ty, |emitter, index| match &direct {
-                Some(call) => emitter.emit_borrowed_call(call, &[index.to_owned()]),
-                None => {
-                    emitter
-                        .apply_value(
-                            function.as_ref().unwrap(),
-                            &initializer.ty,
-                            Some((&Type::I64, index)),
-                            true,
-                        )
-                        .0
-                }
-            });
-            match &direct {
-                Some(call) => self.finish_borrowed_call(call),
-                None => self.drop_value(&initializer.ty, function.as_ref().unwrap()),
-            }
-            return array;
+            let slot = self.emit_fixed_array_init_slot(&ty, initializer);
+            return self.value(format!("load {}, ptr {slot}", self.ty(&ty)));
         }
         // PR34: a known comparator passed to `Array.__sort_with` or `Array.__sort_with_value` is
         // invoked directly with its borrowed captures instead of curried through two `apply_value`

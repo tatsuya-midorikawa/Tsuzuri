@@ -152,6 +152,10 @@ static void parallel_cases(void) {
     assert(tsuzuri_try_nested_div(&trap, &result, -1) == 0 && result == 334);
     LIVE_IS(0);
     trapped("nested_div", tsuzuri_try_nested_div(&trap, &result, 5), &trap);
+
+    assert(tsuzuri_try_fixed_init_div(&trap, &result, 1) == 0 && result == 40);
+    LIVE_IS(0);
+    trapped("fixed_init_div", tsuzuri_try_fixed_init_div(&trap, &result, 0), &trap);
 }
 #endif
 

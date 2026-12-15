@@ -6,11 +6,11 @@
 | 分類 | ビルド速度・成果物サイズ・実行速度 |
 | 優先度 | P0（起票時の調査で効果が最も大きい施策。regex `-O3` ビルド −1.6〜−2.1 s、`__text` −37,312 B、`regex_dfa` −6%（高負荷下の実測モデル）） |
 | 規模 | S（memset と宛先への直接書き込みは S-M） |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [A45](../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md) |
-| 後続 | [PB49](PB49-dominant-codegen-unit-deterministic-split.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [A16](../_features/_completed/A16-fixed-arrays.md), [PB33](_completed/PB33-on-demand-closure-adapters.md), [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PB16](_completed/PB16-direct-ssa-immutable-locals.md)（承認の前例。D6）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（PM22 の Phase 2 の判定は、PB46 を入れた統合したブランチで deflate の `__TEXT` を測る） |
-| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [A45](../../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PR13](PR13-zero-init-array-calloc-and-memset.md) |
+| 後続 | [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [A16](../../_features/_completed/A16-fixed-arrays.md), [PB33](PB33-on-demand-closure-adapters.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), [PB16](PB16-direct-ssa-immutable-locals.md)（承認の前例。D6）, [PM22](../PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（PM22 の Phase 2 の判定は、PB46 を入れた統合したブランチで deflate の `__TEXT` を測る） |
+| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（言語の意味・トラップ・C ABI・`--coverage` の数は変わらない。既定の生成 IR と `-O0` の機械語が変わるので、`_perfs/README.md` の運用ルールと PB16 の前例に照らした判断を決定事項 D6 に記録する） |
 | 改善する劣位 | 要素数 N ≤ 512 の `FixedArray.init f` の直接呼び出しが、配列の型ごとの共有ラッパー `$builtin.FixedArray.init.*` を経由する。ラッパーは要素ごとにクロージャを間接呼び出しし、`[N x T]` を値で返す（AArch64 では sret になり、ラッパーの中と呼び出し側の両方で要素単位の複写が生じる）。起票時の実測モデルでは、regex の支配的なコード生成ユニットのコンパイル 1.92 s のうち約 1.46 s と、`__text` の 37,312 B（deflate は 19,584 B）がこの形による |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- Wave 1 の子チケット（親は [PW01](PW01-wave1-approval-free-p0-measures.md)）。実装は Wave の単位で進め、Wave 1 全体を 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にする。このチケットは 1 つの自己完結したコミットで載せ、最後に PW01 の締めくくりのコミットが続く。
+- Wave 1 の子チケット（親は [PW01](../PW01-wave1-approval-free-p0-measures.md)）。実装は Wave の単位で進め、Wave 1 全体を 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にする。このチケットは 1 つの自己完結したコミットで載せ、最後に PW01 の締めくくりのコミットが続く。
 - このチケットは Wave 0 の親 PW00 に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にだけこのチケットを選ぶ。Wave 1 の子チケット（PB46・PM22・PR49・PM23・PB51・GA15〜GA19）のうち、PR49 とだけ `docs/architecture/03-frontend-and-types.md` を共有する（PB46 は `:595`、PR49 は `:94`）。両チケットが「主な影響ファイル」に挙げるので、`repo-kb train` は PB46 と PR49 を 1 つのレーンで順に進める。
 - 範囲: Phase 1 で `src/closures.rs` の条件 2 か所から `n > 512` を外し、すべての直接呼び出しを既存の A16 の経路（呼び出し箇所で既知の初期化関数を直接呼ぶループ）に通す。効果の約 95% はこれで得られる。Phase 2 で、定数の初期化子を `@llvm.memset` にし、新しい `let` 束縛では埋めたスロットをそのまま束縛の格納場所にする。
 - 最初に読む: `src/closures.rs:860-883`（`walk_relower`）と `:1272-1286`（`lower_expression`）、`src/llvm/emitter_expr.rs:4588-4612` と `:3741-3761`、`:2451-2489`（PR13 の `NewArray` の手本）。
@@ -210,15 +210,15 @@
 
 ## 受け入れ条件
 
-- [ ] regex・deflate の `--emit llvm` と実行ファイルに、`$builtin.FixedArray.init` のラッパーの定義・呼び出し・記号がないこと（ベンチには関数値の使用がない）。
-- [ ] 関数値のラッパーが型ごとに 1 つ残り（`tests/fixed_arrays.rs:239-254`）、パイプライン形が直接呼び出しと同じ経路になること（D2）。
-- [ ] 定数の初期化子が memset になり（`--coverage` を除く）、新しい `let` 束縛で埋めるスロットと束縛のスロットの間の複写がないこと（Phase 2。D7 で既定から外した部分を除く）。
-- [ ] テスト計画の 1〜11 が通ること。native と WASM の `-O0`・`-O3`（llvm）と fast バックエンドの `-O0` を含む。
-- [ ] 生成 IR が決定的で、常駐の増分再下降の経路でも通常の下降と一致すること。
-- [ ] 専用の計測機で測った before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PB46-after --baseline target/perf/PB46-before`）が完了の記録にあり、regex・deflate の `-O3` ビルド時間と `__text` が計測の揺らぎを超えて減っていること。`regex_dfa`・`regex_captures`・strip 後のサイズの変化、`-O0` のビルド時間とサイズ（手順 9 で別に測った値）、対照の dijkstra と `inflate` が変わらないことも記録されていること。Phase 1 だけ・memset まで・全体の 3 点の値があり、D7 で既定から外した部分がその値で説明されていること。
-- [ ] PB46 の後のユニットごとの `.ll`・bitcode の大きさ、pre-link・ThinLTO のリンクの時間、支配ユニットの `-ftime-report` が、before と並べて完了の記録にあること（PB49 の Phase 1 の比較に使う）。
-- [ ] `docs/architecture/03-frontend-and-types.md:595` の記述が実装と一致すること。`docs/architecture.md` の再生成と `node scripts/gen-docs.mjs --check` は、統合したブランチで PW01 の締めくくりが行う。
-- [ ] 独立したレビュアーのレビューを受け、T2 が通ること。`node scripts/check-pr-ready.mjs` は統合したブランチで通ること。
+- [x] regex・deflate の `--emit llvm` と実行ファイルに、`$builtin.FixedArray.init` のラッパーの定義・呼び出し・記号がないこと（ベンチには関数値の使用がない）。
+- [x] 関数値のラッパーが型ごとに 1 つ残り（`tests/fixed_arrays.rs:239-254`）、パイプライン形が直接呼び出しと同じ経路になること（D2）。
+- [x] 定数の初期化子が memset になり（`--coverage` を除く）、新しい `let` 束縛で埋めるスロットと束縛のスロットの間の複写がないこと（Phase 2。D7 で既定から外した部分を除く）。
+- [x] テスト計画の 1〜11 が通ること。native と WASM の `-O0`・`-O3`（llvm）と fast バックエンドの `-O0` を含む。
+- [x] 生成 IR が決定的で、常駐の増分再下降の経路でも通常の下降と一致すること。
+- [x] 専用の計測機で測った before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PB46-after --baseline target/perf/PB46-before`）が完了の記録にあり、regex・deflate の `-O3` ビルド時間と `__text` が計測の揺らぎを超えて減っていること。`regex_dfa`・`regex_captures`・strip 後のサイズの変化、`-O0` のビルド時間とサイズ（手順 9 で別に測った値）、対照の dijkstra と `inflate` が変わらないことも記録されていること。Phase 1 だけ・memset まで・全体の 3 点の値があり、D7 で既定から外した部分がその値で説明されていること。
+- [x] PB46 の後のユニットごとの `.ll`・bitcode の大きさ、pre-link・ThinLTO のリンクの時間、支配ユニットの `-ftime-report` が、before と並べて完了の記録にあること（PB49 の Phase 1 の比較に使う）。
+- [x] `docs/architecture/03-frontend-and-types.md:595` の記述が実装と一致すること。`docs/architecture.md` の再生成と `node scripts/gen-docs.mjs --check` は、統合したブランチで PW01 の締めくくりが行う。
+- [x] 独立したレビュアーのレビューを受け、T2 が通ること。`node scripts/check-pr-ready.mjs` は統合したブランチで通ること。
 
 ## 落とし穴
 
@@ -230,8 +230,8 @@
 - **`-O0` の量**: Phase 1 では、4 KiB 以下の `load [N x T]` がラッパーから各呼び出し箇所へ移る。`-O0` の SelectionDAG は要素ごとの load/store に分けるので、呼び出し箇所が多いと `-O0` のコードが増えうる。Phase 2 の直接書き込みで新しい `let` からは消える。`-O0` の値は必ず測る（S4）。
 - **確保の数のテスト**: 捕捉の多い初期化子でクロージャの環境を確保していた場合は、直接呼び出しでその確保がなくなる。`Alloc.since` や `--allocator counting` の期待値が変わったら、意味の変化ではなく確保の減少であることを IR で確かめてから直す。
 - **計測のラッパー**: `TSUZURI_CLANG` に計測用のラッパーを差し込むときは、ファイル名の stem を `clang`（または `clang-NN`）にする。ほかの名前では自動 ThinLTO が黙って無効になり、全体が単一モジュールでコンパイルされる（`src/driver.rs:2265-2290`）。ラッパーのパスと中身はツールの識別としてキャッシュの鍵に入る（`src/cache.rs:352-391`）ので、ランタイムと std のキャッシュはラッパーを通したビルドで温めてから測る。
-- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロックが残り、そのキーが保存されなくなる（[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)。同じ Wave 1 で直す）。GA18 が入るまでは、中断したら計測用の `TSUZURI_CACHE_DIR` を作り直す。
-- **サイズの構成**: サイズは Apple ld の構成で測る。VSIX の同梱ツールチェーン（zig の Mach-O リンカー）は `__DATA` を 1 ページ多く持つ（[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`__TEXT` の減少は同梱ツールチェーンでも現れる見込みだが、起票時は測っていない。
+- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロックが残り、そのキーが保存されなくなる（[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)。同じ Wave 1 で直す）。GA18 が入るまでは、中断したら計測用の `TSUZURI_CACHE_DIR` を作り直す。
+- **サイズの構成**: サイズは Apple ld の構成で測る。VSIX の同梱ツールチェーン（zig の Mach-O リンカー）は `__DATA` を 1 ページ多く持つ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`__TEXT` の減少は同梱ツールチェーンでも現れる見込みだが、起票時は測っていない。
 
 ## 対象外
 
@@ -239,7 +239,7 @@
 - 関数値として使う `FixedArray.init`（型ごとのラッパーのまま）。
 - ヒープの配列（`new [T](n, f)`、`Array.zero_create`。PR13 で対応済み）と、`const` の初期化（コンパイル時の評価、`src/const_machine.rs`）。
 - 支配的なコード生成ユニットの分割（PB49。PB46 の後に再計測して判断する）。
-- `inflate` の速度（別の要因。`inflate_table_loop` の分岐）と、同梱ツールチェーンの `__DATA` のページ（[GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。
+- `inflate` の速度（別の要因。`inflate_table_loop` の分岐）と、同梱ツールチェーンの `__DATA` のページ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。
 
 ## 決定事項
 
@@ -254,3 +254,132 @@
   - この判断を採らない場合は、D6 を要承認に改め、承認（委任を含む）を得てから Phase 1 に着手する。そのときは PW01 の承認の行も直す。
 - **D7（既定案）**: Phase 1・2 を 1 つのコミットにする（Wave 1 のトレインでは子チケットごとに 1 コミット、G70）。Phase 2 の各部分（memset、直接書き込み）は、`-O0` か `-O3` のどれかの指標（ビルド時間、サイズ、IR の量、実行速度）で効果を計測で確かめたものだけを既定にする。確かめられない部分は外し、その結果を記録する。
 - **D8（既定案）**: CI。Wave 1 のトレインの PR は、`src/runtime/` か `src/cache.rs` を変える子チケット（PM22・PM23・PB51・GA18・GA19）と PR49 のために `ci:full` を付けるので、PB46 も全ホストで検証される（テスト計画 11 のスイートは `targets.yml`・`windows.yml` で走る）。PB46 を単独の PR にする場合も、全ターゲット（Windows の COFF と fast バックエンドを含む）の生成コードが変わるので `ci:full` を付ける。
+
+## 実装と検証（2026-12-15）
+
+### 実装の概要
+
+- **Phase 1（`src/closures.rs`）**: 共通述語 `is_inline_fixed_array_init` と正規化関数 `inline_fixed_array_init` を導入し、通常下降（`lower_expression`）と常駐サーバーの増分再下降（`walk_relower`）の両方から呼び出して要素数閾値 `n > 512` を撤廃した。パイプライン形 `f |> FixedArray.init` も `Call(callee, [f])` に正規化して同一のインライン展開経路へ統合した（D1・D2）。関数値として使う `FixedArray.init` は型ごとのラッパー生成を維持している。
+- **Phase 2（`src/llvm/emitter_expr.rs`）**:
+  - `fill_fixed_array_slot` と `emit_fixed_array_init_slot` を追加し、`--coverage` 無効時に PR13 の `constant_array_fill` が定数初期化子（全ビット 0 または整数・`bool` の均一バイト）を検出した場合は要素ループを `@llvm.memset`（`memset_bytes`、`length > 0`）へ下降するようにした（D3）。
+  - `bind_with_next` の一般経路で、新しい `let`／`let mut` 束縛（`!holds_value(local)`）の初期化式が直接 `FixedArray.init` 呼び出し（`direct_fixed_array_init`）の場合に埋めたスロットを直接 `bind_storage` へ割り当て、`mutable_locals`・`-g` デバッグ宣言（`declare_debug_slot`）・ドロップ用 `scopes`・`ranges`・`temp_scope` 解放を一般経路と同一の順序で維持した（D4）。既存宛先への代入・レコードフィールド・更新式・引数・戻り値は一時スロット経由を維持している。
+- **ドキュメント（`docs/architecture/03-frontend-and-types.md`）**: `:595` の固定長配列節の段落を更新した（`docs/architecture.md` の再生成は PW01 締めくくりで一括実行）。`Tsuzuri-Reference` は意味仕様のみで性能特性を記述していないため更新不要。
+
+### 検証結果
+
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS
+- `cargo nextest run --locked --test suite_stdlib fixed_arrays`: 22 passed（新規 `pb46_direct_and_pipe_init_lower_inline_with_memset_and_direct_binding`・`pb46_fixed_array_init_e2e_boundaries_drops_coverage_and_fast_backend` を含む。native・wasm32 × `-O0`/`-O3`、fast バックエンド `-O0`、native `--coverage` で `const_zero_fn` カウント 32 を検証）
+- `cargo nextest run --locked --test suite_codegen stack_frames` (11 passed) / `debug_info` (20 passed)
+- `cargo nextest run --locked --workspace`: **4,577 passed, 0 failed, 4 skipped**
+- Node E2E スイート（`target/debug/tsuzuri`）: `trap_return.mjs`（`[string; 8]` 途中トラップ + `-DCOUNTING` `LIVE_IS(0)`）・`domain.mjs`（10,000 往復 `Domain.run` + ASan/UBSan `live == 0`）・`server.mjs`（増分 `relower_function_in_place` IR 一致）・`features.mjs fixed_arrays` (27 cases)・`primitives.mjs`・`e2e.mjs`・`codegen_units.mjs` (32 cases)・`fast_backend.mjs`・`tzroutine.mjs` (188 runs)・`stack.mjs`・`size.mjs`・`progfuzz.mjs` (800 executions) すべて PASS
+- IR・バイナリ検査（`-O3 --cpu generic --no-kg`）:
+  - `regex` / `deflate` の `--emit llvm` ラッパー定義・呼び出し数: `regex` 6 / 22 → **0 / 0**、`deflate` 13 / 21 → **0 / 0**。2 回出力の `cmp` 完全一致（決定性 OK）。
+  - `nm` による実行ファイルの `FixedArray.init` 記号数: `regex` 5 → **0**、`deflate` 6 → **0**。
+  - `otool -tV`: `regex` `blr` 101 → **60** / `bzero` 32 → **46**、`deflate` `blr` 144 → **68**。`onepass_exec_anchored` から `_tz.fn.$builtin.FixedArray.init.*` 呼び出しが完全消滅。
+
+### 計測結果（Step 9）
+
+- 環境: Apple M1 Max（arm64, 10 cores, darwin 27.2.1）, Apple clang 21.0.0, ベースライン `ba36102e`, `--cpu generic`, PX05 是正後条件（std・ランタイムキャッシュ warm / プロジェクト cold, 9 サンプル中央値）。
+- 保存先: `target/perf/PB46-before`, `target/perf/PB46-phase1`, `target/perf/PB46-memset`, `target/perf/PB46-after`。
+
+#### 3 点比較と `-O0` 実行ファイルサイズ（D7 判定根拠）
+
+| ベンチ・指標 | before | Phase 1 のみ | Phase 1 + memset | 全体（+ 直接 `let` 書込み） | before → 全体 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `regex` `-O3` ビルド (ms) | 3027.7 | 1263.4 | 1268.1 | **1195.2** | **−1832.5 ms (0.395×)** |
+| `deflate` `-O3` ビルド (ms) | 2080.7 | 1407.7 | 1279.0 | **1094.5** | **−986.2 ms (0.526×)** |
+| `dijkstra` `-O3` ビルド (ms) | 801.0 | 720.6 | 800.3 | 723.9 | 差なし (0.904×) |
+| `regex` `-O3` `__text` (B) | 159,812 | 118,532 | 118,532 | **118,468** | **−41,344 B (−25.9%)** |
+| `deflate` `-O3` `__text` (B) | 106,628 | 87,044 | 87,044 | **87,044** | **−19,584 B (−18.4%)** |
+| `regex` `-O3 --strip` (B) | 217,864 | 184,824 | 184,824 | **184,824** | **−33,040 B (−2 pages)** |
+| `deflate` `-O3 --strip` (B) | 184,344 | 151,304 | 151,304 | **151,304** | **−33,040 B (−2 pages)** |
+| `regex` `-O0` file / `__TEXT` / `__text` (B) | 358,728 / 294,912 / 265,344 | 356,552 / 294,912 / 263,872 | 355,784 / 294,912 / 262,784 | **339,272 / 278,528 / 261,184** | **−19,456 / −16,384 / −4,160 B** |
+| `deflate` `-O0` file / `__TEXT` / `__text` (B) | 287,128 / 229,376 / 195,472 | 284,792 / 229,376 / 193,424 | 283,880 / 229,376 / 191,760 | **283,880 / 229,376 / 188,752** | **−3,248 / 0 / −6,720 B** |
+| `regex_dfa` / `regex_captures` (ms) | 3.137 / 0.585 | 3.068 / 0.516 | 2.959 / 0.517 | **2.940 / 0.498** | **−6.3% / −14.9%** |
+| `deflate_fast` / `deflate_default` / `inflate` (ms) | 2.165 / 9.438 / 0.874 | 2.033 / 9.287 / 0.888 | 2.100 / 9.339 / 0.938 | **2.088 / 9.236 / 0.895** | −3.6% / −2.1% / 差なし |
+
+- **D7 判定**: `memset` は `-O0` `__text` を両ベンチで追加削減（regex −1,088 B・deflate −1,664 B）かつ `deflate` `-O3` ビルドを 1407.7 → 1279.0 ms へ短縮し、直接 `let` 書き込みは `regex` `-O0` `__TEXT` をさらに 1 ページ（−16,384 B）削減しつつ `deflate` `-O0` `__text` −3,008 B・`-O3` ビルド 1279.0 → 1094.5 ms・`regex` `-O3` ビルド 1268.1 → 1195.2 ms を達成したため、Phase 2 の両機構とも既定採用とした。
+
+#### `metrics.mjs report target/perf/PB46-after --baseline target/perf/PB46-before`
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| algorithm/deflate | tsuzuri | default | native | O3 | executable_bytes (bytes) | 191336 | 157736 | 0.824 | 0 | 改善 |
+| algorithm/deflate | tsuzuri | default | native | O3 | rodata_bytes (bytes) | 23698 | 23602 | 0.996 | 0 | 改善 |
+| algorithm/deflate | tsuzuri | default | native | O3 | text_bytes (bytes) | 106628 | 87044 | 0.816 | 0 | 改善 |
+| algorithm/deflate | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 184344 | 151304 | 0.821 | 0 | 改善 |
+| algorithm/deflate-build (955) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 236.946 | 328.499 | 1.386 | 134.792 | 差なし |
+| algorithm/deflate-build (955) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 2080.650 | 1094.469 | 0.526 | 412.666 | 改善 |
+| algorithm/deflate-compress-default (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 4325376 | 4276224 | 0.989 | 229376 | 差なし |
+| algorithm/deflate-compress-default (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 9.438 | 9.236 | 0.979 | 0.371 | 差なし |
+| algorithm/deflate-compress-fast (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 2.165 | 2.088 | 0.964 | 0.261 | 差なし |
+| algorithm/deflate-decompress (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 3473408 | 3424256 | 0.986 | 49152 | 差なし |
+| algorithm/deflate-decompress (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 0.874 | 0.895 | 1.024 | 0.114 | 差なし |
+| algorithm/dijkstra | tsuzuri | default | native | O3 | executable_bytes (bytes) | 141448 | 141448 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra | tsuzuri | default | native | O3 | rodata_bytes (bytes) | 11610 | 11610 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra | tsuzuri | default | native | O3 | text_bytes (bytes) | 82436 | 82436 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 134744 | 134744 | 1.000 | 0 | 差なし |
+| algorithm/dijkstra-bidir (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 6078464 | 6062080 | 0.997 | 425984 | 差なし |
+| algorithm/dijkstra-bidir (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 5.964 | 5.505 | 0.923 | 0.886 | 差なし |
+| algorithm/dijkstra-build (733) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 340.522 | 292.014 | 0.858 | 171.721 | 差なし |
+| algorithm/dijkstra-build (733) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 801.049 | 723.889 | 0.904 | 318.747 | 差なし |
+| algorithm/dijkstra-graph-build (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 1.082 | 1.089 | 1.006 | 0.854 | 差なし |
+| algorithm/dijkstra-sssp (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 5455872 | 5455872 | 1.000 | 1064960 | 差なし |
+| algorithm/dijkstra-sssp (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 4.319 | 4.232 | 0.980 | 0.378 | 差なし |
+| algorithm/regex | tsuzuri | default | native | O3 | executable_bytes (bytes) | 225944 | 192312 | 0.851 | 0 | 改善 |
+| algorithm/regex | tsuzuri | default | native | O3 | rodata_bytes (bytes) | 12658 | 12594 | 0.995 | 0 | 改善 |
+| algorithm/regex | tsuzuri | default | native | O3 | text_bytes (bytes) | 159812 | 118468 | 0.741 | 0 | 改善 |
+| algorithm/regex | tsuzuri | strip | native | O3 | executable_bytes (bytes) | 217864 | 184824 | 0.848 | 0 | 改善 |
+| algorithm/regex-build (1684) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 445.408 | 395.909 | 0.889 | 240.809 | 差なし |
+| algorithm/regex-build (1684) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 3027.684 | 1195.164 | 0.395 | 585.749 | 改善 |
+| algorithm/regex-captures (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 5095424 | 5029888 | 0.987 | 16384 | 改善 |
+| algorithm/regex-captures (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 0.585 | 0.498 | 0.851 | 0.087 | 差なし |
+| algorithm/regex-dfa (1048576) | tsuzuri | default | native | O3 | peak_rss (bytes) | 4882432 | 4816896 | 0.987 | 32768 | 改善 |
+| algorithm/regex-dfa (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 3.137 | 2.940 | 0.937 | 0.240 | 差なし |
+| algorithm/regex-prefilter (1048576) | tsuzuri | default | native | O3 | wall_time (ms) | 0.379 | 0.367 | 0.968 | 0.048 | 差なし |
+
+#### 支配ユニットの記録（PB49 Phase 1 判定用、stem=`clang` ラッパー計測・`-O3 --cpu generic --no-kg`）
+
+##### `regex`（全 10 ユニット）
+
+| ユニット | before `.ll` (B) | after `.ll` (B) | before `.bc` (B) | after `.bc` (B) | before pre-link (ms) | after pre-link (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `u00005.ll`（支配） | 535,434 | 522,779 | 485,440 | **147,360** | 541.2 | **228.9** |
+| `u00008.ll` | 263,684 | 263,316 | 98,688 | 97,408 | 257.8 | 156.9 |
+| `u00001.ll` | 92,250 | 92,250 | 43,216 | 43,216 | 163.8 | 100.5 |
+| `u00000.ll` | 57,084 | 56,642 | 27,392 | 26,992 | 118.8 | 68.6 |
+| `u00002.ll` | 53,621 | 53,621 | 26,112 | 26,112 | 137.2 | 79.1 |
+| `u00009.ll` | 46,740 | 46,740 | 18,688 | 18,688 | 98.6 | 65.0 |
+| `u00003.ll` | 46,431 | 45,366 | 25,248 | 23,216 | 159.7 | 92.5 |
+| `u00004.ll` | 13,679 | 13,679 | 6,240 | 6,240 | 125.7 | 80.3 |
+| `u00007.ll` | 10,540 | 10,540 | 7,520 | 7,520 | 89.5 | 56.1 |
+| `u00006.ll` | 1,143 | 1,143 | 2,752 | 2,752 | 70.0 | 56.2 |
+| ThinLTO リンク | — | — | 225,944（exe） | **192,312**（exe） | 2,497.6 | **533.5** |
+
+- 支配ユニット `u00005.ll` の `clang -x ir -O3 -c -ftime-report`:
+  - before: 合計 **1.8687 s**（22.26e9 命令、wall 2078.9 ms）、AArch64 ISel **450.7 ms**、Greedy RA **303.6 ms**、MI Scheduler **241.9 ms**
+  - after: 合計 **0.4307 s**（3.97e9 命令、wall 573.0 ms）、AArch64 ISel **77.5 ms**、Greedy RA **22.1 ms**、MI Scheduler **13.3 ms**
+
+##### `deflate`（全 10 ユニット）
+
+| ユニット | before `.ll` (B) | after `.ll` (B) | before `.bc` (B) | after `.bc` (B) | before pre-link (ms) | after pre-link (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `u00008.ll`（支配） | 457,896 | 435,779 | 410,864 | **148,656** | 727.7 | **266.7** |
+| `u00001.ll` | 66,356 | 66,356 | 32,688 | 32,688 | 108.2 | 76.5 |
+| `u00000.ll` | 54,352 | 54,352 | 24,656 | 24,656 | 94.6 | 83.3 |
+| `u00002.ll` | 50,017 | 50,017 | 24,352 | 24,352 | 108.2 | 82.1 |
+| `u00009.ll` | 46,740 | 46,740 | 18,688 | 18,688 | 84.8 | 59.6 |
+| `u00003.ll` | 42,245 | 42,245 | 21,952 | 21,952 | 112.0 | 86.4 |
+| `u00004.ll` | 16,532 | 16,532 | 6,800 | 6,800 | 87.8 | 77.6 |
+| `u00007.ll` | 10,540 | 10,540 | 7,520 | 7,520 | 80.9 | 78.0 |
+| `u00006.ll` | 1,143 | 1,143 | 2,752 | 2,752 | 94.2 | 73.4 |
+| `u00005.ll` | 512 | 512 | 2,416 | 2,416 | 81.2 | 60.8 |
+| ThinLTO リンク | — | — | 191,336（exe） | **157,736**（exe） | 1,015.8 | **481.2** |
+
+- 支配ユニット `u00008.ll` の `clang -x ir -O3 -c -ftime-report`:
+  - before: 合計 **1.5200 s**（15.97e9 命令、wall 1811.1 ms）、AArch64 ISel **421.0 ms**、Greedy RA **62.0 ms**、MI Scheduler **60.3 ms**
+  - after: 合計 **0.5194 s**（4.79e9 命令、wall 655.3 ms）、AArch64 ISel **77.6 ms**、Greedy RA **34.1 ms**、MI Scheduler **10.3 ms**
+
+- **PB49 判定への引き継ぎ**: PB46 後も支配ユニット 1 個（`regex` `u00005.ll` 523 KB / bitcode 147 KB、`deflate` `u00008.ll` 436 KB / bitcode 149 KB）が ThinLTO リンク（481〜534 ms）と単独 `-O3 -c`（573〜655 ms）の大半を占めており、PB49 の分割余地が残る。
+

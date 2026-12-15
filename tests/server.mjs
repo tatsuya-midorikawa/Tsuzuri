@@ -288,6 +288,8 @@ try {
     const states = [
       ["a valid program", () => save(main, "42\n")],
       ["an edit", () => save(main, "43\n")],
+      ["a monomorphic FixedArray.init function", () => save(main, "def make :: i64 -> i64\nfn make k =\n    let a: [i64; 16] = FixedArray.init (\\i -> i + k)\n    let b: [i64; 8] = (\\i -> i * k) |> FixedArray.init\n    a[15] + b[7]\nmake 3\n")],
+      ["a body edit that re-lowers FixedArray.init in place", () => save(main, "def make :: i64 -> i64\nfn make k =\n    let a: [i64; 16] = FixedArray.init (\\i -> i + k + 1)\n    let b: [i64; 8] = (\\i -> i * k + 2) |> FixedArray.init\n    a[15] + b[7]\nmake 3\n")],
       ["an unknown name", () => save(main, "missing\n")],
       ["a text of the same length with the same modification time", () => save(main, "mixxing\n")],
       ["a syntax error in a new module", () => { save(main, "42\n"); save(extra, "def broken :: i64 = \n"); }],
