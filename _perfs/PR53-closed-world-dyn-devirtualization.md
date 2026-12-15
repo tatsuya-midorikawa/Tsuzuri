@@ -6,7 +6,7 @@
 | 分類 | 実行速度（`dyn` のメソッド呼び出しの間接呼び出しを、実装ごとの直接呼び出しへの分岐に置き換え、インライン化を可能にする） |
 | 優先度 | P2 |
 | 規模 | M |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [A14](../_features/_completed/A14-dynamic-dispatch.md), ([PR52](PR52-three-stage-array-pipeline-fusion.md)) |
+| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [A14](../_features/_completed/A14-dynamic-dispatch.md), ([PR52](PR52-three-stage-array-pipeline-fusion.md)) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM19](_completed/PM19-dyn-existential-inline-small-buffer-optimization.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |

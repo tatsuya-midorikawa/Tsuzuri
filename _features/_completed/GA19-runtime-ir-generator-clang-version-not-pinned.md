@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../../_perfs/_completed/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
 
 ### 生成の仕組み
 

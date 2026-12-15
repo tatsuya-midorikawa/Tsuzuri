@@ -7,9 +7,9 @@
 | 優先度 | P2（hello の `__text` と WebAssembly のモジュールが縮む。native のファイルは既に C と同じページ数で、ほぼ変わらない） |
 | 規模 | M（変更前の 2 点の計測と、差があるときの bisect を含む） |
 | 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) |
-| 後続 | [PM26](../PM26-wasm-write-only-module-allocator-exports.md), [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 後続 | [PM26](../PM26-wasm-write-only-module-allocator-exports.md), [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 関連 | [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
-| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（`tsuzuri_io_write` を経由するのでバイト・flush・エラー種別が同一。既定の生成 IR が変わるので判断を記録する） |

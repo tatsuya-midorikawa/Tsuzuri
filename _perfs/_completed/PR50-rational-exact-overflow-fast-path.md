@@ -7,9 +7,9 @@
 | 優先度 | P1（C の模擬で、`r64` の混合累積が約 3.5 倍速くなる。要承認） |
 | 規模 | M（Phase 1 の判定の置き換えは S。Phase 2 の遅い経路の削減は、計測で項目ごとに採否を決める） |
 | 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md), [D16](../../_features/_completed/D16-rational-primitives.md), ([PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)) |
-| 後続 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 関連 | [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` を作り直す clang 22.1.8 の固定と `--check`）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（`numeric.c`・`numeric.ll`・`math.ll` を共有する同じレーン。PM25 が先に作り直し、PR50 はその後の版を基準にして、PM25 の D4 と同じ手順で作り直す。弱い依存）, [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律） |
-| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 高速経路の判定条件の変更と、文書化された半幅閾値の記述の改訂。D16 の「観測できる差を出さない」不変条件（オーバーフローの有無を含む）を再検証する） |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: 補助関数 `@tz.rat.op{0..3}.b{64|128}`（`src/llvm.rs:4883-5039`）が gcd なしの高速経路を選ぶ条件を、「4 成分がすべて 2^(W/2-1) 未満」（半幅）から、「未約分の結果の分子と分母が M_W 以下に収まる」ことの判定に広げる（Phase 1）。判定の形は D2 で決める（既定案は成分のビット長の和。厳密な判定と 1 ビット以内で一致する）。遅い経路 `tz_rat64_op`・`tz_rat128_op` の費用を削る（Phase 2。計測で効果を確かめた項目だけを残す）。
-- Wave の位置づけ: このチケットは Wave 2（親 [PW02](../PW02-wave2-runtime-and-formatter-measures.md)）の子チケットである。Wave 2 の子チケットは Wave 1 の親 PW01 に依存するので、`node scripts/repo-kb.mjs train` は Wave 1 が閉じるまでこのチケットを選ばない。Wave 2 は 1 つのバッチトレインの PR（AGENTS.md の G70）で、子チケットごとに 1 つの自己完結したコミットと、PW02 の締めくくりのコミットからなる。PR50 は `numeric.c`・`numeric.ll`・`math.ll` を共有する PM25 と同じレーンで、PM25 の後に進める（「依存」の弱い依存 `(PM25)` がこの順序を `repo-kb train` に伝える。PM25 が Wave 2 から外れても、PR50 は選べる）。
+- Wave の位置づけ: このチケットは Wave 2（親 [PW02](PW02-wave2-runtime-and-formatter-measures.md)）の子チケットである。Wave 2 の子チケットは Wave 1 の親 PW01 に依存するので、`node scripts/repo-kb.mjs train` は Wave 1 が閉じるまでこのチケットを選ばない。Wave 2 は 1 つのバッチトレインの PR（AGENTS.md の G70）で、子チケットごとに 1 つの自己完結したコミットと、PW02 の締めくくりのコミットからなる。PR50 は `numeric.c`・`numeric.ll`・`math.ll` を共有する PM25 と同じレーンで、PM25 の後に進める（「依存」の弱い依存 `(PM25)` がこの順序を `repo-kb train` に伝える。PM25 が Wave 2 から外れても、PR50 は選べる）。
 - 承認: D1 は要承認である。承認（または委任による決定）の記録がないうちは着手しない。承認が得られない場合は、PW02 の決定事項のとおり Wave 2 から外し、状態を `blocked` にして、理由と次に判断する時点（Wave 3 の取捨選択。PW03 の D1）を決定事項に書く（`todo` のままにすると、`repo-kb train` が次の Wave で選ぶ）。
 - 最初に読む: ① D16 の仕様 2（遅延約分モデル）と、本チケットの「変えてはいけない意味」 ② `src/llvm.rs:4883-5039` ③ `src/runtime/numeric.c:3402-3412`（`tz_rat64_canonical`）・`:3489-3589`（`tz_rat64_op`）・`:3592-3730`（`tz_rat128_op`） ④ `docs/language/06-numerics-recursion-abi.md:85-92`。
 - 最初に書くテスト: テスト計画 1・2 の境界の参照テスト。HEAD のままで通ることを確かめてから、判定を変える。
