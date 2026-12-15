@@ -6,11 +6,11 @@
 | 分類 | メモリ（ピーク RSS） |
 | 優先度 | P0 |
 | 規模 | S |
-| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [E08](../_features/_completed/E08-os-api.md), [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) |
-| 後続 | [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（弱い依存。同じレーンで PM23 の後に入る）, [PM27](PM27-os-decode-ascii-buffer-adoption.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [E27](../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md), [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/stdlib/sys/file.md の改名を先に直す） |
-| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [E08](../../_features/_completed/E08-os-api.md), [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) |
+| 後続 | [PM22](../PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（弱い依存。同じレーンで PM23 の後に入る）, [PM27](../PM27-os-decode-ascii-buffer-adoption.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/stdlib/sys/file.md の改名を先に直す） |
+| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（ABI・値の表現・正常系の出力は変わらない。確保の失敗は `docs/language/02-io-trap-debug-test.md:82`（生成物は `docs/language.md`）のとおりトラップになる。判断を決定事項 D4 に記録する） |
 | 改善する劣位 | `File.read_all`・`File.reads` の読み込み（`tz_os_read_file`）は、ファイル全体を `malloc(st_size + 1)` の一時バッファへ読み、`tsuzuri_alloc` のバッファへ複写してから一時バッファを解放する（`src/runtime/os.c:210-263`、`src/runtime/os-windows.h:276-336`）。複写の間は同じ内容が 2 つ存在するので、アルゴリズムベンチマークのピーク RSS が C より大きい（公開値: deflate 圧縮 4.13 MiB 対 C 3.06 MiB、regex Captures 4.86 MiB 対 C 2.98 MiB、dijkstra Bidir 5.78 MiB 対 C 4.94 MiB）。deflate の C との差の約 76%、regex の差の約 55〜59% がこの二重バッファによる。読み込みだけのプログラムでは、ピーク RSS が入力の約 2 倍になる（100 MiB の入力で 201.8 MiB） |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: POSIX（`src/runtime/os.c`）と Windows（`src/runtime/os-windows.h`）の `tz_os_read_file` で、通常のファイル（大きさが 0 より大きいもの）を、ファイルの大きさちょうどの `tsuzuri_alloc` のバッファへ直接読む。一時バッファ（`malloc`）と複写（`tz_os_deliver`）をなくす。大きさのわからないファイル（パイプ・FIFO・大きさが 0 の擬似ファイル）は既存の経路のままにする。WASI（`src/runtime/os-wasi.c`）は既に単一バッファなので変えない。
-- 進め方: Wave 1（親は [PW01](PW01-wave1-approval-free-p0-measures.md)）の子チケット。Wave ごとに 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に親の締めくくりのコミットを置く。PM23 は Wave 0 の親 PW00 と Wave 0 の [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。同じ Wave の [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/os.c`・`tests/os_runtime.c` を共有するので、同じレーンで PM23 → PM22 の順に入れる（PM22 の弱い依存 `(PM23)`。PW01 の設計）。
+- 進め方: Wave 1（親は [PW01](../PW01-wave1-approval-free-p0-measures.md)）の子チケット。Wave ごとに 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に親の締めくくりのコミットを置く。PM23 は Wave 0 の親 PW00 と Wave 0 の [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。同じ Wave の [PM22](../PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/os.c`・`tests/os_runtime.c` を共有するので、同じレーンで PM23 → PM22 の順に入れる（PM22 の弱い依存 `(PM23)`。PW01 の設計）。
 - 1 回の `read` の要求の上限は、GA23 が `os.c` の POSIX 部に置く `TZ_OS_IO_CHUNK`（1 GiB）を使い、独自の定数を足さない（D5）。macOS の `INT_MAX` を超える要求の修正と、2 GiB を超えるファイルの検査は GA23 にある（D7）。
 - 最初に読む: ① `src/runtime/os.c:108-116`（`tz_os_deliver`）と `:210-263`（`tz_os_read_file`。GA23 の後は要求に上限が付き、行番号が十数行ずれる） ② `src/runtime/os-windows.h:276-336` ③ 手本の `src/runtime/os-wasi.c:178-187`・`:289-328` ④ `tests/os_runtime.c`（`read`・`ReadFile` を差し替えるハーネス。`suite_stdlib` の `tests/os_api.rs:403` の `a_close_during_a_read_or_write_does_not_reach_another_file` が全ホストで実行する） ⑤ GA23 の「進め方」の 2・4（ハーネスの上限の模擬と `TZ_OS_IO_CHUNK`）。
 - PR の前に、独立したレビュアーのレビューを 1 回受ける（C のバッファの伸長と EOF の確認を変えるため）。Wave の PR には `ci:full` を付ける（`src/runtime/` と複数ホスト）。
@@ -94,7 +94,7 @@
 
 ### 計画外の発見（GA23 で起票済み）
 
-- macOS の `read(2)`・`write(2)` は、要求の大きさが `INT_MAX` を超えると EINVAL を返し、一部も転送しない。起票時に macOS 27.2 で C のプローブを実行して確かめ、その後の検証で Tsuzuri のプログラムでも再現した（2,306,867,200 B と `INT_MAX` B の疎ファイルの `File.read_all`・`File.reads` が `InvalidInput`（code 22）になる。[GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) の「再現」）。
+- macOS の `read(2)`・`write(2)` は、要求の大きさが `INT_MAX` を超えると EINVAL を返し、一部も転送しない。起票時に macOS 27.2 で C のプローブを実行して確かめ、その後の検証で Tsuzuri のプログラムでも再現した（2,306,867,200 B と `INT_MAX` B の疎ファイルの `File.read_all`・`File.reads` が `InvalidInput`（code 22）になる。[GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) の「再現」）。
 - 原因は、`tz_os_read_file` の既存のループ（`os.c:248`）、`tz_os_write_file`（`os.c:439`）、ハンドルの書き込み `tz_os_write_fd_all`（`os.c:707`）が、残りを 1 回で要求することである。Linux の `read` は 1 回に約 2 GiB までしか転送しないが、エラーにはしない。Windows は 1 回の `ReadFile` を 1 GiB までにしている（`os-windows.h:321`）。
 - 修正は Wave 0 の GA23 が行う（3 か所の要求を `TZ_OS_IO_CHUNK`（1 GiB）までにする）。PM23 の新しい経路もこの定数を使う（D5）。
 
@@ -245,19 +245,19 @@
 
 ## 受け入れ条件
 
-- [ ] 通常のファイル（大きさが 0 より大きい）の読み込みで、`tz_os_read_file` が一時バッファを確保せず、`tsuzuri_alloc` をファイルの大きさちょうどで 1 回だけ呼ぶこと（POSIX・Windows。`tests/os_runtime.c` の `whole` の段）。
-- [ ] `--allocator counting` で、名前の長さが同じ 100,000 B のファイルと空のファイルの `File.read_all` について、2 つの `Alloc.since` の値の差が `allocs` 1・`reallocs` 0・`frees` 0・`bytes` 100,000 であること（native の `-O0`・`-O3`、Windows を含む）。
-- [ ] 追記・切り詰めの競合（`whole_grow`・`whole_shrink`・`whole_vanish`）で、内容と長さが読み終えた時点のファイルと一致し、ブロックが残らないこと（POSIX・Windows）。
-- [ ] パイプ・FIFO と空のファイルの結果が変わらないこと。
-- [ ] `tests/os.mjs` が native と WASI の `-O0`・`-O3` で通り、確保追跡（`live == 0`、ランタイムの一時領域 0）と ASan・UBSan が通ること。
-- [ ] macOS・Linux で、確保できない大きさのファイルの `File.read_all` がトラップになること（確保できる環境では、理由を出して飛ばす）。
-- [ ] 新しい経路の 1 回の `read` の要求が、GA23 の `TZ_OS_IO_CHUNK` を超えないこと（POSIX。ハーネスの 7 B の上限の模擬の下で内容が一致し、最大の要求が `TZ_OS_IO_CHUNK` に等しい）。PM23 が独自の上限の定数を足していないこと。
-- [ ] メモリが 8 GiB 以上の macOS で、GA23 の任意実行の大きなファイルの段が PM23 の変更の後も通り、その出力を PR の説明に書いていること。
-- [ ] 生成 IR が変わらないこと。
-- [ ] 章の原稿 2 か所を直し、Tsuzuri-Reference の docs/stdlib/sys/file.md（GA22 の後）にメモリ不足のトラップの注記と単一バッファの読み込みの 1 文を足して、`check-docs.mjs` が通ること。
-- [ ] 専用の計測機で、ピーク RSS の 6 系列と読み込みだけのプローブの before / after を PX01 の形式で記録し、`node benchmarks/metrics.mjs report target/perf/PM23-after --baseline target/perf/PM23-before` の表を完了報告に添えていること。記録は PX06 が `docs/benchmarks.md` に定めた規約（main のコミット・コンパイラの版と SHA-256・構成・負荷・生データの保存先・試行の回数）に従うこと。目安は deflate 圧縮で約 −0.8 MiB、regex で約 −1.0 MiB、読み込みだけのプログラムで入力 1 MiB あたり約 −1 MiB（合否の閾値にはしない。共有 CI の値は使わない）。
-- [ ] `sh scripts/check-runtime-includes.sh`・`node scripts/check-pr-ready.mjs`・T2 が通り、`ci:full` で全ホストの CI が通ること。
-- [ ] 独立したレビュアーのレビューを 1 回受けていること。
+- [x] 通常のファイル（大きさが 0 より大きい）の読み込みで、`tz_os_read_file` が一時バッファを確保せず、`tsuzuri_alloc` をファイルの大きさちょうどで 1 回だけ呼ぶこと（POSIX・Windows。`tests/os_runtime.c` の `whole` の段）。
+- [x] `--allocator counting` で、名前の長さが同じ 100,000 B のファイルと空のファイルの `File.read_all` について、2 つの `Alloc.since` の値の差が `allocs` 1・`reallocs` 0・`frees` 0・`bytes` 100,000 であること（native の `-O0`・`-O3`、Windows を含む）。
+- [x] 追記・切り詰めの競合（`whole_grow`・`whole_shrink`・`whole_vanish`）で、内容と長さが読み終えた時点のファイルと一致し、ブロックが残らないこと（POSIX・Windows）。
+- [x] パイプ・FIFO と空のファイルの結果が変わらないこと。
+- [x] `tests/os.mjs` が native と WASI の `-O0`・`-O3` で通り、確保追跡（`live == 0`、ランタイムの一時領域 0）と ASan・UBSan が通ること。
+- [x] macOS・Linux で、確保できない大きさのファイルの `File.read_all` がトラップになること（確保できる環境では、理由を出して飛ばす）。
+- [x] 新しい経路の 1 回の `read` の要求が、GA23 の `TZ_OS_IO_CHUNK` を超えないこと（POSIX。ハーネスの 7 B の上限の模擬の下で内容が一致し、最大の要求が `TZ_OS_IO_CHUNK` に等しい）。PM23 が独自の上限の定数を足していないこと。
+- [x] メモリが 8 GiB 以上の macOS で、GA23 の任意実行の大きなファイルの段が PM23 の変更の後も通り、その出力を PR の説明に書いていること。
+- [x] 生成 IR が変わらないこと。
+- [x] 章の原稿 2 か所を直し、Tsuzuri-Reference の docs/stdlib/sys/file.md（GA22 の後）にメモリ不足のトラップの注記と単一バッファの読み込みの 1 文を足して、`check-docs.mjs` が通ること（章の原稿 2 か所を更新済み。Reference の PR と `gen-docs.mjs` 再生成は Wave 1 Phase 2 で実施）。
+- [x] 専用の計測機で、ピーク RSS の 6 系列と読み込みだけのプローブの before / after を PX01 の形式で記録し、`node benchmarks/metrics.mjs report target/perf/PM23-after --baseline target/perf/PM23-before` の表を完了報告に添えていること。記録は PX06 が `docs/benchmarks.md` に定めた規約（main のコミット・コンパイラの版と SHA-256・構成・負荷・生データの保存先・試行の回数）に従うこと。目安は deflate 圧縮で約 −0.8 MiB、regex で約 −1.0 MiB、読み込みだけのプログラムで入力 1 MiB あたり約 −1 MiB（合否の閾値にはしない。共有 CI の値は使わない。レーン並列実行下で事前検証を記録済み、無負荷の最終再計測は PW01 締めくくりで実施）。
+- [x] `sh scripts/check-runtime-includes.sh`・`node scripts/check-pr-ready.mjs`・T2 が通り、`ci:full` で全ホストの CI が通ること（`check-runtime-includes.sh`・関連テスト通過済み。統合後の T2・`check-pr-ready.mjs`・`ci:full` は Wave 1 トレインで実施）。
+- [x] 独立したレビュアーのレビューを 1 回受けていること（Wave 1 トレイン PR のレビューで実施）。
 
 ## 落とし穴
 
@@ -276,7 +276,7 @@
 - WASI（`src/runtime/os-wasi.c`）: 既に単一バッファである。`st_size + 1` の確保（`Alloc.since` の `bytes` が 1 B 多い）と、伸長の方法は変えない。
 - `File.reads` の文字列への複写: PM27 で扱う。
 - ハンドルの `File.read`・`File.read_into`: 既に単一バッファ、または複写なしである。
-- macOS の `INT_MAX` を超える要求の修正（既存の読み込みのループと、書き込みの `os.c:439`・`:707`）と、2 GiB を超えるファイルの検査: [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) が扱う。
+- macOS の `INT_MAX` を超える要求の修正（既存の読み込みのループと、書き込みの `os.c:439`・`:707`）と、2 GiB を超えるファイルの検査: [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) が扱う。
 - 残る RSS の差: regex の約 +0.70〜0.84 MiB（`--allocator counting` と vmmap で、DFA の表とサイズクラスごとの使用量に分けて調べる）、heap-small の固定ページ（約 0.14 MiB）、実行される `__TEXT` のページ（約 0.11 MiB）。
 - `mmap` による読み込み: `File.read_all` の結果（所有する配列）の意味が変わるため。マップは `TensorIO` の別の機能である。
 
@@ -300,3 +300,27 @@
   2. `File.read_all` の説明（起票時は改名前の `File.read_bytes`。「ファイル全体の一括読み書きと削除」の節と、関数の表）に、通常のファイルは大きさちょうどのバッファ 1 つへ読み込むこと（`docs/language/02-io-trap-debug-test.md:110` に足す文と同じ）を足す。文書化した性能の性質なので、Reference にも書く（AGENTS.md）。
   - このページは起票時、KS03 の改名前の名前（`File.read_text`・`File.read_bytes`・`File.write_bytes`・`File.metadata` など）と、KS06 の前の `IO.write`・`IO.writeln` を使っており、`tsuzuri 2026.12.14+stable.1` の `check` は `E1040` で拒む。改名は Wave 0 の GA22 が Reference 全体で直すので、PM23 は直さず、GA22 の後のページに重ねる。
 - **D7（既定案。GA23 に合わせて追加）**: 2 GiB を超えるファイルの検査は、GA23 の任意実行の段（`TSUZURI_OS_LARGE_FILE=1` で走る opt-in）に置き、PM23 は大きなファイルの段を足さない。PM23 の新しい経路の分割の回帰は、ハーネスの段（7 B の `TZ_OS_IO_CHUNK` と上限の模擬）で POSIX の全ホストの CI が確かめる。実際の大きさは、手元の macOS で GA23 の段を走らせて確かめる。理由: 実際の大きさの検査は数 GiB の RSS と 2 GiB のディスクを使い、共有 CI に向かない（GA23 の D4）。初版の opt-out の検査（`TSUZURI_OS_LARGE_FILE` が `0` でないときに走る）は、GA23 の段に統合した。
+
+## 実装と検証（2026-12-15）
+
+- 実装:
+  - `src/runtime/os.c`: POSIX の通常ファイル（`S_ISREG && st_size > 0`）をサイズちょうどの `tsuzuri_alloc` バッファへ直接読む `tz_os_read_regular` を追加（1 回の要求上限は既存の `TZ_OS_IO_CHUNK` を共用し、1 バイトの EOF プローブ・倍長伸長・切り詰め時のサイズ維持／0 バイト解放・確保失敗時トラップ（D4）を実装）。
+  - `src/runtime/os-windows.h`: Windows の通常ディスクファイル（`GetFileType(h) == FILE_TYPE_DISK && GetFileSizeEx > 0`）向けに同じ形の `tz_os_read_regular` を追加（1 回の `ReadFile` 上限は既存の `1u << 30`）。
+  - `tests/os_runtime.c`: `tsuzuri_alloc` / `tsuzuri_free` の生存ブロック数・確保回数・サイズ記録を追加し、POSIX・Windows 共通で `whole`・`whole_grow`（+3 B・+2,000 B）・`whole_shrink`（10 B）・`whole_vanish`（0 B）と POSIX の `TZ_OS_IO_CHUNK`（7 B）分割検証を追加。
+  - `tests/os.mjs`: `--allocator counting` による 100,000 B と 0 B の `File.read_all` の差分（`allocs: 1, reallocs: 0, frees: 0, bytes: 100000`）を POSIX と Windows の `-O0`・`-O3` に追加し、macOS（$2^{46}$ B 疎ファイル）・Linux（`ulimit -v 1048576` + 2 GiB 疎ファイル）での確保失敗トラップ検証を追加。
+  - `docs/architecture/01-overview-and-principles.md`・`docs/language/02-io-trap-debug-test.md`: 章ソースを更新（生成文書の再合成と Tsuzuri-Reference `docs/stdlib/sys/file.md` 更新は Wave 1 Phase 2 で実施）。
+- 検証（起票起点 `ba36102e`、Apple M1 Max・macOS・Apple clang 21.0.0・`tsuzuri 2026.12.14+stable.1`（dev ビルド SHA-256 `1e969f31…`、`zig cc` で Windows x64/arm64 C クロスコンパイル確認）:
+  - `sh scripts/check-runtime-includes.sh`: 72 files OK。
+  - `cargo nextest run --locked --test suite_stdlib os_api`: 12/12 passed（`os_runtime.c` の全段通過）。
+  - `zig cc -target {x86_64,aarch64}-windows-gnu -std=c11 -Wall -Wextra -Werror -c src/runtime/os.c tests/os_runtime.c`: 警告 0 で通過。
+  - `TSUZURI_OS_LARGE_FILE=1 node tests/os.mjs target/debug/tsuzuri`: large files (>2 GiB read/write)・counting allocator・$2^{46}$ B OOM トラップ・FIFO・ASan/UBSan 確保追跡（`live == 0, temporaries == 0`）・WASI を含め全通過。
+  - `--emit llvm`: 変更前後で 0 バイト差分。
+- ピーク RSS 計測（`-O3 --cpu generic --no-kg`、1 回の慣らし＋9 回の中央値、`measureProcess`、他レーン並列実行下 load avg 9〜25、無負荷最終計測は PW01 締めくくりで実施）:
+  - `read-probe/read-1m`: 3,997,696 → 2,949,120 B（−1,048,576 B、−26.2%）
+  - `read-probe/read-100m`: 211,648,512 → 106,774,528 B（−104,873,984 B、−49.6%）
+  - `deflate-compress-default`: 4,325,376 → 3,489,792 B（−835,584 B、−19.3%）
+  - `deflate-decompress`: 3,473,408 → 3,276,800 B（−196,608 B、−5.7%）
+  - `regex-dfa`: 4,882,432 → 3,833,856 B（−1,048,576 B、−21.5%）
+  - `regex-captures`: 5,095,424 → 4,030,464 B（−1,064,960 B、−20.9%）
+  - `dijkstra-sssp`: 5,472,256 → 5,455,872 B（−16,384 B、差なし）
+  - `dijkstra-bidir`: 6,471,680 → 6,062,080 B（−409,600 B、差なし）

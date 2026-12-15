@@ -106,13 +106,22 @@ static ssize_t tz_test_write(int descriptor, const void *data, size_t size) {
 
 #include "../src/runtime/os.c"
 
+// PM23: tracks live blocks and requested sizes of tsuzuri_alloc / tsuzuri_free.
+static _Atomic int64_t tz_test_live_blocks;
+static _Atomic int64_t tz_test_alloc_calls;
+static _Atomic int64_t tz_test_last_alloc_size;
+
 void *tsuzuri_alloc(int64_t size) {
     void *pointer = malloc((size_t)size);
     if (pointer == NULL) abort();
+    atomic_fetch_add(&tz_test_live_blocks, 1);
+    atomic_fetch_add(&tz_test_alloc_calls, 1);
+    atomic_store(&tz_test_last_alloc_size, size);
     return pointer;
 }
 
 void tsuzuri_free(void *pointer) {
+    if (pointer != NULL) atomic_fetch_sub(&tz_test_live_blocks, 1);
     free(pointer);
 }
 
@@ -428,6 +437,56 @@ static void wait_a_moment(void) {
 #endif
 }
 
+// PM23: helpers for whole-file single-buffer read and concurrent growth / truncation tests.
+static char whole_target_path[2304];
+static unsigned char whole_extra_bytes[2000];
+static size_t whole_extra_length;
+static int64_t whole_truncate_length;
+
+static void write_whole_file(const char *path, const unsigned char *data, size_t length) {
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL);
+    if (length > 0) CHECK(fwrite(data, 1, length, file) == length);
+    CHECK(fclose(file) == 0);
+}
+
+static void whole_append_before_read(void) {
+#if defined(_WIN32)
+    int64_t status = 0;
+    wchar_t *wpath = tz_os_wide(whole_target_path, NULL, &status);
+    CHECK(wpath != NULL);
+    HANDLE h = tz_os_open_file(wpath, FILE_APPEND_DATA, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+    free(wpath);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    DWORD put = 0;
+    CHECK(WriteFile(h, whole_extra_bytes, (DWORD)whole_extra_length, &put, NULL) && put == (DWORD)whole_extra_length);
+    CHECK(CloseHandle(h));
+#else
+    FILE *file = fopen(whole_target_path, "ab");
+    CHECK(file != NULL);
+    CHECK(fwrite(whole_extra_bytes, 1, whole_extra_length, file) == whole_extra_length);
+    CHECK(fclose(file) == 0);
+#endif
+}
+
+static void whole_truncate_before_read(void) {
+#if defined(_WIN32)
+    int64_t status = 0;
+    wchar_t *wpath = tz_os_wide(whole_target_path, NULL, &status);
+    CHECK(wpath != NULL);
+    HANDLE h = tz_os_open_file(wpath, GENERIC_WRITE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+    free(wpath);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    LARGE_INTEGER pos;
+    pos.QuadPart = whole_truncate_length;
+    CHECK(SetFilePointerEx(h, pos, NULL, FILE_BEGIN));
+    CHECK(SetEndOfFile(h));
+    CHECK(CloseHandle(h));
+#else
+    CHECK(truncate(whole_target_path, (off_t)whole_truncate_length) == 0);
+#endif
+}
+
 int main(int argc, char **argv) {
 #if !defined(_WIN32)
     if (argc == 3 && strcmp(argv[1], "--spawn-child") == 0) {
@@ -721,7 +780,97 @@ int main(int argc, char **argv) {
         CHECK(sigaction(SIGPIPE, &previous_pipe, NULL) == 0);
         CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
     }
+#endif
 
+    // PM23: single-buffer whole-file read of regular files, concurrent append/truncate, and (POSIX) chunked read.
+    {
+        unsigned char base[1000];
+        for (size_t i = 0; i < sizeof base; i++) base[i] = (unsigned char)((i * 17 + 11) & 255);
+        for (size_t i = 0; i < sizeof whole_extra_bytes; i++) whole_extra_bytes[i] = (unsigned char)((i * 23 + 5) & 255);
+        unsigned char grown_small[1003];
+        memcpy(grown_small, base, sizeof base);
+        memcpy(grown_small + sizeof base, whole_extra_bytes, 3);
+        unsigned char grown_large[3000];
+        memcpy(grown_large, base, sizeof base);
+        memcpy(grown_large + sizeof base, whole_extra_bytes, sizeof whole_extra_bytes);
+
+        int path_len = snprintf(whole_target_path, sizeof whole_target_path, "%s", path_of("whole.bin"));
+        CHECK(path_len > 0 && (size_t)path_len < sizeof whole_target_path);
+
+#if !defined(_WIN32)
+        tz_test_io_limit = TZ_OS_IO_CHUNK;
+        tz_test_io_largest = 0;
+#endif
+        struct tz_os_buffer whole_out;
+        int64_t live_before;
+
+        stage = "whole";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        write_whole_file(whole_target_path, base, sizeof base);
+        live_before = atomic_load(&tz_test_live_blocks);
+        atomic_store(&tz_test_alloc_calls, 0);
+        atomic_store(&tz_test_last_alloc_size, 0);
+        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK(whole_out.length == (int64_t)sizeof base && memcmp(whole_out.data, base, sizeof base) == 0);
+        CHECK(atomic_load(&tz_test_alloc_calls) == 1);
+        CHECK(atomic_load(&tz_test_last_alloc_size) == (int64_t)sizeof base);
+        tsuzuri_free(whole_out.data);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+        stage = "whole_grow";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        write_whole_file(whole_target_path, base, sizeof base);
+        whole_extra_length = 3;
+        tz_test_in_use = whole_append_before_read;
+        live_before = atomic_load(&tz_test_live_blocks);
+        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK(tz_test_in_use == NULL);
+        CHECK(whole_out.length == (int64_t)sizeof grown_small && memcmp(whole_out.data, grown_small, sizeof grown_small) == 0);
+        tsuzuri_free(whole_out.data);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+        write_whole_file(whole_target_path, base, sizeof base);
+        whole_extra_length = sizeof whole_extra_bytes;
+        tz_test_in_use = whole_append_before_read;
+        live_before = atomic_load(&tz_test_live_blocks);
+        atomic_store(&tz_test_alloc_calls, 0);
+        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK(tz_test_in_use == NULL);
+        CHECK(whole_out.length == (int64_t)sizeof grown_large && memcmp(whole_out.data, grown_large, sizeof grown_large) == 0);
+        CHECK(atomic_load(&tz_test_alloc_calls) == 3);
+        tsuzuri_free(whole_out.data);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+        stage = "whole_shrink";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        write_whole_file(whole_target_path, base, sizeof base);
+        whole_truncate_length = 10;
+        tz_test_in_use = whole_truncate_before_read;
+        live_before = atomic_load(&tz_test_live_blocks);
+        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK(tz_test_in_use == NULL);
+        CHECK(whole_out.length == 10 && memcmp(whole_out.data, base, 10) == 0);
+        tsuzuri_free(whole_out.data);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+        stage = "whole_vanish";
+        fprintf(stderr, "os_runtime: %s\n", stage);
+        write_whole_file(whole_target_path, base, sizeof base);
+        whole_truncate_length = 0;
+        tz_test_in_use = whole_truncate_before_read;
+        live_before = atomic_load(&tz_test_live_blocks);
+        CHECK_STATUS(tsuzuri_os_read(&whole_out, 0, bytes(whole_target_path), (int64_t)strlen(whole_target_path)), 0);
+        CHECK(tz_test_in_use == NULL);
+        CHECK(whole_out.data == NULL && whole_out.length == 0);
+        CHECK(atomic_load(&tz_test_live_blocks) == live_before);
+
+#if !defined(_WIN32)
+        CHECK(tz_test_io_largest == TZ_OS_IO_CHUNK);
+        tz_test_io_limit = 0;
+#endif
+    }
+
+#if !defined(_WIN32)
     stage = "descriptors";
     int again = dup(0);
     CHECK(again == lowest && close(again) == 0);

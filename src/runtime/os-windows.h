@@ -273,6 +273,55 @@ static int tz_os_is_name_surrogate_dir(const wchar_t *path) {
     return result;
 }
 
+// PM23: a regular disk file of `size` bytes, read straight into the block that the caller will own.
+static int64_t tz_os_read_regular(struct tz_os_buffer *output, HANDLE h, size_t size) {
+    size_t capacity = size, length = 0;
+    unsigned char *buffer = (unsigned char *)tsuzuri_alloc((int64_t)capacity); /* a failure traps (D4) */
+    int64_t status = 0;
+    for (;;) {
+        if (length == capacity) {
+            unsigned char probe; /* one byte: @tsuzuri_os_read has 4,096 B of stack (PM13) */
+            DWORD extra = 0;
+            if (!ReadFile(h, &probe, 1, &extra, NULL)) {
+                DWORD err = GetLastError();
+                if (err != ERROR_BROKEN_PIPE) status = tz_os_win_error(err);
+                break;
+            }
+            if (extra == 0) break; /* the end that GetFileSizeEx reported */
+            if (capacity > (size_t)INT64_MAX / 2) {
+                status = tz_os_status(TZ_OS_OTHER, ERROR_NOT_ENOUGH_MEMORY);
+                break;
+            }
+            /* The file grew after GetFileSizeEx: a new block, as io.c and os-wasi.c grow theirs. */
+            unsigned char *larger = (unsigned char *)tsuzuri_alloc((int64_t)(capacity * 2));
+            memcpy(larger, buffer, length);
+            tsuzuri_free(buffer);
+            buffer = larger;
+            capacity *= 2;
+            buffer[length++] = probe;
+            continue;
+        }
+        size_t avail = capacity - length;
+        DWORD chunk = avail > (size_t)(1u << 30) ? (DWORD)(1u << 30) : (DWORD)avail;
+        DWORD got = 0;
+        if (!ReadFile(h, buffer + length, chunk, &got, NULL)) {
+            DWORD err = GetLastError();
+            if (err != ERROR_BROKEN_PIPE) status = tz_os_win_error(err);
+            break;
+        }
+        if (got == 0) break; /* the file shrank after GetFileSizeEx: keep the block (D3) */
+        length += (size_t)got;
+    }
+    CloseHandle(h);
+    if (status != 0 || length == 0) {
+        tsuzuri_free(buffer); /* the output stays NULL and 0 (tz_os_read_now cleared it) */
+        return status;
+    }
+    output->data = buffer;
+    output->length = (int64_t)length;
+    return 0;
+}
+
 static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
     int64_t status = 0;
     wchar_t *wpath = tz_os_wide(name, NULL, &status);
@@ -291,8 +340,12 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
         return tz_os_invalid_input();
     }
     LARGE_INTEGER size;
+    int has_size = GetFileSizeEx(h, &size);
+    if (GetFileType(h) == FILE_TYPE_DISK && has_size && size.QuadPart > 0) {
+        return tz_os_read_regular(output, h, (size_t)size.QuadPart);
+    }
     size_t capacity = 4096;
-    if (GetFileSizeEx(h, &size) && size.QuadPart > 0 && (uint64_t)size.QuadPart < (uint64_t)SIZE_MAX / 2) {
+    if (has_size && size.QuadPart > 0 && (uint64_t)size.QuadPart < (uint64_t)SIZE_MAX / 2) {
         capacity = (size_t)size.QuadPart + 1;
     }
     unsigned char *buffer = (unsigned char *)malloc(capacity);
