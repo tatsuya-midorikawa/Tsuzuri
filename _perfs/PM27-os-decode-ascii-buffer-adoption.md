@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM23](PM23-single-buffer-whole-file-read.md), [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM03](_completed/PM03-compact-strings.md), [PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
+| 関連 | [PM03](_completed/PM03-compact-strings.md), [PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -243,7 +243,7 @@
 - `docs/language/02-io-trap-debug-test.md:101-110`（`Os.decode`・`File.reads` の段落）: ASCII のファイルの `File.reads` が、読み込んだバッファを文字列のバッファとして引き継ぐこと（ピークのメモリが内容 1 つ分になる）と、確保量が長さより大きいまま引き継ぐ場合（D6）を 1〜2 文で足す。
 - `docs/language/03-types-and-memory.md:587-594`（所有権移送 API の表）は変えない（公開の移送 API を足さない）。
 - 章の原稿を直し、`docs/architecture.md`・`docs/language.md` は統合したトレインのブランチで `node scripts/gen-docs.mjs` によって 1 回だけ再生成する（G70。生成後のファイルは直接編集しない）。
-- Tsuzuri-Reference（同じ PR で同期する）: `docs/stdlib/sys/file.md` の `File.reads` の説明と関数の表に、ASCII のファイルでバッファを引き継ぐことを書く。起票時（Reference の HEAD `a9928cc`）のこのページは KS03 の改名前の名前（`File.read_text` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期するので、PM27 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM27 では行わない。`docs/stdlib/sys/os.md`（`Os.decode`）と `docs/stdlib/text/utf8string.md:211` は、`Os.decode` を変えないので直さない（両ページに残る改名前の `IO.writeln`・`IO.try_readln` も GA22 の範囲）。
+- Tsuzuri-Reference（同じ PR で同期する）: `docs/stdlib/sys/file.md` の `File.reads` の説明と関数の表に、ASCII のファイルでバッファを引き継ぐことを書く。起票時（Reference の HEAD `a9928cc`）のこのページは KS03 の改名前の名前（`File.read_text` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期するので、PM27 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM27 では行わない。`docs/stdlib/sys/os.md`（`Os.decode`）と `docs/stdlib/text/utf8string.md:211` は、`Os.decode` を変えないので直さない（両ページに残る改名前の `IO.writeln`・`IO.try_readln` も GA22 の範囲）。
 
 ## 受け入れ条件
 

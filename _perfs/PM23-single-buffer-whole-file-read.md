@@ -6,9 +6,9 @@
 | 分類 | メモリ（ピーク RSS） |
 | 優先度 | P0 |
 | 規模 | S |
-| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [E08](../_features/_completed/E08-os-api.md), [GA23](../_features/GA23-macos-file-io-over-int-max-fails-with-einval.md) |
+| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [E08](../_features/_completed/E08-os-api.md), [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) |
 | 後続 | [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（弱い依存。同じレーンで PM23 の後に入る）, [PM27](PM27-os-decode-ascii-buffer-adoption.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [E27](../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md), [GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/stdlib/sys/file.md の改名を先に直す） |
+| 関連 | [E27](../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [PM13](_completed/PM13-tzroutine-static-stack-sizing-and-tiered-pools.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md), [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/stdlib/sys/file.md の改名を先に直す） |
 | 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: POSIX（`src/runtime/os.c`）と Windows（`src/runtime/os-windows.h`）の `tz_os_read_file` で、通常のファイル（大きさが 0 より大きいもの）を、ファイルの大きさちょうどの `tsuzuri_alloc` のバッファへ直接読む。一時バッファ（`malloc`）と複写（`tz_os_deliver`）をなくす。大きさのわからないファイル（パイプ・FIFO・大きさが 0 の擬似ファイル）は既存の経路のままにする。WASI（`src/runtime/os-wasi.c`）は既に単一バッファなので変えない。
-- 進め方: Wave 1（親は [PW01](PW01-wave1-approval-free-p0-measures.md)）の子チケット。Wave ごとに 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に親の締めくくりのコミットを置く。PM23 は Wave 0 の親 PW00 と Wave 0 の [GA23](../_features/GA23-macos-file-io-over-int-max-fails-with-einval.md) に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。同じ Wave の [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/os.c`・`tests/os_runtime.c` を共有するので、同じレーンで PM23 → PM22 の順に入れる（PM22 の弱い依存 `(PM23)`。PW01 の設計）。
+- 進め方: Wave 1（親は [PW01](PW01-wave1-approval-free-p0-measures.md)）の子チケット。Wave ごとに 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に親の締めくくりのコミットを置く。PM23 は Wave 0 の親 PW00 と Wave 0 の [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) に依存するので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。同じ Wave の [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/os.c`・`tests/os_runtime.c` を共有するので、同じレーンで PM23 → PM22 の順に入れる（PM22 の弱い依存 `(PM23)`。PW01 の設計）。
 - 1 回の `read` の要求の上限は、GA23 が `os.c` の POSIX 部に置く `TZ_OS_IO_CHUNK`（1 GiB）を使い、独自の定数を足さない（D5）。macOS の `INT_MAX` を超える要求の修正と、2 GiB を超えるファイルの検査は GA23 にある（D7）。
 - 最初に読む: ① `src/runtime/os.c:108-116`（`tz_os_deliver`）と `:210-263`（`tz_os_read_file`。GA23 の後は要求に上限が付き、行番号が十数行ずれる） ② `src/runtime/os-windows.h:276-336` ③ 手本の `src/runtime/os-wasi.c:178-187`・`:289-328` ④ `tests/os_runtime.c`（`read`・`ReadFile` を差し替えるハーネス。`suite_stdlib` の `tests/os_api.rs:403` の `a_close_during_a_read_or_write_does_not_reach_another_file` が全ホストで実行する） ⑤ GA23 の「進め方」の 2・4（ハーネスの上限の模擬と `TZ_OS_IO_CHUNK`）。
 - PR の前に、独立したレビュアーのレビューを 1 回受ける（C のバッファの伸長と EOF の確認を変えるため）。Wave の PR には `ci:full` を付ける（`src/runtime/` と複数ホスト）。
@@ -94,7 +94,7 @@
 
 ### 計画外の発見（GA23 で起票済み）
 
-- macOS の `read(2)`・`write(2)` は、要求の大きさが `INT_MAX` を超えると EINVAL を返し、一部も転送しない。起票時に macOS 27.2 で C のプローブを実行して確かめ、その後の検証で Tsuzuri のプログラムでも再現した（2,306,867,200 B と `INT_MAX` B の疎ファイルの `File.read_all`・`File.reads` が `InvalidInput`（code 22）になる。[GA23](../_features/GA23-macos-file-io-over-int-max-fails-with-einval.md) の「再現」）。
+- macOS の `read(2)`・`write(2)` は、要求の大きさが `INT_MAX` を超えると EINVAL を返し、一部も転送しない。起票時に macOS 27.2 で C のプローブを実行して確かめ、その後の検証で Tsuzuri のプログラムでも再現した（2,306,867,200 B と `INT_MAX` B の疎ファイルの `File.read_all`・`File.reads` が `InvalidInput`（code 22）になる。[GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) の「再現」）。
 - 原因は、`tz_os_read_file` の既存のループ（`os.c:248`）、`tz_os_write_file`（`os.c:439`）、ハンドルの書き込み `tz_os_write_fd_all`（`os.c:707`）が、残りを 1 回で要求することである。Linux の `read` は 1 回に約 2 GiB までしか転送しないが、エラーにはしない。Windows は 1 回の `ReadFile` を 1 GiB までにしている（`os-windows.h:321`）。
 - 修正は Wave 0 の GA23 が行う（3 か所の要求を `TZ_OS_IO_CHUNK`（1 GiB）までにする）。PM23 の新しい経路もこの定数を使う（D5）。
 
@@ -276,7 +276,7 @@
 - WASI（`src/runtime/os-wasi.c`）: 既に単一バッファである。`st_size + 1` の確保（`Alloc.since` の `bytes` が 1 B 多い）と、伸長の方法は変えない。
 - `File.reads` の文字列への複写: PM27 で扱う。
 - ハンドルの `File.read`・`File.read_into`: 既に単一バッファ、または複写なしである。
-- macOS の `INT_MAX` を超える要求の修正（既存の読み込みのループと、書き込みの `os.c:439`・`:707`）と、2 GiB を超えるファイルの検査: [GA23](../_features/GA23-macos-file-io-over-int-max-fails-with-einval.md) が扱う。
+- macOS の `INT_MAX` を超える要求の修正（既存の読み込みのループと、書き込みの `os.c:439`・`:707`）と、2 GiB を超えるファイルの検査: [GA23](../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) が扱う。
 - 残る RSS の差: regex の約 +0.70〜0.84 MiB（`--allocator counting` と vmmap で、DFA の表とサイズクラスごとの使用量に分けて調べる）、heap-small の固定ページ（約 0.14 MiB）、実行される `__TEXT` のページ（約 0.11 MiB）。
 - `mmap` による読み込み: `File.read_all` の結果（所有する配列）の意味が変わるため。マップは `TensorIO` の別の機能である。
 

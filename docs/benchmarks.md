@@ -297,6 +297,37 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
   - `gpu-matmul-f32-1024`: `Linalg.matmul_parallel` **17.652 ms** に対し、Vulkan 常駐 **8.319 ms**・ホスト往復込み **9.002 ms**、**`Gpu.Auto` 8.571 ms**（コスト見積りに基づき自動的に Vulkan を選択し並列 CPU の約 **2.06 倍高速**）。
   - 小規模要素数や軽量 1-lane カーネル（`run-gpu.mjs`・`run-gpu-device.mjs`・`run-gpu-vulkan.mjs`）ではホスト↔デバイス転送と同期の固定費（約 0.3〜0.5 ms）が支配するため、`Gpu.Auto` は命令重み×要素数が初期化・転送コストを回収できる規模でのみ GPU を選択します。
 
+#### 有理数 `r64` の同一計測機 A/B 検証と基準値（PR47、2026-12-15）
+
+- **結論（[PR47](../_perfs/_completed/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)）**:
+  - 同一計測機での交互 A/B 計測（D16 完了時 `22578530` vs `origin/main` `7530e6af`、Apple M1 Max・macOS arm64、Apple clang 21.0.0 `/usr/bin/clang`、3 試行 × 9 サンプル、チェックサム `1508954521`、`uptime` 開始前 `10.06 20.45 26.37` → 終了後 `9.90 20.24 26.26`）において、`rational_mixed_accum`（`r64-lazy`）の比 `B / A` は `0.9936×`・`1.0025×`・`1.0019×`（3 試行中央値 **30.923 ms** vs **30.972 ms**）であり、全 3 試行で 1.05 以下となったため **Apple M1 Max では退行なし** と確定しました。
+  - **x86-64 での退行の有無は未確認** です。D16 完了時の記録 `20.204 ms` は Windows x86-64（AMD Ryzen AI 7 PRO 350・Clang 22.1.8）の値であり、計測機・OS・ISA・Clang 版が異なるため Apple M1 Max の値とは比較できません（[記録の規約 8](#記録の規約)）。
+  - 同一 A/B での参考値: `rational_mixed_accum`（`eager-euclid-gcd`）は 3 試行中央値 `36.902 ms` vs `37.024 ms`（`1.0041×` / `0.9981×` / `1.0066×`）、`rational_chain_6op`（`r64-lazy`）は `0.845 ms` vs `0.485 ms`（`0.5767×` / `0.5741×` / `0.5689×`）。
+- **Clang 版の切り分け（同一コンパイラ `7530e6af`、3 試行 × 9 サンプル、`uptime` `10.47 20.19 26.21` → `10.11 19.95 26.09`）**:
+  - Apple clang 21.0.0（`/usr/bin/clang`）vs Homebrew clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`）:
+    - `rational_mixed_accum`（`r64-lazy`）: **30.916 ms** vs **29.617 ms**（比 `0.9556×` / `0.9602×` / `0.9580×`）
+    - `rational_mixed_accum`（`eager-euclid-gcd`）: **37.047 ms** vs **36.812 ms**（比 `1.0024×` / `0.9963×` / `0.9900×`）
+    - `rational_chain_6op`（`r64-lazy`）: **0.487 ms** vs **0.249 ms**（比 `0.5157×` / `0.5128×` / `0.5042×`）
+- **PR47 基準値（`target/perf/PR47-after`、PR50 向けベースライン）**:
+  - **計測日**: `2026-12-15`
+  - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
+  - **コンパイラ**: `origin/main` コミット `7530e6af`（`7530e6af0fd64de56d3b79d29c14eb0a0544c28d`）、版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`
+  - **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`node: v20.19.6`
+  - **ハーネス・試行**: `benchmarks/run-rational.mjs --samples 9`（PR47、PR `#324`、単一実行・9 サンプル）
+  - **前後の負荷（`uptime`）**: 開始前 `8.96 18.10 25.05` → 終了後 `8.81 17.77 24.85`
+  - **生データ保存先**: `target/perf/PR47-before`・`target/perf/PR47-after`
+
+| ワークロード | variant | 中央値 (ms) | 最小 (ms) | 最大 (ms) | 備考 |
+| --- | --- | ---: | ---: | ---: | --- |
+| `rational_chain_6op` (1,000,000) | `r64-lazy` | 0.487 | 0.469 | 0.517 | 遅延約分 `r64` |
+| `rational_chain_6op` (1,000,000) | `eager-euclid-gcd` | 23.507 | 22.992 | 23.680 | 即時 Euclid GCD |
+| `rational_chain_6op` (1,000,000) | `d64` | 144.463 | 143.643 | 145.889 | 十進浮動小数点参考値（厳密有理数ではない） |
+| `rational_chain_6op` (1,000,000) | `f64` | 0.898 | 0.881 | 0.957 | 厳密有理数ではない参考値 |
+| `rational_mixed_accum` (1,000,000) | `r64-lazy` | 30.635 | 29.811 | 31.166 | PR50 改善対象 |
+| `rational_mixed_accum` (1,000,000) | `eager-euclid-gcd` | 37.023 | 36.614 | 37.477 | 即時 Euclid GCD |
+| `rational_mixed_accum` (1,000,000) | `f64` | 0.997 | 0.966 | 1.006 | PR47 D3 追加: 厳密有理数ではない下限参考値 |
+| `rational_format_parse` (100,000) | `r64-lazy` | 153.514 | 152.774 | 154.603 | 書式化＋パース |
+
 <a id="ビルド記録2026-10-14計上範囲の修正後"></a>
 <a id="規模の上限phase-3"></a>
 <a id="llvm-への受け渡しpb03第3フェーズ2026-10-16"></a>
@@ -351,8 +382,8 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
   - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
   - **コンパイラ**: `origin/main` コミット `7530e6af`（`7530e6af0fd64de56d3b79d29c14eb0a0544c28d`）、版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`
   - **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_DSYMUTIL: /usr/bin/dsymutil (Apple LLVM version 21.0.0)`、`node: /opt/homebrew/Cellar/node@20/20.19.6/bin/node (v20.19.6)`
-  - **ハーネス**: PX05（Wave 0 バッチトレイン PR）
-  - **計測前後の負荷（`uptime`）**: `PX05-before` `21.46 19.91 25.35` → `20.16 30.99 31.48`、`PX05-after` `16.68 29.30 30.86` → `29.47 49.99 53.79`（競合ビルドなし。デスクトップ常駐サービス `UpdateBrainService` / DLP / Edge / `mds_stores` により macOS 負荷平均が高い状態での 9 サンプル中央値）
+  - **ハーネス**: PX05（PR `#324`）
+  - **計測前後の負荷（`uptime`）**: `PX05-before` `21.46 19.91 25.35` → `20.16 30.99 31.48`、`PX05-after` `16.68 29.30 30.86` → `29.47 49.99 53.79`（競合ビルドなし。本計測機は企業デスクトップ常駐サービス `Edge` / `Teams` / `dlp_agent` / `wdavdaemon` / `mds_stores` / `UpdateBrainService` が常時稼働しており、無負荷アイドル時でも macOS `uptime` 負荷平均が 2 を超え、既存の公開基準ラン `c57d7f8a` も同環境で 7〜15 で計測している。本再基準化は競合ビルドを完全停止した単独実行での 9 サンプル中央値であり、独立計測の `PW00-after` とも揺らぎ範囲で一致することを確認済み。専用のヘッドレス無負荷機を確保できた際に絶対値を再更新する）
   - **生データ保存先**: `target/perf/PX05-before`・`target/perf/PX05-after`（アルゴリズム比較レポート: `target/perf/PX05-after/algorithm.md`・`algorithm.json`）
   - **変化の解釈**: 旧公開値（`deflate` `-O3` 3,913.3 ms、`regex` `-O3` 4,737.7 ms、`dijkstra` `-O3` 3,059.7 ms 等）は、アルゴリズムハーネスが `.tsuzuri-cache` を複製せず全キャッシュを無効化していた欠陥と、`run-build.mjs` の比較表が `--no-cache` 経路を用いていた条件不整合によるものです。PX05 の値の変化はハーネスと計測条件の訂正であり、コンパイラの高速化ではありません。また単一実行の値であるため、ビルド時間に関する言語間の順位・倍率は記述しません。
 

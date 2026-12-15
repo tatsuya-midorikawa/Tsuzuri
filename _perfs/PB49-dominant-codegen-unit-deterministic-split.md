@@ -6,9 +6,9 @@
 | 分類 | ビルド速度（ThinLTO のコード生成ユニットの分割） |
 | 優先度 | P2（PB46 の後の再計測で可否を決める条件付きの施策。効果は再計測まで見込みに含めない。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` は単一モジュールなので効かない） |
 | 規模 | L（Phase 1 の再計測・判定・試作だけで終わる場合は M） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB07](_completed/PB07-incremental-codegen.md), [GA21](../_features/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
+| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB07](_completed/PB07-incremental-codegen.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |

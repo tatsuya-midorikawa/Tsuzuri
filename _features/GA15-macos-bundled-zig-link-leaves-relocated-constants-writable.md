@@ -5,7 +5,7 @@
 | ID | GA15 |
 | 優先度 | P2（セキュリティの多層防御の欠け。VSIX の同梱ツールチェーンは、macOS で Xcode なしに使う主な配布である。調べた 10 本のうち 6 本（`IO.puts` だけの hello を含む）に記述子があり、記述子は関数ポインタ（`apply`・`clone`・`drop`）を持つ。Apple ld でリンクすると fixup の後に読み取り専用になるが、同梱ツールチェーンでは書き込めるまま残る。これだけで悪用できる欠陥ではない） |
 | 規模 | M（Mach-O のときだけ再配置の要る定数にセクションを付けるコード生成（`@tz.desc.*` ほか 2 種）と、それを読む IR の処理の確認と単体テスト、fast backend（`crates/tsuzuri-fast-backend`）がそのセクションを読んで同じ場所に置く変更、C ランタイムの定数のポインタの表（4 ファイル）、`tests/macos_hardening.mjs` と同梱ツールチェーンの検査、文書） |
-| 依存 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [G14](_completed/G14-toolchain-distribution.md)（同梱ツールチェーン。macOS では zig cc でリンクする）, [M16](_completed/M16-macos-signing-notarization-hardening.md)（macOS のハードニングの記録と `tests/macos_hardening.mjs`）, [M19](_completed/M19-macos-trap-report-os-log.md)（Apple ターゲットの IR だけを書き換える前例 `darwin_report_in_place`）, [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ zig のリンカーが足す `__DATA` のページ。その既定案の同梱 LLD でのリンクは、`__DATA,__const` も `__DATA_CONST` へ移す） |
 | 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) と `scripts/toolchain/smoke.mjs` を共有するからである。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) と `scripts/toolchain/smoke.mjs` を共有するからである。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 ### 同梱ツールチェーンのリンクの経路
 

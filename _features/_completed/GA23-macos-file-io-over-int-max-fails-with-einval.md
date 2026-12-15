@@ -7,9 +7,9 @@
 | 優先度 | P1（主要ホストの macOS で、正しい入力の読み書きが毎回失敗する。`File.write_all`・`File.writes` は `O_TRUNC` でファイルを切り詰めてから失敗するので、既存の内容を失う。1 GiB 以下に分けて `File.read_into`・`File.write_slice` を使う回避策があり、メモリ安全性の問題ではない） |
 | 規模 | S（`src/runtime/os.c` に定数を 1 つ足し、3 か所の要求に上限を付ける。`tests/os_runtime.c` の段 1 つと、任意実行の `tests/os.mjs` の段 1 つ。文書は章の原稿の 2 文と、`README.md` の検証コマンドの 1 行の注記。生成 IR は変わらない） |
 | 依存 | [E08](E08-os-api.md), [E27](E27-file-buffer-io-and-standard-streams.md) |
-| 後続 | [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
-| 関連 | [E22](E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](../GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
-| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PM23](../../_perfs/PM23-single-buffer-whole-file-read.md)（Wave 1。通常のファイルの新しい読み込みの経路も、このチケットの `TZ_OS_IO_CHUNK` を使う）, [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)（Wave 0 の親） |
+| 関連 | [E22](E22-net-buffer-io-and-nodelay.md)（`net.c` の 1 回 1 GiB の上限の前例）, [G79](G79-file-handle-resolve-then-use-race-on-concurrent-close.md)・[G82](G82-close-returns-before-deferred-descriptor-close.md)（`tests/os_runtime.c` のハーネス）, [G96](G96-os-suite-posix-and-wasi-not-run-in-ci.md)（`tests/os.mjs` を走らせる CI の job）, [PM22](../../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（Wave 1。同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える）, [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（同じ Wave 0。Tsuzuri-Reference の改名を直す。このチケットの Reference の PR はその後に重ねる）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)・[GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md)・[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0。`README.md` の別の行を直し、GA20 は `src/runtime/os.c` のコメントの旧名も直すので、同じレーンになる） |
+| 親 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-15（性能改善計画（改訂 2）の起票中の検証で見つけた既存の問題。HEAD `81f331fe`） |
 | 承認 | 不要（文書どおりの動作に直す。生成 IR は変わらない） |
@@ -24,13 +24,13 @@
 
 ### Wave の位置づけと分担
 
-- Wave 0（親は [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に PW00 の締めくくりのコミットを置く。
+- Wave 0（親は [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。Wave 0 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに 1 つの自己完結したコミットを作り、最後に PW00 の締めくくりのコミットを置く。
 - Wave 0 に置く理由: 計測の基準を要しない正しさの不具合で、データの消失を含むからである。Wave 1 の PM23 と PM22 が同じ `src/runtime/os.c`・`tests/os_runtime.c` を変える前に入れる（D6）。
 - ほかの子チケットとの重なり:
   - PX05・PX06・PR47・GA14 の主な影響ファイルとは重ならない。
-  - [GA20](../GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) とは `README.md`（GA20 は `:180`・`:373`・`:507`・`:571`）と `src/runtime/os.c`（GA20 はコメントの `:338`・`:1326` の旧名の置き換えだけ）を、[GA21](../GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) とは `README.md`（`:1027`）を共有する（どちらも 2026-12-15 の見直しで範囲が広がった）。直す行は別だが、このチケットは `os.c` に十数行を足すので、後に実装する方は、先に入った方の変更で行番号を読み直す。`train` はこれらと GA24 を同じレーンに置く。
-  - [GA24](../GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) とは `README.md` を共有する。GA24 は `:1299`・`:1302`・`:1321` を、このチケットは `:1293` を直し、どちらも行数を変えない。`node scripts/repo-kb.mjs train` は 2 つを同じレーンに置く。順序は問わない。
-  - [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) は Tsuzuri-Reference の約 110 ページ（docs/stdlib/sys/file.md を含む）を直す。このチケットの Reference の PR は、GA22 の Reference の PR をマージした後に、その上に重ねる（GA22 の D2。「進め方」の 5）。
+  - [GA20](GA20-tensorio-docs-use-pre-ks05-open-mmap-names.md) とは `README.md`（GA20 は `:180`・`:373`・`:507`・`:571`）と `src/runtime/os.c`（GA20 はコメントの `:338`・`:1326` の旧名の置き換えだけ）を、[GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) とは `README.md`（`:1027`）を共有する（どちらも 2026-12-15 の見直しで範囲が広がった）。直す行は別だが、このチケットは `os.c` に十数行を足すので、後に実装する方は、先に入った方の変更で行番号を読み直す。`train` はこれらと GA24 を同じレーンに置く。
+  - [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) とは `README.md` を共有する。GA24 は `:1299`・`:1302`・`:1321` を、このチケットは `:1293` を直し、どちらも行数を変えない。`node scripts/repo-kb.mjs train` は 2 つを同じレーンに置く。順序は問わない。
+  - [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) は Tsuzuri-Reference の約 110 ページ（docs/stdlib/sys/file.md を含む）を直す。このチケットの Reference の PR は、GA22 の Reference の PR をマージした後に、その上に重ねる（GA22 の D2。「進め方」の 5）。
   - 着手時に `node scripts/repo-kb.mjs train` のレーンで確かめ直す。
 - 分担は次のとおり。
   - このチケット: 3 つのループ（`tz_os_read_file` の既存のループ、`tz_os_write_file`、`tz_os_write_fd_all`）の要求の上限と、定数 `TZ_OS_IO_CHUNK`。ハーネスの上限の模擬と段 `chunks`。`tests/os.mjs` の任意実行の大きなファイルの段と、その変数の `README.md` の注記。

@@ -7,9 +7,9 @@
 | 優先度 | P3（コンパイラと std の動作は正しく、文書とコメントだけが古い。旧名を写したコードは `E1040` で止まるが、`tsuzuri fix` の確かな修正案で新名に直る。ただし正の言語仕様（`docs/language.md`）の Fft の節は全体が KS05 より前の名前で、Vec・HashMap・PriorityQueue・配列・リスト API などの節の関数の一覧にも旧名が残る） |
 | 規模 | M（言語仕様の章の原稿 2 ファイルの約 140 か所（Fft の節の約 60 か所を含む）、設計文書の章 3 ファイルの 8 行、`README.md` の 4 行、適合性規則の 1 行、std のコメント 9 ファイルの 63 行と生成する `std/Tensor.tz`、`src/` の 19 ファイルの 48 行（コメント 46 行と `unreachable!` のメッセージ 2 行）、テストのホストと `targets.yml` のコメント 3 行。どれも置き換えだけで、関数の名前・動作は変えない） |
 | 依存 | [KS04](KS04-std-core-text-and-bytes-simple-names.md), [KS05](KS05-std-collections-numeric-and-ffi-simple-names.md), [KS06](KS06-io-and-unqualified-builtins-simple-names.md) |
-| 後続 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期。範囲を分けた。D1）, [NC11](NC11-tensor-codec-and-io.md)（`TensorCodec`・`TensorIO` と `with_mmap_npy` を導入）, [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0 の文書の修正。`README.md` も直す）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（同じ Wave 0。`README.md` と `docs/architecture/01-overview-and-principles.md` も直す）, [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。`README.md` と `src/runtime/os.c` も直す） |
-| 親 | [PW00](../../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期。範囲を分けた。D1）, [NC11](NC11-tensor-codec-and-io.md)（`TensorCodec`・`TensorIO` と `with_mmap_npy` を導入）, [GA21](GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同じ Wave 0 の文書の修正。`README.md` も直す）, [GA24](GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（同じ Wave 0。`README.md` と `docs/architecture/01-overview-and-principles.md` も直す）, [GA23](GA23-macos-file-io-over-int-max-fails-with-einval.md)（同じ Wave 0。`README.md` と `src/runtime/os.c` も直す） |
+| 親 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に範囲を改めた（D1・D2） |
 | 承認 | 不要（文書・doc コメント・コメントの修正。関数の名前・シグネチャ・動作は変えない） |
@@ -231,7 +231,7 @@ node scripts/gen-docs.mjs --check          # Wave 0 のトレインでは、PW00
 
 ## 対象外
 
-- Tsuzuri-Reference のすべてのページ（`docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` とそのコード例を含む）と、Reference のページを指すこのリポジトリの `scripts/check-cli-docs.mjs` の `STD_PAGES`。[GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) が受け持つ（D1。D5 のサフィックス廃止分も Wave 0 マージ後に Reference 側で同期する）。
+- Tsuzuri-Reference のすべてのページ（`docs/stdlib/encoding/tensor-io.md`・`tensor-codec.md` とそのコード例を含む）と、Reference のページを指すこのリポジトリの `scripts/check-cli-docs.mjs` の `STD_PAGES`。[GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) が受け持つ（D1。D5 のサフィックス廃止分も Wave 0 マージ後に Reference 側で同期する）。
 - 「意図して旧名を残している場所と、今の名前と同じ綴り」の行。`src/check.rs` の改名表と `tests/removed_features.rs`（旧名を意図して持つ）。
 - `src/`・`tests/` のコメントの修飾のない旧名を網羅的に探すこと（`length`・`capacity` などは引数名・欄の名前と区別できない）。修飾付きの旧名を含むコメントの中だけを直す（D2）。
 - テストの入力として旧名を持つ `tests/control.rs`・`tests/lsp.rs`・`tests/find.rs`。
@@ -253,7 +253,7 @@ node scripts/gen-docs.mjs --check          # Wave 0 のトレインでは、PW00
 
 ## 決定事項（起票時、委任で決定。どれも既定案）
 
-- **D1（範囲。2026-12-15 に改めた）**: 起票時は、性能改善計画（改訂 2）の発見事項 F-4 が挙げた `open_mmap_*` の 3 関数に、同じ節・doc コメント・Tsuzuri-Reference の 2 ページの `*_safetensors` の 7 関数を加えた範囲だった。2026-12-15 に、Tsuzuri-Reference（tensor-io.md・tensor-codec.md を含むすべてのページ）を [GA22](../GA22-reference-not-synced-with-ks03-ks06-renames.md) に移し、このチケットは、このリポジトリの文書と std のコメントに残る KS04〜KS06 の旧名すべてを受け持つことにした。題名・分類・規模もそれに合わせた。理由: Reference の例を直す方法（`tsuzuri fix` とページごとの検査）と検査の場所（Reference の CI）は GA22 と同じで、2 つのチケットに分けると同じページを 2 つの PR が直す。このリポジトリの残りは改名表から同じ方法で見つかり、1 つのコミットで直せる。
+- **D1（範囲。2026-12-15 に改めた）**: 起票時は、性能改善計画（改訂 2）の発見事項 F-4 が挙げた `open_mmap_*` の 3 関数に、同じ節・doc コメント・Tsuzuri-Reference の 2 ページの `*_safetensors` の 7 関数を加えた範囲だった。2026-12-15 に、Tsuzuri-Reference（tensor-io.md・tensor-codec.md を含むすべてのページ）を [GA22](GA22-reference-not-synced-with-ks03-ks06-renames.md) に移し、このチケットは、このリポジトリの文書と std のコメントに残る KS04〜KS06 の旧名すべてを受け持つことにした。題名・分類・規模もそれに合わせた。理由: Reference の例を直す方法（`tsuzuri fix` とページごとの検査）と検査の場所（Reference の CI）は GA22 と同じで、2 つのチケットに分けると同じページを 2 つの PR が直す。このリポジトリの残りは改名表から同じ方法で見つかり、1 つのコミットで直せる。
 - **D2（コードのコメントの範囲。2026-12-15 に改めた）**: 起票時は `src/` のコメントのうち F-4 の起点の `src/driver.rs:4789` だけを直し、ほかの 37 行（`.rs` の 14 ファイル）を対象外にしていた。並行するブランチとの衝突を避けるためだった。範囲を改め、改名表の修飾付きの旧名を含む `src/` の 48 行（19 ファイル。`src/runtime/` の C の 8 行と `unreachable!` のメッセージ 2 行を含む）と、`tests/objc_blocks_host.m:142`・`.github/workflows/targets.yml:198`・`:206` のコメントも直す。理由: (1) 対象外のままでは、どのチケットも受け持たない旧名が残る。(2) 利用者には見えないが、AGENTS.md はコンパイラが名前で認識する関数を `src/` で検索してから変えるよう求めており、旧名のコメントはその検索と読み手を誤らせる。(3) 衝突の心配は小さい。同じファイルを変えるほかのチケットは Wave 1 以降（GA15〜GA19 を含む）で、Wave の順に入る。Wave 0 で共有するのは `src/runtime/os.c` の GA23 だけで、`README.md` で既に同じレーンにある。Wave の外のブランチと衝突しても、置き換えた行だけで解消できる。(4) 改名表から作るコマンド（「再現」の 2 つ目）で、残りが意図した行だけであることを 1 回で確かめられる。
 - **D3（再生成の時機）**: Wave 0 のトレインでは、このチケットのコミットは章の原稿だけを直し、`docs/language.md`・`docs/architecture.md` の再生成は PW00 の締めくくりのコミットで、統合したブランチで 1 回行う。単独の PR にする場合は同じコミットで再生成する。`std/Tensor.tz` は共有の合成ホットスポットではないので、このチケットのコミットで作り直す（`node scripts/check-pr-ready.mjs` と `docs.yml` が `gen-tensor-operators.mjs --check` を走らせる）。
 - **D4（テスト）**: 文書とコメントの修正に加え、D5 の API 統合に伴う回帰テスト（`tests/removed_features.rs` の 1 対 1 改名検査、`tests/tensor_codec.rs` の `decode_archive` 自動判別および 19,280 バイト `"PK"` ヘッダー境界、`tests/tensor_io.mjs`、`tests/features.mjs tensor_codec`）を更新・追加した。

@@ -14,7 +14,7 @@ import { BUILD_LANGUAGES, FUNCTIONS_PER_MODULE, expectedOutput, generateProject,
   writeProject } from "../benchmarks/build/generate.mjs";
 import { breakdown, REAL_PROJECTS, skipLargeWasm, tsuzuriCommand, tsuzuriVariantEnv, VARIANTS } from "../benchmarks/run-build.mjs";
 import { checkStdCacheBuild, copyStdCache, mergeStdCache } from "../benchmarks/tsuzuri-cache.mjs";
-import { parseSections, sectionSizes, SIZE_PROJECTS } from "../benchmarks/size.mjs";
+import { parseSections, sectionSizes, SIZE_PROJECTS, sizeWorkloadNames } from "../benchmarks/size.mjs";
 import { assemblyLines, difference } from "../benchmarks/assembly.mjs";
 
 const result = {
@@ -742,6 +742,10 @@ int main(int argc,char **argv) {
     const repoRoot = fileURLToPath(new URL("..", import.meta.url));
     for (const project of SIZE_PROJECTS) assert.ok(existsSync(join(project, "Main.tz")), `missing SIZE_PROJECTS entry: ${project}`);
     for (const project of REAL_PROJECTS) assert.ok(existsSync(join(repoRoot, project, "Main.tz")), `missing REAL_PROJECTS entry: ${project}`);
+    assert.deepEqual(
+      sizeWorkloadNames(["examples/hello", "examples/io", "benchmarks/algorithm/deflate/tsuzuri", "benchmarks/algorithm/regex/tsuzuri", "benchmarks/algorithm/dijkstra/tsuzuri"]),
+      ["hello", "io", "deflate/tsuzuri", "regex/tsuzuri", "dijkstra/tsuzuri"],
+    );
   });
 } finally {
   rmSync(metricTemporary, { recursive: true, force: true });

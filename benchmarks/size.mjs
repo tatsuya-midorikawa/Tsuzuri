@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactFingerprint, captureRun, makeRecord, writeRecords } from "./metrics.mjs";
 
@@ -113,6 +113,33 @@ function wasmOptUsable(environment) {
   return { usable: !child.error && child.status === 0, explicit: environment.TSUZURI_WASM_OPT !== undefined, tool };
 }
 
+export function sizeWorkloadNames(projects) {
+  const parts = projects.map((project) => resolve(project).replace(/\\/g, "/").split("/").filter(Boolean));
+  const widths = parts.map(() => 1);
+  const label = (index) => parts[index].slice(-widths[index]).join("/");
+  for (;;) {
+    const groups = new Map();
+    for (let index = 0; index < parts.length; index++) {
+      const name = label(index);
+      const list = groups.get(name) ?? [];
+      list.push(index);
+      groups.set(name, list);
+    }
+    let widened = false;
+    for (const indices of groups.values()) {
+      if (indices.length < 2) continue;
+      for (const index of indices) {
+        if (widths[index] < parts[index].length) {
+          widths[index]++;
+          widened = true;
+        }
+      }
+    }
+    if (!widened) break;
+  }
+  return projects.map((_, index) => label(index));
+}
+
 export function sizeSuite(compiler, out, { projects = SIZE_PROJECTS, quick = false, log = console.error,
   objdump = process.env.TSUZURI_OBJDUMP ?? "llvm-objdump", clang = process.env.TSUZURI_CLANG ?? "clang",
   rustc = process.env.TSUZURI_RUSTC ?? process.env.RUSTC ?? "rustc" } = {}) {
@@ -134,8 +161,11 @@ export function sizeSuite(compiler, out, { projects = SIZE_PROJECTS, quick = fal
   };
   try {
     let counter = 0;
-    for (const project of quick ? projects.slice(0, 1) : projects) {
-      const workload = basename(project);
+    const active = quick ? projects.slice(0, 1) : projects;
+    const workloads = sizeWorkloadNames(active);
+    for (let index = 0; index < active.length; index++) {
+      const project = active[index];
+      const workload = workloads[index];
       for (const [variant, target, opts, extra, feature] of ROWS) {
         if (quick && (variant !== "default" || !opts.includes("O3"))) continue;
         let tool = null;

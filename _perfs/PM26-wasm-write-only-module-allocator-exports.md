@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PM20](_completed/PM20-wasm-headerless-small-slab-allocator.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（`-O1` 以上の剪定）, [GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `io.md` の改名の同期）, [GA24](../_features/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（`tests/bindings.mjs` を `ci.yml` で走らせる） |
+| 関連 | [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PM20](_completed/PM20-wasm-headerless-small-slab-allocator.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（`-O1` 以上の剪定）, [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `io.md` の改名の同期）, [GA24](../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（`tests/bindings.mjs` を `ci.yml` で走らせる） |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -177,7 +177,7 @@
 - 章の原稿を直し、`docs/language.md`・`docs/architecture.md` は統合したトレインのブランチで `node scripts/gen-docs.mjs` によって 1 回だけ再生成する（G70。生成後のファイルは直接編集しない）。
 - D1 が承認されたら、`docs/stability.md` の「既知の例外」（`:83` から）に、書き出しだけのモジュールのエクスポートの変更をリリースノートの告知として書く。
 - Tsuzuri-Reference（同じ PR で同期する）: `docs/stdlib/sys/io.md:172`（WebAssembly の標準入出力の注記）、`docs/compiler/webassembly.md`（`:8` のバインディングの説明と `:82` の生の ABI の注意）、`docs/compiler/stability.md`（「標準ライブラリ拡張に伴う既知の例外」の節に同じ告知）。`grep -rnE "tsuzuri_alloc|tsuzuri_free|tsuzuri_io" docs/` で他のページも確かめる。
-  - `docs/stdlib/sys/io.md` の例は、起票時（Reference の HEAD `a9928cc`）に KS06 の改名前の名前（`IO.writeln` 15 か所、`IO.readln` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../_features/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期する。PM26 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM26 では行わない。`docs/compiler/webassembly.md`・`docs/compiler/stability.md` は起票時も通る。
+  - `docs/stdlib/sys/io.md` の例は、起票時（Reference の HEAD `a9928cc`）に KS06 の改名前の名前（`IO.writeln` 15 か所、`IO.readln` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期する。PM26 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM26 では行わない。`docs/compiler/webassembly.md`・`docs/compiler/stability.md` は起票時も通る。
 - `docs/benchmarks.md` の hello の WebAssembly のサイズは共有のホットスポットなので、PW03 の締めくくりのコミットで更新する。
 
 ## 受け入れ条件

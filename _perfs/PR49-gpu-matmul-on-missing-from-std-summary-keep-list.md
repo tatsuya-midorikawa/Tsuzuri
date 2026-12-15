@@ -6,7 +6,7 @@
 | 分類 | 実行速度（退行の修正）・ビルドの再現性（同じソースから、std 要約のキャッシュの有無で別の成果物ができる） |
 | 優先度 | P0（PB36 の後のリリース（`vsc-v2026.12.13` 以降の VSIX）に入っている退行。`Gpu.matmul`・`Gpu.matmul_relaxed` が、文書化された GPU の経路ではなく CPU 参照で動く） |
 | 規模 | M（修正は保持リストへの 1 語と `src/gpu_devices.rs` との表の共有で小さい。縮小解析を受け入れたことを示す段、ビルド同値テストの補助とフィクスチャ、`src/` 全体の合成参照の監査（停止条件 S2 で修正が増えうる）、`run-gpu-ops.mjs`・`gpu_ops.mjs`・`frontend_cache.mjs` の変更、Vulkan のある機械での再計測を含む） |
-| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PB36](_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md) |
+| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PB36](_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md) |
 | 後続 | [PR51](PR51-gpu-matmul-register-blocked-tiles.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [NC13](../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md)（`Gpu.matmul`・`matmul_relaxed` のデバイスの経路と `benchmarks/run-gpu-ops.mjs`）, [F09](../_features/_completed/F09-gpu-float-runtime.md)（`*_on` への付け替えと `Gpu.Auto`） |
 | 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
@@ -313,7 +313,7 @@ stat -f %z $S/warm $S/nocache                                         # 起票�
 - **`--emit llvm` で確かめない。** 要約を使わない（`src/main.rs:4790-4807`）ので、修正の前でも GPU の経路が出る。
 - **要約を読むのは、成果物のキャッシュに当たらない解析だけである。** 同じプロジェクトを同じ設定でもう一度ビルドすると、`-o` の出力先が違っても成果物のキャッシュに当たり、要約を読まない。逆に、std の入力の並びが同じなら、別のプログラムの `check` やビルドでも要約は温まる（キーはプロジェクトに依らない）。`run-gpu-ops.mjs` は実行ごとに新しい一時ディレクトリでビルドする（`:208`）ので、同じ `TSUZURI_CACHE_DIR` で 2 回走らせれば 2 回目が要約を読む。
 - **`std-summary-plan` だけで縮小解析を確かめない。** この段は、縮小解析が全量解析へ戻った実行にも出る。テストとハーネスは `std-summary-reduced` を見る。
-- **計測のキャッシュの条件。** 今の `run-gpu-ops.mjs` は既定のキャッシュでビルドする（`:214`）。`TSUZURI_CACHE_DIR` を計測専用にし、PW00 で決めた条件に合わせる（設計 5）。ベンチの文書がキャッシュなしのビルドを「初回」「コールド」と書いている問題は、[GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) と PW00 が扱う。
+- **計測のキャッシュの条件。** 今の `run-gpu-ops.mjs` は既定のキャッシュでビルドする（`:214`）。`TSUZURI_CACHE_DIR` を計測専用にし、PW00 で決めた条件に合わせる（設計 5）。ベンチの文書がキャッシュなしのビルドを「初回」「コールド」と書いている問題は、[GA14](../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md) と PW00 が扱う。
 - **native の比較。** macOS のリンカーは ad-hoc の署名の識別子に出力のファイル名を使う。比べる実行ファイルは、同じファイル名で別のディレクトリに出す。ユニットの分割の違いを避けるため、比べるビルドのすべてに `TSUZURI_CODEGEN_UNITS=single` を付ける。
 - **GPU のない CI では実行時の差が見えない。** 実行の結果だけでなく、成果物の一致を必ず確かめる。
 - **フィクスチャの出力に緩い結果を入れない。** 実デバイスでは実行ごとに変わりうる。

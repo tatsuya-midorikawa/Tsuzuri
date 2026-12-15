@@ -6,7 +6,7 @@
 | 分類 | ビルド速度・成果物サイズ・実行速度 |
 | 優先度 | P0（起票時の調査で効果が最も大きい施策。regex `-O3` ビルド −1.6〜−2.1 s、`__text` −37,312 B、`regex_dfa` −6%（高負荷下の実測モデル）） |
 | 規模 | S（memset と宛先への直接書き込みは S-M） |
-| 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [A45](../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md) |
+| 依存 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [A45](../_features/_completed/A45-fixed-array-const-expr-length-and-byte-limit.md), [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md) |
 | 後続 | [PB49](PB49-dominant-codegen-unit-deterministic-split.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [A16](../_features/_completed/A16-fixed-arrays.md), [PB33](_completed/PB33-on-demand-closure-adapters.md), [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PB16](_completed/PB16-direct-ssa-immutable-locals.md)（承認の前例。D6）, [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（PM22 の Phase 2 の判定は、PB46 を入れた統合したブランチで deflate の `__TEXT` を測る） |
 | 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |

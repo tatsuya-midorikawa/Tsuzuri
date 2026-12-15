@@ -7,9 +7,9 @@
 | 優先度 | P1（Wave 2 の PR50 が前提にする結論と値を決める。退行が実在するかを、同じ計測機での比較で先に確かめる） |
 | 規模 | S |
 | 依存 | [D16](../../_features/_completed/D16-rational-primitives.md) |
-| 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md), [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PR50](../PR50-rational-exact-overflow-fast-path.md), [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 関連 | [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律）, [GA19](../../_features/GA19-runtime-ir-generator-clang-version-not-pinned.md)（`numeric.ll` を作る clang の版の固定。Wave 1）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Wave 2 で `numeric.ll` を作り直す） |
-| 親 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に題名と前提を改めた（D5）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（退行の確認と、退行なら D16 完了時の性能に戻す修正。原因が生成コードの変化でも、意味は変えない。原因が意図した変更の副作用なら決定事項に記録して判断を仰ぐ） |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: `r64` の交互調和累積が D16 完了時から遅くなったかを、同じ計測機で D16 完了時のコミット `22578530` と HEAD を比べて確かめる。遅くなっていれば、`git bisect` で原因のコミットと仕組みを特定し、D16 完了時の性能に戻す。遅くなっていなければ、その結論と PR50 に渡す値を決定事項に記録する。
-- Wave の位置づけ: このチケットは Wave 0（親 [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。実装は Wave ごとに進め、各 Wave を 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめる。PR には子チケットごとに 1 つの自己完結したコミットを置き、最後に親の締めくくりのコミットを置く。依存（D16）は done なので、`node scripts/repo-kb.mjs train` の最初の計画で候補になる（優先度 P1）。Wave 1 の子チケットは PW00 に依存するので、PW00 が閉じるまで選ばれない。PR50（Wave 2）は、このチケットの結論と値を使う。
+- Wave の位置づけ: このチケットは Wave 0（親 [PW00](PW00-wave0-measurement-correction-and-rebaseline.md)）の子チケットである。実装は Wave ごとに進め、各 Wave を 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめる。PR には子チケットごとに 1 つの自己完結したコミットを置き、最後に親の締めくくりのコミットを置く。依存（D16）は done なので、`node scripts/repo-kb.mjs train` の最初の計画で候補になる（優先度 P1）。Wave 1 の子チケットは PW00 に依存するので、PW00 が閉じるまで選ばれない。PR50（Wave 2）は、このチケットの結論と値を使う。
 - 最初に読む: ① 本チケットの「現状と計測」（20.204 ms と 31.65 ms は計測機が違う） ② `benchmarks/run-rational.mjs:121-136`（ワークロード） ③ `src/llvm.rs:4883-5039`（高速経路の補助関数 `emit_rational_fast_helper`） ④ `src/runtime/numeric.c:3492-3589`（遅い経路 `tz_rat64_op`）。
 - 最初にすること: 実装手順 1・2 の、同じ計測機での A/B。bisect は、その結果で退行が確かめられてから行う。
 - 完了の見分け方: (a) 退行があった場合: 原因のコミットと仕組みが記録され、修正後の値が同じ計測機の `22578530` の値から 5% 以内に戻っている。(b) 退行がなかった場合: 「M1 Max では退行なし（同じ計測機の比で判断）」と、PR50 に渡す M1 Max での値（中央値・最小・最大、計測機、コミット、コンパイラと clang の版）が決定事項に記録されている。x86-64 の A/B をしていなければ、x86-64 での有無は未確認と書いてある。

@@ -77,7 +77,7 @@
 | 脱仮想化の模擬（`boxed_total`） | ― | 4.03 ms |
 
 - 過去の記録: A14 の完了時は `dyn` 15.34〜15.59、`union` 3.77〜3.85、`generic` 2.19〜2.26 ms で、版ごとの object の逆アセンブルの量（`run-dyn.mjs` の出力の `disassemblyBytes`。`llvm-objdump -d` の出力の文字数で、コードのバイト数ではない）は 10,863・5,406・22,405。PM19 は `dyn` を 15.895 → 15.765 ms（−0.8%）にした。
-- `docs/benchmarks.md:274` の値（2.352・4.011・16.207 ms）は #292（2026-12-11）の古い記録で、公開値と食い違う。出所の注記は Wave 0 の [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) が入れる（PX06 の D9）ので、本チケットでは直さない。
+- `docs/benchmarks.md:274` の値（2.352・4.011・16.207 ms）は #292（2026-12-11）の古い記録で、公開値と食い違う。出所の注記は Wave 0 の [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が入れる（PX06 の D9）ので、本チケットでは直さない。
 
 ### 期待効果
 

@@ -5,7 +5,7 @@
 | ID | GA16 |
 | 優先度 | P3（サイズだけの問題で、実行結果は変わらない。macOS で VSIX の同梱ツールチェーンを使う利用者の小さな実行ファイルが 16 KiB 大きくなる。`examples/hello` の `-O3` では 34,776 B が 51,368 B（+47.7%）になる） |
 | 規模 | M（同梱構成のサイズ計測を `tests/size.mjs` に足して CI で走らせる部分は S。Mach-O の最終リンクを chained fixups を出せるリンカーへ切り替える部分は、launcher の変更と同梱構成の native の検査の確認を含む） |
-| 依存 | [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [PM17](../_perfs/_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md)（非並行の実行ファイルから `__DATA,__data` を除いた。その削減は開発構成でだけ確かめている）, [GA15](GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（クロージャの記述子が同梱構成で `__DATA,__const` に入る問題。このチケットの既定案 C は、その置き場所も Apple ld と同じにする）, [PM08](../_perfs/_completed/PM08-binary-size.md)（`tests/size.mjs`）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（launcher の ThinLTO が同梱の LLD を使う経路）, [PB03](../_perfs/_completed/PB03-llvm-handoff.md)（`TSUZURI_LINKER`） |
 | 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) が単一スレッドの実行ファイルから `__DATA,__data` を除いても、VSIX の macOS の構成では、このチケットの既定案 C が入るまで `__DATA` のページが残り、削減が利用者に届かないからである。PM22 と `tests/size.mjs`・`src/driver.rs`・`docs/architecture/01-overview-and-principles.md`・`02-build-cache-and-platform.md` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs` を共有するので、依存を [PW00](../_perfs/PW00-wave0-measurement-correction-and-rebaseline.md) にした。`node scripts/repo-kb.mjs train` は、Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンの最後に置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。`docs/benchmarks.md`・`_features/GUIDE.md`・`_features/README.md` の部分は、並列のレーンではなく統合したブランチで、このチケットのコミットに入れる。`docs/benchmarks.md` の hello の構成は、Wave 0 の [PX06](../_perfs/PX06-measurement-records-config-notes-and-ledger-summary.md) が同じ形ですでに書いていれば、書き直さない。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) が単一スレッドの実行ファイルから `__DATA,__data` を除いても、VSIX の macOS の構成では、このチケットの既定案 C が入るまで `__DATA` のページが残り、削減が利用者に届かないからである。PM22 と `tests/size.mjs`・`src/driver.rs`・`docs/architecture/01-overview-and-principles.md`・`02-build-cache-and-platform.md` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs` を共有するので、依存を [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にした。`node scripts/repo-kb.mjs train` は、Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンの最後に置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。`docs/benchmarks.md`・`_features/GUIDE.md`・`_features/README.md` の部分は、並列のレーンではなく統合したブランチで、このチケットのコミットに入れる。`docs/benchmarks.md` の hello の構成は、Wave 0 の [PX06](../_perfs/_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が同じ形ですでに書いていれば、書き直さない。
 
 ### 2 つの構成のサイズ
 
