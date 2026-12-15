@@ -298,6 +298,26 @@ pub(crate) fn math_declarations() -> &'static str {
     })
 }
 
+/// Whether this invocation could consume a prebuilt runtime object from a bundled distribution
+/// (the identity-independent checks of [`prebuilt`], PB51 D8).
+pub(crate) fn prebuilt_possible() -> bool {
+    prebuilt_distribution_root().is_some()
+}
+
+fn prebuilt_distribution_root() -> Option<PathBuf> {
+    if ["TSUZURI_ZIG", "TSUZURI_LLVM_CLANG"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return None;
+    }
+    if crate::driver::resolve_tool("TSUZURI_CLANG", "clang").0 != crate::driver::ToolSource::Bundled
+    {
+        return None;
+    }
+    crate::driver::distribution_root()
+}
+
 /// Distribution objects are relocatable but only valid with the exact bundled toolchain.
 pub(crate) fn prebuilt(
     unit: &str,
@@ -305,17 +325,7 @@ pub(crate) fn prebuilt(
     args: &[OsString],
     identity: Option<&crate::cache::ToolIdentity>,
 ) -> io::Result<Option<Vec<u8>>> {
-    if ["TSUZURI_ZIG", "TSUZURI_LLVM_CLANG"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
-    {
-        return Ok(None);
-    }
-    if crate::driver::resolve_tool("TSUZURI_CLANG", "clang").0 != crate::driver::ToolSource::Bundled
-    {
-        return Ok(None);
-    }
-    let Some(root) = crate::driver::distribution_root() else {
+    let Some(root) = prebuilt_distribution_root() else {
         return Ok(None);
     };
     let Some(identity) = identity else {

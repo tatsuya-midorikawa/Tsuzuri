@@ -46,7 +46,7 @@ pub(crate) const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const MAX_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Eviction removes temporary files older than this, which a crashed process left.
 const TEMPORARY_AGE_MS: u64 = 60 * 60 * 1000;
-/// The files one eviction inspects and the most it removes, as `BuildCache::evict`.
+/// The files one frontend eviction inspects (4,096) and the most it removes (128).
 const SCAN_LIMIT: usize = 4096;
 const REMOVE_LIMIT: usize = 128;
 
