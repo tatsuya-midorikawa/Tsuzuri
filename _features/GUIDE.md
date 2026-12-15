@@ -1918,6 +1918,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 | std | `Map.chunk_count`・`Map.invariants_hold`・`Set.chunk_count`・`Set.invariants_hold` | C12 | 診断・テスト用の公開関数（チャンクの数と不変条件の検査）。`Map`／`Set` の計算量の表は C12 の仕様 §5 が正（G35 が `@complexity` を生成するときに合わせる） |
 | 生成物 | `target/tz/kg/`・`target/progfuzz/`・`target/ai-cost/` | G27・G36・G31 | すべて `target/` の下（コミットしない） |
 | 診断の kind（`E1040`） | `renamed_std_function`（KS03〜KS05）・`renamed_builtin`（KS06）、既存の `renamed_io_function` の写像更新（KS06） | KS03〜KS06 | 標準ライブラリ公開関数および無修飾組み込み関数のシンプル化・意味重複排除改名（D-70）。`Applicability::Certain` の `Edit` で `tsuzuri fix` による 1 ラウンド自動書き換えを提供する |
+| CLI・manifest・診断の kind | `--emit tzlib`、`.tzlib` アーカイブ形式（`TZLIB\0\0\x01`）、`publish --tzlib-url`・`--tzlib`、`[dependencies]` の `tzlib`／`sha256`・`package`／`namespace`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` `format: 3`、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`・`tzlib_download_failed`（`E2007`）・`tzlib_too_large`（`E1017`）・`duplicate_dependency_namespace`（`E1011`） | E28〜E30 | 単一ファイルライブラリパッケージ `.tzlib`（案A：Thin 正規化ソースアーカイブ）、MVS 統合、および `(name, series)` パッケージ系列別アイソレーション（D-73）。新しい診断コード番号・予約語・外部クレートは追加しない |
 
 ### D-56 AI 向け成果物（ガイド・AGENTS.md・llms.txt・brief カード）の言語とサイズ
 
@@ -2340,6 +2341,21 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   2. **5 ホスト高速バックエンド統一と適応的並列 ThinLTO 既定化（`PB42`, `PB43`）**: `crates/tsuzuri-fast-backend` に `aarch64-pc-windows-msvc` COFF / BigObj 出力を追加し、`--backend` 未指定の適格な `-O0` ビルドで自動的にインプロセス高速バックエンドを選択する（Windows ARM64 の `Domain.run` 等、アンワインド表を要する構成は透過的に `Backend::Llvm` へルーティングし、明示 `--backend fast` は `E2002` を維持）。また最適化ビルドでは Clang 起動前に未到達の内部 `.ll` ランタイム定義を $O(|IR|)$ で剪定し、`--lto` 未指定の `-O2`/`-O3` ビルドで剪定後 IR `>= 192 KiB` かつ ThinLTO 対応リンカ利用時に自動で並列 `LtoMode::Thin` を選択する。
   3. **単一正規コンパクト文字列仕様・証明済み算術フラグ標準化・初期 IR 簡約（`PB44`, `PB45`）**: 移行期の `StringForm::Utf16` および環境変数 `TSUZURI_STRINGS` を廃止してコンパクト文字列（Latin-1 + 64-bit 16B SSO）に一本化し、`TSUZURI_RANGE_FLAGS` の既定を `proven` に昇格する。さらに非自己末尾再帰関数の冗長な `loop` プロローグ、静的非ヒープ値に対するデッド `@tz.free` 分岐、`String.len`/`Array.len`/`Utf8String.len` の `alloca` スピル呼び出しをエミッタ段階で除去する。
   4. **コレクション・文字列・再帰共用体・スケジューラのランタイム最適化（`PR43`〜`PR46`, `PM21`）**: エフェクト証明（`!Effect::Trap`・純粋）に基づく `Array.map*` 直接展開と `map -> fold` ゼロアロケーション融合（`PR43`）、非エスケープ `String.split` ループのゼロコピー SIMD 走査・8 桁 SWAR 10 進整数パース・一時文字列連結の 2 セグメント直接比較（`PR44`）、monobound 二分探索ループの境界検査除去（ブランチレス `csel` 化）と単一探索 `Map.change` API 追加（`PR45`）、非 `Drop` ヘッダレス再帰 `union` の FBIP セル再利用（`PM21`）、および `tzroutine` ネイティブワーカーの park 前有界スロットル付き適応スピン（`PR46`）を導入する。
+
+### D-73 単一ファイルライブラリパッケージ tzlib とパッケージ系列別アイソレーション（E28〜E30）
+
+- **経緯**: 2026-12-16、Tsuzuri 向けライブラリをソースパッケージ方式の全機能（ジェネリクス・`.tt` 型クラス・`.tc` コンピュテーション式・`const def`・所有権/借用・`[capabilities]`・マルチターゲット出力）を一切損なわずに単一ファイル `.tzlib` として配布・利用し、かつ複数の `.tzlib` 間で共通依存ライブラリのバージョン差が生じた場合にも破綻なく解決するための設計方針を利用者指定に基づき確定した（HEAD `df74416d`）。チケットは [E28](E28-tzlib-portable-package-archive.md)・[E29](E29-tzlib-distribution-registry-and-mvs.md)・[E30](E30-package-series-isolation-and-scoped-deps.md)。
+- **決定した方針（2026-12-16 確定）**:
+  1. **案A：正規化ソースアーカイブ型 Thin `.tzlib`（[E28](E28-tzlib-portable-package-archive.md)）**:
+     - `.tzlib` はパッケージ全体の型検査・所有権検査・ABI 検査通過後に生成する決定論的な単一バイナリコンテナ（`TZLIB\0\0\x01`＋`package::content_sha256`＋TOC＋LF 正規化済み `Tsuzuri.toml` および `.tz`/`.tt`/`.tc`＋末尾 SHA-256）とする。外部クレートは追加しない。
+     - **Thin パッケージ原則**: 依存先パッケージの実体は同梱せず、自身のモジュールと `[dependencies]` メタデータのみを格納する。コンパイラの内部 AST・メモリ配置最適化が更新されても過去の `.tzlib` がそのまま利用でき、デバッグ情報・LSP・`api-diff`・`doc`・`audit` もソースパッケージと同等に動作する。
+  2. **MVS（最小版選択）による互換範囲内の単一バージョン解決とリモート／レジストリ配布（[E29](E29-tzlib-distribution-registry-and-mvs.md)）**:
+     - `[dependencies]` の `{ tzlib = "https://...", sha256 = "..." }`、レジストリ `index/<name>.json` の `.tzlib` エントリ、`tsuzuri publish --tzlib-url` をサポートする（`https://` 取得は `TSUZURI_CURL` / システム `curl`＋必須 SHA-256 照合、通常ビルドは完全オフライン）。
+     - 複数の `.tzlib` が同一パッケージの互換範囲内バージョン（`1.0.0` 以降は同一 `MAJOR`、`0.y.z` は同一 `0.MINOR`、例: `1.1.0` と `1.3.0`）を要求する場合は、レジストリ構成・オフライン `vendor/*.tzlib` 構成の双方で MVS により単一の最小要求最大版（`1.3.0`）へ決定論的に統合する。
+  3. **解決策 2：コンパイラによる `(name, series)` パッケージ系列別アイソレーションと直接依存スコープ解決（[E30](E30-package-series-isolation-and-scoped-deps.md)）**:
+     - 非互換メジャーバージョン（例: `common 1.2.0` と `common 2.0.0`）が要求された場合は `(name, Version::series())` 単位で別パッケージインスタンスとして同時ロードを許可する（単一系列のみのプロジェクトでは内部モジュールキー・生成 LLVM IR・`Tsuzuri.lock` `format: 1`/`2` を 1 byte も変えない）。
+     - 同名名前空間の複数系列同居時は内部モジュールキーを決定論的に分離し、各パッケージの名前解決（`module_path`・`namespace_path`・`using`・無修飾 `Names::choose`）を「自パッケージ＋自身の `[dependencies]` の直接依存（任意 `package` / `namespace` エイリアス対応）」のみにスコープ隔離する。
+     - 併せて、型クラスのコヒーレンスを複数パッケージ・複数系列間で保証するため `validate_orphan_instance`（`E1016`）をパッケージ単位へ拡張し、依存パッケージ内の `export def` をホスト C シンボルから除外し、異バージョン同名型の `E1003` 診断にパッケージ版番号を併記する。
 
 ## 10. 完了の定義（全チケット共通）
 

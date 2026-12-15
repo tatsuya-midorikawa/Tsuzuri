@@ -301,6 +301,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
 | E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](_completed/E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | done（2026-12-09。`Net.send_file`・`send_file_unix`。`File.Handle` の位置を動かさない `offset` 明示、ヒープ確保 0 回、Linux・macOS は `sendfile`、Windows は `ReOpenFile` と `TransmitFile`、直接送れないファイルは `pread` と `send` へ自動で切り替え。wasm32 は `E2000`） |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
+| E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](E28-tzlib-portable-package-archive.md) | P2 | M | E04, E10, E15 | todo |
+| E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | E28, E10 | todo |
+| E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](E30-package-series-isolation-and-scoped-deps.md) | P2 | L | E04, E10, E15, E28, E29 | todo |
 
 ### F. 並列・性能バックエンド
 
@@ -1702,3 +1705,31 @@ graph LR
 | [GA24](_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | CI | `tests/cpu_kernels.mjs`・`tests/cpu_dispatch.mjs`・`tests/stack_overflow.mjs`・`tests/bindings.mjs` を、どのワークフローも走らせない |
 | [GA25](_completed/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) | 不具合（最優先） | macOS arm64 の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS で落ちる（PR36 からの退行。Tsuzuri-Reference の導入の例も落ちる） |
 | [GA26](_completed/GA26-repo-kb-files-cell-ignores-html-and-part-paths.md) | ツール | `repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、それらのファイルがバッチトレインのレーンの計算と `files` の照会から漏れる |
+
+## 追加チケット（2026-12-16。単一ファイルライブラリパッケージ `.tzlib` とパッケージ系列別アイソレーション：E28〜E30）
+
+ソースパッケージ方式の全機能（ジェネリクス・`.tt` 型クラス・`.tc` コンピュテーション式・`const def`・所有権/借用・`[capabilities]`・マルチターゲット出力）を 100% 維持したまま単一ファイル `.tzlib` としてライブラリを配布・利用でき、かつ複数の `.tzlib` が共通依存ライブラリの異なるバージョンを参照するダイヤモンド依存を安全に解決するための 3 チケットを起票した（HEAD `df74416d`）。共通の設計決定は [GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30) にある。
+
+| 種別 | チケット | 概要 | 承認 |
+| --- | --- | --- | --- |
+| 機能 | [E28](E28-tzlib-portable-package-archive.md) | **案A（正規化ソースアーカイブ型 Thin `.tzlib`）**: `tsuzuri build --emit tzlib` による検証済み単一ファイルアーカイブ生成（依存先を同梱しない Thin 原則・CRLF 正規化・二重 SHA-256 検証）、`path = ".../*.tzlib"` ローカル依存、および `check` / `api-diff` / `doc` / `audit` の単体 `.tzlib` 対応 | 確定（D-73） |
+| 機能 | [E29](E29-tzlib-distribution-registry-and-mvs.md) | **リモート／レジストリ配布＋MVS 単一バージョン解決**: `{ tzlib = "https://...", sha256 = "..." }` 取得、レジストリ `.tzlib` エントリと `publish --tzlib-url`、および複数 `.tzlib` 間の互換バージョン要求を MVS で単一の最新版へ統合（オフライン `vendor/*.tzlib` 束ねを含む） | 確定（D-73） |
+| 言語・パッケージ | [E30](E30-package-series-isolation-and-scoped-deps.md) | **解決策 2（パッケージ系列別アイソレーション）**: `(name, Version::series())` 単位での複数メジャーバージョン同時ロード（`1.x` と `2.x` 共存）、重複名前空間の内部キー分離、直接依存スコープによる名前空間・無修飾探索隔離、パッケージ単位オーファン規則（`E1016`）、および異バージョン同名型の版番号付き `E1003` 診断 | 確定（D-73） |
+
+### 進め方
+
+- `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` を共有するため、`E28` → `E29` → `E30` の順に 1 チケットずつ実装・検証する。
+- 単一系列のみの既存プロジェクトでは生成 LLVM IR と既存 `Tsuzuri.lock`（`format: 1` / `2`）を 1 byte も変えないことを全段で維持する。
+
+```mermaid
+graph LR
+  E04 --> E28
+  E10 --> E28
+  E15 --> E28
+  E28 --> E29
+  E10 --> E29
+  E28 --> E30
+  E29 --> E30
+  E15 --> E30
+```
+
