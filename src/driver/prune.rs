@@ -245,15 +245,22 @@ fn scan_top_statement_end(ir: &str, start: usize) -> usize {
     bytes.len()
 }
 
-fn has_unquoted_section_attr(stmt: &str) -> bool {
+fn has_unquoted_non_data_const_section_attr(stmt: &str) -> bool {
     let bytes = stmt.as_bytes();
     let needle = b", section ";
+    let data_const = b", section \"__DATA_CONST,__const\"";
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b';' => i = skip_comment(bytes, i),
             b'"' => i = skip_string(bytes, i),
-            b',' if bytes[i..].starts_with(needle) => return true,
+            b',' if bytes[i..].starts_with(needle) => {
+                if bytes[i..].starts_with(data_const) {
+                    i += data_const.len();
+                } else {
+                    return true;
+                }
+            }
             _ => i += 1,
         }
     }
@@ -285,7 +292,7 @@ fn classify_global<'a>(stmt: &'a str, prune_small_stats: bool) -> ItemKind<'a> {
     if is_external_decl {
         return ItemKind::KeepRaw;
     }
-    if has_unquoted_section_attr(rhs) {
+    if has_unquoted_non_data_const_section_attr(rhs) {
         return ItemKind::RootChunk;
     }
     if is_local
@@ -710,5 +717,34 @@ define void @f() {
 !14 = !{!\"llvm.loop.unroll.disable\"}
 "
         );
+    }
+
+    #[test]
+    fn prunes_dead_macho_data_const_descriptors_while_keeping_metadata_sections() {
+        let ir = r#"@tz.desc.live = internal constant [1 x ptr] [ptr @live_apply], section "__DATA_CONST,__const", align 8
+@tz.desc.dead = internal constant [1 x ptr] [ptr @dead_apply], section "__DATA_CONST,__const", align 8
+@objc.classref = internal global ptr @objc_cls, section "__DATA,__objc_classrefs,regular,no_dead_strip", align 8
+@objc_cls = external global i8
+
+define internal void @live_apply() {
+  ret void
+}
+
+define internal void @dead_apply() {
+  ret void
+}
+
+define i32 @main() {
+  %p = load ptr, ptr @tz.desc.live, align 8
+  call void %p()
+  ret i32 0
+}
+"#;
+        let pruned = prune_unreachable_internal_defs(ir, false).expect("should prune dead desc");
+        assert!(pruned.contains("@tz.desc.live ="));
+        assert!(pruned.contains("define internal void @live_apply()"));
+        assert!(pruned.contains("@objc.classref ="));
+        assert!(!pruned.contains("@tz.desc.dead ="));
+        assert!(!pruned.contains("define internal void @dead_apply()"));
     }
 }

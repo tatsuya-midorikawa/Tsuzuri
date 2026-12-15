@@ -75,6 +75,8 @@ pub(crate) enum SymKind {
         constant: bool,
         tls: bool,
         align: u32,
+        /// GA15: `section "__DATA_CONST,__const"` on a Mach-O constant holding relocations.
+        macho_data_const: bool,
         /// The initializer's text; `None` for a declaration.
         init: Option<(usize, usize)>,
     },
@@ -530,6 +532,7 @@ fn parse_global<'a>(
                 Some((start, lex.pos))
             };
             let mut align = 0u32;
+            let mut macho_data_const = false;
             while lex.eat(b',') {
                 lex.skip_ws();
                 if lex.peek() == b'!' {
@@ -541,7 +544,15 @@ fn parse_global<'a>(
                         align = u32::try_from(lex.uint()?)
                             .map_err(|_| Failure::new("an alignment this large"))?;
                     }
-                    "section" => bail!("a section on @{name}"),
+                    "section" => {
+                        lex.skip_ws();
+                        let section = lex.quoted()?;
+                        if kind == "constant" && section == "__DATA_CONST,__const" {
+                            macho_data_const = true;
+                        } else {
+                            bail!("a section on @{name}");
+                        }
+                    }
                     "comdat" => {
                         lex.skip_ws();
                         if lex.peek() == b'(' {
@@ -561,6 +572,7 @@ fn parse_global<'a>(
                     constant: kind == "constant",
                     tls,
                     align,
+                    macho_data_const,
                     init,
                 },
             }

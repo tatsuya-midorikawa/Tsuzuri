@@ -171,7 +171,8 @@ static uint64_t tz_cpu_feature(int level) {
 /* The level TSUZURI_CPU_FORCE names, -2 when it is unset, or -1 when the CPU lacks it or the
    name is unknown. */
 static int tz_cpu_forced_level(uint64_t features, const char *forced) {
-    static const char *const names[] = { "baseline", "sse4.2", "avx2", "avx512", "sve", "sve2" };
+    /* GA15: 2D char array needs no pointer relocations and lives in __TEXT,__const on every linker. */
+    static const char names[][9] = { "baseline", "sse4.2", "avx2", "avx512", "sve", "sve2" };
     if (!forced) return -2;
     for (int level = TZ_CPU_BASELINE; level <= TZ_CPU_SVE2; ++level) {
         if (strcmp(forced, names[level]) == 0) {

@@ -937,10 +937,12 @@ fn plain_program(body: &str) -> String {
     )
 }
 
-/// The `@tz.static.` lines of the IR of `source` for native and WASM, which must agree.
+/// The `@tz.static.` lines of the IR of `source` for native and WASM, which must agree apart from
+/// the Mach-O `__DATA_CONST,__const` section placed on constants with pointer relocations (GA15).
 fn static_data(source: &str) -> Vec<String> {
     let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
     let mut data = Vec::new();
+    let macho = cfg!(target_os = "macos");
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
         let lines: Vec<String> = ir
@@ -953,11 +955,110 @@ fn static_data(source: &str) -> Vec<String> {
                 line.contains(" = private unnamed_addr constant "),
                 "{source}\n{line}"
             );
+            let relocated = line.contains("ptr @tz.static.");
+            let has_section = line.contains(", section \"__DATA_CONST,__const\"");
+            assert_eq!(
+                has_section,
+                !wasm && macho && relocated,
+                "unexpected Mach-O section on static constant:\n{source}\n{line}"
+            );
         }
         data.push(lines);
     }
-    assert_eq!(data[0], data[1], "{source}");
+    let normalized_native: Vec<String> = data[0]
+        .iter()
+        .map(|line| line.replace(", section \"__DATA_CONST,__const\"", ""))
+        .collect();
+    assert_eq!(normalized_native, data[1], "{source}");
     data.swap_remove(0)
+}
+
+#[test]
+fn macho_places_only_relocated_constants_in_data_const_section() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+    let source = "\
+const NUMS: [i64] = [1, 2, 3]
+const GRID: [[i64]] = [[10, 20], [30]]
+const GRID3: [[[i64]]] = [[[7]]]
+record Boxed { items: [i64] }
+const BOXED: Boxed = Boxed { items: [4, 5] }
+def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x
+export def run :: i64 -> i64 = \\seed ->
+    let f = \\x -> x + seed
+    let text = \"literal\"
+    apply f (GRID[0][1] + GRID3[0][0][0] + BOXED.items[0] + NUMS[2] + text.length)
+";
+    let module = analyze(source).unwrap();
+    let emit_for = |triple: Triple| {
+        let _scope = PlatformScope::enter(Platform::new(Some(triple)));
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    };
+    let macho_ir = emit_for(Triple::Aarch64AppleDarwin);
+    let elf_ir = emit_for(Triple::X86_64LinuxGnu);
+    let coff_ir = emit_for(Triple::X86_64WindowsMsvc);
+    let wasm_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+
+    // Non-Mach-O targets never emit the Mach-O section.
+    for (label, ir) in [("elf", &elf_ir), ("coff", &coff_ir), ("wasm", &wasm_ir)] {
+        assert!(
+            !ir.contains("__DATA_CONST,__const"),
+            "{label} emitted Mach-O section:\n{ir}"
+        );
+    }
+
+    // On Mach-O, every closure descriptor gets __DATA_CONST,__const.
+    let descs: Vec<&str> = macho_ir
+        .lines()
+        .filter(|line| line.starts_with("@tz.desc."))
+        .collect();
+    assert!(!descs.is_empty(), "{macho_ir}");
+    for line in descs {
+        assert!(
+            line.ends_with(", section \"__DATA_CONST,__const\""),
+            "descriptor missing section: {line}"
+        );
+    }
+
+    // String literals have no pointers and stay in __TEXT,__const / __cstring.
+    let literals: Vec<&str> = macho_ir
+        .lines()
+        .filter(|line| line.starts_with("@tz.literal."))
+        .collect();
+    assert!(!literals.is_empty(), "{macho_ir}");
+    for line in literals {
+        assert!(
+            !line.contains("section "),
+            "string literal must not have __DATA_CONST section: {line}"
+        );
+    }
+
+    // Static globals: relocated ones (@tz.static.N, nested .data, nested .sub.K.data holding ptr)
+    // carry section "__DATA_CONST,__const"; numeric-only .data / .sub.K.data do not.
+    let statics: Vec<&str> = macho_ir
+        .lines()
+        .filter(|line| line.starts_with("@tz.static."))
+        .collect();
+    let relocated_count = statics
+        .iter()
+        .filter(|line| line.contains("ptr @tz.static."))
+        .count();
+    let plain_count = statics.len() - relocated_count;
+    assert!(
+        relocated_count >= 4,
+        "expected >=4 relocated statics:\n{statics:#?}"
+    );
+    assert!(
+        plain_count >= 4,
+        "expected >=4 plain numeric statics:\n{statics:#?}"
+    );
+    for line in statics {
+        let relocated = line.contains("ptr @tz.static.");
+        assert_eq!(
+            line.contains(", section \"__DATA_CONST,__const\""),
+            relocated,
+            "mismatch on static line: {line}"
+        );
+    }
 }
 
 #[test]

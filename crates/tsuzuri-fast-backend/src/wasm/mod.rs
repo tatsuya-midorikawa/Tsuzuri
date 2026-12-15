@@ -340,6 +340,7 @@ fn run(ir: &str, parallelism: Parallelism, multivalue: bool) -> Res<Vec<u8>> {
         let SymKind::Global {
             ty,
             constant,
+            macho_data_const,
             init: Some((start, _)),
             align,
             ..
@@ -347,6 +348,9 @@ fn run(ir: &str, parallelism: Parallelism, multivalue: bool) -> Res<Vec<u8>> {
         else {
             continue;
         };
+        if *macho_data_const {
+            bail!("a section on @{}", sym.name);
+        }
         let init = data::evaluate(&mut cx, *ty, *start)
             .map_err(|failure| failure.in_function(sym.name))?;
         let natural = cx

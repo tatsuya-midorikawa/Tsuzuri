@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { runtimeObjectCount } from './runtime.mjs';
+import { GA15_WRITE_PROBE_C, machoHeader, machoViolations } from '../../tests/macos_hardening.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cp, mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -368,6 +369,78 @@ try {
       assert.equal(run(linuxHostExe, []).stdout, 'hi\n');
     }
     console.log('Bundled Debug UBSan trap: C -O0/-O2 link, trap exit, -O2 parity, and wasm32 -O0 WASI passed.');
+  }
+  if (process.platform === 'darwin') {
+    // GA15: bundled macOS (zig cc) links must keep relocated constants (closure descriptors, nested
+    // const arrays, C runtime tables) in SG_READ_ONLY __DATA_CONST,__const, never writable __DATA,__const.
+    // Note: otool/nm must run with the original process.env because `environment` deliberately sets
+    // missing DEVELOPER_DIR/SDKROOT paths that make Apple's xcrun shims fail.
+    const ga15Dir = path.join(directory, 'ga15-hardening');
+    const ga15Hello = path.join(ga15Dir, 'hello');
+    const ga15Reloc = path.join(ga15Dir, 'reloc');
+    const ga15Probe = path.join(ga15Dir, 'probe');
+    await mkdir(ga15Hello, { recursive: true });
+    await mkdir(ga15Reloc, { recursive: true });
+    await mkdir(ga15Probe, { recursive: true });
+    await writeFile(path.join(ga15Hello, 'Main.tz'), 'def main :: unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    0\n');
+    await writeFile(path.join(ga15Reloc, 'Main.tz'), [
+      'const GRID: [[i64]] = [[10, 20], [30, 40]]',
+      'def add :: i64 -> i64 -> i64 = \\a b -> a + b',
+      'def mul :: i64 -> i64 -> i64 = \\a b -> a * b',
+      'def main :: Array<string> -> i32 = \\args ->',
+      '    let idx = args.length % 2',
+      '    let fns: [i64 -> i64] = [add 30, mul 2]',
+      '    let f = fns[idx]',
+      '    let row = ref GRID[idx]',
+      '    do! IO.puts (str (f (deref row)[1]))',
+      '    0',
+      '',
+    ].join('\n'));
+    const probeC = path.join(ga15Probe, 'probe.c');
+    const probeObj = path.join(ga15Probe, 'probe.o');
+    await writeFile(probeC, GA15_WRITE_PROBE_C);
+    run(launcher, ['-c', '-O1', probeC, '-o', probeObj]);
+    await writeFile(path.join(ga15Probe, 'Main.tz'), [
+      '@trusted',
+      'extern "ga15_probe" def ga15_probe :: unit -> i32',
+      'const GRID: [[i64]] = [[10, 20], [30, 40]]',
+      'def add :: i64 -> i64 -> i64 = \\a b -> a + b',
+      'def mul :: i64 -> i64 -> i64 = \\a b -> a * b',
+      'def main :: Array<string> -> i32 = \\args ->',
+      '    let idx = args.length % 2',
+      '    let fns: [i64 -> i64] = [add 1, mul 2]',
+      '    let f = fns[idx]',
+      '    let row = ref GRID[idx]',
+      '    do! IO.puts (str (f (deref row)[0]))',
+      '    ga15_probe ()',
+      '',
+    ].join('\n'));
+    for (const optimization of ['-O0', '-O3']) {
+      const helloExe = path.join(ga15Dir, `hello${optimization}`);
+      run(compiler, ['build', ga15Hello, optimization, '--no-cache', '-o', helloExe]);
+      assert.equal(run(helloExe, []).stdout, 'hello\n');
+      assert.deepEqual(machoViolations(helloExe, process.env), [], `bundled hello ${optimization}`);
+
+      const relocExe = path.join(ga15Dir, `reloc${optimization}`);
+      run(compiler, ['build', ga15Reloc, optimization, '--no-cache', '-o', relocExe]);
+      assert.equal(run(relocExe, []).stdout, '50\n');
+      assert.deepEqual(machoViolations(relocExe, process.env), [], `bundled reloc ${optimization}`);
+      const { segments } = machoHeader(relocExe, process.env);
+      const dataConst = segments.find(segment => segment.name === '__DATA_CONST');
+      assert.ok(dataConst && (dataConst.flags & 0x10) !== 0 && dataConst.sections.includes('__const'),
+        `bundled reloc ${optimization} missing SG_READ_ONLY __DATA_CONST,__const: ${JSON.stringify(segments)}`);
+
+      const probeExe = path.join(ga15Dir, `probe${optimization}`);
+      run(compiler, ['build', ga15Probe, optimization, '--no-cache', '--link', probeObj, '-o', probeExe]);
+      assert.deepEqual(machoViolations(probeExe, process.env), [], `bundled probe ${optimization}`);
+      const probed = spawnSync(probeExe, [], { cwd: directory, env: environment, encoding: 'utf8', timeout: 60000 });
+      assert.ifError(probed.error);
+      assert.ok(
+        probed.signal === 'SIGBUS' || probed.signal === 'SIGSEGV',
+        `bundled probe ${optimization}: expected SIGBUS/SIGSEGV writing __DATA_CONST,__const, got status=${probed.status} signal=${probed.signal}`,
+      );
+    }
+    console.log('Bundled macOS hardening (GA15): relocated constants in SG_READ_ONLY __DATA_CONST,__const at -O0 and -O3 passed.');
   }
   const channelDir = path.join(ubsanDir, 'wasm-channel-o0');
   await mkdir(channelDir);

@@ -3689,7 +3689,8 @@ TZR_API void tsuzuri_tz_scope_reset(void *scope) { tzr_current()->spawn_scope = 
 /* The message of a failure that the generated code traps for (TZ02, TZ03, TZ06). The numbers are
  * fixed: a new message goes at the end. */
 TZR_API void tsuzuri_tz_report(int32_t what) {
-    static const char *const messages[] = {
+    /* GA15: 2D char array avoids pointer relocations (lives in __TEXT,__const on every linker). */
+    static const char messages[][100] = {
         "",
         "send on closed Channel",
         "close of closed Channel",

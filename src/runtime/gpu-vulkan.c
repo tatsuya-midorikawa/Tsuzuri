@@ -953,11 +953,19 @@ static void *tz_vk_open_default(const char *name) { return tz_vk_open_library(na
 #endif
 #endif
 
+#ifndef TZ_DATA_CONST
+#if defined(__APPLE__)
+/* GA15: place relocated constant pointer tables in __DATA_CONST,__const so bundled Zig ld protects them too. */
+#define TZ_DATA_CONST __attribute__((section("__DATA_CONST,__const")))
+#else
+#define TZ_DATA_CONST
+#endif
+#endif
 /* A build can name its own candidates with TZ_VK_LIBRARY_DEFAULTS, a list of string literals (the tests do). */
 #ifdef TZ_VK_LIBRARY_DEFAULTS
-static const char *const tz_vk_default_libraries[] = {TZ_VK_LIBRARY_DEFAULTS, NULL};
+static const char *const tz_vk_default_libraries[] TZ_DATA_CONST = {TZ_VK_LIBRARY_DEFAULTS, NULL};
 #else
-static const char *const tz_vk_default_libraries[] = {TZ_VK_DEFAULT_LIBRARIES_LIST, NULL};
+static const char *const tz_vk_default_libraries[] TZ_DATA_CONST = {TZ_VK_DEFAULT_LIBRARIES_LIST, NULL};
 #endif
 
 #if defined(__APPLE__)
@@ -992,7 +1000,7 @@ static int tz_gpu_bundle_library(const char *name, char *out, size_t size) {
 }
 #endif
 
-static const char *const tz_vk_bundle_libraries[] = {TZ_VK_BUNDLE_LIBRARIES_LIST, NULL};
+static const char *const tz_vk_bundle_libraries[] TZ_DATA_CONST = {TZ_VK_BUNDLE_LIBRARIES_LIST, NULL};
 
 /* M12 Phase 1: the libraries of the application bundle, under the rules of the defaults: a library that loads without
    vkGetInstanceProcAddr is skipped, and the first one that has it ends the search. A file that exists but does not load
@@ -1968,7 +1976,8 @@ static int32_t tz_vk_build_pipeline(struct tz_vk_program *program, int mode) {
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = program->module;
-    static const char *const entries[TZ_VK_MODES] = {
+    /* GA15: 2D char array avoids pointer relocations (__TEXT,__const on every linker). */
+    static const char entries[TZ_VK_MODES][12] = {
         "map_main", "init_main", "probe_main", "map2_main", "reduce_main", "matmul_main"
     };
     info.stage.pName = entries[mode];
@@ -2441,7 +2450,8 @@ static const uint32_t tz_vk_probe_expected[TZ_VK_PROBE_LANES] = {
     0x7F800000U, 0x7FC00000U, 0x4F7FFFFFU, 0x4F000000U, 0x4B800000U, 0x4F000000U, 0xCEFFFFFFU, 0x4B800000U,
     0x4F000001U, 0x4F000000U, 0x4F000002U};
 
-static const char *const tz_vk_probe_operations[9] = {"(a * b) + c without a fused multiply-add", "-(a * b)",
+/* GA15: 2D char array avoids pointer relocations (__TEXT,__const on every linker). */
+static const char tz_vk_probe_operations[9][76] = {"(a * b) + c without a fused multiply-add", "-(a * b)",
     "a + b with subnormals", "a * b with subnormals", "a * b rounded to nearest even", "a - b with infinities and NaN",
     "float of a 32-bit unsigned integer", "float of a 32-bit signed integer",
     "float of a 32-bit unsigned integer at the rounding boundaries above 2^31"};

@@ -161,11 +161,19 @@ static void tz_gpu_sleep(uint64_t microseconds) {
 #define TZ_GPU_DEFAULT_LIBRARIES "/usr/local/lib/libwgpu_native.so", "/usr/lib/libwgpu_native.so", "/usr/lib64/libwgpu_native.so", "/usr/lib/x86_64-linux-gnu/libwgpu_native.so", "/usr/lib/aarch64-linux-gnu/libwgpu_native.so"
 #endif
 #endif
+#ifndef TZ_DATA_CONST
+#if defined(__APPLE__)
+/* GA15: place relocated constant pointer tables in __DATA_CONST,__const so bundled Zig ld protects them too. */
+#define TZ_DATA_CONST __attribute__((section("__DATA_CONST,__const")))
+#else
+#define TZ_DATA_CONST
+#endif
+#endif
 // A build can name its own candidates with TZ_GPU_WGPU_DEFAULTS, a list of string literals (the tests do).
 #ifdef TZ_GPU_WGPU_DEFAULTS
-static const char *const tz_gpu_default_libraries[] = {TZ_GPU_WGPU_DEFAULTS, NULL};
+static const char *const tz_gpu_default_libraries[] TZ_DATA_CONST = {TZ_GPU_WGPU_DEFAULTS, NULL};
 #else
-static const char *const tz_gpu_default_libraries[] = {TZ_GPU_DEFAULT_LIBRARIES, NULL};
+static const char *const tz_gpu_default_libraries[] TZ_DATA_CONST = {TZ_GPU_DEFAULT_LIBRARIES, NULL};
 #endif
 
 static int tz_gpu_debug(void) {
@@ -887,7 +895,8 @@ static WGPUComputePipeline tz_wgpu_pipeline(struct tz_wgpu_program *program, int
         program->module = module;
     }
     if (!program->pipeline[mode]) {
-        static const char *const entries[5] = {
+        /* GA15: 2D char array avoids pointer relocations (__TEXT,__const on every linker). */
+        static const char entries[5][12] = {
             "map_main", "init_main", "map2_main", "reduce_main", "matmul_main"
         };
         WGPUComputePipelineDescriptor description;

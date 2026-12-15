@@ -799,7 +799,7 @@ fn object_kind(bytes: &[u8]) -> String {
 /// and the one target that cranelift-object cannot write (aarch64 Windows) is refused with E2002.
 #[test]
 fn objects_for_other_machines_have_their_formats() {
-    use tsuzuri::target::{Platform, parse_target};
+    use tsuzuri::target::{Platform, PlatformScope, parse_target};
     let platform = |name: &str| Platform::new(parse_target(name).unwrap().1);
     for (target, expected) in [
         ("x86_64-unknown-linux-gnu", "elf 0x3e"),
@@ -808,13 +808,18 @@ fn objects_for_other_machines_have_their_formats() {
         ("x86_64-pc-windows-msvc", "coff 0x8664"),
         ("aarch64-pc-windows-msvc", "coff 0xaa64"),
     ] {
+        let target_platform = platform(target);
         // The program with a 128-bit division needs the helpers that `windows_abi` adds on Windows.
         for source in [PROGRAMS[0], PROGRAMS[1], PROGRAMS[3]] {
+            let ir = {
+                let _scope = PlatformScope::enter(target_platform);
+                program_ir(source)
+            };
             let options = Options {
-                platform: platform(target),
+                platform: target_platform,
                 ..options(2)
             };
-            let object = backend::compile(&program_ir(source), &options)
+            let object = backend::compile(&ir, &options)
                 .unwrap_or_else(|error| panic!("{target}: {}", error.message));
             assert_eq!(object_kind(&object), expected, "{target}");
         }

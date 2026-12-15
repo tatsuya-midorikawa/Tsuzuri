@@ -5715,6 +5715,7 @@ fn merge_worker_chunk(
                         globals.static_serial(static_id),
                         &module.statics[&static_id].value,
                         module,
+                        globals.wasm,
                     )
                 {
                     globals.definitions.push(definition);
@@ -5941,7 +5942,8 @@ impl Globals {
         }
         let value = &module.statics[&id].value;
         if self.statics.insert(id)
-            && let Some(definition) = static_definition(self.static_serial(id), value, module)
+            && let Some(definition) =
+                static_definition(self.static_serial(id), value, module, self.wasm)
         {
             self.definitions.push(definition);
         }
@@ -6273,6 +6275,18 @@ fn closure_slots(
     }
 }
 
+/// GA15: Mach-O targets explicitly place constants whose initializers carry pointer relocations
+/// into `__DATA_CONST,__const` (`SG_READ_ONLY`, made read-only by dyld after fixups) so both Apple
+/// ld and the bundled Zig Mach-O linker protect them identically. ELF, COFF, and WebAssembly IR
+/// stay byte-for-byte unchanged.
+pub(crate) fn macho_relocated_const_section(wasm: bool) -> &'static str {
+    if !wasm && crate::target::current_platform().mach_o() {
+        ", section \"__DATA_CONST,__const\""
+    } else {
+        ""
+    }
+}
+
 /// The static descriptor of the closure of `function` with `count` captures: its code and how to
 /// clone and drop its environment. It stands alone in its block, so that a reader that splits the
 /// IR at blank lines finds every function at the start of its own block.
@@ -6282,10 +6296,12 @@ fn closure_descriptor_definition(
     name: &str,
     count: usize,
     immediate: bool,
+    wasm: bool,
 ) -> String {
     let (clone, drop) = closure_slots(module, function, name, count, immediate);
+    let section = macho_relocated_const_section(wasm);
     format!(
-        "@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{count}, ptr {clone}, ptr {drop} }}\n\n"
+        "@tz.desc.{name}.{count} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{count}, ptr {clone}, ptr {drop} }}{section}\n\n"
     )
 }
 
@@ -6406,7 +6422,12 @@ fn closure_wrappers(
                 attributes,
             ));
             output.push_str(&closure_descriptor_definition(
-                module, function, &name, count, immediate,
+                module,
+                function,
+                &name,
+                count,
+                immediate,
+                globals.wasm,
             ));
             continue;
         }
@@ -6560,7 +6581,12 @@ fn closure_wrappers(
             attributes,
         ));
         output.push_str(&closure_descriptor_definition(
-            module, function, &name, count, immediate,
+            module,
+            function,
+            &name,
+            count,
+            immediate,
+            globals.wasm,
         ));
     }
     output
@@ -6865,9 +6891,15 @@ fn emit_dyn_tables(
                 .join(", ");
             let _ = write!(fields, ", [{} x ptr] [{targets}]", layout.upcasts.len());
         }
+        let has_reloc = !inline || !functions.is_empty() || !layout.upcasts.is_empty();
+        let section = if has_reloc {
+            macho_relocated_const_section(globals.wasm)
+        } else {
+            ""
+        };
         let _ = writeln!(
             output,
-            "{} = internal unnamed_addr constant {} {{ {fields} }}",
+            "{} = internal unnamed_addr constant {} {{ {fields} }}{section}",
             dyn_vtable_symbol(key, ty, module),
             dyn_vtable_type(layout)
         );
