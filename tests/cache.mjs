@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -317,6 +317,115 @@ int main(int argc, char **argv) {
         cli(["build", warmProj, "-O0", "-o", symFile, "--json"], false).stderr.trim().split("\n").at(-1),
       );
       assert.equal(symFileErr.code, "E2003");
+    }
+  }
+
+  // GA17 (macOS): `/usr/bin/clang` is an xcrun shim whose `stat` does not change when
+  // `DEVELOPER_DIR` switches or the underlying Clang binary is replaced.
+  if (process.platform === "darwin") {
+    const foundAppleClang = spawnSync("/usr/bin/xcrun", ["--find", "clang"], { encoding: "utf8" });
+    const realAppleClang = foundAppleClang.status === 0 ? foundAppleClang.stdout.trim() : "";
+    const activeDevDir = spawnSync("/usr/bin/xcode-select", ["-p"], { encoding: "utf8" }).stdout.trim();
+    const libxcrun = activeDevDir ? join(activeDevDir, "usr/lib/libxcrun.dylib") : "";
+    if (!existsSync("/usr/bin/clang") || !realAppleClang || realAppleClang === "/usr/bin/clang" || !existsSync(libxcrun)) {
+      console.log("GA17: skipping macOS xcrun shim E2E (/usr/bin/clang shim or libxcrun.dylib unavailable)");
+    } else {
+      const ga17Log = join(directory, "ga17-xcrun.log");
+      writeFileSync(ga17Log, "");
+      const makeMock = (tag, outPath) => {
+        const cPath = `${outPath}.c`;
+        writeFileSync(cPath, `
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--version") == 0) {
+      FILE *f = fopen(${JSON.stringify(ga17Log)}, "a");
+      if (f) { fprintf(f, "version:${tag}\\n"); fclose(f); }
+      printf("Fake clang version 99.0.0 (${tag})\\n");
+      return 0;
+    }
+  }
+  argv[0] = ${JSON.stringify(realAppleClang)};
+  execv(${JSON.stringify(realAppleClang)}, argv);
+  return 127;
+}
+`);
+        const compiled = spawnSync("/usr/bin/clang", [cPath, "-o", outPath], { encoding: "utf8" });
+        assert.equal(compiled.status, 0, compiled.stderr);
+      };
+      const makeDevDir = name => {
+        const dev = join(directory, name, "Library/Developer/CommandLineTools");
+        mkdirSync(join(dev, "usr/bin"), { recursive: true });
+        mkdirSync(join(dev, "usr/lib"), { recursive: true });
+        symlinkSync("/usr/bin/xcrun", join(dev, "usr/bin/xcrun"));
+        symlinkSync(libxcrun, join(dev, "usr/lib/libxcrun.dylib"));
+        const sdks = join(activeDevDir, "SDKs");
+        if (existsSync(sdks)) symlinkSync(sdks, join(dev, "SDKs"));
+        return dev;
+      };
+      const devA = makeDevDir("ga17-dev-a");
+      const devB = makeDevDir("ga17-dev-b");
+      makeMock("ga17-v1", join(devA, "usr/bin/clang"));
+      makeMock("ga17-devB", join(devB, "usr/bin/clang"));
+      const mockV2 = join(directory, "ga17-mock-v2");
+      makeMock("ga17-v2", mockV2);
+      const probe = spawnSync("/usr/bin/clang", ["--version"], {
+        encoding: "utf8",
+        env: { ...process.env, DEVELOPER_DIR: devA },
+      });
+      if (probe.status !== 0 || !probe.stdout.includes("ga17-v1")) {
+        console.log(`GA17: skipping macOS xcrun shim E2E (xcrun rejected synthetic DEVELOPER_DIR: ${(probe.stderr || probe.stdout).trim()})`);
+      } else {
+        // Wait past RACY_NS (2s) so devA/devB mock binaries can be memoized in `<cache>/tools/`.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2100);
+        writeFileSync(ga17Log, "");
+        const ga17Cache = join(directory, "ga17-cache");
+        const ga17Proj = join(directory, "ga17-proj");
+        mkdirSync(ga17Proj);
+        const ga17Main = join(ga17Proj, "Main.tz");
+        const ga17Exe = join(directory, "ga17-exe");
+        const logLines = () => readFileSync(ga17Log, "utf8").trim().split("\n").filter(Boolean);
+        const runtimeEntries = () => readdirSync(join(ga17Cache, "runtime")).filter(name => /^[0-9a-f]{64}$/.test(name));
+        const toolMemoVersions = () => readdirSync(join(ga17Cache, "tools"))
+          .filter(name => name.startsWith("t-") && name.endsWith(".json"))
+          .map(name => Buffer.from(JSON.parse(readFileSync(join(ga17Cache, "tools", name), "utf8")).version_stdout, "hex").toString("utf8"));
+
+        // (a) First build under devA queries `--version` once; second build with edited source hits memo (0 calls).
+        const ga17Program = n => `export def answer :: i64 = ${n}\ndef main :: own unit -> i32 = \\() ->\n    do! IO.puts (answer())\n    0\n`;
+        writeFileSync(ga17Main, ga17Program(10));
+        cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devA });
+        assert.deepEqual(logLines(), ["version:ga17-v1"]);
+        const rtAfterV1 = runtimeEntries().length;
+        assert.ok(rtAfterV1 >= 1);
+
+        writeFileSync(ga17Main, ga17Program(11));
+        cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devA });
+        assert.deepEqual(logLines(), ["version:ga17-v1"], "GA17: unchanged devA must hit <cache>/tools/ memo without running --version");
+
+        // (c) Switching DEVELOPER_DIR to devB writes a separate memo with devB's version_stdout and hits it on reuse.
+        cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devB });
+        assert.deepEqual(logLines(), ["version:ga17-v1", "version:ga17-devB"]);
+        const memoVersions = toolMemoVersions();
+        assert.ok(memoVersions.some(v => v.includes("ga17-v1")), `expected ga17-v1 memo, got: ${memoVersions.join("; ")}`);
+        assert.ok(memoVersions.some(v => v.includes("ga17-devB")), `expected ga17-devB memo, got: ${memoVersions.join("; ")}`);
+        const rtAfterDevB = runtimeEntries().length;
+        assert.ok(rtAfterDevB > rtAfterV1, "GA17: devB must create its own runtime cache entry");
+
+        writeFileSync(ga17Main, ga17Program(12));
+        cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devB });
+        assert.deepEqual(logLines(), ["version:ga17-v1", "version:ga17-devB"], "GA17: unchanged devB must hit its own memo");
+
+        // (b) Replacing devA's real clang binary (new inode) invalidates devA's memo on next build and adds a new runtime entry.
+        rmSync(join(devA, "usr/bin/clang"));
+        copyFileSync(mockV2, join(devA, "usr/bin/clang"));
+        chmodSync(join(devA, "usr/bin/clang"), 0o755);
+        writeFileSync(ga17Main, ga17Program(13));
+        cli(["build", ga17Main, "--backend", "llvm", "-O1", "-o", ga17Exe], true, { TSUZURI_CACHE_DIR: ga17Cache, TSUZURI_CLANG: "/usr/bin/clang", DEVELOPER_DIR: devA });
+        assert.deepEqual(logLines(), ["version:ga17-v1", "version:ga17-devB", "version:ga17-v2"], "GA17: replacing real clang under devA must invalidate memo and run --version once");
+        assert.ok(runtimeEntries().length > rtAfterDevB, "GA17: replaced clang under devA must produce a new runtime cache entry");
+      }
     }
   }
 

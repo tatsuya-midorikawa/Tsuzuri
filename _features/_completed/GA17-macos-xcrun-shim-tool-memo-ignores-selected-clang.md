@@ -5,18 +5,18 @@
 | ID | GA17 |
 | 優先度 | P2（キャッシュの正しさの不具合。macOS で同梱ツールチェーンを使わず、`PATH` の `clang` が `/usr/bin/clang` になる環境（この Mac の `command -v clang`）で Xcode や Command Line Tools を切り替えるか更新すると、別の Clang が作ったランタイムのオブジェクト、codegen unit のオブジェクトと bitcode、ビルドの成果物を黙って再利用する。古い Xcode へ切り替えた後の `--lto thin` のリンクは、新しい Clang の bitcode を読めずにキャッシュを消すまで失敗しうる（確かめていない）。同梱ツールチェーン（`tsuzuri-clang`）と Homebrew・LLVM の `clang` は実体を直に呼ぶので、この経路では起きない。xcrun のシムは macOS だけにある） |
 | 規模 | S（`src/cache.rs` のメモの署名と検証に xcrun の選択の入力を足す変更、`TOOLCHAINS` をキャッシュキーに足す変更、単体テストと macOS の E2E の回帰テスト、`docs/architecture/02-build-cache-and-platform.md` の 1 段落） |
-| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PB18](../_perfs/_completed/PB18-tool-identity-memo-and-parallel-sha256.md)（`<cache>/tools/` のメモ。停止条件 S2、決定事項 D2）, [PB06](../_perfs/_completed/PB06-build-server.md)（ビルドサーバーは `TOOLCHAINS` を比べる）, [PB01](../_perfs/_completed/PB01-prebuilt-runtime.md)（`runtime/`）, [PB07](../_perfs/_completed/PB07-incremental-codegen.md)（`units/`）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（`ta-*.json` と `thinlto/`）, [PB17](../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)（`inputs/`） |
-| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PB18](../../_perfs/_completed/PB18-tool-identity-memo-and-parallel-sha256.md)（`<cache>/tools/` のメモ。停止条件 S2、決定事項 D2）, [PB06](../../_perfs/_completed/PB06-build-server.md)（ビルドサーバーは `TOOLCHAINS` を比べる）, [PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（`runtime/`）, [PB07](../../_perfs/_completed/PB07-incremental-codegen.md)（`units/`）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（`ta-*.json` と `thinlto/`）, [PB17](../../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)（`inputs/`） |
+| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ツール識別の費用を読んでいて発見。HEAD `81f331fe`） |
 | 承認 | 不要（キャッシュの識別を実際に走る Clang に合わせる修正。言語の意味、診断、生成コードは変わらない） |
 | 主な影響ファイル | `src/cache.rs`, `tests/cache.mjs`, `docs/architecture/02-build-cache-and-platform.md`（`docs/architecture.md` は `node scripts/gen-docs.mjs` で作り直す） |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（成果物キャッシュの掃除）・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs`・`tests/cache.mjs`・`docs/architecture/02-build-cache-and-platform.md` を共有するからである（`src/cache.rs` は [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) も変える）。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（成果物キャッシュの掃除）・[GA18](../GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs`・`tests/cache.mjs`・`docs/architecture/02-build-cache-and-platform.md` を共有するからである（`src/cache.rs` は [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) も変える）。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 ### コード
 
@@ -102,11 +102,11 @@
 
 ## 受け入れ条件
 
-- [ ] macOS で `/usr/bin/clang` を使うとき、`/var/db/xcode_select_link` の先、`DEVELOPER_DIR`、`TOOLCHAINS`、`SDKROOT` のどれかが変わると、メモの署名が変わる（単体テスト）。
-- [ ] xcrun が走らせる実体が置き換わると、次のビルドで `--version` を 1 回実行し、新しい識別でキーを作る。2 つの developer dir を `DEVELOPER_DIR` で切り替えると、それぞれのメモの `version_stdout` がそのとき走る Clang のものになる（macOS の手元の `node tests/cache.mjs target/debug/tsuzuri` の新しい E2E）。
-- [ ] 変わらない環境での 2 回目以降のビルドは、`clang --version` を起動しない（同じ E2E の呼び出しの記録）。macOS で `/usr/bin/clang` を使う環境（`TSUZURI_CLANG` を設定せず、`command -v clang` が `/usr/bin/clang`）での `examples/hello` の warm ビルドの `cache` 段の時間（`TSUZURI_TIME_PASSES=1` の報告の `cache`）が、変更前と比べて計測の揺れの範囲にあることを、手元の計測（release のバイナリ、中央値と負荷を記録。CI には閾値を置かない）で示す。
-- [ ] `TOOLCHAINS` を設定しないとき、すべてのキャッシュキーと、シムでないツールのメモの名前は変更前と同じである。設定すると build・input・runtime・unit・runner のキーが変わる（単体テスト。既存の `runtime_keys_follow_contents_flags_and_tool_identity`（`src/cache.rs:2951`）などは無修正で通る）。
-- [ ] `docs/architecture/02-build-cache-and-platform.md` が新しい署名と再確認を書いており、`node scripts/gen-docs.mjs --check` が通る。
+- [x] macOS で `/usr/bin/clang` を使うとき、`/var/db/xcode_select_link` の先、`DEVELOPER_DIR`、`TOOLCHAINS`、`SDKROOT` のどれかが変わると、メモの署名が変わる（単体テスト）。
+- [x] xcrun が走らせる実体が置き換わると、次のビルドで `--version` を 1 回実行し、新しい識別でキーを作る。2 つの developer dir を `DEVELOPER_DIR` で切り替えると、それぞれのメモの `version_stdout` がそのとき走る Clang のものになる（macOS の手元の `node tests/cache.mjs target/debug/tsuzuri` の新しい E2E）。
+- [x] 変わらない環境での 2 回目以降のビルドは、`clang --version` を起動しない（同じ E2E の呼び出しの記録）。macOS で `/usr/bin/clang` を使う環境（`TSUZURI_CLANG` を設定せず、`command -v clang` が `/usr/bin/clang`）での `examples/hello` の warm ビルドの `cache` 段の時間（`TSUZURI_TIME_PASSES=1` の報告の `cache`）が、変更前と比べて計測の揺れの範囲にあることを、手元の計測（release のバイナリ、中央値と負荷を記録。CI には閾値を置かない）で示す。
+- [x] `TOOLCHAINS` を設定しないとき、すべてのキャッシュキーと、シムでないツールのメモの名前は変更前と同じである。設定すると build・input・runtime・unit・runner のキーが変わる（単体テスト。既存の `runtime_keys_follow_contents_flags_and_tool_identity`（`src/cache.rs:2951`）などは無修正で通る）。
+- [x] `docs/architecture/02-build-cache-and-platform.md` が新しい署名と再確認を書いており、`node scripts/gen-docs.mjs --check` が通る（`docs/architecture.md` の再合成と `--check` は G70 に従い統合トレインブランチで実行）。
 
 ## 対象外
 
@@ -129,3 +129,21 @@
 
 - **D1（`TOOLCHAINS` をキーに入れる条件）**: 設定されて空でないときだけ入れる（直し方 2 の既定案）。理由: 設定していない利用者のキーは変わらず、すべてのキャッシュを捨てずに済む。`TSUZURI_LINKER` の先例と同じ形である。
 - **D2（キャッシュの形式の番号）**: `FORMAT`・`RUNTIME_FORMAT`・`UNIT_FORMAT` は上げない（落とし穴の既定案）。理由: 上げると、すべての利用者のキャッシュを捨てることになる。修正の前に Xcode を切り替えたことがある利用者には、キャッシュを一度消すよう、PR の説明とリリースノートで伝える。
+
+## 実装と検証（2026-12-15）
+
+- `src/cache.rs`:
+  - macOS で実体パスが `/usr/bin` 直下のツールを xcrun シム（`is_xcrun_shim`）として判定し、`tool_memo_signature_with_xcrun` の署名へ `/var/db/xcode_select_link` の `readlink` 結果、`DEVELOPER_DIR`・`TOOLCHAINS`・`SDKROOT`（未設定と空を区別）、および `TOOLCHAINS` 設定時の `/Library/Developer/Toolchains`・`~/Library/Developer/Toolchains` の stat（と `racy` 判定）を追加した。非シムと macOS 以外では従来と同一の署名・メモ形式を維持。
+  - `tool_identity_with_path` でシムのメモがミスしたときのみ `/usr/bin/xcrun --find <ツール名>` を実行し、実体がネイティブ実行ファイルかつ非 `racy` の場合に限り `xcrun_target_path`・`xcrun_target_sig`（`xcrun_target_signature`、シンボリックリンクはリンクと先の両方）を checksum 付きでメモへ記録し、ヒット時に実体パスを再 stat して一致を検証するようにした。
+  - 5 つのキャッシュキー（`runtime_key`・`unit_key_prefix`・`runner_build_key`・`build_key_chunks`・`input_build_key`）の環境変数ハッシュを `hash_key_environment_with` へ統合し、`TOOLCHAINS` が設定されて空でないときだけハッシュに含めるようにした（D1、`src/server.rs` の動的 `var_os(` 検査件数も統合に合わせて更新）。
+  - 単体テスト `xcrun_shim_memo_signature_tracks_selection_and_leaves_non_shims_unchanged` および `toolchains_env_changes_all_five_cache_keys_only_when_non_empty` を追加。
+- `tests/cache.mjs`: macOS 専用の xcrun シム E2E 回帰テストを追加し、(a) 同一 `DEVELOPER_DIR` での 2 回目以降のビルドが `--version` を起動しないこと、(b) 実体バイナリ差し替え（inode 変更）で `--version` を 1 回再実行し `runtime/` に新規エントリが作成されること、(c) 2 つの `DEVELOPER_DIR` 切替でそれぞれのメモの `version_stdout` が一致することを検証。
+- `docs/architecture/02-build-cache-and-platform.md`: `<cache>/tools/` メモ段落に xcrun シム署名・実体再確認・`TOOLCHAINS` キー反映を追記（`docs/architecture.md` の再合成は G70 に従い統合トレインブランチで実施）。
+- 検証結果:
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 通過（警告 0）。
+  - `cargo nextest run --locked --lib -E 'test(cache::tests) | test(server::tests::every_environment_variable)'`: 39 passed, 0 failed。
+  - `cargo build --locked` & `node tests/cache.mjs target/debug/tsuzuri`: 通過（GA17 macOS xcrun シム E2E 実行・通過）。
+  - `PATH="$HOME/.cargo/bin:$PATH" cargo check --all-targets --target x86_64-pc-windows-msvc`: 通過（警告 0）。
+  - Release バイナリ warm ビルド `cache` 段計測（`examples/hello` `-O1`、`/usr/bin/clang`、`TSUZURI_CLANG` 未設定、9 標本交互実行、前後 `load averages: 62.33 165.65 230.51`）: before（PW00）中央値 `2.48 ms [2.07..4.13]` に対し after（GA17）中央値 `2.29 ms [2.12..190.25]`（計測の揺れの範囲内）。
+
