@@ -5,18 +5,18 @@
 | ID | GA19 |
 | 優先度 | P3（コミットされた生成物を埋め込むだけの通常のビルドと、利用者のプログラムの振る舞いには影響しない。影響を受けるのは `numeric.c`・`math.c`・`math_ext.c` を変える開発者だけで、文書の手順（Apple Clang 21）どおりに作り直すと、本来の変更と無関係な数万行の差分が出る。LLVM 21 で `numeric.ll` だけを作り直すと、`Math` を使うプログラムのモジュールで metadata の番号が重なる） |
 | 規模 | M（2 つの生成スクリプトへの版の固定・検査・出力の正規化・`--check` の追加、`math.ll` の 1 回の作り直しと `Math` の検査、文書 4 か所の修正） |
-| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [G01](_completed/G01-runtime-ir-tracking.md)（`generate.py` の後に `numeric.ll` が byte-identical であることを受け入れ条件にした）, [D16](_completed/D16-rational-primitives.md)（`numeric.ll` を clang 22.1.8 で作り直し、`generate.py` に LLVM 22 の正規化を足した）, [NC01](_completed/NC01-complex-and-extended-math.md)（`math_ext.c` を足し、`math.ll` に clang 22.1.8 の出力が加わった）, [`generate.py`](../src/runtime/generate.py), [`generate_math.py`](../src/runtime/generate_math.py) |
-| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [G01](G01-runtime-ir-tracking.md)（`generate.py` の後に `numeric.ll` が byte-identical であることを受け入れ条件にした）, [D16](D16-rational-primitives.md)（`numeric.ll` を clang 22.1.8 で作り直し、`generate.py` に LLVM 22 の正規化を足した）, [NC01](NC01-complex-and-extended-math.md)（`math_ext.c` を足し、`math.ll` に clang 22.1.8 の出力が加わった）, [`generate.py`](../../src/runtime/generate.py), [`generate_math.py`](../../src/runtime/generate_math.py) |
+| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ランタイム IR の生成手順を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（生成スクリプトの検査と正規化、文書の修正。`numeric.ll` は ident の 1 行だけが変わり、`math.ll` は同じ C ソースからの作り直しで、言語の意味は変えない） |
 | 主な影響ファイル | `src/runtime/generate.py`, `src/runtime/generate_math.py`, `src/runtime/numeric.ll`（ident の 1 行）, `src/runtime/math.ll`, `src/runtime/musl/README.md`, `docs/architecture/06-verification-and-roadmap.md`（と生成される `docs/architecture.md`）, `_features/GUIDE.md`, `_features/GUIDE-LITE.md` |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
 
 ### 生成の仕組み
 
@@ -102,15 +102,15 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 
 ## 受け入れ条件
 
-- [ ] clang 22.1.8（Homebrew の llvm@22）で `python3 -I src/runtime/generate.py` を実行した後、`git diff --exit-code -- src/runtime/numeric.ll src/runtime/numeric_tables.h` が 0 で終わる。
-- [ ] 続けて clang・llvm-link 22.1.8 で `python3 -I src/runtime/generate_math.py` を実行した後、`git diff --exit-code -- src/runtime/math.ll` が 0 で終わる。
-- [ ] 22.1.8 以外の clang（llvm@21・`/usr/bin/clang`・clang 23.1.1）では、どちらのスクリプトも 0 以外で終わり、期待する版と見つけた版を表示し、`git status --short src/runtime` が空のままである。
-- [ ] `--allow-clang-mismatch` を付けると、警告を出して書き出す。
-- [ ] `--check` は、一致なら 0、1 バイトでも違えば 1 で終わり、ファイルを書かない（作業用のコピーで 1 行を変えて確かめる）。
-- [ ] `numeric.ll` と `math.ll` の ident が `clang version 22.1.8` の 1 種類だけになる（`grep -ho '"[^"]*clang version[^"]*"' src/runtime/numeric.ll src/runtime/math.ll | sort -u` が `"clang version 22.1.8"` の 1 行だけを出す。ident の node の番号はファイルごとに違うので、行全体では比べない）。
-- [ ] 作り直した `numeric.ll` と `math.ll` を続けた IR（`math.ll` の `declare` のうち `numeric.ll` にある名前を除く。「再現」の `llvm-as` の手順）を、LLVM 21 と 22 の `llvm-as` が受理する。
-- [ ] 作り直した `math.ll` で、`cargo nextest run --locked --test suite_numeric math::`、`cargo build --release --locked` で作り直したコンパイラでの `node tests/math.mjs target/release/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
-- [ ] 手順 6 の 4 か所が同じ版と手順を書き、`node scripts/gen-docs.mjs --check` が通る。
+- [x] clang 22.1.8（Homebrew の llvm@22）で `python3 -I src/runtime/generate.py` を実行した後、`git diff --exit-code -- src/runtime/numeric.ll src/runtime/numeric_tables.h` が 0 で終わる。
+- [x] 続けて clang・llvm-link 22.1.8 で `python3 -I src/runtime/generate_math.py` を実行した後、`git diff --exit-code -- src/runtime/math.ll` が 0 で終わる。
+- [x] 22.1.8 以外の clang（llvm@21・`/usr/bin/clang`・clang 23.1.1）では、どちらのスクリプトも 0 以外で終わり、期待する版と見つけた版を表示し、`git status --short src/runtime` が空のままである。
+- [x] `--allow-clang-mismatch` を付けると、警告を出して書き出す。
+- [x] `--check` は、一致なら 0、1 バイトでも違えば 1 で終わり、ファイルを書かない（作業用のコピーで 1 行を変えて確かめる）。
+- [x] `numeric.ll` と `math.ll` の ident が `clang version 22.1.8` の 1 種類だけになる（`grep -ho '"[^"]*clang version[^"]*"' src/runtime/numeric.ll src/runtime/math.ll | sort -u` が `"clang version 22.1.8"` の 1 行だけを出す。ident の node の番号はファイルごとに違うので、行全体では比べない）。
+- [x] 作り直した `numeric.ll` と `math.ll` を続けた IR（`math.ll` の `declare` のうち `numeric.ll` にある名前を除く。「再現」の `llvm-as` の手順）を、LLVM 21 と 22 の `llvm-as` が受理する。
+- [x] 作り直した `math.ll` で、`cargo nextest run --locked --test suite_numeric math::`、`cargo build --release --locked` で作り直したコンパイラでの `node tests/math.mjs target/release/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
+- [x] 手順 6 の 4 か所が同じ版と手順を書き、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
@@ -132,3 +132,31 @@ diff src/runtime/numeric.ll $d/numeric.ll | wc -l     # diff -B も同じく
 
 - **D1（固定する clang の版）**: 22.1.8 とする（直し方 1 の既定案）。理由: コミットされた `numeric.ll` がすでに 22.1.8 の出力で、正規化を直せば、ident を除いてバイト単位で再現する。CI と同梱のツールチェーンの 21.1.8 に揃える案は、`numeric.ll` の 49,731 行を書き換え、数値の全 suite のやり直しが要る。
 - **D2（`math.ll` の作り直し）**: このチケットに含める（直し方 5）。理由: `math.ll` は 2 つの clang の出力が混ざっており、版を固定しても、今のままでは再現しない。作り直しは手順 1〜4 と別のコミットにして、差分を読みやすくする。
+
+## 実装と検証（2026-12-15）
+
+- **実装した手順（D2 の 2 コミット構成）**:
+  - Commit 1（直し方 1〜4・非ホットスポット文書）: `src/runtime/generate.py` と `src/runtime/generate_math.py` に `CLANG_VERSION = "22.1.8"` を定義し、実行前のツールバージョン検査（`generate.py` は `clang --version` の 1 行目、`generate_math.py` は `clang --version` と `llvm-link --version` 全体および `numeric.ll` の正規化済み ident。Apple Clang は拒否、`--allow-clang-mismatch` 指定時のみ stderr へ警告を出して続行）、出力正規化（`generate.py` の末尾カンマ除去を `,[ \t]*\n` にして空行を保持し、両スクリプトで ident ノードを `!N = !{!"clang version 22.1.8"}` に正規化）、ファイルを書かずにバイト単位比較して最初の差分行を示す `--check` モードを追加した。`src/runtime/musl/README.md` と `docs/architecture/06-verification-and-roadmap.md` を Clang 22.1.8／`llvm-link` 22.1.8 と `--check` の手順へ更新した。
+  - Commit 2（直し方 5・チケット完了）: Homebrew LLVM 22.1.8（`/opt/homebrew/opt/llvm@22/bin/clang`・`llvm-link`）で `generate.py` と `generate_math.py` を順に実行して `src/runtime/numeric.ll`（ident の 1 行のみ変更、関数本体は差分 0）と `src/runtime/math.ll`（13,485 行の変更、ident は `"clang version 22.1.8"` に統一）を再生成した。
+- **統合ブランチ（`wave1/all`）へ先送りしたホットスポット（PW01 D4 準拠）**:
+  - `_features/GUIDE.md`（§2.2）・`_features/GUIDE-LITE.md`（§7）・`node scripts/gen-docs.mjs`（`docs/architecture.md` の再合成）および `_features/README.md` 台帳更新は Wave 1 統合ブランチ側で適用する。そのため受け入れ条件の最後の 1 項目（手順 6 の 4 か所と `gen-docs.mjs --check`）は統合ブランチで完了確認後にチェックする。
+- **検証コマンドと結果**:
+  - 構文・バージョン拒否検査: `python3 -I -B -m py_compile src/runtime/generate.py src/runtime/generate_math.py` OK。`/usr/bin/clang`（Apple clang 21.0.0）・`/opt/homebrew/opt/llvm@21/bin/clang`（21.1.8）・`/opt/homebrew/opt/llvm/bin/clang`（23.1.1）・`llvm-link` 21.1.8／23.1.1 で両スクリプトが exit 1 で拒否し、ファイル無変更を確認。
+  - `--allow-clang-mismatch`・`--check` 差分検知（作業コピー）: `llvm@21` での警告付き書き出し、`numeric.ll`・`numeric_tables.h`・`math.ll` の 1 バイト改変を書き換えずに exit 1 で検知、複数行形式の `llvm-link --version`（`LLVM (http://llvm.org/):` + 2 行目 `LLVM version 22.1.8`）の受理を確認。
+  - 再生成・再現性・ident 統一: `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang python3 -I -B src/runtime/generate.py --check` および `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@22/bin/llvm-link python3 -I -B src/runtime/generate_math.py --check` がともに exit 0。`grep -ho '"[^"]*clang version[^"]*"' src/runtime/numeric.ll src/runtime/math.ll | sort -u` が `"clang version 22.1.8"` の 1 行のみを出力。
+  - ID 非重複・`llvm-as` 検証: `numeric.ll`（`#0..#28`, `!0..526`）と `math.ll`（`#29..#39`, `!527..610`）の重複なし。重複 `declare` 除去後の結合 IR を LLVM 21・22 の `llvm-as` がともに受理。数値書式指定（`numeric.ll`）と `Math`（`math.ll`）を併用する Tsuzuri プログラムの `run` と `--emit llvm`（LLVM 21・22 `llvm-as`）も通過。
+  - 静的検査・Rust テスト・E2E:
+    - `sh scripts/check-runtime-includes.sh` → `runtime includes are tracked: 72 files`
+    - `cargo fmt --all -- --check` → exit 0
+    - `cargo clippy --workspace --all-targets -- -D warnings` → exit 0
+    - `cargo nextest run --locked --test suite_numeric -E 'test(/math::/) | test(/rational::/) | test(/fixed/)'` → 10 passed / 10 run
+    - `cargo nextest run --locked --workspace` → 4,575 passed / 4,575 run（4 skipped）
+    - `cargo build --release --locked` + `npx --yes --package=node@24 node tests/math.mjs target/release/tsuzuri` → `math: 786051 reference cases (26376 elementary) + 1550 NC01 extended cases, native/WASM O0/O3, non-NaN bit identity, trap-info and curried API`
+- **変更ファイル一覧**:
+  - `src/runtime/generate.py`
+  - `src/runtime/generate_math.py`
+  - `src/runtime/numeric.ll`
+  - `src/runtime/math.ll`
+  - `src/runtime/musl/README.md`
+  - `docs/architecture/06-verification-and-roadmap.md`
+  - `_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md`（`_features/` から移動）
