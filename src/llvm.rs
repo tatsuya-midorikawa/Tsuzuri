@@ -356,6 +356,38 @@ pub(crate) fn single_thread_small_heap_in_place(
     }
 }
 
+/// PM22: in a standalone single-threaded native executable without trap boundaries or external
+/// link inputs, `@tsuzuri_trap_hooks` is never populated (`trap.c` is not linked), so the public
+/// allocator calls `@tz.alloc` / `@tz.free` directly and drops the weak zero-initialized table
+/// (which Mach-O otherwise places in file-backed `__DATA,__data`).
+pub(crate) fn single_thread_public_allocator_in_place(
+    ir: &mut String,
+    symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
+) {
+    const HOOKS_LINE: &str =
+        "@tsuzuri_trap_hooks = weak hidden global [5 x ptr] zeroinitializer, align 8";
+    if !has_line(ir, HOOKS_LINE) {
+        return;
+    }
+    let native = host_abi::native_allocator();
+    if let Some(start) = ir.rfind(&native) {
+        ir.replace_range(start..start + native.len(), host_abi::allocator());
+    } else {
+        // `--trap-info` adds `"frame-pointer"="all"` to every `define` before driver post-passes.
+        let native_fp = traps::with_frame_pointers(&native);
+        let Some(start) = ir.rfind(&native_fp) else {
+            return;
+        };
+        let plain_fp = traps::with_frame_pointers(host_abi::allocator());
+        ir.replace_range(start..start + native_fp.len(), &plain_fp);
+    }
+    if let Some(symbols) = symbols {
+        symbols.remove("tsuzuri_trap_hooks");
+        symbols.remove("tz.abi.alloc");
+        symbols.remove("tz.abi.free");
+    }
+}
+
 /// Whether a line of `text` is `line`, as `text.lines().any(|candidate| candidate == line)` tells, which ends a line at
 /// `\n` or `\r\n`. The text is searched for `line`, which holds no line end.
 fn has_line(text: &str, line: &str) -> bool {

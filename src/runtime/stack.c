@@ -140,7 +140,28 @@ static int tz_stack_prepare(int main_thread) {
     return 1;
 }
 
-static pthread_once_t tz_stack_handled = PTHREAD_ONCE_INIT;
+/* PM22: mutable static-storage variables in C runtimes stay zero-initialized (no __DATA,__data).
+   Darwin's PTHREAD_ONCE_INIT carries a non-zero signature, so one-time handler setup uses tz_once. */
+#ifndef TZ_ONCE_DEFINED
+#define TZ_ONCE_DEFINED
+#include <sched.h>
+#include <stdatomic.h>
+typedef _Atomic uint32_t tz_once_t;
+static void tz_once(tz_once_t *state, void (*init)(void)) {
+    if (atomic_load_explicit(state, memory_order_acquire) == 2u) return;
+    uint32_t expected = 0u;
+    if (atomic_compare_exchange_strong_explicit(state, &expected, 1u, memory_order_acq_rel, memory_order_acquire)) {
+        init();
+        atomic_store_explicit(state, 2u, memory_order_release);
+        return;
+    }
+    while (atomic_load_explicit(state, memory_order_acquire) != 2u) {
+        sched_yield();
+    }
+}
+#endif
+
+static tz_once_t tz_stack_handled;
 
 static void tz_stack_handle_now(void) {
     struct sigaction action;
@@ -153,7 +174,7 @@ static void tz_stack_handle_now(void) {
 }
 
 /* Installs the handler once, for every thread; a second caller returns after the first is done. */
-static void tz_stack_handle(void) { (void)pthread_once(&tz_stack_handled, tz_stack_handle_now); }
+static void tz_stack_handle(void) { tz_once(&tz_stack_handled, tz_stack_handle_now); }
 
 /* Gives the calling thread an alternate stack for the handler. Returns 1 if it has one. */
 static int tz_stack_alternate(void) {

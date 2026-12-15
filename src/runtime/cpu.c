@@ -98,10 +98,14 @@ __attribute__((unused)) static uint64_t tz_cpu_decode_arm(unsigned long hwcap, u
     return result;
 }
 
+/* PM22: mutable static-storage variables in C runtimes stay zero-initialized (no __DATA,__data).
+   Bit 63 marks `cached` as populated; callers never observe it. */
+#define TZ_CPU_READY (UINT64_C(1) << 63)
+
 TZ_CPU_API uint64_t tsuzuri_cpu_features(void) {
-    static _Atomic uint64_t cached = UINT64_MAX;
+    static _Atomic uint64_t cached;
     uint64_t value = atomic_load_explicit(&cached, memory_order_acquire);
-    if (value != UINT64_MAX) return value;
+    if (value != 0) return value & ~TZ_CPU_READY;
     unsigned features = 0;
     unsigned extended = 0;
     unsigned ext_features = 0;
@@ -129,7 +133,7 @@ TZ_CPU_API uint64_t tsuzuri_cpu_features(void) {
 #if TZ_CPU_ARM_LINUX
     value |= tz_cpu_decode_arm(getauxval(16), getauxval(26));
 #endif
-    atomic_store_explicit(&cached, value, memory_order_release);
+    atomic_store_explicit(&cached, value | TZ_CPU_READY, memory_order_release);
     return value;
 }
 
@@ -188,21 +192,26 @@ static int tz_cpu_select(uint64_t features, const char *forced) {
     return TZ_CPU_BASELINE;
 }
 
-/* TSUZURI_CPU_FORCE's level as tz_cpu_forced_level reported it, stored before the level is. */
-static _Atomic int tz_cpu_forced_cache = -2;
+/* TSUZURI_CPU_FORCE's level as tz_cpu_forced_level reported it, stored before the level is.
+   PM22: zero-initialized (.bss); the initial value is never read because every reader calls
+   tz_cpu_level() first. Stored values keep the existing encoding (-2 unset, 0..5 level). */
+static _Atomic int tz_cpu_forced_cache;
 
-/* Decided once: TSUZURI_CPU_FORCE is read on the first kernel call. */
+/* Decided once: TSUZURI_CPU_FORCE is read on the first kernel call.
+   PM22: zero-initialized (0 = undecided, stored as level + 1). */
 static int tz_cpu_level(void) {
-    static _Atomic int cached = -1;
-    int level = atomic_load_explicit(&cached, memory_order_acquire);
-    if (level >= 0) return level;
+    static _Atomic int cached;
+    int encoded = atomic_load_explicit(&cached, memory_order_acquire);
+    if (encoded != 0) return encoded - 1;
     uint64_t features = tsuzuri_cpu_features();
     const char *forced = getenv("TSUZURI_CPU_FORCE");
-    level = tz_cpu_select(features, forced);
+    int level = tz_cpu_select(features, forced);
     if (level < 0) tz_cpu_unavailable();
     atomic_store_explicit(&tz_cpu_forced_cache, tz_cpu_forced_level(features, forced), memory_order_release);
-    int expected = -1;
-    if (!atomic_compare_exchange_strong_explicit(&cached, &expected, level, memory_order_acq_rel, memory_order_acquire)) level = expected;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&cached, &expected, level + 1, memory_order_acq_rel, memory_order_acquire)) {
+        return expected - 1;
+    }
     return level;
 }
 
@@ -1270,11 +1279,13 @@ static uint32_t tz_crc32c_raw_sb8(uint32_t c, const uint8_t *data, int64_t lengt
 #define TZ_CRC_HW_PCLMUL 1u
 #define TZ_CRC_HW_ARM_CRC 2u
 #define TZ_CRC_HW_ARM_PMULL 4u
+#define TZ_CRC_HW_READY (1u << 31)
 
 static uint32_t tz_checksum_hw_flags(void) {
-    static _Atomic uint32_t cached = UINT32_MAX;
+    /* PM22: mutable statics stay zero-initialized (0 = uncached; bit 31 marks ready). */
+    static _Atomic uint32_t cached;
     uint32_t flags = atomic_load_explicit(&cached, memory_order_acquire);
-    if (flags != UINT32_MAX) return flags;
+    if (flags != 0) return flags & ~TZ_CRC_HW_READY;
     flags = 0;
 #if defined(__x86_64__)
     unsigned eax, ebx, ecx, edx;
@@ -1294,7 +1305,7 @@ static uint32_t tz_checksum_hw_flags(void) {
     if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) flags |= TZ_CRC_HW_ARM_PMULL;
 #endif
 #endif
-    atomic_store_explicit(&cached, flags, memory_order_release);
+    atomic_store_explicit(&cached, flags | TZ_CRC_HW_READY, memory_order_release);
     return flags;
 }
 

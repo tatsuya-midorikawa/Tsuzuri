@@ -19,13 +19,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SIZE_PROJECTS = Object.freeze(["hello", "io", "point", "functional", "computations", "control", "currying",
   "polymorphism", "tzroutines"].map((name) => join(root, "examples", name)));
 
-// The sections that carry the code and the read-only data of each object format. `llvm-objdump -h`
-// prints the same table for all of them; the sizes are hexadecimal.
+// The sections that carry the code, read-only data, and writable initialized data of each object
+// format. `llvm-objdump -h` prints the same table for all of them; the sizes are hexadecimal.
 const LAYOUT = Object.freeze({
-  macho: { code: ["__text"], data: ["__const", "__cstring"] },
-  elf: { code: [".text"], data: [".rodata"] },
-  coff: { code: [".text"], data: [".rdata"] },
-  wasm: { code: ["CODE"], data: ["DATA"] },
+  macho: { code: ["__text"], data: ["__const", "__cstring"], writable: ["__data"] },
+  elf: { code: [".text"], data: [".rodata"], writable: [".data"] },
+  coff: { code: [".text"], data: [".rdata"], writable: [".data"] },
+  wasm: { code: ["CODE"], data: ["DATA"], writable: [] },
 });
 
 /** The object format and the section sizes of the text that `llvm-objdump -h` prints. */
@@ -39,17 +39,18 @@ export function parseSections(text) {
   return { format, sections };
 }
 
-/** `code` (`__text`, `.text`, `CODE`; required) and `data` (read-only data; 0 when absent) in bytes. */
+/** `code` (`__text`, `.text`, `CODE`; required), `data` (read-only data; 0 when absent), and
+ * `writable` (writable initialized data: `__data`, `.data`; 0 when absent) in bytes. */
 export function sectionSizes(text, label = "artifact") {
   const { format, sections } = parseSections(text);
   const kind = /mach-o/i.test(format) ? "macho" : /^elf/i.test(format) ? "elf" : /^(coff|pe)/i.test(format) ? "coff"
     : /^wasm$/i.test(format) ? "wasm" : null;
   assert.ok(kind, `unrecognized object format '${format}' in ${label}`);
-  const { code, data } = LAYOUT[kind];
+  const { code, data, writable } = LAYOUT[kind];
   const present = (names) => names.filter((name) => sections.has(name));
   if (present(code).length === 0) throw new Error(`section ${code[0]} not found in ${label}`);
   const sum = (names) => present(names).reduce((total, name) => total + sections.get(name), 0);
-  return { kind, code: sum(code), data: sum(data) };
+  return { kind, code: sum(code), data: sum(data), writable: sum(writable) };
 }
 
 export function artifactSections(file, objdump) {
@@ -155,9 +156,10 @@ export function sizeSuite(compiler, out, { projects = SIZE_PROJECTS, quick = fal
     metric, samples: [value] }));
   const nativeMetrics = (fields, file) => {
     add(fields, "executable_bytes", statSync(file).size);
-    const { code, data } = artifactSections(file, objdump);
+    const { code, data, writable } = artifactSections(file, objdump);
     add(fields, "text_bytes", code);
     add(fields, "rodata_bytes", data);
+    add(fields, "writable_data_bytes", writable);
   };
   try {
     let counter = 0;

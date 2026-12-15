@@ -578,13 +578,46 @@ struct tz_os_file {
 // once (TZ08: one that waits in a call gives its P to another), so it changes under a lock; a call
 // takes what it needs under the lock and waits for the system outside it. `tz_os_files_open` counts the
 // slots that are not free: the open files and the closed ones that a call still uses.
+// PM22: mutable static-storage variables in C runtimes stay zero-initialized (no __DATA,__data).
+// Darwin's PTHREAD_MUTEX_INITIALIZER / PTHREAD_COND_INITIALIZER carry non-zero signatures, so the
+// mutex and cond are initialized once on first use via tz_once.
+#ifndef TZ_ONCE_DEFINED
+#define TZ_ONCE_DEFINED
+#include <sched.h>
+#include <stdatomic.h>
+typedef _Atomic uint32_t tz_once_t;
+static void tz_once(tz_once_t *state, void (*init)(void)) {
+    if (atomic_load_explicit(state, memory_order_acquire) == 2u) return;
+    uint32_t expected = 0u;
+    if (atomic_compare_exchange_strong_explicit(state, &expected, 1u, memory_order_acq_rel, memory_order_acquire)) {
+        init();
+        atomic_store_explicit(state, 2u, memory_order_release);
+        return;
+    }
+    while (atomic_load_explicit(state, memory_order_acquire) != 2u) {
+        sched_yield();
+    }
+}
+#endif
+
 static struct tz_os_file *tz_os_files = NULL;
 static size_t tz_os_file_capacity = 0;
 static size_t tz_os_files_open = 0;
 static int64_t tz_os_generation = 0;
-static pthread_mutex_t tz_os_files_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t tz_os_files_lock;
 // The close of a regular file waits here for the calls that use it (the table's lock held).
-static pthread_cond_t tz_os_file_idle = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t tz_os_file_idle;
+static tz_once_t tz_os_files_ready;
+
+static void tz_os_files_init(void) {
+    if (pthread_mutex_init(&tz_os_files_lock, NULL) != 0) abort();
+    if (pthread_cond_init(&tz_os_file_idle, NULL) != 0) abort();
+}
+
+static void tz_os_files_enter(void) {
+    tz_once(&tz_os_files_ready, tz_os_files_init);
+    if (pthread_mutex_lock(&tz_os_files_lock) != 0) abort();
+}
 
 // The entry of `handle`, or NULL (the table's lock held).
 static struct tz_os_file *tz_os_file_of(int64_t handle) {
@@ -635,7 +668,7 @@ static int64_t tz_os_open_now(int32_t mode, const unsigned char *path, int64_t l
         close(descriptor);
         return -tz_os_error(error);
     }
-    pthread_mutex_lock(&tz_os_files_lock);
+    tz_os_files_enter();
     int64_t failure = 0;
     if (tz_os_generation >= INT32_MAX) failure = tz_os_status(TZ_OS_OTHER, EOVERFLOW);
     size_t slot = 0;
@@ -725,7 +758,7 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
         out->writable = 1;
         return 1;
     }
-    pthread_mutex_lock(&tz_os_files_lock);
+    tz_os_files_enter();
     struct tz_os_file *entry = tz_os_file_of(handle);
     if (entry != NULL) {
         *out = *entry;
@@ -741,7 +774,7 @@ static int tz_os_resolve_file(int64_t handle, struct tz_os_file *out) {
 // the system says of that close has no call to go to (the File.close returned before it).
 static void tz_os_release_file(int64_t handle) {
     if (tz_os_is_std_handle(handle)) return;
-    pthread_mutex_lock(&tz_os_files_lock);
+    tz_os_files_enter();
     struct tz_os_file *file = &tz_os_files[((uint64_t)handle & UINT64_C(0xffffffff)) - 1];
     int descriptor = -1;
     if (--file->uses == 0 && file->generation == 0) {
@@ -899,7 +932,7 @@ TZ_OS_API int64_t tsuzuri_os_read_into(int64_t handle, unsigned char *data, int6
 // another thread closes and opens afterwards does not reach the caller, who gives the duplicate back to
 // tsuzuri_os_file_release.
 TZ_OS_API int64_t tsuzuri_os_file_acquire(int64_t handle) {
-    pthread_mutex_lock(&tz_os_files_lock);
+    tz_os_files_enter();
     int descriptor = handle == TZ_OS_HANDLE_STDIN ? STDIN_FILENO : -1;
     struct tz_os_file *file = tz_os_file_of(handle);
     if (file != NULL && file->readable) descriptor = file->descriptor;
@@ -951,7 +984,7 @@ TZ_OS_API int64_t tsuzuri_os_write_slice(int64_t handle, const unsigned char *da
 // succeeds without waiting, and the last of those calls closes the descriptor when it ends.
 static int64_t tz_os_close_now(int64_t handle) {
     if (tz_os_is_std_handle(handle)) return tz_os_invalid_input();
-    pthread_mutex_lock(&tz_os_files_lock);
+    tz_os_files_enter();
     struct tz_os_file *file = tz_os_file_of(handle);
     int found = file != NULL;
     int descriptor = -1;

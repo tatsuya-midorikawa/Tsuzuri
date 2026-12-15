@@ -140,6 +140,53 @@ define i64 @tz_user(i64 %x) {\nentry:\n  %v = call i64 @tz.fn.$lambda.1(i64 %x)\
         assert_eq!(without_closure_inlining(stripped.clone()), stripped);
     }
 
+    #[test]
+    fn single_thread_public_allocator_removes_trap_hooks_and_is_idempotent() {
+        let prefix = "define i32 @main() {\nentry:\n  ret i32 0\n}\n";
+        let mut ir = format!("{prefix}{}", host_abi::native_allocator());
+        let mut syms = crate::runtime_cache::RuntimeSymbols::collect(&ir);
+        assert!(syms.contains("tsuzuri_trap_hooks"));
+        assert!(syms.contains("tz.abi.alloc"));
+        assert!(syms.contains("tz.abi.free"));
+        single_thread_public_allocator_in_place(&mut ir, Some(&mut syms));
+        let expected = format!("{prefix}{}", host_abi::allocator());
+        assert_eq!(ir, expected);
+        assert!(!syms.contains("tsuzuri_trap_hooks"));
+        assert!(!syms.contains("tz.abi.alloc"));
+        assert!(!syms.contains("tz.abi.free"));
+        assert!(syms.contains("tsuzuri_alloc"));
+        assert!(syms.contains("tsuzuri_free"));
+        assert_eq!(syms, crate::runtime_cache::RuntimeSymbols::collect(&ir));
+
+        // Idempotent when called a second time.
+        let again = ir.clone();
+        single_thread_public_allocator_in_place(&mut ir, Some(&mut syms));
+        assert_eq!(ir, again);
+
+        // Also handles `--trap-info` IR where `with_frame_pointers` annotated every `define`.
+        let mut fp_ir =
+            traps::with_frame_pointers(&format!("{prefix}{}", host_abi::native_allocator()));
+        let mut fp_syms = crate::runtime_cache::RuntimeSymbols::collect(&fp_ir);
+        single_thread_public_allocator_in_place(&mut fp_ir, Some(&mut fp_syms));
+        assert_eq!(
+            fp_ir,
+            traps::with_frame_pointers(&format!("{prefix}{}", host_abi::allocator()))
+        );
+        assert_eq!(
+            fp_syms,
+            crate::runtime_cache::RuntimeSymbols::collect(&fp_ir)
+        );
+
+        // Leaves non-matching IR untouched.
+        let custom = "@tsuzuri_trap_hooks = weak hidden global [5 x ptr] zeroinitializer, align 8\n\
+                      define weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  ret ptr null\n}\n";
+        let mut untouched = custom.to_owned();
+        let mut untouched_syms = crate::runtime_cache::RuntimeSymbols::collect(&untouched);
+        single_thread_public_allocator_in_place(&mut untouched, Some(&mut untouched_syms));
+        assert_eq!(untouched, custom);
+        assert!(untouched_syms.contains("tsuzuri_trap_hooks"));
+    }
+
     /// `without_always_inline` as it was first written: it looked at every line.
     fn without_always_inline_line_by_line(
         ir: &str,
