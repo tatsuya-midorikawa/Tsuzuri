@@ -55,16 +55,28 @@ fn static_lines(source: &str, edition: Edition) -> (String, Vec<String>) {
     };
     let native_statics = extract(&native);
     let wasm_statics = extract(&wasm);
-    assert_eq!(
-        native_statics, wasm_statics,
-        "native and wasm static globals must match identically"
-    );
+    let macho = cfg!(target_os = "macos");
     for line in &native_statics {
         assert!(
             line.contains(" = private unnamed_addr constant "),
             "static global must be private unnamed_addr constant: {line}"
         );
+        let relocated = line.contains("ptr @tz.static.");
+        let has_section = line.contains(", section \"__DATA_CONST,__const\"");
+        assert_eq!(
+            has_section,
+            macho && relocated,
+            "unexpected Mach-O section on static constant: {line}"
+        );
     }
+    let normalized_native: Vec<String> = native_statics
+        .iter()
+        .map(|line| line.replace(", section \"__DATA_CONST,__const\"", ""))
+        .collect();
+    assert_eq!(
+        normalized_native, wasm_statics,
+        "native and wasm static globals must match apart from Mach-O __DATA_CONST,__const"
+    );
     (native, native_statics)
 }
 

@@ -1629,6 +1629,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_closure_descs_accepts_macho_data_const_section() {
+        let lines = [
+            "@tz.desc.Main.plain.0 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.plain.0, ptr null, ptr null }, section \"__DATA_CONST,__const\"",
+            "@tz.desc.Main.heap.1 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.heap.1, ptr @tz.env.clone.Main.heap.1, ptr @tz.env.drop.Main.heap.1 }, section \"__DATA_CONST,__const\"",
+        ];
+        let descs = parse_closure_descs(&lines);
+        assert_eq!(descs.len(), 2);
+        assert_eq!(
+            descs["@tz.desc.Main.plain.0"].apply,
+            "@tz.apply.Main.plain.0"
+        );
+        assert_eq!(descs["@tz.desc.Main.plain.0"].drop, None);
+        assert_eq!(descs["@tz.desc.Main.heap.1"].apply, "@tz.apply.Main.heap.1");
+        assert_eq!(
+            descs["@tz.desc.Main.heap.1"].drop,
+            Some("@tz.env.drop.Main.heap.1")
+        );
+    }
+
+    #[test]
     fn rewrites_bounded_routine_and_keeps_recursive_or_extern_on_default() {
         let ir = "\
 %tz.string = type { ptr, i64 }

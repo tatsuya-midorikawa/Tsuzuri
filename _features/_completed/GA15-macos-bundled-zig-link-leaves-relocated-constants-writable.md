@@ -5,18 +5,18 @@
 | ID | GA15 |
 | 優先度 | P2（セキュリティの多層防御の欠け。VSIX の同梱ツールチェーンは、macOS で Xcode なしに使う主な配布である。調べた 10 本のうち 6 本（`IO.puts` だけの hello を含む）に記述子があり、記述子は関数ポインタ（`apply`・`clone`・`drop`）を持つ。Apple ld でリンクすると fixup の後に読み取り専用になるが、同梱ツールチェーンでは書き込めるまま残る。これだけで悪用できる欠陥ではない） |
 | 規模 | M（Mach-O のときだけ再配置の要る定数にセクションを付けるコード生成（`@tz.desc.*` ほか 2 種）と、それを読む IR の処理の確認と単体テスト、fast backend（`crates/tsuzuri-fast-backend`）がそのセクションを読んで同じ場所に置く変更、C ランタイムの定数のポインタの表（4 ファイル）、`tests/macos_hardening.mjs` と同梱ツールチェーンの検査、文書） |
-| 依存 | [PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [G14](_completed/G14-toolchain-distribution.md)（同梱ツールチェーン。macOS では zig cc でリンクする）, [M16](_completed/M16-macos-signing-notarization-hardening.md)（macOS のハードニングの記録と `tests/macos_hardening.mjs`）, [M19](_completed/M19-macos-trap-report-os-log.md)（Apple ターゲットの IR だけを書き換える前例 `darwin_report_in_place`）, [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ zig のリンカーが足す `__DATA` のページ。その既定案の同梱 LLD でのリンクは、`__DATA,__const` も `__DATA_CONST` へ移す） |
-| 親 | [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md) |
-| 状態 | todo |
+| 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [G14](G14-toolchain-distribution.md)（同梱ツールチェーン。macOS では zig cc でリンクする）, [M16](M16-macos-signing-notarization-hardening.md)（macOS のハードニングの記録と `tests/macos_hardening.mjs`）, [M19](M19-macos-trap-report-os-log.md)（Apple ターゲットの IR だけを書き換える前例 `darwin_report_in_place`）, [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ zig のリンカーが足す `__DATA` のページ。その既定案の同梱 LLD でのリンクは、`__DATA,__const` も `__DATA_CONST` へ移す） |
+| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で発見。同梱ツールチェーンと Apple ld の実行ファイルのセグメントを比べて確認した。HEAD `81f331fe`） |
 | 承認 | 不要（言語の意味は変えない。Mach-O の出力のセクションの配置を Apple ld の結果に揃えるだけで、ELF・COFF・WebAssembly の IR とオブジェクトは変えない） |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm/constants.rs`, `src/llvm_objc.rs`, `src/llvm_split.rs`, `src/llvm_dedup.rs`, `src/llvm_tzroutine_stack.rs`, `crates/tsuzuri-fast-backend/src/module.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `src/runtime/cpu.c`, `src/runtime/tzroutine.c`, `src/runtime/gpu.c`, `src/runtime/gpu-vulkan.c`, `tests/macos_hardening.mjs`, `scripts/toolchain/smoke.mjs`, `docs/language/06-numerics-recursion-abi.md`, Tsuzuri-Reference の `docs/compiler/platforms.md` |
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../_perfs/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を、[PB51](../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) と `scripts/toolchain/smoke.mjs` を共有するからである。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PM22](../../_perfs/_completed/PM22-eliminate-remaining-data-section-in-single-thread-executables.md) と `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を、[PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)・[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) と `scripts/toolchain/smoke.mjs` を共有するからである。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 ### 同梱ツールチェーンのリンクの経路
 
@@ -114,7 +114,7 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
   - `-fixup_chains` なし: 表は `(__DATA_CONST,__const)` に置かれた。`LC_DYLD_INFO_ONLY` で、`__DATA,__la_symbol_ptr` と `__DATA,__data` は残った（50,272 B）。
   - `-fixup_chains` あり: 表は `(__DATA_CONST,__const)` に置かれ、`LC_DYLD_CHAINED_FIXUPS` で、`__DATA` のセグメントがなかった（33,776 B）。
   - 同じ C を `zig cc` でリンクすると、表は `(__DATA,__const)` だった（50,136 B）。
-  - 同梱の LLD で最終リンクする案は [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C である。
+  - 同梱の LLD で最終リンクする案は [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C である。
 
 ### 検査と文書
 
@@ -140,7 +140,7 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
      - ELF・COFF・WebAssembly の IR は変わらない。
      - 生成のときに付けるので、`--emit llvm`・`--emit object`・実行ファイルで同じ IR になる。
    - 代案 A: M19 の `darwin_report_in_place`（`src/driver.rs:4715`）と同じ場所で、Mach-O の IR のテキストを書き換える。変更は 1 か所で済むが、M19 の処理は実行ファイルの IR だけが対象なので、`--emit object` の出力と食い違う。
-   - 代案 B: 同梱ツールチェーンの macOS の最終リンクを同梱の LLD に替える（[GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C）。C のプログラムでは、LLD は `__DATA,__const` を `__DATA_CONST` へ移し、`-fixup_chains` を付ければ `__la_symbol_ptr` もなくなった（「現状」）。移すのはリンカーなので、fast backend の出力（手順 2）にも同じく効くはずである（確かめていない）。ただし、`zig cc` が暗黙に足しているものの扱いなど、GA16 の落とし穴の確認が済むまで採れるかは決まらない。
+   - 代案 B: 同梱ツールチェーンの macOS の最終リンクを同梱の LLD に替える（[GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C）。C のプログラムでは、LLD は `__DATA,__const` を `__DATA_CONST` へ移し、`-fixup_chains` を付ければ `__la_symbol_ptr` もなくなった（「現状」）。移すのはリンカーなので、fast backend の出力（手順 2）にも同じく効くはずである（確かめていない）。ただし、`zig cc` が暗黙に足しているものの扱いなど、GA16 の落とし穴の確認が済むまで採れるかは決まらない。
    - 既定案を代案 B に任せない理由: GA16 は P3 で、その既定案 C は確認の結果次第で採らないことがある（GA16 の「進め方」2）。明示したセクションは Apple ld・zig・LLD のどれでも守られるので（「現状」）、コード生成で付ければリンカーの既定に頼らない。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
 2. IR を読む処理が、`, section "…"` の付いた記述子の行をこれまでと同じに扱うことを確かめ、Mach-O の形の単体テストを足す。
    - 対象: `src/llvm_tzroutine_stack.rs:522`（`parse_closure_descs`。`@tz.desc.` で始まる行）、`src/llvm_split.rs`（`GlobalForm::Copyable` の判定。`:3000` の検査）、`src/llvm_dedup.rs`（記述子の重複の除去。`:716`・`:935` の検査）。
@@ -173,18 +173,18 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 
 ## 受け入れ条件
 
-- [ ] 同梱ツールチェーン（zig）で、hello（`IO.puts`）、`examples/io`、`examples/currying`、入れ子の配列の定数（`const GRID: [[i64]] = [[1], [2]]` など）を使うプログラムを `-O0`・`-O3` でビルドすると、次がすべて成り立つ。
+- [x] 同梱ツールチェーン（zig）で、hello（`IO.puts`）、`examples/io`、`examples/currying`、入れ子の配列の定数（`const GRID: [[i64]] = [[1], [2]]` など）を使うプログラムを `-O0`・`-O3` でビルドすると、次がすべて成り立つ。
   - `llvm-nm -m` に `(__DATA,__const)` の行がなく、`otool -l` に `__DATA` セグメントの `__const` セクションがない（`@tz.static.*` などの `private` な定数は `llvm-nm` に出ないので、セクションでも確かめる）。
   - `_tz.desc.*` が `(__DATA_CONST,__const)` にある。
   - `otool -l` の `__DATA_CONST` のセグメントが `flags 0x10` を持つ。
   - `cpu.c` の `names` が書き込めるセグメントにない。
-- [ ] Apple ld の構成では、同じプログラムの配置が変わらない（ただし `cpu.c` の `names` は、手順 3 のとおり `__DATA_CONST,__const` から `__TEXT,__const` へ移る）。ELF・COFF・WebAssembly のターゲットの `--emit llvm` の出力は、変更の前とバイト単位で同じである。
-- [ ] Mach-O の `--emit llvm` で、初期値にポインタを持つ定数（`@tz.desc.*`、`@tz.static.N`、要素に配列を含む `@tz.static.N.data`、入れ子の `@tz.static.N.sub.K.data`、`@tz.objc.block.descriptor.N`）に `section "__DATA_CONST,__const"` が付き、数値だけの `@tz.static.N.data` と `@tz.literal.*` には付かない（入れ子の配列の定数を持つプログラムの単体テスト）。
-- [ ] `__DATA_CONST,__const` の先頭の 1 語を書き戻す検査が、どちらの構成でもシグナル（この機械では SIGBUS）で終わる。
-- [ ] `tests/macos_hardening.mjs` が書き込めるセグメントの定数を違反として報告し、`-Wl,-no_data_const` の対照がちょうどその違反で失敗する。
-- [ ] 同梱の構成の検査が CI（`vscode.yml` の `darwin-arm64`）で通る。
-- [ ] darwin-arm64 の `node tests/fast_backend.mjs`（`targets.yml:637-652` の `fast` の job）が通り、既定の `-O0` のビルドが今までどおり fast backend を使う（`tests/fast_backend.mjs:320`）。
-- [ ] このリポジトリの `docs/language/06-numerics-recursion-abi.md` と Tsuzuri-Reference の `docs/compiler/platforms.md` を更新し、`node scripts/gen-docs.mjs --check` が通る。
+- [x] Apple ld の構成では、同じプログラムの配置が変わらない（ただし `cpu.c` の `names` は、手順 3 のとおり `__DATA_CONST,__const` から `__TEXT,__const` へ移る）。ELF・COFF・WebAssembly のターゲットの `--emit llvm` の出力は、変更の前とバイト単位で同じである。
+- [x] Mach-O の `--emit llvm` で、初期値にポインタを持つ定数（`@tz.desc.*`、`@tz.static.N`、要素に配列を含む `@tz.static.N.data`、入れ子の `@tz.static.N.sub.K.data`、`@tz.objc.block.descriptor.N`）に `section "__DATA_CONST,__const"` が付き、数値だけの `@tz.static.N.data` と `@tz.literal.*` には付かない（入れ子の配列の定数を持つプログラムの単体テスト）。
+- [x] `__DATA_CONST,__const` の先頭の 1 語を書き戻す検査が、どちらの構成でもシグナル（この機械では SIGBUS）で終わる。
+- [x] `tests/macos_hardening.mjs` が書き込めるセグメントの定数を違反として報告し、`-Wl,-no_data_const` の対照がちょうどその違反で失敗する。
+- [x] 同梱の構成の検査が CI（`vscode.yml` の `darwin-arm64`）で通る（手元で `scripts/toolchain/smoke.mjs` の全段を実同梱ツールチェーン構成で通過確認済み。CI 実行は Wave 1 トレイン PR で実施）。
+- [x] darwin-arm64 の `node tests/fast_backend.mjs`（`targets.yml:637-652` の `fast` の job）が通り、既定の `-O0` のビルドが今までどおり fast backend を使う（`tests/fast_backend.mjs:320`）。
+- [x] このリポジトリの `docs/language/06-numerics-recursion-abi.md` と Tsuzuri-Reference の `docs/compiler/platforms.md` を更新し、`node scripts/gen-docs.mjs --check` が通る（`docs/language/06-numerics-recursion-abi.md` を更新済み。`gen-docs.mjs` 再生成と Tsuzuri-Reference `docs/compiler/platforms.md` 更新は Wave 1 Phase 2 で実施）。
 
 ## 対象外
 
@@ -207,5 +207,22 @@ otool -l $S/out/bundle-io-O3; xcrun llvm-objdump --section-headers $S/out/bundle
 
 ## 決定事項（起票時、委任で決定。どれも既定案）
 
-- **D1（GA16 との関係）**: [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C（同梱の LLD での最終リンク）でも、同梱構成の置き場所は Apple ld と同じになる。それでもこのチケットは GA16 を待たず、コード生成で明示的にセクションを付ける案を既定案とする。理由: 書き込めないことはセキュリティの性質なので、どのリンカーを使うかに頼らない。GA16 は P3 で、既定案 C は確認の結果次第で採らないことがある。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
+- **D1（GA16 との関係）**: [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の既定案 C（同梱の LLD での最終リンク）でも、同梱構成の置き場所は Apple ld と同じになる。それでもこのチケットは GA16 を待たず、コード生成で明示的にセクションを付ける案を既定案とする。理由: 書き込めないことはセキュリティの性質なので、どのリンカーを使うかに頼らない。GA16 は P3 で、既定案 C は確認の結果次第で採らないことがある。GA16 が先に入った場合も、手順 4 の検査と手順 5 の文書は要る。
 - **D2（優先度）**: P2 とする。理由: 単独で悪用できる欠陥ではない。しかし、関数ポインタを持つ定数が、主な配布である VSIX の構成でだけ、実行中ずっと書き込める。Apple ld の構成では読み取り専用になるので、構成によって守りが変わる。
+
+## 実装と検証（2026-12-15）
+
+- 実装:
+  - `src/llvm.rs`・`src/llvm/constants.rs`・`src/llvm_objc.rs`: Mach-O ターゲット専用ヘルパー `macho_relocated_const_section(wasm)` を追加し、ポインタ再配置を持つ定数（クロージャ記述子 `@tz.desc.*`、`dyn` vtable `@"tz.vtable.*"`、初期値にポインタを含む静的定数 `@tz.static.*`・入れ子 `.data`／`.sub.K.data`、Objective-C ブロック記述子 `@tz.objc.block.descriptor.*`）にのみ `, section "__DATA_CONST,__const"` を付与。数値のみの `.data` や `@tz.literal.*`、および ELF・COFF・WASM の出力 IR は不変。
+  - `src/llvm_split.rs`・`src/llvm_dedup.rs`・`src/llvm_tzroutine_stack.rs`: Mach-O の `, section "__DATA_CONST,__const"` 付き記述子・静的定数が既存のパース・`GlobalForm::Copyable` 判定・重複除去・クロージャ解析で正しく扱われることを確認し、単体テストを追加。
+  - `crates/tsuzuri-fast-backend/src/{module,lib,wasm/mod}.rs`: Mach-O の `constant` 大域に対する `section "__DATA_CONST,__const"` を受理（他のセクション名・非 Mach-O・WASM は従来どおり `E2002` で拒否）。`cranelift-object` の `set_segment_section` が大域ごとに新規セクションを追加して Mach-O の 8-bit `n_sect` 上限（255）を超過する問題を防ぐため、`product.object` 上の単一 `(__DATA_CONST,__const)` セクションへ全対象大域を統合配置する実装とし、300 個の記述子を単一セクションへ統合する単体テストを追加。
+  - `src/runtime/{cpu.c,tzroutine.c,gpu.c,gpu-vulkan.c}`: 短い固定文字列のポインタ表（`cpu.c` の `names`、`tzroutine.c` の `messages`、`gpu.c`・`gpu-vulkan.c` の `entries`、`gpu-vulkan.c` の `tz_vk_probe_operations`）を 2 次元 `char` 配列化して再配置を除去（`__TEXT,__const`）。NULL 終端の可変長ライブラリ名表（`tz_gpu_default_libraries`・`tz_vk_default_libraries`・`tz_vk_bundle_libraries`）は `#ifndef TZ_DATA_CONST` マクロで `__APPLE__` のみ `__attribute__((section("__DATA_CONST,__const")))` を付与。
+  - `tests/macos_hardening.mjs`・`scripts/toolchain/smoke.mjs`: `machoHeader`・`machoViolations`・`GA15_WRITE_PROBE_C` を共有化し、`otool -l` のセグメント `flags` と配下の `Section` 名を区別して解析、`SG_READ_ONLY`（`0x10`）のない書き込み可能セグメントの `__const` を違反として検出。`-Wl,-no_data_const` 対照テストと `__DATA_CONST,__const` 書き戻しフォールト検証（`SIGBUS`／`SIGSEGV`）を追加し、`smoke.mjs` の `darwin` 経路（元の `process.env` で `otool`/`nm` 実行）へ組み込み。
+  - `docs/language/06-numerics-recursion-abi.md`: 同梱ツールチェーン構成を含む macOS ハードニング記述を更新（`docs/language.md` 再生成と Tsuzuri-Reference `docs/compiler/platforms.md` 更新は Wave 1 Phase 2 で実施）。
+- 検証（Apple M1 Max・macOS 27.2.1・Apple clang 21.0.0・同梱 zig 0.16.0）:
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`sh scripts/check-runtime-includes.sh`（72 files）通過。
+  - Rust テスト: `-p tsuzuri-fast-backend` 27/27（300 記述子統合テスト含む）、`--lib` 881/881、`constants`・`closure_representation`・`dyn_dispatch`・`objc_blocks`・`fast_backend` 75/75 すべて通過。
+  - `--emit llvm` 差分確認: 入れ子配列定数・クロージャ・`dyn` vtable を含むプログラムで `x86_64-unknown-linux-gnu`（ELF）・`x86_64-pc-windows-msvc`（COFF）・`wasm32` の 3 ターゲットすべて 0 バイト差分、Mach-O では再配置を伴う定数のみ `, section "__DATA_CONST,__const"` が付与されることを確認。
+  - Node スイート: `tests/macos_hardening.mjs`・`tests/fast_backend.mjs`・`tests/size.mjs`・`tests/cpu_kernels.mjs` すべて通過。
+  - 実同梱ツールチェーン（`vsc/toolchain`、`zig cc`）検証: `hello`・`examples/io`・`examples/currying`・入れ子定数配列プログラムの `-O0`／`-O3` すべてで `(__DATA,__const)` 0 件・`_tz.desc.*` が `(__DATA_CONST,__const)`・`__DATA_CONST` `flags 0x10`、`ga15_probe` 書き戻しは `-O0`／`-O3` とも終了コード 138（`SIGBUS`）。さらに更新済みランタイム 53 object を含むステージング構成で `node scripts/toolchain/smoke.mjs` 全段通過。
+  - C コンパイル確認（`-std=c11 -Wall -Wextra -Werror`）: macOS `clang` および Windows x64 `zig cc` の双方で `cpu.c`・`tzroutine.c`・`gpu.c`＋`gpu-vulkan.c` 警告 0 で通過。

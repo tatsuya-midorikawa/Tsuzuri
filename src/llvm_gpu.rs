@@ -174,7 +174,7 @@ fn define_table(module: &CheckedModule, globals: &mut Globals) {
         .iter()
         .any(|definition| definition.contains(TABLE))
     {
-        globals.definitions.push(kernel_table(module));
+        globals.definitions.push(kernel_table(module, globals.wasm));
     }
 }
 
@@ -549,9 +549,10 @@ fn run_matmul(
 
 /// The descriptors `{ flags, lanes, features, wgsl, wgsl_length, spirv, spirv_length, weight }` of the
 /// program's kernels, and their source texts, in kernel order.
-fn kernel_table(module: &CheckedModule) -> String {
+fn kernel_table(module: &CheckedModule, wasm: bool) -> String {
     let mut text = String::new();
     let mut entries = Vec::new();
+    let mut has_reloc = false;
     for (index, kernel) in module.gpu.kernels.iter().enumerate() {
         // The SPIR-V words are read as 32-bit values, so their text is aligned to 4 bytes.
         let mut constant = |suffix: &str, bytes: Option<&[u8]>, align: u32| match bytes {
@@ -569,6 +570,9 @@ fn kernel_table(module: &CheckedModule) -> String {
         };
         let (wgsl, wgsl_length) = constant("wgsl", kernel.wgsl.as_deref().map(str::as_bytes), 1);
         let (spirv, spirv_length) = constant("spirv", kernel.spirv.as_deref(), 4);
+        if wgsl != "null" || spirv != "null" {
+            has_reloc = true;
+        }
         entries.push(format!(
             "{KERNEL} {{ i32 {}, i32 {}, i32 {}, ptr {wgsl}, i32 {wgsl_length}, ptr {spirv}, i32 {spirv_length}, i32 {} }}",
             kernel.flags, kernel.lanes, kernel.features, kernel.weight
@@ -577,9 +581,14 @@ fn kernel_table(module: &CheckedModule) -> String {
     if entries.is_empty() {
         let _ = writeln!(text, "{TABLE} [0 x {KERNEL}] zeroinitializer, align 8");
     } else {
+        let section = if has_reloc {
+            crate::llvm::macho_relocated_const_section(wasm)
+        } else {
+            ""
+        };
         let _ = writeln!(
             text,
-            "{TABLE} [{} x {KERNEL}] [{}], align 8",
+            "{TABLE} [{} x {KERNEL}] [{}]{section}, align 8",
             entries.len(),
             entries.join(", ")
         );

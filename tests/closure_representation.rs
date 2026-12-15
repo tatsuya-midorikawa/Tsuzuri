@@ -37,10 +37,14 @@ fn mix_ir(wasm: bool) -> String {
     ir
 }
 
-/// The static descriptor `@tz.desc.<name>`, or `None`.
+/// The static descriptor `@tz.desc.<name>` with any Mach-O `section "__DATA_CONST,__const"`
+/// suffix stripped (GA15), or `None`.
 fn descriptor<'a>(ir: &'a str, name: &str) -> Option<&'a str> {
     let head = format!("@tz.desc.{name} = ");
-    ir.lines().find(|line| line.starts_with(&head))
+    ir.lines().find(|line| line.starts_with(&head)).map(|line| {
+        line.strip_suffix(", section \"__DATA_CONST,__const\"")
+            .unwrap_or(line)
+    })
 }
 
 /// The suffixes of the names after `prefix` of the lines that `lines` selects.

@@ -461,11 +461,17 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         module: &module,
         types,
     };
+    // GA15: Mach-O relocated constants carrying `section "__DATA_CONST,__const"` are emitted into
+    // one shared `(__DATA_CONST,__const)` section on `product.object` instead of calling
+    // `DataDescription::set_segment_section` per global (cranelift-object adds a new section per
+    // call, which would overflow Mach-O's 8-bit `n_sect` past 255 globals).
+    let mut macho_data_const_globals: Vec<(u32, u64, data::Init)> = Vec::new();
     for &id in &globals {
         let sym = &module.syms[id as usize];
         let SymKind::Global {
             ty,
             constant,
+            macho_data_const,
             init: Some((start, _)),
             align,
             ..
@@ -473,6 +479,9 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         else {
             continue;
         };
+        if *macho_data_const && target.format != Format::MachO {
+            bail!("a section on @{}", sym.name);
+        }
         let mut init = data::evaluate(&mut cx, *ty, *start)
             .map_err(|failure| failure.in_function(sym.name))?;
         // PM22: writable globals whose bytes are all zero with no relocations (`ptr null`, `i64 0`,
@@ -499,6 +508,10 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
                 .map_err(|f| f.in_function(sym.name))?,
         );
         let align = u64::from(*align).max(natural).max(1);
+        if *macho_data_const {
+            macho_data_const_globals.push((id, align.max(isa.symbol_alignment()), init));
+            continue;
+        }
         match &mut writer {
             ObjectWriter::Coff(coff) => {
                 coff.define_data(
@@ -570,6 +583,69 @@ fn run(ir: &str, platform: Platform, parallelism: Parallelism, verify: bool) -> 
         }
         ObjectWriter::Object(object) => {
             let mut product = object.finish();
+            if !macho_data_const_globals.is_empty() {
+                let section = product.object.add_section(
+                    b"__DATA_CONST".to_vec(),
+                    b"__const".to_vec(),
+                    cranelift_object::object::SectionKind::ReadOnlyDataWithRel,
+                );
+                for (id, align, init) in macho_data_const_globals {
+                    let sym = &module.syms[id as usize];
+                    let symbol = product.data_symbol(DataId::from_u32(infos[id as usize].id));
+                    let (bytes, relocs) = match init {
+                        data::Init::Zero(size) => {
+                            let len = usize::try_from(size).map_err(|_| {
+                                Failure::new(format!("the global @{} is too large", sym.name))
+                            })?;
+                            (vec![0u8; len], Vec::new())
+                        }
+                        data::Init::Bytes { bytes, relocs } => (bytes, relocs),
+                    };
+                    let offset = product
+                        .object
+                        .add_symbol_data(symbol, section, &bytes, align);
+                    for reloc in relocs {
+                        let target_info = &infos[reloc.sym as usize];
+                        let target_symbol = match &target_info.class {
+                            SymClass::Function(_) => {
+                                if reloc.addend != 0 {
+                                    bail!(
+                                        "an offset into the function @{} in @{}",
+                                        module.syms[reloc.sym as usize].name,
+                                        sym.name
+                                    );
+                                }
+                                product.function_symbol(FuncId::from_u32(target_info.id))
+                            }
+                            SymClass::Data { .. } => {
+                                product.data_symbol(DataId::from_u32(target_info.id))
+                            }
+                            SymClass::Unsupported(what) => {
+                                bail!("{what} in the initializer of @{}", sym.name)
+                            }
+                        };
+                        product
+                            .object
+                            .add_relocation(
+                                section,
+                                cranelift_object::object::write::Relocation {
+                                    offset: offset + u64::from(reloc.offset),
+                                    symbol: target_symbol,
+                                    addend: reloc.addend,
+                                    flags: cranelift_object::object::RelocationFlags::Generic {
+                                        kind: cranelift_object::object::RelocationKind::Absolute,
+                                        encoding:
+                                            cranelift_object::object::RelocationEncoding::Generic,
+                                        size: 64,
+                                    },
+                                },
+                            )
+                            .map_err(|error| {
+                                Failure::new(format!("the global @{}: {error}", sym.name))
+                            })?;
+                    }
+                }
+            }
             for (id, sym) in module.syms.iter().enumerate() {
                 if !needed[id] || !sym.hidden || !sym.is_defined() {
                     continue;
@@ -814,5 +890,103 @@ entry:
                 );
             }
         }
+    }
+
+    #[test]
+    fn macho_data_const_merges_over_255_relocated_constants_into_one_section() {
+        let mut ir = String::from(
+            "%tz.closure.desc = type { ptr, ptr, ptr }\n\
+             define internal i64 @tz.apply.f(i64 %x) {\n\
+             entry:\n\
+               ret i64 %x\n\
+             }\n",
+        );
+        for i in 0..300 {
+            ir.push_str(&format!(
+                "@tz.desc.f.{i} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.f, ptr null, ptr null }}, section \"__DATA_CONST,__const\"\n"
+            ));
+        }
+        ir.push_str("define i64 @use_all() {\nentry:\n");
+        let mut prev = String::from("0");
+        for i in 0..300 {
+            ir.push_str(&format!(
+                "  %p{i} = load ptr, ptr @tz.desc.f.{i}, align 8\n\
+                 %i{i} = ptrtoint ptr %p{i} to i64\n\
+                 %s{i} = add i64 {prev}, %i{i}\n"
+            ));
+            prev = format!("%s{i}");
+        }
+        ir.push_str(&format!("  ret i64 {prev}\n}}\n"));
+
+        let bytes = compile(
+            &ir,
+            &Options {
+                platform: Platform::new(Some(TzTriple::Aarch64AppleDarwin)),
+                threads: 1,
+                verify: true,
+            },
+        )
+        .expect("Mach-O compiles 300 __DATA_CONST,__const descriptors");
+        let parsed = cranelift_object::object::File::parse(bytes.as_slice()).unwrap();
+        let data_const_sections: Vec<_> = parsed
+            .sections()
+            .filter(|s| s.segment_name() == Ok(Some("__DATA_CONST")) && s.name() == Ok("__const"))
+            .collect();
+        assert_eq!(
+            data_const_sections.len(),
+            1,
+            "all 300 descriptors must merge into one __DATA_CONST,__const section"
+        );
+        assert!(
+            parsed
+                .sections()
+                .all(|s| !(s.segment_name() == Ok(Some("__DATA")) && s.name() == Ok("__const"))),
+            "no writable __DATA,__const section may exist"
+        );
+        assert!(parsed.sections().count() < 255);
+        for i in [0, 150, 299] {
+            let name = format!("tz.desc.f.{i}");
+            let sym = parsed
+                .symbols()
+                .find(|s| {
+                    s.name().ok().map(|n| n.strip_prefix('_').unwrap_or(n)) == Some(name.as_str())
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let sec = parsed
+                .section_by_index(sym.section_index().unwrap())
+                .unwrap();
+            assert_eq!(sec.segment_name(), Ok(Some("__DATA_CONST")));
+            assert_eq!(sec.name(), Ok("__const"));
+        }
+
+        // Non-Mach-O targets and WASM must refuse the Mach-O section.
+        let one = "\
+@d = internal constant ptr @f, section \"__DATA_CONST,__const\"
+define ptr @f() {
+entry:
+  %p = load ptr, ptr @d, align 8
+  ret ptr %p
+}
+";
+        for triple in [TzTriple::X86_64LinuxGnu, TzTriple::X86_64WindowsMsvc] {
+            let err = compile(
+                one,
+                &Options {
+                    platform: Platform::new(Some(triple)),
+                    threads: 1,
+                    verify: true,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "E2002");
+            assert!(err.message.contains("a section on @d"), "{}", err.message);
+        }
+        let wasm_err = compile_wasm(one, 1, false).unwrap_err();
+        assert_eq!(wasm_err.code, "E2002");
+        assert!(
+            wasm_err.message.contains("a section on @d"),
+            "{}",
+            wasm_err.message
+        );
     }
 }

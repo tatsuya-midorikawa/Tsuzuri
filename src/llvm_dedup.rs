@@ -751,6 +751,44 @@ mod tests {
     }
 
     #[test]
+    fn macho_sectioned_closure_descriptors_deduplicate_and_keep_their_section() {
+        let globals = |adapter: &str| {
+            format!(
+                "@tz.literal.1 = private unnamed_addr constant [2 x i16] [i16 97, i16 98]\n\
+                 @tz.literal.2 = private unnamed_addr constant [2 x i16] [i16 97, i16 98]\n\
+                 @tz.desc.$lambda.2.0 = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.$lambda.{adapter}.0, ptr null, ptr null }}, section \"__DATA_CONST,__const\"\n\n"
+            )
+        };
+        let run = |second: &str| {
+            format!(
+                "define i64 @tz_run(i64 %arg0) {{\nentry:\n  %v0 = call i64 @tz.fn.$lambda.1(i64 %arg0)\n  %v1 = call i64 @tz.fn.$lambda.{second}(i64 %v0)\n  %v2 = load ptr, ptr @tz.desc.$lambda.2.0\n  ret i64 %v1\n}}\n\n"
+            )
+        };
+        let input = [
+            HEAD,
+            &globals("2"),
+            &lambda("1", 1, 0, 0),
+            &lambda("2", 2, 1, 2),
+            &adapter("2", "2"),
+            &run("2"),
+            TAIL,
+        ]
+        .concat();
+        let expected = [
+            HEAD,
+            &globals("1"),
+            &lambda("1", 1, 0, 0),
+            &adapter("1", "1"),
+            &run("1"),
+            TAIL,
+        ]
+        .concat();
+        let merged = deduplicate_generated_functions(&input).expect("two equal lambdas");
+        assert_eq!(merged, expected);
+        assert!(merged.contains(", section \"__DATA_CONST,__const\""));
+    }
+
+    #[test]
     fn a_literal_with_other_content_keeps_the_copies_apart() {
         let input = [
             HEAD,

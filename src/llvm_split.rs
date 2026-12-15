@@ -3012,6 +3012,40 @@ entry:
     }
 
     #[test]
+    fn macho_data_const_section_globals_stay_copyable() {
+        let ir = "\
+%tz.closure.desc = type { ptr, ptr, ptr }
+%tz.array = type { ptr, i64 }
+@tz.desc.Main.f.0 = internal unnamed_addr constant %tz.closure.desc { ptr @tz.apply.Main.f.0, ptr null, ptr null }, section \"__DATA_CONST,__const\"
+@tz.static.0.sub.0.data = private unnamed_addr constant [2 x i64] [i64 1, i64 2], align 16
+@tz.static.0.data = private unnamed_addr constant [1 x %tz.array] [%tz.array { ptr @tz.static.0.sub.0.data, i64 2 }], section \"__DATA_CONST,__const\", align 16
+define internal i64 @tz.apply.Main.f.0(i64 %x, ptr %env, i1 %b) {
+entry:
+  ret i64 %x
+}
+";
+        let parsed = parse(ir).unwrap();
+        for name in [
+            "tz.desc.Main.f.0",
+            "tz.static.0.sub.0.data",
+            "tz.static.0.data",
+        ] {
+            let Symbol::Global(id) = parsed.symbols[name] else {
+                panic!("missing global {name}");
+            };
+            assert_eq!(parsed.globals[id].form, GlobalForm::Copyable, "{name}");
+        }
+        let Symbol::Global(desc_id) = parsed.symbols["tz.desc.Main.f.0"] else {
+            unreachable!()
+        };
+        assert!(
+            parsed.globals[desc_id]
+                .text
+                .ends_with(", section \"__DATA_CONST,__const\"")
+        );
+    }
+
+    #[test]
     fn parses_attributes_metadata_and_named_metadata() {
         let ir = "attributes #3 = { nounwind }\n!0 = !{i32 1, !\"wchar_size\", i32 4}\n!1 = distinct !{!1, !0}\n!llvm.module.flags = !{!0}\ndefine void @f() #3 !dbg !1 {\nentry:\n  ret void\n}\n";
         let parsed = parse(ir).unwrap();

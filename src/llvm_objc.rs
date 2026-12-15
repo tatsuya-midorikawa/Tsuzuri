@@ -1492,7 +1492,8 @@ pub(super) fn finish(globals: &mut Globals, output: &mut String) {
             );
             let _ = writeln!(
                 output,
-                "@tz.objc.block.descriptor.{idx} = private unnamed_addr constant {{ i64, i64, ptr, ptr }} {{ i64 0, i64 40, ptr @tz.objc.block.signature.{idx}, ptr @tz.objc.block.layout }}, align 8"
+                "@tz.objc.block.descriptor.{idx} = private unnamed_addr constant {{ i64, i64, ptr, ptr }} {{ i64 0, i64 40, ptr @tz.objc.block.signature.{idx}, ptr @tz.objc.block.layout }}{}, align 8",
+                crate::llvm::macho_relocated_const_section(globals.wasm)
             );
         }
     }
