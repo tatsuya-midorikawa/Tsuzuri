@@ -2223,7 +2223,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   - 新しい診断コードは割り当てない（D-51、E12 D12）。既存のコードに kind だけを足す。新しい属性の置き場の誤りは `E0002` の `misplaced_<名前>_attribute`。
   - ObjC の送信・retain・release・drop・Block の呼び出しは、効果 `extern` と権限 `ffi` を持つ。`@trusted` がなければ `W1010`。
   - コンパイラが呼ぶ libobjc・libsystem_blocks の symbol（`objc_msgSend`・`objc_release` など）は予約しない（今日の手書きの宣言を壊さない）。`declare` は symbol ごとに 1 行だけにし、利用者の `extern` が同じ symbol を宣言していれば、その行を残してコンパイラの呼び出しは自分の関数型で `call` する（LLVM は型の違う 2 つ目の `declare` を拒む。`src/abi.rs` の `RESERVED_HOST_SYMBOLS` の注記）。
-  - macOS の挙動を変える PR には `ci:full` を付ける。GUI の E2E は headless（Prohibited か Accessory の活性化ポリシー、alphaValue 0、時間制限）で走らせ、残ったプロセスがないことを確かめる。Apple の ld と同梱の zig（lld）の両方でリンクを確かめる。
+  - macOS の挙動を変える PR には `ci:full` を付ける。GUI の E2E は headless（Prohibited か Accessory の活性化ポリシー、alphaValue 0、時間制限）で走らせ、残ったプロセスがないことを確かめる。Apple の ld と同梱ツールチェーン（macOS の最終リンクは同梱 LLD、再配置可能リンクは zig）の両方でリンクを確かめる。
 - **登録の一覧（D-53・D-55。各チケットの要承認）**:
   - 既存の予約語の新しい位置: `extern class`（M01）、`extern class export`（M03）、`with`（M03 のプロトコルの列）、メンバーの先頭の `class`（M02 のクラスメソッド）。
   - 既存の型の形の新しい位置: `extern def` とメンバーの引数の `ref mut Maybe<C>`（M23 の Phase 1。構文は変えない）。

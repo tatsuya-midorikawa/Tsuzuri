@@ -162,8 +162,9 @@ pub fn resolve_with_macos(
     }
 }
 
-/// The arguments that Zig answers with a warning: it brings its own C library, and always links
-/// with LLD.
+/// The arguments that the bundled toolchain handles itself rather than forwarding to Zig: it
+/// brings its own C library and selects its own linker (bundled LLD for macOS Mach-O final links
+/// and Windows ARM64, Zig's linker elsewhere).
 fn is_dropped(argument: &str) -> bool {
     argument == "-fuse-ld=lld" || argument == "-Werror=incompatible-sysroot"
 }
@@ -514,20 +515,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut thinlto_temp = None;
+    let lld = bundled_lld_path(root);
     let is_link = !arguments
         .iter()
         .any(|argument| argument == "-c" || argument == "-S" || argument == "-E");
     if is_link && !request.wasm && arguments.iter().any(|arg| arg == "-flto=thin") {
-        let lld = env::var_os("TSUZURI_LLD")
-            .or_else(|| env::var_os("TSUZURI_WASM_LD"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                root.join("bin").join(if cfg!(windows) {
-                    "wasm-ld.exe"
-                } else {
-                    "wasm-ld"
-                })
-            });
         match lower_distributed_thinlto(&mut arguments, &request.llvm, &clang, &lld) {
             Ok(dir) => thinlto_temp = dir,
             Err(code) => {
@@ -536,6 +528,21 @@ fn main() -> ExitCode {
                 }
                 return code;
             }
+        }
+    }
+    if !cfg!(all(windows, target_arch = "aarch64")) && !request.wasm {
+        let darwin_dir = darwin_libc_dir(root, &zig);
+        if darwin_dir.join("libSystem.tbd").is_file()
+            && let Some(plan) = plan_macho_lld_link(&arguments, &zig_target, &darwin_dir)
+        {
+            let result = execute_macho_lld_link(plan, &zig, &zig_target, &lld);
+            if let Some(directory) = temporary {
+                let _ = fs::remove_dir_all(directory);
+            }
+            if let Some(directory) = thinlto_temp {
+                let _ = fs::remove_dir_all(directory);
+            }
+            return result;
         }
     }
     // Zig 0.16.0 crashes while linking on ARM64 Windows hosts, so that bundle ships llvm-mingw.
@@ -1191,6 +1198,709 @@ pub fn lower_distributed_thinlto(
         *arguments = expanded;
     }
     Ok(Some(dist_dir))
+}
+
+fn bundled_lld_path(root: &std::path::Path) -> PathBuf {
+    env::var_os("TSUZURI_LLD")
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os("TSUZURI_WASM_LD").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            root.join("bin").join(if cfg!(windows) {
+                "wasm-ld.exe"
+            } else {
+                "wasm-ld"
+            })
+        })
+}
+
+fn darwin_libc_dir(root: &std::path::Path, zig: &std::path::Path) -> PathBuf {
+    if let Some(zig_dir) = zig.parent() {
+        let beside_zig = zig_dir.join("lib").join("libc").join("darwin");
+        if beside_zig.join("libSystem.tbd").is_file() {
+            return beside_zig;
+        }
+    }
+    root.join("zig").join("lib").join("libc").join("darwin")
+}
+
+fn darwin_sdk_version(darwin_dir: &std::path::Path, min_version: &str) -> String {
+    if let Ok(text) = fs::read_to_string(darwin_dir.join("SDKSettings.json"))
+        && let Some(after_key) = text.split("\"MinimalDisplayName\"").nth(1)
+        && let Some(after_colon) = after_key.split(':').nth(1)
+        && let Some(quoted) = after_colon.split('"').nth(1)
+        && parse_macos_version(quoted).is_some()
+    {
+        return quoted.to_owned();
+    }
+    min_version.to_owned()
+}
+
+fn is_macos_libsystem_alias(name: &str) -> bool {
+    matches!(
+        name,
+        "System"
+            | "System.B"
+            | "c"
+            | "dbm"
+            | "dl"
+            | "info"
+            | "m"
+            | "mx"
+            | "poll"
+            | "proc"
+            | "pthread"
+            | "rpcsvc"
+    )
+}
+
+fn strip_os_prefix(argument: &OsString, prefix: &[u8]) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let bytes = argument.as_bytes();
+        bytes
+            .strip_prefix(prefix)
+            .filter(|rest| !rest.is_empty())
+            .map(|rest| OsString::from_vec(rest.to_vec()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = argument.encode_wide().collect();
+        if wide.len() <= prefix.len() {
+            return None;
+        }
+        if wide
+            .iter()
+            .zip(prefix.iter())
+            .all(|(&w, &b)| w == u16::from(b))
+        {
+            Some(OsString::from_wide(&wide[prefix.len()..]))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let prefix = std::str::from_utf8(prefix).ok()?;
+        argument
+            .to_str()
+            .and_then(|text| text.strip_prefix(prefix))
+            .filter(|rest| !rest.is_empty())
+            .map(OsString::from)
+    }
+}
+
+fn split_wl_arg(argument: &OsString) -> Option<Vec<OsString>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let rest = argument.as_bytes().strip_prefix(b"-Wl,")?;
+        Some(
+            rest.split(|&b| b == b',')
+                .map(|part| OsString::from_vec(part.to_vec()))
+                .collect(),
+        )
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = argument.encode_wide().collect();
+        let prefix = [
+            u16::from(b'-'),
+            u16::from(b'W'),
+            u16::from(b'l'),
+            u16::from(b','),
+        ];
+        if !wide.starts_with(&prefix) {
+            return None;
+        }
+        Some(
+            wide[prefix.len()..]
+                .split(|&w| w == u16::from(b','))
+                .map(OsString::from_wide)
+                .collect(),
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let rest = argument.to_str()?.strip_prefix("-Wl,")?;
+        Some(rest.split(',').map(OsString::from).collect())
+    }
+}
+
+fn is_macho_1arg_linker_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-install_name"
+            | "-dylib_install_name"
+            | "-dylinker_install_name"
+            | "-exported_symbols_list"
+            | "-unexported_symbols_list"
+            | "-exported_symbol"
+            | "-unexported_symbol"
+            | "-rpath"
+            | "-undefined"
+            | "-u"
+            | "-e"
+            | "-pagezero_size"
+            | "-headerpad"
+            | "-compatibility_version"
+            | "-current_version"
+            | "-client_name"
+            | "-allowable_client"
+            | "-umbrella"
+            | "-sub_library"
+            | "-sub_umbrella"
+            | "-reexport_framework"
+            | "-reexport_library"
+            | "-oso_prefix"
+            | "-object_path_lto"
+    )
+}
+
+fn is_macho_input_1arg_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-framework"
+            | "-weak_framework"
+            | "-needed_framework"
+            | "-weak_library"
+            | "-needed_library"
+            | "-force_load"
+    )
+}
+
+fn is_macho_0arg_linker_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-all_load"
+            | "-ObjC"
+            | "-dead_strip"
+            | "-dead_strip_dylibs"
+            | "-headerpad_max_install_names"
+            | "-pie"
+            | "-no_pie"
+            | "-fixup_chains"
+            | "-no_fixup_chains"
+            | "-data_const"
+            | "-no_data_const"
+            | "-flat_namespace"
+            | "-twolevel_namespace"
+            | "-mark_dead_strippable_dylib"
+            | "-no_exported_symbols"
+            | "-adhoc_codesign"
+            | "-no_adhoc_codesign"
+            | "-reproducible"
+            | "-t"
+    )
+}
+
+fn is_c_compile_1arg_flag(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-I" | "-isystem"
+            | "-iquote"
+            | "-idirafter"
+            | "-include"
+            | "-imacros"
+            | "-D"
+            | "-U"
+            | "-Xclang"
+    )
+}
+
+fn is_c_compile_0arg_flag(flag: &str) -> bool {
+    flag.starts_with("-O")
+        || flag.starts_with("-g")
+        || flag.starts_with("-std=")
+        || flag.starts_with("-D")
+        || flag.starts_with("-U")
+        || flag.starts_with("-I")
+        || flag.starts_with("-m")
+        || flag.starts_with("-R")
+        || flag.starts_with("-Wp,")
+        || (flag.starts_with("-W") && !flag.starts_with("-Wl,"))
+        || (flag.starts_with("-f") && !flag.starts_with("-fuse-ld="))
+        || flag == "-pedantic"
+        || flag == "-pedantic-errors"
+        || flag == "-ansi"
+        || flag == "-pipe"
+        || flag == "-Qunused-arguments"
+        || flag.starts_with("-nostdinc")
+}
+
+fn takes_macho_separate_operand(flag: &str) -> bool {
+    takes_separate_operand(flag)
+        || is_macho_1arg_linker_flag(flag)
+        || is_macho_input_1arg_flag(flag)
+}
+
+fn expand_macho_args(
+    arguments: &[OsString],
+    base_dir: Option<&std::path::Path>,
+    active: &mut Vec<PathBuf>,
+    skip_next: &mut bool,
+    out: &mut Vec<OsString>,
+) {
+    for argument in arguments {
+        if *skip_next {
+            *skip_next = false;
+            out.push(argument.clone());
+            continue;
+        }
+        if let Some(rsp_path) = strip_response_file_prefix(argument)
+            && active.len() < 16
+        {
+            let resolved = if rsp_path.is_relative() {
+                base_dir
+                    .map(|dir| dir.join(&rsp_path))
+                    .filter(|candidate| candidate.is_file())
+                    .unwrap_or(rsp_path)
+            } else {
+                rsp_path
+            };
+            let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+            if !active.contains(&canonical)
+                && let Ok(contents) = fs::read_to_string(&resolved)
+            {
+                active.push(canonical);
+                let tokens = parse_rsp_tokens(&contents);
+                expand_macho_args(&tokens, resolved.parent(), active, skip_next, out);
+                active.pop();
+                continue;
+            }
+        }
+        if argument.to_str().is_some_and(takes_macho_separate_operand) {
+            *skip_next = true;
+        }
+        out.push(argument.clone());
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MachoSourceCompile {
+    pub lang: Option<String>,
+    pub source: PathBuf,
+    pub arg_index: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MachoLinkPlan {
+    pub lld_args: Vec<OsString>,
+    pub c_compile_flags: Vec<OsString>,
+    pub sources: Vec<MachoSourceCompile>,
+    pub add_libsystem: bool,
+}
+
+/// GA16: translates a final ARM64 macOS link command into a direct invocation of the bundled
+/// multicall LLD (`wasm-ld -flavor darwin -fixup_chains`) against Zig's `libSystem.tbd`.
+/// Returns `None` for non-Mach-O targets, compile-only / relocatable (`-r`) / sanitizer / query
+/// invocations, or commands with unrecognized Clang flags so they stay on `zig cc`.
+pub fn plan_macho_lld_link(
+    arguments: &[OsString],
+    zig_target: &str,
+    darwin_dir: &std::path::Path,
+) -> Option<MachoLinkPlan> {
+    let min_version = zig_target.strip_prefix("aarch64-macos.")?;
+    let mut expanded = Vec::with_capacity(arguments.len());
+    let mut active = Vec::new();
+    let mut skip_next = false;
+    expand_macho_args(arguments, None, &mut active, &mut skip_next, &mut expanded);
+
+    // Pass 1: reject non-final-link invocations and collect global C compilation flags.
+    let mut c_compile_flags: Vec<OsString> = Vec::new();
+    let mut i = 0;
+    while i < expanded.len() {
+        let arg = &expanded[i];
+        if let Some(parts) = split_wl_arg(arg) {
+            if parts.iter().any(|part| part == "-r") {
+                return None;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(text) = arg.to_str() {
+            if matches!(
+                text,
+                "-c" | "-S"
+                    | "-E"
+                    | "-r"
+                    | "--relocatable"
+                    | "-M"
+                    | "-MM"
+                    | "-MF"
+                    | "-MT"
+                    | "-MQ"
+                    | "-target"
+                    | "-fsyntax-only"
+                    | "--version"
+                    | "-v"
+                    | "-###"
+                    | "-dumpmachine"
+                    | "-dumpversion"
+                    | "-static"
+                    | "-bundle"
+                    | "--coverage"
+            ) || text.starts_with("-print-")
+                || text.starts_with("--print-")
+                || text.starts_with("-fsanitize")
+                || text.starts_with("-fprofile-instr-generate")
+                || text.starts_with("-fprofile-generate")
+                || text.starts_with("-fcoverage-mapping")
+            {
+                return None;
+            }
+            if text == "-Xlinker" {
+                let next = expanded.get(i + 1)?;
+                if next == "-r" {
+                    return None;
+                }
+                i += 2;
+                continue;
+            }
+            if is_c_compile_1arg_flag(text) {
+                let next = expanded.get(i + 1)?;
+                c_compile_flags.push(arg.clone());
+                c_compile_flags.push(next.clone());
+                i += 2;
+                continue;
+            }
+            if text == "-o"
+                || text == "-x"
+                || text == "-L"
+                || text == "-F"
+                || text == "-l"
+                || is_macho_1arg_linker_flag(text)
+                || is_macho_input_1arg_flag(text)
+            {
+                expanded.get(i + 1)?;
+                i += 2;
+                continue;
+            }
+            if text == "-pthread" {
+                c_compile_flags.push(arg.clone());
+                i += 1;
+                continue;
+            }
+            if is_macho_0arg_linker_flag(text) {
+                i += 1;
+                continue;
+            }
+            if is_c_compile_0arg_flag(text) {
+                c_compile_flags.push(arg.clone());
+                i += 1;
+                continue;
+            }
+        } else if strip_os_prefix(arg, b"-I").is_some()
+            || strip_os_prefix(arg, b"-D").is_some()
+            || strip_os_prefix(arg, b"-U").is_some()
+        {
+            c_compile_flags.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+
+    // Pass 2: build the `wasm-ld -flavor darwin` argument vector and identify C/asm sources.
+    let sdk_version = darwin_sdk_version(darwin_dir, min_version);
+    let mut lld_args: Vec<OsString> = vec![
+        OsString::from("-flavor"),
+        OsString::from("darwin"),
+        OsString::from("-arch"),
+        OsString::from("arm64"),
+        OsString::from("-platform_version"),
+        OsString::from("macos"),
+        OsString::from(min_version),
+        OsString::from(sdk_version),
+        OsString::from("-syslibroot"),
+        darwin_dir.as_os_str().to_os_string(),
+    ];
+    let mut l_darwin = OsString::from("-L");
+    l_darwin.push(darwin_dir);
+    lld_args.push(l_darwin);
+    lld_args.push(OsString::from("-fixup_chains"));
+
+    let mut current_lang: Option<String> = None;
+    let mut add_libsystem = true;
+    let mut saw_libsystem_alias = false;
+    let mut has_input = false;
+    let mut sources: Vec<MachoSourceCompile> = Vec::new();
+    let mut i = 0;
+    while i < expanded.len() {
+        let arg = &expanded[i];
+        if let Some(parts) = split_wl_arg(arg) {
+            for part in parts {
+                if !part.is_empty() {
+                    lld_args.push(part);
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(text) = arg.to_str() {
+            if text == "-x" {
+                let lang = expanded.get(i + 1)?.to_str()?;
+                current_lang = if lang == "none" {
+                    None
+                } else {
+                    Some(lang.to_owned())
+                };
+                i += 2;
+                continue;
+            }
+            if text == "-o" {
+                lld_args.push(OsString::from("-o"));
+                lld_args.push(expanded.get(i + 1)?.clone());
+                i += 2;
+                continue;
+            }
+            if text == "-L" || text == "-F" {
+                let mut opt = OsString::from(text);
+                opt.push(expanded.get(i + 1)?);
+                lld_args.push(opt);
+                i += 2;
+                continue;
+            }
+            if text == "-l" {
+                let lib = expanded.get(i + 1)?;
+                has_input = true;
+                if lib.to_str().is_some_and(is_macos_libsystem_alias) {
+                    saw_libsystem_alias = true;
+                } else {
+                    let mut opt = OsString::from("-l");
+                    opt.push(lib);
+                    lld_args.push(opt);
+                }
+                i += 2;
+                continue;
+            }
+            if text == "-Xlinker" {
+                lld_args.push(expanded.get(i + 1)?.clone());
+                i += 2;
+                continue;
+            }
+            if text == "-dynamiclib" || text == "-shared" {
+                lld_args.push(OsString::from("-dylib"));
+                i += 1;
+                continue;
+            }
+            if text == "-nostdlib" || text == "-nodefaultlibs" {
+                add_libsystem = false;
+                i += 1;
+                continue;
+            }
+            if text == "-pthread" {
+                i += 1;
+                continue;
+            }
+            if is_macho_input_1arg_flag(text) {
+                has_input = true;
+                lld_args.push(arg.clone());
+                lld_args.push(expanded.get(i + 1)?.clone());
+                i += 2;
+                continue;
+            }
+            if is_macho_1arg_linker_flag(text) {
+                lld_args.push(arg.clone());
+                lld_args.push(expanded.get(i + 1)?.clone());
+                i += 2;
+                continue;
+            }
+            if is_macho_0arg_linker_flag(text) {
+                lld_args.push(arg.clone());
+                i += 1;
+                continue;
+            }
+            if is_c_compile_1arg_flag(text) {
+                i += 2;
+                continue;
+            }
+            if is_c_compile_0arg_flag(text) {
+                i += 1;
+                continue;
+            }
+        }
+        if let Some(output) = strip_os_prefix(arg, b"-o") {
+            lld_args.push(OsString::from("-o"));
+            lld_args.push(output);
+            i += 1;
+            continue;
+        }
+        if let Some(dir) = strip_os_prefix(arg, b"-L") {
+            let mut opt = OsString::from("-L");
+            opt.push(dir);
+            lld_args.push(opt);
+            i += 1;
+            continue;
+        }
+        if let Some(dir) = strip_os_prefix(arg, b"-F") {
+            let mut opt = OsString::from("-F");
+            opt.push(dir);
+            lld_args.push(opt);
+            i += 1;
+            continue;
+        }
+        if let Some(lib) = strip_os_prefix(arg, b"-l") {
+            has_input = true;
+            if lib.to_str().is_some_and(is_macos_libsystem_alias) {
+                saw_libsystem_alias = true;
+            } else {
+                let mut opt = OsString::from("-l");
+                opt.push(lib);
+                lld_args.push(opt);
+            }
+            i += 1;
+            continue;
+        }
+        if strip_os_prefix(arg, b"-weak-l").is_some()
+            || strip_os_prefix(arg, b"-needed-l").is_some()
+        {
+            has_input = true;
+            lld_args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if strip_os_prefix(arg, b"-I").is_some()
+            || strip_os_prefix(arg, b"-D").is_some()
+            || strip_os_prefix(arg, b"-U").is_some()
+        {
+            i += 1;
+            continue;
+        }
+        if arg.to_str().is_some_and(|text| text.starts_with('-')) {
+            return None;
+        }
+        has_input = true;
+        let is_source = match current_lang.as_deref() {
+            Some(
+                "c" | "cpp-output" | "c++" | "objective-c" | "assembler" | "assembler-with-cpp",
+            ) => true,
+            Some(_) => return None,
+            None => PathBuf::from(arg)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| matches!(ext, "c" | "i" | "s" | "S" | "m")),
+        };
+        if is_source {
+            let arg_index = lld_args.len();
+            sources.push(MachoSourceCompile {
+                lang: current_lang.clone(),
+                source: PathBuf::from(arg),
+                arg_index,
+            });
+        }
+        lld_args.push(arg.clone());
+        i += 1;
+    }
+
+    if !has_input {
+        return None;
+    }
+    if add_libsystem || saw_libsystem_alias {
+        lld_args.push(OsString::from("-lSystem"));
+    }
+    Some(MachoLinkPlan {
+        lld_args,
+        c_compile_flags,
+        sources,
+        add_libsystem: add_libsystem || saw_libsystem_alias,
+    })
+}
+
+fn execute_macho_lld_link(
+    mut plan: MachoLinkPlan,
+    zig: &std::path::Path,
+    zig_target: &str,
+    lld: &std::path::Path,
+) -> ExitCode {
+    let mut staging: Option<PathBuf> = None;
+    if !plan.sources.is_empty() || plan.lld_args.len() > 256 {
+        let dir = env::temp_dir().join(format!(
+            "tsuzuri-macho-link-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        if let Err(error) = fs::create_dir(&dir) {
+            eprintln!("cannot create Mach-O link staging directory: {error}");
+            return ExitCode::FAILURE;
+        }
+        staging = Some(dir);
+    }
+    for (idx, source) in plan.sources.iter().enumerate() {
+        let obj = staging
+            .as_ref()
+            .expect("staging directory created for C sources")
+            .join(format!("c{idx}.o"));
+        let mut compile_args = plan.c_compile_flags.clone();
+        if let Some(lang) = &source.lang {
+            compile_args.push(OsString::from("-x"));
+            compile_args.push(OsString::from(lang));
+        }
+        compile_args.push(OsString::from("-c"));
+        compile_args.push(source.source.as_os_str().to_os_string());
+        compile_args.push(OsString::from("-o"));
+        compile_args.push(obj.as_os_str().to_os_string());
+        let mut cc = Command::new(zig);
+        cc.args(["cc", "-target", zig_target]);
+        if ubsan_trap(&compile_args) {
+            cc.args(UBSAN_TRAP);
+        }
+        if no_debug_info(&compile_args) {
+            cc.args(NO_DEBUG_INFO);
+        }
+        cc.args(&compile_args);
+        let code = execute(&mut cc);
+        if code != ExitCode::SUCCESS {
+            if let Some(dir) = staging {
+                let _ = fs::remove_dir_all(dir);
+            }
+            return code;
+        }
+        plan.lld_args[source.arg_index] = obj.into_os_string();
+    }
+    let mut command = Command::new(lld);
+    if plan.lld_args.len() > 256
+        && plan.lld_args.iter().all(|arg| arg.to_str().is_some())
+        && let Some(dir) = &staging
+    {
+        let rsp_path = dir.join("lld.rsp");
+        let mut rsp_text = String::new();
+        for arg in &plan.lld_args[2..] {
+            rsp_text.push('"');
+            for ch in arg.to_str().expect("checked UTF-8").chars() {
+                if cfg!(windows) && ch == '\\' {
+                    rsp_text.push('/');
+                } else {
+                    if matches!(ch, '\\' | '"') {
+                        rsp_text.push('\\');
+                    }
+                    rsp_text.push(ch);
+                }
+            }
+            rsp_text.push_str("\"\n");
+        }
+        if let Err(error) = fs::write(&rsp_path, rsp_text) {
+            eprintln!("cannot write LLD response file: {error}");
+            let _ = fs::remove_dir_all(dir);
+            return ExitCode::FAILURE;
+        }
+        let mut at = OsString::from("@");
+        at.push(&rsp_path);
+        command.args(&plan.lld_args[..2]).arg(at);
+    } else {
+        command.args(&plan.lld_args);
+    }
+    let result = execute(&mut command);
+    if let Some(dir) = staging {
+        let _ = fs::remove_dir_all(dir);
+    }
+    result
 }
 
 fn execute(command: &mut Command) -> ExitCode {

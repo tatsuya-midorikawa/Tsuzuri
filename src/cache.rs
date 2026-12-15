@@ -32,6 +32,7 @@ const EVICTED: &str = ".evicted";
 
 pub(crate) const KEY_ENVIRONMENT: &[&str] = &[
     "TSUZURI_CLANG",
+    "TSUZURI_LLD",
     "TSUZURI_WASM_LD",
     "TSUZURI_LLVM_LINK",
     "TSUZURI_DSYMUTIL",
@@ -106,6 +107,10 @@ impl ToolIdentity {
             }
         }
         true
+    }
+
+    pub(crate) fn is_bundled_launcher(&self) -> bool {
+        self.bundle_root.is_some()
     }
 
     pub(crate) fn matches_bundled_tool(&self, name: &str, expected: &str) -> bool {
@@ -761,10 +766,22 @@ fn query_native_cpu(invoked: &Path, identity: &mut ToolIdentity) -> io::Result<(
 /// What `--version` of the tool printed: standard output, then standard error.
 fn version_of(path: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let output = std::process::Command::new(path).arg("--version").output()?;
-    if !output.status.success() {
-        return Err(invalid("tool version query failed"));
+    if output.status.success() {
+        return Ok((output.stdout, output.stderr));
     }
-    Ok((output.stdout, output.stderr))
+    if path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("lld"))
+    {
+        let fallback = std::process::Command::new(path)
+            .args(["-flavor", "darwin", "--version"])
+            .output()?;
+        if fallback.status.success() {
+            return Ok((fallback.stdout, fallback.stderr));
+        }
+    }
+    Err(invalid("tool version query failed"))
 }
 
 /// The identity of a tool that is read in full on every call, with the Clang and Zig that a bundled
@@ -857,6 +874,16 @@ fn bundled_identity(path: &Path) -> io::Result<ToolIdentity> {
         root.to_path_buf(),
         resolved.fingerprint,
     ))
+}
+
+/// The external LLD binary that `tsuzuri-clang` selects when `TSUZURI_LLD` or `TSUZURI_WASM_LD`
+/// overrides the distribution's bundled `bin/wasm-ld` (GA16, PB13).
+fn bundled_lld_override_with(
+    mut read_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    read_env("TSUZURI_LLD")
+        .filter(|value| !value.is_empty())
+        .or_else(|| read_env("TSUZURI_WASM_LD").filter(|value| !value.is_empty()))
 }
 
 fn read_key_env(variable: &str) -> Option<std::ffi::OsString> {
@@ -1013,7 +1040,7 @@ fn runner_build_key_with_env(
     links: &crate::driver::LinkInputs,
     clang: &ToolIdentity,
     wasm_ld: Option<&ToolIdentity>,
-    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    mut var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Option<String> {
     let digest = compiler_digest().ok()?;
     let mut hash = Sha256::new();
@@ -1030,7 +1057,7 @@ fn runner_build_key_with_env(
         hash.field("link-path", link_path.as_os_str().as_encoded_bytes());
         hash.field("link-digest", &file_digest(link_path).ok()?);
     }
-    hash_key_environment_with(&mut hash, var_os);
+    hash_key_environment_with(&mut hash, &mut var_os);
     if let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
         .filter(|value| !value.is_empty() && value != "default")
     {
@@ -1044,10 +1071,17 @@ fn runner_build_key_with_env(
     if !clang.hash_into(&mut hash) {
         return None;
     }
-    if let Some(wld) = wasm_ld
-        && !wld.hash_into(&mut hash)
+    if let Some(wld) = wasm_ld {
+        if !wld.hash_into(&mut hash) {
+            return None;
+        }
+    } else if clang.is_bundled_launcher()
+        && let Some(lld) = bundled_lld_override_with(&mut var_os)
     {
-        return None;
+        let lld_identity = tool_identity_of(&lld).ok()?;
+        if !lld_identity.hash_into(&mut hash) {
+            return None;
+        }
     }
     Some(hash.hex())
 }
@@ -1337,7 +1371,7 @@ fn build_key_chunks_with_env(
     profile: Option<(&str, &[u8])>,
     bolt: Option<(&str, &[u8], &std::ffi::OsStr)>,
     windows_resources: Option<&[u8]>,
-    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    mut var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> io::Result<String> {
     use crate::driver::{Emit, Target};
     let mut hash = Sha256::new();
@@ -1383,7 +1417,7 @@ fn build_key_chunks_with_env(
             format!("{:?}:{:?}", source.origin, source.package).as_bytes(),
         );
     }
-    hash_key_environment_with(&mut hash, var_os);
+    hash_key_environment_with(&mut hash, &mut var_os);
     // The linker that `TSUZURI_LINKER` asks for changes a native executable or shared library. Unset and `default`
     // add nothing, so their keys are the ones that were made before the variable existed.
     if options.target == Target::Native
@@ -1432,14 +1466,27 @@ fn build_key_chunks_with_env(
             }
         }
     }
+    let mut clang_is_bundled = false;
     for (variable, fallback) in tools {
-        if variable == "TSUZURI_CLANG"
-            && let Some(identity) = clang
-        {
-            identity.hash_into(&mut hash);
+        if variable == "TSUZURI_CLANG" {
+            if let Some(identity) = clang {
+                clang_is_bundled = identity.is_bundled_launcher();
+                identity.hash_into(&mut hash);
+            } else {
+                let identity = tool_identity(variable, fallback, options.cpu)?;
+                clang_is_bundled = identity.is_bundled_launcher();
+                identity.hash_into(&mut hash);
+            }
         } else {
             tool_identity(variable, fallback, options.cpu)?.hash_into(&mut hash);
         }
+    }
+    if clang_is_bundled
+        && options.target == Target::Native
+        && matches!(options.emit, Emit::Executable | Emit::Shared)
+        && let Some(lld) = bundled_lld_override_with(&mut var_os)
+    {
+        tool_identity_of(&lld)?.hash_into(&mut hash);
     }
     if let Some((_, _, bolt_tool)) = bolt {
         tool_identity_of(bolt_tool)?.hash_into(&mut hash);
@@ -2081,7 +2128,7 @@ fn input_build_key_with_env(
     links: &crate::driver::LinkInputs,
     clang: Option<&ToolIdentity>,
     windows_resources: Option<&[u8]>,
-    var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    mut var_os: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> io::Result<String> {
     use crate::driver::{Emit, Target};
     let mut hash = Sha256::new();
@@ -2137,7 +2184,7 @@ fn input_build_key_with_env(
             .as_bytes(),
         );
     }
-    hash_key_environment_with(&mut hash, var_os);
+    hash_key_environment_with(&mut hash, &mut var_os);
     if options.target == Target::Native
         && matches!(options.emit, Emit::Executable | Emit::Shared)
         && let Some(linker) = std::env::var_os(crate::driver::LINKER_VARIABLE)
@@ -2170,14 +2217,27 @@ fn input_build_key_with_env(
             tools.push(("TSUZURI_DSYMUTIL", "dsymutil"));
         }
     }
+    let mut clang_is_bundled = false;
     for (variable, fallback) in tools {
-        if variable == "TSUZURI_CLANG"
-            && let Some(identity) = clang
-        {
-            identity.hash_into(&mut hash);
+        if variable == "TSUZURI_CLANG" {
+            if let Some(identity) = clang {
+                clang_is_bundled = identity.is_bundled_launcher();
+                identity.hash_into(&mut hash);
+            } else {
+                let identity = tool_identity(variable, fallback, options.cpu)?;
+                clang_is_bundled = identity.is_bundled_launcher();
+                identity.hash_into(&mut hash);
+            }
         } else {
             tool_identity(variable, fallback, options.cpu)?.hash_into(&mut hash);
         }
+    }
+    if clang_is_bundled
+        && options.target == Target::Native
+        && matches!(options.emit, Emit::Executable | Emit::Shared)
+        && let Some(lld) = bundled_lld_override_with(&mut var_os)
+    {
+        tool_identity_of(&lld)?.hash_into(&mut hash);
     }
     Ok(hash.hex())
 }
@@ -4733,5 +4793,355 @@ mod tests {
         );
         assert!(root.join(&k_other1).exists());
         assert!(root.join(&k_other2).exists());
+    }
+
+    #[test]
+    fn bundled_lld_override_keys_native_executable_shared_and_runner_only_when_set() {
+        use crate::check::ModuleOrigin;
+        use crate::driver::{BuildOptions, Emit, Project, SourceFile};
+        use std::ffi::OsString;
+
+        assert!(KEY_ENVIRONMENT.contains(&"TSUZURI_LLD"));
+        assert_eq!(bundled_lld_override_with(|_| None), None);
+        assert_eq!(
+            bundled_lld_override_with(
+                |name| (name == "TSUZURI_LLD" || name == "TSUZURI_WASM_LD").then(OsString::new)
+            ),
+            None
+        );
+        assert_eq!(
+            bundled_lld_override_with(|name| match name {
+                "TSUZURI_WASM_LD" => Some(OsString::from("/w")),
+                _ => None,
+            }),
+            Some(OsString::from("/w"))
+        );
+        assert_eq!(
+            bundled_lld_override_with(|name| match name {
+                "TSUZURI_LLD" => Some(OsString::from("/l")),
+                "TSUZURI_WASM_LD" => Some(OsString::from("/w")),
+                _ => None,
+            }),
+            Some(OsString::from("/l"))
+        );
+
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let bundled = ToolIdentity::with_fingerprint(
+            vec![
+                ("tool-path", b"/dist/bin/tsuzuri-clang".to_vec()),
+                ("bundled-resources", Vec::new()),
+            ],
+            temporary.path.clone(),
+            Some("0".repeat(64)),
+        );
+        let plain = ToolIdentity::new(vec![("tool-path", b"/usr/bin/clang".to_vec())], None);
+        assert!(bundled.is_bundled_launcher());
+        assert!(!plain.is_bundled_launcher());
+
+        let project = Project {
+            sources: vec![SourceFile {
+                path: PathBuf::from("Main.tz"),
+                relative_path: PathBuf::from("Main.tz"),
+                name: "Main".into(),
+                text: "42\n".into(),
+                origin: ModuleOrigin::User,
+                package: None,
+                namespace: String::new(),
+                edition: crate::syntax::Edition::LATEST,
+            }],
+            manifests: Vec::new(),
+            root: 0,
+            root_package: None,
+            wasm: Default::default(),
+            native: Default::default(),
+            capabilities: None,
+            windows: Default::default(),
+            macos: Default::default(),
+        };
+        let links = crate::driver::LinkInputs::default();
+        let frontend = InputFrontendSettings {
+            contract_mode: crate::check::contracts::ContractMode::Check,
+            warn_implicit_copy: false,
+            warn_untrusted_extern: false,
+            warn_unwrap: false,
+            is_script: false,
+        };
+        let exe_opts = BuildOptions {
+            emit: Emit::Executable,
+            ..BuildOptions::default()
+        };
+        let shared_opts = BuildOptions {
+            emit: Emit::Shared,
+            ..BuildOptions::default()
+        };
+        let obj_opts = BuildOptions {
+            emit: Emit::Object,
+            ..BuildOptions::default()
+        };
+        let out = Path::new("app");
+        let missing = temporary.path.join("no-such-lld");
+
+        let env_unset = |_: &str| None;
+        let env_empty =
+            |name: &str| (name == "TSUZURI_LLD" || name == "TSUZURI_WASM_LD").then(OsString::new);
+        let env_missing_wld =
+            |name: &str| (name == "TSUZURI_WASM_LD").then(|| missing.clone().into_os_string());
+
+        // Unset and empty TSUZURI_LLD/TSUZURI_WASM_LD hash identically and perform no LLD lookup.
+        for opts in [exe_opts, shared_opts] {
+            assert_eq!(
+                build_key_chunks_with_env(
+                    &project,
+                    opts,
+                    "build",
+                    &["; ir"],
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    None,
+                    None,
+                    env_unset,
+                )
+                .unwrap(),
+                build_key_chunks_with_env(
+                    &project,
+                    opts,
+                    "build",
+                    &["; ir"],
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    None,
+                    None,
+                    env_empty,
+                )
+                .unwrap()
+            );
+            assert_eq!(
+                input_build_key_with_env(
+                    &project,
+                    opts,
+                    frontend,
+                    "build",
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    env_unset,
+                )
+                .unwrap(),
+                input_build_key_with_env(
+                    &project,
+                    opts,
+                    frontend,
+                    "build",
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    env_empty,
+                )
+                .unwrap()
+            );
+        }
+        assert_eq!(
+            runner_build_key_with_env("test", "; ir", "opts", &links, &bundled, None, env_unset)
+                .unwrap(),
+            runner_build_key_with_env("test", "; ir", "opts", &links, &bundled, None, env_empty)
+                .unwrap()
+        );
+
+        // Non-bundled Clang and relocatable `--emit object` do not look up LLD for native builds.
+        assert!(
+            build_key_chunks_with_env(
+                &project,
+                exe_opts,
+                "build",
+                &["; ir"],
+                out,
+                &links,
+                Some(&plain),
+                None,
+                None,
+                None,
+                env_missing_wld,
+            )
+            .is_ok()
+        );
+        assert!(
+            build_key_chunks_with_env(
+                &project,
+                obj_opts,
+                "build",
+                &["; ir"],
+                Path::new("app.o"),
+                &links,
+                Some(&bundled),
+                None,
+                None,
+                None,
+                env_missing_wld,
+            )
+            .is_ok()
+        );
+        assert!(
+            runner_build_key_with_env(
+                "test",
+                "; ir",
+                "opts",
+                &links,
+                &plain,
+                None,
+                env_missing_wld,
+            )
+            .is_some()
+        );
+        // Bundled native executable/shared/runner reject an unreadable override rather than reusing stale cache.
+        assert!(
+            build_key_chunks_with_env(
+                &project,
+                exe_opts,
+                "build",
+                &["; ir"],
+                out,
+                &links,
+                Some(&bundled),
+                None,
+                None,
+                None,
+                env_missing_wld,
+            )
+            .is_err()
+        );
+        assert!(
+            input_build_key_with_env(
+                &project,
+                shared_opts,
+                frontend,
+                "build",
+                out,
+                &links,
+                Some(&bundled),
+                None,
+                env_missing_wld,
+            )
+            .is_err()
+        );
+        assert!(
+            runner_build_key_with_env(
+                "test",
+                "; ir",
+                "opts",
+                &links,
+                &bundled,
+                None,
+                env_missing_wld,
+            )
+            .is_none()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let write_lld = |path: &Path, version: &str| {
+                fs::write(path, format!("#!/bin/sh\necho \"{version}\"\n")).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            let lld_a = temporary.path.join("fake-lld-a");
+            let lld_b = temporary.path.join("fake-lld-b");
+            write_lld(&lld_a, "LLD 21.1.8");
+            write_lld(&lld_b, "LLD 23.1.1");
+
+            let keys_for = |env_fn: &dyn Fn(&str) -> Option<OsString>| {
+                let b_exe = build_key_chunks_with_env(
+                    &project,
+                    exe_opts,
+                    "build",
+                    &["; ir"],
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    None,
+                    None,
+                    env_fn,
+                )
+                .unwrap();
+                let b_sh = build_key_chunks_with_env(
+                    &project,
+                    shared_opts,
+                    "build",
+                    &["; ir"],
+                    Path::new("libapp.dylib"),
+                    &links,
+                    Some(&bundled),
+                    None,
+                    None,
+                    None,
+                    env_fn,
+                )
+                .unwrap();
+                let i_exe = input_build_key_with_env(
+                    &project,
+                    exe_opts,
+                    frontend,
+                    "build",
+                    out,
+                    &links,
+                    Some(&bundled),
+                    None,
+                    env_fn,
+                )
+                .unwrap();
+                let i_sh = input_build_key_with_env(
+                    &project,
+                    shared_opts,
+                    frontend,
+                    "build",
+                    Path::new("libapp.dylib"),
+                    &links,
+                    Some(&bundled),
+                    None,
+                    env_fn,
+                )
+                .unwrap();
+                let run = runner_build_key_with_env(
+                    "test", "; ir", "opts", &links, &bundled, None, env_fn,
+                )
+                .unwrap();
+                (b_exe, b_sh, i_exe, i_sh, run)
+            };
+
+            let wld_env =
+                |name: &str| (name == "TSUZURI_WASM_LD").then(|| lld_a.clone().into_os_string());
+            let k_wld_v1 = keys_for(&wld_env);
+            // Replacing the LLD binary at the exact same path must change all five native keys.
+            write_lld(&lld_a, "LLD 22.0.0");
+            let k_wld_v2 = keys_for(&wld_env);
+            assert_ne!(k_wld_v1.0, k_wld_v2.0);
+            assert_ne!(k_wld_v1.1, k_wld_v2.1);
+            assert_ne!(k_wld_v1.2, k_wld_v2.2);
+            assert_ne!(k_wld_v1.3, k_wld_v2.3);
+            assert_ne!(k_wld_v1.4, k_wld_v2.4);
+
+            // When both TSUZURI_LLD and TSUZURI_WASM_LD are set, TSUZURI_LLD wins.
+            let both_env = |name: &str| match name {
+                "TSUZURI_LLD" => Some(lld_b.clone().into_os_string()),
+                "TSUZURI_WASM_LD" => Some(lld_a.clone().into_os_string()),
+                _ => None,
+            };
+            let k_both_1 = keys_for(&both_env);
+            write_lld(&lld_a, "LLD 99.0.0");
+            assert_eq!(k_both_1, keys_for(&both_env));
+            write_lld(&lld_b, "LLD 24.0.0");
+            let k_both_2 = keys_for(&both_env);
+            assert_ne!(k_both_1.0, k_both_2.0);
+            assert_ne!(k_both_1.1, k_both_2.1);
+            assert_ne!(k_both_1.2, k_both_2.2);
+            assert_ne!(k_both_1.3, k_both_2.3);
+            assert_ne!(k_both_1.4, k_both_2.4);
+        }
     }
 }
