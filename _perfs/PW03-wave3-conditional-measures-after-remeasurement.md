@@ -290,3 +290,16 @@ Wave 2 の後の実測（`target/perf/PW02-after`）で効果と必要性を確�
 - **D4（既定案。2026-12-15、委任で決定）**: Wave 3 の before は、PW02 が締めくくりで測る `target/perf/PW02-after` とし、`target/perf/PW03-before` は作らない。子チケットの before は、トレインの中のそのコミットの親コミットで取り、子チケットごとの効果の比較だけに使う（`filter_pipeline`・`dyn_random`・`build-edit-body` など、子チケットが足す系列はその子チケットの before で測る）。ただし、前の Wave の締めくくりで after を測ったコンパイラ（`target/perf/PW02-compiler/tsuzuri`）に含まれない、Wave の外のコンパイラの変更（GA25 の修正など。前の Wave のトレインの起点より後に `main` へ入ったもの）が、このトレインの起点の `main` にあれば、完了の記録に書く。この Wave の計測対象に効く変更なら、その変更を含む `main` のコンパイラで同じ指標を測り直して `target/perf/PW03-before` とし、理由を書く（PW01 の着手条件と同じ扱い）。理由: Wave の比較の基準を前の Wave の after に揃え、同じ状態を二度測らない。
 - **D5（既定案。2026-12-15、委任で決定）**: レーンは `repo-kb train` の模擬のとおり 1 つで、PR52 → PR53 → PR54 → PB49 → PB48 → PR51 → PM26 → PM27 → PB50 の順にする（設計）。意味のある順序（PB49 → PB48 → PB50、PR52 → PR53）だけを子チケットの弱い依存で表し、PM26・PM27 には弱い依存を付けない（隣の子チケットとの意味の順序がない）。`repo-kb train --exclude` で Wave の外のチケットを外すことはしない（外したチケットのファイルがロックされ、Wave の子チケットまで選ばれなくなる。`scripts/repo-kb/train.mjs:309-315`・`:340-343`）。章の原稿だけでつながる PR51・PR54 を別のレーンに分けることはしない（`repo-kb train` の計画と食い違わせない）。
 - **D6（既定案。承認不要の判断の記録。2026-12-15、委任で決定）**: 承認の要る子チケットのうち PB48・PB49・PB50・PR54 は、各子チケットの承認の欄のとおり、Phase 1（計測・試作・表現を変えない部分）を承認なしでこのトレインで進めてよい。Phase 1 は既定の出力を変えないか（PB48 の Phase 1 のコードは `#[cfg(test)]` に置いて main に入れない。PB49 の試作はマージしない）、変えても承認不要の判断を各子チケットに記録した範囲（PB50 の比較ベンチマーク、PR54 の案 A。PR54 の D2）に留まる。Phase 2 以降は、各子チケットの D1 の承認の後に行う。
+- **D7（2026-12-16、Wave 3 着手時取捨選択）**: `PW02` 完了（`877dc284`、`target/perf/PW02-after`、全 2,723 行 `dirty: false`）および 2026-12-16 の利用者による `PW03` 完遂指示（要承認項目 D1 への明示的承認）に基づき、子チケット 9 件の取捨選択を以下のとおり決定した（Wave 外の `E28` は `.tzlib` パッケージ機能であり Wave 3 対象外のため本トレインへ含めない。`--exclude` は使わない）。各条件付きチケットの Phase 1 停止条件（`PB49` D4、`PB50` S1〜S3、`PR54` S1 等）に該当した場合は、各子チケットのコミットで規定どおり `rejected` または Phase 1 完了へ切り替える。
+
+  | ID | 結論 | 承認 | 根拠の値の出所（`PW02-after` / `PW01` 引き継ぎ） | 次に判断する時機 |
+  | --- | --- | --- | --- | --- |
+  | `PR52` | 進める（項目 A + Phase 1・2） | 不要（D5・D7） | 名前つき関数 callback 確保（5.5× 遅延）と 3 段パイプライン融合の前提維持 | – |
+  | `PR53` | 進める（全フェーズ） | 不要（D6。S5 再ビルド範囲は実測確認） | `PW02-after/dyn.txt`: `dyn` 15.354 ms 対 `union` 3.815 ms・`generic` 2.280 ms（6.73×） | S5 に該当する場合のみ再判断 |
+  | `PR54` | 進める（Phase 1 + Phase 2） | D1 承認済（2026-12-16） | `PW02-after/apps.jsonl`: `map_count` 4.481 ms 対 Rust 3.505 ms（20 回・45,056 B） | Phase 1 計測で S1 に該当時は案 A のみ／見送り |
+  | `PB49` | 進める（Phase 1 D4 再計測 → 通過時 Phase 2） | D1 承認済（2026-12-16） | `PW01` `PB46` 引き継ぎ: 支配ユニット `u00005.ll` 533.5 ms / `u00008.ll` 481.2 ms | Phase 1 で D4 不達なら `rejected` |
+  | `PB48` | 進める（Phase 1〜3） | D1 承認済（2026-12-16） | `PM25`・`PR50`・`PB47` `RuntimeJobs` 完了済（`numeric.ll` `!N` 549・`#N` 29） | S5 に該当時は見送り |
+  | `PR51` | 進める（Phase 1 SPIR-V/Vulkan + Phase 2 WGSL/WebGPU） | 不要（D9） | `PW02-after/gpu-ops.jsonl`: `map2` Vulkan 1.940 ms / `1024²` roundtrip 7.885 ms = **24.6% < 50%**、M1 Max MoltenVK 1.4.2 稼働可 | S1 に該当時は見送り |
+  | `PM26` | 進める | D1 承認済（2026-12-16） | `PW02-after/size.jsonl`: `hello wasm32` `-O3` 4,547 B・`-Oz` 3,455 B（残余 CODE は `tsuzuri_alloc`/`free` のみ） | – |
+  | `PM27` | 進める | D1 承認済（2026-12-16） | `PM23` 単一バッファ読込み完了済（`File.reads` ASCII 複写・約 1 MiB/MiB 削減余地あり） | – |
+  | `PB50` | 進める（Phase 1 比較・内訳 → S1〜S3 通過時 Phase 2） | D1 承認済（2026-12-16） | `PW02-after/build.jsonl` `synthetic (200)` `build-std-warm -O3` 1,889.4 ms | Phase 1 で S1 に該当時は Phase 1 のみで `done` |
