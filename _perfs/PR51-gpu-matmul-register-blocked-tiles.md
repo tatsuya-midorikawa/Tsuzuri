@@ -6,7 +6,7 @@
 | 分類 | 実行速度（GPU。`Gpu.matmul`・`Gpu.matmul_relaxed` の SPIR-V・WGSL のカーネルと、その実行の格子） |
 | 優先度 | P2（PR49 の後の GPU の経路でも、1024² の行列積は FP32 の理論値の 2.7% にとどまる。Wave 1・2 の後の再計測を条件とする Wave 3 の施策） |
 | 規模 | L（Phase 1 の SPIR-V と Vulkan は M、Phase 2 の WGSL と WebGPU は M） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [NC13](../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR49](_completed/PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [NC13](../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [F09](../_features/_completed/F09-gpu-float-runtime.md)（厳密と緩いの契約、`Gpu.Auto` の規則、厳密 `f32` の適合プローブ）, [PR41](_completed/PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md)（CPU の `Linalg.matmul` の厳密なレジスタタイリング。k の昇順を保つ前例） |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |

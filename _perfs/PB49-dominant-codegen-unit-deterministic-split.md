@@ -6,9 +6,9 @@
 | 分類 | ビルド速度（ThinLTO のコード生成ユニットの分割） |
 | 優先度 | P2（PB46 の後の再計測で可否を決める条件付きの施策。効果は再計測まで見込みに含めない。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` は単一モジュールなので効かない） |
 | 規模 | L（Phase 1 の再計測・判定・試作だけで終わる場合は M） |
-| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](_completed/PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
 | 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB07](_completed/PB07-incremental-codegen.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
+| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB07](_completed/PB07-incremental-codegen.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
 | 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | todo |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
@@ -208,7 +208,7 @@ PB46 の実測モデル（ラッパーを宛先渡し＋`alwaysinline` に書き
 - **インライン化の弱まり**: モジュールを分けると、pre-link でのモジュール内のインライン化が弱まる。ThinLTO の import で戻る分と戻らない分があるので、PB13 の実行性能ゲートで必ず確かめる。
 - **計測のラッパー**: `TSUZURI_CLANG` に差し込むラッパーのファイル名の stem は `clang`（または `clang-NN`）にする。ほかの名前では自動 ThinLTO が黙って無効になり、全体が単一モジュールでコンパイルされる（`src/driver.rs:2265-2290`）。ラッパーのパスと中身はツールの識別としてキャッシュの鍵に入る（`src/cache.rs:352-391`）ので、基底のキャッシュはラッパーを通したビルドで温めてから測る（手順 2）。
 - **リンクの並列度**: macOS の system ld（ld64）の ThinLTO には `--thinlto-jobs` を渡していない（`src/driver.rs:9008-9010`）。並列度はリンカーの既定に任されるので、仮定せずに user / wall の比で測る。
-- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロック `.lock-<key>` が残り、そのキーが保存されなくなる。[GA18](../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1）の後も、10 分より新しいロックは残る。中断したら、基底と標本ごとの計測用のキャッシュを作り直す。
+- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロック `.lock-<key>` が残り、そのキーが保存されなくなる。[GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1）の後も、10 分より新しいロックは残る。中断したら、基底と標本ごとの計測用のキャッシュを作り直す。
 - **同梱ツールチェーン**: VSIX の利用者は自動 ThinLTO を使わないので、このチケットの効果は既定の `-O3` には及ばない（明示の `--lto thin` だけに効く）。効果を利用者全体の改善として書かない。
 
 ## 対象外

@@ -6,7 +6,7 @@
 | 分類 | 成果物サイズ |
 | 優先度 | P2（hello の `__text` と WebAssembly のモジュールが縮む。native のファイルは既に C と同じページ数で、ほぼ変わらない） |
 | 規模 | M（変更前の 2 点の計測と、差があるときの bisect を含む） |
-| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) |
+| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) |
 | 後続 | [PM26](PM26-wasm-write-only-module-allocator-exports.md), [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 関連 | [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
 | 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
@@ -97,7 +97,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 | 指標 | 今 | 見込み |
 | --- | ---: | --- |
 | hello native `-O3` の `__text` | 9,552 B | 約 0.5〜1.0 KB（`main`、数字列のルーチン、`tsuzuri_io_write` 328 B） |
-| hello native `-O3` のファイル | 34,776 B | 約 33.9〜34.3 KB（`__LINKEDIT` だけが縮む。Apple ld の構成。VSIX の同梱ツールチェーンでは [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページが加わる） |
+| hello native `-O3` のファイル | 34,776 B | 約 33.9〜34.3 KB（`__LINKEDIT` だけが縮む。Apple ld の構成。VSIX の同梱ツールチェーンでは [GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページが加わる） |
 | hello wasm32 `-O3` | 8,146 B（CODE 7,663 B） | モジュール約 1.5〜2.5 KB（CODE 約 1〜2 KB。残りの多くは、`tsuzuri_alloc` のエクスポートが生かすヒープ。PM26 で約 150〜250 B） |
 | hello native `-O0` | 70,360 B（`__TEXT` 2 ページ） | 【未計測】 |
 | deflate・regex・dijkstra | ― | 0（動的な文字列を出力する。たとえば deflate の `benchmarks/algorithm/deflate/tsuzuri/Main.tz:144` の `$"…"`） |

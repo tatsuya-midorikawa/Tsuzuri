@@ -7,9 +7,9 @@
 | 優先度 | P0（PB36 の後のリリース（`vsc-v2026.12.13` 以降の VSIX）に入っている退行。`Gpu.matmul`・`Gpu.matmul_relaxed` が、文書化された GPU の経路ではなく CPU 参照で動く） |
 | 規模 | M（修正は保持リストへの 1 語と `src/gpu_devices.rs` との表の共有で小さい。縮小解析を受け入れたことを示す段、ビルド同値テストの補助とフィクスチャ、`src/` 全体の合成参照の監査（停止条件 S2 で修正が増えうる）、`run-gpu-ops.mjs`・`gpu_ops.mjs`・`frontend_cache.mjs` の変更、Vulkan のある機械での再計測を含む） |
 | 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PB36](PB36-cli-frozen-stdlib-summary-and-body-skipping.md) |
-| 後続 | [PR51](../PR51-gpu-matmul-register-blocked-tiles.md), [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PR51](../PR51-gpu-matmul-register-blocked-tiles.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [NC13](../../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md)（`Gpu.matmul`・`matmul_relaxed` のデバイスの経路と `benchmarks/run-gpu-ops.mjs`）, [F09](../../_features/_completed/F09-gpu-float-runtime.md)（`*_on` への付け替えと `Gpu.Auto`） |
-| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（文書化された挙動に戻し、コールドビルドと一致させる。PB36 が約束した「縮小解析と全量解析で生成 IR が 1 バイトも変わらない」の回復で、言語の意味・公開 ABI・内部表現を変えない。ウォームキャッシュのビルドの出力が変わる判断を D6 に記録する） |

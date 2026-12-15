@@ -7,9 +7,9 @@
 | 優先度 | P1（Mach-O arm64 の 16 KiB のページ 1 つ分。deflate・regex・dijkstra・`examples/io` が対象） |
 | 規模 | M（Phase 1。Phase 2 は S で、ページ数が減る場合だけ行う） |
 | 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), ([PM23](PM23-single-buffer-whole-file-read.md)) |
-| 後続 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
-| 関連 | [PM08](PM08-binary-size.md), [D21](../../_features/_completed/D21-hardware-checksums-crc32-adler32.md), [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md)（Phase 2 の判定は、PB46 を入れた統合したブランチで測る）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Phase 2 を見送った場合の再開の時機）, [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md)・[GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`os.c` の `TZ_OS_IO_CHUNK` とハーネスの段、このチケットの確認に使う CI のスイート）, [GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（同じ Wave 1。`src/runtime/cpu.c`・`src/llvm.rs`・高速バックエンドの `lib.rs` を共有する）, [GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ Wave 1。VSIX の同梱ツールチェーンが足す `__DATA` のページ） |
-| 親 | [PW01](../PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
+| 関連 | [PM08](PM08-binary-size.md), [D21](../../_features/_completed/D21-hardware-checksums-crc32-adler32.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md)（Phase 2 の判定は、PB46 を入れた統合したブランチで測る）, [PM25](../PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（Phase 2 を見送った場合の再開の時機）, [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md)・[GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`os.c` の `TZ_OS_IO_CHUNK` とハーネスの段、このチケットの確認に使う CI のスイート）, [GA15](../../_features/_completed/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（同じ Wave 1。`src/runtime/cpu.c`・`src/llvm.rs`・高速バックエンドの `lib.rs` を共有する）, [GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同じ Wave 1。VSIX の同梱ツールチェーンが足す `__DATA` のページ） |
+| 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（PM17 の前例。公開値 `tsuzuri_cpu_features` はビット単位で同一に保つ。判断を決定事項 D7 に記録する） |
@@ -28,7 +28,7 @@
   5. Phase 2（条件付き）: CRC 表（8,192 B）の遅延生成。`__data` ではなく `__TEXT` を縮める。
 - Wave: Wave 1（親 PW01）の子チケット。Wave 1 は 1 つのバッチトレインの PR（AGENTS.md の G70）にまとめ、子チケットごとに自己完結したコミットを置き、最後に PW01 の締めくくりのコミットを置く。このチケットは、動作を変えない準備のコミット（生成元を HEAD に揃え、一致の検査を足す。実装手順 2、D8）と本体のコミットの 2 つにする。Wave 1 の子チケットは Wave 0 の親 PW00 に依存するので、`node scripts/repo-kb.mjs train` は PW00 の完了後にこのチケットを選ぶ。`src/runtime/os.c`・`tests/os_runtime.c` を共有する PM23 と同じレーンに入り、弱い依存 `(PM23)` で PM23 の後に並ぶ。
 - 最初に読む: ① `src/llvm.rs:308-356` と `src/driver.rs:4654-4682`（PM17） ② `src/runtime/cpu.c:101-133`・`:191-207` と、D21 の生成ブロック `src/runtime/cpu.c:947-1561`（生成元 `src/runtime/generate_checksum.py:39-359`・`:679-715`。`:101-102` は HEAD の `cpu.c` と食い違う。補足 4） ③ `src/runtime/os.c:511-522` と `src/runtime/stack.c:143-185` ④ `src/llvm_abi.rs:1077-1123` と `src/llvm.rs:4210-4225` ⑤ `crates/tsuzuri-fast-backend/src/data.rs:24-36`・`lib.rs:466-505`。
-- 効果が出るのは Apple の `ld` でリンクする構成だけ。macOS の VSIX の同梱ツールチェーン（zig のリンカー）は、[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) が解消するまで `__DATA` のページを常に持つ。VSIX の利用者にページの削減が届くのは GA16 の後である。
+- 効果が出るのは Apple の `ld` でリンクする構成だけ。macOS の VSIX の同梱ツールチェーン（zig のリンカー）は、[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) が解消するまで `__DATA` のページを常に持つ。VSIX の利用者にページの削減が届くのは GA16 の後である。
 
 ## 目的
 
@@ -297,8 +297,8 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 - **行番号がずれる**: このチケットの前に、GA23（Wave 0）と PM23 が `src/runtime/os.c` と `tests/os_runtime.c` に行を足す。起票時（HEAD `81f331fe`）の行番号で引く箇所（ロックを取る 5 か所など）は、関数名と段の名前で引き直す。
 - **トラップフックの書き換えの範囲**: 条件の関数を PM17 と共有する。`--emit object|shared|bitcode`、domain のプログラム（`trap.c` をリンクする）、tzroutine のプログラムで書き換えないことを、テストで確かめる。IR の生成でも書き換えない（`tests/targets.rs:107-114`）。
 - **高速バックエンドの定数**: `constant` の全ゼロの大域を `Init::Zero` にすると、書き込み可能なゼロフィルに置かれる（設計 4）。書き込み可能なものだけを変える。`data::evaluate` の結果は WebAssembly の経路も使うので変えない。
-- **計測の構成**: VSIX の同梱ツールチェーンでは効果が見えない（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`/usr/bin/clang` と Apple の `ld` の構成で測り、そう記録する。
-- **同じレーンの GA15**: [GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1）も `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を変える。PW01 のレーン A では、GA15 はこのチケットの後に入る。GA15 は、このチケットのコミットの上で確かめ直す。
+- **計測の構成**: VSIX の同梱ツールチェーンでは効果が見えない（[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）。`/usr/bin/clang` と Apple の `ld` の構成で測り、そう記録する。
+- **同じレーンの GA15**: [GA15](../../_features/_completed/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)（Wave 1）も `src/runtime/cpu.c`・`src/llvm.rs`・`crates/tsuzuri-fast-backend/src/lib.rs` を変える。PW01 のレーン A では、GA15 はこのチケットの後に入る。GA15 は、このチケットのコミットの上で確かめ直す。
 - **Phase 2 の x86-64**: 表は x86-64 の通常の CRC-32 の経路でも引く。`tz_once` の検査をループや端数の処理に入れると、小さい入力が遅くなる。
 
 ## 対象外
@@ -306,7 +306,7 @@ nm -m $S/hello-O0 | grep '__DATA,__data'                       # _tz_small_tc（
 - std の `Net` を使うプログラム: PM17 の条件は `Net` を除かないので、単一スレッドの Net のプログラムには、`src/runtime/net.c:516`・`:519`・`:520`・`:779` の pthread の mutex・cond と、`:781`・`:821` の `-1` で初期化した記述子が `__data` に残る。同じ `tz_once` と符号化で直せるが、netpoller（PR21・PR26）の待ち合わせに触れるので、Net のプログラムのサイズを測ってから別のチケットにする。
 - 並行プログラム、ObjC・GPU・`@link` の実行ファイル（PM17 の条件の外）。
 - `@cpu` の関数ごとのキャッシュ（`src/llvm_cpu.rs:304` の `internal global i32 -1`）: macOS arm64 では作られない（`src/llvm_cpu.rs:69-74` の `host_levels` は x86-64 の Linux・Windows と Linux の AArch64 だけ）ので、Mach-O のページに影響しない。
-- VSIX の同梱ツールチェーンが足す `__DATA` のページ（[GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）と、再配置の要る定数が書き込み可能な `__DATA,__const` に残る問題（[GA15](../../_features/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)）。
+- VSIX の同梱ツールチェーンが足す `__DATA` のページ（[GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)）と、再配置の要る定数が書き込み可能な `__DATA,__const` に残る問題（[GA15](../../_features/_completed/GA15-macos-bundled-zig-link-leaves-relocated-constants-writable.md)）。
 - `__DATA_CONST`（GOT）のページ。import のある実行ファイルには必要で、`-no_data_const` は採らない。
 - ELF・COFF・WASM のサイズ。
 

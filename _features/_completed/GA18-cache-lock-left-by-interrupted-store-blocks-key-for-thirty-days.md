@@ -6,9 +6,9 @@
 | 優先度 | P3（成果物は正しく、遅くなるだけである。ただし警告が出ず、ロックが 30 日を過ぎ、別のキーの保存の後の `evict` に消されるまで続く。起きるのは、保存の最中に Ctrl-C・SIGTERM・SIGKILL・クラッシュ・電源断でプロセスが終わったときに限られる） |
 | 規模 | S（`src/cache.rs` の `BuildCache::store_files` で古いロックを取り除いて 1 回やり直す処理と、`evict` での古いロックの削除、単体テスト、`tests/cache.mjs` の検査、`docs/architecture/02-build-cache-and-platform.md` の 2 行） |
 | 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（弱い依存。同じレーンで GA18 の後に入る）, [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PB51](../../_perfs/_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（弱い依存。同じレーンで GA18 の後に入る）, [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（`.lock-<key>` と `evict` を入れた）, [PB07](../../_perfs/_completed/PB07-incremental-codegen.md)（unit のキャッシュと 10 分ごとの掃除）, [PB35](../../_perfs/_completed/PB35-kg-incremental-publish-and-packed-briefs.md)（知識グラフの公開ロック。古いロックを取り除く前例）, [PB17](../../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)・[PB38](../../_perfs/_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md)（入力のメモによる短絡と、保存したときだけ走る `evict`）, [G17](G17-incremental-compilation.md)（`evict` が扱う名前） |
-| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 親 | [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、キャッシュの保存の経路を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（言語の意味・診断・成果物は変わらない。中断の後もキャッシュの保存が再開するようにする修正） |
@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) が、同じ `evict` のループ（`src/cache.rs`）、`tests/cache.mjs`、`docs/architecture/02-build-cache-and-platform.md:12-13` を書き直すからである。順序は GA18 → PB51 で、PB51 はこのチケットの古いロックの判定（`STALE_LOCK_MS`）を、新しい走査のロックとステージングの段へ移す（PB51 の設計 Phase 1 の 5。PB51 の弱い依存 `(GA18)` で示す）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、PB51・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) などと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) が、同じ `evict` のループ（`src/cache.rs`）、`tests/cache.mjs`、`docs/architecture/02-build-cache-and-platform.md:12-13` を書き直すからである。順序は GA18 → PB51 で、PB51 はこのチケットの古いロックの判定（`STALE_LOCK_MS`）を、新しい走査のロックとステージングの段へ移す（PB51 の設計 Phase 1 の 5。PB51 の弱い依存 `(GA18)` で示す）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、PB51・[GA17](GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md) などと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 - `BuildCache::store_files`（`src/cache.rs:2261-2330`）は、書き込む前に `<root>/.lock-<key>` を `OpenOptions::new().write(true).create_new(true)` で作る（`src/cache.rs:2270-2279`）。作れない（`AlreadyExists`）ときは何も書かずに `Ok(false)` を返す（`:2277`）。開いた `File` はすぐに閉じるので、ロックは「ファイルがある」ことだけで表され、持ち主が生きているかも年齢も確かめない。
 - 保存を終えたロックを消すのは `CacheLock`（`src/cache.rs:797-803`）の `Drop` だけである。巻き戻さずに終わったプロセスはロックを残す。SIGKILL・クラッシュ・電源断に加えて Ctrl-C と SIGTERM もそうである: `src/` と `crates/` のコードには SIGINT・SIGTERM・`SetConsoleCtrlHandler` の処理がなく（`grep -rln 'SIGINT\|SIGTERM\|SetConsoleCtrlHandler\|ctrlc' src crates --include='*.rs'` が 0 件）、既定の処理がプロセスを終わらせるので、`Drop` は走らない（下の再現 5 で macOS の SIGINT と SIGKILL について確かめた。SIGTERM と Windows の Ctrl-C は確かめていない）。panic は巻き戻す（`Cargo.toml` のどの profile にも `panic = "abort"` はなく、`src/` に `panic::set_hook` も `process::abort` もない）ので、`Drop` が走る。

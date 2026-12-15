@@ -6,9 +6,9 @@
 | 優先度 | P2（キャッシュの正しさの不具合。macOS で同梱ツールチェーンを使わず、`PATH` の `clang` が `/usr/bin/clang` になる環境（この Mac の `command -v clang`）で Xcode や Command Line Tools を切り替えるか更新すると、別の Clang が作ったランタイムのオブジェクト、codegen unit のオブジェクトと bitcode、ビルドの成果物を黙って再利用する。古い Xcode へ切り替えた後の `--lto thin` のリンクは、新しい Clang の bitcode を読めずにキャッシュを消すまで失敗しうる（確かめていない）。同梱ツールチェーン（`tsuzuri-clang`）と Homebrew・LLVM の `clang` は実体を直に呼ぶので、この経路では起きない。xcrun のシムは macOS だけにある） |
 | 規模 | S（`src/cache.rs` のメモの署名と検証に xcrun の選択の入力を足す変更、`TOOLCHAINS` をキャッシュキーに足す変更、単体テストと macOS の E2E の回帰テスト、`docs/architecture/02-build-cache-and-platform.md` の 1 段落） |
 | 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [PB18](../../_perfs/_completed/PB18-tool-identity-memo-and-parallel-sha256.md)（`<cache>/tools/` のメモ。停止条件 S2、決定事項 D2）, [PB06](../../_perfs/_completed/PB06-build-server.md)（ビルドサーバーは `TOOLCHAINS` を比べる）, [PB01](../../_perfs/_completed/PB01-prebuilt-runtime.md)（`runtime/`）, [PB07](../../_perfs/_completed/PB07-incremental-codegen.md)（`units/`）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（`ta-*.json` と `thinlto/`）, [PB17](../../_perfs/_completed/PB17-pre-analysis-build-cache-short-circuit.md)（`inputs/`） |
-| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 親 | [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ツール識別の費用を読んでいて発見。HEAD `81f331fe`） |
 | 承認 | 不要（キャッシュの識別を実際に走る Clang に合わせる修正。言語の意味、診断、生成コードは変わらない） |
@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（成果物キャッシュの掃除）・[GA18](../GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs`・`tests/cache.mjs`・`docs/architecture/02-build-cache-and-platform.md` を共有するからである（`src/cache.rs` は [GA16](../GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) も変える）。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 1 の [PB51](../../_perfs/_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（成果物キャッシュの掃除）・[GA18](GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) と `src/cache.rs`・`tests/cache.mjs`・`docs/architecture/02-build-cache-and-platform.md` を共有するからである（`src/cache.rs` は [GA16](GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) も変える）。Wave の外に残すと、どの Wave のトレインの計画にも出る（`--exclude` で外すと、このチケットの影響ファイルがロックされ、重なる Wave の子チケットまで選ばれなくなる。[PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) の D4）。依存を PW00 にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選び、これらと同じレーンに置く（PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16。PW01 の設計）。
 
 ### コード
 

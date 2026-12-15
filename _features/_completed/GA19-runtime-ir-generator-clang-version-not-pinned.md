@@ -6,9 +6,9 @@
 | 優先度 | P3（コミットされた生成物を埋め込むだけの通常のビルドと、利用者のプログラムの振る舞いには影響しない。影響を受けるのは `numeric.c`・`math.c`・`math_ext.c` を変える開発者だけで、文書の手順（Apple Clang 21）どおりに作り直すと、本来の変更と無関係な数万行の差分が出る。LLVM 21 で `numeric.ll` だけを作り直すと、`Math` を使うプログラムのモジュールで metadata の番号が重なる） |
 | 規模 | M（2 つの生成スクリプトへの版の固定・検査・出力の正規化・`--check` の追加、`math.ll` の 1 回の作り直しと `Math` の検査、文書 4 か所の修正） |
 | 依存 | [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 後続 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [G01](G01-runtime-ir-tracking.md)（`generate.py` の後に `numeric.ll` が byte-identical であることを受け入れ条件にした）, [D16](D16-rational-primitives.md)（`numeric.ll` を clang 22.1.8 で作り直し、`generate.py` に LLVM 22 の正規化を足した）, [NC01](NC01-complex-and-extended-math.md)（`math_ext.c` を足し、`math.ll` に clang 22.1.8 の出力が加わった）, [`generate.py`](../../src/runtime/generate.py), [`generate_math.py`](../../src/runtime/generate_math.py) |
-| 親 | [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md) |
+| 親 | [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（リリースビルド時間とバイナリサイズの調査で、ランタイム IR の生成手順を読んで発見。HEAD `81f331fe`） |
 | 承認 | 不要（生成スクリプトの検査と正規化、文書の修正。`numeric.ll` は ident の 1 行だけが変わり、`math.ll` は同じ C ソースからの作り直しで、言語の意味は変えない） |
@@ -16,7 +16,7 @@
 
 ## 現状
 
-このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
+このチケットは性能改善計画（改訂 2）の Wave 1（親 [PW01](../../_perfs/_completed/PW01-wave1-approval-free-p0-measures.md)）が子チケットとして引き受ける（2026-12-15）。Wave 2 の [PM25](../../_perfs/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) と [PR50](../../_perfs/PR50-rational-exact-overflow-fast-path.md) が `numeric.c` を直して `numeric.ll`（と番号をずらした `math.ll`）を作り直すので、その前に clang の版の固定・`--check`・`math.ll` の 1 回の作り直しを入れておくためである（PM25 の D4 は、このチケットの手順に従う）。依存を [PW00](../../_perfs/_completed/PW00-wave0-measurement-correction-and-rebaseline.md) にしたので、`node scripts/repo-kb.mjs train` は Wave 0 が閉じた後にこのチケットを選ぶ。Wave 1 のほかの子チケットと影響ファイルが重ならないので、単独のレーンになる。D2 の 2 つのコミット（直し方 1〜4 と、5 の作り直し）はトレインでも並べて置き、`_features/GUIDE.md`・`_features/GUIDE-LITE.md` の部分は、統合したブランチでこのチケットのコミットに入れる（PW01 の設計と、PW01 の D4）。
 
 ### 生成の仕組み
 
