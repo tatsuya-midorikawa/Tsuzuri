@@ -38,9 +38,11 @@ static void *counted_realloc(void *pointer, size_t size) {
 
 int64_t tz_risky(int64_t count, int64_t divisor);
 int64_t tz_guarded(int64_t count, int64_t divisor);
+int64_t tz_fixed_init_guarded(int64_t divisor);
 
 /* values[999] = 999 * 3 + 1 = 2998, and "buffer1000" has 10 characters. */
 #define EXPECTED (2998 / 7 + 10)
+#define FIXED_EXPECTED 40
 
 static void nested(void *argument) {
     int64_t *value = argument;
@@ -53,6 +55,8 @@ int main(void) {
         int64_t divisor = round % 2 == 0 ? 7 : 0;
         int64_t expected = divisor == 0 ? -1 : EXPECTED; /* kind 1: integer division by zero */
         assert(tz_guarded(1000, divisor) == expected);
+        int64_t fixed_expected = divisor == 0 ? -1 : FIXED_EXPECTED;
+        assert(tz_fixed_init_guarded(divisor) == fixed_expected);
     }
     assert(live == 0);
     tsuzuri_trap_info trap = { 0, 0 };

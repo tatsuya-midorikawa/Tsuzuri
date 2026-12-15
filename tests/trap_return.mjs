@@ -58,6 +58,7 @@ const expected = {
   parallel_div: ["integer division by zero", lineOf("(scratch[1] + i) / (if i == 5")],
   mixed_trap_first: ["integer division by zero", lineOf("Result.Ok (1 / (index - trap_at))")],
   nested_div: ["integer division by zero", lineOf("100 / (i * 4 + j - trap_at)")],
+  fixed_init_div: ["integer division by zero", lineOf("fixed-array-item-")],
 };
 const expectedPlain = {
   div_zero: ["integer division by zero", plainLineOf("fn div a b")],

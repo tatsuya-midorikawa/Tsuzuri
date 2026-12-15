@@ -59,3 +59,8 @@ export def nested_div :: own i64 -> i64
 fn nested_div trap_at =
     let outer = Parallel.init 4 (\i -> Array.sum (ref (Parallel.init 4 (\j -> 100 / (i * 4 + j - trap_at)))))
     Array.sum (ref outer)
+
+export def fixed_init_div :: own i64 -> i64
+fn fixed_init_div divisor =
+    let items: [string; 8] = FixedArray.init (\i -> "fixed-array-item-" + str (100 / (if i == 4 then divisor else 1)))
+    items[0].length + items[7].length

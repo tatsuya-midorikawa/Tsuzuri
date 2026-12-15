@@ -763,6 +763,19 @@ pub(super) fn relower_function_in_place(
         if letrec::involves(expression) {
             return None;
         }
+        if let Some(initializer) = inline_fixed_array_init(expression) {
+            return walk_relower(
+                initializer,
+                saved,
+                expected_ids,
+                cursor,
+                lifted,
+                types,
+                origin,
+                exclusive_borrows,
+                frame_locals,
+            );
+        }
         match &mut expression.kind {
             Lambda(lam) => {
                 let TypedLambda {
@@ -856,31 +869,6 @@ pub(super) fn relower_function_in_place(
             } => {
                 let &id = saved.cases.get(&(*union_id, *case_id, args.clone()))?;
                 expression.kind = Function(FunctionRef::User(id));
-            }
-            Call(callee, arguments)
-                if arguments.len() == 1
-                    && expression.ty.fixed_length().is_some_and(|n| n > 512)
-                    && matches!(
-                        peel_callable_cast(callee).kind,
-                        Function(FunctionRef::Builtin(ref instance))
-                            if instance.builtin == Builtin::FixedArrayInit
-                    ) =>
-            {
-                let inner = peel_callable_cast(callee).clone();
-                callee.kind = inner.kind;
-                for argument in arguments {
-                    walk_relower(
-                        argument,
-                        saved,
-                        expected_ids,
-                        cursor,
-                        lifted,
-                        types,
-                        origin,
-                        exclusive_borrows,
-                        frame_locals,
-                    )?;
-                }
             }
             Call(callee, arguments)
                 if matches!(
@@ -997,6 +985,50 @@ fn peel_callable_cast(mut expression: &TypedExpr) -> &TypedExpr {
     expression
 }
 
+fn is_inline_fixed_array_init(result_ty: &Type, callee: &TypedExpr) -> bool {
+    result_ty.fixed_length().is_some()
+        && matches!(
+            peel_callable_cast(callee).kind,
+            TypedExprKind::Function(FunctionRef::Builtin(ref instance))
+                if instance.builtin == Builtin::FixedArrayInit
+        )
+}
+
+/// Normalizes a direct `FixedArray.init f` call or pipe `f |> FixedArray.init` whose result length
+/// is statically known into `Call(callee, [f])` with callable casts peeled off `callee`, returning
+/// the initializer expression so `callee` stays a builtin instead of lifting to a shared wrapper
+/// (A45, PB46).
+fn inline_fixed_array_init(expression: &mut TypedExpr) -> Option<&mut TypedExpr> {
+    let ty = &expression.ty;
+    let is_pipe = match &expression.kind {
+        TypedExprKind::Call(callee, arguments)
+            if arguments.len() == 1 && is_inline_fixed_array_init(ty, callee) =>
+        {
+            false
+        }
+        TypedExprKind::Binary(BinaryOp::Pipe, _, callee)
+            if is_inline_fixed_array_init(ty, callee) =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    if is_pipe {
+        let TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) =
+            std::mem::replace(&mut expression.kind, TypedExprKind::Unit)
+        else {
+            unreachable!()
+        };
+        expression.kind = TypedExprKind::Call(callee, vec![*argument]);
+    }
+    let TypedExprKind::Call(callee, arguments) = &mut expression.kind else {
+        unreachable!()
+    };
+    let inner = peel_callable_cast(callee).clone();
+    callee.kind = inner.kind;
+    Some(&mut arguments[0])
+}
+
 /// Lowers lambdas, builtin values, and case constructor values in
 /// `expression` to generated functions, which inherit `origin`.
 fn lower_expression(
@@ -1012,6 +1044,9 @@ fn lower_expression(
     // expression, as small as it was.
     if letrec::involves(expression) {
         return letrec::lower(expression, functions, types, generated, origin);
+    }
+    if let Some(initializer) = inline_fixed_array_init(expression) {
+        return lower_expression(initializer, functions, types, generated, origin);
     }
     match &mut expression.kind {
         Lambda(lam) => {
@@ -1269,21 +1304,6 @@ fn lower_expression(
         // M01, M02, W25: `ObjC.sel`, `ObjC.literal` and COM built-ins lower inline at their call
         // sites (reading compile-time strings/IIDs), so the call keeps its callee instead of going
         // through a shared wrapper.
-        Call(callee, arguments)
-            if arguments.len() == 1
-                && expression.ty.fixed_length().is_some_and(|n| n > 512)
-                && matches!(
-                    peel_callable_cast(callee).kind,
-                    Function(FunctionRef::Builtin(ref instance))
-                        if instance.builtin == Builtin::FixedArrayInit
-                ) =>
-        {
-            let inner = peel_callable_cast(callee).clone();
-            callee.kind = inner.kind;
-            for argument in arguments {
-                lower_expression(argument, functions, types, generated, origin)?;
-            }
-        }
         Call(callee, arguments)
             if matches!(
                 &callee.kind,
