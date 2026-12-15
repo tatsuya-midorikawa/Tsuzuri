@@ -15,8 +15,8 @@
 @atan_centers = internal unnamed_addr constant [5 x %struct.tz_math_dd] [%struct.tz_math_dd zeroinitializer, %struct.tz_math_dd { double 0x3FCF5B75F92C80DD, double 0x3C68AB6E3CF7AFBD }, %struct.tz_math_dd { double 0x3FDDAC670561BB4F, double 0x3C7A2B7F222F65E2 }, %struct.tz_math_dd { double 0x3FE4978FA3269EE1, double 0x3C72419A87F2A458 }, %struct.tz_math_dd { double 0x3FE921FB54442D18, double 0x3C81A62633145C07 }], align 16
 @atanhi = internal unnamed_addr constant [4 x double] [double 0x3FDDAC670561BB4F, double 0x3FE921FB54442D18, double 0x3FEF730BD281F69B, double 0x3FF921FB54442D18], align 16
 @atanlo = internal unnamed_addr constant [4 x double] [double 0x3C7A2B7F222F65E2, double 0x3C81A62633145C07, double 0x3C7007887AF0CBBD, double 0x3C91A62633145C07], align 16
-@atanhi.1 = internal unnamed_addr constant [4 x float] [float 0x3FDDAC6700000000, float 0x3FE921FB40000000, float 0x3FEF730BC0000000, float 0x3FF921FB40000000], align 16
-@atanlo.2 = internal unnamed_addr constant [4 x float] [float 0x3E3586ED20000000, float 0x3E64442D00000000, float 0x3E6281F680000000, float 0x3E74442D00000000], align 16
+@atanhi.3 = internal unnamed_addr constant [4 x float] [float 0x3FDDAC6700000000, float 0x3FE921FB40000000, float 0x3FEF730BC0000000, float 0x3FF921FB40000000], align 16
+@atanlo.4 = internal unnamed_addr constant [4 x float] [float 0x3E3586ED20000000, float 0x3E64442D00000000, float 0x3E6281F680000000, float 0x3E74442D00000000], align 16
 @switch.table.tz_math_original_atan2_f64 = private unnamed_addr constant [4 x double] [double 0x3FE921FB54442D18, double 0xBFE921FB54442D18, double 0x4002D97C7F3321D2, double 0xC002D97C7F3321D2], align 8
 @switch.table.tz_math_original_atan2_f64.1 = private unnamed_addr constant [4 x double] [double 0.000000e+00, double -0.000000e+00, double 0x400921FB54442D18, double 0xC00921FB54442D18], align 8
 @switch.table.tz_math_atan2_f32 = private unnamed_addr constant [4 x float] [float 0x3FE921FB60000000, float 0xBFE921FB60000000, float 0x4002D97C80000000, float 0xC002D97C80000000], align 4
@@ -281,7 +281,7 @@ define internal double @tz_math_atan2_f64(double noundef %0, double noundef %1) 
 
 199:                                              ; preds = %236
   %200 = sext i32 %78 to i64
-  %201 = getelementptr inbounds [5 x %struct.tz_math_dd], ptr @atan_centers, i64 0, i64 %200
+  %201 = getelementptr inbounds %struct.tz_math_dd, ptr @atan_centers, i64 %200
   %202 = fmul double %173, %272
   %203 = fmul double %272, 0x41A0000002000000
   %204 = fsub double %203, %272
@@ -322,7 +322,7 @@ define internal double @tz_math_atan2_f64(double noundef %0, double noundef %1) 
   %237 = phi i64 [ 14, %20 ], [ %275, %236 ]
   %238 = phi double [ 0x3C30842108421084, %20 ], [ %274, %236 ]
   %239 = phi double [ 0x3FA0842108421084, %20 ], [ %272, %236 ]
-  %240 = getelementptr inbounds [16 x %struct.tz_math_dd], ptr @atan_series, i64 0, i64 %237
+  %240 = getelementptr inbounds %struct.tz_math_dd, ptr @atan_series, i64 %237
   %241 = fmul double %239, %194
   %242 = fmul double %239, 0x41A0000002000000
   %243 = fsub double %242, %239
@@ -359,7 +359,7 @@ define internal double @tz_math_atan2_f64(double noundef %0, double noundef %1) 
   %274 = fsub double %271, %273
   %275 = add nsw i64 %237, -1
   %276 = icmp eq i64 %237, 0
-  br i1 %276, label %199, label %236, !llvm.loop !531
+  br i1 %276, label %199, label %236, !llvm.loop !535
 
 277:                                              ; preds = %199
   %278 = fneg double %233
@@ -416,11 +416,2491 @@ define internal double @tz_math_atan2_f64(double noundef %0, double noundef %1) 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i1 @llvm.is.fpclass.f64(double, i32 immarg) #30
 
+; Function Attrs: nofree norecurse nosync nounwind memory(none)
+define internal double @tz_math_fmod_f64(double noundef %0, double noundef %1) local_unnamed_addr #32 {
+  %3 = bitcast double %0 to i64
+  %4 = bitcast double %1 to i64
+  %5 = lshr i64 %3, 52
+  %6 = trunc i64 %5 to i32
+  %7 = and i32 %6, 2047
+  %8 = lshr i64 %4, 52
+  %9 = trunc i64 %8 to i32
+  %10 = and i32 %9, 2047
+  %11 = and i64 %3, -9223372036854775808
+  %12 = shl i64 %4, 1
+  %13 = icmp eq i64 %12, 0
+  br i1 %13, label %20, label %14
+
+14:                                               ; preds = %2
+  %15 = tail call double @llvm.fabs.f64(double %1)
+  %16 = bitcast double %15 to i64
+  %17 = icmp samesign ugt i64 %16, 9218868437227405312
+  %18 = icmp eq i32 %7, 2047
+  %19 = select i1 %17, i1 true, i1 %18
+  br i1 %19, label %20, label %23
+
+20:                                               ; preds = %14, %2
+  %21 = fmul double %0, %1
+  %22 = fdiv double %21, %21
+  br label %123
+
+23:                                               ; preds = %14
+  %24 = shl i64 %3, 1
+  %25 = icmp ugt i64 %24, %12
+  br i1 %25, label %30, label %26
+
+26:                                               ; preds = %23
+  %27 = icmp eq i64 %24, %12
+  br i1 %27, label %28, label %123
+
+28:                                               ; preds = %26
+  %29 = fmul double %0, 0.000000e+00
+  br label %123
+
+30:                                               ; preds = %23
+  %31 = icmp eq i32 %7, 0
+  br i1 %31, label %32, label %46
+
+32:                                               ; preds = %30
+  %33 = shl i64 %3, 12
+  %34 = icmp sgt i64 %33, -1
+  br i1 %34, label %35, label %41
+
+35:                                               ; preds = %32, %35
+  %36 = phi i64 [ %39, %35 ], [ %33, %32 ]
+  %37 = phi i32 [ %38, %35 ], [ 0, %32 ]
+  %38 = add nsw i32 %37, -1
+  %39 = shl nuw i64 %36, 1
+  %40 = icmp sgt i64 %39, -1
+  br i1 %40, label %35, label %41, !llvm.loop !538
+
+41:                                               ; preds = %35, %32
+  %42 = phi i32 [ 0, %32 ], [ %38, %35 ]
+  %43 = sub i32 1, %42
+  %44 = zext i32 %43 to i64
+  %45 = shl i64 %3, %44
+  br label %49
+
+46:                                               ; preds = %30
+  %47 = and i64 %3, 4503599627370495
+  %48 = or i64 %47, 4503599627370496
+  br label %49
+
+49:                                               ; preds = %46, %41
+  %50 = phi i64 [ %48, %46 ], [ %45, %41 ]
+  %51 = phi i32 [ %7, %46 ], [ %42, %41 ]
+  %52 = icmp eq i32 %10, 0
+  br i1 %52, label %53, label %67
+
+53:                                               ; preds = %49
+  %54 = shl i64 %4, 12
+  %55 = icmp sgt i64 %54, -1
+  br i1 %55, label %56, label %62
+
+56:                                               ; preds = %53, %56
+  %57 = phi i64 [ %60, %56 ], [ %54, %53 ]
+  %58 = phi i32 [ %59, %56 ], [ 0, %53 ]
+  %59 = add nsw i32 %58, -1
+  %60 = shl nuw i64 %57, 1
+  %61 = icmp sgt i64 %60, -1
+  br i1 %61, label %56, label %62, !llvm.loop !539
+
+62:                                               ; preds = %56, %53
+  %63 = phi i32 [ 0, %53 ], [ %59, %56 ]
+  %64 = sub i32 1, %63
+  %65 = zext i32 %64 to i64
+  %66 = shl i64 %4, %65
+  br label %70
+
+67:                                               ; preds = %49
+  %68 = and i64 %4, 4503599627370495
+  %69 = or i64 %68, 4503599627370496
+  br label %70
+
+70:                                               ; preds = %67, %62
+  %71 = phi i64 [ %69, %67 ], [ %66, %62 ]
+  %72 = phi i32 [ %10, %67 ], [ %63, %62 ]
+  %73 = icmp sgt i32 %51, %72
+  br i1 %73, label %74, label %88
+
+74:                                               ; preds = %70, %83
+  %75 = phi i32 [ %86, %83 ], [ %51, %70 ]
+  %76 = phi i64 [ %85, %83 ], [ %50, %70 ]
+  %77 = sub i64 %76, %71
+  %78 = icmp sgt i64 %77, -1
+  br i1 %78, label %79, label %83
+
+79:                                               ; preds = %74
+  %80 = icmp eq i64 %77, 0
+  br i1 %80, label %81, label %83
+
+81:                                               ; preds = %79
+  %82 = fmul double %0, 0.000000e+00
+  br label %123
+
+83:                                               ; preds = %79, %74
+  %84 = phi i64 [ %76, %74 ], [ %77, %79 ]
+  %85 = shl i64 %84, 1
+  %86 = add nsw i32 %75, -1
+  %87 = icmp sgt i32 %86, %72
+  br i1 %87, label %74, label %88, !llvm.loop !540
+
+88:                                               ; preds = %83, %70
+  %89 = phi i64 [ %50, %70 ], [ %85, %83 ]
+  %90 = phi i32 [ %51, %70 ], [ %72, %83 ]
+  %91 = sub i64 %89, %71
+  %92 = icmp sgt i64 %91, -1
+  br i1 %92, label %93, label %97
+
+93:                                               ; preds = %88
+  %94 = icmp eq i64 %91, 0
+  br i1 %94, label %95, label %97
+
+95:                                               ; preds = %93
+  %96 = fmul double %0, 0.000000e+00
+  br label %123
+
+97:                                               ; preds = %93, %88
+  %98 = phi i64 [ %89, %88 ], [ %91, %93 ]
+  %99 = icmp ult i64 %98, 4503599627370496
+  br i1 %99, label %100, label %106
+
+100:                                              ; preds = %97, %100
+  %101 = phi i32 [ %104, %100 ], [ %90, %97 ]
+  %102 = phi i64 [ %103, %100 ], [ %98, %97 ]
+  %103 = shl nuw nsw i64 %102, 1
+  %104 = add nsw i32 %101, -1
+  %105 = icmp samesign ult i64 %102, 2251799813685248
+  br i1 %105, label %100, label %106, !llvm.loop !541
+
+106:                                              ; preds = %100, %97
+  %107 = phi i64 [ %98, %97 ], [ %103, %100 ]
+  %108 = phi i32 [ %90, %97 ], [ %104, %100 ]
+  %109 = icmp sgt i32 %108, 0
+  br i1 %109, label %110, label %115
+
+110:                                              ; preds = %106
+  %111 = add i64 %107, -4503599627370496
+  %112 = zext i32 %108 to i64
+  %113 = shl i64 %112, 52
+  %114 = or i64 %113, %111
+  br label %119
+
+115:                                              ; preds = %106
+  %116 = sub i32 1, %108
+  %117 = zext i32 %116 to i64
+  %118 = lshr i64 %107, %117
+  br label %119
+
+119:                                              ; preds = %115, %110
+  %120 = phi i64 [ %114, %110 ], [ %118, %115 ]
+  %121 = or i64 %120, %11
+  %122 = bitcast i64 %121 to double
+  br label %123
+
+123:                                              ; preds = %26, %119, %95, %81, %28, %20
+  %124 = phi double [ %22, %20 ], [ %29, %28 ], [ %122, %119 ], [ %82, %81 ], [ %96, %95 ], [ %0, %26 ]
+  ret double %124
+}
+
+; Function Attrs: nofree norecurse nosync nounwind memory(none)
+define internal float @tz_math_fmod_f32(float noundef %0, float noundef %1) local_unnamed_addr #32 {
+  %3 = bitcast float %0 to i32
+  %4 = bitcast float %1 to i32
+  %5 = lshr i32 %3, 23
+  %6 = and i32 %5, 255
+  %7 = lshr i32 %4, 23
+  %8 = and i32 %7, 255
+  %9 = and i32 %3, -2147483648
+  %10 = shl i32 %4, 1
+  %11 = icmp eq i32 %10, 0
+  br i1 %11, label %18, label %12
+
+12:                                               ; preds = %2
+  %13 = tail call float @llvm.fabs.f32(float %1)
+  %14 = bitcast float %13 to i32
+  %15 = icmp samesign ugt i32 %14, 2139095040
+  %16 = icmp eq i32 %6, 255
+  %17 = or i1 %15, %16
+  br i1 %17, label %18, label %21
+
+18:                                               ; preds = %12, %2
+  %19 = fmul float %0, %1
+  %20 = fdiv float %19, %19
+  br label %117
+
+21:                                               ; preds = %12
+  %22 = shl i32 %3, 1
+  %23 = icmp ugt i32 %22, %10
+  br i1 %23, label %28, label %24
+
+24:                                               ; preds = %21
+  %25 = icmp eq i32 %22, %10
+  br i1 %25, label %26, label %117
+
+26:                                               ; preds = %24
+  %27 = fmul float %0, 0.000000e+00
+  br label %117
+
+28:                                               ; preds = %21
+  %29 = icmp eq i32 %6, 0
+  br i1 %29, label %30, label %43
+
+30:                                               ; preds = %28
+  %31 = shl i32 %3, 9
+  %32 = icmp sgt i32 %31, -1
+  br i1 %32, label %33, label %39
+
+33:                                               ; preds = %30, %33
+  %34 = phi i32 [ %37, %33 ], [ %31, %30 ]
+  %35 = phi i32 [ %36, %33 ], [ 0, %30 ]
+  %36 = add nsw i32 %35, -1
+  %37 = shl nuw i32 %34, 1
+  %38 = icmp sgt i32 %37, -1
+  br i1 %38, label %33, label %39, !llvm.loop !542
+
+39:                                               ; preds = %33, %30
+  %40 = phi i32 [ 0, %30 ], [ %36, %33 ]
+  %41 = sub i32 1, %40
+  %42 = shl i32 %3, %41
+  br label %46
+
+43:                                               ; preds = %28
+  %44 = and i32 %3, 8388607
+  %45 = or i32 %44, 8388608
+  br label %46
+
+46:                                               ; preds = %43, %39
+  %47 = phi i32 [ %45, %43 ], [ %42, %39 ]
+  %48 = phi i32 [ %6, %43 ], [ %40, %39 ]
+  %49 = icmp eq i32 %8, 0
+  br i1 %49, label %50, label %63
+
+50:                                               ; preds = %46
+  %51 = shl i32 %4, 9
+  %52 = icmp sgt i32 %51, -1
+  br i1 %52, label %53, label %59
+
+53:                                               ; preds = %50, %53
+  %54 = phi i32 [ %57, %53 ], [ %51, %50 ]
+  %55 = phi i32 [ %56, %53 ], [ 0, %50 ]
+  %56 = add nsw i32 %55, -1
+  %57 = shl nuw i32 %54, 1
+  %58 = icmp sgt i32 %57, -1
+  br i1 %58, label %53, label %59, !llvm.loop !543
+
+59:                                               ; preds = %53, %50
+  %60 = phi i32 [ 0, %50 ], [ %56, %53 ]
+  %61 = sub i32 1, %60
+  %62 = shl i32 %4, %61
+  br label %66
+
+63:                                               ; preds = %46
+  %64 = and i32 %4, 8388607
+  %65 = or i32 %64, 8388608
+  br label %66
+
+66:                                               ; preds = %63, %59
+  %67 = phi i32 [ %65, %63 ], [ %62, %59 ]
+  %68 = phi i32 [ %8, %63 ], [ %60, %59 ]
+  %69 = icmp sgt i32 %48, %68
+  br i1 %69, label %70, label %84
+
+70:                                               ; preds = %66, %79
+  %71 = phi i32 [ %82, %79 ], [ %48, %66 ]
+  %72 = phi i32 [ %81, %79 ], [ %47, %66 ]
+  %73 = sub i32 %72, %67
+  %74 = icmp sgt i32 %73, -1
+  br i1 %74, label %75, label %79
+
+75:                                               ; preds = %70
+  %76 = icmp eq i32 %73, 0
+  br i1 %76, label %77, label %79
+
+77:                                               ; preds = %75
+  %78 = fmul float %0, 0.000000e+00
+  br label %117
+
+79:                                               ; preds = %75, %70
+  %80 = phi i32 [ %72, %70 ], [ %73, %75 ]
+  %81 = shl i32 %80, 1
+  %82 = add nsw i32 %71, -1
+  %83 = icmp sgt i32 %82, %68
+  br i1 %83, label %70, label %84, !llvm.loop !544
+
+84:                                               ; preds = %79, %66
+  %85 = phi i32 [ %47, %66 ], [ %81, %79 ]
+  %86 = phi i32 [ %48, %66 ], [ %68, %79 ]
+  %87 = sub i32 %85, %67
+  %88 = icmp sgt i32 %87, -1
+  br i1 %88, label %89, label %93
+
+89:                                               ; preds = %84
+  %90 = icmp eq i32 %87, 0
+  br i1 %90, label %91, label %93
+
+91:                                               ; preds = %89
+  %92 = fmul float %0, 0.000000e+00
+  br label %117
+
+93:                                               ; preds = %89, %84
+  %94 = phi i32 [ %85, %84 ], [ %87, %89 ]
+  %95 = icmp ult i32 %94, 8388608
+  br i1 %95, label %96, label %102
+
+96:                                               ; preds = %93, %96
+  %97 = phi i32 [ %100, %96 ], [ %86, %93 ]
+  %98 = phi i32 [ %99, %96 ], [ %94, %93 ]
+  %99 = shl nuw nsw i32 %98, 1
+  %100 = add nsw i32 %97, -1
+  %101 = icmp samesign ult i32 %98, 4194304
+  br i1 %101, label %96, label %102, !llvm.loop !545
+
+102:                                              ; preds = %96, %93
+  %103 = phi i32 [ %94, %93 ], [ %99, %96 ]
+  %104 = phi i32 [ %86, %93 ], [ %100, %96 ]
+  %105 = icmp sgt i32 %104, 0
+  br i1 %105, label %106, label %110
+
+106:                                              ; preds = %102
+  %107 = add i32 %103, -8388608
+  %108 = shl i32 %104, 23
+  %109 = or i32 %108, %107
+  br label %113
+
+110:                                              ; preds = %102
+  %111 = sub i32 1, %104
+  %112 = lshr i32 %103, %111
+  br label %113
+
+113:                                              ; preds = %110, %106
+  %114 = phi i32 [ %109, %106 ], [ %112, %110 ]
+  %115 = or i32 %114, %9
+  %116 = bitcast i32 %115 to float
+  br label %117
+
+117:                                              ; preds = %24, %113, %91, %77, %26, %18
+  %118 = phi float [ %20, %18 ], [ %27, %26 ], [ %116, %113 ], [ %78, %77 ], [ %92, %91 ], [ %0, %24 ]
+  ret float %118
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_ieee_remainder_f64(double noundef %0, double noundef %1) local_unnamed_addr #31 {
+  %3 = bitcast double %0 to i64
+  %4 = bitcast double %1 to i64
+  %5 = lshr i64 %3, 52
+  %6 = trunc i64 %5 to i32
+  %7 = and i32 %6, 2047
+  %8 = lshr i64 %4, 52
+  %9 = trunc i64 %8 to i32
+  %10 = and i32 %9, 2047
+  %11 = fcmp oeq double %1, 0.000000e+00
+  br i1 %11, label %18, label %12
+
+12:                                               ; preds = %2
+  %13 = tail call double @llvm.fabs.f64(double %1)
+  %14 = bitcast double %13 to i64
+  %15 = icmp samesign ugt i64 %14, 9218868437227405312
+  %16 = icmp eq i32 %7, 2047
+  %17 = select i1 %15, i1 true, i1 %16
+  br i1 %17, label %18, label %21
+
+18:                                               ; preds = %12, %2
+  %19 = fmul double %0, %1
+  %20 = fdiv double %19, %19
+  br label %139
+
+21:                                               ; preds = %12
+  %22 = fcmp oeq double %0, 0.000000e+00
+  br i1 %22, label %139, label %23
+
+23:                                               ; preds = %21
+  %24 = icmp eq i32 %7, 0
+  br i1 %24, label %25, label %39
+
+25:                                               ; preds = %23
+  %26 = shl i64 %3, 12
+  %27 = icmp sgt i64 %26, -1
+  br i1 %27, label %28, label %34
+
+28:                                               ; preds = %25, %28
+  %29 = phi i64 [ %32, %28 ], [ %26, %25 ]
+  %30 = phi i32 [ %31, %28 ], [ 0, %25 ]
+  %31 = add nsw i32 %30, -1
+  %32 = shl nuw i64 %29, 1
+  %33 = icmp sgt i64 %32, -1
+  br i1 %33, label %28, label %34, !llvm.loop !546
+
+34:                                               ; preds = %28, %25
+  %35 = phi i32 [ 0, %25 ], [ %31, %28 ]
+  %36 = sub i32 1, %35
+  %37 = zext i32 %36 to i64
+  %38 = shl i64 %3, %37
+  br label %42
+
+39:                                               ; preds = %23
+  %40 = and i64 %3, 4503599627370495
+  %41 = or i64 %40, 4503599627370496
+  br label %42
+
+42:                                               ; preds = %39, %34
+  %43 = phi i64 [ %41, %39 ], [ %38, %34 ]
+  %44 = phi i32 [ %7, %39 ], [ %35, %34 ]
+  %45 = icmp eq i32 %10, 0
+  br i1 %45, label %46, label %60
+
+46:                                               ; preds = %42
+  %47 = shl i64 %4, 12
+  %48 = icmp sgt i64 %47, -1
+  br i1 %48, label %49, label %55
+
+49:                                               ; preds = %46, %49
+  %50 = phi i64 [ %53, %49 ], [ %47, %46 ]
+  %51 = phi i32 [ %52, %49 ], [ 0, %46 ]
+  %52 = add nsw i32 %51, -1
+  %53 = shl nuw i64 %50, 1
+  %54 = icmp sgt i64 %53, -1
+  br i1 %54, label %49, label %55, !llvm.loop !547
+
+55:                                               ; preds = %49, %46
+  %56 = phi i32 [ 0, %46 ], [ %52, %49 ]
+  %57 = sub i32 1, %56
+  %58 = zext i32 %57 to i64
+  %59 = shl i64 %4, %58
+  br label %63
+
+60:                                               ; preds = %42
+  %61 = and i64 %4, 4503599627370495
+  %62 = or i64 %61, 4503599627370496
+  br label %63
+
+63:                                               ; preds = %60, %55
+  %64 = phi i64 [ %62, %60 ], [ %59, %55 ]
+  %65 = phi i32 [ %10, %60 ], [ %56, %55 ]
+  %66 = icmp slt i32 %44, %65
+  br i1 %66, label %69, label %67
+
+67:                                               ; preds = %63
+  %68 = icmp sgt i32 %44, %65
+  br i1 %68, label %85, label %94
+
+69:                                               ; preds = %63
+  %70 = add nsw i32 %44, 1
+  %71 = icmp eq i32 %70, %65
+  br i1 %71, label %72, label %84
+
+72:                                               ; preds = %69
+  %73 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %74 = tail call double @tz_math_fabs_f64(double noundef %1) #37
+  %75 = fmul double %74, 5.000000e-01
+  %76 = fcmp ule double %73, %75
+  br i1 %76, label %82, label %77
+
+77:                                               ; preds = %72
+  %78 = fsub double %73, %74
+  %79 = fneg double %78
+  %80 = icmp slt i64 %3, 0
+  %81 = select i1 %80, double %79, double %78
+  br label %82
+
+82:                                               ; preds = %72, %77
+  %83 = phi double [ %81, %77 ], [ undef, %72 ]
+  br i1 %76, label %84, label %139
+
+84:                                               ; preds = %82, %69
+  br label %139
+
+85:                                               ; preds = %67, %85
+  %86 = phi i32 [ %92, %85 ], [ %44, %67 ]
+  %87 = phi i64 [ %91, %85 ], [ %43, %67 ]
+  %88 = sub i64 %87, %64
+  %89 = icmp slt i64 %88, 0
+  %90 = select i1 %89, i64 %87, i64 %88
+  %91 = shl i64 %90, 1
+  %92 = add nsw i32 %86, -1
+  %93 = icmp sgt i32 %92, %65
+  br i1 %93, label %85, label %94, !llvm.loop !548
+
+94:                                               ; preds = %85, %67
+  %95 = phi i64 [ %43, %67 ], [ %91, %85 ]
+  %96 = phi i32 [ %44, %67 ], [ %65, %85 ]
+  %97 = sub i64 %95, %64
+  %98 = icmp slt i64 %97, 0
+  %99 = select i1 %98, i64 %95, i64 %97
+  %100 = icmp eq i64 %99, 0
+  br i1 %100, label %101, label %104
+
+101:                                              ; preds = %94
+  %102 = and i64 %3, -9223372036854775808
+  %103 = bitcast i64 %102 to double
+  br label %139
+
+104:                                              ; preds = %94
+  %105 = shl i64 %99, 1
+  %106 = icmp ule i64 %105, %64
+  %107 = icmp ne i64 %105, %64
+  %108 = or i1 %98, %107
+  %109 = and i1 %106, %108
+  %110 = sub i64 %64, %99
+  %111 = select i1 %109, i64 %99, i64 %110
+  %112 = icmp ult i64 %111, 4503599627370496
+  br i1 %112, label %113, label %119
+
+113:                                              ; preds = %104, %113
+  %114 = phi i32 [ %117, %113 ], [ %96, %104 ]
+  %115 = phi i64 [ %116, %113 ], [ %111, %104 ]
+  %116 = shl nuw nsw i64 %115, 1
+  %117 = add nsw i32 %114, -1
+  %118 = icmp samesign ult i64 %115, 2251799813685248
+  br i1 %118, label %113, label %119, !llvm.loop !549
+
+119:                                              ; preds = %113, %104
+  %120 = phi i64 [ %111, %104 ], [ %116, %113 ]
+  %121 = phi i32 [ %96, %104 ], [ %117, %113 ]
+  %122 = icmp sgt i32 %121, 0
+  br i1 %122, label %123, label %128
+
+123:                                              ; preds = %119
+  %124 = add i64 %120, -4503599627370496
+  %125 = zext i32 %121 to i64
+  %126 = shl i64 %125, 52
+  %127 = or i64 %126, %124
+  br label %132
+
+128:                                              ; preds = %119
+  %129 = sub i32 1, %121
+  %130 = zext i32 %129 to i64
+  %131 = lshr i64 %120, %130
+  br label %132
+
+132:                                              ; preds = %128, %123
+  %133 = phi i64 [ %127, %123 ], [ %131, %128 ]
+  %134 = select i1 %109, i64 0, i64 -9223372036854775808
+  %135 = and i64 %3, -9223372036854775808
+  %136 = xor i64 %134, %135
+  %137 = or i64 %133, %136
+  %138 = bitcast i64 %137 to double
+  br label %139
+
+139:                                              ; preds = %21, %82, %132, %101, %84, %18
+  %140 = phi double [ %20, %18 ], [ %138, %132 ], [ %0, %84 ], [ %83, %82 ], [ %103, %101 ], [ %0, %21 ]
+  ret double %140
+}
+
+; Function Attrs: nofree norecurse nosync nounwind memory(none)
+define internal float @tz_math_ieee_remainder_f32(float noundef %0, float noundef %1) local_unnamed_addr #32 {
+  %3 = bitcast float %0 to i32
+  %4 = bitcast float %1 to i32
+  %5 = lshr i32 %3, 23
+  %6 = and i32 %5, 255
+  %7 = lshr i32 %4, 23
+  %8 = and i32 %7, 255
+  %9 = tail call float @llvm.fabs.f32(float %1)
+  %10 = bitcast float %9 to i32
+  %11 = icmp eq i32 %10, 0
+  br i1 %11, label %16, label %12
+
+12:                                               ; preds = %2
+  %13 = icmp samesign ugt i32 %10, 2139095040
+  %14 = icmp eq i32 %6, 255
+  %15 = or i1 %13, %14
+  br i1 %15, label %16, label %19
+
+16:                                               ; preds = %12, %2
+  %17 = fmul float %0, %1
+  %18 = fdiv float %17, %17
+  br label %137
+
+19:                                               ; preds = %12
+  %20 = fcmp oeq float %0, 0.000000e+00
+  br i1 %20, label %137, label %21
+
+21:                                               ; preds = %19
+  %22 = icmp eq i32 %6, 0
+  br i1 %22, label %23, label %36
+
+23:                                               ; preds = %21
+  %24 = shl i32 %3, 9
+  %25 = icmp sgt i32 %24, -1
+  br i1 %25, label %26, label %32
+
+26:                                               ; preds = %23, %26
+  %27 = phi i32 [ %30, %26 ], [ %24, %23 ]
+  %28 = phi i32 [ %29, %26 ], [ 0, %23 ]
+  %29 = add nsw i32 %28, -1
+  %30 = shl nuw i32 %27, 1
+  %31 = icmp sgt i32 %30, -1
+  br i1 %31, label %26, label %32, !llvm.loop !550
+
+32:                                               ; preds = %26, %23
+  %33 = phi i32 [ 0, %23 ], [ %29, %26 ]
+  %34 = sub i32 1, %33
+  %35 = shl i32 %3, %34
+  br label %39
+
+36:                                               ; preds = %21
+  %37 = and i32 %3, 8388607
+  %38 = or i32 %37, 8388608
+  br label %39
+
+39:                                               ; preds = %36, %32
+  %40 = phi i32 [ %38, %36 ], [ %35, %32 ]
+  %41 = phi i32 [ %6, %36 ], [ %33, %32 ]
+  %42 = icmp eq i32 %8, 0
+  br i1 %42, label %43, label %56
+
+43:                                               ; preds = %39
+  %44 = shl i32 %4, 9
+  %45 = icmp sgt i32 %44, -1
+  br i1 %45, label %46, label %52
+
+46:                                               ; preds = %43, %46
+  %47 = phi i32 [ %50, %46 ], [ %44, %43 ]
+  %48 = phi i32 [ %49, %46 ], [ 0, %43 ]
+  %49 = add nsw i32 %48, -1
+  %50 = shl nuw i32 %47, 1
+  %51 = icmp sgt i32 %50, -1
+  br i1 %51, label %46, label %52, !llvm.loop !551
+
+52:                                               ; preds = %46, %43
+  %53 = phi i32 [ 0, %43 ], [ %49, %46 ]
+  %54 = sub i32 1, %53
+  %55 = shl i32 %4, %54
+  br label %59
+
+56:                                               ; preds = %39
+  %57 = and i32 %4, 8388607
+  %58 = or i32 %57, 8388608
+  br label %59
+
+59:                                               ; preds = %56, %52
+  %60 = phi i32 [ %58, %56 ], [ %55, %52 ]
+  %61 = phi i32 [ %8, %56 ], [ %53, %52 ]
+  %62 = icmp slt i32 %41, %61
+  br i1 %62, label %65, label %63
+
+63:                                               ; preds = %59
+  %64 = icmp sgt i32 %41, %61
+  br i1 %64, label %85, label %94
+
+65:                                               ; preds = %59
+  %66 = add nsw i32 %41, 1
+  %67 = icmp eq i32 %66, %61
+  br i1 %67, label %68, label %84
+
+68:                                               ; preds = %65
+  %69 = fcmp olt float %0, 0.000000e+00
+  %70 = fneg float %0
+  %71 = select i1 %69, float %70, float %0
+  %72 = fcmp olt float %1, 0.000000e+00
+  %73 = fneg float %1
+  %74 = select i1 %72, float %73, float %1
+  %75 = fmul float %74, 5.000000e-01
+  %76 = fcmp ule float %71, %75
+  br i1 %76, label %82, label %77
+
+77:                                               ; preds = %68
+  %78 = fsub float %71, %74
+  %79 = fneg float %78
+  %80 = icmp slt i32 %3, 0
+  %81 = select i1 %80, float %79, float %78
+  br label %82
+
+82:                                               ; preds = %68, %77
+  %83 = phi float [ %81, %77 ], [ undef, %68 ]
+  br i1 %76, label %84, label %137
+
+84:                                               ; preds = %82, %65
+  br label %137
+
+85:                                               ; preds = %63, %85
+  %86 = phi i32 [ %92, %85 ], [ %41, %63 ]
+  %87 = phi i32 [ %91, %85 ], [ %40, %63 ]
+  %88 = sub i32 %87, %60
+  %89 = icmp slt i32 %88, 0
+  %90 = select i1 %89, i32 %87, i32 %88
+  %91 = shl i32 %90, 1
+  %92 = add nsw i32 %86, -1
+  %93 = icmp sgt i32 %92, %61
+  br i1 %93, label %85, label %94, !llvm.loop !552
+
+94:                                               ; preds = %85, %63
+  %95 = phi i32 [ %40, %63 ], [ %91, %85 ]
+  %96 = phi i32 [ %41, %63 ], [ %61, %85 ]
+  %97 = sub i32 %95, %60
+  %98 = icmp slt i32 %97, 0
+  %99 = select i1 %98, i32 %95, i32 %97
+  %100 = icmp eq i32 %99, 0
+  br i1 %100, label %101, label %104
+
+101:                                              ; preds = %94
+  %102 = and i32 %3, -2147483648
+  %103 = bitcast i32 %102 to float
+  br label %137
+
+104:                                              ; preds = %94
+  %105 = shl i32 %99, 1
+  %106 = icmp ule i32 %105, %60
+  %107 = icmp ne i32 %105, %60
+  %108 = or i1 %98, %107
+  %109 = and i1 %106, %108
+  %110 = sub i32 %60, %99
+  %111 = select i1 %109, i32 %99, i32 %110
+  %112 = icmp ult i32 %111, 8388608
+  br i1 %112, label %113, label %119
+
+113:                                              ; preds = %104, %113
+  %114 = phi i32 [ %117, %113 ], [ %96, %104 ]
+  %115 = phi i32 [ %116, %113 ], [ %111, %104 ]
+  %116 = shl nuw nsw i32 %115, 1
+  %117 = add nsw i32 %114, -1
+  %118 = icmp samesign ult i32 %115, 4194304
+  br i1 %118, label %113, label %119, !llvm.loop !553
+
+119:                                              ; preds = %113, %104
+  %120 = phi i32 [ %111, %104 ], [ %116, %113 ]
+  %121 = phi i32 [ %96, %104 ], [ %117, %113 ]
+  %122 = icmp sgt i32 %121, 0
+  br i1 %122, label %123, label %127
+
+123:                                              ; preds = %119
+  %124 = add i32 %120, -8388608
+  %125 = shl i32 %121, 23
+  %126 = or i32 %125, %124
+  br label %130
+
+127:                                              ; preds = %119
+  %128 = sub i32 1, %121
+  %129 = lshr i32 %120, %128
+  br label %130
+
+130:                                              ; preds = %127, %123
+  %131 = phi i32 [ %126, %123 ], [ %129, %127 ]
+  %132 = select i1 %109, i32 0, i32 -2147483648
+  %133 = and i32 %3, -2147483648
+  %134 = xor i32 %132, %133
+  %135 = or i32 %131, %134
+  %136 = bitcast i32 %135 to float
+  br label %137
+
+137:                                              ; preds = %19, %82, %130, %101, %84, %16
+  %138 = phi float [ %18, %16 ], [ %136, %130 ], [ %0, %84 ], [ %83, %82 ], [ %103, %101 ], [ %0, %19 ]
+  ret float %138
+}
+
+; Function Attrs: nofree norecurse nosync nounwind memory(none)
+define internal double @tz_math_floor_mod_f64(double noundef %0, double noundef %1) local_unnamed_addr #32 {
+  %3 = tail call double @llvm.fabs.f64(double %0)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %14
+
+6:                                                ; preds = %2
+  %7 = tail call double @llvm.fabs.f64(double %1)
+  %8 = bitcast double %7 to i64
+  %9 = icmp samesign ult i64 %8, 9218868437227405313
+  %10 = fcmp une double %1, 0.000000e+00
+  %11 = and i1 %10, %9
+  %12 = fcmp une double %3, 0x7FF0000000000000
+  %13 = and i1 %12, %11
+  br i1 %13, label %17, label %14
+
+14:                                               ; preds = %6, %2
+  %15 = fmul double %0, %1
+  %16 = fdiv double %15, %15
+  br label %28
+
+17:                                               ; preds = %6
+  %18 = tail call double @tz_math_fmod_f64(double noundef %0, double noundef %1) #38
+  %19 = fcmp une double %18, 0.000000e+00
+  br i1 %19, label %20, label %26
+
+20:                                               ; preds = %17
+  %21 = fcmp olt double %18, 0.000000e+00
+  %22 = fcmp uge double %1, 0.000000e+00
+  %23 = xor i1 %22, %21
+  br i1 %23, label %28, label %24
+
+24:                                               ; preds = %20
+  %25 = fadd double %1, %18
+  br label %28
+
+26:                                               ; preds = %17
+  %27 = tail call noundef double @llvm.copysign.f64(double 0.000000e+00, double %1)
+  br label %28
+
+28:                                               ; preds = %26, %24, %20, %14
+  %29 = phi double [ %16, %14 ], [ %25, %24 ], [ %18, %20 ], [ %27, %26 ]
+  ret double %29
+}
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare double @llvm.copysign.f64(double, double) #30
+
+; Function Attrs: nofree norecurse nosync nounwind memory(none)
+define internal float @tz_math_floor_mod_f32(float noundef %0, float noundef %1) local_unnamed_addr #32 {
+  %3 = bitcast float %1 to i32
+  %4 = tail call float @llvm.fabs.f32(float %1)
+  %5 = bitcast float %4 to i32
+  %6 = tail call float @llvm.fabs.f32(float %0)
+  %7 = fcmp ueq float %6, 0x7FF0000000000000
+  %8 = add nsw i32 %5, -2139095041
+  %9 = icmp ult i32 %8, -2139095040
+  %10 = select i1 %7, i1 true, i1 %9
+  br i1 %10, label %11, label %14
+
+11:                                               ; preds = %2
+  %12 = fmul float %0, %1
+  %13 = fdiv float %12, %12
+  br label %26
+
+14:                                               ; preds = %2
+  %15 = tail call float @tz_math_fmod_f32(float noundef %0, float noundef %1) #38
+  %16 = fcmp une float %15, 0.000000e+00
+  br i1 %16, label %17, label %23
+
+17:                                               ; preds = %14
+  %18 = fcmp olt float %15, 0.000000e+00
+  %19 = fcmp uge float %1, 0.000000e+00
+  %20 = xor i1 %19, %18
+  br i1 %20, label %26, label %21
+
+21:                                               ; preds = %17
+  %22 = fadd float %1, %15
+  br label %26
+
+23:                                               ; preds = %14
+  %24 = and i32 %3, -2147483648
+  %25 = bitcast i32 %24 to float
+  br label %26
+
+26:                                               ; preds = %23, %21, %17, %11
+  %27 = phi float [ %13, %11 ], [ %22, %21 ], [ %15, %17 ], [ %25, %23 ]
+  ret float %27
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_floor_div_f64(double noundef %0, double noundef %1) local_unnamed_addr #31 {
+  %3 = tail call double @llvm.fabs.f64(double %0)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %10
+
+6:                                                ; preds = %2
+  %7 = tail call double @llvm.fabs.f64(double %1)
+  %8 = bitcast double %7 to i64
+  %9 = icmp samesign ult i64 %8, 9218868437227405313
+  br i1 %9, label %12, label %10
+
+10:                                               ; preds = %6, %2
+  %11 = fadd double %0, %1
+  br label %48
+
+12:                                               ; preds = %6
+  %13 = fcmp une double %1, 0.000000e+00
+  %14 = fcmp une double %3, 0x7FF0000000000000
+  %15 = and i1 %13, %14
+  br i1 %15, label %18, label %16
+
+16:                                               ; preds = %12
+  %17 = fdiv double %0, %1
+  br label %48
+
+18:                                               ; preds = %12
+  %19 = fcmp une double %7, 0x7FF0000000000000
+  br i1 %19, label %29, label %20
+
+20:                                               ; preds = %18
+  %21 = fcmp oeq double %0, 0.000000e+00
+  br i1 %21, label %22, label %24
+
+22:                                               ; preds = %20
+  %23 = fdiv double %0, %1
+  br label %48
+
+24:                                               ; preds = %20
+  %25 = fcmp olt double %0, 0.000000e+00
+  %26 = fcmp uge double %1, 0.000000e+00
+  %27 = xor i1 %25, %26
+  %28 = select i1 %27, double 0.000000e+00, double -1.000000e+00
+  br label %48
+
+29:                                               ; preds = %18
+  %30 = tail call double @tz_math_fmod_f64(double noundef %0, double noundef %1) #38
+  %31 = fsub double %0, %30
+  %32 = fdiv double %31, %1
+  %33 = fcmp une double %30, 0.000000e+00
+  %34 = fcmp uge double %1, 0.000000e+00
+  br i1 %33, label %35, label %40
+
+35:                                               ; preds = %29
+  %36 = fcmp olt double %30, 0.000000e+00
+  %37 = xor i1 %34, %36
+  br i1 %37, label %45, label %38
+
+38:                                               ; preds = %35
+  %39 = fadd double %32, -1.000000e+00
+  br label %45
+
+40:                                               ; preds = %29
+  %41 = fcmp olt double %0, 0.000000e+00
+  %42 = xor i1 %41, %34
+  %43 = select i1 %42, double 1.000000e+00, double -1.000000e+00
+  %44 = tail call noundef double @llvm.copysign.f64(double %32, double %43)
+  br label %45
+
+45:                                               ; preds = %35, %38, %40
+  %46 = phi double [ %39, %38 ], [ %32, %35 ], [ %44, %40 ]
+  %47 = tail call double @tz_math_floor_f64(double noundef %46) #37
+  br label %48
+
+48:                                               ; preds = %45, %24, %22, %16, %10
+  %49 = phi double [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %47, %45 ]
+  ret double %49
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_floor_div_f32(float noundef %0, float noundef %1) local_unnamed_addr #31 {
+  %3 = tail call float @llvm.fabs.f32(float %0)
+  %4 = bitcast float %3 to i32
+  %5 = tail call float @llvm.fabs.f32(float %1)
+  %6 = bitcast float %5 to i32
+  %7 = icmp samesign ugt i32 %4, 2139095040
+  %8 = icmp samesign ugt i32 %6, 2139095040
+  %9 = select i1 %7, i1 true, i1 %8
+  br i1 %9, label %10, label %12
+
+10:                                               ; preds = %2
+  %11 = fadd float %0, %1
+  br label %80
+
+12:                                               ; preds = %2
+  %13 = icmp eq i32 %6, 0
+  %14 = icmp eq i32 %4, 2139095040
+  %15 = or i1 %14, %13
+  br i1 %15, label %16, label %18
+
+16:                                               ; preds = %12
+  %17 = fdiv float %0, %1
+  br label %80
+
+18:                                               ; preds = %12
+  %19 = icmp eq i32 %6, 2139095040
+  br i1 %19, label %20, label %29
+
+20:                                               ; preds = %18
+  %21 = fcmp oeq float %0, 0.000000e+00
+  br i1 %21, label %22, label %24
+
+22:                                               ; preds = %20
+  %23 = fdiv float %0, %1
+  br label %80
+
+24:                                               ; preds = %20
+  %25 = fcmp olt float %0, 0.000000e+00
+  %26 = fcmp uge float %1, 0.000000e+00
+  %27 = xor i1 %25, %26
+  %28 = select i1 %27, float 0.000000e+00, float -1.000000e+00
+  br label %80
+
+29:                                               ; preds = %18
+  %30 = fpext float %0 to double
+  %31 = fpext float %1 to double
+  %32 = tail call double @llvm.fabs.f64(double %30)
+  %33 = bitcast double %32 to i64
+  %34 = icmp samesign ult i64 %33, 9218868437227405313
+  br i1 %34, label %35, label %39
+
+35:                                               ; preds = %29
+  %36 = tail call double @llvm.fabs.f64(double %31)
+  %37 = bitcast double %36 to i64
+  %38 = icmp samesign ult i64 %37, 9218868437227405313
+  br i1 %38, label %41, label %39
+
+39:                                               ; preds = %35, %29
+  %40 = fadd double %30, %31
+  br label %77
+
+41:                                               ; preds = %35
+  %42 = fcmp une float %1, 0.000000e+00
+  %43 = fcmp une double %32, 0x7FF0000000000000
+  %44 = and i1 %42, %43
+  br i1 %44, label %47, label %45
+
+45:                                               ; preds = %41
+  %46 = fdiv double %30, %31
+  br label %77
+
+47:                                               ; preds = %41
+  %48 = fcmp une double %36, 0x7FF0000000000000
+  br i1 %48, label %58, label %49
+
+49:                                               ; preds = %47
+  %50 = fcmp oeq float %0, 0.000000e+00
+  br i1 %50, label %51, label %53
+
+51:                                               ; preds = %49
+  %52 = fdiv double %30, %31
+  br label %77
+
+53:                                               ; preds = %49
+  %54 = fcmp olt float %0, 0.000000e+00
+  %55 = fcmp uge float %1, 0.000000e+00
+  %56 = xor i1 %54, %55
+  %57 = select i1 %56, double 0.000000e+00, double -1.000000e+00
+  br label %77
+
+58:                                               ; preds = %47
+  %59 = tail call double @tz_math_fmod_f64(double noundef %30, double noundef %31) #38
+  %60 = fsub double %30, %59
+  %61 = fdiv double %60, %31
+  %62 = fcmp une double %59, 0.000000e+00
+  %63 = fcmp uge float %1, 0.000000e+00
+  br i1 %62, label %64, label %69
+
+64:                                               ; preds = %58
+  %65 = fcmp olt double %59, 0.000000e+00
+  %66 = xor i1 %63, %65
+  br i1 %66, label %74, label %67
+
+67:                                               ; preds = %64
+  %68 = fadd double %61, -1.000000e+00
+  br label %74
+
+69:                                               ; preds = %58
+  %70 = fcmp olt float %0, 0.000000e+00
+  %71 = xor i1 %70, %63
+  %72 = select i1 %71, double 1.000000e+00, double -1.000000e+00
+  %73 = tail call noundef double @llvm.copysign.f64(double %61, double %72)
+  br label %74
+
+74:                                               ; preds = %69, %67, %64
+  %75 = phi double [ %68, %67 ], [ %61, %64 ], [ %73, %69 ]
+  %76 = tail call double @tz_math_floor_f64(double noundef %75) #37
+  br label %77
+
+77:                                               ; preds = %39, %45, %51, %53, %74
+  %78 = phi double [ %40, %39 ], [ %46, %45 ], [ %52, %51 ], [ %57, %53 ], [ %76, %74 ]
+  %79 = fptrunc double %78 to float
+  br label %80
+
+80:                                               ; preds = %77, %24, %22, %16, %10
+  %81 = phi float [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %79, %77 ]
+  ret float %81
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_expm1_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 32
+  %4 = trunc i64 %3 to i32
+  %5 = and i32 %4, 2147483647
+  %6 = icmp samesign ugt i32 %5, 1078159481
+  br i1 %6, label %7, label %19
+
+7:                                                ; preds = %1
+  %8 = icmp samesign ugt i32 %5, 2146435071
+  br i1 %8, label %9, label %15
+
+9:                                                ; preds = %7
+  %10 = and i64 %2, 4503599627370495
+  %11 = icmp eq i64 %10, 0
+  br i1 %11, label %12, label %121
+
+12:                                               ; preds = %9
+  %13 = icmp sgt i64 %2, -1
+  %14 = select i1 %13, double %0, double -1.000000e+00
+  br label %121
+
+15:                                               ; preds = %7
+  %16 = icmp sgt i64 %2, -1
+  br i1 %16, label %17, label %121
+
+17:                                               ; preds = %15
+  %18 = fcmp ogt double %0, 0x40862E42FEFA39EF
+  br i1 %18, label %121, label %19
+
+19:                                               ; preds = %17, %1
+  %20 = icmp samesign ugt i32 %5, 1071001154
+  br i1 %20, label %21, label %45
+
+21:                                               ; preds = %19
+  %22 = icmp samesign ult i32 %5, 1072734898
+  br i1 %22, label %23, label %29
+
+23:                                               ; preds = %21
+  %24 = icmp sgt i64 %2, -1
+  br i1 %24, label %25, label %27
+
+25:                                               ; preds = %23
+  %26 = fadd double %0, 0xBFE62E42FEE00000
+  br label %38
+
+27:                                               ; preds = %23
+  %28 = fadd double %0, 0x3FE62E42FEE00000
+  br label %38
+
+29:                                               ; preds = %21
+  %30 = fmul double %0, 0x3FF71547652B82FE
+  %31 = tail call double @llvm.copysign.f64(double 5.000000e-01, double %0)
+  %32 = fadd double %30, %31
+  %33 = fptosi double %32 to i32
+  %34 = sitofp i32 %33 to double
+  %35 = fmul double %34, 0x3FE62E42FEE00000
+  %36 = fsub double %0, %35
+  %37 = fmul double %34, 0x3DEA39EF35793C76
+  br label %38
+
+38:                                               ; preds = %25, %27, %29
+  %39 = phi double [ 0xBDEA39EF35793C76, %27 ], [ 0x3DEA39EF35793C76, %25 ], [ %37, %29 ]
+  %40 = phi double [ %28, %27 ], [ %26, %25 ], [ %36, %29 ]
+  %41 = phi i32 [ -1, %27 ], [ 1, %25 ], [ %33, %29 ]
+  %42 = fsub double %40, %39
+  %43 = fsub double %40, %42
+  %44 = fsub double %43, %39
+  br label %47
+
+45:                                               ; preds = %19
+  %46 = icmp samesign ult i32 %5, 1016070144
+  br i1 %46, label %121, label %47
+
+47:                                               ; preds = %45, %38
+  %48 = phi double [ %44, %38 ], [ 0.000000e+00, %45 ]
+  %49 = phi i32 [ %41, %38 ], [ 0, %45 ]
+  %50 = phi double [ %42, %38 ], [ %0, %45 ]
+  %51 = fmul double %50, 5.000000e-01
+  %52 = fmul double %50, %51
+  %53 = fmul double %52, 0x3E8AFDB76E09C32D
+  %54 = fsub double 0x3ED0CFCA86E65239, %53
+  %55 = fmul double %52, %54
+  %56 = fadd double %55, 0xBF14CE199EAADBB7
+  %57 = fmul double %52, %56
+  %58 = fadd double %57, 0x3F5A01A019FE5585
+  %59 = fmul double %52, %58
+  %60 = fadd double %59, 0xBFA11111111110F4
+  %61 = fmul double %52, %60
+  %62 = fadd double %61, 1.000000e+00
+  %63 = fmul double %51, %62
+  %64 = fsub double 3.000000e+00, %63
+  %65 = fsub double %62, %64
+  %66 = fmul double %50, %64
+  %67 = fsub double 6.000000e+00, %66
+  %68 = fdiv double %65, %67
+  %69 = fmul double %52, %68
+  %70 = icmp eq i32 %49, 0
+  br i1 %70, label %71, label %75
+
+71:                                               ; preds = %47
+  %72 = fmul double %50, %69
+  %73 = fsub double %72, %52
+  %74 = fsub double %50, %73
+  br label %121
+
+75:                                               ; preds = %47
+  %76 = fsub double %69, %48
+  %77 = fmul double %50, %76
+  %78 = fsub double %77, %48
+  %79 = fsub double %78, %52
+  switch i32 %49, label %94 [
+    i32 -1, label %80
+    i32 1, label %84
+  ]
+
+80:                                               ; preds = %75
+  %81 = fsub double %50, %79
+  %82 = fmul double %81, 5.000000e-01
+  %83 = fadd double %82, -5.000000e-01
+  br label %121
+
+84:                                               ; preds = %75
+  %85 = fcmp olt double %50, -2.500000e-01
+  br i1 %85, label %86, label %90
+
+86:                                               ; preds = %84
+  %87 = fadd double %50, 5.000000e-01
+  %88 = fsub double %79, %87
+  %89 = fmul double %88, -2.000000e+00
+  br label %121
+
+90:                                               ; preds = %84
+  %91 = fsub double %50, %79
+  %92 = fmul double %91, 2.000000e+00
+  %93 = fadd double %92, 1.000000e+00
+  br label %121
+
+94:                                               ; preds = %75
+  %95 = add i32 %49, -57
+  %96 = icmp ult i32 %95, -58
+  br i1 %96, label %97, label %102
+
+97:                                               ; preds = %94
+  %98 = fsub double %50, %79
+  %99 = fadd double %98, 1.000000e+00
+  %100 = tail call double @tz_math_scalbn_f64(double noundef %99, i32 noundef %49) #37
+  %101 = fadd double %100, -1.000000e+00
+  br label %121
+
+102:                                              ; preds = %94
+  %103 = icmp slt i32 %49, 20
+  br i1 %103, label %104, label %112
+
+104:                                              ; preds = %102
+  %105 = zext i32 %49 to i64
+  %106 = lshr i64 9007199254740992, %105
+  %107 = sub nuw nsw i64 4607182418800017408, %106
+  %108 = bitcast i64 %107 to double
+  %109 = fsub double %50, %79
+  %110 = fadd double %109, %108
+  %111 = tail call double @tz_math_scalbn_f64(double noundef %110, i32 noundef %49) #37
+  br label %121
+
+112:                                              ; preds = %102
+  %113 = sub nuw nsw i32 1023, %49
+  %114 = zext i32 %113 to i64
+  %115 = shl nuw nsw i64 %114, 52
+  %116 = bitcast i64 %115 to double
+  %117 = fadd double %79, %116
+  %118 = fsub double %50, %117
+  %119 = fadd double %118, 1.000000e+00
+  %120 = tail call double @tz_math_scalbn_f64(double noundef %119, i32 noundef %49) #37
+  br label %121
+
+121:                                              ; preds = %17, %45, %112, %104, %97, %90, %86, %80, %71, %15, %9, %12
+  %122 = phi double [ -1.000000e+00, %15 ], [ %14, %12 ], [ %0, %9 ], [ %120, %112 ], [ %0, %45 ], [ %74, %71 ], [ %83, %80 ], [ %89, %86 ], [ %93, %90 ], [ %101, %97 ], [ %111, %104 ], [ 0x7FF0000000000000, %17 ]
+  ret double %122
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_expm1_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @tz_math_expm1_f64(double noundef %2) #38
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_log1p_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 32
+  %4 = trunc i64 %3 to i32
+  %5 = and i32 %4, 2147483647
+  %6 = tail call double @llvm.fabs.f64(double %0)
+  %7 = bitcast double %6 to i64
+  %8 = icmp samesign ugt i64 %7, 9218868437227405312
+  %9 = fcmp oeq double %0, 0.000000e+00
+  %10 = or i1 %9, %8
+  br i1 %10, label %103, label %11
+
+11:                                               ; preds = %1
+  %12 = fcmp olt double %0, -1.000000e+00
+  br i1 %12, label %13, label %16
+
+13:                                               ; preds = %11
+  %14 = fsub double %0, %0
+  %15 = fdiv double %14, %14
+  br label %103
+
+16:                                               ; preds = %11
+  %17 = fcmp oeq double %0, -1.000000e+00
+  br i1 %17, label %103, label %18
+
+18:                                               ; preds = %16
+  %19 = fcmp oeq double %6, 0x7FF0000000000000
+  %20 = icmp samesign ult i32 %5, 1016070144
+  %21 = select i1 %19, i1 true, i1 %20
+  br i1 %21, label %103, label %22
+
+22:                                               ; preds = %18
+  %23 = icmp sgt i64 %2, 4601133429810003967
+  br i1 %23, label %28, label %24
+
+24:                                               ; preds = %22
+  %25 = fcmp oge double %0, 0xBFD2BEC333018867
+  %26 = fcmp ole double %0, 0x3FDA827999FCEF32
+  %27 = and i1 %25, %26
+  br i1 %27, label %63, label %28
+
+28:                                               ; preds = %22, %24
+  %29 = icmp samesign ult i32 %5, 1129316352
+  br i1 %29, label %32, label %30
+
+30:                                               ; preds = %28
+  %31 = tail call double @tz_math_log_f64(double noundef %0) #37
+  br label %58
+
+32:                                               ; preds = %28
+  %33 = fadd double %0, 1.000000e+00
+  %34 = bitcast double %33 to i64
+  %35 = lshr i64 %34, 32
+  %36 = trunc i64 %35 to i32
+  %37 = ashr i32 %36, 20
+  %38 = icmp sgt i32 %37, 1023
+  %39 = fsub double %0, %33
+  %40 = fadd double %39, 1.000000e+00
+  %41 = fadd double %33, -1.000000e+00
+  %42 = fsub double %0, %41
+  %43 = select i1 %38, double %40, double %42
+  %44 = fdiv double %43, %33
+  %45 = and i32 %36, 1048575
+  %46 = or i32 %45, 1072693248
+  %47 = icmp samesign ugt i32 %46, 1073127582
+  %48 = or i32 %45, 1071644672
+  %49 = select i1 %47, i32 %48, i32 %46
+  %50 = select i1 %47, i32 -1022, i32 -1023
+  %51 = add nsw i32 %50, %37
+  %52 = zext i32 %49 to i64
+  %53 = shl nuw nsw i64 %52, 32
+  %54 = and i64 %34, 4294967295
+  %55 = or i64 %53, %54
+  %56 = bitcast i64 %55 to double
+  %57 = fadd double %56, -1.000000e+00
+  br label %58
+
+58:                                               ; preds = %32, %30
+  %59 = phi double [ %0, %30 ], [ %57, %32 ]
+  %60 = phi double [ 0.000000e+00, %30 ], [ %44, %32 ]
+  %61 = phi i32 [ 1, %30 ], [ %51, %32 ]
+  %62 = phi double [ %31, %30 ], [ undef, %32 ]
+  br i1 %29, label %63, label %103
+
+63:                                               ; preds = %58, %24
+  %64 = phi double [ %59, %58 ], [ %0, %24 ]
+  %65 = phi double [ %60, %58 ], [ 0.000000e+00, %24 ]
+  %66 = phi i32 [ %61, %58 ], [ 0, %24 ]
+  %67 = fmul double %64, 5.000000e-01
+  %68 = fmul double %64, %67
+  %69 = fadd double %64, 2.000000e+00
+  %70 = fdiv double %64, %69
+  %71 = fmul double %70, %70
+  %72 = fmul double %71, %71
+  %73 = fmul double %72, 0x3FC39A09D078C69F
+  %74 = fadd double %73, 0x3FCC71C51D8E78AF
+  %75 = fmul double %72, %74
+  %76 = fadd double %75, 0x3FD999999997FA04
+  %77 = fmul double %72, %76
+  %78 = fmul double %72, 0x3FC2F112DF3E5244
+  %79 = fadd double %78, 0x3FC7466496CB03DE
+  %80 = fmul double %72, %79
+  %81 = fadd double %80, 0x3FD2492494229359
+  %82 = fmul double %72, %81
+  %83 = fadd double %82, 0x3FE5555555555593
+  %84 = fmul double %71, %83
+  %85 = fadd double %77, %84
+  %86 = icmp eq i32 %66, 0
+  br i1 %86, label %87, label %92
+
+87:                                               ; preds = %63
+  %88 = fadd double %68, %85
+  %89 = fmul double %70, %88
+  %90 = fsub double %68, %89
+  %91 = fsub double %64, %90
+  br label %103
+
+92:                                               ; preds = %63
+  %93 = sitofp i32 %66 to double
+  %94 = fmul double %93, 0x3FE62E42FEE00000
+  %95 = fadd double %68, %85
+  %96 = fmul double %70, %95
+  %97 = fmul double %93, 0x3DEA39EF35793C76
+  %98 = fadd double %65, %97
+  %99 = fadd double %98, %96
+  %100 = fsub double %68, %99
+  %101 = fsub double %100, %64
+  %102 = fsub double %94, %101
+  br label %103
+
+103:                                              ; preds = %16, %58, %92, %87, %18, %1, %13
+  %104 = phi double [ %91, %87 ], [ %0, %1 ], [ %15, %13 ], [ %62, %58 ], [ %102, %92 ], [ %0, %18 ], [ 0xFFF0000000000000, %16 ]
+  ret double %104
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_log1p_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @tz_math_log1p_f64(double noundef %2) #38
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: nounwind
+define internal noundef double @tz_math_sinh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ult i64 %3, 9218868437227405313
+  br i1 %4, label %5, label %29
+
+5:                                                ; preds = %1
+  %6 = tail call i1 @llvm.is.fpclass.f64(double %0, i32 612)
+  br i1 %6, label %29, label %7
+
+7:                                                ; preds = %5
+  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %9 = fcmp olt double %8, 2.200000e+01
+  br i1 %9, label %10, label %16
+
+10:                                               ; preds = %7
+  %11 = tail call double @tz_math_expm1_f64(double noundef %8) #38
+  %12 = fadd double %11, 1.000000e+00
+  %13 = fdiv double %11, %12
+  %14 = fadd double %11, %13
+  %15 = fmul double %14, 5.000000e-01
+  br label %26
+
+16:                                               ; preds = %7
+  %17 = fcmp olt double %8, 0x40862E42FEFA39EF
+  br i1 %17, label %18, label %21
+
+18:                                               ; preds = %16
+  %19 = tail call double @tz_math_exp_f64(double noundef %8) #37
+  %20 = fmul double %19, 5.000000e-01
+  br label %26
+
+21:                                               ; preds = %16
+  %22 = fmul double %8, 5.000000e-01
+  %23 = tail call double @tz_math_exp_f64(double noundef %22) #37
+  %24 = fmul double %23, 5.000000e-01
+  %25 = fmul double %23, %24
+  br label %26
+
+26:                                               ; preds = %18, %21, %10
+  %27 = phi double [ %15, %10 ], [ %20, %18 ], [ %25, %21 ]
+  %28 = tail call noundef double @llvm.copysign.f64(double %27, double %0)
+  br label %29
+
+29:                                               ; preds = %1, %5, %26
+  %30 = phi double [ %28, %26 ], [ %0, %5 ], [ %0, %1 ]
+  ret double %30
+}
+
+; Function Attrs: nounwind
+define internal noundef float @tz_math_sinh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @llvm.fabs.f64(double %2)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %31
+
+6:                                                ; preds = %1
+  %7 = tail call i1 @llvm.is.fpclass.f64(double %2, i32 612)
+  br i1 %7, label %31, label %8
+
+8:                                                ; preds = %6
+  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #37
+  %10 = fcmp olt double %9, 2.200000e+01
+  br i1 %10, label %11, label %17
+
+11:                                               ; preds = %8
+  %12 = tail call double @tz_math_expm1_f64(double noundef %9) #38
+  %13 = fadd double %12, 1.000000e+00
+  %14 = fdiv double %12, %13
+  %15 = fadd double %12, %14
+  %16 = fmul double %15, 5.000000e-01
+  br label %27
+
+17:                                               ; preds = %8
+  %18 = fcmp olt double %9, 0x40862E42FEFA39EF
+  br i1 %18, label %19, label %22
+
+19:                                               ; preds = %17
+  %20 = tail call double @tz_math_exp_f64(double noundef %9) #37
+  %21 = fmul double %20, 5.000000e-01
+  br label %27
+
+22:                                               ; preds = %17
+  %23 = fmul double %9, 5.000000e-01
+  %24 = tail call double @tz_math_exp_f64(double noundef %23) #37
+  %25 = fmul double %24, 5.000000e-01
+  %26 = fmul double %24, %25
+  br label %27
+
+27:                                               ; preds = %22, %19, %11
+  %28 = phi double [ %16, %11 ], [ %21, %19 ], [ %26, %22 ]
+  %29 = tail call noundef double @llvm.copysign.f64(double %28, double %2)
+  %30 = fptrunc double %29 to float
+  br label %31
+
+31:                                               ; preds = %1, %6, %27
+  %32 = phi float [ %30, %27 ], [ %0, %6 ], [ %0, %1 ]
+  ret float %32
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_cosh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ult i64 %3, 9218868437227405313
+  br i1 %4, label %5, label %29
+
+5:                                                ; preds = %1
+  %6 = fcmp une double %2, 0x7FF0000000000000
+  br i1 %6, label %7, label %29
+
+7:                                                ; preds = %5
+  %8 = fcmp oeq double %0, 0.000000e+00
+  br i1 %8, label %29, label %9
+
+9:                                                ; preds = %7
+  %10 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %11 = fcmp olt double %10, 2.200000e+01
+  br i1 %11, label %12, label %19
+
+12:                                               ; preds = %9
+  %13 = tail call double @tz_math_expm1_f64(double noundef %10) #38
+  %14 = fadd double %13, 1.000000e+00
+  %15 = fmul double %13, %13
+  %16 = fmul double %14, 2.000000e+00
+  %17 = fdiv double %15, %16
+  %18 = fadd double %17, 1.000000e+00
+  br label %29
+
+19:                                               ; preds = %9
+  %20 = fcmp olt double %10, 0x40862E42FEFA39EF
+  br i1 %20, label %21, label %24
+
+21:                                               ; preds = %19
+  %22 = tail call double @tz_math_exp_f64(double noundef %10) #37
+  %23 = fmul double %22, 5.000000e-01
+  br label %29
+
+24:                                               ; preds = %19
+  %25 = fmul double %10, 5.000000e-01
+  %26 = tail call double @tz_math_exp_f64(double noundef %25) #37
+  %27 = fmul double %26, 5.000000e-01
+  %28 = fmul double %26, %27
+  br label %29
+
+29:                                               ; preds = %5, %12, %21, %24, %7, %1
+  %30 = phi double [ 1.000000e+00, %7 ], [ %28, %24 ], [ %0, %1 ], [ %18, %12 ], [ %23, %21 ], [ 0x7FF0000000000000, %5 ]
+  ret double %30
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_cosh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @llvm.fabs.f64(double %2)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %30
+
+6:                                                ; preds = %1
+  %7 = fcmp une double %3, 0x7FF0000000000000
+  br i1 %7, label %8, label %30
+
+8:                                                ; preds = %6
+  %9 = fcmp oeq float %0, 0.000000e+00
+  br i1 %9, label %30, label %10
+
+10:                                               ; preds = %8
+  %11 = tail call double @tz_math_fabs_f64(double noundef %2) #37
+  %12 = fcmp olt double %11, 2.200000e+01
+  br i1 %12, label %13, label %20
+
+13:                                               ; preds = %10
+  %14 = tail call double @tz_math_expm1_f64(double noundef %11) #38
+  %15 = fadd double %14, 1.000000e+00
+  %16 = fmul double %14, %14
+  %17 = fmul double %15, 2.000000e+00
+  %18 = fdiv double %16, %17
+  %19 = fadd double %18, 1.000000e+00
+  br label %30
+
+20:                                               ; preds = %10
+  %21 = fcmp olt double %11, 0x40862E42FEFA39EF
+  br i1 %21, label %22, label %25
+
+22:                                               ; preds = %20
+  %23 = tail call double @tz_math_exp_f64(double noundef %11) #37
+  %24 = fmul double %23, 5.000000e-01
+  br label %30
+
+25:                                               ; preds = %20
+  %26 = fmul double %11, 5.000000e-01
+  %27 = tail call double @tz_math_exp_f64(double noundef %26) #37
+  %28 = fmul double %27, 5.000000e-01
+  %29 = fmul double %27, %28
+  br label %30
+
+30:                                               ; preds = %1, %6, %8, %13, %22, %25
+  %31 = phi double [ 1.000000e+00, %8 ], [ %29, %25 ], [ %2, %1 ], [ %19, %13 ], [ %24, %22 ], [ 0x7FF0000000000000, %6 ]
+  %32 = fptrunc double %31 to float
+  ret float %32
+}
+
+; Function Attrs: nounwind
+define internal noundef double @tz_math_tanh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ugt i64 %3, 9218868437227405312
+  %5 = fcmp oeq double %0, 0.000000e+00
+  %6 = or i1 %5, %4
+  br i1 %6, label %26, label %7
+
+7:                                                ; preds = %1
+  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %9 = fcmp ult double %8, 2.200000e+01
+  br i1 %9, label %10, label %23
+
+10:                                               ; preds = %7
+  %11 = fcmp ult double %8, 5.000000e-01
+  br i1 %11, label %17, label %12
+
+12:                                               ; preds = %10
+  %13 = fmul double %8, 2.000000e+00
+  %14 = tail call double @tz_math_expm1_f64(double noundef %13) #38
+  %15 = fadd double %14, 2.000000e+00
+  %16 = fdiv double %14, %15
+  br label %23
+
+17:                                               ; preds = %10
+  %18 = fmul double %8, -2.000000e+00
+  %19 = tail call double @tz_math_expm1_f64(double noundef %18) #38
+  %20 = fneg double %19
+  %21 = fadd double %19, 2.000000e+00
+  %22 = fdiv double %20, %21
+  br label %23
+
+23:                                               ; preds = %7, %12, %17
+  %24 = phi double [ %22, %17 ], [ %16, %12 ], [ 1.000000e+00, %7 ]
+  %25 = tail call noundef double @llvm.copysign.f64(double %24, double %0)
+  br label %26
+
+26:                                               ; preds = %1, %23
+  %27 = phi double [ %25, %23 ], [ %0, %1 ]
+  ret double %27
+}
+
+; Function Attrs: nounwind
+define internal noundef float @tz_math_tanh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @llvm.fabs.f64(double %2)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ugt i64 %4, 9218868437227405312
+  %6 = fcmp oeq float %0, 0.000000e+00
+  %7 = or i1 %6, %5
+  br i1 %7, label %28, label %8
+
+8:                                                ; preds = %1
+  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #37
+  %10 = fcmp ult double %9, 2.200000e+01
+  br i1 %10, label %11, label %24
+
+11:                                               ; preds = %8
+  %12 = fcmp ult double %9, 5.000000e-01
+  br i1 %12, label %18, label %13
+
+13:                                               ; preds = %11
+  %14 = fmul double %9, 2.000000e+00
+  %15 = tail call double @tz_math_expm1_f64(double noundef %14) #38
+  %16 = fadd double %15, 2.000000e+00
+  %17 = fdiv double %15, %16
+  br label %24
+
+18:                                               ; preds = %11
+  %19 = fmul double %9, -2.000000e+00
+  %20 = tail call double @tz_math_expm1_f64(double noundef %19) #38
+  %21 = fneg double %20
+  %22 = fadd double %20, 2.000000e+00
+  %23 = fdiv double %21, %22
+  br label %24
+
+24:                                               ; preds = %18, %13, %8
+  %25 = phi double [ %23, %18 ], [ %17, %13 ], [ 1.000000e+00, %8 ]
+  %26 = tail call noundef double @llvm.copysign.f64(double %25, double %2)
+  %27 = fptrunc double %26 to float
+  br label %28
+
+28:                                               ; preds = %1, %24
+  %29 = phi float [ %27, %24 ], [ %0, %1 ]
+  ret float %29
+}
+
+; Function Attrs: nounwind
+define internal noundef double @tz_math_asinh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ult i64 %3, 9218868437227405313
+  br i1 %4, label %5, label %37
+
+5:                                                ; preds = %1
+  %6 = tail call i1 @llvm.is.fpclass.f64(double %0, i32 612)
+  br i1 %6, label %37, label %7
+
+7:                                                ; preds = %5
+  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %9 = fcmp olt double %8, 0x3E30000000000000
+  br i1 %9, label %34, label %10
+
+10:                                               ; preds = %7
+  %11 = fcmp olt double %8, 2.000000e+00
+  br i1 %11, label %12, label %20
+
+12:                                               ; preds = %10
+  %13 = fmul double %8, %8
+  %14 = fadd double %13, 1.000000e+00
+  %15 = tail call double @tz_math_sqrt_f64(double noundef %14) #37
+  %16 = fadd double %15, 1.000000e+00
+  %17 = fdiv double %13, %16
+  %18 = fadd double %8, %17
+  %19 = tail call double @tz_math_log1p_f64(double noundef %18) #38
+  br label %34
+
+20:                                               ; preds = %10
+  %21 = fcmp olt double %8, 0x41B0000000000000
+  br i1 %21, label %22, label %31
+
+22:                                               ; preds = %20
+  %23 = fmul double %8, 2.000000e+00
+  %24 = fmul double %8, %8
+  %25 = fadd double %24, 1.000000e+00
+  %26 = tail call double @tz_math_sqrt_f64(double noundef %25) #37
+  %27 = fadd double %8, %26
+  %28 = fdiv double 1.000000e+00, %27
+  %29 = fadd double %23, %28
+  %30 = tail call double @tz_math_log_f64(double noundef %29) #37
+  br label %34
+
+31:                                               ; preds = %20
+  %32 = tail call double @tz_math_log_f64(double noundef %8) #37
+  %33 = fadd double %32, 0x3FE62E42FEFA39EF
+  br label %34
+
+34:                                               ; preds = %7, %12, %31, %22
+  %35 = phi double [ %33, %31 ], [ %19, %12 ], [ %30, %22 ], [ %8, %7 ]
+  %36 = tail call noundef double @llvm.copysign.f64(double %35, double %0)
+  br label %37
+
+37:                                               ; preds = %1, %5, %34
+  %38 = phi double [ %36, %34 ], [ %0, %5 ], [ %0, %1 ]
+  ret double %38
+}
+
+; Function Attrs: nounwind
+define internal noundef float @tz_math_asinh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @tz_math_asinh_f64(double noundef %2) #38
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_acosh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ult i64 %3, 9218868437227405313
+  br i1 %4, label %5, label %38
+
+5:                                                ; preds = %1
+  %6 = fcmp olt double %0, 1.000000e+00
+  br i1 %6, label %7, label %10
+
+7:                                                ; preds = %5
+  %8 = fsub double %0, %0
+  %9 = fdiv double %8, %8
+  br label %38
+
+10:                                               ; preds = %5
+  %11 = fcmp oeq double %0, 1.000000e+00
+  br i1 %11, label %38, label %12
+
+12:                                               ; preds = %10
+  %13 = fcmp une double %2, 0x7FF0000000000000
+  br i1 %13, label %14, label %38
+
+14:                                               ; preds = %12
+  %15 = fcmp olt double %0, 2.000000e+00
+  br i1 %15, label %16, label %24
+
+16:                                               ; preds = %14
+  %17 = fadd double %0, -1.000000e+00
+  %18 = fmul double %17, 2.000000e+00
+  %19 = fmul double %17, %17
+  %20 = fadd double %18, %19
+  %21 = tail call double @tz_math_sqrt_f64(double noundef %20) #37
+  %22 = fadd double %17, %21
+  %23 = tail call double @tz_math_log1p_f64(double noundef %22) #38
+  br label %38
+
+24:                                               ; preds = %14
+  %25 = fcmp olt double %0, 0x41B0000000000000
+  br i1 %25, label %26, label %35
+
+26:                                               ; preds = %24
+  %27 = fmul double %0, 2.000000e+00
+  %28 = fmul double %0, %0
+  %29 = fadd double %28, -1.000000e+00
+  %30 = tail call double @tz_math_sqrt_f64(double noundef %29) #37
+  %31 = fadd double %0, %30
+  %32 = fdiv double 1.000000e+00, %31
+  %33 = fsub double %27, %32
+  %34 = tail call double @tz_math_log_f64(double noundef %33) #37
+  br label %38
+
+35:                                               ; preds = %24
+  %36 = tail call double @tz_math_log_f64(double noundef %0) #37
+  %37 = fadd double %36, 0x3FE62E42FEFA39EF
+  br label %38
+
+38:                                               ; preds = %12, %10, %1, %35, %26, %16, %7
+  %39 = phi double [ %37, %35 ], [ %9, %7 ], [ %0, %1 ], [ 0.000000e+00, %10 ], [ %23, %16 ], [ %34, %26 ], [ %0, %12 ]
+  ret double %39
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_acosh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @tz_math_acosh_f64(double noundef %2) #38
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: nounwind
+define internal noundef double @tz_math_atanh_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ugt i64 %3, 9218868437227405312
+  %5 = fcmp oeq double %0, 0.000000e+00
+  %6 = or i1 %5, %4
+  br i1 %6, label %33, label %7
+
+7:                                                ; preds = %1
+  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %9 = fcmp ogt double %8, 1.000000e+00
+  br i1 %9, label %10, label %13
+
+10:                                               ; preds = %7
+  %11 = fsub double %0, %0
+  %12 = fdiv double %11, %11
+  br label %33
+
+13:                                               ; preds = %7
+  %14 = fcmp oeq double %8, 1.000000e+00
+  br i1 %14, label %15, label %17
+
+15:                                               ; preds = %13
+  %16 = tail call noundef double @llvm.copysign.f64(double 0x7FF0000000000000, double %0)
+  br label %33
+
+17:                                               ; preds = %13
+  %18 = fcmp olt double %8, 5.000000e-01
+  %19 = fmul double %8, 2.000000e+00
+  br i1 %18, label %20, label %25
+
+20:                                               ; preds = %17
+  %21 = fmul double %8, %19
+  %22 = fsub double 1.000000e+00, %8
+  %23 = fdiv double %21, %22
+  %24 = fadd double %19, %23
+  br label %28
+
+25:                                               ; preds = %17
+  %26 = fsub double 1.000000e+00, %8
+  %27 = fdiv double %19, %26
+  br label %28
+
+28:                                               ; preds = %25, %20
+  %29 = phi double [ %27, %25 ], [ %24, %20 ]
+  %30 = tail call double @tz_math_log1p_f64(double noundef %29) #38
+  %31 = fmul double %30, 5.000000e-01
+  %32 = tail call noundef double @llvm.copysign.f64(double %31, double %0)
+  br label %33
+
+33:                                               ; preds = %10, %15, %28, %1
+  %34 = phi double [ %0, %1 ], [ %12, %10 ], [ %16, %15 ], [ %32, %28 ]
+  ret double %34
+}
+
+; Function Attrs: nounwind
+define internal noundef float @tz_math_atanh_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @llvm.fabs.f64(double %2)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ugt i64 %4, 9218868437227405312
+  %6 = fcmp oeq float %0, 0.000000e+00
+  %7 = or i1 %6, %5
+  br i1 %7, label %34, label %8
+
+8:                                                ; preds = %1
+  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #37
+  %10 = fcmp ogt double %9, 1.000000e+00
+  br i1 %10, label %11, label %14
+
+11:                                               ; preds = %8
+  %12 = fsub double %2, %2
+  %13 = fdiv double %12, %12
+  br label %34
+
+14:                                               ; preds = %8
+  %15 = fcmp oeq double %9, 1.000000e+00
+  br i1 %15, label %16, label %18
+
+16:                                               ; preds = %14
+  %17 = tail call noundef double @llvm.copysign.f64(double 0x7FF0000000000000, double %2)
+  br label %34
+
+18:                                               ; preds = %14
+  %19 = fcmp olt double %9, 5.000000e-01
+  %20 = fmul double %9, 2.000000e+00
+  br i1 %19, label %21, label %26
+
+21:                                               ; preds = %18
+  %22 = fmul double %9, %20
+  %23 = fsub double 1.000000e+00, %9
+  %24 = fdiv double %22, %23
+  %25 = fadd double %20, %24
+  br label %29
+
+26:                                               ; preds = %18
+  %27 = fsub double 1.000000e+00, %9
+  %28 = fdiv double %20, %27
+  br label %29
+
+29:                                               ; preds = %26, %21
+  %30 = phi double [ %28, %26 ], [ %25, %21 ]
+  %31 = tail call double @tz_math_log1p_f64(double noundef %30) #38
+  %32 = fmul double %31, 5.000000e-01
+  %33 = tail call noundef double @llvm.copysign.f64(double %32, double %2)
+  br label %34
+
+34:                                               ; preds = %1, %11, %16, %29
+  %35 = phi double [ %2, %1 ], [ %13, %11 ], [ %17, %16 ], [ %33, %29 ]
+  %36 = fptrunc double %35 to float
+  ret float %36
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_logaddexp_f64(double noundef %0, double noundef %1) local_unnamed_addr #31 {
+  %3 = tail call double @llvm.fabs.f64(double %0)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %10
+
+6:                                                ; preds = %2
+  %7 = tail call double @llvm.fabs.f64(double %1)
+  %8 = bitcast double %7 to i64
+  %9 = icmp samesign ult i64 %8, 9218868437227405313
+  br i1 %9, label %12, label %10
+
+10:                                               ; preds = %6, %2
+  %11 = fadd double %0, %1
+  br label %29
+
+12:                                               ; preds = %6
+  %13 = fcmp oeq double %0, %1
+  br i1 %13, label %14, label %18
+
+14:                                               ; preds = %12
+  %15 = fcmp une double %3, 0x7FF0000000000000
+  br i1 %15, label %16, label %29
+
+16:                                               ; preds = %14
+  %17 = fadd double %0, 0x3FE62E42FEFA39EF
+  br label %29
+
+18:                                               ; preds = %12
+  %19 = fcmp ogt double %0, %1
+  %20 = select i1 %19, double %0, double %1
+  %21 = tail call double @llvm.fabs.f64(double %20)
+  %22 = fcmp une double %21, 0x7FF0000000000000
+  br i1 %22, label %23, label %29
+
+23:                                               ; preds = %18
+  %24 = select i1 %19, double %1, double %0
+  %25 = fsub double %24, %20
+  %26 = tail call double @tz_math_exp_f64(double noundef %25) #37
+  %27 = tail call double @tz_math_log1p_f64(double noundef %26) #38
+  %28 = fadd double %20, %27
+  br label %29
+
+29:                                               ; preds = %23, %18, %14, %16, %10
+  %30 = phi double [ %11, %10 ], [ %0, %14 ], [ %17, %16 ], [ %28, %23 ], [ %20, %18 ]
+  ret double %30
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_logaddexp_f32(float noundef %0, float noundef %1) local_unnamed_addr #31 {
+  %3 = fpext float %0 to double
+  %4 = fpext float %1 to double
+  %5 = tail call double @llvm.fabs.f64(double %3)
+  %6 = bitcast double %5 to i64
+  %7 = icmp samesign ult i64 %6, 9218868437227405313
+  br i1 %7, label %8, label %12
+
+8:                                                ; preds = %2
+  %9 = tail call double @llvm.fabs.f64(double %4)
+  %10 = bitcast double %9 to i64
+  %11 = icmp samesign ult i64 %10, 9218868437227405313
+  br i1 %11, label %14, label %12
+
+12:                                               ; preds = %8, %2
+  %13 = fadd double %3, %4
+  br label %31
+
+14:                                               ; preds = %8
+  %15 = fcmp oeq float %0, %1
+  br i1 %15, label %16, label %20
+
+16:                                               ; preds = %14
+  %17 = fcmp une double %5, 0x7FF0000000000000
+  br i1 %17, label %18, label %31
+
+18:                                               ; preds = %16
+  %19 = fadd double %3, 0x3FE62E42FEFA39EF
+  br label %31
+
+20:                                               ; preds = %14
+  %21 = fcmp ogt float %0, %1
+  %22 = select i1 %21, double %3, double %4
+  %23 = tail call double @llvm.fabs.f64(double %22)
+  %24 = fcmp une double %23, 0x7FF0000000000000
+  br i1 %24, label %25, label %31
+
+25:                                               ; preds = %20
+  %26 = select i1 %21, double %4, double %3
+  %27 = fsub double %26, %22
+  %28 = tail call double @tz_math_exp_f64(double noundef %27) #37
+  %29 = tail call double @tz_math_log1p_f64(double noundef %28) #38
+  %30 = fadd double %22, %29
+  br label %31
+
+31:                                               ; preds = %12, %16, %18, %20, %25
+  %32 = phi double [ %13, %12 ], [ %3, %16 ], [ %19, %18 ], [ %30, %25 ], [ %22, %20 ]
+  %33 = fptrunc double %32 to float
+  ret float %33
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_logaddexp2_f64(double noundef %0, double noundef %1) local_unnamed_addr #31 {
+  %3 = tail call double @llvm.fabs.f64(double %0)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %10
+
+6:                                                ; preds = %2
+  %7 = tail call double @llvm.fabs.f64(double %1)
+  %8 = bitcast double %7 to i64
+  %9 = icmp samesign ult i64 %8, 9218868437227405313
+  br i1 %9, label %12, label %10
+
+10:                                               ; preds = %6, %2
+  %11 = fadd double %0, %1
+  br label %30
+
+12:                                               ; preds = %6
+  %13 = fcmp oeq double %0, %1
+  br i1 %13, label %14, label %18
+
+14:                                               ; preds = %12
+  %15 = fcmp une double %3, 0x7FF0000000000000
+  br i1 %15, label %16, label %30
+
+16:                                               ; preds = %14
+  %17 = fadd double %0, 1.000000e+00
+  br label %30
+
+18:                                               ; preds = %12
+  %19 = fcmp ogt double %0, %1
+  %20 = select i1 %19, double %0, double %1
+  %21 = tail call double @llvm.fabs.f64(double %20)
+  %22 = fcmp une double %21, 0x7FF0000000000000
+  br i1 %22, label %23, label %30
+
+23:                                               ; preds = %18
+  %24 = select i1 %19, double %1, double %0
+  %25 = fsub double %24, %20
+  %26 = tail call double @tz_math_exp2_f64(double noundef %25) #37
+  %27 = tail call double @tz_math_log1p_f64(double noundef %26) #38
+  %28 = fmul double %27, 0x3FF71547652B82FE
+  %29 = fadd double %20, %28
+  br label %30
+
+30:                                               ; preds = %23, %18, %14, %16, %10
+  %31 = phi double [ %11, %10 ], [ %0, %14 ], [ %17, %16 ], [ %29, %23 ], [ %20, %18 ]
+  ret double %31
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_logaddexp2_f32(float noundef %0, float noundef %1) local_unnamed_addr #31 {
+  %3 = fpext float %0 to double
+  %4 = fpext float %1 to double
+  %5 = tail call double @llvm.fabs.f64(double %3)
+  %6 = bitcast double %5 to i64
+  %7 = icmp samesign ult i64 %6, 9218868437227405313
+  br i1 %7, label %8, label %12
+
+8:                                                ; preds = %2
+  %9 = tail call double @llvm.fabs.f64(double %4)
+  %10 = bitcast double %9 to i64
+  %11 = icmp samesign ult i64 %10, 9218868437227405313
+  br i1 %11, label %14, label %12
+
+12:                                               ; preds = %8, %2
+  %13 = fadd double %3, %4
+  br label %32
+
+14:                                               ; preds = %8
+  %15 = fcmp oeq float %0, %1
+  br i1 %15, label %16, label %20
+
+16:                                               ; preds = %14
+  %17 = fcmp une double %5, 0x7FF0000000000000
+  br i1 %17, label %18, label %32
+
+18:                                               ; preds = %16
+  %19 = fadd double %3, 1.000000e+00
+  br label %32
+
+20:                                               ; preds = %14
+  %21 = fcmp ogt float %0, %1
+  %22 = select i1 %21, double %3, double %4
+  %23 = tail call double @llvm.fabs.f64(double %22)
+  %24 = fcmp une double %23, 0x7FF0000000000000
+  br i1 %24, label %25, label %32
+
+25:                                               ; preds = %20
+  %26 = select i1 %21, double %4, double %3
+  %27 = fsub double %26, %22
+  %28 = tail call double @tz_math_exp2_f64(double noundef %27) #37
+  %29 = tail call double @tz_math_log1p_f64(double noundef %28) #38
+  %30 = fmul double %29, 0x3FF71547652B82FE
+  %31 = fadd double %22, %30
+  br label %32
+
+32:                                               ; preds = %12, %16, %18, %20, %25
+  %33 = phi double [ %13, %12 ], [ %3, %16 ], [ %19, %18 ], [ %31, %25 ], [ %22, %20 ]
+  %34 = fptrunc double %33 to float
+  ret float %34
+}
+
+; Function Attrs: nounwind
+define internal double @tz_math_sinc_f64(double noundef %0) local_unnamed_addr #31 {
+  %2 = tail call double @llvm.fabs.f64(double %0)
+  %3 = bitcast double %2 to i64
+  %4 = icmp samesign ult i64 %3, 9218868437227405313
+  br i1 %4, label %5, label %37
+
+5:                                                ; preds = %1
+  %6 = fcmp oeq double %0, 0.000000e+00
+  br i1 %6, label %37, label %7
+
+7:                                                ; preds = %5
+  %8 = fcmp une double %2, 0x7FF0000000000000
+  br i1 %8, label %9, label %37
+
+9:                                                ; preds = %7
+  %10 = tail call double @tz_math_fabs_f64(double noundef %0) #37
+  %11 = fcmp ult double %10, 0x4340000000000000
+  br i1 %11, label %12, label %37
+
+12:                                               ; preds = %9
+  %13 = tail call double @tz_math_fmod_f64(double noundef %10, double noundef 2.000000e+00) #38
+  %14 = fcmp oeq double %13, 0.000000e+00
+  %15 = fcmp oeq double %13, 1.000000e+00
+  %16 = or i1 %14, %15
+  br i1 %16, label %37, label %17
+
+17:                                               ; preds = %12
+  %18 = fcmp olt double %13, 5.000000e-01
+  br i1 %18, label %19, label %22
+
+19:                                               ; preds = %17
+  %20 = fmul double %13, 0x400921FB54442D18
+  %21 = tail call double @tz_math_sin_f64(double noundef %20) #37
+  br label %33
+
+22:                                               ; preds = %17
+  %23 = fcmp olt double %13, 1.500000e+00
+  br i1 %23, label %24, label %28
+
+24:                                               ; preds = %22
+  %25 = fsub double 1.000000e+00, %13
+  %26 = fmul double %25, 0x400921FB54442D18
+  %27 = tail call double @tz_math_sin_f64(double noundef %26) #37
+  br label %33
+
+28:                                               ; preds = %22
+  %29 = fsub double 2.000000e+00, %13
+  %30 = fmul double %29, 0x400921FB54442D18
+  %31 = tail call double @tz_math_sin_f64(double noundef %30) #37
+  %32 = fneg double %31
+  br label %33
+
+33:                                               ; preds = %19, %28, %24
+  %34 = phi double [ %21, %19 ], [ %27, %24 ], [ %32, %28 ]
+  %35 = fmul double %10, 0x400921FB54442D18
+  %36 = fdiv double %34, %35
+  br label %37
+
+37:                                               ; preds = %9, %12, %33, %7, %5, %1
+  %38 = phi double [ 0.000000e+00, %7 ], [ %0, %1 ], [ 1.000000e+00, %5 ], [ 0.000000e+00, %9 ], [ %36, %33 ], [ 0.000000e+00, %12 ]
+  ret double %38
+}
+
+; Function Attrs: nounwind
+define internal float @tz_math_sinc_f32(float noundef %0) local_unnamed_addr #31 {
+  %2 = fpext float %0 to double
+  %3 = tail call double @tz_math_sinc_f64(double noundef %2) #38
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal noundef double @tz_math_degrees_f64(double noundef %0) local_unnamed_addr #29 {
+  %2 = fmul double %0, 0x404CA5DC1A63C1F8
+  ret double %2
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal noundef float @tz_math_degrees_f32(float noundef %0) local_unnamed_addr #29 {
+  %2 = fpext float %0 to double
+  %3 = fmul double %2, 0x404CA5DC1A63C1F8
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal noundef double @tz_math_radians_f64(double noundef %0) local_unnamed_addr #29 {
+  %2 = fmul double %0, 0x3F91DF46A2529D39
+  ret double %2
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal noundef float @tz_math_radians_f32(float noundef %0) local_unnamed_addr #29 {
+  %2 = fpext float %0 to double
+  %3 = fmul double %2, 0x3F91DF46A2529D39
+  %4 = fptrunc double %3 to float
+  ret float %4
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal double @tz_math_frexp_mant_f64(double noundef %0) local_unnamed_addr #29 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 52
+  %4 = trunc i64 %3 to i32
+  %5 = and i32 %4, 2047
+  switch i32 %5, label %11 [
+    i32 0, label %6
+    i32 2047, label %16
+  ]
+
+6:                                                ; preds = %1
+  %7 = fcmp oeq double %0, 0.000000e+00
+  br i1 %7, label %16, label %8
+
+8:                                                ; preds = %6
+  %9 = fmul double %0, 0x43F0000000000000
+  %10 = bitcast double %9 to i64
+  br label %11
+
+11:                                               ; preds = %1, %8
+  %12 = phi i64 [ %10, %8 ], [ %2, %1 ]
+  %13 = and i64 %12, -9218868437227405313
+  %14 = or i64 %13, 4602678819172646912
+  %15 = bitcast i64 %14 to double
+  br label %16
+
+16:                                               ; preds = %1, %6, %11
+  %17 = phi double [ %0, %6 ], [ %15, %11 ], [ %0, %1 ]
+  ret double %17
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal i32 @tz_math_frexp_exp_f64(double noundef %0) local_unnamed_addr #29 {
+  %2 = bitcast double %0 to i64
+  %3 = lshr i64 %2, 52
+  %4 = trunc i64 %3 to i32
+  %5 = and i32 %4, 2047
+  switch i32 %5, label %15 [
+    i32 0, label %6
+    i32 2047, label %17
+  ]
+
+6:                                                ; preds = %1
+  %7 = fcmp oeq double %0, 0.000000e+00
+  br i1 %7, label %17, label %8
+
+8:                                                ; preds = %6
+  %9 = fmul double %0, 0x43F0000000000000
+  %10 = bitcast double %9 to i64
+  %11 = lshr i64 %10, 52
+  %12 = trunc i64 %11 to i32
+  %13 = and i32 %12, 2047
+  %14 = add nsw i32 %13, -1086
+  br label %17
+
+15:                                               ; preds = %1
+  %16 = add nsw i32 %5, -1022
+  br label %17
+
+17:                                               ; preds = %1, %6, %15, %8
+  %18 = phi i32 [ %16, %15 ], [ %14, %8 ], [ 0, %6 ], [ 0, %1 ]
+  ret i32 %18
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal float @tz_math_frexp_mant_f32(float noundef %0) local_unnamed_addr #29 {
+  %2 = bitcast float %0 to i32
+  %3 = lshr i32 %2, 23
+  %4 = trunc i32 %3 to i8
+  switch i8 %4, label %10 [
+    i8 0, label %5
+    i8 -1, label %15
+  ]
+
+5:                                                ; preds = %1
+  %6 = fcmp oeq float %0, 0.000000e+00
+  br i1 %6, label %15, label %7
+
+7:                                                ; preds = %5
+  %8 = fmul float %0, 0x41F0000000000000
+  %9 = bitcast float %8 to i32
+  br label %10
+
+10:                                               ; preds = %1, %7
+  %11 = phi i32 [ %9, %7 ], [ %2, %1 ]
+  %12 = and i32 %11, -2139095041
+  %13 = or i32 %12, 1056964608
+  %14 = bitcast i32 %13 to float
+  br label %15
+
+15:                                               ; preds = %1, %5, %10
+  %16 = phi float [ %0, %5 ], [ %14, %10 ], [ %0, %1 ]
+  ret float %16
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal i32 @tz_math_frexp_exp_f32(float noundef %0) local_unnamed_addr #29 {
+  %2 = bitcast float %0 to i32
+  %3 = lshr i32 %2, 23
+  %4 = trunc i32 %3 to i8
+  switch i8 %4, label %13 [
+    i8 0, label %5
+    i8 -1, label %16
+  ]
+
+5:                                                ; preds = %1
+  %6 = fcmp oeq float %0, 0.000000e+00
+  br i1 %6, label %16, label %7
+
+7:                                                ; preds = %5
+  %8 = fmul float %0, 0x41F0000000000000
+  %9 = bitcast float %8 to i32
+  %10 = lshr i32 %9, 23
+  %11 = and i32 %10, 255
+  %12 = add nsw i32 %11, -158
+  br label %16
+
+13:                                               ; preds = %1
+  %14 = and i32 %3, 255
+  %15 = add nsw i32 %14, -126
+  br label %16
+
+16:                                               ; preds = %1, %5, %13, %7
+  %17 = phi i32 [ %15, %13 ], [ %12, %7 ], [ 0, %5 ], [ 0, %1 ]
+  ret i32 %17
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal double @tz_math_nextafter_f64(double noundef %0, double noundef %1) local_unnamed_addr #29 {
+  %3 = tail call double @llvm.fabs.f64(double %0)
+  %4 = bitcast double %3 to i64
+  %5 = icmp samesign ult i64 %4, 9218868437227405313
+  br i1 %5, label %6, label %10
+
+6:                                                ; preds = %2
+  %7 = tail call double @llvm.fabs.f64(double %1)
+  %8 = bitcast double %7 to i64
+  %9 = icmp samesign ult i64 %8, 9218868437227405313
+  br i1 %9, label %12, label %10
+
+10:                                               ; preds = %6, %2
+  %11 = fadd double %0, %1
+  br label %32
+
+12:                                               ; preds = %6
+  %13 = fcmp oeq double %0, %1
+  br i1 %13, label %32, label %14
+
+14:                                               ; preds = %12
+  %15 = tail call double @llvm.fabs.f64(double %0)
+  %16 = bitcast double %15 to i64
+  %17 = icmp eq i64 %16, 0
+  br i1 %17, label %18, label %20
+
+18:                                               ; preds = %14
+  %19 = tail call double @llvm.copysign.f64(double 4.940660e-324, double %1)
+  br label %32
+
+20:                                               ; preds = %14
+  %21 = bitcast double %0 to i64
+  %22 = bitcast double %1 to i64
+  %23 = xor i64 %22, %21
+  %24 = icmp slt i64 %23, 0
+  %25 = tail call double @llvm.fabs.f64(double %1)
+  %26 = bitcast double %25 to i64
+  %27 = icmp samesign ugt i64 %16, %26
+  %28 = select i1 %24, i1 true, i1 %27
+  %29 = select i1 %28, i64 -1, i64 1
+  %30 = add i64 %29, %21
+  %31 = bitcast i64 %30 to double
+  br label %32
+
+32:                                               ; preds = %18, %20, %12, %10
+  %33 = phi double [ %11, %10 ], [ %1, %12 ], [ %19, %18 ], [ %31, %20 ]
+  ret double %33
+}
+
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define internal float @tz_math_nextafter_f32(float noundef %0, float noundef %1) local_unnamed_addr #29 {
+  %3 = bitcast float %0 to i32
+  %4 = bitcast float %1 to i32
+  %5 = tail call float @llvm.fabs.f32(float %0)
+  %6 = bitcast float %5 to i32
+  %7 = tail call float @llvm.fabs.f32(float %1)
+  %8 = bitcast float %7 to i32
+  %9 = icmp samesign ugt i32 %6, 2139095040
+  %10 = icmp samesign ugt i32 %8, 2139095040
+  %11 = select i1 %9, i1 true, i1 %10
+  br i1 %11, label %12, label %14
+
+12:                                               ; preds = %2
+  %13 = fadd float %0, %1
+  br label %28
+
+14:                                               ; preds = %2
+  %15 = fcmp oeq float %0, %1
+  br i1 %15, label %28, label %16
+
+16:                                               ; preds = %14
+  %17 = icmp eq i32 %6, 0
+  br i1 %17, label %18, label %20
+
+18:                                               ; preds = %16
+  %19 = tail call float @llvm.copysign.f32(float 0x36A0000000000000, float %1)
+  br label %28
+
+20:                                               ; preds = %16
+  %21 = xor i32 %4, %3
+  %22 = icmp slt i32 %21, 0
+  %23 = icmp samesign ugt i32 %6, %8
+  %24 = select i1 %22, i1 true, i1 %23
+  %25 = select i1 %24, i32 -1, i32 1
+  %26 = add i32 %25, %3
+  %27 = bitcast i32 %26 to float
+  br label %28
+
+28:                                               ; preds = %14, %20, %18, %12
+  %29 = phi float [ %13, %12 ], [ %27, %20 ], [ %19, %18 ], [ %1, %14 ]
+  ret float %29
+}
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.copysign.f32(float, float) #30
+
 ; Function Attrs: nounwind
 define internal double @tz_math_sin_f64(double noundef %0) local_unnamed_addr #31 {
   %2 = alloca double, align 8
   %3 = alloca [2 x double], align 16
-  call void @llvm.lifetime.start.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast double %0 to i64
   %5 = lshr i64 %4, 32
   %6 = trunc i64 %5 to i32
@@ -437,9 +2917,9 @@ define internal double @tz_math_sin_f64(double noundef %0) local_unnamed_addr #3
   %13 = fmul double %0, 0x3870000000000000
   %14 = fadd double %0, 0x4770000000000000
   %15 = select i1 %12, double %13, double %14
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %2)
-  store volatile double %15, ptr %2, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile double %15, ptr %2, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %39
 
 16:                                               ; preds = %9
@@ -457,9 +2937,9 @@ define internal double @tz_math_sin_f64(double noundef %0) local_unnamed_addr #3
 22:                                               ; preds = %18
   %23 = call i32 @tz_math_rem_pio2(double noundef %0, ptr noundef nonnull %3) #37
   %24 = and i32 %23, 3
-  %25 = load double, ptr %3, align 16, !tbaa !534
+  %25 = load double, ptr %3, align 16, !tbaa !554
   %26 = getelementptr inbounds i8, ptr %3, i64 8
-  %27 = load double, ptr %26, align 8, !tbaa !534
+  %27 = load double, ptr %26, align 8, !tbaa !554
   switch i32 %24, label %35 [
     i32 0, label %28
     i32 1, label %30
@@ -490,21 +2970,21 @@ define internal double @tz_math_sin_f64(double noundef %0) local_unnamed_addr #3
 
 39:                                               ; preds = %36, %32, %30, %28, %20, %16, %11
   %40 = phi double [ %0, %11 ], [ %17, %16 ], [ %21, %20 ], [ %29, %28 ], [ %31, %30 ], [ %34, %32 ], [ %38, %36 ]
-  call void @llvm.lifetime.end.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret double %40
 }
 
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
-declare void @llvm.lifetime.start.p0(i64 immarg, ptr) #32
+declare void @llvm.lifetime.start.p0(i64 immarg, ptr) #33
 
 ; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: readwrite)
-declare void @llvm.lifetime.end.p0(i64 immarg, ptr) #32
+declare void @llvm.lifetime.end.p0(i64 immarg, ptr) #33
 
 ; Function Attrs: nounwind
 define internal float @tz_math_sin_f32(float noundef %0) local_unnamed_addr #31 {
   %2 = alloca float, align 4
   %3 = alloca double, align 8
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast float %0 to i32
   %5 = tail call float @llvm.fabs.f32(float %0)
   %6 = bitcast float %5 to i32
@@ -520,9 +3000,9 @@ define internal float @tz_math_sin_f32(float noundef %0) local_unnamed_addr #31 
   %12 = fmul float %0, 0x3870000000000000
   %13 = fadd float %0, 0x4770000000000000
   %14 = select i1 %11, float %12, float %13
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %14, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %14, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %76
 
 15:                                               ; preds = %8
@@ -604,7 +3084,7 @@ define internal float @tz_math_sin_f32(float noundef %0) local_unnamed_addr #31 
 61:                                               ; preds = %57
   %62 = call i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef nonnull %3) #37
   %63 = and i32 %62, 3
-  %64 = load double, ptr %3, align 8, !tbaa !534
+  %64 = load double, ptr %3, align 8, !tbaa !554
   switch i32 %63, label %72 [
     i32 0, label %65
     i32 1, label %67
@@ -635,7 +3115,7 @@ define internal float @tz_math_sin_f32(float noundef %0) local_unnamed_addr #31 
 
 76:                                               ; preds = %73, %69, %67, %65, %59, %51, %47, %44, %32, %29, %25, %15, %10
   %77 = phi float [ %0, %10 ], [ %17, %15 ], [ %28, %25 ], [ %31, %29 ], [ %36, %32 ], [ %46, %44 ], [ %50, %47 ], [ %56, %51 ], [ %60, %59 ], [ %66, %65 ], [ %68, %67 ], [ %71, %69 ], [ %75, %73 ]
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret float %77
 }
 
@@ -643,7 +3123,7 @@ define internal float @tz_math_sin_f32(float noundef %0) local_unnamed_addr #31 
 define internal double @tz_math_cos_f64(double noundef %0) local_unnamed_addr #31 {
   %2 = alloca double, align 8
   %3 = alloca [2 x double], align 16
-  call void @llvm.lifetime.start.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast double %0 to i64
   %5 = lshr i64 %4, 32
   %6 = trunc i64 %5 to i32
@@ -657,9 +3137,9 @@ define internal double @tz_math_cos_f64(double noundef %0) local_unnamed_addr #3
 
 11:                                               ; preds = %9
   %12 = fadd double %0, 0x4770000000000000
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %2)
-  store volatile double %12, ptr %2, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile double %12, ptr %2, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %36
 
 13:                                               ; preds = %9
@@ -677,9 +3157,9 @@ define internal double @tz_math_cos_f64(double noundef %0) local_unnamed_addr #3
 19:                                               ; preds = %15
   %20 = call i32 @tz_math_rem_pio2(double noundef %0, ptr noundef nonnull %3) #37
   %21 = and i32 %20, 3
-  %22 = load double, ptr %3, align 16, !tbaa !534
+  %22 = load double, ptr %3, align 16, !tbaa !554
   %23 = getelementptr inbounds i8, ptr %3, i64 8
-  %24 = load double, ptr %23, align 8, !tbaa !534
+  %24 = load double, ptr %23, align 8, !tbaa !554
   switch i32 %21, label %33 [
     i32 0, label %25
     i32 1, label %27
@@ -710,7 +3190,7 @@ define internal double @tz_math_cos_f64(double noundef %0) local_unnamed_addr #3
 
 36:                                               ; preds = %34, %30, %27, %25, %17, %13, %11
   %37 = phi double [ 1.000000e+00, %11 ], [ %14, %13 ], [ %18, %17 ], [ %26, %25 ], [ %29, %27 ], [ %32, %30 ], [ %35, %34 ]
-  call void @llvm.lifetime.end.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret double %37
 }
 
@@ -718,7 +3198,7 @@ define internal double @tz_math_cos_f64(double noundef %0) local_unnamed_addr #3
 define internal float @tz_math_cos_f32(float noundef %0) local_unnamed_addr #31 {
   %2 = alloca float, align 4
   %3 = alloca double, align 8
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast float %0 to i32
   %5 = tail call float @llvm.fabs.f32(float %0)
   %6 = bitcast float %5 to i32
@@ -731,9 +3211,9 @@ define internal float @tz_math_cos_f32(float noundef %0) local_unnamed_addr #31 
 
 10:                                               ; preds = %8
   %11 = fadd float %0, 0x4770000000000000
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %11, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %11, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %75
 
 12:                                               ; preds = %8
@@ -817,7 +3297,7 @@ define internal float @tz_math_cos_f32(float noundef %0) local_unnamed_addr #31 
 60:                                               ; preds = %56
   %61 = call i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef nonnull %3) #37
   %62 = and i32 %61, 3
-  %63 = load double, ptr %3, align 8, !tbaa !534
+  %63 = load double, ptr %3, align 8, !tbaa !554
   switch i32 %62, label %72 [
     i32 0, label %64
     i32 1, label %66
@@ -848,7 +3328,7 @@ define internal float @tz_math_cos_f32(float noundef %0) local_unnamed_addr #31 
 
 75:                                               ; preds = %73, %69, %66, %64, %58, %52, %47, %39, %32, %29, %19, %12, %10
   %76 = phi float [ 1.000000e+00, %10 ], [ %14, %12 ], [ %25, %19 ], [ %31, %29 ], [ %34, %32 ], [ %44, %39 ], [ %51, %47 ], [ %55, %52 ], [ %59, %58 ], [ %65, %64 ], [ %68, %66 ], [ %71, %69 ], [ %74, %73 ]
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret float %76
 }
 
@@ -856,7 +3336,7 @@ define internal float @tz_math_cos_f32(float noundef %0) local_unnamed_addr #31 
 define internal double @tz_math_tan_f64(double noundef %0) local_unnamed_addr #31 {
   %2 = alloca double, align 8
   %3 = alloca [2 x double], align 16
-  call void @llvm.lifetime.start.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast double %0 to i64
   %5 = lshr i64 %4, 32
   %6 = trunc i64 %5 to i32
@@ -873,9 +3353,9 @@ define internal double @tz_math_tan_f64(double noundef %0) local_unnamed_addr #3
   %13 = fmul double %0, 0x3870000000000000
   %14 = fadd double %0, 0x4770000000000000
   %15 = select i1 %12, double %13, double %14
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %2)
-  store volatile double %15, ptr %2, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile double %15, ptr %2, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %29
 
 16:                                               ; preds = %9
@@ -892,16 +3372,16 @@ define internal double @tz_math_tan_f64(double noundef %0) local_unnamed_addr #3
 
 22:                                               ; preds = %18
   %23 = call i32 @tz_math_rem_pio2(double noundef %0, ptr noundef nonnull %3) #37
-  %24 = load double, ptr %3, align 16, !tbaa !534
+  %24 = load double, ptr %3, align 16, !tbaa !554
   %25 = getelementptr inbounds i8, ptr %3, i64 8
-  %26 = load double, ptr %25, align 8, !tbaa !534
+  %26 = load double, ptr %25, align 8, !tbaa !554
   %27 = and i32 %23, 1
   %28 = call double @tz_math_tan(double noundef %24, double noundef %26, i32 noundef %27) #37
   br label %29
 
 29:                                               ; preds = %22, %20, %16, %11
   %30 = phi double [ %0, %11 ], [ %17, %16 ], [ %21, %20 ], [ %28, %22 ]
-  call void @llvm.lifetime.end.p0(i64 16, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret double %30
 }
 
@@ -909,7 +3389,7 @@ define internal double @tz_math_tan_f64(double noundef %0) local_unnamed_addr #3
 define internal float @tz_math_tan_f32(float noundef %0) local_unnamed_addr #31 {
   %2 = alloca float, align 4
   %3 = alloca double, align 8
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
   %4 = bitcast float %0 to i32
   %5 = tail call float @llvm.fabs.f32(float %0)
   %6 = bitcast float %5 to i32
@@ -925,9 +3405,9 @@ define internal float @tz_math_tan_f32(float noundef %0) local_unnamed_addr #31 
   %12 = fmul float %0, 0x3870000000000000
   %13 = fadd float %0, 0x4770000000000000
   %14 = select i1 %11, float %12, float %13
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %14, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %14, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %55
 
 15:                                               ; preds = %8
@@ -989,14 +3469,14 @@ define internal float @tz_math_tan_f32(float noundef %0) local_unnamed_addr #31 
 
 50:                                               ; preds = %46
   %51 = call i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef nonnull %3) #37
-  %52 = load double, ptr %3, align 8, !tbaa !534
+  %52 = load double, ptr %3, align 8, !tbaa !554
   %53 = and i32 %51, 1
   %54 = call float @tz_math_tandf(double noundef %52, i32 noundef %53) #37
   br label %55
 
 55:                                               ; preds = %50, %48, %42, %38, %28, %24, %15, %10
   %56 = phi float [ %0, %10 ], [ %17, %15 ], [ %27, %24 ], [ %31, %28 ], [ %41, %38 ], [ %45, %42 ], [ %49, %48 ], [ %54, %50 ]
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret float %56
 }
 
@@ -1121,7 +3601,7 @@ define internal double @tz_math_asin_f64(double noundef %0) local_unnamed_addr #
   br label %100
 
 100:                                              ; preds = %95, %19, %98, %22, %7
-  %101 = phi double [ %16, %7 ], [ %45, %22 ], [ %99, %98 ], [ %0, %19 ], [ %96, %95 ]
+  %101 = phi double [ %16, %7 ], [ %0, %19 ], [ %45, %22 ], [ %99, %98 ], [ %96, %95 ]
   ret double %101
 }
 
@@ -1200,7 +3680,7 @@ define internal float @tz_math_asin_f32(float noundef %0) local_unnamed_addr #31
   br label %56
 
 56:                                               ; preds = %33, %18, %54, %21, %13, %8
-  %57 = phi float [ %12, %8 ], [ %15, %13 ], [ %32, %21 ], [ %55, %54 ], [ %0, %18 ], [ %52, %33 ]
+  %57 = phi float [ %12, %8 ], [ %15, %13 ], [ %0, %18 ], [ %32, %21 ], [ %55, %54 ], [ %52, %33 ]
   ret float %57
 }
 
@@ -1339,7 +3819,7 @@ define internal double @tz_math_acos_f64(double noundef %0) local_unnamed_addr #
   br label %114
 
 114:                                              ; preds = %20, %15, %12, %79, %50, %22
-  %115 = phi double [ %47, %22 ], [ %78, %50 ], [ %113, %79 ], [ %17, %15 ], [ %14, %12 ], [ 0x3FF921FB54442D18, %20 ]
+  %115 = phi double [ %113, %79 ], [ %17, %15 ], [ %47, %22 ], [ %78, %50 ], [ %14, %12 ], [ 0x3FF921FB54442D18, %20 ]
   ret double %115
 }
 
@@ -1438,7 +3918,7 @@ define internal float @tz_math_acos_f32(float noundef %0) local_unnamed_addr #31
   br label %74
 
 74:                                               ; preds = %16, %8, %51, %34, %18, %11
-  %75 = phi float [ %13, %11 ], [ %31, %18 ], [ %50, %34 ], [ %73, %51 ], [ %10, %8 ], [ 0x3FF921FB40000000, %16 ]
+  %75 = phi float [ %10, %8 ], [ %73, %51 ], [ %13, %11 ], [ %50, %34 ], [ %31, %18 ], [ 0x3FF921FB40000000, %16 ]
   ret float %75
 }
 
@@ -1474,9 +3954,9 @@ define internal double @tz_math_atan_f64(double noundef %0) local_unnamed_addr #
 
 18:                                               ; preds = %16
   %19 = fptrunc double %0 to float
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %19, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %19, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %85
 
 20:                                               ; preds = %12
@@ -1517,8 +3997,8 @@ define internal double @tz_math_atan_f64(double noundef %0) local_unnamed_addr #
   br label %43
 
 43:                                               ; preds = %14, %30, %25, %41, %36
-  %44 = phi double [ %29, %25 ], [ %33, %30 ], [ %40, %36 ], [ %42, %41 ], [ %0, %14 ]
-  %45 = phi i64 [ 0, %25 ], [ 1, %30 ], [ 2, %36 ], [ 3, %41 ], [ 4294967295, %14 ]
+  %44 = phi double [ %42, %41 ], [ %29, %25 ], [ %33, %30 ], [ %40, %36 ], [ %0, %14 ]
+  %45 = phi i64 [ 3, %41 ], [ 0, %25 ], [ 1, %30 ], [ 2, %36 ], [ 4294967295, %14 ]
   %46 = fmul double %44, %44
   %47 = fmul double %46, %46
   %48 = fmul double %47, 0x3F90AD3AE322DA11
@@ -1550,12 +4030,12 @@ define internal double @tz_math_atan_f64(double noundef %0) local_unnamed_addr #
   br label %85
 
 72:                                               ; preds = %43
-  %73 = getelementptr inbounds [4 x double], ptr @atanhi, i64 0, i64 %45
-  %74 = load double, ptr %73, align 8, !tbaa !534
+  %73 = getelementptr inbounds double, ptr @atanhi, i64 %45
+  %74 = load double, ptr %73, align 8, !tbaa !554
   %75 = fadd double %67, %58
   %76 = fmul double %44, %75
-  %77 = getelementptr inbounds [4 x double], ptr @atanlo, i64 0, i64 %45
-  %78 = load double, ptr %77, align 8, !tbaa !534
+  %77 = getelementptr inbounds double, ptr @atanlo, i64 %45
+  %78 = load double, ptr %77, align 8, !tbaa !554
   %79 = fsub double %76, %78
   %80 = fsub double %79, %44
   %81 = fsub double %74, %80
@@ -1565,12 +4045,9 @@ define internal double @tz_math_atan_f64(double noundef %0) local_unnamed_addr #
   br label %85
 
 85:                                               ; preds = %16, %18, %8, %72, %68, %10
-  %86 = phi double [ %11, %10 ], [ %71, %68 ], [ %84, %72 ], [ %0, %8 ], [ %0, %18 ], [ %0, %16 ]
+  %86 = phi double [ %84, %72 ], [ %11, %10 ], [ %0, %8 ], [ %71, %68 ], [ %0, %18 ], [ %0, %16 ]
   ret double %86
 }
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare double @llvm.copysign.f64(double, double) #30
 
 ; Function Attrs: nounwind
 define internal float @tz_math_atan_f32(float noundef %0) local_unnamed_addr #31 {
@@ -1603,9 +4080,9 @@ define internal float @tz_math_atan_f32(float noundef %0) local_unnamed_addr #31
 
 17:                                               ; preds = %15
   %18 = fmul float %0, %0
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %18, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %18, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   br label %72
 
 19:                                               ; preds = %11
@@ -1646,8 +4123,8 @@ define internal float @tz_math_atan_f32(float noundef %0) local_unnamed_addr #31
   br label %42
 
 42:                                               ; preds = %13, %29, %24, %40, %35
-  %43 = phi float [ %28, %24 ], [ %32, %29 ], [ %39, %35 ], [ %41, %40 ], [ %0, %13 ]
-  %44 = phi i64 [ 0, %24 ], [ 1, %29 ], [ 2, %35 ], [ 3, %40 ], [ 4294967295, %13 ]
+  %43 = phi float [ %41, %40 ], [ %28, %24 ], [ %32, %29 ], [ %39, %35 ], [ %0, %13 ]
+  %44 = phi i64 [ 3, %40 ], [ 0, %24 ], [ 1, %29 ], [ 2, %35 ], [ 4294967295, %13 ]
   %45 = fmul float %43, %43
   %46 = fmul float %45, %45
   %47 = fmul float %46, 0x3FAF9584A0000000
@@ -1667,12 +4144,12 @@ define internal float @tz_math_atan_f32(float noundef %0) local_unnamed_addr #31
   br label %72
 
 59:                                               ; preds = %42
-  %60 = getelementptr inbounds [4 x float], ptr @atanhi.1, i64 0, i64 %44
-  %61 = load float, ptr %60, align 4, !tbaa !538
+  %60 = getelementptr inbounds float, ptr @atanhi.3, i64 %44
+  %61 = load float, ptr %60, align 4, !tbaa !556
   %62 = fadd float %54, %51
   %63 = fmul float %43, %62
-  %64 = getelementptr inbounds [4 x float], ptr @atanlo.2, i64 0, i64 %44
-  %65 = load float, ptr %64, align 4, !tbaa !538
+  %64 = getelementptr inbounds float, ptr @atanlo.4, i64 %44
+  %65 = load float, ptr %64, align 4, !tbaa !556
   %66 = fsub float %63, %65
   %67 = fsub float %66, %43
   %68 = fsub float %61, %67
@@ -1682,12 +4159,9 @@ define internal float @tz_math_atan_f32(float noundef %0) local_unnamed_addr #31
   br label %72
 
 72:                                               ; preds = %15, %17, %7, %59, %55, %9
-  %73 = phi float [ %10, %9 ], [ %58, %55 ], [ %71, %59 ], [ %0, %7 ], [ %0, %17 ], [ %0, %15 ]
+  %73 = phi float [ %71, %59 ], [ %10, %9 ], [ %0, %7 ], [ %58, %55 ], [ %0, %17 ], [ %0, %15 ]
   ret float %73
 }
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare float @llvm.copysign.f32(float, float) #30
 
 ; Function Attrs: nounwind
 define internal double @tz_math_original_atan2_f64(double noundef %0, double noundef %1) local_unnamed_addr #31 {
@@ -1810,17 +4284,17 @@ define internal double @tz_math_original_atan2_f64(double noundef %0, double nou
   br label %75
 
 69:                                               ; preds = %40
-  %70 = getelementptr inbounds [4 x double], ptr @switch.table.tz_math_original_atan2_f64, i64 0, i64 %42
+  %70 = getelementptr inbounds double, ptr @switch.table.tz_math_original_atan2_f64, i64 %42
   %71 = load double, ptr %70, align 8
   br label %75
 
 72:                                               ; preds = %40
-  %73 = getelementptr inbounds [4 x double], ptr @switch.table.tz_math_original_atan2_f64.1, i64 0, i64 %42
+  %73 = getelementptr inbounds double, ptr @switch.table.tz_math_original_atan2_f64.1, i64 %42
   %74 = load double, ptr %73, align 8
   br label %75
 
 75:                                               ; preds = %72, %69, %59, %29, %29, %66, %63, %61, %48, %36, %31, %30, %14, %4
-  %76 = phi double [ %5, %4 ], [ %15, %14 ], [ %37, %36 ], [ %49, %48 ], [ %68, %66 ], [ %62, %61 ], [ %65, %63 ], [ 0x400921FB54442D18, %30 ], [ 0xC00921FB54442D18, %31 ], [ %0, %29 ], [ %0, %29 ], [ %60, %59 ], [ %71, %69 ], [ %74, %72 ]
+  %76 = phi double [ %5, %4 ], [ %15, %14 ], [ %37, %36 ], [ %49, %48 ], [ %68, %66 ], [ %74, %72 ], [ %62, %61 ], [ %65, %63 ], [ %0, %29 ], [ %60, %59 ], [ %0, %29 ], [ 0x400921FB54442D18, %30 ], [ %71, %69 ], [ 0xC00921FB54442D18, %31 ]
   ret double %76
 }
 
@@ -1935,17 +4409,17 @@ define internal float @tz_math_atan2_f32(float noundef %0, float noundef %1) loc
   br label %64
 
 58:                                               ; preds = %29
-  %59 = getelementptr inbounds [4 x float], ptr @switch.table.tz_math_atan2_f32, i64 0, i64 %31
+  %59 = getelementptr inbounds float, ptr @switch.table.tz_math_atan2_f32, i64 %31
   %60 = load float, ptr %59, align 4
   br label %64
 
 61:                                               ; preds = %29
-  %62 = getelementptr inbounds [4 x float], ptr @switch.table.tz_math_atan2_f32.1, i64 0, i64 %31
+  %62 = getelementptr inbounds float, ptr @switch.table.tz_math_atan2_f32.1, i64 %31
   %63 = load float, ptr %62, align 4
   br label %64
 
 64:                                               ; preds = %61, %58, %48, %22, %22, %55, %52, %50, %37, %27, %24, %23, %9, %4
-  %65 = phi float [ %5, %4 ], [ %10, %9 ], [ %28, %27 ], [ %38, %37 ], [ %57, %55 ], [ %51, %50 ], [ %54, %52 ], [ 0x400921FB60000000, %23 ], [ 0xC00921FB60000000, %24 ], [ %0, %22 ], [ %0, %22 ], [ %49, %48 ], [ %60, %58 ], [ %63, %61 ]
+  %65 = phi float [ %5, %4 ], [ %10, %9 ], [ %28, %27 ], [ %38, %37 ], [ %57, %55 ], [ %63, %61 ], [ %51, %50 ], [ %54, %52 ], [ %0, %22 ], [ %49, %48 ], [ %0, %22 ], [ 0x400921FB60000000, %23 ], [ %60, %58 ], [ 0xC00921FB60000000, %24 ]
   ret float %65
 }
 
@@ -1957,7 +4431,7 @@ define internal double @tz_math_exp_f64(double noundef %0) local_unnamed_addr #3
   %5 = and i32 %4, 2047
   %6 = add nsw i32 %5, -969
   %7 = icmp ult i32 %6, 63
-  br i1 %7, label %26, label %8, !prof !540
+  br i1 %7, label %26, label %8, !prof !558
 
 8:                                                ; preds = %1
   %9 = icmp samesign ult i32 %5, 969
@@ -1965,7 +4439,7 @@ define internal double @tz_math_exp_f64(double noundef %0) local_unnamed_addr #3
 
 10:                                               ; preds = %8
   %11 = fadd double %0, 1.000000e+00
-  br label %71
+  br label %70
 
 12:                                               ; preds = %8
   %13 = icmp samesign ult i32 %5, 1033
@@ -1973,7 +4447,7 @@ define internal double @tz_math_exp_f64(double noundef %0) local_unnamed_addr #3
 
 14:                                               ; preds = %12
   %15 = icmp eq i64 %2, -4503599627370496
-  br i1 %15, label %71, label %16
+  br i1 %15, label %70, label %16
 
 16:                                               ; preds = %14
   %17 = icmp eq i32 %5, 2047
@@ -1981,7 +4455,7 @@ define internal double @tz_math_exp_f64(double noundef %0) local_unnamed_addr #3
 
 18:                                               ; preds = %16
   %19 = fadd double %0, 1.000000e+00
-  br label %71
+  br label %70
 
 20:                                               ; preds = %16
   %21 = icmp sgt i64 %2, -1
@@ -1989,70 +4463,69 @@ define internal double @tz_math_exp_f64(double noundef %0) local_unnamed_addr #3
 
 22:                                               ; preds = %20
   %23 = tail call double @tz_math_math_uflow(i32 noundef 0) #37
-  br label %71
+  br label %70
 
 24:                                               ; preds = %20
   %25 = tail call double @tz_math_math_oflow(i32 noundef 0) #37
-  br label %71
+  br label %70
 
 26:                                               ; preds = %12, %1
   %27 = phi i32 [ %5, %1 ], [ 0, %12 ]
-  %28 = load double, ptr @tz_math_exp_data, align 8, !tbaa !541
+  %28 = load double, ptr @tz_math_exp_data, align 8, !tbaa !559
   %29 = fmul double %0, %28
-  %30 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 8), align 8, !tbaa !543
+  %30 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 8), align 8, !tbaa !561
   %31 = fadd double %29, %30
   %32 = bitcast double %31 to i64
   %33 = fsub double %31, %30
-  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 16), align 8, !tbaa !544
+  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 16), align 8, !tbaa !562
   %35 = fmul double %34, %33
   %36 = fadd double %0, %35
-  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 24), align 8, !tbaa !545
+  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 24), align 8, !tbaa !563
   %38 = fmul double %33, %37
   %39 = fadd double %38, %36
   %40 = shl i64 %32, 1
   %41 = and i64 %40, 254
   %42 = shl i64 %32, 45
-  %43 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %41
-  %44 = load double, ptr %43, align 8, !tbaa !546
-  %45 = or i64 %41, 1
-  %46 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %45
-  %47 = load i64, ptr %46, align 8, !tbaa !546
-  %48 = add i64 %47, %42
-  %49 = fmul double %39, %39
-  %50 = fadd double %44, %39
-  %51 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 32), align 8, !tbaa !534
-  %52 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 40), align 8, !tbaa !534
-  %53 = fmul double %39, %52
-  %54 = fadd double %51, %53
-  %55 = fmul double %49, %54
-  %56 = fadd double %50, %55
-  %57 = fmul double %49, %49
-  %58 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 48), align 8, !tbaa !534
-  %59 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 56), align 8, !tbaa !534
-  %60 = fmul double %39, %59
-  %61 = fadd double %58, %60
-  %62 = fmul double %57, %61
-  %63 = fadd double %56, %62
-  %64 = icmp eq i32 %27, 0
-  br i1 %64, label %65, label %67, !prof !548
+  %43 = getelementptr inbounds i64, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 %41
+  %44 = load double, ptr %43, align 8, !tbaa !564
+  %45 = getelementptr inbounds i8, ptr %43, i64 8
+  %46 = load i64, ptr %45, align 8, !tbaa !564
+  %47 = add i64 %46, %42
+  %48 = fmul double %39, %39
+  %49 = fadd double %44, %39
+  %50 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 32), align 8, !tbaa !554
+  %51 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 40), align 8, !tbaa !554
+  %52 = fmul double %39, %51
+  %53 = fadd double %50, %52
+  %54 = fmul double %48, %53
+  %55 = fadd double %49, %54
+  %56 = fmul double %48, %48
+  %57 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 48), align 8, !tbaa !554
+  %58 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 56), align 8, !tbaa !554
+  %59 = fmul double %39, %58
+  %60 = fadd double %57, %59
+  %61 = fmul double %56, %60
+  %62 = fadd double %55, %61
+  %63 = icmp eq i32 %27, 0
+  br i1 %63, label %64, label %66, !prof !566
 
-65:                                               ; preds = %26
-  %66 = tail call fastcc double @specialcase(double noundef %63, i64 noundef %48, i64 noundef %32) #39
-  br label %71
+64:                                               ; preds = %26
+  %65 = tail call fastcc double @specialcase(double noundef %62, i64 noundef %47, i64 noundef %32) #38
+  br label %70
 
-67:                                               ; preds = %26
-  %68 = bitcast i64 %48 to double
-  %69 = fmul double %63, %68
-  %70 = fadd double %69, %68
-  br label %71
+66:                                               ; preds = %26
+  %67 = bitcast i64 %47 to double
+  %68 = fmul double %62, %67
+  %69 = fadd double %68, %67
+  br label %70
 
-71:                                               ; preds = %14, %67, %65, %24, %22, %18, %10
-  %72 = phi double [ %11, %10 ], [ %19, %18 ], [ %23, %22 ], [ %25, %24 ], [ %66, %65 ], [ %70, %67 ], [ 0.000000e+00, %14 ]
-  ret double %72
+70:                                               ; preds = %14, %66, %64, %24, %22, %18, %10
+  %71 = phi double [ %11, %10 ], [ %69, %66 ], [ %19, %18 ], [ %23, %22 ], [ %25, %24 ], [ %65, %64 ], [ 0.000000e+00, %14 ]
+  ret double %71
 }
 
 ; Function Attrs: inlinehint nofree norecurse nounwind memory(inaccessiblemem: readwrite)
-define internal fastcc double @specialcase(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #33 {
+define internal fastcc double @specialcase(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #34 {
   %4 = alloca double, align 8
   %5 = alloca double, align 8
   %6 = and i64 %2, 2147483648
@@ -2086,14 +4559,14 @@ define internal fastcc double @specialcase(double noundef %0, i64 noundef %1, i6
   %28 = fadd double %27, -1.000000e+00
   %29 = fcmp oeq double %28, 0.000000e+00
   %30 = select i1 %29, double 0.000000e+00, double %28
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %5)
-  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !534
-  %31 = load volatile double, ptr %5, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %5)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5)
+  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !554
+  %31 = load volatile double, ptr %5, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5)
   %32 = fmul double %31, 0x10000000000000
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %4)
-  store volatile double %32, ptr %4, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %4)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4)
+  store volatile double %32, ptr %4, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4)
   br label %33
 
 33:                                               ; preds = %20, %14
@@ -2113,7 +4586,7 @@ define internal float @tz_math_exp_f32(float noundef %0) local_unnamed_addr #31 
   %4 = lshr i32 %3, 20
   %5 = and i32 %4, 2047
   %6 = icmp samesign ult i32 %5, 1067
-  br i1 %6, label %21, label %7, !prof !540
+  br i1 %6, label %21, label %7, !prof !558
 
 7:                                                ; preds = %1
   %8 = fcmp oeq float %0, 0xFFF0000000000000
@@ -2144,25 +4617,25 @@ define internal float @tz_math_exp_f32(float noundef %0) local_unnamed_addr #31 
   br label %47
 
 21:                                               ; preds = %17, %1
-  %22 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 296), align 8, !tbaa !549
+  %22 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 296), align 8, !tbaa !567
   %23 = fmul double %22, %2
-  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 288), align 8, !tbaa !551
+  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 288), align 8, !tbaa !569
   %25 = fadd double %23, %24
   %26 = bitcast double %25 to i64
   %27 = fsub double %25, %24
   %28 = fsub double %23, %27
   %29 = and i64 %26, 31
-  %30 = getelementptr inbounds [32 x i64], ptr @tz_math_exp2f_data, i64 0, i64 %29
-  %31 = load i64, ptr %30, align 8, !tbaa !546
+  %30 = getelementptr inbounds i64, ptr @tz_math_exp2f_data, i64 %29
+  %31 = load i64, ptr %30, align 8, !tbaa !564
   %32 = shl i64 %26, 47
   %33 = add i64 %32, %31
   %34 = bitcast i64 %33 to double
-  %35 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 304), align 8, !tbaa !534
+  %35 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 304), align 8, !tbaa !554
   %36 = fmul double %35, %28
-  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 312), align 8, !tbaa !534
+  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 312), align 8, !tbaa !554
   %38 = fadd double %37, %36
   %39 = fmul double %28, %28
-  %40 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 320), align 8, !tbaa !534
+  %40 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 320), align 8, !tbaa !554
   %41 = fmul double %28, %40
   %42 = fadd double %41, 1.000000e+00
   %43 = fmul double %39, %38
@@ -2172,7 +4645,7 @@ define internal float @tz_math_exp_f32(float noundef %0) local_unnamed_addr #31 
   br label %47
 
 47:                                               ; preds = %7, %21, %19, %15, %11
-  %48 = phi float [ %12, %11 ], [ %16, %15 ], [ %20, %19 ], [ %46, %21 ], [ 0.000000e+00, %7 ]
+  %48 = phi float [ %46, %21 ], [ %12, %11 ], [ %16, %15 ], [ %20, %19 ], [ 0.000000e+00, %7 ]
   ret float %48
 }
 
@@ -2184,7 +4657,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
   %5 = and i32 %4, 2047
   %6 = add nsw i32 %5, -969
   %7 = icmp ult i32 %6, 63
-  br i1 %7, label %32, label %8, !prof !540
+  br i1 %7, label %32, label %8, !prof !558
 
 8:                                                ; preds = %1
   %9 = icmp samesign ult i32 %5, 969
@@ -2192,7 +4665,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 10:                                               ; preds = %8
   %11 = fadd double %0, 1.000000e+00
-  br label %72
+  br label %71
 
 12:                                               ; preds = %8
   %13 = icmp samesign ult i32 %5, 1033
@@ -2200,7 +4673,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 14:                                               ; preds = %12
   %15 = icmp eq i64 %2, -4503599627370496
-  br i1 %15, label %72, label %16
+  br i1 %15, label %71, label %16
 
 16:                                               ; preds = %14
   %17 = icmp eq i32 %5, 2047
@@ -2208,7 +4681,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 18:                                               ; preds = %16
   %19 = fadd double %0, 1.000000e+00
-  br label %72
+  br label %71
 
 20:                                               ; preds = %16
   %21 = icmp sgt i64 %2, -1
@@ -2216,7 +4689,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 22:                                               ; preds = %20
   %23 = tail call double @tz_math_math_oflow(i32 noundef 0) #37
-  br label %72
+  br label %71
 
 24:                                               ; preds = %20
   %25 = icmp ugt i64 %2, -4570929321408987137
@@ -2224,7 +4697,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 26:                                               ; preds = %24
   %27 = tail call double @tz_math_math_uflow(i32 noundef 0) #37
-  br label %72
+  br label %71
 
 28:                                               ; preds = %24, %12
   %29 = shl i64 %2, 1
@@ -2234,7 +4707,7 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
 
 32:                                               ; preds = %28, %1
   %33 = phi i32 [ %5, %1 ], [ %31, %28 ]
-  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 64), align 8, !tbaa !552
+  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 64), align 8, !tbaa !570
   %35 = fadd double %0, %34
   %36 = bitcast double %35 to i64
   %37 = fsub double %35, %34
@@ -2242,49 +4715,48 @@ define internal double @tz_math_exp2_f64(double noundef %0) local_unnamed_addr #
   %39 = shl i64 %36, 1
   %40 = and i64 %39, 254
   %41 = shl i64 %36, 45
-  %42 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %40
-  %43 = load double, ptr %42, align 8, !tbaa !546
-  %44 = or i64 %40, 1
-  %45 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %44
-  %46 = load i64, ptr %45, align 8, !tbaa !546
-  %47 = add i64 %41, %46
-  %48 = fmul double %38, %38
-  %49 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 72), align 8, !tbaa !534
-  %50 = fmul double %38, %49
-  %51 = fadd double %43, %50
-  %52 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 80), align 8, !tbaa !534
-  %53 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 88), align 8, !tbaa !534
-  %54 = fmul double %38, %53
-  %55 = fadd double %52, %54
-  %56 = fmul double %48, %55
-  %57 = fadd double %51, %56
-  %58 = fmul double %48, %48
-  %59 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 96), align 8, !tbaa !534
-  %60 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 104), align 8, !tbaa !534
-  %61 = fmul double %38, %60
-  %62 = fadd double %59, %61
-  %63 = fmul double %58, %62
-  %64 = fadd double %57, %63
-  %65 = icmp eq i32 %33, 0
-  br i1 %65, label %66, label %68, !prof !548
+  %42 = getelementptr inbounds i64, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 %40
+  %43 = load double, ptr %42, align 8, !tbaa !564
+  %44 = getelementptr inbounds i8, ptr %42, i64 8
+  %45 = load i64, ptr %44, align 8, !tbaa !564
+  %46 = add i64 %41, %45
+  %47 = fmul double %38, %38
+  %48 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 72), align 8, !tbaa !554
+  %49 = fmul double %38, %48
+  %50 = fadd double %43, %49
+  %51 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 80), align 8, !tbaa !554
+  %52 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 88), align 8, !tbaa !554
+  %53 = fmul double %38, %52
+  %54 = fadd double %51, %53
+  %55 = fmul double %47, %54
+  %56 = fadd double %50, %55
+  %57 = fmul double %47, %47
+  %58 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 96), align 8, !tbaa !554
+  %59 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 104), align 8, !tbaa !554
+  %60 = fmul double %38, %59
+  %61 = fadd double %58, %60
+  %62 = fmul double %57, %61
+  %63 = fadd double %56, %62
+  %64 = icmp eq i32 %33, 0
+  br i1 %64, label %65, label %67, !prof !566
 
-66:                                               ; preds = %32
-  %67 = tail call fastcc double @specialcase.5(double noundef %64, i64 noundef %47, i64 noundef %36) #39
-  br label %72
+65:                                               ; preds = %32
+  %66 = tail call fastcc double @specialcase.11(double noundef %63, i64 noundef %46, i64 noundef %36) #38
+  br label %71
 
-68:                                               ; preds = %32
-  %69 = bitcast i64 %47 to double
-  %70 = fmul double %64, %69
-  %71 = fadd double %70, %69
-  br label %72
+67:                                               ; preds = %32
+  %68 = bitcast i64 %46 to double
+  %69 = fmul double %63, %68
+  %70 = fadd double %69, %68
+  br label %71
 
-72:                                               ; preds = %14, %68, %66, %26, %22, %18, %10
-  %73 = phi double [ %11, %10 ], [ %19, %18 ], [ %27, %26 ], [ %67, %66 ], [ %71, %68 ], [ %23, %22 ], [ 0.000000e+00, %14 ]
-  ret double %73
+71:                                               ; preds = %14, %67, %65, %26, %22, %18, %10
+  %72 = phi double [ %11, %10 ], [ %23, %22 ], [ %19, %18 ], [ %27, %26 ], [ %66, %65 ], [ %70, %67 ], [ 0.000000e+00, %14 ]
+  ret double %72
 }
 
 ; Function Attrs: inlinehint nofree norecurse nounwind memory(inaccessiblemem: readwrite)
-define internal fastcc double @specialcase.5(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #33 {
+define internal fastcc double @specialcase.11(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #34 {
   %4 = alloca double, align 8
   %5 = alloca double, align 8
   %6 = and i64 %2, 2147483648
@@ -2318,14 +4790,14 @@ define internal fastcc double @specialcase.5(double noundef %0, i64 noundef %1, 
   %28 = fadd double %27, -1.000000e+00
   %29 = fcmp oeq double %28, 0.000000e+00
   %30 = select i1 %29, double 0.000000e+00, double %28
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %5)
-  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !534
-  %31 = load volatile double, ptr %5, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %5)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5)
+  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !554
+  %31 = load volatile double, ptr %5, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5)
   %32 = fmul double %31, 0x10000000000000
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %4)
-  store volatile double %32, ptr %4, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %4)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4)
+  store volatile double %32, ptr %4, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4)
   br label %33
 
 33:                                               ; preds = %20, %14
@@ -2345,7 +4817,7 @@ define internal float @tz_math_exp2_f32(float noundef %0) local_unnamed_addr #31
   %4 = lshr i32 %3, 20
   %5 = and i32 %4, 2047
   %6 = icmp samesign ult i32 %5, 1072
-  br i1 %6, label %21, label %7, !prof !540
+  br i1 %6, label %21, label %7, !prof !558
 
 7:                                                ; preds = %1
   %8 = fcmp oeq float %0, 0xFFF0000000000000
@@ -2376,23 +4848,23 @@ define internal float @tz_math_exp2_f32(float noundef %0) local_unnamed_addr #31
   br label %45
 
 21:                                               ; preds = %17, %1
-  %22 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 256), align 8, !tbaa !553
+  %22 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 256), align 8, !tbaa !571
   %23 = fadd double %22, %2
   %24 = bitcast double %23 to i64
   %25 = fsub double %23, %22
   %26 = fsub double %2, %25
   %27 = and i64 %24, 31
-  %28 = getelementptr inbounds [32 x i64], ptr @tz_math_exp2f_data, i64 0, i64 %27
-  %29 = load i64, ptr %28, align 8, !tbaa !546
+  %28 = getelementptr inbounds i64, ptr @tz_math_exp2f_data, i64 %27
+  %29 = load i64, ptr %28, align 8, !tbaa !564
   %30 = shl i64 %24, 47
   %31 = add i64 %30, %29
   %32 = bitcast i64 %31 to double
-  %33 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 264), align 8, !tbaa !534
+  %33 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 264), align 8, !tbaa !554
   %34 = fmul double %33, %26
-  %35 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 272), align 8, !tbaa !534
+  %35 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 272), align 8, !tbaa !554
   %36 = fadd double %35, %34
   %37 = fmul double %26, %26
-  %38 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 280), align 8, !tbaa !534
+  %38 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 280), align 8, !tbaa !554
   %39 = fmul double %26, %38
   %40 = fadd double %39, 1.000000e+00
   %41 = fmul double %37, %36
@@ -2402,49 +4874,49 @@ define internal float @tz_math_exp2_f32(float noundef %0) local_unnamed_addr #31
   br label %45
 
 45:                                               ; preds = %7, %21, %19, %15, %11
-  %46 = phi float [ %12, %11 ], [ %16, %15 ], [ %20, %19 ], [ %44, %21 ], [ 0.000000e+00, %7 ]
+  %46 = phi float [ %44, %21 ], [ %12, %11 ], [ %16, %15 ], [ %20, %19 ], [ 0.000000e+00, %7 ]
   ret float %46
 }
 
-; Function Attrs: cold minsize nounwind
-define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #34 {
+; Function Attrs: nounwind
+define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #31 {
   %2 = bitcast double %0 to i64
   %3 = lshr i64 %2, 48
   %4 = trunc i64 %3 to i32
   %5 = add i64 %2, -4606619468846596096
   %6 = icmp ult i64 %5, 854320534781952
-  br i1 %6, label %7, label %58, !prof !548
+  br i1 %6, label %7, label %58, !prof !566
 
 7:                                                ; preds = %1
   %8 = icmp eq i64 %2, 4607182418800017408
-  br i1 %8, label %127, label %9, !prof !548
+  br i1 %8, label %127, label %9, !prof !566
 
 9:                                                ; preds = %7
   %10 = fadd double %0, -1.000000e+00
   %11 = fmul double %10, %10
   %12 = fmul double %10, %11
-  %13 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 64), align 8, !tbaa !534
-  %14 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 72), align 8, !tbaa !534
+  %13 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 64), align 8, !tbaa !554
+  %14 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 72), align 8, !tbaa !554
   %15 = fmul double %10, %14
   %16 = fadd double %13, %15
-  %17 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 80), align 8, !tbaa !534
+  %17 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 80), align 8, !tbaa !554
   %18 = fmul double %11, %17
   %19 = fadd double %16, %18
-  %20 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 88), align 8, !tbaa !534
-  %21 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 96), align 8, !tbaa !534
+  %20 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 88), align 8, !tbaa !554
+  %21 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 96), align 8, !tbaa !554
   %22 = fmul double %10, %21
   %23 = fadd double %20, %22
-  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 104), align 8, !tbaa !534
+  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 104), align 8, !tbaa !554
   %25 = fmul double %11, %24
   %26 = fadd double %23, %25
-  %27 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 112), align 8, !tbaa !534
-  %28 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 120), align 8, !tbaa !534
+  %27 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 112), align 8, !tbaa !554
+  %28 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 120), align 8, !tbaa !554
   %29 = fmul double %10, %28
   %30 = fadd double %27, %29
-  %31 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 128), align 8, !tbaa !534
+  %31 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 128), align 8, !tbaa !554
   %32 = fmul double %11, %31
   %33 = fadd double %30, %32
-  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 136), align 8, !tbaa !534
+  %34 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 136), align 8, !tbaa !554
   %35 = fmul double %12, %34
   %36 = fadd double %33, %35
   %37 = fmul double %12, %36
@@ -2457,7 +4929,7 @@ define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #3
   %44 = fsub double %43, %42
   %45 = fsub double %10, %44
   %46 = fmul double %44, %44
-  %47 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 56), align 8, !tbaa !534
+  %47 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 56), align 8, !tbaa !554
   %48 = fmul double %46, %47
   %49 = fadd double %10, %48
   %50 = fsub double %10, %49
@@ -2473,7 +4945,7 @@ define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #3
 58:                                               ; preds = %1
   %59 = add nsw i32 %4, -32752
   %60 = icmp ult i32 %59, -32736
-  br i1 %60, label %61, label %78, !prof !548
+  br i1 %60, label %61, label %78, !prof !566
 
 61:                                               ; preds = %58
   %62 = fcmp oeq double %0, 0.000000e+00
@@ -2513,39 +4985,39 @@ define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #3
   %84 = trunc i64 %83 to i32
   %85 = and i64 %80, -4503599627370496
   %86 = sub i64 %79, %85
-  %87 = getelementptr inbounds [128 x %struct.tz_math_dd], ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 144), i64 0, i64 %82
-  %88 = load double, ptr %87, align 8, !tbaa !554
+  %87 = getelementptr inbounds %struct.tz_math_dd, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 144), i64 %82
+  %88 = load double, ptr %87, align 8, !tbaa !572
   %89 = getelementptr inbounds i8, ptr %87, i64 8
-  %90 = load double, ptr %89, align 8, !tbaa !556
+  %90 = load double, ptr %89, align 8, !tbaa !574
   %91 = bitcast i64 %86 to double
-  %92 = getelementptr inbounds [128 x %struct.tz_math_dd], ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 2192), i64 0, i64 %82
-  %93 = load double, ptr %92, align 8, !tbaa !554
+  %92 = getelementptr inbounds %struct.tz_math_dd, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 2192), i64 %82
+  %93 = load double, ptr %92, align 8, !tbaa !572
   %94 = fsub double %91, %93
   %95 = getelementptr inbounds i8, ptr %92, i64 8
-  %96 = load double, ptr %95, align 8, !tbaa !556
+  %96 = load double, ptr %95, align 8, !tbaa !574
   %97 = fsub double %94, %96
   %98 = fmul double %88, %97
   %99 = sitofp i32 %84 to double
-  %100 = load double, ptr @tz_math_log_data, align 8, !tbaa !557
+  %100 = load double, ptr @tz_math_log_data, align 8, !tbaa !575
   %101 = fmul double %100, %99
   %102 = fadd double %90, %101
   %103 = fadd double %102, %98
   %104 = fsub double %102, %103
   %105 = fadd double %98, %104
-  %106 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 8), align 8, !tbaa !559
+  %106 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 8), align 8, !tbaa !577
   %107 = fmul double %106, %99
   %108 = fadd double %107, %105
   %109 = fmul double %98, %98
-  %110 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 16), align 8, !tbaa !534
+  %110 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 16), align 8, !tbaa !554
   %111 = fmul double %110, %109
   %112 = fadd double %111, %108
   %113 = fmul double %98, %109
-  %114 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 24), align 8, !tbaa !534
-  %115 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 32), align 8, !tbaa !534
+  %114 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 24), align 8, !tbaa !554
+  %115 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 32), align 8, !tbaa !554
   %116 = fmul double %98, %115
   %117 = fadd double %114, %116
-  %118 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 40), align 8, !tbaa !534
-  %119 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 48), align 8, !tbaa !534
+  %118 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 40), align 8, !tbaa !554
+  %119 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log_data, i64 48), align 8, !tbaa !554
   %120 = fmul double %98, %119
   %121 = fadd double %118, %120
   %122 = fmul double %109, %121
@@ -2556,20 +5028,20 @@ define internal double @tz_math_log_f64(double noundef %0) local_unnamed_addr #3
   br label %127
 
 127:                                              ; preds = %65, %7, %78, %72, %63, %9
-  %128 = phi double [ %57, %9 ], [ %64, %63 ], [ %73, %72 ], [ %126, %78 ], [ 0.000000e+00, %7 ], [ %0, %65 ]
+  %128 = phi double [ %126, %78 ], [ %57, %9 ], [ %64, %63 ], [ 0.000000e+00, %7 ], [ %73, %72 ], [ %0, %65 ]
   ret double %128
 }
 
-; Function Attrs: cold minsize nounwind
-define internal float @tz_math_log_f32(float noundef %0) local_unnamed_addr #34 {
+; Function Attrs: nounwind
+define internal float @tz_math_log_f32(float noundef %0) local_unnamed_addr #31 {
   %2 = bitcast float %0 to i32
   %3 = icmp eq i32 %2, 1065353216
-  br i1 %3, label %57, label %4, !prof !548
+  br i1 %3, label %57, label %4, !prof !566
 
 4:                                                ; preds = %1
   %5 = add i32 %2, -2139095040
   %6 = icmp ult i32 %5, -2130706432
-  br i1 %6, label %7, label %24, !prof !548
+  br i1 %6, label %7, label %24, !prof !566
 
 7:                                                ; preds = %4
   %8 = shl i32 %2, 1
@@ -2609,24 +5081,24 @@ define internal float @tz_math_log_f32(float noundef %0) local_unnamed_addr #34 
   %30 = and i32 %26, -8388608
   %31 = sub i32 %25, %30
   %32 = zext i32 %28 to i64
-  %33 = getelementptr inbounds [16 x %struct.tz_math_dd], ptr @tz_math_logf_data, i64 0, i64 %32
-  %34 = load double, ptr %33, align 8, !tbaa !554
+  %33 = getelementptr inbounds %struct.tz_math_dd, ptr @tz_math_logf_data, i64 %32
+  %34 = load double, ptr %33, align 8, !tbaa !572
   %35 = getelementptr inbounds i8, ptr %33, i64 8
-  %36 = load double, ptr %35, align 8, !tbaa !556
+  %36 = load double, ptr %35, align 8, !tbaa !574
   %37 = bitcast i32 %31 to float
   %38 = fpext float %37 to double
   %39 = fmul double %34, %38
   %40 = fadd double %39, -1.000000e+00
   %41 = sitofp i32 %29 to double
-  %42 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 256), align 8, !tbaa !560
+  %42 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 256), align 8, !tbaa !578
   %43 = fmul double %42, %41
   %44 = fadd double %36, %43
   %45 = fmul double %40, %40
-  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 272), align 8, !tbaa !534
+  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 272), align 8, !tbaa !554
   %47 = fmul double %46, %40
-  %48 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 280), align 8, !tbaa !534
+  %48 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 280), align 8, !tbaa !554
   %49 = fadd double %48, %47
-  %50 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 264), align 8, !tbaa !534
+  %50 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_logf_data, i64 264), align 8, !tbaa !554
   %51 = fmul double %50, %45
   %52 = fadd double %51, %49
   %53 = fmul double %45, %52
@@ -2636,22 +5108,22 @@ define internal float @tz_math_log_f32(float noundef %0) local_unnamed_addr #34 
   br label %57
 
 57:                                               ; preds = %12, %1, %24, %18, %10
-  %58 = phi float [ %11, %10 ], [ %19, %18 ], [ %56, %24 ], [ 0.000000e+00, %1 ], [ %0, %12 ]
+  %58 = phi float [ %56, %24 ], [ %11, %10 ], [ 0.000000e+00, %1 ], [ %19, %18 ], [ %0, %12 ]
   ret float %58
 }
 
-; Function Attrs: cold minsize nounwind
-define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #34 {
+; Function Attrs: nounwind
+define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #31 {
   %2 = bitcast double %0 to i64
   %3 = lshr i64 %2, 48
   %4 = trunc i64 %3 to i32
   %5 = add i64 %2, -4606800540372828160
   %6 = icmp ult i64 %5, 581272283906048
-  br i1 %6, label %7, label %57, !prof !548
+  br i1 %6, label %7, label %57, !prof !566
 
 7:                                                ; preds = %1
   %8 = icmp eq i64 %2, 4607182418800017408
-  br i1 %8, label %135, label %9, !prof !548
+  br i1 %8, label %135, label %9, !prof !566
 
 9:                                                ; preds = %7
   %10 = fadd double %0, -1.000000e+00
@@ -2659,16 +5131,16 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
   %12 = and i64 %11, -4294967296
   %13 = bitcast i64 %12 to double
   %14 = fsub double %10, %13
-  %15 = load double, ptr @tz_math_log2_data, align 8, !tbaa !562
+  %15 = load double, ptr @tz_math_log2_data, align 8, !tbaa !580
   %16 = fmul double %15, %13
   %17 = fmul double %14, %15
-  %18 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 8), align 8, !tbaa !564
+  %18 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 8), align 8, !tbaa !582
   %19 = fmul double %10, %18
   %20 = fadd double %17, %19
   %21 = fmul double %10, %10
   %22 = fmul double %21, %21
-  %23 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 64), align 8, !tbaa !534
-  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 72), align 8, !tbaa !534
+  %23 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 64), align 8, !tbaa !554
+  %24 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 72), align 8, !tbaa !554
   %25 = fmul double %10, %24
   %26 = fadd double %23, %25
   %27 = fmul double %21, %26
@@ -2676,22 +5148,22 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
   %29 = fsub double %16, %28
   %30 = fadd double %27, %29
   %31 = fadd double %20, %30
-  %32 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 80), align 8, !tbaa !534
-  %33 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 88), align 8, !tbaa !534
+  %32 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 80), align 8, !tbaa !554
+  %33 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 88), align 8, !tbaa !554
   %34 = fmul double %10, %33
   %35 = fadd double %32, %34
-  %36 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 96), align 8, !tbaa !534
-  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 104), align 8, !tbaa !534
+  %36 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 96), align 8, !tbaa !554
+  %37 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 104), align 8, !tbaa !554
   %38 = fmul double %10, %37
   %39 = fadd double %36, %38
   %40 = fmul double %21, %39
   %41 = fadd double %35, %40
-  %42 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 112), align 8, !tbaa !534
-  %43 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 120), align 8, !tbaa !534
+  %42 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 112), align 8, !tbaa !554
+  %43 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 120), align 8, !tbaa !554
   %44 = fmul double %10, %43
   %45 = fadd double %42, %44
-  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 128), align 8, !tbaa !534
-  %47 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 136), align 8, !tbaa !534
+  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 128), align 8, !tbaa !554
+  %47 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 136), align 8, !tbaa !554
   %48 = fmul double %10, %47
   %49 = fadd double %46, %48
   %50 = fmul double %21, %49
@@ -2706,7 +5178,7 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
 57:                                               ; preds = %1
   %58 = add nsw i32 %4, -32752
   %59 = icmp ult i32 %58, -32736
-  br i1 %59, label %60, label %77, !prof !548
+  br i1 %59, label %60, label %77, !prof !566
 
 60:                                               ; preds = %57
   %61 = fcmp oeq double %0, 0.000000e+00
@@ -2746,27 +5218,27 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
   %83 = trunc i64 %82 to i32
   %84 = and i64 %79, -4503599627370496
   %85 = sub i64 %78, %84
-  %86 = getelementptr inbounds [64 x %struct.tz_math_dd], ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 144), i64 0, i64 %81
-  %87 = load double, ptr %86, align 8, !tbaa !554
+  %86 = getelementptr inbounds %struct.tz_math_dd, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 144), i64 %81
+  %87 = load double, ptr %86, align 8, !tbaa !572
   %88 = getelementptr inbounds i8, ptr %86, i64 8
-  %89 = load double, ptr %88, align 8, !tbaa !556
+  %89 = load double, ptr %88, align 8, !tbaa !574
   %90 = bitcast i64 %85 to double
   %91 = sitofp i32 %83 to double
-  %92 = getelementptr inbounds [64 x %struct.tz_math_dd], ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 1168), i64 0, i64 %81
-  %93 = load double, ptr %92, align 8, !tbaa !554
+  %92 = getelementptr inbounds %struct.tz_math_dd, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 1168), i64 %81
+  %93 = load double, ptr %92, align 8, !tbaa !572
   %94 = fsub double %90, %93
   %95 = getelementptr inbounds i8, ptr %92, i64 8
-  %96 = load double, ptr %95, align 8, !tbaa !556
+  %96 = load double, ptr %95, align 8, !tbaa !574
   %97 = fsub double %94, %96
   %98 = fmul double %87, %97
   %99 = bitcast double %98 to i64
   %100 = and i64 %99, -4294967296
   %101 = bitcast i64 %100 to double
   %102 = fsub double %98, %101
-  %103 = load double, ptr @tz_math_log2_data, align 8, !tbaa !562
+  %103 = load double, ptr @tz_math_log2_data, align 8, !tbaa !580
   %104 = fmul double %103, %101
   %105 = fmul double %103, %102
-  %106 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 8), align 8, !tbaa !564
+  %106 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 8), align 8, !tbaa !582
   %107 = fmul double %106, %98
   %108 = fadd double %107, %105
   %109 = fadd double %89, %91
@@ -2776,18 +5248,18 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
   %113 = fadd double %108, %112
   %114 = fmul double %98, %98
   %115 = fmul double %114, %114
-  %116 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 16), align 8, !tbaa !534
-  %117 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 24), align 8, !tbaa !534
+  %116 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 16), align 8, !tbaa !554
+  %117 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 24), align 8, !tbaa !554
   %118 = fmul double %98, %117
   %119 = fadd double %116, %118
-  %120 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 32), align 8, !tbaa !534
-  %121 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 40), align 8, !tbaa !534
+  %120 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 32), align 8, !tbaa !554
+  %121 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 40), align 8, !tbaa !554
   %122 = fmul double %98, %121
   %123 = fadd double %120, %122
   %124 = fmul double %114, %123
   %125 = fadd double %119, %124
-  %126 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 48), align 8, !tbaa !534
-  %127 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 56), align 8, !tbaa !534
+  %126 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 48), align 8, !tbaa !554
+  %127 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2_data, i64 56), align 8, !tbaa !554
   %128 = fmul double %98, %127
   %129 = fadd double %126, %128
   %130 = fmul double %115, %129
@@ -2798,20 +5270,20 @@ define internal double @tz_math_log2_f64(double noundef %0) local_unnamed_addr #
   br label %135
 
 135:                                              ; preds = %64, %7, %77, %71, %62, %9
-  %136 = phi double [ %56, %9 ], [ %63, %62 ], [ %72, %71 ], [ %134, %77 ], [ 0.000000e+00, %7 ], [ %0, %64 ]
+  %136 = phi double [ %134, %77 ], [ %56, %9 ], [ %63, %62 ], [ 0.000000e+00, %7 ], [ %72, %71 ], [ %0, %64 ]
   ret double %136
 }
 
-; Function Attrs: cold minsize nounwind
-define internal float @tz_math_log2_f32(float noundef %0) local_unnamed_addr #34 {
+; Function Attrs: nounwind
+define internal float @tz_math_log2_f32(float noundef %0) local_unnamed_addr #31 {
   %2 = bitcast float %0 to i32
   %3 = icmp eq i32 %2, 1065353216
-  br i1 %3, label %57, label %4, !prof !548
+  br i1 %3, label %57, label %4, !prof !566
 
 4:                                                ; preds = %1
   %5 = add i32 %2, -2139095040
   %6 = icmp ult i32 %5, -2130706432
-  br i1 %6, label %7, label %24, !prof !548
+  br i1 %6, label %7, label %24, !prof !566
 
 7:                                                ; preds = %4
   %8 = shl i32 %2, 1
@@ -2851,10 +5323,10 @@ define internal float @tz_math_log2_f32(float noundef %0) local_unnamed_addr #34
   %30 = sub i32 %25, %29
   %31 = ashr i32 %26, 23
   %32 = zext i32 %28 to i64
-  %33 = getelementptr inbounds [16 x %struct.tz_math_dd], ptr @tz_math_log2f_data, i64 0, i64 %32
-  %34 = load double, ptr %33, align 8, !tbaa !554
+  %33 = getelementptr inbounds %struct.tz_math_dd, ptr @tz_math_log2f_data, i64 %32
+  %34 = load double, ptr %33, align 8, !tbaa !572
   %35 = getelementptr inbounds i8, ptr %33, i64 8
-  %36 = load double, ptr %35, align 8, !tbaa !556
+  %36 = load double, ptr %35, align 8, !tbaa !574
   %37 = bitcast i32 %30 to float
   %38 = fpext float %37 to double
   %39 = fmul double %34, %38
@@ -2862,14 +5334,14 @@ define internal float @tz_math_log2_f32(float noundef %0) local_unnamed_addr #34
   %41 = sitofp i32 %31 to double
   %42 = fadd double %36, %41
   %43 = fmul double %40, %40
-  %44 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 264), align 8, !tbaa !534
+  %44 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 264), align 8, !tbaa !554
   %45 = fmul double %44, %40
-  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 272), align 8, !tbaa !534
+  %46 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 272), align 8, !tbaa !554
   %47 = fadd double %46, %45
-  %48 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 256), align 8, !tbaa !534
+  %48 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 256), align 8, !tbaa !554
   %49 = fmul double %48, %43
   %50 = fadd double %49, %47
-  %51 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 280), align 8, !tbaa !534
+  %51 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_log2f_data, i64 280), align 8, !tbaa !554
   %52 = fmul double %51, %40
   %53 = fadd double %42, %52
   %54 = fmul double %43, %50
@@ -2878,7 +5350,7 @@ define internal float @tz_math_log2_f32(float noundef %0) local_unnamed_addr #34
   br label %57
 
 57:                                               ; preds = %12, %1, %24, %18, %10
-  %58 = phi float [ %11, %10 ], [ %19, %18 ], [ %56, %24 ], [ 0.000000e+00, %1 ], [ %0, %12 ]
+  %58 = phi float [ %56, %24 ], [ %11, %10 ], [ 0.000000e+00, %1 ], [ %19, %18 ], [ %0, %12 ]
   ret float %58
 }
 
@@ -3094,20 +5566,20 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %12 = and i32 %9, 2047
   %13 = add nsw i32 %12, -1086
   %14 = icmp ult i32 %13, -128
-  %15 = select i1 %11, i1 true, i1 %14, !prof !548
-  br i1 %15, label %16, label %127, !prof !548
+  %15 = select i1 %11, i1 true, i1 %14, !prof !566
+  br i1 %15, label %16, label %127, !prof !566
 
 16:                                               ; preds = %2
   %17 = shl i64 %5, 1
   %18 = add i64 %17, -1
   %19 = icmp ult i64 %18, -9007199254740993
-  br i1 %19, label %39, label %20, !prof !540
+  br i1 %19, label %39, label %20, !prof !558
 
 20:                                               ; preds = %16
   %21 = icmp eq i64 %17, 0
   %22 = icmp eq i64 %4, 4607182418800017408
   %23 = or i1 %22, %21
-  br i1 %23, label %278, label %24
+  br i1 %23, label %277, label %24
 
 24:                                               ; preds = %20
   %25 = shl i64 %4, 1
@@ -3118,27 +5590,27 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
 
 29:                                               ; preds = %24
   %30 = fadd double %0, %1
-  br label %278
+  br label %277
 
 31:                                               ; preds = %24
   %32 = icmp eq i64 %25, 9214364837600034816
-  br i1 %32, label %278, label %33
+  br i1 %32, label %277, label %33
 
 33:                                               ; preds = %31
   %34 = icmp ult i64 %25, 9214364837600034816
   %35 = icmp slt i64 %5, 0
   %36 = xor i1 %34, %35
-  br i1 %36, label %278, label %37
+  br i1 %36, label %277, label %37
 
 37:                                               ; preds = %33
   %38 = fmul double %1, %1
-  br label %278
+  br label %277
 
 39:                                               ; preds = %16
   %40 = shl i64 %4, 1
   %41 = add i64 %40, -1
   %42 = icmp ult i64 %41, -9007199254740993
-  br i1 %42, label %67, label %43, !prof !540
+  br i1 %42, label %67, label %43, !prof !558
 
 43:                                               ; preds = %39
   %44 = fmul double %0, %0
@@ -3165,17 +5637,17 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   br label %61
 
 61:                                               ; preds = %49, %59, %43
-  %62 = phi double [ %60, %59 ], [ %44, %43 ], [ %44, %49 ]
+  %62 = phi double [ %60, %59 ], [ %44, %49 ], [ %44, %43 ]
   %63 = icmp sgt i64 %5, -1
-  br i1 %63, label %278, label %64
+  br i1 %63, label %277, label %64
 
 64:                                               ; preds = %61
   %65 = fdiv double 1.000000e+00, %62
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3)
-  store volatile double %65, ptr %3, align 8, !tbaa !534
-  %66 = load volatile double, ptr %3, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3)
-  br label %278
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3)
+  store volatile double %65, ptr %3, align 8, !tbaa !554
+  %66 = load volatile double, ptr %3, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3)
+  br label %277
 
 67:                                               ; preds = %39
   %68 = icmp sgt i64 %4, -1
@@ -3205,7 +5677,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   br label %84
 
 84:                                               ; preds = %69, %71, %73, %80
-  %85 = phi i32 [ 0, %69 ], [ 2, %71 ], [ 0, %73 ], [ %83, %80 ]
+  %85 = phi i32 [ 0, %73 ], [ 0, %69 ], [ 2, %71 ], [ %83, %80 ]
   %86 = icmp eq i32 %85, 0
   br i1 %86, label %87, label %89
 
@@ -3226,7 +5698,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %97 = phi i64 [ %4, %87 ], [ %93, %89 ]
   %98 = phi i32 [ 0, %87 ], [ %91, %89 ]
   %99 = phi double [ %88, %87 ], [ undef, %89 ]
-  br i1 %86, label %278, label %100
+  br i1 %86, label %277, label %100
 
 100:                                              ; preds = %95, %67
   %101 = phi i32 [ %96, %95 ], [ %7, %67 ]
@@ -3236,7 +5708,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
 
 104:                                              ; preds = %100
   %105 = icmp eq i64 %102, 4607182418800017408
-  br i1 %105, label %278, label %106
+  br i1 %105, label %277, label %106
 
 106:                                              ; preds = %104
   %107 = icmp samesign ult i32 %12, 958
@@ -3247,7 +5719,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %110 = fneg double %1
   %111 = select i1 %108, double %1, double %110
   %112 = fadd double %111, 1.000000e+00
-  br label %278
+  br label %277
 
 113:                                              ; preds = %106
   %114 = icmp slt i64 %5, 0
@@ -3256,11 +5728,11 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
 
 116:                                              ; preds = %113
   %117 = tail call double @tz_math_math_oflow(i32 noundef 0) #37
-  br label %278
+  br label %277
 
 118:                                              ; preds = %113
   %119 = tail call double @tz_math_math_uflow(i32 noundef 0) #37
-  br label %278
+  br label %277
 
 120:                                              ; preds = %100
   %121 = icmp eq i32 %101, 0
@@ -3285,12 +5757,12 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %136 = sub i64 %128, %135
   %137 = bitcast i64 %136 to double
   %138 = sitofp i32 %134 to double
-  %139 = getelementptr inbounds [128 x %struct.anon], ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 72), i64 0, i64 %132
-  %140 = load double, ptr %139, align 8, !tbaa !565
+  %139 = getelementptr inbounds %struct.anon, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 72), i64 %132
+  %140 = load double, ptr %139, align 8, !tbaa !583
   %141 = getelementptr inbounds i8, ptr %139, i64 16
-  %142 = load double, ptr %141, align 8, !tbaa !567
+  %142 = load double, ptr %141, align 8, !tbaa !585
   %143 = getelementptr inbounds i8, ptr %139, i64 24
-  %144 = load double, ptr %143, align 8, !tbaa !568
+  %144 = load double, ptr %143, align 8, !tbaa !586
   %145 = add i64 %136, 2147483648
   %146 = and i64 %145, -4294967296
   %147 = bitcast i64 %146 to double
@@ -3299,16 +5771,16 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %150 = fadd double %149, -1.000000e+00
   %151 = fmul double %140, %148
   %152 = fadd double %151, %150
-  %153 = load double, ptr @tz_math_pow_log_data, align 8, !tbaa !569
+  %153 = load double, ptr @tz_math_pow_log_data, align 8, !tbaa !587
   %154 = fmul double %153, %138
   %155 = fadd double %142, %154
   %156 = fadd double %155, %152
-  %157 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 8), align 8, !tbaa !571
+  %157 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 8), align 8, !tbaa !589
   %158 = fmul double %157, %138
   %159 = fadd double %144, %158
   %160 = fsub double %155, %156
   %161 = fadd double %152, %160
-  %162 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 16), align 8, !tbaa !534
+  %162 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 16), align 8, !tbaa !554
   %163 = fmul double %162, %152
   %164 = fmul double %152, %163
   %165 = fmul double %152, %164
@@ -3319,16 +5791,16 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %170 = fmul double %151, %169
   %171 = fsub double %156, %168
   %172 = fadd double %167, %171
-  %173 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 24), align 8, !tbaa !534
-  %174 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 32), align 8, !tbaa !534
+  %173 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 24), align 8, !tbaa !554
+  %174 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 32), align 8, !tbaa !554
   %175 = fmul double %152, %174
   %176 = fadd double %173, %175
-  %177 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 40), align 8, !tbaa !534
-  %178 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 48), align 8, !tbaa !534
+  %177 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 40), align 8, !tbaa !554
+  %178 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 48), align 8, !tbaa !554
   %179 = fmul double %152, %178
   %180 = fadd double %177, %179
-  %181 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 56), align 8, !tbaa !534
-  %182 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 64), align 8, !tbaa !534
+  %181 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 56), align 8, !tbaa !554
+  %182 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_pow_log_data, i64 64), align 8, !tbaa !554
   %183 = fmul double %152, %182
   %184 = fadd double %181, %183
   %185 = fmul double %164, %184
@@ -3361,7 +5833,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %212 = and i32 %211, 2047
   %213 = add nsw i32 %212, -969
   %214 = icmp ult i32 %213, 63
-  br i1 %214, label %230, label %215, !prof !540
+  br i1 %214, label %230, label %215, !prof !558
 
 215:                                              ; preds = %127
   %216 = icmp samesign ult i32 %212, 969
@@ -3372,7 +5844,7 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %219 = icmp eq i32 %129, 0
   %220 = fneg double %218
   %221 = select i1 %219, double %218, double %220
-  br label %278
+  br label %277
 
 222:                                              ; preds = %215
   %223 = icmp samesign ult i32 %212, 1033
@@ -3384,24 +5856,24 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
 
 226:                                              ; preds = %224
   %227 = tail call double @tz_math_math_uflow(i32 noundef %129) #37
-  br label %278
+  br label %277
 
 228:                                              ; preds = %224
   %229 = tail call double @tz_math_math_oflow(i32 noundef %129) #37
-  br label %278
+  br label %277
 
 230:                                              ; preds = %222, %127
   %231 = phi i32 [ %212, %127 ], [ 0, %222 ]
-  %232 = load double, ptr @tz_math_exp_data, align 8, !tbaa !541
+  %232 = load double, ptr @tz_math_exp_data, align 8, !tbaa !559
   %233 = fmul double %205, %232
-  %234 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 8), align 8, !tbaa !543
+  %234 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 8), align 8, !tbaa !561
   %235 = fadd double %233, %234
   %236 = bitcast double %235 to i64
   %237 = fsub double %235, %234
-  %238 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 16), align 8, !tbaa !544
+  %238 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 16), align 8, !tbaa !562
   %239 = fmul double %238, %237
   %240 = fadd double %205, %239
-  %241 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 24), align 8, !tbaa !545
+  %241 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 24), align 8, !tbaa !563
   %242 = fmul double %237, %241
   %243 = fadd double %242, %240
   %244 = fadd double %208, %243
@@ -3410,47 +5882,46 @@ define internal double @tz_math_pow_f64(double noundef %0, double noundef %1) lo
   %247 = zext i32 %129 to i64
   %248 = add i64 %236, %247
   %249 = shl i64 %248, 45
-  %250 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %246
-  %251 = load double, ptr %250, align 8, !tbaa !546
-  %252 = or i64 %246, 1
-  %253 = getelementptr inbounds [256 x i64], ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 0, i64 %252
-  %254 = load i64, ptr %253, align 8, !tbaa !546
-  %255 = add i64 %254, %249
-  %256 = fmul double %244, %244
-  %257 = fadd double %251, %244
-  %258 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 32), align 8, !tbaa !534
-  %259 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 40), align 8, !tbaa !534
-  %260 = fmul double %244, %259
-  %261 = fadd double %258, %260
-  %262 = fmul double %256, %261
-  %263 = fadd double %257, %262
-  %264 = fmul double %256, %256
-  %265 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 48), align 8, !tbaa !534
-  %266 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 56), align 8, !tbaa !534
-  %267 = fmul double %244, %266
-  %268 = fadd double %265, %267
-  %269 = fmul double %264, %268
-  %270 = fadd double %263, %269
-  %271 = icmp eq i32 %231, 0
-  br i1 %271, label %272, label %274, !prof !548
+  %250 = getelementptr inbounds i64, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 112), i64 %246
+  %251 = load double, ptr %250, align 8, !tbaa !564
+  %252 = getelementptr inbounds i8, ptr %250, i64 8
+  %253 = load i64, ptr %252, align 8, !tbaa !564
+  %254 = add i64 %253, %249
+  %255 = fmul double %244, %244
+  %256 = fadd double %251, %244
+  %257 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 32), align 8, !tbaa !554
+  %258 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 40), align 8, !tbaa !554
+  %259 = fmul double %244, %258
+  %260 = fadd double %257, %259
+  %261 = fmul double %255, %260
+  %262 = fadd double %256, %261
+  %263 = fmul double %255, %255
+  %264 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 48), align 8, !tbaa !554
+  %265 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp_data, i64 56), align 8, !tbaa !554
+  %266 = fmul double %244, %265
+  %267 = fadd double %264, %266
+  %268 = fmul double %263, %267
+  %269 = fadd double %262, %268
+  %270 = icmp eq i32 %231, 0
+  br i1 %270, label %271, label %273, !prof !566
 
-272:                                              ; preds = %230
-  %273 = tail call fastcc double @specialcase.6(double noundef %270, i64 noundef %255, i64 noundef %236) #39
-  br label %278
+271:                                              ; preds = %230
+  %272 = tail call fastcc double @specialcase.14(double noundef %269, i64 noundef %254, i64 noundef %236) #38
+  br label %277
 
-274:                                              ; preds = %230
-  %275 = bitcast i64 %255 to double
-  %276 = fmul double %270, %275
-  %277 = fadd double %276, %275
-  br label %278
+273:                                              ; preds = %230
+  %274 = bitcast i64 %254 to double
+  %275 = fmul double %269, %274
+  %276 = fadd double %275, %274
+  br label %277
 
-278:                                              ; preds = %274, %272, %228, %226, %217, %116, %118, %104, %64, %61, %33, %31, %20, %95, %109, %37, %29
-  %279 = phi double [ %30, %29 ], [ %38, %37 ], [ %112, %109 ], [ %99, %95 ], [ 1.000000e+00, %20 ], [ 1.000000e+00, %31 ], [ 0.000000e+00, %33 ], [ %66, %64 ], [ %62, %61 ], [ 1.000000e+00, %104 ], [ %117, %116 ], [ %119, %118 ], [ %221, %217 ], [ %227, %226 ], [ %229, %228 ], [ %273, %272 ], [ %277, %274 ]
-  ret double %279
+277:                                              ; preds = %273, %271, %228, %226, %217, %116, %118, %104, %64, %61, %33, %31, %20, %95, %109, %37, %29
+  %278 = phi double [ %99, %95 ], [ 1.000000e+00, %20 ], [ %30, %29 ], [ %119, %118 ], [ 1.000000e+00, %31 ], [ %38, %37 ], [ 0.000000e+00, %33 ], [ %62, %61 ], [ %112, %109 ], [ 1.000000e+00, %104 ], [ %117, %116 ], [ %66, %64 ], [ %221, %217 ], [ %227, %226 ], [ %229, %228 ], [ %272, %271 ], [ %276, %273 ]
+  ret double %278
 }
 
 ; Function Attrs: inlinehint nounwind
-define internal fastcc double @specialcase.6(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #35 {
+define internal fastcc double @specialcase.14(double noundef %0, i64 noundef %1, i64 noundef %2) unnamed_addr #35 {
   %4 = alloca double, align 8
   %5 = alloca double, align 8
   %6 = and i64 %2, 2147483648
@@ -3489,14 +5960,14 @@ define internal fastcc double @specialcase.6(double noundef %0, i64 noundef %1, 
   %33 = and i64 %15, -9223372036854775808
   %34 = bitcast i64 %33 to double
   %35 = select i1 %32, double %34, double %31
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %5)
-  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !534
-  %36 = load volatile double, ptr %5, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %5)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %5)
+  store volatile double 0x10000000000000, ptr %5, align 8, !tbaa !554
+  %36 = load volatile double, ptr %5, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %5)
   %37 = fmul double %36, 0x10000000000000
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %4)
-  store volatile double %37, ptr %4, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %4)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4)
+  store volatile double %37, ptr %4, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4)
   br label %38
 
 38:                                               ; preds = %21, %14
@@ -3516,19 +5987,19 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %5 = bitcast float %1 to i32
   %6 = add i32 %4, -2139095040
   %7 = icmp ult i32 %6, -2130706432
-  br i1 %7, label %12, label %8, !prof !548
+  br i1 %7, label %12, label %8, !prof !566
 
 8:                                                ; preds = %2
   %9 = shl i32 %5, 1
   %10 = add i32 %9, 16777216
   %11 = icmp ult i32 %10, 16777217
-  br i1 %11, label %12, label %105, !prof !548
+  br i1 %11, label %12, label %105, !prof !566
 
 12:                                               ; preds = %2, %8
   %13 = shl i32 %5, 1
   %14 = add i32 %13, -1
   %15 = icmp ult i32 %14, -16777217
-  br i1 %15, label %35, label %16, !prof !540
+  br i1 %15, label %35, label %16, !prof !558
 
 16:                                               ; preds = %12
   %17 = icmp eq i32 %13, 0
@@ -3565,7 +6036,7 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %36 = shl i32 %4, 1
   %37 = add i32 %36, -1
   %38 = icmp ult i32 %37, -16777217
-  br i1 %38, label %64, label %39, !prof !540
+  br i1 %38, label %64, label %39, !prof !558
 
 39:                                               ; preds = %35
   %40 = fmul float %0, %0
@@ -3594,17 +6065,17 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %57 = fneg float %40
   br label %58
 
-58:                                               ; preds = %42, %47, %56, %39
-  %59 = phi float [ %57, %56 ], [ %40, %39 ], [ %40, %47 ], [ %40, %42 ]
+58:                                               ; preds = %47, %42, %56, %39
+  %59 = phi float [ %57, %56 ], [ %40, %47 ], [ %40, %39 ], [ %40, %42 ]
   %60 = icmp sgt i32 %5, -1
   br i1 %60, label %181, label %61
 
 61:                                               ; preds = %58
   %62 = fdiv float 1.000000e+00, %59
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %3)
-  store volatile float %62, ptr %3, align 4, !tbaa !538
-  %63 = load volatile float, ptr %3, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %3)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3)
+  store volatile float %62, ptr %3, align 4, !tbaa !556
+  %63 = load volatile float, ptr %3, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3)
   br label %181
 
 64:                                               ; preds = %35
@@ -3636,7 +6107,7 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   br label %82
 
 82:                                               ; preds = %66, %70, %72, %78
-  %83 = phi i32 [ 0, %66 ], [ 2, %70 ], [ 0, %72 ], [ %81, %78 ]
+  %83 = phi i32 [ 0, %72 ], [ 0, %66 ], [ 2, %70 ], [ %81, %78 ]
   %84 = icmp eq i32 %83, 0
   br i1 %84, label %85, label %87
 
@@ -3680,10 +6151,10 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %112 = sub i32 %106, %111
   %113 = ashr i32 %108, 23
   %114 = zext i32 %110 to i64
-  %115 = getelementptr inbounds [16 x %struct.tz_math_dd], ptr @tz_math_powf_log2_data, i64 0, i64 %114
-  %116 = load double, ptr %115, align 8, !tbaa !554
+  %115 = getelementptr inbounds %struct.tz_math_dd, ptr @tz_math_powf_log2_data, i64 %114
+  %116 = load double, ptr %115, align 8, !tbaa !572
   %117 = getelementptr inbounds i8, ptr %115, i64 8
-  %118 = load double, ptr %117, align 8, !tbaa !556
+  %118 = load double, ptr %117, align 8, !tbaa !574
   %119 = bitcast i32 %112 to float
   %120 = fpext float %119 to double
   %121 = fmul double %116, %120
@@ -3691,16 +6162,16 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %123 = sitofp i32 %113 to double
   %124 = fadd double %118, %123
   %125 = fmul double %122, %122
-  %126 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 256), align 8, !tbaa !534
+  %126 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 256), align 8, !tbaa !554
   %127 = fmul double %126, %122
-  %128 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 264), align 8, !tbaa !534
+  %128 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 264), align 8, !tbaa !554
   %129 = fadd double %128, %127
-  %130 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 272), align 8, !tbaa !534
+  %130 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 272), align 8, !tbaa !554
   %131 = fmul double %130, %122
-  %132 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 280), align 8, !tbaa !534
+  %132 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 280), align 8, !tbaa !554
   %133 = fadd double %132, %131
   %134 = fmul double %125, %125
-  %135 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 288), align 8, !tbaa !534
+  %135 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_powf_log2_data, i64 288), align 8, !tbaa !554
   %136 = fmul double %122, %135
   %137 = fadd double %124, %136
   %138 = fmul double %125, %133
@@ -3712,7 +6183,7 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   %144 = bitcast double %143 to i64
   %145 = and i64 %144, 9223231299366420480
   %146 = icmp samesign ugt i64 %145, 4638426141214900224
-  br i1 %146, label %147, label %155, !prof !548
+  br i1 %146, label %147, label %155, !prof !566
 
 147:                                              ; preds = %105
   %148 = fcmp ogt double %143, 0x405FFFFFFFD1D571
@@ -3731,25 +6202,25 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   br label %181
 
 155:                                              ; preds = %151, %105
-  %156 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 256), align 8, !tbaa !553
+  %156 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 256), align 8, !tbaa !571
   %157 = fadd double %143, %156
   %158 = bitcast double %157 to i64
   %159 = fsub double %157, %156
   %160 = fsub double %143, %159
   %161 = and i64 %158, 31
-  %162 = getelementptr inbounds [32 x i64], ptr @tz_math_exp2f_data, i64 0, i64 %161
-  %163 = load i64, ptr %162, align 8, !tbaa !546
+  %162 = getelementptr inbounds i64, ptr @tz_math_exp2f_data, i64 %161
+  %163 = load i64, ptr %162, align 8, !tbaa !564
   %164 = zext i32 %107 to i64
   %165 = add i64 %158, %164
   %166 = shl i64 %165, 47
   %167 = add i64 %166, %163
   %168 = bitcast i64 %167 to double
-  %169 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 264), align 8, !tbaa !534
+  %169 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 264), align 8, !tbaa !554
   %170 = fmul double %169, %160
-  %171 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 272), align 8, !tbaa !534
+  %171 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 272), align 8, !tbaa !554
   %172 = fadd double %171, %170
   %173 = fmul double %160, %160
-  %174 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 280), align 8, !tbaa !534
+  %174 = load double, ptr getelementptr inbounds (i8, ptr @tz_math_exp2f_data, i64 280), align 8, !tbaa !554
   %175 = fmul double %160, %174
   %176 = fadd double %175, 1.000000e+00
   %177 = fmul double %173, %172
@@ -3759,7 +6230,7 @@ define internal float @tz_math_pow_f32(float noundef %0, float noundef %1) local
   br label %181
 
 181:                                              ; preds = %149, %153, %155, %61, %58, %29, %27, %16, %92, %33, %25
-  %182 = phi float [ %26, %25 ], [ %34, %33 ], [ %95, %92 ], [ 1.000000e+00, %16 ], [ 1.000000e+00, %27 ], [ 0.000000e+00, %29 ], [ %63, %61 ], [ %59, %58 ], [ %150, %149 ], [ %154, %153 ], [ %180, %155 ]
+  %182 = phi float [ %95, %92 ], [ 1.000000e+00, %16 ], [ %26, %25 ], [ %180, %155 ], [ 1.000000e+00, %27 ], [ %34, %33 ], [ 0.000000e+00, %29 ], [ %59, %58 ], [ %63, %61 ], [ %150, %149 ], [ %154, %153 ]
   ret float %182
 }
 
@@ -3977,7 +6448,7 @@ define internal double @tz_math_hypot_f64(double noundef %0, double noundef %1) 
   br label %69
 
 69:                                               ; preds = %17, %2, %36, %24
-  %70 = phi double [ %25, %24 ], [ %68, %36 ], [ %9, %2 ], [ %8, %17 ]
+  %70 = phi double [ %68, %36 ], [ %9, %2 ], [ %25, %24 ], [ %8, %17 ]
   ret double %70
 }
 
@@ -4041,7 +6512,7 @@ define internal float @tz_math_hypot_f32(float noundef %0, float noundef %1) loc
   br label %44
 
 44:                                               ; preds = %2, %32, %20
-  %45 = phi float [ %21, %20 ], [ %43, %32 ], [ %9, %2 ]
+  %45 = phi float [ %43, %32 ], [ %21, %20 ], [ %9, %2 ]
   ret float %45
 }
 
@@ -4214,8 +6685,8 @@ define internal double @tz_math_tan(double noundef %0, double noundef %1, i32 no
 define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_unnamed_addr #31 {
   %3 = alloca [3 x double], align 16
   %4 = alloca [2 x double], align 16
-  call void @llvm.lifetime.start.p0(i64 24, ptr nonnull %3) #38
-  call void @llvm.lifetime.start.p0(i64 16, ptr nonnull %4) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #39
   %5 = bitcast double %0 to i64
   %6 = lshr i64 %5, 32
   %7 = trunc i64 %6 to i32
@@ -4240,19 +6711,19 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 18:                                               ; preds = %17
   %19 = fadd double %0, 0xBFF921FB54400000
   %20 = fadd double %19, 0xBDD0B4611A626331
-  store double %20, ptr %1, align 8, !tbaa !534
+  store double %20, ptr %1, align 8, !tbaa !554
   %21 = fsub double %19, %20
   %22 = fadd double %21, 0xBDD0B4611A626331
-  store double %22, ptr %16, align 8, !tbaa !534
+  store double %22, ptr %16, align 8, !tbaa !554
   br label %187
 
 23:                                               ; preds = %17
   %24 = fadd double %0, 0x3FF921FB54400000
   %25 = fadd double %24, 0x3DD0B4611A626331
-  store double %25, ptr %1, align 8, !tbaa !534
+  store double %25, ptr %1, align 8, !tbaa !554
   %26 = fsub double %24, %25
   %27 = fadd double %26, 0x3DD0B4611A626331
-  store double %27, ptr %16, align 8, !tbaa !534
+  store double %27, ptr %16, align 8, !tbaa !554
   br label %187
 
 28:                                               ; preds = %13
@@ -4261,19 +6732,19 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 29:                                               ; preds = %28
   %30 = fadd double %0, 0xC00921FB54400000
   %31 = fadd double %30, 0xBDE0B4611A626331
-  store double %31, ptr %1, align 8, !tbaa !534
+  store double %31, ptr %1, align 8, !tbaa !554
   %32 = fsub double %30, %31
   %33 = fadd double %32, 0xBDE0B4611A626331
-  store double %33, ptr %16, align 8, !tbaa !534
+  store double %33, ptr %16, align 8, !tbaa !554
   br label %187
 
 34:                                               ; preds = %28
   %35 = fadd double %0, 0x400921FB54400000
   %36 = fadd double %35, 0x3DE0B4611A626331
-  store double %36, ptr %1, align 8, !tbaa !534
+  store double %36, ptr %1, align 8, !tbaa !554
   %37 = fsub double %35, %36
   %38 = fadd double %37, 0x3DE0B4611A626331
-  store double %38, ptr %16, align 8, !tbaa !534
+  store double %38, ptr %16, align 8, !tbaa !554
   br label %187
 
 39:                                               ; preds = %2
@@ -4296,19 +6767,19 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 48:                                               ; preds = %45
   %49 = fadd double %0, 0xC012D97C7F300000
   %50 = fadd double %49, 0xBDE90E91A79394CA
-  store double %50, ptr %1, align 8, !tbaa !534
+  store double %50, ptr %1, align 8, !tbaa !554
   %51 = fsub double %49, %50
   %52 = fadd double %51, 0xBDE90E91A79394CA
-  store double %52, ptr %47, align 8, !tbaa !534
+  store double %52, ptr %47, align 8, !tbaa !554
   br label %187
 
 53:                                               ; preds = %45
   %54 = fadd double %0, 0x4012D97C7F300000
   %55 = fadd double %54, 0x3DE90E91A79394CA
-  store double %55, ptr %1, align 8, !tbaa !534
+  store double %55, ptr %1, align 8, !tbaa !554
   %56 = fsub double %54, %55
   %57 = fadd double %56, 0x3DE90E91A79394CA
-  store double %57, ptr %47, align 8, !tbaa !534
+  store double %57, ptr %47, align 8, !tbaa !554
   br label %187
 
 58:                                               ; preds = %41
@@ -4323,19 +6794,19 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 63:                                               ; preds = %60
   %64 = fadd double %0, 0xC01921FB54400000
   %65 = fadd double %64, 0xBDF0B4611A626331
-  store double %65, ptr %1, align 8, !tbaa !534
+  store double %65, ptr %1, align 8, !tbaa !554
   %66 = fsub double %64, %65
   %67 = fadd double %66, 0xBDF0B4611A626331
-  store double %67, ptr %62, align 8, !tbaa !534
+  store double %67, ptr %62, align 8, !tbaa !554
   br label %187
 
 68:                                               ; preds = %60
   %69 = fadd double %0, 0x401921FB54400000
   %70 = fadd double %69, 0x3DF0B4611A626331
-  store double %70, ptr %1, align 8, !tbaa !534
+  store double %70, ptr %1, align 8, !tbaa !554
   %71 = fsub double %69, %70
   %72 = fadd double %71, 0x3DF0B4611A626331
-  store double %72, ptr %62, align 8, !tbaa !534
+  store double %72, ptr %62, align 8, !tbaa !554
   br label %187
 
 73:                                               ; preds = %39
@@ -4352,7 +6823,7 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %82 = fmul double %78, 0x3DD0B4611A626331
   %83 = fsub double %81, %82
   %84 = fcmp olt double %83, 0xBFE921FB54442D18
-  br i1 %84, label %85, label %91, !prof !548
+  br i1 %84, label %85, label %91, !prof !566
 
 85:                                               ; preds = %75
   %86 = add nsw i32 %79, -1
@@ -4364,7 +6835,7 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 
 91:                                               ; preds = %75
   %92 = fcmp ogt double %83, 0x3FE921FB54442D18
-  br i1 %92, label %93, label %99, !prof !548
+  br i1 %92, label %93, label %99, !prof !566
 
 93:                                               ; preds = %91
   %94 = add nsw i32 %79, 1
@@ -4380,7 +6851,7 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %102 = phi double [ %87, %85 ], [ %95, %93 ], [ %78, %91 ]
   %103 = phi i32 [ %86, %85 ], [ %94, %93 ], [ %79, %91 ]
   %104 = fsub double %101, %100
-  store double %104, ptr %1, align 8, !tbaa !534
+  store double %104, ptr %1, align 8, !tbaa !554
   %105 = bitcast double %104 to i64
   %106 = lshr i64 %105, 52
   %107 = trunc i64 %106 to i32
@@ -4398,7 +6869,7 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %117 = fsub double %116, %113
   %118 = fsub double %115, %117
   %119 = fsub double %114, %118
-  store double %119, ptr %1, align 8, !tbaa !534
+  store double %119, ptr %1, align 8, !tbaa !554
   %120 = bitcast double %119 to i64
   %121 = lshr i64 %120, 52
   %122 = trunc i64 %121 to i32
@@ -4415,17 +6886,17 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %131 = fsub double %130, %127
   %132 = fsub double %129, %131
   %133 = fsub double %128, %132
-  store double %133, ptr %1, align 8, !tbaa !534
+  store double %133, ptr %1, align 8, !tbaa !554
   br label %134
 
 134:                                              ; preds = %112, %126, %99
   %135 = phi double [ %132, %126 ], [ %118, %112 ], [ %100, %99 ]
   %136 = phi double [ %128, %126 ], [ %114, %112 ], [ %101, %99 ]
-  %137 = load double, ptr %1, align 8, !tbaa !534
+  %137 = load double, ptr %1, align 8, !tbaa !554
   %138 = fsub double %136, %137
   %139 = fsub double %138, %135
   %140 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %139, ptr %140, align 8, !tbaa !534
+  store double %139, ptr %140, align 8, !tbaa !554
   br label %187
 
 141:                                              ; preds = %73
@@ -4435,8 +6906,8 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
 143:                                              ; preds = %141
   %144 = fsub double %0, %0
   %145 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %144, ptr %145, align 8, !tbaa !534
-  store double %144, ptr %1, align 8, !tbaa !534
+  store double %144, ptr %145, align 8, !tbaa !554
+  store double %144, ptr %1, align 8, !tbaa !554
   br label %187
 
 146:                                              ; preds = %141
@@ -4450,26 +6921,26 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %152 = phi double [ %149, %146 ], [ %157, %150 ]
   %153 = fptosi double %152 to i32
   %154 = sitofp i32 %153 to double
-  %155 = getelementptr inbounds [3 x double], ptr %3, i64 0, i64 %151
-  store double %154, ptr %155, align 8, !tbaa !534
+  %155 = getelementptr inbounds double, ptr %3, i64 %151
+  store double %154, ptr %155, align 8, !tbaa !554
   %156 = fsub double %152, %154
   %157 = fmul double %156, 0x4170000000000000
   %158 = add nuw nsw i64 %151, 1
   %159 = icmp eq i64 %151, 0
-  br i1 %159, label %150, label %160, !llvm.loop !572
+  br i1 %159, label %150, label %160, !llvm.loop !590
 
 160:                                              ; preds = %150
   %161 = getelementptr inbounds i8, ptr %3, i64 16
-  store double %157, ptr %161, align 16, !tbaa !534
+  store double %157, ptr %161, align 16, !tbaa !554
   br label %162
 
 162:                                              ; preds = %162, %160
   %163 = phi i64 [ %167, %162 ], [ 2, %160 ]
-  %164 = getelementptr inbounds [3 x double], ptr %3, i64 0, i64 %163
-  %165 = load double, ptr %164, align 8, !tbaa !534
+  %164 = getelementptr inbounds double, ptr %3, i64 %163
+  %165 = load double, ptr %164, align 8, !tbaa !554
   %166 = fcmp oeq double %165, 0.000000e+00
   %167 = add nsw i64 %163, -1
-  br i1 %166, label %162, label %168, !llvm.loop !573
+  br i1 %166, label %162, label %168, !llvm.loop !591
 
 168:                                              ; preds = %162
   %169 = trunc i64 %163 to i32
@@ -4478,32 +6949,32 @@ define internal i32 @tz_math_rem_pio2(double noundef %0, ptr noundef %1) local_u
   %172 = add nsw i32 %169, 1
   %173 = call i32 @tz_math_rem_pio2_large(ptr noundef nonnull %3, ptr noundef nonnull %4, i32 noundef %171, i32 noundef %172, i32 noundef 1) #37
   %174 = icmp sgt i64 %5, -1
-  %175 = load double, ptr %4, align 16, !tbaa !534
+  %175 = load double, ptr %4, align 16, !tbaa !554
   br i1 %174, label %183, label %176
 
 176:                                              ; preds = %168
   %177 = fneg double %175
-  store double %177, ptr %1, align 8, !tbaa !534
+  store double %177, ptr %1, align 8, !tbaa !554
   %178 = getelementptr inbounds i8, ptr %4, i64 8
-  %179 = load double, ptr %178, align 8, !tbaa !534
+  %179 = load double, ptr %178, align 8, !tbaa !554
   %180 = fneg double %179
   %181 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %180, ptr %181, align 8, !tbaa !534
+  store double %180, ptr %181, align 8, !tbaa !554
   %182 = sub nsw i32 0, %173
   br label %187
 
 183:                                              ; preds = %168
-  store double %175, ptr %1, align 8, !tbaa !534
+  store double %175, ptr %1, align 8, !tbaa !554
   %184 = getelementptr inbounds i8, ptr %4, i64 8
-  %185 = load double, ptr %184, align 8, !tbaa !534
+  %185 = load double, ptr %184, align 8, !tbaa !554
   %186 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %185, ptr %186, align 8, !tbaa !534
+  store double %185, ptr %186, align 8, !tbaa !554
   br label %187
 
 187:                                              ; preds = %183, %176, %143, %134, %68, %63, %53, %48, %34, %29, %23, %18
   %188 = phi i32 [ %103, %134 ], [ -1, %23 ], [ 1, %18 ], [ -2, %34 ], [ 2, %29 ], [ -3, %53 ], [ 3, %48 ], [ -4, %68 ], [ 4, %63 ], [ 0, %143 ], [ %182, %176 ], [ %173, %183 ]
-  call void @llvm.lifetime.end.p0(i64 16, ptr nonnull %4) #38
-  call void @llvm.lifetime.end.p0(i64 24, ptr nonnull %3) #38
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #39
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret i32 %188
 }
 
@@ -4513,13 +6984,13 @@ define internal i32 @tz_math_rem_pio2_large(ptr noundef readonly %0, ptr noundef
   %7 = alloca [20 x double], align 16
   %8 = alloca [20 x double], align 16
   %9 = alloca [20 x double], align 16
-  call void @llvm.lifetime.start.p0(i64 80, ptr nonnull %6) #38
-  call void @llvm.lifetime.start.p0(i64 160, ptr nonnull %7) #38
-  call void @llvm.lifetime.start.p0(i64 160, ptr nonnull %8) #38
-  call void @llvm.lifetime.start.p0(i64 160, ptr nonnull %9) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %6) #39
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %7) #39
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %8) #39
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %9) #39
   %10 = sext i32 %4 to i64
-  %11 = getelementptr inbounds [4 x i32], ptr @init_jk, i64 0, i64 %10
-  %12 = load i32, ptr %11, align 4, !tbaa !574
+  %11 = getelementptr inbounds i32, ptr @init_jk, i64 %10
+  %12 = load i32, ptr %11, align 4, !tbaa !528
   %13 = add nsw i32 %3, -1
   %14 = add nsw i32 %2, -3
   %15 = sdiv i32 %14, 24
@@ -4553,586 +7024,612 @@ define internal i32 @tz_math_rem_pio2_large(ptr noundef readonly %0, ptr noundef
 
 36:                                               ; preds = %32
   %37 = zext i32 %34 to i64
-  %38 = getelementptr inbounds [690 x i32], ptr @ipio2, i64 0, i64 %37
-  %39 = load i32, ptr %38, align 4, !tbaa !574
+  %38 = getelementptr inbounds i32, ptr @ipio2, i64 %37
+  %39 = load i32, ptr %38, align 4, !tbaa !528
   %40 = sitofp i32 %39 to double
   br label %41
 
 41:                                               ; preds = %32, %36
   %42 = phi double [ %40, %36 ], [ 0.000000e+00, %32 ]
-  %43 = getelementptr inbounds [20 x double], ptr %7, i64 0, i64 %33
-  store double %42, ptr %43, align 8, !tbaa !534
+  %43 = getelementptr inbounds double, ptr %7, i64 %33
+  store double %42, ptr %43, align 8, !tbaa !554
   %44 = add nuw nsw i64 %33, 1
   %45 = add nsw i32 %34, 1
   %46 = icmp eq i64 %44, %25
-  br i1 %46, label %26, label %32, !llvm.loop !576
+  br i1 %46, label %26, label %32, !llvm.loop !592
 
-47:                                               ; preds = %26, %74
-  %48 = phi i64 [ 0, %26 ], [ %77, %74 ]
-  br i1 %27, label %49, label %74
+47:                                               ; preds = %26, %77
+  %48 = phi i64 [ 0, %26 ], [ %80, %77 ]
+  br i1 %27, label %49, label %77
 
 49:                                               ; preds = %47
   %50 = trunc i64 %48 to i32
   %51 = add i32 %13, %50
-  br label %60
+  br label %63
 
-52:                                               ; preds = %74
+52:                                               ; preds = %77
   %53 = icmp sgt i32 %19, 0
   %54 = icmp eq i32 %19, 0
   %55 = sub i32 48, %18
   %56 = sub i32 47, %18
-  %57 = sext i32 %12 to i64
-  %58 = zext i32 %16 to i64
-  %59 = zext i32 %3 to i64
-  br label %80
+  %57 = icmp sgt i32 %3, 0
+  %58 = sext i32 %12 to i64
+  %59 = sext i32 %12 to i64
+  %60 = zext i32 %16 to i64
+  %61 = getelementptr i32, ptr @ipio2, i64 %60
+  %62 = zext i32 %3 to i64
+  br label %83
 
-60:                                               ; preds = %49, %60
-  %61 = phi i64 [ 0, %49 ], [ %72, %60 ]
-  %62 = phi double [ 0.000000e+00, %49 ], [ %71, %60 ]
-  %63 = getelementptr inbounds double, ptr %0, i64 %61
-  %64 = load double, ptr %63, align 8, !tbaa !534
-  %65 = trunc i64 %61 to i32
-  %66 = sub i32 %51, %65
-  %67 = sext i32 %66 to i64
-  %68 = getelementptr inbounds [20 x double], ptr %7, i64 0, i64 %67
-  %69 = load double, ptr %68, align 8, !tbaa !534
-  %70 = fmul double %64, %69
-  %71 = fadd double %62, %70
-  %72 = add nuw nsw i64 %61, 1
-  %73 = icmp eq i64 %72, %31
-  br i1 %73, label %74, label %60, !llvm.loop !577
+63:                                               ; preds = %49, %63
+  %64 = phi i64 [ 0, %49 ], [ %75, %63 ]
+  %65 = phi double [ 0.000000e+00, %49 ], [ %74, %63 ]
+  %66 = getelementptr inbounds double, ptr %0, i64 %64
+  %67 = load double, ptr %66, align 8, !tbaa !554
+  %68 = trunc i64 %64 to i32
+  %69 = sub i32 %51, %68
+  %70 = sext i32 %69 to i64
+  %71 = getelementptr inbounds double, ptr %7, i64 %70
+  %72 = load double, ptr %71, align 8, !tbaa !554
+  %73 = fmul double %67, %72
+  %74 = fadd double %65, %73
+  %75 = add nuw nsw i64 %64, 1
+  %76 = icmp eq i64 %75, %31
+  br i1 %76, label %77, label %63, !llvm.loop !593
 
-74:                                               ; preds = %60, %47
-  %75 = phi double [ 0.000000e+00, %47 ], [ %71, %60 ]
-  %76 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %48
-  store double %75, ptr %76, align 8, !tbaa !534
-  %77 = add nuw nsw i64 %48, 1
-  %78 = icmp eq i64 %77, %30
-  br i1 %78, label %52, label %47, !llvm.loop !578
+77:                                               ; preds = %63, %47
+  %78 = phi double [ 0.000000e+00, %47 ], [ %74, %63 ]
+  %79 = getelementptr inbounds double, ptr %9, i64 %48
+  store double %78, ptr %79, align 8, !tbaa !554
+  %80 = add nuw nsw i64 %48, 1
+  %81 = icmp eq i64 %80, %30
+  br i1 %81, label %52, label %47, !llvm.loop !594
 
-79:                                               ; preds = %228
-  br label %80, !llvm.loop !579
+82:                                               ; preds = %237
+  br label %83, !llvm.loop !595
 
-80:                                               ; preds = %79, %52
-  %81 = phi i32 [ %12, %52 ], [ %203, %79 ]
-  %82 = sext i32 %81 to i64
-  %83 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %82
-  %84 = load double, ptr %83, align 8, !tbaa !534
-  %85 = icmp sgt i32 %81, 0
-  br i1 %85, label %86, label %105
+83:                                               ; preds = %82, %52
+  %84 = phi i32 [ %12, %52 ], [ %210, %82 ]
+  %85 = sext i32 %84 to i64
+  %86 = getelementptr inbounds double, ptr %9, i64 %85
+  %87 = load double, ptr %86, align 8, !tbaa !554
+  %88 = icmp sgt i32 %84, 0
+  br i1 %88, label %89, label %110
 
-86:                                               ; preds = %80
-  %87 = zext i32 %81 to i64
-  br label %88
+89:                                               ; preds = %83
+  %90 = zext i32 %84 to i64
+  %91 = zext i32 %84 to i64
+  br label %92
 
-88:                                               ; preds = %86, %88
-  %89 = phi i64 [ 0, %86 ], [ %103, %88 ]
-  %90 = phi i64 [ %87, %86 ], [ %99, %88 ]
-  %91 = phi double [ %84, %86 ], [ %102, %88 ]
-  %92 = fmul double %91, 0x3E70000000000000
-  %93 = fptosi double %92 to i32
-  %94 = sitofp i32 %93 to double
-  %95 = fmul double %94, 0x4170000000000000
-  %96 = fsub double %91, %95
+92:                                               ; preds = %89, %92
+  %93 = phi i64 [ 0, %89 ], [ %107, %92 ]
+  %94 = phi i64 [ %90, %89 ], [ %108, %92 ]
+  %95 = phi double [ %87, %89 ], [ %106, %92 ]
+  %96 = fmul double %95, 0x3E70000000000000
   %97 = fptosi double %96 to i32
-  %98 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %89
-  store i32 %97, ptr %98, align 4, !tbaa !574
-  %99 = add nsw i64 %90, -1
-  %100 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %99
-  %101 = load double, ptr %100, align 8, !tbaa !534
-  %102 = fadd double %101, %94
-  %103 = add nuw nsw i64 %89, 1
-  %104 = icmp eq i64 %103, %87
-  br i1 %104, label %105, label %88, !llvm.loop !580
+  %98 = sitofp i32 %97 to double
+  %99 = fmul double %98, 0x4170000000000000
+  %100 = fsub double %95, %99
+  %101 = fptosi double %100 to i32
+  %102 = getelementptr inbounds i32, ptr %6, i64 %93
+  store i32 %101, ptr %102, align 4, !tbaa !528
+  %103 = getelementptr double, ptr %9, i64 %94
+  %104 = getelementptr i8, ptr %103, i64 -8
+  %105 = load double, ptr %104, align 8, !tbaa !554
+  %106 = fadd double %105, %98
+  %107 = add nuw nsw i64 %93, 1
+  %108 = add nsw i64 %94, -1
+  %109 = icmp eq i64 %107, %91
+  br i1 %109, label %110, label %92, !llvm.loop !596
 
-105:                                              ; preds = %88, %80
-  %106 = phi double [ %84, %80 ], [ %102, %88 ]
-  %107 = tail call double @tz_math_scalbn_f64(double noundef %106, i32 noundef %19) #37
-  %108 = fmul double %107, 1.250000e-01
-  %109 = tail call double @tz_math_floor_f64(double noundef %108) #37
-  %110 = fmul double %109, 8.000000e+00
-  %111 = fsub double %107, %110
-  %112 = fptosi double %111 to i32
-  %113 = sitofp i32 %112 to double
-  %114 = fsub double %111, %113
-  br i1 %53, label %115, label %125
+110:                                              ; preds = %92, %83
+  %111 = phi double [ %87, %83 ], [ %106, %92 ]
+  %112 = tail call double @tz_math_scalbn_f64(double noundef %111, i32 noundef %19) #37
+  %113 = fmul double %112, 1.250000e-01
+  %114 = tail call double @tz_math_floor_f64(double noundef %113) #37
+  %115 = fmul double %114, 8.000000e+00
+  %116 = fsub double %112, %115
+  %117 = fptosi double %116 to i32
+  %118 = sitofp i32 %117 to double
+  %119 = fsub double %116, %118
+  br i1 %53, label %120, label %129
 
-115:                                              ; preds = %105
-  %116 = add nsw i32 %81, -1
-  %117 = sext i32 %116 to i64
-  %118 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %117
-  %119 = load i32, ptr %118, align 4, !tbaa !574
-  %120 = ashr i32 %119, %55
-  %121 = add nsw i32 %120, %112
-  %122 = shl i32 %120, %55
-  %123 = sub nsw i32 %119, %122
-  store i32 %123, ptr %118, align 4, !tbaa !574
-  %124 = ashr i32 %123, %56
-  br label %135
+120:                                              ; preds = %110
+  %121 = getelementptr i32, ptr %6, i64 %85
+  %122 = getelementptr i8, ptr %121, i64 -4
+  %123 = load i32, ptr %122, align 4, !tbaa !528
+  %124 = ashr i32 %123, %55
+  %125 = add nsw i32 %124, %117
+  %126 = shl i32 %124, %55
+  %127 = sub nsw i32 %123, %126
+  store i32 %127, ptr %122, align 4, !tbaa !528
+  %128 = ashr i32 %127, %56
+  br label %138
 
-125:                                              ; preds = %105
-  br i1 %54, label %126, label %132
+129:                                              ; preds = %110
+  br i1 %54, label %130, label %135
 
-126:                                              ; preds = %125
-  %127 = add nsw i32 %81, -1
-  %128 = sext i32 %127 to i64
-  %129 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %128
-  %130 = load i32, ptr %129, align 4, !tbaa !574
-  %131 = ashr i32 %130, 23
-  br label %135
+130:                                              ; preds = %129
+  %131 = getelementptr i32, ptr %6, i64 %85
+  %132 = getelementptr i8, ptr %131, i64 -4
+  %133 = load i32, ptr %132, align 4, !tbaa !528
+  %134 = ashr i32 %133, 23
+  br label %138
 
-132:                                              ; preds = %125
-  %133 = fcmp ult double %114, 5.000000e-01
-  br i1 %133, label %135, label %134
+135:                                              ; preds = %129
+  %136 = fcmp ult double %119, 5.000000e-01
+  br i1 %136, label %138, label %137
 
-134:                                              ; preds = %132
-  br label %135
+137:                                              ; preds = %135
+  br label %138
 
-135:                                              ; preds = %126, %134, %132, %115
-  %136 = phi i32 [ %121, %115 ], [ %112, %126 ], [ %112, %134 ], [ %112, %132 ]
-  %137 = phi i32 [ %124, %115 ], [ %131, %126 ], [ 2, %134 ], [ 0, %132 ]
-  %138 = icmp sgt i32 %137, 0
-  br i1 %138, label %139, label %177
+138:                                              ; preds = %130, %137, %135, %120
+  %139 = phi i32 [ %125, %120 ], [ %117, %130 ], [ %117, %137 ], [ %117, %135 ]
+  %140 = phi i32 [ %128, %120 ], [ %134, %130 ], [ 2, %137 ], [ 0, %135 ]
+  %141 = icmp sgt i32 %140, 0
+  br i1 %141, label %142, label %180
 
-139:                                              ; preds = %135
-  %140 = add nsw i32 %136, 1
-  br i1 %85, label %141, label %159
+142:                                              ; preds = %138
+  %143 = add nsw i32 %139, 1
+  %144 = icmp sgt i32 %84, 0
+  br i1 %144, label %145, label %163
 
-141:                                              ; preds = %139
-  %142 = zext i32 %81 to i64
-  br label %143
+145:                                              ; preds = %142
+  %146 = zext i32 %84 to i64
+  br label %147
 
-143:                                              ; preds = %141, %154
-  %144 = phi i64 [ 0, %141 ], [ %157, %154 ]
-  %145 = phi i32 [ 0, %141 ], [ %156, %154 ]
-  %146 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %144
-  %147 = load i32, ptr %146, align 4, !tbaa !574
-  %148 = icmp eq i32 %145, 0
-  br i1 %148, label %149, label %151
+147:                                              ; preds = %145, %158
+  %148 = phi i64 [ 0, %145 ], [ %161, %158 ]
+  %149 = phi i32 [ 0, %145 ], [ %160, %158 ]
+  %150 = getelementptr inbounds i32, ptr %6, i64 %148
+  %151 = load i32, ptr %150, align 4, !tbaa !528
+  %152 = icmp eq i32 %149, 0
+  br i1 %152, label %153, label %155
 
-149:                                              ; preds = %143
-  %150 = icmp eq i32 %147, 0
-  br i1 %150, label %154, label %151
+153:                                              ; preds = %147
+  %154 = icmp eq i32 %151, 0
+  br i1 %154, label %158, label %155
 
-151:                                              ; preds = %143, %149
-  %152 = phi i32 [ 16777216, %149 ], [ 16777215, %143 ]
-  %153 = sub nsw i32 %152, %147
-  store i32 %153, ptr %146, align 4, !tbaa !574
-  br label %154
+155:                                              ; preds = %147, %153
+  %156 = phi i32 [ 16777216, %153 ], [ 16777215, %147 ]
+  %157 = sub nsw i32 %156, %151
+  store i32 %157, ptr %150, align 4, !tbaa !528
+  br label %158
 
-154:                                              ; preds = %151, %149
-  %155 = phi i1 [ true, %149 ], [ false, %151 ]
-  %156 = phi i32 [ 0, %149 ], [ 1, %151 ]
-  %157 = add nuw nsw i64 %144, 1
-  %158 = icmp eq i64 %157, %142
-  br i1 %158, label %159, label %143, !llvm.loop !581
+158:                                              ; preds = %155, %153
+  %159 = phi i1 [ true, %153 ], [ false, %155 ]
+  %160 = phi i32 [ 0, %153 ], [ 1, %155 ]
+  %161 = add nuw nsw i64 %148, 1
+  %162 = icmp eq i64 %161, %146
+  br i1 %162, label %163, label %147, !llvm.loop !597
 
-159:                                              ; preds = %154, %139
-  %160 = phi i1 [ true, %139 ], [ %155, %154 ]
-  br i1 %53, label %161, label %170
+163:                                              ; preds = %158, %142
+  %164 = phi i1 [ true, %142 ], [ %159, %158 ]
+  br i1 %53, label %165, label %173
 
-161:                                              ; preds = %159
-  switch i32 %18, label %170 [
-    i32 25, label %163
-    i32 26, label %162
+165:                                              ; preds = %163
+  switch i32 %18, label %173 [
+    i32 25, label %167
+    i32 26, label %166
   ]
 
-162:                                              ; preds = %161
-  br label %163
+166:                                              ; preds = %165
+  br label %167
 
-163:                                              ; preds = %161, %162
-  %164 = phi i32 [ 4194303, %162 ], [ 8388607, %161 ]
-  %165 = add nsw i32 %81, -1
-  %166 = sext i32 %165 to i64
-  %167 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %166
-  %168 = load i32, ptr %167, align 4, !tbaa !574
-  %169 = and i32 %168, %164
-  store i32 %169, ptr %167, align 4, !tbaa !574
-  br label %170
+167:                                              ; preds = %165, %166
+  %168 = phi i32 [ 4194303, %166 ], [ 8388607, %165 ]
+  %169 = getelementptr i32, ptr %6, i64 %85
+  %170 = getelementptr i8, ptr %169, i64 -4
+  %171 = load i32, ptr %170, align 4, !tbaa !528
+  %172 = and i32 %171, %168
+  store i32 %172, ptr %170, align 4, !tbaa !528
+  br label %173
 
-170:                                              ; preds = %163, %161, %159
-  %171 = icmp eq i32 %137, 2
-  br i1 %171, label %172, label %177
+173:                                              ; preds = %167, %165, %163
+  %174 = icmp eq i32 %140, 2
+  br i1 %174, label %175, label %180
 
-172:                                              ; preds = %170
-  %173 = fsub double 1.000000e+00, %114
-  br i1 %160, label %177, label %174
+175:                                              ; preds = %173
+  %176 = fsub double 1.000000e+00, %119
+  br i1 %164, label %180, label %177
 
-174:                                              ; preds = %172
-  %175 = tail call double @tz_math_scalbn_f64(double noundef 1.000000e+00, i32 noundef %19) #37
-  %176 = fsub double %173, %175
-  br label %177
+177:                                              ; preds = %175
+  %178 = tail call double @tz_math_scalbn_f64(double noundef 1.000000e+00, i32 noundef %19) #37
+  %179 = fsub double %176, %178
+  br label %180
 
-177:                                              ; preds = %170, %174, %172, %135
-  %178 = phi i32 [ %140, %174 ], [ %140, %172 ], [ %140, %170 ], [ %136, %135 ]
-  %179 = phi double [ %176, %174 ], [ %173, %172 ], [ %114, %170 ], [ %114, %135 ]
-  %180 = fcmp oeq double %179, 0.000000e+00
-  br i1 %180, label %181, label %240
+180:                                              ; preds = %173, %177, %175, %138
+  %181 = phi i32 [ %143, %177 ], [ %143, %175 ], [ %143, %173 ], [ %139, %138 ]
+  %182 = phi double [ %179, %177 ], [ %176, %175 ], [ %119, %173 ], [ %119, %138 ]
+  %183 = fcmp oeq double %182, 0.000000e+00
+  br i1 %183, label %184, label %249
 
-181:                                              ; preds = %177
-  %182 = icmp sgt i32 %81, %12
-  br i1 %182, label %183, label %193
+184:                                              ; preds = %180
+  %185 = icmp sgt i32 %84, %12
+  br i1 %185, label %186, label %198
 
-183:                                              ; preds = %181, %183
-  %184 = phi i64 [ %186, %183 ], [ %82, %181 ]
-  %185 = phi i32 [ %189, %183 ], [ 0, %181 ]
-  %186 = add nsw i64 %184, -1
-  %187 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %186
-  %188 = load i32, ptr %187, align 4, !tbaa !574
-  %189 = or i32 %188, %185
-  %190 = icmp sgt i64 %186, %57
-  br i1 %190, label %183, label %191, !llvm.loop !582
+186:                                              ; preds = %184
+  %187 = sext i32 %84 to i64
+  br label %188
 
-191:                                              ; preds = %183
-  %192 = icmp eq i32 %189, 0
-  br i1 %192, label %193, label %232
+188:                                              ; preds = %186, %188
+  %189 = phi i64 [ %187, %186 ], [ %191, %188 ]
+  %190 = phi i32 [ 0, %186 ], [ %194, %188 ]
+  %191 = add nsw i64 %189, -1
+  %192 = getelementptr inbounds i32, ptr %6, i64 %191
+  %193 = load i32, ptr %192, align 4, !tbaa !528
+  %194 = or i32 %193, %190
+  %195 = icmp sgt i64 %191, %58
+  br i1 %195, label %188, label %196, !llvm.loop !598
 
-193:                                              ; preds = %181, %191
-  br label %194
+196:                                              ; preds = %188
+  %197 = icmp eq i32 %194, 0
+  br i1 %197, label %198, label %199
 
-194:                                              ; preds = %193, %194
-  %195 = phi i64 [ %200, %194 ], [ 1, %193 ]
-  %196 = sub nsw i64 %57, %195
-  %197 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %196
-  %198 = load i32, ptr %197, align 4, !tbaa !574
-  %199 = icmp eq i32 %198, 0
-  %200 = add nuw nsw i64 %195, 1
-  br i1 %199, label %194, label %201, !llvm.loop !583
+198:                                              ; preds = %184, %196
+  br label %201
 
-201:                                              ; preds = %194
-  %202 = trunc i64 %195 to i32
-  %203 = add nsw i32 %81, %202
-  %204 = sext i32 %203 to i64
-  br label %205
+199:                                              ; preds = %196
+  %200 = sext i32 %84 to i64
+  br label %241
 
-205:                                              ; preds = %201, %228
-  %206 = phi i64 [ %82, %201 ], [ %207, %228 ]
-  %207 = add nsw i64 %206, 1
-  %208 = add nsw i64 %207, %58
-  %209 = getelementptr inbounds [690 x i32], ptr @ipio2, i64 0, i64 %208
-  %210 = load i32, ptr %209, align 4, !tbaa !574
-  %211 = sitofp i32 %210 to double
-  %212 = trunc i64 %206 to i32
-  %213 = add i32 %3, %212
-  %214 = sext i32 %213 to i64
-  %215 = getelementptr inbounds [20 x double], ptr %7, i64 0, i64 %214
-  store double %211, ptr %215, align 8, !tbaa !534
-  br i1 %27, label %216, label %228
+201:                                              ; preds = %198, %201
+  %202 = phi i64 [ %207, %201 ], [ 1, %198 ]
+  %203 = sub nsw i64 %59, %202
+  %204 = getelementptr inbounds i32, ptr %6, i64 %203
+  %205 = load i32, ptr %204, align 4, !tbaa !528
+  %206 = icmp eq i32 %205, 0
+  %207 = add nuw nsw i64 %202, 1
+  br i1 %206, label %201, label %208, !llvm.loop !599
 
-216:                                              ; preds = %205, %216
-  %217 = phi i64 [ %226, %216 ], [ 0, %205 ]
-  %218 = phi double [ %225, %216 ], [ 0.000000e+00, %205 ]
-  %219 = getelementptr inbounds double, ptr %0, i64 %217
-  %220 = load double, ptr %219, align 8, !tbaa !534
-  %221 = sub nsw i64 %214, %217
-  %222 = getelementptr inbounds [20 x double], ptr %7, i64 0, i64 %221
-  %223 = load double, ptr %222, align 8, !tbaa !534
-  %224 = fmul double %220, %223
-  %225 = fadd double %218, %224
-  %226 = add nuw nsw i64 %217, 1
-  %227 = icmp eq i64 %226, %59
-  br i1 %227, label %228, label %216, !llvm.loop !584
+208:                                              ; preds = %201
+  %209 = trunc i64 %202 to i32
+  %210 = add nsw i32 %84, %209
+  %211 = sext i32 %84 to i64
+  %212 = sext i32 %210 to i64
+  br label %213
 
-228:                                              ; preds = %216, %205
-  %229 = phi double [ 0.000000e+00, %205 ], [ %225, %216 ]
-  %230 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %207
-  store double %229, ptr %230, align 8, !tbaa !534
-  %231 = icmp slt i64 %207, %204
-  br i1 %231, label %205, label %79, !llvm.loop !579
+213:                                              ; preds = %208, %237
+  %214 = phi i64 [ %211, %208 ], [ %215, %237 ]
+  %215 = add nsw i64 %214, 1
+  %216 = getelementptr i32, ptr %61, i64 %215
+  %217 = load i32, ptr %216, align 4, !tbaa !528
+  %218 = sitofp i32 %217 to double
+  %219 = trunc i64 %214 to i32
+  %220 = add i32 %3, %219
+  %221 = sext i32 %220 to i64
+  %222 = getelementptr inbounds double, ptr %7, i64 %221
+  store double %218, ptr %222, align 8, !tbaa !554
+  br i1 %57, label %223, label %237
 
-232:                                              ; preds = %191, %232
-  %233 = phi i64 [ %236, %232 ], [ %82, %191 ]
-  %234 = phi i32 [ %235, %232 ], [ %19, %191 ]
-  %235 = add nsw i32 %234, -24
-  %236 = add nsw i64 %233, -1
-  %237 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %236
-  %238 = load i32, ptr %237, align 4, !tbaa !574
-  %239 = icmp eq i32 %238, 0
-  br i1 %239, label %232, label %258, !llvm.loop !585
+223:                                              ; preds = %213
+  %224 = sext i32 %220 to i64
+  br label %225
 
-240:                                              ; preds = %177
-  %241 = sub i32 24, %18
-  %242 = tail call double @tz_math_scalbn_f64(double noundef %179, i32 noundef %241) #37
-  %243 = fcmp ult double %242, 0x4170000000000000
-  br i1 %243, label %255, label %244
+225:                                              ; preds = %223, %225
+  %226 = phi i64 [ 0, %223 ], [ %235, %225 ]
+  %227 = phi double [ 0.000000e+00, %223 ], [ %234, %225 ]
+  %228 = getelementptr inbounds double, ptr %0, i64 %226
+  %229 = load double, ptr %228, align 8, !tbaa !554
+  %230 = sub nsw i64 %224, %226
+  %231 = getelementptr inbounds double, ptr %7, i64 %230
+  %232 = load double, ptr %231, align 8, !tbaa !554
+  %233 = fmul double %229, %232
+  %234 = fadd double %227, %233
+  %235 = add nuw nsw i64 %226, 1
+  %236 = icmp eq i64 %235, %62
+  br i1 %236, label %237, label %225, !llvm.loop !600
 
-244:                                              ; preds = %240
-  %245 = fmul double %242, 0x3E70000000000000
-  %246 = fptosi double %245 to i32
-  %247 = sitofp i32 %246 to double
-  %248 = fmul double %247, 0x4170000000000000
-  %249 = fsub double %242, %248
-  %250 = fptosi double %249 to i32
-  %251 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %82
-  store i32 %250, ptr %251, align 4, !tbaa !574
-  %252 = add nsw i32 %81, 1
-  %253 = sext i32 %252 to i64
-  %254 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %253
-  store i32 %246, ptr %254, align 4, !tbaa !574
-  br label %260
+237:                                              ; preds = %225, %213
+  %238 = phi double [ 0.000000e+00, %213 ], [ %234, %225 ]
+  %239 = getelementptr inbounds double, ptr %9, i64 %215
+  store double %238, ptr %239, align 8, !tbaa !554
+  %240 = icmp slt i64 %215, %212
+  br i1 %240, label %213, label %82, !llvm.loop !595
 
-255:                                              ; preds = %240
-  %256 = fptosi double %242 to i32
-  %257 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %82
-  store i32 %256, ptr %257, align 4, !tbaa !574
-  br label %260
+241:                                              ; preds = %199, %241
+  %242 = phi i64 [ %200, %199 ], [ %245, %241 ]
+  %243 = phi i32 [ %19, %199 ], [ %244, %241 ]
+  %244 = add nsw i32 %243, -24
+  %245 = add nsw i64 %242, -1
+  %246 = getelementptr inbounds i32, ptr %6, i64 %245
+  %247 = load i32, ptr %246, align 4, !tbaa !528
+  %248 = icmp eq i32 %247, 0
+  br i1 %248, label %241, label %268, !llvm.loop !601
 
-258:                                              ; preds = %232
-  %259 = trunc i64 %236 to i32
-  br label %260
+249:                                              ; preds = %180
+  %250 = sub i32 24, %18
+  %251 = tail call double @tz_math_scalbn_f64(double noundef %182, i32 noundef %250) #37
+  %252 = fcmp ult double %251, 0x4170000000000000
+  br i1 %252, label %265, label %253
 
-260:                                              ; preds = %258, %244, %255
-  %261 = phi i32 [ %252, %244 ], [ %81, %255 ], [ %259, %258 ]
-  %262 = phi i32 [ %18, %244 ], [ %19, %255 ], [ %235, %258 ]
-  %263 = tail call double @tz_math_scalbn_f64(double noundef 1.000000e+00, i32 noundef %262) #37
-  %264 = icmp sgt i32 %261, -1
-  br i1 %264, label %265, label %308
+253:                                              ; preds = %249
+  %254 = fmul double %251, 0x3E70000000000000
+  %255 = fptosi double %254 to i32
+  %256 = sitofp i32 %255 to double
+  %257 = fmul double %256, 0x4170000000000000
+  %258 = fsub double %251, %257
+  %259 = fptosi double %258 to i32
+  %260 = getelementptr inbounds i32, ptr %6, i64 %85
+  store i32 %259, ptr %260, align 4, !tbaa !528
+  %261 = add nsw i32 %84, 1
+  %262 = add i32 %17, %2
+  %263 = sext i32 %261 to i64
+  %264 = getelementptr inbounds i32, ptr %6, i64 %263
+  store i32 %255, ptr %264, align 4, !tbaa !528
+  br label %270
 
-265:                                              ; preds = %260
-  %266 = zext i32 %261 to i64
-  br label %269
+265:                                              ; preds = %249
+  %266 = fptosi double %251 to i32
+  %267 = getelementptr inbounds i32, ptr %6, i64 %85
+  store i32 %266, ptr %267, align 4, !tbaa !528
+  br label %270
 
-267:                                              ; preds = %269
-  %268 = zext i32 %261 to i64
-  br label %280
+268:                                              ; preds = %241
+  %269 = trunc i64 %245 to i32
+  br label %270
 
-269:                                              ; preds = %265, %269
-  %270 = phi i64 [ %266, %265 ], [ %278, %269 ]
-  %271 = phi double [ %263, %265 ], [ %277, %269 ]
-  %272 = getelementptr inbounds [20 x i32], ptr %6, i64 0, i64 %270
-  %273 = load i32, ptr %272, align 4, !tbaa !574
-  %274 = sitofp i32 %273 to double
-  %275 = fmul double %271, %274
-  %276 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %270
-  store double %275, ptr %276, align 8, !tbaa !534
-  %277 = fmul double %271, 0x3E70000000000000
-  %278 = add nsw i64 %270, -1
-  %279 = icmp sgt i64 %270, 0
-  br i1 %279, label %269, label %267, !llvm.loop !586
+270:                                              ; preds = %268, %253, %265
+  %271 = phi i32 [ %84, %265 ], [ %261, %253 ], [ %269, %268 ]
+  %272 = phi i32 [ %19, %265 ], [ %262, %253 ], [ %244, %268 ]
+  %273 = tail call double @tz_math_scalbn_f64(double noundef 1.000000e+00, i32 noundef %272) #37
+  %274 = icmp sgt i32 %271, -1
+  br i1 %274, label %275, label %277
 
-280:                                              ; preds = %267, %302
-  %281 = phi i64 [ %268, %267 ], [ %306, %302 ]
-  %282 = trunc i64 %281 to i32
-  %283 = sub i32 %261, %282
-  %284 = freeze i32 %283
-  %285 = tail call i32 @llvm.smin.i32(i32 %12, i32 %284)
-  %286 = icmp slt i32 %285, 0
-  br i1 %286, label %302, label %287
+275:                                              ; preds = %270
+  %276 = zext i32 %271 to i64
+  br label %281
 
-287:                                              ; preds = %280
-  %288 = add nuw i32 %285, 1
-  %289 = zext i32 %288 to i64
-  br label %290
+277:                                              ; preds = %281, %270
+  %278 = icmp sgt i32 %271, -1
+  br i1 %278, label %279, label %320
 
-290:                                              ; preds = %287, %290
-  %291 = phi i64 [ 0, %287 ], [ %300, %290 ]
-  %292 = phi double [ 0.000000e+00, %287 ], [ %299, %290 ]
-  %293 = getelementptr inbounds [8 x double], ptr @PIo2, i64 0, i64 %291
-  %294 = load double, ptr %293, align 8, !tbaa !534
-  %295 = add nuw nsw i64 %291, %281
-  %296 = getelementptr inbounds [20 x double], ptr %9, i64 0, i64 %295
-  %297 = load double, ptr %296, align 8, !tbaa !534
-  %298 = fmul double %294, %297
-  %299 = fadd double %292, %298
-  %300 = add nuw nsw i64 %291, 1
-  %301 = icmp eq i64 %300, %289
-  br i1 %301, label %302, label %290, !llvm.loop !587
+279:                                              ; preds = %277
+  %280 = zext i32 %271 to i64
+  br label %292
 
-302:                                              ; preds = %290, %280
-  %303 = phi double [ 0.000000e+00, %280 ], [ %299, %290 ]
-  %304 = sext i32 %284 to i64
-  %305 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %304
-  store double %303, ptr %305, align 8, !tbaa !534
-  %306 = add nsw i64 %281, -1
-  %307 = icmp sgt i64 %281, 0
-  br i1 %307, label %280, label %308, !llvm.loop !588
+281:                                              ; preds = %275, %281
+  %282 = phi i64 [ %276, %275 ], [ %290, %281 ]
+  %283 = phi double [ %273, %275 ], [ %289, %281 ]
+  %284 = getelementptr inbounds i32, ptr %6, i64 %282
+  %285 = load i32, ptr %284, align 4, !tbaa !528
+  %286 = sitofp i32 %285 to double
+  %287 = fmul double %283, %286
+  %288 = getelementptr inbounds double, ptr %9, i64 %282
+  store double %287, ptr %288, align 8, !tbaa !554
+  %289 = fmul double %283, 0x3E70000000000000
+  %290 = add nsw i64 %282, -1
+  %291 = icmp sgt i64 %282, 0
+  br i1 %291, label %281, label %277, !llvm.loop !602
 
-308:                                              ; preds = %302, %260
-  switch i32 %4, label %423 [
-    i32 0, label %316
-    i32 1, label %332
-    i32 2, label %332
-    i32 3, label %309
+292:                                              ; preds = %279, %314
+  %293 = phi i64 [ %280, %279 ], [ %318, %314 ]
+  %294 = trunc i64 %293 to i32
+  %295 = sub i32 %271, %294
+  %296 = freeze i32 %295
+  %297 = tail call i32 @llvm.smin.i32(i32 %12, i32 %296)
+  %298 = icmp slt i32 %297, 0
+  br i1 %298, label %314, label %299
+
+299:                                              ; preds = %292
+  %300 = add nuw i32 %297, 1
+  %301 = zext i32 %300 to i64
+  %302 = getelementptr double, ptr %9, i64 %293
+  br label %303
+
+303:                                              ; preds = %299, %303
+  %304 = phi i64 [ 0, %299 ], [ %312, %303 ]
+  %305 = phi double [ 0.000000e+00, %299 ], [ %311, %303 ]
+  %306 = getelementptr inbounds double, ptr @PIo2, i64 %304
+  %307 = load double, ptr %306, align 8, !tbaa !554
+  %308 = getelementptr double, ptr %302, i64 %304
+  %309 = load double, ptr %308, align 8, !tbaa !554
+  %310 = fmul double %307, %309
+  %311 = fadd double %305, %310
+  %312 = add nuw nsw i64 %304, 1
+  %313 = icmp eq i64 %312, %301
+  br i1 %313, label %314, label %303, !llvm.loop !603
+
+314:                                              ; preds = %303, %292
+  %315 = phi double [ 0.000000e+00, %292 ], [ %311, %303 ]
+  %316 = sext i32 %296 to i64
+  %317 = getelementptr inbounds double, ptr %8, i64 %316
+  store double %315, ptr %317, align 8, !tbaa !554
+  %318 = add nsw i64 %293, -1
+  %319 = icmp sgt i64 %293, 0
+  br i1 %319, label %292, label %320, !llvm.loop !604
+
+320:                                              ; preds = %314, %277
+  switch i32 %4, label %439 [
+    i32 0, label %328
+    i32 1, label %345
+    i32 2, label %345
+    i32 3, label %321
   ]
 
-309:                                              ; preds = %308
-  %310 = icmp sgt i32 %261, 0
-  br i1 %310, label %311, label %367
+321:                                              ; preds = %320
+  %322 = icmp sgt i32 %271, 0
+  br i1 %322, label %323, label %381
 
-311:                                              ; preds = %309
-  %312 = zext i32 %261 to i64
-  %313 = shl nuw nsw i64 %312, 3
-  %314 = getelementptr i8, ptr %8, i64 %313
-  %315 = load double, ptr %314, align 8
-  br label %374
+323:                                              ; preds = %321
+  %324 = zext i32 %271 to i64
+  %325 = shl nuw nsw i64 %324, 3
+  %326 = getelementptr i8, ptr %8, i64 %325
+  %327 = load double, ptr %326, align 8
+  br label %388
 
-316:                                              ; preds = %308
-  br i1 %264, label %317, label %327
+328:                                              ; preds = %320
+  %329 = icmp sgt i32 %271, -1
+  br i1 %329, label %330, label %340
 
-317:                                              ; preds = %316
-  %318 = zext i32 %261 to i64
-  br label %319
+330:                                              ; preds = %328
+  %331 = zext i32 %271 to i64
+  br label %332
 
-319:                                              ; preds = %317, %319
-  %320 = phi i64 [ %318, %317 ], [ %325, %319 ]
-  %321 = phi double [ 0.000000e+00, %317 ], [ %324, %319 ]
-  %322 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %320
-  %323 = load double, ptr %322, align 8, !tbaa !534
-  %324 = fadd double %321, %323
-  %325 = add nsw i64 %320, -1
-  %326 = icmp sgt i64 %320, 0
-  br i1 %326, label %319, label %327, !llvm.loop !589
+332:                                              ; preds = %330, %332
+  %333 = phi i64 [ %331, %330 ], [ %338, %332 ]
+  %334 = phi double [ 0.000000e+00, %330 ], [ %337, %332 ]
+  %335 = getelementptr inbounds double, ptr %8, i64 %333
+  %336 = load double, ptr %335, align 8, !tbaa !554
+  %337 = fadd double %334, %336
+  %338 = add nsw i64 %333, -1
+  %339 = icmp sgt i64 %333, 0
+  br i1 %339, label %332, label %340, !llvm.loop !605
 
-327:                                              ; preds = %319, %316
-  %328 = phi double [ 0.000000e+00, %316 ], [ %324, %319 ]
-  %329 = icmp eq i32 %137, 0
-  %330 = fneg double %328
-  %331 = select i1 %329, double %328, double %330
-  store double %331, ptr %1, align 8, !tbaa !534
-  br label %423
+340:                                              ; preds = %332, %328
+  %341 = phi double [ 0.000000e+00, %328 ], [ %337, %332 ]
+  %342 = icmp eq i32 %140, 0
+  %343 = fneg double %341
+  %344 = select i1 %342, double %341, double %343
+  store double %344, ptr %1, align 8, !tbaa !554
+  br label %439
 
-332:                                              ; preds = %308, %308
-  br i1 %264, label %333, label %343
+345:                                              ; preds = %320, %320
+  %346 = icmp sgt i32 %271, -1
+  br i1 %346, label %347, label %357
 
-333:                                              ; preds = %332
-  %334 = zext i32 %261 to i64
-  br label %335
+347:                                              ; preds = %345
+  %348 = zext i32 %271 to i64
+  br label %349
 
-335:                                              ; preds = %333, %335
-  %336 = phi i64 [ %334, %333 ], [ %341, %335 ]
-  %337 = phi double [ 0.000000e+00, %333 ], [ %340, %335 ]
-  %338 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %336
-  %339 = load double, ptr %338, align 8, !tbaa !534
-  %340 = fadd double %337, %339
-  %341 = add nsw i64 %336, -1
-  %342 = icmp sgt i64 %336, 0
-  br i1 %342, label %335, label %343, !llvm.loop !590
+349:                                              ; preds = %347, %349
+  %350 = phi i64 [ %348, %347 ], [ %355, %349 ]
+  %351 = phi double [ 0.000000e+00, %347 ], [ %354, %349 ]
+  %352 = getelementptr inbounds double, ptr %8, i64 %350
+  %353 = load double, ptr %352, align 8, !tbaa !554
+  %354 = fadd double %351, %353
+  %355 = add nsw i64 %350, -1
+  %356 = icmp sgt i64 %350, 0
+  br i1 %356, label %349, label %357, !llvm.loop !606
 
-343:                                              ; preds = %335, %332
-  %344 = phi double [ 0.000000e+00, %332 ], [ %340, %335 ]
-  %345 = icmp eq i32 %137, 0
-  %346 = fneg double %344
-  %347 = select i1 %345, double %344, double %346
-  store double %347, ptr %1, align 8, !tbaa !534
-  %348 = load double, ptr %8, align 16, !tbaa !534
-  %349 = fsub double %348, %344
-  %350 = icmp slt i32 %261, 1
-  br i1 %350, label %362, label %351
+357:                                              ; preds = %349, %345
+  %358 = phi double [ 0.000000e+00, %345 ], [ %354, %349 ]
+  %359 = icmp eq i32 %140, 0
+  %360 = fneg double %358
+  %361 = select i1 %359, double %358, double %360
+  store double %361, ptr %1, align 8, !tbaa !554
+  %362 = load double, ptr %8, align 16, !tbaa !554
+  %363 = fsub double %362, %358
+  %364 = icmp slt i32 %271, 1
+  br i1 %364, label %376, label %365
 
-351:                                              ; preds = %343
-  %352 = add nuw i32 %261, 1
-  %353 = zext i32 %352 to i64
-  br label %354
+365:                                              ; preds = %357
+  %366 = add nuw i32 %271, 1
+  %367 = zext i32 %366 to i64
+  br label %368
 
-354:                                              ; preds = %351, %354
-  %355 = phi i64 [ 1, %351 ], [ %360, %354 ]
-  %356 = phi double [ %349, %351 ], [ %359, %354 ]
-  %357 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %355
-  %358 = load double, ptr %357, align 8, !tbaa !534
-  %359 = fadd double %356, %358
-  %360 = add nuw nsw i64 %355, 1
-  %361 = icmp eq i64 %360, %353
-  br i1 %361, label %362, label %354, !llvm.loop !591
+368:                                              ; preds = %365, %368
+  %369 = phi i64 [ 1, %365 ], [ %374, %368 ]
+  %370 = phi double [ %363, %365 ], [ %373, %368 ]
+  %371 = getelementptr inbounds double, ptr %8, i64 %369
+  %372 = load double, ptr %371, align 8, !tbaa !554
+  %373 = fadd double %370, %372
+  %374 = add nuw nsw i64 %369, 1
+  %375 = icmp eq i64 %374, %367
+  br i1 %375, label %376, label %368, !llvm.loop !607
 
-362:                                              ; preds = %354, %343
-  %363 = phi double [ %349, %343 ], [ %359, %354 ]
-  %364 = fneg double %363
-  %365 = select i1 %345, double %363, double %364
-  %366 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %365, ptr %366, align 8, !tbaa !534
-  br label %423
+376:                                              ; preds = %368, %357
+  %377 = phi double [ %363, %357 ], [ %373, %368 ]
+  %378 = fneg double %377
+  %379 = select i1 %359, double %377, double %378
+  %380 = getelementptr inbounds i8, ptr %1, i64 8
+  store double %379, ptr %380, align 8, !tbaa !554
+  br label %439
 
-367:                                              ; preds = %374, %309
-  %368 = icmp sgt i32 %261, 1
-  br i1 %368, label %369, label %406
+381:                                              ; preds = %388, %321
+  %382 = icmp sgt i32 %271, 1
+  br i1 %382, label %383, label %399
 
-369:                                              ; preds = %367
-  %370 = zext i32 %261 to i64
-  %371 = shl nuw nsw i64 %370, 3
-  %372 = getelementptr i8, ptr %8, i64 %371
-  %373 = load double, ptr %372, align 8
-  br label %387
+383:                                              ; preds = %381
+  %384 = zext i32 %271 to i64
+  %385 = shl nuw nsw i64 %384, 3
+  %386 = getelementptr i8, ptr %8, i64 %385
+  %387 = load double, ptr %386, align 8
+  br label %403
 
-374:                                              ; preds = %311, %374
-  %375 = phi double [ %315, %311 ], [ %381, %374 ]
-  %376 = phi i64 [ %312, %311 ], [ %377, %374 ]
-  %377 = add nsw i64 %376, -1
-  %378 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %377
-  %379 = load double, ptr %378, align 8, !tbaa !534
-  %380 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %376
-  %381 = fadd double %379, %375
-  %382 = fsub double %379, %381
-  %383 = fadd double %375, %382
-  store double %383, ptr %380, align 8, !tbaa !534
-  store double %381, ptr %378, align 8, !tbaa !534
-  %384 = icmp sgt i64 %376, 1
-  br i1 %384, label %374, label %367, !llvm.loop !592
+388:                                              ; preds = %323, %388
+  %389 = phi double [ %327, %323 ], [ %394, %388 ]
+  %390 = phi i64 [ %324, %323 ], [ %397, %388 ]
+  %391 = getelementptr double, ptr %8, i64 %390
+  %392 = getelementptr i8, ptr %391, i64 -8
+  %393 = load double, ptr %392, align 8, !tbaa !554
+  %394 = fadd double %393, %389
+  %395 = fsub double %393, %394
+  %396 = fadd double %389, %395
+  store double %396, ptr %391, align 8, !tbaa !554
+  store double %394, ptr %392, align 8, !tbaa !554
+  %397 = add nsw i64 %390, -1
+  %398 = icmp sgt i64 %390, 1
+  br i1 %398, label %388, label %381, !llvm.loop !608
 
-385:                                              ; preds = %387
-  %386 = zext i32 %261 to i64
-  br label %398
+399:                                              ; preds = %403, %381
+  %400 = icmp sgt i32 %271, 1
+  br i1 %400, label %401, label %422
 
-387:                                              ; preds = %369, %387
-  %388 = phi double [ %373, %369 ], [ %394, %387 ]
-  %389 = phi i64 [ %370, %369 ], [ %390, %387 ]
-  %390 = add nsw i64 %389, -1
-  %391 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %390
-  %392 = load double, ptr %391, align 8, !tbaa !534
-  %393 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %389
-  %394 = fadd double %392, %388
-  %395 = fsub double %392, %394
-  %396 = fadd double %388, %395
-  store double %396, ptr %393, align 8, !tbaa !534
-  store double %394, ptr %391, align 8, !tbaa !534
-  %397 = icmp sgt i64 %389, 2
-  br i1 %397, label %387, label %385, !llvm.loop !593
+401:                                              ; preds = %399
+  %402 = zext i32 %271 to i64
+  br label %414
 
-398:                                              ; preds = %385, %398
-  %399 = phi i64 [ %386, %385 ], [ %404, %398 ]
-  %400 = phi double [ 0.000000e+00, %385 ], [ %403, %398 ]
-  %401 = getelementptr inbounds [20 x double], ptr %8, i64 0, i64 %399
-  %402 = load double, ptr %401, align 8, !tbaa !534
-  %403 = fadd double %400, %402
-  %404 = add nsw i64 %399, -1
-  %405 = icmp sgt i64 %399, 2
-  br i1 %405, label %398, label %406, !llvm.loop !594
+403:                                              ; preds = %383, %403
+  %404 = phi double [ %387, %383 ], [ %409, %403 ]
+  %405 = phi i64 [ %384, %383 ], [ %412, %403 ]
+  %406 = getelementptr double, ptr %8, i64 %405
+  %407 = getelementptr i8, ptr %406, i64 -8
+  %408 = load double, ptr %407, align 8, !tbaa !554
+  %409 = fadd double %408, %404
+  %410 = fsub double %408, %409
+  %411 = fadd double %404, %410
+  store double %411, ptr %406, align 8, !tbaa !554
+  store double %409, ptr %407, align 8, !tbaa !554
+  %412 = add nsw i64 %405, -1
+  %413 = icmp sgt i64 %405, 2
+  br i1 %413, label %403, label %399, !llvm.loop !609
 
-406:                                              ; preds = %398, %367
-  %407 = phi double [ 0.000000e+00, %367 ], [ %403, %398 ]
-  %408 = icmp eq i32 %137, 0
-  %409 = load double, ptr %8, align 16, !tbaa !534
-  br i1 %408, label %410, label %415
+414:                                              ; preds = %401, %414
+  %415 = phi i64 [ %402, %401 ], [ %420, %414 ]
+  %416 = phi double [ 0.000000e+00, %401 ], [ %419, %414 ]
+  %417 = getelementptr inbounds double, ptr %8, i64 %415
+  %418 = load double, ptr %417, align 8, !tbaa !554
+  %419 = fadd double %416, %418
+  %420 = add nsw i64 %415, -1
+  %421 = icmp sgt i64 %415, 2
+  br i1 %421, label %414, label %422, !llvm.loop !610
 
-410:                                              ; preds = %406
-  store double %409, ptr %1, align 8, !tbaa !534
-  %411 = getelementptr inbounds i8, ptr %8, i64 8
-  %412 = load double, ptr %411, align 8, !tbaa !534
-  %413 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %412, ptr %413, align 8, !tbaa !534
-  %414 = getelementptr inbounds i8, ptr %1, i64 16
-  store double %407, ptr %414, align 8, !tbaa !534
-  br label %423
+422:                                              ; preds = %414, %399
+  %423 = phi double [ 0.000000e+00, %399 ], [ %419, %414 ]
+  %424 = icmp eq i32 %140, 0
+  %425 = load double, ptr %8, align 16, !tbaa !554
+  br i1 %424, label %426, label %431
 
-415:                                              ; preds = %406
-  %416 = fneg double %409
-  store double %416, ptr %1, align 8, !tbaa !534
-  %417 = getelementptr inbounds i8, ptr %8, i64 8
-  %418 = load double, ptr %417, align 8, !tbaa !534
-  %419 = fneg double %418
-  %420 = getelementptr inbounds i8, ptr %1, i64 8
-  store double %419, ptr %420, align 8, !tbaa !534
-  %421 = fneg double %407
-  %422 = getelementptr inbounds i8, ptr %1, i64 16
-  store double %421, ptr %422, align 8, !tbaa !534
-  br label %423
+426:                                              ; preds = %422
+  store double %425, ptr %1, align 8, !tbaa !554
+  %427 = getelementptr inbounds i8, ptr %8, i64 8
+  %428 = load double, ptr %427, align 8, !tbaa !554
+  %429 = getelementptr inbounds i8, ptr %1, i64 8
+  store double %428, ptr %429, align 8, !tbaa !554
+  %430 = getelementptr inbounds i8, ptr %1, i64 16
+  store double %423, ptr %430, align 8, !tbaa !554
+  br label %439
 
-423:                                              ; preds = %410, %415, %308, %362, %327
-  %424 = and i32 %178, 7
-  call void @llvm.lifetime.end.p0(i64 160, ptr nonnull %9) #38
-  call void @llvm.lifetime.end.p0(i64 160, ptr nonnull %8) #38
-  call void @llvm.lifetime.end.p0(i64 160, ptr nonnull %7) #38
-  call void @llvm.lifetime.end.p0(i64 80, ptr nonnull %6) #38
-  ret i32 %424
+431:                                              ; preds = %422
+  %432 = fneg double %425
+  store double %432, ptr %1, align 8, !tbaa !554
+  %433 = getelementptr inbounds i8, ptr %8, i64 8
+  %434 = load double, ptr %433, align 8, !tbaa !554
+  %435 = fneg double %434
+  %436 = getelementptr inbounds i8, ptr %1, i64 8
+  store double %435, ptr %436, align 8, !tbaa !554
+  %437 = fneg double %423
+  %438 = getelementptr inbounds i8, ptr %1, i64 16
+  store double %437, ptr %438, align 8, !tbaa !554
+  br label %439
+
+439:                                              ; preds = %426, %431, %320, %376, %340
+  %440 = and i32 %181, 7
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %9) #39
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %8) #39
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %7) #39
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %6) #39
+  ret i32 %440
 }
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
@@ -5205,8 +7702,8 @@ define internal float @tz_math_tandf(double noundef %0, i32 noundef %1) local_un
 define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %1) local_unnamed_addr #31 {
   %3 = alloca [1 x double], align 8
   %4 = alloca [1 x double], align 8
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3) #38
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %4) #38
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3) #39
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %4) #39
   %5 = bitcast float %0 to i32
   %6 = tail call float @llvm.fabs.f32(float %0)
   %7 = bitcast float %6 to i32
@@ -5223,9 +7720,9 @@ define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %
   %16 = fsub double %10, %15
   %17 = fmul double %13, 0x3E5110B4611A6263
   %18 = fsub double %16, %17
-  store double %18, ptr %1, align 8, !tbaa !534
+  store double %18, ptr %1, align 8, !tbaa !554
   %19 = fcmp olt double %18, 0xBFE921FB60000000
-  br i1 %19, label %20, label %27, !prof !548
+  br i1 %19, label %20, label %27, !prof !566
 
 20:                                               ; preds = %9
   %21 = add nsw i32 %14, -1
@@ -5234,12 +7731,12 @@ define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %
   %24 = fsub double %10, %23
   %25 = fmul double %22, 0x3E5110B4611A6263
   %26 = fsub double %24, %25
-  store double %26, ptr %1, align 8, !tbaa !534
+  store double %26, ptr %1, align 8, !tbaa !554
   br label %55
 
 27:                                               ; preds = %9
   %28 = fcmp ogt double %18, 0x3FE921FB60000000
-  br i1 %28, label %29, label %55, !prof !548
+  br i1 %28, label %29, label %55, !prof !566
 
 29:                                               ; preds = %27
   %30 = add nsw i32 %14, 1
@@ -5248,7 +7745,7 @@ define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %
   %33 = fsub double %10, %32
   %34 = fmul double %31, 0x3E5110B4611A6263
   %35 = fsub double %33, %34
-  store double %35, ptr %1, align 8, !tbaa !534
+  store double %35, ptr %1, align 8, !tbaa !554
   br label %55
 
 36:                                               ; preds = %2
@@ -5258,7 +7755,7 @@ define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %
 38:                                               ; preds = %36
   %39 = fsub float %0, %0
   %40 = fpext float %39 to double
-  store double %40, ptr %1, align 8, !tbaa !534
+  store double %40, ptr %1, align 8, !tbaa !554
   br label %55
 
 41:                                               ; preds = %36
@@ -5268,26 +7765,26 @@ define internal i32 @tz_math_rem_pio2f(float noundef %0, ptr noundef writeonly %
   %45 = sub nuw nsw i32 %7, %44
   %46 = bitcast i32 %45 to float
   %47 = fpext float %46 to double
-  store double %47, ptr %3, align 8, !tbaa !534
+  store double %47, ptr %3, align 8, !tbaa !554
   %48 = call i32 @tz_math_rem_pio2_large(ptr noundef nonnull %3, ptr noundef nonnull %4, i32 noundef %43, i32 noundef 1, i32 noundef 0) #37
   %49 = icmp sgt i32 %5, -1
-  %50 = load double, ptr %4, align 8, !tbaa !534
+  %50 = load double, ptr %4, align 8, !tbaa !554
   br i1 %49, label %54, label %51
 
 51:                                               ; preds = %41
   %52 = fneg double %50
-  store double %52, ptr %1, align 8, !tbaa !534
+  store double %52, ptr %1, align 8, !tbaa !554
   %53 = sub nsw i32 0, %48
   br label %55
 
 54:                                               ; preds = %41
-  store double %50, ptr %1, align 8, !tbaa !534
+  store double %50, ptr %1, align 8, !tbaa !554
   br label %55
 
 55:                                               ; preds = %20, %29, %27, %54, %51, %38
-  %56 = phi i32 [ 0, %38 ], [ %53, %51 ], [ %48, %54 ], [ %21, %20 ], [ %30, %29 ], [ %14, %27 ]
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %4) #38
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3) #38
+  %56 = phi i32 [ %48, %54 ], [ 0, %38 ], [ %53, %51 ], [ %21, %20 ], [ %30, %29 ], [ %14, %27 ]
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %4) #39
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3) #39
   ret i32 %56
 }
 
@@ -5321,7 +7818,7 @@ define internal double @tz_math_scalbn_f64(double noundef %0, i32 noundef %1) lo
 18:                                               ; preds = %14
   %19 = fmul double %15, 0x360000000000000
   %20 = tail call i32 @llvm.smax.i32(i32 %1, i32 -2960)
-  %21 = add nsw i32 %20, 1938
+  %21 = add nuw nsw i32 %20, 1938
   br label %22
 
 22:                                               ; preds = %12, %18, %14, %4, %8
@@ -5359,9 +7856,9 @@ define internal double @tz_math_floor_f64(double noundef %0) local_unnamed_addr 
   br i1 %18, label %19, label %23
 
 19:                                               ; preds = %10
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %2)
-  store volatile double %17, ptr %2, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile double %17, ptr %2, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   %20 = ashr i64 %3, 63
   %21 = trunc i64 %20 to i32
   %22 = sitofp i32 %21 to double
@@ -5377,7 +7874,7 @@ define internal double @tz_math_floor_f64(double noundef %0) local_unnamed_addr 
   br label %28
 
 28:                                               ; preds = %23, %1, %26, %19
-  %29 = phi double [ %22, %19 ], [ %27, %26 ], [ %0, %1 ], [ %25, %23 ]
+  %29 = phi double [ %0, %1 ], [ %22, %19 ], [ %27, %26 ], [ %25, %23 ]
   ret double %29
 }
 
@@ -5411,7 +7908,7 @@ define internal float @tz_math_scalbn_f32(float noundef %0, i32 noundef %1) loca
 18:                                               ; preds = %14
   %19 = fmul float %15, 0x3990000000000000
   %20 = tail call i32 @llvm.smax.i32(i32 %1, i32 -330)
-  %21 = add nsw i32 %20, 204
+  %21 = add nuw nsw i32 %20, 204
   br label %22
 
 22:                                               ; preds = %12, %18, %14, %4, %8
@@ -5433,49 +7930,50 @@ define internal float @tz_math_floor_f32(float noundef %0) local_unnamed_addr #3
   %6 = and i32 %5, 255
   %7 = add nsw i32 %6, -127
   %8 = icmp samesign ugt i32 %6, 149
-  br i1 %8, label %29, label %9
+  br i1 %8, label %30, label %9
 
 9:                                                ; preds = %1
   %10 = icmp samesign ugt i32 %6, 126
-  br i1 %10, label %11, label %23
+  br i1 %10, label %11, label %24
 
 11:                                               ; preds = %9
   %12 = lshr i32 8388607, %7
   %13 = and i32 %12, %4
   %14 = icmp eq i32 %13, 0
-  br i1 %14, label %29, label %15
+  br i1 %14, label %30, label %15
 
 15:                                               ; preds = %11
   %16 = fadd float %0, 0x4770000000000000
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %3)
-  store volatile float %16, ptr %3, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %3)
-  %17 = icmp slt i32 %4, 0
-  %18 = ashr i32 -8388608, %7
-  %19 = select i1 %17, i32 %12, i32 0
-  %20 = add nsw i32 %19, %4
-  %21 = and i32 %20, %18
-  %22 = bitcast i32 %21 to float
-  br label %29
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3)
+  store volatile float %16, ptr %3, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3)
+  %17 = add nsw i32 %12, %4
+  %18 = icmp slt i32 %4, 0
+  %19 = ashr i32 -8388608, %7
+  %20 = bitcast float %0 to i32
+  %21 = select i1 %18, i32 %17, i32 %20
+  %22 = and i32 %21, %19
+  %23 = bitcast i32 %22 to float
+  br label %30
 
-23:                                               ; preds = %9
-  %24 = fadd float %0, 0x4770000000000000
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %24, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
-  %25 = icmp sgt i32 %4, -1
-  br i1 %25, label %29, label %26
+24:                                               ; preds = %9
+  %25 = fadd float %0, 0x4770000000000000
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %25, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
+  %26 = icmp sgt i32 %4, -1
+  br i1 %26, label %30, label %27
 
-26:                                               ; preds = %23
-  %27 = fcmp oeq float %0, 0.000000e+00
-  br i1 %27, label %29, label %28
+27:                                               ; preds = %24
+  %28 = fcmp oeq float %0, 0.000000e+00
+  br i1 %28, label %30, label %29
 
-28:                                               ; preds = %26
-  br label %29
+29:                                               ; preds = %27
+  br label %30
 
-29:                                               ; preds = %15, %26, %28, %23, %11, %1
-  %30 = phi float [ %0, %1 ], [ %0, %11 ], [ %22, %15 ], [ -1.000000e+00, %28 ], [ %0, %26 ], [ 0.000000e+00, %23 ]
-  ret float %30
+30:                                               ; preds = %15, %27, %29, %24, %11, %1
+  %31 = phi float [ %0, %11 ], [ %0, %1 ], [ %23, %15 ], [ %0, %27 ], [ -1.000000e+00, %29 ], [ 0.000000e+00, %24 ]
+  ret float %31
 }
 
 ; Function Attrs: nofree norecurse nounwind memory(inaccessiblemem: readwrite)
@@ -5484,10 +7982,10 @@ define internal double @tz_math_math_xflow(i32 noundef %0, double noundef %1) lo
   %4 = icmp eq i32 %0, 0
   %5 = fneg double %1
   %6 = select i1 %4, double %1, double %5
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %3)
-  store volatile double %6, ptr %3, align 8, !tbaa !534
-  %7 = load volatile double, ptr %3, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %3)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3)
+  store volatile double %6, ptr %3, align 8, !tbaa !554
+  %7 = load volatile double, ptr %3, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3)
   %8 = fmul double %1, %7
   ret double %8
 }
@@ -5498,10 +7996,10 @@ define internal float @tz_math_math_xflowf(i32 noundef %0, float noundef %1) loc
   %4 = icmp eq i32 %0, 0
   %5 = fneg float %1
   %6 = select i1 %4, float %1, float %5
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %3)
-  store volatile float %6, ptr %3, align 4, !tbaa !538
-  %7 = load volatile float, ptr %3, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %3)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %3)
+  store volatile float %6, ptr %3, align 4, !tbaa !556
+  %7 = load volatile float, ptr %3, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %3)
   %8 = fmul float %1, %7
   ret float %8
 }
@@ -5535,10 +8033,10 @@ define internal double @tz_math_math_divzero(i32 noundef %0) local_unnamed_addr 
   %2 = alloca double, align 8
   %3 = icmp eq i32 %0, 0
   %4 = select i1 %3, double 1.000000e+00, double -1.000000e+00
-  call void @llvm.lifetime.start.p0(i64 8, ptr nonnull %2)
-  store volatile double %4, ptr %2, align 8, !tbaa !534
-  %5 = load volatile double, ptr %2, align 8, !tbaa !534
-  call void @llvm.lifetime.end.p0(i64 8, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile double %4, ptr %2, align 8, !tbaa !554
+  %5 = load volatile double, ptr %2, align 8, !tbaa !554
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   %6 = fdiv double %5, 0.000000e+00
   ret double %6
 }
@@ -5548,10 +8046,10 @@ define internal float @tz_math_math_divzerof(i32 noundef %0) local_unnamed_addr 
   %2 = alloca float, align 4
   %3 = icmp eq i32 %0, 0
   %4 = select i1 %3, float 1.000000e+00, float -1.000000e+00
-  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %2)
-  store volatile float %4, ptr %2, align 4, !tbaa !538
-  %5 = load volatile float, ptr %2, align 4, !tbaa !538
-  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %2)
+  call void @llvm.lifetime.start.p0(i64 -1, ptr nonnull %2)
+  store volatile float %4, ptr %2, align 4, !tbaa !556
+  %5 = load volatile float, ptr %2, align 4, !tbaa !556
+  call void @llvm.lifetime.end.p0(i64 -1, ptr nonnull %2)
   %6 = fdiv float %5, 0.000000e+00
   ret float %6
 }
@@ -5573,2610 +8071,97 @@ define internal noundef float @tz_math_math_invalidf(float noundef %0) local_unn
 attributes #29 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #30 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
 attributes #31 = { nounwind "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #32 = { nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
-attributes #33 = { inlinehint nofree norecurse nounwind memory(inaccessiblemem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #34 = { cold minsize nounwind "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
+attributes #32 = { nofree norecurse nosync nounwind memory(none) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
+attributes #33 = { nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
+attributes #34 = { inlinehint nofree norecurse nounwind memory(inaccessiblemem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #35 = { inlinehint nounwind "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #36 = { nofree norecurse nounwind memory(inaccessiblemem: readwrite) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
 attributes #37 = { nobuiltin nounwind "no-builtins" }
-attributes #38 = { nounwind }
-attributes #39 = { nobuiltin "no-builtins" }
-
-
-!527 = !{!"Apple clang version 21.0.0 (clang-2100.3.34.2)"}
-!528 = !{i32 1, !"wchar_size", i32 4}
-!529 = !{i32 8, !"PIC Level", i32 2}
-!530 = !{i32 7, !"PIE Level", i32 2}
-!531 = distinct !{!531, !532, !533}
-!532 = !{!"llvm.loop.mustprogress"}
-!533 = !{!"llvm.loop.unroll.disable"}
-!534 = !{!535, !535, i64 0}
-!535 = !{!"double", !536, i64 0}
-!536 = !{!"omnipotent char", !537, i64 0}
-!537 = !{!"Simple C/C++ TBAA"}
-!538 = !{!539, !539, i64 0}
-!539 = !{!"float", !536, i64 0}
-!540 = !{!"branch_weights", !"expected", i32 2000, i32 1}
-!541 = !{!542, !535, i64 0}
-!542 = !{!"exp_data", !535, i64 0, !535, i64 8, !535, i64 16, !535, i64 24, !536, i64 32, !535, i64 64, !536, i64 72, !536, i64 112}
-!543 = !{!542, !535, i64 8}
-!544 = !{!542, !535, i64 16}
-!545 = !{!542, !535, i64 24}
-!546 = !{!547, !547, i64 0}
-!547 = !{!"long", !536, i64 0}
-!548 = !{!"branch_weights", !"expected", i32 1, i32 2000}
-!549 = !{!550, !535, i64 296}
-!550 = !{!"exp2f_data", !536, i64 0, !535, i64 256, !536, i64 264, !535, i64 288, !535, i64 296, !536, i64 304}
-!551 = !{!550, !535, i64 288}
-!552 = !{!542, !535, i64 64}
-!553 = !{!550, !535, i64 256}
-!554 = !{!555, !535, i64 0}
-!555 = !{!"", !535, i64 0, !535, i64 8}
-!556 = !{!555, !535, i64 8}
-!557 = !{!558, !535, i64 0}
-!558 = !{!"log_data", !535, i64 0, !535, i64 8, !536, i64 16, !536, i64 56, !536, i64 144, !536, i64 2192}
-!559 = !{!558, !535, i64 8}
-!560 = !{!561, !535, i64 256}
-!561 = !{!"logf_data", !536, i64 0, !535, i64 256, !536, i64 264}
-!562 = !{!563, !535, i64 0}
-!563 = !{!"log2_data", !535, i64 0, !535, i64 8, !536, i64 16, !536, i64 64, !536, i64 144, !536, i64 1168}
-!564 = !{!563, !535, i64 8}
-!565 = !{!566, !535, i64 0}
-!566 = !{!"", !535, i64 0, !535, i64 8, !535, i64 16, !535, i64 24}
-!567 = !{!566, !535, i64 16}
-!568 = !{!566, !535, i64 24}
-!569 = !{!570, !535, i64 0}
-!570 = !{!"pow_log_data", !535, i64 0, !535, i64 8, !536, i64 16, !536, i64 72}
-!571 = !{!570, !535, i64 8}
-!572 = distinct !{!572, !532, !533}
-!573 = distinct !{!573, !532, !533}
-!574 = !{!575, !575, i64 0}
-!575 = !{!"int", !536, i64 0}
-!576 = distinct !{!576, !532, !533}
-!577 = distinct !{!577, !532, !533}
-!578 = distinct !{!578, !532, !533}
-!579 = distinct !{!579, !532, !533}
-!580 = distinct !{!580, !532, !533}
-!581 = distinct !{!581, !532, !533}
-!582 = distinct !{!582, !532, !533}
-!583 = distinct !{!583, !532, !533}
-!584 = distinct !{!584, !532, !533}
-!585 = distinct !{!585, !532, !533}
-!586 = distinct !{!586, !532, !533}
-!587 = distinct !{!587, !532, !533}
-!588 = distinct !{!588, !532, !533}
-!589 = distinct !{!589, !532, !533}
-!590 = distinct !{!590, !532, !533}
-!591 = distinct !{!591, !532, !533}
-!592 = distinct !{!592, !532, !533}
-!593 = distinct !{!593, !532, !533}
-!594 = distinct !{!594, !532, !533}
-
-; --- NC01 extended math (generated from math_ext.c) ---
-; Function Attrs: nofree norecurse nosync nounwind memory(none)
-define internal double @tz_math_fmod_f64(double noundef %0, double noundef %1) local_unnamed_addr #40 {
-  %3 = bitcast double %0 to i64
-  %4 = bitcast double %1 to i64
-  %5 = lshr i64 %3, 52
-  %6 = trunc i64 %5 to i32
-  %7 = and i32 %6, 2047
-  %8 = lshr i64 %4, 52
-  %9 = trunc i64 %8 to i32
-  %10 = and i32 %9, 2047
-  %11 = and i64 %3, -9223372036854775808
-  %12 = shl i64 %4, 1
-  %13 = icmp eq i64 %12, 0
-  br i1 %13, label %20, label %14
-
-14:                                               ; preds = %2
-  %15 = tail call double @llvm.fabs.f64(double %1)
-  %16 = bitcast double %15 to i64
-  %17 = icmp samesign ugt i64 %16, 9218868437227405312
-  %18 = icmp eq i32 %7, 2047
-  %19 = select i1 %17, i1 true, i1 %18
-  br i1 %19, label %20, label %23
-
-20:                                               ; preds = %14, %2
-  %21 = fmul double %0, %1
-  %22 = fdiv double %21, %21
-  br label %123
-
-23:                                               ; preds = %14
-  %24 = shl i64 %3, 1
-  %25 = icmp ugt i64 %24, %12
-  br i1 %25, label %30, label %26
-
-26:                                               ; preds = %23
-  %27 = icmp eq i64 %24, %12
-  br i1 %27, label %28, label %123
-
-28:                                               ; preds = %26
-  %29 = fmul double %0, 0.000000e+00
-  br label %123
-
-30:                                               ; preds = %23
-  %31 = icmp eq i32 %7, 0
-  br i1 %31, label %32, label %46
-
-32:                                               ; preds = %30
-  %33 = shl i64 %3, 12
-  %34 = icmp sgt i64 %33, -1
-  br i1 %34, label %35, label %41
-
-35:                                               ; preds = %32, %35
-  %36 = phi i64 [ %39, %35 ], [ %33, %32 ]
-  %37 = phi i32 [ %38, %35 ], [ 0, %32 ]
-  %38 = add nsw i32 %37, -1
-  %39 = shl nuw i64 %36, 1
-  %40 = icmp sgt i64 %39, -1
-  br i1 %40, label %35, label %41, !llvm.loop !603
-
-41:                                               ; preds = %35, %32
-  %42 = phi i32 [ 0, %32 ], [ %38, %35 ]
-  %43 = sub i32 1, %42
-  %44 = zext i32 %43 to i64
-  %45 = shl i64 %3, %44
-  br label %49
-
-46:                                               ; preds = %30
-  %47 = and i64 %3, 4503599627370495
-  %48 = or i64 %47, 4503599627370496
-  br label %49
-
-49:                                               ; preds = %46, %41
-  %50 = phi i64 [ %48, %46 ], [ %45, %41 ]
-  %51 = phi i32 [ %7, %46 ], [ %42, %41 ]
-  %52 = icmp eq i32 %10, 0
-  br i1 %52, label %53, label %67
-
-53:                                               ; preds = %49
-  %54 = shl i64 %4, 12
-  %55 = icmp sgt i64 %54, -1
-  br i1 %55, label %56, label %62
-
-56:                                               ; preds = %53, %56
-  %57 = phi i64 [ %60, %56 ], [ %54, %53 ]
-  %58 = phi i32 [ %59, %56 ], [ 0, %53 ]
-  %59 = add nsw i32 %58, -1
-  %60 = shl nuw i64 %57, 1
-  %61 = icmp sgt i64 %60, -1
-  br i1 %61, label %56, label %62, !llvm.loop !606
-
-62:                                               ; preds = %56, %53
-  %63 = phi i32 [ 0, %53 ], [ %59, %56 ]
-  %64 = sub i32 1, %63
-  %65 = zext i32 %64 to i64
-  %66 = shl i64 %4, %65
-  br label %70
-
-67:                                               ; preds = %49
-  %68 = and i64 %4, 4503599627370495
-  %69 = or i64 %68, 4503599627370496
-  br label %70
-
-70:                                               ; preds = %67, %62
-  %71 = phi i64 [ %69, %67 ], [ %66, %62 ]
-  %72 = phi i32 [ %10, %67 ], [ %63, %62 ]
-  %73 = icmp sgt i32 %51, %72
-  br i1 %73, label %74, label %88
-
-74:                                               ; preds = %70, %83
-  %75 = phi i32 [ %86, %83 ], [ %51, %70 ]
-  %76 = phi i64 [ %85, %83 ], [ %50, %70 ]
-  %77 = sub i64 %76, %71
-  %78 = icmp sgt i64 %77, -1
-  br i1 %78, label %79, label %83
-
-79:                                               ; preds = %74
-  %80 = icmp eq i64 %77, 0
-  br i1 %80, label %81, label %83
-
-81:                                               ; preds = %79
-  %82 = fmul double %0, 0.000000e+00
-  br label %123
-
-83:                                               ; preds = %79, %74
-  %84 = phi i64 [ %76, %74 ], [ %77, %79 ]
-  %85 = shl i64 %84, 1
-  %86 = add nsw i32 %75, -1
-  %87 = icmp sgt i32 %86, %72
-  br i1 %87, label %74, label %88, !llvm.loop !607
-
-88:                                               ; preds = %83, %70
-  %89 = phi i64 [ %50, %70 ], [ %85, %83 ]
-  %90 = phi i32 [ %51, %70 ], [ %72, %83 ]
-  %91 = sub i64 %89, %71
-  %92 = icmp sgt i64 %91, -1
-  br i1 %92, label %93, label %97
-
-93:                                               ; preds = %88
-  %94 = icmp eq i64 %91, 0
-  br i1 %94, label %95, label %97
-
-95:                                               ; preds = %93
-  %96 = fmul double %0, 0.000000e+00
-  br label %123
-
-97:                                               ; preds = %93, %88
-  %98 = phi i64 [ %89, %88 ], [ %91, %93 ]
-  %99 = icmp ult i64 %98, 4503599627370496
-  br i1 %99, label %100, label %106
-
-100:                                              ; preds = %97, %100
-  %101 = phi i32 [ %104, %100 ], [ %90, %97 ]
-  %102 = phi i64 [ %103, %100 ], [ %98, %97 ]
-  %103 = shl nuw nsw i64 %102, 1
-  %104 = add nsw i32 %101, -1
-  %105 = icmp samesign ult i64 %102, 2251799813685248
-  br i1 %105, label %100, label %106, !llvm.loop !608
-
-106:                                              ; preds = %100, %97
-  %107 = phi i64 [ %98, %97 ], [ %103, %100 ]
-  %108 = phi i32 [ %90, %97 ], [ %104, %100 ]
-  %109 = icmp sgt i32 %108, 0
-  br i1 %109, label %110, label %115
-
-110:                                              ; preds = %106
-  %111 = add i64 %107, -4503599627370496
-  %112 = zext i32 %108 to i64
-  %113 = shl i64 %112, 52
-  %114 = or i64 %113, %111
-  br label %119
-
-115:                                              ; preds = %106
-  %116 = sub i32 1, %108
-  %117 = zext i32 %116 to i64
-  %118 = lshr i64 %107, %117
-  br label %119
-
-119:                                              ; preds = %115, %110
-  %120 = phi i64 [ %114, %110 ], [ %118, %115 ]
-  %121 = or i64 %120, %11
-  %122 = bitcast i64 %121 to double
-  br label %123
-
-123:                                              ; preds = %26, %119, %95, %81, %28, %20
-  %124 = phi double [ %22, %20 ], [ %29, %28 ], [ %122, %119 ], [ %82, %81 ], [ %96, %95 ], [ %0, %26 ]
-  ret double %124
-}
-
-; Function Attrs: nofree norecurse nosync nounwind memory(none)
-define internal float @tz_math_fmod_f32(float noundef %0, float noundef %1) local_unnamed_addr #40 {
-  %3 = bitcast float %0 to i32
-  %4 = bitcast float %1 to i32
-  %5 = lshr i32 %3, 23
-  %6 = and i32 %5, 255
-  %7 = lshr i32 %4, 23
-  %8 = and i32 %7, 255
-  %9 = and i32 %3, -2147483648
-  %10 = shl i32 %4, 1
-  %11 = icmp eq i32 %10, 0
-  br i1 %11, label %18, label %12
-
-12:                                               ; preds = %2
-  %13 = tail call float @llvm.fabs.f32(float %1)
-  %14 = bitcast float %13 to i32
-  %15 = icmp samesign ugt i32 %14, 2139095040
-  %16 = icmp eq i32 %6, 255
-  %17 = or i1 %15, %16
-  br i1 %17, label %18, label %21
-
-18:                                               ; preds = %12, %2
-  %19 = fmul float %0, %1
-  %20 = fdiv float %19, %19
-  br label %117
-
-21:                                               ; preds = %12
-  %22 = shl i32 %3, 1
-  %23 = icmp ugt i32 %22, %10
-  br i1 %23, label %28, label %24
-
-24:                                               ; preds = %21
-  %25 = icmp eq i32 %22, %10
-  br i1 %25, label %26, label %117
-
-26:                                               ; preds = %24
-  %27 = fmul float %0, 0.000000e+00
-  br label %117
-
-28:                                               ; preds = %21
-  %29 = icmp eq i32 %6, 0
-  br i1 %29, label %30, label %43
-
-30:                                               ; preds = %28
-  %31 = shl i32 %3, 9
-  %32 = icmp sgt i32 %31, -1
-  br i1 %32, label %33, label %39
-
-33:                                               ; preds = %30, %33
-  %34 = phi i32 [ %37, %33 ], [ %31, %30 ]
-  %35 = phi i32 [ %36, %33 ], [ 0, %30 ]
-  %36 = add nsw i32 %35, -1
-  %37 = shl nuw i32 %34, 1
-  %38 = icmp sgt i32 %37, -1
-  br i1 %38, label %33, label %39, !llvm.loop !609
-
-39:                                               ; preds = %33, %30
-  %40 = phi i32 [ 0, %30 ], [ %36, %33 ]
-  %41 = sub i32 1, %40
-  %42 = shl i32 %3, %41
-  br label %46
-
-43:                                               ; preds = %28
-  %44 = and i32 %3, 8388607
-  %45 = or i32 %44, 8388608
-  br label %46
-
-46:                                               ; preds = %43, %39
-  %47 = phi i32 [ %45, %43 ], [ %42, %39 ]
-  %48 = phi i32 [ %6, %43 ], [ %40, %39 ]
-  %49 = icmp eq i32 %8, 0
-  br i1 %49, label %50, label %63
-
-50:                                               ; preds = %46
-  %51 = shl i32 %4, 9
-  %52 = icmp sgt i32 %51, -1
-  br i1 %52, label %53, label %59
-
-53:                                               ; preds = %50, %53
-  %54 = phi i32 [ %57, %53 ], [ %51, %50 ]
-  %55 = phi i32 [ %56, %53 ], [ 0, %50 ]
-  %56 = add nsw i32 %55, -1
-  %57 = shl nuw i32 %54, 1
-  %58 = icmp sgt i32 %57, -1
-  br i1 %58, label %53, label %59, !llvm.loop !610
-
-59:                                               ; preds = %53, %50
-  %60 = phi i32 [ 0, %50 ], [ %56, %53 ]
-  %61 = sub i32 1, %60
-  %62 = shl i32 %4, %61
-  br label %66
-
-63:                                               ; preds = %46
-  %64 = and i32 %4, 8388607
-  %65 = or i32 %64, 8388608
-  br label %66
-
-66:                                               ; preds = %63, %59
-  %67 = phi i32 [ %65, %63 ], [ %62, %59 ]
-  %68 = phi i32 [ %8, %63 ], [ %60, %59 ]
-  %69 = icmp sgt i32 %48, %68
-  br i1 %69, label %70, label %84
-
-70:                                               ; preds = %66, %79
-  %71 = phi i32 [ %82, %79 ], [ %48, %66 ]
-  %72 = phi i32 [ %81, %79 ], [ %47, %66 ]
-  %73 = sub i32 %72, %67
-  %74 = icmp sgt i32 %73, -1
-  br i1 %74, label %75, label %79
-
-75:                                               ; preds = %70
-  %76 = icmp eq i32 %73, 0
-  br i1 %76, label %77, label %79
-
-77:                                               ; preds = %75
-  %78 = fmul float %0, 0.000000e+00
-  br label %117
-
-79:                                               ; preds = %75, %70
-  %80 = phi i32 [ %72, %70 ], [ %73, %75 ]
-  %81 = shl i32 %80, 1
-  %82 = add nsw i32 %71, -1
-  %83 = icmp sgt i32 %82, %68
-  br i1 %83, label %70, label %84, !llvm.loop !611
-
-84:                                               ; preds = %79, %66
-  %85 = phi i32 [ %47, %66 ], [ %81, %79 ]
-  %86 = phi i32 [ %48, %66 ], [ %68, %79 ]
-  %87 = sub i32 %85, %67
-  %88 = icmp sgt i32 %87, -1
-  br i1 %88, label %89, label %93
-
-89:                                               ; preds = %84
-  %90 = icmp eq i32 %87, 0
-  br i1 %90, label %91, label %93
-
-91:                                               ; preds = %89
-  %92 = fmul float %0, 0.000000e+00
-  br label %117
-
-93:                                               ; preds = %89, %84
-  %94 = phi i32 [ %85, %84 ], [ %87, %89 ]
-  %95 = icmp ult i32 %94, 8388608
-  br i1 %95, label %96, label %102
-
-96:                                               ; preds = %93, %96
-  %97 = phi i32 [ %100, %96 ], [ %86, %93 ]
-  %98 = phi i32 [ %99, %96 ], [ %94, %93 ]
-  %99 = shl nuw nsw i32 %98, 1
-  %100 = add nsw i32 %97, -1
-  %101 = icmp samesign ult i32 %98, 4194304
-  br i1 %101, label %96, label %102, !llvm.loop !612
-
-102:                                              ; preds = %96, %93
-  %103 = phi i32 [ %94, %93 ], [ %99, %96 ]
-  %104 = phi i32 [ %86, %93 ], [ %100, %96 ]
-  %105 = icmp sgt i32 %104, 0
-  br i1 %105, label %106, label %110
-
-106:                                              ; preds = %102
-  %107 = add i32 %103, -8388608
-  %108 = shl i32 %104, 23
-  %109 = or i32 %108, %107
-  br label %113
-
-110:                                              ; preds = %102
-  %111 = sub i32 1, %104
-  %112 = lshr i32 %103, %111
-  br label %113
-
-113:                                              ; preds = %110, %106
-  %114 = phi i32 [ %109, %106 ], [ %112, %110 ]
-  %115 = or i32 %114, %9
-  %116 = bitcast i32 %115 to float
-  br label %117
-
-117:                                              ; preds = %24, %113, %91, %77, %26, %18
-  %118 = phi float [ %20, %18 ], [ %27, %26 ], [ %116, %113 ], [ %78, %77 ], [ %92, %91 ], [ %0, %24 ]
-  ret float %118
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_ieee_remainder_f64(double noundef %0, double noundef %1) local_unnamed_addr #41 {
-  %3 = bitcast double %0 to i64
-  %4 = bitcast double %1 to i64
-  %5 = lshr i64 %3, 52
-  %6 = trunc i64 %5 to i32
-  %7 = and i32 %6, 2047
-  %8 = lshr i64 %4, 52
-  %9 = trunc i64 %8 to i32
-  %10 = and i32 %9, 2047
-  %11 = fcmp oeq double %1, 0.000000e+00
-  br i1 %11, label %18, label %12
-
-12:                                               ; preds = %2
-  %13 = tail call double @llvm.fabs.f64(double %1)
-  %14 = bitcast double %13 to i64
-  %15 = icmp samesign ugt i64 %14, 9218868437227405312
-  %16 = icmp eq i32 %7, 2047
-  %17 = select i1 %15, i1 true, i1 %16
-  br i1 %17, label %18, label %21
-
-18:                                               ; preds = %12, %2
-  %19 = fmul double %0, %1
-  %20 = fdiv double %19, %19
-  br label %139
-
-21:                                               ; preds = %12
-  %22 = fcmp oeq double %0, 0.000000e+00
-  br i1 %22, label %139, label %23
-
-23:                                               ; preds = %21
-  %24 = icmp eq i32 %7, 0
-  br i1 %24, label %25, label %39
-
-25:                                               ; preds = %23
-  %26 = shl i64 %3, 12
-  %27 = icmp sgt i64 %26, -1
-  br i1 %27, label %28, label %34
-
-28:                                               ; preds = %25, %28
-  %29 = phi i64 [ %32, %28 ], [ %26, %25 ]
-  %30 = phi i32 [ %31, %28 ], [ 0, %25 ]
-  %31 = add nsw i32 %30, -1
-  %32 = shl nuw i64 %29, 1
-  %33 = icmp sgt i64 %32, -1
-  br i1 %33, label %28, label %34, !llvm.loop !613
-
-34:                                               ; preds = %28, %25
-  %35 = phi i32 [ 0, %25 ], [ %31, %28 ]
-  %36 = sub i32 1, %35
-  %37 = zext i32 %36 to i64
-  %38 = shl i64 %3, %37
-  br label %42
-
-39:                                               ; preds = %23
-  %40 = and i64 %3, 4503599627370495
-  %41 = or i64 %40, 4503599627370496
-  br label %42
-
-42:                                               ; preds = %39, %34
-  %43 = phi i64 [ %41, %39 ], [ %38, %34 ]
-  %44 = phi i32 [ %7, %39 ], [ %35, %34 ]
-  %45 = icmp eq i32 %10, 0
-  br i1 %45, label %46, label %60
-
-46:                                               ; preds = %42
-  %47 = shl i64 %4, 12
-  %48 = icmp sgt i64 %47, -1
-  br i1 %48, label %49, label %55
-
-49:                                               ; preds = %46, %49
-  %50 = phi i64 [ %53, %49 ], [ %47, %46 ]
-  %51 = phi i32 [ %52, %49 ], [ 0, %46 ]
-  %52 = add nsw i32 %51, -1
-  %53 = shl nuw i64 %50, 1
-  %54 = icmp sgt i64 %53, -1
-  br i1 %54, label %49, label %55, !llvm.loop !614
-
-55:                                               ; preds = %49, %46
-  %56 = phi i32 [ 0, %46 ], [ %52, %49 ]
-  %57 = sub i32 1, %56
-  %58 = zext i32 %57 to i64
-  %59 = shl i64 %4, %58
-  br label %63
-
-60:                                               ; preds = %42
-  %61 = and i64 %4, 4503599627370495
-  %62 = or i64 %61, 4503599627370496
-  br label %63
-
-63:                                               ; preds = %60, %55
-  %64 = phi i64 [ %62, %60 ], [ %59, %55 ]
-  %65 = phi i32 [ %10, %60 ], [ %56, %55 ]
-  %66 = icmp slt i32 %44, %65
-  br i1 %66, label %69, label %67
-
-67:                                               ; preds = %63
-  %68 = icmp sgt i32 %44, %65
-  br i1 %68, label %85, label %94
-
-69:                                               ; preds = %63
-  %70 = add nsw i32 %44, 1
-  %71 = icmp eq i32 %70, %65
-  br i1 %71, label %72, label %84
-
-72:                                               ; preds = %69
-  %73 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %74 = tail call double @tz_math_fabs_f64(double noundef %1) #45
-  %75 = fmul double %74, 5.000000e-01
-  %76 = fcmp ule double %73, %75
-  br i1 %76, label %82, label %77
-
-77:                                               ; preds = %72
-  %78 = fsub double %73, %74
-  %79 = fneg double %78
-  %80 = icmp slt i64 %3, 0
-  %81 = select i1 %80, double %79, double %78
-  br label %82
-
-82:                                               ; preds = %72, %77
-  %83 = phi double [ %81, %77 ], [ undef, %72 ]
-  br i1 %76, label %84, label %139
-
-84:                                               ; preds = %82, %69
-  br label %139
-
-85:                                               ; preds = %67, %85
-  %86 = phi i32 [ %92, %85 ], [ %44, %67 ]
-  %87 = phi i64 [ %91, %85 ], [ %43, %67 ]
-  %88 = sub i64 %87, %64
-  %89 = icmp slt i64 %88, 0
-  %90 = select i1 %89, i64 %87, i64 %88
-  %91 = shl i64 %90, 1
-  %92 = add nsw i32 %86, -1
-  %93 = icmp sgt i32 %92, %65
-  br i1 %93, label %85, label %94, !llvm.loop !615
-
-94:                                               ; preds = %85, %67
-  %95 = phi i64 [ %43, %67 ], [ %91, %85 ]
-  %96 = phi i32 [ %44, %67 ], [ %65, %85 ]
-  %97 = sub i64 %95, %64
-  %98 = icmp slt i64 %97, 0
-  %99 = select i1 %98, i64 %95, i64 %97
-  %100 = icmp eq i64 %99, 0
-  br i1 %100, label %101, label %104
-
-101:                                              ; preds = %94
-  %102 = and i64 %3, -9223372036854775808
-  %103 = bitcast i64 %102 to double
-  br label %139
-
-104:                                              ; preds = %94
-  %105 = shl i64 %99, 1
-  %106 = icmp ule i64 %105, %64
-  %107 = icmp ne i64 %105, %64
-  %108 = or i1 %98, %107
-  %109 = and i1 %106, %108
-  %110 = sub i64 %64, %99
-  %111 = select i1 %109, i64 %99, i64 %110
-  %112 = icmp ult i64 %111, 4503599627370496
-  br i1 %112, label %113, label %119
-
-113:                                              ; preds = %104, %113
-  %114 = phi i32 [ %117, %113 ], [ %96, %104 ]
-  %115 = phi i64 [ %116, %113 ], [ %111, %104 ]
-  %116 = shl nuw nsw i64 %115, 1
-  %117 = add nsw i32 %114, -1
-  %118 = icmp samesign ult i64 %115, 2251799813685248
-  br i1 %118, label %113, label %119, !llvm.loop !616
-
-119:                                              ; preds = %113, %104
-  %120 = phi i64 [ %111, %104 ], [ %116, %113 ]
-  %121 = phi i32 [ %96, %104 ], [ %117, %113 ]
-  %122 = icmp sgt i32 %121, 0
-  br i1 %122, label %123, label %128
-
-123:                                              ; preds = %119
-  %124 = add i64 %120, -4503599627370496
-  %125 = zext i32 %121 to i64
-  %126 = shl i64 %125, 52
-  %127 = or i64 %126, %124
-  br label %132
-
-128:                                              ; preds = %119
-  %129 = sub i32 1, %121
-  %130 = zext i32 %129 to i64
-  %131 = lshr i64 %120, %130
-  br label %132
-
-132:                                              ; preds = %128, %123
-  %133 = phi i64 [ %127, %123 ], [ %131, %128 ]
-  %134 = select i1 %109, i64 0, i64 -9223372036854775808
-  %135 = and i64 %3, -9223372036854775808
-  %136 = xor i64 %134, %135
-  %137 = or i64 %133, %136
-  %138 = bitcast i64 %137 to double
-  br label %139
-
-139:                                              ; preds = %21, %82, %132, %101, %84, %18
-  %140 = phi double [ %20, %18 ], [ %138, %132 ], [ %0, %84 ], [ %83, %82 ], [ %103, %101 ], [ %0, %21 ]
-  ret double %140
-}
-
-
-; Function Attrs: nofree norecurse nosync nounwind memory(none)
-define internal float @tz_math_ieee_remainder_f32(float noundef %0, float noundef %1) local_unnamed_addr #40 {
-  %3 = bitcast float %0 to i32
-  %4 = bitcast float %1 to i32
-  %5 = lshr i32 %3, 23
-  %6 = and i32 %5, 255
-  %7 = lshr i32 %4, 23
-  %8 = and i32 %7, 255
-  %9 = tail call float @llvm.fabs.f32(float %1)
-  %10 = bitcast float %9 to i32
-  %11 = icmp eq i32 %10, 0
-  br i1 %11, label %16, label %12
-
-12:                                               ; preds = %2
-  %13 = icmp samesign ugt i32 %10, 2139095040
-  %14 = icmp eq i32 %6, 255
-  %15 = or i1 %13, %14
-  br i1 %15, label %16, label %19
-
-16:                                               ; preds = %12, %2
-  %17 = fmul float %0, %1
-  %18 = fdiv float %17, %17
-  br label %137
-
-19:                                               ; preds = %12
-  %20 = fcmp oeq float %0, 0.000000e+00
-  br i1 %20, label %137, label %21
-
-21:                                               ; preds = %19
-  %22 = icmp eq i32 %6, 0
-  br i1 %22, label %23, label %36
-
-23:                                               ; preds = %21
-  %24 = shl i32 %3, 9
-  %25 = icmp sgt i32 %24, -1
-  br i1 %25, label %26, label %32
-
-26:                                               ; preds = %23, %26
-  %27 = phi i32 [ %30, %26 ], [ %24, %23 ]
-  %28 = phi i32 [ %29, %26 ], [ 0, %23 ]
-  %29 = add nsw i32 %28, -1
-  %30 = shl nuw i32 %27, 1
-  %31 = icmp sgt i32 %30, -1
-  br i1 %31, label %26, label %32, !llvm.loop !617
-
-32:                                               ; preds = %26, %23
-  %33 = phi i32 [ 0, %23 ], [ %29, %26 ]
-  %34 = sub i32 1, %33
-  %35 = shl i32 %3, %34
-  br label %39
-
-36:                                               ; preds = %21
-  %37 = and i32 %3, 8388607
-  %38 = or i32 %37, 8388608
-  br label %39
-
-39:                                               ; preds = %36, %32
-  %40 = phi i32 [ %38, %36 ], [ %35, %32 ]
-  %41 = phi i32 [ %6, %36 ], [ %33, %32 ]
-  %42 = icmp eq i32 %8, 0
-  br i1 %42, label %43, label %56
-
-43:                                               ; preds = %39
-  %44 = shl i32 %4, 9
-  %45 = icmp sgt i32 %44, -1
-  br i1 %45, label %46, label %52
-
-46:                                               ; preds = %43, %46
-  %47 = phi i32 [ %50, %46 ], [ %44, %43 ]
-  %48 = phi i32 [ %49, %46 ], [ 0, %43 ]
-  %49 = add nsw i32 %48, -1
-  %50 = shl nuw i32 %47, 1
-  %51 = icmp sgt i32 %50, -1
-  br i1 %51, label %46, label %52, !llvm.loop !618
-
-52:                                               ; preds = %46, %43
-  %53 = phi i32 [ 0, %43 ], [ %49, %46 ]
-  %54 = sub i32 1, %53
-  %55 = shl i32 %4, %54
-  br label %59
-
-56:                                               ; preds = %39
-  %57 = and i32 %4, 8388607
-  %58 = or i32 %57, 8388608
-  br label %59
-
-59:                                               ; preds = %56, %52
-  %60 = phi i32 [ %58, %56 ], [ %55, %52 ]
-  %61 = phi i32 [ %8, %56 ], [ %53, %52 ]
-  %62 = icmp slt i32 %41, %61
-  br i1 %62, label %65, label %63
-
-63:                                               ; preds = %59
-  %64 = icmp sgt i32 %41, %61
-  br i1 %64, label %85, label %94
-
-65:                                               ; preds = %59
-  %66 = add nsw i32 %41, 1
-  %67 = icmp eq i32 %66, %61
-  br i1 %67, label %68, label %84
-
-68:                                               ; preds = %65
-  %69 = fcmp olt float %0, 0.000000e+00
-  %70 = fneg float %0
-  %71 = select i1 %69, float %70, float %0
-  %72 = fcmp olt float %1, 0.000000e+00
-  %73 = fneg float %1
-  %74 = select i1 %72, float %73, float %1
-  %75 = fmul float %74, 5.000000e-01
-  %76 = fcmp ule float %71, %75
-  br i1 %76, label %82, label %77
-
-77:                                               ; preds = %68
-  %78 = fsub float %71, %74
-  %79 = fneg float %78
-  %80 = icmp slt i32 %3, 0
-  %81 = select i1 %80, float %79, float %78
-  br label %82
-
-82:                                               ; preds = %68, %77
-  %83 = phi float [ %81, %77 ], [ undef, %68 ]
-  br i1 %76, label %84, label %137
-
-84:                                               ; preds = %82, %65
-  br label %137
-
-85:                                               ; preds = %63, %85
-  %86 = phi i32 [ %92, %85 ], [ %41, %63 ]
-  %87 = phi i32 [ %91, %85 ], [ %40, %63 ]
-  %88 = sub i32 %87, %60
-  %89 = icmp slt i32 %88, 0
-  %90 = select i1 %89, i32 %87, i32 %88
-  %91 = shl i32 %90, 1
-  %92 = add nsw i32 %86, -1
-  %93 = icmp sgt i32 %92, %61
-  br i1 %93, label %85, label %94, !llvm.loop !619
-
-94:                                               ; preds = %85, %63
-  %95 = phi i32 [ %40, %63 ], [ %91, %85 ]
-  %96 = phi i32 [ %41, %63 ], [ %61, %85 ]
-  %97 = sub i32 %95, %60
-  %98 = icmp slt i32 %97, 0
-  %99 = select i1 %98, i32 %95, i32 %97
-  %100 = icmp eq i32 %99, 0
-  br i1 %100, label %101, label %104
-
-101:                                              ; preds = %94
-  %102 = and i32 %3, -2147483648
-  %103 = bitcast i32 %102 to float
-  br label %137
-
-104:                                              ; preds = %94
-  %105 = shl i32 %99, 1
-  %106 = icmp ule i32 %105, %60
-  %107 = icmp ne i32 %105, %60
-  %108 = or i1 %98, %107
-  %109 = and i1 %106, %108
-  %110 = sub i32 %60, %99
-  %111 = select i1 %109, i32 %99, i32 %110
-  %112 = icmp ult i32 %111, 8388608
-  br i1 %112, label %113, label %119
-
-113:                                              ; preds = %104, %113
-  %114 = phi i32 [ %117, %113 ], [ %96, %104 ]
-  %115 = phi i32 [ %116, %113 ], [ %111, %104 ]
-  %116 = shl nuw nsw i32 %115, 1
-  %117 = add nsw i32 %114, -1
-  %118 = icmp samesign ult i32 %115, 4194304
-  br i1 %118, label %113, label %119, !llvm.loop !620
-
-119:                                              ; preds = %113, %104
-  %120 = phi i32 [ %111, %104 ], [ %116, %113 ]
-  %121 = phi i32 [ %96, %104 ], [ %117, %113 ]
-  %122 = icmp sgt i32 %121, 0
-  br i1 %122, label %123, label %127
-
-123:                                              ; preds = %119
-  %124 = add i32 %120, -8388608
-  %125 = shl i32 %121, 23
-  %126 = or i32 %125, %124
-  br label %130
-
-127:                                              ; preds = %119
-  %128 = sub i32 1, %121
-  %129 = lshr i32 %120, %128
-  br label %130
-
-130:                                              ; preds = %127, %123
-  %131 = phi i32 [ %126, %123 ], [ %129, %127 ]
-  %132 = select i1 %109, i32 0, i32 -2147483648
-  %133 = and i32 %3, -2147483648
-  %134 = xor i32 %132, %133
-  %135 = or i32 %131, %134
-  %136 = bitcast i32 %135 to float
-  br label %137
-
-137:                                              ; preds = %19, %82, %130, %101, %84, %16
-  %138 = phi float [ %18, %16 ], [ %136, %130 ], [ %0, %84 ], [ %83, %82 ], [ %103, %101 ], [ %0, %19 ]
-  ret float %138
-}
-
-; Function Attrs: nofree norecurse nosync nounwind memory(none)
-define internal double @tz_math_floor_mod_f64(double noundef %0, double noundef %1) local_unnamed_addr #40 {
-  %3 = tail call double @llvm.fabs.f64(double %0)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %14
-
-6:                                                ; preds = %2
-  %7 = tail call double @llvm.fabs.f64(double %1)
-  %8 = bitcast double %7 to i64
-  %9 = icmp samesign ult i64 %8, 9218868437227405313
-  %10 = fcmp une double %1, 0.000000e+00
-  %11 = and i1 %10, %9
-  %12 = fcmp une double %3, 0x7FF0000000000000
-  %13 = and i1 %12, %11
-  br i1 %13, label %17, label %14
-
-14:                                               ; preds = %6, %2
-  %15 = fmul double %0, %1
-  %16 = fdiv double %15, %15
-  br label %28
-
-17:                                               ; preds = %6
-  %18 = tail call double @tz_math_fmod_f64(double noundef %0, double noundef %1) #46
-  %19 = fcmp une double %18, 0.000000e+00
-  br i1 %19, label %20, label %26
-
-20:                                               ; preds = %17
-  %21 = fcmp olt double %18, 0.000000e+00
-  %22 = fcmp uge double %1, 0.000000e+00
-  %23 = xor i1 %22, %21
-  br i1 %23, label %28, label %24
-
-24:                                               ; preds = %20
-  %25 = fadd double %1, %18
-  br label %28
-
-26:                                               ; preds = %17
-  %27 = tail call noundef double @llvm.copysign.f64(double 0.000000e+00, double %1)
-  br label %28
-
-28:                                               ; preds = %26, %24, %20, %14
-  %29 = phi double [ %16, %14 ], [ %25, %24 ], [ %18, %20 ], [ %27, %26 ]
-  ret double %29
-}
-
-; Function Attrs: nofree norecurse nosync nounwind memory(none)
-define internal float @tz_math_floor_mod_f32(float noundef %0, float noundef %1) local_unnamed_addr #40 {
-  %3 = bitcast float %1 to i32
-  %4 = tail call float @llvm.fabs.f32(float %1)
-  %5 = bitcast float %4 to i32
-  %6 = tail call float @llvm.fabs.f32(float %0)
-  %7 = fcmp ueq float %6, 0x7FF0000000000000
-  %8 = add nsw i32 %5, -2139095041
-  %9 = icmp ult i32 %8, -2139095040
-  %10 = select i1 %7, i1 true, i1 %9
-  br i1 %10, label %11, label %14
-
-11:                                               ; preds = %2
-  %12 = fmul float %0, %1
-  %13 = fdiv float %12, %12
-  br label %26
-
-14:                                               ; preds = %2
-  %15 = tail call float @tz_math_fmod_f32(float noundef %0, float noundef %1) #46
-  %16 = fcmp une float %15, 0.000000e+00
-  br i1 %16, label %17, label %23
-
-17:                                               ; preds = %14
-  %18 = fcmp olt float %15, 0.000000e+00
-  %19 = fcmp uge float %1, 0.000000e+00
-  %20 = xor i1 %19, %18
-  br i1 %20, label %26, label %21
-
-21:                                               ; preds = %17
-  %22 = fadd float %1, %15
-  br label %26
-
-23:                                               ; preds = %14
-  %24 = and i32 %3, -2147483648
-  %25 = bitcast i32 %24 to float
-  br label %26
-
-26:                                               ; preds = %23, %21, %17, %11
-  %27 = phi float [ %13, %11 ], [ %22, %21 ], [ %15, %17 ], [ %25, %23 ]
-  ret float %27
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_floor_div_f64(double noundef %0, double noundef %1) local_unnamed_addr #41 {
-  %3 = tail call double @llvm.fabs.f64(double %0)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %10
-
-6:                                                ; preds = %2
-  %7 = tail call double @llvm.fabs.f64(double %1)
-  %8 = bitcast double %7 to i64
-  %9 = icmp samesign ult i64 %8, 9218868437227405313
-  br i1 %9, label %12, label %10
-
-10:                                               ; preds = %6, %2
-  %11 = fadd double %0, %1
-  br label %48
-
-12:                                               ; preds = %6
-  %13 = fcmp une double %1, 0.000000e+00
-  %14 = fcmp une double %3, 0x7FF0000000000000
-  %15 = and i1 %13, %14
-  br i1 %15, label %18, label %16
-
-16:                                               ; preds = %12
-  %17 = fdiv double %0, %1
-  br label %48
-
-18:                                               ; preds = %12
-  %19 = fcmp une double %7, 0x7FF0000000000000
-  br i1 %19, label %29, label %20
-
-20:                                               ; preds = %18
-  %21 = fcmp oeq double %0, 0.000000e+00
-  br i1 %21, label %22, label %24
-
-22:                                               ; preds = %20
-  %23 = fdiv double %0, %1
-  br label %48
-
-24:                                               ; preds = %20
-  %25 = fcmp olt double %0, 0.000000e+00
-  %26 = fcmp uge double %1, 0.000000e+00
-  %27 = xor i1 %25, %26
-  %28 = select i1 %27, double 0.000000e+00, double -1.000000e+00
-  br label %48
-
-29:                                               ; preds = %18
-  %30 = tail call double @tz_math_fmod_f64(double noundef %0, double noundef %1) #46
-  %31 = fsub double %0, %30
-  %32 = fdiv double %31, %1
-  %33 = fcmp une double %30, 0.000000e+00
-  %34 = fcmp uge double %1, 0.000000e+00
-  br i1 %33, label %35, label %40
-
-35:                                               ; preds = %29
-  %36 = fcmp olt double %30, 0.000000e+00
-  %37 = xor i1 %34, %36
-  br i1 %37, label %45, label %38
-
-38:                                               ; preds = %35
-  %39 = fadd double %32, -1.000000e+00
-  br label %45
-
-40:                                               ; preds = %29
-  %41 = fcmp olt double %0, 0.000000e+00
-  %42 = xor i1 %41, %34
-  %43 = select i1 %42, double 1.000000e+00, double -1.000000e+00
-  %44 = tail call noundef double @llvm.copysign.f64(double %32, double %43)
-  br label %45
-
-45:                                               ; preds = %35, %38, %40
-  %46 = phi double [ %39, %38 ], [ %32, %35 ], [ %44, %40 ]
-  %47 = tail call double @tz_math_floor_f64(double noundef %46) #45
-  br label %48
-
-48:                                               ; preds = %45, %24, %22, %16, %10
-  %49 = phi double [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %47, %45 ]
-  ret double %49
-}
-
-
-; Function Attrs: nounwind
-define internal float @tz_math_floor_div_f32(float noundef %0, float noundef %1) local_unnamed_addr #41 {
-  %3 = tail call float @llvm.fabs.f32(float %0)
-  %4 = bitcast float %3 to i32
-  %5 = tail call float @llvm.fabs.f32(float %1)
-  %6 = bitcast float %5 to i32
-  %7 = icmp samesign ugt i32 %4, 2139095040
-  %8 = icmp samesign ugt i32 %6, 2139095040
-  %9 = select i1 %7, i1 true, i1 %8
-  br i1 %9, label %10, label %12
-
-10:                                               ; preds = %2
-  %11 = fadd float %0, %1
-  br label %80
-
-12:                                               ; preds = %2
-  %13 = icmp eq i32 %6, 0
-  %14 = icmp eq i32 %4, 2139095040
-  %15 = or i1 %14, %13
-  br i1 %15, label %16, label %18
-
-16:                                               ; preds = %12
-  %17 = fdiv float %0, %1
-  br label %80
-
-18:                                               ; preds = %12
-  %19 = icmp eq i32 %6, 2139095040
-  br i1 %19, label %20, label %29
-
-20:                                               ; preds = %18
-  %21 = fcmp oeq float %0, 0.000000e+00
-  br i1 %21, label %22, label %24
-
-22:                                               ; preds = %20
-  %23 = fdiv float %0, %1
-  br label %80
-
-24:                                               ; preds = %20
-  %25 = fcmp olt float %0, 0.000000e+00
-  %26 = fcmp uge float %1, 0.000000e+00
-  %27 = xor i1 %25, %26
-  %28 = select i1 %27, float 0.000000e+00, float -1.000000e+00
-  br label %80
-
-29:                                               ; preds = %18
-  %30 = fpext float %0 to double
-  %31 = fpext float %1 to double
-  %32 = tail call double @llvm.fabs.f64(double %30)
-  %33 = bitcast double %32 to i64
-  %34 = icmp samesign ult i64 %33, 9218868437227405313
-  br i1 %34, label %35, label %39
-
-35:                                               ; preds = %29
-  %36 = tail call double @llvm.fabs.f64(double %31)
-  %37 = bitcast double %36 to i64
-  %38 = icmp samesign ult i64 %37, 9218868437227405313
-  br i1 %38, label %41, label %39
-
-39:                                               ; preds = %35, %29
-  %40 = fadd double %30, %31
-  br label %77
-
-41:                                               ; preds = %35
-  %42 = fcmp une float %1, 0.000000e+00
-  %43 = fcmp une double %32, 0x7FF0000000000000
-  %44 = and i1 %42, %43
-  br i1 %44, label %47, label %45
-
-45:                                               ; preds = %41
-  %46 = fdiv double %30, %31
-  br label %77
-
-47:                                               ; preds = %41
-  %48 = fcmp une double %36, 0x7FF0000000000000
-  br i1 %48, label %58, label %49
-
-49:                                               ; preds = %47
-  %50 = fcmp oeq float %0, 0.000000e+00
-  br i1 %50, label %51, label %53
-
-51:                                               ; preds = %49
-  %52 = fdiv double %30, %31
-  br label %77
-
-53:                                               ; preds = %49
-  %54 = fcmp olt float %0, 0.000000e+00
-  %55 = fcmp uge float %1, 0.000000e+00
-  %56 = xor i1 %54, %55
-  %57 = select i1 %56, double 0.000000e+00, double -1.000000e+00
-  br label %77
-
-58:                                               ; preds = %47
-  %59 = tail call double @tz_math_fmod_f64(double noundef %30, double noundef %31) #46
-  %60 = fsub double %30, %59
-  %61 = fdiv double %60, %31
-  %62 = fcmp une double %59, 0.000000e+00
-  %63 = fcmp uge float %1, 0.000000e+00
-  br i1 %62, label %64, label %69
-
-64:                                               ; preds = %58
-  %65 = fcmp olt double %59, 0.000000e+00
-  %66 = xor i1 %63, %65
-  br i1 %66, label %74, label %67
-
-67:                                               ; preds = %64
-  %68 = fadd double %61, -1.000000e+00
-  br label %74
-
-69:                                               ; preds = %58
-  %70 = fcmp olt float %0, 0.000000e+00
-  %71 = xor i1 %70, %63
-  %72 = select i1 %71, double 1.000000e+00, double -1.000000e+00
-  %73 = tail call noundef double @llvm.copysign.f64(double %61, double %72)
-  br label %74
-
-74:                                               ; preds = %69, %67, %64
-  %75 = phi double [ %68, %67 ], [ %61, %64 ], [ %73, %69 ]
-  %76 = tail call double @tz_math_floor_f64(double noundef %75) #45
-  br label %77
-
-77:                                               ; preds = %39, %45, %51, %53, %74
-  %78 = phi double [ %40, %39 ], [ %46, %45 ], [ %52, %51 ], [ %57, %53 ], [ %76, %74 ]
-  %79 = fptrunc double %78 to float
-  br label %80
-
-80:                                               ; preds = %77, %24, %22, %16, %10
-  %81 = phi float [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %79, %77 ]
-  ret float %81
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_expm1_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = bitcast double %0 to i64
-  %3 = lshr i64 %2, 32
-  %4 = trunc i64 %3 to i32
-  %5 = and i32 %4, 2147483647
-  %6 = icmp samesign ugt i32 %5, 1078159481
-  br i1 %6, label %7, label %19
-
-7:                                                ; preds = %1
-  %8 = icmp samesign ugt i32 %5, 2146435071
-  br i1 %8, label %9, label %15
-
-9:                                                ; preds = %7
-  %10 = and i64 %2, 4503599627370495
-  %11 = icmp eq i64 %10, 0
-  br i1 %11, label %12, label %121
-
-12:                                               ; preds = %9
-  %13 = icmp sgt i64 %2, -1
-  %14 = select i1 %13, double %0, double -1.000000e+00
-  br label %121
-
-15:                                               ; preds = %7
-  %16 = icmp sgt i64 %2, -1
-  br i1 %16, label %17, label %121
-
-17:                                               ; preds = %15
-  %18 = fcmp ogt double %0, 0x40862E42FEFA39EF
-  br i1 %18, label %121, label %19
-
-19:                                               ; preds = %17, %1
-  %20 = icmp samesign ugt i32 %5, 1071001154
-  br i1 %20, label %21, label %45
-
-21:                                               ; preds = %19
-  %22 = icmp samesign ult i32 %5, 1072734898
-  br i1 %22, label %23, label %29
-
-23:                                               ; preds = %21
-  %24 = icmp sgt i64 %2, -1
-  br i1 %24, label %25, label %27
-
-25:                                               ; preds = %23
-  %26 = fadd double %0, 0xBFE62E42FEE00000
-  br label %38
-
-27:                                               ; preds = %23
-  %28 = fadd double %0, 0x3FE62E42FEE00000
-  br label %38
-
-29:                                               ; preds = %21
-  %30 = fmul double %0, 0x3FF71547652B82FE
-  %31 = tail call double @llvm.copysign.f64(double 5.000000e-01, double %0)
-  %32 = fadd double %30, %31
-  %33 = fptosi double %32 to i32
-  %34 = sitofp i32 %33 to double
-  %35 = fmul double %34, 0x3FE62E42FEE00000
-  %36 = fsub double %0, %35
-  %37 = fmul double %34, 0x3DEA39EF35793C76
-  br label %38
-
-38:                                               ; preds = %25, %27, %29
-  %39 = phi double [ 0xBDEA39EF35793C76, %27 ], [ 0x3DEA39EF35793C76, %25 ], [ %37, %29 ]
-  %40 = phi double [ %28, %27 ], [ %26, %25 ], [ %36, %29 ]
-  %41 = phi i32 [ -1, %27 ], [ 1, %25 ], [ %33, %29 ]
-  %42 = fsub double %40, %39
-  %43 = fsub double %40, %42
-  %44 = fsub double %43, %39
-  br label %47
-
-45:                                               ; preds = %19
-  %46 = icmp samesign ult i32 %5, 1016070144
-  br i1 %46, label %121, label %47
-
-47:                                               ; preds = %45, %38
-  %48 = phi double [ %44, %38 ], [ 0.000000e+00, %45 ]
-  %49 = phi i32 [ %41, %38 ], [ 0, %45 ]
-  %50 = phi double [ %42, %38 ], [ %0, %45 ]
-  %51 = fmul double %50, 5.000000e-01
-  %52 = fmul double %50, %51
-  %53 = fmul double %52, 0x3E8AFDB76E09C32D
-  %54 = fsub double 0x3ED0CFCA86E65239, %53
-  %55 = fmul double %52, %54
-  %56 = fadd double %55, 0xBF14CE199EAADBB7
-  %57 = fmul double %52, %56
-  %58 = fadd double %57, 0x3F5A01A019FE5585
-  %59 = fmul double %52, %58
-  %60 = fadd double %59, 0xBFA11111111110F4
-  %61 = fmul double %52, %60
-  %62 = fadd double %61, 1.000000e+00
-  %63 = fmul double %51, %62
-  %64 = fsub double 3.000000e+00, %63
-  %65 = fsub double %62, %64
-  %66 = fmul double %50, %64
-  %67 = fsub double 6.000000e+00, %66
-  %68 = fdiv double %65, %67
-  %69 = fmul double %52, %68
-  %70 = icmp eq i32 %49, 0
-  br i1 %70, label %71, label %75
-
-71:                                               ; preds = %47
-  %72 = fmul double %50, %69
-  %73 = fsub double %72, %52
-  %74 = fsub double %50, %73
-  br label %121
-
-75:                                               ; preds = %47
-  %76 = fsub double %69, %48
-  %77 = fmul double %50, %76
-  %78 = fsub double %77, %48
-  %79 = fsub double %78, %52
-  switch i32 %49, label %94 [
-    i32 -1, label %80
-    i32 1, label %84
-  ]
-
-80:                                               ; preds = %75
-  %81 = fsub double %50, %79
-  %82 = fmul double %81, 5.000000e-01
-  %83 = fadd double %82, -5.000000e-01
-  br label %121
-
-84:                                               ; preds = %75
-  %85 = fcmp olt double %50, -2.500000e-01
-  br i1 %85, label %86, label %90
-
-86:                                               ; preds = %84
-  %87 = fadd double %50, 5.000000e-01
-  %88 = fsub double %79, %87
-  %89 = fmul double %88, -2.000000e+00
-  br label %121
-
-90:                                               ; preds = %84
-  %91 = fsub double %50, %79
-  %92 = fmul double %91, 2.000000e+00
-  %93 = fadd double %92, 1.000000e+00
-  br label %121
-
-94:                                               ; preds = %75
-  %95 = add i32 %49, -57
-  %96 = icmp ult i32 %95, -58
-  br i1 %96, label %97, label %102
-
-97:                                               ; preds = %94
-  %98 = fsub double %50, %79
-  %99 = fadd double %98, 1.000000e+00
-  %100 = tail call double @tz_math_scalbn_f64(double noundef %99, i32 noundef %49) #45
-  %101 = fadd double %100, -1.000000e+00
-  br label %121
-
-102:                                              ; preds = %94
-  %103 = icmp slt i32 %49, 20
-  br i1 %103, label %104, label %112
-
-104:                                              ; preds = %102
-  %105 = zext i32 %49 to i64
-  %106 = lshr i64 9007199254740992, %105
-  %107 = sub nuw nsw i64 4607182418800017408, %106
-  %108 = bitcast i64 %107 to double
-  %109 = fsub double %50, %79
-  %110 = fadd double %109, %108
-  %111 = tail call double @tz_math_scalbn_f64(double noundef %110, i32 noundef %49) #45
-  br label %121
-
-112:                                              ; preds = %102
-  %113 = sub nuw nsw i32 1023, %49
-  %114 = zext i32 %113 to i64
-  %115 = shl nuw nsw i64 %114, 52
-  %116 = bitcast i64 %115 to double
-  %117 = fadd double %79, %116
-  %118 = fsub double %50, %117
-  %119 = fadd double %118, 1.000000e+00
-  %120 = tail call double @tz_math_scalbn_f64(double noundef %119, i32 noundef %49) #45
-  br label %121
-
-121:                                              ; preds = %17, %45, %112, %104, %97, %90, %86, %80, %71, %15, %9, %12
-  %122 = phi double [ -1.000000e+00, %15 ], [ %14, %12 ], [ %0, %9 ], [ %120, %112 ], [ %0, %45 ], [ %74, %71 ], [ %83, %80 ], [ %89, %86 ], [ %93, %90 ], [ %101, %97 ], [ %111, %104 ], [ 0x7FF0000000000000, %17 ]
-  ret double %122
-}
-
-
-; Function Attrs: nounwind
-define internal float @tz_math_expm1_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @tz_math_expm1_f64(double noundef %2) #46
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_log1p_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = bitcast double %0 to i64
-  %3 = lshr i64 %2, 32
-  %4 = trunc i64 %3 to i32
-  %5 = and i32 %4, 2147483647
-  %6 = tail call double @llvm.fabs.f64(double %0)
-  %7 = bitcast double %6 to i64
-  %8 = icmp samesign ugt i64 %7, 9218868437227405312
-  %9 = fcmp oeq double %0, 0.000000e+00
-  %10 = or i1 %9, %8
-  br i1 %10, label %103, label %11
-
-11:                                               ; preds = %1
-  %12 = fcmp olt double %0, -1.000000e+00
-  br i1 %12, label %13, label %16
-
-13:                                               ; preds = %11
-  %14 = fsub double %0, %0
-  %15 = fdiv double %14, %14
-  br label %103
-
-16:                                               ; preds = %11
-  %17 = fcmp oeq double %0, -1.000000e+00
-  br i1 %17, label %103, label %18
-
-18:                                               ; preds = %16
-  %19 = fcmp oeq double %6, 0x7FF0000000000000
-  %20 = icmp samesign ult i32 %5, 1016070144
-  %21 = select i1 %19, i1 true, i1 %20
-  br i1 %21, label %103, label %22
-
-22:                                               ; preds = %18
-  %23 = icmp sgt i64 %2, 4601133429810003967
-  br i1 %23, label %28, label %24
-
-24:                                               ; preds = %22
-  %25 = fcmp oge double %0, 0xBFD2BEC333018867
-  %26 = fcmp ole double %0, 0x3FDA827999FCEF32
-  %27 = and i1 %25, %26
-  br i1 %27, label %63, label %28
-
-28:                                               ; preds = %22, %24
-  %29 = icmp samesign ult i32 %5, 1129316352
-  br i1 %29, label %32, label %30
-
-30:                                               ; preds = %28
-  %31 = tail call double @tz_math_log_f64(double noundef %0) #45
-  br label %58
-
-32:                                               ; preds = %28
-  %33 = fadd double %0, 1.000000e+00
-  %34 = bitcast double %33 to i64
-  %35 = lshr i64 %34, 32
-  %36 = trunc i64 %35 to i32
-  %37 = ashr i32 %36, 20
-  %38 = icmp sgt i32 %37, 1023
-  %39 = fsub double %0, %33
-  %40 = fadd double %39, 1.000000e+00
-  %41 = fadd double %33, -1.000000e+00
-  %42 = fsub double %0, %41
-  %43 = select i1 %38, double %40, double %42
-  %44 = fdiv double %43, %33
-  %45 = and i32 %36, 1048575
-  %46 = or i32 %45, 1072693248
-  %47 = icmp samesign ugt i32 %46, 1073127582
-  %48 = or i32 %45, 1071644672
-  %49 = select i1 %47, i32 %48, i32 %46
-  %50 = select i1 %47, i32 -1022, i32 -1023
-  %51 = add nsw i32 %50, %37
-  %52 = zext i32 %49 to i64
-  %53 = shl nuw nsw i64 %52, 32
-  %54 = and i64 %34, 4294967295
-  %55 = or i64 %53, %54
-  %56 = bitcast i64 %55 to double
-  %57 = fadd double %56, -1.000000e+00
-  br label %58
-
-58:                                               ; preds = %32, %30
-  %59 = phi double [ %0, %30 ], [ %57, %32 ]
-  %60 = phi double [ 0.000000e+00, %30 ], [ %44, %32 ]
-  %61 = phi i32 [ 1, %30 ], [ %51, %32 ]
-  %62 = phi double [ %31, %30 ], [ undef, %32 ]
-  br i1 %29, label %63, label %103
-
-63:                                               ; preds = %58, %24
-  %64 = phi double [ %59, %58 ], [ %0, %24 ]
-  %65 = phi double [ %60, %58 ], [ 0.000000e+00, %24 ]
-  %66 = phi i32 [ %61, %58 ], [ 0, %24 ]
-  %67 = fmul double %64, 5.000000e-01
-  %68 = fmul double %64, %67
-  %69 = fadd double %64, 2.000000e+00
-  %70 = fdiv double %64, %69
-  %71 = fmul double %70, %70
-  %72 = fmul double %71, %71
-  %73 = fmul double %72, 0x3FC39A09D078C69F
-  %74 = fadd double %73, 0x3FCC71C51D8E78AF
-  %75 = fmul double %72, %74
-  %76 = fadd double %75, 0x3FD999999997FA04
-  %77 = fmul double %72, %76
-  %78 = fmul double %72, 0x3FC2F112DF3E5244
-  %79 = fadd double %78, 0x3FC7466496CB03DE
-  %80 = fmul double %72, %79
-  %81 = fadd double %80, 0x3FD2492494229359
-  %82 = fmul double %72, %81
-  %83 = fadd double %82, 0x3FE5555555555593
-  %84 = fmul double %71, %83
-  %85 = fadd double %77, %84
-  %86 = icmp eq i32 %66, 0
-  br i1 %86, label %87, label %92
-
-87:                                               ; preds = %63
-  %88 = fadd double %68, %85
-  %89 = fmul double %70, %88
-  %90 = fsub double %68, %89
-  %91 = fsub double %64, %90
-  br label %103
-
-92:                                               ; preds = %63
-  %93 = sitofp i32 %66 to double
-  %94 = fmul double %93, 0x3FE62E42FEE00000
-  %95 = fadd double %68, %85
-  %96 = fmul double %70, %95
-  %97 = fmul double %93, 0x3DEA39EF35793C76
-  %98 = fadd double %65, %97
-  %99 = fadd double %98, %96
-  %100 = fsub double %68, %99
-  %101 = fsub double %100, %64
-  %102 = fsub double %94, %101
-  br label %103
-
-103:                                              ; preds = %16, %58, %92, %87, %18, %1, %13
-  %104 = phi double [ %91, %87 ], [ %0, %1 ], [ %15, %13 ], [ %62, %58 ], [ %102, %92 ], [ %0, %18 ], [ 0xFFF0000000000000, %16 ]
-  ret double %104
-}
-
-
-; Function Attrs: nounwind
-define internal float @tz_math_log1p_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @tz_math_log1p_f64(double noundef %2) #46
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: nounwind
-define internal noundef double @tz_math_sinh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ult i64 %3, 9218868437227405313
-  br i1 %4, label %5, label %29
-
-5:                                                ; preds = %1
-  %6 = tail call i1 @llvm.is.fpclass.f64(double %0, i32 612)
-  br i1 %6, label %29, label %7
-
-7:                                                ; preds = %5
-  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %9 = fcmp olt double %8, 2.200000e+01
-  br i1 %9, label %10, label %16
-
-10:                                               ; preds = %7
-  %11 = tail call double @tz_math_expm1_f64(double noundef %8) #46
-  %12 = fadd double %11, 1.000000e+00
-  %13 = fdiv double %11, %12
-  %14 = fadd double %11, %13
-  %15 = fmul double %14, 5.000000e-01
-  br label %26
-
-16:                                               ; preds = %7
-  %17 = fcmp olt double %8, 0x40862E42FEFA39EF
-  br i1 %17, label %18, label %21
-
-18:                                               ; preds = %16
-  %19 = tail call double @tz_math_exp_f64(double noundef %8) #45
-  %20 = fmul double %19, 5.000000e-01
-  br label %26
-
-21:                                               ; preds = %16
-  %22 = fmul double %8, 5.000000e-01
-  %23 = tail call double @tz_math_exp_f64(double noundef %22) #45
-  %24 = fmul double %23, 5.000000e-01
-  %25 = fmul double %23, %24
-  br label %26
-
-26:                                               ; preds = %18, %21, %10
-  %27 = phi double [ %15, %10 ], [ %20, %18 ], [ %25, %21 ]
-  %28 = tail call noundef double @llvm.copysign.f64(double %27, double %0)
-  br label %29
-
-29:                                               ; preds = %1, %5, %26
-  %30 = phi double [ %28, %26 ], [ %0, %5 ], [ %0, %1 ]
-  ret double %30
-}
-
-
-; Function Attrs: nounwind
-define internal noundef float @tz_math_sinh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @llvm.fabs.f64(double %2)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %31
-
-6:                                                ; preds = %1
-  %7 = tail call i1 @llvm.is.fpclass.f64(double %2, i32 612)
-  br i1 %7, label %31, label %8
-
-8:                                                ; preds = %6
-  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #45
-  %10 = fcmp olt double %9, 2.200000e+01
-  br i1 %10, label %11, label %17
-
-11:                                               ; preds = %8
-  %12 = tail call double @tz_math_expm1_f64(double noundef %9) #46
-  %13 = fadd double %12, 1.000000e+00
-  %14 = fdiv double %12, %13
-  %15 = fadd double %12, %14
-  %16 = fmul double %15, 5.000000e-01
-  br label %27
-
-17:                                               ; preds = %8
-  %18 = fcmp olt double %9, 0x40862E42FEFA39EF
-  br i1 %18, label %19, label %22
-
-19:                                               ; preds = %17
-  %20 = tail call double @tz_math_exp_f64(double noundef %9) #45
-  %21 = fmul double %20, 5.000000e-01
-  br label %27
-
-22:                                               ; preds = %17
-  %23 = fmul double %9, 5.000000e-01
-  %24 = tail call double @tz_math_exp_f64(double noundef %23) #45
-  %25 = fmul double %24, 5.000000e-01
-  %26 = fmul double %24, %25
-  br label %27
-
-27:                                               ; preds = %22, %19, %11
-  %28 = phi double [ %16, %11 ], [ %21, %19 ], [ %26, %22 ]
-  %29 = tail call noundef double @llvm.copysign.f64(double %28, double %2)
-  %30 = fptrunc double %29 to float
-  br label %31
-
-31:                                               ; preds = %1, %6, %27
-  %32 = phi float [ %30, %27 ], [ %0, %6 ], [ %0, %1 ]
-  ret float %32
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_cosh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ult i64 %3, 9218868437227405313
-  br i1 %4, label %5, label %29
-
-5:                                                ; preds = %1
-  %6 = fcmp une double %2, 0x7FF0000000000000
-  br i1 %6, label %7, label %29
-
-7:                                                ; preds = %5
-  %8 = fcmp oeq double %0, 0.000000e+00
-  br i1 %8, label %29, label %9
-
-9:                                                ; preds = %7
-  %10 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %11 = fcmp olt double %10, 2.200000e+01
-  br i1 %11, label %12, label %19
-
-12:                                               ; preds = %9
-  %13 = tail call double @tz_math_expm1_f64(double noundef %10) #46
-  %14 = fadd double %13, 1.000000e+00
-  %15 = fmul double %13, %13
-  %16 = fmul double %14, 2.000000e+00
-  %17 = fdiv double %15, %16
-  %18 = fadd double %17, 1.000000e+00
-  br label %29
-
-19:                                               ; preds = %9
-  %20 = fcmp olt double %10, 0x40862E42FEFA39EF
-  br i1 %20, label %21, label %24
-
-21:                                               ; preds = %19
-  %22 = tail call double @tz_math_exp_f64(double noundef %10) #45
-  %23 = fmul double %22, 5.000000e-01
-  br label %29
-
-24:                                               ; preds = %19
-  %25 = fmul double %10, 5.000000e-01
-  %26 = tail call double @tz_math_exp_f64(double noundef %25) #45
-  %27 = fmul double %26, 5.000000e-01
-  %28 = fmul double %26, %27
-  br label %29
-
-29:                                               ; preds = %5, %12, %21, %24, %7, %1
-  %30 = phi double [ 1.000000e+00, %7 ], [ %28, %24 ], [ %0, %1 ], [ %18, %12 ], [ %23, %21 ], [ 0x7FF0000000000000, %5 ]
-  ret double %30
-}
-
-; Function Attrs: nounwind
-define internal float @tz_math_cosh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @llvm.fabs.f64(double %2)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %30
-
-6:                                                ; preds = %1
-  %7 = fcmp une double %3, 0x7FF0000000000000
-  br i1 %7, label %8, label %30
-
-8:                                                ; preds = %6
-  %9 = fcmp oeq float %0, 0.000000e+00
-  br i1 %9, label %30, label %10
-
-10:                                               ; preds = %8
-  %11 = tail call double @tz_math_fabs_f64(double noundef %2) #45
-  %12 = fcmp olt double %11, 2.200000e+01
-  br i1 %12, label %13, label %20
-
-13:                                               ; preds = %10
-  %14 = tail call double @tz_math_expm1_f64(double noundef %11) #46
-  %15 = fadd double %14, 1.000000e+00
-  %16 = fmul double %14, %14
-  %17 = fmul double %15, 2.000000e+00
-  %18 = fdiv double %16, %17
-  %19 = fadd double %18, 1.000000e+00
-  br label %30
-
-20:                                               ; preds = %10
-  %21 = fcmp olt double %11, 0x40862E42FEFA39EF
-  br i1 %21, label %22, label %25
-
-22:                                               ; preds = %20
-  %23 = tail call double @tz_math_exp_f64(double noundef %11) #45
-  %24 = fmul double %23, 5.000000e-01
-  br label %30
-
-25:                                               ; preds = %20
-  %26 = fmul double %11, 5.000000e-01
-  %27 = tail call double @tz_math_exp_f64(double noundef %26) #45
-  %28 = fmul double %27, 5.000000e-01
-  %29 = fmul double %27, %28
-  br label %30
-
-30:                                               ; preds = %1, %6, %8, %13, %22, %25
-  %31 = phi double [ 1.000000e+00, %8 ], [ %29, %25 ], [ %2, %1 ], [ %19, %13 ], [ %24, %22 ], [ 0x7FF0000000000000, %6 ]
-  %32 = fptrunc double %31 to float
-  ret float %32
-}
-
-; Function Attrs: nounwind
-define internal noundef double @tz_math_tanh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ugt i64 %3, 9218868437227405312
-  %5 = fcmp oeq double %0, 0.000000e+00
-  %6 = or i1 %5, %4
-  br i1 %6, label %26, label %7
-
-7:                                                ; preds = %1
-  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %9 = fcmp ult double %8, 2.200000e+01
-  br i1 %9, label %10, label %23
-
-10:                                               ; preds = %7
-  %11 = fcmp ult double %8, 5.000000e-01
-  br i1 %11, label %17, label %12
-
-12:                                               ; preds = %10
-  %13 = fmul double %8, 2.000000e+00
-  %14 = tail call double @tz_math_expm1_f64(double noundef %13) #46
-  %15 = fadd double %14, 2.000000e+00
-  %16 = fdiv double %14, %15
-  br label %23
-
-17:                                               ; preds = %10
-  %18 = fmul double %8, -2.000000e+00
-  %19 = tail call double @tz_math_expm1_f64(double noundef %18) #46
-  %20 = fneg double %19
-  %21 = fadd double %19, 2.000000e+00
-  %22 = fdiv double %20, %21
-  br label %23
-
-23:                                               ; preds = %7, %12, %17
-  %24 = phi double [ %22, %17 ], [ %16, %12 ], [ 1.000000e+00, %7 ]
-  %25 = tail call noundef double @llvm.copysign.f64(double %24, double %0)
-  br label %26
-
-26:                                               ; preds = %1, %23
-  %27 = phi double [ %25, %23 ], [ %0, %1 ]
-  ret double %27
-}
-
-; Function Attrs: nounwind
-define internal noundef float @tz_math_tanh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @llvm.fabs.f64(double %2)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ugt i64 %4, 9218868437227405312
-  %6 = fcmp oeq float %0, 0.000000e+00
-  %7 = or i1 %6, %5
-  br i1 %7, label %28, label %8
-
-8:                                                ; preds = %1
-  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #45
-  %10 = fcmp ult double %9, 2.200000e+01
-  br i1 %10, label %11, label %24
-
-11:                                               ; preds = %8
-  %12 = fcmp ult double %9, 5.000000e-01
-  br i1 %12, label %18, label %13
-
-13:                                               ; preds = %11
-  %14 = fmul double %9, 2.000000e+00
-  %15 = tail call double @tz_math_expm1_f64(double noundef %14) #46
-  %16 = fadd double %15, 2.000000e+00
-  %17 = fdiv double %15, %16
-  br label %24
-
-18:                                               ; preds = %11
-  %19 = fmul double %9, -2.000000e+00
-  %20 = tail call double @tz_math_expm1_f64(double noundef %19) #46
-  %21 = fneg double %20
-  %22 = fadd double %20, 2.000000e+00
-  %23 = fdiv double %21, %22
-  br label %24
-
-24:                                               ; preds = %18, %13, %8
-  %25 = phi double [ %23, %18 ], [ %17, %13 ], [ 1.000000e+00, %8 ]
-  %26 = tail call noundef double @llvm.copysign.f64(double %25, double %2)
-  %27 = fptrunc double %26 to float
-  br label %28
-
-28:                                               ; preds = %1, %24
-  %29 = phi float [ %27, %24 ], [ %0, %1 ]
-  ret float %29
-}
-
-; Function Attrs: nounwind
-define internal noundef double @tz_math_asinh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ult i64 %3, 9218868437227405313
-  br i1 %4, label %5, label %37
-
-5:                                                ; preds = %1
-  %6 = tail call i1 @llvm.is.fpclass.f64(double %0, i32 612)
-  br i1 %6, label %37, label %7
-
-7:                                                ; preds = %5
-  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %9 = fcmp olt double %8, 0x3E30000000000000
-  br i1 %9, label %34, label %10
-
-10:                                               ; preds = %7
-  %11 = fcmp olt double %8, 2.000000e+00
-  br i1 %11, label %12, label %20
-
-12:                                               ; preds = %10
-  %13 = fmul double %8, %8
-  %14 = fadd double %13, 1.000000e+00
-  %15 = tail call double @tz_math_sqrt_f64(double noundef %14) #45
-  %16 = fadd double %15, 1.000000e+00
-  %17 = fdiv double %13, %16
-  %18 = fadd double %8, %17
-  %19 = tail call double @tz_math_log1p_f64(double noundef %18) #46
-  br label %34
-
-20:                                               ; preds = %10
-  %21 = fcmp olt double %8, 0x41B0000000000000
-  br i1 %21, label %22, label %31
-
-22:                                               ; preds = %20
-  %23 = fmul double %8, 2.000000e+00
-  %24 = fmul double %8, %8
-  %25 = fadd double %24, 1.000000e+00
-  %26 = tail call double @tz_math_sqrt_f64(double noundef %25) #45
-  %27 = fadd double %8, %26
-  %28 = fdiv double 1.000000e+00, %27
-  %29 = fadd double %23, %28
-  %30 = tail call double @tz_math_log_f64(double noundef %29) #45
-  br label %34
-
-31:                                               ; preds = %20
-  %32 = tail call double @tz_math_log_f64(double noundef %8) #45
-  %33 = fadd double %32, 0x3FE62E42FEFA39EF
-  br label %34
-
-34:                                               ; preds = %7, %12, %31, %22
-  %35 = phi double [ %33, %31 ], [ %19, %12 ], [ %30, %22 ], [ %8, %7 ]
-  %36 = tail call noundef double @llvm.copysign.f64(double %35, double %0)
-  br label %37
-
-37:                                               ; preds = %1, %5, %34
-  %38 = phi double [ %36, %34 ], [ %0, %5 ], [ %0, %1 ]
-  ret double %38
-}
-
-
-; Function Attrs: nounwind
-define internal noundef float @tz_math_asinh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @tz_math_asinh_f64(double noundef %2) #46
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_acosh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ult i64 %3, 9218868437227405313
-  br i1 %4, label %5, label %38
-
-5:                                                ; preds = %1
-  %6 = fcmp olt double %0, 1.000000e+00
-  br i1 %6, label %7, label %10
-
-7:                                                ; preds = %5
-  %8 = fsub double %0, %0
-  %9 = fdiv double %8, %8
-  br label %38
-
-10:                                               ; preds = %5
-  %11 = fcmp oeq double %0, 1.000000e+00
-  br i1 %11, label %38, label %12
-
-12:                                               ; preds = %10
-  %13 = fcmp une double %2, 0x7FF0000000000000
-  br i1 %13, label %14, label %38
-
-14:                                               ; preds = %12
-  %15 = fcmp olt double %0, 2.000000e+00
-  br i1 %15, label %16, label %24
-
-16:                                               ; preds = %14
-  %17 = fadd double %0, -1.000000e+00
-  %18 = fmul double %17, 2.000000e+00
-  %19 = fmul double %17, %17
-  %20 = fadd double %18, %19
-  %21 = tail call double @tz_math_sqrt_f64(double noundef %20) #45
-  %22 = fadd double %17, %21
-  %23 = tail call double @tz_math_log1p_f64(double noundef %22) #46
-  br label %38
-
-24:                                               ; preds = %14
-  %25 = fcmp olt double %0, 0x41B0000000000000
-  br i1 %25, label %26, label %35
-
-26:                                               ; preds = %24
-  %27 = fmul double %0, 2.000000e+00
-  %28 = fmul double %0, %0
-  %29 = fadd double %28, -1.000000e+00
-  %30 = tail call double @tz_math_sqrt_f64(double noundef %29) #45
-  %31 = fadd double %0, %30
-  %32 = fdiv double 1.000000e+00, %31
-  %33 = fsub double %27, %32
-  %34 = tail call double @tz_math_log_f64(double noundef %33) #45
-  br label %38
-
-35:                                               ; preds = %24
-  %36 = tail call double @tz_math_log_f64(double noundef %0) #45
-  %37 = fadd double %36, 0x3FE62E42FEFA39EF
-  br label %38
-
-38:                                               ; preds = %12, %10, %1, %35, %26, %16, %7
-  %39 = phi double [ %37, %35 ], [ %9, %7 ], [ %0, %1 ], [ 0.000000e+00, %10 ], [ %23, %16 ], [ %34, %26 ], [ %0, %12 ]
-  ret double %39
-}
-
-; Function Attrs: nounwind
-define internal float @tz_math_acosh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @tz_math_acosh_f64(double noundef %2) #46
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: nounwind
-define internal noundef double @tz_math_atanh_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ugt i64 %3, 9218868437227405312
-  %5 = fcmp oeq double %0, 0.000000e+00
-  %6 = or i1 %5, %4
-  br i1 %6, label %33, label %7
-
-7:                                                ; preds = %1
-  %8 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %9 = fcmp ogt double %8, 1.000000e+00
-  br i1 %9, label %10, label %13
-
-10:                                               ; preds = %7
-  %11 = fsub double %0, %0
-  %12 = fdiv double %11, %11
-  br label %33
-
-13:                                               ; preds = %7
-  %14 = fcmp oeq double %8, 1.000000e+00
-  br i1 %14, label %15, label %17
-
-15:                                               ; preds = %13
-  %16 = tail call noundef double @llvm.copysign.f64(double 0x7FF0000000000000, double %0)
-  br label %33
-
-17:                                               ; preds = %13
-  %18 = fcmp olt double %8, 5.000000e-01
-  %19 = fmul double %8, 2.000000e+00
-  br i1 %18, label %20, label %25
-
-20:                                               ; preds = %17
-  %21 = fmul double %8, %19
-  %22 = fsub double 1.000000e+00, %8
-  %23 = fdiv double %21, %22
-  %24 = fadd double %19, %23
-  br label %28
-
-25:                                               ; preds = %17
-  %26 = fsub double 1.000000e+00, %8
-  %27 = fdiv double %19, %26
-  br label %28
-
-28:                                               ; preds = %25, %20
-  %29 = phi double [ %27, %25 ], [ %24, %20 ]
-  %30 = tail call double @tz_math_log1p_f64(double noundef %29) #46
-  %31 = fmul double %30, 5.000000e-01
-  %32 = tail call noundef double @llvm.copysign.f64(double %31, double %0)
-  br label %33
-
-33:                                               ; preds = %10, %15, %28, %1
-  %34 = phi double [ %0, %1 ], [ %12, %10 ], [ %16, %15 ], [ %32, %28 ]
-  ret double %34
-}
-
-; Function Attrs: nounwind
-define internal noundef float @tz_math_atanh_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @llvm.fabs.f64(double %2)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ugt i64 %4, 9218868437227405312
-  %6 = fcmp oeq float %0, 0.000000e+00
-  %7 = or i1 %6, %5
-  br i1 %7, label %34, label %8
-
-8:                                                ; preds = %1
-  %9 = tail call double @tz_math_fabs_f64(double noundef %2) #45
-  %10 = fcmp ogt double %9, 1.000000e+00
-  br i1 %10, label %11, label %14
-
-11:                                               ; preds = %8
-  %12 = fsub double %2, %2
-  %13 = fdiv double %12, %12
-  br label %34
-
-14:                                               ; preds = %8
-  %15 = fcmp oeq double %9, 1.000000e+00
-  br i1 %15, label %16, label %18
-
-16:                                               ; preds = %14
-  %17 = tail call noundef double @llvm.copysign.f64(double 0x7FF0000000000000, double %2)
-  br label %34
-
-18:                                               ; preds = %14
-  %19 = fcmp olt double %9, 5.000000e-01
-  %20 = fmul double %9, 2.000000e+00
-  br i1 %19, label %21, label %26
-
-21:                                               ; preds = %18
-  %22 = fmul double %9, %20
-  %23 = fsub double 1.000000e+00, %9
-  %24 = fdiv double %22, %23
-  %25 = fadd double %20, %24
-  br label %29
-
-26:                                               ; preds = %18
-  %27 = fsub double 1.000000e+00, %9
-  %28 = fdiv double %20, %27
-  br label %29
-
-29:                                               ; preds = %26, %21
-  %30 = phi double [ %28, %26 ], [ %25, %21 ]
-  %31 = tail call double @tz_math_log1p_f64(double noundef %30) #46
-  %32 = fmul double %31, 5.000000e-01
-  %33 = tail call noundef double @llvm.copysign.f64(double %32, double %2)
-  br label %34
-
-34:                                               ; preds = %1, %11, %16, %29
-  %35 = phi double [ %2, %1 ], [ %13, %11 ], [ %17, %16 ], [ %33, %29 ]
-  %36 = fptrunc double %35 to float
-  ret float %36
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_logaddexp_f64(double noundef %0, double noundef %1) local_unnamed_addr #41 {
-  %3 = tail call double @llvm.fabs.f64(double %0)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %10
-
-6:                                                ; preds = %2
-  %7 = tail call double @llvm.fabs.f64(double %1)
-  %8 = bitcast double %7 to i64
-  %9 = icmp samesign ult i64 %8, 9218868437227405313
-  br i1 %9, label %12, label %10
-
-10:                                               ; preds = %6, %2
-  %11 = fadd double %0, %1
-  br label %29
-
-12:                                               ; preds = %6
-  %13 = fcmp oeq double %0, %1
-  br i1 %13, label %14, label %18
-
-14:                                               ; preds = %12
-  %15 = fcmp une double %3, 0x7FF0000000000000
-  br i1 %15, label %16, label %29
-
-16:                                               ; preds = %14
-  %17 = fadd double %0, 0x3FE62E42FEFA39EF
-  br label %29
-
-18:                                               ; preds = %12
-  %19 = fcmp ogt double %0, %1
-  %20 = select i1 %19, double %0, double %1
-  %21 = tail call double @llvm.fabs.f64(double %20)
-  %22 = fcmp une double %21, 0x7FF0000000000000
-  br i1 %22, label %23, label %29
-
-23:                                               ; preds = %18
-  %24 = select i1 %19, double %1, double %0
-  %25 = fsub double %24, %20
-  %26 = tail call double @tz_math_exp_f64(double noundef %25) #45
-  %27 = tail call double @tz_math_log1p_f64(double noundef %26) #46
-  %28 = fadd double %20, %27
-  br label %29
-
-29:                                               ; preds = %23, %18, %14, %16, %10
-  %30 = phi double [ %11, %10 ], [ %0, %14 ], [ %17, %16 ], [ %28, %23 ], [ %20, %18 ]
-  ret double %30
-}
-
-; Function Attrs: nounwind
-define internal float @tz_math_logaddexp_f32(float noundef %0, float noundef %1) local_unnamed_addr #41 {
-  %3 = fpext float %0 to double
-  %4 = fpext float %1 to double
-  %5 = tail call double @llvm.fabs.f64(double %3)
-  %6 = bitcast double %5 to i64
-  %7 = icmp samesign ult i64 %6, 9218868437227405313
-  br i1 %7, label %8, label %12
-
-8:                                                ; preds = %2
-  %9 = tail call double @llvm.fabs.f64(double %4)
-  %10 = bitcast double %9 to i64
-  %11 = icmp samesign ult i64 %10, 9218868437227405313
-  br i1 %11, label %14, label %12
-
-12:                                               ; preds = %8, %2
-  %13 = fadd double %3, %4
-  br label %31
-
-14:                                               ; preds = %8
-  %15 = fcmp oeq float %0, %1
-  br i1 %15, label %16, label %20
-
-16:                                               ; preds = %14
-  %17 = fcmp une double %5, 0x7FF0000000000000
-  br i1 %17, label %18, label %31
-
-18:                                               ; preds = %16
-  %19 = fadd double %3, 0x3FE62E42FEFA39EF
-  br label %31
-
-20:                                               ; preds = %14
-  %21 = fcmp ogt float %0, %1
-  %22 = select i1 %21, double %3, double %4
-  %23 = tail call double @llvm.fabs.f64(double %22)
-  %24 = fcmp une double %23, 0x7FF0000000000000
-  br i1 %24, label %25, label %31
-
-25:                                               ; preds = %20
-  %26 = select i1 %21, double %4, double %3
-  %27 = fsub double %26, %22
-  %28 = tail call double @tz_math_exp_f64(double noundef %27) #45
-  %29 = tail call double @tz_math_log1p_f64(double noundef %28) #46
-  %30 = fadd double %22, %29
-  br label %31
-
-31:                                               ; preds = %12, %16, %18, %20, %25
-  %32 = phi double [ %13, %12 ], [ %3, %16 ], [ %19, %18 ], [ %30, %25 ], [ %22, %20 ]
-  %33 = fptrunc double %32 to float
-  ret float %33
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_logaddexp2_f64(double noundef %0, double noundef %1) local_unnamed_addr #41 {
-  %3 = tail call double @llvm.fabs.f64(double %0)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %10
-
-6:                                                ; preds = %2
-  %7 = tail call double @llvm.fabs.f64(double %1)
-  %8 = bitcast double %7 to i64
-  %9 = icmp samesign ult i64 %8, 9218868437227405313
-  br i1 %9, label %12, label %10
-
-10:                                               ; preds = %6, %2
-  %11 = fadd double %0, %1
-  br label %30
-
-12:                                               ; preds = %6
-  %13 = fcmp oeq double %0, %1
-  br i1 %13, label %14, label %18
-
-14:                                               ; preds = %12
-  %15 = fcmp une double %3, 0x7FF0000000000000
-  br i1 %15, label %16, label %30
-
-16:                                               ; preds = %14
-  %17 = fadd double %0, 1.000000e+00
-  br label %30
-
-18:                                               ; preds = %12
-  %19 = fcmp ogt double %0, %1
-  %20 = select i1 %19, double %0, double %1
-  %21 = tail call double @llvm.fabs.f64(double %20)
-  %22 = fcmp une double %21, 0x7FF0000000000000
-  br i1 %22, label %23, label %30
-
-23:                                               ; preds = %18
-  %24 = select i1 %19, double %1, double %0
-  %25 = fsub double %24, %20
-  %26 = tail call double @tz_math_exp2_f64(double noundef %25) #45
-  %27 = tail call double @tz_math_log1p_f64(double noundef %26) #46
-  %28 = fmul double %27, 0x3FF71547652B82FE
-  %29 = fadd double %20, %28
-  br label %30
-
-30:                                               ; preds = %23, %18, %14, %16, %10
-  %31 = phi double [ %11, %10 ], [ %0, %14 ], [ %17, %16 ], [ %29, %23 ], [ %20, %18 ]
-  ret double %31
-}
-
-
-; Function Attrs: nounwind
-define internal float @tz_math_logaddexp2_f32(float noundef %0, float noundef %1) local_unnamed_addr #41 {
-  %3 = fpext float %0 to double
-  %4 = fpext float %1 to double
-  %5 = tail call double @llvm.fabs.f64(double %3)
-  %6 = bitcast double %5 to i64
-  %7 = icmp samesign ult i64 %6, 9218868437227405313
-  br i1 %7, label %8, label %12
-
-8:                                                ; preds = %2
-  %9 = tail call double @llvm.fabs.f64(double %4)
-  %10 = bitcast double %9 to i64
-  %11 = icmp samesign ult i64 %10, 9218868437227405313
-  br i1 %11, label %14, label %12
-
-12:                                               ; preds = %8, %2
-  %13 = fadd double %3, %4
-  br label %32
-
-14:                                               ; preds = %8
-  %15 = fcmp oeq float %0, %1
-  br i1 %15, label %16, label %20
-
-16:                                               ; preds = %14
-  %17 = fcmp une double %5, 0x7FF0000000000000
-  br i1 %17, label %18, label %32
-
-18:                                               ; preds = %16
-  %19 = fadd double %3, 1.000000e+00
-  br label %32
-
-20:                                               ; preds = %14
-  %21 = fcmp ogt float %0, %1
-  %22 = select i1 %21, double %3, double %4
-  %23 = tail call double @llvm.fabs.f64(double %22)
-  %24 = fcmp une double %23, 0x7FF0000000000000
-  br i1 %24, label %25, label %32
-
-25:                                               ; preds = %20
-  %26 = select i1 %21, double %4, double %3
-  %27 = fsub double %26, %22
-  %28 = tail call double @tz_math_exp2_f64(double noundef %27) #45
-  %29 = tail call double @tz_math_log1p_f64(double noundef %28) #46
-  %30 = fmul double %29, 0x3FF71547652B82FE
-  %31 = fadd double %22, %30
-  br label %32
-
-32:                                               ; preds = %12, %16, %18, %20, %25
-  %33 = phi double [ %13, %12 ], [ %3, %16 ], [ %19, %18 ], [ %31, %25 ], [ %22, %20 ]
-  %34 = fptrunc double %33 to float
-  ret float %34
-}
-
-; Function Attrs: nounwind
-define internal double @tz_math_sinc_f64(double noundef %0) local_unnamed_addr #41 {
-  %2 = tail call double @llvm.fabs.f64(double %0)
-  %3 = bitcast double %2 to i64
-  %4 = icmp samesign ult i64 %3, 9218868437227405313
-  br i1 %4, label %5, label %37
-
-5:                                                ; preds = %1
-  %6 = fcmp oeq double %0, 0.000000e+00
-  br i1 %6, label %37, label %7
-
-7:                                                ; preds = %5
-  %8 = fcmp une double %2, 0x7FF0000000000000
-  br i1 %8, label %9, label %37
-
-9:                                                ; preds = %7
-  %10 = tail call double @tz_math_fabs_f64(double noundef %0) #45
-  %11 = fcmp ult double %10, 0x4340000000000000
-  br i1 %11, label %12, label %37
-
-12:                                               ; preds = %9
-  %13 = tail call double @tz_math_fmod_f64(double noundef %10, double noundef 2.000000e+00) #46
-  %14 = fcmp oeq double %13, 0.000000e+00
-  %15 = fcmp oeq double %13, 1.000000e+00
-  %16 = or i1 %14, %15
-  br i1 %16, label %37, label %17
-
-17:                                               ; preds = %12
-  %18 = fcmp olt double %13, 5.000000e-01
-  br i1 %18, label %19, label %22
-
-19:                                               ; preds = %17
-  %20 = fmul double %13, 0x400921FB54442D18
-  %21 = tail call double @tz_math_sin_f64(double noundef %20) #45
-  br label %33
-
-22:                                               ; preds = %17
-  %23 = fcmp olt double %13, 1.500000e+00
-  br i1 %23, label %24, label %28
-
-24:                                               ; preds = %22
-  %25 = fsub double 1.000000e+00, %13
-  %26 = fmul double %25, 0x400921FB54442D18
-  %27 = tail call double @tz_math_sin_f64(double noundef %26) #45
-  br label %33
-
-28:                                               ; preds = %22
-  %29 = fsub double 2.000000e+00, %13
-  %30 = fmul double %29, 0x400921FB54442D18
-  %31 = tail call double @tz_math_sin_f64(double noundef %30) #45
-  %32 = fneg double %31
-  br label %33
-
-33:                                               ; preds = %19, %28, %24
-  %34 = phi double [ %21, %19 ], [ %27, %24 ], [ %32, %28 ]
-  %35 = fmul double %10, 0x400921FB54442D18
-  %36 = fdiv double %34, %35
-  br label %37
-
-37:                                               ; preds = %9, %12, %33, %7, %5, %1
-  %38 = phi double [ 0.000000e+00, %7 ], [ %0, %1 ], [ 1.000000e+00, %5 ], [ 0.000000e+00, %9 ], [ %36, %33 ], [ 0.000000e+00, %12 ]
-  ret double %38
-}
-
-
-; Function Attrs: nounwind
-define internal float @tz_math_sinc_f32(float noundef %0) local_unnamed_addr #41 {
-  %2 = fpext float %0 to double
-  %3 = tail call double @tz_math_sinc_f64(double noundef %2) #46
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal noundef double @tz_math_degrees_f64(double noundef %0) local_unnamed_addr #43 {
-  %2 = fmul double %0, 0x404CA5DC1A63C1F8
-  ret double %2
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal noundef float @tz_math_degrees_f32(float noundef %0) local_unnamed_addr #43 {
-  %2 = fpext float %0 to double
-  %3 = fmul double %2, 0x404CA5DC1A63C1F8
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal noundef double @tz_math_radians_f64(double noundef %0) local_unnamed_addr #43 {
-  %2 = fmul double %0, 0x3F91DF46A2529D39
-  ret double %2
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal noundef float @tz_math_radians_f32(float noundef %0) local_unnamed_addr #43 {
-  %2 = fpext float %0 to double
-  %3 = fmul double %2, 0x3F91DF46A2529D39
-  %4 = fptrunc double %3 to float
-  ret float %4
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal double @tz_math_frexp_mant_f64(double noundef %0) local_unnamed_addr #43 {
-  %2 = bitcast double %0 to i64
-  %3 = lshr i64 %2, 52
-  %4 = trunc i64 %3 to i32
-  %5 = and i32 %4, 2047
-  switch i32 %5, label %11 [
-    i32 0, label %6
-    i32 2047, label %16
-  ]
-
-6:                                                ; preds = %1
-  %7 = fcmp oeq double %0, 0.000000e+00
-  br i1 %7, label %16, label %8
-
-8:                                                ; preds = %6
-  %9 = fmul double %0, 0x43F0000000000000
-  %10 = bitcast double %9 to i64
-  br label %11
-
-11:                                               ; preds = %1, %8
-  %12 = phi i64 [ %10, %8 ], [ %2, %1 ]
-  %13 = and i64 %12, -9218868437227405313
-  %14 = or i64 %13, 4602678819172646912
-  %15 = bitcast i64 %14 to double
-  br label %16
-
-16:                                               ; preds = %1, %6, %11
-  %17 = phi double [ %0, %6 ], [ %15, %11 ], [ %0, %1 ]
-  ret double %17
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal i32 @tz_math_frexp_exp_f64(double noundef %0) local_unnamed_addr #43 {
-  %2 = bitcast double %0 to i64
-  %3 = lshr i64 %2, 52
-  %4 = trunc i64 %3 to i32
-  %5 = and i32 %4, 2047
-  switch i32 %5, label %15 [
-    i32 0, label %6
-    i32 2047, label %17
-  ]
-
-6:                                                ; preds = %1
-  %7 = fcmp oeq double %0, 0.000000e+00
-  br i1 %7, label %17, label %8
-
-8:                                                ; preds = %6
-  %9 = fmul double %0, 0x43F0000000000000
-  %10 = bitcast double %9 to i64
-  %11 = lshr i64 %10, 52
-  %12 = trunc i64 %11 to i32
-  %13 = and i32 %12, 2047
-  %14 = add nsw i32 %13, -1086
-  br label %17
-
-15:                                               ; preds = %1
-  %16 = add nsw i32 %5, -1022
-  br label %17
-
-17:                                               ; preds = %1, %6, %15, %8
-  %18 = phi i32 [ %16, %15 ], [ %14, %8 ], [ 0, %6 ], [ 0, %1 ]
-  ret i32 %18
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal float @tz_math_frexp_mant_f32(float noundef %0) local_unnamed_addr #43 {
-  %2 = bitcast float %0 to i32
-  %3 = lshr i32 %2, 23
-  %4 = trunc i32 %3 to i8
-  switch i8 %4, label %10 [
-    i8 0, label %5
-    i8 -1, label %15
-  ]
-
-5:                                                ; preds = %1
-  %6 = fcmp oeq float %0, 0.000000e+00
-  br i1 %6, label %15, label %7
-
-7:                                                ; preds = %5
-  %8 = fmul float %0, 0x41F0000000000000
-  %9 = bitcast float %8 to i32
-  br label %10
-
-10:                                               ; preds = %1, %7
-  %11 = phi i32 [ %9, %7 ], [ %2, %1 ]
-  %12 = and i32 %11, -2139095041
-  %13 = or i32 %12, 1056964608
-  %14 = bitcast i32 %13 to float
-  br label %15
-
-15:                                               ; preds = %1, %5, %10
-  %16 = phi float [ %0, %5 ], [ %14, %10 ], [ %0, %1 ]
-  ret float %16
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal i32 @tz_math_frexp_exp_f32(float noundef %0) local_unnamed_addr #43 {
-  %2 = bitcast float %0 to i32
-  %3 = lshr i32 %2, 23
-  %4 = trunc i32 %3 to i8
-  switch i8 %4, label %13 [
-    i8 0, label %5
-    i8 -1, label %16
-  ]
-
-5:                                                ; preds = %1
-  %6 = fcmp oeq float %0, 0.000000e+00
-  br i1 %6, label %16, label %7
-
-7:                                                ; preds = %5
-  %8 = fmul float %0, 0x41F0000000000000
-  %9 = bitcast float %8 to i32
-  %10 = lshr i32 %9, 23
-  %11 = and i32 %10, 255
-  %12 = add nsw i32 %11, -158
-  br label %16
-
-13:                                               ; preds = %1
-  %14 = and i32 %3, 255
-  %15 = add nsw i32 %14, -126
-  br label %16
-
-16:                                               ; preds = %1, %5, %13, %7
-  %17 = phi i32 [ %15, %13 ], [ %12, %7 ], [ 0, %5 ], [ 0, %1 ]
-  ret i32 %17
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal double @tz_math_nextafter_f64(double noundef %0, double noundef %1) local_unnamed_addr #43 {
-  %3 = tail call double @llvm.fabs.f64(double %0)
-  %4 = bitcast double %3 to i64
-  %5 = icmp samesign ult i64 %4, 9218868437227405313
-  br i1 %5, label %6, label %10
-
-6:                                                ; preds = %2
-  %7 = tail call double @llvm.fabs.f64(double %1)
-  %8 = bitcast double %7 to i64
-  %9 = icmp samesign ult i64 %8, 9218868437227405313
-  br i1 %9, label %12, label %10
-
-10:                                               ; preds = %6, %2
-  %11 = fadd double %0, %1
-  br label %32
-
-12:                                               ; preds = %6
-  %13 = fcmp oeq double %0, %1
-  br i1 %13, label %32, label %14
-
-14:                                               ; preds = %12
-  %15 = tail call double @llvm.fabs.f64(double %0)
-  %16 = bitcast double %15 to i64
-  %17 = icmp eq i64 %16, 0
-  br i1 %17, label %18, label %20
-
-18:                                               ; preds = %14
-  %19 = tail call double @llvm.copysign.f64(double 4.940660e-324, double %1)
-  br label %32
-
-20:                                               ; preds = %14
-  %21 = bitcast double %0 to i64
-  %22 = bitcast double %1 to i64
-  %23 = xor i64 %22, %21
-  %24 = icmp slt i64 %23, 0
-  %25 = tail call double @llvm.fabs.f64(double %1)
-  %26 = bitcast double %25 to i64
-  %27 = icmp samesign ugt i64 %16, %26
-  %28 = select i1 %24, i1 true, i1 %27
-  %29 = select i1 %28, i64 -1, i64 1
-  %30 = add i64 %29, %21
-  %31 = bitcast i64 %30 to double
-  br label %32
-
-32:                                               ; preds = %18, %20, %12, %10
-  %33 = phi double [ %11, %10 ], [ %1, %12 ], [ %19, %18 ], [ %31, %20 ]
-  ret double %33
-}
-
-; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
-define internal float @tz_math_nextafter_f32(float noundef %0, float noundef %1) local_unnamed_addr #43 {
-  %3 = bitcast float %0 to i32
-  %4 = bitcast float %1 to i32
-  %5 = tail call float @llvm.fabs.f32(float %0)
-  %6 = bitcast float %5 to i32
-  %7 = tail call float @llvm.fabs.f32(float %1)
-  %8 = bitcast float %7 to i32
-  %9 = icmp samesign ugt i32 %6, 2139095040
-  %10 = icmp samesign ugt i32 %8, 2139095040
-  %11 = select i1 %9, i1 true, i1 %10
-  br i1 %11, label %12, label %14
-
-12:                                               ; preds = %2
-  %13 = fadd float %0, %1
-  br label %28
-
-14:                                               ; preds = %2
-  %15 = fcmp oeq float %0, %1
-  br i1 %15, label %28, label %16
-
-16:                                               ; preds = %14
-  %17 = icmp eq i32 %6, 0
-  br i1 %17, label %18, label %20
-
-18:                                               ; preds = %16
-  %19 = tail call float @llvm.copysign.f32(float 0x36A0000000000000, float %1)
-  br label %28
-
-20:                                               ; preds = %16
-  %21 = xor i32 %4, %3
-  %22 = icmp slt i32 %21, 0
-  %23 = icmp samesign ugt i32 %6, %8
-  %24 = select i1 %22, i1 true, i1 %23
-  %25 = select i1 %24, i32 -1, i32 1
-  %26 = add i32 %25, %3
-  %27 = bitcast i32 %26 to float
-  br label %28
-
-28:                                               ; preds = %14, %20, %18, %12
-  %29 = phi float [ %13, %12 ], [ %27, %20 ], [ %19, %18 ], [ %1, %14 ]
-  ret float %29
-}
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-
-; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-
-attributes #40 = { nofree norecurse nosync nounwind memory(none) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #41 = { nounwind "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #42 = { "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #43 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "tune-cpu"="generic" }
-attributes #44 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
-attributes #45 = { nobuiltin nounwind "no-builtins" }
-attributes #46 = { nobuiltin "no-builtins" }
-
-
-!595 = !{i32 1, !"wchar_size", i32 4}
-!596 = !{i32 8, !"PIC Level", i32 2}
-!597 = !{i32 7, !"PIE Level", i32 2}
-!598 = !{!"clang version 22.1.8 (https://github.com/llvm/llvm-project ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)"}
-!599 = !{!600, !600, i64 0}
-!600 = !{!"int", !601, i64 0}
-!601 = !{!"omnipotent char", !602, i64 0}
-!602 = !{!"Simple C/C++ TBAA"}
-!603 = distinct !{!603, !604, !605}
-!604 = !{!"llvm.loop.mustprogress"}
-!605 = !{!"llvm.loop.unroll.disable"}
-!606 = distinct !{!606, !604, !605}
-!607 = distinct !{!607, !604, !605}
-!608 = distinct !{!608, !604, !605}
-!609 = distinct !{!609, !604, !605}
-!610 = distinct !{!610, !604, !605}
-!611 = distinct !{!611, !604, !605}
-!612 = distinct !{!612, !604, !605}
-!613 = distinct !{!613, !604, !605}
-!614 = distinct !{!614, !604, !605}
-!615 = distinct !{!615, !604, !605}
-!616 = distinct !{!616, !604, !605}
-!617 = distinct !{!617, !604, !605}
-!618 = distinct !{!618, !604, !605}
-!619 = distinct !{!619, !604, !605}
-!620 = distinct !{!620, !604, !605}
+attributes #38 = { nobuiltin "no-builtins" }
+attributes #39 = { nounwind }
+
+
+!527 = !{!"clang version 22.1.8"}
+!528 = !{!529, !529, i64 0}
+!529 = !{!"int", !530, i64 0}
+!530 = !{!"omnipotent char", !531, i64 0}
+!531 = !{!"Simple C/C++ TBAA"}
+!532 = !{i32 1, !"wchar_size", i32 4}
+!533 = !{i32 8, !"PIC Level", i32 2}
+!534 = !{i32 7, !"PIE Level", i32 2}
+!535 = distinct !{!535, !536, !537}
+!536 = !{!"llvm.loop.mustprogress"}
+!537 = !{!"llvm.loop.unroll.disable"}
+!538 = distinct !{!538, !536, !537}
+!539 = distinct !{!539, !536, !537}
+!540 = distinct !{!540, !536, !537}
+!541 = distinct !{!541, !536, !537}
+!542 = distinct !{!542, !536, !537}
+!543 = distinct !{!543, !536, !537}
+!544 = distinct !{!544, !536, !537}
+!545 = distinct !{!545, !536, !537}
+!546 = distinct !{!546, !536, !537}
+!547 = distinct !{!547, !536, !537}
+!548 = distinct !{!548, !536, !537}
+!549 = distinct !{!549, !536, !537}
+!550 = distinct !{!550, !536, !537}
+!551 = distinct !{!551, !536, !537}
+!552 = distinct !{!552, !536, !537}
+!553 = distinct !{!553, !536, !537}
+!554 = !{!555, !555, i64 0}
+!555 = !{!"double", !530, i64 0}
+!556 = !{!557, !557, i64 0}
+!557 = !{!"float", !530, i64 0}
+!558 = !{!"branch_weights", !"expected", i32 2000, i32 1}
+!559 = !{!560, !555, i64 0}
+!560 = !{!"exp_data", !555, i64 0, !555, i64 8, !555, i64 16, !555, i64 24, !530, i64 32, !555, i64 64, !530, i64 72, !530, i64 112}
+!561 = !{!560, !555, i64 8}
+!562 = !{!560, !555, i64 16}
+!563 = !{!560, !555, i64 24}
+!564 = !{!565, !565, i64 0}
+!565 = !{!"long", !530, i64 0}
+!566 = !{!"branch_weights", !"expected", i32 1, i32 2000}
+!567 = !{!568, !555, i64 296}
+!568 = !{!"exp2f_data", !530, i64 0, !555, i64 256, !530, i64 264, !555, i64 288, !555, i64 296, !530, i64 304}
+!569 = !{!568, !555, i64 288}
+!570 = !{!560, !555, i64 64}
+!571 = !{!568, !555, i64 256}
+!572 = !{!573, !555, i64 0}
+!573 = !{!"", !555, i64 0, !555, i64 8}
+!574 = !{!573, !555, i64 8}
+!575 = !{!576, !555, i64 0}
+!576 = !{!"log_data", !555, i64 0, !555, i64 8, !530, i64 16, !530, i64 56, !530, i64 144, !530, i64 2192}
+!577 = !{!576, !555, i64 8}
+!578 = !{!579, !555, i64 256}
+!579 = !{!"logf_data", !530, i64 0, !555, i64 256, !530, i64 264}
+!580 = !{!581, !555, i64 0}
+!581 = !{!"log2_data", !555, i64 0, !555, i64 8, !530, i64 16, !530, i64 64, !530, i64 144, !530, i64 1168}
+!582 = !{!581, !555, i64 8}
+!583 = !{!584, !555, i64 0}
+!584 = !{!"", !555, i64 0, !555, i64 8, !555, i64 16, !555, i64 24}
+!585 = !{!584, !555, i64 16}
+!586 = !{!584, !555, i64 24}
+!587 = !{!588, !555, i64 0}
+!588 = !{!"pow_log_data", !555, i64 0, !555, i64 8, !530, i64 16, !530, i64 72}
+!589 = !{!588, !555, i64 8}
+!590 = distinct !{!590, !536, !537}
+!591 = distinct !{!591, !536, !537}
+!592 = distinct !{!592, !536, !537}
+!593 = distinct !{!593, !536, !537}
+!594 = distinct !{!594, !536, !537}
+!595 = distinct !{!595, !536, !537}
+!596 = distinct !{!596, !536, !537}
+!597 = distinct !{!597, !536, !537}
+!598 = distinct !{!598, !536, !537}
+!599 = distinct !{!599, !536, !537}
+!600 = distinct !{!600, !536, !537}
+!601 = distinct !{!601, !536, !537}
+!602 = distinct !{!602, !536, !537}
+!603 = distinct !{!603, !536, !537}
+!604 = distinct !{!604, !536, !537}
+!605 = distinct !{!605, !536, !537}
+!606 = distinct !{!606, !536, !537}
+!607 = distinct !{!607, !536, !537}
+!608 = distinct !{!608, !536, !537}
+!609 = distinct !{!609, !536, !537}
+!610 = distinct !{!610, !536, !537}
