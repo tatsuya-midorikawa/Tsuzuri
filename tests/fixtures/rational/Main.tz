@@ -3,7 +3,7 @@ const H5: r64 = (1 / 1) + (1 / 2) + (1 / 3) + (1 / 4) + (1 / 5)
 record BoxedRat { q: r64 } deriving (Eq, Ord, Hash, Display)
 
 def check_lazy_reduction_determinism :: unit -> bool = \() ->
-    // `(1/6) + (1/6)` takes the half-width inline fast path, producing unreduced `{ 12, 36 }` in registers!
+    // `(1/6) + (1/6)` takes the same-denominator inline fast path (`{ 2, 6 }`, unreduced when not constant-folded).
     let unreduced = (1r64 / 6r64) + (1r64 / 6r64)
     let canonical = 1r64 / 3r64
     let eq_ok = unreduced == canonical && !(unreduced < canonical) && !(canonical < unreduced) && unreduced <= canonical
@@ -131,6 +131,46 @@ def check_casts_rounding_oei_format_parse_json :: unit -> bool = \() ->
     let mp = Array.fold_monoid [Monoids.Product { value: 2r64 / 3r64 }, Monoids.Product { value: 9r64 / 4r64 }]
     cast_ok && round_ok && oei_ok && fmt_ok && parse_ok && def_val == 0r64 && json_ok && ms.value == 1r64 && mp.value == 3r64 / 2r64
 
+// PR50: observe an unreduced r64 pair with denominator > 2^62 built from runtime arguments
+// (not constant-folded) across every canonical-observing operation and overflow boundary.
+def check_large_unreduced_observations :: i64 -> i64 -> bool
+fn check_large_unreduced_observations k1 k2 =
+    // d1 = 6 * (2^29 - 1) = 3221225466 (32 bits, even), d2 = 2^31 - 2 = 2147483646 (31 bits, even).
+    // bl(d1) + bl(d2) = 63 <= 63 -> PR50 fast path produces unreduced d = d1 * d2 > 2^62 with gcd >= 2.
+    let d1 = 3221225460i64 + k1
+    let d2 = 2147483640i64 + k2
+    let a = Rational.make 1i64 d1
+    let b = Rational.make 1i64 d2
+    let u = a + b
+    let c = Rational.make (Rational.num u) (Rational.den u)
+    let cmp_ok = u == c && !(u < c) && !(c < u) && u <= c
+    let hash_ok = Hash.hash (ref u) == Hash.hash (ref c)
+    let str_ok = str u == str c && $"{u:.3f}" == $"{c:.3f}"
+    let pair_ok = Rational.num u == Rational.num c
+        && Rational.den u == Rational.den c
+        && Rational.to_pair u == Rational.to_pair c
+    let ju = Json.serialize (ref u) |> Result.or u8""
+    let jc = Json.serialize (ref c) |> Result.or u8""
+    let json_ok = ju == jc
+    let cast_ok = (u as f64) == (c as f64) && (u as i64) == (c as i64) && (u as r128) == (c as r128)
+    let step = Rational.make 1i64 (d1 / 2i64)
+    let rem_ok = (u % step) == (c % step)
+    let pow_ok = (u |> Rational.powi 1i32) == (c |> Rational.powi 1i32)
+        && (u |> Rational.powi (-1i32)) == (c |> Rational.powi (-1i32))
+    let round_ok = Rational.floor u == Rational.floor c
+        && Rational.ceil u == Rational.ceil c
+        && Rational.trunc u == Rational.trunc c
+        && Rational.round u == Rational.round c
+        && Rational.round_even u == Rational.round_even c
+    let big_prime = Rational.make 1i64 9223372036854775783i64
+    let ovf_u = Rational.checked_add u big_prime
+    let ovf_c = Rational.checked_add c big_prime
+    let ovf_ok = Maybe.is_none (ref ovf_u) && Maybe.is_none (ref ovf_c)
+    cmp_ok && hash_ok && str_ok && pair_ok && json_ok && cast_ok && rem_ok && pow_ok && round_ok && ovf_ok
+
+export def large_unreduced_suite :: i64 -> i64 -> i64
+fn large_unreduced_suite k1 k2 = if check_large_unreduced_observations k1 k2 then 62 else -1
+
 export def repeating_exact :: i64
 fn repeating_exact =
     let q = (1r64 / 3r64 + 1r64 / 7r64) * 21r64
@@ -157,6 +197,7 @@ fn trap_rat_overflow = Rational.num (9223372036854775807r64 + 1r64)
 def main :: unit -> i32 = \() ->
     let ok = H5 == 137r64 / 60r64
         && check_lazy_reduction_determinism ()
+        && check_large_unreduced_observations 6i64 6i64
         && check_knuth_prereduction_and_symmetric_bounds ()
         && check_r128_and_checked_exceptions ()
         && check_casts_rounding_oei_format_parse_json ()

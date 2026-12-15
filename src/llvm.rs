@@ -4911,17 +4911,14 @@ fn repeats_a_declaration(ir: &str) -> bool {
         .all(|symbol| declared.insert(symbol))
 }
 
-/// Keeps the first `declare` of each symbol. The generated code writes its declarations before
-/// the runtime IR is appended, so an intrinsic that both declare, such as `llvm.smin.i32`, stays
-/// as the generated code declared it and the runtime's copy, which only adds an attribute group
-/// that LLVM gives the intrinsic by name anyway, is dropped (D12). IR without a repeated
-/// declaration is returned as it is, byte for byte.
-/// D16: emits `@tz.rat.op{op}.b{bits}` (`op`: `0=add, 1=sub, 2=mul, 3=div`), combining a
-/// zero-GCD inline register fast path (same-denominator `+-` and half-width `< 2^(bits/2 - 1)`
-/// arithmetic) with the Binary GCD + Knuth pre-reduction slow path `@tz_rat64_op` / `@tz_rat128_op`.
+/// D16 / PR50: emits `@tz.rat.op{op}.b{bits}` (`op`: `0=add, 1=sub, 2=mul, 3=div`), combining a
+/// zero-GCD inline register fast path (same-denominator `+-` and component bit-length-sum check
+/// proving the unreduced result fits in `[-M_W, M_W] x [1, M_W]` via `llvm.ctlz`) with the Binary
+/// GCD + Knuth pre-reduction slow path `@tz_rat64_op` / `@tz_rat128_op`.
 fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
-    let shift = (bits / 2) - 1;
     let min_val = format!("-{}", 1u128 << (bits - 1));
+    let sum_thr = bits + 2; // bl(x) + bl(y) <= W - 2  <=>  ctlz(x) + ctlz(y) >= W + 2
+    let prod_thr = bits + 1; // bl(x) + bl(y) <= W - 1  <=>  ctlz(x) + ctlz(y) >= W + 1
     let pair_ty = format!("{{ i{bits}, i{bits} }}");
     let ret_ty = format!("{{ {pair_ty}, i1 }}");
     let entry_allocas = if bits == 64 {
@@ -4943,7 +4940,7 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
         let _ = write!(
             body,
             "  %same_d = icmp eq i{bits} %da, %db\n\
-               br i1 %same_d, label %same_den, label %check_half\n\
+               br i1 %same_d, label %same_den, label %check_bits\n\
              same_den:\n\
                %sd_pair = call {{ i{bits}, i1 }} @llvm.{intr}.with.overflow.i{bits}(i{bits} %na, i{bits} %nb)\n\
                %sd_sum = extractvalue {{ i{bits}, i1 }} %sd_pair, 0\n\
@@ -4958,7 +4955,7 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
                %sfr0 = insertvalue {ret_ty} undef, {pair_ty} %sf1, 0\n\
                %sfr1 = insertvalue {ret_ty} %sfr0, i1 false, 1\n\
                ret {ret_ty} %sfr1\n\
-             check_half:\n"
+             check_bits:\n"
         );
     }
     let _ = write!(
@@ -4969,14 +4966,53 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
            %nb_neg = icmp slt i{bits} %nb, 0\n\
            %nb_inv = sub i{bits} 0, %nb\n\
            %abs_nb = select i1 %nb_neg, i{bits} %nb_inv, i{bits} %nb\n\
-           %or0 = or i{bits} %abs_na, %da\n\
-           %or1 = or i{bits} %abs_nb, %db\n\
-           %or_all = or i{bits} %or0, %or1\n\
-           %hi = lshr i{bits} %or_all, {shift}\n\
-           %is_fast = icmp eq i{bits} %hi, 0\n\
-           br i1 %is_fast, label %fast, label %slow\n\
-         fast:\n"
+           %lz_a = call i{bits} @llvm.ctlz.i{bits}(i{bits} %abs_na, i1 false)\n\
+           %lz_b = call i{bits} @llvm.ctlz.i{bits}(i{bits} %abs_nb, i1 false)\n\
+           %lz_da = call i{bits} @llvm.ctlz.i{bits}(i{bits} %da, i1 false)\n\
+           %lz_db = call i{bits} @llvm.ctlz.i{bits}(i{bits} %db, i1 false)\n"
     );
+    match op {
+        0 | 1 => {
+            let _ = write!(
+                body,
+                "  %s1 = add i{bits} %lz_a, %lz_db\n\
+                   %s2 = add i{bits} %lz_b, %lz_da\n\
+                   %s3 = add i{bits} %lz_da, %lz_db\n\
+                   %c1 = icmp uge i{bits} %s1, {sum_thr}\n\
+                   %c2 = icmp uge i{bits} %s2, {sum_thr}\n\
+                   %c3 = icmp uge i{bits} %s3, {prod_thr}\n\
+                   %c12 = and i1 %c1, %c2\n\
+                   %is_fast = and i1 %c12, %c3\n\
+                   br i1 %is_fast, label %fast, label %slow\n\
+                 fast:\n"
+            );
+        }
+        2 => {
+            let _ = write!(
+                body,
+                "  %s1 = add i{bits} %lz_a, %lz_b\n\
+                   %s2 = add i{bits} %lz_da, %lz_db\n\
+                   %c1 = icmp uge i{bits} %s1, {prod_thr}\n\
+                   %c2 = icmp uge i{bits} %s2, {prod_thr}\n\
+                   %is_fast = and i1 %c1, %c2\n\
+                   br i1 %is_fast, label %fast, label %slow\n\
+                 fast:\n"
+            );
+        }
+        3 => {
+            let _ = write!(
+                body,
+                "  %s1 = add i{bits} %lz_a, %lz_db\n\
+                   %s2 = add i{bits} %lz_da, %lz_b\n\
+                   %c1 = icmp uge i{bits} %s1, {prod_thr}\n\
+                   %c2 = icmp uge i{bits} %s2, {prod_thr}\n\
+                   %is_fast = and i1 %c1, %c2\n\
+                   br i1 %is_fast, label %fast, label %slow\n\
+                 fast:\n"
+            );
+        }
+        _ => unreachable!(),
+    }
     match op {
         0 | 1 => {
             let insn = if op == 0 { "add" } else { "sub" };
@@ -5062,7 +5098,7 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
            ret {ret_ty} %sr1\n\
          }}\n\n"
     );
-    let mut decls = String::new();
+    let mut decls = format!("declare i{bits} @llvm.ctlz.i{bits}(i{bits}, i1)\n");
     if op == 0 {
         let _ = writeln!(
             decls,
@@ -5077,6 +5113,11 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
     format!("{decls}{body}")
 }
 
+/// Keeps the first `declare` of each symbol. The generated code writes its declarations before
+/// the runtime IR is appended, so an intrinsic that both declare, such as `llvm.smin.i32`, stays
+/// as the generated code declared it and the runtime's copy, which only adds an attribute group
+/// that LLVM gives the intrinsic by name anyway, is dropped (D12). IR without a repeated
+/// declaration is returned as it is, byte for byte.
 fn unique_declarations(ir: String) -> String {
     if !repeats_a_declaration(&ir) {
         return ir;

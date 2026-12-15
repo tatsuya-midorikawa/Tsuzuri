@@ -143,6 +143,28 @@ export def harmonic_accum_f64 :: i64 -> i64 = \\n ->
         acc += sign / d
     acc as i64
 
+// PR50 D4: r128 mixed accumulation (matched to harmonic_accum_r64)
+export def harmonic_accum_r128 :: i64 -> i64 = \\n ->
+    let mut acc = 0r128
+    for i in 0 ..< n do
+        let d = ((i % 12) + 1) as r128
+        let sign = if (i &&& 1) == 0 then 1r128 else -1r128
+        acc += sign / d
+    (Rational.num acc + Rational.den acc) as i64
+
+// PR50 D4: slow-path-heavy loop using 41-bit distinct primes (every multiply has ~82-bit unreduced
+// products and reduces back to ~41-bit p/r or p/q)
+export def slow_path_r64 :: i64 -> i64 = \\n ->
+    let p = 1099511627791i64
+    let q = 1099511627803i64
+    let r = 1099511627831i64
+    let qr = Rational.make q r
+    let rq = Rational.make r q
+    let mut acc = Rational.make p q
+    for i in 0 ..< n do
+        if (i &&& 1) == 0 then acc *= qr else acc *= rq
+    Rational.num acc + Rational.den acc
+
 // Workload 3: Display + Parse round-trip
 export def format_parse_r64 :: i64 -> i64 = \\n ->
     let mut acc = 0i64
@@ -174,8 +196,10 @@ extern int64_t tz_chain_eager_gcd(int64_t n);
 extern int64_t tz_chain_d64(int64_t n);
 extern int64_t tz_chain_f64(int64_t n);
 extern int64_t tz_harmonic_accum_r64(int64_t n);
+extern int64_t tz_harmonic_accum_r128(int64_t n);
 extern int64_t tz_harmonic_accum_eager(int64_t n);
 extern int64_t tz_harmonic_accum_f64(int64_t n);
+extern int64_t tz_slow_path_r64(int64_t n);
 extern int64_t tz_format_parse_r64(int64_t n);
 
 static double now_ms(void) {
@@ -194,6 +218,8 @@ int main(int argc, char **argv) {
     assert(cr == ce);
     int64_t hr = tz_harmonic_accum_r64(1000), he = tz_harmonic_accum_eager(1000);
     assert(hr == he);
+    assert(tz_harmonic_accum_r128(1000) == hr);
+    assert(tz_slow_path_r64(100) == 1099511627791LL + 1099511627803LL);
 
     typedef int64_t (*fn_t)(int64_t);
     struct { const char *workload; const char *variant; fn_t fn; int64_t arg; } cases[] = {
@@ -202,8 +228,10 @@ int main(int argc, char **argv) {
         {"rational_chain_6op", "d64", tz_chain_d64, n},
         {"rational_chain_6op", "f64", tz_chain_f64, n},
         {"rational_mixed_accum", "r64-lazy", tz_harmonic_accum_r64, n},
+        {"rational_mixed_accum", "r128-lazy", tz_harmonic_accum_r128, n},
         {"rational_mixed_accum", "eager-euclid-gcd", tz_harmonic_accum_eager, n},
         {"rational_mixed_accum", "f64", tz_harmonic_accum_f64, n},
+        {"rational_slow_path", "r64-lazy", tz_slow_path_r64, ns},
         {"rational_format_parse", "r64-lazy", tz_format_parse_r64, ns},
     };
     int num_cases = (int)(sizeof(cases) / sizeof(cases[0]));

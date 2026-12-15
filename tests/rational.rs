@@ -103,6 +103,35 @@ fn inline_fast_path_canonical_hash_and_unused_baseline_invariance() {
     );
     assert!(ir.contains("@tz_rat64_canonical("), "{ir}");
 
+    // PR50: bit-length-sum fast path uses `@llvm.ctlz.i64` / `.i128`, never `@llvm.smul.with.overflow.i128`,
+    // and deduplicates `@llvm.ctlz.i64` declarations when user code also declares it.
+    let ctlz_ir = accepts(
+        "def add64 :: r64 -> r64 -> r64\nfn add64 a b = a + b\n\
+         def add128 :: r128 -> r128 -> r128\nfn add128 a b = a + b\n\
+         def lz :: i64 -> i64\nfn lz x = Int.leading_zeros x",
+    );
+    assert!(
+        ctlz_ir.contains("call i64 @llvm.ctlz.i64(i64 %abs_na, i1 false)"),
+        "{ctlz_ir}"
+    );
+    assert!(
+        ctlz_ir.contains("call i128 @llvm.ctlz.i128(i128 %abs_na, i1 false)"),
+        "{ctlz_ir}"
+    );
+    assert!(
+        !ctlz_ir.contains("llvm.smul.with.overflow.i128"),
+        "{ctlz_ir}"
+    );
+    assert!(llvm::duplicate_declarations(&ctlz_ir).is_empty());
+    assert_eq!(
+        ctlz_ir
+            .lines()
+            .filter(|line| line.starts_with("declare ") && line.contains("@llvm.ctlz.i64("))
+            .count(),
+        1,
+        "{ctlz_ir}"
+    );
+
     let unused_ir = accepts("def plain :: i64 -> i64\nfn plain x = x + 1");
     assert!(!unused_ir.contains("tz_rat"), "{unused_ir}");
     assert!(!unused_ir.contains("tz.rat."), "{unused_ir}");
