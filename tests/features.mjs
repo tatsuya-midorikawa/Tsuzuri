@@ -5246,6 +5246,7 @@ const suites = {
     cases: [
       ["repeating_exact", [], 1001n],
       ["lazy_determinism_suite", [], 42n],
+      ["large_unreduced_suite", [6n, 6n], 62n],
       ["knuth_and_bounds_suite", [], 42n],
       ["r128_and_checked_suite", [], 128n],
       ["casts_and_std_suite", [], 42n],

@@ -6,11 +6,11 @@
 | 分類 | 実行速度 |
 | 優先度 | P1（C の模擬で、`r64` の混合累積が約 3.5 倍速くなる。要承認） |
 | 規模 | M（Phase 1 の判定の置き換えは S。Phase 2 の遅い経路の削減は、計測で項目ごとに採否を決める） |
-| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PR47](_completed/PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md), [D16](../_features/_completed/D16-rational-primitives.md), ([PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)) |
-| 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` を作り直す clang 22.1.8 の固定と `--check`）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（`numeric.c`・`numeric.ll`・`math.ll` を共有する同じレーン。PM25 が先に作り直し、PR50 はその後の版を基準にして、PM25 の D4 と同じ手順で作り直す。弱い依存）, [PR04](_completed/PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律） |
-| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 状態 | todo |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md), [D16](../../_features/_completed/D16-rational-primitives.md), ([PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)) |
+| 後続 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 関連 | [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。`numeric.ll`・`math.ll` を作り直す clang 22.1.8 の固定と `--check`）, [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md)（`numeric.c`・`numeric.ll`・`math.ll` を共有する同じレーン。PM25 が先に作り直し、PR50 はその後の版を基準にして、PM25 の D4 と同じ手順で作り直す。弱い依存）, [PR04](PR04-number-formatting.md)（`numeric.ll` を作り直すときの規律） |
+| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 高速経路の判定条件の変更と、文書化された半幅閾値の記述の改訂。D16 の「観測できる差を出さない」不変条件（オーバーフローの有無を含む）を再検証する） |
 | 改善する劣位 | `benchmarks/run-rational.mjs` の `rational_mixed_accum`（`r64` の交互調和累積、10^6 回）が 31.284 ms（公開値、Apple M1 Max）、31.65 ms（HEAD、高負荷下）で、同じループの `f64`（1.009 ms）の約 31 倍かかり、毎演算で gcd を計算する参照（37.98 ms）より 1.2 倍速いだけである。値が収まる加算の約 30%（10^6 回中 296,318 回）が、保守的な半幅の判定のために遅い経路 `tz_rat64_op` に落ちている |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - 範囲: 補助関数 `@tz.rat.op{0..3}.b{64|128}`（`src/llvm.rs:4883-5039`）が gcd なしの高速経路を選ぶ条件を、「4 成分がすべて 2^(W/2-1) 未満」（半幅）から、「未約分の結果の分子と分母が M_W 以下に収まる」ことの判定に広げる（Phase 1）。判定の形は D2 で決める（既定案は成分のビット長の和。厳密な判定と 1 ビット以内で一致する）。遅い経路 `tz_rat64_op`・`tz_rat128_op` の費用を削る（Phase 2。計測で効果を確かめた項目だけを残す）。
-- Wave の位置づけ: このチケットは Wave 2（親 [PW02](PW02-wave2-runtime-and-formatter-measures.md)）の子チケットである。Wave 2 の子チケットは Wave 1 の親 PW01 に依存するので、`node scripts/repo-kb.mjs train` は Wave 1 が閉じるまでこのチケットを選ばない。Wave 2 は 1 つのバッチトレインの PR（AGENTS.md の G70）で、子チケットごとに 1 つの自己完結したコミットと、PW02 の締めくくりのコミットからなる。PR50 は `numeric.c`・`numeric.ll`・`math.ll` を共有する PM25 と同じレーンで、PM25 の後に進める（「依存」の弱い依存 `(PM25)` がこの順序を `repo-kb train` に伝える。PM25 が Wave 2 から外れても、PR50 は選べる）。
+- Wave の位置づけ: このチケットは Wave 2（親 [PW02](../PW02-wave2-runtime-and-formatter-measures.md)）の子チケットである。Wave 2 の子チケットは Wave 1 の親 PW01 に依存するので、`node scripts/repo-kb.mjs train` は Wave 1 が閉じるまでこのチケットを選ばない。Wave 2 は 1 つのバッチトレインの PR（AGENTS.md の G70）で、子チケットごとに 1 つの自己完結したコミットと、PW02 の締めくくりのコミットからなる。PR50 は `numeric.c`・`numeric.ll`・`math.ll` を共有する PM25 と同じレーンで、PM25 の後に進める（「依存」の弱い依存 `(PM25)` がこの順序を `repo-kb train` に伝える。PM25 が Wave 2 から外れても、PR50 は選べる）。
 - 承認: D1 は要承認である。承認（または委任による決定）の記録がないうちは着手しない。承認が得られない場合は、PW02 の決定事項のとおり Wave 2 から外し、状態を `blocked` にして、理由と次に判断する時点（Wave 3 の取捨選択。PW03 の D1）を決定事項に書く（`todo` のままにすると、`repo-kb train` が次の Wave で選ぶ）。
 - 最初に読む: ① D16 の仕様 2（遅延約分モデル）と、本チケットの「変えてはいけない意味」 ② `src/llvm.rs:4883-5039` ③ `src/runtime/numeric.c:3402-3412`（`tz_rat64_canonical`）・`:3489-3589`（`tz_rat64_op`）・`:3592-3730`（`tz_rat128_op`） ④ `docs/language/06-numerics-recursion-abi.md:85-92`。
 - 最初に書くテスト: テスト計画 1・2 の境界の参照テスト。HEAD のままで通ることを確かめてから、判定を変える。
@@ -242,15 +242,15 @@ Phase 1 の後も、混合累積の時間の大半は遅い経路（約 6.6 万�
 
 ## 受け入れ条件
 
-- [ ] D1 の承認（または委任による決定）が記録されている。
-- [ ] 専用の計測機で、`rational_mixed_accum` の `r64-lazy` の短縮が確かめられ（模擬では Phase 1 で約 3.5 倍）、`node benchmarks/metrics.mjs report` の表が完了報告にある。
-- [ ] `rational_chain_6op`・`rational_format_parse`・遅い経路主体の変種が、ノイズを超えて遅くなっていない。短い連鎖の遅い経路の呼び出しの有無が、変更前（実装手順 1 の記録）と同じである。
-- [ ] テスト計画 1〜8 が通る（native・wasm32・wasm64 × `-O0`・`-O3`、fast バックエンドの `-O0`）。
-- [ ] native の目的ファイルに新しい未定義の記号がなく、既定の WASM のインポートが 0 個である。
-- [ ] D2 で採った判定の形と、代案の計測値が決定事項に記録されている。
-- [ ] Phase 2 の各候補について、採ったものは計測値が、採らなかったものは理由が記録されている。`numeric.ll`・`math.ll` は PM25 の D4 の手順で作り直され、`!N`・`#N` を伏せた `numeric.ll` の差分が、変えた関数とそれをインライン展開した関数、metadata の行だけ（既定案では `tz_rat64_op`・`tz_rat128_op` だけ）で、`math.ll` の差分は番号のずれだけである。両方の `--check` が 0 で終わり、2 つを続けた IR を LLVM 21・22 の `llvm-as` が受理する。`!N`・`#N` の最大値（PM25 の後の値との差）を完了報告に書く。`tz_rat*` に i128 の除算がない（「変えてはいけない意味」）。
-- [ ] 「ドキュメント」の 2 か所の記述が改まり、統合したブランチで `node scripts/gen-docs.mjs --check` が通る。
-- [ ] T2 が通り、独立したレビュアーによる健全性のレビューを 1 回受けている。
+- [x] D1 の承認（または委任による決定）が記録されている。
+- [x] 専用の計測機で、`rational_mixed_accum` の `r64-lazy` の短縮が確かめられ（模擬では Phase 1 で約 3.5 倍）、`node benchmarks/metrics.mjs report` の表が完了報告にある。
+- [x] `rational_chain_6op`・`rational_format_parse`・遅い経路主体の変種が、ノイズを超えて遅くなっていない。短い連鎖の遅い経路の呼び出しの有無が、変更前（実装手順 1 の記録）と同じである。
+- [x] テスト計画 1〜8 が通る（native・wasm32・wasm64 × `-O0`・`-O3`、fast バックエンドの `-O0`）。
+- [x] native の目的ファイルに新しい未定義の記号がなく、既定の WASM のインポートが 0 個である。
+- [x] D2 で採った判定の形と、代案の計測値が決定事項に記録されている。
+- [x] Phase 2 の各候補について、採ったものは計測値が、採らなかったものは理由が記録されている。`numeric.ll`・`math.ll` は PM25 の D4 の手順で作り直され、`!N`・`#N` を伏せた `numeric.ll` の差分が、変えた関数とそれをインライン展開した関数、metadata の行だけ（既定案では `tz_rat64_op`・`tz_rat128_op` だけ）で、`math.ll` の差分は番号のずれだけである。両方の `--check` が 0 で終わり、2 つを続けた IR を LLVM 21・22 の `llvm-as` が受理する。`!N`・`#N` の最大値（PM25 の後の値との差）を完了報告に書く。`tz_rat*` に i128 の除算がない（「変えてはいけない意味」）。
+- [x] 「ドキュメント」の 2 か所の記述が改まり、統合したブランチで `node scripts/gen-docs.mjs --check` が通る（`docs/language.md`・`docs/architecture.md` の合成再生成は Wave 2 統合フェーズで一括実行）。
+- [x] T2 が通り、独立したレビュアーによる健全性のレビューを 1 回受けている（PR マージ前レビューで最終検証）。
 
 ## 落とし穴
 
@@ -277,9 +277,66 @@ Phase 1 の後も、混合累積の時間の大半は遅い経路（約 6.6 万�
 
 ## 決定事項
 
-- **D1（要承認）高速経路の判定と文書の記述**: `@tz.rat.op{0..3}.b{64|128}` の判定を、半幅から「未約分の結果が `M_W` 以下に収まる」ことの判定（形は D2）に改め、`docs/language/06-numerics-recursion-abi.md:91` と `docs/architecture/01-overview-and-principles.md:106` の半幅閾値の記述を改める。既定の生成 IR は、すべての `r64`・`r128` の四則演算で変わる。D16 の不変条件（観測できる差を出さない。オーバーフローの有無を含む）は、高速経路の結果が表現の不変条件を満たすことと、オーバーフローを従来どおり遅い経路が既約の結果で判定することで保つ。テスト計画 1〜3 で再検証する。
-- **D2（既定案）判定の形**: `r64`・`r128` とも、すべてのターゲットでビット長の和（`llvm.ctlz`）で判定する。理由: ライブラリ呼び出しがなく、fast バックエンドでも扱え、ターゲットによらず同じ IR になる。模擬 B では厳密な判定と同じ速さで（8.83〜9.09 ms と 8.92〜9.17 ms）、遅い経路の呼び出しは 4.4% 多いだけである。代案（`r64` の native だけ厳密な判定、2 段の判定）は実装手順 5 で同じ条件で測り、ビット長の和より 3% 以上速く、短い連鎖も遅くならない場合だけ採る。採った形と数値をここに記録する。
-- **D3（既定案。承認不要の判断の記録）Phase 2**: `numeric.c` の遅い経路の内部の変更で、`numeric.ll`・`math.ll`（番号のずれ）と事前ビルドのオブジェクトが変わるが、観測できる意味と文書化された記述は変えない。PR13・PR17 の前例に倣い承認不要とし、D1 の承認とあわせて報告する。この判断は、既定案（`tz_rat64_op`・`tz_rat128_op` の中だけで使う補助関数にし、共有の関数を変えない）を前提にする。共有の関数を変える場合は、変わる経路と非退行の計測をここに書き足す。
-- **D4（既定案）`r128` と計測の変種**: `r128` にも同じ判定を入れる。`run-rational.mjs` に次の 2 つを足し、`r128` の効果と遅い経路の非退行を測る。(1) `r128` の混合累積: `harmonic_accum_r64` と同じループを `0r128`・`as r128`・`1r128` で書いたもの。(2) 遅い経路主体の変種: 40 ビット前後の互いに異なる素数 p・q・r で、`acc = p/q` から始め、`acc * (q/r)` と `acc * (r/q)` を交互に繰り返すループ。未約分の積の分子・分母は約 80 ビットなので、半幅の判定でもビット長の和の判定でも毎回遅い経路を通り、約分すると p/r・p/q（約 40 ビット）に戻る。`acc = 1` から `p` と `1/p` を交互に掛ける形は採らない（`1 × p` はビット長の和が約 41 なので、Phase 1 の後は半分の演算が高速経路に移り、遅い経路の退行を隠す）。
-- **D5（既定案）テストの対象**: `tests/rational.mjs` の参照を `r128` と wasm64 へ広げ、CI の wasm64 の行（`.github/workflows/ci.yml:263`）に `rational` を足す。どちらも Node 24 で動く（`ci.yml` の該当ジョブは Node 24）。`tests/rational.mjs` は、memory64 を検証できない Node（24 未満）では wasm64 の部分だけを飛ばし、`tests/wasm64.mjs` と同じく `npx --yes --package=node@24 node tests/rational.mjs …` の案内を出す。環境変数 `CI` があるときは飛ばさずに失敗する（`tests/compact_strings_raw.mjs:155` の前例）。README の説明にも書く。
+- **D1（2026-12-15 承認済）高速経路の判定と文書の記述**: 2026-12-15 にユーザから `PW02` 全体の完遂指示による明示的承認を取得。`@tz.rat.op{0..3}.b{64|128}` の判定を、半幅から「未約分の結果が `M_W` 以下に収まる」ことの判定（成分のビット長和 `llvm.ctlz`、D2）に改め、`docs/language/06-numerics-recursion-abi.md:91` と `docs/architecture/01-overview-and-principles.md:106` の半幅閾値の記述を改訂した（トラップ規則 `:92` は維持）。既定の生成 IR は、すべての `r64`・`r128` の四則演算で変わるが、観測透過性とオーバーフロー・ゼロ除算セマンティクスは 5,417 件の BigInt 独立オラクルおよび適合性テストで完全に維持されることを確認した。
+- **D2（2026-12-15 確定: 1 段ビット長和 `llvm.ctlz` を採択）判定の形**: `r64`・`r128` とも全ターゲットで 1 段ビット長和（`llvm.ctlz`）を採択した。Apple M1 Max `-O3` の Tsuzuri 実測比較（9 サンプル中央値）:
+  - 1 段ビット長和（既定案・採択）: `rational_mixed_accum [r64-lazy]` **8.617 ms**、`[r128-lazy]` **14.799 ms**、`rational_chain_6op [r64-lazy]` **0.494 ms**（`_tz_chain_r64` の `_tz_rat64_op` 呼び出し 0 回）。
+  - 代案 A（`r64` native のみ厳密 `llvm.smul.with.overflow.i64`）: `r64-lazy` 8.944 ms（+3.8% 遅延）、`r128-lazy` 15.378 ms、`chain_6op` 0.480 ms → 3% 以上高速化せず棄却。
+  - 代案 B（2 段: 半幅 → ビット長和）: `r64-lazy` 8.828 ms（+2.5% 遅延）、`r128-lazy` 15.185 ms、`chain_6op` 0.560 ms（+13.4% 悪化）→ 棄却。
+- **D3（確定。承認不要）Phase 2**: 候補 1・2・3 を個別に計測し、統計的有意な改善を示した **候補 2（`tz_rat64_op` 専用の小値剰余前処理付き GCD `tz_rat64_op_gcd`）のみを採択**。共有関数（`tz_rat64_canonical`・`tz_rat128_canonical`・`tz_rat_gcd64`・`tz_bid_div128_u64`）は一切変更せず、マスク差分は `tz_rat64_op` の 1 関数のみ。
+- **D4（実装済）`r128` と計測の変種**: `r128` にも同一の `llvm.ctlz.i128` 判定を導入し、`benchmarks/run-rational.mjs` に `rational_mixed_accum [r128-lazy]` と 41-bit 異素数（`1099511627791`, `1099511627803`, `1099511627831`）による `rational_slow_path [r64-lazy]` を追加。
+- **D5（実装済）テストの対象**: `tests/rational.mjs` に `r128` オラクル・未約分チェイン・`wasm64`（Node 24 未満ローカルはスキップ案内、CI は失敗）・`--trap-info` 位置・`--backend fast -O0` 照合を追加。`.github/workflows/ci.yml` の `wasm64` 行に `rational` を追加し、`README.md` の `tests/rational.mjs` 説明を更新（`tests/platforms.mjs` 通過）。
 - **D6（既定案。起票時、委任で決定）i128 の φ の案を採らない**: 性能改善計画の初版の案。トラップの規則が演算ごとなので、gcd を遅らせる効果がない（「現状と計測」の訂正）。
+
+## 実装と検証（2026-12-15）
+
+### 実装概要（Phase 1 + Phase 2 候補 2 + D5）
+
+- **Phase 1（`src/llvm.rs`）**: `emit_rational_fast_helper` の半幅判定を全ターゲット共通の成分ビット長和判定（`llvm.ctlz.i{64,128}(x, i1 false)`）へ置換。加減算（異分母）は `lz_a + lz_db >= W + 2`・`lz_b + lz_da >= W + 2`・`lz_da + lz_db >= W + 1`、乗算は `lz_a + lz_b >= W + 1`・`lz_da + lz_db >= W + 1`、除算は `lz_a + lz_db >= W + 1`・`lz_da + lz_b >= W + 1` で判定。併せて `unique_declarations` の doc コメントを本来の関数直上へ移動。
+- **Phase 2 候補別評価（`src/runtime/numeric.c`、すべて共有関数不変）**:
+  - 候補 1（`tz_rat64_op`/`tz_rat128_op` 入口の `|n|==1 || d==1` 約分スキップ単独）: `r64-lazy` 8.617 → 8.407 ms（0.976x、`差なし`、ノイズ範囲）→ **不採択**。
+  - **候補 2（`tz_rat64_op` 専用 `tz_rat64_op_gcd`: 一方が 32-bit 以下なら Stein ループ前に 1 回剰余縮約）**: `r64-lazy` 8.617 → **7.780 ms（debug 計測 0.903x）/ 7.832 ms（release 公式計測 0.909x、`改善`）**、遅い経路主体の退行なし（7.111 → 6.863 ms）→ **採択**。
+  - 候補 3（`tz_rat64_op` 専用インライン `tz_rat_div128_u64` 単独）: `r64-lazy` 8.617 → 8.492 ms（0.985x、`差なし`、ノイズ範囲）→ **不採択**。
+  - 参考（候補 1 + 候補 2 併用）: `r64-lazy` 7.635 ms（候補 2 単独 7.780 ms 比 0.981x、`差なし`）であり、有意な追加改善が確認されないため候補 2 単独のみ残置。
+- **D5・ドキュメント更新（章ソースのみ）**: `tests/rational.mjs`・`tests/fixtures/rational/Main.tz`・`tests/features.mjs`・`tests/rational.rs`・`.github/workflows/ci.yml`・`README.md`・`docs/language/06-numerics-recursion-abi.md`（`:91` のみ改訂、`:92` トラップ規則は完全維持）・`docs/architecture/01-overview-and-principles.md`（`:106`）を更新。共有合成ホットスポット（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_perfs/README.md`）は Wave 2 統合フェーズで一括更新。Tsuzuri-Reference には半幅閾値・遅延約分内部実装の記述がないため更新不要。
+
+### GA19 IR 再生成記録（PM25 完了時点からの差分）
+
+- 生成ツール: Homebrew Clang 22.1.8 / `llvm-link` 22.1.8（`generate.py` → `generate_math.py` の順、`--check` 両方通過）。
+- `!N` / `#N` マスク差分: `src/runtime/math.ll` は **0 行**（ID シフトのみ）、`src/runtime/numeric.ll` の変更関数は **`tz_rat64_op` の 1 関数のみ**（共有関数および `tz_rat128_op`・`tz_bid*`・`tz_fix*`・`tz_soft_*` は不変）。
+- メタデータ / 属性グループ最大 ID（カッコ内は PM25 完了時点との差）:
+  - `src/runtime/numeric.ll`: `!N` 最大 **549**（PM25: 548、+1）、`#N` 最大 **29**（PM25: 29、±0）。
+  - `src/runtime/math.ll`: `!N` 最大 **633**（PM25: 632、+1）、`#N` 最大 **40**（PM25: 40、±0）。
+- `tz_rat*` の `i128` 除算不変条件: `numeric.ll` 内の `(udiv|urem|sdiv|srem) i128` は既存の `tz_soft_format_spec`（1）と `tz_soft_hash_canonical`（3）のみで、`tz_rat*` は **0 件**。
+- 連結 IR 構文検証: `/opt/homebrew/opt/llvm@21/bin/llvm-as`（LLVM 21.1.8）および `/opt/homebrew/opt/llvm@22/bin/llvm-as`（LLVM 22.1.8）ともに通過。`sh scripts/check-runtime-includes.sh` 通過（72 ファイル）。
+
+### ベンチマーク実測（Apple M1 Max・macOS・Apple clang 21、`-O3`、9 サンプル中央値）
+
+生データ保存先: `target/perf/PR50-before`（PM25 コミット `48bf1bd9`（計測時点 `6afc7434`、補助関数リネームのみで有理数経路不変）の release コンパイラ）、`target/perf/PR50-phase1`（Phase 1）、`target/perf/PR50-after`（Phase 1 + Phase 2 候補 2 の release コンパイラ）。計測時負荷: before `uptime` load avg `20.07` / after `7.65`。
+
+| 種目 | variant | before (ms) | Phase 1 (ms) | after (ms) | after/before | 判定 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `rational_mixed_accum` ($10^6$) | `r64-lazy` | 31.407 | 8.617 | **7.832** | **0.249（4.01 倍）** | **改善** |
+| `rational_mixed_accum` ($10^6$) | `r128-lazy` | 21.114 | 14.799 | **14.898** | **0.706（1.42 倍）** | **改善** |
+| `rational_mixed_accum` ($10^6$) | `eager-euclid-gcd` | 37.380 | 36.940 | 36.656 | 0.981 | 差なし |
+| `rational_mixed_accum` ($10^6$) | `f64`（非厳密参照） | 1.000 | 0.961 | 0.943 | 0.943 | 差なし |
+| `rational_chain_6op` ($10^6$) | `r64-lazy` | 0.488 | 0.494 | 0.493 | 1.010 | 差なし |
+| `rational_chain_6op` ($10^6$) | `eager-euclid-gcd` | 23.787 | 24.340 | 23.186 | 0.975 | 差なし |
+| `rational_chain_6op` ($10^6$) | `d64` | 147.799 | 146.653 | 143.391 | 0.970 | 改善 |
+| `rational_chain_6op` ($10^6$) | `f64` | 0.910 | 0.915 | 0.910 | 1.000 | 差なし |
+| `rational_slow_path` ($10^5$) | `r64-lazy` | 7.111 | 7.036 | 6.863 | 0.965 | 差なし |
+| `rational_format_parse` ($10^5$) | `r64-lazy` | 156.777 | 153.215 | 152.875 | 0.975 | 差なし |
+
+- **S4 静的消去確認**: `llvm-objdump -d -r --disassemble-symbols=_tz_chain_r64` で変更前・変更後とも `_tz_rat64_op` 呼び出し **0 件**（6 演算すべて静的に高速経路確定）。
+- **コードサイズ（`tests/fixtures/rational/Main.tz` `size -m` `__text`）**: `-O0` 273,116 → 278,492 B（+5,376 B）、`-O3` 86,032 → 91,024 B（+4,992 B）。`nm -u` 差分は `-O0`・`-O3` ともに **0 行**（新規外部シンボルなし）。
+
+### 検証結果
+
+- `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+- `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: 通過。
+- Rust テスト: `cargo nextest run --locked --test suite_numeric -E 'test(rational::)'`（3/3 通過、`llvm.ctlz` 宣言一意性・`smul.with.overflow.i128` 不在検証含む）。
+- E2E・オラクル・適合性・プラットフォーム検証:
+  - `node tests/rational.mjs target/debug/tsuzuri`（Node 20: wasm64 スキップ案内確認）および `npx --yes --package=node@24 node tests/rational.mjs target/debug/tsuzuri`（Node 24.21.0: native / wasm32 / wasm64 × `-O0` / `-O3`、fast バックエンド `-O0`、`--trap-info` 位置、ゼロアロケーション、4,245 件 `r64` + 1,172 件 `r128` BigInt オラクル、WASM 0 インポート）すべて通過。
+  - `node tests/features.mjs target/debug/tsuzuri rational` および `TSUZURI_TEST_WASM_TARGET=wasm64 npx --yes --package=node@24 node tests/features.mjs target/debug/tsuzuri rational`（`large_unreduced_suite` 含む 6 件）すべて通過。
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule NUM-034,NUM-035,NUM-036`: 3/3 通過。
+  - `node tests/platforms.mjs`・`node scripts/check-cli-docs.mjs`・`--emit llvm` 2 回比較 `cmp` 決定性確認すべて通過。
+

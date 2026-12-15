@@ -3486,6 +3486,30 @@ int tz_rat128_make(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     return 0;
 }
 
+static inline u64 tz_rat64_op_gcd(u64 u, u64 v) {
+    if (!u) return v;
+    if (!v) return u;
+    if (u > v) {
+        if ((v >> 32) == 0) {
+            u %= v;
+            if (!u) return v;
+        }
+    } else if (v > u) {
+        if ((u >> 32) == 0) {
+            v %= u;
+            if (!v) return u;
+        }
+    }
+    int shift = tz_rat_ctz64(u | v);
+    u >>= tz_rat_ctz64(u);
+    do {
+        v >>= tz_rat_ctz64(v);
+        if (u > v) { u64 t = u; u = v; v = t; }
+        v -= u;
+    } while (v);
+    return u << shift;
+}
+
 /* op: 0 = add, 1 = sub, 2 = mul, 3 = div, 4 = rem.
    status: 0 = ok, 1 = overflow, 3 = div_zero */
 __attribute__((visibility("hidden")))
@@ -3508,8 +3532,8 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
             can_db = tmp;
         }
         if (!ma || !mb) { *out_n = 0; *out_d = 1; return 0; }
-        u64 g1 = tz_rat_gcd64(ma, can_db);
-        u64 g2 = tz_rat_gcd64(mb, can_da);
+        u64 g1 = tz_rat64_op_gcd(ma, can_db);
+        u64 g2 = tz_rat64_op_gcd(mb, can_da);
         u128 pn = (u128)(ma / g1) * (mb / g2);
         u128 pd = (u128)(can_da / g2) * (can_db / g1);
         if (pn > max64 || pd > max64) { *out_n = 0; *out_d = 1; return 1; }
@@ -3521,7 +3545,7 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     }
     if (op == 4) {
         if (!ma) { *out_n = 0; *out_d = 1; return 0; }
-        u64 g = tz_rat_gcd64(can_da, can_db);
+        u64 g = tz_rat64_op_gcd(can_da, can_db);
         u64 ua = can_da / g, ub = can_db / g;
         u128 lhs = (u128)ma * ub;
         u128 rhs = (u128)mb * ua;
@@ -3530,15 +3554,15 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
         if (!rem) { *out_n = 0; *out_d = 1; return 0; }
         /* Common denominator is L = ua * can_db = ua * ub * g. Reduce rem against ua, ub, g in turn. */
         u128 tmp = rem;
-        u64 ga = tz_rat_gcd64(tz_bid_div128_u64(&tmp, ua), ua);
+        u64 ga = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, ua), ua);
         rem = tz_rat_divmod128(rem, ga, 0);
         ua /= ga;
         tmp = rem;
-        u64 gb = tz_rat_gcd64(tz_bid_div128_u64(&tmp, ub), ub);
+        u64 gb = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, ub), ub);
         rem = tz_rat_divmod128(rem, gb, 0);
         ub /= gb;
         tmp = rem;
-        u64 gg = tz_rat_gcd64(tz_bid_div128_u64(&tmp, g), g);
+        u64 gg = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, g), g);
         rem = tz_rat_divmod128(rem, gg, 0);
         g /= gg;
         u128 den128 = (u128)ua * ub;
@@ -3554,7 +3578,7 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     if (op == 1) neg_b ^= 1;
     if (!ma) { *out_n = neg_b ? -mb : mb; *out_d = can_db; return 0; }
     if (!mb) { *out_n = neg_a ? -ma : ma; *out_d = can_da; return 0; }
-    u64 g = tz_rat_gcd64(can_da, can_db);
+    u64 g = tz_rat64_op_gcd(can_da, can_db);
     u64 ua = can_da / g, ub = can_db / g;
     u128 t1 = (u128)ma * ub;
     u128 t2 = (u128)mb * ua;
@@ -3574,7 +3598,7 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     if (g > 1) {
         u128 tmp = mag_n;
         u64 r = tz_bid_div128_u64(&tmp, g);
-        u64 g2 = tz_rat_gcd64(r, g);
+        u64 g2 = tz_rat64_op_gcd(r, g);
         if (g2 > 1) {
             (void)tz_bid_div128_u64(&mag_n, g2);
             can_db /= g2;
