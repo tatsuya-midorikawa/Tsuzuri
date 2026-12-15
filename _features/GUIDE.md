@@ -118,11 +118,11 @@ XL と大きい L のチケットは Phase に分かれています。**人間�
 
 - 新しいランタイム `.ll` を足すチケットは、`.gitignore` に例外行を足し、`sh scripts/check-runtime-includes.sh` で
   「runtime includes are tracked: N files」の N が増えたことを確かめる（`include_str!` した全ファイルの存在・追跡・非無視を検査する）。
-- `numeric.ll` と `math.ll` は生成物で、**手で直さない**。`numeric.c` を変えたら両方をこの順で作り直す（metadata の番号の範囲が
-  連動するため）:
-  `TSUZURI_CLANG=/usr/bin/clang python3 src/runtime/generate.py` の後に
-  `TSUZURI_CLANG=/usr/bin/clang TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@21/bin/llvm-link python3 src/runtime/generate_math.py`。
-  Apple Clang 21 と llvm-link 21 の組だけを使う（LLVM 22／23 は lifetime の署名と浮動小数点の定数表記が変わり、生成 IR が大きく変わる）。
+- `numeric.ll` と `math.ll` は生成物で、**手で直さない**。`numeric.c` を変えたら、各スクリプトの `CLANG_VERSION`（現在は Clang 22.1.8 と `llvm-link` 22.1.8）を指定して両方をこの順で作り直す（metadata の番号の範囲と ident が連動するため）:
+  `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang python3 -I src/runtime/generate.py` の後に
+  `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@22/bin/llvm-link python3 -I src/runtime/generate_math.py`。
+  確認は両スクリプトに `--check` を付けて実行する（ファイルを書き換えずにバイト単位の一致を検証する）。
+  両スクリプトはバージョン不一致と Apple Clang を拒否する（ビルド用に `TSUZURI_CLANG` を LLVM 21 にしている場合は生成コマンドの前で 22.1.8 を指定する。意図的な検証時のみ `--allow-clang-mismatch` を明示する）。
 - `Globals::FIRST_METADATA` は両ランタイムの metadata の範囲より上に保つ（重なると trap-info が math の metadata を消す）。
 
 ### 2.3 ベースラインの確認

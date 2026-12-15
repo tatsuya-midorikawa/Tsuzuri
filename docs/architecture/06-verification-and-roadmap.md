@@ -75,12 +75,12 @@ Node.js による E2E テストスイートは、本物の Clang／LLD ツール
 連結リストのテストでは `tests/lists.rs` と `tests/fixtures/lists` を用い、配列と同様の検証項目に加え、区切り記号と演算子の共存、型クラスの適用、配列との混在、可変参照による不変性の迂回防止、chunk の型と `List.cons` の容量の定数、一括で作るリストの確保が 1 回であることを検証します。`tests/fixtures/list_chunks` の E2E suite は、`List.cons` で伸ばしたリストの chunk の境界（要素 1 個の最初の chunk から 4,093 slot の上限まで。16 bytes の slot と、大きさのない要素も）とその前後の長さで、走査・添字・`List.tail`・比較・複製・変換・パターン・表示と hash・スタックのリテラルを native と WASM の `-O0`・`-O3` で検証し、native では 100 万要素の clone・比較・`List.tail` も行います。`tests/primitives.mjs` は、chunk の確保数（100,000 要素のリストの確保が 1 回）、複製および所有要素・クロージャ環境の解放、100,000 回の末尾再帰、ならびに WASM のヒープ再利用と、100 万要素のリストが既定の 16 MiB のヒープに収まることを検証します。
 メモリ領域のテストでは `tests/storage.rs` が `new` 構文のパース、束縛変数や一時値リテラルのエントリーブロック `alloca` 配置、`new` やメモリ移動・`&mut` に伴うヒープ確保の位置、64 KiB 上限の境界判定、および末尾ループのエントリー配置を LLVM IR レベルで検査します。`tests/fixtures/storage` は `tests/primitives.mjs` からネイティブおよび WASM の `-O0`／`-O3` で実行され、ネイティブでは各呼び出しにおけるヒープ確保回数（スタックに束縛されたリテラルは 0 回、`new` やスコープ外への移動・Copy による複製は各 1 回以上）とメモリリーク 0 を厳密に照合します。
 
-数値ランタイムを変更する際は、`src/runtime/numeric.c` を編集した後に `python3 src/runtime/generate.py` を実行して `numeric.ll` を再生成します。
-続けて `python3 src/runtime/generate_math.py` を実行して `math.ll` も再生成し、メタデータおよび attribute ID が `numeric.ll` の最大値より後方へ割り振られるようにします。
+数値ランタイムを変更する際は、`src/runtime/numeric.c` を編集した後に、Clang 22.1.8 を `TSUZURI_CLANG` に指定して `python3 -I src/runtime/generate.py` を実行し、`numeric.ll` を再生成します。
+続けて、同じ Clang 22.1.8 と LLVM 22.1.8 の `llvm-link` を `TSUZURI_CLANG`・`TSUZURI_LLVM_LINK` に指定して `python3 -I src/runtime/generate_math.py` を実行し、`math.ll` も再生成して、メタデータおよび attribute ID が `numeric.ll` の最大値より後方へ割り振られるようにします。
 `Math` モジュールを使用する場合にのみ `numeric.ll` の後に `math.ll` が結合されます。`numeric.ll`・`math.ll`・生成コードが重複して宣言する LLVM intrinsic は、`math.ll` の有無によらず、`emit_program` の最後にシンボル名ごとに最初の宣言だけが残ります（`math.ll` の結合直後の `declare` の整理は従来のまま残しています）。
 トラップおよびループ用の生成メタデータ ID は、両ランタイムの最大 ID より後方の範囲に予約されます。
 math 生成スクリプトは、必要な musl 1.2.5 のソースコードを個別にコンパイルしたうえで `llvm-link` を用いて結合します。
-検証済みのビルド環境は Apple Clang 21 および llvm-link 21 であり、環境変数 `TSUZURI_CLANG` および `TSUZURI_LLVM_LINK` によってツールパスを指定可能です。
+固定された再生成環境は Clang 22.1.8 および `llvm-link` 22.1.8（各スクリプトの `CLANG_VERSION`）であり、環境変数 `TSUZURI_CLANG` および `TSUZURI_LLVM_LINK` によってツールパスを指定します。両スクリプトは実行前にツールバージョンを検査し（Apple Clang はバージョン番号が LLVM と対応しないため拒否）、`generate_math.py` は `numeric.ll` の正規化済み ident の一致も検査して、不一致時はファイルを書き換えずに終了します（意図的な検証時のみ `--allow-clang-mismatch` で警告付き続行が可能です）。確認には両スクリプトの `--check` を使用します。
 保存処理に先立って同一の Clang で IR のコンパイル検証を行い、未解決の外部関数参照、FMA 命令の暗黙生成、fast-math フラグ、および意図しない拡張精度の混入を厳格に拒否します。
 通常の Cargo ビルドにおいて Clang や llvm-link への依存関係を追加することはありません。アップストリームのライセンス条項およびソース取得元のハッシュ情報は `runtime/musl` に同梱されています。
 
@@ -108,8 +108,8 @@ f16 を LLVM の `half` で計算する経路（D10）は、`F16Path`（`Soft`�
 生成スクリプトは、ホスト環境のターゲットトリプル、データレイアウト、CPU 属性、および新しい IR 専用の属性を除き、little-endian ネイティブと wasm32 の双方で同一の整数アルゴリズムを使用します。
 自動生成された IR ファイルを直接手動編集することは禁止されており、必ず C 言語ソースの変更とともにスクリプト経由で更新してください。
 `numeric.ll` を含む `include_str!` の対象となるランタイム IR ファイル群はすべて Git のバージョン管理下に置かれます（`*.ll` の全体的な除外設定に対して `.gitignore` 内の例外指定で対応しています）。新しいランタイム `.ll` を埋め込む際は例外行を追加し、`sh scripts/check-runtime-includes.sh` を実行して追跡漏れがないことを確認してください。
-再生成の整合性は、`python3 src/runtime/generate.py` の実行後に `git diff --exit-code -- src/runtime/numeric.ll` が差分なしで終了することによって検証されます。同梱の `numeric.ll` は Apple Clang 21 で生成されており、同一バージョンであればバイト単位で完全に一致します。
-なお、LLVM 23 系の Clang はサイズ引数を持たない `llvm.lifetime.*` など LLVM 17 が解釈できない新しい形式の IR を出力するため、再生成には LLVM 17〜21 系の Clang を `TSUZURI_CLANG` で明示指定し、非互換な差分を手動で取り込まないように注意してください。
+再生成の整合性は、Clang 22.1.8 と `llvm-link` 22.1.8 を指定した `python3 -I src/runtime/generate.py --check` および `python3 -I src/runtime/generate_math.py --check`（または再生成後の `git diff --exit-code -- src/runtime/numeric.ll src/runtime/numeric_tables.h src/runtime/math.ll`）で検証します。同梱の `numeric.ll` と `math.ll` は Clang 22.1.8（`math.ll` は `llvm-link` 22.1.8 を併用）で生成し、ident を `"clang version 22.1.8"` へ正規化しているため、同じバージョンであれば配布元の違いによらずバイト単位で一致します。
+なお、LLVM 23 系など別のバージョンの Clang は未正規化の IR 属性や異なるメタデータ ID を出力するため、両スクリプトは `CLANG_VERSION` と一致しない Clang・`llvm-link` および Apple Clang を拒否します。プログラムのビルド用に `TSUZURI_CLANG` や `TSUZURI_LLVM_LINK` を LLVM 21 へ設定している環境では、生成コマンドの実行時だけ 22.1.8 のツールパスを明示指定し、非互換な差分を手動で取り込まないように注意してください。
 
 tzroutine と並列処理は、`tests/tzroutine.rs`（構文、本体と捕捉の規則、spawn と境界の IR）、`tests/parallel.rs`（`Parallel.*` の検査と lowering）・`tests/parallel_scheduler.rs`（スケジューラーの上の `Parallel.*` と `Routine.scope` の検査と IR）、`tests/removed_features.rs`（TZ12 で削除した `task { }`・`Task<T>`・`Task.*` の `E1040`、利用者の `Task` が勝つこと、`tsuzuri fix` の `Routine.scope`）が検証します。
 `tests/features.mjs` の `parallel_scheduler`・`concurrency`・`data_channel` スイートは native と WASM の `-O0`／`-O3` で結果・トラップ・残存確保数を確かめ、`tests/tzroutine_runtime.c`（`tests/tzroutine_runtime.mjs` が P 1・2・4、TSan／ASan で実行）は `tsuzuri_tz_parallel`・`tsuzuri_tz_scope_run`・`DataChannel` を含むランタイムを C から直接検証します。

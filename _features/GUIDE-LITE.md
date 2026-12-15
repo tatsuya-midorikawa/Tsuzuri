@@ -91,7 +91,7 @@ fn rejects(source: &str, code: &str) {
 - std や組み込みに関数・モジュールを足すときは、操作する値（対象）を最後の引数にする（D-59）。新しい `std/` のファイルは `tests/std_argument_order.rs` の `MODULES` に分類する（足さないと赤になる）。資源のハンドルを先に取る例外は、理由を同じ表に書く。
 - 新しい CLI オプションは `src/main.rs` の引数解析と、`rejects_ambiguous_or_unused_arguments` のテスト、`driver.rs` の `BuildOptions::validate`（使えない組み合わせは黙って無視せず `E2000`）、README の CLI 表（および別リポジトリ Tsuzuri-Reference のオプションページ）を更新する（G35 の `check-cli-docs` が `--help` の旗を検査する）。
 - std に公開関数・モジュールを足すときは、G34 の Phase 3 が済んでいる木（`ls tests/std_examples.rs`）なら、足した公開関数の `///` に G34 の形式の例を付け、新しいモジュールをそのファイルの床の表（FLOORS）に足す。G35 の Phase 2 が済んでいる木（`ls tests/std_tags.rs`）で、完全にタグ付けしたモジュールの一覧（TAGGED）にあるモジュール（`Array`・`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`List`・`String`）へ公開関数を足すときは、`@complexity` も付ける（新しい関数には `@since` も）。足さないと、それぞれのテストが赤になる。
-- 新しい `.ll` を足したら `.gitignore` の `!src/runtime/<name>.ll` と `scripts/check-runtime-includes.sh`。`numeric.ll`・`math.ll` は生成物で手で直さない。
+- 新しい `.ll` を足したら `.gitignore` の `!src/runtime/<name>.ll` と `scripts/check-runtime-includes.sh`。`numeric.ll`・`math.ll` は生成物で手で直さない（`src/runtime/generate.py`・`src/runtime/generate_math.py` の固定版（22.1.8）の Clang／`llvm-link` でこの順に再生成し、`--check` で一致を確認する）。
 
 ## 8. 文書の更新（GUIDE §8）
 
