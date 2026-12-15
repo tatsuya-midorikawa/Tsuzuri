@@ -7,7 +7,7 @@
 | 優先度 | P0（Wave 1 以降の施策の効果は、このチケットで是正するハーネスと条件で測る） |
 | 規模 | M（Phase 1 はアルゴリズムベンチのハーネス、Phase 2 は `run-build.mjs` の系列。どちらもコンパイラは変えない） |
 | 依存 | [PX01](PX01-metrics.md), [PX03](PX03-build-benchmarks.md), ([GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)) |
-| 後続 | [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](../PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 後続 | [PB46](../PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PB47](../PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](../PB49-dominant-codegen-unit-deterministic-split.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md), [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 関連 | [PB01](PB01-prebuilt-runtime.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB51](../PB51-whole-build-cache-evict-scans-metadata-on-every-store.md)（空に近いキャッシュでは見えない `evict` の走査）, [GA17](../../_features/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../../_features/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（基準のキャッシュを写すときの注意） |
 | 親 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
 | 状態 | done |

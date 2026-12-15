@@ -6,11 +6,11 @@
 | 分類 | 計測基盤（記録の是正） |
 | 優先度 | P1（公開値の出所と比較の条件を、読者が確かめられるようにする。計測の基準そのものは PX05 で直す） |
 | 規模 | S（文書と公開表の是正と、`regex` の 3 回の試行。コンパイラ・ベンチマークのソース・ハーネスの動作は変えない。ハーネスは `benchmarks/run-apps.mjs` の注記の文字列だけを直す） |
-| 依存 | [PX01](_completed/PX01-metrics.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md) |
-| 後続 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 関連 | [PX03](_completed/PX03-build-benchmarks.md), [GA14](../_features/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)（PX05 の前に入る。ビルド時間の名前と注記）, [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同梱構成のサイズ。`docs/benchmarks.md` の hello の行に構成を書く）, [GA21](../_features/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同梱ツールチェーンの ThinLTO の書き方）, [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)（計測機の違う値を比べた例）, [PR53](PR53-closed-world-dyn-devirtualization.md)・[PR54](PR54-map-set-single-level-chunk-lookup.md)（このチケットが直す古い値と記述を見つけた） |
-| 親 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md) |
-| 状態 | todo |
+| 依存 | [PX01](PX01-metrics.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md) |
+| 後続 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 関連 | [PX03](PX03-build-benchmarks.md), [GA14](../../_features/_completed/GA14-benchmark-docs-label-no-cache-builds-as-first-builds.md)（PX05 の前に入る。ビルド時間の名前と注記）, [GA16](../../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同梱構成のサイズ。`docs/benchmarks.md` の hello の行に構成を書く）, [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（同梱ツールチェーンの ThinLTO の書き方）, [PR47](PR47-r64-alternating-harmonic-same-machine-ab-and-bisect.md)（計測機の違う値を比べた例）, [PR53](../PR53-closed-world-dyn-devirtualization.md)・[PR54](../PR54-map-set-single-level-chunk-lookup.md)（このチケットが直す古い値と記述を見つけた） |
+| 親 | [PW00](../PW00-wave0-measurement-correction-and-rebaseline.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで記録の規約と VSIX の構成の表を改め、PR53・PR54 から古い公開値の是正を移した。HEAD `c4c1db8e`） |
 | 承認 | 不要（計測の記録と文書の是正。言語仕様・内部表現・既定の出力を変えず、生データも書き換えない） |
 | 改善する劣位 | 公開している記録を main から再現できない。`benchmarks/results.md` §2 のコンパイラのコミット `59c13af5` と、`docs/benchmarks.md` の基準ラン `8118df0d6f11` は、どちらも main の祖先ではない。ベンチマークの構成（開発ビルド・system clang・Apple ld）が VSIX の構成と 3 点で違うことも書かれていない。`regex_dfa` の C の公開値 3.871 ms は起票時の再計測（2.43〜2.73 ms）と大きく違い、C・C++ だけが DFA の表をマスクも検査もなしで引くことも示されていない。`_perfs/README.md` の「最新実測サマリー」（2026-12-11）は、PR38・PR45・PM15・PM17 より前の値と課題を載せている。`docs/benchmarks.md` の `map_count` の行は `Map`・`Set` を「永続関数型チャンク B-Tree」と誤って書き、`benchmarks/run-apps.mjs` の結果の注記は全言語が同じ「sorted-vector Map/Set」を使うと書く |
@@ -317,20 +317,20 @@
 
 ## 受け入れ条件
 
-- [ ] `docs/benchmarks.md` に記録の規約（設計 1 の 1〜8）がある。
-- [ ] `benchmarks/results.md` §2 と、このチケットと PX05 で測り直した節が、規約 2 のとおりにコンパイラ（main の祖先であるコミット。`git merge-base --is-ancestor` が成功）・版・ハーネスのチケットと PR・生データの保存先を書いている。測り直していない節には、`59c13af5` の出所（main の祖先でないこと）と、規約 4 より前の順位・倍率であることが書いてある。
-- [ ] `docs/benchmarks.md` の「測定環境」と生成ブロックの前に、`8118df0d6f11` の出所（#293 のブランチのコミット、main では `c57d7f8a`）が書いてあり、負荷条件が `slot.mjs` を排他と書いていない。生データの `commit` は変わっていない。
-- [ ] `docs/benchmarks.md` が、ベンチマークの構成と VSIX の構成の 3 点の違いを、根拠の file:line とともに示している。`benchmarks/results.md` §2 に、構成の行とその節へのリンクがある。同梱構成のサイズの値は、どちらの文書にも写していない（D7）。
-- [ ] `regex` の 3 種目が全 9 言語で 3 回の独立した試行で測り直され、試行ごとの中央値の中央値と最小〜最大が公開されている。3 種目の幾何平均と「対 Tsuzuri 倍率」の列も、試行ごとの値の中央値と幅で示している。順位と倍率の文と列は、幅が重ならない場合だけ残っている（重なる場合は「同等」）。
-- [ ] DFA の表の引き方の違い（C・C++ はマスクも境界検査もなし、ほかの 7 実装はマスク）が、`benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md` に注記されている。
-- [ ] アルゴリズムベンチの JavaScript の Node.js の版が、`benchmarks/results.md` §2・`:150`、`benchmarks/results.html:729`、`benchmarks/algorithm/README.md` で食い違っていない。
-- [ ] `_perfs/README.md` の「最新実測サマリー」の見出しに版・日付・main のコミットがあり、残した数値に出所がある。永続 `Map` の更新コストを課題とする記述がない。
-- [ ] `docs/benchmarks.md` の「スタックとフレームの大きさ」の 4. の `examples/hello` の値（サイズとピーク RSS）が、測り直した開発構成の値で、構成が書いてある。
-- [ ] 初版のプロファイルの値、hello の C の約 40 ms、計測機を書かない 20.204 ms との比較を、公開文書とこの起票で作ったチケットが結果として引いていない（実装手順 8 の検索）。
-- [ ] `docs/benchmarks.md` の `map_count` の行が `Map`・`Set` を正しく書き、`map_count` と動的ディスパッチの値に出所が書いてある。`benchmarks/run-apps.mjs` の `note` が、Tsuzuri とほかの言語の `Map`・`Set` を書き分けている。
-- [ ] `.github/instructions/benchmarks.instructions.md` が `ALGO_SUITES` と呼び、記録の規約を指している。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通り、`benchmarks/results.html` がブラウザーで表示できる。
-- [ ] 3 試行の生データ（`target/perf/PX06-regex-t1`〜`t3`）と試行間の `report` の表、前後の `uptime`、コンパイラの SHA-256 を完了報告に添えている。
+- [x] `docs/benchmarks.md` に記録の規約（設計 1 の 1〜8）がある。
+- [x] `benchmarks/results.md` §2 と、このチケットと PX05 で測り直した節が、規約 2 のとおりにコンパイラ（main の祖先であるコミット。`git merge-base --is-ancestor` が成功）・版・ハーネスのチケットと PR・生データの保存先を書いている。測り直していない節には、`59c13af5` の出所（main の祖先でないこと）と、規約 4 より前の順位・倍率であることが書いてある。
+- [x] `docs/benchmarks.md` の「測定環境」と生成ブロックの前に、`8118df0d6f11` の出所（#293 のブランチのコミット、main では `c57d7f8a`）が書いてあり、負荷条件が `slot.mjs` を排他と書いていない。生データの `commit` は変わっていない。
+- [x] `docs/benchmarks.md` が、ベンチマークの構成と VSIX の構成の 3 点の違いを、根拠の file:line とともに示している。`benchmarks/results.md` §2 に、構成の行とその節へのリンクがある。同梱構成のサイズの値は、どちらの文書にも写していない（D7）。
+- [x] `regex` の 3 種目が全 9 言語で 3 回の独立した試行で測り直され、試行ごとの中央値の中央値と最小〜最大が公開されている。3 種目の幾何平均と「対 Tsuzuri 倍率」の列も、試行ごとの値の中央値と幅で示している。順位と倍率の文と列は、幅が重ならない場合だけ残っている（重なる場合は「同等」）。
+- [x] DFA の表の引き方の違い（C・C++ はマスクも境界検査もなし、ほかの 7 実装はマスク）が、`benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md` に注記されている。
+- [x] アルゴリズムベンチの JavaScript の Node.js の版が、`benchmarks/results.md` §2・`:150`、`benchmarks/results.html:729`、`benchmarks/algorithm/README.md` で食い違っていない。
+- [x] `_perfs/README.md` の「最新実測サマリー」の見出しに版・日付・main のコミットがあり、残した数値に出所がある。永続 `Map` の更新コストを課題とする記述がない。
+- [x] `docs/benchmarks.md` の「スタックとフレームの大きさ」の 4. の `examples/hello` の値（サイズとピーク RSS）が、測り直した開発構成の値で、構成が書いてある。
+- [x] 初版のプロファイルの値、hello の C の約 40 ms、計測機を書かない 20.204 ms との比較を、公開文書とこの起票で作ったチケットが結果として引いていない（実装手順 8 の検索）。
+- [x] `docs/benchmarks.md` の `map_count` の行が `Map`・`Set` を正しく書き、`map_count` と動的ディスパッチの値に出所が書いてある。`benchmarks/run-apps.mjs` の `note` が、Tsuzuri とほかの言語の `Map`・`Set` を書き分けている。
+- [x] `.github/instructions/benchmarks.instructions.md` が `ALGO_SUITES` と呼び、記録の規約を指している。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通り、`benchmarks/results.html` がブラウザーで表示できる。
+- [x] 3 試行の生データ（`target/perf/PX06-regex-t1`〜`t3`）と試行間の `report` の表、前後の `uptime`、コンパイラの SHA-256 を完了報告に添えている。
 
 ## 落とし穴
 
@@ -373,3 +373,57 @@
 - **D8（既定案。承認不要の判断の記録）**: 承認は不要とする。計測の記録と文書の是正だけで、言語仕様・内部表現・既定の出力を変えず、生データも書き換えないため（`_perfs/README.md` の運用ルール）。
 - **D9（既定案。2026-12-15、委任で決定）**: PR53・PR54 の起票で見つけた古い値と誤った記述（`docs/benchmarks.md` の `map_count` の行と動的ディスパッチの値、`benchmarks/run-apps.mjs` の注記）は、Wave 3 の締めくくりではなく、このチケット（Wave 0）で直す。値は書き換えずに出所を書き、誤った記述だけを直す。理由: 記録の是正はこのチケットの範囲で、Wave 3 を待つと誤った記述が 3 つの Wave の間残る。同じ表のほかの行は同じ時点の値なので、1 行だけを新しい値にすると、表の中で計測の時点が混ざる（PX05 の D5 と同じ理由）。代わりの案: `benchmarks/results.md` §4・§8.2 の値を写し、出所を書く。
 - **D10（既定案。2026-12-15、委任で決定）**: 記録の規約 2 は、ブランチのコミットの代わりに、squash・rebase で変わらないソースの識別と PR の番号を使う。理由: Wave 1〜3 の親は、統合したブランチで子チケットの変更をすべて含むコンパイラで after を測るので、起票時の規約（ブランチのコミットは使わず、マージの後に main で測り直すか、含まない子チケットを書く）には従えない。ソースの識別は、`8118df0d6f11` と `c57d7f8a` のように squash・rebase の後も同じである。
+
+## 実装と検証（2026-12-15）
+
+### 計測環境・コンパイラ・前提検証
+
+- **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`
+- **コンパイラ**: `origin/main` コミット `7530e6af0fd64de56d3b79d29c14eb0a0544c28d`（`7530e6af`）、版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c354f89be4f95123d2d59fcd42e8be6d872dd00b74f450f08306de6fc`（`target/perf/PX05-compiler/tsuzuri`）
+- **`tsuzuri toolchain info`**: `distribution: none`、`TSUZURI_CLANG: path /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_DSYMUTIL: path /usr/bin/dsymutil (Apple LLVM version 21.0.0)`、`node: path /opt/homebrew/Cellar/node@20/20.19.6/bin/node (v20.19.6)`
+- **Git 祖先検証**:
+  - `git merge-base --is-ancestor 7530e6af origin/main` → 0（祖先）
+  - `git merge-base --is-ancestor c57d7f8a origin/main` → 0（祖先）
+  - `git merge-base --is-ancestor 59c13af5 origin/main` → 1（非祖先）
+  - `git merge-base --is-ancestor 8118df0d6f11 origin/main` → 1（非祖先）
+  - `git diff --stat 8118df0d6f11 c57d7f8a -- src crates std guide Cargo.toml Cargo.lock` → 空（コンパイラソース完全一致）
+- **GA16 状態**: `todo`（未完了）。D7 に従い、`docs/benchmarks.md` には「Apple の `ld` でリンクする開発構成」と明記し、同梱構成のサイズ値は写さない。
+- **VSIX 構成表の `file:line` 検証**: `train/all` 上で `scripts/toolchain/runtime.mjs:65-107`・`src/runtime_cache.rs:302-325`・`src/driver.rs:2265-2269`・`:4391-4401`・`:5517-5535`・`src/llvm.rs:4530-4550`（GA25 後の実測行）・`src/main.rs:2022-2025` を全件照合済み。
+- **`uptime` ログ**:
+  - `PX06-regex-t1`: `34.51 49.08 53.32` → `37.66 50.59 53.19`
+  - `PX06-regex-t2`: `37.66 50.59 53.19` → `42.75 37.31 44.98`
+  - `PX06-regex-t3`: `42.75 37.31 44.98` → `28.59 28.14 38.33`
+  - `PX06-size` / `PX06-process` 完了後: `21.56 35.71 40.40`
+  （競合ビルドなし。macOS デスクトップ常駐サービスにより負荷平均が高い状態だが、3 試行の中央値と幅で安定性を確認）
+
+### `regex` 独立 3 試行の集計（`target/perf/PX06-regex-t1`〜`t3`）
+
+| 言語 | `regex_prefilter` (ms, 幅) | `regex_dfa` (ms, 幅) | `regex_captures` (ms, 幅) | 3 種目幾何平均 (ms, 幅) | 対 Tsuzuri 倍率 (幅) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tsuzuri | **0.381** (0.377〜0.417) | 3.132 (3.091〜3.192) | 0.569 (0.560〜0.581) | 0.891 (0.867〜0.906) | 1.00x (1.00〜1.00x) |
+| C++20 | 0.459 (0.438〜0.485) | 2.374 (2.344〜2.448) | 0.501 (0.496〜0.507) | 0.821 (0.798〜0.841) | 0.94x (0.88〜0.95x) |
+| C (C11) | 0.554 (0.443〜0.557) | 2.486 (2.431〜2.501) | 0.515 (0.495〜0.516) | 0.882 (0.822〜0.894) | 1.00x (0.91〜1.02x、同等) |
+| Zig 0.16 | 0.770 (0.769〜0.903) | 2.834 (2.771〜2.865) | 0.526 (0.504〜0.526) | 1.050 (1.047〜1.080) | 1.18x (1.16〜1.25x) |
+| Go 1.27 | 0.775 (0.724〜0.856) | 3.520 (3.425〜3.562) | 0.534 (0.521〜0.537) | 1.140 (1.099〜1.161) | 1.28x (1.21〜1.34x) |
+| Rust | 0.799 (0.732〜0.875) | 3.025 (2.986〜3.084) | 0.783 (0.768〜0.798) | 1.229 (1.204〜1.284) | 1.42x (1.33〜1.44x) |
+| C# (.NET 10) | 1.351 (1.347〜1.384) | 3.809 (3.806〜3.850) | 0.549 (0.548〜0.569) | 1.424 (1.419〜1.429) | 1.60x (1.57〜1.64x) |
+| JavaScript | 2.334 (2.284〜2.971) | 4.695 (4.654〜5.747) | 0.973 (0.947〜1.016) | 2.201 (2.159〜2.588) | 2.54x (2.42〜2.86x) |
+| Python 3.14 | 18.364 (17.591〜24.391) | 104.118 (98.673〜107.443) | 20.641 (20.344〜22.808) | 35.199 (32.808〜37.819) | 40.58x (36.83〜41.75x) |
+
+- 試行間レポート (`metrics.mjs report`):
+  - `t2` vs `t1`: 27 種目中 25 種目が `差なし`、`regex-prefilter` で C (`0.554 → 0.443`, `0.800x`)・Rust (`0.875 → 0.732`, `0.836x`) が試行間揺らぎを示したが、全言語とも Tsuzuri (`0.377〜0.417`) とは非重複。
+  - `t3` vs `t1`: 27 種目中 25 種目が `差なし`、`regex-prefilter` で Zig (`0.769 → 0.903`, `1.174x`)・Python (`17.591 → 18.364`, `1.044x`) が揺らぎ。全 3 試行で PX05 の `checkStdCacheBuild` を通過。
+
+### `examples/hello` サイズ・RSS（`target/perf/PX06-size`・`PX06-process`、Apple `ld` 開発構成）
+
+- Native: `-O0` `70,360 B` (`__text` `17,476 B`), `-O3` `34,776 B` (`__text` `9,552 B`, `rodata` `400 B`, `--strip` `33,944 B`), `-Os` `34,680 B`, `-Oz` `34,904 B` (`--strip` `33,896 B`, `__text` `5,448 B`), `--emit object` `-O3` `10,592 B` / `-Oz` `9,064 B`。
+- WebAssembly (`wasm32`): `-O0` `16,104 B`, `-O3` `8,146 B`, `-Os` `7,223 B`, `-Oz` `6,651 B` (`CODE` `6,139 B`, `DATA` `250 B`)。
+- 実行時ピーク RSS (`PX06-process`): `-O3` `1,835,008 B` (`1.75 MiB`, min `1,835,008`..max `1,851,392`), `-O0` `1,851,392 B`。
+
+### 検証結果
+
+- 手順 8 の検索 (`rg -n '700\.5|846\.6|264\.6|306\.0 ms|約 ?40 ms|20\.204' docs benchmarks _perfs _features`): 公開文書・Wave 0〜3 チケットで旧値を結果として引用する箇所や計測機なしの `20.204 ms` 比較は 0 件。
+- 手順 9 の検索 (`rg -n '永続関数型|B-Tree|sorted-vector' docs/benchmarks.md benchmarks/run-apps.mjs`): 0 件。
+- 手順 7 の検索 (`sed -n '/^## 最新実測サマリー/,/^## 一覧/p' _perfs/README.md | rg -n '永続 .Map. の更新コスト|50,648|4,407'`): 0 件。
+- `node --check benchmarks/run-apps.mjs`・`tests/benchmark_apps.mjs`・`benchmarks/results.html` JS 構文/DOM 検証・`docs/benchmarks.md` 生成ブロック無変更確認済み。
+- `Tsuzuri-Reference` 検索（PX05・PX06 の全数値・キーワード）: `docs/compiler/options.md:43`（`--lto` 説明の数値なしテキスト）の 1 件のみで数値参照なし → **Tsuzuri-Reference の更新なし**。

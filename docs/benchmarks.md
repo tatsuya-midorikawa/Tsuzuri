@@ -6,7 +6,7 @@
 LLVM バックエンドの採用自体が自動的に高速性を保証するわけではなく、生成される LLVM IR の構造、不要なディープコピーやアロケーションの有無、境界検査およびプリエンプション検査の配置、SIMD 自動ベクトル化の成立条件、WebAssembly エンジンの特性、ならびにホスト ABI 境界の呼び出し粒度に強く依存します。
 
 対応プラットフォームは `darwin-arm64`、`linux-x64`、`linux-arm64`、`win32-x64`、`win32-arm64` の 5 ホストおよび WebAssembly ターゲット（`wasm32` / `wasm64`）です（[対応プラットフォーム](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/platforms.md)）。
-本ドキュメントの数値は `tsuzuri 2026.12.10` 時点において基準構成を一括リセットしたうえで再実測した記録です。共有 CI ランナーには恣意的な速度合否閾値を設定せず、等価性検証・境界条件テスト・決定論的出力検証のみを実行します。
+本ドキュメントの数値は `tsuzuri 2026.12.10` 時点において基準構成を一括リセットしたうえで再実測した記録です。手書きの数値はその行を記述した時点の計測値であり、最新の全体スナップショットは [../benchmarks/results.md](../benchmarks/results.md) のほうが新しい場合があります（各項目に出所を注記しています）。共有 CI ランナーには恣意的な速度合否閾値を設定せず、等価性検証・境界条件テスト・決定論的出力検証のみを実行します。
 
 ### 性能設計の原則と不変条件
 
@@ -29,6 +29,20 @@ LLVM バックエンドの採用自体が自動的に高速性を保証するわ
 | ピーク RSS | プロセス（および子プロセス最大）の最大常駐セットサイズ（`peak_rss`、bytes） | **小さいほど省メモリ** |
 
 表内の `-` は未測定（当該スイートに対象言語の実装が存在しない項目）を示し、処理時間ゼロを意味しません。`--quick` モードは境界条件およびチェックサム等価性のスモークテスト専用であり、性能データとしての公開はハーネス側で拒否されます。
+
+### ベンチマークの構成と VSIX の構成の違い
+
+公開ベンチマークの計測値は、開発構成（`tsuzuri toolchain info` で `distribution: none`、`/usr/bin/clang`（Apple Clang 21.0.0）、Apple の `ld`）のリリースバイナリで取得しています。VS Code 拡張（VSIX）が配布する同梱ツールチェーン構成とは、次の 3 点が異なります。
+
+| 項目 | ベンチマークの構成（公開値） | VSIX の構成 |
+| --- | --- | --- |
+| ランタイム（`numeric`・`math`・C ランタイム） | ソースからコンパイルし、`<cache>/runtime/` に保存する | `numeric`・`math` は `-O0`〜`-O3` の事前ビルド済みオブジェクトを使う。C ランタイムの事前ビルドは `cpu.c`・`io.c` だけで構成される単位（`TZ_REPORT_OSLOG`・`TZ_NO_BLOCKING_HOOKS` 変種を含む）と `report-darwin` に限定される。`os.c`・`net.c`・GPU・引数・`tzroutine` の部品を含むプログラム（アルゴリズム 3 種を含む）は VSIX でもソースからコンパイルしてキャッシュに置く。`-Os`・`-Oz` の事前ビルドはない（`scripts/toolchain/runtime.mjs:65-107`）。事前ビルドを用いるのは同梱 Clang と配布物ルートが存在し、`TSUZURI_ZIG`・`TSUZURI_LLVM_CLANG` が未設定で引数が一致する（`--cpu generic`）場合のみ（`src/runtime_cache.rs:302-325`） |
+| 自動 ThinLTO（`-O2`・`-O3`、剪定後 IR が 192 KiB 以上） | 有効（PB43） | 無効。同梱 Clang では `is_llvm_clang_tool` が偽を返すため（`src/driver.rs:2265-2269`）、自動では ThinLTO を選択しない。`--lto thin` を明示すれば ThinLTO で動作する（`auto_thinlto` は `--lto` 未明示時のみ有効、`src/driver.rs:5517-5535`） |
+| macOS のリンカー | Apple `ld`（chained fixups。`__data` が空なら `__DATA` のファイルページなし） | zig の Mach-O リンカー（`__la_symbol_ptr` と `__data` の `dyld_private` のため `__DATA` を 1 ページ（16 KiB）持つ。同梱構成のサイズ計測と改善は [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) で管理） |
+
+- 公開しているビルド時間と成果物サイズは VSIX 利用者が見る構成と別物です。自動 ThinLTO に関わる施策は主にシステム Clang 構成に効き、`__DATA` ページの削減は macOS 同梱構成では GA16 の解決まで届きません。
+- 同梱ツールチェーンで自動 ThinLTO を有効化する変更は現計画のチケット対象外です。変更する場合は PB43 が同梱ツールチェーンを除外した理由を確認のうえ、要承認の別チケットとして起票します。
+- 構成によらず、ランタイムオブジェクトを使わない経路では `numeric.ll` 全体をモジュールへ埋め込みます（`src/llvm.rs:4530-4550`）。該当経路は `--no-cache`、`-g`、`--trap-info`（`run` の既定、`src/main.rs:2022-2025`）、`--trap-mode return`、`Domain.run` を使うプログラム、`--wasm-feature threads`、スタック検査を入れる `wasm32` ビルド、および native 実行ファイルと `wasm32` `.wasm` 以外の出力です（`src/driver.rs:4391-4401`）。
 
 ## ベンチマーク サマリー
 
@@ -119,9 +133,11 @@ node benchmarks/report.mjs target/perf/managed-1/result.json
 
 ### 測定環境（基準ラン `8118df0d6f11`）
 
+> 出所注記: `8118df0d6f11` は #293 ブランチのコミットであり `origin/main` の祖先ではありません（`main` 上では squash 後の `c57d7f8a` に相当し、`src/`・`crates/`・`std/`・`guide/`・`Cargo.toml`・`Cargo.lock` の内容は同一です。生データの `commit` 値は書き換えません）。
+
 - **ハードウェア / OS**: Apple M1 Max（10 論理コア、`arm64`）、64 GiB RAM、macOS 27.2.1（Darwin 27.2.0）
 - **ツールチェーン**: `tsuzuri 2026.12.10`（SHA-256: `1f8078aeb188d231da3cecdb2cd7453e62cdd84ff8bd77282bae9a07df9f7a60`）、Apple Clang 21.0.0（`clang-2100.4.1.1`）、`rustc 1.98.1`、Go `go1.27.5`、.NET SDK `10.0.102`（ランタイム `.NET 10.0.2`）、Node.js `v24.21.0`、Zig `0.16.0`、wgpu-native `29.0.1.1`、MoltenVK `1.4.2`
-- **負荷条件**: 共有開発マシン上で `node scripts/slot.mjs` によるスロット排他制御下で計測（ロードアベレージ 7〜15）。すべての PX01 JSONL レコードは未コミット変更なし（`dirty: false`）で採取しています。
+- **負荷条件**: 共有開発マシン上で `node scripts/slot.mjs` で同時に走る重い処理の数を抑えた状態（排他ではない。ロードアベレージ 7〜15）で計測。すべての PX01 JSONL レコードは未コミット変更なし（`dirty: false`）で採取しています。
 
 <a id="境界検査の残り方f12"></a>
 <a id="展開ヒントの対象f16"></a>
@@ -186,7 +202,7 @@ npx --yes --package=node@24 TSUZURI_ZIG=target/toolchain/zig/zig \
 | `tokenize`（200,000） | 12.398 | 12.072 | **3.797** | 11.535 | 9.194 | 15.538 | 16.31 / 13.58 MiB | C / Rust と同等、Zig より高速（C++ は SSO、Go は 1-byte UTF-8 文字列） |
 | `format_join`（100,000） | 10.740 | 17.077 | **6.274** | 9.346 | 9.249 | 22.244 | 17.92 / 12.95 MiB | C の **1.59 倍**・Zig の **2.07 倍高速**、UTF-16 ながら Rust / Go に近似 |
 | `csv_aggregate`（100,000） | 20.750 | 32.759 | **9.689** | 19.878 | 15.819 | 33.986 | **9.52** / 13.50 MiB | C / Zig の約 **1.60 倍高速**、Rust / Go より低メモリ RSS |
-| `map_count`（200,000） | 12.743 | 5.070 | 4.906 | **3.619** | 11.460 | 7.914 | **1.75** / 4.13 MiB | Tsuzuri は永続関数型チャンク B-Tree（C12 `Map` / `Set`）、RSS は Go の約 1/2.4 |
+| `map_count`（200,000） | 12.743 | 5.070 | 4.906 | **3.619** | 11.460 | 7.914 | **1.75** / 4.13 MiB | Tsuzuri はチャンクに分けたソート済み配列（C12 の `Map`・`Set`）、ほかの言語は平坦なソート済み配列。RSS は Go の約 1/2.4 |
 | `record_sort`（200,000） | 10.768 | 3.896 | **3.611** | 5.539 | 6.053 | 8.615 | **10.91** / 14.00 MiB | `Array.sort_with` の 3 値比較クロージャ間接呼び出しコスト |
 | `tree_transform`（256） | 20.641 | 19.044 | 26.975 | 19.876 | **12.000** | 19.817 | **1.95** / 10.00 MiB | C / Rust / Zig と同等・C++ 比 1.31× 高速（Go は GC により解放走査を省略する一方 RSS **5.1 倍**） |
 | `binary_trees`（2,000） | 26.071 | 40.312 | 56.858 | 43.739 | **21.699** | 41.056 | **1.84** / 10.55 MiB | C / Rust / Zig / C++ 比 **1.55〜2.18 倍高速**、かつ Go 比 **1/5.7 の省メモリ RSS** |
@@ -194,7 +210,7 @@ npx --yes --package=node@24 TSUZURI_ZIG=target/toolchain/zig/zig \
 | `graph_bfs`（100,000） | 3.986 | 3.864 | **3.852** | 3.966 | 4.782 | 8.470 | **14.70** / 18.06 MiB | C / C++ / Rust と完全同等、Go の **1.20 倍**・Zig の **2.12 倍高速** |
 | `spectral_norm`（500） | 9.486 | **9.121** | 9.133 | 9.213 | 9.478 | 10.071 | **1.72** / 4.28 MiB | 厳密 IEEE 754 昇順加算で全言語ほぼ同速、RSS は Go の **約 1/2.5** |
 
-実アプリケーション 10 種目のうち 8 種目で C / C++ / Rust / Go と同等以上の性能を示し、10 種目の幾何平均ピーク RSS は **Tsuzuri 6.29 MiB 対 Go 11.06 MiB（約 1.76 倍省メモリ）** です。
+実アプリケーション 10 種目のうち 8 種目で C / C++ / Rust / Go と同等以上の性能を示し、10 種目の幾何平均ピーク RSS は **Tsuzuri 6.29 MiB 対 Go 11.06 MiB（約 1.76 倍省メモリ）** です。`map_count` の Tsuzuri の値は #293（`main`: `c57d7f8a`、PR38・PR45 より前）時点の計測値です。最新の値は [../benchmarks/results.md §4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-10-ワークロード--6-言語) を参照してください。
 
 <a id="pr08-言語間-lto-と-bitcode-出力"></a>
 <a id="pr07-プロファイル誘導最適化pgo"></a>
@@ -214,8 +230,8 @@ node benchmarks/run-lto.mjs target/release/tsuzuri --metrics target/perf/lto-run
 2. **保証付き末尾呼び出し・`fastcc`・スタックフレーム縮小（PM09・PR17・M16）**: スカラー値を返す末尾呼び出しは相互再帰を含めて `musttail` により定数スタック空間（深さ 10,000,000 でも `-O0` / `-O3` でスタック消費が増大しない）で実行されます。また内部関数の `fastcc` 呼び出し規約化と小規模集成体の SSA レジスタ受け渡し（PR17）により、スライスやタプルを受け渡す非インライン関数の `alloca` 数が約 57% 削減され、スタックリテラルの `llvm.lifetime.start/end` 付与と合わせて関数フレームサイズを最小化しています。なお、生成 IR のスタック配列書き込みは境界検査で保護されており、LLVM の `ssp` 属性を付与しても対象関数は 1 プログラムあたり 1〜4 個で実行時間差は誤差範囲内である一方、`--freestanding` オブジェクトに `__stack_chk_guard` 依存が生じるため、生成コードには `ssp` を付与せず C ランタイム側のみ既定のスタック保護を維持しています（M16）。
 3. **読み取り専用静的データ（D11、`benchmarks/run-statics.mjs`、4 MiB 走査）**: 静的データテーブルの直接参照は `bound` **11.123 ms**・`in_place` **11.230 ms** であり、C の `static const` 配列（**11.140 ms**）と完全に一致し、実行時ヒープ複製経路（56.782 ms）と比較して **5.10 倍高速**です。
 4. **バイナリ・WebAssembly 成果物サイズとスラブ省メモリ化（PM08・PM17・PM20、`benchmarks/size.mjs`）**:
-   - `examples/hello` ネイティブ実行ファイル: 基準ラン `-O3` **50,648 bytes**（`__text` **3,020 bytes**、`__const/__cstring` **264 bytes**）、`--strip -Oz` **50,360 bytes**、`--emit object -O3` **6,768 bytes**。さらに PM17（非並行単体実行ファイルにおける `-DTZ_NO_BLOCKING_HOOKS` とシングルスレッド `heap-small` の `.bss` 簡約による 16 KiB `__DATA,__data` / `__DATA,__thread_vars` ページ排除）により、`darwin-arm64` `-O3` は **34,792 bytes**（`--allocator system -O3` で **34,104 bytes**、`--strip -Oz` で **33,896 bytes**）へ縮小し、同じ数値を出力する C 実行ファイル（33,432 bytes、macOS 最小 Mach-O 16 KiB × 2 + 署名）と同等水準（Rust **434,168 bytes** の **約 1/12.5**、Go **2,429,698 bytes** の **約 1/70**）に到達しています。実行時ピーク RSS は **1.66 MiB**（1,736,704 bytes）です。
-   - `examples/hello` WebAssembly（`wasm32`）: `-O0` **9,220 bytes**、`-O3` **7,262 bytes**、`-Os` **4,716 bytes**、**`-Oz` 4,407 bytes**（`CODE` 3,891 bytes・`DATA` 250 bytes）。ランタイム不要の純粋エクスポートモジュール（`Mix.tz`）は `-O3` で **318 bytes** です。また PM20（16〜64 B 用 4 KiB ヘッダレススラブページ層＋遅延 2 段ページビットマップ）により、16 B オブジェクト 10 万個保持時の総線形メモリ（64 KiB スタック）は 50 ページ（3,276,800 bytes）から `wasm32` で **26 ページ（1,703,936 bytes、−48.0%）**、`wasm64` で **27 ページ（1,769,472 bytes、−46.0%）** へ半減しています。
+   - `examples/hello` ネイティブ実行ファイル（Apple の `ld` でリンクする開発構成、`origin/main` `7530e6af` / `tsuzuri 2026.12.14+stable.1`、SHA-256 `5c1df84c...`、2026-12-15 PX06 再計測、生データ `target/perf/PX06-size`・`target/perf/PX06-process`）: `-O3` **34,776 bytes**（`__text` **9,552 bytes**、`__const/__cstring` **400 bytes**、`--strip` **33,944 bytes**）、`-O0` **70,360 bytes**（`__text` 17,476 bytes）、`-Os` **34,680 bytes**、`-Oz` **34,904 bytes**、`--strip -Oz` **33,896 bytes**（`__text` 5,448 bytes）、`--emit object -O3` **10,592 bytes** / `-Oz` **9,064 bytes**。PM17 による `__DATA` ページ除去により、同じ数値を出力する C 実行ファイル（33,432 bytes、macOS 最小 Mach-O 16 KiB × 2 + 署名）と同等水準（Rust **434,168 bytes** の **約 1/12.5**、Go **2,429,698 bytes** の **約 1/70**）です（macOS 同梱ツールチェーン構成との差異は「[ベンチマークの構成と VSIX の構成の違い](#ベンチマークの構成と-vsix-の構成の違い)」および [GA16](../_features/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) を参照）。実行時ピーク RSS（`-O3`）は **1.75 MiB**（1,835,008 bytes）です。
+   - `examples/hello` WebAssembly（`wasm32`、同上開発構成・`target/perf/PX06-size`）: `-O0` **16,104 bytes**（`CODE` 15,439 bytes・`DATA` 276 bytes）、`-O3` **8,146 bytes**（`CODE` 7,663 bytes・`DATA` 250 bytes）、`-Os` **7,223 bytes**（`CODE` 6,726 bytes・`DATA` 250 bytes）、**`-Oz` 6,651 bytes**（`CODE` 6,139 bytes・`DATA` 250 bytes）。ランタイム不要の純粋エクスポートモジュール（`Mix.tz`）は `-O3` で **318 bytes** です。また PM20（16〜64 B 用 4 KiB ヘッダレススラブページ層＋遅延 2 段ページビットマップ）により、16 B オブジェクト 10 万個保持時の総線形メモリ（64 KiB スタック）は 50 ページ（3,276,800 bytes）から `wasm32` で **26 ページ（1,703,936 bytes、−48.0%）**、`wasm64` で **27 ページ（1,769,472 bytes、−46.0%）** へ半減しています。
 5. **言語間 ThinLTO と PGO（PR07・PR08・PB25、`benchmarks/run-lto.mjs`）**: `--emit bitcode` による C ホストとの ThinLTO リンクでは、Tsuzuri の小規模公開関数が C 側ループへインライン展開され、`lto/small_call` が `--emit object` 時の **997.8 ms** から **`--emit bitcode` 時 550.3 ms** へと短縮され、C 単体実装（**543.3 ms**）と完全に同速となります。また `--profile-generate` / `--profile-use`（PR07）およびリリース配布用コンパイラバイナリ自身の PGO ビルドスクリプト（`scripts/build-pgo.mjs`、PB25）をサポートしています。
 
 <a id="async-の中断と継続のコストb08"></a>
@@ -271,7 +287,7 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
   - `fix64<4>` 固定小数点（$N = 10^6$）: SIMD 総和 **0.085 ms**（`f64` 0.977 ms の **11.5 倍高速**かつ十進誤差ゼロ）、配列総和 **0.431 ms**。
   - `r64` 遅延約分有理数（$N = 10^6$）: 6 演算連鎖 **0.491 ms**（即時 Euclid 互除法 24.222 ms の **49.3 倍高速**、`f64` 0.916 ms よりも高速）。
   - `f16` ハードウェア経路（D10）: ARMv8.2-A FP16 命令とカノニカル quiet NaN 正規化により、ソフトウェア変換経路の約 330〜1,480 倍で動作します。
-- **動的ディスパッチ（A14、`run-dyn.mjs`、3,000 要素 × 2,000 周）**: 静的単相化 `generic` **2.352 ms**、閉じたタグ付き共用体 `union` **4.011 ms**、型クラス存在型 `dyn Shape` **16.207 ms**（間接 vtable 呼び出しとボックス参照のコスト差を明示的に定量化）。
+- **動的ディスパッチ（A14、`run-dyn.mjs`、3,000 要素 × 2,000 周）**: 静的単相化 `generic` **2.352 ms**、閉じたタグ付き共用体 `union` **4.011 ms**、型クラス存在型 `dyn Shape` **16.207 ms**（間接 vtable 呼び出しとボックス参照のコスト差を明示的に定量化。#292 の計測値。最新の値は [../benchmarks/results.md §8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較) を参照）。
 - **多次元配列・`Tensor`・`Linalg`・外部 `Blas`（C11・NC12・NC13）**:
   - 純 Tsuzuri キャッシュタイル + 並列実行（`run-tensor.mjs`）: `512×512` 行列積が逐次 **20.71 ms → 並列 4.66 ms（4.44 倍）**、`Linalg.matmul` が逐次 **18.28 ms → 並列 4.62 ms（3.96 倍）**、`384×384` ブロック Cholesky 分解が **3.96 ms**、100 万要素 `Tensor.exp` が逐次 **3.03 ms → 並列 0.78 ms（3.87 倍）**。
   - 外部 `Blas` バックエンド（`run-blas.mjs`、macOS `Accelerate` フレームワーク）: `f64` 行列積 `n = 1,024` で中央値 **6.39 ms（336.1 GFLOP/s）**（C 直接呼び出し 5.72 ms / 375.6 GFLOP/s、純 Tsuzuri 逐次 `Linalg` 144.86 ms との最大誤差 $3.9 	imes 10^{-14}$）、連立一次方程式 `solve n = 512` で **1.52 ms**（最大誤差 $5.6 	imes 10^{-18}$）。
@@ -359,6 +375,22 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
 
 ## 性能指標の記録
 
+### 記録の規約
+
+性能の公開値・チケット完了報告・Wave の締めくくり記録（`target/perf/PW00-after` 等）は、次の 8 規約に従って記述します。
+
+1. **計測メタデータの必須添付**: 公開する値には、計測したコンパイラ（規約 2）、版（`tsuzuri --version`）、SHA-256、`tsuzuri toolchain info` の要約（`distribution` と `TSUZURI_CLANG`）、計測機（CPU・OS）、日付、前後の負荷（`uptime`）、生データの保存先（`target/perf/<run_id>`）、試行回数を添える。
+2. **squash・rebase 耐性のあるコンパイラ識別**: PR やトレインブランチのコミットは squash・rebase で `main` から消えるため、ブランチ SHA のみを書かない。
+   - `main` 上のコミットからビルドしたコンパイラで計測した値は、`git merge-base --is-ancestor <sha> origin/main` が成功する `main` のコミットを記載する。
+   - トレイン内で子チケットの変更を含むコンパイラで計測した値（Wave 親チケットの締めくくり等）は、squash・rebase 後も不変なソース識別（`git rev-parse HEAD:src HEAD:crates HEAD:std HEAD:guide HEAD:Cargo.toml HEAD:Cargo.lock` の 6 個のハッシュ。`guide/` は `src/guide.rs` でバイナリに埋め込まれる）と PR 番号を記載する。マージ後に同一識別を持つ `main` コミットが確定したら、次にその節を更新するチケットで追記する。
+   - ハーネスを変更したトレイン内で計測した値は、ハーネス変更チケット ID と PR 番号を併記する（例: PX05）。
+3. **PX01 `commit` フィールドの扱い**: PX01 記録の `commit` はハーネス実行時の作業ツリー `HEAD` であり、コンパイラ実体は `host.tsuzuri_sha256` で識別される。コンパイラの出所は規約 2 に従い別途記載する。
+4. **順位・倍率の 3 試行幅基準**: 言語間の順位や倍率（表の倍率列を含む）は、独立した 3 回の試行の幅（各試行の中央値の最小〜最大）が重ならない場合のみ記載し、重なる場合は「同等」と書く。本規約は PX06 以降に記述・更新する順位・倍率へ適用する（規約 4 以前の未再計測節における順位・倍率は、独立 3 試行の幅で検証していない）。
+5. **プロファイル値の再現性**: プロファイル値（`TSUZURI_TIME_PASSES`、`clang -ftime-trace`・`-ftime-report`）は入力ファイル（ユニットの `.ll` 等）とコマンドを併記し、手元で再現しない値は引用しない。
+6. **比較値の出典と条件一致**: 他言語の比較値は同一の計測器・標本数で実測した値のみを採用し、出典のない比較値は記載しない。
+7. **非同等ワークロードの注記**: 安全検査の有無やアルゴリズム・データ構造の差異など同じ仕事でない比較は、表の注記に明記する。
+8. **同一計測機・構成の原則**: 前後比較（版間比較を含む）は同一の計測機・OS・構成の値同士で行う。計測機が異なる値を並べる場合は計測機を明記し、その差を退行または改善と呼ばない（例: D16 完了時の `rational_mixed_accum` 20.204 ms は Windows x86-64、現行公開値 31.284 ms は Apple M1 Max の値であり直接比較できない）。
+
 PX01 形式は `schema: 1` の決定論的 JSON Lines フォーマットです。各レコードは生サンプル配列、中央値、最小値、最大値、`run_id`、`commit`、`dirty` フラグ、ホスト環境（CPU・コア数・OS・Clang・`rustc`・Node.js）、および計測対象 `tsuzuri` バイナリの SHA-256 を保持します。生データは `target/perf/<run_id>/<suite>.jsonl` に出力し、公開集計データは [metrics.json](benchmarks-data/metrics.json) から `node scripts/gen-docs.mjs` によって以下のブロックへ自動展開されます。
 
 ```sh
@@ -366,6 +398,8 @@ node benchmarks/metrics.mjs report target/perf/v2026-12-core target/perf/v2026-1
   target/perf/v2026-12-compiler target/perf/v2026-12-packages --publish
 node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/before
 ```
+
+> 出所注記: 下の生成ブロックが示す `commit 8118df0d6f11` は #293 ブランチのコミットであり `origin/main` の祖先ではありません（`main` 上では squash 後の `c57d7f8a` に相当し、`src/`・`crates/`・`std/`・`guide/`・`Cargo.toml`・`Cargo.lock` の内容は同一です。生データ `docs/benchmarks-data/metrics.json` の `commit` 値は書き換えません）。
 
 <!-- generated:perf-metrics -->
 **run `v2026-12-clean-core`** / 2026-12-11T13:21:57.414Z / commit `8118df0d6f11`
