@@ -1,14 +1,16 @@
 //! Kernels for non-CPU backends (F09 Phase 2).
 //!
-//! A program that builds a non-CPU `Gpu.Backend` value may run `Gpu.init` and `Gpu.map` on a
-//! device of that backend, so the compiler embeds the kernel of every call site. Two passes do it:
+//! A program that builds a non-CPU `Gpu.Backend` value may run device operations (`DEVICE_FORMS`:
+//! `init`, `map`, `map2`, `reduce`, `matmul`, and their `_relaxed` variants) on a device of that
+//! backend, so the compiler embeds the kernel of every call site. Two passes do it:
 //!
-//! 1. `retarget_calls`, before specialization: the user's references to `Gpu.request`, `Gpu.init`,
-//!    `Gpu.map`, `Gpu.init_relaxed`, and `Gpu.map_relaxed` name the std functions `request_on`,
-//!    `init_on`, and `map_on` instead. The `_on` functions take one more argument, the kernel
-//!    number, which a retargeted call fills with a marker that says whether the call was relaxed.
-//!    They are private to `std/Gpu.tz`, so user code cannot call them with a number of its own
-//!    (E1022); `Gpu.__run` also compares the lane kinds of the numbered kernel with its element types.
+//! 1. `retarget_calls`, before specialization: the user's references to the public `Gpu` functions
+//!    listed in `DEVICE_FORMS` (`request`, `init`, `map`, `map2`, `reduce`, `matmul`, and each
+//!    `_relaxed` variant) name the private `*_on` std functions instead. The kernel-carrying `_on`
+//!    functions take one more argument, the kernel number, which a retargeted call fills with a
+//!    marker that says whether the call was relaxed. They are private to `std/Gpu.tz`, so user
+//!    code cannot call them with a number of its own (E1022); `Gpu.__run*` also compares the lane
+//!    kinds of the numbered kernel with its element types.
 //! 2. `lower_kernels`, after specialization, when every callback is a known function: it builds the
 //!    kernels, stores them in `CheckedModule::gpu`, and replaces each marker with the number of
 //!    the call's kernel (-1 when a strict call has no kernel for a device, which traps there).
@@ -145,13 +147,83 @@ fn std_gpu_function(module: &CheckedModule, name: &str) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeviceOp {
+pub(crate) enum DeviceOp {
     Init,
     Map,
     Map2,
     Reduce,
     Matmul,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceForm {
+    /// Public `Gpu.<name>` function that user code writes.
+    pub(crate) public_name: &'static str,
+    /// Private `Gpu.<target>` function (`*_on`) that `retarget_calls` rewrites it to.
+    pub(crate) target: &'static str,
+    /// `Some((op, relaxed))` for kernel-carrying operations, `None` for `request` -> `request_on`.
+    pub(crate) op: Option<(DeviceOp, bool)>,
+}
+
+/// Single source of truth for device-aware `std/Gpu.tz` redirections (F09, NC13, PR49): shared by
+/// `retarget_calls`, `instances`, and `package_summary::StdSummary::solve_removed`.
+pub(crate) const DEVICE_FORMS: &[DeviceForm] = &[
+    DeviceForm {
+        public_name: "request",
+        target: "request_on",
+        op: None,
+    },
+    DeviceForm {
+        public_name: "init",
+        target: "init_on",
+        op: Some((DeviceOp::Init, false)),
+    },
+    DeviceForm {
+        public_name: "init_relaxed",
+        target: "init_on",
+        op: Some((DeviceOp::Init, true)),
+    },
+    DeviceForm {
+        public_name: "map",
+        target: "map_on",
+        op: Some((DeviceOp::Map, false)),
+    },
+    DeviceForm {
+        public_name: "map_relaxed",
+        target: "map_on",
+        op: Some((DeviceOp::Map, true)),
+    },
+    DeviceForm {
+        public_name: "map2",
+        target: "map2_on",
+        op: Some((DeviceOp::Map2, false)),
+    },
+    DeviceForm {
+        public_name: "map2_relaxed",
+        target: "map2_on",
+        op: Some((DeviceOp::Map2, true)),
+    },
+    DeviceForm {
+        public_name: "reduce",
+        target: "reduce_on",
+        op: Some((DeviceOp::Reduce, false)),
+    },
+    DeviceForm {
+        public_name: "reduce_relaxed",
+        target: "reduce_on",
+        op: Some((DeviceOp::Reduce, true)),
+    },
+    DeviceForm {
+        public_name: "matmul",
+        target: "matmul_on",
+        op: Some((DeviceOp::Matmul, false)),
+    },
+    DeviceForm {
+        public_name: "matmul_relaxed",
+        target: "matmul_on",
+        op: Some((DeviceOp::Matmul, true)),
+    },
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SiteKey {
@@ -169,64 +241,67 @@ pub(crate) fn retarget_calls(module: &mut CheckedModule) {
     // PB20: a body anywhere in the program decides how every device call is checked.
     crate::package_summary::note(crate::package_summary::Counter::DeviceBackends, 1);
     let find = |name| std_gpu_function(module, name);
-    let (Some(request), Some(request_on), Some(init_on), Some(map_on)) = (
-        find("request"),
-        find("request_on"),
-        find("init_on"),
-        find("map_on"),
-    ) else {
-        return;
-    };
-    let map2_on = find("map2_on");
-    let reduce_on = find("reduce_on");
-    let matmul_on = find("matmul_on");
+    let request = find("request");
+    let request_on = find("request_on");
+    debug_assert!(
+        request.is_none() || request_on.is_some(),
+        "Gpu.request is present but its device target Gpu.request_on is missing"
+    );
+    let request_retarget = request.zip(request_on);
     // (callee, retargeted callee, number of arguments before the kernel number, relaxed)
     let mut calls = BTreeMap::new();
-    for (name, target, relaxed) in [
-        ("init", Some(init_on), false),
-        ("init_relaxed", Some(init_on), true),
-        ("map", Some(map_on), false),
-        ("map_relaxed", Some(map_on), true),
-        ("map2", map2_on, false),
-        ("map2_relaxed", map2_on, true),
-        ("reduce", reduce_on, false),
-        ("reduce_relaxed", reduce_on, true),
-        ("matmul", matmul_on, false),
-        ("matmul_relaxed", matmul_on, true),
-    ] {
-        if let (Some(id), Some(target)) = (find(name), target) {
-            calls.insert(
-                id,
-                (
-                    target,
-                    module.functions[id].signature.parameters.len(),
-                    relaxed,
-                ),
+    for form in DEVICE_FORMS {
+        let Some((_, relaxed)) = form.op else {
+            continue;
+        };
+        if let Some(id) = find(form.public_name) {
+            let target = find(form.target);
+            debug_assert!(
+                target.is_some(),
+                "Gpu.{} is present but its device target Gpu.{} is missing",
+                form.public_name,
+                form.target
             );
+            if let Some(target) = target {
+                calls.insert(
+                    id,
+                    (
+                        target,
+                        module.functions[id].signature.parameters.len(),
+                        relaxed,
+                    ),
+                );
+            }
         }
+    }
+    if request_retarget.is_none() && calls.is_empty() {
+        return;
     }
     let users: Vec<usize> = (0..module.functions.len())
         .filter(|id| is_user(module, *id))
         .collect();
     for id in users {
-        retarget(&mut module.functions[id].body, request, request_on, &calls);
+        retarget(&mut module.functions[id].body, request_retarget, &calls);
     }
 }
 
 fn retarget(
     expression: &mut TypedExpr,
-    request: usize,
-    request_on: usize,
+    request_retarget: Option<(usize, usize)>,
     calls: &BTreeMap<usize, (usize, usize, bool)>,
 ) {
     expression
         .try_for_each_child_mut(&mut |child| {
-            retarget(child, request, request_on, calls);
+            retarget(child, request_retarget, calls);
             Ok(())
         })
         .expect("retargeting children cannot fail");
     match &mut expression.kind {
-        TypedExprKind::Function(FunctionRef::User(id)) if *id == request => *id = request_on,
+        TypedExprKind::Function(FunctionRef::User(id))
+            if request_retarget.is_some_and(|(request, _)| *id == request) =>
+        {
+            *id = request_retarget.unwrap().1;
+        }
         TypedExprKind::Call(callee, arguments) => {
             let TypedExprKind::GenericFunction(id, types) = &callee.kind else {
                 return;
@@ -251,7 +326,7 @@ fn retarget(
     }
 }
 
-/// The specialized instances of `init_on`, `map_on`, `map2_on`, `reduce_on`, and `matmul_on`.
+/// The specialized instances of the kernel-carrying `*_on` functions in [`DEVICE_FORMS`].
 fn instances(module: &CheckedModule) -> BTreeMap<usize, DeviceOp> {
     module
         .functions
@@ -260,13 +335,12 @@ fn instances(module: &CheckedModule) -> BTreeMap<usize, DeviceOp> {
         .filter(|(_, function)| {
             function.module == "Gpu" && function.origin.module == ModuleOrigin::Std
         })
-        .filter_map(|(id, function)| match function.name.split('.').next() {
-            Some("init_on") => Some((id, DeviceOp::Init)),
-            Some("map_on") => Some((id, DeviceOp::Map)),
-            Some("map2_on") => Some((id, DeviceOp::Map2)),
-            Some("reduce_on") => Some((id, DeviceOp::Reduce)),
-            Some("matmul_on") => Some((id, DeviceOp::Matmul)),
-            _ => None,
+        .filter_map(|(id, function)| {
+            let base = function.name.split('.').next()?;
+            let (op, _) = DEVICE_FORMS
+                .iter()
+                .find_map(|form| (form.target == base).then_some(form.op).flatten())?;
+            Some((id, op))
         })
         .collect()
 }
@@ -500,5 +574,45 @@ fn number(
         && let Some(marker) = arguments.last_mut()
     {
         marker.kind = TypedExprKind::Int(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_forms_table_matches_std_gpu_sources() {
+        let gpu_src = crate::stdlib::SOURCES
+            .iter()
+            .find_map(|&(path, text)| (path == "std/Gpu.tz").then_some(text))
+            .expect("std/Gpu.tz must exist in embedded stdlib::SOURCES");
+        let mut std_on_defs = BTreeSet::new();
+        let mut std_public_defs = BTreeSet::new();
+        for line in gpu_src.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("private def ")
+                && let Some(name) = rest.split_whitespace().next()
+                && name.ends_with("_on")
+            {
+                std_on_defs.insert(name);
+            } else if let Some(rest) = trimmed.strip_prefix("def ")
+                && let Some(name) = rest.split_whitespace().next()
+            {
+                std_public_defs.insert(name);
+            }
+        }
+        let table_targets: BTreeSet<&str> = DEVICE_FORMS.iter().map(|form| form.target).collect();
+        assert_eq!(
+            table_targets, std_on_defs,
+            "DEVICE_FORMS targets must match every `private def *_on` in std/Gpu.tz"
+        );
+        for form in DEVICE_FORMS {
+            assert!(
+                std_public_defs.contains(form.public_name),
+                "DEVICE_FORMS public_name `{}` is not a `def` in std/Gpu.tz",
+                form.public_name
+            );
+        }
     }
 }

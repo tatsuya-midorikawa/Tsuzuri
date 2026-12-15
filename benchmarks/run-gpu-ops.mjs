@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureRun, makeRecord, median, writeRecords } from "./metrics.mjs";
+import { primeStdCache } from "./tsuzuri-cache.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
@@ -43,7 +44,7 @@ function execute(program, programArgs, env = process.env) {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, `${program} ${programArgs.join(" ")}\n${result.stdout}\n${result.stderr}`);
-  return result.stdout;
+  return result;
 }
 
 const CASES = [
@@ -146,11 +147,16 @@ fn main _unit =
         let gb1k = Gpu.from_array (ref vk) (ref b1k)
         let gx1m = Gpu.from_array (ref vk) (ref x1m)
         let gy1m = Gpu.from_array (ref vk) (ref y1m)
-        // Warm pipelines once before timed rounds
+        // Warm pipelines once before timed rounds, and verify Vulkan actually ran matmul (PR49).
         let _w0 = Gpu.matmul_relaxed (ref vk) n512 n512 n512 (ref ga512) (ref gb512)
+        let vk_dispatched = match Gpu.last_backend () with
+            | Gpu.Vulkan -> true
+            | _ -> false
+        assert vk_dispatched
         let _w1 = Gpu.map2_relaxed (ref vk) (\\u v -> u * v + 0.25f32) (ref gx1m) (ref gy1m)
         let _w2 = Gpu.reduce_relaxed (ref vk) 0.0f32 (\\u v -> u + v) (ref gx1m)
 
+        let mut auto_tag = 0i32
         for round in -1i64 ..< ${runs}i64 do
             let v0 = now_ns ()
             let vc0 = Gpu.matmul_relaxed (ref vk) n512 n512 n512 (ref ga512) (ref gb512)
@@ -186,6 +192,10 @@ fn main _unit =
             let ac1 = Gpu.matmul_relaxed (ref auto_dev) n1k n1k n1k (ref aa1k) (ref ab1k)
             let v9 = now_ns ()
             emit_sample 7 round (v9 - v8)
+            auto_tag = match Gpu.last_backend () with
+                | Gpu.WebGpu -> 1
+                | Gpu.Vulkan -> 2
+                | _ -> 0
             let ac1_arr = Gpu.to_array ac1
             sink = sink + ac1_arr[0]
 
@@ -202,21 +212,54 @@ fn main _unit =
             emit_sample 11 round (v13 - v12)
             sink = sink + vr
 
+        let auto_name = match auto_tag with
+            | 1 -> "WebGpu"
+            | 2 -> "Vulkan"
+            | _ -> "CpuReference"
+        do! IO.puts ("auto_backend\\t" + auto_name)
+
     if sink == -999999999.0f32 then 1 else 0
 `;
 
 const work = mkdtempSync(join(tmpdir(), "tsuzuri-gpu-ops-bench-"));
 try {
-  mkdirSync(work, { recursive: true });
-  const tzPath = join(work, "Main.tz");
+  const projDir = join(work, "proj");
+  const cacheDir = join(work, "cache");
+  mkdirSync(projDir, { recursive: true });
+  const tzPath = join(projDir, "Main.tz");
   const exePath = join(work, `bench${exeSuffix}`);
   writeFileSync(tzPath, tzMain);
-  execute(compiler, ["build", work, "-O3", "-o", exePath]);
 
-  const stdout = execute(exePath, []);
+  // PX05 / PR49: prime dedicated std+runtime cache, then run a project-cold build and assert it
+  // accepted reduced std-summary analysis (`std-summary-reduced`).
+  primeStdCache({
+    compiler,
+    base: cacheDir,
+    project: projDir,
+    args: ["-O3", "--no-server"],
+    work,
+    cwd: root,
+  });
+  const built = execute(
+    compiler,
+    ["build", projDir, "-O3", "--no-server", "-o", exePath],
+    { ...process.env, TSUZURI_CACHE_DIR: cacheDir, TSUZURI_TIME_PASSES: "1" },
+  );
+  assert.match(
+    built.stderr,
+    /"name":"std-summary-reduced"/,
+    `run-gpu-ops: expected std-summary-reduced on primed cache:\n${built.stderr}`,
+  );
+
+  const stdout = execute(exePath, []).stdout;
   const byCase = new Map();
+  let autoBackend = null;
   for (const line of stdout.trim().split("\n")) {
     if (!line) continue;
+    if (line.startsWith("auto_backend\t")) {
+      autoBackend = line.split("\t")[1];
+      continue;
+    }
     const [cidStr, , nsStr] = line.split("\t");
     const cid = Number(cidStr);
     const ms = Number(nsStr) / 1e6;
@@ -230,7 +273,8 @@ try {
     const samples = byCase.get(i);
     if (!samples || samples.length === 0) continue;
     const med = median(samples);
-    console.log(`  ${`${workload} (${variant})`.padEnd(46)} median = ${med.toFixed(3)} ms`);
+    const suffix = variant === "auto" && autoBackend ? ` [backend: ${autoBackend}]` : "";
+    console.log(`  ${`${workload} (${variant})`.padEnd(46)} median = ${med.toFixed(3)} ms${suffix}`);
     if (context) {
       records.push(
         makeRecord(context, {

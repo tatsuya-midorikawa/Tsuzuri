@@ -2023,6 +2023,7 @@ fn std_summary_matches_full_check_and_kg_across_examples_and_fixtures() {
         "examples/polymorphism",
         "examples/tzroutines",
         "tests/fixtures/gpu_surface",
+        "tests/fixtures/gpu_device_forms",
         "tests/fixtures/string_interpolation",
         "tests/fixtures/anonymous_unions",
         "tests/fixtures/array_fsharp",
@@ -2215,29 +2216,465 @@ fn pb36_std_summary_preserves_list_postfix_optional_index() {
     scratch.write(
         "app/Main.tz",
         concat!(
+            "export def opt_index :: i32 -> i32\n",
+            "fn opt_index k =\n",
+            "    let xs = [|10, 20|]\n",
+            "    let a = match 0?@[xs] with\n",
+            "        | Maybe.Some v -> v as i32\n",
+            "        | Maybe.None -> 0i32\n",
+            "    let mut m: HashMap<i64, i64> = HashMap.empty()\n",
+            "    let _ = HashMap.insert_mut 1 32 (ref mut m)\n",
+            "    let b = match m?[1] with\n",
+            "        | Maybe.Some v -> (deref v) as i32\n",
+            "        | Maybe.None -> 0i32\n",
+            "    a + b + k\n",
+            "\n",
             "def main :: unit -> i32\n",
             "fn main _unit =\n",
-            "    let xs = [|10, 20|]\n",
-            "    match 0?@[xs] with\n",
-            "    | Maybe.Some v -> v as i32\n",
-            "    | Maybe.None -> 0i32\n",
+            "    do! IO.puts (str (opt_index 0))\n",
+            "    0\n",
         ),
     );
-    // Cold run builds the shared std summary; warm run exercises std-summary-plan and must keep
-    // `List.try_item` for `0?@[xs]` instead of pruning it and panicking in the checker.
+    // Cold run builds the shared std summary; warm run exercises std-summary-reduced and must keep
+    // both `List.try_item` (for `0?@[xs]`) and `HashMap.__try_at` (for `m?[1]`) with byte-identical
+    // wasm32 and native build artifacts (PR49).
     let (cold, _) = scratch.run(&["check", "--no-server", "."], true);
     assert_eq!(cold.status, Some(0), "cold check failed: {}", cold.stderr);
     let (warm, warm_phases) = scratch.run(&["check", "--no-server", "."], true);
     assert_eq!(warm.status, Some(0), "warm check failed: {}", warm.stderr);
     assert!(
-        warm_phases.iter().any(|p| p == "std-summary-plan"),
-        "expected warm check to use std-summary-plan: {warm_phases:?}"
+        warm_phases.iter().any(|p| p == "std-summary-reduced"),
+        "expected warm check to use std-summary-reduced: {warm_phases:?}"
     );
-    let (cold_ir, _) = scratch.run(&["build", "--emit", "llvm", "-O0", "."], false);
-    let (warm_ir, _) = scratch.run(&["build", "--emit", "llvm", "-O0", "."], true);
-    assert_eq!(cold_ir.status, Some(0), "{}", cold_ir.stderr);
-    assert_eq!(warm_ir.status, Some(0), "{}", warm_ir.stderr);
-    assert_eq!(cold_ir.stdout, warm_ir.stdout);
+    let app_dir = scratch.path("app");
+    assert_std_summary_build_equivalence(
+        "pb36-postfix-opt-index-wasm",
+        &app_dir,
+        &["--target", "wasm32", "-O0"],
+        "opt_index.wasm",
+        false,
+        |_| {},
+    );
+    let exe_name = if cfg!(windows) {
+        "opt_index.exe"
+    } else {
+        "opt_index"
+    };
+    assert_std_summary_build_equivalence(
+        "pb36-postfix-opt-index-native",
+        &app_dir,
+        &["-O0"],
+        exe_name,
+        true,
+        |_| {},
+    );
+}
+
+/// Clears volatile linker-stamped fields (Mach-O `LC_UUID` / `LC_CODE_SIGNATURE`, PE COFF
+/// `TimeDateStamp` and export/debug directory timestamps) from a native executable copy,
+/// mirroring `benchmarks/metrics.mjs::artifactFingerprint`.
+fn normalize_native_artifact(raw: &[u8]) -> Vec<u8> {
+    let read_u16 = |buf: &[u8], off: usize| -> u16 {
+        u16::from_le_bytes(buf[off..off + 2].try_into().unwrap())
+    };
+    let read_u32 = |buf: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+    };
+    let mut bytes = raw.to_vec();
+    if bytes.len() >= 32 && read_u32(&bytes, 0) == 0xfeed_facf && read_u32(&bytes, 12) == 2 {
+        let commands = read_u32(&bytes, 16) as usize;
+        let end = 32usize
+            .checked_add(read_u32(&bytes, 20) as usize)
+            .expect("Mach-O load commands end overflow");
+        assert!(
+            commands <= 4096 && end <= bytes.len(),
+            "invalid Mach-O load commands"
+        );
+        let mut offset = 32usize;
+        for _ in 0..commands {
+            assert!(offset + 8 <= end, "truncated Mach-O load command");
+            let command = read_u32(&bytes, offset);
+            let size = read_u32(&bytes, offset + 4) as usize;
+            assert!(
+                size >= 8 && offset.checked_add(size).is_some_and(|e| e <= end),
+                "invalid Mach-O load command size"
+            );
+            if command == 0x1b {
+                assert_eq!(size, 24, "invalid LC_UUID");
+                bytes[offset + 8..offset + size].fill(0);
+            } else if command == 0x1d {
+                assert_eq!(size, 16, "invalid LC_CODE_SIGNATURE");
+                let start = read_u32(&bytes, offset + 8) as usize;
+                let length = read_u32(&bytes, offset + 12) as usize;
+                assert!(
+                    start >= end && start.checked_add(length).is_some_and(|e| e <= bytes.len()),
+                    "invalid Mach-O code signature"
+                );
+                bytes[start..start + length].fill(0);
+            }
+            offset += size;
+        }
+        assert_eq!(offset, end, "inconsistent Mach-O load commands");
+    } else if bytes.len() >= 64 && read_u16(&bytes, 0) == 0x5a4d {
+        let pe = read_u32(&bytes, 0x3c) as usize;
+        if pe >= 64
+            && pe.checked_add(24).is_some_and(|e| e <= bytes.len())
+            && read_u32(&bytes, pe) == 0x0000_4550
+        {
+            let sections = read_u16(&bytes, pe + 6) as usize;
+            let opt_size = read_u16(&bytes, pe + 20) as usize;
+            let opt_offset = pe + 24;
+            let sec_offset = opt_offset + opt_size;
+            assert!(
+                sections > 0
+                    && sec_offset
+                        .checked_add(sections * 40)
+                        .is_some_and(|e| e <= bytes.len()),
+                "invalid PE section headers"
+            );
+            // Zero PE COFF TimeDateStamp.
+            bytes[pe + 8..pe + 12].fill(0);
+            let rva_to_offset = |buf: &[u8], rva: u32, size: u32| -> Option<usize> {
+                for i in 0..sections {
+                    let sh = sec_offset + i * 40;
+                    let vsize = read_u32(buf, sh + 8);
+                    let vaddr = read_u32(buf, sh + 12);
+                    let raw_size = read_u32(buf, sh + 16);
+                    let raw_ptr = read_u32(buf, sh + 20);
+                    let span = if vsize > 0 {
+                        vsize.min(raw_size)
+                    } else {
+                        raw_size
+                    };
+                    if rva >= vaddr
+                        && rva
+                            .checked_add(size)
+                            .is_some_and(|end| end <= vaddr.saturating_add(span))
+                    {
+                        let off = (raw_ptr as usize).checked_add((rva - vaddr) as usize)?;
+                        if off.checked_add(size as usize)? <= buf.len() {
+                            return Some(off);
+                        }
+                    }
+                }
+                None
+            };
+            let magic = if opt_size >= 2 {
+                read_u16(&bytes, opt_offset)
+            } else {
+                0
+            };
+            let dd_base = match magic {
+                0x20b => 112usize,
+                0x10b => 96usize,
+                _ => 0usize,
+            };
+            if dd_base > 0 && opt_size >= dd_base {
+                let num_rva = read_u32(&bytes, opt_offset + dd_base - 4) as usize;
+                assert!(
+                    dd_base
+                        .checked_add(num_rva * 8)
+                        .is_some_and(|e| e <= opt_size),
+                    "invalid PE data directories"
+                );
+                if num_rva > 0 {
+                    let exp_rva = read_u32(&bytes, opt_offset + dd_base);
+                    let exp_size = read_u32(&bytes, opt_offset + dd_base + 4);
+                    if exp_rva > 0
+                        && exp_size >= 40
+                        && let Some(exp_off) = rva_to_offset(&bytes, exp_rva, 40)
+                    {
+                        bytes[exp_off + 4..exp_off + 8].fill(0);
+                    }
+                }
+                if num_rva > 6 {
+                    let dbg_rva = read_u32(&bytes, opt_offset + dd_base + 48);
+                    let dbg_size = read_u32(&bytes, opt_offset + dd_base + 52);
+                    if dbg_rva > 0 && dbg_size > 0 {
+                        assert_eq!(dbg_size % 28, 0, "invalid PE debug directory size");
+                        let dbg_off = rva_to_offset(&bytes, dbg_rva, dbg_size)
+                            .expect("invalid PE debug directory RVA");
+                        for off in (0..dbg_size as usize).step_by(28) {
+                            bytes[dbg_off + off + 4..dbg_off + off + 8].fill(0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bytes
+}
+
+/// PR49: builds `project_dir` under three cache states — uncached (`TSUZURI_CACHE_DIR=""`), cold
+/// (empty cache recording `std-*.tzs`), and warm (cache populated only by `tsuzuri check`, so the
+/// build misses the artifact cache and runs `std-summary-reduced`) — and asserts byte-identical
+/// artifacts (raw bytes for `.wasm`; normalized native executables with volatile linker timestamps
+/// and Mach-O UUID/signature cleared), plus `check_artifact` on the produced bytes and matching
+/// execution output when running a native executable.
+fn assert_std_summary_build_equivalence(
+    scratch_name: &str,
+    project_dir: &Path,
+    extra_build_args: &[&str],
+    output_filename: &str,
+    run_native: bool,
+    check_artifact: impl Fn(&[u8]),
+) {
+    let scratch = Scratch::new(scratch_name);
+    let run_cli = |args: &[&str], cache_dir: Option<&Path>| -> (Outcome, Vec<String>) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        command
+            .args(args)
+            .env("TSUZURI_TIME_PASSES", "1")
+            .env("TSUZURI_CODEGEN_UNITS", "single")
+            .env("TSUZURI_KG", "0");
+        match cache_dir {
+            Some(dir) => {
+                command.env("TSUZURI_CACHE_DIR", dir);
+            }
+            None => {
+                command.env("TSUZURI_CACHE_DIR", "");
+            }
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let (report, rest): (Vec<&str>, Vec<&str>) = stderr
+            .split_inclusive('\n')
+            .partition(|line| line.starts_with("{\"time_passes\""));
+        let phases = report
+            .concat()
+            .split("\"name\":\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_owned())
+            .collect();
+        (
+            Outcome {
+                status: output.status.code(),
+                stdout: String::from_utf8(output.stdout).unwrap(),
+                stderr: rest.concat(),
+            },
+            phases,
+        )
+    };
+
+    let dir_uncached = scratch.path("out-uncached");
+    let dir_cold = scratch.path("out-cold");
+    let dir_warm = scratch.path("out-warm");
+    for d in [&dir_uncached, &dir_cold, &dir_warm] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let out_uncached = dir_uncached.join(output_filename);
+    let out_cold = dir_cold.join(output_filename);
+    let out_warm = dir_warm.join(output_filename);
+    let cache_cold = scratch.path("cache-cold");
+    let cache_warm = scratch.path("cache-warm");
+
+    let build_with = |out: &Path, cache_dir: Option<&Path>| -> (Outcome, Vec<String>) {
+        let mut args = vec!["build", "--no-server"];
+        args.push(project_dir.to_str().unwrap());
+        args.extend_from_slice(extra_build_args);
+        args.push("-o");
+        args.push(out.to_str().unwrap());
+        run_cli(&args, cache_dir)
+    };
+
+    // (a) Uncached full build.
+    let (uncached_res, _) = build_with(&out_uncached, None);
+    assert_eq!(
+        uncached_res.status,
+        Some(0),
+        "uncached build failed: {}",
+        uncached_res.stderr
+    );
+
+    // (b) Cold cache build: full analysis records std-*.tzs.
+    let (cold_res, cold_phases) = build_with(&out_cold, Some(&cache_cold));
+    assert_eq!(
+        cold_res.status,
+        Some(0),
+        "cold build failed: {}",
+        cold_res.stderr
+    );
+    assert!(
+        cold_phases.iter().any(|p| p == "std-summary-record"),
+        "cold build must record std summary, got phases: {cold_phases:?}"
+    );
+
+    // (c) Warm std-summary build: `check` writes only `std-*.tzs` (no artifact entry), so the
+    // first build on `cache_warm` runs reduced analysis and accepts it (`std-summary-reduced`).
+    let (prime_res, prime_phases) = run_cli(
+        &["check", "--no-server", project_dir.to_str().unwrap()],
+        Some(&cache_warm),
+    );
+    assert_eq!(
+        prime_res.status,
+        Some(0),
+        "warm check priming failed: {}",
+        prime_res.stderr
+    );
+    assert!(
+        prime_phases.iter().any(|p| p == "std-summary-record"),
+        "priming check must record std summary, got phases: {prime_phases:?}"
+    );
+    let (warm_res, warm_phases) = build_with(&out_warm, Some(&cache_warm));
+    assert_eq!(
+        warm_res.status,
+        Some(0),
+        "warm build failed: {}",
+        warm_res.stderr
+    );
+    assert!(
+        warm_phases.iter().any(|p| p == "std-summary-plan"),
+        "warm build must plan std summary, got phases: {warm_phases:?}"
+    );
+    assert!(
+        warm_phases.iter().any(|p| p == "std-summary-reduced"),
+        "warm build must accept reduced std analysis, got phases: {warm_phases:?}"
+    );
+    assert!(
+        !warm_phases.iter().any(|p| p == "std-summary-record"),
+        "warm build must not fall back to recording std summary, got phases: {warm_phases:?}"
+    );
+
+    let bytes_uncached = fs::read(&out_uncached).unwrap();
+    let bytes_cold = fs::read(&out_cold).unwrap();
+    let bytes_warm = fs::read(&out_warm).unwrap();
+    check_artifact(&bytes_uncached);
+    check_artifact(&bytes_cold);
+    check_artifact(&bytes_warm);
+    let (cmp_uncached, cmp_cold, cmp_warm) = if run_native {
+        (
+            normalize_native_artifact(&bytes_uncached),
+            normalize_native_artifact(&bytes_cold),
+            normalize_native_artifact(&bytes_warm),
+        )
+    } else {
+        (bytes_uncached, bytes_cold, bytes_warm)
+    };
+    assert_eq!(
+        cmp_cold,
+        cmp_uncached,
+        "cold artifact differs from uncached artifact ({} vs {} bytes)",
+        cmp_cold.len(),
+        cmp_uncached.len()
+    );
+    assert_eq!(
+        cmp_warm,
+        cmp_uncached,
+        "warm std-summary artifact differs from uncached artifact ({} vs {} bytes)",
+        cmp_warm.len(),
+        cmp_uncached.len()
+    );
+
+    if run_native {
+        let exec = |path: &Path| {
+            let out = Command::new(path).output().unwrap();
+            (
+                out.status.code(),
+                String::from_utf8(out.stdout).unwrap(),
+                String::from_utf8(out.stderr).unwrap(),
+            )
+        };
+        let r_uncached = exec(&out_uncached);
+        let r_cold = exec(&out_cold);
+        let r_warm = exec(&out_warm);
+        assert_eq!(r_uncached.0, Some(0), "uncached run failed: {r_uncached:?}");
+        assert_eq!(r_cold, r_uncached, "cold run differs from uncached");
+        assert_eq!(r_warm, r_uncached, "warm run differs from uncached");
+    }
+}
+
+#[test]
+fn pr49_std_summary_build_equivalence_preserves_gpu_device_forms() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = repo.join("tests/fixtures/gpu_device_forms");
+    let has_run_matmul = |bytes: &[u8]| {
+        assert!(
+            bytes
+                .windows(b"run_matmul".len())
+                .any(|w| w == b"run_matmul"),
+            "expected tsuzuri_gpu.run_matmul import in wasm artifact ({} bytes)",
+            bytes.len()
+        );
+    };
+    assert_std_summary_build_equivalence(
+        "pr49-gpu-wasm-o0",
+        &fixture,
+        &["--target", "wasm32", "--wasm-feature", "webgpu", "-O0"],
+        "gpu.wasm",
+        false,
+        has_run_matmul,
+    );
+    assert_std_summary_build_equivalence(
+        "pr49-gpu-wasm-o3",
+        &fixture,
+        &["--target", "wasm32", "--wasm-feature", "webgpu", "-O3"],
+        "gpu.wasm",
+        false,
+        has_run_matmul,
+    );
+    let exe_name = if cfg!(windows) { "gpu.exe" } else { "gpu" };
+    assert_std_summary_build_equivalence(
+        "pr49-gpu-native-o0",
+        &fixture,
+        &["-O0"],
+        exe_name,
+        true,
+        |_| {},
+    );
+}
+
+#[test]
+fn pr49_std_summary_retargets_gpu_ops_without_spelling_request() {
+    // Regression: when user code constructs a non-CPU backend (e.g. `Gpu.WebGpu`) and calls
+    // `Gpu.matmul` through a helper taking `Maybe<Gpu.Device>` without spelling `Gpu.request`,
+    // warm `std-summary-reduced` elides `Gpu.request`; `retarget_calls` must still retarget
+    // `Gpu.matmul` -> `Gpu.matmul_on` so warm output stays byte-identical to uncached output.
+    let scratch = Scratch::new("pr49-gpu-no-request");
+    scratch.write(
+        "app/Main.tz",
+        concat!(
+            "def tag_backend :: Gpu.Backend -> i32\n",
+            "fn tag_backend b =\n",
+            "    match b with\n",
+            "    | Gpu.WebGpu -> 1\n",
+            "    | _ -> 0\n",
+            "\n",
+            "def run_with_device :: ref Gpu.Device -> i32\n",
+            "fn run_with_device dev =\n",
+            "    let a = Gpu.from_array dev (ref [1, 2, 3, 4])\n",
+            "    let b = Gpu.from_array dev (ref [5, 6, 7, 8])\n",
+            "    let p = Gpu.to_array (Gpu.matmul dev 2 2 2 (ref a) (ref b))\n",
+            "    p[0] + p[3]\n",
+            "\n",
+            "def maybe_run :: Maybe<Gpu.Device> -> i32\n",
+            "fn maybe_run opt =\n",
+            "    match opt with\n",
+            "    | Maybe.Some dev -> run_with_device (ref dev)\n",
+            "    | Maybe.None -> 0\n",
+            "\n",
+            "export def entry :: i32 -> i32\n",
+            "fn entry z =\n",
+            "    let none: Maybe<Gpu.Device> = Maybe.None\n",
+            "    tag_backend Gpu.WebGpu + maybe_run none + z\n",
+        ),
+    );
+    let app_dir = scratch.path("app");
+    assert_std_summary_build_equivalence(
+        "pr49-gpu-no-request-wasm-o0",
+        &app_dir,
+        &["--target", "wasm32", "--wasm-feature", "webgpu", "-O0"],
+        "gpu_no_request.wasm",
+        false,
+        |bytes| {
+            assert!(
+                bytes
+                    .windows(b"run_matmul".len())
+                    .any(|w| w == b"run_matmul"),
+                "expected tsuzuri_gpu.run_matmul import even without Gpu.request ({} bytes)",
+                bytes.len()
+            );
+        },
+    );
 }
 
 #[test]

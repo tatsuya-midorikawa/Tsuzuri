@@ -10,11 +10,12 @@ import { join, resolve } from "node:path";
 const compiler = resolve(process.argv[2] ?? "target/debug/tsuzuri");
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
 const scratch = mkdtempSync(join(tmpdir(), "tsuzuri-gpu-ops-"));
+const cacheDir = join(scratch, "cache");
 
 function run(cmd, args, { env = {}, expectOk = true } = {}) {
   const res = spawnSync(cmd, args, {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, TSUZURI_CACHE_DIR: cacheDir, ...env },
     timeout: 180_000,
   });
   if (res.error) throw res.error;
@@ -349,12 +350,24 @@ try {
   let checks = 0;
   const notes = [];
 
+  // PR49: prime the scratch cache with `check` so every E2E build exercises the warm std-summary
+  // path (`std-summary-reduced`) that users hit by default.
+  {
+    const primeDir = join(scratch, "prime");
+    mkdirSync(primeDir, { recursive: true });
+    writeFileSync(join(primeDir, "Main.tz"), CORE_PROGRAM);
+    run(compiler, ["check", primeDir, "--no-server"]);
+  }
+
   for (const opt of ["-O0", "-O3"]) {
     const dir = join(scratch, `core${opt}`);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "Main.tz"), CORE_PROGRAM);
     const bin = join(dir, `core${exeSuffix}`);
-    run(compiler, ["build", dir, opt, "-o", bin]);
+    const buildRes = run(compiler, ["build", dir, opt, "--no-server", "-o", bin], {
+      env: { TSUZURI_TIME_PASSES: "1" },
+    });
+    assert.match(buildRes.stderr, /"name":"std-summary-reduced"/, `gpu_ops core${opt}: expected warm std-summary-reduced build`);
 
     // 1. CpuReference
     run(bin, ["cpu"]);
