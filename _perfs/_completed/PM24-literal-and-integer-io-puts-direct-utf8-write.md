@@ -6,11 +6,11 @@
 | 分類 | 成果物サイズ |
 | 優先度 | P2（hello の `__text` と WebAssembly のモジュールが縮む。native のファイルは既に C と同じページ数で、ほぼ変わらない） |
 | 規模 | M（変更前の 2 点の計測と、差があるときの bisect を含む） |
-| 依存 | [PW01](_completed/PW01-wave1-approval-free-p0-measures.md), [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) |
-| 後続 | [PM26](PM26-wasm-write-only-module-allocator-exports.md), [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
-| 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 状態 | todo |
+| 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md) |
+| 後続 | [PM26](../PM26-wasm-write-only-module-allocator-exports.md), [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 関連 | [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
+| 親 | [PW02](../PW02-wave2-runtime-and-formatter-measures.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 不要（`tsuzuri_io_write` を経由するのでバイト・flush・エラー種別が同一。既定の生成 IR が変わるので判断を記録する） |
 | 改善する劣位 | `examples/hello`（`do! IO.puts (answer())`）の native `-O3` の `__text` が 9,552 B ある（C の `printf("%d\n", 5050)` 版は 48 B。ただし C の書式化と stdio は libSystem 側にあるので同じ仕事ではない）。整数 1 つを書くだけで、文字列の生成・結合・UTF-8 変換と小サイズアロケータをリンクしている。wasm32 `-O3` のモジュールも 8,146 B（CODE 7,663 B）ある |
@@ -97,7 +97,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 | 指標 | 今 | 見込み |
 | --- | ---: | --- |
 | hello native `-O3` の `__text` | 9,552 B | 約 0.5〜1.0 KB（`main`、数字列のルーチン、`tsuzuri_io_write` 328 B） |
-| hello native `-O3` のファイル | 34,776 B | 約 33.9〜34.3 KB（`__LINKEDIT` だけが縮む。Apple ld の構成。VSIX の同梱ツールチェーンでは [GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページが加わる） |
+| hello native `-O3` のファイル | 34,776 B | 約 33.9〜34.3 KB（`__LINKEDIT` だけが縮む。Apple ld の構成。VSIX の同梱ツールチェーンでは [GA16](../../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md) の `__DATA` のページが加わる） |
 | hello wasm32 `-O3` | 8,146 B（CODE 7,663 B） | モジュール約 1.5〜2.5 KB（CODE 約 1〜2 KB。残りの多くは、`tsuzuri_alloc` のエクスポートが生かすヒープ。PM26 で約 150〜250 B） |
 | hello native `-O0` | 70,360 B（`__TEXT` 2 ページ） | 【未計測】 |
 | deflate・regex・dijkstra | ― | 0（動的な文字列を出力する。たとえば deflate の `benchmarks/algorithm/deflate/tsuzuri/Main.tz:144` の `$"…"`） |
@@ -130,7 +130,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 ### 後続に提供するインターフェース
 
 - PM26: `-O1` 以上の書き出しだけのモジュールでは、剪定（PB43）の後の IR とリンクの結果で、出力の経路が文字列の変換とヒープを参照しない。ヒープに届くのは `tsuzuri_alloc`・`tsuzuri_free` の定義とエクスポートからだけになる（PM26 はエクスポートを外す。IR の weak の定義は残り、エクスポートしなければ `wasm-ld` が外す）。`--emit llvm` と `-O0` の IR には、型付きの木で到達する単相化の定義（`IO.puts.$mono` など）が、呼ばれないまま残る。
-- 直接の下降の入口 `try_emit_direct_output`（仮称）。今後、`IO` を返す関数や `IO { … }` の中の出力、トップレベルの最初の文に広げるときの足場になる。
+- 直接の下降の入口 `try_emit_direct_output`（仮称）。今後、変数束縛経由のアクション・`let! … and! …`・明示的な `IO.bind`/`IO.map`・トップレベルの最初の文へ広げるときの足場になる（なお `IO { … }` 内の `do!`・`let!`・`return!`・`match!` は B12 の `io_direct_thunk` により既に `IO.run` へ展開されるため直接経路を通る）。
 
 ## 設計
 
@@ -171,7 +171,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 ### 効果が出る条件と、残る懸念
 
 - プログラムの出力がすべて直接の経路を通るときだけ、UTF 変換と `heap-small` がリンクされなくなる。動的な文字列を 1 つでも出力すれば、`__text` の削減はその分だけ小さくなる（出力は正しい）。
-- 組み立てて後で実行するアクション（`IO { … }` の中の `do!`、`IO` を返す関数、`IO` の値を変数に入れて後で実行する形）は対象外で、今の経路を通る（D1）。
+- 変数束縛経由の遅延アクション（`let a = IO.puts x; do! a`）、`let! … and! …`、明示的な `IO.bind`/`IO.map` 合成は対象外で一般経路を通る（D1）。一方、`IO { … }` 内の `do!`・`let!`・`return!`・`match!` は B12 の `io_direct_thunk` が `IO.thunk` の遅延クロージャ内部で `IO.run` に展開するため、サンク実行時に直接経路を通る。
 - トップレベルのコードでは、最初の `do!`・`let!` が今の経路を通る。最初の文が出力なら、UTF 変換と `heap-small` はリンクされたままになる。`def main` の本体（hello）には当たらない。
 
 ## 実装手順
@@ -221,7 +221,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
   - リテラル: ASCII、非 ASCII（`"こんにちは"`、4 バイトの文字）、途中の `\0`、空の `""`（`print` で長さ 0）、`"\uD800"`（孤立サロゲート。今の経路に残り、`IO.puts` はトラップ、`IO.try_puts` は `Error InvalidEncoding`）。
   - 整数: `i8` の −128、`u8` の 255、`i64` の最小・最大、`u64` の最大、`i128` の最小・最大、`u128` の最大、0、負数。整数を束縛した変数と、整数を返す関数の呼び出しの結果。`bool` の両方。
   - 関数: `print`・`puts`・`eprint`・`eputs` と `try_` 版（`try_` は結果の `Result` を `match` して出力する）。パイプラインの形（`do! (x |> IO.puts)`・`let! r = x |> IO.try_puts`）も、呼び出しの形と同じ IR と出力になること（AGENTS.md: 同じ意味の形が別の性能の経路を選ばない）。
-  - 一般の経路との一致: 同じ出力を一般の経路で行う形（`IO { … }` の中の `do!`、または `let action = IO.puts x` のように `IO` の値を変数に入れて `do! action` で実行する形）と、標準出力・標準エラーのバイト列が一致すること。
+  - 一般の経路との一致: 同じ出力を一般の経路で行う形（`let action = IO.puts x` のように `IO` の値を変数へ束縛してから `do! action`／`let! r = action` で実行する形。`--emit llvm` に `@tz.io.write_integer.` が含まれず `@tz.fn.IO.puts`・`@tz.fn.IO.run` を呼ぶことも検証）と、標準出力・標準エラーのバイト列が一致すること。
   - 失敗: 閉じた標準出力（`stdio` に読み取り専用のファイル、`sh -c 'exec "$1" >&-'`）で、終了状態・標準エラーが一般の経路と同じこと。`--trap-info` でビルドしたときの報告の 1 行（`trap: non-exhaustive match at …:行:列`）が、一般の経路と同じ文字列であること（hello は今 `Main.tz:11:9`、状態 133）。WebAssembly のホストの `writeFailure`・`writeUnavailable`（`tests/io.mjs:24-55`）で、`try_` 版の結果とトラップ（`WebAssembly.RuntimeError`）が同じこと。`tsuzuri run --json` の `E2005` が同じこと。
   - WASI: `--wasm-host wasi` の wasm32 のビルド（`-O0`・`-O3`）で、モジュールの import に `tsuzuri_io` がないこと（`WebAssembly.Module.imports`）と、`tests/os-wasi-host.mjs` で実行した標準出力が一般の経路と同じこと。
   - 構造: 直接の経路だけのプログラムの native の `nm` に `Utf8String.of_str`・`tz.utf8string.from_string.bulk`・`tz.string.concat_into`・`tz_small_` がないこと。wasm32 のモジュールが、同じ出力を上の一般の経路の形で行うモジュールより小さいこと（大小の関係だけで、閾値は置かない）。
@@ -242,13 +242,13 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 
 ## 受け入れ条件
 
-- [ ] 実装手順 2 の 2 点の計測（と、差があれば原因のコミット）を記録していること。
-- [ ] 直接実行の形（呼び出しの形とパイプラインの形）の対象の呼び出しが `tsuzuri_io_write` を 1 回呼ぶ IR になり、出力のバイト列・flush・エラー種別・トラップとその報告の 1 行・終了状態が一般の経路と同じであること（native と WebAssembly、`-O0`・`-O3`、高速バックエンドと LLVM、`--wasm-host wasi`）。
-- [ ] hello の native `-O3` に `Utf8String.of_str`・`tz.utf8string.from_string.bulk`・`tz.string.concat_into`・`tz_small_*` がリンクされないこと（`nm`）。
-- [ ] hello の native の `__text` とファイル、wasm32 のモジュールと CODE の大きさを、before／after の表（`node benchmarks/metrics.mjs report target/perf/PM24-after --baseline target/perf/PM24-before`）に記録していること（見込みは約 0.5〜1.0 KB と約 1.5〜2.5 KB。閾値にはしない）。
-- [ ] 生成 IR が決定的で（64 個以上の関数の並列の emit を含む）、宣言と内部関数の定義が重複しないこと。
-- [ ] `tests/trap_locations.rs` の新しい検査が `ci.yml` で、`tests/io.mjs`・`tests/size.mjs` の新しい節が `ci:full` の `targets.yml` で通ること。
-- [ ] T2 が通ること。
+- [x] 実装手順 2 の 2 点の計測（と、差があれば原因のコミット）を記録していること。
+- [x] 直接実行の形（呼び出しの形とパイプラインの形）の対象の呼び出しが `tsuzuri_io_write` を 1 回呼ぶ IR になり、出力のバイト列・flush・エラー種別・トラップとその報告の 1 行・終了状態が一般の経路と同じであること（native と WebAssembly、`-O0`・`-O3`、高速バックエンドと LLVM、`--wasm-host wasi`）。
+- [x] hello の native `-O3` に `Utf8String.of_str`・`tz.utf8string.from_string.bulk`・`tz.string.concat_into`・`tz_small_*` がリンクされないこと（`nm`）。
+- [x] hello の native の `__text` とファイル、wasm32 のモジュールと CODE の大きさを、before／after の表（`node benchmarks/metrics.mjs report target/perf/PM24-after --baseline target/perf/PM24-before`）に記録していること（見込みは約 0.5〜1.0 KB と約 1.5〜2.5 KB。閾値にはしない）。
+- [x] 生成 IR が決定的で（64 個以上の関数の並列の emit を含む）、宣言と内部関数の定義が重複しないこと。
+- [x] `tests/trap_locations.rs` の新しい検査が `ci.yml` で、`tests/io.mjs`・`tests/size.mjs` の新しい節が `ci:full` の `targets.yml` で通ること。
+- [x] T2 が通ること。
 
 ## 落とし穴
 
@@ -264,7 +264,7 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 
 ## 対象外
 
-- 組み立てて後で実行するアクション（`IO { … }` の中の `do!`、`IO` を返す関数、`IO` の値を変数に入れて後で実行する形）。リテラルは環境なしのクロージャにできるが、整数は環境の確保が要る。このチケットの後に、その形だけが一般の経路に残るプログラムを測ってから別のチケットにする。
+- 変数束縛経由の遅延アクション（`let a = IO.puts x; do! a`）、`let! … and! …`、`IO.bind`/`IO.map` の明示的合成（なお `IO { … }` 内の `do!`・`let!`・`return!`・`match!` は B12 の `io_direct_thunk` により `IO.thunk` 内の `IO.run` へ展開されるため遅延サンク実行時に直接経路を通る）。リテラルは環境なしのクロージャにできるが、整数は環境の確保が要る。このチケットの後に、その形だけが一般の経路に残るプログラムを測ってから別のチケットにする。
 - トップレベルのコードの最初の `do!`・`let!`（隠れた局所変数を経る形。D1）。
 - 文字列の変数とリテラル以外の文字列の式、補間（`$"…"`）、浮動小数、`char`（UTF-16 の単位なので孤立サロゲートがありうる）、利用者の `Display`。
 - WebAssembly のアロケータのエクスポートの削除（PM26。要承認）。
@@ -279,3 +279,88 @@ hello の `-O0` の IR（`--emit llvm`）では、1 回の `IO.puts` が次の�
 - **D5（既定案）**: 整数は既存の `@tz.integer.format`・`format128`（`integer_text`）で 41 B のスタックの領域に書き、形ごとの内部関数にまとめる。
 - **D6（既定案。承認不要の判断の記録）**: 既定の生成 IR（`IO.puts` などの下降）が変わるが、出力のバイト・flush・エラー種別・トラップとその報告・評価の順序を変えない内部の下降なので、PR13・PR17 の前例に倣い承認不要とする。PB15・PB16 は既定の生成 IR の変更を要承認としたが、どちらも委任で承認済みで、このチケットはそれより範囲が狭い（std の出力関数の特定の形だけ）。
 - **D7（既定案）**: 実装手順 2 で PM17 の後の退行が見つかった場合は、別の不具合チケット（`_features` の GA）に分け、このチケットの効果は今の値を基準に測る。
+
+## 実装と検証（2026-12-15）
+
+### 実装の要約
+
+- `src/llvm_io.rs` に `FunctionEmitter::try_emit_direct_output`・`declare_io_write`・`io_output_result_layout`・`find_result_get`・`emit_output_result`・`define_io_write_integer` を追加し、`src/llvm/emitter_expr.rs` の `FunctionEmitter::call`（`std_array_fold_target` の直前）から呼び出した。`src/llvm/emitter_builtins.rs` の既存 `integer_text_in_buffer` をそのまま再利用し、他チケット（PM25）との競合を回避した。
+- 対象は `IO.run (IO.<writer> value)` およびパイプライン形式 `IO.run (value |> IO.<writer>)`（`print`・`puts`・`eprint`・`eputs` および `try_` 版）で、引数が (a) 正当な UTF-16／UTF-8 文字列リテラル（孤立サロゲートは一般経路へフォールバック。空の `print ""` も長さ 0 で `tsuzuri_io_write` を呼ぶ）、(b) 整数型（8〜128 bit、符号付き／符号なし。変数・関数呼び出し結果を含む）、(c) `bool` の場合とした（D1–D5）。`IO { … }` 内の `do!`・`let!`・`return!`・`match!` も B12 の `io_direct_thunk` が `IO.thunk` の遅延クロージャ内部で `IO.run` へ展開するためサンク実行時に直接経路を通る一方、`let! … and! …`、変数束縛経由のアクション（`let a = IO.puts x; do! a`）、明示的な `IO.bind`／`IO.map` 合成、およびトップレベル最初の文（`$implicit.source` 経由）は一般経路に残る。`tests/io.mjs` の一般経路オラクル（`generalMainFile`・`wasiGeneralFile`）は変数束縛経由で構成し、`--emit llvm` で `@tz.io.write_integer.` 不在かつ `@tz.fn.IO.run`／`@tz.fn.IO.puts` 呼び出しを検証した。
+- `tsuzuri_io_write` の宣言は `io_builtin` と共通の `declare_io_write` 経由で `self.intrinsics` に登録し、宣言の重複排除および `--wasm-host wasi` の属性除去（`with_wasi_host_in_place`）との完全一致を保証した。整数出力ヘルパー `@tz.io.write_integer.<bits><s|u>[.ln]` も固定本文で `self.intrinsics` へ登録するため、64 関数以上の並列 emit（`MIN_PARALLEL_EMIT_FUNCTIONS`）でも単一定義かつ決定的順序になる。
+- 非 `try_` 出力関数は、`IO.puts` 等の単相化本体が参照する `Result.get` インスタンスを `IO.run` 下降時の `self.current_span` で呼び出し（取得不可時は `TrapKind::MatchFailure` ガードへフォールバック）、`--trap-info` の 1 行レポートおよび終了ステータスを一般経路と完全一致させた（D4）。
+- 承認不要判断（D6）: 既定の生成 IR は変化するが、`tsuzuri_io_write` の呼び出し回数・出力バイト列・flush・エラー種別・トラップレポート・評価順序を一切変更しない std 出力関数の内部下降最適化であるため、PR13・PR17 の前例に従い承認不要と判断した。
+- `docs/architecture/02-build-cache-and-platform.md` の標準入出力節を更新した（`docs/architecture.md` の再生成・公開値更新は PW02 統合コミットで一括実行）。ユーザー可視挙動の変更はないため `Tsuzuri-Reference` は更新しない。
+
+### 手順 2: PM17 完了時（`c157eb31`）と HEAD（`df74416d`）の 2 点計測（D7）
+
+同じ意味の `examples/hello`（`c157eb31` は `IO.writeln`、HEAD は `IO.puts`）を `-O3 --cpu generic --no-kg` で計測した。
+
+| コミット | `--allocator small` `__text` | `--allocator system` `__text` |
+| --- | ---: | ---: |
+| `c157eb31`（PM17 完了時） | 9,552 B | 6,420 B |
+| `df74416d`（PM24 着手前 HEAD） | 9,552 B | 6,420 B |
+| 差分 | 0 B | 0 B |
+
+PM17 以降の退行は一切存在せず（差分 0 B）、bisect および別不具合チケットの起票は不要であった。
+
+### 変更前／変更後のサイズ計測（`benchmarks/metrics.mjs size`）
+
+- 計測ホスト: `darwin` `arm64`（Apple M1 Max、Apple clang 21.0.0、`rustc 1.98.1`、Node `v20.19.6`）
+- ベースライン（`target/perf/PM24-before`、`df74416d`）リリースコンパイラ SHA-256: `7c910d0af1e8f4f898fbae6e2598605fd41021407882fd805bae51d9ef1879c8`（`uptime`: `0:11 up 7 days, 5:44, 2 users, load averages: 17.53 19.02 19.78`）
+- 変更後（`target/perf/PM24-after`）リリースコンパイラ SHA-256: `90faafee9311dd5a4041c9e470d0338b8cb5ea6316b8b1fd995720527c75de1c`（`uptime`: `1:25 up 7 days, 6:59, 2 users, load averages: 21.78 57.58 91.78`）
+
+#### `examples/hello`
+
+| variant | target | opt | metric | before | after | 比 |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| default | native | O0 | `executable_bytes` | 53,848 B | 34,328 B | 0.637 |
+| default | native | O0 | `text_bytes` | 17,476 B | 2,096 B | 0.120 |
+| default | native | O3 | `executable_bytes` | 34,776 B | 33,768 B | 0.971 |
+| default | native | O3 | `text_bytes` | 9,552 B | 404 B | 0.042 |
+| default | native | O3 | `rodata_bytes` | 400 B | 0 B | 0.000 |
+| default | native | Os | `executable_bytes` | 34,680 B | 33,800 B | 0.975 |
+| default | native | Os | `text_bytes` | 6,680 B | 380 B | 0.057 |
+| default | native | Oz | `executable_bytes` | 34,904 B | 33,800 B | 0.968 |
+| default | native | Oz | `text_bytes` | 5,448 B | 380 B | 0.070 |
+| strip | native | O3 | `executable_bytes` | 33,944 B | 33,736 B | 0.994 |
+| strip | native | Oz | `executable_bytes` | 33,896 B | 33,736 B | 0.995 |
+| object | native | O3 | `object_bytes` | 10,592 B | 3,328 B | 0.314 |
+| default | wasm32 | O0 | `wasm_bytes` (`wasm_code_bytes`) | 16,104 B (15,439 B) | 7,986 B (7,518 B) | 0.496 |
+| default | wasm32 | O3 | `wasm_bytes` (`wasm_code_bytes`) | 8,146 B (7,663 B) | 4,547 B (4,357 B) | 0.558 |
+| default | wasm32 | Os | `wasm_bytes` (`wasm_code_bytes`) | 7,223 B (6,726 B) | 3,482 B (3,284 B) | 0.482 |
+| default | wasm32 | Oz | `wasm_bytes` (`wasm_code_bytes`) | 6,651 B (6,139 B) | 3,455 B (3,256 B) | 0.519 |
+
+- `examples/hello` native `-O3` の `nm -n -m` 出力シンボルは `_tz_answer`（8 B）・`_main`（68 B）・`_tsuzuri_io_write`（328 B）の 3 関数のみ（合計 `__text` 404 B）。`Utf8String.of_str`・`tz.utf8string.from_string.bulk`・`tz.string.concat_into`・`tz_small_*` および `__DATA`（133 KB `__bss`）が完全に除去された。
+- `examples/hello` wasm32 `-O3` の逆アセンブルでは、`tz_answer`（6 B）・`tsuzuri_main`（75 B）のみが出力経路を構成し、文字列変換およびヒープへの参照は皆無。残余の CODE（4,274 B）はエクスポートされている `tsuzuri_alloc`／`tsuzuri_free` から到達する PM20 スラブ＋WASM ヒープのみであり、Wave 3 の PM26 へのインターフェース条件を満たす。
+
+#### `examples/io` およびその他の改善ワークロード（`default`）
+
+| workload | target | opt | metric | before | after | 比 |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| `examples/io` | native | O3 | `text_bytes` | 28,228 B | 27,588 B | 0.977 |
+| `examples/io` | native | Oz | `executable_bytes` (`text_bytes`) | 54,824 B (18,272 B) | 54,584 B (17,888 B) | 0.996 |
+| `examples/io` | wasm32 | O3 | `wasm_bytes` (`wasm_code_bytes`) | 11,797 B (11,423 B) | 11,618 B (11,244 B) | 0.985 |
+| `examples/io` | wasm32 | Oz | `wasm_bytes` (`wasm_code_bytes`) | 10,157 B (9,725 B) | 9,796 B (9,400 B) | 0.964 |
+| `examples/currying` | native | O3 | `text_bytes` | 9,536 B | 392 B | 0.041 |
+| `examples/currying` | wasm32 | O3 | `wasm_bytes` | 8,090 B | 4,522 B | 0.559 |
+| `examples/functional` | native | O3 | `text_bytes` | 12,100 B | 4,668 B | 0.386 |
+| `examples/functional` | wasm32 | O3 | `wasm_bytes` | 8,977 B | 6,078 B | 0.677 |
+
+### 実行した検証
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過
+- `cargo nextest run --locked --test suite_codegen`: 245 passed（新設 `trap_locations::direct_io_output_lowers_call_and_pipe_identically_and_preserves_bytes_and_traps` を含む）
+- `cargo nextest run --locked --test suite_stdlib -E 'test(io) | test(display)'`: 112 passed
+- `cargo check --locked --all-targets --target x86_64-pc-windows-msvc`: 通過
+- `node tests/io.mjs target/debug/tsuzuri`: 通過（PM24 直接実行セクション含む）
+- `node tests/size.mjs target/debug/tsuzuri`: 通過（PM24 サイズ・シンボル検証セクション含む）
+- `node tests/integer_format.mjs`: 通過
+- `node tests/fast_backend.mjs target/debug/tsuzuri`: 通過
+- `node tests/compact_strings.mjs target/debug/tsuzuri`: 通過
+- `node tests/tzroutine.mjs target/debug/tsuzuri`: 通過（188 runs）
+- `node tests/examples.mjs target/debug/tsuzuri`: 通過
+- `node tests/os.mjs target/debug/tsuzuri`: 通過（WASI 含む）
+- `target/debug/tsuzuri test --doc std -O0` / `-O3`: 各 1,875 passed
+- `--target wasm64`（`-O0`・`-O3` ビルド）および `tsuzuri test --coverage`: 通過（5/5 行・100% 計測確認）
+

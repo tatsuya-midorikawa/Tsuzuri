@@ -909,6 +909,60 @@ section("the option errors of -Os and -Oz", () => {
   assert.match(help, /-Os, -Oz\s+Optimize for size/);
 });
 
+section("direct literal, integer, and bool IO.puts/IO.print elide UTF-8 conversion and heap-small (PM24)", () => {
+  const hello = example("hello");
+  for (const [label, extra] of [["default -O3", ["-O3"]], ["--no-cache -O3", ["-O3", "--no-cache"]]]) {
+    const exe = build(hello, extra);
+    assert.equal(execute(exe).stdout.trim(), "5050", `hello ${label}`);
+    if (process.platform !== "win32") {
+      const symbols = symbolNames(exe);
+      if (symbols !== null) {
+        for (const name of symbols) {
+          assert.ok(
+            !name.includes("Utf8String.of_str")
+              && !name.includes("tz.utf8string.from_string.bulk")
+              && !name.includes("tz.string.concat_into")
+              && !name.startsWith("tz_small_"),
+            `hello ${label} should not link ${name}`,
+          );
+        }
+      }
+    }
+  }
+  const direct = join(directory, "pm24-direct");
+  const general = join(directory, "pm24-general");
+  mkdirSync(direct, { recursive: true });
+  mkdirSync(general, { recursive: true });
+  writeFileSync(join(direct, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    do! IO.puts "hello"\n    do! IO.puts 5050i64\n    do! IO.puts true\n    0\n');
+  writeFileSync(join(general, "Main.tz"), 'def main :: own unit -> i32 = \\() ->\n    let a = IO.puts "hello"\n    let b = IO.puts 5050i64\n    let c = IO.puts true\n    do! a\n    do! b\n    do! c\n    0\n');
+  const runWasmIo = (file) => {
+    const chunks = [];
+    let instance;
+    const mod = new WebAssembly.Module(readFileSync(file));
+    instance = new WebAssembly.Instance(mod, {
+      tsuzuri_io: {
+        write(dest, ptr, len) {
+          assert.equal(dest, 1);
+          chunks.push(Buffer.from(new Uint8Array(instance.exports.memory.buffer, ptr, Number(len))));
+          return 0;
+        },
+      },
+    });
+    assert.equal(instance.exports.tsuzuri_main(), 0);
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  for (const level of ["-O3", "-Oz"]) {
+    const directWasm = build(direct, ["--target", "wasm32", level], ".wasm");
+    const generalWasm = build(general, ["--target", "wasm32", level], ".wasm");
+    assert.equal(runWasmIo(directWasm), "hello\n5050\ntrue\n", `direct wasm32 ${level}`);
+    assert.equal(runWasmIo(generalWasm), "hello\n5050\ntrue\n", `general wasm32 ${level}`);
+    assert.ok(
+      statSync(directWasm).size < statSync(generalWasm).size,
+      `wasm32 ${level}: direct (${statSync(directWasm).size} B) < general (${statSync(generalWasm).size} B)`,
+    );
+  }
+});
+
 function inspectMachoLayout(file) {
   const otool = spawnSync("otool", ["-l", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   assert.ifError(otool.error);
