@@ -6,9 +6,9 @@
 | 分類 | メモリとサイズ（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P1（`Maybe { ... }` / `Result { ... }` CE のゼロコスト化と、関数型コードの一時クロージャ／小バッファ確保の一括消滅） |
 | 規模 | M |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PR03](_completed/PR03-zero-cost-abstractions.md), [PM06](_completed/PM06-allocation-elimination.md), [PM12](_completed/PM12-non-escaping-small-array-stack-promotion.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR03](PR03-zero-cost-abstractions.md), [PM06](PM06-allocation-elimination.md), [PM12](PM12-non-escaping-small-array-stack-promotion.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)) |
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM05](_completed/PM05-small-allocator.md), [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) |
+| 関連 | [PM05](PM05-small-allocator.md), [PR27](PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の CE 下降・小アロケータ IR 分析に基づく起票。HEAD `8bd761ec`） |
@@ -106,7 +106,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) の CE 下降・エスケープ解析・スタック昇格の記述を更新する。
+- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の CE 下降・エスケープ解析・スタック昇格の記述を更新する。
 - ユーザー可視の言語仕様変更はないため `docs/language.md`・`Tsuzuri-Reference` の更新は不要。
 
 ## 受け入れ条件

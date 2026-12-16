@@ -6,9 +6,9 @@
 | 分類 | メモリとサイズ（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P1（関数型 ADT 表現の 2×〜8× メモリ肥大とキャッシュミス・分岐増を全プログラムで一括解消する） |
 | 規模 | L |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PM01](_completed/PM01-value-layout.md), [PM18](_completed/PM18-recursive-union-headerless-nodes-and-intrusive-drop.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PM01](PM01-value-layout.md), [PM18](PM18-recursive-union-headerless-nodes-and-intrusive-drop.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM08](_completed/PM08-packed-array-layouts.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md) |
+| 関連 | [PM08](PM08-packed-array-layouts.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の全 ADT LLVM レイアウト実測に基づく起票。HEAD `8bd761ec`） |
@@ -133,7 +133,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/03-frontend-and-types.md](../docs/architecture/03-frontend-and-types.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../docs/architecture/05-llvm-wasm-and-abi.md) の値レイアウト・ニッチ最適化節を更新する。
+- [docs/architecture/03-frontend-and-types.md](../../docs/architecture/03-frontend-and-types.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の値レイアウト・ニッチ最適化節を更新する。
 - ユーザー可視の言語契約変更はないため `docs/language.md`・`Tsuzuri-Reference` は不要（必要ならメモリレイアウト注記のみ確認）。
 
 ## 受け入れ条件

@@ -3927,12 +3927,14 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 `Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`bsearch`、`each`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
 `push`・`add`・`insert`・`remove_at`・`reverse`・`sort` などの更新操作は所有する Vec インスタンスを消費して更新後の新しい Vec インスタンスを返却します。`remove` と `remove_all` は結果との組 `(Vec, bool)`・`(Vec, i64)`、`pop` はタプル `(残りのVec, Maybe<末尾要素>)` を返します。
 `Vec.get`、`clone`、および要素を値で受け取るコールバックの関数（`find_index`、`exists`、`sort_with`、`remove_all`、`get_range` など）は要素型に対して `Copy` 制約を要求します。関数名の末尾に `r` を付けた形（`find_indexr`、`existsr`、`sort_withr`、`remove_allr`、`containsr` など）は要素や探す値を借用するので、`Copy` でない要素にも使えます。`_from` と `_range` を付けた範囲指定の関数は、値で受ける形だけです。
-`push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放し、
+`push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放しつつ既存バッファ容量を保持します。
+`Vec.fill value values`（`Copy<T>`）は長さと容量を維持したまま全初期化済み要素を `value` で上書きし（`Array.fill` 経由のバルク／`memset` 経路へ下降）、`Vec.resize length value values`（`Copy<T>`）は既存容量を再利用しつつ長さを `length` へ合わせます（縮小時は切り詰め、伸長時は `value` を末尾追記、負の長さはトラップ）。所有値 `Vec` や `PriorityQueue` をレコードにまとめて線形スレッディング（`own Scratch -> (Result * Scratch)`）し、`Vec.clear`・`Vec.fill`・`Vec.resize`・`PriorityQueue.clear` で再利用することで、`ref mut` や破壊的ループを用いずに再確保ゼロの純粋関数型スクラッチ／エポック状態管理を記述できます。
 `set` および `swap` は既存インデックス要素の安全な更新および交換を行います。
 `at` は要素への共有借用参照を返し、範囲外アクセスの場合は安全にトラップします（`get` は範囲外に対して `None` を返します）。
 インデックス添字アクセスおよび `for` ループによる走査にも対応しており、非 Copy な要素は借用参照として安全に取り扱われます（要素への排他参照は関数 `Vec.at_mut` で得ます。添字の形の排他借用 `ref mut values[i]` はありません）。
 `Vec.extend_slice items (ref mut values)` は、スライス `items: ref [T]` の要素を `Vec` の末尾へその場で複製します（`Copy<T>` が必要です。容量は `add_range` と同じ規則で増え、複製に clone の要らない要素（数値と、それだけからなるレコード・タプルなど）は容量の確保の後の `llvm.memcpy` 1 回です）。`add_range` と `insert_range` もスライスから直接複製し、一時配列を確保しません。容量が足りていれば、これらはヒープを 1 回も確保しません。
 `Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.len (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
+所有値版の `Vec.extend_within start count values`（`Copy<T>`）は非重複範囲（`start + count <= length`）を `Vec.__extend_from_within` へ直結し、重複範囲（`start < length` かつ `start + count > length`）では 1 回の容量確保後に倍増 `Vec.__extend_from_within` コピーで順次 1 要素複製と厳密に同一の周期パターンを生成します。また `Vec.push_n count value values`（`Copy<T>`）は 1 回の容量確保の後に `value` を `count` 回追記します（負数はトラップ）。
 `Vec.as_slice (ref values)` は初期化済みの要素 `[0, length)` を共有スライス `ref [T]` として、`Vec.as_mut_slice (ref mut values)` は排他スライス `ref mut [T..]` として、複製なしで貸します（`Array`・`Simd`・`Net` のスライスを受け取る関数へそのまま渡せます。`as_mut_slice` は長さも容量も変えません）。`Vec.at_mut index (ref mut values)` は 1 要素への排他参照 `ref mut T` を返し、範囲外の添字は `at` と同じくトラップします（`deref` で書き換えるほか、入れ子の `Vec` を `Vec.push_mut x (Vec.at_mut i (ref mut rows))` のようにその場で伸ばせます）。
 C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容量調整する操作も提供されます。`Vec.pop_mut (ref mut values)` は末尾要素の所有権を `Maybe<T>` として取り出し（空なら `None`、容量維持）、`Vec.clear_mut (ref mut values)` は全要素を解放して長さを `0` にし（平たい要素型では要素ループなしの長さに `0` を格納する 1 命令へ下降、容量維持）、`Vec.truncate_mut length (ref mut values)` は長さを `length` 以下へ縮めて余剰要素を解放します（負数はトラップ、平たい要素型はループなし）。`Vec.reserve_mut additional (ref mut values)` および `Vec.grow_mut capacity (ref mut values)` はそれぞれ `reserve`・`grow` と同一の容量拡張規則・`AllocationSize` トラップ条件でバッファ容量をインプレースに確保します。`Vec.pop_mut` が返す `Maybe<T>` は取り出した要素が保持していた借用（contents loan）のみを引き継ぎ、`Vec` 自体への排他借用は呼び出し終了時に解除されます。
 これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身の要素を追記するときは `Vec.extend_from_within` を使います（`Vec.clone` で作った複製のスライスも渡せます）。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` のオーナーに残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。`extend_from_within` は同じ `Vec` の要素を複製するだけなので、`Vec` のオーナーが持つ借用の集合は変わりません。
@@ -4517,6 +4519,7 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `remove_mut (ref key) (ref mut map)` | `ref 'key` で検索して `ref mut HashMap` からインプレース削除し、削除した値を `Maybe<V>` として返却（キーの複製・消費なし） |
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
 | `get_or_insert_mut key default (ref mut map)`／`get_or_insert_with_mut key make (ref mut map)`／`get_or_insert_with_ref_mut key make (ref mut map)` | 単一ハッシュ・単一プローブで検索し、キーが存在すれば `make` を評価せず既存値（`_ref_mut` は非 `Copy` 値にも使える `ref 'value`）を返却、不在時のみ 1 回挿入して返却（テーブル拡張時もハッシュ再計算なし）。所有渡し版 `get_or_insert`／`get_or_insert_with` は `(HashMap * 'value)` を返却 |
+| `try_insert key value map` | 単一ハッシュ・単一プローブで所有渡し挿入を行う。キーが存在すればマップを変更せず `(map, existing, false)` を返却、不在時のみ `(key, value)` を挿入して `(map, value, true)` を返却（ノード ID インターン等で 2 回プローブを排除可能） |
 | `has key (&map)`／`get key (&map)`／`at key (&map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
 | `to_array (&map)`／`keys (&map)`／`values (&map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
@@ -4605,8 +4608,8 @@ def main :: unit -> i32 = \() ->
 - **順序規則**: `Ord<'priority>` に基づく最小値優先（min-heap）です。`NaN` など自己等価性を満たさない優先度は `Vec.sort` および `.NET` と同じくすべての有限・無限値より先に整列し、無限ループや範囲外アクセスを起こしません。
 - **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
 - **所有渡し版とインプレース版**:
-  - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
-  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます。
+  - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`push`・`pop`・`pop_push` は冗長な `Vec.truncate` を省き、フル 4 子内部ノードに対する 2 段トーナメント比較で最小子を選択します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
+  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
 
 ### SmallBytes / SmallVec
 
@@ -5020,6 +5023,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Bytes.push_u16_le`・`Bytes.push_u16_be` | `i16u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u32_le`・`Bytes.push_u32_be` | `i32u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u64_le`・`Bytes.push_u64_be` | `i64u -> ref mut Vec<ubyte> -> unit` |
+| `Bytes.append_u16_le`・`Bytes.append_u32_le`・`Bytes.append_u64_le` | `i16u/i32u/i64u -> own Vec<ubyte> -> Vec<ubyte>`（所有渡し版。D18 非整列 LE ストア `push_u*_le` へ直結） |
+| `Bytes.repeat_within` | `own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte>`（所有渡し版。D24 LZ77 周期重複コピー `Bytes.extend_repeat_within` へ直結） |
 | `Bytes.find`・`Bytes.rfind` | `ubyte -> ref [ubyte] -> Maybe<i64>` |
 | `Bytes.find_from` | `i64 -> ubyte -> ref [ubyte] -> Maybe<i64>` |
 | `Bytes.find_byte2` | `ubyte -> ubyte -> ref [ubyte] -> Maybe<i64>` |
@@ -5089,7 +5094,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 
 - **型**: `ByteWriter.Error`（`BufferFull`｜`InvalidPercentEscape`、`Eq` 導出）、`ByteWriter.SliceWriter { r } { buf: ref mut { r } [ubyte..], pos: i64 }`。
 - **`Vec<ubyte>` 書出し（容量事前確保時はヒープ確保 0 回）**:
-  - バイト・文字列: `u8`・`put`・`utf8`（ゼロコピー `Vec.extend_slice`）・`str`（UTF-16 直接 UTF-8 変換、サロゲートペアは 4 バイト UTF-8、孤立サロゲートは U+FFFD）。
+  - バイト・文字列: `u8`・`u16_le`・`u32_le`・`u64_le`（D18 非整列 LE ワード追記 `Bytes.push_u*_le` へ直結）・`put`・`utf8`（ゼロコピー `Vec.extend_slice`）・`str`（UTF-16 直接 UTF-8 変換、サロゲートペアは 4 バイト UTF-8、孤立サロゲートは U+FFFD）。
   - 数値: `i64`・`u64`・`hex`・`hex_up`（`integer.ll` で `Vec` 空き領域へ直接書出し）・`f64`・`f64_fixed`（`precision: 0..=4096`、`numeric.ll` の標準 `Format` と同一の最近接偶数丸めおよび `nan`・`inf`・`-inf`・`-0` 処理、範囲外精度はトラップ）。
   - 16 バイト SIMD 高速エスケープ・エンコード:
     - HTML5/OWASP: `html_esc`・`html_esc_utf8`・`html_esc_str`（`&`→`&amp;`・`<`→`&lt;`・`>`→`&gt;`・`"`→`&quot;`・`'`→`&#39;`）。
@@ -5299,10 +5304,14 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.clear_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.truncate_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.shrink` | $O(n)$ | - | - |
+| `Vec.fill` | $O(n)$ | 0.1.0 | `Array.fill` |
+| `Vec.resize` | $O(n + k)$ | 0.1.0 | `Vec.fill` |
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
 | `Vec.extend_slice` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.add_range` |
-| `Vec.extend_from_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_slice` |
+| `Vec.extend_from_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_slice`, `Vec.extend_within` |
+| `Vec.extend_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_from_within` |
+| `Vec.push_n` | 償却 $O(k)$、最悪 $O(n + k)$ | 0.1.0 | `Vec.resize` |
 | `Vec.add_range_seq` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.append` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.insert` | $O(n)$ | - | - |
@@ -5443,7 +5452,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.get_or_insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
 | `HashMap.get_or_insert_with_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
 | `HashMap.get_or_insert_with_ref_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
-| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut`, `HashMap.try_insert` |
+| `HashMap.try_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert` |
 | `HashMap.get_or_insert_with` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
 | `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove` |
 | `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove_ref` |

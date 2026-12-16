@@ -424,6 +424,20 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
     - `rational_mixed_accum [r64-lazy]`: `30.410 ms`（`PW01-after`、`PR50-before` `31.407 ms`）→ Phase 1 `8.617 ms` → Phase 2 候補 2（`tz_rat64_op_gcd`）**`7.794 ms`**（`PW02-after`、`0.256×` / **3.90 倍高速化**）。`[r128-lazy]`: `21.114 → 14.793 ms`。
     - D2 比較（`r64-lazy` / `chain_6op`）: 1 段ビット長和 `llvm.ctlz`（採択: `8.617 / 0.494 ms`）が代案 A `smul.with.overflow`（`8.944 / 0.480 ms`）および代案 B 2 段判定（`8.828 / 0.560 ms`）を上回った。詳細比較表は [PW02 完了記録](../_perfs/_completed/PW02-wave2-runtime-and-formatter-measures.md) を参照。
 
+- **Wave 4（[PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md)）再計測の記録（`PW04-after`、関数型プログラミング記述の汎用最適化＋標準ライブラリ改善）**:
+  - **計測日**: `2026-12-16`（`dirty: false` 全 282 行 + `apps` 全 11 種目、単独実行）
+  - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS 27.2.1（Darwin 27.2.1）、`cpu_mode: generic`
+  - **コンパイラ**: `tsuzuri 2026.12.14+stable.1`、SHA-256 `abe82e4a1e5e9a1c09ac0b6c3852ad46cfebf59fffefd0c8e5103a3b0b362ecd`（`target/perf/PW04-compiler/tsuzuri`）、PR `#331`
+  - **ソースツリー識別（記録の規約 2）**: `src` `6b7b586756b5c890582d404b8197e8040fc28e90` / `crates` `88ad8a0c076c596b4aba1d876089b30e26350339` / `std` `b920d188b4998b17d511bef5c8a705cae76fe3b1` / `guide` `99f96874e6acde8d434b0a7ad795a3dddecb646e` / `Cargo.toml` `34233528ee5ec5a076e76ff4961444fa13f694ed` / `Cargo.lock` `cc9a51e3395a56916ccf890a39198987f21bf659`
+  - **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`node: v20.19.6`（`run-apps.mjs` は Node `v24.21.0`）
+  - **計測前後の負荷（`uptime`）**: 開始前 `8.87 14.74 21.10` → 終了後 `13.38 14.73 16.17`
+  - **生データ保存先**: `target/perf/PW04-after`（全 10 実装 `algorithm`［`tsuzuri`・`tsuzuri_fp`・C・C++・Rust・Zig・Go・C#・JS・Python］＋`apps` 11 種目）
+  - **`Tsuzuri (FP)` Before（Wave 3 `ac87327f`）→ After（Wave 4 `PW04-after`、9 サンプル中央値）**:
+    - `deflate`: 幾何平均 **`4.181 → 3.445 ms`（−17.6%）**、`compress_fast` **`3.933 → 2.913 ms`（−25.9%、Go・C# 超え）**、`inflate` **`1.456 → 1.212 ms`（−16.8%）**、`-O3` ビルド `1,285.8 → 1,196.2 ms`（−7.0%）、`--strip` **`132.2 → 116.1 KB`（−12.2%）**。
+    - `regex`: 幾何平均 **`2.253 → 1.805 ms`（−19.9%、JavaScript 超え）**、`regex_captures` **`1.998 → 0.949 ms`（−52.5%・2.11 倍高速化、JavaScript 超え）**、`regex_dfa` `9.686 → 9.461 ms`、Captures RSS `3.55 → 3.42 MiB`。
+    - `dijkstra`: 幾何平均 **`5.563 → 4.560 ms`（−18.0%、Go 4.708 ms 超え）**、`dijkstra_build` **`3.044 → 2.207 ms`（−27.5%）**、`dijkstra_sssp` **`6.493 → 5.682 ms`（−12.5%）**、`dijkstra_bidir` **`8.709 → 7.563 ms`（−13.2%）**、ピーク RSS **`5.08/5.53 → 4.86/5.09 MiB`（命令型・Rust より省メモリ）**、`-O3` ビルド `913.2 → 889.6 ms`。
+    - **既存 `apps` 11 種目無退行確認（`target/perf/PW04-after/apps.jsonl`）**: `csv_aggregate` `8.624 → 7.810 ms`（−9.4%）、`format_join` `5.117 → 4.770 ms`（−6.8%）、`tokenize` `2.815 → 2.638 ms`（−6.3%）、`filter_pipeline` `0.574 → 0.571 ms`（−0.6%）など全 11 種目で退行なし。
+
 - **Wave 3（[PW03](../_perfs/_completed/PW03-wave3-conditional-measures-after-remeasurement.md)）再計測の記録（`PW03-after`、性能改善計画（改訂 2）完了）**:
   - **計測日**: `2026-12-16`（`dirty: false` 全 2,886 行、`slot.mjs` 単独実行）
   - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS 27.2.1（Darwin 27.2.1）、`cpu_mode: generic`

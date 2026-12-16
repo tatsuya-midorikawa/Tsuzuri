@@ -6,9 +6,9 @@
 | 分類 | 実行速度（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P0（`regex/tsuzuri_fp` の全マッチで発生するヒープ確保＋コピーを根絶し、共用体＋配列を使うすべての関数型プログラムに効く） |
 | 規模 | M |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PM07](_completed/PM07-copy-elision.md), [A17](../_features/_completed/A17-last-use-move.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PM07](PM07-copy-elision.md), [A17](../../_features/_completed/A17-last-use-move.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)) |
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR25](_completed/PR25-immutable-array-and-frozen-ref-invariant-loads.md), [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md) |
+| 関連 | [PM06](PM06-allocation-elimination.md), [PR25](PR25-immutable-array-and-frozen-ref-invariant-loads.md), [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/regex` `tsuzuri_fp` の `-O3` IR・ARM64 逆アセンブリ分析に基づく起票。HEAD `8bd761ec`） |
@@ -114,7 +114,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) の `match` ビュー束縛とコピー除去の節を更新する。
+- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の `match` ビュー束縛とコピー除去の節を更新する。
 - ユーザー可視の言語仕様変更はないため `docs/language.md`・`Tsuzuri-Reference` の更新は不要。
 
 ## 受け入れ条件

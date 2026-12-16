@@ -6,15 +6,15 @@
 | 分類 | Wave（実装単位の親チケット。関数型記述のゼロコスト抽象化・性能パリティ Wave 4） |
 | 優先度 | P0（特定の関数・ベンチマークに依存しない汎用コンパイラ改善 5 件と標準ライブラリ／API 改善 3 件を一括実装し、`Tsuzuri (FP)` と命令型 `Tsuzuri` の実行速度・メモリ・ビルド時間・バイナリサイズ格差を構造的に解消する） |
 | 規模 | XL（子チケット 8 件：汎用コンパイラ 5 件 `PR55` M・`PR56` M・`PR57` L・`PM28` L・`PM29` M、API・標準ライブラリ 3 件 `PR58` S・`PR59` M・`PR60` M） |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md), [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md), [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md), [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md), [PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md), [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md), [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md), [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md), [PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
 | 後続 | – |
-| 関連 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（完了済み Wave 3 の `Array` 多段融合・名前つき関数非捕捉アダプタと、`PR55` の汎用 `Pipe` 正規化が補完関係にある：D2）, [PR03](_completed/PR03-zero-cost-abstractions.md), [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [PM01](_completed/PM01-value-layout.md), [PM06](_completed/PM06-allocation-elimination.md), [PM07](_completed/PM07-copy-elision.md), [PM12](_completed/PM12-non-escaping-small-array-stack-promotion.md), [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) |
+| 関連 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR52](PR52-three-stage-array-pipeline-fusion.md)（完了済み Wave 3 の `Array` 多段融合・名前つき関数非捕捉アダプタと、`PR55` の汎用 `Pipe` 正規化が補完関係にある：D2）, [PR03](PR03-zero-cost-abstractions.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PR27](PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [PM01](PM01-value-layout.md), [PM06](PM06-allocation-elimination.md), [PM07](PM07-copy-elision.md), [PM12](PM12-non-escaping-small-array-stack-promotion.md), [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) |
 | 子チケット | PR55・PR56・PR57・PM28・PM29・PR58・PR59・PR60 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` への純粋関数型変種 `tsuzuri_fp` 追加・9 サンプル実測・LLVM IR / ARM64 逆アセンブリ / OS `malloc` トレース / `TSUZURI_TIME_PASSES=1` 分析に基づく起票。Wave 3 完了後 `ac87327f` で再基準化） |
 | 承認 | 不要（全 8 件の子チケットがいずれも観測可能な言語意味論・所有権／借用規則・外部 C/WASM ABI を変更しない内部最適化および D-59/D-70 準拠の標準ライブラリ純追加である。各子チケットの決定事項と本 Wave の D1〜D6 に記録する） |
 | 改善する劣位 | `benchmarks/algorithm` 3 スイートにおける純粋関数型 `Tsuzuri (FP)` 対 命令型 `Tsuzuri`（Wave 3 `ac87327f`）の全劣位：`deflate` 速度 1.59×（4.181 vs 2.627 ms、`malloc` 4,960 vs 34 回・39.9 vs 9.4 MB）・ビルド 1.41×（1,285.8 vs 911.4 ms）・サイズ 1.14×、`regex` 速度 **2.76×**（2.253 vs 0.817 ms、`dfa` 9.686 vs 2.959 ms・`captures` 1.998 vs 0.513 ms・`find_at` フレーム 5,888 vs 208 B）・ビルド 1.94×・サイズ 1.49×、`dijkstra` 速度 **2.02×**（5.563 vs 2.755 ms、`build` 3.044 vs 0.895 ms・`bidir` `malloc` 66.3 vs 11.9 MB）・ビルド 1.19×。これらは個別ベンチマーク固有ではなく、パイプライン高階関数・共有 `match`・線形所有状態スレッディング・ADT レイアウト・CE サンク・所有値標準コレクションという関数型コード全般の共通ボトルネックに起因する。 |
-| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` CI 節、G70）、`node scripts/repo-kb.mjs train`、Wave 1〜3 の完了記録（[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)・[PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md)・[PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md)）と `PX06` の計測記録規約 |
+| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` CI 節、G70）、`node scripts/repo-kb.mjs train`、Wave 1〜3 の完了記録（[PW01](PW01-wave1-approval-free-p0-measures.md)・[PW02](PW02-wave2-runtime-and-formatter-measures.md)・[PW03](PW03-wave3-conditional-measures-after-remeasurement.md)）と `PX06` の計測記録規約 |
 | 主な影響ファイル | `benchmarks/results.md`, `benchmarks/results.html`, `benchmarks/algorithm/README.md`, `docs/benchmarks.md`, `docs/language.md`, `docs/architecture.md`, `_perfs/README.md`（締めくくりのコミットで再合成・更新する共有ホットスポット。子チケットごとのソース変更は各子チケットの欄） |
 | 計測対象 | `benchmarks/algorithm/run.mjs`（`deflate`・`regex`・`dijkstra` の `tsuzuri` と `tsuzuri_fp` 両方、9 サンプル：実行速度・ピーク RSS・`-O3`/`-O0` ビルド時間・バイナリサイズ・SLOC）、`benchmarks/run-apps.mjs`（命令型・既存関数型アプリに退行がないことの確認）、`TSUZURI_TIME_PASSES=1`・OS `malloc` プローブ・IR 行数／`@tz.alloc` 箇所数 |
 
@@ -139,18 +139,18 @@
 ## ドキュメント
 
 - 各子チケットが変更する章ソース（`docs/architecture/*.md`・`docs/language/*.md`）を締めくくりコミットで `docs/architecture.md`・`docs/language.md` へ再合成する（`node scripts/gen-docs.mjs`）。
-- 再計測結果を [benchmarks/algorithm/README.md](../benchmarks/algorithm/README.md)・[benchmarks/results.md](../benchmarks/results.md)・[benchmarks/results.html](../benchmarks/results.html)・[docs/benchmarks.md](../docs/benchmarks.md) に反映する（`.github/instructions/benchmarks.instructions.md` と `PX06` 記録規約に準拠）。
-- [_perfs/README.md](README.md) の表と Wave 4 実測要約を更新する。
+- 再計測結果を [benchmarks/algorithm/README.md](../../benchmarks/algorithm/README.md)・[benchmarks/results.md](../../benchmarks/results.md)・[benchmarks/results.html](../../benchmarks/results.html)・[docs/benchmarks.md](../../docs/benchmarks.md) に反映する（`.github/instructions/benchmarks.instructions.md` と `PX06` 記録規約に準拠）。
+- [_perfs/README.md](../README.md) の表と Wave 4 実測要約を更新する。
 - companion リポジトリ `Tsuzuri-Reference` の更新対象ページ（`PR58`/`PR59`/`PR60` で追加された公開 API）を同期する。
 
 ## 受け入れ条件
 
-- [ ] 全 8 件の子チケット（`PR55`・`PR56`・`PR57`・`PM28`・`PM29`・`PR58`・`PR59`・`PR60`）が完了し、各自の受け入れ条件を満たして `_perfs/_completed/` へ移動されている（やむなく分離・見送る場合は理由と状態を明記）。
-- [ ] `target/perf/PW04-after`（9 サンプル・`dirty: false`）で `benchmarks/algorithm` 3 スイートの `Tsuzuri (FP)` がベースライン（`deflate` 4.181 ms / `regex` 2.253 ms / `dijkstra` 5.563 ms）から有意に高速化され、OS `malloc` 回数・`-O3` ビルド時間・バイナリサイズも改善している。
-- [ ] 命令型 `Tsuzuri`（`benchmarks/algorithm` および `benchmarks/run-apps.mjs`）に有意な退行がない。
-- [ ] `tsuzuri_fp` コア 3 ファイルが純粋関数型規律（`let mut`・`ref mut`・`while`・`for` ゼロ）を維持したまま全境界・1 MiB コーパス完全一致を通過する。
-- [ ] 全 T2 検証・`node scripts/check-pr-ready.mjs`・`ci.yml`＋`ci:full`（全 5 ホスト＋WASM）がすべてグリーンである。
-- [ ] 公開ドキュメント（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`benchmarks/results.*`・`_perfs/README.md`・`Tsuzuri-Reference`）が同期されている。
+- [x] 全 8 件の子チケット（`PR55`・`PR56`・`PR57`・`PM28`・`PM29`・`PR58`・`PR59`・`PR60`）が完了し、各自の受け入れ条件を満たして `_perfs/_completed/` へ移動されている（やむなく分離・見送る場合は理由と状態を明記）。
+- [x] `target/perf/PW04-after`（9 サンプル・`dirty: false`）で `benchmarks/algorithm` 3 スイートの `Tsuzuri (FP)` がベースライン（`deflate` 4.181 ms / `regex` 2.253 ms / `dijkstra` 5.563 ms）から有意に高速化され、OS `malloc` 回数・`-O3` ビルド時間・バイナリサイズも改善している。
+- [x] 命令型 `Tsuzuri`（`benchmarks/algorithm` および `benchmarks/run-apps.mjs`）に有意な退行がない。
+- [x] `tsuzuri_fp` コア 3 ファイルが純粋関数型規律（`let mut`・`ref mut`・`while`・`for` ゼロ）を維持したまま全境界・1 MiB コーパス完全一致を通過する。
+- [x] 全 T2 検証・`node scripts/check-pr-ready.mjs`・`ci.yml`＋`ci:full`（全 5 ホスト＋WASM）がすべてグリーンである。
+- [x] 公開ドキュメント（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`benchmarks/results.*`・`_perfs/README.md`・`Tsuzuri-Reference`）が同期されている。
 
 ## 落とし穴
 
@@ -172,3 +172,13 @@
 - **D4**: Before 基準は Wave 3 完了後 `ac87327f`（`target/perf/PW03-after`・`target/perf/pw03-fp`）とし、Wave 4 着手時の `main` にコンパイラ差分があれば同一計測機で `target/perf/PW04-before` を取り直す。
 - **D5**: `PM29` が `src/runtime/heap-small-native.ll` を変更するため、トレイン PR の CI 実行には `ci:full` ラベルを付与して全 5 ホスト＋WASM を検証する。
 - **D6**: 新規標準ライブラリ API（`PR58`・`PR59`・`PR60`）の公開ドキュメントは同一 Wave 完了と合わせて `Tsuzuri-Reference` へ同期する。
+
+## 完了の記録（2026-12-16）
+
+- **子チケット全 8 件完了（G70 1 チケット = 1 完結コミット＋締めくくり 1 コミット）**: `PR55`・`PR56`・`PR57`・`PM28`・`PM29`・`PR58`・`PR59`・`PR60` すべて独立コードレビュー（計 16 件の実害不具合修正・回帰テスト追加）およびフル T2 検証（`cargo nextest` 4,644/4,644、Node E2E 6 スイート、`tsuzuri test --doc std -O0/-O3` 1,887×2、`cargo clippy` 既定／`--no-default-features`、`sh scripts/check-runtime-includes.sh` 72 ファイル）を通過。
+- **静穏 `PW04-after` 9 サンプル実測（`b1b19bdd`、SHA-256 `abe82e4a…`、`dirty: false` 全 282 行＋`apps` 全 11 種目、生データ `target/perf/PW04-after`）**:
+  - `deflate` `Tsuzuri (FP)`: 幾何平均 **`4.181 → 3.445 ms`（−17.6%、対命令型 `1.59x → 1.34x`）**、`compress_fast` **`3.933 → 2.913 ms`（−25.9%、Go・C# 超え）**、`inflate` **`1.456 → 1.212 ms`（−16.8%）**、`-O3` ビルド `1,285.8 → 1,196.2 ms`（−7.0%）、`--strip` **`132.2 → 116.1 KB`（−12.2%）**。命令型も `2.627 → 2.570 ms`（−2.2%）と無退行。
+  - `regex` `Tsuzuri (FP)`: 幾何平均 **`2.253 → 1.805 ms`（−19.9%、JavaScript 超え）**、`regex_captures` **`1.998 → 0.949 ms`（−52.5%・2.11 倍高速化、JavaScript 超え）**、`regex_dfa` `9.686 → 9.461 ms`、Captures RSS `3.55 → 3.42 MiB`。命令型 `-O3` ビルド `1,190.1 → 1,132.3 ms`（−4.9%）。
+  - `dijkstra` `Tsuzuri (FP)`: 幾何平均 **`5.563 → 4.560 ms`（−18.0%、Go 4.708 ms 超え）**、`build` **`3.044 → 2.207 ms`（−27.5%）**、`sssp` **`6.493 → 5.682 ms`（−12.5%）**、`bidir` **`8.709 → 7.563 ms`（−13.2%）**、ピーク RSS **`5.08/5.53 → 4.86/5.09 MiB`（命令型・Rust より省メモリ）**、`-O3` ビルド `913.2 → 889.6 ms`。命令型 `-O3` ビルド `766.5 → 676.7 ms`（−11.7%）。
+  - 既存 `apps` 11 種目（Node `v24.21.0`、`dirty: false`）: `csv_aggregate` −9.4%・`format_join` −6.8%・`tokenize` −6.3%・`filter_pipeline` −0.6% を含め全 11 種目で退行なし。
+- **ドキュメント・レポート同期**: `node scripts/gen-docs.mjs` による `docs/language.md`・`docs/architecture.md` 再合成、`benchmarks/results.md`・`benchmarks/results.html`（`WORKLOADS`・`ALGO_SUITES`・全 13 DOM セクション VM 検証）・`benchmarks/algorithm/README.md`・`docs/benchmarks.md`・`_perfs/README.md` 同期、および companion リポジトリ `Tsuzuri-Reference` 6 ページ同期（`check-docs.mjs` 49 実行例・`check-cli-docs.mjs` 全 1,929 公開関数一致）を完了。
