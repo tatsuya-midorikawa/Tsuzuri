@@ -4,6 +4,13 @@
 def next_state :: i64u -> i64u
 fn next_state state = state * 6364136223846793005 + 1442695040888963407
 
+def mix64 :: i64u -> i64u
+fn mix64 value =
+    let mut x = value
+    x = (x ^ (x >>> 30)) * 13787848793156543929i64u
+    x = (x ^ (x >>> 27)) * 10723151780598845931i64u
+    x ^ (x >>> 31)
+
 def fold :: i64u -> i64u -> i64u
 fn fold total value = total * 31 + value
 
@@ -91,6 +98,48 @@ fn set_algebra size =
     let! second = Time.mono ()
     ((Set.len (ref common) + Set.len (ref different) + Set.len (ref both)) as i64u, Result.get second - Result.get first)
 
+// Builds a map of `size` distinct keys, then alternates removing an existing key and inserting a new key 20,000 times.
+def churn :: i64 -> (i64u * i64)
+fn churn size =
+    if size <= 0 then (0i64u, 0i64)
+    else
+        let steps = 20000i64
+        let mut map: Map<i64u, i64u> = Map.empty()
+        for index in 0i64 ..= size - 1 do
+            let key = mix64 (index as i64u)
+            map = Map.insert key (key & 1023) map
+        let! first = Time.mono ()
+        for step in 0i64 ..= steps - 1 do
+            let old_key = mix64 (step as i64u)
+            let new_key = mix64 ((size + step) as i64u)
+            map = Map.remove old_key map
+            map = Map.insert new_key (new_key & 1023) map
+        let! second = Time.mono ()
+        assert (Map.len (ref map) == size)
+        let total = Map.fold (\acc k v -> fold (fold acc (deref k)) (deref v)) (Map.len (ref map) as i64u) (ref map)
+        (total, Result.get second - Result.get first)
+
+// Same steady-state churn workload for Set.
+def set_churn :: i64 -> (i64u * i64)
+fn set_churn size =
+    if size <= 0 then (0i64u, 0i64)
+    else
+        let steps = 20000i64
+        let mut set: Set<i64u> = Set.empty()
+        for index in 0i64 ..= size - 1 do
+            let key = mix64 (index as i64u)
+            set = Set.insert key set
+        let! first = Time.mono ()
+        for step in 0i64 ..= steps - 1 do
+            let old_key = mix64 (step as i64u)
+            let new_key = mix64 ((size + step) as i64u)
+            set = Set.remove old_key set
+            set = Set.insert new_key set
+        let! second = Time.mono ()
+        assert (Set.len (ref set) == size)
+        let total = Set.fold (\acc k -> fold acc (deref k)) (Set.len (ref set) as i64u) (ref set)
+        (total, Result.get second - Result.get first)
+
 def main :: Array<string> -> i32 = \args ->
     let size: i64 = Maybe.get (Parse.parse (ref args[1]))
     let name = strdup (ref args[0])
@@ -100,6 +149,8 @@ def main :: Array<string> -> i32 = \args ->
         elif name == "remove_random" then remove_random size
         elif name == "insert_ascending" then insert_ascending size
         elif name == "update_counter" then update_counter size
+        elif name == "churn" then churn size
+        elif name == "set_churn" then set_churn size
         else set_algebra size
     match outcome with
     | (checksum, elapsed) -> do! IO.puts $"{name} {size} {checksum} {elapsed}"

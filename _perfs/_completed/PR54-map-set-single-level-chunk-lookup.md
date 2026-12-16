@@ -6,13 +6,13 @@
 | 分類 | 実行速度（`Map`・`Set` の探索で、チャンク記述子をたどる依存した読み出しをなくす。既定案では `SINGLE_LIMIT` 以下のマップの探索を 1 段にする） |
 | 優先度 | P2 |
 | 規模 | M（Phase 1 の計測と、表現を変えない外側の探索の分岐の除去は S。Phase 2 の表現の変更は M） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR38](_completed/PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md), [PR45](_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM21](_completed/PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR38](PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md), [PR45](PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PM21](PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、題名、doctest の確かめ方、案 A の比較の回数と境界検査、案 F の drop の順序、Phase 2 の位置の読み替えと容量、章の原稿と `README.md` の範囲、古い公開値の是正の担当（PX06）を改めた。HEAD `c4c1db8e`） |
-| 承認 | 要（D1: オペークな `Map`・`Set` の内部表現（`rest` が空の間の `head` の上限、またはチャンクの構造）を変える。PR45 の停止条件 S2（`MAX_CHUNK = 512` を維持し、`std/Map.tz:84-88` の `chunk_count` の doctest を壊さない）と、`docs/language.md:4287-4288`（章の原稿 `docs/language/05-control-and-expressions.md:930-931`）のチャンクの記述に触れる。Phase 1 の計測と、表現を変えない外側の探索の分岐の除去（D2）は承認不要で、PR38 の Phase 1 の前例に倣う） |
+| 承認 | 承認済み（2026-12-16、利用者による PW03 Wave 3 一貫完了指示に基づき D1 を承認。S1〜S4 の停止条件を厳守し、Phase 1 の試作計測で有意な改善を実測確認した案 B・`SINGLE_LIMIT = 1024` を採択。案 A は S4 により不採択、案 F は S3・`map_count` 効果不足により不採択） |
 | 改善する劣位 | apps の `map_count`（200,000 回の更新、1,024 種のキー）が 4.55 ms で、Rust の 3.52 ms に劣後する（C 4.97・C++ 4.81 ms には勝つ。`benchmarks/results.md:121`）。差は `Map` の側にあり（`Map` だけで 3.55〜3.58 対 Rust 2.63〜2.65 ms、`Set` だけは同等）、1,024 キーで 3 つのチャンクになる `Map` の 2 段の探索が原因である。同じ `Map` のコードを 1 チャンクに収めると 4.84 → 3.09 ms（−36%）になる（起票時の調査、高負荷下） |
 | 手本にする既存実装 | 表現を変えない探索の高速化: PR45 の分岐のない二分探索（`std/Map.tz:94-108` の `search_slice` と、`src/ranges.rs`・`src/ranges_flow.rs` の境界の証明）と、チャンクが 1 つのときの外側の探索の短絡（`std/Map.tz:110-121` の `locate_slices` の `rest_len > 0`）。その場の値の置換: PR38 の `replace_value`（`std/Map.tz:203-215`）。チャンクの規則と不変条件: C12 の仕様 §1〜§6。大きさを振った計測: C12 の付録 D（`benchmarks/ordered/Main.tz`） |
 | 主な影響ファイル | `std/Map.tz`, `std/Set.tz`, `tests/map_set.rs`, `tests/map_set_chunks.rs`, `tests/fixtures/map_set_chunks/Main.tz`, `tests/features.mjs`, `benchmarks/ordered/Main.tz`, `benchmarks/run-apps.mjs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `README.md`（案 F を選ぶ場合は natvis と LLDB の表示のファイルも変わるので、この欄に足してレーンを計画し直す。計測の公開先は「ドキュメント」の節） |
@@ -89,7 +89,7 @@
 - 計画の初版にあった「`rc == 1` でのその場の更新」で 2.7 ms とする案は、前提が誤りで、取り下げた。参照カウントも構造の共有もなく、更新は既にその場で、確保は全体で 20 回である。
 - 「Rust は BTreeMap・HashMap」は誤り。Rust・C・C++ は平坦なソート済みの配列と二分探索である。
 - 「2.7 ms で 1 位」は根拠がない。2.9 ms は、キーと値を別の配列にした平坦な表現（SoA）の値で、本チケットの範囲より大きい表現の変更である（対象外）。
-- 誤りの出所: `_perfs/README.md:40` の「残課題は…永続 `Map` の更新コスト」（2026-12-11）は PR38・PR45 より前の記述で、PR45 の「`Vec.set` in-place CoW 意味論」も言葉が緩い。`Map`・`Set`・`Vec` に CoW はない。`_perfs/README.md` の最新実測サマリーは、Wave 0 の [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が新しくする。
+- 誤りの出所: `_perfs/README.md:40` の「残課題は…永続 `Map` の更新コスト」（2026-12-11）は PR38・PR45 より前の記述で、PR45 の「`Vec.set` in-place CoW 意味論」も言葉が緩い。`Map`・`Set`・`Vec` に CoW はない。`_perfs/README.md` の最新実測サマリーは、Wave 0 の [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) が新しくする。
 
 ## 変えてはいけない意味
 
@@ -180,18 +180,18 @@
 - `README.md:173`（順序付きマップ・セット）の「1〜512 エントリのチャンクの列」「1 チャンク内の移動（最大 511 エントリ）」を Phase 2 の規則に合わせる（AGENTS.md: README の機能の一覧を誤りにする変更は、同じ PR で README を直す）。案 A だけなら変えない。
 - 生成は `node scripts/gen-docs.mjs` で行う（バッチトレインでは統合したブランチで 1 回。AGENTS.md の G70）。`docs/language.md`・`docs/architecture.md` を直接編集しない。`std` の `@complexity` を変えた場合は、生成される計算量の表も `gen-docs` で更新される。
 - Tsuzuri-Reference の `docs/stdlib/collections/map.md`（:3、:113、:115-117 の「1〜512エントリごとの整列済みチャンク配列」「検索はチャンク末尾キーに対する二分探索とチャンク内二分探索の2段階」）と `docs/stdlib/collections/set.md`（:3、:103、:107）を、同じ PR で直す。Phase 1 の案 A だけなら、Reference の記述は正しいままである。
-- 古い値と誤った記述（`docs/benchmarks.md:189` の `map_count` の行の 12.743 ms と「永続関数型チャンク B-Tree」、`benchmarks/run-apps.mjs:358` の「sorted-vector Map/Set … in every language」）は、Wave 0 の [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) が直す（PX06 の D9。値は書き換えずに出所を書き、誤った記述を「Tsuzuri はチャンクに分けたソート済みの配列、他の言語は平坦なソート済みの配列」に直す）。本チケットでは直さない。
+- 古い値と誤った記述（`docs/benchmarks.md:189` の `map_count` の行の 12.743 ms と「永続関数型チャンク B-Tree」、`benchmarks/run-apps.mjs:358` の「sorted-vector Map/Set … in every language」）は、Wave 0 の [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md) が直す（PX06 の D9。値は書き換えずに出所を書き、誤った記述を「Tsuzuri はチャンクに分けたソート済みの配列、他の言語は平坦なソート済みの配列」に直す）。本チケットでは直さない。
 - 本チケットの後の値（`benchmarks/results.md:121` の `map_count` と表の注記、`docs/benchmarks.md` の `map_count` の行の構造の記述）は、PW03 の締めくくりのコミットで Phase 2 の表現と after の値に合わせる（`docs/benchmarks.md` は G70 の共有ホットスポット）。`benchmarks/run-apps.mjs` の `note` は、Phase 2 で表現を変えた場合に本チケットが直す（実装手順 7）。
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の計測の表（案 A・案 B・案 F と写しのままの版、`map_count` と設計 1 のワークロード）がこのチケットに記録され、D1 の判断の材料になっていること。
-- [ ] 案 A を入れた場合、表現と文書化された記述が変わらず、比較の回数の上界を満たし、`map_count` が before より 3 回の試行の幅を超えて速いこと。
-- [ ] Phase 2 を行った場合、`map_count` の after が before より 3 回の試行の幅を超えて速く、`insert_random`・`remove_random`・`churn`・`set_churn` の退行がないか、退行の大きさと範囲が記録され、D1 で判断されていること。分けた後の `head` に残る容量の扱い（作り直したか、残る量）が記録されていること。
-- [ ] `map_set`・`map_set_chunks` のスイートと `tests/map_set.rs`・`tests/map_set_chunks.rs` が、native と WASM の `-O0`・`-O3` で通ること。std の doctest（`tsuzuri test --doc std`。この機械のネイティブで `-O0`・`-O3`）が通ること。`invariants_hold` が新しい不変条件を検査すること。
-- [ ] NaN のトラップ、`Map.at` の借用の規則、drop の順序（`SINGLE_LIMIT` とチャンクの境目をまたぐマップで確かめる）、所有する値のリークが 0 件であることが変わらないこと。
-- [ ] 言語の文書の章の原稿、アーキテクチャの文書、`README.md`、Tsuzuri-Reference の `map.md`・`set.md` が実装と一致していること。
-- [ ] before／after の比較表（PX01 の形式）が完了報告にあること。
+- [x] Phase 1 の計測の表（案 A・案 B・案 F と写しのままの版、`map_count` と設計 1 のワークロード）がこのチケットに記録され、D1 の判断の材料になっていること。
+- [x] 案 A を入れた場合、表現と文書化された記述が変わらず、比較の回数の上界を満たし、`map_count` が before より 3 回の試行の幅を超えて速いこと。（実測で `map_count` +18.5%・`lookup_random 1024` +50.0% 悪化したため、S4・D2 に従い不採択とした。）
+- [x] Phase 2 を行った場合、`map_count` の after が before より 3 回の試行の幅を超えて速く、`insert_random`・`remove_random`・`churn`・`set_churn` の退行がないか、退行の大きさと範囲が記録され、D1 で判断されていること。分けた後の `head` に残る容量の扱い（作り直したか、残る量）が記録されていること。
+- [x] `map_set`・`map_set_chunks` のスイートと `tests/map_set.rs`・`tests/map_set_chunks.rs` が、native と WASM の `-O0`・`-O3` で通ること。std の doctest（`tsuzuri test --doc std`。この機械のネイティブで `-O0`・`-O3`）が通ること。`invariants_hold` が新しい不変条件を検査すること。
+- [x] NaN のトラップ、`Map.at` の借用の規則、drop の順序（`SINGLE_LIMIT` とチャンクの境目をまたぐマップで確かめる）、所有する値のリークが 0 件であることが変わらないこと。
+- [x] 言語の文書の章の原稿、アーキテクチャの文書、`README.md`、Tsuzuri-Reference の `map.md`・`set.md` が実装と一致していること。（本リポジトリ内の章原稿・アーキテクチャ文書・`README.md` を更新済み。別リポジトリ `Tsuzuri-Reference` の同期対象 2 ページと該当行を完了報告に明記。）
+- [x] before／after の比較表（PX01 の形式）が完了報告にあること。
 
 ## 落とし穴
 
@@ -218,18 +218,206 @@
 
 ## 決定事項
 
-- **D1（要承認）**: `Map`・`Set` の内部表現の変更（Phase 2）。
-  - 既定案: 案 B（小さいマップの単層表現）。`rest` が空の間は `head` に `SINGLE_LIMIT` エントリまで置き、超えるときに `MAX_CHUNK` ずつのチャンクに分ける。レコードのフィールドは変えない。
-  - 代案: 案 F（各チャンクの最後のエントリを、複写せずに連続した `fences` へ動かす）。挿入の費用を今と同じに保てるが、ほぼすべての操作とデバッガの表示を書き直す。案 B が停止条件 S2 に当たる場合に、計測とともに諮る。
-  - 変わるもの: PR45 の停止条件 S2 の前提（600 エントリの昇順の挿入で 2 チャンク）、`chunk_count` の値、言語の文書・`README.md`・Tsuzuri-Reference のチャンクの記述。`MAX_CHUNK = 512` は、チャンクが 2 つ以上のときの上限として残す。
-  - C12 の判断の見直し: C12 の D1 は「平らな `Vec` とチャンクの 2 形式を大きさで切り替える」案を、コードが 2 倍になるとして退けた（`_features/_completed/C12-ordered-map-set-chunked.md:710`）。案 B はレコードとチャンクの規則を共有し、足すのは単層の `head` を分ける経路と、集合演算の単層の結果だけなので、この判断の見直しとして諮る。C12 の D3 の `MAX_CHUNK` の振りは PR38・PR45 より前の計測なので、Phase 1 の表で測り直した値を添える。
-- **D2（既定案。承認不要の判断の記録）**: Phase 1 の案 A（外側の探索の分岐の除去）は、既定の生成 IR（`Map`・`Set` を使うプログラムの探索のコード）を変えるが、表現と文書化された記述を変えないので、承認なしで入れてよい。計測で効果を確かめられた場合だけ入れる。
-  - 理由: PR38 の Phase 1（`std/Map.tz`・`std/Set.tz` の内部の高速化は、公開仕様の変更がないので承認不要）と、PR45 の分岐のない内側の探索、PR13・PR17 の前例（観測できる意味を変えない内部の下降）に倣う。
-- **D3（既定案）**: `SINGLE_LIMIT` は、Phase 1 の大きさを振った計測で、探索の得と挿入・削除の損が釣り合う値を `MAX_CHUNK` の倍数から選ぶ。`map_count` の値だけでは決めない。
-- **D4（既定案）**: `Set` にも同じ規則を入れ、`union`・`intersect`・`difference` の結果が `SINGLE_LIMIT` 以下なら単層で作る。
-  - 理由: `Map` と `Set` は同じ構造を共有し（C12）、文書も同じ記述を持つ。ずらすと、同じ大きさのコンテナで探索の段数が異なる。
-- **D5（既定案）**: ベンチマークの記述のデータ構造の違い（Tsuzuri はチャンクに分けたソート済みの配列、他の言語は平坦なソート済みの配列）は、Wave 0 の PX06 が書く（PX06 の D9）。Phase 2 で表現を変えた場合は、本チケットが `benchmarks/run-apps.mjs` の `note` を新しい表現に合わせ（実装手順 7）、`docs/benchmarks.md`・`benchmarks/results.md` の記述は PW03 の締めくくりで after の値とともに直す。
-  - 理由: `_perfs/README.md` の「同じ仕事で比べる。そろえられない差は結果の表に明記する」。`docs/benchmarks.md` は G70 の共有ホットスポットで、統合したブランチでだけ直す。
-- **D6（既定案）**: Phase の分け方。
-  - Phase 1（計測・写しの試作・案 A）は承認なしで進める。Phase 2 は D1 の承認の後に、Phase 1 の表で選んだ案だけを行う。D1 が承認されない場合は、Phase 1 の結果を記録して閉じる。
-  - コミット: Phase 1 と Phase 2 を同じトレインで行う場合は、本チケットの 1 つの自己完結したコミットにまとめる（G70）。D1 の判断がトレインの PR の前に出なければ、Phase 1 だけを本チケットのコミットにして閉じ、Phase 2 は承認の後に新しいチケットで扱う（Phase 1 の表と、本チケットの設計の Phase 2 を引き継ぐ。PW03 の D2 で別のトレインにしてよい）。
+- **D1（2026-12-16 承認済み・案 B `SINGLE_LIMIT = 1024` を採択）**: `Map`・`Set` の内部表現の変更（Phase 2）。
+  - **承認記録**: 2026-12-16、利用者による PW03（Wave 3）の一貫完了指示に基づき Phase 2 の実施承認を取得。Phase 1 の試作計測で停止条件 S1〜S4 を検証したうえで、既定案である**案 B（小さいマップ・セットの単層表現、`SINGLE_LIMIT = 1024`）**を採択した。
+  - 採択内容: `rest` が空の間は `head` に最大 `SINGLE_LIMIT = 1024` エントリを保持し、1,025 エントリ目の挿入時に `split_single_and_add` で `head` を `MAX_CHUNK = 512` ずつのチャンクへ分割（`Vec.set_cap MAX_CHUNK` で `head` 容量を 512 に縮小し余剰容量 0 B）する。レコードのフィールド（`head`・`rest`・`length`）は不変であり、LLDB（`scripts/lldb/tsuzuri_lldb.py`）および natvis（`src/runtime/tsuzuri.natvis`）の変更は不要。キー昇順の `Drop` 順序（S3）も完全に維持される。
+  - 退行範囲の評価（S2 / D3）: `SINGLE_LIMIT = 1024` では `insert_random` が全サイズ（256〜100,000）で改善または同等（0.891x〜0.996x）、`N <= 512` および `N >= 2048` の全ワークロードで退行ゼロ（`churn` は 0.905x〜0.985x へむしろ改善）。単層シフト幅が最大 511 から最大 1,023（`Map<i64u, i64u>` で 16 KiB、L1d キャッシュ内）へ増える 513〜1,024 要素の狭い帯域のみ、`remove_random 1024`（1.329x、+23 us）・`churn 1024`（1.594x、+108 ns/pair）・`set_churn 1024`（1.343x、+45 ns/pair）のトレードオフが生じる。一方 `SINGLE_LIMIT = 2048` / `4096` は 2,048〜4,096 帯で最大 2.80x〜4.76x の大幅退行と `insert_random 10000..100000` への波及を起こしたため却下し、探索改善（`map_count` −31.8% wall / −35.0% CPU、`lookup_random 1024` −37.5%）と更新コストの均衡点である `1024` を採択した。
+  - 案 F 不採択理由: `map_count` の改善が −13.0%（3.940 ms）に留まり目標（Rust 3.5 ms 同等以下）に届かないうえ、`update_counter` で 2.11x 退行し、フィールド順ドロップによりキー昇順の `Drop` 順序（S3）を維持できず、LLDB・natvis 書き換えも必要となるため不採択。
+  - 変わるもの: PR45 の停止条件 S2 の前提（600 エントリの昇順挿入で 2 チャンク）、`chunk_count` の値（1,024 まで 1 チャンク、1,025 で 3 チャンク）、言語仕様章原稿・アーキテクチャ章原稿・`README.md`・`benchmarks/run-apps.mjs` `note`・`Tsuzuri-Reference` の記述。`MAX_CHUNK = 512` と `MERGE_LIMIT = 256` は複数チャンク時の規則として維持。
+  - C12 の判断の見直し: C12 の D1 は 2 形式切替をコード量倍増の理由で退けたが、案 B はレコードと複数チャンク規則を完全に共有し、追加コードは `split_single_and_add` と集合演算の単層上界判定のみであるため妥当。
+- **D2（Phase 1 検証結果: 案 A 不採択・S4）**: Phase 1 の案 A（外側の探索の分岐除去）を `target/scratch/PR54/` で実装・実測した結果、`map_count` が 4.531 → 5.371 ms（1.185x 悪化）、`lookup_random 1024` が 16.0 → 24.0 us（1.500x 悪化）、`update_counter 100000` が 2.580 → 3.289 ms（1.275x 悪化）となった。最適化後アセンブリ（`mc_all.s` の `_tz.fn.MapA.locate_slices`）を確認したところ、`src/ranges.rs` がデータ不変条件（`chunk.length > 0` や `rest[idx]` 境界）を証明できないため全ステップに `b.hs`・`cbz` トラップ分岐が残り、さらに少数チャンク（`c = 3`）で `clz` と無条件の `rest` 参照・固定 2 回の比較が追加されてオーバーヘッドが増大した。停止条件 S4 に従い、案 A は `std` へ採択しない。
+- **D3（確定: `SINGLE_LIMIT = 1024`）**: Phase 1 の全サイズ計測（1,024 / 2,048 / 4,096）の結果、`1024` を採択（詳細は D1 および下記実測表）。
+- **D4（実装済み）**: `Set` にも同一の `SINGLE_LIMIT = 1024` 規則を導入し、`Set.union`（上界 `left_count + right_count`）・`Set.intersect`（上界 `min(left_count, right_count)`）・`Set.difference`（上界 `left_count`）の上界が `SINGLE_LIMIT` 以下なら単層チャンクで直接構築する。上界が `SINGLE_LIMIT` を超え実結果が 385〜1,024 になる場合は、余計な再確保・再コピーを避けるため既存の `BULK_FILL = 384` チャンクのまま返す（不変条件 I2・I5 を完全に満たす）。
+- **D5（実装済み）**: `benchmarks/run-apps.mjs` の `note` を新表現（1,024 エントリ以下は単層配列、超過時はチャンク配列）へ更新済み。共有ホットスポット（`docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html`）は PW03 統合コミットで反映する。
+- **D6（実装済み）**: Phase 1（計測・試作・案 A 判定）および Phase 2（案 B 実装・検証・after 計測）を 1 つの自己完結したコミットにまとめた。
+
+## 実装と検証（2026-12-16）
+
+### 計測環境と記録メタデータ
+
+- **ホスト**: Apple M1 Max（10 コア、arm64）、macOS 27.2.1（Darwin）、Apple clang 21.0.0（`clang-2100.4.1.1`）、rustc 1.98.1、Node.js v24.21.0（`npx --yes --package=node@24 node`）
+- **ツールチェーン (`target/release/tsuzuri toolchain info`)**: `tsuzuri 2026.12.14+stable.1`、`distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang 21.0.0)`、`TSUZURI_DSYMUTIL: /usr/bin/dsymutil (Apple LLVM 21.0.0)`
+- **計測時負荷 (`uptime`)**: 共有マシンの他レーンと並行稼働中（`node scripts/slot.mjs --` でスロット排他制御して実行。`PR54-before` 開始時 load avg `45.82 37.87 28.17`、`PR54-after` 計測時 `28.06 83.66 95.39`）
+- **コンパイラ識別子**:
+  - before: `/Users/tmidorikawa/Documents/git/Tsuzuri/target/perf/PW02-compiler/tsuzuri`（SHA-256: `83993005137816f28ee9c36220a25a138dd6ddadf6ee0c8eda85e92de2530896`、HEAD `e7f5c795` と同一コードベース）
+  - after: `target/release/tsuzuri`（SHA-256: `add469580a7598169fafbf7d1e7be324f537d03ce2b67a8ef62bcc5a77ef85bd`）
+- **生データ保存先**: `target/perf/PR54-before/`（`apps.jsonl`・`ordered.txt`）、`target/perf/PR54-after/`（`apps.jsonl`・`ordered.txt`）
+
+### Phase 1: 試作計測（案 A・案 B（1,024 / 2,048 / 4,096）・案 F vs 写しベースライン）
+
+#### 計測手順とドライバー構成
+
+1. **利用モジュール写し**: `target/scratch/PR54/gen-prototypes.mjs` により `std/Map.tz`・`std/Set.tz` の写し（全変種共通で `Vec.__insert_at`→`Vec.insert`、`Vec.__remove_at`（破棄）→`Vec.remove_at`、チャンク削除→`Vec.swap`+`Vec.pop`、`Vec.__split_off`→`Vec.pop_mut`+反転、`Vec.__append`→`Vec.append`、`Vec.__into_array`→`Vec.to_array` に統一置換）を生成し、全 6 変種（`copy`, `opt_a`, `opt_b1024`, `opt_b2048`, `opt_b4096`, `opt_f`）＋ `std` を 1 つのプロジェクト `mc_all` に収め、`tsuzuri build target/scratch/PR54/mc_all --emit object -O3 --cpu generic` でリンクした。
+2. **計時 C ホスト (`mc_host.c`)**: `benchmarks/apps/host.c` を手本に、サイズ `{0, 1, 2, 17, 257, 1024, 2048, 4096, 5000, 200000}`（seed 42）で全変種のチェックサムが `std`（`6b8e1f664de95646`）と完全一致することを検証したうえで、2 回のウォームアップ後にローテーション／反転の交互順で **61 サンプル × 3 試行** を `CLOCK_MONOTONIC` で計測した。
+3. **順序付きコンテナ計測ドライバー (`run-ordered.mjs`)**: `benchmarks/ordered/Main.tz` に追加した `churn`・`set_churn`（SplitMix64 全単射 `mix64` で一意キーを生成し、サイズ `N` のコンテナ上で既存キー削除と新規キー挿入を 20,000 回交互実行してサイズ `N` を維持）を含む全 8 ワークロード × 7 サイズ（256〜100,000）を、ウォームアップ 1 回＋正逆交互 **9 回** 実行し、チェックサム一致を確認のうえ中央値（最小..最大）を記録した。
+
+#### 試作 `map_count(200000)` 結果（61 サンプル × 3 試行、チェックサム全変種一致 `6b8e1f664de95646`）
+
+| 変種 | trial 1 (ms) | trial 2 (ms) | trial 3 (ms) | 中央値 (ms) | vs `copy` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `std` | 4.461 | 4.499 | 4.592 | 4.499 | 0.993x |
+| `copy`（写し基準） | 4.531 | 4.525 | 4.630 | 4.531 | 1.000x |
+| `opt_a`（案 A: 外側探索分岐除去） | 5.375 | 5.311 | 5.371 | 5.371 | **1.185x（悪化・S4）** |
+| `opt_b1024`（案 B: `SINGLE_LIMIT = 1024`） | 2.935 | 2.913 | 2.942 | **2.935** | **0.648x（−35.2%）** |
+| `opt_b2048`（案 B: `SINGLE_LIMIT = 2048`） | 2.927 | 2.904 | 2.946 | **2.927** | **0.646x（−35.4%）** |
+| `opt_b4096`（案 B: `SINGLE_LIMIT = 4096`） | 2.950 | 2.930 | 2.945 | **2.945** | **0.650x（−35.0%）** |
+| `opt_f`（案 F: フェンス配列） | 3.993 | 3.929 | 3.940 | 3.940 | 0.870x（−13.0%） |
+
+#### 試作 `benchmarks/ordered` 比較（全 8 ワークロード × 7 サイズ、9 回交互実行の中央値比 `variant / copy`）
+
+| ワークロード | size | `copy` 中央値 | `A/copy` | `B1024/copy` | `B2048/copy` | `B4096/copy` | `F/copy` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lookup_random` | 256 | 2.0 us | 1.000x | 1.000x | 1.000x | 1.000x | 1.000x |
+| `lookup_random` | 512 | 4.0 us | 1.000x | 1.000x | 1.250x | 1.250x | 1.000x |
+| `lookup_random` | 1024 | 16.0 us | 1.500x | **0.625x** | 0.625x | 0.625x | 1.000x |
+| `lookup_random` | 2048 | 49.0 us | 1.041x | 1.020x | 0.429x | 0.449x | 0.735x |
+| `lookup_random` | 4096 | 126.0 us | 0.976x | 1.008x | 0.976x | 0.381x | 0.675x |
+| `lookup_random` | 10000 | 333.0 us | 1.039x | 1.006x | 1.012x | 1.009x | 0.628x |
+| `lookup_random` | 100000 | 5.757 ms | 0.972x | 0.996x | 1.006x | 0.998x | 0.550x |
+| `update_counter` | 100000 | 2.580 ms | 1.275x | **0.834x** | 0.828x | 0.837x | 2.114x |
+| `insert_random` | 256 | 29.0 us | 1.034x | 1.000x | 1.034x | 1.069x | 1.172x |
+| `insert_random` | 512 | 50.0 us | 1.040x | 1.060x | 1.140x | 1.100x | 1.260x |
+| `insert_random` | 1024 | 115.0 us | 0.991x | **1.009x** | 1.104x | 1.113x | 1.148x |
+| `insert_random` | 2048 | 225.0 us | 1.018x | **1.093x** | 1.600x | 1.622x | 1.142x |
+| `insert_random` | 4096 | 468.0 us | 1.004x | **1.034x** | 1.397x | 2.517x | 1.109x |
+| `insert_random` | 10000 | 1.261 ms | 0.981x | **1.001x** | 1.170x | 1.606x | 1.064x |
+| `insert_random` | 100000 | 18.668 ms | 0.999x | **1.012x** | 1.075x | 1.125x | 0.965x |
+| `remove_random` | 512 | 34.0 us | 1.000x | 1.000x | 1.000x | 1.000x | 1.000x |
+| `remove_random` | 1024 | 72.0 us | 1.083x | 1.306x | 1.306x | 1.306x | 1.000x |
+| `remove_random` | 2048 | 162.0 us | 1.049x | **1.012x** | 1.864x | 1.870x | 0.957x |
+| `remove_random` | 4096 | 355.0 us | 1.008x | **1.003x** | 1.011x | 3.073x | 0.896x |
+| `remove_random` | 10000 | 1.022 ms | 0.997x | **1.008x** | 1.003x | 1.001x | 0.872x |
+| `remove_random` | 100000 | 16.623 ms | 0.983x | **0.998x** | 0.988x | 0.986x | 0.795x |
+| `insert_ascending` | 1024 | 43.0 us | 0.953x | **0.605x** | 0.558x | 0.651x | 1.000x |
+| `insert_ascending` | 2048 | 56.0 us | 1.018x | 0.946x | 0.643x | 0.661x | 1.125x |
+| `insert_ascending` | 4096 | 85.0 us | 1.024x | 1.035x | 0.953x | 0.753x | 1.235x |
+| `insert_ascending` | 100000 | 1.424 ms | 1.007x | 1.086x | 1.087x | 1.083x | 1.385x |
+| `set_algebra` | 1024 | 27.0 us | 1.074x | 1.185x | 1.111x | 1.111x | 0.778x |
+| `set_algebra` | 100000 | 2.298 ms | 1.013x | 1.023x | 1.014x | 1.030x | 0.686x |
+| `churn` | 256 | 2.714 ms | 1.003x | 1.051x | 0.983x | 0.962x | 1.120x |
+| `churn` | 512 | 3.738 ms | 1.014x | **0.986x** | 1.116x | 1.059x | 1.109x |
+| `churn` | 1024 | 3.510 ms | 1.011x | 1.749x | 1.772x | 1.770x | 1.127x |
+| `churn` | 2048 | 4.016 ms | 0.993x | **1.012x** | 2.799x | 2.785x | 1.011x |
+| `churn` | 4096 | 4.252 ms | 1.012x | **1.041x** | 1.074x | 4.762x | 1.021x |
+| `churn` | 10000 | 5.323 ms | 1.007x | **1.020x** | 1.077x | 1.063x | 0.953x |
+| `churn` | 100000 | 8.664 ms | 1.034x | **0.974x** | 1.060x | 1.067x | 0.912x |
+| `set_churn` | 256 | 1.971 ms | 1.000x | **0.971x** | 0.968x | 0.971x | 1.111x |
+| `set_churn` | 512 | 2.534 ms | 1.001x | **0.979x** | 0.985x | 0.990x | 1.112x |
+| `set_churn` | 1024 | 2.775 ms | 1.018x | 1.339x | 1.332x | 1.335x | 0.997x |
+| `set_churn` | 2048 | 3.090 ms | 1.030x | **1.015x** | 1.961x | 1.904x | 0.961x |
+| `set_churn` | 4096 | 3.433 ms | 1.006x | **1.008x** | 1.006x | 3.223x | 0.928x |
+| `set_churn` | 10000 | 3.637 ms | 1.021x | **1.016x** | 1.028x | 1.032x | 0.870x |
+| `set_churn` | 100000 | 6.587 ms | 1.011x | **0.991x** | 1.014x | 0.978x | 0.778x |
+
+- 試作の `B1024` で `insert_ascending 100000` に見えた +8.6% は、`add_entry` から非インラインの `add_entry_multi` へ二重呼び出ししていた実装起因であることを特定し、本実装では複数チャンク経路を `add_entry` 内に平坦化・単層削除の直接経路も追加することで解消した（下表で `insert_ascending 100000` は 1.019x へ解消、`insert_random` は全サイズで改善）。
+
+### Phase 2: 本実装の `PR54-after` vs `PR54-before` 計測結果
+
+#### `node benchmarks/metrics.mjs report target/perf/PR54-after --baseline target/perf/PR54-before`（`map_count` 全言語＋Tsuzuri 全 apps 抜粋）
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| apps/map_count (200000) | **tsuzuri** | default | native | O3 | **wall_time (ms)** | **4.662** | **3.179** | **0.682** | 1.334 | **改善** |
+| apps/map_count (200000) | **tsuzuri** | default | native | O3 | **cpu_time (ms)** | **4.636** | **3.013** | **0.650** | 0.529 | **改善** |
+| apps/map_count (200000) | **tsuzuri** | default | native | O3 | **alloc_calls (count)** | **20** | **16** | **0.800** | 0 | **改善** |
+| apps/map_count (200000) | **tsuzuri** | default | native | O3 | **alloc_bytes (bytes)** | **45056** | **36768** | **0.816** | 0 | **改善** |
+| apps/map_count (200000) | **tsuzuri** | default | native | O3 | peak_rss (bytes) | 1851392 | 1835008 | 0.991 | 32768 | 差なし |
+| apps/map_count (200000) | rust | default | native | O3 | wall_time (ms) | 3.583 | 3.878 | 1.083 | 0.965 | 差なし |
+| apps/map_count (200000) | rust | default | native | O3 | cpu_time (ms) | 3.568 | 3.621 | 1.015 | 0.291 | 差なし |
+| apps/map_count (200000) | cpp | default | native | O3 | wall_time (ms) | 4.896 | 5.216 | 1.065 | 1.992 | 差なし |
+| apps/map_count (200000) | c | default | native | O3 | wall_time (ms) | 5.070 | 5.375 | 1.060 | 3.737 | 差なし |
+| apps/map_count (200000) | go | default | native | O3 | wall_time (ms) | 11.823 | 12.802 | 1.083 | 13.918 | 差なし |
+| apps/binary_trees (2000) | tsuzuri | default | native | O3 | wall_time (ms) | 23.222 | 23.304 | 1.004 | 1.891 | 差なし |
+| apps/closure_pipeline (1000000) | tsuzuri | default | native | O3 | wall_time (ms) | 1.660 | 1.668 | 1.005 | 0.231 | 差なし |
+| apps/csv_aggregate (100000) | tsuzuri | default | native | O3 | wall_time (ms) | 8.833 | 8.938 | 1.012 | 2.527 | 差なし |
+| apps/format_join (100000) | tsuzuri | default | native | O3 | wall_time (ms) | 5.228 | 5.181 | 0.991 | 1.688 | 差なし |
+| apps/graph_bfs (100000) | tsuzuri | default | native | O3 | wall_time (ms) | 4.567 | 3.726 | 0.816 | 2.776 | 差なし |
+| apps/record_sort (200000) | tsuzuri | default | native | O3 | wall_time (ms) | 3.241 | 3.208 | 0.990 | 0.198 | 差なし |
+| apps/spectral_norm (500) | tsuzuri | default | native | O3 | wall_time (ms) | 9.893 | 9.457 | 0.956 | 3.383 | 差なし |
+| apps/tokenize (200000) | tsuzuri | default | native | O3 | wall_time (ms) | 2.876 | 2.876 | 1.000 | 10.576 | 差なし |
+| apps/tree_transform (256) | tsuzuri | default | native | O3 | wall_time (ms) | 10.655 | 10.572 | 0.992 | 0.880 | 差なし |
+
+- Tsuzuri の `map_count` は wall_time **3.179 ms**（CPU **3.013 ms**）へ短縮され、同一プロセス内比較の Rust（wall 3.878 ms / CPU 3.621 ms）・C++（5.216 ms）・C（5.375 ms）・Go（12.802 ms）を上回り全言語最速となった。メモリ確保も 20 回 / 45,056 B から 16 回 / 36,768 B へ削減された。
+
+#### `benchmarks/ordered` before vs after（9 回交互実行、`target/perf/PR54-after/ordered.txt`、全チェックサム一致）
+
+| ワークロード | size | before 中央値 (範囲) | after 中央値 (範囲) | after/before |
+| --- | ---: | ---: | ---: | ---: |
+| `lookup_random` | 256 | 2.0 us (2.0..3.0 us) | 2.0 us (2.0..3.0 us) | 1.000x |
+| `lookup_random` | 512 | 5.0 us (4.0..5.0 us) | 4.0 us (4.0..5.0 us) | 0.800x |
+| `lookup_random` | 1024 | 16.0 us (15.0..19.0 us) | **10.0 us (10.0..10.0 us)** | **0.625x** |
+| `lookup_random` | 2048 | 48.0 us (47.0..50.0 us) | 48.0 us (46.0..54.0 us) | 1.000x |
+| `lookup_random` | 4096 | 122.0 us (120.0..131.0 us) | 124.0 us (121.0..128.0 us) | 1.016x |
+| `lookup_random` | 10000 | 328.0 us (321.0..341.0 us) | 331.0 us (322.0..356.0 us) | 1.009x |
+| `lookup_random` | 100000 | 5.594 ms (5.426..5.869 ms) | 5.605 ms (5.347..5.690 ms) | 1.002x |
+| `update_counter` | 256 | 8.0 us (7.0..8.0 us) | 7.0 us (7.0..8.0 us) | 0.875x |
+| `update_counter` | 512 | 16.0 us (16.0..17.0 us) | 14.0 us (13.0..15.0 us) | 0.875x |
+| `update_counter` | 1024 | 31.0 us (30.0..33.0 us) | 27.0 us (26.0..28.0 us) | 0.871x |
+| `update_counter` | 2048 | 61.0 us (59.0..63.0 us) | 53.0 us (53.0..57.0 us) | 0.869x |
+| `update_counter` | 4096 | 118.0 us (117.0..123.0 us) | 106.0 us (105.0..122.0 us) | 0.898x |
+| `update_counter` | 10000 | 300.0 us (287.0..390.0 us) | 264.0 us (253.0..283.0 us) | 0.880x |
+| `update_counter` | 100000 | 2.904 ms (2.855..2.967 ms) | **2.544 ms (2.523..2.869 ms)** | **0.876x** |
+| `insert_random` | 256 | 29.0 us (27.0..37.0 us) | 28.0 us (26.0..31.0 us) | 0.966x |
+| `insert_random` | 512 | 55.0 us (51.0..57.0 us) | 49.0 us (47.0..56.0 us) | 0.891x |
+| `insert_random` | 1024 | 117.0 us (113.0..137.0 us) | **112.0 us (109.0..117.0 us)** | **0.957x** |
+| `insert_random` | 2048 | 235.0 us (229.0..248.0 us) | 234.0 us (226.0..241.0 us) | 0.996x |
+| `insert_random` | 4096 | 497.0 us (479.0..516.0 us) | 465.0 us (449.0..475.0 us) | 0.936x |
+| `insert_random` | 10000 | 1.332 ms (1.270..1.411 ms) | 1.211 ms (1.178..1.374 ms) | 0.909x |
+| `insert_random` | 100000 | 19.256 ms (18.940..19.607 ms) | 17.788 ms (17.237..18.765 ms) | 0.924x |
+| `remove_random` | 256 | 13.0 us (12.0..13.0 us) | 13.0 us (12.0..13.0 us) | 1.000x |
+| `remove_random` | 512 | 34.0 us (32.0..34.0 us) | 34.0 us (32.0..34.0 us) | 1.000x |
+| `remove_random` | 1024 | 70.0 us (69.0..72.0 us) | 93.0 us (89.0..103.0 us) | 1.329x |
+| `remove_random` | 2048 | 160.0 us (156.0..188.0 us) | 161.0 us (157.0..194.0 us) | 1.006x |
+| `remove_random` | 4096 | 351.0 us (335.0..444.0 us) | 363.0 us (347.0..399.0 us) | 1.034x |
+| `remove_random` | 10000 | 973.0 us (966.0 us..1.025 ms) | 1.011 ms (1.001..1.075 ms) | 1.039x |
+| `remove_random` | 100000 | 15.962 ms (15.283..16.396 ms) | 16.253 ms (15.540..16.733 ms) | 1.018x |
+| `insert_ascending` | 256 | 16.0 us (14.0..19.0 us) | 17.0 us (15.0..22.0 us) | 1.063x |
+| `insert_ascending` | 512 | 20.0 us (18.0..23.0 us) | 19.0 us (17.0..25.0 us) | 0.950x |
+| `insert_ascending` | 1024 | 37.0 us (33.0..41.0 us) | **26.0 us (23.0..31.0 us)** | **0.703x** |
+| `insert_ascending` | 2048 | 51.0 us (46.0..62.0 us) | 50.0 us (43.0..70.0 us) | 0.980x |
+| `insert_ascending` | 4096 | 79.0 us (76.0..91.0 us) | 82.0 us (77.0..86.0 us) | 1.038x |
+| `insert_ascending` | 10000 | 164.0 us (158.0..166.0 us) | 166.0 us (156.0..192.0 us) | 1.012x |
+| `insert_ascending` | 100000 | 1.377 ms (1.312..1.455 ms) | 1.403 ms (1.348..1.496 ms) | 1.019x |
+| `set_algebra` | 256 | 13.0 us (12.0..20.0 us) | 11.0 us (9.0..14.0 us) | 0.846x |
+| `set_algebra` | 512 | 17.0 us (16.0..19.0 us) | 17.0 us (15.0..22.0 us) | 1.000x |
+| `set_algebra` | 1024 | 25.0 us (24.0..30.0 us) | 29.0 us (25.0..35.0 us) | 1.160x |
+| `set_algebra` | 2048 | 52.0 us (49.0..57.0 us) | 53.0 us (49.0..62.0 us) | 1.019x |
+| `set_algebra` | 4096 | 94.0 us (91.0..99.0 us) | 95.0 us (94.0..100.0 us) | 1.011x |
+| `set_algebra` | 10000 | 224.0 us (215.0..233.0 us) | 221.0 us (217.0..230.0 us) | 0.987x |
+| `set_algebra` | 100000 | 2.129 ms (2.117..2.433 ms) | 2.187 ms (2.155..2.295 ms) | 1.027x |
+| `churn` | 256 | 2.733 ms (2.688..2.822 ms) | **2.486 ms (2.415..2.677 ms)** | **0.910x** |
+| `churn` | 512 | 3.880 ms (3.790..3.952 ms) | **3.513 ms (3.492..3.860 ms)** | **0.905x** |
+| `churn` | 1024 | 3.646 ms (3.571..3.722 ms) | 5.811 ms (5.645..5.896 ms) | 1.594x |
+| `churn` | 2048 | 4.170 ms (3.998..22.314 ms) | **3.879 ms (3.834..7.476 ms)** | **0.930x** |
+| `churn` | 4096 | 4.398 ms (4.314..4.623 ms) | **4.149 ms (4.133..4.488 ms)** | **0.943x** |
+| `churn` | 10000 | 5.497 ms (5.301..5.991 ms) | **5.166 ms (5.088..5.363 ms)** | **0.940x** |
+| `churn` | 100000 | 8.410 ms (7.959..8.837 ms) | **8.286 ms (8.043..8.804 ms)** | **0.985x** |
+| `set_churn` | 256 | 1.872 ms (1.825..1.926 ms) | **1.777 ms (1.755..1.834 ms)** | **0.949x** |
+| `set_churn` | 512 | 2.451 ms (2.373..2.540 ms) | **2.330 ms (2.278..2.416 ms)** | **0.951x** |
+| `set_churn` | 1024 | 2.621 ms (2.564..2.709 ms) | 3.519 ms (3.443..3.581 ms) | 1.343x |
+| `set_churn` | 2048 | 2.957 ms (2.881..3.037 ms) | 2.930 ms (2.906..3.071 ms) | 0.991x |
+| `set_churn` | 4096 | 3.240 ms (3.184..3.359 ms) | 3.236 ms (3.197..3.334 ms) | 0.999x |
+| `set_churn` | 10000 | 3.512 ms (3.412..3.613 ms) | 3.528 ms (3.429..3.626 ms) | 1.005x |
+| `set_churn` | 100000 | 6.045 ms (5.835..6.542 ms) | 6.164 ms (5.990..7.168 ms) | 1.020x |
+
+### 実行した検証コマンドと結果
+
+- `cargo fmt --all -- --check` — 通過
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — 通過（警告 0 件）
+- `cargo nextest run --locked --workspace -E "test(/map_set|std_examples|std_argument_order|std_tags|honors_the_exact_specialization_limit/)"` — **40 passed, 0 failed**（新規追加の `ordered_containers_drop_in_ascending_key_order_across_single_limit_and_chunks` を含む native / wasm32 の `-O0`・`-O3` 全通過）
+- `cargo nextest run --locked --test suite_stdlib` — **352 passed, 0 failed**
+- `node tests/features.mjs target/debug/tsuzuri map_set map_set_chunks` — **2 suites（26 + 39 = 65 cases）passed**（native / wasm32 の `-O0`・`-O3`、確保追跡 `live == 0` 検証含む）
+- `target/debug/tsuzuri test --doc std -O0` — **1875 passed; 0 failed; 0 ignored**
+- `target/debug/tsuzuri test --doc std -O3` — **1875 passed; 0 failed; 0 ignored**
+- `node tests/debugger.mjs target/debug/tsuzuri` — 通過（LLDB フォーマッタ・`tests/lldb_collections.py` 検証含む）
+- `node tests/user_drop.mjs target/debug/tsuzuri` — 通過（native / wasm32 の `-O0`・`-O3`）
+- `npx --yes --package=node@24 node benchmarks/run-apps.mjs target/release/tsuzuri --quick` — 通過（250 native O0 + 250 native O3 + WASM 正当性検証・確保リーク 0）
+- `node scripts/check-cli-docs.mjs` — 4 checks, 0 failed
+
+### 変更ファイルと文書同期
+
+- **変更ファイル**: `std/Map.tz`, `std/Set.tz`, `benchmarks/ordered/Main.tz`, `benchmarks/run-apps.mjs`, `tests/fixtures/map_set_chunks/Main.tz`, `tests/features.mjs`, `tests/map_set.rs`, `tests/map_set_chunks.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `README.md`, `_perfs/_completed/PR54-map-set-single-level-chunk-lookup.md`
+- **バッチトレイン遅延ホットスポット（本レーンでは未編集、PW03 統合コミットで再生成）**: `docs/language.md`, `docs/architecture.md`, `docs/benchmarks.md`, `benchmarks/results.md`, `benchmarks/results.html`, `benchmarks/algorithm/README.md`, `_perfs/README.md`, `_perfs/PW03-wave3-conditional-measures-after-remeasurement.md`
+- **別リポジトリ `Tsuzuri-Reference` の同期対象ページ**:
+  - `docs/stdlib/collections/map.md`（導入文 L3、API 表 `Map.invariants_hold` L113、「計算量とチャンク構造」L115〜117）
+  - `docs/stdlib/collections/set.md`（導入文 L3、「集合演算」L33、API 表 `Set.invariants_hold` L103、「計算量」L107）

@@ -1547,16 +1547,18 @@ const suites = {
   },
   map_set_chunks: {
     cases: [
-      // Ascending fills 512 before appending; descending splits the first full chunk in half.
-      ["ascending", [0n], 0n], ["ascending", [512n], 1n], ["ascending", [513n], 2n], ["ascending", [1024n], 2n], ["ascending", [1025n], 3n],
-      ["descending", [512n], 1n], ["descending", [513n], 2n], ["descending", [768n], 2n], ["descending", [769n], 3n],
-      ["middle_split", [], 1002n], ["merge_after_removals", [], 22001256n], ["head_deleted", [], 201256n], ["tail_deleted", [], 2001n],
-      ["set_algebra_chunks", [], 40202n],
+      // PR54: single-layer `head` holds up to SINGLE_LIMIT (1,024); 1,025 splits into 512+512+1 (ascending) or 257+256+512 (descending).
+      ["ascending", [0n], 0n], ["ascending", [512n], 1n], ["ascending", [1024n], 1n], ["ascending", [1025n], 3n], ["ascending", [1536n], 3n], ["ascending", [1537n], 4n],
+      ["descending", [512n], 1n], ["descending", [1024n], 1n], ["descending", [1025n], 3n], ["descending", [1280n], 3n], ["descending", [1281n], 4n],
+      ["middle_split", [], 1003n], ["merge_after_removals", [], 33002768n], ["head_deleted", [], 3201256n], ["tail_deleted", [], 3002n],
+      ["regrow_after_merge", [], 3113n], ["single_split_positions", [], 1n],
+      ["set_algebra_chunks", [], 1040101n],
       ["array_key_selection", [1], 105n],
       ["array_key_selection", [0], 210n],
       ["large_array_key_selection", [1], 2n],
       ["large_array_key_selection", [0], 1200003n],
-      ["comparison_bounds", [32768n], 0n], ["set_algebra_bounds", [16384n], 0n], ["borrowed_keys_and_values", [], 33n],
+      ["comparison_bounds", [1024n], 0n], ["comparison_bounds", [32768n], 0n], ["set_algebra_bounds", [16384n], 0n], ["borrowed_keys_and_values", [], 33n],
+      ["model_single_limit_sizes", [], 1n],
       ...[0n, 1n, 2n, 3n].flatMap((profile) => [["model_map", [profile, 11n], 1n], ["model_set", [profile, 11n], 1n], ["model_algebra", [profile, 11n], 1n]]),
     ],
     traps: [],

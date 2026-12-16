@@ -1,12 +1,16 @@
 private record Entry<'key, 'value> { key: 'key, value: 'value }
 
-/// The entries in ascending key order, kept in chunks of 1 to 512 entries so that an update moves at most one chunk.
-/// `head` is the first chunk and `rest` holds the others in order; `length` is the number of entries. A map without entries has an empty
-/// `head` and an empty `rest`, and any two neighbouring chunks hold more than 256 entries together.
+/// The entries in ascending key order. While `rest` is empty (a single-layer map), `head` holds 1 to `SINGLE_LIMIT` (1,024) entries so small maps
+/// search in one level without chasing chunk descriptors. Once an insertion exceeds `SINGLE_LIMIT`, `head` splits into chunks of 1 to 512 entries
+/// (`head` is the first chunk and `rest` holds the others in order) so that an update moves at most one chunk, and any two neighbouring chunks hold
+/// more than 256 entries together. A map without entries has an empty `head` and an empty `rest`; `length` is the number of entries.
 record Map<'key, 'value> { head: Vec<Entry<'key, 'value>>, rest: Vec<Vec<Entry<'key, 'value>>>, length: i64 }
 
-/// The most entries of a chunk; a full chunk splits in two when an entry goes into it.
+/// The most entries of a chunk once `rest` is non-empty; a full chunk splits in two when an entry goes into it.
 private const MAX_CHUNK: i64 = 512
+
+/// The most entries of `head` while `rest` is empty (single-layer representation); must be a multiple of `MAX_CHUNK`.
+private const SINGLE_LIMIT: i64 = 1024
 
 /// Two neighbouring chunks that hold this many entries or fewer together are merged into one.
 private const MERGE_LIMIT: i64 = 256
@@ -78,13 +82,16 @@ def is_empty :: ref Map<'key, 'value> -> bool = \map -> map.length == 0
 private def chunk_total :: ref Map<'key, 'value> -> i64 = \map -> if map.length == 0 then 0 else 1 + Vec.len (ref map.rest)
 
 /// The number of chunks that hold the entries (0 for an empty map). A diagnostic for tests, like `HashMap.longest_probe`.
+/// The exact count is an implementation detail that may change in future versions.
 ///
 /// @complexity O(1)
 ///
-/// ```tsuzuri run=2
+/// ```tsuzuri run=1%203
 /// let mut map: Map<i64, i64> = Map.empty()
-/// for key in 1i64 ..= 600 do map = Map.insert key (key * key) map
-/// Map.chunk_count map
+/// for key in 1i64 ..= 1024 do map = Map.insert key (key * key) map
+/// let single = Map.chunk_count (ref map)
+/// map = Map.insert 1025 (1025 * 1025) map
+/// $"{single} {Map.chunk_count (ref map)}"
 /// ```
 def chunk_count :: ref Map<'key, 'value> -> i64 = \map -> chunk_total map
 
@@ -213,12 +220,55 @@ private def replace_value :: own Map<'key, 'value> -> i64 -> i64 -> own 'value -
         entry.value = value
     owned
 
-/// Puts `entry` at `offset` of chunk `chunk`. A full chunk splits in two halves first, except at the end of the last chunk, which starts a new chunk.
+/// Splits a full single-layer `head` (`SINGLE_LIMIT` entries) into `SINGLE_LIMIT / MAX_CHUNK` full chunks of `MAX_CHUNK`
+/// entries, shrinks `head` to capacity `MAX_CHUNK`, and inserts `entry` at the remapped position of `offset`.
+private def split_single_and_add :: own Vec<Entry<'key, 'value>> -> i64 -> i64 -> own Entry<'key, 'value> -> Map<'key, 'value> = \head count offset entry ->
+    let chunk_n = SINGLE_LIMIT / MAX_CHUNK
+    let mut remaining = head
+    let mut tail_rev: Vec<Vec<Entry<'key, 'value>>> = Vec.with_cap chunk_n
+    let mut idx = chunk_n - 1
+    while idx >= 1 do
+        match split_off remaining (idx * MAX_CHUNK) with
+        | (left, right) ->
+            remaining = left
+            tail_rev = Vec.push_owned right tail_rev
+        idx = idx - 1
+    let mut rev_idx = 0
+    let rev_len = Vec.len (ref tail_rev)
+    while rev_idx < rev_len / 2 do
+        tail_rev = Vec.swap rev_idx (rev_len - 1 - rev_idx) tail_rev
+        rev_idx = rev_idx + 1
+    let shrunk_head = Vec.set_cap MAX_CHUNK remaining
+    if offset == SINGLE_LIMIT then
+        Map { head: shrunk_head, rest: Vec.push_owned (Vec.push_owned entry (Vec.empty())) tail_rev, length: count + 1 }
+    else
+        let new_chunk = offset / MAX_CHUNK
+        let new_offset = offset % MAX_CHUNK
+        let split_map = Map { head: shrunk_head, rest: tail_rev, length: count }
+        match take_chunk split_map new_chunk with
+        | (hole, entries) ->
+            let middle = MAX_CHUNK / 2
+            match split_off entries middle with
+            | (left, right) ->
+                if new_offset <= middle then
+                    let restored = put_chunk hole new_chunk (insert_at left new_offset entry) (count + 1)
+                    Map { head: restored.head, rest: insert_at restored.rest new_chunk right, length: count + 1 }
+                else
+                    let restored = put_chunk hole new_chunk left (count + 1)
+                    Map { head: restored.head, rest: insert_at restored.rest new_chunk (insert_at right (new_offset - middle) entry), length: count + 1 }
+
+/// Puts `entry` at `offset` of chunk `chunk`. A single-layer `head` grows up to `SINGLE_LIMIT` before splitting into
+/// `MAX_CHUNK`-entry chunks; in multi-chunk maps, a full chunk splits in two halves first, except at the end of the last
+/// chunk, which starts a new chunk.
 private def add_entry :: own Map<'key, 'value> -> i64 -> i64 -> own Entry<'key, 'value> -> Map<'key, 'value> = \map chunk offset entry ->
     let count = map.length
     if count == 0 then Map { head: Vec.push_owned entry (Vec.empty()), rest: Vec.empty(), length: 1 }
+    elif Vec.len (ref map.rest) == 0 then
+        if Vec.len (ref map.head) < SINGLE_LIMIT then
+            Map { head: insert_at map.head offset entry, rest: map.rest, length: count + 1 }
+        else split_single_and_add map.head count offset entry
     else
-        let total = chunk_total (ref map)
+        let total = 1 + Vec.len (ref map.rest)
         let size = Vec.len (chunk_of (ref map) chunk)
         if size < MAX_CHUNK then
             match take_chunk map chunk with
@@ -298,7 +348,12 @@ private def delete_chunk :: own Map<'key, 'value> -> i64 -> Map<'key, 'value> = 
 
 private def delete_at :: own Map<'key, 'value> -> i64 -> i64 -> Map<'key, 'value> = \map chunk offset ->
     let count = map.length
-    if Vec.len (chunk_of (ref map) chunk) == 1 then delete_chunk map chunk
+    if Vec.len (ref map.rest) == 0 then
+        if count == 1 then Map { head: Vec.empty(), rest: Vec.empty(), length: 0 }
+        else
+            match remove_at map.head offset with
+            | (remaining, _removed) -> Map { head: remaining, rest: map.rest, length: count - 1 }
+    elif Vec.len (chunk_of (ref map) chunk) == 1 then delete_chunk map chunk
     else
         match take_chunk map chunk with
         | (hole, entries) ->
@@ -465,25 +520,27 @@ private def rec iter_from :: ref Map<'key, 'value> -> i64 -> i64 -> Seq<(ref 'ke
 /// ```
 def iter :: ref Map<'key, 'value> -> Seq<(ref 'key * ref 'value)> = \map -> iter_from map 0 0
 
-/// Whether the chunks obey their rules: 1 to 512 entries each, more than 256 entries in any two neighbours, strictly ascending keys,
-/// and `length` equal to the number of entries. A diagnostic for tests, like `HashMap.longest_probe`.
+/// Whether the chunks obey their rules: 1 to 1,024 entries in a single-layer `head` when `rest` is empty, or 1 to 512 entries
+/// per chunk with more than 256 entries in any two neighbours when `rest` is non-empty, strictly ascending keys, and `length`
+/// equal to the number of entries. A diagnostic for tests, like `HashMap.longest_probe`.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
 /// let mut map: Map<i64, i64> = Map.empty()
-/// for key in 1i64 ..= 1000 do map = Map.insert (key * 7 % 1000) key map
+/// for key in 1i64 ..= 1200 do map = Map.insert (key * 7 % 1200) key map
 /// Map.invariants_hold map
 /// ```
 def invariants_hold :: Ord<'key> => ref Map<'key, 'value> -> bool = \map ->
     let total = chunk_total map
+    let max_size = if Vec.len (ref map.rest) == 0 then SINGLE_LIMIT else MAX_CHUNK
     let mut valid = map.length > 0 || (Vec.len (ref map.head) == 0 && Vec.len (ref map.rest) == 0)
     let mut sum = 0
     let mut chunk = 0
     while chunk < total do
         let entries = chunk_of map chunk
         let size = Vec.len entries
-        if size < 1 || size > MAX_CHUNK then valid = false
+        if size < 1 || size > max_size then valid = false
         if chunk > 0 && Vec.len (chunk_of map (chunk - 1)) + size <= MERGE_LIMIT then valid = false
         if size > 0 then
             if chunk > 0 then
