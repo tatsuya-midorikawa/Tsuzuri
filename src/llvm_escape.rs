@@ -176,7 +176,7 @@ fn staying_locals_with(
 /// moving, freeing, or replacing the array descriptor. Reassignment (`arr = ...`), bare whole-array
 /// mutable borrows (`ref mut arr` as `ref mut [T]`), returns, moves, and captures mark a local as
 /// escaping so it keeps heap storage without wasted stack-to-heap relocation.
-pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
+pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
     let mut pending = vec![(body, false)];
@@ -241,7 +241,46 @@ pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
-                pending.extend(arguments.iter().map(|argument| (argument, false)));
+                let in_place_target = matches!(
+                    crate::kg::sites::called_builtin(module, callee),
+                    Some(Builtin::ArrayWrite | Builtin::ArraySwap | Builtin::ArraySwapIn)
+                );
+                let last = arguments.len().saturating_sub(1);
+                for (index, argument) in arguments.iter().enumerate() {
+                    if in_place_target && index == last {
+                        match &argument.kind {
+                            TypedExprKind::Borrow(target, true)
+                            | TypedExprKind::BorrowOperand(target) => {
+                                pending.push((target, true));
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    pending.push((argument, false));
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                let in_place_target = match &rhs.kind {
+                    TypedExprKind::Call(callee, _) => matches!(
+                        crate::kg::sites::called_builtin(module, callee),
+                        Some(Builtin::ArrayWrite | Builtin::ArraySwap | Builtin::ArraySwapIn)
+                    ),
+                    _ => false,
+                };
+                if in_place_target {
+                    match &lhs.kind {
+                        TypedExprKind::Borrow(target, true)
+                        | TypedExprKind::BorrowOperand(target) => {
+                            pending.push((target, true));
+                            pending.push((rhs, false));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                pending.push((lhs, false));
+                pending.push((rhs, false));
             }
             _ => pending.extend(
                 expression
@@ -253,6 +292,150 @@ pub(super) fn staying_array_locals(body: &TypedExpr) -> BTreeSet<usize> {
     }
     candidates.retain(|id| !escaping.contains(id));
     candidates
+}
+
+/// PM29 Phase 2: locals of type `Vec<T>` that never escape `body`, are never whole-reassigned,
+/// and only receive statically bounded `Vec.push_mut` calls at the same loop depth where the local
+/// is declared (returning `id -> max_pushes`). Any loop-deeper push, move, return, capture, whole
+/// assignment, or other `ref mut` borrow disqualifies the local.
+pub(crate) fn staying_vec_locals(
+    body: &TypedExpr,
+    module: &CheckedModule,
+) -> BTreeMap<usize, usize> {
+    struct State<'m> {
+        module: &'m CheckedModule,
+        candidates: BTreeSet<usize>,
+        escaping: BTreeSet<usize>,
+        declared_depth: BTreeMap<usize, usize>,
+        pushes: BTreeMap<usize, usize>,
+    }
+
+    fn is_vec_push_mut(module: &CheckedModule, callee: &TypedExpr) -> bool {
+        matches!(
+            crate::kg::sites::called_builtin(module, callee),
+            Some(Builtin::VecPushMut | Builtin::VecPushMutStd)
+        )
+    }
+
+    fn record_push_target(target: &TypedExpr, depth: usize, state: &mut State<'_>) -> bool {
+        let inner = match &target.kind {
+            TypedExprKind::Borrow(inner, true) | TypedExprKind::BorrowOperand(inner) => inner,
+            _ => return false,
+        };
+        let TypedExprKind::Local(id) = inner.kind else {
+            return false;
+        };
+        if state.declared_depth.get(&id).copied() == Some(depth) {
+            *state.pushes.entry(id).or_default() += 1;
+        } else {
+            state.escaping.insert(id);
+        }
+        true
+    }
+
+    fn visit(expression: &TypedExpr, inspected: bool, depth: usize, state: &mut State<'_>) {
+        if let TypedExprKind::Local(id) = expression.kind {
+            if !inspected {
+                state.escaping.insert(id);
+            }
+            return;
+        }
+        match &expression.kind {
+            TypedExprKind::Block { bindings, result } => {
+                for (local, init) in bindings {
+                    if matches!(local.ty, Type::Vec(_)) {
+                        state.candidates.insert(local.id);
+                        state.declared_depth.insert(local.id, depth);
+                    }
+                    visit(init, false, depth, state);
+                }
+                visit(result, false, depth, state);
+            }
+            TypedExprKind::Length(value)
+            | TypedExprKind::StringLength(value)
+            | TypedExprKind::Borrow(value, false)
+            | TypedExprKind::ReferenceOperand(value) => visit(value, true, depth, state),
+            TypedExprKind::BorrowOperand(value)
+                if matches!(expression.ty, Type::Reference(_, false)) =>
+            {
+                visit(value, true, depth, state);
+            }
+            TypedExprKind::Index(value, index) => {
+                visit(value, true, depth, state);
+                visit(index, false, depth, state);
+            }
+            TypedExprKind::Assign(place, value)
+                if matches!(place.kind, TypedExprKind::Index(..)) =>
+            {
+                let TypedExprKind::Index(target, index) = &place.kind else {
+                    unreachable!()
+                };
+                visit(target, true, depth, state);
+                visit(index, false, depth, state);
+                visit(value, false, depth, state);
+            }
+            TypedExprKind::While { condition, body } => {
+                visit(condition, false, depth + 1, state);
+                visit(body, false, depth + 1, state);
+            }
+            TypedExprKind::ForRange(fr) => {
+                visit(&fr.start, false, depth, state);
+                visit(&fr.finish, false, depth, state);
+                visit(&fr.step, false, depth, state);
+                visit(&fr.body, false, depth + 1, state);
+            }
+            TypedExprKind::ForEach(fe) => {
+                visit(&fe.source, true, depth, state);
+                visit(&fe.body, false, depth + 1, state);
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                visit(callee, true, depth, state);
+                if is_vec_push_mut(state.module, callee)
+                    && arguments.len() == 2
+                    && record_push_target(&arguments[1], depth, state)
+                {
+                    visit(&arguments[0], false, depth, state);
+                    return;
+                }
+                for argument in arguments {
+                    visit(argument, false, depth, state);
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if let TypedExprKind::Call(callee, arguments) = &rhs.kind
+                    && is_vec_push_mut(state.module, callee)
+                    && arguments.len() == 1
+                    && record_push_target(lhs, depth, state)
+                {
+                    visit(callee, true, depth, state);
+                    visit(&arguments[0], false, depth, state);
+                    return;
+                }
+                visit(lhs, false, depth, state);
+                visit(rhs, false, depth, state);
+            }
+            _ => {
+                for child in expression.children() {
+                    visit(child, false, depth, state);
+                }
+            }
+        }
+    }
+
+    let mut state = State {
+        module,
+        candidates: BTreeSet::new(),
+        escaping: BTreeSet::new(),
+        declared_depth: BTreeMap::new(),
+        pushes: BTreeMap::new(),
+    };
+    visit(body, false, 0, &mut state);
+    state
+        .candidates
+        .into_iter()
+        .filter(|id| !state.escaping.contains(id))
+        .map(|id| (id, state.pushes.get(&id).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// The locals that keep a slot whatever their type (PB16): the root of a place that `body` borrows
@@ -489,7 +672,7 @@ mod tests {
                 .0
                 .id
         };
-        let staying = staying_array_locals(&function.body);
+        let staying = staying_array_locals(&function.body, &module);
         assert!(staying.contains(&id("sliced")));
         assert!(!staying.contains(&id("reassigned")));
         assert!(!staying.contains(&id("returned")));

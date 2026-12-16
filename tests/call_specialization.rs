@@ -49,14 +49,16 @@ fn standard_maybe_result_continuations_use_allocation_free_workers() {
     .unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        // PM29: standard `Maybe { ... }` and `Result { ... }` lower directly to `match` with zero
+        // continuation lambdas, zero specialization workers, zero heap allocations, and zero indirect calls.
+        assert!(!ir.contains("@tz.fn.$lambda."), "wasm={wasm}");
         let mut visited = std::collections::BTreeSet::new();
         let mut pending = Vec::new();
         for name in ["option", "result"] {
-            assert!(body(&ir, &format!("tz.fn.Main.{name}")).contains("@tz.specialized."));
+            let fn_body = body(&ir, &format!("tz.fn.Main.{name}"));
+            assert!(!fn_body.contains("@tz.specialized."), "{name} wasm={wasm}");
             pending.push(format!("tz.fn.Main.{name}"));
         }
-        // Generic adapters may allocate, but no such path may be reachable
-        // from these fully applied, scalar-only builder calls.
         while let Some(name) = pending.pop() {
             if !visited.insert(name.clone()) {
                 continue;
@@ -244,7 +246,8 @@ fn reachable_workers(ir: &str, roots: &[&str]) -> std::collections::BTreeSet<Str
 
 #[test]
 fn standard_let_chain_workers_are_direct_and_allocation_free() {
-    // Two `let!` steps use both `Bind` (a continuation that binds again) and `BindReturn`.
+    // PM29: multi-stage standard `Maybe` / `Result` `let!` chains lower directly to `match`
+    // without emitting any continuation lambdas, specialization workers, or heap allocations.
     let module = analyze(
         "def run :: i64 -> i64
          fn run offset = Maybe.get (Maybe { let! x = Some 20; let! y = Some (x + offset); return x + y })
@@ -256,10 +259,10 @@ fn standard_let_chain_workers_are_direct_and_allocation_free() {
     .unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(!ir.contains("@tz.fn.$lambda."), "wasm={wasm}");
         for name in ["run", "checked"] {
             let root = format!("tz.fn.Main.{name}");
-            assert!(body(&ir, &root).contains("@tz.specialized."), "{name}");
-            // Every worker reachable from the function is direct and allocation free.
+            assert!(!body(&ir, &root).contains("@tz.specialized."), "{name}");
             reachable_workers(&ir, &[&root]);
         }
         assert_eq!(
@@ -534,7 +537,7 @@ fn no_call_result_leaves_through_a_slot_in_real_programs() {
     let maybe_result = analyze(include_str!("fixtures/maybe_result/Main.tz")).unwrap();
     let return_slot = analyze(include_str!("fixtures/return_slot/Main.tz")).unwrap();
     for (name, module, uses_slot) in [
-        ("benchmarks/computations", computations, true),
+        ("benchmarks/computations", computations, false),
         ("fixtures/maybe_result", maybe_result, true),
         ("fixtures/return_slot", return_slot, true),
     ] {
@@ -554,8 +557,19 @@ fn no_call_result_leaves_through_a_slot_in_real_programs() {
     }
 }
 
-/// `chains` independent functions, each with its own two-`let!` Maybe chain (about 8 workers each).
-fn chain_source(chains: usize) -> String {
+/// Custom builder + `chains` independent functions, each with its own two-`let!` chain
+/// (about 8 specialized workers each) so the 1,024-worker specialization budget is exercised
+/// independently of PM29's direct `match` lowering for standard `Maybe` / `Result`.
+fn chain_modules(chains: usize) -> Vec<(&'static str, String)> {
+    let builder = String::from(
+        "def Return :: own 'a -> Maybe<'a> = \\value -> Maybe.Some value
+         def Bind :: own Maybe<'a> -> own ('a -> Maybe<'b>) -> Maybe<'b> = \\value next ->
+             match value with | Maybe.Some x -> next x | Maybe.None -> Maybe.None
+         def BindReturn :: own Maybe<'a> -> own ('a -> 'b) -> Maybe<'b> = \\value next ->
+             match value with | Maybe.Some x -> Maybe.Some (next x) | Maybe.None -> Maybe.None
+         def Delay :: own (unit -> Maybe<'a>) -> (unit -> Maybe<'a>) = \\body -> body
+         def Run :: own (unit -> Maybe<'a>) -> Maybe<'a> = \\body -> body ()\n",
+    );
     let mut source = String::from(
         "def pick :: i64 -> i64 -> Maybe<i64>
          fn pick state salt = if (state & 7) == 0 then None else Some (state ^ salt)\n",
@@ -564,11 +578,11 @@ fn chain_source(chains: usize) -> String {
         writeln!(
             source,
             "def step{index} :: i64 -> i64
-             fn step{index} state = Maybe.or (-1) (Maybe {{ let! a = pick (state + {index}) 1; let! b = pick a 2; return a + b }})"
+             fn step{index} state = Maybe.or (-1) (Opt {{ let! a = pick (state + {index}) 1; let! b = pick a 2; return a + b }})"
         )
         .unwrap();
     }
-    source
+    vec![("Opt.tc", builder), ("Main.tz", source)]
 }
 
 /// The ids of the worker definitions, in the order the IR defines them.
@@ -585,7 +599,9 @@ fn exhausted_worker_budget_completes_chains_instead_of_cutting_all_of_them() {
     // 600 chains need far more than the 1,024 workers of the budget. Emitting the requests in order
     // cut every chain part-way, which left an indirect call in each of them; the chains of the first
     // functions are now complete and the later ones keep the generic path.
-    let module = analyze(&chain_source(600)).unwrap();
+    let files = chain_modules(600);
+    let refs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let module = analyze_modules(&refs).unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
         assert_eq!(worker_ids(&ir).len(), 1024, "wasm={wasm}");
@@ -607,12 +623,14 @@ fn exhausted_worker_budget_completes_chains_instead_of_cutting_all_of_them() {
 
 #[test]
 fn workers_within_the_budget_are_emitted_in_request_order() {
-    let module = analyze(&chain_source(40)).unwrap();
+    let files = chain_modules(45);
+    let refs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let module = analyze_modules(&refs).unwrap();
     let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
     let ids = worker_ids(&ir);
     assert!(ids.len() > 200 && ids.len() < 1024, "{}", ids.len());
     assert!(ids.windows(2).all(|pair| pair[0] + 1 == pair[1]), "{ids:?}");
-    reachable_workers(&ir, &["tz.fn.Main.step0", "tz.fn.Main.step39"]);
+    reachable_workers(&ir, &["tz.fn.Main.step0", "tz.fn.Main.step44"]);
 }
 
 #[test]

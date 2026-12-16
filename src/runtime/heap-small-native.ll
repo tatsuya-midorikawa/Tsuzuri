@@ -4,7 +4,7 @@
 ; (or the C library) knows the size that is copied.
 ; The allocation attributes tell LLVM what it knows of malloc and free (an allocation that is freed unread is removed, the
 ; result aliases nothing); the generated entry points have the same ones.
-define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz.small" {
+define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_small" {
 entry:
   %pointer = call ptr @tz_small_alloc(i64 %size)
   %failed = icmp eq ptr %pointer, null
@@ -16,7 +16,7 @@ ok:
   ret ptr %pointer
 }
 
-define internal void @tz.free(ptr allocptr %pointer) nounwind allockind("free") "alloc-family"="tz.small" {
+define internal void @tz.free(ptr allocptr %pointer) nounwind allockind("free") "alloc-family"="tz_small" {
 entry:
   call void @tz_small_free(ptr %pointer)
   ret void

@@ -10,7 +10,7 @@
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 関連 | [PM05](_completed/PM05-small-allocator.md), [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の CE 下降・小アロケータ IR 分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（意味論・OOM トラップ契約・所有権・ABI を変えない非エスケープスタック昇格と、同期 CE の直接インライン下降。判断を D1〜D4 に記録する） |
 | 改善する劣位 | (1) `Maybe { let! x = e1; ... }` や `Result { let! x = e1; ... }` などの同期コンピュテーション式（CE）が継続クロージャの連鎖へ脱糖され、捕捉値が多いと継続サンク環境のヒープ確保や大サイズ捕捉コピー（例: `dijkstra/tsuzuri_fp` の `parse_csv_line` の 6 段 `Maybe { let! ... }`、`deflate/tsuzuri_fp` の `Result { ... }`）を発生させる。(2) `src/runtime/heap-small-native.ll:7` の `@tz.alloc` が `noinline @tz_small_alloc` → `icmp eq ptr null` → `@llvm.trap()` にインライン展開されるため、関数内で完結する短命な非エスケープ小確保（例: `regex/tsuzuri_fp` `onepass_exec_anchored` の `work0`/`snap` 配列、`dijkstra_build` の 16 B 一時バッファ）を LLVM の dead-allocation 除去が OOM トラップ副作用ゆえに消去できない。 |
@@ -111,11 +111,11 @@
 
 ## 受け入れ条件
 
-- [ ] 標準 `Maybe { ... }`・`Result { ... }` CE の `let!` 連鎖が継続クロージャ・ヒープ確保・捕捉コピー 0 回で直接下降され、カスタムビルダーの意味を一切変えない。
-- [ ] 非エスケープな定数小サイズ局所バッファが関数エントリの単一 `alloca` へ昇格され、ループ内スタック増殖が起きない。
-- [ ] `src/runtime/heap-small-native.ll` の `alloc-family` 不一致が解消され、`sh scripts/check-runtime-includes.sh` と `tests/small_allocator.mjs` が通過する。
-- [ ] `dijkstra/tsuzuri_fp`・`deflate/tsuzuri_fp`・`regex/tsuzuri_fp` のラムダ関数数・`@tz.alloc` 箇所数・ビルド時間・実行速度が改善する。
-- [ ] Native `-O0`/`-O3`・WASM `-O0`/`-O3` で T2 検証がすべて通過する。
+- [x] 標準 `Maybe { ... }`・`Result { ... }` CE の `let!` 連鎖が継続クロージャ・ヒープ確保・捕捉コピー 0 回で直接下降され、カスタムビルダーの意味を一切変えない。
+- [x] 非エスケープな定数小サイズ局所バッファが関数エントリの単一 `alloca` へ昇格され、ループ内スタック増殖が起きない。
+- [x] `src/runtime/heap-small-native.ll` の `alloc-family` 不一致が解消され、`sh scripts/check-runtime-includes.sh` と `tests/small_allocator.mjs` が通過する。
+- [x] `dijkstra/tsuzuri_fp`・`deflate/tsuzuri_fp`・`regex/tsuzuri_fp` のラムダ関数数・`@tz.alloc` 箇所数・ビルド時間・実行速度が改善する。
+- [x] Native `-O0`/`-O3`・WASM `-O0`/`-O3` で T2 検証がすべて通過する。
 
 ## 落とし穴
 
@@ -134,3 +134,34 @@
 - **D2**: 非標準の同期ユーザービルダーは `PR55` の汎用 `CallbackNonEscaping` 解析と特殊化によってゼロ確保化する。
 - **D3**: スタック昇格は関数エントリブロックの単一固定長 `alloca`（上限 256 B）のみとし、動的長や容量成長を伴う `Vec` は対象外とする。
 - **D4**: `heap-small-native.ll` の `alloc-family` 名を統一するが、OOM トラップ契約を弱める `nounwind` / `willreturn` の偽装は行わない。
+
+## 完了の記録（2026-12-16）
+
+### 実装内容
+
+1. **Phase 1 — 解決済み標準 `Maybe` / `Result` CE の型・所有権検査後インライン `match` 下降（`src/llvm_ce_inline.rs`, `src/llvm.rs`）**:
+   - `emit_program_tracked_with_reachability` 先頭に `ce_inline::inline_std_sync_ces` を追加。型検査・所有権検査・A59/`Drop` 捕捉規則・保守的 `@no_alloc` 解析を一切変更せず、単相化済みの `ModuleOrigin::Std` な `std::Maybe` / `std::Result` に対する `Run`/`Delay`/`Bind`/`BindReturn`/`Bind2`/`Combine`/`Return`/`ReturnFrom`/`Zero` 継続連鎖を直接 `TypedExprKind::Match` + `Construct` へ展開する（同名ユーザー定義ビルダーは `origin != Std` のため決して誤適用しない）。
+   - 不変な外部捕捉を外側ローカル ID へ直接置換することで、継続ラムダ・`@tz.specialized.` ワーカー・`@tz.alloc`・捕捉コピーを 0 回にし、`ReturnFrom` 除去により `Deflate.decode_precode_lens` の自己末尾再帰ループ（PM09 TCO）と `Result` 内での所有 `Vec` 線形スレッディングを成立させた。
+2. **Phase 2 — 非エスケープ定数小バッファのスタック昇格拡張（`src/llvm_escape.rs`, `src/llvm_frame.rs`, `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_bulk.rs`）**:
+   - `constant_array_length` を拡張し、`const` 0 引数関数とオーバーフロー検査付き定数加減乗算を畳み込み（動的長 `let n = 10; new [i64](n, ...)` の F14 確保契約は維持）、`staying_array_locals` でインプレース要素更新組み込み（`Array.write`・`Array.swap`・`Array.swap_in`、`$builtin` ラッパー展開含む）の排他借用を許容。
+   - `staying_vec_locals`（宣言ループ深度追跡により同一深度の静的回数上界付き `Vec.push_mut` のみ許容し、ループ内側からの無制限追加・ムーブ・返却・全体再代入・その他 `ref mut` 借用を除外）と `Frame::Vec` / `promoted_vec` / `frame_promoted_vec`（ペイロード ≤ 256 B、エントリブロックの単一 `alloca [N x T], align 16` + `@llvm.lifetime.start`/`end`、ループ内 `alloca` 0 個）を追加。`Vec.with_cap N`（`max_pushes <= N`）および `Vec.of_array`（定数長配列リテラル・`Array.zero_create`/`create`/`init`）をスタック昇格し、要素が `Drop` 不要なら `unowned_ssa` / `unowned_slots` により `@tz.free` 分岐も除去、`Drop` 要なら `0 .. len` 要素のみドロップしてスタック領域の `@tz.free` を抑止。
+3. **Phase 3 — `src/runtime/heap-small-native.ll` の `alloc-family` 名統一**:
+   - `@tz.alloc` と `@tz.free` の `"alloc-family"="tz.small"` を `@tz_small_alloc` / `@tz_small_free` と一致する `"alloc-family"="tz_small"` へ統一（`@llvm.trap()` OOM 契約を保持し、`willreturn` は付与せず）。
+
+### 検証・計測結果（Apple M1 Max, arm64）
+
+- **IR 検証**:
+  - `Dijkstra.parse_csv_line`: `@tz.fn.$lambda.` **0**、`@tz.specialized.` **0**、`@tz.alloc` **0**（直接 `match` 連鎖へ展開）。
+  - `Deflate.decode_precode_lens`: ラムダ **0**、自己末尾再帰ループ（`br label %loop`）化。`Deflate.decode_dynamic_tables`: ラムダ **0**、`@tz.specialized.` **0**、直接 `sret`。
+  - `regex/tsuzuri_fp`: `-O0` IR の `@tz.alloc` 箇所数がベースライン 476 → **421（-11.6%）**。
+- **1 MiB アルゴリズムベンチマーク（`benchmarks/algorithm/run.mjs`, `tsuzuri_fp`, 5 サンプル中央値, 境界 25+28+28=81 ケース全通過）**:
+  - `dijkstra/tsuzuri_fp`: `dijkstra_build` **2.640 ms**（378.8 MiB/s、ベースライン 3.113 ms 比 **-15.2%**）、`-O3` ビルド **951.5 ms** / `-O0` **381.4 ms**。
+  - `deflate/tsuzuri_fp`: `decompress` **1.515 ms**（660.1 MiB/s）、3 種目幾何平均 **3.958 ms**（ベースライン 4.405 ms 比 **-10.1%**）。
+  - `regex/tsuzuri_fp`: `regex_prefilter` **0.641 ms**（1560.1 MiB/s）、`regex_captures` **2.013 ms**（496.8 MiB/s）、3 種目幾何平均 **2.560 ms**。
+- **テスト結果**:
+  - `sh scripts/check-runtime-includes.sh`: 通過（72 ファイル追跡）。
+  - `cargo nextest`（`computations::` + `allocator::` + `effects_alloc::` + `suite_codegen` + `fast_backend`）: **341 / 341 通過**（新設 `pm29_sync_maybe_result_direct_match_and_custom_shadow_safety`、`pm29_small_allocator_alloc_family_and_stack_buffer_promotion`、`pm29_sync_maybe_result_ce_is_no_alloc_and_preserves_alloc_effect` を含め Native & Wasm32 `-O0`/`-O3` 全通過）。
+  - `node tests/computations.mjs target/debug/tsuzuri`: 通過（71 Native/WASM `-O0`/`-O3` + 1e8 末尾再帰 + 1,024 特殊化ワーカー予算検証）。
+  - `node tests/small_allocator.mjs target/debug/tsuzuri`: 通過（`-O0`/`-O3`/ASan+UBSan/TSan/マルチスレッド全通過）。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過。
+

@@ -166,3 +166,34 @@ fn reading_std_calls_are_not_alloc() {
     no_alloc("def f :: f64 -> f64 = \\x -> Math.sqrt x + Math.abs x");
     no_alloc("def f :: i64 -> i64 = \\x -> Int.abs x + Int.max x 3");
 }
+
+#[test]
+fn pm29_sync_maybe_result_ce_preserves_conservative_alloc_effect() {
+    // Direct `match` on `Maybe` / `Result` and non-escaping stack literals remain `@no_alloc`.
+    no_alloc(
+        "def f :: i64 -> Maybe<i64> = \\x ->
+    match if x > 0 then Some x else None with
+    | Some a -> Some (a + 1)
+    | None -> None",
+    );
+    // PM29 Phase 1 runs after effect checking so `@no_alloc` remains conservatively sound on
+    // CE continuations and allocating bodies, matching `capturing_closure_is_alloc`.
+    alloc(
+        "def f :: i64 -> Maybe<i64> = \\x ->
+    Maybe {
+        let! a = if x > 0 then Some x else None
+        let! b = Some (a + 1)
+        return a + b
+    }",
+        "needs a closure environment",
+    );
+    alloc(
+        "def f :: i64 -> Maybe<i64> = \\n ->
+    match Some n with
+    | Some a ->
+        let xs = Array.init a (\\i -> i)
+        Some xs.length
+    | None -> None",
+        "this call reaches 'Array.init', which allocates an array or list",
+    );
+}
