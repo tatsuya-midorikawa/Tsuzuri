@@ -905,6 +905,52 @@ test("W23 Anchor across codegen units", () => {
   execute(split.out, []);
 });
 
+// PR53: closed-world dyn devirtualization compares slot adapter function addresses (not vtable
+// addresses), so Dyn.of and dispatch callers in separate codegen units link and execute identically.
+test("PR53 dyn devirtualization across codegen units", () => {
+  const makeFiles = (sqOffset) => ({
+    "Shapes.tt": "class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n",
+    "Maker.tz": `record Square { side: i64 }
+record Rect { w: i64, h: i64 }
+record Tri { b: i64, h: i64 }
+instance Shapes.Shape<Square> { fn area s = s.side * s.side + ${sqOffset} }
+instance Shapes.Shape<Rect> { fn area r = r.w * r.h }
+instance Shapes.Shape<Tri> { fn area t = t.b * t.h / 2 }
+def make_shape :: own i64 -> dyn Shapes.Shape
+fn make_shape i =
+    match i % 3 with
+    | 0 -> Dyn.of (Square { side: i + 1 })
+    | 1 -> Dyn.of (Rect { w: i + 1, h: i + 2 })
+    | _ -> Dyn.of (Tri { b: i + 2, h: i + 4 })
+`,
+    "Caller.tz": `def total :: ref [dyn Shapes.Shape] -> i64
+fn total items =
+    let mut sum = 0i64
+    for i in 0i64 ..= items.length - 1 do sum = sum + Shapes.Shape.area (ref items[i])
+    sum
+`,
+    "Main.tz": `def main :: unit -> i32 = \\() ->
+    let items = Array.init 9 Maker.make_shape
+    let expected = 277 + 3 * ${sqOffset}
+    if Caller.total (ref items) == expected then 0 else 1
+`,
+  });
+  const space = workspace(0, makeFiles(0));
+  const split = space.build(["--no-cache"], { output: "dyn-split" });
+  assert.ok(space.compiled().units.length >= 4, "dyn multi-module build is split");
+  const single = space.build(["--no-cache"], { output: "dyn-single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
+  assert.equal(space.compiled().units.length, 0);
+  execute(split.out, []);
+  execute(single.out, []);
+  // Determinism across repeated split builds and correctness after editing one implementation body.
+  sameBytes(split.out, space.build(["--no-cache"], { output: "dyn-split-again" }).out);
+  space.build([], { output: "dyn-warm" });
+  for (const [name, text] of Object.entries(makeFiles(5))) writeFileSync(join(space.project, name), text);
+  const edited = space.build([], { output: "dyn-edited" });
+  assert.ok(space.compiled().units.length >= 1);
+  execute(edited.out, []);
+});
+
 // C13: the programs of examples/ behave the same from units and from one module: output, error output and exit status.
 test("C13 examples", () => {
   const examples = resolve("examples");

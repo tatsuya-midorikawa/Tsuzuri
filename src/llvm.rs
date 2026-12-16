@@ -2882,9 +2882,11 @@ fn emit_program_tracked_with_reachability(
     let output = if wasm {
         output
     } else if spawn {
+        let (opaque, always_entry) = preempt::opaque_functions(module, &function_names);
         let output = preempt::with_preemption_checks_for(
             output,
-            &preempt::opaque_functions(module, &function_names),
+            &opaque,
+            &always_entry,
             Some(&preempt_targets),
         );
         tzroutine_stack::with_sized_spawns(output)
@@ -3518,6 +3520,11 @@ fn emit_program_in_sections(
     } else {
         std::sync::Arc::new([])
     };
+    let emitted_vtables = std::sync::Arc::new(collect_emitted_vtables(
+        module,
+        &emitted,
+        pruned.then_some(&reach.reached_vtables),
+    ));
     let mut globals = Globals {
         wasm,
         wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
@@ -3555,6 +3562,7 @@ fn emit_program_in_sections(
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
         unroll_hints: !NO_UNROLL_HINTS.get(),
         user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
+        emitted_vtables: std::sync::Arc::clone(&emitted_vtables),
         guard_callbacks_after_main: !wasm && entry == Entry::Console,
         main_thread: std::sync::Arc::new(crate::check::main_thread_functions(module)),
         function_names: std::sync::Arc::clone(&emitted_names.function_names),
@@ -3723,8 +3731,7 @@ fn emit_program_in_sections(
     }
     output.push_str(&emit_dyn_tables(
         module,
-        &emitted,
-        pruned.then_some(&reach.reached_vtables),
+        &emitted_vtables,
         &mut builtins,
         &mut intrinsics,
         &mut globals,
@@ -5443,6 +5450,7 @@ struct WorkerGlobalsTemplate {
     closure_inlining: bool,
     f16: F16Path,
     user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
+    emitted_vtables: std::sync::Arc<Vec<EmittedVtable>>,
     guard_callbacks_after_main: bool,
     main_thread: std::sync::Arc<BTreeSet<usize>>,
     coverage: Option<crate::coverage::CoveragePlan>,
@@ -5477,6 +5485,7 @@ impl WorkerGlobalsTemplate {
             closure_inlining: self.closure_inlining,
             f16: self.f16,
             user_drops: std::sync::Arc::clone(&self.user_drops),
+            emitted_vtables: std::sync::Arc::clone(&self.emitted_vtables),
             guard_callbacks_after_main: self.guard_callbacks_after_main,
             main_thread: std::sync::Arc::clone(&self.main_thread),
             coverage: self.coverage.clone(),
@@ -5856,6 +5865,9 @@ struct Globals {
     bytes_repeat_copy: bool,
     /// The user drop of each Drop type's `codegen_identity`, `identity_drops` (A29).
     user_drops: std::sync::Arc<BTreeMap<Type, usize>>,
+    /// PR53: the emitted vtables in deterministic `(key, canonical_type)` order, shared between
+    /// `emit_dyn_tables` and closed-world `dyn_dispatch` devirtualization.
+    emitted_vtables: std::sync::Arc<Vec<EmittedVtable>>,
     /// User functions the program hands to the host as C function pointers.
     callbacks: BTreeSet<usize>,
     /// M04: user functions the program wraps in `ObjC.block`.
@@ -5953,6 +5965,7 @@ impl Globals {
             closure_inlining: self.closure_inlining,
             f16: self.f16,
             user_drops: std::sync::Arc::clone(&self.user_drops),
+            emitted_vtables: std::sync::Arc::clone(&self.emitted_vtables),
             guard_callbacks_after_main: self.guard_callbacks_after_main,
             main_thread: std::sync::Arc::clone(&self.main_thread),
             coverage: self.coverage.clone(),
@@ -6087,6 +6100,7 @@ impl Default for Globals {
             vec_grow_one: false,
             bytes_repeat_copy: false,
             user_drops: std::sync::Arc::default(),
+            emitted_vtables: std::sync::Arc::default(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),
             data_symbols: BTreeMap::new(),
@@ -6814,23 +6828,23 @@ const DYN_DROP: &str = "define internal void @tz.dyn.drop(%tz.dyn %value) nounwi
 /// heap allocations.
 const DYN_CLONE: &str = "define internal %tz.dyn @tz.dyn.clone(%tz.dyn %value) nounwind {\nentry:\n  %vtable = extractvalue %tz.dyn %value, 1\n  %empty = icmp eq ptr %vtable, null\n  br i1 %empty, label %exit, label %check\ncheck:\n  %slot = getelementptr inbounds { ptr, ptr }, ptr %vtable, i32 0, i32 1\n  %clone = load ptr, ptr %slot\n  %inline = icmp eq ptr %clone, null\n  br i1 %inline, label %exit, label %copy\ncopy:\n  %data = extractvalue %tz.dyn %value, 0\n  %new = call ptr %clone(ptr %data)\n  %result = insertvalue %tz.dyn %value, ptr %new, 0\n  ret %tz.dyn %result\nexit:\n  ret %tz.dyn %value\n}\n\n";
 
-/// The vtables whose slot functions the program emits, after their slot adapters and the drop
-/// and clone functions of their stored types (A14 D4), in deterministic canonical-type order.
-fn emit_dyn_tables(
+struct EmittedVtable {
+    key: crate::check::DynType,
+    ty: Type,
+    functions: Vec<usize>,
+    canonical_name: String,
+}
+
+/// Collects the vtables whose slot functions the program emits (respecting `reached_vtables` and
+/// A29 `codegen_identity` deduplication), sorted deterministically by `(key, canonical_type)`
+/// (A14 D4, PR53). Shared by `emit_dyn_tables` and closed-world `dyn_dispatch` devirtualization.
+fn collect_emitted_vtables(
     module: &CheckedModule,
     emitted: &[bool],
     reached_vtables: Option<&BTreeSet<(crate::check::DynType, Type)>>,
-    builtins: &mut Builtins,
-    intrinsics: &mut BTreeSet<String>,
-    globals: &mut Globals,
-    specializations: &mut Specializations,
-) -> String {
-    let mut output = String::new();
-    let mut adapters = BTreeSet::new();
-    let mut drops = BTreeSet::new();
-    let mut clones = BTreeSet::new();
+) -> Vec<EmittedVtable> {
     let mut tables = BTreeSet::new();
-    let mut ordered: Vec<(&crate::check::DynType, Type, &Vec<usize>, String)> = Vec::new();
+    let mut ordered = Vec::new();
     for ((key, ty), functions) in &module.vtables {
         if !functions.iter().all(|id| emitted[*id]) {
             continue;
@@ -6842,16 +6856,47 @@ fn emit_dyn_tables(
         {
             continue;
         }
-        if !tables.insert((key, id_ty.clone())) {
+        if !tables.insert((key.clone(), id_ty.clone())) {
             continue;
         }
-        let name = canonical_type(&id_ty, module);
-        ordered.push((key, id_ty, functions, name));
+        let canonical_name = canonical_type(&id_ty, module);
+        ordered.push(EmittedVtable {
+            key: key.clone(),
+            ty: id_ty,
+            functions: functions.clone(),
+            canonical_name,
+        });
     }
-    ordered.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.3.cmp(&b.3)));
+    ordered.sort_by(|a, b| {
+        a.key
+            .cmp(&b.key)
+            .then_with(|| a.canonical_name.cmp(&b.canonical_name))
+    });
+    ordered
+}
+
+/// The vtables whose slot functions the program emits, after their slot adapters and the drop
+/// and clone functions of their stored types (A14 D4), in deterministic canonical-type order.
+fn emit_dyn_tables(
+    module: &CheckedModule,
+    ordered: &[EmittedVtable],
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let mut output = String::new();
+    let mut adapters = BTreeSet::new();
+    let mut drops = BTreeSet::new();
+    let mut clones = BTreeSet::new();
     let wasm32 = globals.wasm && !globals.memory64;
-    for (key, ty, functions, name) in ordered {
-        let ty = &ty;
+    for EmittedVtable {
+        key,
+        ty,
+        functions,
+        canonical_name: name,
+    } in ordered
+    {
         // Any function of the module gives the helpers' emitters their context.
         let context = functions[0];
         macro_rules! emitter {
@@ -10008,6 +10053,7 @@ fn emit_typed_builtin(
         tzroutine: shared_globals.tzroutine,
         blocking_externs: shared_globals.blocking_externs,
         user_drops: std::sync::Arc::clone(&shared_globals.user_drops),
+        emitted_vtables: std::sync::Arc::clone(&shared_globals.emitted_vtables),
         function_names: std::sync::Arc::clone(&shared_globals.function_names),
         static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
         fusion_effects: std::sync::Arc::clone(&shared_globals.fusion_effects),

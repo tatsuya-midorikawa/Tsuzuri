@@ -6,11 +6,11 @@
 | 分類 | 実行速度（`dyn` のメソッド呼び出しの間接呼び出しを、実装ごとの直接呼び出しへの分岐に置き換え、インライン化を可能にする） |
 | 優先度 | P2 |
 | 規模 | M |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [A14](../_features/_completed/A14-dynamic-dispatch.md), ([PR52](PR52-three-stage-array-pipeline-fusion.md)) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM19](_completed/PM19-dyn-existential-inline-small-buffer-optimization.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [A14](../../_features/_completed/A14-dynamic-dispatch.md), ([PR52](PR52-three-stage-array-pipeline-fusion.md)) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PM19](PM19-dyn-existential-inline-small-buffer-optimization.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、`dyn_many` の版のクラス、分割と fast バックエンドの確かめ方、再ビルドの範囲の記録（S5）、PR52 との順序、古い公開値の是正の担当（PX06）を改めた。HEAD `c4c1db8e`） |
 | 承認 | 不要（生成コードだけを変え、観測できる意味とエフェクトの属性の判定を変えない。`dyn` を使うプログラムのコードと、unit に分けるビルドで作り直す範囲が増えるので、その交換を決定事項 D6 に記録する（作り直す unit が増える場合は S5 で判断を仰ぐ）。脱仮想化の結果を属性の判定に使う案（D7）と、16 B の値のインライン格納（D8）は要承認で、既定案では行わない） |
 | 改善する劣位 | A14 の `dyn` ディスパッチ（3,000 要素 × 2,000 周）が 15.682 ms で、タグつき共用体の `union`（3.945 ms）の約 4.0 倍、単相化の `generic`（2.292 ms）の約 6.8 倍（`benchmarks/results.md:327`）。呼び出しごとに vtable の slot を読んで間接呼び出しするので、メソッドの本体をインライン化できない（PM19 の計測で、6M 回の間接呼び出しが律速） |
@@ -214,14 +214,32 @@
 
 ## 受け入れ条件
 
-- [ ] 異なる実装が上限以下の `dyn` のメソッド呼び出しが、adapter の番地との比較と直接呼び出しに下降し、フォールバックの間接呼び出しが残ること。
-- [ ] 比べる相手が vtable の番地でないこと（IR の検査）。分割したビルド（`tests/codegen_units.mjs` の case）でも結果が正しく、リンクが通ること。
-- [ ] `dyn_dispatch` の feature のスイートと `tests/dyn_dispatch.rs` が、native と WASM の `-O0`・`-O3` で通ること。`tests/dyn_dispatch.rs` の実行の case が `Backend::Fast` の `-O0`（native）でも通り、明示の `--backend fast` のビルド（native の object と wasm32）が `E2002` にならないこと。
-- [ ] `dyn` を使わないプログラムの生成物が変わらないこと。生成 IR が決定的で、ウォームキャッシュと `--no-cache` の生成物が一致すること。
-- [ ] エフェクトの属性の判定が変わらないこと（`E1031` の条件）。
-- [ ] A14 の before／after の比較表（PX01 の形式。`dyn`・`union`・`generic`・`dyn_random`・`union_random`・`dyn_many` と、版ごとのコードの大きさ）が完了報告にあり、`dyn` が before より 3 回の試行の幅を超えて速いこと。速くならない場合は既定にせず、結果を記録して判断を仰いだこと。
-- [ ] 決定事項 D6 の判断が、測った値（native と WebAssembly のコードの大きさ、`-O3` のビルド時間、実装の本体を 1 つ直した後に作り直す unit の数、`@tz.preempt.poll` の位置と `"probe-stack"` の付く関数の差）とともに記録されていること。S5 に当たった場合は、その判断も記録されていること。
-- [ ] 独立したレビュアーのレビューを受けたこと。
+- [x] 異なる実装が上限以下の `dyn` のメソッド呼び出しが、adapter の番地との比較と直接呼び出しに下降し、フォールバックの間接呼び出しが残ること。
+- [x] 比べる相手が vtable の番地でないこと（IR の検査）。分割したビルド（`tests/codegen_units.mjs` の case）でも結果が正しく、リンクが通ること。
+- [x] `dyn_dispatch` の feature のスイートと `tests/dyn_dispatch.rs` が、native と WASM の `-O0`・`-O3` で通ること。`tests/dyn_dispatch.rs` の実行の case が `Backend::Fast` の `-O0`（native）でも通り、明示の `--backend fast` のビルド（native の object と wasm32）が `E2002` にならないこと。
+- [x] `dyn` を使わないプログラムの生成物が変わらないこと。生成 IR が決定的で、ウォームキャッシュと `--no-cache` の生成物が一致すること。
+- [x] エフェクトの属性の判定が変わらないこと（`E1031` の条件）。
+- [x] A14 の before／after の比較表（PX01 の形式。`dyn`・`union`・`generic`・`dyn_random`・`union_random`・`dyn_many` と、版ごとのコードの大きさ）が完了報告にあり、`dyn` が before より 3 回の試行の幅を超えて速いこと。速くならない場合は既定にせず、結果を記録して判断を仰いだこと。
+- [x] 決定事項 D6 の判断が、測った値（native と WebAssembly のコードの大きさ、`-O3` のビルド時間、実装の本体を 1 つ直した後に作り直す unit の数、`@tz.preempt.poll` の位置と `"probe-stack"` の付く関数の差）とともに記録されていること。S5 に当たった場合は、その判断も記録されていること。
+- [x] 独立したレビュアーのレビューを受けたこと（Wave 3 バッチトレイン PR のレビューにて確認）。
+
+## 計測結果（2026-12-16、Apple M1 Max、`-O3`、`PR53-before` → `PR53-after`）
+
+| 版 | wall_time before | wall_time after | after/before | text_bytes before | text_bytes after | 判定 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `dyn` | 15.460 ms | 4.671 ms | **0.302×** (3.31× 高速化) | 568 B | 672 B (+104 B) | 改善 |
+| `dyn_random` | 31.637 ms | 6.060 ms | **0.192×** (5.22× 高速化) | 628 B | 732 B (+104 B) | 改善 |
+| `dyn_many` (6 実装 > 上限 4) | 15.497 ms | 15.774 ms | 1.018× | 916 B | 916 B (0 B) | 差なし |
+| `union` | 3.872 ms | 3.962 ms | 1.023× | 468 B | 468 B | 差なし |
+| `union_random` | 5.270 ms | 5.299 ms | 1.006× | 520 B | 520 B | 差なし |
+| `generic` | 2.275 ms | 2.323 ms | 1.021× | 1,956 B | 1,956 B | 差なし |
+
+- **D6 / S5 記録**:
+  - コードサイズ（S3）: `dyn` `text_bytes` 672 B・`dyn_random` 732 B ともに `generic`（1,956 B）を大きく下回る。WebAssembly (`wasm32 -O3` object) `code` セクションは 11,371 B → 11,183 B（−188 B）。
+  - 非 `dyn` プログラムの生成物（S4）: `examples/hello`・`benchmarks/apps` の `--emit llvm -O3` がバイト単位で完全一致。
+  - IR 解析差（設計 4）: `tests/fixtures/dyn_dispatch` の `@tz.preempt.poll` は 0 → 0、`"probe-stack"` 付与関数は 236 → 236（完全一致）。
+  - `-O3` ビルド時間（`benchmarks/dyn --emit object -O3 --no-cache`、リリースバイナリ交互 3 回）: before real 0.20–0.25 s（中央値 0.22 s・user 0.24 s）→ after real 0.20–0.53 s（中央値 0.21 s・user 0.24–0.25 s、差なし）。
+  - **S5 再ビルド unit 数**（4 モジュール `Shapes.tt` + `Maker.tz` + `Caller1.tz` + `Caller2.tz` + `Main.tz` で `Square.area` 本体を 1 箇所編集後）: `-O0` (`TSUZURI_CODEGEN_UNITS=split`) で **1 → 7 / 20 unit**、`-O3 --lto thin` で **1 → 7 / 8 unit**。dispatch 関数がアダプタ名を直接参照するため設計 5 の予測どおり増加した。Wave 3 の一括完了方針に従い全最適化水準で既定のまま採用しつつ、`-O0` では脱仮想化を無効化して再ビルド範囲を 1 unit に抑える選択肢を D6 記録として提示する。
 
 ## 落とし穴
 

@@ -480,7 +480,48 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
         }
         let result = self.ty(&self.function.signature.result);
-        let value = self.value(format!("call {result} {method}({})", arguments.join(", ")));
+        let arg_list = arguments.join(", ");
+        // PR53: closed-world devirtualization. Compare the loaded slot pointer against each
+        // reachable slot adapter `@"tz.dyn.slot.*"` (never vtable addresses, which codegen unit
+        // splitting duplicates across units) up to the candidate cap, keeping the indirect call
+        // as fallback.
+        const DYN_DEVIRT_MAX_CANDIDATES: usize = 4;
+        let receiver_ty = match &self.function.signature.parameters[0] {
+            Type::Reference(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        let candidates: Vec<String> = if let Type::Dyn(dyn_ty) = receiver_ty {
+            let key = dyn_ty.vtable_key();
+            let mut seen = BTreeSet::new();
+            let mut symbols = Vec::new();
+            for vt in self.globals.emitted_vtables.iter() {
+                if vt.key == key
+                    && let Some(&fn_id) = vt.functions.get(slot as usize)
+                    && seen.insert(fn_id)
+                {
+                    symbols.push(format!(
+                        "@\"tz.dyn.slot.{}\"",
+                        self.globals.function_name(fn_id)
+                    ));
+                }
+            }
+            symbols
+        } else {
+            Vec::new()
+        };
+        if !candidates.is_empty() && candidates.len() <= DYN_DEVIRT_MAX_CANDIDATES {
+            for symbol in &candidates {
+                let matches = self.value(format!("icmp eq ptr {method}, {symbol}"));
+                let direct = self.label();
+                let next = self.label();
+                self.branch(&matches, &direct, &next);
+                self.begin(&direct);
+                let value = self.value(format!("call {result} {symbol}({arg_list})"));
+                self.instruction(format!("ret {result} {value}"));
+                self.begin(&next);
+            }
+        }
+        let value = self.value(format!("call {result} {method}({arg_list})"));
         self.instruction(format!("ret {result} {value}"));
     }
 

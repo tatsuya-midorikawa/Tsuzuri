@@ -464,12 +464,19 @@ impl FunctionEmitter<'_, '_> {
             }
 
             // 5. Fallback: materialize any `ptr_of` SSA value referenced by an unhandled instruction.
+            // Mint a fresh SSA temporary per referencing line so multi-branch code (such as
+            // devirtualized `dyn_dispatch`) never redefines the same SSA local across sibling blocks.
+            let mut rewritten = line.clone();
             for (ssa, (src_ptr, ty)) in &ptr_of {
-                if mentions_ssa(line, ssa) && !line.trim_start().starts_with(&format!("{ssa} = ")) {
-                    out.push(format!("  {ssa} = load {ty}, ptr {src_ptr}"));
+                if mentions_ssa(&rewritten, ssa)
+                    && !rewritten.trim_start().starts_with(&format!("{ssa} = "))
+                {
+                    let tmp = fresh();
+                    out.push(format!("  {tmp} = load {ty}, ptr {src_ptr}"));
+                    rewritten = replace_ssa(&rewritten, ssa, &tmp);
                 }
             }
-            out.push(line.clone());
+            out.push(rewritten);
         }
 
         if used_memcpy {
@@ -486,20 +493,44 @@ impl FunctionEmitter<'_, '_> {
     }
 }
 
+fn is_ssa_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'"')
+}
+
 fn mentions_ssa(text: &str, needle: &str) -> bool {
-    let mut rest = text;
-    while let Some(pos) = rest.find(needle) {
-        let after = &rest[pos + needle.len()..];
-        let boundary = after
-            .bytes()
-            .next()
-            .is_none_or(|b| !b.is_ascii_alphanumeric() && !matches!(b, b'.' | b'_' | b'$' | b'"'));
-        if boundary {
+    let bytes = text.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(needle) {
+        let pos = offset + rel;
+        let end = pos + needle.len();
+        let after_ok = bytes.get(end).is_none_or(|&b| !is_ssa_ident_byte(b));
+        if after_ok {
             return true;
         }
-        rest = &rest[pos + 1..];
+        offset = pos + 1;
     }
     false
+}
+
+fn replace_ssa(text: &str, needle: &str, replacement: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(needle) {
+        let pos = offset + rel;
+        let end = pos + needle.len();
+        let after_ok = bytes.get(end).is_none_or(|&b| !is_ssa_ident_byte(b));
+        if after_ok {
+            out.push_str(&text[offset..pos]);
+            out.push_str(replacement);
+            offset = end;
+        } else {
+            out.push_str(&text[offset..pos + 1]);
+            offset = pos + 1;
+        }
+    }
+    out.push_str(&text[offset..]);
+    out
 }
 
 fn split_typed_operand(s: &str) -> Option<(&str, &str)> {
