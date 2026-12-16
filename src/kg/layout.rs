@@ -9,7 +9,7 @@ use super::ids::type_id_text;
 use super::model::{LayoutRow, LayoutShape};
 use crate::check::kg_capture::Capture;
 use crate::check::{CheckedModule, Type, TypedExpr};
-use crate::llvm::layout::{self, Niche, UnionLayout};
+use crate::llvm::layout::{self, NicheKind, UnionLayout};
 
 /// Adds the record and union types in `ty` (its arguments and components included).
 fn collect_types(ty: &Type, found: &mut BTreeSet<Type>) {
@@ -217,12 +217,14 @@ pub(crate) fn build_subset(
                         UnionLayout::Enum => ("enum", None),
                         UnionLayout::Common(_) => ("common", None),
                         UnionLayout::General { .. } => ("general", None),
+                        UnionLayout::TagInPadding { .. } => ("tag_in_padding", None),
                         UnionLayout::Niche { niche, .. } => (
                             "niche",
-                            Some(match niche {
-                                Niche::NegativeLength => "negative_length",
-                                Niche::NullPointer => "null_pointer",
-                                Niche::NullDescriptor => "null_descriptor",
+                            Some(match niche.kind {
+                                NicheKind::NegativeLength { .. } => "negative_length",
+                                NicheKind::NullPointer => "null_pointer",
+                                NicheKind::NullDescriptor => "null_descriptor",
+                                NicheKind::ByteRange { .. } => "byte_range",
                             }),
                         ),
                     }

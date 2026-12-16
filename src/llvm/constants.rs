@@ -176,21 +176,163 @@ fn static_constant(
                         has_reloc,
                     )
                 }
-                UnionLayout::Niche { niche, none, .. } => match payload {
-                    Some(payload) => {
-                        static_constant(payload, module, id, section, sub_index, sub_defs)
+                UnionLayout::Niche {
+                    niche,
+                    payload: payload_ty,
+                    some,
+                    nullary,
+                } => {
+                    if *case_id == some {
+                        let inner = payload.as_deref().expect("niche payload case has payload");
+                        if niche.needs_widened_type() {
+                            static_constant_widened_bool(
+                                inner,
+                                &niche.field_path,
+                                module,
+                                id,
+                                section,
+                                sub_index,
+                                sub_defs,
+                            )
+                        } else {
+                            static_constant(inner, module, id, section, sub_index, sub_defs)
+                        }
+                    } else {
+                        let slot = nullary
+                            .iter()
+                            .position(|&(c, _)| c == *case_id)
+                            .expect("case belongs to niche union");
+                        (
+                            layout::niche_nullary_constant(&payload_ty, &niche, slot, module),
+                            false,
+                        )
                     }
-                    None => {
-                        debug_assert_eq!(*case_id, none);
-                        (niche.nullary().to_owned(), false)
+                }
+                UnionLayout::TagInPadding {
+                    flat_payload: Some((payload_ty, tag_field)),
+                    ..
+                } => {
+                    let fields = layout::flat_payload_field_types(&payload_ty, module);
+                    let tag_ty = tag_type(&value.ty, module);
+                    let mut has_reloc = false;
+                    let payload_items: Vec<String> = match payload.as_deref() {
+                        Some(inner) => match &inner.kind {
+                            TypedExprKind::Tuple(elements) => elements
+                                .iter()
+                                .map(|el| {
+                                    let (t, r) = typed(el);
+                                    has_reloc |= r;
+                                    t
+                                })
+                                .collect(),
+                            TypedExprKind::Record(rec_fields) => {
+                                let Type::Record(record_id, rec_args) = &inner.ty else {
+                                    unreachable!("a record literal has a record type")
+                                };
+                                let mut ordered: Vec<_> = rec_fields.iter().collect();
+                                ordered.sort_by_key(|(index, _)| {
+                                    layout::field_slot(*record_id, rec_args, module, *index)
+                                });
+                                ordered
+                                    .into_iter()
+                                    .map(|(_, f)| {
+                                        let (t, r) = typed(f);
+                                        has_reloc |= r;
+                                        t
+                                    })
+                                    .collect()
+                            }
+                            _ => unreachable!("static flat_payload is a tuple or record literal"),
+                        },
+                        None => fields
+                            .iter()
+                            .map(|f| format!("{} zeroinitializer", llvm_type(f, module)))
+                            .collect(),
+                    };
+                    let mut items = Vec::with_capacity(payload_items.len() + 1);
+                    for (index, item) in payload_items.into_iter().enumerate() {
+                        if index == tag_field {
+                            items.push(format!("{tag_ty} {case_id}"));
+                        }
+                        items.push(item);
                     }
-                },
-                UnionLayout::General { .. } => {
-                    unreachable!("static unions use enum, common, or niche layout")
+                    if tag_field == fields.len() {
+                        items.push(format!("{tag_ty} {case_id}"));
+                    }
+                    (format!("{{ {} }}", items.join(", ")), has_reloc)
+                }
+                UnionLayout::General { .. }
+                | UnionLayout::TagInPadding {
+                    flat_payload: None, ..
+                } => {
+                    unreachable!(
+                        "static unions use enum, common, flat tag-in-padding, or niche layout"
+                    )
                 }
             }
         }
         _ => unreachable!("a static constant holds only static-eligible data"),
+    }
+}
+
+/// Formats a static constant for a `Tuple`/`Record` literal whose `i1` leaf along `path` is widened
+/// to `i8` inside a `UnionLayout::Niche` type (PM28 Phase 1).
+fn static_constant_widened_bool(
+    value: &TypedExpr,
+    path: &[usize],
+    module: &CheckedModule,
+    id: usize,
+    section: &str,
+    sub_index: &mut usize,
+    sub_defs: &mut Vec<String>,
+) -> (String, bool) {
+    if path.is_empty() {
+        let TypedExprKind::Bool(flag) = value.kind else {
+            unreachable!("widened bool leaf is a bool literal")
+        };
+        return (u8::from(flag).to_string(), false);
+    }
+    let (first, rest) = (path[0], &path[1..]);
+    let mut format_child = |idx: usize, elem: &TypedExpr, has_reloc: &mut bool| {
+        if idx == first {
+            let (text, reloc) =
+                static_constant_widened_bool(elem, rest, module, id, section, sub_index, sub_defs);
+            *has_reloc |= reloc;
+            let ty_str = layout::widened_bool_llvm_type(&elem.ty, rest, module);
+            format!("{ty_str} {text}")
+        } else {
+            let (text, reloc) = static_constant(elem, module, id, section, sub_index, sub_defs);
+            *has_reloc |= reloc;
+            format!("{} {text}", llvm_type(&elem.ty, module))
+        }
+    };
+    match &value.kind {
+        TypedExprKind::Tuple(elements) => {
+            let mut has_reloc = false;
+            let items: Vec<String> = elements
+                .iter()
+                .enumerate()
+                .map(|(idx, el)| format_child(idx, el, &mut has_reloc))
+                .collect();
+            (format!("{{ {} }}", items.join(", ")), has_reloc)
+        }
+        TypedExprKind::Record(fields) => {
+            let Type::Record(record_id, arguments) = &value.ty else {
+                unreachable!("a record literal has a record type")
+            };
+            let mut ordered: Vec<_> = fields.iter().collect();
+            ordered.sort_by_key(|(index, _)| {
+                layout::field_slot(*record_id, arguments, module, *index)
+            });
+            let mut has_reloc = false;
+            let items: Vec<String> = ordered
+                .into_iter()
+                .enumerate()
+                .map(|(slot, (_, field))| format_child(slot, field, &mut has_reloc))
+                .collect();
+            (format!("{{ {} }}", items.join(", ")), has_reloc)
+        }
+        _ => unreachable!("widened bool path traverses tuples and records"),
     }
 }
 

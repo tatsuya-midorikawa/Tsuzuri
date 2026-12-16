@@ -1932,3 +1932,30 @@ fn pb35_in_place_publish_refuses_symlinked_facts_directory_and_falls_back_cleanl
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn layout_pm28_reports_byte_range_niche_and_tag_in_padding() {
+    let model = one(r#"
+record Flagged { flag: bool, x: i32 }
+union MultiNullary = | A | B | C | D of Flagged
+union OnePassTrans = | OpDead | OpStep of i64 * i32u
+let a: MultiNullary = D (Flagged { flag: true, x: 1i32 })
+let b: OnePassTrans = OpStep (1, 2i32u)
+0
+"#);
+    let layouts = rows(&text(|o| model.write_layout("Main", o)));
+    let find = |ty: &str| {
+        layouts
+            .iter()
+            .find(|row| row["type"] == ty)
+            .unwrap_or_else(|| panic!("missing layout row {ty}: {layouts:?}"))
+    };
+    let mn = find("Main.MultiNullary");
+    assert_eq!(mn["layout"], "niche");
+    assert_eq!(mn["niche"], "byte_range");
+    assert_eq!(mn["size"], serde_json::json!([8, 8]));
+    let op = find("Main.OnePassTrans");
+    assert_eq!(op["layout"], "tag_in_padding");
+    assert_eq!(op["niche"], serde_json::Value::Null);
+    assert_eq!(op["size"], serde_json::json!([16, 16]));
+}

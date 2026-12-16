@@ -105,8 +105,30 @@
       </CustomListItems>
     </Expand>
   </Type>
-  <!-- A Maybe of a string stores no `$tag`: `$niche` is -1 for None (PM01). These entries come
-       before `Maybe<*>`, which would otherwise match them first. -->
+  <!-- Exact known-sentinel niche `Maybe<T>` entries (PM01 + PM28). Wildcard `Maybe<*>` uses
+       `Optional="true"` to match `$tag` layouts directly and displays the DWARF/CodeView `$niche`
+       enumerator directly for aggregate niche payloads without hardcoding numeric sentinels. -->
+  <Type Name="Maybe&lt;Maybe&lt;bool&gt;&gt;">
+    <DisplayString Condition="$niche == 3">None</DisplayString>
+    <DisplayString>Some({$payload.Some})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="$niche != 3">$payload.Some</Item>
+    </Expand>
+  </Type>
+  <Type Name="Maybe&lt;Maybe&lt;string&gt;&gt;">
+    <DisplayString Condition="$niche == -2">None</DisplayString>
+    <DisplayString>Some({$payload.Some})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="$niche != -2">$payload.Some</Item>
+    </Expand>
+  </Type>
+  <Type Name="Maybe&lt;Maybe&lt;utf8string&gt;&gt;">
+    <DisplayString Condition="$niche == -2">None</DisplayString>
+    <DisplayString>Some({$payload.Some})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="$niche != -2">$payload.Some</Item>
+    </Expand>
+  </Type>
   <Type Name="Maybe&lt;string&gt;">
     <DisplayString Condition="$niche == -1">None</DisplayString>
     <DisplayString>Some({$payload.Some})</DisplayString>
@@ -121,11 +143,21 @@
       <Item Name="[value]" Condition="$niche != -1">$payload.Some</Item>
     </Expand>
   </Type>
-  <Type Name="Maybe&lt;*&gt;">
-    <DisplayString Condition="$tag == 0">None</DisplayString>
-    <DisplayString Condition="$tag == 1">Some({$payload.Some})</DisplayString>
+  <Type Name="Maybe&lt;bool&gt;">
+    <DisplayString Condition="$niche == 2">None</DisplayString>
+    <DisplayString>Some({$payload.Some})</DisplayString>
     <Expand>
-      <Item Name="[value]" Condition="$tag == 1">$payload.Some</Item>
+      <Item Name="[value]" Condition="$niche != 2">$payload.Some</Item>
+    </Expand>
+  </Type>
+  <Type Name="Maybe&lt;*&gt;">
+    <DisplayString Optional="true" Condition="$tag == 0">None</DisplayString>
+    <DisplayString Optional="true" Condition="$tag == 1">Some({$payload.Some})</DisplayString>
+    <DisplayString Optional="true">{$niche} ({$payload.Some})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Optional="true" Condition="$tag == 1">$payload.Some</Item>
+      <Item Name="[niche]" Optional="true">$niche</Item>
+      <Item Name="[payload]" Optional="true">$payload.Some</Item>
     </Expand>
   </Type>
   <!-- A recursive `Maybe<T>` is a pointer to `Maybe<T>.node`: null is `None`, and a non-null node
@@ -137,12 +169,62 @@
       <Item Name="[value]" Condition="this != 0">$payload.Some</Item>
     </Expand>
   </Type>
-  <Type Name="Result&lt;*,*&gt;">
-    <DisplayString Condition="$tag == 0">Ok({$payload.Ok})</DisplayString>
-    <DisplayString Condition="$tag == 1">Error({$payload.Error})</DisplayString>
+  <!-- PM28 niche-encoded `Result<T, unit>` and `Result<unit, E>` with exact known sentinels.
+       Wildcard `Result<*,*>` uses `Optional="true"` for `$tag` layouts and displays the layout's
+       DWARF/CodeView `$niche` enum directly for aggregate niche payloads without hardcoded sentinels. -->
+  <Type Name="Result&lt;bool,unit&gt;">
+    <DisplayString Condition="$niche == 2">Error(())</DisplayString>
+    <DisplayString>Ok({$payload.Ok})</DisplayString>
     <Expand>
-      <Item Name="[value]" Condition="$tag == 0">$payload.Ok</Item>
-      <Item Name="[error]" Condition="$tag == 1">$payload.Error</Item>
+      <Item Name="[value]" Condition="$niche != 2">$payload.Ok</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;string,unit&gt;">
+    <DisplayString Condition="$niche == -1">Error(())</DisplayString>
+    <DisplayString>Ok({$payload.Ok})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="$niche != -1">$payload.Ok</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;utf8string,unit&gt;">
+    <DisplayString Condition="$niche == -1">Error(())</DisplayString>
+    <DisplayString>Ok({$payload.Ok})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Condition="$niche != -1">$payload.Ok</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;unit,bool&gt;">
+    <DisplayString Condition="$niche == 2">Ok(())</DisplayString>
+    <DisplayString>Error({$payload.Error})</DisplayString>
+    <Expand>
+      <Item Name="[error]" Condition="$niche != 2">$payload.Error</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;unit,string&gt;">
+    <DisplayString Condition="$niche == -1">Ok(())</DisplayString>
+    <DisplayString>Error({$payload.Error})</DisplayString>
+    <Expand>
+      <Item Name="[error]" Condition="$niche != -1">$payload.Error</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;unit,utf8string&gt;">
+    <DisplayString Condition="$niche == -1">Ok(())</DisplayString>
+    <DisplayString>Error({$payload.Error})</DisplayString>
+    <Expand>
+      <Item Name="[error]" Condition="$niche != -1">$payload.Error</Item>
+    </Expand>
+  </Type>
+  <Type Name="Result&lt;*,*&gt;">
+    <DisplayString Optional="true" Condition="$tag == 0">Ok({$payload.Ok})</DisplayString>
+    <DisplayString Optional="true" Condition="$tag == 1">Error({$payload.Error})</DisplayString>
+    <DisplayString Optional="true">{$niche} ({$payload.Ok})</DisplayString>
+    <DisplayString Optional="true">{$niche} ({$payload.Error})</DisplayString>
+    <Expand>
+      <Item Name="[value]" Optional="true" Condition="$tag == 0">$payload.Ok</Item>
+      <Item Name="[error]" Optional="true" Condition="$tag == 1">$payload.Error</Item>
+      <Item Name="[niche]" Optional="true">$niche</Item>
+      <Item Name="[value]" Optional="true">$payload.Ok</Item>
+      <Item Name="[error]" Optional="true">$payload.Error</Item>
     </Expand>
   </Type>
   <!-- PM19: a `dyn` vtable header whose `drop` slot is null stores its Copy payload inline in

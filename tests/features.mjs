@@ -3850,8 +3850,9 @@ const suites = {
       // The native IR: an option of a reference is its pointer. (WebAssembly keeps the tag.)
       assert.ok(!ir.includes("tz.union.Maybe.Maybe[ref[i64]]"));
       assert.match(ir, /icmp eq ptr %v\d+, null/);
-      // Not an option-like union of one payload case: two payload cases, three cases, and a nested option.
-      assert.ok(ir.includes('%"tz.union.Maybe.Maybe[Maybe.Maybe[string]]" = type { i8, %tz.string }\n'));
+      // PM28: nested Maybe<Maybe<string>> reuses the NegativeLength niche (-1 for inner None, -2 for outer None).
+      assert.ok(!ir.includes('tz.union.Maybe.Maybe[Maybe.Maybe[string]]"'));
+      assert.match(ir, /\{ ptr null, i64 -2 \}/);
     },
   },
   // PM01 Phase 3a: a record that is smaller with its fields sorted by alignment stores them that way. The

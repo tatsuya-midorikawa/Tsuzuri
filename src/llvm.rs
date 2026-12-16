@@ -48,8 +48,8 @@ use frame::Frame;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
 pub(crate) use layout::{
-    Niche, UnionLayout, drop_flag, layout_bound, storage_layout, target_storage_layout,
-    union_layout,
+    NicheInfo, NicheKind, UnionLayout, drop_flag, layout_bound, storage_layout,
+    target_storage_layout, union_layout,
 };
 use layout::{tag_type, tag_width};
 
@@ -2822,7 +2822,7 @@ fn emit_program_tracked_with_reachability(
 ) -> Result<EmittedWithReachability, Diagnostic> {
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
-    let _target = layout::target_scope(wasm);
+    let _target = layout::target_scope_for(wasm, instrumentation.memory64);
     let concurrency = ConcurrencyTraits::of(module);
     let mut exhausted = false;
     let first = emit_program_in(
@@ -3515,8 +3515,8 @@ fn emit_program_in_sections(
         } else {
             let destination = match union_layout(*id, arguments, module) {
                 UnionLayout::Enum => &mut output,
-                // A union with a niche is its payload, and has no type of its own.
-                UnionLayout::Niche { .. } => continue,
+                // Non-widened niche unions reuse their payload type or bare `i8` directly.
+                UnionLayout::Niche { niche, .. } if !niche.needs_widened_type() => continue,
                 _ => &mut union_definitions,
             };
             let _ = writeln!(
@@ -3659,7 +3659,7 @@ fn emit_program_in_sections(
             16,
             None,
             |index| {
-                let _target_scope = layout::target_scope(wasm);
+                let _target_scope = layout::target_scope_for(wasm, template_globals.memory64);
                 let _platform_scope = crate::target::PlatformScope::enter(caller_platform);
                 let _fma_scope = crate::target::NativeFmaScope::enter(caller_fma);
                 let _x86_simd_scope = crate::target::NativeX86SimdScope::enter(caller_x86_simd);
@@ -6760,8 +6760,10 @@ fn llvm_type(ty: &Type, module: &CheckedModule) -> String {
         Type::Record(..) => format!("%\"tz.record.{}\"", canonical_type(ty, module)),
         Type::Union(..) if module.types().recursive(ty) => "ptr".into(),
         Type::Union(id, arguments) => match union_layout(*id, arguments, module) {
-            // A union with a niche is its payload.
-            UnionLayout::Niche { payload, .. } => llvm_type(&payload, module),
+            UnionLayout::Niche { niche, .. } if niche.is_bare_bool() => "i8".into(),
+            UnionLayout::Niche { niche, payload, .. } if !niche.needs_widened_type() => {
+                llvm_type(&payload, module)
+            }
             _ => format!("%\"tz.union.{}\"", canonical_type(ty, module)),
         },
         Type::Array(_) => "%tz.array".into(),

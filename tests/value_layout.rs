@@ -316,7 +316,8 @@ fn number flag value = if flag then Some value else None
 
 #[test]
 fn other_unions_keep_their_tag() {
-    // Two payload cases, three cases, a Drop union, a nested option, and a recursive union.
+    // Two payload cases, a Drop union, a full-domain scalar payload, and a recursive union keep
+    // their tag; multi-nullary string `Trio` and nested `Maybe<Maybe<string>>` pack into niches (PM28).
     let source = "extern def drop_log :: i64 -> unit
 union Twin = Left of string | Right of string
 union Trio = Uno | Dos of string | Tres
@@ -339,7 +340,6 @@ fn total =
         let ir = ir_for(source, wasm);
         for (name, body) in [
             ("Twin", "{ i8, %tz.string }"),
-            ("Trio", "{ i8, %tz.string }"),
             ("Guard", "{ i8, %tz.string, i8 }"),
             ("Sized", "{ i8, i64 }"),
         ] {
@@ -348,9 +348,10 @@ fn total =
                 format!("%\"tz.union.Main.{name}\" = type {body}"),
             );
         }
-        assert_eq!(
-            definition(&ir, "tz.union.Maybe.Maybe[Maybe.Maybe[string]]"),
-            "%\"tz.union.Maybe.Maybe[Maybe.Maybe[string]]\" = type { i8, %tz.string }",
+        assert!(!ir.contains("tz.union.Main.Trio\""), "{ir}");
+        assert!(
+            !ir.contains("tz.union.Maybe.Maybe[Maybe.Maybe[string]]\""),
+            "{ir}"
         );
         assert!(!ir.contains("tz.union.Maybe.Maybe[string]\""), "{ir}");
         assert!(ir.contains("tz.rec.node.Main.Chain"), "{ir}");
@@ -500,6 +501,173 @@ fn field_accesses_use_the_position_in_the_type_not_the_declared_one() {
 }
 
 #[test]
+fn pm28_recursive_niche_and_tag_in_padding_layouts() {
+    let source = r#"
+record Flagged { flag: bool, x: i32 }
+record WidePair { x: i64, y: i32 }
+record SmallPair { a: i64, b: i8 }
+union MultiNullary = | A | B | C | D of Flagged
+union Visit = | Unvisited | Seen of i32 * Maybe<i32>
+union OnePassTrans = | OpDead | OpStep of i64 * i32u
+union Token32 = | Literal of ubyte | Match of i32 * i32
+union SmallPad = | SPair of i32 * ubyte | SInt of i32
+union RecPad = | RWide of WidePair | RSmall of SmallPair
+
+export def use_all :: i64 -> i64
+fn use_all n =
+    let mb: Maybe<bool> = Some (n > 0)
+    let rbu: Result<bool, unit> = Ok true
+    let mm: Maybe<Maybe<i32>> = Some (Some (n as i32))
+    let mmb: Maybe<Maybe<bool>> = Some None
+    let mn: MultiNullary = D (Flagged { flag: true, x: n as i32 })
+    let v: Visit = Seen (n as i32, Some 1i32)
+    let op: OnePassTrans = OpStep (n, 3i32u)
+    let tok: Token32 = Literal 65ubyte
+    let sp: SmallPad = SPair (n as i32, 1ubyte)
+    let rp: RecPad = RWide (WidePair { x: n, y: 2i32 })
+    let mc: Maybe<char> = Some 'a'
+    let a = match mb with | Some true -> 1 | Some false -> 2 | None -> 0
+    let b = match rbu with | Ok true -> 1 | Ok false -> 2 | Error () -> 3
+    let c = match mm with | Some (Some x) -> x as i64 | Some None -> 2 | None -> 0
+    let d = match mmb with | Some (Some true) -> 1 | Some (Some false) -> 2 | Some None -> 3 | None -> 4
+    let e = match mn with | A -> 0 | B -> 1 | C -> 2 | D f -> f.x as i64
+    let f = match v with | Unvisited -> 0 | Seen (dist, _) -> dist as i64
+    let g = match op with | OpDead -> 0 | OpStep (st, _) -> st
+    let h = match tok with | Literal ch -> ch as i64 | Match (l, _) -> l as i64
+    let i = match sp with | SPair (x, _) -> x as i64 | SInt x -> x as i64
+    let j = match rp with | RWide w -> w.x | RSmall s -> s.a
+    let k = match mc with | Some _ -> 1 | None -> 0
+    a + b + c + d + e + f + g + h + i + j + k
+"#;
+    for wasm in [false, true] {
+        let ir = ir_for(source, wasm);
+        // Phase 1: recursive niches — zero outer tag.
+        assert!(!ir.contains("tz.union.Maybe.Maybe[bool]\""), "{ir}");
+        assert!(!ir.contains("tz.union.Result.Result[bool,unit]\""), "{ir}");
+        assert!(
+            !ir.contains("tz.union.Maybe.Maybe[Maybe.Maybe[i32]]\""),
+            "{ir}"
+        );
+        assert!(
+            !ir.contains("tz.union.Maybe.Maybe[Maybe.Maybe[bool]]\""),
+            "{ir}"
+        );
+        assert!(!ir.contains("tz.union.Main.Visit\""), "{ir}");
+        assert_eq!(
+            type_body(&ir, "tz.union.Main.MultiNullary"),
+            "{ i8, i32 }",
+            "MultiNullary should widen bool leaf to i8 (8 B)"
+        );
+        // Phase 2: tag-in-padding.
+        assert_eq!(
+            type_body(&ir, "tz.union.Main.OnePassTrans"),
+            "{ i64, i32, i8 }",
+            "OnePassTrans should pack i8 tag into trailing padding (16 B)"
+        );
+        assert_eq!(
+            type_body(&ir, "tz.union.Main.Token32"),
+            "{ i8, [2 x i32] }",
+            "Token32 stays 12 B"
+        );
+        assert_eq!(
+            type_body(&ir, "tz.union.Main.SmallPad"),
+            "{ [2 x i32] }",
+            "SmallPad should pack i8 tag into shared padding (8 B)"
+        );
+        assert_eq!(
+            type_body(&ir, "tz.union.Main.RecPad"),
+            "{ [2 x i64] }",
+            "RecPad should pack i8 tag into shared padding (16 B)"
+        );
+        // UTF-16 char covers full 0..=65535 -> NO char niche!
+        assert_eq!(
+            type_body(&ir, "tz.union.Maybe.Maybe[char]"),
+            "{ i8, i16 }",
+            "char covers full u16 domain and must keep its tag"
+        );
+    }
+
+    // Verify exact byte sizes via KG layout output.
+    let model = tsuzuri::kg::collect_sources(&[("Main.tz", source)]).unwrap();
+    let mut out = Vec::new();
+    model.write_layout("Main", &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for (ty, expected) in [
+        ("Main.MultiNullary", 8),
+        ("Main.Visit", 12),
+        ("Main.OnePassTrans", 16),
+        ("Main.Token32", 12),
+        ("Main.SmallPad", 8),
+        ("Main.RecPad", 16),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r["type"] == ty)
+            .unwrap_or_else(|| panic!("missing KG row for {ty}: {rows:?}"));
+        assert_eq!(row["size"], serde_json::json!([expected, expected]), "{ty}");
+    }
+}
+
+#[test]
+fn pm28_ffi_copy_out_preserves_padding_for_padded_records_and_record_arrays() {
+    let source = r#"
+record PaddedOut { x: i64, y: i32 }
+@c_layout
+record PaddedArr { x: i64, y: i32 }
+union TaggedOut = | Empty | Full of PaddedOut
+extern "pm28_fill_rec" def fill_rec :: ref mut PaddedOut -> unit
+extern "pm28_fill_arr" def fill_arr :: ref mut [PaddedArr..] -> unit
+
+export def call_rec :: i64 -> i64
+fn call_rec n =
+    let mut u = TaggedOut.Full (PaddedOut { x: n, y: 1i32 })
+    match ref mut u with
+    | TaggedOut.Full p -> fill_rec p
+    | TaggedOut.Empty -> ()
+    match u with
+    | TaggedOut.Full p -> p.x + (p.y as i64)
+    | TaggedOut.Empty -> -1
+
+export def call_arr :: i64 -> i64
+fn call_arr n =
+    let mut xs = [PaddedArr { x: n, y: 2i32 }]
+    fill_arr (ref mut xs[0..])
+    xs[0].x + (xs[0].y as i64)
+"#;
+    let ir = ir_for(source, false);
+    // `TaggedOut` places its `i8` tag inside `PaddedOut`'s trailing padding (`{ i64, i32, i8 }`).
+    assert_eq!(
+        type_body(&ir, "tz.union.Main.TaggedOut"),
+        "{ i64, i32, i8 }"
+    );
+    // `CopyOut::Record` in `fill_rec` must store `i64` and `i32` fields individually rather
+    // than issuing a whole-record `store %tz.record.Main.PaddedOut` that could clobber the tag.
+    let fill_rec = body(&ir, "tz.fn.Main.fill_rec");
+    assert!(
+        !fill_rec.contains("store %tz.record.Main.PaddedOut "),
+        "CopyOut::Record must preserve padding:\n{fill_rec}"
+    );
+    assert!(
+        fill_rec.contains("getelementptr inbounds %tz.record.Main.PaddedOut"),
+        "CopyOut::Record should emit field-wise GEP stores:\n{fill_rec}"
+    );
+    // `CopyOut::RecordArray` in `fill_arr` must also use field-wise stores on padded records.
+    let fill_arr = body(&ir, "tz.fn.Main.fill_arr");
+    assert!(
+        !fill_arr.contains("store %tz.record.Main.PaddedArr "),
+        "CopyOut::RecordArray must preserve padding:\n{fill_arr}"
+    );
+    assert!(
+        fill_arr.contains("getelementptr inbounds %tz.record.Main.PaddedArr"),
+        "CopyOut::RecordArray should emit field-wise GEP stores:\n{fill_arr}"
+    );
+}
+
+#[test]
 fn a_public_record_keeps_its_c_struct_in_declared_order() {
     for wasm in [false, true] {
         let ir = ir_for(RECORDS, wasm);
@@ -519,4 +687,110 @@ fn a_public_record_keeps_its_c_struct_in_declared_order() {
             [2, 0, 3, 1]
         );
     }
+}
+
+#[test]
+fn pm28_wasm64_uses_64bit_pointer_offsets_and_widened_bool_stores_zext_i8() {
+    let source = r#"
+union PtrPair { r } =
+    | A of ref { r } i64 * ubyte
+    | B of ref { r } i64 * i16u
+
+record Flagged { flag: bool, x: i32 }
+union MultiNullary = | M0 | M1 | M2 | M3 of Flagged
+
+def mk_a { r } :: ref { r } i64 -> ubyte -> PtrPair { r }
+fn mk_a p b = A (p, b)
+
+def mk_b { r } :: ref { r } i64 -> i16u -> PtrPair { r }
+fn mk_b p w = B (p, w)
+
+def make_mn :: i64 -> MultiNullary
+fn make_mn n = M3 (Flagged { flag: n > 0, x: n as i32 })
+
+def mutate_mn :: ref mut Flagged -> bool -> unit
+fn mutate_mn f b =
+    deref f = Flagged { flag: b, x: 7i32 }
+
+test "wasm64 pointer-bearing TagInPadding layout" =
+    let x = 42
+    let u1 = mk_a (ref x) 9uy
+    let u2 = mk_b (ref x) 300i16u
+    let r1 = match u1 with | A (p, b) -> deref p + (b as i64) | B (p, w) -> deref p + (w as i64)
+    let r2 = match u2 with | A (p, b) -> deref p + (b as i64) | B (p, w) -> deref p + (w as i64)
+    Test.is_true (r1 == 51 && r2 == 342)
+"#;
+    let module = analyze(source).unwrap();
+    // On wasm64 (memory64=true), pointers are 8 bytes: `PtrPair` must use 16-byte storage
+    // (`[2 x i64]`, tag at byte >= 10), never the wasm32 8-byte layout (`[2 x i32]`, tag at byte 6).
+    let ir_wasm64 = tsuzuri::llvm::emit_test_runner_with(
+        &module,
+        &[0],
+        tsuzuri::llvm::TestRunnerOptions {
+            wasm: true,
+            memory64: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        type_body(&ir_wasm64, "tz.union.Main.PtrPair"),
+        "{ [2 x i64] }",
+        "wasm64 PtrPair must use 64-bit pointer storage:\n{ir_wasm64}"
+    );
+    let mk_a_64 = body(&ir_wasm64, "tz.fn.Main.mk_a");
+    assert!(
+        mk_a_64.contains("i64 10") && !mk_a_64.contains("i64 6"),
+        "wasm64 PtrPair tag must sit at byte 10, not overwrite pointer byte 6:\n{mk_a_64}"
+    );
+
+    // On wasm32 (memory64=false), pointers are 4 bytes, so `PtrPair` packs into 8 bytes (`{ [2 x i32] }`).
+    let ir_wasm32 = ir_for(source, true);
+    assert_eq!(
+        type_body(&ir_wasm32, "tz.union.Main.PtrPair"),
+        "{ [2 x i32] }"
+    );
+
+    // Widened-bool niche construction (`make_mn`) and `ref mut` mutation (`mutate_mn`) must both
+    // widen `i1` explicitly via `zext i1 ... to i8` (never `store %tz.record.Main.Flagged` or `store i1`).
+    let ir_native = ir_for(source, false);
+    let make_mn = body(&ir_native, "tz.fn.Main.make_mn");
+    assert!(
+        make_mn.contains("zext i1 ") && make_mn.contains(" to i8"),
+        "widened-bool niche construction must zext i1 to i8:\n{make_mn}"
+    );
+    assert!(
+        !make_mn.contains("store %tz.record.Main.Flagged "),
+        "widened-bool niche construction must not store un-widened i1 record:\n{make_mn}"
+    );
+    let mutate_mn = body(&ir_native, "tz.fn.Main.mutate_mn");
+    assert!(
+        mutate_mn.contains("zext i1 ") && mutate_mn.contains("store i8 "),
+        "ref mut mutation of bool-bearing record must zext i1 and store i8:\n{mutate_mn}"
+    );
+    assert!(
+        !mutate_mn.contains("store i1 "),
+        "ref mut mutation must not leave unspecified upper bits via store i1:\n{mutate_mn}"
+    );
+    let extern_bool_ir = ir_for(
+        r#"
+extern def c_write_bool :: ref mut bool -> unit
+
+def call_c_write_bool :: ref mut Maybe<bool> -> unit
+fn call_c_write_bool mb =
+    match mb with
+    | Maybe.Some b -> c_write_bool b
+    | Maybe.None -> ()
+"#,
+        false,
+    );
+    let c_write = body(&extern_bool_ir, "tz.fn.Main.c_write_bool");
+    assert!(
+        c_write.contains("zext i1 ") && c_write.contains("store i8 "),
+        "extern CopyOut::Scalar for ref mut bool must zext i1 and store i8:\n{c_write}"
+    );
+    assert!(
+        !c_write.contains("store i1 "),
+        "extern CopyOut::Scalar must not store i1 into Maybe<bool> payload:\n{c_write}"
+    );
 }

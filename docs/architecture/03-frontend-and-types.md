@@ -671,3 +671,10 @@ host との境界は UTF-16 のままです。`export` の `string` の結果は
 一時値は関数呼び出しの完了後に、左から右への順序で `drop_framed` により安全に解放されます。ソースコード上の `Borrow` 制約の意味論が変害されることはありません。
 数値や文字列の組み込み演算子は直接の lowering 経路を維持し、メソッド値ラッパーのみが借用を参照外しして同一の組み込み命令を実行します。
 
+### 共用体の再帰ニッチとパディング内タグ配置（PM28）
+
+非再帰・非 `Drop` な内部 `union` の値レイアウト（`src/llvm_layout.rs`）は、PM01 の 2 ケース専用ニッチを以下の 2 段階へ一般化します（UTF-16 の `char` は `0..=65535` 全域を使うためニッチ源から除外し、`@repr(C)`／ホスト ABI 境界の型は不変です）。
+
+1. **汎用再帰ニッチ探索（`type_niche`・`NicheKind`・`NicheInfo`）**: `bool`（`ByteRange { unused_start: 2, unused_count: 254, is_bool: true }`）、文字列・配列（`NegativeLength { base }`、複数 nullary や入れ子で `-1, -2, ...` を消費）、ネイティブ非 null ポインタ（`NullPointer`）、関数ディスクリプタ（`NullDescriptor`）、および非 `Drop` 内側 `union` タグ（`ByteRange { unused_start: N, unused_count: 256 - N }`）を、サイクル保護付きでタプル・非パック／非オペークなレコード・入れ子 `union` へ再帰伝播します（最大空き容量・同率時は最小バイトオフセット・`field_path` 辞書順の完全決定的選択）。非自明ペイロード 1 ケース＋nullary または `unit` ペイロード $K \ge 1$ ケース（空き容量 $\ge K$）の共用体は外側タグを 0 バイトにします（`Maybe<bool>`・`Result<bool, unit>` = 1 B、`Maybe<Maybe<i32>>` = 8 B、`Visit` = 12 B、`MultiNullary` = 8 B）。`bool` 葉を使う場合は LLVM 表現の当該葉だけを `i1` から `i8` へ拡張し（単体 `bool` は `i8`、集成体は同オフセット構造体）、SSA ロードによる `i1` ビット切り詰めや poison を防止します。`unit` ペイロードをニッチ収容したケースの `UnionPayload` place（`payload_pointer_for_case`）は独立した `i8 0` スロットを返し、`ref mut unit` 書き込みによるニッチ破壊を防ぎます。
+2. **ペイロード内パディングへのタグ充填（`UnionLayout::TagInPadding`）**: ニッチ非該当の非 `Drop`・非再帰共用体（サイズ $\le 4096$ B。`FixedArray` 要素のパディングは `Array.*` スライス操作による要素単位書き込みがあるため除外）について、単一 LLVM 型ペイロード（非パックなタプル／ユーザーレコード）の内部または末尾パディングへ `i8`/`i16` タグを挿入してフィールドオフセットを保ったフラット構造体 `{ f_0, ..., iT, ..., f_{n-1} }`（例: `OnePassTrans` が 24 B → 16 B）、または多ペイロード共用体の共通パディング領域へタグを置くワード配列構造体 `{ [units x i{8*unit}] }`（例: `RecPad` 24 B → 16 B、`SmallPad` 12 B → 8 B、`Holder` 48 B → 32 B）を、LLVM 17／18+ 双方のアラインメント条件下でサイズ縮小が確認できた場合のみ採用します。`store_preserving_padding` がパディングを持つタプル／ユーザーレコードへの `Assign`・ムーブ元ゼロクリア・`clone_value`・FFI `CopyOut`（`CopyOut::Record`／`CopyOut::RecordArray`）をフィールド単位ストアへ分解し、`construct_value`・`clone_value` がペイロード格納後にタグを書き込むことで、`ref mut Payload` 経由の `MemcpyOpt` 等によるタグ破壊を構造的に遮断します。
+

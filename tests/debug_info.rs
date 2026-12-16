@@ -736,3 +736,105 @@ fn debug_anonymous_unions_name_cases_by_member_types() {
         assert_eq!(member_offset(&ir, "(i64 | string)", "$payload"), 64);
     }
 }
+
+#[test]
+fn debug_pm28_recursive_niches_and_tag_in_padding_emit_accurate_dwarf() {
+    let source = r#"
+record Flagged { flag: bool, x: i32 }
+union MultiNullary = | A | B | C | D of Flagged
+union OnePassTrans = | OpDead | OpStep of i64 * i32u
+
+export def answer :: i64 -> i64
+fn answer input =
+    let mb: Maybe<bool> = Maybe.Some (input > 0)
+    let mmb: Maybe<Maybe<bool>> = Maybe.Some mb
+    let mf: Maybe<Flagged> = Maybe.Some (Flagged { flag: input > 0, x: input as i32 })
+    let mmf: Maybe<Maybe<Flagged>> = Maybe.Some mf
+    let rbu: Result<bool, unit> = Result.Ok (input > 0)
+    let rfu: Result<Flagged, unit> = Result.Ok (Flagged { flag: input > 0, x: input as i32 })
+    let mn: MultiNullary = MultiNullary.D (Flagged { flag: true, x: input as i32 })
+    let op: OnePassTrans = OnePassTrans.OpStep (input, 7i32u)
+    let a = match mmb with | Maybe.Some (Maybe.Some true) -> 1 | _ -> 0
+    let af = match mmf with | Maybe.Some (Maybe.Some f) -> f.x as i64 | _ -> 0
+    let r = match rbu with | Result.Ok true -> 1 | _ -> 0
+    let rf = match rfu with | Result.Ok f -> f.x as i64 | _ -> 0
+    let b = match mn with | MultiNullary.D f -> f.x as i64 | _ -> 0
+    let c = match op with | OnePassTrans.OpStep (s, _) -> s | _ -> 0
+    a + af + r + rf + b + c
+"#;
+    for wasm in [false, true] {
+        let ir = debug_ir(source, tsuzuri::llvm::Entry::Library, wasm);
+        // Maybe<bool>: 1-byte ByteRange niche at offset 0 with None = 2.
+        assert!(
+            ir.contains("DW_TAG_structure_type, name: \"Maybe<bool>\", size: 8, align: 8,"),
+            "{ir}"
+        );
+        assert_eq!(member_offset(&ir, "Maybe<bool>", "$niche"), 0);
+        assert_eq!(member_size(&ir, "Maybe<bool>", "$niche"), 8);
+        assert!(ir.contains("!DIEnumerator(name: \"None\", value: 2)"));
+        // Maybe<Maybe<bool>>: 1-byte nested niche with None = 3.
+        assert!(
+            ir.contains("DW_TAG_structure_type, name: \"Maybe<Maybe<bool>>\", size: 8, align: 8,"),
+            "{ir}"
+        );
+        assert_eq!(member_offset(&ir, "Maybe<Maybe<bool>>", "$niche"), 0);
+        assert!(ir.contains("!DIEnumerator(name: \"None\", value: 3)"));
+        // Result<bool, unit>: 1-byte ByteRange niche with Error = 2.
+        assert!(
+            ir.contains("DW_TAG_structure_type, name: \"Result<bool, unit>\", size: 8, align: 8,"),
+            "{ir}"
+        );
+        assert_eq!(member_offset(&ir, "Result<bool, unit>", "$niche"), 0);
+        assert!(ir.contains("!DIEnumerator(name: \"Error\", value: 2)"));
+        // MultiNullary: 8-byte ByteRange niche at offset 0 (Flagged keeps declared order { i1, i32 } -> { i8, i32 }) with A=2, B=3, C=4.
+        assert!(
+            ir.contains("DW_TAG_structure_type, name: \"Main.MultiNullary\", size: 64, align: 32,"),
+            "{ir}"
+        );
+        assert_eq!(member_offset(&ir, "Main.MultiNullary", "$niche"), 0);
+        assert_eq!(member_size(&ir, "Main.MultiNullary", "$niche"), 8);
+        assert!(ir.contains("!DIEnumerator(name: \"A\", value: 2)"));
+        assert!(ir.contains("!DIEnumerator(name: \"B\", value: 3)"));
+        assert!(ir.contains("!DIEnumerator(name: \"C\", value: 4)"));
+        // Aggregate-payload niche unions (`Maybe<Flagged>`, `Maybe<Maybe<Flagged>>`, `Result<Flagged, unit>`).
+        assert_eq!(member_offset(&ir, "Maybe<Main.Flagged>", "$niche"), 0);
+        assert_eq!(
+            member_offset(&ir, "Maybe<Maybe<Main.Flagged>>", "$niche"),
+            0
+        );
+        assert_eq!(
+            member_offset(&ir, "Result<Main.Flagged, unit>", "$niche"),
+            0
+        );
+        // OnePassTrans: 16-byte TagInPadding with $payload at offset 0 and $tag at 12 bytes (96 bits).
+        assert!(
+            ir.contains(
+                "DW_TAG_structure_type, name: \"Main.OnePassTrans\", size: 128, align: 64,"
+            ),
+            "{ir}"
+        );
+        assert_eq!(member_offset(&ir, "Main.OnePassTrans", "$payload"), 0);
+        assert_eq!(member_offset(&ir, "Main.OnePassTrans", "$tag"), 96);
+        assert_eq!(member_size(&ir, "Main.OnePassTrans", "$tag"), 8);
+    }
+    let natvis = include_str!("../src/runtime/tsuzuri.natvis");
+    for expected in [
+        "Name=\"Maybe&lt;Maybe&lt;bool&gt;&gt;\"",
+        "Name=\"Result&lt;bool,unit&gt;\"",
+        "Name=\"Result&lt;unit,bool&gt;\"",
+        "Name=\"Result&lt;string,unit&gt;\"",
+        "{$niche} ({$payload.Some})",
+        "{$niche} ({$payload.Ok})",
+    ] {
+        assert!(natvis.contains(expected), "missing natvis entry {expected}");
+    }
+    // Wildcard visualizers must not hardcode numeric sentinels that misclassify aggregate payloads.
+    assert!(
+        !natvis.contains("Condition=\"$niche == 0 || $niche == -1\""),
+        "wildcard Result must not hardcode numeric niche sentinels"
+    );
+    assert!(
+        !natvis.contains("Name=\"Maybe&lt;Maybe&lt;*&gt;&gt;\""),
+        "nested wildcard Maybe must not hardcode sentinel 2"
+    );
+}
