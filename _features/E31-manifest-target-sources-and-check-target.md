@@ -10,14 +10,14 @@
 | 関連 | [E28](E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
-| 起票 | 2026-12-16（HEAD `877dc284`） |
+| 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |
 | 承認 | 確定（[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)） |
 | 手本にする既存実装 | マニフェスト解析・相対パス検証: `src/package.rs` の `parse_manifest`・`relative_path`・`content_sha256`。モジュール探索とパッケージグラフ走査: `src/driver/project.rs` の `collect_sources`・`load_packages`・`audit`。ターゲット表現: `crates/tsuzuri-diagnostics/src/target.rs` の `Target`・`Platform`・`Os`。解析キャッシュ: `src/frontend_cache.rs`・`src/package_summary.rs`・`src/resident.rs` |
 | 主な影響ファイル | `crates/tsuzuri-diagnostics/src/target.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/package.rs`, `src/fetch.rs`, `src/driver.rs`, `src/driver/project.rs`, `src/frontend_cache.rs`, `src/package_summary.rs`, `src/resident.rs`, `src/main.rs`, `tests/packages.rs`, `tests/packages.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/language/07-diagnostics.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language.md`, `docs/architecture.md`, `README.md`, `_features/README.md`, `_features/GUIDE.md` |
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は `PW05` の「コミット順から決まる追加の確認」に、このチケットの完了の判定は `PW05` の「`E31`・`E32` の完了の判定」にある。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**:
   1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリと `excludes` 指定ディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
   2. `excludes` に指定されたフォルダ（内部ドキュメント・サンプル・ベンチマーク・ツール等）は、ディレクトリ走査自体をスキップしてビルド・検査・`fmt`・`audit`・`package::content_sha256`・`--emit tzlib`・Git 依存取得のすべてから一貫して除外する（アーカイブ展開後などフォルダが存在しない環境でもエラーにしない）。
@@ -188,3 +188,44 @@ linux = ["Linux"]
 - **CLI / E2E テスト（`tests/packages.mjs`）**:
   - `MacOS/Backend.tz` と `Windows/Backend.tz` に同名関数を持ち、`excludes = ["docs", "examples"]`（配下に構文エラーや別 `Main.tz` を含む `.tz` を配置）を宣言したパッケージに対し、同一ホスト上から `tsuzuri check --target aarch64-apple-darwin`・`tsuzuri check --target x86_64-pc-windows-msvc`・`tsuzuri fmt --check`・`tsuzuri audit` がすべて期待どおり動作し、キャッシュ汚染が起きないこと。
   - 非アクティブ OS ディレクトリ内の未整形ファイルで `tsuzuri fmt --check` が失敗し、非アクティブ OS ディレクトリ内の `@trusted` なし `extern` が `tsuzuri audit --deny-warnings` で検出されること（`excludes` 配下のファイルでは失敗・検出しないこと）。
+
+## ドキュメント
+
+- `docs/language/01-overview-and-declarations.md`（`Tsuzuri.toml` の `[sources]`、`check`・`audit` の `--target`）、`docs/language/07-diagnostics.md`（診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`）、`docs/architecture/02-build-cache-and-platform.md`（`TargetProfile`、ソース収集の `Selected(profile)` と `AllTargets`、ターゲット別のキャッシュキー）を更新し、`node scripts/gen-docs.mjs` で `docs/language.md`・`docs/architecture.md` を再生成する。
+- `README.md` の「パッケージ管理 (`Tsuzuri.toml`)」と CLI の概要（`check`・`audit` の `--target`）を更新し、`node scripts/check-cli-docs.mjs` を通す。
+- `Tsuzuri-Reference` を同期する。対象は、`docs/modules/packages.md`（`[sources]`）、`docs/compiler/cli.md`・`docs/compiler/options.md`（`check`・`audit` の `--target`）、`docs/compiler/platforms.md`（開発機と違う OS 向けの検査）、`docs/compiler/directives.md`（「`Tsuzuri.toml` によるプロジェクト設定」）、`docs/compiler/diagnostics.md`（診断 kind）である。ほかに記述が要るページがないかを、`[sources]`・`--target`・診断 kind の名前で全ページを検索して確かめる。
+
+## 決定事項
+
+- **D1（確定：[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)）**: ディレクトリ単位の分離と除外は `Tsuzuri.toml` の `[sources]` が担い、宣言単位の切り替えは [E32](E32-cfg-conditional-compilation-attribute.md) の `@cfg(...)` が担う。C/C++ 風のテキストプリプロセッサ（`#ifdef`）と汎用の glob は導入しない。
+- **D2（確定：GUIDE D-74）**: 受付キーは 7 種に固定し、`common` の省略と `common = ["*"]` を同じ意味にする。共通ディレクトリを毎回列挙する保守を無くすため。
+- **D3（確定：GUIDE D-74。`excludes` は 2026-12-17 に追記）**: 明示の `common` とターゲット 5 キーのディレクトリは、ターゲットが有効かどうかにかかわらず、実在・通常ディレクトリ・大文字小文字の一致を検査する。`excludes` だけは不在を許す。`--emit tzlib` と Git 依存のストアの展開後は、`excludes` のフォルダが存在しないため。
+- **D4（確定：GUIDE D-74）**: ソースの集合は `Selected(profile)` と `AllTargets` の 2 つのモードで決める。`fmt`・`package::content_sha256`・`--emit tzlib`・Git 依存の取得・`audit` の全ソースの走査は `AllTargets` を使う。`content_sha256` をホスト OS と `--target` に依存させないため。
+
+## 受け入れ条件
+
+- [ ] `Tsuzuri.toml` の `[sources]`（`common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を解析し、`common = ["*"]`（または `common` の省略）で、ほかのターゲットキーのディレクトリと `excludes` のディレクトリを共通ソースから除く。ビルド対象のターゲットに合うディレクトリだけを収集する。
+- [ ] 依存パッケージ（`path`・`git`・レジストリ・`.tzlib`）の `[sources]` も、利用側のパッケージと同じターゲットで評価する。
+- [ ] `tsuzuri check` と `tsuzuri audit` が `--target <native|wasm32|wasm64|TRIPLE>` を受け付け、開発機と違う OS のディレクトリを検査する。`--target` を変えた実行の間で、キャッシュを取り違えない。
+- [ ] `tsuzuri fmt`・`package::content_sha256`・`--emit tzlib`・Git 依存の取得・`tsuzuri audit` の `extern` の走査が `AllTargets` を対象にする。ローカルディレクトリ・Git 依存の取得・`.tzlib` で `content_sha256` が一致する。
+- [ ] `excludes` のフォルダは、存在しなくてもエラーにならず、存在する場合は走査されない。
+- [ ] 「仕様」2 の構文とディレクトリの誤り（未知キー、`"*"` の混在、glob 文字、重複、親子ネスト、不在、通常ファイル、シンボリックリンク、大文字小文字の不一致）を、指定の診断（`E0002`／`E1011`）で拒否する。
+- [ ] `[sources]` を持たず `--target` も指定しない既存プロジェクトで、収集するファイルの順序・構文キャッシュ・縮小解析キャッシュ・生成 LLVM IR が 1 byte も変わらない。既存のテストの期待値の変更は、「既存テストへの影響」の 1 か所だけである。
+- [ ] 「テスト計画」の項目をすべてテストにして、通過している。
+- [ ] 「ドキュメント」の文書と `Tsuzuri-Reference` を更新している。`node scripts/check-pr-ready.mjs`、対象の Rust テスト、`node tests/packages.mjs` が通過している。
+
+## 落とし穴
+
+- macOS と Windows の既定のファイルシステムは大文字と小文字を区別しないので、ディスク上の `MacOS` に対する `"macOS"` の存在確認は成功する。大文字小文字の一致は、親ディレクトリの `fs::read_dir` のエントリ名と比べて判定する（「仕様」2 の 4）。Linux でだけ結果が変わるテストにしない。
+- `excludes` に一致したディレクトリは、配下に入る前にスキップする。先に再帰走査してから除くと、配下のシンボリックリンク（`E1011`）とディレクトリ数・深さの上限（`E1017`）に当たる。
+- ターゲットを含めるキーは、プロジェクトマニフェスト `m-<project key>.json`・`TZDEPS`・常駐サーバーのプロジェクト識別キーである。構文パック `TZFRONT` には含めない（含めると、ターゲットごとにパックが分かれる）。
+- 「仕様」3 の 2 は、キーに `TargetProfile::cache_key()` を含めると定める。「実装者向け早見」は、`[sources]` も `--target` も使わない既存プロジェクトの構文キャッシュと縮小解析キャッシュを 1 byte も変えないと定める。キーの作り方は、この 2 つを両方満たすように決める。既存プロジェクトのキャッシュのバイト列が変わらないことと、既定のターゲットでの 2 回目の実行がキャッシュを使うことを、テストで確かめる。
+- `src/fetch.rs` の `download`・`parse_tree` は、ストアへの書き込みと `content_sha256` の計算の前に、`AllTargets` に含まれないパスを除く。書き込んだ後に除くと、ローカルの作業木のハッシュと一致しない。
+- `audit` は、非アクティブなディレクトリのソースを型検査に渡さず、パースした AST から `extern` と `@trusted` を読む。型検査に渡すと、別の OS のディレクトリにある同名のモジュールが `DuplicateModule` になる。
+
+## 対象外
+
+- トップレベル宣言の単位での切り替え（`@cfg(...)`）。[E32](E32-cfg-conditional-compilation-attribute.md) で実装する。
+- 汎用の glob パターン（`*`・`?`・`[`）と、ファイル単位の指定。`[sources]` はディレクトリ単位だけを扱う。
+- 7 種のほかの受付キーの追加。
+- C/C++ 風のテキストプリプロセッサ（`#ifdef`）。

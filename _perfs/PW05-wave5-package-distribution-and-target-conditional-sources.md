@@ -24,7 +24,6 @@
 - 着手できるのは [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) が `done` になってからです。`E28`〜`E32` は `PW04` に強く依存させてあり、`node scripts/repo-kb.mjs train` は `PW04` の完了まで選びません（D2）。
 - `E28`〜`E32` は `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` などを共有するので、並列レーンに分けません。1 つのウォームワークツリーで **`E28` → `E29` → `E30` → `E31` → `E32`** の順にコミットします（D3）。
 - 1 チケット 1 コミットにし、各コミットで子チケットを `_features/_completed/` へ移します。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md` の更新は、締めくくりのコミットにまとめます（D6）。
-- `E31`・`E32` には「ドキュメント」「受け入れ条件」の節がありません。この 2 件の完了は、このチケットの「`E31`・`E32` の完了の判定」で判定します（D7）。
 - **最初に読む**: 子チケット 6 件の「実装者向け早見」（`G64` は「進め方」と「判断」）、GUIDE D-73・D-74、`node scripts/repo-kb.mjs train --limit 6 --lanes 1` の出力。
 
 ## 目的
@@ -163,15 +162,6 @@ D3 の順では、`E31`・`E32` を `E28`〜`E30` の上に実装します。子
 - 経路 A の判定では、範囲内の失敗した job をすべて読み、signal による終了でないことを確かめる。起票時点の失敗 9 件のうち 5 件は `G64` の 2026-12-09 の記録が確かめている。残りの 4 件のうち、run 48888790366（`main`）は失敗の理由が分かっていないので、最初に読む。
 - `G64` の手順 1（次の発生の nextest の標準エラーと crash report を読む）は、Wave の着手を待たない。発生した時点で読み、`G64` に記録する。crash report は artifact `crash-reports-darwin-arm64-tests-1` にあり、artifact の保存期間を過ぎると読めなくなる。
 
-### `E31`・`E32` の完了の判定
-
-`E31` と `E32` は「テスト計画」の節で終わり、「ドキュメント」「受け入れ条件」「決定事項」の節がありません。この 2 件は、次の 4 点をすべて満たしたら完了にします（D7）。コミットの際に、この 4 点をチケットの末尾に「受け入れ条件」として写し、チェックを付けます。
-
-1. 「実装者向け早見」のゴールをすべて実装している（`E31` は 5 項目、`E32` はゴールと 2 つの規則）。
-2. 「変えてはいけない意味」をすべて保っている。`[sources]`・`@cfg` を使わない既存プロジェクトの出力が 1 byte も変わらないことを、テストで確かめている。
-3. 「テスト計画」の項目をすべてテストにし、通している（`E31` は `tests/packages.rs`・`src/main.rs`・`tests/packages.mjs`、`E32` は `tests/cfg_attribute.rs`・`tests/packages.mjs`）。
-4. 「実装手順」の最後の段（ドキュメントの同期とゲートの検証）を済ませている。章のソース（`docs/language/01-overview-and-declarations.md`・`docs/language/07-diagnostics.md` と、`E31` は `docs/architecture/02-build-cache-and-platform.md`、`E32` は `docs/architecture/03-frontend-and-types.md`）と `README.md` を更新し、`Tsuzuri-Reference` の対象ページを「ドキュメント」の表のとおり同期している。
-
 ## 設計
 
 ### レーン構成とコミット計画（G70）
@@ -237,7 +227,6 @@ graph LR
    - 各コミットで、そのチケットの T0・T1（対象の Rust テスト、`node tests/packages.mjs target/debug/tsuzuri`、チケットが指定する Native／`wasm32` の `-O0`／`-O3`）を通す。
    - 各コミットで、チケットを `_features/_completed/` へ移し、状態を `done` にして、受け入れ条件にチェックを付ける。移したチケットへのリンクのうち、共有ホットスポットでないファイルにあるもの（ほかの子チケットとこのチケット）を同じコミットで直す。
    - 各コミットでは、章のソース（`docs/language/*.md`・`docs/architecture/*.md`）と `README.md` だけを編集する。`<!-- generated:diagnostic-kinds -->` のブロックは手で編集しない（締めくくりで `gen-docs` が作る）。
-   - `E31` と `E32` は、「`E31`・`E32` の完了の判定」の 4 点をチケットの末尾に「受け入れ条件」として写してから、チェックを付ける。
    - `E31` と `E32` は、「コミット順から決まる追加の確認」の項目をテストにする。
 5. **T2 の検証**: 5 個のコミットがそろったら、「テスト計画」の Wave 5 の統合検証を実行する。
 6. **独立レビュー**: PR の前に、`E28`・`E29`（細工された `.tzlib`、URL、SHA-256 の照合、ストアへの展開）と `E30`（名前解決のスコープ、型クラスのコヒーレンス、シンボルの分離）を、実装者と別のレビュアーに、差分を渡してレビューさせる。指摘と対応を完了の記録に書く。
@@ -272,19 +261,19 @@ graph LR
 - 各子チケットが変える章のソースを、締めくくりのコミットで `docs/language.md`・`docs/architecture.md` に再合成する（`node scripts/gen-docs.mjs`）。対象の章は、`docs/language/01-overview-and-declarations.md`、`docs/language/07-diagnostics.md`、`docs/architecture/02-build-cache-and-platform.md`、`docs/architecture/03-frontend-and-types.md` である。
 - `README.md`（`--emit` の説明、CLI の概要）は、各子チケットのコミットで更新する。
 - `_features/README.md`・`_features/GUIDE.md`・[_perfs/README.md](README.md) を、締めくくりのコミットで更新する。
-- `Tsuzuri-Reference` の対象ページは次のとおり。`E31`・`E32` の行はチケットに記載がなく、起票時に `Tsuzuri-Reference` を検索して挙げた候補である。実装の際に、機能名・診断 kind・CLI のフラグで全ページを検索して確定する。
+- `Tsuzuri-Reference` の対象ページは、各子チケットの「ドキュメント」にある。まとめると次のとおり。実装の際に、機能名・診断 kind・CLI のフラグで全ページを検索して、ほかに記述が要るページがないかを確かめる。
 
-  | 子チケット | ページ | 出所 |
-  | --- | --- | --- |
-  | E28 | `docs/modules/packages.md`、`docs/compiler/options.md`、`docs/compiler/cli.md`、`docs/compiler/diagnostics.md` | チケット |
-  | E29 | `docs/modules/packages.md`、`docs/compiler/cli.md`、`docs/compiler/options.md` | チケット |
-  | E30 | `docs/modules/packages.md`、`docs/modules/imports-and-visibility.md`、`docs/types/type-classes.md`、`docs/compiler/diagnostics.md` | チケット |
-  | E31 | `docs/modules/packages.md`（`[sources]`）、`docs/compiler/cli.md`・`docs/compiler/options.md`（`check`／`audit` の `--target`）、`docs/compiler/platforms.md`、`docs/compiler/diagnostics.md` | 候補 |
-  | E32 | `docs/expressions/contracts-and-attributes.md`（属性の一覧。組み込み属性の数を書いている）、`docs/compiler/directives.md`（条件付きコンパイルの手段がないと説明しているページ）、`docs/compiler/diagnostics.md` | 候補 |
+  | 子チケット | ページ |
+  | --- | --- |
+  | E28 | `docs/modules/packages.md`、`docs/compiler/options.md`、`docs/compiler/cli.md`、`docs/compiler/diagnostics.md` |
+  | E29 | `docs/modules/packages.md`、`docs/compiler/cli.md`、`docs/compiler/options.md` |
+  | E30 | `docs/modules/packages.md`、`docs/modules/imports-and-visibility.md`、`docs/types/type-classes.md`、`docs/compiler/diagnostics.md` |
+  | E31 | `docs/modules/packages.md`、`docs/compiler/cli.md`、`docs/compiler/options.md`、`docs/compiler/platforms.md`、`docs/compiler/directives.md`、`docs/compiler/diagnostics.md` |
+  | E32 | `docs/expressions/contracts-and-attributes.md`、`docs/compiler/directives.md`、`docs/compiler/diagnostics.md` |
 
 ## 受け入れ条件
 
-- [ ] `E28`・`E29`・`E30`・`E31`・`E32` が完了し、それぞれの受け入れ条件（`E31`・`E32` は「`E31`・`E32` の完了の判定」の 4 点）を満たして、`_features/_completed/` に移っている。外したチケットがある場合は、理由と状態（`blocked` と再開の条件）を書いている。
+- [ ] `E28`・`E29`・`E30`・`E31`・`E32` が完了し、それぞれの受け入れ条件を満たして、`_features/_completed/` に移っている。外したチケットがある場合は、理由と状態（`blocked` と再開の条件）を書いている。
 - [ ] `G64` が、経路 A か B で閉じているか、Wave から外した理由とその時点の回数が完了の記録にある。
 - [ ] この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が、Wave の前後でバイト一致している。`Tsuzuri.lock` の `format: 1`／`2` の出力が変わっていない。
 - [ ] `benchmarks/run-build.mjs` の before／after の比較で、ビルド時間が計測の揺らぎの幅を超えて遅くなっていない。
@@ -307,7 +296,6 @@ graph LR
 - 性能の向上を目的にした変更と、公開しているベンチマークの値の更新。
 - 各子チケットの「対象外」に書かれた項目（ソースコードの難読化・暗号化、事前ネイティブオブジェクトの同梱、`pub use` による再エクスポート、`namespace`・式・フィールド単位の `@cfg` など）。
 - `G57` が足した CI の手順の変更（`G64` の「対象外」）。
-- `E31`・`E32` のチケットへの「決定事項」「落とし穴」「対象外」の節の追加。
 
 ## 決定事項
 
@@ -317,5 +305,5 @@ graph LR
 - **D4**: `G64` は条件付きの子チケットにし、このチケットの弱い依存にする。`G64` は `PW04` に依存させない（待っているのは CI の回数と発生で、コードの衝突ではない。状態が `blocked` なので、`repo-kb train` は選ばない）。着手時と締めくくり時に経路 A〜C を選び、どちらの時点でも条件を満たさなければ Wave から外す。`G64` の手順 1 は Wave を待たない。
 - **D5**: トレインの PR の CI には `ci:full` ラベルを付ける。理由は「CI」にある。
 - **D6**: 共有ホットスポット（`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md`）の更新は、締めくくりのコミットにまとめる。レーンは 1 本だが、Wave 4 までと同じ運用にして、子チケットのコミットを外すときの衝突を減らす。このため、各子チケットの受け入れ条件にある `node scripts/check-pr-ready.mjs` と `node scripts/gen-docs.mjs --check` は、締めくくりのコミットの後のトレインの先頭で 1 回判定する。`Tsuzuri-Reference` の同期は、Wave の完了に合わせる。
-- **D7**: `E31` と `E32` の完了は、「`E31`・`E32` の完了の判定」の 4 点で判定する。2 件の仕様は書き換えない。
+- **D7**: `E31` と `E32` は、起票時には「テスト計画」の節で終わっていた。2026-12-17 に、利用者の指示で、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。2 件の完了は、ほかの子チケットと同じく、チケットの受け入れ条件で判定する。
 - **D8**: この Wave は性能の向上を主張しない。既存プロジェクトの IR の一致と、ビルド時間が遅くならないことだけを確かめ、公開しているベンチマークの値は更新しない。
