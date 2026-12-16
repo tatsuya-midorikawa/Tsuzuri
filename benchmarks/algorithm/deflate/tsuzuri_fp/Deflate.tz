@@ -151,33 +151,47 @@ private pure def dist_slot_of :: own i64 -> i64 = \dist ->
     let dm1 = dist - 1
     (if dm1 < 256 then DIST_SLOT[dm1] else DIST_SLOT[256 + (dm1 >>> 7)]) as i64
 
-// ---- Immutable BitWriter ----
+// ---- Immutable BitWriter (64-bit word buffering + D18 LE word append) ----
 
-private def rec bw_flush :: own i64u -> own i64 -> own Vec<ubyte> -> BitWriter = \buf cnt out ->
-    | cnt >= 8 -> bw_flush (buf >>> 8) (cnt - 8) (Vec.push_owned ((buf & 0xff) as ubyte) out)
-    | otherwise -> BitWriter { out, bitbuf: buf, bitcnt: cnt }
+private def bw_flush_tail :: own i64u -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \buf cnt out ->
+    let (buf1, cnt1, out1) =
+        if cnt >= 32 then (buf >>> 32, cnt - 32, Bytes.append_u32_le (buf as i32u) out)
+        else (buf, cnt, out)
+    let (buf2, cnt2, out2) =
+        if cnt1 >= 16 then (buf1 >>> 16, cnt1 - 16, Bytes.append_u16_le (buf1 as i16u) out1)
+        else (buf1, cnt1, out1)
+    let (buf3, cnt3, out3) =
+        if cnt2 >= 8 then (buf2 >>> 8, cnt2 - 8, Vec.push_owned ((buf2 & 0xff) as ubyte) out2)
+        else (buf2, cnt2, out2)
+    if cnt3 > 0 then Vec.push_owned ((buf3 & 0xff) as ubyte) out3
+    else out3
 
 private def bw_put :: own i64u -> own i64 -> own BitWriter -> BitWriter = \val nbits bw ->
-    let combined = bw.bitbuf | (val <<< bw.bitcnt)
-    bw_flush combined (bw.bitcnt + nbits) bw.out
+    let cnt = bw.bitcnt
+    let next_cnt = cnt + nbits
+    if next_cnt >= 64 then
+        let word = bw.bitbuf | (val <<< cnt)
+        let out1 = Bytes.append_u64_le word bw.out
+        let rem_cnt = next_cnt - 64
+        let rem_buf = if rem_cnt > 0 then val >>> (64 - cnt) else 0i64u
+        BitWriter { out: out1, bitbuf: rem_buf, bitcnt: rem_cnt }
+    else
+        BitWriter { out: bw.out, bitbuf: bw.bitbuf | (val <<< cnt), bitcnt: next_cnt }
 
 private def bw_align :: own BitWriter -> BitWriter = \bw ->
     if bw.bitcnt > 0 then
         BitWriter {
-            out: Vec.push_owned ((bw.bitbuf & 0xff) as ubyte) bw.out,
+            out: bw_flush_tail bw.bitbuf bw.bitcnt bw.out,
             bitbuf: 0,
             bitcnt: 0
         }
     else bw
 
 private def bw_u16_le :: own i16u -> own BitWriter -> BitWriter = \val bw ->
-    let out1 = Vec.push_owned ((val & 0xff) as ubyte) bw.out
-    let out2 = Vec.push_owned (((val >>> 8) & 0xff) as ubyte) out1
-    { bw with out = out2 }
+    { bw with out = Bytes.append_u16_le val bw.out }
 
-private def rec bw_append_range :: ref [ubyte] -> own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \src pos end out ->
-    | pos >= end -> out
-    | otherwise -> bw_append_range src (pos + 1) end (Vec.push_owned src[pos] out)
+private def bw_append_range :: ref [ubyte] -> own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \src pos end out ->
+    Vec.add_range (ref src[pos ..< end]) out
 
 // ---- Functional Huffman Tree Construction (2-queue algebraic tree + Kraft repair) ----
 
@@ -737,10 +751,6 @@ private def rec fill_stride :: own i64 -> own i64 -> own i64 -> own i64 -> own D
     | idx >= limit -> tab
     | otherwise -> fill_stride base (idx + step) limit step entry (Vec.set (base + idx) entry tab)
 
-private def rec append_invalid :: own i64 -> own Vec<DecodeEntry> -> Vec<DecodeEntry> = \n tab ->
-    | n <= 0 -> tab
-    | otherwise -> append_invalid (n - 1) (Vec.push_owned Invalid tab)
-
 private def build_decode_table :: ref [ubyte] -> own i64 -> own i64 -> own bool -> Result<DecodeTable, string> = \lens num_syms primary_bits is_litlen ->
     let (count_vec, max_len, bad_len) =
         Iter.range 0 num_syms
@@ -791,7 +801,7 @@ private def build_decode_table :: ref [ubyte] -> own i64 -> own i64 -> own bool 
                                             let sbits = max_len - primary_bits
                                             let ssize = 1 <<< sbits
                                             let sb = Vec.len (ref tab)
-                                            let t1 = append_invalid ssize tab
+                                            let t1 = Vec.push_n ssize Invalid tab
                                             let t2 = Vec.set p_idx (SubTable (sb, sbits, primary_bits)) t1
                                             (sb, sbits, t2)
                                     let sub_len = l - primary_bits
@@ -818,13 +828,6 @@ private pure def lookup_entry :: ref DecodeTable -> own i64u -> DecodeEntry = \t
         let smask = ((1 <<< sub_bits) - 1) as i64u
         tab.entries[sub_base + (((bitbuf >>> pbits) & smask) as i64)]
     | direct -> direct
-
-private def rec copy_repeat :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \dist rem out ->
-    | rem <= 0 -> out
-    | otherwise ->
-        let pos = Vec.len (ref out)
-        let b = out[pos - dist]
-        copy_repeat dist (rem - 1) (Vec.push_owned b out)
 
 private def rec inflate_table_loop :: ref [ubyte] -> ref DecodeTable -> ref DecodeTable -> own BitReader -> own Vec<ubyte> -> Result<(BitReader * Vec<ubyte>), string> = \src ll_tab d_tab br out ->
     let br1 = if br.bitcnt < 30 then br_refill src br else br
@@ -856,13 +859,9 @@ private def rec inflate_table_loop :: ref [ubyte] -> ref DecodeTable -> ref Deco
                         let dist = dbase + ((br6.bitbuf & dmask) as i64)
                         let br7 = br_drop deb br6
                         if dist <= 0 || dist > Vec.len (ref out) then Result.Error "invalid distance"
-                        else inflate_table_loop src ll_tab d_tab br7 (copy_repeat dist mlen out)
+                        else inflate_table_loop src ll_tab d_tab br7 (Bytes.repeat_within dist mlen out)
                 | _ -> Result.Error "invalid distance symbol"
     | _ -> Result.Error "unexpected decode entry"
-
-private def rec push_repeated_byte :: own ubyte -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \b n vec ->
-    | n <= 0 -> vec
-    | otherwise -> push_repeated_byte b (n - 1) (Vec.push_owned b vec)
 
 private def rec decode_precode_lens :: ref [ubyte] -> own i64 -> own i64 -> own BitReader -> own Vec<ubyte> -> Result<(BitReader * Vec<ubyte>), string> = \src i hclen br pre_lens ->
     if i >= hclen then Result.Ok (br, pre_lens)
@@ -889,19 +888,19 @@ private def rec decode_rle_lens :: ref [ubyte] -> ref DecodeTable -> own i64 -> 
                 else
                     let rep = 3 + ((br2.bitbuf & 3) as i64)
                     if cur + rep > total then Result.Error "repeat overflow"
-                    else decode_rle_lens src pre_tab total (br_drop 2 br2) (push_repeated_byte lens[cur - 1] rep lens)
+                    else decode_rle_lens src pre_tab total (br_drop 2 br2) (Vec.push_n rep lens[cur - 1] lens)
             elif sym == 17 then
                 if br2.bitcnt < 3 then Result.Error "truncated zero-short"
                 else
                     let rep = 3 + ((br2.bitbuf & 7) as i64)
                     if cur + rep > total then Result.Error "zero-short overflow"
-                    else decode_rle_lens src pre_tab total (br_drop 3 br2) (push_repeated_byte 0uy rep lens)
+                    else decode_rle_lens src pre_tab total (br_drop 3 br2) (Vec.push_n rep 0uy lens)
             else
                 if br2.bitcnt < 7 then Result.Error "truncated zero-long"
                 else
                     let rep = 11 + ((br2.bitbuf & 127) as i64)
                     if cur + rep > total then Result.Error "zero-long overflow"
-                    else decode_rle_lens src pre_tab total (br_drop 7 br2) (push_repeated_byte 0uy rep lens)
+                    else decode_rle_lens src pre_tab total (br_drop 7 br2) (Vec.push_n rep 0uy lens)
         | _ -> Result.Error "invalid precode entry"
 
 private pure def parse_block_type :: own i64 -> Result<BlockType, string> = \match

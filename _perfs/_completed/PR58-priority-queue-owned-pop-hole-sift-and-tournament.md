@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
 | 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR59](../PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) |
+| 関連 | [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) |
 | 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/dijkstra` `tsuzuri_fp` 対 `tsuzuri` のプロファイルおよび `std/PriorityQueue.tz`・`std/HashMap.tz` 監査に基づく起票。HEAD `8bd761ec`） |

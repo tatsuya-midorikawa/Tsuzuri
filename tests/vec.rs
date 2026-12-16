@@ -1666,3 +1666,138 @@ test "linear epoch scratch wrap-around resets stamp buffer via Vec.fill with zer
         );
     }
 }
+
+/// PR60: `Vec.extend_within` lowers through `Vec.__extend_from_within` (`memcpy`) for non-overlapping
+/// ranges and exponential-doubling `Vec.__extend_from_within` for periodic overlapping ranges
+/// (`dist = 1, 2, 3, 4, 7, 8, 15, 16`), matching sequential 1-element copy, with identical traps;
+/// `Vec.push_n` reserves once and traps on negative count.
+#[test]
+fn vec_extend_within_and_push_n_boundaries_ir_and_traps() {
+    let ir_source = r#"export def copy_within :: i64 -> i64 -> i64
+fn copy_within start count =
+    let v = Vec.of_array [1uy, 2uy, 3uy, 4uy, 5uy, 6uy, 7uy, 8uy]
+    let out = Vec.extend_within start count v
+    Vec.len (ref out)
+"#;
+    let ir_module = analyze_modules(&[("Main.tz", ir_source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_module, llvm::Entry::Library, wasm).unwrap();
+        assert!(
+            ir.contains("@tz.builtin.Vec.__extend_from_within."),
+            "Vec.extend_within must lower via Vec.__extend_from_within:\n{ir}"
+        );
+    }
+
+    let source = r#"private def check_repeat :: own i64 -> own i64 -> bool
+fn check_repeat dist count =
+    let seed = new [ubyte](dist + 4, \i -> ((i * 37 + 11) & 255) as ubyte)
+    let start = seed.length - dist
+    let mut ref_out = Vec.of_array (Array.copy (ref seed))
+    for _ in 0 ..< count do
+        let b = ref_out[Vec.len (ref ref_out) - dist]
+        ref_out = Vec.push_owned b ref_out
+    let actual = Vec.of_array seed |> Vec.extend_within start count
+    Vec.to_array actual == Vec.to_array ref_out
+
+test "Vec.extend_within covers non-overlapping and periodic overlap distances 1..16" =
+    let dists = [1, 2, 3, 4, 7, 8, 15, 16]
+    let counts = [0, 1, 2, 3, 7, 8, 15, 16, 33, 64, 130]
+    let mut ok = true
+    for d in dists do
+        for c in counts do
+            ok = ok && check_repeat d c
+    // Non-overlapping middle slice copy and count == 0 at start == len.
+    let mid = Vec.of_array [10, 20, 30, 40, 50] |> Vec.extend_within 1 3 |> Vec.to_array
+    let noop = Vec.of_array [1, 2, 3] |> Vec.extend_within 3 0 |> Vec.to_array
+    // Pre-reserved overlap copy allocates zero times.
+    let mut pre: Vec<ubyte> = Vec.with_cap 128
+    pre = Vec.add_range [9uy, 8uy, 7uy] pre
+    let snap = Alloc.snapshot ()
+    pre = Vec.extend_within 0 64 pre
+    let used = Alloc.since snap
+    Test.is_true (
+        ok && mid == [10, 20, 30, 40, 50, 20, 30, 40] && noop == [1, 2, 3]
+        && Vec.len (ref pre) == 67 && used.allocs == 0 && used.reallocs == 0
+    )
+
+test "Vec.push_n appends repeated values with single reservation" =
+    let v0: Vec<i64> = Vec.with_cap 16
+    let snap = Alloc.snapshot ()
+    let v1 = v0 |> Vec.push_n 0 9 |> Vec.push_n 5 7 |> Vec.push_n 3 2
+    let used = Alloc.since snap
+    let grown = Vec.of_array [1] |> Vec.push_n 10 4
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && Vec.cap (ref v1) == 16
+        && Vec.to_array v1 == [7, 7, 7, 7, 7, 2, 2, 2]
+        && Vec.len (ref grown) == 11 && grown[0] == 1 && grown[10] == 4
+    )
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let traps = r#"test "extend_within negative start traps" =
+    let _ = Vec.of_array [1, 2] |> Vec.extend_within (-1) 1
+    ()
+
+test "extend_within negative count traps" =
+    let _ = Vec.of_array [1, 2] |> Vec.extend_within 0 (-1)
+    ()
+
+test "extend_within start past len traps" =
+    let _ = Vec.of_array [1, 2] |> Vec.extend_within 3 0
+    ()
+
+test "extend_within start == len with count > 0 traps" =
+    let _ = Vec.of_array [1, 2] |> Vec.extend_within 2 1
+    ()
+
+test "push_n negative count traps" =
+    let _ = Vec.of_array [1] |> Vec.push_n (-1) 0
+    ()
+"#;
+    let trap_module =
+        analyze(traps).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for (target, optimization) in [(Target::Native, 0), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &trap_module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 5);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "{target:?} -O{optimization} {} did not trap",
+                result.case.name
+            );
+        }
+    }
+}

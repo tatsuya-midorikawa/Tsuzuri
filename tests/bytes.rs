@@ -1818,3 +1818,131 @@ for (const [d, c] of [
     }
     let _ = fs::remove_dir_all(&scratch);
 }
+
+/// PR60: owned `Bytes.append_u16_le`, `Bytes.append_u32_le`, `Bytes.append_u64_le`, and
+/// `Bytes.repeat_within` lower directly to D18 unaligned LE word stores and D24 `@tz.bytes.repeat_copy`
+/// across unaligned offsets (1, 3, 5, 7) and overlap distances (1..16) on Native and Wasm32 `-O0`/`-O3`.
+#[test]
+fn pr60_owned_bytes_word_append_and_repeat_within_ir_and_runtime() {
+    let ir_source = r#"export def build_words :: i64u -> i64
+fn build_words word =
+    let out =
+        Vec.with_cap 64
+        |> Bytes.append_u16_le (word as i16u)
+        |> Bytes.append_u32_le (word as i32u)
+        |> Bytes.append_u64_le word
+        |> Bytes.repeat_within 4 16
+    Vec.len (ref out)
+"#;
+    let ir_module = tsuzuri::analyze_modules(&[("Main.tz", ir_source)])
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_module, llvm::Entry::Library, wasm).unwrap();
+        assert!(ir.contains("@tz.bytes.repeat_copy"), "{ir}");
+        assert!(ir.contains("store i16 "), "{ir}");
+        assert!(ir.contains("store i32 "), "{ir}");
+        assert!(ir.contains("store i64 "), "{ir}");
+        assert!(ir.contains(", align 1"), "{ir}");
+    }
+
+    let source = r#"test "owned append_u16_le u32_le u64_le at unaligned offsets 1 3 5 7 with zero alloc" =
+    let mut ok = true
+    for pad in [0, 1, 3, 5, 7] do
+        let mut out: Vec<ubyte> = Vec.with_cap 64
+        for i in 0 ..< pad do
+            out = Vec.push_owned ((0xA0 + i) as ubyte) out
+        let snap = Alloc.snapshot ()
+        let out =
+            out
+            |> Bytes.append_u16_le 0i16u
+            |> Bytes.append_u16_le 0x0102i16u
+            |> Bytes.append_u32_le 1i32u
+            |> Bytes.append_u32_le 0x01020304i32u
+            |> Bytes.append_u64_le 0x0102030405060708i64u
+        let used = Alloc.since snap
+        let s = Vec.as_slice (ref out)
+        ok = ok
+            && used.allocs == 0 && used.reallocs == 0
+            && s.length == pad + 20
+            && Bytes.load_u16_le pad s == 0i16u
+            && Bytes.load_u16_le (pad + 2) s == 0x0102i16u
+            && s[pad + 2] == 2uy && s[pad + 3] == 1uy
+            && Bytes.load_u32_le (pad + 4) s == 1i32u
+            && Bytes.load_u32_le (pad + 8) s == 0x01020304i32u
+            && s[pad + 8] == 4uy && s[pad + 11] == 1uy
+            && Bytes.load_u64_le (pad + 12) s == 0x0102030405060708i64u
+            && s[pad + 12] == 8uy && s[pad + 19] == 1uy
+    Test.is_true ok
+
+test "owned Bytes.repeat_within matches sequential copy for dist 1..16 and count 0" =
+    let mut ok = true
+    for dist in [1, 2, 3, 4, 7, 8, 15, 16] do
+        for count in [0, 1, 5, 16, 33, 128] do
+            let seed = new [ubyte](dist + 3, \i -> ((i * 29 + 5) & 255) as ubyte)
+            let mut expected = Vec.of_array (Array.copy (ref seed))
+            for _ in 0 ..< count do
+                let b = expected[Vec.len (ref expected) - dist]
+                expected = Vec.push_owned b expected
+            let actual = Vec.of_array seed |> Bytes.repeat_within dist count
+            ok = ok && Vec.to_array actual == Vec.to_array expected
+    Test.is_true ok
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let traps = r#"test "repeat_within distance == 0 traps" =
+    let _ = Vec.of_array [1uy, 2uy] |> Bytes.repeat_within 0 2
+    ()
+
+test "repeat_within distance > len traps" =
+    let _ = Vec.of_array [1uy, 2uy] |> Bytes.repeat_within 3 1
+    ()
+
+test "repeat_within negative count traps" =
+    let _ = Vec.of_array [1uy, 2uy] |> Bytes.repeat_within 1 (-1)
+    ()
+"#;
+    let trap_mod = analyze(traps).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [(Target::Native, 0), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &trap_mod,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 3);
+        for result in &report.results {
+            assert!(
+                result.failure.is_some(),
+                "{target:?} -O{optimization} {} did not trap",
+                result.case.name
+            );
+        }
+    }
+}

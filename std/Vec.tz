@@ -256,6 +256,7 @@ def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit = \items val
 /// @complexity amortized O(m), worst O(n + m)
 /// @since 0.1.0
 /// @see Vec.extend_slice
+/// @see Vec.extend_within
 ///
 /// ```tsuzuri run=[1,%202,%203,%202,%203]
 /// let mut values = Vec.of_array [1, 2, 3]
@@ -263,6 +264,63 @@ def extend_slice :: Copy<'a> => ref ['a] -> ref mut Vec<'a> -> unit = \items val
 /// Vec.to_array values
 /// ```
 def extend_from_within :: Copy<'a> => own i64 -> own i64 -> ref mut Vec<'a> -> unit = \start count values -> Vec.__extend_from_within start count values
+
+/// Owned form of `extend_from_within` with periodic-repeat support: appends `count` elements starting at `start`
+/// inside `values`. When `start + count <= len`, lowers directly to `Vec.__extend_from_within` (`memcpy`); when
+/// `start + count > len` (`0 <= start < len`), reserves once and repeats the suffix `[start, len)` periodically by
+/// doubling `Vec.__extend_from_within` copies, matching sequential 1-element copying. Traps on negative `start` or
+/// `count`, `start > len`, or `start == len` with `count > 0`.
+///
+/// @complexity amortized O(m), worst O(n + m)
+/// @since 0.1.0
+/// @see Vec.extend_from_within
+///
+/// ```tsuzuri run=[1,%202,%203,%202,%203,%202,%203]
+/// Vec.of_array [1, 2, 3] |> Vec.extend_within 1 4 |> Vec.to_array
+/// ```
+def extend_within :: Copy<'a> => own i64 -> own i64 -> own Vec<'a> -> Vec<'a> = \start count values ->
+    let length = Vec.len (ref values)
+    assert (start >= 0 && count >= 0 && start <= length)
+    if count == 0 then values
+    else
+        assert (start < length)
+        let mut owned = values
+        let period = length - start
+        if count <= period then
+            Vec.__extend_from_within start count (ref mut owned)
+            owned
+        else
+            Vec.reserve_mut count (ref mut owned)
+            Vec.__extend_from_within start period (ref mut owned)
+            let mut written = period
+            while written < count do
+                let remaining = count - written
+                let step = if written < remaining then written else remaining
+                Vec.__extend_from_within length step (ref mut owned)
+                written = written + step
+            owned
+
+/// Appends `count` copies of `value` to the end of `values` after a single capacity reservation; traps when `count`
+/// is negative.
+///
+/// @complexity amortized O(k), worst O(n + k)
+/// @since 0.1.0
+/// @see Vec.resize
+///
+/// ```tsuzuri run=[1,%207,%207,%207]
+/// Vec.of_array [1] |> Vec.push_n 3 7 |> Vec.to_array
+/// ```
+def push_n :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \count value values ->
+    assert (count >= 0)
+    if count == 0 then values
+    else
+        let mut owned = values
+        Vec.reserve_mut count (ref mut owned)
+        let mut remaining = count
+        while remaining > 0 do
+            Vec.push_mut value (ref mut owned)
+            remaining = remaining - 1
+        owned
 
 /// Adds the elements of a sequence at the end, which may be any type, as the sequence gives them up one by one.
 ///

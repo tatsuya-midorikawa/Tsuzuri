@@ -730,3 +730,101 @@ test "iter map over owned-element iterator preserves drops" =
         }
     }
 }
+
+/// PR60: `Iter.split_byte` covers empty, no-delimiter, leading/trailing/consecutive delimiters,
+/// and SIMD 15/16/17/31/32/33/64-byte boundaries with zero heap allocations through `Iter.fold`.
+#[test]
+fn pr60_iter_split_byte_boundaries_and_zero_alloc_fold() {
+    let source = r#"private def field_lens :: own ubyte -> ref [ubyte] -> [i64]
+fn field_lens sep raw =
+    Iter.split_byte sep raw
+    |> Iter.fold (\acc part -> Vec.push_owned (Array.len part) acc) (Vec.empty())
+    |> Vec.to_array
+
+test "Iter.split_byte handles empty no-delim leading trailing and consecutive delimiters" =
+    let empty: [ubyte] = []
+    let nodelim = "abcdef"B
+    let leading = ",abc"B
+    let trailing = "abc,"B
+    let both = ",a,"B
+    let consec = "a,,b,,,c"B
+    let only_seps = ",,,"B
+    Test.is_true (
+        field_lens ','B (ref empty) == [0]
+        && field_lens ','B (ref nodelim) == [6]
+        && field_lens ','B (ref leading) == [0, 3]
+        && field_lens ','B (ref trailing) == [3, 0]
+        && field_lens ','B (ref both) == [0, 1, 0]
+        && field_lens ','B (ref consec) == [1, 0, 1, 0, 0, 1]
+        && field_lens ','B (ref only_seps) == [0, 0, 0, 0]
+    )
+
+@no_alloc
+private def split_byte_stats :: own ubyte -> ref [ubyte] -> (i64 * i64 * i64 * i64)
+fn split_byte_stats sep raw =
+    let mut c = 0
+    let mut tot = 0
+    let mut l0 = -1
+    let mut l1 = -1
+    for part in Iter.split_byte sep raw do
+        let plen = Array.len part
+        if c == 0 then l0 = plen
+        elif c == 1 then l1 = plen
+        c += 1
+        tot += plen
+    (c, tot, l0, l1)
+
+test "Iter.split_byte handles SIMD 15 16 17 31 32 33 64 byte boundaries with 0 alloc and Iter.fold parity" =
+    let mut ok = true
+    for n in [15, 16, 17, 31, 32, 33, 64] do
+        for pos in [0, n / 2, n - 1] do
+            let buf = new [ubyte](n, \i -> if i == pos then ','B else 'x'B)
+            let snap = Alloc.snapshot ()
+            let (cnt, total_bytes, first_len, second_len) = split_byte_stats ','B (ref buf)
+            let used = Alloc.since snap
+            let (fcnt, ftot, fl0, fl1) =
+                Iter.split_byte ','B (ref buf)
+                |> Iter.fold (\st part ->
+                    let (c, tot, l0, l1) = st
+                    let plen = Array.len part
+                    let nl0 = if c == 0 then plen else l0
+                    let nl1 = if c == 1 then plen else l1
+                    (c + 1, tot + plen, nl0, nl1)) (0, 0, -1, -1)
+            ok = ok
+                && used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+                && cnt == 2
+                && total_bytes == n - 1
+                && first_len == pos
+                && second_len == n - 1 - pos
+                && fcnt == cnt && ftot == total_bytes && fl0 == first_len && fl1 == second_len
+    Test.is_true ok
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [
+        tsuzuri::driver::Target::Native,
+        tsuzuri::driver::Target::Wasm32,
+    ] {
+        for optimization in [0, 3] {
+            let report = tsuzuri::driver::run_tests(
+                &module,
+                &tsuzuri::driver::TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

@@ -576,6 +576,7 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 インデックス添字アクセスおよび `for` ループによる走査にも対応しており、非 Copy な要素は借用参照として安全に取り扱われます（要素への排他参照は関数 `Vec.at_mut` で得ます。添字の形の排他借用 `ref mut values[i]` はありません）。
 `Vec.extend_slice items (ref mut values)` は、スライス `items: ref [T]` の要素を `Vec` の末尾へその場で複製します（`Copy<T>` が必要です。容量は `add_range` と同じ規則で増え、複製に clone の要らない要素（数値と、それだけからなるレコード・タプルなど）は容量の確保の後の `llvm.memcpy` 1 回です）。`add_range` と `insert_range` もスライスから直接複製し、一時配列を確保しません。容量が足りていれば、これらはヒープを 1 回も確保しません。
 `Vec.extend_from_within start count (ref mut values)`（C16）は、同じ `Vec` の初期化済みの要素 `[start, start + count)` を末尾へその場で複製します（`Copy<T>` が必要です）。範囲は要素の内側に限られ（`0 <= start`・`0 <= count`・`start + count <= length`）、範囲外なら、どの要素も容量も変えずにトラップします（`index out of bounds`）。検査は和を作らず符号なしの比較で行うので、負の値や `i64` の折り返しが範囲内に見えることはありません。`count` が 0 なら（`start == length` も含め）何もしません。容量は `add_range` と同じ規則で拡張され、複製は拡張後のバッファから読みます（再確保で解放された旧バッファは読みません）。複製元と複製先は重複しないので、clone の要らない要素は `llvm.memcpy` 1 回、容量が十分なら確保は 0 回です。LZ77 の後方参照（距離 `d`・長さ `n`）は `Vec.extend_from_within (Vec.len (ref out) - d) n (ref mut out)` と書けます（前の引数は同じ `Vec` を読めます）。`n > d` の重複する一致は、最大 `d` 個ずつ繰り返して呼びます。
+所有値版の `Vec.extend_within start count values`（`Copy<T>`）は非重複範囲（`start + count <= length`）を `Vec.__extend_from_within` へ直結し、重複範囲（`start < length` かつ `start + count > length`）では 1 回の容量確保後に倍増 `Vec.__extend_from_within` コピーで順次 1 要素複製と厳密に同一の周期パターンを生成します。また `Vec.push_n count value values`（`Copy<T>`）は 1 回の容量確保の後に `value` を `count` 回追記します（負数はトラップ）。
 `Vec.as_slice (ref values)` は初期化済みの要素 `[0, length)` を共有スライス `ref [T]` として、`Vec.as_mut_slice (ref mut values)` は排他スライス `ref mut [T..]` として、複製なしで貸します（`Array`・`Simd`・`Net` のスライスを受け取る関数へそのまま渡せます。`as_mut_slice` は長さも容量も変えません）。`Vec.at_mut index (ref mut values)` は 1 要素への排他参照 `ref mut T` を返し、範囲外の添字は `at` と同じくトラップします（`deref` で書き換えるほか、入れ子の `Vec` を `Vec.push_mut x (Vec.at_mut i (ref mut rows))` のようにその場で伸ばせます）。
 C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容量調整する操作も提供されます。`Vec.pop_mut (ref mut values)` は末尾要素の所有権を `Maybe<T>` として取り出し（空なら `None`、容量維持）、`Vec.clear_mut (ref mut values)` は全要素を解放して長さを `0` にし（平たい要素型では要素ループなしの長さに `0` を格納する 1 命令へ下降、容量維持）、`Vec.truncate_mut length (ref mut values)` は長さを `length` 以下へ縮めて余剰要素を解放します（負数はトラップ、平たい要素型はループなし）。`Vec.reserve_mut additional (ref mut values)` および `Vec.grow_mut capacity (ref mut values)` はそれぞれ `reserve`・`grow` と同一の容量拡張規則・`AllocationSize` トラップ条件でバッファ容量をインプレースに確保します。`Vec.pop_mut` が返す `Maybe<T>` は取り出した要素が保持していた借用（contents loan）のみを引き継ぎ、`Vec` 自体への排他借用は呼び出し終了時に解除されます。
 これらが返す参照は `Vec` 全体を借用するので、参照が生きている間の `push`・`extend_slice`・`reserve`・`clear`・move などの再配置や競合するアクセスは `E1014`、`Vec` より長く生きる参照は `E1013` です。同じ `Vec` のスライスを `extend_slice`・`add_range`・`insert_range` に渡すことも `E1014` で、自身の要素を追記するときは `Vec.extend_from_within` を使います（`Vec.clone` で作った複製のスライスも渡せます）。要素が借用を持つとき（`Vec<ref T>`）、`extend_slice`・`add_range`・`insert_range` はスライスの要素が持つ借用を `Vec` のオーナーに残し、スライス自体の借用は呼び出しで終わります。`at_mut` を通した書き込みは `Vec` への格納として追跡されます（A31）。`extend_from_within` は同じ `Vec` の要素を複製するだけなので、`Vec` のオーナーが持つ借用の集合は変わりません。
@@ -1664,6 +1665,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Bytes.push_u16_le`・`Bytes.push_u16_be` | `i16u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u32_le`・`Bytes.push_u32_be` | `i32u -> ref mut Vec<ubyte> -> unit` |
 | `Bytes.push_u64_le`・`Bytes.push_u64_be` | `i64u -> ref mut Vec<ubyte> -> unit` |
+| `Bytes.append_u16_le`・`Bytes.append_u32_le`・`Bytes.append_u64_le` | `i16u/i32u/i64u -> own Vec<ubyte> -> Vec<ubyte>`（所有渡し版。D18 非整列 LE ストア `push_u*_le` へ直結） |
+| `Bytes.repeat_within` | `own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte>`（所有渡し版。D24 LZ77 周期重複コピー `Bytes.extend_repeat_within` へ直結） |
 | `Bytes.find`・`Bytes.rfind` | `ubyte -> ref [ubyte] -> Maybe<i64>` |
 | `Bytes.find_from` | `i64 -> ubyte -> ref [ubyte] -> Maybe<i64>` |
 | `Bytes.find_byte2` | `ubyte -> ubyte -> ref [ubyte] -> Maybe<i64>` |
@@ -1733,7 +1736,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 
 - **型**: `ByteWriter.Error`（`BufferFull`｜`InvalidPercentEscape`、`Eq` 導出）、`ByteWriter.SliceWriter { r } { buf: ref mut { r } [ubyte..], pos: i64 }`。
 - **`Vec<ubyte>` 書出し（容量事前確保時はヒープ確保 0 回）**:
-  - バイト・文字列: `u8`・`put`・`utf8`（ゼロコピー `Vec.extend_slice`）・`str`（UTF-16 直接 UTF-8 変換、サロゲートペアは 4 バイト UTF-8、孤立サロゲートは U+FFFD）。
+  - バイト・文字列: `u8`・`u16_le`・`u32_le`・`u64_le`（D18 非整列 LE ワード追記 `Bytes.push_u*_le` へ直結）・`put`・`utf8`（ゼロコピー `Vec.extend_slice`）・`str`（UTF-16 直接 UTF-8 変換、サロゲートペアは 4 バイト UTF-8、孤立サロゲートは U+FFFD）。
   - 数値: `i64`・`u64`・`hex`・`hex_up`（`integer.ll` で `Vec` 空き領域へ直接書出し）・`f64`・`f64_fixed`（`precision: 0..=4096`、`numeric.ll` の標準 `Format` と同一の最近接偶数丸めおよび `nan`・`inf`・`-inf`・`-0` 処理、範囲外精度はトラップ）。
   - 16 バイト SIMD 高速エスケープ・エンコード:
     - HTML5/OWASP: `html_esc`・`html_esc_utf8`・`html_esc_str`（`&`→`&amp;`・`<`→`&lt;`・`>`→`&gt;`・`"`→`&quot;`・`'`→`&#39;`）。

@@ -480,3 +480,66 @@ pure def has_pfx_fold :: ref [ubyte] -> ref [ubyte] -> bool = \prefix bytes ->
     let n = prefix.length
     if n >= 0 && n <= bytes.length then eq_fold prefix (ref bytes[0 ..< n])
     else false
+
+// ---- Owned Vec<ubyte> bulk and little-endian word append helpers ----
+
+/// Appends the 2 little-endian bytes of `value` to `output` via a single capacity check and
+/// unaligned 16-bit store (`Bytes.push_u16_le`).
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see Bytes.append_u32_le
+///
+/// ```tsuzuri run=[2,%201]
+/// Vec.with_cap 4 |> Bytes.append_u16_le 0x0102i16u |> Vec.to_array
+/// ```
+def append_u16_le :: own i16u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
+    let mut owned = output
+    Bytes.push_u16_le value (ref mut owned)
+    owned
+
+/// Appends the 4 little-endian bytes of `value` to `output` via a single capacity check and
+/// unaligned 32-bit store (`Bytes.push_u32_le`).
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see Bytes.append_u64_le
+///
+/// ```tsuzuri run=[4,%203,%202,%201]
+/// Vec.with_cap 8 |> Bytes.append_u32_le 0x01020304i32u |> Vec.to_array
+/// ```
+def append_u32_le :: own i32u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
+    let mut owned = output
+    Bytes.push_u32_le value (ref mut owned)
+    owned
+
+/// Appends the 8 little-endian bytes of `value` to `output` via a single capacity check and
+/// unaligned 64-bit store (`Bytes.push_u64_le`).
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see Bytes.append_u32_le
+///
+/// ```tsuzuri run=[8,%207,%206,%205,%204,%203,%202,%201]
+/// Vec.with_cap 16 |> Bytes.append_u64_le 0x0102030405060708i64u |> Vec.to_array
+/// ```
+def append_u64_le :: own i64u -> own Vec<ubyte> -> Vec<ubyte> = \value output ->
+    let mut owned = output
+    Bytes.push_u64_le value (ref mut owned)
+    owned
+
+/// Owned form of `Bytes.extend_repeat_within` (D24): appends `count` bytes from `len - distance`
+/// with LZ77 periodic overlapping repeat semantics (`1 <= distance <= len`, `count >= 0`), lowering
+/// directly to `@tz.bytes.repeat_copy`. Traps on invalid `distance` or negative `count`.
+///
+/// @complexity amortized O(m), worst O(n + m)
+/// @since 0.1.0
+/// @see Vec.extend_within
+///
+/// ```tsuzuri run=[1,%202,%201,%202,%201,%202,%201]
+/// Vec.of_array [1uy, 2uy] |> Bytes.repeat_within 2 5 |> Vec.to_array
+/// ```
+def repeat_within :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \distance count output ->
+    let mut owned = output
+    Bytes.extend_repeat_within distance count (ref mut owned)
+    owned

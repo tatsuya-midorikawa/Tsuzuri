@@ -178,7 +178,17 @@ export def pure_values :: i64 -> i64 = \_n ->
     let v_owned = Vec.of_array [1, 2, 3]
     let v_owned = Vec.fill 4 v_owned
     let v_owned = Vec.resize 5 9 v_owned
-    let _w4_len = Vec.len (ref v_owned) + _g5b + (if _g5ins then 1 else 0)
+    let v_owned = Vec.extend_within 0 2 v_owned
+    let v_owned = Vec.push_n 2 7 v_owned
+    let mut b_owned: Vec<ubyte> = Vec.empty()
+    ByteWriter.u16_le 1i16u (ref mut b_owned)
+    ByteWriter.u32_le 2i32u (ref mut b_owned)
+    ByteWriter.u64_le 3i64u (ref mut b_owned)
+    let b_owned = Bytes.append_u16_le 1i16u b_owned
+    let b_owned = Bytes.append_u32_le 2i32u b_owned
+    let b_owned = Bytes.append_u64_le 3i64u b_owned
+    let b_owned = Bytes.repeat_within 0 4 b_owned
+    let _w4_len = Vec.len (ref v_owned) + Vec.len (ref b_owned) + _g5b + (if _g5ins then 1 else 0)
     let _m4 = Map.change 1 (\prev -> match prev with | Maybe.Some v -> Maybe.Some (v + 1) | Maybe.None -> Maybe.Some 1) (Map.empty())
     let mut mset: HashSet<i64> = HashSet.empty()
     HashSet.reserve_mut 4 (ref mut mset)

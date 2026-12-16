@@ -66,27 +66,29 @@ private pure def trim_ctrl_end :: ref [ubyte] -> ref [ubyte] = \bytes ->
     scan bytes.length
 
 private pure def parse_dist100 :: ref [ubyte] -> i32 = \bytes ->
-    match Bytes.split_byte '.'B bytes with
-    | Maybe.Some (whole, frac) ->
-        let w = Bytes.parse_i64 whole |> Maybe.or 0
-        let d0 = if frac.length > 0 then (frac[0] - '0'B) as i64 else 0
-        let d1 = if frac.length > 1 then (frac[1] - '0'B) as i64 else 0
-        (w * 100 + d0 * 10 + d1) as i32
-    | Maybe.None ->
-        ((Bytes.parse_i64 bytes |> Maybe.or 0) * 100) as i32
+    match Bytes.read_i64 0 bytes with
+    | Maybe.Some (w, next) ->
+        if next < bytes.length && bytes[next] == '.'B then
+            let f0 = next + 1
+            let d0 = if f0 < bytes.length then (bytes[f0] - '0'B) as i64 else 0
+            let d1 = if f0 + 1 < bytes.length then (bytes[f0 + 1] - '0'B) as i64 else 0
+            (w * 100 + d0 * 10 + d1) as i32
+        else (w * 100) as i32
+    | Maybe.None -> 0
 
 private def parse_csv_line :: ref [ubyte] -> Maybe<(i32 * i32 * i32)> = \raw ->
     let line = trim_ctrl_end raw
     if line.length == 0 then Maybe.None
     else
         Maybe {
-            let! (_, r1) = Bytes.split_byte ','B line
-            let! (_, r2) = Bytes.split_byte ','B r1
-            let! (src_b, r3) = Bytes.split_byte ','B r2
-            let! (dst_b, r4) = Bytes.split_byte ','B r3
-            let! (_, len_b) = Bytes.split_byte ','B r4
-            let! src_id = Bytes.parse_i64 src_b
-            let! dst_id = Bytes.parse_i64 dst_b
+            let! c0 = Bytes.find_from 0 ','B line
+            let! c1 = Bytes.find_from (c0 + 1) ','B line
+            let! (src_id, p2) = Bytes.read_i64 (c1 + 1) line
+            let! c2 = if p2 < line.length && line[p2] == ','B then Maybe.Some p2 else Maybe.None
+            let! (dst_id, p3) = Bytes.read_i64 (c2 + 1) line
+            let! c3 = if p3 < line.length && line[p3] == ','B then Maybe.Some p3 else Maybe.None
+            let! c4 = Bytes.find_from (c3 + 1) ','B line
+            let len_b = ref line[c4 + 1 ..< line.length]
             return (src_id as i32, dst_id as i32, parse_dist100 len_b)
         }
 
