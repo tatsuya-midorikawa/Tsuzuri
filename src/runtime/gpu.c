@@ -544,6 +544,7 @@ struct tz_wgpu_api {
 
 #define TZ_WGPU_MAJOR 29
 #define TZ_WGPU_GROUP 256u
+#define TZ_GPU_FLAG_MATMUL_WGSL_BLOCK64 4
 // A device that does not answer within this time is given up on, so a lost device never hangs the program. The tests
 // build the runtime with a shorter time.
 #ifndef TZ_WGPU_TIMEOUT_MS
@@ -578,6 +579,7 @@ struct tz_wgpu_state {
     uint64_t max_buffer;
     uint32_t max_groups;
     uint32_t max_workgroup_y;
+    uint32_t max_workgroup_storage;
     char message[512];
     // An error was reported since the call began (a validation error, an out-of-memory, a lost device).
     int failed;
@@ -825,6 +827,7 @@ static int tz_wgpu_create(int32_t features) {
     tz_wgpu.max_buffer = device_limits.maxStorageBufferBindingSize < device_limits.maxBufferSize ? device_limits.maxStorageBufferBindingSize : device_limits.maxBufferSize;
     tz_wgpu.max_groups = device_limits.maxComputeWorkgroupsPerDimension;
     tz_wgpu.max_workgroup_y = device_limits.maxComputeWorkgroupSizeY;
+    tz_wgpu.max_workgroup_storage = device_limits.maxComputeWorkgroupStorageSize;
     return TZ_GPU_OK;
 }
 
@@ -1338,7 +1341,7 @@ finish_reduce:
 static int tz_wgpu_run_matmul(int32_t flags, int32_t lanes, const void *wgsl, int32_t wgsl_length,
     int64_t m, int64_t k, int64_t n, const void *left, const void *right, void *output) {
     struct tz_wgpu_api *api = &tz_wgpu.api;
-    (void)flags;
+    uint64_t block = (flags & TZ_GPU_FLAG_MATMUL_WGSL_BLOCK64) != 0 ? 64U : 16U;
     if (!tz_wgpu.device) {
         tz_gpu_report("webgpu", "no device is open; a WebGPU device comes from Gpu.request Gpu.WebGpu");
         return TZ_GPU_UNAVAILABLE;
@@ -1354,6 +1357,11 @@ static int tz_wgpu_run_matmul(int32_t flags, int32_t lanes, const void *wgsl, in
     size_t lane_elem = tz_gpu_lane_bytes(lanes & 255);
     if (!lane_elem) {
         tz_gpu_report("webgpu", "unsupported lane kind for WebGPU");
+        return TZ_GPU_UNSUPPORTED;
+    }
+    uint32_t required_shared = block == 64U ? (uint32_t)(2112U * lane_elem) : (uint32_t)(512U * lane_elem);
+    if (tz_wgpu.max_workgroup_storage < required_shared) {
+        tz_gpu_report("webgpu", "the device maxComputeWorkgroupStorageSize is below what the matmul kernel requires");
         return TZ_GPU_UNSUPPORTED;
     }
     if (m < 0 || k < 0 || n < 0) return TZ_GPU_LIMIT;
@@ -1383,8 +1391,8 @@ static int tz_wgpu_run_matmul(int32_t flags, int32_t lanes, const void *wgsl, in
     uint64_t left_size = (left_bytes + 3) & ~(uint64_t)3;
     uint64_t right_size = (right_bytes + 3) & ~(uint64_t)3;
     uint64_t output_size = (output_bytes + 3) & ~(uint64_t)3;
-    uint64_t groups_x = ((uint64_t)n + 15U) / 16U;
-    uint64_t groups_y = ((uint64_t)m + 15U) / 16U;
+    uint64_t groups_x = ((uint64_t)n + block - 1U) / block;
+    uint64_t groups_y = ((uint64_t)m + block - 1U) / block;
     if (left_size > tz_wgpu.max_buffer || right_size > tz_wgpu.max_buffer || output_size > tz_wgpu.max_buffer
         || groups_x > tz_wgpu.max_groups || groups_y > tz_wgpu.max_groups) {
         tz_gpu_report("webgpu", "matrix dimensions exceed the device limit");

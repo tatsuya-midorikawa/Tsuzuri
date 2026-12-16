@@ -1,6 +1,7 @@
 // A RangeError that stands for a kernel or device limit (status 3 of the language runtime). Any other RangeError, such as
 // a pointer outside the module's memory or a failed allocation, is a failure (status 4).
 const limitError = message => new RangeError(message, { cause: "limit" });
+const unsupportedError = message => new Error(message, { cause: "unsupported" });
 
 // `options.features` lists the device features to require, such as "shader-f16" (F09 Phase 2).
 export async function createWebGpu(gpu = globalThis.navigator?.gpu, options = {}) {
@@ -95,8 +96,19 @@ export async function createWebGpu(gpu = globalThis.navigator?.gpu, options = {}
     });
   }
 
+  function checkMatmulLimits(laneBytes, block = 16) {
+    if (typeof device.limits.maxComputeWorkgroupSizeY === "number" && device.limits.maxComputeWorkgroupSizeY < 16) {
+      throw unsupportedError("GPU device maxComputeWorkgroupSizeY is below 16");
+    }
+    const requiredShared = block === 64 ? 2112 * laneBytes : 512 * laneBytes;
+    if (typeof device.limits.maxComputeWorkgroupStorageSize === "number" && device.limits.maxComputeWorkgroupStorageSize < requiredShared) {
+      throw unsupportedError("GPU device maxComputeWorkgroupStorageSize is below what the matmul kernel requires");
+    }
+  }
+
   return {
     info,
+    checkMatmulLimits,
     // `options.float` must be "relaxed" for a kernel from `--emit wgsl-relaxed` (F09): its results follow
     // WGSL's floating-point rules, so the host never accepts it by accident.
     prepare(source, options = {}) {
@@ -333,8 +345,13 @@ export async function createWebGpu(gpu = globalThis.navigator?.gpu, options = {}
         }
       });
     },
-    runMatmul(program, m, k, n, leftBytes, rightBytes, laneBytes) {
+    runMatmul(program, m, k, n, leftBytes, rightBytes, laneBytes, block = 16) {
       if (program.device !== device) return Promise.reject(new Error("GPU kernel belongs to another device"));
+      try {
+        checkMatmulLimits(laneBytes, block);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       const maxBuf = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
       if (m === 0 || n === 0) return Promise.resolve(new Uint8Array());
       if (k === 0) return Promise.resolve(new Uint8Array(m * n * laneBytes));
@@ -342,8 +359,8 @@ export async function createWebGpu(gpu = globalThis.navigator?.gpu, options = {}
       const rightSize = Math.max(Math.ceil(rightBytes.byteLength / 4) * 4, 4);
       const outputBytes = m * n * laneBytes;
       const outputSize = Math.max(Math.ceil(outputBytes / 4) * 4, 4);
-      const gx = Math.ceil(n / 16);
-      const gy = Math.ceil(m / 16);
+      const gx = Math.ceil(n / block);
+      const gy = Math.ceil(m / block);
       if (Math.max(leftSize, rightSize, outputSize) > maxBuf || gx > device.limits.maxComputeWorkgroupsPerDimension || gy > device.limits.maxComputeWorkgroupsPerDimension) {
         return Promise.reject(limitError("GPU matrix dimensions exceed the device limit"));
       }
@@ -515,19 +532,21 @@ export function createGpuImports(gpu, getMemory, options = {}) {
     m = Number(m); k = Number(k); n = Number(n);
     try {
       const laneBytes = (lanes & 255) === 3 ? 2 : 4;
+      const block = (flags & 4) ? 64 : 16;
       const lBytes = m * k * laneBytes;
       const rBytes = k * n * laneBytes;
       const oBytes = m * n * laneBytes;
       const size = getMemory().buffer.byteLength;
       if (wgsl + wgslLength > size || left + lBytes > size || right + rBytes > size || output + oBytes > size) throw new Error("a buffer of the call lies outside memory");
+      runtime.checkMatmulLimits(laneBytes, block);
       const program = await prepareEntryCached(wgsl, wgslLength, "matmul_main", flags);
       const mem = getMemory();
-      const result = await runtime.runMatmul(program, m, k, n, new Uint8Array(mem.buffer.slice(left, left + lBytes)), new Uint8Array(mem.buffer.slice(right, right + rBytes)), laneBytes);
+      const result = await runtime.runMatmul(program, m, k, n, new Uint8Array(mem.buffer.slice(left, left + lBytes)), new Uint8Array(mem.buffer.slice(right, right + rBytes)), laneBytes, block);
       new Uint8Array(getMemory().buffer, output, result.byteLength).set(result);
       return 0;
     } catch (error) {
       report(`webgpu: ${error.message}`);
-      return error?.cause === "limit" ? 3 : 4;
+      return error?.cause === "unsupported" ? 2 : error?.cause === "limit" ? 3 : 4;
     }
   };
   return {

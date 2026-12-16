@@ -60,6 +60,22 @@ const CASES = [
   ["gpu-map2-f32-1m", 1048576, "vulkan"],
   ["gpu-reduce-f32-1m", 1048576, "cpu-reference"],
   ["gpu-reduce-f32-1m", 1048576, "vulkan"],
+  ["gpu-matmul-f32-64", 64 * 64 * 64, "cpu-reference"],
+  ["gpu-matmul-f32-64", 64 * 64 * 64, "vulkan-warm"],
+  ["gpu-matmul-f32-64", 64 * 64 * 64, "vulkan-roundtrip"],
+  ["gpu-matmul-f32-128", 128 * 128 * 128, "cpu-reference"],
+  ["gpu-matmul-f32-128", 128 * 128 * 128, "vulkan-warm"],
+  ["gpu-matmul-f32-128", 128 * 128 * 128, "vulkan-roundtrip"],
+  ["gpu-matmul-f32-256", 256 * 256 * 256, "cpu-reference"],
+  ["gpu-matmul-f32-256", 256 * 256 * 256, "vulkan-warm"],
+  ["gpu-matmul-f32-256", 256 * 256 * 256, "vulkan-roundtrip"],
+  ["gpu-matmul-f32-2048", 2048 * 2048 * 2048, "vulkan-warm"],
+  ["gpu-matmul-f32-2048", 2048 * 2048 * 2048, "vulkan-roundtrip"],
+  ["gpu-matmul-i32-512", 512 * 512 * 512, "cpu-reference"],
+  ["gpu-matmul-i32-512", 512 * 512 * 512, "vulkan-warm"],
+  ["gpu-matmul-i32-512", 512 * 512 * 512, "vulkan-roundtrip"],
+  ["gpu-matmul-i32-1024", 1024 * 1024 * 1024, "vulkan-warm"],
+  ["gpu-matmul-i32-1024", 1024 * 1024 * 1024, "vulkan-roundtrip"],
 ];
 
 const tzMain = `def now_ns :: unit -> i64
@@ -77,6 +93,24 @@ fn main _unit =
     let cpu = Result.get (Gpu.request Gpu.CpuReference)
     let auto_dev = Result.get (Gpu.request Gpu.Auto)
     let has_vk = Result.is_ok (ref (Gpu.request Gpu.Vulkan))
+
+    let n64 = 64i64
+    let a64 = Array.init (n64 * n64) (\\i -> (((i % 13) - 6) as f32) * 0.125f32)
+    let b64 = Array.init (n64 * n64) (\\i -> (((i % 11) - 5) as f32) * 0.25f32)
+    let ca64 = Gpu.from_array (ref cpu) (ref a64)
+    let cb64 = Gpu.from_array (ref cpu) (ref b64)
+
+    let n128 = 128i64
+    let a128 = Array.init (n128 * n128) (\\i -> (((i % 13) - 6) as f32) * 0.125f32)
+    let b128 = Array.init (n128 * n128) (\\i -> (((i % 11) - 5) as f32) * 0.25f32)
+    let ca128 = Gpu.from_array (ref cpu) (ref a128)
+    let cb128 = Gpu.from_array (ref cpu) (ref b128)
+
+    let n256 = 256i64
+    let a256 = Array.init (n256 * n256) (\\i -> (((i % 13) - 6) as f32) * 0.125f32)
+    let b256 = Array.init (n256 * n256) (\\i -> (((i % 11) - 5) as f32) * 0.25f32)
+    let ca256 = Gpu.from_array (ref cpu) (ref a256)
+    let cb256 = Gpu.from_array (ref cpu) (ref b256)
 
     let n512 = 512i64
     let a512 = Array.init (n512 * n512) (\\i -> (((i % 13) - 6) as f32) * 0.125f32)
@@ -98,6 +132,17 @@ fn main _unit =
     let aa1k = Gpu.from_array (ref auto_dev) (ref a1k)
     let ab1k = Gpu.from_array (ref auto_dev) (ref b1k)
 
+    let n2k = 2048i64
+    let a2k = Array.init (n2k * n2k) (\\i -> (((i % 13) - 6) as f32) * 0.125f32)
+    let b2k = Array.init (n2k * n2k) (\\i -> (((i % 11) - 5) as f32) * 0.25f32)
+
+    let ia512 = Array.init (n512 * n512) (\\i -> ((i % 13) - 6) as i32)
+    let ib512 = Array.init (n512 * n512) (\\i -> ((i % 11) - 5) as i32)
+    let cia512 = Gpu.from_array (ref cpu) (ref ia512)
+    let cib512 = Gpu.from_array (ref cpu) (ref ib512)
+    let ia1k = Array.init (n1k * n1k) (\\i -> ((i % 13) - 6) as i32)
+    let ib1k = Array.init (n1k * n1k) (\\i -> ((i % 11) - 5) as i32)
+
     let n1m = 1048576i64
     let x1m = Array.init n1m (\\i -> (((i % 97) - 48) as f32) * 0.01f32)
     let y1m = Array.init n1m (\\i -> (((i % 89) - 44) as f32) * 0.01f32)
@@ -107,11 +152,35 @@ fn main _unit =
     let mut sink = 0.0f32
 
     for round in -1i64 ..< ${runs}i64 do
+        let ts0 = now_ns ()
+        let cs64 = Gpu.to_array (Gpu.matmul_relaxed (ref cpu) n64 n64 n64 (ref ca64) (ref cb64))
+        let ts1 = now_ns ()
+        emit_sample 12 round (ts1 - ts0)
+        sink = sink + cs64[0]
+
+        let ts2 = now_ns ()
+        let cs128 = Gpu.to_array (Gpu.matmul_relaxed (ref cpu) n128 n128 n128 (ref ca128) (ref cb128))
+        let ts3 = now_ns ()
+        emit_sample 15 round (ts3 - ts2)
+        sink = sink + cs128[0]
+
+        let ts4 = now_ns ()
+        let cs256 = Gpu.to_array (Gpu.matmul_relaxed (ref cpu) n256 n256 n256 (ref ca256) (ref cb256))
+        let ts5 = now_ns ()
+        emit_sample 18 round (ts5 - ts4)
+        sink = sink + cs256[0]
+
         let t0 = now_ns ()
         let c0 = Gpu.to_array (Gpu.matmul_relaxed (ref cpu) n512 n512 n512 (ref ca512) (ref cb512))
         let t1 = now_ns ()
         emit_sample 0 round (t1 - t0)
         sink = sink + c0[0]
+
+        let ti0 = now_ns ()
+        let ci512 = Gpu.to_array (Gpu.matmul (ref cpu) n512 n512 n512 (ref cia512) (ref cib512))
+        let ti1 = now_ns ()
+        emit_sample 23 round (ti1 - ti0)
+        sink = sink + (ci512[0] as f32)
 
         let t2 = now_ns ()
         let c1 = Result.get (Linalg.matmul_parallel (ref va512) (ref vb512))
@@ -141,10 +210,22 @@ fn main _unit =
 
     if has_vk then
         let vk = Result.get (Gpu.request Gpu.Vulkan)
+        let ga64 = Gpu.from_array (ref vk) (ref a64)
+        let gb64 = Gpu.from_array (ref vk) (ref b64)
+        let ga128 = Gpu.from_array (ref vk) (ref a128)
+        let gb128 = Gpu.from_array (ref vk) (ref b128)
+        let ga256 = Gpu.from_array (ref vk) (ref a256)
+        let gb256 = Gpu.from_array (ref vk) (ref b256)
         let ga512 = Gpu.from_array (ref vk) (ref a512)
         let gb512 = Gpu.from_array (ref vk) (ref b512)
         let ga1k = Gpu.from_array (ref vk) (ref a1k)
         let gb1k = Gpu.from_array (ref vk) (ref b1k)
+        let ga2k = Gpu.from_array (ref vk) (ref a2k)
+        let gb2k = Gpu.from_array (ref vk) (ref b2k)
+        let gia512 = Gpu.from_array (ref vk) (ref ia512)
+        let gib512 = Gpu.from_array (ref vk) (ref ib512)
+        let gia1k = Gpu.from_array (ref vk) (ref ia1k)
+        let gib1k = Gpu.from_array (ref vk) (ref ib1k)
         let gx1m = Gpu.from_array (ref vk) (ref x1m)
         let gy1m = Gpu.from_array (ref vk) (ref y1m)
         // Warm pipelines once before timed rounds, and verify Vulkan actually ran matmul (PR49).
@@ -153,11 +234,57 @@ fn main _unit =
             | Gpu.Vulkan -> true
             | _ -> false
         assert vk_dispatched
+        let _wi = Gpu.matmul (ref vk) n512 n512 n512 (ref gia512) (ref gib512)
         let _w1 = Gpu.map2_relaxed (ref vk) (\\u v -> u * v + 0.25f32) (ref gx1m) (ref gy1m)
         let _w2 = Gpu.reduce_relaxed (ref vk) 0.0f32 (\\u v -> u + v) (ref gx1m)
 
         let mut auto_tag = 0i32
         for round in -1i64 ..< ${runs}i64 do
+            let vs0 = now_ns ()
+            let vc64 = Gpu.matmul_relaxed (ref vk) n64 n64 n64 (ref ga64) (ref gb64)
+            let vs1 = now_ns ()
+            emit_sample 13 round (vs1 - vs0)
+            let vc64_arr = Gpu.to_array vc64
+            sink = sink + vc64_arr[0]
+
+            let vs2 = now_ns ()
+            let ra64 = Gpu.from_array (ref vk) (ref a64)
+            let rb64 = Gpu.from_array (ref vk) (ref b64)
+            let r_arr64 = Gpu.to_array (Gpu.matmul_relaxed (ref vk) n64 n64 n64 (ref ra64) (ref rb64))
+            let vs3 = now_ns ()
+            emit_sample 14 round (vs3 - vs2)
+            sink = sink + r_arr64[0]
+
+            let vs4 = now_ns ()
+            let vc128 = Gpu.matmul_relaxed (ref vk) n128 n128 n128 (ref ga128) (ref gb128)
+            let vs5 = now_ns ()
+            emit_sample 16 round (vs5 - vs4)
+            let vc128_arr = Gpu.to_array vc128
+            sink = sink + vc128_arr[0]
+
+            let vs6 = now_ns ()
+            let ra128 = Gpu.from_array (ref vk) (ref a128)
+            let rb128 = Gpu.from_array (ref vk) (ref b128)
+            let r_arr128 = Gpu.to_array (Gpu.matmul_relaxed (ref vk) n128 n128 n128 (ref ra128) (ref rb128))
+            let vs7 = now_ns ()
+            emit_sample 17 round (vs7 - vs6)
+            sink = sink + r_arr128[0]
+
+            let vs8 = now_ns ()
+            let vc256 = Gpu.matmul_relaxed (ref vk) n256 n256 n256 (ref ga256) (ref gb256)
+            let vs9 = now_ns ()
+            emit_sample 19 round (vs9 - vs8)
+            let vc256_arr = Gpu.to_array vc256
+            sink = sink + vc256_arr[0]
+
+            let vs10 = now_ns ()
+            let ra256 = Gpu.from_array (ref vk) (ref a256)
+            let rb256 = Gpu.from_array (ref vk) (ref b256)
+            let r_arr256 = Gpu.to_array (Gpu.matmul_relaxed (ref vk) n256 n256 n256 (ref ra256) (ref rb256))
+            let vs11 = now_ns ()
+            emit_sample 20 round (vs11 - vs10)
+            sink = sink + r_arr256[0]
+
             let v0 = now_ns ()
             let vc0 = Gpu.matmul_relaxed (ref vk) n512 n512 n512 (ref ga512) (ref gb512)
             let v1 = now_ns ()
@@ -198,6 +325,51 @@ fn main _unit =
                 | _ -> 0
             let ac1_arr = Gpu.to_array ac1
             sink = sink + ac1_arr[0]
+
+            let vl0 = now_ns ()
+            let vc2k = Gpu.matmul_relaxed (ref vk) n2k n2k n2k (ref ga2k) (ref gb2k)
+            let vl1 = now_ns ()
+            emit_sample 21 round (vl1 - vl0)
+            let vc2k_arr = Gpu.to_array vc2k
+            sink = sink + vc2k_arr[0]
+
+            let vl2 = now_ns ()
+            let ra2k = Gpu.from_array (ref vk) (ref a2k)
+            let rb2k = Gpu.from_array (ref vk) (ref b2k)
+            let r_arr2k = Gpu.to_array (Gpu.matmul_relaxed (ref vk) n2k n2k n2k (ref ra2k) (ref rb2k))
+            let vl3 = now_ns ()
+            emit_sample 22 round (vl3 - vl2)
+            sink = sink + r_arr2k[0]
+
+            let vi0 = now_ns ()
+            let vic512 = Gpu.matmul (ref vk) n512 n512 n512 (ref gia512) (ref gib512)
+            let vi1 = now_ns ()
+            emit_sample 24 round (vi1 - vi0)
+            let vic512_arr = Gpu.to_array vic512
+            sink = sink + (vic512_arr[0] as f32)
+
+            let vi2 = now_ns ()
+            let ria512 = Gpu.from_array (ref vk) (ref ia512)
+            let rib512 = Gpu.from_array (ref vk) (ref ib512)
+            let ri_arr512 = Gpu.to_array (Gpu.matmul (ref vk) n512 n512 n512 (ref ria512) (ref rib512))
+            let vi3 = now_ns ()
+            emit_sample 25 round (vi3 - vi2)
+            sink = sink + (ri_arr512[0] as f32)
+
+            let vi4 = now_ns ()
+            let vic1k = Gpu.matmul (ref vk) n1k n1k n1k (ref gia1k) (ref gib1k)
+            let vi5 = now_ns ()
+            emit_sample 26 round (vi5 - vi4)
+            let vic1k_arr = Gpu.to_array vic1k
+            sink = sink + (vic1k_arr[0] as f32)
+
+            let vi6 = now_ns ()
+            let ria1k = Gpu.from_array (ref vk) (ref ia1k)
+            let rib1k = Gpu.from_array (ref vk) (ref ib1k)
+            let ri_arr1k = Gpu.to_array (Gpu.matmul (ref vk) n1k n1k n1k (ref ria1k) (ref rib1k))
+            let vi7 = now_ns ()
+            emit_sample 27 round (vi7 - vi6)
+            sink = sink + (ri_arr1k[0] as f32)
 
             let v10 = now_ns ()
             let vm = Gpu.map2_relaxed (ref vk) (\\u v -> u * v + 0.25f32) (ref gx1m) (ref gy1m)

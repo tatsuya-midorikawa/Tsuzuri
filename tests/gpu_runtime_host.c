@@ -17,9 +17,12 @@
 
 int32_t tsuzuri_gpu_open(int32_t backend, int32_t features);
 int32_t tsuzuri_gpu_run(int32_t backend, int32_t mode, int32_t flags, int32_t lanes, const void *wgsl, int32_t wgsl_length, const void *spirv, int32_t spirv_length, const void *input, int64_t count, void *output);
+int32_t tsuzuri_gpu_run_matmul(int32_t backend, int32_t flags, int32_t lanes, const void *wgsl, int32_t wgsl_length, const void *spirv, int32_t spirv_length, int64_t m, int64_t k, int64_t n, const void *left, const void *right, void *output);
 
 enum { OK = 0, UNAVAILABLE = 1, UNSUPPORTED = 2, LIMIT = 3, FAILED = 4 };
 #define LANES_I32 0x0101
+#define LANES_I32_MATMUL 0x010101
+#define FLAG_MATMUL_WGSL_BLOCK64 4
 
 // The header of every kernel: the fake library recognizes the kernel by the first line and computes what the real
 // kernel does. `map_main` doubles its input, `init_main` writes 3 * index + 1.
@@ -205,6 +208,70 @@ static void sequence(int argc, char **argv) {
     printf("sequence: ok\n");
 }
 
+// Minimal valid matmul WGSL for fake/host grid and shared-memory checks.
+static const char matmul_wgsl_src[] =
+    "struct Params { m: u32, k: u32, n: u32, base_gx: u32, base_gy: u32, p0: u32, p1: u32, p2: u32 }\n"
+    "@group(0) @binding(0) var<storage, read> left_values: array<i32>;\n"
+    "@group(0) @binding(1) var<storage, read> right_values: array<i32>;\n"
+    "@group(0) @binding(2) var<storage, read_write> output_values: array<i32>;\n"
+    "@group(0) @binding(3) var<uniform> params: Params;\n"
+    "@compute @workgroup_size(16, 16, 1)\n"
+    "fn matmul_main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {\n"
+    "  let _ = left_values[0] + right_values[0];\n"
+    "  if (wid.x == 0u && wid.y == 0u && lid.x == 0u && lid.y == 0u) { output_values[0] = i32(params.n); }\n"
+    "}\n";
+
+static int32_t run_matmul(int32_t flags, int64_t m, int64_t k, int64_t n, const int32_t *left, const int32_t *right, int32_t *output) {
+    return tsuzuri_gpu_run_matmul(1, flags, LANES_I32_MATMUL, matmul_wgsl_src, (int32_t)strlen(matmul_wgsl_src), NULL, 0, m, k, n, left, right, output);
+}
+
+// Verifies matmul grid limits under legacy 16x16 (flags=0) and 64x64 (flags=4) block flags.
+static void matmul_limits(void) {
+    assert(tsuzuri_gpu_open(1, 0) == OK);
+    int32_t a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {7, 8, 9, 10, 11, 12}, out[4] = {0};
+    assert(run_matmul(0, 2, 3, 2, a, b, out) == OK);
+    assert(out[0] == 58 && out[1] == 64 && out[2] == 139 && out[3] == 154);
+    memset(out, 0, sizeof out);
+    assert(run_matmul(FLAG_MATMUL_WGSL_BLOCK64, 2, 3, 2, a, b, out) == OK);
+    assert(out[0] == 58 && out[1] == 64 && out[2] == 139 && out[3] == 154);
+    // Limit boundary with default maxComputeWorkgroupsPerDimension = 65535:
+    // Legacy B=16: 65535*16 = 1,048,560 succeeds; 1,048,561 returns LIMIT.
+    // Block64 B=64: 65535*64 = 4,194,240 succeeds; 4,194,241 returns LIMIT.
+    int32_t one = 3;
+    int32_t *big_r = calloc(4194240u, sizeof *big_r);
+    int32_t *big_o = calloc(4194240u, sizeof *big_o);
+    assert(big_r && big_o);
+    big_r[0] = 5; big_r[1048559] = 7; big_r[4194239] = 9;
+    assert(run_matmul(0, 1, 1, 1048560, &one, big_r, big_o) == OK);
+    assert(big_o[0] == 15 && big_o[1048559] == 21);
+    assert(run_matmul(0, 1, 1, 1048561, &one, big_r, big_o) == LIMIT);
+    assert(run_matmul(FLAG_MATMUL_WGSL_BLOCK64, 1, 1, 4194240, &one, big_r, big_o) == OK);
+    assert(big_o[0] == 15 && big_o[4194239] == 27);
+    assert(run_matmul(FLAG_MATMUL_WGSL_BLOCK64, 1, 1, 4194241, &one, big_r, big_o) == LIMIT);
+    free(big_o);
+    free(big_r);
+    printf("matmul: ok\n");
+}
+
+// Under FAKE_WGPU=max-shared=4096: open still succeeds, block64 matmul (needs 8448 B) is UNSUPPORTED, legacy 16x16 (2048 B) runs.
+static void matmul_shared(void) {
+    assert(tsuzuri_gpu_open(1, 0) == OK);
+    int32_t a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8}, out[4] = {0};
+    assert(run_matmul(FLAG_MATMUL_WGSL_BLOCK64, 2, 2, 2, a, b, out) == UNSUPPORTED);
+    assert(run_matmul(0, 2, 2, 2, a, b, out) == OK);
+    assert(out[0] == 19 && out[3] == 50);
+    printf("matmul-shared: ok\n");
+}
+
+// Under FAKE_WGPU=max-shared=0: open still succeeds, and both block64 and legacy 16x16 matmul return UNSUPPORTED.
+static void matmul_shared_zero(void) {
+    assert(tsuzuri_gpu_open(1, 0) == OK);
+    int32_t a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8}, out[4] = {0};
+    assert(run_matmul(FLAG_MATMUL_WGSL_BLOCK64, 2, 2, 2, a, b, out) == UNSUPPORTED);
+    assert(run_matmul(0, 2, 2, 2, a, b, out) == UNSUPPORTED);
+    printf("matmul-shared-zero: ok\n");
+}
+
 // The status of the open alone: the loader tests run it with a library in the working directory, with candidates of their own.
 static int open_only(void) {
     int32_t status = tsuzuri_gpu_open(1, 0);
@@ -220,6 +287,9 @@ int main(int argc, char **argv) {
     else if (strcmp(scenario, "limits") == 0) limits();
     else if (strcmp(scenario, "maximum") == 0) maximum();
     else if (strcmp(scenario, "half") == 0) half();
+    else if (strcmp(scenario, "matmul") == 0) matmul_limits();
+    else if (strcmp(scenario, "matmul-shared") == 0) matmul_shared();
+    else if (strcmp(scenario, "matmul-shared-zero") == 0) matmul_shared_zero();
     else if (strcmp(scenario, "run") == 0) sequence(argc - 2, argv + 2);
 #if !defined(_WIN32)
     else if (strcmp(scenario, "stall") == 0) stall();

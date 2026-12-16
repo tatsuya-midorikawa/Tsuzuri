@@ -774,6 +774,8 @@ struct tz_vk_functions {
 #define TZ_VK_PROGRAMS 256
 #define TZ_VK_GROUP_SIZE 256
 #define TZ_VK_MAX_LANES 2147483647LL
+#define TZ_VK_FLAG_MATMUL_SPIRV_BLOCK64 2
+#define TZ_VK_MATMUL_SHARED_BLOCK64 8448U
 
 struct tz_vk_caps {
     char name[256];
@@ -786,6 +788,7 @@ struct tz_vk_caps {
     uint32_t max_workgroup_size_y;
     uint32_t max_group_count_x;
     uint32_t max_group_count_y;
+    uint32_t max_shared_memory;
     uint32_t max_storage_range;
     uint64_t max_allocation;
     int int64;
@@ -1166,6 +1169,7 @@ static int32_t tz_vk_describe_candidate(VkPhysicalDevice device, struct tz_vk_ca
     caps->max_workgroup_size_y = properties.properties.limits.maxComputeWorkGroupSize[1];
     caps->max_group_count_x = properties.properties.limits.maxComputeWorkGroupCount[0];
     caps->max_group_count_y = properties.properties.limits.maxComputeWorkGroupCount[1];
+    caps->max_shared_memory = properties.properties.limits.maxComputeSharedMemorySize;
     caps->max_storage_range = properties.properties.limits.maxStorageBufferRange;
     caps->max_allocation = api >= VK_MAKE_API_VERSION(0, 1, 1, 0) && maintenance.maxMemoryAllocationSize != 0
         ? maintenance.maxMemoryAllocationSize
@@ -1335,13 +1339,13 @@ static void tz_vk_format_caps(const struct tz_vk_caps *caps, char *text, size_t 
         "device=\"%s\" type=%s api=%u.%u.%u int64=%d strict_f32=%d strict_probe=%s float_controls=%d "
         "signed_zero_inf_nan_preserve32=%d denorm_preserve32=%d rounding_rte32=%d denorm_independence=%s "
         "rounding_independence=%s workgroup_invocations=%u group_count_x=%u max_storage_range=%u max_allocation=%llu "
-        "transfer=%s",
+        "max_shared_memory=%u transfer=%s",
         caps->name, tz_vk_type_name(caps->device_type), VK_API_VERSION_MAJOR(caps->api_version),
         VK_API_VERSION_MINOR(caps->api_version), VK_API_VERSION_PATCH(caps->api_version), caps->int64, caps->strict_f32,
         tz_vk_probe_name(caps->strict_probe), caps->float_controls, caps->zero_inf_nan_preserve32, caps->denorm_preserve32,
         caps->rounding_rte32, tz_vk_independence(caps->denorm_independence), tz_vk_independence(caps->rounding_independence),
         caps->max_workgroup_invocations, caps->max_group_count_x, caps->max_storage_range,
-        (unsigned long long)caps->max_allocation, caps->direct_transfer ? "direct" : "staged");
+        (unsigned long long)caps->max_allocation, caps->max_shared_memory, caps->direct_transfer ? "direct" : "staged");
 }
 
 /* ---- teardown (also the cleanup of a failed initialization) ---- */
@@ -2688,6 +2692,13 @@ static int tz_vk_auto_fits_op(const struct tz_vk_caps *caps, int32_t features, i
         if (explain) tz_vk_debug("Gpu.Auto does not use %s: its workgroups are smaller than the kernel requires", caps->name);
         return 0;
     }
+    if (op_mode == 4 && caps->max_shared_memory < TZ_VK_MATMUL_SHARED_BLOCK64) {
+        if (explain) {
+            tz_vk_debug("Gpu.Auto does not use %s: maxComputeSharedMemorySize (%u) is below the %u bytes required by matmul",
+                caps->name, (unsigned)caps->max_shared_memory, (unsigned)TZ_VK_MATMUL_SHARED_BLOCK64);
+        }
+        return 0;
+    }
     if ((features & TZ_VK_FEATURE_INT64) != 0 && !caps->int64) {
         if (explain) tz_vk_debug("Gpu.Auto does not use %s: the kernel needs 64-bit integers (shaderInt64)", caps->name);
         return 0;
@@ -3276,7 +3287,7 @@ static inline int32_t tz_vulkan_run_reduce(int32_t flags, int32_t lanes, const v
     return status;
 }
 
-static int32_t tz_vk_execute_matmul(struct tz_vk_plan *plan, int lane_size, int64_t m, int64_t k, int64_t n,
+static int32_t tz_vk_execute_matmul(struct tz_vk_plan *plan, int lane_size, uint32_t block, int64_t m, int64_t k, int64_t n,
     const void *left, const void *right, void *output) {
     struct tz_vk_state *state = &tz_vk;
     const struct tz_vk_caps *caps = &plan->caps;
@@ -3383,8 +3394,8 @@ static int32_t tz_vk_execute_matmul(struct tz_vk_plan *plan, int lane_size, int6
         }
         state->fn.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, plan->pipeline);
         state->fn.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, state->pipeline_layout_matmul, 0, 1, &state->set3, 0, NULL);
-        uint64_t groups_x = ((uint64_t)n + 15U) / 16U;
-        uint64_t groups_y = ((uint64_t)m + 15U) / 16U;
+        uint64_t groups_x = ((uint64_t)n + (uint64_t)block - 1U) / (uint64_t)block;
+        uint64_t groups_y = ((uint64_t)m + (uint64_t)block - 1U) / (uint64_t)block;
         uint64_t max_gx = caps->max_group_count_x != 0 ? caps->max_group_count_x : 65535U;
         uint64_t max_gy = caps->max_group_count_y != 0 ? caps->max_group_count_y : 65535U;
         for (uint64_t gy0 = 0; gy0 < groups_y; gy0 += max_gy) {
@@ -3462,7 +3473,7 @@ static int tz_vk_mul_fits(int64_t a, int64_t b, int64_t *product) {
 
 static inline int32_t tz_vulkan_run_matmul(int32_t flags, int32_t lanes, const void *spirv, int32_t spirv_length,
     int64_t m, int64_t k, int64_t n, const void *left, const void *right, void *output) {
-    (void)flags;
+    uint32_t block = (flags & TZ_VK_FLAG_MATMUL_SPIRV_BLOCK64) != 0 ? 64U : 16U;
     if (spirv == NULL || spirv_length < 20 || (spirv_length & 3) != 0) {
         return tz_vk_report(TZ_VK_UNSUPPORTED, "the kernel has no SPIR-V module for Vulkan");
     }
@@ -3470,6 +3481,7 @@ static inline int32_t tz_vulkan_run_matmul(int32_t flags, int32_t lanes, const v
     if (lane_size == 0) {
         return tz_vk_report(TZ_VK_UNSUPPORTED, "the lane type of the kernel is not available on Vulkan");
     }
+    uint32_t required_shared = block == 64U ? TZ_VK_MATMUL_SHARED_BLOCK64 : (uint32_t)(512U * (uint32_t)lane_size);
     int64_t mk = 0, kn = 0, mn = 0;
     if (!tz_vk_mul_fits(m, k, &mk) || !tz_vk_mul_fits(k, n, &kn) || !tz_vk_mul_fits(m, n, &mn)
         || m > TZ_VK_MAX_LANES || k > TZ_VK_MAX_LANES || n > TZ_VK_MAX_LANES) {
@@ -3491,6 +3503,10 @@ static inline int32_t tz_vulkan_run_matmul(int32_t flags, int32_t lanes, const v
     if (status == TZ_VK_OK) {
         if (tz_vk.caps.max_workgroup_size_y < 16) {
             status = tz_vk_report(TZ_VK_UNSUPPORTED, "the device maxComputeWorkGroupSize[1] is below 16");
+        } else if (tz_vk.caps.max_shared_memory < required_shared) {
+            status = tz_vk_report(TZ_VK_UNSUPPORTED,
+                "the device maxComputeSharedMemorySize (%u) is below the %u bytes required by matmul",
+                (unsigned)tz_vk.caps.max_shared_memory, (unsigned)required_shared);
         } else {
             status = tz_vk_check_module(words, (uint32_t)spirv_length / 4);
         }
@@ -3533,7 +3549,7 @@ static inline int32_t tz_vulkan_run_matmul(int32_t flags, int32_t lanes, const v
         return tz_vk_report(TZ_VK_FAILED, "a buffer is missing");
     }
     TZ_VK_EXEC_LOCK();
-    status = tz_vk_execute_matmul(&plan, lane_size, m, k, n, left, right, output);
+    status = tz_vk_execute_matmul(&plan, lane_size, block, m, k, n, left, right, output);
     TZ_VK_EXEC_UNLOCK();
     return status;
 }

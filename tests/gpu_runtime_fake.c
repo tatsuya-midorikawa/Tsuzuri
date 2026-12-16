@@ -33,17 +33,17 @@ struct Fake {
     unsigned char *data;
     int mapped;
     // shader module
-    int has_map, has_init, doubles, copies16, two_bindings;
+    int has_map, has_init, has_matmul, doubles, copies16, two_bindings;
     // pipeline (its module and mode) and layout (the bindings it has: bit n is binding n)
     Fake *module;
     int mode;
     unsigned bindings;
     // bind group: the buffer of each binding
-    Fake *bound[3];
+    Fake *bound[4];
     // encoder (and a command buffer made from it): the pass that records, what it recorded, and the copy
     Fake *owner;
     Fake *pipeline, *group, *copy_from, *copy_to;
-    uint64_t groups, copy_size;
+    uint64_t groups, groups_y, copy_size;
 };
 
 static int live[K_KINDS];
@@ -220,6 +220,8 @@ static void limits_of(int device, WGPULimits *limits) {
     memset(limits, 0, sizeof *limits);
     limits->maxComputeInvocationsPerWorkgroup = 256;
     limits->maxComputeWorkgroupSizeX = 256;
+    limits->maxComputeWorkgroupSizeY = (uint32_t)number("max-wg-y", 256);
+    limits->maxComputeWorkgroupStorageSize = (uint32_t)number("max-shared", 16384);
     if (device) {
         limits->maxStorageBufferBindingSize = (uint64_t)number("max-buffer", 134217728);
         limits->maxBufferSize = (uint64_t)number("max-buffer", 268435456);
@@ -278,6 +280,7 @@ FAKE_EXPORT WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice device, con
     text[wgsl->code.length] = '\0';
     module->has_map = strstr(text, "fn map_main(") != NULL;
     module->has_init = strstr(text, "fn init_main(") != NULL;
+    module->has_matmul = strstr(text, "fn matmul_main(") != NULL;
     module->doubles = strstr(text, "// fake: double") != NULL;
     module->copies16 = strstr(text, "// fake: copy16") != NULL;
     module->two_bindings = strstr(text, "// fake: two bindings") != NULL;
@@ -294,13 +297,14 @@ FAKE_EXPORT WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice devic
     (void)device;
     Fake *pipeline = make(K_PIPELINE);
     Fake *module = (Fake *)description->compute.module;
-    pipeline->mode = strcmp(description->compute.entryPoint.data, "init_main") == 0;
+    pipeline->mode = strcmp(description->compute.entryPoint.data, "init_main") == 0 ? 1
+        : strcmp(description->compute.entryPoint.data, "matmul_main") == 0 ? 4 : 0;
     pipeline->module = module;
     module->refs++;
     if (module->invalid) {
         pipeline->invalid = 1;
         error("fake: the pipeline uses an invalid shader module");
-    } else if (pipeline->mode ? !module->has_init : !module->has_map) {
+    } else if (pipeline->mode == 4 ? !module->has_matmul : (pipeline->mode ? !module->has_init : !module->has_map)) {
         pipeline->invalid = 1;
         error("fake: the shader has no such entry point");
     } else if (flag("fail-pipeline")) {
@@ -316,7 +320,7 @@ FAKE_EXPORT WGPUBindGroupLayout wgpuComputePipelineGetBindGroupLayout(WGPUComput
     Fake *pipeline = (Fake *)handle;
     Fake *layout = make(K_LAYOUT);
     layout->invalid = pipeline->invalid;
-    layout->bindings = pipeline->mode || pipeline->module->two_bindings ? 6u : 7u;
+    layout->bindings = pipeline->mode == 4 ? 15u : (pipeline->mode || pipeline->module->two_bindings ? 6u : 7u);
     return (WGPUBindGroupLayout)layout;
 }
 FAKE_EXPORT void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout layout) { release(layout); }
@@ -344,7 +348,7 @@ FAKE_EXPORT WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice device, const WGP
     for (size_t index = 0; index < description->entryCount; index++) {
         const WGPUBindGroupEntry *entry = &description->entries[index];
         Fake *buffer = (Fake *)entry->buffer;
-        if (entry->binding > 2 || !(layout->bindings & (1u << entry->binding))) group->invalid = 1;
+        if (entry->binding > 3 || !(layout->bindings & (1u << entry->binding))) group->invalid = 1;
         else group->bound[entry->binding] = buffer;
         if (buffer->invalid || entry->size > (uint64_t)number("max-buffer", 134217728)) group->invalid = 1;
     }
@@ -369,8 +373,9 @@ FAKE_EXPORT void wgpuComputePassEncoderSetBindGroup(WGPUComputePassEncoder pass,
     ((Fake *)pass)->owner->group = (Fake *)group;
 }
 FAKE_EXPORT void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder pass, uint32_t x, uint32_t y, uint32_t z) {
-    (void)y; (void)z;
+    (void)z;
     ((Fake *)pass)->owner->groups = x;
+    ((Fake *)pass)->owner->groups_y = y;
 }
 FAKE_EXPORT void wgpuComputePassEncoderEnd(WGPUComputePassEncoder pass) { (void)pass; }
 FAKE_EXPORT void wgpuComputePassEncoderRelease(WGPUComputePassEncoder pass) { release(pass); }
@@ -390,6 +395,7 @@ FAKE_EXPORT WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder handle
     commands->pipeline = encoder->pipeline;
     commands->group = encoder->group;
     commands->groups = encoder->groups;
+    commands->groups_y = encoder->groups_y;
     commands->copy_from = encoder->copy_from;
     commands->copy_to = encoder->copy_to;
     commands->copy_size = encoder->copy_size;
@@ -412,7 +418,27 @@ FAKE_EXPORT void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer handle, uint64
 
 static void execute(Fake *commands) {
     Fake *pipeline = commands->pipeline, *group = commands->group;
-    if (commands->groups > (uint64_t)number("max-groups", 65535)) panic("dispatch group size dimension must be less or equal to the device limit");
+    uint64_t limit = (uint64_t)number("max-groups", 65535);
+    if (commands->groups > limit || commands->groups_y > limit) panic("dispatch group size dimension must be less or equal to the device limit");
+    if (pipeline->mode == 4) {
+        uint32_t params[3];
+        memcpy(params, group->bound[3]->data, sizeof params);
+        uint32_t m = params[0], k = params[1], n = params[2];
+        const int32_t *left = (const int32_t *)group->bound[0]->data;
+        const int32_t *right = (const int32_t *)group->bound[1]->data;
+        int32_t *out = (int32_t *)group->bound[2]->data;
+        for (uint32_t i = 0; i < m; i++) {
+            for (uint32_t j = 0; j < n; j++) {
+                uint32_t acc = 0;
+                for (uint32_t p = 0; p < k; p++) {
+                    acc += (uint32_t)left[i * k + p] * (uint32_t)right[p * n + j];
+                }
+                out[i * n + j] = (int32_t)acc;
+            }
+        }
+        if (commands->copy_from) memcpy(commands->copy_to->data, commands->copy_from->data, commands->copy_size);
+        return;
+    }
     uint32_t count;
     memcpy(&count, group->bound[2]->data, sizeof count);
     if (pipeline->module->copies16) {

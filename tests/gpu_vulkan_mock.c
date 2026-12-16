@@ -37,7 +37,7 @@ struct command {
     enum command_kind kind;
     struct object *a, *b;
     uint64_t size;
-    uint32_t words[2];
+    uint32_t words[5];
 };
 
 struct object {
@@ -57,9 +57,9 @@ struct object {
     int entry_count;
     struct object *module;
     int entry;
-    struct object *bound_buffers[2];
-    uint64_t bound_ranges[2];
-    int written[2];
+    struct object *bound_buffers[3];
+    uint64_t bound_ranges[3];
+    int written[3];
     int state; /* command buffer: 0 initial, 1 recording, 2 executable; fence: 1 signaled */
     int has_pipeline_layout;
     struct command *commands;
@@ -74,7 +74,7 @@ struct object {
 struct device_config {
     int device_type, int64, szinp, denorm, rte, denorm_independence, rounding_independence, float_controls_extension;
     int queue, portability, unified;
-    uint32_t api, max_range, invocations, group_size;
+    uint32_t api, max_range, invocations, group_size, group_size_y, max_shared;
     char name[64];
 };
 
@@ -82,7 +82,7 @@ struct configuration {
     int devices;
     struct device_config dev[MOCK_MAX_DEVICES];
     int no_version, portability_any;
-    uint32_t instance_api, max_groups;
+    uint32_t instance_api, max_groups, max_groups_y;
     uint64_t max_allocation;
     int fail, fail_code;
     int probe_fault; /* the lane of the conformance probe whose result is corrupted, plus one; 0 for none */
@@ -98,6 +98,7 @@ static int live_objects[O_TYPE_COUNT];
 static int misuse_count, injected_faults, fallible_calls, total_submits, probe_dispatches, created_devices, lost_waits;
 static unsigned opened_mask;
 static char report[4096];
+static char dispatch_log[4096];
 static int instance_flags_seen;
 
 /* The wait of a blocked fence: separate from mock_lock, which the waiting thread must not hold. */
@@ -162,6 +163,8 @@ static int set_device_key(struct device_config *device, int *api_set, const char
     else if (strcmp(key, "max_range") == 0) device->max_range = (uint32_t)strtoul(value, NULL, 10);
     else if (strcmp(key, "invocations") == 0) device->invocations = (uint32_t)strtoul(value, NULL, 10);
     else if (strcmp(key, "group_size") == 0) device->group_size = (uint32_t)strtoul(value, NULL, 10);
+    else if (strcmp(key, "group_size_y") == 0) device->group_size_y = (uint32_t)strtoul(value, NULL, 10);
+    else if (strcmp(key, "max_shared") == 0) device->max_shared = (uint32_t)strtoul(value, NULL, 10);
     else return 0;
     return 1;
 }
@@ -169,7 +172,8 @@ static int set_device_key(struct device_config *device, int *api_set, const char
 /* Keys: devices=<count>; the keys of a device (they apply to every device, or to device N with the prefix `d<N>.`):
    type=integrated|discrete|cpu|virtual|other, name=<text>, api=1.x, int64, szinp, denorm, rte,
    denorm_independence=none|32|all, rounding_independence, strict=1 (all float controls with independence all), fc_ext,
-   queue, portability, unified, max_range, invocations, group_size; instance=1.x, max_groups, max_allocation, no_version,
+   queue, portability, unified, max_range, invocations, group_size, group_size_y, max_shared; instance=1.x, max_groups,
+   max_groups_y, max_allocation, no_version,
    missing=<fn>, fail=N (the Nth fallible call fails), code=<VkResult> (default -1), probe=<lane> (corrupts a lane of the
    conformance probe), lose=wait (the first wait for a fence reports VK_ERROR_DEVICE_LOST), block_wait=1 (a wait for a
    fence blocks until tz_vk_mock_release_wait). Returns 0 for an unknown key. */
@@ -180,6 +184,8 @@ int tz_vk_mock_configure(const char *text) {
     instance_flags_seen = 0;
     config.instance_api = VK_MAKE_API_VERSION(0, 1, 3, 0);
     config.max_groups = 65535;
+    config.max_groups_y = 65535;
+    int max_groups_y_set = 0;
     config.max_allocation = (uint64_t)1 << 32;
     config.fail_code = VK_ERROR_OUT_OF_HOST_MEMORY;
     int api_set[MOCK_MAX_DEVICES];
@@ -194,6 +200,8 @@ int tz_vk_mock_configure(const char *text) {
         device->max_range = 0xFFFFFFFFU;
         device->invocations = 1024;
         device->group_size = 1024;
+        device->group_size_y = 1024;
+        device->max_shared = 16384;
         device->denorm_independence = device->rounding_independence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
         snprintf(device->name, sizeof device->name, "Mock Vulkan device");
     }
@@ -201,6 +209,7 @@ int tz_vk_mock_configure(const char *text) {
     misuse_count = injected_faults = fallible_calls = total_submits = probe_dispatches = created_devices = lost_waits = 0;
     opened_mask = 0;
     report[0] = '\0';
+    dispatch_log[0] = '\0';
     pthread_mutex_lock(&wait_lock);
     waits_entered = wait_released = 0;
     pthread_mutex_unlock(&wait_lock);
@@ -233,7 +242,14 @@ int tz_vk_mock_configure(const char *text) {
         if (handled) continue;
         if (strcmp(key, "devices") == 0) config.devices = atoi(value);
         else if (strcmp(key, "instance") == 0) config.instance_api = parse_version(value);
-        else if (strcmp(key, "max_groups") == 0) config.max_groups = (uint32_t)strtoul(value, NULL, 10);
+        else if (strcmp(key, "max_groups") == 0) {
+            config.max_groups = (uint32_t)strtoul(value, NULL, 10);
+            if (!max_groups_y_set) config.max_groups_y = config.max_groups;
+        }
+        else if (strcmp(key, "max_groups_y") == 0) {
+            config.max_groups_y = (uint32_t)strtoul(value, NULL, 10);
+            max_groups_y_set = 1;
+        }
         else if (strcmp(key, "max_allocation") == 0) config.max_allocation = strtoull(value, NULL, 10);
         else if (strcmp(key, "no_version") == 0) config.no_version = atoi(value);
         else if (strcmp(key, "missing") == 0) snprintf(config.missing, sizeof config.missing, "%s", value);
@@ -263,6 +279,7 @@ int tz_vk_mock_probe_dispatches(void) { return probe_dispatches; }
 int tz_vk_mock_created(void) { return created_devices; }
 int tz_vk_mock_opened(void) { return (int)opened_mask; }
 int tz_vk_mock_live_pipelines(void) { return live_objects[O_PIPELINE]; }
+const char *tz_vk_mock_dispatches(void) { return dispatch_log; }
 /* The waits for a fence that blocked, and the release of them (the later waits do not block). */
 int tz_vk_mock_waits_entered(void) {
     pthread_mutex_lock(&wait_lock);
@@ -512,9 +529,12 @@ void TZ_VKAPI vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice, Vk
     p->deviceType = device->device_type;
     snprintf(p->deviceName, sizeof p->deviceName, "%s", device->name);
     p->limits.maxStorageBufferRange = device->max_range;
+    p->limits.maxComputeSharedMemorySize = device->max_shared;
     p->limits.maxComputeWorkGroupCount[0] = config.max_groups;
+    p->limits.maxComputeWorkGroupCount[1] = config.max_groups_y;
     p->limits.maxComputeWorkGroupInvocations = device->invocations;
     p->limits.maxComputeWorkGroupSize[0] = device->group_size;
+    p->limits.maxComputeWorkGroupSize[1] = device->group_size_y;
     p->limits.maxPushConstantsSize = 128;
     int controls_allowed = device->api >= VK_MAKE_API_VERSION(0, 1, 2, 0) || device->float_controls_extension;
     for (VkStructureType *chain = (VkStructureType *)pProperties->pNext; chain != NULL;) {
@@ -812,8 +832,9 @@ VkResult TZ_VKAPI vkCreatePipelineLayout(VkDevice device, const VkPipelineLayout
     (void)pAllocator;
     ENTER("vkCreatePipelineLayout");
     struct object *owner = check(device, O_DEVICE, "vkCreatePipelineLayout");
-    if (pCreateInfo->pushConstantRangeCount != 1 || pCreateInfo->pPushConstantRanges[0].size != 8) {
-        misuse("vkCreatePipelineLayout: the push constants must be one range of 8 bytes");
+    uint32_t push_size = pCreateInfo->pushConstantRangeCount == 1 ? pCreateInfo->pPushConstantRanges[0].size : 0;
+    if (push_size != 8 && push_size != 12 && push_size != 16 && push_size != 20) {
+        misuse("vkCreatePipelineLayout: unexpected push constant range");
     }
     *pPipelineLayout = (VkPipelineLayout)create(O_PIPELINE_LAYOUT, owner);
     LEAVE();
@@ -872,7 +893,7 @@ void TZ_VKAPI vkUpdateDescriptorSets(VkDevice device, uint32_t descriptorWriteCo
         const VkWriteDescriptorSet *write = &pDescriptorWrites[index];
         struct object *set = check(write->dstSet, O_SET, "vkUpdateDescriptorSets");
         struct object *buffer = check(write->pBufferInfo[0].buffer, O_BUFFER, "vkUpdateDescriptorSets");
-        if (set == NULL || buffer == NULL || write->dstBinding > 1) {
+        if (set == NULL || buffer == NULL || write->dstBinding > 2) {
             misuse("vkUpdateDescriptorSets: invalid write");
             continue;
         }
@@ -936,7 +957,9 @@ VkResult TZ_VKAPI vkCreateComputePipelines(VkDevice device, VkPipelineCache pipe
         }
         struct object *pipeline = create(O_PIPELINE, owner);
         pipeline->module = module;
-        pipeline->entry = strcmp(info->stage.pName, "init_main") == 0 ? 1 : strcmp(info->stage.pName, "probe_main") == 0 ? 2 : 0;
+        pipeline->entry = strcmp(info->stage.pName, "init_main") == 0 ? 1
+            : strcmp(info->stage.pName, "probe_main") == 0 ? 2
+            : strcmp(info->stage.pName, "matmul_main") == 0 ? 5 : 0;
         pPipelines[index] = (VkPipeline)pipeline;
     }
     LEAVE();
@@ -1034,16 +1057,27 @@ void TZ_VKAPI vkCmdPushConstants(VkCommandBuffer commandBuffer, VkPipelineLayout
     pthread_mutex_lock(&mock_lock);
     struct command *command = record(commandBuffer, C_PUSH, "vkCmdPushConstants");
     check(layout, O_PIPELINE_LAYOUT, "vkCmdPushConstants");
-    if (stageFlags != VK_SHADER_STAGE_COMPUTE_BIT || offset != 0 || size != 8) misuse("vkCmdPushConstants: unexpected range");
-    if (command != NULL) memcpy(command->words, pValues, 8);
+    if (stageFlags != VK_SHADER_STAGE_COMPUTE_BIT || offset != 0 || (size != 8 && size != 12 && size != 16 && size != 20)) {
+        misuse("vkCmdPushConstants: unexpected range");
+    }
+    if (command != NULL && size <= sizeof command->words) {
+        command->size = size;
+        memcpy(command->words, pValues, size);
+    }
     pthread_mutex_unlock(&mock_lock);
 }
 
 void TZ_VKAPI vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) {
     pthread_mutex_lock(&mock_lock);
     struct command *command = record(commandBuffer, C_DISPATCH, "vkCmdDispatch");
-    if (groupCountY != 1 || groupCountZ != 1 || groupCountX == 0 || groupCountX > config.max_groups) misuse("vkCmdDispatch: group count outside the limits");
-    if (command != NULL) command->words[0] = groupCountX;
+    if (groupCountZ != 1 || groupCountX == 0 || groupCountX > config.max_groups
+        || groupCountY == 0 || groupCountY > config.max_groups_y) {
+        misuse("vkCmdDispatch: group count outside the limits");
+    }
+    if (command != NULL) {
+        command->words[0] = groupCountX;
+        command->words[1] = groupCountY;
+    }
     pthread_mutex_unlock(&mock_lock);
 }
 
@@ -1130,7 +1164,8 @@ static uint32_t probe_operation(uint32_t lane, uint32_t a_bits, uint32_t b_bits)
 
 static void execute(struct object *buffer) {
     struct object *pipeline = NULL, *set = NULL, *last_output = NULL;
-    uint32_t push[2] = {0, 0};
+    uint32_t push[5] = {0, 0, 0, 0, 0};
+    uint64_t push_size = 0;
     uint64_t last_length = 0, last_lane = 0;
     int have_push = 0;
     for (int index = 0; index < buffer->command_count; index++) {
@@ -1145,11 +1180,33 @@ static void execute(struct object *buffer) {
             break;
         case C_BIND_PIPELINE: pipeline = command->a; break;
         case C_BIND_SET: set = command->a; break;
-        case C_PUSH: memcpy(push, command->words, 8); have_push = 1; break;
+        case C_PUSH:
+            push_size = command->size;
+            memcpy(push, command->words, (size_t)push_size);
+            have_push = 1;
+            break;
         case C_BARRIER: break;
         case C_DISPATCH: {
             if (pipeline == NULL || set == NULL || !have_push) {
                 misuse("vkQueueSubmit: a dispatch without pipeline, descriptor set, or push constants");
+                break;
+            }
+            if (pipeline->entry == 5) {
+                struct object *left = set->bound_buffers[0], *right = set->bound_buffers[1], *output = set->bound_buffers[2];
+                if (push_size != 20 || left == NULL || right == NULL || output == NULL
+                    || left->memory == NULL || right->memory == NULL || output->memory == NULL) {
+                    misuse("vkQueueSubmit: matmul dispatch missing buffers or 20-byte push constants");
+                    break;
+                }
+                size_t used = strlen(dispatch_log);
+                if (used + 64 < sizeof dispatch_log) {
+                    snprintf(dispatch_log + used, sizeof dispatch_log - used, "%s%u,%u,%u,%u",
+                        used == 0 ? "" : ";", command->words[0], command->words[1], push[3], push[4]);
+                }
+                break;
+            }
+            if (command->words[1] != 1) {
+                misuse("vkQueueSubmit: 1D dispatch with groupCountY != 1");
                 break;
             }
             struct object *input = set->bound_buffers[0], *output = set->bound_buffers[1];

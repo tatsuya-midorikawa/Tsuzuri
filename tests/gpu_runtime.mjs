@@ -4,7 +4,7 @@ import { tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { createGpuImports } from "../src/runtime/webgpu.mjs";
+import { createGpuImports, createWebGpu } from "../src/runtime/webgpu.mjs";
 import { fakeProvider } from "./gpu_runtime_provider.mjs";
 
 // F09 Phase 2: `Gpu.request Gpu.WebGpu` in the language runtime. The loader paths (no library, a wrong version, a
@@ -281,6 +281,10 @@ nativeSources.deep = `${shapes}\ndeep63()\n`;
 // which the runtime refuses with status 3 before it makes a buffer.
 nativeSources.edge = "let device = Result.get (Gpu.request Gpu.WebGpu)\nlet values = Gpu.to_array (Gpu.init (ref device) 16776960 (\\index -> index * 2))\nvalues[16776959]\n";
 nativeSources.over = "let device = Result.get (Gpu.request Gpu.WebGpu)\nlet values = Gpu.to_array (Gpu.init (ref device) 16776961 (\\index -> index * 2))\nvalues[16776960]\n";
+// PR51 Phase 2 (D9): with 64x64 matmul tiles, default maxComputeWorkgroupsPerDimension = 65,535 admits
+// n = 65,535 * 64 = 4,194,240 (16.77 MiB <= 128 MiB binding limit), while 4,194,241 traps on the device limit.
+nativeSources.matmulEdge = "let device = Result.get (Gpu.request Gpu.WebGpu)\nlet a = Gpu.from_array (ref device) (ref [3])\nlet b = Gpu.from_array (ref device) (ref (Array.init 4194240 (\\index -> (index % 7) as i32)))\nlet out = Gpu.to_array (Gpu.matmul (ref device) 1 1 4194240 (ref a) (ref b))\nout[0] + out[4194239]\n";
+nativeSources.matmulOver = "let device = Result.get (Gpu.request Gpu.WebGpu)\nlet a = Gpu.from_array (ref device) (ref [3])\nlet b = Gpu.from_array (ref device) (ref (Array.init 4194241 (\\index -> (index % 7) as i32)))\nlet out = Gpu.to_array (Gpu.matmul (ref device) 1 1 4194241 (ref a) (ref b))\nout[4194240]\n";
 
 try {
   // ---- Native: the runtime of src/runtime/gpu.c loads wgpu-native at run time --------------------------------------
@@ -377,9 +381,15 @@ try {
     const withFake = (injection = "") => ({ ...quiet, TSUZURI_WEBGPU_LIBRARY: fake, FAKE_WGPU: injection, FAKE_WGPU_REPORT: "1" });
     const alive = text => /^fake wgpu: alive (.*)$/m.exec(text)?.[1];
     const released = "instances=0 adapters=0 devices=0 queues=0 buffers=0 modules=0 pipelines=0 layouts=0 groups=0 encoders=0 passes=0 commands=0";
-    for (const scenario of ["basic", "half", "failures", "limits"]) {
+    for (const scenario of ["basic", "half", "failures", "limits", "matmul"]) {
       const result = execute(host, [scenario], { env: withFake(), timeout: 60000 });
       assert.match(result.stdout, new RegExp(`^${scenario}: ok$`, "m"));
+      assert.equal(alive(result.stderr), released, `${scenario}: everything that the runtime made was released`);
+    }
+    for (const [scenario, injection] of [["matmul-shared", "max-shared=4096"], ["matmul-shared-zero", "max-shared=0"]]) {
+      const result = execute(host, [scenario], { env: withFake(injection), timeout: 60000 });
+      assert.match(result.stdout, new RegExp(`^${scenario}: ok$`, "m"));
+      assert.match(result.stderr, /maxComputeWorkgroupStorageSize/);
       assert.equal(alive(result.stderr), released, `${scenario}: everything that the runtime made was released`);
     }
     // Faults, each in a process of its own. A call that fails ends with a status (4, or 3 over a limit), never with a
@@ -595,7 +605,14 @@ try {
     assert.ok(trapped(over));
     assert.equal(over.stdout, "");
     assert.match(over.stderr, /the number of lanes exceeds the device limit/);
-    notes.push("native Gpu.init of 16,776,960 lanes ran on the device and 16,776,961 lanes trapped on the device limit");
+    // PR51 Phase 2 (D9): 64x64 matmul limit boundary on real wgpu-native (4,194,240 succeeds, 4,194,241 traps).
+    const matmulEdge = execute(builds["matmulEdge-0"], []);
+    assert.equal(matmulEdge.stdout.trim(), String(3 * (4194239 % 7)));
+    const matmulOver = execute(builds["matmulOver-0"], [], { success: false });
+    assert.ok(trapped(matmulOver));
+    assert.equal(matmulOver.stdout, "");
+    assert.match(matmulOver.stderr, /matrix dimensions exceed the device limit/);
+    notes.push("native Gpu.init (16,776,960/16,776,961) and Gpu.matmul 64x64 (4,194,240/4,194,241) limit boundaries verified on wgpu-native");
   } else {
     notes.push("native WebGPU dispatch not requested");
   }
@@ -628,6 +645,59 @@ try {
     assert.equal(exports.tz_wasm_available(), 0);
     assert.equal(exports.tz_wasm_sweep(), -1);
     assert.throws(() => exports.tz_wasm_strict_float(3), WebAssembly.RuntimeError, "Result.get of the Unavailable request traps; no kernel runs elsewhere");
+  }
+
+  // ---- JS WebGPU host matmul block compatibility & limits (runs on all Node versions, no JSPI required) ---------------
+  {
+    const wgsl16 = "var<workgroup> tile_a: array<i32, 256>;\nvar<workgroup> tile_b: array<i32, 256>;\n@compute @workgroup_size(16, 16, 1)\nfn matmul_main() {}\n";
+    const wgsl64 = "var<workgroup> tile_a: array<vec4<i32>, 272>;\nvar<workgroup> tile_b: array<vec4<i32>, 256>;\n@compute @workgroup_size(16, 16, 1)\nfn matmul_main() {}\n";
+    const dispatches = [];
+    const hostRt = await createWebGpu(fakeProvider({ dispatches }));
+    const program = await hostRt.prepareEntry(wgsl64, "matmul_main");
+    const left = new Uint8Array(new Int32Array([1, 2, 3, 4, 5, 6]).buffer);
+    const right = new Uint8Array(new Int32Array([7, 8, 9, 10, 11, 12]).buffer);
+    // Legacy 16x16 (default block=16 when flags bit 2 is absent): m=33, n=17 -> gx=2, gy=3.
+    const l33 = new Uint8Array(33 * 1 * 4);
+    const r17 = new Uint8Array(1 * 17 * 4);
+    await hostRt.runMatmul(program, 33, 1, 17, l33, r17, 4);
+    assert.deepEqual(dispatches.at(-1), { x: 2, y: 3 }, "legacy block=16 grid");
+    // New 64x64 (block=64 when flags bit 2 is set): m=130, n=193 -> gx=4, gy=3.
+    const l130 = new Uint8Array(130 * 1 * 4);
+    const r193 = new Uint8Array(1 * 193 * 4);
+    await hostRt.runMatmul(program, 130, 1, 193, l130, r193, 4, 64);
+    assert.deepEqual(dispatches.at(-1), { x: 4, y: 3 }, "block=64 grid");
+    // Numerical check of matmul result through JS host.
+    const out = new Int32Array((await hostRt.runMatmul(program, 2, 3, 2, left, right, 4, 64)).buffer);
+    assert.deepEqual(Array.from(out), [58, 64, 139, 154]);
+    // Limit boundaries with small maxGroups=2: block=16 allows n=32 and rejects n=33; block=64 allows n=128 and rejects n=129.
+    await hostRt.close();
+    const tightRt = await createWebGpu(fakeProvider({ maxGroups: 2 }));
+    const tightProg = await tightRt.prepareEntry(wgsl64, "matmul_main");
+    const one = new Uint8Array(new Int32Array([1]).buffer);
+    await tightRt.runMatmul(tightProg, 1, 1, 32, one, new Uint8Array(32 * 4), 4, 16);
+    await assert.rejects(tightRt.runMatmul(tightProg, 1, 1, 33, one, new Uint8Array(33 * 4), 4, 16), err => err?.cause === "limit");
+    await tightRt.runMatmul(tightProg, 1, 1, 128, one, new Uint8Array(128 * 4), 4, 64);
+    await assert.rejects(tightRt.runMatmul(tightProg, 1, 1, 129, one, new Uint8Array(129 * 4), 4, 64), err => err?.cause === "limit");
+    await tightRt.close();
+    // maxComputeWorkgroupStorageSize check: 4096 B rejects block=64 pipeline (8448 B) in createComputePipelineAsync
+    // and checkMatmulLimits throws unsupported BEFORE pipeline creation; legacy 16x16 (2048 B) runs.
+    const smallSharedRt = await createWebGpu(fakeProvider({ maxWorkgroupStorage: 4096 }));
+    assert.throws(() => smallSharedRt.checkMatmulLimits(4, 64), err => err?.cause === "unsupported");
+    await assert.rejects(smallSharedRt.prepareEntry(wgsl64, "matmul_main"), /maxComputeWorkgroupStorageSize/);
+    const ssProg16 = await smallSharedRt.prepareEntry(wgsl16, "matmul_main");
+    await smallSharedRt.runMatmul(ssProg16, 2, 3, 2, left, right, 4, 16);
+    await assert.rejects(smallSharedRt.runMatmul(ssProg16, 2, 3, 2, left, right, 4, 64), err => err?.cause === "unsupported");
+    await smallSharedRt.close();
+    // maxComputeWorkgroupStorageSize = 0 rejects both block=16 and block=64, and maxComputeWorkgroupSizeY = 8 rejects matmul before pipeline creation.
+    const zeroSharedRt = await createWebGpu(fakeProvider({ maxWorkgroupStorage: 0 }));
+    assert.throws(() => zeroSharedRt.checkMatmulLimits(4, 16), err => err?.cause === "unsupported");
+    assert.throws(() => zeroSharedRt.checkMatmulLimits(4, 64), err => err?.cause === "unsupported");
+    await zeroSharedRt.close();
+    const smallYRt = await createWebGpu(fakeProvider({ maxWorkgroupY: 8 }));
+    assert.throws(() => smallYRt.checkMatmulLimits(4, 64), err => err?.cause === "unsupported");
+    await assert.rejects(smallYRt.prepareEntry(wgsl64, "matmul_main"), /maxComputeWorkgroupSizeY/);
+    await smallYRt.close();
+    notes.push("JS WebGPU host verified legacy 16x16 and 64x64 matmul grids, limit boundaries, and pre-pipeline maxComputeWorkgroupStorageSize/SizeY checks");
   }
 
   if (typeof WebAssembly.Suspending !== "function") {
@@ -694,6 +764,32 @@ try {
         assert.equal(allocation.value, 4);
         assert.match(allocation.lines.join("\n"), /Array buffer allocation failed/);
         await failing.close();
+        // Legacy 16x16 WGSL (flags=0) and 64x64 WGSL (flags=4) through createGpuImports().functions.run_matmul.
+        const mmDispatches = [];
+        const mmMem = new WebAssembly.Memory({ initial: 4 });
+        const mmText16 = new TextEncoder().encode("var<workgroup> tile_a: array<i32, 256>;\nvar<workgroup> tile_b: array<i32, 256>;\n@compute @workgroup_size(16, 16, 1)\nfn matmul_main() {}\n");
+        const mmText64 = new TextEncoder().encode("var<workgroup> tile_a: array<vec4<i32>, 272>;\nvar<workgroup> tile_b: array<vec4<i32>, 256>;\n@compute @workgroup_size(16, 16, 1)\nfn matmul_main() {}\n");
+        new Uint8Array(mmMem.buffer, 64, mmText16.length).set(mmText16);
+        new Uint8Array(mmMem.buffer, 8192, mmText64.length).set(mmText64);
+        new Int32Array(mmMem.buffer, 256, 6).set([1, 2, 3, 4, 5, 6]);
+        new Int32Array(mmMem.buffer, 512, 6).set([7, 8, 9, 10, 11, 12]);
+        const mmHost = createGpuImports(fakeProvider({ dispatches: mmDispatches }), () => mmMem);
+        assert.equal(await mmHost.functions.open(1, 0), 0);
+        assert.equal(await mmHost.functions.run_matmul(1, 0, 0x010101, 64, mmText16.length, 0, 0, 33n, 1n, 17n, 256, 512, 1024), 0);
+        assert.deepEqual(mmDispatches.at(-1), { x: 2, y: 3 }, "run_matmul flags=0 uses legacy 16x16 grid");
+        assert.equal(await mmHost.functions.run_matmul(1, 4, 0x010101, 8192, mmText64.length, 0, 0, 2n, 3n, 2n, 256, 512, 1024), 0);
+        assert.deepEqual(Array.from(new Int32Array(mmMem.buffer, 1024, 4)), [58, 64, 139, 154]);
+        await mmHost.close();
+        // Pre-pipeline limit checks must return status 2 (UNSUPPORTED) rather than rejecting in createComputePipelineAsync (status 4).
+        const mmSmall = createGpuImports(fakeProvider({ maxWorkgroupStorage: 4096 }), () => mmMem);
+        assert.equal(await mmSmall.functions.open(1, 0), 0);
+        assert.equal((await capture(() => mmSmall.functions.run_matmul(1, 4, 0x010101, 8192, mmText64.length, 0, 0, 2n, 3n, 2n, 256, 512, 1024))).value, 2);
+        assert.equal(await mmSmall.functions.run_matmul(1, 0, 0x010101, 64, mmText16.length, 0, 0, 2n, 3n, 2n, 256, 512, 1024), 0);
+        await mmSmall.close();
+        const mmSmallY = createGpuImports(fakeProvider({ maxWorkgroupY: 8 }), () => mmMem);
+        assert.equal(await mmSmallY.functions.open(1, 0), 0);
+        assert.equal((await capture(() => mmSmallY.functions.run_matmul(1, 4, 0x010101, 8192, mmText64.length, 0, 0, 2n, 3n, 2n, 256, 512, 1024))).value, 2);
+        await mmSmallY.close();
         notes.push("the WASM host reads pointers above 2 GiB as unsigned, reports a buffer outside the memory as a failure (4), and only a real limit as status 3");
       }
       // The same in a real module: a 2.4 GB array moves the heap above 2 GiB, so the result of Gpu.init lies there.

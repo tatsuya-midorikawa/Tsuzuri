@@ -39,6 +39,14 @@ const _: () = assert!(FEATURE_F16 & (FEATURE_INT64 | FEATURE_STRICT_FLOAT) == 0)
 /// The bit of a kernel's `flags` that marks floating-point operations as relaxed.
 pub const FLAG_RELAXED: u32 = 1;
 
+/// The bit of a matmul kernel's `flags` that marks its SPIR-V shader as a 64x64 register-blocked
+/// tile (instead of the legacy 16x16 tile).
+pub const FLAG_MATMUL_SPIRV_BLOCK64: u32 = 2;
+
+/// The bit of a matmul kernel's `flags` that marks its WGSL shader as a 64x64 register-blocked
+/// tile (instead of the legacy 16x16 tile).
+pub const FLAG_MATMUL_WGSL_BLOCK64: u32 = 4;
+
 /// The lane kinds of a kernel descriptor: 32-bit integers, f32, f16, and 64-bit integers.
 pub const LANE_32: u32 = 1;
 pub const LANE_F32: u32 = 2;
@@ -401,7 +409,7 @@ fn blob(
     site: &SiteKey,
     sources: Sources,
 ) -> Result<Option<GpuKernelBlob>, Diagnostic> {
-    let (callback, relaxed, lanes, wgsl, spirv) = match site {
+    let (callback, relaxed, lanes, wgsl, spirv, extra_flags) = match site {
         SiteKey::Unary(cb, relaxed) => {
             let kernel = gpu::extract_kernel(module, *cb)?;
             let wgsl = match (sources.wgsl, *relaxed) {
@@ -420,7 +428,7 @@ fn blob(
             else {
                 return Ok(None);
             };
-            (*cb, *relaxed, input | (output << 8), wgsl, spirv)
+            (*cb, *relaxed, input | (output << 8), wgsl, spirv, 0)
         }
         SiteKey::Map2(cb, relaxed) => {
             let kernel = gpu::extract_kernel_arity(module, *cb, 2)?;
@@ -447,6 +455,7 @@ fn blob(
                 left | (right << 8) | (output << 16),
                 wgsl,
                 spirv,
+                0,
             )
         }
         SiteKey::Reduce(cb, relaxed) => {
@@ -464,7 +473,7 @@ fn blob(
             let Some(elem) = lane(&signature.result) else {
                 return Ok(None);
             };
-            (*cb, *relaxed, elem | (elem << 8), wgsl, spirv)
+            (*cb, *relaxed, elem | (elem << 8), wgsl, spirv, 0)
         }
         SiteKey::Matmul(ty, relaxed) => {
             let span = crate::diagnostic::Span::default();
@@ -480,12 +489,20 @@ fn blob(
             let Some(elem) = lane(ty) else {
                 return Ok(None);
             };
+            let mut block_flags = 0;
+            if spirv.is_some() {
+                block_flags |= FLAG_MATMUL_SPIRV_BLOCK64;
+            }
+            if wgsl.is_some() {
+                block_flags |= FLAG_MATMUL_WGSL_BLOCK64;
+            }
             (
                 usize::MAX,
                 *relaxed,
                 elem | (elem << 8) | (elem << 16),
                 wgsl,
                 spirv,
+                block_flags,
             )
         }
     };
@@ -505,7 +522,7 @@ fn blob(
     Ok(Some(GpuKernelBlob {
         callback,
         relaxed,
-        flags: if relaxed { FLAG_RELAXED } else { 0 },
+        flags: (if relaxed { FLAG_RELAXED } else { 0 }) | extra_flags,
         lanes,
         features,
         wgsl,
