@@ -12,7 +12,7 @@ import { allocatorVariants, artifactFingerprint, captureRun, compareRuns, instru
   unsupportedReason, validateGnuTimeVersion, validateRecord, writeRecords } from "../benchmarks/metrics.mjs";
 import { BUILD_LANGUAGES, FUNCTIONS_PER_MODULE, expectedOutput, generateProject, mainSource, moduleSource,
   writeProject } from "../benchmarks/build/generate.mjs";
-import { breakdown, REAL_PROJECTS, skipLargeWasm, tsuzuriCommand, tsuzuriVariantEnv, VARIANTS } from "../benchmarks/run-build.mjs";
+import { ALGORITHM_EDIT_PROJECTS, breakdown, REAL_PROJECTS, skipLargeWasm, tsuzuriCommand, tsuzuriVariantEnv, VARIANTS } from "../benchmarks/run-build.mjs";
 import { checkStdCacheBuild, copyStdCache, mergeStdCache } from "../benchmarks/tsuzuri-cache.mjs";
 import { parseSections, sectionSizes, SIZE_PROJECTS, sizeWorkloadNames } from "../benchmarks/size.mjs";
 import { assemblyLines, difference } from "../benchmarks/assembly.mjs";
@@ -638,6 +638,20 @@ int main(int argc,char **argv) {
     assert.equal(tsuzuriVariantEnv(baseEnv, "build").TSUZURI_CACHE_DIR, "");
     assert.equal(tsuzuriVariantEnv(baseEnv, "build-wasm").TSUZURI_CACHE_DIR, "");
     assert.equal(tsuzuriVariantEnv(baseEnv, "emit-llvm").TSUZURI_CACHE_DIR, "");
+  });
+  test("PB50 build-edit-body O3 variant and algorithm edit targets", () => {
+    assert.ok(VARIANTS.some(([v, t, o]) => v === "build-edit-body" && t === "native" && o === "O3"),
+      "VARIANTS missing build-edit-body native O3");
+    assert.ok(ALGORITHM_EDIT_PROJECTS.length >= 4, "expected regex and deflate algorithm edit targets");
+    const repoRoot = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+    for (const entry of ALGORITHM_EDIT_PROJECTS) {
+      const targetPath = join(repoRoot, entry.sourceDir, entry.file);
+      assert.ok(existsSync(targetPath), `missing algorithm edit target ${targetPath}`);
+      const content = readFileSync(targetPath, "utf8");
+      assert.ok(content.includes(entry.anchor), `anchor not found in ${targetPath}: ${entry.anchor}`);
+      assert.notEqual(entry.replace(2), entry.anchor, `replace must modify anchor for ${entry.workload}`);
+      assert.notEqual(entry.replace(2), entry.replace(3), `replace must vary across samples for ${entry.workload}`);
+    }
   });
   test("std cache copy, prime merge, lock rejection, wasm32 no-runtime and build verification (PX05)", () => {
     const cacheWork = join(metricTemporary, "std-cache-tests");

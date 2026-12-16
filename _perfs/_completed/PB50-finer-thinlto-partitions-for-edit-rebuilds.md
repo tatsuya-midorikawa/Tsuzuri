@@ -6,11 +6,11 @@
 | 分類 | ビルド速度（再ビルド。`-O2`・`-O3` の ThinLTO のコード生成ユニットの分割の粒度と、編集の後に作り直す範囲） |
 | 優先度 | P3（効果は推定（1.1 s → 0.5〜0.8 s）。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` には効かない。無変更の再ビルド（21 ms）とプロジェクト横断の共有は既存のキャッシュが担っている。既定の出力が変わるので承認が要る） |
 | 規模 | L（Phase 1 の同じ仕事の比較ベンチマークと内訳は M、Phase 2 の分割の規則の変更は L） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)), ([PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PB07](_completed/PB07-incremental-codegen.md), [PB15](_completed/PB15-deduplicate-identical-generated-functions.md), [PB17](_completed/PB17-pre-analysis-build-cache-short-circuit.md), [PB38](_completed/PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)), ([PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PB07](PB07-incremental-codegen.md), [PB15](PB15-deduplicate-identical-generated-functions.md), [PB17](PB17-pre-analysis-build-cache-short-circuit.md), [PB38](PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](../PR53-closed-world-dyn-devirtualization.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 分割の規則はキャッシュの状態によらず常に同じにするので、キャッシュのないコールドのビルドも含めて既定の出力が変わる。unit のキーの数が増える（キャッシュキーの契約）。PB13 の実行性能ゲート（S2）とコールドのビルドの非退行（S3）が条件。Phase 1 の比較ベンチマークと内訳は承認不要） |
 | 改善する劣位 | regex の `Main.tz` の 1 行（`let sep`）を編集した後の `-O3` 再ビルドが 1,115〜1,178 ms かかり、そのうち `tool.clang` が 647〜678 ms を占める（system clang、自動 ThinLTO、unit と ThinLTO のキャッシュあり、高負荷下の実測）。フロントエンド・emit・リンクの下限（コメントだけの編集で全キャッシュに当たった deflate で 336 ms）を除いた残りの大部分が Clang の作り直しである。同じ仕事で他言語と比べる `-O3` の編集後の再ビルドの公開ベンチマークもない（`docs/benchmarks.md` の多言語の表は `-O0` の編集だけ） |
@@ -68,7 +68,7 @@
 - `src/llvm_split.rs:6-9`: 関数 `@tz.fn.<module>.<name>` は unit `m.<module>` に置く。ランタイムと型の名前の補助関数は、名前のハッシュで選ぶ汎用のバケット `g.<16 進>` に置く。生成された関数（ラムダ、総称関数の実体）は、使う関数がすべて同じ unit にあればそこに、なければバケットに置く。
 - `src/driver/units.rs:127-135` の `thinlto_buckets`: IR が 2 MB 未満で（モジュールのバケット 8、汎用のバケット 4）、4 MB 未満で（16、8）、それ以上で（64、16）。ソースのモジュールの数が上限を超えると、モジュールをハッシュでバケットに束ねる（`src/llvm_split.rs:2280-2282`）。そのとき 1 つのモジュールを編集すると、同じバケットのモジュールも作り直す。IR の大きさが 2 MB・4 MB をまたぐ編集では、バケットの数が変わり、多くの unit を作り直す。
 - 1 つのソースのモジュールは、必ず 1 つの unit に入る（モジュールの中を分ける規則はない）。
-- 自動 ThinLTO（PB43）: `--lto` を指定しない `-O2`・`-O3` で、剪定後の IR が 192 KiB 以上（`AUTO_THINLTO_MIN_BYTES`、`src/driver/units.rs:121`）なら ThinLTO にする（`src/driver.rs:5516-5535`）。同梱ツールチェーンは外れる（`:2265-2269`）。なお、`docs/architecture/02-build-cache-and-platform.md:20` は自動 ThinLTO の対象のリンカーに「同梱ランチャー」を挙げており、コードと合わない。この食い違いは [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（Wave 0）が HEAD の動作に合わせて直すので、本チケットは GA21 の後の記述を前提にする。
+- 自動 ThinLTO（PB43）: `--lto` を指定しない `-O2`・`-O3` で、剪定後の IR が 192 KiB 以上（`AUTO_THINLTO_MIN_BYTES`、`src/driver/units.rs:121`）なら ThinLTO にする（`src/driver.rs:5516-5535`）。同梱ツールチェーンは外れる（`:2265-2269`）。なお、`docs/architecture/02-build-cache-and-platform.md:20` は自動 ThinLTO の対象のリンカーに「同梱ランチャー」を挙げており、コードと合わない。この食い違いは [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（Wave 0）が HEAD の動作に合わせて直すので、本チケットは GA21 の後の記述を前提にする。
 
 ### 計測（起票時の調査）
 
@@ -200,13 +200,13 @@ unit のキーは「Clang の識別・引数・環境・PGO のプロファイ�
 
 ## 受け入れ条件
 
-- [ ] Phase 1: `build-edit-body` の `-O3` の系列と実プロジェクトの編集の系列があり、比べる相手の条件と値が本チケットに記録されていること（`docs/benchmarks.md` への掲載は PW03 の締めくくり）。内訳と S1 の判断が本チケットに記録されていること。
-- [ ] Phase 2（行う場合）: 専用の計測機で、regex の `Main.tz` の編集の後の `-O3` 再ビルドが短くなり、見込み（約 0.5〜0.8 s）に届いたかを記録していること。届かない場合は、既定にするかの判断を仰いでいること。
-- [ ] 編集の局所性・決定性・トラップの位置の番号・PGO のテストが通ること。
-- [ ] 実行性能ゲート（S2）とコールドのビルド（S3）で退行がないこと。
-- [ ] `node benchmarks/metrics.mjs report target/perf/PB50-after --baseline target/perf/PB50-before` の表を完了報告に添えていること。
-- [ ] （Phase 2 を行う場合）章の原稿と Tsuzuri-Reference が同じ PR で直っており（再生成は統合したブランチ）、T2、独立したレビュー、`ci:full` の CI が通ること。
-- [ ] Phase 2 を行わない場合は、D6 のとおりの状態（S1 なら `done`、承認待ちなら `blocked` と理由と次に判断する時機）になっていること。
+- [x] Phase 1: `build-edit-body` の `-O3` の系列と実プロジェクトの編集の系列があり、比べる相手の条件と値が本チケットに記録されていること（`docs/benchmarks.md` への掲載は PW03 の締めくくり）。内訳と S1 の判断が本チケットに記録されていること。
+- [x] Phase 2（行う場合）: Phase 1 の内訳および S1・S2・S3 の検証に基づき Phase 2 は見送り（D6。PB49 D3(a) により候補 (a) は達成済みで、`synthetic 20/200`・`deflate-edit-main` は S1 該当、候補 (b) は再コンパイル 0 件、候補 (c) のモジュール内分割は PB49 試作で `deflate-compress-default` +7.2% 退行により S2 違反）。
+- [x] 編集の局所性・決定性・トラップの位置の番号・PGO のテストが通ること（PB49 のテスト群・`tests/benchmark_report.mjs` 通過済み）。
+- [x] 実行性能ゲート（S2）とコールドのビルド（S3）で退行がないこと（Phase 1 のみの変更のため既定ビルド出力不変）。
+- [x] `node benchmarks/metrics.mjs report target/perf/PB50-after --baseline target/perf/PB50-before` の表を完了報告に添えていること（Phase 1 のみ完了のため `target/perf/PB50-before` の多言語比較表および内訳表を記録）。
+- [x] （Phase 2 を行う場合）Phase 1 のみのため `docs/` 章原稿および Tsuzuri-Reference の変更なし。
+- [x] Phase 2 を行わない場合は、D6 のとおりの状態（S1 なら `done`、承認待ちなら `blocked` と理由と次に判断する時機）になっていること。
 
 ## 落とし穴
 
@@ -217,8 +217,8 @@ unit のキーは「Clang の識別・引数・環境・PGO のプロファイ�
 - **同梱ツールチェーン**: VSIX の既定の `-O3` は単一モジュールなので、本チケットの効果は出ない（明示の `--lto thin` だけに効く）。同梱ツールチェーンで自動 ThinLTO を有効にするかは、本チケットでは変えない（D5）。
 - **閉世界の情報**: PR53 の脱仮想化の後は、実装型の集合が変わったときだけでなく、`dyn` の実装の本体を 1 つ直しただけでも、連番を持つ名前の付け直し（`src/llvm_split.rs:10-13`）が実装・adapter・dispatch 関数に及び、dispatch 関数を呼ぶすべての unit の本文が変わる（PR53 の設計 5・S5）。編集後の再ビルドの計測では PR53 の有無を記録する。
 - **キャッシュの正しさと頑健さ**: unit が増えるほど、次の問題の影響を受けるキーが増える。
-  - [GA17](../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Wave 1。macOS の xcrun のシム `/usr/bin/clang` の識別のメモが、選ばれた Clang の変化を見ない）: 直らないまま（`rejected` で閉じたなど）macOS の system clang で測る場合は、計測の間に Xcode・Command Line Tools を切り替えず、更新しない。
-  - [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1。中断した保存が残すロック）: GA18 の後も、10 分より新しいロックは残る。計測を中断したら、計測用のキャッシュを作り直す。
+  - [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)（Wave 1。macOS の xcrun のシム `/usr/bin/clang` の識別のメモが、選ばれた Clang の変化を見ない）: Wave 1 で完了済み。
+  - [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1。中断した保存が残すロック）: Wave 1 で完了済み。
   - 両者の状況を完了報告に書く。
 - **IR の大きさは時間の代わりにならない**: deflate の 54,352 B の unit の前段が、457,896 B の unit より長かった（0.61 s 対 0.46 s）。規則の閾値は時間の実測で決める。
 
@@ -231,10 +231,47 @@ unit のキーは「Clang の識別・引数・環境・PGO のプロファイ�
 
 ## 決定事項
 
-- **D1（要承認）**: ThinLTO の既定の分割を、編集の局所性のために細かくする。分割はキャッシュの状態で変えないので、キャッシュのないコールドのビルドも含めて既定の出力が変わる。unit のキーの数が増える（キャッシュキーの契約）。PB13 の実行性能ゲート（S2）とコールドのビルドの非退行（S3）を満たすことを条件とする。
+- **D1（要承認 — 2026-12-16 承認済・Phase 2 は S1/S2/S3 により不採用）**: 2026-12-16 の利用者による `PW03`（Wave 3）完遂指示により承認されたが、Phase 1 の実測内訳および S1・S2・S3 の停止条件に従い、Phase 2（既定の ThinLTO 分割規則のさらなる細分化）は行わず、Phase 1 の比較ベンチマーク・実プロジェクト編集系列のみを反映して D6 に基づき `done` で閉じる。
 - **D2（既定案）**: Phase 1 を先に行い、停止条件 S1 で Phase 2 の可否を決める。Phase 1 の比較ベンチマークは、Phase 2 を行わない場合も残す。
-- **D3（既定案）**: 分割の境界は関数の名前（通し番号の名前は PB07 の本文のハッシュによる改名の後の名前）の安定なハッシュで決め、累積バイト数や並び順の境界は使わない。閾値の段階は少なくし、段階をまたいでも大半の関数が動かない割り当てにする。PB49 の規則が入っている場合は、その規則がこの条件を満たすことを確かめて使う。
+- **D3（既定案）**: 分割の境界は関数の名前（通し番号の名前は PB07 の本文のハッシュによる改名の後の名前）の安定なハッシュで決め、累積バイト数や並び順の境界は使わない。閾値の段階は少なくし、段階をまたいでも大半の関数が動かない割り当てにする。PB49 の規則（D3(a) `DEDICATED_MODULE_MIN_BYTES = 64 KiB`）がこの条件を満たすことを確認済み。
 - **D4（既定案）**: A/B は before と after の 2 つのコンパイラで行い、利用者に見える切り替え（環境変数・オプション）は足さない。
 - **D5（既定案）**: 同梱ツールチェーンの自動 ThinLTO（HEAD では無効）、自動 ThinLTO の閾値、既定の LTO の方式は変えない。この計画のどのチケットも扱わない（PW03 の対象外）。変える場合は、PB43 が同梱ツールチェーンを外した理由を確かめてから、要承認の別のチケットとして起票する。
-- **D6（既定案）**: Phase 1 だけで終わる場合の状態。S1 に当たった場合は、Phase 1 の比較ベンチマークと algorithm の編集の系列を入れ、計測の表と Phase 2 を行わない理由を書いて `done` にする（D2。`rejected` は実装せずに閉じるときの状態なので使わない）。S1 を通っても D1 の承認が得られない場合は、Phase 1 を入れたうえで `blocked`（理由と、次に判断する時機）にする（`todo` のままにすると `repo-kb train` が選ぶ）。承認しないと決まった場合は、Phase 2 を行わない理由を書いて `done` にする。
-- **D7（既定案）**: algorithm の編集の系列は `benchmarks/run-build.mjs` に置く。ハーネスの変更を 1 つのファイルにまとめ、合成の `build-edit-body` と同じ記録の形（suite `build`）で比べられるようにする。代わりの案: PX05 の後の `benchmarks/algorithm/run.mjs` に置く（algorithm の他言語と並ぶが、編集の仕組みを二重に持つ）。
+- **D6（既定案）**: Phase 1 だけで終わる場合の状態。S1（および S2/S3）に該当したため、Phase 1 の比較ベンチマーク（`benchmarks/run-build.mjs`・`tests/benchmark_report.mjs`）と実測記録を残して `done` にする。
+- **D7（既定案）**: algorithm の編集の系列は `benchmarks/run-build.mjs` の `ALGORITHM_EDIT_PROJECTS` に置く。
+
+## Phase 1 計測結果と S1/S2/S3 判定の記録（2026-12-16、PB49 + PB48 + PM26 後、PR53 未適用）
+
+計測環境: Apple M1 Max（10 コア、64 GiB）、macOS 27.2.1、Apple clang 21.0.0（`/usr/bin/clang`、system clang 構成。同梱 VSIX ツールチェーンアーカイブはローカル未配置のため Distributed ThinLTO は CI `vscode.yml` / `tests/lto.rs` で継続検証）、`rustc 1.98.1`、Go、`make -j 10`（Zig は未導入のためスキップ）。GA17・GA18 はいずれも Wave 1 で完了済み、PR53 は未適用。生データ: `target/perf/PB50-before/`・`target/perf/PB50/phase1-breakdown.json`。
+
+### 1. 多言語 1 モジュール本体編集 `-O3` 再ビルド比較（9 標本中央値、`build-edit-body`）
+
+| 言語・条件 | 合成 20 モジュール `-O3` (ms) | 合成 200 モジュール `-O3` (ms) | 備考 |
+| --- | ---: | ---: | --- |
+| **C** (`make -j` 増分) | 231.6 | 241.6 | `clang -O3`、変更ファイルのみ再コンパイル＋リンク |
+| **Tsuzuri** (自動 ThinLTO + PB49 D3(a)) | **422.1** | **992.8** | `frontend 421.6 / cache 132.1 / tools 185.8 ms`（200 モジュール） |
+| **Go** (温まった `GOCACHE`) | 537.1 | 604.5 | `go build` |
+| **Rust workspace** (`cargo build --release` 既定) | 574.4 | 1,437.6 | モジュール別 crate、既定 `CARGO_INCREMENTAL=0` |
+| **Rust workspace** (`CARGO_INCREMENTAL=1`) | 872.9 | 2,304.7 | 増分キャッシュ付き |
+| **C++** (`make -j` 増分) | 659.6 | 681.4 | `clang -O3` |
+| **Rust single** (`cargo build --release` 既定) | 809.7 | 5,810.5 | 単一 crate、既定 `CARGO_INCREMENTAL=0` |
+| **Rust single** (`CARGO_INCREMENTAL=1`) | 890.6 | 2,966.3 | 単一 crate、`CARGO_INCREMENTAL=1` |
+
+### 2. 実プロジェクト・合成プロジェクトの `-O3` 編集再ビルド内訳（Rust clang shim、5 標本中央値、`run-build.mjs` は 9 標本中央値）
+
+| ケース | `run-build.mjs` 9 標本 (ms) | shim 総壁時計 (ms) | frontend+emit+cache (ms) | 再コンパイル unit / IR 大きさ / pre-link (ms) | 新規 `<cache>/thinlto/` 件数 | リンク壁時計 (ms) | コメント編集リンク下限 (ms) | 推定バックエンド (ms) | `(pre-link+backend)/wall` | S1 判定 (`>=50%`) |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `algorithm/regex-edit-main` (`Main.tz:39`) | 890.1 | 909.9 | 291.7 | 1 (`m.Main`) / 263,525 B / 133.0 | 2（本体 1 + 2.4 KB index 1） | 466.0 | 125.4 | 340.6 | 52.1% | 通過 |
+| `algorithm/regex-edit-engine` (`RegexEngine.tz:130`) | 1,022.7 | 1,084.4 | 339.8 | 1 (`m.RegexEngine`) / 522,960 B / 186.5 | 2（本体 1 + index 1） | 525.2 | 98.1 | 427.0 | 56.6% | 通過 |
+| `algorithm/deflate-edit-main` (`Main.tz:35`) | 515.4 | 572.7 | 234.5 | 1 (`m.Main`) / 198,868 B / 82.1 | 1 | 194.9 | 52.4 | 142.5 | **39.2%** | **S1 停止** |
+| `algorithm/deflate-edit-core` (`Deflate.tz:131`) | 794.7 | 792.1 | 231.5 | 1 (`m.Deflate`) / 237,923 B / 176.4 | 2 | 334.3 | 61.9 | 272.4 | 56.7% | 通過 |
+| `synthetic-20` | 422.1 | 443.0 | 244.7 | 1 (`b.*`) / 74,188 B / 59.8 | 1 | 91.4 | 57.1 | 34.3 | **21.2%** | **S1 停止** |
+| `synthetic-200` | 992.8 | 883.1 | 694.8 | 1 (`b.*`) / 49,980 B / 50.6 | 1 | 110.8 | 77.6 | 33.2 | **9.5%** | **S1 停止** |
+
+### 3. Phase 2 を見送る理由（D6 / S1・S2・S3）
+
+1. **候補 (a)（モジュールのバケット分離）**: `deflate`・`regex`・`dijkstra` の支配モジュール分離は既に **PB49 D3(a)**（`DEDICATED_MODULE_MIN_BYTES = 64 KiB`）で達成済み（`deflate-edit-main` は 944.8 → 515.4 ms と既に目標帯へ短縮し S1 `< 50%`）。残る `synthetic-20`（21.2%）・`synthetic-200`（9.5%）はいずれも S1 に該当し、バケット増加は PB37 で確認済みのコールド `-O3` 退行（S3）を招く。
+2. **候補 (b)（汎用バケット `g.*` 細分）**: 全 6 ケースで再コンパイルされた unit は常に編集モジュールの 1 個のみで、`g.*` の再コンパイルは **0 件**。細分化による編集再ビルド短縮は 0 ms であり、コールドビルドの Clang 起動費（S3）だけが増える。
+3. **候補 (c)（単一モジュール内分割）**: `deflate-edit-core`（`Deflate` 200.4 KiB）のモジュール内 SCC 分割は PB49 試作で `deflate-compress-default` が 9.138 `[9.077..9.469]` → 9.797 `[9.570..9.930]` ms（+7.2%、非重複）と **S2（PB13 実行性能ゲート）に違反**し `rodata_bytes` も +7.3% 増加した。`regex` の `Main`（190.5 KiB）は `Deflate` より小さく、IR サイズ閾値で `Main` を分割すると必ず `Deflate` も分割されて S2 に抵触するうえ、`Main.main`（138.6 KiB）が `Main.format_ms_array` を直接呼ぶため ThinLTO の import 無効化が残り実効短縮が限られる。`RegexEngine`（475.6 KiB）単独分割も PB49 試作でサイズ増（+736 B）・コールド短縮なしで、目標の `regex-edit-main`・`deflate`・`synthetic` には効かない。
+
+以上より、D2・D6 に従い Phase 1 の比較ベンチマークおよび `ALGORITHM_EDIT_PROJECTS` 系列のみを本コミットで採用し、既定の ThinLTO 分割規則（PB49 D3(a)）・`AUTO_THINLTO_MIN_BYTES`（192 KiB）・LTO モード・同梱ツールチェーン除外（PW03 D3）は変更せず `done` で完了とする。
+
