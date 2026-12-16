@@ -301,11 +301,11 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
 | E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](_completed/E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | done（2026-12-09。`Net.send_file`・`send_file_unix`。`File.Handle` の位置を動かさない `offset` 明示、ヒープ確保 0 回、Linux・macOS は `sendfile`、Windows は `ReOpenFile` と `TransmitFile`、直接送れないファイルは `pread` と `send` へ自動で切り替え。wasm32 は `E2000`） |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
-| E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](E28-tzlib-portable-package-archive.md) | P2 | M | E04, E10, E15 | todo |
-| E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | E28, E10 | todo |
-| E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](E30-package-series-isolation-and-scoped-deps.md) | P2 | L | E04, E10, E15, E28, E29 | todo |
-| E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](E31-manifest-target-sources-and-check-target.md) | P2 | M | E04, E15, G15, (E28) | todo |
-| E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](E32-cfg-conditional-compilation-attribute.md) | P2 | M | E31, G15 | todo |
+| E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](E28-tzlib-portable-package-archive.md) | P2 | M | PW04, E04, E10, E15 | todo |
+| E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | PW04, E28, E10 | todo |
+| E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](E30-package-series-isolation-and-scoped-deps.md) | P2 | L | PW04, E04, E10, E15, E28, E29 | todo |
+| E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](E31-manifest-target-sources-and-check-target.md) | P2 | M | PW04, E04, E15, G15, (E28), (E30) | todo |
+| E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](E32-cfg-conditional-compilation-attribute.md) | P2 | M | PW04, E31, G15 | todo |
 
 ### F. 並列・性能バックエンド
 
@@ -405,7 +405,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G61 | [VS Code 拡張の統合テストが、Linux の runner で `Timed out: the roots after the open file of a folder was deleted before the folder` により落ちることがある](_completed/G61-vsc-integration-nested-folder-watch-race-on-linux.md) | P3 | S | G43 | done（Linux の監視（`@parcel/watcher`、inotify）は、新しいフォルダーの中に先に作られたフォルダーを監視しない。統合テストは、入れ子のフォルダーを 1 段ずつ、監視が上の段の作成を報告してから作る） |
 | G62 | [codegen unit に分けた `-g` のビルドで、入口の呼び出しの位置と呼ばれる関数の本体が別の compile unit に入り、LLDB の列を指定した breakpoint が入口に置かれる](_completed/G62-split-debug-units-separate-entry-call-site.md) | P2 | S〜M | PB07, PB23 | done（2026-12-05。入口 `@main`・`@tsuzuri_main`・`@tsuzuri_test_run` を、呼ぶモジュールの関数がすべて 1 つの unit にあるときその unit に置く。PB26 の Phase 2 は PB31 に分けた） |
 | G63 | [通常の `extern class` に `with P` を書いても、プロトコルの必須メンバーの適合を検査しない](_completed/G63-plain-extern-class-protocol-conformance-unchecked.md) | P3 | S | M03 | done（2026-12-06。`extern class export` の適合の検査を関数に分け、通常の `extern class` にも当てた。`@returns_retained` の拒否は `export` だけに残した） |
-| G64 | [macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが、メモリーの破損と見られる異常終了をする](G64-macos-test-process-heap-corruption-abort.md) | P2 | S | G57 | blocked（2026-12-06。手元の再現（libmalloc の検査を強めた 162 回）と AddressSanitizer・ThreadSanitizer では検出しなかった。2026-10-22（rustc 1.99.1、`cargo test`）の 4 回目の発生を見つけた。4 回が同じ原因なら、rustc 1.100 の退行と PB04 の作業スレッドに限る原因は除外される。次の発生の crash report か、150 回の完了を待つ） |
+| G64 | [macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが、メモリーの破損と見られる異常終了をする](G64-macos-test-process-heap-corruption-abort.md) | P2 | S | G57 | blocked（2026-12-06。手元の再現（libmalloc の検査を強めた 162 回）と AddressSanitizer・ThreadSanitizer では検出しなかった。2026-10-22（rustc 1.99.1、`cargo test`）の 4 回目の発生を見つけた。4 回が同じ原因なら、rustc 1.100 の退行と PB04 の作業スレッドに限る原因は除外される。次の発生の crash report か、150 回の完了を待つ。2026-12-17 の再集計では完了は 98 回で、signal による終了は見つかっていない。Wave 5（PW05）の条件付きの子チケット） |
 | G65 | [`main` の `targets.yml` の実行が前の実行の終了を待ち、darwin-arm64 の最長のグループが 64〜80 分かかる](_completed/G65-main-runs-wait-and-targets-darwin-groups.md) | P2 | S | – | done（2026-12-05。`targets.yml`・`windows.yml`・`vscode.yml` の `main` への push はコミットごとの concurrency group で動き、前の実行を待たず、pending のまま取り消されない。`targets.yml` の「Documentation examples」を strings-tools へ、「Frontend output independent of the thread count」を suites へ移し、fast の release のビルドをなくした） |
 | G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](_completed/G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | done（2026-12-07。合成送信補助関数 `$objc$...`・`$objc_super$...` の可視性を宣言クラス・カテゴリー・対象クラス・プロトコルの公開性に一致させ、公開クラスの生成 IR を変えずに `E1022` 誤検出を解消） |
 | G67 | [GPU カーネルのラムダの引数に `_` を書くと、確保・借用などを挙げる `E1018` になる](_completed/G67-gpu-kernel-wildcard-parameter-e1018.md) | P3 | S | F07, NC13 | done（2026-12-06。無条件単一アーム `TypedExprKind::Match` を GPU カーネル抽出・WGSL・SPIR-V で処理し、`\_ -> c`・`Gpu.init`・`Gpu.map`・`Gpu.map2`・`Gpu.reduce` のワイルドカード引数と型注釈付きスカラー引数を受理。命名引数カーネルの出力は不変） |
@@ -1722,9 +1722,13 @@ graph LR
 
 - `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` を共有するため、`E28` → `E29` → `E30` の順に 1 チケットずつ実装・検証する。
 - 単一系列のみの既存プロジェクトでは生成 LLVM IR と既存 `Tsuzuri.lock`（`format: 1` / `2`）を 1 byte も変えないことを全段で維持する。
+- 2026-12-17 に、3 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E31`・`E32` と同じ 1 本のバッチトレイン PR の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットする。`E30` が Wave 4 の子チケットと `src/check.rs`・`src/llvm.rs` を共有するので、3 件とも `PW04` に依存させた。
 
 ```mermaid
 graph LR
+  PW04 --> E28
+  PW04 --> E29
+  PW04 --> E30
   E04 --> E28
   E10 --> E28
   E15 --> E28
@@ -1748,13 +1752,17 @@ UI フレームワーク `akari` などのマルチプラットフォーム開�
 
 - `TargetProfile`・`tsuzuri check --target`・ターゲット別解析キャッシュキー・非アクティブ `extern` 監査基盤を共有するため、`E31` → `E32` の順に実装・検証する。
 - `[sources]` および `@cfg` を使用しない既存プロジェクトでは生成 LLVM IR・診断出力・キャッシュ動作を 1 byte も変えないことを維持する。
+- 2026-12-17 に、2 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E28`〜`E30` の後にコミットする（`E31` の依存に弱い依存 `(E30)` を足した）。同じ日に、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。
 
 ```mermaid
 graph LR
+  PW04 --> E31
+  PW04 --> E32
   E04 --> E31
   E15 --> E31
   G15 --> E31
   E28 -.-> E31
+  E30 -.-> E31
   E31 --> E32
   G15 --> E32
 ```

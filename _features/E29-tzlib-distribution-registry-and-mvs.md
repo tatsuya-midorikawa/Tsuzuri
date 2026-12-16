@@ -5,9 +5,10 @@
 | ID | E29 |
 | 優先度 | P2（Git リポジトリなしでの `.tzlib` URL 配布・カスタムレジストリ公開と、複数 `.tzlib` が同一ライブラリの異なる互換バージョンを参照するダイヤモンド依存の MVS 単一解決を実現する） |
 | 規模 | M |
-| 依存 | [E28](E28-tzlib-portable-package-archive.md), [E10](_completed/E10-package-registry.md) |
-| 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](E28-tzlib-portable-package-archive.md), [E10](_completed/E10-package-registry.md) |
+| 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E31](E31-manifest-target-sources-and-check-target.md) |
+| 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：「MVS（最小版選択）による互換範囲内の単一バージョン解決」＋`.tzlib` リモート/レジストリ配布） |
@@ -16,6 +17,7 @@
 
 ## 実装者向け早見
 
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 2 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**:
   1. `Tsuzuri.toml` の `[dependencies]` で HTTPS / `file:///` の `.tzlib` 直接取得（`{ tzlib = "https://...", sha256 = "<64 hex>" }`）と、レジストリインデックス `index/<name>.json` における `.tzlib` 配布エントリおよび `tsuzuri publish ... --tzlib-url <url>` をサポートする。
   2. 複数の `.tzlib`（レジストリ経由、URL 依存、ローカル `vendor/*.tzlib`）が同一ライブラリの異なる互換バージョン（例: `libA.tzlib` が `common 1.1.0`、`libB.tzlib` が `common 1.3.0`）を要求した際、**MVS（最小版選択）** によって単一の `common 1.3.0` に決定論的に統合する。

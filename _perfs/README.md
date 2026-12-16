@@ -10,7 +10,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 - 起票: 2026-09-29。調査時点のコミットは `9012e92`。計測機は Apple M1 Max（10 コア）、macOS 27.0、Apple Clang 21.0.0。
 - 状態: `todo`（未着手）／`doing`（実装中）／`done`（完了）／`blocked`（依存待ち・要判断）／`rejected`（却下。実装せずに閉じ、`_completed/` に置く）。
 - 配置: `done` のチケットは [_completed/](_completed/) へ移し、この一覧のリンクを更新します。
-- ID: **PX** 計測基盤、**PR** 実行速度、**PM** メモリと成果物サイズ、**PB** ビルド速度、**PW** Wave（実装単位の親チケット。[推奨フェーズ](#推奨フェーズ)の第6フェーズ）。
+- ID: **PX** 計測基盤、**PR** 実行速度、**PM** メモリと成果物サイズ、**PB** ビルド速度、**PW** Wave（実装単位の親チケット。[推奨フェーズ](#推奨フェーズ)の第6フェーズ以降）。
 - 優先度・規模の定義は [_features/README.md](../_features/README.md) と同じです（P0 が最優先、S〜XL）。
 - 独立レビューの有無は各チケットの「起票」の欄に書きます。着手前に、その時点のコードと計測でレビューします。
 
@@ -48,7 +48,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 ### PW. Wave（実装単位の親チケット）
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)および[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -57,6 +57,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | PW02 | [Wave 2: ランタイムのコンパイルの並行化、定数出力の直接下降、書式の入口の分割、`r64` の高速経路の拡張](_completed/PW02-wave2-runtime-and-formatter-measures.md) | P1 | L | PW01, PB47, PM24, PM25, PR50 | done（2026-12-15。子チケット 4 件すべて完了・PB47 Phase 1+2・PM25 Phase 1+2+D5・PR50 Phase 1+Phase 2 候補 2+D5・PM24 採用。`PW02-after` を取得し `docs/benchmarks.md`・`benchmarks/results.md`・`results.html`・`benchmarks/algorithm/README.md`・`docs/language.md`・`docs/architecture.md` を更新、Wave 3 向け `build 200`・`apps`・`dyn`・`gpu-ops` 基準値を記録） |
 | PW03 | [Wave 3: Wave 2 の後の再計測で選ぶ条件付きの施策（ビルドの分割と再ビルド、WebAssembly のエクスポート、文字列の引き継ぎ、GPU・パイプライン・`dyn`・`Map` の高速化）](_completed/PW03-wave3-conditional-measures-after-remeasurement.md) | P2 | XL | PW02, PB48, PB49, PB50, PM26, PM27, PR51, PR52, PR53, PR54 | done（2026-12-16。子チケット 9 件すべて完了・PB49 D3(a) 採用［D3(b) 棄却］・PB50 Phase 1 完了［Phase 2 は S1/S2/S3 により D6 で見送り］。静穏 `PW03-after` 全 2,886 行 `dirty: false` を取得し、性能改善計画（改訂 2）Wave 0〜3 全 4 Wave を完結） |
 | PW04 | [Wave 4: 関数型プログラミング記述の汎用コンパイラ最適化・標準ライブラリ改善（`PR55`〜`PR60`・`PM28`・`PM29` の一括実装）](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) | P0 | XL | PW03, PR55, PR56, PR57, PM28, PM29, PR58, PR59, PR60 | done（2026-12-16。子チケット 8 件すべて完了・独立コードレビュー 8/8 実施済。静穏 `PW04-after`［全 282 行 + `apps` 11 種目 `dirty: false`］を取得し、`Tsuzuri (FP)` で `deflate` −17.6%［Strip 116.1 KB］・`regex` −19.9%［`captures` 2.11 倍・JS 超］・`dijkstra` −18.0%［Go 超・RSS 4.86/5.09 MiB］を達成、`benchmarks/results.*`・`Tsuzuri-Reference` を同期） |
+| PW05 | [Wave 5: パッケージの配布とマルチプラットフォーム対応（`.tzlib`・MVS・系列別アイソレーション・`[sources]`・`@cfg`）と、macOS の CI で起きた異常終了の調査を閉じる判定（`E28`〜`E32`・`G64` の一括実装）](PW05-wave5-package-distribution-and-target-conditional-sources.md) | P2 | XL | PW04, E28, E29, E30, E31, E32, (G64) | todo |
 
 ### PX. 計測基盤
 
@@ -251,6 +252,19 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第8フェーズ（Wave 5：パッケージの配布とマルチプラットフォーム対応）の実装方針（2026-12-17）
+
+Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)）の対象外で未完了のまま残るチケットを棚卸ししました。`_features/` に 6 件あり、`_perfs/` には Wave 4 のほかに未完了のチケットはありません。この 6 件すべてを、Wave 5 の親チケット [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に束ねました。性能施策は含みません。Wave の親の ID（`PW`）はこのディレクトリにあり、`_features/` の子チケットを束ねた前例（PW00・PW01）もあるので、親チケットはここに置きます。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 5. パッケージの配布とマルチプラットフォーム対応、macOS の CI で起きた異常終了の調査 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) | [E28](../_features/E28-tzlib-portable-package-archive.md)・[E29](../_features/E29-tzlib-distribution-registry-and-mvs.md)・[E30](../_features/E30-package-series-isolation-and-scoped-deps.md)・[E31](../_features/E31-manifest-target-sources-and-check-target.md)・[E32](../_features/E32-cfg-conditional-compilation-attribute.md)・[G64](../_features/G64-macos-test-process-heap-corruption-abort.md)（条件付き） | 不要（`E28`〜`E30` は GUIDE D-73、`E31`・`E32` は GUIDE D-74 で確定済み。`G64` は調査） |
+
+- `E28`〜`E32` は `PW04` に強く依存させました。`E30` と `E32` が、Wave 4 の子チケットと同じファイル（`src/llvm.rs`・`src/check.rs`・`docs/architecture/03-frontend-and-types.md`）を変えるためです。依存にしないと、`node scripts/repo-kb.mjs train` が Wave 4 の計画に `E28` と `E31` を入れます。
+- 5 件は影響ファイルが重なるので、並列レーンに分けません。1 本のバッチトレイン PR（G70）の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットし、`PW05` の締めくくりのコミットを最後に置きます。
+- `G64` は、次の発生か、`targets (darwin-arm64, tests-1)` の 150 回の完了を待つ調査です。`PW05` の弱い依存にし、Wave の着手時と締めくくり時に数え直して、閉じるか、原因を直すか、Wave から外すかを選びます。2026-12-17 の再集計では、完了は 98 回でした。
+- 性能の向上は主張しません。この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が Wave の前後でバイト一致することと、`benchmarks/run-build.mjs` のビルド時間が遅くならないことだけを確かめます。
 
 ### 第7フェーズ（Wave 4：関数型プログラミング記述の汎用最適化・標準ライブラリ改善）の実装方針（2026-12-16）
 
