@@ -6,10 +6,10 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（`dijkstra` `bidir` の 146 KB × 128 回＝66.3 MB 確保や `regex` クエリごとの再確保を、純粋関数型 `ref mut` ゼロのまま根本解消する） |
 | 規模 | M |
-| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)), ([PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)) |
-| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM28](../PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
-| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)), ([PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)) |
+| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
+| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の OS `malloc` トレースおよび純粋関数型アルゴリズム設計分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（純粋関数型の所有値スレッディングによる容量再利用と標準 `Vec` 補助 API の純追加であり、既存 API・意味論・ABI を壊さない。判断を D1〜D4 に記録する） |

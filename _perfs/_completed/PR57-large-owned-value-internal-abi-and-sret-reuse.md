@@ -6,10 +6,10 @@
 | 分類 | 実行速度（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P0（`regex` `find_at` フレーム 5,888 B・`take_seeded_fwd` 60+ 命令コピー、`dijkstra` `BuildAcc`/`BidirState`、`deflate` 状態受け渡しを根治し、状態スレッディング関数型コード全体の柱になる） |
 | 規模 | L |
-| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR56](../PR56-match-ref-readonly-copy-payload-views.md)) |
-| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PR35](PR35-self-tail-recursion-unchanged-shared-borrow.md), [PB07](PB07-incremental-split-codegen.md), [PR59](../PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)（`PR59` の線形所有スクラッチ `own Scratch -> (Result * Scratch)` のゼロコピー化は本チケットが土台となる） |
-| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR56](PR56-match-ref-readonly-copy-payload-views.md)) |
+| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PR35](PR35-self-tail-recursion-unchanged-shared-borrow.md), [PB07](PB07-incremental-split-codegen.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)（`PR59` の線形所有スクラッチ `own Scratch -> (Result * Scratch)` のゼロコピー化は本チケットが土台となる） |
+| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の ARM64 逆アセンブリ・スタックフレーム・LLVM IR 調査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（外部公開しないモジュール内部 `fastcc` 呼び出し規約の拡張であり、C ABI・WASM エクスポート・言語意味論・トラップ・決定性を一切変えない。判断を D1〜D5 に記録する） |

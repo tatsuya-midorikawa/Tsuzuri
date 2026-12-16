@@ -7,9 +7,9 @@
 | 優先度 | P0（関数型スタイル全体の最大ボトルネック。`deflate` の `malloc(1152)` × 4,576 回と `dijkstra`/`regex` のパイプライン高階関数すべてに効く） |
 | 規模 | M |
 | 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR03](PR03-zero-cost-abstractions.md), [PR27](PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [PR52](PR52-three-stage-array-pipeline-fusion.md) |
-| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PR43](PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PM29](../PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md) |
-| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PR43](PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md) |
+| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` 対 `tsuzuri` の IR・逆アセンブリ・`malloc` トレース分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（観測できる意味・評価順序・トラップ・所有権／借用・ABI を変えない内部最適化。既定の生成コードが変わる判断を D1〜D4 に記録する） |

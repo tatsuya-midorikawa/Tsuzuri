@@ -6,10 +6,10 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（`deflate` の 1 バイトずつ出力・自己重複距離コピーと、`dijkstra` の 5 回 `Bytes.split_byte` CSV 走査を、命令型と同じバルク／ワード／SIMD 経路へ繋ぐ） |
 | 規模 | M |
-| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [C19](../../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md), [D24](../../_features/_completed/D24-branchless-select-and-periodic-repeat-copy.md), ([PR55](../PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)) |
-| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [C19](../../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md), [D24](../../_features/_completed/D24-branchless-select-and-periodic-repeat-copy.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)) |
+| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 関連 | [PR40](PR40-string-split-replace-single-pass-simd-and-vec-into-array.md), [PR44](PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md), [PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md) |
-| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/deflate`・`dijkstra` `tsuzuri_fp` 対 `tsuzuri` の命令レベル差分および `std/Vec.tz`・`std/Bytes.tz`・`std/Iter.tz` 監査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（既存組み込み・`D18`・`D24`・`C19` 資産の所有値ラッパーおよび汎用イテレータコンビネータの純追加であり、既存 API・意味論・ABI を壊さない。判断を D1〜D4 に記録する） |

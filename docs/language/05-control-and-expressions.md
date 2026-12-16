@@ -1946,10 +1946,14 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.clear_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.truncate_mut` | $O(n)$ | 0.1.0 | - |
 | `Vec.shrink` | $O(n)$ | - | - |
+| `Vec.fill` | $O(n)$ | 0.1.0 | `Array.fill` |
+| `Vec.resize` | $O(n + k)$ | 0.1.0 | `Vec.fill` |
 | `Vec.add` | 償却 $O(1)$、最悪 $O(n)$ | - | - |
 | `Vec.add_range` | 償却 $O(m)$、最悪 $O(n + m)$ | - | `Vec.extend_slice` |
 | `Vec.extend_slice` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.add_range` |
-| `Vec.extend_from_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_slice` |
+| `Vec.extend_from_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_slice`, `Vec.extend_within` |
+| `Vec.extend_within` | 償却 $O(m)$、最悪 $O(n + m)$ | 0.1.0 | `Vec.extend_from_within` |
+| `Vec.push_n` | 償却 $O(k)$、最悪 $O(n + k)$ | 0.1.0 | `Vec.resize` |
 | `Vec.add_range_seq` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.append` | 償却 $O(m)$、最悪 $O(n + m)$ | - | - |
 | `Vec.insert` | $O(n)$ | - | - |
@@ -2090,7 +2094,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.get_or_insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
 | `HashMap.get_or_insert_with_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
 | `HashMap.get_or_insert_with_ref_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
-| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut` |
+| `HashMap.get_or_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_mut`, `HashMap.try_insert` |
+| `HashMap.try_insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert` |
 | `HashMap.get_or_insert_with` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.get_or_insert_with_mut` |
 | `HashMap.remove_ref` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove` |
 | `HashMap.remove` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.remove_ref` |

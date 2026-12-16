@@ -6,10 +6,10 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（命令型 `*_mut` と純粋関数型所有値 API のアルゴリズム格差を解消し、`dijkstra` `sssp`/`bidir`/`build` はじめ優先度キュー・辞書を使う全関数型コードに効く） |
 | 規模 | S |
-| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
-| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
+| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 関連 | [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) |
-| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/dijkstra` `tsuzuri_fp` 対 `tsuzuri` のプロファイルおよび `std/PriorityQueue.tz`・`std/HashMap.tz` 監査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（`PriorityQueue` の既存 API はシグネチャ・計算量・順序意味論を一切変えない内部高速化。`HashMap` への単一プローブ所有値ヘルパ追加は D-59・D-70 準拠の純追加であり既存契約を壊さない。判断を D1〜D4 に記録する） |
