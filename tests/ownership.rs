@@ -660,3 +660,324 @@ test "pr56 drop counts on readonly views escaping payloads and temporaries" =
         }
     }
 }
+
+#[test]
+fn pr57_large_owned_drop_counts_self_rebinding_and_inplace_record_update() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record DropToken {
+    weight: i64,
+    log: Arc<Atomic<i64>>
+}
+
+instance Drop<DropToken> {
+    fn drop token =
+        let _ = Atomic.fetch_add (Arc.get (ref token.log)) token.weight
+        ()
+}
+
+record BigOwned {
+    tok: DropToken,
+    v0: Vec<i64>,
+    v1: Vec<i64>,
+    v2: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+def make_big :: ref Arc<Atomic<i64>> -> i64 -> i64 -> BigOwned
+fn make_big log weight tag =
+    BigOwned {
+        tok: DropToken { weight, log: Arc.share log },
+        v0: Vec.of_array [tag],
+        v1: Vec.of_array [tag * 2],
+        v2: Vec.empty(),
+        pad: FixedArray.init (\_ -> 0),
+        tag
+    }
+
+def step_rebind :: ref Arc<Atomic<i64>> -> own BigOwned -> BigOwned
+fn step_rebind log s =
+    if s.tag < 0 then
+        return { s with tag = 999 }
+    // Overwrite `tok` (old token must drop once) while reading `s.tag` and `s.tok.weight` first!
+    let next_tag = s.tag + s.tok.weight
+    {
+        s with
+        tok = DropToken { weight: s.tok.weight + 1, log: Arc.share log };
+        v0 = Vec.push_owned next_tag s.v0;
+        tag = next_tag
+    }
+
+test "drop counts, self-rebinding, early return, and in-place record update are exact" =
+    let log = Arc.new (Atomic.create 0)
+    let total = {
+        let mut s = make_big (ref log) 10 1;
+        // Self-rebinding `s = step_rebind ... s`: distinct input & sret slots, old weight 10 drops once
+        s = step_rebind (ref log) s;
+        assert (Atomic.load (Arc.get (ref log)) == 10);
+        // Second rebind: old weight 11 drops once (total drops = 21)
+        s = step_rebind (ref log) s;
+        assert (Atomic.load (Arc.get (ref log)) == 21);
+        // Early-return branch with sret
+        let early = step_rebind (ref log) (make_big (ref log) 100 (-5));
+        assert (early.tag == 999);
+        s.tag + s.v0[1] + s.v0[2] + early.tag
+    }
+    // s.tag = 1 + 10 + 11 = 22; s.v0 = [1, 11, 22]; early.tag = 999 => 22 + 11 + 22 + 999 = 1054
+    assert (total == 1054)
+    // All remaining tokens dropped: 10 + 11 + 12 (final s) + 100 (early) = 133
+    assert (Atomic.load (Arc.get (ref log)) == 133)
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}
+
+#[test]
+fn pr57_soundness_regressions_readonly_byval_and_early_exit_drops() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record DropTok { weight: i64, log: Arc<Atomic<i64>> }
+instance Drop<DropTok> {
+    fn drop tok =
+        let _ = Atomic.fetch_add (Arc.get (ref tok.log)) tok.weight
+        ()
+}
+
+// > 32 B Copy/!needs_drop (ReadOnlyByVal without sret)
+record MedCopy { a: i64, b: i64, c: i64, d: i64, e: i64 }
+// > 256 B Copy/!needs_drop (ReadOnlyByVal WITH sret)
+record BigCopy { a: i64, pad: [i64; 32], i: i64 }
+
+@inline(never)
+def update_med :: MedCopy -> MedCopy
+fn update_med s = { s with a = 99 }
+
+@inline(never)
+def update_big :: BigCopy -> BigCopy
+fn update_big s = { s with a = 99 }
+
+// > 512 B owned record (OwnedMove parameter + sret return)
+record BigOwned {
+    tok: DropTok,
+    v0: Vec<i64>,
+    v1: Vec<i64>,
+    v2: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+def make_big :: ref Arc<Atomic<i64>> -> i64 -> i64 -> BigOwned
+fn make_big log weight tag =
+    BigOwned {
+        tok: DropTok { weight, log: Arc.share log },
+        v0: Vec.of_array [tag],
+        v1: Vec.of_array [tag * 2],
+        v2: Vec.empty(),
+        pad: FixedArray.init (\_ -> 0),
+        tag
+    }
+
+@inline(never)
+def consume_big :: own BigOwned -> i64 -> i64
+fn consume_big b k = b.tag + k
+
+// 2a: local OwnedMove arg before early `return` in second arg
+def test_2a :: ref Arc<Atomic<i64>> -> bool -> i64
+fn test_2a log bail =
+    let b = make_big log 10 1
+    consume_big b (if bail then return 77 else 2)
+
+// 2b: temporary OwnedMove arg before early `return` in second arg
+def test_2b :: ref Arc<Atomic<i64>> -> bool -> i64
+fn test_2b log bail =
+    consume_big (make_big log 20 1) (if bail then return 88 else 2)
+
+// 2c: local OwnedMove arg before @checked overflow inside try
+def test_2c :: ref Arc<Atomic<i64>> -> bool -> i64
+fn test_2c log boom =
+    let max_i64 = 9223372036854775807
+    let outcome =
+        try
+            let b = make_big log 30 1
+            consume_big b (if boom then @checked (max_i64 + 1) else 2)
+        with
+        | e is OverflowException -> e
+    match outcome with
+    | Result.Ok v -> v
+    | Result.Error _ -> -3
+
+// 2d: temporary OwnedMove arg before @checked overflow inside try
+def test_2d :: ref Arc<Atomic<i64>> -> bool -> i64
+fn test_2d log boom =
+    let max_i64 = 9223372036854775807
+    let outcome =
+        try
+            consume_big (make_big log 40 1) (if boom then @checked (max_i64 + 1) else 2)
+        with
+        | e is OverflowException -> e
+    match outcome with
+    | Result.Ok v -> v
+    | Result.Error _ -> -4
+
+// 2e: sret tuple first field initialized before early `return` in second field
+def test_2e :: ref Arc<Atomic<i64>> -> bool -> (BigOwned * BigOwned)
+fn test_2e log bail =
+    (
+        make_big log 50 1,
+        if bail then return (make_big log 5 2, make_big log 6 3) else make_big log 60 4
+    )
+
+// 2f: sret record literal first field initialized before early `return` or loop `break`
+record PairOwned { first: BigOwned, second: BigOwned }
+
+def test_2f_ret :: ref Arc<Atomic<i64>> -> bool -> PairOwned
+fn test_2f_ret log bail =
+    PairOwned {
+        first: make_big log 70 1,
+        second: if bail then return PairOwned { first: make_big log 7 2, second: make_big log 8 3 } else make_big log 80 4
+    }
+
+def test_2f_break :: ref Arc<Atomic<i64>> -> i64
+fn test_2f_break log =
+    let mut sum = 0
+    for i in 0 ..< 2 do
+        let p = PairOwned {
+            first: make_big log 90 i,
+            second: if i == 0 then { break; make_big log 91 i } else make_big log 91 i
+        }
+        sum = sum + p.first.tag + p.second.tag
+    sum
+
+test "bug5: ReadOnlyByVal record update never corrupts caller variable" =
+    let xm = MedCopy { a: 1, b: 2, c: 3, d: 4, e: 5 }
+    let ym = update_med xm
+    assert (xm.a == 1)
+    assert (ym.a == 99)
+    assert (ym.e == 5)
+    let xb = BigCopy { a: 1, pad: FixedArray.init (\_ -> 0), i: 9 }
+    let yb = update_big xb
+    assert (xb.a == 1)
+    assert (yb.a == 99)
+    assert (yb.i == 9)
+
+test "bug6: OwnedMove arguments and sret fields drop cleanly on early return, break, and try-overflow" =
+    let log = Arc.new (Atomic.create 0)
+    assert (test_2a (ref log) true == 77)
+    assert (Atomic.load (Arc.get (ref log)) == 10)
+    assert (test_2b (ref log) true == 88)
+    assert (Atomic.load (Arc.get (ref log)) == 30)
+    assert (test_2c (ref log) true == -3)
+    assert (Atomic.load (Arc.get (ref log)) == 60)
+    assert (test_2d (ref log) true == -4)
+    assert (Atomic.load (Arc.get (ref log)) == 100)
+    let (e1, e2) = test_2e (ref log) true
+    assert (e1.tag == 2 && e2.tag == 3)
+    // First field (50) must already have dropped during early return!
+    assert (Atomic.load (Arc.get (ref log)) == 150)
+    let p = test_2f_ret (ref log) true
+    assert (p.first.tag == 2 && p.second.tag == 3)
+    // First field (70) must already have dropped during early return!
+    assert (Atomic.load (Arc.get (ref log)) == 220)
+    assert (test_2f_break (ref log) == 0)
+    // First field (90) must have dropped when `break` exited the loop!
+    assert (Atomic.load (Arc.get (ref log)) == 310)
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Read-only comparison on an overwritten heap-backed string field inside `{ s with text = ... }`
+    // must still drop the overwritten string (zero leaked heap allocations).
+    let str_source = r#"
+record StrBox { text: string, tag: i64 }
+
+@inline(never)
+def make_long :: i64 -> string
+fn make_long n =
+    "0123456789abcdef0123456789abcdef_" + str n
+
+@inline(never)
+def label :: own bool -> string
+fn label matched =
+    if matched then "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_yes"
+    else "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_no"
+
+@inline(never)
+def update_str :: own StrBox -> StrBox
+fn update_str s =
+    { s with text = label (s.text == "0123456789abcdef0123456789abcdef_1") }
+
+test "record update with read-only comparison on overwritten string field frees old heap string" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        let s0 = StrBox { text: make_long 1, tag: 1 };
+        let s1 = update_str s0;
+        s1.text == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_yes"
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let str_module = analyze(str_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &str_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}

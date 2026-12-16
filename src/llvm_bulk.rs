@@ -3156,24 +3156,21 @@ impl FunctionEmitter<'_, '_> {
                 let mut parts = Vec::with_capacity(captures.len() + 1);
                 for (ty, value) in captures {
                     self.forget_temporary(value);
-                    if facts::promoted_byval_param(ty, self.module).is_some() {
+                    if facts::promoted_param(ty, self.module).is_some() {
                         let slot = self.spill(ty, value);
                         parts.push(format!("ptr {slot}"));
                     } else {
                         parts.push(format!("{} {value}", self.ty(ty)));
                     }
                 }
-                if facts::promoted_byval_param(argument.0, self.module).is_some() {
+                if facts::promoted_param(argument.0, self.module).is_some() {
                     let slot = self.spill(argument.0, argument.1);
                     parts.push(format!("ptr {slot}"));
                 } else {
                     parts.push(format!("{} {}", self.ty(argument.0), argument.1));
                 }
-                self.value(format!(
-                    "call fastcc {} {symbol}({})",
-                    self.ty(&function.signature.result),
-                    parts.join(", ")
-                ))
+                let result_ty = function.signature.result.clone();
+                self.emit_fastcc_call(&result_ty, symbol, &parts, None)
             }
             CallbackArg::Closure {
                 value,
@@ -3482,17 +3479,14 @@ impl FunctionEmitter<'_, '_> {
                 let (value, frames) = self.take_operand(argument);
                 (value, frames, true)
             };
-        let result_ty = &self.module.functions[id].signature.result;
-        let result = self.value(format!(
-            "call fastcc {} {symbol}({} {closure})",
-            self.ty(result_ty),
-            self.ty(&argument.ty),
-        ));
+        let result_ty = self.module.functions[id].signature.result.clone();
+        let arg = format!("{} {closure}", self.ty(&argument.ty));
+        let result = self.emit_fastcc_call(&result_ty, &symbol, &[arg], None);
         if drop_after {
             self.drop_framed(&argument.ty, &closure, &frames);
         }
         self.temporaries.truncate(temporary_base);
-        self.remember_temporary(result_ty, &result, &[]);
+        self.remember_temporary(&result_ty, &result, &[]);
         Some(result)
     }
 }

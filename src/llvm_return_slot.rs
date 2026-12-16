@@ -81,7 +81,10 @@ impl FunctionEmitter<'_, '_> {
     pub(super) fn apply_return_slot(&mut self) {
         self.rewrite_large_aggregates();
         let exits = std::mem::take(&mut self.return_exits);
-        if exits.keeps_ret || exits.count < 2 {
+        if facts::uses_sret_return(&self.function.signature.result, self.module).is_some()
+            || exits.keeps_ret
+            || exits.count < 2
+        {
             return;
         }
         let ty = self.ty(&self.function.signature.result);

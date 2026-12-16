@@ -1605,7 +1605,7 @@ pub(super) fn wrapper(
                 emitter.read_host_record(ty, &slot)
             };
             if function.read_by_default.get(index).copied() == Some(true)
-                || facts::promoted_byval_param(ty, module).is_some()
+                || facts::promoted_param(ty, module).is_some()
             {
                 let spilled = emitter.spill(ty, &rec);
                 values.push(format!("ptr {spilled}"));
@@ -1663,9 +1663,7 @@ pub(super) fn wrapper(
             let (size, align) = record_layout(inner, module);
             emitter.host_pointer(&format!("%arg{index}"), &size.to_string(), align, false);
             let value = emitter.read_host_record(inner, &format!("%arg{index}"));
-            if matches!(ty, Type::Reference(..))
-                || facts::promoted_byval_param(ty, module).is_some()
-            {
+            if matches!(ty, Type::Reference(..)) || facts::promoted_param(ty, module).is_some() {
                 let slot = emitter.spill(inner, &value);
                 values.push(format!("ptr {slot}"));
             } else {
@@ -1699,12 +1697,11 @@ pub(super) fn wrapper(
     if com_out.is_some() {
         parameters.push("ptr %com_out".into());
     }
-    let value = emitter.value(format!(
-        "call fastcc {} @tz.fn.{}({})",
-        emitter.ty(result),
-        emitter.globals.function_name(emitter.function_id),
-        values.join(", ")
-    ));
+    let symbol = format!(
+        "@tz.fn.{}",
+        emitter.globals.function_name(emitter.function_id)
+    );
+    let value = emitter.emit_fastcc_call(result, &symbol, &values, None);
     for back in copy_backs {
         match back {
             CallbackCopyBack::Scalar {
@@ -2059,7 +2056,7 @@ fn objc_callable_body(
                 emitter.by_value_from_abi(&class, &parts, &slot);
                 emitter.read_host_record(ty, &slot)
             };
-            if param_read_borrowed || facts::promoted_byval_param(ty, module).is_some() {
+            if param_read_borrowed || facts::promoted_param(ty, module).is_some() {
                 let spilled = emitter.spill(ty, &rec);
                 values.push(format!("ptr {spilled}"));
             } else {
@@ -2143,12 +2140,11 @@ fn objc_callable_body(
         values.push(format!("{} {pname}", emitter.ty(ty)));
     }
 
-    let value = emitter.value(format!(
-        "call fastcc {} @tz.fn.{}({})",
-        emitter.ty(callable_result),
-        emitter.globals.function_name(emitter.function_id),
-        values.join(", ")
-    ));
+    let symbol = format!(
+        "@tz.fn.{}",
+        emitter.globals.function_name(emitter.function_id)
+    );
+    let value = emitter.emit_fastcc_call(callable_result, &symbol, &values, None);
 
     for (slot, dest, c_ty, align, is_bool) in copy_backs {
         if is_bool {

@@ -6490,16 +6490,20 @@ fn closure_wrappers(
             values.push("%argument".into());
             let mut passed = Vec::with_capacity(values.len());
             for (value, ty) in values.iter().zip(&function.signature.parameters) {
-                if facts::promoted_byval_param(ty, module).is_some() {
+                if facts::promoted_param(ty, module).is_some() {
                     let slot = apply.spill(ty, value);
                     passed.push(format!("ptr {slot}"));
                 } else {
                     passed.push(format!("{} {value}", apply.ty(ty)));
                 }
             }
-            let arguments = passed.join(", ");
             let result = apply.ty(&function.signature.result);
-            let value = apply.value(format!("call fastcc {result} @tz.fn.{name}({arguments})"));
+            let value = apply.emit_fastcc_call(
+                &function.signature.result,
+                &format!("@tz.fn.{name}"),
+                &passed,
+                None,
+            );
             let release = apply.label();
             let done = apply.label();
             apply.branch("%borrow", &done, &release);
@@ -6576,8 +6580,15 @@ fn closure_wrappers(
                     let pointer = apply.value(format!(
                         "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
                     ));
-                    if facts::promoted_byval_param(ty, module).is_some() {
+                    if facts::promoted_byval_param(ty, module).is_some()
+                        || (facts::promoted_owned_param(ty, module).is_some()
+                            && ty.needs_drop(&module.types()))
+                    {
                         values.push(format!("ptr {pointer}"));
+                    } else if facts::promoted_owned_param(ty, module).is_some() {
+                        let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                        let slot = apply.spill(ty, &value);
+                        values.push(format!("ptr {slot}"));
                     } else {
                         let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
                         values.push(format!("{} {value}", apply.ty(ty)));
@@ -6585,7 +6596,7 @@ fn closure_wrappers(
                 }
                 if count < arity {
                     let ty = &function.signature.parameters[count];
-                    if facts::promoted_byval_param(ty, module).is_some() {
+                    if facts::promoted_param(ty, module).is_some() {
                         let slot = apply.spill(ty, "%argument");
                         values.push(format!("ptr {slot}"));
                     } else {
@@ -6593,10 +6604,8 @@ fn closure_wrappers(
                     }
                 }
                 let result = apply.ty(&function.signature.result);
-                let value = apply.value(format!(
-                    "call fastcc {result} {worker}({})",
-                    values.join(", ")
-                ));
+                let value =
+                    apply.emit_fastcc_call(&function.signature.result, &worker, &values, None);
                 apply.instruction(format!("ret {result} {value}"));
                 apply.begin(&owned);
             } else if count + 1 < arity {
@@ -6636,18 +6645,19 @@ fn closure_wrappers(
         let (value, result) = if values.len() == arity {
             let mut passed = Vec::with_capacity(values.len());
             for (value, ty) in values.iter().zip(&function.signature.parameters) {
-                if facts::promoted_byval_param(ty, module).is_some() {
+                if facts::promoted_param(ty, module).is_some() {
                     let slot = apply.spill(ty, value);
                     passed.push(format!("ptr {slot}"));
                 } else {
                     passed.push(format!("{} {value}", apply.ty(ty)));
                 }
             }
-            let arguments = passed.join(", ");
-            let value = apply.value(format!(
-                "call fastcc {} @tz.fn.{name}({arguments})",
-                apply.ty(&function.signature.result)
-            ));
+            let value = apply.emit_fastcc_call(
+                &function.signature.result,
+                &format!("@tz.fn.{name}"),
+                &passed,
+                None,
+            );
             (value, function.signature.result.clone())
         } else {
             let value = apply.make_closure(id, &values);
@@ -7106,20 +7116,16 @@ fn dyn_adapter(
     let count = function.parameters.len();
     let mut passed = Vec::with_capacity(count);
     for (ty, value) in &values[..count] {
-        if facts::promoted_byval_param(ty, module).is_some() {
+        if facts::promoted_param(ty, module).is_some() {
             let slot = adapter.spill(ty, value);
             passed.push(format!("ptr {slot}"));
         } else {
             passed.push(format!("{} {value}", adapter.ty(ty)));
         }
     }
-    let direct = passed.join(", ");
     let emitted_name = adapter.globals.function_name(id).to_owned();
     let mut ty = function.signature.as_type().after_arguments(count);
-    let mut value = adapter.value(format!(
-        "call fastcc {} @tz.fn.{emitted_name}({direct})",
-        adapter.ty(&ty),
-    ));
+    let mut value = adapter.emit_fastcc_call(&ty, &format!("@tz.fn.{emitted_name}"), &passed, None);
     for (argument_type, argument) in &values[count..] {
         (value, ty) = adapter.apply_value(&value, &ty, Some((argument_type, argument)), false);
     }
@@ -9288,6 +9294,7 @@ struct FunctionEmitter<'a, 'b> {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
+    readonly_byval_locals: BTreeSet<usize>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
     borrowed_slot_paths: BTreeMap<String, Vec<Vec<usize>>>,
     preserve_borrowed_fields: bool,
@@ -9332,6 +9339,9 @@ struct FunctionEmitter<'a, 'b> {
     unowned_ssa: BTreeSet<String>,
     /// PB45: non-mutated stack slots whose stored value is statically non-heap-owning.
     unowned_slots: BTreeSet<String>,
+    /// PR57: slots unconditionally moved out in the current basic block (cleared in `begin`,
+    /// removed on bind/assign); `drop_slot` skips them to avoid dead `@tz.free(null)` calls.
+    moved_slots: BTreeSet<String>,
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
     /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
     deferred_maps: BTreeMap<usize, DeferredFusedMap>,

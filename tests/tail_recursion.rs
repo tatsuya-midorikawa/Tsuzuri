@@ -829,3 +829,87 @@ fn loops_unchanged_shared_borrow_parameters_and_preserves_sound_fallbacks() {
     );
     assert_eq!(mixed.matches("br label %loop").count(), 2, "{mixed}");
 }
+
+#[test]
+fn pr57_large_owned_self_tail_recursion_runs_100k_depth_in_constant_stack() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record BigAcc {
+    v0: Vec<i64>,
+    v1: Vec<i64>,
+    v2: Vec<i64>,
+    v3: Vec<i64>,
+    pad: [i64; 64],
+    sum: i64
+}
+
+def rec loop_unchanged :: own i64 -> own BigAcc -> BigAcc
+fn rec loop_unchanged n acc =
+    if n <= 0 then acc
+    else loop_unchanged (n - 1) acc
+
+def rec loop_updated :: own i64 -> own BigAcc -> BigAcc
+fn rec loop_updated n acc =
+    if n <= 0 then acc
+    else loop_updated (n - 1) ({ acc with sum = acc.sum + 1 })
+
+test "100k self tail recursion over >512B owned record runs in O(1) stack" =
+    let init0 = BigAcc {
+        v0: Vec.of_array [1, 2],
+        v1: Vec.of_array [3, 4],
+        v2: Vec.empty(),
+        v3: Vec.empty(),
+        pad: FixedArray.init (\_ -> 0),
+        sum: 10
+    }
+    let r0 = loop_unchanged 100000 init0
+    assert (r0.sum == 10 && r0.v0[1] == 2 && r0.v1[0] == 3)
+
+    let init1 = BigAcc {
+        v0: Vec.of_array [7],
+        v1: Vec.empty(),
+        v2: Vec.empty(),
+        v3: Vec.empty(),
+        pad: FixedArray.init (\_ -> 0),
+        sum: 0
+    }
+    let r1 = loop_updated 100000 init1
+    assert (r1.sum == 100000 && r1.v0[0] == 7)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let unch = definition(&ir, "loop_unchanged");
+        assert!(unch.contains("br label %loop"), "wasm={wasm}\n{unch}");
+        assert!(
+            !unch.contains("call fastcc void @tz.fn.Main.loop_unchanged("),
+            "wasm={wasm}\n{unch}"
+        );
+        let upd = definition(&ir, "loop_updated");
+        assert!(upd.contains("br label %loop"), "wasm={wasm}\n{upd}");
+        assert!(
+            !upd.contains("call fastcc void @tz.fn.Main.loop_updated("),
+            "wasm={wasm}\n{upd}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}

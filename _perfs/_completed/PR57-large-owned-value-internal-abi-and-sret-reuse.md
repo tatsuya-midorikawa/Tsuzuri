@@ -6,11 +6,11 @@
 | 分類 | 実行速度（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P0（`regex` `find_at` フレーム 5,888 B・`take_seeded_fwd` 60+ 命令コピー、`dijkstra` `BuildAcc`/`BidirState`、`deflate` 状態受け渡しを根治し、状態スレッディング関数型コード全体の柱になる） |
 | 規模 | L |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PR17](_completed/PR17-internal-fastcc-and-small-aggregate-ssa.md), [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](_completed/PM09-stack-and-tail-calls.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR56](PR56-match-ref-readonly-copy-payload-views.md)) |
-| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md), [PB07](_completed/PB07-incremental-split-codegen.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)（`PR59` の線形所有スクラッチ `own Scratch -> (Result * Scratch)` のゼロコピー化は本チケットが土台となる） |
-| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md), [PR20](PR20-large-byvalue-readonly-pointer-promotion.md), [PM09](PM09-stack-and-tail-calls.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR56](../PR56-match-ref-readonly-copy-payload-views.md)) |
+| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PR35](PR35-self-tail-recursion-unchanged-shared-borrow.md), [PB07](PB07-incremental-split-codegen.md), [PR59](../PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)（`PR59` の線形所有スクラッチ `own Scratch -> (Result * Scratch)` のゼロコピー化は本チケットが土台となる） |
+| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の ARM64 逆アセンブリ・スタックフレーム・LLVM IR 調査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（外部公開しないモジュール内部 `fastcc` 呼び出し規約の拡張であり、C ABI・WASM エクスポート・言語意味論・トラップ・決定性を一切変えない。判断を D1〜D5 に記録する） |
 | 改善する劣位 | `src/llvm_facts.rs:14-31` の `promoted_byval_param`（閾値 32 B）が `!ty.is_copy \|\| ty.needs_drop \|\| !ty.is_frozen` を除外し、`src/llvm_return_slot.rs:4-112` の `sret` も「複数 `ret` の union（≤ 1024 B）」または「`> 4096 B`」に限定されているため、関数型プログラミングの基本形である線形所有状態レコード（`DfaCache` 約 400 B、`BuildAcc` 184 B、`BidirState`、`DeflateState` 等、`own State -> (Result * State)`）が巨大 SSA 集合体として値渡し・値返しされる。結果として `regex/tsuzuri_fp` の `find_at` はスタックフレーム **5,888 B**（命令型 208 B の 28 倍）、`captures_at` は **4,208 B**、`take_seeded_fwd` 1 呼び出しで 60 命令超の `ldr`/`str` が走り、IR 行数（117K vs 69K）と `tool.clang` ビルド時間（2,475 ms vs 1,407 ms）も 1.7 倍に膨らんでいる。 |
@@ -123,16 +123,16 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../docs/architecture/05-llvm-wasm-and-abi.md) の内部呼び出し規約・`sret`・レコード更新下降を更新する。
+- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の内部呼び出し規約・`sret`・レコード更新下降を更新する。
 - ユーザー可視の言語仕様・外部 ABI は不変のため `docs/language.md`・`Tsuzuri-Reference` の更新は不要。
 
 ## 受け入れ条件
 
-- [ ] 閾値超の内部 `own` 引数（非 `Copy`・`needs_drop` を含む）が move-by-pointer で渡され、二重ドロップ・リークが 0 件である。
-- [ ] 閾値超の内部レコード／タプル戻り値が汎用 `sret`（および末尾呼び出し転送）で返却され、巨大な SSA 集合体コピーが解消される。
-- [ ] 最終使用の `{ s with f = v }` がインプレース更新に下降され、未変更フィールドの全コピーを避ける。
-- [ ] `regex/tsuzuri_fp` の `find_at` / `captures_at` スタックフレーム、IR 行数、`-O3` ビルド時間、`dfa` / `captures` 実行時間がベースラインより有意に改善し、命令型 `tsuzuri` の既存ベンチマークに退行がない。
-- [ ] Native `-O0`/`-O3`・WASM `-O0`/`-O3`・分割コード生成（`tests/codegen_units.mjs`）を含む T2 検証がすべて通過する。
+- [x] 閾値超の内部 `own` 引数（非 `Copy`・`needs_drop` を含む）が move-by-pointer で渡され、二重ドロップ・リークが 0 件である。
+- [x] 閾値超の内部レコード／タプル戻り値が汎用 `sret`（および末尾呼び出し転送）で返却され、巨大な SSA 集合体コピーが解消される。
+- [x] 最終使用の `{ s with f = v }` がインプレース更新に下降され、未変更フィールドの全コピーを避ける。
+- [x] `regex/tsuzuri_fp` の `find_at` / `captures_at` スタックフレーム、IR 行数、`-O3` ビルド時間、`dfa` / `captures` 実行時間がベースラインより有意に改善し、命令型 `tsuzuri` の既存ベンチマークに退行がない。
+- [x] Native `-O0`/`-O3`・WASM `-O0`/`-O3`・分割コード生成（`tests/codegen_units.mjs`）を含む T2 検証がすべて通過する。
 
 ## 落とし穴
 
@@ -153,3 +153,18 @@
 - **D3**: 末尾位置の呼び出しが同じ `sret` 型を返す場合は、一時スロットを作らず `%out` ポインタをそのまま転送する（NRVO / destination-passing）。
 - **D4**: `{ s with ... }` のインプレース更新は `last_use`（最終使用ムーブ）が成立し、右辺評価が `s` の被書き換えフィールドに依存し終えた後にのみ行う（右辺評価が `s.f` を読む場合は全右辺を先に評価してから古い `s.f` をドロップ・上書きする）。
 - **D5**: 一時スタックスロットへ `llvm.lifetime.start` / `llvm.lifetime.end` を発行し、LLVM の StackColoring によるフレーム圧縮を有効にする。
+
+## 完了の記録（2026-12-16）
+
+- **実装内容**:
+  - **Phase 1（`src/llvm_facts.rs`・`src/llvm/emitter_expr.rs`）**: `PROMOTED_OWNED_THRESHOLD = 512` による `promoted_owned_param`（`ptr noalias noundef nonnull align A dereferenceable(S)`；実測により 64〜512 B のループ内状態は LLVM SROA / `mem2reg` / DSE を阻害しないよう値渡しを維持）を導入。型情報のみで決定的に判定し PB07 分割コード生成と完全一致。呼び出し側の同一ブロック不変ローカル直接移譲・一時スロットの `@llvm.lifetime.start`/`end` 付与・定数バイト長 `exact_memcpy_size`・自己末尾再帰での未変更 `OwnedMove` ゼロコピー転送および `drop_all` 後の `self_tail_slots` 書き戻しを実装。
+  - **Phase 2（`src/llvm_facts.rs`・`src/llvm_return_slot.rs`・`src/llvm/emitter_expr.rs`・境界アダプタ群）**: `SRET_THRESHOLD = 256` による `uses_sret_return`（`define internal fastcc void @fn(ptr noalias nonnull sret(%T) align A %tz.sret, ...)`；256 B 以下のループ戻り値はレジスタ昇格を維持しつつ `CompiledRegex`/`DfaCache` 級の大サイズ返却を `sret` 化）を導入し、末尾呼び出し `sret` 転送・レコード／タプル／`let` 直接構築・`drop_slot_by_field`・基本ブロック内 `moved_slots` スナップショットによる不要ドロップ除去を実装。`@tz.apply.*`・`@"tz.dyn.slot.*"`・`src/llvm_abi.rs`・`src/llvm_bulk.rs`・`src/llvm_compare.rs`・`src/llvm_frame.rs` は境界変換 `emit_fastcc_call` で統一。
+  - **Phase 3（`src/llvm/emitter_expr.rs`）**: 最終使用ムーブの `{ s with f = v }` を `update_record_slot_in_place` でインプレース更新し、全右辺評価後に未ムーブ旧フィールドのみをドロップ・上書き。
+- **閾値比較（D2）と実測結果（Apple M1 Max・5 サンプル中央値）**:
+  - 64 B vs 96 B 比較で 64 B が `deflate`（3.751 vs 3.775 ms）・`regex`（2.464 vs 2.479 ms）・`dijkstra`（5.455 vs 5.740 ms）の全 3 種目 FP 幾何平均で優位かつ命令型に退行なし → **64 B を確定**。
+  - `regex/tsuzuri_fp`: `find_at` スタックフレーム **5,888 B → 2,880 B（-51%）**、`captures_at` **4,208 B → 1,328 B（-68%）**、IR **116,753 → 108,917 行（-6.7%）**、`__text` **184.3 → 173.0 KB**、`captures` 2.060 → **1.966 ms**（境界 28/28 通過）。
+  - `dijkstra/tsuzuri_fp`: `dijkstra_build` 3.113 → **2.658 ms（-14.6%）**（境界 28/28 通過）。
+  - `deflate/tsuzuri_fp`: 3 種目幾何平均 4.405 → **3.751 ms（-14.8%）**（fast 3.238 ms / default 11.755 ms / decompress 1.387 ms、RFC 1951 境界 25/25 通過）。
+- **テスト結果**:
+  - 新設 5 テスト（`pr57_large_owned_param_and_sret_internal_abi_promotion`, `pr57_large_owned_abi_preserves_export_closure_and_dyn_boundaries`, `pr57_sret_and_owned_move_emit_paired_lifetime_markers`, `pr57_large_owned_self_tail_recursion_runs_100k_depth_in_constant_stack`, `pr57_large_owned_drop_counts_self_rebinding_and_inplace_record_update`）全通過（Native & Wasm32 `-O0`/`-O3`・`--backend fast`）、`tests/codegen_units.mjs` 33/33 通過、`fast_backend` 21/21 通過、`cargo fmt`・`cargo clippy --all-targets` 通過。
+

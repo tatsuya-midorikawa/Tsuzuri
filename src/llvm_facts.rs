@@ -7,6 +7,27 @@ const BUDGET: usize = 200_000;
 /// value parameter is promoted to a read-only pointer in internal function signatures (PR20).
 pub(in crate::llvm) const PROMOTED_BYVAL_THRESHOLD: usize = 32;
 
+/// Minimum portable lower-bound size (in bytes) above which an internal `fastcc` `own` aggregate
+/// parameter (including `!is_copy` / `needs_drop` types) is promoted to move-by-pointer (PR57).
+/// Kept at 512 B so medium loop-carried records (`64..=512 B`, e.g. `DfaCache`, `LazyDfa`,
+/// `SearchScratch`) remain SSA values that LLVM SROA/mem2reg/DSE can promote into registers.
+pub(in crate::llvm) const PROMOTED_OWNED_THRESHOLD: usize = 512;
+
+/// Minimum portable lower-bound size (in bytes) above which an internal `fastcc` aggregate return
+/// uses caller-allocated `ptr noalias nonnull sret(%T)` destination-passing (PR57).
+/// Kept at 256 B so smaller loop-carried return tuples (`<= 256 B`) stay eligible for register
+/// promotion while large returns (`> 256 B`, e.g. `CompiledRegex`, `(Maybe<...>, DfaCache)`) avoid
+/// stack/return copies.
+pub(in crate::llvm) const SRET_THRESHOLD: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::llvm) enum PromotedParam {
+    /// PR20: immutable frozen `Copy` `!needs_drop` aggregate (`> 32 B`).
+    ReadOnlyByVal { size: usize, align: usize },
+    /// PR57: large owned aggregate (`> 64 B`, may be `!is_copy` / `needs_drop`).
+    OwnedMove { size: usize, align: usize },
+}
+
 /// Whether a value parameter of type `ty` is promoted to
 /// `ptr readonly nocapture noundef nonnull align A dereferenceable(S)` in internal
 /// `@tz.fn.*` / `@tz.specialized.*` signatures (PR20). Depends only on `(ty, module)` so
@@ -33,10 +54,74 @@ pub(in crate::llvm) fn promoted_byval_param(
     (size > PROMOTED_BYVAL_THRESHOLD).then_some((size, align))
 }
 
-/// The LLVM IR parameter type of an internal `@tz.fn.*` / `@tz.specialized.*` parameter:
-/// `ptr` when PR20 promotes a large frozen `Copy` aggregate, otherwise `llvm_type(ty, module)`.
-pub(in crate::llvm) fn param_llvm_type(ty: &Type, module: &CheckedModule) -> String {
+/// PR57 Phase 1: whether an `own` aggregate parameter (`> 64 B`, including `!is_copy` /
+/// `needs_drop` records, tuples, unions, and fixed arrays) is promoted to a move-by-pointer
+/// `ptr noalias noundef nonnull align A dereferenceable(S)` in internal `fastcc` signatures.
+/// Depends solely on `(ty, module)` so PB07 split codegen units compute identical declarations.
+pub(in crate::llvm) fn promoted_owned_param(
+    ty: &Type,
+    module: &CheckedModule,
+) -> Option<(usize, usize)> {
+    if !matches!(
+        ty,
+        Type::Record(..) | Type::Tuple(..) | Type::Union(..) | Type::FixedArray(..)
+    ) {
+        return None;
+    }
     if promoted_byval_param(ty, module).is_some() {
+        return None;
+    }
+    let types = module.types();
+    if ty.carries_loans(&types) {
+        return None;
+    }
+    if matches!(ty, Type::Union(..)) && types.recursive(ty) {
+        return None;
+    }
+    let (size, align) = layout_bound(ty, module, true);
+    (size > PROMOTED_OWNED_THRESHOLD).then_some((size, align))
+}
+
+/// Unified promotion query for internal `fastcc` parameters (PR20 read-only + PR57 owned move).
+pub(in crate::llvm) fn promoted_param(ty: &Type, module: &CheckedModule) -> Option<PromotedParam> {
+    if let Some((size, align)) = promoted_byval_param(ty, module) {
+        Some(PromotedParam::ReadOnlyByVal { size, align })
+    } else {
+        promoted_owned_param(ty, module)
+            .map(|(size, align)| PromotedParam::OwnedMove { size, align })
+    }
+}
+
+/// PR57 Phase 2: whether an internal `fastcc` function returning `ty` uses destination-passing
+/// `void @fn(ptr noalias nonnull sret(%T) align A %tz.sret, ...)`. Depends solely on
+/// `(ty, module)` so PB07 split codegen units agree on declarations.
+pub(in crate::llvm) fn uses_sret_return(
+    ty: &Type,
+    module: &CheckedModule,
+) -> Option<(usize, usize)> {
+    if !matches!(
+        ty,
+        Type::Record(..) | Type::Tuple(..) | Type::Union(..) | Type::FixedArray(..)
+    ) {
+        return None;
+    }
+    let types = module.types();
+    if matches!(ty, Type::Union(..)) && types.recursive(ty) {
+        return None;
+    }
+    if let Type::Union(id, args) = ty
+        && !union_layout(*id, args, module).is_aggregate()
+    {
+        return None;
+    }
+    let (size, align) = layout_bound(ty, module, true);
+    (size > SRET_THRESHOLD).then_some((size, align))
+}
+
+/// The LLVM IR parameter type of an internal `@tz.fn.*` / `@tz.specialized.*` parameter:
+/// `ptr` when PR20 or PR57 promotes a large aggregate, otherwise `llvm_type(ty, module)`.
+pub(in crate::llvm) fn param_llvm_type(ty: &Type, module: &CheckedModule) -> String {
+    if promoted_param(ty, module).is_some() {
         "ptr".into()
     } else {
         llvm_type(ty, module)
@@ -99,6 +184,9 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
                 return format!(
                     " readonly nocapture noundef nonnull align {align} dereferenceable({size})"
                 );
+            }
+            if let Some((size, align)) = promoted_owned_param(ty, module) {
+                return format!(" noalias noundef nonnull align {align} dereferenceable({size})");
             }
             let Type::Reference(target, mutable) = ty else {
                 return String::new();
@@ -1631,10 +1719,15 @@ pub(super) fn apply(
         return facts;
     }
     let instructions: Vec<_> = lines.iter().map(|line| instruction(line)).collect();
-    if defined_result(function, module, &instructions) {
+    let uses_sret = uses_sret_return(&function.signature.result, module).is_some();
+    let has_owned_promoted = function
+        .parameters
+        .iter()
+        .any(|parameter| promoted_owned_param(&parameter.ty, module).is_some());
+    if !uses_sret && defined_result(function, module, &instructions) {
         facts.result = "noundef ";
     }
-    let summarize_memory = memory_summarizable(&instructions);
+    let summarize_memory = !uses_sret && !has_owned_promoted && memory_summarizable(&instructions);
     let has_roots = function.parameters.iter().any(|parameter| {
         promoted_byval_param(&parameter.ty, module).is_some()
             || matches!(

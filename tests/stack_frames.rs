@@ -579,3 +579,45 @@ fn literals_buffers_and_environments_share_the_function_budget() {
         assert_eq!(body.matches("call ptr @tz.alloc(").count(), 1, "{body}");
     }
 }
+
+#[test]
+fn pr57_sret_and_owned_move_emit_paired_lifetime_markers() {
+    let source = r#"
+record Big {
+    a: Vec<i64>,
+    b: Vec<i64>,
+    c: Vec<i64>,
+    d: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+def make :: i64 -> Big
+fn make n = Big { a: Vec.of_array [n], b: Vec.empty(), c: Vec.empty(), d: Vec.empty(), pad: FixedArray.init (\_ -> 0), tag: n }
+
+def consume :: own Big -> i64
+fn consume x = x.tag + Vec.len (ref x.a)
+
+def caller :: i64 -> i64
+fn caller n =
+    consume (make n) + consume (make (n + 1))
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let body = body_of(&ir, "caller");
+        let starts = body
+            .matches("call void @llvm.lifetime.start.p0(i64 -1, ptr ")
+            .count();
+        let ends = body
+            .matches("call void @llvm.lifetime.end.p0(i64 -1, ptr ")
+            .count();
+        assert!(
+            starts >= 2,
+            "wasm={wasm} expected >= 2 lifetime.start markers:\n{body}"
+        );
+        assert_eq!(
+            starts, ends,
+            "wasm={wasm} unmatched lifetime markers:\n{body}"
+        );
+    }
+}
