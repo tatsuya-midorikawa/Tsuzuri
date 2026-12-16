@@ -1558,7 +1558,10 @@ def main :: unit -> i32 = \() ->
             .next()
             .unwrap();
         assert!(
-            fp_body.contains("@tz.desc.Array.") || fp_body.contains("@tz.fn.Array."),
+            fp_body.matches("@tz.alloc(").count() >= 2
+                && (fp_body.contains("@tz.desc.Array.")
+                    || fp_body.contains("@tz.fn.Array.")
+                    || fp_body.contains("@tz.specialized.")),
             "WASM limited heap must NOT fuse filter_pipeline_kernel:\n{fp_body}"
         );
         let mm_body = ir
@@ -1611,7 +1614,10 @@ def main :: unit -> i32 = \() ->
             .next()
             .unwrap();
         assert!(
-            fp_body.contains("@tz.desc.Array.") || fp_body.contains("@tz.fn.Array."),
+            fp_body.matches("@tz.alloc(").count() >= 2
+                && (fp_body.contains("@tz.desc.Array.")
+                    || fp_body.contains("@tz.fn.Array.")
+                    || fp_body.contains("@tz.specialized.")),
             "-g debug build must NOT fuse filter_pipeline_kernel:\n{fp_body}"
         );
     }

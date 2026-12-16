@@ -760,6 +760,335 @@ fn objc_autorelease_pool_direct_call_drops_captures_before_pop() {
 }
 
 #[test]
+fn pr55_generic_pipeline_specialization_iter_fold_and_user_hofs() {
+    let module = analyze(
+        "def apply2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+         fn apply2 f a b = f a b
+
+         def apply3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64
+         fn apply3 f a b c = f a b c
+
+         def apply2_curried :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+         fn apply2_curried f a b = (f a) b
+
+         def apply2_piped :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+         fn apply2_piped f a b = b |> f a
+
+         def fold_iter :: i64 -> [i64] -> i64
+         fn fold_iter n big_arr =
+             let total = Iter.range 0 n |> Iter.fold (\\acc i -> acc + big_arr[i]) 0
+             total + big_arr.length
+
+         def user_hofs :: [i64] -> i64 -> i64
+         fn user_hofs big_arr x =
+             let r2 = x |> apply2 (\\a b -> a + b + big_arr[0]) 10
+             let r3 = x |> apply3 (\\a b c -> a + b + c + big_arr[0]) 10 20
+             let rc = x |> apply2_curried (\\a b -> a * 2 + b + big_arr[0]) 5
+             let rp = x |> apply2_piped (\\a b -> a * 3 + b + big_arr[0]) 5
+             r2 + r3 + rc + rp + big_arr.length",
+    )
+    .unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap(),
+            "deterministic IR (wasm={wasm})"
+        );
+        for name in ["fold_iter", "user_hofs"] {
+            let root = format!("tz.fn.Main.{name}");
+            assert!(
+                body(&ir, &root).contains("@tz.specialized."),
+                "{name} wasm={wasm} must specialize:\n{}",
+                body(&ir, &root)
+            );
+            let mut visited = std::collections::BTreeSet::new();
+            let mut pending = vec![root];
+            while let Some(cur) = pending.pop() {
+                if !visited.insert(cur.clone()) {
+                    continue;
+                }
+                let Some(fn_ir) = ir.split("\n\n").find(|blk| {
+                    blk.starts_with("define ")
+                        && blk.lines().next().unwrap().contains(&format!("@{cur}("))
+                }) else {
+                    continue;
+                };
+                for line in fn_ir.lines().filter(|line| line.contains("call ")) {
+                    let target_text = callee(line);
+                    let (_, target) = target_text
+                        .split_once('@')
+                        .unwrap_or_else(|| panic!("wasm={wasm} {cur}: indirect call: {line}"));
+                    assert_ne!(target, "tz.alloc", "wasm={wasm} {cur}: {line}");
+                    assert_ne!(target, "tz.closure.clone", "wasm={wasm} {cur}: {line}");
+                    assert!(
+                        !target.starts_with("tz.apply."),
+                        "wasm={wasm} {cur}: {line}"
+                    );
+                    if target.starts_with("tz.") {
+                        pending.push(target.to_owned());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pr55_pipe_evaluation_order_and_execution_native_and_wasm() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def combine :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn combine f a b = f a b
+
+def combine3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64
+fn combine3 f a b c = f a b c
+
+def combine_curried :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn combine_curried f a b = (f a) b
+
+def combine_piped :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn combine_piped f a b = b |> f a
+
+def make_adder :: i64 -> (i64 -> i64)
+fn make_adder a = \b -> a + b
+
+test "pipe evaluates lhs before rhs arguments" =
+    let state = Atomic.create 0
+    let step = \cell expected next val -> {
+        let prev = Atomic.load cell;
+        assert (prev == expected);
+        Atomic.store cell next;
+        val
+    }
+    let res =
+        step (ref state) 0 1 100
+        |> combine (\x y -> x * 10 + y) (step (ref state) 1 2 5)
+    assert (res == 150)
+    assert (Atomic.load (ref state) == 2)
+
+test "pipe evaluates lhs overflow exception before rhs side effect" =
+    let ran = Atomic.create 0
+    let touch = \cell -> { Atomic.store cell 1; 1 }
+    let max_i64 = 9223372036854775807
+    let outcome =
+        try
+            (@checked (max_i64 + 1)) |> combine (\a b -> a + b) (touch (ref ran))
+        with
+        | e is OverflowException -> e
+    match outcome with
+    | Result.Error _ -> ()
+    | Result.Ok _ -> assert false
+    assert (Atomic.load (ref ran) == 0)
+
+test "iter fold and user multi-arg hofs via pipe and curried apply" =
+    let big = [10, 20, 30, 40, 50]
+    let sum = Iter.range 0 big.length |> Iter.fold (\acc i -> acc + big[i]) 0
+    assert (sum == 150)
+    let r2 = 7 |> combine (\a b -> a * 10 + b + big[2]) 3
+    let r3 = 7 |> combine3 (\a b c -> a + b + c + big[1]) 3 5
+    let rc = 7 |> combine_curried (\a b -> a * 4 + b + big[0]) 3
+    let rp = 7 |> combine_piped (\a b -> a * 5 + b + big[4]) 3
+    assert (r2 == 67)
+    assert (r3 == 35)
+    assert (rc == 29)
+    assert (rp == 72)
+    assert ((5 |> make_adder 10) == 15)
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pr55_soundness_regressions_borrowed_records_early_return_match_move_and_deref() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. Bug 1 (later_mutates forwarding of borrowed record callback), Bug 2 (record_wrapper_field_param
+    //    with early return), Bug 3 (Match last-use moves_binding with borrowed capture), Bug 4
+    //    (deref r of ref Record parameter with Drop capture).
+    let source = r#"
+record DropTok { weight: i64, log: Arc<Atomic<i64>> }
+instance Drop<DropTok> {
+    fn drop tok =
+        let _ = Atomic.fetch_add (Arc.get (ref tok.log)) tok.weight
+        ()
+}
+
+record Mapper { arr: [i64], f: i64 -> i64 }
+
+def helper_mapper :: own Mapper -> i64 -> i64
+fn helper_mapper m k = (m.f k) + m.arr[0]
+
+def side_effect :: ref mut i64 -> i64
+fn side_effect r = { deref r = deref r + 1; deref r }
+
+def outer_mapper :: own Mapper -> ref mut i64 -> i64
+fn outer_mapper m r = helper_mapper m (side_effect r)
+
+record CondMapper { x: i64, f: i64 -> i64 }
+
+def make_cond_mapper :: own (i64 -> i64) -> bool -> CondMapper
+fn make_cond_mapper f cond =
+    CondMapper {
+        x: if cond then return CondMapper { x: 0, f: \n -> n } else 1,
+        f: f
+    }
+
+def run_cond_mapper :: own CondMapper -> i64 -> i64
+fn run_cond_mapper m v = (m.f v) + m.x
+
+record ArrBox { arr: [i64], tag: i64 }
+
+def consume_arr :: own [i64] -> i64
+fn consume_arr xs = xs.length
+
+def apply2_box :: (i64 -> i64) -> i64 -> i64
+fn apply2_box f k = f k
+
+def use_mapper_val :: own Mapper -> i64
+fn use_mapper_val m = (m.f 1) + m.arr[0]
+
+def forward_deref :: ref Mapper -> i64
+fn forward_deref r = use_mapper_val (deref r)
+
+test "bug1: record-carried borrowed callback passed with mutating later arg does not SIGABRT" =
+    let mut cell = 10
+    let cap_arr = [100, 200, 300]
+    let m = Mapper { arr: [7, 8], f: \n -> n + cap_arr[0] + cap_arr[1] }
+    let res = outer_mapper m (ref mut cell)
+    assert (cell == 11)
+    assert (res == 11 + 100 + 200 + 7)
+
+test "bug2: record wrapper with early return does not drop caller stack closure" =
+    let cap = [40, 50, 60]
+    let r_true = run_cond_mapper (make_cond_mapper (\n -> n + cap[0] + cap[1]) true) 5
+    let r_false = run_cond_mapper (make_cond_mapper (\n -> n + cap[0] + cap[1]) false) 5
+    assert (r_true == 5)
+    assert (r_false == 5 + 40 + 50 + 1)
+
+test "bug3: capture_values_borrowing respects Match last-use moves_binding" =
+    let b = ArrBox { arr: [100, 101, 102, 103], tag: 7 }
+    let res = apply2_box (\x -> x + b.arr[0] + b.arr[1] + b.arr[2] + b.arr[3]) (
+        match b with
+        | ArrBox { arr: xs, tag: _ } ->
+            let _n = consume_arr xs
+            let clobber = Array.init 4 (\i -> 999999 + i)
+            clobber[0] - 999999 - 3
+    )
+    assert (res == 403)
+
+test "bug4: forwarding deref of ref Record does not leak cloned closure captures" =
+    let log = Arc.new (Atomic.create 0)
+    let res = {
+        let tok = Arc.new (DropTok { weight: 42, log: Arc.share (ref log) });
+        let cap = [10, 20];
+        let m = Mapper { arr: [5], f: \n -> n + cap[0] + (Arc.get (ref tok)).weight };
+        forward_deref (ref m)
+    }
+    assert (res == 1 + 10 + 42 + 5)
+    // Both original `m` and the `deref r` clone must drop their Arc handles so DropTok runs once (+42, not 0).
+    assert (Atomic.load (Arc.get (ref log)) == 42)
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // 2. Bug 1b: Exhausting the 1,024-worker specialization budget while forwarding a record with
+    //    `borrowed_field_paths` into an unspecialized callee must clone the borrowed closure field
+    //    rather than moving a stack closure into an owning callee (no SIGABRT / UAF).
+    let mut budget_source = String::from(
+        "record Mapper { arr: [i64], f: i64 -> i64 }
+         def leaf :: own Mapper -> i64 -> i64
+         fn leaf m k = (m.f k) + m.arr[0]
+         def outer :: own Mapper -> i64 -> i64
+         fn outer m k = leaf m (k + 1)
+         def run_one :: (i64 -> i64) -> i64 -> i64
+         fn run_one f x = f x\n",
+    );
+    for i in 0..1030 {
+        writeln!(
+            budget_source,
+            "def pad{i} :: i64 -> i64
+             fn pad{i} x = run_one (\\v -> v + {i}) x"
+        )
+        .unwrap();
+    }
+    budget_source.push_str(
+        "test \"bug1b: budget-exhausted forwarding of borrowed record closure stays memory-safe\" =
+             let mut acc = 0
+             acc = acc + pad0 1 + pad1029 1
+             let cap = [30, 40, 50]
+             let m = Mapper { arr: [7], f: \\n -> n + cap[0] + cap[1] }
+             let r = outer m 5
+             assert (r == 6 + 30 + 40 + 7)
+             assert (acc > 0)\n",
+    );
+    let budget_module = analyze(&budget_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &budget_module,
+            &TestOptions {
+                target,
+                optimization: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("budget {target:?}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "budget {target:?}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+#[test]
 fn higher_order_builtins_execute_with_zero_closure_allocs_and_exact_semantics() {
     use tsuzuri::driver::{Target, TestOptions, run_tests};
 

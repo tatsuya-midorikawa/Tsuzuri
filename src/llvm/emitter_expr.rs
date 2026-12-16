@@ -52,6 +52,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             symbol,
             specializations,
             known_closures: BTreeMap::new(),
+            known_field_closures: BTreeMap::new(),
             // An owned function's environment outlives each call (B07).
             borrowed_locals: if function.owned_captures {
                 function.parameters[..function.capture_count]
@@ -61,6 +62,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else {
                 BTreeSet::new()
             },
+            borrowed_field_paths: BTreeMap::new(),
+            borrowed_slot_paths: BTreeMap::new(),
+            preserve_borrowed_fields: false,
             mutable_locals: BTreeSet::new(),
             self_tail_slots: BTreeMap::new(),
             mutated_locals: BTreeSet::new(),
@@ -129,10 +133,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         for parameter in &self.function.parameters[..key.borrowed] {
             self.borrowed_locals.insert(parameter.id);
         }
-        for (index, target) in &key.callbacks {
-            let local = self.function.parameters[*index].id;
-            self.borrowed_locals.insert(local);
-            self.known_closures.insert(local, *target);
+        for (slot, target) in &key.callbacks {
+            let local = self.function.parameters[slot.param].id;
+            if slot.path.is_empty() {
+                self.borrowed_locals.insert(local);
+                self.known_closures.insert(local, *target);
+            } else {
+                self.known_field_closures
+                    .insert((local, slot.path.clone()), *target);
+                self.borrowed_field_paths
+                    .entry(local)
+                    .or_default()
+                    .push(slot.path.clone());
+            }
         }
         self
     }
@@ -985,6 +998,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         self.bind_storage(local.id, slot.clone());
         if local.ty.needs_drop(&self.module.types()) && !self.borrowed_locals.contains(&local.id) {
+            if let Some(paths) = self.borrowed_field_paths.get(&local.id) {
+                self.borrowed_slot_paths.insert(slot.clone(), paths.clone());
+            }
             self.scopes
                 .last_mut()
                 .unwrap()
@@ -1131,7 +1147,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else {
                 None
             };
+            let preserve_borrowed = matches!(
+                expression.kind,
+                TypedExprKind::Local(src_id) if self.borrowed_field_paths.contains_key(&src_id)
+            );
+            let prev_preserve_borrowed =
+                std::mem::replace(&mut self.preserve_borrowed_fields, preserve_borrowed);
             let value_and_frames = direct_slot.is_none().then(|| self.frame_value(expression));
+            self.preserve_borrowed_fields = prev_preserve_borrowed;
             let temp_scope = self.scopes.pop().unwrap();
             self.unmarked_frames -= unmarked;
             self.array_heap_initializer = previous_array;
@@ -1154,6 +1177,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.bind_frames(local, Vec::new());
             } else {
                 let (value, frames) = value_and_frames.unwrap();
+                if let TypedExprKind::Local(src_id) = expression.kind {
+                    if let Some(paths) = self.borrowed_field_paths.get(&src_id).cloned() {
+                        for path in &paths {
+                            if let Some(&target) =
+                                self.known_field_closures.get(&(src_id, path.clone()))
+                            {
+                                self.known_field_closures
+                                    .insert((local.id, path.clone()), target);
+                            }
+                        }
+                        self.borrowed_field_paths.insert(local.id, paths);
+                    }
+                }
                 self.bind_local(local, &value);
                 self.ranges.bind(self.module, local, expression);
                 self.bind_frames(local, frames);
@@ -1293,15 +1329,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         index: usize,
         arguments: &[TypedExpr],
     ) -> String {
+        let refs: Vec<&TypedExpr> = arguments.iter().collect();
+        let order: Vec<usize> = (0..arguments.len()).collect();
+        self.eval_promoted_argument_ordered(argument, index, index, &refs, &order)
+    }
+
+    fn eval_promoted_argument_ordered(
+        &mut self,
+        argument: &TypedExpr,
+        param_index: usize,
+        eval_step: usize,
+        arguments: &[&TypedExpr],
+        eval_order: &[usize],
+    ) -> String {
         if self.is_place(argument) {
             let safe_direct = if self.is_frozen_stack_place(argument) {
                 true
             } else {
-                let later_pure = arguments[index + 1..]
+                let later_pure = eval_order[eval_step + 1..]
                     .iter()
-                    .all(|later| self.is_pure_read_expr(later));
+                    .all(|&later| self.is_pure_read_expr(arguments[later]));
                 let other_has_mut_ref = arguments.iter().enumerate().any(|(other, arg)| {
-                    other != index
+                    other != param_index
                         && (Self::contains_mutable_ref(&arg.ty, self.module)
                             || matches!(arg.kind, TypedExprKind::Borrow(_, true)))
                 });
@@ -1712,10 +1761,23 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "store {} zeroinitializer, ptr {slot}",
                 self.ty(&expression.ty)
             ));
+            let value = if !self.preserve_borrowed_fields
+                && let TypedExprKind::Local(id) = expression.kind
+                && let Some(paths) = self.borrowed_field_paths.get(&id).cloned()
+            {
+                // Moving a record with caller-borrowed closure fields into an unspecialized
+                // consumer (e.g., specialization budget fallback or `later_mutates`): clone the
+                // borrowed closure fields into fresh heap-owned closures so the consumer can
+                // safely own and drop them without freeing or UAFing the caller's closure.
+                self.clone_borrowed_field_paths(&expression.ty, &value, &paths)
+            } else {
+                value
+            };
             if relocate {
                 let frames = self.frame_of_place(expression);
                 return self.relocate(&expression.ty, &value, &frames);
             }
+            return value;
         }
         value
     }
@@ -2356,6 +2418,41 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         transform,
                         &expression.ty,
                     )
+                {
+                    return result;
+                }
+                if let Some(sat) =
+                    call_specialization::as_saturated_direct_call(expression, self.module)
+                    && self.can_emit_saturated_direct_call(sat.function)
+                {
+                    if !self.globals.wasm
+                        && sat.arguments.len() == 2
+                        && let TypedExprKind::Call(inner, _) = &callee.kind
+                        && let Some((builtin, vector)) =
+                            Self::simd_compare_target(self.module, inner, 2)
+                    {
+                        let right = self.expression(sat.arguments[1]);
+                        let left = self.expression(sat.arguments[0]);
+                        let value = self.simd_compare(builtin, vector, &left, &right);
+                        self.cover_call(sat.function);
+                        return value;
+                    }
+                    return self.emit_saturated_direct_call(&sat);
+                }
+                if let Some((head, target, args, eval_order)) =
+                    call_specialization::chained_closure_call(
+                        expression,
+                        &self.known_closures,
+                        &self.known_field_closures,
+                        self.module,
+                    )
+                    && self.specializations.can_borrow(target, self.module)
+                    && self.closure_unaffected_by_iter(
+                        head,
+                        eval_order[1..].iter().map(|&idx| args[idx]),
+                    )
+                    && let Some(result) =
+                        self.borrowed_call_ordered(head, target, &args, &eval_order, true)
                 {
                     return result;
                 }
@@ -4364,8 +4461,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         arguments: &[TypedExpr],
     ) -> String {
         if !matches!(callee.kind, TypedExprKind::Function(_))
-            && let Some(target) =
-                call_specialization::target(callee, &self.known_closures, self.module)
+            && let Some(target) = call_specialization::target_with_fields(
+                callee,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
             && target.bound + arguments.len()
                 == self.module.functions[target.function].parameters.len()
             && self.closure_unaffected_by(callee, arguments)
@@ -4393,77 +4494,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         if let Some(id) = direct
             && arguments.len() == self.module.functions[id].parameters.len()
+            && self.can_emit_saturated_direct_call(id)
         {
-            let mut callbacks = Vec::new();
-            for index in self.specializations.eligible[id].clone() {
-                if matches!(arguments[index].kind, TypedExprKind::BorrowOperand(_))
-                    || !self.closure_unaffected_by(&arguments[index], &arguments[index + 1..])
-                {
-                    continue;
-                }
-                if let Some(target) = call_specialization::target(
-                    &arguments[index],
-                    &self.known_closures,
-                    self.module,
-                ) && self.specializations.can_borrow(target, self.module)
-                {
-                    callbacks.push((index, target));
-                }
-            }
-            if !callbacks.is_empty()
-                && let Some(symbol) = self.specializations.request_symbol(
-                    self.globals,
-                    Specialization {
-                        function: id,
-                        callbacks: callbacks.clone(),
-                        borrowed: 0,
-                    },
-                )
-            {
-                let signature = self.module.functions[id].signature.clone();
-                let temporary_base = self.temporaries.len();
-                let mut operand_cleanup = Vec::new();
-                let mut callback_cleanup = Vec::new();
-                let mut values = Vec::with_capacity(arguments.len());
-                for (index, argument) in arguments.iter().enumerate() {
-                    let value = if let Some((_, target)) =
-                        callbacks.iter().find(|(slot, _)| *slot == index)
-                    {
-                        let argument = self.skip_identity_calls(argument);
-                        if self.is_place(argument) {
-                            self.expression_mode(argument, false)
-                        } else {
-                            let captures = self.capture_values(argument);
-                            self.capture_cleanup(*target, &captures, &mut callback_cleanup);
-                            let captures: Vec<_> =
-                                captures.into_iter().map(|(value, _)| value).collect();
-                            self.stack_closure(*target, &captures)
-                        }
-                    } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
-                        self.operand_borrow(argument, operand, &mut operand_cleanup)
-                    } else if facts::promoted_byval_param(&signature.parameters[index], self.module)
-                        .is_some()
-                    {
-                        let ptr = self.eval_promoted_argument(argument, index, arguments);
-                        values.push(format!("ptr {ptr}"));
-                        continue;
-                    } else {
-                        self.expression(argument)
-                    };
-                    values.push(format!("{} {value}", self.ty(&argument.ty)));
-                }
-                let result = self.value(format!(
-                    "call fastcc {} {symbol}({})",
-                    self.ty(&signature.result),
-                    values.join(", ")
-                ));
-                self.release_operands(operand_cleanup);
-                for (ty, value, frames) in callback_cleanup.iter().rev() {
-                    self.drop_framed(ty, value, frames);
-                }
-                self.temporaries.truncate(temporary_base);
-                self.remember_temporary(&signature.result, &result, &[]);
-                return result;
+            let sat = call_specialization::SaturatedDirectCall {
+                function: id,
+                arguments: arguments.iter().collect(),
+                eval_order: (0..arguments.len()).collect(),
+            };
+            let callbacks = self.collect_specialized_callbacks(&sat);
+            if !callbacks.is_empty() {
+                return self.emit_saturated_direct_call_with_callbacks(&sat, callbacks);
             }
         }
         let borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
@@ -4648,7 +4688,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             if arguments.len() == 1
                 && call_specialization::is_domain_run_wrapper(function)
-                && self.specializations.eligible[id].contains(&0)
+                && self.specializations.eligible[id]
+                    .contains(&call_specialization::CallbackSlot::direct(0))
                 && let Some(value) = self.domain_run_call(id, &arguments[0])
             {
                 return value;
@@ -4904,64 +4945,56 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return value;
             }
         }
-        if !matches!(callee.kind, TypedExprKind::Function(_)) {
-            if let Some(target) =
-                call_specialization::target(callee, &self.known_closures, self.module)
+        if matches!(callee.kind, TypedExprKind::Call(..))
+            && let Some(sat) =
+                call_specialization::as_saturated_call_parts(callee, arguments, self.module)
+            && self.can_emit_saturated_direct_call(sat.function)
+        {
+            return self.emit_saturated_direct_call(&sat);
+        }
+        if !matches!(callee.kind, TypedExprKind::Function(_))
+            && let Some((head, target, all_args)) = call_specialization::chained_closure_call_parts(
+                callee,
+                arguments,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
+            && self.closure_unaffected_by_iter(head, all_args.iter().copied())
+            && self.specializations.can_borrow(target, self.module)
+        {
+            let eval_order: Vec<usize> = (0..all_args.len()).collect();
+            if let Some(value) =
+                self.borrowed_call_ordered(head, target, &all_args, &eval_order, false)
             {
-                if target.bound + arguments.len()
-                    == self.module.functions[target.function].parameters.len()
-                    && self.closure_unaffected_by(callee, arguments)
-                    && self.specializations.can_borrow(target, self.module)
-                {
-                    if let Some(value) = self.borrowed_call(callee, target, arguments) {
-                        return value;
-                    }
-                }
+                return value;
+            }
+        }
+        if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+            let function = &self.module.functions[id];
+            if arguments.len() < function.parameters.len() {
+                let values: Vec<_> = arguments
+                    .iter()
+                    .map(|argument| self.expression(argument))
+                    .collect();
+                return self.make_closure(id, &values);
+            }
+            if arguments.len() == function.parameters.len()
+                && self.can_emit_saturated_direct_call(id)
+            {
+                let sat = call_specialization::SaturatedDirectCall {
+                    function: id,
+                    arguments: arguments.iter().collect(),
+                    eval_order: (0..arguments.len()).collect(),
+                };
+                return self.emit_saturated_direct_call(&sat);
             }
         }
         let known = match &callee.kind {
             &TypedExprKind::Function(FunctionRef::User(id)) => {
                 let function = &self.module.functions[id];
-                if arguments.len() < function.parameters.len() {
-                    let values: Vec<_> = arguments
-                        .iter()
-                        .map(|argument| self.expression(argument))
-                        .collect();
-                    return self.make_closure(id, &values);
-                }
-                let mut callbacks = Vec::new();
-                if arguments.len() == function.parameters.len() {
-                    for index in self.specializations.eligible[id].clone() {
-                        if !self.closure_unaffected_by(&arguments[index], &arguments[index + 1..]) {
-                            continue;
-                        }
-                        if let Some(target) = call_specialization::target(
-                            &arguments[index],
-                            &self.known_closures,
-                            self.module,
-                        ) {
-                            if self.specializations.can_borrow(target, self.module) {
-                                callbacks.push((index, target));
-                            }
-                        }
-                    }
-                }
-                let symbol = if callbacks.is_empty() {
-                    format!("@tz.fn.{}", self.globals.function_name(id))
-                } else if let Some(symbol) = self.specializations.request_symbol(
-                    self.globals,
-                    Specialization {
-                        function: id,
-                        callbacks: callbacks.clone(),
-                        borrowed: 0,
-                    },
-                ) {
-                    symbol
-                } else {
-                    callbacks.clear();
-                    format!("@tz.fn.{}", self.globals.function_name(id))
-                };
-                Some((symbol, function.signature.clone(), callbacks, true))
+                let symbol = format!("@tz.fn.{}", self.globals.function_name(id));
+                Some((symbol, function.signature.clone(), true))
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
                 let count = instance.builtin.scheme().parameters.len();
@@ -4983,67 +5016,46 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         types: instance.types.iter().map(codegen_identity).collect(),
                     })
                     .or_insert_with(|| codegen_identity(&callee.ty));
-                Some((
-                    builtin_symbol(instance, self.module),
-                    signature,
-                    Vec::new(),
-                    false,
-                ))
+                Some((builtin_symbol(instance, self.module), signature, false))
             }
             _ => None,
         };
         let mut borrowed = false;
-        let (mut value, mut ty, consumed) =
-            if let Some((symbol, signature, callbacks, promote_params)) = known {
-                let temporary_base = self.temporaries.len();
-                let count = signature.parameters.len();
-                let direct_args = &arguments[..count];
-                let mut values = Vec::new();
-                let mut cleanup = Vec::new();
-                for (index, argument) in direct_args.iter().enumerate() {
-                    if let Some((_, target)) = callbacks.iter().find(|(slot, _)| *slot == index) {
-                        let argument = self.skip_identity_calls(argument);
-                        let value = if self.is_place(argument) {
-                            self.expression_mode(argument, false)
-                        } else {
-                            let captures = self.capture_values(argument);
-                            self.capture_cleanup(*target, &captures, &mut cleanup);
-                            let captures: Vec<_> =
-                                captures.into_iter().map(|(value, _)| value).collect();
-                            self.stack_closure(*target, &captures)
-                        };
-                        values.push(format!("{} {value}", self.ty(&argument.ty)));
-                    } else if promote_params
-                        && facts::promoted_byval_param(&signature.parameters[index], self.module)
-                            .is_some()
-                    {
-                        let ptr = self.eval_promoted_argument(argument, index, direct_args);
-                        values.push(format!("ptr {ptr}"));
-                    } else {
-                        let value = self.expression(argument);
-                        values.push(format!("{} {value}", self.ty(&argument.ty)));
-                    }
+        let (mut value, mut ty, consumed) = if let Some((symbol, signature, promote_params)) = known
+        {
+            let temporary_base = self.temporaries.len();
+            let count = signature.parameters.len();
+            let direct_args = &arguments[..count];
+            let mut values = Vec::new();
+            for (index, argument) in direct_args.iter().enumerate() {
+                if promote_params
+                    && facts::promoted_byval_param(&signature.parameters[index], self.module)
+                        .is_some()
+                {
+                    let ptr = self.eval_promoted_argument(argument, index, direct_args);
+                    values.push(format!("ptr {ptr}"));
+                } else {
+                    let value = self.expression(argument);
+                    values.push(format!("{} {value}", self.ty(&argument.ty)));
                 }
-                let values = values.join(", ");
-                let cc = if promote_params { "fastcc " } else { "" };
-                let value = self.value(format!(
-                    "call {cc}{} {symbol}({values})",
-                    self.ty(&signature.result)
-                ));
-                for (ty, value, frames) in cleanup.iter().rev() {
-                    self.drop_framed(ty, value, frames);
-                }
-                self.temporaries.truncate(temporary_base);
-                self.remember_temporary(&signature.result, &value, &[]);
-                (value, signature.result, count)
-            } else {
-                borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
-                let value = self.expression_mode(callee, !borrowed);
-                if arguments.is_empty() {
-                    return self.apply_value(&value, &callee.ty, None, borrowed).0;
-                }
-                (value, callee.ty.clone(), 0)
-            };
+            }
+            let values = values.join(", ");
+            let cc = if promote_params { "fastcc " } else { "" };
+            let value = self.value(format!(
+                "call {cc}{} {symbol}({values})",
+                self.ty(&signature.result)
+            ));
+            self.temporaries.truncate(temporary_base);
+            self.remember_temporary(&signature.result, &value, &[]);
+            (value, signature.result, count)
+        } else {
+            borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
+            let value = self.expression_mode(callee, !borrowed);
+            if arguments.is_empty() {
+                return self.apply_value(&value, &callee.ty, None, borrowed).0;
+            }
+            (value, callee.ty.clone(), 0)
+        };
         for argument in &arguments[consumed..] {
             let next = self.expression(argument);
             let callee = value.clone();
@@ -5058,6 +5070,421 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         value
     }
 
+    fn can_emit_saturated_direct_call(&self, id: usize) -> bool {
+        !matches!(
+            &self.module.functions[id].body.kind,
+            TypedExprKind::HostCall(import, _)
+                if import.data.is_some()
+                    || import.view.is_some()
+                    || import.callbacks
+                    || import.objc.is_some()
+                    || import.com.is_some()
+        )
+    }
+
+    fn collect_specialized_callbacks(
+        &mut self,
+        sat: &call_specialization::SaturatedDirectCall<'_>,
+    ) -> Vec<(call_specialization::CallbackSlot, ClosureTarget)> {
+        let mut callbacks = Vec::new();
+        for slot in self.specializations.eligible[sat.function].clone() {
+            let Some(step) = sat.eval_order.iter().position(|&idx| idx == slot.param) else {
+                continue;
+            };
+            let argument = sat.arguments[slot.param];
+            if slot.path.is_empty() {
+                if matches!(argument.kind, TypedExprKind::BorrowOperand(_)) {
+                    continue;
+                }
+                if !self.closure_unaffected_by_iter(
+                    argument,
+                    sat.eval_order[step + 1..]
+                        .iter()
+                        .map(|&later| sat.arguments[later]),
+                ) {
+                    continue;
+                }
+                if let Some(target) = call_specialization::target_with_fields(
+                    argument,
+                    &self.known_closures,
+                    &self.known_field_closures,
+                    self.module,
+                ) && self.specializations.can_borrow(target, self.module)
+                {
+                    callbacks.push((slot, target));
+                }
+            } else {
+                let (inner_place, is_borrow) = match &argument.kind {
+                    TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) => {
+                        (inner.as_ref(), true)
+                    }
+                    _ => (argument, false),
+                };
+                if (is_borrow || matches!(argument.kind, TypedExprKind::Local(_)))
+                    && let Some((local_id, mut full_path)) =
+                        call_specialization::place_path(inner_place)
+                {
+                    full_path.extend_from_slice(&slot.path);
+                    if let Some(&target) = self.known_field_closures.get(&(local_id, full_path)) {
+                        let later_mutates = sat.eval_order[step + 1..].iter().any(|&later| {
+                            call_specialization::may_mutate(sat.arguments[later], self.module)
+                        });
+                        if !later_mutates && self.specializations.can_borrow(target, self.module) {
+                            callbacks.push((slot, target));
+                        }
+                        continue;
+                    }
+                }
+                if let Some((cb_expr, trailing)) =
+                    call_specialization::extract_callback_expr_at_path(
+                        argument,
+                        &slot.path,
+                        self.module,
+                    )
+                {
+                    if matches!(cb_expr.kind, TypedExprKind::BorrowOperand(_)) {
+                        continue;
+                    }
+                    let later_iter = trailing.into_iter().chain(
+                        sat.eval_order[step + 1..]
+                            .iter()
+                            .map(|&later| sat.arguments[later]),
+                    );
+                    if !self.closure_unaffected_by_iter(cb_expr, later_iter) {
+                        continue;
+                    }
+                    if let Some(target) = call_specialization::target_with_fields(
+                        cb_expr,
+                        &self.known_closures,
+                        &self.known_field_closures,
+                        self.module,
+                    ) && self.specializations.can_borrow(target, self.module)
+                    {
+                        callbacks.push((slot, target));
+                    }
+                }
+            }
+        }
+        callbacks
+    }
+
+    fn emit_saturated_direct_call(
+        &mut self,
+        sat: &call_specialization::SaturatedDirectCall<'_>,
+    ) -> String {
+        let callbacks = self.collect_specialized_callbacks(sat);
+        self.emit_saturated_direct_call_with_callbacks(sat, callbacks)
+    }
+
+    fn emit_saturated_direct_call_with_callbacks(
+        &mut self,
+        sat: &call_specialization::SaturatedDirectCall<'_>,
+        mut callbacks: Vec<(call_specialization::CallbackSlot, ClosureTarget)>,
+    ) -> String {
+        let id = sat.function;
+        let signature = self.module.functions[id].signature.clone();
+        let symbol = if callbacks.is_empty() {
+            format!("@tz.fn.{}", self.globals.function_name(id))
+        } else if let Some(symbol) = self.specializations.request_symbol(
+            self.globals,
+            Specialization {
+                function: id,
+                callbacks: callbacks.clone(),
+                borrowed: 0,
+            },
+        ) {
+            symbol
+        } else {
+            callbacks.clear();
+            format!("@tz.fn.{}", self.globals.function_name(id))
+        };
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let mut callback_cleanup = Vec::new();
+        let mut values = vec![String::new(); signature.parameters.len()];
+        for (step, &param_index) in sat.eval_order.iter().enumerate() {
+            let argument = sat.arguments[param_index];
+            let active_paths: Vec<(Vec<usize>, ClosureTarget)> = callbacks
+                .iter()
+                .filter(|(slot, _)| slot.param == param_index)
+                .map(|(slot, target)| (slot.path.clone(), *target))
+                .collect();
+            if !active_paths.is_empty() {
+                let later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
+                    .iter()
+                    .map(|&idx| sat.arguments[idx])
+                    .collect();
+                let value = self.eval_specialized_arg(
+                    argument,
+                    &active_paths,
+                    &later,
+                    &mut callback_cleanup,
+                    &mut operand_cleanup,
+                );
+                values[param_index] = format!("{} {value}", self.ty(&argument.ty));
+            } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+                let value = self.operand_borrow(argument, operand, &mut operand_cleanup);
+                values[param_index] = format!("{} {value}", self.ty(&argument.ty));
+            } else if facts::promoted_byval_param(&signature.parameters[param_index], self.module)
+                .is_some()
+            {
+                let ptr = self.eval_promoted_argument_ordered(
+                    argument,
+                    param_index,
+                    step,
+                    &sat.arguments,
+                    &sat.eval_order,
+                );
+                values[param_index] = format!("ptr {ptr}");
+            } else {
+                let value = self.expression(argument);
+                values[param_index] = format!("{} {value}", self.ty(&argument.ty));
+            }
+        }
+        let result = self.value(format!(
+            "call fastcc {} {symbol}({})",
+            self.ty(&signature.result),
+            values.join(", ")
+        ));
+        self.release_operands(operand_cleanup);
+        for (ty, value, frames) in callback_cleanup.iter().rev() {
+            self.drop_framed(ty, value, frames);
+        }
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(&signature.result, &result, &[]);
+        result
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn eval_specialized_arg(
+        &mut self,
+        expression: &TypedExpr,
+        active_paths: &[(Vec<usize>, ClosureTarget)],
+        later: &[&TypedExpr],
+        callback_cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
+        operand_cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
+    ) -> String {
+        if let Some((_, target)) = active_paths.iter().find(|(path, _)| path.is_empty()) {
+            let argument = self.skip_identity_calls(expression);
+            if self.is_place(argument) {
+                return self.expression_mode(argument, false);
+            }
+            let captures =
+                self.capture_values_borrowing(argument, *target, later, callback_cleanup);
+            return self.stack_closure(*target, &captures);
+        }
+        if let TypedExprKind::BorrowOperand(operand) = &expression.kind {
+            return self.operand_borrow(expression, operand, operand_cleanup);
+        }
+        if matches!(expression.kind, TypedExprKind::Borrow(..)) {
+            return self.expression(expression);
+        }
+        if let TypedExprKind::Local(id) = expression.kind {
+            if let Some(paths) = self.borrowed_field_paths.get(&id).cloned() {
+                let uncovered: Vec<Vec<usize>> = paths
+                    .into_iter()
+                    .filter(|path| !active_paths.iter().any(|(active, _)| active == path))
+                    .collect();
+                let previous = std::mem::replace(&mut self.preserve_borrowed_fields, true);
+                let value = self.expression(expression);
+                self.preserve_borrowed_fields = previous;
+                if uncovered.is_empty() {
+                    return value;
+                }
+                return self.clone_borrowed_field_paths(&expression.ty, &value, &uncovered);
+            }
+            return self.expression(expression);
+        }
+        if let TypedExprKind::Record(fields) = &expression.kind {
+            let mut record = "zeroinitializer".to_owned();
+            for (pos, (field_index, field_expr)) in fields.iter().enumerate() {
+                let sub: Vec<(Vec<usize>, ClosureTarget)> = active_paths
+                    .iter()
+                    .filter(|(path, _)| path.first() == Some(field_index))
+                    .map(|(path, target)| (path[1..].to_vec(), *target))
+                    .collect();
+                let value = if sub.is_empty() {
+                    self.expression(field_expr)
+                } else {
+                    let mut sub_later: Vec<&TypedExpr> =
+                        fields[pos + 1..].iter().map(|(_, e)| e).collect();
+                    sub_later.extend_from_slice(later);
+                    self.eval_specialized_arg(
+                        field_expr,
+                        &sub,
+                        &sub_later,
+                        callback_cleanup,
+                        operand_cleanup,
+                    )
+                };
+                let slot = self.field_slot(&expression.ty, *field_index);
+                record = self.value(format!(
+                    "insertvalue {} {record}, {} {value}, {slot}",
+                    self.ty(&expression.ty),
+                    self.ty(&field_expr.ty)
+                ));
+            }
+            return self.mark_live(&expression.ty, record);
+        }
+        if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
+            && self.can_emit_saturated_direct_call(sat.function)
+        {
+            let mut sub_by_param: BTreeMap<usize, Vec<(Vec<usize>, ClosureTarget)>> =
+                BTreeMap::new();
+            let mut all_mapped = true;
+            for (path, target) in active_paths {
+                if let Some(param_idx) = call_specialization::record_wrapper_field_param(
+                    &self.module.functions[sat.function],
+                    path[0],
+                    self.module,
+                ) {
+                    sub_by_param
+                        .entry(param_idx)
+                        .or_default()
+                        .push((path[1..].to_vec(), *target));
+                } else {
+                    all_mapped = false;
+                    break;
+                }
+            }
+            if all_mapped {
+                let signature = self.module.functions[sat.function].signature.clone();
+                let symbol = format!("@tz.fn.{}", self.globals.function_name(sat.function));
+                let mut values = vec![String::new(); signature.parameters.len()];
+                for (step, &param_index) in sat.eval_order.iter().enumerate() {
+                    let arg = sat.arguments[param_index];
+                    if let Some(sub) = sub_by_param.get(&param_index) {
+                        let mut sub_later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
+                            .iter()
+                            .map(|&idx| sat.arguments[idx])
+                            .collect();
+                        sub_later.extend_from_slice(later);
+                        let val = self.eval_specialized_arg(
+                            arg,
+                            sub,
+                            &sub_later,
+                            callback_cleanup,
+                            operand_cleanup,
+                        );
+                        values[param_index] = format!("{} {val}", self.ty(&arg.ty));
+                    } else if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                        let val = self.operand_borrow(arg, operand, operand_cleanup);
+                        values[param_index] = format!("{} {val}", self.ty(&arg.ty));
+                    } else if facts::promoted_byval_param(
+                        &signature.parameters[param_index],
+                        self.module,
+                    )
+                    .is_some()
+                    {
+                        let ptr = self.eval_promoted_argument_ordered(
+                            arg,
+                            param_index,
+                            step,
+                            &sat.arguments,
+                            &sat.eval_order,
+                        );
+                        values[param_index] = format!("ptr {ptr}");
+                    } else {
+                        let val = self.expression(arg);
+                        values[param_index] = format!("{} {val}", self.ty(&arg.ty));
+                    }
+                }
+                return self.value(format!(
+                    "call fastcc {} {symbol}({})",
+                    self.ty(&signature.result),
+                    values.join(", ")
+                ));
+            }
+        }
+        self.expression(expression)
+    }
+
+    fn borrowed_call_ordered(
+        &mut self,
+        callee: &TypedExpr,
+        target: ClosureTarget,
+        arguments: &[&TypedExpr],
+        eval_order: &[usize],
+        first_before_callee: bool,
+    ) -> Option<String> {
+        let symbol = self.reserve_borrowed_symbol(target)?;
+        let params = self.module.functions[target.function]
+            .signature
+            .parameters
+            .clone();
+        let bound = target.bound;
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let mut arg_values = vec![String::new(); arguments.len()];
+        let mut step_start = 0;
+        let mut first_arg_slot: Option<(usize, String)> = None;
+        if first_before_callee && !eval_order.is_empty() {
+            let idx = eval_order[0];
+            let arg = arguments[idx];
+            let val = if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                self.operand_borrow(arg, operand, &mut operand_cleanup)
+            } else if facts::promoted_byval_param(&params[bound + idx], self.module).is_some() {
+                let ptr = self.eval_promoted_argument_ordered(arg, idx, 0, arguments, eval_order);
+                first_arg_slot = Some((idx, format!("ptr {ptr}")));
+                String::new()
+            } else {
+                self.expression(arg)
+            };
+            if first_arg_slot.is_none() {
+                arg_values[idx] = format!("{} {val}", self.ty(&params[bound + idx]));
+            }
+            step_start = 1;
+        }
+        let later: Vec<&TypedExpr> = eval_order[step_start..]
+            .iter()
+            .map(|&idx| arguments[idx])
+            .collect();
+        let call = self.materialize_borrowed_call_with_later(callee, target, symbol, &later);
+        for (offset, &idx) in eval_order[step_start..].iter().enumerate() {
+            let step = step_start + offset;
+            let arg = arguments[idx];
+            if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                let val = self.operand_borrow(arg, operand, &mut operand_cleanup);
+                arg_values[idx] = format!("{} {val}", self.ty(&params[bound + idx]));
+            } else if facts::promoted_byval_param(&params[bound + idx], self.module).is_some() {
+                let ptr =
+                    self.eval_promoted_argument_ordered(arg, idx, step, arguments, eval_order);
+                arg_values[idx] = format!("ptr {ptr}");
+            } else {
+                let val = self.expression(arg);
+                arg_values[idx] = format!("{} {val}", self.ty(&params[bound + idx]));
+            }
+        }
+        if let Some((idx, formatted)) = first_arg_slot {
+            arg_values[idx] = formatted;
+        }
+        let mut passed = Vec::with_capacity(params.len());
+        for (value, ty) in call.captures.iter().zip(&params[..bound]) {
+            if facts::promoted_byval_param(ty, self.module).is_some() {
+                let slot = self.spill(ty, value);
+                passed.push(format!("ptr {slot}"));
+            } else {
+                passed.push(format!("{} {value}", self.ty(ty)));
+            }
+        }
+        passed.extend(arg_values);
+        let result_ty = self.module.functions[call.target.function]
+            .signature
+            .result
+            .clone();
+        let result = self.value(format!(
+            "call fastcc {} {}({})",
+            self.ty(&result_ty),
+            call.symbol,
+            passed.join(", ")
+        ));
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&call);
+        self.temporaries.truncate(temporary_base);
+        self.remember_temporary(&result_ty, &result, &[]);
+        Some(result)
+    }
+
     /// Whether borrowing `expression` (as a callee or callback argument) cannot be invalidated by
     /// evaluating `later`: either nothing in `later` mutates, `expression` is an immutable local
     /// function value not mentioned in `later`, or `expression` is a non-place temporary whose
@@ -5067,6 +5494,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         expression: &TypedExpr,
         later: &[TypedExpr],
     ) -> bool {
+        self.closure_unaffected_by_iter(expression, later.iter())
+    }
+
+    fn closure_unaffected_by_iter<'e>(
+        &self,
+        expression: &TypedExpr,
+        later: impl IntoIterator<Item = &'e TypedExpr>,
+    ) -> bool {
+        let later: Vec<&TypedExpr> = later.into_iter().collect();
         if !later
             .iter()
             .any(|argument| call_specialization::may_mutate(argument, self.module))
@@ -5109,6 +5545,84 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    fn expr_moves_local(&self, expression: &TypedExpr, local: usize) -> bool {
+        if let Some((id, _)) = call_specialization::field_root(expression)
+            && id == local
+            && (self.single_use.contains(&id)
+                || self.moving_bindings.contains(&id)
+                || self.last_uses.moves_read(expression))
+        {
+            return true;
+        }
+        if let TypedExprKind::Match(m) = &expression.kind
+            && call_specialization::field_root(&m.value).is_some_and(|(id, _)| id == local)
+            && (self.single_use.contains(&local)
+                || self.moving_bindings.contains(&local)
+                || self.last_uses.moves_read(&m.value)
+                || m.arms.iter().any(|arm| {
+                    arm.alternatives.iter().any(|alt| {
+                        alt.bindings
+                            .iter()
+                            .any(|(binding, _)| self.last_uses.moves_binding(binding.span))
+                    })
+                }))
+        {
+            return true;
+        }
+        expression
+            .children()
+            .into_iter()
+            .any(|child| self.expr_moves_local(child, local))
+    }
+
+    /// Like `capture_values` + `capture_cleanup`, but borrows immutable Copy-with-drop capture
+    /// places (e.g., `[T]`, `string`, records of arrays) directly from their enclosing local slot
+    /// whenever no later expression moves that local — avoiding an unnecessary deep clone and free
+    /// before calling a `can_borrow` worker.
+    fn capture_values_borrowing(
+        &mut self,
+        expression: &TypedExpr,
+        target: ClosureTarget,
+        later: &[&TypedExpr],
+        cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
+    ) -> Vec<String> {
+        let expression = self.skip_identity_calls(expression);
+        let values = match &expression.kind {
+            TypedExprKind::Closure(_, values) | TypedExprKind::Call(_, values) => values.as_slice(),
+            TypedExprKind::Function(_) => return Vec::new(),
+            _ => unreachable!("known temporary closures have explicit captures"),
+        };
+        let params: Vec<Type> =
+            self.module.functions[target.function].signature.parameters[..target.bound].to_vec();
+        let mut out = Vec::with_capacity(values.len());
+        for (index, (value, ty)) in values.iter().zip(params.iter()).enumerate() {
+            let types = self.module.types();
+            let can_borrow_place = value.ty.is_copy(&types)
+                && value.ty.needs_drop(&types)
+                && !value.ty.has_user_drop(&types)
+                && self.is_place(value)
+                && call_specialization::field_root(value).is_some_and(|(root_id, _)| {
+                    !self.mutated_locals.contains(&root_id)
+                        && !values[index + 1..]
+                            .iter()
+                            .any(|other| self.expr_moves_local(other, root_id))
+                        && !later
+                            .iter()
+                            .any(|expr| self.expr_moves_local(expr, root_id))
+                });
+            if can_borrow_place {
+                out.push(self.expression_mode(value, false));
+            } else {
+                let (val, frames) = self.take_operand(value);
+                if ty.needs_drop(&types) {
+                    cleanup.push((ty.clone(), val.clone(), frames));
+                }
+                out.push(val);
+            }
+        }
+        out
+    }
+
     pub(in crate::llvm) fn capture_cleanup(
         &self,
         target: ClosureTarget,
@@ -5123,45 +5637,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 cleanup.push((ty.clone(), value.clone(), frames.clone()));
             }
         }
-    }
-
-    pub(in crate::llvm) fn borrowed_call(
-        &mut self,
-        callee: &TypedExpr,
-        target: ClosureTarget,
-        arguments: &[TypedExpr],
-    ) -> Option<String> {
-        let call = self.prepare_borrowed_call(callee, target)?;
-        let function = &self.module.functions[call.target.function];
-        let bound = call.captures.len();
-        let params = function.signature.parameters.clone();
-        let mut passed = Vec::with_capacity(params.len());
-        for (value, ty) in call.captures.iter().zip(&params[..bound]) {
-            if facts::promoted_byval_param(ty, self.module).is_some() {
-                let slot = self.spill(ty, value);
-                passed.push(format!("ptr {slot}"));
-            } else {
-                passed.push(format!("{} {value}", self.ty(ty)));
-            }
-        }
-        for (index, argument) in arguments.iter().enumerate() {
-            let ty = &params[bound + index];
-            if facts::promoted_byval_param(ty, self.module).is_some() {
-                let ptr = self.eval_promoted_argument(argument, index, arguments);
-                passed.push(format!("ptr {ptr}"));
-            } else {
-                let value = self.expression(argument);
-                passed.push(format!("{} {value}", self.ty(ty)));
-            }
-        }
-        let result = self.value(format!(
-            "call fastcc {} {}({})",
-            self.ty(&self.module.functions[call.target.function].signature.result),
-            call.symbol,
-            passed.join(", ")
-        ));
-        self.finish_borrowed_call(&call);
-        Some(result)
     }
 
     pub(in crate::llvm) fn prepare_known_call(
@@ -5252,6 +5727,40 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let values = self.capture_values(callee);
             self.capture_cleanup(target, &values, &mut cleanup);
             values.into_iter().map(|(value, _)| value).collect()
+        };
+        BorrowedCall {
+            target,
+            symbol,
+            captures,
+            cleanup,
+        }
+    }
+
+    fn materialize_borrowed_call_with_later(
+        &mut self,
+        callee: &TypedExpr,
+        target: ClosureTarget,
+        symbol: String,
+        later: &[&TypedExpr],
+    ) -> BorrowedCall {
+        let function = &self.module.functions[target.function];
+        let callee = self.skip_identity_calls(callee);
+        let mut cleanup = Vec::new();
+        let captures = if self.is_place(callee) {
+            let value = self.expression_mode(callee, false);
+            let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
+            let mut values = Vec::new();
+            for index in 0..target.bound {
+                values.push(self.closure_capture_value(
+                    function,
+                    target.bound,
+                    index,
+                    &environment,
+                ));
+            }
+            values
+        } else {
+            self.capture_values_borrowing(callee, target, later, &mut cleanup)
         };
         BorrowedCall {
             target,
@@ -6031,7 +6540,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else {
             self.expression(values)
         };
-        let direct = self.materialize_borrowed_call(transform, target, symbol);
+        let direct = self.materialize_borrowed_call_with_later(transform, target, symbol, &[]);
         let result = self.emit_array_map_loop(
             indexed, by_ref, &direct, src_elem, dst_elem, result_ty, &array_val,
         );
@@ -6711,7 +7220,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else {
             self.expression(values)
         };
-        let direct = self.materialize_borrowed_call(folder, target, symbol);
+        let direct = self.materialize_borrowed_call_with_later(folder, target, symbol, &[initial]);
         let init_val = self.expression(initial);
         let result = self.emit_array_fold_loop(
             forward,
@@ -6803,6 +7312,89 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.value(format!("load {state_llvm_ty}, ptr {state_slot}"))
     }
 
+    fn needs_drop_outside_paths(&self, ty: &Type, prefix: &[usize], paths: &[Vec<usize>]) -> bool {
+        if !ty.needs_drop(&self.module.types()) {
+            return false;
+        }
+        if paths.iter().any(|path| path.as_slice() == prefix) {
+            return false;
+        }
+        if !ty.has_user_drop(&self.module.types())
+            && ty.objc_weak_target(&self.module.types()).is_none()
+            && !ty.is_objc_block(&self.module.types())
+            && let Type::Record(id, args) = ty
+        {
+            let fields = self.module.types().record_fields(*id, args);
+            let mut next = prefix.to_vec();
+            for (index, field) in fields.iter().enumerate() {
+                next.push(index);
+                let needs = self.needs_drop_outside_paths(field, &next, paths);
+                next.pop();
+                if needs {
+                    return true;
+                }
+            }
+            return false;
+        }
+        true
+    }
+
+    fn clone_borrowed_field_path(&mut self, ty: &Type, value: &str, path: &[usize]) -> String {
+        if path.is_empty() {
+            return self.clone_value(ty, value);
+        }
+        let Type::Record(id, args) = ty else {
+            return value.to_owned();
+        };
+        let field_index = path[0];
+        let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
+        let llvm_ty = self.ty(ty);
+        let field_llvm = self.ty(&field_ty);
+        let llvm_slot = self.field_slot(ty, field_index);
+        let extracted = self.value(format!("extractvalue {llvm_ty} {value}, {llvm_slot}"));
+        let cloned = self.clone_borrowed_field_path(&field_ty, &extracted, &path[1..]);
+        self.value(format!(
+            "insertvalue {llvm_ty} {value}, {field_llvm} {cloned}, {llvm_slot}"
+        ))
+    }
+
+    fn clone_borrowed_field_paths(
+        &mut self,
+        ty: &Type,
+        value: &str,
+        paths: &[Vec<usize>],
+    ) -> String {
+        let mut current = value.to_owned();
+        for path in paths {
+            current = self.clone_borrowed_field_path(ty, &current, path);
+        }
+        current
+    }
+
+    fn zero_borrowed_field_paths(&mut self, slot: &str, ty: &Type, paths: &[Vec<usize>]) {
+        for path in paths {
+            let mut current_ptr = slot.to_owned();
+            let mut current_ty = ty.clone();
+            for &field_index in path {
+                let Type::Record(id, args) = &current_ty else {
+                    break;
+                };
+                let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
+                let llvm_slot = self.field_slot(&current_ty, field_index);
+                current_ptr = self.value(format!(
+                    "getelementptr inbounds {}, ptr {current_ptr}, i32 0, i32 {llvm_slot}",
+                    self.ty(&current_ty)
+                ));
+                current_ty = field_ty;
+            }
+            if matches!(current_ty, Type::Function(..)) {
+                self.instruction(format!(
+                    "store %tz.closure zeroinitializer, ptr {current_ptr}"
+                ));
+            }
+        }
+    }
+
     pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {
         if ty.needs_drop(&self.module.types()) {
             if self.unowned_slots.contains(slot) {
@@ -6812,6 +7404,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
                 return;
+            }
+            if let Some(paths) = self.borrowed_slot_paths.get(slot).cloned() {
+                if !self.needs_drop_outside_paths(ty, &[], &paths) {
+                    if let Some(frames) = self.frame_slots.get(slot).cloned() {
+                        for frame in &frames {
+                            self.end_frame(frame);
+                        }
+                    }
+                    return;
+                }
+                self.zero_borrowed_field_paths(slot, ty, &paths);
             }
             let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
             let frames = self.frame_slots.get(slot).cloned().unwrap_or_default();

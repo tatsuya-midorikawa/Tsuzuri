@@ -4,12 +4,13 @@ pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
     staying_locals_with(body, None)
 }
 
-/// Codegen-time staying locals (PM06 + PR27): also recognizes non-escaping closure arguments
-/// passed directly to synchronous higher-order builtins or eligible specialized functions.
+/// Codegen-time staying locals (PM06 + PR27 + PR55): also recognizes non-escaping closure
+/// arguments passed to synchronous higher-order builtins or eligible specialized functions
+/// across direct calls, nested calls, and `|>` pipelines.
 pub(super) fn staying_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
-    eligible: &[BTreeSet<usize>],
+    eligible: &[BTreeSet<call_specialization::CallbackSlot>],
 ) -> BTreeSet<usize> {
     staying_locals_with(body, Some((module, eligible)))
 }
@@ -67,34 +68,39 @@ pub(crate) fn is_std_array_filter(function: &CheckedFunction) -> bool {
 
 fn staying_locals_with(
     body: &TypedExpr,
-    context: Option<(&CheckedModule, &[BTreeSet<usize>])>,
+    context: Option<(
+        &CheckedModule,
+        &[BTreeSet<call_specialization::CallbackSlot>],
+    )>,
 ) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
     let mut pending = vec![(body, false)];
-    let non_escaping_callback = |callee_id: usize,
-                                 index: usize,
-                                 argument: &TypedExpr,
-                                 later: &[TypedExpr],
-                                 module: &CheckedModule,
-                                 eligible: &[BTreeSet<usize>]| {
-        if !matches!(argument.ty, Type::Function(..)) {
-            return false;
-        }
-        let function = &module.functions[callee_id];
-        let inline_builtin =
-            call_specialization::builtin_wrapper(function).is_some_and(|instance| {
-                call_specialization::inline_builtin_callback_params(instance.builtin)
-                    .contains(&index)
+    let non_escaping_callback =
+        |callee_id: usize,
+         index: usize,
+         argument: &TypedExpr,
+         later: &[usize],
+         arguments: &[&TypedExpr],
+         module: &CheckedModule,
+         eligible: &[BTreeSet<call_specialization::CallbackSlot>]| {
+            if !matches!(argument.ty, Type::Function(..)) {
+                return false;
+            }
+            let function = &module.functions[callee_id];
+            let inline_builtin =
+                call_specialization::builtin_wrapper(function).is_some_and(|instance| {
+                    call_specialization::inline_builtin_callback_params(instance.builtin)
+                        .contains(&index)
+                });
+            let eligible_callback = eligible.get(callee_id).is_some_and(|slots| {
+                slots.contains(&call_specialization::CallbackSlot::direct(index))
             });
-        let eligible_callback = eligible
-            .get(callee_id)
-            .is_some_and(|slots| slots.contains(&index));
-        (inline_builtin || eligible_callback)
-            && !later
-                .iter()
-                .any(|item| call_specialization::may_mutate(item, module))
-    };
+            (inline_builtin || eligible_callback)
+                && !later
+                    .iter()
+                    .any(|&later_idx| call_specialization::may_mutate(arguments[later_idx], module))
+        };
     while let Some((expression, inspected)) = pending.pop() {
         if let TypedExprKind::Local(id) = expression.kind {
             if !inspected {
@@ -109,6 +115,24 @@ fn staying_locals_with(
                     .filter(|(local, _)| !local.mutable)
                     .map(|(local, _)| local.id),
             );
+        }
+        if let Some((module, eligible)) = context
+            && let Some(sat) = call_specialization::as_saturated_direct_call(expression, module)
+        {
+            for (step, &param_index) in sat.eval_order.iter().enumerate() {
+                let argument = sat.arguments[param_index];
+                let stays = non_escaping_callback(
+                    sat.function,
+                    param_index,
+                    argument,
+                    &sat.eval_order[step + 1..],
+                    &sat.arguments,
+                    module,
+                    eligible,
+                );
+                pending.push((argument, stays));
+            }
+            continue;
         }
         match &expression.kind {
             TypedExprKind::Length(value)
@@ -128,83 +152,12 @@ fn staying_locals_with(
                 pending.push((right, true));
             }
             TypedExprKind::Binary(BinaryOp::Pipe, left, right) => {
-                if let Some((module, eligible)) = context {
-                    match &right.kind {
-                        TypedExprKind::Function(FunctionRef::User(id))
-                            if module.functions[*id].parameters.len() == 1
-                                && non_escaping_callback(*id, 0, left, &[], module, eligible) =>
-                        {
-                            pending.push((left, true));
-                            pending.push((right, true));
-                            continue;
-                        }
-                        TypedExprKind::Call(inner, partial)
-                            if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(id))
-                            if partial.len() + 1 == module.functions[id].parameters.len()
-                                && (is_std_array_fold(&module.functions[id])
-                                    || is_std_array_map(&module.functions[id])
-                                    || is_std_array_filter(&module.functions[id])
-                                    || call_specialization::builtin_wrapper(&module.functions[id])
-                                        .is_some_and(|instance| {
-                                            call_specialization::is_inline_higher_order_builtin(
-                                                instance.builtin,
-                                            )
-                                        }))) =>
-                        {
-                            let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
-                                unreachable!()
-                            };
-                            pending.push((
-                                left,
-                                non_escaping_callback(
-                                    id,
-                                    partial.len(),
-                                    left,
-                                    &[],
-                                    module,
-                                    eligible,
-                                ),
-                            ));
-                            pending.push((inner, true));
-                            for (index, item) in partial.iter().enumerate() {
-                                let stays = non_escaping_callback(
-                                    id,
-                                    index,
-                                    item,
-                                    &partial[index + 1..],
-                                    module,
-                                    eligible,
-                                );
-                                pending.push((item, stays));
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
                 pending.push((left, false));
                 pending.push((right, false));
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
-                if let Some((module, eligible)) = context
-                    && let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
-                    && arguments.len() == module.functions[id].parameters.len()
-                {
-                    for (index, argument) in arguments.iter().enumerate() {
-                        let stays = non_escaping_callback(
-                            id,
-                            index,
-                            argument,
-                            &arguments[index + 1..],
-                            module,
-                            eligible,
-                        );
-                        pending.push((argument, stays));
-                    }
-                } else {
-                    pending.extend(arguments.iter().map(|argument| (argument, false)));
-                }
+                pending.extend(arguments.iter().map(|argument| (argument, false)));
             }
             _ => pending.extend(
                 expression
