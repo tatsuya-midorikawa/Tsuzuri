@@ -772,6 +772,7 @@ def get_or_insert_with_ref_mut { r } :: (Hash<'key>, Eq<'key>) => own 'key -> ow
 /// @complexity amortized O(1), worst O(n * n)
 /// @since 0.1.0
 /// @see HashMap.get_or_insert_mut
+/// @see HashMap.try_insert
 ///
 /// ```tsuzuri run=10%2010
 /// let (map, first) = HashMap.empty() |> HashMap.get_or_insert "a" 10
@@ -782,6 +783,38 @@ def get_or_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'va
     let mut current = map
     let value = get_or_insert_mut key default_value (ref mut current)
     (current, value)
+
+/// Inserts `(key, value)` on a single hash and probe when `key` is absent, returning `(map, value, true)`.
+/// When `key` is already present, leaves `map` unchanged and returns `(map, existing, false)`.
+///
+/// @complexity amortized O(1), worst O(n * n)
+/// @since 0.1.0
+/// @see HashMap.get_or_insert
+///
+/// ```tsuzuri run=10%20true%2010%20false%201
+/// let (map, first, added1) = HashMap.empty() |> HashMap.try_insert "a" 10
+/// let (map, second, added2) = HashMap.try_insert "a" 99 map
+/// $"{first} {added1} {second} {added2} {HashMap.len (ref map)}"
+/// ```
+def try_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> (HashMap<'key, 'value> * 'value * bool) = \key value map ->
+    let mut current = map
+    let hash = hash_of_parts current.keyed current.key0 current.key1 (ref key)
+    let count = Vec.len (ref current.entries)
+    let size = slots_len (ref current.slots)
+    let found_pair = probe_parts (ref current.entries) (ref current.slots) (ref key) hash
+    let slot = match found_pair with | (pos, _) -> pos
+    let found = match found_pair with | (_, idx) -> idx
+    if found >= 0 then
+        let existing = current.entries[found].value
+        (current, existing, false)
+    else
+        if 2 * (count + 1) > size then
+            current.slots = rebuild (ref current.entries) (if size == 0 then 8 else size * 2)
+            insert_slot_mut (ref mut current.slots) hash count
+        else
+            set_slot_mut (ref mut current.slots) slot count
+        Vec.__push_mut (Entry { hash: hash, key: key, value: value }) (ref mut current.entries)
+        (current, value, true)
 
 /// Owned form of `get_or_insert_with_mut`: returns `(map, value)`.
 ///

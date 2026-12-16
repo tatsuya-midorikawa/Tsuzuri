@@ -626,6 +626,43 @@ test "owned get_or_insert and get_or_insert_with pipelines" =
     let (m3, v3) = HashMap.get_or_insert_with "other" (\() -> 42) m2
     let (m4, v4) = HashMap.get_or_insert_with "other" (\() -> 0) m3
     Test.is_true (v1 == 10 && v2 == 10 && v3 == 42 && v4 == 42 && HashMap.len (ref m4) == 2)
+
+record CollideKey { id: i64 } deriving (Eq)
+instance Hash<CollideKey> {
+    fn hash _k = 0x1234i64u
+}
+
+test "HashMap try_insert handles empty existing new resize and collisions" =
+    // Empty -> new -> existing hit.
+    let (m1, v1, added1) = HashMap.empty() |> HashMap.try_insert "alpha" 10
+    let (m2, v2, added2) = HashMap.try_insert "alpha" 99 m1
+    let (m3, v3, added3) = HashMap.try_insert "beta" 20 m2
+    let mut ok = v1 == 10 && added1 && v2 == 10 && !added2 && v3 == 20 && added3 && HashMap.len (ref m3) == 2
+
+    // Resize boundaries (0 -> 8 -> 16 -> 32 -> 64) + repeated hits.
+    let mut intern: HashMap<i64, i64> = HashMap.empty()
+    for k in 0 ..< 40 do
+        let (next, val, added) = HashMap.try_insert k (k * 3) intern
+        intern = next
+        ok = ok && val == k * 3 && added
+    for k in 0 ..< 40 do
+        let (next, val, added) = HashMap.try_insert k 9999 intern
+        intern = next
+        ok = ok && val == k * 3 && !added
+    ok = ok && HashMap.len (ref intern) == 40
+
+    // Deliberate hash collisions.
+    let mut cmap: HashMap<CollideKey, i64> = HashMap.empty()
+    for k in 0 ..< 16 do
+        let (next, val, added) = HashMap.try_insert (CollideKey { id: k }) (k + 100) cmap
+        cmap = next
+        ok = ok && val == k + 100 && added
+    for k in 0 ..< 16 do
+        let (next, val, added) = HashMap.try_insert (CollideKey { id: k }) (-1) cmap
+        cmap = next
+        ok = ok && val == k + 100 && !added
+    ok = ok && HashMap.len (ref cmap) == 16 && HashMap.longest_probe (ref cmap) >= 15
+    Test.is_true ok
 "#;
     let module = analyze_with_edition(source, Edition::LATEST)
         .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -640,7 +677,7 @@ test "owned get_or_insert and get_or_insert_with pipelines" =
                 },
             )
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
-            assert_eq!(report.results.len(), 3);
+            assert_eq!(report.results.len(), 4);
             for result in &report.results {
                 assert!(
                     result.failure.is_none(),

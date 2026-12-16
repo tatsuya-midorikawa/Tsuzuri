@@ -1878,7 +1878,7 @@ fn a_condition_that_assigns_the_position_keeps_every_check() {
 
 // PR33: indirect `for idx in beg ..< fin` (CSR traversal, `min` clamp) and monotone shrinking /
 // inductively bounded mutable indices (`sift_up`, `sift_down`, shift/division shrinking).
-const PR33_PROVEN: [(&str, &str); 6] = [
+const PR33_PROVEN: [(&str, &str); 7] = [
     (
         "csr indirect half-open",
         r"export def shape :: ref [i64] -> i64 -> i64 -> i64
@@ -1954,6 +1954,44 @@ fn shape count =
     assert (count > 0)
     let mut heap = new [i64](count, \k -> count - k)
     sift_down (ref mut heap) count 0
+    heap.length
+",
+    ),
+    (
+        "4-ary heap 2-stage tournament sift_down",
+        r"def sift_down_hole :: ref mut [i64..] -> own i64 -> own i64 -> own i64 -> unit
+fn sift_down_hole view start count moved =
+    if count > 0 && count <= view.length && start >= 0 && start < count then
+        let mut hole = start
+        let mut going = true
+        while going do
+            let first = (hole <<< 2) + 1
+            if first >= 0 && first < count then
+                let mut best = first
+                let c3 = first + 3
+                if c3 >= 3 && c3 < count then
+                    let c1 = c3 - 2
+                    let c2 = c3 - 1
+                    let best01 = if view[c1] < view[first] then c1 else first
+                    let best23 = if view[c3] < view[c2] then c3 else c2
+                    best = if view[best23] < view[best01] then best23 else best01
+                else
+                    for child in first + 1 ..< count do
+                        if view[child] < view[best] then best = child
+                if view[best] < moved then
+                    view[hole] = view[best]
+                    hole = best
+                else
+                    going = false
+            else
+                going = false
+        view[hole] = moved
+
+export def shape :: i64 -> i64
+fn shape count =
+    assert (count > 0)
+    let mut heap = new [i64](count, \k -> count - k)
+    sift_down_hole (ref mut heap) 0 count 999
     heap.length
 ",
     ),
