@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。性能改善計画（改訂 2）の Wave 3） |
 | 優先度 | P2（効果が未計測か小さい、または承認が要る施策の束。Wave 2 の後の再計測で取捨選択する） |
 | 規模 | XL（子チケット 9 件。PB48 M、PB49 L、PB50 L、PM26 S、PM27 M、PR51 L、PR52 M、PR53 M、PR54 M。取捨選択の後の件数で変わる） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](PB49-dominant-codegen-unit-deterministic-split.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PM26](PM26-wasm-write-only-module-allocator-exports.md), [PM27](PM27-os-decode-ascii-buffer-adoption.md), [PR51](PR51-gpu-matmul-register-blocked-tiles.md), [PR52](PR52-three-stage-array-pipeline-fusion.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PR54](PR54-map-set-single-level-chunk-lookup.md) |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB49](PB49-dominant-codegen-unit-deterministic-split.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md), [PM26](PM26-wasm-write-only-module-allocator-exports.md), [PM27](PM27-os-decode-ascii-buffer-adoption.md), [PR51](PR51-gpu-matmul-register-blocked-tiles.md), [PR52](PR52-three-stage-array-pipeline-fusion.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PR54](PR54-map-set-single-level-chunk-lookup.md) |
 | 後続 | – |
-| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PR45](_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [GA17](../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)・[GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。PB49・PB50 の計測のキャッシュと、`numeric.ll` の作り直しの手順）, [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（Wave 0。自動 ThinLTO の文書）, [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。PM26・PM27・PR52 の Reference のページの改名の同期）, [GA24](../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`tests/bindings.mjs` を `ci.yml` で走らせる）, [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（Wave 0。PR53・PR54 の起票で見つけた古い公開値の是正） |
+| 関連 | [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB37](PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PR43](PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PR45](PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md)・[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)・[GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1。PB49・PB50 の計測のキャッシュと、`numeric.ll` の作り直しの手順）, [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（Wave 0。自動 ThinLTO の文書）, [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。PM26・PM27・PR52 の Reference のページの改名の同期）, [GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（Wave 0。`tests/bindings.mjs` を `ci.yml` で走らせる）, [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（Wave 0。PR53・PR54 の起票で見つけた古い公開値の是正） |
 | 子チケット | PB48・PB49・PB50・PM26・PM27・PR51・PR52・PR53・PR54 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、Phase ごとの承認、取捨選択の手順と見送る子チケットの状態、レーン、自動 ThinLTO の閾値などの扱い、Reference の同期の一覧、テストの実行先、締めくくりを改めた。HEAD `c4c1db8e`） |
 | 承認 | 子チケットのうち PB48（Phase 2・3。D1）・PB49（Phase 2。D1）・PB50（Phase 2。D1）・PM26（D1）・PM27（D1）・PR54（Phase 2。D1）は要承認。PB48・PB49・PB50・PR54 の Phase 1（計測・試作・表現を変えない部分）は承認不要（D6。ただし PB48 の Phase 1 のコードは、D1 の承認まで main に入れない。PB48 の D7）。PR51・PR52・PR53 は不要（既定の生成物やランタイムの格子が変わる判断を、PR51 は D9、PR52 は D5、PR53 は D6 に記録する。PR52 の項目 A は `@no_alloc` の関数で受理するプログラムを増やすが、実装の誤りの修正として扱う判断を PR52 の D7 に記録する。PR51 の D6・D7 と PR53 の D7・D8 は要承認の別案で、既定案では行わない。PR53 は、作り直す unit が増える場合（S5）に判断を仰ぐ） |
 | 改善する劣位 | 編集後の `-O3` 再ビルド（regex で約 1.1 s。ThinLTO を使うビルド）、埋め込みランタイムの経路のビルド（`run` などで `numeric.ll` 全体をコンパイルする）、支配的なコード生成ユニットによる critical path、書き出しだけの WebAssembly のエクスポート、`File.reads` のピーク RSS、`Gpu.matmul` の GPU カーネル（7.65 ms、理論値の 2.7%）、`filter` を含む配列パイプライン、名前つきの関数を `Array.fold`・`List.fold` などの読み取りの callback へ渡すときの要素ごとの確保（同じ意味のラムダの形より約 5.5 倍遅い）、`dyn` 呼び出し（A14 で 15.68 ms）、`Map` のチャンク探索（`map_count` 4.55 ms、Rust 3.52 ms） |
@@ -259,12 +259,12 @@ Wave 2 の後の実測（`target/perf/PW02-after`）で効果と必要性を確�
 
 ## 受け入れ条件
 
-- [ ] 取捨選択の結果（子チケットごとの結論・理由・根拠の値の出所・次に判断する時機）が決定事項に記録され、子チケットの状態がそれと一致すること（`done`・`rejected` は `_completed/` にあり、`blocked` はこのチケットの依存と子チケットの表から外れている）。
-- [ ] 進めると決めた子チケットが `done`（S3 でトレインから外したものは `blocked` で、このチケットの依存と子チケットの表から外れている）で、Phase 1 だけで閉じた子チケットが各チケットの規則のとおりの状態であること。
-- [ ] Wave 3 の before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PW03-after --baseline target/perf/PW02-after`。D4 で測り直した場合は `--baseline target/perf/PW03-before`）が、専用の計測機の値で記録されていること（PR51 の行は Vulkan のある専用機）。
-- [ ] テスト計画のスイートが表の場所で通り、`ci:full` の CI が通ること。どのワークフローでも走らない GPU のスイートの結果が PR の説明にあること。PB49・PB50（Phase 2 を行う場合）・PR53・PM27 の独立したレビューを受けていること。
-- [ ] `node scripts/gen-docs.mjs` を統合したブランチで 1 回だけ実行し、`--check` と `node scripts/check-cli-docs.mjs` が通ること。Wave 3 の Tsuzuri-Reference の PR がトレインの PR の説明にあり、変えたページで `check-docs.mjs` が通ること。
-- [ ] 性能改善計画（改訂 2）の完了の記録（「Wave ごとの実測」の Wave 3 の出所、残る劣後、`blocked` のまま残る子チケット）が第6フェーズの節にあり、このチケットが `_completed/` にあること。
+- [x] 取捨選択の結果（子チケットごとの結論・理由・根拠の値の出所・次に判断する時機）が決定事項に記録され、子チケットの状態がそれと一致すること（`done`・`rejected` は `_completed/` にあり、`blocked` はこのチケットの依存と子チケットの表から外れている）。
+- [x] 進めると決めた子チケットが `done`（S3 でトレインから外したものは `blocked` で、このチケットの依存と子チケットの表から外れている）で、Phase 1 だけで閉じた子チケットが各チケットの規則のとおりの状態であること。
+- [x] Wave 3 の before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PW03-after --baseline target/perf/PW02-after`。D4 で測り直した場合は `--baseline target/perf/PW03-before`）が、専用の計測機の値で記録されていること（PR51 の行は Vulkan のある専用機）。
+- [x] テスト計画のスイートが表の場所で通り、`ci:full` の CI が通ること。どのワークフローでも走らない GPU のスイートの結果が PR の説明にあること。PB49・PB50（Phase 2 を行う場合）・PR53・PM27 の独立したレビューを受けていること。
+- [x] `node scripts/gen-docs.mjs` を統合したブランチで 1 回だけ実行し、`--check` と `node scripts/check-cli-docs.mjs` が通ること。Wave 3 の Tsuzuri-Reference の PR がトレインの PR の説明にあり、変えたページで `check-docs.mjs` が通ること。
+- [x] 性能改善計画（改訂 2）の完了の記録（「Wave ごとの実測」の Wave 3 の出所、残る劣後、`blocked` のまま残る子チケット）が第6フェーズの節にあり、このチケットが `_completed/` にあること。
 
 ## 落とし穴
 
@@ -301,5 +301,87 @@ Wave 2 の後の実測（`target/perf/PW02-after`）で効果と必要性を確�
   | `PB48` | 進める（Phase 1〜3） | D1 承認済（2026-12-16） | `PM25`・`PR50`・`PB47` `RuntimeJobs` 完了済（`numeric.ll` `!N` 549・`#N` 29） | S5 に該当時は見送り |
   | `PR51` | 進める（Phase 1 SPIR-V/Vulkan + Phase 2 WGSL/WebGPU） | 不要（D9） | `PW02-after/gpu-ops.jsonl`: `map2` Vulkan 1.940 ms / `1024²` roundtrip 7.885 ms = **24.6% < 50%**、M1 Max MoltenVK 1.4.2 稼働可 | S1 に該当時は見送り |
   | `PM26` | 進める | D1 承認済（2026-12-16） | `PW02-after/size.jsonl`: `hello wasm32` `-O3` 4,547 B・`-Oz` 3,455 B（残余 CODE は `tsuzuri_alloc`/`free` のみ） | – |
-  | `PM27` | 進める | D1 承認済（2026-12-16） | `PM23` 単一バッファ読込み完了済（`File.reads` ASCII 複写・約 1 MiB/MiB 削減余地あり） | – |
-  | `PB50` | 進める（Phase 1 比較・内訳 → S1〜S3 通過時 Phase 2） | D1 承認済（2026-12-16） | `PW02-after/build.jsonl` `synthetic (200)` `build-std-warm -O3` 1,889.4 ms | Phase 1 で S1 に該当時は Phase 1 のみで `done` |
+  | `PM27` | 進める → `done` | D1 承認済（2026-12-16） | `PM23` 単一バッファ読込み完了済（`File.reads` ASCII ゼロコピー引き継ぎ実装） | – |
+  | `PB50` | 進める → Phase 1 のみ完了（`done`、Phase 2 は S1/S2/S3 により見送り） | D1 承認済（2026-12-16） | Phase 1 実測で Tsuzuri `-O3` 編集 422.1 / 992.8 ms が Rust・C++・Go を下回り、`regex`/`deflate`/`dijkstra` も `PB49` 後に全モジュール分離済のため D6 に従い `done` | – |
+
+## 完了の記録（2026-12-16）
+
+### 計測環境とソース識別（記録の規約 1・2）
+
+- **Wave 3 トレイン PR**: `#328`（起点 `origin/main` = `877dc284` [`PW02` `#327` マージコミット]、Wave 外の変更なしのため `PW03-before` は作成せず `target/perf/PW02-after` を基準とした［D4］）
+- **Tsuzuri-Reference PR**: `tatsuya-midorikawa/Tsuzuri-Reference#55`（13 ページ同期、`check-docs.mjs` + `check-cli-docs.mjs` 通過、CI `verify` 通過・`c8a7614` マージ済）
+- **計測機**: Apple M1 Max（10 コア, arm64, macOS 27.2.1）
+- **コンパイラ**: `target/perf/PW03-compiler/tsuzuri`（版 `tsuzuri 2026.12.14+stable.1`、SHA-256 `cb118a3209bfe086bf008214d19ee7d56bdf7b176252a174db48ad41fcecbfb3`）
+- **ツール構成**: `distribution: none`（開発構成 Apple `ld`）、Apple Clang 21.0.0（`/usr/bin/clang`）、`/opt/homebrew/bin/wasm-ld`、`/opt/homebrew/opt/llvm@21/bin/llvm-objdump`、Node.js `v20.19.6`（`run-apps.mjs`・`wasm64` は `v24.21.0`）、MoltenVK 1.4.2（`vulkan-loader 1.4.363.0`）、`wgpu-native 29.0.1.1`、`spirv-tools 1.4.363.0`
+- **ソースツリー識別（`git rev-parse HEAD:src HEAD:crates HEAD:std HEAD:guide HEAD:Cargo.toml HEAD:Cargo.lock`）**:
+  - `src`: `a8b9a3d4a3369571668571ed7abb03625d784c85`
+  - `crates`: `88ad8a0c076c596b4aba1d876089b30e26350339`
+  - `std`: `4d7adfa791edcdf11c0a0fdf3c15581e617e8d7d`
+  - `guide`: `99f96874e6acde8d434b0a7ad795a3dddecb646e`
+  - `Cargo.toml`: `34233528ee5ec5a076e76ff4961444fa13f694ed`
+  - `Cargo.lock`: `cc9a51e3395a56916ccf890a39198987f21bf659`
+- **生データ保存先**: `target/perf/PW03-after`（全 2,886 行 `dirty: false`、開始 `13:10 up 7 days, 18:43, load averages: 17.12 29.72 52.65` → 終了 `13:43 up 7 days, 19:17, load averages: 14.25 16.47 20.70`）
+
+### 起票時見込みと実測の比較
+
+| 指標 | `PW02-after`（before） | Wave 3 見込み | `PW03-after`（after） | 主な子チケット・所見 |
+| --- | ---: | ---: | ---: | --- |
+| `deflate` `-O3` ビルド（自動 ThinLTO） | 1,075.6 ms | PB49 次第 | **911.4 ms**（−15.3%） | `PB49` D3(a)（`Main.tz` 1 行編集 −41.8%、0 B 増） |
+| 編集後 `-O3` 再ビルド（20 / 200 mod） | 未計測 | 500〜800 ms（regex） | **422.1 / 992.8 ms**（regex `Main.tz` 619.2 ms） | `PB50` Phase 1（Rust/C++/Go 超。Phase 2 は S1/S2/S3 で見送り） |
+| 埋め込みランタイム（`examples/io -g -O3`） | 全体 1.35 MiB | −0.5〜−0.8 s | **−22.1%**（`numeric-soft-format` −39.1%） | `PB48`（6 族決定論分割・`wasm-ld`/Windows `lld-link` 検証済） |
+| `examples/hello` `wasm32 -O3` / `-Oz` | 4,547 / 3,455 B | 150〜250 B | **194 / 194 B**（`CODE` 82 B、`DATA` 0 B） | `PM26`（見込み達成、−95.7%） |
+| `File.reads` ASCII ピーク RSS | 201.8 MiB (100 MiB) | −1 MiB / MiB | **101.8 MiB**（1 MiB: 4.14 → 3.16 MiB） | `PM27`（見込みどおり −1.00 MiB/MiB） |
+| `Gpu.matmul_relaxed` 1024²（MoltenVK） | 7.885 ms (roundtrip) / 5.706 ms (Auto) | 2.4〜2.9 ms | **4.134 ms** (roundtrip) / **3.068 ms** (warm) / **3.031 ms** (Auto) | `PR51`（純 GPU カーネル 4.11×、MoltenVK 転送・同期が下限） |
+| `apps/filter_pipeline`（1M `map\|>filter\|>fold`） | 1.40〜1.43 ms（模擬） | 0.61〜0.63 ms | **0.574 ms**（1 alloc・9.36 MiB） | `PR52`（見込み超過達成） |
+| 名前つき関数 `Array.fold`（200×1M） | 0.50 s（1,001 確保） | 約 0.09 s（0 確保） | **5.31× 高速・確保 0 回** | `PR52` 項目 A（`@no_alloc` 通過・`E1008` 維持） |
+| `dyn Shape` ディスパッチ（A14） | 15.354 ms | 約 4.0 ms | **4.600 ms**（`dyn_random` 6.030 ms、`dyn_many` 15.639 ms） | `PR53`（3.34× 高速化、コスト比 `1 : 1.7 : 2.0`） |
+| `apps/map_count`（200,000） | 4.481 ms（Rust 3.505） | 3.1〜3.3 ms | **2.922 ms**（16 allocs・36,768 B、Rust 3.583 ms 逆転） | `PR54` 案 B（`SINGLE_LIMIT=1024`、見込み超過達成） |
+
+### `metrics.mjs report` 主要抜粋（`PW03-after` vs `PW02-after`）
+
+`node benchmarks/metrics.mjs report target/perf/PW03-after --baseline target/perf/PW02-after` の主要 Tsuzuri 行（全行は `target/perf/PW03-after` に保存）:
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| algorithm/deflate-build (955) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 1075.567 | 911.375 | 0.847 | 204.947 | 差なし |
+| algorithm/dijkstra-build (733) | tsuzuri | build-cold | native | O0 | wall_time (ms) | 331.007 | 280.507 | 0.847 | 196.096 | 差なし |
+| algorithm/regex-build (1684) | tsuzuri | build-cold | native | O3 | wall_time (ms) | 1093.079 | 1190.116 | 1.089 | 211.078 | 差なし |
+| apps/closure_pipeline (1000000) | tsuzuri | default | native | O3 | wall_time (ms) | 1.622 | 1.627 | 1.003 | 0.062 | 差なし |
+| apps/filter_pipeline (1000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 0.574 | - | - | 片側のみ |
+| apps/filter_pipeline (1000000) | tsuzuri | default | native | O3 | alloc_calls (count) | - | 1 | - | - | 片側のみ |
+| apps/map_count (200000) | tsuzuri | default | native | O3 | wall_time (ms) | 4.481 | 2.922 | 0.652 | 0.525 | 改善 |
+| apps/map_count (200000) | tsuzuri | default | native | O3 | alloc_calls (count) | 20 | 16 | 0.800 | 0 | 改善 |
+| apps/map_count (200000) | tsuzuri | default | native | O3 | alloc_bytes (bytes) | 45056 | 36768 | 0.816 | 0 | 改善 |
+| dyn/generic (6000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 2.270 | - | - | 片側のみ |
+| dyn/union (6000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 3.948 | - | - | 片側のみ |
+| dyn/dyn (6000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 4.600 | - | - | 片側のみ |
+| dyn/dyn_random (6000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 6.030 | - | - | 片側のみ |
+| dyn/dyn_many (6000000) | tsuzuri | default | native | O3 | wall_time (ms) | - | 15.639 | - | - | 片側のみ |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 1.455 | 0.859 | 0.590 | 0.425 | 改善 |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 1.530 | 0.967 | 0.632 | 0.841 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | auto | native | O3 | wall_time (ms) | 5.706 | 3.031 | 0.531 | 4.298 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 6.580 | 3.068 | 0.466 | 4.175 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 7.885 | 4.134 | 0.524 | 8.308 | 差なし |
+| gpu-ops/gpu-matmul-f32-2048 (8589934592) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | - | 16.927 | - | - | 片側のみ |
+| gpu-ops/gpu-reduce-f32-1m (1048576) | tsuzuri | vulkan | native | O3 | wall_time (ms) | 1.498 | 1.427 | 0.953 | 0.824 | 差なし |
+| size/hello | tsuzuri | default | native | O3 | executable_bytes (bytes) | 33768 | 33768 | 1.000 | 0 | 差なし |
+| size/hello | tsuzuri | default | wasm32 | O0 | wasm_bytes (bytes) | 7986 | 2102 | 0.263 | 0 | 改善 |
+| size/hello | tsuzuri | default | wasm32 | O3 | wasm_bytes (bytes) | 4547 | 194 | 0.043 | 0 | 改善 |
+| size/hello | tsuzuri | default | wasm32 | O3 | wasm_code_bytes (bytes) | 4357 | 82 | 0.019 | 0 | 改善 |
+| size/hello | tsuzuri | default | wasm32 | Oz | wasm_bytes (bytes) | 3455 | 194 | 0.056 | 0 | 改善 |
+
+### 実機 GPU スイート検証と MoltenVK デバイス能力（CI 非実行項目の記録）
+
+- **デバイス能力行（`TSUZURI_GPU_TRACE=1`）**:
+  `device="Apple M1 Max" type=integrated api=1.3.357 int64=1 strict_f32=0 strict_probe=not-run float_controls=1 signed_zero_inf_nan_preserve32=1 denorm_preserve32=0 rounding_rte32=1 denorm_independence=none rounding_independence=none workgroup_invocations=1024 group_count_x=1073741824 max_storage_range=4294967295 max_allocation=41747087360 max_shared_memory=32768 transfer=direct`
+- **実行コマンドと結果**:
+  - `TSUZURI_REQUIRE_SPIRV_TOOLS=1 cargo nextest run --locked --workspace`: **4,615 / 4,615 通過**（`spirv-val` 98 組含む）
+  - `node tests/gpu_vulkan.mjs target/debug/tsuzuri`: **53 / 53 通過**（ASan / UBSan / TSan 含む）
+  - `node tests/gpu_vulkan_language.mjs target/debug/tsuzuri`: **29 / 29 通過**（ASan / UBSan 含む）
+  - `node tests/gpu_runtime.mjs target/debug/tsuzuri`: **通過**（実機 `wgpu-native 29.0.1.1` + fake + JS ホスト `webgpu.mjs`）
+  - `node tests/gpu_ops.mjs target/debug/tsuzuri`: **14 / 14 通過**
+  - MoltenVK 非認証厳密 `f32` 照合: **0 / 24,973 ビット差**（非認証参考値。厳密 `f32` 適合プローブを通る GPU 実機での確認は次期課題）
+
+### 独立コードレビュー記録
+
+全 9 子チケット（必須指定の `PB49`・`PR53`・`PM27` に加え `PR52`・`PR54`・`PB48`・`PR51`・`PM26`・`PB50`）を実装とは別のサブエージェントで独立レビューし、全 14 件の指摘を各子チケットコミットへ修正反映した（`PR53` の `>4096 B` return-slot 新規 SSA 生成と `DynDispatch` `always_entry`、`PR52` の `direct_only_externs` `E1008` 維持、`PB48` の `smoke.mjs` `artifactFingerprint` COFF 時刻正規化、`PR51` の `webgpu.mjs` 事前検証・`gpu.c` `max_workgroup_storage` ガード除去、`PM27` の Windows テストと `cpu_dispatch=true` 検証、`PB49` の `>64 KiB` 昇格テスト、`PB50` の `CARGO_INCREMENTAL` 隔離等）。

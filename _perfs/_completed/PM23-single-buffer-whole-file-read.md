@@ -7,7 +7,7 @@
 | 優先度 | P0 |
 | 規模 | S |
 | 依存 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md), [E08](../../_features/_completed/E08-os-api.md), [GA23](../../_features/_completed/GA23-macos-file-io-over-int-max-fails-with-einval.md) |
-| 後続 | [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（弱い依存。同じレーンで PM23 の後に入る）, [PM27](../PM27-os-decode-ascii-buffer-adoption.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
+| 後続 | [PM22](PM22-eliminate-remaining-data-section-in-single-thread-executables.md)（弱い依存。同じレーンで PM23 の後に入る）, [PM27](PM27-os-decode-ascii-buffer-adoption.md), [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 関連 | [E27](../../_features/_completed/E27-file-buffer-io-and-standard-streams.md), [PM13](PM13-tzroutine-static-stack-sizing-and-tiered-pools.md), [PR13](PR13-zero-init-array-calloc-and-memset.md), [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Wave 0。Tsuzuri-Reference の docs/stdlib/sys/file.md の改名を先に直す） |
 | 親 | [PW01](PW01-wave1-approval-free-p0-measures.md) |
 | 状態 | done |

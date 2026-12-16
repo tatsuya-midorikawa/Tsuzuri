@@ -210,7 +210,7 @@ npx --yes --package=node@24 TSUZURI_ZIG=target/toolchain/zig/zig \
 | `graph_bfs`（100,000） | 3.986 | 3.864 | **3.852** | 3.966 | 4.782 | 8.470 | **14.70** / 18.06 MiB | C / C++ / Rust と完全同等、Go の **1.20 倍**・Zig の **2.12 倍高速** |
 | `spectral_norm`（500） | 9.486 | **9.121** | 9.133 | 9.213 | 9.478 | 10.071 | **1.72** / 4.28 MiB | 厳密 IEEE 754 昇順加算で全言語ほぼ同速、RSS は Go の **約 1/2.5** |
 
-実アプリケーション 10 種目のうち 8 種目で C / C++ / Rust / Go と同等以上の性能を示し、10 種目の幾何平均ピーク RSS は **Tsuzuri 6.29 MiB 対 Go 11.06 MiB（約 1.76 倍省メモリ）** です。`map_count` の Tsuzuri の値は #293（`main`: `c57d7f8a`、PR38・PR45 より前）時点の計測値です。最新の値は [../benchmarks/results.md §4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-10-ワークロード--6-言語) を参照してください。
+実アプリケーション 10 種目のうち 8 種目で C / C++ / Rust / Go と同等以上の性能を示し、10 種目の幾何平均ピーク RSS は **Tsuzuri 6.29 MiB 対 Go 11.06 MiB（約 1.76 倍省メモリ）** です（上記表は #293 / `c57d7f8a` 時点の旧スナップショット）。Wave 3（`PW03-after`、`PR54` 単層表現 $\le 1,024$ 要素・`PR52` 3 段融合 `filter_pipeline` 追加）の最新実測（10 種目幾何平均 **5.255 ms / 4.92 MiB**、11 種目幾何平均 **4.297 ms / 5.22 MiB**、`map_count` **2.922 ms**、`filter_pipeline` **0.574 ms**）は [../benchmarks/results.md §4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-11-ワークロード--6-言語) を参照してください。
 
 <a id="pr08-言語間-lto-と-bitcode-出力"></a>
 <a id="pr07-プロファイル誘導最適化pgo"></a>
@@ -232,7 +232,7 @@ node benchmarks/run-lto.mjs target/release/tsuzuri --metrics target/perf/lto-run
 4. **バイナリ・WebAssembly 成果物サイズとスラブ省メモリ化（PM08・PM17・PM20・PM22・PM24・PM25・PB46・GA16、`benchmarks/size.mjs`）**:
    - `examples/hello` ネイティブ実行ファイル（Apple の `ld` でリンクする開発構成、Wave 2 `PW02-after`、`tsuzuri 2026.12.14+stable.1`、SHA-256 `83993005...`、2026-12-15 再計測、`dirty: false`、生データ `target/perf/PW02-after`）: `-O3` **33,768 bytes**（`__text` **404 bytes**［Wave 1 `9,552 bytes` から PM24 により −95.8%］、`__const/__cstring` **0 bytes**、`writable_data_bytes` **0 bytes**、`--strip` **33,736 bytes**）、`-O0` **34,328 bytes**（`__text` **2,096 bytes**、Wave 1 `53,848 bytes` から −19,520 bytes）、`-Os` **33,800 bytes**（`__text` 380 bytes）、`-Oz` **33,800 bytes**、`--strip -Oz` **33,736 bytes**（`__text` **380 bytes**）、`--emit object -O3` **3,328 bytes** / `-Oz` **3,128 bytes**。PM17・PM22・PM24 により、同じ数値を出力する C 実行ファイル（33,432 bytes、macOS 最小 Mach-O 16 KiB × 2 + 署名）とほぼ同一サイズ（Rust **434,168 bytes** の **約 1/12.9**、Go **2,429,698 bytes** の **約 1/72**）に到達しています。また macOS 同梱ツールチェーン（VSIX）構成でも [GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同梱 LLD `-fixup_chains`）により `examples/hello -O3` が **34,704 bytes**（Wave 1 実測、`__DATA filesize=0`）となっています（構成差は「[ベンチマークの構成と VSIX の構成の違い](#ベンチマークの構成と-vsix-の構成の違い)」を参照）。実行時ピーク RSS（`-O3`）は **1.64 MiB**（1,720,320 bytes、Wave 1 `1,835,008 bytes` から −114,688 bytes）です。
    - 中規模ネイティブ実行ファイル（同上 Apple `ld` 開発構成・`target/perf/PW02-after`、全プロジェクトで `writable_data_bytes = 0`、[PM25](../_perfs/_completed/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) による静的書式エントリポイント分割＋厳密 `u128` 固定小数フォーマッタ適用後）: `examples/io` `-O3` **53,160 bytes**（`__text` 27,588 bytes、`--strip` **51,400 bytes**）、`deflate` `-O3` **124,360 bytes**（`--strip` **118,328 bytes**［7→6 ページ、Wave 1 比 −16,528 B］、`__text` **71,316 bytes**、`rodata` 13,357 bytes、`--strip -Oz` **85,336 bytes**）、`regex` `-O3` **142,344 bytes**（`--strip` **135,336 bytes**［9→7 ページ、Wave 1 比 −33,040 B］、`__text` **103,380 bytes**、`rodata` 2,349 bytes、`--strip -Oz` **102,360 bytes**）、`dijkstra` `-O3` **108,088 bytes**（`--strip` **101,784 bytes**［6→5 ページ・99.4 KiB、Wave 1 比 −16,528 B］、`__text` **67,348 bytes**、`rodata` 1,365 bytes、`--strip -Oz` **85,288 bytes**）。単体固定小数 `{x:.6f}` プログラムは `PM25` 計測で native `--strip -O3` **66,984 → 33,896 bytes**（3→1 ページ）、`wasm32 -O3` **43,942 → 7,069 bytes**（−83.9%）へ縮小しました（※ Linux ELF・Windows PE・VSIX 同梱構成の `PM25` サイズは未計測のため削減幅を主張しません）。
-   - `examples/hello` WebAssembly（`wasm32`、同上開発構成・`target/perf/PW02-after`、[PM24](../_perfs/_completed/PM24-literal-and-integer-io-puts-direct-utf8-write.md) 適用後）: `-O0` **7,986 bytes**（`CODE` 7,518 bytes）、`-O3` **4,547 bytes**（`CODE` 4,357 bytes、Wave 1 `8,146 bytes` から −44.2%）、`-Os` **3,482 bytes**（`CODE` 3,284 bytes）、**`-Oz` 3,455 bytes**（`CODE` 3,256 bytes、Wave 1 `6,651 bytes` から −48.1%）。ランタイム不要の純粋エクスポートモジュール（`Mix.tz`）は `-O3` で **318 bytes** です。また PM20（16〜64 B 用 4 KiB ヘッダレススラブページ層＋遅延 2 段ページビットマップ）により、16 B オブジェクト 10 万個保持時の総線形メモリ（64 KiB スタック）は 50 ページ（3,276,800 bytes）から `wasm32` で **26 ページ（1,703,936 bytes、−48.0%）**、`wasm64` で **27 ページ（1,769,472 bytes、−46.0%）** へ半減しています。
+   - `examples/hello` WebAssembly（`wasm32`、同上開発構成・Wave 3 `target/perf/PW03-after`、[PM24](../_perfs/_completed/PM24-literal-and-integer-io-puts-direct-utf8-write.md) + [PM26](../_perfs/_completed/PM26-wasm-write-only-module-allocator-exports.md) 適用後）: `-O0` **2,102 bytes**（`CODE` 1,727 bytes、Wave 2 `7,986 bytes` から −73.7%）、**`-O3` 194 bytes**（`CODE` **82 bytes**、`DATA` **0 bytes**、Wave 2 `4,547 bytes` から −95.7%・Wave 1 `8,146 bytes` から −97.6%）、**`-Oz` 194 bytes**（`CODE` **82 bytes**、Wave 2 `3,455 bytes` から −94.4%）。ランタイム不要の純粋エクスポートモジュール（`Mix.tz`）は `-O3` で **318 bytes** です。また PM20（16〜64 B 用 4 KiB ヘッダレススラブページ層＋遅延 2 段ページビットマップ）により、16 B オブジェクト 10 万個保持時の総線形メモリ（64 KiB スタック）は 50 ページ（3,276,800 bytes）から `wasm32` で **26 ページ（1,703,936 bytes、−48.0%）**、`wasm64` で **27 ページ（1,769,472 bytes、−46.0%）** へ半減しています。
 5. **言語間 ThinLTO と PGO（PR07・PR08・PB25、`benchmarks/run-lto.mjs`）**: `--emit bitcode` による C ホストとの ThinLTO リンクでは、Tsuzuri の小規模公開関数が C 側ループへインライン展開され、`lto/small_call` が `--emit object` 時の **997.8 ms** から **`--emit bitcode` 時 550.3 ms** へと短縮され、C 単体実装（**543.3 ms**）と完全に同速となります。また `--profile-generate` / `--profile-use`（PR07）およびリリース配布用コンパイラバイナリ自身の PGO ビルドスクリプト（`scripts/build-pgo.mjs`、PB25）をサポートしています。
 
 <a id="async-の中断と継続のコストb08"></a>
@@ -288,15 +288,16 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
   - `fix64<4>` 固定小数点（$N = 10^6$）: SIMD 総和 **0.085 ms**（`f64` 0.977 ms の **11.5 倍高速**かつ十進誤差ゼロ）、配列総和 **0.431 ms**。
   - `r64` 遅延約分有理数（$N = 10^6$、Wave 2 [PR50](../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md)・`target/perf/PW02-after`）: 6 演算連鎖 **0.560 ms**（即時 Euclid 互除法 23.257 ms の **41.5 倍高速**、`f64` 0.939 ms よりも高速。`PW01-compiler` 対 `PW02-compiler` の同一セッション 3 ラウンド交互 A/B は `0.492 vs 0.516`・`0.517 vs 0.517`・`0.496 vs 0.498 ms` で全 3 試行 `差なし`、`_tz_chain_r64` の生成 ARM64 機械語 75 命令も完全一致）、混合累積 **7.794 ms**（Wave 1 `30.410 ms` から **3.90 倍高速化**、`r128-lazy` **14.793 ms**）。
   - `f16` ハードウェア経路（D10）: ARMv8.2-A FP16 命令とカノニカル quiet NaN 正規化により、ソフトウェア変換経路の約 330〜1,480 倍で動作します。
-- **動的ディスパッチ（A14、`run-dyn.mjs`、3,000 要素 × 2,000 周）**: 静的単相化 `generic` **2.352 ms**、閉じたタグ付き共用体 `union` **4.011 ms**、型クラス存在型 `dyn Shape` **16.207 ms**（間接 vtable 呼び出しとボックス参照のコスト差を明示的に定量化。#292 の計測値。最新の値は [../benchmarks/results.md §8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較) を参照）。
+- **動的ディスパッチ（A14・[PR53](../_perfs/_completed/PR53-closed-world-dyn-devirtualization.md)、`run-dyn.mjs`、3,000 要素 × 2,000 周、Wave 3 `target/perf/PW03-after`）**: 閉世界脱仮想化（スロットごとに到達する異なる具象実装 4 件以下をアダプタ番地比較で直接呼び出し＋フォールバック間接呼び出し）により、静的単相化 `generic` **2.270 ms**（`__text` 1,956 B）、タグ付き共用体 `union` **3.948 ms**（468 B）、脱仮想化後の存在型 `dyn Shape` **4.600 ms**（672 B、Wave 2 `15.354 ms` から **3.34 倍高速化**）。不規則な型配列でも `dyn_random` **6.030 ms**（対 `union_random` **5.204 ms**、変更前 31.637 ms から **5.25 倍高速化**）となり、純粋な間接呼び出しの基準となる 6 実装版 `dyn_many`（上限 4 超過）は **15.639 ms** です（詳細: [../benchmarks/results.md §8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較)）。
 - **多次元配列・`Tensor`・`Linalg`・外部 `Blas`（C11・NC12・NC13）**:
   - 純 Tsuzuri キャッシュタイル + 並列実行（`run-tensor.mjs`）: `512×512` 行列積が逐次 **20.71 ms → 並列 4.66 ms（4.44 倍）**、`Linalg.matmul` が逐次 **18.28 ms → 並列 4.62 ms（3.96 倍）**、`384×384` ブロック Cholesky 分解が **3.96 ms**、100 万要素 `Tensor.exp` が逐次 **3.03 ms → 並列 0.78 ms（3.87 倍）**。
   - 外部 `Blas` バックエンド（`run-blas.mjs`、macOS `Accelerate` フレームワーク）: `f64` 行列積 `n = 1,024` で中央値 **6.39 ms（336.1 GFLOP/s）**（C 直接呼び出し 5.72 ms / 375.6 GFLOP/s、純 Tsuzuri 逐次 `Linalg` 144.86 ms との最大誤差 $3.9 	imes 10^{-14}$）、連立一次方程式 `solve n = 512` で **1.52 ms**（最大誤差 $5.6 	imes 10^{-18}$）。
 - **混合基数 FFT と並列バッチ（NC09、`run-fft.mjs`）**: 基数 4/2/3/5 カーネルにより `n = 1,024` 単発変換 **5.78 µs**、非 2 べき合成長 `n = 10,000` で **94.2 µs**（2 べき Bluestein のみの場合の 1,133.2 µs に対し **12.0 倍高速**）。並列バッチ変換では `[4096, 1024]` が **29.21 ms → 9.67 ms（3.02 倍）**、`[64, 65536]` が **69.28 ms → 17.99 ms（3.85 倍）**、`fft2 [2048, 2048]` が **148.06 ms → 38.69 ms（3.83 倍）** で全ケース結果一致を確認しています。
-- **GPU バックエンドと `Gpu.Auto` コストモデル（F09・NC13・PR49、`run-gpu-ops.mjs`、2026-12-15 Wave 1 `PW01-after`、Apple M1 Max・MoltenVK `1.4.2` / `vulkan-loader 1.4.363.0`、9 サンプル中央値、ウォーム `std` 要約 `std-summary-reduced` 検証済、生データ `target/perf/PW01-after/gpu-ops.jsonl`）**:
-  - `gpu-matmul-f32-512`: `CpuReference` **9.156 ms**、`Linalg.matmul_parallel` **1.262 ms**、Vulkan 常駐 **1.449 ms**、Vulkan ホスト往復込み **1.481 ms**。
-  - `gpu-matmul-f32-1024`: `Linalg.matmul_parallel` **8.507 ms** に対し、Vulkan 常駐 **9.136 ms**・ホスト往復込み **8.447 ms**、**`Gpu.Auto` 8.053 ms**（`backend: Vulkan`、コスト見積りに基づき自動的に Vulkan を選択）。
-  - `gpu-reduce-f32-1m`: `CpuReference` **1.775 ms** に対し Vulkan **1.434 ms**；`gpu-map2-f32-1m`: `CpuReference` **0.314 ms** に対し Vulkan **1.911 ms**。
+- **GPU バックエンドと `Gpu.Auto` コストモデル（F09・NC13・PR49・[PR51](../_perfs/_completed/PR51-gpu-matmul-register-blocked-tiles.md)、`run-gpu-ops.mjs`、2026-12-16 Wave 3 `PW03-after`、Apple M1 Max・MoltenVK `1.4.2` / `vulkan-loader 1.4.363.0`、9 サンプル中央値、64×64 レジスタブロックタイル［16×16 ワークグループ・1 スレッド 4×4 出力］適用後、生データ `target/perf/PW03-after/gpu-ops.jsonl`）**:
+  - `gpu-matmul-f32-512`: `CpuReference` **9.245 ms**、`Linalg.matmul_parallel` **1.567 ms**、Vulkan 常駐 **0.859 ms**（Wave 2 `1.455 ms` から `0.590×`）、Vulkan ホスト往復込み **0.967 ms**（CPU 並列を上回る）。
+  - `gpu-matmul-f32-1024`: `Linalg.matmul_parallel` **9.997 ms** に対し、Vulkan 常駐 **3.068 ms**（Wave 2 `6.580 ms` から `0.466×`）・ホスト往復込み **4.134 ms**（Wave 2 `7.885 ms` から `0.524×`）、**`Gpu.Auto` 3.031 ms**（`backend: Vulkan`、Wave 2 `5.706 ms` から **1.88 倍高速化**）。純 GPU カーネル単体は `PR51` 計測で `3.765 → 0.916 ms`（**4.11 倍**・2,344 GFLOP/s）。
+  - `gpu-matmul-f32-2048`: Vulkan 常駐 **16.927 ms**・ホスト往復込み **18.059 ms**（純 GPU カーネル `28.007 → 5.795 ms`、**4.83 倍**・2,965 GFLOP/s）。`gpu-matmul-i32-1024`: Vulkan 常駐 **3.215 ms**・往復 **4.173 ms**。
+  - `gpu-reduce-f32-1m`: `CpuReference` **1.844 ms** に対し Vulkan **1.427 ms**；`gpu-map2-f32-1m`: `CpuReference` **0.346 ms** に対し Vulkan **1.825 ms**。
   - 履歴注記: [PB36](../_perfs/_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md)（`6af722a9`）から [PR49](../_perfs/_completed/PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md) までのウォームビルドでは `Gpu.matmul_on` が `std` 要約保持リストから漏れていたため、`Gpu.matmul`・`Gpu.matmul_relaxed` は CPU 参照実装（1024² 約 81.92 ms）で動作していました。PR49 で共有対応表とビルド同値テストを導入して修正済みです。
   - 小規模要素数や軽量 1-lane カーネル（`run-gpu.mjs`・`run-gpu-device.mjs`・`run-gpu-vulkan.mjs`）ではホスト↔デバイス転送と同期の固定費（約 0.3〜0.5 ms）が支配するため、`Gpu.Auto` は命令重み×要素数が初期化・転送コストを回収できる規模でのみ GPU を選択します。
 
@@ -422,6 +423,38 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
   - **PR50 `r64`/`r128` 改善と D2 比較（`target/perf/PR50-{before,phase1,after}` および `PW02-after`）**:
     - `rational_mixed_accum [r64-lazy]`: `30.410 ms`（`PW01-after`、`PR50-before` `31.407 ms`）→ Phase 1 `8.617 ms` → Phase 2 候補 2（`tz_rat64_op_gcd`）**`7.794 ms`**（`PW02-after`、`0.256×` / **3.90 倍高速化**）。`[r128-lazy]`: `21.114 → 14.793 ms`。
     - D2 比較（`r64-lazy` / `chain_6op`）: 1 段ビット長和 `llvm.ctlz`（採択: `8.617 / 0.494 ms`）が代案 A `smul.with.overflow`（`8.944 / 0.480 ms`）および代案 B 2 段判定（`8.828 / 0.560 ms`）を上回った。詳細比較表は [PW02 完了記録](../_perfs/_completed/PW02-wave2-runtime-and-formatter-measures.md) を参照。
+
+- **Wave 3（[PW03](../_perfs/_completed/PW03-wave3-conditional-measures-after-remeasurement.md)）再計測の記録（`PW03-after`、性能改善計画（改訂 2）完了）**:
+  - **計測日**: `2026-12-16`（`dirty: false` 全 2,886 行、`slot.mjs` 単独実行）
+  - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS 27.2.1（Darwin 27.2.1）、`cpu_mode: generic`
+  - **コンパイラ**: `tsuzuri 2026.12.14+stable.1`、SHA-256 `cb118a3209bfe086bf008214d19ee7d56bdf7b176252a174db48ad41fcecbfb3`（`target/perf/PW03-compiler/tsuzuri`）、PR `#328`
+  - **ソースツリー識別（記録の規約 2）**: `src` `a8b9a3d4a3369571668571ed7abb03625d784c85` / `crates` `88ad8a0c076c596b4aba1d876089b30e26350339` / `std` `4d7adfa791edcdf11c0a0fdf3c15581e617e8d7d` / `guide` `99f96874e6acde8d434b0a7ad795a3dddecb646e` / `Cargo.toml` `34233528ee5ec5a076e76ff4961444fa13f694ed` / `Cargo.lock` `cc9a51e3395a56916ccf890a39198987f21bf659`
+  - **`tsuzuri toolchain info` 要約**: `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`、`TSUZURI_WASM_LD: /opt/homebrew/bin/wasm-ld`、`TSUZURI_OBJDUMP: /opt/homebrew/opt/llvm@21/bin/llvm-objdump`、`node: v20.19.6`（`run-apps.mjs` は Node `v24`）、MoltenVK `1.4.2`
+  - **計測前後の負荷（`uptime`）**: 開始前 `17.12 29.72 52.65` → 終了後 `14.25 16.47 20.70`
+  - **生データ保存先**: `target/perf/PW03-after`（全 9 言語 `algorithm`・`build` 20/200/`build-edit-body`・`size`・`process`・`apps` 11 種目・`dyn`・`gpu-ops`）
+  - **PB50 Phase 1 多言語 1 モジュール本体編集 `-O3` 再ビルド比較（9 標本中央値、`build-edit-body`、`target/perf/PB50-before`）**:
+
+    | 言語 / 条件 | 合成 20 モジュール `-O3` (ms) | 合成 200 モジュール `-O3` (ms) | 備考 |
+    | --- | ---: | ---: | --- |
+    | **C** (`make -j` 増分) | 231.6 | 241.6 | `clang -O3`、変更ファイルのみ再コンパイル＋リンク |
+    | **Tsuzuri** (自動 ThinLTO + PB49 D3(a)) | **422.1**（`PW03-after`: 413.0） | **992.8**（`PW03-after`: 958.9） | system clang 自動 ThinLTO（VSIX 既定の単一モジュールには非適用） |
+    | **Go 1.27** (温まった `GOCACHE`) | 537.1 | 604.5 | `go build` |
+    | **Rust workspace** (既定 `CARGO_INCREMENTAL=0`) | 574.4 | 1,437.6 | モジュール別 crate |
+    | **Rust workspace** (`CARGO_INCREMENTAL=1`) | 872.9 | 2,304.7 | 増分キャッシュ有効 |
+    | **C++20** (`make -j` 増分) | 659.6 | 681.4 | `clang++ -O3` |
+    | **Rust 単一 crate** (既定 `CARGO_INCREMENTAL=0`) | 809.7 | 5,810.5 | 単一 crate |
+    | **Rust 単一 crate** (`CARGO_INCREMENTAL=1`) | 890.6 | 2,966.3 | 単一 crate 増分キャッシュ有効 |
+
+  - **Wave 3 子チケット別ハイライト（詳細は [PW03 完了記録](../_perfs/_completed/PW03-wave3-conditional-measures-after-remeasurement.md)）**:
+    - `PB49`（D3(a) `>= 64 KiB` 支配モジュール昇格）: `deflate` コールド `-O3` `1,075.6 → 911.4 ms`（−15.3%、交互 A/B −16.7%〜−18.4%）、`Main.tz` 1 行編集 `944.8 → 550.3 ms`（−41.8%）、サイズ増 0 B。
+    - `PB48`（`numeric.ll` 6 族決定的分割）: 埋め込み `--no-cache -O3` **−15.3%〜−40.6%**、非事前ビルド `runtime-cold -O3` **−32.5%〜−58.4%**、直接 `clang -O3 -c` **−45.2%〜−72.6%**。
+    - `PM26`: `examples/hello` `wasm32 -O3`/`-Oz` **`4,547 / 3,455 → 194 B`**（`CODE` 82 B、−95.7% / −94.4%）。
+    - `PM27`: `File.reads` 1 MiB ASCII ピーク RSS **`3,964,928 → 2,916,352 B`（−1.000 MiB）**、`alloc_bytes` `0.500×`。
+    - `PR51`: 64×64 レジスタブロック行列積で純 GPU カーネル `1024²` **4.11×** / `2048²` **4.83×**、`1024² Gpu.Auto` **`5.706 → 3.031 ms`**。
+    - `PR52`: 項目 A 名前付き関数 callback 確保 `1,001..1,003 → 0`（CPU `0.51 → 0.06 s`、8.5×）、3 段融合 `apps/filter_pipeline` **0.574 ms**（1 alloc・9.36 MiB）。
+    - `PR53`: `dyn` **`15.354 → 4.600 ms`（3.34×）**、`dyn_random` **6.030 ms**、`dyn_many`（6 実装）15.639 ms。
+    - `PR54`（Option B 単層 $\le 1,024$）: `apps/map_count` **`4.481 → 2.922 ms`（`0.652×`、Rust 3.583 ms を抜き全言語 1 位）**、`alloc_calls` 20 → 16。
+    - `PB50`（Phase 1 のみ `done`）: `-O3` 編集比較・`ALGORITHM_EDIT_PROJECTS` 追加、Phase 2 は S1/S2/S3 により不採択。
 - **PX05 再基準化の記録（ハーネス条件是正であり、コンパイラの高速化ではない）**:
   - **計測日**: `2026-12-15`
   - **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS（Darwin 27.2.0 / 27.2.1）、`cpu_mode: generic`

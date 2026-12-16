@@ -7,9 +7,9 @@
 | 優先度 | P3（効果は PM24 の後の hello 規模のモジュールで約 1.3〜2.3 KB【推定】。公開 ABI の変更を伴う） |
 | 規模 | S |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PM20](PM20-wasm-headerless-small-slab-allocator.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（`-O1` 以上の剪定）, [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `io.md` の改名の同期）, [GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（`tests/bindings.mjs` を `ci.yml` で走らせる） |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 書き出しだけの WebAssembly モジュールから、公開 ABI（`docs/stability.md:15`）の `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す。生成する JS バインディングは `tsuzuri_io` を import するモジュールを受け付けないので影響しないが、利用者が書いたホストが使いうる） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（PB46 の後の再計測で可否を決める条件付きの施策。効果は再計測まで見込みに含めない。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` は単一モジュールなので効かない） |
 | 規模 | L（Phase 1 の再計測・判定・試作だけで終わる場合は M） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB07](PB07-incremental-codegen.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](../PR53-closed-world-dyn-devirtualization.md) |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
+| 関連 | [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB07](PB07-incremental-codegen.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 自動 ThinLTO と明示の `--lto thin` の既定の分割を変える。ThinLTO を使うかの判定と LTO の方式は変えない（D2・対象外）。PB07 の D1・PB37 の D2 の前例と、PB13 の実行性能ゲート。Phase 1 の再計測・判定・試作は承認不要） |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- Wave 3 の子チケット（親は [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md)）。実装は Wave の単位で進め、Wave 3 で選んだ子チケットを 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にまとめる。このチケットは 1 つの自己完結したコミットで載せ、最後に PW03 の締めくくりのコミットが続く。
+- Wave 3 の子チケット（親は [PW03](PW03-wave3-conditional-measures-after-remeasurement.md)）。実装は Wave の単位で進め、Wave 3 で選んだ子チケットを 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にまとめる。このチケットは 1 つの自己完結したコミットで載せ、最後に PW03 の締めくくりのコミットが続く。
 - このチケットは Wave 2 の親 PW02 と PB46 に依存するので、`node scripts/repo-kb.mjs train` は Wave 2 が閉じた後にだけこのチケットを選ぶ。Wave 3 では、`src/driver.rs`・`src/driver/units.rs`・`src/llvm_split.rs` などを共有する子チケットと同じレーンに入る（レーンの構成は PW03 の設計）。レーンの中ではこのチケットを PB48・PB50 より先に進める（PW03 の模擬の順では PR52 → PR53 → PR54 の後の 4 番目）。PB48・PB50 はこのチケットを弱い依存に持つので、`repo-kb train` はこのチケットを両者より先に並べる（弱い依存は着手を止めない）。
 - 最初の仕事はコードではなく再計測（Phase 1）である。PB46 で支配ユニットが大きく縮むので、分割で縮められる時間が残っているかを確かめ、残っていなければ計測の記録を書いて `rejected` で閉じる（D4）。
 - 範囲: ThinLTO（`--lto` を指定しない `-O2`／`-O3` の自動 ThinLTO と、明示した `--lto thin`）のユニットの分け方。効くのは ThinLTO を使うビルドだけで、VSIX の同梱ツールチェーンの既定の `-O3`（自動 ThinLTO を使わない。`src/driver.rs:2265-2269`）には効かない（明示の `--lto thin` には効く）。`-O0` の codegen units（PB07）、`--lto full`、`-g` のビルドと、ThinLTO を使うかの判定（閾値 192 KiB、既定の LTO の方式、同梱ツールチェーンの除外）は変えない（対象外）。
