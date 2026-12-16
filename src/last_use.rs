@@ -17,7 +17,12 @@ const BUDGET: usize = 100_000;
 pub(crate) struct LastUses {
     reads: BTreeSet<ReadKey>,
     bindings: BTreeSet<SpanKey>,
+    /// Pattern bindings of heap-bearing or large `Copy` types that are read-only in their arm
+    /// while the scrutinee remains stable, so emission keeps them as in-place views (PR56).
+    readonly_views: BTreeSet<usize>,
 }
+
+const LARGE_COPY_VIEW_THRESHOLD: usize = 32;
 
 fn key(span: Span) -> SpanKey {
     (span.source, span.start, span.end)
@@ -56,17 +61,20 @@ impl LastUses {
         if analysis.exhausted {
             return Self::default();
         }
+        let bindings: BTreeSet<SpanKey> = analysis
+            .bindings
+            .into_iter()
+            .filter_map(|(k, last)| last.then_some(k))
+            .collect();
+        let readonly_views = collect_readonly_copy_views(function, module, &bindings);
         Self {
             reads: analysis
                 .reads
                 .into_iter()
                 .filter_map(|(k, last)| last.then_some(k))
                 .collect(),
-            bindings: analysis
-                .bindings
-                .into_iter()
-                .filter_map(|(k, last)| last.then_some(k))
-                .collect(),
+            bindings,
+            readonly_views,
         }
     }
 
@@ -80,6 +88,10 @@ impl LastUses {
 
     pub(crate) fn moves_binding(&self, span: Span) -> bool {
         self.bindings.contains(&key(span))
+    }
+
+    pub(crate) fn views_readonly_copy(&self, binding_id: usize) -> bool {
+        self.readonly_views.contains(&binding_id)
     }
 }
 
@@ -912,6 +924,671 @@ impl Analysis<'_> {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Consuming,
+    PlaceRead,
+}
+
+struct ViewMeta<'a> {
+    shared_ref_params: BTreeSet<usize>,
+    mut_ref_params: BTreeSet<usize>,
+    immutable_ref_aliases: BTreeMap<usize, &'a TypedExpr>,
+}
+
+fn is_packed_field_expr(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    matches!(
+        &expr.kind,
+        TypedExprKind::Field(base, _)
+            if matches!(&base.ty, Type::Record(id, _) if module.records[*id].packed.is_some())
+    )
+}
+
+fn is_llvm_place(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    !is_packed_field_expr(expr, module) && expr.is_place()
+}
+
+fn is_copy_view_candidate(ty: &Type, module: &CheckedModule) -> bool {
+    let types = module.types();
+    if has_open_type(ty, &types) || !ty.is_copy(&types) || ty.carries_loans(&types) {
+        return false;
+    }
+    ty.needs_drop(&types) || crate::llvm::storage_layout(ty, module).0 > LARGE_COPY_VIEW_THRESHOLD
+}
+
+fn binding_projections_viewable(
+    arm: &TypedMatchArm,
+    binding_id: usize,
+    module: &CheckedModule,
+) -> bool {
+    !arm.alternatives.is_empty()
+        && arm.alternatives.iter().all(|alt| {
+            alt.bindings
+                .iter()
+                .find(|(b, _)| b.id == binding_id)
+                .is_some_and(|(b, proj)| {
+                    !b.mutable
+                        && !matches!(
+                            proj.kind,
+                            TypedExprKind::Borrow(_, true) | TypedExprKind::Slice { .. }
+                        )
+                        && is_llvm_place(proj, module)
+                })
+        })
+}
+
+fn is_shared_slice_binding(arm: &TypedMatchArm, binding_id: usize, module: &CheckedModule) -> bool {
+    arm.alternatives.iter().all(|alt| {
+        alt.bindings
+            .iter()
+            .find(|(b, _)| b.id == binding_id)
+            .is_some_and(|(_, proj)| {
+                (matches!(proj.kind, TypedExprKind::Slice { .. }) && !proj.ty.is_view())
+                    || is_packed_field_expr(proj, module)
+            })
+    })
+}
+
+fn place_root_local_deep(mut expr: &TypedExpr) -> Option<usize> {
+    loop {
+        match &expr.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(base, _)
+            | TypedExprKind::Index(base, _)
+            | TypedExprKind::Dereference(base)
+            | TypedExprKind::ReferenceOperand(base)
+            | TypedExprKind::ListTail(base, _)
+            | TypedExprKind::UnionPayload { value: base, .. }
+            | TypedExprKind::Borrow(base, _)
+            | TypedExprKind::BorrowOperand(base)
+            | TypedExprKind::Slice { value: base, .. } => expr = base,
+            _ => return None,
+        }
+    }
+}
+
+fn mentions_local(expr: &TypedExpr, target: usize) -> bool {
+    let mut stack = vec![expr];
+    while let Some(e) = stack.pop() {
+        if matches!(e.kind, TypedExprKind::Local(id) if id == target) {
+            return true;
+        }
+        if let TypedExprKind::Lambda(lam) = &e.kind
+            && lam.captures.iter().any(|c| c.id == target)
+        {
+            return true;
+        }
+        let _ = e.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    false
+}
+
+fn mutated_place_is_safe(
+    mut place: &TypedExpr,
+    target: usize,
+    meta: &ViewMeta<'_>,
+    module: &CheckedModule,
+    depth: usize,
+) -> bool {
+    if depth > crate::syntax::MAX_NESTING {
+        return false;
+    }
+    loop {
+        match &place.kind {
+            TypedExprKind::Local(id) => return *id != target,
+            TypedExprKind::Index(base, index) => {
+                if !expr_is_read_only(index, target, ReadMode::Consuming, meta, module, depth + 1) {
+                    return false;
+                }
+                place = base;
+            }
+            TypedExprKind::Slice { value, start, end } => {
+                if start.as_deref().is_some_and(|e| {
+                    !expr_is_read_only(e, target, ReadMode::Consuming, meta, module, depth + 1)
+                }) || end.as_deref().is_some_and(|e| {
+                    !expr_is_read_only(e, target, ReadMode::Consuming, meta, module, depth + 1)
+                }) {
+                    return false;
+                }
+                place = value;
+            }
+            TypedExprKind::Field(base, _)
+            | TypedExprKind::Dereference(base)
+            | TypedExprKind::ReferenceOperand(base)
+            | TypedExprKind::ListTail(base, _)
+            | TypedExprKind::UnionPayload { value: base, .. }
+            | TypedExprKind::Borrow(base, _)
+            | TypedExprKind::BorrowOperand(base) => place = base,
+            _ => {
+                return expr_is_read_only(
+                    place,
+                    target,
+                    ReadMode::Consuming,
+                    meta,
+                    module,
+                    depth + 1,
+                );
+            }
+        }
+    }
+}
+
+fn expr_is_read_only(
+    expr: &TypedExpr,
+    target: usize,
+    mode: ReadMode,
+    meta: &ViewMeta<'_>,
+    module: &CheckedModule,
+    depth: usize,
+) -> bool {
+    if depth > crate::syntax::MAX_NESTING {
+        return false;
+    }
+    let types = module.types();
+    let place_mode = |e: &TypedExpr| {
+        if is_llvm_place(e, module) {
+            ReadMode::PlaceRead
+        } else {
+            ReadMode::Consuming
+        }
+    };
+    use TypedExprKind::*;
+    match &expr.kind {
+        Local(id) if *id == target => mode == ReadMode::PlaceRead,
+        Local(_)
+        | Int(_)
+        | Float(_)
+        | Rational(_)
+        | String(_)
+        | ByteString(_)
+        | Bool(_)
+        | Unit
+        | Function(_)
+        | Static(_)
+        | Break
+        | Continue
+        | RaisedException
+        | Reraise
+        | Error
+        | Construct { payload: None, .. } => true,
+        Assign(place, value) => {
+            mutated_place_is_safe(place, target, meta, module, depth + 1)
+                && expr_is_read_only(value, target, ReadMode::Consuming, meta, module, depth + 1)
+        }
+        Borrow(inner, true) => mutated_place_is_safe(inner, target, meta, module, depth + 1),
+        Borrow(inner, false) => {
+            let child_mode =
+                if !module.is_explicit_rvalue_borrow(expr, inner) && is_llvm_place(inner, module) {
+                    ReadMode::PlaceRead
+                } else {
+                    ReadMode::Consuming
+                };
+            expr_is_read_only(inner, target, child_mode, meta, module, depth + 1)
+        }
+        BorrowOperand(inner) => match &expr.ty {
+            Type::Reference(_, true) => {
+                mutated_place_is_safe(inner, target, meta, module, depth + 1)
+            }
+            Type::Reference(_, false)
+                if !module.is_explicit_rvalue_borrow(expr, inner)
+                    && is_llvm_place(inner, module) =>
+            {
+                expr_is_read_only(inner, target, ReadMode::PlaceRead, meta, module, depth + 1)
+            }
+            _ => expr_is_read_only(inner, target, ReadMode::Consuming, meta, module, depth + 1),
+        },
+        Slice { value, start, end } => {
+            if start.as_deref().is_some_and(|e| {
+                !expr_is_read_only(e, target, ReadMode::Consuming, meta, module, depth + 1)
+            }) || end.as_deref().is_some_and(|e| {
+                !expr_is_read_only(e, target, ReadMode::Consuming, meta, module, depth + 1)
+            }) {
+                return false;
+            }
+            if expr.ty.is_view() {
+                mutated_place_is_safe(value, target, meta, module, depth + 1)
+            } else {
+                expr_is_read_only(value, target, place_mode(value), meta, module, depth + 1)
+            }
+        }
+        Length(inner) | StringLength(inner) | UnionTag(inner) => {
+            expr_is_read_only(inner, target, place_mode(inner), meta, module, depth + 1)
+        }
+        Index(base, index) => {
+            expr_is_read_only(index, target, ReadMode::Consuming, meta, module, depth + 1)
+                && expr_is_read_only(base, target, place_mode(base), meta, module, depth + 1)
+        }
+        Field(base, _) => {
+            let child_mode = if (mode == ReadMode::PlaceRead && is_llvm_place(expr, module))
+                || (!expr.ty.needs_drop(&types) && is_llvm_place(base, module))
+            {
+                ReadMode::PlaceRead
+            } else {
+                ReadMode::Consuming
+            };
+            expr_is_read_only(base, target, child_mode, meta, module, depth + 1)
+        }
+        UnionPayload { value: base, .. } | ListTail(base, _) => {
+            let child_mode = if (mode == ReadMode::PlaceRead || !expr.ty.needs_drop(&types))
+                && is_llvm_place(expr, module)
+            {
+                ReadMode::PlaceRead
+            } else {
+                ReadMode::Consuming
+            };
+            expr_is_read_only(base, target, child_mode, meta, module, depth + 1)
+        }
+        Dereference(base) | ReferenceOperand(base) => {
+            let child_mode = if mode == ReadMode::PlaceRead || !expr.ty.needs_drop(&types) {
+                place_mode(base)
+            } else {
+                ReadMode::Consuming
+            };
+            expr_is_read_only(base, target, child_mode, meta, module, depth + 1)
+        }
+        Binary(op, left, right)
+            if left.ty.is_string()
+                && matches!(
+                    op,
+                    BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual
+                ) =>
+        {
+            expr_is_read_only(left, target, place_mode(left), meta, module, depth + 1)
+                && expr_is_read_only(right, target, place_mode(right), meta, module, depth + 1)
+        }
+        ForEach(fe) => {
+            expr_is_read_only(
+                &fe.source,
+                target,
+                place_mode(&fe.source),
+                meta,
+                module,
+                depth + 1,
+            ) && expr_is_read_only(
+                &fe.body,
+                target,
+                ReadMode::Consuming,
+                meta,
+                module,
+                depth + 1,
+            )
+        }
+        Match(inner) => {
+            if is_llvm_place(&inner.value, module) && mentions_local(&inner.value, target) {
+                if !expr_is_read_only(
+                    &inner.value,
+                    target,
+                    ReadMode::PlaceRead,
+                    meta,
+                    module,
+                    depth + 1,
+                ) {
+                    return false;
+                }
+                for inner_arm in &inner.arms {
+                    let Some(first_alt) = inner_arm.alternatives.first() else {
+                        continue;
+                    };
+                    for (binding, _) in &first_alt.bindings {
+                        let any_mut_borrow = inner_arm.alternatives.iter().any(|alt| {
+                            alt.bindings.iter().any(|(b, p)| {
+                                b.id == binding.id
+                                    && (matches!(p.kind, TypedExprKind::Borrow(_, true))
+                                        || (matches!(p.kind, TypedExprKind::Slice { .. })
+                                            && p.ty.is_view()))
+                            })
+                        });
+                        if any_mut_borrow {
+                            return false;
+                        }
+                        if !binding.ty.needs_drop(&types) {
+                            continue;
+                        }
+                        if inner_arm.views(binding, &types)
+                            || is_shared_slice_binding(inner_arm, binding.id, module)
+                        {
+                            continue;
+                        }
+                        if !(is_copy_view_candidate(&binding.ty, module)
+                            && binding_projections_viewable(inner_arm, binding.id, module)
+                            && binding_is_read_only_in_arm(
+                                inner_arm,
+                                binding.id,
+                                meta,
+                                module,
+                                depth + 1,
+                            ))
+                        {
+                            return false;
+                        }
+                    }
+                    if !scrutinee_arm_is_read_only(inner_arm, target, meta, module, depth + 1) {
+                        return false;
+                    }
+                }
+                true
+            } else {
+                let mut ok = expr_is_read_only(
+                    &inner.value,
+                    target,
+                    ReadMode::Consuming,
+                    meta,
+                    module,
+                    depth + 1,
+                );
+                for inner_arm in &inner.arms {
+                    if !ok {
+                        break;
+                    }
+                    ok = scrutinee_arm_is_read_only(inner_arm, target, meta, module, depth + 1);
+                }
+                ok
+            }
+        }
+        Lambda(lam) => {
+            !lam.captures.iter().any(|c| c.id == target)
+                && expr_is_read_only(
+                    &lam.body,
+                    target,
+                    ReadMode::Consuming,
+                    meta,
+                    module,
+                    depth + 1,
+                )
+        }
+        _ => {
+            let mut ok = true;
+            let _ = expr.try_for_each_child(&mut |child| {
+                if ok
+                    && !expr_is_read_only(
+                        child,
+                        target,
+                        ReadMode::Consuming,
+                        meta,
+                        module,
+                        depth + 1,
+                    )
+                {
+                    ok = false;
+                }
+                Ok(())
+            });
+            ok
+        }
+    }
+}
+
+fn binding_is_read_only_in_arm(
+    arm: &TypedMatchArm,
+    binding_id: usize,
+    meta: &ViewMeta<'_>,
+    module: &CheckedModule,
+    depth: usize,
+) -> bool {
+    arm.guard.as_ref().is_none_or(|guard| {
+        expr_is_read_only(guard, binding_id, ReadMode::Consuming, meta, module, depth)
+    }) && expr_is_read_only(
+        &arm.body,
+        binding_id,
+        ReadMode::Consuming,
+        meta,
+        module,
+        depth,
+    )
+}
+
+fn scrutinee_arm_is_read_only(
+    arm: &TypedMatchArm,
+    target: usize,
+    meta: &ViewMeta<'_>,
+    module: &CheckedModule,
+    depth: usize,
+) -> bool {
+    for alt in &arm.alternatives {
+        for step in &alt.steps {
+            if !expr_is_read_only(
+                step.expression(),
+                target,
+                ReadMode::Consuming,
+                meta,
+                module,
+                depth,
+            ) {
+                return false;
+            }
+        }
+        for (_, proj) in &alt.bindings {
+            if (matches!(proj.kind, TypedExprKind::Borrow(_, true))
+                || (matches!(proj.kind, TypedExprKind::Slice { .. }) && proj.ty.is_view()))
+                && place_root_local_deep(proj) == Some(target)
+            {
+                return false;
+            }
+        }
+    }
+    binding_is_read_only_in_arm(arm, target, meta, module, depth)
+}
+
+fn scrutinee_is_stable_for_arm(
+    matched: &TypedExpr,
+    arm: &TypedMatchArm,
+    meta: &ViewMeta<'_>,
+    module: &CheckedModule,
+    depth: usize,
+) -> bool {
+    if depth > crate::syntax::MAX_NESTING {
+        return false;
+    }
+    let types = module.types();
+    use TypedExprKind::*;
+    match &matched.kind {
+        Static(_) => true,
+        Borrow(inner, false) if !module.is_explicit_rvalue_borrow(matched, inner) => {
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+        }
+        Borrow(inner, true) | BorrowOperand(inner) | Slice { value: inner, .. } => {
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+        }
+        Tuple(elements) => {
+            !matched.ty.carries_loans(&types)
+                || elements
+                    .iter()
+                    .all(|e| scrutinee_is_stable_for_arm(e, arm, meta, module, depth + 1))
+        }
+        Record(fields) => {
+            !matched.ty.carries_loans(&types)
+                || fields
+                    .iter()
+                    .all(|(_, e)| scrutinee_is_stable_for_arm(e, arm, meta, module, depth + 1))
+        }
+        Construct {
+            payload: Some(inner),
+            ..
+        } => {
+            !matched.ty.carries_loans(&types)
+                || scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+        }
+        Field(base, _) | UnionPayload { value: base, .. } | Index(base, _) | ListTail(base, _)
+            if is_llvm_place(matched, module) =>
+        {
+            scrutinee_is_stable_for_arm(base, arm, meta, module, depth + 1)
+        }
+        Dereference(inner) | ReferenceOperand(inner) => {
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+        }
+        Local(id) => {
+            if meta.shared_ref_params.contains(id) {
+                true
+            } else if meta.mut_ref_params.contains(id) {
+                scrutinee_arm_is_read_only(arm, *id, meta, module, depth + 1)
+            } else if matches!(matched.ty, Type::Reference(..) | Type::ArrayView(..))
+                || matched.ty.carries_loans(&types)
+            {
+                meta.immutable_ref_aliases.get(id).is_some_and(|origin| {
+                    scrutinee_is_stable_for_arm(origin, arm, meta, module, depth + 1)
+                })
+            } else {
+                scrutinee_arm_is_read_only(arm, *id, meta, module, depth + 1)
+            }
+        }
+        _ => !matched.ty.carries_loans(&types),
+    }
+}
+
+fn sibling_bindings_preserve_view(
+    arm: &TypedMatchArm,
+    binding_id: usize,
+    subject: usize,
+    moves_bindings: &BTreeSet<SpanKey>,
+    module: &CheckedModule,
+) -> bool {
+    let types = module.types();
+    arm.alternatives.iter().all(|alt| {
+        let Some((_, target_proj)) = alt.bindings.iter().find(|(b, _)| b.id == binding_id) else {
+            return false;
+        };
+        let target_path = projection(target_proj, subject, module);
+        alt.bindings.iter().all(|(other, other_proj)| {
+            if other.id == binding_id {
+                return true;
+            }
+            let is_mut_borrow = matches!(other_proj.kind, TypedExprKind::Borrow(_, true))
+                || (matches!(other_proj.kind, TypedExprKind::Slice { .. })
+                    && other_proj.ty.is_view());
+            let is_ref_or_slice = matches!(
+                other_proj.kind,
+                TypedExprKind::Borrow(_, _) | TypedExprKind::Slice { .. }
+            );
+            let moves_out = !is_ref_or_slice
+                && !arm.views(other, &types)
+                && other.ty.needs_drop(&types)
+                && (!other.ty.is_copy(&types) || moves_bindings.contains(&key(other.span)));
+            if !is_mut_borrow && !moves_out {
+                return true;
+            }
+            let other_base = match &other_proj.kind {
+                TypedExprKind::Borrow(inner, _) | TypedExprKind::Slice { value: inner, .. } => {
+                    inner
+                }
+                _ => other_proj,
+            };
+            let other_path = projection(other_base, subject, module);
+            match (&target_path, &other_path) {
+                (Some(tp), Some(op)) => !tp.starts_with(op) && !op.starts_with(tp),
+                _ => false,
+            }
+        })
+    })
+}
+
+fn collect_readonly_copy_views(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    moves_bindings: &BTreeSet<SpanKey>,
+) -> BTreeSet<usize> {
+    let mut shared_ref_params = BTreeSet::new();
+    let mut mut_ref_params = BTreeSet::new();
+    for param in &function.parameters {
+        if !param.mutable {
+            match param.ty {
+                Type::Reference(_, false) => {
+                    shared_ref_params.insert(param.id);
+                }
+                Type::Reference(_, true) => {
+                    mut_ref_params.insert(param.id);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut immutable_ref_aliases: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+    let mut matches: Vec<&crate::check::TypedMatch> = Vec::new();
+    let mut stack = vec![&function.body];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Block { bindings, .. } => {
+                for (local, init) in bindings {
+                    if !local.mutable
+                        && matches!(local.ty, Type::Reference(_, false))
+                        && match &init.kind {
+                            TypedExprKind::Borrow(inner, false)
+                                if !module.is_explicit_rvalue_borrow(init, inner) =>
+                            {
+                                immutable_ref_aliases.insert(local.id, inner);
+                                true
+                            }
+                            TypedExprKind::Local(_) => {
+                                immutable_ref_aliases.insert(local.id, init);
+                                true
+                            }
+                            _ => false,
+                        }
+                    {}
+                }
+            }
+            TypedExprKind::Match(m) => matches.push(m),
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    if matches.is_empty() {
+        return BTreeSet::new();
+    }
+    let meta = ViewMeta {
+        shared_ref_params,
+        mut_ref_params,
+        immutable_ref_aliases,
+    };
+    let types = module.types();
+    let mut views = BTreeSet::new();
+    for m in matches {
+        for arm in &m.arms {
+            let Some(first_alt) = arm.alternatives.first() else {
+                continue;
+            };
+            if first_alt.bindings.is_empty() {
+                continue;
+            }
+            let mut stable: Option<bool> = None;
+            for (binding, _) in &first_alt.bindings {
+                if arm.views(binding, &types)
+                    || !is_copy_view_candidate(&binding.ty, module)
+                    || !binding_projections_viewable(arm, binding.id, module)
+                {
+                    continue;
+                }
+                let is_stable = *stable.get_or_insert_with(|| {
+                    scrutinee_is_stable_for_arm(&m.value, arm, &meta, module, 0)
+                });
+                if is_stable
+                    && sibling_bindings_preserve_view(
+                        arm,
+                        binding.id,
+                        m.local.id,
+                        moves_bindings,
+                        module,
+                    )
+                    && binding_is_read_only_in_arm(arm, binding.id, &meta, module, 0)
+                {
+                    views.insert(binding.id);
+                }
+            }
+        }
+    }
+    views
 }
 
 fn projection(

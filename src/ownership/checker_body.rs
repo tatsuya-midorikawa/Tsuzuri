@@ -1175,7 +1175,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let field_regions = (self.module.records[record_id].region_count >= 2)
             .then_some(&self.module.records[record_id].field_regions);
         let places = self.place(base, live)?;
-        self.note_copy(base, base.span, read_kind(base), true);
+        self.note_copy(base, base.span, read_kind(base), true, None);
         let mut moving = !self.is_copy(&base.ty);
         if moving
             && matches!(
@@ -7027,6 +7027,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         span: Span,
         kind: CopyKind,
         whole: bool,
+        binding: Option<usize>,
     ) {
         if self.copies.is_none()
             || !self.is_copy(&expression.ty)
@@ -7049,6 +7050,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 ty,
                 kind,
                 local,
+                binding,
             });
         }
     }
@@ -7060,7 +7062,13 @@ impl<'a, 'run> Checker<'a, 'run> {
         places: Vec<(Place, BTreeSet<usize>)>,
     ) -> Result<Value, Diagnostic> {
         if usage == Use::Consume {
-            self.note_copy(expression, expression.span, read_kind(expression), true);
+            self.note_copy(
+                expression,
+                expression.span,
+                read_kind(expression),
+                true,
+                None,
+            );
         }
         let mut moving = usage == Use::Consume && !self.is_copy(&expression.ty);
         if moving
@@ -11722,7 +11730,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         expression.span,
                     ));
                 }
-                self.note_copy(expression, expression.span, CopyKind::Temporary, false);
+                self.note_copy(expression, expression.span, CopyKind::Temporary, false, None);
                 let container = self.eval(value, Use::Read, &during)?;
                 self.held.push(container.clone());
                 self.eval(index, Use::Consume, &during)?;
@@ -11738,7 +11746,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     if !self.is_copy(&expression.ty) && !self.require_copy(&expression.ty) {
                         return Err(error(DiagnosticKind::MoveOutOfDropType, MOVE_OUT_OF_DROP, expression.span));
                     }
-                    self.note_copy(expression, expression.span, CopyKind::Temporary, false);
+                    self.note_copy(expression, expression.span, CopyKind::Temporary, false, None);
                 }
                 let value = self.eval(value, Use::Consume, &during)?;
                 if expression.ty.carries_loans(&self.module.types()) {

@@ -1686,7 +1686,9 @@ impl FunctionEmitter<'_, '_> {
             let types = self.module.types();
             let views: Vec<usize> = bindings
                 .iter()
-                .filter(|(binding, _)| arm.views(binding, &types))
+                .filter(|(binding, _)| {
+                    arm.views(binding, &types) || self.last_uses.views_readonly_copy(binding.id)
+                })
                 .map(|(binding, _)| binding.id)
                 .collect();
             for (binding, _) in bindings {
@@ -1694,6 +1696,36 @@ impl FunctionEmitter<'_, '_> {
                     || ref_bindings.contains(&binding.id)
                     || slice_bindings.contains(&binding.id)
                 {
+                    if self.last_uses.views_readonly_copy(binding.id)
+                        && !ref_bindings.contains(&binding.id)
+                        && !slice_bindings.contains(&binding.id)
+                        && let Some(scope) = self.debug_scope
+                        && binding.provenance == crate::syntax::Provenance::User
+                        && binding.name != "_"
+                        && let Some(pointer) = self.locals.get(&binding.id).cloned()
+                        && let Some((variable, location)) =
+                            self.globals
+                                .debug_variable(self.module, scope, binding, None)
+                    {
+                        let dbg_slot = self.fresh();
+                        self.allocas
+                            .push(format!("{dbg_slot} = alloca ptr, align 8"));
+                        let previous = if binding.span == Span::default() {
+                            None
+                        } else {
+                            Some(std::mem::replace(&mut self.current_span, binding.span))
+                        };
+                        self.instruction(format!("store ptr {pointer}, ptr {dbg_slot}"));
+                        if let Some(previous) = previous {
+                            self.current_span = previous;
+                        }
+                        self.intrinsics.insert(
+                            "declare void @llvm.dbg.declare(metadata, metadata, metadata)".into(),
+                        );
+                        self.debug_declarations.push(format!(
+                            "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
+                        ));
+                    }
                     // The body keeps reading the matched storage in place (or already holds its
                     // direct payload `ref mut` pointer).
                     continue;
