@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)), ([PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)) |
 | 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM28](../PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](../PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
+| 関連 | [PM28](../PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
 | 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の OS `malloc` トレースおよび純粋関数型アルゴリズム設計分析に基づく起票。HEAD `8bd761ec`） |

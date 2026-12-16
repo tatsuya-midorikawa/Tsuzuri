@@ -76,7 +76,7 @@ const MODULES: &[(&str, Kind)] = &[
     ("BumpArena", subject(&["BumpArena"])),
     ("ByteStream", subject(&["'r", "'w"])),
     ("ByteWriter", subject(&["Vec", "SliceWriter"])),
-    ("Bytes", text(&["[]"], &["bytes"])),
+    ("Bytes", text(&["[]", "Vec"], &["bytes", "output"])),
     ("Cbor", SingleArgument),
     ("Channel", Exempt(BUILTIN_HANDLE)),
     ("Char", SingleArgument),

@@ -225,9 +225,8 @@ instance Iterator<ByteSplitByte, ref [ubyte]> {
                 self.done = true
                 Maybe.None
             else
-                match Bytes.find self.sep (ref bytes[pos ..]) with
-                | Maybe.Some rel ->
-                    let cut = pos + rel
+                match Bytes.find_from pos self.sep bytes with
+                | Maybe.Some cut ->
                     self.pos = cut + 1
                     if pos >= 0 && cut >= pos && cut <= n then
                         Maybe.Some (ref bytes[pos ..< cut])

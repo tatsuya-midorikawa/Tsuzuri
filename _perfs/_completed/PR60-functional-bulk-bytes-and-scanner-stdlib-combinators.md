@@ -6,11 +6,11 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（`deflate` の 1 バイトずつ出力・自己重複距離コピーと、`dijkstra` の 5 回 `Bytes.split_byte` CSV 走査を、命令型と同じバルク／ワード／SIMD 経路へ繋ぐ） |
 | 規模 | M |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [C23](../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [D18](../_features/_completed/D18-unaligned-byte-word-load-store.md), [D24](../_features/_completed/D24-branchless-select-and-periodic-repeat-copy.md), ([PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)) |
-| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md), [PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md), [PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md) |
-| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [C19](../../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [D18](../../_features/_completed/D18-unaligned-byte-word-load-store.md), [D24](../../_features/_completed/D24-branchless-select-and-periodic-repeat-copy.md), ([PR55](../PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)), ([PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md)) |
+| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PR40](PR40-string-split-replace-single-pass-simd-and-vec-into-array.md), [PR44](PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md), [PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md) |
+| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/deflate`・`dijkstra` `tsuzuri_fp` 対 `tsuzuri` の命令レベル差分および `std/Vec.tz`・`std/Bytes.tz`・`std/Iter.tz` 監査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（既存組み込み・`D18`・`D24`・`C19` 資産の所有値ラッパーおよび汎用イテレータコンビネータの純追加であり、既存 API・意味論・ABI を壊さない。判断を D1〜D4 に記録する） |
 | 改善する劣位 | `AGENTS.md` の性能方針は「等価な関数型 API と命令型 API が異なる性能経路を選んではならない」と定めるが、現在以下のバルク／SIMD 高速経路が `ref mut` 版または低水準操作にしか露出しておらず、純粋関数型コードが 1 バイトずつの末尾再帰や多重走査に落ちている：(1) `Vec.extend_from_within`（`std/Vec.tz`、`D24` 周期反復・バルクコピー対応）に所有値版（`own Vec<'a> -> Vec<'a>`）がないため、`deflate/tsuzuri_fp` の LZ77 デコードが 1 バイトずつ `Vec.push_owned` で出力している（`decompress` 1.500 ms vs 0.922 ms）。(2) ビットストリーム／バイナリエンコーダ向けに `Vec<ubyte>` へ 2/4/8 バイトワード（LE）を一括追記する所有値ヘルパがなく、1 バイトずつ `push_owned` している（`deflate` fast 3.975 ms vs 2.491 ms）。(3) `Bytes` / `Iter` にゼロ確保の 1 バイト区切りイテレータ／単一パスフィールド走査（例: `Iter.split_byte` や `Bytes.split_iter`）がなく、`dijkstra/tsuzuri_fp` の `parse_csv_line` が 1 行ごとに 5 回の `Bytes.split_byte` と `Bytes.parse_i64` を個別呼び出ししている。 |
@@ -115,15 +115,15 @@
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../docs/language/05-control-and-expressions.md)（および標準ライブラリ関連章）と `Tsuzuri-Reference` の `Vec`・`Bytes`・`ByteWriter`・`Iter` ページを更新し、`node scripts/gen-docs.mjs` で生成表を同期する。
+- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md)（および標準ライブラリ関連章）と `Tsuzuri-Reference` の `Vec`・`Bytes`・`ByteWriter`・`Iter` ページを更新し、`node scripts/gen-docs.mjs` で生成表を同期する。
 
 ## 受け入れ条件
 
-- [ ] `Vec.extend_within` が命令型 `Vec.extend_from_within` と同一の `D24` バルク／周期反復経路へ下降し、全境界ケースが Native/WASM `-O0`/`-O3` で通過する。
-- [ ] LE ワード追記 API が単一容量確保＋非整列ワードストアに下降し、非整列位置を含む全テストで全ホスト／WASM 一致する。
-- [ ] `Iter.split_byte` がゼロ確保の値イテレータとして動作し、空・連続・先頭／末尾・SIMD 境界テストをすべて通過する。
-- [ ] 追加 API すべてが D-59・D-70（`tests/std_argument_order.rs`）と `tests/doctest.rs` に適合し、`docs/language/` と `Tsuzuri-Reference` が同期されている。
-- [ ] `deflate/tsuzuri_fp`（`fast`/`default`/`decompress`）および `dijkstra/tsuzuri_fp`（`build`）の速度がベースラインより有意に改善する。
+- [x] `Vec.extend_within` が命令型 `Vec.extend_from_within` と同一の `D24` バルク／周期反復経路へ下降し、全境界ケースが Native/WASM `-O0`/`-O3` で通過する。
+- [x] LE ワード追記 API が単一容量確保＋非整列ワードストアに下降し、非整列位置を含む全テストで全ホスト／WASM 一致する。
+- [x] `Iter.split_byte` がゼロ確保の値イテレータとして動作し、空・連続・先頭／末尾・SIMD 境界テストをすべて通過する。
+- [x] 追加 API すべてが D-59・D-70（`tests/std_argument_order.rs`）と `tests/doctest.rs` に適合し、`docs/language/` と `Tsuzuri-Reference` が同期されている。
+- [x] `deflate/tsuzuri_fp`（`fast`/`default`/`decompress`）および `dijkstra/tsuzuri_fp`（`build`）の速度がベースラインより有意に改善する。
 
 ## 落とし穴
 
@@ -142,3 +142,15 @@
 - **D2**: バイナリワード追記は `ByteWriter` / `Bytes` の既存分類と `tests/std_argument_order.rs` の規則に合わせて最小個数（`u16_le`, `u32_le`, `u64_le`）を設計する。
 - **D3**: `Iter.split_byte` は `C19` のゼロ確保値イテレータプロトコル（`Iterator` クラス）として実装し、`Iter.fold`・`Iter.map`・`Iter.filter_map` と合成可能にする。
 - **D4**: すべてベンチマーク特化ではない汎用標準ライブラリ API として設計し、既存 `std` モジュールの `@complexity`・doctest・`Tsuzuri-Reference` 規約を満たす。
+
+## 完了の記録（2026-12-16）
+
+- `std/Vec.tz`: 所有値版バルク・周期反復コピー `Vec.extend_within :: Copy<'a> => own i64 -> own i64 -> own Vec<'a> -> Vec<'a>`（非重複は `Vec.__extend_from_within` 1 回、重複範囲は単一 `Vec.reserve_mut`＋倍増 `Vec.__extend_from_within` コピー）と反復追記 `Vec.push_n :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a>` を追加。
+- `std/Bytes.tz`・`std/ByteWriter.tz`:
+  - `Bytes.append_u16_le`・`Bytes.append_u32_le`・`Bytes.append_u64_le`（D18 非整列 LE ワードストア `Bytes.push_u*_le` 直結）と `Bytes.repeat_within`（D24 `@tz.bytes.repeat_copy` 直結）を D-59・D-70 準拠で追加（`tests/std_argument_order.rs` の `Bytes` `MODULES` に `"Vec"` / `"output"` を登録）。
+  - `ByteWriter.u16_le`・`ByteWriter.u32_le`・`ByteWriter.u64_le`（`ref mut Vec<ubyte>` 末尾への D18 LE ワード追記）を追加。
+- `std/Iter.tz`: ゼロ確保値イテレータ `ByteSplitByte`（`Iter.split_byte`）の `Iterator.next` を `Bytes.find_from`（SIMD `memchr` 直結・部分スライス構築なし）へ整理。
+- `tsuzuri_fp` 実証適用（純粋関数型静的ガード 100% 維持）:
+  - `benchmarks/algorithm/deflate/tsuzuri_fp/Deflate.tz`: 64-bit ビットバッファ＋`Bytes.append_u64_le`/`append_u32_le`/`append_u16_le` フラッシュ、Stored ブロックの `Vec.add_range` 一括コピー、LZ77 デコードの `Bytes.repeat_within`（D24 `@tz.bytes.repeat_copy`）、テーブル／RLE 反復の `Vec.push_n` を適用。
+  - `benchmarks/algorithm/dijkstra/tsuzuri_fp/Dijkstra.tz`: `parse_csv_line` / `parse_dist100` を `Bytes.find_from`（SIMD `memchr` 直結）＋`Bytes.read_i64` による単一パス走査へ更新（`Iter.split_byte` は `std/Iter.tz` および `tests/iteration_protocol.rs` でゼロ確保値イテレータとして整備・検証）。
+- テスト・検証: `tests/vec.rs`・`tests/bytes.rs`・`tests/byte_writer.rs`・`tests/iteration_protocol.rs`・`tests/std_argument_order.rs`・`tests/std_tags.rs`・`tsuzuri test --doc std`・`tests/benchmark_algorithm.mjs` すべて通過。`docs/language/05-control-and-expressions.md` 更新済み。

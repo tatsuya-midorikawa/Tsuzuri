@@ -418,3 +418,55 @@ test "UTF-16 surrogate pairs and lone surrogates in string, HTML, and JSON write
         }
     }
 }
+
+/// PR60: `ByteWriter.u16_le`, `ByteWriter.u32_le`, and `ByteWriter.u64_le` append little-endian
+/// words at aligned and unaligned offsets (1, 3, 5, 7) with zero allocations into pre-reserved
+/// `Vec<ubyte>` across Native and Wasm32 `-O0` and `-O3`.
+#[test]
+fn byte_writer_le_word_appends_unaligned_and_zero_alloc_native_and_wasm() {
+    let source = r#"test "ByteWriter u16_le u32_le u64_le unaligned offsets 1 3 5 7" =
+    let mut ok = true
+    for pad in [0, 1, 3, 5, 7] do
+        let mut out: Vec<ubyte> = Vec.with_cap 64
+        for i in 0 ..< pad do
+            ByteWriter.u8 ((0xB0 + i) as ubyte) (ref mut out)
+        let snap = Alloc.snapshot ()
+        ByteWriter.u16_le 0x0102i16u (ref mut out)
+        ByteWriter.u32_le 0x01020304i32u (ref mut out)
+        ByteWriter.u64_le 0x0102030405060708i64u (ref mut out)
+        let used = Alloc.since snap
+        let s = Vec.as_slice (ref out)
+        ok = ok
+            && used.allocs == 0 && used.reallocs == 0
+            && s.length == pad + 14
+            && Bytes.load_u16_le pad s == 0x0102i16u
+            && Bytes.load_u32_le (pad + 2) s == 0x01020304i32u
+            && Bytes.load_u64_le (pad + 6) s == 0x0102030405060708i64u
+            && s[pad] == 2uy && s[pad + 1] == 1uy
+            && s[pad + 2] == 4uy && s[pad + 5] == 1uy
+            && s[pad + 6] == 8uy && s[pad + 13] == 1uy
+    Test.is_true ok
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

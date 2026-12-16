@@ -37,7 +37,10 @@ const MEMBERS: [(&str, &[&str]); 63] = [
     ),
     ("CollectionsMarshal.AsSpan", &["as_slice", "as_mut_slice"]),
     ("ref CollectionsMarshal.AsSpan(list)[index]", &["at_mut"]),
-    ("AddRange(GetRange(Int32, Int32))", &["extend_from_within"]),
+    (
+        "AddRange(GetRange(Int32, Int32))",
+        &["extend_from_within", "extend_within"],
+    ),
     ("BinarySearch(T)", &["bsearch", "bsearchr"]),
     (
         "BinarySearch(T, IComparer<T>)",
@@ -105,7 +108,7 @@ const MEMBERS: [(&str, &[&str]); 63] = [
     ("TrimExcess", &["shrink"]),
     ("TrueForAll", &["all", "allr"]),
     ("(not in .NET) pop", &["pop", "pop_mut"]),
-    ("(not in .NET) push", &["push"]),
+    ("(not in .NET) push", &["push", "push_n"]),
     ("(not in .NET) reserve", &["reserve", "reserve_mut"]),
     (
         "(not in .NET) swap, truncate, is_empty, fill, resize",

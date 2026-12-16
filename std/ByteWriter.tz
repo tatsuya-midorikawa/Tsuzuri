@@ -262,6 +262,45 @@ private def slice_push_utf8_scalar { r } :: own i64 -> ref mut SliceWriter { r }
 /// ```
 def u8 :: own ubyte -> ref mut Vec<ubyte> -> unit = \byte output -> Vec.push_mut byte output
 
+/// Appends the 2 little-endian bytes of `value` to `output` with one capacity check and unaligned store.
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see ByteWriter.u8
+///
+/// ```tsuzuri run=[2,%201]
+/// let mut out: Vec<ubyte> = Vec.with_cap 4
+/// ByteWriter.u16_le 0x0102i16u (ref mut out)
+/// Vec.to_array out
+/// ```
+def u16_le :: own i16u -> ref mut Vec<ubyte> -> unit = \value output -> Bytes.push_u16_le value output
+
+/// Appends the 4 little-endian bytes of `value` to `output` with one capacity check and unaligned store.
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see ByteWriter.u16_le
+///
+/// ```tsuzuri run=[4,%203,%202,%201]
+/// let mut out: Vec<ubyte> = Vec.with_cap 8
+/// ByteWriter.u32_le 0x01020304i32u (ref mut out)
+/// Vec.to_array out
+/// ```
+def u32_le :: own i32u -> ref mut Vec<ubyte> -> unit = \value output -> Bytes.push_u32_le value output
+
+/// Appends the 8 little-endian bytes of `value` to `output` with one capacity check and unaligned store.
+///
+/// @complexity amortized O(1), worst O(n)
+/// @since 0.1.0
+/// @see ByteWriter.u32_le
+///
+/// ```tsuzuri run=[8,%207,%206,%205,%204,%203,%202,%201]
+/// let mut out: Vec<ubyte> = Vec.with_cap 16
+/// ByteWriter.u64_le 0x0102030405060708i64u (ref mut out)
+/// Vec.to_array out
+/// ```
+def u64_le :: own i64u -> ref mut Vec<ubyte> -> unit = \value output -> Bytes.push_u64_le value output
+
 /// Appends all bytes of `bytes` to `output` with a single bulk copy (`Vec.extend_slice`).
 ///
 /// ```tsuzuri run=hi
