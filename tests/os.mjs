@@ -147,6 +147,143 @@ function checkWholeReadCounting(outLines) {
   assert.equal(fullBytes - emptyBytes, 100_000);
 }
 
+const pm27BoundarySource = `
+def check_same :: own string -> IO<bool>
+fn check_same path = IO {
+    let! r_reads = File.reads (strdup (ref path))
+    let! r_raw = File.read_all path
+    let r_copy = match r_raw with
+        | Result.Error err -> Result.Error err
+        | Result.Ok bytes -> Os.decode bytes
+    return match (r_reads, r_copy) with
+        | (Result.Ok a, Result.Ok b) ->
+            let eq = a == b && a.length == b.length
+            let h = Hash.hash (ref a) == Hash.hash (ref b)
+            let u16 = String.to_u16 (strdup (ref a)) == String.to_u16 (strdup (ref b))
+            let u8a = Utf8String.of_str (ref a)
+            let u8b = Utf8String.of_str (ref b)
+            eq && h && u16 && u8a == u8b
+        | (Result.Error ea, Result.Error eb) ->
+            ea.code == 0i32 && eb.code == 0i32
+                && (match ea.kind with | Os.InvalidEncoding -> true | _ -> false)
+                && (match eb.kind with | Os.InvalidEncoding -> true | _ -> false)
+        | _ -> false
+}
+
+def main :: unit -> i32 = \\() ->
+    let names = [
+        "a0", "a1", "a15", "a16", "a17", "a4096", "a1m",
+        "nul", "del", "bad80", "cafe", "jp", "emoji",
+        "long_nul", "long_del", "long_bad80", "long_cafe", "long_jp", "long_emoji"
+    ]
+    let mut all_ok = true
+    for i in 0i64 ..= names.length - 1 do
+        let! ok = check_same (strdup (ref names[i]))
+        if !ok then
+            do! IO.puts ("mismatch:" + strdup (ref names[i]))
+            all_ok = false
+    let! sample = File.reads "a16"
+    match sample with
+    | Result.Ok t -> do! IO.puts t
+    | Result.Error _ -> all_ok = false
+    if all_ok then 0i32 else 1i32
+`;
+
+function writePm27BoundaryFixtures(dir) {
+  const longPrefix = Buffer.alloc(32, 0x61);
+  writeFileSync(join(dir, "a0"), Buffer.alloc(0));
+  writeFileSync(join(dir, "a1"), Buffer.from("x"));
+  writeFileSync(join(dir, "a15"), Buffer.from("abcdefghijklmno"));
+  writeFileSync(join(dir, "a16"), Buffer.from("abcdefghijklmnop"));
+  writeFileSync(join(dir, "a17"), Buffer.from("abcdefghijklmnopq"));
+  writeFileSync(join(dir, "a4096"), Buffer.alloc(4096, 0x7a));
+  writeFileSync(join(dir, "a1m"), Buffer.alloc(1024 * 1024, 0x6d));
+  writeFileSync(join(dir, "nul"), Buffer.from([0x00]));
+  writeFileSync(join(dir, "del"), Buffer.from([0x7f]));
+  writeFileSync(join(dir, "bad80"), Buffer.from([0x80]));
+  writeFileSync(join(dir, "cafe"), Buffer.from([0xc3, 0xa9]));
+  writeFileSync(join(dir, "jp"), Buffer.from([0xe6, 0x97, 0xa5]));
+  writeFileSync(join(dir, "emoji"), Buffer.from([0xf0, 0x9f, 0x98, 0x80]));
+  writeFileSync(join(dir, "long_nul"), Buffer.concat([longPrefix, Buffer.from([0x00])]));
+  writeFileSync(join(dir, "long_del"), Buffer.concat([longPrefix, Buffer.from([0x7f])]));
+  writeFileSync(join(dir, "long_bad80"), Buffer.concat([longPrefix, Buffer.from([0x80])]));
+  writeFileSync(join(dir, "long_cafe"), Buffer.concat([longPrefix, Buffer.from([0xc3, 0xa9])]));
+  writeFileSync(join(dir, "long_jp"), Buffer.concat([longPrefix, Buffer.from([0xe6, 0x97, 0xa5])]));
+  writeFileSync(join(dir, "long_emoji"), Buffer.concat([longPrefix, Buffer.from([0xf0, 0x9f, 0x98, 0x80])]));
+}
+
+const pm27CountingSource = `
+def count_reads :: ref string -> IO<(i64 * i64 * i64 * i64)>
+fn count_reads path = IO {
+    let s0 = Alloc.snapshot ()
+    let! res = File.reads (strdup path)
+    let len = match res with | Result.Ok t -> t.length | Result.Error _ -> -1
+    let u = Alloc.since s0
+    return (len, u.allocs, u.frees, u.bytes)
+}
+
+def count_read_decode :: ref string -> IO<(i64 * i64 * i64 * i64)>
+fn count_read_decode path = IO {
+    let s0 = Alloc.snapshot ()
+    let! raw = File.read_all (strdup path)
+    let res = match raw with | Result.Ok b -> Os.decode b | Result.Error e -> Result.Error e
+    let len = match res with | Result.Ok t -> t.length | Result.Error _ -> -1
+    let u = Alloc.since s0
+    return (len, u.allocs, u.frees, u.bytes)
+}
+
+def main :: unit -> i32 = \\() ->
+    let! (l1, a1, f1, b1) = count_reads (ref "a1")
+    let! (l1c, a1c, f1c, b1c) = count_read_decode (ref "a1")
+    let! (l15, a15, f15, b15) = count_reads (ref "a15")
+    let! (l15c, a15c, f15c, b15c) = count_read_decode (ref "a15")
+    let! (l16, a16, f16, b16) = count_reads (ref "a16")
+    let! (l16c, a16c, f16c, b16c) = count_read_decode (ref "a16")
+    let! (lc, ac, fc, bc) = count_reads (ref "cafe19")
+    let! (lcc, acc, fcc, bcc) = count_read_decode (ref "cafe19")
+    let! (lb, ab, fb, bb) = count_reads (ref "bad21")
+    let! (lbc, abc, fbc, bbc) = count_read_decode (ref "bad21")
+    let! opened = File.open "f100" File.Read
+    let (d6_allocs, d6_frees, d6_bytes, d6_len) = match opened with
+        | Result.Error _ -> (-1, -1, -1, -1)
+        | Result.Ok handle ->
+            let! raw_res = File.read handle 4096
+            let! _cl = File.close handle
+            match raw_res with
+            | Result.Error _ -> (-2, -2, -2, -2)
+            | Result.Ok bytes ->
+                let s_dec = Alloc.snapshot ()
+                let dec = Os.decode bytes
+                let u_dec = Alloc.since s_dec
+                let dec_len = match dec with | Result.Ok t -> t.length | Result.Error _ -> -3
+                (u_dec.allocs, u_dec.frees, u_dec.bytes, dec_len)
+    do! IO.puts $"a1:{l1 == l1c}:{a1c - a1}:{f1c - f1}:{b1c - b1}:{a1 == f1}"
+    do! IO.puts $"a15:{l15 == l15c}:{a15c - a15}:{f15c - f15}:{b15c - b15}:{a15 == f15}"
+    do! IO.puts $"a16:{l16 == l16c}:{a16c - a16}:{f16c - f16}:{b16c - b16}:{a16 == f16}"
+    do! IO.puts $"cafe:{lc == lcc}:{acc - ac}:{fcc - fc}:{bcc - bc}:{ac == fc}"
+    do! IO.puts $"bad:{lb == lbc}:{abc - ab}:{fbc - fb}:{bbc - bb}:{ab == fb}"
+    do! IO.puts $"d6:{d6_len}:{d6_allocs}:{d6_frees}:{d6_bytes}"
+    0i32
+`;
+
+function writePm27CountingFixtures(dir) {
+  writeFileSync(join(dir, "a1"), "x");
+  writeFileSync(join(dir, "a15"), "abcdefghijklmno");
+  writeFileSync(join(dir, "a16"), "abcdefghijklmnop");
+  writeFileSync(join(dir, "cafe19"), Buffer.from("caf\u00e9 au lait 12345", "utf8"));
+  writeFileSync(join(dir, "bad21"), Buffer.concat([Buffer.from("01234567890123456789"), Buffer.from([0x80])]));
+  writeFileSync(join(dir, "f100"), Buffer.alloc(100, 0x61));
+}
+
+const pm27NativeCountingExpected = [
+  "a1:true:0:0:0:true",
+  "a15:true:0:0:0:true",
+  "a16:true:1:1:16:true",
+  "cafe:true:0:0:0:true",
+  "bad:true:0:0:0:true",
+  "d6:100:1:1:100",
+];
+
 async function runWindowsSuite() {
   const isBundledClang = /tsuzuri-clang(?:\.exe)?$/i.test(clang);
   const cFlags = isBundledClang
@@ -753,7 +890,28 @@ def main :: unit -> i32 = \\() ->
     writeFileSync(join(cwd, "none.bin"), Buffer.alloc(0));
     checkWholeReadCounting(lines(run(exe, cwd)));
   }
-  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, E27 buffer/stdio, E24 BufIo, and PM23 single-buffer read at -O0 and -O3 passed");
+  // 25. PM27: File.reads ASCII buffer adoption boundary and --allocator counting (incl. D6 Os.decode copy).
+  const winPm27BoundaryDir = join(root, "win-pm27-boundary");
+  mkdirSync(winPm27BoundaryDir, { recursive: true });
+  writeFileSync(join(winPm27BoundaryDir, "Main.tz"), pm27BoundarySource);
+  for (const optimization of optimizations) {
+    const exe = join(winPm27BoundaryDir, `boundary${optimization}.exe`);
+    execute(compiler, ["build", winPm27BoundaryDir, "--no-cache", optimization, "-o", exe]);
+    const cwd = scratch("w-pm27-bound", optimization);
+    writePm27BoundaryFixtures(cwd);
+    assert.deepEqual(lines(run(exe, cwd)), ["abcdefghijklmnop"]);
+  }
+  const winPm27CountDir = join(root, "win-pm27-count");
+  mkdirSync(winPm27CountDir, { recursive: true });
+  writeFileSync(join(winPm27CountDir, "Main.tz"), pm27CountingSource);
+  for (const optimization of optimizations) {
+    const exe = join(winPm27CountDir, `count${optimization}.exe`);
+    execute(compiler, ["build", winPm27CountDir, "--no-cache", "--allocator", "counting", optimization, "-o", exe]);
+    const cwd = scratch("w-pm27-count", optimization);
+    writePm27CountingFixtures(cwd);
+    assert.deepEqual(lines(run(exe, cwd)), pm27NativeCountingExpected);
+  }
+  console.log("OS (Windows): File, Dir, Env, Time, Random, Handles, Metadata, Dir.walk, Process.run, E27 buffer/stdio, E24 BufIo, PM23 single-buffer read, and PM27 ASCII buffer adoption at -O0 and -O3 passed");
 }
 
 try {
@@ -2657,6 +2815,101 @@ def main :: unit -> i32 = \\() ->
     }
   }
 
+  // PM27: File.reads adopts heap-sized all-ASCII buffers without copying while preserving exact
+  // results, canonical SSO, Os.decode copy semantics (D6), WASI counting, and latin1_fits limits.
+  {
+    const pm27BoundaryDir = join(root, "project-pm27-boundary");
+    mkdirSync(pm27BoundaryDir, { recursive: true });
+    writeFileSync(join(pm27BoundaryDir, "Main.tz"), pm27BoundarySource);
+    for (const [label, extra] of [["o0-default", ["-O0"]], ["o0-llvm", ["-O0", "--backend", "llvm"]], ["o3", ["-O3"]]]) {
+      const exe = join(pm27BoundaryDir, `pm27-${label}`);
+      execute(compiler, ["build", pm27BoundaryDir, ...extra, "-o", exe]);
+      const cwd = scratch("pm27-bound", label);
+      writePm27BoundaryFixtures(cwd);
+      assert.deepEqual(lines(run(exe, cwd)), ["abcdefghijklmnop"]);
+    }
+    for (const optimization of optimizations) {
+      const wasmPath = join(pm27BoundaryDir, `pm27-wasi${optimization}.wasm`);
+      execute(compiler, ["build", pm27BoundaryDir, "--target", "wasm32", "--wasm-host", "wasi", optimization, "-o", wasmPath]);
+      const cwd = scratch("pm27-wasi-bound", optimization);
+      writePm27BoundaryFixtures(cwd);
+      const wasiRun = execute(process.execPath, ["--no-warnings", wasiHost, wasmPath, "/work", cwd], {
+        env: { ...process.env, TZ_WASI_ENV: "{}" },
+      });
+      assert.deepEqual(lines(wasiRun), ["abcdefghijklmnop"]);
+    }
+
+    // Counting allocations on native (-O0/-O3) and WASI wasm32 (-O3) (including Os.decode D6 check).
+    const pm27CountDir = join(root, "project-pm27-count");
+    mkdirSync(pm27CountDir, { recursive: true });
+    writeFileSync(join(pm27CountDir, "Main.tz"), pm27CountingSource);
+    for (const optimization of optimizations) {
+      const nativeCountExe = join(pm27CountDir, `pm27-count-native${optimization}`);
+      execute(compiler, ["build", pm27CountDir, "--allocator", "counting", optimization, "-o", nativeCountExe]);
+      const natCountDir = scratch("pm27-count-native", optimization);
+      writePm27CountingFixtures(natCountDir);
+      assert.deepEqual(lines(run(nativeCountExe, natCountDir)), pm27NativeCountingExpected);
+    }
+
+    const wasiCountWasm = join(pm27CountDir, "pm27-count-wasi.wasm");
+    execute(compiler, ["build", pm27CountDir, "--target", "wasm32", "--wasm-host", "wasi", "--allocator", "counting", "-O3", "-o", wasiCountWasm]);
+    const wasiCountDir = scratch("pm27-count-wasi", "O3");
+    writePm27CountingFixtures(wasiCountDir);
+    const wasiCountRun = execute(process.execPath, ["--no-warnings", wasiHost, wasiCountWasm, "/work", wasiCountDir], {
+      env: { ...process.env, TZ_WASI_ENV: "{}" },
+    });
+    assert.deepEqual(lines(wasiCountRun), [
+      "a1:true:1:1:1:true",
+      "a15:true:1:1:15:true",
+      "a16:true:1:1:16:true",
+      "cafe:true:0:0:0:true",
+      "bad:true:0:0:0:true",
+      "d6:100:1:1:100",
+    ]);
+
+    // WASI --wasm-max-memory 4MiB: latin1_fits traps at 1,700,000 B ASCII and succeeds at 1,500,000 B.
+    const pm27LimitDir = join(root, "project-pm27-limit");
+    mkdirSync(pm27LimitDir, { recursive: true });
+    writeFileSync(join(pm27LimitDir, "Main.tz"), `
+def main :: unit -> i32 = \\() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 3i32
+    | Result.Ok args ->
+        let! res = File.reads (strdup (ref args[0]))
+        match res with
+        | Result.Ok t ->
+            do! IO.puts (str t.length)
+            0i32
+        | Result.Error _ -> 2i32
+`);
+    for (const optimization of optimizations) {
+      const limitWasm = join(pm27LimitDir, `pm27-limit${optimization}.wasm`);
+      execute(compiler, ["build", pm27LimitDir, "--target", "wasm32", "--wasm-host", "wasi", "--wasm-max-memory", "4MiB", optimization, "-o", limitWasm]);
+      const cwd = scratch("pm27-limit", optimization);
+      // 4 MiB = 4,194,304 B -> latin1_fits limit is (4,194,304 - 32) / 2 = 2,097,136 units.
+      // 2,000,000 B fits both the single read buffer and latin1_fits; 2,100,000 B fits the read
+      // buffer (~2.0 MiB) but exceeds latin1_fits (4,200,000 > 4,194,272) and must trap.
+      writeFileSync(join(cwd, "ok.txt"), Buffer.alloc(1_500_000, 0x61));
+      writeFileSync(join(cwd, "ok2m.txt"), Buffer.alloc(2_000_000, 0x61));
+      writeFileSync(join(cwd, "too_big.txt"), Buffer.alloc(2_100_000, 0x61));
+      const okRun = execute(process.execPath, ["--no-warnings", wasiHost, limitWasm, "/work", cwd, "ok.txt"], {
+        env: { ...process.env, TZ_WASI_ENV: "{}" },
+      });
+      assert.deepEqual(lines(okRun), ["1500000"]);
+      const ok2mRun = execute(process.execPath, ["--no-warnings", wasiHost, limitWasm, "/work", cwd, "ok2m.txt"], {
+        env: { ...process.env, TZ_WASI_ENV: "{}" },
+      });
+      assert.deepEqual(lines(ok2mRun), ["2000000"]);
+      const trapRun = spawnSync(process.execPath, ["--no-warnings", wasiHost, limitWasm, "/work", cwd, "too_big.txt"], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, TZ_WASI_ENV: "{}" },
+      });
+      assert.notEqual(trapRun.status, 0, `WASI 4MiB latin1_fits must trap on 2,100,000 B ASCII (${optimization})`);
+    }
+  }
+
   // PM23 (D4): whole-file read of a regular file whose size cannot be allocated traps (exits by signal without printing a Result).
   if (process.platform === "darwin" || process.platform === "linux") {
     const oomSize = process.platform === "darwin" ? 2 ** 46 : 2 * 2 ** 30;
@@ -2859,6 +3112,27 @@ fn first_part _unit = IO {
     let! written = File.writes "t.txt" "tracked \\u65e5\\u672c"
     let! read = File.reads "t.txt"
     let! bytes = File.read_all "t.txt"
+    // PM27 ASan/UBSan + leak check on adopted ASCII (16B, 4KiB), SSO ASCII (<=15B), empty, and invalid UTF-8.
+    let! _w0 = File.writes "pm27_empty.txt" ""
+    let! _w15 = File.writes "pm27_15.txt" "abcdefghijklmno"
+    let! _w16 = File.writes "pm27_16.txt" "abcdefghijklmnop"
+    let! _w4k = File.writes "pm27_4k.txt" (String.repeat 256 (ref "0123456789abcdef"))
+    let! _wb = File.write_all "pm27_bad.bin" [0x61ubyte, 0x62ubyte, 0x80ubyte]
+    let! r0 = File.reads "pm27_empty.txt"
+    let! r15 = File.reads "pm27_15.txt"
+    let! r16 = File.reads "pm27_16.txt"
+    let! r4k = File.reads "pm27_4k.txt"
+    let! rb = File.reads "pm27_bad.bin"
+    assert (match r0 with | Result.Ok s -> s == "" | _ -> false)
+    assert (match r15 with | Result.Ok s -> s == "abcdefghijklmno" | _ -> false)
+    assert (match r16 with | Result.Ok s -> s == "abcdefghijklmnop" | _ -> false)
+    assert (match r4k with | Result.Ok s -> s.length == 4096 | _ -> false)
+    assert (match rb with | Result.Error e -> e.code == 0i32 | _ -> false)
+    let! _rm0 = File.rm "pm27_empty.txt"
+    let! _rm15 = File.rm "pm27_15.txt"
+    let! _rm16 = File.rm "pm27_16.txt"
+    let! _rm4k = File.rm "pm27_4k.txt"
+    let! _rmb = File.rm "pm27_bad.bin"
     let! created = Dir.make "tracked-dir"
     let! listed = Dir.ls "."
     let! args = Env.args ()

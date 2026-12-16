@@ -408,6 +408,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::Utf8StringFromValidSlice
         | Builtin::Utf8StringFromValidBytes
         | Builtin::StringTryFromUtf8Slice
+        | Builtin::StringTryFromUtf8Owned
         | Builtin::Utf8StringDecodeAt
         | Builtin::StringCompare
         | Builtin::StringFindFrom

@@ -4684,6 +4684,7 @@ go:\n\
             && (runtime_symbols.contains("tz.string.from_utf8")
                 || runtime_symbols.contains("tz.string.from_valid_utf8")
                 || runtime_symbols.contains("tz.string.try_from_utf8")
+                || runtime_symbols.contains("tz.string.try_from_utf8.owned")
                 || runtime_symbols.contains("tz.string.from_utf8_lossy")
                 || runtime_symbols.contains("tz.utf8string.from_slice_lossy")
                 || runtime_symbols.contains("tz.utf8string.validate_detail")
@@ -9842,6 +9843,7 @@ fn emit_builtin(
         | Builtin::Utf8StringFromValidSlice
         | Builtin::Utf8StringFromValidBytes
         | Builtin::StringTryFromUtf8Slice
+        | Builtin::StringTryFromUtf8Owned
         | Builtin::Utf8StringDecodeAt
         | Builtin::StringCompare
         | Builtin::Utf8StringCompare => {
@@ -10281,6 +10283,7 @@ fn emit_typed_builtin(
             | Builtin::Utf8StringFromValidSlice
             | Builtin::Utf8StringFromValidBytes
             | Builtin::StringTryFromUtf8Slice
+            | Builtin::StringTryFromUtf8Owned
             | Builtin::Utf8StringDecodeAt
             | Builtin::StringCompare
             | Builtin::Utf8StringCompare

@@ -636,11 +636,19 @@ impl FunctionEmitter<'_, '_> {
                 "call i1 @tz.string.validate_utf8(ptr {data}, i64 {length})"
             ));
         }
-        if instance.builtin == StringTryFromUtf8Slice {
+        if matches!(
+            instance.builtin,
+            StringTryFromUtf8Slice | StringTryFromUtf8Owned
+        ) {
             let data = self.value("extractvalue %tz.array %arg0, 0");
             let length = self.value("extractvalue %tz.array %arg0, 1");
+            let runtime = if instance.builtin == StringTryFromUtf8Owned {
+                "@tz.string.try_from_utf8.owned"
+            } else {
+                "@tz.string.try_from_utf8"
+            };
             let decoded = self.value(format!(
-                "call %tz.string @tz.string.try_from_utf8(ptr {data}, i64 {length})"
+                "call %tz.string {runtime}(ptr {data}, i64 {length})"
             ));
             let word = self.value(format!("extractvalue %tz.string {decoded}, 1"));
             let valid = self.value(format!("icmp sge i64 {word}, 0"));

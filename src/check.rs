@@ -2409,6 +2409,11 @@ pub enum Builtin {
     /// in a single pass, returning `None` with zero allocations on invalid UTF-8 and allocating only the final
     /// `string` on valid UTF-8. Private to the standard `String`, `Os`, `IO`, and `Cbor` modules.
     StringTryFromUtf8Slice,
+    /// `String.__try_from_utf8_owned :: own [ubyte] -> Maybe<string>` (PM27) consumes an owned UTF-8 byte buffer
+    /// in a single pass, adopting the heap buffer directly as a compact Latin-1 `string` when all-ASCII and
+    /// heap-sized, or building the result and freeing the input on every other path. Private to the standard `File`
+    /// module.
+    StringTryFromUtf8Owned,
     Utf8StringDecodeAt,
     StringCompare,
     /// `String.__find_from :: i64 -> ref string -> ref string -> Maybe<i64>` (D27): SIMD + Two-Way

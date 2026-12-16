@@ -606,6 +606,73 @@ utf16:
   ret %tz.string %legacy
 }
 
+define internal %tz.string @tz.string.try_from_utf8.owned(ptr %source, i64 %byte_length) nounwind {
+entry:
+  %slot = alloca %tz.string, align 8
+  %fits = icmp ule i64 %byte_length, 27021597764222973
+  br i1 %fits, label %scan, label %invalid
+invalid:
+  call void @tz.free(ptr %source)
+  ret %tz.string { ptr null, i64 -1 }
+scan:
+  %scanned = call { i64, i32 } @tz.string.utf8_scan(ptr %source, i64 %byte_length)
+  %units = extractvalue { i64, i32 } %scanned, 0
+  %latin1 = icmp sge i64 %units, 0
+  br i1 %latin1, label %check_units, label %utf16
+check_units:
+  %within = icmp ule i64 %units, 9007199254740991
+  br i1 %within, label %make, label %invalid
+make:
+  %ascii = icmp eq i64 %units, %byte_length
+  br i1 %ascii, label %ascii_check, label %transcode
+ascii_check:
+  %empty = icmp eq i64 %units, 0
+  br i1 %empty, label %ascii_empty, label %ascii_nonempty
+ascii_empty:
+  call void @tz.free(ptr %source)
+  ret %tz.string zeroinitializer
+ascii_nonempty:
+  %ascii_sso = call i1 @tz.string.sso_enabled()
+  %ascii_small = icmp ule i64 %units, 15
+  %ascii_inl = and i1 %ascii_sso, %ascii_small
+  br i1 %ascii_inl, label %ascii_inline, label %adopt
+ascii_inline:
+  %ascii_res = call %tz.string @tz.string.make_latin1(ptr %source, i64 %units)
+  call void @tz.free(ptr %source)
+  ret %tz.string %ascii_res
+adopt:
+  call void @tz.string.latin1_fits(i64 %units)
+  %word = or i64 %units, 4611686018427387904
+  %with_data = insertvalue %tz.string zeroinitializer, ptr %source, 0
+  %adopted = insertvalue %tz.string %with_data, i64 %word, 1
+  ret %tz.string %adopted
+transcode:
+  %sso = call i1 @tz.string.sso_enabled()
+  %small = icmp ule i64 %units, 15
+  %inl = and i1 %sso, %small
+  br i1 %inl, label %transcode_inline, label %transcode_heap
+transcode_inline:
+  store %tz.string zeroinitializer, ptr %slot, align 8
+  call void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %slot)
+  %len8 = trunc i64 %units to i8
+  %tag = or i8 %len8, 96
+  %tag_ptr = getelementptr inbounds i8, ptr %slot, i64 15
+  store i8 %tag, ptr %tag_ptr, align 1
+  %packed = load %tz.string, ptr %slot, align 8
+  call void @tz.free(ptr %source)
+  ret %tz.string %packed
+transcode_heap:
+  %result = call %tz.string @tz.string.allocate_latin1(i64 %units)
+  %data = extractvalue %tz.string %result, 0
+  call void @tz.string.utf8_to_latin1(ptr %source, i64 %byte_length, ptr %data)
+  call void @tz.free(ptr %source)
+  ret %tz.string %result
+utf16:
+  %legacy = call %tz.string @tz.string.try_from_utf8.utf16(ptr %source, i64 %byte_length)
+  call void @tz.free(ptr %source)
+  ret %tz.string %legacy
+}
+
 define internal %tz.utf8string @tz.utf8string.from_string(ptr %source, i64 %word) nounwind {
 entry:
   %marked = and i64 %word, 4611686018427387904

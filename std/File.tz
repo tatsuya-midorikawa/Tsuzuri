@@ -30,6 +30,11 @@ private def write_text_with :: own i32 -> ref string -> ref string -> Result<uni
 /// ```
 def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\() -> read_with (ref path)) (IO.pure ())
 
+private def text_of :: own [ubyte] -> Result<string, Os.Error> = \bytes ->
+    match String.__try_from_utf8_owned bytes with
+    | Maybe.Some text -> Result.Ok text
+    | Maybe.None -> Result.Error (Os.Error { kind: Os.InvalidEncoding, code: 0i32 })
+
 /// Reads a whole file as UTF-8. A byte order mark is kept; invalid UTF-8 is `InvalidEncoding`.
 ///
 /// ```tsuzuri
@@ -41,7 +46,7 @@ def read_all :: own string -> IO<Result<[ubyte], Os.Error>> = \path -> IO.map (\
 def reads :: own string -> IO<Result<string, Os.Error>> = \path -> IO.map (\() ->
     match read_with (ref path) with
     | Result.Error error -> Result.Error error
-    | Result.Ok bytes -> Os.decode bytes) (IO.pure ())
+    | Result.Ok bytes -> text_of bytes) (IO.pure ())
 
 /// Creates or truncates a file and writes the bytes. A failure part way leaves a partial file.
 ///
