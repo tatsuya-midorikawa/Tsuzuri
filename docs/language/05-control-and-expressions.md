@@ -1159,6 +1159,7 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `remove_mut (ref key) (ref mut map)` | `ref 'key` で検索して `ref mut HashMap` からインプレース削除し、削除した値を `Maybe<V>` として返却（キーの複製・消費なし） |
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
 | `get_or_insert_mut key default (ref mut map)`／`get_or_insert_with_mut key make (ref mut map)`／`get_or_insert_with_ref_mut key make (ref mut map)` | 単一ハッシュ・単一プローブで検索し、キーが存在すれば `make` を評価せず既存値（`_ref_mut` は非 `Copy` 値にも使える `ref 'value`）を返却、不在時のみ 1 回挿入して返却（テーブル拡張時もハッシュ再計算なし）。所有渡し版 `get_or_insert`／`get_or_insert_with` は `(HashMap * 'value)` を返却 |
+| `try_insert key value map` | 単一ハッシュ・単一プローブで所有渡し挿入を行う。キーが存在すればマップを変更せず `(map, existing, false)` を返却、不在時のみ `(key, value)` を挿入して `(map, value, true)` を返却（ノード ID インターン等で 2 回プローブを排除可能） |
 | `has key (&map)`／`get key (&map)`／`at key (&map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
 | `to_array (&map)`／`keys (&map)`／`values (&map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
@@ -1247,8 +1248,8 @@ def main :: unit -> i32 = \() ->
 - **順序規則**: `Ord<'priority>` に基づく最小値優先（min-heap）です。`NaN` など自己等価性を満たさない優先度は `Vec.sort` および `.NET` と同じくすべての有限・無限値より先に整列し、無限ループや範囲外アクセスを起こしません。
 - **構築と検査**: `empty`（$O(1)$・確保なし）、`with_cap`（負数はトラップ）、`of_array`・`of_seq`（Floyd のボトムアップ法による $O(n)$ 構築）、`len`・`cap`・`is_empty`・`peek`（先頭要素と優先度の共有借用 `Maybe<(ref 'element * ref 'priority)>`）・`iter`（内部配列順の未整列反復 `Seq<(ref 'element * ref 'priority)>`）。
 - **所有渡し版とインプレース版**:
-  - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
-  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます。
+  - 所有渡し版（`push`・`pop`・`pop_push`・`push_pop`・`clear`・`grow`・`shrink`）は非 `Copy` 型やユーザー `Drop` 型を含む任意の `'element`・`'priority` で動作します。`push`・`pop`・`pop_push` は冗長な `Vec.truncate` を省き、フル 4 子内部ノードに対する 2 段トーナメント比較で最小子を選択します。`pop_push` および `push_pop` は単一の `sift_down` のみで先頭置換を完了し、非空時は再確保を行いません（`push_pop` は空または新要素が最小以下のとき即座に返却します）。`clear` は要素を解放しつつ内部バッファ容量を保持します。
+  - 排他参照版（`push_mut`・`clear_mut` は任意型、`pop_mut`・`pop_push_mut`・`push_pop_mut`・`grow_mut` は現行の `Vec` 組み込み制約により `Copy` 型を対象）は、フル 4 子 2 段トーナメント比較と単一代入の hole sifting によりバッファ容量を保持したまま再確保ゼロで反復利用できます（`clear_mut` も容量を保持します）。
 
 ### SmallBytes / SmallVec
 

@@ -173,7 +173,9 @@ export def pure_values :: i64 -> i64 = \_n ->
     let _rm = HashMap.remove_mut (ref rm_key) (ref mut mmap)
     HashMap.clear_mut (ref mut mmap)
     let (m2, _g4) = HashMap.get_or_insert 1 10 (HashMap.empty())
-    let (_m3, _g5) = HashMap.get_or_insert_with 2 (\() -> 20) m2
+    let (m3, _g5) = HashMap.get_or_insert_with 2 (\() -> 20) m2
+    let (_m3b, _g5b, _g5ins) = HashMap.try_insert 3 30 m3
+    let _w4_hm = _g5b + (if _g5ins then 1 else 0)
     let _m4 = Map.change 1 (\prev -> match prev with | Maybe.Some v -> Maybe.Some (v + 1) | Maybe.None -> Maybe.Some 1) (Map.empty())
     let mut mset: HashSet<i64> = HashSet.empty()
     HashSet.reserve_mut 4 (ref mut mset)

@@ -94,19 +94,20 @@ private def parse_csv_line :: ref [ubyte] -> Maybe<(i32 * i32 * i32)> = \raw ->
         }
 
 private def intern_node :: own i32 -> own BuildAcc -> (BuildAcc * i32) = \key acc ->
-    match HashMap.get key (ref acc.id2idx) with
-    | Maybe.Some idx -> (acc, idx)
-    | Maybe.None ->
-        let idx = acc.num_nodes
+    let candidate = acc.num_nodes
+    let (id2idx1, idx, added) = HashMap.try_insert key candidate acc.id2idx
+    if added then
         let next = {
             acc with
-            num_nodes = idx + 1;
-            id2idx = HashMap.insert key idx acc.id2idx;
+            num_nodes = candidate + 1;
+            id2idx = id2idx1;
             idx2id = Vec.push_owned key acc.idx2id;
             fwd_deg = Vec.push_owned 0 acc.fwd_deg;
             rev_deg = Vec.push_owned 0 acc.rev_deg
         }
         (next, idx)
+    else
+        ({ acc with id2idx = id2idx1 }, idx)
 
 private def add_edge :: own BuildAcc -> own (i32 * i32 * i32) -> BuildAcc = \acc parsed ->
     let (src_id, dst_id, w) = parsed

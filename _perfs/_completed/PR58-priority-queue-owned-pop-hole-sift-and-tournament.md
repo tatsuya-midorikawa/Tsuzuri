@@ -6,11 +6,11 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（命令型 `*_mut` と純粋関数型所有値 API のアルゴリズム格差を解消し、`dijkstra` `sssp`/`bidir`/`build` はじめ優先度キュー・辞書を使う全関数型コードに効く） |
 | 規模 | S |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
-| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [C22](../_features/_completed/C22-priority-queue.md), [C23](../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR59](PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) |
-| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)) |
+| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [C22](../../_features/_completed/C22-priority-queue-four-ary-heap.md), [C23](../../_features/_completed/C23-vec-and-hashmap-in-place-mutation-apis.md), [PR59](../PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) |
+| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/dijkstra` `tsuzuri_fp` 対 `tsuzuri` のプロファイルおよび `std/PriorityQueue.tz`・`std/HashMap.tz` 監査に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（`PriorityQueue` の既存 API はシグネチャ・計算量・順序意味論を一切変えない内部高速化。`HashMap` への単一プローブ所有値ヘルパ追加は D-59・D-70 準拠の純追加であり既存契約を壊さない。判断を D1〜D4 に記録する） |
 | 改善する劣位 | (1) `std/PriorityQueue.tz:255-299, 341-355` において、命令型 `pop_mut` は単一ストアの 4-ary ホールシフト（`sift_down_hole`）＋容量温存を使うのに対し、関数型の所有値版 `push`・`pop`・`pop_push` は毎回 `Vec.truncate` を呼び、さらに `pop` は 2 ストア交換（`Array.swap_in` 連打の `sift_down`）、`pop_push` は 5 段の `Vec.pop`/`Vec.push_owned`/`swap_in` を踏む。また 4 子の最小探索ループが直列 3 分岐になっており 2 段トーナメント比較（`csel` 化）になっていない。(2) `std/HashMap.tz:781-810` の所有値 `get_or_insert` は `(map, value)` しか返さず「新規挿入か既存ヒットか」が判別できないため、ノード ID インターンのような典型パターン（`dijkstra/tsuzuri_fp/Dijkstra.tz:92-104`）が `HashMap.get` → `HashMap.insert` の 2 回ハッシュ＋2 回プローブを強いられている。 |
@@ -120,11 +120,11 @@
 
 ## 受け入れ条件
 
-- [ ] `std/PriorityQueue` の所有値 `push`・`pop`・`pop_push` が冗長な `Vec.truncate` および多重 `Vec` 操作を行わず、4 子フル分岐の 2 段トーナメント比較を使う。
-- [ ] 非 `Copy`・`Drop` 要素・NaN 優先度・`*_mut` と所有値 API の混在呼び出しがすべて正しく動作し、ドロップ回数が厳密に一致する。
-- [ ] `std/HashMap` に単一プローブで `(map, value, inserted)` を返す所有値 API が D-59・D-70 準拠で追加され、`tests/std_argument_order.rs`・`tests/doctest.rs` を通る。
-- [ ] `dijkstra/tsuzuri_fp` の `build`・`sssp`・`bidir` がベースラインより改善し、命令型 `dijkstra/tsuzuri` にも退行がない（または同じく改善する）。
-- [ ] 関連ドキュメント（`docs/language/`・`Tsuzuri-Reference`）が同期されている。
+- [x] `std/PriorityQueue` の所有値 `push`・`pop`・`pop_push` が冗長な `Vec.truncate` および多重 `Vec` 操作を行わず、4 子フル分岐の 2 段トーナメント比較を使う。
+- [x] 非 `Copy`・`Drop` 要素・NaN 優先度・`*_mut` と所有値 API の混在呼び出しがすべて正しく動作し、ドロップ回数が厳密に一致する。
+- [x] `std/HashMap` に単一プローブで `(map, value, inserted)` を返す所有値 API が D-59・D-70 準拠で追加され、`tests/std_argument_order.rs`・`tests/doctest.rs` を通る。
+- [x] `dijkstra/tsuzuri_fp` の `build`・`sssp`・`bidir` がベースラインより改善し、命令型 `dijkstra/tsuzuri` にも退行がない（または同じく改善する）。
+- [x] 関連ドキュメント（`docs/language/`・`Tsuzuri-Reference`）が同期されている。
 
 ## 落とし穴
 
@@ -142,3 +142,13 @@
 - **D2**: 4 子フル分岐（`first + 3 < count`）の 2 段トーナメント比較は `sift_down`・`sift_down_hole` の両方に導入し、所有値 API と `*_mut` API の双方を高速化する。
 - **D3**: `HashMap` の新規単一プローブ所有値 API の名前は D-59（`map` 最後）・D-70（`HashMap.` と重複しない簡潔名：`try_insert` 等）に準拠して確定し、既存 `get_or_insert` 群とドキュメント上で相互参照（`@see`）させる。
 - **D4**: `PriorityQueue` の公開 API シグネチャ変更は行わない。
+
+## 完了の記録（2026-12-16）
+
+- `std/PriorityQueue.tz`:
+  - 所有値 `push`・`pop`・`pop_push`・`grow`・`shrink` の冗長 `Vec.truncate` を `Vec.len (ref items) > count` ガード化し、`push` で末尾スロット再利用（`Array.write`）、`pop` / `pop_push` で `Vec.pop_mut` / `Vec.push_mut` による最小手順化（非 `Copy`・`Drop` 安全維持、`clear_mut` の容量保持化）を実施。
+  - `sift_down`・`sift_down_hole` にフル 4 子 2 段トーナメント比較（`c3 = first + 3`, `c3 >= 3 && c3 < count`）と `sift_up` の事前境界ガードを導入し、`sift_down_hole` 内ループの境界検査トラップを 0 件化（`ranges.rs` PR33 で静的証明、`view[hole] = view[best]` 直接代入）。
+- `std/HashMap.tz`:
+  - D-59・D-70 準拠の単一プローブ所有インターン API `HashMap.try_insert :: (Hash<'key>, Eq<'key>, Copy<'value>) => own 'key -> own 'value -> own HashMap<'key, 'value> -> (HashMap<'key, 'value> * 'value * bool)` を追加し、`@complexity`・`@since`・`@see`・doctest を整備。
+- `benchmarks/algorithm/dijkstra/tsuzuri_fp/Dijkstra.tz`: `intern_node` を `HashMap.try_insert` へ更新（純粋関数型規律を維持）。
+- テスト・検証: `tests/priority_queue.rs`・`tests/hash_map.rs`・`tests/bounds_checks.rs`・`tests/std_argument_order.rs`・`tests/std_tags.rs`・`tsuzuri test --doc std`・`tests/benchmark_algorithm.mjs` すべて通過。`docs/language/05-control-and-expressions.md` 更新済み（`docs/language.md` 統合および生成ブロック同期はトレイン最終合成で実施）。

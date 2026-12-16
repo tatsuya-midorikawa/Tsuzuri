@@ -163,7 +163,7 @@ test "empty and single-element queues" =
     | _ -> assert false
 
 test "four-ary boundaries duplicates ascending descending and Floyd of_array" =
-    let sizes = [0, 1, 2, 3, 4, 5, 6, 17, 21, 22, 85, 86, 150]
+    let sizes = [0, 1, 2, 3, 4, 5, 6, 16, 17, 21, 22, 85, 86, 150, 1000]
     for n in sizes do
         // Descending priorities stress sift_up and sift_down across every 4-ary level.
         let pairs = new [(i64 * i64)](n, \i -> (i, n - i))
@@ -185,6 +185,70 @@ test "four-ary boundaries duplicates ascending descending and Floyd of_array" =
         for i in 0 ..< n do
             PriorityQueue.push_mut i ((i * 7 + 3) % 5) (ref mut q3)
         eq (drain_mut_priorities (ref mut q3)) (Array.sort (ref dup_expected))
+
+test "mixed mut and owned operations preserve invariants when count trails backing length" =
+    let mut q: PriorityQueue<i64, i64> = PriorityQueue.with_cap 16
+    for i in 0 ..< 10 do
+        PriorityQueue.push_mut i (10 - i) (ref mut q)
+    // pop_mut leaves count < Vec.len (ref items).
+    match PriorityQueue.pop_mut (ref mut q) with
+    | Maybe.Some (_, p) -> eq p 1
+    | Maybe.None -> assert false
+    match PriorityQueue.pop_mut (ref mut q) with
+    | Maybe.Some (_, p) -> eq p 2
+    | Maybe.None -> assert false
+    eq (PriorityQueue.len (ref q)) 8
+    // Owned push reuses the trailing slot without exposing stale entries.
+    q = PriorityQueue.push 99 0 q
+    eq (PriorityQueue.len (ref q)) 9
+    // Owned pop_push trims stale tail safely before replacing root.
+    match PriorityQueue.pop_mut (ref mut q) with
+    | Maybe.Some (_, p) -> eq p 0
+    | Maybe.None -> assert false
+    q = match PriorityQueue.pop_push 100 15 q with
+    | (q1, Maybe.Some (_, p)) ->
+        eq p 3
+        q1
+    | _ -> unreachable ()
+    // Owned pop after another pop_mut must not pop stale trailing elements.
+    match PriorityQueue.pop_mut (ref mut q) with
+    | Maybe.Some (_, p) -> eq p 4
+    | Maybe.None -> assert false
+    q = match PriorityQueue.pop q with
+    | (q2, Maybe.Some (_, p)) ->
+        eq p 5
+        q2
+    | _ -> unreachable ()
+    eq (drain_priorities q) [6, 7, 8, 9, 10, 15]
+
+test "NaN priorities stay ordered through owned 4-ary tournament pop and pop_push" =
+    let nan = 0.0 / 0.0
+    let q0 = PriorityQueue.of_array [
+        (1, 5.0),
+        (2, 3.0),
+        (3, 1.0),
+        (4, nan),
+        (5, 4.0),
+        (6, 2.0),
+        (7, nan),
+        (8, 0.0),
+        (9, -1.0),
+    ]
+    match PriorityQueue.pop_push 10 2.5 q0 with
+    | (q1, Maybe.Some (_, p0)) ->
+        eq (is_nan p0) true
+        let out = drain_priorities q1
+        eq out.length 9
+        eq (is_nan out[0]) true
+        eq out[1] (-1.0)
+        eq out[2] 0.0
+        eq out[3] 1.0
+        eq out[4] 2.0
+        eq out[5] 2.5
+        eq out[6] 3.0
+        eq out[7] 4.0
+        eq out[8] 5.0
+    | _ -> assert false
 
 test "of_seq builds valid heap" =
     let input = [(1, 50), (2, 10), (3, 40), (4, 20), (5, 30), (6, 10)]
@@ -406,6 +470,27 @@ fn drop_scenario_of_array_clear counter =
     eq (Atomic.load (Arc.get counter)) 3
     eq (PriorityQueue.cap (ref q) >= 3) true
 
+private def drop_scenario_owned_tournament :: ref Arc<Atomic<i64>> -> unit
+fn drop_scenario_owned_tournament counter =
+    let mut q: PriorityQueue<Tracked, i64> = PriorityQueue.empty()
+    for i in 0 ..< 12 do
+        q = PriorityQueue.push (tracked i counter) (12 - i) q
+    eq (Atomic.load (Arc.get counter)) 0
+    q = match PriorityQueue.pop_push (tracked 100 counter) 99 q with
+    | (q1, Maybe.Some (t, p)) ->
+        eq t.id 11
+        eq p 1
+        q1
+    | _ -> unreachable ()
+    eq (Atomic.load (Arc.get counter)) 1
+    q = match PriorityQueue.pop q with
+    | (q2, Maybe.Some (t, p)) ->
+        eq t.id 10
+        eq p 2
+        q2
+    | _ -> unreachable ()
+    eq (Atomic.load (Arc.get counter)) 2
+
 test "non-Copy and Drop elements are dropped exactly once without leaks or double drops" =
     let counter1 = Arc.new (Atomic.create 0)
     drop_scenario_operations (ref counter1)
@@ -418,6 +503,10 @@ test "non-Copy and Drop elements are dropped exactly once without leaks or doubl
     let counter3 = Arc.new (Atomic.create 0)
     drop_scenario_of_array_clear (ref counter3)
     eq (Atomic.load (Arc.get (ref counter3))) 3
+
+    let counter4 = Arc.new (Atomic.create 0)
+    drop_scenario_owned_tournament (ref counter4)
+    eq (Atomic.load (Arc.get (ref counter4))) 13
 
 test "property test matches Array.sort on random inputs" =
     Gen.for_all (Gen.array (Gen.range (-1000) 1000)) (\values ->
@@ -480,7 +569,7 @@ fn priority_queue_behavior_runs_on_native_and_wasm_o0_and_o3() {
                 },
             )
             .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
-            assert_eq!(outcome.results.len(), 9);
+            assert_eq!(outcome.results.len(), 11);
             let failed: Vec<_> = outcome
                 .results
                 .iter()

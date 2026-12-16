@@ -29,56 +29,84 @@ private def grown_capacity :: own i64 -> own i64 -> i64 = \current required ->
 
 /// 4-ary sift-up on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
 private def sift_up :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
-    let mut index = start
-    while index > 0 do
-        let parent = (index - 1) >>> 2
-        if priority_lt (ref view[index].priority) (ref view[parent].priority) then
-            Array.swap_in index parent view
-            index = parent
-        else
-            break
-
-/// 4-ary sift-down on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
-private def sift_down :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
-    let mut index = start
-    if count > 1 then
-        let last_parent = (count - 2) >>> 2
-        while index <= last_parent do
-            let first = (index <<< 2) + 1
-            let remaining = count - first
-            let limit = if remaining >= 4 then first + 4 else count
-            let mut best = first
-            let mut child = first + 1
-            while child < limit do
-                if priority_lt (ref view[child].priority) (ref view[best].priority) then best = child
-                child = child + 1
-            if priority_lt (ref view[best].priority) (ref view[index].priority) then
-                Array.swap_in index best view
-                index = best
+    if start > 0 && start < view.length then
+        let mut index = start
+        while index > 0 do
+            let parent = (index - 1) >>> 2
+            if priority_lt (ref view[index].priority) (ref view[parent].priority) then
+                Array.swap_in index parent view
+                index = parent
             else
                 break
+
+/// 4-ary sift-down on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries,
+/// using a 2-stage tournament comparison on full 4-child internal nodes.
+private def sift_down :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
+    if count > 1 && count <= view.length && start >= 0 && start < count then
+        let mut index = start
+        let mut going = true
+        while going do
+            let first = (index <<< 2) + 1
+            if first >= 0 && first < count then
+                let mut best = first
+                let c3 = first + 3
+                if c3 >= 3 && c3 < count then
+                    let c1 = c3 - 2
+                    let c2 = c3 - 1
+                    let best01 =
+                        if priority_lt (ref view[c1].priority) (ref view[first].priority) then c1
+                        else first
+                    let best23 =
+                        if priority_lt (ref view[c3].priority) (ref view[c2].priority) then c3
+                        else c2
+                    best =
+                        if priority_lt (ref view[best23].priority) (ref view[best01].priority) then best23
+                        else best01
+                else
+                    for child in first + 1 ..< count do
+                        if priority_lt (ref view[child].priority) (ref view[best].priority) then best = child
+                if priority_lt (ref view[best].priority) (ref view[index].priority) then
+                    Array.swap_in index best view
+                    index = best
+                else
+                    going = false
+            else
+                going = false
 
 /// Single-store 4-ary hole sifting down for `Copy` entries: moves one child per level into the hole
-/// via `Array.write` and writes `moved` once at its final slot.
+/// using a 2-stage tournament comparison on full 4-child nodes, and writes `moved` once at its final slot.
 private def sift_down_hole :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> own Entry<'element, 'priority> -> unit = \view start count moved ->
-    let mut hole = start
-    if count > 1 then
-        let last_parent = (count - 2) >>> 2
-        while hole <= last_parent do
+    if count > 0 && count <= view.length && start >= 0 && start < count then
+        let mut hole = start
+        let mut going = true
+        while going do
             let first = (hole <<< 2) + 1
-            let remaining = count - first
-            let limit = if remaining >= 4 then first + 4 else count
-            let mut best = first
-            let mut child = first + 1
-            while child < limit do
-                if priority_lt (ref view[child].priority) (ref view[best].priority) then best = child
-                child = child + 1
-            if priority_lt (ref view[best].priority) (ref moved.priority) then
-                Array.write hole view[best] view
-                hole = best
+            if first >= 0 && first < count then
+                let mut best = first
+                let c3 = first + 3
+                if c3 >= 3 && c3 < count then
+                    let c1 = c3 - 2
+                    let c2 = c3 - 1
+                    let best01 =
+                        if priority_lt (ref view[c1].priority) (ref view[first].priority) then c1
+                        else first
+                    let best23 =
+                        if priority_lt (ref view[c3].priority) (ref view[c2].priority) then c3
+                        else c2
+                    best =
+                        if priority_lt (ref view[best23].priority) (ref view[best01].priority) then best23
+                        else best01
+                else
+                    for child in first + 1 ..< count do
+                        if priority_lt (ref view[child].priority) (ref view[best].priority) then best = child
+                if priority_lt (ref view[best].priority) (ref moved.priority) then
+                    view[hole] = view[best]
+                    hole = best
+                else
+                    going = false
             else
-                break
-    Array.write hole moved view
+                going = false
+        view[hole] = moved
 
 /// Floyd's O(n) bottom-up 4-ary heap construction.
 private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> PriorityQueue<'element, 'priority> = \items ->
@@ -255,8 +283,11 @@ def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Prior
 def push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \element priority queue ->
     let index = queue.count
     let entry = Entry { element: element, priority: priority }
-    let mut items = Vec.truncate index queue.items
-    items = Vec.push_owned entry items
+    let mut items = queue.items
+    if index < Vec.len (ref items) then
+        Array.write index entry (Vec.as_mut_slice (ref mut items))
+    else
+        items = Vec.push_owned entry items
     sift_up (Vec.as_mut_slice (ref mut items)) index
     PriorityQueue { items: items, count: index + 1 }
 
@@ -275,20 +306,20 @@ def pop :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (Priority
     let count = queue.count
     if count == 0 then (queue, Maybe.None)
     else
-        let mut items = Vec.truncate count queue.items
+        let mut items = queue.items
+        if Vec.len (ref items) > count then Vec.truncate_mut count (ref mut items)
         if count == 1 then
-            match Vec.pop items with
-            | (rest, Maybe.Some top) ->
-                (PriorityQueue { items: rest, count: 0 }, Maybe.Some (top.element, top.priority))
-            | _ -> unreachable ()
+            match Vec.pop_mut (ref mut items) with
+            | Maybe.Some top ->
+                (PriorityQueue { items: items, count: 0 }, Maybe.Some (top.element, top.priority))
+            | Maybe.None -> unreachable ()
         else
             Array.swap_in 0 (count - 1) (Vec.as_mut_slice (ref mut items))
-            match Vec.pop items with
-            | (rest, Maybe.Some top) ->
-                let mut owned = rest
-                sift_down (Vec.as_mut_slice (ref mut owned)) 0 (count - 1)
-                (PriorityQueue { items: owned, count: count - 1 }, Maybe.Some (top.element, top.priority))
-            | _ -> unreachable ()
+            match Vec.pop_mut (ref mut items) with
+            | Maybe.Some top ->
+                sift_down (Vec.as_mut_slice (ref mut items)) 0 (count - 1)
+                (PriorityQueue { items: items, count: count - 1 }, Maybe.Some (top.element, top.priority))
+            | Maybe.None -> unreachable ()
 
 /// Removes and returns the minimal `(element, priority)` pair in place using single-store 4-ary hole sifting,
 /// keeping the backing capacity for zero-reallocation reuse.
@@ -333,25 +364,25 @@ def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
     let count = queue.count
     if count == 0 then (push element priority queue, Maybe.None)
     else
-        let items = Vec.truncate count queue.items
+        let mut items = queue.items
+        if Vec.len (ref items) > count then Vec.truncate_mut count (ref mut items)
         let entry = Entry { element: element, priority: priority }
         if count == 1 then
-            match Vec.pop items with
-            | (rest, Maybe.Some top) ->
-                (PriorityQueue { items: Vec.push_owned entry rest, count: 1 }, Maybe.Some (top.element, top.priority))
-            | _ -> unreachable ()
+            match Vec.pop_mut (ref mut items) with
+            | Maybe.Some top ->
+                Vec.push_mut entry (ref mut items)
+                (PriorityQueue { items: items, count: 1 }, Maybe.Some (top.element, top.priority))
+            | Maybe.None -> unreachable ()
         else
-            match Vec.pop items with
-            | (without_last, Maybe.Some tail) ->
-                let mut with_new = Vec.push_owned entry without_last
-                Array.swap_in 0 (count - 1) (Vec.as_mut_slice (ref mut with_new))
-                match Vec.pop with_new with
-                | (without_top, Maybe.Some top) ->
-                    let mut restored = Vec.push_owned tail without_top
-                    sift_down (Vec.as_mut_slice (ref mut restored)) 0 count
-                    (PriorityQueue { items: restored, count: count }, Maybe.Some (top.element, top.priority))
-                | _ -> unreachable ()
-            | _ -> unreachable ()
+            let last = count - 1
+            Array.swap_in 0 last (Vec.as_mut_slice (ref mut items))
+            match Vec.pop_mut (ref mut items) with
+            | Maybe.Some top ->
+                Vec.push_mut entry (ref mut items)
+                Array.swap_in 0 last (Vec.as_mut_slice (ref mut items))
+                sift_down (Vec.as_mut_slice (ref mut items)) 0 count
+                (PriorityQueue { items: items, count: count }, Maybe.Some (top.element, top.priority))
+            | Maybe.None -> unreachable ()
 
 /// In-place `pop_push` with single-store 4-ary hole sifting and no reallocation when non-empty.
 ///
@@ -448,7 +479,7 @@ def clear :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, '
 /// PriorityQueue.len (ref queue)
 /// ```
 def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
-    queue.items = Vec.empty()
+    Vec.clear_mut (ref mut queue.items)
     queue.count = 0
 
 /// Ensures the backing buffer can hold at least `capacity` elements; traps when `capacity` is negative.
@@ -461,7 +492,7 @@ def clear_mut :: ref mut PriorityQueue<'element, 'priority> -> unit = \queue ->
 /// PriorityQueue.cap queue >= 32
 /// ```
 def grow :: own i64 -> own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \capacity queue ->
-    let compact = Vec.truncate queue.count queue.items
+    let compact = if Vec.len (ref queue.items) > queue.count then Vec.truncate queue.count queue.items else queue.items
     PriorityQueue { items: Vec.grow capacity compact, count: queue.count }
 
 /// Ensures the backing buffer can hold at least `capacity` elements in place; traps when `capacity` is negative.
@@ -495,5 +526,5 @@ def grow_mut :: (Copy<'element>, Copy<'priority>) => own i64 -> ref mut Priority
 /// PriorityQueue.cap queue
 /// ```
 def shrink :: own PriorityQueue<'element, 'priority> -> PriorityQueue<'element, 'priority> = \queue ->
-    let compact = Vec.truncate queue.count queue.items
+    let compact = if Vec.len (ref queue.items) > queue.count then Vec.truncate queue.count queue.items else queue.items
     PriorityQueue { items: Vec.shrink compact, count: queue.count }
