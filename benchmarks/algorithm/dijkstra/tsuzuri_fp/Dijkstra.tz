@@ -44,17 +44,14 @@ private record BuildAcc {
     raw_edges: Vec<RawEdge>
 }
 
-private union Visit =
-    | Unvisited
-    | Seen of i32 * Maybe<i32>
-
-private record BidirState {
-    seen_f: Vec<Visit>,
-    seen_b: Vec<Visit>,
+record SearchScratch {
+    epoch: i64,
+    dist_f: Vec<i64>,
+    prev_f: Vec<i32>,
+    dist_b: Vec<i64>,
+    prev_b: Vec<i32>,
     pq_f: PriorityQueue<i32, i32>,
-    pq_b: PriorityQueue<i32, i32>,
-    best_dist: i64,
-    meet: Maybe<i32>
+    pq_b: PriorityQueue<i32, i32>
 }
 
 private union Direction = Forward | Backward
@@ -196,180 +193,237 @@ def graph_checksum :: ref Graph -> i32u = \g ->
         let h2 = fnv1a h1 ((fin - beg) as i32u)
         fnv1a h2 w_sum) h0
 
-private pure def trace_backward :: ref [i32] -> ref [Maybe<i32>] -> own i32 -> own i32 -> [i32] = \ids prev src dst ->
+def make_scratch :: ref Graph -> SearchScratch = \g ->
+    let v = Int.max 1 g.num_nodes
+    let hcap = Int.max 64 (g.num_edges + 16)
+    SearchScratch {
+        epoch: 0,
+        dist_f: Vec.of_array (Array.zero_create v),
+        prev_f: Vec.of_array (Array.zero_create v),
+        dist_b: Vec.of_array (Array.zero_create v),
+        prev_b: Vec.of_array (Array.zero_create v),
+        pq_f: PriorityQueue.with_cap hcap,
+        pq_b: PriorityQueue.with_cap hcap
+    }
+
+private def next_epoch :: own SearchScratch -> SearchScratch = \sc ->
+    if sc.epoch >= 0x3fffffff then
+        {
+            sc with
+            epoch = 1;
+            dist_f = Vec.fill 0 sc.dist_f;
+            dist_b = Vec.fill 0 sc.dist_b
+        }
+    else
+        { sc with epoch = sc.epoch + 1 }
+
+@inline(always)
+private pure def pack_dist :: own i64 -> own i32 -> i64 = \ep_shift d ->
+    ep_shift | ((d as i64) & 0xffffffff)
+
+@inline(always)
+private pure def unpack_dist :: own i64 -> own i64 -> i32 = \ep_shift packed ->
+    if (packed & (-4294967296)) == ep_shift then (packed & 0xffffffff) as i32
+    else DIST_INF
+
+private pure def trace_backward :: ref [i32] -> ref [i32] -> own i32 -> own i32 -> [i32] = \ids prev src dst ->
     let rec go = \cur acc ->
         let acc1 = List.cons ids[cur as i64] acc
         if cur == src then List.to_array (ref acc1)
         else
-            match prev[cur as i64] with
-            | Maybe.Some p -> go p acc1
-            | Maybe.None -> List.to_array (ref acc1)
+            let p = prev[cur as i64]
+            if p >= 0 then go p acc1
+            else List.to_array (ref acc1)
     go dst [||]
 
-private def relax_sssp_edge :: own i32 -> own i32 -> own (Vec<i32> * Vec<Maybe<i32>> * PriorityQueue<i32, i32>) -> ref Edge -> (Vec<i32> * Vec<Maybe<i32>> * PriorityQueue<i32, i32>) = \u d st edge ->
-    let (da, pa, q) = st
+private def relax_sssp_edge :: own i64 -> own i32 -> own i32 -> own (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32>) -> ref Edge -> (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32>) = \ep_shift u d st edge ->
+    let (dist, prev, q) = st
     let to_i = edge.dst as i64
+    let cur = unpack_dist ep_shift dist[to_i]
     let nd = d + edge.weight
-    if nd < da[to_i] then
+    if nd < cur then
         (
-            Vec.set to_i nd da,
-            Vec.set to_i (Maybe.Some u) pa,
+            Vec.set to_i (pack_dist ep_shift nd) dist,
+            Vec.set to_i u prev,
             PriorityQueue.push edge.dst nd q
         )
-    else (da, pa, q)
+    else (dist, prev, q)
 
-private def rec sssp_loop :: ref Graph -> own Vec<i32> -> own Vec<Maybe<i32>> -> own PriorityQueue<i32, i32> -> own i64 -> (Vec<i32> * Vec<Maybe<i32>> * i64) = \g dist prev pq visited ->
+private def rec sssp_loop :: ref Graph -> own i64 -> own Vec<i64> -> own Vec<i32> -> own PriorityQueue<i32, i32> -> own i64 -> (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32> * i64) = \g ep_shift dist prev pq visited ->
     match PriorityQueue.pop pq with
-    | (_, Maybe.None) -> (dist, prev, visited)
+    | (pq0, Maybe.None) -> (dist, prev, pq0, visited)
     | (pq1, Maybe.Some (u, d)) ->
         let ui = u as i64
-        if d > dist[ui] then sssp_loop g dist prev pq1 visited
+        if d > unpack_dist ep_shift dist[ui] then sssp_loop g ep_shift dist prev pq1 visited
         else
             let beg = g.fwd_head[ui] as i64
             let fin = g.fwd_head[ui + 1] as i64
             let (dist2, prev2, pq2) =
                 ref g.fwd_edges[beg ..< fin]
-                |> Array.foldr (relax_sssp_edge u d) (dist, prev, pq1)
-            sssp_loop g dist2 prev2 pq2 (visited + 1)
+                |> Array.foldr (relax_sssp_edge ep_shift u d) (dist, prev, pq1)
+            sssp_loop g ep_shift dist2 prev2 pq2 (visited + 1)
 
-private def run_sssp_indices :: ref Graph -> own i32 -> own i32 -> (Maybe<Route> * i64) = \g s t ->
-    let v_cnt = g.num_nodes
-    let init_dist = Vec.of_array (Array.create v_cnt DIST_INF) |> Vec.set (s as i64) 0
-    let init_prev: Vec<Maybe<i32>> = Vec.of_array (Array.create v_cnt Maybe.None)
-    let init_pq = PriorityQueue.with_cap (Int.max 64 (g.num_edges + 16)) |> PriorityQueue.push s 0
-    let (final_dist, final_prev, visited) = sssp_loop g init_dist init_prev init_pq 0
-    let ans = final_dist[t as i64]
+private def run_sssp_indices_with :: ref Graph -> own i32 -> own i32 -> own SearchScratch -> (Maybe<Route> * i64 * SearchScratch) = \g s t sc0 ->
+    let sc = next_epoch sc0
+    let ep_shift = sc.epoch <<< 32
+    let si = s as i64
+    let dist0 = Vec.set si (pack_dist ep_shift 0) sc.dist_f
+    let prev0 = Vec.set si (- 1) sc.prev_f
+    let pq0 = sc.pq_f |> PriorityQueue.clear |> PriorityQueue.push s 0
+    let (dist1, prev1, pq1, visited) = sssp_loop g ep_shift dist0 prev0 pq0 0
+    let ti = t as i64
+    let td = unpack_dist ep_shift dist1[ti]
     let route =
-        if ans < DIST_INF then
-            Maybe.Some (Route { dist: ans, nodes: trace_backward (ref g.idx2id) (Vec.as_slice (ref final_prev)) s t })
+        if td < DIST_INF then
+            Maybe.Some (Route { dist: td, nodes: trace_backward (ref g.idx2id) (Vec.as_slice (ref prev1)) s t })
         else Maybe.None
-    (route, visited)
+    (route, visited, { sc with dist_f = dist1; prev_f = prev1; pq_f = pq1 })
+
+def sssp_with :: ref Graph -> own i32 -> own i32 -> own SearchScratch -> (Maybe<Route> * i64 * SearchScratch) = \g src_id dst_id sc ->
+    match (find_node g src_id, find_node g dst_id) with
+    | (Maybe.Some s, Maybe.Some t) -> run_sssp_indices_with g s t sc
+    | _ -> (Maybe.None, 0, sc)
 
 def query_sssp :: ref Graph -> own i32 -> own i32 -> (Maybe<Route> * i64) = \g src_id dst_id ->
-    match (find_node g src_id, find_node g dst_id) with
-    | (Maybe.Some s, Maybe.Some t) -> run_sssp_indices g s t
-    | _ -> (Maybe.None, 0)
+    let (route, visited, _sc) = sssp_with g src_id dst_id (make_scratch g)
+    (route, visited)
 
-def run_sssp_batch :: ref Graph -> (i64 * i32u * i64) = \g ->
+def run_sssp_batch_with :: ref Graph -> own SearchScratch -> (i64 * i32u * i64 * SearchScratch) = \g sc0 ->
     let v_cnt = g.num_nodes
-    if v_cnt == 0 then (0, 0x811c9dc5u, 0)
+    if v_cnt == 0 then (0, 0x811c9dc5u, 0, sc0)
     else
         let step_q = \acc q ->
-            let (total_vis, h, route_acc) = acc
+            let (total_vis, h, route_acc, sc) = acc
             let s = ((q * 997 + 17) % v_cnt) as i32
             let t = ((q * 2027 + 521) % v_cnt) as i32
-            let (route, vis) = run_sssp_indices g s t
+            let (route, vis, sc1) = run_sssp_indices_with g s t sc
             let h1 = fnv1a h (vis as i32u)
             match route with
-            | Maybe.Some r -> (total_vis + vis, fnv1a h1 (r.dist as i32u), route_acc + r.nodes.length)
-            | Maybe.None -> (total_vis + vis, fnv1a h1 0xffffffffu, route_acc)
-        Iter.range 0 SSSP_QUERIES |> Iter.fold step_q (0, 0x811c9dc5u, 0)
+            | Maybe.Some r -> (total_vis + vis, fnv1a h1 (r.dist as i32u), route_acc + r.nodes.length, sc1)
+            | Maybe.None -> (total_vis + vis, fnv1a h1 0xffffffffu, route_acc, sc1)
+        Iter.range 0 SSSP_QUERIES |> Iter.fold step_q (0, 0x811c9dc5u, 0, sc0)
 
-private pure def visit_dist :: own Visit -> i32 = \match
-    | Unvisited -> DIST_INF
-    | Seen (d, _) -> d
+def run_sssp_batch :: ref Graph -> (i64 * i32u * i64) = \g ->
+    let (vis, h, route_acc, _sc) = run_sssp_batch_with g (make_scratch g)
+    (vis, h, route_acc)
 
-private def drain_stale :: ref Vec<Visit> -> own PriorityQueue<i32, i32> -> (PriorityQueue<i32, i32> * Maybe<i32>) = \seen pq ->
+private def drain_stale :: own i64 -> ref Vec<i64> -> own PriorityQueue<i32, i32> -> (PriorityQueue<i32, i32> * Maybe<i32>) = \ep_shift dist pq ->
     let rec go = \q ->
         match PriorityQueue.peek (ref q) with
         | Maybe.None -> (q, Maybe.None)
         | Maybe.Some (u_ref, d_ref) ->
             let u = deref u_ref
             let d = deref d_ref
-            if d <= visit_dist seen[u as i64] then (q, Maybe.Some d)
+            if d <= unpack_dist ep_shift dist[u as i64] then (q, Maybe.Some d)
             else
                 let (q1, _) = PriorityQueue.pop q
                 go q1
     go pq
 
-private def relax_bidir_edge :: own i32 -> own i32 -> ref Vec<Visit> -> own (Vec<Visit> * PriorityQueue<i32, i32> * i64 * Maybe<i32>) -> ref Edge -> (Vec<Visit> * PriorityQueue<i32, i32> * i64 * Maybe<i32>) = \u d other_seen st edge ->
-    let (seen, q, mu, mt) = st
+private def relax_bidir_edge :: own i64 -> own i32 -> own i32 -> ref Vec<i64> -> own (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32> * i64 * i32) -> ref Edge -> (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32> * i64 * i32) = \ep_shift u d other_dist st edge ->
+    let (dist, prev, q, mu, mt) = st
     let to_i = edge.dst as i64
+    let cur = unpack_dist ep_shift dist[to_i]
     let nd = d + edge.weight
-    if nd < visit_dist seen[to_i] then
-        let seen1 = Vec.set to_i (Seen (nd, Maybe.Some u)) seen
+    if nd < cur then
+        let dist1 = Vec.set to_i (pack_dist ep_shift nd) dist
+        let prev1 = Vec.set to_i u prev
         let q1 = PriorityQueue.push edge.dst nd q
-        match other_seen[to_i] with
-        | Seen (od, _) ->
+        let od = unpack_dist ep_shift other_dist[to_i]
+        if od < DIST_INF then
             let cand = (nd as i64) + (od as i64)
-            if cand < mu then (seen1, q1, cand, Maybe.Some edge.dst)
-            else (seen1, q1, mu, mt)
-        | Unvisited -> (seen1, q1, mu, mt)
-    else (seen, q, mu, mt)
+            if cand < mu then (dist1, prev1, q1, cand, edge.dst)
+            else (dist1, prev1, q1, mu, mt)
+        else (dist1, prev1, q1, mu, mt)
+    else (dist, prev, q, mu, mt)
 
-private def expand_side :: ref [i32] -> ref [Edge] -> ref Vec<Visit> -> own Vec<Visit> -> own PriorityQueue<i32, i32> -> own i64 -> own Maybe<i32> -> (Vec<Visit> * PriorityQueue<i32, i32> * i64 * Maybe<i32>) = \head edges other_seen own_seen pq best_dist meet ->
+private def expand_side :: own i64 -> ref [i32] -> ref [Edge] -> ref Vec<i64> -> own Vec<i64> -> own Vec<i32> -> own PriorityQueue<i32, i32> -> own i64 -> own i32 -> (Vec<i64> * Vec<i32> * PriorityQueue<i32, i32> * i64 * i32) = \ep_shift head edges other_dist dist prev pq best_dist meet ->
     match PriorityQueue.pop pq with
-    | (pq1, Maybe.None) -> (own_seen, pq1, best_dist, meet)
+    | (pq1, Maybe.None) -> (dist, prev, pq1, best_dist, meet)
     | (pq1, Maybe.Some (u, d)) ->
         let ui = u as i64
         let beg = head[ui] as i64
         let fin = head[ui + 1] as i64
         ref edges[beg ..< fin]
-        |> Array.foldr (relax_bidir_edge u d other_seen) (own_seen, pq1, best_dist, meet)
+        |> Array.foldr (relax_bidir_edge ep_shift u d other_dist) (dist, prev, pq1, best_dist, meet)
 
-private def stitch_bidir_route :: ref [i32] -> ref Vec<Visit> -> ref Vec<Visit> -> own i32 -> [i32] = \ids seen_f seen_b meet ->
+private def stitch_bidir_route :: ref [i32] -> ref Vec<i32> -> ref Vec<i32> -> own i32 -> [i32] = \ids prev_f prev_b meet ->
     let rec walk_back = \cur acc ->
         let acc1 = List.cons ids[cur as i64] acc
-        match seen_f[cur as i64] with
-        | Seen (_, Maybe.Some p) -> walk_back p acc1
-        | _ -> acc1
+        let p = prev_f[cur as i64]
+        if p >= 0 then walk_back p acc1
+        else acc1
     let rec walk_fwd = \cur acc ->
-        match seen_b[cur as i64] with
-        | Seen (_, Maybe.Some nxt) -> walk_fwd nxt (List.cons ids[nxt as i64] acc)
-        | _ -> List.rev acc
+        let nxt = prev_b[cur as i64]
+        if nxt >= 0 then walk_fwd nxt (List.cons ids[nxt as i64] acc)
+        else List.rev acc
     let left = walk_back meet [||]
     let right = walk_fwd meet [||]
     let full = List.append (ref left) (ref right)
     List.to_array (ref full)
 
-private def rec bidir_step :: ref Graph -> own BidirState -> BidirState = \g st ->
-    let (pq_f1, top_f_opt) = drain_stale (ref st.seen_f) st.pq_f
-    let (pq_b1, top_b_opt) = drain_stale (ref st.seen_b) st.pq_b
+private def rec bidir_step :: ref Graph -> own i64 -> own SearchScratch -> own i64 -> own i32 -> (SearchScratch * i64 * i32) = \g ep_shift sc best_dist meet ->
+    let (pq_f1, top_f_opt) = drain_stale ep_shift (ref sc.dist_f) sc.pq_f
+    let (pq_b1, top_b_opt) = drain_stale ep_shift (ref sc.dist_b) sc.pq_b
     match (top_f_opt, top_b_opt) with
-    | (Maybe.Some tf, Maybe.Some tb) when (tf as i64) + (tb as i64) < st.best_dist ->
+    | (Maybe.Some tf, Maybe.Some tb) when (tf as i64) + (tb as i64) < best_dist ->
         let dir = if tf <= tb then Forward else Backward
         match dir with
         | Forward ->
-            let (sf, qf, mu, mt) = expand_side (ref g.fwd_head) (ref g.fwd_edges) (ref st.seen_b) st.seen_f pq_f1 st.best_dist st.meet
-            bidir_step g ({ st with seen_f = sf; pq_f = qf; pq_b = pq_b1; best_dist = mu; meet = mt })
+            let (df, pf, qf, mu, mt) = expand_side ep_shift (ref g.fwd_head) (ref g.fwd_edges) (ref sc.dist_b) sc.dist_f sc.prev_f pq_f1 best_dist meet
+            bidir_step g ep_shift ({ sc with dist_f = df; prev_f = pf; pq_f = qf; pq_b = pq_b1 }) mu mt
         | Backward ->
-            let (sb, qb, mu, mt) = expand_side (ref g.rev_head) (ref g.rev_edges) (ref st.seen_f) st.seen_b pq_b1 st.best_dist st.meet
-            bidir_step g ({ st with seen_b = sb; pq_f = pq_f1; pq_b = qb; best_dist = mu; meet = mt })
-    | _ -> { st with pq_f = pq_f1; pq_b = pq_b1 }
+            let (db, pb, qb, mu, mt) = expand_side ep_shift (ref g.rev_head) (ref g.rev_edges) (ref sc.dist_f) sc.dist_b sc.prev_b pq_b1 best_dist meet
+            bidir_step g ep_shift ({ sc with dist_b = db; prev_b = pb; pq_f = pq_f1; pq_b = qb }) mu mt
+    | _ -> ({ sc with pq_f = pq_f1; pq_b = pq_b1 }, best_dist, meet)
 
-private def run_bidir_indices :: ref Graph -> own i32 -> own i32 -> Maybe<Route> = \g s t ->
-    if s == t then Maybe.Some (Route { dist: 0, nodes: [g.idx2id[s as i64]] })
+private def run_bidir_indices_with :: ref Graph -> own i32 -> own i32 -> own SearchScratch -> (Maybe<Route> * SearchScratch) = \g s t sc0 ->
+    if s == t then (Maybe.Some (Route { dist: 0, nodes: [g.idx2id[s as i64]] }), sc0)
     else
-        let v_cnt = g.num_nodes
-        let init = BidirState {
-            seen_f: Vec.of_array (Array.create v_cnt Unvisited) |> Vec.set (s as i64) (Seen (0, Maybe.None)),
-            seen_b: Vec.of_array (Array.create v_cnt Unvisited) |> Vec.set (t as i64) (Seen (0, Maybe.None)),
-            pq_f: PriorityQueue.with_cap 256 |> PriorityQueue.push s 0,
-            pq_b: PriorityQueue.with_cap 256 |> PriorityQueue.push t 0,
-            best_dist: DIST_INF as i64,
-            meet: Maybe.None
+        let sc = next_epoch sc0
+        let ep_shift = sc.epoch <<< 32
+        let si = s as i64
+        let ti = t as i64
+        let sc1 = {
+            sc with
+            dist_f = Vec.set si (pack_dist ep_shift 0) sc.dist_f;
+            prev_f = Vec.set si (- 1) sc.prev_f;
+            dist_b = Vec.set ti (pack_dist ep_shift 0) sc.dist_b;
+            prev_b = Vec.set ti (- 1) sc.prev_b;
+            pq_f = sc.pq_f |> PriorityQueue.clear |> PriorityQueue.push s 0;
+            pq_b = sc.pq_b |> PriorityQueue.clear |> PriorityQueue.push t 0
         }
-        let done = bidir_step g init
-        match done.meet with
-        | Maybe.Some m ->
-            let nodes = stitch_bidir_route (ref g.idx2id) (ref done.seen_f) (ref done.seen_b) m
-            Maybe.Some (Route { dist: done.best_dist as i32, nodes })
-        | Maybe.None -> Maybe.None
+        let (sc2, best_dist, meet) = bidir_step g ep_shift sc1 (DIST_INF as i64) (- 1)
+        let route =
+            if meet >= 0 then
+                let nodes = stitch_bidir_route (ref g.idx2id) (ref sc2.prev_f) (ref sc2.prev_b) meet
+                Maybe.Some (Route { dist: best_dist as i32, nodes })
+            else Maybe.None
+        (route, sc2)
+
+def bidir_with :: ref Graph -> own i32 -> own i32 -> own SearchScratch -> (Maybe<Route> * SearchScratch) = \g src_id dst_id sc ->
+    match (find_node g src_id, find_node g dst_id) with
+    | (Maybe.Some s, Maybe.Some t) -> run_bidir_indices_with g s t sc
+    | _ -> (Maybe.None, sc)
 
 def query_bidir :: ref Graph -> own i32 -> own i32 -> Maybe<Route> = \g src_id dst_id ->
-    match (find_node g src_id, find_node g dst_id) with
-    | (Maybe.Some s, Maybe.Some t) -> run_bidir_indices g s t
-    | _ -> Maybe.None
+    let (route, _sc) = bidir_with g src_id dst_id (make_scratch g)
+    route
 
-def run_bidir_batch :: ref Graph -> (i64 * i32u * i64) = \g ->
+def run_bidir_batch_with :: ref Graph -> own SearchScratch -> (i64 * i32u * i64 * SearchScratch) = \g sc0 ->
     let v_cnt = g.num_nodes
-    if v_cnt == 0 then (0, 0x811c9dc5u, 0)
+    if v_cnt == 0 then (0, 0x811c9dc5u, 0, sc0)
     else
         let step_q = \acc q ->
-            let (reach, h, route_acc) = acc
+            let (reach, h, route_acc, sc) = acc
             let s = ((q * 613 + 7) % v_cnt) as i32
             let t = ((q * 1493 + 311) % v_cnt) as i32
-            match run_bidir_indices g s t with
-            | Maybe.Some r -> (reach + 1, fnv1a h (r.dist as i32u), route_acc + r.nodes.length)
-            | Maybe.None -> (reach, fnv1a h 0xffffffffu, route_acc)
-        Iter.range 0 BIDIR_QUERIES |> Iter.fold step_q (0, 0x811c9dc5u, 0)
+            let (route, sc1) = run_bidir_indices_with g s t sc
+            match route with
+            | Maybe.Some r -> (reach + 1, fnv1a h (r.dist as i32u), route_acc + r.nodes.length, sc1)
+            | Maybe.None -> (reach, fnv1a h 0xffffffffu, route_acc, sc1)
+        Iter.range 0 BIDIR_QUERIES |> Iter.fold step_q (0, 0x811c9dc5u, 0, sc0)
+
+def run_bidir_batch :: ref Graph -> (i64 * i32u * i64) = \g ->
+    let (reach, h, route_acc, _sc) = run_bidir_batch_with g (make_scratch g)
+    (reach, h, route_acc)

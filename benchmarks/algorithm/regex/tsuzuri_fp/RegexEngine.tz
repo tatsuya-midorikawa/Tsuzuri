@@ -212,7 +212,9 @@ record DfaCache {
     fwd: LazyDfaSlot,
     rev: LazyDfaSlot,
     visited: Vec<i32u>,
-    visit_gen: i32u
+    visit_gen: i32u,
+    work_slots: Vec<i64>,
+    out_slots: Vec<i64>
 }
 
 // ---- Pure Functional Recursive-Descent Parser ----
@@ -996,18 +998,20 @@ private def make_lazy_dfa :: unit -> LazyDfa = \() ->
 
 def make_cache :: ref CompiledRegex -> DfaCache = \re ->
     let max_nfa = re.vm_insts.length + re.fwd_insts.length + re.rev_insts.length + 16
+    let nslots = Int.max 2 (re.num_groups * 2)
     DfaCache {
         fwd: Unseeded,
         rev: Unseeded,
         visited: Vec.of_array (Array.zero_create max_nfa),
-        visit_gen: 1u
+        visit_gen: 1u,
+        work_slots: Vec.of_array (Array.create nslots (- 1)),
+        out_slots: Vec.of_array (Array.create nslots (- 1))
     }
 
 private def bump_gen :: own DfaCache -> (i32u * DfaCache) = \sc ->
     let next_gen = Int.wrapping_add sc.visit_gen 1u
     if next_gen == 0u then
-        let n = Vec.len (ref sc.visited)
-        (1u, { sc with visited = Vec.of_array (Array.zero_create n); visit_gen = 1u })
+        (1u, { sc with visited = Vec.fill 0u sc.visited; visit_gen = 1u })
     else (next_gen, { sc with visit_gen = next_gen })
 
 private def rec vec_push_slice :: ref [i32] -> own i64 -> own Vec<i32> -> Vec<i32> = \src i dst ->
@@ -1122,7 +1126,7 @@ private def dfa_compile_step_on :: ref CompiledRegex -> ref [NfaOp] -> own i64 -
 private def dfa_compile_fwd :: ref CompiledRegex -> own i64 -> own ubyte -> own LazyDfa -> own Vec<i32u> -> own i32u -> (DfaTarget * LazyDfa * Vec<i32u> * i32u) = \re sid byte_val fwd visited visit_gen ->
     let next_gen = Int.wrapping_add visit_gen 1u
     let (gen, vis0) =
-        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        if next_gen == 0u then (1u, Vec.fill 0u visited)
         else (next_gen, visited)
     let (target, fwd1, vis1) = dfa_compile_step_on re (ref re.fwd_insts) re.fwd_start sid byte_val true fwd vis0 gen
     (target, fwd1, vis1, gen)
@@ -1130,17 +1134,31 @@ private def dfa_compile_fwd :: ref CompiledRegex -> own i64 -> own ubyte -> own 
 private def dfa_compile_rev :: ref CompiledRegex -> own i64 -> own ubyte -> own LazyDfa -> own Vec<i32u> -> own i32u -> (DfaTarget * LazyDfa * Vec<i32u> * i32u) = \re sid byte_val rev visited visit_gen ->
     let next_gen = Int.wrapping_add visit_gen 1u
     let (gen, vis0) =
-        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        if next_gen == 0u then (1u, Vec.fill 0u visited)
         else (next_gen, visited)
     let (target, rev1, vis1) = dfa_compile_step_on re (ref re.rev_insts) re.rev_start sid byte_val false rev vis0 gen
     (target, rev1, vis1, gen)
 
-private def seed_fwd_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re visited visit_gen ->
+private def reset_lazy_dfa :: own LazyDfa -> LazyDfa = \d ->
+    let used = if d.state_count > 0 then d.state_count * 256 else 256
+    {
+        d with
+        nfa_pool = Vec.clear d.nfa_pool;
+        state_count = 0;
+        trans = fill_uncompiled 0 used d.trans
+    }
+
+private def reset_slot :: own LazyDfaSlot -> LazyDfaSlot = \match
+    | Unseeded -> Unseeded
+    | Seeded d ->
+        if d.state_count == 0 then Seeded d
+        else Seeded (reset_lazy_dfa d)
+
+private def seed_fwd_dfa :: ref CompiledRegex -> own LazyDfa -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re d0 visited visit_gen ->
     let next_gen = Int.wrapping_add visit_gen 1u
     let (gen1, vis0) =
-        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        if next_gen == 0u then (1u, Vec.fill 0u visited)
         else (next_gen, visited)
-    let d0 = make_lazy_dfa ()
     let (vis1, out1, _) = dfa_eps_closure (ref re.fwd_insts) re.fwd_start gen1 true vis0 (Vec.with_cap 64)
     let list1 = Vec.to_array out1
     let first_m =
@@ -1167,12 +1185,11 @@ private def seed_fwd_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (L
     }
     (fwd1, vis1, gen1)
 
-private def seed_rev_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re visited visit_gen ->
+private def seed_rev_dfa :: ref CompiledRegex -> own LazyDfa -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re d0 visited visit_gen ->
     let next_gen = Int.wrapping_add visit_gen 1u
     let (gen2, vis0) =
-        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        if next_gen == 0u then (1u, Vec.fill 0u visited)
         else (next_gen, visited)
-    let d0 = make_lazy_dfa ()
     let (vis2, out2, _) = dfa_eps_closure (ref re.rev_insts) re.rev_start gen2 false vis0 (Vec.with_cap 64)
     let list2 = Vec.to_array out2
     let (rvec, rhas_m) =
@@ -1194,20 +1211,28 @@ private def seed_rev_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (L
     }
     (rev1, vis2, gen2)
 
-private def take_seeded_fwd :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfaSlot * Vec<i32u> * i32u) = \re sc ->
+private def take_seeded_fwd :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfaSlot * Vec<i32u> * i32u * Vec<i64> * Vec<i64>) = \re sc ->
     match sc.fwd with
-    | Seeded d -> (d, sc.rev, sc.visited, sc.visit_gen)
+    | Seeded d ->
+        if d.state_count > 0 then (d, sc.rev, sc.visited, sc.visit_gen, sc.work_slots, sc.out_slots)
+        else
+            let (d1, vis1, gen1) = seed_fwd_dfa re d sc.visited sc.visit_gen
+            (d1, sc.rev, vis1, gen1, sc.work_slots, sc.out_slots)
     | Unseeded ->
-        let (d, vis1, gen1) = seed_fwd_dfa re sc.visited sc.visit_gen
-        (d, sc.rev, vis1, gen1)
+        let (d, vis1, gen1) = seed_fwd_dfa re (make_lazy_dfa ()) sc.visited sc.visit_gen
+        (d, sc.rev, vis1, gen1, sc.work_slots, sc.out_slots)
 
-private def take_seeded_both :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfa * Vec<i32u> * i32u) = \re sc ->
-    let (fwd, rev_slot, vis1, gen1) = take_seeded_fwd re sc
+private def take_seeded_both :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfa * Vec<i32u> * i32u * Vec<i64> * Vec<i64>) = \re sc ->
+    let (fwd, rev_slot, vis1, gen1, work_s, out_s) = take_seeded_fwd re sc
     match rev_slot with
-    | Seeded r -> (fwd, r, vis1, gen1)
+    | Seeded r ->
+        if r.state_count > 0 then (fwd, r, vis1, gen1, work_s, out_s)
+        else
+            let (r1, vis2, gen2) = seed_rev_dfa re r vis1 gen1
+            (fwd, r1, vis2, gen2, work_s, out_s)
     | Unseeded ->
-        let (r, vis2, gen2) = seed_rev_dfa re vis1 gen1
-        (fwd, r, vis2, gen2)
+        let (r, vis2, gen2) = seed_rev_dfa re (make_lazy_dfa ()) vis1 gen1
+        (fwd, r, vis2, gen2, work_s, out_s)
 
 // ---- Assertions, Thompson PikeVM, and OnePass Execution ----
 
@@ -1308,24 +1333,24 @@ private def rec apply_saves :: own i32u -> own i64 -> own Vec<i64> -> Vec<i64> =
         let s = ((packed & 0xff) - 1) as i64
         apply_saves (packed >>> 8) pos (Vec.set s pos slots)
 
-private def onepass_exec_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \re text start_pos limit_end ->
+private def onepass_exec_anchored_into :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own Vec<i64> -> own Vec<i64> -> (bool * Vec<i64> * Vec<i64>) = \re text start_pos limit_end work_in out_in ->
     let op = ref re.onepass
-    let nslots = re.num_groups * 2
-    let work0 = Vec.of_array (Array.create nslots (- 1)) |> Vec.set 0 start_pos
-    let rec go = \pos sid work best ->
-        let (next_best, wins) =
+    let work0 = Vec.fill (- 1) work_in |> Vec.set 0 start_pos
+    let out0 = Vec.fill (- 1) out_in
+    let rec go = \pos sid work out matched ->
+        let (out1, matched1, wins) =
             if op.has_match[sid] then
-                let snap = Vec.of_array (Array.copy (Vec.as_slice (ref work))) |> apply_saves op.match_saves[sid] pos |> Vec.to_array
-                (Maybe.Some snap, op.match_wins[sid])
-            else (best, false)
-        if wins || pos >= limit_end then next_best
+                let copied = Vec.clear out |> Vec.add_range (Vec.as_slice (ref work)) |> apply_saves op.match_saves[sid] pos
+                (copied, true, op.match_wins[sid])
+            else (out, matched, false)
+        if wins || pos >= limit_end then (matched1, work, out1)
         else
             match op.table[(sid <<< 8) | (text[pos] as i64)] with
-            | OpDead -> next_best
+            | OpDead -> (matched1, work, out1)
             | OpStep (next_sid, saves) ->
                 let work1 = if saves != 0 then apply_saves saves pos work else work
-                go (pos + 1) next_sid work1 next_best
-    go start_pos 0 work0 Maybe.None
+                go (pos + 1) next_sid work1 out1 matched1
+    go start_pos 0 work0 out0 false
 
 // ---- SIMD Teddy Multi-Literal & Word-Boundary Prefilters ----
 
@@ -1472,16 +1497,16 @@ private def dfa_find_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> 
     let len = text.length
     if start_pos < 0 || start_pos > len then (Maybe.None, sc)
     else
-        let (fwd, rev_slot, vis, gen) = take_seeded_fwd re sc
+        let (fwd, rev_slot, vis, gen, work_s, out_s) = take_seeded_fwd re sc
         if fwd.first_match[2] then
-            (Maybe.Some start_pos, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen })
+            (Maybe.Some start_pos, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen, work_slots: work_s, out_slots: out_s })
         else
             let init_end = if fwd.is_match[2] then Maybe.Some start_pos else Maybe.None
             if fwd.nfa_len[2] == 0 then
-                (init_end, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen })
+                (init_end, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen, work_slots: work_s, out_slots: out_s })
             else
                 let (end_opt, ovf, fwd1, vis1, gen1) = dfa_anchored_loop re text start_pos start_pos (2 <<< 8) init_end fwd vis gen
-                let sc1 = DfaCache { fwd: Seeded fwd1, rev: rev_slot, visited: vis1, visit_gen: gen1 }
+                let sc1 = DfaCache { fwd: Seeded fwd1, rev: rev_slot, visited: vis1, visit_gen: gen1, work_slots: work_s, out_slots: out_s }
                 if ovf then
                     let (fb, sc2) = pikevm_span_fallback re text start_pos len true sc1
                     match fb with
@@ -1562,26 +1587,26 @@ private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own Df
     let len = text.length
     if start_pos < 0 || start_pos > len then (Maybe.None, sc)
     else
-        let (fwd, rev, vis, gen) = take_seeded_both re sc
+        let (fwd, rev, vis, gen, work_s, out_s) = take_seeded_both re sc
         if fwd.first_match[1] then
-            (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd, rev: Seeded rev, visited: vis, visit_gen: gen })
+            (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd, rev: Seeded rev, visited: vis, visit_gen: gen, work_slots: work_s, out_slots: out_s })
         else
             let init_end = if fwd.is_match[1] then Maybe.Some start_pos else Maybe.None
             let (end_opt, overflowed, fwd1, vis1, gen1) = dfa_fwd_loop re text start_pos (1 <<< 8) init_end fwd vis gen
             if overflowed then
-                let sc1 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 }
+                let sc1 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1, work_slots: work_s, out_slots: out_s }
                 pikevm_span_fallback re text start_pos len false sc1
             else
                 match end_opt with
                 | Maybe.None ->
-                    (Maybe.None, DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 })
+                    (Maybe.None, DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1, work_slots: work_s, out_slots: out_s })
                 | Maybe.Some last_end ->
                     if last_end == start_pos then
-                        (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 })
+                        (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1, work_slots: work_s, out_slots: out_s })
                     else
                         let init_start = if rev.is_match[1] then last_end else start_pos
                         let (res_opt, r_ovf, rev1, vis2, gen2) = dfa_rev_loop re text start_pos last_end last_end (1 <<< 8) init_start rev vis1 gen1
-                        let sc2 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev1, visited: vis2, visit_gen: gen2 }
+                        let sc2 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev1, visited: vis2, visit_gen: gen2, work_slots: work_s, out_slots: out_s }
                         if r_ovf then pikevm_span_fallback re text start_pos last_end false sc2
                         else (res_opt, sc2)
 
@@ -1652,69 +1677,88 @@ def find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (M
             elif !re.has_assertions then dfa_find_at re text start_pos sc
             else pikevm_span_fallback re text start_pos len false sc
 
-def captures_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text start_pos sc ->
+private def onepass_exec_anchored_cache :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own DfaCache -> (bool * DfaCache) = \re text start_pos limit_end sc ->
+    let (ok, work1, out1) = onepass_exec_anchored_into re text start_pos limit_end sc.work_slots sc.out_slots
+    (ok, { sc with work_slots = work1; out_slots = out1 })
+
+private def store_slots :: own Maybe<[i64]> -> own DfaCache -> (bool * DfaCache) = \res sc ->
+    match res with
+    | Maybe.None -> (false, sc)
+    | Maybe.Some sl ->
+        let out1 = Vec.clear sc.out_slots |> Vec.add_range (ref sl)
+        (true, { sc with out_slots = out1 })
+
+private def captures_at_into :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (bool * DfaCache) = \re text start_pos sc ->
     let len = text.length
     match ref re.prefilter with
     | FixedInner (lit, k) ->
         let m = lit.length
         let rec go = \search_from cur_sc ->
-            if search_from + m > len then (Maybe.None, cur_sc)
+            if search_from + m > len then (false, cur_sc)
             else
                 match Bytes.find_sub (ref lit) (ref text[search_from ..< len]) with
-                | Maybe.None -> (Maybe.None, cur_sc)
+                | Maybe.None -> (false, cur_sc)
                 | Maybe.Some rel ->
                     let hit = search_from + rel
                     let cand = hit - k
                     if re.onepass.ok then
-                        match onepass_exec_anchored re text cand len with
-                        | Maybe.Some sl -> (Maybe.Some sl, cur_sc)
-                        | Maybe.None -> go (hit + 1) cur_sc
+                        let (ok, sc1) = onepass_exec_anchored_cache re text cand len cur_sc
+                        if ok then (true, sc1) else go (hit + 1) sc1
                     elif !re.has_assertions then
                         let (end_opt, sc1) = dfa_find_anchored re text cand cur_sc
                         match end_opt with
-                        | Maybe.Some e -> pikevm_exec re text cand e true sc1
+                        | Maybe.Some e ->
+                            let (res, sc2) = pikevm_exec re text cand e true sc1
+                            store_slots res sc2
                         | Maybe.None -> go (hit + 1) sc1
                     else
                         let (res, sc1) = pikevm_exec re text cand len true cur_sc
                         match res with
-                        | Maybe.Some sl -> (Maybe.Some sl, sc1)
+                        | Maybe.Some sl -> store_slots (Maybe.Some sl) sc1
                         | Maybe.None -> go (hit + 1) sc1
         go (start_pos + k) sc
     | _ ->
         let (span_opt, sc1) = find_at re text start_pos sc
         match span_opt with
-        | Maybe.None -> (Maybe.None, sc1)
+        | Maybe.None -> (false, sc1)
         | Maybe.Some (s, e) ->
-            if re.onepass.ok then (onepass_exec_anchored re text s e, sc1)
-            else pikevm_exec re text s e true sc1
+            if re.onepass.ok then onepass_exec_anchored_cache re text s e sc1
+            else
+                let (res, sc2) = pikevm_exec re text s e true sc1
+                store_slots res sc2
+
+def captures_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text start_pos sc ->
+    let (ok, sc1) = captures_at_into re text start_pos sc
+    if ok then (Maybe.Some (Array.copy (Vec.as_slice (ref sc1.out_slots))), sc1)
+    else (Maybe.None, sc1)
 
 private pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h v ->
     Int.wrapping_mul (h ^ v) 16777619u
 
-def scan_stats :: ref CompiledRegex -> ref [ubyte] -> own bool -> (i64 * i32u) = \re text with_captures ->
+def scan_stats_with :: ref CompiledRegex -> ref [ubyte] -> own bool -> own DfaCache -> (i64 * i32u * DfaCache) = \re text with_captures sc0 ->
     let len = text.length
-    let init_cache = make_cache re
+    let sc_init = { sc0 with fwd = reset_slot sc0.fwd; rev = reset_slot sc0.rev }
     if !with_captures then
         let rec loop = \pos count h sc ->
-            if pos > len then (count, h)
+            if pos > len then (count, h, sc)
             else
                 let (hit_opt, sc1) = find_at re text pos sc
                 match hit_opt with
-                | Maybe.None -> (count, h)
+                | Maybe.None -> (count, h, sc1)
                 | Maybe.Some (s, e) ->
                     let h2 = fnv1a_step (fnv1a_step h (s as i32u)) (e as i32u)
                     let next_pos = if e > s then e else s + 1
                     loop next_pos (count + 1) h2 sc1
-        loop 0 0 2166136261u init_cache
+        loop 0 0 2166136261u sc_init
     else
         let ng = re.num_groups
         let rec loop_cap = \pos count h sc ->
-            if pos > len then (count, h)
+            if pos > len then (count, h, sc)
             else
-                let (cap_opt, sc1) = captures_at re text pos sc
-                match cap_opt with
-                | Maybe.None -> (count, h)
-                | Maybe.Some slots ->
+                let (matched, sc1) = captures_at_into re text pos sc
+                if !matched then (count, h, sc1)
+                else
+                    let slots = Vec.as_slice (ref sc1.out_slots)
                     let h2 =
                         Iter.range 0 ng
                         |> Iter.fold (\acc g ->
@@ -1727,4 +1771,8 @@ def scan_stats :: ref CompiledRegex -> ref [ubyte] -> own bool -> (i64 * i32u) =
                     let e = slots[1]
                     let next_pos = if e > s then e else s + 1
                     loop_cap next_pos (count + 1) h2 sc1
-        loop_cap 0 0 2166136261u init_cache
+        loop_cap 0 0 2166136261u sc_init
+
+def scan_stats :: ref CompiledRegex -> ref [ubyte] -> own bool -> (i64 * i32u) = \re text with_captures ->
+    let (count, h, _sc) = scan_stats_with re text with_captures (make_cache re)
+    (count, h)

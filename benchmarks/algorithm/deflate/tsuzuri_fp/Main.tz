@@ -51,6 +51,24 @@ private def rec time_samples_loop :: own i64 -> own i64 -> ref 'ctx -> own (ref 
 private def time_samples :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> IO<('a * [f64] * i64)> = \warmups samples ctx action ->
     time_samples_loop (0 - warmups) samples ctx action (Vec.with_cap samples) 0
 
+private def rec time_samples_state_loop :: own i64 -> own i64 -> ref 'ctx -> own 'st -> own (ref 'ctx -> 'st -> ('a * i64 * 'st)) -> own Vec<f64> -> own i64 -> IO<('a * 'st * [f64] * i64)> = \i samples ctx state action times sink ->
+    IO {
+        let! t0 = now_ns ()
+        let (res, tag, next_state) = action ctx state
+        let! t1 = now_ns ()
+        let next_sink = sink ^ tag
+        let next_times =
+            if i >= 0 then Vec.push_owned (((t1 - t0) as f64) / 1000000.0) times
+            else times
+        if i + 1 < samples then
+            return! time_samples_state_loop (i + 1) samples ctx next_state action next_times next_sink
+        else
+            return (res, next_state, Vec.to_array next_times, next_sink)
+    }
+
+private def time_samples_state :: own i64 -> own i64 -> ref 'ctx -> own 'st -> own (ref 'ctx -> 'st -> ('a * i64 * 'st)) -> IO<('a * 'st * [f64] * i64)> = \warmups samples ctx state action ->
+    time_samples_state_loop (0 - warmups) samples ctx state action (Vec.with_cap samples) 0
+
 def main :: unit -> i32 = \() ->
     let! args_res = Env.args ()
     match args_res with
@@ -104,8 +122,9 @@ def main :: unit -> i32 = \() ->
                     let samples = parse_int (ref args[4])
                     let raw_len = raw.length
 
-                    let out_fast = Deflate.compress_fast (ref raw)
-                    let out_def = Deflate.compress_default (ref raw)
+                    let sc0 = Deflate.make_scratch ()
+                    let (out_fast, sc1) = Deflate.compress_fast_with (ref raw) sc0
+                    let (out_def, sc2) = Deflate.compress_default_with (ref raw) sc1
                     let ok_fast = match Deflate.decompress (ref out_fast) raw_len with
                         | Result.Ok dec -> dec == raw
                         | Result.Error _ -> false
@@ -117,15 +136,15 @@ def main :: unit -> i32 = \() ->
                         | Result.Error _ -> false
                     if !(ok_fast && ok_def && ok_can) then 1
                     else
-                        let! (fn_len, t_fast, s1) = time_samples warmups samples (ref raw) (\src ->
-                            let out = Deflate.compress_fast src
+                        let! (fn_len, sc3, t_fast, s1) = time_samples_state warmups samples (ref raw) sc2 (\src sc ->
+                            let (out, sc_next) = Deflate.compress_fast_with src sc
                             let n = out.length
-                            (n, (out[n >>> 1] as i64) ^ n))
+                            (n, (out[n >>> 1] as i64) ^ n, sc_next))
 
-                        let! (dn_len, t_def, s2) = time_samples warmups samples (ref raw) (\src ->
-                            let out = Deflate.compress_default src
+                        let! (dn_len, _sc4, t_def, s2) = time_samples_state warmups samples (ref raw) sc3 (\src sc ->
+                            let (out, sc_next) = Deflate.compress_default_with src sc
                             let n = out.length
-                            (n, (out[n >>> 1] as i64) ^ n))
+                            (n, (out[n >>> 1] as i64) ^ n, sc_next))
 
                         let! (dec_ok, t_dec, s3) = time_samples warmups samples (ref can) (\stream ->
                             match Deflate.decompress stream raw_len with

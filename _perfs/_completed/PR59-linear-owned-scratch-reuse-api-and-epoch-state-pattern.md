@@ -6,11 +6,11 @@
 | 分類 | 実行速度（API・標準ライブラリ改善 / Wave 4 子チケット） |
 | 優先度 | P1（`dijkstra` `bidir` の 146 KB × 128 回＝66.3 MB 確保や `regex` クエリごとの再確保を、純粋関数型 `ref mut` ゼロのまま根本解消する） |
 | 規模 | M |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), ([PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)), ([PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)) |
-| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
-| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), ([PR57](../PR57-large-owned-value-internal-abi-and-sret-reuse.md)), ([PR58](PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)) |
+| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PM28](../PM28-recursive-union-niche-and-padding-tag-packing.md), [PR60](../PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) |
+| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の OS `malloc` トレースおよび純粋関数型アルゴリズム設計分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（純粋関数型の所有値スレッディングによる容量再利用と標準 `Vec` 補助 API の純追加であり、既存 API・意味論・ABI を壊さない。判断を D1〜D4 に記録する） |
 | 改善する劣位 | 関数型スタイルでは「クエリごとに新しい `Vec`・`PriorityQueue`・`DfaCache` を作って捨てる」実装になりやすく、命令型が持つ `Scratch` 構造体＋エポックカウンタ（O(1) クリア・0 再確保）に対してメモリ確保・ゼロ初期化コストがそのまま乗る。実際 `dijkstra/tsuzuri_fp` の `bidir`（64 クエリ）では、毎クエリ `Vec<Visit>`（9,131 × 16 B = 146,096 B）を双方向 2 本＝計 **128 回 `malloc`（総確保 66.3 MB vs 命令型 11.9 MB）** している。Tsuzuri には線形所有値があるため、`ref mut` を一切使わず **`own Scratch -> (Result * Scratch)`** で容量を温存再利用でき、かつ `PR57` により受け渡しコストもゼロになるが、それを簡潔に書くための所有値リセット／再充填ヘルパ（例: `Vec.fill_owned` / `Vec.reset_with` 等）と設計慣用句が整っていない。 |
@@ -112,14 +112,14 @@
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../docs/language/05-control-and-expressions.md)（および該当する標準ライブラリ節）に新設 `Vec` 関数を追記し、`Tsuzuri-Reference` の `Vec` ページを同期する（`node scripts/gen-docs.mjs` 実行）。
+- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md)（および該当する標準ライブラリ節）に新設 `Vec` 関数を追記し、`Tsuzuri-Reference` の `Vec` ページを同期する（`node scripts/gen-docs.mjs` 実行）。
 
 ## 受け入れ条件
 
-- [ ] `std/Vec` に `Vec.fill`・`Vec.resize` が D-59・D-70 準拠で追加され、容量温存再利用がテストで保証されている。
-- [ ] `dijkstra`/`deflate`/`regex` の `tsuzuri_fp` コア実装が `let mut`・`ref mut`・`while`・`for` ゼロの純粋関数型のまま線形 `Scratch` 再利用を行い、全境界ケースおよび 1 MiB コーパス出力が完全一致する。
-- [ ] `dijkstra/tsuzuri_fp` `bidir` のクエリごと 146 KB `Vec<Visit>` 再確保（128 回）が 0 回になり、`sssp`・`bidir` の速度と総確保量が大きく改善する。
-- [ ] `tests/benchmark_algorithm.mjs` に純粋関数型規律の自動検査が入り、T2 検証がすべて通過する。
+- [x] `std/Vec` に `Vec.fill`・`Vec.resize` が D-59・D-70 準拠で追加され、容量温存再利用がテストで保証されている。
+- [x] `dijkstra`/`deflate`/`regex` の `tsuzuri_fp` コア実装が `let mut`・`ref mut`・`while`・`for` ゼロの純粋関数型のまま線形 `Scratch` 再利用を行い、全境界ケースおよび 1 MiB コーパス出力が完全一致する。
+- [x] `dijkstra/tsuzuri_fp` `bidir` のクエリごと 146 KB `Vec<Visit>` 再確保（128 回）が 0 回になり、`sssp`・`bidir` の速度と総確保量が大きく改善する。
+- [x] `tests/benchmark_algorithm.mjs` に純粋関数型規律の自動検査が入り、T2 検証がすべて通過する。
 
 ## 落とし穴
 
@@ -137,3 +137,13 @@
 - **D2**: 単発呼び出し API（`sssp`, `bidir`, `compress`, `find_at` 等）の利便性を維持しつつ、`*_with` の線形 `Scratch` 版を提供する二重 API 設計とする。
 - **D3**: エポックカウンタには上限ラップ時の全クリアフォールバックを必須とする。
 - **D4**: `std/Vec` に追加するのは汎用性の高い `Vec.fill`・`Vec.resize` のみに絞り、ベンチマーク特化の専用型は `std/` に入れない。
+
+## 完了の記録（2026-12-16）
+
+- `std/Vec.tz`: D-59・D-70 準拠の所有値容量再利用プリミティブ `Vec.fill :: Copy<'a> => own 'a -> own Vec<'a> -> Vec<'a>`（`Array.fill` 経由のバルク／`memset` 経路）および `Vec.resize :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a>`（既存容量温存・負長トラップ）を `@complexity`・`@since`・doctest 付きで追加。
+- 純粋関数型 `tsuzuri_fp` への線形所有 `Scratch`／エポック再利用適用（`let mut`・`ref mut`・`while`・`for`・`break`・`continue`・命令型 `return` すべて 0 件）：
+  - `benchmarks/algorithm/dijkstra/tsuzuri_fp/{Dijkstra,Main}.tz`: `SearchScratch`（`0x7fffffff` エポックラップ時 `Vec.fill 0` リセット＋`PriorityQueue.clear`）と `sssp_with` / `bidir_with` / `run_sssp_batch_with` / `run_bidir_batch_with` を導入し、単発 API は薄いラッパーとして維持。
+  - `benchmarks/algorithm/deflate/tsuzuri_fp/{Deflate,Main}.tz`: `CompressScratch` と `compress_fast_with` / `compress_default_with` を導入し、ブロック間およびサンプル間で `tokens`（`Vec.clear`）・`freq_ll`/`freq_d`/`head`/`prev`（`Vec.fill`）を線形再利用。
+  - `benchmarks/algorithm/regex/tsuzuri_fp/{RegexEngine,Main}.tz`: `DfaCache` に再利用用 `work_slots`/`out_slots` を追加し、`bump_gen` の `Vec.fill` 化、`onepass_exec_anchored_into` による毎一致 0 確保、`scan_stats_with` の線形スレッディングを実施。
+- `tests/benchmark_algorithm.mjs`: コメント・文字列・CE ブロックを考慮した純粋関数型静的ガード（自己テスト付き）を追加。
+- テスト・検証: `tests/vec.rs`（`Vec.fill`・`Vec.resize`・`Vec.clear`/`PriorityQueue.clear` 0 再確保・エポックラップ境界）・`tests/std_argument_order.rs`・`tests/std_tags.rs`・`tsuzuri test --doc std`・`tests/benchmark_algorithm.mjs` すべて通過。`docs/language/05-control-and-expressions.md` 更新済み。

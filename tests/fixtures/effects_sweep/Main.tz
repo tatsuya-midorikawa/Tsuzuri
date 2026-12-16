@@ -175,7 +175,10 @@ export def pure_values :: i64 -> i64 = \_n ->
     let (m2, _g4) = HashMap.get_or_insert 1 10 (HashMap.empty())
     let (m3, _g5) = HashMap.get_or_insert_with 2 (\() -> 20) m2
     let (_m3b, _g5b, _g5ins) = HashMap.try_insert 3 30 m3
-    let _w4_hm = _g5b + (if _g5ins then 1 else 0)
+    let v_owned = Vec.of_array [1, 2, 3]
+    let v_owned = Vec.fill 4 v_owned
+    let v_owned = Vec.resize 5 9 v_owned
+    let _w4_len = Vec.len (ref v_owned) + _g5b + (if _g5ins then 1 else 0)
     let _m4 = Map.change 1 (\prev -> match prev with | Maybe.Some v -> Maybe.Some (v + 1) | Maybe.None -> Maybe.Some 1) (Map.empty())
     let mut mset: HashSet<i64> = HashSet.empty()
     HashSet.reserve_mut 4 (ref mut mset)

@@ -39,7 +39,7 @@ const PRECODE_ORDER: [ubyte] = [
     11, 4, 12, 3, 13, 2, 14, 1, 15
 ]
 
-private union Token =
+union Token =
     | Lit of ubyte
     | Match of i64 * i64
 
@@ -96,6 +96,23 @@ private record DecodeTable {
     entries: [DecodeEntry],
     primary_bits: i64
 }
+
+record CompressScratch {
+    head: Vec<i16>,
+    prev: Vec<i16u>,
+    tokens: Vec<Token>,
+    freq_ll: Vec<i32u>,
+    freq_d: Vec<i32u>
+}
+
+def make_scratch :: unit -> CompressScratch = \() ->
+    CompressScratch {
+        head: Vec.of_array (Array.create HASH_SIZE (- 1s)),
+        prev: Vec.of_array (Array.create WINDOW_SIZE 0xffffus),
+        tokens: Vec.with_cap BLOCK_SIZE,
+        freq_ll: Vec.of_array (Array.zero_create 288),
+        freq_d: Vec.of_array (Array.zero_create 32)
+    }
 
 private const def rec find_len_slot :: own i64 -> own i64 -> ubyte = \len slot ->
     | len < 3 -> 0
@@ -381,9 +398,8 @@ private def emit_token :: ref HuffCodes -> ref HuffCodes -> own BitWriter -> ref
             ||| (dex <<< n3)
         bw_put packed (n3 + deb) bw
 
-private def emit_block :: ref [ubyte] -> own i64 -> own i64 -> ref [Token] -> own Vec<i32u> -> ref [i32u] -> own bool -> own BitWriter -> BitWriter = \src block_start block_len tokens freq_ll_in freq_d is_final bw ->
-    let freq_ll = Vec.set 256 1 freq_ll_in
-    let ll = build_huffman_codes (Vec.as_slice (ref freq_ll)) 286 15
+private def emit_block :: ref [ubyte] -> own i64 -> own i64 -> ref [Token] -> ref [i32u] -> ref [i32u] -> own bool -> own BitWriter -> BitWriter = \src block_start block_len tokens freq_ll freq_d is_final bw ->
+    let ll = build_huffman_codes freq_ll 286 15
 
     let has_dist =
         Iter.range 0 30
@@ -476,14 +492,18 @@ private pure def resolve_cand :: own i64 -> own i64 -> Maybe<i64> = \pos low ->
     elif cand >= 0x8000 && pos >= 0x8000 then Maybe.Some (cand - 0x8000)
     else Maybe.None
 
-private def rec fast_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> BitWriter = \src pos block_start head tokens freq_ll freq_d bw ->
+private def rec fast_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> (BitWriter * Vec<i16> * Vec<Token> * Vec<i32u> * Vec<i32u>) = \src pos block_start head tokens freq_ll freq_d bw ->
     let src_len = src.length
     if pos >= src_len then
-        emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) true bw
-        |> bw_align
+        let freq_ll_eob = Vec.set 256 1 freq_ll
+        let bw_end =
+            emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) (Vec.as_slice (ref freq_ll_eob)) (Vec.as_slice (ref freq_d)) true bw
+            |> bw_align
+        (bw_end, head, tokens, freq_ll_eob, freq_d)
     elif pos - block_start >= BLOCK_SIZE || Vec.len (ref tokens) >= BLOCK_SIZE then
-        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) false bw
-        fast_loop src pos pos head (Vec.clear tokens) (Vec.of_array (Array.zero_create 288)) (Vec.of_array (Array.zero_create 32)) bw1
+        let freq_ll_eob = Vec.set 256 1 freq_ll
+        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) (Vec.as_slice (ref freq_ll_eob)) (Vec.as_slice (ref freq_d)) false bw
+        fast_loop src pos pos head (Vec.clear tokens) (Vec.fill 0u freq_ll_eob) (Vec.fill 0u freq_d) bw1
     else
         let fast_match =
             if pos <= src_len - 4 then
@@ -522,20 +542,24 @@ private def rec fast_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -
             let freq_ll1 = Vec.set li (freq_ll[li] + 1) freq_ll
             fast_loop src (pos + 1) block_start head_next tokens1 freq_ll1 freq_d bw
 
-def compress_fast :: ref [ubyte] -> [ubyte] = \src ->
+def compress_fast_with :: ref [ubyte] -> own CompressScratch -> ([ubyte] * CompressScratch) = \src sc ->
     let src_len = src.length
     let cap = src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128
     let bw0 = BitWriter { out: Vec.with_cap cap, bitbuf: 0, bitcnt: 0 }
     if src_len == 0 then
         let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
-        Vec.to_array bw1.out
+        (Vec.to_array bw1.out, sc)
     else
-        let init_head = Vec.of_array (Array.create HASH_SIZE (- 1s))
-        let init_toks: Vec<Token> = Vec.with_cap BLOCK_SIZE
-        let init_fll: Vec<i32u> = Vec.of_array (Array.zero_create 288)
-        let init_fd: Vec<i32u> = Vec.of_array (Array.zero_create 32)
-        let bw_final = fast_loop src 0 0 init_head init_toks init_fll init_fd bw0
-        Vec.to_array bw_final.out
+        let init_head = Vec.fill (- 1s) sc.head
+        let init_toks = Vec.clear sc.tokens
+        let init_fll = Vec.fill 0u sc.freq_ll
+        let init_fd = Vec.fill 0u sc.freq_d
+        let (bw_final, head1, toks1, fll1, fd1) = fast_loop src 0 0 init_head init_toks init_fll init_fd bw0
+        (Vec.to_array bw_final.out, { sc with head = head1; tokens = toks1; freq_ll = fll1; freq_d = fd1 })
+
+def compress_fast :: ref [ubyte] -> [ubyte] = \src ->
+    let (out, _sc) = compress_fast_with src (make_scratch ())
+    out
 
 private pure def rec walk_chain :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i32u -> ref [i16u] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i16u -> own i64 -> Maybe<(i64 * i64)> = \src pos limit max_l head4 prev max_chain nice_len step cand best_len best_end best_dist ->
     if step >= max_chain || cand < limit then
@@ -585,14 +609,18 @@ private def rec insert_hash_range :: ref [ubyte] -> own i64 -> own i64 -> own Ve
         insert_hash_range src (p + 1) end_ins head1 prev1
     else insert_hash_range src (p + 1) end_ins head prev
 
-private def rec default_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<i16u> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> BitWriter = \src pos block_start head prev tokens freq_ll freq_d bw ->
+private def rec default_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<i16u> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> (BitWriter * Vec<i16> * Vec<i16u> * Vec<Token> * Vec<i32u> * Vec<i32u>) = \src pos block_start head prev tokens freq_ll freq_d bw ->
     let src_len = src.length
     if pos >= src_len then
-        emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) true bw
-        |> bw_align
+        let freq_ll_eob = Vec.set 256 1 freq_ll
+        let bw_end =
+            emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) (Vec.as_slice (ref freq_ll_eob)) (Vec.as_slice (ref freq_d)) true bw
+            |> bw_align
+        (bw_end, head, prev, tokens, freq_ll_eob, freq_d)
     elif pos - block_start >= BLOCK_SIZE || Vec.len (ref tokens) >= BLOCK_SIZE then
-        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) false bw
-        default_loop src pos pos head prev (Vec.clear tokens) (Vec.of_array (Array.zero_create 288)) (Vec.of_array (Array.zero_create 32)) bw1
+        let freq_ll_eob = Vec.set 256 1 freq_ll
+        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) (Vec.as_slice (ref freq_ll_eob)) (Vec.as_slice (ref freq_d)) false bw
+        default_loop src pos pos head prev (Vec.clear tokens) (Vec.fill 0u freq_ll_eob) (Vec.fill 0u freq_d) bw1
     else
         let (head1, prev1, initial_match) =
             if pos <= src_len - 4 then
@@ -646,21 +674,25 @@ private def rec default_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16
             let fll1 = Vec.set li (freq_ll[li] + 1) freq_ll
             default_loop src (pos + 1) block_start head1 prev1 tok1 fll1 freq_d bw
 
-def compress_default :: ref [ubyte] -> [ubyte] = \src ->
+def compress_default_with :: ref [ubyte] -> own CompressScratch -> ([ubyte] * CompressScratch) = \src sc ->
     let src_len = src.length
     let cap = src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128
     let bw0 = BitWriter { out: Vec.with_cap cap, bitbuf: 0, bitcnt: 0 }
     if src_len == 0 then
         let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
-        Vec.to_array bw1.out
+        (Vec.to_array bw1.out, sc)
     else
-        let init_head = Vec.of_array (Array.create HASH_SIZE (- 1s))
-        let init_prev = Vec.of_array (Array.create WINDOW_SIZE 0xffffus)
-        let init_toks: Vec<Token> = Vec.with_cap BLOCK_SIZE
-        let init_fll: Vec<i32u> = Vec.of_array (Array.zero_create 288)
-        let init_fd: Vec<i32u> = Vec.of_array (Array.zero_create 32)
-        let bw_final = default_loop src 0 0 init_head init_prev init_toks init_fll init_fd bw0
-        Vec.to_array bw_final.out
+        let init_head = Vec.fill (- 1s) sc.head
+        let init_prev = Vec.fill 0xffffus sc.prev
+        let init_toks = Vec.clear sc.tokens
+        let init_fll = Vec.fill 0u sc.freq_ll
+        let init_fd = Vec.fill 0u sc.freq_d
+        let (bw_final, head1, prev1, toks1, fll1, fd1) = default_loop src 0 0 init_head init_prev init_toks init_fll init_fd bw0
+        (Vec.to_array bw_final.out, CompressScratch { head: head1, prev: prev1, tokens: toks1, freq_ll: fll1, freq_d: fd1 })
+
+def compress_default :: ref [ubyte] -> [ubyte] = \src ->
+    let (out, _sc) = compress_default_with src (make_scratch ())
+    out
 
 // ---- Functional Inflate (RFC 1951 Decompressor) ----
 

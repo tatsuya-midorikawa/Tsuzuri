@@ -158,6 +158,54 @@ def shrink :: own Vec<'a> -> Vec<'a> = \values ->
     let length = Vec.len (ref values)
     if length < threshold then Vec.__set_capacity length values else values
 
+/// Overwrites every initialized element with `value`, keeping both the length and the backing capacity unchanged.
+/// Lowers through `Array.fill` (`memset` / bulk fill for flat element types).
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Array.fill
+///
+/// ```tsuzuri run=[7,%207,%207]%208
+/// let filled = Vec.with_cap 8 |> Vec.add 1 |> Vec.add 2 |> Vec.add 3 |> Vec.fill 7
+/// let c = Vec.cap (ref filled)
+/// $"{Vec.to_array filled} {c}"
+/// ```
+def fill :: Copy<'a> => own 'a -> own Vec<'a> -> Vec<'a> = \value values ->
+    let mut owned = values
+    let length = Vec.len (ref owned)
+    if length > 0 then Array.fill 0 length value (Vec.as_mut_slice (ref mut owned))
+    owned
+
+/// Resizes `values` to `length` elements while reusing the existing capacity when it fits: truncates when `length` is
+/// smaller and appends copies of `value` when `length` is larger; traps when `length` is negative.
+///
+/// @complexity O(n + k)
+/// @since 0.1.0
+/// @see Vec.fill
+///
+/// ```tsuzuri run=[1,%202,%209,%209]%20[1,%202]
+/// let grown = Vec.of_array [1, 2] |> Vec.resize 4 9
+/// let shrunk = Vec.resize 2 0 (Vec.clone (ref grown))
+/// $"{Vec.to_array grown} {Vec.to_array shrunk}"
+/// ```
+def resize :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \length value values ->
+    assert (length >= 0)
+    let mut owned = values
+    let current = Vec.len (ref owned)
+    if length < current then
+        Vec.truncate_mut length (ref mut owned)
+        owned
+    elif length > current then
+        let extra = length - current
+        Vec.reserve_mut extra (ref mut owned)
+        let mut remaining = extra
+        while remaining > 0 do
+            Vec.push_mut value (ref mut owned)
+            remaining = remaining - 1
+        owned
+    else
+        owned
+
 // ---- Adding ----
 
 /// Adds `item` at the end.

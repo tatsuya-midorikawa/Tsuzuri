@@ -108,8 +108,15 @@ const MEMBERS: [(&str, &[&str]); 63] = [
     ("(not in .NET) push", &["push"]),
     ("(not in .NET) reserve", &["reserve", "reserve_mut"]),
     (
-        "(not in .NET) swap, truncate, is_empty",
-        &["swap", "truncate", "truncate_mut", "is_empty"],
+        "(not in .NET) swap, truncate, is_empty, fill, resize",
+        &[
+            "swap",
+            "truncate",
+            "truncate_mut",
+            "is_empty",
+            "fill",
+            "resize",
+        ],
     ),
 ];
 

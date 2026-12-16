@@ -1,6 +1,6 @@
 // Unit and quick end-to-end smoke test for `benchmarks/algorithm/{deflate,regex,dijkstra}` (SLOC, corpus, runner, metrics schema).
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,196 @@ import { countSourceText } from "../benchmarks/algorithm/sloc.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const compiler = process.argv[2] ? resolve(process.argv[2]) : undefined;
+
+/**
+ * Strip Tsuzuri comments (`//`, nested `/* ... *\/`) and string / byte-string / char literals
+ * so keyword checks inspect executable code only. For interpolated strings (`$"..."`), preserve
+ * embedded `{ ... }` code expressions while blanking literal text.
+ */
+function stripTsuzuriNonCode(source) {
+  let out = "";
+  let i = 0;
+  const n = source.length;
+  const scanString = (interpolated) => {
+    out += " ";
+    i += 1; // opening quote
+    while (i < n) {
+      const ch = source[i];
+      if (ch === "\\") {
+        out += "  ";
+        i += 2;
+      } else if (ch === '"') {
+        out += " ";
+        i += 1;
+        return;
+      } else if (interpolated && ch === "{") {
+        if (source[i + 1] === "{") {
+          out += "  ";
+          i += 2;
+        } else {
+          out += "{";
+          i += 1;
+          let depth = 1;
+          while (i < n && depth > 0) {
+            const c = source[i];
+            if (c === "/" && source[i + 1] === "/") {
+              while (i < n && source[i] !== "\n") { out += " "; i += 1; }
+            } else if (c === "/" && source[i + 1] === "*") {
+              let bdepth = 1;
+              out += "  ";
+              i += 2;
+              while (i < n && bdepth > 0) {
+                if (source[i] === "/" && source[i + 1] === "*") { bdepth += 1; out += "  "; i += 2; }
+                else if (source[i] === "*" && source[i + 1] === "/") { bdepth -= 1; out += "  "; i += 2; }
+                else { out += source[i] === "\n" ? "\n" : " "; i += 1; }
+              }
+            } else if (c === "$" && source[i + 1] === '"') {
+              out += " ";
+              i += 1;
+              scanString(true);
+            } else if (c === '"') {
+              scanString(false);
+            } else if (c === "'") {
+              const cn = source[i + 1];
+              if (cn === "\\" && i + 3 < n && source[i + 3] === "'") {
+                out += "    ";
+                i += 4;
+              } else if (cn && cn !== "'" && cn !== "\n" && source[i + 2] === "'") {
+                out += "   ";
+                i += 3;
+              } else {
+                out += c;
+                i += 1;
+              }
+            } else if (c === "{") {
+              depth += 1;
+              out += c;
+              i += 1;
+            } else if (c === "}") {
+              depth -= 1;
+              out += c;
+              i += 1;
+            } else {
+              out += c;
+              i += 1;
+            }
+          }
+        }
+      } else {
+        out += ch === "\n" ? "\n" : " ";
+        i += 1;
+      }
+    }
+  };
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < n && source[i] !== "\n") { out += " "; i += 1; }
+    } else if (ch === "/" && next === "*") {
+      let depth = 1;
+      out += "  ";
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") { depth += 1; out += "  "; i += 2; }
+        else if (source[i] === "*" && source[i + 1] === "/") { depth -= 1; out += "  "; i += 2; }
+        else { out += source[i] === "\n" ? "\n" : " "; i += 1; }
+      }
+    } else if (ch === "$" && next === '"') {
+      out += " ";
+      i += 1;
+      scanString(true);
+    } else if (ch === '"') {
+      scanString(false);
+    } else if (ch === "'") {
+      // Distinguish char literal `'x'` / `'\n'` from type variable `'a`.
+      if (next === "\\" && i + 3 < n && source[i + 3] === "'") {
+        out += "    ";
+        i += 4;
+      } else if (next && next !== "'" && next !== "\n" && source[i + 2] === "'") {
+        out += "   ";
+        i += 3;
+      } else {
+        out += ch;
+        i += 1;
+      }
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Strip monadic computation expression bodies (`Maybe { ... }`, `Result { ... }`, `IO { ... }`)
+ * only for distinguishing CE `return` / `return!` from imperative early `return`.
+ */
+function findImperativeViolations(source) {
+  const code = stripTsuzuriNonCode(source);
+  const violations = [];
+  const alwaysForbidden = [
+    ["let mut", /\blet\s+mut\b/g],
+    ["ref mut", /\bref\s+mut\b/g],
+    ["while", /\bwhile\b/g],
+    ["for", /\bfor\b/g],
+    ["break", /\bbreak\b/g],
+    ["continue", /\bcontinue\b/g],
+  ];
+  for (const [label, regex] of alwaysForbidden) {
+    for (const match of code.matchAll(regex)) {
+      const line = code.slice(0, match.index).split("\n").length;
+      violations.push(`${label} at line ${line}`);
+    }
+  }
+  // Track brace-delimited computation expression blocks (`Maybe { ... }`, `Result { ... }`, `IO { ... }`)
+  // so CE builder `return` / `return!` is permitted while imperative early `return` is rejected.
+  const outsideCe = code.replace(/\b(?:Maybe|Result|IO)\s*\{/g, (m) => `${" ".repeat(m.length - 1)}\x01`);
+  let ceMasked = "";
+  let ceDepth = 0;
+  for (let i = 0; i < outsideCe.length; i += 1) {
+    const ch = outsideCe[i];
+    if (ch === "\x01") {
+      ceDepth += 1;
+      ceMasked += " ";
+    } else if (ceDepth > 0) {
+      if (ch === "{") ceDepth += 1;
+      else if (ch === "}") ceDepth -= 1;
+      ceMasked += ch === "\n" ? "\n" : " ";
+    } else {
+      ceMasked += ch;
+    }
+  }
+  for (const match of ceMasked.matchAll(/\breturn\b/g)) {
+    const line = ceMasked.slice(0, match.index).split("\n").length;
+    violations.push(`return at line ${line}`);
+  }
+  return violations;
+}
+
+// 0. Pure-functional static guard self-test and verification on `tsuzuri_fp` core modules (PR59 D1).
+assert.deepEqual(
+  findImperativeViolations('// let mut x = 1\n/* while true do break */\nlet s = "for x in y do return 0"\nlet m = Maybe { let! x = a\n return x }\n'),
+  [],
+);
+assert.equal(findImperativeViolations("let mut x = 1\n").length, 1);
+assert.equal(findImperativeViolations("def f :: ref mut [i64..] -> unit\n").length, 1);
+assert.equal(findImperativeViolations("while x > 0 do break\n").length, 2);
+assert.equal(findImperativeViolations("for i in 0 ..< 10 do continue\n").length, 2);
+assert.equal(findImperativeViolations("def f :: i64 -> i64 = \\x -> if x == 0 then return 1 else x\n").length, 1);
+assert.equal(findImperativeViolations("let m = Maybe { let mut x = 1\n return x }\n").length, 1);
+assert.equal(findImperativeViolations('let s = $"{$"{({ let mut n = 0; n })}"}"\n').length, 1);
+assert.equal(findImperativeViolations('let s = $"{({ let c = \'{\'; 1 })}"\nlet mut n = 0\n').length, 1);
+
+for (const rel of [
+  "benchmarks/algorithm/deflate/tsuzuri_fp/Deflate.tz",
+  "benchmarks/algorithm/regex/tsuzuri_fp/RegexEngine.tz",
+  "benchmarks/algorithm/dijkstra/tsuzuri_fp/Dijkstra.tz",
+]) {
+  const text = readFileSync(join(root, rel), "utf8");
+  const violations = findImperativeViolations(text);
+  assert.deepEqual(violations, [], `${rel} must remain strictly pure functional: ${violations.join(", ")}`);
+}
 
 // 1. SLOC counter handles comments, block comments, strings, and Python docstrings accurately.
 assert.deepEqual(
