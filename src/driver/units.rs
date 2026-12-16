@@ -476,6 +476,7 @@ pub(crate) fn build_sections_with_backend(
             mark_tail: is_fast,
             max_module_buckets: bucket_caps.map(|(m, _)| m),
             generic_buckets: bucket_caps.map(|(_, g)| g),
+            promote_dominant_modules: bucket_caps.is_some(),
         },
     ) {
         Ok(units) => units,
@@ -510,6 +511,7 @@ pub(crate) fn build_with_options(
             mark_tail: is_fast,
             max_module_buckets: bucket_caps.map(|(m, _)| m),
             generic_buckets: bucket_caps.map(|(_, g)| g),
+            promote_dominant_modules: bucket_caps.is_some(),
         },
         reachability,
     ) {
