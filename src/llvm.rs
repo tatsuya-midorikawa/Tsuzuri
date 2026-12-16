@@ -18,6 +18,8 @@ pub use traps::{EmitOutput, TrapNumbering};
 
 #[path = "call_specialization.rs"]
 pub(crate) mod call_specialization;
+#[path = "llvm_ce_inline.rs"]
+mod ce_inline;
 #[path = "llvm_control.rs"]
 mod control;
 #[path = "llvm_debug.rs"]
@@ -2820,6 +2822,10 @@ fn emit_program_tracked_with_reachability(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<EmittedWithReachability, Diagnostic> {
+    // PM29 Phase 1: inline resolved `std::Maybe` / `std::Result` CE continuations directly into
+    // `match` control flow after type/ownership/effect checks have completed.
+    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
     let _target = layout::target_scope_for(wasm, instrumentation.memory64);
@@ -5372,6 +5378,10 @@ fn emit_program_sections_direct(
     concurrency: ConcurrencyTraits,
     exhausted: &mut bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
+    // PM29 Phase 1: apply the same std::Maybe / std::Result CE inlining to structured-section
+    // codegen-unit emission as `emit_program_tracked_with_reachability`.
+    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
         module,
@@ -9308,6 +9318,7 @@ struct FunctionEmitter<'a, 'b> {
     moving_bindings: BTreeSet<usize>,
     staying: BTreeSet<usize>,
     staying_arrays: BTreeSet<usize>,
+    staying_vecs: BTreeMap<usize, usize>,
     buffer_bytes: usize,
     /// The estimated bytes of the literals that `frame_value` has put on the stack so far.
     frame_bytes_used: usize,
@@ -9316,6 +9327,9 @@ struct FunctionEmitter<'a, 'b> {
     unmarked_frames: usize,
     heap_initializer: bool,
     array_heap_initializer: bool,
+    /// PM29 Phase 2: `Some(max_pushes)` while emitting the direct initializer of a non-escaping
+    /// `staying_vecs` local; `None` everywhere else.
+    vec_max_pushes: Option<usize>,
     ranges: crate::ranges::RangeFacts,
     borrowed_worker: bool,
     builtins: &'b mut Builtins,

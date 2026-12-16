@@ -398,15 +398,24 @@ budget 1
     assert.equal(instance.exports.tz_budget(1n), expectedBudget);
   }
 
-  // PR03: 300 two-`let!` Maybe chains need about 2,400 workers, more than the budget of 1,024. The chains of the
-  // first functions are specialized completely and the rest keep the generic path; every result stays the same.
+  // PR03: 300 two-`let!` custom builder chains need >1,024 workers (the specialization budget); standard `Maybe`
+  // lowers directly to `match` without workers under PM29, so use a custom `Opt.tc` builder here to exercise
+  // the 1,024-worker budget across native and WebAssembly `-O0`/`-O3`.
   const chainsProject = join(temporary, "chains");
   mkdirSync(chainsProject);
   const chainCount = 300;
+  writeFileSync(join(chainsProject, "Opt.tc"), `def Return :: own 'a -> Maybe<'a> = \\value -> Maybe.Some value
+def Bind :: own Maybe<'a> -> own ('a -> Maybe<'b>) -> Maybe<'b> = \\value next ->
+    match value with | Maybe.Some x -> next x | Maybe.None -> Maybe.None
+def BindReturn :: own Maybe<'a> -> own ('a -> 'b) -> Maybe<'b> = \\value next ->
+    match value with | Maybe.Some x -> Maybe.Some (next x) | Maybe.None -> Maybe.None
+def Delay :: own (unit -> Maybe<'a>) -> (unit -> Maybe<'a>) = \\body -> body
+def Run :: own (unit -> Maybe<'a>) -> Maybe<'a> = \\body -> body ()
+`);
   const chainSource = `def pick :: i64 -> i64 -> Maybe<i64>
 fn pick state salt = if (state & 7) == 0 then None else Some (state ^ salt)
 ${Array.from({ length: chainCount }, (_, index) => `def step${index} :: i64 -> i64 -> i64
-fn step${index} state salt = Maybe.or (-1) (Maybe { let! a = pick (state + ${index}) salt; let! b = pick a salt; return a + b })`).join("\n")}
+fn step${index} state salt = Maybe.or (-1) (Opt { let! a = pick (state + ${index}) salt; let! b = pick a salt; return a + b })`).join("\n")}
 export def chains :: i64 -> i64
 fn chains state = {
     let mut total = 0;

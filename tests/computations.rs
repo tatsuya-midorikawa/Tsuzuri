@@ -1828,3 +1828,314 @@ snapshot_twice",
         );
     }
 }
+
+#[test]
+fn pm29_sync_maybe_result_direct_match_and_custom_shadow_safety() {
+    use std::path::Path;
+    use std::process::Command;
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
+
+    // 1. 6-stage Maybe & Result CEs emit zero continuation lambdas, zero specialized workers,
+    //    and zero heap allocations on both Native and Wasm32.
+    let chain_source = "
+def step_m :: i64 -> i64 -> Maybe<i64> = \\x d -> if x < 0 then None else Some (x + d)
+def chain6_maybe :: i64 -> Maybe<i64> = \\x ->
+    Maybe {
+        let! a = step_m x 1
+        let! b = step_m a 2
+        let! c = step_m b 3
+        let! d = step_m c 4
+        let! e = step_m d 5
+        let! f = step_m e 6
+        return f
+    }
+
+def step_r :: i64 -> i64 -> Result<i64, i64> = \\x d -> if x < 0 then Error x else Ok (x + d)
+def chain6_result :: i64 -> Result<i64, i64> = \\x ->
+    Result {
+        let! a = step_r x 1
+        let! b = step_r a 2
+        let! c = step_r b 3
+        let! d = step_r c 4
+        let! e = step_r d 5
+        let! f = step_r e 6
+        return f
+    }
+";
+    let chain_module = analyze_modules(&[("Main.tz", chain_source)]).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&chain_module, llvm::Entry::Library, wasm).unwrap();
+        assert!(!ir.contains("@tz.fn.$lambda."), "wasm={wasm}");
+        assert!(!ir.contains("@tz.specialized."), "wasm={wasm}");
+        for name in ["chain6_maybe", "chain6_result"] {
+            let start = ir
+                .find(&format!("@tz.fn.Main.{name}("))
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let fn_body = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
+            assert!(
+                !fn_body.contains("@tz.alloc"),
+                "{name} wasm={wasm}:\n{fn_body}"
+            );
+        }
+        assert_eq!(
+            ir,
+            llvm::emit_target(&chain_module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+
+    // 2. Custom user-defined `Custom::Maybe` (shadowing `Maybe` via `using Custom`) is NEVER
+    //    bypassed by PM29's std-only shortcut (D1 / S1): its custom `Bind` runs at every `let!`,
+    //    while explicit `std::Maybe { ... }` in the same module still uses direct `match`.
+    let custom_maybe = "
+union Maybe<'a> = | None | Some of 'a
+def Return :: own 'a -> Maybe<'a> = \\v -> Some v
+def Bind :: own Maybe<i64> -> own (i64 -> Maybe<i64>) -> Maybe<i64> = \\m k ->
+    match m with | Some v -> k (v + 100) | None -> None
+def Delay :: own (unit -> Maybe<'a>) -> (unit -> Maybe<'a>) = \\f -> f
+def Run :: own (unit -> Maybe<'a>) -> Maybe<'a> = \\f -> f ()
+";
+    let custom_main = "
+using Custom
+export def run_custom :: i64 -> i64 = \\x ->
+    let custom =
+        match Maybe { let! a = Maybe.Some x; let! b = Maybe.Some (a + 1); return b } with
+        | Maybe.Some v -> v
+        | Maybe.None -> -1
+    let std_val =
+        std::Maybe.or (-1) (std::Maybe { let! a = std::Maybe.Some x; let! b = std::Maybe.Some (a + 1); return b })
+    custom * 100 + std_val
+";
+    let custom_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm29-custom-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&custom_dir);
+    std::fs::create_dir_all(custom_dir.join("Custom")).unwrap();
+    std::fs::write(custom_dir.join("Custom").join("Maybe.tc"), custom_maybe).unwrap();
+    std::fs::write(
+        custom_dir.join("Main.tz"),
+        format!("{custom_main}\nrun_custom 5\n"),
+    )
+    .unwrap();
+    // custom: 5 -> +100 = 105 -> +1 = 106 -> +100 = 206; std_val: 5 + 1 = 6 -> 20606
+    let custom_project = Project::load(&custom_dir.join("Main.tz")).unwrap();
+    let custom_checked = custom_project.analyze().unwrap();
+    for opt in [OptLevel::O0, OptLevel::O3] {
+        let exe = custom_dir.join(format!("custom-{opt:?}"));
+        let opts = BuildOptions {
+            target: Target::Native,
+            emit: Emit::Executable,
+            optimization: opt,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&custom_checked, &custom_project, &exe, opts).unwrap();
+        let out = Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "20606");
+    }
+    let _ = std::fs::remove_dir_all(&custom_dir);
+
+    // 3. Linear owned `Vec` threading + exact `Drop` count on early `Error` across Native & Wasm32
+    //    at `-O0` and `-O3` (compiles without E1005 / copy and drops owned values exactly once).
+    let drop_source = "
+record Token { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop t =
+        let _ = Atomic.fetch_add (Arc.get (ref t.log)) t.id
+        ()
+}
+
+def maybe_fail :: bool -> i64 -> Result<i64, i64> = \\ok v ->
+    if ok then Result.Ok v else Result.Error (-v)
+
+export def run_linear :: i64 -> i64 = \\mode ->
+    let drops = Arc.new (Atomic.create 0)
+    let drops_in = Arc.share (ref drops)
+    let mut base: Vec<i64> = Vec.with_cap 8
+    Vec.push_mut 10 (ref mut base)
+    Vec.push_mut 20 (ref mut base)
+    let res: Result<(i64 * Vec<i64>), i64> = Result {
+        let t1 = Arc.new (Token { id: 1, log: Arc.share (ref drops_in) })
+        let! a = maybe_fail (mode != 1) 7
+        let v1 = Vec.push_owned a base
+        let t2 = Arc.new (Token { id: 10, log: Arc.share (ref drops_in) })
+        let! b = maybe_fail (mode != 2) (a + 3)
+        let v2 = Vec.push_owned b v1
+        let! c = maybe_fail (mode != 3) (b + 5)
+        return (c + (Arc.get (ref t1)).id + (Arc.get (ref t2)).id, v2)
+    }
+    let drop_sum = Atomic.load (Arc.get (ref drops))
+    match res with
+    | Result.Ok (v, vec) -> v * 10000 + Vec.len (ref vec) * 100 + drop_sum
+    | Result.Error e -> e * 1000 - drop_sum
+";
+    let drop_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm29-drop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&drop_dir);
+    std::fs::create_dir_all(&drop_dir).unwrap();
+    std::fs::write(
+        drop_dir.join("Main.tz"),
+        format!(
+            "{drop_source}\n$\"{{run_linear 0}} {{run_linear 1}} {{run_linear 2}} {{run_linear 3}}\"\n"
+        ),
+    )
+    .unwrap();
+    // mode 0 (Ok): c=15, t1.id=1, t2.id=10 -> v=26; len=4; drop_sum=11 -> 260411
+    // mode 1 (Err at a): e=-7; t1 dropped (1), t2 never created -> -7001
+    // mode 2 (Err at b): e=-10; t1+t2 dropped (11) -> -10011
+    // mode 3 (Err at c): e=-15; t1+t2 dropped (11) -> -15011
+    let expected = "260411 -7001 -10011 -15011";
+    let drop_project = Project::load(&drop_dir.join("Main.tz")).unwrap();
+    let drop_checked = drop_project.analyze().unwrap();
+    for opt in [OptLevel::O0, OptLevel::O3] {
+        let exe = drop_dir.join(format!("drop-{opt:?}"));
+        let opts = BuildOptions {
+            target: Target::Native,
+            emit: Emit::Executable,
+            optimization: opt,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&drop_checked, &drop_project, &exe, opts).unwrap();
+        let out = Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+
+        let wasm_out = drop_dir.join(format!("drop-{opt:?}.wasm"));
+        let wasm_opts = BuildOptions {
+            target: Target::Wasm32,
+            emit: Emit::Wasm,
+            optimization: opt,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&drop_checked, &drop_project, &wasm_out, wasm_opts).unwrap();
+        let script = format!(
+            "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync({:?})).then(({{instance}})=>{{ const e=instance.exports; console.log([0n,1n,2n,3n].map(m=>e.tz_run_linear(m).toString()).join(' ')); }});",
+            wasm_out
+        );
+        let node = Command::new("node").args(["-e", &script]).output().unwrap();
+        assert!(node.status.success(), "{node:?}");
+        assert_eq!(String::from_utf8_lossy(&node.stdout).trim(), expected);
+    }
+    let _ = std::fs::remove_dir_all(&drop_dir);
+}
+
+#[test]
+fn pm29_owned_captures_drop_when_ce_returns_including_skipped_continuations() {
+    let source = r#"
+record Tok { id: i64, drops: Arc<Atomic<i64>> }
+instance Drop<Tok> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Arc.get (ref self.drops)) self.id
+        ()
+}
+record OrdTok { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<OrdTok> {
+    fn drop self =
+        let cell = Arc.get (ref self.log)
+        let prev = Atomic.load cell
+        Atomic.store cell (prev * 10 + self.digit)
+}
+
+test "owned captures in Maybe.Bind and Maybe CE drop immediately on return" =
+    let drops = Arc.new (Atomic.create 0)
+    // 1. Skipped continuation: Maybe.Bind None (\x -> ...) must drop sole captured Arc<Tok> when Bind returns
+    let tok1 = Arc.new (Tok { id: 10, drops: Arc.share (ref drops) })
+    let r1: Maybe<i64> = Maybe.Bind Maybe.None (\x -> Maybe.Some ((Arc.get (ref tok1)).id + x))
+    let after_bind_none = Atomic.load (Arc.get (ref drops))
+    Test.is_true (after_bind_none == 10 && Maybe.is_none (ref r1))
+
+    // 2. CE Run with owned capture: Maybe { return ... } drops sole captured Arc<Tok> before CE returns
+    let tok2 = Arc.new (Tok { id: 20, drops: Arc.share (ref drops) })
+    let r2: Maybe<i64> = Maybe {
+        return (Arc.get (ref tok2)).id
+    }
+    let after_ce_return = Atomic.load (Arc.get (ref drops))
+    Test.is_true (after_ce_return == 30 && Maybe.or 0 r2 == 20)
+
+    // 3. CE Bind short-circuit: Maybe { let! x = Maybe.None; return ... } drops sole captured Arc<Tok> immediately
+    let tok3 = Arc.new (Tok { id: 30, drops: Arc.share (ref drops) })
+    let r3: Maybe<i64> = Maybe {
+        let! x = Maybe.None
+        return (Arc.get (ref tok3)).id + x
+    }
+    let after_ce_none = Atomic.load (Arc.get (ref drops))
+    Test.is_true (after_ce_none == 60 && Maybe.is_none (ref r3))
+
+    // 4. Maybe.Bind2 and Result.Bind2 left short-circuit drop RHS before continuation captures (12, not 21)
+    let order = Arc.new (Atomic.create 0)
+    let lhs_m: Maybe<i64> = Maybe.None
+    let rhs_m = Maybe.Some (Arc.new (OrdTok { digit: 1, log: Arc.share (ref order) }))
+    let cap_m = Arc.new (OrdTok { digit: 2, log: Arc.share (ref order) })
+    let r4: Maybe<i64> = Maybe.Bind2 lhs_m rhs_m (\x y -> x + (Arc.get (ref y)).digit + (Arc.get (ref cap_m)).digit)
+    Test.is_true (Maybe.is_none (ref r4) && Atomic.load (Arc.get (ref order)) == 12)
+
+    let order2 = Arc.new (Atomic.create 0)
+    let lhs_r: Result<i64, i64> = Result.Error 9
+    let rhs_r: Result<Arc<OrdTok>, i64> = Result.Ok (Arc.new (OrdTok { digit: 1, log: Arc.share (ref order2) }))
+    let cap_r = Arc.new (OrdTok { digit: 2, log: Arc.share (ref order2) })
+    let r5: Result<i64, i64> = Result.Bind2 lhs_r rhs_r (\x y -> x + (Arc.get (ref y)).digit + (Arc.get (ref cap_r)).digit)
+    let r5_ok = match r5 with | Result.Error 9 -> true | _ -> false
+    Test.is_true (r5_ok && Atomic.load (Arc.get (ref order2)) == 12)
+"#;
+    let module = tsuzuri::analyze(source).unwrap();
+    for target in [
+        tsuzuri::driver::Target::Native,
+        tsuzuri::driver::Target::Wasm32,
+    ] {
+        for optimization in [0, 3] {
+            let report = tsuzuri::driver::run_tests(
+                &module,
+                &tsuzuri::driver::TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // Also verify structured-section emission (`emit_units` with `suppress_closure_inlining = true`)
+    // applies PM29 CE inlining and leaves zero `@tz.fn.Maybe.Bind` / `@tz.fn.Result.Bind` calls.
+    let ce_source = r#"
+def parse_sum :: Maybe<i64> -> Maybe<i64> -> Maybe<i64>
+fn parse_sum a b =
+    Maybe {
+        let! x = a
+        let! y = b
+        return x + y
+    }
+
+def run_sum :: i64 -> i64
+fn run_sum n = Maybe.or 0 (parse_sum (Maybe.Some n) (Maybe.Some (n + 1)))
+"#;
+    let ce_module = tsuzuri::analyze(ce_source).unwrap();
+    let units = llvm::emit_units(
+        &ce_module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+        &["Main"],
+        llvm::split::SplitOptions::default(),
+        true,
+    )
+    .unwrap()
+    .expect("structured section emission succeeds");
+    let combined: String = units.iter().map(|u| u.text.as_str()).collect();
+    assert!(
+        !combined.contains("@tz.fn.Maybe.Bind"),
+        "structured-section emission must inline std::Maybe CE Bind calls:\n{combined}"
+    );
+}

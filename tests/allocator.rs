@@ -542,3 +542,177 @@ fn freestanding_needs_a_host_allocator_and_native_library_output() {
         "--freestanding cannot be combined with --trap-info or --debug-output",
     );
 }
+
+#[test]
+fn pm29_small_allocator_alloc_family_and_stack_buffer_promotion() {
+    use std::process::Command;
+    use tsuzuri::driver::OptLevel;
+
+    // 1. Phase 3: `@tz.alloc` and `@tz.free` in `heap-small-native.ll` use `"alloc-family"="tz_small"`
+    //    matching `@tz_small_alloc`/`@tz_small_free` and keep `@llvm.trap()` OOM traps without `willreturn`.
+    let small = emit(&fixture(), false, Allocator::Small);
+    assert!(small.contains(
+        "define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_small\" {"
+    ));
+    assert!(small.contains(
+        "define internal void @tz.free(ptr allocptr %pointer) nounwind allockind(\"free\") \"alloc-family\"=\"tz_small\" {"
+    ));
+    assert!(!small.contains("\"alloc-family\"=\"tz.small\""));
+    let alloc_start = small
+        .find("define internal noalias ptr @tz.alloc(")
+        .unwrap();
+    let alloc_end = alloc_start + small[alloc_start..].find("\n}\n").unwrap();
+    let alloc_body = &small[alloc_start..alloc_end];
+    assert!(alloc_body.contains("call void @llvm.trap()"));
+    assert!(!alloc_body.contains("willreturn"));
+
+    // 2. Phase 2: non-escaping constant small buffers (<= 256 B) in a 100k-iteration loop promote
+    //    to a single entry-block `alloca` with `llvm.lifetime.start`/`end` and zero `@tz.alloc`,
+    //    while escaping, > 256 B, and loop-growing `Vec`s stay heap-allocated.
+    let source = "
+const BUF_LEN: i64 = 8
+
+export def loop_stack_buffers :: i64 -> i64 = \\iters ->
+    let mut total = 0
+    for i in 0 ..< iters do
+        let mut v: Vec<i64> = Vec.with_cap 4
+        Vec.push_mut (i & 7) (ref mut v)
+        Vec.push_mut ((i + 1) & 7) (ref mut v)
+        let mut a = Array.zero_create BUF_LEN
+        Array.write 0 (i & 3) (ref mut a)
+        let w = Vec.of_array (Array.zero_create 4)
+        total = total + v[0] + v[1] + a[0] + w[0]
+    total
+
+export def loop_drop_vec :: i64 -> i64 = \\iters ->
+    let mut total = 0
+    for i in 0 ..< iters do
+        let mut vs: Vec<string> = Vec.with_cap 2
+        Vec.push_mut (\"a\" + \"b\") (ref mut vs)
+        total = total + vs[0].length
+    total
+
+def escaping_vec :: i64 -> Vec<i64> = \\x ->
+    let mut v: Vec<i64> = Vec.with_cap 4
+    Vec.push_mut x (ref mut v)
+    v
+
+export def oversize_vec :: i64 -> i64 = \\x ->
+    let mut v: Vec<i64> = Vec.with_cap 64
+    Vec.push_mut x (ref mut v)
+    v[0]
+
+export def loop_growing_vec :: i64 -> i64 = \\n ->
+    let mut v: Vec<i64> = Vec.with_cap 4
+    for i in 0 ..< n do
+        Vec.push_mut i (ref mut v)
+    Vec.len (ref v)
+";
+    let module = tsuzuri::analyze(source).unwrap();
+    let fn_body = |ir: &str, name: &str| -> String {
+        let start = ir
+            .find(&format!("@tz.fn.Main.{name}("))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let end = start + ir[start..].find("\n}\n").unwrap();
+        ir[start..end].to_owned()
+    };
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, Entry::Library, wasm).unwrap();
+        let promoted = fn_body(&ir, "loop_stack_buffers");
+        assert!(!promoted.contains("@tz.alloc"), "wasm={wasm}:\n{promoted}");
+        assert!(
+            !promoted.contains("Vec.with_cap"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        assert!(
+            !promoted.contains("Vec.of_array"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        assert!(
+            promoted.contains("alloca [4 x i64], align 16"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        assert!(
+            promoted.contains("alloca [8 x i64], align 16"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        assert!(
+            promoted.contains("@llvm.lifetime.start.p0"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        assert!(
+            promoted.contains("@llvm.lifetime.end.p0"),
+            "wasm={wasm}:\n{promoted}"
+        );
+        // Every `alloca` must sit in the entry block (never inside the loop body).
+        let after_entry = promoted
+            .split_once("\n  br ")
+            .map(|(_, rest)| rest)
+            .unwrap_or("");
+        assert!(
+            !after_entry.contains(" = alloca "),
+            "alloca inside loop body (wasm={wasm}):\n{promoted}"
+        );
+
+        // Escaping, > 256 B, and loop-growing `Vec`s stay on the heap.
+        for heap_fn in ["escaping_vec", "oversize_vec", "loop_growing_vec"] {
+            let body = fn_body(&ir, heap_fn);
+            assert!(
+                body.contains("Vec.with_cap"),
+                "{heap_fn} should stay heap-allocated (wasm={wasm}):\n{body}"
+            );
+        }
+    }
+
+    // 3. Execute 100,000 iterations on Native & Wasm32 at `-O0` and `-O3` to verify O(1) stack
+    //    safety and exact results (including element `Drop` for `Vec<string>`).
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm29-buf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Main.tz"),
+        format!(
+            "{source}\n$\"{{loop_stack_buffers 100000}} {{loop_drop_vec 1000}} {{oversize_vec 9}} {{loop_growing_vec 10}}\"\n"
+        ),
+    )
+    .unwrap();
+    // For i in 0..100000:
+    //   avg((i & 7) + ((i + 1) & 7)) = 7.0 -> 700000
+    //   avg(i & 3) = 1.5 -> 150000
+    //   total = 850000; loop_drop_vec 1000 = 2000; oversize_vec 9 = 9; loop_growing_vec 10 = 10
+    let expected = "850000 2000 9 10";
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    for opt in [OptLevel::O0, OptLevel::O3] {
+        let exe = dir.join(format!("buf-{opt:?}"));
+        let opts = BuildOptions {
+            target: Target::Native,
+            emit: Emit::Executable,
+            optimization: opt,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &exe, opts).unwrap();
+        let out = Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+
+        let wasm_out = dir.join(format!("buf-{opt:?}.wasm"));
+        let wasm_opts = BuildOptions {
+            target: Target::Wasm32,
+            emit: Emit::Wasm,
+            optimization: opt,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &wasm_out, wasm_opts).unwrap();
+        let script = format!(
+            "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync({:?})).then(({{instance}})=>{{ const e=instance.exports; console.log([e.tz_loop_stack_buffers(100000n), e.tz_loop_drop_vec(1000n), e.tz_oversize_vec(9n), e.tz_loop_growing_vec(10n)].map(String).join(' ')); }});",
+            wasm_out
+        );
+        let node = Command::new("node").args(["-e", &script]).output().unwrap();
+        assert!(node.status.success(), "{node:?}");
+        assert_eq!(String::from_utf8_lossy(&node.stdout).trim(), expected);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

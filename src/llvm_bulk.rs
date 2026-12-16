@@ -824,7 +824,7 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("insertvalue %tz.vec {value}, i64 {capacity}, 2"))
     }
 
-    fn vector_buffer(&mut self, element: &Type, capacity: &str) -> String {
+    pub(super) fn vector_buffer(&mut self, element: &Type, capacity: &str) -> String {
         let size = self.allocation_size(&self.ty(element), capacity);
         let zero = self.value(format!("icmp eq i64 {capacity}, 0"));
         let empty = self.label();

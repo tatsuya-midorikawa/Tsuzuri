@@ -82,11 +82,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             moving_bindings: BTreeSet::new(),
             staying: BTreeSet::new(),
             staying_arrays: BTreeSet::new(),
+            staying_vecs: BTreeMap::new(),
             buffer_bytes: 0,
             frame_bytes_used: 0,
             unmarked_frames: 0,
             heap_initializer: false,
             array_heap_initializer: false,
+            vec_max_pushes: None,
             ranges: crate::ranges::RangeFacts::default(),
             borrowed_worker: false,
             builtins,
@@ -206,7 +208,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &self.specializations.eligible,
             )
         };
-        self.staying_arrays = escape::staying_array_locals(&self.function.body);
+        self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
+        self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         self.ranges = crate::ranges::analyze(
             self.module,
@@ -408,7 +411,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 Type::String | Type::Utf8String => {
                     value == "zeroinitializer" || self.unowned_ssa.contains(value)
                 }
-                Type::Array(element) if !element.needs_drop(&self.module.types()) => {
+                Type::Array(element) | Type::Vec(element)
+                    if !element.needs_drop(&self.module.types()) =>
+                {
                     value == "zeroinitializer" || self.unowned_ssa.contains(value)
                 }
                 _ => false,
@@ -1350,10 +1355,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 !self.staying.contains(&local.id),
             );
             let stays_array = self.staying_arrays.contains(&local.id);
+            let stays_vec_max_pushes = self.staying_vecs.get(&local.id).copied();
             let previous_array = std::mem::replace(&mut self.array_heap_initializer, !stays_array);
+            let previous_vec = std::mem::replace(&mut self.vec_max_pushes, stays_vec_max_pushes);
             // An assignment ends the lifetime of the frame before the binding is done with it,
-            // except a `staying_arrays` binding, which is proven never reassigned (PM12).
-            let unmarked = usize::from(local.mutable && !stays_array);
+            // except `staying_arrays` / `staying_vecs` bindings, which are proven never reassigned
+            // as whole descriptors (PM12 / PM29).
+            let unmarked =
+                usize::from(local.mutable && !stays_array && stays_vec_max_pushes.is_none());
             self.unmarked_frames += unmarked;
             self.scopes.push(Vec::new());
             let direct_slot = if !self.holds_value(local)
@@ -1390,6 +1399,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.preserve_borrowed_fields = prev_preserve_borrowed;
             let temp_scope = self.scopes.pop().unwrap();
             self.unmarked_frames -= unmarked;
+            self.vec_max_pushes = previous_vec;
             self.array_heap_initializer = previous_array;
             self.heap_initializer = previous;
             if let Some(slot) = direct_slot {
@@ -1425,12 +1435,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 self.bind_local(local, &value);
                 self.ranges.bind(self.module, local, expression);
-                self.bind_frames(local, frames);
-                if !local.mutable
-                    && !self.mutated_locals.contains(&local.id)
+                let vec_stack_unowned = stays_vec_max_pushes.is_some()
                     && self.is_unowned_ssa(&local.ty, &value)
-                    && (!matches!(local.ty, Type::Array(_))
-                        || (stays_array && self.try_targets.is_empty()))
+                    && self.try_targets.is_empty()
+                    && !frames.is_empty()
+                    && frames
+                        .iter()
+                        .all(|frame| matches!(frame, Frame::Vec { .. }));
+                self.bind_frames(local, frames);
+                if (vec_stack_unowned
+                    || (!local.mutable
+                        && !self.mutated_locals.contains(&local.id)
+                        && self.is_unowned_ssa(&local.ty, &value)
+                        && (!matches!(local.ty, Type::Array(_))
+                            || (stays_array && self.try_targets.is_empty()))))
                     && let Some(slot) = self.locals.get(&local.id)
                 {
                     self.unowned_slots.insert(slot.clone());
@@ -2888,13 +2906,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         || !self.is_place(value))
                 {
                     let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+                    let previous_vec = self.vec_max_pushes.take();
                     let (evaluated, frames) = self.frame_value(value);
+                    self.vec_max_pushes = previous_vec;
                     self.array_heap_initializer = previous_array;
                     let unowned = self.is_unowned_ssa(&value.ty, &evaluated);
                     let has_lifetime = frames.iter().any(|frame| {
                         matches!(
                             frame,
                             Frame::Array { bytes: Some(_), .. }
+                                | Frame::Vec { bytes: Some(_), .. }
                                 | Frame::List { bytes: Some(_), .. }
                         )
                     });
@@ -2932,8 +2953,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 let slot = self.place(value);
                 let frames = self.frame_of_place(value);
-                if *mutable && !frames.is_empty() {
+                if *mutable
+                    && !frames.is_empty()
+                    && !frames
+                        .iter()
+                        .all(|frame| matches!(frame, Frame::Vec { .. }))
+                {
                     // The borrower may replace and drop the value, so it must own heap storage.
+                    // PM29 `Frame::Vec` only exists for `staying_vecs` locals whose exclusive
+                    // borrows are proven bounded `Vec.push_mut` calls (`max_pushes <= capacity`).
                     let ty = self.ty(&value.ty);
                     let current = self.value(format!("load {ty}, ptr {slot}"));
                     let moved = self.relocate(&value.ty, &current, &frames);
@@ -4798,7 +4826,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     fn operand_place(&mut self, expression: &TypedExpr) -> String {
         let previous = std::mem::replace(&mut self.heap_initializer, false);
         let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+        let previous_vec = self.vec_max_pushes.take();
         let slot = self.place(expression);
+        self.vec_max_pushes = previous_vec;
         self.array_heap_initializer = previous_array;
         self.heap_initializer = previous;
         slot
@@ -5244,7 +5274,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.expression_mode(operand, false)
             } else {
                 let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+                let previous_vec = self.vec_max_pushes.take();
                 let (value, frames) = self.frame_value(operand);
+                self.vec_max_pushes = previous_vec;
                 self.array_heap_initializer = previous_array;
                 let slot = self.spill(&operand.ty, &value);
                 cleanup.push((operand.ty.clone(), slot, value.clone(), frames));
@@ -5254,7 +5286,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.place(operand)
         } else {
             let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
+            let previous_vec = self.vec_max_pushes.take();
             let (value, frames) = self.frame_value(operand);
+            self.vec_max_pushes = previous_vec;
             self.array_heap_initializer = previous_array;
             let slot = self.spill(&operand.ty, &value);
             cleanup.push((operand.ty.clone(), slot.clone(), value, frames));
