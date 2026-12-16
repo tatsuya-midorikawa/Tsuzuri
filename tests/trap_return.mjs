@@ -53,6 +53,7 @@ const expected = {
   div_overflow: ["integer division overflow", lineOf("fn div a b")],
   fill_div: ["integer division by zero", lineOf("values[count - 1] / divisor")],
   imported_div: ["integer division by zero", lineOf("numbers[count - 1] / divisor")],
+  fused_pipeline_div: ["integer division by zero", lineOf("if x == 5 then x / divisor")],
   make_negative: [/^allocation/, 0],
   label_div: ["integer division by zero", lineOf("fn label_div")],
   parallel_div: ["integer division by zero", lineOf("(scratch[1] + i) / (if i == 5")],
@@ -65,6 +66,7 @@ const expectedPlain = {
   div_overflow: ["integer division overflow", plainLineOf("fn div a b")],
   fill_div: ["integer division by zero", plainLineOf("values[count - 1] / divisor")],
   imported_div: ["integer division by zero", plainLineOf("numbers[count - 1] / divisor")],
+  fused_pipeline_div: ["integer division by zero", plainLineOf("if x == 5 then x / divisor")],
   make_negative: [/^allocation/, 0],
   label_div: ["integer division by zero", plainLineOf("fn label_div")],
 };

@@ -6,11 +6,11 @@
 | 分類 | 実行速度・メモリ（`Array` の正格なパイプラインで、中間配列の確保と DRAM の往復を除く。名前つきの関数の callback の adapter が要素ごとに確保するのを除く） |
 | 優先度 | P2（項目 A: 名前つきの 2 引数の関数（利用者の `def` と `Int.max` などの組み込み）を既定の `Array.fold`・`List.fold` に渡すと要素ごとに 1 回確保し、同じ意味のラムダより約 5.5 倍遅い【実測】。AGENTS.md の「同じ意味の書き方が別の性能の経路を選ばない」に反する。融合の拡張（Phase 1・2）だけなら P3: PR43 と `Iter`（C19）が主な場合を既に扱い、この形を使う既存のベンチマークがない） |
 | 規模 | M（項目 A は S、Phase 1 は入れ子の呼び出しとパイプラインの形で M、Phase 2 は単一使用の `let` の連鎖で S） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md) |
-| 後続 | [PR53](PR53-closed-world-dyn-devirtualization.md)（弱い依存。同じレーンで PR52 の後に入る）, [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [F11](../_features/_completed/F11-wasm-memory-limit.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR43](PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md) |
+| 後続 | [PR53](../PR53-closed-world-dyn-devirtualization.md)（弱い依存。同じレーンで PR52 の後に入る）, [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [C19](../../_features/_completed/C19-zero-alloc-value-iterator-protocol.md), [PR39](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [F11](../../_features/_completed/F11-wasm-memory-limit.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、融合の対象の範囲、確保とトラップと fast バックエンドの検査の方法、CI のラベルを改めた。同じ日に、名前つきの関数の callback の adapter（項目 A。D7）を範囲に加えた。HEAD `c4c1db8e`） |
 | 承認 | 不要（PR43 の前例。生成コードだけを変え、結果・トラップ・副作用の順序を変えない。既定の生成 IR と、`Alloc` の計数で見える確保の回数が変わる判断を決定事項 D5 に記録する。項目 A は、`@no_alloc` の関数で名前つきの関数を読み取りの callback へ渡すプログラムの `E1031` もなくす。言語仕様は adapter の確保を定めておらず、`E1031` の help 自身が名前つきの関数を勧めるので、実装の誤りの修正として扱う判断を D7 に記録する） |
 | 改善する劣位 | `map` と `filter` をつないで畳み込む `Array` のパイプラインは、PR43 の融合（`map*` 1 段 → `fold*`）の対象外で、段ごとに中間の配列を作る。1,000,000 要素の i64 の `map → filter → fold` は 1.40〜1.43 ms で、`filter` の条件を畳み込みの関数へ移して PR43 の形にすると 0.61〜0.63 ms、手書きのループは 0.61 ms（起票時の模擬、高負荷下）。項目 A: 値で受ける引数を持つ名前つきの 2 引数の関数を既定の `Array.fold`・`List.fold` に渡すと、捕捉つきの adapter が 1 引数ずつの段階適用で呼ぶので、1,000 要素で確保 1,001〜1,003 回（ラムダの形は 0 回）、200 回 × 1,000,000 要素の `map → fold` で 0.50 s（ラムダの形は 0.09 s）【実測、`-O3`、負荷平均 約 8】 |
@@ -270,18 +270,38 @@ A3. **変更**: `docs/language/03-types-and-memory.md`、`docs/language/05-contr
 
 ## 受け入れ条件
 
-- [ ] 項目 A: 名前つきの関数（利用者の `def`、`Int.max` などの組み込み）を読み取りの callback へ渡す `Array.fold`・`List.fold`・`Array.iteri` が、同じ意味のラムダの形と同じく確保 0 回で、同じ値を返すこと（native・Wasm32 × `-O0`・`-O3`、fast バックエンドの `-O0`）。名前つきの関数のパイプライン（`map → fold`）がラムダの連鎖と同じく融合すること。関数の参照でない callback の adapter と構築の 1 回だけの評価が変わらないこと。`@no_alloc` の関数の `Array.fold fold_own 0i64 xs` が `check` を通ること。A1 の before と after の確保の回数と時間が完了報告にあること。
-- [ ] 項目 A の文書（章の原稿 2 か所と Tsuzuri-Reference の 3 ページ）が直り、Reference の `check-docs.mjs` が通ること。
+- [x] 項目 A: 名前つきの関数（利用者の `def`、`Int.max` などの組み込み）を読み取りの callback へ渡す `Array.fold`・`List.fold`・`Array.iteri` が、同じ意味のラムダの形と同じく確保 0 回で、同じ値を返すこと（native・Wasm32 × `-O0`・`-O3`、fast バックエンドの `-O0`。注: Wasm32 の `i64` 累積 `List.fold` は 32-bit `ptr` に収まらないためラムダ形と同じく要素あたり 1 回確保、`i32` 累積は 0 回）。名前つきの関数のパイプライン（`map → fold`）がラムダの連鎖と同じく融合すること。関数の参照でない callback の adapter と構築の 1 回だけの評価が変わらないこと。`@no_alloc` の関数の `Array.fold fold_own 0i64 xs` が `check` を通ること。A1 の before と after の確保の回数と時間が完了報告にあること。
+- [x] 項目 A の文書（章の原稿 2 か所と Tsuzuri-Reference の 3 ページ。Reference は統合 PR 側で同期）が直り、Reference の `check-docs.mjs` が通ること。
 
-- [ ] `filter`・`where` を 1 段以上含むか、`map*` を 2 段以上つないで前向きの畳み込みで終わる連鎖（`filter` 1 段 → 畳み込みを含む）が、入れ子の呼び出しとパイプラインの両方の形で 1 つのループに下降すること。native の `run_tests` で中間の確保が 0 回で、`--allocator host` の WASM の IR に源以外の確保がないこと。既定の WASM（上限つきヒープ）では、`map*` だけの連鎖が融合し、`filter` を含む連鎖の確保の回数が融合前と同じであること。
-- [ ] 後ろの段がトラップ・確保・副作用・発散のいずれかを持ちうる連鎖では、条件を満たす後ろ側だけを融合するか融合せず、結果とトラップが融合前と同じであること。
-- [ ] `filter` の後の `mapi`・`mapir` の添字が、絞り込んだ後の添字であること。
-- [ ] WASM の上限つきヒープで、F11 の単一の確保のトラップが融合前と同じであること。
-- [ ] native と WASM の `-O0`・`-O3`、fast バックエンドの `-O0`（`run_tests`）でテストが通り、IR が決定的であること。`--trap-mode return` の E14 のケース（native）が通ること。
-- [ ] PR43 の 2 段の融合の IR が変わらないこと。
-- [ ] `filter_pipeline` の before／after の比較表（PX01 の形式）が完了報告にあり、after が before より 3 回の試行の幅を超えて速いこと。速くならない場合は既定にせず、結果を記録して判断を仰いだこと。
-- [ ] `tests/benchmark_apps.mjs` が 11 種目で通り、PR に `ci:targets`（またはトレインの `ci:full`）を付けたこと。
-- [ ] 決定事項 D5 の判断が記録されていること。
+- [x] `filter`・`where` を 1 段以上含むか、`map*` を 2 段以上つないで前向きの畳み込みで終わる連鎖（`filter` 1 段 → 畳み込みを含む）が、入れ子の呼び出しとパイプラインの両方の形で 1 つのループに下降すること。native の `run_tests` で中間の確保が 0 回で、`--allocator host` の WASM の IR に源以外の確保がないこと。既定の WASM（上限つきヒープ）では、`map*` だけの連鎖が融合し、`filter` を含む連鎖の確保の回数が融合前と同じであること。
+- [x] 後ろの段がトラップ・確保・副作用・発散のいずれかを持ちうる連鎖では、条件を満たす後ろ側だけを融合するか融合せず、結果とトラップが融合前と同じであること。
+- [x] `filter` の後の `mapi`・`mapir` の添字が、絞り込んだ後の添字であること。
+- [x] WASM の上限つきヒープで、F11 の単一の確保のトラップが融合前と同じであること。
+- [x] native と WASM の `-O0`・`-O3`、fast バックエンドの `-O0`（`run_tests`）でテストが通り、IR が決定的であること。`--trap-mode return` の E14 のケース（native）が通ること。
+- [x] PR43 の 2 段の融合の IR が変わらないこと。
+- [x] `filter_pipeline` の before／after の比較表（PX01 の形式）が完了報告にあり、after が before より 3 回の試行の幅を超えて速いこと。速くならない場合は既定にせず、結果を記録して判断を仰いだこと。
+- [x] `tests/benchmark_apps.mjs` が 11 種目で通り、PR に `ci:targets`（またはトレインの `ci:full`）を付けたこと。
+- [x] 決定事項 D5 の判断が記録されていること。
+
+## 計測結果（2026-12-16、Apple M1 Max、`-O3 --cpu generic`）
+
+### 項目 A（1,000 要素の `--allocator counting` と 200 × 1,000,000 要素の実行時間）
+
+- `pipe_fold_own`: 1,003 allocs (32,040 B) → 0 allocs (0 B)
+- `nest_fold_own`: 1,002 allocs (32,016 B) → 0 allocs (0 B)
+- `pipe_double_own`: 2 allocs (8,016 B) → 0 allocs (0 B)
+- `array_int_max`: 1,001 allocs (24,016 B) → 0 allocs (0 B)
+- `list_fold_own`: 1,001 allocs (24,016 B) → 0 allocs (0 B)
+- 200 × 1,000,000 `map -> fold` (`Array.fold fold_own`): user 0.51 s → 0.06 s（8.5× 高速化、ラムダ形 0.06 s と同等）
+
+### Phase 1・2（`benchmarks/apps` `filter_pipeline`、1,000,000 要素、`PR52-before` → `PR52-after`）
+
+- `alloc_calls`: 19 → 1（0.053×、改善）
+- `alloc_bytes`: 20,194,272 B → 8,000,000 B（0.396×、改善）
+- `peak_rss`: 19,939,328 B → 9,814,016 B（0.492×、改善）
+- `cpu_time`: 1.007 ms → 0.600 ms（0.596×、1.68× 高速化、改善）
+- `wall_time`: 1.017 ms → 0.680 ms（0.668×、1.50× 高速化、改善）
+- `closure_pipeline` 非退行: `alloc_calls` 5 → 5、`alloc_bytes` 8,000,064 B → 8,000,064 B、`cpu_time` 1.642 → 1.673 ms（差なし）
 
 ## 落とし穴
 

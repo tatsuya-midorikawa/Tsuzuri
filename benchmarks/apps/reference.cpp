@@ -296,6 +296,18 @@ extern "C" U64 cpp_closure_pipeline(std::int64_t size, U64 seed) {
     return total;
 }
 
+extern "C" U64 cpp_filter_pipeline(std::int64_t size, U64 seed) {
+    std::size_t n = check_size(size, 10000000);
+    std::vector<U64> values(n), mapped(n);
+    for (std::size_t index = 0; index < n; ++index) values[index] = seed + index;
+    for (std::size_t index = 0; index < n; ++index) mapped[index] = hash(values[index]);
+    std::vector<U64> filtered;
+    for (U64 value : mapped) if ((value & 3) == 0) filtered.push_back(value);
+    U64 total = 0;
+    for (U64 value : filtered) total += value;
+    return total;
+}
+
 extern "C" U64 cpp_graph_bfs(std::int64_t size, U64 seed) {
     std::size_t n = check_size(size, 1000000);
     if (!n) return 0;

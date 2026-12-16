@@ -274,6 +274,21 @@ pub extern "C" fn rust_closure_pipeline(size: i64, seed: u64) -> u64 {
     })
 }
 
+#[no_mangle]
+pub extern "C" fn rust_filter_pipeline(size: i64, seed: u64) -> u64 {
+    let n = check_size(size, 10000000);
+    let values: Vec<u64> = (0..n).map(|index| seed.wrapping_add(index as u64)).collect();
+    let mapped: Vec<u64> = values.iter().map(|value| hash(*value)).collect();
+    let filtered: Vec<u64> = mapped
+        .iter()
+        .copied()
+        .filter(|value| value & 3 == 0)
+        .collect();
+    filtered
+        .iter()
+        .fold(0, |total, value| total.wrapping_add(*value))
+}
+
 struct Edge {
     source: u64,
     destination: u64,

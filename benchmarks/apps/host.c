@@ -18,6 +18,7 @@
     X(tree_transform, 256, 2, 100000) \
     X(binary_trees, 2000, 4, 1000000) \
     X(closure_pipeline, 1000000, 1024, 10000000) \
+    X(filter_pipeline, 1000000, 1024, 10000000) \
     X(graph_bfs, 100000, 1024, 1000000) \
     X(spectral_norm, 500, 16, 5000)
 

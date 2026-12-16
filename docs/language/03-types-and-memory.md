@@ -173,7 +173,7 @@ A31 の第8回〜第12回の規則（ロックがコールバックへ貸す中�
 矢印で書いた callback 内部の引数は既存の値・明示参照の契約です。2027 の Array／List の
 `map`・`mapi`・`iter`・`iteri`・`fold`・`fold_back` は読み取り callback を使い、非 Copy 要素も読めます。
 従来の値 callback は全版で `_owned` 入口、明示参照 callback は `mapr`／`foldr` などを使えます。
-callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。
+callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。トップレベルの `def`、標準ライブラリ関数、および組み込み関数などの名前付き関数参照を渡す場合、adapter は関数値を捕捉せず本体から直接呼び出すためクロージャ環境を確保しません。
 `get`／`get_ref` のように返す所有権が違う API は別契約のままです。
 
 引数型全体の `mut T` は、有効な値型 `T` の排他参照と本体の値 view を表します。

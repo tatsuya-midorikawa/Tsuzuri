@@ -366,6 +366,24 @@ export fn zig_closure_pipeline(size: i64, seed: u64) u64 {
     return total;
 }
 
+export fn zig_filter_pipeline(size: i64, seed: u64) u64 {
+    const n = checkSize(size, 10000000);
+    const values = allocator.alloc(u64, n) catch @panic("allocation failed");
+    defer allocator.free(values);
+    const mapped = allocator.alloc(u64, n) catch @panic("allocation failed");
+    defer allocator.free(mapped);
+    for (values, 0..) |*value, index| value.* = seed +% @as(u64, @intCast(index));
+    for (values, 0..) |value, index| mapped[index] = hash(value);
+    var filtered: std.ArrayList(u64) = .empty;
+    defer filtered.deinit(allocator);
+    for (mapped) |value| {
+        if (value & 3 == 0) filtered.append(allocator, value) catch @panic("allocation failed");
+    }
+    var total: u64 = 0;
+    for (filtered.items) |value| total = total +% value;
+    return total;
+}
+
 const Edge = struct { source: u64, destination: u64 };
 
 export fn zig_graph_bfs(size: i64, seed: u64) u64 {

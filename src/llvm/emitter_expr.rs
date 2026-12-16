@@ -96,6 +96,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
             deferred_maps: BTreeMap::new(),
+            deferred_chains: BTreeMap::new(),
+            skipped_chain_locals: BTreeSet::new(),
             deferred_splits: BTreeMap::new(),
             virtual_concats: BTreeMap::new(),
             immutable_inits: BTreeMap::new(),
@@ -1001,6 +1003,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 block_result,
             ) {
                 self.deferred_splits.insert(local.id, deferred);
+                continue;
+            }
+            if self.skipped_chain_locals.remove(&local.id) {
+                continue;
+            }
+            if self.try_defer_fused_chain(
+                local,
+                expression,
+                &bindings[bind_index + 1..],
+                block_result,
+            ) {
                 continue;
             }
             if let Some(next_expr) = bindings
@@ -5128,6 +5141,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         Some(self.materialize_borrowed_call(callee, target, symbol))
     }
 
+    fn can_borrow_known_call(&mut self, expression: &TypedExpr, arity: usize) -> bool {
+        let Some(target) =
+            call_specialization::target(expression, &self.known_closures, self.module)
+        else {
+            return false;
+        };
+        target.bound + arity == self.module.functions[target.function].parameters.len()
+            && self.specializations.can_borrow(target, self.module)
+    }
+
     fn reserve_known_call(
         &mut self,
         expression: &TypedExpr,
@@ -5271,6 +5294,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "mapir" => Some((id, true, true)),
             _ => None,
         }
+    }
+
+    fn std_array_filter_target(&self, callee: &TypedExpr) -> Option<usize> {
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        let function = self.module.functions.get(id)?;
+        escape::is_std_array_filter(function).then_some(id)
     }
 
     fn peel_shared_borrow(expr: &TypedExpr) -> Option<&TypedExpr> {
@@ -5483,6 +5514,407 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             fold_target,
             fold_symbol,
         })
+    }
+
+    fn extract_array_stage<'e>(&self, expr: &'e TypedExpr) -> Option<(FusedStage, &'e TypedExpr)> {
+        if let Some((id, indexed, by_ref, pipe_order, transform, values, src_elem, dst_elem)) =
+            self.extract_array_map(expr)
+        {
+            return Some((
+                FusedStage {
+                    id,
+                    eval_after_inner: pipe_order,
+                    callback: transform.clone(),
+                    kind: FusedStageKind::Map {
+                        indexed,
+                        by_ref,
+                        src_elem: src_elem.clone(),
+                        dst_elem: dst_elem.clone(),
+                    },
+                },
+                values,
+            ));
+        }
+        let Type::Array(elem) = &expr.ty else {
+            return None;
+        };
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) => {
+                let id = self.std_array_filter_target(callee)?;
+                let [predicate, values] = args.as_slice() else {
+                    return None;
+                };
+                let Type::Reference(inner, false) = &values.ty else {
+                    return None;
+                };
+                let Type::Array(src_elem) = inner.as_ref() else {
+                    return None;
+                };
+                if src_elem != elem
+                    || matches!(predicate.kind, TypedExprKind::BorrowOperand(_))
+                    || !self.closure_unaffected_by(predicate, std::slice::from_ref(values))
+                {
+                    return None;
+                }
+                Some((
+                    FusedStage {
+                        id,
+                        eval_after_inner: false,
+                        callback: predicate.clone(),
+                        kind: FusedStageKind::Filter {
+                            elem: elem.as_ref().clone(),
+                        },
+                    },
+                    values,
+                ))
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, values, callee) => {
+                let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+                    return None;
+                };
+                let id = self.std_array_filter_target(inner_callee)?;
+                let [predicate] = partial.as_slice() else {
+                    return None;
+                };
+                let Type::Reference(inner, false) = &values.ty else {
+                    return None;
+                };
+                let Type::Array(src_elem) = inner.as_ref() else {
+                    return None;
+                };
+                if src_elem != elem || matches!(predicate.kind, TypedExprKind::BorrowOperand(_)) {
+                    return None;
+                }
+                Some((
+                    FusedStage {
+                        id,
+                        eval_after_inner: true,
+                        callback: predicate.clone(),
+                        kind: FusedStageKind::Filter {
+                            elem: elem.as_ref().clone(),
+                        },
+                    },
+                    values,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_qualifying_stages_from_borrowed<'e>(
+        &mut self,
+        mut current_values: &'e TypedExpr,
+        fe: &crate::check::effects::FusionEffects,
+        allow_head_only: bool,
+    ) -> (Vec<FusedStage>, &'e TypedExpr) {
+        let mut reversed = Vec::new();
+        while let Some(borrowed) = Self::peel_shared_borrow(current_values) {
+            let Some((stage, inner_values)) = self.extract_array_stage(borrowed) else {
+                break;
+            };
+            if stage.output_elem().needs_drop(&self.module.types()) {
+                break;
+            }
+            if self.globals.wasm_limited_heap && matches!(stage.kind, FusedStageKind::Filter { .. })
+            {
+                break;
+            }
+            if !self.can_borrow_known_call(&stage.callback, stage.arity()) {
+                break;
+            }
+            let input_drops = stage.input_elem().needs_drop(&self.module.types());
+            let alias_refs: BTreeMap<usize, &TypedExpr> = self
+                .immutable_inits
+                .iter()
+                .map(|(&id, expr)| (id, expr))
+                .collect();
+            let fold_safe = fe.callback_disjoint_from(
+                self.module,
+                &stage.callback,
+                crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                &alias_refs,
+            );
+            if fold_safe {
+                if input_drops && !allow_head_only {
+                    break;
+                }
+                reversed.push(stage);
+                current_values = inner_values;
+                if input_drops {
+                    break;
+                }
+                continue;
+            }
+            if allow_head_only
+                && fe.callback_disjoint_from(
+                    self.module,
+                    &stage.callback,
+                    crate::check::effects::FUSION_FORBIDDEN_MAP,
+                    &alias_refs,
+                )
+            {
+                reversed.push(stage);
+                current_values = inner_values;
+            }
+            break;
+        }
+        reversed.reverse();
+        (reversed, current_values)
+    }
+
+    fn collect_qualifying_stages_from_array<'e>(
+        &mut self,
+        expr: &'e TypedExpr,
+        fe: &crate::check::effects::FusionEffects,
+        allow_head_only: bool,
+    ) -> Option<(Vec<FusedStage>, &'e TypedExpr)> {
+        let (outer, inner_values) = self.extract_array_stage(expr)?;
+        if outer.output_elem().needs_drop(&self.module.types()) {
+            return None;
+        }
+        if self.globals.wasm_limited_heap && matches!(outer.kind, FusedStageKind::Filter { .. }) {
+            return None;
+        }
+        if !self.can_borrow_known_call(&outer.callback, outer.arity()) {
+            return None;
+        }
+        let input_drops = outer.input_elem().needs_drop(&self.module.types());
+        let (fold_safe, head_safe) = {
+            let alias_refs: BTreeMap<usize, &TypedExpr> = self
+                .immutable_inits
+                .iter()
+                .map(|(&id, expr)| (id, expr))
+                .collect();
+            let fold_safe = fe.callback_disjoint_from(
+                self.module,
+                &outer.callback,
+                crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                &alias_refs,
+            );
+            let head_safe = !fold_safe
+                && allow_head_only
+                && fe.callback_disjoint_from(
+                    self.module,
+                    &outer.callback,
+                    crate::check::effects::FUSION_FORBIDDEN_MAP,
+                    &alias_refs,
+                );
+            (fold_safe, head_safe)
+        };
+        if fold_safe {
+            if input_drops && !allow_head_only {
+                return None;
+            }
+            if input_drops {
+                return Some((vec![outer], inner_values));
+            }
+            let (mut stages, source) =
+                self.collect_qualifying_stages_from_borrowed(inner_values, fe, allow_head_only);
+            stages.push(outer);
+            return Some((stages, source));
+        }
+        if head_safe {
+            return Some((vec![outer], inner_values));
+        }
+        None
+    }
+
+    fn chain_closures_unaffected(
+        &self,
+        stages: &[FusedStage],
+        source: &TypedExpr,
+        folder: &TypedExpr,
+        initial: &TypedExpr,
+        fold_eval_after_inner: bool,
+    ) -> bool {
+        let mut ordered: Vec<(bool, &TypedExpr)> = Vec::with_capacity(stages.len() + 3);
+        if !fold_eval_after_inner {
+            ordered.push((true, folder));
+            ordered.push((false, initial));
+        }
+        for stage in stages.iter().rev() {
+            if !stage.eval_after_inner {
+                ordered.push((true, &stage.callback));
+            }
+        }
+        ordered.push((false, source));
+        for stage in stages {
+            if stage.eval_after_inner {
+                ordered.push((true, &stage.callback));
+            }
+        }
+        if fold_eval_after_inner {
+            ordered.push((true, folder));
+            ordered.push((false, initial));
+        }
+        for (index, &(is_closure, expr)) in ordered.iter().enumerate() {
+            if !is_closure {
+                continue;
+            }
+            let later: Vec<TypedExpr> = ordered[index + 1..]
+                .iter()
+                .map(|(_, item)| (*item).clone())
+                .collect();
+            if !self.closure_unaffected_by(expr, &later) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn try_defer_fused_chain(
+        &mut self,
+        local: &Local,
+        expression: &TypedExpr,
+        later_bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+    ) -> bool {
+        if self.debug_scope.is_some()
+            || self.overflow_counted
+            || local.mutable
+            || self.mutated_locals.contains(&local.id)
+            || !self.single_use.contains(&local.id)
+            || !matches!(expression.ty, Type::Array(_))
+            || self.extract_array_stage(expression).is_none()
+        {
+            return false;
+        }
+        let fe_cell = self.globals.fusion_effects_arc();
+        let fe = fe_cell.get_or_init(|| crate::check::effects::FusionEffects::of(self.module));
+        let Some((mut all_stages, source_values)) =
+            self.collect_qualifying_stages_from_array(expression, fe, true)
+        else {
+            return false;
+        };
+        let mut cur_id = local.id;
+        let mut absorbed_locals: Vec<usize> = Vec::new();
+        let mut step = 0usize;
+        let (folder, initial) = loop {
+            let next_expr = if step < later_bindings.len() {
+                &later_bindings[step].1
+            } else if let Some(result) = block_result {
+                result
+            } else {
+                return false;
+            };
+            if let Some((folder, initial, fold_values)) = self.extract_forward_fold(next_expr) {
+                let types = self.module.types();
+                if initial.ty.needs_drop(&types)
+                    || initial.ty.carries_loans(&types)
+                    || !self.can_borrow_known_call(folder, 2)
+                {
+                    return false;
+                }
+                let fold_effects_ok = {
+                    let alias_refs: BTreeMap<usize, &TypedExpr> = self
+                        .immutable_inits
+                        .iter()
+                        .map(|(&id, expr)| (id, expr))
+                        .collect();
+                    fe.callback_disjoint_from(
+                        self.module,
+                        folder,
+                        crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                        &alias_refs,
+                    ) && fe.expr_disjoint_from(
+                        self.module,
+                        initial,
+                        crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                        &alias_refs,
+                    )
+                };
+                if !fold_effects_ok {
+                    return false;
+                }
+                let (mut inline_stages, fold_source) =
+                    self.collect_qualifying_stages_from_borrowed(fold_values, fe, false);
+                let Some(borrowed_root) = Self::peel_shared_borrow(fold_source) else {
+                    return false;
+                };
+                if !matches!(borrowed_root.kind, TypedExprKind::Local(id) if id == cur_id) {
+                    return false;
+                }
+                for stage in &mut inline_stages {
+                    stage.eval_after_inner = true;
+                }
+                all_stages.extend(inline_stages);
+                break (folder, initial);
+            }
+            if step >= later_bindings.len() {
+                return false;
+            }
+            let (mid_local, mid_expr) = &later_bindings[step];
+            if mid_local.mutable
+                || self.mutated_locals.contains(&mid_local.id)
+                || !self.single_use.contains(&mid_local.id)
+            {
+                return false;
+            }
+            let Some((mut mid_stages, mid_source)) =
+                self.collect_qualifying_stages_from_array(mid_expr, fe, false)
+            else {
+                return false;
+            };
+            let Some(borrowed_root) = Self::peel_shared_borrow(mid_source) else {
+                return false;
+            };
+            if !matches!(borrowed_root.kind, TypedExprKind::Local(id) if id == cur_id) {
+                return false;
+            }
+            for stage in &mut mid_stages {
+                stage.eval_after_inner = true;
+            }
+            all_stages.extend(mid_stages);
+            absorbed_locals.push(mid_local.id);
+            cur_id = mid_local.id;
+            step += 1;
+        };
+        // Keep single-stage `map*` -> `fold*` on PR43's path so its IR stays identical.
+        if all_stages.len() == 1 && matches!(all_stages[0].kind, FusedStageKind::Map { .. }) {
+            return false;
+        }
+        if !self.chain_closures_unaffected(&all_stages, source_values, folder, initial, true) {
+            return false;
+        }
+        let mut reserved = Vec::with_capacity(all_stages.len());
+        for stage in all_stages {
+            let Some((target, symbol)) = self.reserve_known_call(&stage.callback, stage.arity())
+            else {
+                return false;
+            };
+            reserved.push(ReservedStage {
+                stage,
+                target,
+                symbol,
+            });
+        }
+        let Some((fold_target, fold_symbol)) = self.reserve_known_call(folder, 2) else {
+            return false;
+        };
+        for id in absorbed_locals {
+            self.skipped_chain_locals.insert(id);
+        }
+        self.deferred_chains.insert(
+            cur_id,
+            DeferredFusedChain {
+                source: source_values.clone(),
+                stages: reserved,
+                fold_target,
+                fold_symbol,
+            },
+        );
+        true
+    }
+
+    fn take_deferred_chain(&mut self, mut values: &TypedExpr) -> Option<DeferredFusedChain> {
+        while let Some(borrowed) = Self::peel_shared_borrow(values) {
+            if let TypedExprKind::Local(local_id) = borrowed.kind {
+                return self.deferred_chains.remove(&local_id);
+            }
+            let (_, inner_values) = self.extract_array_stage(borrowed)?;
+            values = inner_values;
+        }
+        None
     }
 
     fn try_emit_array_map_call(
@@ -5768,6 +6200,245 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_fused_chain_fold(
+        &mut self,
+        fold_id: usize,
+        fold_by_ref: bool,
+        fold_eval_after_inner: bool,
+        source_values: &TypedExpr,
+        stages: Vec<ReservedStage>,
+        folder: &TypedExpr,
+        fold_target: ClosureTarget,
+        fold_symbol: String,
+        initial: &TypedExpr,
+    ) -> String {
+        let temporary_base = self.temporaries.len();
+        let mut operand_cleanup = Vec::new();
+        let mut stage_directs: Vec<Option<BorrowedCall>> =
+            (0..stages.len()).map(|_| None).collect();
+        let mut fold_direct: Option<BorrowedCall> = None;
+        let mut init_val: Option<String> = None;
+
+        if !fold_eval_after_inner {
+            fold_direct =
+                Some(self.materialize_borrowed_call(folder, fold_target, fold_symbol.clone()));
+            init_val = Some(self.expression(initial));
+        }
+        for (index, reserved) in stages.iter().enumerate().rev() {
+            if !reserved.stage.eval_after_inner {
+                stage_directs[index] = Some(self.materialize_borrowed_call(
+                    &reserved.stage.callback,
+                    reserved.target,
+                    reserved.symbol.clone(),
+                ));
+            }
+        }
+        let array_val = if let TypedExprKind::BorrowOperand(op) = &source_values.kind {
+            self.operand_borrow(source_values, op, &mut operand_cleanup)
+        } else {
+            self.expression(source_values)
+        };
+        for (index, reserved) in stages.iter().enumerate() {
+            if reserved.stage.eval_after_inner {
+                stage_directs[index] = Some(self.materialize_borrowed_call(
+                    &reserved.stage.callback,
+                    reserved.target,
+                    reserved.symbol.clone(),
+                ));
+            }
+        }
+        if fold_eval_after_inner {
+            fold_direct = Some(self.materialize_borrowed_call(folder, fold_target, fold_symbol));
+            init_val = Some(self.expression(initial));
+        }
+        let stage_directs: Vec<BorrowedCall> =
+            stage_directs.into_iter().map(Option::unwrap).collect();
+        let fold_direct = fold_direct.unwrap();
+        let init_val = init_val.unwrap();
+
+        let length = self.value(format!("extractvalue %tz.array {array_val}, 1"));
+        self.assume_length(&length);
+        let src_data = self.value(format!("extractvalue %tz.array {array_val}, 0"));
+        let all_maps = stages
+            .iter()
+            .all(|reserved| matches!(reserved.stage.kind, FusedStageKind::Map { .. }));
+        if let FusedStageKind::Map { dst_elem, .. } = &stages[0].stage.kind {
+            let first_llvm_ty = self.ty(dst_elem);
+            let first_bytes = self.allocation_size(&first_llvm_ty, &length);
+            if self.globals.wasm_limited_heap {
+                let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                let req = self.value(format!("select i1 {empty}, i64 1, i64 {first_bytes}"));
+                self.instruction(format!("call void @tz.wasm.heap_fits(i64 {req})"));
+            }
+        }
+
+        let state_llvm_ty = self.ty(&initial.ty);
+        let state_slot = self.slot(&initial.ty);
+        self.instruction(format!(
+            "store {state_llvm_ty} {init_val}, ptr {state_slot}"
+        ));
+
+        let mut seen_filter = false;
+        let mut stage_ref_slots: Vec<Option<String>> = Vec::with_capacity(stages.len());
+        let mut index_slots: Vec<Option<String>> = Vec::with_capacity(stages.len());
+        for (index, reserved) in stages.iter().enumerate() {
+            match &reserved.stage.kind {
+                FusedStageKind::Map {
+                    indexed,
+                    by_ref,
+                    src_elem,
+                    ..
+                } => {
+                    stage_ref_slots.push((index > 0 && *by_ref).then(|| self.slot(src_elem)));
+                    let k_slot = (*indexed && seen_filter).then(|| {
+                        let slot = self.slot(&Type::I64);
+                        self.instruction(format!("store i64 0, ptr {slot}"));
+                        slot
+                    });
+                    index_slots.push(k_slot);
+                }
+                FusedStageKind::Filter { .. } => {
+                    stage_ref_slots.push(None);
+                    index_slots.push(None);
+                    seen_filter = true;
+                }
+            }
+        }
+        let last_elem = stages.last().unwrap().stage.output_elem();
+        let last_llvm_ty = self.ty(last_elem);
+        let fold_ref_slot = fold_by_ref.then(|| self.slot(last_elem));
+
+        let preheader = self.block.clone();
+        let header = self.label();
+        let body = self.label();
+        let latch = self.label();
+        let exit = self.label();
+        let idx = self.fresh();
+        let next_idx = self.fresh();
+        self.jump(&header);
+
+        self.begin(&header);
+        self.instruction(format!(
+            "{idx} = phi i64 [ 0, %{preheader} ], [ {next_idx}, %{latch} ]"
+        ));
+        let more = self.value(format!("icmp ult i64 {idx}, {length}"));
+        self.branch(&more, &body, &exit);
+
+        self.begin(&body);
+        let first_src_elem = stages[0].stage.input_elem();
+        let first_src_llvm_ty = self.ty(first_src_elem);
+        let src_ptr = self.element_pointer(first_src_elem, &src_data, &idx);
+        let mut cur_val = match &stages[0].stage.kind {
+            FusedStageKind::Map {
+                indexed,
+                by_ref,
+                src_elem,
+                ..
+            } => {
+                let src_arg = if *by_ref {
+                    self.borrowed_element(src_elem, &src_ptr)
+                } else {
+                    let raw = self.value(format!("load {first_src_llvm_ty}, ptr {src_ptr}"));
+                    self.clone_value(src_elem, &raw)
+                };
+                if *indexed {
+                    self.emit_borrowed_call(&stage_directs[0], &[idx.clone(), src_arg])
+                } else {
+                    self.emit_borrowed_call(&stage_directs[0], &[src_arg])
+                }
+            }
+            FusedStageKind::Filter { .. } => {
+                let raw = self.value(format!("load {first_src_llvm_ty}, ptr {src_ptr}"));
+                let keep = self.emit_borrowed_call(&stage_directs[0], std::slice::from_ref(&raw));
+                let passed = self.label();
+                self.branch(&keep, &passed, &latch);
+                self.begin(&passed);
+                raw
+            }
+        };
+
+        for (index, reserved) in stages.iter().enumerate().skip(1) {
+            match &reserved.stage.kind {
+                FusedStageKind::Map {
+                    indexed, src_elem, ..
+                } => {
+                    let elem_arg = if let Some(slot) = &stage_ref_slots[index] {
+                        let src_llvm_ty = self.ty(src_elem);
+                        self.instruction(format!("store {src_llvm_ty} {cur_val}, ptr {slot}"));
+                        self.borrowed_element(src_elem, slot)
+                    } else {
+                        cur_val
+                    };
+                    cur_val = if *indexed {
+                        let stage_idx = if let Some(k_slot) = &index_slots[index] {
+                            let k_val = self.value(format!("load i64, ptr {k_slot}"));
+                            let k_next = self.value(format!("add i64 {k_val}, 1"));
+                            self.instruction(format!("store i64 {k_next}, ptr {k_slot}"));
+                            k_val
+                        } else {
+                            idx.clone()
+                        };
+                        self.emit_borrowed_call(&stage_directs[index], &[stage_idx, elem_arg])
+                    } else {
+                        self.emit_borrowed_call(&stage_directs[index], &[elem_arg])
+                    };
+                }
+                FusedStageKind::Filter { .. } => {
+                    let keep = self
+                        .emit_borrowed_call(&stage_directs[index], std::slice::from_ref(&cur_val));
+                    let passed = self.label();
+                    self.branch(&keep, &passed, &latch);
+                    self.begin(&passed);
+                }
+            }
+        }
+
+        let cur_state = self.value(format!("load {state_llvm_ty}, ptr {state_slot}"));
+        let fold_elem_arg = if let Some(slot) = &fold_ref_slot {
+            self.instruction(format!("store {last_llvm_ty} {cur_val}, ptr {slot}"));
+            self.borrowed_element(last_elem, slot)
+        } else {
+            cur_val
+        };
+        let updated = self.emit_borrowed_call(&fold_direct, &[cur_state, fold_elem_arg]);
+        self.instruction(format!("store {state_llvm_ty} {updated}, ptr {state_slot}"));
+        self.jump(&latch);
+
+        self.begin(&latch);
+        self.instruction(format!("{next_idx} = add i64 {idx}, 1"));
+        self.jump(&header);
+
+        self.begin(&exit);
+        if all_maps {
+            let empty = self
+                .globals
+                .wasm_limited_heap
+                .then(|| self.value(format!("icmp eq i64 {length}, 0")));
+            for reserved in &stages[1..] {
+                let dst_llvm_ty = self.ty(reserved.stage.output_elem());
+                let bytes = self.allocation_size(&dst_llvm_ty, &length);
+                if let Some(empty) = &empty {
+                    let req = self.value(format!("select i1 {empty}, i64 1, i64 {bytes}"));
+                    self.instruction(format!("call void @tz.wasm.heap_fits(i64 {req})"));
+                }
+            }
+        }
+        let result = self.value(format!("load {state_llvm_ty}, ptr {state_slot}"));
+
+        self.release_operands(operand_cleanup);
+        for direct in &stage_directs {
+            self.finish_borrowed_call(direct);
+        }
+        self.finish_borrowed_call(&fold_direct);
+        self.temporaries.truncate(temporary_base);
+        for reserved in &stages {
+            self.cover_call(reserved.stage.id);
+        }
+        self.cover_call(fold_id);
+        result
+    }
+
     fn try_fuse_inline_map_into_fold(
         &mut self,
         fold_id: usize,
@@ -5798,41 +6469,115 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 initial,
             ));
         }
-        let (
-            map_id,
-            indexed,
-            map_by_ref,
-            map_pipe_order,
-            transform,
-            map_values,
-            src_elem,
-            mapped_elem,
-        ) = self.extract_array_map(borrowed)?;
-        if mapped_elem.needs_drop(&self.module.types()) {
+        if let Some(deferred) = self.take_deferred_chain(values) {
+            return Some(self.emit_fused_chain_fold(
+                fold_id,
+                fold_by_ref,
+                true,
+                &deferred.source,
+                deferred.stages,
+                folder,
+                deferred.fold_target,
+                deferred.fold_symbol,
+                initial,
+            ));
+        }
+        if !Self::peel_shared_borrow(values)
+            .is_some_and(|borrowed| self.extract_array_stage(borrowed).is_some())
+        {
             return None;
         }
-        let reordered_init = map_first.then_some(initial);
-        if !self.fusion_effects_allow(transform, folder, reordered_init) {
+        let fe_cell = self.globals.fusion_effects_arc();
+        let fe = fe_cell.get_or_init(|| crate::check::effects::FusionEffects::of(self.module));
+        let (stages, source_values) =
+            self.collect_qualifying_stages_from_borrowed(values, fe, true);
+        if stages.is_empty() {
             return None;
         }
-        let map_arity = if indexed { 2 } else { 1 };
-        let (map_target, map_symbol) = self.reserve_known_call(transform, map_arity)?;
+        if stages.len() == 1
+            && let FusedStageKind::Map {
+                indexed,
+                by_ref: map_by_ref,
+                src_elem,
+                dst_elem: mapped_elem,
+            } = &stages[0].kind
+        {
+            let reordered_init = map_first.then_some(initial);
+            if !self.fusion_effects_allow(&stages[0].callback, folder, reordered_init) {
+                return None;
+            }
+            let map_arity = if *indexed { 2 } else { 1 };
+            let (map_target, map_symbol) =
+                self.reserve_known_call(&stages[0].callback, map_arity)?;
+            let (fold_target, fold_symbol) = self.reserve_known_call(folder, 2)?;
+            let deferred = DeferredFusedMap {
+                map_id: stages[0].id,
+                indexed: *indexed,
+                map_by_ref: *map_by_ref,
+                map_pipe_order: stages[0].eval_after_inner,
+                transform: stages[0].callback.clone(),
+                values: source_values.clone(),
+                src_elem: src_elem.clone(),
+                mapped_elem: mapped_elem.clone(),
+                map_target,
+                map_symbol,
+                fold_target,
+                fold_symbol,
+            };
+            return Some(self.emit_fused_map_fold(
+                fold_id,
+                fold_by_ref,
+                map_first,
+                deferred,
+                folder,
+                initial,
+            ));
+        }
+        let fold_effects_ok = {
+            let alias_refs: BTreeMap<usize, &TypedExpr> = self
+                .immutable_inits
+                .iter()
+                .map(|(&id, expr)| (id, expr))
+                .collect();
+            fe.callback_disjoint_from(
+                self.module,
+                folder,
+                crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                &alias_refs,
+            ) && fe.expr_disjoint_from(
+                self.module,
+                initial,
+                crate::check::effects::FUSION_FORBIDDEN_FOLD,
+                &alias_refs,
+            )
+        };
+        if !fold_effects_ok
+            || !self.can_borrow_known_call(folder, 2)
+            || !self.chain_closures_unaffected(&stages, source_values, folder, initial, map_first)
+        {
+            return None;
+        }
+        let mut reserved = Vec::with_capacity(stages.len());
+        for stage in stages {
+            let (target, symbol) = self.reserve_known_call(&stage.callback, stage.arity())?;
+            reserved.push(ReservedStage {
+                stage,
+                target,
+                symbol,
+            });
+        }
         let (fold_target, fold_symbol) = self.reserve_known_call(folder, 2)?;
-        let deferred = DeferredFusedMap {
-            map_id,
-            indexed,
-            map_by_ref,
-            map_pipe_order,
-            transform: transform.clone(),
-            values: map_values.clone(),
-            src_elem: src_elem.clone(),
-            mapped_elem: mapped_elem.clone(),
-            map_target,
-            map_symbol,
+        Some(self.emit_fused_chain_fold(
+            fold_id,
+            fold_by_ref,
+            map_first,
+            source_values,
+            reserved,
+            folder,
             fold_target,
             fold_symbol,
-        };
-        Some(self.emit_fused_map_fold(fold_id, fold_by_ref, map_first, deferred, folder, initial))
+            initial,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]

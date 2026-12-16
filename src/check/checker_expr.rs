@@ -10095,7 +10095,6 @@ impl<'a> Checker<'a> {
         }
         self.inference = trial;
         let span = value.span;
-        let captured = self.callback_local(self.inference.resolve(&value.ty), span);
         let mut parameters = Vec::new();
         let mut arguments = Vec::new();
         for (parameter, actual) in expected_parameters.iter().zip(actual_parameters.iter()) {
@@ -10109,6 +10108,62 @@ impl<'a> Checker<'a> {
             parameters.push(parameter);
         }
         let result = self.inference.resolve(expected_result);
+        // PR52 Item A: a first-class named function reference needs no capture environment; call it
+        // directly with all adapted arguments so read-callback adaptation allocates nothing. Keep
+        // direct-call-only externs and builtins on the bare-reference path so E1008 validators run.
+        let mut direct_ref = &value;
+        while let TypedExprKind::Cast(inner) = &direct_ref.kind {
+            direct_ref = inner;
+        }
+        let can_inline_direct_ref = match &direct_ref.kind {
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                !self.names.direct_only_externs.contains(id)
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                !instance.builtin.is_objc()
+                    && !(instance.builtin.is_com() && instance.builtin != Builtin::ComAnchorError)
+                    && !matches!(
+                        instance.builtin,
+                        Builtin::FnPtrOf
+                            | Builtin::DynOf
+                            | Builtin::ZStringLiteral
+                            | Builtin::ZUtf8StringLiteral
+                            | Builtin::SimdAlignr
+                    )
+            }
+            TypedExprKind::GenericFunction(..) => true,
+            _ => false,
+        };
+        if can_inline_direct_ref {
+            let mut callee = direct_ref.clone();
+            callee.ty = self.inference.resolve(&callee.ty);
+            if let TypedExprKind::GenericFunction(_, ref mut types) = callee.kind {
+                for ty in types.iter_mut() {
+                    *ty = self.inference.resolve(ty);
+                }
+            }
+            if let TypedExprKind::Function(FunctionRef::Builtin(ref mut instance)) = callee.kind {
+                for ty in instance.types.iter_mut() {
+                    *ty = self.inference.resolve(ty);
+                }
+            }
+            return Ok(TypedExpr {
+                kind: TypedExprKind::Lambda(Box::new(TypedLambda {
+                    parameters,
+                    captures: Vec::new(),
+                    body: Box::new(TypedExpr {
+                        kind: TypedExprKind::Call(Box::new(callee), arguments),
+                        ty: result,
+                        span,
+                    }),
+                    owned: false,
+                    recursive: Vec::new(),
+                })),
+                ty: self.inference.resolve(expected),
+                span,
+            });
+        }
+        let captured = self.callback_local(self.inference.resolve(&value.ty), span);
         let callback = TypedExpr {
             kind: TypedExprKind::Local(captured.id),
             ty: captured.ty.clone(),

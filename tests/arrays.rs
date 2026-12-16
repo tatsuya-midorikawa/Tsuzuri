@@ -1185,3 +1185,654 @@ test "foldr loan-carrying state and string concat in folder preserve soundness" 
         }
     }
 }
+
+#[test]
+fn pr52_named_function_read_callback_adapter() {
+    let source = r#"
+def fold_own :: own i64 -> own i64 -> i64 = \total value -> total + value * 3
+def pick_second :: own 'a -> own 'a -> 'a = \_ b -> b
+def add_gen :: Add<'a> => own 'a -> own 'a -> 'a = \a b -> a + b
+def fold_own_i32 :: own i32 -> own i32 -> i32 = \total value -> total + value * 3i32
+def fold_ref :: own i64 -> ref i64 -> i64 = \total value -> total + deref value * 3
+def double_own :: own i64 -> i64 = \value -> value * 2
+def ignore_iteri :: own i64 -> own i64 -> unit = \_ _ -> ()
+def fold_with :: own i64 -> own i64 -> own i64 -> i64 = \k total value -> total + value * k
+
+def named_adapter_kernel :: own i64 -> (i64 * i64)
+fn named_adapter_kernel n =
+    let xs = new [i64](n, \i -> i + 1)
+    let a = (ref xs) |> Array.map double_own |> Array.fold fold_own 0i64
+    let b = Array.fold Int.max 0i64 (ref xs)
+    (a, b)
+
+test "1. named function read callbacks allocate zero times and match lambdas" =
+    let xs = new [i64](128, \i -> i + 1)
+    let ys = new [|i64|](128, \i -> i + 1)
+    let ys32 = new [|i32|](128, \i -> (i + 1) as i32)
+    let mut iteri_sum = 0i64
+    let s0 = Alloc.snapshot ()
+    let r_lam = (ref xs) |> Array.map (\x -> x * 2) |> Array.fold (\t v -> t + v * 3) 0i64
+    let r_pipe = (ref xs) |> Array.map (\x -> x * 2) |> Array.fold fold_own 0i64
+    let r_pipe_both = (ref xs) |> Array.map double_own |> Array.fold fold_own 0i64
+    let r_nest = Array.fold fold_own 0i64 (ref (Array.map (\x -> x * 2) (ref xs)))
+    let r_ref = (ref xs) |> Array.map (\x -> x * 2) |> Array.fold fold_ref 0i64
+    let r_owned = (ref xs) |> Array.map (\x -> x * 2) |> Array.fold_owned fold_own 0i64
+    let r_max_named = Array.fold Int.max 0i64 (ref xs)
+    let r_max_lam = Array.fold (\m v -> Int.max m v) 0i64 (ref xs)
+    let r_gen_last = Array.fold pick_second 0i64 (ref xs)
+    let r_gen_fold = Array.fold add_gen 0i64 (ref xs)
+    let r_gen_pipe = (ref xs) |> Array.map double_own |> Array.fold add_gen 0i64
+    let r_list32_named = List.fold fold_own_i32 0i32 (ref ys32)
+    let r_list32_lam = List.fold (\t v -> t + v * 3i32) 0i32 (ref ys32)
+    Array.iteri ignore_iteri (ref xs)
+    Array.iteri (\i v -> { iteri_sum = iteri_sum + i + v; () }) (ref xs)
+    let u0 = Alloc.since s0
+    let s_ln = Alloc.snapshot ()
+    let r_list_named = List.fold fold_own 0i64 (ref ys)
+    let u_ln = Alloc.since s_ln
+    let s_gl = Alloc.snapshot ()
+    let r_gen_list = List.fold add_gen 0i64 (ref ys)
+    let u_gl = Alloc.since s_gl
+    let s_ll = Alloc.snapshot ()
+    let r_list_lam = List.fold (\t v -> t + v * 3) 0i64 (ref ys)
+    let u_ll = Alloc.since s_ll
+    let _keep = xs.length + ys.length + ys32.length
+    Test.equal (ref 0i64) (ref u0.allocs)
+    Test.equal (ref 0i64) (ref u0.bytes)
+    Test.equal (ref u_ll.allocs) (ref u_ln.allocs)
+    Test.equal (ref u_ll.bytes) (ref u_ln.bytes)
+    Test.equal (ref u_ll.allocs) (ref u_gl.allocs)
+    Test.equal (ref u_ll.bytes) (ref u_gl.bytes)
+    Test.equal (ref r_lam) (ref r_pipe)
+    Test.equal (ref r_lam) (ref r_pipe_both)
+    Test.equal (ref r_lam) (ref r_nest)
+    Test.equal (ref r_lam) (ref r_ref)
+    Test.equal (ref r_lam) (ref r_owned)
+    Test.equal (ref r_max_lam) (ref r_max_named)
+    Test.equal (ref 128i64) (ref r_gen_last)
+    Test.equal (ref 8256i64) (ref r_gen_fold)
+    Test.equal (ref 16512i64) (ref r_gen_pipe)
+    Test.equal (ref 8256i64) (ref r_gen_list)
+    Test.equal (ref r_list32_lam) (ref r_list32_named)
+    Test.equal (ref r_list_lam) (ref r_list_named)
+    Test.equal (ref (8128i64 + 8256i64)) (ref iteri_sum)
+
+test "2. non-function-ref callbacks still evaluate construction once and match results" =
+    let (ka, kb) = named_adapter_kernel 16
+    Test.equal (ref 816i64) (ref ka)
+    Test.equal (ref 16i64) (ref kb)
+    let xs = new [i64](16, \i -> i + 1)
+    let k = 3i64
+    let local_fn: i64 -> i64 -> i64 = \t v -> t + v * k
+    let partial_fn = fold_with k
+    let mut make_calls = 0i64
+    let r_local = Array.fold local_fn 0i64 (ref xs)
+    let r_partial = Array.fold partial_fn 0i64 (ref xs)
+    let r_made = Array.fold ({ make_calls = make_calls + 1; fold_own }) 0i64 (ref xs)
+    let _keep = xs.length
+    Test.equal (ref 408i64) (ref r_local)
+    Test.equal (ref 408i64) (ref r_partial)
+    Test.equal (ref 408i64) (ref r_made)
+    Test.equal (ref 1i64) (ref make_calls)
+"#;
+    let module = tsuzuri::analyze_current(source).unwrap_or_else(|e| {
+        let line = source[..e.span.start].lines().count();
+        panic!("line {line} {}: {}", e.code, e.message);
+    });
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::TestRunner,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::Counting,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&module, emit_opts).unwrap();
+        assert_eq!(ir, llvm::emit_with_options(&module, emit_opts).unwrap());
+        let kernel = ir
+            .split("@tz.fn.Main.named_adapter_kernel(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert_eq!(
+            kernel.matches("@tz.alloc(").count(),
+            1,
+            "named_adapter_kernel should allocate only `xs`, zero adapter/intermediate allocs (wasm={wasm}):\n{kernel}"
+        );
+        assert!(
+            !kernel.contains("@tz.closure.drop") && !kernel.contains("@tz.desc."),
+            "named_adapter_kernel should have no closure drop or curried descriptor (wasm={wasm}):\n{kernel}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: tsuzuri::driver::Backend::Fast,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Fast -O0: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "Fast -O0 {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
+
+#[test]
+fn pr52_multi_stage_array_pipeline_fusion() {
+    let source = r#"
+def step_fold :: own i64 -> own i64 -> i64 = \acc x -> acc * 31 + x
+
+def filter_pipeline_kernel :: own i64 -> i64
+fn filter_pipeline_kernel n =
+    let xs = new [i64](n, \i -> i + 1)
+    (ref xs) |> Array.map (\x -> x * 3 + 1) |> Array.filter (\x -> x % 2 == 0) |> Array.fold (\acc x -> step_fold acc x) 0i64
+
+def map_map_kernel :: own i64 -> i64
+fn map_map_kernel n =
+    let xs = new [i64](n, \i -> i + 1)
+    (ref xs) |> Array.map (\x -> x * 2) |> Array.map (\x -> x + 5) |> Array.fold (\acc x -> acc + x) 0i64
+
+test "1. multi-stage shapes, indices, empty/all-drop/all-keep, dropping source, let chains" =
+    Test.is_true (filter_pipeline_kernel 16 != 0)
+    Test.equal (ref 352i64) (ref (map_map_kernel 16))
+    let empty: [i64] = []
+    let xs = new [i64](64, \i -> i + 1)
+    let words = new [string](6, \i -> "0123456789abcdef_0123456789abcdef_" + str (i * 10))
+    let k = 5i64
+
+    // Empty, all-dropped, all-kept
+    let r_empty = (ref empty) |> Array.map (\x -> x * 2) |> Array.filter (\x -> x > 0) |> Array.fold (\a x -> a + x) 99i64
+    let r_none = (ref xs) |> Array.filter (\x -> x < 0) |> Array.fold (\a x -> a + x) 77i64
+    let r_all = (ref xs) |> Array.where (\x -> x > 0) |> Array.fold (\a x -> a + x) 0i64
+
+    // Shapes: filter->fold, map->filter->fold, filter->map->fold, map->map->fold, map->filter->map->fold
+    let r_f_fold = Array.fold (\a x -> a + x) 0i64 (ref (Array.filter (\x -> x % 2 == 0) (ref xs)))
+    let r_mf_pipe = (ref xs) |> Array.map (\x -> x * 2 + 1) |> Array.filter (\x -> x % 3 == 0) |> Array.fold (\a x -> a + x) 0i64
+    let r_mf_nest = Array.foldr (\a x -> a + deref x) 0i64 (ref (Array.where (\x -> x % 3 == 0) (ref (Array.map_owned (\x -> x * 2 + 1) (ref xs)))))
+    let r_mf_mixed = Array.fold (\a x -> a + x) 0i64 (ref ((ref xs) |> Array.map (\x -> x * 2 + 1) |> Array.filter (\x -> x % 3 == 0)))
+    let r_fm = (ref xs) |> Array.filter (\x -> x % 4 == 0) |> Array.map (\x -> x * 10 + k) |> Array.fold (\a x -> a + x) 0i64
+    let r_mm = (ref xs) |> Array.map (\x -> x + 1) |> Array.map_owned (\x -> x * 2) |> Array.fold_owned (\a x -> a + x) 0i64
+    let r_mfm = (ref xs) |> Array.map (\x -> x + 2) |> Array.filter (\x -> x % 2 == 0) |> Array.map (\x -> x * 3) |> Array.fold (\a x -> a + x) 0i64
+
+    // Post-filter mapi / mapir indices must restart from 0 for filtered elements
+    let small = [10i64, 15, 20, 25, 30, 35, 40]
+    let r_mapi = (ref small) |> Array.filter (\x -> x % 10 == 0) |> Array.mapi (\i x -> i * 1000 + x) |> Array.fold (\a x -> a + x) 0i64
+    let r_mapir = (ref small) |> Array.where (\x -> x % 10 == 0) |> Array.mapir (\i x -> i * 1000 + deref x) |> Array.fold (\a x -> a + x) 0i64
+    // Double filter -> mapi
+    let r_ff_mapi = (ref small) |> Array.filter (\x -> x % 10 == 0) |> Array.filter (\x -> x >= 20) |> Array.mapi (\i x -> i * 100 + x) |> Array.fold (\a x -> a + x) 0i64
+
+    // Dropping source element (string) -> map -> filter -> fold
+    let r_str = (ref words) |> Array.map (\s -> s.length) |> Array.filter (\len -> len % 2 == 0) |> Array.fold (\a x -> a + x) 0i64
+
+    // Phase 2: single-use let chains and mixed let + inline
+    let a1 = Array.map (\x -> x * 2 + 1) (ref xs)
+    let b1 = Array.filter (\x -> x % 3 == 0) (ref a1)
+    let r_let_chain = Array.fold (\a x -> a + x) 0i64 (ref b1)
+
+    let a2 = (ref xs) |> Array.map (\x -> x + 1)
+    let b2 = Array.map (\x -> x * 2) (ref a2)
+    let r_let_mm = Array.fold (\a x -> a + x) 0i64 (ref b2)
+
+    let a3 = Array.filter (\x -> x % 4 == 0) (ref xs)
+    let r_let_mixed = Array.fold (\a x -> a + x) 0i64 (ref (Array.map (\x -> x * 10 + k) (ref a3)))
+
+    let _keep = xs.length + empty.length + small.length + words.length
+    Test.equal (ref 99i64) (ref r_empty)
+    Test.equal (ref 77i64) (ref r_none)
+    Test.equal (ref 2080i64) (ref r_all)
+    Test.equal (ref 1056i64) (ref r_f_fold)
+    Test.equal (ref r_mf_pipe) (ref r_mf_nest)
+    Test.equal (ref r_mf_pipe) (ref r_mf_mixed)
+    Test.equal (ref r_mf_pipe) (ref r_let_chain)
+    Test.equal (ref 5520i64) (ref r_fm)
+    Test.equal (ref r_fm) (ref r_let_mixed)
+    Test.equal (ref 4288i64) (ref r_mm)
+    Test.equal (ref r_mm) (ref r_let_mm)
+    Test.equal (ref 3360i64) (ref r_mfm)
+    // small filtered (%10==0) -> [10, 20, 30, 40], mapi -> [10, 1020, 2030, 3040], sum = 6100
+    Test.equal (ref 6100i64) (ref r_mapi)
+    Test.equal (ref 6100i64) (ref r_mapir)
+    // double filtered -> [20, 30, 40], mapi -> [20, 130, 240], sum = 390
+    Test.equal (ref 390i64) (ref r_ff_mapi)
+    // words: i=0 -> "0123...0" len 35 (odd), i=1..5 -> "0123...10..50" len 36 (even), 5 * 36 = 180
+    Test.equal (ref 180i64) (ref r_str)
+
+test "2. map->map->fold has zero intermediate allocations on both native and wasm" =
+    let xs = new [i64](128, \i -> i + 1)
+    let s0 = Alloc.snapshot ()
+    let r1 = (ref xs) |> Array.map (\x -> x * 2) |> Array.map (\x -> x + 3) |> Array.fold (\a x -> a + x) 0i64
+    let a = Array.map (\x -> x * 2) (ref xs)
+    let b = Array.map (\x -> x + 3) (ref a)
+    let r2 = Array.fold (\acc x -> acc + x) 0i64 (ref b)
+    let u = Alloc.since s0
+    let _keep = xs.length
+    Test.equal (ref 0i64) (ref u.allocs)
+    Test.equal (ref 0i64) (ref u.bytes)
+    Test.equal (ref r1) (ref r2)
+
+test "3. non-fused chains preserve results and allocate expected intermediates" =
+    let xs = new [i64](10, \i -> i + 1)
+    // Trapping predicate: filter cannot fuse with preceding map (D4 keeps map unfused)
+    let s1 = Alloc.snapshot ()
+    let r_trap_pred = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> 100 / x > 5) |> Array.fold (\a x -> a + x) 0i64
+    let u1 = Alloc.since s1
+    Test.is_true (u1.allocs >= 1)
+    // mapped = [2,4,6,8,10,12,14,16,18,20], 100/x > 5 keeps x <= 16 -> [2,4,6,8,10,12,14,16], sum = 72
+    Test.equal (ref 72i64) (ref r_trap_pred)
+
+    // Dropping intermediate element (string) does not fuse with following map
+    let s2 = Alloc.snapshot ()
+    let r_drop_mid = (ref xs) |> Array.map (\x -> "0123456789abcdef_0123456789abcdef_" + str x) |> Array.map (\s -> s.length) |> Array.fold (\a x -> a + x) 0i64
+    let u2 = Alloc.since s2
+    Test.is_true (u2.allocs >= 1)
+    Test.equal (ref 351i64) (ref r_drop_mid)
+
+    // Impure (Debug.trace) filter does not fuse at all
+    let s3 = Alloc.snapshot ()
+    let r_debug = (ref xs) |> Array.map (\x -> x + 1) |> Array.filter (\x -> { Debug.trace "p"; x % 2 == 0 }) |> Array.fold (\a x -> a + x) 0i64
+    let u3 = Alloc.since s3
+    Test.is_true (u3.allocs >= 2)
+    Test.equal (ref 30i64) (ref r_debug)
+    let _keep = xs.length
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Separate module without `Alloc.*` so we can inspect `--allocator host` WASM IR as well.
+    let ir_source = r#"
+def step_fold :: own i64 -> own i64 -> i64 = \acc x -> acc * 31 + x
+
+def filter_pipeline_kernel :: own i64 -> i64
+fn filter_pipeline_kernel n =
+    let xs = new [i64](n, \i -> i + 1)
+    (ref xs) |> Array.map (\x -> x * 3 + 1) |> Array.filter (\x -> x % 2 == 0) |> Array.fold (\acc x -> step_fold acc x) 0i64
+
+def map_map_kernel :: own i64 -> i64
+fn map_map_kernel n =
+    let xs = new [i64](n, \i -> i + 1)
+    (ref xs) |> Array.map (\x -> x * 2) |> Array.map (\x -> x + 5) |> Array.fold (\acc x -> acc + x) 0i64
+
+def main :: unit -> i32 = \() ->
+    let _a = filter_pipeline_kernel 16
+    let _b = map_map_kernel 16
+    0i32
+"#;
+    let ir_module =
+        tsuzuri::analyze_current(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Native + WASM Host IR: filter_pipeline_kernel and map_map_kernel fuse completely
+    for (wasm, allocator) in [
+        (false, llvm::Allocator::System),
+        (true, llvm::Allocator::Host),
+    ] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Console,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&ir_module, emit_opts).unwrap();
+        assert_eq!(ir, llvm::emit_with_options(&ir_module, emit_opts).unwrap());
+        for kernel_name in ["filter_pipeline_kernel", "map_map_kernel"] {
+            let body = ir
+                .split(&format!("@tz.fn.Main.{kernel_name}("))
+                .nth(1)
+                .unwrap()
+                .split("\n}\n")
+                .next()
+                .unwrap();
+            assert_eq!(
+                body.matches("@tz.alloc(").count(),
+                1,
+                "{kernel_name} should allocate only source `xs` (wasm={wasm}, allocator={allocator:?}):\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.desc.Array.")
+                    && !body.contains("@tz.fn.Array.")
+                    && !body.contains("@tz.fn.Vec.")
+                    && !body.contains("call %tz.closure "),
+                "{kernel_name} should have no Array/Vec calls or indirect closure calls (wasm={wasm}, allocator={allocator:?}):\n{body}"
+            );
+        }
+    }
+
+    // WASM limited heap (D2): filter_pipeline_kernel is NOT fused; map_map_kernel IS fused with 2 heap_fits checks
+    {
+        let wasm_limited = llvm::EmitOptions {
+            entry: llvm::Entry::Console,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::Counting,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_options(&ir_module, wasm_limited).unwrap();
+        let fp_body = ir
+            .split("@tz.fn.Main.filter_pipeline_kernel(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            fp_body.contains("@tz.desc.Array.") || fp_body.contains("@tz.fn.Array."),
+            "WASM limited heap must NOT fuse filter_pipeline_kernel:\n{fp_body}"
+        );
+        let mm_body = ir
+            .split("@tz.fn.Main.map_map_kernel(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert_eq!(
+            mm_body.matches("@tz.alloc(").count(),
+            1,
+            "WASM limited heap should still fuse map_map_kernel:\n{mm_body}"
+        );
+        assert_eq!(
+            mm_body.matches("@tz.wasm.heap_fits(").count(),
+            2,
+            "WASM limited heap must emit @tz.wasm.heap_fits for both map stages:\n{mm_body}"
+        );
+    }
+
+    // `-g` (debug info): must NOT fuse
+    {
+        let dbg_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_with_debug_info(
+            &ir_module,
+            dbg_opts,
+            &[tsuzuri::trap::TrapSource {
+                path: "Main.tz",
+                text: ir_source,
+            }],
+            false,
+            false,
+        )
+        .unwrap()
+        .ir;
+        let fp_body = ir
+            .split("@tz.fn.Main.filter_pipeline_kernel(")
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        assert!(
+            fp_body.contains("@tz.desc.Array.") || fp_body.contains("@tz.fn.Array."),
+            "-g debug build must NOT fuse filter_pipeline_kernel:\n{fp_body}"
+        );
+    }
+
+    // Native + Wasm32 × -O0/-O3 execution
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Native-only zero-allocation assertion for filter chains & D4 partial suffix fusion
+    // (WASM `Alloc` tests use counting limited heap where filter chains stay unfused per D2)
+    let native_alloc_source = r#"
+test "native filter chains allocate zero times and D4 partial fusion allocates only unfused prefix" =
+    let xs = new [i64](128, \i -> i + 1)
+    let s0 = Alloc.snapshot ()
+    let r1 = (ref xs) |> Array.map (\x -> x * 3 + 1) |> Array.filter (\x -> x % 2 == 0) |> Array.fold (\a x -> a + x) 0i64
+    let r2 = (ref xs) |> Array.filter (\x -> x % 2 == 0) |> Array.mapi (\i x -> i + x) |> Array.fold (\a x -> a + x) 0i64
+    let a = Array.map (\x -> x * 3 + 1) (ref xs)
+    let b = Array.filter (\x -> x % 2 == 0) (ref a)
+    let r3 = Array.fold (\acc x -> acc + x) 0i64 (ref b)
+    let u0 = Alloc.since s0
+    Test.equal (ref 0i64) (ref u0.allocs)
+    Test.equal (ref 0i64) (ref u0.bytes)
+    Test.equal (ref r1) (ref r3)
+    Test.is_true (r2 > 0)
+
+    // D4 partial fusion: head map has Debug.trace (impure), suffix filter |> fold still fuses
+    let s1 = Alloc.snapshot ()
+    let r_partial = (ref xs)
+        |> Array.map (\x -> { if x < 0 then { let _ = Debug.trace "m"; () } else (); x * 2 })
+        |> Array.filter (\x -> x % 4 == 0)
+        |> Array.fold (\acc x -> acc + x) 0i64
+    let u1 = Alloc.since s1
+    // Only the impure map's 128 * 8 = 1024-byte intermediate array is allocated; filter |> fold adds 0.
+    Test.equal (ref 1i64) (ref u1.allocs)
+    Test.equal (ref 1024i64) (ref u1.bytes)
+    Test.equal (ref 8320i64) (ref r_partial)
+    let _keep = xs.length
+"#;
+    let native_alloc_mod = tsuzuri::analyze_current(native_alloc_source)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &native_alloc_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "Native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    // `--overflow-report` must NOT fuse (native allocation count > 0 for filter pipeline)
+    {
+        let overflow_source = r#"
+test "overflow-report disables pipeline fusion" =
+    let xs = new [i64](16, \i -> i + 1)
+    let s0 = Alloc.snapshot ()
+    let r = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> x % 4 == 0) |> Array.fold (\a x -> a + x) 0i64
+    let u = Alloc.since s0
+    let _keep = xs.length
+    Test.is_true (u.allocs >= 2)
+    Test.equal (ref 144i64) (ref r)
+"#;
+        let overflow_mod = tsuzuri::analyze_current(overflow_source)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let report = run_tests(
+            &overflow_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                overflow: Some(tsuzuri::driver::OverflowTests {
+                    fail: false,
+                    sources: vec![tsuzuri::overflow::Source {
+                        path: "Main.tz".to_owned(),
+                        text: overflow_source.to_owned(),
+                        reported: true,
+                    }],
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("OverflowReport: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "OverflowReport: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    // Fast backend (`Backend::Fast`) at -O0
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        for test_mod in [&module, &native_alloc_mod] {
+            let report = run_tests(
+                test_mod,
+                &TestOptions {
+                    target: Target::Native,
+                    optimization: 0,
+                    backend: tsuzuri::driver::Backend::Fast,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("Fast -O0: {}", e.message));
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "Fast -O0 {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // WASM limited heap (D2 / F11): 2nd intermediate map array exceeding 16 MiB still traps
+    {
+        let f11_source = r#"
+test "wasm limited heap traps when 2nd fused map intermediate exceeds 16 MiB" =
+    let xs = new [i8](2200000, \_ -> 1i8)
+    let r = (ref xs) |> Array.map (\x -> x + 1i8) |> Array.map (\x -> x as i64) |> Array.fold (\a x -> a + x) 0i64
+    Test.is_true (r > 0)
+"#;
+        let f11_mod = tsuzuri::analyze_current(f11_source)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let report = run_tests(
+            &f11_mod,
+            &TestOptions {
+                target: Target::Wasm32,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Wasm32 F11: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_some(),
+            "Wasm32 limited heap should trap on 2nd map > 16 MiB"
+        );
+    }
+
+    // Trap order (`Domain.run`, macOS/Linux):
+    // 1. Head traps at index 1 while later filter would trap at index 0 -> unfused prefix preserves assert trap.
+    // 2. Head traps at index 1 while later filter is pure -> fused chain preserves assert trap.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let trap_order_source = r#"
+test "multi-stage trap order preserved for trapping and pure later stages" =
+    let outcome_unfused = Domain.run (\() ->
+        let xs = [0i64, 99]
+        (ref xs)
+            |> Array.map (\x -> { assert (x != 99); x })
+            |> Array.filter (\x -> 100 / x > 0)
+            |> Array.fold (\acc x -> acc + x) 0i64)
+    match outcome_unfused with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err ->
+        Test.is_true (String.contains "assert" (ref err.message))
+        Test.is_true (!(String.contains "division" (ref err.message)))
+
+    let outcome_fused = Domain.run (\() ->
+        let xs = [0i64, 99]
+        (ref xs)
+            |> Array.map (\x -> { assert (x != 99); x + 1 })
+            |> Array.filter (\x -> x % 2 == 0)
+            |> Array.fold (\acc x -> acc + x) 0i64)
+    match outcome_fused with
+    | Result.Ok _ -> Test.is_true false
+    | Result.Error err ->
+        Test.is_true (String.contains "assert" (ref err.message))
+"#;
+        let trap_mod = tsuzuri::analyze_current(trap_order_source)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &trap_mod,
+                &TestOptions {
+                    target: Target::Native,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "Native -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
