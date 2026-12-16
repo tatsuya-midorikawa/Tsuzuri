@@ -12,22 +12,23 @@
 | 起票 | 2026-12-16（HEAD `877dc284`） |
 | 承認 | 確定（[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)） |
 | 手本にする既存実装 | マニフェスト解析・相対パス検証: `src/package.rs` の `parse_manifest`・`relative_path`・`content_sha256`。モジュール探索とパッケージグラフ走査: `src/driver/project.rs` の `collect_sources`・`load_packages`・`audit`。ターゲット表現: `crates/tsuzuri-diagnostics/src/target.rs` の `Target`・`Platform`・`Os`。解析キャッシュ: `src/frontend_cache.rs`・`src/package_summary.rs`・`src/resident.rs` |
-| 主な影響ファイル | `crates/tsuzuri-diagnostics/src/target.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/package.rs`, `src/driver.rs`, `src/driver/project.rs`, `src/frontend_cache.rs`, `src/package_summary.rs`, `src/resident.rs`, `src/main.rs`, `tests/packages.rs`, `tests/packages.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/language/07-diagnostics.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language.md`, `docs/architecture.md`, `README.md`, `_features/README.md`, `_features/GUIDE.md` |
+| 主な影響ファイル | `crates/tsuzuri-diagnostics/src/target.rs`, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/package.rs`, `src/fetch.rs`, `src/driver.rs`, `src/driver/project.rs`, `src/frontend_cache.rs`, `src/package_summary.rs`, `src/resident.rs`, `src/main.rs`, `tests/packages.rs`, `tests/packages.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/language/07-diagnostics.md`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language.md`, `docs/architecture.md`, `README.md`, `_features/README.md`, `_features/GUIDE.md` |
 
 ## 実装者向け早見
 
 - **ゴール**:
-  1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
-  2. ルートパッケージだけでなく依存パッケージ（`path`・`git`・レジストリ・[E28](E28-tzlib-portable-package-archive.md) の `.tzlib`）にも同一ターゲット条件で `[sources]` を適用する。
-  3. `tsuzuri check` および `tsuzuri audit` に `--target <native|wasm32|wasm64|TRIPLE>` を追加し、開発機と異なる OS 向けの静的検査を可能にする。
-  4. `tsuzuri fmt`・`package::content_sha256`・`--emit tzlib`・`tsuzuri audit` では非アクティブな `[sources]` ディレクトリも除外せず構文検証・収録・`extern` 監査の対象に含める。
+  1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリと `excludes` 指定ディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
+  2. `excludes` に指定されたフォルダ（内部ドキュメント・サンプル・ベンチマーク・ツール等）は、ディレクトリ走査自体をスキップしてビルド・検査・`fmt`・`audit`・`package::content_sha256`・`--emit tzlib`・Git 依存取得のすべてから一貫して除外する（アーカイブ展開後などフォルダが存在しない環境でもエラーにしない）。
+  3. ルートパッケージだけでなく依存パッケージ（`path`・`git`・レジストリ・[E28](E28-tzlib-portable-package-archive.md) の `.tzlib`）にも同一ターゲット条件および `excludes` 規則で `[sources]` を適用する。
+  4. `tsuzuri check` および `tsuzuri audit` に `--target <native|wasm32|wasm64|TRIPLE>` を追加し、開発機と異なる OS 向けの静的検査を可能にする。
+  5. `tsuzuri fmt`・`package::content_sha256`・`--emit tzlib`・`tsuzuri audit` では、ターゲット別の絞り込みは行わず全ターゲットの和集合（`common` ∪ 全ターゲットキー − `excludes`）を対象として構文検証・収録・`extern` 監査を行う。
 - **既存プロジェクトの不変性**: `[sources]` を持たず `--target` も指定しない既存プロジェクトでは、収集ファイル順序・構文キャッシュ・縮小解析キャッシュ・生成 LLVM IR を **1 byte も変えない**。
 
 ## 目的
 
-UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`MacOS/`（AppKit・Metal・Objective-C `extern class`）、`Windows/`（Win32・Direct3D 11・COM `extern interface`）、`Linux/`（Wayland・Vulkan）のように数千行規模の OS 固有バックエンドがディレクトリ単位で分かれる。現行の `collect_sources` はパッケージ配下の全 `.tz` ファイルを無条件に収集するため、単一パッケージ内に複数 OS のバックエンドを同居させると非対応 OS 側の宣言（データシンボル `E1008`、`MainThread` や `Com.create` の `PlatformUnsupportedApi`、同名モジュールの `DuplicateModule`）でビルドが失敗する。また、`common` に共通ディレクトリを毎回手作業で列挙する方式では、開発規模の拡大に伴って設定の保守コストが増大する。
+UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`MacOS/`（AppKit・Metal・Objective-C `extern class`）、`Windows/`（Win32・Direct3D 11・COM `extern interface`）、`Linux/`（Wayland・Vulkan）のように数千行規模の OS 固有バックエンドがディレクトリ単位で分かれる。現行の `collect_sources` はパッケージ配下の全 `.tz` ファイルを無条件に収集するため、単一パッケージ内に複数 OS のバックエンドを同居させると非対応 OS 側の宣言（データシンボル `E1008`、`MainThread` や `Com.create` の `PlatformUnsupportedApi`、同名モジュールの `DuplicateModule`）でビルドが失敗する。また、`docs/`・`examples/`・`benchmarks/`・内部ツール置き場などのパッケージに含めたくないフォルダに `.tz` サンプルやシンボリックリンク・多数のサブディレクトリが置かれていると、ビルド・`.tzlib` 収録・ディレクトリ上限検査（`E1017`）やシンボリックリンク不追従検査（`E1011`）へ意図せず巻き込まれる。さらに、`common` に共通ディレクトリを毎回手作業で列挙する方式では、開発規模の拡大に伴って設定の保守コストが増大する。
 
-本チケットでは、[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) の第 1 段階として `common = ["*"]` とターゲット別ディレクトリ自動除外を備えた `[sources]` セクション、および `check` / `audit` の `--target` 対応を実装する。小粒度の宣言切替を担う `@cfg(...)` 属性は後続の [E32](E32-cfg-conditional-compilation-attribute.md) で追加する。
+本チケットでは、[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) の第 1 段階として `common = ["*"]` とターゲット別ディレクトリ自動除外・`excludes` 除外フォルダ指定を備えた `[sources]` セクション、および `check` / `audit` の `--target` 対応を実装する。小粒度の宣言切替を担う `@cfg(...)` 属性は後続の [E32](E32-cfg-conditional-compilation-attribute.md) で追加する。
 
 ## 着手条件と停止条件
 
@@ -57,8 +58,8 @@ UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`
 ## 変えてはいけない意味
 
 1. `[sources]` セクションを持たないパッケージのモジュール収集順序・名前空間解決・生成 LLVM IR は従来と完全に一致させる。
-2. `package::content_sha256` はホスト OS や `--target` に依存せず、パッケージ内の `Tsuzuri.toml` と全ディレクトリの `.tz` / `.tt` / `.tc` から決定論的に同一の SHA-256 を算出する。
-3. シンボリックリンク不追従（`E1011` `symlink_not_followed`）および 1,024 ディレクトリ / 深さ 16 / 4,096 ファイルの上限（`E1017` `module_discovery_limit`）を維持する。
+2. `package::content_sha256` はホスト OS や `--target` に依存せず、パッケージ内の `Tsuzuri.toml` と全ターゲット有効ソース（`AllTargets`：`excludes` および明示 `common` 外を除く全ターゲット分の `.tz` / `.tt` / `.tc`）から決定論的に同一の SHA-256 を算出する。ローカルディレクトリ・Git 依存取得・`.tzlib` アーカイブの間でハッシュ規則を完全に一致させる。
+3. 走査対象ディレクトリに対するシンボリックリンク不追従（`E1011` `symlink_not_followed`）および 1,024 ディレクトリ / 深さ 16 / 4,096 ファイルの上限（`E1017` `module_discovery_limit`）を維持する（`excludes` に該当し走査をスキップしたディレクトリ配下は上限カウントおよびシンボリックリンク検査の対象外）。
 
 ## 仕様
 
@@ -82,14 +83,15 @@ UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`
 ```toml
 [sources]
 common = ["*"]
+excludes = ["docs", "examples"]
 macos = ["MacOS"]
 windows = ["Windows"]
 linux = ["Linux"]
 ```
 
-1. **受付キー（6 種固定）**:
-   - `common`・`macos`・`windows`・`linux`・`unix`・`wasm` のみを受け付ける。
-   - 未知キーは `E0002`（`unknown_manifest_key`: `unknown sources key; expected common, macos, windows, linux, unix, or wasm`）、同一キーの重複は `E0002`（`duplicate_manifest_key`）とする。
+1. **受付キー（7 種固定）**:
+   - `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm` のみを受け付ける。
+   - 未知キーは `E0002`（`unknown_manifest_key`: `unknown sources key; expected common, excludes, macos, windows, linux, unix, or wasm`）、同一キーの重複は `E0002`（`duplicate_manifest_key`）とする。
    - `TargetProfile` との一致規則:
      - `macos`: `os == Some("macos")`
      - `windows`: `os == Some("windows")`
@@ -97,26 +99,37 @@ linux = ["Linux"]
      - `unix`: `family == "unix"`（`macos` および `linux` で真）
      - `wasm`: `family == "wasm"`（`wasm32` および `wasm64` で真）
 2. **`common` と `"*"` の構文規則**:
-   - `common` キー省略時と `common = ["*"]`（1 要素のみ）は同一の意味（ルート直下の `.tz`/`.tt`/`.tc` ファイル ＋ 全ターゲットキー登録ディレクトリの和集合 $R$ を除く全サブディレクトリ）として扱う。
+   - `common` キー省略時と `common = ["*"]`（1 要素のみ）は同一の意味（ルート直下の `.tz`/`.tt`/`.tc` ファイル ＋ `excludes` 集合 $E$ および全ターゲットキー登録ディレクトリの和集合 $R$ を除く全サブディレクトリ）として扱う。
    - `common = ["Core", "Layout"]` のような明示ディレクトリ配列（空配列 `[]` を含む）も許可する。明示リスト指定時も、パッケージルート直下の `.tz`/`.tt`/`.tc` ファイルは常に共通ソースに含める。
-   - `"*"` と他パスの混在（`common = ["*", "Core"]`）、`common` 以外のキーでの `"*"` 指定、および `*`・`?`・`[` を含む文字列はすべて `E0002`（新規診断 kind `invalid_sources_entry`）で拒否する。
+   - `excludes` は除外する相対ディレクトリパスの配列（空配列 `[]` 許可）とする。
+   - `"*"` と他パスの混在（`common = ["*", "Core"]`）、`common` 以外のキー（`excludes` を含む）での `"*"` 指定、および `*`・`?`・`[` を含む文字列はすべて `E0002`（新規診断 kind `invalid_sources_entry`）で拒否する。
 3. **パス形式と親子（ネスト）禁止規則**:
-   - `"*"` 以外の各要素は `/` 区切りの相対ディレクトリパス（`backends/windows` のような多段パス可）とし、空文字列・先頭または末尾 `/`・空セグメント・`.`・`..`・`.` 始まりセグメント・`\` を含む指定は `E0002`（`invalid_sources_entry`）で拒否する。
-   - 同一キー内での重複（ASCII 大文字・小文字のみ異なる重複を含む）、および明示 `common` 配列とターゲットキー間での同一パス重複は `E0002`（`duplicate_sources_entry`）で拒否する。
+   - `"*"` 以外の各要素は `/` 区切りの相対ディレクトリパス（`backends/windows`・`docs/samples` のような多段パス可）とし、空文字列・先頭または末尾 `/`・空セグメント・`.`・`..`・`.` 始まりセグメント・`\` を含む指定は `E0002`（`invalid_sources_entry`）で拒否する。
+   - 同一キー内での重複（ASCII 大文字・小文字のみ異なる重複を含む）、明示 `common` 配列とターゲットキー間での同一パス重複、および `excludes` と他キー（明示 `common`・全ターゲットキー）との間の同一パス重複は `E0002`（`duplicate_sources_entry`）で拒否する。
    - 異なるターゲットキー間での同一パス共有（例: `macos = ["MacOS", "Unix"]` と `linux = ["Linux", "Unix"]`）は許可する。
-   - 異なる 2 つのパス間で一方が他方の親ディレクトリ（プレフィックス）になる指定（例: `"Windows"` と `"Windows/Arm64"`、または `"Unix"` と `"Unix/Compat"`。ASCII 大文字・小文字無視で比較）は、非アクティブ親とアクティブ子の矛盾を防ぐため `E0002`（`nested_sources_directory`）で拒否する。
+   - 異なる 2 つのパス間で一方が他方の親ディレクトリ（プレフィックス）になる指定（例: `"Windows"` と `"Windows/Arm64"`、`"Unix"` と `"Unix/Compat"`、`"docs"` と `"docs/samples"`、`macos = ["MacOS"]` と `excludes = ["MacOS/Scratch"]`。ASCII 大文字・小文字無視で比較）は、包含関係の矛盾を防ぐため `E0002`（`nested_sources_directory`）で拒否する。
 4. **ディレクトリ実在・通常ディレクトリ・大文字小文字一致検査**:
-   - パッケージロード時、現在のターゲットで有効かどうかにかかわらず、`[sources]` に記載されたすべてのディレクトリパスについて以下を検査する：
+   - **`common`（明示リスト）およびターゲット 5 キー（`macos`・`windows`・`linux`・`unix`・`wasm`）**: パッケージロード時、現在のターゲットで有効かどうかにかかわらず、記載されたすべてのディレクトリパスについて以下を検査する：
      - パスがシンボリックリンクである場合は `E1011`（既存の `symlink_not_followed`）。
      - パスが存在しない、または通常ディレクトリでない（通常ファイル等）場合は `E1011`（既存の `invalid_source_path`）。
      - 各パスセグメントが親ディレクトリの `fs::read_dir` エントリ名と ASCII 大文字・小文字まで完全一致しない場合（例: ディスク上は `MacOS` なのに `"macOS"` と記述）は `E1011`（既存の `source_filename_case_mismatch`）。
-   - 実在する空ディレクトリ（内部に `.tz`/`.tt`/`.tc` が 0 件）は許可する。
+     - 実在する空ディレクトリ（内部に `.tz`/`.tt`/`.tc` が 0 件）は許可する。
+   - **`excludes` キーの特則**:
+     - 指定されたディレクトリパス（またはその途中セグメント）がディスク上に**存在しない場合はエラーにしない**（`--emit tzlib` や Git 依存ストア展開後は `excludes` フォルダ自体が含まれないため、存在チェックを必須にすると展開後のロードが必ず失敗する）。
+     - パス（または途中セグメント）がディスク上に存在する場合、各セグメントが親ディレクトリの `fs::read_dir` エントリ名と ASCII 大文字・小文字違いでのみ一致するとき（例: ディスク上は `Docs` なのに `"docs"` と記述）は、OS 間の挙動差異を防ぐため `E1011`（`source_filename_case_mismatch`）で拒否する。
+     - 指定されたパスまたは途中セグメントが通常ファイル（ディレクトリではない）の場合は `E1011`（`invalid_source_path`）で拒否する（`excludes` はディレクトリ単位専用とする）。
+     - 一致したディレクトリ（対象がディレクトリへのシンボリックリンクの場合も含め、リンク先を辿らずに）はその時点で走査をスキップし、配下のファイル・サブディレクトリに対するシンボリックリンク検査や 1,024 ディレクトリ / 深さ 16 の上限カウントの対象外とする。
 5. **集合選択と依存パッケージへの適用**:
-   - ルートパッケージおよび全依存パッケージ（`path`・`git`・レジストリ・`.tzlib`）のそれぞれで、ビルド／検査の単一 `TargetProfile` に基づいて有効ソース集合を決定する：
-     - `common` がワイルドカード（省略または `["*"]`）のとき: パッケージ配下の全ソースから、非アクティブなターゲット専用ディレクトリ集合 $R \setminus A$ 配下を除外した集合。
-     - `common` が明示リスト $C$ のとき: ルート直下のソースファイル ＋ ディレクトリ集合 $C \cup A$ 配下のソース集合。
+   - ルートパッケージおよび全依存パッケージ（`path`・`git`・レジストリ・`.tzlib`）のそれぞれで、`excludes` 集合 $E$・全ターゲット登録ディレクトリ和集合 $R$・単一 `TargetProfile` で有効なターゲット登録ディレクトリ和集合 $A \subseteq R$ に基づき、以下の 2 モードでソース集合を決定する：
+     - **選択ターゲットモード `Selected(profile)`**（`build`（`tzlib` 以外）・`check`・`test`・`run`・`bench`・`doc`・`api-diff`・`lsp`・`kg`・`audit` のアクティブ解析）:
+       - `common` がワイルドカード（省略または `["*"]`）のとき: ルート直下のソースファイル ＋ $E \cup (R \setminus A)$ を除く全サブディレクトリ配下のソース集合。
+       - `common` が明示リスト $C$ のとき: ルート直下のソースファイル ＋ ディレクトリ集合 $C \cup A$ 配下のソース集合（未登録ディレクトリおよび $E$ は走査しない）。
+     - **全ターゲットモード `AllTargets`**（`fmt`・`package::content_sha256`・`--emit tzlib`・Git 依存取得・`audit` の全ソース走査）:
+       - `common` がワイルドカード（省略または `["*"]`）のとき: ルート直下のソースファイル ＋ $E$ を除く全サブディレクトリ配下のソース集合。
+       - `common` が明示リスト $C$ のとき: ルート直下のソースファイル ＋ ディレクトリ集合 $C \cup R$ 配下のソース集合（未登録ディレクトリおよび $E$ は走査しない）。
+       - いずれの場合も `AllTargets` はすべての `TargetProfile` に対する `Selected(profile)` の和集合と一致する。
 
-### 3. CLI・キャッシュ・`.tzlib`・監査の動作仕様
+### 3. CLI・キャッシュ・`.tzlib`・Git 依存・監査の動作仕様
 
 1. **`tsuzuri check` / `tsuzuri audit` の `--target` 対応**:
    - `tsuzuri check [<input>] [--target <target>] [--json] [--deny-warnings] ...` を受理し、指定された `--target`（未指定時はホストネイティブ）から求めた `TargetProfile` でルートおよび全依存パッケージの `[sources]` を評価して型検査する。
@@ -124,11 +137,13 @@ linux = ["Linux"]
 2. **キャッシュキーと常駐サーバーの分離**:
    - `src/frontend_cache.rs` の構文パック（`TZFRONT`）はファイル単位のまま全ターゲットで共有し、プロジェクトマニフェスト `m-<project key>.json`・`src/package_summary.rs`（`TZDEPS`）・`src/resident.rs` のプロジェクト識別キーに `TargetProfile::cache_key()` を含める（既定ターゲット単体で使う場合のヒット率は従来どおり維持する）。
 3. **`tsuzuri fmt`（`--check` 含む）**:
-   - `[sources]` のディレクトリ実在・ケース一致検査を実行したうえで、ターゲットによる除外を行わず**パッケージ内の全ディレクトリのソース**を一括でパース・整形する。
-4. **`package::content_sha256` と `--emit tzlib`**:
-   - 全ディレクトリのソースをハッシュ計算・収録対象にする。[E28](E28-tzlib-portable-package-archive.md) の `--emit tzlib` 実行時は、ホストターゲットの `analyze_all` に加え、非アクティブ `[sources]` ディレクトリ内の全ソースに対しても `parser::parse_with_source` を通して構文エラーが 0 件であることを確認する。
-5. **`tsuzuri audit` の全ディレクトリ `extern` 監査**:
-   - 選択された `TargetProfile` に対する型付き `capabilities::analyze` に加え、非アクティブ `[sources]` ディレクトリ内の全ソースファイルをパースして `extern`（`extern def`・`extern view`・`extern class`・`extern interface`）と `@trusted` 属性を走査し、未許可 `ffi` 権限の使用（`E1036`）・未信頼 `extern` 警告（`W1010`）・`Report` の `extern` 一覧へ重複なく統合する（別 OS ディレクトリに同名モジュールがあっても `DuplicateModule` を起こさない）。
+   - `[sources]` のディレクトリ検証を実行したうえで、`AllTargets` モードで収集した**全ターゲットのソース**（`excludes` および明示 `common` 外を除く）を一括でパース・整形する。
+4. **`package::content_sha256`・`--emit tzlib`・Git 依存取得（`src/fetch.rs`）**:
+   - すべて `AllTargets` モードで収集したソース（`excludes` および明示 `common` 外を除く全ターゲットのソース）をハッシュ計算・収録対象にする。
+   - `src/fetch.rs` の `download` / `parse_tree` はリポジトリルートの `Tsuzuri.toml` を先に読み出して `[sources]` を解析し、`AllTargets` に含まれないパス（`excludes` 配下、および明示 `common` 指定時の `C ∪ R` 外）をストア書き込みと `content_sha256` 計算の前に除外する。これにより、ローカル作業木（`package_sha256`）・`tsuzuri publish`・Git 依存取得・`--emit tzlib` のすべてで SHA-256 が完全に一致する（`[sources]` を持たない既存パッケージでは動作不変）。
+   - [E28](E28-tzlib-portable-package-archive.md) の `--emit tzlib` 実行時は、ホストターゲットの `analyze_all` に加え、`AllTargets` に含まれる非アクティブ `[sources]` ディレクトリ内の全ソースに対しても `parser::parse_with_source` を通して構文エラーが 0 件であることを確認する（`excludes` 配下のファイルはアーカイブに含めず、構文検査も対象外とする）。また `.tzlib` デコード時（`tzlib::decode`）は `Tsuzuri.toml` の `[sources]` に反して `AllTargets` 外（`excludes` 配下等）のパスが混入しているアーカイブを `E2007`（`tzlib_invalid`）で拒否する。
+5. **`tsuzuri audit` の全ターゲット `extern` 監査**:
+   - 選択された `TargetProfile` に対する型付き `capabilities::analyze` に加え、`AllTargets` に含まれる非アクティブ `[sources]` ディレクトリ内の全ソースファイルをパースして `extern`（`extern def`・`extern view`・`extern class`・`extern interface`）と `@trusted` 属性を走査し、未許可 `ffi` 権限の使用（`E1036`）・未信頼 `extern` 警告（`W1010`）・`Report` の `extern` 一覧へ重複なく統合する（別 OS ディレクトリに同名モジュールがあっても `DuplicateModule` を起こさない。`excludes` 配下はパッケージ構成ソースではないため監査対象外）。
 
 ### 他チケットへの提供インターフェース
 
@@ -140,28 +155,34 @@ linux = ["Linux"]
    - `crates/tsuzuri-diagnostics/src/target.rs` に `TargetProfile` を追加する。
    - `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs` に `InvalidSourcesEntry`（`invalid_sources_entry`, `E0002`）・`DuplicateSourcesEntry`（`duplicate_sources_entry`, `E0002`）・`NestedSourcesDirectory`（`nested_sources_directory`, `E0002`）を追加し、`node scripts/gen-docs.mjs` で診断表を同期する。
 2. **`Manifest::sources` のパース（`src/package.rs`）**:
-   - `SourcesSettings { pub common: CommonSources, pub targets: BTreeMap<SourceTargetKey, Vec<PathBuf>> }`（`CommonSources::All` 既定 / `Explicit(Vec<PathBuf>)`）を `Manifest` に追加し、`parse_manifest` で構文・重複・親子プレフィックス禁止を検証する。
-3. **ディレクトリ検証とターゲット別 `collect_sources`（`src/driver/project.rs`）**:
-   - パッケージごとに `validate_sources_directories(root, &manifest.sources)` を実行し、`fs::symlink_metadata` と親 `fs::read_dir` 照合で実在・非シンボリックリンク・大文字小文字完全一致を確認する。
-   - `collect_package_sources(root, package_roots, &manifest.sources, mode)`（`mode`: `Selected(TargetProfile)` または `AllDirectories`）を用意し、`build` / `test` / `check` / `lsp` / `doc` / `api-diff` は `Selected(profile)`、`fmt` / `content_sha256` / `tzlib` 収録は `AllDirectories` を渡す。
+   - `SourcesSettings { pub common: CommonSources, pub excludes: Vec<PathBuf>, pub targets: BTreeMap<SourceTargetKey, Vec<PathBuf>> }`（`CommonSources::All` 既定 / `Explicit(Vec<PathBuf>)`）を `Manifest` に追加し、`parse_manifest` で構文・重複（`excludes` 含む）・親子プレフィックス禁止を検証する。
+   - 相対パスが `AllTargets` に含まれるかを判定する純粋関数 `SourcesSettings::includes_all_targets_path(&self, relative: &str) -> bool`（および `excludes` 一致判定）を提供し、`src/driver/project.rs`・`src/fetch.rs`・（E28 マージ後の）`src/tzlib.rs` で共有する。
+3. **ディレクトリ検証とターゲット別 `collect_sources`（`src/driver/project.rs`, `src/fetch.rs`）**:
+   - パッケージごとに `validate_sources_directories(root, &manifest.sources)` を実行し、`common` 明示リストおよびターゲット 5 キーは実在・通常ディレクトリ・非シンボリックリンク・大文字小文字完全一致を検証し、`excludes` は不在を許容しつつ存在時の大文字小文字一致・非通常ファイルを検証する。
+   - `collect_package_sources(root, package_roots, &manifest.sources, mode)`（`mode`: `Selected(TargetProfile)` または `AllTargets`）を用意し、`build` / `test` / `check` / `lsp` / `doc` / `api-diff` は `Selected(profile)`、`fmt` / `content_sha256` / `tzlib` 収録は `AllTargets` を渡す。
+   - `src/fetch.rs` の `package_sha256` が `collect_package_sources(..., AllTargets)` を使うようにし、`download` / `parse_tree` も `Tsuzuri.toml` の `manifest.sources` に基づいて `AllTargets` 外のエントリ（`excludes` 配下等）を除外する。
 4. **`check` / `audit` の `--target` とキャッシュキー更新（`src/main.rs`, `src/frontend_cache.rs`, `src/package_summary.rs`, `src/resident.rs`）**:
-   - `Action::Check` と `audit_command` で `--target` を解析して `Project` ロードへ `TargetProfile` を渡し、非アクティブディレクトリの AST `extern` 監査を `Project::audit` に統合する。
+   - `Action::Check` と `audit_command` で `--target` を解析して `Project` ロードへ `TargetProfile` を渡し、`AllTargets` の非アクティブディレクトリの AST `extern` 監査を `Project::audit` に統合する。
 
 ## 実装手順
 
 1. **ベースライン確認**: `cargo clippy --workspace --lib --bins -- -D warnings` と `cargo nextest run --locked --test suite_tooling packages::` を実行し通過件数を控える。
-2. **`TargetProfile`・診断 `kind`・`parse_manifest` の `[sources]` 実装**: `SourcesSettings` のパースと構文エラー（未知キー、`"*"` 混在、glob 文字、重複、親子ネスト）の単体テストを追加して通す。
-3. **ディレクトリ検証とターゲット別 `collect_sources` の実装**: ルートパッケージおよび依存パッケージで `common = ["*"]` からの自動除外、複数 OS キー間の `Unix/` 共有、空ディレクトリ許容、不在パス・シンボリックリンク・大文字小文字不一致の `E1011` 拒否を実装し、`tests/packages.rs` で検証する。
-4. **`check --target`・キャッシュキー分離・`fmt` / `audit` 全ディレクトリ対応**: `tsuzuri check --target <TRIPLE>`、ターゲット別 `TZDEPS` / フロントエンドマニフェストキー、`fmt` の全ディレクトリ整形、`audit` の非アクティブ OS ディレクトリ内 `extern` / `@trusted` 検出を実装し、CLI 統合テストを通す。
+2. **`TargetProfile`・診断 `kind`・`parse_manifest` の `[sources]` 実装**: `SourcesSettings`（`common`・`excludes`・ターゲット 5 キー）のパースと構文エラー（未知キー、`"*"` 混在、`excludes` での `"*"`、glob 文字、重複、親子ネスト）の単体テストを追加して通す。
+3. **ディレクトリ検証・ターゲット別 `collect_sources`・`fetch` 整合の実装**: ルートパッケージおよび依存パッケージで `common = ["*"]` からの自動除外、`excludes` の走査スキップ（不在許容・存在時ケース一致/通常ファイル拒否・配下シンボリックリンク/上限回避）、明示 `common` 時の `AllTargets` 絞り込み、複数 OS キー間の `Unix/` 共有、空ディレクトリ許容、不在パス・シンボリックリンク・大文字小文字不一致の `E1011` 拒否、および `src/fetch.rs` での `content_sha256` 一致を実装し、`tests/packages.rs` で検証する。
+4. **`check --target`・キャッシュキー分離・`fmt` / `audit` 全ターゲット対応**: `tsuzuri check --target <TRIPLE>`、ターゲット別 `TZDEPS` / フロントエンドマニフェストキー、`fmt` の全ターゲット整形（`excludes` 除外）、`audit` の非アクティブ OS ディレクトリ内 `extern` / `@trusted` 検出（`excludes` 除外）を実装し、CLI 統合テストを通す。
 5. **ドキュメント同期・ゲート検証**: `docs/language.md`・`docs/architecture.md`・`README.md` を更新し、`node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`・`node scripts/check-pr-ready.mjs` および T2 テストを通す。
 
 ## テスト計画
 
 - **単体テスト（`tests/packages.rs`, `src/main.rs`）**:
   - `common = ["*"]`（および `common` 省略）＋ `macos` / `windows` / `linux` 指定時に、各 `TargetProfile` で該当 OS ディレクトリのみが収集され他 OS ディレクトリが除外されること。
-  - 依存パッケージ側の `[sources]` が消費者パッケージの `--target` に連動して切り替わること。
+  - `excludes = ["docs", "examples/demo"]` を指定したとき、`docs/` や `examples/demo/` 配下の `.tz` / `.tt` / `.tc` が `check` / `build` / `fmt` / `audit` / `package::content_sha256` / Git 依存取得（`fetch`・`publish`）のすべてから除外されること。
+  - `excludes` 指定ディレクトリがディスク上に存在しない場合でも正常にロードできること（展開済み `.tzlib`・Git ストア前提）。
+  - `excludes` 指定ディレクトリ配下にシンボリックリンクや深いサブディレクトリがあっても `E1011` / `E1017` にならずスキップされる一方、`Docs` に対する `"docs"` のケース不一致は `E1011`（`source_filename_case_mismatch`）、通常ファイル指定は `E1011`（`invalid_source_path`）で拒否されること。
+  - `common = ["Core"]` のような明示リスト指定時、`Core` およびターゲットキーに属さない未登録ディレクトリ配下の `.tz` が `AllTargets`（`fmt`・`content_sha256`・`--emit tzlib`・`audit`）にも含まれないこと。
+  - 依存パッケージ側の `[sources]`（`excludes` 含む）が消費者パッケージの `--target` に連動して切り替わること。
   - `macos = ["MacOS", "Unix"]`・`linux = ["Linux", "Unix"]` 共有時に macOS/Linux で 1 回だけ収集され Windows で除外されること、および空の `Windows/` ディレクトリが許容されること。
-  - `"*"` 混在、glob 文字、存在しないディレクトリ、通常ファイル指定、シンボリックリンク、`MacOS` に対する `"macOS"` ケース不一致、`"Windows"` と `"Windows/Arm64"` の親子ネストが指定どおりの診断コード（`E0002` / `E1011`）で拒否されること。
+  - `"*"` 混在、`excludes = ["*"]`、glob 文字、存在しないソースディレクトリ、通常ファイル指定、シンボリックリンク、`MacOS` に対する `"macOS"` ケース不一致、`excludes` と他キー間の重複、`excludes` 内やキー間の親子ネスト（`"Windows"` と `"Windows/Arm64"`、`"docs"` と `"docs/samples"` 等）が指定どおりの診断コード（`E0002` / `E1011`）で拒否されること。
 - **CLI / E2E テスト（`tests/packages.mjs`）**:
-  - `MacOS/Backend.tz` と `Windows/Backend.tz` に同名関数を持つパッケージに対し、同一ホスト上から `tsuzuri check --target aarch64-apple-darwin` と `tsuzuri check --target x86_64-pc-windows-msvc` が両方成功し、キャッシュ汚染が起きないこと。
-  - 非アクティブ OS ディレクトリ内の未整形ファイルで `tsuzuri fmt --check` が失敗し、非アクティブ OS ディレクトリ内の `@trusted` なし `extern` が `tsuzuri audit --deny-warnings` で検出されること。
+  - `MacOS/Backend.tz` と `Windows/Backend.tz` に同名関数を持ち、`excludes = ["docs", "examples"]`（配下に構文エラーや別 `Main.tz` を含む `.tz` を配置）を宣言したパッケージに対し、同一ホスト上から `tsuzuri check --target aarch64-apple-darwin`・`tsuzuri check --target x86_64-pc-windows-msvc`・`tsuzuri fmt --check`・`tsuzuri audit` がすべて期待どおり動作し、キャッシュ汚染が起きないこと。
+  - 非アクティブ OS ディレクトリ内の未整形ファイルで `tsuzuri fmt --check` が失敗し、非アクティブ OS ディレクトリ内の `@trusted` なし `extern` が `tsuzuri audit --deny-warnings` で検出されること（`excludes` 配下のファイルでは失敗・検出しないこと）。

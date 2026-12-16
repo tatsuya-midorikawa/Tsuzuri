@@ -1741,7 +1741,7 @@ UI フレームワーク `akari` などのマルチプラットフォーム開�
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| パッケージ・CLI | [E31](E31-manifest-target-sources-and-check-target.md) | **ターゲット別ディレクトリ選択 `[sources]` と `check` / `audit` の `--target` 対応**: `common = ["*"]`（または `common` 省略）からの他 OS ディレクトリ自動除外、全依存パッケージへの一括適用、ディレクトリ実在・大文字小文字一致・親子ネスト禁止検査、`tsuzuri check --target` 追加、および `fmt` / `.tzlib` / `audit` の全ディレクトリ対応 | 確定（D-74） |
+| パッケージ・CLI | [E31](E31-manifest-target-sources-and-check-target.md) | **ターゲット別ディレクトリ選択・除外フォルダ指定 `[sources]` と `check` / `audit` の `--target` 対応**: `common = ["*"]`（または `common` 省略）からの他 OS ディレクトリ自動除外、`excludes` による内部ドキュメント・サンプル等のフォルダ一貫除外（走査スキップ・展開後不在許容）、全依存パッケージへの一括適用、ディレクトリ実在・大文字小文字一致・親子ネスト禁止検査、`tsuzuri check --target` 追加、および `fmt` / `content_sha256` / `.tzlib` / Git 依存 / `audit` の全ターゲット和集合（`AllTargets`）対応 | 確定（D-74） |
 | 言語・フロントエンド | [E32](E32-cfg-conditional-compilation-attribute.md) | **トップレベル宣言の `@cfg(...)` 属性**: 全分岐パース＋型検査前フィルタ方式による宣言単位のターゲット切替（`os`・`arch`・`family`・`all` / `any` / `not`、未知キー・未知値の即時 `E0002` 拒否）、`TZFRONT` 構文キャッシュ共有、`tsuzuri fmt` 整形保持、および非アクティブ分岐の `extern` 監査統合 | 確定（D-74） |
 
 ### 進め方
