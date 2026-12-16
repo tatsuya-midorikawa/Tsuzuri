@@ -11,10 +11,42 @@ import { checkStdCacheBuild, copyStdCache, primeStdCache } from "./tsuzuri-cache
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const REAL_PROJECTS = Object.freeze(["examples/computations", "examples/control", "examples/currying", "examples/functional",
   "examples/hello", "examples/io", "examples/point", "examples/polymorphism", "benchmarks/control", "benchmarks/computations"]);
+// PB50 Phase 1 (D7): real algorithm project single-function-body edit rebuild series (always copied
+// into a scratch directory before editing so repository files are never mutated).
+export const ALGORITHM_EDIT_PROJECTS = Object.freeze([
+  {
+    workload: "algorithm/regex-edit-main",
+    sourceDir: "benchmarks/algorithm/regex/tsuzuri",
+    file: "Main.tz",
+    anchor: '    let sep = ","',
+    replace: (sample) => `    let sep = ",${sample}"`,
+  },
+  {
+    workload: "algorithm/regex-edit-engine",
+    sourceDir: "benchmarks/algorithm/regex/tsuzuri",
+    file: "RegexEngine.tz",
+    anchor: "    let id = Vec.len (ref st.nodes) as i32",
+    replace: (sample) => `    let id = Vec.len (ref st.nodes) as i32\n    if id == -${sample} then return -1`,
+  },
+  {
+    workload: "algorithm/deflate-edit-main",
+    sourceDir: "benchmarks/algorithm/deflate/tsuzuri",
+    file: "Main.tz",
+    anchor: '    let sep = ","',
+    replace: (sample) => `    let sep = ",${sample}"`,
+  },
+  {
+    workload: "algorithm/deflate-edit-core",
+    sourceDir: "benchmarks/algorithm/deflate/tsuzuri",
+    file: "Deflate.tz",
+    anchor: "    src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128",
+    replace: (sample) => `    src_len + (src_len / BLOCK_SIZE + 2) * 16 + ${128 + sample}`,
+  },
+]);
 export const VARIANTS = Object.freeze([
   ["check", "native", "none"], ["emit-llvm", "native", "O0"], ["build", "native", "O0"], ["build", "native", "O3"],
   ["build-wasm", "wasm32", "O0"], ["build-wasm", "wasm32", "O3"], ["build-warm", "native", "O0"],
-  ["build-edit-body", "native", "O0"], ["build-edit-signature", "native", "O0"],
+  ["build-edit-body", "native", "O0"], ["build-edit-body", "native", "O3"], ["build-edit-signature", "native", "O0"],
   // PB06: the command after an edit of a module's body, by a process of its own and by a resident one
   // (`check-edit-body-server` and `build-edit-body-server` measure both, one sample of each in turn;
   // `watch-edit-body` is the time from the save to the end of the run of `tsuzuri watch check`).
@@ -370,6 +402,7 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
         GOENV: "off", GOTOOLCHAIN: "local", GOPROXY: "off", GOCACHE: join(work, "go-cache"), GOPATH: join(work, "go-path"),
         ZIG_GLOBAL_CACHE_DIR: join(work, "zig-global"), ZIG_LOCAL_CACHE_DIR: join(work, "zig-local"),
         CARGO_NET_OFFLINE: "true", ...(tools.rustc ? { RUSTC: tools.rustc.executable } : {}) };
+      delete env.CARGO_INCREMENTAL;
       const commands = [];
       const descriptor = { workload: workload.workload, size: modules, language: options.language,
         ...(options.language === "rust" ? { layout: options.rustLayout } : {}), ...manifest, ir_bytes: null, commands };
@@ -442,16 +475,18 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
           : referenceCommand(language, project, opt, tools, jobs);
         const fields = { suite: "build", workload: workload.workload, size: modules, language: options.language,
           variant: language.startsWith("rust") ? `${options.rustLayout}-${variant}` : variant, target, opt };
+        const rustNonIncO3Edit = language.startsWith("rust") && variant === "build-edit-body" && opt === "O3";
+        const primeEnv = rustNonIncO3Edit ? { ...env, CARGO_INCREMENTAL: "0" } : env;
         const cached = variant === "build-warm" || variant === "build-runtime-warm" || variant.startsWith("build-edit");
         if (cached) {
           if (language === "tsuzuri") rmSync(join(work, "cache"), { recursive: true, force: true });
-          else resetReference(language, project, env);
+          else resetReference(language, project, primeEnv);
           try {
             if (language === "tsuzuri") {
               const prime = measureProcess(command.program, command.args, { cwd: project, env, runs: 1, warmups: 0 });
               assert.ok(parseTimePasses(prime.stderr[0]).phases.some((phase) => phase.name.startsWith("tool.")), "cache priming unexpectedly hit artifact cache");
             } else {
-              execute(command.program, command.args, { cwd: project, env });
+              execute(command.program, command.args, { cwd: project, env: primeEnv });
             }
           } catch (error) {
             if (modules === null && error.status === 1 && /\bE2004\b/.test(error.stderr?.toString())) {
@@ -488,12 +523,13 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
             }
           }
         }
-        const recordedCommand = { variant: fields.variant, target, opt, program: command.program, args: [...command.args] };
+        const recordedCommand = { variant: fields.variant, target, opt, program: command.program, args: [...command.args],
+          ...(rustNonIncO3Edit ? { env: { CARGO_INCREMENTAL: "0" } } : {}) };
         commands.push(recordedCommand);
         let stdSnapshot = null;
         try {
           const measured = measureVariant(context, fields, command, {
-            cwd: project, env: language === "tsuzuri" ? tsuzuriVariantEnv(env, variant) : env, quick,
+            cwd: project, env: language === "tsuzuri" ? tsuzuriVariantEnv(env, variant) : primeEnv, quick,
             compilerPhases: language === "tsuzuri", allowSkip: modules === null,
             sizeMetric: variant === "build" || variant === "build-wasm" ? target === "wasm32" ? "wasm_bytes" : "executable_bytes" : null,
             deterministic: !variant.startsWith("build-edit"),
@@ -562,6 +598,87 @@ function runBuild({ compiler, out, quick, sizes, selected, largeWasm, only = nul
           }
         } finally {
           if (variant.startsWith("build-edit")) editModule(project, modules, language, "original", 0);
+        }
+        // PB50 Phase 1: for Rust -O3 `build-edit-body`, also record `CARGO_INCREMENTAL=1` alongside
+        // the default non-incremental release build so both conditions are explicitly measured.
+        if (language.startsWith("rust") && variant === "build-edit-body" && opt === "O3") {
+          const incEnv = { ...env, CARGO_INCREMENTAL: "1" };
+          const incFields = { ...fields, variant: `${options.rustLayout}-build-edit-body-incremental` };
+          resetReference(language, project, incEnv);
+          execute(command.program, command.args, { cwd: project, env: incEnv });
+          commands.push({ variant: incFields.variant, target, opt, program: command.program, args: [...command.args], env: { CARGO_INCREMENTAL: "1" } });
+          try {
+            const measuredInc = measureVariant(context, incFields, command, {
+              cwd: project, env: incEnv, quick, compilerPhases: false, allowSkip: false,
+              sizeMetric: null, deterministic: false,
+              before: (sample) => { editModule(project, modules, language, variant, sample + 2); },
+              after: (sample, _report, result) => {
+                verifyOutput({ ...command, diagnostic: `; variant=${incFields.variant}, build stdout:\n${result.stdout[0]}` },
+                  incEnv, project, modules, { index: Math.floor(modules / 2), salt: sample + 2 });
+              },
+            });
+            if (measuredInc) {
+              records.push(...measuredInc.records);
+              summaries.push({ ...measuredInc.summary, lines: descriptor.lines });
+            }
+          } finally {
+            editModule(project, modules, language, "original", 0);
+          }
+        }
+      }
+    }
+    // PB50 Phase 1 (D7): real algorithm project single-function-body `-O3` edit rebuild series.
+    if (available.includes("tsuzuri") && (only === null || only.includes("build-edit-body"))) {
+      const editCases = quick ? ALGORITHM_EDIT_PROJECTS.slice(0, 1) : ALGORITHM_EDIT_PROJECTS;
+      for (const [idx, entry] of editCases.entries()) {
+        const work = join(temporary, `alg-edit-${idx}`);
+        const project = join(work, "source");
+        mkdirSync(project, { recursive: true });
+        const srcRoot = join(root, entry.sourceDir);
+        for (const dirent of readdirSync(srcRoot, { withFileTypes: true })) {
+          if (dirent.name === "target") continue;
+          cpSync(join(srcRoot, dirent.name), join(project, dirent.name), { recursive: true });
+        }
+        const manifest = sourceStats(project);
+        const editPath = join(project, entry.file);
+        const originalText = readFileSync(editPath, "utf8");
+        assert.ok(originalText.includes(entry.anchor), `PB50 edit anchor missing in ${entry.sourceDir}/${entry.file}`);
+        const cacheDir = join(work, "cache");
+        const stdBase = join(work, "std-base");
+        const env = { ...process.env, TSUZURI_TIME_PASSES: "1", TSUZURI_CACHE_DIR: cacheDir };
+        const primeWork = join(work, "prime-work");
+        mkdirSync(primeWork, { recursive: true });
+        try {
+          primeStdCache({ compiler, base: stdBase, project, args: ["-O3", "--cpu", "generic", "--no-kg"], env, work: primeWork, cwd: project });
+        } finally {
+          rmSync(primeWork, { recursive: true, force: true });
+        }
+        copyStdCache(stdBase, cacheDir);
+        const output = join(work, "app-edit-O3");
+        const command = { program: compiler, args: ["build", project, "-O3", "--cpu", "generic", "--no-kg", "-o", output], output };
+        const prime = measureProcess(command.program, command.args, { cwd: project, env, runs: 1, warmups: 0 });
+        assert.ok(parseTimePasses(prime.stderr[0]).phases.some((phase) => phase.name.startsWith("tool.")), "algorithm edit cache priming unexpectedly hit artifact cache");
+        const commands = [{ variant: "build-edit-body", target: "native", opt: "O3", program: command.program, args: [...command.args], edit_file: entry.file }];
+        projects.push({ workload: entry.workload, size: null, language: "tsuzuri", ...manifest, ir_bytes: null, commands });
+        const fields = { suite: "build", workload: entry.workload, size: null, language: "tsuzuri", variant: "build-edit-body", target: "native", opt: "O3" };
+        try {
+          const measured = measureVariant(context, fields, command, {
+            cwd: project, env, quick, compilerPhases: true, allowSkip: false, sizeMetric: null, deterministic: false,
+            before: (sample) => {
+              writeFileSync(editPath, originalText.replace(entry.anchor, entry.replace(sample + 2)));
+            },
+            after: (_sample, report) => {
+              if (report) {
+                assert.ok(report.phases.some((phase) => phase.name.startsWith("tool.")), `${entry.workload} build-edit-body unexpectedly hit artifact cache`);
+              }
+            },
+          });
+          if (measured) {
+            records.push(...measured.records);
+            summaries.push({ ...measured.summary, lines: manifest.lines });
+          }
+        } finally {
+          writeFileSync(editPath, originalText);
         }
       }
     }
