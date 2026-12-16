@@ -1,6 +1,6 @@
 ---
 description: "Use when updating or regenerating benchmark reports (benchmarks/results.html, benchmarks/results.md, docs/benchmarks.md) or adding/modifying benchmarks under benchmarks/."
-applyTo: ["benchmarks/**", "docs/benchmarks.md", "docs/benchmarks-data/**"]
+paths: ["benchmarks/**", "docs/benchmarks.md", "docs/benchmarks-data/**"]
 ---
 # Benchmark reporting and `benchmarks/algorithm` synchronization
 

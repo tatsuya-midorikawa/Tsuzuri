@@ -1,6 +1,5 @@
 ---
-name: progress-update
-description: 実行中の経過報告をするための Custom Instructions
+description: 実行中の経過報告をするための Rules
 ---
 
 # Progress　Update
