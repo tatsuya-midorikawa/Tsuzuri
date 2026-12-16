@@ -1581,6 +1581,15 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
             .unwrap(),
         ),
         (
+            "matmul_i32_relaxed",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(32, true),
+                true,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
             "matmul_u32",
             gpu::matmul_spirv(
                 &tsuzuri::check::Type::Integer(32, false),
@@ -1590,9 +1599,27 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
             .unwrap(),
         ),
         (
+            "matmul_u32_relaxed",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(32, false),
+                true,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
             "matmul_i64",
             gpu::matmul_spirv(
                 &tsuzuri::check::Type::Integer(64, true),
+                false,
+                Default::default(),
+            )
+            .unwrap(),
+        ),
+        (
+            "matmul_u64",
+            gpu::matmul_spirv(
+                &tsuzuri::check::Type::Integer(64, false),
                 false,
                 Default::default(),
             )
@@ -1608,7 +1635,7 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
             gpu::matmul_spirv(&tsuzuri::check::Type::Binary(32), true, Default::default()).unwrap(),
         ),
     ];
-    // Determinism check for matmul_spirv too.
+    // Determinism check for matmul_spirv across all lanes.
     assert_eq!(
         modules.last().unwrap().1,
         gpu::matmul_spirv(&tsuzuri::check::Type::Binary(32), true, Default::default()).unwrap()
@@ -1630,6 +1657,8 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
         return;
     };
     let directory = scratch("validate_ops");
+    let expected_pairs = modules.len() * 2;
+    let mut validated = 0;
     for (name, kernel) in modules.drain(..) {
         let path = write_module(&directory, name, &kernel);
         for environment in ["vulkan1.1", "vulkan1.2"] {
@@ -1644,7 +1673,250 @@ fn map2_reduce_and_matmul_spirv_modules_validate_for_vulkan() {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            validated += 1;
         }
+    }
+    assert_eq!(validated, expected_pairs);
+    eprintln!("spirv-val accepted {validated} op module/environment pairs");
+}
+
+#[test]
+fn matmul_spirv_has_register_blocked_structure_and_preserves_k_order() {
+    use std::collections::BTreeMap;
+    use tsuzuri::check::Type;
+
+    const OP_EXT_INST: u16 = 12;
+    const OP_TYPE_VECTOR: u16 = 23;
+    const OP_TYPE_ARRAY: u16 = 28;
+    const OP_TYPE_POINTER: u16 = 32;
+    const OP_CONSTANT: u16 = 43;
+    const OP_VARIABLE: u16 = 59;
+    const OP_I_SUB: u16 = 130;
+    const OP_I_MUL: u16 = 132;
+    const OP_DOT: u16 = 148;
+    const OP_U_LESS_THAN: u16 = 176;
+    const OP_LOOP_MERGE: u16 = 246;
+    const OP_BRANCH_CONDITIONAL: u16 = 250;
+    const STORAGE_WORKGROUP: u32 = 4;
+
+    let cases: &[(&str, Type, bool, u32, usize)] = &[
+        ("i32_strict", Type::Integer(32, true), false, 16, 4),
+        ("i32_relaxed", Type::Integer(32, true), true, 16, 4),
+        ("i32u_strict", Type::Integer(32, false), false, 16, 4),
+        ("i32u_relaxed", Type::Integer(32, false), true, 16, 4),
+        ("i64_strict", Type::Integer(64, true), false, 8, 8),
+        ("i64u_strict", Type::Integer(64, false), false, 8, 8),
+        ("f32_strict", Type::Binary(32), false, 16, 4),
+        ("f32_relaxed", Type::Binary(32), true, 16, 4),
+    ];
+
+    for (name, ty, relaxed, expected_bk, lane_bytes) in cases {
+        let kernel = gpu::matmul_spirv(ty, *relaxed, Default::default()).unwrap();
+        let again = gpu::matmul_spirv(ty, *relaxed, Default::default()).unwrap();
+        assert_eq!(kernel, again, "{name}: determinism");
+        assert_eq!(kernel.bytes(), again.bytes(), "{name}: deterministic bytes");
+
+        let instructions = parse(&kernel.words);
+
+        // LocalSize 16x16x1 (256 invocations, Y = 16).
+        let entry = instructions
+            .iter()
+            .find(|inst| inst.op == OP_ENTRY_POINT)
+            .expect("matmul entry point");
+        assert_eq!(string_at(&entry.args[2..]), "matmul_main", "{name}");
+        let entry_id = entry.args[1];
+        let modes: Vec<(u32, Vec<u32>)> = instructions
+            .iter()
+            .filter(|inst| inst.op == OP_EXECUTION_MODE && inst.args[0] == entry_id)
+            .map(|inst| (inst.args[1], inst.args[2..].to_vec()))
+            .collect();
+        assert!(
+            modes.contains(&(17, vec![16, 16, 1])),
+            "{name}: expected LocalSize 16x16x1, got {modes:?}"
+        );
+
+        // Compute total workgroup shared-memory footprint from OpVariable(Workgroup).
+        let mut scalar_bytes: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut const_u32: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut array_bytes: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut ptr_pointee: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+        for inst in &instructions {
+            match inst.op {
+                OP_TYPE_INT | OP_TYPE_FLOAT => {
+                    scalar_bytes.insert(inst.args[0], (inst.args[1] as usize) / 8);
+                }
+                OP_TYPE_VECTOR => {
+                    if let Some(&eb) = scalar_bytes.get(&inst.args[1]) {
+                        scalar_bytes.insert(inst.args[0], eb * inst.args[2] as usize);
+                    }
+                }
+                OP_CONSTANT if inst.args.len() == 3 => {
+                    const_u32.insert(inst.args[1], inst.args[2]);
+                }
+                OP_TYPE_ARRAY => {
+                    let elem = inst.args[1];
+                    let len = const_u32.get(&inst.args[2]).copied().unwrap_or(0) as usize;
+                    let eb = scalar_bytes
+                        .get(&elem)
+                        .or_else(|| array_bytes.get(&elem))
+                        .copied()
+                        .unwrap_or(0);
+                    array_bytes.insert(inst.args[0], eb * len);
+                }
+                OP_TYPE_POINTER => {
+                    ptr_pointee.insert(inst.args[0], (inst.args[1], inst.args[2]));
+                }
+                _ => {}
+            }
+        }
+        let mut shared_bytes = 0usize;
+        for inst in &instructions {
+            if inst.op == OP_VARIABLE && inst.args[2] == STORAGE_WORKGROUP {
+                let &(class, pointee) = ptr_pointee
+                    .get(&inst.args[0])
+                    .expect("workgroup pointer type");
+                assert_eq!(class, STORAGE_WORKGROUP);
+                let size = array_bytes
+                    .get(&pointee)
+                    .or_else(|| scalar_bytes.get(&pointee))
+                    .copied()
+                    .expect("workgroup variable size");
+                shared_bytes += size;
+            }
+        }
+        assert!(
+            (8192..=16_384).contains(&shared_bytes),
+            "{name}: shared memory {shared_bytes} B must be within [8192, 16384] B (lane {lane_bytes} B)"
+        );
+
+        // 4x4 register-blocked inner loop emits at least 16 multiply lanes (scalar or vec4 along j).
+        let vec_lanes: BTreeMap<u32, usize> = instructions
+            .iter()
+            .filter(|inst| inst.op == OP_TYPE_VECTOR)
+            .map(|inst| (inst.args[0], inst.args[2] as usize))
+            .collect();
+        let lane_sum = |op_code: u16| -> usize {
+            instructions
+                .iter()
+                .filter(|inst| inst.op == op_code)
+                .map(|inst| vec_lanes.get(&inst.args[0]).copied().unwrap_or(1))
+                .sum()
+        };
+        let is_float = matches!(ty, Type::Binary(32));
+        if is_float {
+            assert!(
+                lane_sum(OP_F_MUL) >= 16 && lane_sum(OP_F_ADD) >= 16,
+                "{name}: expected >=16 FMul and >=16 FAdd lanes for 4x4 register blocking"
+            );
+        } else {
+            assert!(
+                lane_sum(OP_I_MUL) >= 16,
+                "{name}: expected >=16 IMul lanes for 4x4 register blocking"
+            );
+        }
+
+        // No OpDot (never split or reassociate across k).
+        assert_eq!(
+            count(&instructions, OP_DOT),
+            0,
+            "{name}: must not use OpDot"
+        );
+
+        // Strict f32 guarantees: NoContraction on every float op, no FMA / ExtInst, strict float controls.
+        let strict_float = is_float && !*relaxed;
+        if is_float {
+            let no_contract_ids: BTreeSet<u32> = instructions
+                .iter()
+                .filter(|inst| inst.op == OP_DECORATE && inst.args[1] == 42)
+                .map(|inst| inst.args[0])
+                .collect();
+            let float_op_ids: BTreeSet<u32> = instructions
+                .iter()
+                .filter(|inst| {
+                    matches!(
+                        inst.op,
+                        OP_F_ADD | OP_F_SUB | OP_F_MUL | OP_F_DIV | OP_F_NEGATE
+                    )
+                })
+                .map(|inst| inst.args[1])
+                .collect();
+            if strict_float {
+                assert_eq!(
+                    no_contract_ids, float_op_ids,
+                    "{name}: every strict f32 arithmetic op must carry NoContraction"
+                );
+                assert_eq!(
+                    count(&instructions, OP_EXT_INST),
+                    0,
+                    "{name}: strict f32 must not use GLSL.std.450 Fma / OpExtInst"
+                );
+                for mode in [4459, 4461, 4462] {
+                    assert!(
+                        modes.contains(&(mode, vec![32])),
+                        "{name}: missing strict float execution mode {mode}"
+                    );
+                }
+                assert_ne!(kernel.features & FEATURE_STRICT_FLOAT, 0, "{name}");
+            } else {
+                assert!(
+                    no_contract_ids.is_empty(),
+                    "{name}: relaxed must not decorate NoContraction"
+                );
+                assert_eq!(kernel.features & FEATURE_STRICT_FLOAT, 0, "{name}");
+            }
+        }
+
+        // Inner k-loop bound must clamp with valid_k = min(BK, k - t) so non-multiple k never adds extra terms.
+        let bk_const_ids: BTreeSet<u32> = const_u32
+            .iter()
+            .filter_map(|(&id, &val)| (val == *expected_bk).then_some(id))
+            .collect();
+        assert!(
+            !bk_const_ids.is_empty(),
+            "{name}: missing u32 constant BK={expected_bk}"
+        );
+        let isub_ids: BTreeSet<u32> = instructions
+            .iter()
+            .filter(|inst| inst.op == OP_I_SUB)
+            .map(|inst| inst.args[1])
+            .collect();
+        let lt_bk_ids: BTreeSet<(u32, u32)> = instructions
+            .iter()
+            .filter(|inst| {
+                inst.op == OP_U_LESS_THAN
+                    && isub_ids.contains(&inst.args[2])
+                    && bk_const_ids.contains(&inst.args[3])
+            })
+            .map(|inst| (inst.args[1], inst.args[2]))
+            .collect();
+        let valid_k_ids: BTreeSet<u32> = instructions
+            .iter()
+            .filter(|inst| {
+                inst.op == OP_SELECT
+                    && lt_bk_ids.contains(&(inst.args[2], inst.args[3]))
+                    && bk_const_ids.contains(&inst.args[4])
+            })
+            .map(|inst| inst.args[1])
+            .collect();
+        assert!(
+            !valid_k_ids.is_empty(),
+            "{name}: expected valid_k = select((k - t) < {expected_bk}, k - t, {expected_bk})"
+        );
+        let mut inner_loop_clamped = false;
+        for window in instructions.windows(3) {
+            if window[0].op == OP_U_LESS_THAN
+                && valid_k_ids.contains(&window[0].args[3])
+                && window[1].op == OP_LOOP_MERGE
+                && window[2].op == OP_BRANCH_CONDITIONAL
+                && window[2].args[0] == window[0].args[1]
+            {
+                inner_loop_clamped = true;
+            }
+        }
+        assert!(
+            inner_loop_clamped,
+            "{name}: inner k-loop header must branch on `p < valid_k`"
+        );
     }
 }
 

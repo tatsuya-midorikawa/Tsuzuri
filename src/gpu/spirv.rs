@@ -151,6 +151,7 @@ mod op {
     pub const ACCESS_CHAIN: u16 = 65;
     pub const DECORATE: u16 = 71;
     pub const MEMBER_DECORATE: u16 = 72;
+    pub const COMPOSITE_CONSTRUCT: u16 = 80;
     pub const COMPOSITE_EXTRACT: u16 = 81;
     pub const CONVERT_F_TO_U: u16 = 109;
     pub const CONVERT_F_TO_S: u16 = 110;
@@ -300,7 +301,9 @@ enum TypeKey {
     Bool,
     Int(u32),
     Float,
+    Vector2(u32),
     Vector3(u32),
+    Vector4(u32),
     Pointer(u32, u32),
     Array(u32, u32),
     RuntimeArray(u32),
@@ -343,7 +346,9 @@ impl Module {
             TypeKey::Bool => instruction(op::TYPE_BOOL, &[id]),
             TypeKey::Int(width) => instruction(op::TYPE_INT, &[id, *width, 0]),
             TypeKey::Float => instruction(op::TYPE_FLOAT, &[id, 32]),
+            TypeKey::Vector2(element) => instruction(op::TYPE_VECTOR, &[id, *element, 2]),
             TypeKey::Vector3(element) => instruction(op::TYPE_VECTOR, &[id, *element, 3]),
+            TypeKey::Vector4(element) => instruction(op::TYPE_VECTOR, &[id, *element, 4]),
             TypeKey::Pointer(class, pointee) => {
                 instruction(op::TYPE_POINTER, &[id, *class, *pointee])
             }
@@ -1585,14 +1590,48 @@ impl<'a, 'k> Emitter<'a, 'k> {
         var
     }
 
-    fn workgroup_array_256(&mut self, kind: Kind, name: &str) -> u32 {
+    fn workgroup_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
         let elem = self.module.kind_type(kind);
-        let c256 = self.integer_constant(Kind::U32, 256);
-        let arr = self.module.ty(TypeKey::Array(elem, c256));
+        let len_const = self.integer_constant(Kind::U32, len);
+        let arr = self.module.ty(TypeKey::Array(elem, len_const));
         let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
         let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
         self.module.name(var, name);
         var
+    }
+
+    fn workgroup_vec2_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
+        let elem = self.module.kind_type(kind);
+        let vec2 = self.module.ty(TypeKey::Vector2(elem));
+        let len_const = self.integer_constant(Kind::U32, len);
+        let arr = self.module.ty(TypeKey::Array(vec2, len_const));
+        let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
+        let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
+        self.module.name(var, name);
+        var
+    }
+
+    fn workgroup_vec4_array(&mut self, kind: Kind, len: u64, name: &str) -> u32 {
+        let elem = self.module.kind_type(kind);
+        let vec4 = self.module.ty(TypeKey::Vector4(elem));
+        let len_const = self.integer_constant(Kind::U32, len);
+        let arr = self.module.ty(TypeKey::Array(vec4, len_const));
+        let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_WORKGROUP, arr));
+        let var = self.module.variable(ptr_ty, STORAGE_WORKGROUP);
+        self.module.name(var, name);
+        var
+    }
+
+    fn new_var_of(&mut self, ty: u32) -> u32 {
+        let ptr_ty = self.module.ty(TypeKey::Pointer(STORAGE_FUNCTION, ty));
+        let var = self.fresh();
+        self.variables
+            .push(instruction(op::VARIABLE, &[ptr_ty, var, STORAGE_FUNCTION]));
+        var
+    }
+
+    fn workgroup_array_256(&mut self, kind: Kind, name: &str) -> u32 {
+        self.workgroup_array(kind, 256, name)
     }
 
     fn emit_workgroup_barrier(&mut self) {
@@ -1938,8 +1977,17 @@ impl<'a, 'k> Emitter<'a, 'k> {
     }
 }
 
-/// Generates a standalone 16x16 workgroup-shared-memory tiled SPIR-V compute shader (`matmul_main`)
-/// for `Gpu.matmul` / `Gpu.matmul_relaxed`.
+/// Generates a standalone 64x64 register-blocked (16x16 threads, 4x4 outputs per thread)
+/// workgroup-shared-memory tiled SPIR-V compute shader (`matmul_main`) for `Gpu.matmul` /
+/// `Gpu.matmul_relaxed`.
+///
+/// Output accumulators are vectorized (`vec4`) strictly along the output column (`j`) axis so
+/// each output element accumulates `p = 0 ..< k` in strict ascending order via a single lane;
+/// strict `f32` decorates every float op with `NoContraction` and enables the width-32 float
+/// controls. `tile_a` is stored transposed with 17 `vec4` stride (avoiding shared-memory bank
+/// conflicts) and loaded with `a_col = lx` (2 rows per 32-thread simdgroup); total shared memory
+/// is 8,448 B for both 4-byte (`BK = 16`) and 8-byte (`BK = 8`) lanes, well within the 16,384 B
+/// Vulkan guaranteed minimum while preserving high threadgroup occupancy.
 pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel, Diagnostic> {
     let kind = match ty {
         Type::Integer(32, true) => Kind::I32,
@@ -1955,6 +2003,10 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
             ));
         }
     };
+    const A_STRIDE: u64 = 17; // 16 vec4s + 1 vec4 padding (or 34 vec2s for 8-byte lanes)
+    let wide = kind.width() == 64;
+    let bk: u64 = if wide { 8 } else { 16 };
+
     let mut emitter: Emitter<'static, 'static> = Emitter {
         kernel: None,
         relaxed,
@@ -1975,15 +2027,31 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
     let right_buf = emitter.storage_buffer(1, kind, false, "right_values");
     let out_buf = emitter.storage_buffer(2, kind, true, "output_values");
     let push = emitter.push_constants(5);
-    let tile_a = emitter.workgroup_array_256(kind, "tile_a");
-    let tile_b = emitter.workgroup_array_256(kind, "tile_b");
+    // Every invocation writes one exclusive whole vector element (vec4 for 4-byte lanes, vec2 for
+    // 8-byte lanes) so no two threads ever touch components of the same workgroup vector.
+    let (tile_a, tile_b) = if wide {
+        (
+            emitter.workgroup_vec2_array(kind, bk * (A_STRIDE * 2), "tile_a"),
+            emitter.workgroup_vec2_array(kind, bk * 32, "tile_b"),
+        )
+    } else {
+        (
+            emitter.workgroup_vec4_array(kind, bk * A_STRIDE, "tile_a"),
+            emitter.workgroup_vec4_array(kind, bk * 16, "tile_b"),
+        )
+    };
 
     let u32_ty = emitter.type_of(Kind::U32);
     let bool_ty = emitter.type_of(Kind::Bool);
     let elem_ty = emitter.type_of(kind);
-    let wg_elem_ptr = emitter
+    let vec2_ty = emitter.module.ty(TypeKey::Vector2(elem_ty));
+    let vec4_ty = emitter.module.ty(TypeKey::Vector4(elem_ty));
+    let wg_vec2_ptr = emitter
         .module
-        .ty(TypeKey::Pointer(STORAGE_WORKGROUP, elem_ty));
+        .ty(TypeKey::Pointer(STORAGE_WORKGROUP, vec2_ty));
+    let wg_vec4_ptr = emitter
+        .module
+        .ty(TypeKey::Pointer(STORAGE_WORKGROUP, vec4_ty));
     let sb_elem_ptr = emitter.module.ty(TypeKey::Pointer(STORAGE_BUFFER, elem_ty));
     let zero_elem = if kind == Kind::F32 {
         emitter.float_constant(0)
@@ -1994,18 +2062,31 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
     let entry_id = emitter.fresh();
     let entry_blk = emitter.fresh();
     emitter.block = entry_blk;
-    let acc_var = emitter.new_variable(kind);
+
+    let mut acc_vars = [0u32; 4];
+    for slot in &mut acc_vars {
+        *slot = emitter.new_var_of(vec4_ty);
+    }
+    let av_var = emitter.new_var_of(vec4_ty);
+    let bv_var = emitter.new_var_of(vec4_ty);
     let t_var = emitter.new_variable(Kind::U32);
     let p_var = emitter.new_variable(Kind::U32);
-    let a_val_var = emitter.new_variable(kind);
-    let b_val_var = emitter.new_variable(kind);
+    let tmp_var = emitter.new_variable(kind);
 
     let c0 = emitter.integer_constant(Kind::U32, 0);
     let c1 = emitter.integer_constant(Kind::U32, 1);
     let c2 = emitter.integer_constant(Kind::U32, 2);
     let c3 = emitter.integer_constant(Kind::U32, 3);
     let c4 = emitter.integer_constant(Kind::U32, 4);
+    let c5 = emitter.integer_constant(Kind::U32, 5);
+    let c7 = emitter.integer_constant(Kind::U32, 7);
     let c16 = emitter.integer_constant(Kind::U32, 16);
+    let c17 = emitter.integer_constant(Kind::U32, A_STRIDE);
+    let c31 = emitter.integer_constant(Kind::U32, 31);
+    let c32 = emitter.integer_constant(Kind::U32, 32);
+    let c34 = emitter.integer_constant(Kind::U32, A_STRIDE * 2);
+    let c64 = emitter.integer_constant(Kind::U32, 64);
+    let c_bk = emitter.integer_constant(Kind::U32, bk);
 
     let vec3_ty = emitter.module.ty(TypeKey::Vector3(u32_ty));
     let lid_v = emitter.result(op::LOAD, vec3_ty, &[lid]);
@@ -2031,14 +2112,73 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
 
     let gx_tot = emitter.result(op::I_ADD, u32_ty, &[bgx, wx]);
     let gy_tot = emitter.result(op::I_ADD, u32_ty, &[bgy, wy]);
-    let col_base = emitter.result(op::I_MUL, u32_ty, &[gx_tot, c16]);
-    let row_base = emitter.result(op::I_MUL, u32_ty, &[gy_tot, c16]);
-    let col = emitter.result(op::I_ADD, u32_ty, &[col_base, lx]);
-    let row = emitter.result(op::I_ADD, u32_ty, &[row_base, ly]);
-    let ly16 = emitter.result(op::I_MUL, u32_ty, &[ly, c16]);
-    let tile_slot = emitter.result(op::I_ADD, u32_ty, &[ly16, lx]);
+    let col_base = emitter.result(op::I_MUL, u32_ty, &[gx_tot, c64]);
+    let row_base = emitter.result(op::I_MUL, u32_ty, &[gy_tot, c64]);
 
-    emitter.emit(instruction(op::STORE, &[acc_var, zero_elem]));
+    // Workgroup-uniform early exit for completely out-of-bounds workgroups (e.g. legacy 16x16 host grids).
+    let row_oob = emitter.result(op::U_GREATER_THAN_EQUAL, bool_ty, &[row_base, m_dim]);
+    let col_oob = emitter.result(op::U_GREATER_THAN_EQUAL, bool_ty, &[col_base, n_dim]);
+    let wg_oob = emitter.result(op::LOGICAL_OR, bool_ty, &[row_oob, col_oob]);
+    let early_ret_blk = emitter.fresh();
+    let active_blk = emitter.fresh();
+    emitter.emit(instruction(op::SELECTION_MERGE, &[active_blk, 0]));
+    emitter.emit(instruction(
+        op::BRANCH_CONDITIONAL,
+        &[wg_oob, early_ret_blk, active_blk],
+    ));
+    emitter.label(early_ret_blk);
+    emitter.emit(instruction(op::RETURN, &[]));
+    emitter.label(active_blk);
+
+    let rem_m = emitter.result(op::I_SUB, u32_ty, &[m_dim, row_base]);
+    let rem_n = emitter.result(op::I_SUB, u32_ty, &[n_dim, col_base]);
+    let full_m = emitter.result(op::U_GREATER_THAN_EQUAL, bool_ty, &[rem_m, c64]);
+    let full_n = emitter.result(op::U_GREATER_THAN_EQUAL, bool_ty, &[rem_n, c64]);
+
+    let ly16 = emitter.result(op::I_MUL, u32_ty, &[ly, c16]);
+    let tid = emitter.result(op::I_ADD, u32_ty, &[ly16, lx]);
+
+    // Exclusive whole-vector A load coordinates:
+    // - 4-byte (BK=16): thread (ly, lx) loads 4 adjacent rows (ly*4+0..3) at col lx -> tile_a[lx * 17 + ly] (vec4).
+    // - 8-byte (BK=8):  thread tid loads 2 adjacent rows ((tid>>3)*2+0..1) at col (tid&7) -> tile_a[a_col * 34 + a_row2] (vec2).
+    let (a_col, a_row0_local, a_slot, a_elems) = if !wide {
+        let r0 = emitter.result(op::I_MUL, u32_ty, &[ly, c4]);
+        let lx17 = emitter.result(op::I_MUL, u32_ty, &[lx, c17]);
+        let slot = emitter.result(op::I_ADD, u32_ty, &[lx17, ly]);
+        (lx, r0, slot, 4usize)
+    } else {
+        let ac = emitter.result(op::BITWISE_AND, u32_ty, &[tid, c7]); // 0..7
+        let ar2 = emitter.result(op::SHIFT_RIGHT_LOGICAL, u32_ty, &[tid, c3]); // 0..31
+        let r0 = emitter.result(op::I_MUL, u32_ty, &[ar2, c2]); // 0, 2, ..., 62
+        let ac34 = emitter.result(op::I_MUL, u32_ty, &[ac, c34]);
+        let slot = emitter.result(op::I_ADD, u32_ty, &[ac34, ar2]);
+        (ac, r0, slot, 2usize)
+    };
+    let a_global_row0 = emitter.result(op::I_ADD, u32_ty, &[row_base, a_row0_local]);
+    let a_row0_k = emitter.result(op::I_MUL, u32_ty, &[a_global_row0, k_dim]);
+
+    // Exclusive whole-vector B load coordinates:
+    // - 4-byte (BK=16): thread (ly, lx) loads 4 contiguous cols (lx*4+0..3) at row ly -> tile_b[tid] (vec4).
+    // - 8-byte (BK=8):  thread tid loads 2 contiguous cols ((tid&31)*2+0..1) at row (tid>>5) -> tile_b[tid] (vec2).
+    let (b_row_local, b_col_local, b_elems) = if !wide {
+        let bc = emitter.result(op::I_MUL, u32_ty, &[lx, c4]);
+        (ly, bc, 4usize)
+    } else {
+        let br = emitter.result(op::SHIFT_RIGHT_LOGICAL, u32_ty, &[tid, c5]); // 0..7
+        let bc_pair = emitter.result(op::BITWISE_AND, u32_ty, &[tid, c31]); // 0..31
+        let bc = emitter.result(op::I_MUL, u32_ty, &[bc_pair, c2]); // 0, 2, ..., 62
+        (br, bc, 2usize)
+    };
+    let b_global_col = emitter.result(op::I_ADD, u32_ty, &[col_base, b_col_local]);
+
+    let zero_vec4 = emitter.result(
+        op::COMPOSITE_CONSTRUCT,
+        vec4_ty,
+        &[zero_elem, zero_elem, zero_elem, zero_elem],
+    );
+    for &acc_var in &acc_vars {
+        emitter.emit(instruction(op::STORE, &[acc_var, zero_vec4]));
+    }
     emitter.emit(instruction(op::STORE, &[t_var, c0]));
 
     let outer_hdr = emitter.fresh();
@@ -2056,99 +2196,270 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
     ));
 
     emitter.label(outer_body);
-    emitter.emit(instruction(op::STORE, &[a_val_var, zero_elem]));
-    let ak = emitter.result(op::I_ADD, u32_ty, &[t_val, lx]);
-    let r_in = emitter.result(op::U_LESS_THAN, bool_ty, &[row, m_dim]);
-    let ak_in = emitter.result(op::U_LESS_THAN, bool_ty, &[ak, k_dim]);
-    let a_ok = emitter.result(op::LOGICAL_AND, bool_ty, &[r_in, ak_in]);
-    let a_ld_blk = emitter.fresh();
-    let a_done_blk = emitter.fresh();
-    emitter.emit(instruction(op::SELECTION_MERGE, &[a_done_blk, 0]));
-    emitter.emit(instruction(
-        op::BRANCH_CONDITIONAL,
-        &[a_ok, a_ld_blk, a_done_blk],
-    ));
-    emitter.label(a_ld_blk);
-    let rk_base = emitter.result(op::I_MUL, u32_ty, &[row, k_dim]);
-    let a_idx = emitter.result(op::I_ADD, u32_ty, &[rk_base, ak]);
-    let a_ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[left_buf, c0, a_idx]);
-    let a_loaded = emitter.result(op::LOAD, elem_ty, &[a_ptr]);
-    emitter.emit(instruction(op::STORE, &[a_val_var, a_loaded]));
-    emitter.emit(instruction(op::BRANCH, &[a_done_blk]));
-    emitter.label(a_done_blk);
-    let a_final = emitter.result(op::LOAD, elem_ty, &[a_val_var]);
-    let ta_ptr = emitter.result(op::ACCESS_CHAIN, wg_elem_ptr, &[tile_a, tile_slot]);
-    emitter.emit(instruction(op::STORE, &[ta_ptr, a_final]));
+    let rem_k = emitter.result(op::I_SUB, u32_ty, &[k_dim, t_val]);
+    let rem_lt_bk = emitter.result(op::U_LESS_THAN, bool_ty, &[rem_k, c_bk]);
+    let valid_k = emitter.result(op::SELECT, u32_ty, &[rem_lt_bk, rem_k, c_bk]);
+    let full_k = emitter.result(op::LOGICAL_NOT, bool_ty, &[rem_lt_bk]);
 
-    emitter.emit(instruction(op::STORE, &[b_val_var, zero_elem]));
-    let bk = emitter.result(op::I_ADD, u32_ty, &[t_val, ly]);
-    let bk_in = emitter.result(op::U_LESS_THAN, bool_ty, &[bk, k_dim]);
-    let c_in = emitter.result(op::U_LESS_THAN, bool_ty, &[col, n_dim]);
-    let b_ok = emitter.result(op::LOGICAL_AND, bool_ty, &[bk_in, c_in]);
-    let b_ld_blk = emitter.fresh();
-    let b_done_blk = emitter.fresh();
-    emitter.emit(instruction(op::SELECTION_MERGE, &[b_done_blk, 0]));
+    // Load A tile (64 x BK): 1 exclusive whole-vector write per thread into tile_a[a_slot].
+    let ak = emitter.result(op::I_ADD, u32_ty, &[t_val, a_col]);
+    let a_idx0 = emitter.result(op::I_ADD, u32_ty, &[a_row0_k, ak]);
+    let full_a = emitter.result(op::LOGICAL_AND, bool_ty, &[full_m, full_k]);
+    let a_fast_blk = emitter.fresh();
+    let a_edge_blk = emitter.fresh();
+    let a_merge_blk = emitter.fresh();
+    emitter.emit(instruction(op::SELECTION_MERGE, &[a_merge_blk, 0]));
     emitter.emit(instruction(
         op::BRANCH_CONDITIONAL,
-        &[b_ok, b_ld_blk, b_done_blk],
+        &[full_a, a_fast_blk, a_edge_blk],
     ));
-    emitter.label(b_ld_blk);
-    let bn_base = emitter.result(op::I_MUL, u32_ty, &[bk, n_dim]);
-    let b_idx = emitter.result(op::I_ADD, u32_ty, &[bn_base, col]);
-    let b_ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[right_buf, c0, b_idx]);
-    let b_loaded = emitter.result(op::LOAD, elem_ty, &[b_ptr]);
-    emitter.emit(instruction(op::STORE, &[b_val_var, b_loaded]));
-    emitter.emit(instruction(op::BRANCH, &[b_done_blk]));
-    emitter.label(b_done_blk);
-    let b_final = emitter.result(op::LOAD, elem_ty, &[b_val_var]);
-    let tb_ptr = emitter.result(op::ACCESS_CHAIN, wg_elem_ptr, &[tile_b, tile_slot]);
-    emitter.emit(instruction(op::STORE, &[tb_ptr, b_final]));
+    emitter.label(a_fast_blk);
+    {
+        let mut vals = Vec::with_capacity(a_elems);
+        let mut cur_idx = a_idx0;
+        for s in 0..a_elems {
+            if s > 0 {
+                cur_idx = emitter.result(op::I_ADD, u32_ty, &[cur_idx, k_dim]);
+            }
+            let ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[left_buf, c0, cur_idx]);
+            vals.push(emitter.result(op::LOAD, elem_ty, &[ptr]));
+        }
+        let (vty, wptr) = if !wide {
+            (vec4_ty, wg_vec4_ptr)
+        } else {
+            (vec2_ty, wg_vec2_ptr)
+        };
+        let avec = emitter.result(op::COMPOSITE_CONSTRUCT, vty, &vals);
+        let ta_ptr = emitter.result(op::ACCESS_CHAIN, wptr, &[tile_a, a_slot]);
+        emitter.emit(instruction(op::STORE, &[ta_ptr, avec]));
+    }
+    emitter.emit(instruction(op::BRANCH, &[a_merge_blk]));
+    emitter.label(a_edge_blk);
+    {
+        let ak_in = emitter.result(op::U_LESS_THAN, bool_ty, &[ak, k_dim]);
+        let mut vals = Vec::with_capacity(a_elems);
+        let mut cur_idx = a_idx0;
+        for s in 0..a_elems {
+            if s > 0 {
+                cur_idx = emitter.result(op::I_ADD, u32_ty, &[cur_idx, k_dim]);
+            }
+            let cs = emitter.integer_constant(Kind::U32, s as u64);
+            let r_glob = if s == 0 {
+                a_global_row0
+            } else {
+                emitter.result(op::I_ADD, u32_ty, &[a_global_row0, cs])
+            };
+            let r_in = emitter.result(op::U_LESS_THAN, bool_ty, &[r_glob, m_dim]);
+            let ok = emitter.result(op::LOGICAL_AND, bool_ty, &[r_in, ak_in]);
+            emitter.emit(instruction(op::STORE, &[tmp_var, zero_elem]));
+            let ld = emitter.fresh();
+            let dn = emitter.fresh();
+            emitter.emit(instruction(op::SELECTION_MERGE, &[dn, 0]));
+            emitter.emit(instruction(op::BRANCH_CONDITIONAL, &[ok, ld, dn]));
+            emitter.label(ld);
+            let ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[left_buf, c0, cur_idx]);
+            let val = emitter.result(op::LOAD, elem_ty, &[ptr]);
+            emitter.emit(instruction(op::STORE, &[tmp_var, val]));
+            emitter.emit(instruction(op::BRANCH, &[dn]));
+            emitter.label(dn);
+            vals.push(emitter.result(op::LOAD, elem_ty, &[tmp_var]));
+        }
+        let (vty, wptr) = if !wide {
+            (vec4_ty, wg_vec4_ptr)
+        } else {
+            (vec2_ty, wg_vec2_ptr)
+        };
+        let avec = emitter.result(op::COMPOSITE_CONSTRUCT, vty, &vals);
+        let ta_ptr = emitter.result(op::ACCESS_CHAIN, wptr, &[tile_a, a_slot]);
+        emitter.emit(instruction(op::STORE, &[ta_ptr, avec]));
+    }
+    emitter.emit(instruction(op::BRANCH, &[a_merge_blk]));
+    emitter.label(a_merge_blk);
+
+    // Load B tile (BK x 64): 1 exclusive whole-vector write per thread into tile_b[tid].
+    let bk_val = emitter.result(op::I_ADD, u32_ty, &[t_val, b_row_local]);
+    let bn_base = emitter.result(op::I_MUL, u32_ty, &[bk_val, n_dim]);
+    let b_idx0 = emitter.result(op::I_ADD, u32_ty, &[bn_base, b_global_col]);
+    let full_b = emitter.result(op::LOGICAL_AND, bool_ty, &[full_n, full_k]);
+    let b_fast_blk = emitter.fresh();
+    let b_edge_blk = emitter.fresh();
+    let b_merge_blk = emitter.fresh();
+    emitter.emit(instruction(op::SELECTION_MERGE, &[b_merge_blk, 0]));
+    emitter.emit(instruction(
+        op::BRANCH_CONDITIONAL,
+        &[full_b, b_fast_blk, b_edge_blk],
+    ));
+    emitter.label(b_fast_blk);
+    {
+        let mut vals = Vec::with_capacity(b_elems);
+        for j in 0..b_elems {
+            let cj = emitter.integer_constant(Kind::U32, j as u64);
+            let idx = if j == 0 {
+                b_idx0
+            } else {
+                emitter.result(op::I_ADD, u32_ty, &[b_idx0, cj])
+            };
+            let ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[right_buf, c0, idx]);
+            vals.push(emitter.result(op::LOAD, elem_ty, &[ptr]));
+        }
+        let (vty, wptr) = if !wide {
+            (vec4_ty, wg_vec4_ptr)
+        } else {
+            (vec2_ty, wg_vec2_ptr)
+        };
+        let bvec = emitter.result(op::COMPOSITE_CONSTRUCT, vty, &vals);
+        let tb_ptr = emitter.result(op::ACCESS_CHAIN, wptr, &[tile_b, tid]);
+        emitter.emit(instruction(op::STORE, &[tb_ptr, bvec]));
+    }
+    emitter.emit(instruction(op::BRANCH, &[b_merge_blk]));
+    emitter.label(b_edge_blk);
+    {
+        let bk_in = emitter.result(op::U_LESS_THAN, bool_ty, &[bk_val, k_dim]);
+        let mut vals = Vec::with_capacity(b_elems);
+        for j in 0..b_elems {
+            emitter.emit(instruction(op::STORE, &[tmp_var, zero_elem]));
+            let cj = emitter.integer_constant(Kind::U32, j as u64);
+            let bc = if j == 0 {
+                b_global_col
+            } else {
+                emitter.result(op::I_ADD, u32_ty, &[b_global_col, cj])
+            };
+            let bc_in = emitter.result(op::U_LESS_THAN, bool_ty, &[bc, n_dim]);
+            let ok = emitter.result(op::LOGICAL_AND, bool_ty, &[bk_in, bc_in]);
+            let ld = emitter.fresh();
+            let dn = emitter.fresh();
+            emitter.emit(instruction(op::SELECTION_MERGE, &[dn, 0]));
+            emitter.emit(instruction(op::BRANCH_CONDITIONAL, &[ok, ld, dn]));
+            emitter.label(ld);
+            let idx = if j == 0 {
+                b_idx0
+            } else {
+                emitter.result(op::I_ADD, u32_ty, &[b_idx0, cj])
+            };
+            let ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[right_buf, c0, idx]);
+            let val = emitter.result(op::LOAD, elem_ty, &[ptr]);
+            emitter.emit(instruction(op::STORE, &[tmp_var, val]));
+            emitter.emit(instruction(op::BRANCH, &[dn]));
+            emitter.label(dn);
+            vals.push(emitter.result(op::LOAD, elem_ty, &[tmp_var]));
+        }
+        let (vty, wptr) = if !wide {
+            (vec4_ty, wg_vec4_ptr)
+        } else {
+            (vec2_ty, wg_vec2_ptr)
+        };
+        let bvec = emitter.result(op::COMPOSITE_CONSTRUCT, vty, &vals);
+        let tb_ptr = emitter.result(op::ACCESS_CHAIN, wptr, &[tile_b, tid]);
+        emitter.emit(instruction(op::STORE, &[tb_ptr, bvec]));
+    }
+    emitter.emit(instruction(op::BRANCH, &[b_merge_blk]));
+    emitter.label(b_merge_blk);
 
     emitter.emit_workgroup_barrier();
 
-    let rem_k = emitter.result(op::I_SUB, u32_ty, &[k_dim, t_val]);
-    let rem_lt16 = emitter.result(op::U_LESS_THAN, bool_ty, &[rem_k, c16]);
-    let valid_k = emitter.result(op::SELECT, u32_ty, &[rem_lt16, rem_k, c16]);
-    emitter.emit(instruction(op::STORE, &[p_var, c0]));
+    // Inner loop: p = 0 ..< valid_k in strict ascending order; shared loads -> 4x4 outer product.
+    // Splitting the workgroup-uniform full_k case lets the GPU compiler see the constant BK bound
+    // and auto-unroll/pipeline shared loads with FMAs, while the tail branch clamps strictly to
+    // valid_k = min(BK, k - t) so non-multiple k never adds out-of-bounds terms.
+    let emit_inner_loop = |emitter: &mut Emitter<'static, 'static>, bound: u32| {
+        emitter.emit(instruction(op::STORE, &[p_var, c0]));
+        let hdr = emitter.fresh();
+        let body = emitter.fresh();
+        let cont = emitter.fresh();
+        let done = emitter.fresh();
+        emitter.emit(instruction(op::BRANCH, &[hdr]));
+        emitter.label(hdr);
+        let p_val = emitter.result(op::LOAD, u32_ty, &[p_var]);
+        let more_p = emitter.result(op::U_LESS_THAN, bool_ty, &[p_val, bound]);
+        emitter.emit(instruction(op::LOOP_MERGE, &[done, cont, 0]));
+        emitter.emit(instruction(op::BRANCH_CONDITIONAL, &[more_p, body, done]));
 
-    let inner_hdr = emitter.fresh();
-    let inner_body = emitter.fresh();
-    let inner_cont = emitter.fresh();
+        emitter.label(body);
+        if !wide {
+            let p17 = emitter.result(op::I_MUL, u32_ty, &[p_val, c17]);
+            let a_s = emitter.result(op::I_ADD, u32_ty, &[p17, ly]);
+            let pa = emitter.result(op::ACCESS_CHAIN, wg_vec4_ptr, &[tile_a, a_s]);
+            let av_loaded = emitter.result(op::LOAD, vec4_ty, &[pa]);
+            emitter.emit(instruction(op::STORE, &[av_var, av_loaded]));
+
+            let p16 = emitter.result(op::I_MUL, u32_ty, &[p_val, c16]);
+            let b_s = emitter.result(op::I_ADD, u32_ty, &[p16, lx]);
+            let pb = emitter.result(op::ACCESS_CHAIN, wg_vec4_ptr, &[tile_b, b_s]);
+            let bv_loaded = emitter.result(op::LOAD, vec4_ty, &[pb]);
+            emitter.emit(instruction(op::STORE, &[bv_var, bv_loaded]));
+        } else {
+            let ly2 = emitter.result(op::I_MUL, u32_ty, &[ly, c2]);
+            let p34 = emitter.result(op::I_MUL, u32_ty, &[p_val, c34]);
+            let a_s0 = emitter.result(op::I_ADD, u32_ty, &[p34, ly2]);
+            let a_s1 = emitter.result(op::I_ADD, u32_ty, &[a_s0, c1]);
+            let pa0 = emitter.result(op::ACCESS_CHAIN, wg_vec2_ptr, &[tile_a, a_s0]);
+            let pa1 = emitter.result(op::ACCESS_CHAIN, wg_vec2_ptr, &[tile_a, a_s1]);
+            let av0 = emitter.result(op::LOAD, vec2_ty, &[pa0]);
+            let av1 = emitter.result(op::LOAD, vec2_ty, &[pa1]);
+            let a0 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[av0, 0]);
+            let a1 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[av0, 1]);
+            let a2 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[av1, 0]);
+            let a3 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[av1, 1]);
+            let av_full = emitter.result(op::COMPOSITE_CONSTRUCT, vec4_ty, &[a0, a1, a2, a3]);
+            emitter.emit(instruction(op::STORE, &[av_var, av_full]));
+
+            let lx2 = emitter.result(op::I_MUL, u32_ty, &[lx, c2]);
+            let p32 = emitter.result(op::I_MUL, u32_ty, &[p_val, c32]);
+            let b_s0 = emitter.result(op::I_ADD, u32_ty, &[p32, lx2]);
+            let b_s1 = emitter.result(op::I_ADD, u32_ty, &[b_s0, c1]);
+            let pb0 = emitter.result(op::ACCESS_CHAIN, wg_vec2_ptr, &[tile_b, b_s0]);
+            let pb1 = emitter.result(op::ACCESS_CHAIN, wg_vec2_ptr, &[tile_b, b_s1]);
+            let bv0 = emitter.result(op::LOAD, vec2_ty, &[pb0]);
+            let bv1 = emitter.result(op::LOAD, vec2_ty, &[pb1]);
+            let b0 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[bv0, 0]);
+            let b1 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[bv0, 1]);
+            let b2 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[bv1, 0]);
+            let b3 = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[bv1, 1]);
+            let bv_full = emitter.result(op::COMPOSITE_CONSTRUCT, vec4_ty, &[b0, b1, b2, b3]);
+            emitter.emit(instruction(op::STORE, &[bv_var, bv_full]));
+        }
+
+        let av = emitter.result(op::LOAD, vec4_ty, &[av_var]);
+        let bv = emitter.result(op::LOAD, vec4_ty, &[bv_var]);
+        for r in 0..4u32 {
+            let ar = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[av, r]);
+            let ar_vec = emitter.result(op::COMPOSITE_CONSTRUCT, vec4_ty, &[ar, ar, ar, ar]);
+            let acc_var = acc_vars[r as usize];
+            let cur = emitter.result(op::LOAD, vec4_ty, &[acc_var]);
+            let next = if kind == Kind::F32 {
+                let prod = emitter.float_result(op::F_MUL, vec4_ty, &[ar_vec, bv]);
+                emitter.float_result(op::F_ADD, vec4_ty, &[cur, prod])
+            } else {
+                let prod = emitter.result(op::I_MUL, vec4_ty, &[ar_vec, bv]);
+                emitter.result(op::I_ADD, vec4_ty, &[cur, prod])
+            };
+            emitter.emit(instruction(op::STORE, &[acc_var, next]));
+        }
+        emitter.emit(instruction(op::BRANCH, &[cont]));
+
+        emitter.label(cont);
+        let p_cur = emitter.result(op::LOAD, u32_ty, &[p_var]);
+        let p_next = emitter.result(op::I_ADD, u32_ty, &[p_cur, c1]);
+        emitter.emit(instruction(op::STORE, &[p_var, p_next]));
+        emitter.emit(instruction(op::BRANCH, &[hdr]));
+
+        emitter.label(done);
+    };
+
+    let inner_full_blk = emitter.fresh();
+    let inner_tail_blk = emitter.fresh();
     let after_inner = emitter.fresh();
-    emitter.emit(instruction(op::BRANCH, &[inner_hdr]));
-    emitter.label(inner_hdr);
-    let p_val = emitter.result(op::LOAD, u32_ty, &[p_var]);
-    let more_p = emitter.result(op::U_LESS_THAN, bool_ty, &[p_val, valid_k]);
-    emitter.emit(instruction(op::LOOP_MERGE, &[after_inner, inner_cont, 0]));
+    emitter.emit(instruction(op::SELECTION_MERGE, &[after_inner, 0]));
     emitter.emit(instruction(
         op::BRANCH_CONDITIONAL,
-        &[more_p, inner_body, after_inner],
+        &[full_k, inner_full_blk, inner_tail_blk],
     ));
-
-    emitter.label(inner_body);
-    let a_slot = emitter.result(op::I_ADD, u32_ty, &[ly16, p_val]);
-    let p16 = emitter.result(op::I_MUL, u32_ty, &[p_val, c16]);
-    let b_slot = emitter.result(op::I_ADD, u32_ty, &[p16, lx]);
-    let pa = emitter.result(op::ACCESS_CHAIN, wg_elem_ptr, &[tile_a, a_slot]);
-    let pb = emitter.result(op::ACCESS_CHAIN, wg_elem_ptr, &[tile_b, b_slot]);
-    let av = emitter.result(op::LOAD, elem_ty, &[pa]);
-    let bv = emitter.result(op::LOAD, elem_ty, &[pb]);
-    let cur_acc = emitter.result(op::LOAD, elem_ty, &[acc_var]);
-    let next_acc = if kind == Kind::F32 {
-        let prod = emitter.float_result(op::F_MUL, elem_ty, &[av, bv]);
-        emitter.float_result(op::F_ADD, elem_ty, &[cur_acc, prod])
-    } else {
-        let prod = emitter.result(op::I_MUL, elem_ty, &[av, bv]);
-        emitter.result(op::I_ADD, elem_ty, &[cur_acc, prod])
-    };
-    emitter.emit(instruction(op::STORE, &[acc_var, next_acc]));
-    emitter.emit(instruction(op::BRANCH, &[inner_cont]));
-
-    emitter.label(inner_cont);
-    let p_cur = emitter.result(op::LOAD, u32_ty, &[p_var]);
-    let p_next = emitter.result(op::I_ADD, u32_ty, &[p_cur, c1]);
-    emitter.emit(instruction(op::STORE, &[p_var, p_next]));
-    emitter.emit(instruction(op::BRANCH, &[inner_hdr]));
+    emitter.label(inner_full_blk);
+    emit_inner_loop(&mut emitter, c_bk);
+    emitter.emit(instruction(op::BRANCH, &[after_inner]));
+    emitter.label(inner_tail_blk);
+    emit_inner_loop(&mut emitter, valid_k);
+    emitter.emit(instruction(op::BRANCH, &[after_inner]));
 
     emitter.label(after_inner);
     emitter.emit_workgroup_barrier();
@@ -2156,27 +2467,99 @@ pub fn matmul_spirv(ty: &Type, relaxed: bool, span: Span) -> Result<SpirvKernel,
 
     emitter.label(outer_cont);
     let t_cur = emitter.result(op::LOAD, u32_ty, &[t_var]);
-    let t_next = emitter.result(op::I_ADD, u32_ty, &[t_cur, c16]);
+    let t_next = emitter.result(op::I_ADD, u32_ty, &[t_cur, c_bk]);
     emitter.emit(instruction(op::STORE, &[t_var, t_next]));
     emitter.emit(instruction(op::BRANCH, &[outer_hdr]));
 
+    // Epilogue: recompute output base (row_base + ly*4, col_base + lx*4) after the loop to save registers.
     emitter.label(after_outer);
-    let row_ok = emitter.result(op::U_LESS_THAN, bool_ty, &[row, m_dim]);
-    let col_ok = emitter.result(op::U_LESS_THAN, bool_ty, &[col, n_dim]);
-    let out_ok = emitter.result(op::LOGICAL_AND, bool_ty, &[row_ok, col_ok]);
-    let out_blk = emitter.fresh();
+    let ly4 = emitter.result(op::I_MUL, u32_ty, &[ly, c4]);
+    let lx4 = emitter.result(op::I_MUL, u32_ty, &[lx, c4]);
+    let out_row0 = emitter.result(op::I_ADD, u32_ty, &[row_base, ly4]);
+    let out_col0 = emitter.result(op::I_ADD, u32_ty, &[col_base, lx4]);
+
+    let full_out = emitter.result(op::LOGICAL_AND, bool_ty, &[full_m, full_n]);
+    let out_fast_blk = emitter.fresh();
+    let out_edge_blk = emitter.fresh();
     let end_blk = emitter.fresh();
     emitter.emit(instruction(op::SELECTION_MERGE, &[end_blk, 0]));
     emitter.emit(instruction(
         op::BRANCH_CONDITIONAL,
-        &[out_ok, out_blk, end_blk],
+        &[full_out, out_fast_blk, out_edge_blk],
     ));
-    emitter.label(out_blk);
-    let rn_base = emitter.result(op::I_MUL, u32_ty, &[row, n_dim]);
-    let out_idx = emitter.result(op::I_ADD, u32_ty, &[rn_base, col]);
-    let out_ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[out_buf, c0, out_idx]);
-    let final_acc = emitter.result(op::LOAD, elem_ty, &[acc_var]);
-    emitter.emit(instruction(op::STORE, &[out_ptr, final_acc]));
+    emitter.label(out_fast_blk);
+    for r in 0..4u64 {
+        let cr = emitter.integer_constant(Kind::U32, r);
+        let row = if r == 0 {
+            out_row0
+        } else {
+            emitter.result(op::I_ADD, u32_ty, &[out_row0, cr])
+        };
+        let rn_base = emitter.result(op::I_MUL, u32_ty, &[row, n_dim]);
+        let row_col0 = emitter.result(op::I_ADD, u32_ty, &[rn_base, out_col0]);
+        let acc_v = emitter.result(op::LOAD, vec4_ty, &[acc_vars[r as usize]]);
+        for c in 0..4u32 {
+            let cc = emitter.integer_constant(Kind::U32, u64::from(c));
+            let out_idx = if c == 0 {
+                row_col0
+            } else {
+                emitter.result(op::I_ADD, u32_ty, &[row_col0, cc])
+            };
+            let out_ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[out_buf, c0, out_idx]);
+            let val = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[acc_v, c]);
+            emitter.emit(instruction(op::STORE, &[out_ptr, val]));
+        }
+    }
+    emitter.emit(instruction(op::BRANCH, &[end_blk]));
+    emitter.label(out_edge_blk);
+    let mut cols = [0u32; 4];
+    let mut col_ok = [0u32; 4];
+    for c in 0..4u64 {
+        let cc = emitter.integer_constant(Kind::U32, c);
+        cols[c as usize] = if c == 0 {
+            out_col0
+        } else {
+            emitter.result(op::I_ADD, u32_ty, &[out_col0, cc])
+        };
+        col_ok[c as usize] = emitter.result(op::U_LESS_THAN, bool_ty, &[cols[c as usize], n_dim]);
+    }
+    for r in 0..4u64 {
+        let cr = emitter.integer_constant(Kind::U32, r);
+        let row = if r == 0 {
+            out_row0
+        } else {
+            emitter.result(op::I_ADD, u32_ty, &[out_row0, cr])
+        };
+        let row_ok = emitter.result(op::U_LESS_THAN, bool_ty, &[row, m_dim]);
+        let r_blk = emitter.fresh();
+        let r_done = emitter.fresh();
+        emitter.emit(instruction(op::SELECTION_MERGE, &[r_done, 0]));
+        emitter.emit(instruction(
+            op::BRANCH_CONDITIONAL,
+            &[row_ok, r_blk, r_done],
+        ));
+        emitter.label(r_blk);
+        let rn_base = emitter.result(op::I_MUL, u32_ty, &[row, n_dim]);
+        let acc_v = emitter.result(op::LOAD, vec4_ty, &[acc_vars[r as usize]]);
+        for c in 0..4u32 {
+            let c_blk = emitter.fresh();
+            let c_done = emitter.fresh();
+            emitter.emit(instruction(op::SELECTION_MERGE, &[c_done, 0]));
+            emitter.emit(instruction(
+                op::BRANCH_CONDITIONAL,
+                &[col_ok[c as usize], c_blk, c_done],
+            ));
+            emitter.label(c_blk);
+            let out_idx = emitter.result(op::I_ADD, u32_ty, &[rn_base, cols[c as usize]]);
+            let out_ptr = emitter.result(op::ACCESS_CHAIN, sb_elem_ptr, &[out_buf, c0, out_idx]);
+            let val = emitter.result(op::COMPOSITE_EXTRACT, elem_ty, &[acc_v, c]);
+            emitter.emit(instruction(op::STORE, &[out_ptr, val]));
+            emitter.emit(instruction(op::BRANCH, &[c_done]));
+            emitter.label(c_done);
+        }
+        emitter.emit(instruction(op::BRANCH, &[r_done]));
+        emitter.label(r_done);
+    }
     emitter.emit(instruction(op::BRANCH, &[end_blk]));
     emitter.label(end_blk);
     emitter.emit(instruction(op::RETURN, &[]));

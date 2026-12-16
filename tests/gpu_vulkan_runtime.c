@@ -76,10 +76,14 @@ struct job {
     const char *input_path;
     const char *output_path;
     int mode;
+    int32_t flags;
     int32_t lanes;
     int32_t features;
     int32_t weight;
     int64_t count;
+    int64_t m;
+    int64_t k;
+    int64_t n;
     int repeat;
     int threads;
     int staged;
@@ -94,10 +98,17 @@ struct job {
 };
 
 static int parse_lanes(const char *text, int32_t *lanes) {
-    int input = 0, output = 0;
-    if (sscanf(text, "%d,%d", &input, &output) != 2) return 0;
-    *lanes = input | (output << 8);
-    return 1;
+    int input = 0, output = 0, third = 0;
+    int read = sscanf(text, "%d,%d,%d", &input, &output, &third);
+    if (read == 3) {
+        *lanes = input | (output << 8) | (third << 16);
+        return 1;
+    }
+    if (read == 2) {
+        *lanes = input | (output << 8);
+        return 1;
+    }
+    return 0;
 }
 
 static int parse_job(int argc, char **argv, struct job *job) {
@@ -128,6 +139,18 @@ static int parse_job(int argc, char **argv, struct job *job) {
             index++;
         } else if (strcmp(flag, "--mode") == 0) {
             job->mode = strcmp(value, "init") == 0;
+            index++;
+        } else if (strcmp(flag, "--flags") == 0) {
+            job->flags = atoi(value);
+            index++;
+        } else if (strcmp(flag, "--m") == 0) {
+            job->m = atoll(value);
+            index++;
+        } else if (strcmp(flag, "--k") == 0) {
+            job->k = atoll(value);
+            index++;
+        } else if (strcmp(flag, "--n") == 0) {
+            job->n = atoll(value);
             index++;
         } else if (strcmp(flag, "--lanes") == 0) {
             if (!parse_lanes(value, &job->lanes)) return 0;
@@ -339,6 +362,7 @@ struct mock_api {
     mock_query_function live_pipelines;
     mock_action_function release_wait;
     mock_text_function leak_report;
+    mock_text_function dispatches;
 };
 
 static int load_mock(struct mock_api *mock) {
@@ -357,9 +381,11 @@ static int load_mock(struct mock_api *mock) {
     mock->live_pipelines = (mock_query_function)dlsym(mock->handle, "tz_vk_mock_live_pipelines");
     mock->release_wait = (mock_action_function)dlsym(mock->handle, "tz_vk_mock_release_wait");
     mock->leak_report = (mock_text_function)dlsym(mock->handle, "tz_vk_mock_leak_report");
+    mock->dispatches = (mock_text_function)dlsym(mock->handle, "tz_vk_mock_dispatches");
     return mock->configure != NULL && mock->injected != NULL && mock->leaked != NULL && mock->probe_dispatches != NULL
         && mock->calls != NULL && mock->created != NULL && mock->opened != NULL && mock->waits_entered != NULL
-        && mock->live_pipelines != NULL && mock->release_wait != NULL && mock->leak_report != NULL;
+        && mock->live_pipelines != NULL && mock->release_wait != NULL && mock->leak_report != NULL
+        && mock->dispatches != NULL;
 }
 
 /* Runs open + run once per injected failure: the Nth fallible Vulkan call fails, for N = 1, 2, ... until a pass meets no
@@ -956,9 +982,58 @@ static int programs_job(const struct job *job) {
     return 0;
 }
 
+static int matmul_job(const struct job *job) {
+    size_t spirv_size = 0;
+    void *spirv = read_file(job->spirv_path, &spirv_size);
+    if (spirv == NULL) {
+        fprintf(stderr, "cannot read the SPIR-V module\n");
+        return HARNESS_ERROR;
+    }
+    int lane_bytes = tz_vk_lane_size(job->lanes & 0xFF);
+    if (lane_bytes == 0) lane_bytes = 4;
+    int32_t open_status = tz_vulkan_open(job->features);
+    printf("open=%d\n", (int)open_status);
+    if (open_status != 0) {
+        free(spirv);
+        printf("status=%d\n", (int)open_status);
+        return (int)open_status;
+    }
+    size_t left_bytes = job->m > 0 && job->k > 0 ? (size_t)(job->m * job->k) * (size_t)lane_bytes : 1;
+    size_t right_bytes = job->k > 0 && job->n > 0 ? (size_t)(job->k * job->n) * (size_t)lane_bytes : 1;
+    size_t out_bytes = job->m > 0 && job->n > 0 ? (size_t)(job->m * job->n) * (size_t)lane_bytes : 1;
+    void *left = calloc(1, left_bytes);
+    void *right = calloc(1, right_bytes);
+    void *output = calloc(1, out_bytes);
+    int32_t status = tz_vulkan_run_matmul(job->flags, job->lanes, spirv, (int32_t)spirv_size,
+        job->m, job->k, job->n, left, right, output);
+    const char *dispatches = "";
+    struct mock_api mock;
+    memset(&mock, 0, sizeof mock);
+    if (getenv("TZ_VK_MOCK") != NULL && load_mock(&mock)) dispatches = mock.dispatches();
+    printf("status=%d dispatches=%s live_allocations=%ld\n", (int)status, dispatches, tz_live_allocations);
+    free(output);
+    free(right);
+    free(left);
+    free(spirv);
+    return (int)status;
+}
+
+static int automatmul_job(const struct job *job) {
+    size_t spirv_size = 0;
+    void *spirv = read_file(job->spirv_path, &spirv_size);
+    if (spirv == NULL) return HARNESS_ERROR;
+    int64_t out_len = job->m * job->n;
+    int64_t work_ops = out_len * job->k;
+    int64_t elements = job->m * job->k + job->k * job->n + out_len;
+    int chosen = tz_vulkan_auto_op(4, job->lanes, job->features, spirv, (int32_t)spirv_size, job->weight, work_ops, elements);
+    printf("status=0 chosen=%d\n", chosen);
+    free(spirv);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: harness probe|conform|run|bench|sweep|auto|autosweep|blocked|blockedprobe|blockedopen|lost|programs [--spirv F --mode map|init --lanes IN,OUT --count N ...]\n");
+        fprintf(stderr, "usage: harness probe|conform|run|matmul|automatmul|bench|sweep|auto|autosweep|blocked|blockedprobe|blockedopen|lost|programs [--spirv F --mode map|init --lanes IN,OUT --count N ...]\n");
         return HARNESS_ERROR;
     }
     struct job job;
@@ -980,6 +1055,10 @@ int main(int argc, char **argv) {
         code = conform_job(&job);
     } else if (strcmp(argv[1], "run") == 0) {
         code = run_job(&job);
+    } else if (strcmp(argv[1], "matmul") == 0) {
+        code = matmul_job(&job);
+    } else if (strcmp(argv[1], "automatmul") == 0) {
+        code = automatmul_job(&job);
     } else if (strcmp(argv[1], "bench") == 0) {
         code = bench_job(&job);
     } else if (strcmp(argv[1], "sweep") == 0) {

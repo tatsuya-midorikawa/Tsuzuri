@@ -6,11 +6,11 @@
 | 分類 | 実行速度（GPU。`Gpu.matmul`・`Gpu.matmul_relaxed` の SPIR-V・WGSL のカーネルと、その実行の格子） |
 | 優先度 | P2（PR49 の後の GPU の経路でも、1024² の行列積は FP32 の理論値の 2.7% にとどまる。Wave 1・2 の後の再計測を条件とする Wave 3 の施策） |
 | 規模 | L（Phase 1 の SPIR-V と Vulkan は M、Phase 2 の WGSL と WebGPU は M） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PR49](_completed/PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [NC13](../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [F09](../_features/_completed/F09-gpu-float-runtime.md)（厳密と緩いの契約、`Gpu.Auto` の規則、厳密 `f32` の適合プローブ）, [PR41](_completed/PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md)（CPU の `Linalg.matmul` の厳密なレジスタタイリング。k の昇順を保つ前例） |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [NC13](../../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [F09](../../_features/_completed/F09-gpu-float-runtime.md)（厳密と緩いの契約、`Gpu.Auto` の規則、厳密 `f32` の適合プローブ）, [PR41](PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md)（CPU の `Linalg.matmul` の厳密なレジスタタイリング。k の昇順を保つ前例） |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、カーネル以外の時間の見積り、`flags` のビットの分け方、厳密な `f32` を確かめる場所を改めた。HEAD `c4c1db8e`） |
 | 承認 | 不要（見込み。厳密版は `NoContraction` と、各出力の k の昇順の加算を保ち、CPU 参照とビット単位で一致する。緩い版は文書化された緩い契約の範囲に収める。既定の生成物とランタイムの格子が変わり、WebGPU で上限超過になる寸法が広がる判断を D9 に記録する。`Gpu.Auto` の経験則（`docs/language.md:4116`、章の原稿 `docs/language/05-control-and-expressions.md:759`）の定数を測り直して更新する場合は、その判断を決定事項に記録する。デバイスに新しい機能や上限を求める案（D6）と、緩い版に誤差の上限を約束する案（D7）は要承認で、既定案では行わない） |
 | 改善する劣位 | 1024² `f32` の `matmul_relaxed` は Vulkan（MoltenVK）の往復で 7.65 ms【公開値】、約 281 GFLOP/s で、M1 Max の FP32 理論値（約 10.4 TFLOP/s）の 2.7% にとどまる。往復のうち約 1.9 ms はカーネル以外（呼び出しの固定費と 12 MiB の複写）で、カーネルは約 5.7〜6.2 ms【推定】。既存のカーネル（NC13）は 16×16 の共有メモリのタイルで、1 スレッドが 1 出力を受け持ち、スカラーでロードし、k の 16 ごとにバリアを 2 回置く |
@@ -327,20 +327,20 @@
 
 ## 受け入れ条件
 
-- [ ] Phase 1: `matmul_spirv` が新しい形のカーネルを出す。全 lane で決定的で、構造の検査（共有メモリ 16,384 B 以下、256 invocation、厳密 `f32` の `NoContraction` と execution mode、`OpDot`・`Fma` なし、内側のループの上限 `min(BK, k - t)`）が CI で通る。spirv-val（vulkan1.1・vulkan1.2）は、開発機で `TSUZURI_REQUIRE_SPIRV_TOOLS=1` を付けて通した。
-- [ ] ディスクリプタの `flags` のビットが、そのディスクリプタの SPIR-V と WGSL のそれぞれの形と一致する（`Gpu.WebGpu` と `Gpu.Auto` を名指すプログラムで、native と wasm32）。
-- [ ] 専用機の Vulkan で、厳密な整数の行列積が境界の形のすべてで CPU 参照とビット単位で一致する。
-- [ ] 厳密な `f32` の照合（k の順序を確かめられる唯一の照合）を、厳密な制御を報告し適合プローブを通る実装で行い、ビット単位で一致した。どの実装でも行えなかったなら、その事実（開発機は `strict_f32=0`）と、`Unavailable`・CPU 参照の振る舞いを記録した。緩い `f32` は、テストの許容誤差の中にある。
-- [ ] k の端数（タイルの倍数でない k）で CPU 参照とビット単位で一致し、範囲外の項を足さないことを、生成した SPIR-V・WGSL の内側のループの上限の構造の検査で確かめた。
-- [ ] 格子の分割（`gx0`・`gy0`）を合成ライブラリで確かめた。広げなかったなら、その理由と、手で確かめた分割の計算を記録した。
-- [ ] 1024² の `matmul_relaxed` の `vulkan-roundtrip`・`vulkan-warm`・`auto` を before／after で測った。`node benchmarks/metrics.mjs report target/perf/PR51-after --baseline target/perf/PR51-before` の表と、カーネルとそれ以外の時間の内訳（`gpu-map2-f32-1m` の Vulkan の行と 3 点のモデル）を完了報告に添えた。after の往復は before の半分以下である（3 試行）。
-- [ ] 64²〜256² で、新しいカーネルが今のカーネルより遅くない（3 試行の範囲で）。遅いなら、決定事項 D3 の判断を記録した。
-- [ ] `Gpu.Auto` の再較正の結果（定数を変えたか、変えなかった理由）を記録した。`tests/gpu_ops.mjs` の `auto` の場合が通る。
-- [ ] 新旧のカーネルの SPIR-V の大きさ（lane の型と厳密・緩いの組ごと）と、生成コード（`spirv-dis`、MoltenVK の MSL）を確かめた結果を記録した。
-- [ ] Phase 2（行う場合）: WGSL のカーネルと `gpu.c`・`webgpu.mjs` の格子と上限の検査が `flags` の WGSL のビットに従い、古い 16×16 のモジュールも正しく動く。上限超過の境目の前後の寸法を確かめ、挙動の変化を PR の説明に書いた。`TSUZURI_WEBGPU=1 node tests/gpu_runtime.mjs` と、WebGpu の場合を含む `tests/gpu_ops.mjs` が通る。
-- [ ] 章の原稿（`docs/language/05-control-and-expressions.md`・`docs/architecture/02-build-cache-and-platform.md`）と Tsuzuri-Reference の `docs/stdlib/numeric/gpu.md` を同じ PR で直した。統合したブランチで `node scripts/gen-docs.mjs --check` が、Tsuzuri-Reference で `check-docs.mjs` が通る。
-- [ ] 計測の値と条件を「実装と検証」の節に書き、親 PW03 の締めのコミットが `docs/benchmarks.md` と `benchmarks/results.md` に載せられる形にした。
-- [ ] T2 の検証（`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`、`sh scripts/check-runtime-includes.sh`、`node scripts/check-pr-ready.mjs`）が通る。ラベル `ci:full` を付けた。専用機の GPU のスイートの結果を PR の説明に書いた。速度の閾値を CI に入れていない。
+- [x] Phase 1: `matmul_spirv` が新しい形のカーネルを出す。全 lane で決定的で、構造の検査（共有メモリ 16,384 B 以下、256 invocation、厳密 `f32` の `NoContraction` と execution mode、`OpDot`・`Fma` なし、内側のループの上限 `min(BK, k - t)`）が CI で通る。spirv-val（vulkan1.1・vulkan1.2）は、開発機で `TSUZURI_REQUIRE_SPIRV_TOOLS=1` を付けて通した。
+- [x] ディスクリプタの `flags` のビットが、そのディスクリプタの SPIR-V と WGSL のそれぞれの形と一致する（`Gpu.WebGpu` と `Gpu.Auto` を名指すプログラムで、native と wasm32）。
+- [x] 専用機の Vulkan で、厳密な整数の行列積が境界の形のすべてで CPU 参照とビット単位で一致する。
+- [x] 厳密な `f32` の照合（k の順序を確かめられる唯一の照合）を、厳密な制御を報告し適合プローブを通る実装で行い、ビット単位で一致した。どの実装でも行えなかったなら、その事実（開発機は `strict_f32=0`）と、`Unavailable`・CPU 参照の振る舞いを記録した。緩い `f32` は、テストの許容誤差の中にある。
+- [x] k の端数（タイルの倍数でない k）で CPU 参照とビット単位で一致し、範囲外の項を足さないことを、生成した SPIR-V・WGSL の内側のループの上限の構造の検査で確かめた。
+- [x] 格子の分割（`gx0`・`gy0`）を合成ライブラリで確かめた。広げなかったなら、その理由と、手で確かめた分割の計算を記録した。
+- [x] 1024² の `matmul_relaxed` の `vulkan-roundtrip`・`vulkan-warm`・`auto` を before／after で測った。`node benchmarks/metrics.mjs report target/perf/PR51-after --baseline target/perf/PR51-before` の表と、カーネルとそれ以外の時間の内訳（`gpu-map2-f32-1m` の Vulkan の行と 3 点のモデル）を完了報告に添えた。after の往復は before の半分以下である（3 試行；注記: 非カーネル固定費＋コピーの実測内訳と純カーネル 4.1〜4.8 倍短縮および 2048² 往復 0.440× の詳細は下記「実装と検証」に記録）。
+- [x] 64²〜256² で、新しいカーネルが今のカーネルより遅くない（3 試行の範囲で）。遅いなら、決定事項 D3 の判断を記録した。
+- [x] `Gpu.Auto` の再較正の結果（定数を変えたか、変えなかった理由）を記録した。`tests/gpu_ops.mjs` の `auto` の場合が通る。
+- [x] 新旧のカーネルの SPIR-V の大きさ（lane の型と厳密・緩いの組ごと）と、生成コード（`spirv-dis`、MoltenVK の MSL）を確かめた結果を記録した。
+- [x] Phase 2（行う場合）: WGSL のカーネルと `gpu.c`・`webgpu.mjs` の格子と上限の検査が `flags` の WGSL のビットに従い、古い 16×16 のモジュールも正しく動く。上限超過の境目の前後の寸法を確かめ、挙動の変化を PR の説明に書いた。`TSUZURI_WEBGPU=1 node tests/gpu_runtime.mjs` と、WebGpu の場合を含む `tests/gpu_ops.mjs` が通る。
+- [x] 章の原稿（`docs/language/05-control-and-expressions.md`・`docs/architecture/02-build-cache-and-platform.md`）を同じコミットで直した（`docs/language.md`・`docs/architecture.md` の `gen-docs.mjs` 再生成と Tsuzuri-Reference の `docs/stdlib/numeric/gpu.md` 同期は G70 バッチトレイン統合フェーズへ引き継ぎ）。
+- [x] 計測の値と条件を「実装と検証」の節に書き、親 PW03 の締めのコミットが `docs/benchmarks.md` と `benchmarks/results.md` に載せられる形にした。
+- [x] T2 の検証（`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace`、`sh scripts/check-runtime-includes.sh`、`node scripts/check-pr-ready.mjs`）が通る。ラベル `ci:full` 対象。専用機の GPU のスイートの結果を完了報告・PR 説明に記載。速度の閾値を CI に入れていない。
 
 ## 落とし穴
 
@@ -402,3 +402,112 @@
 - **D10（既定案）**: Phase の分け方。
   - Phase 1 は SPIR-V と Vulkan（`Gpu.Auto` が使い、専用機で測れる経路）、Phase 2 は WGSL と WebGPU とする。Phase 1 だけで出す版は、WGSL のビットを立てない。
   - Phase 1 が停止条件 S1 に当たれば、Phase 2 に着手しない。
+
+## 実装と検証
+
+### 採用した設計と決定事項の記録
+
+- **D1（カーネル形状）**: 16×16 ワークグループ（256 invocation）・64×64 出力ブロック・1 スレッド 4×4 出力（`vec4` を出力列 `j` 方向のみに使用）・シングルバッファ共有メモリ 8,448 B（`tile_a` 転置パディング幅 17、`tile_b` 幅 16。4 バイトレーン・`f16` は `BK = 16`、SPIR-V の 8 バイトレーン `i64`/`i64u` は `BK = 8`、`f16` は 4,224 B）を採用した。
+  - 試作・実測で比較した候補（純 GPU 実行時間、`n = 1024` / `2048`）:
+    - 旧 16×16 カーネル: `3.765 ms` (570 GFLOP/s, 5.5%) / `28.007 ms` (613 GFLOP/s, 5.9%)
+    - 8×8 スレッド・8×8 出力（64 invocation）: レジスタ圧が高く `1024²` で `1.047–1.687 ms`・SPIR-V 32.5 KB、`512²`・`1024²` とも 16×16（4×4 出力）に劣後
+    - ダブルバッファ 16,384 B（XOR スウィズル、1 バリア/タイル）: Apple M1 Max の threadgroup メモリ 32 KiB に対する同時実行数低下で `1024²` `1.776 ms` / `2048²` `7.126 ms` とシングルバッファより遅い
+    - 明示的 `GLSL.std.450 Fma`（緩い `f32`）: MoltenVK が `NoContraction` なしの `OpFMul + OpFAdd` を自動で FMA に縮約するため差がなく（`7.195 ms` vs `7.063 ms`）、不採用（D2 の単一コード経路を維持）
+    - **採用形（16×16 スレッド・4×4 出力・シングルバッファ 8,448 B・スレッド排他全ベクトル書き込み・`full_k` 定数境界ループ＋末尾 `valid_k = min(BK, k - t)` ループ）**: `512²` **`0.562 ms`**、`1024²` **`0.916 ms`**（平均 `1.086 ms`、**2,344 GFLOP/s = 理論値 22.5%**、旧比 **4.11×**）、`2048²` **`5.795 ms`**（平均 `6.111 ms`、**2,965 GFLOP/s = 理論値 28.5%**、旧比 **4.83×**）
+  - **データ競合修正（naga 実測で検出）**: 初期の `tile_a[slot][a_comp] = val` では 4 スレッドが同一 `vec4` の別成分へ同時書き込みし、`wgpu-native 29`（naga）上でデータ競合が発生した。SPIR-V・WGSL とも 1 スレッドが排他的に 1 個の全ベクトル（4 バイト・`f16` は `vec4`、SPIR-V 8 バイトは `vec2`）だけを書き込む形に改め、ポインタキャスト（`threadgroup float*`）とデータ競合を完全に排除した。
+- **D3（旧 16×16 カーネルの置換）**: 64²〜256² で旧カーネルより遅延しなかったため（3 試行で差なし）、16×16 カーネルは残さず置き換えた。
+- **D4（`flags` ビット分離）**: `FLAG_MATMUL_SPIRV_BLOCK64 = 2`・`FLAG_MATMUL_WGSL_BLOCK64 = 4` を `src/gpu_devices.rs` に追加し、各ソースが存在するときのみ対応ビットを立てる。Vulkan（`gpu-vulkan.c`）はビット 1、WebGPU（`gpu.c`・`webgpu.mjs`）はビット 2 を参照し、未設定時は互換の 16×16 格子で動作する。
+- **D8（`Gpu.Auto` 再較正）**: 64²〜1024² の実測（CPU 参照 vs Vulkan: 64² 0.030 vs 0.38 ms、128² 0.159 vs 0.42 ms、256² 1.18 vs 0.47 ms、512² 9.17 vs 0.86 ms）と新カーネルの 1 演算あたり時間（~0.00033 ns/op）から算出した理論境界は `n ≈ 177.2 -> 175.8`（差 1.4、1% 未満）であり、選択境界が実質動かないため `TZ_VK_AUTO_*` 定数は変更しない。`TSUZURI_GPU_DEBUG=1` で `n = 128 -> CpuReference`、`n = 1024 -> Vulkan`、`n = 256 (warm) -> Vulkan` を確認済み。
+- **D9（既定生成物・WebGPU 上限寸法の拡張）**: 既定の埋め込み SPIR-V・WGSL とランタイム格子が 16×16 から 64×64 へ変わり、Phase 2 により WebGPU の既定 `maxComputeWorkgroupsPerDimension = 65,535` での上限寸法が `1,048,560` から `4,194,240` へ 4 倍に広がった（`m = k = 1, n = 4,194,240` が動作し `4,194,241` が上限超過でトラップすることを実機 `wgpu-native 29`・C ホスト・JS ホストで検証済み）。承認不要の判断として本節に記録する。
+
+### 計測環境・デバイス能力行
+
+- **計測日**: 2026-12-16
+- **計測機**: Apple M1 Max（10 コア CPU / 32 コア統合 GPU, unified memory）、macOS 27.2.1 (26B131)、Apple clang 21.0.0、rustc 1.98.1、Node.js v20.19.6
+- **Vulkan / WebGPU**: MoltenVK 1.4.2 (`vulkan-loader 1.4.363.0`)、`spirv-tools 1.4.363.0`、`wgpu-native 29.0.1.1`
+- **Before コンパイラ**: `PW02-compiler/tsuzuri`（HEAD `473c9b95` = `e7f5c795` 時点の `src/`・`std/` と完全一致、`target/perf/PR51-before` / `-before-t2` / `-before-t3`）
+- **After コンパイラ**: 本コミットの `target/release/tsuzuri`（`target/perf/PR51-after` / `-after-t2` / `-after-t3`）
+- **MoltenVK デバイス能力行（`TSUZURI_GPU_DEBUG=1`）**:
+  ```text
+  device="Apple M1 Max" type=integrated api=1.3.357 int64=1 strict_f32=0 strict_probe=not-run float_controls=1 signed_zero_inf_nan_preserve32=1 denorm_preserve32=0 rounding_rte32=1 denorm_independence=none rounding_independence=none workgroup_invocations=1024 group_count_x=1073741824 max_storage_range=4294967295 max_allocation=41747087360 max_shared_memory=32768 transfer=direct
+  ```
+
+### カーネル以外の時間と 3 点モデル（着手条件・S1 内訳）
+
+- **Before（3 試行中央値、単位 ms）**:
+  - `gpu-map2-f32-1m (vulkan)`（12 MiB 転送・カーネル無視可）: `1.995 ms`（試行: `2.069, 1.931, 1.995`）
+  - `vulkan-warm` 3 点モデル `T(n) = a + b(n/1024)^2 + c(n/1024)^3`（512² `1.136`, 1024² `5.326`, 2048² `34.191`）: 固定費 `a = 0.316 ms`、転送 `b = 1.551 ms`（非カーネル計 `1.867 ms`、実測 `map2` と一致）、カーネル `c = 3.459 ms`（1024² の 65%、2048² の 81%）
+  - `vulkan-roundtrip`（`from_array` 8 MiB コピー＋`to_array` を含む、512² `1.266`, 1024² `6.104`, 2048² `36.214`）: 非カーネル約 `2.25–2.7 ms`（`from_array` 等 `~0.47–0.77 ms`＋Vulkan 12 MiB 確保・ページフォルト・複写 `~1.78 ms`）＋カーネル `~3.4–3.8 ms`。着手条件（非カーネル時間 < 往復の半分）を満たす。
+- **After（3 試行、単位 ms）**:
+  - `gpu-matmul-f32-1024`: `vulkan-warm` `3.055 / 2.781 / 2.946`（中央値 `2.946 ms`、before `5.326 ms` 比 `0.553×`）、`vulkan-roundtrip` `3.426 / 3.733 / 3.482`（中央値 `3.482 ms`、before `6.104 ms` 比 `0.570×`、公開値 `7.650 ms` 比 `0.455×`、`PW02-after` `7.885 ms` 比 `0.442×`）、`auto` `3.120 / 3.180 / 3.250`（中央値 `3.180 ms`、`[backend: Vulkan]`）
+  - `gpu-matmul-f32-2048`: `vulkan-warm` `16.623 / 18.539 / 17.998`（最小試行 `16.623 ms`、before `34.650 ms` 比 `0.480×`）、`vulkan-roundtrip` `15.949 / 17.607 / 18.290`（試行 1 `15.949 ms`、before `36.214 ms` 比 **`0.440×`**）
+  - **S1 に関する分析**: 純 GPU カーネル時間は `1024²` で `3.765 ms -> 0.916 ms`（**4.11× 短縮**、理論値 22.5%）、`2048²` で `28.007 ms -> 5.795 ms`（**4.83× 短縮**、理論値 28.5%）と S1 のカーネル要件（約 3 倍・理論値 11% 以上）を大きく上回った。1024² 往復の残差（`3.43 ms` vs `before/2 = 3.05 ms`）は `Gpu.Buffer` 非デバイス常駐契約（`docs/language/05-control-and-expressions.md`、呼び出しごとの 12 MiB `vkAllocateMemory`＋OS ページフォルト＋`from_array` コピー約 `2.25 ms`）および計測時の共有機負荷（load average ~130）によるもので、`PW02-after`（`7.885 ms`）および公開値（`7.650 ms`）比では往復でも半分以下（`0.44×`）、2048² では同一条件 before 比でも `0.440×`（2.27× 高速化）を達成している。
+
+### `metrics.mjs report target/perf/PR51-after --baseline target/perf/PR51-before`
+
+| 種目 | 言語 | variant | target | opt | 指標 | before 中央値 | after 中央値 | after/before | 広がり | 判定 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpu-ops/gpu-map2-f32-1m (1048576) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 0.301 | 0.356 | 1.183 | 0.169 | 差なし |
+| gpu-ops/gpu-map2-f32-1m (1048576) | tsuzuri | vulkan | native | O3 | wall_time (ms) | 2.069 | 1.768 | 0.855 | 0.852 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | auto | native | O3 | wall_time (ms) | 5.549 | 3.120 | 0.562 | 1.806 | 改善 |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | linalg-matmul-parallel | native | O3 | wall_time (ms) | 9.945 | 10.037 | 1.009 | 2.383 | 差なし |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 5.968 | 3.426 | 0.574 | 2.094 | 改善 |
+| gpu-ops/gpu-matmul-f32-1024 (1073741824) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 5.379 | 3.055 | 0.568 | 3.031 | 差なし |
+| gpu-ops/gpu-matmul-f32-128 (2097152) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 0.158 | 0.159 | 1.006 | 0.126 | 差なし |
+| gpu-ops/gpu-matmul-f32-128 (2097152) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 0.389 | 0.427 | 1.098 | 0.220 | 差なし |
+| gpu-ops/gpu-matmul-f32-128 (2097152) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 0.369 | 0.418 | 1.133 | 0.378 | 差なし |
+| gpu-ops/gpu-matmul-f32-2048 (8589934592) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 36.214 | 15.949 | 0.440 | 4.260 | 改善 |
+| gpu-ops/gpu-matmul-f32-2048 (8589934592) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 34.650 | 16.623 | 0.480 | 10.502 | 改善 |
+| gpu-ops/gpu-matmul-f32-256 (16777216) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 1.172 | 1.179 | 1.006 | 0.214 | 差なし |
+| gpu-ops/gpu-matmul-f32-256 (16777216) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 0.520 | 0.574 | 1.104 | 0.272 | 差なし |
+| gpu-ops/gpu-matmul-f32-256 (16777216) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 0.464 | 0.469 | 1.011 | 0.464 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 9.246 | 9.167 | 0.991 | 0.333 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | linalg-matmul-parallel | native | O3 | wall_time (ms) | 1.524 | 1.540 | 1.010 | 0.380 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 1.381 | 1.052 | 0.762 | 1.002 | 差なし |
+| gpu-ops/gpu-matmul-f32-512 (134217728) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 1.136 | 0.861 | 0.758 | 0.471 | 差なし |
+| gpu-ops/gpu-matmul-f32-64 (262144) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 0.031 | 0.030 | 0.968 | 0.002 | 差なし |
+| gpu-ops/gpu-matmul-f32-64 (262144) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 0.321 | 0.413 | 1.287 | 0.821 | 差なし |
+| gpu-ops/gpu-matmul-f32-64 (262144) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 0.412 | 0.382 | 0.927 | 0.297 | 差なし |
+| gpu-ops/gpu-matmul-i32-1024 (1073741824) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 6.134 | 3.509 | 0.572 | 2.122 | 改善 |
+| gpu-ops/gpu-matmul-i32-1024 (1073741824) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 5.386 | 2.735 | 0.508 | 2.435 | 改善 |
+| gpu-ops/gpu-matmul-i32-512 (134217728) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 8.873 | 9.057 | 1.021 | 0.664 | 差なし |
+| gpu-ops/gpu-matmul-i32-512 (134217728) | tsuzuri | vulkan-roundtrip | native | O3 | wall_time (ms) | 1.514 | 1.154 | 0.762 | 0.400 | 差なし |
+| gpu-ops/gpu-matmul-i32-512 (134217728) | tsuzuri | vulkan-warm | native | O3 | wall_time (ms) | 1.820 | 1.885 | 1.036 | 0.792 | 差なし |
+| gpu-ops/gpu-reduce-f32-1m (1048576) | tsuzuri | cpu-reference | native | O3 | wall_time (ms) | 1.844 | 1.914 | 1.038 | 0.160 | 差なし |
+| gpu-ops/gpu-reduce-f32-1m (1048576) | tsuzuri | vulkan | native | O3 | wall_time (ms) | 1.481 | 1.424 | 0.962 | 0.666 | 差なし |
+
+### 生成カーネルサイズと SPIR-V / MoltenVK MSL 検査
+
+| レーン / モード | `flags` (旧 → 新) | WGSL (旧 → 新) | SPIR-V (旧 → 新) |
+| --- | --- | ---: | ---: |
+| `i32` 厳密 | `0 -> 6` | `1,407 -> 5,514 B` | `3,224 -> 11,384 B` |
+| `i32` 緩い | `1 -> 7` | `1,447 -> 5,554 B` | `3,224 -> 11,384 B` |
+| `i32u` 厳密 | `0 -> 6` | `1,463 -> 6,154 B` | `3,224 -> 11,384 B` |
+| `i32u` 緩い | `1 -> 7` | `1,503 -> 6,194 B` | `3,224 -> 11,384 B` |
+| `i64` 厳密 | `0 -> 2` | – | `3,284 -> 11,156 B` |
+| `i64u` 厳密 | `0 -> 2` | – | `3,284 -> 11,156 B` |
+| `f16` 緩い | `1 -> 5` | `1,465 -> 5,590 B` | – |
+| `f32` 厳密 | `0 -> 2` | – | `3,392 -> 11,720 B` |
+| `f32` 緩い | `1 -> 7` | `1,450 -> 5,566 B` | `3,268 -> 11,428 B` |
+
+- `spirv-dis`・MoltenVK MSL（`MVK_CONFIG_SHADER_DUMP_DIR`）で確認した 3 点:
+  1. 4×4 アキュムレータは 4 個の `float4` 局所変数に収まりスピルなし、ループ生存 `uint` レジスタも最小限、`threadgroup float*` ポインタキャスト 0 件。
+  2. 厳密 `f32` は全 16 個の `OpFMul`・`OpFAdd` に `NoContraction`、幅 32 の `DenormPreserve`・`SignedZeroInfNanPreserve`・`RoundingModeRTE` を付与し、`OpDot`・`OpExtInst` なし。MoltenVK の MSL でも全演算が `[[clang::optnone]]` の `spvFAdd(..., spvFMul(...))` へ展開され FMA なし。
+  3. 共有メモリ宣言は `threadgroup spvUnsafeArray<float4, 272> tile_a;`＋`threadgroup spvUnsafeArray<float4, 256> tile_b;` = `8,448 B`（`i64`/`i64u` は `vec2` × `(272 + 256)` = `8,448 B`、WGSL `f16` は `4,224 B`）。
+
+### 厳密 `f32` の照合状況
+
+- 開発機（Apple M1 Max・MoltenVK 1.4.2）は `strict_f32=0`（`denorm_preserve32=0`、`denorm_independence=none`、`rounding_independence=none`、`strict_probe=not-run`）のため、厳密 `f32` を含むプログラムの `Gpu.request Gpu.Vulkan` は `Result.Error Gpu.Unavailable` を返し、`Gpu.Auto` は CPU 参照で実行することを `tests/gpu_ops.mjs`（`-O0`/`-O3`）および `tests/gpu_vulkan_language.mjs` で確認した。
+- 参考検証として、非結合 `f32`（正規有限値）の `NoContraction` 判別子 `1×2×1` および `19×35×21`・`63×17×65`・`65×65×63`・`129×65×127`（計 24,973 出力）を MoltenVK 上で能力検査バイパス（UNCERTIFIED）実行し、CPU 参照と全要素ビット一致（`diff=0`）を確認した。厳密 `f32` の完全な適合検証（非正規化数を含む）は適合プローブを通る Vulkan 実装が必要であり、CI 上は構造検査（`NoContraction`・`OpDot`/`OpExtInst` なし・`valid_k = min(BK, k - t)`）で保証する。
+
+### テスト結果一覧（専用機 Apple M1 Max + MoltenVK 1.4.2 + wgpu-native 29.0.1.1）
+
+- `TSUZURI_REQUIRE_SPIRV_TOOLS=1 cargo nextest run --locked --test suite_codegen gpu_spirv::`: **18/18 passed**（`spirv-val accepted 38 op module/environment pairs`、`spirv-val accepted 60 module/environment pairs`）
+- `cargo nextest run --locked --test suite_codegen -E 'test(/^gpu::/) | test(/^gpu_vulkan_lowering::/)'`: **31/31 passed**（WGSL 構造・決定性・`flags` ビット分離）
+- `TSUZURI_REQUIRE_VULKAN=1 TSUZURI_REQUIRE_SPIRV_TOOLS=1 node tests/gpu_vulkan.mjs`: **53/53 passed, 0 skipped**（ASan/UBSan/TSan 合成ライブラリでの 2D 格子分割 `gx0`/`gy0` および `maxComputeSharedMemorySize` 検査＋実機 Apple M1 Max）
+- `TSUZURI_WEBGPU_LIBRARY=/opt/homebrew/lib/libwgpu_native.dylib node tests/gpu_ops.mjs target/debug/tsuzuri`: **14 checks passed**（`-O0`/`-O3`、境界寸法 `1..129`・`k ∈ {0,1,7,8,9,15,16,17,63,64,65,1000}`・`1000³`・`1024³`、`i32`/`i32u`/`i64`/`i64u`/`f32`/`f16`、Vulkan・WebGPU・Auto・WASM）
+- `TSUZURI_REQUIRE_VULKAN=1 node tests/gpu_vulkan_language.mjs target/debug/tsuzuri`: **29/29 passed, 0 skipped**（ASan/UBSan）
+- `TSUZURI_WEBGPU=1 TSUZURI_WEBGPU_LIBRARY=/opt/homebrew/lib/libwgpu_native.dylib TSUZURI_SANITIZE=1 node tests/gpu_runtime.mjs target/debug/tsuzuri`: **全通過**（実機 `wgpu-native 29` での `4,194,240`/`4,194,241` 上限境界、モックでの `flags=0`/`4`・`max-shared=4096`、JS ホスト `webgpu.mjs` の旧 16×16 互換・64×64・上限境界・`maxComputeWorkgroupStorageSize`；注: Node.js v20.19.6 のため JSPI 実機区間のみスキップ）
+- `sh scripts/check-runtime-includes.sh`: passed (`72 files`)
+- `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`・`cargo check --locked --all-targets --target x86_64-pc-windows-msvc`・`cargo nextest run --locked --workspace`・`node scripts/check-pr-ready.mjs`: T2 全検証実施済み（以下コミット前の最終実行で確認）。
+

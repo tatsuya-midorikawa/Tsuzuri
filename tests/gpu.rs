@@ -929,7 +929,8 @@ fn map2_reduce_and_matmul_wgsl_and_lowering() {
             .unwrap();
     assert!(
         mm_f16.contains("enable f16;\n")
-            && mm_f16.contains("var<workgroup> tile_a: array<f16, 256>;")
+            && mm_f16.contains("var<workgroup> tile_a: array<vec4<f16>, 272>;")
+            && mm_f16.contains("var<workgroup> tile_b: array<vec4<f16>, 256>;")
     );
 
     for private_name in ["Gpu.map2_on", "Gpu.reduce_on", "Gpu.matmul_on"] {
@@ -957,6 +958,142 @@ fn map2_reduce_and_matmul_wgsl_and_lowering() {
     assert!(ir.contains("@tsuzuri_gpu_run_reduce("));
     assert!(ir.contains("@tsuzuri_gpu_run_matmul("));
     assert!(ir.contains("@tsuzuri_gpu_select_op("));
+}
+
+#[test]
+fn matmul_wgsl_has_register_blocked_structure_and_preserves_k_order() {
+    use tsuzuri::check::Type;
+    let cases: &[(&str, Type, bool, &str, usize)] = &[
+        ("i32_strict", Type::Integer(32, true), false, "i32", 4),
+        ("i32_relaxed", Type::Integer(32, true), true, "i32", 4),
+        ("u32_strict", Type::Integer(32, false), false, "u32", 4),
+        ("u32_relaxed", Type::Integer(32, false), true, "u32", 4),
+        ("f32_relaxed", Type::Binary(32), true, "f32", 4),
+        ("f16_relaxed", Type::Binary(16), true, "f16", 2),
+    ];
+    for (name, ty, relaxed, lane, lane_bytes) in cases {
+        let wgsl = tsuzuri::gpu::matmul_wgsl(ty, *relaxed, Default::default()).unwrap();
+        let again = tsuzuri::gpu::matmul_wgsl(ty, *relaxed, Default::default()).unwrap();
+        assert_eq!(wgsl, again, "{name}: determinism");
+        assert!(
+            wgsl.contains("@workgroup_size(16, 16, 1)"),
+            "{name}: local size"
+        );
+        assert!(
+            wgsl.contains(&format!("var<workgroup> tile_a: array<vec4<{lane}>, 272>;")),
+            "{name}: tile_a"
+        );
+        assert!(
+            wgsl.contains(&format!("var<workgroup> tile_b: array<vec4<{lane}>, 256>;")),
+            "{name}: tile_b"
+        );
+        let shared_bytes = (272 + 256) * 4 * lane_bytes;
+        assert!(
+            shared_bytes <= 16_384,
+            "{name}: shared memory {shared_bytes} > 16384"
+        );
+        assert!(
+            !wgsl.contains("fma(") && !wgsl.contains("dot("),
+            "{name}: no fma()/dot()"
+        );
+        assert!(
+            wgsl.contains("let valid_k: u32 = min(16u, rem_k);")
+                && wgsl.contains("for (var p: u32 = 0u; p < valid_k; p = p + 1u)"),
+            "{name}: tail k-loop must clamp to min(16u, params.k - t)"
+        );
+        if *relaxed {
+            assert!(
+                wgsl.starts_with(&format!("// tsuzuri-gpu float=relaxed matmul={lane}\n")),
+                "{name}: relaxed header"
+            );
+        } else {
+            assert!(!wgsl.starts_with("// tsuzuri-gpu"), "{name}: strict header");
+        }
+        assert_eq!(wgsl.contains("enable f16;\n"), *lane == "f16", "{name}");
+    }
+}
+
+#[test]
+fn matmul_descriptor_flags_track_spirv_and_wgsl_block_sizes_separately() {
+    use tsuzuri::gpu_devices::{FLAG_MATMUL_SPIRV_BLOCK64, FLAG_MATMUL_WGSL_BLOCK64, FLAG_RELAXED};
+    let dual = analyze(
+        "let w = Gpu.request Gpu.WebGpu\n\
+         let a_dev = Result.get (Gpu.request Gpu.Auto)\n\
+         let ia = Gpu.from_array (&a_dev) (&[1, 2, 3, 4])\n\
+         let ib = Gpu.from_array (&a_dev) (&[5, 6, 7, 8])\n\
+         let fa = Gpu.from_array (&a_dev) (&[1.0f32, 2.0f32, 3.0f32, 4.0f32])\n\
+         let fb = Gpu.from_array (&a_dev) (&[5.0f32, 6.0f32, 7.0f32, 8.0f32])\n\
+         let ha = Gpu.from_array (&a_dev) (&[1.0f16, 2.0f16, 3.0f16, 4.0f16])\n\
+         let hb = Gpu.from_array (&a_dev) (&[5.0f16, 6.0f16, 7.0f16, 8.0f16])\n\
+         let pi = Gpu.to_array (Gpu.matmul (&a_dev) 2i64 2i64 2i64 (&ia) (&ib))\n\
+         let pf = Gpu.to_array (Gpu.matmul_relaxed (&a_dev) 2i64 2i64 2i64 (&fa) (&fb))\n\
+         let ps = Gpu.to_array (Gpu.matmul (&a_dev) 2i64 2i64 2i64 (&fa) (&fb))\n\
+         let ph = Gpu.to_array (Gpu.matmul_relaxed (&a_dev) 2i64 2i64 2i64 (&ha) (&hb))\n\
+         let _w_ok = Result.is_ok (&w)\n\
+         pi[0] + (pf[0] as i32) + (ps[0] as i32) + ((ph[0] as f32) as i32)",
+    )
+    .unwrap();
+    assert_eq!(dual.gpu.kernels.len(), 4, "{:?}", dual.gpu.kernels);
+    for kernel in &dual.gpu.kernels {
+        let mut expected = if kernel.relaxed { FLAG_RELAXED } else { 0 };
+        if kernel.spirv.is_some() {
+            expected |= FLAG_MATMUL_SPIRV_BLOCK64;
+        }
+        if kernel.wgsl.is_some() {
+            expected |= FLAG_MATMUL_WGSL_BLOCK64;
+        }
+        assert_eq!(kernel.flags, expected, "{kernel:?}");
+    }
+    // Verify we observed all three source combinations: both, SPIR-V only (strict f32), WGSL only (relaxed f16).
+    assert!(
+        dual.gpu
+            .kernels
+            .iter()
+            .any(|k| k.spirv.is_some() && k.wgsl.is_some())
+    );
+    assert!(
+        dual.gpu
+            .kernels
+            .iter()
+            .any(|k| k.spirv.is_some() && k.wgsl.is_none() && k.flags == FLAG_MATMUL_SPIRV_BLOCK64)
+    );
+    assert!(dual.gpu.kernels.iter().any(|k| k.spirv.is_none()
+        && k.wgsl.is_some()
+        && k.flags == (FLAG_RELAXED | FLAG_MATMUL_WGSL_BLOCK64)));
+    for wasm in [false, true] {
+        let ir = tsuzuri::llvm::emit_target(&dual, tsuzuri::llvm::Entry::Console, wasm).unwrap();
+        assert_eq!(
+            ir,
+            tsuzuri::llvm::emit_target(&dual, tsuzuri::llvm::Entry::Console, wasm).unwrap()
+        );
+    }
+
+    // WebGPU-only program embeds WGSL only: SPIR-V block64 bit must stay 0, WGSL block64 bit is 1.
+    let wgpu_only = analyze(
+        "let d = Result.get (Gpu.request Gpu.WebGpu)\n\
+         let a = Gpu.from_array (&d) (&[1, 2, 3, 4])\n\
+         let b = Gpu.from_array (&d) (&[5, 6, 7, 8])\n\
+         (Gpu.to_array (Gpu.matmul (&d) 2i64 2i64 2i64 (&a) (&b)))[0]",
+    )
+    .unwrap();
+    assert_eq!(wgpu_only.gpu.kernels.len(), 1);
+    assert!(wgpu_only.gpu.kernels[0].spirv.is_none());
+    assert_eq!(wgpu_only.gpu.kernels[0].flags, FLAG_MATMUL_WGSL_BLOCK64);
+
+    // Vulkan-only program embeds SPIR-V only: WGSL block64 bit must stay 0, SPIR-V block64 bit is 1.
+    let vk_only = analyze(
+        "let d = Result.get (Gpu.request Gpu.Vulkan)\n\
+         let a = Gpu.from_array (&d) (&[1.0f32, 2.0f32, 3.0f32, 4.0f32])\n\
+         let b = Gpu.from_array (&d) (&[5.0f32, 6.0f32, 7.0f32, 8.0f32])\n\
+         (Gpu.to_array (Gpu.matmul_relaxed (&d) 2i64 2i64 2i64 (&a) (&b)))[0] as i32",
+    )
+    .unwrap();
+    assert_eq!(vk_only.gpu.kernels.len(), 1);
+    assert!(vk_only.gpu.kernels[0].wgsl.is_none());
+    assert_eq!(
+        vk_only.gpu.kernels[0].flags,
+        FLAG_RELAXED | FLAG_MATMUL_SPIRV_BLOCK64
+    );
 }
 
 #[test]

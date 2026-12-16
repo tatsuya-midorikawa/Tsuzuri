@@ -92,7 +92,7 @@ const mock = (config, args, extra = {}) => harness(args, { TSUZURI_VULKAN_LIBRAR
 const statusOf = result => Number(/status=(\d+)/.exec(result.stdout)?.[1] ?? NaN);
 
 // A module with the entry points of a kernel and nothing else: enough for the mock, which parses only OpEntryPoint.
-function fakeModule(capabilities = [1]) {
+function fakeModule(capabilities = [1], entries = ["map_main", "init_main"]) {
   const words = [0x07230203, 0x00010300, 0, 64, 0];
   const instruction = (opcode, operands) => words.push(((operands.length + 1) << 16) | opcode, ...operands);
   const text = value => {
@@ -102,8 +102,7 @@ function fakeModule(capabilities = [1]) {
   };
   for (const capability of capabilities) instruction(17, [capability]);
   instruction(14, [0, 1]);
-  instruction(15, [5, 1, ...text("map_main"), 2]);
-  instruction(15, [5, 3, ...text("init_main"), 2]);
+  entries.forEach((name, idx) => instruction(15, [5, idx * 2 + 1, ...text(name), 2]));
   return Buffer.from(new Uint32Array(words).buffer);
 }
 
@@ -512,6 +511,42 @@ check("run: a count above the group-count limit is dispatched in chunks, each la
   const result = runMock("max_groups=5", { count, input: u32(inputs) });
   assert.equal(statusOf(result), 0, result.stdout + result.stderr);
   assert.deepEqual([...new Uint32Array(readFileSync(join(directory, "out.bin")).buffer.slice(0))], expectedMock(inputs, 4));
+});
+
+check("matmul: 2D grid chunking (gx0, gy0) follows the SPIR-V block flag and respects maxComputeSharedMemorySize", () => {
+  const matmulSpv = join(directory, "mock-matmul.spv");
+  writeFileSync(matmulSpv, fakeModule([1], ["matmul_main"]));
+  const runMatmul = (config, { flags, m, k, n, lanes = "1,1,1" }) =>
+    mock(config, ["matmul", "--spirv", matmulSpv, "--flags", String(flags), "--lanes", lanes, "--m", String(m), "--k", String(k), "--n", String(n)]);
+  const dispatchesOf = result => /dispatches=(\S*)/.exec(result.stdout)?.[1] ?? "";
+
+  // 64x64 register-blocked kernel (FLAG_MATMUL_SPIRV_BLOCK64 = 2): m=130 -> 3 Y groups, n=193 -> 4 X groups.
+  // With max_groups=2 (both X and Y), chunks are (2,2,0,0), (2,2,2,0), (2,1,0,2), (2,1,2,2).
+  const block64 = runMatmul("max_groups=2", { flags: 2, m: 130, k: 17, n: 193 });
+  assert.equal(statusOf(block64), 0, block64.stdout + block64.stderr);
+  assert.equal(dispatchesOf(block64), "2,2,0,0;2,2,2,0;2,1,0,2;2,1,2,2");
+
+  // Exact multiples of 64 with asymmetric X/Y limits: m=192 -> 3 Y groups, n=256 -> 4 X groups, max_groups=3, max_groups_y=2.
+  const asym = runMatmul("max_groups=3,max_groups_y=2", { flags: 3, m: 192, k: 16, n: 256 });
+  assert.equal(statusOf(asym), 0, asym.stdout + asym.stderr);
+  assert.equal(dispatchesOf(asym), "3,2,0,0;1,2,3,0;3,1,0,2;1,1,3,2");
+
+  // Legacy 16x16 kernel (flags without bit 1): m=33 -> 3 Y groups, n=33 -> 3 X groups, max_groups=2.
+  const legacy16 = runMatmul("max_groups=2", { flags: 0, m: 33, k: 9, n: 33 });
+  assert.equal(statusOf(legacy16), 0, legacy16.stdout + legacy16.stderr);
+  assert.equal(dispatchesOf(legacy16), "2,2,0,0;1,2,2,0;2,1,0,2;1,1,2,2");
+
+  // maxComputeSharedMemorySize: device open still succeeds (Gpu.request condition unchanged),
+  // but explicit matmul returns TZ_VK_UNSUPPORTED (2) and Gpu.Auto falls back to CPU (0) when below 8192 B.
+  const smallShared = runMatmul("max_shared=4096", { flags: 2, m: 64, k: 16, n: 64 });
+  assert.match(smallShared.stdout, /open=0/);
+  assert.equal(statusOf(smallShared), 2, smallShared.stdout + smallShared.stderr);
+  assert.match(smallShared.stderr, /maxComputeSharedMemorySize/);
+
+  const autoSmall = mock("max_shared=4096", ["automatmul", "--spirv", matmulSpv, "--lanes", "1,1,1", "--weight", "2", "--m", "1024", "--k", "1024", "--n", "1024"], { TSUZURI_GPU_AUTO_MIN_WORK: "0" });
+  assert.match(autoSmall.stdout, /chosen=0/, autoSmall.stdout + autoSmall.stderr);
+  const autoEnough = mock("max_shared=16384", ["automatmul", "--spirv", matmulSpv, "--lanes", "1,1,1", "--weight", "2", "--m", "1024", "--k", "1024", "--n", "1024"], { TSUZURI_GPU_AUTO_MIN_WORK: "0" });
+  assert.match(autoEnough.stdout, /chosen=1/, autoEnough.stdout + autoEnough.stderr);
 });
 
 check("run: limits and refusals have their own statuses", () => {

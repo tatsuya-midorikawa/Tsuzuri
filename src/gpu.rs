@@ -645,7 +645,13 @@ impl GpuKernel<'_> {
     }
 }
 
-/// WGSL 16x16 workgroup-shared-memory tiled shader for `Gpu.matmul` / `Gpu.matmul_relaxed`.
+/// WGSL 64x64 register-blocked (16x16 threads, 4x4 vec4 outputs per thread) workgroup-shared-memory
+/// tiled shader for `Gpu.matmul` / `Gpu.matmul_relaxed`.
+///
+/// Output accumulators are vectorized (`vec4`) strictly along the output column (`j`) axis so each
+/// output element accumulates `p = 0 ..< k` in strict ascending order. Shared memory is 8,448 B
+/// for 4-byte lanes (`i32`, `u32`, `f32`) and 4,224 B for `f16` (within WebGPU's 16,384 B default
+/// `maxComputeWorkgroupStorageSize`).
 pub fn matmul_wgsl(ty: &Type, relaxed: bool, span: Span) -> Result<String, Diagnostic> {
     if !relaxed && !matches!(ty, Type::Integer(32, _)) {
         return Err(unsupported(
@@ -668,11 +674,19 @@ pub fn matmul_wgsl(ty: &Type, relaxed: bool, span: Span) -> Result<String, Diagn
         "f16" => "0.0h",
         _ => "0.0",
     };
-    let step = if lane == "i32" {
-        "bitcast<i32>(bitcast<u32>(acc) + bitcast<u32>(tile_a[ly * 16u + p]) * bitcast<u32>(tile_b[p * 16u + lx]))"
-    } else {
-        "acc + tile_a[ly * 16u + p] * tile_b[p * 16u + lx]"
+    let step = |acc: &str, comp: &str| {
+        if lane == "i32" {
+            format!(
+                "{acc} = bitcast<vec4<i32>>(bitcast<vec4<u32>>({acc}) + bitcast<vec4<u32>>(vec4<i32>(av.{comp})) * bitcast<vec4<u32>>(bv));"
+            )
+        } else {
+            format!("{acc} = {acc} + vec4<{lane}>(av.{comp}) * bv;")
+        }
     };
+    let s0 = step("acc0", "x");
+    let s1 = step("acc1", "y");
+    let s2 = step("acc2", "z");
+    let s3 = step("acc3", "w");
     let mut text = String::new();
     if relaxed {
         let _ = writeln!(text, "// tsuzuri-gpu float=relaxed matmul={lane}");
@@ -687,31 +701,132 @@ pub fn matmul_wgsl(ty: &Type, relaxed: bool, span: Span) -> Result<String, Diagn
          @group(0) @binding(1) var<storage, read> right_values: array<{lane}>;\n\
          @group(0) @binding(2) var<storage, read_write> output_values: array<{lane}>;\n\
          @group(0) @binding(3) var<uniform> params: Params;\n\
-         var<workgroup> tile_a: array<{lane}, 256>;\n\
-         var<workgroup> tile_b: array<{lane}, 256>;\n\
+         var<workgroup> tile_a: array<vec4<{lane}>, 272>;\n\
+         var<workgroup> tile_b: array<vec4<{lane}>, 256>;\n\
          @compute @workgroup_size(16, 16, 1)\n\
          fn matmul_main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{\n\
            let lx: u32 = lid.x;\n\
            let ly: u32 = lid.y;\n\
-           let col: u32 = (params.base_gx + wid.x) * 16u + lx;\n\
-           let row: u32 = (params.base_gy + wid.y) * 16u + ly;\n\
-           var acc: {lane} = {zero};\n\
+           let col_base: u32 = (params.base_gx + wid.x) * 64u;\n\
+           let row_base: u32 = (params.base_gy + wid.y) * 64u;\n\
+           if (row_base >= params.m || col_base >= params.n) {{ return; }}\n\
+           let full_m: bool = (params.m - row_base) >= 64u;\n\
+           let full_n: bool = (params.n - col_base) >= 64u;\n\
+           let tid: u32 = ly * 16u + lx;\n\
+           let a_row0: u32 = row_base + ly * 4u;\n\
+           let a_row0_k: u32 = a_row0 * params.k;\n\
+           let a_slot: u32 = lx * 17u + ly;\n\
+           let b_gcol: u32 = col_base + lx * 4u;\n\
+           var acc0: vec4<{lane}> = vec4<{lane}>({zero});\n\
+           var acc1: vec4<{lane}> = vec4<{lane}>({zero});\n\
+           var acc2: vec4<{lane}> = vec4<{lane}>({zero});\n\
+           var acc3: vec4<{lane}> = vec4<{lane}>({zero});\n\
            var t: u32 = 0u;\n\
            loop {{\n\
              if (t >= params.k) {{ break; }}\n\
+             let rem_k: u32 = params.k - t;\n\
+             let valid_k: u32 = min(16u, rem_k);\n\
+             let full_k: bool = rem_k >= 16u;\n\
              let ak: u32 = t + lx;\n\
-             if (row < params.m && ak < params.k) {{ tile_a[ly * 16u + lx] = left_values[row * params.k + ak]; }} else {{ tile_a[ly * 16u + lx] = {zero}; }}\n\
+             let a_idx0: u32 = a_row0_k + ak;\n\
+             if (full_m && full_k) {{\n\
+               tile_a[a_slot] = vec4<{lane}>(left_values[a_idx0], left_values[a_idx0 + params.k], left_values[a_idx0 + params.k * 2u], left_values[a_idx0 + params.k * 3u]);\n\
+             }} else {{\n\
+               let ak_in: bool = ak < params.k;\n\
+               var v0: {lane} = {zero};\n\
+               if (a_row0 < params.m && ak_in) {{ v0 = left_values[a_idx0]; }}\n\
+               var v1: {lane} = {zero};\n\
+               if ((a_row0 + 1u) < params.m && ak_in) {{ v1 = left_values[a_idx0 + params.k]; }}\n\
+               var v2: {lane} = {zero};\n\
+               if ((a_row0 + 2u) < params.m && ak_in) {{ v2 = left_values[a_idx0 + params.k * 2u]; }}\n\
+               var v3: {lane} = {zero};\n\
+               if ((a_row0 + 3u) < params.m && ak_in) {{ v3 = left_values[a_idx0 + params.k * 3u]; }}\n\
+               tile_a[a_slot] = vec4<{lane}>(v0, v1, v2, v3);\n\
+             }}\n\
              let bk: u32 = t + ly;\n\
-             if (bk < params.k && col < params.n) {{ tile_b[ly * 16u + lx] = right_values[bk * params.n + col]; }} else {{ tile_b[ly * 16u + lx] = {zero}; }}\n\
+             let b_idx0: u32 = bk * params.n + b_gcol;\n\
+             if (full_n && full_k) {{\n\
+               tile_b[tid] = vec4<{lane}>(right_values[b_idx0], right_values[b_idx0 + 1u], right_values[b_idx0 + 2u], right_values[b_idx0 + 3u]);\n\
+             }} else {{\n\
+               let bk_in: bool = bk < params.k;\n\
+               var b0: {lane} = {zero};\n\
+               if (bk_in && b_gcol < params.n) {{ b0 = right_values[b_idx0]; }}\n\
+               var b1: {lane} = {zero};\n\
+               if (bk_in && (b_gcol + 1u) < params.n) {{ b1 = right_values[b_idx0 + 1u]; }}\n\
+               var b2: {lane} = {zero};\n\
+               if (bk_in && (b_gcol + 2u) < params.n) {{ b2 = right_values[b_idx0 + 2u]; }}\n\
+               var b3: {lane} = {zero};\n\
+               if (bk_in && (b_gcol + 3u) < params.n) {{ b3 = right_values[b_idx0 + 3u]; }}\n\
+               tile_b[tid] = vec4<{lane}>(b0, b1, b2, b3);\n\
+             }}\n\
              workgroupBarrier();\n\
-             let valid_k: u32 = min(16u, params.k - t);\n\
-             for (var p: u32 = 0u; p < valid_k; p = p + 1u) {{\n\
-               acc = {step};\n\
+             if (full_k) {{\n\
+               for (var p: u32 = 0u; p < 16u; p = p + 1u) {{\n\
+                 let av: vec4<{lane}> = tile_a[p * 17u + ly];\n\
+                 let bv: vec4<{lane}> = tile_b[p * 16u + lx];\n\
+                 {s0}\n\
+                 {s1}\n\
+                 {s2}\n\
+                 {s3}\n\
+               }}\n\
+             }} else {{\n\
+               for (var p: u32 = 0u; p < valid_k; p = p + 1u) {{\n\
+                 let av: vec4<{lane}> = tile_a[p * 17u + ly];\n\
+                 let bv: vec4<{lane}> = tile_b[p * 16u + lx];\n\
+                 {s0}\n\
+                 {s1}\n\
+                 {s2}\n\
+                 {s3}\n\
+               }}\n\
              }}\n\
              workgroupBarrier();\n\
              t = t + 16u;\n\
            }}\n\
-           if (row < params.m && col < params.n) {{ output_values[row * params.n + col] = acc; }}\n\
+           let out_row0: u32 = row_base + ly * 4u;\n\
+           let out_col0: u32 = col_base + lx * 4u;\n\
+           if (full_m && full_n) {{\n\
+             let o0: u32 = out_row0 * params.n + out_col0;\n\
+             output_values[o0] = acc0.x; output_values[o0 + 1u] = acc0.y; output_values[o0 + 2u] = acc0.z; output_values[o0 + 3u] = acc0.w;\n\
+             let o1: u32 = (out_row0 + 1u) * params.n + out_col0;\n\
+             output_values[o1] = acc1.x; output_values[o1 + 1u] = acc1.y; output_values[o1 + 2u] = acc1.z; output_values[o1 + 3u] = acc1.w;\n\
+             let o2: u32 = (out_row0 + 2u) * params.n + out_col0;\n\
+             output_values[o2] = acc2.x; output_values[o2 + 1u] = acc2.y; output_values[o2 + 2u] = acc2.z; output_values[o2 + 3u] = acc2.w;\n\
+             let o3: u32 = (out_row0 + 3u) * params.n + out_col0;\n\
+             output_values[o3] = acc3.x; output_values[o3 + 1u] = acc3.y; output_values[o3 + 2u] = acc3.z; output_values[o3 + 3u] = acc3.w;\n\
+           }} else {{\n\
+             let c0_ok: bool = out_col0 < params.n;\n\
+             let c1_ok: bool = (out_col0 + 1u) < params.n;\n\
+             let c2_ok: bool = (out_col0 + 2u) < params.n;\n\
+             let c3_ok: bool = (out_col0 + 3u) < params.n;\n\
+             if (out_row0 < params.m) {{\n\
+               let base: u32 = out_row0 * params.n + out_col0;\n\
+               if (c0_ok) {{ output_values[base] = acc0.x; }}\n\
+               if (c1_ok) {{ output_values[base + 1u] = acc0.y; }}\n\
+               if (c2_ok) {{ output_values[base + 2u] = acc0.z; }}\n\
+               if (c3_ok) {{ output_values[base + 3u] = acc0.w; }}\n\
+             }}\n\
+             if ((out_row0 + 1u) < params.m) {{\n\
+               let base: u32 = (out_row0 + 1u) * params.n + out_col0;\n\
+               if (c0_ok) {{ output_values[base] = acc1.x; }}\n\
+               if (c1_ok) {{ output_values[base + 1u] = acc1.y; }}\n\
+               if (c2_ok) {{ output_values[base + 2u] = acc1.z; }}\n\
+               if (c3_ok) {{ output_values[base + 3u] = acc1.w; }}\n\
+             }}\n\
+             if ((out_row0 + 2u) < params.m) {{\n\
+               let base: u32 = (out_row0 + 2u) * params.n + out_col0;\n\
+               if (c0_ok) {{ output_values[base] = acc2.x; }}\n\
+               if (c1_ok) {{ output_values[base + 1u] = acc2.y; }}\n\
+               if (c2_ok) {{ output_values[base + 2u] = acc2.z; }}\n\
+               if (c3_ok) {{ output_values[base + 3u] = acc2.w; }}\n\
+             }}\n\
+             if ((out_row0 + 3u) < params.m) {{\n\
+               let base: u32 = (out_row0 + 3u) * params.n + out_col0;\n\
+               if (c0_ok) {{ output_values[base] = acc3.x; }}\n\
+               if (c1_ok) {{ output_values[base + 1u] = acc3.y; }}\n\
+               if (c2_ok) {{ output_values[base + 2u] = acc3.z; }}\n\
+               if (c3_ok) {{ output_values[base + 3u] = acc3.w; }}\n\
+             }}\n\
+           }}\n\
          }}"
     );
     Ok(text)

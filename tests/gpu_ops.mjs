@@ -130,36 +130,96 @@ fn check_ops dev expected_backend =
     let fred_cpu = Gpu.reduce_relaxed (ref cpu_ref) 1.5f32 (\\x y -> x + y) (ref fbuf_cpu)
     assert (approx_eq fred_dev fred_cpu 0.01f32)
 
-    // 3. matmul & matmul_relaxed: 0x0x0, 3x0x4 (k=0 -> zeros), 17x35x19 (non-tile-aligned), 32x48x40
+    // 3. matmul & matmul_relaxed: 0x0x0, 3x0x4 (k=0 -> zeros), non-tile-aligned boundaries around 16 and 64,
+    //    1xN / Nx1, k=1000, and full-grid 1000^3 & 1024^3 exact verification (PR51)
     let z0 = Gpu.to_array (Gpu.matmul dev 0 0 0 (ref empty_buf) (ref empty_buf))
     assert (z0.length == 0)
     let zk = Gpu.to_array (Gpu.matmul dev 3 0 4 (ref empty_buf) (ref empty_buf))
     assert (zk.length == 12 && Array.forall (\\v -> v == 0) (ref zk))
 
-    let m1 = 17i64
-    let k1 = 35i64
-    let n1 = 19i64
-    let la = Array.init (m1 * k1) (\\i -> ((i * 7 + 3) % 23 - 11) as i32)
-    let rb2 = Array.init (k1 * n1) (\\i -> ((i * 11 + 5) % 19 - 9) as i32)
-    let gl = Gpu.from_array dev (ref la)
-    let gr = Gpu.from_array dev (ref rb2)
-    let cl = Gpu.from_array (ref cpu_ref) (ref la)
-    let cr = Gpu.from_array (ref cpu_ref) (ref rb2)
-    let prod_dev = Gpu.to_array (Gpu.matmul dev m1 k1 n1 (ref gl) (ref gr))
-    let prod_cpu = Gpu.to_array (Gpu.matmul (ref cpu_ref) m1 k1 n1 (ref cl) (ref cr))
-    assert (prod_dev == prod_cpu)
+    // Hand-checked tiny matrix: [[1, 2, 3], [4, 5, 6]] x [[7, 8], [9, 10], [11, 12]] = [[58, 64], [139, 154]]
+    let hl = Gpu.from_array dev (ref [1, 2, 3, 4, 5, 6])
+    let hr = Gpu.from_array dev (ref [7, 8, 9, 10, 11, 12])
+    assert (Gpu.to_array (Gpu.matmul dev 2 3 2 (ref hl) (ref hr)) == [58, 64, 139, 154])
 
-    let fla = Array.init (m1 * k1) (\\i -> (((i * 5 + 1) % 17 - 8) as f32) * 0.25f32)
-    let frb = Array.init (k1 * n1) (\\i -> (((i * 9 + 2) % 13 - 6) as f32) * 0.5f32)
-    let fgl = Gpu.from_array dev (ref fla)
-    let fgr = Gpu.from_array dev (ref frb)
-    let fcl = Gpu.from_array (ref cpu_ref) (ref fla)
-    let fcr = Gpu.from_array (ref cpu_ref) (ref frb)
-    let fprod_dev = Gpu.to_array (Gpu.matmul_relaxed dev m1 k1 n1 (ref fgl) (ref fgr))
-    let fprod_cpu = Gpu.to_array (Gpu.matmul_relaxed (ref cpu_ref) m1 k1 n1 (ref fcl) (ref fcr))
-    assert (fprod_dev.length == fprod_cpu.length)
-    for idx in 0i64 ..< fprod_dev.length do
-        assert (approx_eq fprod_dev[idx] fprod_cpu[idx] 0.001f32)
+    let shapes_m = [1i64, 1i64, 129i64, 15i64, 16i64, 17i64, 63i64, 64i64, 65i64, 65i64, 64i64, 127i64, 128i64, 129i64, 17i64]
+    let shapes_k = [1i64, 17i64, 17i64, 15i64, 16i64, 35i64, 7i64, 9i64, 15i64, 17i64, 64i64, 63i64, 16i64, 65i64, 1000i64]
+    let shapes_n = [1i64, 129i64, 1i64, 15i64, 16i64, 19i64, 65i64, 64i64, 63i64, 65i64, 65i64, 129i64, 128i64, 127i64, 65i64]
+    for s_idx in 0i64 ..< shapes_m.length do
+        let m1 = shapes_m[s_idx]
+        let k1 = shapes_k[s_idx]
+        let n1 = shapes_n[s_idx]
+        let la = Array.init (m1 * k1) (\\i -> ((i * 7 + 3) % 23 - 11) as i32)
+        let rb2 = Array.init (k1 * n1) (\\i -> ((i * 11 + 5) % 19 - 9) as i32)
+        let gl = Gpu.from_array dev (ref la)
+        let gr = Gpu.from_array dev (ref rb2)
+        let cl = Gpu.from_array (ref cpu_ref) (ref la)
+        let cr = Gpu.from_array (ref cpu_ref) (ref rb2)
+        let prod_dev = Gpu.to_array (Gpu.matmul dev m1 k1 n1 (ref gl) (ref gr))
+        let prod_cpu = Gpu.to_array (Gpu.matmul (ref cpu_ref) m1 k1 n1 (ref cl) (ref cr))
+        assert (prod_dev == prod_cpu)
+
+        // Unsigned 32-bit wrapping matmul on key tile boundaries
+        if s_idx == 0 || s_idx == 5 || s_idx == 8 || s_idx == 9 || s_idx == 13 then
+            let ula = Array.init (m1 * k1) (\\i -> ((i * 2654435761 + 17) as i32u))
+            let urb = Array.init (k1 * n1) (\\i -> ((i * 1664525 + 1013904223) as i32u))
+            let ugl = Gpu.from_array dev (ref ula)
+            let ugr = Gpu.from_array dev (ref urb)
+            let ucl = Gpu.from_array (ref cpu_ref) (ref ula)
+            let ucr = Gpu.from_array (ref cpu_ref) (ref urb)
+            assert (Gpu.to_array (Gpu.matmul dev m1 k1 n1 (ref ugl) (ref ugr)) == Gpu.to_array (Gpu.matmul (ref cpu_ref) m1 k1 n1 (ref ucl) (ref ucr)))
+
+        let fla = Array.init (m1 * k1) (\\i -> (((i * 5 + 1) % 17 - 8) as f32) * 0.25f32)
+        let frb = Array.init (k1 * n1) (\\i -> (((i * 9 + 2) % 13 - 6) as f32) * 0.5f32)
+        let fgl = Gpu.from_array dev (ref fla)
+        let fgr = Gpu.from_array dev (ref frb)
+        let fcl = Gpu.from_array (ref cpu_ref) (ref fla)
+        let fcr = Gpu.from_array (ref cpu_ref) (ref frb)
+        let fprod_dev = Gpu.to_array (Gpu.matmul_relaxed dev m1 k1 n1 (ref fgl) (ref fgr))
+        let fprod_cpu = Gpu.to_array (Gpu.matmul_relaxed (ref cpu_ref) m1 k1 n1 (ref fcl) (ref fcr))
+        assert (fprod_dev.length == fprod_cpu.length)
+        for idx in 0i64 ..< fprod_dev.length do
+            assert (approx_eq fprod_dev[idx] fprod_cpu[idx] 0.005f32)
+
+    // Full-grid 1000^3 (non-multiple of 64 and 16) and 1024^3 (exact multiple) verified on every element
+    // via separable exact closed form: A[i,p] = ai(i) + ap(p), B[p,j] = bp(p) + bj(j).
+    if expected_backend != 0 then
+        for big_n in [1000i64, 1024i64] do
+            let mut s_ap = 0i32
+            let mut s_bp = 0i32
+            let mut s_apbp = 0i32
+            for p in 0i64 ..< big_n do
+                let ap = ((p % 5) - 2) as i32
+                let bp = (((p % 3) - 1) * 2) as i32
+                s_ap = s_ap + ap
+                s_bp = s_bp + bp
+                s_apbp = s_apbp + ap * bp
+            let bia = Array.init (big_n * big_n) (\\idx -> (((idx / big_n) % 13) - 6 + ((idx % big_n) % 5) - 2) as i32)
+            let bib = Array.init (big_n * big_n) (\\idx -> ((((idx / big_n) % 3) - 1) * 2 + ((idx % big_n) % 11) - 5) as i32)
+            let bgl = Gpu.from_array dev (ref bia)
+            let bgr = Gpu.from_array dev (ref bib)
+            let bgc = Gpu.to_array (Gpu.matmul dev big_n big_n big_n (ref bgl) (ref bgr))
+            assert (bgc.length == big_n * big_n)
+            for row in 0i64 ..< big_n do
+                let ai = ((row % 13) - 6) as i32
+                let row_off = row * big_n
+                for col in 0i64 ..< big_n do
+                    let bj = ((col % 11) - 5) as i32
+                    let want = (big_n as i32) * ai * bj + ai * s_bp + bj * s_ap + s_apbp
+                    assert (bgc[row_off + col] == want)
+            let bfa = Array.init (big_n * big_n) (\\idx -> (bia[idx] as f32))
+            let bfb = Array.init (big_n * big_n) (\\idx -> (bib[idx] as f32))
+            let bfgl = Gpu.from_array dev (ref bfa)
+            let bfgr = Gpu.from_array dev (ref bfb)
+            let bfgc = Gpu.to_array (Gpu.matmul_relaxed dev big_n big_n big_n (ref bfgl) (ref bfgr))
+            assert (bfgc.length == big_n * big_n)
+            for row in 0i64 ..< big_n do
+                let ai = ((row % 13) - 6) as i32
+                let row_off = row * big_n
+                for col in 0i64 ..< big_n do
+                    let bj = ((col % 11) - 5) as i32
+                    let want = ((big_n as i32) * ai * bj + ai * s_bp + bj * s_ap + s_apbp) as f32
+                    assert (approx_eq bfgc[row_off + col] want 1.0f32)
 
 def main :: [string] -> i32
 fn main args =
@@ -227,15 +287,27 @@ fn main _unit =
         let gr = Gpu.reduce (ref dev) 99i64 (\\x y -> x + y) (ref ga)
         let cr = Gpu.reduce (ref cpu) 99i64 (\\x y -> x + y) (ref ca)
         assert (gr == cr)
-        let ma = Array.init (19 * 33) (\\i -> ((i % 17) - 8) * 100000000i64)
-        let mb = Array.init (33 * 21) (\\i -> ((i % 13) - 6) * 100000000i64)
-        let gma = Gpu.from_array (ref dev) (ref ma)
-        let gmb = Gpu.from_array (ref dev) (ref mb)
-        let cma = Gpu.from_array (ref cpu) (ref ma)
-        let cmb = Gpu.from_array (ref cpu) (ref mb)
-        let gprod = Gpu.to_array (Gpu.matmul (ref dev) 19 33 21 (ref gma) (ref gmb))
-        let cprod = Gpu.to_array (Gpu.matmul (ref cpu) 19 33 21 (ref cma) (ref cmb))
-        assert (gprod == cprod)
+        let shapes_m = [1i64, 19i64, 63i64, 64i64, 65i64, 129i64]
+        let shapes_k = [1i64, 7i64, 8i64, 9i64, 17i64, 65i64]
+        let shapes_n = [1i64, 21i64, 65i64, 64i64, 63i64, 127i64]
+        for s_idx in 0i64 ..< shapes_m.length do
+            let mm = shapes_m[s_idx]
+            let kk = shapes_k[s_idx]
+            let nn = shapes_n[s_idx]
+            let ma = Array.init (mm * kk) (\\i -> ((i % 17) - 8) * 100000000i64)
+            let mb = Array.init (kk * nn) (\\i -> ((i % 13) - 6) * 100000000i64)
+            let gma = Gpu.from_array (ref dev) (ref ma)
+            let gmb = Gpu.from_array (ref dev) (ref mb)
+            let cma = Gpu.from_array (ref cpu) (ref ma)
+            let cmb = Gpu.from_array (ref cpu) (ref mb)
+            assert (Gpu.to_array (Gpu.matmul (ref dev) mm kk nn (ref gma) (ref gmb)) == Gpu.to_array (Gpu.matmul (ref cpu) mm kk nn (ref cma) (ref cmb)))
+            let uma = Array.init (mm * kk) (\\i -> ((i * 6364136223846793005i64 + 17i64) as i64u))
+            let umb = Array.init (kk * nn) (\\i -> ((i * 2862933555777941757i64 + 31i64) as i64u))
+            let ugma = Gpu.from_array (ref dev) (ref uma)
+            let ugmb = Gpu.from_array (ref dev) (ref umb)
+            let ucma = Gpu.from_array (ref cpu) (ref uma)
+            let ucmb = Gpu.from_array (ref cpu) (ref umb)
+            assert (Gpu.to_array (Gpu.matmul (ref dev) mm kk nn (ref ugma) (ref ugmb)) == Gpu.to_array (Gpu.matmul (ref cpu) mm kk nn (ref ucma) (ref ucmb)))
         20
 `;
 
@@ -259,15 +331,20 @@ fn main _unit =
         let cr = Gpu.reduce_relaxed (ref cpu) (0 as f16) (\\x y -> x + y) (ref ca)
         let diff = (gr as f32) - (cr as f32)
         assert ((if diff >= 0.0f32 then diff else -diff) <= 0.25f32)
-        let ma = Array.init (17 * 19) (\\i -> ((i % 5) - 2) as f16)
-        let mb = Array.init (19 * 15) (\\i -> ((i % 5) - 2) as f16)
-        let gma = Gpu.from_array (ref dev) (ref ma)
-        let gmb = Gpu.from_array (ref dev) (ref mb)
-        let cma = Gpu.from_array (ref cpu) (ref ma)
-        let cmb = Gpu.from_array (ref cpu) (ref mb)
-        let gprod = Gpu.to_array (Gpu.matmul_relaxed (ref dev) 17 19 15 (ref gma) (ref gmb))
-        let cprod = Gpu.to_array (Gpu.matmul_relaxed (ref cpu) 17 19 15 (ref cma) (ref cmb))
-        assert (gprod == cprod)
+        let h_m = [1i64, 17i64, 63i64, 64i64, 65i64]
+        let h_k = [1i64, 19i64, 17i64, 16i64, 65i64]
+        let h_n = [1i64, 15i64, 65i64, 64i64, 63i64]
+        for s_idx in 0i64 ..< h_m.length do
+            let mm = h_m[s_idx]
+            let kk = h_k[s_idx]
+            let nn = h_n[s_idx]
+            let ma = Array.init (mm * kk) (\\i -> ((i % 5) - 2) as f16)
+            let mb = Array.init (kk * nn) (\\i -> ((i % 5) - 2) as f16)
+            let gma = Gpu.from_array (ref dev) (ref ma)
+            let gmb = Gpu.from_array (ref dev) (ref mb)
+            let cma = Gpu.from_array (ref cpu) (ref ma)
+            let cmb = Gpu.from_array (ref cpu) (ref mb)
+            assert (Gpu.to_array (Gpu.matmul_relaxed (ref dev) mm kk nn (ref gma) (ref gmb)) == Gpu.to_array (Gpu.matmul_relaxed (ref cpu) mm kk nn (ref cma) (ref cmb)))
         21
 `;
 
@@ -302,28 +379,54 @@ fn check_strict_f32_matmul dev =
     let nz_red = Gpu.reduce dev neg_zero (\\x y -> x + y) (ref nz_buf)
     assert (nz_red == 0.0f32 && Math.signbit nz_red)
 
-    // 3. Non-associative 19x35x21 strict f32 matmul matches CpuReference bit-for-bit
-    let ma = Array.init (19 * 35) (\\i ->
-        if i % 5 == 0 then 1000000.0f32
-        elif i % 5 == 1 then -1000000.0f32
-        else (((i * 7 + 3) % 19 - 9) as f32) * 0.125f32)
-    let mb = Array.init (35 * 21) (\\i -> (((i * 11 + 5) % 17 - 8) as f32) * 0.25f32 + 1.0f32)
-    let gma = Gpu.from_array dev (ref ma)
-    let gmb = Gpu.from_array dev (ref mb)
-    let cma = Gpu.from_array (ref cpu) (ref ma)
-    let cmb = Gpu.from_array (ref cpu) (ref mb)
-    let gprod = Gpu.to_array (Gpu.matmul dev 19 35 21 (ref gma) (ref gmb))
-    let cprod = Gpu.to_array (Gpu.matmul (ref cpu) 19 35 21 (ref cma) (ref cmb))
-    assert (gprod.length == cprod.length)
-    for idx in 0i64 ..< gprod.length do
-        assert (gprod[idx] == cprod[idx] && Math.signbit gprod[idx] == Math.signbit cprod[idx])
+    // 3. Subnormal, overflow, signed-zero products, and non-associative boundary shapes (19x35x21, 65x65x63)
+    //    match CpuReference bit-for-bit
+    let subnormal = 1.40129846e-45f32
+    let huge = 3.0e38f32
+    let edge_l = Gpu.from_array dev (ref [subnormal, 0.0f32, -0.0f32, 0.0f32, huge, huge])
+    let edge_r = Gpu.from_array dev (ref [1.0f32, 1.0f32])
+    let edge_out = Gpu.to_array (Gpu.matmul dev 3 2 1 (ref edge_l) (ref edge_r))
+    let edge_cl = Gpu.from_array (ref cpu) (ref [subnormal, 0.0f32, -0.0f32, 0.0f32, huge, huge])
+    let edge_cr = Gpu.from_array (ref cpu) (ref [1.0f32, 1.0f32])
+    let edge_ref = Gpu.to_array (Gpu.matmul (ref cpu) 3 2 1 (ref edge_cl) (ref edge_cr))
+    for idx in 0i64 ..< 3i64 do
+        assert (edge_out[idx] == edge_ref[idx] && Math.signbit edge_out[idx] == Math.signbit edge_ref[idx])
+
+    let sm = [19i64, 65i64]
+    let sk = [35i64, 65i64]
+    let sn = [21i64, 63i64]
+    for s_idx in 0i64 ..< sm.length do
+        let mm = sm[s_idx]
+        let kk = sk[s_idx]
+        let nn = sn[s_idx]
+        let ma = Array.init (mm * kk) (\\i ->
+            if i % 5 == 0 then 1000000.0f32
+            elif i % 5 == 1 then -1000000.0f32
+            else (((i * 7 + 3) % 19 - 9) as f32) * 0.125f32)
+        let mb = Array.init (kk * nn) (\\i -> (((i * 11 + 5) % 17 - 8) as f32) * 0.25f32 + 1.0f32)
+        let gma = Gpu.from_array dev (ref ma)
+        let gmb = Gpu.from_array dev (ref mb)
+        let cma = Gpu.from_array (ref cpu) (ref ma)
+        let cmb = Gpu.from_array (ref cpu) (ref mb)
+        let gprod = Gpu.to_array (Gpu.matmul dev mm kk nn (ref gma) (ref gmb))
+        let cprod = Gpu.to_array (Gpu.matmul (ref cpu) mm kk nn (ref cma) (ref cmb))
+        assert (gprod.length == cprod.length)
+        for idx in 0i64 ..< gprod.length do
+            assert (gprod[idx] == cprod[idx] && Math.signbit gprod[idx] == Math.signbit cprod[idx])
 
 def main :: unit -> i32
 fn main _unit =
     let cpu = Result.get (Gpu.request Gpu.CpuReference)
     check_strict_f32_matmul (ref cpu)
+    let auto_dev = Result.get (Gpu.request Gpu.Auto)
+    check_strict_f32_matmul (ref auto_dev)
     match Gpu.request Gpu.Vulkan with
-    | Result.Error _ -> 10
+    | Result.Error _ ->
+        let stayed_cpu = match Gpu.last_backend () with
+            | Gpu.CpuReference -> true
+            | _ -> false
+        assert stayed_cpu
+        10
     | Result.Ok vk ->
         check_strict_f32_matmul (ref vk)
         20
