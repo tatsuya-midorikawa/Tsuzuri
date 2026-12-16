@@ -2758,7 +2758,13 @@ fn main() {
         }
         if let Ok(fail_spec) = env::var("PB47_FAIL") {
             for pat in fail_spec.split(',').filter(|s| !s.is_empty()) {
-                if joined.iter().any(|a| a == pat || a.ends_with(&format!("/{pat}")) || a.ends_with(&format!("\\{pat}"))) {
+                if joined.iter().any(|a| {
+                    let fname = Path::new(a).file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    fname == pat
+                        || (pat == "numeric.ll"
+                            && (fname == "numeric.ll"
+                                || (fname.starts_with("numeric-") && fname.ends_with(".ll"))))
+                }) {
                     eprintln!("pb47 injected failure on {pat}");
                     exit(1);
                 }
@@ -2830,7 +2836,9 @@ fn main() {
         .collect();
     let numeric_pos = lines
         .iter()
-        .position(|l| l.contains("\"numeric.ll\""))
+        .position(|l| {
+            l.contains("\"numeric.ll\"") || (l.contains("\"numeric-") && l.contains(".ll\""))
+        })
         .expect("numeric.ll invocation logged");
     let math_pos = lines
         .iter()

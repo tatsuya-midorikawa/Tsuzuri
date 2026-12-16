@@ -1,10 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::cache::{Sha256, read_regular};
+use crate::driver::prune::{
+    for_each_symbol_ref, parse_at_symbol, scan_define, scan_top_statement_end,
+};
 
 const PREBUILT_ENVIRONMENT: &[&str] = &[
     "SDKROOT",
@@ -241,6 +245,440 @@ pub(crate) fn numeric_declarations() -> &'static str {
             .map(|line| declaration(line, "define weak hidden "))
             .collect()
     })
+}
+
+/// Deterministic 6-family partition of `src/runtime/numeric.ll` `weak hidden` entry points (PB48).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub(crate) enum NumericFamily {
+    SoftFormat = 0,
+    SoftArith = 1,
+    Bid32 = 2,
+    Bid64 = 3,
+    Fix = 4,
+    Rat = 5,
+}
+
+impl NumericFamily {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::SoftFormat,
+        Self::SoftArith,
+        Self::Bid32,
+        Self::Bid64,
+        Self::Fix,
+        Self::Rat,
+    ];
+
+    pub(crate) const fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::SoftFormat => "soft-format",
+            Self::SoftArith => "soft-arith",
+            Self::Bid32 => "bid32",
+            Self::Bid64 => "bid64",
+            Self::Fix => "fix",
+            Self::Rat => "rat",
+        }
+    }
+
+    /// Classifies a `weak hidden` entry point name in `numeric.ll` into its unique family (D3).
+    pub(crate) fn classify(name: &str) -> Option<Self> {
+        if name.starts_with("tz_soft_") {
+            if name.contains("format") || name.contains("parse") {
+                Some(Self::SoftFormat)
+            } else {
+                Some(Self::SoftArith)
+            }
+        } else if name.starts_with("tz_bid32_") {
+            Some(Self::Bid32)
+        } else if name.starts_with("tz_bid64_") {
+            Some(Self::Bid64)
+        } else if name.starts_with("tz_fix") {
+            Some(Self::Fix)
+        } else if name.starts_with("tz_rat") {
+            Some(Self::Rat)
+        } else {
+            None
+        }
+    }
+}
+
+/// Deterministic bitset of [`NumericFamily`] values (6 bits, 27 closed non-empty subsets).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct NumericFamilySet(u8);
+
+impl NumericFamilySet {
+    pub(crate) const EMPTY: Self = Self(0);
+    pub(crate) const ALL_MASK: u8 = (1 << 6) - 1;
+    pub(crate) const ALL: Self = Self(Self::ALL_MASK);
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) const fn is_all(self) -> bool {
+        self.0 == Self::ALL_MASK
+    }
+
+    pub(crate) const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn insert(&mut self, family: NumericFamily) {
+        self.0 |= family.bit();
+    }
+
+    pub(crate) const fn contains(self, family: NumericFamily) -> bool {
+        (self.0 & family.bit()) != 0
+    }
+
+    /// Deterministic cache-safe runtime unit name: `"numeric"` when all families are present,
+    /// otherwise `"numeric-<fam1>+<fam2>..."` in canonical [`NumericFamily::ALL`] order.
+    pub(crate) fn unit_name(self) -> String {
+        if self.is_all() || self.is_empty() {
+            return "numeric".to_owned();
+        }
+        let mut out = String::from("numeric-");
+        let mut first = true;
+        for family in NumericFamily::ALL {
+            if self.contains(family) {
+                if !first {
+                    out.push('+');
+                }
+                out.push_str(family.name());
+                first = false;
+            }
+        }
+        out
+    }
+}
+
+enum NumericItemKind {
+    AlwaysKeep,
+    WeakEntry { family: NumericFamily },
+    InternalDef,
+}
+
+struct NumericItem {
+    span: Range<usize>,
+    kind: NumericItemKind,
+}
+
+/// Parsed top-level partition table of `src/runtime/numeric.ll`, built once deterministically (PB48).
+pub(crate) struct NumericFamilies {
+    entries: BTreeMap<String, NumericFamily>,
+    unclassified_weak: Vec<String>,
+    family_deps: [NumericFamilySet; 6],
+    items: Vec<NumericItem>,
+    edges: Vec<Vec<usize>>,
+}
+
+impl NumericFamilies {
+    fn build(source: &str) -> Self {
+        let bytes = source.as_bytes();
+        let mut items: Vec<NumericItem> = Vec::new();
+        let mut def_index: HashMap<String, usize> = HashMap::new();
+        let mut entries: BTreeMap<String, NumericFamily> = BTreeMap::new();
+        let mut unclassified_weak: Vec<String> = Vec::new();
+        let mut pos = 0usize;
+
+        while pos < bytes.len() {
+            let line_start = pos;
+            if source[pos..].starts_with("define ")
+                && let Some((end, name, is_local)) = scan_define(source, pos, false)
+            {
+                let header = &source[pos..end];
+                let kind = if header.starts_with("define weak hidden ") {
+                    match NumericFamily::classify(&name) {
+                        Some(family) => {
+                            entries.insert(name.clone(), family);
+                            NumericItemKind::WeakEntry { family }
+                        }
+                        None => {
+                            unclassified_weak.push(name.clone());
+                            NumericItemKind::AlwaysKeep
+                        }
+                    }
+                } else if is_local {
+                    NumericItemKind::InternalDef
+                } else {
+                    NumericItemKind::AlwaysKeep
+                };
+                let idx = items.len();
+                if !matches!(kind, NumericItemKind::AlwaysKeep) {
+                    def_index.insert(name, idx);
+                }
+                items.push(NumericItem {
+                    span: line_start..end,
+                    kind,
+                });
+                pos = end;
+                continue;
+            }
+            let end = scan_top_statement_end(source, pos);
+            let stmt = &source[line_start..end];
+            let kind = if stmt.starts_with('@')
+                && let Some((name, after_sym)) = parse_at_symbol(stmt, 0)
+                && let Some(eq_rel) = stmt[after_sym..].find('=')
+            {
+                let rhs = stmt[after_sym + eq_rel + 1..].trim_start();
+                let mut is_local = false;
+                for token in rhs.split_whitespace() {
+                    match token {
+                        "internal" | "private" => is_local = true,
+                        "global" | "constant" | "alias" | "ifunc" => break,
+                        _ => {}
+                    }
+                }
+                if is_local && !name.starts_with("llvm.") {
+                    let idx = items.len();
+                    def_index.insert(name.to_owned(), idx);
+                    NumericItemKind::InternalDef
+                } else {
+                    NumericItemKind::AlwaysKeep
+                }
+            } else {
+                NumericItemKind::AlwaysKeep
+            };
+            items.push(NumericItem {
+                span: line_start..end,
+                kind,
+            });
+            pos = end;
+        }
+
+        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
+        for (idx, item) in items.iter().enumerate() {
+            if matches!(item.kind, NumericItemKind::AlwaysKeep) {
+                continue;
+            }
+            let mut targets = Vec::new();
+            for_each_symbol_ref(&source[item.span.clone()], |sym| {
+                if let Some(&target) = def_index.get(sym)
+                    && target != idx
+                {
+                    targets.push(target);
+                }
+            });
+            targets.sort_unstable();
+            targets.dedup();
+            edges[idx] = targets;
+        }
+
+        // Compute direct cross-family calls from each family's entries through internal helpers.
+        let mut family_deps = [NumericFamilySet::EMPTY; 6];
+        for family in NumericFamily::ALL {
+            let mut visited = vec![false; items.len()];
+            let mut queue = VecDeque::new();
+            for (idx, item) in items.iter().enumerate() {
+                if matches!(item.kind, NumericItemKind::WeakEntry { family: f } if f == family) {
+                    visited[idx] = true;
+                    queue.push_back(idx);
+                }
+            }
+            while let Some(cur) = queue.pop_front() {
+                for &next in &edges[cur] {
+                    match items[next].kind {
+                        NumericItemKind::WeakEntry { family: other } if other != family => {
+                            family_deps[family as usize].insert(other);
+                        }
+                        NumericItemKind::WeakEntry { .. } | NumericItemKind::InternalDef => {
+                            if !visited[next] {
+                                visited[next] = true;
+                                queue.push_back(next);
+                            }
+                        }
+                        NumericItemKind::AlwaysKeep => {}
+                    }
+                }
+            }
+        }
+        // Transitive closure over the 6-bit dependency matrix.
+        for _ in 0..NumericFamily::ALL.len() {
+            for family in NumericFamily::ALL {
+                let mut cur = family_deps[family as usize].0;
+                for dep in NumericFamily::ALL {
+                    if (cur & dep.bit()) != 0 {
+                        cur |= family_deps[dep as usize].0;
+                    }
+                }
+                family_deps[family as usize] = NumericFamilySet(cur);
+            }
+        }
+
+        Self {
+            entries,
+            unclassified_weak,
+            family_deps,
+            items,
+            edges,
+        }
+    }
+
+    /// Returns `set` closed under inter-family entry-point calls.
+    pub(crate) fn close(&self, mut set: NumericFamilySet) -> NumericFamilySet {
+        let orig = set;
+        for family in NumericFamily::ALL {
+            if orig.contains(family) {
+                set.0 |= self.family_deps[family as usize].0;
+            }
+        }
+        set
+    }
+
+    fn render(&self, source: &str, closed: NumericFamilySet) -> String {
+        if closed.is_all() || !self.unclassified_weak.is_empty() {
+            return source.to_owned();
+        }
+        let mut keep = vec![false; self.items.len()];
+        let mut queue = VecDeque::new();
+        for (idx, item) in self.items.iter().enumerate() {
+            match item.kind {
+                NumericItemKind::AlwaysKeep => keep[idx] = true,
+                NumericItemKind::WeakEntry { family } if closed.contains(family) => {
+                    keep[idx] = true;
+                    queue.push_back(idx);
+                }
+                NumericItemKind::WeakEntry { .. } | NumericItemKind::InternalDef => {}
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            for &next in &self.edges[cur] {
+                if !keep[next] {
+                    match self.items[next].kind {
+                        NumericItemKind::InternalDef => {
+                            keep[next] = true;
+                            queue.push_back(next);
+                        }
+                        NumericItemKind::WeakEntry { family } if closed.contains(family) => {
+                            keep[next] = true;
+                            queue.push_back(next);
+                        }
+                        NumericItemKind::WeakEntry { .. } | NumericItemKind::AlwaysKeep => {}
+                    }
+                }
+            }
+        }
+        let capacity: usize = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| keep[idx].then_some(item.span.len()))
+            .sum();
+        let mut out = String::with_capacity(capacity);
+        for (idx, item) in self.items.iter().enumerate() {
+            if keep[idx] {
+                out.push_str(&source[item.span.clone()]);
+            }
+        }
+        out
+    }
+}
+
+pub(crate) fn numeric_families() -> &'static NumericFamilies {
+    static FAMILIES: OnceLock<NumericFamilies> = OnceLock::new();
+    FAMILIES.get_or_init(|| NumericFamilies::build(include_str!("runtime/numeric.ll")))
+}
+
+/// Returns the dependency-closed set of [`NumericFamily`] values referenced by `symbols`.
+pub(crate) fn numeric_families_for(symbols: &RuntimeSymbols) -> NumericFamilySet {
+    const PREFIXES: [&str; 4] = ["tz_soft_", "tz_bid", "tz_fix", "tz_rat"];
+    if !PREFIXES.iter().any(|prefix| symbols.prefix(prefix)) {
+        return NumericFamilySet::EMPTY;
+    }
+    let table = numeric_families();
+    let mut set = NumericFamilySet::EMPTY;
+    for prefix in PREFIXES {
+        for sym in symbols.0.range(prefix.to_owned()..) {
+            if !sym.starts_with(prefix) {
+                break;
+            }
+            if let Some(&family) = table.entries.get(sym) {
+                set.insert(family);
+            }
+        }
+    }
+    if set.is_empty() {
+        return NumericFamilySet::EMPTY;
+    }
+    if !table.unclassified_weak.is_empty() {
+        return NumericFamilySet::ALL;
+    }
+    table.close(set)
+}
+
+/// Returns `declare hidden ...` lines only for the `weak hidden` entries in `set` (closed under
+/// family dependencies) so standalone builds without link inputs do not pollute `RuntimeSymbols`
+/// with unused numeric families when IR symbols are recollected after PB15/PB43 passes (PB48).
+pub(crate) fn numeric_declarations_for(set: NumericFamilySet) -> &'static str {
+    if set.is_empty() {
+        return "";
+    }
+    let table = numeric_families();
+    let closed = table.close(set);
+    if closed.is_all() || !table.unclassified_weak.is_empty() {
+        return numeric_declarations();
+    }
+    static DECLS: [OnceLock<String>; 64] = [const { OnceLock::new() }; 64];
+    DECLS[usize::from(closed.bits())]
+        .get_or_init(|| {
+            include_str!("runtime/numeric.ll")
+                .lines()
+                .filter(|line| {
+                    line.starts_with("define weak hidden ")
+                        && symbol(line)
+                            .and_then(|name| table.entries.get(name))
+                            .is_some_and(|&family| closed.contains(family))
+                })
+                .map(|line| declaration(line, "define weak hidden "))
+                .collect()
+        })
+        .as_str()
+}
+
+/// Returns the deterministic LLVM IR slice of `numeric.ll` containing only the entries in `set`
+/// (closed under family dependencies) and their reachable internal functions/constants, preserving
+/// all type definitions, declarations, attribute groups, and metadata numbering (PB48).
+pub(crate) fn numeric_source_for(set: NumericFamilySet) -> &'static str {
+    if set.is_empty() {
+        return "";
+    }
+    let table = numeric_families();
+    let closed = table.close(set);
+    if closed.is_all() || !table.unclassified_weak.is_empty() {
+        return include_str!("runtime/numeric.ll");
+    }
+    static SOURCES: [OnceLock<String>; 64] = [const { OnceLock::new() }; 64];
+    SOURCES[usize::from(closed.bits())]
+        .get_or_init(|| table.render(include_str!("runtime/numeric.ll"), closed))
+        .as_str()
+}
+
+/// Whether this build configuration has a prebuilt full `numeric` runtime object in the bundled
+/// toolchain manifest (`scripts/toolchain/runtime.mjs:65-73`, PB48 D6). Strictly configuration-based
+/// (never checks environment variables or manifest corruption) so output artifacts do not vary
+/// with shell environment or fallback status.
+pub(crate) fn prebuilt_numeric_config(
+    tool_source: crate::driver::ToolSource,
+    target: crate::driver::Target,
+    cross: bool,
+    optimization: crate::driver::OptLevel,
+    cpu: crate::driver::Cpu,
+) -> bool {
+    tool_source == crate::driver::ToolSource::Bundled
+        && cpu == crate::driver::Cpu::Generic
+        && matches!(
+            optimization,
+            crate::driver::OptLevel::O0
+                | crate::driver::OptLevel::O1
+                | crate::driver::OptLevel::O2
+                | crate::driver::OptLevel::O3
+        )
+        && ((target == crate::driver::Target::Native && !cross)
+            || target == crate::driver::Target::Wasm32)
 }
 
 pub(crate) fn math_source() -> &'static str {
@@ -499,5 +937,161 @@ mod tests {
             assert!(!safe_relative(name), "{name}");
         }
         assert!(safe_relative("bin/clang"));
+    }
+
+    #[test]
+    fn numeric_family_partition_covers_every_entry_and_is_self_contained() {
+        let source = include_str!("runtime/numeric.ll");
+        let table = numeric_families();
+        // S1: every `weak hidden` entry belongs to exactly one family (no hard-coded counts).
+        assert!(
+            table.unclassified_weak.is_empty(),
+            "unclassified weak hidden entries in numeric.ll: {:?}",
+            table.unclassified_weak
+        );
+        let weak_in_source: BTreeSet<String> = source
+            .lines()
+            .filter(|line| line.starts_with("define weak hidden "))
+            .map(|line| symbol(line).expect("weak hidden header symbol").to_owned())
+            .collect();
+        let entries_in_table: BTreeSet<String> = table.entries.keys().cloned().collect();
+        assert_eq!(entries_in_table, weak_in_source);
+        // PM25 entries land in soft-format and pull in `tz_format_limbs_decimal`.
+        for entry in [
+            "tz_soft_format",
+            "tz_soft_format_spec",
+            "tz_soft_parse",
+            "tz_soft_format_fixed",
+            "tz_soft_format_exponent",
+            "tz_soft_format_fixed_small",
+        ] {
+            assert_eq!(
+                table.entries.get(entry).copied(),
+                Some(NumericFamily::SoftFormat),
+                "expected {entry} in soft-format"
+            );
+        }
+        let mut soft_format_only = NumericFamilySet::EMPTY;
+        soft_format_only.insert(NumericFamily::SoftFormat);
+        let sf_source = numeric_source_for(soft_format_only);
+        assert!(sf_source.contains("@tz_format_limbs_decimal("));
+        assert!(!sf_source.contains("define weak hidden i32 @tz_rat64_op("));
+        assert!(!sf_source.contains("define weak hidden i64 @tz_bid64_add("));
+
+        // Verify metadata and attribute group lines match full `numeric.ll` verbatim.
+        let full_meta_and_attrs: Vec<&str> = source
+            .lines()
+            .filter(|line| line.starts_with('!') || line.starts_with("attributes #"))
+            .collect();
+
+        // Collect all unique non-empty dependency-closed subsets and verify every one is
+        // deterministic, preserves metadata/attributes, and has no dangling `@symbol` refs.
+        let mut closed_sets = BTreeSet::new();
+        for bits in 1u8..=NumericFamilySet::ALL_MASK {
+            closed_sets.insert(table.close(NumericFamilySet(bits)));
+        }
+        assert!(
+            !closed_sets.is_empty(),
+            "expected closed non-empty family subsets"
+        );
+        // Verify bid32 and bid64 close over soft-format and soft-arith.
+        for bid in [NumericFamily::Bid32, NumericFamily::Bid64] {
+            let mut s = NumericFamilySet::EMPTY;
+            s.insert(bid);
+            let closed = table.close(s);
+            assert!(closed.contains(NumericFamily::SoftFormat));
+            assert!(closed.contains(NumericFamily::SoftArith));
+        }
+
+        for closed in closed_sets {
+            let text_a = table.render(source, closed);
+            let text_b = table.render(source, closed);
+            assert_eq!(text_a, text_b, "non-deterministic render for {closed:?}");
+            assert_eq!(text_a, numeric_source_for(closed));
+
+            let subset_meta_and_attrs: Vec<&str> = text_a
+                .lines()
+                .filter(|line| line.starts_with('!') || line.starts_with("attributes #"))
+                .collect();
+            assert_eq!(
+                subset_meta_and_attrs, full_meta_and_attrs,
+                "metadata/attribute lines changed for {closed:?}"
+            );
+
+            // Collect every defined or declared symbol in `text_a`, then verify every `@ref` resolves.
+            let mut defined_or_declared: BTreeSet<String> = BTreeSet::new();
+            let mut refs: BTreeSet<String> = BTreeSet::new();
+            let mut pos = 0usize;
+            while pos < text_a.len() {
+                if text_a[pos..].starts_with("define ")
+                    && let Some((end, name, _)) = scan_define(&text_a, pos, false)
+                {
+                    defined_or_declared.insert(name);
+                    for_each_symbol_ref(&text_a[pos..end], |sym| {
+                        refs.insert(sym.to_owned());
+                    });
+                    pos = end;
+                    continue;
+                }
+                let end = scan_top_statement_end(&text_a, pos);
+                let stmt = &text_a[pos..end];
+                if stmt.starts_with("declare ") {
+                    for_each_symbol_ref(stmt, |sym| {
+                        defined_or_declared.insert(sym.to_owned());
+                    });
+                } else if stmt.starts_with('@')
+                    && let Some((name, after_sym)) = parse_at_symbol(stmt, 0)
+                {
+                    defined_or_declared.insert(name.to_owned());
+                    for_each_symbol_ref(&stmt[after_sym..], |sym| {
+                        refs.insert(sym.to_owned());
+                    });
+                }
+                pos = end;
+            }
+            for sym in &refs {
+                assert!(
+                    sym.starts_with("llvm.") || defined_or_declared.contains(sym),
+                    "dangling symbol @{sym} in numeric subset {}",
+                    closed.unit_name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prebuilt_numeric_config_matches_runtime_bundle_matrix() {
+        use crate::driver::{Cpu, OptLevel, Target, ToolSource};
+
+        for source in [ToolSource::Bundled, ToolSource::Path, ToolSource::Env] {
+            for target in [Target::Native, Target::Wasm32, Target::Wasm64] {
+                for cross in [false, true] {
+                    for opt in [
+                        OptLevel::O0,
+                        OptLevel::O1,
+                        OptLevel::O2,
+                        OptLevel::O3,
+                        OptLevel::Os,
+                        OptLevel::Oz,
+                    ] {
+                        for cpu in [Cpu::Generic, Cpu::Native] {
+                            let expected = source == ToolSource::Bundled
+                                && cpu == Cpu::Generic
+                                && matches!(
+                                    opt,
+                                    OptLevel::O0 | OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+                                )
+                                && ((target == Target::Native && !cross)
+                                    || target == Target::Wasm32);
+                            assert_eq!(
+                                prebuilt_numeric_config(source, target, cross, opt, cpu),
+                                expected,
+                                "mismatch for ({source:?}, {target:?}, cross={cross}, {opt:?}, {cpu:?})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

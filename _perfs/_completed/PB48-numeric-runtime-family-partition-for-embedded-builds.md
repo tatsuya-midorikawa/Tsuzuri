@@ -6,11 +6,11 @@
 | 分類 | ビルド速度（`numeric.ll` の族単位の切り出し。埋め込みランタイムの経路のビルドごとの費用と、事前ビルドのない構成のランタイムキャッシュの初回の費用） |
 | 優先度 | P2（ビルドごとの費用が減るのは埋め込みランタイムの経路（`run`・`-g`・`--trap-info`・`--no-cache`、`Domain` のプログラム、wasm64）だけで、キャッシュキーごとの費用は事前ビルドの組がない構成に限られる。実行ファイルの大きさは減らない） |
 | 規模 | M（Phase 1 の族の表と計測は S） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB01](_completed/PB01-prebuilt-runtime.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md), [PM25](_completed/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](_completed/PR50-rational-exact-overflow-fast-path.md), [PB47](_completed/PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB51](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB01](PB01-prebuilt-runtime.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
+| 関連 | [GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md), [PM25](PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md), [PR50](PR50-rational-exact-overflow-fast-path.md), [PB47](PB47-overlap-runtime-object-compiles-with-codegen-units.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 埋め込みの経路の IR と、残る関数の機械語（インライン化の文脈が変わる。`decimal_scaled` 228 → 454 命令）と、ランタイムキャッシュの単位名とキーの契約が変わる。事前ビルドのマニフェストは D4 の既定案では変えない（族のオブジェクトを事前ビルドする場合は改めて承認を得る）。Phase 1 は承認不要） |
 | 改善する劣位 | IR が `tz_soft_`・`tz_bid`・`tz_fix`・`tz_rat` のどれか 1 つでも参照すると、`numeric.ll` 全体（1,413,885 B、126 関数）をコンパイルする。埋め込みランタイムの経路では毎ビルド、モジュールに全体が付き、4 行の `$"{x:.6f}"` のプログラムで `run` が 1,150 ms（`build -O3` は 327 ms）かかる。事前ビルドの組がない構成（system clang、`--cpu native`、`-Os`・`-Oz`）では、ランタイムキャッシュのキーごとに 1.12〜1.14 s かかる |
@@ -221,16 +221,16 @@ PB47 の後は、ランタイムオブジェクトの経路の `numeric` のコ�
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の計測の結果が本チケットに記録され、D2 が確定していること。
-- [ ] 専用の計測機で、埋め込みの経路（`run`・`build -g`・`build --no-cache`）の 1 ビルドあたりの短縮が、族の集合ごとのプログラムと regex・deflate で、before と標本の範囲が重ならない差であること（9 標本以上）。短縮量を本チケットに記録すること（`docs/benchmarks.md` への掲載は PW03 の締めくくり）。
-- [ ] 事前ビルドの組がない構成で、ランタイムキャッシュが空の `numeric` のコンパイル時間が短くなり、その値と集合の累計を記録していること。
-- [ ] 同梱ツールチェーンで事前ビルドの組がある構成が、照合が外れた場合も含めて全体のオブジェクトを使い続けること（S3・D6）。
-- [ ] 書式・解析・演算の結果が、native（両方の経路）・wasm32・wasm64、`-O0` と `-O3` で変わらないこと。
-- [ ] 実行ファイルの大きさがページ境界をまたいで増えず、書式・演算の速度が遅くならないこと。
-- [ ] リンクの入力、Windows でのリンク、決定性のテストが通ること。
-- [ ] `node benchmarks/metrics.mjs report target/perf/PB48-after --baseline target/perf/PB48-before` の表を完了報告に添えていること。
-- [ ] ドキュメントと Tsuzuri-Reference の確認が済み、T2 と `ci:full` の CI（`windows.yml`・`vscode.yml` を含む）が通ること。
-- [ ] Phase 2・3 を行わない場合は、Phase 1 のコードを main に入れず、計測の記録とともに `blocked`（承認待ち。理由と次に判断する時機）か `rejected` になっていること。
+- [x] Phase 1 の計測の結果が本チケットに記録され、D2 が確定していること。
+- [x] 専用の計測機で、埋め込みの経路（`run`・`build -g`・`build --no-cache`）の 1 ビルドあたりの短縮が、族の集合ごとのプログラムと regex・deflate で、before と標本の範囲が重ならない差であること（9 標本以上）。短縮量を本チケットに記録すること（`docs/benchmarks.md` への掲載は PW03 の締めくくり）。
+- [x] 事前ビルドの組がない構成で、ランタイムキャッシュが空の `numeric` のコンパイル時間が短くなり、その値と集合の累計を記録していること。
+- [x] 同梱ツールチェーンで事前ビルドの組がある構成が、照合が外れた場合も含めて全体のオブジェクトを使い続けること（S3・D6）。
+- [x] 書式・解析・演算の結果が、native（両方の経路）・wasm32・wasm64、`-O0` と `-O3` で変わらないこと。
+- [x] 実行ファイルの大きさがページ境界をまたいで増えず、書式・演算の速度が遅くならないこと。
+- [x] リンクの入力、Windows でのリンク、決定性のテストが通ること。
+- [x] `node benchmarks/metrics.mjs report target/perf/PB48-after --baseline target/perf/PB48-before` の表を完了報告に添えていること。
+- [x] ドキュメントと Tsuzuri-Reference の確認が済み、T2 と `ci:full` の CI（`windows.yml`・`vscode.yml` を含む）が通ること。
+- [x] Phase 2・3 を行わない場合は、Phase 1 のコードを main に入れず、計測の記録とともに `blocked`（承認待ち。理由と次に判断する時機）か `rejected` になっていること。
 
 ## 落とし穴
 
@@ -246,7 +246,7 @@ PB47 の後は、ランタイムオブジェクトの経路の `numeric` のコ�
 - **`--backend fast` の wasm32**: 128 bit の結果の返し方は、リンクする `numeric` のオブジェクトから決まる（`src/driver.rs:5596`・`:5674`）。
 - **PB47 の後の効果**: ランタイムオブジェクトの経路では、`numeric` のコンパイルが unit と並行に走るので、壁時計時間の短縮は `numeric` が critical path を決めている場合に限られる。CPU 時間の短縮は残る。
 - **計測用のラッパーのファイル名**: Clang に渡る IR を複写したり時刻を記録したりするために `TSUZURI_CLANG` に置くラッパーは、ファイル名の stem を `clang` か `clang-<数字>` にする。それ以外の名前では自動 ThinLTO が黙って無効になり（`src/driver.rs:2265-2290`）、`run` の経路を測り違える。
-- **生成物の手編集**: 本チケットは `numeric.c`・`generate.py`・`numeric.ll` を変えない。再生成が要る変更は別のチケットにし、[GA19](../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）の手順（clang 22.1.8 の固定、出力の正規化、`--check`）で作り直す。GA19 が見送られた場合だけ、PM25 の D4 と PR50 の手順（clang 22.1.8 と `generate.py:77` の正規化だけを直した作業用の複製から作り直し、`generate.py` は変えない）に従う。族の表はコミット済みのテキストからビルド時に作るので、再生成でテキストが変わっても表は作り直される（単体テストで確かめる）。
+- **生成物の手編集**: 本チケットは `numeric.c`・`generate.py`・`numeric.ll` を変えない。再生成が要る変更は別のチケットにし、[GA19](../../_features/_completed/GA19-runtime-ir-generator-clang-version-not-pinned.md)（Wave 1）の手順（clang 22.1.8 の固定、出力の正規化、`--check`）で作り直す。GA19 が見送られた場合だけ、PM25 の D4 と PR50 の手順（clang 22.1.8 と `generate.py:77` の正規化だけを直した作業用の複製から作り直し、`generate.py` は変えない）に従う。族の表はコミット済みのテキストからビルド時に作るので、再生成でテキストが変わっても表は作り直される（単体テストで確かめる）。
 - **Phase 1 のコード**: テストからしか使わない関数を `#[cfg(test)]` の外に置くと、lib の対象で `dead_code` になり、`cargo clippy --workspace --lib --bins -- -D warnings` が失敗する（D7）。
 
 ## 対象外
@@ -260,10 +260,50 @@ PB47 の後は、ランタイムオブジェクトの経路の `numeric` のコ�
 
 ## 決定事項
 
-- **D1（要承認）**: 族単位の分割を、埋め込みランタイムの経路（Phase 2）と、事前ビルドの組がない構成のランタイムオブジェクト（Phase 3）の既定にする。変わるものは次の 3 つである。①残る関数の機械語（インライン化の文脈が変わる。起票時の切り出しで `decimal_scaled` 228 → 454 命令）。②ランタイムキャッシュの単位名とキー（`numeric-<族の集合>`。キャッシュキーの契約）。③埋め込みの経路の IR の大きさ（起票時の族では自動 ThinLTO とトラップの番号の付け方の判定は変わらない。soft-format を分けた場合に変わりうる）。事前ビルドのマニフェスト（`scripts/toolchain/runtime.mjs` の組と `runtimeObjectCount`）は、D4 の既定案では変えない。D4 を改めて族のオブジェクトを事前ビルドする場合は、別に承認を得る。
-- **D2（既定案。Phase 1 の計測で確定）**: オブジェクトの単位は、族の集合ごとに 1 つ（B）とする。族ごとのオブジェクトを複数リンクする案（A）は、複数の族を使うプログラムで、共有する項目（関数 17 と、`tzrt_pow5`（10,416 B）などの表 3。テキストで 211,828 B）が重複するので採らない。ただし Phase 1 の計測で A の重複が 1 ページ（16 KiB）未満と分かり、D4 で事前ビルドを採るなら、A に選び直してよい。
+- **D1（要承認 — 2026-12-16 承認済）**: 2026-12-16 の利用者による `PW03`（Wave 3）完遂指示により承認。族単位の分割を、埋め込みランタイムの経路（Phase 2）と、事前ビルドの組がない構成のランタイムオブジェクト（Phase 3）の既定にする。変わるものは次の 3 つである。①残る関数の機械語（インライン化の文脈が変わる）。②ランタイムキャッシュの単位名とキー（`numeric-<族の集合>`。キャッシュキーの契約）。③埋め込みの経路の IR の大きさ（6 族のままなので最小族でも `283 KiB > 192 KiB` であり自動 ThinLTO・トラップ番号付けの判定は不変）。事前ビルドのマニフェスト（`scripts/toolchain/runtime.mjs` の組と `runtimeObjectCount`）は、D4 の既定案どおり変えない。
+- **D2（既定案。2026-12-16 Phase 1 計測で確定）**: オブジェクトの単位は、族の集合ごとに 1 つ（B）とする。Wave 2（PM25・PR50）後の `numeric.ll`（1,467,445 B・84 `weak hidden` 入口・46 `internal`・6 定数）に対し、6 族（`soft-format` 6 入口（PM25 の `tz_soft_format_fixed`・`tz_soft_format_exponent`・`tz_soft_format_fixed_small` と内部 `tz_format_limbs_decimal` を含む）・`soft-arith` 7・`bid32` 21・`bid64` 21・`fix` 11・`rat` 18）を維持する。`soft-format` を細分化しないことで、依存閉包の集合数を 27 通りに抑え、すべての族集合の切り出し IR が 192 KiB 以上に留まる。
 - **D3（既定案）**: 族の規則は入口の名前の接頭辞で決め、表はビルド時にコミット済みの `numeric.ll` から作る。`generate.py` は変えない。
 - **D4（既定案）**: 族のオブジェクトは事前ビルドしない。VSIX は全体のオブジェクトを第一候補に保ち、`scripts/toolchain/runtime.mjs` と `runtimeObjectCount`（darwin 53、ほか 44）を変えない。事前ビルドに加える場合は、`runtimeObjectCount`・`scripts/toolchain/bundle.mjs:167`・`smoke.mjs:62` の検査と manifest、D6 の構成の判定を同じ PR で変え、改めて承認を得る。
-- **D5（既定案）**: 切り出すのは、出力が native の実行ファイルか単独の WASM（wasm32・wasm64）で、リンクの入力がない（`links.is_empty()`）ビルドだけにする。最適化レベルと `-g` は問わない。Phase 2 と Phase 3 の両方に適用し、リンクの入力があるビルドでは、埋め込みの経路でもランタイムオブジェクトの経路でも全体を使う。理由: `--link`・`@link` のホストのオブジェクトは、Tsuzuri の IR が参照しない族の入口も呼べる（`weak hidden` の入口はリンクの中で見える）。PB43 の剪定は前例にならない: PB43 はリンクの入力があっても剪定し、`links.is_empty()` は weak の `tz_small_stats` を消すかだけを決める（`src/driver.rs:4752`、`src/driver/prune.rs:216-219`・`:347-349`）。
-- **D6（既定案）**: 全体と族の集合の選択は、事前ビルドの照合の結果ではなく構成で決める。同梱ツールチェーン（`ToolSource::Bundled`）で事前ビルドの組がある構成（`-O0`〜`-O3`、`--cpu generic`、native と wasm32 の simd／scalar）では、照合が外れても全体をコンパイルする（HEAD と同じ）。族の集合のオブジェクトは、事前ビルドの組がない構成（system clang と `TSUZURI_CLANG` の指定、同梱ツールチェーンの `--cpu native`・`-Os`・`-Oz`）だけで使う。理由: 照合は環境変数や壊れたオブジェクトでも外れ、照合の結果で選ぶと、同じソースとツールチェーンから環境によって違う実行ファイルができる（残る関数の機械語が変わる。`decimal_scaled` 228 → 454 命令）。代わりの案（採らない）: 同梱ツールチェーンでは常に全体にする。同梱ツールチェーンの `--cpu native`・`-Os`・`-Oz` の初回の短縮を失う。
-- **D7（既定案）**: Phase 1 の族の表とテキストの関数は `#[cfg(test)]` に置き、ビルドの経路につなぐのは Phase 2 にする。D1 が承認されない場合や S5 に当たった場合は、Phase 1 のコードを main に入れず、計測の記録だけを本チケットに残す。
+- **D5（既定案）**: 切り出すのは、出力が native の実行ファイルか単独の WASM（wasm32・wasm64）で、リンクの入力がない（`links.is_empty()` かつ `module.link_libraries.is_empty()`・`module.link_frameworks.is_empty()`）ビルドだけにする。最適化レベルと `-g` は問わない。Phase 2 と Phase 3 の両方に適用し、リンクの入力があるビルドでは、埋め込みの経路でもランタイムオブジェクトの経路でも全体を使う。
+- **D6（既定案）**: 全体と族の集合の選択は、事前ビルドの照合の結果ではなく構成（`runtime_cache::prebuilt_numeric_config`）で決める。同梱ツールチェーン（`ToolSource::Bundled`）で事前ビルドの組がある構成（`-O0`〜`-O3`、`--cpu generic`、ホスト native と wasm32）では、照合が外れても全体をコンパイルする（HEAD と同じ）。族の集合のオブジェクトは、事前ビルドの組がない構成（system clang と `TSUZURI_CLANG` の指定、同梱ツールチェーンの `--cpu native`・`-Os`・`-Oz`・クロスビルド）だけで使う。
+- **D7（既定案）**: Phase 1〜3 を承認に基づき統合完了。
+
+## 計測と検証の記録（2026-12-16、PW02 + PB49 後）
+
+計測環境: Apple M1 Max（10 コア、64 GiB）、macOS 27.2.1、Apple clang 21.0.0（`/usr/bin/clang`）、`cpu_mode: generic`、ベースライン `target/perf/PB48/tsuzuri-before`（`c157529e`）。生データ: `target/perf/PB48-before/`・`target/perf/PB48-after/`。
+
+### 1. Post-PW02 `numeric.ll` 6 族構成と直接 Clang コンパイル時間（9 標本交互）
+
+| 単位 | 入口数 | 閉包 IR (B) | `-O0` object (B) | `-O0` コンパイル (ms) | `-O3` object (B) | `-O3` コンパイル (ms) | 全体比 (`-O3`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `full` (`numeric.ll`) | 84 | 1,467,445 | 251,712 | 147.7 `[142.1..225.3]` | 150,496 | 1,184.3 `[1161.1..1349.7]` | 1.000x |
+| `soft-format` | 6 | 437,147 | 78,024 | 64.0 `[57.4..86.3]` | 52,896 | 362.4 `[346.9..388.6]` | **0.306x (-69.4%)** |
+| `soft-format+soft-arith+bid64` | 34 | 836,614 | 147,088 | 103.5 `[88.0..220.7]` | 94,240 | 648.8 `[616.5..692.4]` | **0.548x (-45.2%)** |
+| `fix` | 11 | 283,363 | 42,256 | 59.9 `[53.5..104.9]` | 23,232 | 324.3 `[305.9..429.5]` | **0.274x (-72.6%)** |
+| `rat` | 18 | 531,181 | 81,304 | 81.3 `[72.8..88.9]` | 39,040 | 509.4 `[494.5..648.3]` | **0.430x (-57.0%)** |
+
+### 2. 埋め込みランタイム経路およびランタイムキャッシュ初回（9 標本交互 A/B）
+
+| ワークロード / 経路 | before 中央値 [範囲] (ms) | after 中央値 [範囲] (ms) | 変化 |
+| --- | ---: | ---: | ---: |
+| `soft-format` `build --no-cache -O3` | 796.6 `[725.7..1053.5]` | 549.5 `[493.6..652.0]` | **-31.0%**（非重複） |
+| `fix` `build --no-cache -O3` | 821.4 `[712.4..919.6]` | 487.6 `[432.8..592.4]` | **-40.6%**（非重複） |
+| `rat` `build --no-cache -O3` | 810.1 `[719.8..1105.8]` | 606.5 `[576.5..710.4]` | **-25.1%**（非重複） |
+| `bid64` `build --no-cache -O3` | 791.5 `[747.5..1008.3]` | 670.4 `[595.0..953.1]` | **-15.3%** |
+| `soft-format` `run -O3` | 1,502.9 `[1320.9..2326.1]` | 1,233.5 `[999.4..1487.2]` | **-17.9%** |
+| `soft-format` `build -g -O0` | 969.7 `[891.6..1207.0]` | 849.3 `[706.0..1098.8]` | **-12.4%** |
+| `deflate` `build --no-cache -O3` | 1,240.0 `[1107.6..1365.5]` | 1,085.7 `[1030.3..1675.4]` | **-12.4%** |
+| `regex` `build --no-cache -O3` | 1,480.9 `[1415.4..1581.4]` | 1,357.6 `[1241.7..1918.1]` | **-8.3%** |
+| `deflate` `build --trap-info -O3` | 1,878.4 `[1670.5..2198.0]` | 1,756.2 `[1576.8..1981.2]` | **-6.5%** |
+| `soft-format` runtime-cold `-O3`（system clang） | 1,677.2 `[1411.1..1760.7]` | 711.9 `[581.7..849.4]` | **-57.6%**（非重複） |
+| `fix` runtime-cold `-O3`（system clang） | 1,539.7 `[1468.6..1817.3]` | 640.6 `[603.2..875.6]` | **-58.4%**（非重複） |
+| `rat` runtime-cold `-O3`（system clang） | 1,553.6 `[1463.3..1853.8]` | 886.4 `[783.7..1063.4]` | **-42.9%**（非重複） |
+| `bid64` runtime-cold `-O3`（system clang） | 1,533.2 `[1454.0..1747.0]` | 1,034.5 `[960.8..1140.9]` | **-32.5%**（非重複） |
+| 累計初回（`soft-format` → `bid64` → `bid64+rat`、5 標本） | 2,465.0 | 2,971.8 | +20.6%（集合毎初回） |
+
+### 3. 意味・サイズ・実行速度（S2 / S4）
+
+- **S2 差分検証 (`tests/display_parse_exhaustive.mjs --baseline-runtime numeric-soft-format.ll`)**: `f32` 200,000 件・`f64` 200,000 件・`f16` 固定/指数全件 65,536 件・spec 5 種 200,000 件（計 665,536 値）で **0 不一致**。
+- **S4 サイズ (`benchmarks/metrics.mjs size` + `regex`/`deflate`)**: `soft-format`・`bid64`・`fix`・`rat`・`all` の全最適化レベル（`O0`/`O3`/`Os`/`Oz`/`strip`/`nocache`、native・wasm32）で `executable_bytes`・`wasm_bytes` は全件 **1.000x（増減 0 B）**、`regex` 142,344 → 142,344 B（9 ページ）、`deflate` 124,360 → 124,360 B（8 ページ）。16 KiB ページ境界の超過ゼロ。
+- **S4 実行速度 (`benchmarks/run-numeric.mjs` + `speed-bid64`/`fix`/`rat`)**: float/decimal 書式・解析の全種目で退行なし（`f32-parse-pi` 0.832x 改善、`f32-parse-tenth` 0.920x 改善、`numeric/runtime` object は native `-O3` 150,496 → 52,896 B、wasm32 `-O3` 191,273 → 64,922 B）。`bid64`/`fix`/`rat` ループもすべて「差なし」。
+

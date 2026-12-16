@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { artifactFingerprint } from '../../benchmarks/metrics.mjs';
 import { runtimeObjectCount } from './runtime.mjs';
 import { GA15_WRITE_PROBE_C, machoHeader, machoViolations } from '../../tests/macos_hardening.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -227,14 +228,34 @@ try {
     const corrupt = runtime.objects.find(item => item.file === 'numeric-native-O0.o');
     const corruptPath = path.join(tools, 'share/runtime', corrupt.file);
     const originalObject = await readFile(corruptPath);
-    await writeFile(corruptPath, 'corrupt');
+    const originalObjectRef = path.join(directory, 'prebuilt-numeric-ref.o');
+    await writeFile(originalObjectRef, originalObject);
     // Integer text is part of the module, so only a float's text needs the numeric object that was just corrupted.
     await writeFile(path.join(numeric, 'Main.tz'), 'export def answer :: i64 = (str 4.5).length\n43\n');
     const fallback = path.join(directory, `prebuilt-fallback${suffix}`);
+    run(compiler, ['build', numeric, '-O0', '-o', fallback], {
+      env: { ...bundled, TSUZURI_CACHE_DIR: path.join(directory, 'prebuilt-clean-ref-cache') },
+    });
+    const cleanFingerprint = artifactFingerprint(fallback);
+    await writeFile(corruptPath, 'corrupt');
     run(compiler, ['build', numeric, '-O0', '-o', fallback], { env: bundled });
     assert.equal(run(fallback, []).stdout, '43\n');
-    assert.ok((await readdir(runtimeCache)).some(name => /^[a-f0-9]{64}$/.test(name)),
+    const fallbackKeys = (await readdir(runtimeCache)).filter(name => /^[a-f0-9]{64}$/.test(name));
+    assert.equal(fallbackKeys.length, 1,
       'a corrupt object must trigger a source compile, not a link failure');
+    // PB48 S3/D6: bundled prebuilt configurations must still compile the full `numeric` unit on fallback,
+    // matching the bundled prebuilt object byte-for-byte (modulo COFF object timestamps).
+    assert.equal(
+      artifactFingerprint(path.join(runtimeCache, fallbackKeys[0], 'artifact')),
+      artifactFingerprint(originalObjectRef),
+      'PB48 D6: corrupt prebuilt fallback must rebuild the exact full numeric object',
+    );
+    // Also verify the linked executable on every host whose bundled linker emits deterministic non-debug
+    // executables (win32-x64 zig cc adds non-`-c` PE debug/checksum metadata when linking).
+    if (!(process.platform === 'win32' && process.arch === 'x64')) {
+      assert.equal(artifactFingerprint(fallback), cleanFingerprint,
+        'PB48 D6: corrupt prebuilt fallback must match prebuilt executable');
+    }
     await writeFile(corruptPath, originalObject);
     const disabledRoot = path.join(directory, 'prebuilt-no-cache');
     run(compiler, ['build', numeric, '-O0', '--no-cache', '-o', fallback],

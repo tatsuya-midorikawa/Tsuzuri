@@ -69,7 +69,7 @@ fn main() {
     const lines = calls().slice(start);
     return {
       version: lines.filter(line => line.startsWith('version ')).length,
-      numeric: lines.filter(line => line.includes('"numeric.ll"')).length,
+      numeric: lines.filter(line => /"numeric(?:-[a-z0-9-]+)?\.ll"/.test(line)).length,
       compiles: lines.filter(line => line.startsWith('compile ')).length,
     };
   };

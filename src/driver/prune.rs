@@ -56,7 +56,7 @@ fn skip_comment(bytes: &[u8], semi_idx: usize) -> usize {
 
 /// Parses `@name` or `@"name"` at `at_idx` (where `ir.as_bytes()[at_idx] == b'@'`), returning
 /// `(unquoted_name, next_byte_idx)`.
-fn parse_at_symbol(ir: &str, at_idx: usize) -> Option<(&str, usize)> {
+pub(crate) fn parse_at_symbol(ir: &str, at_idx: usize) -> Option<(&str, usize)> {
     let bytes = ir.as_bytes();
     if bytes.get(at_idx) != Some(&b'@') {
         return None;
@@ -77,7 +77,7 @@ fn parse_at_symbol(ir: &str, at_idx: usize) -> Option<(&str, usize)> {
 }
 
 /// Collects every `@symbol` referenced in `slice` outside `;` comments and `"..."` string literals.
-fn for_each_symbol_ref<'a>(slice: &'a str, mut visit: impl FnMut(&'a str)) {
+pub(crate) fn for_each_symbol_ref<'a>(slice: &'a str, mut visit: impl FnMut(&'a str)) {
     let bytes = slice.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -117,7 +117,11 @@ fn consume_line_end(bytes: &[u8], mut i: usize) -> usize {
 
 /// Scans a `define ... @name(...) ... { ... }` block starting at `start`, returning
 /// `(end_offset, symbol_name, is_prunable)`.
-fn scan_define(ir: &str, start: usize, prune_small_stats: bool) -> Option<(usize, String, bool)> {
+pub(crate) fn scan_define(
+    ir: &str,
+    start: usize,
+    prune_small_stats: bool,
+) -> Option<(usize, String, bool)> {
     let bytes = ir.as_bytes();
     let after_kw = start + "define ".len();
     let mut i = after_kw;
@@ -222,7 +226,7 @@ fn scan_define(ir: &str, start: usize, prune_small_stats: bool) -> Option<(usize
 
 /// Scans a single top-level item (outside `define`) to the end of its line (continuing if
 /// brackets `[` `{` `(` are still open outside strings/comments).
-fn scan_top_statement_end(ir: &str, start: usize) -> usize {
+pub(crate) fn scan_top_statement_end(ir: &str, start: usize) -> usize {
     let bytes = ir.as_bytes();
     let mut i = start;
     let mut depth = 0usize;
