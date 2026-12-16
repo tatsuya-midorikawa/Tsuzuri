@@ -5,9 +5,10 @@
 | ID | E30 |
 | 優先度 | P2（複数の `.tzlib` やパッケージが同一ライブラリの異なる非互換メジャーバージョン `1.x` と `2.x` を参照するダイヤモンド依存を、名前空間衝突・型クラス重複・シンボル衝突なしに透過的に共存させる） |
 | 規模 | L |
-| 依存 | [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [E29](E29-tzlib-distribution-registry-and-mvs.md) |
-| 後続 | – |
+| 依存 | [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [E29](E29-tzlib-distribution-registry-and-mvs.md) |
+| 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [A37](_completed/A37-index-base-place-borrow.md), [G19](_completed/G19-editions-compatibility.md), [G26](_completed/G26-facts-model.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
+| 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：「解決策 2：コンパイラによるパッケージ系列別アイソレーション（Rust / Cargo 方式）」を採用） |
@@ -16,6 +17,7 @@
 
 ## 実装者向け早見
 
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 3 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**: `libA.tzlib` が `common 1.2.0`（`namespace = "Acme::Common"`）を、`libB.tzlib` が `common 2.0.0`（同じく `namespace = "Acme::Common"`）を参照している場合でも、**同一互換系列内は MVS で単一化しつつ、異なる互換系列（`(name, Version::series())`）は別パッケージインスタンスとして同時ロード・型分離・シンボル分離して共存**できるようにする（Rust / Cargo と同等のパッケージ系列別アイソレーション）。
 - **単一系列プロジェクトの完全不変性**: グラフ内に同一パッケージ名または同一名前空間の複数インスタンスが存在しない通常のプロジェクトでは、内部モジュールキー・LLVM シンボル名・生成 IR・`Tsuzuri.lock`（`format: 1` / `format: 2`）を **1 byte も変えない**。
 - **4 つの柱を必ずセットで入れる**:

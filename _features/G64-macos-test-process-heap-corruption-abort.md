@@ -6,8 +6,9 @@
 | 優先度 | P2（2026-11-21〜12-05 に、`targets (darwin-arm64, tests-1)` の完了した 144 回のうち 3 回、別々の検査で起きた。2026-10-22 にも 1 回あった（「調査の記録（2026-12-06）」）。どれも解析の途中のプロセスの異常終了で、コンパイラの解析にメモリーの破損があるなら、言語サーバーと `tsuzuri check` も同じ経路を通る） |
 | 規模 | S（次の発生の crash report と標準エラーを読む調査。原因が分かった場合の修正は、その内容で見積もる） |
 | 依存 | [G57](_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（理由を CI に残す手順） |
-| 後続 | – |
+| 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [PB04](../_perfs/_completed/PB04-parallel-frontend.md)（`tsuzuri-frontend` のスレッド）, [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md)（2 回目と 3 回目の実行が含む、共通の解析の経路の計数の記録） |
+| 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)（条件付きの子チケット。Wave 5 の着手時と締めくくり時に、このチケットを閉じられるかを判定する） |
 | 状態 | blocked（手順 2 は 2026-12-06 に実施し、手元では再現しなかった。今回の条件の sanitizer も誤りを報告しなかった。手順 1 の次の発生の crash report か、手順 4 の 150 回の完了を待つ。「調査の記録（2026-12-06）」） |
 | 起票 | 2026-12-05（G57 の実装で、原因を確定できなかった部分を分けて起票。HEAD `5b98b898`） |
 | 承認 | 不要（調査。修正がコンパイラの振る舞いを変える場合は、その内容で判断する） |
@@ -98,6 +99,8 @@ nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --
 - 手元の調査のために CI の設定は変えない。`MallocScribble` などを `targets (darwin-arm64, tests-1)` に常設すると、macOS の 5 つの runner の時間を毎回増やす（手元で `MallocScribble=1` と `MallocGuardEdges=1` を設定すると、capabilities の検査が 6.5 秒から 7.6 秒に、約 16% 遅くなった。G65）。G57 の crash report は、異常終了したスレッドのバックトレースをすでに残す。
 - 次に発生したときに読む手順は、手順 1 と `.github/instructions/ci.instructions.md` の G57 の項のとおりである。
 - 2026-12-09 の再集計: run 47522490691 から 2026-12-09 12:21 UTC の run 48300689964 までの `targets.yml` の 72 個の run（再実行の回を含む）で、`targets (darwin-arm64, tests-1)` の完了は 47 回（成功 42、失敗 5）、signal による終了は 0 回である。失敗の 5 回は、どれも PR の branch（`train/batch-2-all` が 2 回、`train/batch-7-all`、`train/batch-8-all`、`perf/pb28-dependency-body-skipping-in-builds`）の検査の panic（nextest の終了コード 100）で、crash report は無い。150 回に達していないので、状態は blocked のままにする。
+- 2026-12-17 の再集計: run 47522490691 から、2026-12-16 22:32 UTC に完了した run 49908188273 までの `targets.yml` の run（再実行の回を含む）で、`targets (darwin-arm64, tests-1)` の完了は 98 回（成功 89、失敗 9）である。ほかにキャンセルが 2 回、実行中が 1 回ある。2026-12-09 より後に増えた失敗は 4 回で、どのログにも `SIGABRT`・`SIGSEGV`・`SIGBUS`・`signal:` の文字列はない。3 回は PR の branch の検査の失敗である（`train/batch-11-all` の run 48416282752 と `train/batch-16-all` の run 48859024873 は nextest の終了コード 100 で crash report が無く、`train23/all` の run 49160742040 は検査の panic）。残りの 1 回（`main` の run 48888790366、2026-12-11 の push）は「Rust tests」の手順が失敗したが、nextest の Summary は 4,475 件すべて通過で、失敗の理由は確かめていない。2026-12-09 の再集計と同じ範囲（run 48300689964 まで）を数え直すと 48 回（成功 43、失敗 5）で、当時の記録より成功が 1 回多い。差の理由は確かめていない。150 回に達していないので、状態は blocked のままにする。
+- 2026-12-17: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が、このチケットを条件付きの子チケットとして引き受けた。Wave 5 の着手時と締めくくり時に同じ数え方で数え直し、150 回を超えて signal による終了が無ければ手順 4 で閉じ、signal による終了があれば手順 1〜3 を進める。どちらでもなければ、blocked のまま Wave 5 から外す（PW05 の「`G64` の扱い」）。手順 1 は Wave 5 の着手を待たず、発生した時点で読む（crash report の artifact は、保存期間を過ぎると読めなくなる）。
 
 ## 受け入れ条件
 

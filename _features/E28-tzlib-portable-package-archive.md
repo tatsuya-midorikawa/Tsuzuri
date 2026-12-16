@@ -5,9 +5,10 @@
 | ID | E28 |
 | 優先度 | P2（ソースパッケージ方式の全機能を 100% 維持したまま、Git リポジトリなしでも単一ファイル `.tzlib` としてライブラリを検証・配布・ベンダリング可能にする） |
 | 規模 | M |
-| 依存 | [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md) |
-| 後続 | [E29](E29-tzlib-distribution-registry-and-mvs.md), [E30](E30-package-series-isolation-and-scoped-deps.md) |
+| 依存 | [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md) |
+| 後続 | [E29](E29-tzlib-distribution-registry-and-mvs.md), [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E31](E31-manifest-target-sources-and-check-target.md), [G17](_completed/G17-incremental-compilation.md), [G19](_completed/G19-editions-compatibility.md) |
+| 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：案A「正規化ソースアーカイブ型 Thin `.tzlib`」を採用） |
@@ -16,6 +17,7 @@
 
 ## 実装者向け早見
 
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 1 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**: パッケージを検証済みの単一ファイル `.tzlib`（Thin 正規化ソースアーカイブ）として出力（`tsuzuri build <input> --emit tzlib -o <name>.tzlib`）でき、`Tsuzuri.toml` の `[dependencies]` でローカル `.tzlib` ファイル（`foo = { path = "vendor/foo-1.0.0.tzlib" }`）を参照できるほか、`tsuzuri check`・`api-diff`・`doc`・`audit` が単体 `.tzlib` ファイルを直接入力に取れるようにする。
 - **最重要の不変条件（Thin パッケージ原則）**: `.tzlib` には**ルートパッケージ自身の `Tsuzuri.toml` と正規化済み `.tz` / `.tt` / `.tc` ソースのみ**を格納し、依存パッケージの実体は一切同梱しない（依存関係は `Tsuzuri.toml` の `[dependencies]` メタデータとしてのみ保持する）。これにより後続の [E29](E29-tzlib-distribution-registry-and-mvs.md)（MVS 統合）と [E30](E30-package-series-isolation-and-scoped-deps.md)（系列別アイソレーション）で重複定義なしに解決できる。
 - **外部クレート追加ゼロ**: `std` と既存の `crate::cache::Sha256` のみで実装する（圧縮クレート・`tar`・`zip` 等は追加しない）。
