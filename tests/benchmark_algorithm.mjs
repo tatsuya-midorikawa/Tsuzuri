@@ -24,8 +24,9 @@ assert.deepEqual(
   { physical: 5, blank: 1, comment: 3, sloc: 1 },
 );
 
-// 2. All 9 language implementations exist across every registered suite (`deflate`, `regex`, `dijkstra`) with positive core and harness SLOC.
+// 2. All language implementations (9 languages + functional Tsuzuri variant) exist across every registered suite (`deflate`, `regex`, `dijkstra`) with positive core and harness SLOC.
 assert.deepEqual(ALL_SUITES, ["deflate", "regex", "dijkstra"]);
+assert.ok(ALL_LANGUAGES.includes("tsuzuri") && ALL_LANGUAGES.includes("tsuzuri_fp"));
 for (const suite of ALL_SUITES) {
   const sloc = collectSloc(ALL_LANGUAGES, suite);
   assert.deepEqual(Object.keys(sloc), [...ALL_LANGUAGES]);
@@ -57,16 +58,16 @@ assert.equal(dijkstraBoundaryCases().length, 28);
 const dkExpected = computeExpectedDijkstraMetrics(d1);
 assert.ok(dkExpected.num_nodes > 0 && dkExpected.num_edges > 0 && dkExpected.sssp_visited > 0 && dkExpected.bidir_reachable > 0);
 
-// 4. Quick smoke run across Tsuzuri + C + JavaScript + Python for all suites (`deflate`, `regex`, `dijkstra`) with schema-1 metrics validation.
+// 4. Quick smoke run across Tsuzuri + Tsuzuri (FP) + C + JavaScript + Python for all suites (`deflate`, `regex`, `dijkstra`) with schema-1 metrics validation.
 const tmp = mkdtempSync(join(tmpdir(), "tsuzuri-test-algo-"));
 try {
   const metricsDir = join(tmp, "smoke-run");
-  const args = [...(compiler ? [compiler] : []), "--quick", "--languages", "tsuzuri,c,javascript,python", "--metrics", metricsDir];
+  const args = [...(compiler ? [compiler] : []), "--quick", "--languages", "tsuzuri,tsuzuri_fp,c,javascript,python", "--metrics", metricsDir];
   const opts = parseArguments(args);
   const report = runAlgorithmBenchmark(opts);
   const md = renderMarkdownReport(report);
-  assert.ok(md.includes("DEFLATE") && md.includes("Regex") && md.includes("Dijkstra") && md.includes("Tsuzuri") && md.includes("Python"));
-  for (const lang of ["tsuzuri", "c", "javascript", "python"]) {
+  assert.ok(md.includes("DEFLATE") && md.includes("Regex") && md.includes("Dijkstra") && md.includes("Tsuzuri") && md.includes("Tsuzuri (FP)") && md.includes("Python"));
+  for (const lang of ["tsuzuri", "tsuzuri_fp", "c", "javascript", "python"]) {
     assert.equal(report.suites.deflate.results[lang].speed.fast_compressed_bytes, report.suites.deflate.results.c.speed.fast_compressed_bytes);
     assert.equal(report.suites.deflate.results[lang].speed.default_compressed_bytes, report.suites.deflate.results.c.speed.default_compressed_bytes);
     assert.equal(report.suites.regex.results[lang].speed.prefilter_matches, report.suites.regex.results.c.speed.prefilter_matches);
@@ -78,14 +79,16 @@ try {
     assert.equal(report.suites.dijkstra.results[lang].speed.bidir_reachable, report.suites.dijkstra.results.c.speed.bidir_reachable);
   }
   const records = readRecords(metricsDir);
-  assert.ok(records.some((r) => r.workload === "deflate-compress-fast"));
-  assert.ok(records.some((r) => r.workload === "regex-prefilter" && r.language === "tsuzuri"));
-  assert.ok(records.some((r) => r.workload === "regex-dfa" && r.language === "tsuzuri"));
-  assert.ok(records.some((r) => r.workload === "regex-captures" && r.language === "tsuzuri"));
-  assert.ok(records.some((r) => r.workload === "dijkstra-graph-build" && r.language === "tsuzuri"));
-  assert.ok(records.some((r) => r.workload === "dijkstra-sssp" && r.language === "tsuzuri"));
-  assert.ok(records.some((r) => r.workload === "dijkstra-bidir" && r.language === "tsuzuri"));
-  assert.ok(records.length >= 36, `expected metrics records across all 3 suites, got ${records.length}`);
+  assert.ok(records.some((r) => r.workload === "deflate-compress-fast" && r.language === "tsuzuri" && r.variant === "default"));
+  assert.ok(records.some((r) => r.workload === "deflate-compress-fast" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "regex-prefilter" && r.language === "tsuzuri" && r.variant === "default"));
+  assert.ok(records.some((r) => r.workload === "regex-prefilter" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "regex-dfa" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "regex-captures" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "dijkstra-graph-build" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "dijkstra-sssp" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "dijkstra-bidir" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.length >= 60, `expected metrics records across all 3 suites and variants, got ${records.length}`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

@@ -1,0 +1,1730 @@
+// Idiomatic functional Tsuzuri linear-time regular expression engine:
+// - Zero `let mut`, zero `ref mut`, zero `while` / `for` loops
+// - Recursive algebraic AST (`RegexAst`), typed `NfaOp`, `Prefilter`, `StartRanges`, `OnePassTrans`, `DfaTarget`
+// - Pure state-threading recursive-descent parser & AST->NFA compiler
+// - Tail-recursive (`def rec` / `let rec`) SIMD Teddy prefilter, Lazy DFA, OnePass DFA, and Thompson PikeVM
+
+const MAX_GROUPS: i64 = 16
+const MAX_LITS: i64 = 16
+const MAX_LIT_LEN: i64 = 32
+const DFA_CAP: i64 = 256
+const DFA_TABLE_SIZE: i64 = 65536
+const DFA_MASK: i64 = 65535
+
+private const def make_word_table :: unit -> [bool] = \() ->
+    new [bool](256, \c ->
+        (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95)
+
+const WORD_TABLE: [bool] = make_word_table ()
+
+private pure def is_word :: own ubyte -> bool = \b -> WORD_TABLE[b as i64]
+
+// ---- Immutable 256-bit Character Set ----
+
+record CharSet {
+    w0: i64u,
+    w1: i64u,
+    w2: i64u,
+    w3: i64u
+}
+
+const CS_EMPTY: CharSet = CharSet { w0: 0, w1: 0, w2: 0, w3: 0 }
+
+const CS_DOT: CharSet =
+    CharSet {
+        w0: 0xffffffffffffffff & (~~~ (1 <<< 10)),
+        w1: 0xffffffffffffffff,
+        w2: 0xffffffffffffffff,
+        w3: 0xffffffffffffffff
+    }
+
+private pure def cs_eq :: ref CharSet -> ref CharSet -> bool = \a b ->
+    a.w0 == b.w0 && a.w1 == b.w1 && a.w2 == b.w2 && a.w3 == b.w3
+
+private pure def cs_with :: own ubyte -> own CharSet -> CharSet = \c cs ->
+    let ci = c as i64
+    let bit = 1ul <<< (ci & 63)
+    match ci >>> 6 with
+    | 0 -> { cs with w0 = cs.w0 | bit }
+    | 1 -> { cs with w1 = cs.w1 | bit }
+    | 2 -> { cs with w2 = cs.w2 | bit }
+    | _ -> { cs with w3 = cs.w3 | bit }
+
+private pure def cs_test :: ref CharSet -> own ubyte -> bool = \cs c ->
+    let ci = c as i64
+    let bit = ci & 63
+    let word = match ci >>> 6 with
+        | 0 -> cs.w0
+        | 1 -> cs.w1
+        | 2 -> cs.w2
+        | _ -> cs.w3
+    ((word >>> bit) & 1) != 0
+
+private pure def cs_invert :: own CharSet -> CharSet = \cs ->
+    CharSet { w0: ~~~cs.w0, w1: ~~~cs.w1, w2: ~~~cs.w2, w3: ~~~cs.w3 }
+
+private pure def cs_union :: own CharSet -> own CharSet -> CharSet = \a b ->
+    CharSet { w0: a.w0 | b.w0, w1: a.w1 | b.w1, w2: a.w2 | b.w2, w3: a.w3 | b.w3 }
+
+private pure def cs_with_ci :: own ubyte -> own bool -> own CharSet -> CharSet = \c ci cs ->
+    let cs1 = cs_with c cs
+    if !ci then cs1
+    elif c >= 97 && c <= 122 then cs_with (c - 32) cs1
+    elif c >= 65 && c <= 90 then cs_with (c + 32) cs1
+    else cs1
+
+private pure def rec cs_add_range :: own i64 -> own i64 -> own bool -> own CharSet -> CharSet = \b hi ci cs ->
+    | b > hi -> cs
+    | otherwise -> cs_add_range (b + 1) hi ci (cs_with_ci (b as ubyte) ci cs)
+
+private pure def cs_shorthand :: own ubyte -> CharSet = \esc ->
+    let lo = esc | 32
+    let base =
+        if lo == 100 then cs_add_range 48 57 false CS_EMPTY
+        elif lo == 119 then
+            CS_EMPTY
+            |> cs_add_range 97 122 false
+            |> cs_add_range 65 90 false
+            |> cs_add_range 48 57 false
+            |> cs_with 95
+        elif lo == 115 then
+            CS_EMPTY |> cs_with 32 |> cs_with 9 |> cs_with 10 |> cs_with 13 |> cs_with 12 |> cs_with 11
+        else CS_EMPTY
+    if esc >= 65 && esc <= 90 then cs_invert base else base
+
+// ---- Algebraic Data Types for AST, NFA, Prefilter, OnePass, and Lazy DFA ----
+
+union AssertKind =
+    | Bol
+    | Eol
+    | Word
+    | NotWord
+    | Bos
+    | Eos
+
+union RegexAst =
+    | Empty
+    | Byte of ubyte
+    | Class of CharSet
+    | Assert of AssertKind
+    | Group of i64 * RegexAst
+    | Concat of [RegexAst]
+    | Alt of [RegexAst]
+    | Repeat of RegexAst * i64 * Maybe<i64> * bool
+
+private union EscapeToken =
+    | EscByte of ubyte
+    | EscShorthand of ubyte
+
+union NfaOp =
+    | NfaMatch
+    | NfaByte of ubyte * i64
+    | NfaClass of i64 * i64
+    | NfaSplit of i64 * i64
+    | NfaJmp of i64
+    | NfaSave of i64 * i64
+    | NfaAssert of AssertKind * i64
+
+record TeddyTable {
+    lo0: [ubyte],
+    hi0: [ubyte],
+    lo1: [ubyte],
+    hi1: [ubyte],
+    two_byte: bool
+}
+
+union Prefilter =
+    | NoPrefilter
+    | ExactLit of [ubyte] * bool * bool
+    | MultiLit of [[ubyte]] * bool * bool * TeddyTable
+    | FixedInner of [ubyte] * i64
+
+union StartRanges =
+    | NoRange
+    | OneRange of ubyte * ubyte
+    | TwoRanges of ubyte * ubyte * ubyte * ubyte
+
+union OnePassTrans =
+    | OpDead
+    | OpStep of i64 * i32u
+
+record OnePass {
+    ok: bool,
+    table: [OnePassTrans],
+    has_match: [bool],
+    match_wins: [bool],
+    match_saves: [i32u]
+}
+
+union DfaTarget =
+    | Uncompiled
+    | Dead
+    | StopMatch
+    | Overflow
+    | Next of i32
+    | MatchNext of i32
+
+record ParseState {
+    pos: i64,
+    ci: bool,
+    groups: i64
+}
+
+private record NfaBuilder {
+    insts: Vec<NfaOp>,
+    classes: Vec<CharSet>
+}
+
+record CompiledRegex {
+    num_groups: i64,
+    has_assertions: bool,
+    start_bol: bool,
+    vm_insts: [NfaOp],
+    vm_start: i64,
+    fwd_insts: [NfaOp],
+    fwd_start: i64,
+    rev_insts: [NfaOp],
+    rev_start: i64,
+    classes: [CharSet],
+    byte_cls: [ubyte],
+    cls_rep: [ubyte],
+    prefilter: Prefilter,
+    start_ranges: StartRanges,
+    onepass: OnePass
+}
+
+record LazyDfa {
+    nfa_off: Vec<i32>,
+    nfa_len: Vec<i32>,
+    nfa_pool: Vec<i32>,
+    is_match: Vec<bool>,
+    spawn_mode: Vec<bool>,
+    first_match: Vec<bool>,
+    state_count: i64,
+    trans: Vec<DfaTarget>
+}
+
+union LazyDfaSlot =
+    | Unseeded
+    | Seeded of LazyDfa
+
+record DfaCache {
+    fwd: LazyDfaSlot,
+    rev: LazyDfaSlot,
+    visited: Vec<i32u>,
+    visit_gen: i32u
+}
+
+// ---- Pure Functional Recursive-Descent Parser ----
+
+private pure def hex_val :: own ubyte -> Maybe<i64> = \c ->
+    | c >= 48 && c <= 57 -> Maybe.Some ((c - 48) as i64)
+    | c >= 97 && c <= 102 -> Maybe.Some (((c - 97) as i64) + 10)
+    | c >= 65 && c <= 70 -> Maybe.Some (((c - 65) as i64) + 10)
+    | otherwise -> Maybe.None
+
+private pure def parse_escape :: ref [ubyte] -> own ParseState -> (EscapeToken * ParseState) = \pat st ->
+    if st.pos >= pat.length then (EscByte 92uy, st)
+    else
+        let c = pat[st.pos]
+        let st1 = { st with pos = st.pos + 1 }
+        match c with
+        | 110uy -> (EscByte 10uy, st1)
+        | 114uy -> (EscByte 13uy, st1)
+        | 116uy -> (EscByte 9uy, st1)
+        | 102uy -> (EscByte 12uy, st1)
+        | 118uy -> (EscByte 11uy, st1)
+        | 100uy | 68uy | 119uy | 87uy | 115uy | 83uy -> (EscShorthand c, st1)
+        | 120uy ->
+            if st1.pos + 2 <= pat.length then
+                match (hex_val pat[st1.pos], hex_val pat[st1.pos + 1]) with
+                | (Maybe.Some hi, Maybe.Some lo) ->
+                    (EscByte (((hi <<< 4) | lo) as ubyte), { st1 with pos = st1.pos + 2 })
+                | _ -> (EscByte 120uy, st1)
+            else (EscByte 120uy, st1)
+        | other -> (EscByte other, st1)
+
+private pure def rec parse_char_class_loop :: ref [ubyte] -> own ParseState -> own CharSet -> own bool -> own Maybe<ubyte> -> (CharSet * ParseState) = \pat st cs first prev_opt ->
+    if st.pos >= pat.length then (cs, st)
+    else
+        let c = pat[st.pos]
+        if c == 93uy && !first then (cs, { st with pos = st.pos + 1 })
+        elif c == 45uy && st.pos + 1 < pat.length && pat[st.pos + 1] != 93uy then
+            match prev_opt with
+            | Maybe.Some prev_b ->
+                let st1 = { st with pos = st.pos + 1 }
+                let (tok, st2) =
+                    if pat[st1.pos] == 92uy then parse_escape pat ({ st1 with pos = st1.pos + 1 })
+                    else (EscByte pat[st1.pos], { st1 with pos = st1.pos + 1 })
+                let cs1 = match tok with
+                    | EscShorthand sh -> cs_union (cs_shorthand sh) (cs_with_ci 45uy st.ci cs)
+                    | EscByte end_b ->
+                        if prev_b <= end_b then cs_add_range (prev_b as i64) (end_b as i64) st.ci cs
+                        else cs
+                parse_char_class_loop pat st2 cs1 false Maybe.None
+            | Maybe.None ->
+                parse_char_class_loop pat ({ st with pos = st.pos + 1 }) (cs_with_ci 45uy st.ci cs) false (Maybe.Some 45uy)
+        else
+            let st1 = { st with pos = st.pos + 1 }
+            if c == 92uy then
+                let (tok, st2) = parse_escape pat st1
+                match tok with
+                | EscShorthand sh -> parse_char_class_loop pat st2 (cs_union (cs_shorthand sh) cs) false Maybe.None
+                | EscByte eb -> parse_char_class_loop pat st2 (cs_with_ci eb st.ci cs) false (Maybe.Some eb)
+            else
+                parse_char_class_loop pat st1 (cs_with_ci c st.ci cs) false (Maybe.Some c)
+
+private pure def parse_char_class :: ref [ubyte] -> own ParseState -> (RegexAst * ParseState) = \pat st ->
+    let (neg, st0) =
+        if st.pos < pat.length && pat[st.pos] == 94uy then (true, { st with pos = st.pos + 1 })
+        else (false, st)
+    let (cs, st1) = parse_char_class_loop pat st0 CS_EMPTY true Maybe.None
+    (Class (if neg then cs_invert cs else cs), st1)
+
+private pure def make_byte_ast :: own ubyte -> own bool -> RegexAst = \b ci ->
+    if ci && ((b >= 97 && b <= 122) || (b >= 65 && b <= 90)) then
+        Class (cs_with_ci b true CS_EMPTY)
+    else Byte b
+
+private pure def rec read_digits :: ref [ubyte] -> own i64 -> own i64 -> own bool -> (i64 * i64 * bool) = \pat p acc any ->
+    if p < pat.length && pat[p] >= 48 && pat[p] <= 57 then
+        read_digits pat (p + 1) (acc * 10 + ((pat[p] - 48) as i64)) true
+    else (acc, p, any)
+
+private pure def rec scan_group_flags :: ref [ubyte] -> own ParseState -> ParseState = \pat st ->
+    if st.pos < pat.length && pat[st.pos] != 58uy && pat[st.pos] != 41uy then
+        let next_ci = if pat[st.pos] == 105uy then true else st.ci
+        scan_group_flags pat ({ st with pos = st.pos + 1; ci = next_ci })
+    else st
+
+private def rec parse_alt_loop :: ref [ubyte] -> own ParseState -> own Vec<RegexAst> -> (RegexAst * ParseState) = \pat st branches ->
+    let (br, st1) = parse_concat pat st
+    let branches1 = Vec.push_owned br branches
+    if st1.pos < pat.length && pat[st1.pos] == 124uy then
+        parse_alt_loop pat ({ st1 with pos = st1.pos + 1 }) branches1
+    elif Vec.len (ref branches1) == 1 then
+        match Vec.pop branches1 with
+        | (_, Maybe.Some single) -> (single, st1)
+        | _ -> (Empty, st1)
+    else (Alt (Vec.to_array branches1), st1)
+
+and parse_alt :: ref [ubyte] -> own ParseState -> (RegexAst * ParseState) = \pat st ->
+    parse_alt_loop pat st (Vec.empty())
+
+and parse_concat_loop :: ref [ubyte] -> own ParseState -> own Vec<RegexAst> -> (RegexAst * ParseState) = \pat st items ->
+    if st.pos < pat.length && pat[st.pos] != 124uy && pat[st.pos] != 41uy then
+        let (sub, st1) = parse_quantified pat st
+        let items1 = match sub with
+            | Empty -> items
+            | node -> Vec.push_owned node items
+        parse_concat_loop pat st1 items1
+    else
+        let cnt = Vec.len (ref items)
+        if cnt == 0 then (Empty, st)
+        elif cnt == 1 then
+            match Vec.pop items with
+            | (_, Maybe.Some single) -> (single, st)
+            | _ -> (Empty, st)
+        else (Concat (Vec.to_array items), st)
+
+and parse_concat :: ref [ubyte] -> own ParseState -> (RegexAst * ParseState) = \pat st ->
+    parse_concat_loop pat st (Vec.empty())
+
+and parse_quantified :: ref [ubyte] -> own ParseState -> (RegexAst * ParseState) = \pat st ->
+    let (atom, st1) = parse_atom pat st
+    if st1.pos >= pat.length then (atom, st1)
+    else
+        let bounds =
+            match pat[st1.pos] with
+            | 42uy -> Maybe.Some (0, Maybe.None, { st1 with pos = st1.pos + 1 })
+            | 43uy -> Maybe.Some (1, Maybe.None, { st1 with pos = st1.pos + 1 })
+            | 63uy -> Maybe.Some (0, Maybe.Some 1, { st1 with pos = st1.pos + 1 })
+            | 123uy ->
+                let (m, cur, has_m) = read_digits pat (st1.pos + 1) 0 false
+                if !has_m || cur >= pat.length then Maybe.None
+                elif pat[cur] == 125uy then Maybe.Some (m, Maybe.Some m, { st1 with pos = cur + 1 })
+                elif pat[cur] == 44uy then
+                    let (n, cur2, has_n) = read_digits pat (cur + 1) 0 false
+                    if cur2 < pat.length && pat[cur2] == 125uy then
+                        Maybe.Some (m, (if has_n then Maybe.Some n else Maybe.None), { st1 with pos = cur2 + 1 })
+                    else Maybe.None
+                else Maybe.None
+            | _ -> Maybe.None
+        match bounds with
+        | Maybe.None -> (atom, st1)
+        | Maybe.Some (rmin, rmax, st2) ->
+            if st2.pos < pat.length && pat[st2.pos] == 63uy then
+                (Repeat (atom, rmin, rmax, false), { st2 with pos = st2.pos + 1 })
+            else
+                (Repeat (atom, rmin, rmax, true), st2)
+
+and parse_atom :: ref [ubyte] -> own ParseState -> (RegexAst * ParseState) = \pat st ->
+    if st.pos >= pat.length then (Empty, st)
+    else
+        let c = pat[st.pos]
+        let st1 = { st with pos = st.pos + 1 }
+        match c with
+        | 46uy -> (Class CS_DOT, st1)
+        | 94uy -> (Assert Bol, st1)
+        | 36uy -> (Assert Eol, st1)
+        | 91uy -> parse_char_class pat st1
+        | 40uy ->
+            let saved_ci = st1.ci
+            if st1.pos < pat.length && pat[st1.pos] == 63uy then
+                let st2 = scan_group_flags pat ({ st1 with pos = st1.pos + 1 })
+                if st2.pos < pat.length && pat[st2.pos] == 41uy then
+                    (Empty, { st2 with pos = st2.pos + 1; ci = saved_ci })
+                else
+                    let st3 = if st2.pos < pat.length && pat[st2.pos] == 58uy then { st2 with pos = st2.pos + 1 } else st2
+                    let (inner, st4) = parse_alt pat st3
+                    let st5 = if st4.pos < pat.length && pat[st4.pos] == 41uy then { st4 with pos = st4.pos + 1 } else st4
+                    (inner, { st5 with ci = saved_ci })
+            else
+                let gid = st1.groups + 1
+                let (inner, st2) = parse_alt pat ({ st1 with groups = gid })
+                let st3 = if st2.pos < pat.length && pat[st2.pos] == 41uy then { st2 with pos = st2.pos + 1 } else st2
+                (Group (gid, inner), { st3 with ci = saved_ci })
+        | 92uy ->
+            if st1.pos < pat.length then
+                match pat[st1.pos] with
+                | 98uy -> (Assert Word, { st1 with pos = st1.pos + 1 })
+                | 66uy -> (Assert NotWord, { st1 with pos = st1.pos + 1 })
+                | 65uy -> (Assert Bos, { st1 with pos = st1.pos + 1 })
+                | 122uy -> (Assert Eos, { st1 with pos = st1.pos + 1 })
+                | _ ->
+                    let (tok, st2) = parse_escape pat st1
+                    match tok with
+                    | EscShorthand sh -> (Class (cs_shorthand sh), st2)
+                    | EscByte eb -> (make_byte_ast eb st2.ci, st2)
+            else (make_byte_ast 92uy st1.ci, st1)
+        | other -> (make_byte_ast other st1.ci, st1)
+
+// ---- Pure AST Analysis & Prefilter Extraction ----
+
+private pure def rec ast_has_assertions :: ref RegexAst -> bool = \ast ->
+    match ast with
+    | Assert _ -> true
+    | Group (_, inner) -> ast_has_assertions (ref inner)
+    | Repeat (inner, _, _, _) -> ast_has_assertions (ref inner)
+    | Concat xs -> Array.foldr (\acc x -> acc || ast_has_assertions x) false (ref xs)
+    | Alt xs -> Array.foldr (\acc x -> acc || ast_has_assertions x) false (ref xs)
+    | _ -> false
+
+private pure def add_opt_len :: own Maybe<i64> -> own Maybe<i64> -> Maybe<i64> = \a b ->
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (x + y)
+    | _ -> Maybe.None
+
+private pure def max_opt_len :: own Maybe<i64> -> own Maybe<i64> -> Maybe<i64> = \a b ->
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (Int.max x y)
+    | _ -> Maybe.None
+
+private pure def rec ast_len_bounds :: ref RegexAst -> (i64 * Maybe<i64>) = \ast ->
+    match ast with
+    | Empty | Assert _ -> (0, Maybe.Some 0)
+    | Byte _ | Class _ -> (1, Maybe.Some 1)
+    | Group (_, inner) -> ast_len_bounds (ref inner)
+    | Repeat (inner, rmin, rmax_opt, _) ->
+        let (cmin, cmax_opt) = ast_len_bounds (ref inner)
+        let omax = match (rmax_opt, cmax_opt) with
+            | (Maybe.Some rm, Maybe.Some cm) -> Maybe.Some (rm * cm)
+            | _ -> Maybe.None
+        (cmin * rmin, omax)
+    | Concat xs ->
+        Array.foldr (\acc x ->
+            let (smin, smax) = acc
+            let (cmin, cmax) = ast_len_bounds x
+            (smin + cmin, add_opt_len smax cmax)) (0, Maybe.Some 0) (ref xs)
+    | Alt xs ->
+        Array.foldr (\acc x ->
+            let (bmin, bmax) = acc
+            let (cmin, cmax) = ast_len_bounds x
+            (Int.min bmin cmin, max_opt_len bmax cmax)) (2147483647, Maybe.Some 0) (ref xs)
+
+private def rec extract_word_inner :: ref RegexAst -> own bool -> own bool -> Maybe<Prefilter> = \ast wl wr ->
+    match ast with
+    | Group (_, inner) -> extract_word_inner (ref inner) wl wr
+    | Alt branches ->
+        match extract_alt_lits (ref branches) with
+        | Maybe.Some lits ->
+            let teddy = make_teddy (ref lits)
+            Maybe.Some (MultiLit (lits, wl, wr, teddy))
+        | Maybe.None -> Maybe.None
+    | _ ->
+        match extract_exact ast with
+        | Maybe.Some lit -> Maybe.Some (ExactLit (lit, wl, wr))
+        | Maybe.None -> Maybe.None
+
+private def rec extract_exact_into :: ref RegexAst -> own Vec<ubyte> -> Maybe<Vec<ubyte>> = \ast buf ->
+    match ast with
+    | Group (_, inner) -> extract_exact_into (ref inner) buf
+    | Byte b ->
+        if Vec.len (ref buf) >= MAX_LIT_LEN then Maybe.None
+        else Maybe.Some (Vec.push_owned b buf)
+    | Concat xs ->
+        let rec go = \i acc ->
+            if i >= xs.length then Maybe.Some acc
+            else
+                match extract_exact_into (ref xs[i]) acc with
+                | Maybe.Some next -> go (i + 1) next
+                | Maybe.None -> Maybe.None
+        go 0 buf
+    | _ -> Maybe.None
+
+private def extract_exact :: ref RegexAst -> Maybe<[ubyte]> = \ast ->
+    match extract_exact_into ast (Vec.empty()) with
+    | Maybe.Some v when Vec.len (ref v) >= 1 -> Maybe.Some (Vec.to_array v)
+    | _ -> Maybe.None
+
+private def extract_alt_lits :: ref [RegexAst] -> Maybe<[[ubyte]]> = \branches ->
+    if branches.length == 0 || branches.length > MAX_LITS then Maybe.None
+    else
+        let rec go = \i out ->
+            if i >= branches.length then Maybe.Some (Vec.to_array out)
+            else
+                match extract_exact (ref branches[i]) with
+                | Maybe.Some lit -> go (i + 1) (Vec.push_owned lit out)
+                | Maybe.None -> Maybe.None
+        go 0 (Vec.with_cap branches.length)
+
+private def make_teddy :: ref [[ubyte]] -> TeddyTable = \lits ->
+    let min_len = Array.foldr (\m lit -> Int.min m lit.length) 255 lits
+    let two = min_len >= 2
+    let init_t = (
+        Vec.of_array (Array.zero_create 16),
+        Vec.of_array (Array.zero_create 16),
+        Vec.of_array (Array.zero_create 16),
+        Vec.of_array (Array.zero_create 16)
+    )
+    let (lo0, hi0, lo1, hi1) =
+        Iter.range 0 lits.length
+        |> Iter.fold (\st i ->
+            let (l0, h0, l1, h1) = st
+            let bit = (1 <<< (i & 7)) as ubyte
+            let b0 = lits[i][0]
+            let n0 = (b0 & 15) as i64
+            let m0 = (b0 >>> 4) as i64
+            let l0_1 = Vec.set n0 (l0[n0] | bit) l0
+            let h0_1 = Vec.set m0 (h0[m0] | bit) h0
+            if two then
+                let b1 = lits[i][1]
+                let n1 = (b1 & 15) as i64
+                let m1 = (b1 >>> 4) as i64
+                (l0_1, h0_1, Vec.set n1 (l1[n1] | bit) l1, Vec.set m1 (h1[m1] | bit) h1)
+            else (l0_1, h0_1, l1, h1)) init_t
+    TeddyTable {
+        lo0: Vec.to_array lo0,
+        hi0: Vec.to_array hi0,
+        lo1: Vec.to_array lo1,
+        hi1: Vec.to_array hi1,
+        two_byte: two
+    }
+
+private pure def is_word_assert :: ref RegexAst -> bool = \match
+    | Assert Word -> true
+    | _ -> false
+
+private pure def is_bol_assert :: ref RegexAst -> bool = \match
+    | Assert Bol -> true
+    | _ -> false
+
+private def rec find_fixed_inner_loop :: ref [RegexAst] -> own i64 -> own i64 -> own [ubyte] -> own i64 -> own Vec<ubyte> -> own i64 -> Maybe<([ubyte] * i64)> = \xs i pfx best_lit best_off cur_buf cur_off ->
+    if i >= xs.length then
+        if best_lit.length >= 2 || (best_lit.length == 1 && best_off == 0) then
+            Maybe.Some (best_lit, best_off)
+        else Maybe.None
+    else
+        match ref xs[i] with
+        | Byte b when pfx >= 0 && Vec.len (ref cur_buf) < MAX_LIT_LEN ->
+            let next_cur_off = if Vec.len (ref cur_buf) == 0 then pfx else cur_off
+            let next_buf = Vec.push_owned b cur_buf
+            if Vec.len (ref next_buf) > best_lit.length then
+                let snap = Array.copy (Vec.as_slice (ref next_buf))
+                find_fixed_inner_loop xs (i + 1) (pfx + 1) snap next_cur_off next_buf next_cur_off
+            else
+                find_fixed_inner_loop xs (i + 1) (pfx + 1) best_lit best_off next_buf next_cur_off
+        | _ ->
+            let (cmin, cmax_opt) = ast_len_bounds (ref xs[i])
+            let next_pfx = match cmax_opt with
+                | Maybe.Some cm when pfx >= 0 && cmin == cm && cm >= 0 && pfx + cm <= 256 -> pfx + cm
+                | _ -> -1
+            find_fixed_inner_loop xs (i + 1) next_pfx best_lit best_off (Vec.clear cur_buf) 0
+
+private def find_best_fixed_inner :: ref [RegexAst] -> Maybe<([ubyte] * i64)> = \xs ->
+    find_fixed_inner_loop xs 0 0 [] 0 (Vec.empty()) 0
+
+private def rec analyze_prefilter :: ref RegexAst -> own i64 -> own bool -> (Prefilter * bool) = \root num_groups has_assertions ->
+    match root with
+    | Group (_, inner) -> analyze_prefilter (ref inner) num_groups has_assertions
+    | Concat xs ->
+        let cnt = xs.length
+        let s_bol = cnt > 0 && is_bol_assert (ref xs[0])
+        let word_wrapped =
+            if cnt >= 2 && num_groups == 1 then
+                let wl = is_word_assert (ref xs[0])
+                let wr = is_word_assert (ref xs[cnt - 1])
+                if wl || wr then
+                    let s_idx = if wl then 1 else 0
+                    let e_idx = if wr then cnt - 1 else cnt
+                    if e_idx - s_idx == 1 then extract_word_inner (ref xs[s_idx]) wl wr
+                    else Maybe.None
+                else Maybe.None
+            else Maybe.None
+        match word_wrapped with
+        | Maybe.Some pf -> (pf, false)
+        | Maybe.None ->
+            match find_best_fixed_inner (ref xs) with
+            | Maybe.Some (lit, off) -> (FixedInner (lit, off), s_bol)
+            | Maybe.None -> (NoPrefilter, s_bol)
+    | Alt branches when num_groups == 1 && !has_assertions ->
+        match extract_alt_lits (ref branches) with
+        | Maybe.Some lits ->
+            let teddy = make_teddy (ref lits)
+            (MultiLit (lits, false, false, teddy), false)
+        | Maybe.None -> (NoPrefilter, false)
+    | _ ->
+        if num_groups == 1 && !has_assertions then
+            match extract_exact root with
+            | Maybe.Some lit -> (ExactLit (lit, false, false), false)
+            | Maybe.None -> (NoPrefilter, false)
+        else (NoPrefilter, false)
+
+// ---- Pure Functional AST -> Thompson NFA Compiler ----
+
+private def nfa_emit :: own NfaOp -> own NfaBuilder -> (i64 * NfaBuilder) = \op b ->
+    let id = Vec.len (ref b.insts)
+    (id, { b with insts = Vec.push_owned op b.insts })
+
+private def nfa_patch :: own i64 -> own i64 -> own NfaBuilder -> NfaBuilder = \id target b ->
+    let updated = match b.insts[id] with
+        | NfaJmp _ -> NfaJmp target
+        | NfaByte (v, _) -> NfaByte (v, target)
+        | NfaClass (cid, _) -> NfaClass (cid, target)
+        | NfaSave (slot, _) -> NfaSave (slot, target)
+        | NfaAssert (ak, _) -> NfaAssert (ak, target)
+        | other -> other
+    { b with insts = Vec.set id updated b.insts }
+
+private def nfa_add_class :: own CharSet -> own NfaBuilder -> (i64 * NfaBuilder) = \cs b ->
+    let n = Vec.len (ref b.classes)
+    let rec find_cls = \i ->
+        if i >= n then Maybe.None
+        elif cs_eq (ref b.classes[i]) (ref cs) then Maybe.Some i
+        else find_cls (i + 1)
+    match find_cls 0 with
+    | Maybe.Some idx -> (idx, b)
+    | Maybe.None -> (n, { b with classes = Vec.push_owned cs b.classes })
+
+private def rec compile_ast :: ref RegexAst -> own bool -> own bool -> own NfaBuilder -> (i64 * i64 * NfaBuilder) = \ast rev with_saves b ->
+    match ast with
+    | Empty ->
+        let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+        (s, s, b1)
+    | Byte bv ->
+        let (s, b1) = nfa_emit (NfaByte (bv, - 1)) b
+        (s, s, b1)
+    | Class cs ->
+        let (cid, b1) = nfa_add_class cs b
+        let (s, b2) = nfa_emit (NfaClass (cid, - 1)) b1
+        (s, s, b2)
+    | Assert ak ->
+        if rev then
+            let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+            (s, s, b1)
+        else
+            let (s, b1) = nfa_emit (NfaAssert (ak, - 1)) b
+            (s, s, b1)
+    | Group (gid, inner) ->
+        let (is, ie, b1) = compile_ast (ref inner) rev with_saves b
+        if !with_saves || rev || gid >= MAX_GROUPS then (is, ie, b1)
+        else
+            let (s_open, b2) = nfa_emit (NfaSave (gid * 2, is)) b1
+            let (s_close, b3) = nfa_emit (NfaSave (gid * 2 + 1, - 1)) b2
+            (s_open, s_close, nfa_patch ie s_close b3)
+    | Concat xs ->
+        let cnt = xs.length
+        let first_idx = if rev then cnt - 1 else 0
+        let (cs, ce0, b0) = compile_ast (ref xs[first_idx]) rev with_saves b
+        let rec chain = \k ce cur_b ->
+            if k >= cnt then (cs, ce, cur_b)
+            else
+                let idx = if rev then cnt - 1 - k else k
+                let (ns, ne, nb) = compile_ast (ref xs[idx]) rev with_saves cur_b
+                chain (k + 1) ne (nfa_patch ce ns nb)
+        chain 1 ce0 b0
+    | Alt xs ->
+        let cnt = xs.length
+        let (end_jmp, b0) = nfa_emit (NfaJmp (- 1)) b
+        let (ls, le, b1) = compile_ast (ref xs[cnt - 1]) rev with_saves b0
+        let b2 = nfa_patch le end_jmp b1
+        let rec join_alt = \k cur_start cur_b ->
+            if k < 0 then (cur_start, end_jmp, cur_b)
+            else
+                let (bs, be, nb) = compile_ast (ref xs[k]) rev with_saves cur_b
+                let nb1 = nfa_patch be end_jmp nb
+                let (sp, nb2) = nfa_emit (NfaSplit (bs, cur_start)) nb1
+                join_alt (k - 1) sp nb2
+        join_alt (cnt - 2) ls b2
+    | Repeat (inner, rmin, rmax_opt, greedy_in) ->
+        let greedy = if rev then true else greedy_in
+        match rmax_opt with
+        | Maybe.Some 0 ->
+            let (s, b1) = nfa_emit (NfaJmp (- 1)) b
+            (s, s, b1)
+        | _ ->
+            let rec build_req = \i acc_opt cur_b ->
+                if i >= rmin then (acc_opt, cur_b)
+                else
+                    let (fs, fe, nb) = compile_ast (ref inner) rev with_saves cur_b
+                    match acc_opt with
+                    | Maybe.None -> build_req (i + 1) (Maybe.Some (fs, fe)) nb
+                    | Maybe.Some (as_, ae) -> build_req (i + 1) (Maybe.Some (as_, fe)) (nfa_patch ae fs nb)
+            let (req_opt, b1) = build_req 0 Maybe.None b
+            match rmax_opt with
+            | Maybe.None ->
+                let (end_jmp, b2) = nfa_emit (NfaJmp (- 1)) b1
+                let (bs, be, b3) = compile_ast (ref inner) rev with_saves b2
+                let sp_op = if greedy then NfaSplit (bs, end_jmp) else NfaSplit (end_jmp, bs)
+                let (sp, b4) = nfa_emit sp_op b3
+                let b5 = nfa_patch be sp b4
+                match req_opt with
+                | Maybe.None -> (sp, end_jmp, b5)
+                | Maybe.Some (as_, ae) -> (as_, end_jmp, nfa_patch ae sp b5)
+            | Maybe.Some rmax ->
+                let rec build_opt = \i acc_opt cur_b ->
+                    if i >= rmax then
+                        match acc_opt with
+                        | Maybe.Some (as_, ae) -> (as_, ae, cur_b)
+                        | Maybe.None ->
+                            let (s, nb) = nfa_emit (NfaJmp (- 1)) cur_b
+                            (s, s, nb)
+                    else
+                        let (end_jmp, nb1) = nfa_emit (NfaJmp (- 1)) cur_b
+                        let (bs, be, nb2) = compile_ast (ref inner) rev with_saves nb1
+                        let sp_op = if greedy then NfaSplit (bs, end_jmp) else NfaSplit (end_jmp, bs)
+                        let (sp, nb3) = nfa_emit sp_op nb2
+                        let nb4 = nfa_patch be end_jmp nb3
+                        match acc_opt with
+                        | Maybe.None -> build_opt (i + 1) (Maybe.Some (sp, end_jmp)) nb4
+                        | Maybe.Some (as_, ae) -> build_opt (i + 1) (Maybe.Some (as_, end_jmp)) (nfa_patch ae sp nb4)
+                build_opt rmin req_opt b1
+
+// ---- One-Pass Unambiguous Capture Automaton Builder ----
+
+private record OpFrame {
+    pc: i64,
+    scnt: i64,
+    sbits: i32u
+}
+
+private def rec fill_op_class :: ref CharSet -> own i64 -> own i64 -> own OnePassTrans -> own Vec<OnePassTrans> -> Maybe<Vec<OnePassTrans>> = \cs base c entry cur_tab ->
+    if c >= 256 then Maybe.Some cur_tab
+    elif cs_test cs (c as ubyte) then
+        match cur_tab[base + c] with
+        | OpDead -> fill_op_class cs base (c + 1) entry (Vec.set (base + c) entry cur_tab)
+        | _ -> Maybe.None
+    else fill_op_class cs base (c + 1) entry cur_tab
+
+private def rec op_dfs :: ref [NfaOp] -> ref [CharSet] -> ref [i32] -> own i64 -> own Vec<OpFrame> -> own Vec<bool> -> own bool -> own bool -> own bool -> own i32u -> own Vec<OnePassTrans> -> Maybe<(bool * bool * i32u * Vec<OnePassTrans>)> = \insts classes pc_to_sid base stack visited saw_cons hm mw msv tab ->
+    match Vec.pop stack with
+    | (_, Maybe.None) -> Maybe.Some (hm, mw, msv, tab)
+    | (stk1, Maybe.Some fr) ->
+        if visited[fr.pc] then Maybe.None
+        else
+            let vis1 = Vec.set fr.pc true visited
+            match insts[fr.pc] with
+            | NfaJmp o1 ->
+                op_dfs insts classes pc_to_sid base (Vec.push_owned (OpFrame { pc: o1, scnt: fr.scnt, sbits: fr.sbits }) stk1) vis1 saw_cons hm mw msv tab
+            | NfaSplit (o1, o2) ->
+                if Vec.len (ref stk1) + 2 > 256 then Maybe.None
+                else
+                    let stk2 = stk1 |> Vec.push_owned (OpFrame { pc: o2, scnt: fr.scnt, sbits: fr.sbits }) |> Vec.push_owned (OpFrame { pc: o1, scnt: fr.scnt, sbits: fr.sbits })
+                    op_dfs insts classes pc_to_sid base stk2 vis1 saw_cons hm mw msv tab
+            | NfaSave (slot, o1) ->
+                if fr.scnt >= 4 then Maybe.None
+                else
+                    let nbits = fr.sbits ||| ((((slot as i32u) + 1) & 0xff) <<< (fr.scnt * 8))
+                    op_dfs insts classes pc_to_sid base (Vec.push_owned (OpFrame { pc: o1, scnt: fr.scnt + 1, sbits: nbits }) stk1) vis1 saw_cons hm mw msv tab
+            | NfaAssert (_, _) -> Maybe.None
+            | NfaMatch ->
+                Maybe.Some (true, !saw_cons, fr.sbits, tab)
+            | NfaByte (bv, o1) ->
+                let c = bv as i64
+                match tab[base + c] with
+                | OpDead ->
+                    let nsid = pc_to_sid[o1] as i64
+                    let tab1 = Vec.set (base + c) (OpStep (nsid, fr.sbits)) tab
+                    op_dfs insts classes pc_to_sid base stk1 vis1 true hm mw msv tab1
+                | _ -> Maybe.None
+            | NfaClass (cid, o1) ->
+                let nsid = pc_to_sid[o1] as i64
+                let entry = OpStep (nsid, fr.sbits)
+                match fill_op_class (ref classes[cid]) base 0 entry tab with
+                | Maybe.Some tab1 -> op_dfs insts classes pc_to_sid base stk1 vis1 true hm mw msv tab1
+                | Maybe.None -> Maybe.None
+
+private def rec collect_op_entries :: ref [NfaOp] -> own i64 -> own Vec<i64> -> own Vec<i32> -> Maybe<(Vec<i64> * Vec<i32>)> = \insts i ep p2s ->
+    if i >= insts.length then Maybe.Some (ep, p2s)
+    else
+        let nxt_opt = match insts[i] with
+            | NfaByte (_, o1) -> Maybe.Some o1
+            | NfaClass (_, o1) -> Maybe.Some o1
+            | _ -> Maybe.None
+        match nxt_opt with
+        | Maybe.Some nxt when nxt >= 0 && p2s[nxt] < 0 ->
+            let sid = Vec.len (ref ep)
+            if sid >= 128 then Maybe.None
+            else collect_op_entries insts (i + 1) (Vec.push_owned nxt ep) (Vec.set nxt (sid as i32) p2s)
+        | _ -> collect_op_entries insts (i + 1) ep p2s
+
+private def build_onepass :: ref [NfaOp] -> own i64 -> ref [CharSet] -> own bool -> OnePass = \insts start_pc classes enabled ->
+    let empty_op = OnePass { ok: false, table: [], has_match: [], match_wins: [], match_saves: [] }
+    if !enabled || insts.length == 0 || insts.length > 256 then empty_op
+    else
+        let init_ep = Vec.push_owned start_pc (Vec.with_cap 64)
+        let init_p2s = Vec.of_array (Array.create insts.length (- 1i)) |> Vec.set start_pc 0i
+        match collect_op_entries insts 0 init_ep init_p2s with
+        | Maybe.None -> empty_op
+        | Maybe.Some (ep_vec, p2s_vec) ->
+            let num_states = Vec.len (ref ep_vec)
+            let p2s = Vec.to_array p2s_vec
+            let rec build_states = \sid tab hm mw msv ->
+                if sid >= num_states then
+                    OnePass {
+                        ok: true,
+                        table: Vec.to_array tab,
+                        has_match: Vec.to_array hm,
+                        match_wins: Vec.to_array mw,
+                        match_saves: Vec.to_array msv
+                    }
+                else
+                    let stk0 = Vec.push_owned (OpFrame { pc: ep_vec[sid], scnt: 0, sbits: 0 }) (Vec.with_cap 64)
+                    let vis0 = Vec.of_array (Array.create insts.length false)
+                    match op_dfs insts classes (ref p2s) (sid * 256) stk0 vis0 false false false 0 tab with
+                    | Maybe.None -> empty_op
+                    | Maybe.Some (s_hm, s_mw, s_msv, tab1) ->
+                        build_states (sid + 1) tab1 (Vec.set sid s_hm hm) (Vec.set sid s_mw mw) (Vec.set sid s_msv msv)
+            let t0 = Vec.of_array (Array.create (num_states * 256) OpDead)
+            let hm0 = Vec.of_array (Array.create num_states false)
+            let mw0 = Vec.of_array (Array.create num_states false)
+            let msv0: Vec<i32u> = Vec.of_array (Array.zero_create num_states)
+            build_states 0 t0 hm0 mw0 msv0
+
+// ---- Byte Equivalence Classes & Start Byte Ranges ----
+
+private def rec assign_byte_classes :: ref [i64u] -> ref [i64u] -> own i64 -> own Vec<i64u> -> own Vec<i64u> -> own Vec<ubyte> -> own Vec<ubyte> -> ([ubyte] * [ubyte]) = \sig_lo sig_hi c rep_lo rep_hi bcls crep ->
+    if c >= 256 then (Vec.to_array bcls, Vec.to_array crep)
+    else
+        let slo = sig_lo[c]
+        let shi = sig_hi[c]
+        let ncls = Vec.len (ref rep_lo)
+        let rec find_rep = \k ->
+            if k >= ncls then Maybe.None
+            elif rep_lo[k] == slo && rep_hi[k] == shi then Maybe.Some k
+            else find_rep (k + 1)
+        match find_rep 0 with
+        | Maybe.Some k -> assign_byte_classes sig_lo sig_hi (c + 1) rep_lo rep_hi (Vec.set c (k as ubyte) bcls) crep
+        | Maybe.None ->
+            assign_byte_classes sig_lo sig_hi (c + 1) (Vec.push_owned slo rep_lo) (Vec.push_owned shi rep_hi) (Vec.set c (ncls as ubyte) bcls) (Vec.set ncls (c as ubyte) crep)
+
+private def build_byte_classes :: ref [NfaOp] -> ref [CharSet] -> ([ubyte] * [ubyte]) = \fwd_insts classes ->
+    let rec mark_inst = \i bit lo hi ->
+        if i >= fwd_insts.length || bit >= 128 then (bit, lo, hi)
+        else
+            match fwd_insts[i] with
+            | NfaByte (bv, _) ->
+                let c = bv as i64
+                if bit < 64 then mark_inst (i + 1) (bit + 1) (Vec.set c (lo[c] | (1ul <<< bit)) lo) hi
+                else mark_inst (i + 1) (bit + 1) lo (Vec.set c (hi[c] | (1ul <<< (bit - 64))) hi)
+            | NfaClass (cid, _) ->
+                let cs = ref classes[cid]
+                let (lo1, hi1) =
+                    Iter.range 0 256
+                    |> Iter.fold (\st c ->
+                        let (l, h) = st
+                        if cs_test cs (c as ubyte) then
+                            if bit < 64 then (Vec.set c (l[c] | (1ul <<< bit)) l, h)
+                            else (l, Vec.set c (h[c] | (1ul <<< (bit - 64))) h)
+                        else (l, h)) (lo, hi)
+                mark_inst (i + 1) (bit + 1) lo1 hi1
+            | _ -> mark_inst (i + 1) bit lo hi
+
+    let (bit_cnt, sig_lo_v, sig_hi_v) = mark_inst 0 0 (Vec.of_array (Array.zero_create 256)) (Vec.of_array (Array.zero_create 256))
+    if bit_cnt >= 128 then
+        let id_arr = Array.init 256 (\c -> c as ubyte)
+        (id_arr, Array.copy (ref id_arr))
+    else
+        let sig_lo = Vec.to_array sig_lo_v
+        let sig_hi = Vec.to_array sig_hi_v
+        assign_byte_classes (ref sig_lo) (ref sig_hi) 0 (Vec.with_cap 64) (Vec.with_cap 64) (Vec.of_array (Array.zero_create 256)) (Vec.of_array (Array.zero_create 256))
+
+// ---- Pure Functional NFA Epsilon Closure ----
+
+private def rec dfa_eps_loop :: ref [NfaOp] -> own i32u -> own bool -> own Vec<i64> -> own Vec<i32u> -> own Vec<i32> -> (Vec<i32u> * Vec<i32> * bool) = \insts gen trunc stk visited out ->
+    match Vec.pop stk with
+    | (_, Maybe.None) -> (visited, out, false)
+    | (stk1, Maybe.Some id) ->
+        if visited[id] == gen then dfa_eps_loop insts gen trunc stk1 visited out
+        else
+            let vis1 = Vec.set id gen visited
+            match insts[id] with
+            | NfaJmp o1 -> dfa_eps_loop insts gen trunc (Vec.push_owned o1 stk1) vis1 out
+            | NfaSplit (o1, o2) ->
+                let stk2 = stk1 |> Vec.push_owned o2 |> Vec.push_owned o1
+                dfa_eps_loop insts gen trunc stk2 vis1 out
+            | NfaMatch ->
+                let out1 = Vec.push_owned (id as i32) out
+                if trunc then (vis1, out1, true)
+                else dfa_eps_loop insts gen trunc stk1 vis1 out1
+            | _ ->
+                dfa_eps_loop insts gen trunc stk1 vis1 (Vec.push_owned (id as i32) out)
+
+private def dfa_eps_closure :: ref [NfaOp] -> own i64 -> own i32u -> own bool -> own Vec<i32u> -> own Vec<i32> -> (Vec<i32u> * Vec<i32> * bool) = \insts pc gen trunc visited out ->
+    dfa_eps_loop insts gen trunc (Vec.push_owned pc (Vec.with_cap 64)) visited out
+
+private def compute_start_ranges :: ref [NfaOp] -> own i64 -> ref [CharSet] -> StartRanges = \insts start_pc classes ->
+    if insts.length > 512 then NoRange
+    else
+        let (_, list_v, _) = dfa_eps_closure insts start_pc 1u true (Vec.of_array (Array.zero_create insts.length)) (Vec.with_cap 64)
+        let list = Vec.to_array list_v
+        let rec collect_active = \i active ->
+            if i >= list.length then Maybe.Some active
+            else
+                match insts[list[i] as i64] with
+                | NfaMatch -> Maybe.None
+                | NfaByte (bv, _) -> collect_active (i + 1) (Vec.set (bv as i64) true active)
+                | NfaClass (cid, _) ->
+                    let cs = ref classes[cid]
+                    let active1 =
+                        Iter.range 0 256
+                        |> Iter.fold (\a c -> if cs_test cs (c as ubyte) then Vec.set c true a else a) active
+                    collect_active (i + 1) active1
+                | _ -> collect_active (i + 1) active
+        match collect_active 0 (Vec.of_array (Array.create 256 false)) with
+        | Maybe.None -> NoRange
+        | Maybe.Some active_v ->
+            let active = Vec.to_array active_v
+            let rec span_end = \c ->
+                | c + 1 < 256 && active[c + 1] -> span_end (c + 1)
+                | otherwise -> c
+            let rec scan_ranges = \c acc ->
+                if c >= 256 then acc
+                elif !active[c] then scan_ranges (c + 1) acc
+                else
+                    let s = c as ubyte
+                    let e_i = span_end c
+                    let e = e_i as ubyte
+                    match acc with
+                    | NoRange -> scan_ranges (e_i + 1) (OneRange (s, e))
+                    | OneRange (lo0, hi0) -> scan_ranges (e_i + 1) (TwoRanges (lo0, hi0, s, e))
+                    | TwoRanges (_, _, _, _) -> NoRange
+            scan_ranges 0 NoRange
+
+// ---- Public Compiler Entry Point ----
+
+def compile :: ref [ubyte] -> CompiledRegex = \pat ->
+    let init_st =
+        if pat.length >= 4 && pat[0] == 40uy && pat[1] == 63uy && pat[2] == 105uy && pat[3] == 41uy then
+            ParseState { pos: 4, ci: true, groups: 0 }
+        else ParseState { pos: 0, ci: false, groups: 0 }
+    let (root, end_st) = parse_alt pat init_st
+    let num_groups = Int.min MAX_GROUPS (end_st.groups + 1)
+    let has_assertions = ast_has_assertions (ref root)
+    let (prefilter, start_bol) = analyze_prefilter (ref root) num_groups has_assertions
+
+    let b0 = NfaBuilder { insts: Vec.empty(), classes: Vec.empty() }
+    let (s0, b1) = nfa_emit (NfaSave (0, - 1)) b0
+    let (vms, vme, b2) = compile_ast (ref root) false true b1
+    let b3 = nfa_patch s0 vms b2
+    let (s1, b4) = nfa_emit (NfaSave (1, - 1)) b3
+    let b5 = nfa_patch vme s1 b4
+    let (m_vm, b6) = nfa_emit NfaMatch b5
+    let b7 = nfa_patch s1 m_vm b6
+
+    let bf0 = NfaBuilder { insts: Vec.empty(), classes: b7.classes }
+    let (fws, fwe, bf1) = compile_ast (ref root) false false bf0
+    let (m_fwd, bf2) = nfa_emit NfaMatch bf1
+    let bf3 = nfa_patch fwe m_fwd bf2
+
+    let br0 = NfaBuilder { insts: Vec.empty(), classes: bf3.classes }
+    let (rvs, rve, br1) = compile_ast (ref root) true false br0
+    let (m_rev, br2) = nfa_emit NfaMatch br1
+    let br3 = nfa_patch rve m_rev br2
+
+    let vm_insts = Vec.to_array b7.insts
+    let fwd_insts = Vec.to_array bf3.insts
+    let rev_insts = Vec.to_array br3.insts
+    let classes = Vec.to_array br3.classes
+    let (byte_cls, cls_rep) = build_byte_classes (ref fwd_insts) (ref classes)
+    let onepass = build_onepass (ref vm_insts) s0 (ref classes) (! has_assertions)
+    let start_ranges =
+        if !has_assertions then compute_start_ranges (ref fwd_insts) fws (ref classes)
+        else NoRange
+
+    CompiledRegex {
+        num_groups,
+        has_assertions,
+        start_bol,
+        vm_insts,
+        vm_start: s0,
+        fwd_insts,
+        fwd_start: fws,
+        rev_insts,
+        rev_start: rvs,
+        classes,
+        byte_cls,
+        cls_rep,
+        prefilter,
+        start_ranges,
+        onepass
+    }
+
+// ---- Lazy DFA Cache & Functional State Compilation ----
+
+private def make_lazy_dfa :: unit -> LazyDfa = \() ->
+    LazyDfa {
+        nfa_off: Vec.of_array (Array.zero_create DFA_CAP),
+        nfa_len: Vec.of_array (Array.zero_create DFA_CAP),
+        nfa_pool: Vec.with_cap 4096,
+        is_match: Vec.of_array (Array.create DFA_CAP false),
+        spawn_mode: Vec.of_array (Array.create DFA_CAP false),
+        first_match: Vec.of_array (Array.create DFA_CAP false),
+        state_count: 0,
+        trans: Vec.of_array (Array.create DFA_TABLE_SIZE Uncompiled)
+    }
+
+def make_cache :: ref CompiledRegex -> DfaCache = \re ->
+    let max_nfa = re.vm_insts.length + re.fwd_insts.length + re.rev_insts.length + 16
+    DfaCache {
+        fwd: Unseeded,
+        rev: Unseeded,
+        visited: Vec.of_array (Array.zero_create max_nfa),
+        visit_gen: 1u
+    }
+
+private def bump_gen :: own DfaCache -> (i32u * DfaCache) = \sc ->
+    let next_gen = Int.wrapping_add sc.visit_gen 1u
+    if next_gen == 0u then
+        let n = Vec.len (ref sc.visited)
+        (1u, { sc with visited = Vec.of_array (Array.zero_create n); visit_gen = 1u })
+    else (next_gen, { sc with visit_gen = next_gen })
+
+private def rec vec_push_slice :: ref [i32] -> own i64 -> own Vec<i32> -> Vec<i32> = \src i dst ->
+    | i >= src.length -> dst
+    | otherwise -> vec_push_slice src (i + 1) (Vec.push_owned src[i] dst)
+
+private def rec fill_uncompiled :: own i64 -> own i64 -> own Vec<DfaTarget> -> Vec<DfaTarget> = \i end trans ->
+    | i >= end -> trans
+    | otherwise -> fill_uncompiled (i + 1) end (Vec.set i Uncompiled trans)
+
+private def dfa_intern_state :: own LazyDfa -> ref [NfaOp] -> ref [i32] -> own bool -> (DfaTarget * LazyDfa) = \d insts list parent_spawn ->
+    let first_m =
+        if list.length > 0 then
+            match insts[list[0] as i64] with | NfaMatch -> true | _ -> false
+        else false
+    let (filtered_v, has_m) =
+        Array.fold (\st id ->
+            let (fv, hm) = st
+            match insts[id as i64] with
+            | NfaMatch -> (fv, true)
+            | _ -> if Vec.len (ref fv) < 512 then (Vec.push_owned id fv, hm) else (fv, hm)) (Vec.with_cap list.length, false) list
+    let filtered = Vec.to_array filtered_v
+    let fcnt = filtered.length
+    if first_m then (StopMatch, d)
+    elif fcnt == 0 then ((if has_m then StopMatch else Dead), d)
+    else
+        let next_spawn = parent_spawn && !has_m
+        let pool_s = Vec.as_slice (ref d.nfa_pool)
+        let rec find_existing = \sid ->
+            if sid >= d.state_count then Maybe.None
+            elif (d.nfa_len[sid] as i64) == fcnt && d.is_match[sid] == has_m && d.spawn_mode[sid] == next_spawn then
+                let off = d.nfa_off[sid] as i64
+                let rec eq_at = \k ->
+                    | k >= fcnt -> true
+                    | pool_s[off + k] != filtered[k] -> false
+                    | otherwise -> eq_at (k + 1)
+                if eq_at 0 then Maybe.Some sid
+                else find_existing (sid + 1)
+            else find_existing (sid + 1)
+
+        match find_existing 1 with
+        | Maybe.Some existing_sid ->
+            let off32 = (existing_sid as i32) <<< 8
+            let target = if d.is_match[existing_sid] then MatchNext off32 else Next off32
+            (target, d)
+        | Maybe.None ->
+            if d.state_count >= DFA_CAP then (Overflow, d)
+            else
+                let sid = d.state_count
+                let off = Vec.len (ref d.nfa_pool) as i32
+                let d1 = {
+                    d with
+                    state_count = sid + 1;
+                    nfa_off = Vec.set sid off d.nfa_off;
+                    nfa_len = Vec.set sid (fcnt as i32) d.nfa_len;
+                    nfa_pool = vec_push_slice (ref filtered) 0 d.nfa_pool;
+                    is_match = Vec.set sid has_m d.is_match;
+                    spawn_mode = Vec.set sid next_spawn d.spawn_mode;
+                    first_match = Vec.set sid false d.first_match;
+                    trans = fill_uncompiled (sid * 256) ((sid + 1) * 256) d.trans
+                }
+                let off32 = (sid as i32) <<< 8
+                let target = if has_m then MatchNext off32 else Next off32
+                (target, d1)
+
+private def dfa_compile_step_on :: ref CompiledRegex -> ref [NfaOp] -> own i64 -> own i64 -> own ubyte -> own bool -> own LazyDfa -> own Vec<i32u> -> own i32u -> (DfaTarget * LazyDfa * Vec<i32u>) = \re insts nfa_start sid byte_val trunc d visited gen ->
+    let cls_id = re.byte_cls[byte_val as i64]
+    let rep = re.cls_rep[cls_id as i64]
+    let spawn_start = d.spawn_mode[sid]
+    let off = d.nfa_off[sid] as i64
+    let src_len = d.nfa_len[sid] as i64
+    let pool_s = Vec.as_slice (ref d.nfa_pool)
+
+    let rec step_nfa = \i vis out ->
+        if i >= src_len then (vis, out, false)
+        else
+            let pc = pool_s[off + i] as i64
+            let next_pc_opt = match insts[pc] with
+                | NfaByte (bv, o1) when bv == rep -> Maybe.Some o1
+                | NfaClass (cid, o1) when cs_test (ref re.classes[cid]) rep -> Maybe.Some o1
+                | _ -> Maybe.None
+            match next_pc_opt with
+            | Maybe.Some o1 ->
+                let (vis1, out1, hm) = dfa_eps_closure insts o1 gen trunc vis out
+                if hm then (vis1, out1, true)
+                else step_nfa (i + 1) vis1 out1
+            | Maybe.None -> step_nfa (i + 1) vis out
+
+    let (vis1, out1, hit_match) = step_nfa 0 visited (Vec.with_cap 64)
+    let (vis2, out2) =
+        if !hit_match && spawn_start then
+            let any_match =
+                Vec.as_slice (ref out1)
+                |> Array.fold (\acc id -> acc || (match insts[id as i64] with | NfaMatch -> true | _ -> false)) false
+            if any_match then (vis1, out1)
+            else
+                let (v2, o2, _) = dfa_eps_closure insts nfa_start gen trunc vis1 out1
+                (v2, o2)
+        else (vis1, out1)
+
+    let (target, d1) = dfa_intern_state d insts (Vec.as_slice (ref out2)) spawn_start
+    let d2 = match target with
+        | Overflow -> d1
+        | valid ->
+            let row_base = sid * 256
+            let trans1 =
+                Iter.range 0 256
+                |> Iter.fold (\tr c -> if re.byte_cls[c] == cls_id then Vec.set (row_base + c) valid tr else tr) d1.trans
+            { d1 with trans = trans1 }
+    (target, d2, vis2)
+
+private def dfa_compile_fwd :: ref CompiledRegex -> own i64 -> own ubyte -> own LazyDfa -> own Vec<i32u> -> own i32u -> (DfaTarget * LazyDfa * Vec<i32u> * i32u) = \re sid byte_val fwd visited visit_gen ->
+    let next_gen = Int.wrapping_add visit_gen 1u
+    let (gen, vis0) =
+        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        else (next_gen, visited)
+    let (target, fwd1, vis1) = dfa_compile_step_on re (ref re.fwd_insts) re.fwd_start sid byte_val true fwd vis0 gen
+    (target, fwd1, vis1, gen)
+
+private def dfa_compile_rev :: ref CompiledRegex -> own i64 -> own ubyte -> own LazyDfa -> own Vec<i32u> -> own i32u -> (DfaTarget * LazyDfa * Vec<i32u> * i32u) = \re sid byte_val rev visited visit_gen ->
+    let next_gen = Int.wrapping_add visit_gen 1u
+    let (gen, vis0) =
+        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        else (next_gen, visited)
+    let (target, rev1, vis1) = dfa_compile_step_on re (ref re.rev_insts) re.rev_start sid byte_val false rev vis0 gen
+    (target, rev1, vis1, gen)
+
+private def seed_fwd_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re visited visit_gen ->
+    let next_gen = Int.wrapping_add visit_gen 1u
+    let (gen1, vis0) =
+        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        else (next_gen, visited)
+    let d0 = make_lazy_dfa ()
+    let (vis1, out1, _) = dfa_eps_closure (ref re.fwd_insts) re.fwd_start gen1 true vis0 (Vec.with_cap 64)
+    let list1 = Vec.to_array out1
+    let first_m =
+        if list1.length > 0 then
+            match re.fwd_insts[list1[0] as i64] with | NfaMatch -> true | _ -> false
+        else false
+    let (fvec, has_m) =
+        Array.fold (\st id ->
+            let (fv, hm) = st
+            match re.fwd_insts[id as i64] with | NfaMatch -> (fv, true) | _ -> (Vec.push_owned id fv, hm)) (Vec.with_cap list1.length, false) (ref list1)
+    let farr = Vec.to_array fvec
+    let fcnt = farr.length
+    let pool1 = d0.nfa_pool |> vec_push_slice (ref farr) 0 |> vec_push_slice (ref farr) 0
+    let fwd1 = {
+        d0 with
+        state_count = 3;
+        nfa_off = d0.nfa_off |> Vec.set 1 0i |> Vec.set 2 (fcnt as i32);
+        nfa_len = d0.nfa_len |> Vec.set 1 (fcnt as i32) |> Vec.set 2 (fcnt as i32);
+        nfa_pool = pool1;
+        is_match = d0.is_match |> Vec.set 1 has_m |> Vec.set 2 has_m;
+        spawn_mode = d0.spawn_mode |> Vec.set 1 (! has_m) |> Vec.set 2 false;
+        first_match = d0.first_match |> Vec.set 1 first_m |> Vec.set 2 first_m;
+        trans = fill_uncompiled 256 768 d0.trans
+    }
+    (fwd1, vis1, gen1)
+
+private def seed_rev_dfa :: ref CompiledRegex -> own Vec<i32u> -> own i32u -> (LazyDfa * Vec<i32u> * i32u) = \re visited visit_gen ->
+    let next_gen = Int.wrapping_add visit_gen 1u
+    let (gen2, vis0) =
+        if next_gen == 0u then (1u, Vec.of_array (Array.zero_create (Vec.len (ref visited))))
+        else (next_gen, visited)
+    let d0 = make_lazy_dfa ()
+    let (vis2, out2, _) = dfa_eps_closure (ref re.rev_insts) re.rev_start gen2 false vis0 (Vec.with_cap 64)
+    let list2 = Vec.to_array out2
+    let (rvec, rhas_m) =
+        Array.fold (\st id ->
+            let (fv, hm) = st
+            match re.rev_insts[id as i64] with | NfaMatch -> (fv, true) | _ -> (Vec.push_owned id fv, hm)) (Vec.with_cap list2.length, false) (ref list2)
+    let rarr = Vec.to_array rvec
+    let rfcnt = rarr.length
+    let rev1 = {
+        d0 with
+        state_count = 2;
+        nfa_off = Vec.set 1 0i d0.nfa_off;
+        nfa_len = Vec.set 1 (rfcnt as i32) d0.nfa_len;
+        nfa_pool = vec_push_slice (ref rarr) 0 d0.nfa_pool;
+        is_match = Vec.set 1 rhas_m d0.is_match;
+        spawn_mode = Vec.set 1 false d0.spawn_mode;
+        first_match = Vec.set 1 false d0.first_match;
+        trans = fill_uncompiled 256 512 d0.trans
+    }
+    (rev1, vis2, gen2)
+
+private def take_seeded_fwd :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfaSlot * Vec<i32u> * i32u) = \re sc ->
+    match sc.fwd with
+    | Seeded d -> (d, sc.rev, sc.visited, sc.visit_gen)
+    | Unseeded ->
+        let (d, vis1, gen1) = seed_fwd_dfa re sc.visited sc.visit_gen
+        (d, sc.rev, vis1, gen1)
+
+private def take_seeded_both :: ref CompiledRegex -> own DfaCache -> (LazyDfa * LazyDfa * Vec<i32u> * i32u) = \re sc ->
+    let (fwd, rev_slot, vis1, gen1) = take_seeded_fwd re sc
+    match rev_slot with
+    | Seeded r -> (fwd, r, vis1, gen1)
+    | Unseeded ->
+        let (r, vis2, gen2) = seed_rev_dfa re vis1 gen1
+        (fwd, r, vis2, gen2)
+
+// ---- Assertions, Thompson PikeVM, and OnePass Execution ----
+
+private pure def check_assert :: own AssertKind -> ref [ubyte] -> own i64 -> bool = \kind text pos ->
+    let len = text.length
+    match kind with
+    | Bol -> pos == 0 || text[pos - 1] == 10uy
+    | Eol -> pos == len || text[pos] == 10uy
+    | Bos -> pos == 0
+    | Eos -> pos == len
+    | Word ->
+        let l = if pos > 0 then is_word text[pos - 1] else false
+        let r = if pos < len then is_word text[pos] else false
+        l != r
+    | NotWord ->
+        let l = if pos > 0 then is_word text[pos - 1] else false
+        let r = if pos < len then is_word text[pos] else false
+        l == r
+
+private record VmThread {
+    pc: i64,
+    slots: [i64]
+}
+
+private def rec vm_add_thread :: ref CompiledRegex -> own i64 -> ref [ubyte] -> own i64 -> own i32u -> own [i64] -> own Vec<i32u> -> own Vec<VmThread> -> (Vec<i32u> * Vec<VmThread> * bool) = \re pc text pos gen slots visited out ->
+    if visited[pc] == gen then (visited, out, false)
+    else
+        let vis1 = Vec.set pc gen visited
+        match re.vm_insts[pc] with
+        | NfaJmp o1 -> vm_add_thread re o1 text pos gen slots vis1 out
+        | NfaSplit (o1, o2) ->
+            let slots_copy = Array.copy (ref slots)
+            let (vis2, out2, m1) = vm_add_thread re o1 text pos gen slots vis1 out
+            if m1 then (vis2, out2, true)
+            else vm_add_thread re o2 text pos gen slots_copy vis2 out2
+        | NfaAssert (ak, o1) ->
+            if !(check_assert ak text pos) then (vis1, out, false)
+            else vm_add_thread re o1 text pos gen slots vis1 out
+        | NfaSave (slot, o1) ->
+            let next_slots = Array.update_at slot pos slots
+            vm_add_thread re o1 text pos gen next_slots vis1 out
+        | NfaMatch ->
+            (vis1, Vec.push_owned (VmThread { pc, slots }) out, true)
+        | _ ->
+            (vis1, Vec.push_owned (VmThread { pc, slots }) out, false)
+
+private def rec pikevm_step_pos :: ref CompiledRegex -> ref [ubyte] -> ref [i64] -> own i64 -> own i64 -> own bool -> own i64 -> own Vec<VmThread> -> own Maybe<[i64]> -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text init_slots start_pos limit_end anchored pos curr best cur_sc ->
+    let curr_len = Vec.len (ref curr)
+    let rec find_hit = \i ->
+        if i >= curr_len then Maybe.None
+        else
+            match re.vm_insts[curr[i].pc] with
+            | NfaMatch -> Maybe.Some (i, Array.copy (ref curr[i].slots))
+            | _ -> find_hit (i + 1)
+    let (next_best, stop_now) =
+        match find_hit 0 with
+        | Maybe.Some (idx, sl) -> (Maybe.Some sl, idx == 0)
+        | Maybe.None -> (best, false)
+
+    if stop_now || pos == limit_end then (next_best, cur_sc)
+    elif curr_len == 0 && (Maybe.is_some (ref next_best) || (anchored && pos > start_pos)) then (next_best, cur_sc)
+    else
+        let b = text[pos]
+        let (gen, sc_a) = bump_gen cur_sc
+        let rec advance_threads = \i vis nxt stop_sp ->
+            if i >= curr_len then (vis, nxt, stop_sp)
+            else
+                match re.vm_insts[curr[i].pc] with
+                | NfaMatch -> (vis, nxt, stop_sp)
+                | NfaByte (bv, o1) when bv == b ->
+                    let (v1, n1, hm) = vm_add_thread re o1 text (pos + 1) gen (Array.copy (ref curr[i].slots)) vis nxt
+                    if hm then (v1, n1, true)
+                    else advance_threads (i + 1) v1 n1 stop_sp
+                | NfaClass (cid, o1) when cs_test (ref re.classes[cid]) b ->
+                    let (v1, n1, hm) = vm_add_thread re o1 text (pos + 1) gen (Array.copy (ref curr[i].slots)) vis nxt
+                    if hm then (v1, n1, true)
+                    else advance_threads (i + 1) v1 n1 stop_sp
+                | _ -> advance_threads (i + 1) vis nxt stop_sp
+
+        let (vis_a, nxt_a, stop_sp) = advance_threads 0 sc_a.visited (Vec.with_cap 32) (Maybe.is_some (ref next_best))
+        let (vis_b, nxt_b) =
+            if !anchored && !stop_sp then
+                let (vb, nb, _) = vm_add_thread re re.vm_start text (pos + 1) gen (Array.copy init_slots) vis_a nxt_a
+                (vb, nb)
+            else (vis_a, nxt_a)
+        pikevm_step_pos re text init_slots start_pos limit_end anchored (pos + 1) nxt_b next_best ({ sc_a with visited = vis_b })
+
+private def pikevm_exec :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own bool -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text start_pos limit_end anchored sc ->
+    let nslots = re.num_groups * 2
+    let init_slots = Array.create nslots (- 1)
+    let (gen0, sc0) = bump_gen sc
+    let (vis0, curr0, _) = vm_add_thread re re.vm_start text start_pos gen0 (Array.copy (ref init_slots)) sc0.visited (Vec.with_cap 32)
+    pikevm_step_pos re text (ref init_slots) start_pos limit_end anchored start_pos curr0 Maybe.None ({ sc0 with visited = vis0 })
+
+private def rec apply_saves :: own i32u -> own i64 -> own Vec<i64> -> Vec<i64> = \packed pos slots ->
+    | packed == 0 -> slots
+    | otherwise ->
+        let s = ((packed & 0xff) - 1) as i64
+        apply_saves (packed >>> 8) pos (Vec.set s pos slots)
+
+private def onepass_exec_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> Maybe<[i64]> = \re text start_pos limit_end ->
+    let op = ref re.onepass
+    let nslots = re.num_groups * 2
+    let work0 = Vec.of_array (Array.create nslots (- 1)) |> Vec.set 0 start_pos
+    let rec go = \pos sid work best ->
+        let (next_best, wins) =
+            if op.has_match[sid] then
+                let snap = Vec.of_array (Array.copy (Vec.as_slice (ref work))) |> apply_saves op.match_saves[sid] pos |> Vec.to_array
+                (Maybe.Some snap, op.match_wins[sid])
+            else (best, false)
+        if wins || pos >= limit_end then next_best
+        else
+            match op.table[(sid <<< 8) | (text[pos] as i64)] with
+            | OpDead -> next_best
+            | OpStep (next_sid, saves) ->
+                let work1 = if saves != 0 then apply_saves saves pos work else work
+                go (pos + 1) next_sid work1 next_best
+    go start_pos 0 work0 Maybe.None
+
+// ---- SIMD Teddy Multi-Literal & Word-Boundary Prefilters ----
+
+private pure def check_word_bounds :: own bool -> own bool -> ref [ubyte] -> own i64 -> own i64 -> bool = \wl wr text s e ->
+    let len = text.length
+    let left_ok =
+        if !wl then true
+        else
+            let l = if s > 0 then is_word text[s - 1] else false
+            let r = if s < len then is_word text[s] else false
+            l != r
+    if !left_ok then false
+    elif !wr then true
+    else
+        let l = if e > 0 then is_word text[e - 1] else false
+        let r = if e < len then is_word text[e] else false
+        l != r
+
+private pure def verify_multi_lit_at :: ref [[ubyte]] -> own bool -> own bool -> ref [ubyte] -> own i64 -> own ubyte -> Maybe<i64> = \lits wl wr text pos bucket_mask ->
+    let len = text.length
+    let rec go = \i ->
+        if i >= lits.length then Maybe.None
+        else
+            let bit = (1 <<< (i & 7)) as ubyte
+            if (bucket_mask & bit) != 0 then
+                let lit = ref lits[i]
+                let m = lit.length
+                if pos >= 0 && pos + m <= len && ref text[pos ..< pos + m] == lit && check_word_bounds wl wr text pos (pos + m) then
+                    Maybe.Some (pos + m)
+                else go (i + 1)
+            else go (i + 1)
+    go 0
+
+private pure def rec check_cand_bits :: ref [[ubyte]] -> own bool -> own bool -> ref [ubyte] -> own i64 -> own i8ux16 -> own i32u -> Maybe<(i64 * i64)> = \lits wl wr text pos cand bits ->
+    if bits == 0 then Maybe.None
+    else
+        let k = Int.trailing_zeros bits
+        let bmask = Simd.extract cand k
+        match verify_multi_lit_at lits wl wr text (pos + k) bmask with
+        | Maybe.Some end_pos -> Maybe.Some (pos + k, end_pos)
+        | Maybe.None -> check_cand_bits lits wl wr text pos cand (bits & (bits - 1))
+
+private pure def find_multi_lit :: ref [[ubyte]] -> own bool -> own bool -> ref TeddyTable -> ref [ubyte] -> own i64 -> Maybe<(i64 * i64)> = \lits wl wr teddy text start_pos ->
+    let len = text.length
+    let rec scalar_scan = \pos ->
+        if pos >= len then Maybe.None
+        else
+            let b0 = text[pos]
+            let m0 = teddy.lo0[(b0 & 15) as i64] & teddy.hi0[(b0 >>> 4) as i64]
+            let m =
+                if m0 != 0 && teddy.two_byte then
+                    if pos + 1 >= len then 0uy
+                    else
+                        let b1 = text[pos + 1]
+                        m0 & teddy.lo1[(b1 & 15) as i64] & teddy.hi1[(b1 >>> 4) as i64]
+                else m0
+            if m != 0 then
+                match verify_multi_lit_at lits wl wr text pos m with
+                | Maybe.Some end_pos -> Maybe.Some (pos, end_pos)
+                | Maybe.None -> scalar_scan (pos + 1)
+            else scalar_scan (pos + 1)
+
+    if teddy.two_byte && len >= 17 && teddy.lo0.length >= 16 && teddy.hi0.length >= 16 && teddy.lo1.length >= 16 && teddy.hi1.length >= 16 then
+        let vlo0: i8ux16 = Simd.load (ref teddy.lo0) 0
+        let vhi0: i8ux16 = Simd.load (ref teddy.hi0) 0
+        let vlo1: i8ux16 = Simd.load (ref teddy.lo1) 0
+        let vhi1: i8ux16 = Simd.load (ref teddy.hi1) 0
+        let mask0f: i8ux16 = Simd.splat 15
+        let zero: i8ux16 = Simd.splat 0
+        let rec simd_scan = \pos ->
+            if pos < 0 || pos + 17 > len then scalar_scan pos
+            else
+                let c0: i8ux16 = Simd.load text pos
+                let c1: i8ux16 = Simd.load text (pos + 1)
+                let r0 = Simd.swizzle vlo0 (c0 &&& mask0f) &&& Simd.swizzle vhi0 (c0 >>> 4)
+                let r1 = Simd.swizzle vlo1 (c1 &&& mask0f) &&& Simd.swizzle vhi1 (c1 >>> 4)
+                let cand = r0 &&& r1
+                let bits: i32u = Simd.to_bitmask (Simd.gt cand zero)
+                if Bool.unlikely (bits != 0) then
+                    match check_cand_bits lits wl wr text pos cand bits with
+                    | Maybe.Some hit -> Maybe.Some hit
+                    | Maybe.None -> simd_scan (pos + 16)
+                else simd_scan (pos + 16)
+        simd_scan start_pos
+    else scalar_scan start_pos
+
+// ---- Pure Functional Lazy DFA Search ----
+
+private pure def skip_start_ranges :: own StartRanges -> ref [ubyte] -> own i64 -> i64 = \sr text start_p ->
+    let len = text.length
+    match sr with
+    | NoRange -> start_p
+    | OneRange (lo0, hi0) ->
+        let vlo0: i8ux16 = Simd.splat lo0
+        let vhi0: i8ux16 = Simd.splat hi0
+        let rec go = \p ->
+            if p < 0 || p + 16 > len then p
+            else
+                let chunk: i8ux16 = Simd.load text p
+                let bits = Simd.to_bitmask (Simd.ge chunk vlo0 &&& Simd.le chunk vhi0)
+                if bits != 0 then p + Int.trailing_zeros bits
+                else go (p + 16)
+        go start_p
+    | TwoRanges (lo0, hi0, lo1, hi1) ->
+        let vlo0: i8ux16 = Simd.splat lo0
+        let vhi0: i8ux16 = Simd.splat hi0
+        let vlo1: i8ux16 = Simd.splat lo1
+        let vhi1: i8ux16 = Simd.splat hi1
+        let rec go = \p ->
+            if p < 0 || p + 16 > len then p
+            else
+                let chunk: i8ux16 = Simd.load text p
+                let m = (Simd.ge chunk vlo0 &&& Simd.le chunk vhi0) ||| (Simd.ge chunk vlo1 &&& Simd.le chunk vhi1)
+                let bits = Simd.to_bitmask m
+                if bits != 0 then p + Int.trailing_zeros bits
+                else go (p + 16)
+        go start_p
+
+private def pikevm_span_fallback :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own bool -> own DfaCache -> (Maybe<(i64 * i64)> * DfaCache) = \re text start_pos limit_end anchored sc ->
+    let (res, sc1) = pikevm_exec re text start_pos limit_end anchored sc
+    match res with
+    | Maybe.Some sl -> (Maybe.Some (sl[0], sl[1]), sc1)
+    | Maybe.None -> (Maybe.None, sc1)
+
+private def rec dfa_anchored_loop :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own i64 -> own Maybe<i64> -> own LazyDfa -> own Vec<i32u> -> own i32u -> (Maybe<i64> * bool * LazyDfa * Vec<i32u> * i32u) = \re text start_pos p state last_end fwd vis gen ->
+    let len = text.length
+    if p >= len then (last_end, false, fwd, vis, gen)
+    else
+        let b = text[p]
+        let idx = (state | (b as i64)) & DFA_MASK
+        let (tgt, fwd1, vis1, gen1) =
+            match fwd.trans[idx] with
+            | Uncompiled -> dfa_compile_fwd re (state >>> 8) b fwd vis gen
+            | cached -> (cached, fwd, vis, gen)
+        match tgt with
+        | Next ns -> dfa_anchored_loop re text start_pos (p + 1) (ns as i64) last_end fwd1 vis1 gen1
+        | MatchNext ns -> dfa_anchored_loop re text start_pos (p + 1) (ns as i64) (Maybe.Some (p + 1)) fwd1 vis1 gen1
+        | StopMatch -> (Maybe.Some (p + 1), false, fwd1, vis1, gen1)
+        | Dead -> (last_end, false, fwd1, vis1, gen1)
+        | Overflow -> (Maybe.None, true, fwd1, vis1, gen1)
+        | Uncompiled -> (last_end, false, fwd1, vis1, gen1)
+
+private def dfa_find_anchored :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<i64> * DfaCache) = \re text start_pos sc ->
+    let len = text.length
+    if start_pos < 0 || start_pos > len then (Maybe.None, sc)
+    else
+        let (fwd, rev_slot, vis, gen) = take_seeded_fwd re sc
+        if fwd.first_match[2] then
+            (Maybe.Some start_pos, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen })
+        else
+            let init_end = if fwd.is_match[2] then Maybe.Some start_pos else Maybe.None
+            if fwd.nfa_len[2] == 0 then
+                (init_end, DfaCache { fwd: Seeded fwd, rev: rev_slot, visited: vis, visit_gen: gen })
+            else
+                let (end_opt, ovf, fwd1, vis1, gen1) = dfa_anchored_loop re text start_pos start_pos (2 <<< 8) init_end fwd vis gen
+                let sc1 = DfaCache { fwd: Seeded fwd1, rev: rev_slot, visited: vis1, visit_gen: gen1 }
+                if ovf then
+                    let (fb, sc2) = pikevm_span_fallback re text start_pos len true sc1
+                    match fb with
+                    | Maybe.Some (_, e) -> (Maybe.Some e, sc2)
+                    | Maybe.None -> (Maybe.None, sc2)
+                else (end_opt, sc1)
+
+private pure def rec dfa_fast_fwd_inner :: ref [DfaTarget] -> ref [ubyte] -> own i64 -> own i64 -> (i64 * i64) = \trans text p state ->
+    if p < 0 || p >= text.length then (p, state)
+    else
+        let idx = (state | (text[p] as i64)) & DFA_MASK
+        match trans[idx] with
+        | Next ns -> dfa_fast_fwd_inner trans text (p + 1) (ns as i64)
+        | _ -> (p, state)
+
+private pure def dfa_fast_fwd :: ref [DfaTarget] -> ref [ubyte] -> own i64 -> own i64 -> (i64 * i64) = \trans text p state ->
+    assert (trans.length >= DFA_TABLE_SIZE)
+    dfa_fast_fwd_inner trans text p state
+
+private pure def rec dfa_fast_rev_inner :: ref [DfaTarget] -> ref [ubyte] -> own i64 -> own i64 -> own i64 -> (i64 * i64) = \trans text start_pos q rstate ->
+    if q <= start_pos || q > text.length then (q, rstate)
+    else
+        let idx = (rstate | (text[q - 1] as i64)) & DFA_MASK
+        match trans[idx] with
+        | Next ns -> dfa_fast_rev_inner trans text start_pos (q - 1) (ns as i64)
+        | _ -> (q, rstate)
+
+private pure def dfa_fast_rev :: ref [DfaTarget] -> ref [ubyte] -> own i64 -> own i64 -> own i64 -> (i64 * i64) = \trans text start_pos q rstate ->
+    assert (trans.length >= DFA_TABLE_SIZE)
+    dfa_fast_rev_inner trans text start_pos q rstate
+
+private def rec dfa_fwd_loop :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own Maybe<i64> -> own LazyDfa -> own Vec<i32u> -> own i32u -> (Maybe<i64> * bool * LazyDfa * Vec<i32u> * i32u) = \re text p0 state0 last_end fwd vis gen ->
+    let len = text.length
+    if p0 >= len then (last_end, false, fwd, vis, gen)
+    else
+        let p_sk =
+            if state0 == 256 && Maybe.is_none (ref last_end) then skip_start_ranges re.start_ranges text p0
+            else p0
+        if p_sk >= len then (last_end, false, fwd, vis, gen)
+        else
+            let (p, state) = dfa_fast_fwd (Vec.as_slice (ref fwd.trans)) text p_sk state0
+            if p >= len then (last_end, false, fwd, vis, gen)
+            else
+                let b = text[p]
+                let (tgt, fwd1, vis1, gen1) =
+                    match fwd.trans[(state | (b as i64)) & DFA_MASK] with
+                    | Uncompiled -> dfa_compile_fwd re (state >>> 8) b fwd vis gen
+                    | cached -> (cached, fwd, vis, gen)
+                match tgt with
+                | Next ns -> dfa_fwd_loop re text (p + 1) (ns as i64) last_end fwd1 vis1 gen1
+                | MatchNext ns -> dfa_fwd_loop re text (p + 1) (ns as i64) (Maybe.Some (p + 1)) fwd1 vis1 gen1
+                | StopMatch -> (Maybe.Some (p + 1), false, fwd1, vis1, gen1)
+                | Dead -> (last_end, false, fwd1, vis1, gen1)
+                | Overflow -> (Maybe.None, true, fwd1, vis1, gen1)
+                | Uncompiled -> (last_end, false, fwd1, vis1, gen1)
+
+private def rec dfa_rev_loop :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own LazyDfa -> own Vec<i32u> -> own i32u -> (Maybe<(i64 * i64)> * bool * LazyDfa * Vec<i32u> * i32u) = \re text start_pos last_end q0 rstate0 best_start rev vis gen ->
+    if q0 <= start_pos then (Maybe.Some (best_start, last_end), false, rev, vis, gen)
+    else
+        let (q1, rstate) = dfa_fast_rev (Vec.as_slice (ref rev.trans)) text start_pos q0 rstate0
+        if q1 <= start_pos then (Maybe.Some (best_start, last_end), false, rev, vis, gen)
+        else
+            let q = q1 - 1
+            let rb = text[q]
+            let (rtgt, rev1, vis1, gen1) =
+                match rev.trans[(rstate | (rb as i64)) & DFA_MASK] with
+                | Uncompiled -> dfa_compile_rev re (rstate >>> 8) rb rev vis gen
+                | cached -> (cached, rev, vis, gen)
+            match rtgt with
+            | Next ns -> dfa_rev_loop re text start_pos last_end q (ns as i64) best_start rev1 vis1 gen1
+            | MatchNext ns -> dfa_rev_loop re text start_pos last_end q (ns as i64) q rev1 vis1 gen1
+            | StopMatch -> (Maybe.Some (q, last_end), false, rev1, vis1, gen1)
+            | Dead -> (Maybe.Some (best_start, last_end), false, rev1, vis1, gen1)
+            | Overflow -> (Maybe.None, true, rev1, vis1, gen1)
+            | Uncompiled -> (Maybe.Some (best_start, last_end), false, rev1, vis1, gen1)
+
+private def dfa_find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<(i64 * i64)> * DfaCache) = \re text start_pos sc ->
+    let len = text.length
+    if start_pos < 0 || start_pos > len then (Maybe.None, sc)
+    else
+        let (fwd, rev, vis, gen) = take_seeded_both re sc
+        if fwd.first_match[1] then
+            (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd, rev: Seeded rev, visited: vis, visit_gen: gen })
+        else
+            let init_end = if fwd.is_match[1] then Maybe.Some start_pos else Maybe.None
+            let (end_opt, overflowed, fwd1, vis1, gen1) = dfa_fwd_loop re text start_pos (1 <<< 8) init_end fwd vis gen
+            if overflowed then
+                let sc1 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 }
+                pikevm_span_fallback re text start_pos len false sc1
+            else
+                match end_opt with
+                | Maybe.None ->
+                    (Maybe.None, DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 })
+                | Maybe.Some last_end ->
+                    if last_end == start_pos then
+                        (Maybe.Some (start_pos, start_pos), DfaCache { fwd: Seeded fwd1, rev: Seeded rev, visited: vis1, visit_gen: gen1 })
+                    else
+                        let init_start = if rev.is_match[1] then last_end else start_pos
+                        let (res_opt, r_ovf, rev1, vis2, gen2) = dfa_rev_loop re text start_pos last_end last_end (1 <<< 8) init_start rev vis1 gen1
+                        let sc2 = DfaCache { fwd: Seeded fwd1, rev: Seeded rev1, visited: vis2, visit_gen: gen2 }
+                        if r_ovf then pikevm_span_fallback re text start_pos last_end false sc2
+                        else (res_opt, sc2)
+
+// ---- Public Search & Capture APIs ----
+
+def find_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<(i64 * i64)> * DfaCache) = \re text start_pos sc ->
+    let len = text.length
+    if start_pos > len then (Maybe.None, sc)
+    else
+        match ref re.prefilter with
+        | ExactLit (lit, wl, wr) ->
+            let m = lit.length
+            let rec go = \cur ->
+                if cur + m > len then Maybe.None
+                else
+                    match Bytes.find_sub (ref lit) (ref text[cur ..< len]) with
+                    | Maybe.None -> Maybe.None
+                    | Maybe.Some rel ->
+                        let s = cur + rel
+                        if check_word_bounds wl wr text s (s + m) then Maybe.Some (s, s + m)
+                        else go (s + 1)
+            (go start_pos, sc)
+        | MultiLit (lits, wl, wr, teddy) ->
+            (find_multi_lit (ref lits) wl wr (ref teddy) text start_pos, sc)
+        | FixedInner (lit, k) ->
+            let m = lit.length
+            let rec go = \search_from cur_sc ->
+                if search_from + m > len then (Maybe.None, cur_sc)
+                else
+                    match Bytes.find_sub (ref lit) (ref text[search_from ..< len]) with
+                    | Maybe.None -> (Maybe.None, cur_sc)
+                    | Maybe.Some rel ->
+                        let hit = search_from + rel
+                        let cand = hit - k
+                        if !re.has_assertions then
+                            let (end_opt, sc1) = dfa_find_anchored re text cand cur_sc
+                            match end_opt with
+                            | Maybe.Some e -> (Maybe.Some (cand, e), sc1)
+                            | Maybe.None -> go (hit + 1) sc1
+                        else
+                            let (fb, sc1) = pikevm_span_fallback re text cand len true cur_sc
+                            match fb with
+                            | Maybe.Some pair -> (Maybe.Some pair, sc1)
+                            | Maybe.None -> go (hit + 1) sc1
+            go (start_pos + k) sc
+        | NoPrefilter ->
+            if re.start_bol then
+                let first_cur =
+                    if start_pos > 0 && start_pos <= len && text[start_pos - 1] != 10uy then
+                        match Bytes.find_from start_pos 10uy text with
+                        | Maybe.Some nl -> Maybe.Some (nl + 1)
+                        | Maybe.None -> Maybe.None
+                    else Maybe.Some start_pos
+                let rec bol_loop = \cur_opt cur_sc ->
+                    match cur_opt with
+                    | Maybe.None -> (Maybe.None, cur_sc)
+                    | Maybe.Some cur ->
+                        let (fb, sc1) = pikevm_span_fallback re text cur len true cur_sc
+                        match fb with
+                        | Maybe.Some pair -> (Maybe.Some pair, sc1)
+                        | Maybe.None ->
+                            if cur >= len then (Maybe.None, sc1)
+                            else
+                                match Bytes.find_from cur 10uy text with
+                                | Maybe.Some nl -> bol_loop (Maybe.Some (nl + 1)) sc1
+                                | Maybe.None -> (Maybe.None, sc1)
+                bol_loop first_cur sc
+            elif !re.has_assertions then dfa_find_at re text start_pos sc
+            else pikevm_span_fallback re text start_pos len false sc
+
+def captures_at :: ref CompiledRegex -> ref [ubyte] -> own i64 -> own DfaCache -> (Maybe<[i64]> * DfaCache) = \re text start_pos sc ->
+    let len = text.length
+    match ref re.prefilter with
+    | FixedInner (lit, k) ->
+        let m = lit.length
+        let rec go = \search_from cur_sc ->
+            if search_from + m > len then (Maybe.None, cur_sc)
+            else
+                match Bytes.find_sub (ref lit) (ref text[search_from ..< len]) with
+                | Maybe.None -> (Maybe.None, cur_sc)
+                | Maybe.Some rel ->
+                    let hit = search_from + rel
+                    let cand = hit - k
+                    if re.onepass.ok then
+                        match onepass_exec_anchored re text cand len with
+                        | Maybe.Some sl -> (Maybe.Some sl, cur_sc)
+                        | Maybe.None -> go (hit + 1) cur_sc
+                    elif !re.has_assertions then
+                        let (end_opt, sc1) = dfa_find_anchored re text cand cur_sc
+                        match end_opt with
+                        | Maybe.Some e -> pikevm_exec re text cand e true sc1
+                        | Maybe.None -> go (hit + 1) sc1
+                    else
+                        let (res, sc1) = pikevm_exec re text cand len true cur_sc
+                        match res with
+                        | Maybe.Some sl -> (Maybe.Some sl, sc1)
+                        | Maybe.None -> go (hit + 1) sc1
+        go (start_pos + k) sc
+    | _ ->
+        let (span_opt, sc1) = find_at re text start_pos sc
+        match span_opt with
+        | Maybe.None -> (Maybe.None, sc1)
+        | Maybe.Some (s, e) ->
+            if re.onepass.ok then (onepass_exec_anchored re text s e, sc1)
+            else pikevm_exec re text s e true sc1
+
+private pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h v ->
+    Int.wrapping_mul (h ^ v) 16777619u
+
+def scan_stats :: ref CompiledRegex -> ref [ubyte] -> own bool -> (i64 * i32u) = \re text with_captures ->
+    let len = text.length
+    let init_cache = make_cache re
+    if !with_captures then
+        let rec loop = \pos count h sc ->
+            if pos > len then (count, h)
+            else
+                let (hit_opt, sc1) = find_at re text pos sc
+                match hit_opt with
+                | Maybe.None -> (count, h)
+                | Maybe.Some (s, e) ->
+                    let h2 = fnv1a_step (fnv1a_step h (s as i32u)) (e as i32u)
+                    let next_pos = if e > s then e else s + 1
+                    loop next_pos (count + 1) h2 sc1
+        loop 0 0 2166136261u init_cache
+    else
+        let ng = re.num_groups
+        let rec loop_cap = \pos count h sc ->
+            if pos > len then (count, h)
+            else
+                let (cap_opt, sc1) = captures_at re text pos sc
+                match cap_opt with
+                | Maybe.None -> (count, h)
+                | Maybe.Some slots ->
+                    let h2 =
+                        Iter.range 0 ng
+                        |> Iter.fold (\acc g ->
+                            let raw_s = slots[2 * g]
+                            let raw_e = slots[2 * g + 1]
+                            let gs = if raw_s < 0 then 0xffffffffu else raw_s as i32u
+                            let ge = if raw_e < 0 then 0xffffffffu else raw_e as i32u
+                            fnv1a_step (fnv1a_step acc gs) ge) h
+                    let s = slots[0]
+                    let e = slots[1]
+                    let next_pos = if e > s then e else s + 1
+                    loop_cap next_pos (count + 1) h2 sc1
+        loop_cap 0 0 2166136261u init_cache

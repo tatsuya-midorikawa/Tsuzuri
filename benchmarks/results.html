@@ -26,6 +26,7 @@
 
     /* Language palette */
     --c-tsuzuri: #3b82f6;
+    --c-tsuzuri-fp: #38bdf8;
     --c-c: #10b981;
     --c-cpp: #6366f1;
     --c-rust: #f97316;
@@ -56,6 +57,7 @@
     --shadow: 0 6px 22px rgba(15, 23, 42, 0.07);
 
     --c-tsuzuri: #2563eb;
+    --c-tsuzuri-fp: #0284c7;
     --c-c: #059669;
     --c-cpp: #4f46e5;
     --c-rust: #ea580c;
@@ -869,12 +871,12 @@
     </div>
   </section>
 
-  <!-- 5. Multi-Language Algorithm Suite (9 Languages x 5 Viewpoints) -->
+  <!-- 5. Multi-Language Algorithm Suite (9 Languages / 10 Implementations x 5 Viewpoints) -->
   <section class="section" id="sec-algo">
     <div class="section-head">
       <div>
-        <h2 class="section-title">5. アルゴリズム 9言語 × 5観点比較（<code>benchmarks/algorithm</code>）</h2>
-        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン・グラフ探索等）不使用・各言語の最適イディオムによる自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。</p>
+        <h2 class="section-title">5. アルゴリズム 9言語・10実装 × 5観点比較（<code>benchmarks/algorithm</code>）</h2>
+        <p class="section-desc">外部ライブラリ（圧縮・正規表現エンジン・グラフ探索等）不使用の自己完結実装を <strong>処理速度・メモリ (RSS)・SLOC・ビルド速度・バイナリサイズ</strong> の 5 観点で横断評価します。Tsuzuri は命令型最適化版 <code>Tsuzuri</code>（<code>PW03-after</code>）に加え、<code>let mut</code>・<code>while</code>・<code>for</code> ゼロの純粋関数型版 <code>Tsuzuri (FP)</code>（同一 Wave 3 コンパイラ <code>ac87327f</code> 実測）を併記しています。</p>
       </div>
       <div class="pill-group" id="algoSuiteTabs"></div>
     </div>
@@ -988,15 +990,16 @@
 <script>
 (() => {
   const LANGS = [
-    { id: "tsuzuri", label: "Tsuzuri", color: "var(--c-tsuzuri)" },
-    { id: "c",       label: "C",       color: "var(--c-c)" },
-    { id: "cpp",     label: "C++20",   color: "var(--c-cpp)" },
-    { id: "rust",    label: "Rust",    color: "var(--c-rust)" },
-    { id: "go",      label: "Go",      color: "var(--c-go)" },
-    { id: "zig",     label: "Zig",     color: "var(--c-zig)" },
-    { id: "csharp",  label: "C#",      color: "var(--c-csharp)" },
-    { id: "javascript", label: "JavaScript", color: "var(--c-javascript)" },
-    { id: "python",  label: "Python",  color: "var(--c-python)" },
+    { id: "tsuzuri",    label: "Tsuzuri",      color: "var(--c-tsuzuri)" },
+    { id: "tsuzuri_fp", label: "Tsuzuri (FP)", color: "var(--c-tsuzuri-fp)" },
+    { id: "c",          label: "C",            color: "var(--c-c)" },
+    { id: "cpp",        label: "C++20",        color: "var(--c-cpp)" },
+    { id: "rust",       label: "Rust",         color: "var(--c-rust)" },
+    { id: "go",         label: "Go",           color: "var(--c-go)" },
+    { id: "zig",        label: "Zig",          color: "var(--c-zig)" },
+    { id: "csharp",     label: "C#",           color: "var(--c-csharp)" },
+    { id: "javascript", label: "JavaScript",   color: "var(--c-javascript)" },
+    { id: "python",     label: "Python",       color: "var(--c-python)" },
   ];
   const LANG_MAP = Object.fromEntries(LANGS.map(l => [l.id, l]));
 
@@ -1059,16 +1062,16 @@
     { suite: "apps", name: "graph_bfs", size: "100,000", times: { tsuzuri: 3.7104, c: 3.5147, cpp: 3.5617, rust: 3.6330, go: 4.6152, zig: 8.0057 }, rss: { tsuzuri: 14.72, c: 14.70, cpp: 14.70, rust: 14.75, go: 18.14, zig: 14.77 }, note: "CSR グラフ構築 + BFS で C / C++ / Rust と同等、Go より高速" },
     { suite: "apps", name: "spectral_norm", size: "500", times: { tsuzuri: 9.4107, c: 9.0170, cpp: 9.0363, rust: 9.1363, go: 9.4167, zig: 9.8225 }, rss: { tsuzuri: 1.75, c: 1.70, cpp: 1.73, rust: 1.81, go: 4.28, zig: 1.73 }, note: "厳密 IEEE 754 昇順 f64 行列反復（RSS は Go の約 1/2.4）" },
 
-    // algorithm (9) - benchmarks/algorithm/{deflate,regex,dijkstra} (1 MiB mixed corpora, 9 languages, Wave 3 PW03-after; regex speeds Wave 1 3-trial)
-    { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.111, c: 2.059, cpp: 2.063, rust: 1.878, zig: 2.392, go: 3.659, csharp: 3.032, javascript: 4.931, python: 227.304 }, rss: { tsuzuri: 3.28, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.83, csharp: 42.61, javascript: 43.33, python: 24.33 }, note: "RFC 1951 高速圧縮 L1 相当（473.7 MiB/s、RSS 3.28 MiB、Wave 3 PW03-after）" },
-    { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.283, c: 9.014, cpp: 8.750, rust: 9.271, zig: 9.594, go: 11.804, csharp: 11.215, javascript: 15.376, python: 928.725 }, rss: { tsuzuri: 3.28, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.83, csharp: 42.61, javascript: 43.33, python: 24.33 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、107.7 MiB/s、RSS 3.28 MiB）" },
-    { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.925, c: 0.845, cpp: 0.844, rust: 0.968, zig: 0.875, go: 0.999, csharp: 1.007, javascript: 2.030, python: 59.499 }, rss: { tsuzuri: 3.08, c: 2.88, cpp: 2.92, rust: 3.05, zig: 3.05, go: 5.41, csharp: 42.05, javascript: 39.75, python: 20.80 }, note: "RFC 1951 高速展開（1,081.1 MiB/s、RSS 3.08 MiB）" },
-    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.365, c: 0.500, cpp: 0.496, rust: 0.799, zig: 0.913, go: 0.764, csharp: 1.332, javascript: 2.291, python: 17.717 }, ranges: { tsuzuri: [0.364, 0.369], c: [0.499, 0.677], cpp: [0.436, 0.597], rust: [0.795, 0.877], zig: [0.752, 1.035], go: [0.755, 0.780], csharp: [1.331, 1.384], javascript: [2.275, 2.307], python: [17.695, 17.719] }, rss: { tsuzuri: 3.58, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 39.03, python: 22.23 }, note: "正規表現 複合リテラル走査（独立3試行中央値 0.365 ms / 幅 0.364〜0.369 ms、2,739.7 MiB/s：全9言語と幅非重複で第1位）" },
-    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 2.959, c: 2.473, cpp: 2.489, rust: 2.982, zig: 2.824, go: 3.539, csharp: 3.864, javascript: 4.726, python: 98.057 }, ranges: { tsuzuri: [2.866, 2.964], c: [2.399, 2.730], cpp: [2.460, 2.655], rust: [2.958, 3.052], zig: [2.762, 2.947], go: [3.488, 3.549], csharp: [3.859, 3.872], javascript: [4.711, 4.787], python: [97.444, 98.079] }, rss: { tsuzuri: 3.58, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 39.03, python: 22.23 }, note: "正規表現 遅延DFA状態遷移（独立3試行中央値 2.959 ms / 幅 2.866〜2.964 ms、338.0 MiB/s。注: C・C++ はマスクも境界検査もなしで表を引き、ほかの7実装は & DFA_MASK でマスクするため同じ仕事ではない）" },
-    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.513, c: 0.516, cpp: 0.501, rust: 0.755, zig: 0.518, go: 0.545, csharp: 0.555, javascript: 0.956, python: 20.189 }, ranges: { tsuzuri: [0.501, 0.515], c: [0.491, 0.518], cpp: [0.498, 0.514], rust: [0.754, 0.793], zig: [0.503, 0.520], go: [0.543, 0.545], csharp: [0.548, 0.573], javascript: [0.950, 0.961], python: [20.171, 20.267] }, rss: { tsuzuri: 3.75, c: 2.98, cpp: 3.41, rust: 3.63, zig: 3.95, go: 6.17, csharp: 43.28, javascript: 38.72, python: 22.42 }, note: "正規表現 6グループ捕捉抽出（独立3試行中央値 0.513 ms / 幅 0.501〜0.515 ms、1,949.3 MiB/s：C・C++・Zig と同等、Go・C#・Rust・JS・Python と幅非重複で高速）" },
-    { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 0.895, c: 0.723, cpp: 0.790, rust: 0.905, zig: 1.147, go: 1.113, csharp: 0.958, javascript: 2.117, python: 22.410 }, rss: { tsuzuri: 5.19, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.77, go: 8.14, csharp: 43.17, javascript: 38.69, python: 27.55 }, note: "道路網 CSV パース + 双方向 CSR 構築（1,117.3 MiB/s、Wave 3 PW03-after）" },
-    { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.166, c: 4.003, cpp: 3.881, rust: 4.146, zig: 4.190, go: 8.798, csharp: 8.193, javascript: 10.987, python: 101.412 }, rss: { tsuzuri: 5.19, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.77, go: 8.14, csharp: 43.17, javascript: 38.69, python: 27.55 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（Wave 3 PW03-after）" },
-    { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.609, c: 5.128, cpp: 5.220, rust: 5.478, zig: 5.587, go: 10.297, csharp: 9.646, javascript: 14.181, python: 167.558 }, rss: { tsuzuri: 5.77, c: 4.94, cpp: 5.25, rust: 5.11, zig: 5.77, go: 8.14, csharp: 43.75, javascript: 41.45, python: 27.61 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（11,410 Q/s、Wave 3 PW03-after）" },
+    // algorithm (9) - benchmarks/algorithm/{deflate,regex,dijkstra} (1 MiB mixed corpora, 9 languages Wave 3 PW03-after + Tsuzuri (FP) Wave 3 ac87327f; regex speeds Wave 1 3-trial)
+    { suite: "algorithm", name: "deflate_fast", size: "1,048,576 B", times: { tsuzuri: 2.111, tsuzuri_fp: 3.933, c: 2.059, cpp: 2.063, rust: 1.878, zig: 2.392, go: 3.659, csharp: 3.032, javascript: 4.931, python: 227.304 }, rss: { tsuzuri: 3.28, tsuzuri_fp: 3.92, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.83, csharp: 42.61, javascript: 43.33, python: 24.33 }, note: "RFC 1951 高速圧縮 L1 相当（473.7 MiB/s、純粋関数型 FP 254.3 MiB/s、Wave 3 PW03-after）" },
+    { suite: "algorithm", name: "deflate_default", size: "1,048,576 B", times: { tsuzuri: 9.283, tsuzuri_fp: 12.759, c: 9.014, cpp: 8.750, rust: 9.271, zig: 9.594, go: 11.804, csharp: 11.215, javascript: 15.376, python: 928.725 }, rss: { tsuzuri: 3.28, tsuzuri_fp: 3.92, c: 3.06, cpp: 4.11, rust: 3.23, zig: 4.23, go: 5.83, csharp: 42.61, javascript: 43.33, python: 24.33 }, note: "RFC 1951 標準圧縮 L6 相当（ハッシュ鎖 + Lazy 探索、107.7 MiB/s、FP 78.4 MiB/s）" },
+    { suite: "algorithm", name: "inflate", size: "1,048,576 B", times: { tsuzuri: 0.925, tsuzuri_fp: 1.456, c: 0.845, cpp: 0.844, rust: 0.968, zig: 0.875, go: 0.999, csharp: 1.007, javascript: 2.030, python: 59.499 }, rss: { tsuzuri: 3.08, tsuzuri_fp: 3.45, c: 2.88, cpp: 2.92, rust: 3.05, zig: 3.05, go: 5.41, csharp: 42.05, javascript: 39.75, python: 20.80 }, note: "RFC 1951 高速展開（1,081.1 MiB/s、FP 686.8 MiB/s・RSS 3.45 MiB）" },
+    { suite: "algorithm", name: "regex_prefilter", size: "1,048,576 B", times: { tsuzuri: 0.365, tsuzuri_fp: 0.591, c: 0.500, cpp: 0.496, rust: 0.799, zig: 0.913, go: 0.764, csharp: 1.332, javascript: 2.291, python: 17.717 }, ranges: { tsuzuri: [0.364, 0.369], c: [0.499, 0.677], cpp: [0.436, 0.597], rust: [0.795, 0.877], zig: [0.752, 1.035], go: [0.755, 0.780], csharp: [1.331, 1.384], javascript: [2.275, 2.307], python: [17.695, 17.719] }, rss: { tsuzuri: 3.58, tsuzuri_fp: 4.28, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 39.03, python: 22.23 }, note: "正規表現 複合リテラル走査（独立3試行中央値 0.365 ms / 幅 0.364〜0.369 ms：全9言語と幅非重複で第1位、FP 単一実行 0.591 ms）" },
+    { suite: "algorithm", name: "regex_dfa", size: "1,048,576 B", times: { tsuzuri: 2.959, tsuzuri_fp: 9.686, c: 2.473, cpp: 2.489, rust: 2.982, zig: 2.824, go: 3.539, csharp: 3.864, javascript: 4.726, python: 98.057 }, ranges: { tsuzuri: [2.866, 2.964], c: [2.399, 2.730], cpp: [2.460, 2.655], rust: [2.958, 3.052], zig: [2.762, 2.947], go: [3.488, 3.549], csharp: [3.859, 3.872], javascript: [4.711, 4.787], python: [97.444, 98.079] }, rss: { tsuzuri: 3.58, tsuzuri_fp: 4.28, c: 2.92, cpp: 3.27, rust: 3.47, zig: 3.80, go: 6.08, csharp: 43.45, javascript: 39.03, python: 22.23 }, note: "正規表現 遅延DFA状態遷移（独立3試行中央値 2.959 ms、FP 単一実行 9.686 ms。注: C・C++ は無マスク・無境界検査のため同じ仕事ではない）" },
+    { suite: "algorithm", name: "regex_captures", size: "1,048,576 B", times: { tsuzuri: 0.513, tsuzuri_fp: 1.998, c: 0.516, cpp: 0.501, rust: 0.755, zig: 0.518, go: 0.545, csharp: 0.555, javascript: 0.956, python: 20.189 }, ranges: { tsuzuri: [0.501, 0.515], c: [0.491, 0.518], cpp: [0.498, 0.514], rust: [0.754, 0.793], zig: [0.503, 0.520], go: [0.543, 0.545], csharp: [0.548, 0.573], javascript: [0.950, 0.961], python: [20.171, 20.267] }, rss: { tsuzuri: 3.75, tsuzuri_fp: 3.55, c: 2.98, cpp: 3.41, rust: 3.63, zig: 3.95, go: 6.17, csharp: 43.28, javascript: 38.72, python: 22.42 }, note: "正規表現 6グループ捕捉抽出（独立3試行中央値 0.513 ms、FP 単一実行 1.998 ms・RSS 3.55 MiB）" },
+    { suite: "algorithm", name: "dijkstra_build", size: "1,048,576 B", times: { tsuzuri: 0.895, tsuzuri_fp: 3.044, c: 0.723, cpp: 0.790, rust: 0.905, zig: 1.147, go: 1.113, csharp: 0.958, javascript: 2.117, python: 22.410 }, rss: { tsuzuri: 5.19, tsuzuri_fp: 5.08, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.77, go: 8.14, csharp: 43.17, javascript: 38.69, python: 27.55 }, note: "道路網 CSV パース + 双方向 CSR 構築（1,117.3 MiB/s、FP 328.5 MiB/s、Wave 3 PW03-after）" },
+    { suite: "algorithm", name: "dijkstra_sssp", size: "9,131V / 16Q", times: { tsuzuri: 4.166, tsuzuri_fp: 6.493, c: 4.003, cpp: 3.881, rust: 4.146, zig: 4.190, go: 8.798, csharp: 8.193, javascript: 10.987, python: 101.412 }, rss: { tsuzuri: 5.19, tsuzuri_fp: 5.08, c: 4.69, cpp: 5.25, rust: 4.88, zig: 5.77, go: 8.14, csharp: 43.17, javascript: 38.69, python: 27.55 }, note: "4分木トーナメントヒープ 単一始点全頂点最短経路 16クエリ（FP 6.493 ms は Go/C#/JS 超、Wave 3 PW03-after）" },
+    { suite: "algorithm", name: "dijkstra_bidir", size: "9,131V / 64Q", times: { tsuzuri: 5.609, tsuzuri_fp: 8.709, c: 5.128, cpp: 5.220, rust: 5.478, zig: 5.587, go: 10.297, csharp: 9.646, javascript: 14.181, python: 167.558 }, rss: { tsuzuri: 5.77, tsuzuri_fp: 5.53, c: 4.94, cpp: 5.25, rust: 5.11, zig: 5.77, go: 8.14, csharp: 43.75, javascript: 41.45, python: 27.61 }, note: "64-bit エポックパック双方向 Dijkstra 64クエリ（11,410 Q/s、FP 7,349 Q/s・RSS 5.53 MiB・333 SLOC、Wave 3 PW03-after）" },
   ];
 
   // Multi-language 5-dimension algorithm benchmark suites (benchmarks/algorithm/*, Wave 2 PW02-after)
@@ -1106,11 +1109,11 @@
         rssMin: 2.3, rssMax: 68, rssTicks: [3, 6, 15, 30, 60],
         buildMin: 250, buildMax: 9800, buildTicks: [350, 1000, 3000, 7500],
         binMin: 38, binMax: 3200, binTicks: [50, 150, 500, 2000],
-        posSloc: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [13, 4, "start"], cpp: [11, 3, "start"], javascript: [-20, -4, "end"], python: [-16, 4, "end"] },
-        posSlocFull: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [12, 4, "start"], cpp: [11, 1, "start"], javascript: [21, 5, "start"], python: [-16, 4, "end"] },
-        posRss: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], zig: [11, 2, "start"], cpp: [-9, -6, "end"], rust: [11, 5, "start"], c: [-9, 10, "end"], javascript: [-11, 4, "end"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
-        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], zig: [11, 3, "start"], cpp: [-9, 11, "end"], rust: [11, -1, "start"], c: [-9, 10, "end"], javascript: [11, 4, "start"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
-        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, 4, "end"], tsuzuri: [0, -13, "middle"], zig: [-11, 4, "end"] },
+        posSloc: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [13, 4, "start"], tsuzuri_fp: [0, -13, "middle"], cpp: [11, 3, "start"], javascript: [-20, -4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { rust: [11, 4, "start"], go: [11, 4, "start"], zig: [11, 4, "start"], csharp: [19, 5, "start"], c: [-10, -4, "end"], tsuzuri: [12, 4, "start"], tsuzuri_fp: [10, 12, "start"], cpp: [11, 1, "start"], javascript: [21, 5, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [10, -6, "start"], zig: [11, 2, "start"], cpp: [-9, -6, "end"], rust: [11, 5, "start"], c: [-9, 10, "end"], javascript: [-11, 4, "end"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [10, -6, "start"], zig: [11, 3, "start"], cpp: [-9, 11, "end"], rust: [11, -1, "start"], c: [-9, 10, "end"], javascript: [11, 4, "start"], csharp: [11, 4, "start"], python: [-11, 4, "end"] },
+        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, 4, "end"], tsuzuri: [0, -13, "middle"], tsuzuri_fp: [11, -4, "start"], zig: [-11, 4, "end"] },
       },
       notes: [
         {
@@ -1128,6 +1131,7 @@
       ],
       rows: [
         { id: "tsuzuri", w1Ms: 2.111, w1MibS: 473.7, w2Ms: 9.283, w2MibS: 107.7, w3Ms: 0.925, w3MibS: 1081.1, gmMs: 2.627, rssA: 3.28, rssB: 3.08, coreSloc: 829, totalSloc: 955, buildO3: 911.4,  buildO0: 319.9,  buildNote: "std・ランタイム warm / PB49 / ウォーム ~21 ms", binKB: 121.4, stripKB: 115.6, textKB: 69.8, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 3.933, w1MibS: 254.3, w2Ms: 12.759, w2MibS: 78.4, w3Ms: 1.456, w3MibS: 686.8, gmMs: 4.181, rssA: 3.92, rssB: 3.45, coreSloc: 830, totalSloc: 963, buildO3: 1285.8, buildO0: 381.6, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 141.8, stripKB: 132.2, textKB: 87.6, kind: "executable" },
         { id: "c",       w1Ms: 2.059, w1MibS: 485.7, w2Ms: 9.014, w2MibS: 110.9, w3Ms: 0.845, w3MibS: 1183.4, gmMs: 2.503, rssA: 3.06, rssB: 2.88, coreSloc: 836, totalSloc: 971, buildO3: 339.2,  buildO0: 124.7,  buildNote: "clang -O3", binKB: 50.8,  stripKB: 50.1,  textKB: 18.4,  kind: "executable" },
         { id: "cpp",     w1Ms: 2.063, w1MibS: 484.7, w2Ms: 8.750, w2MibS: 114.3, w3Ms: 0.844, w3MibS: 1184.9, gmMs: 2.479, rssA: 4.11, rssB: 2.92, coreSloc: 795, totalSloc: 924, buildO3: 1453.4, buildO0: 1175.0, buildNote: "clang++ -std=c++20", binKB: 72.0,  stripKB: 69.3,  textKB: 22.6,  kind: "executable" },
         { id: "rust",    w1Ms: 1.878, w1MibS: 532.4, w2Ms: 9.271, w2MibS: 107.9, w3Ms: 0.968, w3MibS: 1032.6, gmMs: 2.564, rssA: 3.23, rssB: 3.05, coreSloc: 1085, totalSloc: 1241, buildO3: 2925.9, buildO0: 306.2, buildNote: "forbid(unsafe_code)", binKB: 488.8, stripKB: 396.9, textKB: 259.7, kind: "executable" },
@@ -1171,11 +1175,11 @@
         rssMin: 2.3, rssMax: 58, rssTicks: [3, 5, 10, 20, 45],
         buildMin: 320, buildMax: 11500, buildTicks: [450, 1200, 3500, 8500],
         binMin: 42, binMax: 3400, binTicks: [60, 200, 600, 2000],
-        posSloc: { c: [-10, 5, "end"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], rust: [11, -4, "start"], zig: [-10, 4, "end"], cpp: [11, 4, "start"], csharp: [19, 5, "start"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
-        posSlocFull: { c: [-10, 5, "end"], go: [11, 3, "start"], tsuzuri: [0, -14, "middle"], rust: [11, -4, "start"], zig: [10, 12, "start"], cpp: [0, 18, "middle"], csharp: [19, 6, "start"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
-        posRss: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], zig: [0, -11, "middle"], rust: [10, 4, "start"], cpp: [10, 4, "start"], c: [0, 16, "middle"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
-        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], zig: [10, -4, "start"], rust: [10, 10, "start"], cpp: [-4, -12, "middle"], c: [-9, 12, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
-        posBuild: { go: [11, 4, "start"], c: [11, 4, "start"], cpp: [11, 4, "start"], tsuzuri: [-11, 4, "end"], rust: [-11, 10, "end"], zig: [-11, -10, "end"] },
+        posSloc: { c: [-10, 5, "end"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [-11, -6, "end"], rust: [11, -4, "start"], zig: [-10, 4, "end"], cpp: [11, 4, "start"], csharp: [19, 5, "start"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { c: [-10, 5, "end"], go: [11, 3, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [10, -8, "start"], rust: [11, -4, "start"], zig: [10, 12, "start"], cpp: [0, 18, "middle"], csharp: [19, 6, "start"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], tsuzuri_fp: [-10, -8, "end"], zig: [0, -11, "middle"], rust: [10, 4, "start"], cpp: [10, 4, "start"], c: [0, 16, "middle"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], tsuzuri: [0, -13, "middle"], tsuzuri_fp: [10, -8, "start"], zig: [10, -4, "start"], rust: [10, 10, "start"], cpp: [-4, -12, "middle"], c: [-9, 12, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
+        posBuild: { go: [11, 4, "start"], c: [11, 4, "start"], cpp: [11, 4, "start"], tsuzuri: [-11, 4, "end"], tsuzuri_fp: [11, -6, "start"], rust: [-11, 10, "end"], zig: [-11, -10, "end"] },
       },
       notes: [
         {
@@ -1193,6 +1197,7 @@
       ],
       rows: [
         { id: "tsuzuri", w1Ms: 0.365, w1Range: [0.364, 0.369], w1MibS: 2739.7, w2Ms: 2.959, w2Range: [2.866, 2.964], w2MibS: 338.0, w3Ms: 0.513, w3Range: [0.501, 0.515], w3MibS: 1949.3, gmMs: 0.817, gmRange: [0.814, 0.822], rssA: 3.58, rssB: 3.75, coreSloc: 1512, totalSloc: 1684, buildO3: 1190.1, buildO0: 355.4,  buildNote: "std・ランタイム warm / ウォーム ~21 ms", binKB: 139.0, stripKB: 132.2, textKB: 101.0, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 0.591, w1MibS: 1692.0, w2Ms: 9.686, w2MibS: 103.2, w3Ms: 1.998, w3MibS: 500.5, gmMs: 2.253, rssA: 4.28, rssB: 3.55, coreSloc: 1572, totalSloc: 1740, buildO3: 2309.6, buildO0: 485.3, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 206.9, stripKB: 196.8, textKB: 165.3, kind: "executable" },
         { id: "c",       w1Ms: 0.500, w1Range: [0.499, 0.677], w1MibS: 2000.0, w2Ms: 2.473, w2Range: [2.399, 2.730], w2MibS: 404.4, w3Ms: 0.516, w3Range: [0.491, 0.518], w3MibS: 1938.0, gmMs: 0.853, gmRange: [0.847, 0.984], rssA: 2.92, rssB: 2.98, coreSloc: 1832, totalSloc: 2010, buildO3: 536.9,  buildO0: 217.8,  buildNote: "clang -O3", binKB: 67.4,  stripKB: 66.7,  textKB: 31.2,  kind: "executable" },
         { id: "cpp",     w1Ms: 0.496, w1Range: [0.436, 0.597], w1MibS: 2015.6, w2Ms: 2.489, w2Range: [2.460, 2.655], w2MibS: 401.8, w3Ms: 0.501, w3Range: [0.498, 0.514], w3MibS: 1996.3, gmMs: 0.850, gmRange: [0.813, 0.934], rssA: 3.27, rssB: 3.41, coreSloc: 1428, totalSloc: 1591, buildO3: 1886.5, buildO0: 1363.6, buildNote: "clang++ -std=c++20", binKB: 73.8,  stripKB: 68.1,  textKB: 42.5,  kind: "executable" },
         { id: "rust",    w1Ms: 0.799, w1Range: [0.795, 0.877], w1MibS: 1250.8, w2Ms: 2.982, w2Range: [2.958, 3.052], w2MibS: 335.4, w3Ms: 0.755, w3Range: [0.754, 0.793], w3MibS: 1325.0, gmMs: 1.236, gmRange: [1.210, 1.264], rssA: 3.47, rssB: 3.63, coreSloc: 1539, totalSloc: 1682, buildO3: 3046.8, buildO0: 334.7,  buildNote: "forbid(unsafe_code)", binKB: 490.9, stripKB: 397.1, textKB: 269.5, kind: "executable" },
@@ -1239,11 +1244,11 @@
         rssMin: 3.8, rssMax: 56, rssTicks: [4.5, 8, 16, 30, 45],
         buildMin: 200, buildMax: 9800, buildTicks: [300, 1000, 3000, 7700],
         binMin: 26, binMax: 3200, binTicks: [35, 140, 500, 2400],
-        posSloc: { c: [-10, -4, "end"], zig: [11, 4, "start"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
-        posSlocFull: { c: [-10, -4, "end"], zig: [11, 4, "start"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
-        posRss: { go: [10, 4, "start"], zig: [11, 4, "start"], cpp: [-9, -8, "end"], tsuzuri: [0, -14, "middle"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
-        posRssFull: { go: [10, 4, "start"], zig: [11, 4, "start"], cpp: [-9, -8, "end"], tsuzuri: [0, -14, "middle"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
-        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, -6, "end"], tsuzuri: [0, 17, "middle"], zig: [-11, 4, "end"] },
+        posSloc: { c: [-10, -4, "end"], zig: [11, 4, "start"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [11, 4, "start"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [-19, 4, "end"], python: [-16, 4, "end"] },
+        posSlocFull: { c: [-10, -4, "end"], zig: [11, 4, "start"], go: [11, 4, "start"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [11, 4, "start"], rust: [11, 9, "start"], csharp: [19, 4, "start"], cpp: [-10, 8, "end"], javascript: [19, 4, "start"], python: [-16, 4, "end"] },
+        posRss: { go: [10, 4, "start"], zig: [11, 4, "start"], cpp: [-9, -8, "end"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [10, 4, "start"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [11, 4, "start"], javascript: [-11, 4, "end"], python: [-11, 4, "end"] },
+        posRssFull: { go: [10, 4, "start"], zig: [11, 4, "start"], cpp: [-9, -8, "end"], tsuzuri: [0, -14, "middle"], tsuzuri_fp: [10, 4, "start"], rust: [11, 9, "start"], c: [-9, 10, "end"], csharp: [-10, 4, "end"], javascript: [11, 5, "start"], python: [-11, 4, "end"] },
+        posBuild: { c: [11, 4, "start"], go: [11, 4, "start"], cpp: [11, 4, "start"], rust: [-11, -6, "end"], tsuzuri: [0, 17, "middle"], tsuzuri_fp: [0, -14, "middle"], zig: [-11, 4, "end"] },
       },
       notes: [
         {
@@ -1261,6 +1266,7 @@
       ],
       rows: [
         { id: "tsuzuri", w1Ms: 0.895, w1MibS: 1117.3, w2Ms: 4.166, w2MibS: 3840.6, w3Ms: 5.609, w3MibS: 11410.2, gmMs: 2.755, rssA: 5.19, rssB: 5.77, coreSloc: 589, totalSloc: 733, buildO3: 766.5,  buildO0: 280.5,  buildNote: "std・ランタイム warm / ウォーム ~32 ms", binKB: 105.5, stripKB: 99.4, textKB: 65.8, kind: "executable" },
+        { id: "tsuzuri_fp", w1Ms: 3.044, w1MibS: 328.5, w2Ms: 6.493, w2MibS: 2464.2, w3Ms: 8.709, w3MibS: 7348.7, gmMs: 5.563, rssA: 5.08, rssB: 5.53, coreSloc: 333, totalSloc: 474, buildO3: 913.2, buildO0: 334.0, buildNote: "std・ランタイム warm / 純粋関数型", binKB: 123.5, stripKB: 115.6, textKB: 81.3, kind: "executable" },
         { id: "c",       w1Ms: 0.723, w1MibS: 1383.1, w2Ms: 4.003, w2MibS: 3997.0, w3Ms: 5.128, w3MibS: 12480.5, gmMs: 2.457, rssA: 4.69, rssB: 4.94, coreSloc: 648, totalSloc: 807, buildO3: 253.2,  buildO0: 127.8,  buildNote: "clang -O3", binKB: 34.4,  stripKB: 34.2,  textKB: 9.8,  kind: "executable" },
         { id: "cpp",     w1Ms: 0.790, w1MibS: 1266.0, w2Ms: 3.881, w2MibS: 4122.6, w3Ms: 5.220, w3MibS: 12260.5, gmMs: 2.520, rssA: 5.25, rssB: 5.25, coreSloc: 541, totalSloc: 676, buildO3: 1296.5, buildO0: 1091.6, buildNote: "clang++ -std=c++20", binKB: 53.5,  stripKB: 51.7,  textKB: 13.6, kind: "executable" },
         { id: "rust",    w1Ms: 0.905, w1MibS: 1105.4, w2Ms: 4.146, w2MibS: 3859.1, w3Ms: 5.478, w3MibS: 11683.1, gmMs: 2.739, rssA: 4.88, rssB: 5.11, coreSloc: 585, totalSloc: 709, buildO3: 2719.2, buildO0: 273.2,  buildNote: "forbid(unsafe_code)", binKB: 472.7, stripKB: 380.9, textKB: 245.7, kind: "executable" },
@@ -1349,8 +1355,8 @@
     return e => Math.abs(getMs(e) - minVal) < 1e-12;
   };
 
-  // Compute Head-to-Head stats
-  const COMPARISONS = LANGS.filter(l => l.id !== "tsuzuri").map(lang => {
+  // Compute Head-to-Head stats (Tsuzuri vs the 8 other languages)
+  const COMPARISONS = LANGS.filter(l => l.id !== "tsuzuri" && l.id !== "tsuzuri_fp").map(lang => {
     const shared = WORKLOADS.filter(w => w.times[lang.id] !== undefined);
     const ratios = shared.map(w => w.times[lang.id] / w.times.tsuzuri);
     const matchedRatios = shared
@@ -1763,11 +1769,11 @@
         const isFastest = fastestCheck(e);
         return `
           <div class="lang-bar-row">
-            <div class="lang-bar-label ${e.id === "tsuzuri" ? "is-tz" : ""}">
+            <div class="lang-bar-label ${e.id === "tsuzuri" || e.id === "tsuzuri_fp" ? "is-tz" : ""}">
               <span class="swatch" style="background:${e.color}"></span>${e.label}
             </div>
             <div class="lang-bar-track">
-              <div class="lang-bar-fill" style="width:${widthPct}%;background:${e.color};opacity:${e.id === "tsuzuri" || isFastest ? 1 : 0.72};"></div>
+              <div class="lang-bar-fill" style="width:${widthPct}%;background:${e.color};opacity:${e.id === "tsuzuri" || e.id === "tsuzuri_fp" || isFastest ? 1 : 0.72};"></div>
             </div>
             <div class="lang-bar-val ${isFastest ? "fastest" : ""}">${valueLabel}</div>
           </div>
@@ -2062,13 +2068,13 @@
     }
     for (const p of pts) {
       const l = LANG_MAP[p.row.id];
-      const isTz = p.row.id === "tsuzuri";
+      const isTz = p.row.id === "tsuzuri" || p.row.id === "tsuzuri_fp";
       const [dx, dy, anchor] = p.pos;
       svg += `
         <g class="algo-pt" data-lang="${p.row.id}" style="cursor:pointer">
           <circle cx="${p.x}" cy="${p.y}" r="${isTz ? p.rad + 1.8 : p.rad}" fill="${l.color}" fill-opacity="${isTz ? 0.42 : 0.25}" stroke="${l.color}" stroke-width="${isTz ? 2.6 : 1.8}"/>
           <circle cx="${p.x}" cy="${p.y}" r="2.8" fill="${l.color}"/>
-          <text x="${p.x + dx}" y="${p.y + dy}" text-anchor="${anchor}" fill="${isTz ? "var(--c-tsuzuri)" : "var(--text)"}" font-size="11.5" font-weight="${isTz ? 800 : 600}">${l.label}</text>
+          <text x="${p.x + dx}" y="${p.y + dy}" text-anchor="${anchor}" fill="${isTz ? l.color : "var(--text)"}" font-size="11.5" font-weight="${isTz ? 800 : 600}">${l.label}</text>
         </g>
       `;
     }
@@ -2187,12 +2193,12 @@
           ? soleSpeedWinner(r)
           : (algoMetric !== "binary" || r.kind === "executable") && Math.abs(v - bestVal) < 1e-6;
       return `
-        <div class="lang-bar-row algo-bar-row" data-lang="${r.id}" style="grid-template-columns: 112px 1fr 185px;cursor:pointer;">
-          <div class="lang-bar-label ${r.id === "tsuzuri" ? "is-tz" : ""}">
+        <div class="lang-bar-row algo-bar-row" data-lang="${r.id}" style="grid-template-columns: 120px 1fr 185px;cursor:pointer;">
+          <div class="lang-bar-label ${r.id === "tsuzuri" || r.id === "tsuzuri_fp" ? "is-tz" : ""}">
             <span class="swatch" style="background:${l.color}"></span>${l.label}
           </div>
           <div class="lang-bar-track" style="height:17px;">
-            <div class="lang-bar-fill" style="width:${pct}%;background:${l.color};opacity:${r.id === "tsuzuri" || isBest ? 1 : 0.76};"></div>
+            <div class="lang-bar-fill" style="width:${pct}%;background:${l.color};opacity:${r.id === "tsuzuri" || r.id === "tsuzuri_fp" || isBest ? 1 : 0.76};"></div>
           </div>
           <div class="lang-bar-val ${isBest ? "fastest" : ""}" style="width:auto;">${sp.fmt(r)}</div>
         </div>
@@ -2241,7 +2247,7 @@
               ? `${r.binKB.toFixed(1)} / ${r.stripKB.toFixed(1)} KB`
               : `${r.binKB.toFixed(1)} KB (${r.kind === "managed-dll" ? ".dll" : "script"})`;
             return `
-              <tr class="${r.id === "tsuzuri" ? "is-tz-row" : ""}">
+              <tr class="${r.id === "tsuzuri" || r.id === "tsuzuri_fp" ? "is-tz-row" : ""}">
                 <td><span class="swatch" style="background:${l.color};vertical-align:middle;margin-right:6px;"></span><strong>${l.label}</strong></td>
                 <td class="${bestW1(r) ? "best-cell" : ""}">${r.w1Ms.toFixed(3)} ms${fmtRange(r.w1Range)} (${r.w1MibS.toFixed(1)})</td>
                 <td class="${bestW2(r) ? "best-cell" : ""}">${r.w2Ms.toFixed(3)} ms${fmtRange(r.w2Range)} (${r.w2MibS.toFixed(1)})</td>
