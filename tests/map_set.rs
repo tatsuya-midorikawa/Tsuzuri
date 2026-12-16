@@ -132,41 +132,41 @@ fn make_vec key tag =
 def run_owned_churn :: unit -> bool
 fn run_owned_churn _u =
     let mut map: Map<string, Vec<string>> = Map.empty()
-    // Insert 700 keys in scrambled order to force chunk splits (MaxChunk = 512 -> 2+ chunks).
-    for i in 0i64 ..< 700 do
-        let k = (i * 353) % 700
-        map = Map.insert ($"key_{1000 + k}") (make_vec k 1) map
+    // Insert 1,324 keys in scrambled order to cross SINGLE_LIMIT (1,024) and force multi-chunk splits (3+ chunks).
+    for i in 0i64 ..< 1324 do
+        let k = (i * 353) % 1324
+        map = Map.insert ($"key_{10000 + k}") (make_vec k 1) map
     let split_chunks = Map.chunk_count (ref map)
-    let split_ok = split_chunks >= 2 && Map.len (ref map) == 700 && Map.invariants_hold (ref map)
+    let split_ok = split_chunks >= 3 && Map.len (ref map) == 1324 && Map.invariants_hold (ref map)
     // Heavy overwrite of existing owned values: old Vec<string> must drop, retained string key must stay valid.
-    for i in 0i64 ..< 700 do
-        let k = (i * 197) % 700
-        map = Map.insert ($"key_{1000 + k}") (make_vec k 2) map
-    let mut values_ok = Map.len (ref map) == 700 && Map.chunk_count (ref map) == split_chunks
-    for k in 0i64 ..< 700 do
-        let v = Map.at ($"key_{1000 + k}") (ref map)
+    for i in 0i64 ..< 1324 do
+        let k = (i * 197) % 1324
+        map = Map.insert ($"key_{10000 + k}") (make_vec k 2) map
+    let mut values_ok = Map.len (ref map) == 1324 && Map.chunk_count (ref map) == split_chunks
+    for k in 0i64 ..< 1324 do
+        let v = Map.at ($"key_{10000 + k}") (ref map)
         if Vec.len v != 2 || String.compare (Vec.at 0 v) (ref $"k{k}_v2") != 0 then values_ok = false
-    // Remove 600 keys to trigger chunk merges back down to 1 chunk, then clear the rest.
-    for i in 0i64 ..< 600 do
-        map = Map.remove ($"key_{1000 + i}") map
+    // Remove 1,224 keys to trigger chunk merges back down to 1 single-layer chunk, then clear the rest.
+    for i in 0i64 ..< 1224 do
+        map = Map.remove ($"key_{10000 + i}") map
     let merged_ok = Map.len (ref map) == 100 && Map.chunk_count (ref map) == 1 && Map.invariants_hold (ref map)
-    for i in 600i64 ..< 700 do
-        map = Map.remove ($"key_{1000 + i}") map
+    for i in 1224i64 ..< 1324 do
+        map = Map.remove ($"key_{10000 + i}") map
     let empty_ok = Map.is_empty (ref map) && Map.chunk_count (ref map) == 0 && Map.invariants_hold (ref map)
     split_ok && values_ok && merged_ok && empty_ok
 
 def run_owned_set_churn :: unit -> bool
 fn run_owned_set_churn _u =
     let mut set: Set<string> = Set.empty()
-    for i in 0i64 ..< 700 do
-        let k = (i * 353) % 700
-        set = Set.insert ($"s_{1000 + k}") set
-    let split_ok = Set.chunk_count (ref set) >= 2 && Set.len (ref set) == 700 && Set.invariants_hold (ref set)
-    for i in 0i64 ..< 600 do
-        set = Set.remove ($"s_{1000 + i}") set
+    for i in 0i64 ..< 1324 do
+        let k = (i * 353) % 1324
+        set = Set.insert ($"s_{10000 + k}") set
+    let split_ok = Set.chunk_count (ref set) >= 3 && Set.len (ref set) == 1324 && Set.invariants_hold (ref set)
+    for i in 0i64 ..< 1224 do
+        set = Set.remove ($"s_{10000 + i}") set
     let merged_ok = Set.chunk_count (ref set) == 1 && Set.len (ref set) == 100 && Set.invariants_hold (ref set)
-    for i in 600i64 ..< 700 do
-        set = Set.remove ($"s_{1000 + i}") set
+    for i in 1224i64 ..< 1324 do
+        set = Set.remove ($"s_{10000 + i}") set
     split_ok && merged_ok && Set.is_empty (ref set) && Set.chunk_count (ref set) == 0
 
 test "Map<string, Vec<string>> and Set<string> churn preserves invariants with zero leaks" =
@@ -176,14 +176,28 @@ test "Map<string, Vec<string>> and Set<string> churn preserves invariants with z
     Test.is_true (ok && used.allocs > 0 && used.allocs == used.frees)
 
 test "Map overwrite allocates nothing for i64 values" =
-    let mut map: Map<i64, i64> = Map.empty()
-    for i in 0i64 ..< 600 do
-        map = Map.insert i i map
-    let start = Alloc.snapshot ()
-    for i in 0i64 ..< 600 do
-        map = Map.insert i (i * 2) map
-    let used = Alloc.since start
-    Test.is_true (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && Maybe.get (Map.get 599 (ref map)) == 1198)
+    let mut single_map: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 900 do
+        single_map = Map.insert i i single_map
+    let start_single = Alloc.snapshot ()
+    for i in 0i64 ..< 900 do
+        single_map = Map.insert i (i * 2) single_map
+    let used_single = Alloc.since start_single
+    let mut multi_map: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 1200 do
+        multi_map = Map.insert i i multi_map
+    let start_multi = Alloc.snapshot ()
+    for i in 0i64 ..< 1200 do
+        multi_map = Map.insert i (i * 2) multi_map
+    let used_multi = Alloc.since start_multi
+    Test.is_true (
+        Map.chunk_count (ref single_map) == 1 &&
+        used_single.allocs == 0 && used_single.reallocs == 0 && used_single.frees == 0 &&
+        Maybe.get (Map.get 899 (ref single_map)) == 1798 &&
+        Map.chunk_count (ref multi_map) >= 3 &&
+        used_multi.allocs == 0 && used_multi.reallocs == 0 && used_multi.frees == 0 &&
+        Maybe.get (Map.get 1199 (ref multi_map)) == 2398
+    )
 "#;
     let module =
         analyze(churn_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
@@ -378,6 +392,103 @@ test "Map.change works with owned string keys tuple values and signed zero keys"
             "expected both Map.search_slice and Set.search_slice in IR (wasm={wasm})"
         );
     }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PR54: Dropping `Map` and `Set` values across the `SINGLE_LIMIT` (1,024) and multi-chunk boundaries
+/// runs `Drop` in strictly ascending key order on both native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn ordered_containers_drop_in_ascending_key_order_across_single_limit_and_chunks() {
+    let source = r#"record DropVal { key: i64, next: ref Atomic<i64>, ok: ref Atomic<i64> }
+
+instance Drop<DropVal> {
+    fn drop item =
+        let expected = Atomic.fetch_add item.next 1
+        if expected != item.key then Atomic.store item.ok 0
+}
+
+record DropKey { key: i64, next: ref Atomic<i64>, ok: ref Atomic<i64> }
+
+instance Eq<DropKey> {
+    fn eq a b = a.key == b.key
+    fn ne a b = a.key != b.key
+}
+
+instance Ord<DropKey> {
+    fn lt a b = a.key < b.key
+    fn le a b = a.key <= b.key
+    fn gt a b = a.key > b.key
+    fn ge a b = a.key >= b.key
+}
+
+instance Drop<DropKey> {
+    fn drop item =
+        let expected = Atomic.fetch_add item.next 1
+        if expected != item.key then Atomic.store item.ok 0
+}
+
+def build_and_drop_map :: i64 -> bool -> ref Atomic<i64> -> ref Atomic<i64> -> bool
+fn build_and_drop_map count expect_single next ok =
+    let mut map: Map<i64, DropVal> = Map.empty()
+    for i in 0i64 ..< count do
+        let k = (i * 353) % count
+        map = Map.insert k (DropVal { key: k, next: next, ok: ok }) map
+    let c = Map.chunk_count (ref map)
+    (if expect_single then c == 1 else c >= 3) && Map.invariants_hold (ref map)
+
+def check_map_drop_order :: i64 -> bool -> bool
+fn check_map_drop_order count expect_single =
+    let next = Atomic.create 0i64
+    let ok = Atomic.create 1i64
+    let chunks_ok = build_and_drop_map count expect_single (ref next) (ref ok)
+    chunks_ok && Atomic.load (ref next) == count && Atomic.load (ref ok) == 1
+
+def build_and_drop_set :: i64 -> bool -> ref Atomic<i64> -> ref Atomic<i64> -> bool
+fn build_and_drop_set count expect_single next ok =
+    let mut set: Set<DropKey> = Set.empty()
+    for i in 0i64 ..< count do
+        let k = (i * 353) % count
+        set = Set.insert (DropKey { key: k, next: next, ok: ok }) set
+    let c = Set.chunk_count (ref set)
+    (if expect_single then c == 1 else c >= 3) && Set.invariants_hold (ref set)
+
+def check_set_drop_order :: i64 -> bool -> bool
+fn check_set_drop_order count expect_single =
+    let next = Atomic.create 0i64
+    let ok = Atomic.create 1i64
+    let chunks_ok = build_and_drop_set count expect_single (ref next) (ref ok)
+    chunks_ok && Atomic.load (ref next) == count && Atomic.load (ref ok) == 1
+
+test "Map drops in ascending key order at SINGLE_LIMIT and across multiple chunks" =
+    Test.is_true (check_map_drop_order 1024 true && check_map_drop_order 1100 false)
+
+test "Set drops in ascending key order at SINGLE_LIMIT and across multiple chunks" =
+    Test.is_true (check_set_drop_order 1024 true && check_set_drop_order 1100 false)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
             let report = run_tests(

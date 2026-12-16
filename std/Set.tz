@@ -1,10 +1,14 @@
-/// The keys in ascending key order, kept in chunks of 1 to 512 keys (see `Map`): `head` is the first chunk and `rest` holds the others in order;
-/// `length` is the number of keys. A set without keys has an empty `head` and an empty `rest`, and any two neighbouring chunks hold more than
-/// 256 keys together.
+/// The keys in ascending key order (see `Map`). While `rest` is empty (a single-layer set), `head` holds 1 to `SINGLE_LIMIT` (1,024) keys so small
+/// sets search in one level without chasing chunk descriptors. Once an insertion exceeds `SINGLE_LIMIT`, `head` splits into chunks of 1 to 512 keys
+/// (`head` is the first chunk and `rest` holds the others in order), and any two neighbouring chunks hold more than 256 keys together. A set without
+/// keys has an empty `head` and an empty `rest`; `length` is the number of keys.
 record Set<'key> { head: Vec<'key>, rest: Vec<Vec<'key>>, length: i64 }
 
-/// The most keys of a chunk; a full chunk splits in two when a key goes into it.
+/// The most keys of a chunk once `rest` is non-empty; a full chunk splits in two when a key goes into it.
 private const MAX_CHUNK: i64 = 512
+
+/// The most keys of `head` while `rest` is empty (single-layer representation); must be a multiple of `MAX_CHUNK`.
+private const SINGLE_LIMIT: i64 = 1024
 
 /// Two neighbouring chunks that hold this many keys or fewer together are merged into one.
 private const MERGE_LIMIT: i64 = 256
@@ -87,13 +91,16 @@ def is_empty :: ref Set<'key> -> bool = \set -> set.length == 0
 private def chunk_total :: ref Set<'key> -> i64 = \set -> if set.length == 0 then 0 else 1 + Vec.len (ref set.rest)
 
 /// The number of chunks that hold the keys (0 for an empty set). A diagnostic for tests, like `HashSet.longest_probe`.
+/// The exact count is an implementation detail that may change in future versions.
 ///
 /// @complexity O(1)
 ///
-/// ```tsuzuri run=2
+/// ```tsuzuri run=1%203
 /// let mut set: Set<i64> = Set.empty()
-/// for key in 1i64 ..= 600 do set = Set.insert key set
-/// Set.chunk_count set
+/// for key in 1i64 ..= 1024 do set = Set.insert key set
+/// let single = Set.chunk_count (ref set)
+/// set = Set.insert 1025 set
+/// $"{single} {Set.chunk_count (ref set)}"
 /// ```
 def chunk_count :: ref Set<'key> -> i64 = \set -> chunk_total set
 
@@ -167,12 +174,51 @@ private def put_chunk :: own Set<'key> -> i64 -> own Vec<'key> -> i64 -> Set<'ke
     if index == 0 then Set { head: chunk, rest: set.rest, length: count }
     else Set { head: set.head, rest: put set.rest (index - 1) chunk, length: count }
 
-/// Puts `key` at `offset` of chunk `chunk`. A full chunk splits in two halves first, except at the end of the last chunk, which starts a new chunk.
+/// Splits a full single-layer `head` (`SINGLE_LIMIT` keys) into `SINGLE_LIMIT / MAX_CHUNK` full chunks of `MAX_CHUNK`
+/// keys, shrinks `head` to capacity `MAX_CHUNK`, and inserts `key` at the remapped position of `offset`.
+private def split_single_and_add :: own Vec<'key> -> i64 -> i64 -> own 'key -> Set<'key> = \head count offset key ->
+    let chunk_n = SINGLE_LIMIT / MAX_CHUNK
+    let mut remaining = head
+    let mut tail_rev: Vec<Vec<'key>> = Vec.with_cap chunk_n
+    let mut idx = chunk_n - 1
+    while idx >= 1 do
+        match split_off remaining (idx * MAX_CHUNK) with
+        | (left, right) ->
+            remaining = left
+            tail_rev = Vec.push_owned right tail_rev
+        idx = idx - 1
+    let shrunk_head = Vec.set_cap MAX_CHUNK remaining
+    let others = reverse tail_rev
+    if offset == SINGLE_LIMIT then
+        Set { head: shrunk_head, rest: Vec.push_owned (Vec.push_owned key (Vec.empty())) others, length: count + 1 }
+    else
+        let new_chunk = offset / MAX_CHUNK
+        let new_offset = offset % MAX_CHUNK
+        let split_set = Set { head: shrunk_head, rest: others, length: count }
+        match take_chunk split_set new_chunk with
+        | (hole, keys) ->
+            let middle = MAX_CHUNK / 2
+            match split_off keys middle with
+            | (left, right) ->
+                if new_offset <= middle then
+                    let restored = put_chunk hole new_chunk (insert_at left new_offset key) (count + 1)
+                    Set { head: restored.head, rest: insert_at restored.rest new_chunk right, length: count + 1 }
+                else
+                    let restored = put_chunk hole new_chunk left (count + 1)
+                    Set { head: restored.head, rest: insert_at restored.rest new_chunk (insert_at right (new_offset - middle) key), length: count + 1 }
+
+/// Puts `key` at `offset` of chunk `chunk`. A single-layer `head` grows up to `SINGLE_LIMIT` before splitting into
+/// `MAX_CHUNK`-key chunks; in multi-chunk sets, a full chunk splits in two halves first, except at the end of the last
+/// chunk, which starts a new chunk.
 private def add_key :: own Set<'key> -> i64 -> i64 -> own 'key -> Set<'key> = \set chunk offset key ->
     let count = set.length
     if count == 0 then Set { head: Vec.push_owned key (Vec.empty()), rest: Vec.empty(), length: 1 }
+    elif Vec.len (ref set.rest) == 0 then
+        if Vec.len (ref set.head) < SINGLE_LIMIT then
+            Set { head: insert_at set.head offset key, rest: set.rest, length: count + 1 }
+        else split_single_and_add set.head count offset key
     else
-        let total = chunk_total (ref set)
+        let total = 1 + Vec.len (ref set.rest)
         let size = Vec.len (chunk_of (ref set) chunk)
         if size < MAX_CHUNK then
             match take_chunk set chunk with
@@ -261,7 +307,12 @@ def remove :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
     | (chunk, offset) ->
         if offset >= 0 then
             let count = set.length
-            if Vec.len (chunk_of (ref set) chunk) == 1 then delete_chunk set chunk
+            if Vec.len (ref set.rest) == 0 then
+                if count == 1 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
+                else
+                    match remove_at set.head offset with
+                    | (remaining, _removed) -> Set { head: remaining, rest: set.rest, length: count - 1 }
+            elif Vec.len (chunk_of (ref set) chunk) == 1 then delete_chunk set chunk
             else
                 match take_chunk set chunk with
                 | (hole, keys) ->
@@ -355,8 +406,10 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
     let mut right_chunks = chunk_list right
     let mut left_keys: Vec<'key> = Vec.empty()
     let mut right_keys: Vec<'key> = Vec.empty()
+    let upper = left_count + right_count
+    let single = upper <= SINGLE_LIMIT
     let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_cap (if left_count + right_count < BULK_FILL then left_count + right_count else BULK_FILL)
+    let mut current: Vec<'key> = Vec.with_cap (if single then upper elif upper < BULK_FILL then upper else BULK_FILL)
     let mut total = 0
     let mut more = true
     while more do
@@ -391,7 +444,7 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
             if order == 0 then
                 match Vec.pop right_keys with
                 | (remaining, _duplicate) -> right_keys = remaining
-            if Vec.len (ref current) == BULK_FILL then
+            if !single && Vec.len (ref current) == BULK_FILL then
                 finished = Vec.push_owned (reverse current) finished
                 current = Vec.with_cap BULK_FILL
     if Vec.len (ref current) > 0 then finished = Vec.push_owned (reverse current) finished
@@ -406,8 +459,9 @@ private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> 
     let left_count = left.length
     let right_count = right.length
     let capacity = if include_equal && right_count < left_count then right_count else left_count
+    let single = capacity <= SINGLE_LIMIT
     let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_cap (if capacity < BULK_FILL then capacity else BULK_FILL)
+    let mut current: Vec<'key> = Vec.with_cap (if single then capacity elif capacity < BULK_FILL then capacity else BULK_FILL)
     let mut total = 0
     let mut left_index = 0
     let mut left_chunk = 0
@@ -428,7 +482,7 @@ private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> 
             if (order == 0) == include_equal then
                 current = Vec.push_owned (key_at left left_chunk left_offset) current
                 total = total + 1
-                if Vec.len (ref current) == BULK_FILL then
+                if !single && Vec.len (ref current) == BULK_FILL then
                     finished = Vec.push_owned current finished
                     current = Vec.with_cap BULK_FILL
             left_index = left_index + 1
@@ -487,25 +541,27 @@ private def rec iter_from :: ref Set<'key> -> i64 -> i64 -> Seq<ref 'key> = \set
 /// ```
 def iter :: ref Set<'key> -> Seq<ref 'key> = \set -> iter_from set 0 0
 
-/// Whether the chunks obey their rules: 1 to 512 keys each, more than 256 keys in any two neighbours, strictly ascending keys, and `length`
+/// Whether the chunks obey their rules: 1 to 1,024 keys in a single-layer `head` when `rest` is empty, or 1 to 512 keys
+/// per chunk with more than 256 keys in any two neighbours when `rest` is non-empty, strictly ascending keys, and `length`
 /// equal to the number of keys. A diagnostic for tests, like `HashSet.longest_probe`.
 ///
 /// @complexity O(n)
 ///
 /// ```tsuzuri run=true
 /// let mut set: Set<i64> = Set.empty()
-/// for key in 1i64 ..= 1000 do set = Set.insert (key * 7 % 1000) set
+/// for key in 1i64 ..= 1200 do set = Set.insert (key * 7 % 1200) set
 /// Set.invariants_hold set
 /// ```
 def invariants_hold :: Ord<'key> => ref Set<'key> -> bool = \set ->
     let total = chunk_total set
+    let max_size = if Vec.len (ref set.rest) == 0 then SINGLE_LIMIT else MAX_CHUNK
     let mut valid = set.length > 0 || (Vec.len (ref set.head) == 0 && Vec.len (ref set.rest) == 0)
     let mut sum = 0
     let mut chunk = 0
     while chunk < total do
         let keys = chunk_of set chunk
         let size = Vec.len keys
-        if size < 1 || size > MAX_CHUNK then valid = false
+        if size < 1 || size > max_size then valid = false
         if chunk > 0 && Vec.len (chunk_of set (chunk - 1)) + size <= MERGE_LIMIT then valid = false
         if size > 0 then
             if chunk > 0 then

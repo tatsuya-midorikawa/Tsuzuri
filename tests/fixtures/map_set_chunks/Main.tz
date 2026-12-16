@@ -23,15 +23,15 @@ fn descending count =
 
 export def middle_split :: i64
 fn middle_split =
-    let map = sequence 0 2 512
+    let map = sequence 0 2 1024
     let before = chunks (ref map)
     let after = Map.insert 1 99 map
     before * 1000 + chunks (ref after)
 
-// 257 + 256 keys become 129 + 128 (no merge), then 128 + 128 (merge).
+// 257 + 256 + 512 keys become 129 + 128 + 512 (no merge), then 128 + 128 + 512 (merge -> 256 + 512).
 export def merge_after_removals :: i64
 fn merge_after_removals =
-    let mut map = sequence 0 2 512
+    let mut map = sequence 0 2 1024
     map = Map.insert 1 99 map
     let start = chunks (ref map)
     for index in 0i64 ..= 255 do map = Map.remove (2 + index * 4) map
@@ -42,20 +42,72 @@ fn merge_after_removals =
 
 export def head_deleted :: i64
 fn head_deleted =
-    let mut map = sequence 0 1 768
+    let mut map = sequence 0 1 1280
     let before = chunks (ref map)
     for key in 0i64 ..= 511 do map = Map.remove key map
+    let mid = chunks (ref map)
+    for key in 512i64 ..= 1023 do map = Map.remove key map
     let after = chunks (ref map)
-    before * 100000 + after * 1000 + Map.len (ref map)
+    before * 1000000 + mid * 100000 + after * 1000 + Map.len (ref map)
 
 export def tail_deleted :: i64
 fn tail_deleted =
-    let map = sequence 0 1 513
+    let map = sequence 0 1 1025
     let before = chunks (ref map)
-    let map = Map.remove 512 map
+    let map = Map.remove 1024 map
     before * 1000 + chunks (ref map)
 
-// A = 0..999, B = 500..1499: union 1,500 keys, intersection and difference 500 each.
+// Merging back to a single chunk lets `head` grow to SINGLE_LIMIT (1,024) again before splitting.
+export def regrow_after_merge :: i64
+fn regrow_after_merge =
+    let mut map = sequence 0 1 1025
+    let multi = chunks (ref map)
+    for key in 256i64 ..= 1024 do map = Map.remove key map
+    let merged = chunks (ref map)
+    for key in 256i64 ..= 1023 do map = Map.insert key key map
+    let regrown = chunks (ref map)
+    map = Map.insert 1024 1024 map
+    let resplit = chunks (ref map)
+    multi * 1000 + merged * 100 + regrown * 10 + resplit
+
+// Splits a full single-layer 1,024-entry container at start, MAX_CHUNK-1, MAX_CHUNK, MAX_CHUNK+1, SINGLE_LIMIT-1, and end
+// via Map.insert, Map.change, and Set.insert, checking exact order and invariants.
+def check_split_key :: i64 -> bool
+fn check_split_key insert_key =
+    let base_map = sequence 0 2 1024
+    let m1 = Map.insert insert_key 777 base_map
+    let m2 = Map.change insert_key (\_ -> Maybe.Some 777) (sequence 0 2 1024)
+    let mut base_set: Set<i64> = Set.empty()
+    for index in 0i64 ..= 1023 do base_set = Set.insert (index * 2) base_set
+    let s1 = Set.insert insert_key base_set
+    let ok1 = Map.invariants_hold (ref m1) && Map.chunk_count (ref m1) == 3 && Map.len (ref m1) == 1025 && Maybe.or (-1) (Map.get insert_key (ref m1)) == 777
+    let ok2 = Map.invariants_hold (ref m2) && Map.chunk_count (ref m2) == 3 && Map.len (ref m2) == 1025 && Maybe.or (-1) (Map.get insert_key (ref m2)) == 777
+    let ok3 = Set.invariants_hold (ref s1) && Set.chunk_count (ref s1) == 3 && Set.len (ref s1) == 1025 && Set.contains insert_key (ref s1)
+    let keys1 = Map.keys (ref m1)
+    let keys2 = Map.keys (ref m2)
+    let skeys = Set.to_array (ref s1)
+    let mut order_ok = keys1.length == 1025 && keys2.length == 1025 && skeys.length == 1025
+    let mut idx = 0
+    while order_ok && idx < 1025 do
+        if keys1[idx] != keys2[idx] || keys1[idx] != skeys[idx] then order_ok = false
+        if idx > 0 && keys1[idx - 1] >= keys1[idx] then order_ok = false
+        idx = idx + 1
+    ok1 && ok2 && ok3 && order_ok
+
+export def single_split_positions :: i64
+fn single_split_positions =
+    // Offsets 0, 511, 512, 513, 1023, 1024 in even keys 0, 2, ..., 2046
+    let ok =
+        check_split_key (-1) &&
+        check_split_key 1021 &&
+        check_split_key 1023 &&
+        check_split_key 1025 &&
+        check_split_key 2045 &&
+        check_split_key 2047
+    if ok then 1 else 0
+
+// A = 0..999, B = 500..1499: union 1,500 keys (upper 2,000 -> 4 chunks), intersection and difference 500 each (upper 1,000 <= 1,024 -> 1 chunk).
+// Also checks small union (0..511 U 256..767, upper 1,024 -> 1 chunk).
 export def set_algebra_chunks :: i64
 fn set_algebra_chunks =
     let mut left: Set<i64> = Set.empty()
@@ -65,8 +117,13 @@ fn set_algebra_chunks =
     let common = Set.intersect (ref left) (ref right)
     let different = Set.difference (ref left) (ref right)
     let both = Set.union left right
-    assert (Set.invariants_hold (ref common) && Set.invariants_hold (ref different) && Set.invariants_hold (ref both))
-    Set.chunk_count (ref both) * 10000 + Set.chunk_count (ref common) * 100 + Set.chunk_count (ref different)
+    let mut s_left: Set<i64> = Set.empty()
+    let mut s_right: Set<i64> = Set.empty()
+    for key in 0i64 ..= 511 do s_left = Set.insert key s_left
+    for key in 256i64 ..= 767 do s_right = Set.insert key s_right
+    let small_both = Set.union s_left s_right
+    assert (Set.invariants_hold (ref common) && Set.invariants_hold (ref different) && Set.invariants_hold (ref both) && Set.invariants_hold (ref small_both))
+    Set.chunk_count (ref small_both) * 1000000 + Set.chunk_count (ref both) * 10000 + Set.chunk_count (ref common) * 100 + Set.chunk_count (ref different)
 
 record Probe { value: i64, hits: ref Atomic<i64> }
 
@@ -119,12 +176,16 @@ fn log2 n =
         result = result + 1
     result
 
-// Chunk search L(c), at most 10 comparisons inside a chunk, then one equality comparison.
-def lookup_bound :: i64 -> i64
-fn lookup_bound count = (if count <= 1 then 0 else log2 (count - 1) + 1) + 11
+// Single-layer maps (`count == 1`) search up to `SINGLE_LIMIT` (1,024) entries in one slice (`ceil(log2 len) + 2` <= 12);
+// multi-chunk maps (`count >= 2`) do outer search `L(c) = floor(log2(c - 1)) + 1` plus inner search on <= 512 entries (<= 11).
+def lookup_bound :: i64 -> i64 -> i64
+fn lookup_bound count size =
+    if count == 0 then 0
+    elif count == 1 then (if size <= 1 then 2 else log2 (size - 1) + 3)
+    else log2 (count - 1) + 1 + 11
 
-def insert_bound :: i64 -> i64
-fn insert_bound count = lookup_bound count + 1
+def insert_bound :: i64 -> i64 -> i64
+fn insert_bound count size = lookup_bound count size + 1
 
 // 0 on success; 11/12/13 identify an operation over its bound, 21/22/23 a phase over its total.
 export def comparison_bounds :: i64 -> i64
@@ -138,7 +199,7 @@ fn comparison_bounds size =
     for index in 0i64 ..= size - 1 do
         state = next_state state
         let before = Atomic.load (ref hits)
-        let allowed = insert_bound (Map.chunk_count (ref map))
+        let allowed = insert_bound (Map.chunk_count (ref map)) (Map.len (ref map))
         map = Map.insert (Probe { value: (state >>> 20) as i64, hits: ref hits }) index map
         if Atomic.load (ref hits) - before > allowed && failure == 0 then failure = 11
     if Atomic.load (ref hits) - phase_start > total_bound && failure == 0 then failure = 21
@@ -149,14 +210,14 @@ fn comparison_bounds size =
         let before = Atomic.load (ref hits)
         let found = Map.has (Probe { value: (state >>> 20) as i64, hits: ref hits }) (ref map)
         assert found
-        if Atomic.load (ref hits) - before > lookup_bound (Map.chunk_count (ref map)) && failure == 0 then failure = 12
+        if Atomic.load (ref hits) - before > lookup_bound (Map.chunk_count (ref map)) (Map.len (ref map)) && failure == 0 then failure = 12
     if Atomic.load (ref hits) - phase_start > total_bound && failure == 0 then failure = 22
     phase_start = Atomic.load (ref hits)
     state = 88172645463325252
     for _index in 0i64 ..= size - 1 do
         state = next_state state
         let before = Atomic.load (ref hits)
-        let allowed = lookup_bound (Map.chunk_count (ref map))
+        let allowed = lookup_bound (Map.chunk_count (ref map)) (Map.len (ref map))
         map = Map.remove (Probe { value: (state >>> 20) as i64, hits: ref hits }) map
         if Atomic.load (ref hits) - before > allowed && failure == 0 then failure = 13
     if Atomic.load (ref hits) - phase_start > total_bound && failure == 0 then failure = 23
@@ -398,6 +459,27 @@ fn model_algebra profile seed =
     let first = profile_operations profile (seed as i64u)
     let second = profile_operations profile ((seed as i64u) + 7919i64u)
     if run_algebra (profile_range profile) (first, second) then 1 else 0
+
+// Explicit boundary sizes straddling SINGLE_LIMIT (1,023, 1,024, 1,025, 2,048) verified against the table model.
+export def model_single_limit_sizes :: i64
+fn model_single_limit_sizes =
+    let sizes = [1023i64, 1024i64, 1025i64, 2048i64]
+    let mut ok = true
+    for target in sizes do
+        let mut ops = Vec.with_cap (target + 256)
+        let mut state = (target as i64u) * 1000003i64u + 17i64u
+        for idx in 0i64 ..= target - 1 do
+            let key = (idx * 353) % target
+            ops = Vec.push_owned (0i64, key) ops
+        for _step in 0i64 ..= 255 do
+            state = next_state state
+            let key = draw state target
+            state = next_state state
+            let kind = draw state 3
+            ops = Vec.push_owned (kind, key) ops
+        let arr = Vec.to_array ops
+        ok = ok && run_map target arr && run_set target arr
+    if ok then 1 else 0
 
 def short_operations :: Gen<[(i64 * i64)]>
 fn short_operations = Gen.array_up_to 64 (Gen.pair (Gen.range 0 2) (Gen.range 0 49))
