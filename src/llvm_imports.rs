@@ -1134,10 +1134,7 @@ impl FunctionEmitter<'_, '_> {
                 match item {
                     CopyOut::Record { slot, place, ty } => {
                         let updated = emitter.read_host_record(ty, slot);
-                        emitter.instruction(format!(
-                            "store {} {updated}, ptr {place}",
-                            emitter.ty(ty)
-                        ));
+                        emitter.store_preserving_padding(ty, &updated, place);
                     }
                     CopyOut::Scalar {
                         slot,
@@ -1155,10 +1152,7 @@ impl FunctionEmitter<'_, '_> {
                         } else {
                             raw
                         };
-                        emitter.instruction(format!(
-                            "store {} {decoded}, ptr {place}",
-                            emitter.ty(ty)
-                        ));
+                        emitter.store_preserving_padding(ty, &decoded, place);
                     }
                     // M23: the place holds the written object at +1 and the previous one is
                     // released; the same object is left as it is. A nil place is `None`, so no
@@ -1197,8 +1191,7 @@ impl FunctionEmitter<'_, '_> {
                         let tz_ptr = emitter.value(format!(
                             "getelementptr inbounds {tz_elem_llvm}, ptr {tz_data}, i64 {cur_i}"
                         ));
-                        emitter
-                            .instruction(format!("store {tz_elem_llvm} {rec_val}, ptr {tz_ptr}"));
+                        emitter.store_preserving_padding(elem_ty, &rec_val, &tz_ptr);
                         let next_i = emitter.value(format!("add i64 {cur_i}, 1"));
                         emitter.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
                         emitter.jump(&cond_lbl);

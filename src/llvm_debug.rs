@@ -756,12 +756,53 @@ impl DebugContext {
         if matches!(shape, UnionLayout::Enum) && !recursive {
             return self.tag_type((union, arguments), ty, display, module, next, definitions);
         }
-        if let UnionLayout::Niche { niche, none, .. } = shape {
+        if let UnionLayout::Niche {
+            niche,
+            some,
+            nullary,
+            ..
+        } = shape
+        {
             return self.niche_union_type(
                 (union, arguments),
                 (ty, display),
-                (niche, none),
+                (&niche, some, &nullary),
                 module,
+                next,
+                definitions,
+            );
+        }
+        if let UnionLayout::TagInPadding { tag_offset, .. } = shape {
+            let (size, alignment) = layout(ty, module, self.wasm);
+            let payload = self.payload_union(
+                (union, arguments),
+                display,
+                (size, alignment),
+                module,
+                next,
+                definitions,
+            );
+            let tag = self.tag_type(
+                (union, arguments),
+                ty,
+                &format!("{display}.$tag"),
+                module,
+                next,
+                definitions,
+            );
+            let tag = metadata(next, definitions, tag);
+            let tag_bytes = tag_width(ty, module);
+            let mut members = Vec::new();
+            if let Some(payload) = payload {
+                members.push((Member::new("$payload", payload, size, alignment), 0));
+            }
+            members.push((Member::new("$tag", tag, tag_bytes, tag_bytes), tag_offset));
+            return composite(
+                "DW_TAG_structure_type",
+                *self.types.get(ty).unwrap(),
+                &quote(display),
+                (size, alignment),
+                members,
                 next,
                 definitions,
             );
@@ -771,7 +812,9 @@ impl DebugContext {
             UnionLayout::Enum => (1, 1),
             UnionLayout::Common(payload) => layout(payload, module, self.wasm),
             UnionLayout::General { unit, units } => (unit * units, *unit),
-            UnionLayout::Niche { .. } => unreachable!("handled above"),
+            UnionLayout::Niche { .. } | UnionLayout::TagInPadding { .. } => {
+                unreachable!("handled above")
+            }
         };
         let payload = self.payload_union(
             (union, arguments),
@@ -958,31 +1001,40 @@ impl DebugContext {
         &mut self,
         (union, arguments): (usize, &[Type]),
         (ty, display): (&Type, &str),
-        (niche, none): (Niche, usize),
+        (niche, some, nullary): (&NicheInfo, usize, &[(usize, bool)]),
         module: &CheckedModule,
         next: &mut usize,
         definitions: &mut Vec<String>,
     ) -> String {
         let (size, alignment) = layout(ty, module, self.wasm);
-        let payload = self.payload_union(
-            (union, arguments),
-            display,
-            (size, alignment),
-            module,
-            next,
-            definitions,
-        );
-        let (value, offset, integer) = match niche {
-            // The length follows the data pointer in `{ ptr, i64 }`.
-            Niche::NegativeLength => (
-                -1,
-                self.pointer().next_multiple_of(8),
-                Type::Integer(64, true),
-            ),
-            // The union is its pointer, which is 8 bytes wherever the niche exists.
-            Niche::NullPointer => (0, 0, Type::Integer(64, false)),
-            // The descriptor pointer starts the function value.
-            Niche::NullDescriptor => (0, 0, Type::Integer(8 * self.pointer() as u16, false)),
+        // Only emit the single non-trivial payload case inside `$payload` so LLDB's `niche_case`
+        // sees `GetNumChildren() == 1` even when a `unit`-payload case shares the niche.
+        let payload = {
+            let names = case_names(union, arguments, module);
+            let payloads = module.types().union_payloads(union, arguments);
+            payloads[some].as_ref().map(|payload_ty| {
+                let id = *next;
+                *next += 1;
+                let (psize, palign) = layout(payload_ty, module, self.wasm);
+                let member = self.ty(payload_ty, module, next, definitions);
+                let definition = composite(
+                    "DW_TAG_union_type",
+                    id,
+                    &quote(&format!("{display}.$payload")),
+                    (size, alignment),
+                    vec![(Member::new(&names[some], member, psize, palign), 0)],
+                    next,
+                    definitions,
+                );
+                definitions.push(format!("!{id} = {definition}"));
+                id
+            })
+        };
+        let integer = match niche.kind {
+            NicheKind::NegativeLength { .. } => Type::Integer(64, true),
+            NicheKind::NullPointer => Type::Integer(64, false),
+            NicheKind::NullDescriptor => Type::Integer(8 * self.pointer() as u16, false),
+            NicheKind::ByteRange { .. } => Type::Integer(8, false),
         };
         let Type::Integer(bits, _) = integer else {
             unreachable!("a niche is an integer")
@@ -990,15 +1042,29 @@ impl DebugContext {
         let bits = usize::from(bits);
         self.ty(&integer, module, next, definitions);
         let base = self.bases[&integer];
-        let enumerator = metadata(
-            next,
-            definitions,
-            format!(
-                "!DIEnumerator(name: {}, value: {value})",
-                quote(&module.unions[union].cases[none].0)
-            ),
-        );
-        let elements = list(&[enumerator], next, definitions);
+        let names = case_names(union, arguments, module);
+        let enumerators: Vec<usize> = nullary
+            .iter()
+            .enumerate()
+            .map(|(slot, &(case_id, _))| {
+                let val: i128 = match niche.kind {
+                    NicheKind::NegativeLength { base } => i128::from(base - slot as i64),
+                    NicheKind::NullPointer | NicheKind::NullDescriptor => 0,
+                    NicheKind::ByteRange { unused_start, .. } => {
+                        i128::from(unused_start) + slot as i128
+                    }
+                };
+                metadata(
+                    next,
+                    definitions,
+                    format!(
+                        "!DIEnumerator(name: {}, value: {val})",
+                        quote(&names[case_id])
+                    ),
+                )
+            })
+            .collect();
+        let elements = list(&enumerators, next, definitions);
         let field = metadata(
             next,
             definitions,
@@ -1011,7 +1077,10 @@ impl DebugContext {
         if let Some(payload) = payload {
             members.push((Member::new("$payload", payload, size, alignment), 0));
         }
-        members.push((Member::new("$niche", field, bits / 8, bits / 8), offset));
+        members.push((
+            Member::new("$niche", field, bits / 8, bits / 8),
+            niche.byte_offset,
+        ));
         composite(
             "DW_TAG_structure_type",
             *self.types.get(ty).unwrap(),
@@ -1262,6 +1331,28 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
                     )
                 }
                 UnionLayout::Niche { payload, .. } => layout(&payload, module, wasm),
+                UnionLayout::TagInPadding {
+                    unit,
+                    units,
+                    flat_payload,
+                    ..
+                } => match flat_payload {
+                    Some((payload, tag_field)) => {
+                        let fields = layout::flat_payload_field_types(&payload, module);
+                        let mut parts = Vec::with_capacity(fields.len() + 1);
+                        for (index, field) in fields.into_iter().enumerate() {
+                            if index == tag_field {
+                                parts.push(Type::Integer(8 * tag as u16, false));
+                            }
+                            parts.push(field);
+                        }
+                        if tag_field == parts.len() {
+                            parts.push(Type::Integer(8 * tag as u16, false));
+                        }
+                        aggregate(parts, module, wasm)
+                    }
+                    None => (unit * units, unit),
+                },
             }
         }
         _ => (0, 1),

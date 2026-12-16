@@ -1232,3 +1232,332 @@ test "zero-copy union decoding allocates 0 bytes and preserves region lifetimes"
         );
     }
 }
+
+#[test]
+fn pm28_niche_and_tag_in_padding_runtime_soundness_and_drops() {
+    let source = r#"
+record Flagged { flag: bool, x: i32 }
+record WidePair { x: i64, y: i32 }
+record SmallPair { a: i64, b: i8 }
+record DropBox { tag: i32, drops: Arc<Atomic<i64>> }
+instance Drop<DropBox> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Arc.get (ref self.drops)) 1
+        ()
+}
+union MultiNullary = | A | B | C | D of Flagged
+union MidPayload = | M0 | M1 of bool | M2 | M3
+union Visit = | Unvisited | Seen of i32 * Maybe<i32>
+union OnePassTrans = | OpDead | OpStep of i64 * i32u
+union RecPad = | RWide of WidePair | RSmall of SmallPair
+union OwnPad = | OPNone | OPHeap of [i64] * i32 | OPSmall of i64 * i8
+
+const C_MB_NONE: Maybe<bool> = Maybe.None
+const C_MB_TRUE: Maybe<bool> = Maybe.Some true
+const C_MM_NONE: Maybe<Maybe<i32>> = Maybe.Some Maybe.None
+const C_MN_B: MultiNullary = B
+const C_MN_D: MultiNullary = D (Flagged { flag: true, x: 77i32 })
+const C_OP_STEP: OnePassTrans = OpStep (123, 45i32u)
+const C_VISIT: Visit = Seen (9i32, Maybe.Some 4i32)
+
+def overwrite_pair :: ref mut (i64 * i32u) -> (i64 * i32u) -> unit = \dst src ->
+    deref dst = src
+
+def overwrite_wide :: ref mut WidePair -> WidePair -> unit = \dst src ->
+    deref dst = src
+
+def overwrite_unit :: ref mut unit -> unit = \u ->
+    deref u = ()
+
+test "pm28 niches bool multi-nullary unit-payload char and consts" =
+    // Maybe<bool> and Maybe<Maybe<bool>>
+    let mb0: Maybe<bool> = Maybe.None
+    let mb1: Maybe<bool> = Maybe.Some false
+    let mb2: Maybe<bool> = Maybe.Some true
+    Test.is_true (match mb0 with | Maybe.None -> true | _ -> false)
+    Test.is_true (match mb1 with | Maybe.Some false -> true | _ -> false)
+    Test.is_true (match mb2 with | Maybe.Some true -> true | _ -> false)
+    let mmb: [Maybe<Maybe<bool>>] = [Maybe.None, Maybe.Some Maybe.None, Maybe.Some (Maybe.Some false), Maybe.Some (Maybe.Some true)]
+    let score_mmb = \v -> match v with | Maybe.None -> 0 | Maybe.Some Maybe.None -> 1 | Maybe.Some (Maybe.Some false) -> 2 | Maybe.Some (Maybe.Some true) -> 3
+    Test.is_true (score_mmb mmb[0] == 0 && score_mmb mmb[1] == 1 && score_mmb mmb[2] == 2 && score_mmb mmb[3] == 3)
+
+    // Result<bool, unit> including `ref mut unit` mutation safety
+    let mut rbu: Result<bool, unit> = Result.Error ()
+    match ref mut rbu with
+    | Result.Error u -> overwrite_unit u
+    | Result.Ok _ -> ()
+    Test.is_true (match rbu with | Result.Error () -> true | Result.Ok _ -> false)
+    rbu = Result.Ok false
+    Test.is_true (match rbu with | Result.Ok false -> true | _ -> false)
+    rbu = Result.Ok true
+    Test.is_true (match rbu with | Result.Ok true -> true | _ -> false)
+
+    // MultiNullary & MidPayload (payload in middle of nullary cases)
+    let mut mn = MultiNullary.D (Flagged { flag: false, x: -2147483648i32 })
+    match ref mut mn with
+    | MultiNullary.D f -> deref f = Flagged { flag: true, x: 2147483647i32 }
+    | _ -> ()
+    Test.is_true (match mn with | MultiNullary.D f -> f.flag && f.x == 2147483647i32 | _ -> false)
+    let mns: [MultiNullary] = [A, B, C, mn]
+    let score_mn = \x -> match x with | A -> 10 | B -> 20 | C -> 30 | D f -> if f.flag then 40 else 41
+    Test.is_true (score_mn mns[0] == 10 && score_mn mns[1] == 20 && score_mn mns[2] == 30 && score_mn mns[3] == 40)
+
+    let mids: [MidPayload] = [M0, M1 false, M1 true, M2, M3]
+    let score_mid = \x -> match x with | M0 -> 0 | M1 false -> 1 | M1 true -> 2 | M2 -> 3 | M3 -> 4
+    Test.is_true (score_mid mids[0] == 0 && score_mid mids[1] == 1 && score_mid mids[2] == 2 && score_mid mids[3] == 3 && score_mid mids[4] == 4)
+
+    // Maybe<Maybe<i32>> full i32 domain + ref mut inner overwrite
+    let mut mmi: Maybe<Maybe<i32>> = Maybe.Some (Maybe.Some (-2147483648i32))
+    Test.is_true (match mmi with | Maybe.Some (Maybe.Some x) -> x == -2147483648i32 | _ -> false)
+    match ref mut mmi with
+    | Maybe.Some inner -> deref inner = Maybe.None
+    | Maybe.None -> ()
+    Test.is_true (match mmi with | Maybe.Some Maybe.None -> true | _ -> false)
+
+    // Visit (nested inner-union niche inside tuple)
+    let visits: [Visit] = [Unvisited, Seen (0i32, Maybe.None), Seen (42i32, Maybe.Some (-1i32))]
+    Test.is_true (match visits[0] with | Unvisited -> true | _ -> false)
+    Test.is_true (match visits[1] with | Seen (0i32, Maybe.None) -> true | _ -> false)
+    Test.is_true (match visits[2] with | Seen (42i32, Maybe.Some (-1i32)) -> true | _ -> false)
+
+    // Full UTF-16 char domain preserved (no invalid char niche)
+    let chars: [Maybe<char>] = [Maybe.None, Maybe.Some (Char.of_u16 0i16u), Maybe.Some (Char.of_u16 55296i16u), Maybe.Some (Char.of_u16 65535i16u)]
+    Test.is_true (match chars[0] with | Maybe.None -> true | _ -> false)
+    Test.is_true (match chars[1] with | Maybe.Some c -> Char.to_u16 c == 0i16u | _ -> false)
+    Test.is_true (match chars[2] with | Maybe.Some c -> Char.to_u16 c == 55296i16u | _ -> false)
+    Test.is_true (match chars[3] with | Maybe.Some c -> Char.to_u16 c == 65535i16u | _ -> false)
+
+    // Const statics of niche and tag-in-padding unions
+    Test.is_true (match C_MB_NONE with | Maybe.None -> true | _ -> false)
+    Test.is_true (match C_MB_TRUE with | Maybe.Some true -> true | _ -> false)
+    Test.is_true (match C_MM_NONE with | Maybe.Some Maybe.None -> true | _ -> false)
+    Test.is_true (match C_MN_B with | B -> true | _ -> false)
+    Test.is_true (match C_MN_D with | D f -> f.flag && f.x == 77i32 | _ -> false)
+    Test.is_true (match C_OP_STEP with | OpStep (123, 45i32u) -> true | _ -> false)
+    Test.is_true (match C_VISIT with | Seen (9i32, Maybe.Some 4i32) -> true | _ -> false)
+
+test "pm28 tag-in-padding preserves tags across ref mut overwrites copies and drops" =
+    // OnePassTrans: overwrite entire tuple payload via separate function taking `ref mut (i64 * i32u)`
+    let mut op = OnePassTrans.OpStep (10, 20i32u)
+    let src_pair = (999, 777i32u)
+    match ref mut op with
+    | OnePassTrans.OpStep p -> overwrite_pair p src_pair
+    | OnePassTrans.OpDead -> ()
+    Test.is_true (match op with | OnePassTrans.OpStep (999, 777i32u) -> true | _ -> false)
+
+    // Multi-payload TagInPadding (RecPad): overwrite entire record payload via separate function
+    let mut rp = RecPad.RWide (WidePair { x: 1, y: 2i32 })
+    let src_wide = WidePair { x: 888, y: -5i32 }
+    match ref mut rp with
+    | RecPad.RWide w -> overwrite_wide w src_wide
+    | RecPad.RSmall _ -> ()
+    Test.is_true (match rp with | RecPad.RWide w -> w.x == 888 && w.y == -5i32 | _ -> false)
+    let rp2 = RecPad.RSmall (SmallPair { a: -42, b: 12i8 })
+    Test.is_true (match rp2 with | RecPad.RSmall s -> s.a == -42 && s.b == 12i8 | _ -> false)
+
+    // Owning multi-payload TagInPadding: clone, drop, and ref mut payload overwrite preserve tag
+    let o1 = OwnPad.OPHeap ([10, 20, 30], 7i32)
+    let o2 = o1
+    let sum1 = match o1 with | OwnPad.OPHeap (xs, k) -> xs[0] + xs[2] + (k as i64) | _ -> -1
+    let sum2 = match o2 with | OwnPad.OPHeap (xs, k) -> xs[1] + (k as i64) | _ -> -1
+    Test.is_true (sum1 == 47 && sum2 == 27)
+    let mut o3 = OwnPad.OPHeap ([10, 20, 30], 7i32)
+    match ref mut o3 with
+    | OwnPad.OPHeap p -> deref p = ([40, 50], 9i32)
+    | _ -> ()
+    let sum3 = match o3 with | OwnPad.OPHeap (xs, k) -> xs[0] + xs[1] + (k as i64) | _ -> -1
+    Test.is_true (sum3 == 99)
+
+    // Partial move of a closure/null-niche field out of Maybe<Tuple> must still drop sibling DropBox
+    let partial_drops = Arc.new (Atomic.create 0)
+    let run_partial = \d ->
+        let m: Maybe<((i64 -> i64) * DropBox)> = Maybe.Some ((\x -> x + 1), DropBox { tag: 7i32, drops: d })
+        match m with
+        | Maybe.Some (f, _) -> f 41
+        | Maybe.None -> 0
+    let partial_res = run_partial (Arc.share (ref partial_drops))
+    Test.is_true (partial_res == 42 && Atomic.load (Arc.get (ref partial_drops)) == 1)
+
+    // Builtin Parse.parse::<bool> constructs niche-encoded Maybe<bool> (i8) cleanly
+    let parsed_t: Maybe<bool> = Parse.parse (ref "true")
+    let parsed_f: Maybe<bool> = Parse.parse (ref "false")
+    let parsed_n: Maybe<bool> = Parse.parse (ref "invalid")
+    Test.is_true (match parsed_t with | Maybe.Some true -> true | _ -> false)
+    Test.is_true (match parsed_f with | Maybe.Some false -> true | _ -> false)
+    Test.is_true (match parsed_n with | Maybe.None -> true | _ -> false)
+
+    // Nested Maybe<Maybe<DropBox>> exact drop counts
+    let drops = Arc.new (Atomic.create 0)
+    let d_check = \d ->
+        let _none: Maybe<Maybe<DropBox>> = Maybe.None
+        let _some_none: Maybe<Maybe<DropBox>> = Maybe.Some Maybe.None
+        let _some_some: Maybe<Maybe<DropBox>> = Maybe.Some (Maybe.Some (DropBox { tag: 1i32, drops: d }))
+        0
+    let _ = d_check (Arc.share (ref drops))
+    Test.is_true (Atomic.load (Arc.get (ref drops)) == 1)
+"#;
+    let module = accepts(source);
+    for (target, optimization, backend) in [
+        (
+            tsuzuri::driver::Target::Native,
+            0,
+            tsuzuri::driver::Backend::Llvm,
+        ),
+        (
+            tsuzuri::driver::Target::Native,
+            3,
+            tsuzuri::driver::Backend::Llvm,
+        ),
+        (
+            tsuzuri::driver::Target::Wasm32,
+            0,
+            tsuzuri::driver::Backend::Llvm,
+        ),
+        (
+            tsuzuri::driver::Target::Wasm32,
+            3,
+            tsuzuri::driver::Backend::Llvm,
+        ),
+        (
+            tsuzuri::driver::Target::Native,
+            0,
+            tsuzuri::driver::Backend::Fast,
+        ),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization} {backend:?}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {backend:?} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
+
+#[test]
+fn pm28_fixed_array_large_aggregates_and_nested_large_niches_are_sound() {
+    let source = r#"
+record WidePair { x: i64, y: i32 }
+union FixedArrUnion = | Empty | Arr of [WidePair; 2] | Single of WidePair
+
+record BigPad { buf: [i64; 600], tail: i32 }
+union BigUnion = | BEmpty | BFull of BigPad
+
+record BigStr { buf: [i64; 600], s: string }
+record InnerFlag { flag: bool, x: i32 }
+record BigFlag { buf: [i64; 600], inner: InnerFlag }
+record BigDropFlag { buf: [i64; 600], flag: bool, drops: Arc<Atomic<i64>> }
+instance Drop<BigDropFlag> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Arc.get (ref self.drops)) 1
+        ()
+}
+
+def overwrite_big_pad :: ref mut BigPad -> BigPad -> unit = \dst src ->
+    deref dst = src
+
+def make_big_str :: i64 -> string -> Maybe<BigStr> = \n text ->
+    if n == 0 then Maybe.None
+    else Maybe.Some (BigStr { buf: FixedArray.init (\i -> i + n), s: text })
+
+def make_big_flag :: i64 -> bool -> Maybe<BigFlag> = \n flag ->
+    if n == 0 then Maybe.None
+    else Maybe.Some (BigFlag { buf: FixedArray.init (\i -> i + n), inner: InnerFlag { flag: flag, x: n as i32 } })
+
+def check_big_drop :: own Arc<Atomic<i64>> -> i64 = \drops ->
+    let none: Maybe<BigDropFlag> = Maybe.None
+    let some: Maybe<BigDropFlag> = Maybe.Some (BigDropFlag { buf: FixedArray.init (\i -> i), flag: true, drops: drops })
+    let a = match none with | Maybe.None -> 1 | Maybe.Some _ -> 0
+    let b = match some with | Maybe.Some bd -> if bd.flag && bd.buf[599] == 599 then 2 else 0 | Maybe.None -> 0
+    a + b
+
+test "pm28 fixed array payload slice mutations preserve union tag" =
+    let p0 = WidePair { x: 10, y: 1i32 }
+    let p1 = WidePair { x: 20, y: 2i32 }
+    let p2 = WidePair { x: 30, y: 3i32 }
+    let mut u = FixedArrUnion.Arr [p0, p1]
+    match ref mut u with
+    | FixedArrUnion.Arr a ->
+        Array.swap_in 0 1 (ref mut a[0..])
+        Array.write 0 p2 (ref mut a[0..])
+        Array.copy_within 0 1 1 (ref mut a[0..])
+        let src = [p0, p1]
+        Array.blit 0 0 2 (ref src) (ref mut a[0..])
+        Array.fill 0 2 p2 (ref mut a[0..])
+    | _ -> ()
+    Test.is_true (match u with | FixedArrUnion.Arr a -> a[0].x == 30 && a[1].y == 3i32 | _ -> false)
+
+test "pm28 over-4KiB tag-in-padding cap preserves union tag on ref mut overwrite" =
+    let mut bu = BigUnion.BFull (BigPad { buf: FixedArray.init (\i -> i), tail: 7i32 })
+    let replacement = BigPad { buf: FixedArray.init (\i -> i * 2), tail: 99i32 }
+    match ref mut bu with
+    | BigUnion.BFull bp -> overwrite_big_pad bp replacement
+    | BigUnion.BEmpty -> ()
+    Test.is_true (match bu with | BigUnion.BFull bp -> bp.buf[599] == 1198 && bp.tail == 99i32 | BigUnion.BEmpty -> false)
+
+test "pm28 over-4KiB nested niches and user_drop widened bool lower cleanly" =
+    let s_none = make_big_str 0 ""
+    let s_some = make_big_str 5 "hello"
+    Test.is_true (match s_none with | Maybe.None -> true | Maybe.Some _ -> false)
+    Test.is_true (match s_some with | Maybe.Some bs -> bs.buf[0] == 5 && bs.buf[599] == 604 && bs.s.length == 5 | Maybe.None -> false)
+
+    let f_none = make_big_flag 0 false
+    let f_some = make_big_flag 9 true
+    Test.is_true (match f_none with | Maybe.None -> true | Maybe.Some _ -> false)
+    Test.is_true (match f_some with | Maybe.Some bf -> bf.buf[1] == 10 && bf.inner.flag && bf.inner.x == 9i32 | Maybe.None -> false)
+
+    let drops = Arc.new (Atomic.create 0)
+    let res = check_big_drop (Arc.share (ref drops))
+    Test.is_true (res == 3 && Atomic.load (Arc.get (ref drops)) == 1)
+"#;
+    let module = accepts(source);
+    for (target, optimization) in [
+        (tsuzuri::driver::Target::Native, 0),
+        (tsuzuri::driver::Target::Native, 3),
+        (tsuzuri::driver::Target::Wasm32, 0),
+        (tsuzuri::driver::Target::Wasm32, 3),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 3);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}

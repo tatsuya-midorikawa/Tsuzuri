@@ -1275,7 +1275,7 @@ pub(in crate::llvm) fn emit_parse(
     let value_type = llvm_type(payload, module);
     let result = ty.after_arguments(1);
     let result_type = llvm_type(&result, module);
-    let Type::Union(id, _) = result else {
+    let Type::Union(id, ref args) = result else {
         unreachable!("Parse returns the checked standard Maybe union")
     };
     let cases = &module.unions[id].cases;
@@ -1477,14 +1477,27 @@ pub(in crate::llvm) fn emit_parse(
             numeric_kind(payload),
         );
     }
-    let _ = writeln!(
-        body,
-        "  %tag = insertvalue {result_type} zeroinitializer, {tag} {some}, 0\n\
-           %result = insertvalue {result_type} %tag, {value_type} %value, 1\n\
-           ret {result_type} %result\nnone:\n\
-           %empty = insertvalue {result_type} zeroinitializer, {tag} {none}, 0\n\
-           ret {result_type} %empty"
-    );
+    match layout::union_layout(id, args, module) {
+        layout::UnionLayout::Niche { niche, .. } if niche.is_bare_bool() => {
+            let empty_const = niche.scalar_nullary_const(0);
+            let _ = writeln!(
+                body,
+                "  %result = zext i1 %value to i8\n\
+                   ret i8 %result\nnone:\n\
+                   ret i8 {empty_const}"
+            );
+        }
+        _ => {
+            let _ = writeln!(
+                body,
+                "  %tag = insertvalue {result_type} zeroinitializer, {tag} {some}, 0\n\
+                   %result = insertvalue {result_type} %tag, {value_type} %value, 1\n\
+                   ret {result_type} %result\nnone:\n\
+                   %empty = insertvalue {result_type} zeroinitializer, {tag} {none}, 0\n\
+                   ret {result_type} %empty"
+            );
+        }
+    }
     format!(
         "{globals}define internal {result_type} {symbol}(ptr %x) nounwind {{\nentry:\n{body}}}\n\n"
     )

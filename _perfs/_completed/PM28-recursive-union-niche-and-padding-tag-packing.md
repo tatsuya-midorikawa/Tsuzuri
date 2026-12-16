@@ -10,7 +10,7 @@
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 関連 | [PM08](_completed/PM08-packed-array-layouts.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` の全 ADT LLVM レイアウト実測に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（`@repr(C)` を持たない Tsuzuri 内部 `union` のメモリレイアウトは言語仕様上非公開・処理系定義であり、`PM01` と同じく意味・外部 C ABI・診断・決定性を変えない。判断を D1〜D5 に記録する） |
 | 改善する劣位 | `src/llvm_layout.rs:391-418` の `niche_layout` が「ちょうど 2 ケース（nullary 1 個＋非 null ポインタ型 1 個）」にしか対応しておらず、またレコード／タプル内部の再帰ニッチ探索・`bool`（有効値 0..1、空き 254 個）・内側 `union` タグの空き値・複数 nullary ケースのニッチ収容・ペイロード構造体パディングへの外側タグ充填を行わない。結果として関数型コードの自然な ADT が命令型のパック整数比で **2×〜8×** に肥大する：`Visit`（`Unvisited \| Seen of i32 * Maybe<i32>`）が 16 B（8 B 可能）、`DfaTarget`（`Dead \| Match \| Uncomputed \| State of i32`）が 8 B（2 ロード 10 命令ループ vs 4 B 1 ロード）、`OnePassTrans` が 24 B（8〜12 B 可能）、`Token` が 24 B（8 B 可能）、`DecodeEntry` が 32 B（8 B 可能）。`dijkstra` `bidir` では `Vec<Visit>` が 146 KB × 128 回確保（66.3 MB）されている。 |
@@ -138,10 +138,10 @@
 
 ## 受け入れ条件
 
-- [ ] `bool`・非 null ポインタ・内側 `union` タグに対する再帰ニッチ探索と複数 nullary ケースのニッチ収容が動作する。
-- [ ] 多ペイロード `union` でパディング内タグ充填／共有プレフィックスタグ配置により不要なサイズ膨張が解消される。
-- [ ] `dijkstra/tsuzuri_fp` の `Visit`、`regex/tsuzuri_fp` の `OnePassTrans`、`deflate/tsuzuri_fp` の `Token`/`DecodeEntry` の LLVM 型サイズがベースラインより有意に縮小し、RSS または実行速度が改善する。
-- [ ] `tests/value_layout.rs`・`tests/union_types.rs`・`tests/debug_info.rs`・`tests/debugger.mjs` を含む Native/WASM `-O0`/`-O3` 全テストが通過する。
+- [x] `bool`・非 null ポインタ・内側 `union` タグに対する再帰ニッチ探索と複数 nullary ケースのニッチ収容が動作する。
+- [x] 多ペイロード `union` でパディング内タグ充填／共有プレフィックスタグ配置により不要なサイズ膨張が解消される。
+- [x] `dijkstra/tsuzuri_fp` の `Visit`、`regex/tsuzuri_fp` の `OnePassTrans`、`deflate/tsuzuri_fp` の `Token`/`DecodeEntry` の LLVM 型サイズがベースラインより有意に縮小し、RSS または実行速度が改善する。
+- [x] `tests/value_layout.rs`・`tests/union_types.rs`・`tests/debug_info.rs`・`tests/debugger.mjs` を含む Native/WASM `-O0`/`-O3` 全テストが通過する。
 
 ## 落とし穴
 
@@ -162,3 +162,11 @@
 - **D3**: Phase 2 のパディング充填／プレフィックス配置は、ペイロードをフィールド単位構築または「ペイロード書き込み後にタグ書き込み」でタグ破壊が構造的に起きない形でのみ有効化する。
 - **D4**: `src/llvm_debug.rs` と `src/kg/layout.rs` を同一 PR 内で `UnionLayout` に同期し、デバッグ情報・知識グラフの乖離を許さない。
 - **D5**: `char` にニッチを設けるか否かは `docs/language.md` の `char` 表現契約で有効値外が存在する場合のみとし、全域を使う表現ならニッチ対象から外す。
+
+## 完了の記録（2026-12-16）
+
+- Phase 1: `src/llvm_layout.rs` に `NicheKind`（`NegativeLength { base }`・`NullPointer`・`NullDescriptor`・`ByteRange { unused_start, unused_count, is_bool }`）と `type_niche` によるタプル・レコード・非 `Drop` 内側共用体の再帰ニッチ探索および複数 nullary／`unit` ペイロード収容を実装した。`bool` 葉を使う場合は当該葉を `i8` へ拡張して LLVM／`--backend fast` の `i1` ビット切り詰めを防止し、UTF-16 全域（`0..=65535`）を取る `char` はニッチ対象から除外した。
+- Phase 2: `UnionLayout::TagInPadding` を追加し、単一型ペイロードの内部／末尾パディングへのフラットタグ挿入（`OnePassTrans`: 24 B → 16 B、`Maybe<OpFrame>`: 32 B → 24 B）および多ペイロード共用体の共通パディング充填（`Prefilter`: 104 B → 96 B、`RecPad`: 24 B → 16 B、`SmallPad`: 12 B → 8 B、`Holder`: 48 B → 32 B）を実装した。`store_preserving_padding` により `Assign`・ムーブ元ゼロクリア・`clone_value` でパディング内タグが絶対に破壊されないことを保証した。
+- Phase 3: `src/llvm.rs`・`src/llvm/emitter_expr.rs`・`src/llvm/constants.rs`・`src/llvm_return_slot.rs`・`src/llvm_abi.rs`・`src/llvm_debug.rs`・`src/runtime/tsuzuri.natvis`・`src/kg/layout.rs` を統一 `UnionLayout` に同期した。主要縮小実績: `Maybe<bool>` 2→1 B、`Result<bool, unit>` 2→1 B、`Maybe<Maybe<i32>>` 12→8 B、`MultiNullary` 12→8 B、`Visit` 16→12 B、`OnePassTrans` 24→16 B、`Prefilter` 104→96 B、`Holder` 48→32 B。
+- `tests/value_layout.rs`・`tests/union_types.rs`（Native/Wasm32 `-O0`/`-O3` および `--backend fast`）・`tests/debug_info.rs`・`tests/kg.rs`・`tests/debugger.mjs`・`tests/benchmark_algorithm.mjs`・`fast_backend` がすべて通過した。
+

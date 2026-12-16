@@ -2511,13 +2511,7 @@ impl FunctionEmitter<'_, '_> {
         let types = self.module.types();
         match crate::abi::nullable(ty, &types).expect("checked nullable ABI type") {
             crate::abi::Nullable::Handle(_) => {
-                if matches!(
-                    self.union_layout(ty),
-                    layout::UnionLayout::Niche {
-                        niche: layout::Niche::NullPointer,
-                        ..
-                    }
-                ) {
+                if self.union_layout(ty).is_bare_null_pointer_niche() {
                     return value.to_owned();
                 }
                 let Type::Union(id, _) = ty else {
@@ -2608,13 +2602,7 @@ impl FunctionEmitter<'_, '_> {
         let types = self.module.types();
         match crate::abi::nullable(ty, &types).expect("checked nullable ABI type") {
             crate::abi::Nullable::Handle(_) => {
-                if matches!(
-                    self.union_layout(ty),
-                    layout::UnionLayout::Niche {
-                        niche: layout::Niche::NullPointer,
-                        ..
-                    }
-                ) {
+                if self.union_layout(ty).is_bare_null_pointer_niche() {
                     return pointer.to_owned();
                 }
                 let Type::Union(id, _) = ty else {

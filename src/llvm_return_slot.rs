@@ -100,6 +100,43 @@ impl FunctionEmitter<'_, '_> {
 
         let mut large_tys = BTreeSet::new();
         let mut field_tys: BTreeMap<(String, usize), String> = BTreeMap::new();
+        for (agg, fields) in [
+            ("%tz.string", &["ptr", "i64"][..]),
+            ("%tz.utf8string", &["ptr", "i64"][..]),
+            ("%tz.array", &["ptr", "i64"][..]),
+            ("%tz.list", &["ptr", "i64"][..]),
+            ("%tz.vec", &["ptr", "i64", "i64"][..]),
+            ("%tz.closure", &["ptr", "ptr"][..]),
+        ] {
+            for (slot, ft) in fields.iter().enumerate() {
+                field_tys.insert((agg.into(), slot), (*ft).into());
+            }
+        }
+        fn record_widened_fields(
+            owner_llvm: &str,
+            ty: &Type,
+            path: &[usize],
+            module: &CheckedModule,
+            field_tys: &mut BTreeMap<(String, usize), String>,
+        ) {
+            if path.is_empty() {
+                return;
+            }
+            let (first, rest) = (path[0], &path[1..]);
+            let pfields = layout::flat_payload_field_types(ty, module);
+            for (slot, fty) in pfields.iter().enumerate() {
+                if slot == first {
+                    let child_llvm = layout::widened_bool_llvm_type(fty, rest, module);
+                    field_tys.insert((owner_llvm.to_owned(), slot), child_llvm.clone());
+                    record_widened_fields(&child_llvm, fty, rest, module, field_tys);
+                } else {
+                    field_tys.insert((owner_llvm.to_owned(), slot), llvm_type(fty, module));
+                }
+            }
+            if drop_flag(ty, module).is_some() {
+                field_tys.insert((owner_llvm.to_owned(), pfields.len()), "i8".into());
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut record_type = |ty: &Type| {
             let mut stack = vec![ty.clone()];
@@ -110,65 +147,101 @@ impl FunctionEmitter<'_, '_> {
                 if matches!(
                     cur,
                     Type::FixedArray(..) | Type::Record(..) | Type::Tuple(..) | Type::Union(..)
-                ) && layout_bound(&cur, self.module, false).0 > LARGE_AGGREGATE_BYTES
-                {
+                ) {
                     let llvm_ty = llvm_type(&cur, self.module);
-                    if !self
-                        .lines
-                        .iter()
-                        .any(|l| l.contains(&format!(" = phi {llvm_ty} ")))
-                    {
-                        match &cur {
-                            Type::FixedArray(el, _) => {
-                                field_tys.insert(
-                                    (llvm_ty.clone(), usize::MAX),
-                                    llvm_type(el, self.module),
-                                );
+                    match &cur {
+                        Type::FixedArray(el, _) => {
+                            field_tys
+                                .insert((llvm_ty.clone(), usize::MAX), llvm_type(el, self.module));
+                        }
+                        Type::Tuple(els) => {
+                            for (i, el) in els.iter().enumerate() {
+                                field_tys.insert((llvm_ty.clone(), i), llvm_type(el, self.module));
                             }
-                            Type::Tuple(els) => {
-                                for (i, el) in els.iter().enumerate() {
-                                    field_tys
-                                        .insert((llvm_ty.clone(), i), llvm_type(el, self.module));
-                                }
+                        }
+                        Type::Record(id, args) if self.module.records[*id].packed.is_none() => {
+                            let rfields = self.module.types().record_fields(*id, args);
+                            for (i, fty) in rfields.iter().enumerate() {
+                                let slot = self.field_slot(&cur, i);
+                                field_tys
+                                    .insert((llvm_ty.clone(), slot), llvm_type(fty, self.module));
                             }
-                            Type::Record(id, args) if self.module.records[*id].packed.is_none() => {
-                                let rfields = self.module.types().record_fields(*id, args);
-                                for (i, fty) in rfields.iter().enumerate() {
-                                    let slot = self.field_slot(&cur, i);
+                            field_tys.insert((llvm_ty.clone(), rfields.len()), "i8".into());
+                        }
+                        Type::Union(id, args) if !self.module.types().recursive(&cur) => {
+                            match union_layout(*id, args, self.module) {
+                                UnionLayout::Common(payload) => {
                                     field_tys.insert(
-                                        (llvm_ty.clone(), slot),
-                                        llvm_type(fty, self.module),
+                                        (llvm_ty.clone(), 0),
+                                        tag_type(&cur, self.module).into(),
+                                    );
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), 1),
+                                        llvm_type(&payload, self.module),
                                     );
                                 }
-                                field_tys.insert((llvm_ty.clone(), rfields.len()), "i8".into());
-                            }
-                            Type::Union(id, args) if !self.module.types().recursive(&cur) => {
-                                match union_layout(*id, args, self.module) {
-                                    UnionLayout::Common(payload) => {
-                                        field_tys.insert(
-                                            (llvm_ty.clone(), 0),
-                                            tag_type(&cur, self.module).into(),
-                                        );
-                                        field_tys.insert(
-                                            (llvm_ty.clone(), 1),
-                                            llvm_type(&payload, self.module),
-                                        );
-                                    }
-                                    UnionLayout::General { unit, units } => {
-                                        field_tys.insert(
-                                            (llvm_ty.clone(), 0),
-                                            tag_type(&cur, self.module).into(),
-                                        );
-                                        field_tys.insert(
-                                            (llvm_ty.clone(), 1),
-                                            format!("[{units} x i{}]", 8 * unit),
-                                        );
-                                    }
-                                    UnionLayout::Enum | UnionLayout::Niche { .. } => {}
+                                UnionLayout::General { unit, units } => {
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), 0),
+                                        tag_type(&cur, self.module).into(),
+                                    );
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), 1),
+                                        format!("[{units} x i{}]", 8 * unit),
+                                    );
                                 }
+                                UnionLayout::TagInPadding {
+                                    flat_payload: Some((payload, tag_field)),
+                                    ..
+                                } => {
+                                    let pfields =
+                                        layout::flat_payload_field_types(&payload, self.module);
+                                    for (index, fty) in pfields.iter().enumerate() {
+                                        let slot =
+                                            if index < tag_field { index } else { index + 1 };
+                                        field_tys.insert(
+                                            (llvm_ty.clone(), slot),
+                                            llvm_type(fty, self.module),
+                                        );
+                                    }
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), tag_field),
+                                        tag_type(&cur, self.module).into(),
+                                    );
+                                }
+                                UnionLayout::TagInPadding {
+                                    unit,
+                                    units,
+                                    flat_payload: None,
+                                    ..
+                                } => {
+                                    field_tys.insert(
+                                        (llvm_ty.clone(), 0),
+                                        format!("[{units} x i{}]", 8 * unit),
+                                    );
+                                }
+                                UnionLayout::Niche { niche, payload, .. }
+                                    if niche.needs_widened_type() =>
+                                {
+                                    record_widened_fields(
+                                        &llvm_ty,
+                                        &payload,
+                                        &niche.field_path,
+                                        self.module,
+                                        &mut field_tys,
+                                    );
+                                }
+                                UnionLayout::Enum | UnionLayout::Niche { .. } => {}
                             }
-                            _ => {}
                         }
+                        _ => {}
+                    }
+                    if layout_bound(&cur, self.module, false).0 > LARGE_AGGREGATE_BYTES
+                        && !self
+                            .lines
+                            .iter()
+                            .any(|l| l.contains(&format!(" = phi {llvm_ty} ")))
+                    {
                         large_tys.insert(llvm_ty);
                     }
                 }
@@ -306,11 +379,28 @@ impl FunctionEmitter<'_, '_> {
             nb.starts_with("store ") && mentions_ssa(nb, ssa)
         };
 
+        fn split_trailing_indices(mut s: &str) -> Option<(&str, Vec<usize>)> {
+            let mut indices = Vec::new();
+            while let Some((before, tail)) = s.rsplit_once(", ") {
+                if let Ok(idx) = tail.trim().parse::<usize>() {
+                    indices.push(idx);
+                    s = before;
+                } else {
+                    break;
+                }
+            }
+            if indices.is_empty() {
+                return None;
+            }
+            indices.reverse();
+            Some((s, indices))
+        }
+
+        // 1. `%dst = load TY, ptr SRC[, !...]`
         for (idx, line) in old_lines.iter().enumerate() {
             let trimmed = line.trim_start();
             let (core, dbg) = split_dbg(trimmed);
 
-            // 1. `%dst = load TY, ptr SRC[, !...]`
             if let Some((lhs, rhs)) = core.split_once(" = load ")
                 && let Some((ty, rest)) = rhs.split_once(", ptr ")
                 && large_tys.contains(ty)
@@ -331,7 +421,7 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             }
 
-            // 2. `%dst = insertvalue REC BASE, FIELD_TY VAL, IDX`
+            // 2. `%dst = insertvalue REC BASE, FIELD_TY VAL, IDX[, IDX2, ...]`
             if let Some((lhs, rhs)) = core.split_once(" = insertvalue ")
                 && let Some(ty) = large_tys
                     .iter()
@@ -340,7 +430,7 @@ impl FunctionEmitter<'_, '_> {
             {
                 let after_ty = &rhs[ty.len() + 1..];
                 if let Some((base, field_part)) = after_ty.split_once(", ")
-                    && let Some((field_and_val, field_idx)) = field_part.rsplit_once(", ")
+                    && let Some((field_and_val, indices)) = split_trailing_indices(field_part)
                 {
                     let slot = if base == "zeroinitializer" {
                         let s = fresh();
@@ -374,9 +464,14 @@ impl FunctionEmitter<'_, '_> {
                     };
 
                     if let Some((fty, fval)) = split_typed_operand(field_and_val) {
+                        let gep_indices = indices
+                            .iter()
+                            .map(|i| format!("i32 {i}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         let fptr = fresh();
                         out.push(format!(
-                            "  {fptr} = getelementptr inbounds {ty}, ptr {slot}, i32 0, i32 {field_idx}"
+                            "  {fptr} = getelementptr inbounds {ty}, ptr {slot}, i32 0, {gep_indices}"
                         ));
                         if fval == "zeroinitializer" && large_tys.contains(fty) {
                             let fsz = emit_sizeof(fty, &mut out, &mut fresh);
@@ -399,7 +494,7 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
 
-            // 3. `%dst = extractvalue REC AGG, IDX` where `AGG` is in `ptr_of`
+            // 3. `%dst = extractvalue REC AGG, IDX[, IDX2, ...]` where `AGG` is in `ptr_of`
             if let Some((lhs, rhs)) = core.split_once(" = extractvalue ")
                 && let Some(ty) = large_tys
                     .iter()
@@ -407,17 +502,23 @@ impl FunctionEmitter<'_, '_> {
                     .cloned()
             {
                 let after_ty = &rhs[ty.len() + 1..];
-                if let Some((agg_val, field_idx)) = after_ty.rsplit_once(", ")
+                if let Some((agg_val, indices)) = split_trailing_indices(after_ty)
                     && let Some((agg_ptr, _)) = ptr_of.get(agg_val.trim()).cloned()
-                    && let Ok(idx_num) = field_idx.trim().parse::<usize>()
-                    && let Some(fty) = field_tys
-                        .get(&(ty.clone(), idx_num))
-                        .or_else(|| field_tys.get(&(ty.clone(), usize::MAX)))
-                        .cloned()
+                    && let Some(fty) = indices.iter().try_fold(ty.clone(), |cur_ty, &idx_num| {
+                        field_tys
+                            .get(&(cur_ty.clone(), idx_num))
+                            .or_else(|| field_tys.get(&(cur_ty, usize::MAX)))
+                            .cloned()
+                    })
                 {
+                    let gep_indices = indices
+                        .iter()
+                        .map(|i| format!("i32 {i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let fptr = fresh();
                     out.push(format!(
-                        "  {fptr} = getelementptr inbounds {ty}, ptr {agg_ptr}, i32 0, i32 {field_idx}"
+                        "  {fptr} = getelementptr inbounds {ty}, ptr {agg_ptr}, i32 0, {gep_indices}"
                     ));
                     if large_tys.contains(&fty) {
                         let snap = fresh();

@@ -2365,10 +2365,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.note_copy(expression);
                 return self.clone_value(&expression.ty, &value);
             }
-            self.instruction(format!(
-                "store {} zeroinitializer, ptr {slot}",
-                self.ty(&expression.ty)
-            ));
+            self.store_preserving_padding(&expression.ty, "zeroinitializer", &slot);
             if self.try_targets.is_empty() && matches!(expression.kind, TypedExprKind::Local(_)) {
                 self.moved_slots.insert(slot.clone());
             }
@@ -2980,7 +2977,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
                 self.drop_slot(&slot, &place.ty);
-                self.instruction(format!("store {} {value}, ptr {slot}", self.ty(&place.ty)));
+                self.store_preserving_padding(&place.ty, &value, &slot);
                 self.moved_slots.remove(&slot);
                 if let Some((root_id, _)) = call_specialization::field_root(place)
                     && let Some(root_slot) = self.locals.get(&root_id)
@@ -3864,9 +3861,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.ty(&value.ty)
                 ))
             }
-            TypedExprKind::UnionPayload { value, .. } => {
+            TypedExprKind::UnionPayload { value, case_id } => {
                 let slot = self.place(value);
-                self.payload_pointer(&value.ty, &slot)
+                self.payload_pointer_for_case(&value.ty, &slot, *case_id)
             }
             TypedExprKind::ListTail(value, count) => {
                 let slot = self.place(value);
@@ -4014,8 +4011,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if cases.is_empty() {
                     return;
                 }
-                let spilled = matches!(self.union_layout(ty), UnionLayout::General { .. })
-                    .then(|| self.spill(ty, value));
+                let spilled = matches!(
+                    self.union_layout(ty),
+                    UnionLayout::General { .. }
+                        | UnionLayout::TagInPadding {
+                            flat_payload: None,
+                            ..
+                        }
+                )
+                .then(|| self.spill(ty, value));
                 let (labels, done) = self.case_switch(ty, value, &cases);
                 for ((_, payload), label) in cases.into_iter().zip(labels) {
                     self.begin(&label);
@@ -4216,13 +4220,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 // The copy starts as the original and receives a cloned payload in place.
                 let slot = self.spill(ty, value);
                 let (labels, done) = self.case_switch(ty, value, &cases);
-                for ((_, payload), label) in cases.into_iter().zip(labels) {
+                for ((case_id, payload), label) in cases.into_iter().zip(labels) {
                     self.begin(&label);
                     let pointer = self.payload_pointer(ty, &slot);
                     let llvm = self.ty(&payload);
                     let original = self.value(format!("load {llvm}, ptr {pointer}"));
                     let copy = self.clone_value(&payload, &original);
-                    self.instruction(format!("store {llvm} {copy}, ptr {pointer}"));
+                    self.store_preserving_padding(&payload, &copy, &pointer);
+                    self.rewrite_tag_if_in_padding(ty, case_id, &slot);
                     self.jump(&done);
                 }
                 self.begin(&done);
@@ -8260,7 +8265,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
         self.drop_value(ty, &value);
-        self.instruction(format!("store {} zeroinitializer, ptr {slot}", self.ty(ty)));
+        self.store_preserving_padding(ty, "zeroinitializer", slot);
     }
 
     pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {
@@ -8298,7 +8303,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
             self.drop_framed(ty, &value, &frames);
-            self.instruction(format!("store {} zeroinitializer, ptr {slot}", self.ty(ty)));
+            self.store_preserving_padding(ty, "zeroinitializer", slot);
         }
     }
 
