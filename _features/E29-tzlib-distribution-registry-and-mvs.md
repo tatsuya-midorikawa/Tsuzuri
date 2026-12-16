@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E28](E28-tzlib-portable-package-archive.md), [E10](_completed/E10-package-registry.md) |
 | 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md) |
-| 関連 | [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md) |
+| 関連 | [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E31](E31-manifest-target-sources-and-check-target.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：「MVS（最小版選択）による互換範囲内の単一バージョン解決」＋`.tzlib` リモート/レジストリ配布） |
@@ -86,7 +86,7 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
   ```
   1 エントリ内で `git`/`rev` と `tzlib` の同時指定や両方欠落は `E2007`（`registry_index_invalid`）とする。
 - `tsuzuri publish <dir_or_tzlib> --tzlib-url <url> [--tzlib <built.tzlib>]`:
-  - `<dir_or_tzlib>` が `.tzlib` ファイルならそのアーカイブを検証＋型検査し、ディレクトリなら `--tzlib <built.tzlib>`（または一時生成）と `content_sha256` が完全一致することおよび `MAJOR.MINOR.PATCH` 版・レジストリ依存のみ・`[native]` なしを検証したうえで、上記 JSON エントリを標準出力へ出力する（`--git` / `--rev` との併用は `E2000`）。
+  - `<dir_or_tzlib>` が `.tzlib` ファイルならそのアーカイブを検証＋型検査し、ディレクトリなら `--tzlib <built.tzlib>`（または一時生成）と `content_sha256`（[E31](E31-manifest-target-sources-and-check-target.md) の `[sources]` `excludes` および明示 `common` ∪ 全ターゲットキー規則を含む）が完全一致することおよび `MAJOR.MINOR.PATCH` 版・レジストリ依存のみ・`[native]` なしを検証したうえで、上記 JSON エントリを標準出力へ出力する（`--git` / `--rev` との併用は `E2000`）。
 
 ### 3. MVS（最小版選択）による複数 `.tzlib` 間の単一バージョン解決
 

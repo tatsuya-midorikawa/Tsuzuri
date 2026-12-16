@@ -1919,7 +1919,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 | 生成物 | `target/tz/kg/`・`target/progfuzz/`・`target/ai-cost/` | G27・G36・G31 | すべて `target/` の下（コミットしない） |
 | 診断の kind（`E1040`） | `renamed_std_function`（KS03〜KS05）・`renamed_builtin`（KS06）、既存の `renamed_io_function` の写像更新（KS06） | KS03〜KS06 | 標準ライブラリ公開関数および無修飾組み込み関数のシンプル化・意味重複排除改名（D-70）。`Applicability::Certain` の `Edit` で `tsuzuri fix` による 1 ラウンド自動書き換えを提供する |
 | CLI・manifest・診断の kind | `--emit tzlib`、`.tzlib` アーカイブ形式（`TZLIB\0\0\x01`）、`publish --tzlib-url`・`--tzlib`、`[dependencies]` の `tzlib`／`sha256`・`package`／`namespace`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` `format: 3`、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`・`tzlib_download_failed`（`E2007`）・`tzlib_too_large`（`E1017`）・`duplicate_dependency_namespace`（`E1011`） | E28〜E30 | 単一ファイルライブラリパッケージ `.tzlib`（案A：Thin 正規化ソースアーカイブ）、MVS 統合、および `(name, series)` パッケージ系列別アイソレーション（D-73）。新しい診断コード番号・予約語・外部クレートは追加しない |
-| CLI・manifest・属性・診断の kind | `Tsuzuri.toml` の `[sources]`（`common`・`macos`・`windows`・`linux`・`unix`・`wasm`、`common = ["*"]` 自動除外）、`tsuzuri check --target`・`tsuzuri audit --target`、トップレベル宣言属性 `@cfg(...)`（`os`・`arch`・`family`・`all`・`any`・`not`）、診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`・`misplaced_cfg_attribute`・`cfg_attribute_syntax`・`unknown_cfg_target_value`（`E0002`）・`cfg_predicate_limit`（`E1017`） | E31〜E32 | マルチプラットフォームパッケージのためのターゲット別ディレクトリ選択と条件付きコンパイル属性（D-74）。新しい診断コード番号・予約語・外部クレートは追加しない |
+| CLI・manifest・属性・診断の kind | `Tsuzuri.toml` の `[sources]`（`common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`、`common = ["*"]` 自動除外、`excludes` 除外フォルダ指定）、`tsuzuri check --target`・`tsuzuri audit --target`、トップレベル宣言属性 `@cfg(...)`（`os`・`arch`・`family`・`all`・`any`・`not`）、診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`・`misplaced_cfg_attribute`・`cfg_attribute_syntax`・`unknown_cfg_target_value`（`E0002`）・`cfg_predicate_limit`（`E1017`） | E31〜E32 | マルチプラットフォームパッケージのためのターゲット別ディレクトリ選択・除外フォルダ指定と条件付きコンパイル属性（D-74）。新しい診断コード番号・予約語・外部クレートは追加しない |
 
 ### D-56 AI 向け成果物（ガイド・AGENTS.md・llms.txt・brief カード）の言語とサイズ
 
@@ -2360,16 +2360,17 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-74 ターゲット別ソース選択と条件付きコンパイル属性（E31〜E32）
 
-- **経緯**: 2026-12-16、UI フレームワーク `akari` などのマルチプラットフォームライブラリで大規模な OS 固有バックエンドディレクトリ（`MacOS/`・`Windows/`・`Linux/`）と共通モジュール内の局所的な OS 分岐を単一パッケージ・単一 `.tzlib` のまま安全に共存させるための設計方針を利用者決定に基づき確定した（HEAD `877dc284`）。チケットは [E31](E31-manifest-target-sources-and-check-target.md)・[E32](E32-cfg-conditional-compilation-attribute.md)。
-- **決定した方針（2026-12-16 確定）**:
+- **経緯**: 2026-12-16、UI フレームワーク `akari` などのマルチプラットフォームライブラリで大規模な OS 固有バックエンドディレクトリ（`MacOS/`・`Windows/`・`Linux/`）と共通モジュール内の局所的な OS 分岐を単一パッケージ・単一 `.tzlib` のまま安全に共存させるための設計方針を利用者決定に基づき確定した（HEAD `877dc284`）。さらに 2026-12-17、パッケージに含めたくない内部ドキュメント・サンプル・ベンチマーク・ツール等のフォルダを走査・ビルド・`.tzlib` 収録から一貫して除外するため、`[sources]` への `excludes` 属性追加を利用者承認に基づき確定した。チケットは [E31](E31-manifest-target-sources-and-check-target.md)・[E32](E32-cfg-conditional-compilation-attribute.md)。
+- **決定した方針（2026-12-16 確定、2026-12-17 `excludes` 追記）**:
   1. **役割分担の固定（ディレクトリ単位の `[sources]` ＋ トップレベル宣言単位の `@cfg(...)` 併用）**:
-     - 大粒度のバックエンド分離は `Tsuzuri.toml` の `[sources]`（ディレクトリ単位のみ）で行い、小粒度の接着コード・単一宣言切替は AST 属性 `@cfg(...)`（トップレベル宣言単位のみ）で行う。C/C++ 風のテキストプリプロセッサ（`#ifdef`）は導入しない。
-  2. **`Tsuzuri.toml` の `[sources]` と 5 つの境界条件（[E31](E31-manifest-target-sources-and-check-target.md)）**:
-     - **適用範囲と受付キー**: ルートパッケージおよび全依存パッケージ（`path`・`git`・レジストリ・`.tzlib`）の `[sources]` をビルド対象の単一 `TargetProfile` で一括評価する。受付キーは `common`・`macos`・`windows`・`linux`・`unix`・`wasm` の 6 種固定とする。
-     - **`common` と `"*"` 規則**: `common = ["*"]`（単独要素）と `common` 省略を同一の意味（ルート直下のソース ＋ 他ターゲットキー登録ディレクトリの和集合 $R$ を除く全サブディレクトリ）とし、`"*"` と他パスの混在・OS キーでの `"*"`・汎用 glob 文字列はすべて `E0002` で拒否する。パッケージルート直下の `.tz`/`.tt`/`.tc` は常に共通ソースに含める。
-     - **実在・ケース一致・空ディレクトリ**: 記載された全パスはターゲットの有効／無効を問わず、ロード時に実在する通常ディレクトリ（シンボリックリンク不可）かつディスク上のエントリ名と ASCII 大文字・小文字まで完全一致することを必須検査とする。空ディレクトリは許可し、異なるターゲットキー間の共有（例: `Unix/`）は許可する。
-     - **親子ネスト禁止**: 異なるエントリ間で親子（プレフィックス）関係になるディレクトリ指定（例: `"Windows"` と `"Windows/Arm64"`）は `E0002` で禁止し、パス同士は完全一致（共有）か互いに素（別ツリー）のみ許可する。
-     - **CLI・`.tzlib`・キャッシュ・監査**: `build` / `test` / `check` / `lsp` は選択ターゲット（`check` と `audit` にも `--target <TRIPLE>` を追加）で有効なディレクトリのみを収集し、`package_summary` 等の解析キャッシュキーにターゲットを含める（構文パック `TZFRONT` はファイル単位のまま共有）。一方、`fmt`・`package::content_sha256`・`build --emit tzlib`・`audit`（非アクティブ `extern` / `@trusted` 走査）は全ディレクトリを対象にする。
+     - 大粒度のバックエンド分離および除外フォルダ指定は `Tsuzuri.toml` の `[sources]`（ディレクトリ単位のみ）で行い、小粒度の接着コード・単一宣言切替は AST 属性 `@cfg(...)`（トップレベル宣言単位のみ）で行う。C/C++ 風のテキストプリプロセッサ（`#ifdef`）は導入しない。
+  2. **`Tsuzuri.toml` の `[sources]` と 6 つの境界条件（[E31](E31-manifest-target-sources-and-check-target.md)）**:
+     - **適用範囲と受付キー**: ルートパッケージおよび全依存パッケージ（`path`・`git`・レジストリ・`.tzlib`）の `[sources]` をビルド対象の単一 `TargetProfile` で一括評価する。受付キーは `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm` の 7 種固定とする。
+     - **`common` と `"*"` 規則**: `common = ["*"]`（単独要素）と `common` 省略を同一の意味（ルート直下のソース ＋ `excludes` 集合 $E$ および他ターゲットキー登録ディレクトリの和集合 $R$ を除く全サブディレクトリ）とし、`"*"` と他パスの混在・`common` 以外のキー（`excludes` 含む）での `"*"`・汎用 glob 文字列はすべて `E0002` で拒否する。パッケージルート直下の `.tz`/`.tt`/`.tc` は常に共通ソースに含める。
+     - **実在・ケース一致・空ディレクトリ（ソースキー）**: `common`（明示リスト）およびターゲット 5 キーに記載された全パスはターゲットの有効／無効を問わず、ロード時に実在する通常ディレクトリ（シンボリックリンク不可）かつディスク上のエントリ名と ASCII 大文字・小文字まで完全一致することを必須検査とする。空ディレクトリは許可し、異なるターゲットキー間の共有（例: `Unix/`）は許可する。
+     - **`excludes` の特則（不在許容・走査スキップ）**: `excludes` はパッケージに含めないフォルダの相対ディレクトリパス配列とし、ディスク上に存在しない場合でもエラーにしない（`--emit tzlib` や Git ストア展開後は `excludes` フォルダ自体が存在しないため）。存在する場合は ASCII 大文字・小文字一致（不一致は `E1011`）と非通常ファイル（ファイル指定は `E1011`）を検査したうえで走査自体をスキップし、配下のシンボリックリンク検査およびディレクトリ数・深さ上限カウントの対象外とする。
+     - **衝突・親子ネスト禁止**: `excludes` と他キー間および明示 `common` とターゲットキー間の同一パス重複は `E0002`（`duplicate_sources_entry`）とし、異なるエントリ間で親子（プレフィックス）関係になるディレクトリ指定（例: `"Windows"` と `"Windows/Arm64"`、`"docs"` と `"docs/samples"`、`macos` と `excludes` の包含関係）は `E0002`（`nested_sources_directory`）で禁止する。
+     - **CLI・`.tzlib`・Git 依存・キャッシュ・監査**: `build` / `test` / `check` / `lsp` は選択ターゲット（`check` と `audit` にも `--target <TRIPLE>` を追加）で有効なディレクトリのみを収集し、`package_summary` 等の解析キャッシュキーにターゲットを含める（構文パック `TZFRONT` はファイル単位のまま共有）。一方、`fmt`・`package::content_sha256`・`build --emit tzlib`・Git 依存取得（`src/fetch.rs`）・`audit`（非アクティブ `extern` / `@trusted` 走査）は全ターゲットの和集合 `AllTargets`（`common` ∪ 全ターゲットキー − `excludes`）を対象にし、全経路で `content_sha256` を一致させる。
   3. **パース後・型検査前フィルタ方式の `@cfg(...)` 属性（[E32](E32-cfg-conditional-compilation-attribute.md)）**:
      - 全ターゲット分の宣言を常にパースして構文エラー検査・`TZFRONT` キャッシュ・`tsuzuri fmt`・`tsuzuri audit` を全分岐に効かせたうえで、名前解決・型検査の入口で `TargetProfile` に合致しないトップレベル宣言と付随属性（`@link` 等）を除去する。条件語彙は `os`・`arch`・`family` と `all` / `any` / `not` に限定し、未知キー・未知ターゲット文字列は非アクティブ分岐でもパース時に `E0002` で拒否する。
 

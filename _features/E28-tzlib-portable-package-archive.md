@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md) |
 | 後続 | [E29](E29-tzlib-distribution-registry-and-mvs.md), [E30](E30-package-series-isolation-and-scoped-deps.md) |
-| 関連 | [G17](_completed/G17-incremental-compilation.md), [G19](_completed/G19-editions-compatibility.md) |
+| 関連 | [E31](E31-manifest-target-sources-and-check-target.md), [G17](_completed/G17-incremental-compilation.md), [G19](_completed/G19-editions-compatibility.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：案A「正規化ソースアーカイブ型 Thin `.tzlib`」を採用） |
@@ -78,7 +78,7 @@ EOF-32  32     archive_sha256: [u8; 32]（先頭 0 .. EOF-32 の Sha256::finaliz
 ```
 
 - **改行正規化と決定性**: パッケージング時に `Tsuzuri.toml` および全 `.tz` / `.tt` / `.tc` テキストの `\r\n` を `\n` に正規化してから格納し、その正規化後バイト列に対して `content_sha256` を計算する。これにより Windows・Linux・macOS のどのホストで `--emit tzlib` を実行してもビット単位で完全に同一の `.tzlib` が生成される。
-- **収録対象（Thin 原則）**: ルートパッケージ直下およびサブディレクトリの通常ファイルのうち、`Tsuzuri.toml` と `.tz` / `.tt` / `.tc` のみを収録する（`.` 始まりパス、`.tsuzuri-kg` を持つ生成ディレクトリ、`Tsuzuri.lock`、依存パッケージのサブツリー、その他の拡張子は除外する）。
+- **収録対象（Thin 原則）**: ルートパッケージ直下およびサブディレクトリの通常ファイルのうち、`Tsuzuri.toml` と `.tz` / `.tt` / `.tc` のみを収録する（`.` 始まりパス、`.tsuzuri-kg` を持つ生成ディレクトリ、`Tsuzuri.lock`、依存パッケージのサブツリー、Markdown や画像などその他の拡張子は除外する）。[E31](E31-manifest-target-sources-and-check-target.md) の `[sources]` が導入された後は、`[sources]` の `excludes` 指定ディレクトリ（および明示 `common` ∪ 全ターゲットキー外のディレクトリ）も同様に収録および `content_sha256` 計算の対象外とする。
 - **マニフェスト制約**: 移植性を保つため、`[native]` セクションを持つパッケージは `--emit tzlib` で `E2000`（`native_link_setting_not_allowed`）として拒否する（`extern` の `@link("...")` 属性はソース宣言の一部として収録可能であり、利用側の `[capabilities]` `ffi` と `tsuzuri audit` で検査される）。`Tsuzuri.toml` が存在しない単一ファイル・ディレクトリからの `--emit tzlib` は `E2000`（`project_manifest_missing`）とする。
 - **サイズ上限と検証規則**:
   - アーカイブ最大サイズ: `64 MiB`（超過は `E1017` `tzlib_too_large`）。`Tsuzuri.toml` は `1 MiB` 以下、各ソースは `MAX_SOURCE_BYTES`（`1 MiB`）以下、ソース数は `1 ..= 4,096`。
