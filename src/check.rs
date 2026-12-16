@@ -4859,6 +4859,9 @@ struct Names {
     com_iunknown_used: std::sync::atomic::AtomicBool,
     /// W25: synthetic function id for `(owner_interface, method_name)`.
     com_calls: BTreeMap<(String, String), usize>,
+    /// PR52: extern function ids that must be called directly (inline views/data/ObjC/COM or callbacks)
+    /// and must not be wrapped by `callback_adapter`'s non-capturing direct-call fast path.
+    direct_only_externs: BTreeSet<usize>,
     /// C20: qualified names of synthesized `<Name>Soa` companion records.
     soa_containers: BTreeSet<String>,
     /// C20: synthetic function id for `(qualified_soa_record, member_name)`.
@@ -8683,6 +8686,17 @@ fn check_modules_collect(
         diagnostics,
     );
     validate_objc_conformance(&names, &types, diagnostics);
+    for (&id, import) in &external_functions {
+        if import.lowers_inline()
+            || signatures[id]
+                .signature
+                .parameters
+                .iter()
+                .any(|ty| matches!(ty, Type::Function(..)))
+        {
+            names.direct_only_externs.insert(id);
+        }
+    }
     // PB39 Phase 2: cross-module sharded type interner. Pre-intern monomorphic function schemes
     // so every call site shares one canonical `Arc<FunctionParameters>` without heap cloning.
     let type_interner = type_arena::TypeInterner::new();

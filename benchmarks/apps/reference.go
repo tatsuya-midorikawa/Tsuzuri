@@ -319,6 +319,28 @@ func closurePipeline(size int64, seed uint64) uint64 {
 	return total
 }
 
+func filterPipeline(size int64, seed uint64) uint64 {
+	n := checkSize(size, 10000000)
+	values, mapped := make([]uint64, n), make([]uint64, n)
+	for index := range values {
+		values[index] = seed + uint64(index)
+	}
+	for index, value := range values {
+		mapped[index] = hash(value)
+	}
+	var filtered []uint64
+	for _, value := range mapped {
+		if value&3 == 0 {
+			filtered = append(filtered, value)
+		}
+	}
+	var total uint64
+	for _, value := range filtered {
+		total += value
+	}
+	return total
+}
+
 type edge struct{ source, destination uint64 }
 
 func graphBFS(size int64, seed uint64) uint64 {
@@ -464,6 +486,11 @@ func go_binary_trees(size C.int64_t, seed C.uint64_t) C.uint64_t {
 //export go_closure_pipeline
 func go_closure_pipeline(size C.int64_t, seed C.uint64_t) C.uint64_t {
 	return C.uint64_t(closurePipeline(int64(size), uint64(seed)))
+}
+
+//export go_filter_pipeline
+func go_filter_pipeline(size C.int64_t, seed C.uint64_t) C.uint64_t {
+	return C.uint64_t(filterPipeline(int64(size), uint64(seed)))
 }
 
 //export go_graph_bfs

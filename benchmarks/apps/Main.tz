@@ -190,6 +190,12 @@ fn closure_pipeline size seed =
     let mapped = Array.map_owned (\value -> pipeline[(value & 3) as i64] value) (ref values)
     Array.fold_owned (\total value -> if (value & 1) == 0 then fold total value else total) 0i64u (ref mapped)
 
+export def filter_pipeline :: own i64 -> own i64u -> i64u
+fn filter_pipeline size seed =
+    assert (size >= 0 && size <= 10000000)
+    let values = new [i64u](size, \index -> seed + index as i64u)
+    (ref values) |> Array.map (\value -> hash value) |> Array.filter (\value -> (value & 3) == 0) |> Array.fold (\total value -> total + value) 0i64u
+
 export def graph_bfs :: own i64 -> own i64u -> i64u
 fn graph_bfs size seed =
     assert (size >= 0 && size <= 1000000)

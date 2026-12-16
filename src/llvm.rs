@@ -5922,6 +5922,12 @@ impl Globals {
             .get_or_init(|| crate::check::effects::FusionEffects::of(module))
     }
 
+    pub(super) fn fusion_effects_arc(
+        &self,
+    ) -> std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>> {
+        std::sync::Arc::clone(&self.fusion_effects)
+    }
+
     pub(super) fn function_name(&self, id: usize) -> &str {
         self.function_names[id].as_str()
     }
@@ -9247,6 +9253,11 @@ struct FunctionEmitter<'a, 'b> {
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
     /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
     deferred_maps: BTreeMap<usize, DeferredFusedMap>,
+    /// PR52: single-use immutable `let` chains of `Array.map*` / `Array.filter` / `Array.where`
+    /// deferred into a consuming effect-proven forward `Array.fold*`.
+    deferred_chains: BTreeMap<usize, DeferredFusedChain>,
+    /// PR52: intermediate `let` binding IDs already absorbed into a `deferred_chains` entry.
+    skipped_chain_locals: BTreeSet<usize>,
     /// PR44: single-use immutable `let fields = String.split sep text` bindings deferred into a
     /// non-escaping `for field in fields` zero-copy scan loop in the same block.
     deferred_splits: BTreeMap<usize, DeferredSplitLoop>,
@@ -9307,6 +9318,63 @@ struct DeferredFusedMap {
     mapped_elem: Type,
     map_target: ClosureTarget,
     map_symbol: String,
+    fold_target: ClosureTarget,
+    fold_symbol: String,
+}
+
+#[derive(Clone)]
+enum FusedStageKind {
+    Map {
+        indexed: bool,
+        by_ref: bool,
+        src_elem: Type,
+        dst_elem: Type,
+    },
+    Filter {
+        elem: Type,
+    },
+}
+
+#[derive(Clone)]
+struct FusedStage {
+    id: usize,
+    eval_after_inner: bool,
+    callback: TypedExpr,
+    kind: FusedStageKind,
+}
+
+impl FusedStage {
+    fn arity(&self) -> usize {
+        match &self.kind {
+            FusedStageKind::Map { indexed: true, .. } => 2,
+            FusedStageKind::Map { indexed: false, .. } | FusedStageKind::Filter { .. } => 1,
+        }
+    }
+
+    fn input_elem(&self) -> &Type {
+        match &self.kind {
+            FusedStageKind::Map { src_elem, .. } => src_elem,
+            FusedStageKind::Filter { elem } => elem,
+        }
+    }
+
+    fn output_elem(&self) -> &Type {
+        match &self.kind {
+            FusedStageKind::Map { dst_elem, .. } => dst_elem,
+            FusedStageKind::Filter { elem } => elem,
+        }
+    }
+}
+
+struct ReservedStage {
+    stage: FusedStage,
+    target: ClosureTarget,
+    symbol: String,
+}
+
+struct DeferredFusedChain {
+    source: TypedExpr,
+    stages: Vec<ReservedStage>,
     fold_target: ClosureTarget,
     fold_symbol: String,
 }

@@ -9,6 +9,7 @@ export const workloads = Object.freeze([
   ["tree_transform", 256, 2, 100_000],
   ["binary_trees", 2_000, 4, 1_000_000],
   ["closure_pipeline", 1_000_000, 1_024, 10_000_000],
+  ["filter_pipeline", 1_000_000, 1_024, 10_000_000],
   ["graph_bfs", 100_000, 1_024, 1_000_000],
   ["spectral_norm", 500, 16, 5_000],
 ].map(([name, normal, quick, maximum]) => Object.freeze({ name, normal, quick, maximum })));
@@ -157,6 +158,12 @@ export function reference(name, size, seed) {
     const values = Array.from({ length: n }, (_, index) => wrap(seed + BigInt(index)));
     const mapped = values.map((value) => functions[Number(value & 3n)](value));
     return mapped.reduce((total, value) => (value & 1n) === 0n ? fold(total, value) : total, 0n);
+  }
+  if (name === "filter_pipeline") {
+    const values = Array.from({ length: n }, (_, index) => wrap(seed + BigInt(index)));
+    const mapped = values.map((value) => hash(value));
+    const filtered = mapped.filter((value) => (value & 3n) === 0n);
+    return filtered.reduce((total, value) => wrap(total + value), 0n);
   }
   if (name === "graph_bfs") {
     // Adjacency lists, rather than CSR, provide an independent graph reference.

@@ -267,3 +267,112 @@ fn collection_initializers_are_calls_of_the_initializer() {
         .unwrap();
     }
 }
+
+/// PR52 Item A: adapting a named function reference (user `def`, generic `def`, or builtin) to a
+/// read callback emits a non-capturing adapter and therefore satisfies `@no_alloc`; an allocating
+/// named function or a partial application still fails with `E1031`.
+#[test]
+fn named_function_read_callback_adapter_satisfies_no_alloc() {
+    let check_current = |source: &str| -> Result<(), (String, Option<&'static str>)> {
+        let source = format!("{source}{MAIN}");
+        match tsuzuri::analyze_current(&source) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                assert_eq!(error.code, "E1031", "{source}\n{}", error.message);
+                Err((error.message.clone(), error.kind))
+            }
+        }
+    };
+    check_current(
+        "def fold_own :: own i64 -> own i64 -> i64 = \\total value -> total + value * 3\n\
+         def pick_second :: own 'a -> own 'a -> 'a = \\_ b -> b\n\
+         def add_gen :: Add<'a> => own 'a -> own 'a -> 'a = \\a b -> a + b\n\
+         @no_alloc\n\
+         def sum_array :: ref [i64] -> i64 = \\xs -> Array.fold fold_own 0i64 xs\n\
+         @no_alloc\n\
+         def sum_generic :: ref [i64] -> i64 = \\xs -> Array.fold add_gen 0i64 xs\n\
+         @no_alloc\n\
+         def last_generic :: ref [i64] -> i64 = \\xs -> Array.fold pick_second 0i64 xs\n\
+         @no_alloc\n\
+         def max_array :: ref [i64] -> i64 = \\xs -> Array.fold Int.max 0i64 xs\n\
+         @no_alloc\n\
+         def sum_list :: ref [|i64|] -> i64 = \\ys -> List.fold fold_own 0i64 ys\n",
+    )
+    .unwrap();
+
+    // Direct-call-only externs and builtins must still be rejected with E1008 even when adapted
+    // by callback_adapter in 2027 edition.
+    for (label, source, expected_kind) in [
+        (
+            "extern view",
+            "record Point { x: i32 }\n\
+             @trusted\n\
+             extern view def read_pt :: ExternAddr -> Point\n\
+             def read_all :: ref [ExternAddr] -> [Point] = \\xs -> Array.map read_pt xs\n",
+            "extern_view_call_form",
+        ),
+        (
+            "extern data",
+            "@trusted\n\
+             extern \"sym\" view def read_sym :: unit -> i32\n\
+             def read_all :: ref [unit] -> [i32] = \\xs -> Array.map read_sym xs\n",
+            "extern_view_call_form",
+        ),
+        (
+            "ObjC.retain",
+            "extern class TzProbe : ObjC.Object\n\
+             def f :: unit -> (TzProbe -> TzProbe) = \\() -> ObjC.retain\n",
+            "objc_builtin_not_called",
+        ),
+        (
+            "ObjC message send",
+            "extern class NSString : ObjC.Object {\n\
+                 length :: unit -> i64u\n\
+             }\n\
+             def f :: unit -> (NSString -> i64u) = \\() -> NSString.length\n",
+            "objc_method_not_called",
+        ),
+        (
+            "Com.clone",
+            "extern interface IA : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {}\n\
+             def f :: unit -> (IA -> IA) = \\() -> Com.clone\n",
+            "com_builtin_not_called",
+        ),
+        (
+            "Com vtable method",
+            "extern interface IA : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n\
+                 ping :: unit -> i32\n\
+             }\n\
+             def f :: unit -> (IA -> i32) = \\() -> IA.ping\n",
+            "com_method_not_called",
+        ),
+    ] {
+        let err = tsuzuri::analyze_current(&format!("{source}{MAIN}")).unwrap_err();
+        assert_eq!(err.code, "E1008", "{label}: {}", err.message);
+        assert_eq!(err.kind, Some(expected_kind), "{label}: {}", err.message);
+    }
+
+    let (message, kind) = check_current(
+        "def fold_alloc :: own i64 -> own i64 -> i64 = \\total value -> total + (Array.init value (\\i -> i)).length\n\
+         @no_alloc\n\
+         def sum_alloc :: ref [i64] -> i64 = \\xs -> Array.fold fold_alloc 0i64 xs\n",
+    )
+    .unwrap_err();
+    assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{message}");
+
+    let (message, kind) = check_current(
+        "def fold_with :: own i64 -> own i64 -> own i64 -> i64 = \\k total value -> total + value * k\n\
+         @no_alloc\n\
+         def sum_partial :: own i64 -> ref [i64] -> i64 = \\k xs ->\n    let f = fold_with k\n    Array.fold f 0i64 xs\n",
+    )
+    .unwrap_err();
+    assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{message}");
+
+    let (message, kind) = check_current(
+        "def fold_with_ref :: own i64 -> own i64 -> ref i64 -> i64 = \\k total value -> total + deref value * k\n\
+         @no_alloc\n\
+         def sum_partial_ref :: own i64 -> ref [i64] -> i64 = \\k xs -> Array.fold (fold_with_ref k) 0i64 xs\n",
+    )
+    .unwrap_err();
+    assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{message}");
+}

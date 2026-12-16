@@ -46,7 +46,7 @@ assert.throws(() => assertStrictFloatIR(
     + "define double @unproved(double %den) {\n  %value = fdiv nnan double 1.000000e+00, %den\n  ret double %value\n}\n",
   "function-local SSA proof"), /strict f64/);
 checkReference();
-assert.equal(workloads.length, 10);
+assert.equal(workloads.length, 11);
 assert.equal(hex(-1n), "ffffffffffffffff");
 assert.throws(() => reference("missing", 1, 0n), /unknown app workload/);
 for (const work of workloads) {

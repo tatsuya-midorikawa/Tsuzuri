@@ -403,6 +403,30 @@ uint64_t c_closure_pipeline(int64_t size, uint64_t seed) {
     return total;
 }
 
+uint64_t c_filter_pipeline(int64_t size, uint64_t seed) {
+    size_t n = check_size(size, 10000000);
+    uint64_t *values = allocate(n, sizeof(uint64_t)), *mapped = allocate(n, sizeof(uint64_t));
+    for (size_t index = 0; index < n; ++index) values[index] = seed + index;
+    for (size_t index = 0; index < n; ++index) mapped[index] = hash(values[index]);
+    size_t filtered_len = 0, filtered_cap = 0;
+    uint64_t *filtered = NULL;
+    for (size_t index = 0; index < n; ++index) {
+        if ((mapped[index] & 3) == 0) {
+            if (filtered_len == filtered_cap) {
+                filtered_cap = filtered_cap ? filtered_cap * 2 : 16;
+                filtered = resize(filtered, filtered_cap, sizeof(uint64_t));
+            }
+            filtered[filtered_len++] = mapped[index];
+        }
+    }
+    uint64_t total = 0;
+    for (size_t index = 0; index < filtered_len; ++index) total += filtered[index];
+    free(filtered);
+    free(mapped);
+    free(values);
+    return total;
+}
+
 struct Edge { uint64_t source, destination; };
 
 uint64_t c_graph_bfs(int64_t size, uint64_t seed) {
