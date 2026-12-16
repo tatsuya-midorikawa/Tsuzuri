@@ -1217,6 +1217,10 @@ fn validated_utf8_fast_decode_and_single_pass_std_boundaries() {
         "let b: [ubyte] = [97]\nString.__try_from_utf8_slice (ref b)",
         "E1022",
     );
+    rejects(
+        "let b: [ubyte] = [97]\nString.__try_from_utf8_owned b",
+        "E1022",
+    );
 
     let ir_probe = accepts(
         r#"
@@ -1235,6 +1239,7 @@ fn convert_all text raw =
     let f = match Cbor.decode raw with
         | Result.Ok _ -> 1
         | Result.Error err -> err.offset
+    let _g = File.reads "notes.txt"
     a.length + b.length + q.length + c.length + d + e + f
 "#,
     );
@@ -1267,6 +1272,122 @@ fn convert_all text raw =
         assert!(
             !body.contains("Utf8String.from_bytes"),
             "{std_fn} should not build intermediate utf8string:\n{body}"
+        );
+    }
+    {
+        let file_text_of = function_body(&ir_probe, "@tz.fn.File.text_of(");
+        assert!(
+            file_text_of.contains(".String.__try_from_utf8_owned("),
+            "File.text_of must call String.__try_from_utf8_owned:\n{file_text_of}"
+        );
+        assert!(
+            !file_text_of.contains("@tz.fn.Os.decode(")
+                && !file_text_of.contains(".String.__try_from_utf8_slice("),
+            "File.text_of must not call Os.decode or __try_from_utf8_slice:\n{file_text_of}"
+        );
+        let owned_rt = function_body(&ir_probe, "@tz.string.try_from_utf8.owned(");
+        let adopt_block = owned_rt
+            .split("\nadopt:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\ntranscode:\n").next())
+            .expect("owned runtime must have adopt branch");
+        let fits_pos = adopt_block
+            .find("call void @tz.string.latin1_fits(i64 %units)")
+            .expect("adopt branch must call @tz.string.latin1_fits before returning");
+        let ret_pos = adopt_block
+            .find("ret %tz.string ")
+            .expect("adopt branch must return %tz.string");
+        assert!(fits_pos < ret_pos, "{adopt_block}");
+    }
+    // PM27: a program using only `File.reads` assembles `@tz.string.try_from_utf8.owned` and its
+    // UTF helpers deterministically with zero duplicate declarations on native (including the CPU
+    // dispatch runtime via `emit_native_build`) and wasm32.
+    {
+        let reads_only_source = "def main :: unit -> i32 = \\() ->\n    let! r = File.reads \"a.txt\"\n    match r with\n    | Result.Ok s -> s.length as i32\n    | Result.Error _ -> 1i32\n";
+        let reads_only = tsuzuri::analyze(reads_only_source).unwrap();
+        for (wasm, wasm_simd128) in [(false, false), (true, false), (true, true)] {
+            let opts = EmitOptions {
+                entry: Entry::Console,
+                wasm,
+                wasm_simd128,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let ir = tsuzuri::llvm::emit_with_options(&reads_only, opts).unwrap();
+            assert_eq!(
+                ir,
+                tsuzuri::llvm::emit_with_options(&reads_only, opts).unwrap()
+            );
+            assert!(
+                tsuzuri::llvm::duplicate_declarations(&ir).is_empty(),
+                "wasm={wasm} simd={wasm_simd128}"
+            );
+            assert_eq!(
+                ir.matches("define internal %tz.string @tz.string.try_from_utf8.owned(")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                ir.matches("define internal { i64, i32 } @tz.string.utf8_scan(")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                ir.matches("define internal %tz.string @tz.string.try_from_utf8.utf16(")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                ir.matches("define internal void @tz.string.latin1_fits(")
+                    .count(),
+                1
+            );
+        }
+        let trap_sources: Vec<_> = std::iter::once(tsuzuri::trap::TrapSource {
+            path: "Main.tz",
+            text: reads_only_source,
+        })
+        .chain(
+            tsuzuri::stdlib::SOURCES
+                .iter()
+                .map(|(path, text)| tsuzuri::trap::TrapSource { path, text }),
+        )
+        .collect();
+        let native_opts = EmitOptions {
+            entry: Entry::Console,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let native_ir =
+            tsuzuri::llvm::emit_native_build(&reads_only, native_opts, &trap_sources, None, false)
+                .unwrap()
+                .ir;
+        assert_eq!(
+            native_ir,
+            tsuzuri::llvm::emit_native_build(&reads_only, native_opts, &trap_sources, None, false)
+                .unwrap()
+                .ir
+        );
+        assert!(tsuzuri::llvm::duplicate_declarations(&native_ir).is_empty());
+        assert!(
+            native_ir.contains("declare i64 @tsuzuri_cpu_utf8_to_utf16("),
+            "File.reads-only native build must include CPU UTF dispatch runtime"
+        );
+        assert!(
+            native_ir.contains("define internal %tz.string @tz.string.try_from_utf8.portable("),
+            "File.reads-only native build must rename portable try_from_utf8 under CPU dispatch"
+        );
+        assert_eq!(
+            native_ir
+                .matches("define internal %tz.string @tz.string.try_from_utf8.owned(")
+                .count(),
+            1
         );
     }
 

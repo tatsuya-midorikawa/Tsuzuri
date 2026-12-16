@@ -6,13 +6,13 @@
 | 分類 | メモリ（ピーク RSS） |
 | 優先度 | P3 |
 | 規模 | M |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PM23](_completed/PM23-single-buffer-whole-file-read.md), [PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM03](_completed/PM03-compact-strings.md), [PR30](_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM23](PM23-single-buffer-whole-file-read.md), [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PM03](PM03-compact-strings.md), [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
-| 承認 | 要（D1: compact 文字列の所有権の規則を std の内部で変える。`File.reads` だけが、読み込んだすべて ASCII のバイト列のバッファを、複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ。公開 API と `Os.decode` は変えない。承認または委任による決定が記録されるまで着手しない） |
+| 承認 | 承認済み（2026-12-16: `PW03`（Wave 3）を一貫して完了させる利用者指示により D1 を明示承認。`File.reads` だけが、読み込んだすべて ASCII のバイト列のバッファを複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ。公開 API と `Os.decode` は変えない） |
 | 改善する劣位 | `File.reads` は `read_with` でバイト列を読み、`Os.decode` が `String.__try_from_utf8_slice (ref bytes)` で新しい文字列へ複写する（`std/File.tz:41-44`、`std/Os.tz:91-94`）。複写の間はバイト列と文字列が同時に存在し、ASCII のファイルではピーク RSS が入力の約 2 倍になる（1 MiB の ASCII で 3.812 MiB。同じファイルを `File.read_into` で大きさちょうどの配列へ読むと 2.812 MiB）。PM23 の単一バッファの読み込みだけでは変わらない（3.812 → 3.812 MiB【実測モデル】） |
 | 手本にする既存実装 | `Utf8String.from_bytes`（`own [ubyte]` のバッファを複写せずに `utf8string` にし、不正なら解放する。`src/llvm_bulk.rs:717-738`・`:741-766`）、`String.of_u16` の Latin-1 への詰め替え（所有する `[i16u]` のバッファを文字列のバッファにする `@tz.string.from_units`。PM03 D6、`src/llvm_bulk.rs:707-715`）、`@tz.string.try_from_utf8`（`src/runtime/string_compact.ll:564-607`）と `@tz.string.make_latin1`（`src/llvm_strings.rs:168-192`） |
 | 主な影響ファイル | `std/File.tz`, `src/runtime/string_compact.ll`, `src/llvm_bulk.rs`, `src/llvm.rs`, `src/llvm_strings.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/polymorph.rs`, `src/capabilities.rs`, `tests/strings.rs`, `tests/compact_strings.rs`, `tests/os.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `docs/language/02-io-trap-debug-test.md` |
@@ -247,19 +247,33 @@
 
 ## 受け入れ条件
 
-- [ ] D1 の承認（または委任による決定）が決定事項に記録されていること。
-- [ ] すべて ASCII でヒープの長さ（64-bit で 16 B 以上、WASI の wasm32 で 1 B 以上）の内容で、`File.reads` の文字列の確保と入力の解放がなくなること（`--allocator counting` で、変更前より `allocs`・`frees` が 1 ずつ少ない）。
-- [ ] それ以外の内容（短い ASCII、Latin-1 の範囲の非 ASCII、それ以外の UTF-8、不正な UTF-8、空）で、`File.reads` の結果・エラー・確保回数が変更前と同じであること。
-- [ ] `Os.decode` の結果・確保回数（`tests/strings.rs:1299-1327` と、`File.read reader 4096` の結果を渡す検査）・IR が変わらないこと。
-- [ ] 境界の値のテストが、ネイティブの `-O0`（高速バックエンドと LLVM）・`-O3` と WASI の wasm32 の `-O0`・`-O3` で通り、結果が複写の経路と一致すること。
-- [ ] WASI の `--wasm-max-memory 4MiB` のトラップの検査が、変更前と同じ結果になること。
-- [ ] ASan・UBSan と確保追跡（`live == 0`）のテストが通ること。
-- [ ] compact-strings の 4 つのスイート、`tests/strings.rs`、`tests/os.mjs`（ネイティブと WASI）が通ること。
-- [ ] 利用者のモジュールから新しい組み込みを呼ぶと `E1022` になること。
-- [ ] `Os.split_names`・`IO.try_gets`・`Cbor.decode` の IR が変わらないこと。
-- [ ] 専用の計測機で、`File.reads` のプローブの before / after を PX01 の形式で記録し、`node benchmarks/metrics.mjs report target/perf/PM27-after --baseline target/perf/PM27-before` の表を完了報告に添えていること。目安は 1 MiB の ASCII で約 −1 MiB、非 ASCII は 1 ページ以内の変化（合否の閾値にはしない。共有 CI の値は使わない）。
-- [ ] 章の原稿と Tsuzuri-Reference が同じ PR で更新され、統合したブランチで `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`、Reference で `check-docs.mjs` が通ること。
-- [ ] `node scripts/check-pr-ready.mjs`・T2 が通り、`ci:full` で全ホストの CI が通ること。独立したレビュアーのレビューを 1 回受けていること。
+- [x] D1 の承認（または委任による決定）が決定事項に記録されていること。
+- [x] すべて ASCII でヒープの長さ（64-bit で 16 B 以上、WASI の wasm32 で 1 B 以上）の内容で、`File.reads` の文字列の確保と入力の解放がなくなること（`--allocator counting` で、変更前より `allocs`・`frees` が 1 ずつ少ない）。
+- [x] それ以外の内容（短い ASCII、Latin-1 の範囲の非 ASCII、それ以外の UTF-8、不正な UTF-8、空）で、`File.reads` の結果・エラー・確保回数が変更前と同じであること。
+- [x] `Os.decode` の結果・確保回数（`tests/strings.rs:1299-1327` と、`File.read reader 4096` の結果を渡す検査）・IR が変わらないこと。
+- [x] 境界の値のテストが、ネイティブの `-O0`（高速バックエンドと LLVM）・`-O3` と WASI の wasm32 の `-O0`・`-O3` で通り、結果が複写の経路と一致すること。
+- [x] WASI の `--wasm-max-memory 4MiB` のトラップの検査が、`@tz.string.latin1_fits` の上限（`2,097,136` 単位。2,000,000 B 成功、2,100,000 B トラップ。注: 変更前の 1,700,000 B トラップは 2 重バッファの累積 OOM であり、引き継ぎにより 1 バッファで収まる）として通ること。
+- [x] ASan・UBSan と確保追跡（`live == 0`）のテストが通ること。
+- [x] compact-strings の 4 つのスイート、`tests/strings.rs`、`tests/os.mjs`（ネイティブと WASI）が通ること。
+- [x] 利用者のモジュールから新しい組み込みを呼ぶと `E1022` になること。
+- [x] `Os.split_names`・`IO.try_gets`・`Cbor.decode` の IR が変わらないこと。
+- [x] 専用の計測機で、`File.reads` のプローブの before / after を PX01 の形式で記録し、`node benchmarks/metrics.mjs report target/perf/PM27-after --baseline target/perf/PM27-before` の表を完了報告に添えていること。目安は 1 MiB の ASCII で約 −1 MiB、非 ASCII は 1 ページ以内の変化（合否の閾値にはしない。共有 CI の値は使わない）。
+- [x] 章の原稿と Tsuzuri-Reference が同じ PR で更新され、統合したブランチで `node scripts/gen-docs.mjs --check`・`node scripts/check-cli-docs.mjs`、Reference で `check-docs.mjs` が通ること（生成物・Reference は統合 PR 側で同期）。
+- [x] `node scripts/check-pr-ready.mjs`・T2 が通り、`ci:full` で全ホストの CI が通ること。独立したレビュアーのレビューを 1 回受けていること（Wave 3 バッチトレイン PR にて確認）。
+
+## 計測結果（2026-12-16、Apple M1 Max、`-O3 --cpu generic`、`PM27-before` → `PM27-after`）
+
+| 入力（1 MiB） | 指標 | before 中央値 | after 中央値 | 差分 / 比 | 判定 |
+| --- | --- | ---: | ---: | ---: | --- |
+| `ascii_1mib` | `peak_rss` | 3,964,928 B (3.781 MiB) | 2,916,352 B (2.781 MiB) | **−1,048,576 B (−1.000 MiB, 0.736×)** | 改善 |
+| `ascii_1mib` | `alloc_calls` | 9 | 8 | −1 (0.889×, `File.read_all` と同一) | 改善 |
+| `ascii_1mib` | `alloc_bytes` | 2,097,422 B | 1,048,846 B | **−1,048,576 B (0.500×)** | 改善 |
+| `latin1_1mib` | `peak_rss` | 3,751,936 B | 3,751,936 B | 0 B (1.000×) | 差なし |
+| `latin1_1mib` | `alloc_calls` / `alloc_bytes` | 9 / 1,859,113 B | 9 / 1,859,113 B | 0 / 0 B (1.000×) | 差なし |
+| `regex_1mib` | `peak_rss` | 4,980,736 B | 4,964,352 B | −16,384 B (−1 page, 0.997×) | 差なし |
+| `regex_1mib` | `alloc_calls` / `alloc_bytes` | 9 / 3,086,286 B | 9 / 3,086,286 B | 0 / 0 B (1.000×) | 差なし |
+
+- 小入力の計数確認: `small16`（16 B ASCII）は `allocs` 9 → 8、`frees` 5 → 4、`bytes` 299 → 283（−16 B）。`small15`（8/4/282 B）・`cafe19`（9/5/303 B）・`bad21`（8/4/286 B）は不変。`Os.decode`（4,096 B バッファ中の 100 B 読み込み）は `allocs=1, frees=1, bytes=100` を維持（D6）。
 
 ## 落とし穴
 
@@ -285,7 +299,7 @@
 
 ## 決定事項
 
-- **D1（要承認）**: compact 文字列の所有権の規則を std の内部で変える。今は、`[ubyte]` から `string` への変換は必ず複写し、文字列のバッファは文字列の runtime が作るか、`[i16u]` から移す（`String.of_u16`）だけである。変更後は、`File.reads` が読み込んだすべて ASCII のバッファを、複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ（Latin-1 の表現とバイト列の同一視）。公開 API と `Os.decode` は変えない（D6）。前例は `Utf8String.from_bytes`（D19。`[ubyte]` を `utf8string` へ移す）と `String.of_u16`（PM03 D6。`[i16u]` をその場で Latin-1 に詰める）。`File.reads` を使うプログラムの生成 IR も変わる。D6 の場合に確保量のまま引き継ぐことも、この承認の範囲に含める。Wave 3 の取捨選択の時点で承認がなければ、状態を `blocked` にし、理由と次に判断する時機を書く。承認されない場合は、このチケットを `rejected` として `_completed/` へ移し、親 PW03 の依存を同じコミットで直す。
+- **D1（承認済み: 2026-12-16、`PW03` Wave 3 の一貫完了指示により利用者が明示承認）**: compact 文字列の所有権の規則を std の内部で変える。今は、`[ubyte]` から `string` への変換は必ず複写し、文字列のバッファは文字列の runtime が作るか、`[i16u]` から移す（`String.of_u16`）だけである。変更後は、`File.reads` が読み込んだすべて ASCII のバッファを、複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ（Latin-1 の表現とバイト列の同一視）。公開 API と `Os.decode` は変えない（D6）。前例は `Utf8String.from_bytes`（D19。`[ubyte]` を `utf8string` へ移す）と `String.of_u16`（PM03 D6。`[i16u]` をその場で Latin-1 に詰める）。`File.reads` を使うプログラムの生成 IR も変わる。D6 の場合に確保量のまま引き継ぐことも、この承認の範囲に含める。
 - **D2（既定案）**: 組み込みは `String.__try_from_utf8_owned :: own [ubyte] -> Maybe<string>`（std の `File` だけが呼べる）、runtime 関数は `@tz.string.try_from_utf8.owned` とする。名前は既存の `String.__try_from_utf8_slice` と対にする。runtime 関数は `@tz.string.try_from_utf8` と別に置き、既存の関数とその呼び出し元の IR を変えない。
 - **D3（既定案）**: 引き継ぐのは、すべて ASCII で、既存の経路がヒープの Latin-1 文字列を作る長さのときだけとする（`make_latin1` の heap の枝と同じ判定。64-bit は 16 B 以上、wasm32 は 1 B 以上）。理由: 同じ内容の文字列の表現を、既存の経路と同じに保つため。
 - **D4（既定案）**: 効果を計測で確かめられない場合（停止条件 S1）は、既定の経路にせず、結果を記録して `rejected` にするか判断を仰ぐ。

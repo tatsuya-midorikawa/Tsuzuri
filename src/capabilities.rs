@@ -512,7 +512,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 115] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 116] = [
     "Net.__classify",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",
@@ -537,6 +537,7 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 115] = [
     "Utf8String.__validate_detail",
     "Utf8String.__borrow_valid_bytes",
     "String.__try_from_utf8_slice",
+    "String.__try_from_utf8_owned",
     // D20: the ASCII integer writers write bytes directly into an exclusive byte slice in memory.
     "Bytes.__write_i64_ascii",
     "Bytes.__write_u64_ascii",

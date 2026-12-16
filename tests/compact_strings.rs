@@ -198,6 +198,11 @@ fn shape i =
     let utf8 = Utf8String.of_str (ref shown)
     shown.length + Utf8String.len (ref utf8) + i
 "#,
+    r#"export def read_file_text :: i64 -> i64
+fn read_file_text i =
+    let _io = File.reads "sample.txt"
+    i
+"#,
     r#"extern def host_note :: ref string -> i64
 
 export def shape :: i64 -> i64

@@ -403,6 +403,7 @@ impl Builtin {
         Self::Utf8StringFromValidSlice,
         Self::Utf8StringFromValidBytes,
         Self::StringTryFromUtf8Slice,
+        Self::StringTryFromUtf8Owned,
         Self::Utf8StringDecodeAt,
         Self::StringCompare,
         Self::StringFindFrom,
@@ -1016,6 +1017,7 @@ impl Builtin {
             Self::Utf8StringFromValidSlice => "Utf8String.__from_valid_slice",
             Self::Utf8StringFromValidBytes => "Utf8String.__from_valid_bytes",
             Self::StringTryFromUtf8Slice => "String.__try_from_utf8_slice",
+            Self::StringTryFromUtf8Owned => "String.__try_from_utf8_owned",
             Self::Utf8StringDecodeAt => "Utf8String.decode_at",
             Self::StringCompare => "String.compare",
             Self::StringFindFrom => "String.__find_from",
@@ -1893,6 +1895,15 @@ impl Builtin {
                     Box::new(Array(Box::new(Concrete(Type::Integer(8, false))))),
                     false,
                 )],
+                BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![Concrete(Type::String)],
+                },
+                Vec::new(),
+            ),
+            Self::StringTryFromUtf8Owned => (
+                vec![Array(Box::new(Concrete(Type::Integer(8, false))))],
                 BuiltinType::Std {
                     module: "Maybe",
                     name: "Maybe",
