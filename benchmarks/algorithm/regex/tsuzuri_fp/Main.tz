@@ -1,0 +1,189 @@
+// CLI benchmark harness for the functional Tsuzuri regular expression engine.
+
+const PAT_PREFILTER: [ubyte] = "\\b(?:ERROR|WARN|FATAL|CRITICAL|TIMEOUT|REFUSED)\\b"B
+const PAT_DFA: [ubyte] = "[a-z]{3,12}_[a-z]{3,12}(?:_[0-9]{1,4})?"B
+const PAT_CAPTURES: [ubyte] = "\\[(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})Z\\]\\s+(INFO|WARN|ERROR)\\s+svc=([a-z0-9-]+)\\s+lat=(\\d+)us"B
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let! stamp = Time.mono ()
+        return (Result.or 0 stamp)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let! res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let! res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = Array.map (\v -> $"{v:.6f}") vals
+    let sep = ","
+    "[" + String.join (ref sep) (ref parts) + "]"
+
+private pure def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let rec go = \p v ->
+        | p < buf.length && buf[p] != delim -> go (p + 1) (v * 10 + ((buf[p] - 48uy) as i64))
+        | otherwise -> (v, p + 1)
+    go start 0
+
+private pure def skip_until :: ref [ubyte] -> own i64 -> own ubyte -> i64 = \buf start delim ->
+    let rec go = \p ->
+        | p < buf.length && buf[p] != delim -> go (p + 1)
+        | otherwise -> p + 1
+    go start
+
+private def collect_find_line :: ref RegexEngine.CompiledRegex -> ref [ubyte] -> string = \re text ->
+    let tlen = text.length
+    let rec go = \pos spans sc ->
+        if pos > tlen then Vec.to_array spans
+        else
+            let (hit_opt, sc1) = RegexEngine.find_at re text pos sc
+            match hit_opt with
+            | Maybe.None -> Vec.to_array spans
+            | Maybe.Some (s, e) ->
+                let next_pos = if e > s then e else s + 1
+                go next_pos (Vec.push_owned ($"{s}:{e}") spans) sc1
+    let arr = go 0 (Vec.empty()) (RegexEngine.make_cache re)
+    if arr.length == 0 then "0"
+    else
+        let sp = " "
+        $"{arr.length} " + String.join (ref sp) (ref arr)
+
+private def collect_caps_line :: ref RegexEngine.CompiledRegex -> ref [ubyte] -> string = \re text ->
+    let tlen = text.length
+    let ng = re.num_groups
+    let rec go = \pos items sc ->
+        if pos > tlen then Vec.to_array items
+        else
+            let (cap_opt, sc1) = RegexEngine.captures_at re text pos sc
+            match cap_opt with
+            | Maybe.None -> Vec.to_array items
+            | Maybe.Some slots ->
+                let gparts = Array.init ng (\g -> $"{slots[2 * g]}:{slots[2 * g + 1]}")
+                let comma = ","
+                let entry = String.join (ref comma) (ref gparts)
+                let s = slots[0]
+                let e = slots[1]
+                let next_pos = if e > s then e else s + 1
+                go next_pos (Vec.push_owned entry items) sc1
+    let arr = go 0 (Vec.empty()) (RegexEngine.make_cache re)
+    if arr.length == 0 then "0"
+    else
+        let sp = " "
+        $"{arr.length} " + String.join (ref sp) (ref arr)
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10uy
+    let (_, lines) =
+        Iter.range 0 num_cases
+        |> Iter.fold (\acc _c ->
+            let (p, ls) = acc
+            let is_find = buf[p] == 102uy
+            let p_len = skip_until buf p 32uy
+            let (plen, p1) = read_uint_until buf p_len 32uy
+            let (tlen, p2) = read_uint_until buf p1 10uy
+            let pat = ref buf[p2 ..< p2 + plen]
+            let tstart = p2 + plen + 1
+            let text = ref buf[tstart ..< tstart + tlen]
+            let re = RegexEngine.compile pat
+            let line = if is_find then collect_find_line (ref re) text else collect_caps_line (ref re) text
+            (tstart + tlen + 1, Vec.push_owned line ls)) (p0, Vec.with_cap num_cases)
+
+    let line_arr = Vec.to_array lines
+    let nl = "\n"
+    let full = String.join (ref nl) (ref line_arr) + "\n"
+    Utf8String.to_bytes (Utf8String.of_str (ref full))
+
+private def rec time_samples_loop :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> own Vec<f64> -> own i64 -> IO<('a * [f64] * i64)> = \i samples ctx action times sink ->
+    IO {
+        let! t0 = now_ns ()
+        let (res, tag) = action ctx
+        let! t1 = now_ns ()
+        let next_sink = sink ^ tag
+        let next_times =
+            if i >= 0 then Vec.push_owned (((t1 - t0) as f64) / 1000000.0) times
+            else times
+        if i + 1 < samples then
+            return! time_samples_loop (i + 1) samples ctx action next_times next_sink
+        else
+            return (res, Vec.to_array next_times, next_sink)
+    }
+
+private def time_samples :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> IO<('a * [f64] * i64)> = \warmups samples ctx action ->
+    time_samples_loop (0 - warmups) samples ctx action (Vec.with_cap samples) 0
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        if args.length < 1 then 2
+        else
+            let cmd = ref args[0]
+            if cmd == "check" then
+                if args.length != 3 then 2
+                else
+                    let! bundle = must_read (ref args[1])
+                    do! must_write (ref args[2]) (run_check_bundle (ref bundle))
+                    0
+            elif cmd == "rss" then
+                if args.length != 4 then 2
+                else
+                    let mode = ref args[1]
+                    let! text = must_read (ref args[2])
+                    let expected = parse_int (ref args[3])
+                    let is_caps = mode == "captures"
+                    let pat = if is_caps then ref PAT_CAPTURES else ref PAT_DFA
+                    let re = RegexEngine.compile pat
+                    let (cnt, csum) = RegexEngine.scan_stats (ref re) (ref text) is_caps
+                    if cnt != expected then 1
+                    elif csum == 1u && cnt == -1 then 3
+                    else 0
+            elif cmd == "bench" then
+                if args.length != 4 then 2
+                else
+                    let! text = must_read (ref args[1])
+                    let warmups = parse_int (ref args[2])
+                    let samples = parse_int (ref args[3])
+
+                    let re_pre = RegexEngine.compile (ref PAT_PREFILTER)
+                    let re_dfa = RegexEngine.compile (ref PAT_DFA)
+                    let re_cap = RegexEngine.compile (ref PAT_CAPTURES)
+
+                    let! ((pre_cnt, pre_sum), t_pre, s1) = time_samples warmups samples (ref text) (\txt ->
+                        let (c, h) = RegexEngine.scan_stats (ref re_pre) txt false
+                        ((c, h), (h as i64) ^ c))
+
+                    let! ((dfa_cnt, dfa_sum), t_dfa, s2) = time_samples warmups samples (ref text) (\txt ->
+                        let (c, h) = RegexEngine.scan_stats (ref re_dfa) txt false
+                        ((c, h), (h as i64) ^ c))
+
+                    let! ((cap_cnt, cap_sum), t_cap, s3) = time_samples warmups samples (ref text) (\txt ->
+                        let (c, h) = RegexEngine.scan_stats (ref re_cap) txt true
+                        ((c, h), (h as i64) ^ c))
+
+                    if (s1 ^ s2 ^ s3) == -9223372036854775807 then 3
+                    else
+                        let s_pre = format_ms_array (ref t_pre)
+                        let s_dfa = format_ms_array (ref t_dfa)
+                        let s_cap = format_ms_array (ref t_cap)
+                        do! IO.puts ($"{{\"raw_bytes\":{text.length},\"prefilter_matches\":{pre_cnt},\"prefilter_checksum\":{pre_sum},\"dfa_matches\":{dfa_cnt},\"dfa_checksum\":{dfa_sum},\"captures_matches\":{cap_cnt},\"captures_checksum\":{cap_sum},\"prefilter_ms\":{s_pre},\"dfa_ms\":{s_dfa},\"captures_ms\":{s_cap}}}")
+                        0
+            else 2

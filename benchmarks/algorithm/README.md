@@ -1,6 +1,6 @@
 # アルゴリズム比較ベンチマーク (`benchmarks/algorithm`)
 
-実世界の中規模アルゴリズム実装を通じ、**Tsuzuri・C・C++・Rust・Zig・Go・C#・JavaScript・Python** の 9 言語を以下の **5 観点** で横断比較するベンチマークスイートです。
+実世界の中規模アルゴリズム実装を通じ、**Tsuzuri（命令型最適化版および純粋関数型版 `Tsuzuri (FP)`）・C・C++・Rust・Zig・Go・C#・JavaScript・Python** の 9 言語・10 実装を以下の **5 観点** で横断比較するベンチマークスイートです。
 
 1. **処理速度（Execution Speed）**: ウォームアップ後のインプロセス単調時計ウォールタイム中央値（ms および MiB/s）
 2. **メモリ（Memory / Peak RSS）**: 単一ワークロード実行プロセスに対する `/usr/bin/time` 最大常駐セットサイズ（MiB）
@@ -44,6 +44,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ディレクトリ | 採用した言語固有イディオム・最適化 |
 | --- | --- | --- |
 | **Tsuzuri** | [deflate/tsuzuri](./deflate/tsuzuri) | `const def` によるコンパイル時 `.rodata` テーブル構築（D22）、スタック固定長配列 `[T; N]`（A45）＋排他スライス（A41）、`Bytes.load_u64_le` / `store_u64_le`（D18）、`Bytes.copy_within_repeat` SIMD 周期複写（D24）、`Checksum.crc32` ハードウェア CRC、`@inline(always)` / `@cold`（F18）、早期 `return`（B11）・タプル再代入（B14）・`unsafe` ゼロ |
+| **Tsuzuri (FP)** | [deflate/tsuzuri_fp](./deflate/tsuzuri_fp) | コア実装で `let mut`・`ref mut`・`while`・`for`・`break`・`continue`・`return` ゼロの純粋関数型実装。`union Token` / `DecodeEntry` 代数的データ型、パイプライン（`\|>`）＋ `Iter.fold`・`Array.init`・`Result` CE、末尾再帰（`def rec` / `let rec`）による不変ビットストリーム・LZ77・カノニカル Huffman 符号化／展開 |
 | **C (C11)** | [deflate/c](./deflate/c) | `restrict` ポインタ修飾、`memcpy` イディオムによる UB なし非整列 16/32/64-bit ロード／ストア、`__builtin_ctzll` 8 バイト一致延長 |
 | **C++ (C++20)** | [deflate/cpp](./deflate/cpp) | `consteval` による全テーブルのコンパイル時定数生成、`std::span`、`std::countr_zero`、`std::array` スクラッチ再利用、`noexcept` |
 | **Rust** | [deflate/rust](./deflate/rust) | `#![forbid(unsafe_code)]` 安全 Rust、`const fn` 静的テーブル構築、固定長スライス `from_le_bytes` / `to_le_bytes`、`trailing_zeros` / `reverse_bits` |
@@ -65,6 +66,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | `compress_fast` (ms) | Fast (MiB/s) | `compress_default` (ms) | Default (MiB/s) | `decompress` (ms) | Inflate (MiB/s) | 3種目幾何平均 (ms) | 圧縮後サイズ (Fast / Default) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | 2.111 | 473.7 | 9.283 | 107.7 | 0.925 | 1081.1 | 2.627 | 230,360 / 204,610 B |
+| **Tsuzuri (FP)** | 3.933 | 254.3 | 12.759 | 78.4 | 1.456 | 686.8 | 4.181 | 230,360 / 204,610 B |
 | **C** | 2.059 | 485.7 | 9.014 | 110.9 | 0.845 | 1183.4 | 2.503 | 230,360 / 204,610 B |
 | **C++** | 2.063 | 484.7 | **8.750** | 114.3 | **0.844** | 1184.9 | **2.479** | 230,360 / 204,610 B |
 | **Rust** | **1.878** | 532.4 | 9.271 | 107.9 | 0.968 | 1032.6 | 2.564 | 230,360 / 204,610 B |
@@ -79,6 +81,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ピーク RSS: 圧縮 / 展開 (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | 3.28 / 3.08 | 829 / 955 | **911.4**（std・ランタイム warm、PB49） | 319.9（std・ランタイム warm、ウォーム ~21 ms） | 121.4 KB / 115.6 KB | 69.8 |
+| **Tsuzuri (FP)** | 3.92 / 3.45 | 830 / 963 | 1285.8（std・ランタイム warm） | 381.6（std・ランタイム warm） | 141.8 KB / 132.2 KB | 87.6 |
 | **C** | **3.06 / 2.88** | 836 / 971 | 339.2 | 124.7 | **50.8 KB / 50.1 KB** | **18.4** |
 | **C++** | 4.11 / 2.92 | 795 / 924 | 1453.4 | 1175.0 | 72.0 KB / 69.3 KB | 22.6 |
 | **Rust** | 3.23 / 3.05 | 1085 / 1241 | 2925.9 | 306.2 | 488.8 KB / 396.9 KB | 259.7 |
@@ -88,7 +91,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 43.33 / 39.75 | **764 / 866** | 50.5 (`--check`) | 0 (AOT不要) | 29.9 KB (script) | - |
 | **Python** | 24.33 / 20.80 | 832 / 955 | 520.0 (`py_compile`) | 0 (AOT不要) | 33.4 KB (script) | - |
 
-> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。Wave 1（PM23・PB46・PM22）・Wave 2（PM25）・Wave 3（PB49 支配モジュール昇格により `-O3` ビルド 1,075.6 → 911.4 ms）を反映。
+> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。Wave 1（PM23・PB46・PM22）・Wave 2（PM25）・Wave 3（PB49 支配モジュール昇格により `-O3` ビルド 1,075.6 → 911.4 ms）を反映。`Tsuzuri (FP)` 行は同一 Wave 3 コミット（`ac87327f`、SHA-256 `197b13e8…`）での 9 サンプル計測値（`target/perf/pw03-fp`）。
 
 ---
 
@@ -107,6 +110,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ディレクトリ | 採用した言語固有イディオム・最適化 |
 | --- | --- | --- |
 | **Tsuzuri** | [regex/tsuzuri](./regex/tsuzuri) | アリーナ添字型 `Copy` AST によるヒープ確保・再帰 Drop 排除、`const def` コンパイル時文字クラス表、`Bytes.find_sub` / `Bytes.find_from`、16 レーン `Simd.swizzle` + `Simd.to_bitmask` による 2-byte Teddy SIMD および初期状態バイト範囲一括スキップ、`Bool.likely` / `Bool.unlikely`、マスク添字 1-Load Lazy DFA + OnePass DFA（`unsafe` ゼロ） |
+| **Tsuzuri (FP)** | [regex/tsuzuri_fp](./regex/tsuzuri_fp) | コア実装で `let mut`・`ref mut`・`while`・`for`・`break`・`continue`・`return` ゼロの純粋関数型実装。代数的データ型（`union Ast` / `Prefilter` / `DfaTarget` / `OnePassTrans`）、パターンマッチ＋`Iter` パイプライン・線形所有 `DfaCache` 状態スレッディングによる Lazy DFA・OnePass DFA・PikeVM 実装 |
 | **C (C11)** | [regex/c](./regex/c) | `restrict` ポインタ修飾、ARM NEON (`vqtbl1q_u8`) / x86 SSSE3 (`_mm_shuffle_epi8`) による 16 バイト Teddy & 初期範囲スキップ、`memchr` / `memcmp`、事前確保スクラッチバッファによるホットループ `malloc` ゼロ |
 | **C++ (C++20)** | [regex/cpp](./regex/cpp) | `consteval` 文字クラス・ニブル表生成、`std::span<const uint8_t>`、`[[likely]]` / `[[unlikely]]`、NEON / SSSE3 16 レーン SIMD スキップ、再利用 `Scratch` 構造体 + `noexcept` |
 | **Rust** | [regex/rust](./regex/rust) | `#![forbid(unsafe_code)]` 安全 Rust、`const fn` テーブル生成、スライスイテレータによる SIMD 化バイト探索、8 レーン展開 2-byte ビットマスクフィルタ、固定長パワーオブ 2 配列マスク（`& 0xFFFF`）による境界検査消去 Lazy DFA + OnePass |
@@ -126,6 +130,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | `regex_prefilter` (ms) | Prefilter (MiB/s) | `regex_dfa` (ms) | DFA (MiB/s) | `regex_captures` (ms) | Captures (MiB/s) | 3種目幾何平均 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | **0.365** (0.364〜0.369) | **2739.7** | 2.959 (2.866〜2.964) | 338.0 | 0.513 (0.501〜0.515) | 1949.3 | 0.817 (0.814〜0.822) |
+| **Tsuzuri (FP)** | 0.591 | 1692.0 | 9.686 | 103.2 | 1.998 | 500.5 | 2.253 |
 | **C** | 0.500 (0.499〜0.677) | 2000.0 | 2.473 (2.399〜2.730) | 404.4 | 0.516 (0.491〜0.518) | 1938.0 | 0.853 (0.847〜0.984) |
 | **C++** | 0.496 (0.436〜0.597) | 2015.6 | 2.489 (2.460〜2.655) | 401.8 | 0.501 (0.498〜0.514) | 1996.3 | 0.850 (0.813〜0.934) |
 | **Rust** | 0.799 (0.795〜0.877) | 1250.8 | 2.982 (2.958〜3.052) | 335.4 | 0.755 (0.754〜0.793) | 1325.0 | 1.236 (1.210〜1.264) |
@@ -143,6 +148,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ピーク RSS: DFA / Captures (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | 3.58 / 3.75 | 1512 / 1684 | 1190.1（std・ランタイム warm） | 355.4（std・ランタイム warm、ウォーム ~21 ms） | 139.0 KB / 132.2 KB | 101.0 |
+| **Tsuzuri (FP)** | 4.28 / 3.55 | 1572 / 1740 | 2309.6（std・ランタイム warm） | 485.3（std・ランタイム warm） | 206.9 KB / 196.8 KB | 165.3 |
 | **C** | **2.92 / 2.98** | 1832 / 2010 | 536.9 | 217.8 | **67.4 KB / 66.7 KB** | **31.2** |
 | **C++** | 3.27 / 3.41 | 1428 / 1591 | 1886.5 | 1363.6 | 73.8 KB / 68.1 KB | 42.5 |
 | **Rust** | 3.47 / 3.63 | 1539 / 1682 | 3046.8 | 334.7 | 490.9 KB / 397.1 KB | 269.5 |
@@ -152,7 +158,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 39.03 / 38.72 | **1070 / 1186** | 45.9 (`--check`) | 0 (AOT不要) | 45.1 KB (script) | - |
 | **Python** | 22.23 / 22.42 | 1109 / 1235 | 520.0 (`py_compile`) | 0 (AOT不要) | 45.4 KB (script) | - |
 
-> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。Wave 1（PM23・PB46・PM22）・Wave 2（PM25）・Wave 3（PB49）を反映。
+> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。Wave 1（PM23・PB46・PM22）・Wave 2（PM25）・Wave 3（PB49）を反映。`Tsuzuri (FP)` 行は同一 Wave 3 コミット（`ac87327f`、SHA-256 `197b13e8…`）での 9 サンプル単一実行値（`target/perf/pw03-fp`）。
 
 ---
 
@@ -171,6 +177,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ディレクトリ | 採用した言語固有イディオム・最適化 |
 | --- | --- | --- |
 | **Tsuzuri** | [dijkstra/tsuzuri](./dijkstra/tsuzuri) | `Bytes.find_from` SIMD 改行探索、2 のべき乗マスク Fibonacci ハッシュ表、64-bit パック CSR 辺 `((w << 32) \| dst)`、2 段トーナメント比較＋ホールシフト 4 分木ヒープ、64-bit パック `(epoch << 32) \| dist` 双方向状態配列、`Array.fill`・`@inline(always)`・`Bool.unlikely`（`unsafe` ゼロ） |
+| **Tsuzuri (FP)** | [dijkstra/tsuzuri_fp](./dijkstra/tsuzuri_fp) | コア実装で `let mut`・`ref mut`・`while`・`for`・`break`・`continue`・`return` ゼロの純粋関数型実装。`Iter.lines_bytes \|> Iter.filter_map \|> Iter.fold` 宣言的 CSV パイプライン＋`Maybe` CE、標準 `HashMap`・`Array.scan` CSR 累積和・`PriorityQueue`・末尾再帰 SSSP／双方向探索＋`List.cons` 経路復元（コア **333 SLOC**） |
 | **C (C11)** | [dijkstra/c](./dijkstra/c) | `restrict` ポインタ修飾、`memchr` SIMD 改行探索、2 のべき乗 Fibonacci ハッシュ表、64-bit パック CSR・4 分木トーナメントヒープ・64-bit エポックパック双方向探索 |
 | **C++ (C++20)** | [dijkstra/cpp](./dijkstra/cpp) | `std::span<const uint8_t>`、`std::memchr`、`__restrict` ポインタ、`[[likely]]` / `[[unlikely]]`、`noexcept`、事前確保 `Scratch` 再利用 + 4 分木トーナメントヒープ |
 | **Rust** | [dijkstra/rust](./dijkstra/rust) | `#![forbid(unsafe_code)]` 安全 Rust、単一パス高速 CSV 走査、`& mask` スライス添字による境界検査消去、`&data[c0..c0+4]` 固定幅スライスによる 4 子一括境界検査 4 分木ヒープ |
@@ -190,6 +197,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | `dijkstra_build` (ms) | Build (MiB/s) | `dijkstra_sssp` 16Q (ms) | SSSP (queries/s) | `dijkstra_bidir` 64Q (ms) | Bidir (queries/s) | 3種目幾何平均 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | 0.895 | 1117.3 | 4.166 | 3841 | 5.609 | 11410 | 2.755 |
+| **Tsuzuri (FP)** | 3.044 | 328.5 | 6.493 | 2464 | 8.709 | 7349 | 5.563 |
 | **C** | **0.723** | **1383.1** | 4.003 | 3997 | **5.128** | **12480** | **2.457** |
 | **C++** | 0.790 | 1266.0 | **3.881** | **4123** | 5.220 | 12260 | 2.520 |
 | **Rust** | 0.905 | 1105.4 | 4.146 | 3859 | 5.478 | 11682 | 2.739 |
@@ -204,6 +212,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | 言語 | ピーク RSS: SSSP / Bidir (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Tsuzuri** | 5.19 / 5.77 | 589 / 733 | 766.5（std・ランタイム warm） | 280.5（std・ランタイム warm、ウォーム ~32 ms） | 105.5 KB / 99.4 KB | 65.8 |
+| **Tsuzuri (FP)** | 5.08 / 5.53 | 333 / 474 | 913.2（std・ランタイム warm） | 334.0（std・ランタイム warm） | 123.5 KB / 115.6 KB | 81.3 |
 | **C** | **4.69 / 4.94** | 648 / 807 | 253.2 | 127.8 | **34.4 KB / 34.2 KB** | **9.8** |
 | **C++** | 5.25 / 5.25 | 541 / 676 | 1296.5 | 1091.6 | 53.5 KB / 51.7 KB | 13.6 |
 | **Rust** | 4.88 / 5.11 | 585 / 709 | 2719.2 | 273.2 | 472.7 KB / 380.9 KB | 245.7 |
@@ -213,5 +222,5 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 38.69 / 41.45 | 522 / 637 | 46.8 (`--check`) | 0 (AOT不要) | 17.8 KB (script) | - |
 | **Python** | 27.55 / 27.61 | **300 / 406** | 597.8 (`py_compile`) | 0 (AOT不要) | 12.8 KB (script) | - |
 
-> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。PM25 により `--strip` バイナリ **99.4 KB**（100 KB 未満）を維持。
+> 2026-12-16 Wave 3 `PW03-after`（Apple `ld` 開発構成、`dirty: false`、生データ `target/perf/PW03-after`）。PM25 により `--strip` バイナリ **99.4 KB**（100 KB 未満）を維持。`Tsuzuri (FP)` 行は同一 Wave 3 コミット（`ac87327f`、SHA-256 `197b13e8…`）での 9 サンプル計測値（`target/perf/pw03-fp`）。
 

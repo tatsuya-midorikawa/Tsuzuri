@@ -1,0 +1,940 @@
+// Idiomatic functional Tsuzuri RFC 1951 DEFLATE (fast greedy + lazy hash-chain compression and table-driven inflate):
+// - Zero `let mut`, zero `ref mut`, zero `while` / `for` loops
+// - Algebraic data types (`Token`, `RleOp`, recursive `HuffTree`, `DecodeEntry`, `BlockType`)
+// - Immutable `BitWriter` / `BitReader` state threading, `Result` / `Maybe` error handling
+// - Move-only `Vec` linear ownership + tail-recursive (`def rec` / `let rec`) loops
+
+const WINDOW_SIZE: i64 = 32768
+const HASH_BITS: i64 = 15
+const HASH_SIZE: i64 = 1 <<< HASH_BITS
+const BLOCK_SIZE: i64 = 65535
+
+const LEN_BASE: [i16u] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13,
+    15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258
+]
+
+const LEN_EXTRA: [ubyte] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4,
+    5, 5, 5, 5, 0
+]
+
+const DIST_BASE: [i16u] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25,
+    33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+]
+
+const DIST_EXTRA: [ubyte] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3,
+    4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+]
+
+const PRECODE_ORDER: [ubyte] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5,
+    11, 4, 12, 3, 13, 2, 14, 1, 15
+]
+
+private union Token =
+    | Lit of ubyte
+    | Match of i64 * i64
+
+private union RleOp =
+    | LiteralLen of i64
+    | RepeatPrev of i64
+    | ZeroShort of i64
+    | ZeroLong of i64
+
+private union HuffTree =
+    | Leaf of i64 * i64u
+    | Branch of i64u * HuffTree * HuffTree
+
+private union HuffList =
+    | HNil
+    | HCons of HuffTree * HuffList
+
+private union DecodeEntry =
+    | Invalid
+    | SymLit of ubyte * i64
+    | SymEob of i64
+    | SymLen of i64 * i64 * i64
+    | SymDist of i64 * i64 * i64
+    | SubTable of i64 * i64 * i64
+
+private union BlockType =
+    | Stored
+    | Fixed
+    | Dynamic
+
+private record ActiveSym {
+    sym: i64,
+    freq: i32u
+}
+
+private record HuffCodes {
+    lens: [ubyte],
+    codes: [i16u]
+}
+
+private record BitWriter {
+    out: Vec<ubyte>,
+    bitbuf: i64u,
+    bitcnt: i64
+}
+
+private record BitReader {
+    pos: i64,
+    bitbuf: i64u,
+    bitcnt: i64
+}
+
+private record DecodeTable {
+    entries: [DecodeEntry],
+    primary_bits: i64
+}
+
+private const def rec find_len_slot :: own i64 -> own i64 -> ubyte = \len slot ->
+    | len < 3 -> 0
+    | len >= 258 || slot >= 28 -> 28
+    | len < (LEN_BASE[slot + 1] as i64) -> slot as ubyte
+    | otherwise -> find_len_slot len (slot + 1)
+
+private const def rec find_dist_slot_small :: own i64 -> own i64 -> ubyte = \dm1 slot ->
+    | slot >= 15 -> 15
+    | dm1 < ((DIST_BASE[slot + 1] as i64) - 1) -> slot as ubyte
+    | otherwise -> find_dist_slot_small dm1 (slot + 1)
+
+private const def rec find_dist_slot_hi :: own i64 -> own i64 -> ubyte = \k slot ->
+    | slot >= 29 -> 29
+    | k < (((DIST_BASE[slot + 1] as i64) - 1) >>> 7) -> slot as ubyte
+    | otherwise -> find_dist_slot_hi k (slot + 1)
+
+private const def make_len_slot :: unit -> [ubyte] = \() ->
+    new [ubyte](259, \len -> find_len_slot len 0)
+
+private const def make_dist_slot :: unit -> [ubyte] = \() ->
+    new [ubyte](512, \i ->
+        if i < 256 then find_dist_slot_small i 0
+        else find_dist_slot_hi (i - 256) 16)
+
+const LEN_SLOT: [ubyte] = make_len_slot ()
+const DIST_SLOT: [ubyte] = make_dist_slot ()
+
+private pure def bitrev_n :: own i32 -> own i64 -> i16u = \code n ->
+    Int.reverse_bits (code as i16u) >>> (16 - n)
+
+private pure def hash4 :: own i32u -> i64 = \v ->
+    ((v * 0x1e35a7bd) >>> (32 - HASH_BITS)) as i64
+
+private pure def dist_slot_of :: own i64 -> i64 = \dist ->
+    let dm1 = dist - 1
+    (if dm1 < 256 then DIST_SLOT[dm1] else DIST_SLOT[256 + (dm1 >>> 7)]) as i64
+
+// ---- Immutable BitWriter ----
+
+private def rec bw_flush :: own i64u -> own i64 -> own Vec<ubyte> -> BitWriter = \buf cnt out ->
+    | cnt >= 8 -> bw_flush (buf >>> 8) (cnt - 8) (Vec.push_owned ((buf & 0xff) as ubyte) out)
+    | otherwise -> BitWriter { out, bitbuf: buf, bitcnt: cnt }
+
+private def bw_put :: own i64u -> own i64 -> own BitWriter -> BitWriter = \val nbits bw ->
+    let combined = bw.bitbuf | (val <<< bw.bitcnt)
+    bw_flush combined (bw.bitcnt + nbits) bw.out
+
+private def bw_align :: own BitWriter -> BitWriter = \bw ->
+    if bw.bitcnt > 0 then
+        BitWriter {
+            out: Vec.push_owned ((bw.bitbuf & 0xff) as ubyte) bw.out,
+            bitbuf: 0,
+            bitcnt: 0
+        }
+    else bw
+
+private def bw_u16_le :: own i16u -> own BitWriter -> BitWriter = \val bw ->
+    let out1 = Vec.push_owned ((val & 0xff) as ubyte) bw.out
+    let out2 = Vec.push_owned (((val >>> 8) & 0xff) as ubyte) out1
+    { bw with out = out2 }
+
+private def rec bw_append_range :: ref [ubyte] -> own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \src pos end out ->
+    | pos >= end -> out
+    | otherwise -> bw_append_range src (pos + 1) end (Vec.push_owned src[pos] out)
+
+// ---- Functional Huffman Tree Construction (2-queue algebraic tree + Kraft repair) ----
+
+private pure def tree_weight :: ref HuffTree -> i64u = \match
+    | Leaf (_, w) -> w
+    | Branch (w, _, _) -> w
+
+private pure def rec rev_huff_list :: own HuffList -> own HuffList -> HuffList = \src acc ->
+    match src with
+    | HNil -> acc
+    | HCons (h, t) -> rev_huff_list t (HCons (h, acc))
+
+private pure def pop_min_tree :: ref [ActiveSym] -> own i64 -> own HuffList -> own HuffList -> (HuffTree * i64 * HuffList * HuffList) = \leaves leaf_i front back ->
+    let (f, b) = match front with
+        | HNil -> (rev_huff_list back HNil, HNil)
+        | other -> (other, back)
+    match f with
+    | HNil ->
+        let s = leaves[leaf_i]
+        (Leaf (s.sym, s.freq as i64u), leaf_i + 1, HNil, HNil)
+    | HCons (head, tail) ->
+        if leaf_i < leaves.length && (leaves[leaf_i].freq as i64u) <= tree_weight (ref head) then
+            let s = leaves[leaf_i]
+            (Leaf (s.sym, s.freq as i64u), leaf_i + 1, HCons (head, tail), b)
+        else
+            (head, leaf_i, tail, b)
+
+private pure def rec build_huff_tree :: ref [ActiveSym] -> own i64 -> own i64 -> own HuffList -> own HuffList -> HuffTree = \leaves steps leaf_i front back ->
+    if steps <= 0 then
+        let (root, _, _, _) = pop_min_tree leaves leaf_i front back
+        root
+    else
+        let (a, li1, f1, b1) = pop_min_tree leaves leaf_i front back
+        let (b, li2, f2, b2) = pop_min_tree leaves li1 f1 b1
+        let combined = Branch (tree_weight (ref a) + tree_weight (ref b), a, b)
+        build_huff_tree leaves (steps - 1) li2 f2 (HCons (combined, b2))
+
+private def rec collect_bl_counts :: own i64 -> own i64 -> ref HuffTree -> own (Vec<i32> * i64) -> (Vec<i32> * i64) = \depth max_bits tree acc ->
+    match tree with
+    | Leaf (_, _) ->
+        let (counts, ovf) = acc
+        if depth > max_bits then (Vec.set max_bits (counts[max_bits] + 1) counts, ovf + 1)
+        else (Vec.set depth (counts[depth] + 1) counts, ovf)
+    | Branch (_, left, right) ->
+        acc
+        |> collect_bl_counts (depth + 1) max_bits (ref left)
+        |> collect_bl_counts (depth + 1) max_bits (ref right)
+
+private def rec find_reducible_bit :: ref Vec<i32> -> own i64 -> i64 = \bl_count b ->
+    | bl_count[b] > 0 -> b
+    | otherwise -> find_reducible_bit bl_count (b - 1)
+
+private def rec repair_kraft :: own i64 -> own i32 -> own i32 -> own Vec<i32> -> Vec<i32> = \max_bits target kraft bl_count ->
+    | kraft <= target -> bl_count
+    | otherwise ->
+        let b = find_reducible_bit (ref bl_count) (max_bits - 1)
+        let c1 = Vec.set b (bl_count[b] - 1) bl_count
+        let c2 = Vec.set (b + 1) (c1[b + 1] + 2) c1
+        let c3 = Vec.set max_bits (c2[max_bits] - 1) c2
+        repair_kraft max_bits target (kraft - 1) c3
+
+private def rec assign_lens_for_bit :: ref [ActiveSym] -> own ubyte -> own i32 -> own i64 -> own Vec<ubyte> -> (i64 * Vec<ubyte>) = \active bit cnt idx lens ->
+    | cnt <= 0 -> (idx, lens)
+    | otherwise ->
+        let next_idx = idx - 1
+        let sym = active[next_idx].sym
+        assign_lens_for_bit active bit (cnt - 1) next_idx (Vec.set sym bit lens)
+
+private def cmp_active :: own ActiveSym -> own ActiveSym -> i64 = \a b ->
+    | a.freq < b.freq -> -1
+    | a.freq > b.freq -> 1
+    | a.sym < b.sym -> -1
+    | a.sym > b.sym -> 1
+    | otherwise -> 0
+
+private def build_huffman_codes :: ref [i32u] -> own i64 -> own i64 -> HuffCodes = \freqs num_syms max_bits ->
+    let active_vec =
+        Iter.range 0 num_syms
+        |> Iter.fold (\acc s ->
+            if freqs[s] > 0 then Vec.push_owned (ActiveSym { sym: s, freq: freqs[s] }) acc
+            else acc) (Vec.with_cap num_syms)
+    let active_unsorted = Vec.to_array active_vec
+    let active_cnt = active_unsorted.length
+    if active_cnt == 0 then
+        HuffCodes { lens: Array.zero_create num_syms, codes: Array.zero_create num_syms }
+    elif active_cnt == 1 then
+        let s0 = active_unsorted[0].sym
+        let s1 = if s0 == 0 then 1 else 0
+        let lens =
+            Vec.of_array (Array.zero_create num_syms)
+            |> Vec.set s0 1uy
+            |> Vec.set s1 1uy
+            |> Vec.to_array
+        let codes =
+            Vec.of_array (Array.zero_create num_syms)
+            |> Vec.set 0 0us
+            |> Vec.set (Int.max s0 s1) 1us
+            |> Vec.to_array
+        HuffCodes { lens, codes }
+    else
+        let active = Array.sort_with cmp_active (ref active_unsorted)
+        let root = build_huff_tree (ref active) (active_cnt - 1) 0 HNil HNil
+        let (bl_raw, overflow) =
+            collect_bl_counts 0 max_bits (ref root) (Vec.of_array (Array.zero_create 16), 0)
+        let bl_count =
+            if overflow > 0 then
+                let bl_s = Vec.as_slice (ref bl_raw)
+                let kraft = Iter.range 1 (max_bits + 1) |> Iter.fold (\k b -> k + (bl_s[b] <<< (max_bits - b))) 0i
+                repair_kraft max_bits (1i <<< max_bits) kraft bl_raw
+            else bl_raw
+
+        let bl_cnt_s = Vec.as_slice (ref bl_count)
+        let init_lens = (active_cnt, Vec.of_array (Array.zero_create num_syms))
+        let (_, lens_vec) =
+            Iter.range 1 (max_bits + 1)
+            |> Iter.fold (\st b ->
+                let (idx, lv) = st
+                assign_lens_for_bit (ref active) (b as ubyte) bl_cnt_s[b] idx lv) init_lens
+        let lens = Vec.to_array lens_vec
+
+        let bl_zero = Vec.set 0 0i bl_count
+        let bl_zero_s = Vec.as_slice (ref bl_zero)
+        let init_nc = (0i, Vec.of_array (Array.zero_create 16))
+        let (_, next_code_vec) =
+            Iter.range 1 (max_bits + 1)
+            |> Iter.fold (\st b ->
+                let (code, nc) = st
+                let next_c = (code + bl_zero_s[b - 1]) <<< 1
+                (next_c, Vec.set b next_c nc)) init_nc
+
+        let init_codes = (next_code_vec, Vec.of_array (Array.zero_create num_syms))
+        let (_, codes_vec) =
+            Iter.range 0 num_syms
+            |> Iter.fold (\st s ->
+                let (nc, cv) = st
+                let l = lens[s] as i64
+                if l > 0 then
+                    let c = nc[l]
+                    (Vec.set l (c + 1) nc, Vec.set s (bitrev_n c l) cv)
+                else (nc, cv)) init_codes
+
+        HuffCodes { lens, codes: Vec.to_array codes_vec }
+
+// ---- Dynamic Block RLE & Emission ----
+
+private pure def rec trim_trailing_zeros :: ref [ubyte] -> own i64 -> own i64 -> i64 = \lens min_len cur ->
+    | cur > min_len && lens[cur - 1] == 0 -> trim_trailing_zeros lens min_len (cur - 1)
+    | otherwise -> cur
+
+private pure def rec trim_hclen :: ref [ubyte] -> own i64 -> i64 = \pre_lens cur ->
+    | cur > 4 && pre_lens[PRECODE_ORDER[cur - 1] as i64] == 0 -> trim_hclen pre_lens (cur - 1)
+    | otherwise -> cur
+
+private pure def rec run_end :: ref [ubyte] -> own ubyte -> own i64 -> i64 = \arr target j ->
+    | j < arr.length && arr[j] == target -> run_end arr target (j + 1)
+    | otherwise -> j
+
+private def rec emit_zero_run :: own i64 -> own Vec<RleOp> -> own Vec<i32u> -> (Vec<RleOp> * Vec<i32u>) = \run ops pf ->
+    | run >= 11 ->
+        let n = Int.min run 138
+        emit_zero_run (run - n) (Vec.push_owned (ZeroLong n) ops) (Vec.set 18 (pf[18] + 1) pf)
+    | run >= 3 ->
+        (Vec.push_owned (ZeroShort run) ops, Vec.set 17 (pf[17] + 1) pf)
+    | run > 0 ->
+        emit_zero_run (run - 1) (Vec.push_owned (LiteralLen 0) ops) (Vec.set 0 (pf[0] + 1) pf)
+    | otherwise -> (ops, pf)
+
+private def rec emit_nonzero_run :: own i64 -> own i64 -> own Vec<RleOp> -> own Vec<i32u> -> (Vec<RleOp> * Vec<i32u>) = \sym run ops pf ->
+    | run >= 3 ->
+        let n = Int.min run 6
+        emit_nonzero_run sym (run - n) (Vec.push_owned (RepeatPrev n) ops) (Vec.set 16 (pf[16] + 1) pf)
+    | run > 0 ->
+        emit_nonzero_run sym (run - 1) (Vec.push_owned (LiteralLen sym) ops) (Vec.set sym (pf[sym] + 1) pf)
+    | otherwise -> (ops, pf)
+
+private def rec encode_rle_loop :: ref [ubyte] -> own i64 -> own Vec<RleOp> -> own Vec<i32u> -> (Vec<RleOp> * Vec<i32u>) = \combined i ops pf ->
+    if i >= combined.length then (ops, pf)
+    else
+        let len = combined[i]
+        let j = run_end combined len (i + 1)
+        let run = j - i
+        if len == 0 then
+            let (ops1, pf1) = emit_zero_run run ops pf
+            encode_rle_loop combined j ops1 pf1
+        else
+            let sym = len as i64
+            let ops1 = Vec.push_owned (LiteralLen sym) ops
+            let pf1 = Vec.set sym (pf[sym] + 1) pf
+            let (ops2, pf2) = emit_nonzero_run sym (run - 1) ops1 pf1
+            encode_rle_loop combined j ops2 pf2
+
+private pure def rle_op_info :: ref RleOp -> (i64 * i64u * i64) = \match
+    | LiteralLen sym -> (sym, 0, 0)
+    | RepeatPrev n -> (16, (n - 3) as i64u, 2)
+    | ZeroShort n -> (17, (n - 3) as i64u, 3)
+    | ZeroLong n -> (18, (n - 11) as i64u, 7)
+
+private def emit_token :: ref HuffCodes -> ref HuffCodes -> own BitWriter -> ref Token -> BitWriter = \ll d bw tok ->
+    match tok with
+    | Lit b ->
+        let lit = b as i64
+        bw_put (ll.codes[lit] as i64u) (ll.lens[lit] as i64) bw
+    | Match (mlen, dist) ->
+        let lslot = LEN_SLOT[mlen] as i64
+        let lsym = 257 + lslot
+        let leb = LEN_EXTRA[lslot] as i64
+        let lex = (mlen - (LEN_BASE[lslot] as i64)) as i64u
+        let dslot = dist_slot_of dist
+        let deb = DIST_EXTRA[dslot] as i64
+        let dex = (dist - (DIST_BASE[dslot] as i64)) as i64u
+        let n1 = ll.lens[lsym] as i64
+        let n2 = n1 + leb
+        let n3 = n2 + (d.lens[dslot] as i64)
+        let packed =
+            (ll.codes[lsym] as i64u)
+            ||| (lex <<< n1)
+            ||| ((d.codes[dslot] as i64u) <<< n2)
+            ||| (dex <<< n3)
+        bw_put packed (n3 + deb) bw
+
+private def emit_block :: ref [ubyte] -> own i64 -> own i64 -> ref [Token] -> own Vec<i32u> -> ref [i32u] -> own bool -> own BitWriter -> BitWriter = \src block_start block_len tokens freq_ll_in freq_d is_final bw ->
+    let freq_ll = Vec.set 256 1 freq_ll_in
+    let ll = build_huffman_codes (Vec.as_slice (ref freq_ll)) 286 15
+
+    let has_dist =
+        Iter.range 0 30
+        |> Iter.any (\idx -> freq_d[deref idx] > 0)
+    let d =
+        if not has_dist then
+            let dl = Vec.of_array (Array.zero_create 30) |> Vec.set 0 1uy |> Vec.set 1 1uy |> Vec.to_array
+            let dc = Vec.of_array (Array.zero_create 30) |> Vec.set 0 0us |> Vec.set 1 1us |> Vec.to_array
+            HuffCodes { lens: dl, codes: dc }
+        else build_huffman_codes freq_d 30 15
+
+    let hlit = trim_trailing_zeros (ref ll.lens) 257 286
+    let hdist = trim_trailing_zeros (ref d.lens) 1 30
+    let combined = Array.append (ref ll.lens[0 ..< hlit]) (ref d.lens[0 ..< hdist])
+
+    let (rle_vec, pre_freq) = encode_rle_loop (ref combined) 0 (Vec.with_cap combined.length) (Vec.of_array (Array.zero_create 19))
+    let pre = build_huffman_codes (Vec.as_slice (ref pre_freq)) 19 7
+    let hclen = trim_hclen (ref pre.lens) 19
+
+    let rle_bits =
+        Vec.as_slice (ref rle_vec)
+        |> Array.foldr (\acc op ->
+            let (sym, _, eb) = rle_op_info op
+            acc + (((pre.lens[sym] as i64) + eb) as i64u)) ((17 + hclen * 3) as i64u)
+
+    let ll_bits =
+        Iter.range 0 286
+        |> Iter.fold (\acc s ->
+            let f = freq_ll[s]
+            if f > 0 then
+                let eb = if s >= 257 then LEN_EXTRA[s - 257] as i64 else 0
+                acc + (f as i64u) * (((ll.lens[s] as i64) + eb) as i64u)
+            else acc) rle_bits
+
+    let dyn_bits =
+        Iter.range 0 30
+        |> Iter.fold (\acc s ->
+            let f = freq_d[s]
+            if f > 0 then acc + (f as i64u) * (((d.lens[s] as i64) + (DIST_EXTRA[s] as i64)) as i64u)
+            else acc) ll_bits
+
+    let pad_to_byte = ((8 - ((bw.bitcnt + 3) & 7)) & 7) as i64u
+    let stored_bits = 35 + pad_to_byte + (block_len as i64u) * 8
+    let bfinal: i64u = if is_final then 1 else 0
+
+    if block_len <= 65535 && stored_bits <= dyn_bits then
+        let len16 = block_len as i16u
+        let bw1 =
+            bw
+            |> bw_put bfinal 3
+            |> bw_align
+            |> bw_u16_le len16
+            |> bw_u16_le (~~~ len16)
+        { bw1 with out = bw_append_range src block_start (block_start + block_len) bw1.out }
+    else
+        let hdr = ((hlit - 257) | ((hdist - 1) <<< 5) | ((hclen - 4) <<< 10)) as i64u
+        let bw_hdr =
+            bw
+            |> bw_put (bfinal | 4) 3
+            |> bw_put hdr 14
+        let bw_pre =
+            Iter.range 0 hclen
+            |> Iter.fold (\w idx -> bw_put (pre.lens[PRECODE_ORDER[idx] as i64] as i64u) 3 w) bw_hdr
+        let bw_rle =
+            Vec.as_slice (ref rle_vec)
+            |> Array.foldr (\w op ->
+                let (sym, ext, eb) = rle_op_info op
+                let nl = pre.lens[sym] as i64
+                let cw = (pre.codes[sym] as i64u) | (ext <<< nl)
+                bw_put cw (nl + eb) w) bw_pre
+        let bw_toks = Array.foldr (emit_token (ref ll) (ref d)) bw_rle tokens
+        bw_put (ll.codes[256] as i64u) (ll.lens[256] as i64) bw_toks
+
+// ---- LZ77 Compression (Fast Greedy & Lazy Hash-Chain) ----
+
+private pure def rec extend_match_bytes :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \src a b len max_len ->
+    | len < max_len && src[a + len] == src[b + len] -> extend_match_bytes src a b (len + 1) max_len
+    | otherwise -> len
+
+private pure def rec extend_match :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \src a b len max_len ->
+    if len + 8 <= max_len then
+        let diff = (Bytes.load_u64_le (a + len) src) ^ (Bytes.load_u64_le (b + len) src)
+        if diff != 0 then len + (Int.trailing_zeros diff >>> 3)
+        else extend_match src a b (len + 8) max_len
+    else extend_match_bytes src a b len max_len
+
+private pure def resolve_cand :: own i64 -> own i64 -> Maybe<i64> = \pos low ->
+    let cand = (pos & (~~~ 0x7fff)) | low
+    if cand < pos then Maybe.Some cand
+    elif cand >= 0x8000 && pos >= 0x8000 then Maybe.Some (cand - 0x8000)
+    else Maybe.None
+
+private def rec fast_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> BitWriter = \src pos block_start head tokens freq_ll freq_d bw ->
+    let src_len = src.length
+    if pos >= src_len then
+        emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) true bw
+        |> bw_align
+    elif pos - block_start >= BLOCK_SIZE || Vec.len (ref tokens) >= BLOCK_SIZE then
+        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) false bw
+        fast_loop src pos pos head (Vec.clear tokens) (Vec.of_array (Array.zero_create 288)) (Vec.of_array (Array.zero_create 32)) bw1
+    else
+        let fast_match =
+            if pos <= src_len - 4 then
+                let v = Bytes.load_u32_le pos src
+                let h = hash4 v
+                let ref_low = head[h]
+                let head1 = Vec.set h ((pos & 0x7fff) as i16) head
+                if ref_low >= 0 then
+                    match resolve_cand pos (ref_low as i64) with
+                    | Maybe.Some cand when pos - cand >= 1 && pos - cand <= WINDOW_SIZE && Bytes.load_u32_le cand src == v ->
+                        let max_l = Int.min 258 (src_len - pos)
+                        let mlen = extend_match src pos cand 4 max_l
+                        let dist = pos - cand
+                        let head2 =
+                            if pos + mlen <= src_len - 4 then
+                                let mid = pos + (mlen >>> 1)
+                                Vec.set (hash4 (Bytes.load_u32_le mid src)) ((mid & 0x7fff) as i16) head1
+                            else head1
+                        (head2, Maybe.Some (mlen, dist))
+                    | _ -> (head1, Maybe.None)
+                else (head1, Maybe.None)
+            else (head, Maybe.None)
+
+        match fast_match with
+        | (head_next, Maybe.Some (mlen, dist)) ->
+            let lsym = 257 + (LEN_SLOT[mlen] as i64)
+            let dslot = dist_slot_of dist
+            let tokens1 = Vec.push_owned (Match (mlen, dist)) tokens
+            let freq_ll1 = Vec.set lsym (freq_ll[lsym] + 1) freq_ll
+            let freq_d1 = Vec.set dslot (freq_d[dslot] + 1) freq_d
+            fast_loop src (pos + mlen) block_start head_next tokens1 freq_ll1 freq_d1 bw
+        | (head_next, Maybe.None) ->
+            let lit = src[pos]
+            let li = lit as i64
+            let tokens1 = Vec.push_owned (Lit lit) tokens
+            let freq_ll1 = Vec.set li (freq_ll[li] + 1) freq_ll
+            fast_loop src (pos + 1) block_start head_next tokens1 freq_ll1 freq_d bw
+
+def compress_fast :: ref [ubyte] -> [ubyte] = \src ->
+    let src_len = src.length
+    let cap = src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128
+    let bw0 = BitWriter { out: Vec.with_cap cap, bitbuf: 0, bitcnt: 0 }
+    if src_len == 0 then
+        let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
+        Vec.to_array bw1.out
+    else
+        let init_head = Vec.of_array (Array.create HASH_SIZE (- 1s))
+        let init_toks: Vec<Token> = Vec.with_cap BLOCK_SIZE
+        let init_fll: Vec<i32u> = Vec.of_array (Array.zero_create 288)
+        let init_fd: Vec<i32u> = Vec.of_array (Array.zero_create 32)
+        let bw_final = fast_loop src 0 0 init_head init_toks init_fll init_fd bw0
+        Vec.to_array bw_final.out
+
+private pure def rec walk_chain :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i32u -> ref [i16u] -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i16u -> own i64 -> Maybe<(i64 * i64)> = \src pos limit max_l head4 prev max_chain nice_len step cand best_len best_end best_dist ->
+    if step >= max_chain || cand < limit then
+        if best_dist > 0 then Maybe.Some (best_len, best_dist) else Maybe.None
+    else
+        let (bl, bd, be, stop_early) =
+            if Bytes.load_u16_le (cand + best_len - 1) src == best_end && Bytes.load_u32_le cand src == head4 then
+                let mlen = extend_match src pos cand 4 max_l
+                if mlen > best_len then
+                    let ndist = pos - cand
+                    if mlen >= nice_len || mlen == max_l then (mlen, ndist, best_end, true)
+                    else (mlen, ndist, Bytes.load_u16_le (pos + mlen - 1) src, false)
+                else (best_len, best_dist, best_end, false)
+            else (best_len, best_dist, best_end, false)
+        if stop_early then Maybe.Some (bl, bd)
+        else
+            let next_low = prev[cand & 0x7fff]
+            if next_low == 0xffff then
+                if bd > 0 then Maybe.Some (bl, bd) else Maybe.None
+            else
+                match resolve_cand cand (next_low as i64) with
+                | Maybe.Some prev_cand when prev_cand != cand ->
+                    walk_chain src pos limit max_l head4 prev max_chain nice_len (step + 1) prev_cand bl be bd
+                | _ ->
+                    if bd > 0 then Maybe.Some (bl, bd) else Maybe.None
+
+private pure def find_chain_match :: ref [ubyte] -> own i64 -> own i16 -> ref [i16u] -> own i64 -> own i64 -> own i64 -> Maybe<(i64 * i64)> = \src pos head_entry prev prev_len max_chain nice_len ->
+    let best_len = Int.max 3 prev_len
+    let max_l = Int.min 258 (src.length - pos)
+    if max_l < 4 || best_len >= max_l || head_entry < 0 then Maybe.None
+    else
+        match resolve_cand pos (head_entry as i64) with
+        | Maybe.None -> Maybe.None
+        | Maybe.Some cand ->
+            let limit = Int.max 0 (pos - WINDOW_SIZE)
+            let best_end = Bytes.load_u16_le (pos + best_len - 1) src
+            let head4 = Bytes.load_u32_le pos src
+            walk_chain src pos limit max_l head4 prev max_chain nice_len 0 cand best_len best_end 0
+
+private def rec insert_hash_range :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<i16u> -> (Vec<i16> * Vec<i16u>) = \src p end_ins head prev ->
+    if p >= end_ins then (head, prev)
+    elif p <= src.length - 4 then
+        let hk = hash4 (Bytes.load_u32_le p src)
+        let ph = head[hk]
+        let prev1 = Vec.set (p & 0x7fff) (if ph < 0 then 0xffffus else ph as i16u) prev
+        let head1 = Vec.set hk ((p & 0x7fff) as i16) head
+        insert_hash_range src (p + 1) end_ins head1 prev1
+    else insert_hash_range src (p + 1) end_ins head prev
+
+private def rec default_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<i16> -> own Vec<i16u> -> own Vec<Token> -> own Vec<i32u> -> own Vec<i32u> -> own BitWriter -> BitWriter = \src pos block_start head prev tokens freq_ll freq_d bw ->
+    let src_len = src.length
+    if pos >= src_len then
+        emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) true bw
+        |> bw_align
+    elif pos - block_start >= BLOCK_SIZE || Vec.len (ref tokens) >= BLOCK_SIZE then
+        let bw1 = emit_block src block_start (pos - block_start) (Vec.as_slice (ref tokens)) freq_ll (Vec.as_slice (ref freq_d)) false bw
+        default_loop src pos pos head prev (Vec.clear tokens) (Vec.of_array (Array.zero_create 288)) (Vec.of_array (Array.zero_create 32)) bw1
+    else
+        let (head1, prev1, initial_match) =
+            if pos <= src_len - 4 then
+                let h = hash4 (Bytes.load_u32_le pos src)
+                let ph = head[h]
+                let p1 = Vec.set (pos & 0x7fff) (if ph < 0 then 0xffffus else ph as i16u) prev
+                let h1 = Vec.set h ((pos & 0x7fff) as i16) head
+                let found = find_chain_match src pos ph (Vec.as_slice (ref p1)) 3 24 64
+                (h1, p1, found)
+            else (head, prev, Maybe.None)
+
+        match initial_match with
+        | Maybe.Some (mlen0, mdist0) when mlen0 >= 4 ->
+            let lazy_choice =
+                if mlen0 < 32 && pos <= src_len - 5 then
+                    let h2 = hash4 (Bytes.load_u32_le (pos + 1) src)
+                    let ph2 = head1[h2]
+                    match find_chain_match src (pos + 1) ph2 (Vec.as_slice (ref prev1)) mlen0 12 64 with
+                    | Maybe.Some (nl, nd) when nl > mlen0 + 1 -> Maybe.Some (h2, ph2, nl, nd)
+                    | _ -> Maybe.None
+                else Maybe.None
+
+            let (use_pos, use_mlen, use_mdist, head2, prev2, tok2, fll2) =
+                match lazy_choice with
+                | Maybe.Some (h2, ph2, nl, nd) ->
+                    let lit = src[pos]
+                    let li = lit as i64
+                    let np = pos + 1
+                    (
+                        np,
+                        nl,
+                        nd,
+                        Vec.set h2 ((np & 0x7fff) as i16) head1,
+                        Vec.set (np & 0x7fff) (if ph2 < 0 then 0xffffus else ph2 as i16u) prev1,
+                        Vec.push_owned (Lit lit) tokens,
+                        Vec.set li (freq_ll[li] + 1) freq_ll
+                    )
+                | Maybe.None -> (pos, mlen0, mdist0, head1, prev1, tokens, freq_ll)
+
+            let lsym = 257 + (LEN_SLOT[use_mlen] as i64)
+            let dslot = dist_slot_of use_mdist
+            let (head3, prev3) = insert_hash_range src (use_pos + 1) (use_pos + use_mlen) head2 prev2
+            let tok3 = Vec.push_owned (Match (use_mlen, use_mdist)) tok2
+            let fll3 = Vec.set lsym (fll2[lsym] + 1) fll2
+            let fd3 = Vec.set dslot (freq_d[dslot] + 1) freq_d
+            default_loop src (use_pos + use_mlen) block_start head3 prev3 tok3 fll3 fd3 bw
+        | _ ->
+            let lit = src[pos]
+            let li = lit as i64
+            let tok1 = Vec.push_owned (Lit lit) tokens
+            let fll1 = Vec.set li (freq_ll[li] + 1) freq_ll
+            default_loop src (pos + 1) block_start head1 prev1 tok1 fll1 freq_d bw
+
+def compress_default :: ref [ubyte] -> [ubyte] = \src ->
+    let src_len = src.length
+    let cap = src_len + (src_len / BLOCK_SIZE + 2) * 16 + 128
+    let bw0 = BitWriter { out: Vec.with_cap cap, bitbuf: 0, bitcnt: 0 }
+    if src_len == 0 then
+        let bw1 = bw0 |> bw_put 3 3 |> bw_put 0 7 |> bw_align
+        Vec.to_array bw1.out
+    else
+        let init_head = Vec.of_array (Array.create HASH_SIZE (- 1s))
+        let init_prev = Vec.of_array (Array.create WINDOW_SIZE 0xffffus)
+        let init_toks: Vec<Token> = Vec.with_cap BLOCK_SIZE
+        let init_fll: Vec<i32u> = Vec.of_array (Array.zero_create 288)
+        let init_fd: Vec<i32u> = Vec.of_array (Array.zero_create 32)
+        let bw_final = default_loop src 0 0 init_head init_prev init_toks init_fll init_fd bw0
+        Vec.to_array bw_final.out
+
+// ---- Functional Inflate (RFC 1951 Decompressor) ----
+
+private pure def rec br_refill_bytes :: ref [ubyte] -> own i64 -> own i64u -> own i64 -> BitReader = \src pos buf cnt ->
+    | cnt <= 56 && pos < src.length ->
+        br_refill_bytes src (pos + 1) (buf | ((src[pos] as i64u) <<< cnt)) (cnt + 8)
+    | otherwise -> BitReader { pos, bitbuf: buf, bitcnt: cnt }
+
+private pure def br_refill :: ref [ubyte] -> own BitReader -> BitReader = \src br ->
+    if br.bitcnt >= 56 then br
+    elif br.pos <= src.length - 8 then
+        BitReader {
+            pos: br.pos + ((63 - br.bitcnt) >>> 3),
+            bitbuf: br.bitbuf | ((Bytes.load_u64_le br.pos src) <<< br.bitcnt),
+            bitcnt: br.bitcnt | 56
+        }
+    else br_refill_bytes src br.pos br.bitbuf br.bitcnt
+
+private pure def br_take :: ref [ubyte] -> own i64 -> own BitReader -> Result<(i64u * BitReader), string> = \src n br ->
+    let br1 = if br.bitcnt < n then br_refill src br else br
+    if br1.bitcnt < n then Result.Error "unexpected EOF"
+    else
+        let mask = ((1 <<< n) - 1) as i64u
+        Result.Ok (br1.bitbuf & mask, BitReader { pos: br1.pos, bitbuf: br1.bitbuf >>> n, bitcnt: br1.bitcnt - n })
+
+private pure def br_drop :: own i64 -> own BitReader -> BitReader = \n br ->
+    BitReader { pos: br.pos, bitbuf: br.bitbuf >>> n, bitcnt: br.bitcnt - n }
+
+private pure def make_decode_entry :: own bool -> own i64 -> own i64 -> Maybe<DecodeEntry> = \is_litlen sym l ->
+    if is_litlen then
+        if sym < 256 then Maybe.Some (SymLit (sym as ubyte, l))
+        elif sym == 256 then Maybe.Some (SymEob l)
+        elif sym <= 285 then
+            let idx = sym - 257
+            Maybe.Some (SymLen (LEN_BASE[idx] as i64, LEN_EXTRA[idx] as i64, l))
+        else Maybe.None
+    elif sym < 30 then
+        Maybe.Some (SymDist (DIST_BASE[sym] as i64, DIST_EXTRA[sym] as i64, l))
+    else Maybe.None
+
+private def rec fill_stride :: own i64 -> own i64 -> own i64 -> own i64 -> own DecodeEntry -> own Vec<DecodeEntry> -> Vec<DecodeEntry> = \base idx limit step entry tab ->
+    | idx >= limit -> tab
+    | otherwise -> fill_stride base (idx + step) limit step entry (Vec.set (base + idx) entry tab)
+
+private def rec append_invalid :: own i64 -> own Vec<DecodeEntry> -> Vec<DecodeEntry> = \n tab ->
+    | n <= 0 -> tab
+    | otherwise -> append_invalid (n - 1) (Vec.push_owned Invalid tab)
+
+private def build_decode_table :: ref [ubyte] -> own i64 -> own i64 -> own bool -> Result<DecodeTable, string> = \lens num_syms primary_bits is_litlen ->
+    let (count_vec, max_len, bad_len) =
+        Iter.range 0 num_syms
+        |> Iter.fold (\st s ->
+            let (cv, ml, bad) = st
+            let l = lens[s] as i64
+            if l > 15 then (cv, ml, true)
+            elif l > 0 then (Vec.set l (cv[l] + 1) cv, Int.max ml l, bad)
+            else (cv, ml, bad)) (Vec.of_array (Array.zero_create 16), 0, false)
+    if bad_len then Result.Error "invalid code length"
+    else
+        let primary_size = 1 <<< primary_bits
+        if max_len == 0 then
+            Result.Ok (DecodeTable { entries: Array.create primary_size Invalid, primary_bits })
+        else
+            let counts = Vec.as_slice (ref count_vec)
+            let (_, next_code_vec) =
+                Iter.range 1 16
+                |> Iter.fold (\st b ->
+                    let (code, nc) = st
+                    let next_c = (code + counts[b - 1]) <<< 1
+                    (next_c, Vec.set b next_c nc)) (0i, Vec.of_array (Array.zero_create 16))
+            if (next_code_vec[max_len] + counts[max_len]) > (1i <<< max_len) then
+                Result.Error "oversubscribed Huffman table"
+            else
+                let init_tab = Vec.of_array (Array.create primary_size Invalid)
+                let (_, final_tab) =
+                    Iter.range 0 num_syms
+                    |> Iter.fold (\st s ->
+                        let (nc, tab) = st
+                        let l = lens[s] as i64
+                        if l == 0 then (nc, tab)
+                        else
+                            let c = nc[l]
+                            let nc1 = Vec.set l (c + 1) nc
+                            match make_decode_entry is_litlen s l with
+                            | Maybe.None -> (nc1, tab)
+                            | Maybe.Some entry ->
+                                let rev = bitrev_n c l as i64
+                                if l <= primary_bits then
+                                    (nc1, fill_stride 0 rev primary_size (1 <<< l) entry tab)
+                                else
+                                    let p_idx = rev & (primary_size - 1)
+                                    let (sub_base, sub_bits, tab1) =
+                                        match tab[p_idx] with
+                                        | SubTable (sb, sbits, _) -> (sb, sbits, tab)
+                                        | _ ->
+                                            let sbits = max_len - primary_bits
+                                            let ssize = 1 <<< sbits
+                                            let sb = Vec.len (ref tab)
+                                            let t1 = append_invalid ssize tab
+                                            let t2 = Vec.set p_idx (SubTable (sb, sbits, primary_bits)) t1
+                                            (sb, sbits, t2)
+                                    let sub_len = l - primary_bits
+                                    let tab2 = fill_stride sub_base (rev >>> primary_bits) (1 <<< sub_bits) (1 <<< sub_len) entry tab1
+                                    (nc1, tab2)) (next_code_vec, init_tab)
+                Result.Ok (DecodeTable { entries: Vec.to_array final_tab, primary_bits })
+
+private def make_fixed_tables :: unit -> (DecodeTable * DecodeTable) = \() ->
+    let ll_lens = Array.init 288 (\i ->
+        if i <= 143 then 8uy
+        elif i <= 255 then 9uy
+        elif i <= 279 then 7uy
+        else 8uy)
+    let d_lens = Array.create 30 5uy
+    let ll_tab = Result.get (build_decode_table (ref ll_lens) 288 9 true)
+    let d_tab = Result.get (build_decode_table (ref d_lens) 30 5 false)
+    (ll_tab, d_tab)
+
+private pure def lookup_entry :: ref DecodeTable -> own i64u -> DecodeEntry = \tab bitbuf ->
+    let pbits = tab.primary_bits
+    let pmask = ((1 <<< pbits) - 1) as i64u
+    match tab.entries[(bitbuf & pmask) as i64] with
+    | SubTable (sub_base, sub_bits, _) ->
+        let smask = ((1 <<< sub_bits) - 1) as i64u
+        tab.entries[sub_base + (((bitbuf >>> pbits) & smask) as i64)]
+    | direct -> direct
+
+private def rec copy_repeat :: own i64 -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \dist rem out ->
+    | rem <= 0 -> out
+    | otherwise ->
+        let pos = Vec.len (ref out)
+        let b = out[pos - dist]
+        copy_repeat dist (rem - 1) (Vec.push_owned b out)
+
+private def rec inflate_table_loop :: ref [ubyte] -> ref DecodeTable -> ref DecodeTable -> own BitReader -> own Vec<ubyte> -> Result<(BitReader * Vec<ubyte>), string> = \src ll_tab d_tab br out ->
+    let br1 = if br.bitcnt < 30 then br_refill src br else br
+    match lookup_entry ll_tab br1.bitbuf with
+    | Invalid -> Result.Error "invalid litlen symbol"
+    | SymLit (b, nb) ->
+        if br1.bitcnt < nb then Result.Error "truncated literal"
+        else inflate_table_loop src ll_tab d_tab (br_drop nb br1) (Vec.push_owned b out)
+    | SymEob nb ->
+        if br1.bitcnt < nb then Result.Error "truncated EOB"
+        else Result.Ok (br_drop nb br1, out)
+    | SymLen (lbase, leb, nb) ->
+        if br1.bitcnt < nb then Result.Error "truncated length code"
+        else
+            let br2 = br_drop nb br1
+            let br3 = if br2.bitcnt < leb + 28 then br_refill src br2 else br2
+            if br3.bitcnt < leb then Result.Error "truncated length extra"
+            else
+                let lmask = ((1 <<< leb) - 1) as i64u
+                let mlen = lbase + ((br3.bitbuf & lmask) as i64)
+                let br4 = br_drop leb br3
+                match lookup_entry d_tab br4.bitbuf with
+                | SymDist (dbase, deb, dnb) ->
+                    let br5 = if br4.bitcnt < dnb + deb then br_refill src br4 else br4
+                    if br5.bitcnt < dnb + deb then Result.Error "truncated distance"
+                    else
+                        let br6 = br_drop dnb br5
+                        let dmask = ((1 <<< deb) - 1) as i64u
+                        let dist = dbase + ((br6.bitbuf & dmask) as i64)
+                        let br7 = br_drop deb br6
+                        if dist <= 0 || dist > Vec.len (ref out) then Result.Error "invalid distance"
+                        else inflate_table_loop src ll_tab d_tab br7 (copy_repeat dist mlen out)
+                | _ -> Result.Error "invalid distance symbol"
+    | _ -> Result.Error "unexpected decode entry"
+
+private def rec push_repeated_byte :: own ubyte -> own i64 -> own Vec<ubyte> -> Vec<ubyte> = \b n vec ->
+    | n <= 0 -> vec
+    | otherwise -> push_repeated_byte b (n - 1) (Vec.push_owned b vec)
+
+private def rec decode_precode_lens :: ref [ubyte] -> own i64 -> own i64 -> own BitReader -> own Vec<ubyte> -> Result<(BitReader * Vec<ubyte>), string> = \src i hclen br pre_lens ->
+    if i >= hclen then Result.Ok (br, pre_lens)
+    else
+        Result {
+            let! (bits, br1) = br_take src 3 br
+            let next_lens = Vec.set (PRECODE_ORDER[i] as i64) (bits as ubyte) pre_lens
+            return! decode_precode_lens src (i + 1) hclen br1 next_lens
+        }
+
+private def rec decode_rle_lens :: ref [ubyte] -> ref DecodeTable -> own i64 -> own BitReader -> own Vec<ubyte> -> Result<(BitReader * Vec<ubyte>), string> = \src pre_tab total br lens ->
+    let cur = Vec.len (ref lens)
+    if cur >= total then Result.Ok (br, lens)
+    else
+        let br1 = if br.bitcnt < 15 then br_refill src br else br
+        match lookup_entry pre_tab br1.bitbuf with
+        | SymLit (sym_b, pb) when br1.bitcnt >= pb ->
+            let sym = sym_b as i64
+            let br2 = br_drop pb br1
+            if sym < 16 then
+                decode_rle_lens src pre_tab total br2 (Vec.push_owned sym_b lens)
+            elif sym == 16 then
+                if cur == 0 || br2.bitcnt < 2 then Result.Error "invalid repeat-prev code"
+                else
+                    let rep = 3 + ((br2.bitbuf & 3) as i64)
+                    if cur + rep > total then Result.Error "repeat overflow"
+                    else decode_rle_lens src pre_tab total (br_drop 2 br2) (push_repeated_byte lens[cur - 1] rep lens)
+            elif sym == 17 then
+                if br2.bitcnt < 3 then Result.Error "truncated zero-short"
+                else
+                    let rep = 3 + ((br2.bitbuf & 7) as i64)
+                    if cur + rep > total then Result.Error "zero-short overflow"
+                    else decode_rle_lens src pre_tab total (br_drop 3 br2) (push_repeated_byte 0uy rep lens)
+            else
+                if br2.bitcnt < 7 then Result.Error "truncated zero-long"
+                else
+                    let rep = 11 + ((br2.bitbuf & 127) as i64)
+                    if cur + rep > total then Result.Error "zero-long overflow"
+                    else decode_rle_lens src pre_tab total (br_drop 7 br2) (push_repeated_byte 0uy rep lens)
+        | _ -> Result.Error "invalid precode entry"
+
+private pure def parse_block_type :: own i64 -> Result<BlockType, string> = \match
+    | 0 -> Result.Ok Stored
+    | 1 -> Result.Ok Fixed
+    | 2 -> Result.Ok Dynamic
+    | _ -> Result.Error "reserved block type"
+
+private def decode_dynamic_tables :: ref [ubyte] -> own BitReader -> Result<(BitReader * DecodeTable * DecodeTable), string> = \src br1 ->
+    Result {
+        let! (dhdr, br2) = br_take src 14 br1
+        let hlit = ((dhdr & 31) as i64) + 257
+        let hdist = (((dhdr >>> 5) & 31) as i64) + 1
+        let hclen = (((dhdr >>> 10) & 15) as i64) + 4
+        if hlit > 286 || hdist > 30 then
+            return! Result.Error "invalid dynamic header"
+        else
+            let! (br3, pre_lens_vec) = decode_precode_lens src 0 hclen br2 (Vec.of_array (Array.zero_create 19))
+            let! pre_tab = build_decode_table (Vec.as_slice (ref pre_lens_vec)) 19 7 true
+            let! (br4, all_lens_vec) = decode_rle_lens src (ref pre_tab) (hlit + hdist) br3 (Vec.with_cap (hlit + hdist))
+            let all_lens = Vec.as_slice (ref all_lens_vec)
+            let! dyn_ll = build_decode_table (ref all_lens[0 ..< hlit]) hlit 10 true
+            let! dyn_d = build_decode_table (ref all_lens[hlit ..< (hlit + hdist)]) hdist 8 false
+            return (br4, dyn_ll, dyn_d)
+    }
+
+private def rec decompress_blocks :: ref [ubyte] -> ref DecodeTable -> ref DecodeTable -> own BitReader -> own Vec<ubyte> -> Result<[ubyte], string> = \src fixed_ll fixed_d br out ->
+    match br_take src 3 br with
+    | Result.Error err -> Result.Error err
+    | Result.Ok (hdr, br1) ->
+        let is_final = (hdr & 1) != 0
+        match parse_block_type (((hdr >>> 1) & 3) as i64) with
+        | Result.Error err -> Result.Error err
+        | Result.Ok btype ->
+            let step_res =
+                match btype with
+                | Stored ->
+                    let skip = br1.bitcnt & 7
+                    let aligned_pos = br1.pos - ((br1.bitcnt - skip) >>> 3)
+                    if aligned_pos + 4 > src.length then Result.Error "truncated stored header"
+                    else
+                        let blen = Bytes.load_u16_le aligned_pos src
+                        let nlen = Bytes.load_u16_le (aligned_pos + 2) src
+                        if (~~~ blen) != nlen then Result.Error "stored length mismatch"
+                        else
+                            let n = blen as i64
+                            let data_start = aligned_pos + 4
+                            if data_start + n > src.length then Result.Error "truncated stored block"
+                            else
+                                let out2 = bw_append_range src data_start (data_start + n) out
+                                Result.Ok (BitReader { pos: data_start + n, bitbuf: 0, bitcnt: 0 }, out2)
+                | Fixed ->
+                    inflate_table_loop src fixed_ll fixed_d br1 out
+                | Dynamic ->
+                    match decode_dynamic_tables src br1 with
+                    | Result.Error err -> Result.Error err
+                    | Result.Ok (br4, dyn_ll, dyn_d) ->
+                        inflate_table_loop src (ref dyn_ll) (ref dyn_d) br4 out
+            match step_res with
+            | Result.Error err -> Result.Error err
+            | Result.Ok (br_next, out_next) ->
+                if is_final then Result.Ok (Vec.to_array out_next)
+                else decompress_blocks src fixed_ll fixed_d br_next out_next
+
+def decompress :: ref [ubyte] -> own i64 -> Result<[ubyte], string> = \src capacity_hint ->
+    let (fixed_ll, fixed_d) = make_fixed_tables ()
+    let init_cap = Int.max 64 capacity_hint
+    decompress_blocks src (ref fixed_ll) (ref fixed_d) (BitReader { pos: 0, bitbuf: 0, bitcnt: 0 }) (Vec.with_cap init_cap)

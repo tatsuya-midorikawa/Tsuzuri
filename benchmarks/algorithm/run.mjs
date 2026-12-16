@@ -48,11 +48,12 @@ const exeSuffix = platform() === "win32" ? ".exe" : "";
 export const ALL_SUITES = Object.freeze(["deflate", "regex", "dijkstra"]);
 
 export const ALL_LANGUAGES = Object.freeze([
-  "tsuzuri", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python",
+  "tsuzuri", "tsuzuri_fp", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python",
 ]);
 
 const LABELS = Object.freeze({
   tsuzuri: "Tsuzuri",
+  tsuzuri_fp: "Tsuzuri (FP)",
   c: "C",
   cpp: "C++",
   rust: "Rust",
@@ -75,6 +76,7 @@ const SUITE_SOURCES = Object.freeze({
     pyCore: "deflate.py",
     layout: {
       tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/Deflate.tz"], harness: ["tsuzuri/Main.tz"] },
+      tsuzuri_fp: { syntax: "tsuzuri", core: ["tsuzuri_fp/Deflate.tz"], harness: ["tsuzuri_fp/Main.tz"] },
       c: { syntax: "c", core: ["c/deflate.h", "c/deflate.c"], harness: ["c/main.c"] },
       cpp: { syntax: "cpp", core: ["cpp/deflate.hpp", "cpp/deflate.cpp"], harness: ["cpp/main.cpp"] },
       rust: { syntax: "rust", core: ["rust/deflate.rs"], harness: ["rust/main.rs"] },
@@ -96,6 +98,7 @@ const SUITE_SOURCES = Object.freeze({
     pyCore: "regex_engine.py",
     layout: {
       tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/RegexEngine.tz"], harness: ["tsuzuri/Main.tz"] },
+      tsuzuri_fp: { syntax: "tsuzuri", core: ["tsuzuri_fp/RegexEngine.tz"], harness: ["tsuzuri_fp/Main.tz"] },
       c: { syntax: "c", core: ["c/regex_engine.h", "c/regex_engine.c"], harness: ["c/main.c"] },
       cpp: { syntax: "cpp", core: ["cpp/regex_engine.hpp", "cpp/regex_engine.cpp"], harness: ["cpp/main.cpp"] },
       rust: { syntax: "rust", core: ["rust/regex_engine.rs"], harness: ["rust/main.rs"] },
@@ -117,6 +120,7 @@ const SUITE_SOURCES = Object.freeze({
     pyCore: "dijkstra.py",
     layout: {
       tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/Dijkstra.tz"], harness: ["tsuzuri/Main.tz"] },
+      tsuzuri_fp: { syntax: "tsuzuri", core: ["tsuzuri_fp/Dijkstra.tz"], harness: ["tsuzuri_fp/Main.tz"] },
       c: { syntax: "c", core: ["c/dijkstra.h", "c/dijkstra.c"], harness: ["c/main.c"] },
       cpp: { syntax: "cpp", core: ["cpp/dijkstra.hpp", "cpp/dijkstra.cpp"], harness: ["cpp/main.cpp"] },
       rust: { syntax: "rust", core: ["rust/dijkstra.rs"], harness: ["rust/main.rs"] },
@@ -285,23 +289,26 @@ function trySections(file, objdumpTool) {
 
 function prepareSharedCaches(tools, suites, languages, cpu, workDir) {
   const caches = { tzStdBase: null, zigGlobal: null, goStd: null };
-  if (languages.includes("tsuzuri") && tools.tsuzuri) {
+  const tzVariants = languages.filter((l) => l === "tsuzuri" || l === "tsuzuri_fp");
+  if (tzVariants.length > 0 && tools.tsuzuri) {
     const stdBaseCache = join(workDir, "tz-std-base");
     const primeWork = join(workDir, "tz-prime-work");
     mkdirSync(primeWork, { recursive: true });
     try {
       for (const suiteName of suites) {
-        const projectDir = join(SUITE_SOURCES[suiteName].dir, "tsuzuri");
-        for (const opt of ["O3", "O0"]) {
-          primeStdCache({
-            compiler: tools.tsuzuri.program,
-            base: stdBaseCache,
-            project: projectDir,
-            args: [`-${opt}`, "--cpu", cpu, "--no-kg"],
-            env: process.env,
-            work: primeWork,
-            cwd: root,
-          });
+        for (const tzLang of tzVariants) {
+          const projectDir = join(SUITE_SOURCES[suiteName].dir, tzLang);
+          for (const opt of ["O3", "O0"]) {
+            primeStdCache({
+              compiler: tools.tsuzuri.program,
+              base: stdBaseCache,
+              project: projectDir,
+              args: [`-${opt}`, "--cpu", cpu, "--no-kg"],
+              env: process.env,
+              work: primeWork,
+              cwd: root,
+            });
+          }
         }
       }
     } finally {
@@ -336,14 +343,14 @@ function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
   const suiteWork = join(workDir, suiteName);
   mkdirSync(suiteWork, { recursive: true });
 
-  if (lang === "tsuzuri") {
+  if (lang === "tsuzuri" || lang === "tsuzuri_fp") {
     if (!tools.tsuzuri) return null;
-    const outO3 = join(suiteWork, `${suiteName}-tsuzuri-O3${exeSuffix}`);
-    const outStrip = join(suiteWork, `${suiteName}-tsuzuri-strip${exeSuffix}`);
-    const outO0 = join(suiteWork, `${suiteName}-tsuzuri-O0${exeSuffix}`);
-    const warmCache = join(suiteWork, "tz-warm-cache");
+    const outO3 = join(suiteWork, `${suiteName}-${lang}-O3${exeSuffix}`);
+    const outStrip = join(suiteWork, `${suiteName}-${lang}-strip${exeSuffix}`);
+    const outO0 = join(suiteWork, `${suiteName}-${lang}-O0${exeSuffix}`);
+    const warmCache = join(suiteWork, `${lang}-warm-cache`);
     const makeStdWarmCache = (tag) => {
-      const dst = join(suiteWork, `tz-cold-${tag}`);
+      const dst = join(suiteWork, `tz-cold-${lang}-${tag}`);
       const snapshot = copyStdCache(sharedCaches.tzStdBase, dst);
       return { dst, snapshot };
     };
@@ -357,7 +364,7 @@ function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
           args: ["build", dir, "-O3", "--cpu", cpu, "--no-kg", "-o", outO3],
           env: { ...process.env, TSUZURI_CACHE_DIR: dst },
           out: outO3,
-          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O3 (${i})` }),
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} ${lang} -O3 (${i})` }),
         };
       },
       buildO0: (i) => {
@@ -367,12 +374,12 @@ function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
           args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", outO0],
           env: { ...process.env, TSUZURI_CACHE_DIR: dst },
           out: outO0,
-          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O0 (${i})` }),
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} ${lang} -O0 (${i})` }),
         };
       },
       buildWarm: () => ({
         cmd: tools.tsuzuri.program,
-        args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", join(suiteWork, `${suiteName}-tsuzuri-warm${exeSuffix}`)],
+        args: ["build", dir, "-O0", "--cpu", cpu, "--no-kg", "-o", join(suiteWork, `${suiteName}-${lang}-warm${exeSuffix}`)],
         env: { ...process.env, TSUZURI_CACHE_DIR: warmCache },
       }),
       buildStripped: () => {
@@ -382,7 +389,7 @@ function buildLanguageSpec(suiteName, lang, tools, cpu, workDir, sharedCaches) {
           args: ["build", dir, "-O3", "--cpu", cpu, "--strip", "--no-kg", "-o", outStrip],
           env: { ...process.env, TSUZURI_CACHE_DIR: dst },
           out: outStrip,
-          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} tsuzuri -O3 --strip` }),
+          afterBuild: (stderr) => checkStdCacheBuild({ stderr, dst, snapshot, label: `${suiteName} ${lang} -O3 --strip` }),
         };
       },
       execCmd: outO3,
@@ -672,24 +679,42 @@ function measureCommonBuildAndSize(spec, slocEntry, options, tools) {
   };
 }
 
+function metricIdentity(lang) {
+  if (lang === "tsuzuri_fp") {
+    return {
+      language: "tsuzuri",
+      baseVariant: "functional",
+      buildVariant: "functional-build-cold",
+      stripVariant: "functional-strip",
+    };
+  }
+  return {
+    language: lang,
+    baseVariant: "default",
+    buildVariant: "build-cold",
+    stripVariant: "strip",
+  };
+}
+
 function appendCommonMetrics(metricRecords, context, suitePrefix, lang, cpu, slocEntry, rawBuildSize, kind) {
-  const base = { suite: "algorithm", language: lang, cpu_mode: cpu };
+  const id = metricIdentity(lang);
+  const base = { suite: "algorithm", language: id.language, cpu_mode: cpu };
   const { releaseBuild, debugBuild, executableBytes, strippedBytes, sections } = rawBuildSize;
   if (kind === "native" || kind === "managed-il") {
-    metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: "build-cold", opt: "O3", metric: "wall_time", samples: releaseBuild.wall_ms.samples }));
+    metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: id.buildVariant, opt: "O3", metric: "wall_time", samples: releaseBuild.wall_ms.samples }));
     if (debugBuild) {
-      metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: "build-cold", opt: "O0", metric: "wall_time", samples: debugBuild.wall_ms.samples }));
+      metricRecords.push(makeRecord(context, { ...base, workload: `${suitePrefix}-build`, size: slocEntry.total.sloc, variant: id.buildVariant, opt: "O0", metric: "wall_time", samples: debugBuild.wall_ms.samples }));
     }
   }
   if (executableBytes !== null) {
-    metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "executable_bytes", samples: [executableBytes] }));
+    metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, variant: id.baseVariant, opt: "O3", metric: "executable_bytes", samples: [executableBytes] }));
     if (strippedBytes !== null) {
-      metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, variant: "strip", opt: "O3", metric: "executable_bytes", samples: [strippedBytes] }));
+      metricRecords.push(makeRecord(context, { ...base, workload: suitePrefix, variant: id.stripVariant, opt: "O3", metric: "executable_bytes", samples: [strippedBytes] }));
     }
     if (sections) {
       metricRecords.push(
-        makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "text_bytes", samples: [sections.code] }),
-        makeRecord(context, { ...base, workload: suitePrefix, opt: "O3", metric: "rodata_bytes", samples: [sections.data] }),
+        makeRecord(context, { ...base, workload: suitePrefix, variant: id.baseVariant, opt: "O3", metric: "text_bytes", samples: [sections.code] }),
+        makeRecord(context, { ...base, workload: suitePrefix, variant: id.baseVariant, opt: "O3", metric: "rodata_bytes", samples: [sections.data] }),
       );
     }
   }
@@ -824,7 +849,8 @@ function runDeflateSuite(options, tools, workDir, sharedCaches, context, metricR
     };
 
     if (context) {
-      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      const id = metricIdentity(lang);
+      const base = { suite: "algorithm", language: id.language, variant: id.baseVariant, cpu_mode: options.cpu };
       metricRecords.push(
         makeRecord(context, { ...base, workload: "deflate-compress-fast", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_fast_ms }),
         makeRecord(context, { ...base, workload: "deflate-compress-default", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.compress_default_ms }),
@@ -926,7 +952,8 @@ function runRegexSuite(options, tools, workDir, sharedCaches, context, metricRec
     };
 
     if (context) {
-      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      const id = metricIdentity(lang);
+      const base = { suite: "algorithm", language: id.language, variant: id.baseVariant, cpu_mode: options.cpu };
       metricRecords.push(
         makeRecord(context, { ...base, workload: "regex-prefilter", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.prefilter_ms }),
         makeRecord(context, { ...base, workload: "regex-dfa", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.dfa_ms }),
@@ -1026,7 +1053,8 @@ function runDijkstraSuite(options, tools, workDir, sharedCaches, context, metric
     };
 
     if (context) {
-      const base = { suite: "algorithm", language: lang, cpu_mode: options.cpu };
+      const id = metricIdentity(lang);
+      const base = { suite: "algorithm", language: id.language, variant: id.baseVariant, cpu_mode: options.cpu };
       metricRecords.push(
         makeRecord(context, { ...base, workload: "dijkstra-graph-build", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.build_ms }),
         makeRecord(context, { ...base, workload: "dijkstra-sssp", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.sssp_ms }),

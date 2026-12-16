@@ -1,0 +1,159 @@
+// CLI benchmark harness for the functional Tsuzuri road-network Dijkstra engine.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let! stamp = Time.mono ()
+        return (Result.or 0 stamp)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let! res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let! res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = Array.map (\v -> $"{v:.6f}") vals
+    let sep = ","
+    "[" + String.join (ref sep) (ref parts) + "]"
+
+private pure def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let rec go = \p v ->
+        | p < buf.length && buf[p] != delim -> go (p + 1) (v * 10 + ((buf[p] - 48uy) as i64))
+        | otherwise -> (v, p + 1)
+    go start 0
+
+private pure def skip_until :: ref [ubyte] -> own i64 -> own ubyte -> i64 = \buf start delim ->
+    let rec go = \p ->
+        | p < buf.length && buf[p] != delim -> go (p + 1)
+        | otherwise -> p + 1
+    go start
+
+private def format_route :: own Maybe<Dijkstra.Route> -> string = \match
+    | Maybe.None -> "UNREACHABLE"
+    | Maybe.Some r ->
+        let hops = Int.max 0 (r.nodes.length - 1)
+        let parts = Array.map (\id -> $"{id}") (ref r.nodes)
+        let arrow = "->"
+        $"{r.dist} {hops} " + String.join (ref arrow) (ref parts)
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10uy
+    let (_, lines) =
+        Iter.range 0 num_cases
+        |> Iter.fold (\acc _c ->
+            let (p, ls) = acc
+            let is_sssp = buf[p] == 115uy
+            let p_src = skip_until buf p 32uy
+            let (src_id, p1) = read_uint_until buf p_src 32uy
+            let (dst_id, p2) = read_uint_until buf p1 32uy
+            let (clen, p3) = read_uint_until buf p2 10uy
+            let csv = ref buf[p3 ..< p3 + clen]
+            let g = Dijkstra.build_graph csv
+            let line =
+                if is_sssp then
+                    let (route, _vis) = Dijkstra.query_sssp (ref g) (src_id as i32) (dst_id as i32)
+                    format_route route
+                else
+                    Dijkstra.query_bidir (ref g) (src_id as i32) (dst_id as i32) |> format_route
+            (p3 + clen + 1, Vec.push_owned line ls)) (p0, Vec.with_cap num_cases)
+
+    let line_arr = Vec.to_array lines
+    let nl = "\n"
+    let full = String.join (ref nl) (ref line_arr) + "\n"
+    Utf8String.to_bytes (Utf8String.of_str (ref full))
+
+private def rec time_samples_loop :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> own Vec<f64> -> own i64 -> IO<('a * [f64] * i64)> = \i samples ctx action times sink ->
+    IO {
+        let! t0 = now_ns ()
+        let (res, tag) = action ctx
+        let! t1 = now_ns ()
+        let next_sink = sink ^ tag
+        let next_times =
+            if i >= 0 then Vec.push_owned (((t1 - t0) as f64) / 1000000.0) times
+            else times
+        if i + 1 < samples then
+            return! time_samples_loop (i + 1) samples ctx action next_times next_sink
+        else
+            return (res, Vec.to_array next_times, next_sink)
+    }
+
+private def time_samples :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> IO<('a * [f64] * i64)> = \warmups samples ctx action ->
+    time_samples_loop (0 - warmups) samples ctx action (Vec.with_cap samples) 0
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        if args.length < 1 then 2
+        else
+            let cmd = ref args[0]
+            if cmd == "check" then
+                if args.length != 3 then 2
+                else
+                    let! bundle = must_read (ref args[1])
+                    do! must_write (ref args[2]) (run_check_bundle (ref bundle))
+                    0
+            elif cmd == "rss" then
+                if args.length != 4 then 2
+                else
+                    let mode = ref args[1]
+                    let! csv = must_read (ref args[2])
+                    let expected = parse_int (ref args[3])
+                    let g = Dijkstra.build_graph (ref csv)
+                    if mode == "sssp" then
+                        let (vis, csum, racc) = Dijkstra.run_sssp_batch (ref g)
+                        if vis != expected then 1
+                        elif csum == 1u && racc == -1 then 3
+                        else 0
+                    else
+                        let (reach, csum, racc) = Dijkstra.run_bidir_batch (ref g)
+                        if reach != expected then 1
+                        elif csum == 1u && racc == -1 then 3
+                        else 0
+            elif cmd == "bench" then
+                if args.length != 4 then 2
+                else
+                    let! csv = must_read (ref args[1])
+                    let warmups = parse_int (ref args[2])
+                    let samples = parse_int (ref args[3])
+
+                    let! (g, t_build, s1) = time_samples warmups samples (ref csv) (\src ->
+                        let built = Dijkstra.build_graph src
+                        let tag = built.num_nodes ^ built.num_edges
+                        (built, tag))
+                    let build_csum = Dijkstra.graph_checksum (ref g)
+
+                    let! ((sssp_vis, sssp_csum, _), t_sssp, s2) = time_samples warmups samples (ref g) (\gr ->
+                        let (vis, csum, racc) = Dijkstra.run_sssp_batch gr
+                        ((vis, csum, racc), vis ^ (csum as i64) ^ racc))
+
+                    let! ((bidir_reach, bidir_csum, _), t_bidir, s3) = time_samples warmups samples (ref g) (\gr ->
+                        let (reach, csum, racc) = Dijkstra.run_bidir_batch gr
+                        ((reach, csum, racc), reach ^ (csum as i64) ^ racc))
+
+                    if (s1 ^ s2 ^ s3) == -9223372036854775807 then 3
+                    else
+                        let s_build = format_ms_array (ref t_build)
+                        let s_sssp = format_ms_array (ref t_sssp)
+                        let s_bidir = format_ms_array (ref t_bidir)
+                        do! IO.puts ($"{{\"raw_bytes\":{csv.length},\"num_nodes\":{g.num_nodes},\"num_edges\":{g.num_edges},\"build_checksum\":{build_csum},\"sssp_visited\":{sssp_vis},\"sssp_checksum\":{sssp_csum},\"bidir_reachable\":{bidir_reach},\"bidir_checksum\":{bidir_csum},\"build_ms\":{s_build},\"sssp_ms\":{s_sssp},\"bidir_ms\":{s_bidir}}}")
+                        0
+            else 2
