@@ -1100,6 +1100,153 @@ do! IO.puts (Helpers.functions())
   } finally {
     rmSync(directDir, { recursive: true, force: true });
   }
+  // PM26: write-only non-WASI wasm32 modules omit `tsuzuri_alloc`/`tsuzuri_free` exports while
+  // keeping `memory`/`tsuzuri_main`, IR weak definitions, and all read/host-ABI/net/counting exports.
+  const pm26Dir = mkdtempSync(join(tmpdir(), "tsuzuri-io-pm26-"));
+  try {
+    const writeCase = (name, code) => {
+      const dir = join(pm26Dir, name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "Main.tz"), code);
+      return dir;
+    };
+    const exportNames = (wasmPath) =>
+      WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wasmPath))).map(e => e.name).sort();
+    const runWriteOnlyHost = (wasmPath, { writeFailure = false, writeUnavailable = false } = {}) => {
+      const mod = new WebAssembly.Module(readFileSync(wasmPath));
+      const writes = [[], []];
+      let inst;
+      inst = new WebAssembly.Instance(mod, {
+        tsuzuri_io: {
+          write(destination, pointer, length) {
+            assert.ok(destination === 1 || destination === 2);
+            if (writeUnavailable && destination === 1) return 2;
+            if (writeFailure && destination === 1) return 1;
+            writes[destination - 1].push(Buffer.from(new Uint8Array(inst.exports.memory.buffer, pointer, Number(length))));
+            return 0;
+          },
+        },
+      });
+      const exitCode = inst.exports.tsuzuri_main();
+      return {
+        exitCode,
+        stdout: Buffer.concat(writes[0]).toString(),
+        stderr: Buffer.concat(writes[1]).toString(),
+      };
+    };
+
+    const writeOnlyProg = writeCase("write-only", `
+def main :: unit -> i32 = \\() ->
+    let! r = IO.try_puts "hello"
+    do! IO.puts 5050i64
+    do! IO.eputs "err"
+    match r with
+    | Result.Ok () -> 7
+    | Result.Error _ -> 11
+`);
+    const dynamicProg = writeCase("dynamic-write", `
+def main :: unit -> i32 = \\() ->
+    let n = 42
+    do! IO.puts $"n = {n}"
+    0
+`);
+    const argsProg = writeCase("write-args", `
+def main :: own [string] -> i32 = \\args ->
+    do! IO.puts args.length
+    args.length as i32
+`);
+    const jspiProg = writeCase("write-jspi", `
+def main :: unit -> i32 = \\() ->
+    tzroutine { () }
+    do! IO.puts 5050i64
+    0
+`);
+    const readProg = writeCase("read-line", `
+def main :: unit -> i32 = \\() ->
+    let! line = IO.gets ()
+    do! IO.puts line
+    0
+`);
+    const hostAbiProg = writeCase("host-abi", `
+export def echo :: string -> i64 = \\s -> s.length
+def main :: unit -> i32 = \\() ->
+    do! IO.puts "ok"
+    0
+`);
+    const netProg = writeCase("net-write", `
+def main :: unit -> i32 = \\() ->
+    let address = Maybe.get (Net.parse_ip 80 (ref "127.0.0.1"))
+    let! _ = Net.connect address Maybe.None
+    do! IO.puts "ok"
+    0
+`);
+
+    for (const opt of ["-O0", "-O3"]) {
+      const woWasm = join(pm26Dir, `wo${opt}.wasm`);
+      execute(compiler, ["build", writeOnlyProg, "--target", "wasm32", opt, "-o", woWasm]);
+      const woExports = exportNames(woWasm);
+      assert.ok(!woExports.includes("tsuzuri_alloc") && !woExports.includes("tsuzuri_free"), `write-only ${opt}: ${woExports}`);
+      assert.ok(woExports.includes("memory") && woExports.includes("tsuzuri_main"), `write-only ${opt}: ${woExports}`);
+      const okRun = runWriteOnlyHost(woWasm);
+      assert.equal(okRun.stdout, "hello\n5050\n");
+      assert.equal(okRun.stderr, "err\n");
+      assert.equal(okRun.exitCode, 7);
+      assert.throws(() => runWriteOnlyHost(woWasm, { writeFailure: true }), WebAssembly.RuntimeError);
+      assert.throws(() => runWriteOnlyHost(woWasm, { writeUnavailable: true }), WebAssembly.RuntimeError);
+
+      const dynWasm = join(pm26Dir, `dyn${opt}.wasm`);
+      execute(compiler, ["build", dynamicProg, "--target", "wasm32", opt, "-o", dynWasm]);
+      const dynExports = exportNames(dynWasm);
+      assert.ok(!dynExports.includes("tsuzuri_alloc") && !dynExports.includes("tsuzuri_free"), `dynamic ${opt}: ${dynExports}`);
+      assert.equal(runWriteOnlyHost(dynWasm).stdout, "n = 42\n");
+
+      const argsWasm = join(pm26Dir, `args${opt}.wasm`);
+      execute(compiler, ["build", argsProg, "--target", "wasm32", opt, "-o", argsWasm]);
+      const argsExports = exportNames(argsWasm);
+      assert.ok(!argsExports.includes("tsuzuri_alloc") && !argsExports.includes("tsuzuri_free"), `args ${opt}: ${argsExports}`);
+      const argsRun = runWriteOnlyHost(argsWasm);
+      assert.equal(argsRun.stdout, "0\n");
+      assert.equal(argsRun.exitCode, 0);
+
+      const jspiWasm = join(pm26Dir, `jspi${opt}.wasm`);
+      execute(compiler, ["build", jspiProg, "--target", "wasm32", "--wasm-feature", "jspi", opt, "-o", jspiWasm]);
+      assert.ok(WebAssembly.validate(readFileSync(jspiWasm)), `jspi ${opt} must validate`);
+      assert.deepEqual(exportNames(jspiWasm), ["memory", "tsuzuri_main", "tsuzuri_tz_entry", "tsuzuri_tz_fire"]);
+
+      const readWasm = join(pm26Dir, `read${opt}.wasm`);
+      execute(compiler, ["build", readProg, "--target", "wasm32", opt, "-o", readWasm]);
+      const readExports = exportNames(readWasm);
+      assert.ok(readExports.includes("tsuzuri_alloc") && readExports.includes("tsuzuri_free"), `read ${opt}: ${readExports}`);
+      const readRun = host(new WebAssembly.Module(readFileSync(readWasm)), ["typed"]);
+      assert.equal(readRun.instance.exports.tsuzuri_main(), 0);
+      assert.equal(readRun.stdout, 'Some "typed"\n');
+
+      const countWasm = join(pm26Dir, `counting${opt}.wasm`);
+      execute(compiler, ["build", writeOnlyProg, "--target", "wasm32", "--allocator", "counting", opt, "-o", countWasm]);
+      const countExports = exportNames(countWasm);
+      assert.ok(countExports.includes("tsuzuri_alloc") && countExports.includes("tsuzuri_free") && countExports.includes("tsuzuri_alloc_stats"), `counting ${opt}: ${countExports}`);
+
+      const abiWasm = join(pm26Dir, `abi${opt}.wasm`);
+      execute(compiler, ["build", hostAbiProg, "--target", "wasm32", opt, "-o", abiWasm]);
+      const abiExports = exportNames(abiWasm);
+      assert.ok(abiExports.includes("tsuzuri_alloc") && abiExports.includes("tsuzuri_free"), `host-abi ${opt}: ${abiExports}`);
+
+      const netWasm = join(pm26Dir, `net${opt}.wasm`);
+      execute(compiler, ["build", netProg, "--target", "wasm32", "--wasm-feature", "net", "--wasm-feature", "jspi", opt, "-o", netWasm]);
+      const netExports = exportNames(netWasm);
+      assert.ok(netExports.includes("tsuzuri_alloc") && netExports.includes("tsuzuri_free"), `net ${opt}: ${netExports}`);
+    }
+
+    // D3: IR keeps weak `tsuzuri_alloc`/`tsuzuri_free` definitions on `--emit llvm --target wasm32`.
+    const woIr = join(pm26Dir, "wo.ll");
+    execute(compiler, ["build", writeOnlyProg, "--target", "wasm32", "-O0", "--emit", "llvm", "-o", woIr]);
+    const woIrText = readFileSync(woIr, "utf8");
+    assert.match(woIrText, /^define weak ptr @tsuzuri_alloc\(/m);
+    assert.match(woIrText, /^define weak void @tsuzuri_free\(/m);
+    console.log("IO: PM26 write-only wasm32 allocator export omission and D2-D5 invariants passed");
+  } finally {
+    rmSync(pm26Dir, { recursive: true, force: true });
+  }
   console.log("IO: EOF/CRLF/long lines, encoding/errors, ABI guards, composition, interactive prompts, object linking and ASan/UBSan zero-live allocations passed");
 } finally {
   rmSync(root, { recursive: true, force: true });

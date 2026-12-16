@@ -4882,6 +4882,7 @@ fn build_complete_keyed(
     // A kernel call or a multiversioned function's stub declares a `tsuzuri_cpu_` function (F08).
     let cpu_runtime = options.target == Target::Native && runtime_symbols.prefix("tsuzuri_cpu_");
     let io_runtime = runtime_symbols.prefix("tsuzuri_io_");
+    let io_reads = runtime_symbols.contains("tsuzuri_io_read_line");
     let os_runtime = runtime_symbols.prefix("tsuzuri_os_");
     // The sockets of the standard Net module are src/runtime/net.c (E09).
     let net_runtime = runtime_symbols.prefix("tsuzuri_net_");
@@ -6709,17 +6710,28 @@ fn build_complete_keyed(
             if callback_table {
                 linker.arg("--export-table");
             }
-            if llvm::uses_host_abi(module)
+            let export_memory = llvm::uses_host_abi(module)
                 || io_runtime
                 || os_runtime
                 || (options.wasm_net && net_runtime)
-                || options.allocator == llvm::Allocator::Counting
-            {
-                linker.args([
-                    "--export=tsuzuri_alloc",
-                    "--export=tsuzuri_free",
-                    "--export-memory",
-                ]);
+                || options.allocator == llvm::Allocator::Counting;
+            // PM26: omit `tsuzuri_alloc`/`tsuzuri_free` exports on non-WASI write-only modules
+            // (reaching `tsuzuri_io_write` without `tsuzuri_io_read_line` or other allocator ABI
+            // reasons) while keeping IR weak definitions and explicit `--export-memory` (D2-D5).
+            let export_allocator = llvm::uses_host_abi(module)
+                || if options.wasm_host == Some(WasmHost::Wasi) {
+                    io_runtime
+                } else {
+                    io_reads
+                }
+                || os_runtime
+                || (options.wasm_net && net_runtime)
+                || options.allocator == llvm::Allocator::Counting;
+            if export_allocator {
+                linker.args(["--export=tsuzuri_alloc", "--export=tsuzuri_free"]);
+            }
+            if export_memory {
+                linker.arg("--export-memory");
             }
             // F13: a counting module reports its counts; a host allocator manages the memory
             // above `__heap_base`.

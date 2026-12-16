@@ -2528,6 +2528,7 @@ process.exitCode = result.status ?? 1;
 
   // The exit code of `main` reaches the WASI host through proc_exit, and the host's arguments reach `main`.
   const wasiImports = (name, optimization) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(wasiBuild(name, optimization)))).map(({ module, name: field }) => `${module}.${field}`).sort();
+  const wasiExports = (name, optimization) => WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wasiBuild(name, optimization)))).map(({ name: field }) => field).sort();
   for (const optimization of optimizations) {
     const three = runWasi("exit-3i32", optimization, scratch("wasi-exit", optimization), { status: 3 });
     assert.equal(three.stdout, "done\n");
@@ -2535,6 +2536,8 @@ process.exitCode = result.status ?? 1;
       assert.equal(runWasi(name, optimization, scratch("wasi-exit", optimization)).stdout, "done\n");
     }
     assert.deepEqual(wasiImports("exit-3i32", optimization), ["wasi_snapshot_preview1.fd_write", "wasi_snapshot_preview1.proc_exit"]);
+    // PM26 D4: `--wasm-host wasi` keeps `tsuzuri_alloc`/`tsuzuri_free` exports even on write-only modules.
+    assert.deepEqual(wasiExports("exit-3i32", optimization), ["_start", "memory", "tsuzuri_alloc", "tsuzuri_free", "tsuzuri_main"]);
     // A WASI command without IO still gets `_start`, which reports the exit code.
     assert.equal(runWasi("exit-pure", optimization, scratch("wasi-exit", optimization), { status: 5 }).stdout, "");
     assert.deepEqual(wasiImports("exit-pure", optimization), ["wasi_snapshot_preview1.proc_exit"]);

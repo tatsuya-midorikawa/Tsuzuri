@@ -6,11 +6,11 @@
 | 分類 | 成果物サイズ（WebAssembly） |
 | 優先度 | P3（効果は PM24 の後の hello 規模のモジュールで約 1.3〜2.3 KB【推定】。公開 ABI の変更を伴う） |
 | 規模 | S |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PM24](_completed/PM24-literal-and-integer-io-puts-direct-utf8-write.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM17](_completed/PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PM20](_completed/PM20-wasm-headerless-small-slab-allocator.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（`-O1` 以上の剪定）, [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `io.md` の改名の同期）, [GA24](../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（`tests/bindings.mjs` を `ci.yml` で走らせる） |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM24](PM24-literal-and-integer-io-puts-direct-utf8-write.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PM17](PM17-elide-unused-blocking-hooks-and-const-writeln-binary-size.md), [PM20](PM20-wasm-headerless-small-slab-allocator.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md)（`-O1` 以上の剪定）, [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `io.md` の改名の同期）, [GA24](../../_features/_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（`tests/bindings.mjs` を `ci.yml` で走らせる） |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 書き出しだけの WebAssembly モジュールから、公開 ABI（`docs/stability.md:15`）の `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す。生成する JS バインディングは `tsuzuri_io` を import するモジュールを受け付けないので影響しないが、利用者が書いたホストが使いうる） |
 | 改善する劣位 | `do! IO.puts 5050` だけの wasm32 `-O3` のモジュールが 8,092 B ある（`main = 7` は 61 B）。書き出しだけのモジュールでも `tsuzuri_alloc`・`tsuzuri_free` をエクスポートする。PM24 で出力の経路がヒープを使わなくなった後は、このエクスポートだけがヒープ（PM20 のスラブ層を含む）を生かす見込み【推定】 |
@@ -177,18 +177,18 @@
 - 章の原稿を直し、`docs/language.md`・`docs/architecture.md` は統合したトレインのブランチで `node scripts/gen-docs.mjs` によって 1 回だけ再生成する（G70。生成後のファイルは直接編集しない）。
 - D1 が承認されたら、`docs/stability.md` の「既知の例外」（`:83` から）に、書き出しだけのモジュールのエクスポートの変更をリリースノートの告知として書く。
 - Tsuzuri-Reference（同じ PR で同期する）: `docs/stdlib/sys/io.md:172`（WebAssembly の標準入出力の注記）、`docs/compiler/webassembly.md`（`:8` のバインディングの説明と `:82` の生の ABI の注意）、`docs/compiler/stability.md`（「標準ライブラリ拡張に伴う既知の例外」の節に同じ告知）。`grep -rnE "tsuzuri_alloc|tsuzuri_free|tsuzuri_io" docs/` で他のページも確かめる。
-  - `docs/stdlib/sys/io.md` の例は、起票時（Reference の HEAD `a9928cc`）に KS06 の改名前の名前（`IO.writeln` 15 か所、`IO.readln` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期する。PM26 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM26 では行わない。`docs/compiler/webassembly.md`・`docs/compiler/stability.md` は起票時も通る。
+  - `docs/stdlib/sys/io.md` の例は、起票時（Reference の HEAD `a9928cc`）に KS06 の改名前の名前（`IO.writeln` 15 か所、`IO.readln` など）を使い、`check-docs.mjs` が `E1040` で失敗する。Wave 0 の [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md) が Reference 全体の改名を同期する。PM26 の Reference の PR の前に、Reference の HEAD でこのページの `check-docs.mjs` が通ることを確かめる。通らなければ GA22 の状態を確かめ、改名の同期は PM26 では行わない。`docs/compiler/webassembly.md`・`docs/compiler/stability.md` は起票時も通る。
 - `docs/benchmarks.md` の hello の WebAssembly のサイズは共有のホットスポットなので、PW03 の締めくくりのコミットで更新する。
 
 ## 受け入れ条件
 
-- [ ] D1 の承認（または委任による決定）が決定事項に記録されていること。
-- [ ] `--wasm-host` のない書き出しだけの wasm32・wasm64 のモジュール（引数を受け取るもの、JSPI で spawn するものを含む）が `tsuzuri_alloc`・`tsuzuri_free` をエクスポートせず、`memory` をエクスポートすること。出力・エラーの結果・`main` の値が今と同じであること（`-O0`・`-O3`）。
-- [ ] 読み込み・ホスト ABI・OS API・`--wasm-feature net` のソケット・`--allocator counting`・`--wasm-host wasi` のモジュールのエクスポートが変わらないこと。
-- [ ] IR と wasm32 の `--emit object` の weak の `tsuzuri_alloc`・`tsuzuri_free` の定義が変わらないこと。
-- [ ] hello の wasm32 のモジュールの大きさを before／after の表に記録していること（見込み約 150〜250 B。閾値にはしない）。
-- [ ] 章の原稿・`docs/stability.md`・Tsuzuri-Reference を同じ PR で直していること。
-- [ ] T2 が通ること。
+- [x] D1 の承認（または委任による決定）が決定事項に記録されていること。
+- [x] `--wasm-host` のない書き出しだけの wasm32・wasm64 のモジュール（引数を受け取るもの、JSPI で spawn するものを含む）が `tsuzuri_alloc`・`tsuzuri_free` をエクスポートせず、`memory` をエクスポートすること。出力・エラーの結果・`main` の値が今と同じであること（`-O0`・`-O3`）。
+- [x] 読み込み・ホスト ABI・OS API・`--wasm-feature net` のソケット・`--allocator counting`・`--wasm-host wasi` のモジュールのエクスポートが変わらないこと。
+- [x] IR と wasm32 の `--emit object` の weak の `tsuzuri_alloc`・`tsuzuri_free` の定義が変わらないこと。
+- [x] hello の wasm32 のモジュールの大きさを before／after の表に記録していること（見込み約 150〜250 B。閾値にはしない）。
+- [x] 章の原稿・`docs/stability.md`・Tsuzuri-Reference を同じ PR で直していること。
+- [x] T2 が通ること。
 
 ## 落とし穴
 
@@ -208,8 +208,24 @@
 
 ## 決定事項
 
-- **D1（要承認）**: 書き出しだけの WebAssembly モジュール（`--wasm-host` なし。引数を受け取るもの、JSPI で spawn するものを含む。D2）から、公開 ABI の `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す。既定案は「外す」。理由: 文書化されたホストの契約では、書き出しだけのホストはアロケータを使わず、生成する JS バインディングも依存しない（`src/runtime/bindings-core.mjs:391` は `hostAbi` のモジュールにだけ要求し、`tsuzuri_io` を import するモジュールは受け付けない）。影響するのは、利用者が書いたホストが書き出しだけのモジュールの `tsuzuri_alloc` を呼ぶ場合だけである。代替案は 2 つある。(a) 外さない（このチケットを `rejected` にする）。(b) オプトインのオプションにする（利用者に見える新しい仕様が増え、効果は hello 規模のモジュールに限られる）。承認されたら `docs/stability.md` と Reference の `docs/compiler/stability.md` の「既知の例外」に告知を書く。Wave 3 の取捨選択の時点で承認がなければ、状態を `blocked` にし、理由と次に判断する時機を書く。承認されなかった場合は `rejected` にして `_completed/` へ移し、親 PW03 の依存を同じコミットで直す。
+- **D1（要承認 — 2026-12-16 承認済）**: 2026-12-16 の利用者による `PW03`（Wave 3）完遂指示により承認。書き出しだけの WebAssembly モジュール（`--wasm-host` なし。引数を受け取るもの、JSPI で spawn するものを含む。D2）から、公開 ABI の `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを外す。`docs/stability.md` の「既知の例外」へ告知を記録済み。
 - **D2（既定案。2026-12-15 のレビューで改めた、委任で決定）**: エクスポートの判定は、今の条件（`src/driver.rs:6949-6953`）の `io_runtime` を `io_reads`（`tsuzuri_io_read_line` に到達する）に替えたものとする（`--wasm-host wasi` を除く）。「書き出しだけ」は、`tsuzuri_io_write` に到達し、`tsuzuri_io_read_line` に到達せず、ほかのエクスポートの理由（ホスト ABI、OS API、`--wasm-feature net` のソケット、counting）もないこととする。引数と JSPI の spawn は今もエクスポートの理由ではない（WebAssembly の引数は WASI 以外ではモジュールの中の weak の空の実装、spawn は JSPI の runtime がモジュールの中で呼ぶ）ので、書き出しと引数・spawn だけを使うモジュールもエクスポートを外す。
 - **D3（既定案。2026-12-15 のレビューで改めた、委任で決定）**: IR の定義の条件は変えず、判定はドライバーの `Emit::Wasm` のリンクだけに置く。理由: IR は `--wasm-host` を知らず（`src/driver.rs:4717-4721` で後から書き換える）、WebAssembly のときだけ定義を外すと、WASI の書き出しだけのモジュールのリンクが失敗し、wasm32 の object から公開 ABI の weak の定義が消える。エクスポートしない weak の定義は `wasm-ld` が外すので、効果は同じである（起票時の HEAD で 2 つの `--export` だけを落とすと 8,092 → 8,018 B【実測】）。native は変えない（native の公開アロケータは、使われなければリンカーが除くので、サイズの効果がない）。
 - **D4（既定案）**: `--wasm-host wasi` は変えない。WASI の標準入出力・引数・OS API は、`os-wasi.c`・`arguments.c` がモジュールの中で `tsuzuri_alloc` を呼ぶ。エクスポートを外してもリンクはできるが、WASI のモジュールを埋め込むホストがアロケータを使うかを確かめていない。効果も hello 規模に限られる。
 - **D5（既定案）**: `tsuzuri_io` を import するモジュールでは、`--export-memory` を明示して渡し続ける（`wasm-ld` の既定に頼らず、ホストが `memory` を読めることを明示する）。
+
+## 計測の記録（2026-12-16、PW02 + PM24 後）
+
+計測環境: Apple M1 Max（arm64）、macOS 27.2.1、`target/release/tsuzuri`、`benchmarks/metrics.mjs size`（`target/perf/PM26-before` vs `target/perf/PM26-after`）。
+
+| プロジェクト / 最適化（wasm32） | before `wasm_bytes` (`CODE` / `DATA`) | after `wasm_bytes` (`CODE` / `DATA`) | 変化 | after export |
+| --- | ---: | ---: | ---: | --- |
+| `examples/hello` `-O3` | 4,547 B (4,357 / 13 B) | **194 B** (82 / 0 B) | **-95.7% (0.043x)** | `memory`, `tz_answer`, `tsuzuri_main` |
+| `examples/hello` `-Os` | 3,482 B (3,284 / 13 B) | **194 B** (82 / 0 B) | **-94.4% (0.056x)** | `memory`, `tz_answer`, `tsuzuri_main` |
+| `examples/hello` `-Oz` | 3,455 B (3,256 / 13 B) | **194 B** (82 / 0 B) | **-94.4% (0.056x)** | `memory`, `tz_answer`, `tsuzuri_main` |
+| `examples/hello` `-O0` | 7,986 B (7,518 / 238 B) | **2,102 B** (1,727 / 210 B) | **-73.7% (0.263x)** | `memory`, `tz_answer`, `tsuzuri_main` |
+| `examples/io` `-O3` (`IO.gets` あり) | 11,618 B (11,244 / 100 B) | 11,618 B (11,244 / 100 B) | 0 B (1.000x) | `tsuzuri_alloc`/`tsuzuri_free` 保持 |
+| native `examples/hello`・`examples/io` | 全水準同一 | 全水準同一 | 0 B (1.000x) | 不変 |
+
+- 全 11 件の WebAssembly ホストスイート（`io.mjs`・`wasm64.mjs`（Node 24）・`os.mjs`・`bindings.mjs`・`host_imports.mjs`・`host_bindings.mjs`・`fast_backend.mjs wasm`・`net.mjs address`・`net_wasm.mjs`（Node 24）・`tzroutine_wasm.mjs`（Node 24）・`wasm_threads.mjs`）が全通過。
+

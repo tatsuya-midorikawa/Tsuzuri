@@ -254,6 +254,27 @@ try {
     assert.equal(highInst.tz_grow_vec(200n), 20100n);
   }
   console.log("WASM64: PM20 4 KiB headerless slabs reduce 100k 16 B footprint >= 40%, reuse slabs, and resize above 4 GiB");
+
+  // PM26: write-only wasm64 modules omit `tsuzuri_alloc`/`tsuzuri_free` exports while keeping
+  // `memory`/`tsuzuri_main`, whereas `IO.gets` modules still export both allocator symbols.
+  const pm26Write = join(directory, "pm26-write");
+  const pm26Read = join(directory, "pm26-read");
+  mkdirSync(pm26Write, { recursive: true });
+  mkdirSync(pm26Read, { recursive: true });
+  writeFileSync(join(pm26Write, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    do! IO.puts 5050i64\n    0\n");
+  writeFileSync(join(pm26Read, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    let! line = IO.gets ()\n    do! IO.puts line\n    0\n");
+  for (const optimization of [0, 3]) {
+    const wOut = join(directory, `pm26-write-${optimization}.wasm`);
+    cli(["build", pm26Write, "--target", "wasm64", `-O${optimization}`, "--no-cache", "-o", wOut]);
+    const wExports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(wOut))).map(e => e.name).sort();
+    assert.deepEqual(wExports, ["memory", "tsuzuri_main"], `wasm64 write-only O${optimization}: ${wExports}`);
+
+    const rOut = join(directory, `pm26-read-${optimization}.wasm`);
+    cli(["build", pm26Read, "--target", "wasm64", `-O${optimization}`, "--no-cache", "-o", rOut]);
+    const rExports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(rOut))).map(e => e.name).sort();
+    assert.ok(rExports.includes("tsuzuri_alloc") && rExports.includes("tsuzuri_free"), `wasm64 read O${optimization}: ${rExports}`);
+  }
+  console.log("WASM64: PM26 write-only allocator export omission passed");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
