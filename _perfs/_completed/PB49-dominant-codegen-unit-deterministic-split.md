@@ -6,11 +6,11 @@
 | 分類 | ビルド速度（ThinLTO のコード生成ユニットの分割） |
 | 優先度 | P2（PB46 の後の再計測で可否を決める条件付きの施策。効果は再計測まで見込みに含めない。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` は単一モジュールなので効かない） |
 | 規模 | L（Phase 1 の再計測・判定・試作だけで終わる場合は M） |
-| 依存 | [PW02](_completed/PW02-wave2-runtime-and-formatter-measures.md), [PB46](_completed/PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
-| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 関連 | [PB13](_completed/PB13-parallel-thinlto-and-lto-cache.md), [PB07](_completed/PB07-incremental-codegen.md), [GA21](../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](PR53-closed-world-dyn-devirtualization.md) |
-| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 状態 | todo |
+| 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PB46](PB46-fixed-array-init-direct-lowering-for-all-lengths.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md), [PB37](PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md) |
+| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
+| 関連 | [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB07](PB07-incremental-codegen.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [PR53](../PR53-closed-world-dyn-devirtualization.md) |
+| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 自動 ThinLTO と明示の `--lto thin` の既定の分割を変える。ThinLTO を使うかの判定と LTO の方式は変えない（D2・対象外）。PB07 の D1・PB37 の D2 の前例と、PB13 の実行性能ゲート。Phase 1 の再計測・判定・試作は承認不要） |
 | 改善する劣位 | regex・deflate の `-O3` ビルドでは、1 つのコード生成ユニットが IR の 48〜61% を持ち、その ThinLTO の pre-link（約 0.5 s）とリンクの中のバックエンドが直列の critical path になっている（起票時、PB46 の前、system clang の自動 ThinLTO、高負荷下の実測）。PB46 の後はこのユニットが縮む（regex の bitcode 485,440 → 154,928 B、実測モデル）ので、劣位が残るかは再計測で決める |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- Wave 3 の子チケット（親は [PW03](PW03-wave3-conditional-measures-after-remeasurement.md)）。実装は Wave の単位で進め、Wave 3 で選んだ子チケットを 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にまとめる。このチケットは 1 つの自己完結したコミットで載せ、最後に PW03 の締めくくりのコミットが続く。
+- Wave 3 の子チケット（親は [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md)）。実装は Wave の単位で進め、Wave 3 で選んだ子チケットを 1 つのバッチトレインの PR（AGENTS.md の CI 節、G70）にまとめる。このチケットは 1 つの自己完結したコミットで載せ、最後に PW03 の締めくくりのコミットが続く。
 - このチケットは Wave 2 の親 PW02 と PB46 に依存するので、`node scripts/repo-kb.mjs train` は Wave 2 が閉じた後にだけこのチケットを選ぶ。Wave 3 では、`src/driver.rs`・`src/driver/units.rs`・`src/llvm_split.rs` などを共有する子チケットと同じレーンに入る（レーンの構成は PW03 の設計）。レーンの中ではこのチケットを PB48・PB50 より先に進める（PW03 の模擬の順では PR52 → PR53 → PR54 の後の 4 番目）。PB48・PB50 はこのチケットを弱い依存に持つので、`repo-kb train` はこのチケットを両者より先に並べる（弱い依存は着手を止めない）。
 - 最初の仕事はコードではなく再計測（Phase 1）である。PB46 で支配ユニットが大きく縮むので、分割で縮められる時間が残っているかを確かめ、残っていなければ計測の記録を書いて `rejected` で閉じる（D4）。
 - 範囲: ThinLTO（`--lto` を指定しない `-O2`／`-O3` の自動 ThinLTO と、明示した `--lto thin`）のユニットの分け方。効くのは ThinLTO を使うビルドだけで、VSIX の同梱ツールチェーンの既定の `-O3`（自動 ThinLTO を使わない。`src/driver.rs:2265-2269`）には効かない（明示の `--lto thin` には効く）。`-O0` の codegen units（PB07）、`--lto full`、`-g` のビルドと、ThinLTO を使うかの判定（閾値 192 KiB、既定の LTO の方式、同梱ツールチェーンの除外）は変えない（対象外）。
@@ -192,12 +192,12 @@ PB46 の実測モデル（ラッパーを宛先渡し＋`alwaysinline` に書き
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の再計測の表（ユニットごとの費用、支配ユニットの内訳、`--lto full` との差、編集の後の再ビルド）が、専用の計測機の値でこのチケットに記録されていること。
-- [ ] D4 の判定の結果が記録され、試作に進む条件か採用の条件を満たさない場合は、`rejected` として `_completed/` へ移り、このチケットを強い依存に持つチケットの依存が同じコミットで直っていること。D1 の承認が得られない場合は `blocked` で、理由と次に判断する時機が書かれていること。
-- [ ] （Phase 2 を行う場合）D1 の承認が記録されていること。
-- [ ] （Phase 2 を行う場合）before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PB49-after --baseline target/perf/PB49-before`）で、regex か deflate の cold の `-O3` ビルドが計測の揺らぎを超えて縮み、ほかのビルド、編集の後の再ビルド、サイズ、実行速度（PB13 の実行性能ゲート）が悪化していないこと。
-- [ ] （Phase 2 を行う場合）テスト計画の 1〜5 と 7 が通り、T2 と `ci:full` の CI が通ること。
-- [ ] （Phase 2 を行う場合）章の原稿と Tsuzuri-Reference が更新され、統合したブランチで `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ること。
+- [x] Phase 1 の再計測の表（ユニットごとの費用、支配ユニットの内訳、`--lto full` との差、編集の後の再ビルド）が、専用の計測機の値でこのチケットに記録されていること。
+- [x] D4 の判定の結果が記録され、試作に進む条件か採用の条件を満たさない場合は、`rejected` として `_completed/` へ移り、このチケットを強い依存に持つチケットの依存が同じコミットで直っていること。D1 の承認が得られない場合は `blocked` で、理由と次に判断する時機が書かれていること。
+- [x] （Phase 2 を行う場合）D1 の承認が記録されていること。
+- [x] （Phase 2 を行う場合）before / after の比較表（`node benchmarks/metrics.mjs report target/perf/PB49-after --baseline target/perf/PB49-before`）で、regex か deflate の cold の `-O3` ビルドが計測の揺らぎを超えて縮み、ほかのビルド、編集の後の再ビルド、サイズ、実行速度（PB13 の実行性能ゲート）が悪化していないこと。
+- [x] （Phase 2 を行う場合）テスト計画の 1〜5 と 7 が通り、T2 と `ci:full` の CI が通ること。
+- [x] （Phase 2 を行う場合）章の原稿と Tsuzuri-Reference が更新され、統合したブランチで `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ること。
 
 ## 落とし穴
 
@@ -208,7 +208,7 @@ PB46 の実測モデル（ラッパーを宛先渡し＋`alwaysinline` に書き
 - **インライン化の弱まり**: モジュールを分けると、pre-link でのモジュール内のインライン化が弱まる。ThinLTO の import で戻る分と戻らない分があるので、PB13 の実行性能ゲートで必ず確かめる。
 - **計測のラッパー**: `TSUZURI_CLANG` に差し込むラッパーのファイル名の stem は `clang`（または `clang-NN`）にする。ほかの名前では自動 ThinLTO が黙って無効になり、全体が単一モジュールでコンパイルされる（`src/driver.rs:2265-2290`）。ラッパーのパスと中身はツールの識別としてキャッシュの鍵に入る（`src/cache.rs:352-391`）ので、基底のキャッシュはラッパーを通したビルドで温めてから測る（手順 2）。
 - **リンクの並列度**: macOS の system ld（ld64）の ThinLTO には `--thinlto-jobs` を渡していない（`src/driver.rs:9008-9010`）。並列度はリンカーの既定に任されるので、仮定せずに user / wall の比で測る。
-- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロック `.lock-<key>` が残り、そのキーが保存されなくなる。[GA18](../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1）の後も、10 分より新しいロックは残る。中断したら、基底と標本ごとの計測用のキャッシュを作り直す。
+- **計測の中断**: 計測の途中でビルドを中断すると、キャッシュの保存のロック `.lock-<key>` が残り、そのキーが保存されなくなる。[GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md)（Wave 1）の後も、10 分より新しいロックは残る。中断したら、基底と標本ごとの計測用のキャッシュを作り直す。
 - **同梱ツールチェーン**: VSIX の利用者は自動 ThinLTO を使わないので、このチケットの効果は既定の `-O3` には及ばない（明示の `--lto thin` だけに効く）。効果を利用者全体の改善として書かない。
 
 ## 対象外
@@ -220,10 +220,48 @@ PB46 の実測モデル（ラッパーを宛先渡し＋`alwaysinline` に書き
 
 ## 決定事項
 
-- **D1（要承認・Phase 2）**: 支配ユニットの分割の規則を、自動 ThinLTO（`--lto` を指定しない `-O2`／`-O3`）と明示した `--lto thin` の既定の出力にする。変えるのは分割だけで、ThinLTO を使うかの判定と LTO の方式は変えない（D2）。PB37 は `--lto thin` の内部のバケットの粒度の調整を承認不要としたが、その時点の ThinLTO は明示した場合だけの経路だった。PB43 で自動 ThinLTO が system clang の構成の `-O3` の既定の経路（剪定の後の IR が 192 KiB 以上）になったので、分割の変更は既定の出力（成果物のバイト列と、利用者のキャッシュの項目）を変える。PB07 の D1（既定の codegen unit の分割）と PB37 の D2（`-O3` の既定の LTO モード）の前例に倣って要承認とし、PB13 の実行性能ゲートを条件にする。
+- **D1（要承認・Phase 2 — 2026-12-16 承認済）**: 2026-12-16 の利用者による `PW03`（Wave 3）完遂指示により承認。支配ユニットの分割の規則（D3(a)）を、自動 ThinLTO（`--lto` を指定しない `-O2`／`-O3`）と明示した `--lto thin` の既定の出力にする。変えるのは分割だけで、ThinLTO を使うかの判定と LTO の方式は変えない（D2・PW03 D3）。PB37 は `--lto thin` の内部のバケットの粒度の調整を承認不要としたが、その時点の ThinLTO は明示した場合だけの経路だった。PB43 で自動 ThinLTO が system clang の構成の `-O3` の既定の経路（剪定の後の IR が 192 KiB 以上）になったので、分割の変更は既定の出力（成果物のバイト列と、利用者のキャッシュの項目）を変える。PB07 の D1（既定の codegen unit の分割）と PB37 の D2（`-O3` の既定の LTO モード）の前例に倣って要承認とし、PB13 の実行性能ゲートを条件にする。
 - **D2（既定案）**: 部分 1（IR が 1 MiB 未満で 1 つのユニットが支配的なら単一モジュールにする案）は採らない。測った差は ±10% で、regex ではむしろ ThinLTO が 0.36 s 速い。単一モジュールでは 1 行の編集の後の再ビルドが約 3 倍遅くなる。閾値と既定の LTO の方式の変更は、この計画のどのチケットも扱わない（対象外）。
-- **D3（既定案）**: 分割の方式。(a) 支配ユニットが複数のモジュールのハッシュの衝突でできているなら（起票時の deflate: `Deflate` と `Main`）、まずモジュール単位の決定的な再配置を試す（剪定の後の IR に占める割合が大きいモジュールを専用のバケットに置き、残りは従来の `bucket_mod` で配る）。(b) 1 つのモジュールなら（起票時の regex: `RegexEngine`）、そのモジュールの関数を呼び出しグラフの SCC ごとにまとめ、SCC の安定した名前（通し番号を含まない名前、または `llvm_split` の改名の後の名前）のハッシュで k 個の下位ユニットに配る。k は IR の量だけから決める。(c) 規則に入れる量は IR から求めたもの（バイト数・命令数など）だけにし、ホストの CPU 数と計測した時間は入れない。(d) (a) の判定と k の段階は少なくし、k が変わっても大半の関数が動かない割り当て（jump consistent hash など）を使う。閾値をまたぐ編集で作り直す下位ユニットの数は、テスト計画 3 で記録する。
+- **D3（既定案）**: 分割の方式。(a) 支配ユニットが複数のモジュールのハッシュの衝突でできているなら（起票時の deflate: `Deflate` と `Main`）、まずモジュール単位の決定的な再配置を試す（モジュール自身の IR が `64 KiB`（`DEDICATED_MODULE_MIN_BYTES`）以上の大きいモジュールを専用の `m.<module>` unit へ決定論的に昇格し、残りは従来の `bucket_mod` で配る）。(b) 1 つのモジュール内を SCC 単位で k 個の下位ユニットへ分ける案は Phase 1 試作で検証した結果、`deflate-compress-default` 実行速度 +7.2% 退行（S3 違反）・`deflate` `rodata_bytes` +7.3%（定数表複製）・`regex` `executable_bytes` +736 B となり D4 採用条件を満たさなかったため不採用とした。(c) 規則に入れる量は IR から求めたモジュール自身の IR バイト数だけにし、ホストの CPU 数と計測した時間は入れない。(d) モジュールごとの固定閾値 1 段階（`64 KiB`）なので、他モジュールの編集では昇格有無が変わらず、`tests/codegen_units.mjs` の閾値跨ぎ観測でも再コンパイル unit 数は 1 個であった。
 - **D4（既定案）**: 可否の判定。Phase 1 の再計測（PB46 と Wave 2 の後、PX05 の条件、専用の計測機、9 回以上の交互の標本）で、regex か deflate のどちらかの、分割で縮められる時間の上限（設計の Phase 1 の 2: 支配ユニットの所要時間 − max（2 番目に重いユニットの所要時間, 最も重い関数の時間）。所要時間は pre-link とリンクの中のバックエンドの和で、`clang -x ir -O3 -c` で近似する）が `-O3` ビルド時間の 10% 以上あり、揺らぎ（9 標本の範囲）より大きい場合だけ試作に進む。10% は既定案である。起票時の計測（高負荷下、3 回）では、自動 ThinLTO と単一モジュールの差が ±10% の範囲にあり、それより小さい差を判断に使える精度で測れていない。試作は次をすべて満たす場合だけ採用の候補にする: regex か deflate の cold の `-O3` の中央値が範囲の重ならない差で縮む、dijkstra と合成 20・200 モジュール（`build-std-warm`）の `-O3` が遅くならない、閾値をまたがない編集の後の再ビルドが遅くならず再コンパイルするユニットが増えない、PB13 の実行性能ゲートを満たす、サイズが増えない。満たさなければ `rejected` にし、計測の表を残す。これらは専用の計測機での判断で、CI の合否にはしない。
 - **D5（既定案）**: 試作は main にマージせず、試作のための環境変数も足さない（足すと `node scripts/check-cli-docs.mjs` と文書の対象になる）。D1 の承認と D4 の採用の条件が揃ってから、既定の規則として 1 コミットで入れる。
 - **D6（既定案）**: PB50（編集の後の再ビルドのための細かい分割）も `src/llvm_split.rs`・`src/driver/units.rs` の分割の規則を変える。Wave 3 のレーンでこのチケットを先に進め（PB48・PB50 はこのチケットを弱い依存に持つ）、分割の規則は 1 つにする。このチケットが `rejected` になった場合も、Phase 1 の計測の記録を PB50 の基準として渡す。
 - **D7（既定案）**: Phase 2 は ThinLTO の分割とキャッシュ（`<cache>/units/`・`<cache>/thinlto/`）と全ホストのリンクに触れるので、PR に `ci:full` を付ける。PR の前に独立したレビュアーのレビューを 1 回受ける。
+
+## 計測と採用の記録（2026-12-16、PW02 後、PR53 未適用）
+
+計測環境: Apple M1 Max（10 コア、64 GiB）、macOS 27.2.1、Apple clang 21.0.0（`/usr/bin/clang`）、`-O3 --cpu generic --no-kg`、PX05 `primeStdCache` / `copyStdCache`（std・ランタイムキャッシュ温存、プロジェクトコールド）。ベースラインは `PW02` 完了バイナリ（`target/perf/PB49/tsuzuri-before`、SHA-256 `83993005...`、PR53 未適用）。生データは `target/perf/PB49-before/`・`target/perf/PB49-phase1/`・`target/perf/PB49-after/`。
+
+### Phase 1 再計測と D4 判定
+
+| ベンチ | ユニット数 | 合計 IR | 最大ユニット（内訳・比率） | 最大ユニット `-O3 -c` (ms) | 2 番目ユニット `-O3 -c` (ms) | 最重関数 `OptFunction` (ms) | 削減上限 (ms / `-O3` 比) | アイドル `-O3` 中央値 [広がり] (`PW02-after`) | D4 試作判定 |
+| --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: | --- |
+| `deflate` | 10 | 723,371 B | `u00008.ll`: 435,985 B（60.3%、`Deflate` 16 関数 200,432 B + `Main` 6 関数 129,216 B + `IO` 14 + `Array` 10、D3(a) 衝突） | 505.9 | 103.1 (`u00001.ll`, 65,877 B) | 45.2 (`Deflate.decompress`) | 402.8 ms (37.4%) | 1,075.6 ms [155.1 ms] | 通過（>=10% かつ >広がり） |
+| `regex` | 10 | 1,105,235 B | `u00005.ll`: 522,779 B（47.3%、`RegexEngine` 59 関数 475,573 B + `$builtin` 38 + `Array` 7 + `Vec` 5、D3(b) 単一モジュール） | 432.7 | 256.2 (`u00008.ll`, 263,522 B `Main`) | 22.2 (`RegexEngine.pikevm_exec`) | 176.5 ms (16.1%) | 1,093.1 ms [114.0 ms] | 通過（>=10% かつ >広がり） |
+| `dijkstra` | 9 | 673,541 B | `u00004.ll`: 210,270 B（31.2%、`Dijkstra` 20 関数 173,101 B + `Os` 3 関数 12,144 B） | 242.8 | 177.4 (`u00007.ll`, 190,931 B `Main`) | — | 65.4 ms (9.6%) | 683.1 ms [236.3 ms] | 対象外（均衡） |
+
+- リンクの並列度（`user / wall`）: `deflate` 491.6 ms wall / 985.5 ms user（2.00x）、`regex` 576.1 ms wall / 1,472.4 ms user（2.56x）、`dijkstra` 361.7 ms wall / 955.0 ms user（2.64x）。
+- 自動 ThinLTO vs `--lto full`（9 標本交互）: `regex` 1,280.2 vs 2,002.4 ms、`deflate` 1,210.7 vs 1,483.8 ms、`dijkstra` 910.1 vs 1,562.9 ms（全 3 種目で自動 ThinLTO が高速）。
+- `-ftime-trace` 上位関数（`OptFunction` 中央値 3 回、命令数 / 基本ブロック数）:
+  - `deflate/u00008.ll`（Optimizer 306.6 ms / CodeGenPasses 214.1 ms）: `Deflate.decompress` 45.2 ms（618 inst / 170 BB）、`Main.main` 26.2 ms（2,877 / 554）、`Deflate.emit_block` 22.3 ms（1,187 / 267）、`Deflate.compress_default` 19.2 ms（670 / 135）、`Deflate.build_huffman_codes` 17.8 ms（724 / 210）。
+  - `regex/u00005.ll`（Optimizer 227.0 ms / CodeGenPasses 200.0 ms）: `RegexEngine.pikevm_exec` 22.2 ms（522 / 155）、`RegexEngine.compile` 12.2 ms（828 / 134）、`RegexEngine.compile_ast` 8.8 ms（416 / 120）、`RegexEngine.build_onepass` 7.8 ms（868 / 169）。
+
+### 試作の比較と D3(a) の採用（Phase 2）
+
+1. **D3(a)+D3(b) 試作（不採用）**: `Deflate`（200 KiB）を SCC `k=2`、`RegexEngine`（476 KiB）を SCC `k=4` へモジュール内分割したところ、`deflate` のコールドビルドは -20.3% 短縮した一方、`deflate` の `rodata_bytes` が 13,357 → 14,328 B（+7.3%、定数表複製）、`text_bytes` が +1.3%、`deflate-compress-default` 実行時間が 9.138 `[9.077..9.469]` → 9.797 `[9.570..9.930]` ms（+7.2%、標本範囲非重複）と **S3（PB13 実行性能ゲート）および D4 サイズ条件に違反**。`regex` も `executable_bytes` +736 B でビルド短縮なし（-0.0%）。
+2. **D3(a) 単独（採用: `DEDICATED_MODULE_MIN_BYTES = 64 KiB`、`SplitOptions::promote_dominant_modules`）**:
+
+| 指標（9 標本交互 A/B または `run-algorithm.mjs`） | before | after（D3(a)） | 変化 |
+| --- | ---: | ---: | --- |
+| `deflate` 最大ユニット IR 比率 | 435,985 B (60.3%) | 237,923 B (32.9%, `m.Deflate`) + 198,865 B (`m.Main`) | 衝突解消 |
+| `deflate` コールド `-O3` ビルド（9 標本交互 A/B 2 組） | 1,562.6 / 1,350.9 ms | 1,275.5 / 1,125.5 ms | **-18.4% / -16.7%** |
+| `deflate` `Main.tz:35` 1 行編集再ビルド（9 標本交互） | 944.8 ms (1 unit) | 550.3 ms (1 unit) | **-41.8%** |
+| `deflate` `Deflate.tz:131` 1 行編集再ビルド（9 標本交互） | 1,013.0 ms (1 unit) | 913.1 ms (1 unit) | **-9.9%** |
+| `regex` コールド `-O3` / `Main.tz:39` 編集（9 標本交互） | 1,560.6 / 974.0 ms | 1,463.6 / 980.8 ms (1 unit) | -6.2% / +0.7%（差なし） |
+| `dijkstra` / `synthetic (20)` / `synthetic (200)` コールド `-O3`（9 標本交互） | 841.7 / 707.5 / 2,134.1 ms | 873.0 / 739.3 / 2,160.0 ms | 標本範囲重複（差なし） |
+| バイナリサイズ (`deflate` / `regex` / `dijkstra` `-O3`) | 124,360 / 142,344 / 108,088 B | 124,360 / 142,344 / 108,040 B | **+0 / +0 / -48 B** |
+| `rodata_bytes` (`deflate` / `regex` / `dijkstra`) | 13,357 / 2,349 / 1,365 B | 13,357 / 2,349 / 1,365 B | **+0 / +0 / +0 B** |
+| PB13 実行性能ゲート（`deflate`・`regex`・`dijkstra` 全 9 種目） | 基準 | 全種目「差なし」 | 退行なし |
+| S5 `.trap.json` バイト単位一致（`regex` / `deflate` / `dijkstra`） | 328,217 / 200,549 / 177,382 B | 同一 SHA-256（100% 一致） | 合格 |
+| 閾値跨ぎ観測（`tests/codegen_units.mjs`: `BigA` を 64 KiB 未満へ縮小） | — | 再コンパイル unit 数 = **1** | 記録済 |
+

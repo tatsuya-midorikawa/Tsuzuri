@@ -93,7 +93,16 @@ pub struct SplitOptions {
     pub max_module_buckets: Option<u64>,
     /// Cap non-module/runtime buckets (`g.*`) to `N` instead of [`BUCKETS`] (PB37).
     pub generic_buckets: Option<u64>,
+    /// Deterministically promote large modules (`>= DEDICATED_MODULE_MIN_BYTES`) out of hashed
+    /// `b.*` ThinLTO buckets into dedicated `m.<module>` units so dominant modules do not collide
+    /// on the `-O3` critical path (PB49 D3(a)).
+    pub promote_dominant_modules: bool,
 }
+
+/// Minimum module-owned IR bytes to receive a dedicated `m.<module>` unit instead of colliding
+/// inside hashed `b.*` ThinLTO module buckets (PB49 D3(a)). Fixed per-module threshold so edits
+/// to another module never move this module between units.
+pub(crate) const DEDICATED_MODULE_MIN_BYTES: usize = 64 * 1024;
 
 /// Per-symbol concurrency reachability bits for PB07 codegen-unit cache keys (PR36).
 pub const REACH_SCOPE_BOUNDARY: u8 = 1 << 0;
@@ -1318,6 +1327,7 @@ fn place<'a>(
     edges: &[Vec<usize>],
     module_buckets: Option<u64>,
     generic_buckets: u64,
+    promote_dominant_modules: bool,
 ) -> Vec<Home<'a>> {
     let count = parsed.functions.len();
     let by_name = |id: usize| {
@@ -1326,12 +1336,28 @@ fn place<'a>(
             generic_buckets,
         ))
     };
+    let mut module_bytes: BTreeMap<&'a str, usize> = BTreeMap::new();
+    if promote_dominant_modules && module_buckets.is_some() {
+        for (id, owner) in owners.iter().enumerate() {
+            if canonical[id] == id
+                && let Some(module) = *owner
+            {
+                *module_bytes.entry(module).or_insert(0) += parsed.functions[id].text.len();
+            }
+        }
+    }
     let mut homes: Vec<Home<'a>> = (0..count)
         .map(|id| match owners[id] {
-            Some(module) => match module_buckets {
-                Some(limit) => Home::ModuleBucket(bucket_mod(module, limit.max(1))),
-                None => Home::Module(module),
-            },
+            Some(module) => {
+                let dedicated = promote_dominant_modules
+                    && module_bytes.get(module).copied().unwrap_or(0) >= DEDICATED_MODULE_MIN_BYTES;
+                match module_buckets {
+                    Some(limit) if !dedicated => {
+                        Home::ModuleBucket(bucket_mod(module, limit.max(1)))
+                    }
+                    _ => Home::Module(module),
+                }
+            }
             None => by_name(id),
         })
         .collect();
@@ -1431,6 +1457,7 @@ fn plan<'a>(
     modules: &FastSet<&str>,
     module_buckets: Option<u64>,
     generic_buckets: u64,
+    promote_dominant_modules: bool,
     reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Plan<'a>, SplitError> {
     let count = parsed.functions.len();
@@ -1606,6 +1633,7 @@ fn plan<'a>(
         &edges,
         module_buckets,
         generic_buckets,
+        promote_dominant_modules,
     );
     Ok(Plan {
         renamed,
@@ -2286,6 +2314,7 @@ fn split_parsed(
         &modules,
         effective_buckets,
         generic_buckets,
+        options.promote_dominant_modules,
         reachability,
     )?;
     let tail_marks = options.mark_tail.then(|| compute_tail_marks(&parsed));
@@ -2583,7 +2612,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules, None, BUCKETS, None).unwrap();
+        let plan = plan(&original, &modules, None, BUCKETS, false, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -3410,6 +3439,7 @@ entry:
                 mark_tail: false,
                 max_module_buckets: Some(1),
                 generic_buckets: None,
+                ..SplitOptions::default()
             },
         )
         .unwrap();
@@ -4137,6 +4167,7 @@ entry:
                 &modules.iter().copied().collect(),
                 None,
                 BUCKETS,
+                false,
                 None,
             )
             .unwrap();
@@ -4633,6 +4664,7 @@ entry:
                 mark_tail: false,
                 max_module_buckets: Some(4),
                 generic_buckets: None,
+                ..SplitOptions::default()
             },
         )
         .unwrap();
@@ -4646,6 +4678,7 @@ entry:
                 mark_tail: false,
                 max_module_buckets: Some(2),
                 generic_buckets: None,
+                ..SplitOptions::default()
             },
         )
         .unwrap();
@@ -4655,5 +4688,85 @@ entry:
             coalesced.iter().map(|u| &u.name).collect::<Vec<_>>()
         );
         assert!(coalesced.iter().all(|u| !u.name.starts_with("m.")));
+    }
+
+    #[test]
+    fn pb49_promotes_dominant_modules_deterministically_with_edit_locality() {
+        let mut ir =
+            String::from("; Tsuzuri - synthetic PB49 test\nsource_filename = \"tsuzuri\"\n");
+        let make_large_module = |name: &str, salt: i64| -> String {
+            let mut body = String::new();
+            let mut idx = 0;
+            while body.len() < DEDICATED_MODULE_MIN_BYTES + 4096 {
+                body.push_str(&format!(
+                    "define internal i64 @tz.fn.{name}.f{idx}(i64 %x) {{\nentry:\n  %a = add i64 %x, {}\n  %b = mul i64 %a, {}\n  ret i64 %b\n}}\n",
+                    idx + salt,
+                    (idx % 7) + 3
+                ));
+                idx += 1;
+            }
+            body
+        };
+        // Pick two large module names that collide in bucket_mod(..., 2).
+        let big_a = "BigAlpha";
+        let big_b = ["BigBeta", "BigGamma", "BigDelta"]
+            .into_iter()
+            .find(|m| bucket_mod(m, 2) == bucket_mod(big_a, 2))
+            .expect("pigeonhole collision mod 2");
+        ir.push_str(&make_large_module(big_a, 1));
+        ir.push_str(&make_large_module(big_b, 2));
+        for small in ["SmallA", "SmallB"] {
+            ir.push_str(&format!(
+                "define internal i64 @tz.fn.{small}.f0(i64 %x) {{\nentry:\n  ret i64 %x\n}}\n"
+            ));
+        }
+        let modules = &[big_a, big_b, "SmallA", "SmallB"];
+
+        // Without promotion, all four modules stay in b.* buckets.
+        let unpromoted = split_with_options(
+            &SplitInput { ir: &ir, modules },
+            SplitOptions {
+                max_module_buckets: Some(2),
+                promote_dominant_modules: false,
+                ..SplitOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(unpromoted.iter().all(|u| !u.name.starts_with("m.")));
+
+        // With PB49 D3(a) promotion, both colliding large modules receive dedicated m.* units
+        // while small modules stay in hashed b.* buckets, deterministically across runs.
+        let opts = SplitOptions {
+            max_module_buckets: Some(2),
+            generic_buckets: Some(4),
+            promote_dominant_modules: true,
+            ..SplitOptions::default()
+        };
+        let promoted = split_with_options(&SplitInput { ir: &ir, modules }, opts).unwrap();
+        let promoted_again = split_with_options(&SplitInput { ir: &ir, modules }, opts).unwrap();
+        assert_eq!(promoted, promoted_again);
+        let names: Vec<&str> = promoted.iter().map(|u| u.name.as_str()).collect();
+        assert!(names.contains(&format!("m.{big_a}").as_str()), "{names:?}");
+        assert!(names.contains(&format!("m.{big_b}").as_str()), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("b.")), "{names:?}");
+        assert!(!names.contains(&"m.SmallA") && !names.contains(&"m.SmallB"));
+
+        // Edit locality: editing one large module changes only its own unit text.
+        let edited_ir = ir.replacen("add i64 %x, 1\n", "add i64 %x, 99\n", 1);
+        let edited = split_with_options(
+            &SplitInput {
+                ir: &edited_ir,
+                modules,
+            },
+            opts,
+        )
+        .unwrap();
+        assert_eq!(promoted.len(), edited.len());
+        let changed: Vec<&str> = promoted
+            .iter()
+            .zip(edited.iter())
+            .filter_map(|(a, b)| (a.text != b.text).then_some(a.name.as_str()))
+            .collect();
+        assert_eq!(changed, vec![format!("m.{big_a}").as_str()]);
     }
 }

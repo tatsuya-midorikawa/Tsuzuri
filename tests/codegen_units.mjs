@@ -1482,6 +1482,58 @@ test("PB13 --lto thin", () => {
     assert.equal(instantiate(wThin).tz_run(7n, 2n), 11n);
     assert.equal(instantiate(wThin).tz_lam(10n), 16n);
   }
+
+  // PB49 D3(a): dominant modules (>= 64 KiB IR) get dedicated ThinLTO units so editing one
+  // recompiles only 1 unit even with >8 modules; also record recompile count across the 64 KiB boundary.
+  const domFiles = {};
+  const makeBig = (salt, fnCount) => {
+    const lines = [];
+    for (let f = 0; f < fnCount; f++) {
+      lines.push(
+        `def step${f} :: i64 -> i64 = \\x ->`,
+        `    let a = (x + ${f + salt}) * ${(f % 5) + 2}`,
+        `    let b = (a ^ ${f * 13 + salt}) + (a / ${(f % 7) + 2})`,
+        `    let c = (b * ${(f % 3) + 3}) - (x + ${f * 11})`,
+        `    let d = (c ^ ${f * 17 + 1}) + (b / ${(f % 6) + 2})`,
+        `    (d + c) / ${(f % 4) + 2}`,
+      );
+    }
+    const sum = Array.from({ length: fnCount }, (_, f) => `step${f} (x + ${f})`).join(" + ");
+    lines.push(`def total :: i64 -> i64 = \\x -> ${sum}`);
+    return `${lines.join("\n")}\n`;
+  };
+  domFiles["BigA.tz"] = makeBig(3, 64);
+  domFiles["BigB.tz"] = makeBig(7, 64);
+  for (let i = 0; i < 8; i++) {
+    domFiles[`Small${i}.tz`] = `def compute :: i64 -> i64 = \\x -> x * ${i + 3} + ${i + 1}\n`;
+  }
+  const smallSum = Array.from({ length: 8 }, (_, i) => `Small${i}.compute 19`).join(" + ");
+  domFiles["Main.tz"] = `def main :: unit -> i32 = \\() ->\n    do! IO.puts (BigA.total 5 + BigB.total 7 + ${smallSum})\n    0\n`;
+  const domSpace = workspace(0, domFiles);
+  const domOut = join(domSpace.directory, `dom${exeExt}`);
+  execute(compiler, ["build", domSpace.project, "-O3", "--lto", "thin", "-o", domOut], { env: domSpace.env });
+  const domColdUnits = domSpace.compiled().units.length;
+  // Small0..Small7 + Main occupy all 8 hashed buckets b.000..b.007 plus >=1 global bucket;
+  // promoting BigA (>=64 KiB, collides with Small4) and BigB (>=64 KiB, collides with Main/Small7)
+  // adds 2 dedicated units beyond the 8 hashed buckets (>= 11 units total).
+  assert.ok(domColdUnits >= 11, `expected promoted dominant units in cold build: ${domColdUnits}`);
+  const domBaseline = run(domOut).stdout;
+  writeFileSync(join(domSpace.project, "BigA.tz"), makeBig(11, 64));
+  execute(compiler, ["build", domSpace.project, "-O3", "--lto", "thin", "-o", domOut], { env: domSpace.env });
+  assert.equal(domSpace.compiled().units.length, 1, "editing one promoted dominant module recompiles only 1 unit");
+  assert.notEqual(run(domOut).stdout, domBaseline);
+  // Editing Small4 (same hash bucket as BigA) must recompile only Small4's bucket, not BigA.
+  const afterBigA = run(domOut).stdout;
+  writeFileSync(join(domSpace.project, "Small4.tz"), `def compute :: i64 -> i64 = \\x -> x * 7 + 99\n`);
+  execute(compiler, ["build", domSpace.project, "-O3", "--lto", "thin", "-o", domOut], { env: domSpace.env });
+  assert.equal(domSpace.compiled().units.length, 1, "editing Small4 recompiles only its hashed bucket");
+  assert.notEqual(run(domOut).stdout, afterBigA);
+  // Threshold-crossing observation (PB49 Test Plan #3, non-gating): shrink BigA below 64 KiB (m.BigA -> b.007).
+  writeFileSync(join(domSpace.project, "BigA.tz"), makeBig(11, 2));
+  execute(compiler, ["build", domSpace.project, "-O3", "--lto", "thin", "-o", domOut], { env: domSpace.env });
+  const crossingRecompiled = domSpace.compiled().units.length;
+  console.log(`PB49 threshold-crossing observation: shrinking BigA below 64 KiB recompiled ${crossingRecompiled} unit(s)`);
+  assert.ok(crossingRecompiled >= 1, `threshold-crossing recompiled ${crossingRecompiled} unit(s)`);
 });
 
 // C21 (PB26): `run -g -O0` builds the program from units and links their objects from the unit cache, as `build

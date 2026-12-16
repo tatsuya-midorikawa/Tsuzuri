@@ -2110,6 +2110,220 @@ fn default_o3_selects_single_module_for_hello_and_auto_thinlto_for_medium_projec
     fs::remove_dir_all(directory).unwrap();
 }
 
+/// PB49: dominant modules (>= 64 KiB module-owned IR) receive dedicated ThinLTO units without
+/// colliding in hashed `b.*` buckets. Keys, bitcode digests, and outputs are identical across
+/// `TSUZURI_JOBS`/`TSUZURI_THREADS` (1 vs 8) and cold vs warm caches (whole-build entry removed,
+/// `units/` and `thinlto/` kept), and `--lto thin --trap-info` preserves the exact `(kind, path,
+/// line, column)` site set of `--lto full --trap-info`.
+#[test]
+fn pb49_dominant_module_promotion_is_deterministic_and_preserves_trap_sites() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let directory = scratch("pb49-dominant-split");
+    let proj = directory.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    // Two large modules (>= 64 KiB emitted IR each, ~87 KiB with 64 functions) plus 8 small modules (> 8 ThinLTO buckets).
+    for (big_name, salt) in [("BigA", 3i64), ("BigB", 7i64)] {
+        let mut src = String::new();
+        for f in 0..64 {
+            src.push_str(&format!(
+                "def step{f} :: i64 -> i64 = \\x ->\n\
+                 \x20   let a = (x + {}) * {}\n\
+                 \x20   let b = (a ^ {}) + (a / {})\n\
+                 \x20   let c = (b * {}) - (x + {})\n\
+                 \x20   let d = (c ^ {}) + (b / {})\n\
+                 \x20   (d + c) / {}\n",
+                f + salt,
+                (f % 5) + 2,
+                f * 13 + salt,
+                (f % 7) + 2,
+                (f % 3) + 3,
+                f * 11,
+                f * 17 + 1,
+                (f % 6) + 2,
+                (f % 4) + 2,
+            ));
+        }
+        let sum_expr: String = (0..64)
+            .map(|f| format!("step{f} (x + {f})"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        src.push_str(&format!(
+            "def total :: i64 -> i64 = \\x ->\n    let d = if x == 0 then 1 else x\n    ({sum_expr}) / d\n"
+        ));
+        fs::write(proj.join(format!("{big_name}.tz")), src).unwrap();
+    }
+    for idx in 0..8 {
+        fs::write(
+            proj.join(format!("Small{idx}.tz")),
+            format!(
+                "def compute :: i64 -> i64 = \\x -> (x * {} + {}) / {}\n",
+                idx + 3,
+                idx + 1,
+                idx + 2
+            ),
+        )
+        .unwrap();
+    }
+    let small_sum: String = (0..8)
+        .map(|idx| format!("Small{idx}.compute 19"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    fs::write(
+        proj.join("Main.tz"),
+        format!(
+            "def main :: unit -> i32 = \\() ->\n\
+             \x20   do! IO.puts (BigA.total 5 + BigB.total 7 + {small_sum})\n\
+             \x20   0\n"
+        ),
+    )
+    .unwrap();
+
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let read_units = |cache_dir: &Path| -> BTreeMap<String, String> {
+        let mut units = BTreeMap::new();
+        for entry in fs::read_dir(cache_dir.join("units")).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let meta_bytes = fs::read(entry.path().join("metadata.json")).unwrap();
+                let meta: serde_json::Value = serde_json::from_slice(&meta_bytes).unwrap();
+                let sha = meta["files"]["artifact"]["sha256"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                units.insert(name, sha);
+            }
+        }
+        units
+    };
+    let build_thin = |cache_dir: &Path, out: &Path, jobs: &str, trap_info: bool| -> String {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        cmd.args(["build", "-O3", "--lto", "thin", "--no-kg"]);
+        if trap_info {
+            cmd.arg("--trap-info");
+        }
+        let output = cmd
+            .arg("-o")
+            .arg(out)
+            .arg(&proj)
+            .env("TSUZURI_CACHE_DIR", cache_dir)
+            .env("TSUZURI_JOBS", jobs)
+            .env("TSUZURI_THREADS", jobs)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "jobs={jobs} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let run = Command::new(out).output().unwrap();
+        assert!(run.status.success());
+        String::from_utf8_lossy(&run.stdout).trim().to_owned()
+    };
+
+    // Cold j=1 vs cold j=8.
+    let cache_j1 = directory.join("cache-j1");
+    let out_j1 = directory.join(format!("app-j1{ext}"));
+    let stdout_j1 = build_thin(&cache_j1, &out_j1, "1", false);
+    let units_j1 = read_units(&cache_j1);
+    // Small0..Small7 + Main populate all 8 hashed buckets plus >=1 global bucket; promoting both
+    // BigA and BigB out of hashed buckets yields at least 11 units total.
+    assert!(
+        units_j1.len() >= 11,
+        "expected promoted dominant ThinLTO units (>= 11): {}",
+        units_j1.len()
+    );
+
+    let cache_j8 = directory.join("cache-j8");
+    let out_j8 = directory.join(format!("app-j8{ext}"));
+    let stdout_j8 = build_thin(&cache_j8, &out_j8, "8", false);
+    let units_j8 = read_units(&cache_j8);
+    assert_eq!(stdout_j1, stdout_j8);
+    assert_eq!(
+        units_j1, units_j8,
+        "unit keys/bitcode must match j=1 vs j=8"
+    );
+
+    // Warm cache: delete only whole-build 64-hex entries from cache_j8, keep units/ and thinlto/.
+    for entry in fs::read_dir(&cache_j8).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let path = entry.path();
+            if path.is_dir() {
+                fs::remove_dir_all(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+    let out_warm = directory.join(format!("app-warm{ext}"));
+    let stdout_warm = build_thin(&cache_j8, &out_warm, "8", false);
+    let units_warm = read_units(&cache_j8);
+    assert_eq!(stdout_j1, stdout_warm);
+    assert_eq!(
+        units_j1, units_warm,
+        "warm-cache rebuild must preserve identical ThinLTO unit keys and bitcode"
+    );
+
+    // Trap-site equivalence between --lto full (Dense) and --lto thin (Stable).
+    let full_cache = directory.join("cache-full-trap");
+    let full_out = directory.join(format!("app-full-trap{ext}"));
+    let full_res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "build",
+            "-O3",
+            "--lto",
+            "full",
+            "--trap-info",
+            "--no-kg",
+            "-o",
+        ])
+        .arg(&full_out)
+        .arg(&proj)
+        .env("TSUZURI_CACHE_DIR", &full_cache)
+        .output()
+        .unwrap();
+    assert!(
+        full_res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full_res.stderr)
+    );
+    let thin_trap_cache = directory.join("cache-thin-trap");
+    let thin_trap_out = directory.join(format!("app-thin-trap{ext}"));
+    let stdout_trap = build_thin(&thin_trap_cache, &thin_trap_out, "8", true);
+    assert_eq!(stdout_trap, stdout_j1);
+
+    let site_set = |bin_path: &Path| -> BTreeSet<(String, String, u64, u64)> {
+        let mut trap_path = bin_path.as_os_str().to_os_string();
+        trap_path.push(".trap.json");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&fs::read(trap_path).unwrap()).unwrap();
+        parsed["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| {
+                (
+                    site["kind"].as_str().unwrap().to_owned(),
+                    site["path"].as_str().unwrap().to_owned(),
+                    site["span"]["line"].as_u64().unwrap(),
+                    site["span"]["column"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let full_sites = site_set(&full_out);
+    let thin_sites = site_set(&thin_trap_out);
+    assert!(!full_sites.is_empty());
+    assert_eq!(
+        full_sites, thin_sites,
+        "--lto thin trap site (kind, path, line, column) set must match --lto full"
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
 /// Normalizes only wall-clock PE timestamps (COFF header, Export Directory, and Debug Directory
 /// entries emitted e.g. by `/CETCOMPAT`) on Windows so cross-build comparisons stay strict on
 /// code, data, symbols, and headers while macOS/Linux/WASM compare raw bytes verbatim.
