@@ -49,6 +49,8 @@ pub(crate) struct CopyRead {
     /// An unaliased whole local, or a Copy root reached only through fields.
     /// The single-use proof accepts both; backward liveness accepts only `CopyKind::Local`.
     pub local: Option<usize>,
+    /// The local id of a pattern binding, when this read materializes one (PR56).
+    pub binding: Option<usize>,
 }
 
 /// Every implicit copy of every function, once per position and function.
@@ -87,6 +89,12 @@ fn sites_of(
                     || (read.kind == CopyKind::Local && last_uses.moves_read_at(read.span, id)))
                     && !lent.contains(&id)
             }) {
+                continue;
+            }
+            if read
+                .binding
+                .is_some_and(|id| last_uses.views_readonly_copy(id))
+            {
                 continue;
             }
             if read.local.is_none()

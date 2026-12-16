@@ -10,7 +10,7 @@
 | 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 関連 | [PM06](_completed/PM06-allocation-elimination.md), [PR25](_completed/PR25-immutable-array-and-frozen-ref-invariant-loads.md), [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md) |
 | 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm/regex` `tsuzuri_fp` の `-O3` IR・ARM64 逆アセンブリ分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（不変 `Copy` 値に対する読み取り専用束縛の値コピーを省略するだけで、観測できる意味・所有権・借用規則・トラップ・ABI は一切変わらない。判断を D1〜D4 に記録する） |
 | 改善する劣位 | `match scrutinee with \| Case payload -> ...`（共有参照経由または非消費の `match`）において、`src/check.rs:3818-3822` の `TypedMatchArm::views` が `!binding.ty.is_copy(types)` を条件にしているため、`[T]`・`string`・`utf8string` やそれらをフィールドに含む `Copy` レコード（例: `TeddyTable` の 4 配列、`FixedInner` の `lit`、プリフィルタの `lits`）を束縛すると、arm 内で読み取りしかしないのに毎回ヒープ確保＋ディープコピー＋解放を発行する。`regex/tsuzuri_fp` では `find_at` / `captures_at` 1 呼び出しごと（2,151 / 2,616 回）に `@tz.alloc`＋`memcpy`＋`@tz_small_free` が走り、`prefilter` 1.71×・`captures` 3.99× 劣化の一因になっている。 |
@@ -119,10 +119,10 @@
 
 ## 受け入れ条件
 
-- [ ] 読み取り専用の `Copy` ペイロード（`[T]`・`string`・`utf8string`・それらを含むレコード／タプル／共用体）に対する `match` が、インプレース参照化され `@tz.alloc`／`@llvm.memcpy` を発行しない。
-- [ ] `mut` scrutinee 書き換え・所有値流出・一時値寿命などの全安全性境界テストが Native `-O0`/`-O3`・WASM `-O0`/`-O3` で通過する。
-- [ ] `regex/tsuzuri_fp` の `find_at` / `captures_at` の `Prefilter` 照合で `lits` / `TeddyTable` / `FixedInner` の毎マッチ確保・解放が 0 回になり、`prefilter`・`captures` 速度とバイナリサイズが改善する。
-- [ ] `tests/copy_cost.rs`・`tests/copy_inventory.rs` を含む T2 検証がすべて通過する。
+- [x] 読み取り専用の `Copy` ペイロード（`[T]`・`string`・`utf8string`・それらを含むレコード／タプル／共用体）に対する `match` が、インプレース参照化され `@tz.alloc`／`@llvm.memcpy` を発行しない。
+- [x] `mut` scrutinee 書き換え・所有値流出・一時値寿命などの全安全性境界テストが Native `-O0`/`-O3`・WASM `-O0`/`-O3` で通過する。
+- [x] `regex/tsuzuri_fp` の `find_at` / `captures_at` の `Prefilter` 照合で `lits` / `TeddyTable` / `FixedInner` の毎マッチ確保・解放が 0 回になり、`prefilter`・`captures` 速度とバイナリサイズが改善する。
+- [x] `tests/copy_cost.rs`・`tests/copy_inventory.rs` を含む T2 検証がすべて通過する。
 
 ## 落とし穴
 
@@ -141,3 +141,10 @@
 - **D2**: 対象は `ty.needs_drop()` を持つ `Copy` 型または `size > 32 B` の大サイズ `Copy` 型に限定し、小スカラー値は従来どおり値ロードを維持する。
 - **D3**: Phase 1 は「arm 全体で読み取り専用の束縛」のみを対象とし、オンデマンド使用点コピーは Phase 1 後に明確な残課題が計測された場合のみ検討する。
 - **D4**: `src/copies.rs` のコピー報告がビュー化により省略されたコピーを過剰報告しないよう整合させる。
+
+## 完了の記録（2026-12-16）
+
+- `src/last_use.rs` に `collect_readonly_copy_views`（`scrutinee_is_stable_for_arm`・`binding_is_read_only_in_arm`）を追加し、ヒープ所有フィールドを持つ `Copy` 型（`needs_drop`）または 32 B 超の非ドロップ `Copy` 型のパターン束縛について、アームのガードと本体で読み取り専用かつ scrutinee が安定である束縛を `LastUses::views_readonly_copy` に記録した。
+- `src/llvm_control.rs` の `match_expression` が `views_readonly_copy` を既存のインプレース `views` 経路へ統合し（`-g` 時は `DW_OP_deref` でデバッグ変数宣言を維持）、`src/llvm_recursive.rs` の FBIP ノード再利用判定でビュー束縛を含むアームを除外、`src/copies.rs`（`CopyRead::binding`）でビュー化済み束縛をコピー警告・インベントリから除外した。
+- `regex/tsuzuri_fp` の `find_at` / `captures_at` で `Prefilter` 照合の `@tz.alloc`・`@tz_small_free`・`clone` が 0 箇所になり、`tests/pattern_matching.rs`・`tests/copy_cost.rs`・`tests/last_use.rs`・`tests/ownership.rs`・`tests/benchmark_algorithm.mjs` が Native/WASM `-O0`/`-O3` で通過した。
+

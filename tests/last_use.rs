@@ -340,6 +340,8 @@ fn guard_falls_through_keeps_the_local_live() {
 
 #[test]
 fn an_explicit_guard_read_cannot_move_the_aliased_subject() {
+    // Arm 1's guard consumes `m`, so `m` is not stable for arm 1 (`m` and `xs` copy: 2 allocs);
+    // arm 2 does not consume `m` and reads `xs` in place (PR56: 0 allocs).
     allocations(
         r"def accepts :: Maybe<[i64]> -> bool = \m ->
     match m with | Maybe.Some xs -> xs[0] >= 0 | Maybe.None -> false
@@ -347,6 +349,18 @@ def f :: Maybe<[i64]> -> i64 = \m ->
     match m with
     | Maybe.Some xs when accepts m -> xs[0] + xs[2]
     | Maybe.Some xs -> xs[1]
+    | Maybe.None -> 0",
+        "f",
+        2,
+    );
+    // When arm 2 also consumes `xs`, all 3 copies remain.
+    allocations(
+        r"def accepts :: Maybe<[i64]> -> bool = \m ->
+    match m with | Maybe.Some xs -> xs[0] >= 0 | Maybe.None -> false
+def f :: Maybe<[i64]> -> i64 = \m ->
+    match m with
+    | Maybe.Some xs when accepts m -> xs[0] + xs[2]
+    | Maybe.Some xs -> (Array.__set 0 7 xs)[1]
     | Maybe.None -> 0",
         "f",
         3,
@@ -400,9 +414,19 @@ fn moves_a_payload_out_of_a_last_use_local() {
 
 #[test]
 fn copies_a_payload_when_the_local_is_used_after_the_match() {
+    // PR56: read-only Copy payload bindings view `m` in place even when `m` is reused later.
     allocations(
         r"def f :: Maybe<[i64]> -> i64 = \m ->
     let first = match m with | Maybe.Some xs -> xs[0] | Maybe.None -> 0
+    let second = match m with | Maybe.Some xs -> xs[1] | Maybe.None -> 0
+    first + second",
+        "f",
+        0,
+    );
+    // Consuming the bound payload still copies while `m` is used afterwards.
+    allocations(
+        r"def f :: Maybe<[i64]> -> i64 = \m ->
+    let first = match m with | Maybe.Some xs -> (Array.__set 0 9 xs)[0] | Maybe.None -> 0
     let second = match m with | Maybe.Some xs -> xs[1] | Maybe.None -> 0
     first + second",
         "f",
@@ -412,21 +436,40 @@ fn copies_a_payload_when_the_local_is_used_after_the_match() {
 
 #[test]
 fn copies_overlapping_bindings() {
+    // PR56: read-only overlapping bindings view the scrutinee in place (0 copies).
     allocations(
         r"def f :: Maybe<[i64]> -> i64 = \m ->
     match m with
     | Maybe.Some xs as whole -> xs[0] + (match whole with | Maybe.Some ys -> ys[1] | Maybe.None -> 0)
     | Maybe.None -> 0",
         "f",
-        3,
+        0,
+    );
+    // Consuming an overlapping binding still copies.
+    allocations(
+        r"def consume_opt :: Maybe<[i64]> -> i64 = \v -> match v with | Maybe.Some ys -> ys[1] | Maybe.None -> 0
+def f :: Maybe<[i64]> -> i64 = \m ->
+    match m with
+    | Maybe.Some xs as whole -> (Array.__set 0 9 xs)[0] + consume_opt whole
+    | Maybe.None -> 0",
+        "f",
+        2,
     );
 }
 
 #[test]
 fn copies_a_payload_reached_through_an_element() {
+    // PR56: reading `xs[0]` from an array element views it in place (0 copies).
     allocations(
         r"def f :: [Maybe<[i64]>] -> i64 = \rows ->
     match rows[0] with | Maybe.Some xs -> xs[0] | Maybe.None -> 0",
+        "f",
+        0,
+    );
+    // Consuming the payload reached through an element still copies.
+    allocations(
+        r"def f :: [Maybe<[i64]>] -> [i64] = \rows ->
+    match rows[0] with | Maybe.Some xs -> xs | Maybe.None -> []",
         "f",
         1,
     );
@@ -434,11 +477,30 @@ fn copies_a_payload_reached_through_an_element() {
 
 #[test]
 fn user_drop_can_still_observe_the_unmoved_record_and_union_payloads() {
+    // PR56: read-only bindings view the payload in place without moving or copying, leaving
+    // `bag` intact for `Drop.drop`.
     allocations(
         r"extern def drop_log :: i64 -> unit
 record Bag { items: [i64] }
 instance Drop<Bag> { fn drop value = drop_log value.items.length }
 def f :: Bag -> i64 = \bag -> match bag with | { items = xs } -> xs[0]",
+        "f",
+        0,
+    );
+    allocations(
+        r"extern def drop_log :: i64 -> unit
+union Bag = Empty | Full of [i64]
+instance Drop<Bag> { fn drop value = drop_log (match value with | Full xs -> xs.length | Empty -> 0) }
+def f :: Bag -> i64 = \bag -> match bag with | Full xs -> xs[0] | Empty -> 0",
+        "f",
+        0,
+    );
+    // Consuming the payload out of a Drop value still copies so `Drop.drop` observes the original.
+    allocations(
+        r"extern def drop_log :: i64 -> unit
+record Bag { items: [i64] }
+instance Drop<Bag> { fn drop value = drop_log value.items.length }
+def f :: Bag -> [i64] = \bag -> match bag with | { items = xs } -> xs",
         "f",
         1,
     );
@@ -446,7 +508,7 @@ def f :: Bag -> i64 = \bag -> match bag with | { items = xs } -> xs[0]",
         r"extern def drop_log :: i64 -> unit
 union Bag = Empty | Full of [i64]
 instance Drop<Bag> { fn drop value = drop_log (match value with | Full xs -> xs.length | Empty -> 0) }
-def f :: Bag -> i64 = \bag -> match bag with | Full xs -> xs[0] | Empty -> 0",
+def f :: Bag -> [i64] = \bag -> match bag with | Full xs -> xs | Empty -> []",
         "f",
         1,
     );

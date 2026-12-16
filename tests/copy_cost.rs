@@ -179,11 +179,26 @@ fn explicit_copy_api_is_listed_in_std_but_not_reported() {
 
 #[test]
 fn pattern_bindings_and_loop_elements_copy_at_their_names() {
-    let sites = user_sites(BINDING);
+    // PR56: a read-only Copy payload binding on a stable scrutinee stays an in-place view (0 copies).
+    assert!(user_sites(BINDING).is_empty(), "{BINDING}");
+    assert_warnings(BINDING, &[]);
+    // An owning/escaping binding still copies and reports at the pattern binding's name.
+    let binding_copy = "let pair = ([1, 2], 3)\nlet count = match pair with\n    | (items, n) -> { let kept = Array.__set 0 9 items; Array.len (ref kept) + n }\nlet r = ref pair\ncount";
+    let sites = user_sites(binding_copy);
     assert_eq!(sites.len(), 1, "{sites:?}");
     assert_eq!(sites[0].kind, CopyKind::Field);
-    assert_eq!(sites[0].span.start, BINDING.find("items,").unwrap());
-    assert_warnings(BINDING, &[("items", ARRAY)]);
+    assert_eq!(sites[0].span.start, binding_copy.find("items,").unwrap());
+    assert_warnings(binding_copy, &[("items", ARRAY)]);
+    // A `let mut` scrutinee read and overwritten in the arm can neither move nor view `items`,
+    // so it falls back to copying and reports at the pattern binding's name.
+    let binding_mut = "record Pair { items: [i64], n: i64 }\nlet mut pair = Pair { items: [1, 2], n: 3 }\nmatch pair with\n    | { items = items, n = n } -> { let k = pair.items[0]; pair = Pair { items: [9], n: 0 }; Array.len (ref items) + n + k }";
+    let sites = user_sites(binding_mut);
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(
+        sites[0].span.start,
+        binding_mut.find("= items,").unwrap() + 2
+    );
+    assert_warnings(binding_mut, &[("items", ARRAY)]);
     let sites = user_sites(ELEMENT);
     assert_eq!(sites.len(), 1, "{sites:?}");
     assert_eq!(sites[0].span.start, ELEMENT.find("= row").unwrap() + 2);

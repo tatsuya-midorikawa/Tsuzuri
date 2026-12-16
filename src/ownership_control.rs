@@ -1215,7 +1215,13 @@ impl<'a> Checker<'a, '_> {
                     let is_pattern_borrow = matches!(projection.kind, E::Borrow(_, true));
                     if !is_pattern_borrow {
                         // The generated code copies through the binding's own name (A15).
-                        self.note_copy(projection, local.span, read_kind(projection), false);
+                        self.note_copy(
+                            projection,
+                            local.span,
+                            read_kind(projection),
+                            false,
+                            Some(local.id),
+                        );
                     }
                     let copies = self.copies.take();
                     let prev_pattern_borrow =

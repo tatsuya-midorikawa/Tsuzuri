@@ -592,3 +592,71 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
         assert_eq!(alias_err.kind, Some("borrow_conflict"), "{alias_err:?}");
     }
 }
+
+#[test]
+fn pr56_readonly_copy_views_preserve_drop_counts_and_value_independence() {
+    let source = r#"
+record Tracked { items: [i64], drops: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop self =
+        let _ = Atomic.fetch_add (Arc.get (ref self.drops)) 1
+        ()
+}
+union Boxed = | Empty | Full of Tracked
+
+def read_only :: ref Boxed -> i64 = \b ->
+    match b with
+    | Full t -> t.items[0] + t.items.length
+    | Empty -> 0
+
+def take_items :: ref Boxed -> [i64] = \b ->
+    match b with
+    | Full t -> t.items
+    | Empty -> []
+
+def make_boxed :: own Arc<Atomic<i64>> -> Boxed = \counter ->
+    Boxed.Full (Tracked { items: [5, 6, 7], drops: counter })
+
+def run_scoped :: own Arc<Atomic<i64>> -> i64 = \drops ->
+    let b = make_boxed drops
+    let a = read_only (ref b)
+    let copy = take_items (ref b)
+    let c = read_only (ref b)
+    a + c + copy[2]
+
+test "pr56 drop counts on readonly views escaping payloads and temporaries" =
+    let drops = Arc.new (Atomic.create 0)
+    let first = run_scoped (Arc.share (ref drops))
+    Test.is_true (first == 23)
+    Test.is_true (Atomic.load (Arc.get (ref drops)) == 1)
+    let from_temp = match make_boxed (Arc.share (ref drops)) with
+        | Full t -> t.items[1]
+        | Empty -> -1
+    Test.is_true (from_temp == 6)
+    Test.is_true (Atomic.load (Arc.get (ref drops)) == 2)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [
+        tsuzuri::driver::Target::Native,
+        tsuzuri::driver::Target::Wasm32,
+    ] {
+        for optimization in [0, 3] {
+            let report = tsuzuri::driver::run_tests(
+                &module,
+                &tsuzuri::driver::TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization} {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

@@ -1944,7 +1944,10 @@ impl FunctionEmitter<'_, '_> {
                     }
                     for (binding, proj) in &alt.bindings {
                         pattern_subject_uses += count_local_in(proj, m.local.id);
-                        if arm.views(binding, &types) || expr_has_borrow_or_slice(proj) {
+                        if arm.views(binding, &types)
+                            || self.last_uses.views_readonly_copy(binding.id)
+                            || expr_has_borrow_or_slice(proj)
+                        {
                             arms_ok = false;
                             break;
                         }

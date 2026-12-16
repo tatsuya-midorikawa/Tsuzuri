@@ -420,3 +420,186 @@ fn sequence_match_never_overreads_past_matched_length() {
     }
     assert!(checked_loads >= 32, "expected loads across lengths 1..=32");
 }
+
+#[test]
+fn pr56_readonly_copy_payload_views_zero_alloc_ir_and_runtime_safety() {
+    let ir_source = r#"
+record Pair { a: [ubyte], b: [ubyte] }
+record Big { f0: i64, f1: i64, f2: i64, f3: i64, f4: i64, f5: i64 }
+union U = | A of [i64] | B of Pair | C of [i64] | D of Big
+union Inner = | Leaf of [i64] | Empty
+union Outer = | Wrap of Inner | Nothing
+
+def helper_len :: ref [ubyte] -> i64 = \xs -> xs.length
+
+def inspect_u :: ref U -> i64 = \u ->
+    match u with
+    | A xs | C xs -> xs.length + xs[0]
+    | B p -> p.a.length + (p.b[0] as i64) + helper_len (ref p.a)
+    | D big -> big.f0 + big.f5
+
+def inspect_nested :: ref Outer -> i64 = \o ->
+    match o with
+    | Wrap (Leaf xs) -> xs[0] + xs.length
+    | _ -> 0
+
+def inspect_let_rec :: ref U -> i64 = \u ->
+    match u with
+    | B p ->
+        let rec go = \i acc ->
+            if i >= p.a.length then acc
+            else go (i + 1) (acc + (p.a[i] as i64))
+        go 0 0
+    | _ -> 0
+
+def inspect_disjoint_pair :: own (string * [i64]) -> i64 = \pair ->
+    match pair with
+    | (s, xs) -> s.length + xs[0] + xs.length
+"#;
+    let module = analyze(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        tsuzuri::copies::warnings(&module).is_empty(),
+        "unexpected copy warnings: {:?}",
+        tsuzuri::copies::warnings(&module)
+    );
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        for fn_name in [
+            "@tz.fn.Main.inspect_u",
+            "@tz.fn.Main.inspect_nested",
+            "@tz.fn.Main.inspect_disjoint_pair",
+        ] {
+            let body = extract_function(&ir, fn_name);
+            assert!(
+                !body.contains("@tz.alloc"),
+                "wasm={wasm} {fn_name} should emit 0 @tz.alloc:\n{body}"
+            );
+            if fn_name != "@tz.fn.Main.inspect_disjoint_pair" {
+                assert!(
+                    !body.contains("@tz_small_free") && !body.contains("@tz.free"),
+                    "wasm={wasm} {fn_name} should emit 0 frees:\n{body}"
+                );
+            }
+        }
+        // `inspect_let_rec` views `p` (`Pair`) in place with zero payload clones on all hosts.
+        // On native Windows (`self.staying` empty), the `let rec go` closure environment itself
+        // uses `@tz.alloc` + `@tz.closure.drop`, while `p` still never allocates or clones.
+        let body_rec = extract_function(&ir, "@tz.fn.Main.inspect_let_rec");
+        assert!(
+            !body_rec.contains("alloca %tz.record.Main.Pair"),
+            "wasm={wasm} inspect_let_rec should view Pair in place:\n{body_rec}"
+        );
+        assert!(
+            !body_rec.contains("@tz_small_free")
+                && !body_rec.contains("@tz.free")
+                && !body_rec.contains("@llvm.memcpy"),
+            "wasm={wasm} inspect_let_rec should emit 0 payload clones/frees:\n{body_rec}"
+        );
+        if wasm || !cfg!(windows) {
+            assert!(
+                !body_rec.contains("@tz.alloc"),
+                "wasm={wasm} @tz.fn.Main.inspect_let_rec should emit 0 @tz.alloc:\n{body_rec}"
+            );
+        }
+        // Large non-drop Copy record (> 32B) in `D big` must stay an in-place view (no `alloca %tz.record.Main.Big`).
+        let body_u = extract_function(&ir, "@tz.fn.Main.inspect_u");
+        assert!(
+            !body_u.contains("alloca %tz.record.Main.Big"),
+            "wasm={wasm} large Copy record should not be copied to a local slot:\n{body_u}"
+        );
+    }
+
+    let runtime_source = r#"
+record Pair { a: [ubyte], b: [ubyte] }
+record Big { f0: i64, f1: i64, f2: i64, f3: i64, f4: i64, f5: i64 }
+union U = | A of [i64] | B of Pair | C of [i64] | D of Big
+union Inner = | Leaf of [i64] | Empty
+union Outer = | Wrap of Inner | Nothing
+
+def make_union :: unit -> U = \() -> U.A [11, 22, 33]
+def mutate_u :: ref mut U -> unit = \u -> deref u = U.A [99, 100]
+def take_own :: own [i64] -> i64 = \xs -> xs[0] + xs.length
+
+def return_payload :: ref U -> [i64] = \u ->
+    match u with
+    | A xs -> xs
+    | _ -> []
+
+test "pr56 shared readonly views and nested or-patterns" =
+    let u1 = U.A [10, 20, 30]
+    let u2 = U.B (Pair { a: [1uy, 2uy, 3uy], b: [4uy, 5uy] })
+    let u3 = U.C [7, 8]
+    let u4 = U.D (Big { f0: 100, f1: 2, f2: 3, f3: 4, f4: 5, f5: 23 })
+    let r1 = match ref u1 with | A xs | C xs -> xs[0] + xs.length | _ -> 0
+    let r2 = match ref u2 with | B p -> p.a.length + (p.b[1] as i64) | _ -> 0
+    let r3 = match ref u3 with | A xs | C xs -> xs[1] + xs.length | _ -> 0
+    let r4 = match ref u4 with | D b -> b.f0 + b.f5 | _ -> 0
+    let o = Outer.Wrap (Inner.Leaf [41, 42])
+    let r5 = match ref o with | Wrap (Leaf xs) -> xs[0] + xs[1] | _ -> 0
+    Test.is_true (r1 == 13)
+    Test.is_true (r2 == 8)
+    Test.is_true (r3 == 10)
+    Test.is_true (r4 == 123)
+    Test.is_true (r5 == 83)
+
+test "pr56 mutable scrutinee overwrite falls back to snapshot copy" =
+    let mut u = U.A [1, 2, 3]
+    let direct = match u with
+        | U.A xs ->
+            u = U.A [9]
+            xs[0]
+        | _ -> -1
+    Test.is_true (direct == 1)
+    let mut u2 = U.A [4, 5, 6]
+    let via_call = match u2 with
+        | U.A xs ->
+            mutate_u (ref mut u2)
+            xs[0]
+        | _ -> -1
+    Test.is_true (via_call == 4)
+    let mut u3 = U.A [7, 8, 9]
+    let r = ref u3
+    let via_ref_alias = match deref r with
+        | U.A xs ->
+            u3 = U.A [99]
+            xs[0]
+        | _ -> -1
+    Test.is_true (via_ref_alias == 7)
+    let mut big_u = U.D (Big { f0: 55, f1: 1, f2: 2, f3: 3, f4: 4, f5: 66 })
+    let via_big = match big_u with
+        | U.D b ->
+            big_u = U.D (Big { f0: 0, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0 })
+            b.f0 + b.f5
+        | _ -> -1
+    Test.is_true (via_big == 121)
+
+test "pr56 escaping owning use and temporary rvalue scrutinee" =
+    let u = U.A [10, 20, 30]
+    let escaped = return_payload (ref u)
+    let modified = Array.__set 0 77 escaped
+    let original = match ref u with | U.A xs -> xs[0] | _ -> -1
+    Test.is_true (modified[0] == 77)
+    Test.is_true (original == 10)
+    let owned_sum = match ref u with | U.A xs -> take_own xs | _ -> -1
+    Test.is_true (owned_sum == 13)
+    let temp_val = match make_union () with | U.A xs -> xs[0] + xs[2] + xs.length | _ -> -1
+    Test.is_true (temp_val == 47)
+
+test "pr56 overlapping non-copy as-pattern binding snapshots payload before moving whole" =
+    let make_res = \n ->
+        if n >= 0 then Result.Ok (new [i64](3, \i -> (i + 1) * n))
+        else Result.Error "negative"
+    let rvalue_sum = match make_res 5 with
+        | Result.Ok xs as whole ->
+            xs[0] + (match whole with | Result.Ok ys -> ys[2] * 10 | Result.Error _ -> 0)
+        | Result.Error e -> e.length
+    Test.is_true (rvalue_sum == 155)
+    let local_res = make_res 4
+    let local_sum = match local_res with
+        | Result.Ok xs as whole ->
+            xs[1] + (match whole with | Result.Ok ys -> ys[2] * 10 | Result.Error _ -> 0)
+        | Result.Error e -> e.length
+    Test.is_true (local_sum == 128)
+"#;
+    run_native_and_wasm(runtime_source, 4);
+}
