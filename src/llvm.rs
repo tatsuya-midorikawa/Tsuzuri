@@ -1439,6 +1439,7 @@ fn emit_finished_inner(
         Instrumentation {
             allocator: options.allocator,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime: finish.partition_numeric_runtime,
             wasm_simd128: options.wasm_simd128,
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
@@ -1522,6 +1523,7 @@ pub(crate) fn emit_with_trap_info_finished(
         Instrumentation {
             traps: true,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime: finish.partition_numeric_runtime,
             wasm_simd128: options.wasm_simd128,
             allocator: options.allocator,
             f16: options.f16,
@@ -1605,6 +1607,7 @@ pub(crate) fn emit_with_debug_info_finished(
             traps: trap_info,
             debug: Some((sources, optimized)),
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime: finish.partition_numeric_runtime,
             wasm_simd128: options.wasm_simd128,
             allocator: options.allocator,
             f16: options.f16,
@@ -1655,8 +1658,10 @@ pub fn emit_native_build_numbered(
     trap_info: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
-    emit_native_build_with_inlining(module, options, sources, debug, trap_info, false, numbering)
-        .map(|(output, _)| output)
+    emit_native_build_with_inlining(
+        module, options, sources, debug, trap_info, false, false, numbering,
+    )
+    .map(|(output, _)| output)
 }
 
 pub(crate) fn emit_native_sections_with_inlining(
@@ -1664,6 +1669,7 @@ pub(crate) fn emit_native_sections_with_inlining(
     options: EmitOptions,
     sources: &[TrapSource<'_>],
     suppress_closure_inlining: bool,
+    partition_numeric_runtime: bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     if options.wasm || !crate::check::domain_calls(module).is_empty() || !suppress_closure_inlining
     {
@@ -1694,6 +1700,7 @@ pub(crate) fn emit_native_sections_with_inlining(
             f16: options.f16,
             multiversion: true,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime,
             wasm_simd128: false,
             executable_roots: options.entry == Entry::Console,
             normalize_names: options.entry == Entry::Console,
@@ -1706,6 +1713,7 @@ pub(crate) fn emit_native_sections_with_inlining(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_native_build_with_inlining(
     module: &CheckedModule,
     options: EmitOptions,
@@ -1713,6 +1721,7 @@ pub(crate) fn emit_native_build_with_inlining(
     debug: Option<bool>,
     trap_info: bool,
     suppress_closure_inlining: bool,
+    partition_numeric_runtime: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<Tracked, Diagnostic> {
     emit_native_inner(
@@ -1724,6 +1733,7 @@ pub(crate) fn emit_native_build_with_inlining(
         cpu::host_levels(),
         options.entry == Entry::Console,
         suppress_closure_inlining,
+        partition_numeric_runtime,
         numbering,
     )
 }
@@ -1748,6 +1758,7 @@ pub fn emit_native_build_for(
         levels,
         false,
         false,
+        false,
         &|_| TrapNumbering::Dense,
     )
     .map(|(output, _)| output)
@@ -1763,6 +1774,7 @@ fn emit_native_inner(
     levels: u8,
     executable_roots: bool,
     suppress_closure_inlining: bool,
+    partition_numeric_runtime: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<Tracked, Diagnostic> {
     if options.wasm {
@@ -1790,6 +1802,7 @@ fn emit_native_inner(
                 wrappers: false,
                 executable_roots,
                 backtrace,
+                partition_numeric_runtime,
             },
         )?;
         domain_without_callbacks(module, &output.ir)?;
@@ -1816,6 +1829,7 @@ fn emit_native_inner(
             f16: options.f16,
             multiversion: true,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime,
             wasm_simd128: false,
             executable_roots,
             normalize_names: executable_roots,
@@ -1884,6 +1898,7 @@ pub fn emit_trap_return(
             wrappers: true,
             executable_roots: false,
             backtrace: false,
+            partition_numeric_runtime: false,
         },
     )
 }
@@ -1898,6 +1913,8 @@ struct TrapMode {
     executable_roots: bool,
     /// The crash report of a `--trap-info` executable (B10 Phase 1).
     backtrace: bool,
+    /// PB48 D5: embed only the dependency-closed numeric family slice when no external link inputs exist.
+    partition_numeric_runtime: bool,
 }
 
 /// The build of `--trap-mode return` (E14) and of a program with `Domain.run` (B10): the heap is the trap
@@ -1938,6 +1955,7 @@ fn emit_trap_mode(
             checksum_cpu_dispatch: trusted_checksum,
             trap_return: true,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime: mode.partition_numeric_runtime,
             wasm_simd128: false,
             allocator: options.allocator,
             f16: options.f16,
@@ -2267,6 +2285,7 @@ pub(crate) fn emit_wasm_build(
     stack_checks: bool,
     tail_call: bool,
     executable_roots: bool,
+    partition_numeric_runtime: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
     notes: WasmNotes,
 ) -> Result<Tracked, Diagnostic> {
@@ -2282,6 +2301,7 @@ pub(crate) fn emit_wasm_build(
             cpu_dispatch: false,
             checksum_cpu_dispatch: false,
             runtime_objects: options.runtime_objects,
+            partition_numeric_runtime,
             wasm_simd128: options.wasm_simd128,
             wasm_tail_call: tail_call,
             wasm_threads: threads,
@@ -2592,6 +2612,8 @@ pub(crate) fn domain_unsupported(module: &CheckedModule, why: &str) -> Diagnosti
 #[derive(Clone, Copy, Default)]
 struct Instrumentation<'a> {
     runtime_objects: bool,
+    /// PB48 Phase 2: embed only the dependency-closed numeric runtime family slice (D5).
+    partition_numeric_runtime: bool,
     wasm_simd128: bool,
     /// The `--wasm-feature tail-call` of a WebAssembly build: guaranteed tail calls are `musttail` there too (PM09).
     wasm_tail_call: bool,
@@ -2638,6 +2660,9 @@ pub(crate) struct Finish {
     pub(crate) suppress_closure_inlining: bool,
     /// The notes `; wasm-feature: ...` on the first lines.
     pub(crate) notes: WasmNotes,
+    /// PB48 Phase 2: embed only the dependency-closed numeric runtime family slice when standalone
+    /// without external link inputs (D5).
+    pub(crate) partition_numeric_runtime: bool,
 }
 
 /// The comment lines on top of the IR of a WebAssembly build that tell whoever compiles it by hand which flags its
@@ -4566,13 +4591,15 @@ go:\n\
             }
         }
     }
-    if runtime_symbols.prefix("tz_soft_")
-        || runtime_symbols.prefix("tz_bid")
-        || runtime_symbols.prefix("tz_fix")
-        || runtime_symbols.prefix("tz_rat")
-    {
+    let numeric_families = crate::runtime_cache::numeric_families_for(&runtime_symbols);
+    if !numeric_families.is_empty() {
         if instrumentation.runtime_objects {
-            runtime_symbols.append(&mut output, crate::runtime_cache::numeric_declarations());
+            let decls = if instrumentation.partition_numeric_runtime {
+                crate::runtime_cache::numeric_declarations_for(numeric_families)
+            } else {
+                crate::runtime_cache::numeric_declarations()
+            };
+            runtime_symbols.append(&mut output, decls);
         } else {
             // The runtime declares these intrinsics too, and a module cannot declare one twice.
             for declaration in [
@@ -4582,7 +4609,12 @@ go:\n\
             ] {
                 output = output.replace(declaration, "");
             }
-            runtime_symbols.append(&mut output, include_str!("runtime/numeric.ll"));
+            let numeric_source = if instrumentation.partition_numeric_runtime {
+                crate::runtime_cache::numeric_source_for(numeric_families)
+            } else {
+                include_str!("runtime/numeric.ll")
+            };
+            runtime_symbols.append(&mut output, numeric_source);
             output = without_repeated_declarations(output);
         }
     }

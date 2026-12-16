@@ -41,7 +41,7 @@ pub mod lto;
 pub(crate) mod units;
 
 /// Reachability pruning of unreferenced internal/private definitions in textual LLVM IR (PB43).
-mod prune;
+pub(crate) mod prune;
 
 /// macOS debug executables whose DWARF stays in the cached objects of their units (`--debug-map`, PB23).
 mod debug_map;
@@ -4436,6 +4436,15 @@ fn build_complete_keyed(
     // drop the unused ones; Mach-O subsections already allow it.
     let gc_sections =
         options.emit == Emit::Executable && options.target == Target::Native && !options.debug_info;
+    // PB48 D5: partition `numeric.ll` by dependency-closed family set only for standalone native
+    // executables and standalone WebAssembly modules without external `--link` / `@link` inputs
+    // (a linked host object may reference any `weak hidden` numeric entry point).
+    let allow_numeric_partition = matches!(
+        (options.target, options.emit),
+        (Target::Native, Emit::Executable) | (Target::Wasm32 | Target::Wasm64, Emit::Wasm)
+    ) && links.is_empty()
+        && module.link_libraries.is_empty()
+        && module.link_frameworks.is_empty();
     // PB22: the emitter writes the text as the build hands it on. The attribute that forces known closures to
     // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
     // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
@@ -4450,6 +4459,7 @@ fn build_complete_keyed(
             simd128: options.target.is_wasm() && options.wasm_simd,
             tail_call: options.target.is_wasm() && options.wasm_tail_call,
         },
+        partition_numeric_runtime: allow_numeric_partition,
     };
     // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
     // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,
@@ -4568,6 +4578,7 @@ fn build_complete_keyed(
                         emission,
                         sources,
                         closure_inlining_suppressed,
+                        allow_numeric_partition,
                     )
                 })?
             {
@@ -4590,6 +4601,7 @@ fn build_complete_keyed(
                             .then_some(options.optimization != OptLevel::O0),
                         options.trap_info,
                         closure_inlining_suppressed,
+                        allow_numeric_partition,
                         &numbering,
                     )
                 })?;
@@ -4619,6 +4631,7 @@ fn build_complete_keyed(
                     stack_checks,
                     options.wasm_tail_call,
                     options.emit == Emit::Wasm,
+                    allow_numeric_partition,
                     &numbering,
                     finish.notes,
                 )
@@ -5529,6 +5542,7 @@ fn build_complete_keyed(
                 fma,
                 x86_simd,
                 runtime_objects,
+                allow_numeric_partition,
                 runtime_symbols: &runtime_symbols,
                 native_runtime,
                 merge_runtime_ir,
@@ -8930,6 +8944,7 @@ struct RuntimeJobsPlan<'a> {
     fma: bool,
     x86_simd: u8,
     runtime_objects: bool,
+    allow_numeric_partition: bool,
     runtime_symbols: &'a crate::runtime_cache::RuntimeSymbols,
     native_runtime: bool,
     merge_runtime_ir: bool,
@@ -8959,8 +8974,8 @@ struct RuntimeJobsPlan<'a> {
 struct RuntimeJobSpec {
     kind: RuntimeJobKind,
     stage: RuntimeJobStage,
-    unit: &'static str,
-    input: &'static str,
+    unit: Cow<'static, str>,
+    input: Cow<'static, str>,
     source: Cow<'static, str>,
     args: Vec<OsString>,
     output: PathBuf,
@@ -9167,40 +9182,66 @@ fn build_runtime_job_specs(
             }
         }
         args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
-        for (kind, unit, input, source, prefixes) in [
-            (
-                RuntimeJobKind::Numeric,
-                "numeric",
-                "numeric.ll",
-                include_str!("runtime/numeric.ll"),
-                &["tz_soft_", "tz_bid", "tz_fix", "tz_rat"][..],
-            ),
-            (
-                RuntimeJobKind::Math,
-                "math",
-                "math.ll",
-                crate::runtime_cache::math_source(),
-                &["tz_math_"][..],
-            ),
-        ] {
-            if prefixes
-                .iter()
-                .any(|prefix| plan.runtime_symbols.prefix(prefix))
-            {
-                specs.push(RuntimeJobSpec {
-                    kind,
-                    stage: RuntimeJobStage::PreUnit,
-                    unit,
-                    input,
-                    source: Cow::Borrowed(source),
-                    args: args.clone(),
-                    output: directory.join(format!("{unit}.o")),
-                    stage_label: "",
-                    write_label: "",
-                    hint: RUNTIME_OBJECT_HINT.to_owned(),
-                    cached: true,
-                });
-            }
+        let numeric_families = crate::runtime_cache::numeric_families_for(plan.runtime_symbols);
+        if !numeric_families.is_empty() {
+            // PB48 D5/D6: use the full `numeric` unit whenever external link inputs exist or the
+            // active build configuration has a prebuilt object in the bundled toolchain (even if a
+            // manifest check later misses due to env or corruption), and the dependency-closed
+            // family slice for non-prebuilt configurations.
+            let use_full_numeric = !plan.allow_numeric_partition
+                || numeric_families.is_all()
+                || crate::runtime_cache::prebuilt_numeric_config(
+                    resolve_tool("TSUZURI_CLANG", "clang").0,
+                    plan.options.target,
+                    plan.platform.cross() || plan.platform.triple().is_some(),
+                    plan.options.optimization,
+                    plan.options.cpu,
+                );
+            let (unit, input, source): (Cow<'static, str>, Cow<'static, str>, &'static str) =
+                if use_full_numeric {
+                    (
+                        Cow::Borrowed("numeric"),
+                        Cow::Borrowed("numeric.ll"),
+                        include_str!("runtime/numeric.ll"),
+                    )
+                } else {
+                    let unit_name = numeric_families.unit_name();
+                    let input_name = format!("{unit_name}.ll");
+                    (
+                        Cow::Owned(unit_name),
+                        Cow::Owned(input_name),
+                        crate::runtime_cache::numeric_source_for(numeric_families),
+                    )
+                };
+            let output = directory.join(format!("{unit}.o"));
+            specs.push(RuntimeJobSpec {
+                kind: RuntimeJobKind::Numeric,
+                stage: RuntimeJobStage::PreUnit,
+                unit,
+                input,
+                source: Cow::Borrowed(source),
+                args: args.clone(),
+                output,
+                stage_label: "",
+                write_label: "",
+                hint: RUNTIME_OBJECT_HINT.to_owned(),
+                cached: true,
+            });
+        }
+        if plan.runtime_symbols.prefix("tz_math_") {
+            specs.push(RuntimeJobSpec {
+                kind: RuntimeJobKind::Math,
+                stage: RuntimeJobStage::PreUnit,
+                unit: Cow::Borrowed("math"),
+                input: Cow::Borrowed("math.ll"),
+                source: Cow::Borrowed(crate::runtime_cache::math_source()),
+                args: args.clone(),
+                output: directory.join("math.o"),
+                stage_label: "",
+                write_label: "",
+                hint: RUNTIME_OBJECT_HINT.to_owned(),
+                cached: true,
+            });
         }
     }
     let native_c_hint = cross_hint(
@@ -9211,8 +9252,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::NativeC,
             stage: RuntimeJobStage::PostUnit,
-            unit: "native-c",
-            input: "runtime.c",
+            unit: Cow::Borrowed("native-c"),
+            input: Cow::Borrowed("runtime.c"),
             source: Cow::Owned(native_c_source(plan.native_c)),
             args: native_c_args(plan.native_c)?,
             output: plan.runtime_object.to_path_buf(),
@@ -9233,8 +9274,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::BacktraceDebug,
             stage: RuntimeJobStage::PostUnit,
-            unit: "backtrace-debug",
-            input: "backtrace.c",
+            unit: Cow::Borrowed("backtrace-debug"),
+            input: Cow::Borrowed("backtrace.c"),
             source: Cow::Borrowed(include_str!("runtime/backtrace.c")),
             args,
             output: plan.backtrace_object.to_path_buf(),
@@ -9254,8 +9295,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::StackDebug,
             stage: RuntimeJobStage::PostUnit,
-            unit: "stack-debug",
-            input: "stack.c",
+            unit: Cow::Borrowed("stack-debug"),
+            input: Cow::Borrowed("stack.c"),
             source: Cow::Borrowed(include_str!("runtime/stack.c")),
             args,
             output: plan.stack_object.to_path_buf(),
@@ -9272,8 +9313,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::ReportDarwin,
             stage: RuntimeJobStage::PostUnit,
-            unit: REPORT_UNIT,
-            input: "oslog-darwin.c",
+            unit: Cow::Borrowed(REPORT_UNIT),
+            input: Cow::Borrowed("oslog-darwin.c"),
             source: Cow::Borrowed(include_str!("runtime/oslog-darwin.c")),
             args,
             output: plan.report_object.to_path_buf(),
@@ -9323,8 +9364,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::Wasi,
             stage: RuntimeJobStage::PostUnit,
-            unit: "wasi",
-            input: "wasi.c",
+            unit: Cow::Borrowed("wasi"),
+            input: Cow::Borrowed("wasi.c"),
             source,
             args,
             output: plan.wasi_object.to_path_buf(),
@@ -9356,8 +9397,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::WasmTzroutineSingle,
             stage: RuntimeJobStage::PostUnit,
-            unit: "wasm-tzroutine-single",
-            input: "tzroutine-single.c",
+            unit: Cow::Borrowed("wasm-tzroutine-single"),
+            input: Cow::Borrowed("tzroutine-single.c"),
             source: Cow::Borrowed(include_str!("runtime/tzroutine.c")),
             args,
             output: plan.single_object.to_path_buf(),
@@ -9384,8 +9425,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::WasmTzroutineJspi,
             stage: RuntimeJobStage::PostUnit,
-            unit: "wasm-tzroutine-jspi",
-            input: "tzroutine-jspi.c",
+            unit: Cow::Borrowed("wasm-tzroutine-jspi"),
+            input: Cow::Borrowed("tzroutine-jspi.c"),
             source: Cow::Owned(tzroutine_jspi_source()),
             args,
             output: plan.jspi_object.to_path_buf(),
@@ -9412,8 +9453,8 @@ fn build_runtime_job_specs(
         specs.push(RuntimeJobSpec {
             kind: RuntimeJobKind::WasmThreads,
             stage: RuntimeJobStage::PostUnit,
-            unit: "wasm-threads",
-            input: "threads.c",
+            unit: Cow::Borrowed("wasm-threads"),
+            input: Cow::Borrowed("threads.c"),
             source: Cow::Borrowed(include_str!("runtime/task-wasm-threads.c")),
             args,
             output: plan.threads_object.to_path_buf(),
@@ -9434,9 +9475,9 @@ fn run_runtime_job(
     let mut messages = Vec::new();
     if spec.cached {
         match compile_runtime_object_inner(
-            spec.unit,
+            &spec.unit,
             &spec.source,
-            spec.input,
+            &spec.input,
             &spec.args,
             directory,
             identity,
@@ -9459,7 +9500,7 @@ fn run_runtime_job(
             },
         }
     } else {
-        let source_path = directory.join(spec.input);
+        let source_path = directory.join(spec.input.as_ref());
         if let Err(error) = fs::write(&source_path, spec.source.as_ref()) {
             return RuntimeJobOutcome {
                 result: Err(io_error(spec.write_label, &source_path, error)),
@@ -9508,11 +9549,11 @@ fn compile_missed_runtime_job(
                 };
             }
         };
-        if let Err(error) = fs::write(real_dir.join(spec.input), spec.source.as_ref()) {
+        if let Err(error) = fs::write(real_dir.join(spec.input.as_ref()), spec.source.as_ref()) {
             return RuntimeJobOutcome {
                 result: Err(io_error(
                     "write runtime source",
-                    &real_dir.join(spec.input),
+                    &real_dir.join(spec.input.as_ref()),
                     error,
                 )),
                 messages,
@@ -9523,7 +9564,7 @@ fn compile_missed_runtime_job(
         command
             .current_dir(&real_dir)
             .args(&spec.args)
-            .args(["-c", spec.input, "-o"])
+            .args(["-c", spec.input.as_ref(), "-o"])
             .arg(format!("{}.o", spec.unit));
         let message = match run_tool(&mut command, &spec.hint) {
             Ok(message) => message,
@@ -9556,7 +9597,7 @@ fn compile_missed_runtime_job(
             wrote_cache,
         }
     } else {
-        let source_path = directory.join(spec.input);
+        let source_path = directory.join(spec.input.as_ref());
         if let Err(error) = fs::write(&source_path, spec.source.as_ref()) {
             return RuntimeJobOutcome {
                 result: Err(io_error(spec.write_label, &source_path, error)),
@@ -9676,7 +9717,7 @@ impl RuntimeJobs {
             let output = directory.join(format!("{}.o", spec.unit));
             let mut prefix_messages = Vec::new();
             match crate::runtime_cache::prebuilt(
-                spec.unit,
+                &spec.unit,
                 &spec.source,
                 &spec.args,
                 identity.as_deref(),
@@ -9703,7 +9744,7 @@ impl RuntimeJobs {
             if let Some(id) = identity.as_deref()
                 && let Some(root) = crate::cache::default_root()
                 && let Some(key) =
-                    crate::cache::runtime_key(spec.unit, spec.source.as_bytes(), &spec.args, id)
+                    crate::cache::runtime_key(&spec.unit, spec.source.as_bytes(), &spec.args, id)
             {
                 let cache_res = opened_cache.get_or_insert_with(|| {
                     crate::cache::BuildCache::open(&root)

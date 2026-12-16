@@ -80,3 +80,49 @@ fn literal_runtime_names_do_not_select_runtime_modules() {
         assert!(llvm::duplicate_declarations(&ir).is_empty());
     }
 }
+
+#[test]
+fn pb48_embedded_partition_keeps_full_numeric_for_object_emit_and_partitions_standalone() {
+    use std::fs;
+    use std::process::Command;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("pb48-prebuilt-rs-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let proj = dir.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(
+        proj.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{3.25:.6f}\"\n    0\n",
+    )
+    .unwrap();
+    // `--emit llvm` is not a standalone executable/WASM (D5): embeds full numeric.ll.
+    let llvm_out = dir.join("out.ll");
+    let res = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["build", "-O0", "--emit", "llvm", "--no-kg", "-o"])
+        .arg(&llvm_out)
+        .arg(&proj)
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let ir = fs::read_to_string(&llvm_out).unwrap();
+    let defines = |sym: &str| {
+        let direct = format!(" @{sym}(");
+        let coff = format!(" @tz.weak.{sym}(");
+        ir.lines().any(|line| {
+            line.starts_with("define ") && (line.contains(&direct) || line.contains(&coff))
+        })
+    };
+    assert!(defines("tz_soft_format_fixed_small"));
+    assert!(defines("tz_rat64_op"));
+    fs::remove_dir_all(&dir).unwrap();
+}
