@@ -111,23 +111,23 @@ private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
     let full = String.join (ref nl) (ref line_arr) + "\n"
     Utf8String.to_bytes (Utf8String.of_str (ref full))
 
-private def rec time_samples_loop :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> own Vec<f64> -> own i64 -> IO<('a * [f64] * i64)> = \i samples ctx action times sink ->
+private def rec time_samples_state_loop :: own i64 -> own i64 -> ref 'ctx -> own 'st -> own (ref 'ctx -> 'st -> ('a * i64 * 'st)) -> own Vec<f64> -> own i64 -> IO<('a * 'st * [f64] * i64)> = \i samples ctx state action times sink ->
     IO {
         let! t0 = now_ns ()
-        let (res, tag) = action ctx
+        let (res, tag, next_state) = action ctx state
         let! t1 = now_ns ()
         let next_sink = sink ^ tag
         let next_times =
             if i >= 0 then Vec.push_owned (((t1 - t0) as f64) / 1000000.0) times
             else times
         if i + 1 < samples then
-            return! time_samples_loop (i + 1) samples ctx action next_times next_sink
+            return! time_samples_state_loop (i + 1) samples ctx next_state action next_times next_sink
         else
-            return (res, Vec.to_array next_times, next_sink)
+            return (res, next_state, Vec.to_array next_times, next_sink)
     }
 
-private def time_samples :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> IO<('a * [f64] * i64)> = \warmups samples ctx action ->
-    time_samples_loop (0 - warmups) samples ctx action (Vec.with_cap samples) 0
+private def time_samples_state :: own i64 -> own i64 -> ref 'ctx -> own 'st -> own (ref 'ctx -> 'st -> ('a * i64 * 'st)) -> IO<('a * 'st * [f64] * i64)> = \warmups samples ctx state action ->
+    time_samples_state_loop (0 - warmups) samples ctx state action (Vec.with_cap samples) 0
 
 def main :: unit -> i32 = \() ->
     let! args_res = Env.args ()
@@ -166,18 +166,21 @@ def main :: unit -> i32 = \() ->
                     let re_pre = RegexEngine.compile (ref PAT_PREFILTER)
                     let re_dfa = RegexEngine.compile (ref PAT_DFA)
                     let re_cap = RegexEngine.compile (ref PAT_CAPTURES)
+                    let sc_pre0 = RegexEngine.make_cache (ref re_pre)
+                    let sc_dfa0 = RegexEngine.make_cache (ref re_dfa)
+                    let sc_cap0 = RegexEngine.make_cache (ref re_cap)
 
-                    let! ((pre_cnt, pre_sum), t_pre, s1) = time_samples warmups samples (ref text) (\txt ->
-                        let (c, h) = RegexEngine.scan_stats (ref re_pre) txt false
-                        ((c, h), (h as i64) ^ c))
+                    let! ((pre_cnt, pre_sum), _sc_pre1, t_pre, s1) = time_samples_state warmups samples (ref text) sc_pre0 (\txt sc ->
+                        let (c, h, sc_next) = RegexEngine.scan_stats_with (ref re_pre) txt false sc
+                        ((c, h), (h as i64) ^ c, sc_next))
 
-                    let! ((dfa_cnt, dfa_sum), t_dfa, s2) = time_samples warmups samples (ref text) (\txt ->
-                        let (c, h) = RegexEngine.scan_stats (ref re_dfa) txt false
-                        ((c, h), (h as i64) ^ c))
+                    let! ((dfa_cnt, dfa_sum), _sc_dfa1, t_dfa, s2) = time_samples_state warmups samples (ref text) sc_dfa0 (\txt sc ->
+                        let (c, h, sc_next) = RegexEngine.scan_stats_with (ref re_dfa) txt false sc
+                        ((c, h), (h as i64) ^ c, sc_next))
 
-                    let! ((cap_cnt, cap_sum), t_cap, s3) = time_samples warmups samples (ref text) (\txt ->
-                        let (c, h) = RegexEngine.scan_stats (ref re_cap) txt true
-                        ((c, h), (h as i64) ^ c))
+                    let! ((cap_cnt, cap_sum), _sc_cap1, t_cap, s3) = time_samples_state warmups samples (ref text) sc_cap0 (\txt sc ->
+                        let (c, h, sc_next) = RegexEngine.scan_stats_with (ref re_cap) txt true sc
+                        ((c, h), (h as i64) ^ c, sc_next))
 
                     if (s1 ^ s2 ^ s3) == -9223372036854775807 then 3
                     else

@@ -569,7 +569,8 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 `Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`bsearch`、`each`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
 `push`・`add`・`insert`・`remove_at`・`reverse`・`sort` などの更新操作は所有する Vec インスタンスを消費して更新後の新しい Vec インスタンスを返却します。`remove` と `remove_all` は結果との組 `(Vec, bool)`・`(Vec, i64)`、`pop` はタプル `(残りのVec, Maybe<末尾要素>)` を返します。
 `Vec.get`、`clone`、および要素を値で受け取るコールバックの関数（`find_index`、`exists`、`sort_with`、`remove_all`、`get_range` など）は要素型に対して `Copy` 制約を要求します。関数名の末尾に `r` を付けた形（`find_indexr`、`existsr`、`sort_withr`、`remove_allr`、`containsr` など）は要素や探す値を借用するので、`Copy` でない要素にも使えます。`_from` と `_range` を付けた範囲指定の関数は、値で受ける形だけです。
-`push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放し、
+`push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放しつつ既存バッファ容量を保持します。
+`Vec.fill value values`（`Copy<T>`）は長さと容量を維持したまま全初期化済み要素を `value` で上書きし（`Array.fill` 経由のバルク／`memset` 経路へ下降）、`Vec.resize length value values`（`Copy<T>`）は既存容量を再利用しつつ長さを `length` へ合わせます（縮小時は切り詰め、伸長時は `value` を末尾追記、負の長さはトラップ）。所有値 `Vec` や `PriorityQueue` をレコードにまとめて線形スレッディング（`own Scratch -> (Result * Scratch)`）し、`Vec.clear`・`Vec.fill`・`Vec.resize`・`PriorityQueue.clear` で再利用することで、`ref mut` や破壊的ループを用いずに再確保ゼロの純粋関数型スクラッチ／エポック状態管理を記述できます。
 `set` および `swap` は既存インデックス要素の安全な更新および交換を行います。
 `at` は要素への共有借用参照を返し、範囲外アクセスの場合は安全にトラップします（`get` は範囲外に対して `None` を返します）。
 インデックス添字アクセスおよび `for` ループによる走査にも対応しており、非 Copy な要素は借用参照として安全に取り扱われます（要素への排他参照は関数 `Vec.at_mut` で得ます。添字の形の排他借用 `ref mut values[i]` はありません）。

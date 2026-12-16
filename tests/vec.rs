@@ -1543,3 +1543,126 @@ test "Vec.sort_withr comparator trap propagates on Vec<string>" =
         }
     }
 }
+
+/// PR59: `Vec.fill`, `Vec.resize`, and owned `Vec.clear` / `PriorityQueue.clear` preserve capacity
+/// with zero reallocations on reuse; `Vec.resize` traps on negative length across native and WASM.
+#[test]
+fn vec_fill_resize_and_clear_reuse_preserve_capacity() {
+    let source = r#"test "Vec.fill handles empty and non-empty while keeping capacity and 0 allocs" =
+    let empty0: Vec<i64> = Vec.with_cap 16
+    let start0 = Alloc.snapshot ()
+    let empty1 = Vec.fill 42 empty0
+    let used0 = Alloc.since start0
+    let filled0 = Vec.with_cap 16 |> Vec.add 1 |> Vec.add 2 |> Vec.add 3 |> Vec.add 4
+    let cap_before = Vec.cap (ref filled0)
+    let start1 = Alloc.snapshot ()
+    let filled1 = Vec.fill 99 filled0
+    let used1 = Alloc.since start1
+    Test.is_true (
+        Vec.len (ref empty1) == 0 && Vec.cap (ref empty1) == 16 && used0.allocs == 0 && used0.reallocs == 0
+        && Vec.cap (ref filled1) == cap_before && used1.allocs == 0 && used1.reallocs == 0
+        && Vec.to_array filled1 == [99, 99, 99, 99]
+    )
+
+test "Vec.resize handles empty shrink same grow and zero-alloc reuse within capacity" =
+    let v0: Vec<i64> = Vec.with_cap 16
+    let start = Alloc.snapshot ()
+    let v1 = Vec.resize 0 7 v0
+    let v2 = Vec.resize 6 5 v1
+    let v3 = Vec.resize 6 9 v2
+    let v4 = Vec.resize 3 0 v3
+    let v5 = Vec.resize 8 11 v4
+    let used = Alloc.since start
+    let cap_mid = Vec.cap (ref v5)
+    let arr_mid = Vec.to_array v5
+    // Grow beyond existing capacity.
+    let v6 = Vec.of_array [1, 2] |> Vec.resize 10 3
+    Test.is_true (
+        cap_mid == 16 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+        && arr_mid == [5, 5, 5, 11, 11, 11, 11, 11]
+        && Vec.len (ref v6) == 10 && v6[0] == 1 && v6[1] == 2 && v6[2] == 3 && v6[9] == 3
+    )
+
+test "owned Vec.clear and PriorityQueue.clear reuse capacity with zero allocations" =
+    let v0: Vec<i64> = Vec.with_cap 32
+    let pq0: PriorityQueue<i64, i64> = PriorityQueue.with_cap 32
+    let start = Alloc.snapshot ()
+    let mut v = v0
+    let mut pq = pq0
+    for round in 0 ..< 4 do
+        v = Vec.clear v
+        pq = PriorityQueue.clear pq
+        for i in 0 ..< 16 do
+            v = Vec.push_owned (i + round) v
+            pq = PriorityQueue.push i (16 - i + round) pq
+    let used = Alloc.since start
+    Test.is_true (
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+        && Vec.cap (ref v) == 32 && Vec.len (ref v) == 16
+        && PriorityQueue.cap (ref pq) == 32 && PriorityQueue.len (ref pq) == 16
+    )
+
+test "linear epoch scratch wrap-around resets stamp buffer via Vec.fill with zero allocations" =
+    let stamp0 = Vec.of_array (Array.create 8 0x7fffffffi)
+    let start = Alloc.snapshot ()
+    let epoch0 = 0x7fffffffi
+    let (epoch1, stamp1) =
+        if epoch0 == 0x7fffffffi then (1i, Vec.fill 0i stamp0)
+        else (epoch0 + 1i, stamp0)
+    let stamp2 = Vec.set 3 epoch1 stamp1
+    let used = Alloc.since start
+    Test.is_true (
+        epoch1 == 1i && stamp2[0] == 0i && stamp2[3] == 1i && stamp2[7] == 0i
+        && Vec.cap (ref stamp2) == 8 && used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+    )
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let trap_source = r#"test "Vec.resize rejects negative length" =
+    let v = Vec.of_array [1, 2, 3]
+    let _v2 = Vec.resize (-1) 0 v
+    ()
+"#;
+    let trap_module =
+        analyze(trap_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for (target, optimization) in [(Target::Native, 0), (Target::Wasm32, 3)] {
+        let report = run_tests(
+            &trap_module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_some(),
+            "{target:?} -O{optimization}: negative Vec.resize did not trap"
+        );
+    }
+}
