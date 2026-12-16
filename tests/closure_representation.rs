@@ -717,3 +717,83 @@ fn split_units_handle_on_demand_adapters_across_modules() {
         "unrelated module unit stays byte-for-byte identical"
     );
 }
+
+#[test]
+fn pr55_drop_captures_and_escaping_partial_applications() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+
+    let source = r#"
+record Tracked {
+    id: i64,
+    counter: Arc<Atomic<i64>>
+}
+
+instance Drop<Tracked> {
+    fn drop value =
+        let _ = Atomic.fetch_add (Arc.get (ref value.counter)) value.id
+        ()
+}
+
+def apply2 :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64
+fn apply2 f a b = f a b
+
+def make_partial :: i64 -> i64 -> (i64 -> i64)
+fn make_partial base scale =
+    let xs = [base, scale]
+    \x -> x * xs[1] + xs[0]
+
+def add_three :: i64 -> i64 -> i64 -> i64
+fn add_three a b c = a * 100 + b * 10 + c
+
+def escape_partial :: i64 -> (i64 -> i64)
+fn escape_partial a = add_three a 2
+
+test "owned and Drop captures in piped HOF drop exactly once" =
+    let drops = Arc.new (Atomic.create 0)
+    let res = {
+        let t = Arc.new (Tracked { id: 17, counter: Arc.share (ref drops) });
+        let v = Vec.of_array [10, 20, 30];
+        let out =
+            Iter.range 0 3
+            |> Iter.fold (\acc i -> Vec.push_owned (i * 10 + (Arc.get (ref t)).id) acc) v;
+        out[0] + out[1] + out[2] + out[3] + out[4] + out[5]
+    }
+    // [10, 20, 30, 17, 27, 37] => sum = 141
+    assert (res == 141)
+    assert (Atomic.load (Arc.get (ref drops)) == 17)
+
+test "escaping partial applications keep valid heap closures" =
+    let f = make_partial 5 3
+    let g = escape_partial 4
+    let r1 = 10 |> f
+    let r2 = 7 |> g
+    let r3 = 2 |> apply2 (\a b -> f a + g b) 4
+    assert (r1 == 35)
+    assert (r2 == 427)
+    assert (r3 == (4 * 3 + 5) + (400 + 20 + 2))
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

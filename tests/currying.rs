@@ -571,3 +571,27 @@ fn on_demand_adapters_follow_partial_application_and_higher_order_use() {
     assert!(partial_ir.contains("@tz.desc.Main.add3.1 = "));
     assert!(!partial_ir.contains("@tz.apply.Main.answer."));
 }
+
+#[test]
+fn pr55_pipe_and_chained_multi_arg_uncurried_application() {
+    let direct = analyze(
+        "def add3 :: i32 -> i32 -> i32 -> i32
+         fn add3 a b c = a + b + c
+         def piped :: i32 -> i32
+         fn piped x = x |> add3 1 2
+         def chained :: i32 -> i32
+         fn chained x = ((add3 1) 2) x
+         def piped_chained :: i32 -> i32
+         fn piped_chained x = x |> ((add3 1) 2)",
+    )
+    .unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&direct, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&direct, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert!(!ir.contains("@tz.apply.Main.add3."), "wasm={wasm}\n{ir}");
+        assert!(!ir.contains("@tz.desc.Main.add3."), "wasm={wasm}\n{ir}");
+    }
+}

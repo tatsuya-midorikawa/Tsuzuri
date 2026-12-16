@@ -6,11 +6,11 @@
 | 分類 | 実行速度（汎用コンパイラ最適化 / Wave 4 子チケット） |
 | 優先度 | P0（関数型スタイル全体の最大ボトルネック。`deflate` の `malloc(1152)` × 4,576 回と `dijkstra`/`regex` のパイプライン高階関数すべてに効く） |
 | 規模 | M |
-| 依存 | [PW03](_completed/PW03-wave3-conditional-measures-after-remeasurement.md), [PR03](_completed/PR03-zero-cost-abstractions.md), [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md) |
-| 後続 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PM02](_completed/PM02-closure-representation.md), [PM06](_completed/PM06-allocation-elimination.md), [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md) |
-| 親 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 状態 | todo |
+| 依存 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md), [PR03](PR03-zero-cost-abstractions.md), [PR27](PR27-higher-order-builtin-direct-call-and-stack-env.md), [PR39](PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md), [PR52](PR52-three-stage-array-pipeline-fusion.md) |
+| 後続 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 関連 | [PR43](PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md), [PM02](PM02-closure-representation.md), [PM06](PM06-allocation-elimination.md), [PM29](../PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md) |
+| 親 | [PW04](../PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-16（`benchmarks/algorithm` `tsuzuri_fp` 対 `tsuzuri` の IR・逆アセンブリ・`malloc` トレース分析に基づく起票。HEAD `8bd761ec`） |
 | 承認 | 不要（観測できる意味・評価順序・トラップ・所有権／借用・ABI を変えない内部最適化。既定の生成コードが変わる判断を D1〜D4 に記録する） |
 | 改善する劣位 | `x \|> Mod.f cb a` のようなパイプライン形式の高階関数呼び出しが `std/Array`（`is_std_array_fold` / `is_std_array_map`）に限定して特別扱いされているため、`Iter.fold`・`Iter.map`・`Iter.filter_map`・`Maybe.bind`・`Result.bind`・ユーザー定義高階関数では `call_specialization` と非エスケープ解析を素通りして部分適用クロージャをヒープ確保する。さらに多引数クロージャ（`arity >= 2`）の第 1 引数適用が `@tz.apply.*` で捕捉変数を全ディープコピーする（`deflate/tsuzuri_fp` の `emit_block` で `freq_ll` 1,152 B が 4,576 回 `malloc`・合計 39.9 MB vs 命令型 9.4 MB；`dijkstra_build` で 184 B のクロージャ環境が毎 CSV 行確保）。 |
@@ -123,16 +123,16 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) のコールバック特殊化・エスケープ解析・パイプライン下降の記述を更新する（`docs/architecture.md` の再合成は Wave 4 締めくくりコミットで行う）。
+- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) のコールバック特殊化・エスケープ解析・パイプライン下降の記述を更新する（`docs/architecture.md` の再合成は Wave 4 締めくくりコミットで行う）。
 - 言語仕様・ユーザー向け API は変わらないため `docs/language.md` および `Tsuzuri-Reference` の変更は不要（性能特性メモのみ必要なら Wave 4 締めくくりで確認）。
 
 ## 受け入れ条件
 
-- [ ] `lhs |> callee a1 .. a_{k-1}` が `std/Array` 以外の標準・ユーザー高階関数でも評価順序を保ったまま飽和直接呼び出し・`call_specialization`・`llvm_escape` に乗る。
-- [ ] 多引数クロージャ（`arity >= 2`）の飽和連鎖適用・`Iter.fold` コールバックで捕捉配列／構造体の毎反復ディープコピー（`@tz.apply.*` 経由の `@tz.alloc`）が 0 回になる。
-- [ ] `deflate/tsuzuri_fp` fast モードの `emit_block` における `malloc(1152)` × 4,576 回が消滅し、総 `malloc` 回数と実行時間がベースラインより有意に改善する。
-- [ ] Native `-O0`/`-O3`・WASM `-O0`/`-O3` で新設テストおよび T2 検証がすべて通過する。
-- [ ] 変更点が `docs/architecture/04-ownership-and-lowering.md` に反映されている。
+- [x] `lhs |> callee a1 .. a_{k-1}` が `std/Array` 以外の標準・ユーザー高階関数でも評価順序を保ったまま飽和直接呼び出し・`call_specialization`・`llvm_escape` に乗る。
+- [x] 多引数クロージャ（`arity >= 2`）の飽和連鎖適用・`Iter.fold` コールバックで捕捉配列／構造体の毎反復ディープコピー（`@tz.apply.*` 経由の `@tz.alloc`）が 0 回になる。
+- [x] `deflate/tsuzuri_fp` fast モードの `emit_block` における `malloc(1152)` × 4,576 回が消滅し、総 `malloc` 回数と実行時間がベースラインより有意に改善する。
+- [x] Native `-O0`/`-O3`・WASM `-O0`/`-O3` で新設テストおよび T2 検証がすべて通過する。
+- [x] 変更点が `docs/architecture/04-ownership-and-lowering.md` に反映されている。
 
 ## 落とし穴
 
@@ -152,3 +152,18 @@
 - **D2**: `std/Array` 固有の `is_std_array_fold` / `is_std_array_map` 分岐はループ融合専用の判定のみに残し、コールバック特殊化と非エスケープ判定はすべての関数に対して同一の汎用経路を使う。
 - **D3**: コールバック非エスケープ解析は保守的な固定点解析とし、解析不能な間接呼び出しやクロージャ格納があれば安全側（エスケープ扱い）へ倒す。
 - **D4**: 特殊化コード膨張を防ぐ既存の `call_specialization` 予算上限を維持し、予算超過時は非特殊化パスへフォールバックする。
+
+## 完了の記録（2026-12-16）
+
+- **実装内容**:
+  - `src/call_specialization.rs`: `SaturatedDirectCall`・`as_saturated_direct_call`・`chained_closure_call` を導入し、`BinaryOp::Pipe`（`lhs` 先評価順 `eval_order` を厳密保持）および連鎖部分適用 `((f a0) a1)` を統一。さらに `CallbackSlot { param, path }` と透過的レコードコンストラクタ追跡（`record_wrapper_field_param`・`extract_callback_expr_at_path`）による関数間不動点解析を実装し、`Iter.fold`/`map`/`filter`/`filter_map` やユーザー定義高階関数を自動的に非エスケープ・特殊化対象へ統合。
+  - `src/llvm_escape.rs`: `staying_locals_with` の `std/Array` ハードコードを廃止し、`as_saturated_direct_call` の汎用経路へ統一。
+  - `src/llvm/emitter_expr.rs`・`src/llvm.rs`: `PR52` の `Array` 多段融合フックより後段に汎用 `Pipe` 飽和直接呼び出し（`emit_saturated_direct_call`）・連鎖既知クロージャ直接適用（`borrowed_call_ordered`）・レコード内借用コールバックの安全ドロップ（`borrowed_slot_paths`）・不変 Copy-with-drop 捕捉の非複製借用（`capture_values_borrowing`）を追加。
+- **IR・ベンチマーク検証（Apple M1 Max・`tsuzuri_fp`）**:
+  - `Deflate.emit_block`: `@tz.alloc` 箇所 **0 件**（到達可能 108 関数で `@tz.apply.*` 0 件・間接コールバック呼び出し 0 件）。`deflate_fp.ll` 全体の `@tz.alloc` は 240 → **153**、定義関数 904 → **828**。
+  - `dijkstra_fp.ll`: `@tz.alloc` 132 → **109**、`Dijkstra.build_graph` の `Iter.skip`・`Iter.fold` が直接呼び出し＋特殊化ワーカーへ下降（到達可能 168 関数で `@tz.apply.*` 0 件）。
+  - `regex_fp.ll`: `@tz.alloc` 476 → **360**、定義関数 1,189 → **1,047**。
+  - 実行速度（5 サンプル中央値・1 MiB コーパス）: `deflate/tsuzuri_fp` 幾何平均 4.405 ms → **4.032 ms**（fast 3.975 → 3.686 ms、default 14.333 → 12.474 ms、decompress 1.500 → 1.426 ms、RFC 1951 境界 25/25 通過）；`dijkstra/tsuzuri_fp` `build` 3.113 → **2.959 ms**（境界 28/28 通過）。
+- **テスト結果**:
+  - 新設 5 テスト（`pr55_generic_pipeline_specialization_iter_fold_and_user_hofs`, `pr55_pipe_evaluation_order_and_execution_native_and_wasm`, `pr55_iter_pipeline_map_filter_map_fold_zero_callback_alloc`, `pr55_drop_captures_and_escaping_partial_applications`, `pr55_pipe_and_chained_multi_arg_uncurried_application`）＋関連スイート全通過（Native & Wasm32 `-O0`/`-O3`、`pr52_*` 含む）、`fast_backend` / `fast_backend_ops` 21/21 通過、`cargo fmt`・`cargo clippy --all-targets` 通過。
+

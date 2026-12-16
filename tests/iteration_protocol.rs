@@ -611,3 +611,122 @@ fn c19_rejects_invalid_iterator_instances_constraints_and_effects() {
         "@terminates must reject unbounded Iterator loop"
     );
 }
+
+#[test]
+fn pr55_iter_pipeline_map_filter_map_fold_zero_callback_alloc() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let ir_source = r#"
+def pipeline :: ref [i64] -> [i64] -> i64 -> i64 -> i64
+fn pipeline xs big bias limit =
+    let total =
+        Iter.slice xs
+        |> Iter.map (\(x: ref i64) -> (deref x) + big[0] + bias)
+        |> Iter.filter_map (\x -> if x > limit + big[1] then Maybe.Some (x * 2) else Maybe.None)
+        |> Iter.fold (\acc x -> acc + x + big[2]) 0
+    total + big.length
+"#;
+    let ir_module = analyze(ir_source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&ir_module, llvm::Entry::Library, wasm).unwrap(),
+            "deterministic IR (wasm={wasm})"
+        );
+        let mut visited = std::collections::BTreeSet::new();
+        let mut pending = vec!["tz.fn.Main.pipeline".to_owned()];
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            let Some(block) = ir.split("\n\n").find(|blk| {
+                blk.starts_with("define ")
+                    && blk.lines().next().unwrap().contains(&format!("@{name}("))
+            }) else {
+                continue;
+            };
+            for line in block.lines().filter(|line| line.contains("call ")) {
+                let (_, call) = line.split_once("call ").unwrap();
+                let callee = call.split_once('(').map_or(call, |(c, _)| c);
+                let (_, target) = callee
+                    .split_once('@')
+                    .unwrap_or_else(|| panic!("wasm={wasm} {name}: indirect call: {line}"));
+                assert_ne!(target, "tz.alloc", "wasm={wasm} {name}: {line}");
+                assert_ne!(target, "tz.closure.clone", "wasm={wasm} {name}: {line}");
+                assert!(
+                    !target.starts_with("tz.apply."),
+                    "wasm={wasm} {name}: {line}"
+                );
+                if target.starts_with("tz.") && target != "tz.closure.drop" {
+                    pending.push(target.to_owned());
+                }
+            }
+        }
+    }
+
+    let exec_source = r#"
+record OwnedCount {
+    label: string,
+    remaining: i64
+}
+
+instance Iterator<OwnedCount, i64> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            let n = self.label.length
+            let next_rem = self.remaining - 1
+            let copy = String.repeat 1 (ref self.label)
+            deref self = OwnedCount { label: copy, remaining: next_rem }
+            Maybe.Some n
+}
+
+test "iter slice map filter_map fold pipeline produces exact result" =
+    let xs = [1, 2, 3, 4, 5]
+    let big = [10, 12, 100]
+    let total =
+        Iter.slice (ref xs)
+        |> Iter.map (\(x: ref i64) -> (deref x) + big[0] + 1)
+        |> Iter.filter_map (\x -> if x > 2 + big[1] then Maybe.Some (x * 2) else Maybe.None)
+        |> Iter.fold (\acc x -> acc + x + big[2]) 0
+    // mapped: 12, 13, 14, 15, 16; >14 => 15, 16 => doubled: 30, 32 => +100 each => 262
+    assert (total == 262)
+    assert (big[0] == 10 && big[1] == 12 && big[2] == 100)
+
+test "iter map over owned-element iterator preserves drops" =
+    let label = "hel" + "lo"
+    let bias = [1, 2, 3]
+    let total =
+        OwnedCount { label, remaining: 2 }
+        |> Iter.map (\(n: i64) -> n + bias[2])
+        |> Iter.fold (\acc n -> acc + n + bias[0]) 0
+    // 2 iterations of (5 + 3 + 1) = 18
+    assert (total == 18)
+    assert (bias[0] == 1)
+"#;
+    let exec_module = analyze(exec_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &exec_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
