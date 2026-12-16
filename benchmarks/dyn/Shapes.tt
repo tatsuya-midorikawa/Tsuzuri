@@ -1,3 +1,7 @@
 class Shape<'a> {
     def area :: ref 'a -> i64
 }
+
+class Many<'a> {
+    def area :: ref 'a -> i64
+}

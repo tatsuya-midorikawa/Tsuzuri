@@ -79,3 +79,70 @@ fn generic_total count rounds =
     for _round in 1i64 ..= rounds do
         total = total + sum_areas (ref squares) + sum_areas (ref rects) + sum_areas (ref tris)
     total
+
+def random_kind :: own i64 -> i64
+fn random_kind i =
+    let h = (i as i64u) * 6364136223846793005i64u + 1442695040888963407i64u
+    (((h ^ (h >>> 29)) >>> 16) % 3i64u) as i64
+
+def make_dyn_random :: own i64 -> dyn Shapes.Shape
+fn make_dyn_random i =
+    match random_kind i with
+    | 0 -> Dyn.of (square i)
+    | 1 -> Dyn.of (rect i)
+    | _ -> Dyn.of (tri i)
+
+def make_figure_random :: own i64 -> Figure
+fn make_figure_random i =
+    match random_kind i with
+    | 0 -> FigSquare (i % 7)
+    | 1 -> FigRect (i % 5, i % 11)
+    | _ -> FigTri (i % 13, i % 3)
+
+export def dyn_random_total :: own i64 -> own i64 -> i64
+fn dyn_random_total count rounds =
+    let items = Array.init count make_dyn_random
+    let mut total = 0i64
+    for _round in 1i64 ..= rounds do
+        for index in 0i64 ..= (count - 1) do total = total + Shapes.Shape.area (ref items[index])
+    total
+
+export def union_random_total :: own i64 -> own i64 -> i64
+fn union_random_total count rounds =
+    let items = Array.init count make_figure_random
+    let mut total = 0i64
+    for _round in 1i64 ..= rounds do
+        for index in 0i64 ..= (count - 1) do total = total + figure_area items[index]
+    total
+
+record ManyA { side: i64 }
+record ManyB { w: i64, h: i64 }
+record ManyC { base: i64, h: i64 }
+record ManyD { r: i64 }
+record ManyE { a: i64, b: i64 }
+record ManyF { p: i64, q: i64 }
+
+instance Shapes.Many<ManyA> { fn area x = x.side * x.side }
+instance Shapes.Many<ManyB> { fn area x = x.w * x.h }
+instance Shapes.Many<ManyC> { fn area x = x.base * x.h / 2 }
+instance Shapes.Many<ManyD> { fn area x = x.r * x.r * 3 }
+instance Shapes.Many<ManyE> { fn area x = x.a * x.b + x.a }
+instance Shapes.Many<ManyF> { fn area x = (x.p + x.q) * 2 }
+
+def make_many :: own i64 -> dyn Shapes.Many
+fn make_many i =
+    match i % 6 with
+    | 0 -> Dyn.of (ManyA { side: i % 7 })
+    | 1 -> Dyn.of (ManyB { w: i % 5, h: i % 11 })
+    | 2 -> Dyn.of (ManyC { base: i % 13, h: i % 3 })
+    | 3 -> Dyn.of (ManyD { r: i % 6 })
+    | 4 -> Dyn.of (ManyE { a: i % 9, b: i % 4 })
+    | _ -> Dyn.of (ManyF { p: i % 8, q: i % 7 })
+
+export def dyn_many_total :: own i64 -> own i64 -> i64
+fn dyn_many_total count rounds =
+    let items = Array.init count make_many
+    let mut total = 0i64
+    for _round in 1i64 ..= rounds do
+        for index in 0i64 ..= (count - 1) do total = total + Shapes.Many.area (ref items[index])
+    total

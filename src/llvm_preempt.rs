@@ -111,11 +111,13 @@ fn preemptible(name: &str, exports: &BTreeSet<String>) -> bool {
 
 /// The symbols of the functions whose cycles the IR may not show: a function in a cycle of the
 /// functions and lambdas that the source names (recursion, also through a closure), and a `dyn`
-/// dispatcher, whose calls go through a table.
+/// dispatcher, whose calls go through a table. Returns `(opaque, always_entry)` where
+/// `always_entry` holds `DynDispatch` functions that must still poll at entry even when a
+/// devirtualized branch also forms a direct IR cycle (PR53).
 pub(super) fn opaque_functions(
     module: &CheckedModule,
     function_names: &[String],
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, BTreeSet<String>) {
     fn named(expression: &TypedExpr, found: &mut BTreeSet<usize>) {
         match &expression.kind {
             TypedExprKind::Function(FunctionRef::User(id))
@@ -132,9 +134,11 @@ pub(super) fn opaque_functions(
     let count = module.functions.len();
     let mut edges = Vec::with_capacity(count);
     let mut opaque = BTreeSet::new();
+    let mut always_entry = BTreeSet::new();
     for (id, function) in module.functions.iter().enumerate() {
         if matches!(function.body.kind, TypedExprKind::DynDispatch { .. }) {
             opaque.insert(id);
+            always_entry.insert(id);
         }
         let mut found = BTreeSet::new();
         named(&function.body, &mut found);
@@ -150,13 +154,15 @@ pub(super) fn opaque_functions(
             opaque.extend(component);
         }
     }
-    opaque
-        .into_iter()
-        .filter_map(|id| {
-            let name = function_names.get(id).map(String::as_str).unwrap_or("");
-            (!name.is_empty()).then(|| format!("@tz.fn.{name}"))
-        })
-        .collect()
+    let to_names = |ids: BTreeSet<usize>| -> BTreeSet<String> {
+        ids.into_iter()
+            .filter_map(|id| {
+                let name = function_names.get(id).map(String::as_str).unwrap_or("");
+                (!name.is_empty()).then(|| format!("@tz.fn.{name}"))
+            })
+            .collect()
+    };
+    (to_names(opaque), to_names(always_entry))
 }
 
 /// Tarjan's strongly connected components of a graph, iteratively; they come out callees first.
@@ -569,7 +575,7 @@ fn check_sites(
 /// functions of `opaque_functions`.
 #[cfg(test)]
 pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> String {
-    with_preemption_checks_for(ir, opaque, None)
+    with_preemption_checks_for(ir, opaque, &BTreeSet::new(), None)
 }
 
 /// Adds cooperative preemption checks only to source functions in `reachable` (or all source
@@ -577,6 +583,7 @@ pub(crate) fn with_preemption_checks(ir: String, opaque: &BTreeSet<String>) -> S
 pub(crate) fn with_preemption_checks_for(
     ir: String,
     opaque: &BTreeSet<String>,
+    always_entry: &BTreeSet<String>,
     reachable: Option<&BTreeSet<String>>,
 ) -> String {
     let lines: Vec<&str> = ir.split_inclusive('\n').collect();
@@ -613,12 +620,13 @@ pub(crate) fn with_preemption_checks_for(
         {
             continue;
         }
+        let force_entry = always_entry.contains(function.name);
         let rules = Rules {
             heavy: &heavy,
-            recursive: cycles
-                .contains(function.name)
+            recursive: (!force_entry && cycles.contains(function.name))
                 .then_some(&recursive as &dyn Fn(&str) -> bool),
-            entry: opaque.contains(function.name) && !cycles.contains(function.name),
+            entry: force_entry
+                || (opaque.contains(function.name) && !cycles.contains(function.name)),
         };
         if let Some(found) = check_sites(&lines, function.header, function.close, &rules) {
             sites.extend(found);

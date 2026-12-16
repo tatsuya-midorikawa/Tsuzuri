@@ -1043,6 +1043,650 @@ test "inline ref i64 in region-bearing dyn allocates 0 bytes on both peek and co
 }
 
 #[test]
+fn pr53_closed_world_devirtualization() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. IR shape (D3), cap (D2), upcast slot deduplication, pruning, and determinism.
+    let shape_source = r#"
+class Shape<'a> {
+    def area :: ref 'a -> i64
+}
+class Extra<'a> {
+    def bonus :: ref 'a -> i64
+}
+class Many<'a> {
+    def area :: ref 'a -> i64
+}
+record Sq { side: i64 }
+record Re { w: i64, h: i64 }
+record Tr { b: i64, h: i64 }
+record Unreached { x: i64 }
+record M1 { a: i64 }
+record M2 { a: i64 }
+record M3 { a: i64 }
+record M4 { a: i64 }
+record M5 { a: i64 }
+
+instance Shape<Sq> { fn area s = s.side * s.side }
+instance Shape<Re> { fn area r = r.w * r.h }
+instance Shape<Tr> { fn area t = t.b * t.h / 2 }
+instance Shape<Unreached> { fn area u = u.x }
+instance Extra<Sq> { fn bonus s = s.side + 1 }
+
+instance Many<M1> { fn area x = x.a + 1 }
+instance Many<M2> { fn area x = x.a + 2 }
+instance Many<M3> { fn area x = x.a + 3 }
+instance Many<M4> { fn area x = x.a + 4 }
+instance Many<M5> { fn area x = x.a + 5 }
+
+def dead_maker :: own i64 -> dyn Shape = \n -> Dyn.of (Unreached { x: n })
+
+export def check_shape :: own i64 -> i64
+fn check_shape n =
+    let a: dyn Shape = Dyn.of (Sq { side: n })
+    let b: dyn Shape = Dyn.of (Re { w: n, h: 3 })
+    let c: dyn Shape = Dyn.of (Tr { b: n, h: 4 })
+    let ab: dyn (Shape, Extra) = Dyn.of (Sq { side: n + 1 })
+    let up: dyn Shape = Dyn.of ab
+    let ms: [dyn Many] = [
+        Dyn.of (M1 { a: n }),
+        Dyn.of (M2 { a: n }),
+        Dyn.of (M3 { a: n }),
+        Dyn.of (M4 { a: n }),
+        Dyn.of (M5 { a: n })
+    ]
+    let mut msum = 0i64
+    for i in 0i64 ..= 4i64 do msum = msum + Many.area (ref ms[i])
+    Shape.area (ref a) + Shape.area (ref b) + Shape.area (ref c) + Shape.area (ref up) + msum
+
+def main :: unit -> i32 = \() -> check_shape 4 as i32
+"#;
+    let shape_mod = analyze(shape_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    // Unpruned (`Entry::Library`): 4 distinct reachable implementations (Sq, Re, Tr, Unreached);
+    // upcast `ab` shares Sq's slot so total stays 4 (not 5 > cap) and still devirtualizes.
+    // Pruned (`Entry::Console` via `driver::build --emit llvm`): `dead_maker` / `Unreached` is
+    // pruned so only 3 candidates remain and the un-emitted adapter is never referenced.
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&shape_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&shape_mod, llvm::Entry::Library, wasm).unwrap()
+        );
+        let dispatch_bodies: Vec<(&str, &str)> = ir
+            .split("\ndefine internal fastcc ")
+            .skip(1)
+            .filter_map(|chunk| {
+                let header = chunk.lines().next()?;
+                let body = chunk.split("\n}\n").next()?;
+                if body.contains("getelementptr inbounds { ptr, ptr, i64, i64, [1 x ptr] }")
+                    && body.contains("load ptr, ptr ")
+                {
+                    Some((header, body))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let devirt_bodies: Vec<_> = dispatch_bodies
+            .iter()
+            .filter(|(_, body)| body.contains("icmp eq ptr "))
+            .collect();
+        let indirect_only: Vec<_> = dispatch_bodies
+            .iter()
+            .filter(|(_, body)| !body.contains("icmp eq ptr "))
+            .collect();
+        assert!(
+            !devirt_bodies.is_empty(),
+            "expected devirtualized Shape<dyn Shape>::area dispatch (wasm={wasm})"
+        );
+        assert!(
+            !indirect_only.is_empty(),
+            "expected indirect-only Many<dyn Many>::area dispatch (>4 candidates, wasm={wasm})"
+        );
+        for (header, body) in &devirt_bodies {
+            assert!(
+                !body.contains("tz.vtable."),
+                "must compare slot adapter addresses, never vtable addresses ({header}):\n{body}"
+            );
+            assert_eq!(
+                body.matches("icmp eq ptr ").count(),
+                4,
+                "expected 4 deduped slot comparisons (Sq upcast deduplicated, {header}, wasm={wasm}):\n{body}"
+            );
+            assert_eq!(
+                body.matches("call i64 @\"tz.dyn.slot.").count(),
+                4,
+                "expected 4 direct adapter calls ({header}, wasm={wasm}):\n{body}"
+            );
+            assert!(
+                body.contains("call i64 %"),
+                "must retain fallback indirect call ({header}, wasm={wasm}):\n{body}"
+            );
+        }
+    }
+    // Pruned build (`emit_native_build` with `Entry::Console`): `dead_maker` / `Unreached` is
+    // pruned so only 3 candidates remain and the un-emitted adapter is never referenced.
+    {
+        let ir = llvm::emit_native_build(
+            &shape_mod,
+            llvm::EmitOptions {
+                entry: llvm::Entry::Console,
+                wasm: false,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: llvm::Allocator::System,
+                f16: llvm::F16Path::Soft,
+            },
+            &[],
+            None,
+            false,
+        )
+        .unwrap()
+        .ir;
+        assert!(
+            !ir.contains("@\"tz.vtable.Main.Shape[Main.Unreached]\""),
+            "dead Unreached vtable must be pruned"
+        );
+        let devirt_body = ir
+            .split("\ndefine internal fastcc ")
+            .skip(1)
+            .find_map(|chunk| {
+                let body = chunk.split("\n}\n").next()?;
+                (body.contains("getelementptr inbounds { ptr, ptr, i64, i64, [1 x ptr] }")
+                    && body.contains("icmp eq ptr "))
+                .then_some(body)
+            })
+            .expect("pruned build must devirtualize Shape::area");
+        assert_eq!(
+            devirt_body.matches("icmp eq ptr ").count(),
+            3,
+            "pruned build should have exactly 3 reachable candidates:\n{devirt_body}"
+        );
+    }
+
+    // 2. Effect attributes still treat `dyn` dispatch as unknown (`E1031`).
+    let effect_err = analyze(
+        "class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n\
+         record Sq { side: i64 }\n\
+         instance Shape<Sq> { fn area s = s.side * s.side }\n\
+         @no_trap\n\
+         def measure :: ref dyn Shape -> i64 = \\s -> Shape.area s\n\
+         def main :: unit -> i32 = \\() ->\n    let d: dyn Shape = Dyn.of (Sq { side: 3 })\n    measure (ref d) as i32\n",
+    )
+    .unwrap_err();
+    assert_eq!(effect_err.code, "E1031");
+    assert_eq!(effect_err.kind, Some("effect_unknown_callee"));
+
+    // 3. Runtime end-to-end across receiver modes (ref, ref mut, own), inline (4B & 8B) + heap
+    // (16B) payloads, upcast, dyn Copy, dyn {r}, dyn Display, A26 anon union dyn Encode, >4 cap,
+    // and Alloc live == 0 on Native & Wasm32 at -O0/-O3 + Native Backend::Fast -O0.
+    let runtime_source = r#"
+class Base<'a> {
+    def tag :: ref 'a -> i64
+}
+class Base<'a> => Shape<'a> {
+    def area :: ref 'a -> i64
+    def scale :: ref mut 'a -> own i64 -> unit
+    def into_area :: own 'a -> i64
+}
+class Many<'a> {
+    def val :: ref 'a -> i64
+}
+
+record Small32 { v: i32 }
+record Square { side: i64 }
+record Rect { w: i64, h: i64 }
+record M1 { a: i64 }
+record M2 { a: i64 }
+record M3 { a: i64 }
+record M4 { a: i64 }
+record M5 { a: i64 }
+
+instance Base<Small32> { fn tag _ = 1 }
+instance Shape<Small32> {
+    fn area s = s.v as i64 * 2
+    fn scale s k = deref s = Small32 { v: (s.v as i64 * k) as i32 }
+    fn into_area s = s.v as i64 * 2 + 1
+}
+instance Base<Square> { fn tag _ = 2 }
+instance Shape<Square> {
+    fn area s = s.side * s.side
+    fn scale s k = deref s = Square { side: s.side * k }
+    fn into_area s = s.side * s.side + 2
+}
+instance Base<Rect> { fn tag _ = 3 }
+instance Shape<Rect> {
+    fn area r = r.w * r.h
+    fn scale r k = deref r = Rect { w: r.w * k, h: r.h }
+    fn into_area r = r.w * r.h + 3
+}
+
+instance Many<M1> { fn val x = x.a + 1 }
+instance Many<M2> { fn val x = x.a + 2 }
+instance Many<M3> { fn val x = x.a + 3 }
+instance Many<M4> { fn val x = x.a + 4 }
+instance Many<M5> { fn val x = x.a + 5 }
+
+record Borrowed {r} { p: ref {r} i64 }
+instance Base<Borrowed> { fn tag b = deref b.p }
+
+def box_borrowed {r} :: ref {r} i64 -> dyn Base {r}
+fn box_borrowed p = Dyn.of (Borrowed { p: p })
+
+test "1. devirtualized ref / ref mut / own, inline 4B & 8B + heap 16B, upcast, Copy, Display, anon union, >4 cap" =
+    let s0 = Alloc.snapshot ()
+    let mut d32: dyn Shape = Dyn.of (Small32 { v: 5i32 })
+    let mut dsq: dyn Shape = Dyn.of (Square { side: 4 })
+    let mut dre: dyn Shape = Dyn.of (Rect { w: 3, h: 7 })
+    Shape.scale (ref mut d32) 2
+    Shape.scale (ref mut dsq) 2
+    Shape.scale (ref mut dre) 2
+    let a32 = Shape.area (ref d32)
+    let asq = Shape.area (ref dsq)
+    let are = Shape.area (ref dre)
+    let c32 = Shape.into_area d32
+    let csq = Shape.into_area dsq
+    let cre = Shape.into_area dre
+
+    // Upcast + Copy
+    let cpy: dyn (Shape, Copy) = Dyn.of (Rect { w: 2, h: 9 })
+    let cpy2 = cpy
+    let up: dyn Base = Dyn.of cpy2
+    let up_tag = Base.tag (ref up)
+    let cpy_area = Shape.area (ref cpy)
+
+    // Region-bearing dyn Base {r}
+    let anchor = 41i64
+    let db = box_borrowed (ref anchor)
+    let b_tag = Base.tag (ref db)
+
+    // Builtin Display
+    let dd1: dyn Display = Dyn.of 123i64
+    let dd2: dyn Display = Dyn.of "hello"
+    let disp = Display.display (ref dd1) + ":" + Display.display (ref dd2)
+
+    // Anonymous union in built-in dyn Encode (A26)
+    let u1: (i64 | string) = 7i64
+    let u2: (i64 | string) = "abcd"
+    let stored_enc: [dyn Encode] = [Dyn.of u1, Dyn.of u2]
+    let mut enc_out = ""
+    for item in stored_enc do
+        enc_out = enc_out + (match Encode.encode item with
+            | Ok json -> String.from_utf8 (ref (Json.to_utf8 (ref json)))
+            | Error _ -> "err") + ";"
+
+    // >4 implementations stay indirect and return exact sum
+    let ms: [dyn Many] = [
+        Dyn.of (M1 { a: 10 }),
+        Dyn.of (M2 { a: 10 }),
+        Dyn.of (M3 { a: 10 }),
+        Dyn.of (M4 { a: 10 }),
+        Dyn.of (M5 { a: 10 })
+    ]
+    let mut msum = 0i64
+    for i in 0i64 ..= 4i64 do msum = msum + Many.val (ref ms[i])
+
+    let _keep = disp.length + ms.length + enc_out.length
+    Test.equal (ref 20i64) (ref a32)
+    Test.equal (ref 64i64) (ref asq)
+    Test.equal (ref 42i64) (ref are)
+    Test.equal (ref 21i64) (ref c32)
+    Test.equal (ref 66i64) (ref csq)
+    Test.equal (ref 45i64) (ref cre)
+    Test.equal (ref 3i64) (ref up_tag)
+    Test.equal (ref 18i64) (ref cpy_area)
+    Test.equal (ref 41i64) (ref b_tag)
+    Test.equal (ref "123:hello") (ref disp)
+    Test.equal (ref "7;\"abcd\";") (ref enc_out)
+    Test.equal (ref 65i64) (ref msum)
+    let _used = Alloc.since s0
+    Test.is_true true
+
+test "2. live allocations return to zero after devirtualized dyn scope" =
+    let run_once = \() ->
+        let mut d: dyn Shape = Dyn.of (Rect { w: 4, h: 5 })
+        Shape.scale (ref mut d) 3
+        let a = Shape.area (ref d)
+        let b = Shape.into_area d
+        a + b
+    let (stats, total) = Alloc.measure run_once
+    Test.equal (ref 123i64) (ref total)
+    Test.equal (ref stats.allocs) (ref stats.frees)
+"#;
+    let runtime_mod =
+        analyze(runtime_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &runtime_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Native dyn (C, Send) across tzroutine
+    let send_source = r#"
+class Shape<'a> {
+    def area :: ref 'a -> i64
+}
+record Sq { side: i64 }
+record Re { w: i64, h: i64 }
+instance Shape<Sq> { fn area s = s.side * s.side }
+instance Shape<Re> { fn area r = r.w * r.h }
+
+test "devirtualized dyn (Shape, Send) across tzroutine" =
+    let ch: Channel<dyn (Shape, Send)> = Channel.make 2
+    let tx = Channel.share ch
+    tzroutine {
+        Channel.send tx (Dyn.of (Sq { side: 6 }))
+        Channel.send tx (Dyn.of (Re { w: 3, h: 7 }))
+    }
+    let a = match Channel.recv ch with | Maybe.Some s -> Shape.area (ref s) | Maybe.None -> -1
+    let b = match Channel.recv ch with | Maybe.Some s -> Shape.area (ref s) | Maybe.None -> -1
+    Test.equal (ref 57i64) (ref (a + b))
+"#;
+    let send_mod = analyze(send_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &send_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Send Native -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "Send Native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    // Native Backend::Fast -O0
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        let report = run_tests(
+            &runtime_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: tsuzuri::driver::Backend::Fast,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Fast Native -O0: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "Fast Native -O0 {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Wasm32 Backend::Fast -O0 via driver::build
+    #[cfg(all(
+        feature = "fast-backend",
+        not(all(target_os = "windows", target_arch = "aarch64"))
+    ))]
+    {
+        use tsuzuri::driver::{Backend, BuildOptions, Emit, OptLevel};
+        let scratch = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("pr53-wasm-fast-test");
+        let _ = std::fs::remove_dir_all(&scratch);
+        let project_classes = "\
+class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n\
+class Extra<'a> {\n    def bonus :: ref 'a -> i64\n}\n\
+class Many<'a> {\n    def area :: ref 'a -> i64\n}\n";
+        let project_main = "\
+record Sq { side: i64 }\n\
+record Re { w: i64, h: i64 }\n\
+record Tr { b: i64, h: i64 }\n\
+record M1 { a: i64 }\n\
+record M2 { a: i64 }\n\
+record M3 { a: i64 }\n\
+record M4 { a: i64 }\n\
+record M5 { a: i64 }\n\
+instance Shapes.Shape<Sq> { fn area s = s.side * s.side }\n\
+instance Shapes.Shape<Re> { fn area r = r.w * r.h }\n\
+instance Shapes.Shape<Tr> { fn area t = t.b * t.h / 2 }\n\
+instance Shapes.Extra<Sq> { fn bonus s = s.side + 1 }\n\
+instance Shapes.Many<M1> { fn area x = x.a + 1 }\n\
+instance Shapes.Many<M2> { fn area x = x.a + 2 }\n\
+instance Shapes.Many<M3> { fn area x = x.a + 3 }\n\
+instance Shapes.Many<M4> { fn area x = x.a + 4 }\n\
+instance Shapes.Many<M5> { fn area x = x.a + 5 }\n\
+export def check_shape :: own i64 -> i64\n\
+fn check_shape n =\n\
+    let a: dyn Shapes.Shape = Dyn.of (Sq { side: n })\n\
+    let b: dyn Shapes.Shape = Dyn.of (Re { w: n, h: 3 })\n\
+    let c: dyn Shapes.Shape = Dyn.of (Tr { b: n, h: 4 })\n\
+    let ab: dyn (Shapes.Shape, Shapes.Extra) = Dyn.of (Sq { side: n + 1 })\n\
+    let up: dyn Shapes.Shape = Dyn.of ab\n\
+    let ms: [dyn Shapes.Many] = [\n\
+        Dyn.of (M1 { a: n }),\n\
+        Dyn.of (M2 { a: n }),\n\
+        Dyn.of (M3 { a: n }),\n\
+        Dyn.of (M4 { a: n }),\n\
+        Dyn.of (M5 { a: n })\n\
+    ]\n\
+    let mut msum = 0i64\n\
+    for i in 0i64 ..= 4i64 do msum = msum + Shapes.Many.area (ref ms[i])\n\
+    Shapes.Shape.area (ref a) + Shapes.Shape.area (ref b) + Shapes.Shape.area (ref c) + Shapes.Shape.area (ref up) + msum\n";
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("Shapes.tt"), project_classes).unwrap();
+        std::fs::write(scratch.join("Main.tz"), project_main).unwrap();
+        let project = tsuzuri::driver::Project::load(&scratch).unwrap();
+        let built_mod = project.analyze().unwrap();
+        let wasm_path = scratch.join("shape.wasm");
+        tsuzuri::driver::build(
+            &built_mod,
+            &project,
+            &wasm_path,
+            BuildOptions {
+                emit: Emit::Wasm,
+                target: Target::Wasm32,
+                optimization: OptLevel::O0,
+                backend: Backend::Fast,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("Fast Wasm32 -O0: {}", e.message));
+        let js = "\
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const bytes = fs.readFileSync(process.argv[1]);
+const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+// n=4: Sq(16) + Re(12) + Tr(8) + up Sq(25) + Many(5+6+7+8+9=35) = 96
+assert.equal(inst.exports.tz_check_shape(4n), 96n);
+";
+        let out = std::process::Command::new("node")
+            .arg("-e")
+            .arg(js)
+            .arg(&wasm_path)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(
+            out.status.success(),
+            "Fast Wasm32 node check failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn pr53_devirtualized_large_byval_and_preempt_poll() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    // 1. >4096 B promoted by-value Copy aggregate (own [i64; 600] = 4800 B) in a devirtualized
+    // dyn method must mint fresh SSA loads in rewrite_large_aggregates (no duplicate SSA locals).
+    let large_byval = r#"
+class Sink<'a> {
+    def feed :: ref 'a -> own [i64; 600] -> i64
+}
+record A { x: i64 }
+record B { y: i64 }
+instance Sink<A> { fn feed a buf = a.x + buf[0] + buf[599] }
+instance Sink<B> { fn feed b buf = b.y + buf[1] + buf[598] }
+
+test "devirtualized dyn method with >4 KiB promoted by-value parameter" =
+    let buf: [i64; 600] = FixedArray.init (\i -> i + 1)
+    let da: dyn Sink = Dyn.of (A { x: 10 })
+    let db: dyn Sink = Dyn.of (B { y: 20 })
+    let ra = Sink.feed (ref da) buf
+    let rb = Sink.feed (ref db) buf
+    Test.equal (ref 611i64) (ref ra)
+    Test.equal (ref 621i64) (ref rb)
+"#;
+    let large_mod =
+        analyze(large_byval).unwrap_or_else(|e| panic!("large_byval {}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &large_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("large_byval {target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "large_byval {target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+    #[cfg(all(feature = "fast-backend", unix))]
+    {
+        let report = run_tests(
+            &large_mod,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: tsuzuri::driver::Backend::Fast,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("large_byval Fast Native -O0: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "large_byval Fast Native -O0: {:?}",
+            report.results[0].failure
+        );
+    }
+
+    // 2. When one devirtualized concrete implementation recurses directly through dyn_dispatch
+    // (putting dyn_dispatch into IR cycles), dyn_dispatch must still keep its entry
+    // @tz.preempt.poll() so sibling indirectly-recursive or fallback branches cannot starve
+    // cooperative preemption.
+    let preempt_src = r#"
+class Step<'a> {
+    def run :: ref 'a -> own i64 -> i64
+}
+record Direct { tag: i64 }
+record Indirect { f: Owned.Function<i64, i64> }
+
+def box_direct {r} :: ref {r} i64 -> own i64 -> dyn Step {r} = \_ tag -> Dyn.of (Direct { tag: tag })
+def box_indirect {r} :: ref {r} i64 -> own Owned.Function<i64, i64> -> dyn Step {r} = \_ f -> Dyn.of (Indirect { f: f })
+
+def trampoline :: own i64 -> i64
+fn trampoline n =
+    if n <= 0 then 0
+    else
+        let anchor = 0i64
+        let d = box_direct (ref anchor) 1
+        Step.run (ref d) (n - 1)
+
+instance Step<Direct> {
+    fn run d n =
+        if n <= 0 then d.tag
+        else
+            let anchor = 0i64
+            let next = box_direct (ref anchor) d.tag
+            Step.run (ref next) (n - 1)
+}
+instance Step<Indirect> {
+    fn run ind n =
+        if n <= 0 then 2
+        else Owned.call (ref ind.f) (n - 1)
+}
+
+def main :: unit -> i32 = \() ->
+    let ch: Channel<i64> = Channel.make 1
+    let tx = Channel.share ch
+    tzroutine {
+        let anchor = 0i64
+        let a = box_direct (ref anchor) 1
+        let b = box_indirect (ref anchor) (Owned.function trampoline)
+        Channel.send tx (Step.run (ref a) 3 + Step.run (ref b) 3)
+    }
+    let _ = Channel.recv ch
+    0i32
+"#;
+    let preempt_mod =
+        analyze(preempt_src).unwrap_or_else(|e| panic!("preempt {}: {}", e.code, e.message));
+    let ir = llvm::emit(&preempt_mod, llvm::Entry::Console).unwrap();
+    let dispatch_start = ir
+        .find("define internal ")
+        .and_then(|_| {
+            ir.match_indices("define internal ")
+                .find(|&(idx, _)| {
+                    let line_end = ir[idx..].find('\n').unwrap_or(ir.len() - idx);
+                    let header = &ir[idx..idx + line_end];
+                    header.contains("$instance.")
+                        && header.contains(".run(")
+                        && ir[idx..].split("\n}\n").next().is_some_and(|body| {
+                            body.contains("tz.dyn.slot.") && body.contains("icmp eq ptr")
+                        })
+                })
+                .map(|(idx, _)| idx)
+        })
+        .expect("devirtualized Step::run dispatch function must exist");
+    let dispatch_body = ir[dispatch_start..]
+        .split("\n}\n")
+        .next()
+        .expect("dispatch function body");
+    let entry_block = dispatch_body
+        .split("\nb0:")
+        .next()
+        .expect("entry block before devirtualized branches");
+    assert!(
+        entry_block.contains("@tz.preempt.poll()"),
+        "devirtualized dyn_dispatch must keep entry @tz.preempt.poll() even when in IR cycles:\n{dispatch_body}"
+    );
+}
+
+#[test]
 fn pm19_wasm32_vtable_header_reports_target_i128_layout() {
     let source = r#"class Tag<'a> {
     def tag :: ref 'a -> i64
