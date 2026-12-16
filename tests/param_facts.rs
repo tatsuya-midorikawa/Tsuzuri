@@ -1740,3 +1740,54 @@ test "trap guard branch weights preserve runtime behavior" =
         }
     }
 }
+
+#[test]
+fn pr57_large_owned_param_and_sret_internal_abi_promotion() {
+    let source = r#"
+record BigState {
+    a: Vec<i64>,
+    b: Vec<i64>,
+    c: Vec<i64>,
+    d: Vec<i64>,
+    e: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+record SmallState {
+    a: Vec<i64>,
+    tag: i64
+}
+
+def step_big :: own BigState -> BigState
+fn step_big s =
+    { s with tag = s.tag + 1; a = Vec.push_owned s.tag s.a }
+
+def forward_big :: own BigState -> BigState
+fn forward_big s = step_big s
+
+def step_small :: own SmallState -> SmallState
+fn step_small s =
+    { s with tag = s.tag + 1 }
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let step_hdr = header(&ir, "step_big");
+        assert!(
+            step_hdr.contains("define internal fastcc void @tz.fn.Main.step_big(ptr noalias nonnull sret(%tz.record.Main.BigState) align 8 %tz.sret, ptr noalias noundef nonnull align 8 dereferenceable("),
+            "wasm={wasm}\n{step_hdr}"
+        );
+        // Tail-call sret forwarding: `forward_big` forwards `%tz.sret` directly without a temp alloca.
+        let fwd_body = function(&ir, "forward_big");
+        assert!(
+            fwd_body.contains("call fastcc void @tz.fn.Main.step_big(ptr sret(%tz.record.Main.BigState) align 8 %tz.sret,"),
+            "wasm={wasm}\n{fwd_body}"
+        );
+        // Small `<= 64 B` aggregates stay register/value-passed and value-returned (PR17).
+        let small_hdr = header(&ir, "step_small");
+        assert!(
+            small_hdr.contains("define internal fastcc %tz.record.Main.SmallState @tz.fn.Main.step_small(%tz.record.Main.SmallState %arg0)"),
+            "wasm={wasm}\n{small_hdr}"
+        );
+    }
+}

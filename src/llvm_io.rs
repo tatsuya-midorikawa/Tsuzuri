@@ -269,8 +269,7 @@ impl FunctionEmitter<'_, '_> {
                     == "get"
                 && function.signature.parameters.len() == 1
                 && function.signature.result == Type::Unit
-                && facts::promoted_byval_param(&function.signature.parameters[0], self.module)
-                    .is_none()
+                && facts::promoted_param(&function.signature.parameters[0], self.module).is_none()
             {
                 let result_ty = function.signature.parameters[0].clone();
                 if let Some(layout) = self.io_output_result_layout(&result_ty) {

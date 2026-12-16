@@ -219,6 +219,15 @@ pub(crate) fn target_storage_layout(
     compute_layout(ty, module, wasm32, false)
 }
 
+/// Exact LLVM byte size of `ty` on the active target (`wasm32 = ptr32`) when its size is invariant
+/// across wide-alignment (`i128` / SIMD) host ABI differences, so `@llvm.memcpy` can receive a
+/// literal integer byte count instead of an opaque `ptrtoint(getelementptr ...)`.
+pub(crate) fn exact_memcpy_size(ty: &Type, module: &CheckedModule, wasm32: bool) -> Option<usize> {
+    let full = compute_layout(ty, module, wasm32, false);
+    let capped = compute_layout(ty, module, wasm32, true);
+    (full == capped && full.0 > 0).then_some(full.0)
+}
+
 /// The size and alignment of a structure that stores `fields`, each a `(size, alignment)`, in this
 /// order.
 fn aggregate(fields: &mut dyn Iterator<Item = (usize, usize)>) -> (usize, usize) {

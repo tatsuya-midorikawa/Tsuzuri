@@ -4258,3 +4258,86 @@ fn documented_exceptions_of_annotated_reference_parameters() {
         check("2027", &source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
     }
 }
+
+#[test]
+fn pr57_large_owned_abi_preserves_export_closure_and_dyn_boundaries() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    let source = r#"
+record BigBox {
+    v0: Vec<i64>,
+    v1: Vec<i64>,
+    v2: Vec<i64>,
+    v3: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+class Stepper<'a> {
+    def run_step :: ref 'a -> own BigBox -> BigBox
+}
+
+record Adder { delta: i64 }
+
+instance Stepper<Adder> {
+    fn run_step self b = { b with tag = b.tag + self.delta; v0 = Vec.push_owned b.tag b.v0 }
+}
+
+def make_big :: i64 -> BigBox
+fn make_big seed =
+    BigBox {
+        v0: Vec.of_array [seed],
+        v1: Vec.of_array [seed + 1],
+        v2: Vec.of_array [seed + 2],
+        v3: Vec.of_array [seed + 3],
+        pad: FixedArray.init (\_ -> 0),
+        tag: seed
+    }
+
+def bump :: own BigBox -> BigBox
+fn bump b = { b with tag = b.tag + 10; v1 = Vec.push_owned b.tag b.v1 }
+
+export def run_export :: i64 -> i64
+fn run_export seed =
+    let b = bump (make_big seed)
+    b.tag + Vec.len (ref b.v1)
+
+test "large owned ABI across direct, closure, dyn, and export callers" =
+    let b0 = make_big 5
+    // Indirect closure call
+    let f: BigBox -> BigBox = bump
+    let b1 = f b0
+    // Dynamic dispatch (`dyn Stepper`)
+    let d: dyn Stepper = Dyn.of (Adder { delta: 7 })
+    let b2 = Stepper.run_step (ref d) b1
+    assert (b2.tag == 22)
+    assert (Vec.len (ref b2.v0) == 2 && b2.v0[1] == 15)
+    assert (Vec.len (ref b2.v1) == 2 && b2.v1[1] == 5)
+    assert (run_export 3 == 15)
+"#;
+    let module = tsuzuri::analyze(source).unwrap();
+    for (target, backend, opt) in [
+        (Target::Native, Backend::Llvm, 0),
+        (Target::Native, Backend::Llvm, 3),
+        (Target::Wasm32, Backend::Llvm, 0),
+        (Target::Wasm32, Backend::Llvm, 3),
+        (Target::Native, Backend::Fast, 0),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                backend,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} {backend:?} -O{opt}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} {backend:?} -O{opt}: {:?}",
+            report.results[0].failure
+        );
+    }
+}

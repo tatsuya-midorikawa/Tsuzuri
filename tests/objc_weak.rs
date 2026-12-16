@@ -531,3 +531,66 @@ fn a_program_without_weak_references_loads_no_code_of_them() {
         assert!(!ir.contains(absent), "{absent}\n{ir}");
     }
 }
+
+#[test]
+fn pr57_large_record_with_objc_weak_and_block_drops_and_zeroes() {
+    // PR57 Bug 7: > 64 B records (using `drop_slot_by_field` and `zero_slot_fields`) containing
+    // `ObjC.Weak` and `ObjC.Block` must NOT recurse into their scalar fields; they must emit
+    // `objc_destroyWeak`, `_Block_release`, and zeroinitializer stores on move.
+    let source = with_classes(
+        "
+record BigObjC {
+    weak: ObjC.Weak<NSWindow>,
+    blk: ObjC.Block<(unit -> unit)>,
+    pad: [i64; 64],
+    p0: i64
+}
+
+def nop :: i64 -> unit = \\_t -> ()
+
+def drop_big :: own BigObjC -> i64 = \\b -> b.p0
+
+def move_big :: own BigObjC -> bool -> i64 = \\b take ->
+    if take then
+        let _moved = drop_big b
+        1
+    else
+        0
+
+export def entry :: i64 = \\() ->
+    let window = make ()
+    let big = BigObjC {
+        weak: ObjC.weak (ref window),
+        blk: ObjC.block nop 0,
+        pad: FixedArray.init (\\_ -> 0),
+        p0: 1
+    }
+    move_big big true
+",
+    );
+    let ir = apple(&accepts(&source), llvm::Entry::Library);
+    let drop_start = ir
+        .find("define internal fastcc i64 @tz.fn.Main.drop_big(")
+        .expect("drop_big emitted");
+    let drop_body = &ir[drop_start..drop_start + ir[drop_start..].find("\n}\n").unwrap()];
+    assert!(
+        drop_body.contains("objc_destroyWeak"),
+        "drop_slot_by_field must release ObjC.Weak:\n{drop_body}"
+    );
+    assert!(
+        drop_body.contains("_Block_release"),
+        "drop_slot_by_field must release ObjC.Block:\n{drop_body}"
+    );
+    let move_start = ir
+        .find("define internal fastcc i64 @tz.fn.Main.move_big(")
+        .expect("move_big emitted");
+    let move_body = &ir[move_start..move_start + ir[move_start..].find("\n}\n").unwrap()];
+    assert!(
+        move_body.contains("ObjC.Weak") && move_body.contains("zeroinitializer"),
+        "zero_slot_fields must zero ObjC.Weak on conditional move:\n{move_body}"
+    );
+    assert!(
+        move_body.contains("ObjC.Block") && move_body.contains("zeroinitializer"),
+        "zero_slot_fields must zero ObjC.Block on conditional move:\n{move_body}"
+    );
+}

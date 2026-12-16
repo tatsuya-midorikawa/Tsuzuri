@@ -26,20 +26,16 @@ impl FunctionEmitter<'_, '_> {
         let count = target.parameters.len();
         let mut passed = Vec::with_capacity(count);
         for (ty, value) in parameters.iter().zip(values).take(count) {
-            if facts::promoted_byval_param(ty, self.module).is_some() {
+            if facts::promoted_param(ty, self.module).is_some() {
                 let slot = self.spill(ty, value);
                 passed.push(format!("ptr {slot}"));
             } else {
                 passed.push(format!("{} {value}", self.ty(ty)));
             }
         }
-        let arguments = passed.join(", ");
-        let mut result = self.value(format!(
-            "call fastcc {} @tz.fn.{}({arguments})",
-            self.ty(&target.signature.result),
-            self.globals.function_name(id)
-        ));
+        let symbol = format!("@tz.fn.{}", self.globals.function_name(id));
         let mut ty = target.signature.result.clone();
+        let mut result = self.emit_fastcc_call(&ty, &symbol, &passed, None);
         for (parameter, value) in parameters.iter().zip(values).skip(count) {
             (result, ty) = self.apply_value(&result, &ty, Some((parameter, value)), false);
         }

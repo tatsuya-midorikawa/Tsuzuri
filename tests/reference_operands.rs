@@ -215,8 +215,8 @@ def main :: unit -> i32 = \\() ->
     let mix_fn = extract_fn_body(&ir, "tz.fn.Main.owned_left_ref_right");
     assert_eq!(
         mix_fn.matches("@tz.free(").count(),
-        1,
-        "owned_left_ref_right must only have the zeroed own-param scope-exit free, never freeing borrowed right:\n{mix_fn}"
+        0,
+        "owned_left_ref_right must not free borrowed right or moved-out own param:\n{mix_fn}"
     );
     assert_eq!(run_exit_code(greet_src, true), 0);
 
