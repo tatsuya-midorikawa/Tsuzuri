@@ -1,0 +1,1242 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tsuzuri 性能改善計画案・採否検討ダッシュボード（改訂 2.1）</title>
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("perfPlanTheme"); } catch (e) {}
+    if (t !== "light" && t !== "dark") {
+      t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1020;
+    --bg-elev: #121a2f;
+    --bg-card: #162038;
+    --bg-hover: #1d2a49;
+    --bg-subtle: #0f1629;
+    --border: #2b3b62;
+    --border-subtle: #1f2c4d;
+    --text: #e6edf8;
+    --text-muted: #a5b4cf;
+    --text-dim: #8a9bbb;
+    --accent: #38bdf8;
+    --accent-fg: #7dd3fc;
+    --accent-soft: rgba(56, 189, 248, 0.15);
+    --tier-a: #10b981;
+    --tier-a-fg: #6ee7b7;
+    --tier-a-soft: rgba(16, 185, 129, 0.16);
+    --tier-b: #f59e0b;
+    --tier-b-fg: #fcd34d;
+    --tier-b-soft: rgba(245, 158, 11, 0.16);
+    --tier-c: #ef4444;
+    --tier-c-fg: #fca5a5;
+    --tier-c-soft: rgba(239, 68, 68, 0.16);
+    --tier-x: #a78bfa;
+    --tier-x-fg: #c4b5fd;
+    --tier-x-soft: rgba(167, 139, 250, 0.16);
+    --tier-d-fg: #cbd5e1;
+    --tier-d-soft: rgba(148, 163, 184, 0.16);
+    --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    --topbar-h: 72px;
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f7fb;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-hover: #eef3fa;
+    --bg-subtle: #f6f8fc;
+    --border: #cbd6e6;
+    --border-subtle: #e1e8f2;
+    --text: #0f172a;
+    --text-muted: #3f4b5e;
+    --text-dim: #4b5768;
+    --accent: #0284c7;
+    --accent-fg: #0369a1;
+    --accent-soft: rgba(2, 132, 199, 0.10);
+    --tier-a: #059669;
+    --tier-a-fg: #047857;
+    --tier-a-soft: rgba(5, 150, 105, 0.10);
+    --tier-b: #d97706;
+    --tier-b-fg: #92400e;
+    --tier-b-soft: rgba(217, 119, 6, 0.10);
+    --tier-c: #dc2626;
+    --tier-c-fg: #b91c1c;
+    --tier-c-soft: rgba(220, 38, 38, 0.09);
+    --tier-x: #7c3aed;
+    --tier-x-fg: #6d28d9;
+    --tier-x-soft: rgba(124, 58, 237, 0.09);
+    --tier-d-fg: #334155;
+    --tier-d-soft: rgba(100, 116, 139, 0.12);
+    --shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.65;
+    font-size: 14px;
+  }
+  a { color: var(--accent-fg); }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  code { background: var(--bg-subtle); border: 1px solid var(--border-subtle); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; word-break: break-word; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  :where(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+  .topbar { position: sticky; top: 0; z-index: 50; background: color-mix(in srgb, var(--bg-elev) 94%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
+  .topbar-inner { max-width: 1400px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand-badge { background: linear-gradient(135deg, #2563eb, #4f46e5); color: #fff; font-weight: 800; font-size: 12px; padding: 5px 10px; border-radius: 8px; letter-spacing: 0.04em; white-space: nowrap; }
+  .brand-title { font-size: 15px; font-weight: 700; }
+  .brand-sub { font-size: 12px; color: var(--text-muted); }
+  .nav-links { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .nav-links a, .nav-links .btn { white-space: nowrap; flex: 0 0 auto; }
+  .nav-links a, .btn {
+    color: var(--text); text-decoration: none; font-size: 12.5px; font-weight: 600; padding: 6px 11px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--bg-card); cursor: pointer; transition: background 0.15s, border-color 0.15s; font-family: inherit;
+  }
+  .nav-links a:hover, .btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+  .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-fg); }
+  @media (max-width: 720px) {
+    .topbar { position: static; }
+    .nav-links { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 4px; }
+  }
+
+  .container { max-width: 1400px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 24px; }
+  @media (max-width: 600px) { .container { padding: 12px; } .section { padding: 16px !important; } }
+  .section { background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px; box-shadow: var(--shadow); scroll-margin-top: calc(var(--topbar-h) + 12px); }
+  .section-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+  .section-title { margin: 0; font-size: 18px; font-weight: 800; }
+  .section-desc { margin: 4px 0 0; color: var(--text-muted); font-size: 13px; }
+  h3 { margin: 0 0 8px; font-size: 14.5px; font-weight: 700; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 14px; }
+  .grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 11px; padding: 16px; }
+  .lead { font-size: 13.5px; margin: 0 0 12px; }
+  .conclusions { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+  .note { font-size: 12.5px; color: var(--text-muted); margin: 10px 0 0; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  caption { text-align: left; font-weight: 700; padding: 0 0 8px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: top; }
+  th { background: var(--bg-subtle); color: var(--text-muted); font-weight: 700; font-size: 12px; white-space: nowrap; }
+  tbody tr:hover td { background: var(--bg-hover); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  td.id-cell { white-space: nowrap; }
+  tr.row-disabled td { color: var(--text-dim); }
+
+  /* Badges */
+  .badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+  .badge-a { background: var(--tier-a-soft); color: var(--tier-a-fg); border-color: color-mix(in srgb, var(--tier-a) 45%, transparent); }
+  .badge-b { background: var(--tier-b-soft); color: var(--tier-b-fg); border-color: color-mix(in srgb, var(--tier-b) 45%, transparent); }
+  .badge-c { background: var(--tier-c-soft); color: var(--tier-c-fg); border-color: color-mix(in srgb, var(--tier-c) 45%, transparent); }
+  .badge-x { background: var(--tier-x-soft); color: var(--tier-x-fg); border-color: color-mix(in srgb, var(--tier-x) 45%, transparent); }
+  .badge-d, .badge-f { background: var(--tier-d-soft); color: var(--tier-d-fg); border-color: var(--border); }
+  .badge-axis { background: var(--accent-soft); color: var(--accent-fg); }
+  .badge-meta { background: var(--bg-subtle); color: var(--text-muted); border-color: var(--border-subtle); }
+  .badge-appr-req { background: var(--tier-b-soft); color: var(--tier-b-fg); border-color: color-mix(in srgb, var(--tier-b) 45%, transparent); }
+  .badge-appr-no { background: var(--bg-subtle); color: var(--text-muted); border-color: var(--border-subtle); }
+  .tag { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-muted); margin-left: 4px; vertical-align: 1px; white-space: nowrap; }
+
+  /* Stacked bars */
+  .stack-bar { height: 30px; border-radius: 7px; overflow: hidden; display: flex; gap: 2px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); margin: 8px 0 10px; }
+  .stack-seg { display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; padding: 0 3px; min-width: 2px; }
+  .legend-table td { padding: 4px 8px; font-size: 12.5px; }
+  .swatch { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* Simulator */
+  .preset-bar, .filter-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .preset-bar { margin-bottom: 12px; }
+  .bar-label { font-size: 12.5px; font-weight: 700; color: var(--text-muted); margin-right: 4px; }
+  .kpi-group { margin: 14px 0 6px; font-size: 13px; font-weight: 800; color: var(--text-muted); }
+  .kpi-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .kpi-label { font-size: 12.5px; color: var(--text-muted); font-weight: 700; }
+  .kpi-val-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .kpi-val { font-size: 20px; font-weight: 800; color: var(--accent-fg); }
+  .kpi-gain { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--tier-a-soft); color: var(--tier-a-fg); }
+  .kpi-gain.neutral { background: var(--bg-subtle); color: var(--text-muted); }
+  .kpi-base, .kpi-src { font-size: 11.5px; color: var(--text-dim); }
+  .kpi-sub { font-size: 11.5px; color: var(--text-muted); }
+  .kpi-sub:empty { display: none; }
+  .risk-banner { margin-top: 14px; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--border); font-size: 13px; }
+  .risk-banner.safe { background: var(--tier-a-soft); border-color: var(--tier-a); }
+  .risk-banner.caution { background: var(--tier-b-soft); border-color: var(--tier-b); }
+  .risk-banner.danger { background: var(--tier-c-soft); border-color: var(--tier-c); }
+  .risk-banner.neutral { background: var(--bg-subtle); }
+  .risk-banner ul { margin: 6px 0 0; padding-left: 18px; }
+  .sel-count { font-weight: 700; color: var(--accent-fg); }
+  .share-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  /* Catalog */
+  .filter-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .search-input { padding: 7px 12px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 13px; min-width: 0; flex: 1 1 220px; font-family: inherit; }
+  .search-input::placeholder { color: var(--text-muted); }
+  .proposal-list { display: flex; flex-direction: column; gap: 12px; }
+  .proposal-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 14px; scroll-margin-top: calc(var(--topbar-h) + 12px); }
+  .proposal-card.selected { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); }
+  .proposal-card[hidden] { display: none; }
+  .pick { padding-top: 6px; }
+  .pick input { width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; }
+  .pick input:disabled { cursor: not-allowed; opacity: 0.45; }
+  .proposal-card details { flex: 1; min-width: 0; }
+  .proposal-card summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; }
+  .proposal-card summary::-webkit-details-marker { display: none; }
+  .proposal-card summary::before { content: "▸"; color: var(--text-muted); font-size: 12px; transition: transform 0.15s; }
+  .proposal-card details[open] > summary::before { transform: rotate(90deg); }
+  .proposal-id { font-weight: 800; font-size: 13px; padding: 2px 8px; border-radius: 6px; background: var(--bg-elev); border: 1px solid var(--border); }
+  .proposal-title { font-weight: 700; font-size: 14.5px; margin: 0; flex-basis: 100%; }
+  .proposal-impact { font-size: 12.5px; color: var(--accent-fg); font-weight: 600; flex-basis: 100%; }
+  .proposal-body { padding: 10px 0 4px; display: flex; flex-direction: column; gap: 10px; }
+  .meta-line { font-size: 12.5px; color: var(--text-muted); }
+  .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+  .detail-box { border-radius: 9px; padding: 10px 12px; border: 1px solid var(--border-subtle); background: var(--bg-subtle); }
+  .detail-box h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 800; }
+  .detail-box ul { margin: 0; padding-left: 18px; font-size: 13px; }
+  .detail-box li { margin-bottom: 3px; }
+  .box-diag { border-left: 3px solid var(--accent); }
+  .box-effect { border-left: 3px solid var(--tier-a); }
+  .box-risk { border-left: 3px solid var(--tier-c); }
+  .box-mitig { border-left: 3px solid #6366f1; }
+  .box-resid { border-left: 3px solid var(--tier-b); }
+  .box-corr { border-left: 3px solid var(--tier-x); }
+  .result-count { font-size: 12.5px; color: var(--text-muted); }
+
+  .wave-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 11px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+  .wave-step { font-size: 11.5px; font-weight: 800; letter-spacing: 0.04em; color: var(--accent-fg); }
+  .wave-card p { margin: 0; font-size: 13px; color: var(--text-muted); }
+
+  footer { max-width: 1400px; margin: 0 auto; padding: 0 24px 32px; font-size: 12px; color: var(--text-muted); }
+
+  @media print {
+    :root, [data-theme] { --bg: #fff; --bg-elev: #fff; --bg-card: #fff; --bg-subtle: #fff; --bg-hover: #fff; --text: #000; --text-muted: #333; --text-dim: #444; --border: #bbb; --border-subtle: #ddd; --shadow: none; }
+    .topbar, .preset-bar, .filter-toolbar, .share-row, .no-print { display: none !important; }
+    .section { break-inside: auto; }
+    .table-wrap { overflow: visible; }
+    table { font-size: 10px; }
+    .detail-box, .kpi-card, tr, .wave-card { break-inside: avoid; }
+    .stack-seg, .swatch { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    @page { size: A4 landscape; margin: 10mm; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar" id="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-badge">TSUZURI PERF PLAN</span>
+      <div>
+        <div class="brand-title">性能改善計画案・採否検討（改訂 2.1）</div>
+        <div class="brand-sub">基準: <span class="mono">benchmarks/results.md</span>（2026.12.10）／再計測: main <span class="mono">81f331fe</span>・<span class="mono">2026.12.14+stable.1</span>・M1 Max</div>
+      </div>
+    </div>
+    <nav class="nav-links" aria-label="ページ内の移動">
+      <a href="#sec-summary">0. 要点</a>
+      <a href="#sec-diag">1. 診断</a>
+      <a href="#sec-sim">2. 試算</a>
+      <a href="#sec-matrix">3. 一覧</a>
+      <a href="#sec-catalog">4. 詳細</a>
+      <a href="#sec-roadmap">5. 見込み</a>
+      <a href="#sec-findings">6. 発見</a>
+      <a href="#sec-tickets">7. 起票</a>
+      <button class="btn" id="themeBtn" type="button" aria-pressed="false">ライト表示</button>
+    </nav>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- 0. Summary -->
+  <section class="section" id="sec-summary" aria-labelledby="h-summary">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-summary">0. 改訂 2 の要点</h2>
+        <p class="section-desc">同日の初版（18 施策）を、9 名の独立レビュアーがコード（file:line）・完了済みチケット・実測で検証し、その結果で全面改訂しました。改訂 2.1（2026-12-15）では、起票時の検証で見つかった誤りを訂正しました（Markdown 版の付録 B）。全文は <a href="./perf-100x-improvement-plan.md">Markdown 版</a> にあります。</p>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>結論</h3>
+        <ol class="conclusions">
+          <li><strong>そのまま採用できる施策はなし。</strong>18 施策すべてで、数値か機構に訂正が必要でした。改訂後の内訳は、先行実装推奨（Tier A）8 件・条件付き（Tier B）9 件・見送り 4 件・取り下げ 3 件・<code>_features</code> へ移すもの 1 件です。このほかに計測是正 4 項目があります。</li>
+          <li><strong>最大の誤差は計測にありました。</strong>ハーネスがキャッシュのマーカーを複写していなかったため、公開ビルド時間が約 2 秒以上水増しされていました。regex <code>-O3</code> は 4.74 s → 約 2.8 s、deflate は 3.91 s → 約 2.0 s（Rust の 2.79 s より速い）、dijkstra は 3.06 s に対し是正後の実測で 0.74〜0.98 s です。この是正後の値は、計測するプログラムの C ランタイムのユニット（<code>native-c</code>）のコンパイルと std の解析を含みます。完全に温めた条件では、さらに短くなる見込みです（推定）。</li>
+          <li><strong>最大の施策は B-01 です。</strong>主な変更は <code>src/closures.rs</code> の条件 2 か所です。ラッパーを書き換えた IR のモデルでは、regex <code>-O3</code> −1.6〜−2.1 s（高負荷下）、strip 後のファイル各 −32 KiB、<code>regex_dfa</code> −6% でした（実装後に再計測します）。</li>
+          <li><strong>「他言語完全凌駕」「4 軸で 100 倍」には届きません。</strong>Mach-O は 16 KiB ページ単位のため、deflate のサイズ下限は約 68 KiB（C は 50.1 KiB）です。Tier A を全部実施しても、<code>-O3</code> ビルド（X-01 の是正後の条件。<code>native-c</code> のコンパイルと std の解析を含む）は C・Go より 1.3〜4.3 倍遅く、RSS は C より deflate で +8%、regex で +24〜29% です。100 倍級になるのは、Tier B の R-04a まで実施し、GPU 行列積を現在の CPU フォールバックと比べた場合だけです。</li>
+          <li><strong>計画外の発見は 22 件あり（F-12 以降は起票時の検証で発見）、特に重要なのは 5 つです。</strong>macOS（Arm64）の Apple clang 21 で、<code>Parallel.*</code> か spawn（<code>tzroutine { }</code> など）をどこか（呼ばれない <code>def</code> も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、<code>-O1</code> 以上の実行ファイルが SIGBUS で落ちること（GA25。PR36 からの退行で、Tsuzuri-Reference の最初の章の例が当たる。P0 で、Wave の外の単独の PR で先に直します）、PB36 の保持リスト漏れによりウォームとコールドでビルド出力が異なること（PR49）、macOS で INT_MAX バイト以上のファイルの読み込みと 2^31 バイト以上の書き込みが失敗し、<code>File.write_all</code> が既存の内容を失うこと（GA23）、Tsuzuri-Reference が KS03〜KS06 の改名に追従していないこと（GA22）、文書と実装のずれです。改訂 2 が「退行」とした <code>r64</code> の差（20.2 → 31.65 ms）は、計測機の違い（Windows x86-64 と Apple M1 Max）による可能性が高く、同じ計測機の A/B で確かめます（PR47）。GA14〜GA19 は #322 でマージ済みで（F-11）、GA14 は Wave 0、GA15〜GA19 は Wave 1 に入れました。</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>初版からの主な訂正</h3>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">初版と改訂 2 の主な違い</caption>
+            <thead><tr><th scope="col">項目</th><th scope="col">初版</th><th scope="col">改訂 2（根拠）</th></tr></thead>
+            <tbody>
+              <tr><td>ビルド基準</td><td>公開値＝劣後量</td><td>ハーネス欠陥で約 2 s 以上過大（実測 −40〜−48%）。是正後の値も <code>native-c</code> のコンパイルと std の解析を含む</td></tr>
+              <tr><td><code>numeric.ll</code></td><td>1.55 MiB を毎ビルド全量</td><td>1.35 MiB、キャッシュキーごとに 1 回、VSIX は事前ビルド（PB01）</td></tr>
+              <tr><td><code>FixedArray.init</code></td><td>未使用の合成関数が残る</td><td>N ≤ 512 を共有ラッパーへ持ち上げ、全箇所がそれを呼ぶ</td></tr>
+              <tr><td>二重 ThinLTO</td><td>830 ms（17%）</td><td>単一モジュールとの差は ±10%</td></tr>
+              <tr><td>deflate のサイズ</td><td>約 46 KB で C を逆転</td><td>ページ単位で不可能。Wave 2 で約 116 KiB、下限は約 68 KiB</td></tr>
+              <tr><td>hello の <code>__text</code></td><td>約 64 B</td><td>約 0.5〜1.0 KB。ファイルは既に C と同じページ数</td></tr>
+              <tr><td>RSS</td><td>Wave 3 で約 2.20 MiB</td><td>物理下限 2.61 MiB 未満で不可能。M-01 で約 3.31 MiB</td></tr>
+              <tr><td><code>regex_dfa</code></td><td>R-01 で 2.25 ms・1 位</td><td>規則は実装済み、マスクは消せない。B-01 で約 2.9 ms</td></tr>
+              <tr><td><code>map_count</code></td><td><code>rc == 1</code> の in-place 更新で 2.7 ms</td><td>前提の誤り（一意所有・PR38/PR45 で実装済み）→ R-07</td></tr>
+              <tr><td>GPU 行列積</td><td>3.5 → 0.4〜0.8 ms</td><td>R-02 で約 7.6〜9.0 ms、R-04a で 0.8〜1.6 ms</td></tr>
+              <tr><td><code>r64</code> / <code>dyn</code></td><td>1.0 ms（30 倍）／6.8 倍</td><td>約 5〜9 ms（D16 の拡張。D16 の 20.2 ms は別の計測機の値で、退行とは判断できない）／上限 3.9 倍</td></tr>
+              <tr><td>B-04 / M-02</td><td>100 倍／RSS 1,000 倍削減</td><td>既存キャッシュ・E24/E27 と重複、RSS への効果はほぼ 0</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 1. Diagnosis -->
+  <section class="section" id="sec-diag" aria-labelledby="h-diag">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-diag">1. 劣後の内訳（検証済み）</h2>
+        <p class="section-desc">ビルド時間は、高負荷下で測った差分を公開値へ換算した推定です。サイズは実測したセグメントと記号の大きさで、バイト単位で合計が一致します。</p>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>regex <code>-O3</code> ビルド 4,738 ms の内訳 <span class="tag">推定</span></h3>
+        <div class="stack-bar" role="img" aria-label="regex -O3 ビルド 4,738 ms の推定内訳: 計測欠陥 約 1,900 ms（40%）、FixedArray.init ラッパー 約 1,700 ms（36%）、その他 約 1,140 ms（24%）">
+          <div class="stack-seg" style="width:40.1%;background:#b91c1c;color:#fff;">計測欠陥 40%</div>
+          <div class="stack-seg" style="width:35.9%;background:#c2410c;color:#fff;">FixedArray 36%</div>
+          <div class="stack-seg" style="width:24.0%;background:#1d4ed8;color:#fff;">その他 24%</div>
+        </div>
+        <table class="legend-table">
+          <caption class="sr-only">regex -O3 ビルドの推定内訳</caption>
+          <tbody>
+            <tr><td><span class="swatch" style="background:#b91c1c"></span>ハーネスの欠陥（ランタイム・<code>numeric</code>・std フロントエンドの再構築）</td><td class="num">約 1,900 ms</td><td>X-01（計測是正）</td></tr>
+            <tr><td><span class="swatch" style="background:#c2410c"></span><code>FixedArray.init</code> ラッパー（支配ユニットと ThinLTO リンク）</td><td class="num">約 1,700 ms</td><td>B-01</td></tr>
+            <tr><td><span class="swatch" style="background:#1d4ed8"></span>フロントエンド・残りのコード生成・リンク（X-01 の後も残る <code>native-c</code> のコンパイルと std の解析を含む）</td><td class="num">約 1,140 ms</td><td>B-03（±10%）など</td></tr>
+          </tbody>
+        </table>
+        <p class="note">初版の「二重 ThinLTO 830 ms（17%）」は、実測では単一モジュールとの差が ±10% にとどまります（regex は ThinLTO のほうが 0.36 s 速い）。また、HEAD の同梱ツールチェーンは自動 ThinLTO を使いません。計測するプログラムごとに完全に温めた条件（PX05）では、「その他」はさらに短くなる見込みです（推定）。</p>
+      </div>
+      <div class="card">
+        <h3>deflate strip 184,344 B（180.0 KiB）の内訳 <span class="tag">実測</span></h3>
+        <div class="stack-bar" role="img" aria-label="deflate strip 184,344 B の内訳。詳細は直下の表を参照">
+          <div class="stack-seg" style="width:12.878%;background:#047857;color:#fff;" title="Deflate 本体 23,740 B">本体</div>
+          <div class="stack-seg" style="width:4.687%;background:#0f766e;color:#fff;" title="Main ハーネス 8,640 B"></div>
+          <div class="stack-seg" style="width:9.027%;background:#c2410c;color:#fff;" title="FixedArray.init ラッパー 16,640 B">FixedArr</div>
+          <div class="stack-seg" style="width:9.176%;background:#b91c1c;color:#fff;" title="数値書式コード 16,916 B">書式</div>
+          <div class="stack-seg" style="width:5.355%;background:#991b1b;color:#fff;" title="Schubfach 表 9,872 B"></div>
+          <div class="stack-seg" style="width:9.704%;background:#4f46e5;color:#fff;" title="UTF 変換 17,888 B">UTF</div>
+          <div class="stack-seg" style="width:12.329%;background:#475569;color:#fff;" title="その他ランタイム 22,728 B">他RT</div>
+          <div class="stack-seg" style="width:4.444%;background:#a16207;color:#fff;" title="CRC 表 8,192 B"></div>
+          <div class="stack-seg" style="width:3.511%;background:#57534e;color:#fff;" title="その他 __TEXT 6,472 B"></div>
+          <div class="stack-seg" style="width:0.972%;background:#3f3f46;color:#fff;" title="ヘッダ 1,792 B"></div>
+          <div class="stack-seg" style="width:7.907%;background:#94a3b8;color:#111;" title="__TEXT ページ余白 14,576 B">余白</div>
+          <div class="stack-seg" style="width:8.888%;background:#cbd5e1;color:#111;" title="__DATA_CONST ページ 16,384 B">DC</div>
+          <div class="stack-seg" style="width:8.888%;background:#fca5a5;color:#111;" title="__DATA ページ 16,384 B">DATA</div>
+          <div class="stack-seg" style="width:2.235%;background:#e2e8f0;color:#111;" title="__LINKEDIT 4,120 B"></div>
+        </div>
+        <div class="table-wrap">
+          <table class="legend-table">
+            <caption class="sr-only">deflate strip のセグメントと記号の内訳</caption>
+            <tbody>
+              <tr><td><span class="swatch" style="background:#047857"></span><code>Deflate.*</code> 本体</td><td class="num">23,740 B</td><td>C のアルゴリズム部は約 16,264 B</td></tr>
+              <tr><td><span class="swatch" style="background:#0f766e"></span>Main ハーネス</td><td class="num">8,640 B</td><td>C は約 2,616 B</td></tr>
+              <tr><td><span class="swatch" style="background:#c2410c"></span><code>FixedArray.init</code> ラッパー（リンク後に残る 6 関数。IR の定義は 13）</td><td class="num">16,640 B</td><td>B-01（呼び出し側の複写を含め <code>__text</code> −19,584 B）</td></tr>
+              <tr><td><span class="swatch" style="background:#b91c1c"></span>数値書式コード（実行時分岐）</td><td class="num">16,916 B</td><td>S-03</td></tr>
+              <tr><td><span class="swatch" style="background:#991b1b"></span>Schubfach 表</td><td class="num">9,872 B</td><td>S-03（fixed だけなら不要）</td></tr>
+              <tr><td><span class="swatch" style="background:#4f46e5"></span>UTF 変換（compact 文字列の I/O）</td><td class="num">17,888 B</td><td>PM15 の設計上の費用</td></tr>
+              <tr><td><span class="swatch" style="background:#475569"></span>その他ランタイム（文字列・OS・ヒープ等）</td><td class="num">22,728 B</td><td>―</td></tr>
+              <tr><td><span class="swatch" style="background:#a16207"></span>CRC 表（<code>TSUZURI_CPU_FORCE=baseline</code> で使用）</td><td class="num">8,192 B</td><td>S-01（<code>.bss</code> へ遅延生成）</td></tr>
+              <tr><td><span class="swatch" style="background:#57534e"></span>その他 <code>__TEXT</code>（stubs・const・unwind 等）</td><td class="num">6,472 B</td><td>―</td></tr>
+              <tr><td><span class="swatch" style="background:#3f3f46"></span>Mach-O ヘッダ・ロードコマンド</td><td class="num">1,792 B</td><td>―</td></tr>
+              <tr><td><span class="swatch" style="background:#94a3b8"></span><code>__TEXT</code> のページ余白（9 ページ目）</td><td class="num">14,576 B</td><td>ページ境界を越えると消える</td></tr>
+              <tr><td><span class="swatch" style="background:#cbd5e1"></span><code>__DATA_CONST</code> ページ（使用 864 B）</td><td class="num">16,384 B</td><td>import があれば必須（C も同じ）</td></tr>
+              <tr><td><span class="swatch" style="background:#fca5a5"></span><code>__DATA</code> ページ（使用 176 B）</td><td class="num">16,384 B</td><td>S-01</td></tr>
+              <tr><td><span class="swatch" style="background:#e2e8f0"></span><code>__LINKEDIT</code>（コード署名を含む）</td><td class="num">4,120 B</td><td>―</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">C の deflate は 51,312 B です（<code>__TEXT</code> 2 ページ＋<code>__DATA_CONST</code> 1 ページ＋<code>__LINKEDIT</code> 2,160 B）。本体 23,740 B・ハーネス 8,640 B・ヘッダ 1,792 B だけで <code>__TEXT</code> が 3 ページになるため、ランタイムをすべて除いても下限は約 68 KiB です。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Simulator -->
+  <section class="section" id="sec-sim" aria-labelledby="h-sim">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-sim">2. 採否シミュレータ（到達範囲の試算）</h2>
+        <p class="section-desc">計測是正（Wave 0）を適用した後の値を基準にしています（ビルド時間は <code>native-c</code> のコンパイルと std の解析を含む値で、完全に温めた条件ではさらに短い見込みです）。各施策の効果は範囲で持ち、選んだ施策を順に適用して計算します。サイズはページ単位で算出します。各施策の根拠は「寄与」の欄に表示します。</p>
+      </div>
+      <div class="sel-count mono" id="selectedCountLabel" aria-live="polite"></div>
+    </div>
+    <noscript><p class="card">JavaScript が無効なため、試算・施策一覧・詳細評価は表示されません。全文は <a href="./perf-100x-improvement-plan.md">Markdown 版</a>、到達見込みは §5 の表をご覧ください。</p></noscript>
+    <div class="preset-bar" role="group" aria-label="プリセット">
+      <span class="bar-label">プリセット:</span>
+      <button class="btn" type="button" data-preset="wave1" aria-pressed="false">Wave 1（承認不要の 4 件）</button>
+      <button class="btn" type="button" data-preset="tierA" aria-pressed="false">Tier A（推奨 8 件）</button>
+      <button class="btn" type="button" data-preset="tierAB" aria-pressed="false">Tier A＋B（17 件）</button>
+      <button class="btn" type="button" data-preset="all" aria-pressed="false">Tier C を含むすべて（21 件）</button>
+      <button class="btn" type="button" data-preset="none" aria-pressed="false">解除（是正後の現状値）</button>
+    </div>
+    <div class="share-row">
+      <button class="btn" type="button" id="copyLinkBtn">この選択のリンクをコピー</button>
+      <span class="result-count" id="copyStatus" role="status"></span>
+    </div>
+    <div id="kpiArea"></div>
+    <div class="risk-banner neutral" id="riskBanner" role="status" aria-live="polite"></div>
+    <details class="note">
+      <summary>試算モデルの前提</summary>
+      <ul>
+        <li>時間は区間演算で計算します。delta は加算、mult は乗算、set はその値で置き換えます。施策は表の順に適用し、前提を満たさない効果は反映せず、警告に表示します。</li>
+        <li>サイズは macOS <code>arm64</code> の Mach-O について、次の式で計算します。<code>ceil(__TEXT 実使用 / 16,384) × 16,384 ＋ __DATA_CONST 16,384 ＋ __DATA（__data が空でなければ 16,384）＋ __LINKEDIT</code>。ページ境界を越えたときだけファイルが縮むため、効果は加算されません。</li>
+        <li>効果は施策どうしで独立だと仮定しています。実際には B-01 と B-03 のように重なるものがあるため、実装したら順に再計測します。数値は採否の目安で、達成の約束ではありません。</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- 3. Matrix -->
+  <section class="section" id="sec-matrix" aria-labelledby="h-matrix">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-matrix">3. 施策一覧（改訂後 29 項目）</h2>
+        <p class="section-desc">チェックボックスで試算に入れる施策を選べます。取り下げ・計測是正・<code>_features</code> へ移すものは選べません。ID を押すと、詳細評価へ移動します。</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption class="sr-only">改訂後の施策一覧</caption>
+        <thead>
+          <tr>
+            <th scope="col">採用</th><th scope="col">ID</th><th scope="col">軸</th><th scope="col">施策</th><th scope="col">区分</th>
+            <th scope="col">既存チケット</th><th scope="col">承認</th><th scope="col">期待効果（根拠）</th><th scope="col">主な残存懸念</th>
+          </tr>
+        </thead>
+        <tbody id="matrixBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 4. Catalog -->
+  <section class="section" id="sec-catalog" aria-labelledby="h-catalog">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-catalog">4. 詳細評価</h2>
+        <p class="section-desc">各施策について、診断・期待効果・素朴な実装のリスク・回避策・残存懸念・初版からの訂正を示します。見出しを開くと内容が表示されます。</p>
+      </div>
+      <div class="filter-group">
+        <button class="btn" id="expandAllBtn" type="button">すべて開く</button>
+        <button class="btn" id="collapseAllBtn" type="button">すべて閉じる</button>
+      </div>
+    </div>
+    <div class="filter-toolbar">
+      <div class="filter-group" id="axisFilters" role="group" aria-label="軸で絞り込む">
+        <span class="bar-label">軸:</span>
+        <button class="btn" type="button" data-axis="all" aria-pressed="true">すべて</button>
+        <button class="btn" type="button" data-axis="build" aria-pressed="false">ビルド</button>
+        <button class="btn" type="button" data-axis="size" aria-pressed="false">サイズ</button>
+        <button class="btn" type="button" data-axis="speed" aria-pressed="false">実行速度</button>
+        <button class="btn" type="button" data-axis="memory" aria-pressed="false">メモリ</button>
+        <button class="btn" type="button" data-axis="measure" aria-pressed="false">計測</button>
+      </div>
+      <div class="filter-group" id="tierFilters" role="group" aria-label="区分で絞り込む">
+        <span class="bar-label">区分:</span>
+        <button class="btn" type="button" data-tier="all" aria-pressed="true">すべて</button>
+        <button class="btn" type="button" data-tier="A" aria-pressed="false">Tier A</button>
+        <button class="btn" type="button" data-tier="B" aria-pressed="false">Tier B</button>
+        <button class="btn" type="button" data-tier="C" aria-pressed="false">Tier C</button>
+        <button class="btn" type="button" data-tier="D" aria-pressed="false">取り下げ</button>
+        <button class="btn" type="button" data-tier="X" aria-pressed="false">計測是正</button>
+      </div>
+      <label for="searchInput" class="sr-only">施策をキーワード検索</label>
+      <input class="search-input" id="searchInput" type="search" placeholder="キーワード検索（例: FixedArray、PR38、要承認）">
+      <span class="result-count" id="resultCount" role="status"></span>
+      <button class="btn" type="button" id="resetFiltersBtn">条件をリセット</button>
+    </div>
+    <div class="proposal-list" id="proposalList"></div>
+  </section>
+
+  <!-- 5. Roadmap -->
+  <section class="section" id="sec-roadmap" aria-labelledby="h-roadmap">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-roadmap">5. ロードマップと到達見込み</h2>
+        <p class="section-desc">「計測是正後」の値は、高負荷下で測った比を公開値に掛けて換算したものです。Wave の値は推定で、Wave 1・2 は主に実測モデルに基づきます。サイズは Mach-O のページ単位で算出しました。Wave の構成は、起票した ID（親チケット PW00〜PW03）で示します（改訂 2.1）。</p>
+      </div>
+    </div>
+    <div class="grid-3">
+      <div class="wave-card"><div class="wave-step">WAVE 0（PW00）— 前提・即時・承認不要</div><h3>PX05・PX06・PR47・GA14・GA20〜GA24</h3><p>計測是正と再基準化（PX05: X-01・X-02、PX06: X-03・X-04）、<code>r64</code> の同じ計測機での A/B（PR47。退行を確かめた場合だけ bisect）、GA14 と GA20〜GA24（文書・Reference・macOS の大きなファイルの入出力・CI のスイート）。GA14 → PX05 → PX06 の順に進めます。以降の効果はすべてこの基準で測ります。Wave の外の GA25（P0 の SIGBUS。単独の PR で先に直す）と GA26（<code>repo-kb</code> の解析の漏れ）は、todo のまま計画に出たら、このトレインに含めてかまいません（GA25 は最初のコミット）。</p></div>
+      <div class="wave-card"><div class="wave-step">WAVE 1（PW01）— 承認不要</div><h3>PB46・PM22・PR49・PM23・PB51・GA15・GA16・GA17・GA18・GA19</h3><p>B-01・S-01・R-02（ビルド同値テストの設計を含む）・M-01 に、PB51（キャッシュの追い出しの走査）と、同じコードに重なる既存の不具合 5 件を加えた 10 件で、すべて承認不要です。GA15（同梱構成で書き込める定数）、GA16（同梱構成の余分な <code>__DATA</code> ページ。既定案 C が入れば S-01 の削減が VSIX の利用者に届く）、GA17（xcrun のシムのツール識別のメモ）、GA18（キャッシュのロック）、GA19（<code>generate.py</code> の clang の版。Wave 2 の前提）で、どれも PW00 に依存します。ビルド −1.6〜−2.1 s（regex、高負荷下）、サイズ deflate・regex −48 KiB・dijkstra −16 KiB、GPU 約 10 倍、RSS −0.81 MiB（deflate）。各チケットで PX01 の before / after を取り、決定事項を記録します。</p></div>
+      <div class="wave-card"><div class="wave-step">WAVE 2（PW02）— P1〜P2</div><h3>PB47・PM24・PM25・PR50</h3><p>B-06・S-02・S-03・R-06 の第 2・3 段です。PM25（S-03）は D07 の承認後、PR50 は承認後に着手します。4 件は 1 つのレーン（PB47 → PM25 → PR50 → PM24）で進めます。意味のある順序は、<code>numeric.c</code> を触る PM25 → PR50 だけです。</p></div>
+      <div class="wave-card"><div class="wave-step">WAVE 3（PW03）— 再計測後に選択</div><h3>PB48・PB49・PB50・PM26・PM27・PR51・PR52・PR53・PR54</h3><p>B-02b・B-03・B-04・S-02b・M-03・R-04a・R-05a・R-05b・R-07 です。PB49（B-03）は PB46 の後に再計測してから判断します。PB48・PB49・PB50・PM26・PM27・PR54 は承認が要ります（PB48・PB49・PB50・PR54 の Phase 1 は不要）。PR51・PR52・PR53 は承認不要（判断を記録）です。どれも Wave 1・2 の後の再計測で効果を確かめてから選びます。PR52 は F-22（名前つきの関数の callback の adapter）を項目 A として含みます。</p></div>
+    </div>
+    <div class="table-wrap" style="margin-top:14px;">
+      <table>
+        <caption>到達見込み（スコアカード）</caption>
+        <thead>
+          <tr><th scope="col">指標</th><th scope="col" class="num">公開値</th><th scope="col" class="num">計測是正後</th><th scope="col" class="num">Wave 1</th><th scope="col" class="num">Wave 2</th><th scope="col" class="num">Wave 3（Tier B）</th><th scope="col">他言語ベスト／下限</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>regex <code>-O3</code> ビルド</td><td class="num">4,738 ms</td><td class="num">約 2,800 ms</td><td class="num">約 900〜1,350 ms</td><td class="num">―</td><td class="num">B-03 の再計測次第</td><td>Go 488 / C 715 ms</td></tr>
+          <tr><td>deflate <code>-O3</code> ビルド</td><td class="num">3,913 ms</td><td class="num">約 2,000 ms</td><td class="num">約 1,250〜1,400 ms</td><td class="num">―</td><td class="num">B-03 の再計測次第</td><td>C 325 / Go 347 ms</td></tr>
+          <tr><td>dijkstra <code>-O3</code> ビルド</td><td class="num">3,060 ms</td><td class="num">740〜980 ms（是正後の実測）</td><td class="num">―</td><td class="num">―</td><td class="num">―</td><td>C 262 / Go 382 ms</td></tr>
+          <tr><td>regex <code>-O0</code> ビルド</td><td class="num">1,022 ms</td><td class="num">約 310〜460 ms</td><td class="num">要計測</td><td class="num">―</td><td class="num">―</td><td>Rust 400 / Go 431 ms</td></tr>
+          <tr><td>regex <code>-O3</code> の 1 行編集後</td><td class="num">―</td><td class="num">約 1,100 ms</td><td class="num">要計測</td><td class="num">―</td><td class="num">約 500〜800 ms</td><td>比較値なし</td></tr>
+          <tr><td>deflate strip</td><td class="num">180.0 KiB</td><td class="num">―</td><td class="num">約 132 KiB</td><td class="num">約 116 KiB</td><td class="num">―</td><td>C 50.1 KiB／下限 約 68 KiB</td></tr>
+          <tr><td>regex strip</td><td class="num">212.8 KiB</td><td class="num">―</td><td class="num">約 165 KiB</td><td class="num">約 149 KiB</td><td class="num">―</td><td>C 66.7 KiB</td></tr>
+          <tr><td>dijkstra strip</td><td class="num">131.6 KiB</td><td class="num">―</td><td class="num">約 116 KiB</td><td class="num">約 100 KiB</td><td class="num">―</td><td>C 34.2 KiB</td></tr>
+          <tr><td>hello <code>__text</code>／ファイル</td><td class="num">9,552 B／34,776 B</td><td class="num">―</td><td class="num">―</td><td class="num">約 0.5〜1.0 KB／約 34 KB</td><td class="num">―</td><td>C 48 B／33,432 B</td></tr>
+          <tr><td>hello WASM <code>-O3</code></td><td class="num">8,146 B</td><td class="num">―</td><td class="num">―</td><td class="num">モジュール 約 1.5〜2.5 KB（CODE 約 1〜2 KB）</td><td class="num">約 150〜250 B（S-02b）</td><td>―</td></tr>
+          <tr><td>deflate RSS（圧縮）</td><td class="num">4.13 MiB</td><td class="num">―</td><td class="num">約 3.31 MiB</td><td class="num">―</td><td class="num">―</td><td>C 3.06 MiB／同じ仕事での下限 約 3.06〜3.17</td></tr>
+          <tr><td>regex RSS（Captures）</td><td class="num">4.86 MiB</td><td class="num">―</td><td class="num">約 3.83 MiB</td><td class="num">―</td><td class="num">―</td><td>C 2.98 MiB</td></tr>
+          <tr><td><code>regex_dfa</code></td><td class="num">3.081 ms</td><td class="num">―</td><td class="num">約 2.87〜2.93 ms</td><td class="num">―</td><td class="num">―</td><td>Zig 2.852 ms（同じくマスク）／C++ 2.372 ms（マスクなし。同じ仕事ではない）</td></tr>
+          <tr><td><code>regex_captures</code></td><td class="num">0.559 ms</td><td class="num">―</td><td class="num">約 0.52〜0.53 ms</td><td class="num">―</td><td class="num">―</td><td>C++ 0.497 / C 0.527 ms</td></tr>
+          <tr><td>apps <code>map_count</code></td><td class="num">4.55 ms</td><td class="num">―</td><td class="num">―</td><td class="num">―</td><td class="num">約 3.1〜3.3 ms</td><td>Rust 3.52 ms</td></tr>
+          <tr><td><code>Gpu.matmul_relaxed</code> 1024²</td><td class="num">81.92 ms</td><td class="num">―</td><td class="num">約 7.6〜9.0 ms</td><td class="num">―</td><td class="num">約 0.8〜1.6 ms</td><td>CPU 並列の <code>Linalg</code> f32: 10.62 ms</td></tr>
+          <tr><td><code>r64</code> 混合累積</td><td class="num">31.28 ms</td><td class="num">―</td><td class="num">―</td><td class="num">約 5〜9 ms</td><td class="num">―</td><td>同じループの f64: 1.01 ms</td></tr>
+          <tr><td><code>dyn</code>（A14）</td><td class="num">15.68 ms</td><td class="num">―</td><td class="num">―</td><td class="num">―</td><td class="num">約 4.0 ms</td><td>union 3.95 / generic 2.29 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">「―」は前の列から変わらないことを表します。ビルド時間は X-01 の後の条件（マーカーを写し、<code>examples/io</code> と浮動小数の書式のプログラムで温めたキャッシュ。プロジェクトはキャッシュなし）です。計測するプログラムの <code>native-c</code> のコンパイルと std の解析を含むので、完全に温めた条件ではさらに短くなる見込みです（推定）。<code>run-build.mjs</code> の完全コールドの値は X-02（PX05）で別に示します。PX05 は新しい系列 <code>build-std-warm</code> を足し、完全コールド（<code>build-runtime-cold</code>）と併記します。サイズは Apple ld の構成で、VSIX の同梱ツールチェーンでは GA16 が解消するまで <code>__DATA</code> ページが残ります。</p>
+    <div class="card" style="margin-top:14px;">
+      <h3>本計画で残る劣後（まずプロファイルを取ってから起票）</h3>
+      <ul class="conclusions">
+        <li><code>inflate</code> 0.940 ms（C 0.835）: <code>inflate_table_loop</code> の符号なし比較と分岐が 60 個あります（C は 0）。PR15 型の余裕の事実か、ループの版分けで減らします。</li>
+        <li><code>deflate_fast</code>・<code>deflate_default</code>: ハッシュチェーンと最長一致のループに残る境界検査を数え、PR15 の余裕の証明を適用します。</li>
+        <li>dijkstra の速度（C++ 比 +7%）、<code>binary_trees</code>（Go 比 +9%）、<code>graph_bfs</code>・<code>spectral_norm</code>（ノイズの範囲に近いため、3 回試行してから判断）。</li>
+        <li>regex の RSS の残り（M-01 の後も +0.7〜0.85 MiB）、コンパイラのピーク RSS、hello の WASM の増加（KS06 でソースが変わったため、同じソースで bisect）。</li>
+        <li><code>Linalg</code> f64 1024²: 102 ms は単一コア・厳密・非 FMA で、手書きの C NEON カーネルの実測の 92〜97%（理論上限 83.2 ms の約 82%）に達しています。同じ仕事で比べるため、<code>Linalg.matmul_parallel</code> f64 を測ります。BLAS へ自動で切り替えると丸めが変わるため、自動切り替えはしません。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 6. Findings -->
+  <section class="section" id="sec-findings" aria-labelledby="h-findings">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-findings">6. 計画外の発見事項</h2>
+        <p class="section-desc">検証の途中で見つかった、計画の範囲外の不具合・退行・文書のずれです。F-12 以降は、起票時の検証（改訂 2.1）で見つけたものです。「推奨」には、担当するチケットを示します。</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <caption class="sr-only">計画外の発見事項</caption>
+        <thead><tr><th scope="col">#</th><th scope="col">発見</th><th scope="col">根拠</th><th scope="col">推奨</th></tr></thead>
+        <tbody>
+          <tr><td>F-1</td><td><code>r64</code> の交互調和累積は、D16 完了時の記録 20.204 ms に対し、M1 Max では 31.284 ms（公開値）・31.65 ms（実測）。改訂 2 は「約 1.57 倍の退行」としたが、20.204 ms は Windows x86-64（AMD Ryzen AI 7 PRO 350、Clang 22.1.8）の値で、同じ記録が macOS Arm64 は測っていないと書いているので、退行とは判断できない（改訂 2.1 で訂正）。高速経路の生成コードは <code>22578530</code> と同一で、HEAD の判定の C の模擬は M1 Max で 31.6〜32.5 ms</td><td>D16:201、<code>git show 22578530:docs/benchmarks.md</code> の 6056〜6067 行、<code>run-rational.mjs</code> での再計測、C の模擬</td><td>PR47（Wave 0）: <code>22578530</code> と HEAD を同じ計測機で A/B し、退行を確かめた場合だけ bisect。高速経路の拡張は PR50（Wave 2、要承認）</td></tr>
+          <tr><td>F-2</td><td>ウォームキャッシュとコールドで、同じソースから異なるバイナリができる（PB36 の要約が <code>matmul_on</code> を落とす）</td><td>A/B の比較で 120,824 B と 138,312 B</td><td>PR49: ビルド同値テストを足し、保持リストを共有する</td></tr>
+          <tr><td>F-3</td><td><code>docs/architecture.md</code> は「直接呼び出しはインライン展開」と書いているが、N ≤ 512 はラッパーを経由</td><td><code>src/closures.rs:862, :1274</code></td><td>PB46（B-01）の同じコミットで、生成元 <code>docs/architecture/03-frontend-and-types.md:595</code> を直す</td></tr>
+          <tr><td>F-4</td><td><code>docs/language.md:4405-4409</code> と TensorIO の doc コメントが、旧名 <code>open_mmap_*</code> のまま</td><td>KS05 で <code>mmap_npy</code> などに改名済み</td><td>GA20: このリポジトリの文書と std の doc コメントに残る KS04〜KS06 の改名前の名前をすべて直す（生成元 <code>docs/language/05-control-and-expressions.md:1048-1052</code> を直して再生成）。Reference 全体の同期は GA22</td></tr>
+          <tr><td>F-5</td><td><code>_perfs/README.md</code> の「最新実測サマリー」が古い（Map の更新コストを残課題とする記述、hello の値）</td><td>PR38/PR45、PM15/PM17 より前の記述</td><td>PX06</td></tr>
+          <tr><td>F-6</td><td><code>{x:.6f}</code> の経路が 1 呼び出しで約 38.4 KiB のスタックを使う。スタック解析（PM13）が考慮するので危険ではないが、この経路を含むルーチンには小さなスタックを割り当てられない</td><td><code>tzrt_big</code> の LIMBS=1400</td><td>PM25 の第 2 段（S-03）で解消</td></tr>
+          <tr><td>F-7</td><td><code>regex_dfa</code> の C が公開値 3.871 ms に対し当日 2.43〜2.73 ms で、順位が不安定</td><td>本改訂の再計測（7 往復の交互実行）</td><td>PX06: 3 回試行してから順位を主張する</td></tr>
+          <tr><td>F-8</td><td>基準スナップショット <code>59c13af5</code> が main の祖先ではない</td><td><code>git merge-base --is-ancestor</code></td><td>PX06（X-03）</td></tr>
+          <tr><td>F-9</td><td><code>docs/language.md:72</code> の「<code>--lto full</code>（既定）」が、system clang の構成で ≥ 192 KiB のときに自動で thin になる現在の動作と合わない（同梱ツールチェーンでは記述どおり full）。設計文書は同梱ランチャーも自動 ThinLTO の対象に挙げている</td><td>Tsuzuri-Reference <code>compiler/options.md:43</code>、<code>driver.rs:2265-2269</code>、<code>docs/architecture/02-build-cache-and-platform.md:20</code></td><td>GA21: 章の原稿と設計文書を直し、Reference のキャッシュの表の <code>units/</code>・<code>thinlto/</code> の行も直す</td></tr>
+          <tr><td>F-10</td><td>hello の <code>-O0</code> が、8 B の <code>_tz_small_tc</code> のために <code>__DATA</code> を 1 ページ使っている</td><td>本改訂のセグメント解析</td><td>PM22（S-01 の対象に含める）</td></tr>
+          <tr><td>F-11</td><td>GA14〜GA19 は #322（<code>c4c1db8e</code>）で main にマージされた（解決済み）。本計画との重なりは、GA14: X-01・X-02・X-04、GA15・GA16: S-01、GA17・GA18: B-04、GA19: S-03・B-02b・R-06</td><td><code>git log --oneline -1 c4c1db8e</code></td><td>解決済み。GA14 は Wave 0（GA14 → PX05 → PX06）、GA15〜GA19 は Wave 1（PW01 の D3）</td></tr>
+          <tr><td>F-12</td><td>Tsuzuri-Reference が KS03〜KS06 の改名に追従していない。Reference の <code>check-cli-docs.mjs</code> は 219 件のずれで失敗し、コード例 675 件のうち 88 ページの 244 件が <code>tsuzuri check</code> に失敗する（243 件は <code>E1040</code> だけ）。修飾付きの旧名は 98 ファイルに 1,316 か所</td><td>起票時の Reference の全ページの検査</td><td>GA22（Wave 0）</td></tr>
+          <tr><td>F-13</td><td>macOS の <code>read(2)</code>・<code>write(2)</code> は nbyte &gt; INT_MAX を EINVAL で拒むが、<code>src/runtime/os.c</code> は残り全部を 1 回で要求する。<code>File.read_all</code>・<code>File.reads</code> は INT_MAX バイトから、書き込みは 2^31 バイトから失敗し、<code>File.write_all</code> は先に切り詰めるので既存の内容を失う</td><td><code>src/runtime/os.c:248</code>（<code>tz_os_read_file</code>）、<code>:439</code>（<code>tz_os_write_file</code>）、<code>:707</code>（<code>tz_os_write_fd_all</code>）、起票時の再現</td><td>GA23（Wave 0。同じ <code>os.c</code> を変える PM23・PM22 より先）</td></tr>
+          <tr><td>F-14</td><td>どの CI のワークフローも、<code>tests/cpu_kernels.mjs</code>・<code>cpu_dispatch.mjs</code>・<code>stack_overflow.mjs</code>・<code>bindings.mjs</code> を実行しない（<code>io.mjs</code>・<code>host_imports.mjs</code> は <code>targets.yml</code> の strings-tools で走る）</td><td><code>.github/workflows/*.yml</code> の検索</td><td>GA24（Wave 0。<code>cpu.c</code>・<code>stack.c</code> を変える PM22 より先）</td></tr>
+          <tr><td>F-15</td><td>whole-build のキャッシュに保存するたびに、<code>BuildCache::evict</code> が最大 4,096 個の <code>metadata.json</code> を読む（開発機で 1,000 項目なら <code>cache</code> 段が +225 ms、4,000 項目なら +1.06 s）。4,096 項目を超えると 2 GiB の上限が効かない。<code>TSUZURI_CACHE_DIR=""</code> でも、使わない鍵を計算する（<code>cache</code> 段 210〜238 ms）</td><td><code>src/cache.rs</code>（<code>scan_entries</code> 4,096。<code>:2054</code>）、起票時の計測</td><td>PB51（Wave 1）</td></tr>
+          <tr><td>F-16</td><td><code>src/runtime/generate_checksum.py</code> の出力が、既に <code>src/runtime/cpu.c:1303-1304</code> と一致しない（<code>cpu.c</code> の target 属性にだけ <code>crc32</code> がある）</td><td>生成元を作業用ディレクトリで実行した差分</td><td>PM22（<code>generate_checksum.py</code> で再生成する前に、食い違いを揃える）</td></tr>
+          <tr><td>F-17</td><td><code>std/Gpu.tz:300</code> の <code>Gpu.last_backend</code> の doc コメントは <code>Gpu.init</code>・<code>Gpu.map</code> だけを挙げ、<code>docs/language.md:4120</code>（<code>map2</code>・<code>reduce</code>・<code>matmul</code> も含む）と食い違う</td><td><code>std/Gpu.tz:300</code>、<code>docs/language.md:4120</code></td><td>PR49</td></tr>
+          <tr><td>F-18</td><td>公開している値と説明の一部が古い（<code>docs/benchmarks.md:189</code> の <code>map_count</code> の行、<code>:274</code> の A14 の値、<code>benchmarks/run-apps.mjs:358</code> の注記）</td><td><code>benchmarks/results.md</code> との照合</td><td>PX06</td></tr>
+          <tr><td>F-19</td><td>同梱ツールチェーンで自動 ThinLTO を使わない除外（<code>src/driver.rs:2265-2269</code>）には、記録された理由がない</td><td><code>src/driver.rs:2265-2269</code>、PB43 の記録</td><td>未起票（同梱ツールチェーンで自動 ThinLTO を有効にするかは、除外の理由を確かめてから検討する）</td></tr>
+          <tr><td>F-20</td><td>macOS（Arm64）の Apple clang 21 で、<code>Parallel.*</code> か spawn（<code>tzroutine { }</code> など）をどこか（呼ばれない <code>def</code> も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、<code>-O1</code> 以上の実行ファイルが値を出す前に SIGBUS（SP の整列違反）で落ちる。PR36 の probe の局所化が TZ02 の入れた <code>alloca</code> の移動も飛ばすので、<code>@main</code> の表示用の <code>alloca</code> が入口の関数の呼び出しの後ろに残る（PR36 からの退行）。Tsuzuri-Reference の最初の章の <code>Parallel</code> の例が当たる。VSIX の同梱ツールチェーンと Homebrew の LLVM では落ちず、CI のどの job もこの構成でコンパイルしない</td><td>起票時の再現（<code>-O3</code> は 20 回とも終了コード 138、<code>-O0</code> は 10 回とも 0）、<code>src/llvm.rs:2939-2948</code>・<code>:2955-2984</code></td><td>GA25（P0。Wave の外で、単独の PR で先に直す。Wave 0 のトレインを組む時点でまだ todo なら、トレインの最初のコミットにしてよい）</td></tr>
+          <tr><td>F-21</td><td><code>repo-kb</code> の「主な影響ファイル」の解析（<code>expandCell</code>）が、拡張子の一覧にない <code>.html</code>・<code>.part</code> などのパスを警告なしに捨てる。<code>benchmarks/results.html</code> や <code>std/tensor/01-types-and-views.part</code> が、レーンの計算と <code>files</code> の照会から漏れる。起票時の Wave 0〜3 のレーンは、ほかの共有ファイルでつながるので変わらない</td><td><code>scripts/repo-kb/repo.mjs:49-65</code>、起票時の <code>files benchmarks/results.html</code>（チケットを 1 つも返さない）</td><td>GA26（P3。Wave の外で、Wave 0 のトレインに含めてよい）</td></tr>
+          <tr><td>F-22</td><td>名前つきの 2 引数の関数（利用者の <code>def</code>、<code>Int.max</code> などの組み込み）を読み取りの callback（既定の <code>Array.fold</code>・<code>List.fold</code> など）へ渡すと、adapter が関数値を捕捉して段階適用で呼ぶので、要素ごとに確保し（1,000 要素で 1,001〜1,003 回。ラムダは 0 回）、同じ意味のラムダより約 5.5 倍遅い（実測）。<code>@no_alloc</code> の関数では <code>E1031</code> になるが、その help は名前つきの関数を勧めている。AGENTS.md の「同じ意味の書き方が別の性能の経路を選ばない」に反する</td><td><code>src/check/checker_expr.rs:10041-10139</code>（<code>callback_adapter</code>）、起票時の計測（<code>-O3</code>、負荷平均 約 8）</td><td>PR52 の項目 A（Wave 3。関数の参照なら捕捉せずに直接呼ぶ。<code>E1031</code> がなくなる判断は PR52 の D7）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 7. Tickets -->
+  <section class="section" id="sec-tickets" aria-labelledby="h-tickets">
+    <div class="section-header">
+      <div>
+        <h2 class="section-title" id="h-tickets">7. チケット化の手順</h2>
+        <p class="section-desc">施策と発見事項は、次の ID で起票しました（改訂 2.1）。親チケットは Wave ごとに 1 件（PW00〜PW03）で、子チケットを 1 つのバッチトレインの PR（G70）にまとめます。<code>PR48</code> は GitHub の PR #48 と区別できないため飛ばしました。R-02 は不具合票（GA）ではなく、性能チケット PR49 にしました。別の調査で起票された GA15〜GA19（#322）は Wave 1 の子チケットにし（PW01 の D3）、Wave の外に残るのは GA25・GA26 だけです。</p>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="table-wrap">
+        <table>
+          <caption>起票した ID と並行レーン</caption>
+          <thead><tr><th scope="col">施策・発見</th><th scope="col">ID</th><th scope="col">Wave（親）</th><th scope="col">承認</th></tr></thead>
+          <tbody>
+            <tr><td>Wave 0〜3 の親</td><td>PW00 / PW01 / PW02 / PW03</td><td>―</td><td>―</td></tr>
+            <tr><td>X-01・X-02</td><td>PX05</td><td>Wave 0（PW00）</td><td>不要</td></tr>
+            <tr><td>X-03・X-04、F-5・F-7・F-8・F-18</td><td>PX06</td><td>Wave 0</td><td>不要</td></tr>
+            <tr><td>R-06 の第 1 段（同じ計測機での A/B。退行を確かめた場合だけ bisect）、F-1</td><td>PR47</td><td>Wave 0</td><td>不要</td></tr>
+            <tr><td>（ベンチマーク文書の「初回」「コールド」の表示。#322）</td><td>GA14</td><td>Wave 0</td><td>不要</td></tr>
+            <tr><td>F-4 / F-9 / F-12 / F-13 / F-14</td><td>GA20 / GA21 / GA22 / GA23 / GA24</td><td>Wave 0</td><td>不要</td></tr>
+            <tr><td>B-01、F-3</td><td>PB46</td><td>Wave 1（PW01）</td><td>不要（判断を記録）</td></tr>
+            <tr><td>S-01、F-10・F-16</td><td>PM22</td><td>Wave 1</td><td>不要</td></tr>
+            <tr><td>R-02、F-2・F-17</td><td>PR49</td><td>Wave 1</td><td>不要</td></tr>
+            <tr><td>M-01</td><td>PM23</td><td>Wave 1</td><td>不要</td></tr>
+            <tr><td>F-15</td><td>PB51</td><td>Wave 1</td><td>不要</td></tr>
+            <tr><td>（同梱構成で書き込める定数／余分な <code>__DATA</code> ページ／xcrun のシムのメモ／キャッシュのロック／<code>generate.py</code> の clang の版。#322）</td><td>GA15 / GA16 / GA17 / GA18 / GA19</td><td>Wave 1</td><td>不要（GA16 は、Apple の <code>ld</code> の案を選ぶ場合に判断を記録）</td></tr>
+            <tr><td>B-06</td><td>PB47</td><td>Wave 2（PW02）</td><td>不要</td></tr>
+            <tr><td>S-02</td><td>PM24</td><td>Wave 2</td><td>不要（判断を記録）</td></tr>
+            <tr><td>S-03、F-6</td><td>PM25</td><td>Wave 2</td><td>要（D07）</td></tr>
+            <tr><td>R-06 の第 2・3 段</td><td>PR50</td><td>Wave 2</td><td>要</td></tr>
+            <tr><td>B-02b / B-03 / B-04</td><td>PB48 / PB49 / PB50</td><td>Wave 3（PW03）</td><td>要（Phase 1 は不要）</td></tr>
+            <tr><td>S-02b / M-03</td><td>PM26 / PM27</td><td>Wave 3</td><td>要</td></tr>
+            <tr><td>R-04a / R-05a・F-22（項目 A） / R-05b</td><td>PR51 / PR52 / PR53</td><td>Wave 3</td><td>不要（PR51 は見込み。PR52・PR53 は判断を記録）</td></tr>
+            <tr><td>R-07</td><td>PR54</td><td>Wave 3</td><td>要（Phase 1 は不要）</td></tr>
+            <tr><td>B-05・S-04・S-05・R-04b／R-01・R-03・M-02</td><td>起票しない（見送り／取り下げ）</td><td>―</td><td>―</td></tr>
+            <tr><td>R-04c／F-19</td><td>未起票（R-04c は <code>_features</code> で扱う）</td><td>―</td><td>―</td></tr>
+            <tr><td>F-20 / F-21</td><td>GA25 / GA26</td><td>Wave の外（GA25 は単独の PR で先に直す。どちらも todo のままなら Wave 0 のトレインに含めてよく、GA25 は最初のコミット）</td><td>不要</td></tr>
+          </tbody>
+        </table>
+        <p class="note">共有ファイルでつながるチケットは、同じレーンで順に実装します。レーンは、起票後のチケットで <code>planTrain</code> を模擬した結果です（「｜」はレーンの区切り）。<code>repo-kb train --exclude</code> は使いません。外したチケットのうち開いているもののコードのファイルがロックされ（<code>scripts/repo-kb/train.mjs:309-315</code>）、それと重なる Wave の子チケットまで計画から外れるためです（<code>:340-343</code>）。</p>
+        <ul class="note" style="padding-left:18px;">
+          <li>Wave 0: GA23 → GA24 → GA21 → GA20｜GA22｜GA14 → PX05｜PR47 の 4 レーンです。PX06 は PX05 に依存するので、PX05 の完了の後の計画で選ばれ、PX05 の後に入ります。GA23（<code>os.c</code>）と GA24（<code>ci.yml</code>）は、Wave 1 の PM23・PM22 より先に入ります。GA25・GA26 が todo のまま計画に出たら、GA25 は GA20 のレーンの先頭（<code>src/llvm.rs</code> などを共有）、GA26 は PR47 の前に並びます。</li>
+          <li>Wave 1: PM23 → PM22 → GA17 → GA15 → GA18 → PB51 → GA16｜PB46 → PR49｜GA19 の 3 レーンです。最初のレーンは <code>os.c</code>・<code>cpu.c</code>・<code>driver.rs</code>・<code>cache.rs</code> などの共有でつながり、順序は PM22 の弱い依存 <code>(PM23)</code> と PB51 の弱い依存 <code>(GA18)</code> で決まります。PB46 と PR49 は章の原稿 <code>docs/architecture/03-frontend-and-types.md</code> を共有します。</li>
+          <li>Wave 2: PB47 → PM25 → PR50 → PM24 の 1 レーンです。意味のある順序は PM25 → PR50（<code>numeric.c</code>・<code>numeric.ll</code>・<code>math.ll</code>）だけです。</li>
+          <li>Wave 3: PR52 → PR53 → PR54 → PB49 → PB48 → PR51 → PM26 → PM27 → PB50 の 1 レーンです。意味のある順序は PB49 → PB48 → PB50 と PR52 → PR53 だけで、取捨選択の後に計画し直します。</li>
+        </ul>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption>承認が必要な決定</caption>
+          <thead><tr><th scope="col">施策</th><th scope="col">承認の対象</th><th scope="col">前例・根拠</th></tr></thead>
+          <tbody>
+            <tr><td>S-03</td><td>書式指定のために <code>numeric</code> へ関数を足す</td><td>D07</td></tr>
+            <tr><td>R-06</td><td>全 <code>r64</code>・<code>r128</code> の生成 IR と、半幅閾値の記述</td><td>D16 の不変条件</td></tr>
+            <tr><td>B-02b</td><td><code>numeric</code> の機械語が変わる</td><td>運用ルール</td></tr>
+            <tr><td>B-03</td><td>既定の分割と LTO モード</td><td>PB37 D2・PB13 のゲート</td></tr>
+            <tr><td>B-04</td><td>常に同じ分割を使うこと、キャッシュキーの契約</td><td>PB13・PB07 D1</td></tr>
+            <tr><td>R-07</td><td>Map / Set の内部表現</td><td>PR45 S2・<code>docs/language.md:4287</code></td></tr>
+            <tr><td>S-02b</td><td>WASM の公開エクスポート</td><td><code>docs/stability.md:15</code></td></tr>
+            <tr><td>M-03</td><td>compact 文字列の所有権の規則</td><td>PM15・E08</td></tr>
+          </tbody>
+        </table>
+        <p class="note">承認は不要だが判断を記録するもの: B-01・S-02（既定の生成 IR が変わる）、R-05a（PR43 の前例）、R-05b（コードサイズとの交換）、M-01（確保の失敗が文書どおりトラップになる）、F-22（PR52 の項目 A。<code>@no_alloc</code> の関数で名前つきの関数を渡す形の <code>E1031</code> がなくなる。PR52 の D7）。</p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px;">
+      <h3>計測と検証</h3>
+      <ul class="conclusions">
+        <li><strong>計測</strong>: before / after を PX01 の形式（<code>target/perf/&lt;ID&gt;-before|after</code>）で保存し、<code>node benchmarks/metrics.mjs report</code> の表を添えます。計測は専用の計測機で、アイドル状態で行います。速度の閾値を共有 CI の合否にはしません。</li>
+        <li><strong>数値の意味・共通の下降を変えるもの</strong>（B-01・S-02・S-03・R-06、Tier B の R-05a・R-05b）: native と WASM の <code>-O0</code>・<code>-O3</code>（fast バックエンドは <code>-O0</code> だけ）で確かめます。高速経路とフォールバックを持つものは、境界のテストと参照テストを用意します。生成 IR の決定性も確かめます。</li>
+        <li><strong>ランタイムを変えるもの</strong>（S-01・M-01・S-03・R-06）: <code>sh scripts/check-runtime-includes.sh</code> を通します。複数ホストのランタイム・キャッシュ・子プロセスを変えるもの（S-01・M-01・S-03・R-06・B-06・R-02・B-02b・B-03・B-04）には <code>ci:full</code> のラベルを付けます。</li>
+        <li><strong>std の doc コメントの例を変えるもの</strong>（GA20、R-07 の <code>chunk_count</code> など）: <code>tsuzuri test --doc std</code> を手元で <code>-O0</code>・<code>-O3</code> で通します。CI でこれを走らせるのは <code>targets.yml</code> だけで、PR の <code>ci.yml</code> は走らせません。</li>
+        <li><strong>文書</strong>: 利用者に見える性能特性を変える施策（R-06・R-07・R-04a・B-03）は、同じ PR で章の原稿（<code>docs/language/*.md</code>・<code>docs/architecture/*.md</code>）を直し、<code>node scripts/gen-docs.mjs</code> で再生成し、Tsuzuri-Reference も更新します。生成後のファイルは直接編集しません。</li>
+        <li><strong>独立レビュー</strong>: 健全性に関わる B-01・R-06・R-02・M-01・S-01 は、PR の前に独立したレビュアーのレビューを 1 回受けます。</li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <p><strong>検証と計測の条件</strong>: Apple M1 Max（10 コア、64 GiB）、macOS 27.2、Apple clang 21、main <code>81f331fe</code>、<code>target/release/tsuzuri</code> 2026.12.14+stable.1、フラグは <code>-O3 --cpu generic --no-kg</code>（サイズは <code>--strip</code>）。</p>
+  <ul>
+    <li>時間は、複数のレビュアーが同時に計測した高負荷下（負荷平均 9〜44）で、交互に実行して比べました。相対差は 3〜7 往復で安定しましたが、絶対値は公開値より大きくなっています。</li>
+    <li>サイズはバイト単位で公開値と一致し、RSS は 0.03 MiB 以内で再現しました。</li>
+    <li>時間の値は、X-01 を実施したあとアイドル状態の計測機で取り直す前提の見込みです。</li>
+  </ul>
+  <p>全文と根拠の file:line は <a href="./perf-100x-improvement-plan.md">Markdown 版</a> にあります。</p>
+</footer>
+
+<script>
+"use strict";
+
+/* ---------- Data ---------- */
+const KPIS = [
+  { id: "regexO3", group: "ビルド時間", label: "regex -O3 ビルド（X-01 の後）", base: 2800, dp: 0, unit: "ms", basis: "推定", baseNote: "X-01 の後の条件（プロジェクトはキャッシュなし。native-c のコンパイルと std の解析を含み、完全に温めた条件ではさらに短い見込み。公開値 4,738 ms）", comps: "Go 488 / C 715 ms", gain: "ratio" },
+  { id: "deflateO3", group: "ビルド時間", label: "deflate -O3 ビルド（X-01 の後）", base: 2000, dp: 0, unit: "ms", basis: "推定", baseNote: "X-01 の後の条件（native-c のコンパイルと std の解析を含む。公開値 3,913 ms）", comps: "C 325 / Go 347 ms", gain: "ratio" },
+  { id: "regexEdit", group: "ビルド時間", label: "regex -O3 1 行編集後の再ビルド", base: 1100, dp: 0, unit: "ms", basis: "実測・高負荷下", baseNote: "無変更のウォームビルドは約 21 ms", comps: "比較値なし（未計測）", gain: "ratio" },
+  { id: "deflateSize", group: "成果物サイズ（Mach-O arm64、strip、Apple ld の構成）", label: "deflate", model: "pages", base: { text: 132880, data: true, linkedit: 4120 }, basis: "実測レイアウト", baseNote: "184,344 B = 180.0 KiB", comps: "C 50.1 KiB／下限 約 68 KiB", gain: "delta" },
+  { id: "regexSize", group: "成果物サイズ（Mach-O arm64、strip、Apple ld の構成）", label: "regex", model: "pages", base: { text: 175256, data: true, linkedit: 4872 }, basis: "実測レイアウト", baseNote: "217,864 B = 212.8 KiB", comps: "C 66.7 KiB", gain: "delta" },
+  { id: "dijkstraSize", group: "成果物サイズ（Mach-O arm64、strip、Apple ld の構成）", label: "dijkstra", model: "pages", base: { text: 96680, data: true, linkedit: 3672 }, basis: "実測レイアウト", baseNote: "134,744 B = 131.6 KiB", comps: "C 34.2 KiB", gain: "delta" },
+  { id: "helloText", group: "成果物サイズ（Mach-O arm64、strip、Apple ld の構成）", label: "hello の __text", base: 9552, dp: 0, unit: "B", basis: "実測", baseNote: "ファイルは 34,776 B（Apple ld）で、どの施策でもほぼ変わらない（同梱ツールチェーンでは 51,368 B: GA16）", comps: "C 48 B（printf は libSystem 側）", gain: "ratio" },
+  { id: "rss", group: "メモリ（ピーク RSS）", label: "deflate（圧縮）", base: 4.13, dp: 2, unit: "MiB", basis: "公開値（再現 4.125）", baseNote: "物理下限 2.61 MiB（空プロセス 1.61 ＋入力 1.0）", comps: "C 3.06 / Rust 3.23 MiB", gain: "delta" },
+  { id: "rssRegex", group: "メモリ（ピーク RSS）", label: "regex（Captures）", base: 4.86, dp: 2, unit: "MiB", basis: "公開値（再現 4.859）", baseNote: "M-01 の後も原因不明の残差あり", comps: "C 2.98 MiB", gain: "delta" },
+  { id: "dfa", group: "実行速度", label: "regex_dfa", base: 3.081, dp: 3, unit: "ms", basis: "公開値", baseNote: "C・C++ はマスクも検査もなし（同じ仕事ではない）", comps: "Zig 2.852 ms（同じくマスク）／C++ 2.372 ms（マスクなし）", gain: "ratio" },
+  { id: "cap", group: "実行速度", label: "regex_captures", base: 0.559, dp: 3, unit: "ms", basis: "公開値", baseNote: "", comps: "C++ 0.497 / C 0.527 / Zig 0.531 ms", gain: "ratio" },
+  { id: "map", group: "実行速度", label: "apps map_count", base: 4.55, dp: 2, unit: "ms", basis: "公開値", baseNote: "他言語は平坦なソート済み Vec", comps: "Rust 3.52 ms", gain: "ratio" },
+  { id: "gpu", group: "実行速度", label: "Gpu.matmul_relaxed 1024² f32", base: 81.92, dp: 2, unit: "ms", basis: "公開値", baseNote: "CPU フォールバック（PB36 の退行）", comps: "CPU 並列の Linalg f32: 10.62 ms", gain: "ratio" },
+  { id: "r64", group: "実行速度", label: "r64 混合累積（10^6）", base: 31.28, dp: 2, unit: "ms", basis: "公開値", baseNote: "D16 の記録 20.204 ms は Windows x86-64 の値で比べられない（退行かどうかは PR47 の同じ計測機の A/B で確かめる）", comps: "同じループの f64: 1.01 ms", gain: "ratio" },
+  { id: "dyn", group: "実行速度", label: "dyn ディスパッチ（A14）", base: 15.68, dp: 2, unit: "ms", basis: "公開値", baseNote: "", comps: "union 3.95 / generic 2.29 ms", gain: "ratio" }
+];
+
+const TIERS = {
+  X: { emoji: "🔧", label: "計測是正", cls: "badge-x" },
+  A: { emoji: "🟢", label: "Tier A 先行実装", cls: "badge-a" },
+  B: { emoji: "🟡", label: "Tier B 条件付き", cls: "badge-b" },
+  C: { emoji: "🔴", label: "Tier C 見送り", cls: "badge-c" },
+  D: { emoji: "⚪", label: "取り下げ", cls: "badge-d" },
+  F: { emoji: "→", label: "_features へ", cls: "badge-f" }
+};
+const SELECTABLE_TIERS = new Set(["A", "B", "C"]);
+
+const MEASURES = [
+  { id: "X-01", axis: "measure", axisLabel: "ビルド（計測）", tier: "X", wave: 0, prio: "Wave 0 / S", title: "アルゴリズムベンチのキャッシュ欠陥の是正と再基準化（`numeric` のプレウォームを含む。PX05）", tickets: "PX05 として起票。PX01・PX03・GA14（同じファイル・論点）", approval: "不要", impact: "regex -O3 −40%・deflate −48%（基準の訂正。効果としては計上しない）", basis: "実測", residual: "アイドル状態の計測機での再計測が必要。是正後の値も `native-c` のコンパイルと std の解析を含むので、計測するプログラムごとに温める", targets: "`benchmarks/algorithm/run.mjs`（`makeColdProjectCache` :330-337、プレウォーム :288-293）",
+    diag: ["`makeColdProjectCache` が `.tsuzuri-cache` マーカーを複写しない。そのため `src/cache.rs:2024-2049` が非空のルートを拒否し、ビルド・ランタイム・ユニット・フロントエンドのキャッシュがまとめて無効になる。", "その結果、計測のたびに `numeric.ll -O3`（約 1.1〜1.8 s）、`runtime.c`（約 0.56 s）、std フロントエンドを再構築していた。", "プレウォームに使う `examples/io` は `tz_soft_*` を参照しない。そのためマーカーだけ直しても `numeric` のランタイムキャッシュが作られず、regex -O0 は 705 ms までしか短縮されない。", "（改訂 2.1）`examples/io` と浮動小数の書式のプログラムで温めても、計測するプログラムの C ランタイムのユニット（`native-c`）と std の要約は作られない。`native-c` は、プログラムが参照する部品からソースを組み立て、そのソースをキーにする（`src/driver.rs:4852-4872`、`:5909-5951`）。"],
+    effect: ["【実測・高負荷下】regex -O3 5,172 → 3,088 ms、-O0 1,158 → 433 ms", "deflate -O3 4,433 → 2,298 ms、-O0 968 → 291 ms", "dijkstra -O3 は是正後 735〜977 ms（是正前は同じ条件で未計測のため換算しない）", "公開値に換算すると、regex は -O3 約 2.8 s・-O0 約 0.31〜0.46 s、deflate は -O3 約 2.0 s（Rust の 2.79 s より速い）・-O0 約 0.28〜0.33 s", "是正後の値（regex -O3 約 2.8〜3.1 s、deflate 約 2.0 s、dijkstra 0.74〜0.98 s）は `native-c` のコンパイルと std の解析を含む。完全に温めた条件では、さらに短くなる見込み【推定】"],
+    mitig: ["マーカーの複写と、浮動小数の書式を含むプログラムでのプレウォームを足す。", "PX05 では、計測するプログラムごとに使い捨てのキャッシュで温め、マーカー・`runtime/`・`tools/`・`frontend/std-*.tzs` だけを計測用のキャッシュへ写す（PX05 の D1）。", "`run-algorithm.mjs` を専用計測機で再実行し、`benchmarks/results.md`・`results.html` の Tsuzuri のビルド行を置き換え、計測の条件を docs/benchmarks.md に記録する。", "GA14（#322 でマージ済み）と同じ公開文書を扱うので、Wave 0 で GA14 → PX05 → PX06 の順に進める。"],
+    corr: ["初版は是正後の値（regex -O0 306 ms・全言語最速）を B-02 の効果に数えていた。"], fx: {} },
+  { id: "X-02", axis: "measure", axisLabel: "ビルド（計測）", tier: "X", wave: 0, prio: "Wave 0 / S", title: "`run-build.mjs` のキャッシュ条件の非対称を是正する（syn20・hello の行。PX05）", tickets: "PX05 として起票。PX03・GA14", approval: "不要", impact: "syn20 932.8 ms・hello 357.1 ms の行を是正【未計測】", basis: "未計測", residual: "既存の `build-runtime-warm` はプロジェクトのキャッシュを残すので代わりにならない。新しい系列 `build-std-warm` を足し、「完全コールド」と併記する", targets: "`benchmarks/run-build.mjs`（`--no-cache` :86、`TSUZURI_CACHE_DIR=''` :440-441、`build-runtime-warm` :449-453）",
+    diag: ["Tsuzuri の `build` 系列だけを、`--no-cache`（`:86`）と `TSUZURI_CACHE_DIR=''`（`:440-441`）で計測している。C ランタイムを毎回キャッシュなしでコンパイルし、std を毎回解析する。一方の Go は「std キャッシュ済」の列と比べている。", "改訂 2 が挙げた「hello の cache フェーズ 1,069 ms」は、`--no-cache` を付けずに `TSUZURI_CACHE_DIR=''` だけで測った値で、この系列の条件ではない。", "（改訂 2.1 で訂正）既存の `build-runtime-warm`（`:449-453`）は、ルート直下の whole-build の項目（64 桁の 16 進の名前）だけを消す。`units/`・`thinlto/`・`frontend/`（計測するプロジェクト自身の項目を含む）は残るので、「std・ランタイム warm、プロジェクトはキャッシュなし」の条件にはあたらない。"],
+    mitig: ["PX05 は新しい系列 `build-std-warm`（std とランタイムのキャッシュあり、プロジェクトのキャッシュは空）を足し、公開表で「完全コールド」（`build-runtime-cold`）と併記する。既存の系列の定義は変えない。"], fx: {} },
+  { id: "X-03", axis: "measure", axisLabel: "共通（計測）", tier: "X", wave: 0, prio: "Wave 0 / XS", title: "計測メタデータの是正（main のコミット、生データの保存先、出典のない値。PX06）", tickets: "PX06 として起票。PX01", approval: "不要", impact: "―", basis: "―", residual: "―", targets: "`docs/benchmarks.md`・`benchmarks/results.md`",
+    diag: ["基準のスナップショット `59c13af5` は main の祖先ではない（統合前のトレインのハッシュ）。", "初版の `-ftime-trace` の値（700.5 / 846.6 / 264.6 ms）は HEAD で再現しない（ラッパー 5 個の OptFunction は 377〜390 ms）。", "「hello の C は約 40 ms」には出典がない。"],
+    mitig: ["main のコミットとコンパイラの版を併記する。PX01 の形式で生データを保存し、日付・計測機・保存先を記録する。"], fx: {} },
+  { id: "X-04", axis: "measure", axisLabel: "共通（計測）", tier: "X", wave: 0, prio: "Wave 0 / XS", title: "ベンチの構成と利用者（VSIX）の構成の差を明記する（PX06）", tickets: "PX06 として起票。PB01・PB43・GA16", approval: "不要", impact: "―", basis: "―", residual: "VSIX 構成でのビルド時間の列を足すか検討する", targets: "`docs/benchmarks.md`",
+    diag: ["公開値は `distribution: none` のリリースバイナリと `/usr/bin/clang` で計測している。VSIX は `numeric` と C ランタイムに O0〜O3 の事前ビルドを使う。HEAD では同梱ツールチェーンの自動 ThinLTO が無効（`driver.rs:2265-2269`）。", "macOS の同梱ツールチェーンは zig のリンカーで `__DATA` を 1 ページ持つ（hello -O3 は 51,368 B。GA16）。"],
+    mitig: ["計測条件に追記する。B-03 は主に system clang の構成に関わり、B-02b の埋め込み経路での効果と GA16 のサイズ差は VSIX の利用者にも及ぶことを明記する。"], fx: {} },
+
+  { id: "B-01", axis: "build", axisLabel: "ビルド / サイズ / 速度", tier: "A", wave: 1, prio: "P0 / S", title: "`FixedArray.init` の直接呼び出しを要素数によらずインライン下降し、定数初期化を memset にする", tickets: "A45 を拡張・PR13 を再利用（PB33 とは別の機構）", approval: "不要（記録）", approvalNote: "言語の意味・トラップ・C ABI は変わらない。PR13・PR17 と同じく内部の下降の変更", impact: "regex -O3 −1.6〜−2.1 s・deflate −0.7〜−0.85 s・strip 各 −32 KiB・regex_dfa −6%・captures −5.5%", basis: "実測モデル", residual: "2 か所の条件を同時に変える。直接書き込みは新しい let だけ。B-03 と効果が加算されない", targets: "`src/closures.rs:862`・`:1274`（`n > 512` を削除）、`src/llvm/emitter_expr.rs` の `fill_fixed_array`（:3743-3761）に PR13 の定数 fill、`docs/architecture/03-frontend-and-types.md:595`（`docs/architecture.md` の生成元）",
+    diag: ["N ≤ 512 の直接呼び出しは、共有ラッパー `$builtin.FixedArray.init.*` へ持ち上げられ、全箇所がそれを呼ぶ（生成 IR 上の定義は deflate 13・regex 6、呼び出しは deflate 21・regex 22。リンク後に残るラッパーは deflate 6 個・regex 5 個）。A45 が直接下降を残したのは N > 512 だけ。", "ラッパーは要素ごとにクロージャを間接呼び出しし、`[N x T]` を値で返す。AArch64 ではこれが sret になり、要素単位の ldr/str がラッパー内と呼び出し側の両方に出る。", "regex の `[i64; 32]` ラッパーは 268 命令で `blr` が 33 個あり、`onepass_exec_anchored`・`pikevm_exec` から一致ごとに呼ばれる。"],
+    effect: ["regex の支配ユニット 1.92 s → 0.46 s（ISel 455 → 82 ms、RA 310 → 23 ms）", "regex -O3 −1.6〜−2.1 s、deflate −0.7〜−0.85 s（高負荷下の実測。ThinLTO リンクの 2.0〜2.5 s → 0.6〜0.7 s を含む）。計測是正後の基準に換算すると（高負荷下との比 0.87〜0.92 を両端に掛ける）、regex 約 −1.45〜−1.9 s、deflate 約 −0.6〜−0.75 s", "`__text`: deflate 106,552 → 86,968 B、regex 159,800 → 122,488 B", "strip 後: deflate 180.0 → 147.8 KiB、regex 212.8 → 180.5 KiB（各 2 ページ）", "regex_dfa 3.145 → 2.956 ms（−6%）、captures 0.584 → 0.552 ms（−5.5%）、deflate_fast −2.5%、deflate_default −1.8%、inflate ±0", "ラッパーをインライン化するだけでも、効果の約 95% が得られる"],
+    risks: ["一般関数の戻り値規約を、大きなアグリゲートで sret にする案は採らない。PM09 の末尾呼び出し保証・fast backend・`@c_layout` と衝突するため。これは採らない代替案のリスクで、B-01 はシグネチャを変えない。"],
+    mitig: ["条件は `walk_relower` と `lower_expression` の 2 か所で同時に変える。片方だけ変えると再下降の IR が変わり、決定性とユニットキャッシュが壊れる。", "関数値として使う場合はラッパーを残す（`tests/fixed_arrays.rs:239-250`）。", "宛先へ直接書くのは新しい `let` 束縛に限る（既存の宛先は `f` が読む可能性がある）。", "`--coverage` では、`NewArray` と同じく定数 fill の近道を使わない。"],
+    resid: ["-O0 のコード量（呼び出し箇所ごとのループ）を、native/WASM の -O0・-O3（llvm バックエンド）と fast バックエンドの -O0 で確かめる。", "利用者関数が大きな `[T; N]` を値で返すケースは別の課題（PR20 は引数側だけ）。", "B-03 は B-01 の後に再計測する（効果は加算されない）。", "`[string; N]` を初期化する途中でトラップしたときのリーク検査を足す。"],
+    corr: ["「未使用の合成関数が残る」は誤り。ラッパーは実際に呼ばれている。", "リスク 3（`--trap-mode return` での未初期化 Drop）は誤り。trap.c は longjmp で呼び出し以降の確保をすべて解放する。Tsuzuri のコードにはアンワインドの処理がなく、Drop が飛ばされることもない。", "「inflate が速くなる」は誤り（±0）。サイズは KB の加算ではなく、ページ単位で評価する。"],
+    fx: { regexO3: { op: "delta", v: [-1900, -1450] }, deflateO3: { op: "delta", v: [-750, -600] }, deflateSize: { text: [-19584, -19584] }, regexSize: { text: [-37312, -37312] }, dfa: { op: "mult", v: [0.93, 0.95] }, cap: { op: "mult", v: [0.935, 0.955] } } },
+  { id: "B-02b", axis: "build", axisLabel: "ビルド", tier: "B", wave: 3, prio: "P2 / S-M", title: "`numeric.ll` を到達範囲で切り出す（埋め込みランタイムの経路から適用）", tickets: "PB01・PB43 を拡張（ハーネスの修正は X-01 へ移した。GA19 と関連）", approval: "要", approvalNote: "事前ビルドのマニフェストとキャッシュキーの契約が変わり、残る関数の機械語もインライン化の文脈で変わる（decimal_scaled 228 → 454 命令）", impact: "キャッシュキーごとに −0.85 s【実測】。埋め込み経路では 1 ビルドあたり −0.5〜−0.8 s【推定】。サイズは 0 B", basis: "実測", residual: "事前ビルドの迂回・Windows の重複 weak 定義・キャッシュキーの増加", targets: "`src/driver.rs`（:5482-5509、:4391-4401）、`src/llvm.rs:4523-4541`、`src/driver/prune.rs`",
+    diag: ["`tz_soft_`・`tz_bid`・`tz_fix`・`tz_rat` のいずれかを参照すると、`numeric.ll`（1,413,885 B、126 関数）全体をコンパイルする。ただし通常は、ランタイムキャッシュのキーごとに 1 回で済み、VSIX は事前ビルド済み。", "毎回コンパイルの費用が発生するのは埋め込みランタイムの経路（`run`・`-g`・`--trap-info`・`--trap-mode return`・`--no-cache`）。4 行の `$\"{x:.6f}\"` で、`run` は 1,150 ms、`build -O3` は 327 ms【実測】。"],
+    effect: ["切り出した部分（12 関数＋3 定数、274 KB）の -O3 は 0.26〜0.29 s、全体は 1.12〜1.14 s。キーごとに −0.85 s", "埋め込み経路では 1 ビルドあたり −0.5〜−0.8 s【推定】", "実行ファイルのサイズは 0 B（`tz_bid`/`tz_rat`/`tz_fix` は既に dead strip 済み）"],
+    risks: ["切り出したソースは事前ビルドのマニフェスト（unit・source hash・args）と一致しない。そのため、VSIX の利用者に、現在は発生しないコンパイル時間が発生する。", "Windows の lld-link は、COMDAT のない重複 weak 定義を統合できない。", "ルートの組み合わせごとにキャッシュキーが増えていく。"],
+    mitig: ["事前ビルドの全体オブジェクトを第一候補に保つ。切り出しは、埋め込み経路と事前ビルドのない構成に限る。", "族単位で決定的に固定分割する（soft-format・soft-arith・bid32・bid64・fix・rat）。この分割は事前ビルドもできる。", "各 weak 定義の所属を 1 つにする。`--link` のときは PB43 の `links.is_empty()` ガードに倣う。"],
+    resid: ["書式・解析のスイートと書式ベンチを通す。"],
+    corr: ["「1.55 MiB」は誤りで、実際は 1.35 MiB。「インライン化が阻害される」は該当しない（weak のエントリはもともとインライン化されない）。「サイズ −16 KB」は誤りで、実際は 0 B。"], fx: {} },
+  { id: "B-03", axis: "build", axisLabel: "ビルド", tier: "B", wave: 3, prio: "P2 / M-L", title: "支配ユニットの決定的な分割（B-01 の後に再評価する）", tickets: "PB43・PB37（D2）・PB13・PB07", approval: "要", approvalNote: "PB37 の D2（既定の LTO モード）と、PB13 の実行性能ゲート", impact: "±10%【実測】。モジュール内の分割は未計測", basis: "実測（±10%）／未計測", residual: "B-01 の後に再計測するまで効果を試算に入れない。単一モジュールにすると編集後の再ビルドが約 3 倍遅くなる。トラップ番号の採番と連動する", targets: "`src/driver.rs`（:5518-5535、:4352-4377）、`src/driver/units.rs`、`src/llvm_split.rs`",
+    diag: ["支配ユニットは IR の 48〜61% を占める（regex 535,434 B / 1,120,606 B、deflate 457,896 B / 746,333 B）。前段は ThinLTO の pre-link パイプラインで、-O3 が 2 回走るわけではない。", "自動 ThinLTO と単一モジュールの差は、regex では ThinLTO が 0.36 s 速く、deflate では 0.26 s 遅い【実測】。", "HEAD の同梱ツールチェーンでは自動 ThinLTO が無効。B-01 の後は支配ユニット自体が縮む（bitcode 485,440 → 154,928 B）。"],
+    effect: ["部分 1（1 MiB 未満で単一モジュール）: deflate は −10%。ただし単一モジュールでは -O3 の 1 行編集後の再ビルドが約 3 倍遅くなる（regex を --lto full にした実測で 1.1 → 3.4 s。deflate は未計測）【実測】", "部分 2（モジュール内の SCC 分割）: 新規の実装。上限は最も重い関数（RegexEngine.compile 552 ms）で決まる【未計測】"],
+    risks: ["ホストのコア数で分割数を変えると、決定性の条件 S2（PB37/PB43 の停止条件）に反する。現行のコードは既に満たしている。"],
+    mitig: ["部分 1 は採らないか、編集後の再ビルドの費用で適用を制限する。", "分割の評価はバイト数ではなく、計測したコストで行う。B-01 の後に再計測する。"],
+    resid: ["トラップ番号の判定条件（Stable / Dense）も同時に変える。", "モジュールを分割するとインライン化が弱まる（PB13 のゲート）。", "LTO の既定の記述を更新する（`ci:full`）。"],
+    corr: ["「並列度ゼロの直列二重 -O3」と「30〜45% 短縮」は実測と合わない。規模は M ではなく M-L。"],
+    fx: {} },
+  { id: "B-04", axis: "build", axisLabel: "ビルド", tier: "B", wave: 3, prio: "P3 / L", title: "編集後の -O3 再ビルドに向けて、ThinLTO の分割を細かくする（関数単位キャッシュ案を書き直したもの）", tickets: "PB13・PB20・PB17/PB38 と大部分が重複（PB15 のハッシュを利用。GA17・GA18 と関連）", approval: "要", approvalNote: "キャッシュの有無で出力が変わらないよう常に同じ分割を使うため、既定の出力が変わる", impact: "1 行編集後の -O3 再ビルド 1.1 → 0.5〜0.8 s【推定】。コールドビルドへの効果は 0", basis: "推定", residual: "キーの完全性・決定性・粒度の費用", targets: "`src/driver/units.rs`、`src/llvm_split.rs`、`src/cache.rs`",
+    diag: ["units キャッシュ、ThinLTO バックエンドのキャッシュ、プロジェクト横断の共有（PB20）、2 GiB・30 日の上限と掃除は、既に存在する。", "無変更のウォームビルドは既に約 21 ms。1 行編集の -O3 再ビルドは約 1.1 s【実測・高負荷下】で、フロントエンドだけで 190〜330 ms かかる。"],
+    effect: ["1 行編集の -O3 再ビルド 1.1 → 0.5〜0.8 s（1.4〜2.2 倍）【推定】。下限はフロントエンド＋emit＋リンク（コメントだけの編集で 336 ms）"],
+    risks: ["関数単位の -O3 オブジェクトは「純正の -O3 と同一」にならない（インライン化した被呼び出し側や、呼び出し側の最適化に依存する）。", "キャッシュの内容で出力が変わると、決定性のテスト（`tests/lto.rs`）が壊れる。"],
+    mitig: ["ThinLTO のモジュール単位のキー（モジュールハッシュ・import/export・resolution）に乗せ、分割だけを細かくする。"],
+    resid: ["キーに clang の識別、ターゲット属性、`-mcpu`、data layout、module flags、PGO プロファイルを含める。R-05b を採るなら vtable の集合も含める。", "ユニットあたり clang の起動に約 8 ms かかる。", "関連: GA17（xcrun のシムのツール識別のメモ）と GA18（保存の中断で残るロック）は、キーの完全性と保存の頑健性に関わる。どちらも #322 でマージ済みで、Wave 1 の子チケット。"],
+    corr: ["「30〜50 ms（100 倍）」は不可能で、キャッシュヒットと他言語のコールドを比べる、条件の揃わない比較だった。「fast-opt の Phase 3」は存在しない（PB05 の範囲は -O0 だけ）。LRU の上限は既にある。"],
+    fx: { regexEdit: { op: "set", v: [500, 800] } } },
+  { id: "B-05", axis: "build", axisLabel: "ビルド", tier: "C", wave: 99, prio: "P3 / XL", title: "独自 MIR と libLLVM・lld の同梱", tickets: "G13（LLVM の C API に結合しない方針）・`unsafe_code = \"forbid\"`", approval: "―（見送り）", impact: "プロセス内の LLVM で節約できるのは 0.1 s 以下【実測】", basis: "実測", residual: "rejected として記録することを推奨", targets: "フロントエンド〜コード生成の全層、VSIX のツールチェーン",
+    diag: ["regex の IR の解析は 0.03 s、-O3 は 3.16 s【実測】。プロセス内に移しても、節約できるのは解析とプロセスの起動だけ。", "180〜300 ms は、LLVM とは別の独自の最適化器でしか届かない。fast バックエンドの範囲は -O0 だけ（PB05）なので、-O3 のために第 2 の最適化器を保守することになり、意味の同一性と保守の費用のリスクが大きい。", "VSIX は既に LLVM 21 の dylib と Zig を同梱している。tsuzuri 本体は 30.6 MiB。"],
+    mitig: ["見送る。`rejected` のチケットとして記録し、再提案を防ぐ。"],
+    corr: ["見送りの主な理由は、VSIX のサイズではなく、既存の方針（G13・docs/architecture.md）と効果の小ささ。"],
+    fx: { regexO3: { op: "delta", v: [-100, -50] }, deflateO3: { op: "delta", v: [-100, -50] } } },
+  { id: "B-06", axis: "build", axisLabel: "ビルド", tier: "A", wave: 2, prio: "P1 / S-M", title: "（新規）ランタイムのオブジェクトを、コード生成ユニットと並行にコンパイルする", tickets: "PB01・PB10 の拡張", approval: "不要", approvalNote: "出力は変わらない", impact: "ランタイムキャッシュが空のとき約 −1.0〜−1.4 s【推定】（試算の指標には現れない）", basis: "推定", residual: "並列度とメモリ、エラーを報告する順序の決定性", targets: "`src/driver.rs`（:5482-5509、:6066-6076）",
+    diag: ["キャッシュが空のとき、次の処理が直列に並ぶ【実測】: `numeric.ll -O3`（高負荷下のビルド内で 1.77 s。単体では 1.12〜1.14 s）→ probe → ユニットの pre-link → `runtime.c`（0.56 s）→ report（0.07 s）→ リンク。"],
+    effect: ["CI の新しいキャッシュ、system clang、`--cpu native` など、事前ビルドのない構成で約 −1.0〜−1.4 s。warm cache や VSIX の事前ビルドでは 0", "根拠: 高負荷下の regex で測った直列区間（`numeric.ll` から report までの 5 段、計 3,191 ms）が、最も長い `numeric.ll` の 1,773 ms に縮むとした値 −1.42 s が上限。アイドルの計測機では −1.0 s 前後もありうる（PB47。改訂 2 の −1.2〜−1.5 s を訂正）"],
+    mitig: ["ランタイムのオブジェクトを、ユニットのジョブと同じプールへ投入し、リンクの前に合流させる。"],
+    resid: ["`jobs` の上限とピークメモリ。失敗したときのエラーを決定的な順序で報告する。"], fx: {} },
+
+  { id: "S-01", axis: "size", axisLabel: "サイズ", tier: "A", wave: 1, prio: "P1 / M", title: "単一スレッドの実行ファイルで `__DATA,__data` を全廃する（CRC 表の遅延生成は任意の第 2 段。PM17 の拡張）", tickets: "PM17 を拡張（hello は完了済み。同じ Wave 1 の GA15・GA16 と関連）", approval: "不要", approvalNote: "PM17 の前例。`tsuzuri_cpu_features` の値はビット単位で同一に保つ", impact: "Apple ld の構成で deflate・regex・dijkstra・io が −16,384 B。CRC 表の遅延生成は Wave 1・2 の見込みではページ数を変えない", basis: "実測レイアウト", residual: "Darwin の pthread の初期値は非ゼロ。並行プログラムと、GA16 解消前の VSIX 同梱ツールチェーンは対象外", targets: "`src/runtime/cpu.c`（:102/192/196/1275、CRC 表 :948）、`src/runtime/os.c:520/522`、`src/runtime/stack.c:143`、`src/llvm_abi.rs:1101`・`src/llvm.rs`",
+    diag: ["deflate の `__data` 176 B の内訳は、`_tsuzuri_trap_hooks` 40 B（IR 由来）、`_tsuzuri_cpu_features.cached` 8 B、`__MergedGlobals` 128 B（cpu.c のキャッシュ 3 個と、os.c の pthread mutex / cond）。regex にはさらに `PTHREAD_ONCE_INIT` 16 B がある。", "初版が挙げた `@tz_small_shared` は、PM17 で既になくなっている。", "CRC 表（8,192 B）は `TSUZURI_CPU_FORCE=baseline` で全アーキテクチャが使うので、死蔵ではない。"],
+    effect: ["deflate 184,344 → 167,960 B、regex 217,864 → 201,480 B、dijkstra 134,744 → 118,360 B、examples/io 69,656 → 53,272 B", "CRC 表の遅延化（第 2 段）: S-01 単独なら deflate の `__TEXT` が 9 → 8 ページになり、さらに −16,384 B。B-01・S-03 と併用する Wave 1・2 では 0 B で、S-03 の第 2 段と併用したときだけ −16,384 B", "hello・並行プログラム・ELF/COFF/WASM・GA16 解消前の VSIX 同梱ツールチェーンではほぼ 0。RSS への効果もほぼ 0", "VSIX の macOS の利用者に効果が届くのは、同じ Wave 1 の GA16 の既定案 C（同梱の LLD での最終リンク）が入ったとき"],
+    risks: ["`tz_small_own` を weak にすると、Mach-O ではファイル上の `__data` に置かれ、133,184 B（約 130 KiB）増える【実測】。", "`cached = 0` を単に未取得とすると、機能ビットがすべて 0 の CPU で毎回検出が走る。", "`-Wl,-no_data_const` は GOT の読み取り専用保護を失う。"],
+    mitig: ["cpu.c の 4 つのキャッシュを「0 = 未取得」の符号化に統一し、公開値は READY ビットを除いて返す。", "trap hooks は、trap.c・tzroutine.c をリンクしない実行ファイルでは IR に出さない（PM17 と同じ条件）。", "Darwin の pthread は、単一スレッドではコンパイルから除外するか、`os_unfair_lock` を使うか、遅延初期化にする。", "（第 2 段）CRC 表は初回の使用時に `.bss` へ生成する（多項式も結果も同一）。生成元の `generate_checksum.py`（D21）を変え、初期化は 0 を「未生成」とする atomic の状態語で 1 回だけ行い、データ競合を作らない（`pthread_once` は非ゼロの初期値を `__data` に置くので使わない）。"],
+    resid: ["`tests/size.mjs`（PM17 の節）、`tests/allocator.rs:132`、`tests/small_allocator.mjs:130`、`tests/windows.rs:192-196`、checksum の差分テスト、`ci:full`。"],
+    corr: ["「macOS の全実行ファイルで一律 −16 KB」は誤り（hello は対応済み）。「CRC 表は死蔵」は誤りで、大きさも 8,192 B。「RSS −0.05 MiB」には根拠がない。規模は S ではなく M。"],
+    fx: { deflateSize: { data: false, text: [-8192, -8192] }, regexSize: { data: false }, dijkstraSize: { data: false }, rss: { op: "delta", v: [-0.016, 0] } } },
+  { id: "S-02", axis: "size", axisLabel: "サイズ", tier: "A", wave: 2, prio: "P2 / S-M", title: "リテラルと整数の `IO.puts` を、コンパイル時の UTF-8 で直接出力する（native と WASM。PM17 の設計項目 2（任意））", tickets: "PM17 の設計項目 2（任意、未実装）・PM15", approval: "不要（記録）", approvalNote: "`tsuzuri_io_write` を経由するので、バイト・flush・エラー種別が同一。既定の生成 IR が変わるので判断を記録する", impact: "hello の `__text` 9,552 → 約 0.5〜1.0 KB。ファイルはほぼ変わらない", basis: "推定", residual: "動的な文字列が 1 つでもあれば効果は 0", targets: "`src/llvm_io.rs`、`src/llvm/emitter_builtins.rs`",
+    diag: ["hello の `__text` 9,552 B の内訳は、`Utf8String.of_str` 3,628 B、`from_string.bulk` 1,412 B、heap-small 1,016 B など（`--allocator system` では 6,420 B）。", "PM17 の起票時の 3,020 B は、PM15（compact 文字列と小サイズアロケータの既定化）より前の構成の値。PM15 が記録した +832 B はファイルの増分で、`__text` の増分はページ内に収まり現れない。9,552 B の大部分は PM15 の設計による増分と考えられるが、PM17 の後の退行でないことは未確認（bisect で確かめる）。", "確保のないプログラムでは、heap-small は既に自動で除かれる（`main = 7` は 16,840 B）。"],
+    effect: ["hello の `__text` 9,552 → 約 0.5〜1.0 KB（1/10〜1/19）", "ファイル 34,776 → 約 34 KB（Apple ld の構成で C と同じページ数）", "WASM の CODE 7,663 → 約 1〜2 KB（モジュール全体で約 1.5〜2.5 KB）。deflate などは 0"],
+    risks: ["実行時の compact 文字列（Latin-1）を ASCII とみなして生のバイトで出すと、不正な UTF-8 になる。"],
+    mitig: ["対象は任意のリテラル（コンパイル時に UTF-8 へ変換する）と、整数・`bool` の `Display`。", "出力は `tsuzuri_io_write` を経由し、呼び出しごとの flush とエラー種別を保つ。"],
+    resid: ["プログラム中の `IO.puts` がすべてリテラルか整数のときに限り、UTF 変換のランタイムがリンクされなくなる。"],
+    corr: ["「約 64 B（149 倍）」は不可能（`tsuzuri_io_write` だけで 328 B）。「WASM 約 140 B」は S-02b が前提。heap-small の剪定は既に自動。"],
+    fx: { helloText: { op: "set", v: [500, 1000] } } },
+  { id: "S-02b", axis: "size", axisLabel: "サイズ", tier: "B", wave: 3, prio: "P3 / S", title: "書き出し専用の WASM で `tsuzuri_alloc`・`tsuzuri_free` のエクスポートを削る", tickets: "PM17・`docs/stability.md:15`", approval: "要", approvalNote: "`tsuzuri_` 接頭辞は公開 ABI で、JS バインディングが要求している", impact: "hello の WASM 約 150〜250 B【推定】（確保のないプログラムの下限は 61 B）", basis: "推定", residual: "JS バインディングとの互換", targets: "`src/driver.rs:6949-6960`（`wasm-ld` の `--export`）、JS バインディング。IR の定義（`src/llvm.rs:4210-4225`）は残す",
+    diag: ["`tsuzuri_io_` の記号を使うと、`tsuzuri_alloc`/`free` を常にエクスポートする（`IO.puts 5050` だけで 8,092 B）。"],
+    mitig: ["書き出し専用のモジュールに限り、バインディング側の要求と合わせて削る。", "（改訂 2.1）IR の定義は残し、WASI でない書き出し専用のモジュールで、ドライバが `wasm-ld` に渡す `--export=tsuzuri_alloc`・`--export=tsuzuri_free` の 2 つだけを外す（PM26）。"], fx: {} },
+  { id: "S-03", axis: "size", axisLabel: "サイズ", tier: "A", wave: 2, prio: "P1 / M", title: "書式指定から静的に分岐し、フォーマッタの入口を fixed / exponent / shortest に分ける", tickets: "PR04（表は維持）・D07・GA19（生成元の clang の版）", approval: "要", approvalNote: "D07: 書式指定のために `numeric` へ関数を足す", impact: "`__text`＋`__const` −21,308 B。出力はバイト単位で同一", basis: "実測", residual: "`numeric.c` と `generate.py` を再生成する規律", targets: "`src/llvm_display.rs:557-561`、`src/runtime/numeric.c`・`generate.py`（`numeric.ll` は生成物）",
+    diag: ["`{x:.6f}` は、kind と style を実行時に分岐する `tz_soft_format_spec` を呼ぶ。そのため fixed しか使わなくても、shortest・exponent・radix のコードと Schubfach 表がリンクされる（16,916 B＋9,872 B）。"],
+    effect: ["fixed 専用の入口にすると、`__text` −11,240 B、`__const` −10,068 B。出力はバイト単位で同一【実測】", "ファイル: 単独では deflate −32 KiB（9 → 7 ページ）、regex・dijkstra −16 KiB", "任意の第 2 段: N ≤ 22 の厳密な u128 固定小数で、さらに約 −4.5 KB。1 呼び出しで約 38.4 KiB 使うスタックも解消"],
+    risks: ["浮動小数で f64 × 10^N と丸めると、ties-to-even の境界・大きな値・-0.0・NaN/Inf で結果が変わる。"],
+    mitig: ["第 1 段は入口を分けるだけで、アルゴリズムと表（PR04）は変えない。", "第 2 段は整数 (m, e) の上で常に厳密に計算する。"],
+    resid: ["`display_parse.mjs` を native/WASM・-O0/-O3 で通す。-0.0・NaN・Inf・丸めの境界、他の種別の結果が変わらないことを確かめる。", "（改訂 2.1）第 1 段で `numeric.ll` の metadata の番号の最大値が増える（`!526` → 約 `!532`）。`math.ll` は `!527` から番号を振るので、`math.ll` の番号のずらしを計画した手順として行う（PR04 の前例。PM25）。"],
+    corr: ["「安全区間の高速パス＋厳密なフォールバック」は採らない（フォールバックを残す限りサイズが減らない）。「C を逆転（約 46 KB）」は不可能。"],
+    fx: { deflateSize: { text: [-21308, -21308] }, regexSize: { text: [-21308, -21308] }, dijkstraSize: { text: [-21308, -21308] } } },
+  { id: "S-04", axis: "size", axisLabel: "サイズ", tier: "C", wave: 99, prio: "P3 / S-M", title: "コールドで非ループの関数に `optsize` を付ける", tickets: "PM08 D3（`optsize`・`minsize` は付けない）を覆す・PR18・F18", approval: "―（見送り。再検討時は要承認）", impact: "数 KB【推定】（プログラム全体を -Os/-Oz にしても deflate の `__text` は −17.5% / −21.3%）", basis: "推定", residual: "効果が小さい割に、既存の決定を覆すことになる", targets: "`src/llvm.rs`",
+    diag: ["src には `optsize`/`minsize` を出す箇所がない。初版の例 `Main.main`（regex 23,000 B）はループを含み、初版自身の条件で対象外。"],
+    risks: ["呼び出し側の `optsize` はインライン化の閾値を下げ、計時ループの中の関数がインライン化されなくなる。"],
+    mitig: ["見送る。サイズが課題になったら、PM08 の D3 の見直しとして承認を経て扱う。"],
+    fx: { deflateSize: { text: [-5000, -1000] }, regexSize: { text: [-5000, -1000] }, dijkstraSize: { text: [-5000, -1000] } } },
+  { id: "S-05", axis: "size", axisLabel: "サイズ", tier: "C", wave: 99, prio: "P3 / L", title: "共有ランタイムの動的リンク（`--runtime dynamic`）", tickets: "PB01・G13・`docs/stability.md:38`", approval: "―（見送り）", impact: "macOS では 1 実行ファイルあたり 33,432 B（約 32.6 KiB）以上（deflate は約 67 KiB 以上）", basis: "推定", residual: "―", targets: "ドライバのリンク経路、配布",
+    diag: ["DSO から import する実行ファイルには、`__TEXT`＋`__DATA_CONST` の 2 ページと `__LINKEDIT` が要る（C の hello は 33,432 B）。"],
+    mitig: ["見送る。理由は可搬性、内部 ABI の凍結、配布、速度低下（未計測）。"],
+    corr: ["「4〜16 KB」は不可能。「S-01〜S-03 で静的のまま C 以下」も誤り。"], fx: {} },
+
+  { id: "R-01", axis: "speed", axisLabel: "実行速度", tier: "D", wave: 99, prio: "―", title: "値域規則の追加による `& DFA_MASK` の除去", tickets: "規則 1 は PR24 で実装済み、規則 2 は PR33", approval: "―", impact: "regex_dfa ±0%【実測】", basis: "実測", residual: "PR33 の追補を記録として残す（Tier C の件数に数えず、起票しない）", targets: "`src/ranges.rs`・`src/interval.rs`",
+    diag: ["規則 1 は PR24 の `interval::bit_or` で実装済み。", "マスクは値域の証明では消せない。状態は `[i32]` の表から読み、分かるのは `next >= 0` だけ（上限 2^31）。", "逆向きループの `text[q-1]` の検査は依存鎖の外にあり、除去しても ±0%。`prove_smt.rs` は規則の健全性を検査する仕組みではない。"],
+    effect: ["マスクを外すのは、ベンチのソースの方法論の問題（Rust・Zig・Go もマスクしている）。外すと −7〜−9% だが、それでも C++ には届かない【実測】"],
+    corr: ["「3.081 → 2.25 ms・全 9 言語 1 位」には根拠がない（初版自身のモデルでも約 2.46 ms）。"], fx: {} },
+  { id: "R-02", axis: "speed", axisLabel: "実行速度", tier: "A", wave: 1, prio: "P0 / XS", title: "`Gpu.matmul_on` の保持漏れを修正し、ビルド同値テストを足す（PB36 の退行修正）", tickets: "PB36 の退行（性能チケット PR49 として起票。ビルド同値テストの設計も PR49 で行う）・NC13・F09", approval: "不要", approvalNote: "文書どおりの挙動に戻し、コールドビルドと一致させる", impact: "81.92 → 約 7.6〜9.0 ms（約 10 倍）", basis: "公開値（PB36 以前）", residual: "ウォームビルドの挙動が文書どおりに戻ることを告知する", targets: "`src/package_summary.rs:1989-1992`、`src/gpu_devices.rs`",
+    diag: ["保持リストに `matmul_on` がない。そのためウォームキャッシュのビルドでは CPU 参照実装に固定され（84.6〜87.9 ms）、`--no-cache` では Vulkan が使われる（7.3〜12.1 ms）【実測】。", "まだ修正されていない。`--emit llvm` は要約を使わないので、この不具合が見えない。"],
+    effect: ["81.92 → 約 7.6〜9.0 ms（metrics.json の 7.65〜8.06 ms、docs/benchmarks.md の 8.32〜9.00 ms）。初版の「約 3.5 ms」には出典がない"],
+    mitig: ["`\"matmul_on\"` を追加し、`retarget_calls` と単一の定数に統合する。", "ウォームと `--no-cache` で出力が一致し、GPU の経路が使われることを確かめるビルド同値テストを足す（PB36 の既存の同値テスト `tests/package_summary.rs:2008-2092`・`tests/frontend_cache.mjs:458-505` は `Gpu.*_on` を使うフィクスチャを含まない）。"],
+    resid: ["ウォームビルドで、カーネルのない厳密版の呼び出しがトラップし、relaxed は下位ビットが変わり、`Gpu.Auto` がオフロードを始める（リリースノートで告知）。"],
+    corr: ["「Gpu を使うときだけ保持する」は既存の仕組み。欠けていたのはリストの 1 項目だけ。"],
+    fx: { gpu: { op: "set", v: [7.6, 9.0] } } },
+  { id: "R-03", axis: "speed", axisLabel: "実行速度 / メモリ", tier: "D", wave: 99, prio: "―", title: "永続 Map / Set の `rc == 1` での in-place 更新（FBIP の汎用化）", tickets: "PR38・PR45 と重複", approval: "―", impact: "0（更新は既に in-place で、確保は全体で 20 回）【実測】", basis: "実測", residual: "R-07 に置き換える", targets: "`std/Map.tz`・`std/Set.tz`",
+    diag: ["Map / Set は型システム上の一意所有で、参照カウントも構造共有もない（`docs/language.md:2192`）。", "in-place 更新は PR38 と PR45 で実装済み。", "Rust の比較実装はソート済み Vec と二分探索。本当の差は 2 段のチャンク探索にある（1 チャンクにすると 4.84 → 3.09 ms【実測】）。"],
+    corr: ["誤りの出所は、`_perfs/README.md` の古い要約。"], fx: {} },
+  { id: "R-04a", axis: "speed", axisLabel: "実行速度", tier: "B", wave: 3, prio: "P2 / M-L", title: "レジスタブロッキングによるタイル行列積カーネル（`matmul`・`matmul_relaxed` の両方）", tickets: "NC13（16×16 の共有メモリタイルは実装済み）の追補", approval: "不要（見込み）", approvalNote: "厳密版は NoContraction と k の順序を保つ。`Gpu.Auto` の経験則は文書を更新する", impact: "約 7.65 → 0.8〜1.6 ms（5〜10 倍）【推定】", basis: "推定", residual: "R-02 が前提。`Gpu.Auto` の閾値を再較正する", targets: "`src/gpu/spirv.rs:1941`（`matmul_spirv`）、`src/gpu.rs:649`（`matmul_wgsl`）、`src/runtime/gpu.c`（:1329、ディスパッチ :1377-1378）、`src/runtime/gpu-vulkan.c`（:3376-3377）",
+    diag: ["既存のカーネルは 1024² で 7.65 ms、約 281 GFLOP/s で、理論値の 2.7% にとどまる。"],
+    effect: ["1 スレッド 4×4〜8×8 出力、64×64 ブロック、vec4 ロード、ダブルバッファで 0.8〜1.6 ms【推定】", "下限はカーネル 0.21 ms に、1 呼び出しの固定費 0.3〜0.5 ms と 12 MiB の複写を加えたもの。0.4 ms は現実的でない"],
+    risks: ["明示したデバイスから CPU へ暗黙に戻すのは、言語の契約に反する。"],
+    mitig: ["各出力の k の順序を保つので、厳密版にも適用できる。"],
+    resid: ["macOS の厳密 f32 は、MoltenVK に不一致の例がある。lavapipe の CI は存在しない。"],
+    corr: ["relaxed の誤差「数 ULP」と「許容誤差を明記する」は誤り。言語は誤差の上限を約束しない。"],
+    fx: { gpu: { op: "set", v: [0.8, 1.6], requires: ["R-02"] } } },
+  { id: "R-04b", axis: "speed", axisLabel: "実行速度", tier: "C", wave: 99, prio: "研究", title: "協調行列（cooperative / simdgroup matrix）カーネル", tickets: "―", approval: "―", impact: "開発機の MoltenVK 1.4.2 は非対応【実測】", basis: "実測", residual: "研究として扱う", targets: "`src/gpu/spirv.rs`、wgpu の実験機能",
+    diag: ["MoltenVK に `VK_KHR_cooperative_matrix` がない。wgpu-native 29 には実験機能があるが、`Gpu.Auto` は WebGPU を選ばない。"], fx: {} },
+  { id: "R-04c", axis: "speed", axisLabel: "実行速度", tier: "F", wave: 99, prio: "XL", title: "GPU 常駐バッファと `Tensor` の融合", tickets: "―", approval: "要", impact: "【未計測】", basis: "未計測", residual: "`_features` のチケットとして扱う", targets: "`std/Gpu.tz`・`std/Tensor.tz`",
+    diag: ["`Gpu.Buffer` は「GPU メモリ上に常駐しません」と文書化されている。常駐化は、値の表現と文書化済みの挙動を変える。"], fx: {} },
+  { id: "R-05a", axis: "speed", axisLabel: "実行速度 / メモリ", tier: "B", wave: 3, prio: "P3 / M", title: "3 段以上の配列パイプラインの融合（PR43 の追補）", tickets: "PR43・C19（Iter）", approval: "不要", approvalNote: "PR43 の前例", impact: "1M 要素で約 2.3 倍【実測マイクロ】。既存ベンチへの効果は 0", basis: "実測マイクロ", residual: "ゼロ確保は `Iter` で既に可能", targets: "`src/llvm/emitter_expr.rs`（:5387-5521、2 段融合の `emit_fused_map_fold` :5522・`try_fuse_inline_map_into_fold` :5670）、`src/llvm_escape.rs:34`、`src/effects.rs:4659-4700`",
+    diag: ["map→filter→fold（1M の i64）: 融合なしで 1.40〜1.43 ms、PR43 の形で 0.61〜0.63 ms【実測】。"],
+    risks: ["短絡を伴う融合や、後段でトラップ・確保する段の融合は、評価順序とトラップを変える。"],
+    mitig: ["PR43 の健全性条件を、後段すべてに適用する。"],
+    resid: ["（改訂 2.1）PR52 は、名前つきの関数を読み取りの callback へ渡すときの adapter の確保（F-22）を、融合と独立した項目 A（S。PR52 の優先度は、この項目のために P2）として含む（PR52 の D7）。項目 A は融合の Phase 1 の前に実装し、Phase 1 が名前つきの関数の連鎖も扱う前提になる。"],
+    corr: ["「Seq を使う」は誤り（ゼロ確保なのは `Iter`）。変更対象の `emitter_builtins.rs` も誤り。"], fx: {} },
+  { id: "R-05b", axis: "speed", axisLabel: "実行速度", tier: "B", wave: 3, prio: "P2 / M", title: "閉世界での `dyn` の脱仮想化", tickets: "新規（PM19 とは直交）・A14", approval: "不要（記録）", approvalNote: "生成コードだけを変える。コードサイズとの交換を記録する", impact: "A14 で 15.68 → 約 4.0 ms（3.9 倍）【実測モデル】", basis: "実測モデル", residual: "型の並びが不規則なときの効果、コードの増加", targets: "`src/polymorph/specializer.rs`（:1126-1204）、`src/llvm/emitter_expr.rs`（:438-480）",
+    diag: ["vtable の集合は、既にプログラム全体で保持されている（A14 は 3 型）。", "型による分岐の上限は union（公開値 3.945 ms、再計測 3.97 ms）相当で、箱入り union のエミュレーションでは 4.03 ms【実測】。"],
+    risks: ["型数の多いサイトを無制限に分岐にすると、コードが膨らむ。"],
+    mitig: ["サイトごとに型数の上限を設け、間接呼び出しへのフォールバックを残す。エフェクト属性には使わない。"],
+    resid: ["A14 の型の並びは完全に予測可能なので、不規則な並びで計測してから効果を主張する。"],
+    corr: ["「6.8 倍」には届かない。「`--emit exe` に限る」は不要（どの emit 種別でも閉世界）。"],
+    fx: { dyn: { op: "set", v: [3.9, 4.1] } } },
+  { id: "R-06", axis: "speed", axisLabel: "実行速度", tier: "A", wave: 2, prio: "P1 / S-M", title: "`r64` の退行の有無の確認（同じ計測機の A/B）と、厳密なオーバーフロー判定による高速経路の拡張", tickets: "第 1 段は PR47（Wave 0）、第 2・3 段は PR50（Wave 2）。D16 の拡張（GA19 と関連）", approval: "要（第 2・3 段）", approvalNote: "文書化された半幅閾値の改訂と、D16 の不変条件（観測できる差を出さない）の再検証を伴う。第 1 段の A/B と、退行を確かめた場合の bisect は承認なしで先に行う", impact: "31.3 → 約 5〜9 ms（3.5〜6 倍）【推定】", basis: "推定（C の模擬に基づく）", residual: "r128 の経路、WASM の境界値", targets: "`src/llvm.rs`（:4880-4990）、`src/runtime/numeric.c`・`generate.py`、`docs/language.md:5785`",
+    diag: ["D16 は遅延約分を実装済み。", "（改訂 2.1 で訂正）退行は確認されていない。D16 完了時の 20.204 ms は Windows x86-64（AMD Ryzen AI 7 PRO 350、Clang 22.1.8）の値で、同じ記録が macOS Arm64 は測っていないと書いている。31.284 ms（公開値）と 31.65 ms【実測】は Apple M1 Max の値で、2 つを比べて退行とは言えない。", "高速経路の生成コード（`emit_rational_fast_helper`・`rational_op_with_overflow`）は `22578530` と同一（後者は `src/llvm.rs` から移動しただけ）。HEAD と同じ半幅判定と、変わっていない `tz_rat64_op` を C で模擬すると、M1 Max で 31.6〜32.5 ms だった【実測模擬】。", "加算の約 30% が、保守的な半幅判定で遅い経路に落ちている。"],
+    effect: ["第 1 段（PR47）で `22578530` と HEAD を同じ計測機で A/B し、退行を確かめた場合だけ bisect する。第 2・3 段（PR50）で半幅判定を i64 の厳密なオーバーフロー判定に置き換え、遅い経路を削る。合わせて約 5〜9 ms", "第 2 段の C の模擬【実測模擬。どちらも高負荷下で絶対値は暫定、比はどちらも約 3.5 倍】: 改訂 2 の独立検証のエミュレーション（模擬 A）で 26.6 → 7.5 ms、起票時の C のモデル（模擬 B。`numeric.c` の `tz_rat64_op` をそのままリンク。PR50）で 31.56〜32.45 → 8.92〜9.17 ms。遅い経路は 296,318 回から 63,044 回に減る"],
+    risks: ["i128 の φ で累積すると、演算ごとのトラップを gcd なしに判定できない。"],
+    mitig: ["i128 の φ は採らない。i64 の厳密判定で高速経路を広げる。"],
+    resid: ["native/WASM の -O0/-O3、境界値、r128 の経路。生成元 `docs/language/06-numerics-recursion-abi.md:91` と Reference を同じ PR で更新する。"],
+    corr: ["「毎ステップ gcd」は誤り。「20〜30 倍」には届かない。"],
+    fx: { r64: { op: "set", v: [5, 9] } } },
+  { id: "R-07", axis: "speed", axisLabel: "実行速度", tier: "B", wave: 3, prio: "P2 / M", title: "（新規）Map / Set のチャンク探索を 1 段にする", tickets: "R-03 の置き換え。PR45 の S2 と衝突する", approval: "要", approvalNote: "Map / Set の内部表現（`docs/language.md:4287`）", impact: "4.55 → 約 3.1〜3.3 ms【推定。上限は実測】", basis: "推定（上限は実測）", residual: "挿入の多いワークロードでの非退行", targets: "`std/Map.tz`・`std/Set.tz`",
+    diag: ["1 チャンクに収めると 4.84 → 3.09 ms（−36%）【実測】。時間がかかっているのは、チャンク記述子の外側の探索と、それに依存する内側の探索。"],
+    risks: ["`MAX_CHUNK` を大きくすると、挿入の memmove が増える。"],
+    mitig: ["フェンスキーの配列を使うか、小さいマップを単層の表現にする。"],
+    resid: ["10^4〜10^5 件のランダムな挿入・削除で非退行を確かめる。ベンチの表にデータ構造の差を明記する。"],
+    fx: { map: { op: "set", v: [3.1, 3.3] } } },
+
+  { id: "M-01", axis: "memory", axisLabel: "メモリ", tier: "A", wave: 1, prio: "P0 / S", title: "`tz_os_read_file` を単一バッファにする（POSIX・Windows）", tickets: "E08 の実装の詳細を変える（WASI は既に単一バッファ）", approval: "不要", approvalNote: "ABI・値の表現・正常系の出力は変わらない。確保の失敗は文書（docs/language.md:1802）どおりトラップになる", impact: "deflate 圧縮 −0.81 MiB・regex −1.0 MiB・読み込み主体のプログラムで入力サイズ分", basis: "実測モデル", residual: "ENOMEM がトラップに変わる。Linux は未計測", targets: "`src/runtime/os.c`（:223-261）、`src/runtime/os-windows.h`（:276-336）",
+    diag: ["`malloc(st_size + 1)` で読み込み、`tsuzuri_alloc` へ複写してから解放するため、2 つのバッファが同時に生存する。", "WASI と handle 経由の読み込みは、既に単一バッファ。"],
+    effect: ["deflate 圧縮 4.13 → 約 3.31 MiB（C 比 +8%）、展開 3.34 → 約 3.11 MiB", "regex 4.64 / 4.86 → 約 3.63 / 3.83 MiB", "読み込み主体のプログラムで入力 1 MiB あたり −1.0 MiB（100 MiB: 202 → 102 MiB）", "deflate の値は、macOS の libmalloc が一時バッファを再利用する挙動に依存する"],
+    risks: ["擬似ファイルで中身が空になる。読み込み中の追記・切り詰め。スタック上のバッファが予算 4,096 B を超える。"],
+    mitig: ["通常ファイルかつ `st_size > 0` のときだけ単一バッファにする。EOF は 1 バイトのプローブで確かめる。確保は厳密に `st_size` にし、伸長・縮小は `@tz.realloc` で行う。"],
+    resid: ["確保の失敗がトラップになる（テストを足す）。`File.reads` は対象外（M-03）。`ci:full` を付ける。"],
+    corr: ["「C と同等（約 3.05 MiB）」は誤り。`os-wasi.c` は対象外。"],
+    fx: { rss: { op: "delta", v: [-0.82, -0.80] }, rssRegex: { op: "delta", v: [-1.04, -1.02] } } },
+  { id: "M-02", axis: "memory", axisLabel: "メモリ", tier: "D", wave: 99, prio: "―", title: "`heap-small` のスラブの段階成長と、`read_into` によるストリーミングの整備", tickets: "E24・E27 と重複、PM05 の設計判断", approval: "―", impact: "RSS 0〜−0.03 MiB【実測模擬】", basis: "実測模擬", residual: "固定常駐ページの削減（0.05 MiB 以下）を記録として残す（Tier C の件数に数えず、起票しない）", targets: "`src/runtime/heap-small.c`・`std/File.tz`",
+    diag: ["ストリーミングは E27 と E24 で実装済み。", "2 MiB は仮想予約で、4 KiB 単位で遅延して切り出している。領域のマップは 1 MiB 単位。"],
+    corr: ["「<100 KiB」「1,000 倍」「<0.2 MiB」は、空のプロセス（1.61 MiB）を下回るので不可能。"], fx: {} },
+  { id: "M-03", axis: "memory", axisLabel: "メモリ", tier: "B", wave: 3, prio: "P3 / M", title: "（新規）`Os.decode` で、ASCII 入力のバイト列を複写せず文字列のバッファとして移す", tickets: "E08・PM15", approval: "要", approvalNote: "compact 文字列の所有権の規則を変える", impact: "`File.reads` のピークが入力 1 MiB あたり約 −1 MiB【推定】", basis: "推定", residual: "compact-strings のスイートを通す", targets: "`std/Os.tz:91-94`、`std/File.tz:41-44`",
+    diag: ["`File.reads` では bytes と string が同時に生存する（M-01 を適用しても変わらない）【実測】。"],
+    mitig: ["ASCII と確認できた入力だけ、バイト列を文字列のバッファとして移す。"], fx: {} }
+];
+
+/* ---------- Helpers ---------- */
+const BY_ID = Object.fromEntries(MEASURES.map(m => [m.id, m]));
+const KPI_BY_ID = Object.fromEntries(KPIS.map(k => [k.id, k]));
+const SELECTABLE = MEASURES.filter(m => SELECTABLE_TIERS.has(m.tier));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+const fmt = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+const nf = (v, dp) => Number(v).toLocaleString("ja-JP", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const PAGE = 16384;
+const fileSize = (text, data, linkedit) => Math.ceil(text / PAGE) * PAGE + PAGE + (data ? PAGE : 0) + linkedit;
+const kib = b => (b / 1024).toFixed(1);
+const ratioText = r => (r >= 10 ? r.toFixed(0) : r >= 2 ? r.toFixed(1) : r.toFixed(2));
+
+function tierBadge(t) {
+  const i = TIERS[t];
+  return `<span class="badge ${i.cls}"><span aria-hidden="true">${i.emoji}</span> ${esc(i.label)}</span>`;
+}
+function approvalBadge(m) {
+  const req = m.approval.startsWith("要");
+  return `<span class="badge ${req ? "badge-appr-req" : "badge-appr-no"}">${esc(m.approval)}</span>`;
+}
+
+/* ---------- State ---------- */
+const DEFAULT_SEL = MEASURES.filter(m => m.tier === "A").map(m => m.id);
+let selected = new Set(DEFAULT_SEL);
+let currentAxis = "all";
+let currentTier = "all";
+let searchQuery = "";
+const openCards = new Set();
+
+(function readUrl() {
+  try {
+    const p = new URLSearchParams(location.search).get("sel");
+    if (p !== null) {
+      selected = new Set(p.split(",").filter(id => BY_ID[id] && SELECTABLE_TIERS.has(BY_ID[id].tier)));
+    }
+  } catch (e) { /* ignore */ }
+})();
+
+function writeUrl() {
+  try {
+    const url = location.pathname + "?sel=" + encodeURIComponent([...selected].join(",")) + location.hash;
+    history.replaceState(null, "", url);
+  } catch (e) { /* file:// may refuse; ignore */ }
+}
+
+/* ---------- Simulator ---------- */
+function compute() {
+  const res = {};
+  for (const k of KPIS) {
+    res[k.id] = k.model === "pages"
+      ? { text: [k.base.text, k.base.text], data: k.base.data, contrib: [] }
+      : { v: [k.base, k.base], contrib: [] };
+  }
+  const warnings = [];
+  for (const m of MEASURES) {
+    if (!selected.has(m.id)) continue;
+    for (const [kid, e] of Object.entries(m.fx || {})) {
+      const r = res[kid];
+      const k = KPI_BY_ID[kid];
+      if (e.requires && !e.requires.every(id => selected.has(id))) {
+        warnings.push(`${m.id} の効果（${k.label}）は ${e.requires.join("・")} が前提のため反映していません。`);
+        continue;
+      }
+      if (k.model === "pages") {
+        if (e.text) { r.text[0] += e.text[0]; r.text[1] += e.text[1]; }
+        if (e.data === false) r.data = false;
+      } else if (e.op === "delta") { r.v[0] += e.v[0]; r.v[1] += e.v[1]; }
+      else if (e.op === "mult") { r.v[0] *= e.v[0]; r.v[1] *= e.v[1]; }
+      else if (e.op === "set") { r.v = [e.v[0], e.v[1]]; }
+      r.contrib.push(m.id);
+    }
+  }
+  if (selected.has("B-03") && !selected.has("B-01")) warnings.push("B-03 は B-01 の後に再計測する前提です。B-01 なしの効果は ±10% の範囲です。");
+  if (selected.has("S-02b") && !selected.has("S-02")) warnings.push("S-02b（WASM のエクスポート削減）は S-02 の後に行う前提です。");
+  return { res, warnings };
+}
+
+function renderKpiShell() {
+  const area = document.getElementById("kpiArea");
+  let html = "";
+  let group = null;
+  for (const k of KPIS) {
+    if (k.group !== group) {
+      if (group !== null) html += "</div>";
+      group = k.group;
+      html += `<h3 class="kpi-group">${esc(group)}</h3><div class="grid-kpi">`;
+    }
+    html += `<div class="kpi-card" id="kpi-${k.id}">
+      <div class="kpi-label">${esc(k.label)} <span class="tag">基準: ${esc(k.basis)}</span></div>
+      <div class="kpi-val-row"><span class="kpi-val mono" data-v></span><span class="kpi-gain mono" data-g></span></div>
+      <div class="kpi-sub mono" data-sub></div>
+      <div class="kpi-base">${esc(k.baseNote)}${k.baseNote ? "｜" : ""}比較: ${esc(k.comps)}</div>
+      <div class="kpi-src" data-s></div>
+    </div>`;
+  }
+  html += "</div>";
+  area.innerHTML = html;
+}
+
+function updateSimulation() {
+  const { res, warnings } = compute();
+  for (const k of KPIS) {
+    const card = document.getElementById("kpi-" + k.id);
+    const r = res[k.id];
+    let valText, gainText, subText = "", neutral = false;
+    if (k.model === "pages") {
+      const base = fileSize(k.base.text, k.base.data, k.base.linkedit);
+      const lo = fileSize(r.text[0], r.data, k.base.linkedit);
+      const hi = fileSize(r.text[1], r.data, k.base.linkedit);
+      valText = lo === hi ? `${kib(lo)} KiB` : `${kib(lo)}〜${kib(hi)} KiB`;
+      const pHi = Math.ceil(r.text[1] / PAGE), pLo = Math.ceil(r.text[0] / PAGE);
+      subText = `__TEXT ${pLo === pHi ? pHi : pLo + "〜" + pHi} ページ＋__DATA_CONST 1 ページ${r.data ? "＋__DATA 1 ページ" : ""}＋__LINKEDIT`;
+      if (hi === base && lo === base) { gainText = "変化なし"; neutral = true; }
+      else gainText = lo === hi ? `−${kib(base - lo)} KiB` : `−${kib(base - hi)}〜−${kib(base - lo)} KiB`;
+    } else {
+      const lo = Math.min(r.v[0], r.v[1]);
+      const hi = Math.max(r.v[0], r.v[1]);
+      const same = Math.abs(hi - lo) < Math.pow(10, -k.dp) / 2;
+      valText = same ? `${nf(lo, k.dp)} ${k.unit}` : `${nf(lo, k.dp)}〜${nf(hi, k.dp)} ${k.unit}`;
+      if (Math.abs(hi - k.base) < Math.pow(10, -k.dp) / 2 && Math.abs(lo - k.base) < Math.pow(10, -k.dp) / 2) { gainText = "変化なし"; neutral = true; }
+      else if (k.gain === "ratio") {
+        const a = k.base / hi, b = k.base / lo;
+        gainText = (same || ratioText(a) === ratioText(b)) ? `${ratioText(b)} 倍` : `${ratioText(a)}〜${ratioText(b)} 倍`;
+        if (hi > k.base) gainText = "悪化の可能性あり";
+      } else {
+        const a = k.base - hi, b = k.base - lo;
+        gainText = same ? `−${nf(b, k.dp)} ${k.unit}` : `−${nf(a, k.dp)}〜−${nf(b, k.dp)} ${k.unit}`;
+      }
+    }
+    card.querySelector("[data-v]").textContent = valText;
+    card.querySelector("[data-sub]").textContent = subText;
+    const g = card.querySelector("[data-g]");
+    g.textContent = gainText;
+    g.classList.toggle("neutral", neutral);
+    card.querySelector("[data-s]").textContent = r.contrib.length
+      ? "寄与: " + r.contrib.map(id => `${id}【${BY_ID[id].basis}】`).join("・")
+      : "寄与: なし（基準値）";
+  }
+
+  const sel = MEASURES.filter(m => selected.has(m.id));
+  document.getElementById("selectedCountLabel").textContent = `選択中: ${sel.length} / ${SELECTABLE.length} 施策`;
+  const banner = document.getElementById("riskBanner");
+  if (!sel.length) {
+    banner.className = "risk-banner neutral";
+    banner.innerHTML = "<strong>施策が選択されていません。</strong>表示しているのは計測是正後の現状値です。";
+    return;
+  }
+  const appr = sel.filter(m => m.approval.startsWith("要"));
+  const tierC = sel.filter(m => m.tier === "C");
+  const tierB = sel.filter(m => m.tier === "B");
+  banner.className = "risk-banner " + (tierC.length ? "danger" : (appr.length || tierB.length) ? "caution" : "safe");
+  let html = `<strong>${tierC.length ? "見送り推奨の施策を含みます" : appr.length ? "承認が必要な施策を含みます" : "承認不要の施策だけです（残存懸念は各施策を参照）"}</strong>`;
+  html += "<ul>";
+  if (appr.length) html += `<li>承認が必要（${appr.length} 件）: ${appr.map(m => `${esc(m.id)}（${fmt(m.approvalNote || m.approval)}）`).join("、")}</li>`;
+  if (tierC.length) html += `<li>Tier C（見送り推奨）: ${tierC.map(m => esc(m.id)).join("・")}。既存の決定や技術上の制約に対して得るものが小さい施策です。</li>`;
+  for (const w of warnings) html += `<li>依存の警告: ${esc(w)}</li>`;
+  html += `<li>主な残存懸念: ${sel.map(m => `${esc(m.id)}: ${fmt(m.residual)}`).join("／")}</li>`;
+  html += "</ul>";
+  banner.innerHTML = html;
+}
+
+/* ---------- Matrix ---------- */
+function renderMatrix() {
+  const tbody = document.getElementById("matrixBody");
+  tbody.innerHTML = MEASURES.map(m => {
+    const selectable = SELECTABLE_TIERS.has(m.tier);
+    return `<tr class="${selectable ? "" : "row-disabled"}">
+      <td><input type="checkbox" data-check="${esc(m.id)}" ${selected.has(m.id) ? "checked" : ""} ${selectable ? "" : "disabled"}
+        aria-label="${esc(m.id)} を試算に含める${selectable ? "" : "（選択できない区分）"}"></td>
+      <td class="mono id-cell"><a href="#card-${esc(m.id)}" data-jump="${esc(m.id)}"><strong>${esc(m.id)}</strong></a></td>
+      <td><span class="badge badge-axis">${esc(m.axisLabel)}</span></td>
+      <td>${fmt(m.title)}</td>
+      <td>${tierBadge(m.tier)}<br><span class="mono" style="font-size:11.5px;">${esc(m.prio)}</span></td>
+      <td>${fmt(m.tickets)}</td>
+      <td>${approvalBadge(m)}</td>
+      <td>${fmt(m.impact)}</td>
+      <td>${fmt(m.residual)}</td>
+    </tr>`;
+  }).join("");
+}
+
+/* ---------- Catalog ---------- */
+function box(cls, title, items) {
+  if (!items || !items.length) return "";
+  return `<div class="detail-box ${cls}"><h4>${title}</h4><ul>${items.map(x => `<li>${fmt(x)}</li>`).join("")}</ul></div>`;
+}
+function renderCatalog() {
+  const list = document.getElementById("proposalList");
+  list.innerHTML = MEASURES.map(m => {
+    const selectable = SELECTABLE_TIERS.has(m.tier);
+    return `<article class="proposal-card ${selected.has(m.id) ? "selected" : ""}" id="card-${esc(m.id)}" data-id="${esc(m.id)}">
+      <div class="pick"><input type="checkbox" data-check="${esc(m.id)}" ${selected.has(m.id) ? "checked" : ""} ${selectable ? "" : "disabled"}
+        aria-label="${esc(m.id)} を試算に含める${selectable ? "" : "（選択できない区分）"}"></div>
+      <details data-id="${esc(m.id)}" ${openCards.has(m.id) ? "open" : ""}>
+        <summary>
+          <span class="proposal-id mono">${esc(m.id)}</span>
+          ${tierBadge(m.tier)}
+          <span class="badge badge-axis">${esc(m.axisLabel)}</span>
+          <span class="badge badge-meta mono">${esc(m.prio)}</span>
+          ${approvalBadge(m)}
+          <h3 class="proposal-title">${fmt(m.title)}</h3>
+          <span class="proposal-impact">${fmt(m.impact)}${m.basis && m.basis !== "―" && !m.impact.includes("【") ? `（${esc(m.basis)}）` : ""}</span>
+        </summary>
+        <div class="proposal-body">
+          <div class="meta-line"><strong>変更対象:</strong> ${fmt(m.targets)}</div>
+          <div class="meta-line"><strong>既存チケット:</strong> ${fmt(m.tickets)}　<strong>承認:</strong> ${esc(m.approval)}${m.approvalNote ? `（${fmt(m.approvalNote)}）` : ""}</div>
+          <div class="detail-grid">
+            ${box("box-diag", "🔎 診断", m.diag)}
+            ${box("box-effect", "📈 期待効果", m.effect)}
+            ${box("box-risk", "⚠️ 素朴な実装のリスク", m.risks)}
+            ${box("box-mitig", "🛡️ 回避策（改良設計）", m.mitig)}
+            ${box("box-resid", "🔍 残存懸念・検証", m.resid)}
+            ${box("box-corr", "✏️ 初版からの訂正", m.corr)}
+          </div>
+        </div>
+      </details>
+    </article>`;
+  }).join("");
+  applyFilters();
+}
+
+function haystack(m) {
+  return [m.id, m.title, m.axisLabel, m.prio, TIERS[m.tier].label, m.tickets, m.approval, m.approvalNote || "", m.impact, m.basis, m.residual, m.targets,
+    ...(m.diag || []), ...(m.effect || []), ...(m.risks || []), ...(m.mitig || []), ...(m.resid || []), ...(m.corr || [])].join(" ").toLowerCase();
+}
+function applyFilters() {
+  const q = searchQuery.trim().toLowerCase();
+  let shown = 0;
+  for (const m of MEASURES) {
+    const el = document.getElementById("card-" + m.id);
+    if (!el) continue;
+    const ok = (currentAxis === "all" || m.axis === currentAxis)
+      && (currentTier === "all" || m.tier === currentTier || (currentTier === "D" && m.tier === "F"))
+      && (!q || haystack(m).includes(q));
+    el.hidden = !ok;
+    if (ok) shown++;
+  }
+  document.getElementById("resultCount").textContent = `${MEASURES.length} 件中 ${shown} 件を表示`;
+}
+
+function syncSelection() {
+  document.querySelectorAll("input[data-check]").forEach(cb => { cb.checked = selected.has(cb.getAttribute("data-check")); });
+  document.querySelectorAll(".proposal-card").forEach(card => card.classList.toggle("selected", selected.has(card.dataset.id)));
+  updateSimulation();
+  writeUrl();
+}
+function setPressed(groupSel, btn) {
+  document.querySelectorAll(groupSel).forEach(b => b.setAttribute("aria-pressed", String(b === btn)));
+}
+function clearPresets() { document.querySelectorAll("[data-preset]").forEach(b => b.setAttribute("aria-pressed", "false")); }
+
+/* ---------- Events ---------- */
+document.addEventListener("change", e => {
+  const id = e.target.getAttribute && e.target.getAttribute("data-check");
+  if (!id) return;
+  if (e.target.checked) selected.add(id); else selected.delete(id);
+  clearPresets();
+  syncSelection();
+});
+
+document.addEventListener("click", e => {
+  const preset = e.target.closest("[data-preset]");
+  if (preset) {
+    const mode = preset.getAttribute("data-preset");
+    selected = new Set(SELECTABLE.filter(m =>
+      (mode === "wave1" && m.wave === 1) ||
+      (mode === "tierA" && m.tier === "A") ||
+      (mode === "tierAB" && (m.tier === "A" || m.tier === "B")) ||
+      mode === "all").map(m => m.id));
+    setPressed("[data-preset]", preset);
+    syncSelection();
+    return;
+  }
+  const jump = e.target.closest("[data-jump]");
+  if (jump) {
+    e.preventDefault();
+    const id = jump.getAttribute("data-jump");
+    let card = document.getElementById("card-" + id);
+    if (card && card.hidden) { resetFilters(); card = document.getElementById("card-" + id); }
+    if (card) {
+      const d = card.querySelector("details");
+      d.open = true;
+      openCards.add(id);
+      const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      d.querySelector("summary").focus({ preventScroll: true });
+      try { history.replaceState(null, "", location.pathname + location.search + "#card-" + id); } catch (err) { /* ignore */ }
+    }
+    return;
+  }
+  const axisBtn = e.target.closest("#axisFilters [data-axis]");
+  if (axisBtn) { currentAxis = axisBtn.getAttribute("data-axis"); setPressed("#axisFilters [data-axis]", axisBtn); applyFilters(); return; }
+  const tierBtn = e.target.closest("#tierFilters [data-tier]");
+  if (tierBtn) { currentTier = tierBtn.getAttribute("data-tier"); setPressed("#tierFilters [data-tier]", tierBtn); applyFilters(); return; }
+});
+
+document.getElementById("proposalList").addEventListener("toggle", e => {
+  const d = e.target;
+  if (!d.matches || !d.matches("details[data-id]")) return;
+  if (d.open) openCards.add(d.dataset.id); else openCards.delete(d.dataset.id);
+}, true);
+
+document.getElementById("searchInput").addEventListener("input", e => { searchQuery = e.target.value; applyFilters(); });
+
+function resetFilters() {
+  currentAxis = "all"; currentTier = "all"; searchQuery = "";
+  document.getElementById("searchInput").value = "";
+  setPressed("#axisFilters [data-axis]", document.querySelector('#axisFilters [data-axis="all"]'));
+  setPressed("#tierFilters [data-tier]", document.querySelector('#tierFilters [data-tier="all"]'));
+  applyFilters();
+}
+document.getElementById("resetFiltersBtn").addEventListener("click", resetFilters);
+document.getElementById("expandAllBtn").addEventListener("click", () => {
+  document.querySelectorAll("#proposalList details").forEach(d => { d.open = true; openCards.add(d.dataset.id); });
+});
+document.getElementById("collapseAllBtn").addEventListener("click", () => {
+  document.querySelectorAll("#proposalList details").forEach(d => { d.open = false; });
+  openCards.clear();
+});
+
+document.getElementById("copyLinkBtn").addEventListener("click", async () => {
+  const url = location.href.split("?")[0].split("#")[0] + "?sel=" + encodeURIComponent([...selected].join(","));
+  const status = document.getElementById("copyStatus");
+  try {
+    await navigator.clipboard.writeText(url);
+    status.textContent = "リンクをコピーしました。";
+  } catch (err) {
+    window.prompt("次のリンクをコピーしてください", url);
+    status.textContent = "";
+  }
+});
+
+const themeBtn = document.getElementById("themeBtn");
+function syncThemeBtn() {
+  const light = document.documentElement.getAttribute("data-theme") === "light";
+  themeBtn.setAttribute("aria-pressed", String(light));
+  themeBtn.textContent = light ? "ダーク表示" : "ライト表示";
+}
+themeBtn.addEventListener("click", () => {
+  const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  try { localStorage.setItem("perfPlanTheme", next); } catch (e) { /* ignore */ }
+  syncThemeBtn();
+});
+
+window.addEventListener("beforeprint", () => {
+  document.querySelectorAll("#proposalList details").forEach(d => { if (!d.open) { d.dataset.printOpened = "1"; d.open = true; } });
+});
+window.addEventListener("afterprint", () => {
+  document.querySelectorAll("#proposalList details[data-print-opened]").forEach(d => { d.open = false; delete d.dataset.printOpened; });
+});
+
+const topbar = document.getElementById("topbar");
+if (window.ResizeObserver) {
+  new ResizeObserver(() => document.documentElement.style.setProperty("--topbar-h", topbar.offsetHeight + "px")).observe(topbar);
+}
+
+/* ---------- Init ---------- */
+syncThemeBtn();
+renderKpiShell();
+renderMatrix();
+renderCatalog();
+(function initPresetState() {
+  const same = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+  const cur = [...selected];
+  const map = {
+    wave1: SELECTABLE.filter(m => m.wave === 1).map(m => m.id),
+    tierA: SELECTABLE.filter(m => m.tier === "A").map(m => m.id),
+    tierAB: SELECTABLE.filter(m => m.tier === "A" || m.tier === "B").map(m => m.id),
+    all: SELECTABLE.map(m => m.id),
+    none: []
+  };
+  for (const [k, ids] of Object.entries(map)) {
+    if (same(cur, ids)) { setPressed("[data-preset]", document.querySelector(`[data-preset="${k}"]`)); break; }
+  }
+})();
+updateSimulation();
+if (location.hash && location.hash.startsWith("#card-")) {
+  const id = location.hash.slice(6);
+  const card = document.getElementById("card-" + id);
+  if (card) { card.querySelector("details").open = true; openCards.add(id); card.scrollIntoView({ block: "start" }); }
+}
+</script>
+</body>
+</html>

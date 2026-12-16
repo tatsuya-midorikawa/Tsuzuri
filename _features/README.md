@@ -304,6 +304,8 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](E28-tzlib-portable-package-archive.md) | P2 | M | E04, E10, E15 | todo |
 | E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | E28, E10 | todo |
 | E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](E30-package-series-isolation-and-scoped-deps.md) | P2 | L | E04, E10, E15, E28, E29 | todo |
+| E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](E31-manifest-target-sources-and-check-target.md) | P2 | M | E04, E15, G15, (E28) | todo |
+| E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](E32-cfg-conditional-compilation-attribute.md) | P2 | M | E31, G15 | todo |
 
 ### F. 並列・性能バックエンド
 
@@ -1731,5 +1733,29 @@ graph LR
   E28 --> E30
   E29 --> E30
   E15 --> E30
+```
+
+## 追加チケット（2026-12-16。ターゲット別ソース選択と条件付きコンパイル属性：E31〜E32）
+
+UI フレームワーク `akari` などのマルチプラットフォーム開発で、大規模な OS バックエンドディレクトリ（`MacOS/`・`Windows/`・`Linux/`）の分離と共通モジュール内の局所的な OS 切替を単一パッケージ・単一 `.tzlib` 内で両立させるための 2 チケットを起票した（HEAD `877dc284`）。共通の設計決定は [GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) にある。
+
+| 種別 | チケット | 概要 | 承認 |
+| --- | --- | --- | --- |
+| パッケージ・CLI | [E31](E31-manifest-target-sources-and-check-target.md) | **ターゲット別ディレクトリ選択 `[sources]` と `check` / `audit` の `--target` 対応**: `common = ["*"]`（または `common` 省略）からの他 OS ディレクトリ自動除外、全依存パッケージへの一括適用、ディレクトリ実在・大文字小文字一致・親子ネスト禁止検査、`tsuzuri check --target` 追加、および `fmt` / `.tzlib` / `audit` の全ディレクトリ対応 | 確定（D-74） |
+| 言語・フロントエンド | [E32](E32-cfg-conditional-compilation-attribute.md) | **トップレベル宣言の `@cfg(...)` 属性**: 全分岐パース＋型検査前フィルタ方式による宣言単位のターゲット切替（`os`・`arch`・`family`・`all` / `any` / `not`、未知キー・未知値の即時 `E0002` 拒否）、`TZFRONT` 構文キャッシュ共有、`tsuzuri fmt` 整形保持、および非アクティブ分岐の `extern` 監査統合 | 確定（D-74） |
+
+### 進め方
+
+- `TargetProfile`・`tsuzuri check --target`・ターゲット別解析キャッシュキー・非アクティブ `extern` 監査基盤を共有するため、`E31` → `E32` の順に実装・検証する。
+- `[sources]` および `@cfg` を使用しない既存プロジェクトでは生成 LLVM IR・診断出力・キャッシュ動作を 1 byte も変えないことを維持する。
+
+```mermaid
+graph LR
+  E04 --> E31
+  E15 --> E31
+  G15 --> E31
+  E28 -.-> E31
+  E31 --> E32
+  G15 --> E32
 ```
 
