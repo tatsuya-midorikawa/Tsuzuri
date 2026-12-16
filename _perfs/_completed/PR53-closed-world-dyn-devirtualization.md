@@ -7,9 +7,9 @@
 | 優先度 | P2 |
 | 規模 | M |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [A14](../../_features/_completed/A14-dynamic-dispatch.md), ([PR52](PR52-three-stage-array-pipeline-fusion.md)) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PM19](PM19-dyn-existential-inline-small-buffer-optimization.md), [PB50](../PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PM19](PM19-dyn-existential-inline-small-buffer-optimization.md), [PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、`dyn_many` の版のクラス、分割と fast バックエンドの確かめ方、再ビルドの範囲の記録（S5）、PR52 との順序、古い公開値の是正の担当（PX06）を改めた。HEAD `c4c1db8e`） |
 | 承認 | 不要（生成コードだけを変え、観測できる意味とエフェクトの属性の判定を変えない。`dyn` を使うプログラムのコードと、unit に分けるビルドで作り直す範囲が増えるので、その交換を決定事項 D6 に記録する（作り直す unit が増える場合は S5 で判断を仰ぐ）。脱仮想化の結果を属性の判定に使う案（D7）と、16 B の値のインライン格納（D8）は要承認で、既定案では行わない） |

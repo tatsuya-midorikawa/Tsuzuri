@@ -7,9 +7,9 @@
 | 優先度 | P2 |
 | 規模 | M（Phase 1 の計測と、表現を変えない外側の探索の分岐の除去は S。Phase 2 の表現の変更は M） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR38](PR38-persistent-map-set-inplace-chunk-ops-and-single-pass-update.md), [PR45](PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM21](PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、題名、doctest の確かめ方、案 A の比較の回数と境界検査、案 F の drop の順序、Phase 2 の位置の読み替えと容量、章の原稿と `README.md` の範囲、古い公開値の是正の担当（PX06）を改めた。HEAD `c4c1db8e`） |
 | 承認 | 承認済み（2026-12-16、利用者による PW03 Wave 3 一貫完了指示に基づき D1 を承認。S1〜S4 の停止条件を厳守し、Phase 1 の試作計測で有意な改善を実測確認した案 B・`SINGLE_LIMIT = 1024` を採択。案 A は S4 により不採択、案 F は S3・`map_count` 効果不足により不採択） |

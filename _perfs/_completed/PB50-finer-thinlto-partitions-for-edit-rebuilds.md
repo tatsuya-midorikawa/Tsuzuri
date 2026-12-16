@@ -7,9 +7,9 @@
 | 優先度 | P3（効果は推定（1.1 s → 0.5〜0.8 s）。効くのは ThinLTO を使うビルド（system clang の自動 ThinLTO と、明示の `--lto thin`）だけで、VSIX の同梱ツールチェーンの既定の `-O3` には効かない。無変更の再ビルド（21 ms）とプロジェクト横断の共有は既存のキャッシュが担っている。既定の出力が変わるので承認が要る） |
 | 規模 | L（Phase 1 の同じ仕事の比較ベンチマークと内訳は M、Phase 2 の分割の規則の変更は L） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB13](PB13-parallel-thinlto-and-lto-cache.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md), ([PB49](PB49-dominant-codegen-unit-deterministic-split.md)), ([PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md)) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
-| 関連 | [PB07](PB07-incremental-codegen.md), [PB15](PB15-deduplicate-identical-generated-functions.md), [PB17](PB17-pre-analysis-build-cache-short-circuit.md), [PB38](PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](../PR53-closed-world-dyn-devirtualization.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 関連 | [PB07](PB07-incremental-codegen.md), [PB15](PB15-deduplicate-identical-generated-functions.md), [PB17](PB17-pre-analysis-build-cache-short-circuit.md), [PB38](PB38-warm-build-canonicalize-hoisting-and-output-stat-memo.md), [PR53](PR53-closed-world-dyn-devirtualization.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [GA17](../../_features/_completed/GA17-macos-xcrun-shim-tool-memo-ignores-selected-clang.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md), [GA21](../../_features/_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 要（D1: 分割の規則はキャッシュの状態によらず常に同じにするので、キャッシュのないコールドのビルドも含めて既定の出力が変わる。unit のキーの数が増える（キャッシュキーの契約）。PB13 の実行性能ゲート（S2）とコールドのビルドの非退行（S3）が条件。Phase 1 の比較ベンチマークと内訳は承認不要） |

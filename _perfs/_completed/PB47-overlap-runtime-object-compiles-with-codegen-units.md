@@ -8,7 +8,7 @@
 | 規模 | M（Phase 1 の並行化が主。Phase 2 のサイドカーのない native の単一モジュールの経路のコンパイルとリンクの分離は S で、D4 で判断する） |
 | 依存 | [PW01](PW01-wave1-approval-free-p0-measures.md), [PX05](PX05-benchmark-cache-conditions-and-build-rebaseline.md), [PB51](PB51-whole-build-cache-evict-scans-metadata-on-every-store.md), [PB01](PB01-prebuilt-runtime.md) |
 | 後続 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
-| 関連 | [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PB48](../PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
+| 関連 | [PB10](PB10-parallel-llvm-emit-and-direct-units.md), [PB48](PB48-numeric-runtime-family-partition-for-embedded-builds.md), [GA18](../../_features/_completed/GA18-cache-lock-left-by-interrupted-store-blocks-key-for-thirty-days.md) |
 | 親 | [PW02](PW02-wave2-runtime-and-formatter-measures.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |

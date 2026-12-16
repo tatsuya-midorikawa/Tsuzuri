@@ -7,9 +7,9 @@
 | 優先度 | P2（PR49 の後の GPU の経路でも、1024² の行列積は FP32 の理論値の 2.7% にとどまる。Wave 1・2 の後の再計測を条件とする Wave 3 の施策） |
 | 規模 | L（Phase 1 の SPIR-V と Vulkan は M、Phase 2 の WGSL と WebGPU は M） |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PR49](PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md), [NC13](../../_features/_completed/NC13-tensor-simd-parallel-and-gpu-kernels.md) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [F09](../../_features/_completed/F09-gpu-float-runtime.md)（厳密と緩いの契約、`Gpu.Auto` の規則、厳密 `f32` の適合プローブ）, [PR41](PR41-linalg-matmul-simd-register-tiling-and-shared-panel-packing.md)（CPU の `Linalg.matmul` の厳密なレジスタタイリング。k の昇順を保つ前例） |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`。2026-12-15 のレビューで、カーネル以外の時間の見積り、`flags` のビットの分け方、厳密な `f32` を確かめる場所を改めた。HEAD `c4c1db8e`） |
 | 承認 | 不要（見込み。厳密版は `NoContraction` と、各出力の k の昇順の加算を保ち、CPU 参照とビット単位で一致する。緩い版は文書化された緩い契約の範囲に収める。既定の生成物とランタイムの格子が変わり、WebGPU で上限超過になる寸法が広がる判断を D9 に記録する。`Gpu.Auto` の経験則（`docs/language.md:4116`、章の原稿 `docs/language/05-control-and-expressions.md:759`）の定数を測り直して更新する場合は、その判断を決定事項に記録する。デバイスに新しい機能や上限を求める案（D6）と、緩い版に誤差の上限を約束する案（D7）は要承認で、既定案では行わない） |

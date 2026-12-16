@@ -7,9 +7,9 @@
 | 優先度 | P3 |
 | 規模 | M |
 | 依存 | [PW02](PW02-wave2-runtime-and-formatter-measures.md), [PM23](PM23-single-buffer-whole-file-read.md), [PM15](PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
-| 後続 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 後続 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 関連 | [PM03](PM03-compact-strings.md), [PR30](PR30-validated-utf8string-fast-decode-and-single-pass-io.md), [GA22](../../_features/_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Reference の `file.md` の改名の同期） |
-| 親 | [PW03](../PW03-wave3-conditional-measures-after-remeasurement.md) |
+| 親 | [PW03](PW03-wave3-conditional-measures-after-remeasurement.md) |
 | 状態 | done |
 | 起票 | 2026-12-14（性能改善計画（改訂 2）の独立検証に基づく起票。HEAD `81f331fe`）。2026-12-15 に、独立したレビュアーのレビューと、それに基づく修正を受けた |
 | 承認 | 承認済み（2026-12-16: `PW03`（Wave 3）を一貫して完了させる利用者指示により D1 を明示承認。`File.reads` だけが、読み込んだすべて ASCII のバイト列のバッファを複写せずにヒープの Latin-1 文字列のバッファとして引き継ぐ。公開 API と `Os.decode` は変えない） |

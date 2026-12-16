@@ -56,7 +56,7 @@ Tsuzuri が出力する LLVM IR（プロファイル指定ビルドではルー�
 詳細は [プロファイル誘導最適化](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
 
 codegen unit（PB07・PB09・PB12・PB24）は、環境変数 `TSUZURI_CODEGEN_UNITS` で選択する `-O0` 向け opt-in 機構です。選択すると、`-O0` の native 実行ファイル（macOS・Linux・Windows）と Unix の `--emit object`、wasm32 の `--emit wasm`（`--trap-info`・`-g`・`--wasm-feature tail-call`・`--backend fast`・`test` ランナーを含む）が、生成した LLVM IR を決定論的な unit（モジュールごとに 1 つと、ランタイムなどのための 16 個）に分割し、unit ごとの object を `<cache>/units/` に内容ハッシュで保存して、変更された unit のみを並列コンパイル（`--backend llvm` は Clang、`--backend fast` は内蔵の Cranelift／WASM トランスレータ）し、全 object を 1 回でリンクします。
-値は `single`（既定。未設定と空も同一で非分割）・`auto`（IR が 16 MB 以上の対象ビルドのみ分割）・`split`（対象ビルドを常時分割）で、それ以外の値は `E2000` です。Windows COFF の `--emit object`、`--emit llvm`・`shared`・`bitcode`・`header`、PGO、`--trap-mode return`、`--freestanding`、ビルド機と異なる `--target`、`--coverage` 付きの `test`、既定 `-O3` の `bench` ランナーは、どの値でも単一モジュールのままです。また `-O1`〜`-O3`・`-Os`・`-Oz` の `build`・`run` では、`--lto full|thin`（PB13・PB37・PB43）によりリリースビルドの最適化単位を制御できます。`--lto` を指定しないビルドは `full` です。ただし、native の実行ファイル（`--emit exe`）と wasm32 の `--emit wasm` を `-O2`・`-O3` で作るビルドのうち、`-g` がなく、未到達のランタイムを剪定した後の IR が 192 KiB 以上で、システムの LLVM Clang（`TSUZURI_CLANG` の拡張子を除く名前が `clang`・`clang-<数字>` のもの、または配布物の外で使う `PATH` の `clang`）と ThinLTO に対応するリンカーを使うものは、自動で `thin` を選びます（`Domain.run` を使うプログラム、`--trap-mode return`、`--freestanding`、wasm の `threads` とスタック検査は `full` のままです）。同梱ツールチェーン（VSIX）の Clang を使うビルドは自動では選ばず、`full` のままです（`--lto thin` を明示すれば使えます）。`--lto thin` は native 実行ファイルと wasm32 `--emit wasm` において、`target-cpu` 属性を付与したうえで合計 IR バイト数から決定論的に選ぶモジュールハッシュバケット（8〜64 個）に分割して `-flto=thin` summary 付き bitcode unit を並列生成・キャッシュし、並列 ThinLTO および `<cache>/thinlto/` キャッシュ（同梱ツールチェーンでは Distributed ThinLTO）でリンクします。
+値は `single`（既定。未設定と空も同一で非分割）・`auto`（IR が 16 MB 以上の対象ビルドのみ分割）・`split`（対象ビルドを常時分割）で、それ以外の値は `E2000` です。Windows COFF の `--emit object`、`--emit llvm`・`shared`・`bitcode`・`header`、PGO、`--trap-mode return`、`--freestanding`、ビルド機と異なる `--target`、`--coverage` 付きの `test`、既定 `-O3` の `bench` ランナーは、どの値でも単一モジュールのままです。また `-O1`〜`-O3`・`-Os`・`-Oz` の `build`・`run` では、`--lto full|thin`（PB13・PB37・PB43）によりリリースビルドの最適化単位を制御できます。`--lto` を指定しないビルドは `full` です。ただし、native の実行ファイル（`--emit exe`）と wasm32 の `--emit wasm` を `-O2`・`-O3` で作るビルドのうち、`-g` がなく、未到達のランタイムを剪定した後の IR が 192 KiB 以上で、システムの LLVM Clang（`TSUZURI_CLANG` の拡張子を除く名前が `clang`・`clang-<数字>` のもの、または配布物の外で使う `PATH` の `clang`）と ThinLTO に対応するリンカーを使うものは、自動で `thin` を選びます（`Domain.run` を使うプログラム、`--trap-mode return`、`--freestanding`、wasm の `threads` とスタック検査は `full` のままです）。同梱ツールチェーン（VSIX）の Clang を使うビルドは自動では選ばず、`full` のままです（`--lto thin` を明示すれば使えます）。`--lto thin` は native 実行ファイルと wasm32 `--emit wasm` において、`target-cpu` 属性を付与したうえで合計 IR バイト数から決定論的に選ぶモジュールハッシュバケット（8〜64 個。ただしモジュール自身の IR が 64 KiB 以上の大きいモジュールは他モジュールとの衝突を避けるため専用の `m.<module>` unit へ決定論的に昇格します。PB49）に分割して `-flto=thin` summary 付き bitcode unit を並列生成・キャッシュし、並列 ThinLTO および `<cache>/thinlto/` キャッシュ（同梱ツールチェーンでは Distributed ThinLTO）でリンクします。
 プログラムの意味、診断、整数の折り返し・NaN・符号付きゼロ・トラップ、`--trap-info` の報告と位置表の内容（`kind`・`path`・位置）、公開 symbol は変わらず、unit の object は決定的で、同じ入力から同じ object になります。変わるのは、関数の並び、hidden な symbol の名前（1 つのモジュールでは local だった定義のうち名前が `tz.` で始まらないもの、たとえばランタイムを埋め込むビルドの数値ランタイムの `power` や `decode` は、`tz.rt.power` のように `tz.rt.` を付けた名前になり、`--link` するホストの object が同じ名前を定義していてもリンクできます）、分けたビルドの `--trap-info` の site の番号（ソースファイルのパスと範囲から決まります。分けないビルドは出現順の通し番号のままです）、`-g` の DWARF の compile unit の数です。
 1 つのモジュールの本体の編集で Clang がコンパイルし直すのは、そのモジュールの unit だけです。unit 1 つにつき約 8 ms の CPU 時間の Clang のジョブがかかるので、小さいプログラムの初回のビルドは分けないほうが速く、`auto` は大きいプログラムだけを分けます。
 詳細は [コード生成の単位](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md)、[unit の object のキャッシュ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) と [性能測定](benchmarks.md#pb07-codegen-unit-による増分ビルド) にあります。
@@ -1386,7 +1386,7 @@ Shapes.Shape.area (ref shapes[1])
 
 `Send` の dyn 値は、ほかの `Send` の値と同じく tzroutine の捕捉・`Parallel.*` の結果・`Channel<dyn (C, Send)>` の要素としてほかの tzroutine やスレッドへ移せます。
 
-値は `{ data, vtable }` の 2 ポインターです。export・extern の引数と結果には使えず（`E1008`）、dyn 値の比較、downcast、実行時の型情報はありません。dyn 値を使わないプログラムの生成コードは変わりません。
+値は `{ data, vtable }` の 2 ポインターです。export・extern の引数と結果には使えず（`E1008`）、dyn 値の比較、downcast、実行時の型情報はありません。到達する実装が少ない `dyn` のメソッド呼び出しは、コンパイラが実装ごとの直接呼び出しへ分岐することがあります。観測できる意味と、効果の属性の判定（たどれない呼び出し）は変わりません。dyn 値を使わないプログラムの生成コードは変わりません。
 
 ### ジェネリックなレコード
 
@@ -1760,6 +1760,7 @@ WASM は到達する操作だけを `tsuzuri_io.read_line(ptr) -> i32`／`tsuzur
 read_line は改行を除いた所有 UTF-8 bytes の descriptor（offset0 pointer、offset8 i64 length、size16）を全経路で設定し、0=行／1=EOF／2=失敗を返します。
 所有バッファは `tsuzuri_alloc` で確保し、空行・EOF・失敗は NULL／0 にできます。状態・長さ・NULL・範囲を受領時に検査し、UTF-8 検査は通常の from_bytes で行います。
 write は fd1／fd2 と借用 UTF-8 bytes を受け、0=全量書き込み・flush 成功、非0=失敗です。ホストは変更・解放・非同期保持をせず、行出力版（`puts`・`eputs` とそれらの `try_` 版）が付けた LF を重複追加しません。
+`--wasm-host` を指定しないモジュールは、`tsuzuri_io.read_line` を import するとき（またはホスト ABI・OS API・`--wasm-feature net`・`--allocator counting` など他に公開アロケータを必要とするとき）に限り `tsuzuri_alloc`・`tsuzuri_free` を export します（PM26）。`tsuzuri_io.write` だけを import する書き出し専用モジュール（引数を受け取るもの、JSPI で spawn するものを含む）は `memory` のみを export し、`tsuzuri_alloc`・`tsuzuri_free` を export しません（ホストは `memory` から借用 UTF-8 バイト列を読むだけです）。`--wasm-host wasi` の export と IR／`--emit object` の weak 定義は変わりません。
 IO を使わないプログラムの import 要件は変えません。既定の WASM 出力に WASI は要りません。`--wasm-host wasi` を指定したときだけ、標準入出力と OS API を WASI preview1 の import に下げます（[WASM と Windows](#wasm-と-windows)）。非同期イベントループは追加しません。
 API と詳しい利用例は [IO リファレンス](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/sys/io.md)にあります。
 
@@ -1827,7 +1828,7 @@ OS の `errno` と Tsuzuri の `ErrorKind` の対応関係は以下のとおり�
 
 #### ファイルとディレクトリ
 
-`File.read_all` および `reads` はファイル全体を一括して読み取ります。通常のファイルは大きさちょうどのバッファ 1 つへ直接読み込み、一時バッファへの複写を行いません。`write_all` および `writes` はファイルを新規作成または切り詰めて全体を書き込み、`append` は新規作成または末尾への追記書き込みを行います（なお `write_all`／`writes` はファイルを切り詰めてから書き込むため原子的ではなく、書き込み途中でクラッシュした場合はファイル内容が不完全となる点に留意してください）。
+`File.read_all` および `reads` はファイル全体を一括して読み取ります。通常のファイルは大きさちょうどのバッファ 1 つへ直接読み込み、一時バッファへの複写を行いません。さらに `File.reads` は内容がすべて ASCII でヒープ文字列となる長さの場合、読み込んだバッファを複写せずに文字列の所有バッファとして直接引き継ぐため、ピークメモリはファイル内容 1 つ分になります（読み込み中のサイズ変動・sysfs などの特殊ファイル・WASI の伸長読み込みで確保量が実長を上回る場合は、その 1 回分の確保バッファのまま引き継ぎます）。`write_all` および `writes` はファイルを新規作成または切り詰めて全体を書き込み、`append` は新規作成または末尾への追記書き込みを行います（なお `write_all`／`writes` はファイルを切り詰めてから書き込むため原子的ではなく、書き込み途中でクラッシュした場合はファイル内容が不完全となる点に留意してください）。
 `File.rm` はファイルまたはシンボリックリンク自身を削除します。`File.stat path` は `File.Metadata { kind, size, modified_ns }` を返します。`kind` は `Regular`（通常ファイル）、`Directory`（ディレクトリ）、`Symlink`（シンボリックリンク）、`Other` のいずれかであり、`modified_ns` は 1970-01-01 UTC からの経過ナノ秒を返します（`i64` の表現範囲を超える時刻は上限値へ丸められます。なお `Symlink` は後述の `lstat` からのみ返却されます）。
 `Dir.ls` は、ディレクトリ内のファイルおよびディレクトリ名を UTF-8 バイト順にソートして返却します（カレントディレクトリ `.` および親ディレクトリ `..` は除外されます）。UTF-8 バイト順は Unicode スカラー値の昇順に一致し、`string` の比較（UTF-16 コード単位順）とはサロゲートペア等の補助平面文字において順序が異なります。ロケール設定や大文字小文字の差異に依存しないため、例えば `Z.txt` は小文字の `a` よりも常に前方に配置されます。OS から返却された生の順序をそのまま返さないため、ファイルシステムや OS の差異によらず完全に決定論的な結果が得られます。
 `Dir.make` は単一のディレクトリを作成し（親ディレクトリの自動作成は行いません）、`Dir.rm` は空のディレクトリのみを削除します。
@@ -2328,7 +2329,7 @@ A31 の第8回〜第12回の規則（ロックがコールバックへ貸す中�
 矢印で書いた callback 内部の引数は既存の値・明示参照の契約です。2027 の Array／List の
 `map`・`mapi`・`iter`・`iteri`・`fold`・`fold_back` は読み取り callback を使い、非 Copy 要素も読めます。
 従来の値 callback は全版で `_owned` 入口、明示参照 callback は `mapr`／`foldr` などを使えます。
-callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。
+callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy と loan の検査を通します。トップレベルの `def`、標準ライブラリ関数、および組み込み関数などの名前付き関数参照を渡す場合、adapter は関数値を捕捉せず本体から直接呼び出すためクロージャ環境を確保しません。
 `get`／`get_ref` のように返す所有権が違う API は別契約のままです。
 
 引数型全体の `mut T` は、有効な値型 `T` の排他参照と本体の値 view を表します。
@@ -4051,7 +4052,7 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 `Gpu.Device` および `Gpu.Buffer<'a>` は、外部から内部を覗けないオペーク（内部表現非公開）な非 Copy 所有型です。`Device` インスタンスは各操作に対して共有借用参照経由で引き渡します。
 `Gpu.init (&device) count (\index -> index * index)` における `index` は `i32`、`count` は 0 〜 2,147,483,647 の範囲の `i64` 整数です。
 `Gpu.map (&device) transform buffer` は入力バッファを消費し、`Gpu.from_array (&device) (&values)` は配列をディープコピーしてバッファを生成し、`Gpu.to_array buffer` はバッファを消費して配列を返却します。
-さらに 2 入力要素単位演算 `Gpu.map2 (&device) combine (&left) (&right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (&device) identity combine (&buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 16×16 共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (&device) m k n (&left) (&right)`（形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。
+さらに 2 入力要素単位演算 `Gpu.map2 (&device) combine (&left) (&right)`（等長または長さ 1 のスカラーブロードキャスト）、256 レーン完全二分木による決定論的縮約 `Gpu.reduce (&device) identity combine (&buffer)`（空バッファでは `combine` を呼ばず `identity` を返却、1 要素以上では縮約値 `r` に対し `combine identity r` を返却）、および 64×64 レジスタブロック化共有メモリタイル行優先 2 次元行列積 `Gpu.matmul (&device) m k n (&left) (&right)`（16×16 スレッドが 1 スレッドあたり 4×4 出力をレジスタに保持、形状 `[m, k] × [k, n] -> [m, n]`、出力要素ごとに `p = 0 ..< k` を昇順加算、`k == 0` はゼロ行列）と、それぞれの緩和精度版 `Gpu.map2_relaxed`・`Gpu.reduce_relaxed`・`Gpu.matmul_relaxed` を提供します（いずれも D-59 に従い `Buffer` 引数が末尾に位置します）。
 CPU 参照バッファの要素型として `i32`、`i32u`、`i64`、`i64u`、`f16`、`f32`、`f64` がサポートされています（`matmul`／`matmul_relaxed` は `Numeric<'a>`）。これらは標準の配列アロケータとデストラクタによって安全に管理されます。バッファは、WebGPU・Vulkan デバイスでもホストの配列のままで、GPU メモリ上に常駐しません。
 `init`、`map`、`map2`、`reduce`、`matmul`、`from_array`、および各 `_relaxed` 関数は直接の完全適用呼び出しのみが許可されます。コールバック関数は、既知の静的関数または環境キャプチャを持たない純粋な無名ラムダ式に限定され、スカラー局所変数、ワイルドカード引数（`_`）や型注釈付きスカラー引数を含む無条件単一アームのパターン束縛（ガード・照合テストなし）、算術演算、比較演算、型キャスト、`if` 分岐、および既知の関数の呼び出しのみが許可されます。
 ヒープメモリの動的確保、借用参照の生成、ホスト関数の呼び出し、tzroutine、ループ構文、再帰呼び出し、`assert`、複数アームやガード・値照合を伴う `match`、および動的な未知の関数ポインタ値の呼び出しはコンパイルエラー `E1018` となり、カーネル抽出のネスト深度 128、関数呼び出し数 1024、式数 65536 を超過した場合は `E1017` エラーとなります。
@@ -4183,7 +4184,7 @@ Simd.sum_lanes shifted
 効果の語彙は `alloc`・`atomic`・`copy`・`debug`・`diverge`・`extern`・`gpu`・`io`・`main_thread`・`net`・`os`・`pinned`・`rc`・`task`・`trap`・`user_drop` の 16 個です（`pinned` は W19、`main_thread` は M09 が足しました。この 2 つはコードが走れるスレッドを表し、`pure` は禁じません。スレッドを固定する境界の関数引数では呼んだ側へ伝わりません。[オペークハンドル](#オペークハンドル)）。要約は、関数の本体の直接の源と、関数の参照（呼び出しでなくても、関数値として渡すだけでも）でたどれる全関数の源の和で、呼び出しグラフの強連結成分は同じ要約を持ちます。
 `@no_alloc` は `alloc` と `extern` を、`@no_copy` は `copy` を、`@no_trap` は `trap` と `extern` を、`@terminates` は `diverge` と `extern` を禁じ、たどれない呼び出し（`dyn`、呼び出し元が選べる関数値の呼び出し）はどの属性も破ります。違反は `E1031`（kind は `effect_alloc_in_no_alloc`・`effect_copy_in_no_copy`・`effect_trap_in_no_trap`・`effect_diverge_in_terminates`・`effect_extern_in_attribute`・`effect_unknown_callee`）で、位置は効果の生じる式か、関数（とその中のラムダ）から外へ出る最初の呼び出しです。`related` に呼び出しの連鎖（`via_call`）と属性の位置（`required_by`）が入ります。
 
-- **`alloc`**（最適化の水準に依らない言語の規則）: `new`・確保する組み込み関数・捕捉のあるクロージャの生成・tzroutine の起動・部分適用・文字列の連結と補間・再帰的な union のノード・暗黙の複製（関数値の環境の複製を含む。呼び出すだけの関数値と、捕捉のないクロージャに束縛した局所の複製は除く）。空でない配列・リスト・文字列のリテラルは、読み取りの位置か、その場に留まる不変の束縛の初期化子で、木の大きさが 64 KiB 以下（関数ごとの合計も 64 KiB 以下）なら確保しません。
+- **`alloc`**（最適化の水準に依らない言語の規則）: `new`・確保する組み込み関数・捕捉のあるクロージャの生成・tzroutine の起動・部分適用・文字列の連結と補間・再帰的な union のノード・暗黙の複製（関数値の環境の複製を含む。呼び出すだけの関数値と、捕捉のないクロージャに束縛した局所の複製は除く）。読み取りコールバックの adapter は名前付き関数参照を渡すときに捕捉を生成しないため `alloc` に含めません。空でない配列・リスト・文字列のリテラルは、読み取りの位置か、その場に留まる不変の束縛の初期化子で、木の大きさが 64 KiB 以下（関数ごとの合計も 64 KiB 以下）なら確保しません。
 - **`copy`**: 利用者のモジュールの、長さに比例する暗黙の複製（`W1006` の箇所）。`Array.copy`・`List.copy` の明示の複製は含めません。
 - **`trap`**: 論理によるトラップ（`assert`、範囲外の添字・スライス、ゼロ除算と符号付きの `MIN / -1`、負の指数、刻み 0 の範囲、負の長さ、`@checked`、再送出、トラップしうる組み込み関数）。整数リテラルの除数（`0` と全ビット 1 の符号付きを除く）・小さいリテラルの指数・符号なしの指数・リテラルの刻み・非負の長さ・固定長配列のリテラル添字・`for i in 0 .. xs.length - 1` や `if` の条件（`else` 側の `i < 0 || i >= xs.length` の否定を含む）で証明できる配列の添字、範囲内と証明できるスライス・`Simd.load`／`Simd.store`・`Bytes` のワードの読み書き（F19・PR15。[配列](#配列連結リストとレコード)の境界検査の省略と同じ解析）・配列全体の排他スライスへの変換（`ref mut [T..]` を要求する場所の `ref mut values`）は免除します。資源の枯渇と、網羅された `match` は含めません。
 - **`diverge`**: `while`、再帰（自己末尾再帰を含む）、外部の事象を上界なしで待つ組み込み関数（入出力の読み、ファイルを開くことと書くこと、`accept`、チャネル、ロック）。`for` と、配列・リスト・`Vec`・文字列の `for x in` は有界です（構造的な十分条件で、停止性の証明ではありません）。標準出力・標準エラーへの書き込み（`IO.print`・`Debug.print`）は、リーダが止まったパイプで待つことはあっても相手を待つ操作ではないので含めません。
@@ -4284,10 +4285,10 @@ let map = Map.remove 2 map
 `union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
 `fold` のコールバックシグネチャは `state -> ref K -> state` であり、非 Copy なキーに対しても安全に適用可能です。
 
-内部は、キーの昇順に並べた 1〜512 エントリのチャンクの列です（先頭のチャンクが `head`、残りが `rest`）。隣り合う 2 つのチャンクのエントリ数の合計は常に 256 を超え、チャンクの個数 $c$ は $2n/257 + 1$ 以下です。診断用の個数は実装の詳細で、将来の版で変わりえます。
-各操作の計算量は、検索（`has`・`get`・`at`・`contains`）が $O(\log n)$ 回の比較で確保なし、挿入および削除が $O(\log n)$ 回の比較と 1 チャンク内の移動（最大 511 エントリ）、チャンクの分割・併合を伴う更新がさらに $O(c)$ のチャンクの移動、スナップショット生成および `fold` が $O(n)$、集合演算が $O(n + m)$ です。キーが最大のキーより大きい挿入（昇順の挿入）は最後のチャンクへの追加で、チャンクが 512 エントリで満ちたら次のチャンクを始めます。`invariants_hold` はチャンクの規則を $O(n)$ で検査します。
-検索の「確保なし」は探索自体についての性質です。`Map.get` が返す値のコピーの費用と確保（値が配列ならその複製など）は別に加わります。
-`union` は両辺のチャンクから要素を移動して 384 エントリずつの新しいチャンクを作り、`intersect` や `difference` は借用で比較し、結果に選ばれた左辺のキーだけをコピーして同じ形のチャンクを作ります（比較用には配列キーも複製しません）。すべての走査および `fold` 処理は、キーの昇順に従って決定論的に実行されます。
+内部は、キーの昇順に並べたソート済み配列構造です（先頭のチャンクが `head`、残りのチャンク列が `rest`）。`rest` が空の単層状態では `head` に 1〜1,024 エントリを保持し、1 段の二分探索で検索します。1,024 エントリを超える挿入時に `head` を 512 エントリずつのチャンクへ分割（`head` の容量も 512 へ縮小）し、以降は 1〜512 エントリのチャンク列として管理します。複数チャンク状態では隣り合う 2 つのチャンクのエントリ数の合計は常に 256 を超え、チャンク数 $c$ は $2n/257 + 1$ 以下です（併合で `rest` が空に戻った場合は再び単層として 1,024 エントリまで伸長します）。診断用のチャンク数は実装の詳細であり、将来の版で変更されえます。
+各操作の計算量は、検索（`has`・`get`・`at`・`contains`）が $O(\log n)$ 回の比較で確保なし、挿入および削除が $O(\log n)$ 回の比較と 1 チャンク内の要素移動（単層時は最大 1,023 エントリ、複数チャンク時は最大 511 エントリ）、チャンクの分割・併合を伴う更新がさらに $O(c)$ のチャンク移動、スナップショット生成および `fold` が $O(n)$、集合演算が $O(n + m)$ です。最大キーより大きいキーの挿入（昇順挿入）は末尾への追加となり、単層時は 1,024 エントリを超えた時点で 512 エントリずつのチャンクへ分割して新規チャンクを開始し、複数チャンク時は末尾チャンクが 512 エントリに達した時点で次のチャンクを開始します。`invariants_hold` はこれらの不変条件を $O(n)$ で検査します。
+検索の「確保なし」は探索処理自体についての性質です。`Map.get` が返す値のコピーコストとメモリ確保（値が配列ならその複製など）は別に加わります。
+`union` は結果サイズの上界（両辺の要素数の和）が 1,024 以下であれば単層チャンクとして構築し、それを超える場合は両辺のチャンクから要素を移動して 384 エントリずつのチャンクを構築します。`intersect` および `difference` も同様に、借用比較で結果に選ばれた左辺キーのみをコピーし（比較用には配列キーも複製しません）、結果サイズの上界（`intersect` は小さい方の要素数、`difference` は左辺の要素数）が 1,024 以下なら単層チャンク、超過時は 384 エントリずつのチャンクを構築します。すべての走査および `fold` 処理は、キーの昇順に従って決定論的に実行されます。
 コンテナ内に共有借用参照を格納した場合は元の所有者の生存期間情報が厳密に引き継がれ、排他借用参照を格納することは禁止されています。また、`Map.at` によって取得された値の借用参照が生存している期間中は、マップ自身を移動したり置換したりすることはできません。
 なお、クロージャ環境にキャプチャされたコンテナの複製は独立した内部ストレージを安全に複製します（二分探索木の実装、ミュータブルなイテレータ、および C 言語 ABI エクスポートは本型の対象外です。ハッシュテーブルに基づく連想配列が必要な場合は、次節の [HashMap / HashSet](#hashmap--hashset) を使用してください）。
 
