@@ -5,7 +5,7 @@
 | ID | E31 |
 | 優先度 | P2（単一パッケージ・単一 `.tzlib` 内で `MacOS/`・`Windows/`・`Linux/` 等の大規模 OS バックエンドディレクトリを `common = ["*"]` からの自動除外で共存させ、開発機上から別 OS ターゲットの静的検査を実行できるようにする） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
 | 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E28](E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**:
   1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリと `excludes` 指定ディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
   2. `excludes` に指定されたフォルダ（内部ドキュメント・サンプル・ベンチマーク・ツール等）は、ディレクトリ走査自体をスキップしてビルド・検査・`fmt`・`audit`・`package::content_sha256`・`--emit tzlib`・Git 依存取得のすべてから一貫して除外する（アーカイブ展開後などフォルダが存在しない環境でもエラーにしない）。

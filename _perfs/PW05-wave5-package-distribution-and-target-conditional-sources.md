@@ -6,7 +6,7 @@
 | 分類 | Wave（実装単位の親チケット。Wave 4 の対象外で未完了のまま残る `_features/`・`_perfs/` のチケット 6 件をすべて束ねる Wave 5。性能施策は含まない） |
 | 優先度 | P2（子チケット 6 件はすべて P2。Git リポジトリなしでのライブラリ配布、バージョンの違う共通依存の共存、1 つのパッケージへの OS 別バックエンドの同居を実現する。あわせて、原因が確定していない macOS の CI の異常終了の調査を閉じる） |
 | 規模 | XL（子チケット 6 件：`E28` M・`E29` M・`E30` L・`E31` M・`E32` M・`G64` S。`E28`〜`E32` は影響ファイルが重なるので並列にできず、1 本の直列レーンが M 4 件と L 1 件になる） |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../_features/E28-tzlib-portable-package-archive.md), [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md), [E30](../_features/E30-package-series-isolation-and-scoped-deps.md), [E31](../_features/E31-manifest-target-sources-and-check-target.md), [E32](../_features/E32-cfg-conditional-compilation-attribute.md), ([G64](../_features/G64-macos-test-process-heap-corruption-abort.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../_features/E28-tzlib-portable-package-archive.md), [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md), [E30](../_features/E30-package-series-isolation-and-scoped-deps.md), [E31](../_features/E31-manifest-target-sources-and-check-target.md), [E32](../_features/E32-cfg-conditional-compilation-attribute.md), ([G64](../_features/G64-macos-test-process-heap-corruption-abort.md)) |
 | 後続 | – |
 | 関連 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)（`_features/` の子チケットを束ねた Wave の前例）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン）, [G57](../_features/_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（`G64` の crash report の手順）, [E04](../_features/_completed/E04-packages.md), [E10](../_features/_completed/E10-package-registry.md), [E15](../_features/_completed/E15-trust-boundary-and-capabilities.md), [G15](../_features/_completed/G15-platform-targets.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの縮小解析。`E30`・`E31` がキャッシュキーを変える）, [GUIDE D-73](../_features/GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30), [GUIDE D-74](../_features/GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) |
 | 子チケット | E28・E29・E30・E31・E32（実装）、G64（条件付き。調査を閉じる判定）。6 件とも `_features/` にある |
@@ -14,14 +14,14 @@
 | 起票 | 2026-12-17（Wave 4 の対象外で未完了のまま残るチケットの棚卸しに基づく起票。HEAD `dde4eed2`。`G64` の待ち条件は同じ日に CI の記録から数え直した） |
 | 承認 | 不要（Wave として新しく決める仕様はない。`E28`〜`E30` は GUIDE D-73、`E31`・`E32` は GUIDE D-74 で確定済み。`G64` は調査で、承認は要らない。束ね方の判断は D1〜D8 に記録する） |
 | 改善する劣位 | (1) ライブラリをディレクトリか Git リポジトリの単位でしか受け渡せず、GitHub Releases のアセット、オフライン環境への持ち込み、`vendor/` への単一ファイルのベンダリングができない（`E28`・`E29`）。(2) 「1 パッケージ名 = 1 バージョン」の制約で、2 つのライブラリが共通依存の `1.x` と `2.x` を要求するとビルドできない（`E30`）。(3) `collect_sources` がパッケージ配下の `.tz` を無条件に集めるので、`MacOS/`・`Windows/`・`Linux/` のバックエンドを 1 つのパッケージに置くと、非対応 OS 側の宣言でビルドが失敗する（`E31`）。(4) 数行の OS 別の分岐のために、OS の数だけディレクトリと中継ファイルが要る（`E32`）。(5) macOS arm64 の runner で 4 回起きたテストプロセスの異常終了の原因が確定していない（`G64`） |
-| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、`node scripts/repo-kb.mjs train`、`_features/` の子チケットを束ねた Wave の完了記録（[PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)）、直前の Wave の構成（[PW04](PW04-wave4-idiomatic-functional-performance-parity.md)） |
+| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、`node scripts/repo-kb.mjs train`、`_features/` の子チケットを束ねた Wave の完了記録（[PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)）、直前の Wave の構成（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)） |
 | 主な影響ファイル | `docs/language.md`, `docs/architecture.md`, `_features/README.md`, `_features/GUIDE.md`, `_perfs/README.md`（締めくくりのコミットで再合成・更新する共有ホットスポット。ソースの変更は各子チケットの欄にある） |
 | 計測対象 | 性能の向上は主張しない（D8）。確かめるのは次の 2 つ。(1) この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が Wave の前後でバイト一致すること（実行速度・メモリ・サイズが変わらない根拠）。(2) `benchmarks/run-build.mjs`（`--languages tsuzuri`）のビルド時間が、Wave の前後で遅くならないこと |
 
 ## 実装者向け早見
 
 - このチケットは **Wave 5 の親チケット**です。子チケットは 6 件で、すべて `_features/` にあります。`E28`〜`E32` の 5 件を **1 本のバッチトレイン PR（G70）** で実装し、`G64` は着手時と締めくくり時の 2 回、閉じられるかを判定します（D1・D4）。
-- 着手できるのは [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) が `done` になってからです。`E28`〜`E32` は `PW04` に強く依存させてあり、`node scripts/repo-kb.mjs train` は `PW04` の完了まで選びません（D2）。
+- 着手できるのは [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) が `done` になってからです。`E28`〜`E32` は `PW04` に強く依存させてあり、`node scripts/repo-kb.mjs train` は `PW04` の完了まで選びません（D2）。
 - `E28`〜`E32` は `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` などを共有するので、並列レーンに分けません。1 つのウォームワークツリーで **`E28` → `E29` → `E30` → `E31` → `E32`** の順にコミットします（D3）。
 - 1 チケット 1 コミットにし、各コミットで子チケットを `_features/_completed/` へ移します。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md` の更新は、締めくくりのコミットにまとめます（D6）。
 - **最初に読む**: 子チケット 6 件の「実装者向け早見」（`G64` は「進め方」と「判断」）、GUIDE D-73・D-74、`node scripts/repo-kb.mjs train --limit 6 --lanes 1` の出力。
@@ -38,7 +38,7 @@
 
 ### 着手条件
 
-- `PW04` が `done` であること。2026-12-17 の時点では、Wave 4 のトレイン（PR #331）が CI を実行中で、まだ満たしていない。
+- `PW04` が `done` であること。Wave 4 のトレイン（PR #331）は、2026-12-16 23:49 UTC に `main` へマージされた（`610ed2f1`）。起票の時点では CI を実行中だったが、いまはこの条件を満たしている。
 - トレインの起点にする `origin/main` の最新の `ci.yml` が通っていること（`gh run list --branch main --workflow ci.yml --limit 1`）。この結果を基準にし、`main` にない失敗はトレインの変更によるものとして扱う。
 - 子チケット 6 件の「変えてはいけない意味」「停止条件」「テスト計画」を読んでいること。
 - `G64` の再集計（実装手順 1）を済ませ、経路 A〜C のどれで進めるかを決めていること。

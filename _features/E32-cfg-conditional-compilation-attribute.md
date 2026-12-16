@@ -5,7 +5,7 @@
 | ID | E32 |
 | 優先度 | P2（[E31](E31-manifest-target-sources-and-check-target.md) のディレクトリ単位分離と補完し、共通モジュール内の薄い OS 接着コード・`extern` 宣言・`using`・テストケースをラッパーファイル量産なしに宣言単位で切り替えられるようにする） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](E31-manifest-target-sources-and-check-target.md), [G15](_completed/G15-platform-targets.md) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](E31-manifest-target-sources-and-check-target.md), [G15](_completed/G15-platform-targets.md) |
 | 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 5 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E30` のパッケージインスタンスと組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 5 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E30` のパッケージインスタンスと組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**: C/C++ 風のテキストプリプロセッサ（`#ifdef`）ではなく、既存の `@...` 属性構文に統合されたトップレベル宣言用の `@cfg(<predicate>)` 属性を導入する。全ターゲットの宣言を常にパースして構文キャッシュ（`TZFRONT`）・`tsuzuri fmt`・`tsuzuri audit` を全分岐に対して機能させたまま、名前解決・型検査の入口で `TargetProfile` に合致しない宣言を除外する。
 - **[E31](E31-manifest-target-sources-and-check-target.md) との責務境界の固定**: ディレクトリ・ファイル単位の物理分離は `Tsuzuri.toml` の `[sources]`（E31）のみが担い、`@cfg(...)` は**ファイル内のトップレベル宣言単位のみ**に付与できるものとする（`namespace` や式・文・フィールド単位には付与しない）。
 - **タイポによる静かな無効化の禁止**: `@cfg(os = "win32")` や `@cfg(target_os = "windows")` のような未知のキー・未知のターゲット文字列は、非アクティブな分岐であってもパース時に `E0002` で即座に拒否する。

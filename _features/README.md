@@ -1722,7 +1722,7 @@ graph LR
 
 - `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` を共有するため、`E28` → `E29` → `E30` の順に 1 チケットずつ実装・検証する。
 - 単一系列のみの既存プロジェクトでは生成 LLVM IR と既存 `Tsuzuri.lock`（`format: 1` / `2`）を 1 byte も変えないことを全段で維持する。
-- 2026-12-17 に、3 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E31`・`E32` と同じ 1 本のバッチトレイン PR の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットする。`E30` が Wave 4 の子チケットと `src/check.rs`・`src/llvm.rs` を共有するので、3 件とも `PW04` に依存させた。
+- 2026-12-17 に、3 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E31`・`E32` と同じ 1 本のバッチトレイン PR の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットする。`E30` が Wave 4 の子チケットと `src/check.rs`・`src/llvm.rs` を共有するので、3 件とも `PW04` に依存させた。
 
 ```mermaid
 graph LR
@@ -1752,7 +1752,7 @@ UI フレームワーク `akari` などのマルチプラットフォーム開�
 
 - `TargetProfile`・`tsuzuri check --target`・ターゲット別解析キャッシュキー・非アクティブ `extern` 監査基盤を共有するため、`E31` → `E32` の順に実装・検証する。
 - `[sources]` および `@cfg` を使用しない既存プロジェクトでは生成 LLVM IR・診断出力・キャッシュ動作を 1 byte も変えないことを維持する。
-- 2026-12-17 に、2 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E28`〜`E30` の後にコミットする（`E31` の依存に弱い依存 `(E30)` を足した）。同じ日に、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。
+- 2026-12-17 に、2 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E28`〜`E30` の後にコミットする（`E31` の依存に弱い依存 `(E30)` を足した）。同じ日に、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。
 
 ```mermaid
 graph LR

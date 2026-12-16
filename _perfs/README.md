@@ -255,7 +255,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 ### 第8フェーズ（Wave 5：パッケージの配布とマルチプラットフォーム対応）の実装方針（2026-12-17）
 
-Wave 4（[PW04](PW04-wave4-idiomatic-functional-performance-parity.md)）の対象外で未完了のまま残るチケットを棚卸ししました。`_features/` に 6 件あり、`_perfs/` には Wave 4 のほかに未完了のチケットはありません。この 6 件すべてを、Wave 5 の親チケット [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に束ねました。性能施策は含みません。Wave の親の ID（`PW`）はこのディレクトリにあり、`_features/` の子チケットを束ねた前例（PW00・PW01）もあるので、親チケットはここに置きます。
+Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)）の対象外で未完了のまま残るチケットを棚卸ししました。`_features/` に 6 件あり、`_perfs/` には Wave 4 のほかに未完了のチケットはありません。この 6 件すべてを、Wave 5 の親チケット [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に束ねました。性能施策は含みません。Wave の親の ID（`PW`）はこのディレクトリにあり、`_features/` の子チケットを束ねた前例（PW00・PW01）もあるので、親チケットはここに置きます。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
