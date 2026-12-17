@@ -11,6 +11,7 @@ use tsuzuri::doctest::{self, Expectation, OwnerKind};
 use tsuzuri::parser;
 use tsuzuri::stdlib::SOURCES;
 use tsuzuri::syntax::{Edition, Visibility};
+use tsuzuri::target::TargetProfile;
 
 /// (module, public functions that have an example): every module of `stdlib::SOURCES`, in alphabetical order.
 /// Each entry is the count when the module got its examples, and stays as a record.
@@ -214,14 +215,20 @@ fn tally() -> BTreeMap<String, Tally> {
             .filter(|name| !exempt(module).contains(name))
             .map(|name| (*name).to_owned())
             .collect();
-        let examples = doctest::examples_in_source(text, Edition::LATEST, index, module)
-            .unwrap_or_else(|errors| {
-                let messages: Vec<String> = errors
-                    .iter()
-                    .map(|error| format!("{}: {}", error.code, error.message))
-                    .collect();
-                panic!("{path}: {}", messages.join("; "))
-            });
+        let examples = doctest::examples_in_source(
+            text,
+            Edition::LATEST,
+            index,
+            module,
+            TargetProfile::host(),
+        )
+        .unwrap_or_else(|errors| {
+            let messages: Vec<String> = errors
+                .iter()
+                .map(|error| format!("{}: {}", error.code, error.message))
+                .collect();
+            panic!("{path}: {}", messages.join("; "))
+        });
         let live: Vec<&doctest::Example> = examples
             .iter()
             .filter(|example| example.expectation != Expectation::Ignore)

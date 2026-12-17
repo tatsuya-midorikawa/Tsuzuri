@@ -1566,6 +1566,8 @@ fn add_items(
         weaks: _,
         last_error: _,
         returns_retained,
+        // E32: `Program::filter_cfg` left the declarations of the target only.
+        cfg_attributes: _,
         noncanonical: _,
         aliases,
         declaration_starts: _,
@@ -2300,7 +2302,8 @@ fn api_with_resolution(
         {
             continue;
         }
-        let program = crate::parser::parse_with_source(&source.text, id, source.edition)?;
+        let mut program = crate::parser::parse_with_source(&source.text, id, source.edition)?;
+        program.filter_cfg(project.target);
         let namespace = if root.is_some() {
             source.namespace.as_str()
         } else {

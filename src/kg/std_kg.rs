@@ -30,6 +30,7 @@ fn inputs() -> Vec<SourceInput<'static>> {
             edition: syntax::Edition::LATEST,
             package: None,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         })
         .collect()
 }

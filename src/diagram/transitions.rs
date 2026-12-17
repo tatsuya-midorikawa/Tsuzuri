@@ -8,6 +8,7 @@ use super::escape::{dot_esc, esc, transition};
 use super::input::{Input, Symbol};
 use super::{DiagramError, MAX_EDGES};
 use crate::syntax::{Edition, Expr, ExprKind, Pattern, PatternKind};
+use crate::target::TargetProfile;
 
 /// Where `transitions` reads the sources: `render` never opens files itself (D14).
 pub trait Sources {
@@ -309,13 +310,16 @@ pub fn extract(
                     ),
                 });
             }
-            let program =
+            let mut program =
                 crate::parser::parse_with_source_all(&text, 0, edition).map_err(|_| {
                     DiagramError {
                         kind: "kg_broken",
                         message: format!("cannot parse source '{}'", module.path),
                     }
                 })?;
+            // E32: the declarations of this machine's target, for which `kg` commands build the
+            // graph.
+            program.filter_cfg(TargetProfile::host());
             programs.insert(module.path.clone(), program);
         }
         let program = &programs[&module.path];

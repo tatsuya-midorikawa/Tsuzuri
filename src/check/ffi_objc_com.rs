@@ -4004,9 +4004,30 @@ pub(in crate::check) fn validate_com_method(
 pub(in crate::check) fn duplicate(name: &Ident) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::DuplicateName,
-        format!("duplicate or reserved name '{}'", name.text),
+        format!("duplicate or reserved name '{}'", written_name(name)),
         name.span,
     )
+}
+
+/// `name` as the source writes it: the function of an active pattern (`$active.Even.Odd.total`)
+/// and the union of its cases (`Active$active$Even$Odd$total$result`) are `(|Even|Odd|)`, which
+/// two declarations of one target under `@cfg` can repeat (E32).
+fn written_name(name: &Ident) -> String {
+    let text = name.text.as_str();
+    let parts: Option<Vec<&str>> = if name.provenance != Provenance::Generated {
+        None
+    } else if let Some(rest) = text.strip_prefix("$active.") {
+        Some(rest.split('.').collect())
+    } else {
+        text.strip_prefix("Active$active$")
+            .and_then(|rest| rest.strip_suffix("$result"))
+            .map(|rest| rest.split('$').collect())
+    };
+    match parts.as_deref() {
+        Some([cases @ .., "partial"]) => format!("(|{}|_|)", cases.join("|")),
+        Some([cases @ .., "total"]) => format!("(|{}|)", cases.join("|")),
+        _ => name.text.clone(),
+    }
 }
 
 /// How many bindings the `let rec` group at the start of `bindings` has: the `let rec` binding and

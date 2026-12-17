@@ -553,6 +553,8 @@ index = "https://example.org/tsuzuri-index.git"
 
 1 つのパッケージに OS ごとの実装を置くときは、`[sources]` にディレクトリとターゲットを書きます。`macos = ["MacOS"]`・`windows = ["Windows"]`・`linux = ["Linux"]`（ほかに `unix`・`wasm`）のディレクトリは、そのターゲットのビルドと検査だけが読みます。`excludes = ["docs", "examples"]` のディレクトリは、パッケージに含まれません。`common` を省くと、ほかのキーに書いていないディレクトリがすべてのターゲットで読まれます。依存パッケージの `[sources]` も、同じターゲットで評価されます。`tsuzuri check app --target x86_64-pc-windows-msvc` と `tsuzuri audit app --target ...` は、開発機と違う OS のディレクトリを検査します。内容のハッシュ、`.tzlib`、`tsuzuri fmt`（`[sources]` のあるディレクトリ）は、すべてのターゲットのソースを対象にします。詳細は [ターゲット別のソース](docs/language.md#ターゲット別のソースsources) を参照してください。
 
+ファイルの中の数行だけを OS ごとに変えるときは、トップレベルの宣言に `@cfg(os = "macos")`・`@cfg(not(family = "windows"))`・`@cfg(all(family = "unix", arch = "aarch64"))` を付けます（E32）。すべての宣言を構文解析し、名前の解決と型検査の前にターゲットに合わない宣言と、その `@link` などの属性を除くので、OS ごとに同じ名前の `def`・`record`・`extern` を並べられます。未知のキーと値は、条件が成り立たない宣言でも `E0002` です。`tsuzuri fmt` はすべての宣言を整形し、`tsuzuri audit` は除いた `extern` の宣言も報告します。詳細は [宣言ごとのターゲットの条件](docs/language.md#宣言ごとのターゲットの条件cfg) を参照してください。
+
 `[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン（`YYYY.MM.DD+stable.N`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
@@ -827,7 +829,7 @@ summary: 2 breaking, 1 non-breaking
 
 ### 信頼境界と権限 (`tsuzuri audit`)
 
-`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` アノテーションを報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。`--target` を付けると、そのターゲットのソースを検査します。`[sources]` がほかのターゲットに割り当てたディレクトリの `extern` の宣言も、構文から読み取って報告に加えます。
+`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` アノテーションを報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。`--target` を付けると、そのターゲットのソースを検査します。`[sources]` がほかのターゲットに割り当てたディレクトリの `extern` の宣言と、`@cfg` がそのターゲットから除く `extern` の宣言も、構文から読み取って報告に加えます。
 
 ```sh
 tsuzuri audit app

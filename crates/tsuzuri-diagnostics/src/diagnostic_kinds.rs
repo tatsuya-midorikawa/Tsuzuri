@@ -1143,13 +1143,17 @@ diagnostic_kinds! {
     }
     since "2026.12.14+stable.1" {
         // E0002
+        (CfgAttributeSyntax, "cfg_attribute_syntax", "E0002"),
         (DuplicateSourcesEntry, "duplicate_sources_entry", "E0002"),
         (InvalidSourcesEntry, "invalid_sources_entry", "E0002"),
         (InvalidTzlibDependency, "invalid_tzlib_dependency", "E0002"),
+        (MisplacedCfgAttribute, "misplaced_cfg_attribute", "E0002"),
         (NestedSourcesDirectory, "nested_sources_directory", "E0002"),
+        (UnknownCfgTargetValue, "unknown_cfg_target_value", "E0002"),
         // E1011
         (DuplicateDependencyNamespace, "duplicate_dependency_namespace", "E1011"),
         // E1017
+        (CfgPredicateLimit, "cfg_predicate_limit", "E1017"),
         (TzlibTooLarge, "tzlib_too_large", "E1017"),
         // E2000
         (InvalidPublishTzlibUrl, "invalid_publish_tzlib_url", "E2000"),

@@ -20,6 +20,7 @@ use tsuzuri::ownership::{
 };
 use tsuzuri::stdlib;
 use tsuzuri::syntax::Edition;
+use tsuzuri::target::TargetProfile;
 
 const MARGIN_NUMERATOR: usize = 1;
 const MARGIN_DENOMINATOR: usize = 2;
@@ -175,8 +176,14 @@ fn collect_corpus() -> Vec<CorpusItem> {
             .split('.')
             .next()
             .expect("std module name");
-        let examples = doctest::examples_in_source(text, Edition::LATEST, index, module)
-            .unwrap_or_else(|errors| panic!("{path}: {}", errors[0].message));
+        let examples = doctest::examples_in_source(
+            text,
+            Edition::LATEST,
+            index,
+            module,
+            TargetProfile::host(),
+        )
+        .unwrap_or_else(|errors| panic!("{path}: {}", errors[0].message));
         for example in examples {
             if matches!(
                 example.expectation,

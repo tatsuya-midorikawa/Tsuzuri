@@ -435,9 +435,18 @@ pub struct ExternUse {
     /// the class or category and `symbol` the class object `OBJC_CLASS_$_<runtime name>`. `None`
     /// for an extern function.
     pub objc: Option<&'static str>,
-    /// Declared in a source that no analysis saw (E31: `[sources]` selects it for another
-    /// target). Its uses are unknown, so the audit takes it as used.
-    pub inactive: bool,
+    /// Declared where the analysis of the target did not look, and why. Its uses are unknown, so
+    /// the audit takes it as used.
+    pub inactive: Option<Inactive>,
+}
+
+/// Why the analysis of the target did not see an extern declaration (`ExternUse::inactive`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inactive {
+    /// E31: its source is one that `[sources]` selects for another target.
+    Source,
+    /// E32: `@cfg` leaves it out for the target.
+    Cfg,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1392,7 +1401,7 @@ pub fn analyze_with_limits(
             weak: import.weak,
             uses,
             objc: None,
-            inactive: false,
+            inactive: None,
         });
     }
     // M01: one row for each `extern class`, with the uses of the class as a type argument of
@@ -1430,7 +1439,7 @@ pub fn analyze_with_limits(
             weak: info.weak,
             uses,
             objc: Some("class"),
-            inactive: false,
+            inactive: None,
         });
     }
     // M03: one row for each `extern protocol`, with its runtime protocol name.
@@ -1463,7 +1472,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("protocol"),
-            inactive: false,
+            inactive: None,
         });
     }
     // M02: one row for each `extern category`, with the class object of the class it extends.
@@ -1499,7 +1508,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("category"),
-            inactive: false,
+            inactive: None,
         });
     }
     // W25: one row for each `extern interface`, with `{<IID>}` as its symbol and the uses of its
@@ -1533,7 +1542,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("interface"),
-            inactive: false,
+            inactive: None,
         });
     }
     extern_uses.sort_by(|left, right| {
@@ -1609,14 +1618,18 @@ pub fn analyze_with_limits(
 
 impl Analysis {
     /// Adds the extern declarations of `program`, a source of `package` that no analysis saw
-    /// (E31: one that `[sources]` selects for another target), read from its syntax. `module`
-    /// is the key of its module. Which code uses them is not known, so each declaration is a
-    /// use of `ffi` where it stands, and one without `@trusted` counts as used.
+    /// (E31: one that `[sources]` selects for another target) or what `@cfg` left out of one
+    /// (E32), as `reason` says, read from its syntax. `class_of` gives the runtime name of the
+    /// class that a category of `program` extends, by the class as the category writes it.
+    /// `module` is the key of its module. Which code uses them is not known, so each
+    /// declaration is a use of `ffi` where it stands, and one without `@trusted` counts as used.
     pub fn add_inactive_externs(
         &mut self,
         program: &crate::syntax::Program,
+        class_of: &dyn Fn(&str) -> String,
         module: &str,
         package: Option<PackageId>,
+        reason: Inactive,
     ) {
         use crate::syntax::{Ident, LinkKind, ViewDirection};
         // An attribute names its declaration and is matched by the place of the name too.
@@ -1660,7 +1673,7 @@ impl Analysis {
                 weak: weak || program.weaks.iter().any(|weak| at(&weak.target, name)),
                 uses: Vec::new(),
                 objc,
-                inactive: true,
+                inactive: Some(reason),
             });
         };
         for external in &program.externs {
@@ -1738,14 +1751,7 @@ impl Analysis {
             );
         }
         for category in &program.extern_categories {
-            // The class as the category writes it, or as this source declares it.
-            let written = crate::docgen::type_text(&category.class);
-            let class = written.rsplit("::").next().unwrap_or(&written);
-            let class = program
-                .extern_classes
-                .iter()
-                .find(|declared| declared.name.text == class)
-                .map_or_else(|| class.to_owned(), runtime_name);
+            let class = class_of(&crate::docgen::type_text(&category.class));
             add(
                 &category.name,
                 crate::llvm::objc_class_symbol(&class),
@@ -1900,7 +1906,7 @@ pub fn untrusted_externs_with_policy(
             });
             extern_use.trusted.is_none()
                 && !dependency_trusted
-                && (!extern_use.uses.is_empty() || extern_use.inactive)
+                && (!extern_use.uses.is_empty() || extern_use.inactive.is_some())
                 && (!root_only || extern_use.package.is_none())
         })
         .map(|extern_use| {
@@ -1908,12 +1914,16 @@ pub fn untrusted_externs_with_policy(
             let name = &extern_use.name;
             let help =
                 "add '@trusted' above the extern declaration once its contract is checked";
-            // E31: nothing tells where a declaration for another target is used.
+            // E31, E32: nothing tells where a declaration for another target is used.
             let Some(first) = extern_use.uses.first() else {
+                let place = match extern_use.inactive {
+                    Some(Inactive::Cfg) => "is left out by '@cfg' on this target",
+                    Some(Inactive::Source) | None => "is in a source for another target",
+                };
                 return Diagnostic::of(
                     DiagnosticKind::UntrustedExtern,
                     format!(
-                        "extern {kind} '{name}' is in a source for another target and not marked '@trusted'; review its contract and add '@trusted' above its declaration"
+                        "extern {kind} '{name}' {place} and not marked '@trusted'; review its contract and add '@trusted' above its declaration"
                     ),
                     extern_use.span,
                 )
@@ -1988,7 +1998,7 @@ pub struct ExternReport {
     pub framework: Option<String>,
     pub weak: bool,
     pub used: usize,
-    /// In a source for another target (E31, `ExternUse::inactive`): `used` is not known.
+    /// For another target (E31, E32, `ExternUse::inactive`): `used` is not known.
     pub inactive: bool,
 }
 
@@ -2147,7 +2157,7 @@ impl Report {
                     framework: extern_use.framework.clone(),
                     weak: extern_use.weak,
                     used: extern_use.uses.len(),
-                    inactive: extern_use.inactive,
+                    inactive: extern_use.inactive.is_some(),
                 }
             })
             .collect();

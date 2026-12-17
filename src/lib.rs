@@ -121,6 +121,10 @@ pub struct SourceInput<'a> {
     /// included, and `None` for a source that no manifest governs and for std, which name every
     /// module of their kind.
     pub scope: Option<&'a package::PackageScope>,
+    /// The target that the program is analyzed for (E32): the declarations of the source whose
+    /// `@cfg` does not hold for it are left out after the parse. The target of a project, and the
+    /// machine the compiler runs on for the entry points of the library.
+    pub target: target::TargetProfile,
 }
 
 /// Checks a source with the stable 2026 convention. Use [`analyze_with_edition`] to select a
@@ -213,6 +217,7 @@ pub fn analyze_modules_with_contracts(
             edition: syntax::Edition::E2026,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         })
         .chain(std_sources.iter().map(|(path, text)| SourceInput {
             path,
@@ -222,6 +227,7 @@ pub fn analyze_modules_with_contracts(
             edition: syntax::Edition::LATEST,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         }))
         .collect();
     analyze_inputs_with_contracts(&inputs, None, None, parallel::Parallelism::library(), mode)
@@ -242,6 +248,7 @@ fn analyze_modules_in_edition(
             edition,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         })
         .chain(std_sources.iter().map(|(path, text)| {
             let std_edition = if stdlib::is_embedded_source(path, text) {
@@ -257,6 +264,7 @@ fn analyze_modules_in_edition(
                 edition: std_edition,
                 package: None,
                 scope: None,
+                target: target::TargetProfile::host(),
             }
         }))
         .collect();
@@ -399,6 +407,8 @@ fn parse_input(
     };
     let parsed = parsed.and_then(|(mut program, hashes)| {
         program.source_kind = extension.and_then(syntax::SourceKind::from_extension);
+        // E32: the parse and its cache entry hold every declaration; the analysis, the target's.
+        program.filter_cfg(input.target);
         let identity = match name {
             Some(name) => (name, stdlib::NAMESPACE.to_owned(), false),
             None => {
@@ -1795,6 +1805,7 @@ pub fn analyze_modules_with_semantics(
             edition: syntax::Edition::E2026,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -1804,6 +1815,7 @@ pub fn analyze_modules_with_semantics(
             edition: syntax::Edition::LATEST,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         }))
         .collect();
     let mut index = check::semantic::SemanticIndex::default();
@@ -1895,17 +1907,19 @@ pub(crate) fn module_identity(
 }
 
 /// The `namespace` and `using` paths at the top of `text`, read from its
-/// tokens so that later syntax errors do not hide them.
+/// tokens so that later syntax errors do not hide them. A `using` under `@cfg(...)` counts when
+/// its conditions hold for `target`, as the parser and the filter of `parse_input` read it
+/// (E32); one that they leave out is skipped, and the `using` lines after it still count.
 pub(crate) fn declared_header(
     text: &str,
     edition: syntax::Edition,
+    target: target::TargetProfile,
 ) -> (Option<syntax::Ident>, Vec<syntax::Ident>) {
     use syntax::TokenKind;
     let (tokens, _) = lexer::lex_all(text, edition);
     let broken = |from: usize, to: usize| text[from..to].contains(['\n', '\r']);
-    let mut rest = tokens.as_slice();
-    let mut header = |keyword: &str| {
-        let [first, second, tail @ ..] = rest else {
+    let header = |rest: &mut &[syntax::Token], keyword: &str| {
+        let [first, second, tail @ ..] = *rest else {
             return None;
         };
         let (TokenKind::Ident(word), TokenKind::Ident(name)) = (&first.kind, &second.kind) else {
@@ -1919,22 +1933,60 @@ pub(crate) fn declared_header(
             span: second.span,
             provenance: syntax::Provenance::User,
         };
-        rest = tail;
-        while let [separator, segment, tail @ ..] = rest
+        *rest = tail;
+        while let [separator, segment, tail @ ..] = *rest
             && separator.kind == TokenKind::PathSep
             && let TokenKind::Ident(segment_text) = &segment.kind
         {
             path.text.push_str("::");
             path.text.push_str(segment_text);
             path.span = path.span.through(segment.span);
-            rest = tail;
+            *rest = tail;
         }
         Some(path)
     };
-    let namespace = header("namespace");
+    // Each `@cfg(...)` at the start of `rest`, read by the parser: whether all of them hold for
+    // `target`, or `None` where one does not read as a condition.
+    let conditions = |rest: &mut &[syntax::Token]| {
+        let mut holds = true;
+        while let [at, word, open, ..] = *rest
+            && at.kind == TokenKind::At
+            && matches!(&word.kind, TokenKind::Ident(name) if name == "cfg")
+            && open.kind == TokenKind::LeftParen
+        {
+            let mut depth = 0usize;
+            let close = rest.iter().position(|token| {
+                match token.kind {
+                    TokenKind::LeftParen => depth += 1,
+                    TokenKind::RightParen => depth -= 1,
+                    _ => {}
+                }
+                depth == 0 && token.kind == TokenKind::RightParen
+            })?;
+            let attribute = &text[at.span.start..rest[close].span.end];
+            let probe = format!("{attribute}\ndef probe :: i64 = 0\n");
+            let program = parser::parse_with_source(&probe, 0, edition).ok()?;
+            let [condition] = program.cfg_attributes.as_slice() else {
+                return None;
+            };
+            holds &= condition
+                .predicates
+                .iter()
+                .all(|predicate| predicate.eval(target));
+            *rest = &rest[close + 1..];
+        }
+        Some(holds)
+    };
+    let mut rest = tokens.as_slice();
+    let namespace = header(&mut rest, "namespace");
     let mut usings = Vec::new();
-    while let Some(using) = header("using") {
-        usings.push(using);
+    // The header ends at the first line that is no `using`, with its conditions.
+    while let Some(holds) = conditions(&mut rest)
+        && let Some(using) = header(&mut rest, "using")
+    {
+        if holds {
+            usings.push(using);
+        }
     }
     (namespace, usings)
 }
@@ -2021,6 +2073,7 @@ mod tests {
                 edition: syntax::Edition::LATEST,
                 package: None,
                 scope: None,
+                target: target::TargetProfile::host(),
             })
             .collect();
         run(&inputs)
@@ -2368,6 +2421,7 @@ mod tests {
                     edition: syntax::Edition::LATEST,
                     package: None,
                     scope: None,
+                    target: target::TargetProfile::host(),
                 })
                 .collect();
             (
@@ -2746,6 +2800,7 @@ mod tests {
                     edition: syntax::Edition::LATEST,
                     package: None,
                     scope: None,
+                    target: target::TargetProfile::host(),
                 })
                 .collect();
             let mut index = check::semantic::SemanticIndex::default();
@@ -3021,6 +3076,7 @@ mod tests {
             edition: syntax::Edition::LATEST,
             package: None,
             scope: None,
+            target: target::TargetProfile::host(),
         };
         let (result, stages) =
             parallel_stages(|| analyze_inputs_with(&[input], None, None, Parallelism::fixed(8)));

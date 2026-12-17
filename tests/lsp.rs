@@ -1923,6 +1923,52 @@ fn namespaces_and_using_resolve_definitions_completions_and_tokens() {
     );
 }
 
+/// Copilot review of PR #339 (round 3): a `using` under `@cfg` imports its namespace for the
+/// completion of module members when the condition holds for the project's target, as it does
+/// for the checker, and does not when it fails; the `using` lines after it still import.
+#[test]
+fn a_using_under_cfg_imports_for_completion_on_the_target() {
+    use serde_json::json;
+    let members = |header: &str| -> Vec<String> {
+        let report = format!(
+            "namespace Demo\n\n{header}\ndef total :: i64 -> i64 = \\x -> Circle.radius x\n"
+        );
+        let incomplete = report.replace("Circle.radius x", "Circle.");
+        let files = [
+            ("Circle.tz", N_CIRCLE),
+            (
+                "Extra/Side.tz",
+                "namespace Demo::Extra\n\ndef side :: i64 = 1\n",
+            ),
+            ("Report.tz", report.as_str()),
+        ];
+        // The first request analyzes the whole text; completion reads that analysis.
+        let responses = stepwise(&files, "utf-16", |uri| {
+            let report_uri = uri("Report.tz");
+            let mut at = position(&incomplete, "-> Circle.", "utf-16");
+            at["character"] = json!(at["character"].as_u64().unwrap() + "-> Circle.".len() as u64);
+            vec![
+                json!({"id": 1, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": report_uri}}}),
+                json!({"method": "textDocument/didChange", "params": {"textDocument": {"uri": report_uri, "version": 2}, "contentChanges": [{"text": incomplete}]}}),
+                json!({"id": 2, "method": "textDocument/completion", "params": {"textDocument": {"uri": report_uri}, "position": at}}),
+            ]
+        });
+        responses[1]["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}", responses[1]))
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let radius = |labels: &[String]| labels.iter().any(|label| label == "radius");
+    let held = members("@cfg(all())\nusing Demo::Shapes\n");
+    assert!(radius(&held), "{held:?}");
+    let failed = members("@cfg(any())\nusing Demo::Shapes\n");
+    assert!(!radius(&failed), "{failed:?}");
+    let after = members("@cfg(any())\nusing Demo::Extra\nusing Demo::Shapes\n");
+    assert!(radius(&after), "{after:?}");
+}
+
 #[test]
 fn opt_in_matrix_module_completes_and_hovers_when_named() {
     use serde_json::json;

@@ -6,7 +6,7 @@
 | 優先度 | P2（単一パッケージ・単一 `.tzlib` 内で `MacOS/`・`Windows/`・`Linux/` 等の大規模 OS バックエンドディレクトリを `common = ["*"]` からの自動除外で共存させ、開発機上から別 OS ターゲットの静的検査を実行できるようにする） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](E04-packages.md), [E15](E15-trust-boundary-and-capabilities.md), [G15](G15-platform-targets.md), ([E28](E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
-| 後続 | [E32](../E32-cfg-conditional-compilation-attribute.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E28](E28-tzlib-portable-package-archive.md), [G17](G17-incremental-compilation.md), [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
@@ -30,7 +30,7 @@
 
 UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`MacOS/`（AppKit・Metal・Objective-C `extern class`）、`Windows/`（Win32・Direct3D 11・COM `extern interface`）、`Linux/`（Wayland・Vulkan）のように数千行規模の OS 固有バックエンドがディレクトリ単位で分かれる。現行の `collect_sources` はパッケージ配下の全 `.tz` ファイルを無条件に収集するため、単一パッケージ内に複数 OS のバックエンドを同居させると非対応 OS 側の宣言（データシンボル `E1008`、`MainThread` や `Com.create` の `PlatformUnsupportedApi`、同名モジュールの `DuplicateModule`）でビルドが失敗する。また、`docs/`・`examples/`・`benchmarks/`・内部ツール置き場などのパッケージに含めたくないフォルダに `.tz` サンプルやシンボリックリンク・多数のサブディレクトリが置かれていると、ビルド・`.tzlib` 収録・ディレクトリ上限検査（`E1017`）やシンボリックリンク不追従検査（`E1011`）へ意図せず巻き込まれる。さらに、`common` に共通ディレクトリを毎回手作業で列挙する方式では、開発規模の拡大に伴って設定の保守コストが増大する。
 
-本チケットでは、[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) の第 1 段階として `common = ["*"]` とターゲット別ディレクトリ自動除外・`excludes` 除外フォルダ指定を備えた `[sources]` セクション、および `check` / `audit` の `--target` 対応を実装する。小粒度の宣言切替を担う `@cfg(...)` 属性は後続の [E32](../E32-cfg-conditional-compilation-attribute.md) で追加する。
+本チケットでは、[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) の第 1 段階として `common = ["*"]` とターゲット別ディレクトリ自動除外・`excludes` 除外フォルダ指定を備えた `[sources]` セクション、および `check` / `audit` の `--target` 対応を実装する。小粒度の宣言切替を担う `@cfg(...)` 属性は後続の [E32](E32-cfg-conditional-compilation-attribute.md) で追加する。
 
 ## 着手条件と停止条件
 
@@ -77,7 +77,7 @@ UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`
 
 ### 1. ターゲットプロファイル `TargetProfile`（`crates/tsuzuri-diagnostics/src/target.rs`）
 
-ビルドおよび静的検査のターゲット条件を一元判定する値型 `TargetProfile` を定義し、後続の [E32](../E32-cfg-conditional-compilation-attribute.md)（`@cfg` 属性）と共有する：
+ビルドおよび静的検査のターゲット条件を一元判定する値型 `TargetProfile` を定義し、後続の [E32](E32-cfg-conditional-compilation-attribute.md)（`@cfg` 属性）と共有する：
 
 - `Target::Wasm32` → `arch = "wasm32"`, `family = "wasm"`, `os = None`
 - `Target::Wasm64` → `arch = "wasm64"`, `family = "wasm"`, `os = None`
@@ -168,7 +168,7 @@ linux = ["Linux"]
 
 ### 他チケットへの提供インターフェース
 
-- `tsuzuri_diagnostics::target::TargetProfile`（`from_target`, `os`, `arch`, `family`, `matches_source_key`, `cache_key`）および `Project` の非アクティブ AST `extern` 監査補助関数を公開し、[E32](../E32-cfg-conditional-compilation-attribute.md) の `@cfg` 述語評価と監査統合がそのまま再利用する。
+- `tsuzuri_diagnostics::target::TargetProfile`（`from_target`, `os`, `arch`, `family`, `matches_source_key`, `cache_key`）および `Project` の非アクティブ AST `extern` 監査補助関数を公開し、[E32](E32-cfg-conditional-compilation-attribute.md) の `@cfg` 述語評価と監査統合がそのまま再利用する。
 - **2026-12-17 に確定した名前とシグネチャ**:
   - `TargetProfile::from_target(target: Target, triple: Option<Triple>) -> TargetProfile`、`TargetProfile::host() -> TargetProfile`、`os(self) -> Option<&'static str>`、`arch(self) -> &'static str`、`family(self) -> &'static str`、`matches_source_key(self, key: &str) -> bool`、`cache_key(self) -> &'static str`。`TargetProfile` は `Copy` で、`crate::target`・`crate::driver` からも名指しできる。
   - `Project::target: TargetProfile`（読み込んだターゲット）、`Project::cache_target: Option<TargetProfile>`（解析がターゲットで変わるプロジェクトでだけ `Some`）、`Project::inactive: Vec<SourceFile>`、`Project::inactive_index(position) -> usize`、`Project::load_for_target(input, kind: AnalysisKind, target, parallelism)`。
@@ -231,7 +231,7 @@ linux = ["Linux"]
 
 ## 決定事項
 
-- **D1（確定：[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)）**: ディレクトリ単位の分離と除外は `Tsuzuri.toml` の `[sources]` が担い、宣言単位の切り替えは [E32](../E32-cfg-conditional-compilation-attribute.md) の `@cfg(...)` が担う。C/C++ 風のテキストプリプロセッサ（`#ifdef`）と汎用の glob は導入しない。
+- **D1（確定：[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)）**: ディレクトリ単位の分離と除外は `Tsuzuri.toml` の `[sources]` が担い、宣言単位の切り替えは [E32](E32-cfg-conditional-compilation-attribute.md) の `@cfg(...)` が担う。C/C++ 風のテキストプリプロセッサ（`#ifdef`）と汎用の glob は導入しない。
 - **D2（確定：GUIDE D-74）**: 受付キーは 7 種に固定し、`common` の省略と `common = ["*"]` を同じ意味にする。共通ディレクトリを毎回列挙する保守を無くすため。
 - **D3（確定：GUIDE D-74。`excludes` は 2026-12-17 に追記）**: 明示の `common` とターゲット 5 キーのディレクトリは、ターゲットが有効かどうかにかかわらず、実在・通常ディレクトリ・大文字小文字の一致を検査する。`excludes` だけは不在を許す。`--emit tzlib` と Git 依存のストアの展開後は、`excludes` のフォルダが存在しないため。
 - **D4（確定：GUIDE D-74）**: ソースの集合は `Selected(profile)` と `AllTargets` の 2 つのモードで決める。`fmt`・`package::content_sha256`・`--emit tzlib`・Git 依存の取得・`audit` の全ソースの走査は `AllTargets` を使う。`content_sha256` をホスト OS と `--target` に依存させないため。
@@ -268,7 +268,7 @@ linux = ["Linux"]
 
 ## 対象外
 
-- トップレベル宣言の単位での切り替え（`@cfg(...)`）。[E32](../E32-cfg-conditional-compilation-attribute.md) で実装する。
+- トップレベル宣言の単位での切り替え（`@cfg(...)`）。[E32](E32-cfg-conditional-compilation-attribute.md) で実装する。
 - 汎用の glob パターン（`*`・`?`・`[`）と、ファイル単位の指定。`[sources]` はディレクトリ単位だけを扱う。
 - 7 種のほかの受付キーの追加。
 - C/C++ 風のテキストプリプロセッサ（`#ifdef`）。

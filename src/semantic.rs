@@ -2744,6 +2744,7 @@ mod migration_tests {
             edition: crate::syntax::Edition::E2026,
             package: None,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         }];
         let mut index = SemanticIndex::default();
         crate::analyze_inputs_semantic(&inputs, &mut index).unwrap();
@@ -2771,6 +2772,7 @@ mod migration_tests {
                 edition: crate::syntax::Edition::E2027,
                 package: None,
                 scope: None,
+                target: crate::target::TargetProfile::host(),
             },
             crate::SourceInput {
                 path: "Dep.tz",
@@ -2780,6 +2782,7 @@ mod migration_tests {
                 edition: crate::syntax::Edition::E2027,
                 package: Some(&sdk_pkg),
                 scope: None,
+                target: crate::target::TargetProfile::host(),
             },
         ];
         let mut cache = Vec::new();
@@ -2804,6 +2807,7 @@ mod migration_tests {
                 edition: crate::syntax::Edition::E2027,
                 package: None,
                 scope: None,
+                target: crate::target::TargetProfile::host(),
             },
             crate::SourceInput {
                 path: "Dep.tz",
@@ -2813,6 +2817,7 @@ mod migration_tests {
                 edition: crate::syntax::Edition::E2027,
                 package: Some(&sdk_pkg),
                 scope: None,
+                target: crate::target::TargetProfile::host(),
             },
         ];
         let mut warm_v2 = SemanticIndex::default();

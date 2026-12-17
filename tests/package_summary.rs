@@ -3004,3 +3004,195 @@ fn package_instances_select_their_own_sources_for_each_target() {
     );
     passes(Some(WINDOWS));
 }
+
+/// A module whose `name` is an `i64` on macOS and a `string` on Windows (or the other way round
+/// with `text_on_mac`), by `@cfg` (E32).
+fn cfg_module(text_on_mac: bool) -> String {
+    let (mac, windows) = if text_on_mac {
+        ("string = \"text\"", "i64 = 1")
+    } else {
+        ("i64 = 1", "string = \"text\"")
+    };
+    format!(
+        "@cfg(os = \"macos\")\ndef name :: {mac}\n@cfg(os = \"windows\")\ndef name :: {windows}\n\ndef spare :: i64 -> i64 = \\x -> x\n"
+    )
+}
+
+/// A use of `<module>.name` that checks where `cfg_module(text_on_mac)` is the module.
+fn cfg_use(module: &str, text_on_mac: bool) -> String {
+    let (mac, windows) = if text_on_mac {
+        ("string", "i64")
+    } else {
+        ("i64", "string")
+    };
+    format!(
+        "@cfg(os = \"macos\")\ndef id :: {mac} = {module}.name()\n@cfg(os = \"windows\")\ndef id :: {windows} = {module}.name()\n"
+    )
+}
+
+/// E32: where a source has a declaration under `@cfg`, the summary and the manifest of the
+/// project are kept for each target, as for a directory of a target (E31), and the parses of its
+/// sources once: the declarations that a target analyzes are its own.
+#[test]
+fn each_target_keeps_its_summary_where_a_package_uses_cfg() {
+    let scratch = project("targets-cfg");
+    scratch.files(&[
+        ("sdk/Os.tz", &cfg_module(false)),
+        ("app/Use.tz", &cfg_use("Sdk::Os", false)),
+    ]);
+    let mut recorded = std::collections::BTreeSet::new();
+    for target in [
+        None,
+        Some(MAC),
+        Some(WINDOWS),
+        Some(MAC),
+        Some(WINDOWS),
+        Some("x86_64-unknown-linux-gnu"),
+        None,
+    ] {
+        let (outcome, ran) = check_for(&scratch, target);
+        assert_eq!(outcome.status, Some(0), "{target:?}: {}", outcome.stderr);
+        let expected = if recorded.insert(target_key(target)) {
+            Ran::Full
+        } else {
+            Ran::Reduced
+        };
+        assert_eq!(ran, expected, "{target:?}");
+    }
+    assert_eq!(scratch.summaries().len(), recorded.len());
+    assert_eq!(frontend_files(&scratch, "m-"), recorded.len());
+    assert_eq!(frontend_files(&scratch, "p-"), 1);
+    // The declaration of Windows alone changes: the check for Windows sees it, and the check for
+    // macOS still passes.
+    scratch.write(
+        "sdk/Os.tz",
+        &cfg_module(false).replace("string = \"text\"", "i64 = 2"),
+    );
+    let (outcome, _) = check_for(&scratch, Some(WINDOWS));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("error[E1003]") && outcome.stderr.contains("Use.tz"),
+        "{}",
+        outcome.stderr
+    );
+    let (outcome, _) = check_for(&scratch, Some(MAC));
+    assert_eq!(outcome.status, Some(0), "{}", outcome.stderr);
+}
+
+/// E32 with E30 and E31 (PW05): two versions of one package, each with a `[sources]` and a
+/// declaration under `@cfg` of its own, under two libraries with theirs. The types are crossed
+/// between the versions and between the operating systems, so the declarations of another
+/// version or another target do not check. The checks of two targets keep their manifests apart
+/// and do not answer for each other.
+#[test]
+fn package_instances_filter_their_cfg_declarations_for_each_target() {
+    let scratch = Scratch::new("target-instances-cfg");
+    let os = "\n[sources]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n";
+    let package = |name: &str, version: &str, dependencies: &str, sources: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n{sources}\n[dependencies]\n{dependencies}"
+        )
+    };
+    let unit = "def one :: i64\nfn one = 1\n";
+    let common_one = package("common", "1.2.0", "", os);
+    let common_two = package("common", "2.0.0", "", os);
+    let lib_a = package(
+        "lib-a",
+        "1.0.0",
+        "common = { path = \"../common1\" }\n",
+        SOURCES,
+    );
+    let lib_b = package(
+        "lib-b",
+        "1.0.0",
+        "common = { path = \"../common2\" }\n",
+        SOURCES,
+    );
+    let app = package(
+        "app",
+        "0.1.0",
+        "lib-a = { path = \"../liba\" }\nlib-b = { path = \"../libb\" }\n",
+        "",
+    );
+    scratch.files(&[
+        ("common1/Tsuzuri.toml", &common_one),
+        ("common1/Value.tz", unit),
+        // 1.x: an `i64` on macOS and a `string` on Windows, in a directory of each operating
+        // system and under `@cfg`.
+        ("common1/MacOS/Os.tz", &os_module("Common", false)),
+        ("common1/Windows/Os.tz", &os_module("Common", true)),
+        ("common1/Width.tz", &cfg_module(false)),
+        ("common2/Tsuzuri.toml", &common_two),
+        ("common2/Value.tz", unit),
+        // 2.x: the other way round.
+        ("common2/MacOS/Os.tz", &os_module("Common", true)),
+        ("common2/Windows/Os.tz", &os_module("Common", false)),
+        ("common2/Width.tz", &cfg_module(true)),
+        ("liba/Tsuzuri.toml", &lib_a),
+        ("liba/Value.tz", unit),
+        ("liba/Mac/Use.tz", &os_use("Common", false)),
+        ("liba/Win/Use.tz", &os_use("Common", true)),
+        ("liba/Wide.tz", &cfg_use("Common::Width", false)),
+        ("libb/Tsuzuri.toml", &lib_b),
+        ("libb/Value.tz", unit),
+        ("libb/Mac/Use.tz", &os_use("Common", true)),
+        ("libb/Win/Use.tz", &os_use("Common", false)),
+        ("libb/Wide.tz", &cfg_use("Common::Width", true)),
+        ("app/Tsuzuri.toml", &app),
+        (
+            "app/Main.tz",
+            "def main :: unit -> i32 = \\() -> (LibA::Value.one() + LibB::Value.one()) as i32\n",
+        ),
+    ]);
+    let passes = |target: Option<&str>| {
+        let (outcome, ran) = check_for(&scratch, target);
+        assert_eq!(outcome.status, Some(0), "{target:?}: {}", outcome.stderr);
+        assert_eq!(ran, Ran::Full, "{target:?}");
+    };
+    for target in [
+        Some(MAC),
+        Some(WINDOWS),
+        Some(MAC),
+        Some(WINDOWS),
+        Some("x86_64-unknown-linux-gnu"),
+        Some("wasm32"),
+    ] {
+        passes(target);
+    }
+    // A manifest for each target, and one pack of parses for all.
+    assert!(scratch.summaries().is_empty());
+    assert_eq!(frontend_files(&scratch, "m-"), 4);
+    assert_eq!(frontend_files(&scratch, "p-"), 1);
+    // The declaration of Windows in 2.x alone: the check for Windows sees the change, in the
+    // library above 2.x, and the check for macOS does not.
+    scratch.write(
+        "common2/Width.tz",
+        &cfg_module(true).replace("i64 = 1", "string = \"wide\""),
+    );
+    let (outcome, _) = check_for(&scratch, Some(WINDOWS));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    let used = format!("libb{}Wide.tz", std::path::MAIN_SEPARATOR);
+    assert!(
+        outcome.stderr.contains("error[E1003]") && outcome.stderr.contains(&used),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("liba"), "{}", outcome.stderr);
+    passes(Some(MAC));
+    scratch.write("common2/Width.tz", &cfg_module(true));
+    passes(Some(WINDOWS));
+    // The declaration of macOS in 1.x alone.
+    scratch.write(
+        "common1/Width.tz",
+        &cfg_module(false).replace("i64 = 1", "string = \"wide\""),
+    );
+    let (outcome, _) = check_for(&scratch, Some(MAC));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    let used = format!("liba{}Wide.tz", std::path::MAIN_SEPARATOR);
+    assert!(
+        outcome.stderr.contains("error[E1003]") && outcome.stderr.contains(&used),
+        "{}",
+        outcome.stderr
+    );
+    passes(Some(WINDOWS));
+}

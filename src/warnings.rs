@@ -1490,6 +1490,7 @@ mod tests {
             edition: Edition::LATEST,
             package,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         };
         let user = ModuleOrigin::User;
         // No tag: the check runs no collection.

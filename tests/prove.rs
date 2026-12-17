@@ -326,6 +326,33 @@ fn reads_the_first_line_of_the_solver() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// E32: a counterexample names the `@ensures` line of the declaration that `@cfg` keeps for the
+/// target, though another of the name comes later. No machine of the tests is `wasm`.
+#[cfg(unix)]
+#[test]
+fn ensures_lines_come_from_the_declarations_of_the_target() {
+    let pick = |condition: &str, ensures: &str| {
+        format!(
+            "@cfg({condition})\ndef pick :: i64 -> i64 = \\x ->\n    @ensures \\r -> {ensures}\n    x\n"
+        )
+    };
+    let root = project(
+        "cfg",
+        &(pick("not(family = \"wasm\")", "r == x")
+            + &pick("family = \"wasm\"", "r >= 100")
+            + "def main :: unit -> i32 = \\() -> 0\n"),
+    );
+    let sat = fake("sat", "sat\\n");
+    let (code, _, stderr) = prove(&["--function", "Main.pick"], &root, Some(&sat));
+    let _ = std::fs::remove_file(sat);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("'@ensures \\r -> r == x' of 'Main.pick' can fail"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn rejects_prove_options_without_prove() {
     let root = project("options", SOURCE);

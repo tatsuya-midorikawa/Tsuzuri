@@ -1109,6 +1109,7 @@ mod tests {
             edition: Edition::E2026,
             package: None,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         }
     }
 

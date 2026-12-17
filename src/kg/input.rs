@@ -10,8 +10,10 @@ pub const KG_FORMAT: u32 = 1;
 
 /// The SHA-256 of the inputs of `project`: its user sources (those of its dependencies included)
 /// and its manifests, by package name and relative path, with the namespace that each source's
-/// path is relative to (without a manifest, the directory's name decides it). Std is the
-/// compiler's, and the stamp covers it; thread counts and warning options are not inputs.
+/// path is relative to (without a manifest, the directory's name decides it), and the target of
+/// a project whose declarations depend on it (`Project::cache_target`: `[sources]` or `@cfg`,
+/// E32), so that a graph written for another target is not fresh. Std is the compiler's, and the
+/// stamp covers it; thread counts and warning options are not inputs.
 pub fn source_hash(project: &Project) -> [u8; 32] {
     let mut inputs: Vec<(&str, String, &str, &str, &[u8])> = project
         .sources
@@ -40,6 +42,10 @@ pub fn source_hash(project: &Project) -> [u8; 32] {
         hash.field("path", path.as_bytes());
         hash.field("namespace", namespace.as_bytes());
         hash.field(kind, text);
+    }
+    // Without a target in the key, the hash is the one of before E32.
+    if let Some(target) = project.cache_target {
+        hash.field("target", target.cache_key().as_bytes());
     }
     hash.finalize()
 }
