@@ -122,7 +122,7 @@
 
 1. before を取る: `node benchmarks/run-handoff.mjs target/release/tsuzuri --suite algorithm --metrics target/perf/PR66-before`、`node benchmarks/run-computations.mjs target/release/tsuzuri --metrics target/perf/PR66-before`。
 2. `src/llvm_io_direct.rs` を作る。直接実行できる関数の判定と、書き換えを実装する。単体テストを書く（判定の各条件、借用の捕捉、単相化した関数、深さの上限）。
-3. `src/llvm.rs` の、`ce_inline` を呼ぶ 2 か所の隣で呼ぶ。確認: `cargo nextest run --locked --test computations --test tail_recursion --test closure_representation`。
+3. `src/llvm.rs` の、`ce_inline` を呼ぶ 2 か所の隣で呼ぶ。確認: `cargo nextest run --locked --test suite_frontend --test suite_codegen computations:: tail_recursion:: closure_representation::`。
 4. Native の `-O0`・`-O3`、`wasm32`、fast バックエンドで、`node tests/computations.mjs target/debug/tsuzuri` と `node tests/features.mjs` の全 shard、`tsuzuri test --doc std` を通す。
 5. after を取る。
 6. 文書を更新する。

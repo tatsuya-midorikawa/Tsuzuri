@@ -107,8 +107,8 @@
 ## 実装手順
 
 1. before を取る: `node benchmarks/run-handoff.mjs target/release/tsuzuri --suite algorithm --metrics target/perf/PR65-before`。
-2. `LastUses` にフィールドの判定を足し、単体テストを書く。確認: `cargo nextest run --locked --test last_use`。
-3. `src/llvm/emitter_expr.rs:5797` とパイプの経路の判定を変える。確認: `cargo nextest run --locked --test closure_representation --test call_specialization --test computations --test user_drop`。
+2. `LastUses` にフィールドの判定を足し、単体テストを書く。確認: `cargo nextest run --locked --test suite_ownership last_use::`。
+3. `src/llvm/emitter_expr.rs:5797` とパイプの経路の判定を変える。確認: `cargo nextest run --locked --test suite_codegen --test suite_frontend --test suite_ownership closure_representation:: call_specialization:: computations:: user_drop::`。
 4. Native の `-O0`・`-O3` と `wasm32` で、`node tests/computations.mjs target/debug/tsuzuri` と `node tests/features.mjs` の全 shard を通す。
 5. after を取り、RSS の増分を before と比べる。
 6. 文書を更新する。

@@ -467,6 +467,15 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA24 | [CI が CPU カーネル・CPU dispatch・スタックオーバーフロー報告・JS バインディングの Node スイート（`cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs`・`bindings.mjs`）をどのワークフローでも実行しない](_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | P2 | S | G74 | done（2026-12-15。`ci.yml` に `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs`・`bindings.mjs`（`TSUZURI_TSC` 指定）を追加し、`tests/platforms.mjs` で網羅を強制） |
 | GA25 | [macOS（Arm64）の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS（SP の整列違反）で落ちる（PR36 から、`@main` の表示用の `alloca` が入口の関数の呼び出しの後ろに残る）](_completed/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) | P0 | S | PR36, TZ02 | done（2026-12-15。`@main` および未プローブ入口ブロックの `alloca` を呼び出し前へホイストし、Apple clang 21 `-O1` 以上の SP 整列違反 SIGBUS を解消） |
 | GA26 | [`repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、`benchmarks/results.html` や `std/tensor/*.part` を変えるチケットがレーンの計算と `files` の照会から漏れる](_completed/GA26-repo-kb-files-cell-ignores-html-and-part-paths.md) | P3 | S | – | done（2026-12-15。`scripts/repo-kb/repo.mjs` の `expandCell` で任意拡張子とルート直下の追跡ファイルを受理し、`.html`・`.part` 等の欠落を解消） |
+| GA27 | [借用を持つ反復子（`Iter.slice` など）にアダプタを重ねると、std の行で `E1014`・`E1013` になる（`Iter.filter` は `Iter.count` でも通らない。region の契約の結果が、参照の仮引数越しでは排他の再借用のままになる）](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) | P1 | M〜L | – | todo |
+| GA28 | [macOS で、`Vec` などを再確保の 2 倍の伸長で約 6 MiB 以上にしてから解放すると、そのメモリがプロセスに残り続ける（libc の `realloc` がその場で伸ばした大きい領域は、`free` の後も返らず再利用もされない。`@tz.realloc` は libc の `realloc` をそのまま呼ぶ）](GA28-macos-realloc-doubling-retains-freed-large-blocks.md) | P1 | M | – | todo |
+| GA29 | [型を書かずに `let` で束縛したラムダなど、仮引数の型がまだ決まっていない関数値を `Array.map`・`List.map`・`fold` などのコールバックへ渡すと、その型が `ref T` に決まり、`E1003` になるか、結果の型に `ref` が入る（`callback_adapter` の最初の単一化の試しが class 制約を見ない）](GA29-let-bound-lambda-as-callback-fails-with-e1003.md) | P1 | M | – | todo |
+| GA30 | [捕捉を持つローカルな `let rec` を、定義した本体から呼ぶと、1 反復目のローカルだけが再帰の最後に解放される（`def rec` と、捕捉のない `let rec` は、反復ごとに解放する）](GA30-capturing-let-rec-first-round-drops-last.md) | P2 | S | – | todo |
+| GA31 | [`Array.map`・`List.map` の引数に部分適用を直接書くと `E1003` になる（`Array.map (add 3) xs`。`let` に束縛するか、ラムダ式で包むと通る）](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md) | P2 | S | – | todo |
+| GA32 | [引数を 2 つ取るラムダ式の本体で `Debug.print` に式を渡すと、`let` の行で `E1015`（infinite inferred type）になる](GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md) | P3 | S | – | todo |
+| GA33 | [`Iter.zip` を、`Iterator` の制約を持つ別の関数の引数に直接書くと、`E1005`（no Iterator instance）になる（第 1 引数が呼び出しの式のとき）](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) | P2 | S〜M | – | todo |
+| GA34 | [パイプラインの右辺の関数に渡すラムダ式で、仮引数の型が左辺から決まらず、`deref` が `E1005` になる（`Iter.slice (ref xs) \|> Iter.fold (\acc v -> acc + deref v) 0`。直接の呼び出しの形は通る）](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md) | P2 | S〜M | – | todo |
+| GA35 | [総称でない関数で、型クラスのメソッド（`Iterator.next`）を直接呼んだ結果が、すべての引数の借用を持つ（参照の要素を 2 つ同時に使うと `E1014`。`Iter.next` 経由と総称関数では通る）](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | P2 | M | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1767,3 +1776,30 @@ graph LR
   G15 --> E32
 ```
 
+## 追加チケット（2026-12-17。関数型と手続型の書き方の対を測る調査で見つけた既存の問題：GA27〜GA35）
+
+同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。どれも Wave の外です。
+
+- GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
+- GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
+- GA31〜GA35 は、再現と範囲を記録し、原因の特定を手順 1 に置いています（[G99](_completed/G99-generic-call-result-as-ref-argument-fails-with-e1003.md) と同じ形）。
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) | 不具合（借用検査・std） | 借用を持つ反復子（`Iter.slice`、行・区切りの反復子）にアダプタを重ねると、std の行で `E1014`・`E1013` になる。`Iter.filter` は `Iter.count` でも通らない。アダプタ越しに要素を保持する `last`・`find`・`nth`・`to_vec`・`to_array` も通らない | 不要（Phase 2 は、PR の前に健全性の独立したレビューを受ける） |
+| [GA28](GA28-macos-realloc-doubling-retains-freed-large-blocks.md) | 不具合（ランタイム） | macOS で、`Vec` などを再確保の 2 倍の伸長で約 6 MiB 以上にしてから解放すると、そのメモリがプロセスに残り続ける。libc の `realloc` の挙動で、C だけのプログラムでも再現する | 不要 |
+| [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md) | 不具合（型検査） | 型を書かずに `let` で束縛したラムダ式を `Array.map`・`List.map`・`fold` などへ渡すと、`E1003` になるか、結果の型に `ref` が入る。同じラムダ式を直接書くと通る | D2 だけ要承認（今受理されるプログラムの型が変わる） |
+| [GA30](GA30-capturing-let-rec-first-round-drops-last.md) | 不具合（コード生成） | 捕捉を持つローカルな `let rec` を、定義した本体から呼ぶと、1 反復目のローカルだけが再帰の最後に解放される | 不要 |
+| [GA31](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md) | 不具合（型検査） | `Array.map (add 3) xs` のように、部分適用を引数に直接書くと `E1003` になる。`let` に束縛するか、ラムダ式で包むと通る | 不要 |
+| [GA32](GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md) | 不具合（型検査） | 引数を 2 つ取るラムダ式の本体で `Debug.print` に式を渡すと、`E1015` になる | 不要 |
+| [GA33](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) | 不具合（型推論） | `Iter.count (Iter.zip (Iter.range 0 4) (Iter.range 0 3))` のように、`Iter.zip` を別の関数の引数に直接書くと `E1005` になる | 不要 |
+| [GA34](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md) | 不具合（型推論） | パイプラインの右辺の関数に渡すラムダ式で、仮引数の型が左辺から決まらず、`deref` が `E1005` になる。直接の呼び出しの形は通る | 不要 |
+| [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | 不具合（借用検査） | 総称でない関数で `Iterator.next` を直接呼んだ結果が、すべての引数の借用を持ち、参照の要素を 2 つ同時に使うと `E1014` になる | 不要の見込み（PR の前に健全性の独立したレビューを受ける） |
+
+### 進め方
+
+- GA27 の Phase 1・2 は、性能の [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提です。Phase 1（std の `Filter.next`・`FilterMap.next` の書き直し）は、単独で先に入れられます。
+- GA28 は、ほかのチケットから独立しています。直るまで、macOS の最大 RSS の比較（性能の `PX07`・`PX08`）は、くり返しの回数をそろえて行います。
+- GA29 と GA31 は、同じ関数（コールバックの規約の変換）を変える見込みなので、GA29 → GA31 の順に進めます。
+- GA30 は、PR69 の D2 の変更だけを単独の PR にして、先に直せます。
+- GA32〜GA35 は、互いに独立しています。GA35 は GA27 と同じファイル（`src/ownership/checker_body.rs`）を変えるので、GA27 の後に着手します。

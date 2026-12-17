@@ -49,7 +49,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
 Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64。Wave 7 の `PR71` の前提の GA27 も同じ台帳にある）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -60,6 +60,7 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | PW04 | [Wave 4: 関数型プログラミング記述の汎用コンパイラ最適化・標準ライブラリ改善（`PR55`〜`PR60`・`PM28`・`PM29` の一括実装）](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) | P0 | XL | PW03, PR55, PR56, PR57, PM28, PM29, PR58, PR59, PR60 | done（2026-12-16。子チケット 8 件すべて完了・独立コードレビュー 8/8 実施済。静穏 `PW04-after`［全 282 行 + `apps` 11 種目 `dirty: false`］を取得し、`Tsuzuri (FP)` で `deflate` −17.6%［Strip 116.1 KB］・`regex` −19.9%［`captures` 2.11 倍・JS 超］・`dijkstra` −18.0%［Go 超・RSS 4.86/5.09 MiB］を達成、`benchmarks/results.*`・`Tsuzuri-Reference` を同期） |
 | PW05 | [Wave 5: パッケージの配布とマルチプラットフォーム対応（`.tzlib`・MVS・系列別アイソレーション・`[sources]`・`@cfg`）と、macOS の CI で起きた異常終了の調査を閉じる判定（`E28`〜`E32`・`G64` の一括実装）](PW05-wave5-package-distribution-and-target-conditional-sources.md) | P2 | XL | PW04, E28, E29, E30, E31, E32, (G64) | todo |
 | PW06 | [Wave 6: 所有値のコード生成を「静的な解放」と「その場更新の受け渡し」に変え、関数値の複製と `IO` の入れ子の実行をなくす（`PX07`・`PR61`〜`PR66` の一括実装）](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | P0 | XL | PW04, PX07, PR61, PR62, PR63, PR64, PR65, PR66 | todo |
+| PW07 | [Wave 7: 名前と構文の形による特別扱いを汎用の仕組みへ置き換え、関数型の書き方を手続型と同じ性能の経路に乗せる（`PX08`・`PR67`〜`PR73` の一括実装）](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | P0 | XL | PW06, PX08, PR67, PR68, PR69, PR70, PR71, PR72, PR73 | todo |
 
 ### PX. 計測基盤
 
@@ -72,6 +73,7 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | PX05 | [アルゴリズム・ビルド速度ベンチマークのキャッシュ条件を是正し、Tsuzuri のビルド時間を再基準化する](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md) | P0 | M | PX01, PX03, (GA14) | done（2026-12-15。`benchmarks/tsuzuri-cache.mjs` を新設してアルゴリズムベンチマークの `std・ランタイム warm` キャッシュ条件を是正し、`run-build.mjs` に `build-std-warm` 系列を追加して公開ビルド時間表を再基準化） |
 | PX06 | [性能計測の記録を是正する（main のコミットと生データの記録、ベンチ構成と VSIX 構成の差、`regex_dfa` の順位の再計測、台帳の最新実測サマリー）](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) | P1 | S | PX01, PX05 | done（2026-12-15。`docs/benchmarks.md` に記録の規約 8 項目・VSIX 同梱構成差・非祖先スナップショット注記を追加し、`regex` 独立 3 試行・`hello` サイズとピーク RSS を再計測、台帳の最新実測サマリーを刷新） |
 | PX07 | [所有値の受け渡しと解放の計測を足す（最小プログラム `benchmarks/handoff`、実行命令数、`free(NULL)` の回数、出力 IR の解放呼び出し数、RSS の増分）](PX07-owned-handoff-and-drop-measurement.md) | P0 | S | PW04, PX01 | todo |
+| PX08 | [同じ計算の命令型と関数型の書き方を対で測るランナーを足し、コンパイラが std の名前で判定する箇所を台帳のテストで固定する（`benchmarks/styles`、`benchmarks/run-styles.mjs`、`tests/std_name_ledger.rs`）](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) | P0 | M | PW06, PX07, PX01 | todo |
 
 ### PR. 実行速度
 
@@ -142,6 +144,13 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | PR64 | [所有引数を受け取って同じ型の値を返す内部関数を、呼び出し元の格納場所をその場で更新する呼び出し規約にする](PR64-in-place-owned-parameter-result-abi.md) | P0 | L | PW04, (PX07), (PR63) | todo |
 | PR65 | [関数値の最後の使用が呼び出しのとき、環境を複製せずに消費して呼ぶ](PR65-consuming-call-at-last-use-of-closure-values.md) | P2 | M | PW04, (PX07), (PR62) | todo |
 | PR66 | [作ってすぐ実行する `IO` の値（`let!`・`do!`・`return!` の `IO.run (f args)`）を、関数値を作らずに本体の直接呼び出しへ下降し、末尾の自己再帰をループにする](PR66-io-direct-run-workers-and-tail-loops.md) | P2 | M | PW04, (PX07), (PR65) | todo |
+| PR67 | [網羅的な共用体の `match` の既定先を `unreachable` にし、タグの範囲を LLVM へ伝える](PR67-exhaustive-match-unreachable-default-and-tag-range.md) | P0 | S〜M | PW06, (PX08) | todo |
+| PR68 | [所有リストの `h :: t` パターンで、対象が最後の使用のとき、tail が残りのリストを引き継ぐ](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) | P0 | M | PW06, (PX08), (PR62) | todo |
+| PR69 | [自己末尾再帰を解析の前にループとして確定し、`for`・`while` と同じ範囲事実・メモリ事実を与える（関数値の仮引数を持つ再帰と、特殊化したワーカーのループ化を含む）](PR69-self-tail-loop-normalization-before-analyses.md) | P1 | L | PW06, (PX08) | todo |
+| PR70 | [型付き AST の上の汎用の簡約（既知の関数とラムダ式のインライン化、既知の関数値の伝播、既知コンストラクタの `match` の除去）を足し、名前で認識する経路を順に置き換える](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) | P0 | XL | PW06, (PX08), (PR67), (PR69) | todo |
+| PR71 | [コレクションのパイプラインの融合を、関数名の組み合わせの照合から 1 つの法則（構築と走査の打ち消し）へ置き換える（`fold` 以外の終端、配列・リスト・`Vec` の結果、`Iter` の skip つきの step、要素ごとにクロージャを確保しない `Seq`）](PR71-single-law-stream-fusion-and-state-machine-seq.md) | P1 | XL | PW06, PR70, GA27, (PX08), (PR67), (PR72) | todo |
+| PR72 | [範囲の事実を、ラムダ式の境界と内部関数の境界を越えて運ぶ（捕捉した値の事実、閉じた関数の入口の事実、`when` ガード）](PR72-facts-across-lambda-and-internal-function-boundaries.md) | P2 | M | PW06, PR70, (PX08), (PR69) | todo |
+| PR73 | [コールバック特殊化の予算を関数の本体ごとに数え、打ち切った呼び出しを `check --report specialization` で報告する](PR73-per-function-specialization-budget-and-refusal-report.md) | P2 | S | PW06, (PX08) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -252,6 +261,7 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
 | [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28、知識グラフの行の記録を契約のモードごとに使うのは PB34 |
 | [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01、関数呼び出し跨ぎの `frozen` 共有参照・不変配列への不変ロード証明は PR25 |
+| [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md) 値の反復子 | 借用を持つ反復子（`Iter.slice` など）にアダプタを重ねたときの借用検査の不具合は [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)、`Iter` の連鎖を 1 つのループにする生成コードは PR71。PR71 は GA27 の Phase 1・2 の後に着手する |
 | [E12](../_features/_completed/E12-ffi-extensions.md) FFI の拡張 | `extern` の構文とリンク指定は E12、bitcode 出力と言語間 LTO は PR08 |
 | [D07](../_features/_completed/D07-string-interpolation.md) 文字列補間 | 書式指定で `numeric.ll` に関数を足すのは D07（要承認）、数値の表示・解析の高速化は PR04 |
 | [G18](../_features/_completed/G18-bench-coverage.md) 言語内ベンチマーク | 利用者向けの `tsuzuri bench` は G18、リポジトリの計測基盤は PX01–PX03 |
@@ -261,6 +271,22 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第10フェーズ（Wave 7：名前と構文の形による特別扱いの一般化）の実装方針（2026-12-17）
+
+Wave 6（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）は、所有値の解放と受け渡し、関数値と `IO` の実行を扱います。それとは別に、同じ処理を手続型と関数型の書き方で書いた対を約 90 通り測り、コード生成が std の関数名・モジュール名と構文の形で分岐する箇所をソースで確かめました。単純な集計では、`Array.fold`・再帰・自作の高階関数・クロージャの受け渡しは、手続型と同じ命令数でした。差が残るのは、コンパイラが認識できた書き方だけを速くしていて、同じ意味の別の書き方が遅い経路になる箇所です。この分岐を汎用の仕組みへ置き換える 8 件を、Wave 7 の親チケット [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) に束ねました。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 7. 名前と構文の形による特別扱いの一般化（計測、`match` のタグの事実、所有リストの分解、自己末尾再帰、型付き AST の簡約、融合の法則、事実の受け渡し、特殊化の予算） | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)・[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](PR69-self-tail-loop-normalization-before-analyses.md)・[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)・[PR73](PR73-per-function-specialization-budget-and-refusal-report.md) | 承認の要らない Phase だけで進められる。要承認の決定は 5 つ（`PR67` の Phase 2、`PR68` の Phase 2、`PR69` の Phase 4・5、`PR71` の Phase 4）で、「実装担当者へ」の表にある |
+
+- 起票時の実測（2026-12-17、Apple M1 Max、`tsuzuri 2026.12.14+stable.1`、既定の `-O3`、1 要素あたりの実行命令数の比）: 終端が `fold` でないパイプライン 1.5〜1.7 倍、`let` に束縛したコールバック 1.91 倍、`f >> g` 2.34 倍、`Maybe.bind` の連鎖 2.05 倍、`Array.scan` 2.85 倍、`List` のパイプライン 2.07 倍、自作の State ビルダーの計算式 14.4 倍、`Seq` の連鎖 27 倍。所有リストを `v :: rest` で分解する再帰は、要素数の 2 乗の命令数になります。`-O0` では `Iter` の連鎖が 13.4 倍で、同等が LLVM の `-O3` に依存しています。
+- 原因と子チケットの対応は次のとおりです。網羅済みの `match` のタグの事実が LLVM に伝わらない: `PR67`。所有リストの tail の束縛が複写になる: `PR68`。自己末尾再帰が `for`・`while` と別の扱いになる: `PR69`。型付き AST に汎用の簡約がなく、std の名前ごとの書き換えで補っている: `PR70`。融合が std の `Array` の関数名の組み合わせの照合である: `PR71`。範囲の事実がラムダ式と関数の境界で止まる: `PR72`。特殊化の予算がプログラム全体で 1 つである: `PR73`。`PX08` は、これらを測るランナーと、コード生成の std 名の判定を一覧に固定するテストです。
+- 子チケットは、Wave の順序の規則どおり、前の Wave の親 `PW06` に依存させました。Wave 6 と同じファイル（`src/llvm/emitter_expr.rs`・`src/llvm_control.rs`・`src/llvm.rs`）を変えるためです。
+- トレインは 3 本に分けます。`PX08` → `PR67` → `PR68` → `PR69` → `PR73`、`PR70`、`PR72` → `PR71` の順です（`PW07` の D3・D4）。`PR70` と `PR71` は規模が XL で、Phase ごとに着地します。
+- `PR71` は、機能チケット [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（借用を持つ反復子にアダプタを重ねると std の行でエラーになる不具合）の Phase 1・2 の後に着手します。調査の中で見つけた不具合 9 件は、[_features/README.md](../_features/README.md) の GA27〜GA35 に起票しました。
+- 新しい中間表現は足しません。`PR70` は、既存の型付き AST を PM29 と同じ層で書き換えます（性能改善計画の B-05 の見送りを変えない。`PW07` の D6）。
+- `{ s with … }` の連鎖（2.5 倍）、二分探索の再帰（1.10 倍）、相互末尾再帰の状態機械（1.12 倍）は、原因を確かめていないので起票していません。`PX08` が対を記録し、Wave の締めくくりで測り直します（`PW07` の D7）。
 
 ### 第9フェーズ（Wave 6：所有値のコード生成の方式の変更）の実装方針（2026-12-17）
 
@@ -1059,6 +1085,11 @@ graph LR
 | PR54 | D1: オペークな `Map`・`Set` の内部表現（`rest` が空の間の `head` の上限、またはチャンクの構造）を変える。PR45 の停止条件 S2（`MAX_CHUNK = 512` を維持し、`std/Map.tz:84-88` の `chunk_count` の doctest を壊さない）と、`docs/language.md:4287-4288`（章の原稿 `docs/language/05-control-and-expressions.md:930-931`）のチャンクの記述に触れる。Phase 1 の計測と、表現を変えない外側の探索の分岐の除去（D2）は承認不要で、PR38 の Phase 1 の前例に倣う |
 | PX07・PR61・PR63・PR64・PR65・PR66 | なし（言語の意味と外部の ABI を変えない内部最適化と計測の追加。判断は各チケットの決定事項に「委任で決定」として記録してある） |
 | PR62 | なし（D4: 環境変数 `TSUZURI_DROP_PLAN`（`static`・`off`・`audit`）を足し、ビルドキャッシュのキーに入れる。`TSUZURI_RANGE_FLAGS` の前例にそろえる。委任で決定） |
+| PX08・PR70・PR72・PR73 | なし（計測の追加と、言語の意味・外部の ABI・文書に書いた保証を変えない内部最適化。`PR70` は環境変数 `TSUZURI_SIMPLIFY`、`PR73` は `check --report specialization` を足す。判断は各チケットの決定事項に「委任で決定」として記録してある） |
+| PR67 | D6（Phase 2）: 既定を `TSUZURI_TAG_FACTS=proven` に切り替える。`docs/language/05-control-and-expressions.md:137` の、網羅性検査を通ったコードにも安全なトラップコードを埋め込むという記述が変わる。Phase 1（仕組みを入れる。既定は今の出力のまま）は承認不要 |
+| PR68 | D6（Phase 2）: `Copy` でない要素のリストを `h :: t` で分解する形（今は `E1012`）を受理する。所有権の規則の変更になる。Phase 1（`Copy` の要素のリスト）は承認不要 |
+| PR69 | D1（Phase 4）: 関数値を持つ仮引数をそのまま転送する自己末尾呼び出しを、ループにする。D8（Phase 5）: `ref mut T`、部分スライス、`&&`・`\|\|` の右辺の自己末尾呼び出しを、ループにする。どちらも、言語仕様が「通常の呼び出しになる」と書いている形を変え、`Drop` の走る時点が変わる。Phase 1〜3 は承認不要 |
+| PR71 | D13（Phase 4）: `Vec.iter` など 8 つの `iter` 関数の戻り値の型を、`Seq` から具体的な反復子の型に変え、`Seq` を状態機械にする。公開 API の変更になる。Phase 1〜3 は承認不要 |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件
 （PM01・PM05・PR03・PB03・PB04・PR06・PM08・PR02）の `要承認` は 2026-10-16 の全フェーズ実装の依頼で、第4フェーズの 7 件
