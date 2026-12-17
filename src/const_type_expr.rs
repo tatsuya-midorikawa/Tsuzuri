@@ -2343,6 +2343,7 @@ fn evaluate_deferred_via_subcheck(
                 c_layouts: Vec::new(),
                 extern_counts: Vec::new(),
                 returns_retained: Vec::new(),
+                cfg_attributes: Vec::new(),
                 trusted: Vec::new(),
                 functions: declarations[mod_decl_start..mod_decl_start + mod_fn_count]
                     .iter()

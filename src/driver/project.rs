@@ -36,7 +36,8 @@ pub struct Project {
     /// `target` when it decides what the project's analysis sees, and `None` when the analysis
     /// is the same for every target: the caches of the analysis are kept for each target in the
     /// first case and shared by the targets in the second. The target decides it when the
-    /// `[sources]` of some package lists a directory for a target.
+    /// `[sources]` of some package lists a directory for a target, or when a source may have a
+    /// declaration under `@cfg` (E32).
     pub cache_target: Option<TargetProfile>,
     /// The sources that the `[sources]` of their packages select for other targets only (E31),
     /// by relative path. No analysis sees them: `audit` reads their extern declarations, and a
@@ -1241,6 +1242,16 @@ pub(crate) struct Lockfile {
         std::collections::BTreeMap<crate::package::LockKey, crate::package::LockEntry>,
 }
 
+/// Whether `text` has the word `cfg`: `cfg` with no ASCII letter, digit or `_` just before or after
+/// it. Every `@cfg` attribute has it (E32), `@/* a comment */cfg(...)` too; `load_cfg` has not.
+fn has_cfg_word(text: &str) -> bool {
+    let word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let bytes = text.as_bytes();
+    text.match_indices("cfg").any(|(start, _)| {
+        !(start > 0 && word(&bytes[start - 1])) && !bytes.get(start + 3).is_some_and(word)
+    })
+}
+
 /// Where the `Tsuzuri.lock` of the project in `directory` is: next to its manifest. The
 /// manifest of a `.tzlib` that is the input is inside it, so its lockfile is the one in the
 /// directory of the file (E29): that of the package when `--emit tzlib` wrote the file there.
@@ -2068,10 +2079,15 @@ impl Project {
             });
         }
         let capabilities = crate::capabilities::Policy::build(directory, &packages);
-        let cache_target = packages
+        // E32: a source that may hold `@cfg` (`has_cfg_word`) has declarations that only some
+        // targets analyze.
+        let cache_target = (packages
             .iter()
             .any(|package| !package.manifest.sources.targets.is_empty())
-            .then_some(target);
+            || sources
+                .iter()
+                .any(|source| source.origin == ModuleOrigin::User && has_cfg_word(&source.text)))
+        .then_some(target);
         let root_package = packages.iter().find(|package| package.id.root == directory);
         let root_id = root_package.map(|package| package.id.clone());
         let windows = root_package
@@ -2729,6 +2745,7 @@ impl Project {
                 edition: source.edition,
                 package: self.dependency_package(source),
                 scope: self.scope(source),
+                target: self.target,
             })
             .collect()
     }
@@ -2806,8 +2823,9 @@ impl Project {
 
     /// The `tsuzuri audit` report of the analyzed project (E15) and its diagnostics: `E1036`
     /// under an enforced policy and `W1010` for every package. `name` names a root package
-    /// without a manifest. The extern declarations of the inactive sources (E31) are part of
-    /// it: `module` does not have them, so they are read from their syntax, which must parse.
+    /// without a manifest. The extern declarations of the inactive sources (E31) and those that
+    /// `@cfg` leaves out (E32) are part of it: `module` does not have them, so they are read from
+    /// their syntax, which must parse.
     pub fn audit(
         &self,
         module: &CheckedModule,
@@ -2820,6 +2838,26 @@ impl Project {
             .iter()
             .map(|source| source.text.as_str())
             .collect();
+        // E32: the extern declarations that `@cfg` leaves out of the analysis of the target take
+        // the way of those of the inactive sources. Only a source with the word holds `@cfg`
+        // (`has_cfg_word`).
+        let mut left_out = Vec::new();
+        for (index, source) in self.sources.iter().enumerate() {
+            if source.origin != ModuleOrigin::User || !has_cfg_word(&source.text) {
+                continue;
+            }
+            let mut program =
+                crate::parser::parse_with_source(&source.text, index, source.edition)?;
+            let removed = program.filter_cfg(self.target);
+            let (key, _) = crate::module_identity(
+                &source.relative_path.to_string_lossy(),
+                program.namespace.as_ref().map(|namespace| &namespace.path),
+                &source.namespace,
+                self.scope(source)
+                    .map_or("", |scope| scope.instance.as_str()),
+            )?;
+            left_out.push((removed, key, index, crate::capabilities::Inactive::Cfg));
+        }
         if !self.inactive.is_empty() {
             // The report finds a source by the index of its spans (`inactive_index`).
             for source in self.manifests.iter().chain(&self.inactive) {
@@ -2832,19 +2870,63 @@ impl Project {
                     self.inactive_index(position),
                     source.edition,
                 )?;
-                let (module, _) = crate::module_identity(
+                let (key, _) = crate::module_identity(
                     &source.relative_path.to_string_lossy(),
                     program.namespace.as_ref().map(|namespace| &namespace.path),
                     &source.namespace,
                     self.scope(source)
                         .map_or("", |scope| scope.instance.as_str()),
                 )?;
-                analysis.add_inactive_externs(
-                    &program,
-                    &module,
-                    self.dependency_package(source).cloned(),
-                );
+                left_out.push((
+                    program,
+                    key,
+                    self.sources.len() + position,
+                    crate::capabilities::Inactive::Source,
+                ));
             }
+        }
+        // E32: the runtime name of each extern class of the project by its qualified name, for
+        // the class that a category left out extends: the classes left out first, as the
+        // category is, then those of the analysis. The class that a category writes is found
+        // through the module paths of its source, as the checker resolves them
+        // (`lsp::ModuleNames`, over the sources of every target).
+        let mut classes = std::collections::BTreeMap::new();
+        for (program, key, ..) in &left_out {
+            for class in &program.extern_classes {
+                classes
+                    .entry(format!("{key}.{}", class.name.text))
+                    .or_insert_with(|| class.runtime_name().to_owned());
+            }
+        }
+        for (qualified, class) in &module.objc.classes {
+            classes
+                .entry(qualified.clone())
+                .or_insert_with(|| class.runtime_name.clone());
+        }
+        let every: Vec<&SourceFile> = self.sources.iter().chain(&self.inactive).collect();
+        let names = crate::lsp::ModuleNames::of_sources(self, &every);
+        for (program, key, index, reason) in &left_out {
+            let class_of = |written: &str| {
+                let (path, name) = match written.rsplit_once('.') {
+                    Some((path, name)) => (Some(path), name),
+                    None => (None, written),
+                };
+                let module = match path {
+                    Some(path) => names.resolve(*index, path),
+                    None => names.key(*index),
+                };
+                module
+                    .and_then(|module| classes.get(&format!("{module}.{name}")))
+                    .cloned()
+                    .unwrap_or_else(|| name.to_owned())
+            };
+            analysis.add_inactive_externs(
+                program,
+                &class_of,
+                key,
+                self.dependency_package(every[*index]).cloned(),
+                *reason,
+            );
         }
         let report = crate::capabilities::Report::new(
             self.capabilities.as_ref(),

@@ -18,7 +18,8 @@ pub(crate) fn render_project(project: &Project) -> Result<BTreeMap<String, Strin
         if has_user && source.origin != ModuleOrigin::User {
             continue;
         }
-        let program = crate::parser::parse_with_source(&source.text, id, source.edition)?;
+        let mut program = crate::parser::parse_with_source(&source.text, id, source.edition)?;
+        program.filter_cfg(project.target);
         let name = match (source.origin, &program.namespace) {
             (ModuleOrigin::User, Some(declared)) => {
                 crate::module_identity(

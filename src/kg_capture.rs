@@ -425,6 +425,7 @@ fn declare_module(
         weaks: _,
         last_error: _,
         returns_retained: _,
+        cfg_attributes: _,
         noncanonical: _,
         aliases: _,
         declaration_starts: _,

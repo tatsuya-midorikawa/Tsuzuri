@@ -338,6 +338,7 @@ mod tests {
                         edition: crate::syntax::Edition::LATEST,
                         package: None,
                         scope: None,
+                        target: crate::target::TargetProfile::host(),
                     })
                     .collect();
                 crate::analyze_inputs_with(
@@ -656,6 +657,7 @@ total
                     edition: crate::syntax::Edition::LATEST,
                     package: None,
                     scope: None,
+                    target: crate::target::TargetProfile::host(),
                 })
                 .collect();
             if small_limit {

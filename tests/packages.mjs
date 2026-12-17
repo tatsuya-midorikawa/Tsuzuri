@@ -11,6 +11,7 @@
 // each with its own version.
 // E31: a package with `[sources]` checks the directory of the target that `--target`
 // names, and `fmt` and `audit` read the directories of every target.
+// E32: `@cfg` chooses the declarations of a target in a file that every target reads.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -491,6 +492,108 @@ try {
   cli(["fmt", "--check", multi]);
   for (const target of targets) assert.equal(cli(["check", multi, "--target", target]).stderr, checked[target], target);
   console.log("Packages: [sources] with a directory for each operating system and excluded folders, check and audit --target for other operating systems, fmt and audit over the sources of every target (W1010, E1036 and syntax errors of the sources of other targets)");
+
+  // E32: a library whose root file chooses the backend directory of its target with `@cfg`, and
+  // an application that depends on the library's `.tzlib`. Each target checks, runs and emits the
+  // declarations of its own; `fmt` formats every branch and `audit` reports the extern declaration
+  // of the branch of another target.
+  const gui = join(directory, "cfg-gui");
+  const window = [
+    '@cfg(os = "macos")',
+    "def backend :: unit -> i64 = \\() -> Gui::Mac::Backend.code ()",
+    "",
+    '@cfg(os = "windows")',
+    "def backend :: unit -> i64 = \\() -> Gui::Win::Backend.code ()",
+    "",
+    '@cfg(not(any(os = "macos", os = "windows")))',
+    "def backend :: unit -> i64 = \\() -> 3",
+    "",
+    '@cfg(os = "windows")',
+    'extern "GetCurrentProcessId" def process_id :: unit -> i32u',
+    "",
+    '@cfg(os = "windows")',
+    "def checked :: unit -> i64 = \\() -> (process_id ()) as i64 * 0",
+    "",
+    '@cfg(not(os = "windows"))',
+    "def checked :: unit -> i64 = \\() -> 0",
+    "",
+    "def answer :: unit -> i64 = \\() -> backend () * 2 + checked ()",
+    "",
+  ].join("\n");
+  const guiManifest = '[package]\nname = "gui"\nversion = "0.1.0"\n\n[sources]\nmacos = ["MacOS"]\nwindows = ["Windows"]\n';
+  writeFiles(gui, {
+    "Tsuzuri.toml": guiManifest,
+    "Window.tz": window,
+    "MacOS/Backend.tz": "namespace Gui::Mac\n\ndef code :: unit -> i64 = \\() -> 1\n",
+    "Windows/Backend.tz": "namespace Gui::Win\n\ndef code :: unit -> i64 = \\() -> 2\n",
+  });
+  const guiApp = join(directory, "cfg-app");
+  const guiArchive = join(guiApp, "vendor", "gui-0.1.0.tzlib");
+  mkdirSync(dirname(guiArchive), { recursive: true });
+  cli(["build", gui, "--emit", "tzlib", "-o", guiArchive]);
+  // The archive holds the root file as it is written, with every branch.
+  assert.ok(readFileSync(guiArchive).includes(Buffer.from(window)), "the .tzlib keeps Window.tz");
+  writeFiles(guiApp, {
+    "Tsuzuri.toml": '[package]\nname = "cfgapp"\nversion = "0.1.0"\n\n[dependencies]\ngui = { path = "vendor/gui-0.1.0.tzlib" }\n',
+    "Main.tz": "export def answer :: i64 = Gui::Window.answer ()\n\nanswer()\n",
+  });
+  for (let round = 0; round < 2; round++) {
+    for (const target of ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "wasm32"]) {
+      cli(["check", guiApp, "--target", target]);
+    }
+  }
+  // The backend of macOS, Windows, and the third branch (2, 4 and 6 after `* 2`).
+  const guiHost = { darwin: 2n, win32: 4n, linux: 6n }[process.platform];
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(cli(["run", guiApp, optimization]).stdout, `${guiHost}\n`);
+    const wasm = join(directory, `cfg-app${optimization}.wasm`);
+    cli(["build", guiApp, "--target", "wasm32", optimization, "-o", wasm]);
+    const { module, instance } = await WebAssembly.instantiate(readFileSync(wasm));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.tz_answer(), 6n);
+  }
+  for (const [target, windows] of [["x86_64-pc-windows-msvc", true], ["aarch64-apple-darwin", false]]) {
+    const output = join(directory, `cfg-app-${target}.ll`);
+    cli(["build", guiApp, "--emit", "llvm", "--target", target, "-o", output]);
+    assert.equal(readFileSync(output, "utf8").includes("GetCurrentProcessId"), windows, target);
+  }
+  // `fmt` formats a branch that no target of this machine reads.
+  cli(["fmt", "--check", gui]);
+  writeFiles(gui, { "Window.tz": window.replace('@cfg(os = "windows")\nextern', '@cfg( os="windows" )\nextern') });
+  const unformattedGui = cli(["fmt", "--check", gui], false);
+  assert.equal(unformattedGui.status, 1, unformattedGui.stderr);
+  assert.ok(unformattedGui.stderr.includes("Window.tz: not formatted"), unformattedGui.stderr);
+  cli(["fmt", gui]);
+  assert.equal(readFileSync(join(gui, "Window.tz"), "utf8"), window);
+  // `audit` of the library's `.tzlib`: for macOS the extern declaration of the Windows branch is
+  // one of another target, and for Windows the analysis sees its use.
+  const guiAudited = join(directory, "cfg-gui.tzlib");
+  const auditGui = (target, ...options) => {
+    cli(["build", gui, "--emit", "tzlib", "-o", guiAudited]);
+    return cli(["audit", guiAudited, "--target", target, "--json", ...options], false);
+  };
+  const guiAudit = auditGui("aarch64-apple-darwin", "--deny-warnings");
+  assert.equal(guiAudit.status, 1, guiAudit.stderr);
+  const guiRows = guiAudit.stdout.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.type === "extern");
+  assert.deepEqual(guiRows.map(row => [row.path, row.name, row.trusted, row.inactive ?? false]), [["Window.tz", "process_id", false, true]]);
+  const guiWarnings = guiAudit.stderr.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(guiWarnings.map(warning => [warning.code, warning.kind]), [["W1010", "untrusted_extern"]]);
+  const windowsAudit = auditGui("x86_64-pc-windows-msvc", "--deny-warnings");
+  assert.equal(windowsAudit.status, 1, windowsAudit.stderr);
+  assert.match(windowsAudit.stderr, /'process_id' is used but not marked '@trusted'/);
+  writeFiles(gui, { "Window.tz": window.replace('@cfg(os = "windows")\nextern', '@cfg(os = "windows")\n@trusted\nextern') });
+  for (const target of ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]) {
+    const reviewed = auditGui(target, "--deny-warnings");
+    assert.equal(reviewed.status, 0, `${target}\n${reviewed.stderr}`);
+  }
+  // A policy that allows no ffi denies the declaration of the Windows branch for macOS too.
+  writeFiles(gui, { "Tsuzuri.toml": `${guiManifest}\n[capabilities]\nallow = []\n` });
+  const guiDenied = auditGui("aarch64-apple-darwin");
+  assert.equal(guiDenied.status, 1, guiDenied.stderr);
+  const guiErrors = guiDenied.stderr.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(guiErrors.map(error => [error.code, error.kind]), [["E1036", "capability_denied"]], guiDenied.stderr);
+  assert.ok(guiErrors[0].path.endsWith("Window.tz"), guiErrors[0].path);
+  console.log("Packages: @cfg in a library with [sources] and in its .tzlib, check --target for every operating system, native/WASM O0/O3, fmt and audit over every branch (W1010, E1036)");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

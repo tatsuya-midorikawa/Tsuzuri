@@ -45,6 +45,8 @@ struct Attributes {
     last_error: Option<Span>,
     /// `@returns_retained` (`true`) or `@returns_not_retained` (`false`) and its span (M01).
     returns: Option<(bool, Span)>,
+    /// The predicate and the span of each `@cfg`, in source order (E32).
+    cfg: Vec<(CfgPredicate, Span)>,
 }
 
 struct PackedMark {
@@ -229,6 +231,50 @@ fn first_definition(
         .min_by_key(|span| span.start)
 }
 
+/// A `def` with its body under `@cfg` (E32), which becomes a function at the end of the parse.
+struct ConditionalFunction {
+    signature: SignatureDecl,
+    type_parameters: Vec<Ident>,
+    definition: Definition,
+    /// The contract lines of the body and the lambdas that their site went through (A21).
+    contracts: (Vec<ContractClause>, usize),
+    predicates: Vec<CfgPredicate>,
+    span: Span,
+}
+
+/// Records the `@cfg` attributes `cfg` of `declaration`, which spans `span`, in `table` (E32).
+fn record_cfg(
+    table: &mut Vec<CfgAttribute>,
+    cfg: &mut Vec<(CfgPredicate, Span)>,
+    declaration: CfgDeclaration,
+    span: Span,
+) {
+    if !cfg.is_empty() {
+        table.push(CfgAttribute {
+            declaration,
+            predicates: cfg.drain(..).map(|(predicate, _)| predicate).collect(),
+            span,
+        });
+    }
+}
+
+/// The first extern declaration named `name` that has no `@cfg` (E32): one under `@cfg` meets the
+/// declarations of the same name only in the program of a target.
+fn plain_extern<'a>(program: &'a Program, name: &str) -> Option<&'a SignatureDecl> {
+    program
+        .externs
+        .iter()
+        .enumerate()
+        .find(|(index, external)| {
+            external.name.text == name
+                && !program
+                    .cfg_attributes
+                    .iter()
+                    .any(|attribute| attribute.declaration == CfgDeclaration::Extern(*index))
+        })
+        .map(|(_, external)| external)
+}
+
 fn is_top_level_declaration_start(kind: &TokenKind) -> bool {
     matches!(
         kind,
@@ -389,6 +435,11 @@ struct Parser<'a> {
     stop_at_arm: bool,
     stop_at_arrow: bool,
     active_patterns: BTreeMap<String, ActivePattern>,
+    /// The pattern that the last `function_name` read, with the spans of its cases.
+    last_active_pattern: Option<ActivePattern>,
+    /// The patterns of the declarations of an active pattern after the first of the name (E32:
+    /// declarations for other targets), with the spans of their own cases.
+    other_active_patterns: Vec<ActivePattern>,
     pattern_type_arrow: bool,
     type_offside: Option<usize>,
     extern_signature: bool,
@@ -489,6 +540,8 @@ impl<'a> Parser<'a> {
             stop_at_arm: false,
             stop_at_arrow: false,
             active_patterns: BTreeMap::new(),
+            last_active_pattern: None,
+            other_active_patterns: Vec::new(),
             pattern_type_arrow: false,
             type_offside: None,
             extern_signature: false,
@@ -544,6 +597,8 @@ impl<'a> Parser<'a> {
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             active_patterns: BTreeMap::new(),
+            last_active_pattern: None,
+            other_active_patterns: Vec::new(),
             pattern_type_arrow: self.pattern_type_arrow,
             type_offside: self.type_offside,
             extern_signature: self.extern_signature,
@@ -763,6 +818,7 @@ impl Parser<'_> {
             weaks: Vec::new(),
             last_error: Vec::new(),
             returns_retained: Vec::new(),
+            cfg_attributes: Vec::new(),
             noncanonical: Vec::new(),
             aliases: Vec::new(),
             declaration_starts: Vec::new(),
@@ -772,11 +828,18 @@ impl Parser<'_> {
         let mut contracts_by_function: BTreeMap<String, (Vec<ContractClause>, usize)> =
             BTreeMap::new();
         let mut defined_names = BTreeSet::new();
+        // E32: the `def`s under `@cfg`, which take no part in the checks of duplicate names above:
+        // only those of one target meet (`Program::filter_cfg`), and the checker compares them.
+        let mut conditional_functions: Vec<ConditionalFunction> = Vec::new();
         let mut signature_group = None;
         let mut definition_group = None;
         // Whether the group of the last `def rec` signature is a `const def rec` (D11).
         let mut constant_group = false;
         let mut pure_group = false;
+        // The `@cfg` predicates of the declaration that began each group (E32): a declaration of
+        // the other kind between two members of a group leaves them as they are.
+        let mut signature_cfg: Vec<CfgPredicate> = Vec::new();
+        let mut definition_cfg: Vec<CfgPredicate> = Vec::new();
         let mut diagnostics = Vec::new();
         let header = |parser: &mut Self, keyword: &str, diagnostics: &mut Vec<Diagnostic>| {
             if !parser.header_ahead(keyword) {
@@ -797,9 +860,21 @@ impl Parser<'_> {
             program.namespace = declaration.ok();
         }
         while diagnostics.len() < MAX_UNIQUE_DIAGNOSTICS
+            && let Some(mut cfg) = self.using_cfg()
             && let Some(declaration) = header(&mut self, "using", &mut diagnostics)
         {
-            program.usings.extend(declaration.ok());
+            if let Ok(declaration) = declaration {
+                let span = cfg
+                    .first()
+                    .map_or(declaration.span, |(_, span)| span.through(declaration.span));
+                record_cfg(
+                    &mut program.cfg_attributes,
+                    &mut cfg,
+                    CfgDeclaration::Using(program.usings.len()),
+                    span,
+                );
+                program.usings.push(declaration);
+            }
         }
         if !recovering && !diagnostics.is_empty() {
             return Err(diagnostics);
@@ -809,6 +884,8 @@ impl Parser<'_> {
             self.contract_site = None;
             self.site_contracts.clear();
             self.site_lambdas = 0;
+            // Whether this declaration is a `def` under `@cfg`, whose contract lines are its own.
+            let mut conditional_site = false;
             let parsed = (|| -> Result<(), Diagnostic> {
                 let doc = self.take_doc();
                 if self.alias_ahead() {
@@ -836,6 +913,7 @@ impl Parser<'_> {
                     weak,
                     last_error,
                     returns,
+                    mut cfg,
                 } = self.attributes()?;
                 let column = self.column(self.current().span);
                 let visibility = self.visibility()?;
@@ -1062,12 +1140,19 @@ impl Parser<'_> {
                 if self.literal_attribute_ahead() {
                     let mut declaration = self.literal_declaration(visibility)?;
                     declaration.doc = doc;
+                    let index = CfgDeclaration::Constant(program.constants.len());
+                    record_cfg(
+                        &mut program.cfg_attributes,
+                        &mut cfg,
+                        index,
+                        self.extent(start),
+                    );
                     program.constants.push(declaration);
                     return Ok(());
                 }
                 if self.eat(&TokenKind::Extern) {
                 match self.extern_declaration(doc, visibility, column, &|name| {
-                    defined_names.contains(name) || signatures.contains_key(name)
+                    cfg.is_empty() && (defined_names.contains(name) || signatures.contains_key(name))
                 })? {
                     ExternDeclaration::Class(mut declaration) => {
                         // M24: `@link` and `@weak` name the class object that a plain `extern
@@ -1097,6 +1182,8 @@ impl Parser<'_> {
                                 name_span: mark.name_span,
                             });
                         }
+                        let index = CfgDeclaration::ExternClass(program.extern_classes.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_classes.push(*declaration)
                     }
                     ExternDeclaration::Category(mut declaration) => {
@@ -1110,6 +1197,8 @@ impl Parser<'_> {
                             trusted.as_ref().and_then(|mark| mark.first),
                         )?;
                         declaration.trusted = trusted.map(|mark| mark.span);
+                        let index = CfgDeclaration::ExternCategory(program.extern_categories.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_categories.push(*declaration)
                     }
                     ExternDeclaration::Protocol(mut declaration) => {
@@ -1123,6 +1212,8 @@ impl Parser<'_> {
                             trusted.as_ref().and_then(|mark| mark.first),
                         )?;
                         declaration.trusted = trusted.map(|mark| mark.span);
+                        let index = CfgDeclaration::ExternProtocol(program.extern_protocols.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_protocols.push(*declaration)
                     }
                     ExternDeclaration::Interface(mut declaration) => {
@@ -1176,6 +1267,8 @@ impl Parser<'_> {
                                 span: mark.span,
                             });
                         }
+                        let index = CfgDeclaration::ExternInterface(program.extern_interfaces.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_interfaces.push(*declaration)
                     }
                     ExternDeclaration::Type(declaration) => {
@@ -1228,6 +1321,8 @@ impl Parser<'_> {
                                 span: mark.span,
                             });
                         }
+                        let index = CfgDeclaration::ExternType(program.extern_types.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.extern_types.push(declaration)
                     }
                     ExternDeclaration::Function(signature) => {
@@ -1369,7 +1464,11 @@ impl Parser<'_> {
                                 span: last_error_span,
                             });
                         }
-                        defined_names.insert(signature.name.text.clone());
+                        if cfg.is_empty() {
+                            defined_names.insert(signature.name.text.clone());
+                        }
+                        let index = CfgDeclaration::Extern(program.externs.len());
+                        record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                         program.externs.push(signature);
                     }
                 }
@@ -1377,19 +1476,31 @@ impl Parser<'_> {
             } else if self.eat(&TokenKind::Type) {
                 let mut declaration = self.type_alias(visibility, column)?;
                 declaration.doc = doc;
+                let index = CfgDeclaration::TypeAlias(program.type_aliases.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.type_aliases.push(declaration);
             } else if self.at(&TokenKind::Const) && !self.constant_function_ahead() {
                 self.take();
                 let mut declaration = self.const_declaration(visibility)?;
                 declaration.doc = doc;
+                let index = CfgDeclaration::Constant(program.constants.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.constants.push(declaration);
             } else if self.at(&TokenKind::Test) {
-                program.tests.push(self.test_declaration()?);
+                let declaration = self.test_declaration()?;
+                let index = CfgDeclaration::Test(program.tests.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
+                program.tests.push(declaration);
             } else if self.at(&TokenKind::Bench) {
-                program.benches.push(self.bench_declaration()?);
+                let declaration = self.bench_declaration()?;
+                let index = CfgDeclaration::Bench(program.benches.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
+                program.benches.push(declaration);
             } else if self.eat(&TokenKind::Union) {
                 let mut declaration = self.union_declaration(visibility, column)?;
                 declaration.doc = doc;
+                let index = CfgDeclaration::Union(program.unions.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.unions.push(declaration);
             } else if self.eat(&TokenKind::Record) {
                 let name = self.ident()?;
@@ -1405,6 +1516,8 @@ impl Parser<'_> {
                         span: mark.span,
                     });
                 }
+                let index = CfgDeclaration::Record(program.records.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.records.push(RecordDecl {
                     doc,
                     visibility,
@@ -1432,6 +1545,9 @@ impl Parser<'_> {
                         return Err(Self::misplaced_codegen_attribute(kind, span));
                     }
                     let method_doc = self.take_doc();
+                    if self.cfg_ahead() {
+                        return Err(self.misplaced_cfg_here("a member of a class"));
+                    }
                     let column = self.column(self.current().span);
                     let pure = self.pure_function_ahead();
                     if pure { self.position += 1; }
@@ -1453,6 +1569,8 @@ impl Parser<'_> {
                     }
                     self.eat(&TokenKind::Semicolon);
                 }
+                let index = CfgDeclaration::Class(program.classes.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.classes.push(ClassDecl {
                     doc,
                     name,
@@ -1543,9 +1661,14 @@ impl Parser<'_> {
                     if let Some((kind, span)) = self.codegen_attribute()? {
                         return Err(Self::misplaced_codegen_attribute(kind, span));
                     }
+                    if self.cfg_ahead() {
+                        return Err(self.misplaced_cfg_here("a method of an instance"));
+                    }
                     methods.push(self.instance_method()?);
                     self.eat(&TokenKind::Semicolon);
                 }
+                let index = CfgDeclaration::Instance(program.instances.len());
+                record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.instances.push(InstanceDecl {
                     class,
                     ty,
@@ -1557,6 +1680,9 @@ impl Parser<'_> {
                 && self.tokens.get(self.position + if self.tokens.get(self.position + 1).is_some_and(|token| token.kind == TokenKind::Rec) { 2 } else { 1 }).is_some_and(|token|
                     matches!(&token.kind, TokenKind::Ident(name) if signatures.contains_key(name) && !defined_names.contains(name)))
             {
+                if let Some(&(_, span)) = cfg.first() {
+                    return Err(Self::misplaced_cfg(span, "a 'let' implementation; write the body after '=' on the 'def' signature, as in 'def f :: T = \\x -> ...'"));
+                }
                 self.take();
                 let recursive = self.eat(&TokenKind::Rec);
                 let name = self.ident()?;
@@ -1603,6 +1729,17 @@ impl Parser<'_> {
                         || self.region_list_ahead()
                         || self.at(&TokenKind::Less));
                 let declaration = declaration || typed_continuation;
+                // E32: a declaration of an active pattern that an earlier declaration of the
+                // name (under another `@cfg`) declared keeps the cases that it writes.
+                if let Some(pattern) = self.last_active_pattern.take()
+                    && declaration
+                    && self
+                        .active_patterns
+                        .get(&pattern.function)
+                        .is_some_and(|first| first.cases[0].span != pattern.cases[0].span)
+                {
+                    self.other_active_patterns.push(pattern);
+                }
                 if !declaration && self.at(&TokenKind::Less) {
                     return Err(self.error_of(
                         DiagnosticKind::SignatureUsesDef,
@@ -1617,6 +1754,7 @@ impl Parser<'_> {
                     return Err(self.error_of(DiagnosticKind::MalformedMultiCaseActivePattern, "multi-case active patterns use 'def (|First|Second|) :: Input -> 'T = \\value -> ...'"));
                 }
                 let group = if declaration { &mut signature_group } else { &mut definition_group };
+                let group_cfg = if declaration { &mut signature_cfg } else { &mut definition_cfg };
                 let recursion = if continuation {
                     Some(group.clone().ok_or_else(|| Diagnostic::of(DiagnosticKind::AndWithoutRecursiveGroup, "'and' requires a preceding recursive declaration or definition", name.span,
                     ))?)
@@ -1624,6 +1762,23 @@ impl Parser<'_> {
                     recursive.then(|| name.text.clone())
                 };
                 *group = recursion.clone();
+                // E32: an `and` continues the `@cfg` of the first declaration of its group.
+                let predicates = if continuation {
+                    if let Some(&(_, span)) = cfg.first() {
+                        return Err(Self::misplaced_cfg(span, "an 'and' declaration; the '@cfg' of the first declaration of a 'rec' group applies to the whole group"));
+                    }
+                    group_cfg.clone()
+                } else {
+                    *group_cfg = cfg.iter().map(|(predicate, _)| predicate.clone()).collect();
+                    group_cfg.clone()
+                };
+                if !declaration && !predicates.is_empty() {
+                    return Err(match cfg.first() {
+                        Some(&(_, span)) => Self::misplaced_cfg(span, "an implementation after 'fn'; write the body after '=' on the 'def' signature, as in 'def f :: T = \\x -> ...'"),
+                        None => Diagnostic::of(DiagnosticKind::MisplacedCfgAttribute, "the functions of a 'rec' group under '@cfg' are declared with their bodies, as in 'and g :: T = \\x -> ...'", name.span),
+                    });
+                }
+                let conditional = !predicates.is_empty();
                 if declaration {
                     let type_parameters = self.function_type_parameters()?;
                     let regions = if self.at(&TokenKind::LeftBrace) { self.region_list()? } else { Vec::new() };
@@ -1636,11 +1791,11 @@ impl Parser<'_> {
                     signature.constant = if continuation { constant_group } else { constant };
                     constant_group = signature.constant;
                     pure_group = signature.pure;
-                    if signatures.contains_key(&name.text) || program.externs.iter().any(|external| external.name.text == name.text) {
+                    if !conditional && (signatures.contains_key(&name.text) || plain_extern(&program, &name.text).is_some()) {
                         let first = signatures
                             .get(&name.text)
                             .map(|(sig, _)| sig.name.span)
-                            .or_else(|| program.externs.iter().find(|external| external.name.text == name.text).map(|signature| signature.name.span));
+                            .or_else(|| plain_extern(&program, &name.text).map(|signature| signature.name.span));
                         return Err(duplicate_function(
                             DiagnosticKind::DuplicateFunctionSignature,
                             "duplicate function signature",
@@ -1651,8 +1806,9 @@ impl Parser<'_> {
                     if self.at(&TokenKind::DoubleColon) {
                         return Err(self.error_of(DiagnosticKind::SignatureUsesDef, "use 'def name :: ...' for a signature; 'fn' introduces its implementation"));
                     }
+                    let mut conditional_definition = None;
                     if self.eat(&TokenKind::Equal) {
-                        if defined_names.contains(&name.text) {
+                        if !conditional && defined_names.contains(&name.text) {
                             let first = first_definition(&definitions, &program.functions, &name);
                             return Err(duplicate_function(
                             DiagnosticKind::DuplicateFunctionDefinition,
@@ -1669,12 +1825,20 @@ impl Parser<'_> {
                             self.body_expression()?
                         };
                         definition_group = recursion.clone();
-                        defined_names.insert(name.text.clone());
-                        definitions.push(Definition { name: name.clone(), pure, recursion, parameters: Vec::new(), body });
+                        definition_cfg = predicates.clone();
+                        let definition = Definition { name: name.clone(), pure, recursion, parameters: Vec::new(), body };
+                        if conditional {
+                            conditional_definition = Some(definition);
+                        } else {
+                            defined_names.insert(name.text.clone());
+                            definitions.push(definition);
+                        }
                     } else if multiple_cases {
                         return Err(self.error_of(DiagnosticKind::MalformedMultiCaseActivePattern, "multi-case active patterns require an inline lambda and the implicit result type 'T"));
                     } else if typed_continuation {
                         return Err(self.error_of(DiagnosticKind::TypedAndNeedsBody, "a typed 'and' declaration requires '= ...'"));
+                    } else if let Some(&(_, span)) = cfg.first() {
+                        return Err(Self::misplaced_cfg(span, "a 'def' signature without its body; write the body after '=', as in 'def f :: T = \\x -> ...'"));
                     }
                     if let Some(levels) = cpu {
                         program.cpu_attributes.push(CpuAttribute { function: name.clone(), levels });
@@ -1685,7 +1849,22 @@ impl Parser<'_> {
                     for &(kind, span) in &effects {
                         program.effect_attributes.push(EffectAttribute { function: name.clone(), kind, span });
                     }
-                    signatures.insert(name.text.clone(), (signature, type_parameters));
+                    match conditional_definition {
+                        Some(definition) => {
+                            conditional_functions.push(ConditionalFunction {
+                                signature,
+                                type_parameters,
+                                definition,
+                                contracts: (Vec::new(), 0),
+                                predicates,
+                                span: self.extent(start),
+                            });
+                            conditional_site = true;
+                        }
+                        None => {
+                            signatures.insert(name.text.clone(), (signature, type_parameters));
+                        }
+                    }
                     self.eat(&TokenKind::Semicolon);
                     return Ok(());
                 }
@@ -1734,6 +1913,23 @@ impl Parser<'_> {
                     contracts: Vec::new(),
                 });
             } else {
+                if let Some(&(_, span)) = cfg.first() {
+                    if self.at(&TokenKind::End) {
+                        return Err(Diagnostic::of(DiagnosticKind::MisplacedCfgAttribute, "'@cfg' must be followed by the declaration that it applies to, such as 'def', 'record' or 'extern'", span));
+                    }
+                    if self.header_ahead("namespace") {
+                        return Err(Self::misplaced_cfg(span, "a namespace declaration"));
+                    }
+                    if self.alias_ahead() {
+                        return Err(Self::misplaced_cfg(span, "a builder alias"));
+                    }
+                    if self.at(&TokenKind::Pipe) {
+                        return Err(Self::misplaced_cfg(span, "a union case"));
+                    }
+                    if matches!(self.current().kind, TokenKind::DocComment(_)) {
+                        return Err(self.error_of(DiagnosticKind::MisplacedDocComment, "write the doc comment above the attributes of its declaration, before '@cfg'"));
+                    }
+                }
                 if self.header_ahead("namespace") {
                     return Err(self.error_of(DiagnosticKind::MisplacedNamespaceDeclaration,
                         "a namespace declaration must be the first declaration of the file, on its own line",
@@ -1754,19 +1950,23 @@ impl Parser<'_> {
                         "module declarations are not supported; each .tz, .tt, or .tc file is one module named after its filename, and 'namespace' chooses its namespace",
                     ));
                 }
+                if let Some(&(_, span)) = cfg.first()
+                    && !self.at(&TokenKind::At)
+                {
+                    return Err(Self::misplaced_cfg(span, "a statement or expression"));
+                }
                 program.entry = Some(self.entry()?);
             }
                 Ok(())
             })();
             // A21: the contract lines belong to the definition that this declaration made.
-            if parsed.is_ok()
-                && !self.site_contracts.is_empty()
-                && let Some(definition) = definitions.last()
-            {
-                contracts_by_function.insert(
-                    definition.name.text.clone(),
-                    (std::mem::take(&mut self.site_contracts), self.site_lambdas),
-                );
+            if parsed.is_ok() && !self.site_contracts.is_empty() {
+                let contracts = (std::mem::take(&mut self.site_contracts), self.site_lambdas);
+                if conditional_site && let Some(function) = conditional_functions.last_mut() {
+                    function.contracts = contracts;
+                } else if let Some(definition) = definitions.last() {
+                    contracts_by_function.insert(definition.name.text.clone(), contracts);
+                }
             }
             if let Err(error) = parsed {
                 let resume = error.span.start.min(self.current().span.start);
@@ -1779,6 +1979,8 @@ impl Parser<'_> {
                 definition_group = None;
                 constant_group = false;
                 pure_group = false;
+                signature_cfg.clear();
+                definition_cfg.clear();
             } else if program.entry.is_some() {
                 break;
             } else {
@@ -1808,40 +2010,63 @@ impl Parser<'_> {
                     )
                 })
                 .and_then(|(signature, type_parameters)| {
-                    let lambdas = leading_lambdas(&definition.body);
-                    Self::define(signature, type_parameters, definition)
-                        .map(|function| (function, lambdas))
-                })
-                .and_then(|(mut function, lambdas)| {
-                    let (contracts, depth) = contracts_by_function
-                        .remove(&function.name.text)
+                    let contracts = contracts_by_function
+                        .remove(&definition.name.text)
                         .unwrap_or_default();
-                    // The lines of a lambda that the function returns (a later call stage of a
-                    // `pure def`) would run when the function is called: the site went through
-                    // more lambdas than became its parameters.
-                    if depth > lambdas.saturating_sub(leading_lambdas(&function.body))
-                        && let Some(first) = contracts.first()
-                    {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::ContractMisplaced,
-                            "a contract line must start the function's own body, not a lambda that the function returns: it would run when the function is called",
-                            first.span,
-                        )
-                        .with_help("bind the lambda's parameters in the function's call stage, or remove the line"));
-                    }
-                    function.contracts = contracts;
-                    if function.constant && let Some(first) = function.contracts.first() {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::ContractOnConst,
-                            "a 'const def' cannot have contract lines: the compiler evaluates it before the program runs; use a 'def' or remove the line",
-                            first.span,
-                        ));
-                    }
-                    Ok(function)
-                })
-                .and_then(|function| self.implicit_active_union(function, &mut program.unions));
+                    self.defined_function(
+                        signature,
+                        type_parameters,
+                        definition,
+                        contracts,
+                        &mut program.unions,
+                    )
+                });
             match defined {
                 Ok(function) => program.functions.push(function),
+                Err(error) => {
+                    diagnostics.push(error);
+                    if !recovering {
+                        return Err(diagnostics);
+                    }
+                }
+            }
+        }
+        for conditional in conditional_functions {
+            if diagnostics.len() == MAX_UNIQUE_DIAGNOSTICS {
+                break;
+            }
+            let ConditionalFunction {
+                signature,
+                type_parameters,
+                definition,
+                contracts,
+                predicates,
+                span,
+            } = conditional;
+            let unions = program.unions.len();
+            match self.defined_function(
+                signature,
+                type_parameters,
+                definition,
+                contracts,
+                &mut program.unions,
+            ) {
+                Ok(function) => {
+                    // The union of a multi-case active pattern is under the `@cfg` of its function.
+                    if program.unions.len() > unions {
+                        program.cfg_attributes.push(CfgAttribute {
+                            declaration: CfgDeclaration::Union(unions),
+                            predicates: predicates.clone(),
+                            span,
+                        });
+                    }
+                    program.cfg_attributes.push(CfgAttribute {
+                        declaration: CfgDeclaration::Function(program.functions.len()),
+                        predicates,
+                        span,
+                    });
+                    program.functions.push(function);
+                }
                 Err(error) => {
                     diagnostics.push(error);
                     if !recovering {
@@ -1876,10 +2101,82 @@ impl Parser<'_> {
             return Err(diagnostics);
         }
         program.active_patterns = self.active_patterns.into_values().collect();
+        program.active_patterns.extend(self.other_active_patterns);
         program.noncanonical = self.noncanonical;
         program.dyn_types = self.dyn_types;
         program.uses_anonymous_unions = self.uses_anonymous_unions;
         Ok(program)
+    }
+
+    /// The function of `signature` and its `definition`, with the contract lines of its body (and
+    /// the lambdas that their site went through); the union of a multi-case active pattern goes
+    /// to `unions`.
+    fn defined_function(
+        &self,
+        signature: SignatureDecl,
+        type_parameters: Vec<Ident>,
+        definition: Definition,
+        (contracts, depth): (Vec<ContractClause>, usize),
+        unions: &mut Vec<UnionDecl>,
+    ) -> Result<FunctionDecl, Diagnostic> {
+        let lambdas = leading_lambdas(&definition.body);
+        let mut function = Self::define(signature, type_parameters, definition)?;
+        // The lines of a lambda that the function returns (a later call stage of a `pure def`)
+        // would run when the function is called: the site went through more lambdas than became
+        // its parameters.
+        if depth > lambdas.saturating_sub(leading_lambdas(&function.body))
+            && let Some(first) = contracts.first()
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ContractMisplaced,
+                "a contract line must start the function's own body, not a lambda that the function returns: it would run when the function is called",
+                first.span,
+            )
+            .with_help("bind the lambda's parameters in the function's call stage, or remove the line"));
+        }
+        function.contracts = contracts;
+        if function.constant
+            && let Some(first) = function.contracts.first()
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::ContractOnConst,
+                "a 'const def' cannot have contract lines: the compiler evaluates it before the program runs; use a 'def' or remove the line",
+                first.span,
+            ));
+        }
+        self.implicit_active_union(function, unions)
+    }
+
+    /// The `@cfg` attributes before a `using` declaration (E32), or `None`, with nothing taken,
+    /// when no `using` follows them: the declaration after the `using` lines reads them then.
+    fn using_cfg(&mut self) -> Option<Vec<(CfgPredicate, Span)>> {
+        let (position, previous_end) = (self.position, self.previous_end);
+        let mut cfg = Vec::new();
+        loop {
+            match self.cfg_attribute() {
+                Ok(Some(mark)) => cfg.push(mark),
+                Ok(None) if self.header_ahead("using") => return Some(cfg),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        self.position = position;
+        self.previous_end = previous_end;
+        None
+    }
+
+    /// The declaration that starts at the token `start` and ends at the last token taken.
+    fn extent(&self, start: usize) -> Span {
+        let first = self.tokens[start].span;
+        Span {
+            end: self.previous_end,
+            ..first
+        }
+    }
+
+    /// `misplaced_cfg_attribute` for the `@cfg` at the current token before `place` (E32).
+    fn misplaced_cfg_here(&self, place: &str) -> Diagnostic {
+        let at = self.current().span;
+        Self::misplaced_cfg(at.through(self.tokens[self.position + 1].span), place)
     }
 
     fn recover_top_level_boundary(&mut self, start: usize, resume: usize) {
@@ -2162,6 +2459,8 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.returns = Some(returns);
+            } else if let Some(cfg) = self.cfg_attribute()? {
+                attributes.cfg.push(cfg);
             } else if attributes.cpu.is_none()
                 && let Some(levels) = self.cpu_attribute()?
             {
@@ -2170,6 +2469,165 @@ impl Parser<'_> {
                 return Ok(attributes);
             }
         }
+    }
+
+    /// Whether `@cfg` starts at the current token (E32).
+    fn cfg_ahead(&self) -> bool {
+        self.at(&TokenKind::At)
+            && matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "cfg"
+            )
+    }
+
+    /// `misplaced_cfg_attribute` for the `@cfg` at `span` before `place`, which takes none (E32).
+    fn misplaced_cfg(span: Span, place: &str) -> Diagnostic {
+        Diagnostic::of(
+            DiagnosticKind::MisplacedCfgAttribute,
+            format!(
+                "'@cfg' applies to a top-level declaration such as 'def', 'record' or 'extern', not to {place}"
+            ),
+            span,
+        )
+    }
+
+    /// `@cfg(predicate)` before a top-level declaration (E32), with its span. Every key and value
+    /// is checked, whether the predicate holds for the target of the program or not.
+    fn cfg_attribute(&mut self) -> Result<Option<(CfgPredicate, Span)>, Diagnostic> {
+        if !self.cfg_ahead() {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let name = self.take().span;
+        if !self.eat(&TokenKind::LeftParen) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CfgAttributeSyntax,
+                "'@cfg' takes a condition in parentheses, for example @cfg(os = \"macos\")",
+                at.through(name),
+            ));
+        }
+        let predicate = self.cfg_predicate(1)?;
+        if !self.at(&TokenKind::RightParen) {
+            return Err(self.error_of(
+                DiagnosticKind::CfgAttributeSyntax,
+                "expected ')' after the condition of '@cfg'",
+            ));
+        }
+        Ok(Some((predicate, at.through(self.take().span))))
+    }
+
+    /// A predicate of `@cfg` at nesting `depth` (E32): `os`, `arch` or `family` `= "value"`, or
+    /// `all`, `any` or `not` of predicates in parentheses.
+    fn cfg_predicate(&mut self, depth: usize) -> Result<CfgPredicate, Diagnostic> {
+        let start = self.current().span;
+        if depth > MAX_CFG_DEPTH {
+            return Err(Diagnostic::of(
+                DiagnosticKind::CfgPredicateLimit,
+                format!(
+                    "a '@cfg' condition nests at most {MAX_CFG_DEPTH} levels deep; write a flatter condition"
+                ),
+                start,
+            ));
+        }
+        let TokenKind::Ident(word) = &self.current().kind else {
+            return Err(self.error_of(
+                DiagnosticKind::CfgAttributeSyntax,
+                "expected a '@cfg' condition: os, arch or family = \"value\", or all(...), any(...) or not(...)",
+            ));
+        };
+        let word = word.clone();
+        if let Some(key) = CfgKey::ALL.into_iter().find(|key| key.name() == word) {
+            self.take();
+            let accepted = || {
+                let values: Vec<_> = key
+                    .values()
+                    .iter()
+                    .map(|value| format!("\"{value}\""))
+                    .collect();
+                let (last, rest) = values.split_last().expect("every key has values");
+                format!("{}, or {last}", rest.join(", "))
+            };
+            if !self.eat(&TokenKind::Equal) {
+                return Err(self.error_of(
+                    DiagnosticKind::CfgAttributeSyntax,
+                    format!(
+                        "expected '=' and a string after '{word}', as in {word} = \"{}\"",
+                        key.values()[0]
+                    ),
+                ));
+            }
+            let value = match &self.current().kind {
+                TokenKind::String(StringLiteral::Utf16(units)) => String::from_utf16_lossy(units),
+                TokenKind::String(StringLiteral::Utf8(text)) => text.clone(),
+                TokenKind::InterpolationStart(_)
+                | TokenKind::ByteString(_)
+                | TokenKind::ScalarString(_) => {
+                    return Err(self.error_of(
+                        DiagnosticKind::UnknownCfgTargetValue,
+                        format!("'{word}' takes one of {} as a string literal", accepted()),
+                    ));
+                }
+                _ => {
+                    return Err(self.error_of(
+                        DiagnosticKind::CfgAttributeSyntax,
+                        format!("expected a string after '{word} =', one of {}", accepted()),
+                    ));
+                }
+            };
+            let Some(&known) = key.values().iter().find(|known| **known == value) else {
+                return Err(self.error_of(
+                    DiagnosticKind::UnknownCfgTargetValue,
+                    format!("unknown {word} '{value}' in '@cfg'; use {}", accepted()),
+                ));
+            };
+            self.take();
+            return Ok(CfgPredicate::Equals(key, known));
+        }
+        if !matches!(word.as_str(), "all" | "any" | "not") {
+            return Err(self.error_of(
+                DiagnosticKind::CfgAttributeSyntax,
+                format!("unknown '@cfg' key '{word}'; use os, arch, family, all, any, or not"),
+            ));
+        }
+        self.take();
+        if !self.eat(&TokenKind::LeftParen) {
+            return Err(self.error_of(
+                DiagnosticKind::CfgAttributeSyntax,
+                format!("expected '(' and conditions after '{word}', as in {word}(os = \"macos\")"),
+            ));
+        }
+        let mut predicates = Vec::new();
+        while !self.at(&TokenKind::RightParen) {
+            if predicates.len() == MAX_CFG_PREDICATES {
+                return Err(self.error_of(
+                    DiagnosticKind::CfgPredicateLimit,
+                    format!("'{word}' in '@cfg' takes at most {MAX_CFG_PREDICATES} conditions; write a shorter condition"),
+                ));
+            }
+            predicates.push(self.cfg_predicate(depth + 1)?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if !self.at(&TokenKind::RightParen) {
+            return Err(self.error_of(
+                DiagnosticKind::CfgAttributeSyntax,
+                format!("expected ',' or ')' in '{word}(...)'"),
+            ));
+        }
+        let end = self.take().span;
+        Ok(match word.as_str() {
+            "all" => CfgPredicate::All(predicates),
+            "any" => CfgPredicate::Any(predicates),
+            _ if predicates.len() == 1 => CfgPredicate::Not(Box::new(predicates.remove(0))),
+            _ => {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::CfgAttributeSyntax,
+                    "'not' takes exactly one condition, as in not(os = \"windows\")",
+                    start.through(end),
+                ));
+            }
+        })
     }
 
     /// `@trusted` and the properties on its line, before an extern declaration (E15).
@@ -3833,6 +4291,9 @@ impl Parser<'_> {
             return Ok(None);
         }
         let start = self.current().span;
+        if self.cfg_ahead() {
+            return Err(self.misplaced_cfg_here(&format!("a {place}")));
+        }
         if !matches!(
             self.tokens.get(self.position + 1).map(|token| &token.kind),
             Some(TokenKind::Ident(name)) if name == "json"
@@ -7899,6 +8360,9 @@ impl Parser<'_> {
                 continue;
             }
             let attributes = self.attributes()?;
+            if let Some(&(_, span)) = attributes.cfg.first() {
+                return Err(Self::misplaced_cfg(span, "a method of an extern interface"));
+            }
             if let Some(&(kind, span)) = attributes.codegen.first() {
                 return Err(Self::misplaced_codegen_attribute(kind, span));
             }
@@ -8045,6 +8509,16 @@ impl Parser<'_> {
             let Some(mark) = self.returns_retained_attribute() else {
                 // Every other attribute keeps its own diagnostic for a wrong target.
                 let attributes = self.attributes()?;
+                if let Some(&(_, span)) = attributes.cfg.first() {
+                    let place = match container {
+                        ObjcContainer::Category => "a member of an extern category",
+                        ObjcContainer::Protocol => "a member of an extern protocol",
+                        ObjcContainer::Class | ObjcContainer::ExportClass => {
+                            "a member of an extern class"
+                        }
+                    };
+                    return Err(Self::misplaced_cfg(span, place));
+                }
                 if let Some(&(kind, span)) = attributes.codegen.first() {
                     return Err(Self::misplaced_codegen_attribute(kind, span));
                 }

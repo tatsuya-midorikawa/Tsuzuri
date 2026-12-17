@@ -1,4 +1,5 @@
 use crate::diagnostic::Span;
+use crate::target::TargetProfile;
 
 pub const MAX_NESTING: usize = 128;
 /// The largest source file (`E0003`). A file of this size checks in about 2.3 s and 1 GiB on the
@@ -304,7 +305,7 @@ pub enum Provenance {
     Generated,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Program {
     pub source_kind: Option<SourceKind>,
     /// `namespace A::B`, the file's first declaration.
@@ -361,6 +362,9 @@ pub struct Program {
     /// The `@returns_retained` / `@returns_not_retained` attributes of this module's extern
     /// function declarations (M01). A member of an extern class carries its own.
     pub returns_retained: Vec<OwnershipAttribute>,
+    /// The `@cfg(...)` attributes of this module's top-level declarations, one entry for each
+    /// declaration that has any (E32). `filter_cfg` empties it.
+    pub cfg_attributes: Vec<CfgAttribute>,
     /// The spellings that have a canonical form, in parse order (A22).
     pub noncanonical: Vec<Noncanonical>,
     /// The `@alias name` declarations of a `.tc` builder file, in source order: other names for
@@ -370,6 +374,226 @@ pub struct Program {
     /// included), in source order: a signature and its separate definition count apart. The
     /// REPL splits an input there (G13).
     pub declaration_starts: Vec<usize>,
+}
+
+impl Program {
+    /// Takes the top-level declarations whose `@cfg` predicates do not all hold for `profile` out
+    /// of the program (E32), with the attributes that name them, and returns them as a program
+    /// of their own, whose extern declarations `audit` reads; the `dyn` types written in them
+    /// are dropped. The declarations that stay have no `@cfg` left. A program without `@cfg` is
+    /// not visited.
+    pub fn filter_cfg(&mut self, profile: TargetProfile) -> Program {
+        let mut removed = Program {
+            source_kind: self.source_kind,
+            ..Program::default()
+        };
+        let mut inactive = std::collections::BTreeSet::new();
+        let mut extents = Vec::new();
+        for attribute in std::mem::take(&mut self.cfg_attributes) {
+            if !attribute
+                .predicates
+                .iter()
+                .all(|predicate| predicate.eval(profile))
+            {
+                inactive.insert(attribute.declaration);
+                extents.push(attribute.span);
+            }
+        }
+        if inactive.is_empty() {
+            return removed;
+        }
+        fn split<T>(
+            items: &mut Vec<T>,
+            removed: &mut Vec<T>,
+            inactive: &std::collections::BTreeSet<CfgDeclaration>,
+            kind: fn(usize) -> CfgDeclaration,
+        ) {
+            if inactive.range(kind(0)..=kind(usize::MAX)).next().is_some() {
+                for (index, item) in std::mem::take(items).into_iter().enumerate() {
+                    if inactive.contains(&kind(index)) {
+                        removed.push(item);
+                    } else {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+        split(
+            &mut self.usings,
+            &mut removed.usings,
+            &inactive,
+            CfgDeclaration::Using,
+        );
+        split(
+            &mut self.type_aliases,
+            &mut removed.type_aliases,
+            &inactive,
+            CfgDeclaration::TypeAlias,
+        );
+        split(
+            &mut self.constants,
+            &mut removed.constants,
+            &inactive,
+            CfgDeclaration::Constant,
+        );
+        split(
+            &mut self.externs,
+            &mut removed.externs,
+            &inactive,
+            CfgDeclaration::Extern,
+        );
+        split(
+            &mut self.extern_types,
+            &mut removed.extern_types,
+            &inactive,
+            CfgDeclaration::ExternType,
+        );
+        split(
+            &mut self.extern_interfaces,
+            &mut removed.extern_interfaces,
+            &inactive,
+            CfgDeclaration::ExternInterface,
+        );
+        split(
+            &mut self.extern_classes,
+            &mut removed.extern_classes,
+            &inactive,
+            CfgDeclaration::ExternClass,
+        );
+        split(
+            &mut self.extern_categories,
+            &mut removed.extern_categories,
+            &inactive,
+            CfgDeclaration::ExternCategory,
+        );
+        split(
+            &mut self.extern_protocols,
+            &mut removed.extern_protocols,
+            &inactive,
+            CfgDeclaration::ExternProtocol,
+        );
+        split(
+            &mut self.records,
+            &mut removed.records,
+            &inactive,
+            CfgDeclaration::Record,
+        );
+        split(
+            &mut self.unions,
+            &mut removed.unions,
+            &inactive,
+            CfgDeclaration::Union,
+        );
+        split(
+            &mut self.functions,
+            &mut removed.functions,
+            &inactive,
+            CfgDeclaration::Function,
+        );
+        split(
+            &mut self.classes,
+            &mut removed.classes,
+            &inactive,
+            CfgDeclaration::Class,
+        );
+        split(
+            &mut self.instances,
+            &mut removed.instances,
+            &inactive,
+            CfgDeclaration::Instance,
+        );
+        split(
+            &mut self.tests,
+            &mut removed.tests,
+            &inactive,
+            CfgDeclaration::Test,
+        );
+        split(
+            &mut self.benches,
+            &mut removed.benches,
+            &inactive,
+            CfgDeclaration::Bench,
+        );
+        // An attribute names its declaration at the place of the declaration's name.
+        let names: std::collections::BTreeSet<usize> = removed
+            .functions
+            .iter()
+            .map(|function| &function.name)
+            .chain(removed.externs.iter().map(|external| &external.name))
+            .chain(removed.extern_types.iter().map(|handle| &handle.name))
+            .chain(removed.extern_interfaces.iter().map(|iface| &iface.name))
+            .chain(removed.extern_classes.iter().map(|class| &class.name))
+            .chain(removed.records.iter().map(|record| &record.name))
+            .map(|name| name.span.start)
+            .collect();
+        fn split_named<T>(
+            items: &mut Vec<T>,
+            removed: &mut Vec<T>,
+            names: &std::collections::BTreeSet<usize>,
+            name: fn(&T) -> &Ident,
+        ) {
+            (*removed, *items) = std::mem::take(items)
+                .into_iter()
+                .partition(|item| names.contains(&name(item).span.start));
+        }
+        split_named(
+            &mut self.cpu_attributes,
+            &mut removed.cpu_attributes,
+            &names,
+            |a| &a.function,
+        );
+        split_named(
+            &mut self.codegen_attributes,
+            &mut removed.codegen_attributes,
+            &names,
+            |a| &a.function,
+        );
+        split_named(
+            &mut self.effect_attributes,
+            &mut removed.effect_attributes,
+            &names,
+            |a| &a.function,
+        );
+        split_named(&mut self.trusted, &mut removed.trusted, &names, |a| {
+            &a.target
+        });
+        split_named(
+            &mut self.extern_counts,
+            &mut removed.extern_counts,
+            &names,
+            |a| &a.target,
+        );
+        split_named(&mut self.c_layouts, &mut removed.c_layouts, &names, |a| {
+            &a.target
+        });
+        split_named(&mut self.links, &mut removed.links, &names, |a| &a.target);
+        split_named(&mut self.weaks, &mut removed.weaks, &names, |a| &a.target);
+        split_named(&mut self.last_error, &mut removed.last_error, &names, |a| {
+            &a.target
+        });
+        split_named(
+            &mut self.returns_retained,
+            &mut removed.returns_retained,
+            &names,
+            |a| &a.target,
+        );
+        // The pattern of an active pattern goes with its declaration, where its cases are: each
+        // declaration of the name under another `@cfg` has a pattern of its own.
+        (removed.active_patterns, self.active_patterns) = std::mem::take(&mut self.active_patterns)
+            .into_iter()
+            .partition(|pattern| {
+                let case = pattern.cases[0].span;
+                extents
+                    .iter()
+                    .any(|extent| extent.start <= case.start && case.end <= extent.end)
+            });
+        self.dyn_types.retain(|ty| {
+            !extents
+                .iter()
+                .any(|extent| extent.start <= ty.span.start && ty.span.end <= extent.end)
+        });
+        removed
+    }
 }
 
 /// The CPU targets that `@cpu` names, with their level in `src/runtime/cpu.c` (F08 Phase 3).
@@ -686,6 +910,105 @@ pub struct WeakAttribute {
 #[derive(Clone, Debug)]
 pub struct LastErrorAttribute {
     pub target: Ident,
+    pub span: Span,
+}
+
+/// The deepest nesting of a `@cfg` predicate (E32): `os = "macos"` is 1 deep, and `all`, `any` and
+/// `not` are one deeper than the deepest predicate in them.
+pub const MAX_CFG_DEPTH: usize = 16;
+/// The most predicates in one `all(...)` or `any(...)` (E32).
+pub const MAX_CFG_PREDICATES: usize = 64;
+
+/// What of the target a `@cfg` predicate compares (E32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfgKey {
+    Os,
+    Arch,
+    Family,
+}
+
+impl CfgKey {
+    pub const ALL: [CfgKey; 3] = [CfgKey::Os, CfgKey::Arch, CfgKey::Family];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CfgKey::Os => "os",
+            CfgKey::Arch => "arch",
+            CfgKey::Family => "family",
+        }
+    }
+
+    /// The values that the key accepts: those of `TargetProfile`.
+    pub fn values(self) -> &'static [&'static str] {
+        match self {
+            CfgKey::Os => &["macos", "windows", "linux"],
+            CfgKey::Arch => &["aarch64", "x86_64", "wasm32", "wasm64"],
+            CfgKey::Family => &["unix", "windows", "wasm"],
+        }
+    }
+
+    fn of(self, profile: TargetProfile) -> Option<&'static str> {
+        match self {
+            CfgKey::Os => profile.os(),
+            CfgKey::Arch => Some(profile.arch()),
+            CfgKey::Family => Some(profile.family()),
+        }
+    }
+}
+
+/// The predicate of a `@cfg(...)` attribute (E32).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CfgPredicate {
+    /// `key = "value"`, the value one of `key.values()`.
+    Equals(CfgKey, &'static str),
+    All(Vec<CfgPredicate>),
+    Any(Vec<CfgPredicate>),
+    Not(Box<CfgPredicate>),
+}
+
+impl CfgPredicate {
+    /// Whether the predicate holds for `profile`. No `os = "..."` holds for WebAssembly, which has
+    /// no operating system; an empty `all()` holds and an empty `any()` does not.
+    pub fn eval(&self, profile: TargetProfile) -> bool {
+        match self {
+            CfgPredicate::Equals(key, value) => key.of(profile) == Some(*value),
+            CfgPredicate::All(predicates) => predicates.iter().all(|other| other.eval(profile)),
+            CfgPredicate::Any(predicates) => predicates.iter().any(|other| other.eval(profile)),
+            CfgPredicate::Not(predicate) => !predicate.eval(profile),
+        }
+    }
+}
+
+/// The top-level declaration that `@cfg` attributes apply to (E32): the list of `Program` that
+/// holds it and its index there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CfgDeclaration {
+    Using(usize),
+    TypeAlias(usize),
+    Constant(usize),
+    Extern(usize),
+    ExternType(usize),
+    ExternInterface(usize),
+    ExternClass(usize),
+    ExternCategory(usize),
+    ExternProtocol(usize),
+    Record(usize),
+    Union(usize),
+    Function(usize),
+    Class(usize),
+    Instance(usize),
+    Test(usize),
+    Bench(usize),
+}
+
+/// The `@cfg(...)` attributes of one top-level declaration (E32): the declaration is part of the
+/// program of a target only when every predicate holds for it (`Program::filter_cfg`).
+#[derive(Clone, Debug)]
+pub struct CfgAttribute {
+    pub declaration: CfgDeclaration,
+    /// One predicate for each `@cfg`, in source order.
+    pub predicates: Vec<CfgPredicate>,
+    /// The declaration, from its doc comment or its first attribute through its last token.
     pub span: Span,
 }
 

@@ -2355,6 +2355,7 @@ mod tests {
                     edition: Edition::LATEST,
                     package: dependency.then_some(&self.package),
                     scope: None,
+                    target: crate::target::TargetProfile::host(),
                 })
                 .collect()
         }

@@ -200,9 +200,8 @@ functions, what the manifests' [capabilities] allow, and whether each extern fun
 '@trusted'. E1036 (a denied use) and W1010 (an unmarked extern function) go to standard error.
 Exit status 1 means a denied use, a W1010 under --deny-warnings, or a project that does not
 compile; with --json the report is JSON Lines (tz-audit/1). The check is static and is not a
-run-time sandbox: a package allowed ffi can call any C code. The extern declarations in the
-directories that [sources] gives to other targets than --target are read from their syntax and
-reported as used.
+run-time sandbox: a package allowed ffi can call any C code. The extern declarations that
+[sources] or @cfg leave out for --target are read from their syntax and reported as used.
 `tsuzuri notarize Name.app --keychain-profile NAME` (macOS) sends a bundle that `build --emit app`
 signed with a Developer ID (Tsuzuri.toml [macos] sign_identity, hardened_runtime = true and
 timestamp = true) to Apple's notary service with `xcrun notarytool submit` and waits for the result,
@@ -3553,9 +3552,10 @@ fn run_prove(
         .iter()
         .filter(|source| source.origin == tsuzuri::check::ModuleOrigin::User)
         .filter_map(|source| {
-            tsuzuri::parser::parse(&source.text)
-                .ok()
-                .map(|program| (source.name.clone(), program))
+            let mut program = tsuzuri::parser::parse(&source.text).ok()?;
+            // E32: the `@ensures` lines of the declarations that the target analyzed.
+            program.filter_cfg(project.target);
+            Some((source.name.clone(), program))
         })
         .collect();
     let clauses = tsuzuri::prove::ensures_lines(

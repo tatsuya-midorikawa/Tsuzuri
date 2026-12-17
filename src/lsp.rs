@@ -2005,6 +2005,7 @@ fn project_source_inputs<'a>(
             edition: source.edition,
             package: project.dependency_package(source),
             scope: project.scope(source),
+            target: project.target,
         })
         .collect()
 }
@@ -2430,7 +2431,7 @@ impl<'s> View<'s> {
 /// Module keys, which qualify declarations in the semantic index, by source
 /// and by full name (`Namespace.File`), as the checker resolves them.
 #[derive(Default)]
-struct ModuleNames {
+pub(crate) struct ModuleNames {
     /// Cached leading `namespace` and `using` headers per `project.sources` index.
     headers: Vec<(Option<crate::syntax::Ident>, Vec<crate::syntax::Ident>)>,
     /// Each source's key and namespace, then those of the std modules that the project does not
@@ -2450,9 +2451,24 @@ struct ModuleNames {
 
 impl ModuleNames {
     fn from_previous(project: &Project, prev: Option<(&Project, &Self)>) -> Self {
-        let headers: Vec<_> = project
-            .sources
+        let sources: Vec<&crate::driver::SourceFile> = project.sources.iter().collect();
+        Self::build(project, &sources, prev)
+    }
+
+    /// The module keys of `sources`, sources of `project` that may include those of other
+    /// targets (E31, `Project::inactive`): `resolve` and `key` take indices into `sources`.
+    pub(crate) fn of_sources(project: &Project, sources: &[&crate::driver::SourceFile]) -> Self {
+        Self::build(project, sources, None)
+    }
+
+    fn build(
+        project: &Project,
+        project_sources: &[&crate::driver::SourceFile],
+        prev: Option<(&Project, &Self)>,
+    ) -> Self {
+        let headers: Vec<_> = project_sources
             .iter()
+            .copied()
             .enumerate()
             .map(|(idx, source)| match source.origin {
                 ModuleOrigin::User => {
@@ -2465,16 +2481,16 @@ impl ModuleNames {
                     {
                         prev_hdr.clone()
                     } else {
-                        crate::declared_header(&source.text, source.edition)
+                        crate::declared_header(&source.text, source.edition, project.target)
                     }
                 }
                 ModuleOrigin::Std => (None, Vec::new()),
             })
             .collect();
         let unloaded = unloaded_std(project);
-        let sources: Vec<_> = project
-            .sources
+        let sources: Vec<_> = project_sources
             .iter()
+            .copied()
             .zip(&headers)
             .map(|(source, (declared, _))| match source.origin {
                 ModuleOrigin::User => crate::module_identity(
@@ -2520,8 +2536,7 @@ impl ModuleNames {
         let mut scoped = Vec::new();
         let mut packages = Vec::new();
         if scopes.len() > 1 {
-            packages = project
-                .sources
+            packages = project_sources
                 .iter()
                 .map(|source| project.scope(source).map(|scope| scope.index))
                 .collect();
@@ -2603,7 +2618,7 @@ impl ModuleNames {
         })
     }
 
-    fn key(&self, source: usize) -> Option<&str> {
+    pub(crate) fn key(&self, source: usize) -> Option<&str> {
         self.sources
             .get(source)?
             .as_ref()
@@ -2634,7 +2649,7 @@ impl ModuleNames {
     /// `source`: each scope qualifies `path`, innermost first, with the
     /// `using` namespaces after the innermost for a bare module name, which
     /// may also be a key.
-    fn resolve(&self, source: usize, path: &str) -> Option<&str> {
+    pub(crate) fn resolve(&self, source: usize, path: &str) -> Option<&str> {
         if path.contains('.') {
             return None;
         }
@@ -2780,6 +2795,7 @@ fn std_index() -> &'static SemanticIndex {
             edition: crate::syntax::Edition::LATEST,
             package: None,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         })
         .chain(
             crate::stdlib::SOURCES
@@ -2792,6 +2808,7 @@ fn std_index() -> &'static SemanticIndex {
                     edition: crate::syntax::Edition::LATEST,
                     package: None,
                     scope: None,
+                    target: crate::target::TargetProfile::host(),
                 }),
         )
         .collect();

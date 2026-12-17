@@ -7,6 +7,8 @@ mod arguments;
 mod borrow_syntax;
 #[path = "canonical_forms.rs"]
 mod canonical_forms;
+#[path = "cfg_attribute.rs"]
+mod cfg_attribute;
 pub(crate) mod common;
 #[path = "compound_assignment.rs"]
 mod compound_assignment;

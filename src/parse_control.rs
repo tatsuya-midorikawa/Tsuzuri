@@ -2,6 +2,7 @@ use super::*;
 
 impl Parser<'_> {
     pub(super) fn function_name(&mut self) -> Result<Ident, Diagnostic> {
+        self.last_active_pattern = None;
         if !self.eat(&TokenKind::LeftParen) {
             return self.member_ident();
         }
@@ -57,13 +58,16 @@ impl Parser<'_> {
             if partial { "partial" } else { "total" }
         );
         let span = cases[0].span;
+        let pattern = ActivePattern {
+            cases,
+            function: function.clone(),
+            partial,
+        };
+        // E32: another declaration of the name, under another `@cfg`, keeps its own pattern.
+        self.last_active_pattern = Some(pattern.clone());
         self.active_patterns
             .entry(function.clone())
-            .or_insert_with(|| ActivePattern {
-                cases,
-                function: function.clone(),
-                partial,
-            });
+            .or_insert(pattern);
         Ok(Ident {
             text: function,
             span,
@@ -79,6 +83,14 @@ impl Parser<'_> {
         let Some(active) = self.active_patterns.get(&function.name.text) else {
             return Ok(function);
         };
+        // E32: the pattern of this declaration, whose cases are where this one writes them.
+        let active = self
+            .other_active_patterns
+            .iter()
+            .find(|other| {
+                other.function == active.function && other.cases[0].span == function.name.span
+            })
+            .unwrap_or(active);
         if active.cases.len() < 2 {
             return Ok(function);
         }
@@ -1039,6 +1051,9 @@ impl Parser<'_> {
         let start = self.current().span;
         if self.contract_ahead() {
             return Err(self.contract_misplaced(start.through(self.tokens[self.position + 1].span)));
+        }
+        if self.cfg_ahead() {
+            return Err(self.misplaced_cfg_here("a statement or expression"));
         }
         if self.at(&TokenKind::At)
             && matches!(

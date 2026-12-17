@@ -302,6 +302,7 @@ unit_enum!(HandleKind {
 });
 unit_enum!(DataAccess { Read, Address });
 unit_enum!(LinkKind { Library, Framework });
+unit_enum!(CfgKey { Os, Arch, Family });
 unit_enum!(ContractKind { Requires, Ensures });
 unit_enum!(FixLevel {
     Certain,
@@ -623,6 +624,7 @@ impl Wire for Program {
             weaks,
             last_error,
             returns_retained,
+            cfg_attributes,
             noncanonical,
             aliases,
             declaration_starts,
@@ -663,6 +665,8 @@ impl Wire for Program {
         weaks.put(out)?;
         last_error.put(out)?;
         returns_retained.put(out)?;
+        // In both modes: which declarations a target sees is part of what other modules observe.
+        cfg_attributes.put(out)?;
         aliases.put(out)?;
         // Positions, like spans: only in `Mode::Full` (the REPL splits inputs with them, G13).
         if out.full() {
@@ -706,11 +710,140 @@ impl Wire for Program {
             weaks: Vec::get(input)?,
             last_error: Vec::get(input)?,
             returns_retained: Vec::get(input)?,
+            cfg_attributes: Vec::get(input)?,
             aliases: Vec::get(input)?,
             declaration_starts: Vec::get(input)?,
             noncanonical: Vec::get(input)?,
         })
     }
+}
+
+impl Wire for CfgAttribute {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let CfgAttribute {
+            declaration,
+            predicates,
+            span,
+        } = self;
+        declaration.put(out)?;
+        predicates.put(out)?;
+        span.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(CfgAttribute {
+            declaration: CfgDeclaration::get(input)?,
+            predicates: Vec::get(input)?,
+            span: Span::get(input)?,
+        })
+    }
+}
+
+impl Wire for CfgDeclaration {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let (tag, index) = match *self {
+            CfgDeclaration::Using(index) => (0, index),
+            CfgDeclaration::TypeAlias(index) => (1, index),
+            CfgDeclaration::Constant(index) => (2, index),
+            CfgDeclaration::Extern(index) => (3, index),
+            CfgDeclaration::ExternType(index) => (4, index),
+            CfgDeclaration::ExternInterface(index) => (5, index),
+            CfgDeclaration::ExternClass(index) => (6, index),
+            CfgDeclaration::ExternCategory(index) => (7, index),
+            CfgDeclaration::ExternProtocol(index) => (8, index),
+            CfgDeclaration::Record(index) => (9, index),
+            CfgDeclaration::Union(index) => (10, index),
+            CfgDeclaration::Function(index) => (11, index),
+            CfgDeclaration::Class(index) => (12, index),
+            CfgDeclaration::Instance(index) => (13, index),
+            CfgDeclaration::Test(index) => (14, index),
+            CfgDeclaration::Bench(index) => (15, index),
+        };
+        out.tag("CfgDeclaration", tag);
+        index.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        let tag = input.byte()?;
+        let index = usize::get(input)?;
+        Ok(match tag {
+            0 => CfgDeclaration::Using(index),
+            1 => CfgDeclaration::TypeAlias(index),
+            2 => CfgDeclaration::Constant(index),
+            3 => CfgDeclaration::Extern(index),
+            4 => CfgDeclaration::ExternType(index),
+            5 => CfgDeclaration::ExternInterface(index),
+            6 => CfgDeclaration::ExternClass(index),
+            7 => CfgDeclaration::ExternCategory(index),
+            8 => CfgDeclaration::ExternProtocol(index),
+            9 => CfgDeclaration::Record(index),
+            10 => CfgDeclaration::Union(index),
+            11 => CfgDeclaration::Function(index),
+            12 => CfgDeclaration::Class(index),
+            13 => CfgDeclaration::Instance(index),
+            14 => CfgDeclaration::Test(index),
+            15 => CfgDeclaration::Bench(index),
+            _ => return Err(Invalid),
+        })
+    }
+}
+
+impl Wire for CfgPredicate {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        match self {
+            CfgPredicate::Equals(key, value) => {
+                out.tag("CfgPredicate", 0);
+                key.put(out)?;
+                let index = key.values().iter().position(|known| known == value);
+                index.ok_or(Invalid)?.put(out)
+            }
+            CfgPredicate::All(predicates) => {
+                out.tag("CfgPredicate", 1);
+                predicates.put(out)
+            }
+            CfgPredicate::Any(predicates) => {
+                out.tag("CfgPredicate", 2);
+                predicates.put(out)
+            }
+            CfgPredicate::Not(predicate) => {
+                out.tag("CfgPredicate", 3);
+                predicate.put(out)
+            }
+        }
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        cfg_predicate(input, 1)
+    }
+}
+
+/// A `@cfg` predicate at nesting `depth`. Like the parser, the decoder reads at most
+/// `MAX_CFG_DEPTH` levels, so that a corrupt entry cannot nest deeper than a source (E32).
+fn cfg_predicate(input: &mut Reader<'_>, depth: usize) -> Result<CfgPredicate, Invalid> {
+    if depth > MAX_CFG_DEPTH {
+        return Err(Invalid);
+    }
+    Ok(match input.byte()? {
+        0 => {
+            let key = CfgKey::get(input)?;
+            let value = *key.values().get(usize::get(input)?).ok_or(Invalid)?;
+            CfgPredicate::Equals(key, value)
+        }
+        tag @ (1 | 2) => {
+            let length = input.length()?;
+            let mut predicates = Vec::new();
+            for _ in 0..length {
+                predicates.push(cfg_predicate(input, depth + 1)?);
+            }
+            if tag == 1 {
+                CfgPredicate::All(predicates)
+            } else {
+                CfgPredicate::Any(predicates)
+            }
+        }
+        3 => CfgPredicate::Not(Box::new(cfg_predicate(input, depth + 1)?)),
+        _ => return Err(Invalid),
+    })
 }
 
 impl Wire for TextEdit {
@@ -3770,6 +3903,29 @@ mod tests {
             )
             .unwrap(),
         );
+        // E32: `@cfg` before every kind of top-level declaration, with every form of predicate.
+        seen.extend(
+            round_trips(
+                "@cfg(os = \"macos\")\nusing Gfx::Cocoa\n\
+                 @cfg(arch = \"x86_64\")\ntype Alias = i64\n\
+                 @cfg(family = \"unix\")\nconst Limit: i64 = 1\n\
+                 @cfg(all())\nextern \"getpid\" def pid :: unit -> i32\n\
+                 @cfg(any(os = \"linux\", os = \"windows\"))\nextern type Handle\n\
+                 @cfg(not(os = \"windows\"))\n@cfg(arch = \"aarch64\")\nextern class NSApplication : ObjC.Object\n\
+                 @cfg(os = \"windows\")\nextern interface IFoo : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {}\n\
+                 @cfg(os = \"macos\")\nextern category Extras : NSApplication {\n    \"extraValue\" extra :: unit -> i64\n}\n\
+                 @cfg(os = \"macos\")\nextern protocol Delegate : ObjC.Object\n\
+                 @cfg(os = \"linux\")\nrecord Point { x: i64 }\n\
+                 @cfg(os = \"linux\")\nunion Shape = Dot | Circle of i64\n\
+                 @cfg(os = \"linux\")\ndef f :: i64 = 1\n\
+                 @cfg(os = \"linux\")\nclass Sized<'a> {\n    def size :: ref 'a -> i64\n}\n\
+                 @cfg(os = \"linux\")\ninstance Eq<Shape> {\n    fn eq left right = true\n}\n\
+                 @cfg(os = \"linux\")\ntest \"f\" = f == 1\n\
+                 @cfg(os = \"linux\")\nbench \"f\" = \\iterations -> iterations\n",
+                0,
+            )
+            .unwrap(),
+        );
         // Only the checker, the computation expansion and `Bits.ushr` make these variants.
         let mut program = parse_with_source_all("def f :: i64 = 1\n", 0).unwrap();
         let body = program.functions[0].body.clone();
@@ -3920,6 +4076,9 @@ mod tests {
             ("Notation", 2),
             ("FormatAlign", 3),
             ("FormatKind", 6),
+            ("CfgKey", 3),
+            ("CfgPredicate", 4),
+            ("CfgDeclaration", 16),
         ] {
             // The tags of removed variants stay unused (TZ12: `Task<T>`, `task { }` and its binds).
             let retired = [("TypeExprKind", 11), ("ExprKind", 17), ("ExprKind", 18)];
@@ -4041,6 +4200,43 @@ mod tests {
         assert_eq!(encode(&program, 0, Mode::Full).err(), Some(Invalid));
         let bytes = encode_within(&program, 0, Mode::Full, u32::MAX).unwrap();
         assert_eq!(decode(&bytes, 0).err(), Some(Invalid));
+    }
+
+    /// E32: the decoder reads a `@cfg` predicate as deep as the parser does, and no deeper.
+    #[test]
+    fn decodes_cfg_predicates_as_deep_as_the_parser_reads() {
+        let mut program =
+            parse_with_source_all("@cfg(os = \"linux\")\ndef f :: i64 = 1\n", 0).unwrap();
+        let wraps: [fn(CfgPredicate) -> CfgPredicate; 2] = [
+            |predicate| CfgPredicate::Not(Box::new(predicate)),
+            |predicate| CfgPredicate::Any(vec![predicate]),
+        ];
+        for wrap in wraps {
+            for (depth, decodes) in [(MAX_CFG_DEPTH, true), (MAX_CFG_DEPTH + 1, false)] {
+                let leaf = CfgPredicate::Equals(CfgKey::Os, "macos");
+                let predicate = (1..depth).fold(leaf, |predicate, _| wrap(predicate));
+                program.cfg_attributes[0].predicates = vec![predicate];
+                let bytes = encode(&program, 0, Mode::Full).unwrap();
+                assert_eq!(decode(&bytes, 0).is_ok(), decodes, "{depth}");
+            }
+        }
+    }
+
+    /// E32: which declaration a `@cfg` is on, and its predicate, are part of the interface.
+    #[test]
+    fn interface_sees_the_declarations_under_cfg() {
+        let first = "@cfg(os = \"macos\")\ndef a :: i64 = 1\ndef b :: i64 = 2\n";
+        let second = "def a :: i64 = 1\n@cfg(os = \"macos\")\ndef b :: i64 = 2\n";
+        assert_ne!(interface(first), interface(second));
+        assert_ne!(
+            interface(first),
+            interface(&first.replace("macos", "linux"))
+        );
+        assert_ne!(
+            interface(first),
+            interface("def a :: i64 = 1\ndef b :: i64 = 2\n")
+        );
+        assert_eq!(interface(first), interface(&format!("\n\n{first}")));
     }
 
     #[test]
@@ -4302,6 +4498,6 @@ record Node<'a> {
         "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
-        "000000000000000000000300224500",
+        "00000000000000000000000300224500",
     );
 }

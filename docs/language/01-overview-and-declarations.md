@@ -601,6 +601,65 @@ windows = ["Windows"]
 
 パッケージのどれかが `[sources]` にターゲットのキーを持つプロジェクトでは、解析のキャッシュがターゲットごとに分かれ、`--target` を変えた実行が互いの結果を使うことはありません（[コンパイラ構成](architecture.md) の「フロントエンドキャッシュ」）。
 
+#### 宣言ごとのターゲットの条件（`@cfg`）
+
+トップレベルの宣言に `@cfg(<条件>)` を付けると、その宣言は条件が成り立つターゲットのプログラムにだけ入ります（E32）。OS ごとのディレクトリを作るほどではない数行の違い（既定のキー、`extern` の宣言、テスト）を、1 つのファイルに並べて書けます。ディレクトリとファイルの単位の切り替えは `[sources]` が担い、`@cfg` はファイルの中の宣言だけを切り替えます。C/C++ のようなテキストのプリプロセッサはありません。
+
+```tsuzuri
+@cfg(os = "macos")
+@link(framework = "AppKit")
+@trusted
+extern "NSBeep" def beep :: unit -> unit
+
+@cfg(not(os = "macos"))
+def beep :: unit -> unit = \() -> ()
+
+@cfg(os = "windows")
+def default_shortcut_ctrl :: unit -> bool = \() -> true
+
+@cfg(not(os = "windows"))
+def default_shortcut_ctrl :: unit -> bool = \() -> false
+
+@cfg(all(family = "unix", arch = "aarch64"))
+def platform_tag :: unit -> string = \() -> "unix-arm64"
+```
+
+**条件**: 条件は次の 6 つの形で書きます。値は文字列リテラルで書きます。`{...}` を含む補間文字列とバイト列は書けません（`{...}` のない `$"..."` は、普通の文字列リテラルと同じです）。
+
+| 条件 | 成り立つとき |
+| --- | --- |
+| `os = "macos"`・`"windows"`・`"linux"` | ターゲットの OS がその値のとき。WebAssembly には OS がないので、`os = ...` はどれも成り立ちません |
+| `arch = "aarch64"`・`"x86_64"`・`"wasm32"`・`"wasm64"` | ターゲットのアーキテクチャがその値のとき |
+| `family = "unix"`・`"windows"`・`"wasm"` | `unix` は macOS と Linux、`windows` は Windows、`wasm` は `wasm32` と `wasm64` のとき |
+| `all(<条件>, ...)` | すべての条件が成り立つとき。空の `all()` は成り立ちます |
+| `any(<条件>, ...)` | どれかの条件が成り立つとき。空の `any()` は成り立ちません |
+| `not(<条件>)` | 条件が成り立たないとき。`not` の中の条件はちょうど 1 つです |
+
+- `all`・`any`・`not` の中の最後の条件の後には `,` を書けます。
+- 1 つの宣言に `@cfg` を 2 つ以上付けると、すべての条件が成り立つときだけ宣言が入ります（`all` と同じです）。
+- ターゲットは `[sources]` と同じに決まります。`--target` のない実行と `--target native` はコンパイラを動かしているマシン、`doc`・`api-diff`・言語サーバーもそのマシンです。
+- 条件の入れ子の深さ（`os = "..."` が 1、`all`・`any`・`not` はその中の条件の深さに 1 を足した値）の上限は 16、1 つの `all`・`any` の条件の数の上限は 64 です。超えると `E1017`（`cfg_predicate_limit`）です。
+- 未知のキー（`target_os = "windows"` など）と書き方の誤り（`not()`、`os = macos` など）は `E0002`（`cfg_attribute_syntax`）、未知の値（`os = "win32"`・`os = "darwin"`、`{...}` を含む補間文字列など）は `E0002`（`unknown_cfg_target_value`）です。条件が成り立たない宣言でも、構文解析のときに報告されます。書き間違いで宣言が気づかれないまま消えることはありません。
+- `cfg`・`os`・`arch`・`family`・`all`・`any`・`not` は予約語ではなく、`@cfg(...)` の外では普通の識別子です（`let cfg = 1`）。
+
+**付けられる宣言**: `using`、`const`、`const def`、`def`（`pure def`・`export def`・`@cpu` の関数、`@literal def` を含む）、`type`、`record`、`union`、`class`、`instance`、`.tc` のビルダーの演算、すべての `extern` の宣言（`extern def`・`extern view def`・`extern "..." address def`・`extern type`・`extern class`・`extern category`・`extern protocol`・`extern interface`）、`test`、`bench` です。
+
+- `@cfg` は、ほかの属性（`@trusted`、`@link`、`@c_layout`、`@cpu`、`@no_alloc` など）と好きな順序で並べられます。ドキュメントコメントは、ほかの属性と同じく、`@cfg` を含む属性より前に書きます。`using` の前に書ける属性は `@cfg` だけです。
+- `@cfg` を付けた `def` は、本体を `=` に続けて書きます（`def f :: T = \x -> ...`）。本体を `fn f x = ...` や `let f = ...` で別に書くシグネチャには付けられません。
+- `def rec` の組では、最初の宣言の `@cfg` が組全体に効きます。`and` の宣言には `@cfg` を書かず、本体を `and g :: T = \x -> ...` と書きます。
+- 次の位置の `@cfg` は `E0002`（`misplaced_cfg_attribute`）です: `namespace` の宣言、後に宣言がないファイルの末尾、式と文（`let` を含む）、`record` のフィールド、`union` のケース、`class`・`instance`・`extern class`・`extern category`・`extern protocol`・`extern interface` のメンバー、ビルダーの別名（`@alias`）、`fn`・`let`・`and` で別に書いた実装、本体のない `def` のシグネチャ。
+
+**ターゲットごとの処理**: すべての宣言は、どのターゲットの実行でも構文解析されます。条件が成り立たない宣言は、名前の解決と型検査の前に、その宣言に付いた属性（`@link`・`@weak`・`@trusted`・`@count`・`@last_error`・`@returns_retained`・`@c_layout`・`@cpu`・`@inline`・`@cold`・効果の属性）と一緒にプログラムから除かれます。
+
+- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。
+- 同じ名前の宣言を、条件を変えて並べられます（OS ごとの `def`・`record`・`type`・`extern`・`using`）。名前の重複は、ターゲットに残った宣言の間でだけ調べます。2 つが同じターゲットに残ると `E1001`（`duplicate_name`）です。
+- ターゲットに残った宣言は、`@cfg` のない宣言と同じに検査されます（純粋性、所有権、効果の属性、`@trusted` と権限）。
+- `tsuzuri fmt` は、条件にかかわらずすべての宣言を整形します（`os = "macos"`、`all(a, b)` の形）。
+- `tsuzuri audit` は、ターゲットで除いた `extern` の宣言も、`[sources]` のほかのターゲットのディレクトリの宣言と同じに報告します。宣言は権限 `ffi` の使用の地点になり（許可がなければ `E1036`）、`@trusted` のない宣言は `W1010`（`extern function 'f' is left out by '@cfg' on this target and not marked '@trusted'; review its contract and add '@trusted' above its declaration`）です。報告の `extern` の行には `other target`（JSON は `"inactive":true`）が付きます。
+- `tsuzuri build --emit tzlib` は、`@cfg` を含むソースを書いたとおりに収録します。
+
+ソースのどれかの本文に語の `cfg`（直前と直後が英字・数字・`_` でない `cfg`）があるプロジェクトでは、`[sources]` のターゲットのキーと同じく、解析のキャッシュがターゲットごとに分かれます（構文のキャッシュは共有します）。`load_cfg` のような識別子だけでは分かれません。
+
 #### 標準ライブラリ
 
 コンパイラは標準ライブラリ（std）の全モジュールを内部に静的に埋め込んでおり、すべてのプロジェクトにおいてユーザー定義モジュール群の後に自動的に読み込みます。

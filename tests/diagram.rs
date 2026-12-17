@@ -1549,6 +1549,23 @@ fn transitions_skip_a_local_that_hides_the_parameter() {
     assert!(!text.contains("reset"), "{text}");
 }
 
+/// E32: the function is the declaration that `@cfg` keeps for this machine's target, for which
+/// `kg` builds the graph, not the first one of the name. No machine of the tests is `wasm`.
+#[test]
+fn transitions_read_the_declaration_of_this_target() {
+    let flip = |condition: &str, a: &str, b: &str| {
+        format!(
+            "@cfg({condition})\ndef flip :: U -> U = \\value ->\n    match value with\n    | A -> {a}\n    | B -> {b}\n"
+        )
+    };
+    let source = flip("family = \"wasm\"", "A", "B") + &flip("not(family = \"wasm\")", "B", "A");
+    let text = transitions_of("M.U", &["A", "B"], "M", &[("flip", "U", "U")], &source).unwrap();
+    for edge in ["s1 --> s2 : flip", "s2 --> s1 : flip"] {
+        assert!(text.contains(edge), "{edge}: {text}");
+    }
+    assert!(!text.contains("s1 --> s1"), "{text}");
+}
+
 /// A union named after its module is written as the module (`Util::Light` of
 /// `Util::Light.Light`), and its cases through it (`Util::Light.Red`).
 #[test]

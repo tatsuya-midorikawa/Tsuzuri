@@ -295,6 +295,7 @@ mod tests {
             edition,
             package: None,
             scope: None,
+            target: crate::target::TargetProfile::host(),
         };
         let inputs: Vec<_> =
             std::iter::once(input("Main", source, ModuleOrigin::User, Edition::E2026))

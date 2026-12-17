@@ -12,6 +12,7 @@ use crate::check::ModuleOrigin;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, DiagnosticSet, Span};
 use crate::driver::{self, BuildOptions, Project};
 use crate::syntax::{Documentation, Edition, Program, Provenance, TokenKind, Visibility};
+use crate::target::TargetProfile;
 
 /// The most examples that one package may have.
 pub const MAX_DOC_EXAMPLES: usize = 10_000;
@@ -473,18 +474,21 @@ fn may_have_examples(text: &str) -> bool {
     text.contains("```") && text.contains("tsuzuri")
 }
 
-/// The examples of one source, or its notation errors (`E2011`). `index` is 0.
+/// The examples of one source, or its notation errors (`E2011`). `index` is 0. The declarations
+/// that `@cfg` leaves out for `target` have no examples (E32).
 pub fn examples_in_source(
     text: &str,
     edition: Edition,
     source: usize,
     module: &str,
+    target: TargetProfile,
 ) -> Result<Vec<Example>, Vec<Diagnostic>> {
     if !may_have_examples(text) {
         return Ok(Vec::new());
     }
-    let program =
+    let mut program =
         crate::parser::parse_with_source(text, source, edition).map_err(|error| vec![error])?;
+    program.filter_cfg(target);
     let (tokens, _) = crate::lexer::lex_all(text, edition);
     let comments: Vec<(&str, Span)> = tokens
         .iter()
@@ -601,6 +605,7 @@ pub fn collect(project: &Project) -> Result<Vec<Example>, DiagnosticSet> {
             source.edition,
             index,
             &module_display(&source.name),
+            project.target,
         ) {
             Ok(found) => examples.extend(found),
             Err(found) => errors.extend(found),
@@ -1098,7 +1103,8 @@ mod tests {
 
     #[test]
     fn examples_map_to_file_lines_across_blank_and_comment_lines() {
-        let examples = examples_in_source(LIBRARY, Edition::LATEST, 2, "Lib").unwrap();
+        let examples =
+            examples_in_source(LIBRARY, Edition::LATEST, 2, "Lib", TargetProfile::host()).unwrap();
         let lines: Vec<(String, usize)> = examples.iter().map(|e| (e.name(), e.line)).collect();
         assert_eq!(
             lines,
@@ -1115,19 +1121,28 @@ mod tests {
 
     #[test]
     fn collect_skips_private_generated_and_instance_docs() {
-        let examples = examples_in_source(LIBRARY, Edition::LATEST, 0, "Lib").unwrap();
+        let examples =
+            examples_in_source(LIBRARY, Edition::LATEST, 0, "Lib", TargetProfile::host()).unwrap();
         assert!(examples.iter().all(|example| example.owner != "hidden"));
         // An instance's methods take no doc comments (the parser rejects them), and a private
         // record's documentation is not shown.
         let instance = "/// Shown.\n///\n/// ```tsuzuri\n/// 1\n/// ```\nrecord Box { v: i64 }\n\n/// Hidden.\n///\n/// ```tsuzuri\n/// 2\n/// ```\nprivate record Inner { v: i64 }\n\ninstance Display<Box> {\n    fn display value = \"box\"\n}\n";
-        let examples = examples_in_source(instance, Edition::LATEST, 0, "Lib").unwrap();
+        let examples =
+            examples_in_source(instance, Edition::LATEST, 0, "Lib", TargetProfile::host()).unwrap();
         assert_eq!(examples.len(), 1);
         assert_eq!(examples[0].owner_kind, OwnerKind::Record);
     }
 
     #[test]
     fn class_method_examples_are_named_class_dot_method() {
-        let examples = examples_in_source(LIBRARY, Edition::LATEST, 0, "Geometry::Lib").unwrap();
+        let examples = examples_in_source(
+            LIBRARY,
+            Edition::LATEST,
+            0,
+            "Geometry::Lib",
+            TargetProfile::host(),
+        )
+        .unwrap();
         let method = examples.last().unwrap();
         assert_eq!(method.owner_kind, OwnerKind::Method);
         assert_eq!(method.label(), "Geometry::Lib.Same.same#1");
@@ -1136,10 +1151,32 @@ mod tests {
 
     #[test]
     fn examples_are_numbered_per_doc_and_indexed_across_the_project() {
-        let examples = examples_in_source(LIBRARY, Edition::LATEST, 0, "Lib").unwrap();
+        let examples =
+            examples_in_source(LIBRARY, Edition::LATEST, 0, "Lib", TargetProfile::host()).unwrap();
         let numbers: Vec<usize> = examples.iter().map(|example| example.number).collect();
         assert_eq!(numbers, [1, 2, 1]);
         assert!(examples.iter().all(|example| example.index == 0));
+    }
+
+    /// E32: a declaration that `@cfg` leaves out for the target has no examples.
+    #[test]
+    fn examples_are_those_of_the_declarations_of_the_target() {
+        use crate::target::{Target, Triple};
+        let code = |os: &str| {
+            format!(
+                "/// ```tsuzuri\n/// Lib.code\n/// ```\n@cfg(os = \"{os}\")\ndef code :: i64 = 1\n"
+            )
+        };
+        let source = code("macos") + &code("windows");
+        for (triple, line) in [
+            (Triple::Aarch64AppleDarwin, 1),
+            (Triple::X86_64WindowsMsvc, 6),
+        ] {
+            let target = TargetProfile::from_target(Target::Native, Some(triple));
+            let examples = examples_in_source(&source, Edition::LATEST, 0, "Lib", target).unwrap();
+            let lines: Vec<usize> = examples.iter().map(|example| example.line).collect();
+            assert_eq!(lines, [line], "{triple:?}");
+        }
     }
 
     #[test]
