@@ -620,7 +620,8 @@ pub(crate) fn analyze_inputs_for_editor_cached(
         .map(|input| input.origin == ModuleOrigin::User && input.package.is_some())
         .collect();
     let has_deps = package_summary::applies(inputs);
-    let dep_key = has_deps.then(|| package_summary::dependency_key(&EDITOR_IDENTITY, inputs));
+    // The language server loads every project for the machine that it runs on (E31).
+    let dep_key = has_deps.then(|| package_summary::dependency_key(&EDITOR_IDENTITY, None, inputs));
     if allow_reduced
         && let Some(dep_key) = dep_key
         && dep_cache.iter().any(|entry| entry.dep_key == dep_key)
@@ -932,7 +933,7 @@ fn analyze_inputs_unannotated(
     }) {
         // The phase of a summary that was found begins with its key and its decoding.
         let started = timings::start();
-        let key = package_summary::dependency_key(cache.identity(), inputs);
+        let key = package_summary::dependency_key(cache.identity(), cache.target(), inputs);
         let stored = cache.read_summary();
         let summary = stored
             .as_deref()
@@ -2290,7 +2291,7 @@ mod tests {
         assert!(expected.starts_with("Ok(CheckedModule"));
         let temporary = driver::TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
         let root = temporary.path.join("cache");
-        let project = frontend_cache::ProjectKey::new(&temporary.path, "program").unwrap();
+        let project = frontend_cache::ProjectKey::new(&temporary.path, "program", None).unwrap();
         let mut outcomes = Vec::new();
         for threads in [1, 2, 8] {
             let _ = std::fs::remove_dir_all(root.join("frontend"));

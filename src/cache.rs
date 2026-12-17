@@ -3777,6 +3777,9 @@ mod tests {
             archive_files: Default::default(),
             archives: Default::default(),
             packages: Default::default(),
+            target: crate::target::TargetProfile::host(),
+            cache_target: None,
+            inactive: Vec::new(),
         };
         let options = BuildOptions::default();
         let links = crate::driver::LinkInputs::default();
@@ -4108,6 +4111,9 @@ mod tests {
             archive_files: Default::default(),
             archives: Default::default(),
             packages: Default::default(),
+            target: crate::target::TargetProfile::host(),
+            cache_target: None,
+            inactive: Vec::new(),
         };
         let options = BuildOptions {
             emit: Emit::Object,
@@ -4888,6 +4894,9 @@ mod tests {
             archive_files: Default::default(),
             archives: Default::default(),
             packages: Default::default(),
+            target: crate::target::TargetProfile::host(),
+            cache_target: None,
+            inactive: Vec::new(),
         };
         let links = crate::driver::LinkInputs::default();
         let frontend = InputFrontendSettings {

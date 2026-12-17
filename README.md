@@ -551,6 +551,8 @@ index = "https://example.org/tsuzuri-index.git"
 
 互換性のない版（`1.x` と `2.x`）への要求は、1 つにまとまらず、別々のパッケージとして同じビルドに共存します。型・インスタンス・シンボルは版ごとに別で、片方の型の値をもう片方に渡すと `E1003` です。パッケージのコードが名前で参照できるのは、自分のモジュール、自分の `[dependencies]` に書いたパッケージ、標準ライブラリだけです（依存パッケージがさらに依存しているパッケージは、自分の `[dependencies]` に足してから参照します）。同じパッケージの 2 つの版を 1 つのマニフェストで使うときは、`common-v2 = { package = "common", version = "2.0.0", namespace = "Acme::CommonV2" }` のようにキーと名前空間を分けます。ホストへ公開される `export def` はルートパッケージのものだけです。詳細は [直接依存だけを名指しできる名前解決と版の共存](docs/language.md#直接依存だけを名指しできる名前解決と版の共存) を参照してください。
 
+1 つのパッケージに OS ごとの実装を置くときは、`[sources]` にディレクトリとターゲットを書きます。`macos = ["MacOS"]`・`windows = ["Windows"]`・`linux = ["Linux"]`（ほかに `unix`・`wasm`）のディレクトリは、そのターゲットのビルドと検査だけが読みます。`excludes = ["docs", "examples"]` のディレクトリは、パッケージに含まれません。`common` を省くと、ほかのキーに書いていないディレクトリがすべてのターゲットで読まれます。依存パッケージの `[sources]` も、同じターゲットで評価されます。`tsuzuri check app --target x86_64-pc-windows-msvc` と `tsuzuri audit app --target ...` は、開発機と違う OS のディレクトリを検査します。内容のハッシュ、`.tzlib`、`tsuzuri fmt`（`[sources]` のあるディレクトリ）は、すべてのターゲットのソースを対象にします。詳細は [ターゲット別のソース](docs/language.md#ターゲット別のソースsources) を参照してください。
+
 `[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン（`YYYY.MM.DD+stable.N`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
@@ -825,11 +827,12 @@ summary: 2 breaking, 1 non-breaking
 
 ### 信頼境界と権限 (`tsuzuri audit`)
 
-`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` アノテーションを報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。
+`tsuzuri audit [PATH]` は、プロジェクトを `check` と同じに検査し、パッケージごとに、コードが使う権限（std の関数と `extern` から導出）、マニフェストが許す権限、`extern` の関数の `@trusted` アノテーションを報告します。ルートの `Tsuzuri.toml` に `[capabilities]` か依存の `capabilities` があると、`check`・`build`・`run`・`test` も許可の外の使用を `E1036` で止めます。宣言がなければ何も検査せず、出力は変わりません（[コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)）。`--target` を付けると、そのターゲットのソースを検査します。`[sources]` がほかのターゲットに割り当てたディレクトリの `extern` の宣言も、構文から読み取って報告に加えます。
 
 ```sh
 tsuzuri audit app
 tsuzuri audit app --json --deny-warnings
+tsuzuri audit app --target x86_64-pc-windows-msvc
 ```
 
 ### 知識グラフ (`target/tz/kg`、`tsuzuri kg`)
@@ -950,7 +953,7 @@ target の一覧、CI が確かめている範囲（tier）、制限は [対応�
 ### コマンド書式
 
 ```text
-tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel]
+tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel] [--target native|wasm32|wasm64|TRIPLE]
 tsuzuri [build] source.tz|source.tt|source.tc|directory [options]
 tsuzuri run Main.tz|directory [-O0|-O1|-O2|-O3|-Os|-Oz] [--cpu generic|native] [--target native|TRIPLE] [--json]
 tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
@@ -971,7 +974,7 @@ tsuzuri publish directory --git URL --rev COMMIT [--json]
 tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
 tsuzuri api-diff old new [--json] [--effective]
 tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY | [--result TYPE] [--takes TYPE]...
-tsuzuri audit [PATH] [--json] [--deny-warnings]
+tsuzuri audit [PATH] [--json] [--deny-warnings] [--target native|wasm32|wasm64|TRIPLE]
 tsuzuri notarize Name.app --keychain-profile NAME
 tsuzuri prove [source.tz|directory] [--function NAME]... [--prove-timeout SECONDS] [--json]
 tsuzuri build|run|test|check ... [--contracts off|check|test|prove]
@@ -1001,7 +1004,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | オプション | 説明 |
 | --- | --- |
 | `-o`, `--output PATH` | 出力先パスを指定します（親ディレクトリは自動作成されます）。 |
-| `--target native\|wasm32\|wasm64\|TRIPLE` | ターゲット環境を指定します（既定: `native`。`wasm64` は 64-bit 線形メモリ。`TRIPLE` は対応する 5 環境の 9 個の native の名前で、`tsuzuri --help` に一覧が出ます）。ビルド機で動かせない `TRIPLE` の `run`・`test` は、`TSUZURI_RUNNER` にランナーを指定したときだけ動きます。 |
+| `--target native\|wasm32\|wasm64\|TRIPLE` | ターゲット環境を指定します（既定: `native`。`wasm64` は 64-bit 線形メモリ。`TRIPLE` は対応する 5 環境の 9 個の native の名前で、`tsuzuri --help` に一覧が出ます）。ビルド機で動かせない `TRIPLE` の `run`・`test` は、`TSUZURI_RUNNER` にランナーを指定したときだけ動きます。`check` と `audit` はコードを生成せず、`Tsuzuri.toml` の `[sources]` がそのターゲットに割り当てたディレクトリを検査します。 |
 | `--emit exe\|object\|llvm\|header\|wasm\|wgsl\|wgsl-relaxed\|spirv\|spirv-relaxed\|shared\|bitcode\|bindings-js\|bindings-cs\|bindings-py\|bindings-cpp\|bindings-swift\|app\|tzlib` | 出力成果物の種類（既定: native は `exe`、WASM は `wasm`）。`wgsl` は厳密な `i32`／`i32u` の GPU カーネル、`wgsl-relaxed` は緩い `f32` を含むカーネルの WGSL、`spirv` は Vulkan 用の厳密なカーネル（`i32`・`i32u`・`i64`・`i64u`・`f32`）、`spirv-relaxed` は緩い `f32` のカーネルの SPIR-V で、どれも `-O`・`--target`・`--cpu` と併用できません。`bindings-js` は `--target wasm32` で JavaScript のグルー `<name>.mjs` と TypeScript 宣言 `<name>.d.mts` を出します（`--wasm-feature threads` でスレッドプール版）。`shared` は native の共有ライブラリ、`bitcode` は C・C++ のホストが `-flto=thin` で小さな公開関数を inline できる ThinLTO の LLVM bitcode（native と wasm32。同じ Clang でリンクする。C ランタイムを使うプログラムには `llvm-link` が要る）、`bindings-cs`／`bindings-py`／`bindings-cpp`／`bindings-swift` はそれを呼ぶ C#／Python／C++／Swift のバインディングです。`app` は macOS のアプリケーションバンドル `Name.app`（macOS のホストと Apple のターゲットだけ。`[macos] bundle_id` が必要で、ad-hoc か `[macos] sign_identity` で署名し、`-g` は `Name.app.dSYM` を作ります）です。`tzlib` は、`Tsuzuri.toml` のあるパッケージ（`Main.tz` は不要）を検査してから、マニフェストとソースを 1 つのファイル `<name>.tzlib` に書き出します（`-o` は `.tzlib` で終わるパス。`--target`・`-O`・`--cpu` などコード生成のオプションとは併用できません）。 |
 | `-O0` ～ `-O3` | 最適化レベル（既定: `-O3`。高速化のために精度を損なう fast-math などは使用しません）。 |
 | `-Os`, `-Oz` | サイズ重視の最適化（`build` と `run` だけ。`test`・`bench`・`repl`・`script` は `-O0`〜`-O3` だけ）。生成する LLVM IR は `-O3` と同じで（native の関数値の inline 属性 `alwaysinline` だけは、`-O0`・`-Os`・`-Oz` で外れます）、Clang に渡すレベルだけが変わります。意味・トラップ・`-g` は変わりません。 |

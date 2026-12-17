@@ -1776,7 +1776,7 @@ fn manifest_accepts_registry_dependencies_and_index() {
         ),
         (
             "[registry]\nindex = \"https://e.org/a.git\"\n[registry]",
-            "expected [package] followed by optional [dependencies], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+            "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
         ),
         (
             "[windows]\nunknown = \"x\"",
@@ -7208,5 +7208,1131 @@ fn effective_api_diff_tells_the_versions_of_a_package_apart() {
             assert_success(&output);
             assert_eq!(String::from_utf8_lossy(&output.stdout), unchanged);
         }
+    }
+}
+
+// E31: the `[sources]` section of a manifest and `--target` of `check` and `audit`: the
+// directories of a package that hold its sources, the targets that each is for, and the
+// directories that are no part of it.
+
+use tsuzuri::driver::{AnalysisKind, Project, SourceError};
+use tsuzuri::target::TargetProfile;
+
+/// Every kind of target that `--target` names, with the operating system of its `[sources]`
+/// key, if it has one, and whether it is of the `unix` family.
+const TARGETS: [(&str, Option<&str>, bool); 8] = [
+    ("aarch64-apple-darwin", Some("macos"), true),
+    ("x86_64-unknown-linux-gnu", Some("linux"), true),
+    ("aarch64-unknown-linux-musl", Some("linux"), true),
+    ("x86_64-pc-windows-msvc", Some("windows"), false),
+    ("aarch64-pc-windows-gnu", Some("windows"), false),
+    ("wasm32", None, false),
+    ("wasm64", None, false),
+    // The machine that runs the test, which the checks below tell from `cfg!`.
+    (
+        "native",
+        if cfg!(target_os = "macos") {
+            Some("macos")
+        } else if cfg!(target_os = "linux") {
+            Some("linux")
+        } else if cfg!(windows) {
+            Some("windows")
+        } else {
+            None
+        },
+        cfg!(unix),
+    ),
+];
+
+fn profile(target: &str) -> TargetProfile {
+    let (target, triple) = tsuzuri::target::parse_target(target).unwrap();
+    TargetProfile::from_target(target, triple)
+}
+
+fn load_for(directory: &Path, target: &str) -> Result<Project, SourceError> {
+    Project::load_for_target(
+        directory,
+        AnalysisKind::Tests,
+        profile(target),
+        tsuzuri::parallel::Parallelism::library(),
+    )
+}
+
+/// The sources of the package in `directory` that a load for `target` selects, and the ones
+/// that it keeps for other targets, by `/`-separated path from the package root.
+#[track_caller]
+fn selection(directory: &Path, target: &str) -> (Vec<String>, Vec<String>) {
+    let project = load_for(directory, target)
+        .unwrap_or_else(|error| panic!("{target}: {}", error.diagnostic.message));
+    assert_eq!(project.target, profile(target));
+    let paths = |sources: &[tsuzuri::driver::SourceFile]| -> Vec<String> {
+        sources
+            .iter()
+            .filter(|source| source.origin == tsuzuri::check::ModuleOrigin::User)
+            .map(|source| {
+                source
+                    .relative_path
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect()
+    };
+    (paths(&project.sources), paths(&project.inactive))
+}
+
+/// The code, the kind and the message of the error of a load for `target`.
+#[track_caller]
+fn load_error(directory: &Path, target: &str) -> (&'static str, Option<&'static str>, String) {
+    let error = match load_for(directory, target) {
+        Ok(_) => panic!("{target}: the package loads"),
+        Err(error) => error.diagnostic,
+    };
+    (error.code, error.kind, error.message.clone())
+}
+
+const UNIT: &str = "def one :: i64\nfn one = 1\n";
+
+fn sources_manifest(section: &str) -> String {
+    format!("[package]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[sources]\n{section}")
+}
+
+fn owned(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| (*path).to_owned()).collect()
+}
+
+/// Each target takes the root, the common directories and the directories of its own keys;
+/// the directories of the other keys stay out of the program, and `excludes` out of the package.
+#[test]
+fn sources_select_the_directories_of_each_target() {
+    let scratch = Scratch::new("sources-select");
+    let files = [
+        "Top.tz",
+        "Core/Shared.tz",
+        "Core/Deep/Inner.tz",
+        "MacOS/Backend.tz",
+        "Windows/Backend.tz",
+        "Linux/Backend.tz",
+        "Unix/Signals.tz",
+        "Posix/Threads.tz",
+        "backends/Shared.tz",
+        "backends/web/Canvas.tz",
+        "docs/Sample.tz",
+        "examples/demo/Main.tz",
+        "Tools/Generate.tz",
+    ];
+    for file in files {
+        scratch.write(&format!("kit/{file}"), UNIT);
+    }
+    // An empty directory of a key is a directory of that key.
+    fs::create_dir_all(scratch.path("kit/Empty")).unwrap();
+    let kit = scratch.path("kit");
+    // The expected sources are spelled out from the rule: the files of `always`, and those of
+    // each key that names the target.
+    let expect = |section: &str, always: &[&str], by_key: &[(&str, &[&str])], outside: &[&str]| {
+        scratch.write("kit/Tsuzuri.toml", &sources_manifest(section));
+        for (target, os, unix) in TARGETS {
+            let matches = |key: &str| match key {
+                "unix" => unix,
+                "wasm" => target.starts_with("wasm"),
+                key => os == Some(key),
+            };
+            let mut selected = owned(always);
+            let mut inactive = Vec::new();
+            for (path, keys) in by_key {
+                if keys.iter().any(|key| matches(key)) {
+                    selected.push((*path).to_owned());
+                } else {
+                    inactive.push((*path).to_owned());
+                }
+            }
+            selected.sort();
+            inactive.sort();
+            let found = selection(&kit, target);
+            assert_eq!(found.0, selected, "{section}: selected for {target}");
+            assert_eq!(found.1, inactive, "{section}: inactive for {target}");
+            for path in outside {
+                assert!(
+                    !found.0.iter().chain(&found.1).any(|found| found == path),
+                    "{section}: {path} for {target}"
+                );
+            }
+        }
+    };
+    let keys = "excludes = [\"docs\", \"examples/demo\"]\nmacos = [\"MacOS\", \"Unix\"]\nwindows = [\"Windows\", \"Empty\"]\nlinux = [\"Linux\", \"Unix\"]\nunix = [\"Posix\"]\nwasm = [\"backends/web\"]\n";
+    let common = [
+        "Top.tz",
+        "Core/Shared.tz",
+        "Core/Deep/Inner.tz",
+        "backends/Shared.tz",
+        "Tools/Generate.tz",
+    ];
+    let by_key: [(&str, &[&str]); 6] = [
+        ("MacOS/Backend.tz", &["macos"]),
+        ("Windows/Backend.tz", &["windows"]),
+        ("Linux/Backend.tz", &["linux"]),
+        // `Unix` is a directory of two keys, and still one directory.
+        ("Unix/Signals.tz", &["macos", "linux"]),
+        ("Posix/Threads.tz", &["unix"]),
+        ("backends/web/Canvas.tz", &["wasm"]),
+    ];
+    let excluded = ["docs/Sample.tz", "examples/demo/Main.tz"];
+    // `common` left out and `common = ["*"]` are the same.
+    expect(keys, &common, &by_key, &excluded);
+    expect(
+        &format!("common = [\"*\"]\n{keys}"),
+        &common,
+        &by_key,
+        &excluded,
+    );
+    // An explicit `common` leaves out every directory that no key lists; the root stays.
+    expect(
+        "common = [\"Core\"]\nexcludes = [\"docs\"]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\", \"Empty\"]\nwasm = [\"backends/web\"]\n",
+        &["Top.tz", "Core/Shared.tz", "Core/Deep/Inner.tz"],
+        &[
+            ("MacOS/Backend.tz", &["macos"]),
+            ("Windows/Backend.tz", &["windows"]),
+            ("backends/web/Canvas.tz", &["wasm"]),
+        ],
+        &[
+            "docs/Sample.tz",
+            "examples/demo/Main.tz",
+            "Tools/Generate.tz",
+            "Linux/Backend.tz",
+            "backends/Shared.tz",
+            "Unix/Signals.tz",
+            "Posix/Threads.tz",
+        ],
+    );
+    expect(
+        "common = []\nlinux = [\"Linux\"]\n",
+        &["Top.tz"],
+        &[("Linux/Backend.tz", &["linux"])],
+        &["Core/Shared.tz", "MacOS/Backend.tz", "docs/Sample.tz"],
+    );
+    // Without a section, and with an empty one, every file is a source for every target.
+    let mut every = owned(&files);
+    every.sort();
+    for manifest in [
+        "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n".to_owned(),
+        sources_manifest(""),
+    ] {
+        scratch.write("kit/Tsuzuri.toml", &manifest);
+        for (target, ..) in TARGETS {
+            assert_eq!(
+                selection(&kit, target),
+                (every.clone(), Vec::new()),
+                "{target}"
+            );
+        }
+        // The loads that name no target take the sources of this machine.
+        let plain = Project::load_for_tests(&kit).unwrap();
+        assert_eq!(plain.target, TargetProfile::host());
+        assert!(plain.inactive.is_empty());
+    }
+}
+
+/// A directory of `excludes` is not read at all: it may be missing, hold what module discovery
+/// refuses, or be a symbolic link. Its name is still checked against the directory entry.
+#[test]
+fn sources_excludes_are_not_walked() {
+    let scratch = Scratch::new("sources-excludes");
+    let kit = scratch.path("kit");
+    scratch.write("kit/Top.tz", UNIT);
+    let manifest = |section: &str| scratch.write("kit/Tsuzuri.toml", &sources_manifest(section));
+    let top = (owned(&["Top.tz"]), Vec::new());
+    // A directory that is not there, as in a fetched package or an unpacked `.tzlib`.
+    manifest("excludes = [\"docs\", \"examples/demo\", \"bench/data/raw\"]\n");
+    for (target, ..) in TARGETS {
+        assert_eq!(selection(&kit, target), top, "{target}");
+    }
+    // 17 directories below the package are one more than module discovery walks.
+    let deep = format!("docs/{}", ["d"; 17].join("/"));
+    scratch.write(&format!("kit/{deep}/Deep.tz"), UNIT);
+    scratch.write("kit/docs/Broken.tz", "not a source (((\n");
+    scratch.write(
+        "kit/examples/demo/Main.tz",
+        "def main :: unit -> i32 = \\() -> missing\n",
+    );
+    scratch.write("kit/examples/Shown.tz", UNIT);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(scratch.path("kit/Top.tz"), scratch.path("kit/docs/Link.tz"))
+            .unwrap();
+        std::os::unix::fs::symlink(scratch.path("kit/examples"), scratch.path("kit/docs/loop"))
+            .unwrap();
+    }
+    for (target, ..) in TARGETS {
+        assert_eq!(
+            selection(&kit, target),
+            (owned(&["Top.tz", "examples/Shown.tz"]), Vec::new()),
+            "{target}"
+        );
+    }
+    // Without the entry the walk goes there, and refuses what it finds.
+    manifest("excludes = [\"examples/demo\"]\n");
+    let (code, kind, _) = load_error(&kit, "native");
+    if cfg!(unix) {
+        assert_eq!((code, kind), ("E1011", Some("symlink_not_followed")));
+    } else {
+        assert_eq!((code, kind), ("E1017", Some("module_discovery_limit")));
+    }
+    // The directory itself may be a symbolic link, which is not followed.
+    #[cfg(unix)]
+    {
+        scratch.write("elsewhere/Other.tz", UNIT);
+        std::os::unix::fs::symlink(scratch.path("elsewhere"), scratch.path("kit/linked")).unwrap();
+        manifest("excludes = [\"docs\", \"examples/demo\", \"linked\"]\n");
+        for (target, ..) in TARGETS {
+            assert_eq!(
+                selection(&kit, target),
+                (owned(&["Top.tz", "examples/Shown.tz"]), Vec::new()),
+                "{target}"
+            );
+        }
+        manifest("excludes = [\"docs\", \"examples/demo\"]\n");
+        let (code, kind, _) = load_error(&kit, "native");
+        assert_eq!((code, kind), ("E1011", Some("symlink_not_followed")));
+        fs::remove_file(scratch.path("kit/linked")).unwrap();
+    }
+    // The entry is spelled as the directory entry is, on every file system: `docs` here.
+    manifest("excludes = [\"Docs\", \"examples/demo\"]\n");
+    for (target, ..) in TARGETS {
+        assert_eq!(
+            load_error(&kit, target),
+            (
+                "E1011",
+                Some("source_filename_case_mismatch"),
+                "[sources] excludes lists 'Docs', but the directory entry is 'docs'; write it exactly as it is, including case".to_owned()
+            ),
+            "{target}"
+        );
+    }
+    manifest("excludes = [\"docs\", \"examples/Demo\"]\n");
+    assert_eq!(
+        load_error(&kit, "native"),
+        (
+            "E1011",
+            Some("source_filename_case_mismatch"),
+            "[sources] excludes lists 'examples/Demo', but the directory entry is 'demo'; write it exactly as it is, including case".to_owned()
+        )
+    );
+    // `excludes` lists directories: a file is refused, also on the way to one.
+    scratch.write("kit/notes", "text\n");
+    for (entry, target) in [("notes", "native"), ("notes/old", "wasm32")] {
+        manifest(&format!(
+            "excludes = [\"docs\", \"examples/demo\", \"{entry}\"]\n"
+        ));
+        assert_eq!(
+            load_error(&kit, target),
+            (
+                "E1011",
+                Some("invalid_source_path"),
+                format!(
+                    "[sources] excludes lists '{entry}', which is not a directory; [sources] lists directories"
+                )
+            )
+        );
+    }
+}
+
+/// The directories of `common` and of the target keys are checked whatever the target: each is
+/// a real directory, spelled as its directory entry is.
+#[test]
+fn sources_directories_are_checked_for_every_target() {
+    let scratch = Scratch::new("sources-directories");
+    let kit = scratch.path("kit");
+    scratch.write("kit/Top.tz", UNIT);
+    scratch.write("kit/MacOS/Backend.tz", UNIT);
+    scratch.write("kit/backends/d3d/Device.tz", UNIT);
+    scratch.write("kit/Plain", "a file\n");
+    fs::create_dir_all(scratch.path("kit/Windows")).unwrap();
+    let manifest = |section: &str| scratch.write("kit/Tsuzuri.toml", &sources_manifest(section));
+    // Every target reports the same directory, also the targets that do not use it.
+    let refused = |section: &str, kind: &str, message: &str| {
+        manifest(section);
+        for (target, ..) in TARGETS {
+            assert_eq!(
+                load_error(&kit, target),
+                ("E1011", Some(kind), message.to_owned()),
+                "{section} for {target}"
+            );
+        }
+    };
+    const MISSING: &str = "which does not exist; create the directory or remove the entry";
+    refused(
+        "macos = [\"MacOS\"]\nlinux = [\"Linux\"]\n",
+        "invalid_source_path",
+        &format!("[sources] linux lists 'Linux', {MISSING}"),
+    );
+    refused(
+        "common = [\"Core\"]\n",
+        "invalid_source_path",
+        &format!("[sources] common lists 'Core', {MISSING}"),
+    );
+    refused(
+        "windows = [\"backends/vulkan\"]\n",
+        "invalid_source_path",
+        &format!("[sources] windows lists 'backends/vulkan', {MISSING}"),
+    );
+    refused(
+        "wasm = [\"web/canvas\"]\n",
+        "invalid_source_path",
+        &format!("[sources] wasm lists 'web/canvas', {MISSING}"),
+    );
+    refused(
+        "unix = [\"Plain\"]\n",
+        "invalid_source_path",
+        "[sources] unix lists 'Plain', which is not a directory; [sources] lists directories",
+    );
+    refused(
+        "unix = [\"Plain/Below\"]\n",
+        "invalid_source_path",
+        "[sources] unix lists 'Plain/Below', which is not a directory; [sources] lists directories",
+    );
+    // `MacOS` is there; a file system that ignores case would find it as `macOS` too.
+    refused(
+        "macos = [\"macOS\"]\n",
+        "source_filename_case_mismatch",
+        "[sources] macos lists 'macOS', but the directory entry is 'MacOS'; write it exactly as it is, including case",
+    );
+    refused(
+        "windows = [\"Backends/d3d\"]\n",
+        "source_filename_case_mismatch",
+        "[sources] windows lists 'Backends/d3d', but the directory entry is 'backends'; write it exactly as it is, including case",
+    );
+    refused(
+        "common = [\"backends/D3D\"]\n",
+        "source_filename_case_mismatch",
+        "[sources] common lists 'backends/D3D', but the directory entry is 'd3d'; write it exactly as it is, including case",
+    );
+    #[cfg(unix)]
+    {
+        scratch.write("elsewhere/Other.tz", UNIT);
+        std::os::unix::fs::symlink(scratch.path("elsewhere"), scratch.path("kit/Linked")).unwrap();
+        std::os::unix::fs::symlink(scratch.path("elsewhere"), scratch.path("kit/backends/far"))
+            .unwrap();
+        for entry in ["Linked", "backends/far"] {
+            refused(
+                &format!("common = [\"MacOS\"]\nlinux = [\"{entry}\"]\n"),
+                "symlink_not_followed",
+                &format!(
+                    "[sources] linux lists '{entry}', which is or passes through a symbolic link; module discovery does not follow symbolic links"
+                ),
+            );
+        }
+        fs::remove_file(scratch.path("kit/Linked")).unwrap();
+        fs::remove_file(scratch.path("kit/backends/far")).unwrap();
+    }
+    // Directories that are there, one of them empty.
+    manifest("macos = [\"MacOS\"]\nwindows = [\"Windows\", \"backends/d3d\"]\n");
+    for (target, os, _) in TARGETS {
+        let (selected, inactive) = selection(&kit, target);
+        let mut all = selected.clone();
+        all.extend(inactive);
+        all.sort();
+        assert_eq!(
+            all,
+            owned(&["MacOS/Backend.tz", "Top.tz", "backends/d3d/Device.tz"]),
+            "{target}"
+        );
+        assert_eq!(
+            selected.contains(&"MacOS/Backend.tz".to_owned()),
+            os == Some("macos"),
+            "{target}"
+        );
+        assert_eq!(
+            selected.contains(&"backends/d3d/Device.tz".to_owned()),
+            os == Some("windows"),
+            "{target}"
+        );
+    }
+}
+
+/// With an explicit `common`, a directory that no key lists is no part of the package for any
+/// target: the content hash of the directory and of a commit, the package store, the `.tzlib`,
+/// `fmt` and `audit` leave it out, as the load does.
+#[test]
+fn sources_with_an_explicit_common_leave_unlisted_directories_out() {
+    let scratch = Scratch::new("sources-explicit");
+    let manifest = sources_manifest(
+        "common = [\"Core\"]\nexcludes = [\"docs\"]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n",
+    );
+    let files = [
+        ("Tsuzuri.toml", manifest.as_str()),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ("Core/Shared.tz", UNIT),
+        ("MacOS/Backend.tz", UNIT),
+        ("Windows/Backend.tz", UNIT),
+    ];
+    // Neither parses: a command that read one of them would fail.
+    let left_out = [
+        ("Tools/Generate.tz", "def  broken ::: (((\n"),
+        ("docs/Sample.tz", "def  broken ::: (((\n"),
+    ];
+    write_files(&scratch, "kit", &files);
+    write_files(&scratch, "kit", &left_out);
+    let expected = sha256_of(&files);
+    // The directory and the commit, which has the files that are left out too.
+    let repository = scratch.repository("kit");
+    let committed: Vec<(&str, &[u8])> = files
+        .iter()
+        .chain(&left_out)
+        .map(|(path, text)| (*path, text.as_bytes()))
+        .collect();
+    let rev = repository.commit(&committed);
+    let url = repository.url();
+    let output = scratch.here(&["publish", "kit", "--git", &url, "--rev", &rev]);
+    assert_success(&output);
+    let entry = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        entry.contains(&format!("\"sha256\": \"{expected}\"")),
+        "{entry}"
+    );
+    for directory in ["Tools", "docs"] {
+        assert!(
+            !scratch.store(&expected).join(directory).exists(),
+            "{directory}"
+        );
+    }
+    // The `.tzlib` holds the files of every target and nothing else.
+    fs::create_dir_all(scratch.path("dist")).unwrap();
+    let built = native("dist/kit.tzlib");
+    assert_success(&scratch.here(&["build", "kit", "--emit", "tzlib", "-o", &built]));
+    assert!(
+        fs::read(scratch.path("dist/kit.tzlib")).unwrap() == reference_tzlib(&files, None),
+        "the .tzlib is the one of the layout"
+    );
+    // The commands that read the sources of every target do not read them either.
+    for arguments in [
+        &["fmt", "--check", "kit"][..],
+        &["audit", "kit", "--deny-warnings"],
+        &["audit", "kit", "--target", "x86_64-pc-windows-msvc"],
+        &["check", "kit", "--target", "wasm32"],
+    ] {
+        assert_success(&scratch.here(arguments));
+    }
+}
+
+/// A git dependency whose commit spells a directory of its `[sources]` in another case is
+/// refused, as such a package directory and such a `.tzlib` are. The package store may lack a
+/// listed directory, so leaving the directory out would lose its sources without a word.
+#[test]
+fn sources_of_a_git_dependency_are_spelled_as_its_commit_has_them() {
+    let scratch = Scratch::new("sources-git-case");
+    for (index, (section, files, key, entry, found)) in [
+        (
+            "common = [\"Core\"]\n",
+            ["Value.tz", "core/Helper.tz"],
+            "common",
+            "Core",
+            "core",
+        ),
+        (
+            "common = [\"Core\"]\nmacos = [\"MacOS\"]\n",
+            ["Core/Helper.tz", "macOS/Os.tz"],
+            "macos",
+            "MacOS",
+            "macOS",
+        ),
+        (
+            "excludes = [\"Docs\"]\n",
+            ["Value.tz", "docs/Sample.tz"],
+            "excludes",
+            "Docs",
+            "docs",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let manifest = sources_manifest(section);
+        let mut committed = vec![("Tsuzuri.toml", manifest.as_bytes())];
+        committed.extend(files.map(|file| (file, UNIT.as_bytes())));
+        let repository = scratch.repository(&format!("kit{index}"));
+        let rev = repository.commit(&committed);
+        let app = format!("app{index}");
+        scratch.write(
+            &format!("{app}/Tsuzuri.toml"),
+            &app_manifest(&git_dependency("kit", &repository.url(), &rev)),
+        );
+        scratch.write(
+            &format!("{app}/Main.tz"),
+            "def main :: unit -> i32 = \\() -> 0\n",
+        );
+        assert_error(
+            &scratch.here(&["fetch", &app]),
+            "E1011",
+            &format!(
+                "[sources] {key} of git dependency 'kit' lists '{entry}', but the directory in its commit is '{found}'"
+            ),
+        );
+    }
+}
+
+/// Copilot review of PR #339: a git dependency whose commit has a file or a symbolic link where
+/// its `[sources]` lists a directory is refused, as such a package directory is. A symbolic link
+/// that `excludes` lists, and a directory that the commit does not have, are no error.
+#[test]
+fn sources_of_a_git_dependency_are_directories_of_its_commit() {
+    let scratch = Scratch::new("sources-git-kinds");
+    for (index, (section, mode, path, message)) in [
+        (
+            "windows = [\"Windows\"]\n",
+            "100644",
+            "Windows",
+            Some((
+                "E1011",
+                "[sources] windows of git dependency 'kit' lists 'Windows', which is not a directory; [sources] lists directories",
+            )),
+        ),
+        (
+            "windows = [\"Windows\"]\n",
+            "120000",
+            "Windows",
+            Some((
+                "E1011",
+                "[sources] windows of git dependency 'kit' lists 'Windows', which is or passes through a symbolic link; module discovery does not follow symbolic links",
+            )),
+        ),
+        (
+            "macos = [\"Apple/MacOS\"]\n",
+            "120000",
+            "Apple",
+            Some((
+                "E1011",
+                "[sources] macos of git dependency 'kit' lists 'Apple/MacOS', which is or passes through a symbolic link; module discovery does not follow symbolic links",
+            )),
+        ),
+        ("excludes = [\"Docs\"]\n", "120000", "Docs", None),
+        ("excludes = [\"Docs.tz\"]\n", "120000", "Docs.tz", None),
+        ("windows = [\"Windows\"]\n", "100644", "Other", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let manifest = sources_manifest(section);
+        let repository = scratch.repository(&format!("kit{index}"));
+        let entries: Vec<Entry> = vec![
+            (
+                "Tsuzuri.toml".to_owned(),
+                "100644",
+                "blob",
+                repository.blob(manifest.as_bytes()),
+            ),
+            (
+                "Top.tz".to_owned(),
+                "100644",
+                "blob",
+                repository.blob(UNIT.as_bytes()),
+            ),
+            (path.to_owned(), mode, "blob", repository.blob(b"Top.tz")),
+        ];
+        let rev = repository.commit_entries(&entries);
+        let app = format!("app{index}");
+        scratch.write(
+            &format!("{app}/Tsuzuri.toml"),
+            &app_manifest(&git_dependency("kit", &repository.url(), &rev)),
+        );
+        scratch.write(
+            &format!("{app}/Main.tz"),
+            "def main :: unit -> i32 = \\() -> 0\n",
+        );
+        let output = scratch.here(&["fetch", &app]);
+        match message {
+            Some((code, message)) => assert_error(&output, code, message),
+            None => assert_success(&output),
+        }
+    }
+}
+
+/// A check for another target than this machine's keeps the knowledge graph of this machine's
+/// target where `[sources]` selects sources by target, and writes it where it selects none.
+#[test]
+fn checks_for_another_target_keep_the_knowledge_graph_of_this_machine() {
+    let scratch = Scratch::new("sources-kg");
+    let other = if cfg!(windows) { MAC } else { WINDOWS };
+    let graph = scratch.path("kg");
+    let check = |target: &str| {
+        assert_success(&scratch.here_with(
+            &["check", "kit", "--target", target],
+            &[("TSUZURI_KG", Path::new("")), ("TSUZURI_KG_DIR", &graph)],
+        ));
+    };
+    let manifest = sources_manifest("macos = [\"MacOS\"]\nwindows = [\"Windows\"]\n");
+    write_files(
+        &scratch,
+        "kit",
+        &[
+            ("Tsuzuri.toml", manifest.as_str()),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ("MacOS/Os.tz", UNIT),
+            ("Windows/Os.tz", UNIT),
+        ],
+    );
+    check(other);
+    assert!(!graph.exists());
+    check("native");
+    let written = fs::read(graph.join("manifest.json")).unwrap();
+    check(other);
+    assert_eq!(fs::read(graph.join("manifest.json")).unwrap(), written);
+    // `--kg` asks for the graph of the other target.
+    assert_success(&scratch.here_with(
+        &["check", "kit", "--target", other, "--kg"],
+        &[("TSUZURI_KG_DIR", &graph)],
+    ));
+    assert_ne!(fs::read(graph.join("manifest.json")).unwrap(), written);
+    // Without a target key every target has the same sources, and the graph is theirs.
+    fs::remove_dir_all(&graph).unwrap();
+    scratch.write(
+        "kit/Tsuzuri.toml",
+        &sources_manifest("excludes = [\"docs\"]\n"),
+    );
+    check(other);
+    assert!(graph.join("manifest.json").is_file());
+}
+
+/// E31 with E28, found when the train was integrated: the sources of other targets are inputs of
+/// the project too. No output replaces one, and `doc` replaces no directory that holds one. The
+/// directory of `wasm` is for another target on every machine that runs the tests.
+#[test]
+fn outputs_leave_the_sources_of_other_targets_alone() {
+    let scratch = Scratch::new("sources-outputs");
+    let manifest = |more: &str| sources_manifest(&format!("wasm = [\"Wasm\"{more}]\n"));
+    write_files(
+        &scratch,
+        "kit",
+        &[
+            ("Tsuzuri.toml", manifest("").as_str()),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ("Wasm/Os.tz", UNIT),
+        ],
+    );
+    // The file of a source of another target under another name.
+    if cfg!(unix) {
+        fs::hard_link(scratch.path("kit/Wasm/Os.tz"), scratch.path("kit/linked")).unwrap();
+        assert_error(
+            &scratch.here(&["build", "kit", "-o", "kit/linked"]),
+            "E2003",
+            "refusing to overwrite the input source",
+        );
+    }
+    // A directory of documentation that comes to hold a source of another target.
+    assert_success(&scratch.here(&["doc", "kit", "-o", "kit/docs"]));
+    scratch.write("kit/docs/Extra.tz", UNIT);
+    scratch.write("kit/Tsuzuri.toml", &manifest(", \"docs\""));
+    assert_error(
+        &scratch.here(&["doc", "kit", "-o", "kit/docs"]),
+        "E2003",
+        "documentation output must not contain project sources",
+    );
+    for source in ["kit/Wasm/Os.tz", "kit/docs/Extra.tz"] {
+        assert_eq!(
+            fs::read_to_string(scratch.path(source)).unwrap(),
+            UNIT,
+            "{source}"
+        );
+    }
+}
+
+/// The commands for every target do not depend on the machine (invariant 2, D4): a package
+/// whose sources are all for another target is packed, published and read from its `.tzlib` as
+/// one with sources for this machine is. No machine of the tests is `wasm`.
+#[test]
+fn a_package_with_sources_for_other_targets_only_is_packed_on_every_machine() {
+    let scratch = Scratch::new("sources-other-only");
+    let manifest = sources_manifest("wasm = [\"Web\"]\n");
+    let files = [("Tsuzuri.toml", manifest.as_str()), ("Web/Api.tz", UNIT)];
+    write_files(&scratch, "kit", &files);
+    let archive = scratch.path("kit.tzlib");
+    let archive = archive.to_str().unwrap();
+    assert_success(&scratch.here(&["build", "kit", "--emit", "tzlib", "-o", archive]));
+    assert_eq!(fs::read(archive).unwrap(), reference_tzlib(&files, None));
+    let output = scratch.here(&[
+        "publish",
+        "kit",
+        "--tzlib-url",
+        "https://example.com/kit-0.1.0.tzlib",
+    ]);
+    assert_success(&output);
+    let sha256 = format!("\"sha256\": \"{}\"", sha256_of(&files));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&sha256),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    for command in ["check", "audit"] {
+        assert_success(&scratch.here(&[command, archive]));
+    }
+    // `doc` writes the index of a package without modules for this machine, not the std pages.
+    assert_success(&scratch.here(&["doc", archive, "-o", "docs"]));
+    let pages: Vec<_> = fs::read_dir(scratch.path("docs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".md"))
+        .collect();
+    assert_eq!(pages, ["index.md"]);
+}
+
+/// Copilot review of PR #339 (round 2): a package whose sources are all for another target is a
+/// package, not std, for `test --doc` too: it has no doc examples for this machine.
+#[test]
+fn a_package_with_sources_for_other_targets_only_has_no_doc_examples_here() {
+    let scratch = Scratch::new("sources-other-doc");
+    let manifest = sources_manifest("wasm = [\"Web\"]\n");
+    write_files(
+        &scratch,
+        "kit",
+        &[
+            ("Tsuzuri.toml", manifest.as_str()),
+            (
+                "Web/Api.tz",
+                "/// ```tsuzuri\n/// let _x = 1\n/// ```\ndef one :: i64 = 1\n",
+            ),
+        ],
+    );
+    let output = scratch.here(&["test", "kit", "--doc", "--list"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+/// Copilot review of PR #339 (round 3): a symbolic link that `excludes` lists is left out
+/// whatever its name, also one with the name of a source (`Docs.tz`) that links a directory.
+#[cfg(unix)]
+#[test]
+fn an_excluded_link_with_the_name_of_a_source_is_left_out() {
+    let scratch = Scratch::new("sources-excluded-link");
+    let manifest = sources_manifest("excludes = [\"Docs.tz\"]\n");
+    write_files(
+        &scratch,
+        "kit",
+        &[
+            ("Tsuzuri.toml", manifest.as_str()),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ],
+    );
+    fs::create_dir_all(scratch.path("outside")).unwrap();
+    std::os::unix::fs::symlink(scratch.path("outside"), scratch.path("kit/Docs.tz")).unwrap();
+    for arguments in [&["check", "kit"][..], &["fmt", "--check", "kit"]] {
+        assert_success(&scratch.here(arguments));
+    }
+}
+
+/// Copilot review of PR #339: a path dependency inside the package is a package of its own also
+/// when its path has a `..` part (`vendor/../vendor/dep`). `fmt` resolves the path part by part,
+/// as the walk of the dependencies does, and leaves the files of the dependency alone, also those
+/// that its own `[sources]` leaves out.
+#[test]
+fn fmt_leaves_a_path_dependency_with_a_parent_part_alone() {
+    let scratch = Scratch::new("sources-fmt-dependency");
+    let raw = "def  raw ::   i64\nfn raw   =  1\n";
+    let manifest = format!(
+        "{}\n[dependencies]\ndep = {{ path = \"vendor/../vendor/dep\" }}\n",
+        sources_manifest("wasm = [\"Web\"]\n")
+    );
+    write_files(
+        &scratch,
+        "kit",
+        &[
+            ("Tsuzuri.toml", manifest.as_str()),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ("Web/Api.tz", UNIT),
+            (
+                "vendor/dep/Tsuzuri.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[sources]\nexcludes = [\"docs\"]\n",
+            ),
+            ("vendor/dep/Raw.tz", raw),
+            ("vendor/dep/docs/Broken.tz", "this is no source (((\n"),
+        ],
+    );
+    assert_success(&scratch.here(&["fmt", "--check", "kit"]));
+    assert_success(&scratch.here(&["fmt", "kit"]));
+    assert_eq!(
+        fs::read_to_string(scratch.path("kit/vendor/dep/Raw.tz")).unwrap(),
+        raw
+    );
+}
+
+const BACKEND_MANIFEST: &str = "[package]\nname = \"backend\"\nversion = \"1.0.0\"\n\n[sources]\nexcludes = [\"docs\", \"examples/demo\"]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n";
+/// The module `Backend::Platform::Os` of each operating system: one name with another type,
+/// so that code that uses it checks for one of the two targets only.
+const BACKEND_MAC: &str = "namespace Backend::Platform\n\ndef name :: i64\nfn name = 1\n";
+const BACKEND_WINDOWS: &str =
+    "namespace Backend::Platform\n\ndef name :: string\nfn name = \"windows\"\n";
+const USE_MAC: &str = "def id :: i64\nfn id = Backend::Platform::Os.name()\n";
+const USE_WINDOWS: &str = "def id :: string\nfn id = Backend::Platform::Os.name()\n";
+const MAC: &str = "aarch64-apple-darwin";
+const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+/// The files of the package `backend` for every target: what its content hash, its commit in
+/// the package store and its `.tzlib` hold. `docs` and `examples/demo` are no part of it.
+fn backend_files() -> [(&'static str, &'static str); 4] {
+    [
+        ("Tsuzuri.toml", BACKEND_MANIFEST),
+        ("Value.tz", "def value :: i64\nfn value = 7\n"),
+        ("MacOS/Os.tz", BACKEND_MAC),
+        ("Windows/Os.tz", BACKEND_WINDOWS),
+    ]
+}
+
+/// E31 with E28 and E29: a package with `excludes` and directories of two operating systems has
+/// one content hash as a directory, as a commit and as a `.tzlib`, and a package that depends on
+/// it in any of those forms checks the directory of the target that `--target` names.
+#[test]
+fn sources_follow_the_target_in_dependencies_of_every_kind() {
+    let scratch = Scratch::new("sources-kinds");
+    let files = backend_files();
+    write_files(&scratch, "backend", &files);
+    // What `excludes` leaves out is not read: none of this parses or checks.
+    let excluded = [
+        ("docs/Sample.tz", "not a source (((\n"),
+        (
+            "examples/demo/Main.tz",
+            "def main :: unit -> i32 = \\() -> missing\n",
+        ),
+    ];
+    write_files(&scratch, "backend", &excluded);
+    let expected = sha256_of(&files);
+    let sha_line = format!("\"sha256\": \"{expected}\"");
+
+    // The commit has the excluded files too, and a symbolic link among them, which a
+    // package may not have.
+    let repository = scratch.repository("backend");
+    let mut entries: Vec<Entry> = files
+        .iter()
+        .chain(&excluded)
+        .map(|(path, text)| {
+            let blob = repository.blob(text.as_bytes());
+            ((*path).to_owned(), "100644", "blob", blob)
+        })
+        .collect();
+    entries.push((
+        "docs/Link.tz".to_owned(),
+        "120000",
+        "blob",
+        repository.blob(b"../Value.tz"),
+    ));
+    let rev = repository.commit_entries(&entries);
+    let url = repository.url();
+
+    // The directory and the commit: `publish` compares the two hashes.
+    let output = scratch.here(&["publish", "backend", "--git", &url, "--rev", &rev]);
+    assert_success(&output);
+    let entry = String::from_utf8(output.stdout).unwrap();
+    assert!(entry.contains(&sha_line), "{entry}");
+    assert!(!scratch.store(&expected).join("docs").exists());
+    assert!(!scratch.store(&expected).join("examples").exists());
+    for file in ["Value.tz", "MacOS/Os.tz", "Windows/Os.tz"] {
+        assert!(scratch.store(&expected).join(file).is_file(), "{file}");
+    }
+
+    // The `.tzlib`: the bytes that the layout gives for the files of every target, whatever
+    // the machine that writes it.
+    fs::create_dir_all(scratch.path("dist")).unwrap();
+    let built = native("dist/backend.tzlib");
+    assert_success(&scratch.here(&["build", "backend", "--emit", "tzlib", "-o", &built]));
+    let archive = fs::read(scratch.path("dist/backend.tzlib")).unwrap();
+    assert!(
+        archive == reference_tzlib(&files, None),
+        "the .tzlib is the one of the layout"
+    );
+    let tzlib_url = "https://example.org/backend-1.0.0.tzlib";
+    for arguments in [
+        vec!["publish", "backend", "--tzlib-url", tzlib_url],
+        vec![
+            "publish",
+            "backend",
+            "--tzlib-url",
+            tzlib_url,
+            "--tzlib",
+            &built,
+        ],
+    ] {
+        let output = scratch.here(&arguments);
+        assert_success(&output);
+        let entry = String::from_utf8(output.stdout).unwrap();
+        assert!(entry.contains(&sha_line), "{arguments:?}: {entry}");
+    }
+    // A `.tzlib` with a file of an excluded directory, or with a directory that is spelled
+    // otherwise than `[sources]` lists it, is not one that `--emit tzlib` writes.
+    let mut smuggled = files.to_vec();
+    smuggled.push(("docs/Sample.tz", "def one :: i64\nfn one = 1\n"));
+    let mut respelled = files.to_vec();
+    respelled[2].0 = "Macos/Os.tz";
+    for (files, detail) in [
+        (
+            &smuggled,
+            "'docs/Sample.tz' is in a directory that [sources] of Tsuzuri.toml leaves out of the package",
+        ),
+        (
+            &respelled,
+            "[sources] macos of Tsuzuri.toml lists 'MacOS', but the directory is 'Macos'",
+        ),
+    ] {
+        let error =
+            tsuzuri::tzlib::Archive::decode(&reference_tzlib(files, None), Default::default())
+                .unwrap_err();
+        assert_eq!((error.code, error.kind), ("E2007", Some("tzlib_invalid")));
+        assert!(error.message.contains(detail), "{}", error.message);
+    }
+
+    // A source for another target is not checked, and still has to parse to be packed and to
+    // be published in either form; the error is at the file.
+    for broken in ["MacOS/Os.tz", "Windows/Os.tz"] {
+        let original = fs::read_to_string(scratch.path(&format!("backend/{broken}"))).unwrap();
+        scratch.write(&format!("backend/{broken}"), "def name :: (((\n");
+        for arguments in [
+            vec!["build", "backend", "--emit", "tzlib", "-o", &built],
+            vec!["publish", "backend", "--git", &url, "--rev", &rev],
+            vec!["publish", "backend", "--tzlib-url", tzlib_url],
+            vec![
+                "publish",
+                "backend",
+                "--tzlib-url",
+                tzlib_url,
+                "--tzlib",
+                &built,
+            ],
+        ] {
+            let output = scratch.here(&arguments);
+            assert_error(&output, "E0002", "");
+            assert!(
+                stderr(&output).contains(&native(&format!("backend/{broken}"))),
+                "{arguments:?}: {}",
+                stderr(&output)
+            );
+        }
+        scratch.write(&format!("backend/{broken}"), &original);
+    }
+    assert_eq!(
+        fs::read(scratch.path("dist/backend.tzlib")).unwrap(),
+        archive
+    );
+
+    // The same package as a dependency of each kind: a registry entry of the commit, and one of
+    // the `.tzlib` (E29) in an index of its own.
+    let mut registry = RegistryFixture::new(&scratch);
+    registry.add_entry("backend", "1.0.0", &url, &rev, &expected, &[]);
+    let index_rev = registry.commit_index();
+    let file = file_url(&scratch.path("dist/backend.tzlib"));
+    let mut tzlib_registry = RegistryFixture {
+        scratch: &scratch,
+        repositories: BTreeMap::new(),
+        versions: BTreeMap::new(),
+        index: scratch.repository("tzlib-index"),
+    };
+    tzlib_registry.add_tzlib_entry("backend", "1.0.0", &file, &expected, &[]);
+    let tzlib_index_rev = tzlib_registry.commit_index();
+    let kinds: [(&str, String, bool); 6] = [
+        (
+            "directory",
+            "backend = { path = \"../../backend\" }\n".to_owned(),
+            false,
+        ),
+        (
+            "tzlib-path",
+            "backend = { path = \"../../dist/backend.tzlib\" }\n".to_owned(),
+            false,
+        ),
+        (
+            "tzlib-url",
+            format!("backend = {{ tzlib = \"{file}\", sha256 = \"{expected}\" }}\n"),
+            true,
+        ),
+        ("git", git_dependency("backend", &url, &rev), true),
+        (
+            "registry",
+            format!(
+                "backend = {{ version = \"1.0.0\" }}\n\n[registry]\nindex = \"{}\"\nrev = \"{index_rev}\"\n",
+                registry.index.url()
+            ),
+            true,
+        ),
+        (
+            "registry-tzlib",
+            format!(
+                "backend = {{ version = \"1.0.0\" }}\n\n[registry]\nindex = \"{}\"\nrev = \"{tzlib_index_rev}\"\n",
+                tzlib_registry.index.url()
+            ),
+            true,
+        ),
+    ];
+    for (kind, dependency, fetched) in &kinds {
+        let app = format!("apps/{kind}");
+        let write = |file: &str, text: &str| scratch.write(&format!("{app}/{file}"), text);
+        write(
+            "Tsuzuri.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\nmacos = [\"Mac\"]\nwindows = [\"Win\"]\n\n[dependencies]\n{dependency}"
+            ),
+        );
+        write(
+            "Main.tz",
+            "def main :: unit -> i32 = \\() -> (Backend::Value.value()) as i32\n",
+        );
+        write("Mac/Use.tz", USE_MAC);
+        write("Win/Use.tz", USE_WINDOWS);
+        if *fetched {
+            assert_success(&scratch.here(&["fetch", &app]));
+            let lock = fs::read_to_string(scratch.path(&format!("{app}/Tsuzuri.lock"))).unwrap();
+            assert!(lock.contains(&sha_line), "{kind}: {lock}");
+        }
+        // Each target checks its own directory of the application against its own directory
+        // of the dependency; the targets without one check neither.
+        for target in [
+            MAC,
+            WINDOWS,
+            "aarch64-pc-windows-gnu",
+            "x86_64-unknown-linux-gnu",
+            "wasm32",
+            "native",
+        ] {
+            let output = scratch.here(&["check", &app, "--target", target]);
+            assert!(
+                output.status.success(),
+                "{kind} for {target}: {}",
+                stderr(&output)
+            );
+        }
+        assert_success(&scratch.here(&["check", &app]));
+        // The use of the other operating system does not check, and only where it is selected.
+        for (file, wrong, fails, passes) in [
+            ("Mac/Use.tz", USE_WINDOWS, MAC, WINDOWS),
+            ("Win/Use.tz", USE_MAC, WINDOWS, MAC),
+        ] {
+            let right = fs::read_to_string(scratch.path(&format!("{app}/{file}"))).unwrap();
+            write(file, wrong);
+            let output = scratch.here(&["check", &app, "--target", fails]);
+            assert_error(&output, "E1003", "");
+            assert!(
+                stderr(&output).contains(&native(&format!("{app}/{file}"))),
+                "{kind} for {fails}: {}",
+                stderr(&output)
+            );
+            let output = scratch.here(&["check", &app, "--target", passes]);
+            assert!(
+                output.status.success(),
+                "{kind} for {passes}: {}",
+                stderr(&output)
+            );
+            write(file, &right);
+        }
+    }
+    // The program of this machine builds and runs with the package in both local forms.
+    for kind in ["directory", "tzlib-path"] {
+        assert_error(
+            &scratch.here(&["run", &format!("apps/{kind}")]),
+            "E2005",
+            "program exited with code 7",
+        );
+    }
+    // The fetched packages have the files of every target, and nothing of `excludes`: the
+    // commit, which the git and the registry dependency share, and the unpacked `.tzlib`.
+    for directory in [scratch.store(&expected), tzlib_store(&scratch, &expected)] {
+        assert!(directory.join("MacOS/Os.tz").is_file(), "{directory:?}");
+        assert!(directory.join("Windows/Os.tz").is_file(), "{directory:?}");
+        assert!(!directory.join("docs").exists(), "{directory:?}");
+        assert!(!directory.join("examples").exists(), "{directory:?}");
     }
 }

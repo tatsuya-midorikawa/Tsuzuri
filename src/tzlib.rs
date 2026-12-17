@@ -106,7 +106,8 @@ pub const NATIVE_SETTINGS: &str =
 
 /// The `.tzlib` of the root package of `project`, which the caller has analyzed (`--emit
 /// tzlib`): its manifest and its own sources as the project read them, and nothing of its
-/// dependencies.
+/// dependencies. The sources are those of every target (E31): the ones that `[sources]` selects
+/// for other targets than the project's were not analyzed, and must parse.
 pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> {
     use crate::package::DependencySource;
     let manifest = project.root_package.as_ref().and_then(|package| {
@@ -149,7 +150,8 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
         ));
     }
     let mut files = BTreeMap::from([(MANIFEST.to_owned(), text.clone())]);
-    for source in &project.sources {
+    project.parse_inactive_sources()?;
+    for source in project.sources.iter().chain(&project.inactive) {
         if source.origin == crate::check::ModuleOrigin::User
             && source.package.as_ref() == Some(package)
         {
@@ -220,7 +222,7 @@ fn module_segment(name: &str) -> bool {
 /// The rules that the files of a `.tzlib` follow, for [`Archive::encode`] and [`Archive::decode`]
 /// alike: the manifest and 1 to 4096 sources at the paths of modules, which no file system
 /// merges, within the size limits of a package directory, with LF line endings, and a manifest
-/// that every host reads alike.
+/// that every host reads alike, whose `[sources]` leaves none of the sources out (E31).
 fn check_files(files: &BTreeMap<String, String>) -> Result<(), Refusal> {
     let Some(manifest) = files.get(MANIFEST).filter(|_| files.len() >= 2) else {
         return Err(invalid(
@@ -318,6 +320,37 @@ fn check_files(files: &BTreeMap<String, String>) -> Result<(), Refusal> {
             return Err(invalid(format!(
                 "the path of dependency '{name}' in Tsuzuri.toml has '\\' or ':'; separate its parts with '/'"
             )));
+        }
+    }
+    // E31: the sources are those that `[sources]` selects for some target, in directories that
+    // are spelled as it lists them.
+    if let Some(path) = files
+        .keys()
+        .find(|path| *path != MANIFEST && !manifest.sources.includes_all_targets_path(path))
+    {
+        return Err(invalid(format!(
+            "'{path}' is in a directory that [sources] of Tsuzuri.toml leaves out of the package"
+        )));
+    }
+    // Each part of an entry, as the store checks the package that `fetch` writes out
+    // (`validate_sources_directories`): spelled as the paths are, and a directory.
+    for (key, entry) in manifest.sources.entries() {
+        let parts: Vec<&str> = entry.split('/').collect();
+        for depth in 1..=parts.len() {
+            let prefix = parts[..depth].join("/");
+            let Some(found) = folded.get(&prefix.to_ascii_lowercase()) else {
+                break;
+            };
+            if *found != prefix {
+                return Err(invalid(format!(
+                    "[sources] {key} of Tsuzuri.toml lists '{entry}', but the directory is '{found}'"
+                )));
+            }
+            if files.contains_key(found) {
+                return Err(invalid(format!(
+                    "[sources] {key} of Tsuzuri.toml lists '{entry}', but '{found}' is a file; [sources] lists directories"
+                )));
+            }
         }
     }
     Ok(())
@@ -998,6 +1031,36 @@ mod tests {
         let manifest =
             format!("{GEOMETRY}\n[dependencies]\nb = {{ path = \"vendor/b-1.0.0.tzlib\" }}\n");
         Archive::encode(&files(&[("Point.tz", POINT), ("Tsuzuri.toml", &manifest)])).unwrap();
+    }
+
+    /// E31: each part of a `[sources]` entry is spelled as the archive's paths are and names a
+    /// directory, as the store requires of the package that `fetch` writes out
+    /// (`validate_sources_directories`), so no `.tzlib` loads that the store then refuses.
+    #[test]
+    fn sources_entries_are_checked_part_by_part() {
+        let invalid = DiagnosticKind::TzlibInvalid;
+        let manifest = |entry: &str| format!("{GEOMETRY}\n[sources]\nmacos = [\"{entry}\"]\n");
+        refuses(
+            &[
+                ("Tsuzuri.toml", &manifest("Mac/OS")),
+                ("mac/Other.tz", POINT),
+            ],
+            invalid,
+            "[sources] macos of Tsuzuri.toml lists 'Mac/OS', but the directory is 'mac'",
+        );
+        refuses(
+            &[("Mac.tz", POINT), ("Tsuzuri.toml", &manifest("Mac.tz"))],
+            invalid,
+            "[sources] macos of Tsuzuri.toml lists 'Mac.tz', but 'Mac.tz' is a file",
+        );
+        // Parts spelled as the paths are, and a directory that the archive does not hold.
+        let mac = manifest("Mac/OS");
+        Archive::encode(&files(&[
+            ("Mac/OS/Window.tz", POINT),
+            ("Tsuzuri.toml", &mac),
+        ]))
+        .unwrap();
+        Archive::encode(&files(&[("Point.tz", POINT), ("Tsuzuri.toml", &mac)])).unwrap();
     }
 
     #[test]

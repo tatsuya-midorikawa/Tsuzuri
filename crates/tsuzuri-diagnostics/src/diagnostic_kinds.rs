@@ -1143,7 +1143,10 @@ diagnostic_kinds! {
     }
     since "2026.12.14+stable.1" {
         // E0002
+        (DuplicateSourcesEntry, "duplicate_sources_entry", "E0002"),
+        (InvalidSourcesEntry, "invalid_sources_entry", "E0002"),
         (InvalidTzlibDependency, "invalid_tzlib_dependency", "E0002"),
+        (NestedSourcesDirectory, "nested_sources_directory", "E0002"),
         // E1011
         (DuplicateDependencyNamespace, "duplicate_dependency_namespace", "E1011"),
         // E1017

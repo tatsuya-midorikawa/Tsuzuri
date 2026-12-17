@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 // G17: the frontend cache under <cache root>/frontend/ must not change any output.
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
@@ -509,6 +510,30 @@ process.exitCode = result.status ?? 1;
       }
       same(refIr, redIr);
     }
+  }
+  // 14. E31: the pack is shared by every target, and keeps the parses of the sources of other targets. Checking macOS,
+  // Windows and macOS again parses each source once: the third check finds every source in the pack and rewrites
+  // neither the pack nor its manifest.
+  {
+    const targetsRoot = join(directory, "targets");
+    const kit = join(targetsRoot, "kit");
+    const targetsCache = join(targetsRoot, "cache");
+    const targetsFrontend = join(targetsCache, "frontend");
+    mkdirSync(join(kit, "MacOS"), { recursive: true });
+    mkdirSync(join(kit, "Windows"), { recursive: true });
+    writeFileSync(join(kit, "Tsuzuri.toml"), '[package]\nname = "kit"\nversion = "0.1.0"\n\n[sources]\nmacos = ["MacOS"]\nwindows = ["Windows"]\n');
+    writeFileSync(join(kit, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
+    writeFileSync(join(kit, "MacOS", "Os.tz"), "def os :: i64 = 1\n");
+    writeFileSync(join(kit, "Windows", "Os.tz"), "def os :: i64 = 2\n");
+    const check = target => cli(["check", kit, "--target", target], { overrides: { TSUZURI_CACHE_DIR: targetsCache } });
+    const stored = () => readdirSync(targetsFrontend).filter(name => name.startsWith("p-") || name.startsWith("m-")).sort()
+      .map(name => [name, createHash("sha256").update(readFileSync(join(targetsFrontend, name))).digest("hex"), statSync(join(targetsFrontend, name)).mtimeMs]);
+    check("aarch64-apple-darwin");
+    check("x86_64-pc-windows-msvc");
+    const before = stored();
+    assert.equal(before.filter(([name]) => name.startsWith("p-")).length, 1, before.map(([name]) => name).join(", "));
+    check("aarch64-apple-darwin");
+    assert.deepEqual(stored(), before);
   }
   console.log("frontend cache e2e: ok");
 } finally {

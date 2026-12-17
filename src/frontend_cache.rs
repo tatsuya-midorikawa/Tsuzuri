@@ -4,9 +4,11 @@
 //! Each project root and analysis kind has two files. The pack `p-<project key>.tzp` holds one
 //! entry per distinct source of the project's last successful parse: a `syntax_codec` encoding
 //! keyed by the source text, which decodes for whichever source index the file has in the
-//! current build. The manifest `m-<project key>.json` records each module's parse key and
+//! current build. The manifest `m-<selected key>.json` records each module's parse key and
 //! interface hash, so the next analysis can tell which modules changed and whether an interface
-//! did (`FrontendDelta`). One pack per project instead of one file per source keeps a warm
+//! did (`FrontendDelta`). The selected key is the project key, or for a project whose sources
+//! depend on the target (E31) a key of the project and that target: a parse belongs to no
+//! target, and the modules of such a project do. One pack per project instead of one file per source keeps a warm
 //! analysis at two file reads, which matters where opening a file is slow (on-access scanning
 //! makes an open cost up to a millisecond, more than parsing a module). Any failure (an
 //! unreadable root, a corrupt or foreign pack or entry, a failed write) is a silent miss: the
@@ -151,23 +153,42 @@ fn modified_ms(time: std::time::SystemTime) -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
-/// The manifest of one project root and analysis kind (`program`, `tests` or `docs`).
+/// The files of one project root and analysis kind (`program`, `tests` or `docs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectKey {
+    /// Names the pack, which every target of the project shares.
     pub(crate) hash: [u8; 32],
+    /// Names the manifest, the dependency summary and the dependency graph, which describe
+    /// the modules that the analysis sees: `hash`, or with `target` a hash of both.
+    pub(crate) selected: [u8; 32],
     pub(crate) kind: &'static str,
+    /// The target, when it decides what the analysis sees (E31, `Project::cache_target`).
+    pub(crate) target: Option<crate::target::TargetProfile>,
 }
 
 impl ProjectKey {
-    pub(crate) fn new(root: &Path, kind: &'static str) -> Option<Self> {
+    pub(crate) fn new(
+        root: &Path,
+        kind: &'static str,
+        target: Option<crate::target::TargetProfile>,
+    ) -> Option<Self> {
         let root = fs::canonicalize(root).ok()?;
         let mut hash = Sha256::new();
         hash.field("frontend-format", &FRONTEND_FORMAT.to_le_bytes());
         hash.field("project-root", root.as_os_str().as_encoded_bytes());
         hash.field("kind", kind.as_bytes());
+        let hash = hash.finalize();
+        let selected = target.map_or(hash, |target| {
+            let mut selected = Sha256::new();
+            selected.field("project", &hash);
+            selected.field("target", target.cache_key().as_bytes());
+            selected.finalize()
+        });
         Some(Self {
-            hash: hash.finalize(),
+            hash,
+            selected,
             kind,
+            target,
         })
     }
 }
@@ -455,7 +476,7 @@ impl FrontendCache {
 
     fn manifest_path(&self) -> PathBuf {
         self.directory
-            .join(format!("m-{}.json", hex(&self.project.hash)))
+            .join(format!("m-{}.json", hex(&self.project.selected)))
     }
 
     /// The compiler that the cache belongs to.
@@ -463,9 +484,14 @@ impl FrontendCache {
         &self.identity
     }
 
+    /// The target, when it decides what the project's analysis sees (E31).
+    pub(crate) fn target(&self) -> Option<crate::target::TargetProfile> {
+        self.project.target
+    }
+
     fn summary_path(&self) -> PathBuf {
         self.directory
-            .join(format!("s-{}.tzs", hex(&self.project.hash)))
+            .join(format!("s-{}.tzs", hex(&self.project.selected)))
     }
 
     fn std_summary_path(&self, key: &[u8; 32]) -> PathBuf {
@@ -514,7 +540,7 @@ impl FrontendCache {
     pub(crate) fn graph_path(&self, contracts: ContractMode) -> PathBuf {
         self.directory.join(format!(
             "g-{}-{}.tzg",
-            hex(&self.project.hash),
+            hex(&self.project.selected),
             contracts.name()
         ))
     }
@@ -620,6 +646,17 @@ impl FrontendCache {
         let (parsed, lookup) = self.lookup(text, source, edition);
         self.commit(lookup);
         parsed
+    }
+
+    /// Keeps the entry of `text` from the previous pack, unread, for a source that this analysis
+    /// does not parse (E31: a source of another target): the pack is shared by every target, and
+    /// the analysis of that target finds its parse there.
+    pub(crate) fn retain(&mut self, text: &str, edition: Edition) {
+        let key = parse_key(&self.identity, edition, text);
+        if let Some(range) = self.packed.get(&key) {
+            let stored = Stored::Packed(range.clone());
+            self.keep(key, stored);
+        }
     }
 
     fn keep(&mut self, key: [u8; 32], stored: Stored) {
@@ -963,7 +1000,7 @@ mod tests {
     }
 
     fn project(root: &Path, kind: &'static str) -> ProjectKey {
-        ProjectKey::new(root.parent().unwrap(), kind).unwrap()
+        ProjectKey::new(root.parent().unwrap(), kind, None).unwrap()
     }
 
     fn open(root: &Path, identity: [u8; 32]) -> FrontendCache {

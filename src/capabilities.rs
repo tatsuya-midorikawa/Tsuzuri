@@ -435,6 +435,9 @@ pub struct ExternUse {
     /// the class or category and `symbol` the class object `OBJC_CLASS_$_<runtime name>`. `None`
     /// for an extern function.
     pub objc: Option<&'static str>,
+    /// Declared in a source that no analysis saw (E31: `[sources]` selects it for another
+    /// target). Its uses are unknown, so the audit takes it as used.
+    pub inactive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1389,6 +1392,7 @@ pub fn analyze_with_limits(
             weak: import.weak,
             uses,
             objc: None,
+            inactive: false,
         });
     }
     // M01: one row for each `extern class`, with the uses of the class as a type argument of
@@ -1426,6 +1430,7 @@ pub fn analyze_with_limits(
             weak: info.weak,
             uses,
             objc: Some("class"),
+            inactive: false,
         });
     }
     // M03: one row for each `extern protocol`, with its runtime protocol name.
@@ -1458,6 +1463,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("protocol"),
+            inactive: false,
         });
     }
     // M02: one row for each `extern category`, with the class object of the class it extends.
@@ -1493,6 +1499,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("category"),
+            inactive: false,
         });
     }
     // W25: one row for each `extern interface`, with `{<IID>}` as its symbol and the uses of its
@@ -1526,6 +1533,7 @@ pub fn analyze_with_limits(
             weak: false,
             uses,
             objc: Some("interface"),
+            inactive: false,
         });
     }
     extern_uses.sort_by(|left, right| {
@@ -1597,6 +1605,191 @@ pub fn analyze_with_limits(
         std_functions,
         declared,
     })
+}
+
+impl Analysis {
+    /// Adds the extern declarations of `program`, a source of `package` that no analysis saw
+    /// (E31: one that `[sources]` selects for another target), read from its syntax. `module`
+    /// is the key of its module. Which code uses them is not known, so each declaration is a
+    /// use of `ffi` where it stands, and one without `@trusted` counts as used.
+    pub fn add_inactive_externs(
+        &mut self,
+        program: &crate::syntax::Program,
+        module: &str,
+        package: Option<PackageId>,
+    ) {
+        use crate::syntax::{Ident, LinkKind, ViewDirection};
+        // An attribute names its declaration and is matched by the place of the name too.
+        let at = |target: &Ident, name: &Ident| {
+            target.text == name.text && target.span.start == name.span.start
+        };
+        let mut add = |name: &Ident,
+                       symbol: String,
+                       view: Option<ViewDirection>,
+                       data: Option<crate::syntax::DataAccess>,
+                       trusted: Option<u8>,
+                       weak: bool,
+                       objc: Option<&'static str>| {
+            let link = program.links.iter().find(|link| at(&link.target, name));
+            let linked =
+                |kind| link.and_then(|link| (link.kind == kind).then(|| link.library.clone()));
+            self.sites.push((
+                package.clone(),
+                Site {
+                    capability: Capability::Ffi,
+                    span: name.span,
+                    callee: name.text.clone(),
+                    function: name.text.clone(),
+                    scope: Scope::Program,
+                    via: Vec::new(),
+                    source_span: None,
+                    primitive: None,
+                },
+            ));
+            self.externs.push(ExternUse {
+                function: usize::MAX,
+                name: name.text.clone(),
+                symbol,
+                view,
+                data,
+                package: package.clone(),
+                span: name.span,
+                trusted,
+                link: linked(LinkKind::Library),
+                framework: linked(LinkKind::Framework),
+                weak: weak || program.weaks.iter().any(|weak| at(&weak.target, name)),
+                uses: Vec::new(),
+                objc,
+                inactive: true,
+            });
+        };
+        for external in &program.externs {
+            let trusted = program
+                .trusted
+                .iter()
+                .find(|mark| at(&mark.target, &external.name))
+                .map(|mark| mark.properties);
+            // As the checker names the symbol: the link name, none for a view of a record,
+            // or the host function of the module.
+            let (symbol, view) = match (&external.link, external.view) {
+                (Some(link), _) => (link.symbol.clone(), None),
+                (None, true) => {
+                    let write = external.parameters.len() == 2;
+                    let direction = if write {
+                        ViewDirection::Write
+                    } else {
+                        ViewDirection::Read
+                    };
+                    (String::new(), Some(direction))
+                }
+                (None, false) => (
+                    format!(
+                        "tsuzuri_host_{}_{}",
+                        module.replace('.', "_"),
+                        external.name.text
+                    ),
+                    None,
+                ),
+            };
+            add(
+                &external.name,
+                symbol,
+                view,
+                external.data,
+                trusted,
+                false,
+                None,
+            );
+        }
+        let runtime_name = |class: &crate::syntax::ExternClassDecl| {
+            class
+                .runtime_name
+                .as_ref()
+                .map_or_else(|| class.name.text.clone(), |(name, _)| name.clone())
+        };
+        let mark = |trusted: Option<Span>| trusted.map(|_| 0);
+        for class in &program.extern_classes {
+            let symbol = if class.export.is_some() {
+                runtime_name(class)
+            } else {
+                crate::llvm::objc_class_symbol(&runtime_name(class))
+            };
+            let weak = class.weak.is_some();
+            add(
+                &class.name,
+                symbol,
+                None,
+                None,
+                mark(class.trusted),
+                weak,
+                Some("class"),
+            );
+        }
+        for protocol in &program.extern_protocols {
+            let symbol = protocol.runtime_name().to_owned();
+            add(
+                &protocol.name,
+                symbol,
+                None,
+                None,
+                mark(protocol.trusted),
+                false,
+                Some("protocol"),
+            );
+        }
+        for category in &program.extern_categories {
+            // The class as the category writes it, or as this source declares it.
+            let written = crate::docgen::type_text(&category.class);
+            let class = written.rsplit("::").next().unwrap_or(&written);
+            let class = program
+                .extern_classes
+                .iter()
+                .find(|declared| declared.name.text == class)
+                .map_or_else(|| class.to_owned(), runtime_name);
+            add(
+                &category.name,
+                crate::llvm::objc_class_symbol(&class),
+                None,
+                None,
+                mark(category.trusted),
+                false,
+                Some("category"),
+            );
+        }
+        for interface in &program.extern_interfaces {
+            add(
+                &interface.name,
+                format!("{{{}}}", crate::com::format_uuid(&interface.iid.0)),
+                None,
+                None,
+                mark(interface.trusted),
+                false,
+                Some("interface"),
+            );
+        }
+        self.sites
+            .sort_by(|(left_package, left), (right_package, right)| {
+                (
+                    left_package,
+                    left.span.source,
+                    left.span.start,
+                    left.capability,
+                )
+                    .cmp(&(
+                        right_package,
+                        right.span.source,
+                        right.span.start,
+                        right.capability,
+                    ))
+            });
+        self.externs.sort_by(|left, right| {
+            (&left.package, left.span.source, left.span.start).cmp(&(
+                &right.package,
+                right.span.source,
+                right.span.start,
+            ))
+        });
+    }
 }
 
 /// Where a diagnostic sorts: its source, its start and its capability.
@@ -1707,21 +1900,34 @@ pub fn untrusted_externs_with_policy(
             });
             extern_use.trusted.is_none()
                 && !dependency_trusted
-                && !extern_use.uses.is_empty()
+                && (!extern_use.uses.is_empty() || extern_use.inactive)
                 && (!root_only || extern_use.package.is_none())
         })
         .map(|extern_use| {
+            let kind = extern_use.objc.unwrap_or("function");
+            let name = &extern_use.name;
+            let help =
+                "add '@trusted' above the extern declaration once its contract is checked";
+            // E31: nothing tells where a declaration for another target is used.
+            let Some(first) = extern_use.uses.first() else {
+                return Diagnostic::of(
+                    DiagnosticKind::UntrustedExtern,
+                    format!(
+                        "extern {kind} '{name}' is in a source for another target and not marked '@trusted'; review its contract and add '@trusted' above its declaration"
+                    ),
+                    extern_use.span,
+                )
+                .with_help(help);
+            };
             Diagnostic::of(
                 DiagnosticKind::UntrustedExtern,
                 format!(
-                    "extern {} '{}' is used but not marked '@trusted'; review its contract and add '@trusted' above its declaration",
-                    extern_use.objc.unwrap_or("function"),
-                    extern_use.name
+                    "extern {kind} '{name}' is used but not marked '@trusted'; review its contract and add '@trusted' above its declaration"
                 ),
                 extern_use.span,
             )
-            .related(RelatedRole::Note, "first used here", extern_use.uses[0])
-            .with_help("add '@trusted' above the extern declaration once its contract is checked")
+            .related(RelatedRole::Note, "first used here", *first)
+            .with_help(help)
         })
         .collect()
 }
@@ -1782,6 +1988,8 @@ pub struct ExternReport {
     pub framework: Option<String>,
     pub weak: bool,
     pub used: usize,
+    /// In a source for another target (E31, `ExternUse::inactive`): `used` is not known.
+    pub inactive: bool,
 }
 
 /// The `tsuzuri audit` report (E15): per package, the capabilities used, allowed, denied and
@@ -1939,6 +2147,7 @@ impl Report {
                     framework: extern_use.framework.clone(),
                     weak: extern_use.weak,
                     used: extern_use.uses.len(),
+                    inactive: extern_use.inactive,
                 }
             })
             .collect();
@@ -1947,7 +2156,7 @@ impl Report {
             .filter(|extern_report| {
                 extern_report.trusted.is_none()
                     && !extern_report.dependency_trusted
-                    && extern_report.used > 0
+                    && (extern_report.used > 0 || extern_report.inactive)
             })
             .count();
         let (root, version) = packages
@@ -2088,8 +2297,13 @@ impl Report {
                         (None, None) => String::new(),
                     };
                     let weak_suffix = if extern_report.weak { "  weak" } else { "" };
+                    let inactive_suffix = if extern_report.inactive {
+                        "  other target"
+                    } else {
+                        ""
+                    };
                     out.push_str(&format!(
-                        "    {} -> {target}  {}:{}:{}  {trust}{link_suffix}{weak_suffix}\n",
+                        "    {} -> {target}  {}:{}:{}  {trust}{link_suffix}{weak_suffix}{inactive_suffix}\n",
                         extern_report.name,
                         extern_report.path,
                         extern_report.line,
@@ -2219,8 +2433,13 @@ impl Report {
                 (None, true) => "\"dependency\"",
                 (None, false) => "false",
             };
+            let inactive_json = if extern_report.inactive {
+                ",\"inactive\":true"
+            } else {
+                ""
+            };
             out.push_str(&format!(
-                "{{\"type\":\"extern\",\"package\":{},\"name\":{},\"symbol\":{symbol_and_view},\"path\":{},\"line\":{},\"column\":{},\"trusted\":{trusted_json},\"properties\":{},\"used\":{}{link_json}{weak_json}}}\n",
+                "{{\"type\":\"extern\",\"package\":{},\"name\":{},\"symbol\":{symbol_and_view},\"path\":{},\"line\":{},\"column\":{},\"trusted\":{trusted_json},\"properties\":{},\"used\":{}{link_json}{weak_json}{inactive_json}}}\n",
                 json_string(&extern_report.package),
                 json_string(&extern_report.name),
                 json_string(&extern_report.path),

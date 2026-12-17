@@ -2741,3 +2741,266 @@ fn pb36_std_summary_preserves_edition_2027_borrowing_api_redirects() {
         );
     }
 }
+
+/// The name of the caches of a `--target` value (`TargetProfile::cache_key`); `None` is the
+/// machine that runs the test.
+fn target_key(target: Option<&str>) -> &'static str {
+    use tsuzuri::target::{TargetProfile, parse_target};
+    match target {
+        None => TargetProfile::host().cache_key(),
+        Some(name) => {
+            let (target, triple) = parse_target(name).unwrap();
+            TargetProfile::from_target(target, triple).cache_key()
+        }
+    }
+}
+
+/// The files of the frontend cache whose names start with `prefix`.
+fn frontend_files(scratch: &Scratch, prefix: &str) -> usize {
+    fs::read_dir(scratch.path("cache/frontend"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
+        .count()
+}
+
+/// `check . --target <target>` without the cache and with it: the same result, and the
+/// analysis that the cached command ran.
+#[track_caller]
+fn check_for(scratch: &Scratch, target: Option<&str>) -> (Outcome, Ran) {
+    match target {
+        None => scratch.same(&["check", "."]),
+        Some(target) => scratch.same(&["check", ".", "--target", target]),
+    }
+}
+
+const SOURCES: &str = "\n[sources]\nmacos = [\"Mac\"]\nwindows = [\"Win\"]\n";
+const MAC: &str = "aarch64-apple-darwin";
+const WINDOWS: &str = "x86_64-pc-windows-msvc";
+
+/// The module `Platform::Os` of a package for one operating system: `name` is an `i64` or a
+/// `string`, so its uses check for the target that has the directory and for no other.
+fn os_module(namespace: &str, text: bool) -> String {
+    let (ty, value) = if text {
+        ("string", "\"text\"")
+    } else {
+        ("i64", "1")
+    };
+    format!(
+        "namespace {namespace}::Platform\n\ndef name :: {ty}\nfn name = {value}\n\ndef spare :: i64 -> i64 = \\x -> x\n"
+    )
+}
+
+/// A use of `<namespace>::Platform::Os.name` as an `i64` or as a `string`.
+fn os_use(namespace: &str, text: bool) -> String {
+    let ty = if text { "string" } else { "i64" };
+    format!("def id :: {ty}\nfn id = {namespace}::Platform::Os.name()\n")
+}
+
+/// E31: a project whose packages list no directory for a target has the same sources for every
+/// target, and its targets share one summary and one manifest, as before.
+#[test]
+fn targets_share_the_summary_of_a_project_without_target_directories() {
+    let scratch = project("targets-shared");
+    // `excludes` leaves the same directory out for every target.
+    scratch.files(&[
+        (
+            "sdk/Tsuzuri.toml",
+            &format!("{SDK}\n[sources]\nexcludes = [\"docs\"]\n"),
+        ),
+        ("sdk/docs/Broken.tz", "not a source (((\n"),
+    ]);
+    for (target, expected) in [
+        (None, Ran::Full),
+        (None, Ran::Reduced),
+        (Some(MAC), Ran::Reduced),
+        (Some("wasm32"), Ran::Reduced),
+        (Some(WINDOWS), Ran::Reduced),
+        (Some("native"), Ran::Reduced),
+    ] {
+        let (outcome, ran) = check_for(&scratch, target);
+        assert_eq!(outcome.status, Some(0), "{target:?}: {}", outcome.stderr);
+        assert_eq!(ran, expected, "{target:?}");
+    }
+    assert_eq!(scratch.summaries().len(), 1);
+    assert_eq!(frontend_files(&scratch, "m-"), 1);
+    assert_eq!(frontend_files(&scratch, "p-"), 1);
+}
+
+/// E31: where a package lists a directory for a target, the summary and the manifest of the
+/// project are kept for each target that it is checked for, and the parses of its sources once.
+/// A target finds what it recorded itself, whatever the targets that were checked in between,
+/// and nothing of another target.
+#[test]
+fn each_target_keeps_its_summary_and_the_targets_share_the_parses() {
+    let scratch = project("targets");
+    let os = "\n[sources]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n";
+    scratch.files(&[
+        ("app/Tsuzuri.toml", &format!("{APP}{SOURCES}")),
+        ("app/Mac/Use.tz", &os_use("Sdk", false)),
+        ("app/Win/Use.tz", &os_use("Sdk", true)),
+        ("sdk/Tsuzuri.toml", &format!("{SDK}{os}")),
+        ("sdk/MacOS/Os.tz", &os_module("Sdk", false)),
+        ("sdk/Windows/Os.tz", &os_module("Sdk", true)),
+    ]);
+    let mut recorded = std::collections::BTreeSet::new();
+    for target in [
+        None,
+        None,
+        Some(MAC),
+        Some(WINDOWS),
+        Some(MAC),
+        Some("native"),
+        Some(WINDOWS),
+        Some("x86_64-unknown-linux-gnu"),
+        Some("aarch64-unknown-linux-musl"),
+        Some("wasm32"),
+        None,
+        Some("wasm32"),
+        Some("x86_64-unknown-linux-musl"),
+    ] {
+        let (outcome, ran) = check_for(&scratch, target);
+        assert_eq!(outcome.status, Some(0), "{target:?}: {}", outcome.stderr);
+        // The first check of a target records, and every later one finds the record: also
+        // the one without `--target`, which is the target of this machine.
+        let expected = if recorded.insert(target_key(target)) {
+            Ran::Full
+        } else {
+            Ran::Reduced
+        };
+        assert_eq!(ran, expected, "{target:?}");
+    }
+    // One summary and one manifest for each target, and one pack of parses for all.
+    assert_eq!(scratch.summaries().len(), recorded.len());
+    assert_eq!(frontend_files(&scratch, "m-"), recorded.len());
+    assert_eq!(frontend_files(&scratch, "p-"), 1);
+    // A change in the directory of one operating system is seen by its target, and the record
+    // of the other target still stands.
+    scratch.write("sdk/Windows/Os.tz", &os_module("Sdk", false));
+    let (outcome, _) = check_for(&scratch, Some(WINDOWS));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("error[E1003]")
+            && outcome
+                .stderr
+                .contains(&format!("Win{}Use.tz", std::path::MAIN_SEPARATOR)),
+        "{}",
+        outcome.stderr
+    );
+    let (outcome, ran) = check_for(&scratch, Some(MAC));
+    assert_eq!((outcome.status, ran), (Some(0), Ran::Reduced));
+    scratch.write("sdk/Windows/Os.tz", &os_module("Sdk", true));
+    let (outcome, _) = check_for(&scratch, Some(WINDOWS));
+    assert_eq!(outcome.status, Some(0), "{}", outcome.stderr);
+}
+
+/// E31 with E30: two versions of one package, each with a `[sources]` of its own, under two
+/// libraries with theirs. Every instance takes the directories of the target of the check: the
+/// types of `Platform::Os.name` are crossed between the versions and between the operating
+/// systems, so a directory of another instance or of another target does not check. Such a graph
+/// has no reduced analysis, and the checks of two targets do not answer for each other.
+#[test]
+fn package_instances_select_their_own_sources_for_each_target() {
+    let scratch = Scratch::new("target-instances");
+    let os = "\n[sources]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n";
+    let package = |name: &str, version: &str, dependencies: &str, sources: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n{sources}\n[dependencies]\n{dependencies}"
+        )
+    };
+    let unit = "def one :: i64\nfn one = 1\n";
+    let common_one = package("common", "1.2.0", "", os);
+    let common_two = package("common", "2.0.0", "", os);
+    let lib_a = package(
+        "lib-a",
+        "1.0.0",
+        "common = { path = \"../common1\" }\n",
+        SOURCES,
+    );
+    let lib_b = package(
+        "lib-b",
+        "1.0.0",
+        "common = { path = \"../common2\" }\n",
+        SOURCES,
+    );
+    let app = package(
+        "app",
+        "0.1.0",
+        "lib-a = { path = \"../liba\" }\nlib-b = { path = \"../libb\" }\n",
+        "",
+    );
+    scratch.files(&[
+        ("common1/Tsuzuri.toml", &common_one),
+        ("common1/Value.tz", unit),
+        // 1.x: an `i64` on macOS and a `string` on Windows.
+        ("common1/MacOS/Os.tz", &os_module("Common", false)),
+        ("common1/Windows/Os.tz", &os_module("Common", true)),
+        ("common2/Tsuzuri.toml", &common_two),
+        ("common2/Value.tz", unit),
+        // 2.x: the other way round.
+        ("common2/MacOS/Os.tz", &os_module("Common", true)),
+        ("common2/Windows/Os.tz", &os_module("Common", false)),
+        ("liba/Tsuzuri.toml", &lib_a),
+        ("liba/Value.tz", unit),
+        ("liba/Mac/Use.tz", &os_use("Common", false)),
+        ("liba/Win/Use.tz", &os_use("Common", true)),
+        ("libb/Tsuzuri.toml", &lib_b),
+        ("libb/Value.tz", unit),
+        ("libb/Mac/Use.tz", &os_use("Common", true)),
+        ("libb/Win/Use.tz", &os_use("Common", false)),
+        ("app/Tsuzuri.toml", &app),
+        (
+            "app/Main.tz",
+            "def main :: unit -> i32 = \\() -> (LibA::Value.one() + LibB::Value.one()) as i32\n",
+        ),
+    ]);
+    let passes = |target: Option<&str>| {
+        let (outcome, ran) = check_for(&scratch, target);
+        assert_eq!(outcome.status, Some(0), "{target:?}: {}", outcome.stderr);
+        assert_eq!(ran, Ran::Full, "{target:?}");
+    };
+    for target in [
+        Some(MAC),
+        Some(WINDOWS),
+        Some(MAC),
+        Some(WINDOWS),
+        Some("x86_64-unknown-linux-gnu"),
+        Some("wasm32"),
+        None,
+    ] {
+        passes(target);
+    }
+    assert!(scratch.summaries().is_empty());
+    // The Windows directory of 2.x alone: the check for Windows sees the change, in the library
+    // above 2.x, and the check for macOS does not.
+    scratch.write("common2/Windows/Os.tz", &os_module("Common", true));
+    let (outcome, _) = check_for(&scratch, Some(WINDOWS));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    let used = format!("libb{0}Win{0}Use.tz", std::path::MAIN_SEPARATOR);
+    assert!(
+        outcome.stderr.contains("error[E1003]") && outcome.stderr.contains(&used),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains("liba"), "{}", outcome.stderr);
+    passes(Some(MAC));
+    scratch.write("common2/Windows/Os.tz", &os_module("Common", false));
+    passes(Some(WINDOWS));
+    // The macOS directory of 1.x alone.
+    scratch.write("common1/MacOS/Os.tz", &os_module("Common", true));
+    let (outcome, _) = check_for(&scratch, Some(MAC));
+    assert_eq!(outcome.status, Some(1), "{}", outcome.stderr);
+    let used = format!("liba{0}Mac{0}Use.tz", std::path::MAIN_SEPARATOR);
+    assert!(
+        outcome.stderr.contains("error[E1003]") && outcome.stderr.contains(&used),
+        "{}",
+        outcome.stderr
+    );
+    passes(Some(WINDOWS));
+}

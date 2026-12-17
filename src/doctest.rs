@@ -553,13 +553,19 @@ fn module_display(name: &str) -> String {
     name.replace('.', "::")
 }
 
+/// Whether `project` is the std (no user source, of this target or another: E31).
+fn std_project(project: &Project) -> bool {
+    !project
+        .sources
+        .iter()
+        .chain(&project.inactive)
+        .any(|source| source.origin == ModuleOrigin::User)
+}
+
 /// The sources whose examples `tsuzuri test --doc` checks: all of a std project, else the root
 /// package's own.
 fn checked_sources(project: &Project) -> Vec<usize> {
-    let std_mode = !project
-        .sources
-        .iter()
-        .any(|source| source.origin == ModuleOrigin::User);
+    let std_mode = std_project(project);
     (0..project.sources.len())
         .filter(|&index| {
             let source = &project.sources[index];
@@ -671,10 +677,7 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
             runnable.push(example);
         }
     }
-    let std_mode = !project
-        .sources
-        .iter()
-        .any(|source| source.origin == ModuleOrigin::User);
+    let std_mode = std_project(project);
     let workers = crate::parallel::Parallelism::command_line().workers(runnable.len(), 1);
     let mut notices = std::collections::BTreeSet::new();
     crate::parallel::ordered_for_each(
@@ -682,7 +685,7 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
         workers,
         1,
         None,
-        |item| run_one(input, runnable[item], options, std_mode),
+        |item| run_one(input, runnable[item], options, std_mode, project.target),
         |_, item| {
             let (result, messages) = item.get();
             notices.extend(messages);
@@ -702,15 +705,20 @@ pub fn run(project: &Project, input: &Path, examples: &[Example], options: &Opti
 }
 
 /// The project that runs one example: the package with `Main.tz` replaced, or `Main.tz` alone
-/// with the std modules that it names.
-fn example_project(input: &Path, program: &str, std_mode: bool) -> Result<Project, Diagnostic> {
+/// with the std modules that it names. `target` is the target of the examples' project (E31).
+fn example_project(
+    input: &Path,
+    program: &str,
+    std_mode: bool,
+    target: crate::target::TargetProfile,
+) -> Result<Project, Diagnostic> {
     if std_mode {
         Ok(Project::single_main(
             PathBuf::from("<doctest>").join("Main.tz"),
             program.to_owned(),
         ))
     } else {
-        Project::for_doc_example(input, program).map_err(|error| error.diagnostic)
+        Project::for_doc_example(input, program, target).map_err(|error| error.diagnostic)
     }
 }
 
@@ -738,13 +746,14 @@ fn run_one(
     example: &Example,
     options: &Options,
     std_mode: bool,
+    target: crate::target::TargetProfile,
 ) -> (ExampleResult, Vec<String>) {
     let started = Instant::now();
     let mut messages = Vec::new();
     let mut output = String::new();
     let mut overflow = Vec::new();
     let failure = (|| -> Option<String> {
-        let built = match example_project(input, &example.program, std_mode) {
+        let built = match example_project(input, &example.program, std_mode, target) {
             Ok(built) => built,
             Err(error) => return Some(format!("{}: {}", error.code, error.message)),
         };

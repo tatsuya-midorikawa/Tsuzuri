@@ -8,7 +8,8 @@ use std::process::ExitCode;
 use tsuzuri::check::contracts::ContractMode;
 use tsuzuri::diagnostic::{Diagnostic, DiagnosticKind, Span, json_string};
 use tsuzuri::driver::{
-    self, Backend, BuildOptions, Cpu, Emit, OptLevel, Project, Target, Triple, WasmHost,
+    self, Backend, BuildOptions, Cpu, Emit, OptLevel, Project, Target, TargetProfile, Triple,
+    WasmHost,
 };
 use tsuzuri::llvm::Allocator;
 use tsuzuri::server;
@@ -45,6 +46,7 @@ Usage:
     tsuzuri lsp
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
   tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel]
+                             [--target native|wasm32|wasm64|TRIPLE]
     tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
@@ -73,7 +75,7 @@ Usage:
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] [--result TYPE] [--takes TYPE]...
                              Search std and, with --project, the project's declarations by type
-  tsuzuri audit [PATH] [--json] [--deny-warnings]
+  tsuzuri audit [PATH] [--json] [--deny-warnings] [--target native|wasm32|wasm64|TRIPLE]
                              Report the capabilities and extern functions of each package
   tsuzuri notarize Name.app --keychain-profile NAME
                              Notarize a bundle signed with a Developer ID and staple the ticket (macOS)
@@ -198,7 +200,9 @@ functions, what the manifests' [capabilities] allow, and whether each extern fun
 '@trusted'. E1036 (a denied use) and W1010 (an unmarked extern function) go to standard error.
 Exit status 1 means a denied use, a W1010 under --deny-warnings, or a project that does not
 compile; with --json the report is JSON Lines (tz-audit/1). The check is static and is not a
-run-time sandbox: a package allowed ffi can call any C code.
+run-time sandbox: a package allowed ffi can call any C code. The extern declarations in the
+directories that [sources] gives to other targets than --target are read from their syntax and
+reported as used.
 `tsuzuri notarize Name.app --keychain-profile NAME` (macOS) sends a bundle that `build --emit app`
 signed with a Developer ID (Tsuzuri.toml [macos] sign_identity, hardened_runtime = true and
 timestamp = true) to Apple's notary service with `xcrun notarytool submit` and waits for the result,
@@ -237,7 +241,9 @@ Build options:
   --target native|wasm32|wasm64|TRIPLE
                          Target (default: native; wasm64 uses 64-bit memory). A TRIPLE, listed at the
                          end of this help, builds native code for that machine; its C headers, C
-                         library, and linker come from the bundled toolchain or TSUZURI_SYSROOT
+                         library, and linker come from the bundled toolchain or TSUZURI_SYSROOT.
+                         `check` and `audit` take it too and build nothing: the [sources] of
+                         each Tsuzuri.toml give the directories of that target
     --wasm-feature <name>   Opt in to simd128 (WASM build), threads (wasm32 build), jspi
                             (WASM build; the module waits through JavaScript Promise
                             Integration, and its exports return promises), webgpu (wasm32 build; Gpu.request Gpu.WebGpu and
@@ -1988,7 +1994,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         || target.is_some()
             && !matches!(
                 action,
-                Action::Build | Action::Test | Action::Bench | Action::Run
+                Action::Build | Action::Test | Action::Bench | Action::Run | Action::Check
             )
     {
         return Err(command_line_error(
@@ -2328,6 +2334,7 @@ fn write_diagnostics(
         .sources
         .iter()
         .chain(&project.manifests)
+        .chain(&project.inactive)
         .map(|file| (file.path.to_string_lossy().into_owned(), file.text.as_str()))
         .collect();
     let lookup = |index: usize| files.get(index).map(|(path, text)| (path.as_str(), *text));
@@ -3489,6 +3496,12 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
         print_diagnostics(&errors, &project, json);
         return ExitCode::FAILURE;
     }
+    // E31: so must the sources for other targets parse, which both forms publish.
+    if let Err(error) = project.parse_inactive_sources() {
+        let source = project.source_for(&error);
+        print_diagnostic(&error, &source.path, &source.text, json);
+        return ExitCode::FAILURE;
+    }
     let entry = match &published {
         Published::Commit { url, rev } => tsuzuri::fetch::publish(&input, url, rev),
         Published::Tzlib { url, built } => {
@@ -3666,13 +3679,16 @@ struct AuditArguments {
     path: PathBuf,
     json: bool,
     deny_warnings: bool,
+    /// What `--target` names (E31): the target whose sources are checked.
+    target: Option<(Target, Option<Triple>)>,
 }
 
 /// The names that `--warn` takes, in the fixed order of D-55: `implicit-copy`,
 /// `untrusted-extern` (E15), `unwrap` (NS05).
 const WARNINGS: [&str; 3] = ["implicit-copy", "untrusted-extern", "unwrap"];
 
-const AUDIT_USAGE: &str = "usage: tsuzuri audit [PATH] [--json] [--deny-warnings]";
+const AUDIT_USAGE: &str =
+    "usage: tsuzuri audit [PATH] [--json] [--deny-warnings] [--target native|wasm32|wasm64|TRIPLE]";
 
 const NOTARIZE_USAGE: &str = "usage: tsuzuri notarize Name.app --keychain-profile NAME";
 
@@ -3776,32 +3792,48 @@ fn notarize_command(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// `tsuzuri audit [PATH] [--json] [--deny-warnings]`; `None` for a usage error.
-fn parse_audit_arguments(arguments: &[OsString]) -> Option<AuditArguments> {
+/// `tsuzuri audit [PATH] [--json] [--deny-warnings] [--target TARGET]`: the arguments, or the
+/// usage error, which reports an unknown target as `check` does (E31).
+fn parse_audit_arguments(arguments: &[OsString]) -> Result<AuditArguments, Diagnostic> {
+    let usage = || command_line_error(DiagnosticKind::AuditUsage, AUDIT_USAGE);
     let mut parsed = AuditArguments {
         path: PathBuf::from("."),
         json: false,
         deny_warnings: false,
+        target: None,
     };
     let mut path = None;
     let mut paths_only = false;
-    for argument in arguments {
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--") if !paths_only => paths_only = true,
+            Some("--target") if !paths_only => {
+                let name = arguments
+                    .next()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(usage)?;
+                let target = tsuzuri::target::parse_target(name).map_err(|message| {
+                    command_line_error(DiagnosticKind::UnknownTarget, message)
+                })?;
+                if parsed.target.replace(target).is_some() {
+                    return Err(usage());
+                }
+            }
             Some("--json") if !paths_only => {
                 if std::mem::replace(&mut parsed.json, true) {
-                    return None;
+                    return Err(usage());
                 }
             }
             Some("--deny-warnings") if !paths_only => {
                 if std::mem::replace(&mut parsed.deny_warnings, true) {
-                    return None;
+                    return Err(usage());
                 }
             }
-            _ if !paths_only && argument.to_string_lossy().starts_with('-') => return None,
+            _ if !paths_only && argument.to_string_lossy().starts_with('-') => return Err(usage()),
             _ => {
                 if path.replace(PathBuf::from(argument)).is_some() {
-                    return None;
+                    return Err(usage());
                 }
             }
         }
@@ -3809,7 +3841,7 @@ fn parse_audit_arguments(arguments: &[OsString]) -> Option<AuditArguments> {
     if let Some(path) = path {
         parsed.path = path;
     }
-    Some(parsed)
+    Ok(parsed)
 }
 
 /// `tsuzuri audit` (E15): the capabilities and extern functions of each package of the project,
@@ -3817,24 +3849,30 @@ fn parse_audit_arguments(arguments: &[OsString]) -> Option<AuditArguments> {
 /// use, an untrusted extern function under `--deny-warnings` or a project that does not compile,
 /// and 2 for a usage error.
 fn audit_command(arguments: &[OsString]) -> ExitCode {
-    let Some(arguments) = parse_audit_arguments(arguments) else {
-        let json = arguments.iter().any(|argument| argument == "--json");
-        print_diagnostic(
-            &command_line_error(DiagnosticKind::AuditUsage, AUDIT_USAGE),
-            Path::new("<command line>"),
-            "",
-            json,
-        );
-        return ExitCode::from(2);
+    let arguments = match parse_audit_arguments(arguments) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let json = arguments.iter().any(|argument| argument == "--json");
+            print_diagnostic(&error, Path::new("<command line>"), "", json);
+            return ExitCode::from(2);
+        }
     };
     let json = arguments.json;
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
     // E28: a `.tzlib` is a package without an entry.
-    let loaded = if tsuzuri::tzlib::is_archive(&arguments.path) {
-        Project::load_for_tests_with_parallelism(&arguments.path, cli_par)
+    let kind = if tsuzuri::tzlib::is_archive(&arguments.path) {
+        driver::AnalysisKind::Tests
     } else {
-        Project::load_with_parallelism(&arguments.path, cli_par)
+        driver::AnalysisKind::Program
     };
+    // E31: the sources of the named target are checked, and the others are read for their
+    // extern declarations.
+    let target = arguments
+        .target
+        .map_or_else(TargetProfile::host, |(target, triple)| {
+            TargetProfile::from_target(target, triple)
+        });
+    let loaded = Project::load_for_target(&arguments.path, kind, target, cli_par);
     let project = match loaded {
         Ok(project) => project,
         Err(error) => {
@@ -4634,18 +4672,21 @@ fn cli(
     let _in_memory = tsuzuri::tzlib::InMemoryScope::enter(!arguments.options.cache);
     let load_time = tsuzuri::timings::Phase::start("load");
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
+    // E31: the `[sources]` of each package give the sources of the command's target.
+    let target = TargetProfile::from_target(arguments.options.target, arguments.options.triple);
+    let load = |kind| Project::load_for_target(&arguments.input, kind, target, cli_par);
     let loaded = if arguments.test_doc {
-        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
+        load(driver::AnalysisKind::Docs)
     } else if matches!(arguments.action, Action::Test | Action::Bench)
         || (package && arguments.action != Action::Doc)
     {
-        Project::load_for_tests_with_parallelism(&arguments.input, cli_par)
+        load(driver::AnalysisKind::Tests)
     } else if arguments.action == Action::Doc {
-        Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
+        load(driver::AnalysisKind::Docs)
     } else if program_arguments.is_some() {
         Project::load_script(&arguments.input)
     } else {
-        Project::load_with_parallelism(&arguments.input, cli_par)
+        load(driver::AnalysisKind::Program)
     };
     drop(load_time);
     let project = match loaded {
@@ -4656,6 +4697,15 @@ fn cli(
         }
     };
     let mut project = tsuzuri::resident::DeferDrop::new(project);
+    // E31: a `check` for another target than the machine's own writes no knowledge graph, unless
+    // asked to with `--kg`, when `[sources]` selects sources by target, so that the graph keeps
+    // describing the sources of the machine's own target.
+    let kg_settings = kg_settings.filter(|settings| {
+        settings.mode == tsuzuri::kg::settings::KgMode::On
+            || arguments.action != Action::Check
+            || project.cache_target.is_none()
+            || project.target == TargetProfile::host()
+    });
     let mut arguments = arguments;
     arguments.options = arguments
         .options
@@ -5182,8 +5232,10 @@ fn select_affected(
     let base = if let Some(graph) = graph {
         graph?
     } else if given.is_dir() {
-        let base = Project::load_for_tests_with_parallelism(
+        let base = Project::load_for_target(
             given,
+            driver::AnalysisKind::Tests,
+            project.target,
             tsuzuri::parallel::Parallelism::command_line(),
         )
         .map_err(|error| error.diagnostic)?;
@@ -5196,8 +5248,10 @@ fn select_affected(
             .project_directory()
             .unwrap_or_else(|| PathBuf::from("."));
         let made = tsuzuri::kg::git::Checkout::create(&root, value)?;
-        let base = Project::load_for_tests_with_parallelism(
+        let base = Project::load_for_target(
             made.project_root(),
+            driver::AnalysisKind::Tests,
+            project.target,
             tsuzuri::parallel::Parallelism::command_line(),
         )
         .map_err(|error| error.diagnostic)?;
@@ -5383,11 +5437,12 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
     let mut resident = tsuzuri::resident::ResidentState::new();
     let mut watcher = {
         let _scope = tsuzuri::resident::Scope::enter(&mut resident);
-        tsuzuri::watch::Watcher::new(
+        tsuzuri::watch::Watcher::for_target(
             &parsed.input,
             // E28: `--emit tzlib` reads the package without an entry, as `test` does.
             parsed.action == Action::Test
                 || (parsed.action == Action::Build && parsed.options.emit == Emit::Tzlib),
+            TargetProfile::from_target(parsed.options.target, parsed.options.triple),
         )
     };
     let mut run = 0_u64;
@@ -7828,14 +7883,15 @@ mod tests {
     fn parses_audit_arguments() {
         let parse = |values: &[&str]| {
             let values: Vec<OsString> = values.iter().map(OsString::from).collect();
-            parse_audit_arguments(&values)
+            parse_audit_arguments(&values).ok()
         };
         assert_eq!(
             parse(&[]),
             Some(AuditArguments {
                 path: PathBuf::from("."),
                 json: false,
-                deny_warnings: false
+                deny_warnings: false,
+                target: None,
             })
         );
         assert_eq!(
@@ -7843,8 +7899,28 @@ mod tests {
             Some(AuditArguments {
                 path: PathBuf::from("app"),
                 json: true,
-                deny_warnings: true
+                deny_warnings: true,
+                target: None,
             })
+        );
+        // E31: `--target` names the target whose sources are checked.
+        for (name, target) in [
+            ("native", (Target::Native, None)),
+            ("wasm32", (Target::Wasm32, None)),
+            (
+                "x86_64-pc-windows-msvc",
+                (Target::Native, Some(Triple::X86_64WindowsMsvc)),
+            ),
+        ] {
+            assert_eq!(
+                parse(&["app", "--target", name]).map(|arguments| arguments.target),
+                Some(Some(target)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parse(&["--", "--target"]).map(|arguments| (arguments.path, arguments.target)),
+            Some((PathBuf::from("--target"), None))
         );
         assert_eq!(
             parse(&["--", "--json"]).map(|arguments| (arguments.path, arguments.json)),
@@ -7856,9 +7932,38 @@ mod tests {
             &["--json", "--json"],
             &["--deny-warnings", "--deny-warnings"],
             &["-o", "out"],
+            &["--target"],
+            &["--target", "x86_64-unknown-haiku"],
+            &["--target", "native", "--target", "wasm32"],
         ] {
             assert_eq!(parse(invalid), None, "{invalid:?}");
         }
+        // E31: an unknown target is reported as `check` reports it, the rest as a usage error.
+        let error = |values: &[&str]| {
+            let values: Vec<OsString> = values.iter().map(OsString::from).collect();
+            let error = parse_audit_arguments(&values).unwrap_err();
+            (error.code, error.kind, error.message.clone())
+        };
+        assert_eq!(
+            error(&["app", "--target", "x86_64-unknown-haiku"]),
+            (
+                "E2000",
+                Some("unknown_target"),
+                tsuzuri::target::unknown_target_message("x86_64-unknown-haiku")
+            )
+        );
+        assert_eq!(
+            parse_arguments(&[
+                OsString::from("check"),
+                OsString::from("app"),
+                OsString::from("--target"),
+                OsString::from("x86_64-unknown-haiku"),
+            ])
+            .unwrap_err()
+            .message,
+            tsuzuri::target::unknown_target_message("x86_64-unknown-haiku")
+        );
+        assert_eq!(error(&["--target"]).2, AUDIT_USAGE);
     }
 
     #[test]
@@ -8186,7 +8291,19 @@ mod tests {
         // `run` takes a native target; `script` and `repl` take none, and a repeated one is an error.
         assert!(parse(&["run", "app", "--target", "native"]).is_ok());
         assert!(parse(&["run", "app", "--target", "wasm32"]).is_err());
-        assert!(parse(&["check", "app", "--target", "x86_64-unknown-linux-gnu"]).is_err());
+        // E31: `check` takes a target, whose sources it checks.
+        let check = parse(&["check", "app", "--target", "x86_64-unknown-linux-gnu"]).unwrap();
+        assert_eq!(check.action, Action::Check);
+        assert_eq!(
+            (check.options.target, check.options.triple),
+            (Target::Native, Some(Triple::X86_64LinuxGnu))
+        );
+        for (name, target) in [("wasm32", Target::Wasm32), ("wasm64", Target::Wasm64)] {
+            let check = parse(&["check", "app", "--target", name]).unwrap();
+            assert_eq!((check.options.target, check.options.triple), (target, None));
+        }
+        assert!(parse(&["check", "app", "--target", "x86_64-unknown-haiku"]).is_err());
+        assert!(parse(&["doc", "app", "-o", "out", "--target", "native"]).is_err());
         assert!(
             parse(&[
                 "build",
