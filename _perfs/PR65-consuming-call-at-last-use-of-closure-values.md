@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（所有値を捕捉した関数値を 1 回だけ呼ぶコードで、捕捉した値の深い複製と、その解放をなくす。`IO` の値の実行がこの形になる） |
 | 規模 | M |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化と借用のワーカー）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降）, [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク） |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

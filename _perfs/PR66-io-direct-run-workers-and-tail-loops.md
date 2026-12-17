@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（`IO` の関数を `let!` で呼ぶたびの環境の確保と間接呼び出しをなくす。`IO` で書いた再帰のループが、反復ごとにスタックを使わなくなる） |
 | 規模 | M |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
 | 後続 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降。`IO` は対象外だった）, [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [PM09](_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

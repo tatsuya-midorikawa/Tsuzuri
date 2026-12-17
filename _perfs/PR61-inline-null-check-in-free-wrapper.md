@@ -6,7 +6,7 @@
 | 分類 | 実行速度（ランタイムの小さい変更。Wave 6 の子チケット。[PR62](PR62-static-drop-plan-for-moved-values.md) が入るまでの対症療法で、Wave の締めくくりで残すかを決める） |
 | 優先度 | P0（既定のビルドで、`regex` の `Tsuzuri (FP)` の実行命令数が 34% 減ることを IR の差し替えで確かめてある。変更は数行） |
 | 規模 | S |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)) |
 | 後続 | [PR62](PR62-static-drop-plan-for-moved-values.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM11](_completed/PM11-small-allocator-inline-fast-path.md)（小アロケータの確保側の高速経路のインライン化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`"alloc-family"="tz_small"` による確保と解放の対消滅）, [PB45](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md)（静的に不要な解放の省略）, [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割） |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

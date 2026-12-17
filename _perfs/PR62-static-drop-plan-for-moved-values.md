@@ -6,7 +6,7 @@
 | 分類 | 実行速度・ビルド速度・サイズ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P0（ムーブと解放の出力方式を変える。出力 IR の解放呼び出しとゼロ書き込みが減り、実行時の `free(NULL)` が LLVM の最適化とビルド構成に左右されなくなる。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) と [PR64](PR64-in-place-owned-parameter-result-abi.md) が、この計画の「ムーブ済み」の情報を使う） |
 | 規模 | L |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), ([PR61](PR61-inline-null-check-in-free-wrapper.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR61](PR61-inline-null-check-in-free-wrapper.md)) |
 | 後続 | [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PB45](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md)（リテラルとスタックバッファの解放の省略。基本ブロックをまたぐデータフローは対象外だった）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（基本ブロック内の `moved_slots`）, [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md), [B07](../_features/_completed/B07-user-drop.md)（利用者定義の解放と live フラグ）, [PM21](_completed/PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

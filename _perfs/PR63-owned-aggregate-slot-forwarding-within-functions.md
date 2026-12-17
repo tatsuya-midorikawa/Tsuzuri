@@ -6,7 +6,7 @@
 | 分類 | 実行速度・サイズ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P1（関数の中で、所有レコードとタプルの全体の複写をなくす。[PR64](PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、引数の格納場所をそのまま結果に使う前提になる） |
 | 規模 | L |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PR62](PR62-static-drop-plan-for-moved-values.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PR64](PR64-in-place-owned-parameter-result-abi.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`sret`、最終使用の `{ s with ... }` のその場更新）, [PR17](_completed/PR17-internal-fastcc-and-small-aggregate-ssa.md)（小さい集約値の SSA 化。32 B 以下は変えない）, [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

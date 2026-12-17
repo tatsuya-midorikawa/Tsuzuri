@@ -6,7 +6,7 @@
 | 分類 | 計測基盤（Wave 6 の子チケット。後続の `PR61`〜`PR66` の受け入れ条件を、コマンドで確かめられるようにする） |
 | 優先度 | P0（Wave 6 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | S |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX01](_completed/PX01-metrics.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [PX01](_completed/PX01-metrics.md) |
 | 後続 | [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割。計測値がビルド構成で変わる） |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -36,7 +36,7 @@
 
 ### 着手条件
 
-- [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) が `done` であること（Wave の順序。[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2）。
+- 前提のチケット（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)・[PX01](_completed/PX01-metrics.md)）は完了済みで、すぐに着手できる（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2）。
 
 ### 停止条件
 

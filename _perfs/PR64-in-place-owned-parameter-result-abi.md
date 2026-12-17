@@ -6,7 +6,7 @@
 | 分類 | 実行速度・サイズ（内部の呼び出し規約の変更。Wave 6 の子チケット） |
 | 優先度 | P0（同じデータ配置・同じアルゴリズムで、所有値を受け渡す書き方は呼び出し 1 回あたり 305 命令、`ref mut` の書き方は 37 命令である。この差をなくす） |
 | 規模 | L |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)) |
 | 後続 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`OwnedMove` と汎用の `sret`。閾値は 512 B と 256 B）, [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PR17](_completed/PR17-internal-fastcc-and-small-aggregate-ssa.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PB07](_completed/PB07-incremental-codegen.md)（分割コード生成。宣言は定義の先頭から写す）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |

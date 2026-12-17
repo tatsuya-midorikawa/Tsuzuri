@@ -6,9 +6,9 @@
 | 分類 | Wave（実装単位の親チケット。関数型の書き方のコードを、ソースを変えずに速くする Wave 6。計測 1 件と、汎用のコード生成の変更 6 件） |
 | 優先度 | P0（`benchmarks/algorithm` の `Tsuzuri (FP)` と命令型 `Tsuzuri` の差のうち、コンパイラの下降方式が原因の分をなくす。解放の出力の変更は、命令型のプログラムの出力 IR とサイズにも効く） |
 | 規模 | XL（子チケット 7 件：`PX07` S・`PR61` S・`PR62` L・`PR63` L・`PR64` L・`PR65` M・`PR66` M。同じファイルを変えるので、1 本の直列レーンになる） |
-| 依存 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md) |
 | 後続 | – |
-| 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。同じ `Tsuzuri (FP)` の差を、汎用のコンパイラ改善 5 件と標準ライブラリ 3 件で縮めた）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md), [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md), [PB45](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md), [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
+| 関連 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)（Wave 5。子チケットの `E30`・`E32` と `src/llvm.rs`・`src/check.rs` が重なる。依存にはしない：D2）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md), [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md), [PB45](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md), [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX07・PR61・PR62・PR63・PR64・PR65・PR66 |
 | 状態 | todo |
 | 起票 | 2026-12-17（`benchmarks/results.md` §5 の `Tsuzuri (FP)` が命令型より遅い原因を、実行命令数、`free(NULL)` の回数、出力 IR、逆アセンブリ、プロファイル、最小プログラムで調べた結果に基づく起票。HEAD `97017e1f`、コンパイラ `tsuzuri 2026.12.14+stable.1`、SHA-256 `abe82e4a…`。独立レビューは未実施） |
@@ -21,11 +21,12 @@
 ## 実装者向け早見
 
 - このチケットは **Wave 6 の親チケット**です。子チケットは 7 件で、すべて `_perfs/` にあります。
-- 着手できるのは [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) が `done` になってからです（D2）。
+- 強い依存は、完了済みの [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) と子チケットだけです。Wave 5（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)）の完了を待たずに着手できます（D2）。
 - 子チケットは `src/llvm/emitter_expr.rs`・`src/llvm.rs`・`src/llvm_control.rs` を共有するので、並列レーンに分けません。**`PX07` → `PR61` → `PR62` → `PR63` → `PR64` → `PR65` → `PR66`** の順にコミットします（D3）。
 - トレインは 2 本に分けます。1 本目は `PX07`・`PR61`・`PR62`、2 本目は `PR63`〜`PR66` と締めくくりです（D4）。
 - この Wave は、FP 版のソース（`benchmarks/algorithm/*/tsuzuri_fp/`）を変えません。標準ライブラリの API も足しません（D1）。
-- **最初に読む**: 子チケット 7 件の「実装者向け早見」、この文書の「現状と計測」、`node scripts/repo-kb.mjs train --limit 7 --lanes 1` の出力。
+- トレインの構成は D3・D4 で決めてあります。`node scripts/repo-kb.mjs train` は Wave 5 のチケットも同じ計画に選ぶので、チケットの選択には使いません（D2）。
+- **最初に読む**: 子チケット 7 件の「実装者向け早見」、この文書の「現状と計測」。
 
 ## 目的
 
@@ -37,7 +38,8 @@
 
 ### 着手条件
 
-- [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) が `done` であること。
+- [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) が `done` であること（充足済み）。
+- Wave 5（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインが進行中のときは、そのトレインがマージされた後の `main` から始めること（D2）。
 - 着手時の `main` のコンパイラで、同じ計測機の before を `target/perf/PW06-before` に取ること（D5）。
 
 ### 停止条件
@@ -227,8 +229,8 @@
 ## 決定事項
 
 - **D1**（委任で決定）: この Wave は、コード生成の方式の変更だけを扱う。FP 版のソース、標準ライブラリ、データ表現は変えない。依頼の条件（特定のモジュールや関数だけが速くなる改善ではなく、関数型のコードを変えずに速くなる改善）に合わせる。
-- **D2**（委任で決定）: 子チケットは、`_perfs/README.md` の Wave の順序の規則どおり、[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に強く依存させる。`PW05` の子チケット（`E30`・`E32`）も `src/llvm.rs`・`src/check.rs` を変えるので、依存にしないと `node scripts/repo-kb.mjs train` が 2 つの Wave を同じ計画に入れる。Wave 6 を Wave 5 より先に進める場合は、子チケット 7 件の依存から `PW05` を外し、`PW05` の子チケットを `PW06` に依存させる。
-- **D3**（委任で決定）: コミット順は `PX07` → `PR61` → `PR62` → `PR63` → `PR64` → `PR65` → `PR66` にする。
+- **D2**（2026-12-17 の利用者の指示）: 親チケットと子チケット 7 件の依存から `PW05` を外す。Wave 6 は、Wave 5 の完了を待たずに着手できる。起票時は、`_perfs/README.md` の Wave の順序の規則どおり、[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に強く依存させていた。外した後は、完了済みの [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) を前の Wave の親として依存に置く（この置き換えは委任で決定）。`PW05` の子チケット（`E30`・`E32`）も `src/llvm.rs`・`src/check.rs` を変えるので、2 つの Wave のチケットを同じトレインに入れない。後から着手する Wave は、先の Wave のトレインがマージされた `main` から始める。 2026-12-17 の時点で、`node scripts/repo-kb.mjs train --limit 7 --lanes 1` は、`PX07`・`PR61`〜`PR64` と Wave 5 の `E28`・`E31` を 1 本のレーンに選ぶ。`--exclude E28,E29,E30,E31,E32,G64` を付けると、除いたチケットと同じファイル（`src/llvm.rs`・`src/main.rs` など）を変える `PR62`・`PR64`・`PR65`・`PR66` も選ばれなくなる。このため、トレインの構成は D3・D4 に従い、計画の出力はファイルの重なりの確認にだけ使う。計画の出力で 2 つの Wave を分けるには、`PW05` の子チケットを `PW06` に依存させる方法がある（未実施。Wave 5 が Wave 6 の完了を待つことになる）。
+- **D3**（委任で決定）: コミット順は `PX07` → `PR61` → `PR62` → `PR63` → `PR64` → `PR65` → `PR66` にする。Wave の中の順序は、`_perfs/README.md` の規則どおり、子チケットの弱い依存で表す。`PR62` → `PR63` → `PR64` は、順序だけでなくインターフェースの依存でもあるので、各チケットの着手条件に「前のチケットが `done` であること」を書いてある。
 - **D4**（委任で決定）: トレインは 2 本に分ける。規模 L の `PR63`・`PR64` が CI で失敗しても、計測済みの効果がある `PR61`・`PR62` の着地を妨げないためである。
-- **D5**（委任で決定）: before は、着手時の `main` のコンパイラで取り直す。Wave 5 がコンパイラを変えるので、`PW04-after` をそのまま before にしない。
+- **D5**（委任で決定）: before は、着手時の `main` のコンパイラで取り直す。着手時のコンパイラの SHA-256 が `PW04-after` のもの（`abe82e4a…`）と同じときだけ、`PW04-after` を before に使う。
 - **D6**（委任で決定）: Wave の受け入れ条件の数値は `regex` だけに置く。`deflate` と `dijkstra` は、この Wave の変更で縮まる量を実測で裏づけていないので、「遅くならない」ことと値の記録を条件にする。
