@@ -931,11 +931,10 @@ impl Outputs {
                 .map_err(|error| io_error("resolve output", directory, error))?;
             let holds =
                 |path: &Path| fs::canonicalize(path).is_ok_and(|path| path.starts_with(&directory));
+            // E28: the file of a `.tzlib` package, not the paths of its sources.
             let source = project
-                .sources
-                .iter()
-                .chain(&project.manifests)
-                .any(|source| source.origin == ModuleOrigin::User && holds(&source.path));
+                .input_files(|source| source.origin == ModuleOrigin::User)
+                .any(holds);
             let input = inputs.sources().any(|entry| holds(&entry.source))
                 || [&settings.info_plist, &settings.entitlements]
                     .into_iter()

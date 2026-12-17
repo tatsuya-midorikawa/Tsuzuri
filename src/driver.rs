@@ -795,6 +795,10 @@ pub enum Emit {
     /// ad hoc. [`crate::app_bundle::build_app`] builds the executable with `Emit::Executable` options,
     /// so `build_complete` never sees this kind.
     App,
+    /// `--emit tzlib` (E28): the package as one `.tzlib` file of its manifest and sources, for any
+    /// target. [`build_tzlib`] writes it once the package has passed analysis, so `build_complete`
+    /// never sees this kind.
+    Tzlib,
 }
 
 impl Emit {
@@ -1190,6 +1194,9 @@ impl BuildOptions {
             self.validate_app(cfg!(target_os = "macos"))?;
             // Every other rule is the rule of the executable inside the bundle.
             return self.bundle_executable().validate();
+        }
+        if self.emit == Emit::Tzlib {
+            return self.validate_tzlib();
         }
         if self.backend == Backend::Fast {
             // The advice of the fast backend's errors is `--backend llvm`, which would give the error
@@ -1920,6 +1927,47 @@ impl BuildOptions {
         Ok(())
     }
 
+    /// `--emit tzlib` (E28) writes sources, which every target and every build reads: no option
+    /// of code generation applies to it, and none is silently ignored. The optimization level has
+    /// a default, so only the command line knows whether it was given.
+    fn validate_tzlib(self) -> Result<(), Diagnostic> {
+        let unused = self.target != Target::Native
+            || self.triple.is_some()
+            || self.cpu != Cpu::Generic
+            || self.backend_explicit
+            || self.lto_explicit
+            || self.debug_info
+            || self.debug_output
+            || self.debug_map
+            || self.trap_info
+            || self.trap_return
+            || self.overflow_report
+            || self.allocator_explicit
+            || self.freestanding
+            || self.strip
+            || self.emit_relocs
+            || self.wasm_simd
+            || self.wasm_threads
+            || self.wasm_jspi
+            || self.wasm_webgpu
+            || self.wasm_net
+            || self.wasm_tail_call
+            || self.wasm_host.is_some()
+            || self.wasm_max_memory.is_some()
+            || self.wasm_stack_size.is_some()
+            || self.wasm_opt
+            || self.subsystem.is_some()
+            || self.cet_compat.is_some()
+            || self.cf_guard.is_some();
+        if unused {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                TZLIB_OPTIONS,
+            ));
+        }
+        Ok(())
+    }
+
     /// Fills options the command line left unset from the root manifest's
     /// `[wasm]`, for the outputs where each option applies.
     pub fn with_manifest_wasm(mut self, wasm: crate::package::WasmSettings) -> Self {
@@ -1977,6 +2025,7 @@ impl BuildOptions {
             Emit::BindingsCpp => "hpp",
             Emit::BindingsSwift => "swift",
             Emit::App => "app",
+            Emit::Tzlib => crate::tzlib::EXTENSION,
         })
     }
 
@@ -2011,6 +2060,21 @@ impl BuildOptions {
         }
         Ok(())
     }
+}
+
+/// The message for an option that `--emit tzlib` does not use (E28).
+pub const TZLIB_OPTIONS: &str = "tzlib output does not use target, optimization, CPU, backend, LTO, debug, trap, overflow, allocator, strip, subsystem, hardening, or WASM options: a .tzlib holds the sources that every target builds";
+
+/// The error for an output path that `--emit tzlib` cannot use (E28): a dependency names a
+/// `.tzlib` by its extension.
+pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
+    if emit != Emit::Tzlib || crate::tzlib::has_extension(output) {
+        return None;
+    }
+    Some(driver_error_of(
+        DiagnosticKind::OutputExtensionInvalid,
+        "tzlib output must end with '.tzlib'",
+    ))
 }
 
 /// The error for an output path that `--emit app` cannot use (M15): the bundle is a directory `Name.app`,
@@ -3009,13 +3073,11 @@ fn protect_documentation(project: &Project, output: &Path) -> Result<bool, Diagn
     }
     let destination = fs::canonicalize(output)
         .map_err(|error| io_error("resolve documentation output", output, error))?;
+    // E28: the sources of a `.tzlib` that is not unpacked are at paths below the file, which
+    // exist nowhere: the file is what the directory must not contain.
     if project
-        .sources
-        .iter()
-        .chain(&project.manifests)
-        .any(|source| {
-            fs::canonicalize(&source.path).is_ok_and(|source| source.starts_with(&destination))
-        })
+        .input_files(|_| true)
+        .any(|file| fs::canonicalize(file).is_ok_and(|file| file.starts_with(&destination)))
     {
         return Err(driver_error_of(
             DiagnosticKind::DocOutputContainsSources,
@@ -3350,10 +3412,43 @@ pub fn build_with_profiles(
         bolt.validate(options)?;
         return crate::app_bundle::build_app(module, project, output, options, links, profile);
     }
+    if options.emit == Emit::Tzlib {
+        return build_tzlib(project, Some(output)).map(|()| Vec::new());
+    }
     build_complete(
         module, project, output, options, links, "build", profile, bolt,
     )
     .map(|(messages, _, _)| messages)
+}
+
+/// `--emit tzlib` (E28): writes the `.tzlib` of the root package of `project`, which the caller
+/// has analyzed, to `output`, or without one to `<package name>.tzlib` in the package directory
+/// (the default of the command line, which [`BuildOptions::output_path`] cannot name).
+pub fn build_tzlib(project: &Project, output: Option<&Path>) -> Result<(), Diagnostic> {
+    let bytes = crate::tzlib::package(project)?;
+    let default = project.root_package.as_ref().map(|package| {
+        package
+            .root
+            .join(format!("{}.{}", package.name, crate::tzlib::EXTENSION))
+    });
+    let output = output
+        .or(default.as_deref())
+        .expect("a packaged project has a root package");
+    if let Some(error) = tzlib_output_error(Emit::Tzlib, output) {
+        return Err(error);
+    }
+    protect_sources(project, output)?;
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| io_error("create output directory", parent, error))?;
+    let temporary = TemporaryDirectory::new(parent)?;
+    let artifact = temporary.path.join("artifact");
+    fs::write(&artifact, bytes).map_err(|error| io_error("write output", &artifact, error))?;
+    fs::rename(&artifact, output).map_err(|error| io_error("publish output", output, error))?;
+    temporary.close()
 }
 
 /// The executable of an application bundle (M15): a `build` of `options`, which are those of `--emit exe`,
@@ -10626,12 +10721,7 @@ pub(crate) fn protect_sources(project: &Project, output: &Path) -> Result<(), Di
     let Some(metadata) = inspect_protected_output(output)? else {
         return Ok(());
     };
-    let inputs = project
-        .sources
-        .iter()
-        .chain(&project.manifests)
-        .filter(|source| source.origin == ModuleOrigin::User)
-        .map(|source| source.path.as_path());
+    let inputs = project.input_files(|source| source.origin == ModuleOrigin::User);
     protect_existing_output(inputs, output, &metadata)
 }
 

@@ -2,6 +2,8 @@
 // of local bare repositories through file:/// urls (no network), writes
 // Tsuzuri.lock, and every later build reads only the lockfile and the package
 // store. `tsuzuri publish` prints the index entries of a local registry index.
+// E28: `tsuzuri build --emit tzlib` writes a library as one file, and an
+// application that names the file builds as one that names the directory.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -192,6 +194,65 @@ try {
     assert.equal(instance.exports.tz_answer(), registryExpected);
   }
   console.log("Packages: git and registry dependencies through file:/// repositories, publish, minimal version selection, Tsuzuri.lock, offline native/WASM O0/O3 builds, deterministic IR");
+
+  // E28: a library as one `.tzlib` file. An application that names the file builds to the same
+  // IR, and gives the same result, as one that names the package directory: generics, a type
+  // class (.tt), a builder (.tc), a `const def`, and [capabilities] included.
+  const library = join(directory, "tzlib", "geometry");
+  writeFiles(library, {
+    "Tsuzuri.toml": '[package]\nname = "geometry-core"\nversion = "0.2.0"\n',
+    "Traits.tt": "class Sized<'a> {\n    def size :: ref 'a -> i64\n}\n",
+    "Choice.tc": "record Result { valid: bool, value: i64 }\n\ndef Return :: own i64 -> Result\nfn Return value = Result { valid: true, value: value }\n\ndef Bind :: own Result -> own (i64 -> Result) -> Result\nfn Bind result next =\n    if result.valid { next result.value } else { result }\n",
+    "Shapes/Area.tz": "record Point { x: i64, y: i64 }\n\ninstance Traits.Sized<Point> {\n    fn size point = point.x + point.y\n}\n\ndef twice :: own 'a -> 'a\nfn twice value = value + value\n\nconst def scale :: i64 -> i64\nfn scale value = value * 3\n\nconst Scaled: i64 = scale(7)\n\ndef half :: own i64 -> Choice.Result\nfn half value = Choice {\n    let! checked = Choice.Result { valid: value % 2 == 0, value: value }\n    return checked / 2\n}\n\ndef say :: own string -> IO<unit> = \\text -> IO.puts text\n",
+  });
+  const tzlibMain = "export def answer :: i64\nfn answer = {\n    let point = GeometryCore::Shapes::Area.Point { x: 3, y: 4 };\n    GeometryCore::Traits.Sized.size (ref point)\n        + GeometryCore::Shapes::Area.twice 10\n        + GeometryCore::Shapes::Area.Scaled\n        + (GeometryCore::Shapes::Area.half 8).value\n}\n\nanswer()\n";
+  // 3 + 4 (the instance), 10 + 10 (the generic function), 7 * 3 (the constant), 8 / 2 (the builder).
+  const tzlibExpected = (3n + 4n) + (10n + 10n) + 7n * 3n + 8n / 2n;
+  const tzlibManifest = (path) => `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ngeometry-core = { path = "${path}", capabilities = ["stdio"] }\n\n[capabilities]\nallow = ["stdio"]\n`;
+  const apps = { directory: join(directory, "tzlib", "from-directory", "app"), tzlib: join(directory, "tzlib", "from-tzlib", "app") };
+  writeFiles(apps.directory, { "Tsuzuri.toml": tzlibManifest("../../geometry"), "Main.tz": tzlibMain });
+  writeFiles(apps.tzlib, { "Tsuzuri.toml": tzlibManifest("vendor/geometry-core-0.2.0.tzlib"), "Main.tz": tzlibMain });
+  const archive = join(apps.tzlib, "vendor", "geometry-core-0.2.0.tzlib");
+  mkdirSync(dirname(archive), { recursive: true });
+  cli(["build", library, "--emit", "tzlib", "-o", archive]);
+  // The same bytes again, also from CRLF sources.
+  const crlf = join(directory, "tzlib", "crlf");
+  for (const name of ["Tsuzuri.toml", "Traits.tt", "Choice.tc", "Shapes/Area.tz"]) {
+    writeFiles(crlf, { [name]: readFileSync(join(library, name), "utf8").replaceAll("\n", "\r\n") });
+  }
+  cli(["build", crlf, "--emit", "tzlib"]);
+  assert.deepEqual(readFileSync(join(crlf, "geometry-core.tzlib")), readFileSync(archive));
+  assert.equal(readFileSync(archive).subarray(0, 8).toString("latin1"), "TZLIB\0\0\x01");
+  for (const optimization of ["-O0", "-O3"]) {
+    for (const target of ["native", "wasm32"]) {
+      const ir = Object.fromEntries(Object.entries(apps).map(([kind, app]) => {
+        const output = join(directory, `tzlib-${kind}${optimization}-${target}.ll`);
+        cli(["build", app, "--emit", "llvm", "--target", target, optimization, "-o", output]);
+        return [kind, readFileSync(output)];
+      }));
+      assert.deepEqual(ir.tzlib, ir.directory, `IR ${target} ${optimization}`);
+    }
+    for (const [kind, app] of Object.entries(apps)) {
+      assert.equal(cli(["run", app, optimization]).stdout, `${tzlibExpected}\n`, `${kind} ${optimization}`);
+      const wasm = join(directory, `tzlib-${kind}${optimization}.wasm`);
+      cli(["build", app, "--target", "wasm32", optimization, "-o", wasm]);
+      const { module, instance } = await WebAssembly.instantiate(readFileSync(wasm));
+      assert.deepEqual(WebAssembly.Module.imports(module), []);
+      assert.equal(instance.exports.tz_answer(), tzlibExpected, `${kind} ${optimization} wasm32`);
+    }
+    // Without a cache root the `.tzlib` is read in memory.
+    const direct = run(compiler, ["run", apps.tzlib, optimization], { env: { TSUZURI_CACHE_DIR: "" } });
+    assert.equal(direct.stdout, `${tzlibExpected}\n`);
+    assert.equal(cli(["run", apps.tzlib, optimization, "--no-cache"]).stdout, `${tzlibExpected}\n`);
+  }
+  // A changed file is refused where the application names it.
+  const damaged = readFileSync(archive);
+  damaged[damaged.length - 1] ^= 1;
+  writeFileSync(archive, damaged);
+  const refused = cli(["build", apps.tzlib, "--emit", "llvm", "-o", first], false);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Tsuzuri\.toml:6:1: error\[E2007\]: the \.tzlib does not match its archive SHA-256/);
+  console.log("Packages: .tzlib files with the bytes of every host, and the IR and results of their package directories (native/WASM O0/O3, with and without the package store)");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

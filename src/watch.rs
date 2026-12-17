@@ -321,7 +321,12 @@ fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observa
         .iter()
         .filter(|source| source.origin == ModuleOrigin::User);
     let mut files = BTreeMap::new();
-    for source in sources.chain(&project.manifests) {
+    // E28: the files of a `.tzlib` package are not stamped, and its root is not scanned: they
+    // are the content of the `.tzlib`, at paths that need not exist.
+    for source in sources
+        .chain(&project.manifests)
+        .filter(|source| project.file_of(source) == source.path)
+    {
         let (stamp, verify_after) = match stamps.get(&source.path) {
             Some(stamp) => (*stamp, FileStamp::verify_after(*stamp, started)),
             // Not found before the read, so the stamp may be newer than the text: read it again.
@@ -341,6 +346,7 @@ fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observa
         .iter()
         .filter(|manifest| manifest.relative_path == Path::new("Tsuzuri.toml"))
         .filter_map(|manifest| manifest.path.parent().map(Path::to_path_buf))
+        .filter(|root| !project.archives.contains_key(root))
         .collect();
     if roots.is_empty() {
         roots.insert(directory.clone());
@@ -385,6 +391,52 @@ mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
+    }
+
+    /// E28: the files of a `.tzlib` that is read in memory are no files, so none of them is
+    /// stamped, the `.tzlib` is not scanned as a directory, and a poll finds nothing changed.
+    #[test]
+    fn a_tzlib_that_is_read_in_memory_is_not_watched() {
+        let (_temporary, root) = project();
+        let numbers = BTreeMap::from([
+            (
+                "Tsuzuri.toml".to_owned(),
+                "[package]\nname = \"numbers\"\nversion = \"0.1.0\"\n".to_owned(),
+            ),
+            (
+                "One.tz".to_owned(),
+                "def one :: i64\nfn one = 1\n".to_owned(),
+            ),
+        ]);
+        fs::write(
+            root.join("numbers.tzlib"),
+            crate::tzlib::Archive::encode(&numbers).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nnumbers = { path = \"numbers.tzlib\" }\n",
+        )
+        .unwrap();
+        fs::write(root.join("Main.tz"), "Numbers::One.one() + 41\n").unwrap();
+        let _in_memory = crate::tzlib::InMemoryScope::enter(true);
+        // The root as the load spells it (`fs::canonicalize`): the first scan of a project with
+        // a manifest given in another spelling finds every file added (GA36), and on Windows the
+        // spelling of `TemporaryDirectory` (`cache::real_path`, without `\\?\`) is another one.
+        let root = fs::canonicalize(&root).unwrap();
+        let mut watcher = Watcher::new(&root, false);
+        assert_eq!(watcher.observation.failure, None);
+        assert_eq!(
+            watcher.observation.files.keys().collect::<Vec<_>>(),
+            [&root.join("Main.tz"), &root.join("Tsuzuri.toml")]
+        );
+        assert_eq!(watcher.observation.roots, std::slice::from_ref(&root));
+        assert!(watcher.observation.discovered.is_ok());
+        let later = SystemTime::now() + RACY * 2;
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY * 2));
+        // A source that is added to the application is still found.
+        fs::write(root.join("Extra.tz"), "let x = 1\n").unwrap();
+        assert!(polls(&mut watcher, later, DISCOVER_EVERY));
     }
 
     #[test]

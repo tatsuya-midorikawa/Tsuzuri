@@ -274,7 +274,7 @@ pub fn parse_size(text: &str) -> Option<u64> {
 /// Where a dependency comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DependencySource {
-    /// A directory relative to the declaring package's root.
+    /// A directory or a `.tzlib` file (E28) relative to the declaring package's root.
     Path(PathBuf),
     /// One commit of a git repository. `tsuzuri fetch` downloads it into the
     /// package store and records it in `Tsuzuri.lock`.
@@ -642,13 +642,22 @@ pub fn render_index_entry(version: Version, entry: &IndexEntry) -> String {
 /// The SHA-256 of a package's files, keyed by `/`-separated paths relative to the
 /// package root: its `Tsuzuri.toml` and every `.tz`, `.tt`, and `.tc` source.
 pub fn content_sha256<Bytes: AsRef<[u8]>>(files: &BTreeMap<String, Bytes>) -> String {
+    content_hash(files).hex()
+}
+
+/// [`content_sha256`] as the 32 bytes that the header of a `.tzlib` holds (E28).
+pub fn content_digest<Bytes: AsRef<[u8]>>(files: &BTreeMap<String, Bytes>) -> [u8; 32] {
+    content_hash(files).finalize()
+}
+
+fn content_hash<Bytes: AsRef<[u8]>>(files: &BTreeMap<String, Bytes>) -> crate::cache::Sha256 {
     let mut hash = crate::cache::Sha256::new();
     hash.field("tsuzuri-package", b"1");
     for (path, bytes) in files {
         hash.field("path", path.as_bytes());
         hash.field("bytes", bytes.as_ref());
     }
-    hash.hex()
+    hash
 }
 
 /// The first key that occurs twice in one object of `text`, which must be JSON

@@ -5,9 +5,9 @@
 | ID | E31 |
 | 優先度 | P2（単一パッケージ・単一 `.tzlib` 内で `MacOS/`・`Windows/`・`Linux/` 等の大規模 OS バックエンドディレクトリを `common = ["*"]` からの自動除外で共存させ、開発機上から別 OS ターゲットの静的検査を実行できるようにする） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](_completed/E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
 | 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
-| 関連 | [E28](E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
+| 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |
@@ -21,7 +21,7 @@
 - **ゴール**:
   1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリと `excludes` 指定ディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
   2. `excludes` に指定されたフォルダ（内部ドキュメント・サンプル・ベンチマーク・ツール等）は、ディレクトリ走査自体をスキップしてビルド・検査・`fmt`・`audit`・`package::content_sha256`・`--emit tzlib`・Git 依存取得のすべてから一貫して除外する（アーカイブ展開後などフォルダが存在しない環境でもエラーにしない）。
-  3. ルートパッケージだけでなく依存パッケージ（`path`・`git`・レジストリ・[E28](E28-tzlib-portable-package-archive.md) の `.tzlib`）にも同一ターゲット条件および `excludes` 規則で `[sources]` を適用する。
+  3. ルートパッケージだけでなく依存パッケージ（`path`・`git`・レジストリ・[E28](_completed/E28-tzlib-portable-package-archive.md) の `.tzlib`）にも同一ターゲット条件および `excludes` 規則で `[sources]` を適用する。
   4. `tsuzuri check` および `tsuzuri audit` に `--target <native|wasm32|wasm64|TRIPLE>` を追加し、開発機と異なる OS 向けの静的検査を可能にする。
   5. `tsuzuri fmt`・`package::content_sha256`・`--emit tzlib`・`tsuzuri audit` では、ターゲット別の絞り込みは行わず全ターゲットの和集合（`common` ∪ 全ターゲットキー − `excludes`）を対象として構文検証・収録・`extern` 監査を行う。
 - **既存プロジェクトの不変性**: `[sources]` を持たず `--target` も指定しない既存プロジェクトでは、収集ファイル順序と生成 LLVM IR を **1 byte も変えない**。構文パック `TZFRONT` はターゲットに依存させない。プロジェクトマニフェストと `TZDEPS` はキーにターゲットが加わるが、既定のターゲットでの 2 回目以降の実行は、従来どおりキャッシュを使う（「仕様」3 の 2、D5）。
@@ -37,7 +37,7 @@ UI フレームワークや OS 連携ライブラリ（例: `akari`）では、`
 ### 着手条件
 
 - [E04](_completed/E04-packages.md)・[E15](_completed/E15-trust-boundary-and-capabilities.md)・[G15](_completed/G15-platform-targets.md) が完了していること（`_features/_completed/` で確認済み）。
-- [E28](E28-tzlib-portable-package-archive.md) が先にマージされている場合は、`src/tzlib.rs` のアーカイブ生成・展開経路にも本チケットの規則を適用する（未マージの場合は `package::content_sha256` と `Project` ロード層で先に契約を固定し、E28 側がそのまま呼べる形にする）。
+- [E28](_completed/E28-tzlib-portable-package-archive.md) が先にマージされている場合は、`src/tzlib.rs` のアーカイブ生成・展開経路にも本チケットの規則を適用する（未マージの場合は `package::content_sha256` と `Project` ロード層で先に契約を固定し、E28 側がそのまま呼べる形にする）。
 - GUIDE-LITE §3 の基準コマンドが通り、手順 1 のベースライン通過件数を控えていること。
 
 ### 停止条件
@@ -143,7 +143,7 @@ linux = ["Linux"]
 4. **`package::content_sha256`・`--emit tzlib`・Git 依存取得（`src/fetch.rs`）**:
    - すべて `AllTargets` モードで収集したソース（`excludes` および明示 `common` 外を除く全ターゲットのソース）をハッシュ計算・収録対象にする。
    - `src/fetch.rs` の `download` / `parse_tree` はリポジトリルートの `Tsuzuri.toml` を先に読み出して `[sources]` を解析し、`AllTargets` に含まれないパス（`excludes` 配下、および明示 `common` 指定時の `C ∪ R` 外）をストア書き込みと `content_sha256` 計算の前に除外する。これにより、ローカル作業木（`package_sha256`）・`tsuzuri publish`・Git 依存取得・`--emit tzlib` のすべてで SHA-256 が完全に一致する（`[sources]` を持たない既存パッケージでは動作不変）。
-   - [E28](E28-tzlib-portable-package-archive.md) の `--emit tzlib` 実行時は、ホストターゲットの `analyze_all` に加え、`AllTargets` に含まれる非アクティブ `[sources]` ディレクトリ内の全ソースに対しても `parser::parse_with_source` を通して構文エラーが 0 件であることを確認する（`excludes` 配下のファイルはアーカイブに含めず、構文検査も対象外とする）。また `.tzlib` デコード時（`tzlib::decode`）は `Tsuzuri.toml` の `[sources]` に反して `AllTargets` 外（`excludes` 配下等）のパスが混入しているアーカイブを `E2007`（`tzlib_invalid`）で拒否する。
+   - [E28](_completed/E28-tzlib-portable-package-archive.md) の `--emit tzlib` 実行時は、ホストターゲットの `analyze_all` に加え、`AllTargets` に含まれる非アクティブ `[sources]` ディレクトリ内の全ソースに対しても `parser::parse_with_source` を通して構文エラーが 0 件であることを確認する（`excludes` 配下のファイルはアーカイブに含めず、構文検査も対象外とする）。また `.tzlib` デコード時（`tzlib::decode`）は `Tsuzuri.toml` の `[sources]` に反して `AllTargets` 外（`excludes` 配下等）のパスが混入しているアーカイブを `E2007`（`tzlib_invalid`）で拒否する。
 5. **`tsuzuri audit` の全ターゲット `extern` 監査**:
    - 選択された `TargetProfile` に対する型付き `capabilities::analyze` に加え、`AllTargets` に含まれる非アクティブ `[sources]` ディレクトリ内の全ソースファイルをパースして `extern`（`extern def`・`extern view`・`extern class`・`extern interface`）と `@trusted` 属性を走査し、未許可 `ffi` 権限の使用（`E1036`）・未信頼 `extern` 警告（`W1010`）・`Report` の `extern` 一覧へ重複なく統合する（別 OS ディレクトリに同名モジュールがあっても `DuplicateModule` を起こさない。`excludes` 配下はパッケージ構成ソースではないため監査対象外）。
 
