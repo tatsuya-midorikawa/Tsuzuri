@@ -818,7 +818,7 @@ pub(crate) fn check_subset_with_facts(
     for &id in ids {
         let function = &module.functions[id];
         let mut recovered = Vec::new();
-        let checked = check_body(
+        let mut checked = check_body(
             module,
             function.parameters.iter(),
             &function.body,
@@ -831,6 +831,11 @@ pub(crate) fn check_subset_with_facts(
             None,
             None,
         );
+        if !infer {
+            for error in recovered.iter_mut().chain(checked.as_mut().err()) {
+                instance_call_site(module, id, error);
+            }
+        }
         errors.extend(recovered);
         match checked {
             Ok(required) => out.push((id, required)),
@@ -1083,9 +1088,15 @@ fn check_functions_precomputed(
                 debug_assert!(matches!(&checked, Ok(required) if required.is_empty()));
             }
             for error in &mut recovered {
+                if !infer {
+                    instance_call_site(module, id, error);
+                }
                 default_parameter_hint(module, function, error);
             }
             let checked = checked.map_err(|mut error| {
+                if !infer {
+                    instance_call_site(module, id, &mut error);
+                }
                 default_parameter_hint(module, function, &mut error);
                 error
             });
@@ -1112,6 +1123,79 @@ fn check_functions_precomputed(
     } else {
         Err(diagnostics.into_vec())
     }
+}
+
+/// GA27 (S4): where an ownership error that the check of a specialized body found is reported.
+/// One inside a std function moves to the call in the user's code that uses the function with
+/// these types, found by walking up callers that are std functions (at most 16 steps); the std
+/// place stays as a note, and the help, which names std locals, gives way to one about the call.
+/// One inside an instance of a user generic function keeps its place and notes the call that
+/// uses these types. Nothing changes when no such call is found. The calls are searched only for
+/// an error, so a program that checks pays nothing (D7).
+fn instance_call_site(module: &CheckedModule, id: usize, error: &mut Diagnostic) {
+    let function = &module.functions[id];
+    let std = function.origin.module == crate::check::ModuleOrigin::Std;
+    if !std && !function.name.contains(".$mono.") {
+        return;
+    }
+    let mut callee = id;
+    for _ in 0..16 {
+        let Some((caller, call)) = first_call(module, callee) else {
+            return;
+        };
+        if !std {
+            error.add_related(
+                RelatedRole::ViaCall,
+                "used with these types by this call",
+                call,
+            );
+            return;
+        }
+        if module.functions[caller].origin.module != crate::check::ModuleOrigin::Std {
+            let name = function.qualified_name();
+            let name = name.split(".$mono.").next().unwrap_or(&name);
+            let signature = function.signature.as_type().display(&module.types());
+            let place = std::mem::replace(&mut error.span, call);
+            error.add_related(
+                RelatedRole::Note,
+                format!("reported inside '{name}', which this call uses as '{signature}'"),
+                place,
+            );
+            error.help = Some("the standard library function cannot be used with these types here; call it with other types or write the loop at this call".into());
+            return;
+        }
+        callee = caller;
+    }
+}
+
+/// The first direct call of function `callee` outside its own body, in function order and then
+/// in source order: the calling function and the span of the call. A pipeline application
+/// (`lend |> Iter.last`, `xs |> f a`) counts with the span of the whole pipeline.
+fn first_call(module: &CheckedModule, callee: usize) -> Option<(usize, Span)> {
+    module
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(caller, _)| *caller != callee)
+        .find_map(|(caller, function)| {
+            let mut first: Option<Span> = None;
+            let mut pending = vec![&function.body];
+            while let Some(expression) = pending.pop() {
+                let target = match &expression.kind {
+                    E::Call(target, _) => Some(&**target),
+                    E::Binary(BinaryOp::Pipe, _, right) => Some(piped_application(right).0),
+                    _ => None,
+                };
+                if let Some(target) = target
+                    && matches!(target.kind, E::Function(crate::check::FunctionRef::User(id)) if id == callee)
+                    && first.is_none_or(|span| expression.span.start < span.start)
+                {
+                    first = Some(expression.span);
+                }
+                pending.extend(expression.children());
+            }
+            first.map(|span| (caller, span))
+        })
 }
 
 fn default_parameter_hint(

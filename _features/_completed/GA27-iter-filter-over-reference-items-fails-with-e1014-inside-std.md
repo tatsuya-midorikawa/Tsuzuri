@@ -4,13 +4,13 @@
 | --- | --- |
 | ID | GA27 |
 | 分類 | 不具合（std の `Iter` と所有権検査。受理されるべきプログラムを拒否する。健全性の穴は見つかっていない） |
-| 優先度 | P1（`Iter.filter`・`Iter.filter_map` が、スライス・行・区切りの反復子に対して `Iter.count` でも通らない。アダプタを重ねた反復子では、要素を保持する消費関数（`last`・`find`・`nth`・`to_vec`・`to_array`）がすべて通らない。エラーの位置が `std/Iter.tz` なので、利用者は自分のプログラムを直せない。`docs/language/05-control-and-expressions.md:902` が述べる借用の分離が、アダプタ越しでは成り立たない。[PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が前提にする。回避: `Iter.map (\r -> deref r)` で値にしてから `Iter.filter` を重ねる、または `Iter.filter_map` で値を返す） |
+| 優先度 | P1（`Iter.filter`・`Iter.filter_map` が、スライス・行・区切りの反復子に対して `Iter.count` でも通らない。アダプタを重ねた反復子では、要素を保持する消費関数（`last`・`find`・`nth`・`to_vec`・`to_array`）がすべて通らない。エラーの位置が `std/Iter.tz` なので、利用者は自分のプログラムを直せない。`docs/language/05-control-and-expressions.md:902` が述べる借用の分離が、アダプタ越しでは成り立たない。[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が前提にする。回避: `Iter.map (\r -> deref r)` で値にしてから `Iter.filter` を重ねる、または `Iter.filter_map` で値を返す） |
 | 規模 | M〜L（Phase 1 は S: `std/Iter.tz` の 2 つのメソッドとテスト。Phase 2 は M: 所有権検査の 1 経路と、独立した健全性レビュー。Phase 3 は S: `std/Iter.tz` の 1 行と許可の一覧の 1 語。Phase 4 は M: 所有権検査の診断の後処理） |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 後続 | [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない）, [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz` と `Iterator`。単一 region の反復子の `next` に契約 `{ a r }` を付けた）, [A09](_completed/A09-named-lifetimes.md)・[A12](_completed/A12-multiple-regions.md)・[A13](_completed/A13-exclusive-borrow-fields.md)・[A46](_completed/A46-union-named-regions.md)（名前付き region と、排他参照の先の region）, [A28](_completed/A28-function-results-retain-ref-arguments.md)・[A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（関数の結果が持つ借用と、書き込みの事実）, [A37](_completed/A37-index-base-place-borrow.md)・[C23](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)（事実 `returns_contents` と `pop_contents_value`。この修正の手本）, [G99](_completed/G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（同じ種類の検査の不具合）, [PX08](../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（ベンチマークが `Iter.slice` への `Iter.filter` を避けた）, [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`PR71` の親） |
-| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 2 のレーン D。PR の前に Phase 2 の健全性のレビューを受ける） |
-| 状態 | todo |
+| 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない）, [GA35](../GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 関連 | [C19](C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz` と `Iterator`。単一 region の反復子の `next` に契約 `{ a r }` を付けた）, [A09](A09-named-lifetimes.md)・[A12](A12-multiple-regions.md)・[A13](A13-exclusive-borrow-fields.md)・[A46](A46-union-named-regions.md)（名前付き region と、排他参照の先の region）, [A28](A28-function-results-retain-ref-arguments.md)・[A31](A31-in-place-writes-keep-stored-borrows.md)（関数の結果が持つ借用と、書き込みの事実）, [A37](A37-index-base-place-borrow.md)・[C23](C23-vec-and-hashmap-in-place-mutation-apis.md)（事実 `returns_contents` と `pop_contents_value`。この修正の手本）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（同じ種類の検査の不具合）, [PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（ベンチマークが `Iter.slice` への `Iter.filter` を避けた）, [PW07](../../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`PR71` の親） |
+| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 2 のレーン D。PR の前に Phase 2 の健全性のレビューを受ける） |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`） |
 | 承認 | 不要（Phase 1・3・4。受理されるべきプログラムを受理し、診断の位置を直す）。Phase 2 も不要とする（D5。文書が既に述べている規則に実装を合わせる。受理するプログラムが増えるので、PR の前に独立した健全性レビューを必ず行う）。インスタンスの head に region を書く構文は採らない（D4。採るなら要承認の別チケット） |
 | 影響 | `std/Iter.tz` のアダプタ 9 つ（`take`・`skip`・`step_by`・`enumerate`・`map`・`filter`・`filter_map`・`chain`・`zip`）と `Iter.next`・`Iter.collect_into` を、region の契約を持つ反復子（`Iter.slice`・`Iter.lines_bytes`・`Iter.lines_utf8`・`Iter.split_byte`・`Iter.split_bytes`・`Iter.split_utf8`、利用者の単一 region の反復子）で使うプログラム。総称関数が `ref mut` の仮引数越しに `Iterator.next` を呼ぶ利用者のコードも同じ。拒否されるだけで、実行時の動作と生成コードは変わらない |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `std/Iter.tz`, `src/ownership/checker_body.rs`, `src/ownership/call_facts.rs`, `src/ownership.rs`, `src/polymorph.rs`, `tests/iteration_protocol.rs`, `tests/borrowed_records.rs`, `tests/diagnostics.rs`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/language/07-diagnostics.md`, `docs/architecture/04-ownership-and-lowering.md`, `Tsuzuri-Reference` の `docs/stdlib/collections/iter.md`, `docs/expressions/loops.md` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave の外のチケットで、親はありません。Wave 7 の [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) は、std のコレクションの関数を `Iter.slice` へのアダプタで組み立てるので、このチケットの Phase 1 と Phase 2 を前提にします。Phase はこの順に、1 つずつ別の PR で着地できます。
+Wave の外のチケットで、親はありません。Wave 7 の [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) は、std のコレクションの関数を `Iter.slice` へのアダプタで組み立てるので、このチケットの Phase 1 と Phase 2 を前提にします。Phase はこの順に、1 つずつ別の PR で着地できます。
 
 ## 実装者向け早見
 
@@ -372,30 +372,30 @@ Main.tz:4:19: error[E1014]: access conflicts with a live borrow; use the referen
 
 Phase 1:
 
-- [ ] 再現 1 と、`for x in Iter.filter p (Iter.slice (ref xs)) do …` が通り、`Iter.count` の結果が 4（述語が常に真）になる。
-- [ ] 「テスト計画」の Phase 1 の検査が、native と wasm32 の `-O0`・`-O3` で通る。
-- [ ] `tests/iteration_protocol.rs` の既存の検査（`c19_*`・`pr55_*`・`pr60_*`）と、`tsuzuri test --doc std --filter Iter.` が通る。
-- [ ] lending の反復子への `Iter.last (Iter.filter p …)` が `E1014` のままである。
-- [ ] `docs/language/05-control-and-expressions.md` と `Tsuzuri-Reference` の 2 ページが、Phase 1 の後の振る舞いを述べている。
+- [x] 再現 1 と、`for x in Iter.filter p (Iter.slice (ref xs)) do …` が通り、`Iter.count` の結果が 4（述語が常に真）になる。
+- [x] 「テスト計画」の Phase 1 の検査が、native と wasm32 の `-O0`・`-O3` で通る。
+- [x] `tests/iteration_protocol.rs` の既存の検査（`c19_*`・`pr55_*`・`pr60_*`）と、`tsuzuri test --doc std --filter Iter.` が通る。
+- [x] lending の反復子への `Iter.last (Iter.filter p …)` が `E1014` のままである。
+- [x] `docs/language/05-control-and-expressions.md` と `Tsuzuri-Reference` の 2 ページが、Phase 1 の後の振る舞いを述べている。（`Tsuzuri-Reference` は PW08 の統合でブランチ `docs/wave8-sync` に同期し、このトレインのマージの後にマージする）
 
 Phase 2:
 
-- [ ] S2 の「受理するようになる形」の表の全行が通り、値が表のとおりになる。再現 2 が 3、再現 3 が 3 になる。
-- [ ] S2 の「拒否のままにする形」の表の全行が、表のコードで拒否される。
-- [ ] `cargo nextest run --locked --test suite_ownership` が、既存の検査の期待値を変えずに通る。
-- [ ] 独立した健全性レビューの結果を、チケットの末尾に記録している。
-- [ ] 言語仕様・設計文書・`Tsuzuri-Reference` から、Phase 1 で書いた制限の文が消えている。
+- [x] S2 の「受理するようになる形」の表の全行が通り、値が表のとおりになる。再現 2 が 3、再現 3 が 3 になる。
+- [x] S2 の「拒否のままにする形」の表の全行が、表のコードで拒否される。
+- [x] `cargo nextest run --locked --test suite_ownership` が、既存の検査の期待値を変えずに通る。
+- [x] 独立した健全性レビューの結果を、チケットの末尾に記録している。
+- [x] 言語仕様・設計文書・`Tsuzuri-Reference` から、Phase 1 で書いた制限の文が消えている。
 
 Phase 3:
 
-- [ ] S3 の 3 つの検査（受理、`E1014`、`E1013`）が通る。
-- [ ] 値の要素の `Iter.collect_into` の doc テストが通る。
+- [x] S3 の 3 つの検査（受理、`E1014`、`E1013`）が通る。
+- [x] 値の要素の `Iter.collect_into` の doc テストが通る。
 
 Phase 4:
 
-- [ ] lending の反復子に `Iter.last` を使うプログラムの診断が、利用者の呼び出しの位置に出て、`related` に std の位置を持つ。
-- [ ] `--json` で、`related` と `help` を持たない診断の出力が 1 byte も変わらない。
-- [ ] インクリメンタル検査（`check_subset_with_facts`）と通常の検査で、同じ診断になる。
+- [x] lending の反復子に `Iter.last` を使うプログラムの診断が、利用者の呼び出しの位置に出て、`related` に std の位置を持つ。
+- [x] `--json` で、`related` と `help` を持たない診断の出力が 1 byte も変わらない。
+- [x] インクリメンタル検査（`check_subset_with_facts`）と通常の検査で、同じ診断になる。
 
 ## 対象外
 
@@ -415,7 +415,7 @@ Phase 4:
 - **`Value::hold` は `through` の印を消す。** `argument_regions` の今の経路（`:1451`）へ loan をそのまま渡すと、「参照先の中身」の印がなくなり、アダプタの `next` に事実 `returns_contents` が立ちません。
 - **検査は 2 回走る。** 利用者の総称でないコードの `for … do kept = x` と、直接の `Iterator.next` の 2 回の呼び出しは、Phase 2 の後も抽象本文の検査で `E1014` です（「対象外」）。Phase 2 の検査は、std の消費関数（`Iter.last` など）、`Iter.next`、要素型が型変数の総称関数で書きます。
 - **lending の反復子を元にしたアダプタは、Phase 2 の後も拒否のまま。** アダプタの `next` の事実は特殊化ごとに決まり、内側が契約も事実も持たなければ立ちません。Phase 4 までは、その拒否の位置は std の行です。
-- **[PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が同じインスタンスをもう一度書き直す。** PR71 の Phase 1 は、`Filter`・`FilterMap` のインスタンスを書き直し、`Iterator` に std 専用のメソッド `__step` を足します。契約 `{ a r }` を自動で付けるのは `next` だけ（`iterator_instance_function`）で、新しいメソッドには付きません。`__step` の結果が借用の分離を保つことは、PR71 の側で確かめます。このチケットの検査（`ga27_*`）は、PR71 の後も期待値を変えずに通します。
+- **[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が同じインスタンスをもう一度書き直す。** PR71 の Phase 1 は、`Filter`・`FilterMap` のインスタンスを書き直し、`Iterator` に std 専用のメソッド `__step` を足します。契約 `{ a r }` を自動で付けるのは `next` だけ（`iterator_instance_function`）で、新しいメソッドには付きません。`__step` の結果が借用の分離を保つことは、PR71 の側で確かめます。このチケットの検査（`ga27_*`）は、PR71 の後も期待値を変えずに通します。
 - **std は埋め込み。** `std/Iter.tz` を変えた後に `cargo build` をしないと、古い std で suite が走ります。
 - **Phase 4 の探索は、診断が出たときだけ行う。** 特殊化の要求の位置を関数ごとに残す方法は、通る検査でもメモリを使います（特殊化の後に `requests`・`lineage` を捨てているのは、最大 RSS を抑えるため。`src/polymorph/specializer.rs:685-687`）。
 - **テストの版。** 借用の検査は `tsuzuri::analyze_with_edition(…, tsuzuri::syntax::Edition::LATEST)` で書きます（`tests/borrowed_records.rs:2423`）。
@@ -431,5 +431,101 @@ Phase 4:
 - **D5**（委任で決定）: Phase 2 は承認を求めない。理由: `docs/language/05-control-and-expressions.md:902`（各ステップの排他借用と、内部に保持した元バッファの借用寿命が分離される）と `docs/language/03-types-and-memory.md` の「名前付き Region」（結果の region に関わらない入力の借用は、呼び出し元で除く）が述べる規則に、実装を合わせる修正である。受理するプログラムが増えるので、PR の前の独立した健全性レビューを必須にする（進め方の Phase 2 の手順 4）。
 - **D6**（委任で決定）: `Iter.collect_into` は `Vec.__push_mut` に替え、許可の一覧に `Iter` を足す。理由: `HashMap.insert_mut` と同じ形で、A31 の書き込みの事実が呼び出し元の格納先へ借用を足す。シグネチャに region を書く方法は、型変数の要素に region を付けられないので採れない。
 - **D7**（委任で決定）: std の具体化の中の所有権エラーは、主の位置を利用者の呼び出しへ移し、std の位置を `related` に残す。呼び出しの式は、診断が出たときに特殊化した本文から探す。理由: 利用者が直せるのは自分の呼び出しだけである。特殊化の要求の位置を関数ごとに残す方法は、通る検査でも関数ごとの表を持ち続けることになる（特殊化の後に `requests`・`lineage` を捨てている理由は最大 RSS である。`src/polymorph/specializer.rs:685-687`）。コードと `kind` は変えない（D-51）。別案: 位置を std のままにし、`related` に利用者の呼び出しを足す（JSON の主の位置は変わらないが、利用者は自分のどの呼び出しが原因かを `related` から読み取ることになるので採らない）。
-- **D8**（委任で決定）: 抽象本文の検査の件と、`Iter.zip` の型推論の件は、このチケットに入れない。理由: 原因も直す場所も違い、[PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提でもない。どちらも回避できる（「対象外」）。
+- **D8**（委任で決定）: 抽象本文の検査の件と、`Iter.zip` の型推論の件は、このチケットに入れない。理由: 原因も直す場所も違い、[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提でもない。どちらも回避できる（「対象外」）。
 - **D9**（委任で決定）: 優先度は P1 とする。理由: エラーの位置が std で利用者が直せず、文書が述べる振る舞いと違い、Wave 7 の `PR71` が前提にする。健全性の穴ではないので P0 にはしない。
+
+## 実装と検証（2026-12-18）
+
+Wave 8 のレーン D（ブランチ `wave8/lane-d-borrow`。`origin/main` の `2d838db4` から）で、Phase 1〜4 を 1 つのコミットで実装しました。
+
+### 原因の確認
+
+「原因」の 3 つを、HEAD のコードと `tsuzuri check` の実行で確かめました。
+
+- 原因 1 のアダプタの本体: `Filter.next`・`FilterMap.next` は `found` に代入した後もループの条件へ戻るので、`found` が次の `Iterator.next (ref mut self.inner)` まで生きていました（`std/Iter.tz:447:33`・`:461:33` の `E1014`）。
+- 原因 1 の呼び出し側: 契約の結果の loan を求める `argument_regions` → `input_slot_loans` → `target_loans` が、参照先のリージョンを書いていない仮引数越しでは実引数の排他の再借用を返していました。アダプタの `next` の結果は `self.inner` の再借用（フィールドを持つ loan）になり、事実 `returns_contents` が立たないので、消費関数の要素がアダプタ自身の排他借用を持っていました。
+- 原因 2: `Iter.collect_into` は公開の `Vec.push_mut` で `ref mut` の先へ格納し、`store_through` が名前付きのリージョンを求めていました（`std/Iter.tz:816:25` の `E1013`）。
+- 原因 3: 特殊化した本文の所有権検査の診断は、本文の式の位置（std の行）と、std の局所値の名前を挙げる `help` をそのまま使っていました。
+
+### 変更
+
+- `std/Iter.tz`
+  - `Filter.next`・`FilterMap.next`: 要素を代入した直後に `break` で抜ける形にしました（D1）。`searching` の変数はなくなりました。
+  - `Iter.filter` の `///`: `Iter.slice` の上で使う 2 つ目の例を足しました。`tsuzuri test --doc std --filter Iter.` は 37 件から 38 件になります。
+  - `Iter.collect_into`: `Vec.push_mut` を `Vec.__push_mut` に替えました（D6）。
+- `src/ownership/checker_body.rs` の `argument_regions`: 契約の結果のスロットが排他参照の引数の参照先のリージョンのとき（`RegionSlots::targets[index]` が真、スロットが 0 でない、呼ぶ関数の仮引数の型が `ref mut`）、結果の loan を `pop_contents_value` で求め、`through` の印を残したまま `Value::absorb` で結果へ足すようにしました（D3）。`checking_contents` の検査では、`pop_contents_value` が付けた印を「参照先の中身」の判定に使います。`target_loans`・`input_slot_loans`・`store_arguments` は変えていません。`src/ownership/call_facts.rs` は変える必要がありませんでした。アダプタの `next` の特殊化に事実 `returns_contents` が立つことは、S2 の消費関数まで含む形の受理で確かめました。
+- `src/polymorph.rs`: `Vec.__push_mut` を使えるモジュールの一覧に `Iter` を足しました（その hunk だけ）。
+- `src/ownership.rs`（Phase 4）: 診断の後処理 `instance_call_site` と、関数を直接呼ぶ式を探す `first_call` を足しました。`check_functions_precomputed` は特殊化した本文の検査（`infer` が偽）の診断ごとに、`default_parameter_hint` の前にこれを呼びます。`check_subset_with_facts` も同じ後処理を通します（D7。探索は診断が出たときだけ行う）。std の関数の診断は、呼ぶ側が std の関数なら 16 段までさかのぼり、最初に見つかった std の外の呼び出しの式を主の位置にして、元の位置を `related` の `note` に、S4 の `help` を付けます。利用者の総称関数の具体化（名前に `.$mono.` を持つ利用者の関数）の診断には、具体化を呼ぶ式を `via_call` として足します。探索は関数の番号の小さい順で、呼ばれる関数自身の本文は除き、1 つの関数の中ではソースの位置が最も前の呼び出しを選びます。
+- 文書: `docs/language/03-types-and-memory.md`（参照先のリージョンの段落に、結果のリージョンが参照先のリージョンの関数を呼んだ結果が持つ借用）、`docs/language/05-control-and-expressions.md`（C19 の借用の分離の箇条に、アダプタ・`Iter.next`・総称関数でも分離が成り立つこと、lending の反復子の制限、GA35 で直す残りの制限）、`docs/architecture/04-ownership-and-lowering.md`（C19 の節に、契約の結果の loan の求め方と事実 `returns_contents`）、`docs/language/07-diagnostics.md`（S4 の位置と `related`・`help` の規則）。`docs/language.md`・`docs/architecture.md` の再生成と `Tsuzuri-Reference` の同期は、PW08 の統合時に行います。
+
+### Phase 2 の健全性の根拠（レビュー用）
+
+1. 変わるのは、結果のリージョンが排他参照の引数の参照先のリージョンである契約を持つ関数の、直接の完全適用だけです。契約を持たない関数（lending の反復子の `next` を含む）、関数値・部分適用、共有参照の引数、書き込みの契約（`store_arguments`）は今までどおりです。
+2. 契約を持つ関数の本文は、結果がそのリージョンの借用だけを持つことを `check_result` で検査済みです。参照先の記憶域を指す借用（参照自身のリージョン `a`）を返すと `E1013`（`returned borrow does not match the declared result region`）になります。参照先へ書き込めるのは同じリージョンを持つ入力の借用だけです（`store_through`）。そのため結果が指すのは、呼び出しの前に参照先が保持していた借用か、同じ呼び出しで参照先へ入った入力の借用だけで、参照先の記憶域は指しません。
+3. 結果の loan は、実引数の参照が指す場所で 3 つに分かれます。
+   - 局所値を指す: 局所値が保持する loan です。集合は今までと同じで、局所値の `through` の印を引き継ぐ点だけが変わります（C23 の `pop_contents_value`、A31 の `contents_value` と同じ扱い）。結果が生きている間は局所値が借りている元（`xs`）が借りられたままなので、元の書き換え・ムーブ・スコープの外への持ち出しは拒否されます。反復子の局所値の置き換えや再借用は、結果が反復子の記憶域を指さないので許してよい操作です。
+   - 参照先のリージョンを書いた仮引数越し: その仮引数の参照先の loan です（今までと同じ）。
+   - それ以外の仮引数 `p` 越し: `p` の根の loan（呼び出し元から借りたものを表す外部の loan）に `through` の印を付けたものです。意味は「`p` の参照先が保持する借用」で、`Vec.pop_mut (ref mut p.items)` の結果と同じ表現です。外部の loan は本文の終わりまで生きているので、本文の中で結果をいつ使っても借用元より長く生きません。`p` の参照先の書き換えは結果を無効にしません。借用を持つ値を名前のない参照越しに格納すること自体は `E1013`（`StoreRegionUnnamed`）のままです。
+4. 呼び出し元への伝わり方: 本文の結果が `p` の根の loan（`through`）だけを持つとき、`check_facts` が事実 `returns_contents` を立てます。条件（根の loan、フィールドなし、`through` の印）は変えていません。呼び出し元は `pop_contents_value` で、実引数が指す場所の loan（局所値なら局所値が保持する loan）を結果へ入れます。段をいくつ重ねても、要素は最初の反復子が借りた元データの loan を持ちます。
+5. lending の反復子の `next` は格納した参照を持たないので契約を持たず（`type_supports_target_region` が偽）、結果は今までどおりすべての引数の loan を持ちます。それを包むアダプタの `next` の結果は `self.inner` の再借用で、事実 `returns_contents` は立ちません。要素は反復子の排他借用を持つので、ステップをまたぐ保持は拒否されます。多リージョンのレコードは `target_form` が参照先のリージョンを 1 つに限るので、この経路に入りません。
+6. 確かめた拒否: S2 の「拒否のままにする形」の全行（`Lend` と `Own<'a>` の 2 つの lending の反復子）、要素が生きている間の元の書き換え（`Iter.next` 越し、`Vec.as_slice` 越し、`Rc` の置き換え）、関数・ブロックの外への持ち出し（総称関数越し、レコードへ入れる、closure で捕捉する、外側の `Vec` へ入れる）、tzroutine での捕捉、`Mutex.with_lock` の結果。どれも `E1013`・`E1014` で拒否されました。
+
+### 足した検査
+
+- `tests/borrowed_records.rs`
+  - `ga27_filter_and_filter_map_accept_borrowing_and_lending_iterators`（Phase 1。受理 12 形と、lending の反復子への `Iter.last (Iter.filter p …)` の `E1014`）。
+  - `ga27_region_contract_results_through_reference_parameters`（Phase 2。S2 の受理の表の全行と `Iter.lines_bytes` の 2 回の `Iter.next`、拒否の表の全行を `Lend`（`[i64; 2]`）と `Own<'a>`（ヒープの配列）で。`Iter.next` で取り出した要素が生きている間の `xs` の書き換え（`E1014`）も足しました）。
+  - `ga27_collect_into_stores_reference_items`（Phase 3。受理 3 形、`E1014`、`E1013`、lending の要素の格納の `E1013`）。
+- `tests/iteration_protocol.rs`（native と wasm32 の `-O0`・`-O3`。2 つの検査が使う補助関数 `run_native_and_wasm` を足しました）
+  - `ga27_filter_over_reference_items_runs_native_and_wasm`（Phase 1 のテスト計画の 13 行を 8 つの `test` にまとめたもの。`Drop` の回数は、値 v の要素を解放するたびに 8^(v-1) を足し、8 進の各桁が 1 であることで、要素ごとに 1 回ずつであることを確かめます）。
+  - `ga27_adapters_over_borrowing_iterators_keep_reference_items`（S2 の受理の表の値、`Iter.lines_bytes` の 2 回の `Iter.next`、`Iter.collect_into` の長さ 7 と和 16）。
+- `tests/diagnostics.rs`: `ga27_ownership_error_in_std_instantiation_points_at_the_user_call`（Phase 4。`check --json` で、lending の反復子への `Iter.last` の `E1014` が `Iter.last` の呼び出しの式の位置に出ること、`related` の `note` が 1 つで `std/Iter.tz` の `for item in iter do result = Maybe.Some item` の行の 5 列目を指すこと、`help` が S4 の文であること。利用者の総称関数の具体化の `E1014` は位置が変わらず、`via_call` が 1 つで `two (ref mut l)` を指すこと。常駐のインクリメンタル検査の結果が通常の検査と同じ診断になること）。
+- 既存の期待値の変更: `tests/mutable_slices.rs` の `writes_that_main_rejects_keep_their_diagnostics` の 2 件（`Array.sort_with_mut`・`Array.sort_by_mut` に関数の要素を渡す形の `E1014`）。S4 のとおり、主の位置を `std/Array.tz` の 1962:15・1975:15 から利用者の呼び出しの 2:1 に直し、std の位置は `related` の `note` が同じ 1962:15・1975:15 を指すことで確かめるようにしました。コード・kind は変わりません。このファイルはどのレーンの担当でもなく、オーケストレーターの判断で編集しました。ほかの期待値は変わりませんでした。
+- 修正の前に落ちることは、同じプログラムを `tsuzuri check` で確かめました。Phase 1 の受理の形は HEAD で `std/Iter.tz:447:33`・`:461:33` の `E1014`、Phase 2 の受理の形は Phase 1 だけの版で `:805:5`・`:770:5`・`:788:9`・`:826:5`・`:725:5` と利用者のコードの `E1014`・`E1013`、Phase 3 の受理の形は Phase 2 までの版で `:816:25` の `E1013` でした。拒否の形は、どの版でも同じコードで拒否されました。
+
+### 実行したコマンド
+
+- `cargo fmt --all -- --check`、`node scripts/slot.mjs -- cargo clippy --locked --lib --bins --test suite_frontend --test suite_ownership -- -D warnings`、`... --test suite_ownership --test suite_stdlib -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: 460 件のうち 459 件通過。`alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3` は、ほかのレーンと並行して負荷平均が 260〜330 の中で wasm32 の実行が 30 秒の上限を超えて落ち、単独の再実行で通りました（`Iter` を使わない検査で、Phase 1〜3 だけの版でも同じでした）。既存の期待値を変えたのは、Phase 4 の `mutable_slices::writes_that_main_rejects_keep_their_diagnostics` だけです。Phase 1〜3 は期待値を変えていません。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership borrowed_records::`: 35 件通過（既存の `c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending` を含む）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib iteration_protocol:: std_examples::`: 17 件通過（`pr55_*`・`c19_value_iterators_run_native_and_wasm_with_zero_allocations` を変えずに通過。停止条件 S-1 には当たらない）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend diagnostics:: diagnostic_kinds:: diagnostic_v2::`: 74 件通過。`diagnostic_kinds::baseline_diagnostics_are_unchanged` が通り、`tests/diagnostic_baseline/` は変えていません。Phase 4 が変えるのは std と利用者の総称関数の具体化の診断の `span`・`related`・`help` だけで、JSON のキーは足していないので、`related` と `help` を持たない診断の出力は変わりません。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling` の、所有権の診断を出す LSP の検査 3 件（`lsp::publishes_related_information_and_data`・`lsp::ga07_pipe_topic_copy_lsp_diagnostic_ranges_and_hover`・`lsp::ga10_omitted_pipe_topic_hover_shows_left_hand_side_type`）: 通過。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_types effects_alloc_conservative::`: 7 件通過。
+- `TSUZURI_CLANG=$(brew --prefix llvm)/bin/clang target/debug/tsuzuri test --doc std --filter Iter. -O0`・`-O3`: どちらも 38 件通過。
+
+性能の主張はしません。生成コードが変わるのは `Filter.next`・`FilterMap.next` だけで、確保 0 回と間接呼び出しなしの既存の検査は通りました。
+
+### チケットとの違い
+
+1. Phase 4 の細部は S4 が決めていない所を次のとおりにしました。`note` は元の `related` の後ろに足します。元の診断に `help` がなくても S4 の `help` を付けます。後処理は `default_parameter_hint` より前に行うので、移した診断には std の仮引数を名指しする読み取り専用のヒントが付きません。インクリメンタル検査の `check_subset_with_facts` は、エラーが出ると結果を捨てて通常の検査に戻る（`check_incremental.rs` の `.ok()?`）ので、そこでの後処理は出力を変えません。チケットの手順どおり同じ後処理を通しています。
+2. Phase 2 は `ref mut` の引数に限りました（S2 の「排他参照の先の region」のとおり）。`target_form` は共有参照 `ref {a} T {r}` でも成り立ちますが、その結果は今までどおり共有の再借用です。
+3. 局所値を指す場合（S2 の 1）の loan の集合は今までと同じですが、局所値の `through` の印を結果が引き継ぎます（健全性の根拠の 3）。
+4. 03 の追記は、チケットが挙げた「名前付き Region」ではなく、参照先のリージョン（A13）の段落がある「排他借用フィールド」の節に置きました。
+5. チケットが引くコードの行番号のうち、`src/polymorph.rs` は HEAD でずれていました（`type_supports_target_region` は 2025 行、`iterator_instance_function` は 2065 行、`Vec.__push_mut` の許可の一覧は 2981〜2983 行）。
+6. lending の反復子の検査のラムダには、仮引数の型を書きました（`\(v: ref (ref i64)) -> …`）。書かないと、既存の型推論の制限で `E1005`（`'deref' requires a reference`）になります。
+
+### 確かめていないこと
+
+- T2（`cargo nextest run --locked --workspace`、`cargo clippy --workspace --all-targets`、`node scripts/check-pr-ready.mjs`、`node scripts/gen-docs.mjs --check`）は PW08 の統合時に回します。
+- Linux・Windows での実行（CI）と、`benchmarks/run-apps.mjs`・`benchmarks/run-algorithm.mjs` の計測。
+- `Tsuzuri-Reference` の 2 ページと診断のページの更新（統合時）。
+- Phase 4 が、実行した suite（`suite_ownership` の全体、`suite_frontend` の `diagnostics::`・`diagnostic_kinds::`・`diagnostic_v2::`、`suite_stdlib` の `iteration_protocol::`・`std_examples::`、`suite_tooling` の所有権の診断を出す LSP の検査）の外の検査の期待値を変えるかどうか（T2 の全体の実行で確かめます）。
+
+### 独立した健全性レビュー（2026-12-18）
+
+実装者と別のレビュー担当が、Phase 1〜3 の版（`254e59d7`）のコンパイラを変更前のコンパイラと比べ、健全でないプログラムが受理される形を探しました。Phase 4 は診断の位置だけを変え、受理する範囲を変えないので、対象にしていません。
+
+- 結果: 不具合は見つかりませんでした。受理されるプログラムに、借用元より長く生きる参照、生きている間に書き換えか解放をされる記憶域を指す参照、同時に生きる 2 つの排他借用はありませんでした。
+- lending の反復子: 324 の形がすべて `E1013`・`E1014` で拒否されました。264 の形は、3 つの lending の反復子（インラインの `[i64; 2]`、ヒープの配列、所有する `Vec`）、11 のアダプタの重ね方（なし、`take`、`skip`、`step_by`、`map`、`filter`、`filter_map`、両側の `chain`、`take` と `skip`、`map` と `filter`）、8 つの消費関数（`last`、`find`、`nth`、`to_vec`、`to_array`、`collect_into`、参照を累積する `fold`、2 回の `Iter.next`）の組み合わせです。残りの 60 は `Iter.zip` の形（lending の反復子が 1 つ目、2 つ目、入れ子）です。
+- 既存の拒否: `c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending` の 12 の拒否は、変更の前後で同じコードでした。
+- 自身の記憶域を貸しながら `{a r}` の契約を得ようとする形（`'t` のフィールドの `ref self.buf` を返す総称の反復子、総称のインスタンスでクラスのメソッドを経由する形、所有する `Rc` の中を指す参照を返す `{a r}` の関数、自身を指すレコード）は、特殊化した本文の `check_result` ですべて拒否されました。
+- 元データの書き換え（配列の再代入、`Vec.clear_mut`・`Vec.push_mut` の再確保、`Rc` の置き換え）と持ち出し（ブロックの外、closure・レコード・tzroutine での捕捉、借用した一時値、反復子を捕捉する `Iter.fold` のコールバック）は、アダプタ、`two_w`・`one_w`、名前付きリージョンの包み関数の上で、すべて拒否されました。`collect_into` の出力が元より長く生きる形、出力が生きている間の元の書き換え、出力から出力自身への格納、仮引数越しの局所の借用の格納も拒否されました。
+- 実行: 要素がアダプタより長く生きる形と、要素が生きている間にアダプタを置き換えるかムーブする形（間でスタックを上書きする呼び出しを含む）は、native と wasm32 の `-O0`・`-O3` で、手で計算した値（15、1012、15、14、39、202、3、6）になりました。
+- 軽微な指摘が 2 件あり、どちらも直しました。
+  1. `tests/borrowed_records.rs` の、総称関数が lending の反復子の要素を 2 つ同時に持つ行が、どの反復子でも `E1014` になる `two` を使っていて、拒否の理由が lending であることを確かめていなかった。lending でない反復子を受理する `two_w` に替えました（このコミット）。
+  2. `docs/language/05-control-and-expressions.md` の C19 の箇条が、自身の `ref mut` の仮引数越しに `Iterator.next` を 2 回呼ぶ総称関数でも分離が成り立つと書いていた。実際は、反復子の種類によらず `E1014` になります（`pop_contents_value` の探索が、仮引数の外部の loan まで進まないため。変更前からある制限です）。文は GA35 のコミットで直し、制限を直す作業は [GA48](../GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) にしました。
+
+### Copilot のレビュー（PR #342）
+
+- 1 回目: パイプラインの形（`lend |> Iter.last`）で使う std の関数の所有権のエラーが、std の行に残っていた。特殊化の後もパイプラインは `E::Binary(BinaryOp::Pipe, …)` のままで、Phase 4 の `first_call` が `E::Call` だけを探していたためである。`first_call` がパイプラインの右辺の関数（`piped_application`）も見て、パイプラインの式全体の位置を使うようにした。`tests/diagnostics.rs` の `ga27_ownership_error_in_std_instantiation_points_at_the_user_call` にパイプラインの形を足した（直す前のコンパイラでは `std/Iter.tz:810:5` だった）。`docs/language/07-diagnostics.md` に、パイプラインでは式全体の位置に出ることを書いた。

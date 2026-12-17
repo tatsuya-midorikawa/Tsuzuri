@@ -439,33 +439,33 @@ instance Iterator<'it, 'a> => Iterator<MapIter<'it, 'a, 'b>, 'b> {
         | Maybe.None -> Maybe.None
 }
 
+// GA27: every path that keeps an element leaves the loop at once, so no kept element is alive at
+// the next `Iterator.next (ref mut self.inner)`, which lends the inner iterator exclusively.
 instance Iterator<'it, 'a> => Iterator<Filter<'it, 'a>, 'a> {
     fn next self =
         let mut found: Maybe<'a> = Maybe.None
-        let mut searching = true
-        while searching do
+        while true do
             match Iterator.next (ref mut self.inner) with
             | Maybe.Some item ->
                 if self.predicate (ref item) then
                     found = Maybe.Some item
-                    searching = false
-            | Maybe.None -> searching = false
+                    break
+            | Maybe.None -> break
         found
 }
 
 instance Iterator<'it, 'a> => Iterator<FilterMap<'it, 'a, 'b>, 'b> {
     fn next self =
         let mut found: Maybe<'b> = Maybe.None
-        let mut searching = true
-        while searching do
+        while true do
             match Iterator.next (ref mut self.inner) with
             | Maybe.Some item ->
                 match self.transform item with
                 | Maybe.Some out ->
                     found = Maybe.Some out
-                    searching = false
+                    break
                 | Maybe.None -> ()
-            | Maybe.None -> searching = false
+            | Maybe.None -> break
         found
 }
 
@@ -682,6 +682,11 @@ def map :: Iterator<'it, 'a> => own ('a -> 'b) -> own 'it -> MapIter<'it, 'a, 'b
 /// ```tsuzuri run=[0,%202,%204]
 /// Iter.range 0 6 |> Iter.filter (\x -> deref x % 2 == 0) |> Iter.to_array
 /// ```
+///
+/// ```tsuzuri run=3
+/// let xs = [1, 2, 3, 4]
+/// Iter.count (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs)))
+/// ```
 def filter :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Filter<'it, 'a> = \predicate iter -> Filter { inner: iter, predicate }
 
 /// Applies `transform` to each element of `iter` and yields the unwrapped `Some` results.
@@ -813,7 +818,7 @@ def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->
 /// Vec.to_array out
 /// ```
 def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \iter output ->
-    for item in iter do Vec.push_mut item output
+    for item in iter do Vec.__push_mut item output
 
 /// Collects every element of `iter` into a `Vec<'a>`.
 ///

@@ -1408,7 +1408,10 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     /// Adds to a direct call's result the loans of `argument` that its named result regions select.
-    /// The target slot of a result written `ref {r} T {s}` gets none (A13 Phase 2).
+    /// The target slot of a result written `ref {r} T {s}` gets none (A13 Phase 2). A result slot
+    /// with the region of the borrows inside the target of an exclusive reference gets what that
+    /// target holds, read as C23 reads it (`pop_contents_value`), and never the reborrow of the
+    /// reference: `check_result` let the callee return only borrows with that region (GA27).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::ownership) fn argument_regions(
@@ -1432,13 +1435,28 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if input != index {
                     continue;
                 }
-                let loans = self.input_slot_loans(slots, index, slot, argument, value);
+                let contents = (slot != 0
+                    && slots.is_some_and(|slots| slots.targets.get(index) == Some(&true))
+                    && known.is_some_and(|id| {
+                        matches!(
+                            self.module.functions[id].parameters[index].ty,
+                            Type::Reference(_, true)
+                        )
+                    }))
+                .then(|| self.pop_contents_value(value));
+                let (loans, through) = match &contents {
+                    Some(contents) => (contents.loans.clone(), &contents.through),
+                    None => (
+                        self.input_slot_loans(slots, index, slot, argument, value),
+                        &value.through,
+                    ),
+                };
                 if let Some(slots) = current.regions.as_mut() {
                     slots[result_slot].extend(&loans);
                 }
                 if self.checking_contents {
                     for loan in loans {
-                        let as_contents = from_contents || value.through.contains(&loan);
+                        let as_contents = from_contents || through.contains(&loan);
                         if current.loans.insert(loan) {
                             if as_contents {
                                 current.through.insert(loan);
@@ -1447,6 +1465,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                             current.through.remove(&loan);
                         }
                     }
+                } else if let Some(contents) = &contents {
+                    current.absorb(contents);
                 } else {
                     current.hold(loans);
                 }
