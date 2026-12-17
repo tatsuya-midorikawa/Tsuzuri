@@ -787,13 +787,15 @@ jobs:
       # (`<name>-<16 hex digits>`; a report hides the path of the executable) and upload the reports. The compiled
       # programs of the tests that trap on purpose have other names. ReportCrash wrote its reports within a second of the
       # crash on the runner; the wait covers a test that ends the failed step.
-      - name: Crash reports of the Rust test binaries (G57)
+      # G64: the same for the compiler (`tsuzuri`) that a test runs as a child process. Such a test fails with the
+      # compiler's stderr, which is empty when a signal ended the compiler, so the report is the only reason left.
+      - name: Crash reports of the Rust test binaries and the compiler (G57, G64)
         if: ${{ failure() && runner.os == 'macOS' }}
         run: |
           sleep 5
           mkdir -p "$RUNNER_TEMP/crash-reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' | while read -r report; do
-            head -n 1 "$report" | jq -e '.app_name | test("-[0-9a-f]{16}$")' > /dev/null || continue
+            head -n 1 "$report" | jq -e '.app_name | test("-[0-9a-f]{16}$") or . == "tsuzuri"' > /dev/null || continue
             cp "$report" "$RUNNER_TEMP/crash-reports/"
             echo "$report"
             tail -n +2 "$report" | jq '{procName, exception, termination, asi, crashed: [.threads[.faultingThread].frames[] | "\(.symbol // "?") + \(.symbolLocation // 0)"]}'

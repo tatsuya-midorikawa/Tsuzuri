@@ -186,6 +186,8 @@ pub fn corpus() -> Vec<std::path::PathBuf> {
 /// of the corpus emits; one that stops compiling fails the check instead of leaving it. A program
 /// with failure domains (B10, `Domain.run`) is LLVM IR only with `--trap-mode return`, whose host
 /// provides the trap runtime, and only for a POSIX target: a Windows host emits it for x86-64 Linux.
+/// The message of a failure names the exit status: a compiler that a signal ended writes nothing to
+/// stderr, and only the status tells that from a diagnostic (G64).
 pub fn emit(directory: &std::path::Path, scratch: &std::path::Path) -> (String, String) {
     let name = directory
         .file_name()
@@ -216,8 +218,9 @@ pub fn emit(directory: &std::path::Path, scratch: &std::path::Path) -> (String, 
         .expect("run tsuzuri");
     assert!(
         status.status.success(),
-        "{} does not emit LLVM IR:\n{}",
+        "{} does not emit LLVM IR ({}):\n{}",
         directory.display(),
+        status.status,
         String::from_utf8_lossy(&status.stderr)
     );
     let ir = std::fs::read_to_string(&output).expect("the emitted IR");

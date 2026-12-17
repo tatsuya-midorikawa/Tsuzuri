@@ -105,8 +105,17 @@ Lessons from the PR #3 and #4 VS Code workflow failures, and from the Windows ga
   the crash report: libmalloc, for one, prints the error that it aborts on to stderr only when stderr is a terminal
   (the Rust tests of darwin-arm64 set `MallocDebugReport=crash`, which prints it anyway). After a failed step,
   every macOS job of `targets.yml` prints the reason (`asi`), the sender of the signal (`termination.byProc`) and the
-  crashed thread of each report of a cargo test binary in the step `Crash reports of the Rust test binaries (G57)`, and
+  crashed thread of each report of a cargo test binary or of the compiler (`tsuzuri`, G64) in the step
+  `Crash reports of the Rust test binaries and the compiler (G57, G64)`, and
   uploads the reports as the artifact `crash-reports-<host>-<group>` (`gh run download <run> -n
   crash-reports-darwin-arm64-tests-1`). That step passes, so `gh run view --log-failed` leaves it out: read it with
   `gh run view <run> --job <job> --log`. The report hides the path of the executable and does not name the test; match
   its timestamp with nextest's line.
+- A test whose `tsuzuri` child process fails with an empty stderr (G64) probably saw a compiler that a signal ended: a
+  diagnostic and a panic both write to stderr. `ir_scan::emit` (`tests/common/ir_scan.rs`) names the exit status in its
+  message (`signal: 6 (SIGABRT)`); the other tests print only stderr, so read the compiler's crash report of the step
+  above.
+- After a rerun, `gh run view --job <job> --log-failed` returned the log of the second attempt for the job id of the
+  failed first attempt (run 48888790366, G64): read the first attempt with
+  `gh api repos/{owner}/{repo}/actions/jobs/<job>/logs`, and list the jobs of an attempt with
+  `gh api repos/{owner}/{repo}/actions/runs/<run>/attempts/<n>/jobs`.
