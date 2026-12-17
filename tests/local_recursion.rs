@@ -54,6 +54,20 @@ fn loops(body: &str) -> bool {
         .any(|line| line.contains("= phi") && line.matches('[').count() >= 2)
 }
 
+/// The IR of the function `symbol`, from its `define` line to its closing brace.
+fn definition<'a>(ir: &'a str, symbol: &str) -> &'a str {
+    let header = format!(" {symbol}(");
+    ir.split("\ndefine ")
+        .find(|function| {
+            function
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains(&header))
+        })
+        .and_then(|function| function.split("\n}").next())
+        .unwrap_or_else(|| panic!("missing {symbol}\n{ir}"))
+}
+
 #[test]
 fn parses_local_let_rec_bindings() {
     for (source, expected) in [
@@ -691,4 +705,217 @@ fn deep_local_tail_recursion_does_not_grow_the_stack() {
         String::from_utf8(run.stdout).unwrap(),
         "drop 30\ndrop 20\ndrop 10\n10\n500000500000\n999999000000\n"
     );
+}
+
+/// A local function's tail call to itself jumps to the next round from the first round on, so the
+/// locals of each round are dropped before the next round starts, as in a `def rec` (GA30). The
+/// body that defines a function with captures calls it through the worker that borrows them,
+/// whose first round used to be an ordinary call that dropped its locals last (`2, 1, 0, 3`); so
+/// did a known closure of a `def rec` that is given its first argument: a shared reference that
+/// the tail call passes on as a reborrow (`partial`), or a number or a large `Copy` record, passed
+/// by pointer, that it changes (`partial_change`, `partial_big`). A worker still calls where its
+/// function does: the tail call of `two`
+/// swaps its borrowed references (`swapped`). The orders follow from those rules and the results
+/// are worked out by hand.
+#[test]
+fn local_tail_recursion_drops_each_round_before_the_next() {
+    /// The worker that the function `name` calls.
+    fn worker<'a>(ir: &'a str, name: &str) -> &'a str {
+        let caller = definition(ir, &format!("@tz.fn.Main.{name}"));
+        let start = caller
+            .find("@tz.specialized.")
+            .unwrap_or_else(|| panic!("{caller}"));
+        definition(ir, caller[start..].split('(').next().unwrap())
+    }
+    let source = r#"record StepLog { id: i64 }
+instance Drop<StepLog> {
+    fn drop self = do! IO.puts $"drop {self.id}"
+}
+
+def rec plain :: own i64 -> own i64 -> i64
+fn rec plain n acc =
+    let item = StepLog { id: n }
+    if n == 0 then acc else plain (n - 1) (acc + item.id)
+
+def local_no_capture :: own i64 -> i64 = \count ->
+    let rec go = \n acc ->
+        let item = StepLog { id: n }
+        if n == 0 then acc else go (n - 1) (acc + item.id)
+    go count 0
+
+def local_capture :: own i64 -> own i64 -> i64 = \count bias ->
+    let rec go = \n acc ->
+        let item = StepLog { id: n }
+        if n == 0 then acc + bias else go (n - 1) (acc + item.id)
+    go count 0
+
+def local_array :: own i64 -> i64 = \count ->
+    let values = [0, 10, 20, 30]
+    let rec go = \n acc ->
+        let item = StepLog { id: n }
+        if n == 0 then acc + values[0] else go (n - 1) (acc + values[item.id])
+    go count 0
+
+def local_two :: own i64 -> own i64 -> i64 = \count bias ->
+    let values = [0, 1, 2, 3]
+    let rec go = \n acc ->
+        let item = StepLog { id: n }
+        if n == 0 then acc + bias else go (n - 1) (acc + values[item.id] * bias)
+    go count 0
+
+def deep :: own i64 -> own i64 -> i64 = \count bias ->
+    let rec go = \n acc -> if n == 0 then acc + bias else go (n - 1) (acc + 1)
+    go count 0
+
+def rec walk :: ref string -> own i64 -> i64
+fn rec walk text n =
+    let item = StepLog { id: n }
+    if n == 0 then String.len text + item.id else walk text (n - 1)
+
+def partial :: string -> i64 = \text ->
+    let step = walk (ref text)
+    step 3
+
+def rec count_change :: own i64 -> own i64 -> i64
+fn rec count_change k n =
+    let item = StepLog { id: n }
+    if n == 0 then k + item.id else count_change (k + 1) (n - 1)
+
+def partial_change :: own i64 -> i64 = \start ->
+    let step = count_change start
+    step 3
+
+record Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
+
+def rec big_change :: own Big -> own i64 -> i64
+fn rec big_change big n =
+    let item = StepLog { id: n }
+    if n == 0 then big.a + big.h + item.id else big_change ({ big with a = big.a + 1 }) (n - 1)
+
+def partial_big :: own i64 -> i64 = \start ->
+    let step = big_change (Big { a: start, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 100 })
+    step 3
+
+def rec two :: ref string -> ref string -> own i64 -> i64
+fn rec two a b n = if n == 0 then String.len a * 10 + String.len b else two b a (n - 1)
+
+def swapped :: string -> string -> i64 = \x y ->
+    let step = two (ref x) (ref y)
+    step 3
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts "plain"
+    do! IO.puts (str (plain 3 0))
+    do! IO.puts "no capture"
+    do! IO.puts (str (local_no_capture 3))
+    do! IO.puts "number"
+    do! IO.puts (str (local_capture 3 100))
+    do! IO.puts "array"
+    do! IO.puts (str (local_array 3))
+    do! IO.puts "two captures"
+    do! IO.puts (str (local_two 3 100))
+    do! IO.puts "partial"
+    do! IO.puts (str (partial "hello"))
+    do! IO.puts "change"
+    do! IO.puts (str (partial_change 7))
+    do! IO.puts "big"
+    do! IO.puts (str (partial_big 7))
+    do! IO.puts "swapped"
+    do! IO.puts (str (swapped "ab" "cde"))
+    do! IO.puts (str (deep 1000000 7))
+    0
+"#;
+    // Each of these workers loops by itself instead of calling, after its first round, the
+    // function that it specializes.
+    let ir = accepts(source);
+    for (name, function) in [
+        ("local_capture", "@tz.fn.$lambda."),
+        ("local_array", "@tz.fn.$lambda."),
+        ("local_two", "@tz.fn.$lambda."),
+        ("deep", "@tz.fn.$lambda."),
+        ("partial", "@tz.fn.Main.walk("),
+        ("partial_change", "@tz.fn.Main.count_change("),
+        ("partial_big", "@tz.fn.Main.big_change("),
+    ] {
+        let body = worker(&ir, name);
+        assert!(
+            body.contains("br label %loop") && loops(body),
+            "{name}\n{body}"
+        );
+        assert!(
+            !body
+                .lines()
+                .any(|line| line.contains("call ") && line.contains(function)),
+            "{name}\n{body}"
+        );
+    }
+    // `two` does not loop where it swaps its references, and neither does its worker.
+    let body = worker(&ir, "swapped");
+    assert!(
+        !loops(body) && body.contains("call fastcc i64 @tz.fn.Main.two("),
+        "{body}"
+    );
+    let rounds = "drop 3\ndrop 2\ndrop 1\ndrop 0\n";
+    let expected = format!(
+        "plain\n{rounds}6\nno capture\n{rounds}6\nnumber\n{rounds}106\narray\n{rounds}60\ntwo captures\n{rounds}700\npartial\n{rounds}5\nchange\n{rounds}10\nbig\n{rounds}110\nswapped\n32\n1000007\n"
+    );
+    // WebAssembly writes the output through its only import.
+    let host = "const fs = require('node:fs');
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+const chunks = [];
+const instance = new WebAssembly.Instance(mod, {
+    tsuzuri_io: {
+        write(dest, ptr, len) {
+            if (dest !== 1) throw new Error('write to ' + dest);
+            chunks.push(Buffer.from(new Uint8Array(instance.exports.memory.buffer, ptr, Number(len))));
+            return 0;
+        },
+    },
+});
+if (instance.exports.tsuzuri_main() !== 0) throw new Error('main failed');
+process.stdout.write(Buffer.concat(chunks));
+";
+    let root = std::env::temp_dir().join(format!("tsuzuri-let-rec-drops-{}", std::process::id()));
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("Main.tz"), source).unwrap();
+    let compiler = env!("CARGO_BIN_EXE_tsuzuri");
+    let mut runs = Vec::new();
+    for optimization in ["-O0", "-O3"] {
+        let native = std::process::Command::new(compiler)
+            .arg("run")
+            .arg(&project)
+            .args([optimization, "--no-cache"])
+            .output()
+            .unwrap();
+        runs.push((format!("native {optimization}"), native));
+        let wasm = root.join(format!("main{optimization}.wasm"));
+        let build = std::process::Command::new(compiler)
+            .arg("build")
+            .arg(&project)
+            .args(["--target", "wasm32", optimization, "--no-cache", "-o"])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        let label = format!("wasm32 {optimization}");
+        if build.status.success() {
+            let run = std::process::Command::new("node")
+                .args(["-e", host])
+                .arg(&wasm)
+                .output()
+                .unwrap();
+            runs.push((label, run));
+        } else {
+            runs.push((format!("{label} build"), build));
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    for (label, run) in runs {
+        assert!(
+            run.status.success(),
+            "{label}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{label}");
+    }
 }

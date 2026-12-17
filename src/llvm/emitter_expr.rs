@@ -1465,13 +1465,35 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
     /// parameter that carries a borrow rules that out unless it is a borrowed capture of a `let rec`
     /// (B09) or an immutable shared-reference parameter forwarded unchanged, both of which point
-    /// outside the frame that the jump reuses.
+    /// outside the frame that the jump reuses. In a worker that borrows parameters from its caller,
+    /// each of them must also be passed on unchanged (`passes_on`) or have a type that needs no
+    /// drop: another value of a type that needs drop would be borrowed in the first round and owned
+    /// in the next, so that call stays an ordinary call of the function (GA30, PR69 D2).
     pub(in crate::llvm) fn is_self(&self, callee: &TypedExpr, arguments: &[TypedExpr]) -> bool {
+        let types = self.module.types();
         matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == self.function_id)
-            && !self.borrowed_worker
-            && self
-                .function
-                .allows_self_tail_arguments(arguments, &self.module.types())
+            && self.function.allows_self_tail_arguments(arguments, &types)
+            && arguments.iter().enumerate().all(|(index, argument)| {
+                !self.borrows_parameter(&self.function.parameters[index])
+                    || self.passes_on(index, argument)
+                    || !self.function.signature.parameters[index].needs_drop(&types)
+            })
+    }
+
+    /// Whether `parameter` is one that this worker borrows from its caller (`specialized`), which
+    /// keeps it and drops it after the call.
+    fn borrows_parameter(&self, parameter: &Local) -> bool {
+        self.borrowed_worker && self.borrowed_locals.contains(&parameter.id)
+    }
+
+    /// Whether `argument`, in a self call that `allows_self_tail_arguments` accepts, passes
+    /// parameter `index` on unchanged: a type that carries a borrow is accepted only that way
+    /// (itself or a reborrow of it, PR35), and any other argument is the immutable parameter itself.
+    fn passes_on(&self, index: usize, argument: &TypedExpr) -> bool {
+        let parameter = &self.function.parameters[index];
+        self.function.signature.parameters[index].carries_loans(&self.module.types())
+            || !parameter.mutable
+                && matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id)
     }
 
     fn contains_mutable_ref(ty: &Type, module: &CheckedModule) -> bool {
@@ -1929,6 +1951,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // `Add.add` is the operator itself, as in `binary`.
         let reporting = self.globals.overflow.is_some();
         for (index, argument) in arguments.iter().enumerate() {
+            if self.borrows_parameter(&self.function.parameters[index])
+                && self.passes_on(index, argument)
+            {
+                // The next round takes the caller's value again (a reborrow is the same pointer),
+                // which the caller still drops. Another value, of a type that needs no drop
+                // (`is_self`), is evaluated below like the argument of any other parameter.
+                pending.push(Argument::Value(self.param_name(index)));
+                continue;
+            }
             match facts::promoted_param(&self.function.signature.parameters[index], self.module) {
                 Some(facts::PromotedParam::ReadOnlyByVal { align, .. }) => {
                     let param = &self.function.parameters[index];
