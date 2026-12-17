@@ -1060,7 +1060,12 @@ pub(in crate::check) fn field_names_help(record: &str, fields: &[(String, Type)]
         .map(|(name, _)| name.as_str())
         .collect();
     let more = if fields.len() > 16 { ", ..." } else { "" };
-    format!("the fields of '{record}' are: {}{more}", shown.join(", "))
+    format!(
+        "the fields of '{}'{} are: {}{more}",
+        crate::package::without_instance(record),
+        crate::package::package_note(record),
+        shown.join(", ")
+    )
 }
 
 /// M01: resolves the base of every `extern class` and checks the chains once: the base is a

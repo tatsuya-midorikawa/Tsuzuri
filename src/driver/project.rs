@@ -27,6 +27,9 @@ pub struct Project {
     /// paths are below the root, which is a directory of the package store with the same files
     /// or, when nothing is unpacked, the file itself.
     pub archives: std::collections::BTreeMap<PathBuf, PathBuf>,
+    /// What the code of each package may name (E30), by package root: empty without a root
+    /// manifest. `SourceInput::scope` of a source is the entry of its package.
+    pub packages: std::collections::BTreeMap<PathBuf, crate::package::PackageScope>,
 }
 
 #[derive(Debug)]
@@ -211,8 +214,11 @@ pub(crate) struct LoadedPackage {
     /// which holds the manifest and the sources whatever the root is.
     pub(crate) archive: Option<(PathBuf, crate::tzlib::Archive)>,
     /// Whether the package is a `.tzlib` that a dependency names by path or by url. The root
-    /// package's entry for one stands for every version requirement of its name (E29).
+    /// package's entry for one stands for the version requirements of its name (E29).
     pub(crate) tzlib: bool,
+    /// The first segment of the package's module keys when another loaded package has its
+    /// namespace (E30, `package::instance_segment`), and empty otherwise.
+    pub(crate) instance: String,
 }
 
 impl LoadedPackage {
@@ -383,10 +389,12 @@ pub(crate) fn load_packages(
     let mut pending = vec![(root, None::<(String, PathBuf, Span)>, false, origin)];
     let mut active = BTreeSet::new();
     let mut loaded = BTreeMap::<PathBuf, LoadedPackage>::new();
-    let mut namespaces = BTreeMap::new();
+    // E30: the packages of each namespace, by name and version. Two packages of one namespace
+    // are told apart by their names and the compatibility series of their versions.
+    let mut namespaces = BTreeMap::<String, Vec<(String, Option<crate::package::Version>)>>::new();
     // A package name has one source: paths (several roots may share a name if their
     // namespaces differ), one git url and rev, one `.tzlib` url and content hash, or the
-    // registry (one selected version).
+    // registry (one selected version of each compatibility series).
     #[derive(PartialEq)]
     enum Source {
         Path,
@@ -396,11 +404,13 @@ pub(crate) fn load_packages(
     }
     let mut sources = BTreeMap::<String, Source>::new();
     // E29: the `.tzlib` packages that the root package names by path or by url, by name: the
-    // package root and the root package's entry. Each one stands for every version
-    // requirement of its name in the graph, which `required` lists with the package that
-    // states it, so a vendored `.tzlib` needs no registry.
-    let mut provided = BTreeMap::<String, (PathBuf, Span)>::new();
-    let mut required = Vec::<(String, crate::package::Version, String)>::new();
+    // package root, its `[package] version`, and the root package's entry. They stand for the
+    // version requirements of their name in the graph, each for those of the compatibility
+    // series of its version (E30), so a vendored `.tzlib` needs no registry. `required` lists
+    // each requirement with the package that states it, and the version and the entry of the
+    // `.tzlib` that stands for it.
+    let mut provided = BTreeMap::<String, Vec<(PathBuf, String, Span)>>::new();
+    let mut required = Vec::<(String, crate::package::Version, String, String, Span)>::new();
     while let Some((root, expected, leaving, origin)) = pending.pop() {
         if leaving {
             active.remove(&root);
@@ -469,10 +479,18 @@ pub(crate) fn load_packages(
                     ),
                 ));
             }
-            if namespaces
-                .insert(manifest.namespace.clone(), root.clone())
-                .is_some()
-            {
+            // E30: packages of one namespace are separate packages of the build when their
+            // names or the compatibility series of their versions differ.
+            let version = crate::package::Version::parse(&manifest.version);
+            let sharing = namespaces.entry(manifest.namespace.clone()).or_default();
+            if sharing.iter().any(|(name, other)| {
+                let series = |version: &Option<crate::package::Version>| {
+                    version.map(crate::package::Version::series)
+                };
+                version.is_none()
+                    || other.is_none()
+                    || (*name == manifest.name && series(other) == series(&version))
+            }) {
                 return Err(SourceError::new(
                     &path,
                     Diagnostic::of(
@@ -482,6 +500,7 @@ pub(crate) fn load_packages(
                     ),
                 ));
             }
+            sharing.push((manifest.name.clone(), version));
             if let Origin::Registry { version, .. } = &origin
                 && manifest.version != version.to_string()
             {
@@ -505,7 +524,28 @@ pub(crate) fn load_packages(
             pending.push((root.clone(), None, true, Origin::Local));
             let mut dependencies = Vec::new();
             let mut dependency_roots = Vec::new();
-            for (name, dependency) in &manifest.dependencies {
+            // E30: a version requirement of the root package for a package that another of its
+            // entries gives as a `.tzlib` is read after the other entries, so that the `.tzlib`
+            // stands for it whatever the keys of the two entries are.
+            let gives = |entry: &crate::package::Dependency, package: &str| {
+                entry.package == package
+                    && match &entry.source {
+                        DependencySource::Path(path) => crate::tzlib::has_extension(path),
+                        DependencySource::Tzlib { .. } => true,
+                        _ => false,
+                    }
+            };
+            let root_entries = loaded.is_empty();
+            let (later, first): (Vec<_>, Vec<_>) =
+                manifest.dependencies.iter().partition(|(_, dependency)| {
+                    root_entries
+                        && matches!(dependency.source, DependencySource::Registry(_))
+                        && manifest
+                            .dependencies
+                            .values()
+                            .any(|entry| gives(entry, &dependency.package))
+                });
+            for (name, dependency) in first.into_iter().chain(later) {
                 let source = match &dependency.source {
                     DependencySource::Path(_) => Source::Path,
                     DependencySource::Git { url, rev } => Source::Git(url.clone(), rev.clone()),
@@ -517,12 +557,40 @@ pub(crate) fn load_packages(
                 let error = |kind: DiagnosticKind, message: String| {
                     SourceError::new(&path, Diagnostic::of(kind, message, dependency.span))
                 };
+                // E30: `package` names the package when the key does not.
+                let package = &dependency.package;
                 // E29: a version requirement of a name that the root package gives as a `.tzlib`
                 // means that package, and what is wrong with it is reported at the root's entry.
                 if let DependencySource::Registry(requirement) = &dependency.source
-                    && let Some((provider, span)) = provided.get(name)
+                    && let Some(providers) = provided.get(package)
                 {
-                    required.push((name.clone(), *requirement, manifest.name.clone()));
+                    // E30: the `.tzlib` of the requirement's compatibility series stands for it.
+                    let Some((provider, version, span)) =
+                        providers.iter().find(|(_, version, _)| {
+                            crate::package::Version::parse(version)
+                                .is_some_and(|version| version.compatible(*requirement))
+                        })
+                    else {
+                        let versions: Vec<&str> = providers
+                            .iter()
+                            .map(|(_, version, _)| version.as_str())
+                            .collect();
+                        required.push((
+                            package.clone(),
+                            *requirement,
+                            manifest.name.clone(),
+                            versions.join(" and "),
+                            providers[0].2,
+                        ));
+                        continue;
+                    };
+                    required.push((
+                        package.clone(),
+                        *requirement,
+                        manifest.name.clone(),
+                        version.clone(),
+                        *span,
+                    ));
                     // The walk loads the package here when it has not reached the root package's
                     // own entry for it, which is then pending and tells how to read it.
                     let origin = pending
@@ -534,24 +602,24 @@ pub(crate) fn load_packages(
                     dependency_roots.push((name.clone(), provider.clone()));
                     dependencies.push((
                         provider.clone(),
-                        Some((name.clone(), root_manifest.clone(), *span)),
+                        Some((package.clone(), root_manifest.clone(), *span)),
                         false,
                         origin,
                     ));
                     continue;
                 }
                 if sources
-                    .get(name)
+                    .get(package)
                     .is_some_and(|existing| *existing != source)
                 {
                     return Err(error(
                         DiagnosticKind::ConflictingDependencySource,
                         format!(
-                            "package '{name}' is required from different sources; a package name has one source: paths, one git url and rev, one .tzlib url and sha256, or registry versions"
+                            "package '{package}' is required from different sources; a package name has one source: paths, one git url and rev, one .tzlib url and sha256, or registry versions"
                         ),
                     ));
                 }
-                sources.insert(name.clone(), source);
+                sources.insert(package.clone(), source);
                 let (dependency_root, dependency_origin) = match (&dependency.source, &origin) {
                     (
                         DependencySource::Path(_)
@@ -616,7 +684,7 @@ pub(crate) fn load_packages(
                         _,
                     ) => {
                         let Some(resolution) = resolve(&PackageRequest {
-                            name,
+                            name: package,
                             source: &dependency.source,
                             parent: &manifest.name,
                             parent_url: match &origin {
@@ -697,18 +765,30 @@ pub(crate) fn load_packages(
                     }
                     _ => dependency_root,
                 };
-                if loaded.is_empty()
-                    && matches!(
-                        dependency_origin,
-                        Origin::Tzlib { .. } | Origin::TzlibUrl { .. }
-                    )
-                {
-                    provided.insert(name.clone(), (dependency_root.clone(), dependency.span));
+                if loaded.is_empty() {
+                    // The version of the `.tzlib` tells which requirements it stands for; a
+                    // manifest that cannot be read is reported when the walk loads it.
+                    let version = match &dependency_origin {
+                        Origin::Tzlib { archive, .. } => archive.manifest().ok(),
+                        Origin::TzlibUrl { .. } => {
+                            read_manifest(&dependency_root.join("Tsuzuri.toml"))
+                                .ok()
+                                .map(|(_, manifest)| manifest)
+                        }
+                        _ => None,
+                    };
+                    if let Some(manifest) = version {
+                        provided.entry(package.clone()).or_default().push((
+                            dependency_root.clone(),
+                            manifest.version,
+                            dependency.span,
+                        ));
+                    }
                 }
                 dependency_roots.push((name.clone(), dependency_root.clone()));
                 dependencies.push((
                     dependency_root,
-                    Some((name.clone(), path.clone(), dependency.span)),
+                    Some((package.clone(), path.clone(), dependency.span)),
                     false,
                     dependency_origin,
                 ));
@@ -736,6 +816,7 @@ pub(crate) fn load_packages(
                     archive_files: Vec::new(),
                     archive,
                     tzlib,
+                    instance: String::new(),
                 },
             );
         }
@@ -754,20 +835,29 @@ pub(crate) fn load_packages(
         if let Some((name, path, span)) = expected
             && loaded[&root].manifest.name != name
         {
+            // E30: the entry names the package by `package` when it has one that is not its key.
+            let entry = path
+                .parent()
+                .and_then(|declaring| loaded.get(declaring))
+                .and_then(|declaring| {
+                    let mut entries = declaring.manifest.dependencies.iter();
+                    entries.find(|(key, entry)| entry.span == span && **key != entry.package)
+                });
+            let message = match entry {
+                Some(_) => format!(
+                    "package = \"{name}\" must match the dependency package name '{}'",
+                    loaded[&root].manifest.name
+                ),
+                None => "dependency key must match the dependency package name".to_owned(),
+            };
             return Err(SourceError::new(
                 &path,
-                Diagnostic::of(
-                    DiagnosticKind::DependencyNameMismatch,
-                    "dependency key must match the dependency package name",
-                    span,
-                ),
+                Diagnostic::of(DiagnosticKind::DependencyNameMismatch, message, span),
             ));
         }
     }
-    for (name, requirement, by) in required {
-        let (root, span) = &provided[&name];
-        let version = &loaded[root].manifest.version;
-        if !crate::package::Version::parse(version)
+    for (name, requirement, by, version, span) in required {
+        if !crate::package::Version::parse(&version)
             .is_some_and(|version| version.satisfies(requirement))
         {
             return Err(SourceError::new(
@@ -777,13 +867,72 @@ pub(crate) fn load_packages(
                     format!(
                         "package '{name}' is required at version {requirement} (by {by}) but the root package provides version {version}; provide {name} {requirement} or a later compatible version"
                     ),
-                    *span,
+                    span,
                 ),
             ));
         }
     }
     let mut packages: Vec<_> = loaded.into_values().collect();
-    packages.sort_by(|left, right| left.manifest.namespace.cmp(&right.manifest.namespace));
+    // E30: the packages of one namespace follow each other by name and version, which the walk
+    // made unique, so the order does not depend on where the packages are.
+    let order = |package: &LoadedPackage| {
+        (
+            package.manifest.namespace.clone(),
+            package.manifest.name.clone(),
+            crate::package::Version::parse(&package.manifest.version),
+        )
+    };
+    packages.sort_by_cached_key(order);
+    // A package that shares its namespace gets the segment that keeps its module keys apart.
+    // The root package never does: its keys leave its namespace out, so they are its own.
+    for index in 0..packages.len() {
+        let namespace = &packages[index].manifest.namespace;
+        let shared = (index > 0 && packages[index - 1].manifest.namespace == *namespace)
+            || packages
+                .get(index + 1)
+                .is_some_and(|next| next.manifest.namespace == *namespace);
+        if shared && packages[index].id.root.join("Tsuzuri.toml") != root_manifest {
+            let version = crate::package::Version::parse(&packages[index].manifest.version)
+                .expect("packages of one namespace have versions");
+            packages[index].instance =
+                crate::package::instance_segment(&packages[index].manifest.name, version);
+        }
+    }
+    // E30: the namespaces under which a package writes its direct dependencies are distinct,
+    // and none is the package's own.
+    for package in &packages {
+        let mut written = BTreeMap::from([(package.manifest.namespace.as_str(), None)]);
+        for (name, root) in &package.dependency_roots {
+            let entry = &package.manifest.dependencies[name];
+            let namespace = entry.namespace.as_deref().unwrap_or_else(|| {
+                let dependency = packages
+                    .iter()
+                    .find(|dependency| dependency.id.root == *root)
+                    .expect("the walk loaded every dependency");
+                dependency.manifest.namespace.as_str()
+            });
+            let Some(first) = written.insert(namespace, Some(name.as_str())) else {
+                continue;
+            };
+            let shown = namespace.replace('.', "::");
+            let message = match first {
+                Some(first) => format!(
+                    "direct dependencies '{first}' and '{name}' both use namespace '{shown}'; add namespace = \"...\" to one entry"
+                ),
+                None => format!(
+                    "direct dependency '{name}' uses namespace '{shown}' of the package itself; add namespace = \"...\" to its entry"
+                ),
+            };
+            return Err(SourceError::new(
+                &package.id.root.join("Tsuzuri.toml"),
+                Diagnostic::of(
+                    DiagnosticKind::DuplicateDependencyNamespace,
+                    message,
+                    entry.span,
+                ),
+            ));
+        }
+    }
     Ok(packages)
 }
 
@@ -939,7 +1088,8 @@ fn copies_disagree(
 pub(crate) struct Lockfile {
     pub(crate) path: PathBuf,
     pub(crate) text: String,
-    pub(crate) entries: std::collections::BTreeMap<String, crate::package::LockEntry>,
+    pub(crate) entries:
+        std::collections::BTreeMap<crate::package::LockKey, crate::package::LockEntry>,
 }
 
 /// Where the `Tsuzuri.lock` of the project in `directory` is: next to its manifest. The
@@ -1030,10 +1180,12 @@ pub(in crate::driver) fn offline_package(
     let lock = lock.ok_or_else(|| {
         error(DiagnosticKind::LockfileMissing, "Tsuzuri.lock is missing; run tsuzuri fetch to download git dependencies and record them".to_owned())
     })?;
+    // E30: a registry package is locked once for each compatibility series of its versions.
+    let key = |series| (request.name.to_owned(), series);
     let (entry, kind) = match request.source {
         DependencySource::Git { url, rev } => (
             lock.entries
-                .get(request.name)
+                .get(&key(None))
                 .filter(|entry| {
                     matches!(&entry.source, IndexEntrySource::Git { git, rev: locked } if git == url && locked == rev)
                         && entry.version.is_none()
@@ -1048,7 +1200,7 @@ pub(in crate::driver) fn offline_package(
         ),
         DependencySource::Tzlib { url, sha256 } => (
             lock.entries
-                .get(request.name)
+                .get(&key(None))
                 .filter(|entry| {
                     matches!(&entry.source, IndexEntrySource::Tzlib { url: locked } if locked == url)
                         && entry.sha256 == *sha256
@@ -1064,7 +1216,7 @@ pub(in crate::driver) fn offline_package(
         ),
         DependencySource::Registry(requirement) => (
             lock.entries
-                .get(request.name)
+                .get(&key(Some(requirement.series())))
                 .filter(|entry| {
                     entry
                         .version
@@ -1312,6 +1464,14 @@ impl Project {
                 || folder_namespace(directory),
                 |package| package.manifest.namespace.clone(),
             );
+        // E30: the namespaces under which the root package's manifest names its dependencies.
+        let renamed: Vec<&str> = packages
+            .iter()
+            .find(|package| package.id.root == directory)
+            .into_iter()
+            .flat_map(|root| root.manifest.dependencies.values())
+            .filter_map(|dependency| dependency.namespace.as_deref())
+            .collect();
         let mut sources = Vec::new();
         // The sources of each git package by `/`-separated path, for its content hash.
         let mut fetched =
@@ -1397,22 +1557,28 @@ impl Project {
                         (package, key)
                     });
                 let relative_path = if root != directory {
-                    package
-                        .unwrap()
-                        .manifest
-                        .namespace
-                        .split('.')
+                    // E30: the packages of one namespace keep their sources apart by the
+                    // instance segment that starts their module keys.
+                    let package = package.unwrap();
+                    Some(package.instance.as_str())
+                        .filter(|instance| !instance.is_empty())
+                        .into_iter()
+                        .chain(package.manifest.namespace.split('.'))
                         .collect::<PathBuf>()
                         .join(relative)
                 } else {
                     let module = crate::module_name_from_relative(relative).unwrap_or_default();
+                    let below = |namespace: &str| {
+                        module
+                            .strip_prefix(namespace)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                    };
+                    // E30: the namespace that the root's manifest gives a dependency is one that
+                    // the root's code writes for it, as the dependency's own is.
                     if packages.iter().any(|package| {
-                        let namespace = &package.manifest.namespace;
-                        package.id.root != directory
-                            && module
-                                .strip_prefix(namespace.as_str())
-                                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                    }) {
+                        package.id.root != directory && below(&package.manifest.namespace)
+                    }) || renamed.iter().any(|namespace| below(namespace))
+                    {
                         steps.push(LoadStep::Fail(SourceError::new(
                             &path,
                             driver_error_of(
@@ -1728,6 +1894,32 @@ impl Project {
                 Some((package.id.root.clone(), file.clone()))
             })
             .collect();
+        let scopes = packages
+            .iter()
+            .enumerate()
+            .map(|(index, package)| {
+                let dependencies = package
+                    .dependency_roots
+                    .iter()
+                    .filter_map(|(name, root)| {
+                        let dependency = packages
+                            .iter()
+                            .position(|dependency| dependency.id.root == *root)?;
+                        let namespace = package.manifest.dependencies[name].namespace.clone();
+                        Some((dependency, namespace))
+                    })
+                    .collect();
+                let scope = crate::package::PackageScope {
+                    index,
+                    namespace: package.manifest.namespace.clone(),
+                    instance: package.instance.clone(),
+                    dependencies,
+                    series: crate::package::Version::parse(&package.manifest.version)
+                        .map(crate::package::Version::series),
+                };
+                (package.id.root.clone(), scope)
+            })
+            .collect();
         let mut manifests: Vec<_> = packages
             .into_iter()
             .map(|package| SourceFile {
@@ -1766,6 +1958,7 @@ impl Project {
             macos,
             archive_files,
             archives,
+            packages: scopes,
         })
     }
 
@@ -1982,6 +2175,7 @@ impl Project {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            packages: Default::default(),
         }
     }
 
@@ -2246,8 +2440,15 @@ impl Project {
                 namespace: &source.namespace,
                 edition: source.edition,
                 package: self.dependency_package(source),
+                scope: self.scope(source),
             })
             .collect()
+    }
+
+    /// What the code of `source` may name (E30): the scope of its package, `None` for a source
+    /// that no manifest governs.
+    pub fn scope<'a>(&'a self, source: &SourceFile) -> Option<&'a crate::package::PackageScope> {
+        self.packages.get(&source.package.as_ref()?.root)
     }
 
     /// Each source as the capability analysis sees it (E15), in the order of `Span::source`.

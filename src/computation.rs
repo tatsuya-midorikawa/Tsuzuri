@@ -422,7 +422,7 @@ fn lower_in_module(
             ..written.clone()
         }),
         BuilderName::Ambiguous(keys) => {
-            return Err(names.ambiguous_alias(&written.text, &keys, written.span));
+            return Err(names.ambiguous_alias(module, &written.text, &keys, written.span));
         }
         BuilderName::Missing => None,
     };

@@ -1029,6 +1029,7 @@ fn analyze(
                 namespace: &source.namespace,
                 edition: source.edition,
                 package: source.package.as_ref(),
+                scope: None,
             })
             .collect();
         crate::analyze_inputs_indexed_all(&inputs, semantic.as_mut())

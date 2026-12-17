@@ -18,6 +18,123 @@ impl Names {
         diagnostics
     }
 
+    /// E30: with several packages, records what the code of each may name: its own modules,
+    /// those of the packages that its manifest lists in `[dependencies]`, each under the
+    /// namespace that the entry gives it, and std's. Two modules that one package would write
+    /// with one full name are reported as a duplicate module.
+    pub(in crate::check) fn scope_packages(
+        &mut self,
+        modules: &[ModuleInput<'_>],
+        diagnostics: &mut Diagnostics,
+    ) {
+        let scopes: BTreeMap<usize, &crate::package::PackageScope> = modules
+            .iter()
+            .filter_map(|module| module.scope)
+            .map(|scope| (scope.index, scope))
+            .collect();
+        let Some((&last, _)) = scopes.iter().next_back().filter(|_| scopes.len() > 1) else {
+            return;
+        };
+        let mut owned = vec![Vec::new(); last + 1];
+        for (source, module) in modules.iter().enumerate() {
+            if let Some(scope) = module.scope {
+                owned[scope.index].push((source, module));
+            }
+        }
+        let std: Vec<(&String, &String)> = self
+            .full_modules
+            .iter()
+            .filter(|(_, key)| self.modules[*key] == ModuleOrigin::Std)
+            .collect();
+        let mut packages: Vec<PackageNames> = Vec::new();
+        packages.resize_with(last + 1, PackageNames::default);
+        for (&index, scope) in &scopes {
+            let package = &mut packages[index];
+            package.visible = std::iter::once(index)
+                .chain(scope.dependencies.iter().map(|(dependency, _)| *dependency))
+                .collect();
+            package.visible.sort_unstable();
+            package.visible.dedup();
+            package.modules = std
+                .iter()
+                .map(|(full, key)| ((*full).clone(), (*key).clone()))
+                .collect();
+            let own = (index, None);
+            let named = scope
+                .dependencies
+                .iter()
+                .map(|(dependency, namespace)| (*dependency, namespace.as_deref()));
+            for (owner, renamed) in std::iter::once(own).chain(named) {
+                // A package without a module has no entry.
+                for (source, module) in owned.get(owner).into_iter().flatten() {
+                    let full =
+                        scopes[&owner].written(module.namespace, module_stem(module.name), renamed);
+                    let taken = package
+                        .modules
+                        .get(&full)
+                        .is_some_and(|key| key != module.name);
+                    if taken {
+                        let span = module
+                            .program
+                            .namespace
+                            .as_ref()
+                            .map_or(Span::default(), |declared| declared.path.span);
+                        diagnostics.push(Diagnostic::of(
+                            DiagnosticKind::DuplicateModule,
+                            format!(
+                                "module '{}' is declared by more than one file; rename a file or change its namespace",
+                                namespace_display(&full)
+                            ),
+                            span.in_source(*source),
+                        ));
+                    } else {
+                        package.modules.insert(full, module.name.to_owned());
+                    }
+                }
+            }
+        }
+        self.packages = packages;
+    }
+
+    /// The `PackageScope::index` of the package of `module` when the program has several
+    /// packages (E30), which then limit what `module` names.
+    fn package(&self, module: &str) -> Option<usize> {
+        if self.packages.is_empty() {
+            return None;
+        }
+        self.module_packages.get(module).copied()
+    }
+
+    /// The `PackageScope::index` of the package that declares `module` (E30): `None` for a
+    /// module that no manifest governs and for std.
+    pub(in crate::check) fn owner(&self, module: &str) -> Option<usize> {
+        self.module_packages.get(module).copied()
+    }
+
+    /// `owner` when `module` is of a dependency package: the root package, which no package
+    /// depends on, has `None`.
+    pub(in crate::check) fn dependency(&self, module: &str) -> Option<usize> {
+        self.owner(module)
+            .filter(|_| !self.root_user_modules.contains(module))
+    }
+
+    /// Module keys by the full name that code in `requester` writes: with several packages
+    /// those in sight of its package (E30), and every module otherwise.
+    fn modules_in_sight(&self, requester: &str) -> &BTreeMap<String, String> {
+        match self.package(requester) {
+            Some(package) => &self.packages[package].modules,
+            None => &self.full_modules,
+        }
+    }
+
+    /// Whether the code of `package` finds the declarations of `module` by a name without a
+    /// module (E30): those of its own modules and of the packages that its manifest names.
+    fn in_sight(&self, package: usize, module: &str) -> bool {
+        self.module_packages
+            .get(module)
+            .is_none_or(|owner| self.packages[package].visible.contains(owner))
+    }
+
     pub(in crate::check) fn local_function(&self, module: &str, name: &str) -> Option<usize> {
         let module = self.symbols.lookup(module)?;
         let name = self.symbols.lookup(name)?;
@@ -245,8 +362,9 @@ impl Names {
             std::borrow::Cow::Owned(path.replace("::", "."))
         };
         // The key of the module whose full name is `full`, the unloaded module's included.
+        let in_sight = self.modules_in_sight(requester);
         let module = |full: &str| -> Option<&'s str> {
-            self.full_modules.get(full).map(String::as_str).or_else(|| {
+            in_sight.get(full).map(String::as_str).or_else(|| {
                 unloaded.filter(|key| {
                     full.strip_prefix(crate::stdlib::NAMESPACE)
                         .and_then(|rest| rest.strip_prefix('.'))
@@ -269,14 +387,14 @@ impl Names {
                 return Some(key);
             }
             if let Some(namespaces) = usings.take() {
-                let mut imported = self
-                    .imported(namespaces, path)
-                    .chain(unloaded.filter(|key| {
-                        *key == path
-                            && namespaces
-                                .iter()
-                                .any(|namespace| namespace == crate::stdlib::NAMESPACE)
-                    }));
+                let mut imported =
+                    self.imported(requester, namespaces, path)
+                        .chain(unloaded.filter(|key| {
+                            *key == path
+                                && namespaces
+                                    .iter()
+                                    .any(|namespace| namespace == crate::stdlib::NAMESPACE)
+                        }));
                 match (imported.next(), imported.next()) {
                     (Some(key), None) => return Some(key),
                     (Some(_), Some(_)) => return None,
@@ -288,23 +406,29 @@ impl Names {
             }
             scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
         }
+        // E30: a key without a namespace is a module of the root package or of std, and the
+        // packages that the root package depends on do not name the root's modules.
+        let package = self.package(requester);
         bare.then(|| {
             self.modules
                 .get_key_value(path)
                 .map(|(key, _)| key.as_str())
+                .filter(|key| package.is_none_or(|package| self.in_sight(package, key)))
                 .or_else(|| unloaded.filter(|key| *key == path))
         })
         .flatten()
     }
 
-    /// The keys of the modules named `name` in `namespaces`.
+    /// The keys of the modules named `name` in `namespaces`, as code in `requester` writes them.
     pub(in crate::check) fn imported<'s>(
         &'s self,
+        requester: &str,
         namespaces: &'s [String],
         name: &str,
     ) -> impl Iterator<Item = &'s str> {
+        let in_sight = self.modules_in_sight(requester);
         namespaces.iter().filter_map(move |namespace| {
-            self.full_modules
+            in_sight
                 .get(&format!("{namespace}.{name}"))
                 .map(String::as_str)
         })
@@ -335,14 +459,16 @@ impl Names {
         } else {
             format!("{scope}.{name}")
         };
-        if self.full_modules.contains_key(&own) || self.imported(namespaces, name).nth(1).is_none()
+        let in_sight = self.modules_in_sight(requester);
+        if in_sight.contains_key(&own)
+            || self.imported(requester, namespaces, name).nth(1).is_none()
         {
             return Ok(());
         }
         let modules = namespaces
             .iter()
             .map(|namespace| format!("{namespace}.{name}"))
-            .filter(|full| self.full_modules.contains_key(full))
+            .filter(|full| in_sight.contains_key(full))
             .map(|full| format!("'{}'", namespace_display(&full)))
             .collect::<Vec<_>>()
             .join(", ");
@@ -393,7 +519,7 @@ impl Names {
             };
             let prefix = format!("{namespace}.");
             if self
-                .full_modules
+                .modules_in_sight(requester)
                 .range(prefix.clone()..)
                 .take_while(|(full, _)| full.starts_with(&prefix))
                 .any(|(_, key)| self.searchable(requester, key))
@@ -476,10 +602,52 @@ impl Names {
 
     /// `spelling` for a type: a type named after its module has the module's
     /// full name, as `Sample::Point`.
+    ///
+    /// Its package and version follow a type of a package that shares its namespace with
+    /// another loaded package (E30), as in `type_display`.
     pub(in crate::check) fn type_spelling(&self, qualified: &str) -> String {
-        match qualified.rsplit_once('.') {
+        let written = match qualified.rsplit_once('.') {
             Some((key, name)) if module_stem(key) == name => self.module_display(key),
             _ => self.spelling(qualified),
+        };
+        written + &crate::package::package_note(qualified)
+    }
+
+    /// `module_display` as code in `requester` writes the module. With several packages (E30)
+    /// it is the name that the module has in sight of the requester's package, whose manifest
+    /// may give the module's package another namespace; a message that tells how to qualify a
+    /// name writes it so.
+    fn module_display_from(&self, requester: &str, key: &str) -> String {
+        let written = self.package(requester).and_then(|package| {
+            let modules = &self.packages[package].modules;
+            modules
+                .iter()
+                .find_map(|(full, module)| (module == key).then_some(full))
+        });
+        written.map_or_else(|| self.module_display(key), |full| namespace_display(full))
+    }
+
+    /// `spelling` as code in `requester` writes it (`module_display_from`).
+    fn spelling_from(&self, requester: &str, qualified: &str) -> String {
+        match qualified.rsplit_once('.') {
+            Some((key, member)) => {
+                format!("{}.{member}", self.module_display_from(requester, key))
+            }
+            None => qualified.to_owned(),
+        }
+    }
+
+    /// `type_spelling` as code in `requester` writes it. With several packages the written
+    /// name alone tells the type, so no package follows it.
+    fn type_spelling_from(&self, requester: &str, qualified: &str) -> String {
+        if self.package(requester).is_none() {
+            return self.type_spelling(qualified);
+        }
+        match qualified.rsplit_once('.') {
+            Some((key, name)) if module_stem(key) == name => {
+                self.module_display_from(requester, key)
+            }
+            _ => self.spelling_from(requester, qualified),
         }
     }
 
@@ -590,7 +758,8 @@ impl Names {
         match self.module_path(requester, stem) {
             Some(found) => found == key,
             None => self.module_usings.get(requester).is_some_and(|namespaces| {
-                self.imported(namespaces, stem).any(|found| found == key)
+                self.imported(requester, namespaces, stem)
+                    .any(|found| found == key)
             }),
         }
     }
@@ -604,16 +773,17 @@ impl Names {
                 && !self.record_aliases.contains_key(name))
     }
 
-    /// The error for an alias that several builders in sight declare.
+    /// The error for an alias that several builders in sight of `requester` declare.
     pub(in crate::check) fn ambiguous_alias(
         &self,
+        requester: &str,
         written: &str,
         keys: &[&str],
         span: Span,
     ) -> Diagnostic {
         let builders = keys
             .iter()
-            .map(|key| format!("'{}'", self.module_display(key)))
+            .map(|key| format!("'{}'", self.module_display_from(requester, key)))
             .collect::<Vec<_>>()
             .join(", ");
         Diagnostic::of(
@@ -637,6 +807,7 @@ impl Names {
     ) -> Choice<T> {
         let mut hidden = None;
         let user = self.origin(requester) == ModuleOrigin::User;
+        let package = self.package(requester);
         for (rank, tier) in (1..).zip(self.tiers(requester)) {
             let declared: Vec<T> = candidates
                 .iter()
@@ -647,6 +818,8 @@ impl Names {
                         // User code names the declarations of an opt-in std module only
                         // qualified, so loading it never changes a bare name (D-40).
                         && !(user && *tier == ModuleOrigin::Std && crate::stdlib::is_opt_in(module))
+                        // E30: the declarations of a dependency's dependency are out of sight.
+                        && package.is_none_or(|package| self.in_sight(package, module))
                 })
                 .collect();
             let shown: Vec<T> = declared
@@ -677,7 +850,7 @@ impl Names {
         let (class_rank, type_rank) = (class.rank(), named.rank());
         if class_rank.is_some() && (type_rank.is_none() || class_rank < type_rank) {
             return self
-                .class_result(class, &head.text, head.span)
+                .class_result(module, class, &head.text, head.span)
                 .map(|_| TypeHead::Class);
         }
         if type_rank.is_some() && (class_rank.is_none() || type_rank < class_rank) {
@@ -698,7 +871,7 @@ impl Names {
                 head.span,
             )),
             (class @ Choice::Ambiguous(..), _) => self
-                .class_result(class, &head.text, head.span)
+                .class_result(module, class, &head.text, head.span)
                 .map(|_| TypeHead::Class),
             (_, named @ (Choice::Ambiguous(..) | Choice::Hidden(_))) => self
                 .type_result(module, named, &head.text, head.span)
@@ -1141,7 +1314,7 @@ impl Names {
                         "ambiguous {kind} '{name}'; qualify it as {}",
                         visible
                             .iter()
-                            .map(|named| self.type_spelling(&named.info().name))
+                            .map(|named| self.type_spelling_from(module, &named.info().name))
                             .collect::<Vec<_>>()
                             .join(" or ")
                     ),
@@ -1225,6 +1398,7 @@ impl Names {
 
     pub(in crate::check) fn class_result<'n>(
         &self,
+        module: &str,
         choice: Choice<&'n str>,
         name: &str,
         span: Span,
@@ -1237,7 +1411,7 @@ impl Names {
                     "ambiguous type class '{name}'; qualify it as {}",
                     classes
                         .iter()
-                        .map(|class| self.spelling(class))
+                        .map(|class| self.spelling_from(module, class))
                         .collect::<Vec<_>>()
                         .join(" or ")
                 ),
@@ -1256,7 +1430,7 @@ impl Names {
         span: Span,
     ) -> Result<Option<&str>, Diagnostic> {
         self.check_path(module, name, span)?;
-        self.class_result(self.class_choice(module, name), name, span)
+        self.class_result(module, self.class_choice(module, name), name, span)
     }
 
     /// Resolves the std-origin record or union that a builtin scheme names.
@@ -1330,7 +1504,7 @@ impl Names {
                     "ambiguous union case '{name}'; qualify it as {}",
                     visible
                         .iter()
-                        .map(|case| self.spelling(&case.info.name))
+                        .map(|case| self.spelling_from(module, &case.info.name))
                         .collect::<Vec<_>>()
                         .join(" or ")
                 ),
@@ -1658,7 +1832,7 @@ impl Names {
                     "ambiguous active pattern '{name}'; qualify one of {}",
                     candidates
                         .iter()
-                        .map(|(info, _)| self.spelling(&info.name))
+                        .map(|(info, _)| self.spelling_from(requester, &info.name))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),

@@ -17,8 +17,9 @@
 //!
 //! Registry versions are chosen by minimal version selection: every requirement
 //! reachable from the graph, including those of versions that end up unselected,
-//! takes part, and each package gets the newest of its required minimum versions.
-//! Requirements of one package must share a compatibility range (one name, one version).
+//! takes part, and each compatibility series of a package gets the newest of its required
+//! minimum versions. Requirements of different series of one name are different packages of
+//! the build (E30): each is selected, downloaded, and locked on its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -29,7 +30,7 @@ use std::process::{Command, Stdio};
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::driver::{PackageRequest, Resolution, SourceError, TemporaryDirectory};
-use crate::package::{DependencySource, IndexEntry, IndexEntrySource, LockEntry, Version};
+use crate::package::{DependencySource, IndexEntry, IndexEntrySource, LockEntry, LockKey, Version};
 use crate::syntax::MAX_SOURCE_BYTES;
 
 /// The most bytes that `git ls-tree` may print for one package or index.
@@ -72,12 +73,12 @@ pub fn fetch(directory: &Path) -> Result<(), SourceError> {
         let provided: BTreeSet<&str> = root
             .dependency_roots
             .iter()
-            .filter(|(_, dependency)| {
+            .filter_map(|(_, dependency)| {
                 packages
                     .iter()
-                    .any(|package| package.tzlib && package.id.root == *dependency)
+                    .find(|package| package.tzlib && package.id.root == *dependency)
             })
-            .map(|(name, _)| name.as_str())
+            .map(|package| package.manifest.name.as_str())
             .collect();
         fetcher.select(
             &root.id.root.join("Tsuzuri.toml"),
@@ -205,6 +206,8 @@ fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version
         )
     })?;
     let mut dependencies = BTreeMap::new();
+    // E30: the index names the package of each entry, not its key, with one version of each.
+    let mut keys = BTreeMap::new();
     for (name, dependency) in &manifest.dependencies {
         let DependencySource::Registry(requirement) = dependency.source else {
             return Err(SourceError::new(
@@ -219,7 +222,20 @@ fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version
                 ),
             ));
         };
-        dependencies.insert(name.clone(), requirement);
+        if let Some(first) = keys.insert(dependency.package.as_str(), name.as_str()) {
+            return Err(SourceError::new(
+                path,
+                Diagnostic::of(
+                    DiagnosticKind::IncompatibleDependencyVersions,
+                    format!(
+                        "a published package can require one version of each package; '{first}' and '{name}' both require '{}', and a registry index entry lists one version for each package name",
+                        dependency.package
+                    ),
+                    dependency.span,
+                ),
+            ));
+        }
+        dependencies.insert(dependency.package.clone(), requirement);
     }
     if let Some((_, span)) = &manifest.native {
         return Err(SourceError::new(
@@ -275,20 +291,20 @@ struct Requirement {
 
 struct Fetcher {
     /// The entries of the existing `Tsuzuri.lock`.
-    old: BTreeMap<String, LockEntry>,
+    old: BTreeMap<LockKey, LockEntry>,
     /// The git, registry, and `.tzlib` url packages of the graph, recorded as they resolve.
-    new: BTreeMap<String, LockEntry>,
+    new: BTreeMap<LockKey, LockEntry>,
     lock_path: PathBuf,
     store: Option<PathBuf>,
     git_checked: bool,
     /// The version requirements of the graph's manifests, from the first walk.
     requirements: Vec<Requirement>,
-    /// The selected registry versions, once [`Fetcher::select`] ran.
-    selected: Option<BTreeMap<String, Version>>,
+    /// Whether [`Fetcher::select`] ran: `new` then has the selected registry versions.
+    selected: bool,
 }
 
 impl Fetcher {
-    fn new(old: BTreeMap<String, LockEntry>, lock_path: PathBuf) -> Self {
+    fn new(old: BTreeMap<LockKey, LockEntry>, lock_path: PathBuf) -> Self {
         Self {
             old,
             new: BTreeMap::new(),
@@ -296,7 +312,7 @@ impl Fetcher {
             store: None,
             git_checked: false,
             requirements: Vec::new(),
-            selected: None,
+            selected: false,
         }
     }
 
@@ -307,7 +323,7 @@ impl Fetcher {
                 self.resolve_tzlib(request, url, sha256).map(Some)
             }
             DependencySource::Registry(requirement) => {
-                let Some(selected) = &self.selected else {
+                if !self.selected {
                     self.requirements.push(Requirement {
                         name: request.name.to_owned(),
                         version: *requirement,
@@ -315,10 +331,11 @@ impl Fetcher {
                         location: Location::of(request),
                     });
                     return Ok(None);
-                };
-                let entry = selected
-                    .get(request.name)
-                    .and_then(|_| self.new.get(request.name))
+                }
+                // E30: the version that was selected for the requirement's series of the name.
+                let entry = self
+                    .new
+                    .get(&(request.name.to_owned(), Some(requirement.series())))
                     .filter(|entry| {
                         entry
                             .version
@@ -368,8 +385,9 @@ impl Fetcher {
             ));
         }
         let store = self.store(&location)?;
+        let key = (request.name.to_owned(), None);
         // The graph walk guarantees one url and rev per name.
-        if let Some(entry) = self.new.get(request.name) {
+        if let Some(entry) = self.new.get(&key) {
             return Ok(Resolution {
                 root: store.join("git").join(&entry.sha256),
                 sha256: entry.sha256.clone(),
@@ -378,7 +396,7 @@ impl Fetcher {
         }
         let old = self
             .old
-            .get(request.name)
+            .get(&key)
             .filter(|entry| {
                 matches!(&entry.source, IndexEntrySource::Git { git, rev: locked } if git == url && locked == rev)
                     && entry.version.is_none()
@@ -387,7 +405,7 @@ impl Fetcher {
         if let Some(old) = &old {
             let root = store.join("git").join(&old.sha256);
             if store_sha256(&root).as_deref() == Some(old.sha256.as_str()) {
-                self.new.insert(request.name.to_owned(), old.clone());
+                self.new.insert(key, old.clone());
                 return Ok(Resolution {
                     root,
                     sha256: old.sha256.clone(),
@@ -415,7 +433,7 @@ impl Fetcher {
         let sha256 = download.sha256.clone();
         let root = download.commit(&store)?;
         self.new.insert(
-            request.name.to_owned(),
+            key,
             LockEntry {
                 source: IndexEntrySource::Git {
                     git: url.to_owned(),
@@ -453,7 +471,9 @@ impl Fetcher {
         let store = open_store(crate::tzlib::EXTENSION, &location)?;
         let root = store.join(crate::tzlib::EXTENSION).join(sha256);
         // The graph walk guarantees one url and content hash per name.
-        if !self.new.contains_key(request.name) {
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            self.new.entry((request.name.to_owned(), None))
+        {
             if store_sha256(&root).as_deref() != Some(sha256) {
                 let archive = download_tzlib(&store, url, &location)?;
                 if archive.content_sha256 != sha256 {
@@ -469,16 +489,13 @@ impl Fetcher {
                     .materialize_in_store(&store)
                     .map_err(|error| SourceError::new(&store, error))?;
             }
-            self.new.insert(
-                request.name.to_owned(),
-                LockEntry {
-                    source: IndexEntrySource::Tzlib {
-                        url: url.to_owned(),
-                    },
-                    sha256: sha256.to_owned(),
-                    version: None,
+            entry.insert(LockEntry {
+                source: IndexEntrySource::Tzlib {
+                    url: url.to_owned(),
                 },
-            );
+                sha256: sha256.to_owned(),
+                version: None,
+            });
         }
         Ok(Resolution {
             root,
@@ -562,8 +579,8 @@ impl Fetcher {
         // Each package series (a name and a compatibility range) gets the newest of its
         // required minimum versions, counting the requirements of every visited version
         // as minimal version selection does. Only the edges of the selected versions
-        // decide which series the build needs, so a requirement that only an unselected
-        // version states never conflicts.
+        // decide which series the build needs, and each of them is a package of its own
+        // (E30), so requirements of different series never conflict.
         let mut newest = BTreeMap::<(&str, (u64, u64)), Version>::new();
         for (name, requirements) in &required {
             for requirement in requirements {
@@ -575,25 +592,12 @@ impl Fetcher {
                 }
             }
         }
-        let mut reached = BTreeMap::<String, Requirement>::new();
+        let mut reached = BTreeMap::<(String, (u64, u64)), Requirement>::new();
         let mut pending: Vec<Requirement> = self.requirements.iter().rev().cloned().collect();
         while let Some(requirement) = pending.pop() {
             let series = requirement.version.series();
             let version = newest[&(requirement.name.as_str(), series)];
-            if let Some(first) = reached.get(&requirement.name) {
-                if first.version.series() != series {
-                    let (lower, higher) = if first.version < requirement.version {
-                        (first, &requirement)
-                    } else {
-                        (&requirement, first)
-                    };
-                    return Err(requirement.location.error(DiagnosticKind::IncompatibleDependencyVersions,
-                        format!(
-                            "package '{}' is required at incompatible versions {} (by {}) and {} (by {}); one package name has one version",
-                            requirement.name, lower.version, lower.by, higher.version, higher.by
-                        ),
-                    ));
-                }
+            if reached.contains_key(&(requirement.name.clone(), series)) {
                 continue;
             }
             let entry = &index.entries[&requirement.name][&version];
@@ -610,16 +614,14 @@ impl Fetcher {
                         location: requirement.location.clone(),
                     }),
             );
-            reached.insert(requirement.name.clone(), requirement);
+            reached.insert((requirement.name.clone(), series), requirement);
         }
-        let mut selected = BTreeMap::new();
-        for (name, first) in &reached {
-            let version = newest[&(name.as_str(), first.version.series())];
+        for ((name, series), first) in &reached {
+            let version = newest[&(name.as_str(), *series)];
             let entry = &index.entries[name][&version];
             self.fetch_registry_package(&store, &index.url, name, version, entry, &first.location)?;
-            selected.insert(name.clone(), version);
         }
-        self.selected = Some(selected);
+        self.selected = true;
         Ok(())
     }
 
@@ -639,9 +641,10 @@ impl Fetcher {
                 ),
             ));
         }
+        let key = (name.to_owned(), Some(version.series()));
         if let Some(old) = self
             .old
-            .get(name)
+            .get(&key)
             .filter(|old| old.version == Some(version))
             && old.sha256 != entry.sha256
         {
@@ -708,22 +711,30 @@ impl Fetcher {
         if manifest.version != version.to_string() {
             return Err(mismatch(format!("its version is \"{}\"", manifest.version)));
         }
+        // E30: by the package that each entry names, as the index lists them, not by its key.
         let dependencies: BTreeMap<String, Version> = manifest
             .dependencies
             .iter()
             .map(|(dependency, declared)| match declared.source {
-                DependencySource::Registry(requirement) => Ok((dependency.clone(), requirement)),
+                DependencySource::Registry(requirement) => {
+                    Ok((declared.package.clone(), requirement))
+                }
                 _ => Err(mismatch(format!(
                     "'{dependency}' is {} dependency",
                     other_kind(&declared.source)
                 ))),
             })
             .collect::<Result<_, _>>()?;
+        if dependencies.len() != manifest.dependencies.len() {
+            return Err(mismatch(
+                "it requires two versions of one package".to_owned(),
+            ));
+        }
         if dependencies != entry.dependencies {
             return Err(mismatch("its dependencies differ".to_owned()));
         }
         self.new.insert(
-            name.to_owned(),
+            key,
             LockEntry {
                 source: entry.source.clone(),
                 sha256: entry.sha256.clone(),
@@ -1649,7 +1660,7 @@ fn package_sha256(root: &Path) -> Option<String> {
 /// an existing lockfile.
 fn write_lock(
     path: &Path,
-    entries: &BTreeMap<String, LockEntry>,
+    entries: &BTreeMap<LockKey, LockEntry>,
     existing: Option<&str>,
 ) -> Result<(), SourceError> {
     if entries.is_empty() && existing.is_none() {

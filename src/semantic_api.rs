@@ -220,6 +220,24 @@ pub(in crate::check) fn collect(
     let functions = &checked.functions;
     let types = &checked.types();
     let mut result = ResolvedApi::default();
+    // E30: what a name of a dependency package's module adds in what decides a change: the
+    // package and the compatibility range of its version (`Version::series`), by the module's
+    // owner. Two versions of a package write a type with one name, and a graph gives the
+    // packages instance segments only while it holds both, so the name alone tells neither; a
+    // newer version of the same range is no change. The report quotes the declarations as
+    // written, which do not go through these names.
+    let owners: BTreeMap<&str, String> = modules
+        .iter()
+        .filter_map(|module| {
+            let package = &module.package?.name;
+            let owner = match module.scope.and_then(|scope| scope.series) {
+                Some((major, minor)) => format!(" (package {package} {major}.{minor})"),
+                None => format!(" (package {package})"),
+            };
+            Some((module.name, owner))
+        })
+        .collect();
+    let owner = |module: &str| owners.get(module).map_or("", String::as_str);
     for name in names
         .records
         .keys()
@@ -229,7 +247,9 @@ pub(in crate::check) fn collect(
     {
         let shown = name.rsplit_once('.').map_or_else(
             || name.clone(),
-            |(module, declared)| type_name(&names.module_display(module), module, declared),
+            |(module, declared)| {
+                type_name(&names.module_display(module), module, declared) + owner(module)
+            },
         );
         result.public_names.insert(key_path(name), shown);
     }
@@ -361,19 +381,20 @@ pub(in crate::check) fn collect(
             result
                 .annotations
                 .insert(key(declaration.base.span), expression(&base_ty, types));
+            // E30: as `public_names`, the package of a dependency's module.
             let shown_module = names.module_display(name);
             let resolved_parent = match &base_ty {
                 Type::Handle(base_qname, HandleKind::Interface)
                     if &**base_qname != "Com.IUnknown" =>
                 {
-                    base_qname
-                        .rsplit_once('.')
-                        .map(|(bmod, biface)| format!("{}.{biface}", names.module_display(bmod)))
+                    base_qname.rsplit_once('.').map(|(bmod, biface)| {
+                        format!("{}.{biface}{}", names.module_display(bmod), owner(bmod))
+                    })
                 }
                 _ => None,
             };
             result.interface_bases.insert(
-                format!("{shown_module}.{}", declaration.name.text),
+                format!("{shown_module}.{}{}", declaration.name.text, owner(name)),
                 resolved_parent,
             );
             for method in &declaration.methods {

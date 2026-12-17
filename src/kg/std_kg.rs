@@ -29,6 +29,7 @@ fn inputs() -> Vec<SourceInput<'static>> {
             namespace: "",
             edition: syntax::Edition::LATEST,
             package: None,
+            scope: None,
         })
         .collect()
 }

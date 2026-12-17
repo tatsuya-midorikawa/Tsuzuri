@@ -294,6 +294,7 @@ mod tests {
             namespace: "",
             edition,
             package: None,
+            scope: None,
         };
         let inputs: Vec<_> =
             std::iter::once(input("Main", source, ModuleOrigin::User, Edition::E2026))

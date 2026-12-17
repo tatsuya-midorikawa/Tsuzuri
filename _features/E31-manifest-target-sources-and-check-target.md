@@ -5,7 +5,7 @@
 | ID | E31 |
 | 優先度 | P2（単一パッケージ・単一 `.tzlib` 内で `MacOS/`・`Windows/`・`Linux/` 等の大規模 OS バックエンドディレクトリを `common = ["*"]` からの自動除外で共存させ、開発機上から別 OS ターゲットの静的検査を実行できるようにする） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](_completed/E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [G15](_completed/G15-platform-targets.md), ([E28](_completed/E28-tzlib-portable-package-archive.md)), ([E30](_completed/E30-package-series-isolation-and-scoped-deps.md)) |
 | 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |

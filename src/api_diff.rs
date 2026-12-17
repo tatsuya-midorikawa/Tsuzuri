@@ -2229,10 +2229,12 @@ fn module_name(
     id: usize,
 ) -> Result<String, Diagnostic> {
     let declared = program.namespace.as_ref().map(|namespace| &namespace.path);
+    // The sources of the root package have no instance segment (E30).
     let (key, namespace) = crate::module_identity(
         &source.relative_path.to_string_lossy(),
         declared,
         root_namespace,
+        "",
     )
     .map_err(|mut error| {
         error.span.source = Some(id);
@@ -2305,12 +2307,16 @@ fn api_with_resolution(
             ""
         };
         let declared = program.namespace.as_ref().map(|ns| &ns.path);
-        let (mod_key, _) =
-            crate::module_identity(&source.relative_path.to_string_lossy(), declared, namespace)
-                .map_err(|mut error| {
-                    error.span.source = Some(id);
-                    error
-                })?;
+        let (mod_key, _) = crate::module_identity(
+            &source.relative_path.to_string_lossy(),
+            declared,
+            namespace,
+            "",
+        )
+        .map_err(|mut error| {
+            error.span.source = Some(id);
+            error
+        })?;
         let module = module_name(source, &program, namespace, id)?;
         known_modules.insert(module.clone());
         by_key.insert(mod_key, module.clone());

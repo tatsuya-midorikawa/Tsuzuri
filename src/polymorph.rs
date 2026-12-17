@@ -336,7 +336,14 @@ fn no_instance(class: &str, ty: &Type, types: &TypeContext<'_>) -> String {
         }
         _ => "define an instance or use a supported type",
     };
-    format!("no instance for {class}<{}>; {advice}", ty.display(types))
+    // E30: a class of a package that shares its namespace is shown as its sources write it, with
+    // its package after the instance.
+    format!(
+        "no instance for {}<{}>{}; {advice}",
+        crate::package::without_instance(class),
+        ty.display(types),
+        crate::package::package_note(class)
+    )
 }
 
 fn needs_substitution(ty: &Type) -> bool {
@@ -1582,44 +1589,110 @@ fn is_program_type(ty: &Type, types: &TypeContext<'_>, names: &Names) -> bool {
     }
 }
 
+/// The module that declares the type at the head of `ty`, for a record, a union or an extern
+/// type, applied or as the constructor of a higher-kinded instance.
+fn declaring_module<'t>(
+    ty: &'t Type,
+    types: &'t TypeContext<'_>,
+    names: &Names,
+) -> Option<&'t str> {
+    use higher_kinds::Constructor;
+    let qualified: &str = match ty {
+        Type::Record(id, _) => &types.records[*id].name,
+        Type::Union(id, _) if !names.is_anonymous_union(*id) => &types.unions[*id].name,
+        Type::Handle(qualified, _) => qualified,
+        Type::Partial(partial) => match partial.constructor {
+            Constructor::Record(id, _) => &types.records[id].name,
+            Constructor::Union(id, _) => &types.unions[id].name,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    qualified.rsplit_once('.').map(|(module, _)| module)
+}
+
+/// Rejects an instance that neither its class nor its types call for. A built-in class with
+/// dispatch positions needs a type of the program at one of them. An instance of a dependency
+/// package (E30) also belongs to that package, whatever the class: the package declares the
+/// class, or the type at a dispatch position (the only type of a class with one), so no two
+/// dependencies, and no two versions of one, can declare the same instance. The root package,
+/// which no package depends on, keeps the first rule alone. `class_name` is the name of a
+/// built-in class or the qualified name of a declared one, and `module` the module of the
+/// instance. `class` is the class as the instance writes it: an instance that the compiler
+/// generates (`X<dyn ...>` for the first module that writes the type, A14, and the instances of
+/// `deriving`, for a type of their module) is no declaration of a package, so only the first
+/// rule applies to it.
 fn validate_orphan_instance(
     class_name: &str,
     header: &[Type],
     types: &TypeContext<'_>,
     names: &Names,
-    instance_origin: ModuleOrigin,
-    span: Span,
+    module: &str,
+    class: &Ident,
 ) -> Result<(), Diagnostic> {
-    if instance_origin == ModuleOrigin::Std {
+    let span = class.span;
+    if names.origin(module) == ModuleOrigin::Std {
         return Ok(());
     }
     let positions = dispatch_positions(class_name, header.len());
-    if positions.is_empty()
-        || positions
+    let header_text = |class: &str| {
+        let args: Vec<String> = header.iter().map(|ty| ty.display_with(names)).collect();
+        format!("{class}<{}>", args.join(", "))
+    };
+    if !positions.is_empty()
+        && !positions
             .iter()
             .any(|&index| is_program_type(&header[index], types, names))
     {
+        let header_text = header_text(class_name);
+        let message = if class_name == "Iterator" {
+            format!("{header_text} needs a type declared in this program as its iterator type")
+        } else if matches!(class_name, "Index" | "IndexMut") {
+            format!("{header_text} needs a type declared in this program as its self or key type")
+        } else if assign_class_info(class_name).is_some() {
+            format!(
+                "{header_text} needs a type declared in this program as its target or right-hand type"
+            )
+        } else if header.len() == 3 {
+            format!(
+                "{header_text} needs a type declared in this program as its left or right operand type"
+            )
+        } else {
+            format!("{header_text} needs a type declared in this program as its operand type")
+        };
+        return Err(Diagnostic::of(DiagnosticKind::OrphanInstance, message, span).with_help(
+            "types from the standard library and built-in types such as tuples, arrays and references belong to the language; wrap the value in a record declared in this program, or call a function of the type's module",
+        ));
+    }
+    let declared = class.provenance != Provenance::Generated;
+    let Some(package) = names.dependency(module).filter(|_| declared) else {
+        return Ok(());
+    };
+    let own =
+        |declaring: Option<&str>| declaring.and_then(|module| names.owner(module)) == Some(package);
+    let positions = if positions.is_empty() {
+        &[0]
+    } else {
+        positions
+    };
+    if own(class_name.rsplit_once('.').map(|(module, _)| module))
+        || positions
+            .iter()
+            .any(|&index| own(declaring_module(&header[index], types, names)))
+    {
         return Ok(());
     }
-    let args: Vec<String> = header.iter().map(|ty| ty.display_with(names)).collect();
-    let header_text = format!("{class_name}<{}>", args.join(", "));
-    let message = if class_name == "Iterator" {
-        format!("{header_text} needs a type declared in this program as its iterator type")
-    } else if matches!(class_name, "Index" | "IndexMut") {
-        format!("{header_text} needs a type declared in this program as its self or key type")
-    } else if assign_class_info(class_name).is_some() {
+    Err(Diagnostic::of(
+        DiagnosticKind::OrphanInstance,
         format!(
-            "{header_text} needs a type declared in this program as its target or right-hand type"
-        )
-    } else if header.len() == 3 {
-        format!(
-            "{header_text} needs a type declared in this program as its left or right operand type"
-        )
-    } else {
-        format!("{header_text} needs a type declared in this program as its operand type")
-    };
-    Err(Diagnostic::of(DiagnosticKind::OrphanInstance, message, span).with_help(
-        "types from the standard library and built-in types such as tuples, arrays and references belong to the language; wrap the value in a record declared in this program, or call a function of the type's module",
+            "{}{} needs a class or a type declared in this package; an instance belongs to the package of its class or of its type",
+            header_text(&type_display(crate::package::without_instance(class_name))),
+            crate::package::package_note(class_name)
+        ),
+        span,
+    )
+    .with_help(
+        "declare the instance in the package of the class or of the type, or wrap the value in a record declared in this package",
     ))
 }
 
@@ -1634,19 +1707,23 @@ fn overlapping_instance_diagnostic(
     current_span: Span,
     types: &TypeContext<'_>,
 ) -> Diagnostic {
-    let format_args = |args: &[Type]| {
-        args.iter()
-            .map(|ty| ty.display(types))
-            .collect::<Vec<_>>()
-            .join(", ")
+    // E30: a class of a package that shares its namespace is shown as its sources write it, with
+    // its package after the instance, as in `no_instance`.
+    let message = |args: &[Type]| {
+        format!(
+            "overlapping instance for {}<{}>{}",
+            crate::package::without_instance(class_name),
+            args.iter()
+                .map(|ty| ty.display(types))
+                .collect::<Vec<_>>()
+                .join(", "),
+            crate::package::package_note(class_name)
+        )
     };
     match (previous_origin, current_origin) {
         (ModuleOrigin::User, ModuleOrigin::Std) => Diagnostic::of(
             DiagnosticKind::OverlappingInstance,
-            format!(
-                "overlapping instance for {class_name}<{}>",
-                format_args(previous_args)
-            ),
+            message(previous_args),
             previous_span,
         )
         .related(
@@ -1656,10 +1733,7 @@ fn overlapping_instance_diagnostic(
         ),
         (ModuleOrigin::Std, ModuleOrigin::User) => Diagnostic::of(
             DiagnosticKind::OverlappingInstance,
-            format!(
-                "overlapping instance for {class_name}<{}>",
-                format_args(current_args)
-            ),
+            message(current_args),
             current_span,
         )
         .related(
@@ -1669,10 +1743,7 @@ fn overlapping_instance_diagnostic(
         ),
         _ => Diagnostic::of(
             DiagnosticKind::OverlappingInstance,
-            format!(
-                "overlapping instance for {class_name}<{}>",
-                format_args(current_args)
-            ),
+            message(current_args),
             current_span,
         ),
     }

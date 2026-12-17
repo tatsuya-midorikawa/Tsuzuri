@@ -180,6 +180,9 @@ pub(super) fn options_key(
         } else {
             hash.field("pkg-none", &[]);
         }
+        if let Some(scope) = m.scope {
+            scope.hash(&mut hash);
+        }
     }
     hash.finalize()
 }
@@ -227,6 +230,9 @@ fn inputs_key(
             hash.field("pkg-root", pkg.root.as_os_str().as_encoded_bytes());
         } else {
             hash.field("pkg-none", &[]);
+        }
+        if let Some(scope) = input.scope {
+            scope.hash(&mut hash);
         }
     }
     hash.finalize()
@@ -688,6 +694,7 @@ pub(super) fn try_reuse_or_update_inputs(
             entry,
             edition: inputs[src].edition,
             package: inputs[src].package,
+            scope: inputs[src].scope,
         };
         if !warnings::deprecations(std::slice::from_ref(&single)).is_empty() {
             restore(snap);
@@ -739,6 +746,7 @@ pub(super) fn try_reuse_or_update_inputs(
                     entry,
                     edition: inputs[idx].edition,
                     package: inputs[idx].package,
+                    scope: inputs[idx].scope,
                 }
             })
             .collect();

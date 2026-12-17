@@ -932,30 +932,60 @@ fn a_dependency_with_a_generic_builder_or_recognizer_uses_reduced_analysis() {
 /// PB29 Phase 2: a dependency function that spells a name of the root (`Summary::reaching`) is
 /// retained and checked fresh in reduced analysis, so its facts follow edits to the root body
 /// without falling back to full analysis.
+///
+/// A dependency cannot name a module of the package that depends on it (E30), so `near` reaches
+/// the code of the root through a class of its own package, which the root gives an instance.
+/// Its text spells `Tools`, the module of that class, which is also the name of a module of the
+/// root: that keeps it among the functions of `Summary::reaching`.
 #[test]
 fn a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis() {
     let scratch = project("graph-reaching");
     scratch.write(
-        "sdk/Near.tz",
-        "def near :: i64 -> i64 = \\x -> x + Tools.helper ()\n",
+        "sdk/Tools.tt",
+        "class Helper<'a> {\n    def helper :: ref 'a -> i64\n}\n",
     );
-    scratch.write("app/Tools.tz", "def helper :: unit -> i64 = \\() -> 1\n");
+    scratch.write(
+        "sdk/Near.tz",
+        "def near :: Tools.Helper<'a> => ref 'a -> i64 = \\value -> 1 + Tools.Helper.helper value\n",
+    );
+    let tools = |body: &str| {
+        format!(
+            "record Tool {{ id: i64 }}\n\ninstance Sdk::Tools.Helper<Tool> {{\n    fn helper tool ={body}\n}}\n"
+        )
+    };
+    scratch.write("app/Tools.tz", &tools(" tool.id"));
     scratch.write(
         "app/Main.tz",
         &PLAIN.replace(
             "    0\n",
-            "    do! IO.puts (str (Sdk::Near.near 1))\n    0\n",
+            "    do! IO.puts (str (Sdk::Near.near (ref (Tools.Tool { id: 1 }))))\n    0\n",
         ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Full));
     assert_eq!(scratch.recorded_graphs(), 1);
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+    let facts = |scratch: &Scratch| {
+        let files = scratch.graph("kg-cached");
+        let (_, facts) = files
+            .iter()
+            .find(|(name, _)| name == "facts/Sdk.Near.jsonl")
+            .expect("the facts of the module of `near`");
+        String::from_utf8(facts.clone()).unwrap()
+    };
+    assert!(!facts(&scratch).contains("Debug.print"));
     // The body of the root that `near` calls adds an effect and an allocation to its facts.
     scratch.write(
         "app/Tools.tz",
-        "def helper :: unit -> i64 = \\() ->\n    let values = [1, 2, 3]\n    Debug.print \"helper\"\n    values[0]\n",
+        &tools(
+            "\n        let values = [1, 2, 3]\n        Debug.print \"helper\"\n        values[0] + tool.id",
+        ),
     );
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
+    assert!(
+        facts(&scratch).contains("Debug.print"),
+        "{}",
+        facts(&scratch)
+    );
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
 }
 
