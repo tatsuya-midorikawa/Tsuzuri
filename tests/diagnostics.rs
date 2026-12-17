@@ -598,3 +598,145 @@ fn error_type_properties_and_codegen_barrier_are_explicit() {
             .contains("erroneous")
     );
 }
+
+/// GA27 (S4): an ownership error inside the specialized body of a std function is reported at the
+/// user's call that uses the function with these types, with the std place as a note and a help
+/// about the call; one inside an instance of a user generic function keeps its place and notes the
+/// call. The incremental check gives the same diagnostic as a cold one.
+#[test]
+fn ga27_ownership_error_in_std_instantiation_points_at_the_user_call() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    const LENDING: &str = "record Lend { buf: [i64; 2], count: i64 }
+instance Iterator<Lend, ref i64> {
+    fn next self =
+        if self.count <= 0 then Maybe.None
+        else
+            self.count -= 1
+            self.buf[0] = self.buf[0] + 100
+            Maybe.Some (ref self.buf[0])
+}
+def two :: Iterator<'it, 'a> => ref mut 'it -> Maybe<('a * 'a)> = \\it ->
+    let a = Iterator.next it
+    let b = Iterator.next it
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (x, y)
+    | _ -> Maybe.None
+";
+    const LAST: &str = "Iter.last (Iter.take 2 (Lend { buf: [1, 0], count: 3 }))";
+    const TWO: &str = "two (ref mut l)";
+    let in_std =
+        format!("{LENDING}match {LAST} with\n| Maybe.Some v -> deref v\n| Maybe.None -> 0\n");
+    let in_generic = format!(
+        "{LENDING}let mut l = Lend {{ buf: [1, 0], count: 3 }}\nmatch {TWO} with\n| Maybe.Some (x, y) -> deref x + deref y\n| Maybe.None -> 0\n"
+    );
+    let check_json = |source: &str| -> serde_json::Value {
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-ga27-call-site-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("Main.tz"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("check")
+            .arg(&root)
+            .arg("--json")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let lines: Vec<_> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{stderr}");
+        serde_json::from_str(lines[0]).unwrap()
+    };
+    let path = |value: &serde_json::Value| value["path"].as_str().unwrap().replace('\\', "/");
+    let roles = |diagnostic: &serde_json::Value, role: &str| -> Vec<serde_json::Value> {
+        diagnostic["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|related| related["role"] == role)
+            .cloned()
+            .collect()
+    };
+
+    // An error of `Iter.last` over a lending iterator: at the call of `Iter.last`.
+    let diagnostic = check_json(&in_std);
+    assert_eq!(diagnostic["code"], "E1014");
+    assert_eq!(diagnostic["kind"], "borrow_conflict");
+    assert!(path(&diagnostic).ends_with("Main.tz"), "{diagnostic}");
+    let call = in_std.find(LAST).unwrap();
+    assert_eq!(diagnostic["span"]["start"], call);
+    assert_eq!(diagnostic["span"]["end"], call + LAST.len());
+    let notes = roles(&diagnostic, "note");
+    assert_eq!(notes.len(), 1, "{diagnostic}");
+    assert_eq!(path(&notes[0]), "std/Iter.tz");
+    assert_eq!(
+        notes[0]["message"],
+        "reported inside 'Iter.last', which this call uses as 'Iter.Take<Main.Lend> -> Maybe<ref i64>'"
+    );
+    let std = include_str!("../std/Iter.tz");
+    let kept = std
+        .find("    for item in iter do result = Maybe.Some item")
+        .unwrap();
+    assert_eq!(
+        notes[0]["span"]["line"],
+        std[..kept].matches('\n').count() + 1
+    );
+    assert_eq!(notes[0]["span"]["column"], 5);
+    assert_eq!(
+        diagnostic["help"],
+        "the standard library function cannot be used with these types here; call it with other types or write the loop at this call"
+    );
+
+    // The same error through a pipeline without arguments: at the whole pipeline.
+    const PIPED: &str = "Iter.take 2 (Lend { buf: [1, 0], count: 3 }) |> Iter.last";
+    let piped = format!("{LENDING}match {PIPED} with\n| Maybe.Some _ -> 1\n| Maybe.None -> 0\n");
+    let diagnostic = check_json(&piped);
+    assert_eq!(diagnostic["code"], "E1014");
+    let call = piped.find(PIPED).unwrap();
+    assert_eq!(diagnostic["span"]["start"], call);
+    assert_eq!(diagnostic["span"]["end"], call + PIPED.len());
+    assert_eq!(roles(&diagnostic, "note").len(), 1, "{diagnostic}");
+
+    // An error in an instance of the user's generic function: in place, with the call as `via_call`.
+    let diagnostic = check_json(&in_generic);
+    assert_eq!(diagnostic["code"], "E1014");
+    assert!(path(&diagnostic).ends_with("Main.tz"), "{diagnostic}");
+    let second =
+        in_generic.find("let b = Iterator.next it").unwrap() + "let b = Iterator.next ".len();
+    assert_eq!(diagnostic["span"]["start"], second);
+    let via = roles(&diagnostic, "via_call");
+    assert_eq!(via.len(), 1, "{diagnostic}");
+    assert_eq!(via[0]["message"], "used with these types by this call");
+    let call = in_generic.find(TWO).unwrap();
+    assert_eq!(via[0]["span"]["start"], call);
+    assert_eq!(via[0]["span"]["end"], call + TWO.len());
+    assert!(roles(&diagnostic, "note").is_empty(), "{diagnostic}");
+
+    // The resident (incremental) check reports what a cold check reports.
+    let valid = format!("{LENDING}Iter.count (Iter.take 2 (Lend {{ buf: [1, 0], count: 3 }}))\n");
+    let mut resident = tsuzuri::resident::ResidentState::new();
+    let warm = |resident: &mut tsuzuri::resident::ResidentState, source: &str| {
+        let _scope = tsuzuri::resident::Scope::enter(resident);
+        tsuzuri::analyze_modules_with_edition(&[("Main", source)], tsuzuri::syntax::Edition::LATEST)
+    };
+    warm(&mut resident, &valid).unwrap();
+    let incremental = warm(&mut resident, &in_std).unwrap_err();
+    let cold = tsuzuri::analyze_modules_with_edition(
+        &[("Main", in_std.as_str())],
+        tsuzuri::syntax::Edition::LATEST,
+    )
+    .unwrap_err();
+    assert_eq!(incremental, cold);
+    assert_eq!(cold.span.source, Some(0));
+    assert_eq!(cold.span.start, in_std.find(LAST).unwrap());
+}

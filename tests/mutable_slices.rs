@@ -1010,45 +1010,45 @@ fn writes_that_store_nothing_new_stay_accepted() {
 }
 
 /// A31: the writes that main rejects stay rejected with the same diagnostics, and tracking the
-/// writes adds none: function elements sorted in place (rejected inside std), slices whose element
-/// region a type cannot name, stores through a `ref mut` parameter without a named target region
-/// (also of values that hold no borrow), and a parallel callback that borrows its environment.
+/// writes adds none: function elements sorted in place (rejected inside std, and reported at the
+/// call with the std place as a note, GA27), slices whose element region a type cannot name, stores
+/// through a `ref mut` parameter without a named target region (also of values that hold no
+/// borrow), and a parallel callback that borrows its environment.
 #[test]
 fn writes_that_main_rejects_keep_their_diagnostics() {
     let array = include_str!("../std/Array.tz");
     for (source, expected) in [
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_with_mut (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (1962, 15))][..],
+            &[("E1014", "borrow_conflict", (2, 1), Some((1962, 15)))][..],
         ),
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_by_mut (\\x -> x ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (1975, 15))][..],
+            &[("E1014", "borrow_conflict", (2, 1), Some((1975, 15)))][..],
         ),
     ] {
+        // The place in the source, and the place in std/Array.tz that the note keeps.
+        let at = |error: &tsuzuri::diagnostic::Diagnostic| {
+            (
+                error.code,
+                error.kind.unwrap_or(""),
+                position(source, error.span.start),
+                error
+                    .related
+                    .iter()
+                    .find(|related| related.role == tsuzuri::diagnostic::RelatedRole::Note)
+                    .map(|related| position(array, related.span.start)),
+            )
+        };
         let found: Vec<_> = analyze_all(source)
             .expect_err(source)
             .diagnostics
             .iter()
-            .map(|error| {
-                (
-                    error.code,
-                    error.kind.unwrap_or(""),
-                    position(array, error.span.start),
-                )
-            })
+            .map(at)
             .collect();
         assert_eq!(found, expected, "{source}");
         let first = analyze_with_edition(source, Edition::E2027).expect_err(source);
-        assert_eq!(
-            (
-                first.code,
-                first.kind.unwrap_or(""),
-                position(array, first.span.start)
-            ),
-            expected[0],
-            "edition 2027\n{source}"
-        );
+        assert_eq!(at(&first), expected[0], "edition 2027\n{source}");
     }
     for (source, code, kind, at) in [
         (

@@ -828,3 +828,236 @@ test "Iter.split_byte handles SIMD 15 16 17 31 32 33 64 byte boundaries with 0 a
         }
     }
 }
+
+/// Runs every `test` of `source` natively and on wasm32 at `-O0` and `-O3`, and expects `count` of
+/// them, all passing.
+fn run_native_and_wasm(source: &str, count: usize) {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), count, "{target:?} -O{optimization}");
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} '{}': {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
+
+/// GA27 Phase 1: `Iter.filter` and `Iter.filter_map` keep no element across the next step, so they
+/// run over iterators that lend references (`Iter.slice`, lines) and over lending iterators. The
+/// expected values are computed by hand.
+#[test]
+fn ga27_filter_over_reference_items_runs_native_and_wasm() {
+    let source = r#"record Lend {
+    buf: [i64; 2],
+    count: i64
+}
+
+instance Iterator<Lend, ref i64> {
+    fn next self =
+        if self.count <= 0 then Maybe.None
+        else
+            self.count -= 1
+            self.buf[0] = self.buf[0] + 100
+            Maybe.Some (ref self.buf[0])
+}
+
+record Tracked {
+    value: i64,
+    log: Arc<Atomic<i64>>
+}
+
+// Each drop of the element with value v adds 8^(v - 1): every octal digit counts the drops of one element.
+instance Drop<Tracked> {
+    fn drop self =
+        let cell = Arc.get (ref self.log)
+        let _ = Atomic.fetch_add cell (1 <<< (3 * (self.value - 1)))
+        ()
+}
+
+record TrackedIter {
+    remaining: i64,
+    log: Arc<Atomic<i64>>
+}
+
+instance Iterator<TrackedIter, Tracked> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            let v = self.remaining
+            self.remaining = v - 1
+            Maybe.Some (Tracked { value: v, log: Arc.share (ref self.log) })
+}
+
+def word_step :: ref mut i64 -> Maybe<string> = \k ->
+    let n = deref k
+    if n > 6 then Maybe.None
+    else
+        deref k = n + 1
+        Maybe.Some (if n % 2 == 0 then $"n{n}0" else $"n{n}1")
+
+test "filter over slice items: count, fold and for" =
+    let xs = [1, 2, 3, 4]
+    let counted = Iter.count (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs)))
+    let evens = Iter.fold (\acc v -> acc + deref v) 0 (Iter.filter (\v -> ((deref (deref v)) & 1) == 0) (Iter.slice (ref xs)))
+    let mut total = 0
+    for x in Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs)) do total += deref x
+    let all = Iter.count (Iter.filter (\_v -> true) (Iter.slice (ref xs)))
+    Test.is_true (counted == 3 && evens == 6 && total == 9 && all == 4)
+
+test "filter_map returning references, and map to values after filter" =
+    let xs = [1, 2, 3, 4]
+    let counted = Iter.count (Iter.filter_map (\v -> if deref v > 1 then Maybe.Some v else Maybe.None) (Iter.slice (ref xs)))
+    let summed = Iter.fold (\acc v -> acc + deref v) 0 (Iter.filter_map (\v -> if deref v > 1 then Maybe.Some v else Maybe.None) (Iter.slice (ref xs)))
+    let tens = Iter.to_array (Iter.map (\v -> deref v * 10) (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs))))
+    Test.is_true (counted == 3 && summed == 9 && tens == [20, 30, 40])
+
+test "filter over lines, stacked filters, and filter between skip and take" =
+    let hay = "a\nbb\nccc"B
+    let long_lines = Iter.fold (\acc l -> acc + l.length) 0 (Iter.filter (\l -> (deref l).length > 1) (Iter.lines_bytes (ref hay)))
+    let ys = [1, 2, 3, 4, 5, 6]
+    let stacked = Iter.fold (\acc v -> acc + deref v) 0 (Iter.filter (\v -> (deref (deref v)) % 2 == 0) (Iter.filter (\v -> deref (deref v) > 2) (Iter.slice (ref ys))))
+    let windowed = Iter.fold (\acc v -> acc + deref v) 0 (Iter.take 2 (Iter.filter (\v -> (deref (deref v)) % 2 == 0) (Iter.skip 1 (Iter.slice (ref ys)))))
+    Test.is_true (long_lines == 5 && stacked == 10 && windowed == 6)
+
+test "filter that selects nothing" =
+    let empty: [i64] = []
+    let odd = [1, 3, 5]
+    let none_empty = Iter.count (Iter.filter (\v -> (deref (deref v)) % 2 == 0) (Iter.slice (ref empty)))
+    let none_odd = Iter.count (Iter.filter (\v -> (deref (deref v)) % 2 == 0) (Iter.slice (ref odd)))
+    Test.is_true (none_empty == 0 && none_odd == 0)
+
+test "filter over a lending iterator" =
+    let counted = Iter.count (Iter.filter (\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend { buf: [1, 0], count: 3 }))
+    let mut total = 0
+    for v in Iter.filter (\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend { buf: [1, 0], count: 3 }) do total += deref v
+    Test.is_true (counted == 2 && total == 502)
+
+test "filter over owned strings" =
+    let kept = Iter.to_array (Iter.filter (\(w: ref string) -> String.has_sfx "0" w) (Iter.unfold word_step 1))
+    Test.is_true (kept == ["n20", "n40", "n60"])
+
+test "filter drops every element once" =
+    let log = Arc.new (Atomic.create 0)
+    let source = TrackedIter { remaining: 6, log: Arc.share (ref log) }
+    let kept = Iter.count (Iter.filter (\(t: ref Tracked) -> t.value % 2 == 0) source)
+    let drops = Atomic.load (Arc.get (ref log))
+    Test.is_true (kept == 3 && drops == 1 + 8 + 64 + 512 + 4096 + 32768)
+
+test "filter over slice items allocates nothing" =
+    let xs = [1, 2, 3, 4]
+    let mark = Alloc.snapshot ()
+    let summed = Iter.fold (\acc v -> acc + deref v) 0 (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs)))
+    let used = Alloc.since mark
+    Test.is_true (summed == 9 && used.allocs == 0 && used.bytes == 0)
+"#;
+    run_native_and_wasm(source, 8);
+}
+
+/// GA27 Phase 2: the result of `next` under the region contract `{ a r }`, called through a reference
+/// parameter (the `self.inner` of an adapter, the parameter of `Iter.next` or of a generic function),
+/// holds the borrows of the iterator's source, not the exclusive reborrow of the iterator. The
+/// expected values are computed by hand (`xs` is `[1, 2, 3, 4]`).
+#[test]
+fn ga27_adapters_over_borrowing_iterators_keep_reference_items() {
+    let source = r#"record Wrap<'it> {
+    inner: 'it
+}
+
+def two_w :: Iterator<'it, 'a> => ref mut Wrap<'it> -> Maybe<('a * 'a)> = \w ->
+    let a = Iterator.next (ref mut w.inner)
+    let b = Iterator.next (ref mut w.inner)
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (x, y)
+    | _ -> Maybe.None
+
+test "last keeps the slice element through take, skip, chain, map, filter and step_by" =
+    let xs = [1, 2, 3, 4]
+    let took = match Iter.last (Iter.take 3 (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let skipped = match Iter.last (Iter.skip 1 (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let chained = match Iter.last (Iter.chain (Iter.slice (ref xs)) (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let mapped = match Iter.last (Iter.map (\v -> v) (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let filtered = match Iter.last (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let stepped = match Iter.last (Iter.step_by 2 (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    Test.is_true (took == 3 && skipped == 4 && chained == 4 && mapped == 4 && filtered == 4 && stepped == 3)
+
+test "last of enumerate and of a let-bound zip" =
+    let xs = [1, 2, 3, 4]
+    let (index, item) = match Iter.last (Iter.enumerate (Iter.slice (ref xs))) with | Maybe.Some (i, v) -> (i, deref v) | Maybe.None -> (-1, 0)
+    let z = Iter.zip (Iter.slice (ref xs)) (Iter.range 0 3)
+    let (zipped, position) = match Iter.last z with | Maybe.Some (v, i) -> (deref v, i) | Maybe.None -> (0, -1)
+    Test.is_true (index == 3 && item == 4 && zipped == 3 && position == 2)
+
+test "find, nth, to_vec, to_array and a reference accumulator over adapters" =
+    let xs = [1, 2, 3, 4]
+    let found = match Iter.find (\v -> deref (deref v) > 2) (Iter.take 4 (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let second = match Iter.nth 1 (Iter.take 4 (Iter.slice (ref xs))) with | Maybe.Some v -> deref v | Maybe.None -> 0
+    let collected = Iter.to_vec (Iter.take 3 (Iter.slice (ref xs)))
+    let mut collected_sum = 0
+    for r in Vec.iter (ref collected) do collected_sum += deref (deref r)
+    let kept = Iter.to_array (Iter.filter (\v -> deref (deref v) > 1) (Iter.slice (ref xs)))
+    let largest = Iter.fold (\acc v -> if deref v > deref acc then v else acc) (ref xs[0]) (Iter.take 3 (Iter.slice (ref xs)))
+    Test.is_true (
+        found == 3
+            && second == 2
+            && Vec.len (ref collected) == 3
+            && collected_sum == 6
+            && kept.length == 3
+            && deref kept[0] == 2
+            && deref kept[1] == 3
+            && deref kept[2] == 4
+            && deref largest == 3
+    )
+
+test "two elements from Iter.next and from a generic function are alive at once" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let a = Iter.next (ref mut it)
+    let b = Iter.next (ref mut it)
+    let pair = match (a, b) with | (Maybe.Some x, Maybe.Some y) -> deref x + deref y | _ -> 0
+    let mut w = Wrap { inner: Iter.slice (ref xs) }
+    let generic = match two_w (ref mut w) with | Maybe.Some (x, y) -> deref x + deref y | Maybe.None -> 0
+    let hay = "a\nb\nc"B
+    let mut lines = Iter.lines_bytes (ref hay)
+    let first_line = Iter.next (ref mut lines)
+    let second_line = Iter.next (ref mut lines)
+    let lengths = match (first_line, second_line) with | (Maybe.Some l, Maybe.Some m) -> l.length + m.length | _ -> 0
+    Test.is_true (pair == 3 && generic == 3 && lengths == 2)
+
+test "collect_into stores slice elements behind the output reference" =
+    let xs = [1, 2, 3, 4]
+    let mut out: Vec<ref i64> = Vec.empty()
+    Iter.collect_into (Iter.slice (ref xs)) (ref mut out)
+    Iter.collect_into (Iter.take 3 (Iter.slice (ref xs))) (ref mut out)
+    let mut total = 0
+    for r in Vec.iter (ref out) do total += deref (deref r)
+    Test.is_true (Vec.len (ref out) == 7 && total == 16)
+"#;
+    run_native_and_wasm(source, 5);
+}

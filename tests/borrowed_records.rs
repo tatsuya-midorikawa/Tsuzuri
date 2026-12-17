@@ -2617,3 +2617,157 @@ def peek_r :: ref (ref mut [i64]) -> i64 = \\rr -> (deref (deref rr))[0]
             .unwrap_or_else(|e| panic!("{source}\n{e:?}"));
     }
 }
+
+/// GA27: a lending iterator that lends its inline buffer (elements 101, 201, 301) and one that lends
+/// the heap array it owns. Neither gets the region contract `{ a r }`: they hold no stored reference.
+const GA27_LENDING: &str = r#"record Lend { buf: [i64; 2], count: i64 }
+instance Iterator<Lend, ref i64> {
+    fn next self =
+        if self.count <= 0 then Maybe.None
+        else
+            self.count -= 1
+            self.buf[0] = self.buf[0] + 100
+            Maybe.Some (ref self.buf[0])
+}
+record Own<'a> { items: ['a], index: i64 }
+instance Iterator<Own<'a>, ref 'a> {
+    fn next self =
+        let i = self.index
+        if i >= 0 && i < self.items.length then
+            self.index = i + 1
+            Maybe.Some (ref self.items[i])
+        else Maybe.None
+}
+"#;
+
+fn ga27_accepts(body: &str) {
+    let source = format!("{GA27_LENDING}{body}");
+    tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+}
+
+fn ga27_rejects(body: &str, code: &str) {
+    let source = format!("{GA27_LENDING}{body}");
+    let error = tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(&source);
+    assert_eq!(
+        error.code, code,
+        "{source}\n{}: {}",
+        error.code, error.message
+    );
+}
+
+/// GA27 Phase 1: `Iter.filter` and `Iter.filter_map` keep no element across the next step, so they
+/// check over every iterator; a consumer that keeps a lending iterator's element across steps is
+/// still rejected.
+#[test]
+fn ga27_filter_and_filter_map_accept_borrowing_and_lending_iterators() {
+    for body in [
+        "let xs = [1, 2, 3, 4]\nIter.count (Iter.filter (\\_v -> true) (Iter.slice (ref xs)))",
+        "let xs = [1, 2, 3, 4]\nlet mut total = 0\nfor x in Iter.filter (\\v -> deref (deref v) > 1) (Iter.slice (ref xs)) do total += deref x\ntotal",
+        "let xs = [1, 2, 3, 4]\nIter.count (Iter.filter_map (\\v -> if deref v > 1 then Maybe.Some v else Maybe.None) (Iter.slice (ref xs)))",
+        "let hay = \"a\\nbb\\nccc\"B\nIter.count (Iter.filter (\\l -> (deref l).length > 1) (Iter.lines_bytes (ref hay)))",
+        "let hay = \"a,bb,ccc\"B\nIter.count (Iter.filter (\\l -> (deref l).length > 1) (Iter.split_byte 44ubyte (ref hay)))",
+        "let sep = \", \"B\nlet hay = \"a, bb, ccc\"B\nIter.count (Iter.filter (\\l -> (deref l).length > 1) (Iter.split_bytes (ref sep) (ref hay)))",
+        "let text = u8\"a\\nbb\\nccc\"\nIter.count (Iter.filter (\\l -> (deref l).length > 1) (Iter.lines_utf8 (ref text)))",
+        "let sep = u8\",\"\nlet text = u8\"a,bb,ccc\"\nIter.count (Iter.filter (\\l -> (deref l).length > 1) (Iter.split_utf8 (ref sep) (ref text)))",
+        "Iter.count (Iter.filter (\\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend { buf: [1, 0], count: 3 }))",
+        "let mut total = 0\nfor v in Iter.filter (\\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend { buf: [1, 0], count: 3 }) do total += deref v\ntotal",
+        "let xs = [1, 2, 3, 4, 5, 6]\nIter.fold (\\acc v -> acc + deref v) 0 (Iter.filter (\\v -> (deref (deref v)) % 2 == 0) (Iter.filter (\\v -> deref (deref v) > 2) (Iter.slice (ref xs))))",
+        "let xs = [1, 2, 3, 4, 5, 6]\nIter.fold (\\acc v -> acc + deref v) 0 (Iter.take 2 (Iter.filter (\\v -> (deref (deref v)) % 2 == 0) (Iter.skip 1 (Iter.slice (ref xs)))))",
+    ] {
+        ga27_accepts(body);
+    }
+    ga27_rejects(
+        "match Iter.last (Iter.filter (\\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend { buf: [1, 0], count: 3 })) with\n| Maybe.Some v -> deref v\n| Maybe.None -> 0",
+        "E1014",
+    );
+}
+
+/// GA27 Phase 2 (S2): the result of a contract `{ a r }` call through a reference parameter holds
+/// what the parameter's target holds, so an adapter's `next` returns contents and the elements of
+/// an adapter over a borrowing iterator outlive the step. Lending iterators, escapes from the
+/// source's scope, and writes of the source while an element lives stay rejected.
+#[test]
+fn ga27_region_contract_results_through_reference_parameters() {
+    const LAST: &str = "| Maybe.Some v -> deref v\n| Maybe.None -> 0";
+    for body in [
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.take 3 (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.skip 1 (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.chain (Iter.slice (ref xs)) (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.map (\\v -> v) (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.filter (\\v -> deref (deref v) > 1) (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.step_by 2 (Iter.slice (ref xs))) with\n{LAST}"),
+        "let xs = [1, 2, 3, 4]\nmatch Iter.last (Iter.enumerate (Iter.slice (ref xs))) with\n| Maybe.Some (i, v) -> i + deref v\n| Maybe.None -> 0".to_owned(),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.find (\\v -> deref (deref v) > 2) (Iter.take 4 (Iter.slice (ref xs))) with\n{LAST}"),
+        format!("let xs = [1, 2, 3, 4]\nmatch Iter.nth 1 (Iter.take 4 (Iter.slice (ref xs))) with\n{LAST}"),
+        "let xs = [1, 2, 3, 4]\nlet v = Iter.to_vec (Iter.take 3 (Iter.slice (ref xs)))\nVec.len (ref v)".to_owned(),
+        "let xs = [1, 2, 3, 4]\nlet a = Iter.to_array (Iter.filter (\\v -> deref (deref v) > 1) (Iter.slice (ref xs)))\nderef a[0]".to_owned(),
+        "let xs = [1, 2, 3, 4]\nderef (Iter.fold (\\acc v -> if deref v > deref acc then v else acc) (ref xs[0]) (Iter.take 3 (Iter.slice (ref xs))))".to_owned(),
+        "let xs = [1, 2, 3, 4]\nlet mut it = Iter.slice (ref xs)\nlet a = Iter.next (ref mut it)\nlet b = Iter.next (ref mut it)\nmatch (a, b) with\n| (Maybe.Some x, Maybe.Some y) -> deref x + deref y\n| _ -> 0".to_owned(),
+        "record Wrap<'it> { inner: 'it }\n\
+         def two_w :: Iterator<'it, 'a> => ref mut Wrap<'it> -> Maybe<('a * 'a)> = \\w ->\n    let a = Iterator.next (ref mut w.inner)\n    let b = Iterator.next (ref mut w.inner)\n    match (a, b) with\n    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (x, y)\n    | _ -> Maybe.None\n\
+         let xs = [1, 2, 3, 4]\nlet mut w = Wrap { inner: Iter.slice (ref xs) }\nmatch two_w (ref mut w) with\n| Maybe.Some (x, y) -> deref x + deref y\n| Maybe.None -> 0".to_owned(),
+        "let xs = [1, 2, 3, 4]\nlet z = Iter.zip (Iter.slice (ref xs)) (Iter.range 0 3)\nmatch Iter.last z with\n| Maybe.Some (v, i) -> deref v + i\n| Maybe.None -> 0".to_owned(),
+        "let hay = \"a\\nb\\nc\"B\nlet mut it = Iter.lines_bytes (ref hay)\nlet a = Iter.next (ref mut it)\nlet b = Iter.next (ref mut it)\nmatch (a, b) with\n| (Maybe.Some x, Maybe.Some y) -> x.length + y.length\n| _ -> 0".to_owned(),
+    ] {
+        ga27_accepts(&body);
+    }
+    let two_w = "record Wrap<'it> { inner: 'it }\ndef two_w :: Iterator<'it, 'a> => ref mut Wrap<'it> -> Maybe<('a * 'a)> = \\w ->\n    let a = Iterator.next (ref mut w.inner)\n    let b = Iterator.next (ref mut w.inner)\n    match (a, b) with\n    | (Maybe.Some x, Maybe.Some y) -> Maybe.Some (x, y)\n    | _ -> Maybe.None\n";
+    for (body, code) in [
+        // Lending iterators: an element kept across steps conflicts with the next step (`E1014`).
+        (format!("match Iter.last (Iter.take 2 (Lend {{ buf: [1, 0], count: 3 }})) with\n{LAST}"), "E1014"),
+        (format!("match Iter.last (Iter.take 2 (Own {{ items: [1, 2, 3], index: 0 }})) with\n{LAST}"), "E1014"),
+        ("let v = Iter.to_vec (Iter.map (\\(r: ref i64) -> r) (Lend { buf: [1, 0], count: 3 }))\nVec.len (ref v)".to_owned(), "E1014"),
+        ("let v = Iter.to_vec (Iter.map (\\(r: ref i64) -> r) (Own { items: [1, 2, 3], index: 0 }))\nVec.len (ref v)".to_owned(), "E1014"),
+        ("let a = Iter.to_array (Iter.chain (Lend { buf: [1, 0], count: 1 }) (Lend { buf: [1, 0], count: 1 }))\na.length".to_owned(), "E1014"),
+        ("let zero = 0\nlet lend = Lend { buf: [1, 0], count: 3 }\nmatch Iter.fold (\\acc p -> p) (0, ref zero) (Iter.enumerate lend) with\n| (i, v) -> i + deref v".to_owned(), "E1014"),
+        ("let zero = 0\nlet own = Own { items: [1, 2, 3], index: 0 }\nmatch Iter.fold (\\acc p -> p) (0, ref zero) (Iter.enumerate own) with\n| (i, v) -> i + deref v".to_owned(), "E1014"),
+        (format!("match Iter.last (Iter.filter (\\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend {{ buf: [1, 0], count: 3 }})) with\n{LAST}"), "E1014"),
+        // Lending iterators: an element that outlives the consumer's own iterator (`E1013`).
+        (format!("match Iter.find (\\(v: ref (ref i64)) -> deref (deref v) > 150) (Lend {{ buf: [1, 0], count: 3 }}) with\n{LAST}"), "E1013"),
+        (format!("match Iter.find (\\(v: ref (ref i64)) -> deref (deref v) > 1) (Own {{ items: [1, 2, 3], index: 0 }}) with\n{LAST}"), "E1013"),
+        (format!("match Iter.nth 1 (Iter.take 3 (Lend {{ buf: [1, 0], count: 3 }})) with\n{LAST}"), "E1013"),
+        (format!("match Iter.nth 1 (Own {{ items: [1, 2, 3], index: 0 }}) with\n{LAST}"), "E1013"),
+        // A generic function holds two elements of a lending iterator at once.
+        (format!("{two_w}let mut w = Wrap {{ inner: Lend {{ buf: [1, 0], count: 3 }} }}\nmatch two_w (ref mut w) with\n| Maybe.Some (x, y) -> deref x + deref y\n| Maybe.None -> 0"), "E1014"),
+        (format!("{two_w}let mut w = Wrap {{ inner: Own {{ items: [1, 2, 3], index: 0 }} }}\nmatch two_w (ref mut w) with\n| Maybe.Some (x, y) -> deref x + deref y\n| Maybe.None -> 0"), "E1014"),
+        // An iterator with a region that returns a borrow of its own storage breaks its contract.
+        ("record Mixed { r } { src: ref { r } [i64], buf: [i64; 2], count: i64 }\ninstance Iterator<Mixed, ref i64> {\n    fn next self =\n        if self.count <= 0 then Maybe.None\n        else\n            self.count -= 1\n            Maybe.Some (ref self.buf[0])\n}\nlet xs = [1, 2]\nIter.count (Mixed { src: ref xs, buf: [1, 2], count: 2 })".to_owned(), "E1013"),
+        // The element of an adapter over a borrowing iterator still borrows the source.
+        (format!("let r = {{ let xs = [1, 2, 3]; Iter.last (Iter.take 2 (Iter.slice (ref xs))) }}\nmatch r with\n{LAST}"), "E1013"),
+        (format!("let mut xs = [1, 2, 3]\nlet r = Iter.last (Iter.take 2 (Iter.slice (ref xs)))\nxs = [4, 5, 6]\nmatch r with\n{LAST}"), "E1014"),
+        ("let mut xs = [1, 2, 3, 4]\nlet mut it = Iter.slice (ref xs)\nlet a = Iter.next (ref mut it)\nxs = [9]\nmatch a with\n| Maybe.Some v -> deref v\n| Maybe.None -> 0".to_owned(), "E1014"),
+    ] {
+        ga27_rejects(&body, code);
+    }
+}
+
+/// GA27 Phase 3 (S3): `Iter.collect_into` stores borrowed elements behind its output reference, and
+/// the output then holds their borrows.
+#[test]
+fn ga27_collect_into_stores_reference_items() {
+    for body in [
+        "let xs = [1, 2, 3, 4]\nlet mut out: Vec<ref i64> = Vec.empty()\nIter.collect_into (Iter.slice (ref xs)) (ref mut out)\nVec.len (ref out)",
+        "let xs = [1, 2, 3, 4]\nlet mut out: Vec<ref i64> = Vec.empty()\nIter.collect_into (Iter.take 3 (Iter.slice (ref xs))) (ref mut out)\nVec.len (ref out)",
+        "let mut out: Vec<i64> = Vec.with_cap 4\nIter.collect_into (Iter.range 1 4) (ref mut out)\nVec.len (ref out)",
+    ] {
+        ga27_accepts(body);
+    }
+    for (body, code) in [
+        (
+            "let mut xs = [1, 2, 3, 4]\nlet mut out: Vec<ref i64> = Vec.empty()\nIter.collect_into (Iter.slice (ref xs)) (ref mut out)\nxs = [5]\nVec.len (ref out)",
+            "E1014",
+        ),
+        (
+            "let mut out: Vec<ref i64> = Vec.empty()\n{ let xs = [1, 2, 3, 4]; Iter.collect_into (Iter.slice (ref xs)) (ref mut out) }\nVec.len (ref out)",
+            "E1013",
+        ),
+        (
+            "let mut out: Vec<ref i64> = Vec.empty()\nIter.collect_into (Lend { buf: [1, 0], count: 3 }) (ref mut out)\nVec.len (ref out)",
+            "E1013",
+        ),
+    ] {
+        ga27_rejects(body, code);
+    }
+}
