@@ -121,7 +121,7 @@
 
 1. `node benchmarks/run-handoff.mjs target/release/tsuzuri --suite algorithm --metrics target/perf/PR61-before` で before を取る。
 2. 「仕様」の 3 つの定義を変える。`heap-small-native.ll` は手書きのファイルで、`src/runtime/generate_heap.py` が作るのは `heap-small.ll` だけなので、再生成は要らない。確認: `sh scripts/check-runtime-includes.sh` が通る。
-3. 確認: `cargo nextest run --locked --test allocator --test computations --test call_specialization` と `node tests/small_allocator.mjs target/debug/tsuzuri`、`node tests/allocator.mjs target/debug/tsuzuri` が通る。
+3. 確認: `cargo nextest run --locked --test suite_ownership --test suite_frontend --test suite_codegen allocator:: computations:: call_specialization::` と `node tests/small_allocator.mjs target/debug/tsuzuri`、`node tests/allocator.mjs target/debug/tsuzuri` が通る。
 4. Native と WASM の `-O0`・`-O3` で、`node tests/primitives.mjs`・`node tests/json.mjs`（`live == 0` を確かめるスイート）を通す。
 5. after を `target/perf/PR61-after` に取り、`node benchmarks/metrics.mjs report target/perf/PR61-after --baseline target/perf/PR61-before` の表を完了報告に添える。`benchmarks/algorithm/run.mjs` と `benchmarks/run-apps.mjs` も 9 サンプルで測り、S2・S3 を判定する。
 6. `docs/architecture/05-llvm-wasm-and-abi.md` の「allocator の選択（F13）」に、`@tz.free` が入口で null を判定することを書く。

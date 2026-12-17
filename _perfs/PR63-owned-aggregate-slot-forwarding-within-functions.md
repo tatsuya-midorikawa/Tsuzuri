@@ -15,7 +15,7 @@
 | 承認 | 不要（関数の中の値の置き方だけを変える内部最適化。評価順序、解放、トラップ、外部 ABI を変えない。判断を D1〜D4 に記録する） |
 | 改善する劣位 | 所有レコードとタプルは、(1) タプルを組み立てて直後に分解するとき、(2) `match`・`if` の腕の値を合流するとき、(3) 自己末尾再帰で引数を渡し直すときに、LLVM の集約値（`insertvalue` の連鎖と集約値の `phi`）として出力される。関数呼び出しが間に入ると LLVM はこれを分解できない。`-O3` の後の `find_at`（`regex` の `tsuzuri_fp`）には集約値の `phi` が 39 個、`insertvalue` が 651 個残り、命令の 62%（4,571 命令中 2,856）がスタックの読み書きになる。`__text` は命令型の 98,708 B に対して 191,316 B である |
 | 手本にする既存実装 | `src/llvm/emitter_expr.rs:1378-1388`（名前 1 個の `let` が、呼び出し・レコード・タプルを格納場所へ直接組み立てる経路）、`src/llvm/emitter_expr.rs:2265-2343`（末尾位置で `%tz.sret` へフィールド単位に書く経路）、`src/llvm/emitter_expr.rs:1953-1967`・`2047-2069`（自己末尾再帰で、変わらない `OwnedMove` の引数を複写せずに渡す経路と `self_tail_slots`） |
-| 主な影響ファイル | `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `src/llvm_frame.rs`, `src/llvm_drop_plan.rs`, `src/llvm_facts.rs`, `tests/slot_forwarding.rs`, `tests/stack_frames.rs`, `tests/tail_recursion.rs`, `tests/param_facts.rs`, `docs/architecture/04-ownership-and-lowering.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
+| 主な影響ファイル | `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `src/llvm_frame.rs`, `src/llvm_drop_plan.rs`, `src/llvm_facts.rs`, `tests/slot_forwarding.rs`, `tests/suite_codegen.rs`, `tests/stack_frames.rs`, `tests/tail_recursion.rs`, `tests/param_facts.rs`, `docs/architecture/04-ownership-and-lowering.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
 | 計測対象 | `node benchmarks/run-handoff.mjs`（`handoff` の 1 バイトあたりの命令数、`algorithm` の 1 サンプルあたりの命令数）、`benchmarks/algorithm/run.mjs`（時間、`__text`、`-O3` のビルド時間）、最適化後の IR の集約値の `phi` と `insertvalue` の個数、`benchmarks/run-apps.mjs` |
 
 ## 実装者向け早見
@@ -126,16 +126,16 @@
 ## 実装手順
 
 1. before を取る: `node benchmarks/run-handoff.mjs target/release/tsuzuri --metrics target/perf/PR63-before`、`node benchmarks/run-algorithm.mjs target/release/tsuzuri --languages tsuzuri,tsuzuri_fp --metrics target/perf/PR63-before`。
-2. Phase 1 を実装する。確認: `cargo nextest run --locked --test slot_forwarding --test pattern_matching --test stack_frames --test param_facts`。
-3. Phase 2 を実装する。確認: 手順 2 のテストに加えて `--test control`。
-4. Phase 3 を実装する。確認: `cargo nextest run --locked --test tail_recursion --test stack_frames`。
+2. Phase 1 を実装する。確認: `cargo nextest run --locked --test suite_codegen --test suite_frontend --test suite_ownership slot_forwarding:: pattern_matching:: stack_frames:: param_facts::`。
+3. Phase 2 を実装する。確認: 手順 2 のテストに加えて `cargo nextest run --locked --test suite_frontend control::`。
+4. Phase 3 を実装する。確認: `cargo nextest run --locked --test suite_codegen tail_recursion:: stack_frames::`。
 5. Native の `-O0`・`-O3` と `wasm32`・`wasm64` で、`node tests/features.mjs` の全 shard と `tsuzuri test --doc std` を通す。
 6. after を取り、S2 を判定する。最適化後の IR の集約値の `phi` と `insertvalue` の個数を数える（`tsuzuri build <dir> -O3 --no-kg --emit llvm -o <file>` の出力を `clang -O3 -x ir -S -emit-llvm` にかけて数える）。
 7. 文書を更新する。
 
 ## テスト計画
 
-- `tests/slot_forwarding.rs`（新規。`tests/param_facts.rs:4-13` の `emit` と `tests/stack_frames.rs:5-120` の `body_of`・`allocas` を使う）:
+- `tests/slot_forwarding.rs`（新規。`tests/suite_codegen.rs` に `mod slot_forwarding;` を足す。`tests/param_facts.rs:4-13` の `emit` と `tests/stack_frames.rs:5-120` の `body_of`・`allocas` を使う）:
   - `let (a, b) = (x, y)` で、`x`・`y` が 64 B の所有レコードのとき、IR に `insertvalue` と、束縛のための `alloca` の追加がないこと。
   - `let (r, s1) = step s` で、`step` が `sret` を使うとき、`$match` の格納場所が `sret` の宛先になり、`s1` のための別の `alloca` がないこと。
   - `let v = if c then f a else (x, y)` で、集約値の `phi` がないこと。

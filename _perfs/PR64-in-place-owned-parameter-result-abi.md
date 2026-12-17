@@ -143,9 +143,9 @@
 
 1. before を取る: `node benchmarks/run-handoff.mjs target/release/tsuzuri --metrics target/perf/PR64-before`、`node benchmarks/run-algorithm.mjs target/release/tsuzuri --languages tsuzuri,tsuzuri_fp --metrics target/perf/PR64-before`、`node benchmarks/run-apps.mjs target/release/tsuzuri --metrics target/perf/PR64-before`。
 2. `src/llvm_facts.rs` に、対を求める関数（仮引数の型の並びと戻り値の型から、対の一覧と、残りの戻り値の型を返す）と `PromotedParam::InOut` を足す。単体テストを書く（対が 0 個、1 個、2 個、同じ型の仮引数が 2 つ、タプルの入れ子、閾値の境界）。
-3. 関数の先頭、呼び出し先の束縛と戻り方を実装する。確認: `cargo nextest run --locked --test param_facts --test parameter_conventions`。
-4. 呼び出しを出力する全経路と、ラッパー・アダプタをそろえる（「規約をそろえる箇所」の一覧を 1 つずつ確かめる）。確認: `cargo nextest run --locked --test parameter_conventions --test closure_representation --test call_specialization` と `node tests/codegen_units.mjs target/release/tsuzuri`。
-5. 自己末尾再帰と末尾の転送を実装する。確認: `cargo nextest run --locked --test tail_recursion --test stack_frames`。
+3. 関数の先頭、呼び出し先の束縛と戻り方を実装する。確認: `cargo nextest run --locked --test suite_ownership param_facts:: parameter_conventions::`。
+4. 呼び出しを出力する全経路と、ラッパー・アダプタをそろえる（「規約をそろえる箇所」の一覧を 1 つずつ確かめる）。確認: `cargo nextest run --locked --test suite_ownership --test suite_codegen parameter_conventions:: closure_representation:: call_specialization::` と `node tests/codegen_units.mjs target/release/tsuzuri`。
+5. 自己末尾再帰と末尾の転送を実装する。確認: `cargo nextest run --locked --test suite_codegen tail_recursion:: stack_frames::`。
 6. Native の `-O0`・`-O3`、`wasm32`・`wasm64`、fast バックエンドで、`node tests/features.mjs` の全 shard と `tsuzuri test --doc std` を通す。
 7. Phase 1 の after を取り、閾値（D3）を決める。S2 を判定する。
 8. Phase 2 を計測し、必要な分だけ実装する。既存の閾値（D4）を比べ直す。
