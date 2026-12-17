@@ -91,10 +91,14 @@ pub fn store() -> Option<PathBuf> {
 
 /// The messages of `E1011` for a `.tzlib` package whose manifest names a package directory,
 /// which is not where the `.tzlib` goes, or a git commit: its dependencies are version
-/// requirements and other `.tzlib` files.
+/// requirements and other `.tzlib` files, by path or by url (E29).
 pub const DIRECTORY_DEPENDENCY: &str =
     "a .tzlib package cannot declare directory path dependencies";
 pub const GIT_DEPENDENCY: &str = "a .tzlib package cannot declare git dependencies; use a version requirement or the path of a .tzlib";
+/// The message of `E1011` for a `.tzlib` that a url names and whose manifest names a path or a
+/// git commit (E29): no directory holds the file, so a path has nothing to be relative to.
+pub const URL_DEPENDENCIES: &str =
+    "a .tzlib that a url names can declare only version requirements and tzlib url dependencies";
 /// The message of `E2000` for a `.tzlib` package with `[native]`, whose paths are those of one
 /// machine.
 pub const NATIVE_SETTINGS: &str =
@@ -134,7 +138,9 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
                 DIRECTORY_DEPENDENCY
             }
             DependencySource::Git { .. } => GIT_DEPENDENCY,
-            DependencySource::Path(_) | DependencySource::Registry(_) => continue,
+            DependencySource::Path(_)
+            | DependencySource::Registry(_)
+            | DependencySource::Tzlib { .. } => continue,
         };
         return Err(Diagnostic::of(
             DiagnosticKind::DependencyKindNotAllowed,

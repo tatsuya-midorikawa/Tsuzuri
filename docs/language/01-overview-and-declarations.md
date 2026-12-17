@@ -331,7 +331,7 @@ namespace = "Acme::App"
 geometry-core = { path = "../geometry-core" }
 ```
 
-**権限（E15）**: ルートのマニフェストの `[capabilities]` の `allow = [...]` と、依存の項目の `capabilities = [...]`（path・git・registry のすべて。`native` のあと）で、パッケージが外の世界に触れる権限を宣言できます。権限は `env`・`ffi`・`fs`・`gpu`・`net`・`process`・`random`・`stdio`・`time` の 9 個です。ルートに `[capabilities]` があるか、ルートの依存の項目のどれかに `capabilities` があるときだけ検査します（なければ解析も走らず、出力は変わらない）。ルートは `allow`（`[capabilities]` がなければ全権限）、依存はすべての入辺の「親の実効の権限 ∩ 項目の `capabilities`（なければ空）」の積です。検査は型検査・特殊化の後の型付き IR で、各パッケージの関数の本体（呼ばれない関数とインスタンス化したジェネリック関数を含む。テストとベンチマークを除く）が直接参照する std の関数と `extern` の関数（`ffi`）を数えます。コンパイラが足す入口の使う権限も数えます: 結果を表示するトップレベルのコード（`unit` でない値で終わるもの）は `stdio`、コマンドライン引数を受け取る `def main :: Array<string> -> i32` は `env`、`extern` で宣言した `main`（入口がホストの関数を呼ぶ）は `ffi` で、その宣言が使用の地点です。std の関数の権限は、本体が参照する私的な組み込み関数（`Os.__read`・`Os.__write` は参照する std のファイルで `fs` か `env`）と std の関数の依存クロージャ、`Gpu.request` などの明示の 5 つから決まります。std が宣言する `extern` の関数（`Blas`・`Lapack` の BLAS・LAPACK のルーチン。NC12）を本体が参照する std の関数は `ffi` を使います（`Blas.matmul`・`Lapack.solve` など 9 個）。std の `extern` の宣言はパッケージの宣言ではないので、`tsuzuri audit` の `extern` の行には出ず、それを呼ぶ std の関数への参照が `ffi` の使用の地点になります。許可の外は `E1036`（`capability_denied`。`check`・`build`・`run`・`test`・`bench` がコード生成の前に出す。`doc` と LSP は検査しない）です。実行時のサンドボックスではありません。
+**権限（E15）**: ルートのマニフェストの `[capabilities]` の `allow = [...]` と、依存の項目の `capabilities = [...]`（path・git・registry・`.tzlib` の URL のすべて。`native` のあと）で、パッケージが外の世界に触れる権限を宣言できます。権限は `env`・`ffi`・`fs`・`gpu`・`net`・`process`・`random`・`stdio`・`time` の 9 個です。ルートに `[capabilities]` があるか、ルートの依存の項目のどれかに `capabilities` があるときだけ検査します（なければ解析も走らず、出力は変わらない）。ルートは `allow`（`[capabilities]` がなければ全権限）、依存はすべての入辺の「親の実効の権限 ∩ 項目の `capabilities`（なければ空）」の積です。検査は型検査・特殊化の後の型付き IR で、各パッケージの関数の本体（呼ばれない関数とインスタンス化したジェネリック関数を含む。テストとベンチマークを除く）が直接参照する std の関数と `extern` の関数（`ffi`）を数えます。コンパイラが足す入口の使う権限も数えます: 結果を表示するトップレベルのコード（`unit` でない値で終わるもの）は `stdio`、コマンドライン引数を受け取る `def main :: Array<string> -> i32` は `env`、`extern` で宣言した `main`（入口がホストの関数を呼ぶ）は `ffi` で、その宣言が使用の地点です。std の関数の権限は、本体が参照する私的な組み込み関数（`Os.__read`・`Os.__write` は参照する std のファイルで `fs` か `env`）と std の関数の依存クロージャ、`Gpu.request` などの明示の 5 つから決まります。std が宣言する `extern` の関数（`Blas`・`Lapack` の BLAS・LAPACK のルーチン。NC12）を本体が参照する std の関数は `ffi` を使います（`Blas.matmul`・`Lapack.solve` など 9 個）。std の `extern` の宣言はパッケージの宣言ではないので、`tsuzuri audit` の `extern` の行には出ず、それを呼ぶ std の関数への参照が `ffi` の使用の地点になります。許可の外は `E1036`（`capability_denied`。`check`・`build`・`run`・`test`・`bench` がコード生成の前に出す。`doc` と LSP は検査しない）です。実行時のサンドボックスではありません。
 
 `path` には、パッケージのディレクトリのほかに、パッケージを 1 つにまとめたファイル `.tzlib` も書けます（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）。
 依存先パッケージにも、`name` と `version` を記述した有効な `Tsuzuri.toml` マニフェストが必須であり、依存関係テーブルのキー名は依存先マニフェストの実際の `name` と完全に一致させる必要があります。`version` には空でない任意のバージョン文字列を指定しますが、ローカルパス依存においてはバージョン解決（セマンティックバージョニングによる自動選択など）には使用されません。
@@ -349,15 +349,15 @@ geometry-core = { path = "../geometry-core" }
 別リポジトリのパッケージは、commit を固定した git 依存 `name = { git = "https://...", rev = "<40 桁の小文字 16 進>" }` として宣言できます（キーはこの順序で 1 行に書きます）。URL は `https://` または `file:///` で始まる 2,048 バイト以下の印字可能 ASCII で、空白・`@`（資格情報）・`?`・`#`・`\` を含められず、`rev` は完全な commit ID に限られます。ブランチ・タグ・短縮形・`http://`・`ssh://` は `E0002` エラーです。
 git 依存を取得するのは `tsuzuri fetch <directory>` だけです。PATH の `git`（2.32 以降）を起動し、利用者とシステムの git 設定・hooks・資格情報の問い合わせを無効にした一時的な bare リポジトリへ commit を取得し、`ls-tree` と `cat-file --batch` でルートの `Tsuzuri.toml` と `.tz`／`.tt`／`.tc`（`.` で始まる要素を含まないパス）だけを読み出します。作業木は作らず、ファイルは Tsuzuri 自身がビルドキャッシュの保存先の `packages/git/<sha256>/` へ書き込みます。シンボリックリンク、submodule、危険なパス、大文字小文字だけが異なるパス、UTF-8 でないファイル、ルートのマニフェストの欠如は `E2007`、ソースの上限は `E0003`／`E1017` で拒否されます。
 `sha256` はパッケージのルートからの `/` 区切りの相対パスと内容を、パスのバイト順に長さ付きで SHA-256 へ入れた値で、`fetch` はグラフ全体が解決したときだけ、ルートマニフェストの隣に正規形の JSON `Tsuzuri.lock`（`format` 1、パッケージ名順の `name`・`git`・`rev`・`sha256`）を書きます。内容が同じなら書き換えず、既存の項目と同じ名前・URL・rev で内容のハッシュが異なれば `E2007` で停止して lockfile を保持します。
-`check`／`build`／`run`／`test`／`doc`／`lsp` は `git` もネットワークも使わず、`Tsuzuri.lock` とストアだけから git 依存を読み、読み込んだ内容のハッシュを毎回照合します。lockfile の欠落・古い項目・形式違反、ストアにない依存、ハッシュの不一致は `E2007` です。git のパッケージは path 依存（`E1011`）と `[native]`（`E2000`）を持てず、`https://` から取得したパッケージは `file:///` の依存を持てません（`E2007`）。一つのパッケージ名はグラフ全体で一つの取得元（パス、一つの URL と rev、または registry）を指し、異なる取得元の要求は `E1011` です。
+`check`／`build`／`run`／`test`／`doc`／`lsp` は `git` もネットワークも使わず、`Tsuzuri.lock` とストアだけから git 依存を読み、読み込んだ内容のハッシュを毎回照合します。lockfile の欠落・古い項目・形式違反、ストアにない依存、ハッシュの不一致は `E2007` です。git のパッケージは path 依存（`E1011`）と `[native]`（`E2000`）を持てず、`https://` から取得したパッケージは `file:///` の依存を持てません（`E2007`）。一つのパッケージ名はグラフ全体で一つの取得元（パス、git の一つの URL と rev、`.tzlib` の一つの URL と `sha256`、または registry）を指し、異なる取得元の要求は `E1011` です。ルートのパッケージが `.tzlib` で名指ししたパッケージへの版の要求だけは、その `.tzlib` に解決されます（[複数の `.tzlib` が要求する版の統合](#複数の-tzlib-が要求する版の統合)）。
 
 #### registry 依存と版の解決
 
 `name = { version = "MAJOR.MINOR.PATCH" }` は registry の版の要求です（10 進・先頭の 0 なし。範囲演算子と pre-release は `E0002`）。要求はその版以上で互換の範囲（1.0.0 以降は同じ `MAJOR`、それより前は同じ `0.MINOR`）の版を受け入れます。
-registry はルートマニフェストの `[registry]`（`index = "<git URL>"`、省略可能な `rev = "<40 桁>"`）が指す git リポジトリで、`index/<name>.json` に各版の `version`・`git`・`rev`・`sha256`・`dependencies`（版の要求）を持ちます。Tsuzuri は公開の registry を運営せず、index は利用者や組織が置きます。依存パッケージの `[registry]` は読みません。
+registry はルートマニフェストの `[registry]`（`index = "<git URL>"`、省略可能な `rev = "<40 桁>"`）が指す git リポジトリで、`index/<name>.json` に各版の `version`・`git`・`rev`・`sha256`・`dependencies`（版の要求）を持ちます。`.tzlib` として公開した版は、`git`・`rev` の代わりに `tzlib`（ファイルの URL）を持ちます（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。Tsuzuri は公開の registry を運営せず、index は利用者や組織が置きます。依存パッケージの `[registry]` は読みません。
 `tsuzuri fetch` は index を git で取得し、グラフのマニフェストの要求から index の依存をたどる最小版選択（選ばれなかった版の要求も含めてたどり、各パッケージの互換の範囲ごとに要求の最小版のうち最新のものを選ぶ。Go の MVS と同じ）で版を決めます。選ぶ版は要求された版のいずれかで、index にない版は `E2007`、選んだ版の依存をたどって届く要求に互換の範囲が違うものがあれば一つの名前に一つの版の規則により `E1011` です（選ばれなかった版だけが述べる要求は衝突になりません）。選んだ版からたどれるパッケージだけを git 依存と同じ方法で取得し、内容の SHA-256 と取得したマニフェストの名前・版・依存が index の項目と一致することを検査し（不一致は `E2007`）、`Tsuzuri.lock` を `format` 2（registry のパッケージに `version` を追加）で書きます。git 依存だけの lockfile は `format` 1 のままで、両方を読めます。`Tsuzuri.lock` の同じ版の `sha256` と index が食い違えば `E2007` で停止します。
 ビルドは index を読まず、`Tsuzuri.lock` の版が要求を満たすことと内容のハッシュを照合します。registry のパッケージは版の要求だけを依存に持て（`E1011`）、`[native]` を持てません（`E2000`）。
-`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。
+`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。`.tzlib` として公開する版の項目は、`tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL>` が出力します（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。
 
 #### 単一ファイルのパッケージ（`.tzlib`）
 
@@ -404,14 +404,108 @@ geometry-core = { path = "vendor/geometry-core-0.2.0.tzlib", capabilities = [] }
 ```
 
 - 依存のキーと `.tzlib` の中の `[package]` の `name` の一致、循環、名前空間の重複、`capabilities` の積、`trusted = true`、一つの名前に一つの取得元の規則は、ディレクトリの path 依存と同じです。パスの途中の要素は実在のディレクトリでなければならず、`.tzlib` へのシンボリックリンクは `E1011`（`symlink_not_followed`）です。`.tzlib` で終わる名前のディレクトリは、パッケージのディレクトリとして読まれます。
-- `.tzlib` のマニフェストに書ける依存は、registry の版の要求と、ほかの `.tzlib` を指す path 依存です。`.tzlib` を指す path は、その `.tzlib` のあるディレクトリからの相対パスです（`vendor/a.tzlib` の `b = { path = "b.tzlib" }` は `vendor/b.tzlib` です）。ディレクトリを指す path 依存と git 依存は `E1011`（`dependency_kind_not_allowed`）、`[native]` は `E2000`（`native_link_setting_not_allowed`）で、診断はその `.tzlib` を指す依存の項目に出ます。`.tzlib` で終わらない path は、指す先があるかどうかを調べずに `E1011` になります。版の要求は、利用側のプロジェクトの `tsuzuri fetch` と `Tsuzuri.lock` で解決されます。
+- `.tzlib` のマニフェストに書ける依存は、registry の版の要求、ほかの `.tzlib` を指す path 依存、`.tzlib` の URL 依存（`tzlib = "<URL>"`）です。`.tzlib` を指す path は、その `.tzlib` のあるディレクトリからの相対パスです（`vendor/a.tzlib` の `b = { path = "b.tzlib" }` は `vendor/b.tzlib` です）。ディレクトリを指す path 依存と git 依存は `E1011`（`dependency_kind_not_allowed`）、`[native]` は `E2000`（`native_link_setting_not_allowed`）で、診断はその `.tzlib` を指す依存の項目に出ます。`.tzlib` で終わらない path は、指す先があるかどうかを調べずに `E1011` になります。版の要求は、利用側のプロジェクトの `tsuzuri fetch` と `Tsuzuri.lock` で解決されます。
 - 検証を通ったファイルは、ビルドキャッシュの保存先の `packages/tzlib/<content_sha256 の 16 進>/` に展開されます。マニフェストとソースの内容は検証した `.tzlib` から読まれ、展開先はそのソースのパスになります。エディターの定義ジャンプと `-g` のデバッグ情報は、この実ファイルを指します。すでにある展開先は、内容のハッシュが一致すれば再利用され、一致しなければ `.tzlib` の内容で置き換えられます。内容を展開先から読まないので、ほかのプロセスが展開先を置き換えている間も読み込みは失敗しません。
 - キャッシュの保存先がないとき（`TSUZURI_CACHE_DIR=`）、保存先に書けないとき、`build`・`run`（`watch build` を含む）に `--no-cache` を付けたときは、展開されません。ビルドは成功し、生成される IR は同じです。このときソースのパスは `vendor/geometry-core-0.2.0.tzlib/Shapes/Area.tz` のように `.tzlib` のパスの下の名前になり、実ファイルはありません。
 - 内容が同じ `.tzlib` は、置き場所やファイル名が違っても 1 つのパッケージです。展開されるかどうかで、プロジェクトが読み込めるかどうかは変わりません。ただし、その `.tzlib` の path 依存が、ファイルごとのディレクトリから違うパッケージ（同じファイルでも、内容が同じファイルでもないもの）を指すときは、1 つのパッケージにできないので `E1011`（`conflicting_dependency_source`）です。メッセージは 2 つのファイルと、その依存のキーを示します。path 依存は、どちらのファイルについても依存の走査と同じ規則で解決されるので、シンボリックリンクを通る path は、2 つ目のファイルでも `E1011`（`symlink_not_followed`）です。
 - `.tzlib` を依存にしたプロジェクトの出力は、その `.tzlib` を置き換えられません（`E2003`）。内容が同じ `.tzlib` を複数の場所で名指ししたときは、そのどのファイルも、それぞれのファイルの path 依存の `.tzlib` も置き換えられません。`tsuzuri doc` の出力先のディレクトリが、入力または依存の `.tzlib` を含むときも `E2003`（`doc_output_contains_sources`）です。`tsuzuri kg build`・`tsuzuri kg clean` の知識グラフのディレクトリが依存の `.tzlib` を含むときは `E2009`（`kg_not_ours`）、`--emit app` が置き換える `.app` が含むときは `E2003`（`output_overwrites_input`）です。
-- `.tzlib` は `Tsuzuri.lock` に記録されません。コマンドのたびにファイルが読まれ、検証されます。`tsuzuri watch` は `.tzlib` の差し替えを監視しません。
+- path 依存の `.tzlib` は `Tsuzuri.lock` に記録されません。コマンドのたびにファイルが読まれ、検証されます。`tsuzuri watch` は `.tzlib` の差し替えを監視しません。
 
-**入力としての `.tzlib`**: `tsuzuri check <pkg.tzlib>`、`tsuzuri doc <pkg.tzlib> -o <outdir>`、`tsuzuri audit <pkg.tzlib>`、`tsuzuri api-diff <old> <new>`（ディレクトリと混ぜられます）は、`.tzlib` をルートのパッケージとして読みます。入力の `.tzlib` は展開されず、`.tzlib` の隣にも何も書かれません（`check` は知識グラフを書きません）。`.tzlib` が持つ `.tzlib` の path 依存は、上の規則で読み込まれ、展開されます。版の要求を持つ `.tzlib` には隣に `Tsuzuri.lock` がないので、依存を読むコマンド（`check`、`doc`、`audit`、`api-diff --effective`）は `E2007`（`lockfile_missing`）です。`build`・`run`・`test`・`bench` に `.tzlib` を渡すと `E2000`（`input_extension_invalid`）、`.tzlib` へのシンボリックリンクを渡すと `E1011`（`symlink_not_followed`）です。
+**入力としての `.tzlib`**: `tsuzuri check <pkg.tzlib>`、`tsuzuri doc <pkg.tzlib> -o <outdir>`、`tsuzuri audit <pkg.tzlib>`、`tsuzuri api-diff <old> <new>`（ディレクトリと混ぜられます）は、`.tzlib` をルートのパッケージとして読みます。入力の `.tzlib` は展開されず、`.tzlib` の隣にも何も書かれません（`check` は知識グラフを書きません）。`.tzlib` が持つ `.tzlib` の path 依存は、上の規則で読み込まれ、展開されます。版の要求か URL 依存を持つ `.tzlib` を入力にしたとき、依存を読むコマンド（`check`、`doc`、`audit`、`api-diff --effective`、`publish`）は、その `.tzlib` と同じディレクトリの `Tsuzuri.lock` を使います。`--emit tzlib` の既定の出力先はパッケージのディレクトリなので、そこにはパッケージの `tsuzuri fetch` が書いた lockfile があります。同じディレクトリに `Tsuzuri.lock` がなければ `E2007`（`lockfile_missing`）です。`build`・`run`・`test`・`bench` に `.tzlib` を渡すと `E2000`（`input_extension_invalid`）、`.tzlib` へのシンボリックリンクを渡すと `E1011`（`symlink_not_followed`）です。
+
+#### URL と registry で配布する `.tzlib`
+
+`.tzlib` は、git リポジトリなしで、ファイルの URL から取得できます（E29）。URL で直接名指しする方法と、registry の版として公開する方法があります。どちらも、取得するのは `tsuzuri fetch` だけです。
+
+**URL 依存**: 依存の項目に、`.tzlib` の URL と、その内容のハッシュを書きます（キーはこの順序で 1 行に書きます。後ろに `trusted`・`capabilities` を付けられます）。
+
+```toml
+[dependencies]
+geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzlib", sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", capabilities = [] }
+```
+
+- `tzlib` の URL の規則は git 依存の URL と同じで（`https://` か `file:///` で始まる 2,048 バイト以下の印字可能 ASCII。空白・`@`・`?`・`#`・`\` は不可）、パスの最後の要素が `.tzlib` で終わる名前でなければなりません（大文字・小文字は区別されません。`https://example.tzlib` のようにホストだけの URL は、パスがないので不可）。
+- `sha256` は 64 桁の小文字 16 進で、`.tzlib` の `content_sha256`（`Tsuzuri.lock` の `sha256` と同じ計算。`tsuzuri publish --tzlib-url` が出力する値）です。
+- 形の誤り、URL の規則の違反、`sha256` の形の誤りは `E0002`（`invalid_tzlib_dependency`）です。
+- 依存のキーと `.tzlib` の中の `name` の一致、循環、名前空間の重複、`capabilities` の積、`trusted = true` の規則は、ほかの依存と同じです。
+- URL で名指しした `.tzlib` のマニフェストに書ける依存は、registry の版の要求と `.tzlib` の URL 依存です。path 依存と git 依存は `E1011`（`dependency_kind_not_allowed`）、`[native]` は `E2000` で、診断はその `.tzlib` を名指しした項目に出ます。`https://` から取得した `.tzlib` は `file:///` の依存を持てません（`E2007` `file_url_after_https`）。
+
+**取得（`tsuzuri fetch`）**: パッケージストアに同じ `sha256` の内容がすでにあれば、何も取得されません。なければ、次の順に進みます。
+
+1. `file:///` の URL は、そのパスの通常ファイルが読まれます（`%XX` はデコードされます。シンボリックリンクとディレクトリは不可）。Windows では、`file:///C:/dist/name.tzlib` のように、デコードした後のパスがドライブ（`C:/` か `C:\`）で始まる URL だけを受け付けます。ドライブのないパスは作業ディレクトリからの相対パスになり、`//host/share` で始まるパスはネットワークの共有を開くので、どちらも `E2007`（`tzlib_download_failed`）です。`https://` の URL は、curl が一時ディレクトリへダウンロードします。
+2. 読んだファイルが、[読み込み時の検証](#単一ファイルのパッケージtzlib)と同じ手順で `.tzlib` として検証されます（64 MiB の上限、形式、`archive_sha256`、`content_sha256`）。
+3. `content_sha256` が、項目の `sha256`（registry の版では index の `sha256`）と比べられます。
+4. 一致したときだけ、内容がビルドキャッシュの保存先の `packages/tzlib/<sha256>/` に展開されます。検証を通らなかったファイルは、ストアに残りません。
+
+curl は、環境変数 `TSUZURI_CURL` のプログラムです。未設定のときは、Windows では `%SystemRoot%\System32\curl.exe`（なければ PATH の `curl`）、ほかのホストでは PATH の `curl` です。引数は `--globoff --proto =https --fail --silent --show-error --location --max-redirs 5 --max-filesize 67108864 -o <一時ファイル> <URL>` です。`--globoff` を付けるので、URL の `[`・`]`・`{`・`}` は curl のパターンとして展開されず、書いたとおりの 1 つの URL だけが取得されます。`https` 以外へのリダイレクトには従いません。
+
+読み込むのは、取得したファイルの先頭から 64 MiB と 1 バイトまでです（超えていれば `E1017`）。ダウンロードの大きさを止めるのは curl の `--max-filesize` です。curl 8.4.0 より前の版は、サーバーが `Content-Length` を送らない応答にこの上限を適用しません。その場合、一時ファイルは 64 MiB を超えて大きくなることがあります（一時ファイルは、コマンドの終わりに消されます）。
+
+取得できない（ファイルがない、通常ファイルでない、読む権限がない、curl が起動しない、curl が失敗した）ときは `E2007`（`tzlib_download_failed`）、`.tzlib` として読めないときは `E2007`（`tzlib_invalid`・`tzlib_checksum_mismatch`）か `E1017`（`tzlib_too_large`）、内容のハッシュが項目の `sha256` と違うときは `E2007`（`tzlib_checksum_mismatch`。registry の版では `registry_checksum_mismatch`）です。
+
+**`Tsuzuri.lock` の `format` 3**: `.tzlib` の項目が 1 件でもある lockfile は `format` 3 で書かれます。`.tzlib` の項目は、`git`・`rev` の代わりに `tzlib`（URL）を持ちます。
+
+```json
+{
+  "format": 3,
+  "packages": [
+    {
+      "name": "geometry-core",
+      "tzlib": "https://example.org/releases/geometry-core-1.2.0.tzlib",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
+```
+
+registry の版として取得した `.tzlib` の項目には、`name` の次に `version` が入ります。git の項目の形は変わりません。`.tzlib` の項目がない lockfile は、これまでどおり `format` 1（git 依存だけ）か `format` 2（registry のパッケージあり）で、1 バイトも変わりません。コンパイラは 3 つの形式をすべて読みます。`format` 1・2 の lockfile に `tzlib` のキーがあると `E2007`（`invalid_lockfile`）です。
+
+`check`／`build`／`run`／`test`／`doc`／`lsp` は curl もネットワークも使いません。`Tsuzuri.lock` の項目（URL 依存は URL と `sha256` が一致する項目、registry の版は要求を満たす版の項目）からストアの `packages/tzlib/<sha256>/` を読み、読み込んだ内容のハッシュを毎回照合します。項目がない、ストアにない、内容が違うときは、git 依存と同じ `E2007` です。パッケージストアがないとき（`TSUZURI_CACHE_DIR=`）は、git 依存と同じく読み込めません。
+
+**registry の版としての `.tzlib`**: `index/<name>.json` の `versions` の項目は、`git`・`rev` の代わりに `tzlib` を持てます。
+
+```json
+{
+  "version": "1.2.0",
+  "tzlib": "https://example.org/releases/geometry-core-1.2.0.tzlib",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "dependencies": {
+    "common": "1.1.0"
+  }
+}
+```
+
+1 つの項目に `tzlib` と `git`・`rev` の両方がある、またはどちらもないと、`E2007`（`registry_index_invalid`）です。版の選び方（最小版選択）、マニフェストの名前・版・依存が index の項目と一致することの検査、registry のパッケージが版の要求だけを依存に持てることは、git の項目と同じです。`https://` から取得した index は、`file:///` の `.tzlib` を指せません（`E2007`）。
+
+**公開（`tsuzuri publish --tzlib-url`）**: `tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL> [--tzlib <built.tzlib>] [--json]` は、上の形の項目を標準出力に出します。index への反映は、git の項目と同じく index リポジトリへの commit です。
+
+- 入力はパッケージのディレクトリか、その `.tzlib` です。どちらも `test` と同じ読み込みで型検査され、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）が確かめられます。
+- `sha256` は、そのパッケージから `tsuzuri build --emit tzlib` が書く `.tzlib` の `content_sha256` です。
+- 入力がディレクトリのとき、`--tzlib <built.tzlib>` を付けると、そのファイルの `content_sha256` がディレクトリの内容と一致することが確かめられます。一致しなければ `E2007`（`published_package_mismatch`）です。
+- `--tzlib-url` の URL の規則は URL 依存と同じで、違反は `E2000`（`invalid_publish_tzlib_url`）です。`--git`・`--rev` との併用は `E2000`（`option_conflict`）です。
+- `publish` は URL のファイルを取得しません。出力した `sha256` と同じ内容の `.tzlib` を、その URL に置きます。
+
+#### 複数の `.tzlib` が要求する版の統合
+
+複数の `.tzlib` が同じパッケージの違う版を要求しても、互換の範囲（1.0.0 以降は同じ `MAJOR`、それより前は同じ `0.MINOR`）の中なら、グラフ全体で 1 つの版にまとまります（E29）。
+
+**registry がある場合**: `.tzlib` のマニフェストの版の要求は、path 依存・URL 依存・registry の版のどれで読み込まれた `.tzlib` のものでも、プロジェクトのほかの要求と一緒に最小版選択にかけられます。`lib-a` が `common = { version = "1.1.0" }` を、`lib-b` が `common = { version = "1.3.0" }` を要求すると、`common` は 1.3.0 の 1 つだけが取得され、両方がそれを使います。index に 1.4.0 があっても選ばれません。
+
+**registry がない場合（ベンダリング）**: ルートのパッケージが、あるパッケージを `.tzlib`（path 依存か URL 依存）で名指ししているとき、そのパッケージ名への版の要求は、グラフのどのパッケージが書いたものでも、その `.tzlib` に解決されます。`[registry]` も `Tsuzuri.lock` も要りません。
+
+```toml
+[dependencies]
+common = { path = "vendor/common-1.3.0.tzlib" }
+lib-a = { path = "vendor/lib-a.tzlib" }
+lib-b = { path = "vendor/lib-b.tzlib" }
+```
+
+- 名指しした `.tzlib` の `[package]` の `version` が、すべての要求を満たす（要求の版以上で、互換の範囲が同じ）必要があります。満たさない要求が 1 つでもあると `E1011`（`incompatible_dependency_versions`）で、メッセージは要求の版・要求したパッケージ・名指しした `.tzlib` の版を示し、診断はルートのマニフェストのその項目を指します。
+- この規則が働くのは、ルートのパッケージの `[dependencies]` の項目だけです。依存パッケージが `.tzlib` で名指ししたパッケージに、別のパッケージが版を要求すると、これまでどおりエラーです。`tsuzuri fetch` は「一つの名前に一つの取得元」の規則の `E1011`（`conflicting_dependency_source`）を報告します。ほかのコマンドは、パッケージを名前の順に読み、版の要求を先に読むとそれを registry の要求として解決しようとするので、`Tsuzuri.lock` に項目がなければ `E2007`（`lockfile_missing` など）を報告し、`.tzlib` の項目を先に読むと同じ `E1011` を報告します。
+- ディレクトリを指す path 依存と git 依存は、版の要求の代わりになりません（`E1011`）。
+- registry と併用すると、`tsuzuri fetch` は、名指しされたパッケージ名を index に問い合わせません。
+
+互換の範囲が違う版（`1.x` と `2.x`）の要求は、1 つにまとまりません。registry では `E1011`（`incompatible_dependency_versions`）、ベンダリングでは上の `E1011` です。
 
 #### 標準ライブラリ
 

@@ -115,7 +115,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E2001` / `E2002` | I/O エラー／LLVM ツールチェーン実行失敗、Windows の target でランタイムを埋め込む COFF の `--emit object` の `E2002` エラー（`E2001` は `TSUZURI_RUNNER` を起動できない場合も） |
 | `E2003` / `E2004` / `E2005` | 出力ファイル保護エラー／エントリーポイント要件不一致（`Main.tz` の `main` シグネチャ違反等）／プログラム実行時の異常終了（`def main` または `IO<i32>` のエントリーポイントが非ゼロのステータスで終了した場合の `E2005` を含む） |
 | `E2006` | 言語内テストケースの実行失敗（アサーション不一致等） |
-| `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致、`.tzlib` の形式の誤り `tzlib_invalid` とハッシュの不一致 `tzlib_checksum_mismatch`） |
+| `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致、`.tzlib` の形式の誤り `tzlib_invalid` とハッシュの不一致 `tzlib_checksum_mismatch`、URL の `.tzlib` を取得できない `tzlib_download_failed`、`publish --tzlib` のファイルとディレクトリの不一致） |
 | `E2008` | `tsuzuri fix` の中止（修正案を適用すると診断が増える、実行中にファイルが変わった、置き換えの失敗） |
 | `E2010` | `tsuzuri mcp` の致命的な誤り（ルートがディレクトリでない `mcp_root_unusable`、入出力の失敗 `mcp_io_failed`、作業のスレッドを作れない `mcp_worker_failed`）。終了コード 1 |
 | `E2009` | 知識グラフ（`tsuzuri kg`）の欠落・古い・壊れた・格納先が知識グラフでない・型検査の通らないプロジェクトのもの（kind は `kg_missing`・`kg_stale`・`kg_broken`・`kg_not_ours`・`kg_incomplete`）。`check`・`build`・`run`・`test` が自動で書くときの失敗は `W2001` の警告 1 行で、終了コードは変わらない |

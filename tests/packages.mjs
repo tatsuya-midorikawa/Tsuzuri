@@ -4,6 +4,9 @@
 // store. `tsuzuri publish` prints the index entries of a local registry index.
 // E28: `tsuzuri build --emit tzlib` writes a library as one file, and an
 // application that names the file builds as one that names the directory.
+// E29: `tsuzuri publish --tzlib-url` prints the index entry of a `.tzlib`, and
+// `fetch` takes one version of a package for the `.tzlib` files that require
+// compatible versions of it.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -253,6 +256,67 @@ try {
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /Tsuzuri\.toml:6:1: error\[E2007\]: the \.tzlib does not match its archive SHA-256/);
   console.log("Packages: .tzlib files with the bytes of every host, and the IR and results of their package directories (native/WASM O0/O3, with and without the package store)");
+
+  // E29: libraries that a registry lists as `.tzlib` files, next to the git packages above. Two
+  // of them require compatible versions of `common`, and the application builds with the one
+  // version that minimal version selection takes, from the lockfile and the store alone.
+  const dist = join(directory, "dist");
+  mkdirSync(dist);
+  function publishTzlib(name, version, files) {
+    const source = join(directory, "tzlib-packages", `${name}-${version}`);
+    writeFiles(source, files);
+    // A package with registry dependencies fetches them before it is checked.
+    if (files["Tsuzuri.toml"].includes("[registry]")) cli(["fetch", source]);
+    const file = join(dist, `${name}-${version}.tzlib`);
+    cli(["build", source, "--emit", "tzlib", "-o", file]);
+    const url = pathToFileURL(file).href;
+    const entry = JSON.parse(cli(["publish", source, "--tzlib-url", url, "--tzlib", file]).stdout);
+    assert.deepEqual(Object.keys(entry), ["version", "tzlib", "sha256", "dependencies"]);
+    assert.deepEqual([entry.version, entry.tzlib], [version, url]);
+    (versions[name] ??= []).push(entry);
+    return url;
+  }
+  const common = (version, unit) => ({
+    "Tsuzuri.toml": `[package]\nname = "common"\nversion = "${version}"\n`,
+    "Unit.tz": `def unit :: i64\nfn unit = ${unit}\n`,
+  });
+  publishTzlib("common", "1.1.0", common("1.1.0", 11));
+  const commonUrl = publishTzlib("common", "1.3.0", common("1.3.0", 13));
+  publishTzlib("common", "1.4.0", common("1.4.0", 14));
+  commitIndex();
+  const scaled = (name, requirement, factor) => ({
+    "Tsuzuri.toml": `[package]\nname = "${name}"\nversion = "1.0.0"\n[dependencies]\ncommon = { version = "${requirement}" }\n${registry}`,
+    "Scaled.tz": `def scaled :: i64\nfn scaled = Common::Unit.unit() * ${factor}\n`,
+  });
+  const libAUrl = publishTzlib("lib-a", "1.0.0", scaled("lib-a", "1.1.0", 2));
+  const libBUrl = publishTzlib("lib-b", "1.0.0", scaled("lib-b", "1.3.0", 3));
+  commitIndex();
+  const diamond = join(directory, "diamond-app");
+  writeFiles(diamond, {
+    "Tsuzuri.toml": `[package]\nname = "diamond"\nversion = "0.1.0"\n[dependencies]\nlib-a = { version = "1.0.0" }\nlib-b = { version = "1.0.0" }\n${registry}`,
+    "Main.tz": "export def answer :: i64\nfn answer = LibA::Scaled.scaled() + LibB::Scaled.scaled()\n\nanswer()\n",
+  });
+  cli(["fetch", diamond]);
+  const diamondLock = JSON.parse(readFileSync(join(diamond, "Tsuzuri.lock"), "utf8"));
+  assert.equal(diamondLock.format, 3);
+  // common 1.1.0 (lib-a) and 1.3.0 (lib-b) select 1.3.0, not the newest 1.4.0.
+  assert.deepEqual(diamondLock.packages.map(entry => [entry.name, entry.version, entry.tzlib]), [
+    ["common", "1.3.0", commonUrl],
+    ["lib-a", "1.0.0", libAUrl],
+    ["lib-b", "1.0.0", libBUrl],
+  ]);
+  // The files are not read again: the unpacked packages are in the store.
+  rmSync(dist, { recursive: true });
+  const diamondExpected = 13n * 2n + 13n * 3n;
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(cli(["run", diamond, optimization]).stdout, `${diamondExpected}\n`);
+    const wasm = join(directory, `diamond${optimization}.wasm`);
+    cli(["build", diamond, "--target", "wasm32", optimization, "-o", wasm]);
+    const { module, instance } = await WebAssembly.instantiate(readFileSync(wasm));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.tz_answer(), diamondExpected);
+  }
+  console.log("Packages: .tzlib files as registry versions through file:/// urls, publish --tzlib-url, one version for compatible requirements, Tsuzuri.lock format 3, offline native/WASM O0/O3 builds");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
