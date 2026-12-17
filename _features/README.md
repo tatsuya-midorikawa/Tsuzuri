@@ -306,6 +306,12 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](_completed/E30-package-series-isolation-and-scoped-deps.md) | P2 | L | PW04, E04, E10, E15, E28, E29 | done（2026-12-17。Wave 5（PW05）。互換の範囲が違う版の共存、依存の項目の `package`・`namespace`、直接依存だけを名指しできる名前解決、依存パッケージのインスタンスの規則（`E1016`）、依存パッケージの `export def` はホストのシンボルにならない） |
 | E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](_completed/E31-manifest-target-sources-and-check-target.md) | P2 | M | PW04, E04, E15, G15, (E28), (E30) | done（2026-12-17。Wave 5（PW05）。`Tsuzuri.toml` の `[sources]`、`check`・`audit` の `--target`。ソースがターゲットで変わるプロジェクトだけ、解析のキャッシュをターゲットごとに分ける） |
 | E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](_completed/E32-cfg-conditional-compilation-attribute.md) | P2 | M | PW04, E31, G15 | done（2026-12-17。Wave 5（PW05）。トップレベル宣言の `@cfg(...)`（すべての分岐を構文解析し、型検査の前に除く）、`FRONTEND_FORMAT` 61） |
+| E33 | [ソースの `namespace` 宣言が同じモジュールの名前を作る 2 つのパッケージ（系列）を、マニフェストの名前空間が違っても分離する（E30 の仕様 2 の「モジュールフルパス」の部分）](E33-isolate-packages-whose-source-namespaces-collide.md) | P3 | L | PW05, (E37) | todo |
+| E34 | [registry の index の項目で、1 つのパッケージの複数の系列への依存を書けるようにする（今は、同じパッケージの 2 つの系列を要求するパッケージを `publish` できず、registry から取得もできない）](E34-registry-index-entry-with-several-series-of-one-package.md) | P3 | M | PW05, (E33) | todo |
+| E35 | [`--emit tzlib`・`publish` と、`.tzlib` を入力にした `check`・`audit` で、依存パッケージのインスタンスの規則（E30 の `E1016`）を使う（今は、利用者が依存にしたときに初めて `E1016` になる）](E35-dependency-orphan-rule-when-packaging.md) | P2 | M | PW05, (PB52) | todo |
+| E36 | [パッケージの範囲（E30）の外の名前について、診断の候補と案内、言語サーバーの解決を型検査にそろえる（候補と修正案に範囲の外の名前が出る、`[dependencies]` に足す案内がない、言語サーバーが範囲の外のモジュールを解決する）](E36-diagnostics-and-editor-for-names-out-of-package-scope.md) | P3 | M | PW05, (E35) | todo |
+| E37 | [`@cfg`（E32）の残り: 同じターゲットに残った同名の宣言の `E1001` に最初の宣言の位置がなく、ほかのターゲットの `@cfg` の下にある名前の `E1002` にヒントがない。除いた宣言の匿名共用体の印、`@cfg` の `def` の IR の順序](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md) | P3 | M | PW05, (E36) | todo |
+| E38 | [`tsuzuri api-diff` と `tsuzuri doc` が、コンパイラを動かしているマシンのターゲットの宣言だけを読み、`--target` も受け付けない（ほかのターゲットだけの宣言（`@cfg(os = "windows")`、`[sources]` の `windows` のディレクトリ）の破壊的な変更を「変更なし」・終了コード 0 と報告する）](E38-api-diff-and-doc-read-only-the-host-target.md) | P2 | M | PW05, (GA37) | todo |
 
 ### F. 並列・性能バックエンド
 
@@ -476,6 +482,14 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA33 | [`Iter.zip` を、`Iterator` の制約を持つ別の関数の引数に直接書くと、`E1005`（no Iterator instance）になる（第 1 引数が呼び出しの式のとき）](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) | P2 | S〜M | PW04, (GA34) | todo |
 | GA34 | [パイプラインの右辺の関数に渡すラムダ式で、仮引数の型が左辺から決まらず、`deref` が `E1005` になる（`Iter.slice (ref xs) \|> Iter.fold (\acc v -> acc + deref v) 0`。直接の呼び出しの形は通る）](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md) | P2 | S〜M | PW04, (GA31) | todo |
 | GA35 | [総称でない関数で、型クラスのメソッド（`Iterator.next`）を直接呼んだ結果が、すべての引数の借用を持つ（参照の要素を 2 つ同時に使うと `E1014`。`Iter.next` 経由と総称関数では通る）](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | P2 | M | PW04, (GA27) | todo |
+| GA36 | [マニフェストのあるプロジェクトを相対パス（またはシンボリックリンクを含むパス。Windows では `\\?\` のない絶対パスでも）で `tsuzuri watch` に渡すと、起動の約 1 秒後に、ファイルを変えていないのに 2 回目の実行が始まる](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md) | P3 | S | PW05, (E38) | todo |
+| GA37 | [`Main.tz` のないライブラリのディレクトリを `tsuzuri check`・`audit`・`fix` に渡すと、`E2001`（cannot inspect source '…/Main.tz'）になる（`test`・`doc`・`api-diff` と、同じパッケージの `.tzlib` は通る）](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md) | P2 | S〜M | PW05, (GA41) | todo |
+| GA38 | [`[sources]` のあるパッケージの `tsuzuri fmt <dir>` が、中に置いた「path 依存の path 依存」のパッケージのファイルを整形する（`fetch::package_sha256` も、グラフのほかのパッケージのルートを見ずに走査する）](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md) | P3 | S | PW05, (GA40) | todo |
+| GA39 | [`tsuzuri watch` が `.tzlib` の入力と依存を監視せず、ファイルを差し替えても再実行しない（1 秒ごとの走査は、すべてのパッケージのマニフェストを毎回開いて解析する）](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md) | P3 | M | PW05, (GA36) | todo |
+| GA40 | [版の要求を持つ `.tzlib` を単体で検査するための `Tsuzuri.lock` を作る手段がない（`tsuzuri fetch pkg.tzlib` が `E2000`）。`lockfile_missing` の文は git の依存だけを挙げ、`.tzlib` の入力の `E2000` の文は `publish` を挙げない](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md) | P3 | M | PW05, (GA39) | todo |
+| GA41 | [`.tzlib` の `https://` の取得で、64 MiB の大きさの上限が curl の版に依存し（8.4.0 より前の curl は `Content-Length` のない応答に上限を使わない）、取得に時間の上限がない（git の取得も同じ）](GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) | P2 | M | PW05 | todo |
+| GA42 | [共存する系列（E30）の内部のセグメント（`1_2_0_common`）が、知識グラフ・`tsuzuri doc`・`-g` のデバッグ情報・MCP のパスに出て、知識グラフの brief は 2 つの系列の項目を 1 つのモジュールにまとめる。依存パッケージの `export def` は `"export": true` と記録され、`origin` に版がない](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md) | P3 | M | PW05, (GA43) | todo |
+| GA43 | [ソースがターゲットで変わるプロジェクトで、ホストと違うターゲットの `build`・`test`（`-O0`）が、プロジェクトの知識グラフ（`target/tz/kg`）をそのターゲットのソースで書き換え、`manifest.json` にターゲットが残らない（`check --target` は E31 で書かなくなった）。そのグラフは `E2009` の理由が「sources changed」になり、`test --affected` の BASE にするとターゲットの違いを変更として数える](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) | P3 | M | PW05, (GA38) | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1806,3 +1820,31 @@ graph LR
 - GA29 と GA31 は、同じ関数（コールバックの規約の変換）を変える見込みなので、GA29 → GA31 の順に進めます。
 - GA30 は、PR69 の D2 の変更だけを単独の PR にして、先に直せます。
 - GA32〜GA35 は、互いに独立しています。GA35 は GA27 と同じファイル（`src/ownership/checker_body.rs`）を変えるので、GA27 の後に着手します。
+
+## 追加チケット（2026-12-17〜18。Wave 5（PW05）の実装とレビューで見つけた問題：GA36〜GA43・E33〜E38）
+
+Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の E28〜E31 の実装と、独立したレビュー・GitHub Copilot のレビューの中で、直さずに残した問題を 12 件起票しました。2026-12-18 に、E32 の統合で残した `@cfg` の項目を E37 として足し、知識グラフの 2 項目を GA43 に足しました。同じ日に、トレインの統合のレビューで見つけた `api-diff`・`doc` のターゲットの問題を E38 として足しました。どれも `main` の release のコンパイラ（HEAD `f934cba6` とコンパイラのソースが同じ）か、Wave 5 のトレインの dev ビルドで再現するか、そのコードを読んで確かめています。GA36・GA37 は Wave 5 より前からある問題で、ほかは Wave 5 の残りです。同じ調べで見つけたビルド速度の問題 1 件は、[_perfs/README.md](../_perfs/README.md) の PB52 にあります。13 件と、2026-12-18 に足した E37・E38 を、Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）の子チケットにしました（利用者の指示）。
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md) | 不具合（`watch`） | マニフェストのあるプロジェクトを相対パス（Windows では `\\?\` のない絶対パスでも）で `tsuzuri watch` に渡すと、起動の約 1 秒後に変更のない 2 回目の実行が始まる | 不要 |
+| [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md) | 不具合（CLI） | `Main.tz` のないライブラリのディレクトリの `check`・`audit`・`fix` が `E2001` になる | 不要 |
+| [GA38](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md) | 不具合（`fmt`） | `[sources]` のあるパッケージの `fmt` が、中の「path 依存の path 依存」のファイルを整形する。内容のハッシュの走査も同じ規則から外れている（今の規則では違いが見えない） | 不要 |
+| [GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md) | 不具合（`watch`） | `.tzlib` の入力と依存を監視しない。1 秒ごとの走査が、すべてのマニフェストを開いて解析する | 不要 |
+| [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md) | 不具合（CLI） | 版の要求を持つ `.tzlib` の lockfile を作る手段がない。`lockfile_missing` と `.tzlib` の入力の `E2000` の文が誤り | 不要 |
+| [GA41](GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) | 不具合（取得） | `.tzlib` の取得の 64 MiB の上限が、curl 8.4.0 より前では `Content-Length` のない応答に効かない。取得に時間の上限がない | 不要 |
+| [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md) | 不具合（ツールの出力） | 系列のセグメントが知識グラフ・`tsuzuri doc`・`-g`・MCP に出て、知識グラフの brief が 2 つの系列をまとめる。依存パッケージの `export def` が `"export": true` | 不要 |
+| [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) | 不具合（知識グラフ） | ホストと違うターゲットの `build`・`test` が、知識グラフをそのターゲットのソースで書き換える。そのグラフの `E2009` の理由が「sources changed」になり、`test --affected` の BASE にするとターゲットの違いを変更として数える | 不要 |
+| [E33](E33-isolate-packages-whose-source-namespaces-collide.md) | 機能の追補 | ソースの `namespace` 宣言が同じモジュールを作る 2 つのパッケージを、セグメントで分離する（E30 の仕様 2 の残り） | 不要（D-73） |
+| [E34](E34-registry-index-entry-with-several-series-of-one-package.md) | 機能の追補 | registry の index の項目に、1 つのパッケージの複数の系列への依存を書ける形を足す | 要承認（index の形式） |
+| [E35](E35-dependency-orphan-rule-when-packaging.md) | 機能の追補 | `--emit tzlib`・`publish`・`.tzlib` の入力で、依存パッケージのインスタンスの規則（`E1016`）を使う | 不要 |
+| [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md) | 機能の追補 | パッケージの範囲の外の名前の候補と修正案をなくし、`[dependencies]` の案内を足し、言語サーバーの解決を型検査にそろえる | 不要 |
+| [E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md) | 機能の追補 | 同じターゲットに残った同名の `@cfg` の宣言の `E1001` に最初の宣言の位置を付け、ほかのターゲットの `@cfg` の下にある名前の `E1002`・`E1004` にヒントを足す。除いた宣言の匿名共用体の印を下ろし、`@cfg` の `def` をソースの順に並べる。`audit` が、除いた `extern category` のクラスを、カテゴリーが残るターゲットの `using` で解決する | 不要 |
+| [E38](E38-api-diff-and-doc-read-only-the-host-target.md) | 機能の追補 | `api-diff`・`doc` がこのマシンのターゲットの宣言だけを読み、ほかのターゲットだけの公開 API の破壊的な変更を「変更なし」（終了コード 0）と報告する。`--target` と、`api-diff` のすべてのターゲットの比較を足す | 不要 |
+
+### 進め方
+
+- Wave 9 のトレインは 2 本で、どちらも 1 本のレーンです。1 本目は不具合の GA41 → GA37 → E38 → GA36 → GA39 → GA40 → GA38 → GA43 → GA42、2 本目は範囲の規則と系列の共存の追補と `@cfg` の残りの PB52 → E35 → E36 → E37 → E33 → E34 です（`PW09` の D3）。各トレインの子チケットは影響ファイルを共有するので、並列のレーンに分けません。
+- 15 件は、完了済みの Wave 5 の親 `PW05` に依存し、Wave 6〜8 の完了を待ちません（`PW09` の D2）。Wave 6〜8 のトレインとはファイルが重なるので、同じトレインに入れません。
+- E34 だけが要承認です。トレイン 2 の最後のコミットに置き、承認がなければ外します（`PW09` の D5）。
+- E32（`@cfg`）の統合で残した項目のうち、知識グラフの 2 項目（ほかのターゲットのグラフの `E2009` の理由と `test --affected`）は、`manifest.json` のターゲットを使うので GA43 に入れました（E37 の D1）。

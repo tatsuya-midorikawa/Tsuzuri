@@ -48,8 +48,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 ### PW. Wave（実装単位の親チケット）
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
-Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)にあります。
+Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -62,6 +62,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW06 | [Wave 6: 所有値のコード生成を「静的な解放」と「その場更新の受け渡し」に変え、関数値の複製と `IO` の入れ子の実行をなくす（`PX07`・`PR61`〜`PR66` の一括実装）](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | P0 | XL | PW04, PX07, PR61, PR62, PR63, PR64, PR65, PR66 | todo |
 | PW07 | [Wave 7: 名前と構文の形による特別扱いを汎用の仕組みへ置き換え、関数型の書き方を手続型と同じ性能の経路に乗せる（`PX08`・`PR67`〜`PR73` の一括実装）](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | P0 | XL | PW06, PX08, PR67, PR68, PR69, PR70, PR71, PR72, PR73 | todo |
 | PW08 | [Wave 8: 関数型と手続型の書き方の対を測る調査で見つけた既存の不具合 9 件を直す（`GA27`〜`GA35` の一括実装。反復子のアダプタの借用検査、macOS の再確保のメモリ、コールバック・部分適用・パイプラインの型推論、`let rec` の解放の順序）](PW08-wave8-defects-found-by-the-functional-style-audit.md) | P1 | XL | PW04, GA27, GA28, GA29, GA30, GA31, GA32, GA33, GA34, GA35 | todo |
+| PW09 | [Wave 9: Wave 5（パッケージの配布とマルチプラットフォーム対応）の実装とレビューで見つけた不具合と残りの課題 15 件を直す（`GA36`〜`GA43`・`E33`〜`E38`・`PB52` の一括実装。`watch`・`check`・`audit`・`fetch`・`fmt` の入力と走査、`.tzlib` の取得の上限、系列の共存の表示と分離、パッケージの範囲の規則の結果、`@cfg` の診断の残り、`api-diff`・`doc` のターゲット）](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) | P2 | XL | PW05, GA36, GA37, GA38, GA39, GA40, GA41, GA42, GA43, E33, E34, E35, E36, E37, E38, PB52 | todo |
 
 ### PX. 計測基盤
 
@@ -242,6 +243,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PB49 | [支配的なコード生成ユニットを決定的に分割し、`-O3` ビルドの critical path を短くする（PB46 の後の再計測で可否を決める）](_completed/PB49-dominant-codegen-unit-deterministic-split.md) | P2 | L | PW02, PB46, PX05, PB43, PB37 | done（2026-12-16。Phase 1 再計測で D4 通過を確認し、Phase 2 で D3(a) `>= 64 KiB` 支配モジュール昇格を実装［D3(b) 内部再分割は S3/サイズ増大のため棄却］。`deflate -O3` ビルド 1,075.6 → 911.4 ms［−15.3%］、`Main.tz` 1 行編集 −41.8%、バイナリサイズ 0 B 増、決定性全一致） |
 | PB50 | [ThinLTO の分割を細かくし、1 行の編集の後の `-O3` 再ビルドで作り直す範囲を減らす](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md) | P3 | L | PW02, PX05, PB13, PB20, (PB49), (PB48) | done（2026-12-16。Phase 1 で `run-build.mjs` に `build-edit-body` `-O3` 多言語比較（C/C++/Go/Rust 非増分・増分、20/200 モジュール）と `ALGORITHM_EDIT_PROJECTS` を追加・計測。Tsuzuri 422.1 / 992.8 ms が Rust・C++・Go を下回り、`regex`/`deflate`/`dijkstra` も `PB49` 後に全モジュール分離済かつ critical path が単一支配ユニット内にあるため S1/S2/S3 により Phase 2 を見送り D6 で `done` 完了） |
 | PB51 | [成果物キャッシュの保存のたびに `BuildCache::evict` が最大 4,096 項目の `metadata.json` を読み直し、コールドビルドの `cache` 段が項目数に比例して伸びる（4,096 項目を超えると 2 GiB の上限も効かない。`TSUZURI_CACHE_DIR=""` でもキーを計算する）](_completed/PB51-whole-build-cache-evict-scans-metadata-on-every-store.md) | P1 | M | PW00, PB07, PB38, (GA18) | done（2026-12-15。`EVICT_INTERVAL_MS`（10 分）間隔の `evict_if_due`、stat 統計＋256 区画窓按分・`.evicted` カーソル永続化・256 件上限、`TSUZURI_CACHE_DIR=""` 時の識別／キー省略を実装。4,000 項目 `hello-cold-store` `cache` 段 `3,297.8 → 86.6 ms`、6,000 項目 2.235 GiB が 4 回で 1.999 GiB へ収束、全 12 成果物 `cmp` 一致） |
+| PB52 | [E30 の範囲の規則のもとで、縮小解析が「root の宣言名を書く依存パッケージの本文は root に届きうる」として扱う規則（`Summary::reaching`、PB27 の Phase 3）を見直す（root と依存パッケージが同じ型の名前を宣言するだけで、依存パッケージの要約が使われない）](PB52-reduced-analysis-root-name-rule-under-package-scope.md) | P2 | M | PW05 | todo |
 
 ## `_features` との関係
 
@@ -260,7 +262,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [G11](../_features/_completed/G11-incremental-build.md) whole-build cache | PB01 の事前ビルド成果物は G11 と同じ cache の規則を使う。入力キーによる前段判定は PB17、ツール識別のディスクメモ化は PB18 |
 | [G16](../_features/_completed/G16-debugger-experience.md) デバッガ体験 | DWARF・CodeView・LLDB 整形は G16、macOS ローカル `-g` での debug map 活用と `dsymutil` 省略は PB23 |
 | [G17](../_features/_completed/G17-incremental-compilation.md) 増分コンパイル | モジュール単位のフロントエンド cache（構文解析の結果と interface の要約、ディスク上）は G17、常駐プロセスと watch は PB06、常駐インメモリ増分検査は PB11、関数単位の増分コード生成と codegen unit の並列コンパイルは PB07・PB09、フロントエンド・`emit` の並列化は PB04・PB10・PB19・PB21。旧 G17 Phase 0 の計測は PX01・PX03 が持つ |
-| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28、知識グラフの行の記録を契約のモードごとに使うのは PB34 |
+| [E04](../_features/_completed/E04-packages.md) パッケージ管理 | マニフェスト・ロック・依存解決は E04、依存パッケージの要約による `check` の縮小解析は PB20、その適用範囲の拡張は PB27（知識グラフを書く `check`、常駐プロセス、名前の重なり、エラー）と PB29（言語サーバー、総称宣言、知識グラフの書き出しの固定費）、build 側の省略は PB28、知識グラフの行の記録を契約のモードごとに使うのは PB34、E30 のパッケージの範囲の規則のもとでの root の宣言名の判定（`Summary::reaching`）の見直しは PB52 |
 | [F10](../_features/_completed/F10-concurrency-primitives.md) 並行プリミティブ | `Atomic`・`Mutex` の利用者 API は F10、task プールの実装は PR06。内部可変な型の判定 `Type::has_interior_mutability` は F10、属性への反映（`Type::is_frozen`）は PR01、関数呼び出し跨ぎの `frozen` 共有参照・不変配列への不変ロード証明は PR25 |
 | [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md) 値の反復子 | 借用を持つ反復子（`Iter.slice` など）にアダプタを重ねたときの借用検査の不具合は [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)、`Iter` の連鎖を 1 つのループにする生成コードは PR71。PR71 は GA27 の Phase 1・2 の後に着手する |
 | [E12](../_features/_completed/E12-ffi-extensions.md) FFI の拡張 | `extern` の構文とリンク指定は E12、bitcode 出力と言語間 LTO は PR08 |
@@ -272,6 +274,19 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第12フェーズ（Wave 9：Wave 5 の実装とレビューで見つけた問題の修正）の実装方針（2026-12-17）
+
+Wave 5（[PW05](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の E28〜E31 の実装とレビューで、直さずに残した問題と、Wave 5 より前からある問題を 13 件起票し（`_features/` の GA36〜GA43・E33〜E36 と、ビルド速度の [PB52](PB52-reduced-analysis-root-name-rule-under-package-scope.md)）、利用者の指示で、Wave 9 の親チケット [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) に束ねました。2026-12-18 に、E32（`@cfg`）の統合で残した項目の E37 と、トレインの統合のレビューで見つけた `api-diff`・`doc` のターゲットの E38 を足しました。性能の向上は、PB52 の縮小解析のほかは主張しません。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 9. Wave 5 の実装とレビューで見つけた問題の修正（`watch`・`check`・`audit`・`fetch`・`fmt` の入力と走査、`.tzlib` の取得の上限、系列の共存の表示と分離、パッケージの範囲の規則の結果、`@cfg` の診断の残り、`api-diff`・`doc` のターゲット） | [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) | [GA36](../_features/GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md)・[GA37](../_features/GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)・[GA38](../_features/GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md)・[GA39](../_features/GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)・[GA40](../_features/GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md)・[GA41](../_features/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md)・[GA42](../_features/GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)・[GA43](../_features/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)・[E33](../_features/E33-isolate-packages-whose-source-namespaces-collide.md)・[E34](../_features/E34-registry-index-entry-with-several-series-of-one-package.md)・[E35](../_features/E35-dependency-orphan-rule-when-packaging.md)・[E36](../_features/E36-diagnostics-and-editor-for-names-out-of-package-scope.md)・[E37](../_features/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)・[E38](../_features/E38-api-diff-and-doc-read-only-the-host-target.md)・[PB52](PB52-reduced-analysis-root-name-rule-under-package-scope.md) | E34 だけ要承認（registry の index の形式。承認がなければ外す）。PB52 と E33 は、PR の前に独立したレビューを受ける |
+
+- 子チケットは、完了済みの `PW05` に依存させました。Wave の順序の規則どおり `PW08` に依存させると、Wave 6〜8 の完了まで着手できませんが、子チケットはそれらの変更を前提にしません（`PW09` の D2）。
+- Wave 6〜8 のトレインとファイルが重なるので（`src/main.rs`・`src/lib.rs`・`src/driver.rs`・`src/check.rs`・`src/check/checker_expr.rs`・`src/polymorph.rs`・`src/kg_capture.rs`・章の原稿）、同じトレインに入れません。起票時は Wave 5 のトレインが進行中で、Wave 9 はそのマージの後の `main` から始めます。
+- トレインは 2 本で、どちらも 1 本のレーンです。1 本目は不具合の `GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`、2 本目は範囲の規則と系列の共存の追補と `@cfg` の残りの `PB52` → `E35` → `E36` → `E37` → `E33` → `E34` です。各トレインの子チケットは影響ファイルでつながる 1 つの連結成分なので、並列のレーンに分けません（`PW09` の D3）。どちらも `ci:full` で CI を回します。
+- `node scripts/repo-kb.mjs train` は Wave 6〜8 のチケットも同じ計画に選ぶので、トレインの構成は `PW09` の D3 に従います。
 
 ### 第11フェーズ（Wave 8：関数型の書き方の調査で見つけた不具合の修正）の実装方針（2026-12-17）
 
