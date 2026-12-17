@@ -43,6 +43,7 @@ aggregate の noundef、trap・分岐・反復・未知呼出しの memory effec
 その関数だけが使う OS API・定義のない `extern` のシンボル・C ランタイムはプラットフォームの検査にもリンクにも現れないので、
 以前は `E2002` やリンクの失敗だったビルドが通ります。入口か `export def` から到達するなら今までどおり失敗します。
 `--emit object`・`llvm`・`header`・`wasm`・`shared`・`bitcode` は公開関数をすべて出力します。
+`--emit tzlib` はコードを生成せず、パッケージのマニフェストとソースを 1 つのファイルに書き出します（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）。
 詳細は [出力とターゲット](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) にあります。
 
 プロファイル誘導最適化（PR07・PR19）の `--profile-generate DIR` と `--profile-use PATH` は、native の `exe`・`object`（macOS・Linux・Windows MSVC）と wasm32 の module、および `--lto thin` ビルドで、Clang が IR を機械語・bitcode に変換する際のオプション（`-fprofile-generate`・`-fprofile-use`）を追加します。
@@ -173,7 +174,7 @@ def answer :: i64 = 42
 
 説明の行を `@complexity`・`@since`・`@see` で始めると、宣言に計算量・版・関連する宣言を付けられます（新しい構文ではありません。`@deprecated` と同じ「行頭のタグ」の規則です）。各行の先頭の空白を除いた最初の語がタグそのもので、直後は行末か空白（スペースかタブ）です。`@complexityX` はタグではありません。値は、タグの後ろから行末までの前後の空白を除いたもの（空でもよい）です。`@complexity` と `@since` は最初の 1 行だけが有効で、`@see` は何行でも書けます。`tsuzuri doc` と LSP のホバーは、これらの行も説明として表示します。コンパイラは値を検査せず、診断も出さず、生成される IR も変わりません。標準ライブラリの値は `node scripts/gen-docs.mjs` と `cargo test --test std_tags` が検査し、標準コレクションの計算量の表（[標準コレクションの計算量](#標準コレクションの計算量)）は `@complexity` から作られます。書き方と規則は [構造化タグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/doc-comments.md) です。
 
-`tsuzuri doc <file|directory> -o <outdir> [--json]` コマンドは、プロジェクト全体の型検査を完了した後に、公開宣言のみを抽出して Markdown 形式のドキュメントを生成します。
+`tsuzuri doc <file|directory> -o <outdir> [--json]` コマンドは、プロジェクト全体の型検査を完了した後に、公開宣言のみを抽出して Markdown 形式のドキュメントを生成します。入力には `.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）も渡せます。
 ライブラリのドキュメント生成に対応するため、ディレクトリ入力であっても `Main.tz` の存在は必須としません。階層化されたモジュールのページは `Geometry.Point.md`（見出しおよび一覧での表示表記は `Geometry::Point`）、モジュール一覧ページは `index.md` として出力されます。
 ページ名は決定論的にソートされ、ページ内のシグネチャはソースコードでの出現順序に従います。型変数、制約、region、およびアクティブパターンの宣言名が忠実に保持されます。
 型クラスは常に public としてメソッドを含めて出力され、個々の `instance` 実装はドキュメント化されません。定数 `const` は型のみが表示され、初期化式の内容は省略されます。
@@ -202,8 +203,8 @@ doc コメントの本文の 0 桁目から始まる `` ``` ``（3 個以上）�
 
 ### 公開 API の差分（api-diff）
 
-`tsuzuri api-diff <old> <new> [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、変更を 1 行ずつ標準出力へ出します（G19 Phase 2）。`<old>` と `<new>` はそれぞれディレクトリか、そのルートの中のファイルで、`Main.tz` は要りません。引数が 2 つでない場合、`--json`／`--effective` を重複して指定した場合、ほかのオプションを渡した場合は `E2000` で、終了コード 2 です。フラグは入力の前後に置け、`--` 以降はパスです。
-比べるのは、ルートのパッケージ（マニフェストのない入力ではすべてのソース）の、`private` でない `def`、`extern def`、`extern type`、`record`、`union`、`type`、`const`、すべての `class`、`instance`、ビルダーの別名（`@alias`）です。`tsuzuri doc` と同じ宣言の走査でシグネチャの文字列を作ります。型検査はせず、git と registry の依存は取得せず（`Tsuzuri.lock` も読まず）、依存パッケージの宣言は API に入れません。`test`、`bench`、本体、トップレベルの式は見ません。構文エラーは診断として出し、終了コード 1 です。
+`tsuzuri api-diff <old> <new> [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、変更を 1 行ずつ標準出力へ出します（G19 Phase 2）。`<old>` と `<new>` はそれぞれディレクトリか、そのルートの中のファイルか、`.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）で、`Main.tz` は要りません。引数が 2 つでない場合、`--json`／`--effective` を重複して指定した場合、ほかのオプションを渡した場合は `E2000` で、終了コード 2 です。フラグは入力の前後に置け、`--` 以降はパスです。
+比べるのは、ルートのパッケージ（マニフェストのない入力ではすべてのソース）の、`private` でない `def`、`extern def`、`extern type`、`record`、`union`、`type`、`const`、すべての `class`、`instance`、ビルダーの別名（`@alias`）です。`tsuzuri doc` と同じ宣言の走査でシグネチャの文字列を作ります。型検査はせず、git と registry の依存は取得せず（`Tsuzuri.lock` も読まず）、依存パッケージの宣言は API に入れません。`test`、`bench`、本体、トップレベルの式は見ません。構文エラーは診断として出し、終了コード 1 です。`doc` と同じく、コンパイラを動かしているマシンのターゲットのソースと宣言だけを読むので（[ターゲット別のソース（`[sources]`）](#ターゲット別のソースsources)、[宣言ごとのターゲットの条件（`@cfg`）](#宣言ごとのターゲットの条件cfg)）、ほかのターゲットの宣言やディレクトリだけを変えても変更として報告されず、終了コードは 0 のままです（両方のコマンドの `--target` は、後続のチケット E38 で扱います）。
 宣言は `名前空間::モジュール.宣言` で見分けます。record の field、union の case、class のメソッドは `.名前` を足し、`instance` は宣言したモジュールで修飾した `Module.Class<Type>`、アクティブパターンは `(|Even|Odd|)` が名前です。シグネチャの型変数・region・宣言した長さパラメーター（`const N: i64`）の名前は最初に出てきた順の連番に置き換えて比べるので、名前の違い（`'a` と `'t`、`N` と `M`）は変更になりません。制約の順序と、定義のラムダが受け取る引数の個数も違いにしません。[匿名共用体](#匿名共用体)は書いた入れ子をフラット化し要素を並べ替えて比べるので、要素の順序の違いも変更になりません（既定の構文比較は型別名を展開しないので、`(Meters | string)` と `(f64 | string)` は別の型です。`--effective` では同じ型です）。ただし、既定の構文比較が読む、チェッカーの拒否する名前だけが違う要素（`(Maybe<'a> | Maybe<'b>)`、`E1041`）の順を決める描画は 1 つの宣言につき 4,096 回までなので、そのような要素の組でシグネチャのほかの部分にも名前が現れるものを多く持つシグネチャや、そのような要素が多く対称なシグネチャでは、要素の順序の違いを変更と報告することがあります。名前空間（パッケージの `namespace` を含む）やモジュール名を変えると、すべての宣言が削除と追加になり、`changed namespace` の行が 1 行足されます。
 breaking は、公開宣言の削除、シグネチャ（型、制約、region、型パラメーター、`export`）の変更、record の field の追加・削除・変更・並べ替え（構築式が壊れる）、union の case の追加・削除・変更・並べ替え（網羅的な `match` が壊れる）、既定の実装のない class メソッドの追加、メソッドの削除・シグネチャの変更・既定の実装の削除、superclass の変更、`deriving` と `instance` の削除です。non-breaking は、宣言、`export`、`instance`、`deriving` の追加、既定の実装のある class メソッドの追加、説明の変更、`@deprecated` の追加と削除です。
 出力は、テキストなら `breaking: removed def Main.g` のように `<severity>: <action> <kind> <name>` で始まる行（後ろに宣言のシグネチャが続き、breaking が先で、それぞれ名前順）、`summary: N breaking, M non-breaking`、省略や版の `note:` 行です。`--json` なら JSON Lines で、変更の行のキーは `type`（`change`）、`severity`、`action`、`kind`、`name`、`old`、`new`、`note`、最後の行のキーは `type`（`summary`）、`breaking`、`non_breaking`、`omitted`、`old_version`、`new_version`、`compatible_versions` です。キーは増えることはあっても、消えたり名前が変わったりしません。出す変更は 1000 件までで（breaking を先に）、超えた分は `omitted` と `note: N more changes not shown` に入ります。同じ入力からは同じ出力が出ます。
@@ -216,6 +217,7 @@ breaking は、公開宣言の削除、シグネチャ（型、制約、region�
 
 `tsuzuri fmt [--check] <file|directory> [--json]` コマンドは、コードの意味論を一切変更することなく、空白文字とインデントを保守的かつ美しく整えます。
 ディレクトリを指定した場合は、その直下に存在する `.tz`、`.tt`、`.tc` ファイルのみが対象となり、型検査、LLVM、エントリーポイントの解決は不要です。
+`Tsuzuri.toml` に `[sources]` があるディレクトリを指定した場合は、そのパッケージのすべてのターゲットのソースが対象になります（[ターゲット別のソース（`[sources]`）](#ターゲット別のソースsources)）。
 4 スペースのインデント、演算子や区切り記号の周囲の空白、コメント外の行末空白の除去、およびファイル末尾の単一改行を適用します。
 行幅に応じた自動改行、宣言の並べ替え、式の構造変更は行いません。明示的な関数呼び出しや添字アクセスと、空白区切りの引数適用の構文的差異は確実に保持されます。推奨されるネスト深さ・行幅・記法・命名規約については [コーディングスタイル](#コーディングスタイル) を参照してください。
 コメント本文および文字列リテラルの内容はバイト単位で完全に保持され、先頭 BOM と shebang 行も維持されます。出力される改行コードは、ファイル内の CRLF の出現数が孤立 LF より多ければ CRLF、それ以外は LF に統一されます。
@@ -330,14 +332,15 @@ namespace = "Acme::App"
 geometry-core = { path = "../geometry-core" }
 ```
 
-**権限（E15）**: ルートのマニフェストの `[capabilities]` の `allow = [...]` と、依存の項目の `capabilities = [...]`（path・git・registry のすべて。`native` のあと）で、パッケージが外の世界に触れる権限を宣言できます。権限は `env`・`ffi`・`fs`・`gpu`・`net`・`process`・`random`・`stdio`・`time` の 9 個です。ルートに `[capabilities]` があるか、ルートの依存の項目のどれかに `capabilities` があるときだけ検査します（なければ解析も走らず、出力は変わらない）。ルートは `allow`（`[capabilities]` がなければ全権限）、依存はすべての入辺の「親の実効の権限 ∩ 項目の `capabilities`（なければ空）」の積です。検査は型検査・特殊化の後の型付き IR で、各パッケージの関数の本体（呼ばれない関数とインスタンス化したジェネリック関数を含む。テストとベンチマークを除く）が直接参照する std の関数と `extern` の関数（`ffi`）を数えます。コンパイラが足す入口の使う権限も数えます: 結果を表示するトップレベルのコード（`unit` でない値で終わるもの）は `stdio`、コマンドライン引数を受け取る `def main :: Array<string> -> i32` は `env`、`extern` で宣言した `main`（入口がホストの関数を呼ぶ）は `ffi` で、その宣言が使用の地点です。std の関数の権限は、本体が参照する私的な組み込み関数（`Os.__read`・`Os.__write` は参照する std のファイルで `fs` か `env`）と std の関数の依存クロージャ、`Gpu.request` などの明示の 5 つから決まります。std が宣言する `extern` の関数（`Blas`・`Lapack` の BLAS・LAPACK のルーチン。NC12）を本体が参照する std の関数は `ffi` を使います（`Blas.matmul`・`Lapack.solve` など 9 個）。std の `extern` の宣言はパッケージの宣言ではないので、`tsuzuri audit` の `extern` の行には出ず、それを呼ぶ std の関数への参照が `ffi` の使用の地点になります。許可の外は `E1036`（`capability_denied`。`check`・`build`・`run`・`test`・`bench` がコード生成の前に出す。`doc` と LSP は検査しない）です。実行時のサンドボックスではありません。
+**権限（E15）**: ルートのマニフェストの `[capabilities]` の `allow = [...]` と、依存の項目の `capabilities = [...]`（path・git・registry・`.tzlib` の URL のすべて。`native` のあと）で、パッケージが外の世界に触れる権限を宣言できます。権限は `env`・`ffi`・`fs`・`gpu`・`net`・`process`・`random`・`stdio`・`time` の 9 個です。ルートに `[capabilities]` があるか、ルートの依存の項目のどれかに `capabilities` があるときだけ検査します（なければ解析も走らず、出力は変わらない）。ルートは `allow`（`[capabilities]` がなければ全権限）、依存はすべての入辺の「親の実効の権限 ∩ 項目の `capabilities`（なければ空）」の積です。検査は型検査・特殊化の後の型付き IR で、各パッケージの関数の本体（呼ばれない関数とインスタンス化したジェネリック関数を含む。テストとベンチマークを除く）が直接参照する std の関数と `extern` の関数（`ffi`）を数えます。コンパイラが足す入口の使う権限も数えます: 結果を表示するトップレベルのコード（`unit` でない値で終わるもの）は `stdio`、コマンドライン引数を受け取る `def main :: Array<string> -> i32` は `env`、`extern` で宣言した `main`（入口がホストの関数を呼ぶ）は `ffi` で、その宣言が使用の地点です。std の関数の権限は、本体が参照する私的な組み込み関数（`Os.__read`・`Os.__write` は参照する std のファイルで `fs` か `env`）と std の関数の依存クロージャ、`Gpu.request` などの明示の 5 つから決まります。std が宣言する `extern` の関数（`Blas`・`Lapack` の BLAS・LAPACK のルーチン。NC12）を本体が参照する std の関数は `ffi` を使います（`Blas.matmul`・`Lapack.solve` など 9 個）。std の `extern` の宣言はパッケージの宣言ではないので、`tsuzuri audit` の `extern` の行には出ず、それを呼ぶ std の関数への参照が `ffi` の使用の地点になります。許可の外は `E1036`（`capability_denied`。`check`・`build`・`run`・`test`・`bench` がコード生成の前に出す。`doc` と LSP は検査しない）です。実行時のサンドボックスではありません。
 
-依存先パッケージにも、`name` と `version` を記述した有効な `Tsuzuri.toml` マニフェストが必須であり、依存関係テーブルのキー名は依存先マニフェストの実際の `name` と完全に一致させる必要があります。`version` には空でない任意のバージョン文字列を指定しますが、ローカルパス依存においてはバージョン解決（セマンティックバージョニングによる自動選択など）には使用されません。
+`path` には、パッケージのディレクトリのほかに、パッケージを 1 つにまとめたファイル `.tzlib` も書けます（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）。
+依存先パッケージにも、`name` と `version` を記述した有効な `Tsuzuri.toml` マニフェストが必須であり、依存関係テーブルのキー名は依存先マニフェストの実際の `name` と完全に一致させる必要があります。項目の先頭に `package = "<name>"` を書いたときは、キーではなく `package` の値が依存先の `name` と一致する必要があり、キーには別の名前を付けられます（[直接依存だけを名指しできる名前解決と版の共存](#直接依存だけを名指しできる名前解決と版の共存)）。`version` には空でない任意のバージョン文字列を指定しますが、ローカルパス依存においてはバージョン解決（セマンティックバージョニングによる自動選択など）には使用されません。
 パッケージ名 `name` は小文字の ASCII kebab-case（各構成要素は英字で始まり、全体で最大 255 バイト）で記述します。例えば `geometry-core` のデフォルト名前空間は `GeometryCore` となります。
 `[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみであり、それ以外の未知のキーは `E0002`（`unknown package key; expected name, version, or namespace`）で拒否されます。すべてのパッケージ（ルートおよび path・git・registry 依存）、マニフェストを持たない入力、`script`、`repl`、`fmt`、および標準ライブラリは単一の現行言語仕様で解析されます。バージョン管理と互換性の原則は [安定性と互換性の方針](stability.md) に記載しています。
 マニフェスト内の `namespace` キーは任意指定であり、パッケージのデフォルト名前空間を明示したい場合に `Acme::Tools` のように識別子を `::` で結合して指定します（最大 16 階層・255 バイト、先頭要素として `std` および標準ライブラリの予約名を使用することは禁止）。`Acme.Tools` のようにドット `.` で区切った不正な形式は `E1011` エラーとなります。
 依存パッケージ内の `Point.tz` は `GeometryCore::Point`（`namespace = "Acme::Tools"` の場合は `Acme::Tools::Point`）となり、依存パッケージの内部コードからであっても完全修飾して安全に参照されます。ルートパッケージには不要なプレフィックスは付与されず、依存パッケージ側に `Main.tz` が存在していてもルートプロジェクトのエントリーポイントとして誤認されることはありません。
-正規化されたルートパスが同一であるパッケージは共有され、循環依存、同一名を持つ別パスのパッケージの重複、ルートパッケージとの名前空間の衝突、予約名前空間の使用、およびシンボリックリンクは `E1011` エラーとして厳格に拒否されます。
+正規化されたルートパスが同一であるパッケージは共有され、循環依存、ルートパッケージのモジュールと依存パッケージの名前空間の衝突、予約名前空間の使用、およびシンボリックリンクは `E1011` エラーとして厳格に拒否されます。ルートパッケージのモジュールの衝突（`module_namespace_collision`）は、依存パッケージの名前空間と、ルートのマニフェストが依存に付けた `namespace` の両方について検査されます。名前空間が同じ 2 つのパッケージは、パッケージ名か版の互換の範囲が違えば別々のパッケージとして読み込まれます。パッケージ名と互換の範囲がどちらも同じとき、またはどちらかの `version` が `MAJOR.MINOR.PATCH` の形でないときは、区別できないので `E1011`（`ambiguous_package_root`）です。1 つのパッケージの直接依存どうし、または直接依存とそのパッケージ自身の名前空間が同じになる場合は `E1011`（`duplicate_dependency_namespace`）です。
 パッケージ依存グラフは最大 1024 パッケージ、依存深度最大 128、プロジェクト全体のソースファイル数最大 4096 件までに制限され、超過時は `E1017` リソース上限エラーとなります。ネストした依存パッケージのルートを親パッケージとして二重に重複走査することはありません。
 マニフェストの文法は、上記に示したセクションおよびキーのみを許容する安全な限定的 TOML です。コメント記号 `#`、空行、CRLF 改行、ダブルクォーテーションで囲まれた UTF-8 文字列、ならびにエスケープシーケンス `\"`、`\\`、`\n`、`\r`、`\t` のみをサポートし、未知のキー、不正なエスケープ、あるいは未対応の TOML 構文は `E0002` エラーとなります。マニフェストの診断は原因の行と列を指します。未知のキーと 2 回目のキーはそのキー、形や規則に合わない値はその値、順序の違う節や未知の節はその見出し、足りない記号はそれがあるべき場所、`name` か `version` の欠落は `[package]` の見出し、依存の項目についての診断（パスが見つからない、名前が合わない、取得の誤りなど）はその項目の先頭のキー、名前空間の予約と衝突は `namespace`（なければ `name`）の値、`publish` の版の形と `Tsuzuri.lock` と食い違う版は `version` の値です。`Tsuzuri.lock` の `E2007` も、原因のキーか値（ないキーはそれを持つべきオブジェクト、JSON の構文の誤りはその場所）を指します。
 マニフェストファイル、`Tsuzuri.lock`、および依存パッケージのソースコードも、すべてファイル出力保護機構の管理対象となります。外部モジュールを取り込む宣言は `using` のみであり、専用の `import` 宣言は存在しません。ビルドスクリプトの実行機能はありません。
@@ -347,15 +350,315 @@ geometry-core = { path = "../geometry-core" }
 別リポジトリのパッケージは、commit を固定した git 依存 `name = { git = "https://...", rev = "<40 桁の小文字 16 進>" }` として宣言できます（キーはこの順序で 1 行に書きます）。URL は `https://` または `file:///` で始まる 2,048 バイト以下の印字可能 ASCII で、空白・`@`（資格情報）・`?`・`#`・`\` を含められず、`rev` は完全な commit ID に限られます。ブランチ・タグ・短縮形・`http://`・`ssh://` は `E0002` エラーです。
 git 依存を取得するのは `tsuzuri fetch <directory>` だけです。PATH の `git`（2.32 以降）を起動し、利用者とシステムの git 設定・hooks・資格情報の問い合わせを無効にした一時的な bare リポジトリへ commit を取得し、`ls-tree` と `cat-file --batch` でルートの `Tsuzuri.toml` と `.tz`／`.tt`／`.tc`（`.` で始まる要素を含まないパス）だけを読み出します。作業木は作らず、ファイルは Tsuzuri 自身がビルドキャッシュの保存先の `packages/git/<sha256>/` へ書き込みます。シンボリックリンク、submodule、危険なパス、大文字小文字だけが異なるパス、UTF-8 でないファイル、ルートのマニフェストの欠如は `E2007`、ソースの上限は `E0003`／`E1017` で拒否されます。
 `sha256` はパッケージのルートからの `/` 区切りの相対パスと内容を、パスのバイト順に長さ付きで SHA-256 へ入れた値で、`fetch` はグラフ全体が解決したときだけ、ルートマニフェストの隣に正規形の JSON `Tsuzuri.lock`（`format` 1、パッケージ名順の `name`・`git`・`rev`・`sha256`）を書きます。内容が同じなら書き換えず、既存の項目と同じ名前・URL・rev で内容のハッシュが異なれば `E2007` で停止して lockfile を保持します。
-`check`／`build`／`run`／`test`／`doc`／`lsp` は `git` もネットワークも使わず、`Tsuzuri.lock` とストアだけから git 依存を読み、読み込んだ内容のハッシュを毎回照合します。lockfile の欠落・古い項目・形式違反、ストアにない依存、ハッシュの不一致は `E2007` です。git のパッケージは path 依存（`E1011`）と `[native]`（`E2000`）を持てず、`https://` から取得したパッケージは `file:///` の依存を持てません（`E2007`）。一つのパッケージ名はグラフ全体で一つの取得元（パス、一つの URL と rev、または registry）を指し、異なる取得元の要求は `E1011` です。
+`check`／`build`／`run`／`test`／`doc`／`lsp` は `git` もネットワークも使わず、`Tsuzuri.lock` とストアだけから git 依存を読み、読み込んだ内容のハッシュを毎回照合します。lockfile の欠落・古い項目・形式違反、ストアにない依存、ハッシュの不一致は `E2007` です。git のパッケージは path 依存（`E1011`）と `[native]`（`E2000`）を持てず、`https://` から取得したパッケージは `file:///` の依存を持てません（`E2007`）。一つのパッケージ名はグラフ全体で一つの取得元（パス、git の一つの URL と rev、`.tzlib` の一つの URL と `sha256`、または registry）を指し、異なる取得元の要求は `E1011` です。ルートのパッケージが `.tzlib` で名指ししたパッケージへの版の要求だけは、その `.tzlib` に解決されます（[複数の `.tzlib` が要求する版の統合](#複数の-tzlib-が要求する版の統合)）。
 
 #### registry 依存と版の解決
 
 `name = { version = "MAJOR.MINOR.PATCH" }` は registry の版の要求です（10 進・先頭の 0 なし。範囲演算子と pre-release は `E0002`）。要求はその版以上で互換の範囲（1.0.0 以降は同じ `MAJOR`、それより前は同じ `0.MINOR`）の版を受け入れます。
-registry はルートマニフェストの `[registry]`（`index = "<git URL>"`、省略可能な `rev = "<40 桁>"`）が指す git リポジトリで、`index/<name>.json` に各版の `version`・`git`・`rev`・`sha256`・`dependencies`（版の要求）を持ちます。Tsuzuri は公開の registry を運営せず、index は利用者や組織が置きます。依存パッケージの `[registry]` は読みません。
-`tsuzuri fetch` は index を git で取得し、グラフのマニフェストの要求から index の依存をたどる最小版選択（選ばれなかった版の要求も含めてたどり、各パッケージの互換の範囲ごとに要求の最小版のうち最新のものを選ぶ。Go の MVS と同じ）で版を決めます。選ぶ版は要求された版のいずれかで、index にない版は `E2007`、選んだ版の依存をたどって届く要求に互換の範囲が違うものがあれば一つの名前に一つの版の規則により `E1011` です（選ばれなかった版だけが述べる要求は衝突になりません）。選んだ版からたどれるパッケージだけを git 依存と同じ方法で取得し、内容の SHA-256 と取得したマニフェストの名前・版・依存が index の項目と一致することを検査し（不一致は `E2007`）、`Tsuzuri.lock` を `format` 2（registry のパッケージに `version` を追加）で書きます。git 依存だけの lockfile は `format` 1 のままで、両方を読めます。`Tsuzuri.lock` の同じ版の `sha256` と index が食い違えば `E2007` で停止します。
+registry はルートマニフェストの `[registry]`（`index = "<git URL>"`、省略可能な `rev = "<40 桁>"`）が指す git リポジトリで、`index/<name>.json` に各版の `version`・`git`・`rev`・`sha256`・`dependencies`（版の要求）を持ちます。`.tzlib` として公開した版は、`git`・`rev` の代わりに `tzlib`（ファイルの URL）を持ちます（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。Tsuzuri は公開の registry を運営せず、index は利用者や組織が置きます。依存パッケージの `[registry]` は読みません。
+`tsuzuri fetch` は index を git で取得し、グラフのマニフェストの要求から index の依存をたどる最小版選択（選ばれなかった版の要求も含めてたどり、各パッケージの互換の範囲ごとに要求の最小版のうち最新のものを選ぶ。Go の MVS と同じ）で版を決めます。選ぶ版は要求された版のいずれかで、index にない版は `E2007` です。同じパッケージ名への要求でも、互換の範囲が違うもの（`1.x` と `2.x`、`0.1.x` と `0.2.x`）は別々のパッケージとして扱われ、範囲ごとに 1 つの版が選ばれます（[直接依存だけを名指しできる名前解決と版の共存](#直接依存だけを名指しできる名前解決と版の共存)）。選んだ版からたどれるパッケージだけを git 依存と同じ方法で取得し、内容の SHA-256 と取得したマニフェストの名前・版・依存が index の項目と一致することを検査し（不一致は `E2007`）、`Tsuzuri.lock` を `format` 2（registry のパッケージに `version` を追加）で書きます。git 依存だけの lockfile は `format` 1 のままで、両方を読めます。1 つのパッケージ名に複数の版があるときは `format` 3 で、同じ `name` の項目を版の順に並べます（`format` 1・2 で同じ `name` が 2 回現れる lockfile と、`format` 3 で互換の範囲が同じ版が 2 つある lockfile は `E2007`）。`Tsuzuri.lock` の同じ版の `sha256` と index が食い違えば `E2007` で停止します。
 ビルドは index を読まず、`Tsuzuri.lock` の版が要求を満たすことと内容のハッシュを照合します。registry のパッケージは版の要求だけを依存に持て（`E1011`）、`[native]` を持てません（`E2000`）。
-`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。
+`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。`.tzlib` として公開する版の項目は、`tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL>` が出力します（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。
+
+#### 単一ファイルのパッケージ（`.tzlib`）
+
+`tsuzuri build <directory> --emit tzlib [-o <name>.tzlib]` は、パッケージを 1 つのファイル `.tzlib` に書き出します（E28）。`.tzlib` に入るのは、そのパッケージ自身の `Tsuzuri.toml` と `.tz`／`.tt`／`.tc` のソースだけです。依存パッケージの中身は入らず、依存は `Tsuzuri.toml` の `[dependencies]` の項目として残ります。ソースをそのまま持つので、ジェネリクス、型クラス（`.tt`）、ビルダー（`.tc`）、`const def`、所有権の検査、`[capabilities]` は、パッケージのディレクトリを依存にした場合と同じに働き、生成される LLVM IR も同じです。
+
+書き出す前に、`test` と同じ読み込み（`Main.tz` は要らず、全モジュールと依存を読む）でパッケージ全体が検査されます。型・所有権・権限の誤りが 1 つでもあれば `.tzlib` は書かれません。警告は表示され、`--deny-warnings` を付けると警告でも書かれません。入力がファイルのときは、そのファイルのあるディレクトリのパッケージが対象です。
+
+- **出力先**: `-o` を省くと、パッケージのディレクトリの `<[package] の name>.tzlib` に書かれます。`-o` のパスは `.tzlib` で終わる必要があり（大文字・小文字は区別されません）、ほかの名前は `E2000`（`output_extension_invalid`）です。出力は一時ファイルに書いてから rename で置かれます。ディレクトリ、シンボリックリンク、プロジェクトのソースとマニフェストは置き換えられません（`E2003`）。
+- **入るファイル**: `Tsuzuri.toml` と、モジュールの探索が見つけるソースです。`.` で始まる要素のあるパス、知識グラフのディレクトリ、依存パッケージのディレクトリ、`Tsuzuri.lock`、ほかの拡張子のファイルは入りません。
+- **改行**: `\r\n` は `\n` に直してから格納されます。同じパッケージからは、どのホストでも 1 バイトも違わない `.tzlib` ができます。`\n` が続かない `\r` を含むファイルは `E2007`（`tzlib_invalid`）です。
+- **書き出せないパッケージ**: `Tsuzuri.toml` のないディレクトリやファイルは `E2000`（`project_manifest_missing`）です。`[native]` を持つパッケージは `E2000`（`native_link_setting_not_allowed`）です（`[native]` のパスは書き出したマシンのものだからです。`extern` の `@link("...")` はソースの一部なので入ります）。ディレクトリを指す path 依存は `E1011`（`dependency_kind_not_allowed`、メッセージは `a .tzlib package cannot declare directory path dependencies`）、git 依存も `E1011`（`dependency_kind_not_allowed`）です。ASCII の大文字・小文字だけが違うパスを持つパッケージと、path 依存のパスに `\` か `:` を含むパッケージは `E2007`（`tzlib_invalid`）です（`\` を区切りに、`:` をドライブ名に読むのは Windows だけで、ホストによって指すファイルが変わるためです）。
+- **使えないオプション**: `.tzlib` はどのターゲットのビルドも読むソースなので、コード生成のオプションは `E2000` です。`--target`、`-O0`〜`-O3`、`-Os`、`-Oz`、`--cpu`、`--backend`、`--lto`、`-g`、`--debug-output`、`--debug-map`、`--strip`、`--trap-info`、`--trap-mode`、`--overflow-report`、`--allocator`、`--freestanding`、`--subsystem`、`--cet-compat`、`--cf-guard`、`--wasm-feature`、`--wasm-host`、`--wasm-max-memory`、`--wasm-stack-size`、`--wasm-opt`、`--emit-relocs`、`--profile-generate`、`--profile-use`、`--bolt-use`、リンク入力（`--link`、`-l`、`-L`、`--framework`、`-F`、`--rpath`）が当たります。`--deny-warnings`、`--warn`、`--json`、`--no-cache`、`--no-server`、`--kg`、`--no-kg`、`--kg-dir` は使えます。
+
+**ファイル形式（format 1）**: 整数はすべてリトルエンディアンで、パディングはありません。
+
+| オフセット | バイト数 | 内容 |
+| --- | --- | --- |
+| 0 | 8 | マジック `TZLIB\0\0\x01` |
+| 8 | 4 | `format_version`（`u32`。値は 1） |
+| 12 | 32 | `content_sha256`。格納したファイルの内容のハッシュ（`Tsuzuri.lock` の `sha256` と同じ計算）の 32 バイト |
+| 44 | 4 | `entry_count`（`u32`。2〜4097。`Tsuzuri.toml` 1 件とソース 1〜4096 件） |
+| 48 | 可変 | 目次。ファイルごとに `path_len`（`u32`。1〜1024）、パス（UTF-8 の `/` 区切りの相対パス）、`offset`（`u64`。本文の先頭からのバイト位置）、`length`（`u64`）。パスのバイト順で厳密に昇順 |
+| 目次の直後 | 可変 | 本文。目次の順に、間を空けずに並べた UTF-8 のテキスト |
+| 末尾の 32 バイト | 32 | `archive_sha256`。それより前の全バイトの SHA-256 |
+
+上限は、ファイル全体が 64 MiB、`Tsuzuri.toml` が 1 MiB、各ソースが 4 MiB（ソースファイルの上限と同じ）、ソースが 4,096 件、パスが 1,024 バイトかつ 16 要素、ディレクトリが 1,023 個です。超えると `E1017`（`tzlib_too_large`）です。
+
+**読み込み時の検証**: `.tzlib` を読むコマンドは、次の順に確かめてからファイルを使います。
+
+1. 長さ（80 バイト以上、64 MiB 以下）。
+2. マジックと `format_version`。
+3. `archive_sha256`。
+4. 目次。項目数、パスの長さと UTF-8、昇順、`offset` が前のファイルの終わりと同じであること、本文の長さと合うことを確かめます。`offset + length` はオーバーフローを検査して足します。
+5. ファイルの規則。`Tsuzuri.toml` がちょうど 1 件あり、マニフェストとして読めて、path 依存のパスが `\` と `:` を含まないこと。ほかのファイルが `.tz`／`.tt`／`.tc` のモジュールのパスであること（各ディレクトリ名と、拡張子を除いたファイル名が識別子で、ファイル名は ASCII の大文字で始まる。`..`、`.` で始まる要素、`\`、`:`、空白、記号を含むパスと、小文字や数字で始まるファイル名は当たりません）。ASCII の大文字・小文字だけが違うパスやディレクトリ名がないこと。本文が UTF-8 で `\r` を含まないこと。上の上限を超えないこと。
+6. ファイルから計算し直した `content_sha256`。
+
+形式の誤りは `E2007`（`tzlib_invalid`）、ハッシュの不一致は `E2007`（`tzlib_checksum_mismatch`）、上限の超過は `E1017`（`tzlib_too_large`）です。診断は、そのファイルを指す依存の項目（入力として渡したときはそのファイル）を指します。
+
+**依存としての `.tzlib`**: path 依存のパスが、拡張子 `.tzlib`（大文字・小文字は区別されません）の通常ファイルを指すとき、そのファイルがパッケージとして読み込まれます。新しいキーはありません。
+
+```toml
+[dependencies]
+geometry-core = { path = "vendor/geometry-core-0.2.0.tzlib", capabilities = [] }
+```
+
+- 依存のキーと `.tzlib` の中の `[package]` の `name` の一致、循環、名前空間の重複、`capabilities` の積、`trusted = true`、一つの名前に一つの取得元の規則は、ディレクトリの path 依存と同じです。パスの途中の要素は実在のディレクトリでなければならず、`.tzlib` へのシンボリックリンクは `E1011`（`symlink_not_followed`）です。`.tzlib` で終わる名前のディレクトリは、パッケージのディレクトリとして読まれます。
+- `.tzlib` のマニフェストに書ける依存は、registry の版の要求、ほかの `.tzlib` を指す path 依存、`.tzlib` の URL 依存（`tzlib = "<URL>"`）です。`.tzlib` を指す path は、その `.tzlib` のあるディレクトリからの相対パスです（`vendor/a.tzlib` の `b = { path = "b.tzlib" }` は `vendor/b.tzlib` です）。ディレクトリを指す path 依存と git 依存は `E1011`（`dependency_kind_not_allowed`）、`[native]` は `E2000`（`native_link_setting_not_allowed`）で、診断はその `.tzlib` を指す依存の項目に出ます。`.tzlib` で終わらない path は、指す先があるかどうかを調べずに `E1011` になります。版の要求は、利用側のプロジェクトの `tsuzuri fetch` と `Tsuzuri.lock` で解決されます。
+- 検証を通ったファイルは、ビルドキャッシュの保存先の `packages/tzlib/<content_sha256 の 16 進>/` に展開されます。マニフェストとソースの内容は検証した `.tzlib` から読まれ、展開先はそのソースのパスになります。エディターの定義ジャンプと `-g` のデバッグ情報は、この実ファイルを指します。すでにある展開先は、内容のハッシュが一致すれば再利用され、一致しなければ `.tzlib` の内容で置き換えられます。内容を展開先から読まないので、ほかのプロセスが展開先を置き換えている間も読み込みは失敗しません。
+- キャッシュの保存先がないとき（`TSUZURI_CACHE_DIR=`）、保存先に書けないとき、`build`・`run`（`watch build` を含む）に `--no-cache` を付けたときは、展開されません。ビルドは成功し、生成される IR は同じです。このときソースのパスは `vendor/geometry-core-0.2.0.tzlib/Shapes/Area.tz` のように `.tzlib` のパスの下の名前になり、実ファイルはありません。
+- 内容が同じ `.tzlib` は、置き場所やファイル名が違っても 1 つのパッケージです。展開されるかどうかで、プロジェクトが読み込めるかどうかは変わりません。ただし、その `.tzlib` の path 依存が、ファイルごとのディレクトリから違うパッケージ（同じファイルでも、内容が同じファイルでもないもの）を指すときは、1 つのパッケージにできないので `E1011`（`conflicting_dependency_source`）です。メッセージは 2 つのファイルと、その依存のキーを示します。path 依存は、どちらのファイルについても依存の走査と同じ規則で解決されるので、シンボリックリンクを通る path は、2 つ目のファイルでも `E1011`（`symlink_not_followed`）です。
+- `.tzlib` を依存にしたプロジェクトの出力は、その `.tzlib` を置き換えられません（`E2003`）。内容が同じ `.tzlib` を複数の場所で名指ししたときは、そのどのファイルも、それぞれのファイルの path 依存の `.tzlib` も置き換えられません。`tsuzuri doc` の出力先のディレクトリが、入力または依存の `.tzlib` を含むときも `E2003`（`doc_output_contains_sources`）です。`tsuzuri kg build`・`tsuzuri kg clean` の知識グラフのディレクトリが依存の `.tzlib` を含むときは `E2009`（`kg_not_ours`）、`--emit app` が置き換える `.app` が含むときは `E2003`（`output_overwrites_input`）です。
+- path 依存の `.tzlib` は `Tsuzuri.lock` に記録されません。コマンドのたびにファイルが読まれ、検証されます。`tsuzuri watch` は `.tzlib` の差し替えを監視しません。
+
+**入力としての `.tzlib`**: `tsuzuri check <pkg.tzlib>`、`tsuzuri doc <pkg.tzlib> -o <outdir>`、`tsuzuri audit <pkg.tzlib>`、`tsuzuri api-diff <old> <new>`（ディレクトリと混ぜられます）は、`.tzlib` をルートのパッケージとして読みます。入力の `.tzlib` は展開されず、`.tzlib` の隣にも何も書かれません（`check` は知識グラフを書きません）。`.tzlib` が持つ `.tzlib` の path 依存は、上の規則で読み込まれ、展開されます。版の要求か URL 依存を持つ `.tzlib` を入力にしたとき、依存を読むコマンド（`check`、`doc`、`audit`、`api-diff --effective`、`publish`）は、その `.tzlib` と同じディレクトリの `Tsuzuri.lock` を使います。`--emit tzlib` の既定の出力先はパッケージのディレクトリなので、そこにはパッケージの `tsuzuri fetch` が書いた lockfile があります。同じディレクトリに `Tsuzuri.lock` がなければ `E2007`（`lockfile_missing`）です。`build`・`run`・`test`・`bench` に `.tzlib` を渡すと `E2000`（`input_extension_invalid`）、`.tzlib` へのシンボリックリンクを渡すと `E1011`（`symlink_not_followed`）です。
+
+#### URL と registry で配布する `.tzlib`
+
+`.tzlib` は、git リポジトリなしで、ファイルの URL から取得できます（E29）。URL で直接名指しする方法と、registry の版として公開する方法があります。どちらも、取得するのは `tsuzuri fetch` だけです。
+
+**URL 依存**: 依存の項目に、`.tzlib` の URL と、その内容のハッシュを書きます（キーはこの順序で 1 行に書きます。後ろに `trusted`・`capabilities` を付けられます）。
+
+```toml
+[dependencies]
+geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzlib", sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", capabilities = [] }
+```
+
+- `tzlib` の URL の規則は git 依存の URL と同じで（`https://` か `file:///` で始まる 2,048 バイト以下の印字可能 ASCII。空白・`@`・`?`・`#`・`\` は不可）、パスの最後の要素が `.tzlib` で終わる名前でなければなりません（大文字・小文字は区別されません。`https://example.tzlib` のようにホストだけの URL は、パスがないので不可）。
+- `sha256` は 64 桁の小文字 16 進で、`.tzlib` の `content_sha256`（`Tsuzuri.lock` の `sha256` と同じ計算。`tsuzuri publish --tzlib-url` が出力する値）です。
+- 形の誤り、URL の規則の違反、`sha256` の形の誤りは `E0002`（`invalid_tzlib_dependency`）です。
+- 依存のキーと `.tzlib` の中の `name` の一致、循環、名前空間の重複、`capabilities` の積、`trusted = true` の規則は、ほかの依存と同じです。
+- URL で名指しした `.tzlib` のマニフェストに書ける依存は、registry の版の要求と `.tzlib` の URL 依存です。path 依存と git 依存は `E1011`（`dependency_kind_not_allowed`）、`[native]` は `E2000` で、診断はその `.tzlib` を名指しした項目に出ます。`https://` から取得した `.tzlib` は `file:///` の依存を持てません（`E2007` `file_url_after_https`）。
+
+**取得（`tsuzuri fetch`）**: パッケージストアに同じ `sha256` の内容がすでにあれば、何も取得されません。なければ、次の順に進みます。
+
+1. `file:///` の URL は、そのパスの通常ファイルが読まれます（`%XX` はデコードされます。シンボリックリンクとディレクトリは不可）。Windows では、`file:///C:/dist/name.tzlib` のように、デコードした後のパスがドライブ（`C:/` か `C:\`）で始まる URL だけを受け付けます。ドライブのないパスは作業ディレクトリからの相対パスになり、`//host/share` で始まるパスはネットワークの共有を開くので、どちらも `E2007`（`tzlib_download_failed`）です。`https://` の URL は、curl が一時ディレクトリへダウンロードします。
+2. 読んだファイルが、[読み込み時の検証](#単一ファイルのパッケージtzlib)と同じ手順で `.tzlib` として検証されます（64 MiB の上限、形式、`archive_sha256`、`content_sha256`）。
+3. `content_sha256` が、項目の `sha256`（registry の版では index の `sha256`）と比べられます。
+4. 一致したときだけ、内容がビルドキャッシュの保存先の `packages/tzlib/<sha256>/` に展開されます。検証を通らなかったファイルは、ストアに残りません。
+
+curl は、環境変数 `TSUZURI_CURL` のプログラムです。未設定のときは、Windows では `%SystemRoot%\System32\curl.exe`（なければ PATH の `curl`）、ほかのホストでは PATH の `curl` です。引数は `--globoff --proto =https --fail --silent --show-error --location --max-redirs 5 --max-filesize 67108864 -o <一時ファイル> <URL>` です。`--globoff` を付けるので、URL の `[`・`]`・`{`・`}` は curl のパターンとして展開されず、書いたとおりの 1 つの URL だけが取得されます。`https` 以外へのリダイレクトには従いません。
+
+読み込むのは、取得したファイルの先頭から 64 MiB と 1 バイトまでです（超えていれば `E1017`）。ダウンロードの大きさを止めるのは curl の `--max-filesize` です。curl 8.4.0 より前の版は、サーバーが `Content-Length` を送らない応答にこの上限を適用しません。その場合、一時ファイルは 64 MiB を超えて大きくなることがあります（一時ファイルは、コマンドの終わりに消されます）。
+
+取得できない（ファイルがない、通常ファイルでない、読む権限がない、curl が起動しない、curl が失敗した）ときは `E2007`（`tzlib_download_failed`）、`.tzlib` として読めないときは `E2007`（`tzlib_invalid`・`tzlib_checksum_mismatch`）か `E1017`（`tzlib_too_large`）、内容のハッシュが項目の `sha256` と違うときは `E2007`（`tzlib_checksum_mismatch`。registry の版では `registry_checksum_mismatch`）です。
+
+**`Tsuzuri.lock` の `format` 3**: `.tzlib` の項目が 1 件でもある lockfile は `format` 3 で書かれます。`.tzlib` の項目は、`git`・`rev` の代わりに `tzlib`（URL）を持ちます。
+
+```json
+{
+  "format": 3,
+  "packages": [
+    {
+      "name": "geometry-core",
+      "tzlib": "https://example.org/releases/geometry-core-1.2.0.tzlib",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
+```
+
+registry の版として取得した `.tzlib` の項目には、`name` の次に `version` が入ります。git の項目の形は変わりません。`.tzlib` の項目がない lockfile は、これまでどおり `format` 1（git 依存だけ）か `format` 2（registry のパッケージあり）で、1 バイトも変わりません。コンパイラは 3 つの形式をすべて読みます。`format` 1・2 の lockfile に `tzlib` のキーがあると `E2007`（`invalid_lockfile`）です。
+
+`check`／`build`／`run`／`test`／`doc`／`lsp` は curl もネットワークも使いません。`Tsuzuri.lock` の項目（URL 依存は URL と `sha256` が一致する項目、registry の版は要求を満たす版の項目）からストアの `packages/tzlib/<sha256>/` を読み、読み込んだ内容のハッシュを毎回照合します。項目がない、ストアにない、内容が違うときは、git 依存と同じ `E2007` です。パッケージストアがないとき（`TSUZURI_CACHE_DIR=`）は、git 依存と同じく読み込めません。
+
+**registry の版としての `.tzlib`**: `index/<name>.json` の `versions` の項目は、`git`・`rev` の代わりに `tzlib` を持てます。
+
+```json
+{
+  "version": "1.2.0",
+  "tzlib": "https://example.org/releases/geometry-core-1.2.0.tzlib",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "dependencies": {
+    "common": "1.1.0"
+  }
+}
+```
+
+1 つの項目に `tzlib` と `git`・`rev` の両方がある、またはどちらもないと、`E2007`（`registry_index_invalid`）です。版の選び方（最小版選択）、マニフェストの名前・版・依存が index の項目と一致することの検査、registry のパッケージが版の要求だけを依存に持てることは、git の項目と同じです。`https://` から取得した index は、`file:///` の `.tzlib` を指せません（`E2007`）。
+
+**公開（`tsuzuri publish --tzlib-url`）**: `tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL> [--tzlib <built.tzlib>] [--json]` は、上の形の項目を標準出力に出します。index への反映は、git の項目と同じく index リポジトリへの commit です。
+
+- 入力はパッケージのディレクトリか、その `.tzlib` です。どちらも `test` と同じ読み込みで型検査され、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）が確かめられます。
+- `sha256` は、そのパッケージから `tsuzuri build --emit tzlib` が書く `.tzlib` の `content_sha256` です。
+- 入力がディレクトリのとき、`--tzlib <built.tzlib>` を付けると、そのファイルの `content_sha256` がディレクトリの内容と一致することが確かめられます。一致しなければ `E2007`（`published_package_mismatch`）です。
+- `--tzlib-url` の URL の規則は URL 依存と同じで、違反は `E2000`（`invalid_publish_tzlib_url`）です。`--git`・`--rev` との併用は `E2000`（`option_conflict`）です。
+- `publish` は URL のファイルを取得しません。出力した `sha256` と同じ内容の `.tzlib` を、その URL に置きます。
+
+#### 複数の `.tzlib` が要求する版の統合
+
+複数の `.tzlib` が同じパッケージの違う版を要求しても、互換の範囲（1.0.0 以降は同じ `MAJOR`、それより前は同じ `0.MINOR`）の中なら、グラフ全体で 1 つの版にまとまります（E29）。
+
+**registry がある場合**: `.tzlib` のマニフェストの版の要求は、path 依存・URL 依存・registry の版のどれで読み込まれた `.tzlib` のものでも、プロジェクトのほかの要求と一緒に最小版選択にかけられます。`lib-a` が `common = { version = "1.1.0" }` を、`lib-b` が `common = { version = "1.3.0" }` を要求すると、`common` は 1.3.0 の 1 つだけが取得され、両方がそれを使います。index に 1.4.0 があっても選ばれません。
+
+**registry がない場合（ベンダリング）**: ルートのパッケージが、あるパッケージを `.tzlib`（path 依存か URL 依存）で名指ししているとき、そのパッケージ名への版の要求は、グラフのどのパッケージが書いたものでも、その `.tzlib` に解決されます。`[registry]` も `Tsuzuri.lock` も要りません。
+
+```toml
+[dependencies]
+common = { path = "vendor/common-1.3.0.tzlib" }
+lib-a = { path = "vendor/lib-a.tzlib" }
+lib-b = { path = "vendor/lib-b.tzlib" }
+```
+
+- 名指しした `.tzlib` の `[package]` の `version` が、すべての要求を満たす（要求の版以上で、互換の範囲が同じ）必要があります。満たさない要求が 1 つでもあると `E1011`（`incompatible_dependency_versions`）で、メッセージは要求の版・要求したパッケージ・名指しした `.tzlib` の版を示し、診断はルートのマニフェストのその項目を指します。ルートのパッケージ自身が書いた版の要求も、キーの順序によらず、名指しした `.tzlib` に解決されます。
+- 互換の範囲が違う版の要求には、範囲ごとに 1 つの `.tzlib` を名指しします。2 つ目からは `package` でパッケージ名を書き、キーを変えます（例: `common-v2 = { package = "common", path = "vendor/common-2.0.0.tzlib", namespace = "Acme::CommonV2" }`）。名指しした `.tzlib` のどれとも互換の範囲が合わない要求は、上と同じ `E1011` です。
+- この規則が働くのは、ルートのパッケージの `[dependencies]` の項目だけです。依存パッケージが `.tzlib` で名指ししたパッケージに、別のパッケージが版を要求すると、これまでどおりエラーです。`tsuzuri fetch` は「一つの名前に一つの取得元」の規則の `E1011`（`conflicting_dependency_source`）を報告します。ほかのコマンドは、パッケージを名前の順に読み、版の要求を先に読むとそれを registry の要求として解決しようとするので、`Tsuzuri.lock` に項目がなければ `E2007`（`lockfile_missing` など）を報告し、`.tzlib` の項目を先に読むと同じ `E1011` を報告します。
+- ディレクトリを指す path 依存と git 依存は、版の要求の代わりになりません（`E1011`）。
+- registry と併用すると、`tsuzuri fetch` は、名指しされたパッケージ名を index に問い合わせません。
+
+互換の範囲が違う版（`1.x` と `2.x`）の要求は、1 つにまとまりません。範囲ごとに別のパッケージとして読み込まれ、同じビルドの中で共存します（次の節）。
+
+#### 直接依存だけを名指しできる名前解決と版の共存
+
+**名指しできる範囲（E30）**: パッケージのコードが名前で参照できるのは、そのパッケージ自身のモジュール、そのパッケージの `Tsuzuri.toml` の `[dependencies]` に書いたパッケージ（直接依存）のモジュール、標準ライブラリの 3 つだけです。名前空間のパス、`using`、モジュール名を付けない型名・union のケース名・型クラス名・アクティブパターン名・ビルダーの別名のすべてに、この範囲が適用されます。
+
+- **以前との違い**: 依存パッケージがさらに依存しているパッケージ（間接依存）と、自分に依存しているパッケージ（ルートパッケージなど）のモジュールは、名前で参照できなくなりました。参照すると、存在しない名前と同じ診断（`E1002`・`E1004`・`E1011` の `using`）です。間接依存の名前を書くパッケージは、そのパッケージを自分の `[dependencies]` に足します。
+- 自分に依存しているパッケージは、`[dependencies]` に足すと依存が循環する（`E1011`）ので、名指しする方法がありません。依存パッケージからそのパッケージのコードを呼ぶには、依存パッケージが型クラスを宣言し、依存しているパッケージがそのインスタンスを書きます。
+- 値は、名指しできないパッケージの型でも受け渡せます。`lib-a` の関数が `common` の型の値を返すとき、`common` を `[dependencies]` に書いていないアプリケーションは、その値を変数に束縛し、`lib-a` の別の関数に渡せます。型注釈に `common` の型名を書くときだけ、`common` を `[dependencies]` に足します。
+- マニフェストのないプログラム（単一のフォルダー）は、これまでどおりすべてのモジュールを参照できます。
+
+**版の共存**: 名前空間が同じでも、パッケージ名か版の互換の範囲が違うパッケージは、別々のパッケージとして同じビルドに読み込まれます。`lib-a` が `common 1.2.0` を、`lib-b` が `common 2.0.0` を要求すると、`lib-a` のコードの `Acme::Common::Token` は 1.2.0 の型、`lib-b` のコードの `Acme::Common::Token` は 2.0.0 の型になります。
+
+- 2 つの型は別の型で、相互に変換されません。片方の値をもう片方の型の位置に渡すと `E1003` で、型名のあとにパッケージ名と版が付きます（`expected Acme::Common::Token (package common 2.0.0), found Acme::Common::Token (package common 1.2.0)`）。パッケージ名と版が付くのは、名前空間を別のパッケージと共有しているパッケージの型だけです。
+- 互換の範囲が同じ要求（`1.1.0` と `1.3.0`）は、これまでどおり 1 つの版にまとまり、同じ型になります。
+- 型・関数・型クラスのインスタンスはパッケージごとに別のシンボルになり、リンクで衝突しません。名前空間を共有するパッケージがないプロジェクトでは、シンボル名も生成される LLVM IR も以前と同じです。
+
+**`package` と `namespace`**: 依存の項目には、取得元（`path`・`git`・`version`・`tzlib`）の前に `package = "<パッケージ名>"` を、取得元のあと（`capabilities` より前）に `namespace = "<名前空間>"` を書けます。
+
+```toml
+[dependencies]
+common-v1 = { package = "common", version = "1.2.0", namespace = "Acme::CommonV1" }
+common-v2 = { package = "common", version = "2.0.0", namespace = "Acme::CommonV2" }
+```
+
+- `package` は依存先のパッケージ名です。省略するとキーがパッケージ名になります。1 つのマニフェストで同じパッケージの 2 つの版を使うときに、キーを分けるために書きます。
+- `namespace` は、このパッケージのコードがその依存を書くときの名前空間です。依存先の既定の名前空間（`Acme::Common`）とその下の名前空間が、指定した名前空間（`Acme::CommonV1`）に置き換わります。依存先のファイルが `namespace` 宣言で既定の名前空間の外に置いたモジュールは、置き換わりません。形式は `[package]` の `namespace` と同じで、合わない値は `E1011`（`invalid_package_namespace`）です。
+- 1 つのパッケージの直接依存の名前空間は、互いに違い、そのパッケージ自身の名前空間とも違う必要があります。同じになると `E1011`（`duplicate_dependency_namespace`。`direct dependencies 'common-v1' and 'common-v2' both use namespace 'Acme::Common'; add namespace = "..." to one entry`）で、片方に `namespace` を書いて解消します。別々のパッケージが、それぞれ同じ名前空間の依存を持つことは衝突になりません。
+- 診断やドキュメントに出るモジュール名は、`namespace` で置き換えた名前ではなく、依存先が宣言した名前です。名前空間を別のパッケージと共有しているパッケージの型と型クラスには、パッケージ名と版が付きます（`no instance for Acme.Common.Shape.Shape<i32> (package common 1.2.0)`）。ただし、無修飾の名前が 2 つの版の宣言に当たって曖昧になったときの案内は、そのパッケージが書ける名前、つまり `namespace` で置き換えた名前を示します（`qualify it as Acme::CommonV1::Value.Token or Acme::CommonV2::Value.Token`）。`tsuzuri api-diff --effective` は、依存パッケージの型を、そのパッケージと版の互換の範囲で区別して比べます。公開関数の引数を `ref C1::Value.Token` から `ref C2::Value.Token` に変えると breaking で、使わない 2 つ目の版を `[dependencies]` に足すことや、同じ互換の範囲の新しい版（1.2.0 から 1.3.0）への更新は変更になりません。公開した型の依存パッケージを互換の範囲が違う版に変えると、型の名前が同じでもルートの利用者には別の型になるので、変更（breaking）として報告されます。報告には宣言がソースの形のまま出ます。
+- `package` の値が依存先のパッケージ名と違うと `E1011`（`dependency_name_mismatch`。`package = "comon" must match the dependency package name 'common'`）です。
+- `tsuzuri publish` が出力する index の項目の `dependencies` には、キーではなく `package` のパッケージ名が入ります（`common-v1 = { package = "common", version = "1.2.0", namespace = "CommonV1" }` は `"common": "1.2.0"`）。index の項目はパッケージ名ごとに 1 つの版を持つので、同じパッケージの 2 つの版を要求するパッケージは公開できません。`publish` は `E1011`（`incompatible_dependency_versions`）で拒否し、項目を出力しません。
+
+**依存パッケージの `export def`（以前との違い）**: ホストへ公開される C／WASM のシンボル `tz_<name>` になるのは、ルートパッケージの `export def` だけです。依存パッケージの `export def` は、そのパッケージの公開関数として呼べますが、シンボルは出力されず、ヘッダーとバインディングにも現れません。同じ名前の `export def` を持つ 2 つの依存パッケージ（同じパッケージの 2 つの版を含む）を、同じビルドに入れられます。ホストへ公開する関数は、ルートパッケージに `export def` として書きます。
+
+**依存パッケージのインスタンス（以前との違い）**: 依存パッケージが宣言する `instance` は、型クラスの種類によらず、そのパッケージが型クラスを宣言しているか、ディスパッチ位置（型引数が 1 つの型クラスではその型）の頭の型を宣言している必要があります。どちらでもないインスタンスは `E1016`（`orphan_instance`）です。標準ライブラリの型クラスを、標準ライブラリの型やほかのパッケージの型に対して実装する依存パッケージが、これに当たります。2 つのパッケージ（同じパッケージの 2 つの版を含む）が同じインスタンスを宣言することがなくなります。ルートパッケージとマニフェストのないプログラムの規則は、以前と同じです。このため、ライブラリをルートとして検査するコマンド（`tsuzuri check`・`--emit tzlib` など）では違反が報告されず、そのライブラリを依存として読み込んだパッケージの検査で初めて `E1016` になります。`dyn` 型を書いたモジュールにコンパイラが生成するインスタンス（`Display<dyn Display>` など）は、パッケージの宣言ではないので、この規則の対象になりません。
+
+#### ターゲット別のソース（`[sources]`）
+
+`Tsuzuri.toml` の `[sources]` に、パッケージのソースを置くディレクトリと、そのディレクトリを使うターゲットを書けます（E31）。macOS・Windows・Linux の実装をディレクトリで分けたパッケージを、1 つのパッケージ（1 つの `.tzlib`）のまま配布できます。`[sources]` は `[package]` のあとに 1 回だけ書けます。
+
+```toml
+[sources]
+common = ["*"]
+excludes = ["docs", "examples"]
+macos = ["MacOS", "Unix"]
+linux = ["Linux", "Unix"]
+windows = ["Windows"]
+```
+
+| キー | 意味 |
+| --- | --- |
+| `common` | どのターゲットでも読むディレクトリです。省略と `["*"]` は同じ意味で、ほかのキーに書いていないすべてのディレクトリを指します。`["Core", "Layout"]` のように並べると、並べたディレクトリだけになります（`[]` も書けます） |
+| `excludes` | パッケージに含めないディレクトリです（文書、サンプル、ベンチマーク、ツールなど） |
+| `macos`・`windows`・`linux` | その OS をターゲットにするときだけ読むディレクトリです |
+| `unix` | macOS と Linux をターゲットにするときだけ読むディレクトリです |
+| `wasm` | `wasm32` と `wasm64` をターゲットにするときだけ読むディレクトリです |
+
+- パッケージのルート直下の `.tz`・`.tt`・`.tc` は、どのターゲットでも読まれます。
+- ターゲットは `--target` で決まります。`--target` のない実行と `--target native` のターゲットは、コンパイラを動かしているマシンです。`build`・`run`・`test`・`bench`・`check`・`audit` は、ルートのパッケージとすべての依存パッケージ（path・git・registry・`.tzlib`）の `[sources]` を、同じターゲットで評価します。同じパッケージの 2 つの版が共存するときは、版ごとに、その版の `Tsuzuri.toml` の `[sources]` が使われます。`doc`・`api-diff`・言語サーバーなど、`--target` を持たないコマンドのターゲットも、コンパイラを動かしているマシンです。
+- ターゲットに合わないディレクトリのソースは、プログラムに入りません。そのモジュールの名前は参照できず、型検査もされません。OS ごとのディレクトリのファイルが同じ `namespace` を宣言すると、同じ名前のモジュールを OS ごとに用意できます。
+- `excludes` のディレクトリは読まれません。中にシンボリックリンクや深いディレクトリがあっても診断は出ず、ディレクトリがなくてもエラーになりません。`common` にディレクトリを並べたときは、どのキーにも書いていないディレクトリも読まれません。
+- `[sources]` のないパッケージの動作は変わりません。
+
+**書き方の規則**: ディレクトリは、パッケージのルートからの相対パスを `/` で区切って書きます（`backends/windows`）。
+
+- 受け付けるキーは上の 7 つです。ほかのキーは `E0002`（`unknown_manifest_key`。`unknown sources key; expected common, excludes, macos, windows, linux, unix, or wasm`）、同じキーの 2 回目は `E0002`（`duplicate_manifest_key`）です。
+- `"*"` を書けるのは `common = ["*"]` だけです。ほかのパスと並べた `"*"`、`common` 以外のキーの `"*"`、`*`・`?`・`[` を含むパス、空文字列、先頭か末尾の `/`、空の部分、`.`・`..`、`.` で始まる部分、`\`・`:`・制御文字を含むパスは `E0002`（`invalid_sources_entry`）です。
+- 同じディレクトリを 2 回書けるのは、ターゲットのキー（`macos`・`windows`・`linux`・`unix`・`wasm`）どうしで共有するときだけです（上の例の `Unix`）。同じキーの中の重複、`common` とターゲットのキーの重複、`excludes` とほかのキーの重複、ASCII の大文字・小文字だけが違う 2 つの書き方は `E0002`（`duplicate_sources_entry`）です。
+- 書いたディレクトリの一方がもう一方の中にある指定は `E0002`（`nested_sources_directory`）です。`Windows` と `Windows/Arm64`、`macos = ["MacOS"]` と `excludes = ["MacOS/Scratch"]` がこれに当たります。ASCII の大文字・小文字を区別せずに比べます。
+
+**ディレクトリの検査**: パッケージを読み込むたびに、ターゲットに関係なく、書いたすべてのディレクトリが検査されます。診断は `E1011` で、そのパッケージの `Tsuzuri.toml` を指します。
+
+- `common` とターゲットのキーのディレクトリは、実在するディレクトリである必要があります。ないとき、ディレクトリでないときは `invalid_source_path`、シンボリックリンク（パスの途中を含む）のときは `symlink_not_followed` です。ソースが 1 つもない空のディレクトリは書けます。
+- ディレクトリの名前は、ディスク上の名前と大文字・小文字まで一致させます。`MacOS` に対して `"macOS"` と書くと、大文字・小文字を区別しないファイルシステムでも `source_filename_case_mismatch`（`[sources] macos lists 'macOS', but the directory entry is 'MacOS'; write it exactly as it is, including case`）です。
+- `excludes` のディレクトリは、なくてもエラーになりません。あるときは、名前の大文字・小文字の一致（`source_filename_case_mismatch`）と、ディレクトリであること（通常ファイルは `invalid_source_path`）が検査されます。ディレクトリへのシンボリックリンクは、辿らずに読み飛ばされます。
+- git・registry で取得した依存と、URL で取得した `.tzlib` の依存は、パッケージストアにソースだけが置かれます。ソースのないディレクトリはストアにないので、これらのパッケージでは、ディレクトリがないことをエラーにしません。
+
+**すべてのターゲットのソースを対象にする処理**: 次の処理は、ターゲットで絞らず、すべてのターゲットのソースを対象にします。除かれるのは、`excludes` のディレクトリと、`common` にディレクトリを並べたときのどのキーにもないディレクトリです。結果は、実行するマシンにも `--target` にも依存しません。
+
+- パッケージの内容のハッシュ（`Tsuzuri.lock` と registry の `sha256`）、`tsuzuri fetch` がパッケージストアへ置くファイル、`tsuzuri publish` の照合。`excludes` のファイルは、commit にあってもストアへ置かれず、ハッシュにも入りません。ソースの改行が LF なら、ローカルのディレクトリ、git の commit、`.tzlib` の 3 つで、同じパッケージのハッシュは一致します。`.tzlib` は CRLF を LF にしてソースを収めるので、CRLF のソースを持つパッケージは、`.tzlib` にすると別のハッシュになります。照合はそれぞれの形の中で行われるので、この違いで照合が失敗することはありません。git の commit が `[sources]` のディレクトリを大文字・小文字だけ違う名前で持つとき（`source_filename_case_mismatch`）と、そのディレクトリの場所にファイルかシンボリックリンクを持つとき（`invalid_source_path`・`symlink_not_followed`。`excludes` のシンボリックリンクは除きます）は、パッケージのディレクトリと同じに、`tsuzuri fetch` が `E1011` で止まります。
+- `tsuzuri build --emit tzlib` と `tsuzuri publish`（`--git` と `--tzlib-url` のどちらも）。ほかのターゲットのディレクトリのソースも `.tzlib` とパッケージに入ります。それらは型検査されませんが、構文エラーがあると、そのファイルの位置の `E0002` で止まります。`[sources]` が除くディレクトリのファイルを含む `.tzlib` と、`[sources]` の書き方と大文字・小文字だけが違うディレクトリを含む `.tzlib`（項目のどの部分でも同じです）、項目の部分がファイルである `.tzlib` は、読み込みで `E2007`（`tzlib_invalid`）です。ソースがすべてほかのターゲットのディレクトリにあるパッケージも、`.tzlib` にでき、公開でき、その `.tzlib` を `check`・`audit`・`doc`・`api-diff` に渡せます（このマシンのターゲットのモジュールはありません。`test --doc` の例もなく、std の例を扱うこともありません）。
+- `tsuzuri fmt <directory>`。`Tsuzuri.toml` に `[sources]` があるディレクトリを渡すと、直下のファイルだけでなく、そのパッケージのすべてのターゲットのソースが整形されます（`--check` も同じです）。`[dependencies]` に path で書いた依存パッケージのディレクトリは、そのパッケージの中にあっても、依存パッケージのものなので整形されません（path の `.` と `..` は、依存を読み込むときと同じに解決します）。`[sources]` のないディレクトリは、これまでどおり直下のファイルだけです。
+- `tsuzuri audit` の `extern` の報告（次の項）。
+
+**`check` と `audit` の `--target`**: `tsuzuri check <入力> --target <native|wasm32|wasm64|TRIPLE>` は、指定したターゲットのソースを型検査します。macOS の上で `tsuzuri check app --target x86_64-pc-windows-msvc` を実行すると、Windows のディレクトリのコードを検査できます。リンカーも SDK も要りません。`check` が行うのは型検査までです。コード生成の段階で出る診断（そのターゲットにない API の `E2002` など）は、そのターゲットの `build` が出します。パッケージのどれかが `[sources]` にターゲットのキーを持つプロジェクトでは、ホストと違うターゲットの `check` は知識グラフ（`target/tz/kg`）を書きません（`--kg` を付けたときは書きます）。知識グラフは、ホストのターゲットのソースを表したまま残ります。
+
+`tsuzuri audit [PATH] --target <target>` は、指定したターゲットのソースを `check` と同じに検査します。ほかのターゲットのディレクトリのソースからは、`extern` の宣言（関数、`extern view`、データシンボル、`extern class`・`extern category`・`extern protocol`・`extern interface`）を構文から読み取り、報告に加えます。
+
+- ほかのターゲットの宣言は、どのコードから使われるかを調べられないので、使われるものとして扱われます。宣言の 1 つ 1 つが権限 `ffi` の使用の地点になり（許可がなければ `E1036`）、`@trusted` のない宣言は `W1010`（`extern function 'f' is in a source for another target and not marked '@trusted'; review its contract and add '@trusted' above its declaration`）です。
+- 報告の `extern` の行には、テキストでは末尾に `other target` が、JSON（`tz-audit/1`）では `"inactive":true` が付きます。`used` は 0 です。
+- ほかのターゲットのソースに構文エラーがあると、`audit` はその診断を出して終了コード 1 で終わります。`excludes` のディレクトリは読まれません。
+
+パッケージのどれかが `[sources]` にターゲットのキーを持つプロジェクトでは、解析のキャッシュがターゲットごとに分かれ、`--target` を変えた実行が互いの結果を使うことはありません（[コンパイラ構成](architecture.md) の「フロントエンドキャッシュ」）。
+
+#### 宣言ごとのターゲットの条件（`@cfg`）
+
+トップレベルの宣言に `@cfg(<条件>)` を付けると、その宣言は条件が成り立つターゲットのプログラムにだけ入ります（E32）。OS ごとのディレクトリを作るほどではない数行の違い（既定のキー、`extern` の宣言、テスト）を、1 つのファイルに並べて書けます。ディレクトリとファイルの単位の切り替えは `[sources]` が担い、`@cfg` はファイルの中の宣言だけを切り替えます。C/C++ のようなテキストのプリプロセッサはありません。
+
+```tsuzuri
+@cfg(os = "macos")
+@link(framework = "AppKit")
+@trusted
+extern "NSBeep" def beep :: unit -> unit
+
+@cfg(not(os = "macos"))
+def beep :: unit -> unit = \() -> ()
+
+@cfg(os = "windows")
+def default_shortcut_ctrl :: unit -> bool = \() -> true
+
+@cfg(not(os = "windows"))
+def default_shortcut_ctrl :: unit -> bool = \() -> false
+
+@cfg(all(family = "unix", arch = "aarch64"))
+def platform_tag :: unit -> string = \() -> "unix-arm64"
+```
+
+**条件**: 条件は次の 6 つの形で書きます。値は文字列リテラルで書きます。`{...}` を含む補間文字列とバイト列は書けません（`{...}` のない `$"..."` は、普通の文字列リテラルと同じです）。
+
+| 条件 | 成り立つとき |
+| --- | --- |
+| `os = "macos"`・`"windows"`・`"linux"` | ターゲットの OS がその値のとき。WebAssembly には OS がないので、`os = ...` はどれも成り立ちません |
+| `arch = "aarch64"`・`"x86_64"`・`"wasm32"`・`"wasm64"` | ターゲットのアーキテクチャがその値のとき |
+| `family = "unix"`・`"windows"`・`"wasm"` | `unix` は macOS と Linux、`windows` は Windows、`wasm` は `wasm32` と `wasm64` のとき |
+| `all(<条件>, ...)` | すべての条件が成り立つとき。空の `all()` は成り立ちます |
+| `any(<条件>, ...)` | どれかの条件が成り立つとき。空の `any()` は成り立ちません |
+| `not(<条件>)` | 条件が成り立たないとき。`not` の中の条件はちょうど 1 つです |
+
+- `all`・`any`・`not` の中の最後の条件の後には `,` を書けます。
+- 1 つの宣言に `@cfg` を 2 つ以上付けると、すべての条件が成り立つときだけ宣言が入ります（`all` と同じです）。
+- ターゲットは `[sources]` と同じに決まります。`--target` のない実行と `--target native` はコンパイラを動かしているマシン、`doc`・`api-diff`・言語サーバーもそのマシンです。
+- 条件の入れ子の深さ（`os = "..."` が 1、`all`・`any`・`not` はその中の条件の深さに 1 を足した値）の上限は 16、1 つの `all`・`any` の条件の数の上限は 64 です。超えると `E1017`（`cfg_predicate_limit`）です。
+- 未知のキー（`target_os = "windows"` など）と書き方の誤り（`not()`、`os = macos` など）は `E0002`（`cfg_attribute_syntax`）、未知の値（`os = "win32"`・`os = "darwin"`、`{...}` を含む補間文字列など）は `E0002`（`unknown_cfg_target_value`）です。条件が成り立たない宣言でも、構文解析のときに報告されます。書き間違いで宣言が気づかれないまま消えることはありません。
+- `cfg`・`os`・`arch`・`family`・`all`・`any`・`not` は予約語ではなく、`@cfg(...)` の外では普通の識別子です（`let cfg = 1`）。
+
+**付けられる宣言**: `using`、`const`、`const def`、`def`（`pure def`・`export def`・`@cpu` の関数、`@literal def` を含む）、`type`、`record`、`union`、`class`、`instance`、`.tc` のビルダーの演算、すべての `extern` の宣言（`extern def`・`extern view def`・`extern "..." address def`・`extern type`・`extern class`・`extern category`・`extern protocol`・`extern interface`）、`test`、`bench` です。
+
+- `@cfg` は、ほかの属性（`@trusted`、`@link`、`@c_layout`、`@cpu`、`@no_alloc` など）と好きな順序で並べられます。ドキュメントコメントは、ほかの属性と同じく、`@cfg` を含む属性より前に書きます。`using` の前に書ける属性は `@cfg` だけです。
+- `@cfg` を付けた `def` は、本体を `=` に続けて書きます（`def f :: T = \x -> ...`）。本体を `fn f x = ...` や `let f = ...` で別に書くシグネチャには付けられません。
+- `def rec` の組では、最初の宣言の `@cfg` が組全体に効きます。`and` の宣言には `@cfg` を書かず、本体を `and g :: T = \x -> ...` と書きます。
+- 次の位置の `@cfg` は `E0002`（`misplaced_cfg_attribute`）です: `namespace` の宣言、後に宣言がないファイルの末尾、式と文（`let` を含む）、`record` のフィールド、`union` のケース、`class`・`instance`・`extern class`・`extern category`・`extern protocol`・`extern interface` のメンバー、ビルダーの別名（`@alias`）、`fn`・`let`・`and` で別に書いた実装、本体のない `def` のシグネチャ。
+
+**ターゲットごとの処理**: すべての宣言は、どのターゲットの実行でも構文解析されます。条件が成り立たない宣言は、名前の解決と型検査の前に、その宣言に付いた属性（`@link`・`@weak`・`@trusted`・`@count`・`@last_error`・`@returns_retained`・`@c_layout`・`@cpu`・`@inline`・`@cold`・効果の属性）と一緒にプログラムから除かれます。
+
+- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。
+- 同じ名前の宣言を、条件を変えて並べられます（OS ごとの `def`・`record`・`type`・`extern`・`using`）。名前の重複は、ターゲットに残った宣言の間でだけ調べます。2 つが同じターゲットに残ると `E1001`（`duplicate_name`）です。
+- ターゲットに残った宣言は、`@cfg` のない宣言と同じに検査されます（純粋性、所有権、効果の属性、`@trusted` と権限）。
+- `tsuzuri fmt` は、条件にかかわらずすべての宣言を整形します（`os = "macos"`、`all(a, b)` の形）。
+- `tsuzuri audit` は、ターゲットで除いた `extern` の宣言も、`[sources]` のほかのターゲットのディレクトリの宣言と同じに報告します。宣言は権限 `ffi` の使用の地点になり（許可がなければ `E1036`）、`@trusted` のない宣言は `W1010`（`extern function 'f' is left out by '@cfg' on this target and not marked '@trusted'; review its contract and add '@trusted' above its declaration`）です。報告の `extern` の行には `other target`（JSON は `"inactive":true`）が付きます。
+- `tsuzuri build --emit tzlib` は、`@cfg` を含むソースを書いたとおりに収録します。
+
+ソースのどれかの本文に語の `cfg`（直前と直後が英字・数字・`_` でない `cfg`）があるプロジェクトでは、`[sources]` のターゲットのキーと同じく、解析のキャッシュがターゲットごとに分かれます（構文のキャッシュは共有します）。`load_cfg` のような識別子だけでは分かれません。
 
 #### 標準ライブラリ
 
@@ -1115,7 +1418,7 @@ apply identity n
 `def add :: Add<'a> -> 'a -> 'a` と `def add :: Add<'a> => 'a -> 'a -> 'a` は完全に同一の制約を宣言します。
 
 関数本体内で `+` 演算子を使用すると `Add<'a>` 制約が自動推論され、他の関数や型クラスメソッドの呼び出しからも必要な制約が順次推論されます。
-利用者が宣言する `Index`・`IndexMut` および算術演算子クラス（`Add`〜`Pow`・`Neg`。1 引数の同じ型どうしの形に加え、異なる被演算子型・出力型を結ぶ拡張インスタンス `Add<L, R, O>`〜`Pow<L, R, O>` と `Neg<S, O>` を含む）のインスタンスでは、ディスパッチ位置（`Self` と `Key`、被演算子型 `T`、3 引数算術の `L` と `R`、2 引数 `Neg` の `S`）のうち少なくとも 1 つの頭が、このプログラムで宣言したレコード・名前付き共用体・`extern type` でなければなりません（`E1016`、`orphan_instance`）。拡張算術インスタンスでは少なくとも一方の被演算子に名前付き型が要り、無修飾の型変数はもう一方の被演算子型にも現れなければなりません（`E1016`、`operator_instance_form`）。
+利用者が宣言する `Index`・`IndexMut` および算術演算子クラス（`Add`〜`Pow`・`Neg`。1 引数の同じ型どうしの形に加え、異なる被演算子型・出力型を結ぶ拡張インスタンス `Add<L, R, O>`〜`Pow<L, R, O>` と `Neg<S, O>` を含む）のインスタンスでは、ディスパッチ位置（`Self` と `Key`、被演算子型 `T`、3 引数算術の `L` と `R`、2 引数 `Neg` の `S`）のうち少なくとも 1 つの頭が、このプログラムで宣言したレコード・名前付き共用体・`extern type` でなければなりません（`E1016`、`orphan_instance`）。依存パッケージのインスタンスには、型クラスの種類によらず、パッケージ単位の同じ規則が加わります（[直接依存だけを名指しできる名前解決と版の共存](#直接依存だけを名指しできる名前解決と版の共存)）。拡張算術インスタンスでは少なくとも一方の被演算子に名前付き型が要り、無修飾の型変数はもう一方の被演算子型にも現れなければなりません（`E1016`、`operator_instance_form`）。
 値の複製や配列要素の取り出しなどに必要となる `Copy<'a>` 制約も、所有権検査の過程で自動的に推論されます。
 相互再帰を含む呼び出し先の制約情報がコールグラフを通じて自動伝播するため、モジュール内の関数定義順序に依存することはありません。
 明示的にシグネチャへ記述した制約は、自動推論された制約集合へと安全に追加されます。
@@ -6260,6 +6563,7 @@ LLD リンカーによって到達不能な不要コードは完全にストリ�
 macOS は Apple Silicon のネイティブ arm64 だけで、Rosetta の x64 環境は対象外です。同梱の `tsuzuri-clang` は明示 target を指定しても Intel macOS ホストを拒否し、Intel macOS 向けの生成も拒否します。CLI・VSIX のツールチェーンの作成と再検証は、Clang の既定 target も Apple Silicon であることを確認します。
 VS Code 拡張も同じ 5 環境だけです。起動時とツールチェーン解決時に拡張ホストを検査し、対象外では対応ホストを示すエラーで停止します。開発用コンパイラの設定でも回避できず、VSIX の作成と再検証も同じ制限です。Windows Arm64 のソースデバッグ未対応は維持します。
 `--target` は、`native`（ビルド機。Windows 以外では Clang へ `--target` を渡さない）、`wasm32`、`wasm64`、および 64-bit・リトルエンディアンの native の名前を受けます。`wasm32-unknown-unknown` と `wasm64-unknown-unknown` は `wasm32` と `wasm64` の別名です。native の名前は `aarch64-apple-darwin`、`aarch64-unknown-linux-gnu`、`x86_64-unknown-linux-gnu`、`aarch64-pc-windows-msvc`、`x86_64-pc-windows-msvc`、`aarch64-unknown-linux-musl`、`x86_64-unknown-linux-musl`、`aarch64-pc-windows-gnu`、`x86_64-pc-windows-gnu` の 9 個です。Linux の glibc/musl と Windows の MSVC/MinGW を区別し、大文字小文字を区別し、別名は受け付けません。macOS x64、RISC-V、FreeBSD、Android、iOS、bare-metal など、それ以外は `E2000`（`unknown target`）です。32-bit は、native の IR が 64-bit のポインターを前提にする理由も添えます。
+`--target` を受けるコマンドは `build`・`run`・`test`・`bench`・`check`・`audit` です。`check` と `audit` はコードを生成せず、`Tsuzuri.toml` の `[sources]` がそのターゲットに割り当てたディレクトリのソースを検査します（[ターゲット別のソース（`[sources]`）](#ターゲット別のソースsources)）。
 言語の意味（整数の折り返し、丸め、NaN、符号付きゼロ、評価順序、トラップ、所有権）は target で変わりません。target で変わるのは、Clang の target、OS ごとのランタイム（`os.c`・`net.c`・`tzroutine.c` の Win32 版）、Windows の ABI の書き換えと COFF の allocator、`@cpu` の版、`Math.fma` の実装（AArch64 だけが命令）、出力の拡張子です。`--target native` の出力は従来と同じです。
 名前を付けた target の実行ファイルは、同梱ツールチェーンか、システムの Clang と `TSUZURI_SYSROOT`（C のコンパイルとリンクへ渡す sysroot。macOS は SDK）でリンクします。MSVC の SDK と CRT は `INCLUDE` と `LIB` を使います。`--cpu native` は、ビルド機で動かせない target では `E2000` です。`run` と `test` は、ビルド機で動かせない target では `TSUZURI_RUNNER` を指定したときだけ動き、`bench` は `E2000` です。tier、リンクの手段、診断の一覧は [言語リファレンスの対応プラットフォーム](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/platforms.md) にあります。
 
@@ -6509,16 +6813,16 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 
 | エラー・警告コード | 分類および対象領域 |
 |---|---|
-| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反／ソースファイルサイズ制限超過 |
+| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反、`[sources]` のディレクトリの書き方の誤り（`invalid_sources_entry`）・重複（`duplicate_sources_entry`）・入れ子（`nested_sources_directory`）、`@cfg` の未知のキーと書き方の誤り（`cfg_attribute_syntax`）・未知の値（`unknown_cfg_target_value`）・付けられない位置の `@cfg`（`misplaced_cfg_attribute`）／ソースファイルサイズ制限超過 |
 | `E0004` | 非正準表記の拒否（記号による借用・参照外し `&x`・`&mut x`・`*r`、参照型 `&T`、バックスラッシュなしの旧ラムダ `x -> e`）。kind は `*_rejected` で、修正案はない |
 | `E1001`–`E1010` | 識別子名（複数のビルダーが宣言する別名の曖昧さを含む）、型シグネチャ、演算子、引数構成、レコードフィールド、公開 ABI、リテラル、インラインレイアウト |
-| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス |
+| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス、区別できない 2 つのパッケージ（`ambiguous_package_root`）、1 つのパッケージの直接依存の名前空間の重複（`duplicate_dependency_namespace`）、`[sources]` に書いたディレクトリがない・ディレクトリでない（`invalid_source_path`）・シンボリックリンクである（`symlink_not_followed`）・ディスク上の名前と大文字小文字が違う（`source_filename_case_mismatch`） |
 | `E1012` | 所有権 move 後の不正な再利用、不正な代入先（Drop 型からのフィールド・共用体ペイロードの部分 move および更新、`Owned.function` 本体でのキャプチャ値の不正 move を含む） |
 | `E1013` | 所有者の生存期間を超越した借用、サポートされていないライフタイム表現、tzroutine の境界を跨ぐ不正な借用（`Owned.function` によるラムダ内での参照キャプチャを含む。`values that move to another tzroutine or thread must be owned; ... contains a reference`）、`Owned.function` に渡した、借用を持つ関数値（`an owned function captures only owned values; this function value holds a borrow`。関数の引数の関数値を含む）、インラインのラムダ式が捕捉した、借用を持つ関数値（`... a captured value holds a borrow`）と、関数値として使った `Owned.function`（`must_apply_directly`）、tzroutine へ持ち込む `Rc`／`Rc.Weak`（`values that move to another tzroutine or thread must be Send; ... holds an Rc or Rc.Weak, ...`）、`Sync` でない値の `Arc`、`Routine.scope` で共有する `Sync` でない値（`tzroutines and threads can share only Sync values; ... is not Sync ...`）、`Mutex.with_lock` の結果に含まれる借用、`DataChannel.send` の要素が持つ借用（`a channel item cannot hold a borrow`）、`Send` でない型で使われた、`DataChannel.bounded`・`Mutex.create` などをラップするジェネリック関数、匿名共用体の借用を含む要素（`anonymous_union_borrowed_member`） |
 | `E1014` | 借用の競合（共有借用中の排他アクセス）、不変な値に対する不正な可変アクセス |
 | `E1015` | 曖昧な型変数、無限型の検出、不適切な多相性、型検査時点で参照型か未確定な `ref` オペランド |
-| `E1016` | 型クラスまたはインスタンスの不正宣言や重複定義（`Drop` インスタンスおよび `Drop.drop` への直接参照を含む） |
-| `E1017` | 多相型、型エイリアス、トレイト制約、特殊化、パターン展開、網羅性検査、反復解析（ループの所有権検査の反復が 129 回を超えたとき、または収束していない反復の借用の数が増え続けたとき: 5 回続けて増え方が速くなったとき、24 回続けて（1 回の反復が 200 個を超える借用を作るループでは 8 回続けて）前の反復が増えた数以上に増えたとき、8 回続けて反復の後の状態が持つ借用の増え方が速くなった後で、前の反復が増えた数以上に増えたとき。`loop_ownership_limit`）、GPU カーネルの抽出と WGSL 文の入れ子のコンパイラ資源上限超過、平坦化した後に 32 個を超える匿名共用体の要素（`anonymous_union_member_limit`） |
+| `E1016` | 型クラスまたはインスタンスの不正宣言や重複定義（`Drop` インスタンスおよび `Drop.drop` への直接参照、依存パッケージが型クラスも型も宣言していないインスタンス `orphan_instance` を含む） |
+| `E1017` | 多相型、型エイリアス、トレイト制約、特殊化、パターン展開、網羅性検査、反復解析（ループの所有権検査の反復が 129 回を超えたとき、または収束していない反復の借用の数が増え続けたとき: 5 回続けて増え方が速くなったとき、24 回続けて（1 回の反復が 200 個を超える借用を作るループでは 8 回続けて）前の反復が増えた数以上に増えたとき、8 回続けて反復の後の状態が持つ借用の増え方が速くなった後で、前の反復が増えた数以上に増えたとき。`loop_ownership_limit`）、GPU カーネルの抽出と WGSL 文の入れ子のコンパイラ資源上限超過、平坦化した後に 32 個を超える匿名共用体の要素（`anonymous_union_member_limit`）、`.tzlib` の上限の超過（`tzlib_too_large`。ファイル全体 64 MiB、ソース 4,096 件・各 4 MiB、`Tsuzuri.toml` 1 MiB、パス 1,024 バイト・16 要素）、`@cfg` の条件の入れ子の深さ 16 と、1 つの `all`・`any` の要素数 64 の超過（`cfg_predicate_limit`） |
 | `E1018` | ソースファイル種別の規則違反（`.tc` 以外の `@alias` を含む）、未知のビルダー、必要なビルダー操作の未定義、標準ライブラリからの不正な `export` |
 | `E1019` | 再帰関数に必要な `rec` 修飾子の欠落、宣言と実装の再帰契約の不一致、先行関数を持たない単独の `and` |
 | `E1020` | 不正なパターン構文、OR パターン間での束縛変数の不一致、未対応のアクティブパターン形式、共用体バリアントのペイロード不整合 |
@@ -6553,7 +6857,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `W1007` | 予約済み診断コード（正準形への書き換え警告の互換維持用。現行仕様では発行されない） |
 | `W1008` | 効果の属性が検査されない（インスタンスのないジェネリック関数）か、`const def` の実行時の本体だけを検査する |
 | `W1009` | 契約の行が何も確かめない（常に真・使わない結果の名前）か、`--contracts test` で性質テストを作れない |
-| `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ） |
+| `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ）。`tsuzuri audit` では、`[sources]` がほかのターゲットに割り当てたディレクトリの `@trusted` のない `extern` の宣言と、`@cfg` がほかのターゲットだけに残す `@trusted` のない `extern` の宣言も対象 |
 | `W1011` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）における標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` の使用（`--warn unwrap` 指定時のみ） |
 | `W1012` | 予約済み診断コード（反駁可能パターンの互換維持用。現行仕様では `E1021` エラー） |
 | `W1013` | 予約済み診断コード（ベア `..` スライスの互換維持用。現行仕様では終端を含む閉区間として正準形であり発行されない） |
@@ -6564,7 +6868,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E2001` / `E2002` | I/O エラー／LLVM ツールチェーン実行失敗、Windows の target でランタイムを埋め込む COFF の `--emit object` の `E2002` エラー（`E2001` は `TSUZURI_RUNNER` を起動できない場合も） |
 | `E2003` / `E2004` / `E2005` | 出力ファイル保護エラー／エントリーポイント要件不一致（`Main.tz` の `main` シグネチャ違反等）／プログラム実行時の異常終了（`def main` または `IO<i32>` のエントリーポイントが非ゼロのステータスで終了した場合の `E2005` を含む） |
 | `E2006` | 言語内テストケースの実行失敗（アサーション不一致等） |
-| `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致） |
+| `E2007` | 依存の取得・検証の失敗（`Tsuzuri.lock` の欠落・古い項目・形式違反、ストアにない依存、内容のハッシュの不一致、`git` の欠落・失敗、取得したリポジトリの危険なエントリ、registry の index にない版や index と食い違うパッケージ、`publish` の commit とディレクトリの不一致、`.tzlib` の形式の誤り `tzlib_invalid` とハッシュの不一致 `tzlib_checksum_mismatch`、URL の `.tzlib` を取得できない `tzlib_download_failed`、`publish --tzlib` のファイルとディレクトリの不一致） |
 | `E2008` | `tsuzuri fix` の中止（修正案を適用すると診断が増える、実行中にファイルが変わった、置き換えの失敗） |
 | `E2010` | `tsuzuri mcp` の致命的な誤り（ルートがディレクトリでない `mcp_root_unusable`、入出力の失敗 `mcp_io_failed`、作業のスレッドを作れない `mcp_worker_failed`）。終了コード 1 |
 | `E2009` | 知識グラフ（`tsuzuri kg`）の欠落・古い・壊れた・格納先が知識グラフでない・型検査の通らないプロジェクトのもの（kind は `kg_missing`・`kg_stale`・`kg_broken`・`kg_not_ours`・`kg_incomplete`）。`check`・`build`・`run`・`test` が自動で書くときの失敗は `W2001` の警告 1 行で、終了コードは変わらない |
@@ -6576,7 +6880,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | コード | kind |
 | --- | --- |
 | `E0001` | `bigint_suffix_with_fraction`, `byte_literal_not_ascii`, `byte_suffix_on_interpolated_string`, `byte_suffix_on_unsupported_literal`, `char_literal_not_one_unit`, `comment_in_interpolation_hole`, `expected_digit`, `float_suffix_on_hex_or_binary_literal`, `format_field_out_of_range`, `format_precision_on_integer`, `format_type_needs_precision`, `interpolation_hole_spans_lines`, `invalid_format_spec`, `invalid_numeric_literal`, `invalid_string_escape`, `invalid_type_variable_start`, `invalid_unicode_scalar_escape`, `numeric_separator_misplaced`, `raw_newline_in_string`, `single_closing_brace_in_interpolation`, `unexpected_character`, `unterminated_block_comment`, `unterminated_interpolation_hole`, `unterminated_string_literal`, `utf8char_not_one_scalar` |
-| `E0002` | `alias_name_on_same_line`, `angle_bracket_spacing`, `anonymous_union_double_bar`, `builder_alias_is_contextual_keyword`, `builder_alias_name_case`, `c_layout_argument`, `c_layout_repeated`, `checked_let_rec`, `class_needs_one_type_parameter`, `computation_match_without_arms`, `computation_nesting_too_deep`, `const_export_order`, `constraint_line_indentation`, `count_attribute_syntax`, `cpu_attribute_on_const_def`, `data_symbol_module_name`, `data_symbol_needs_link_name`, `definition_without_signature`, `do_bang_outside_task`, `duplicate_builder_alias`, `duplicate_capability`, `duplicate_cpu_target`, `duplicate_json_attribute`, `duplicate_manifest_key`, `dyn_with_type_arguments`, `empty_interpolation_hole`, `empty_region_list`, `expected_binding_end`, `expected_body_expression`, `expected_builder_alias`, `expected_computation_body`, `expected_cpu_target`, `expected_dyn_class`, `expected_expression`, `expected_expression_after_attribute`, `expected_identifier`, `expected_interpolation_close`, `expected_kind`, `expected_line_break`, `expected_link_name_string`, `expected_pattern`, `expected_single_type_argument`, `expected_token`, `expected_type_close`, `expected_union_case_name`, `expected_where_bindings`, `export_on_implementation`, `expression_nesting_too_deep`, `extern_category_syntax`, `extern_class_member_syntax`, `extern_class_syntax`, `extern_interface_syntax`, `extern_interface_with_link_name`, `extern_protocol_syntax`, `extern_type_modifier_conflict`, `extern_type_with_body`, `extern_type_with_link_name`, `extern_view_link_name`, `for_loop_needs_identifier`, `from_end_in_expression`, `from_end_outside_index`, `from_end_step`, `header_path_on_same_line`, `header_path_spacing`, `integer_literal_too_large`, `invalid_capabilities`, `invalid_dependency_form`, `invalid_dependency_native_flag`, `invalid_dependency_path`, `invalid_dependency_trusted_flag`, `invalid_fixed_array_length`, `invalid_git_dependency`, `invalid_interface_iid`, `invalid_json_attribute`, `invalid_link_name_text`, `invalid_macos_setting`, `invalid_native_framework_name`, `invalid_native_library_name`, `invalid_native_path`, `invalid_native_rpath`, `invalid_native_section`, `invalid_package_field`, `invalid_registry_dependency`, `invalid_registry_setting`, `invalid_wasm_size`, `invalid_windows_setting`, `lambda_without_parameters`, `last_error_arguments`, `length_parameter_type`, `let_function_needs_lambda`, `let_rec_needs_lambda`, `link_attribute_syntax`, `list_type_with_length`, `malformed_constraint_line`, `malformed_multi_case_active_pattern`, `malformed_new_collection`, `manifest_section_order`, `manifest_syntax_error`, `match_without_arms`, `misplaced_c_layout_attribute`, `misplaced_checked_attribute`, `misplaced_const_modifier`, `misplaced_count_attribute`, `misplaced_cpu_attribute`, `misplaced_doc_comment`, `misplaced_json_attribute`, `misplaced_last_error_attribute`, `misplaced_link_attribute`, `misplaced_namespace_declaration`, `misplaced_optional`, `misplaced_override`, `misplaced_region_list`, `misplaced_returns_retained_attribute`, `misplaced_using_declaration`, `misplaced_weak_attribute`, `missing_capabilities_allow`, `missing_package_field`, `missing_registry_index`, `module_declaration_unsupported`, `mut_as_expression`, `mutable_let_rec`, `mutable_use_binding`, `negative_pattern_needs_number`, `objc_export_member_without_impl`, `objc_self_position`, `pattern_nesting_too_deep`, `prefix_keyword_operand`, `range_form_needs_edition_2028`, `range_takes_one_step`, `recursive_let_bang`, `recursive_where_binding`, `return_not_last_in_computation`, `return_outside_task_end`, `returns_retained_conflict`, `select_arm_expected`, `select_default_repeated`, `signature_uses_def`, `signature_uses_double_colon`, `signature_without_definition`, `slice_must_be_borrowed`, `slice_range_needs_end`, `slice_step_down_excludes_end`, `slice_without_bounds`, `start_open_range_needs_start`, `start_open_range_with_step`, `stray_and_member`, `syntax_nesting_too_deep`, `too_many_active_pattern_cases`, `too_many_anonymous_union_members`, `too_many_dyn_classes`, `too_many_extern_link_names`, `too_many_function_parameters`, `too_many_interpolation_holes`, `too_many_lambda_parameters`, `too_many_tuple_elements`, `too_many_type_arguments`, `type_parameters_need_angle_brackets`, `typed_and_needs_body`, `unknown_capability`, `unknown_cpu_target`, `unknown_manifest_key`, `unsupported_edition`, `use_bang_in_and_group`, `use_bang_outside_computation`, `weak_attribute_syntax`, `where_binding_indentation` |
+| `E0002` | `alias_name_on_same_line`, `angle_bracket_spacing`, `anonymous_union_double_bar`, `builder_alias_is_contextual_keyword`, `builder_alias_name_case`, `c_layout_argument`, `c_layout_repeated`, `cfg_attribute_syntax`, `checked_let_rec`, `class_needs_one_type_parameter`, `computation_match_without_arms`, `computation_nesting_too_deep`, `const_export_order`, `constraint_line_indentation`, `count_attribute_syntax`, `cpu_attribute_on_const_def`, `data_symbol_module_name`, `data_symbol_needs_link_name`, `definition_without_signature`, `do_bang_outside_task`, `duplicate_builder_alias`, `duplicate_capability`, `duplicate_cpu_target`, `duplicate_json_attribute`, `duplicate_manifest_key`, `duplicate_sources_entry`, `dyn_with_type_arguments`, `empty_interpolation_hole`, `empty_region_list`, `expected_binding_end`, `expected_body_expression`, `expected_builder_alias`, `expected_computation_body`, `expected_cpu_target`, `expected_dyn_class`, `expected_expression`, `expected_expression_after_attribute`, `expected_identifier`, `expected_interpolation_close`, `expected_kind`, `expected_line_break`, `expected_link_name_string`, `expected_pattern`, `expected_single_type_argument`, `expected_token`, `expected_type_close`, `expected_union_case_name`, `expected_where_bindings`, `export_on_implementation`, `expression_nesting_too_deep`, `extern_category_syntax`, `extern_class_member_syntax`, `extern_class_syntax`, `extern_interface_syntax`, `extern_interface_with_link_name`, `extern_protocol_syntax`, `extern_type_modifier_conflict`, `extern_type_with_body`, `extern_type_with_link_name`, `extern_view_link_name`, `for_loop_needs_identifier`, `from_end_in_expression`, `from_end_outside_index`, `from_end_step`, `header_path_on_same_line`, `header_path_spacing`, `integer_literal_too_large`, `invalid_capabilities`, `invalid_dependency_form`, `invalid_dependency_native_flag`, `invalid_dependency_path`, `invalid_dependency_trusted_flag`, `invalid_fixed_array_length`, `invalid_git_dependency`, `invalid_interface_iid`, `invalid_json_attribute`, `invalid_link_name_text`, `invalid_macos_setting`, `invalid_native_framework_name`, `invalid_native_library_name`, `invalid_native_path`, `invalid_native_rpath`, `invalid_native_section`, `invalid_package_field`, `invalid_registry_dependency`, `invalid_registry_setting`, `invalid_sources_entry`, `invalid_tzlib_dependency`, `invalid_wasm_size`, `invalid_windows_setting`, `lambda_without_parameters`, `last_error_arguments`, `length_parameter_type`, `let_function_needs_lambda`, `let_rec_needs_lambda`, `link_attribute_syntax`, `list_type_with_length`, `malformed_constraint_line`, `malformed_multi_case_active_pattern`, `malformed_new_collection`, `manifest_section_order`, `manifest_syntax_error`, `match_without_arms`, `misplaced_c_layout_attribute`, `misplaced_cfg_attribute`, `misplaced_checked_attribute`, `misplaced_const_modifier`, `misplaced_count_attribute`, `misplaced_cpu_attribute`, `misplaced_doc_comment`, `misplaced_json_attribute`, `misplaced_last_error_attribute`, `misplaced_link_attribute`, `misplaced_namespace_declaration`, `misplaced_optional`, `misplaced_override`, `misplaced_region_list`, `misplaced_returns_retained_attribute`, `misplaced_using_declaration`, `misplaced_weak_attribute`, `missing_capabilities_allow`, `missing_package_field`, `missing_registry_index`, `module_declaration_unsupported`, `mut_as_expression`, `mutable_let_rec`, `mutable_use_binding`, `negative_pattern_needs_number`, `nested_sources_directory`, `objc_export_member_without_impl`, `objc_self_position`, `pattern_nesting_too_deep`, `prefix_keyword_operand`, `range_form_needs_edition_2028`, `range_takes_one_step`, `recursive_let_bang`, `recursive_where_binding`, `return_not_last_in_computation`, `return_outside_task_end`, `returns_retained_conflict`, `select_arm_expected`, `select_default_repeated`, `signature_uses_def`, `signature_uses_double_colon`, `signature_without_definition`, `slice_must_be_borrowed`, `slice_range_needs_end`, `slice_step_down_excludes_end`, `slice_without_bounds`, `start_open_range_needs_start`, `start_open_range_with_step`, `stray_and_member`, `syntax_nesting_too_deep`, `too_many_active_pattern_cases`, `too_many_anonymous_union_members`, `too_many_dyn_classes`, `too_many_extern_link_names`, `too_many_function_parameters`, `too_many_interpolation_holes`, `too_many_lambda_parameters`, `too_many_tuple_elements`, `too_many_type_arguments`, `type_parameters_need_angle_brackets`, `typed_and_needs_body`, `unknown_capability`, `unknown_cfg_target_value`, `unknown_cpu_target`, `unknown_manifest_key`, `unsupported_edition`, `use_bang_in_and_group`, `use_bang_outside_computation`, `weak_attribute_syntax`, `where_binding_indentation` |
 | `E0003` | `source_too_large` |
 | `E0004` | `bare_range_in_for_rejected`, `legacy_lambda_rejected`, `short_literal_suffix_rejected`, `symbolic_borrow_rejected`, `symbolic_deref_rejected`, `symbolic_reference_type_rejected` |
 | `E1001` | `duplicate_and_binding`, `duplicate_derived_class`, `duplicate_export_name`, `duplicate_extern_declaration`, `duplicate_function_definition`, `duplicate_function_signature`, `duplicate_interface_method`, `duplicate_name`, `duplicate_objc_member`, `duplicate_objc_runtime_name`, `duplicate_objc_selector`, `interface_member_reserved`, `objc_member_reserved` |
@@ -6589,13 +6893,13 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1008` | `abi_apple_only`, `abi_native_only`, `abi_nullable_payload`, `abi_record_by_value_target`, `c_layout_bool_field`, `c_layout_drop`, `c_layout_empty`, `c_layout_field_type`, `c_layout_generic`, `c_layout_in_plain_record`, `c_layout_input_only`, `c_layout_nested_record`, `c_layout_owned_handle_field`, `com_builtin_not_called`, `com_clsid_not_constant`, `com_duplicate_interface`, `com_iid_mismatch`, `com_interface_base_cycle`, `com_interface_field`, `com_interface_in_export`, `com_interface_position`, `com_interface_result`, `com_invalid_clsid`, `com_method_not_called`, `com_owned_interface_argument`, `com_record_result`, `com_redundant_interface`, `conflicting_extern_declaration`, `count_not_buffer`, `count_position_out_of_range`, `count_repeated`, `data_symbol_signature`, `data_symbol_target`, `export_active_recognizer`, `export_on_extern_declaration`, `extern_callback_argument`, `extern_callback_call_form`, `extern_declaration_constraints`, `extern_view_call_form`, `extern_view_record`, `extern_view_signature`, `fnptr_argument`, `fnptr_call_form`, `fnptr_from_host`, `fnptr_signature`, `invalid_extern_symbol`, `invalid_objc_class_name`, `invalid_wasm_import_module`, `last_error_helper_conflict`, `last_error_repeated`, `last_error_result_shape`, `link_invalid_name`, `link_needs_symbol`, `link_repeated`, `objc_block_not_called`, `objc_block_type`, `objc_builtin_not_called`, `objc_class_base_cycle`, `objc_class_main_base`, `objc_class_sync_base`, `objc_export_class_method_unsupported`, `objc_export_family_unsupported`, `objc_inout_object`, `objc_invalid_selector`, `objc_member_type`, `objc_method_not_called`, `objc_missing_override`, `objc_object_position`, `objc_optional_member_called`, `objc_override_without_base`, `objc_owned_object_argument`, `objc_protocol_base_cycle`, `objc_protocol_member_missing`, `objc_returns_retained_not_object`, `objc_selector_arity`, `objc_selector_not_constant`, `objc_super_outside_export_class`, `objc_variadic_method`, `reserved_extern_symbol`, `unsupported_export_signature`, `unsupported_extern_signature`, `weak_data_symbol_result`, `weak_needs_symbol` |
 | `E1009` | `decimal_literal_out_of_range`, `float_literal_inexact`, `float_literal_out_of_range`, `float_literal_type`, `integer_literal_out_of_range`, `integer_literal_type`, `invalid_bigint_digit`, `invalid_float_literal` |
 | `E1010` | `fixed_array_too_long`, `infinite_recursive_layout`, `layout_nesting_limit`, `recursive_union_without_base_case`, `value_layout_too_large` |
-| `E1011` | `ambiguous_package_root`, `conflicting_dependency_source`, `cyclic_package_dependency`, `dependency_kind_not_allowed`, `dependency_name_mismatch`, `dependency_path_not_relative`, `duplicate_dependency`, `duplicate_module`, `incompatible_dependency_versions`, `invalid_module_filename`, `invalid_module_name`, `invalid_package_name`, `invalid_package_namespace`, `invalid_publish_version`, `invalid_source_path`, `invalid_std_path`, `invalid_using_declaration`, `manifest_not_regular_file`, `module_namespace_collision`, `module_source_not_regular_file`, `publish_non_registry_dependency`, `reserved_package_namespace`, `reserved_std_namespace`, `source_filename_case_mismatch`, `source_outside_package_root`, `source_without_filename`, `symlink_not_followed` |
+| `E1011` | `ambiguous_package_root`, `conflicting_dependency_source`, `cyclic_package_dependency`, `dependency_kind_not_allowed`, `dependency_name_mismatch`, `dependency_path_not_relative`, `duplicate_dependency`, `duplicate_dependency_namespace`, `duplicate_module`, `incompatible_dependency_versions`, `invalid_module_filename`, `invalid_module_name`, `invalid_package_name`, `invalid_package_namespace`, `invalid_publish_version`, `invalid_source_path`, `invalid_std_path`, `invalid_using_declaration`, `manifest_not_regular_file`, `module_namespace_collision`, `module_source_not_regular_file`, `publish_non_registry_dependency`, `reserved_package_namespace`, `reserved_std_namespace`, `source_filename_case_mismatch`, `source_outside_package_root`, `source_without_filename`, `symlink_not_followed` |
 | `E1012` | `assign_to_immutable_place`, `drop_pass_exclusive_value`, `drop_replace_whole_value`, `move_out_of_collection_element`, `move_out_of_drop_type`, `move_out_of_owned_function`, `move_out_of_rec_function`, `move_out_of_reference_binding`, `update_drop_type_value`, `use_after_move` |
 | `E1013` | `anchor_result_retains_borrow`, `anchor_value_retains_borrow`, `anonymous_union_borrowed_member`, `assignment_extends_borrow`, `borrow_across_async_boundary`, `borrow_field_without_region`, `borrow_of_temporary`, `borrow_outlives_binding`, `borrow_outlives_block`, `borrowed_union_payload`, `callback_contract_unsatisfied`, `channel_item_holds_borrow`, `const_temporary_borrow_escapes`, `dyn_holds_borrow_without_region`, `dyn_holds_exclusive_borrow`, `exclusive_borrow_behind_region`, `exclusive_borrow_field_shape`, `exclusive_field_regions_missing`, `exclusive_field_without_region`, `exclusive_region_reused`, `field_mixes_regions`, `invalid_region_names`, `main_thread_code_spawned`, `main_thread_function_value`, `misplaced_region_quantifier`, `multiple_regions_on_value`, `must_apply_directly`, `mutable_record_field`, `mutable_region_quantified_parameter`, `mutex_result_retains_borrow`, `named_region_in_function_type`, `named_region_in_local`, `nested_borrow_unsupported`, `owned_function_captures_reference`, `parallel_callback_borrows_environment`, `parallel_input_borrows_environment`, `parallel_result_retains_borrow`, `pinned_code_spawned`, `pinned_function_value`, `reference_region_count`, `reference_without_owner`, `region_already_declared`, `region_belongs_to_function`, `region_callback_stores_exclusive_input`, `region_count_mismatch`, `region_on_non_borrow`, `region_quantifier_target`, `result_region_mismatch`, `result_region_missing`, `result_region_without_input`, `self_referential_store`, `store_local_borrow_through_reference`, `store_region_mismatch`, `store_region_unnamed`, `task_capture_retains_borrow`, `task_requires_owned_value`, `task_requires_send`, `task_requires_sync`, `task_result_is_reference`, `task_result_retains_borrow`, `task_scope_shares_borrowed_environment`, `undeclared_region`, `union_payload_exclusive_borrow`, `unused_region` |
 | `E1014` | `active_pattern_mutates_input`, `borrow_conflict`, `exclusive_slice_source`, `move_reborrowed_exclusive_reference`, `mutate_immutable_value`, `mutate_through_shared_reference`, `replace_exclusive_slice` |
 | `E1015` | `ambiguous_polymorphic_use`, `concrete_integer_required`, `concrete_type_required`, `constructor_kind_mismatch`, `constructor_variable_kind_annotation`, `dyn_dispatch_result_type`, `dyn_of_arity`, `dyn_of_needs_expected_type`, `expected_type_constructor`, `extern_signature_not_concrete`, `extern_type_as_constructor`, `fixed_array_length_unknown`, `higher_kinded_alias`, `higher_order_kind_argument`, `infinite_inferred_type`, `instance_head_not_constructor`, `internal_compact_string_runtime`, `internal_rec_binding_not_lambda`, `internal_rec_group_unbound`, `internal_rec_not_bound_by_block`, `internal_unlowerable_ir`, `missing_type_arguments`, `polymorphic_entry_point`, `ref_operand_inferred_late`, `scalar_as_type_constructor`, `simd_vector_type_unknown`, `superclass_kind_mismatch`, `type_constructor_not_applied`, `type_variable_absent_from_signature`, `type_variable_kind_conflict` |
 | `E1016` | `builtin_instance_override`, `class_constraint_arity`, `class_method_constraint`, `class_method_type_variable`, `class_without_methods`, `default_body_unknown_method`, `drop_instance_constraint`, `drop_instance_generic`, `drop_instance_target`, `explicit_drop_call`, `field_type_constraint`, `format_instance_target`, `instance_missing_method`, `instance_unknown_method`, `internal_effective_api_unavailable`, `missing_explicit_constraint`, `operator_instance_form`, `orphan_instance`, `overlapping_instance`, `unknown_type_class` |
-| `E1017` | `and_group_too_large`, `anonymous_union_member_limit`, `bindgen_api_limit`, `capability_analysis_limit`, `class_constraint_limit`, `contract_line_limit`, `deriving_expression_limit`, `deriving_instance_limit`, `doc_example_limit`, `effect_summary_limit`, `exhaustiveness_search_limit`, `fix_candidate_limit`, `function_constraint_limit`, `git_dependency_too_large`, `gpu_effect_analysis_limit`, `gpu_kernel_limit`, `header_path_too_long`, `instance_overlap_limit`, `instance_resolution_cycle`, `instance_resolution_limit`, `interface_limit`, `lockfile_too_large`, `loop_ownership_limit`, `manifest_too_large`, `module_discovery_limit`, `module_path_limit`, `namespace_path_too_long`, `objc_class_limit`, `or_pattern_alternatives_limit`, `package_graph_limit`, `pattern_alternatives_limit`, `polymorphic_constraint_limit`, `polymorphic_recursion_growth`, `polymorphic_type_expansion_limit`, `prove_limit`, `pure_callback_proof_limit`, `pure_definition_reach_limit`, `pure_value_validation_limit`, `qualified_name_too_long`, `recursive_type_changes_arguments`, `recursive_type_expansion_limit`, `registry_index_too_large`, `registry_resolution_limit`, `select_arm_limit`, `sequence_loop_depth_limit`, `specialization_limit`, `superclass_resolution_limit`, `too_many_dependencies`, `too_many_loop_exits`, `too_many_overflow_sites`, `too_many_raise_points`, `too_many_record_regions`, `too_many_region_parameters`, `too_many_trap_locations`, `type_alias_expansion_limit` |
+| `E1017` | `and_group_too_large`, `anonymous_union_member_limit`, `bindgen_api_limit`, `capability_analysis_limit`, `cfg_predicate_limit`, `class_constraint_limit`, `contract_line_limit`, `deriving_expression_limit`, `deriving_instance_limit`, `doc_example_limit`, `effect_summary_limit`, `exhaustiveness_search_limit`, `fix_candidate_limit`, `function_constraint_limit`, `git_dependency_too_large`, `gpu_effect_analysis_limit`, `gpu_kernel_limit`, `header_path_too_long`, `instance_overlap_limit`, `instance_resolution_cycle`, `instance_resolution_limit`, `interface_limit`, `lockfile_too_large`, `loop_ownership_limit`, `manifest_too_large`, `module_discovery_limit`, `module_path_limit`, `namespace_path_too_long`, `objc_class_limit`, `or_pattern_alternatives_limit`, `package_graph_limit`, `pattern_alternatives_limit`, `polymorphic_constraint_limit`, `polymorphic_recursion_growth`, `polymorphic_type_expansion_limit`, `prove_limit`, `pure_callback_proof_limit`, `pure_definition_reach_limit`, `pure_value_validation_limit`, `qualified_name_too_long`, `recursive_type_changes_arguments`, `recursive_type_expansion_limit`, `registry_index_too_large`, `registry_resolution_limit`, `select_arm_limit`, `sequence_loop_depth_limit`, `specialization_limit`, `superclass_resolution_limit`, `too_many_dependencies`, `too_many_loop_exits`, `too_many_overflow_sites`, `too_many_raise_points`, `too_many_record_regions`, `too_many_region_parameters`, `too_many_trap_locations`, `type_alias_expansion_limit`, `tzlib_too_large` |
 | `E1018` | `alias_outside_builder_file`, `bench_clock_outside_bench`, `builder_missing_operation`, `builder_without_operations`, `cannot_infer_builder`, `class_outside_class_file`, `computation_without_builder`, `declaration_in_class_file`, `gpu_buffer_element_type`, `gpu_callback_not_known`, `gpu_kernel_effect`, `gpu_kernel_missing`, `gpu_kernel_recursion`, `gpu_kernel_signature`, `gpu_operation_not_direct`, `gpu_unsupported_construct`, `gpu_unsupported_operator`, `gpu_unsupported_type`, `implicit_task_needs_builder`, `no_builder_for_value`, `std_declares_test`, `std_exports_function`, `unknown_computation_builder` |
 | `E1019` | `and_without_recursive_group`, `mismatched_recursive_group`, `missing_rec_marker` |
 | `E1020` | `active_argument_not_value`, `active_pattern_case_count`, `active_pattern_case_name`, `array_pattern_on_fixed_array`, `case_pattern_missing_payload`, `case_pattern_payload_shape`, `case_pattern_unexpected_payload`, `duplicate_active_pattern_case`, `expression_in_pattern`, `multi_case_active_pattern_result_type`, `null_pattern`, `or_pattern_binding_mismatch`, `partial_active_pattern_case_count`, `qualified_pattern_binding`, `record_pattern_unknown_type`, `reserved_active_result_variable`, `unknown_case_or_active_pattern` |
@@ -6621,14 +6925,14 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E1041` | `anonymous_union_ambiguous_literal`, `anonymous_union_ambiguous_member`, `anonymous_union_duplicate_member`, `anonymous_union_indistinct_members`, `anonymous_union_instance`, `anonymous_union_type_variable`, `type_test_narrow_borrowed`, `type_test_not_anonymous_union`, `type_test_not_member`, `type_test_union`, `type_test_unknown_scrutinee` |
 | `E1042` | `index_view_not_writable`, `index_view_requires_ref` |
 | `E1043` | `ambiguous_instance_candidates` |
-| `E2000` | `alloc_needs_counting_allocator`, `audit_usage`, `bindgen_annotation_error`, `bindgen_argument_error`, `bindgen_unknown_api`, `bindgen_unknown_framework`, `cannot_derive_namespace`, `debug_info_without_source_map`, `dependency_trusted_not_root`, `diagram_bad_option`, `diagram_format_unsupported`, `diagram_needs_id`, `diagram_too_large`, `diagram_unavailable`, `diagram_unknown_id`, `diagram_unknown_kind`, `diagram_usage`, `diagram_wrong_id_kind`, `duplicate_link_input`, `duplicate_option`, `edition_option_with_manifest`, `environment_setting_invalid`, `fast_backend_unavailable`, `fast_backend_unsupported_option`, `file_not_formatted`, `find_bad_arguments`, `find_unknown_module`, `fix_bad_arguments`, `fix_edition_unsupported`, `fix_edition_with_applicability`, `fix_maybe_needs_dry_run`, `foreign_target_not_runnable`, `formatter_changed_semantics`, `formatter_invalid_output`, `guide_bad_arguments`, `guide_edition_unsupported`, `guide_manifest_missing`, `guide_unknown_std_module`, `guide_unknown_topic`, `index_out_of_range`, `input_count_invalid`, `input_extension_invalid`, `invalid_framework_name`, `invalid_library_name`, `invalid_macos_deployment_target`, `invalid_namespace_argument`, `invalid_publish_git_rev`, `invalid_publish_git_url`, `invalid_range_flag_setting`, `invalid_rpath`, `invalid_thread_setting`, `invalid_trap_source_map`, `kg_ambiguous_id`, `kg_unknown_id`, `link_attribute_wasm`, `link_framework_target`, `link_input_limit`, `macos_bundle_conflict`, `macos_bundle_id_missing`, `macos_signing_conflict`, `mcp_bad_arguments`, `missing_input`, `native_link_setting_not_allowed`, `net_async_needs_block_on`, `new_project_folder_not_empty`, `new_project_io_failure`, `no_sources_found`, `notarize_signature_unsuitable`, `option_conflict`, `option_invalid_for_command`, `option_invalid_value`, `option_missing_value`, `option_requires_build`, `option_requires_option`, `option_unsupported_platform`, `output_extension_invalid`, `project_manifest_missing`, `prove_unknown_function`, `repl_command_usage`, `repl_declaration_not_allowed`, `repl_unknown_command`, `script_wrong_file_kind`, `trap_info_without_source_map`, `unknown_explain_target`, `unknown_git_revision`, `unknown_option`, `unknown_target`, `usage_error`, `wasm_gpu_surface_unsupported`, `wasm_main_thread_unsupported`, `wasm_net_needs_opt_in`, `wasm_os_api_needs_opt_in`, `wasm_test_runner_async`, `windows_hardening_unavailable`, `windows_resource_conflict` |
+| `E2000` | `alloc_needs_counting_allocator`, `audit_usage`, `bindgen_annotation_error`, `bindgen_argument_error`, `bindgen_unknown_api`, `bindgen_unknown_framework`, `cannot_derive_namespace`, `debug_info_without_source_map`, `dependency_trusted_not_root`, `diagram_bad_option`, `diagram_format_unsupported`, `diagram_needs_id`, `diagram_too_large`, `diagram_unavailable`, `diagram_unknown_id`, `diagram_unknown_kind`, `diagram_usage`, `diagram_wrong_id_kind`, `duplicate_link_input`, `duplicate_option`, `edition_option_with_manifest`, `environment_setting_invalid`, `fast_backend_unavailable`, `fast_backend_unsupported_option`, `file_not_formatted`, `find_bad_arguments`, `find_unknown_module`, `fix_bad_arguments`, `fix_edition_unsupported`, `fix_edition_with_applicability`, `fix_maybe_needs_dry_run`, `foreign_target_not_runnable`, `formatter_changed_semantics`, `formatter_invalid_output`, `guide_bad_arguments`, `guide_edition_unsupported`, `guide_manifest_missing`, `guide_unknown_std_module`, `guide_unknown_topic`, `index_out_of_range`, `input_count_invalid`, `input_extension_invalid`, `invalid_framework_name`, `invalid_library_name`, `invalid_macos_deployment_target`, `invalid_namespace_argument`, `invalid_publish_git_rev`, `invalid_publish_git_url`, `invalid_publish_tzlib_url`, `invalid_range_flag_setting`, `invalid_rpath`, `invalid_thread_setting`, `invalid_trap_source_map`, `kg_ambiguous_id`, `kg_unknown_id`, `link_attribute_wasm`, `link_framework_target`, `link_input_limit`, `macos_bundle_conflict`, `macos_bundle_id_missing`, `macos_signing_conflict`, `mcp_bad_arguments`, `missing_input`, `native_link_setting_not_allowed`, `net_async_needs_block_on`, `new_project_folder_not_empty`, `new_project_io_failure`, `no_sources_found`, `notarize_signature_unsuitable`, `option_conflict`, `option_invalid_for_command`, `option_invalid_value`, `option_missing_value`, `option_requires_build`, `option_requires_option`, `option_unsupported_platform`, `output_extension_invalid`, `project_manifest_missing`, `prove_unknown_function`, `repl_command_usage`, `repl_declaration_not_allowed`, `repl_unknown_command`, `script_wrong_file_kind`, `trap_info_without_source_map`, `unknown_explain_target`, `unknown_git_revision`, `unknown_option`, `unknown_target`, `usage_error`, `wasm_gpu_surface_unsupported`, `wasm_main_thread_unsupported`, `wasm_net_needs_opt_in`, `wasm_os_api_needs_opt_in`, `wasm_test_runner_async`, `windows_hardening_unavailable`, `windows_resource_conflict` |
 | `E2001` | `build_server_control_failed`, `build_server_start_failed`, `foreign_runner_not_startable`, `input_not_regular_file`, `input_not_utf8`, `input_path_not_utf8`, `input_too_large`, `io_failure`, `link_input_unreadable`, `macos_bundle_input_invalid`, `repl_stream_failure`, `temp_directory_failed`, `windows_resource_invalid` |
 | `E2002` | `bindgen_ambiguous_module`, `bindgen_apple_sdk_missing`, `bindgen_unreadable_ast`, `bindgen_unsupported_target`, `bitcode_symbol_not_kept`, `external_tool_failed`, `external_tool_not_runnable`, `external_tool_output_too_large`, `external_tool_read_failed`, `external_tool_wait_failed`, `fast_backend_unsupported_construct`, `invalid_coverage_counters`, `macos_sdk_not_found`, `notarization_rejected`, `platform_unsupported_api`, `resource_compiler_missing`, `target_attributes_not_applicable`, `target_attributes_unreadable`, `toolchain_missing_feature`, `winmd_unreadable` |
 | `E2003` | `app_output_not_owned`, `bindgen_output_not_generated`, `doc_filename_collision`, `doc_output_changed`, `doc_output_contains_sources`, `doc_output_invalid`, `doc_output_not_owned`, `doc_publication_failed`, `format_target_not_regular_file`, `output_has_source_extension`, `output_not_regular_file`, `output_overwrites_input`, `output_overwrites_link_input`, `output_publication_failed`, `source_changed_during_formatting` |
 | `E2004` | `ambiguous_entry_point`, `builder_file_toplevel_code`, `entry_point_missing`, `entry_point_result_type`, `invalid_main_signature`, `spirv_kernel_count`, `toplevel_code_outside_main` |
 | `E2005` | `benchmark_failed`, `contract_ensures`, `contract_requires`, `program_exited_nonzero`, `program_terminated`, `program_time_limit_exceeded` |
 | `E2006` | `doc_test_failed`, `tests_failed` |
-| `E2007` | `file_url_after_https`, `git_case_collision`, `git_command_failed`, `git_missing_manifest`, `git_non_regular_entry`, `git_source_not_utf8`, `git_tree_unreadable`, `git_unsafe_path`, `git_version_unsupported`, `invalid_lockfile`, `lockfile_checksum_mismatch`, `lockfile_entry_missing`, `lockfile_missing`, `lockfile_not_regular_file`, `lockfile_version_mismatch`, `package_files_unreadable`, `package_not_downloaded`, `package_store_unavailable`, `package_store_unusable`, `published_package_mismatch`, `registry_checksum_mismatch`, `registry_dependency_not_selected`, `registry_entry_mismatch`, `registry_index_invalid`, `registry_index_missing`, `registry_package_missing`, `registry_version_missing` |
+| `E2007` | `file_url_after_https`, `git_case_collision`, `git_command_failed`, `git_missing_manifest`, `git_non_regular_entry`, `git_source_not_utf8`, `git_tree_unreadable`, `git_unsafe_path`, `git_version_unsupported`, `invalid_lockfile`, `lockfile_checksum_mismatch`, `lockfile_entry_missing`, `lockfile_missing`, `lockfile_not_regular_file`, `lockfile_version_mismatch`, `package_files_unreadable`, `package_not_downloaded`, `package_store_unavailable`, `package_store_unusable`, `published_package_mismatch`, `registry_checksum_mismatch`, `registry_dependency_not_selected`, `registry_entry_mismatch`, `registry_index_invalid`, `registry_index_missing`, `registry_package_missing`, `registry_version_missing`, `tzlib_checksum_mismatch`, `tzlib_download_failed`, `tzlib_invalid` |
 | `E2008` | `fix_source_changed`, `fix_verification_failed`, `fix_write_failed`, `migration_edition_backwards`, `migration_edition_mismatch`, `migration_invalid_edit`, `migration_manifest_update_failed`, `migration_source_too_large`, `migration_write_failed` |
 | `E2009` | `kg_broken`, `kg_incomplete`, `kg_missing`, `kg_not_ours`, `kg_stale` |
 | `E2010` | `mcp_io_failed`, `mcp_root_unusable`, `mcp_worker_failed` |

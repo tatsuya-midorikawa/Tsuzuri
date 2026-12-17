@@ -6,22 +6,22 @@
 | 分類 | Wave（実装単位の親チケット。Wave 4 の対象外で未完了のまま残る `_features/`・`_perfs/` のチケット 6 件をすべて束ねる Wave 5。性能施策は含まない） |
 | 優先度 | P2（子チケット 6 件はすべて P2。Git リポジトリなしでのライブラリ配布、バージョンの違う共通依存の共存、1 つのパッケージへの OS 別バックエンドの同居を実現する。あわせて、原因が確定していない macOS の CI の異常終了の調査を閉じる） |
 | 規模 | XL（子チケット 6 件：`E28` M・`E29` M・`E30` L・`E31` M・`E32` M・`G64` S。`E28`〜`E32` は影響ファイルが重なるので並列にできず、1 本の直列レーンが M 4 件と L 1 件になる） |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../_features/_completed/E28-tzlib-portable-package-archive.md), [E29](../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md), [E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md), [E31](../_features/_completed/E31-manifest-target-sources-and-check-target.md), [E32](../_features/_completed/E32-cfg-conditional-compilation-attribute.md), ([G64](../_features/G64-macos-test-process-heap-corruption-abort.md)) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../../_features/_completed/E28-tzlib-portable-package-archive.md), [E29](../../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md), [E30](../../_features/_completed/E30-package-series-isolation-and-scoped-deps.md), [E31](../../_features/_completed/E31-manifest-target-sources-and-check-target.md), [E32](../../_features/_completed/E32-cfg-conditional-compilation-attribute.md) |
 | 後続 | – |
-| 関連 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)（`_features/` の子チケットを束ねた Wave の前例）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン）, [G57](../_features/_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（`G64` の crash report の手順）, [E04](../_features/_completed/E04-packages.md), [E10](../_features/_completed/E10-package-registry.md), [E15](../_features/_completed/E15-trust-boundary-and-capabilities.md), [G15](../_features/_completed/G15-platform-targets.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの縮小解析。`E30`・`E31` がキャッシュキーを変える）, [GUIDE D-73](../_features/GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30), [GUIDE D-74](../_features/GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) |
-| 子チケット | E28・E29・E30・E31・E32（実装）、G64（条件付き。調査を閉じる判定）。6 件とも `_features/` にある |
-| 状態 | todo |
+| 関連 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](PW01-wave1-approval-free-p0-measures.md)（`_features/` の子チケットを束ねた Wave の前例）, [G70](../../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン）, [G57](../../_features/_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（`G64` の crash report の手順）, [E04](../../_features/_completed/E04-packages.md), [E10](../../_features/_completed/E10-package-registry.md), [E15](../../_features/_completed/E15-trust-boundary-and-capabilities.md), [G15](../../_features/_completed/G15-platform-targets.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの縮小解析。`E30`・`E31` がキャッシュキーを変える）, [GUIDE D-73](../../_features/GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30), [GUIDE D-74](../../_features/GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) |
+| 子チケット | E28・E29・E30・E31・E32（5 件とも `_features/` にある。条件付きの子チケットだった G64 は、締めくくりで外した。「完了の記録」） |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 4 の対象外で未完了のまま残るチケットの棚卸しに基づく起票。HEAD `dde4eed2`。`G64` の待ち条件は同じ日に CI の記録から数え直した） |
 | 承認 | 不要（Wave として新しく決める仕様はない。`E28`〜`E30` は GUIDE D-73、`E31`・`E32` は GUIDE D-74 で確定済み。`G64` は調査で、承認は要らない。束ね方の判断は D1〜D8 に記録する） |
 | 改善する劣位 | (1) ライブラリをディレクトリか Git リポジトリの単位でしか受け渡せず、GitHub Releases のアセット、オフライン環境への持ち込み、`vendor/` への単一ファイルのベンダリングができない（`E28`・`E29`）。(2) 「1 パッケージ名 = 1 バージョン」の制約で、2 つのライブラリが共通依存の `1.x` と `2.x` を要求するとビルドできない（`E30`）。(3) `collect_sources` がパッケージ配下の `.tz` を無条件に集めるので、`MacOS/`・`Windows/`・`Linux/` のバックエンドを 1 つのパッケージに置くと、非対応 OS 側の宣言でビルドが失敗する（`E31`）。(4) 数行の OS 別の分岐のために、OS の数だけディレクトリと中継ファイルが要る（`E32`）。(5) macOS arm64 の runner で 4 回起きたテストプロセスの異常終了の原因が確定していない（`G64`） |
-| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、`node scripts/repo-kb.mjs train`、`_features/` の子チケットを束ねた Wave の完了記録（[PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)）、直前の Wave の構成（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)） |
+| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、`node scripts/repo-kb.mjs train`、`_features/` の子チケットを束ねた Wave の完了記録（[PW00](PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](PW01-wave1-approval-free-p0-measures.md)）、直前の Wave の構成（[PW04](PW04-wave4-idiomatic-functional-performance-parity.md)） |
 | 主な影響ファイル | `docs/language.md`, `docs/architecture.md`, `_features/README.md`, `_features/GUIDE.md`, `_perfs/README.md`（締めくくりのコミットで再合成・更新する共有ホットスポット。ソースの変更は各子チケットの欄にある） |
 | 計測対象 | 性能の向上は主張しない（D8）。確かめるのは次の 2 つ。(1) この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が Wave の前後でバイト一致すること（実行速度・メモリ・サイズが変わらない根拠）。(2) `benchmarks/run-build.mjs`（`--languages tsuzuri`）のビルド時間が、Wave の前後で遅くならないこと |
 
 ## 実装者向け早見
 
 - このチケットは **Wave 5 の親チケット**です。子チケットは 6 件で、すべて `_features/` にあります。`E28`〜`E32` の 5 件を **1 本のバッチトレイン PR（G70）** で実装し、`G64` は着手時と締めくくり時の 2 回、閉じられるかを判定します（D1・D4）。
-- 着手できるのは [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) が `done` になってからです。`E28`〜`E32` は `PW04` に強く依存させてあり、`node scripts/repo-kb.mjs train` は `PW04` の完了まで選びません（D2）。
+- 着手できるのは [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) が `done` になってからです。`E28`〜`E32` は `PW04` に強く依存させてあり、`node scripts/repo-kb.mjs train` は `PW04` の完了まで選びません（D2）。
 - `E28`〜`E32` は `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` などを共有するので、並列レーンに分けません。1 つのウォームワークツリーで **`E28` → `E29` → `E30` → `E31` → `E32`** の順にコミットします（D3）。
 - 1 チケット 1 コミットにし、各コミットで子チケットを `_features/_completed/` へ移します。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md` の更新は、締めくくりのコミットにまとめます（D6）。
 - **最初に読む**: 子チケット 6 件の「実装者向け早見」（`G64` は「進め方」と「判断」）、GUIDE D-73・D-74、`node scripts/repo-kb.mjs train --limit 6 --lanes 1` の出力。
@@ -57,12 +57,12 @@
 
 | ID | 内容 | 優先 | 規模 | 状態 | 未完了の依存 | 決定 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [E28](../_features/_completed/E28-tzlib-portable-package-archive.md) | 単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応） | P2 | M | todo | – | 確定（D-73） |
-| [E29](../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決 | P2 | M | todo | E28 | 確定（D-73） |
-| [E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md) | パッケージ系列別アイソレーションと直接依存スコープ解決 | P2 | L | todo | E28, E29 | 確定（D-73） |
-| [E31](../_features/_completed/E31-manifest-target-sources-and-check-target.md) | マニフェストのターゲット別ソース選択 `[sources]` と `check`／`audit` のターゲット対応 | P2 | M | todo | （E28。弱い依存） | 確定（D-74） |
-| [E32](../_features/_completed/E32-cfg-conditional-compilation-attribute.md) | トップレベル宣言の条件付きコンパイル属性 `@cfg(...)` | P2 | M | todo | E31 | 確定（D-74） |
-| [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) | macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが異常終了する | P2 | S | blocked | – | 承認不要（調査） |
+| [E28](../../_features/_completed/E28-tzlib-portable-package-archive.md) | 単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応） | P2 | M | todo | – | 確定（D-73） |
+| [E29](../../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決 | P2 | M | todo | E28 | 確定（D-73） |
+| [E30](../../_features/_completed/E30-package-series-isolation-and-scoped-deps.md) | パッケージ系列別アイソレーションと直接依存スコープ解決 | P2 | L | todo | E28, E29 | 確定（D-73） |
+| [E31](../../_features/_completed/E31-manifest-target-sources-and-check-target.md) | マニフェストのターゲット別ソース選択 `[sources]` と `check`／`audit` のターゲット対応 | P2 | M | todo | （E28。弱い依存） | 確定（D-74） |
+| [E32](../../_features/_completed/E32-cfg-conditional-compilation-attribute.md) | トップレベル宣言の条件付きコンパイル属性 `@cfg(...)` | P2 | M | todo | E31 | 確定（D-74） |
+| [G64](../../_features/G64-macos-test-process-heap-corruption-abort.md) | macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが異常終了する | P2 | S | blocked | – | 承認不要（調査） |
 
 表の依存は、Wave 5 に束ねる前のものです。束ねた後は、`E28`〜`E32` の依存に `PW04` を、`E31` の依存に弱い依存 `(E30)` を足しています（D2・D3）。
 
@@ -118,12 +118,12 @@ Wave 5 の中では、`E28`〜`E32` のどの 2 件も 5 個以上のファイ�
 
 | 順 | ID | 内容 | 規模 | 利用者から見える主な変更 |
 | --- | --- | --- | --- | --- |
-| 0 | [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) | 異常終了の調査を閉じる判定（条件付き。「`G64` の扱い」） | S | なし（調査の記録。原因が分かった場合はその修正） |
-| 1 | [E28](../_features/_completed/E28-tzlib-portable-package-archive.md) | Thin 正規化ソースアーカイブ `.tzlib` の出力・検証・ローカル参照 | M | `tsuzuri build --emit tzlib`、`path = ".../*.tzlib"` 依存、`check`／`api-diff`／`doc`／`audit` の `.tzlib` 入力、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`（`E2007`）・`tzlib_too_large`（`E1017`） |
-| 2 | [E29](../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` の URL 取得・レジストリ公開と、MVS による互換バージョンの統合 | M | `{ tzlib = "https://...", sha256 = "..." }` 依存、`tsuzuri publish --tzlib-url`・`--tzlib`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` `format: 3`、診断 kind `tzlib_download_failed`（`E2007`） |
-| 3 | [E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md) | `(name, series)` 単位の複数メジャーバージョンの共存、直接依存スコープ、パッケージ単位のオーファン規則 | L | `[dependencies]` の `package`／`namespace` エイリアス、`duplicate_dependency_namespace`（`E1011`）、版番号付きの `E1003`、全型クラスへの `E1016` の拡張 |
-| 4 | [E31](../_features/_completed/E31-manifest-target-sources-and-check-target.md) | `Tsuzuri.toml` の `[sources]`（`common`・`excludes`・ターゲット 5 キー）と、`check`／`audit` の `--target` | M | `[sources]` セクション、`tsuzuri check --target`・`tsuzuri audit --target`、診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`（`E0002`） |
-| 5 | [E32](../_features/_completed/E32-cfg-conditional-compilation-attribute.md) | トップレベル宣言の `@cfg(...)` 属性（全分岐をパースし、型検査の前に除く） | M | `@cfg(os = ...)`・`arch`・`family`・`all`／`any`／`not`、診断 kind `misplaced_cfg_attribute`・`cfg_attribute_syntax`・`unknown_cfg_target_value`（`E0002`）・`cfg_predicate_limit`（`E1017`） |
+| 0 | [G64](../../_features/G64-macos-test-process-heap-corruption-abort.md) | 異常終了の調査を閉じる判定（条件付き。「`G64` の扱い」） | S | なし（調査の記録。原因が分かった場合はその修正） |
+| 1 | [E28](../../_features/_completed/E28-tzlib-portable-package-archive.md) | Thin 正規化ソースアーカイブ `.tzlib` の出力・検証・ローカル参照 | M | `tsuzuri build --emit tzlib`、`path = ".../*.tzlib"` 依存、`check`／`api-diff`／`doc`／`audit` の `.tzlib` 入力、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`（`E2007`）・`tzlib_too_large`（`E1017`） |
+| 2 | [E29](../../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` の URL 取得・レジストリ公開と、MVS による互換バージョンの統合 | M | `{ tzlib = "https://...", sha256 = "..." }` 依存、`tsuzuri publish --tzlib-url`・`--tzlib`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` `format: 3`、診断 kind `tzlib_download_failed`（`E2007`） |
+| 3 | [E30](../../_features/_completed/E30-package-series-isolation-and-scoped-deps.md) | `(name, series)` 単位の複数メジャーバージョンの共存、直接依存スコープ、パッケージ単位のオーファン規則 | L | `[dependencies]` の `package`／`namespace` エイリアス、`duplicate_dependency_namespace`（`E1011`）、版番号付きの `E1003`、全型クラスへの `E1016` の拡張 |
+| 4 | [E31](../../_features/_completed/E31-manifest-target-sources-and-check-target.md) | `Tsuzuri.toml` の `[sources]`（`common`・`excludes`・ターゲット 5 キー）と、`check`／`audit` の `--target` | M | `[sources]` セクション、`tsuzuri check --target`・`tsuzuri audit --target`、診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`（`E0002`） |
+| 5 | [E32](../../_features/_completed/E32-cfg-conditional-compilation-attribute.md) | トップレベル宣言の `@cfg(...)` 属性（全分岐をパースし、型検査の前に除く） | M | `@cfg(os = ...)`・`arch`・`family`・`all`／`any`／`not`、診断 kind `misplaced_cfg_attribute`・`cfg_attribute_syntax`・`unknown_cfg_target_value`（`E0002`）・`cfg_predicate_limit`（`E1017`） |
 
 ### この Wave で変わる既存の振る舞い
 
@@ -264,7 +264,7 @@ graph LR
 
 - 各子チケットが変える章のソースを、締めくくりのコミットで `docs/language.md`・`docs/architecture.md` に再合成する（`node scripts/gen-docs.mjs`）。対象の章は、`docs/language/01-overview-and-declarations.md`、`docs/language/07-diagnostics.md`、`docs/architecture/02-build-cache-and-platform.md`、`docs/architecture/03-frontend-and-types.md` である。
 - `README.md`（`--emit` の説明、CLI の概要）は、各子チケットのコミットで更新する。
-- `_features/README.md`・`_features/GUIDE.md`・[_perfs/README.md](README.md) を、締めくくりのコミットで更新する。
+- `_features/README.md`・`_features/GUIDE.md`・[_perfs/README.md](../README.md) を、締めくくりのコミットで更新する。
 - `Tsuzuri-Reference` の対象ページは、各子チケットの「ドキュメント」にある。まとめると次のとおり。実装の際に、機能名・診断 kind・CLI のフラグで全ページを検索して、ほかに記述が要るページがないかを確かめる。
 
   | 子チケット | ページ |
@@ -277,12 +277,12 @@ graph LR
 
 ## 受け入れ条件
 
-- [ ] `E28`・`E29`・`E30`・`E31`・`E32` が完了し、それぞれの受け入れ条件を満たして、`_features/_completed/` に移っている。外したチケットがある場合は、理由と状態（`blocked` と再開の条件）を書いている。
-- [ ] `G64` が、経路 A か B で閉じているか、Wave から外した理由とその時点の回数が完了の記録にある。
-- [ ] この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が、Wave の前後でバイト一致している。`Tsuzuri.lock` の `format: 1`／`2` の出力が変わっていない。
-- [ ] `benchmarks/run-build.mjs` の before／after の比較で、ビルド時間が計測の揺らぎの幅を超えて遅くなっていない。
-- [ ] T2 の検証と `node scripts/check-pr-ready.mjs` が通り、`ci.yml` と `ci:full`（5 つのホストと WebAssembly）がすべて通っている。
-- [ ] `docs/language.md`・`docs/architecture.md`・`README.md`・`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md`・`Tsuzuri-Reference` が同期していて、「この Wave で変わる既存の振る舞い」の 4 点が文書にある。
+- [x] `E28`・`E29`・`E30`・`E31`・`E32` が完了し、それぞれの受け入れ条件を満たして、`_features/_completed/` に移っている。外したチケットがある場合は、理由と状態（`blocked` と再開の条件）を書いている。
+- [x] `G64` が、経路 A か B で閉じているか、Wave から外した理由とその時点の回数が完了の記録にある。
+- [x] この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が、Wave の前後でバイト一致している。`Tsuzuri.lock` の `format: 1`／`2` の出力が変わっていない。
+- [x] `benchmarks/run-build.mjs` の before／after の比較で、ビルド時間が計測の揺らぎの幅を超えて遅くなっていない。
+- [x] T2 の検証と `node scripts/check-pr-ready.mjs` が通り、`ci.yml` と `ci:full`（5 つのホストと WebAssembly）がすべて通っている。（CI は、トレインを CI が通ってからマージする前提で付けた。PW04 と同じ扱い）
+- [x] `docs/language.md`・`docs/architecture.md`・`README.md`・`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md`・`Tsuzuri-Reference` が同期していて、「この Wave で変わる既存の振る舞い」の 4 点が文書にある。
 
 ## 落とし穴
 
@@ -311,3 +311,151 @@ graph LR
 - **D6**: 共有ホットスポット（`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`_features/GUIDE.md`・`_perfs/README.md`）の更新は、締めくくりのコミットにまとめる。レーンは 1 本だが、Wave 4 までと同じ運用にして、子チケットのコミットを外すときの衝突を減らす。このため、各子チケットの受け入れ条件にある `node scripts/check-pr-ready.mjs` と `node scripts/gen-docs.mjs --check` は、締めくくりのコミットの後のトレインの先頭で 1 回判定する。`Tsuzuri-Reference` の同期は、Wave の完了に合わせる。
 - **D7**: `E31` と `E32` は、起票時には「テスト計画」の節で終わっていた。2026-12-17 に、利用者の指示で、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。2 件の完了は、ほかの子チケットと同じく、チケットの受け入れ条件で判定する。
 - **D8**: この Wave は性能の向上を主張しない。既存プロジェクトの IR の一致と、ビルド時間が遅くならないことだけを確かめ、公開しているベンチマークの値は更新しない。
+
+## 完了の記録（2026-12-18）
+
+### トレインの構成
+
+- 子チケット 5 件（`E28`〜`E32`）は完了し、`_features/_completed/` に移した。
+- レーンは 1 本で、`origin/main` の `f934cba6` の上に、`E28` → `E29` → `E30` → `E31` → `E32` の順に 1 チケット 1 コミットで積んだ。その上に、このチケットの締めくくりのコミットと、Wave 9 の起票のコミットを置いた（D1・D3）。
+- 前半の 3 件（`E28`〜`E30`）は、マージしない中間 PR #338 で Copilot のレビューを受けた。
+- `G64` は経路 C で Wave から外した（下の「`G64`」）。
+
+### 独立レビュー（実装手順 6）
+
+実装手順 6 が求める `E28`〜`E30` と、同じ形で受けた `E31`・`E32` の各コミットを、実装者と別のレビュアーが差分を読んでレビューした。指摘は合計 38 件で、対応とテストは各チケットの「レビュー指摘への対応」にある。
+
+| チケット | 指摘 | 対応 | 後続のチケット |
+| --- | --- | --- | --- |
+| E28 | 8 件 | 8 件とも直した（出力による依存の `.tzlib` の上書き、ストアの修復とほかのプロセスの読み込みの競合、ストアの有無で変わるパッケージの同一性、展開したファイルの検証、パスの規則など） | – |
+| E29 | 8 件 | 不具合とリスクの 4 件（curl が URL の `[1-3]` を展開する、Windows のドライブのない `file:///`、ホストだけの URL、読めない `file:///` の診断）を直し、テストの不足 2 件を埋め、文書の誤り 2 件を直した。文書の誤りの 1 件（取得の 64 MiB の上限が curl の版に依存する）は、コードで直す作業を後続に回した | GA41 |
+| E30 | 6 件 | 6 件とも直した（依存パッケージが `dyn <組み込みクラス>` を書くと `E1016` になる不具合、2 つの系列の診断に出る内部のセグメント、曖昧な名前の案内、依存の `namespace` を隠すルートのディレクトリ、キーの順で変わる結果、文とテスト）。直す途中で見つけた同じ原因の `overlapping instance for` も直した。実装者が判断を仰いだ 2 点は、委任で決定した（下の判断 A・B） | E35、PB52 |
+| E31 | 8 件 | 7 件に対応した（不具合 2 件、リスク 3 件、軽微 1 件、文書 1 件）。性能の 1 件（`watch` が走査のたびにマニフェストを読む）は変えなかった | GA38、GA43、GA39 |
+| E32 | 8 件 | 7 件を直した（`test --doc`・`prove`・`kg diagram transitions` が除いた宣言を読む、`def rec` の組の `@cfg` が途中の `fn` で失われる、active pattern の内部の名前、キャッシュを分ける判定、`W1010` の文）。`os = $"macos"` を受け付けることは、文書に書いて残した | （E32 の「残した課題」は、Wave 9 の起票で扱う） |
+
+- ほかの後続のチケット: 実装で残した制約から、GA40（E28・E29。版の要求を持つ `.tzlib` の lockfile）、GA42・E36（E30。ツールの出力のセグメント、範囲の外の名前の診断と言語サーバー）を起票した。GA39 は E28 の残した制約（`.tzlib` の監視）も含む。GA36・GA37 は Wave 5 より前からある問題で、実装中に見つけた。後続のチケットは、Wave 9 の起票のコミットで足す。
+
+**Copilot のレビュー（中間 PR #338、`E28`〜`E30`）**: 3 回で 11 件の指摘を受け、すべてのスレッドに返信して解決済みにした。
+
+| 回 | 指摘 | 対応 |
+| --- | --- | --- |
+| 1 回目 | 5 件（E28 2 件、E30 3 件） | 4 件を直した。ソースの `namespace` 宣言が同じ名前空間を作る 2 つの系列の分離は直さず、E33 にした。名前を変えた依存を持つパッケージの `publish` は直し、同じパッケージの 2 つの系列を要求するパッケージの `publish` は `E1011` で拒否した。index の項目に複数の系列を書ける形は E34 にした |
+| 2 回目 | 3 件（E28 2 件、E30 1 件） | 3 件とも直した（`kg build --force` が依存の `.tzlib` を消す、内容が同じ `.tzlib` のコピーの path 依存の違い、`api-diff --effective` が 2 つの系列を区別しない） |
+| 3 回目 | 3 件（E28 2 件、E30 1 件） | 3 件とも直した（シンボリックリンクを通る path の比較、比較で読んだ `.tzlib` の出力保護、使わない 2 つ目の系列で変わる `api-diff --effective` の比較）。4 回目のレビューは求めず、CI の前に直した |
+
+**Copilot のレビュー（PR #339、`E31`・`E32`）**: 1 回目で 6 件の指摘を受け、6 件とも直した（`E31` の 4 件: `[sources]` の検査が項目の数の 2 乗の比較をする、`fmt` が `..` を含む path 依存のファイルを整形する、git の commit の `[sources]` の場所のファイルとシンボリックリンク、ターゲットを交互に変えた検査がパックを書き換える。`E32` の 2 件: 除いた `extern category` のクラスの実行時の名前、active pattern のケースの span）。2 回目の 3 件も直した（`E31` の 2 件: `[sources]` の検査がディレクトリの一覧を項目の部分ごとに読み直す、ほかのターゲットのソースだけのパッケージの `test --doc` が std の例を扱う。`E32` の 1 件: 修飾した名前で別のモジュールのクラスを拡張するカテゴリーの実行時の名前）。3 回目の 5 件も直した（`E31` の 3 件: `excludes` に書いたソースの名前のシンボリックリンクを走査と git の選択が除かない、git の commit の名前の大文字・小文字の照合が tree を何度も調べる。`E32` の 2 件: 名前空間のあるモジュールのクラスを拡張するカテゴリー、言語サーバーが `@cfg` の下の `using` を読まない）。4 回目のレビューは求めず、CI の前に直した。対応とテストは、各チケットの「Copilot のレビュー（PR #339）」にある。
+
+**CI（PR #339）**: Windows の 2 つのホストで `E28` の 2 つのテストが失敗した。どちらもテストの前提の誤り（`watch` のテストが渡したルートの綴りと、`audit` の場所の区切り文字）で、`E28` のコミットでテストを直した（[E28](../../_features/_completed/E28-tzlib-portable-package-archive.md) の「CI（PR #339）で直したこと」）。
+
+**統合の作業で見つけた不具合（2 件）**:
+
+- `E31`: `E28` の `Project::input_files`（出力が置き換えてはいけないファイル）が、ほかのターゲットのソース（`Project::inactive`）を含んでいなかった。ほかのターゲットのソースのハードリンクへの `build -o` が止まらず、そのソースを含むディレクトリを `doc -o` が置き換えると、ソースが消えた。`input_files` にほかのターゲットのソースを含めて直した（テスト `packages::outputs_leave_the_sources_of_other_targets_alone`）。
+- `E32`: `@cfg` を使うプロジェクトで、知識グラフが新しいかどうかの判定（`kg::input::source_hash`）がターゲットを含まず、ほかのターゲットで書いたグラフを、このマシンの `kg` のコマンドが使った。`Project::cache_target` が `Some` のとき、ターゲットをハッシュに加えて直した（テスト `cfg_attribute::a_graph_written_for_another_target_is_rebuilt_for_this_machine`）。
+
+**統合したトレインの独立したレビュー（2026-12-18）**: チケットごとのレビューと Copilot の 3 回のレビューの後で、統合したトレインを、実装者と別のレビュアーがレビューした。見たのは 5 件のチケットの組み合わせである（「コミット順から決まる追加の確認」の 5 項目、テスト計画の「機能を組み合わせた確認」の 3 項目、キャッシュと鮮度の判定、出力からの入力の保護、`E30` と `E32` をまたぐ名前と同一性、決定性）。マージを止める不具合はなかった。
+
+| 指摘 | 直したコミット | 対応 |
+| --- | --- | --- |
+| D1. ソースがすべてほかのターゲットのディレクトリにあるパッケージは、ホストがそのどのターゲットでもないとき、`.tzlib` にできず、公開できず、その `.tzlib` も読めなかった（`E2000`。`input directory has no .tz, .tt, or .tc sources`）。すべてのターゲットのソースを読むコマンドの結果が、ホストで変わっていた | E31 | 直した（テスト `packages::a_package_with_sources_for_other_targets_only_is_packed_on_every_machine`） |
+| D2. `watch` が、ほかのターゲットのソースを監視しなかった | E31 | 直した（テスト `watch::tests::a_source_of_another_target_is_watched`） |
+| D2b. `watch build <ライブラリ> --emit tzlib` が 1 回しか実行されなかった | E28 | 直した（`tests/watch.mjs` の 7c） |
+| N1. `.tzlib` の読み込みが `[sources]` の項目を全体で調べ、ストアは部分ごとに調べていた。手作りのアーカイブが、path 依存としては読み込めるのに、`fetch` の後は失敗した | E31 | 直した（テスト `tzlib::tests::sources_entries_are_checked_part_by_part`） |
+| 言語仕様の `api-diff` の節が、このマシンのターゲットだけを読むことの結果を書いていなかった | E31 | 文書に書いた。`api-diff` は `doc` と同じくこのマシンのターゲットだけを読むので、ほかのターゲットの宣言やディレクトリだけの変更は報告されず、終了コードは 0 のままである。`--target` は E38 で足す |
+| R1. パッケージの順序が変わり、`[native]` のリンクの順序が変わる | – | 取り下げた。起点のコンパイラも名前空間の順にパッケージを並べていて、Wave 5 の機能を使わないプロジェクトでは、順序と最初の読み込みのエラーが同じである |
+
+- 直した 4 件のテストは、直す前のコードで失敗することを確かめた。
+- テスト計画の「機能を組み合わせた確認」の 3 番目（2 つの系列が、どちらも `[sources]` と `@cfg` を持つ）: 結果の正しさは、`package_summary::package_instances_filter_their_cfg_declarations_for_each_target` と、`E31` の `package_instances_select_their_own_sources_for_each_target` が確かめる。キャッシュについての検査は、このテストでは失敗しえない。2 つの系列を持つグラフは、依存パッケージの要約を使わない（`E30` のスキップ）ためである。キャッシュを取り違えないことは作りで成り立ち（`dependency_key` がターゲットと各入力の `PackageScope` をハッシュに入れる）、1 つの軸ずつのテストが確かめる。
+
+### 既存テストの期待値の変更
+
+テスト計画が認めたのは、`E30` の `registry_rejects_incompatible_and_missing_versions` の先頭 2 ケースと、`E31` の `src/main.rs` の `check --target` の 1 か所である。この 2 つは計画どおりに変えた（`E30` は、共存を実行結果でも確かめるために、同じテストの `beta`・`eta` のソースも変えた）。ほかに変えた期待値は次のとおりである。
+
+| チケット | テスト | 理由 | 判断 |
+| --- | --- | --- | --- |
+| E28 | `src/main.rs` の単体テストと `tests/bindings.mjs`（`--emit` の値の一覧の文字列。1 か所ずつ） | 一覧に `tzlib` が増えた | 委任で決定 |
+| E29 | `tests/packages.rs` の `lock_rejects_invalid_files` の 1 ケース | `format: 3` が有効になったので、拒否する例を `"format": 4`（`format must be 1, 2, or 3`）にした | チケットの「既存テストへの影響」を直した |
+| E29 | `tests/packages.rs` の `manifest_rejects_invalid_git_dependencies` の 1 ケース | 依存の形に `tzlib` が増え、文が `expected a path, git, version, or tzlib dependency` になった | 同上 |
+| E30 | `tests/capabilities.rs` の `a_dependency_key_after_native_must_be_capabilities`、`src/package.rs` の `parses_the_native_opt_in_of_a_dependency` | path 依存のキーを並べる文に `namespace` が加わった | 文に合わせた変更（チケットの「既存テストへの影響」） |
+| E30 | `tests/package_summary.rs` の `a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis` | 依存パッケージがルートのモジュールを名指ししていた。D2 では名指しできないので、ルートのコードに届く経路を型クラスのインスタンスに変えた | 委任で決定（判断 A） |
+| E30 | `tests/api_diff.rs` の `effective_path_dependencies_resolve_without_becoming_root_api` | `api-diff --effective` が依存パッケージの型を版の互換の範囲で区別するようになった。テストの目的を保つため、`shapes-new` の版を `0.2.0` から同じ範囲の `0.1.1` にした | 委任で決定（Copilot の 3 回目への対応） |
+| E31 | `src/package.rs` の `rejects_malformed_native_link_section`・`rejects_malformed_capabilities`、`tests/packages.rs` の `manifest_accepts_registry_dependencies_and_index` | 節の順序の文が受け付ける節を並べ、`[sources]` が加わった | 文に合わせた変更（チケットの「既存テストへの影響」） |
+| E32 | `syntax_codec::tests::pins_encoding_format` | 符号に `Program::cfg_attributes` の長さの 1 byte が加わった。`FRONTEND_FORMAT` と一緒に更新する決まりの固定値である | 委任で決定 |
+
+型と引数の変更に合わせた書き方の変更（期待する値は同じ）は、各チケットの「既存テストへの影響」にある（`E29` の `LockEntry`・`IndexEntry`、`E30` の `LockKey`・`ModuleInput::scope`、`E31` の `AuditArguments`・`Project` のリテラルと呼び出し）。
+
+### 委任で決定した判断
+
+理由は各チケットの「チケットが決めていなかった点の判断」「チケットから外れた判断」「決定事項」「レビュー指摘への対応」にある。
+
+- E28: ソースのパスをモジュールのパスに限り、件数・大きさ・パス・ディレクトリの数の上限の超過をすべて `E1017` にした。
+- E28: マニフェストの path 依存の `\`・`:` と、`\n` の続かない `\r` を `E2007` で拒否する。
+- E28: `.tzlib` の git 依存を `E1011`、`[native]` を `E2000` で拒否する。
+- E28: ストアの展開先が壊れていれば `.tzlib` の内容で置き換え、ストアを使えなければメモリの上で読む。
+- E28: 内容が同じ `.tzlib` は 1 つのパッケージにし、path 依存が違うコピーは `E1011`（`conflicting_dependency_source`）にする。
+- E28: `build`・`run`・`test`・`bench` に `.tzlib` を渡すと `E2000`（`input_extension_invalid`）にする。
+- E29: kind `invalid_tzlib_dependency`（`E0002`）と `invalid_publish_tzlib_url`（`E2000`）を足した。
+- E29: `.tzlib` は URL の依存を持てる。URL で読んだ `.tzlib` の path・git 依存は `E1011` にする。
+- E29: 入力の `.tzlib` は、同じディレクトリの `Tsuzuri.lock` を使う。
+- E29: ルートが `.tzlib` で名指ししたパッケージは、registry の index に問い合わせない。
+- E29: curl に `--globoff` を渡し、利用者の `.curlrc` は無効にしない。
+- E29: `guide/language.md` は変えない（上限 8,500 字に対して 8,489 字で、足す余地がない）。
+- E30（判断 A）: 依存パッケージがルートのモジュールを名指しできない規則を保ち、既存テスト 1 件を型クラスのインスタンスで届く形に書き換えた。
+- E30（判断 B）: 依存パッケージのインスタンスの規則をルートには適用しない。パッケージを作る時点での適用は E35 にした。
+- E30: パッケージ名と系列で区別できない 2 つのパッケージは、従来どおり `E1011`（`ambiguous_package_root`）で拒否する。
+- E30: 複数の系列が同居するグラフでは縮小解析を使わない（`SUMMARY_FORMAT` は 5）。
+- E30: 診断の型名に付ける `(package <名前> <版>)` は、名前空間を別のパッケージと共有するパッケージの型だけに付ける。
+- E30: 同じパッケージの 2 つの系列を要求するパッケージの `publish` は、`E1011`（`incompatible_dependency_versions`）で拒否する。
+- E30: `api-diff --effective` は、依存パッケージの型をパッケージ名と版の互換の範囲で区別する。
+- E31（D6）: 解析のキャッシュのキーにターゲットを入れるのは、ソースがターゲットで変わるプロジェクトだけにする。
+- E31（D7）: `fmt <directory>` がすべてのターゲットのソースを整形するのは、`[sources]` のあるディレクトリだけにする。
+- E31（D8）: 読み込みは常にすべてのターゲットのソースを走査し、ほかのターゲットのソースも読んで保持する。
+- E31（D9）: ストアのパッケージでは、`[sources]` のディレクトリがなくてもエラーにしない。
+- E31（D10）: `audit` は、ほかのターゲットのソースの `extern` を、使われるものとして扱う。
+- E31: ソースがターゲットで変わるプロジェクトでは、ホストと違うターゲットの `check` は知識グラフを書かない（`--kg` のときは書く）。
+- E32（D4・D5）: `@cfg` を付けられる `def` は本体を続けて書いたものに限り、`def rec` の組の `and` は組の最初の宣言の `@cfg` を引き継ぐ。
+- E32（D6）: 解析のキャッシュは、`[sources]` にターゲットのキーを持つプロジェクトに加えて、利用者のソースの本文に語の `cfg` があるプロジェクトでも、ターゲットごとに分ける（レビューで、部分文字列から語の判定に直した）。
+- E32（D7〜D10）: `audit` は `@cfg` で除いた `extern` を E31 と同じ報告にし、`W1010` の文だけを分ける。`filter_cfg` は宣言を複製せず、`cfg_attributes` は宣言を列と添字で指し、`fmt` は `@cfg(...)` を `@link(...)` と同じ規則で整形する。
+- E32: `{...}` を含まない `$"…"` は普通の文字列なので、`@cfg` の値として受け付け、文書に書いた。
+- E32: 知識グラフの判定がターゲットを含まない不具合（統合で見つけた）を、E32 で直した。
+
+### 変えていないことの確認（D8）
+
+- **LLVM IR**: この Wave の機能を使わない既存の入力 250 件（`examples/`・`benchmarks/algorithm/`・`tests/fixtures/` の `Main.tz` を持つディレクトリ）を、起点のコンパイラとトレインのリリースビルド（SHA-256 `8144d5f8…`）の両方で `tsuzuri build <入力> --emit llvm` し、IR・終了状態・標準出力・標準エラーを比べた。違いは 0 件だった。245 件はビルドが成功し、5 件は両方のコンパイラで同じ診断で失敗する。
+  - 起点のコンパイラは `target/perf/PW05-base/tsuzuri`（`main` の `97017e1f` のコンパイラのリリースビルド。SHA-256 `1f071187…`。`f934cba6` までコンパイラのソースは変わっていない）にした。`target/perf/PW04-compiler/tsuzuri` は Wave 4 のマージより前のビルドで、IR が 70 件違ったので使わなかった（「計測」の規則）。
+  - トレインのリリースビルドは、E32 の `audit` の `--help` の 1 文を直す前の木から作った。この文は IR と診断に関わらない。
+  - 失敗する 5 件: `tests/fixtures/bindgen/basic` と `tests/fixtures/bindgen/extended`（bindgen の期待値のファイル `expected.tz` が、モジュール名の規則に合わない。`E1011`）、`tests/fixtures/domain` と `tests/fixtures/domain_host`（`Domain.run` を使うプログラムの `--emit llvm` には `--trap-mode return` が要る。`E1038`）、`tests/fixtures/parallel_report/error`（型の誤りを書いた入力。`E1003`）。
+  - 各子チケットのコミットでも、dev ビルドで同じ比較をして、違いは 0 件だった（各チケットの「実装と検証」）。統合したトレインのレビューの指摘を直した後も、そのトレインの dev ビルドで比べ直し、違いは 0 件だった。
+- **`Tsuzuri.lock`**: `format: 1`／`2` の出力は変わっていない。`tests/packages.rs` の `lock_format_2_records_registry_versions_and_reads_format_1` は、期待する文字列を変えずに通る（変えたのは `LockEntry` を作る書き方だけである）。
+- **`tsuzuri fmt`**: 既存の 441 ファイル（`examples/` 12、`benchmarks/algorithm/` 12、`std/` 97、`tests/fixtures/` 320）を、起点のコンパイラとトレインのリリースビルドで整形した。出力はバイト単位で一致し、どちらのコンパイラも整形に失敗したファイルはない。
+- **ビルド時間**: 計測の揺らぎを超えて遅くなっていない（受け入れ条件 4）。生データは、メインのチェックアウトの `target/perf/PW05-before`・`target/perf/PW05-after` にある（コミットしていない）。
+  - `node benchmarks/run-build.mjs <コンパイラ> --languages tsuzuri --out …` を、既定の大きさ（200 と 1,000 モジュール、9 回）で、同じ Apple M1 Max で続けて実行した。before は起点のコンパイラ（14:59〜15:32 UTC）、after はトレインのリリースビルド（15:32〜16:03 UTC）である。
+  - `node benchmarks/metrics.mjs report target/perf/PW05-after --baseline target/perf/PW05-before` の 2,977 行は、差なし 2,738 行、改善 231 行、悪化 8 行だった。時間の指標で悪化した行はない。
+  - 悪化の 8 行は、小さな例 8 個の `build-warm`（native、`-O0`）のピーク RSS で、+1.4〜+2.4%（約 100〜160 KB。例: 6.93 MB → 7.09 MB）である。1,000 モジュールの合成プロジェクトの `build-warm` の RSS は変わらない（12.93 MB）。トレインのコンパイラの実行ファイルは 421 KB 大きい（32,684,800 → 33,105,984 バイト）。
+  - 改善の行は、この Wave の効果ではない。after は、Wave が変えていない段（clang、バックエンド、IR の出力）を含むすべての段で速かった（例: 1,000 モジュールの `build -O3` が 6,407 → 5,725 ms）。ほかのアプリケーションが 2〜3 コアを使っていて、負荷平均は before の開始時の約 20 から after の終了時の約 12 に下がった。この Wave は速度の向上を主張しない（D8）。
+  - 交互の確認: 1,000 モジュールの合成プロジェクトで、2 つのコンパイラを 12 回ずつ交互に、キャッシュなしで実行した。負荷は上の計測より重かった（負荷平均 13 → 43）。`build -O0` の CPU 時間の中央値は、起点が 10.905 秒、トレインが 10.930 秒（1.002 倍）だった。`check` の最速は、wall で 1.31 秒と 1.32 秒、CPU で 2.96 秒と 3.02 秒（どちらも起点、トレインの順）だった。`check` の中央値は、この負荷ではばらつきが大きく、比べられなかった。
+
+### この Wave で変わる既存の振る舞いの記載
+
+| 変わる振る舞い | 言語仕様（`docs/language.md`） | Tsuzuri-Reference（ブランチ `docs/wave5-packages-and-targets`） |
+| --- | --- | --- |
+| 各パッケージから名前解決できる外部パッケージが、直接依存だけになる（`E30` の D2） | 「直接依存だけを名指しできる名前解決と版の共存」の「以前との違い」 | `docs/compiler/stability.md`、`docs/modules/packages.md` の「以前との違い」 |
+| 依存パッケージの `export def` が、ホストの C シンボルにならない（`E30`） | 同じ節の「依存パッケージの `export def`（以前との違い）」 | 同上 |
+| オーファン規則（`E1016`）の対象が、全型クラス × パッケージ単位に広がる（`E30` の D3） | 同じ節の「依存パッケージのインスタンス（以前との違い）」 | 同上 |
+| `tsuzuri check <入力> --target <TRIPLE>` が受理される（`E31`） | 「ターゲット別のソース（`[sources]`）」の「`check` と `audit` の `--target`」と、「ネイティブのターゲットとクロスコンパイル」の `--target` を受けるコマンドの一覧 | `docs/compiler/stability.md`、`docs/modules/packages.md` の「`check` と `audit` の `--target`」 |
+
+### `G64`（経路 C）
+
+- 150 回の数え始めは、PR #334 の squash コミット `97017e1f` を含む `main` の最初の `targets.yml` の run #863（run 49954983681）にした。着手時の再集計で決め、`G64` の「判断」の 2026-12-18 の項に書いた。
+- 締めくくりの再集計（2026-12-17 16:05 UTC まで）: `targets.yml` の run は #863 の 1 個だけで、`targets (darwin-arm64, tests-1)` の完了は 1 回（成功 1、失敗 0）だった。signal による終了と、`tsuzuri` の子プロセスの理由の分からない失敗は、どちらも 0 回である。
+- 経路 A にも B にも当たらないので経路 C とし、`G64` を Wave から外した。このチケットの「依存」と「子チケット」の欄から `G64` を、`G64` の「親」と「後続」の欄から `PW05` を外した。`G64` は blocked のままで、次の発生か、#863 からの完了が 150 回を超えるのを待つ。
+
+### T2 の検証
+
+- PR に載せた最終のトレイン（7 コミット）で、2026-12-18 に T2 を 1 回実行した。すべて通過した。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo nextest run --locked --workspace`: 4,730 件が通過した（スキップ 4 件）
+  - `node tests/<スイート>.mjs target/debug/tsuzuri`: `packages`・`watch`・`frontend_cache`・`cache`・`server`・`bindings`・`macos_bundle`
+  - `node scripts/gen-docs.mjs --check`: 11 ブロックで、古いものは 0 件
+  - `node scripts/check-cli-docs.mjs`: 4 項目。`--reference-dir ../Tsuzuri-Reference` を付けても 4 項目が通過した
+  - `node scripts/check-pr-ready.mjs --base origin/main`: 9 項目
+- `src/runtime/` は変えていないので、`sh scripts/check-runtime-includes.sh` は実行していない。

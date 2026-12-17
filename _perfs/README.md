@@ -49,7 +49,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
 Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64、GA27〜GA35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW02 | [Wave 2: ランタイムのコンパイルの並行化、定数出力の直接下降、書式の入口の分割、`r64` の高速経路の拡張](_completed/PW02-wave2-runtime-and-formatter-measures.md) | P1 | L | PW01, PB47, PM24, PM25, PR50 | done（2026-12-15。子チケット 4 件すべて完了・PB47 Phase 1+2・PM25 Phase 1+2+D5・PR50 Phase 1+Phase 2 候補 2+D5・PM24 採用。`PW02-after` を取得し `docs/benchmarks.md`・`benchmarks/results.md`・`results.html`・`benchmarks/algorithm/README.md`・`docs/language.md`・`docs/architecture.md` を更新、Wave 3 向け `build 200`・`apps`・`dyn`・`gpu-ops` 基準値を記録） |
 | PW03 | [Wave 3: Wave 2 の後の再計測で選ぶ条件付きの施策（ビルドの分割と再ビルド、WebAssembly のエクスポート、文字列の引き継ぎ、GPU・パイプライン・`dyn`・`Map` の高速化）](_completed/PW03-wave3-conditional-measures-after-remeasurement.md) | P2 | XL | PW02, PB48, PB49, PB50, PM26, PM27, PR51, PR52, PR53, PR54 | done（2026-12-16。子チケット 9 件すべて完了・PB49 D3(a) 採用［D3(b) 棄却］・PB50 Phase 1 完了［Phase 2 は S1/S2/S3 により D6 で見送り］。静穏 `PW03-after` 全 2,886 行 `dirty: false` を取得し、性能改善計画（改訂 2）Wave 0〜3 全 4 Wave を完結） |
 | PW04 | [Wave 4: 関数型プログラミング記述の汎用コンパイラ最適化・標準ライブラリ改善（`PR55`〜`PR60`・`PM28`・`PM29` の一括実装）](_completed/PW04-wave4-idiomatic-functional-performance-parity.md) | P0 | XL | PW03, PR55, PR56, PR57, PM28, PM29, PR58, PR59, PR60 | done（2026-12-16。子チケット 8 件すべて完了・独立コードレビュー 8/8 実施済。静穏 `PW04-after`［全 282 行 + `apps` 11 種目 `dirty: false`］を取得し、`Tsuzuri (FP)` で `deflate` −17.6%［Strip 116.1 KB］・`regex` −19.9%［`captures` 2.11 倍・JS 超］・`dijkstra` −18.0%［Go 超・RSS 4.86/5.09 MiB］を達成、`benchmarks/results.*`・`Tsuzuri-Reference` を同期） |
-| PW05 | [Wave 5: パッケージの配布とマルチプラットフォーム対応（`.tzlib`・MVS・系列別アイソレーション・`[sources]`・`@cfg`）と、macOS の CI で起きた異常終了の調査を閉じる判定（`E28`〜`E32`・`G64` の一括実装）](PW05-wave5-package-distribution-and-target-conditional-sources.md) | P2 | XL | PW04, E28, E29, E30, E31, E32, (G64) | todo |
+| PW05 | [Wave 5: パッケージの配布とマルチプラットフォーム対応（`.tzlib`・MVS・系列別アイソレーション・`[sources]`・`@cfg`）と、macOS の CI で起きた異常終了の調査を閉じる判定（`E28`〜`E32`・`G64` の一括実装）](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) | P2 | XL | PW04, E28, E29, E30, E31, E32 | done（2026-12-18。子チケット 5 件（E28〜E32）を 1 本のトレインで完了し、独立レビューの指摘 38 件と Copilot の指摘 11 件に対応した。`G64` は締めくくりの再集計で完了が 1 回だったので、経路 C で Wave から外した。この Wave の機能を使わない既存の入力 250 件の LLVM IR・終了状態・標準出力・標準エラーは Wave の前後で一致し、ビルド時間は計測の揺らぎを超えて遅くなっていない） |
 | PW06 | [Wave 6: 所有値のコード生成を「静的な解放」と「その場更新の受け渡し」に変え、関数値の複製と `IO` の入れ子の実行をなくす（`PX07`・`PR61`〜`PR66` の一括実装）](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | P0 | XL | PW04, PX07, PR61, PR62, PR63, PR64, PR65, PR66 | todo |
 | PW07 | [Wave 7: 名前と構文の形による特別扱いを汎用の仕組みへ置き換え、関数型の書き方を手続型と同じ性能の経路に乗せる（`PX08`・`PR67`〜`PR73` の一括実装）](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | P0 | XL | PW06, PX08, PR67, PR68, PR69, PR70, PR71, PR72, PR73 | todo |
 | PW08 | [Wave 8: 関数型と手続型の書き方の対を測る調査で見つけた既存の不具合 9 件を直す（`GA27`〜`GA35` の一括実装。反復子のアダプタの借用検査、macOS の再確保のメモリ、コールバック・部分適用・パイプラインの型推論、`let rec` の解放の順序）](PW08-wave8-defects-found-by-the-functional-style-audit.md) | P1 | XL | PW04, GA27, GA28, GA29, GA30, GA31, GA32, GA33, GA34, GA35 | todo |
@@ -267,7 +267,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D07](../_features/_completed/D07-string-interpolation.md) 文字列補間 | 書式指定で `numeric.ll` に関数を足すのは D07（要承認）、数値の表示・解析の高速化は PR04 |
 | [G18](../_features/_completed/G18-bench-coverage.md) 言語内ベンチマーク | 利用者向けの `tsuzuri bench` は G18、リポジトリの計測基盤は PX01–PX03 |
 | [A15](../_features/_completed/A15-copy-cost-visibility.md) 暗黙の複製の可視化 | 複製の除去そのものは PM07 |
-| [A17](../_features/_completed/A17-last-use-move.md) 最後の使用での移動 | A17 の X1（借用の根の局所を関数全体で移動しない）の精密化は PM10。[A39](../_features/_completed/A39-field-exclusive-borrow.md) のフィールドの排他借用と [NC20](../_features/NC20-compound-assignment-and-mutable-index-views.md) の `+=` などの対象の借用が作る借用の根も PM10 が扱う。A39・NC20 の構文と意味はそれぞれのチケット |
+| [A17](../_features/_completed/A17-last-use-move.md) 最後の使用での移動 | A17 の X1（借用の根の局所を関数全体で移動しない）の精密化は PM10。[A39](../_features/_completed/A39-field-exclusive-borrow.md) のフィールドの排他借用と [NC20](../_features/_completed/NC20-compound-assignment-and-mutable-index-views.md) の `+=` などの対象の借用が作る借用の根も PM10 が扱う。A39・NC20 の構文と意味はそれぞれのチケット |
 | [A16](../_features/_completed/A16-fixed-arrays.md) 固定長配列 | 値型の配列による確保の削減は A16、既存の型の配置は PM01 |
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
@@ -318,16 +318,18 @@ Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md
 
 ### 第8フェーズ（Wave 5：パッケージの配布とマルチプラットフォーム対応）の実装方針（2026-12-17）
 
-Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)）の対象外で未完了のまま残るチケットを棚卸ししました。`_features/` に 6 件あり、`_perfs/` には Wave 4 のほかに未完了のチケットはありません。この 6 件すべてを、Wave 5 の親チケット [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) に束ねました。性能施策は含みません。Wave の親の ID（`PW`）はこのディレクトリにあり、`_features/` の子チケットを束ねた前例（PW00・PW01）もあるので、親チケットはここに置きます。
+Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)）の対象外で未完了のまま残るチケットを棚卸ししました。`_features/` に 6 件あり、`_perfs/` には Wave 4 のほかに未完了のチケットはありません。この 6 件すべてを、Wave 5 の親チケット [PW05](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) に束ねました。性能施策は含みません。Wave の親の ID（`PW`）はこのディレクトリにあり、`_features/` の子チケットを束ねた前例（PW00・PW01）もあるので、親チケットはここに置きます。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 5. パッケージの配布とマルチプラットフォーム対応、macOS の CI で起きた異常終了の調査 | [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md) | [E28](../_features/E28-tzlib-portable-package-archive.md)・[E29](../_features/E29-tzlib-distribution-registry-and-mvs.md)・[E30](../_features/E30-package-series-isolation-and-scoped-deps.md)・[E31](../_features/E31-manifest-target-sources-and-check-target.md)・[E32](../_features/E32-cfg-conditional-compilation-attribute.md)・[G64](../_features/G64-macos-test-process-heap-corruption-abort.md)（条件付き） | 不要（`E28`〜`E30` は GUIDE D-73、`E31`・`E32` は GUIDE D-74 で確定済み。`G64` は調査） |
+| 5. パッケージの配布とマルチプラットフォーム対応、macOS の CI で起きた異常終了の調査（**完了**） | [PW05](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) | [E28](../_features/_completed/E28-tzlib-portable-package-archive.md)・[E29](../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md)・[E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md)・[E31](../_features/_completed/E31-manifest-target-sources-and-check-target.md)・[E32](../_features/_completed/E32-cfg-conditional-compilation-attribute.md)・[G64](../_features/G64-macos-test-process-heap-corruption-abort.md)（条件付き。締めくくりで外した） | 不要（`E28`〜`E30` は GUIDE D-73、`E31`・`E32` は GUIDE D-74 で確定済み。`G64` は調査） |
 
 - `E28`〜`E32` は `PW04` に強く依存させました。`E30` と `E32` が、Wave 4 の子チケットと同じファイル（`src/llvm.rs`・`src/check.rs`・`docs/architecture/03-frontend-and-types.md`）を変えるためです。依存にしないと、`node scripts/repo-kb.mjs train` が Wave 4 の計画に `E28` と `E31` を入れます。
 - 5 件は影響ファイルが重なるので、並列レーンに分けません。1 本のバッチトレイン PR（G70）の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットし、`PW05` の締めくくりのコミットを最後に置きます。
 - `G64` は、次の発生か、`targets (darwin-arm64, tests-1)` の 150 回の完了を待つ調査です。`PW05` の弱い依存にし、Wave の着手時と締めくくり時に数え直して、閉じるか、原因を直すか、Wave から外すかを選びます。2026-12-17 の再集計では、完了は 98 回でした。ただし、2026-12-11 に、コンパイラの子プロセスが標準エラーに何も書かずに失敗した候補が 1 回あります。150 回は、終了ステータスと `tsuzuri` 本体の crash report を残す変更が入った run から数え直します。
 - 性能の向上は主張しません。この Wave の機能を使わない既存プロジェクトの生成 LLVM IR が Wave の前後でバイト一致することと、`benchmarks/run-build.mjs` のビルド時間が遅くならないことだけを確かめます。
+
+2026-12-18 に完了しました。`E28`〜`E32` を 1 本のトレインに 1 件 1 コミットで入れ、`.tzlib` の出力・取得・公開、互換の範囲の要求を 1 つの版にまとめる最小版選択、互換の範囲が違う版の共存と直接依存だけを名指しできる名前解決、`[sources]` と `check`・`audit` の `--target`、`@cfg(...)` が使えるようになりました。`G64` は、締めくくりの再集計で完了が 1 回（`main` の run #863 から）だったので、経路 C で Wave から外しました。`G64` は blocked のまま、次の発生か 150 回の完了を待ちます。この Wave の機能を使わない既存の入力 250 件の LLVM IR・終了状態・標準出力・標準エラーは、Wave の前後で一致し、ビルド時間は計測の揺らぎを超えて遅くなっていません。記録は [PW05 の「完了の記録」](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md#完了の記録2026-12-18)にあります。
 
 ### 第7フェーズ（Wave 4：関数型プログラミング記述の汎用最適化・標準ライブラリ改善）の実装方針（2026-12-16）
 
@@ -729,9 +731,9 @@ Go・Zig は計測用のローカルなツールとして扱い、既定の名�
   補助 manifest の fingerprint 列に残します。IR／WASM と、それ以外の組の厳密な比較は維持します。
 - C09・C10・C11・D08 は実装済みですが、PX02 の比較条件は変えません。Map／Set は整列配列、
   spectral norm は規定の逐次加算を用い、追加の HashMap・Arena・JSON 種目は今回の対象外です。
-- 旧 `_docs/tools/command-line.md` の更新先は、現在の
-  [_tsuzuri/language-reference/compiler/option.md](../_tsuzuri/language-reference/compiler/option.md) と
-  [usage.md](../_tsuzuri/language-reference/compiler/usage.md) です。
+- 旧 `_docs/tools/command-line.md` の更新先は、現在の Tsuzuri-Reference の
+  [docs/compiler/options.md](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) と
+  [docs/compiler/cli.md](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) です。
 - データの外部保管先や専用 Linux 実機を新たに契約・調達しません。実装の移植性検査と、実際に利用できる
   macOS 実機の測定を分け、未実測のホストの性能を主張しません。生データは引き続き `target/perf/` に保存します。
 

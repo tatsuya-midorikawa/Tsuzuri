@@ -6,9 +6,9 @@
 | 優先度 | P2（複数の `.tzlib` やパッケージが同一ライブラリの異なる非互換メジャーバージョン `1.x` と `2.x` を参照するダイヤモンド依存を、名前空間衝突・型クラス重複・シンボル衝突なしに透過的に共存させる） |
 | 規模 | L |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](E04-packages.md), [E10](E10-package-registry.md), [E15](E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [E29](E29-tzlib-distribution-registry-and-mvs.md) |
-| 後続 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [A37](A37-index-base-place-borrow.md), [G19](G19-editions-compatibility.md), [G26](G26-facts-model.md), [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
-| 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 親 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](../GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：「解決策 2：コンパイラによるパッケージ系列別アイソレーション（Rust / Cargo 方式）」を採用） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 3 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 3 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**: `libA.tzlib` が `common 1.2.0`（`namespace = "Acme::Common"`）を、`libB.tzlib` が `common 2.0.0`（同じく `namespace = "Acme::Common"`）を参照している場合でも、**同一互換系列内は MVS で単一化しつつ、異なる互換系列（`(name, Version::series())`）は別パッケージインスタンスとして同時ロード・型分離・シンボル分離して共存**できるようにする（Rust / Cargo と同等のパッケージ系列別アイソレーション）。
 - **単一系列プロジェクトの完全不変性**: グラフ内に同一パッケージ名または同一名前空間の複数インスタンスが存在しない通常のプロジェクトでは、内部モジュールキー・LLVM シンボル名・生成 IR・`Tsuzuri.lock`（`format: 1` / `format: 2`）を **1 byte も変えない**。
 - **4 つの柱を必ずセットで入れる**:
@@ -177,7 +177,7 @@
 - [x] 複数の `.tzlib`（またはレジストリパッケージ）が同一ライブラリの非互換メジャーバージョン（`1.x` と `2.x`、`0.1.x` と `0.2.x`）を参照しても共存してビルド・実行でき、同一互換系列内は引き続き MVS で単一バージョンに統合される。
 - [x] 直接依存スコープ隔離、パッケージ単位オーファン規則（`E1016`）、依存 `export def` の非外部化、および異バージョン同名型の版番号付き `E1003` 診断が機能している（オーファン規則は依存パッケージに適用。仕様 3 の訂正）。
 - [x] 単一系列プロジェクトの生成 LLVM IR と既存ロックファイル（`format: 1` / `2`）が 1 byte も変わらない（既存の入力 250 件の IR と診断、E29 のコンパイラとの依存グラフ 3 種の IR の比較。「実装と検証」）。
-- [ ] `node scripts/check-pr-ready.mjs`・全 Rust テスト・関連 Node E2E スイートが通過している（関連する Rust のスイートと Node のスイートは通過。`check-pr-ready.mjs`、生成文書、全 Rust テストはトレインの統合時に 1 回確かめる）。
+- [x] `node scripts/check-pr-ready.mjs`・全 Rust テスト・関連 Node E2E スイートが通過している（`PW05` の締めくくりのコミットを載せたトレインで、`check-pr-ready.mjs` の 9 項目、全 Rust テスト 4,730 件、関連する Node E2E スイート、生成文書の検査がすべて通過した。詳細は `PW05` の完了の記録の「T2 の検証」にある）。
 
 ## 落とし穴
 
@@ -190,7 +190,7 @@
 
 ## 実装と検証（2026-12-17）
 
-Wave 5（[PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 3 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。レビューの後に修正された E29（`3502d50e`）の上に載せてある。下の表は、レビュー指摘への対応の後に実行し直した結果である。PR #338 の Copilot のレビューの 3 回目への対応の後（E28・E29 を載せ替えたあと）に実行し直したのは、fmt と clippy、6 つのテストバイナリの nextest、`packages.mjs`、`check-cli-docs`、250 件の IR の比較である。ほかの行はその前のビルドの結果で、そのあとの変更（`.tzlib` のファイルの出力保護、内容が同じ `.tzlib` の path 依存の比較、`publish` と `fetch` のパッケージ名、セグメントを持つパッケージの `std` の検査、`api-diff --effective` が依存パッケージの型に付ける名前）は、それらの行が比べる単一系列のプログラムの出力を変えない。
+Wave 5（[PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 3 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。レビューの後に修正された E29（`3502d50e`）の上に載せてある。下の表は、レビュー指摘への対応の後に実行し直した結果である。PR #338 の Copilot のレビューの 3 回目への対応の後（E28・E29 を載せ替えたあと）に実行し直したのは、fmt と clippy、6 つのテストバイナリの nextest、`packages.mjs`、`check-cli-docs`、250 件の IR の比較である。ほかの行はその前のビルドの結果で、そのあとの変更（`.tzlib` のファイルの出力保護、内容が同じ `.tzlib` の path 依存の比較、`publish` と `fetch` のパッケージ名、セグメントを持つパッケージの `std` の検査、`api-diff --effective` が依存パッケージの型に付ける名前）は、それらの行が比べる単一系列のプログラムの出力を変えない。
 
 ### 実装した内容
 
