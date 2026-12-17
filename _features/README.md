@@ -467,15 +467,15 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA24 | [CI が CPU カーネル・CPU dispatch・スタックオーバーフロー報告・JS バインディングの Node スイート（`cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs`・`bindings.mjs`）をどのワークフローでも実行しない](_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md) | P2 | S | G74 | done（2026-12-15。`ci.yml` に `cpu_kernels.mjs`・`cpu_dispatch.mjs`・`stack_overflow.mjs`・`bindings.mjs`（`TSUZURI_TSC` 指定）を追加し、`tests/platforms.mjs` で網羅を強制） |
 | GA25 | [macOS（Arm64）の Apple clang 21 で、`Parallel.*` か spawn（`tzroutine { }` など）をどこか（呼ばれない `def` も含む）に持つプログラムのトップレベルのコードが、spawn に届かずに整数・文字・浮動小数点の値で終わると、`-O1` 以上の実行ファイルが SIGBUS（SP の整列違反）で落ちる（PR36 から、`@main` の表示用の `alloca` が入口の関数の呼び出しの後ろに残る）](_completed/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) | P0 | S | PR36, TZ02 | done（2026-12-15。`@main` および未プローブ入口ブロックの `alloca` を呼び出し前へホイストし、Apple clang 21 `-O1` 以上の SP 整列違反 SIGBUS を解消） |
 | GA26 | [`repo-kb` が「主な影響ファイル」の `.html`・`.part` などのパスを読まず、`benchmarks/results.html` や `std/tensor/*.part` を変えるチケットがレーンの計算と `files` の照会から漏れる](_completed/GA26-repo-kb-files-cell-ignores-html-and-part-paths.md) | P3 | S | – | done（2026-12-15。`scripts/repo-kb/repo.mjs` の `expandCell` で任意拡張子とルート直下の追跡ファイルを受理し、`.html`・`.part` 等の欠落を解消） |
-| GA27 | [借用を持つ反復子（`Iter.slice` など）にアダプタを重ねると、std の行で `E1014`・`E1013` になる（`Iter.filter` は `Iter.count` でも通らない。region の契約の結果が、参照の仮引数越しでは排他の再借用のままになる）](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) | P1 | M〜L | – | todo |
-| GA28 | [macOS で、`Vec` などを再確保の 2 倍の伸長で約 6 MiB 以上にしてから解放すると、そのメモリがプロセスに残り続ける（libc の `realloc` がその場で伸ばした大きい領域は、`free` の後も返らず再利用もされない。`@tz.realloc` は libc の `realloc` をそのまま呼ぶ）](GA28-macos-realloc-doubling-retains-freed-large-blocks.md) | P1 | M | – | todo |
-| GA29 | [型を書かずに `let` で束縛したラムダなど、仮引数の型がまだ決まっていない関数値を `Array.map`・`List.map`・`fold` などのコールバックへ渡すと、その型が `ref T` に決まり、`E1003` になるか、結果の型に `ref` が入る（`callback_adapter` の最初の単一化の試しが class 制約を見ない）](GA29-let-bound-lambda-as-callback-fails-with-e1003.md) | P1 | M | – | todo |
-| GA30 | [捕捉を持つローカルな `let rec` を、定義した本体から呼ぶと、1 反復目のローカルだけが再帰の最後に解放される（`def rec` と、捕捉のない `let rec` は、反復ごとに解放する）](GA30-capturing-let-rec-first-round-drops-last.md) | P2 | S | – | todo |
-| GA31 | [`Array.map`・`List.map` の引数に部分適用を直接書くと `E1003` になる（`Array.map (add 3) xs`。`let` に束縛するか、ラムダ式で包むと通る）](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md) | P2 | S | – | todo |
-| GA32 | [引数を 2 つ取るラムダ式の本体で `Debug.print` に式を渡すと、`let` の行で `E1015`（infinite inferred type）になる](GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md) | P3 | S | – | todo |
-| GA33 | [`Iter.zip` を、`Iterator` の制約を持つ別の関数の引数に直接書くと、`E1005`（no Iterator instance）になる（第 1 引数が呼び出しの式のとき）](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) | P2 | S〜M | – | todo |
-| GA34 | [パイプラインの右辺の関数に渡すラムダ式で、仮引数の型が左辺から決まらず、`deref` が `E1005` になる（`Iter.slice (ref xs) \|> Iter.fold (\acc v -> acc + deref v) 0`。直接の呼び出しの形は通る）](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md) | P2 | S〜M | – | todo |
-| GA35 | [総称でない関数で、型クラスのメソッド（`Iterator.next`）を直接呼んだ結果が、すべての引数の借用を持つ（参照の要素を 2 つ同時に使うと `E1014`。`Iter.next` 経由と総称関数では通る）](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | P2 | M | – | todo |
+| GA27 | [借用を持つ反復子（`Iter.slice` など）にアダプタを重ねると、std の行で `E1014`・`E1013` になる（`Iter.filter` は `Iter.count` でも通らない。region の契約の結果が、参照の仮引数越しでは排他の再借用のままになる）](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) | P1 | M〜L | PW04 | todo |
+| GA28 | [macOS で、`Vec` などを再確保の 2 倍の伸長で約 6 MiB 以上にしてから解放すると、そのメモリがプロセスに残り続ける（libc の `realloc` がその場で伸ばした大きい領域は、`free` の後も返らず再利用もされない。`@tz.realloc` は libc の `realloc` をそのまま呼ぶ）](GA28-macos-realloc-doubling-retains-freed-large-blocks.md) | P1 | M | PW04 | todo |
+| GA29 | [型を書かずに `let` で束縛したラムダなど、仮引数の型がまだ決まっていない関数値を `Array.map`・`List.map`・`fold` などのコールバックへ渡すと、その型が `ref T` に決まり、`E1003` になるか、結果の型に `ref` が入る（`callback_adapter` の最初の単一化の試しが class 制約を見ない）](GA29-let-bound-lambda-as-callback-fails-with-e1003.md) | P1 | M | PW04 | todo |
+| GA30 | [捕捉を持つローカルな `let rec` を、定義した本体から呼ぶと、1 反復目のローカルだけが再帰の最後に解放される（`def rec` と、捕捉のない `let rec` は、反復ごとに解放する）](GA30-capturing-let-rec-first-round-drops-last.md) | P2 | S | PW04 | todo |
+| GA31 | [`Array.map`・`List.map` の引数に部分適用を直接書くと `E1003` になる（`Array.map (add 3) xs`。`let` に束縛するか、ラムダ式で包むと通る）](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md) | P2 | S | PW04, (GA29) | todo |
+| GA32 | [引数を 2 つ取るラムダ式の本体で `Debug.print` に式を渡すと、`let` の行で `E1015`（infinite inferred type）になる](GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md) | P3 | S | PW04, (GA33) | todo |
+| GA33 | [`Iter.zip` を、`Iterator` の制約を持つ別の関数の引数に直接書くと、`E1005`（no Iterator instance）になる（第 1 引数が呼び出しの式のとき）](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) | P2 | S〜M | PW04, (GA34) | todo |
+| GA34 | [パイプラインの右辺の関数に渡すラムダ式で、仮引数の型が左辺から決まらず、`deref` が `E1005` になる（`Iter.slice (ref xs) \|> Iter.fold (\acc v -> acc + deref v) 0`。直接の呼び出しの形は通る）](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md) | P2 | S〜M | PW04, (GA31) | todo |
+| GA35 | [総称でない関数で、型クラスのメソッド（`Iterator.next`）を直接呼んだ結果が、すべての引数の借用を持つ（参照の要素を 2 つ同時に使うと `E1014`。`Iter.next` 経由と総称関数では通る）](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | P2 | M | PW04, (GA27) | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1778,7 +1778,7 @@ graph LR
 
 ## 追加チケット（2026-12-17。関数型と手続型の書き方の対を測る調査で見つけた既存の問題：GA27〜GA35）
 
-同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。どれも Wave の外です。
+同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。
 
 - GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
 - GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
@@ -1798,6 +1798,7 @@ graph LR
 
 ### 進め方
 
+- Wave 8 のトレインは 2 本です。1 本目は並列の 3 レーン（型推論の GA29 → GA31 → GA34 → GA33 → GA32、実行時の GA28、コード生成の GA30）、2 本目は借用検査の GA27 → GA35 です（`PW08` の D3・D4）。9 件は完了済みの [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) に依存し、Wave 5〜7 の完了を待たずに着手できます。`PW07` に依存させると、`PR71` → `GA27` の依存と循環します（`PW08` の D2）。
 - GA27 の Phase 1・2 は、性能の [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提です。Phase 1（std の `Filter.next`・`FilterMap.next` の書き直し）は、単独で先に入れられます。
 - GA28 は、ほかのチケットから独立しています。直るまで、macOS の最大 RSS の比較（性能の `PX07`・`PX08`）は、くり返しの回数をそろえて行います。
 - GA29 と GA31 は、同じ関数（コールバックの規約の変換）を変える見込みなので、GA29 → GA31 の順に進めます。

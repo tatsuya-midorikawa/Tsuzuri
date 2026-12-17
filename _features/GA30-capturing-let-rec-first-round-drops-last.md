@@ -6,10 +6,10 @@
 | 分類 | 不具合（解放の順序が、言語仕様の記述と、同じ形のほかの再帰と違う） |
 | 優先度 | P2（結果の値は同じ。違うのは `Drop` の副作用の順序と、1 反復目のローカルが再帰の終わりまで生き続けることである。各反復でファイルやロックを持つ値を作るプログラムでは、1 反復目の資源が最後まで解放されない。スタックは 1 段増えるだけで、深さには比例しない） |
 | 規模 | S（借用ワーカーの自己末尾呼び出しの判定 1 か所と、テスト） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [B09](_completed/B09-local-let-rec.md)（ローカルな `let rec`）, [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 1 の D2 が、同じ変更を自己末尾呼び出しの計画と一緒に入れる。修正の仕様は PR69 にあり、ここには重ねて書かない）, [PM09](../_perfs/_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化） |
-| 親 | なし（Wave の外。PR69 より先に直すときは、PR69 の D2 の変更だけを単独の PR にする：D1） |
+| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン C。修正の仕様は PR69 の D2 にある：D1） |
 | 状態 | todo |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`。独立レビューは未実施） |
 | 承認 | 不要（言語仕様が「`def rec` と同じくループになる」と書いている形を、そのとおりにする。利用者から見える解放の順序が変わるので、PR の説明に書く） |
@@ -79,10 +79,10 @@ def main :: unit -> i32 = \() ->
 
 ## 進め方
 
-1. [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の D2（借用ワーカーの自己末尾呼び出しを、借りた仮引数がそのまま転送されるときジャンプにする）を実装する。PR69 は Wave 6 の後に着手するので、それより先に直すときは、D2 の変更だけを単独の PR にする（D1）。この変更は、ワーカーでない関数の IR を変えない。
+1. [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の D2（借用ワーカーの自己末尾呼び出しを、借りた仮引数がそのまま転送されるときジャンプにする）を実装する。Wave 8 では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる（D1）。この変更は、ワーカーでない関数の IR を変えない。
 2. 「テスト計画」のテストを足す。確認: `cargo nextest run --locked --test suite_frontend local_recursion::` が通る。
 3. 「ドキュメント」を更新する。
-4. D2 の変更を入れたコミットで、このチケットを `done` にして `_features/_completed/` へ移す。単独の PR で先に入れたときは、PR69 の Phase 1 に「D2 は GA30 で実装済み」と書く。
+4. D2 の変更を入れたコミットで、このチケットを `done` にして `_features/_completed/` へ移す。PR69 の Phase 1 に「D2 は GA30 で実装済み」と書く。
 
 ## テスト計画
 
@@ -114,5 +114,5 @@ def main :: unit -> i32 = \() ->
 
 ## 決定事項
 
-- **D1**（委任で決定）: 修正の仕様は PR69 の Phase 1 と D2 に置き、ここには重ねて書かない。PR69 は Wave 6 の完了を待って着手する（PR63 の Phase 3 と PR65 が、同じジャンプの出力を変えるため）。解放の順序の不具合をそれより先に直したいときは、D2 の変更だけを単独の PR にする。Wave 6 のトレインと同じファイル（`src/llvm/emitter_expr.rs`）を変えるので、Wave 6 のトレインと同時には進めない。
+- **D1**（委任で決定）: 修正の仕様は PR69 の Phase 1 と D2 に置き、ここには重ねて書かない。PR69 は Wave 6 の完了を待って着手する（PR63 の Phase 3 と PR65 が、同じジャンプの出力を変えるため）。Wave 8（[PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)）では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる。Wave 6 のトレインと同じファイル（`src/llvm/emitter_expr.rs`）を変えるので、Wave 6 のトレインと同じトレインには入れない。
 - **D2**（委任で決定）: 不具合として扱う。言語仕様の記述と、捕捉のない同じ形の再帰の動作が、直した後の動作と一致するためである。

@@ -6,10 +6,10 @@
 | 分類 | 不具合（借用検査。同じ処理が、書く場所によって受理・拒否に分かれる） |
 | 優先度 | P2（`Iter.next` を使う形と、要素型が型変数の総称関数に書く形は通る。利用者が自分の反復子のアダプタを書くと当たる） |
 | 規模 | M（特殊化の前の本文の検査へ、インスタンスの契約を渡す仕組みが要る見込み。原因の確認を含む） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)) |
+| 後続 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（調査の中で見つけた。GA27 は特殊化の後の検査の不具合で、直す場所が違う）, [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（反復子の `next` の region の契約） |
-| 親 | なし（Wave の外） |
+| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 2 のレーン D。PR の前に健全性のレビューを受ける） |
 | 状態 | todo |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要の見込み（文書に書いた region の規則に、検査を合わせる）。借用検査が受理する範囲が広がるので、PR の前に、健全性の独立したレビューを受ける。規則そのものを変える必要が分かった場合は、手順 1 で止めて判断を仰ぐ |
