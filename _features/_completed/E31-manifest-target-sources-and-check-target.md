@@ -6,9 +6,9 @@
 | 優先度 | P2（単一パッケージ・単一 `.tzlib` 内で `MacOS/`・`Windows/`・`Linux/` 等の大規模 OS バックエンドディレクトリを `common = ["*"]` からの自動除外で共存させ、開発機上から別 OS ターゲットの静的検査を実行できるようにする） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](E04-packages.md), [E15](E15-trust-boundary-and-capabilities.md), [G15](G15-platform-targets.md), ([E28](E28-tzlib-portable-package-archive.md)), ([E30](E30-package-series-isolation-and-scoped-deps.md)) |
-| 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [E32](E32-cfg-conditional-compilation-attribute.md), [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E28](E28-tzlib-portable-package-archive.md), [G17](G17-incremental-compilation.md), [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
-| 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 親 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
 | 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |
 | 承認 | 確定（[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 4 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E28`〜`E30` の後に実装するので、着手条件の「`E28` が先にマージされている場合」に当たる。`E29`・`E30` と組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**:
   1. `Tsuzuri.toml` に `[sources]` セクション（受付キー: `common`・`excludes`・`macos`・`windows`・`linux`・`unix`・`wasm`）を追加し、`common = ["*"]`（または `common` 省略）の指定時に他ターゲットキーで登録されたディレクトリと `excludes` 指定ディレクトリを共通ソース収集から自動除外して、ビルド対象の単一ターゲットに合致するディレクトリのみを収集できるようにする。
   2. `excludes` に指定されたフォルダ（内部ドキュメント・サンプル・ベンチマーク・ツール等）は、ディレクトリ走査自体をスキップしてビルド・検査・`fmt`・`audit`・`package::content_sha256`・`--emit tzlib`・Git 依存取得のすべてから一貫して除外する（アーカイブ展開後などフォルダが存在しない環境でもエラーにしない）。
@@ -219,7 +219,7 @@ linux = ["Linux"]
   - 非アクティブ OS ディレクトリ内の未整形ファイルで `tsuzuri fmt --check` が失敗し、非アクティブ OS ディレクトリ内の `@trusted` なし `extern` が `tsuzuri audit --deny-warnings` で検出されること（`excludes` 配下のファイルでは失敗・検出しないこと）。
 - **2026-12-17 に追記（置いた場所と、ホストによらない書き方）**:
   - マニフェストの解析と集合の判定は `src/package.rs` の単体テスト（`parses_the_sources_section`・`sources_select_paths_by_target`・`rejects_malformed_sources`）、`TargetProfile` は `crates/tsuzuri-diagnostics/src/target.rs` の単体テスト、ディレクトリの選択と検査は `tests/packages.rs` の `sources_select_the_directories_of_each_target`・`sources_excludes_are_not_walked`・`sources_directories_are_checked_for_every_target` に置いた。明示の `common` のときに、どのキーにもないディレクトリが内容のハッシュ（ローカルのディレクトリと git の commit）・パッケージストア・`.tzlib`・`fmt`・`audit` から除かれることは、`sources_with_an_explicit_common_leave_unlisted_directories_out` に置いた。どのテストも、8 つのターゲット（5 つの OS の triple、`wasm32`、`wasm64`、`native`）を名指しして読み込むので、実行するホストによらず同じ期待値になる（`native` の期待値だけ `cfg!` で決める）。シンボリックリンクを使う部分は `#[cfg(unix)]` である。
-  - [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) の「機能を組み合わせた確認」は、`tests/packages.rs` の `sources_follow_the_target_in_dependencies_of_every_kind`（ローカルのディレクトリ・git の commit・`.tzlib` の `content_sha256` の一致と、6 種類の依存での `check --target`。6 種類は、ディレクトリの path 依存、`.tzlib` の path 依存、`file:///` の `tzlib` URL 依存、git 依存、commit を指す registry の項目、`.tzlib` を指す registry の項目）と、`tests/package_summary.rs` の `package_instances_select_their_own_sources_for_each_target`（`common 1.x` と `common 2.x` の共存）に置いた。OS ごとのディレクトリが同じモジュールを別の型で宣言するので、別のターゲットや別のインスタンスのディレクトリを読むと型検査が通らない。
+  - [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) の「機能を組み合わせた確認」は、`tests/packages.rs` の `sources_follow_the_target_in_dependencies_of_every_kind`（ローカルのディレクトリ・git の commit・`.tzlib` の `content_sha256` の一致と、6 種類の依存での `check --target`。6 種類は、ディレクトリの path 依存、`.tzlib` の path 依存、`file:///` の `tzlib` URL 依存、git 依存、commit を指す registry の項目、`.tzlib` を指す registry の項目）と、`tests/package_summary.rs` の `package_instances_select_their_own_sources_for_each_target`（`common 1.x` と `common 2.x` の共存）に置いた。OS ごとのディレクトリが同じモジュールを別の型で宣言するので、別のターゲットや別のインスタンスのディレクトリを読むと型検査が通らない。
   - キャッシュは `tests/package_summary.rs` の `targets_share_the_summary_of_a_project_without_target_directories`・`each_target_keeps_its_summary_and_the_targets_share_the_parses` と、`tests/server.mjs` の節で確かめる。
   - `tests/packages.mjs` の `fmt` と `audit` の項目は、macOS と Windows の両方のディレクトリにファイルを置き、`audit` は `--target` を名指しして、どのホストでも「ほかのターゲットのディレクトリ」が検査されるようにした。同じ節で、`[capabilities]` が `ffi` を許さないときにほかのターゲットの宣言が `E1036` になること、ほかのターゲットのソースの構文エラーで `audit` が終了コード 1 になり `check` は通ることも確かめる。
 
@@ -253,7 +253,7 @@ linux = ["Linux"]
 - [x] `[sources]` を持たず `--target` も指定しない既存プロジェクトで、収集するファイルの順序と生成 LLVM IR が 1 byte も変わらない（既存の入力 250 件と、E30 のコンパイラとの依存グラフ 3 種の比較。「実装と検証」）。既存のテストの期待値の変更は、「既存テストへの影響」の 1 か所と、そこに挙げた型と引数に合わせた書き換えだけである。
 - [x] 構文パック `TZFRONT` がターゲットに依存しない。既定のターゲットだけを使うプロジェクトで、2 回目以降の実行がプロジェクトマニフェストと `TZDEPS` のキャッシュを使う。
 - [x] 「テスト計画」の項目をすべてテストにして、通過している（macOS arm64。ほかのホストはトレインの CI で確かめる）。
-- [ ] 「ドキュメント」の文書と `Tsuzuri-Reference` を更新している。`node scripts/check-pr-ready.mjs`、対象の Rust テスト、`node tests/packages.mjs` が通過している（章ファイルと `README.md` は更新し、対象の Rust テストと `node tests/packages.mjs` は通過した。`docs/language.md`・`docs/architecture.md` の再生成、`Tsuzuri-Reference`、`check-pr-ready.mjs`、全 Rust テストは、トレインの締めくくりで 1 回確かめる）。
+- [x] 「ドキュメント」の文書と `Tsuzuri-Reference` を更新している。`node scripts/check-pr-ready.mjs`、対象の Rust テスト、`node tests/packages.mjs` が通過している（章ファイルと `README.md` を更新し、`docs/language.md`・`docs/architecture.md` は `PW05` の締めくくりのコミットで作り直した。`Tsuzuri-Reference` はブランチ `docs/wave5-packages-and-targets` で更新し、トレインのマージの後にマージする。トレインで、`check-pr-ready.mjs` の 9 項目、全 Rust テスト 4,730 件、`node tests/packages.mjs` がすべて通過した。詳細は `PW05` の完了の記録の「T2 の検証」にある）。
 
 ## 落とし穴
 
@@ -275,7 +275,7 @@ linux = ["Linux"]
 
 ## 実装と検証（2026-12-17）
 
-Wave 5（[PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 4 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。レビューの後に修正された E28〜E30（E30 は `2275211c`）の上に載せてある。下の表のうち、`cargo fmt`・`clippy`、Rust のテスト、`node tests/packages.mjs`・`server.mjs`・`frontend_cache.mjs`・`watch.mjs`、`check-cli-docs.mjs`、既存の入力 250 件の比較は、載せ替えと「レビュー指摘への対応（2026-12-17）」の後に実行し直した結果である。ほかの行は、載せ替えの前（E30 の `ba55d282` の上）の結果である。
+Wave 5（[PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 4 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。レビューの後に修正された E28〜E30（E30 は `2275211c`）の上に載せてある。下の表のうち、`cargo fmt`・`clippy`、Rust のテスト、`node tests/packages.mjs`・`server.mjs`・`frontend_cache.mjs`・`watch.mjs`、`check-cli-docs.mjs`、既存の入力 250 件の比較は、載せ替えと「レビュー指摘への対応（2026-12-17）」の後に実行し直した結果である。ほかの行は、載せ替えの前（E30 の `ba55d282` の上）の結果である。
 
 ### 実装した内容
 

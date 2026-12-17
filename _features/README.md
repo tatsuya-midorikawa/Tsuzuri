@@ -49,7 +49,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 
 ## 第2期: 他言語比較で見える劣位の改善計画
 
-[なぜ Tsuzuri か（起票時の版）](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md) が挙げる C/C++・Rust・C#/F# に対する劣位点と、同ページに記載のない劣位点を調べ、改善を機能ごとのチケット 38 件にまとめました（2026-09-29 起票）。現在の比較は [なぜ Tsuzuri なのか](../_tsuzuri/language-reference/languages/why-tsuzuri.md) にあります。
+[なぜ Tsuzuri か（起票時の版）](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md) が挙げる C/C++・Rust・C#/F# に対する劣位点と、同ページに記載のない劣位点を調べ、改善を機能ごとのチケット 38 件にまとめました（2026-09-29 起票）。現在の比較は、Tsuzuri-Reference の [他言語との比較と適用領域](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/overview/comparison.md) にあります。
 
 - 対象: A12–A16、B07–B08、C08–C11、D07–D11、E08–E14、F08–F13、G12–G20。G12・G14・G20 は `done`（Phase 1）、A12 は `done`（Phase 1・2）、A13 は `done`（Phase 1・2）、A15 は `done`（Phase 1・2）、B07 は `done`（Phase 1・2）、B08 は `done`（Phase 1・2・3）、C09 は `done`（Phase 1・2）、D07 は `done`（Phase 1・2）、E08 は `done`（Phase 1 の段 A–C と Phase 2。Windows を除く）、E12 は `done`（Phase 1 の段 A–D）、E14 は `done`（Phase 1・2・3）、F11 は `done`（Phase 1・2）、F12 は `done`（Phase 0・1。Phase 2 は実測で不要と判断）、C08・A16・A14 は `done`（Phase 1・2）、F13・F08 は `done`（Phase 1・2・3）、C10・D08・D09・E11・E13・E10 は `done`（Phase 1・2）、G16・G18 は `done`（Phase 1・2・3）、G17 は `done`（Phase 1・3。Phase 2 は実測で見送り）、G13 は `done`（Phase 1・2。Phase 3 の JIT は再検討して採用しない）、E09・F09 は `done`（Phase 1・2・3）、F10・C11 は `done`（Phase 1・2）、D10・D11・G15・G19 は `done`（Phase 1・2。2026-10-11、D-45）、ほかは `todo` です。第2期の 38 件はすべて `done` になりました。
 - 調査時点はコミット `9012e92`。各チケットの「現状」は同時点のコード・文書・生成コードで確認しています。
@@ -301,11 +301,11 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | E25 | [`Net` サーバー向けリスナー設定（`backlog`・`SO_REUSEPORT`）・TCP Keep-Alive・`Context` 連動キャンセル](_completed/E25-net-listen-options-keepalive-and-context-cancel.md) | P2 | M | E09, TZ07, TZ08, (E22) | done（2026-12-08。`Net.ListenOptions`/`bind_with`（Windows `SO_REUSEADDR` 非代替）・`Net.set_keepalive`・ソケット非破壊 `Context` キャンセル連動 `*_ctx`） |
 | E26 | [カーネル内ゼロコピーファイル送信 `Net.send_file`（Linux/macOS `sendfile`・Windows `TransmitFile` と透過フォールバック）](_completed/E26-net-zero-copy-sendfile.md) | P3 | M | E08, E09, TZ08, (E22) | done（2026-12-09。`Net.send_file`・`send_file_unix`。`File.Handle` の位置を動かさない `offset` 明示、ヒープ確保 0 回、Linux・macOS は `sendfile`、Windows は `ReOpenFile` と `TransmitFile`、直接送れないファイルは `pread` と `send` へ自動で切り替え。wasm32 は `E2000`） |
 | E27 | [`File` のバッファ再利用読み書き（`File.read_into`・`File.write_slice`）と 5 ホスト共通の標準ストリームハンドル（`File.stdin`・`stdout`・`stderr`）](_completed/E27-file-buffer-io-and-standard-streams.md) | P1 | M | E08, C08, (TZ08) | done（2026-12-07。`File.read_into`・`File.write_slice`（確保 0 回）と 5 ホスト＋WASI 共通の予約標準ストリーム `File.stdin`/`stdout`/`stderr`・クローズ保護） |
-| E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](E28-tzlib-portable-package-archive.md) | P2 | M | PW04, E04, E10, E15 | todo |
-| E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | PW04, E28, E10 | todo |
-| E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](E30-package-series-isolation-and-scoped-deps.md) | P2 | L | PW04, E04, E10, E15, E28, E29 | todo |
-| E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](E31-manifest-target-sources-and-check-target.md) | P2 | M | PW04, E04, E15, G15, (E28), (E30) | todo |
-| E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](E32-cfg-conditional-compilation-attribute.md) | P2 | M | PW04, E31, G15 | todo |
+| E28 | [単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応）](_completed/E28-tzlib-portable-package-archive.md) | P2 | M | PW04, E04, E10, E15 | done（2026-12-17。Wave 5（PW05）。`tsuzuri build --emit tzlib`、検証した `.tzlib` の path 依存、`check`・`doc`・`audit`・`api-diff` の `.tzlib` の入力） |
+| E29 | [`.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決（URL 取得・`publish`・互換バージョン統合）](_completed/E29-tzlib-distribution-registry-and-mvs.md) | P2 | M | PW04, E28, E10 | done（2026-12-17。Wave 5（PW05）。`{ tzlib = "…", sha256 = "…" }` の URL 依存、registry の `.tzlib` の項目、`publish --tzlib-url`・`--tzlib`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` の `format: 3`、互換の範囲の要求を 1 つの版にまとめる最小版選択） |
+| E30 | [パッケージ系列別アイソレーションと直接依存スコープ解決（`(name, series)` 複数メジャーバージョン共存・名前空間分離・オーファン規則）](_completed/E30-package-series-isolation-and-scoped-deps.md) | P2 | L | PW04, E04, E10, E15, E28, E29 | done（2026-12-17。Wave 5（PW05）。互換の範囲が違う版の共存、依存の項目の `package`・`namespace`、直接依存だけを名指しできる名前解決、依存パッケージのインスタンスの規則（`E1016`）、依存パッケージの `export def` はホストのシンボルにならない） |
+| E31 | [マニフェストのターゲット別ソース選択 `[sources]` と `check` / `audit` のターゲット対応](_completed/E31-manifest-target-sources-and-check-target.md) | P2 | M | PW04, E04, E15, G15, (E28), (E30) | done（2026-12-17。Wave 5（PW05）。`Tsuzuri.toml` の `[sources]`、`check`・`audit` の `--target`。ソースがターゲットで変わるプロジェクトだけ、解析のキャッシュをターゲットごとに分ける） |
+| E32 | [トップレベル宣言の条件付きコンパイル属性 `@cfg(...)`](_completed/E32-cfg-conditional-compilation-attribute.md) | P2 | M | PW04, E31, G15 | done（2026-12-17。Wave 5（PW05）。トップレベル宣言の `@cfg(...)`（すべての分岐を構文解析し、型検査の前に除く）、`FRONTEND_FORMAT` 61） |
 
 ### F. 並列・性能バックエンド
 
@@ -405,7 +405,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | G61 | [VS Code 拡張の統合テストが、Linux の runner で `Timed out: the roots after the open file of a folder was deleted before the folder` により落ちることがある](_completed/G61-vsc-integration-nested-folder-watch-race-on-linux.md) | P3 | S | G43 | done（Linux の監視（`@parcel/watcher`、inotify）は、新しいフォルダーの中に先に作られたフォルダーを監視しない。統合テストは、入れ子のフォルダーを 1 段ずつ、監視が上の段の作成を報告してから作る） |
 | G62 | [codegen unit に分けた `-g` のビルドで、入口の呼び出しの位置と呼ばれる関数の本体が別の compile unit に入り、LLDB の列を指定した breakpoint が入口に置かれる](_completed/G62-split-debug-units-separate-entry-call-site.md) | P2 | S〜M | PB07, PB23 | done（2026-12-05。入口 `@main`・`@tsuzuri_main`・`@tsuzuri_test_run` を、呼ぶモジュールの関数がすべて 1 つの unit にあるときその unit に置く。PB26 の Phase 2 は PB31 に分けた） |
 | G63 | [通常の `extern class` に `with P` を書いても、プロトコルの必須メンバーの適合を検査しない](_completed/G63-plain-extern-class-protocol-conformance-unchecked.md) | P3 | S | M03 | done（2026-12-06。`extern class export` の適合の検査を関数に分け、通常の `extern class` にも当てた。`@returns_retained` の拒否は `export` だけに残した） |
-| G64 | [macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが、メモリーの破損と見られる異常終了をする](G64-macos-test-process-heap-corruption-abort.md) | P2 | S | G57 | blocked（2026-12-06。手元の再現（libmalloc の検査を強めた 162 回）と AddressSanitizer・ThreadSanitizer では検出しなかった。2026-10-22（rustc 1.99.1、`cargo test`）の 4 回目の発生を見つけた。4 回が同じ原因なら、rustc 1.100 の退行と PB04 の作業スレッドに限る原因は除外される。次の発生の crash report か、150 回の完了を待つ。2026-12-17 の再集計では完了は 98 回で、テストのプロセスの signal による終了は 0 回、コンパイラの子プロセスが標準エラーに何も書かずに失敗した候補が 1 回（2026-12-11）。150 回は、終了ステータスと `tsuzuri` 本体の crash report を残す変更が入った run から数え直す。Wave 5（PW05）の条件付きの子チケット） |
+| G64 | [macOS arm64 の runner で、フロントエンドの解析を実行するテストのプロセスが、メモリーの破損と見られる異常終了をする](G64-macos-test-process-heap-corruption-abort.md) | P2 | S | G57 | blocked（2026-12-06。手元の再現（libmalloc の検査を強めた 162 回）と AddressSanitizer・ThreadSanitizer では検出しなかった。2026-10-22（rustc 1.99.1、`cargo test`）の 4 回目の発生を見つけた。4 回が同じ原因なら、rustc 1.100 の退行と PB04 の作業スレッドに限る原因は除外される。次の発生の crash report か、150 回の完了を待つ。2026-12-17 の再集計では完了は 98 回で、テストのプロセスの signal による終了は 0 回、コンパイラの子プロセスが標準エラーに何も書かずに失敗した候補が 1 回（2026-12-11）。150 回は、終了ステータスと `tsuzuri` 本体の crash report を残す変更が入った `main` の run #863 から数え直す。2026-12-18 の再集計では完了は 1 回で、signal による終了と理由の分からない失敗は 0 回。Wave 5（PW05）の条件付きの子チケットだったが、経路 C で Wave から外した） |
 | G65 | [`main` の `targets.yml` の実行が前の実行の終了を待ち、darwin-arm64 の最長のグループが 64〜80 分かかる](_completed/G65-main-runs-wait-and-targets-darwin-groups.md) | P2 | S | – | done（2026-12-05。`targets.yml`・`windows.yml`・`vscode.yml` の `main` への push はコミットごとの concurrency group で動き、前の実行を待たず、pending のまま取り消されない。`targets.yml` の「Documentation examples」を strings-tools へ、「Frontend output independent of the thread count」を suites へ移し、fast の release のビルドをなくした） |
 | G66 | [`private extern class` のメンバーの型がそのクラスを書くと、合成した送信の関数の `E1022` になる](_completed/G66-private-extern-class-member-names-the-class-e1022.md) | P3 | S | M01, M02 | done（2026-12-07。合成送信補助関数 `$objc$...`・`$objc_super$...` の可視性を宣言クラス・カテゴリー・対象クラス・プロトコルの公開性に一致させ、公開クラスの生成 IR を変えずに `E1022` 誤検出を解消） |
 | G67 | [GPU カーネルのラムダの引数に `_` を書くと、確保・借用などを挙げる `E1018` になる](_completed/G67-gpu-kernel-wildcard-parameter-e1018.md) | P3 | S | F07, NC13 | done（2026-12-06。無条件単一アーム `TypedExprKind::Match` を GPU カーネル抽出・WGSL・SPIR-V で処理し、`\_ -> c`・`Gpu.init`・`Gpu.map`・`Gpu.map2`・`Gpu.reduce` のワイルドカード引数と型注釈付きスカラー引数を受理。命名引数カーネルの出力は不変） |
@@ -859,7 +859,7 @@ Windows 専用の CI があるように書いているが、`.github/workflows/w
 
 ## 追加チケット（2026-10-07）
 
-言語リファレンス（[_tsuzuri/language-reference/](../_tsuzuri/language-reference/index.md)）を HEAD `5b896b7` の実装と突き合わせて書いた際に、
+言語リファレンス（当時の `_tsuzuri/language-reference/`。現在は [Tsuzuri-Reference](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/index.md)）を HEAD `5b896b7` の実装と突き合わせて書いた際に、
 次の 2 件を起票しました。どちらも第2期の詳細化と同じ粒度（着手条件と停止条件、grep で確認したコード参照、段ごとの変更表、
 名前付きのテスト、決定事項）で書いています。
 
@@ -974,7 +974,7 @@ graph LR
 
 ### なぜ置き換えるか
 
-- `Task` は OS スレッドのプール（`src/runtime/task.c`、追加ワーカーは `min(CPU 数, 32) - 1`）の上の同期フォーク・ジョインで、`Channel` の待ちは OS スレッドを止める。待つタスクの数がスレッド数を超えると完了せず（当時の channel.md の「待ちの規則」。tzroutine の後の規則は [channel.md の「待ちとデッドロック」](../_tsuzuri/language-reference/built-in-types-and-modules/channel.md#待ちとデッドロック)）、生産者・変換・消費のパイプラインの段数をスレッド数に合わせて設計する必要がある。
+- `Task` は OS スレッドのプール（`src/runtime/task.c`、追加ワーカーは `min(CPU 数, 32) - 1`）の上の同期フォーク・ジョインで、`Channel` の待ちは OS スレッドを止める。待つタスクの数がスレッド数を超えると完了せず（当時の channel.md の「待ちの規則」。tzroutine の後の規則は [channel.md の「待ちとデッドロック」](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/0244fa5d546e66dbf7830d0a4b7872fe368e7825/_tsuzuri/language-reference/built-in-types-and-modules/channel.md#待ちとデッドロック)）、生産者・変換・消費のパイプラインの段数をスレッド数に合わせて設計する必要がある。
 - `Async` は 1 スレッドの協調的な中断で、継続のクロージャを中断のたびに作る（非末尾の `let!` の入れ子は O(n²)）。`Task` と型も実行器も別で、CPU 並列と I/O の待ちを 1 つのプログラムで混ぜにくい。
 - tzroutine は、tzroutine ごとに専用のスタックを持ち、少数の OS スレッドで多数（10 万単位）を走らせる M:N の実行。待つのは tzroutine だけで OS スレッドは止まらないので、待つ数とスレッド数の関係が消え、I/O の待ちも同じ書き方になる。
 
@@ -1723,15 +1723,16 @@ graph LR
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| 機能 | [E28](E28-tzlib-portable-package-archive.md) | **案A（正規化ソースアーカイブ型 Thin `.tzlib`）**: `tsuzuri build --emit tzlib` による検証済み単一ファイルアーカイブ生成（依存先を同梱しない Thin 原則・CRLF 正規化・二重 SHA-256 検証）、`path = ".../*.tzlib"` ローカル依存、および `check` / `api-diff` / `doc` / `audit` の単体 `.tzlib` 対応 | 確定（D-73） |
-| 機能 | [E29](E29-tzlib-distribution-registry-and-mvs.md) | **リモート／レジストリ配布＋MVS 単一バージョン解決**: `{ tzlib = "https://...", sha256 = "..." }` 取得、レジストリ `.tzlib` エントリと `publish --tzlib-url`、および複数 `.tzlib` 間の互換バージョン要求を MVS で単一の最新版へ統合（オフライン `vendor/*.tzlib` 束ねを含む） | 確定（D-73） |
-| 言語・パッケージ | [E30](E30-package-series-isolation-and-scoped-deps.md) | **解決策 2（パッケージ系列別アイソレーション）**: `(name, Version::series())` 単位での複数メジャーバージョン同時ロード（`1.x` と `2.x` 共存）、重複名前空間の内部キー分離、直接依存スコープによる名前空間・無修飾探索隔離、パッケージ単位オーファン規則（`E1016`）、および異バージョン同名型の版番号付き `E1003` 診断 | 確定（D-73） |
+| 機能 | [E28](_completed/E28-tzlib-portable-package-archive.md) | **案A（正規化ソースアーカイブ型 Thin `.tzlib`）**: `tsuzuri build --emit tzlib` による検証済み単一ファイルアーカイブ生成（依存先を同梱しない Thin 原則・CRLF 正規化・二重 SHA-256 検証）、`path = ".../*.tzlib"` ローカル依存、および `check` / `api-diff` / `doc` / `audit` の単体 `.tzlib` 対応 | 確定（D-73） |
+| 機能 | [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md) | **リモート／レジストリ配布＋MVS 単一バージョン解決**: `{ tzlib = "https://...", sha256 = "..." }` 取得、レジストリ `.tzlib` エントリと `publish --tzlib-url`、および複数 `.tzlib` 間の互換バージョン要求を MVS で単一の最新版へ統合（オフライン `vendor/*.tzlib` 束ねを含む） | 確定（D-73） |
+| 言語・パッケージ | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md) | **解決策 2（パッケージ系列別アイソレーション）**: `(name, Version::series())` 単位での複数メジャーバージョン同時ロード（`1.x` と `2.x` 共存）、重複名前空間の内部キー分離、直接依存スコープによる名前空間・無修飾探索隔離、パッケージ単位オーファン規則（`E1016`）、および異バージョン同名型の版番号付き `E1003` 診断 | 確定（D-73） |
 
 ### 進め方
 
 - `src/package.rs`・`src/fetch.rs`・`src/driver/project.rs` を共有するため、`E28` → `E29` → `E30` の順に 1 チケットずつ実装・検証する。
 - 単一系列のみの既存プロジェクトでは生成 LLVM IR と既存 `Tsuzuri.lock`（`format: 1` / `2`）を 1 byte も変えないことを全段で維持する。
-- 2026-12-17 に、3 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E31`・`E32` と同じ 1 本のバッチトレイン PR の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットする。`E30` が Wave 4 の子チケットと `src/check.rs`・`src/llvm.rs` を共有するので、3 件とも `PW04` に依存させた。
+- 2026-12-17 に、3 件を Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E31`・`E32` と同じ 1 本のバッチトレイン PR の中で、`E28` → `E29` → `E30` → `E31` → `E32` の順にコミットする。`E30` が Wave 4 の子チケットと `src/check.rs`・`src/llvm.rs` を共有するので、3 件とも `PW04` に依存させた。
+- 3 件とも Wave 5 で完了した（2026-12-17。Wave 5 の記録は `PW05` の「完了の記録（2026-12-18）」）。
 
 ```mermaid
 graph LR
@@ -1754,14 +1755,15 @@ UI フレームワーク `akari` などのマルチプラットフォーム開�
 
 | 種別 | チケット | 概要 | 承認 |
 | --- | --- | --- | --- |
-| パッケージ・CLI | [E31](E31-manifest-target-sources-and-check-target.md) | **ターゲット別ディレクトリ選択・除外フォルダ指定 `[sources]` と `check` / `audit` の `--target` 対応**: `common = ["*"]`（または `common` 省略）からの他 OS ディレクトリ自動除外、`excludes` による内部ドキュメント・サンプル等のフォルダ一貫除外（走査スキップ・展開後不在許容）、全依存パッケージへの一括適用、ディレクトリ実在・大文字小文字一致・親子ネスト禁止検査、`tsuzuri check --target` 追加、および `fmt` / `content_sha256` / `.tzlib` / Git 依存 / `audit` の全ターゲット和集合（`AllTargets`）対応 | 確定（D-74） |
-| 言語・フロントエンド | [E32](E32-cfg-conditional-compilation-attribute.md) | **トップレベル宣言の `@cfg(...)` 属性**: 全分岐パース＋型検査前フィルタ方式による宣言単位のターゲット切替（`os`・`arch`・`family`・`all` / `any` / `not`、未知キー・未知値の即時 `E0002` 拒否）、`TZFRONT` 構文キャッシュ共有、`tsuzuri fmt` 整形保持、および非アクティブ分岐の `extern` 監査統合 | 確定（D-74） |
+| パッケージ・CLI | [E31](_completed/E31-manifest-target-sources-and-check-target.md) | **ターゲット別ディレクトリ選択・除外フォルダ指定 `[sources]` と `check` / `audit` の `--target` 対応**: `common = ["*"]`（または `common` 省略）からの他 OS ディレクトリ自動除外、`excludes` による内部ドキュメント・サンプル等のフォルダ一貫除外（走査スキップ・展開後不在許容）、全依存パッケージへの一括適用、ディレクトリ実在・大文字小文字一致・親子ネスト禁止検査、`tsuzuri check --target` 追加、および `fmt` / `content_sha256` / `.tzlib` / Git 依存 / `audit` の全ターゲット和集合（`AllTargets`）対応 | 確定（D-74） |
+| 言語・フロントエンド | [E32](_completed/E32-cfg-conditional-compilation-attribute.md) | **トップレベル宣言の `@cfg(...)` 属性**: 全分岐パース＋型検査前フィルタ方式による宣言単位のターゲット切替（`os`・`arch`・`family`・`all` / `any` / `not`、未知キー・未知値の即時 `E0002` 拒否）、`TZFRONT` 構文キャッシュ共有、`tsuzuri fmt` 整形保持、および非アクティブ分岐の `extern` 監査統合 | 確定（D-74） |
 
 ### 進め方
 
 - `TargetProfile`・`tsuzuri check --target`・ターゲット別解析キャッシュキー・非アクティブ `extern` 監査基盤を共有するため、`E31` → `E32` の順に実装・検証する。
 - `[sources]` および `@cfg` を使用しない既存プロジェクトでは生成 LLVM IR・診断出力・キャッシュ動作を 1 byte も変えないことを維持する。
-- 2026-12-17 に、2 件を Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E28`〜`E30` の後にコミットする（`E31` の依存に弱い依存 `(E30)` を足した）。同じ日に、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。
+- 2026-12-17 に、2 件を Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）の子チケットにした。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、`E28`〜`E30` の後にコミットする（`E31` の依存に弱い依存 `(E30)` を足した）。同じ日に、2 件に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を足した。内容は GUIDE D-74 と 2 件の既存の節をもとにしていて、新しい仕様は足していない。
+- 2 件とも Wave 5 で完了した（2026-12-17。Wave 5 の記録は `PW05` の「完了の記録（2026-12-18）」）。
 
 ```mermaid
 graph LR

@@ -6,9 +6,9 @@
 | 優先度 | P2（[E31](E31-manifest-target-sources-and-check-target.md) のディレクトリ単位分離と補完し、共通モジュール内の薄い OS 接着コード・`extern` 宣言・`using`・テストケースをラッパーファイル量産なしに宣言単位で切り替えられるようにする） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](E31-manifest-target-sources-and-check-target.md), [G15](G15-platform-targets.md) |
-| 後続 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E15](E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [G17](G17-incremental-compilation.md), [PB20](../../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
-| 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 親 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
 | 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |
 | 承認 | 確定（[GUIDE D-74](../GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 5 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E30` のパッケージインスタンスと組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 5 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E30` のパッケージインスタンスと組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**: C/C++ 風のテキストプリプロセッサ（`#ifdef`）ではなく、既存の `@...` 属性構文に統合されたトップレベル宣言用の `@cfg(<predicate>)` 属性を導入する。全ターゲットの宣言を常にパースして構文キャッシュ（`TZFRONT`）・`tsuzuri fmt`・`tsuzuri audit` を全分岐に対して機能させたまま、名前解決・型検査の入口で `TargetProfile` に合致しない宣言を除外する。
 - **[E31](E31-manifest-target-sources-and-check-target.md) との責務境界の固定**: ディレクトリ・ファイル単位の物理分離は `Tsuzuri.toml` の `[sources]`（E31）のみが担い、`@cfg(...)` は**ファイル内のトップレベル宣言単位のみ**に付与できるものとする（`namespace` や式・文・フィールド単位には付与しない）。
 - **タイポによる静かな無効化の禁止**: `@cfg(os = "win32")` や `@cfg(target_os = "windows")` のような未知のキー・未知のターゲット文字列は、非アクティブな分岐であってもパース時に `E0002` で即座に拒否する。
@@ -199,7 +199,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 - [x] 構文キャッシュ `TZFRONT` をターゲットで分けず、`FRONTEND_FORMAT` を 1 上げている（60 から 61）。
 - [x] `@cfg` を使わない既存プログラムの構文木・型検査・所有権検査・生成 LLVM IR・`tsuzuri fmt` の出力が 1 byte も変わらず、既存のテストの期待値を変えていない。`cfg`・`os`・`arch`・`family`・`all`・`any`・`not` を通常の識別子として使える（符号の形式を固定する `syntax_codec::tests::pins_encoding_format` の値だけは、`FRONTEND_FORMAT` を上げる手順どおり 1 byte 更新した。「実装と検証」）。
 - [x] 「テスト計画」の項目をすべてテストにして、通過している（native と WASM の `-O0`／`-O3` を含む。macOS arm64 で確かめた。ほかのホストはトレインの CI で確かめる）。
-- [ ] 「ドキュメント」の文書と `Tsuzuri-Reference` を更新している。`node scripts/check-pr-ready.mjs`、対象の Rust テスト、`node tests/packages.mjs` が通過している（章ファイル、`README.md`、`src/explain/codes/E0002.md` は更新し、対象の Rust テストと `node tests/packages.mjs` は通過した。`docs/language.md`・`docs/architecture.md` の再生成、`Tsuzuri-Reference`、`check-pr-ready.mjs`、全 Rust テストは、トレインの締めくくりで 1 回確かめる）。
+- [x] 「ドキュメント」の文書と `Tsuzuri-Reference` を更新している。`node scripts/check-pr-ready.mjs`、対象の Rust テスト、`node tests/packages.mjs` が通過している（章ファイル、`README.md`、`src/explain/codes/E0002.md` を更新し、`docs/language.md`・`docs/architecture.md` は `PW05` の締めくくりのコミットで作り直した。`Tsuzuri-Reference` はブランチ `docs/wave5-packages-and-targets` で更新し、トレインのマージの後にマージする。トレインで、`check-pr-ready.mjs` の 9 項目、全 Rust テスト 4,730 件、`node tests/packages.mjs` がすべて通過した。詳細は `PW05` の完了の記録の「T2 の検証」にある）。
 
 ## 落とし穴
 
@@ -220,7 +220,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 
 ## 実装と検証（2026-12-17）
 
-Wave 5（[PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 5 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。E31（`c6343902`）の上に載せてある。着手時の `FRONTEND_FORMAT` は 60 だった。トレインの統合で、レビューの後に修正された E28〜E31（E30 は `b6b996ee`、E31 は `da43068c`）の上に、衝突なしで載せ直した。
+Wave 5（[PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 5 番目のコミットとして、手順 1〜4 と、手順 5 のうち章ファイル・`README.md` の更新と検証を実装した。E31（`c6343902`）の上に載せてある。着手時の `FRONTEND_FORMAT` は 60 だった。トレインの統合で、レビューの後に修正された E28〜E31（E30 は `b6b996ee`、E31 は `da43068c`）の上に、衝突なしで載せ直した。
 
 ### 実装した内容
 

@@ -6,9 +6,9 @@
 | 優先度 | P2（Git リポジトリなしでの `.tzlib` URL 配布・カスタムレジストリ公開と、複数 `.tzlib` が同一ライブラリの異なる互換バージョンを参照するダイヤモンド依存の MVS 単一解決を実現する） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](E28-tzlib-portable-package-archive.md), [E10](E10-package-registry.md) |
-| 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E04](E04-packages.md), [E15](E15-trust-boundary-and-capabilities.md), [E31](E31-manifest-target-sources-and-check-target.md) |
-| 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 親 | [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
 | 起票 | 2026-12-16（HEAD `df74416d`） |
 | 承認 | 確定（[GUIDE D-73](../GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30)：「MVS（最小版選択）による互換範囲内の単一バージョン解決」＋`.tzlib` リモート/レジストリ配布） |
@@ -17,7 +17,7 @@
 
 ## 実装者向け早見
 
-- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 2 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
+- **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 2 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**:
   1. `Tsuzuri.toml` の `[dependencies]` で HTTPS / `file:///` の `.tzlib` 直接取得（`{ tzlib = "https://...", sha256 = "<64 hex>" }`）と、レジストリインデックス `index/<name>.json` における `.tzlib` 配布エントリおよび `tsuzuri publish ... --tzlib-url <url>` をサポートする。
   2. 複数の `.tzlib`（レジストリ経由、URL 依存、ローカル `vendor/*.tzlib`）が同一ライブラリの異なる互換バージョン（例: `libA.tzlib` が `common 1.1.0`、`libB.tzlib` が `common 1.3.0`）を要求した際、**MVS（最小版選択）** によって単一の `common 1.3.0` に決定論的に統合する。
@@ -160,7 +160,7 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
 - [x] `{ tzlib = "...", sha256 = "..." }` 依存、`.tzlib` レジストリインデックスエントリ、および `tsuzuri publish ... --tzlib-url` が動作する。
 - [x] 複数 `.tzlib` が同一ライブラリの異なる互換バージョンを要求するダイヤモンド依存が、レジストリ構成・ローカル `vendor/` 構成の双方で単一バージョンへ決定論的に解決される。
 - [x] 通常ビルド・検査は一切ネットワークに触れず、既存プロジェクトの `Tsuzuri.lock`（`format: 1` / `2`）が 1 byte も変わらない。（lockfile の全文を比べる既存のテストが、期待値を変えずに通る。`check`・`doc`・`build`・`test --list`・`run` が curl を起動しないことは、Unix のホストで、起動を記録するダミーの `TSUZURI_CURL` で確かめた。Windows はトレインの CI で、`file:///` の経路のテストを確かめる）
-- [ ] `node scripts/check-pr-ready.mjs`・Rust テスト・Node E2E がすべて通過している。（対象の Rust テストと Node E2E は通過した。`check-pr-ready.mjs` と、生成物の `docs/language.md`・`docs/architecture.md`・診断 kind の表は、`PW05` の締めくくりのコミットを載せたトレインで判定する）
+- [x] `node scripts/check-pr-ready.mjs`・Rust テスト・Node E2E がすべて通過している。（`PW05` の締めくくりのコミットを載せたトレインで、`check-pr-ready.mjs` の 9 項目、全 Rust テスト 4,730 件、Node E2E スイート、生成物の `docs/language.md`・`docs/architecture.md`・診断 kind の表の検査がすべて通過した。詳細は `PW05` の完了の記録の「T2 の検証」にある）
 
 ## 落とし穴
 
@@ -172,7 +172,7 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
 
 ## 実装と検証（2026-12-17）
 
-Wave 5（[PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 2 番目のコミットとして、手順 1〜3 と、手順 4 のうち章ファイルと `README.md` の更新を実装した。当初の E28 のコミット（`40dc9247`）の上で実装し、レビューの後に修正された E28（`4ec430ec`）の上へ載せ替えた。下の表は、載せ替えの後に実行し直した結果である。
+Wave 5（[PW05](../../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインの 2 番目のコミットとして、手順 1〜3 と、手順 4 のうち章ファイルと `README.md` の更新を実装した。当初の E28 のコミット（`40dc9247`）の上で実装し、レビューの後に修正された E28（`4ec430ec`）の上へ載せ替えた。下の表は、載せ替えの後に実行し直した結果である。
 
 ### 実装した内容
 
