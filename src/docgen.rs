@@ -5,9 +5,11 @@ use crate::syntax::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn render_project(project: &Project) -> Result<BTreeMap<String, String>, Diagnostic> {
+    // E31: a package whose sources are all for other targets is a package, not std.
     let has_user = project
         .sources
         .iter()
+        .chain(&project.inactive)
         .any(|source| source.origin == ModuleOrigin::User);
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
     let mut filenames = BTreeSet::from(["index.md".to_owned()]);

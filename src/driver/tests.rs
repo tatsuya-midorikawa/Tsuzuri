@@ -30,7 +30,9 @@ mod tests {
             ],
             "Main.tz",
         );
-        let example = Project::for_doc_example(&directory.path, "Lib.one()\n").unwrap();
+        let example =
+            Project::for_doc_example(&directory.path, "Lib.one()\n", TargetProfile::host())
+                .unwrap();
         let main = example
             .sources
             .iter()
@@ -48,7 +50,9 @@ mod tests {
     fn for_doc_example_adds_main_to_a_library() {
         let directory = TemporaryDirectory::new(&env::temp_dir()).unwrap();
         fs::write(directory.path.join("Lib.tz"), "def one :: i64 = 1\n").unwrap();
-        let example = Project::for_doc_example(&directory.path, "Lib.one()\n").unwrap();
+        let example =
+            Project::for_doc_example(&directory.path, "Lib.one()\n", TargetProfile::host())
+                .unwrap();
         assert!(!directory.path.join("Main.tz").exists());
         assert!(
             example
@@ -63,9 +67,14 @@ mod tests {
     fn for_doc_example_loads_only_the_std_modules_it_names() {
         let directory = TemporaryDirectory::new(&env::temp_dir()).unwrap();
         fs::write(directory.path.join("Lib.tz"), "def one :: i64 = 1\n").unwrap();
-        let plain = Project::for_doc_example(&directory.path, "Lib.one()\n").unwrap();
-        let json =
-            Project::for_doc_example(&directory.path, "let _v = Json.Null\nLib.one()\n").unwrap();
+        let plain = Project::for_doc_example(&directory.path, "Lib.one()\n", TargetProfile::host())
+            .unwrap();
+        let json = Project::for_doc_example(
+            &directory.path,
+            "let _v = Json.Null\nLib.one()\n",
+            TargetProfile::host(),
+        )
+        .unwrap();
         assert!(std_sources(&json) > std_sources(&plain));
     }
 
@@ -1634,6 +1643,9 @@ mod tests {
             archive_files: Default::default(),
             archives: Default::default(),
             packages: Default::default(),
+            target: crate::target::TargetProfile::host(),
+            cache_target: None,
+            inactive: Vec::new(),
         };
         let cumulative_err = windows_resources(&project, &staging).unwrap_err();
         assert_eq!(cumulative_err.code, "E2001");

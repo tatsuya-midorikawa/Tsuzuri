@@ -30,6 +30,19 @@ pub struct Project {
     /// What the code of each package may name (E30), by package root: empty without a root
     /// manifest. `SourceInput::scope` of a source is the entry of its package.
     pub packages: std::collections::BTreeMap<PathBuf, crate::package::PackageScope>,
+    /// The target that `sources` was selected for (E31): of the directories that the
+    /// `[sources]` of each package lists, `sources` has those of this target.
+    pub target: TargetProfile,
+    /// `target` when it decides what the project's analysis sees, and `None` when the analysis
+    /// is the same for every target: the caches of the analysis are kept for each target in the
+    /// first case and shared by the targets in the second. The target decides it when the
+    /// `[sources]` of some package lists a directory for a target.
+    pub cache_target: Option<TargetProfile>,
+    /// The sources that the `[sources]` of their packages select for other targets only (E31),
+    /// by relative path. No analysis sees them: `audit` reads their extern declarations, and a
+    /// `.tzlib` and the content hash of a package hold them. Their spans count on from the
+    /// manifests (`Project::inactive_index`).
+    pub inactive: Vec<SourceFile>,
 }
 
 #[derive(Debug)]
@@ -110,14 +123,22 @@ impl SourceFile {
     }
 }
 
+/// The sources of the package at `root` for every target: the files below it that are in no
+/// other package of `package_roots`, and that `sources`, the `[sources]` of its manifest (E31),
+/// does not leave out. Nothing is read of a directory that the walk does not enter, so a
+/// symbolic link and the limits count only where the package's sources are.
 pub(crate) fn collect_sources(
     root: &Path,
     package_roots: &[PathBuf],
+    sources: &crate::package::SourcesSettings,
 ) -> Result<Vec<PathBuf>, SourceError> {
-    let mut pending = vec![(root.to_owned(), 0)];
+    // Each directory with its depth and its `/`-separated path from `root`.
+    let mut pending = vec![(root.to_owned(), 0, String::new())];
     let mut directories = 0;
     let mut paths = Vec::new();
-    while let Some((directory, depth)) = pending.pop() {
+    while let Some((directory, depth, relative)) = pending.pop() {
+        // A directory on the way to a listed one holds no sources itself.
+        let holds = relative.is_empty() || sources.holds(&relative);
         directories += 1;
         if directories > 1024 || depth >= 16 {
             return Err(SourceError::new(
@@ -140,14 +161,27 @@ pub(crate) fn collect_sources(
                     io_error("list module directory", &directory, error),
                 )
             })?;
-            if entry.file_name().to_string_lossy().starts_with('.') {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
                 continue;
             }
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| {
                 SourceError::new(&path, io_error("inspect module path", &path, error))
             })?;
+            let source = holds && source_kind(&path).is_some();
+            // The path of the entry as a directory.
+            let below = || match relative.as_str() {
+                "" => name.to_string(),
+                relative => format!("{relative}/{name}"),
+            };
             if kind.is_symlink() {
+                // A link where the walk would not go is not followed and not looked at, also one
+                // that `excludes` lists with the name of a source.
+                if sources.excluded(&below()) || (!source && !sources.enters(&below())) {
+                    continue;
+                }
                 let target = fs::metadata(&path);
                 if source_kind(&path).is_some()
                     || target.as_ref().is_ok_and(|metadata| metadata.is_dir())
@@ -162,13 +196,17 @@ pub(crate) fn collect_sources(
                     ));
                 }
             } else if kind.is_dir() {
+                let below = below();
+                if !sources.enters(&below) {
+                    continue;
+                }
                 // A knowledge graph's directory (G27) is generated output, never sources.
                 let graph = fs::symlink_metadata(path.join(crate::kg::write::MARKER))
                     .is_ok_and(|metadata| metadata.is_file());
                 if !package_roots.contains(&path) && !graph {
-                    pending.push((path, depth + 1));
+                    pending.push((path, depth + 1, below));
                 }
-            } else if source_kind(&path).is_some() {
+            } else if source {
                 if !kind.is_file() {
                     return Err(SourceError::new(
                         &path,
@@ -193,6 +231,117 @@ pub(crate) fn collect_sources(
     }
     paths.sort_by_cached_key(|path| path.to_string_lossy().replace('\\', "/"));
     Ok(paths)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The directories that `validate_sources_directories` listed, which a unit test counts.
+    static SOURCES_LISTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Checks the directories that `sources`, the `[sources]` of the manifest at `root`, lists
+/// (E31), whatever the target: each part is spelled as its directory entry is, including case,
+/// and names a real directory. A directory of `common` or of a target key must be there. One
+/// of `excludes` may be missing, and a symbolic link at its place is left alone: nothing below
+/// it is read. `stored` tells a package of the package store, which holds only the sources, so
+/// a listed directory without sources is missing there too.
+pub(crate) fn validate_sources_directories(
+    root: &Path,
+    sources: &crate::package::SourcesSettings,
+    stored: bool,
+) -> Result<(), SourceError> {
+    let manifest = root.join("Tsuzuri.toml");
+    let error =
+        |kind, message: String| Err(SourceError::new(&manifest, driver_error_of(kind, message)));
+    // Each directory that the entries pass through is listed once: its names, and the last of
+    // them in the listing's order for each ASCII-lowercase form, as a walk over the listing for
+    // each part finds them.
+    type Listing = (
+        BTreeSet<OsString>,
+        std::collections::BTreeMap<String, String>,
+    );
+    let mut listings = std::collections::BTreeMap::<PathBuf, Listing>::new();
+    'entries: for (key, entry) in sources.entries() {
+        let excluded = key == "excludes";
+        let mut directory = root.to_owned();
+        for part in entry.split('/') {
+            // The names as the directory has them: a file system that ignores case finds
+            // `MacOS` under the name `macOS` too.
+            if !listings.contains_key(&directory) {
+                #[cfg(test)]
+                SOURCES_LISTINGS.with(|count| count.set(count.get() + 1));
+                let failed = |error| {
+                    SourceError::new(
+                        &directory,
+                        io_error("list sources directory", &directory, error),
+                    )
+                };
+                let (mut names, mut folded) = (BTreeSet::new(), std::collections::BTreeMap::new());
+                for name in fs::read_dir(&directory).map_err(failed)? {
+                    let name = name.map_err(failed)?.file_name();
+                    let lossy = name.to_string_lossy().into_owned();
+                    folded.insert(lossy.to_ascii_lowercase(), lossy);
+                    names.insert(name);
+                }
+                listings.insert(directory.clone(), (names, folded));
+            }
+            let (names, folded) = &listings[&directory];
+            let spelled = if names.contains(OsStr::new(part)) {
+                Some(None)
+            } else {
+                folded
+                    .get(&part.to_ascii_lowercase())
+                    .map(|found| Some(found.clone()))
+            };
+            match spelled {
+                Some(None) => {}
+                Some(Some(found)) => {
+                    return error(
+                        DiagnosticKind::SourceFilenameCaseMismatch,
+                        format!(
+                            "[sources] {key} lists '{entry}', but the directory entry is '{found}'; write it exactly as it is, including case"
+                        ),
+                    );
+                }
+                None if excluded || stored => continue 'entries,
+                None => {
+                    return error(
+                        DiagnosticKind::InvalidSourcePath,
+                        format!(
+                            "[sources] {key} lists '{entry}', which does not exist; create the directory or remove the entry"
+                        ),
+                    );
+                }
+            }
+            directory.push(part);
+            let metadata = fs::symlink_metadata(&directory).map_err(|error| {
+                SourceError::new(
+                    &directory,
+                    io_error("inspect sources directory", &directory, error),
+                )
+            })?;
+            if metadata.is_symlink() {
+                if excluded {
+                    continue 'entries;
+                }
+                return error(
+                    DiagnosticKind::SymlinkNotFollowed,
+                    format!(
+                        "[sources] {key} lists '{entry}', which is or passes through a symbolic link; module discovery does not follow symbolic links"
+                    ),
+                );
+            }
+            if !metadata.is_dir() {
+                return error(
+                    DiagnosticKind::InvalidSourcePath,
+                    format!(
+                        "[sources] {key} lists '{entry}', which is not a directory; [sources] lists directories"
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct LoadedPackage {
@@ -1371,13 +1520,26 @@ impl Project {
                 normalized.insert(path, text.clone());
             }
         }
-        Self::load_from_root_with(&directory, None, &normalized, all_std, true, parallelism)
+        Self::load_from_root_with(
+            &directory,
+            None,
+            &normalized,
+            all_std,
+            true,
+            parallelism,
+            TargetProfile::host(),
+        )
     }
 
     /// The package at `input` with its `Main.tz` replaced by `text`, or added when it has none
     /// (G34): a doc example runs as the entry of its package. Only the opt-in std modules that the
-    /// sources name are loaded, as for `run`.
-    pub fn for_doc_example(input: &Path, text: &str) -> Result<Self, SourceError> {
+    /// sources name are loaded, as for `run`. `target` is the target of the project that the
+    /// example is of (E31).
+    pub fn for_doc_example(
+        input: &Path,
+        text: &str,
+        target: TargetProfile,
+    ) -> Result<Self, SourceError> {
         let directory = if input.is_dir() {
             input
         } else {
@@ -1394,7 +1556,7 @@ impl Project {
         })?;
         let overlays =
             std::collections::BTreeMap::from([(directory.join("Main.tz"), text.to_owned())]);
-        Self::load_from_root(&directory, None, &overlays, false, true)
+        Self::load_from_root(&directory, None, &overlays, false, true, target)
     }
 
     /// Loads the package graph at `directory`. With `all_std` false, it loads only the
@@ -1407,6 +1569,7 @@ impl Project {
         overlays: &std::collections::BTreeMap<PathBuf, String>,
         all_std: bool,
         dependencies: bool,
+        target: TargetProfile,
     ) -> Result<Self, SourceError> {
         Self::load_from_root_with(
             directory,
@@ -1415,9 +1578,11 @@ impl Project {
             all_std,
             dependencies,
             crate::parallel::Parallelism::library(),
+            target,
         )
     }
 
+    /// `target` is the target whose sources the `[sources]` of each package select (E31).
     pub(in crate::driver) fn load_from_root_with(
         directory: &Path,
         selected: Option<&Path>,
@@ -1425,6 +1590,7 @@ impl Project {
         all_std: bool,
         dependencies: bool,
         parallelism: crate::parallel::Parallelism,
+        target: TargetProfile,
     ) -> Result<Self, SourceError> {
         let lock = if dependencies {
             read_lockfile(directory)?
@@ -1473,12 +1639,19 @@ impl Project {
             .filter_map(|dependency| dependency.namespace.as_deref())
             .collect();
         let mut sources = Vec::new();
-        // The sources of each git package by `/`-separated path, for its content hash.
-        let mut fetched =
-            std::collections::BTreeMap::<&Path, std::collections::BTreeMap<String, usize>>::new();
+        // E31: the sources that `[sources]` selects for other targets only.
+        let mut inactive = Vec::new();
+        // The sources of each git package by `/`-separated path, for its content hash: whether
+        // the source is one of `sources`, and its place there or in `inactive`.
+        let mut fetched = std::collections::BTreeMap::<
+            &Path,
+            std::collections::BTreeMap<String, (bool, usize)>,
+        >::new();
         let remember = crate::resident::caching_enabled();
+        let no_sources_section = crate::package::SourcesSettings::default();
         for root in &roots {
             let package = packages.iter().find(|package| package.id.root == *root);
+            let listed = package.map_or(&no_sources_section, |package| &package.manifest.sources);
             let edition = Edition::LATEST;
             let mut paths: std::collections::BTreeMap<_, _> =
                 match package.and_then(|package| package.archive.as_ref()) {
@@ -1494,10 +1667,15 @@ impl Project {
                             (path, Some(text))
                         })
                         .collect(),
-                    None => collect_sources(root, &roots)?
-                        .into_iter()
-                        .map(|path| (path, None))
-                        .collect(),
+                    None => {
+                        if let Some(package) = package {
+                            validate_sources_directories(root, listed, package.sha256.is_some())?;
+                        }
+                        collect_sources(root, &roots, listed)?
+                            .into_iter()
+                            .map(|path| (path, None))
+                            .collect()
+                    }
                 };
             for (path, text) in overlays {
                 if path.starts_with(root)
@@ -1516,9 +1694,12 @@ impl Project {
                 package: Option<crate::package::PackageId>,
                 namespace: String,
                 hash_key: Option<(&'p LoadedPackage, String)>,
+                active: bool,
             }
             enum LoadStep<'p> {
-                Ready(SourceFile, Option<(&'p LoadedPackage, String)>),
+                /// The source, its key in the content hash of a fetched package, and whether
+                /// `[sources]` selects it for the target.
+                Ready(SourceFile, Option<(&'p LoadedPackage, String)>, bool),
                 Unread(UnreadSource<'p>),
                 Fail(SourceError),
                 LimitExceeded,
@@ -1546,16 +1727,19 @@ impl Project {
                 {
                     continue;
                 }
+                let key = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                // E31: an open buffer may be a file that `[sources]` leaves out of the package.
+                if !listed.includes_all_targets_path(&key) {
+                    continue;
+                }
+                let active = listed.selects(&key, target);
                 let hash_key = package
                     .filter(|package| package.sha256.is_some())
-                    .map(|package| {
-                        let key = relative
-                            .components()
-                            .map(|part| part.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        (package, key)
-                    });
+                    .map(|package| (package, key));
                 let relative_path = if root != directory {
                     // E30: the packages of one namespace keep their sources apart by the
                     // instance segment that starts their module keys.
@@ -1616,6 +1800,7 @@ impl Project {
                             edition,
                         },
                         hash_key,
+                        active,
                     ));
                 } else if remember
                     && source_kind(&path).is_some()
@@ -1628,7 +1813,7 @@ impl Project {
                     source.name = name;
                     source.package = package_id;
                     source.namespace = namespace;
-                    steps.push(LoadStep::Ready(source, hash_key));
+                    steps.push(LoadStep::Ready(source, hash_key, active));
                 } else {
                     unread_positions.push(steps.len());
                     steps.push(LoadStep::Unread(UnreadSource {
@@ -1639,10 +1824,11 @@ impl Project {
                         package: package_id,
                         namespace,
                         hash_key,
+                        active,
                     }));
                 }
                 file_count += 1;
-                if sources.len() + file_count > 4096 {
+                if sources.len() + inactive.len() + file_count > 4096 {
                     steps.push(LoadStep::LimitExceeded);
                     break;
                 }
@@ -1709,19 +1895,20 @@ impl Project {
                     source.name = unread.name;
                     source.package = unread.package;
                     source.namespace = unread.namespace;
-                    steps[pos] = LoadStep::Ready(source, unread.hash_key);
+                    steps[pos] = LoadStep::Ready(source, unread.hash_key, unread.active);
                 }
             }
             for step in steps {
                 match step {
-                    LoadStep::Ready(source, hash_key) => {
+                    LoadStep::Ready(source, hash_key, active) => {
+                        let loaded = if active { &mut sources } else { &mut inactive };
                         if let Some((package, key)) = hash_key {
                             fetched
                                 .entry(&package.id.root)
                                 .or_default()
-                                .insert(key, sources.len());
+                                .insert(key, (active, loaded.len()));
                         }
-                        sources.push(source);
+                        loaded.push(source);
                     }
                     LoadStep::Fail(error) => return Err(error),
                     LoadStep::LimitExceeded => {
@@ -1746,7 +1933,10 @@ impl Project {
                 .get(package.id.root.as_path())
                 .into_iter()
                 .flatten()
-                .map(|(path, index)| (path.clone(), sources[*index].text.as_bytes()))
+                .map(|(path, (active, index))| {
+                    let loaded = if *active { &sources } else { &inactive };
+                    (path.clone(), loaded[*index].text.as_bytes())
+                })
                 .collect();
             files.insert("Tsuzuri.toml".to_owned(), package.text.as_bytes());
             if crate::package::content_sha256(&files) != *sha256 {
@@ -1766,8 +1956,11 @@ impl Project {
                 ));
             }
         }
-        sources
-            .sort_by_cached_key(|source| source.relative_path.to_string_lossy().replace('\\', "/"));
+        for loaded in [&mut sources, &mut inactive] {
+            loaded.sort_by_cached_key(|source| {
+                source.relative_path.to_string_lossy().replace('\\', "/")
+            });
+        }
         let root = if let Some(selected) = selected {
             sources.iter().position(|source| source.relative_path == selected).ok_or_else(|| SourceError::new(&directory.join(selected), driver_error_of(DiagnosticKind::SourceFilenameCaseMismatch, "source filename must match its directory entry exactly, including case")))?
         } else {
@@ -1875,6 +2068,10 @@ impl Project {
             });
         }
         let capabilities = crate::capabilities::Policy::build(directory, &packages);
+        let cache_target = packages
+            .iter()
+            .any(|package| !package.manifest.sources.targets.is_empty())
+            .then_some(target);
         let root_package = packages.iter().find(|package| package.id.root == directory);
         let root_id = root_package.map(|package| package.id.clone());
         let windows = root_package
@@ -1959,6 +2156,9 @@ impl Project {
             archive_files,
             archives,
             packages: scopes,
+            target,
+            cache_target,
+            inactive,
         })
     }
 
@@ -1970,7 +2170,29 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        Self::load_without_entry_with(input, true, parallelism)
+        Self::load_for_target(
+            input,
+            AnalysisKind::Tests,
+            TargetProfile::host(),
+            parallelism,
+        )
+    }
+
+    /// Loads `input` as `load_with_parallelism` (`Program`), `load_for_tests_with_parallelism`
+    /// (`Tests`) or `load_for_docs_with_parallelism` (`Docs`) does, with the sources that the
+    /// `[sources]` of each package select for `target` (E31) in place of those of the machine
+    /// the compiler runs on: what `--target` names.
+    pub fn load_for_target(
+        input: &Path,
+        kind: AnalysisKind,
+        target: TargetProfile,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        match kind {
+            AnalysisKind::Program => Self::load_with_options(input, true, parallelism, target),
+            AnalysisKind::Tests => Self::load_without_entry_with(input, true, parallelism, target),
+            AnalysisKind::Docs => Self::load_for_docs_of(input, parallelism, target),
+        }
     }
 
     pub fn load_for_docs(input: &Path) -> Result<Self, SourceError> {
@@ -1981,7 +2203,20 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        let mut project = Self::load_without_entry_with(input, true, parallelism)?;
+        Self::load_for_target(
+            input,
+            AnalysisKind::Docs,
+            TargetProfile::host(),
+            parallelism,
+        )
+    }
+
+    fn load_for_docs_of(
+        input: &Path,
+        parallelism: crate::parallel::Parallelism,
+        target: TargetProfile,
+    ) -> Result<Self, SourceError> {
+        let mut project = Self::load_without_entry_with(input, true, parallelism, target)?;
         let directory = if input.is_dir() {
             input
         } else {
@@ -2020,13 +2255,14 @@ impl Project {
         input: &Path,
         dependencies: bool,
         parallelism: crate::parallel::Parallelism,
+        target: TargetProfile,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect input", input, error)))?;
         // E28: a `.tzlib` is a package as a directory is, and `load_from_root_with` reads it.
         let archive = metadata.is_file() && crate::tzlib::has_extension(input);
         if !metadata.is_dir() && !archive {
-            return Self::load_with_options(input, dependencies, parallelism);
+            return Self::load_with_options(input, dependencies, parallelism, target);
         }
         let project = Self::load_from_root_with(
             input,
@@ -2035,10 +2271,14 @@ impl Project {
             false,
             dependencies,
             parallelism,
+            target,
         )?;
+        // E31: the sources of other targets count, so that a package whose sources are all for
+        // other targets is a package on every machine (invariant 2).
         if !project
             .sources
             .iter()
+            .chain(&project.inactive)
             .any(|source| source.origin == ModuleOrigin::User)
         {
             return Err(SourceError::new(
@@ -2063,7 +2303,7 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        Self::load_without_entry_with(input, false, parallelism)
+        Self::load_without_entry_with(input, false, parallelism, TargetProfile::host())
     }
 
     pub fn load(input: &Path) -> Result<Self, SourceError> {
@@ -2074,13 +2314,19 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        Self::load_with_options(input, true, parallelism)
+        Self::load_for_target(
+            input,
+            AnalysisKind::Program,
+            TargetProfile::host(),
+            parallelism,
+        )
     }
 
     pub(in crate::driver) fn load_with_options(
         input: &Path,
         dependencies: bool,
         parallelism: crate::parallel::Parallelism,
+        target: TargetProfile,
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect source", input, error)))?;
@@ -2110,6 +2356,7 @@ impl Project {
             false,
             dependencies,
             parallelism,
+            target,
         )
     }
 
@@ -2176,6 +2423,9 @@ impl Project {
             archive_files: Default::default(),
             archives: Default::default(),
             packages: Default::default(),
+            target: TargetProfile::host(),
+            cache_target: None,
+            inactive: Vec::new(),
         }
     }
 
@@ -2193,10 +2443,10 @@ impl Project {
             .map_or(&source.path, PathBuf::as_path)
     }
 
-    /// The files that an output must leave alone (E28): the file of each source and manifest
-    /// that `include` keeps (`file_of`), and every `.tzlib` file that the graph names, the copies
-    /// of one content included. No output replaces one of them, and no directory that a command
-    /// replaces or removes may hold one.
+    /// The files that an output must leave alone (E28): the file of each source, manifest and
+    /// source of another target (E31) that `include` keeps (`file_of`), and every `.tzlib` file
+    /// that the graph names, the copies of one content included. No output replaces one of them,
+    /// and no directory that a command replaces or removes may hold one.
     pub(crate) fn input_files<'a>(
         &'a self,
         include: impl Fn(&SourceFile) -> bool + 'a,
@@ -2204,6 +2454,7 @@ impl Project {
         self.sources
             .iter()
             .chain(&self.manifests)
+            .chain(&self.inactive)
             .filter(move |source| include(source))
             .map(|source| self.file_of(source))
             .chain(self.archive_files.iter().map(PathBuf::as_path))
@@ -2233,12 +2484,40 @@ impl Project {
         self.source_for_span(error.span)
     }
 
-    /// The file that `span` points into: the root source for a span without a source.
+    /// The file that `span` points into: the root source for a span without a source. The
+    /// manifests count on from the sources, and the inactive sources (E31) from the manifests.
     pub fn source_for_span(&self, span: Span) -> &SourceFile {
         let index = span.source.unwrap_or(self.root);
-        self.sources
-            .get(index)
-            .unwrap_or_else(|| &self.manifests[index - self.sources.len()])
+        self.sources.get(index).unwrap_or_else(|| {
+            let index = index - self.sources.len();
+            self.manifests
+                .get(index)
+                .unwrap_or_else(|| &self.inactive[index - self.manifests.len()])
+        })
+    }
+
+    /// The index that the spans of `inactive[position]` have (E31).
+    pub(crate) fn inactive_index(&self, position: usize) -> usize {
+        self.sources.len() + self.manifests.len() + position
+    }
+
+    /// Parses the sources of the root package that `[sources]` selects for other targets only
+    /// (E31): no analysis sees them, and the package that `--emit tzlib` writes and `publish`
+    /// names holds them, so they must parse. The error is at its source (`source_for`).
+    pub fn parse_inactive_sources(&self) -> Result<(), Diagnostic> {
+        let Some(root) = &self.root_package else {
+            return Ok(());
+        };
+        for (position, source) in self.inactive.iter().enumerate() {
+            if source.package.as_ref() == Some(root) {
+                crate::parser::parse_with_source(
+                    &source.text,
+                    self.inactive_index(position),
+                    source.edition,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn analyze(&self) -> Result<CheckedModule, Diagnostic> {
@@ -2400,8 +2679,11 @@ impl Project {
         let cache_time = crate::timings::Phase::start("cache");
         let frontend = cache
             .then(|| {
-                let project =
-                    crate::frontend_cache::ProjectKey::new(&self.root_directory()?, kind.name())?;
+                let project = crate::frontend_cache::ProjectKey::new(
+                    &self.root_directory()?,
+                    kind.name(),
+                    self.cache_target,
+                )?;
                 crate::frontend_cache::FrontendCache::open(&crate::cache::default_root()?, project)
             })
             .flatten();
@@ -2409,15 +2691,21 @@ impl Project {
         // The commands of the command line use the available cores unless `TSUZURI_THREADS` says otherwise.
         let parallelism = crate::parallel::Parallelism::command_line();
         match frontend {
-            Some(mut cache) => crate::analyze_inputs_core_reduced(
-                &inputs,
-                None,
-                Some(&mut cache),
-                parallelism,
-                capture,
-                contracts,
-                reduction,
-            ),
+            Some(mut cache) => {
+                // E31: the parses of the sources of other targets stay in the pack.
+                for source in &self.inactive {
+                    cache.retain(&source.text, source.edition);
+                }
+                crate::analyze_inputs_core_reduced(
+                    &inputs,
+                    None,
+                    Some(&mut cache),
+                    parallelism,
+                    capture,
+                    contracts,
+                    reduction,
+                )
+            }
             None => crate::analyze_inputs_core_reduced(
                 &inputs,
                 None,
@@ -2469,29 +2757,31 @@ impl Project {
     pub fn source_infos(&self) -> Vec<crate::capabilities::SourceInfo> {
         self.sources
             .iter()
-            .map(|source| {
-                let within = source
-                    .package
-                    .as_ref()
-                    .and_then(|package| source.path.strip_prefix(&package.root).ok())
-                    .unwrap_or(&source.relative_path);
-                crate::capabilities::SourceInfo {
-                    name: source
-                        .name
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    std: source.origin == ModuleOrigin::Std,
-                    package: self.dependency_package(source).cloned(),
-                    path: within
-                        .components()
-                        .map(|part| part.as_os_str().to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join("/"),
-                }
-            })
+            .map(|source| self.source_info(source))
             .collect()
+    }
+
+    fn source_info(&self, source: &SourceFile) -> crate::capabilities::SourceInfo {
+        let within = source
+            .package
+            .as_ref()
+            .and_then(|package| source.path.strip_prefix(&package.root).ok())
+            .unwrap_or(&source.relative_path);
+        crate::capabilities::SourceInfo {
+            name: source
+                .name
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            std: source.origin == ModuleOrigin::Std,
+            package: self.dependency_package(source).cloned(),
+            path: within
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        }
     }
 
     /// `E1036` for each use that the project's `[capabilities]` policy does not allow (E15).
@@ -2516,19 +2806,46 @@ impl Project {
 
     /// The `tsuzuri audit` report of the analyzed project (E15) and its diagnostics: `E1036`
     /// under an enforced policy and `W1010` for every package. `name` names a root package
-    /// without a manifest.
+    /// without a manifest. The extern declarations of the inactive sources (E31) are part of
+    /// it: `module` does not have them, so they are read from their syntax, which must parse.
     pub fn audit(
         &self,
         module: &CheckedModule,
         name: &str,
     ) -> Result<(crate::capabilities::Report, Vec<Diagnostic>), Diagnostic> {
-        let sources = self.source_infos();
-        let analysis = crate::capabilities::analyze(module, &sources)?;
-        let texts: Vec<&str> = self
+        let mut sources = self.source_infos();
+        let mut analysis = crate::capabilities::analyze(module, &sources)?;
+        let mut texts: Vec<&str> = self
             .sources
             .iter()
             .map(|source| source.text.as_str())
             .collect();
+        if !self.inactive.is_empty() {
+            // The report finds a source by the index of its spans (`inactive_index`).
+            for source in self.manifests.iter().chain(&self.inactive) {
+                sources.push(self.source_info(source));
+                texts.push(&source.text);
+            }
+            for (position, source) in self.inactive.iter().enumerate() {
+                let program = crate::parser::parse_with_source(
+                    &source.text,
+                    self.inactive_index(position),
+                    source.edition,
+                )?;
+                let (module, _) = crate::module_identity(
+                    &source.relative_path.to_string_lossy(),
+                    program.namespace.as_ref().map(|namespace| &namespace.path),
+                    &source.namespace,
+                    self.scope(source)
+                        .map_or("", |scope| scope.instance.as_str()),
+                )?;
+                analysis.add_inactive_externs(
+                    &program,
+                    &module,
+                    self.dependency_package(source).cloned(),
+                );
+            }
+        }
         let report = crate::capabilities::Report::new(
             self.capabilities.as_ref(),
             name,
@@ -2621,6 +2938,55 @@ mod tests {
     use crate::parallel::{PARALLEL_STAGES, Parallelism};
     use std::collections::BTreeMap;
 
+    /// Copilot review of PR #339 (round 2): the validation of `[sources]` lists each directory
+    /// that its entries pass through once, not once for each part of each entry, and the
+    /// messages are those of a listing for each part.
+    #[test]
+    fn sources_directories_are_listed_once_each() {
+        let temp = TemporaryDirectory::new(&std::env::temp_dir()).expect("temporary directory");
+        let root = temp.path.join("kit");
+        fs::create_dir_all(root.join("MacOS").join("Metal")).unwrap();
+        fs::create_dir_all(root.join("Windows")).unwrap();
+        for index in 0..64 {
+            fs::write(root.join(format!("M{index}.tz")), "").unwrap();
+        }
+        let sources = |section: &str| {
+            let manifest =
+                format!("[package]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[sources]\n{section}");
+            crate::package::parse_manifest(&manifest, 0)
+                .unwrap_or_else(|error| panic!("{section}: {}", error.message))
+                .sources
+        };
+        let absent: Vec<String> = (0..2_000)
+            .map(|index| format!("\"Absent{index}\""))
+            .collect();
+        let listed = sources(&format!(
+            "excludes = [{}]\nmacos = [\"MacOS/Metal\"]\nwindows = [\"Windows\"]\n",
+            absent.join(", ")
+        ));
+        SOURCES_LISTINGS.with(|count| count.set(0));
+        validate_sources_directories(&root, &listed, false).unwrap();
+        // The root and `MacOS`.
+        assert_eq!(SOURCES_LISTINGS.with(std::cell::Cell::get), 2);
+        for (section, message) in [
+            (
+                "macos = [\"macos/Metal\"]\n",
+                "[sources] macos lists 'macos/Metal', but the directory entry is 'MacOS'; write it exactly as it is, including case",
+            ),
+            (
+                "macos = [\"MacOS/Vulkan\"]\n",
+                "[sources] macos lists 'MacOS/Vulkan', which does not exist; create the directory or remove the entry",
+            ),
+            (
+                "linux = [\"M7.tz\"]\n",
+                "[sources] linux lists 'M7.tz', which is not a directory; [sources] lists directories",
+            ),
+        ] {
+            let error = validate_sources_directories(&root, &sources(section), false).unwrap_err();
+            assert_eq!(error.diagnostic.message, message, "{section}");
+        }
+    }
+
     #[test]
     fn parallel_source_loading_matches_sequential_order_and_threshold() {
         let temp = TemporaryDirectory::new(&std::env::temp_dir()).expect("temporary directory");
@@ -2642,6 +3008,7 @@ mod tests {
             false,
             false,
             Parallelism::fixed(8),
+            TargetProfile::host(),
         )
         .unwrap();
         assert_eq!(
@@ -2668,6 +3035,7 @@ mod tests {
             false,
             false,
             Parallelism::SEQUENTIAL,
+            TargetProfile::host(),
         )
         .unwrap();
         let before_par = PARALLEL_STAGES.get();
@@ -2678,6 +3046,7 @@ mod tests {
             false,
             false,
             Parallelism::fixed(8),
+            TargetProfile::host(),
         )
         .unwrap();
         assert_eq!(PARALLEL_STAGES.get() - before_par, 1);
@@ -2725,6 +3094,7 @@ mod tests {
                 false,
                 false,
                 Parallelism::SEQUENTIAL,
+                TargetProfile::host(),
             )
             .unwrap_err();
             assert_eq!(expected.path, root.join("Mod05.tz"));
@@ -2740,6 +3110,7 @@ mod tests {
                     false,
                     false,
                     parallelism,
+                    TargetProfile::host(),
                 )
                 .unwrap_err();
                 assert_eq!(found.path, expected.path);
@@ -2777,6 +3148,7 @@ mod tests {
                 false,
                 false,
                 Parallelism::fixed(8),
+                TargetProfile::host(),
             )
             .unwrap();
             assert_eq!(PARALLEL_STAGES.get() - before, 1);
@@ -2795,6 +3167,7 @@ mod tests {
                 false,
                 false,
                 Parallelism::fixed(8),
+                TargetProfile::host(),
             )
             .unwrap();
             assert_eq!(

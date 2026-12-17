@@ -217,11 +217,19 @@ pub(crate) fn applies(inputs: &[SourceInput<'_>]) -> bool {
 /// that the indices of spans and the modules that names resolve to are those of the recorded
 /// analysis. The scope holds what the manifests say about names (E30): the packages that the
 /// source's package depends on and their namespaces. The text of a root source is not part
-/// of it.
-pub(crate) fn dependency_key(identity: &[u8; 32], inputs: &[SourceInput<'_>]) -> [u8; 32] {
+/// of it. `target` is the target of the analysis when the target decides what the analysis
+/// sees (E31, `Project::cache_target`): the summary of one target is then not that of another.
+pub(crate) fn dependency_key(
+    identity: &[u8; 32],
+    target: Option<crate::target::TargetProfile>,
+    inputs: &[SourceInput<'_>],
+) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.field("package-summary", &SUMMARY_FORMAT.to_le_bytes());
     hash.field("identity", identity);
+    if let Some(target) = target {
+        hash.field("target", target.cache_key().as_bytes());
+    }
     hash.field("sources", &(inputs.len() as u64).to_le_bytes());
     for input in inputs {
         let origin: &[u8] = match (input.origin, input.package) {
@@ -2796,6 +2804,10 @@ mod tests {
             ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n", false),
             ("Sdk/A.tz", A, true),
         ]);
+        // No target: the analysis is the same for every target.
+        let dependency_key = |identity: &[u8; 32], inputs: &[SourceInput<'_>]| {
+            dependency_key(identity, None, inputs)
+        };
         let key = dependency_key(&[1; 32], &base.inputs());
         // The text of a root source is not part of the key.
         let edited = Fixture::new(&[
@@ -2819,6 +2831,22 @@ mod tests {
         if Edition::E2026 != Edition::LATEST {
             assert_ne!(dependency_key(&[1; 32], &inputs), key);
         }
+        // E31: where the target decides what the analysis sees, the summary of one target is not
+        // that of another, nor that of an analysis which no target decides.
+        use crate::target::{Target, TargetProfile, Triple};
+        let target = |triple| Some(TargetProfile::from_target(Target::Native, Some(triple)));
+        let of = |target| super::dependency_key(&[1; 32], target, &base.inputs());
+        let linux = of(target(Triple::X86_64LinuxGnu));
+        for other in [
+            None,
+            target(Triple::Aarch64LinuxGnu),
+            target(Triple::X86_64WindowsMsvc),
+            target(Triple::Aarch64AppleDarwin),
+            Some(TargetProfile::from_target(Target::Wasm32, None)),
+        ] {
+            assert_ne!(of(other), linux, "{other:?}");
+        }
+        assert_eq!(of(target(Triple::X86_64LinuxMusl)), linux);
         // The root interfaces are compared apart from the key.
         let world = root_world(&base.inputs(), [Some([4; 32]), Some([5; 32])]);
         assert_eq!(

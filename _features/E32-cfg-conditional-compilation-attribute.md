@@ -3,28 +3,28 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | E32 |
-| 優先度 | P2（[E31](E31-manifest-target-sources-and-check-target.md) のディレクトリ単位分離と補完し、共通モジュール内の薄い OS 接着コード・`extern` 宣言・`using`・テストケースをラッパーファイル量産なしに宣言単位で切り替えられるようにする） |
+| 優先度 | P2（[E31](_completed/E31-manifest-target-sources-and-check-target.md) のディレクトリ単位分離と補完し、共通モジュール内の薄い OS 接着コード・`extern` 宣言・`using`・テストケースをラッパーファイル量産なしに宣言単位で切り替えられるようにする） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](E31-manifest-target-sources-and-check-target.md), [G15](_completed/G15-platform-targets.md) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](_completed/E31-manifest-target-sources-and-check-target.md), [G15](_completed/G15-platform-targets.md) |
 | 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](_completed/E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |
 | 承認 | 確定（[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)） |
-| 手本にする既存実装 | 属性構文解析と配置検証: `src/parser.rs` の `attributes()`・`LinkAttribute`・`CpuAttribute`。AST バイナリ符号化: `src/syntax_codec.rs`（`FRONTEND_FORMAT`）。フォーマッタ属性出力: `src/formatter.rs`。ターゲットプロファイルと非アクティブ `extern` 監査: [E31](E31-manifest-target-sources-and-check-target.md) の `TargetProfile`・`Project::audit` |
+| 手本にする既存実装 | 属性構文解析と配置検証: `src/parser.rs` の `attributes()`・`LinkAttribute`・`CpuAttribute`。AST バイナリ符号化: `src/syntax_codec.rs`（`FRONTEND_FORMAT`）。フォーマッタ属性出力: `src/formatter.rs`。ターゲットプロファイルと非アクティブ `extern` 監査: [E31](_completed/E31-manifest-target-sources-and-check-target.md) の `TargetProfile`・`Project::audit` |
 | 主な影響ファイル | `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `src/syntax.rs`, `src/parser.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/formatter.rs`, `src/driver/project.rs`, `src/api_diff.rs`, `src/docgen.rs`, `src/lsp.rs`, `tests/cfg_attribute.rs`（新規）, `tests/packages.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/language/07-diagnostics.md`, `docs/architecture/03-frontend-and-types.md`, `docs/language.md`, `docs/architecture.md`, `README.md`, `_features/README.md`, `_features/GUIDE.md` |
 
 ## 実装者向け早見
 
 - **Wave 5 の子チケット**: Wave 5（親 [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 5 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。`E30` のパッケージインスタンスと組み合わせたときの確認は、`PW05` の「コミット順から決まる追加の確認」にある。
 - **ゴール**: C/C++ 風のテキストプリプロセッサ（`#ifdef`）ではなく、既存の `@...` 属性構文に統合されたトップレベル宣言用の `@cfg(<predicate>)` 属性を導入する。全ターゲットの宣言を常にパースして構文キャッシュ（`TZFRONT`）・`tsuzuri fmt`・`tsuzuri audit` を全分岐に対して機能させたまま、名前解決・型検査の入口で `TargetProfile` に合致しない宣言を除外する。
-- **[E31](E31-manifest-target-sources-and-check-target.md) との責務境界の固定**: ディレクトリ・ファイル単位の物理分離は `Tsuzuri.toml` の `[sources]`（E31）のみが担い、`@cfg(...)` は**ファイル内のトップレベル宣言単位のみ**に付与できるものとする（`namespace` や式・文・フィールド単位には付与しない）。
+- **[E31](_completed/E31-manifest-target-sources-and-check-target.md) との責務境界の固定**: ディレクトリ・ファイル単位の物理分離は `Tsuzuri.toml` の `[sources]`（E31）のみが担い、`@cfg(...)` は**ファイル内のトップレベル宣言単位のみ**に付与できるものとする（`namespace` や式・文・フィールド単位には付与しない）。
 - **タイポによる静かな無効化の禁止**: `@cfg(os = "win32")` や `@cfg(target_os = "windows")` のような未知のキー・未知のターゲット文字列は、非アクティブな分岐であってもパース時に `E0002` で即座に拒否する。
 
 ## 目的
 
-[E31](E31-manifest-target-sources-and-check-target.md) の `[sources]` により数千行規模の OS バックエンドディレクトリはクリーンに分離できるが、共通モジュール（例: `Akari.tz` の起動エントリ、デフォルト修飾キー定数、E2E テスト内の OS 別検証フック）や 1〜2 ファイルで完結する小規模 FFI ライブラリでは、数行の分岐のためだけに全 OS 分のディレクトリと同名中継ファイルを作るのは冗長である。一方、字句解析前にテキストを切り落とす `#ifdef` 方式は、非アクティブ分岐の構文崩壊・`tsuzuri fmt` の破綻・ソース単位キャッシュの分裂を招く。
+[E31](_completed/E31-manifest-target-sources-and-check-target.md) の `[sources]` により数千行規模の OS バックエンドディレクトリはクリーンに分離できるが、共通モジュール（例: `Akari.tz` の起動エントリ、デフォルト修飾キー定数、E2E テスト内の OS 別検証フック）や 1〜2 ファイルで完結する小規模 FFI ライブラリでは、数行の分岐のためだけに全 OS 分のディレクトリと同名中継ファイルを作るのは冗長である。一方、字句解析前にテキストを切り落とす `#ifdef` 方式は、非アクティブ分岐の構文崩壊・`tsuzuri fmt` の破綻・ソース単位キャッシュの分裂を招く。
 
 本チケットでは、[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) の第 2 段階として、パース後・型検査前フィルタ方式の `@cfg(...)` 属性を実装する。
 
@@ -32,7 +32,7 @@
 
 ### 着手条件
 
-- [E31](E31-manifest-target-sources-and-check-target.md) が完了していること（`TargetProfile`、`tsuzuri check --target`、ターゲット別 `TZDEPS` キー、非アクティブ `extern` 監査が利用可能であること）。
+- [E31](_completed/E31-manifest-target-sources-and-check-target.md) が完了していること（`TargetProfile`、`tsuzuri check --target`、ターゲット別 `TZDEPS` キー、非アクティブ `extern` 監査が利用可能であること）。
 - GUIDE-LITE §3 の基準コマンドが通り、ベースライン通過件数および現在の `FRONTEND_FORMAT` 値を控えていること。
 
 ### 停止条件
@@ -56,7 +56,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- [E31](E31-manifest-target-sources-and-check-target.md): `tsuzuri_diagnostics::target::TargetProfile`、`Project` の非アクティブ AST `extern` 監査統合、ターゲット別 `package_summary` キャッシュキー。
+- [E31](_completed/E31-manifest-target-sources-and-check-target.md): `tsuzuri_diagnostics::target::TargetProfile`、`Project` の非アクティブ AST `extern` 監査統合、ターゲット別 `package_summary` キャッシュキー。
 
 ### 1. `@cfg(<predicate>)` の配置規則
 
@@ -126,7 +126,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
    - `Project` が `check`・`build`・`test`・`run`・`bench`・`doc`・`api-diff`・`kg`・`lsp` 向けに `Program` 列を組み立てる際、`TargetProfile` で偽となるトップレベル宣言と、その宣言に紐づく脇テーブル要素（`links`・`weaks`・`trusted`・`extern_counts`・`last_error`・`returns_retained`・`c_layouts`・`cpu_attributes`・`codegen_attributes`・`effect_attributes`・`json_attributes`）を一体で除去する。
    - これにより、OS ごとに同名関数・同名型・同名 `using` を `@cfg(os = "macos")` と `@cfg(os = "windows")` で並べて書いても、選択された 1 つだけが名前解決と型検査に渡り重複定義エラー（`E1001`）にならない。
 4. **`tsuzuri audit` と `--emit tzlib`**:
-   - `audit` はフィルタ後の型付き `CheckedModule` 監査に加え、フィルタ前の `Program` 内で `@cfg` が偽となった `extern` 宣言群の `@trusted` 属性と `ffi` 権限も [E31](E31-manifest-target-sources-and-check-target.md) の非アクティブ `extern` 監査経路へ合流させる。
+   - `audit` はフィルタ後の型付き `CheckedModule` 監査に加え、フィルタ前の `Program` 内で `@cfg` が偽となった `extern` 宣言群の `@trusted` 属性と `ffi` 権限も [E31](_completed/E31-manifest-target-sources-and-check-target.md) の非アクティブ `extern` 監査経路へ合流させる。
    - `--emit tzlib` は `@cfg` を含む元ソースをそのままアーカイブへ格納する。
 
 ## 設計
@@ -157,7 +157,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
   - `os = "win32"`（未知値）、`target_os = "windows"`（未知キー）、深さ 17 の入れ子、`namespace` や式・レコードフィールドへの `@cfg` 付与がそれぞれ `E0002` / `E1017` で拒否されること。
   - 通常の識別子 `let cfg = 1`・`let family = "a"` が予約語衝突なく使えること。
 - **CLI / E2E テスト（`tests/packages.mjs`）**:
-  - `[sources]`（[E31](E31-manifest-target-sources-and-check-target.md)）でディレクトリ分離した `MacOS/`・`Windows/` バックエンドを、ルートファイルの `@cfg(os = "...")` から呼び分けるプロジェクトに対し、`tsuzuri fmt --check`・`tsuzuri check --target aarch64-apple-darwin`・`tsuzuri check --target x86_64-pc-windows-msvc`・`tsuzuri audit` がすべて期待どおり動作すること。
+  - `[sources]`（[E31](_completed/E31-manifest-target-sources-and-check-target.md)）でディレクトリ分離した `MacOS/`・`Windows/` バックエンドを、ルートファイルの `@cfg(os = "...")` から呼び分けるプロジェクトに対し、`tsuzuri fmt --check`・`tsuzuri check --target aarch64-apple-darwin`・`tsuzuri check --target x86_64-pc-windows-msvc`・`tsuzuri audit` がすべて期待どおり動作すること。
 
 ## ドキュメント
 
@@ -168,7 +168,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 ## 決定事項
 
 - **D1（確定：[GUIDE D-74](GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32)）**: 全ターゲットの宣言を常にパースし、名前解決と型検査の入口で、`TargetProfile` に合わない宣言を除く。字句解析の前にテキストを切り落とす `#ifdef` 方式は導入しない。非アクティブな分岐の構文エラーの見落とし、`tsuzuri fmt` が整形できなくなること、ソース単位のキャッシュがターゲットごとに分かれることを避けるため。
-- **D2（確定：GUIDE D-74）**: `@cfg(...)` を付けられるのは、ファイルの中のトップレベル宣言だけにする。ディレクトリとファイルの単位の分離は、[E31](E31-manifest-target-sources-and-check-target.md) の `[sources]` だけが担う。
+- **D2（確定：GUIDE D-74）**: `@cfg(...)` を付けられるのは、ファイルの中のトップレベル宣言だけにする。ディレクトリとファイルの単位の分離は、[E31](_completed/E31-manifest-target-sources-and-check-target.md) の `[sources]` だけが担う。
 - **D3（確定：GUIDE D-74）**: 条件に使える語は、`os`・`arch`・`family` と `all`・`any`・`not` に限る。未知のキーと未知の値は、非アクティブな分岐でも、パース時に `E0002` で拒否する。書き間違いで宣言が気づかれないまま無効になるのを防ぐため。
 
 ## 受け入れ条件
@@ -196,6 +196,6 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 ## 対象外
 
 - `namespace`、式・文、`record` のフィールド、`union` のケース、`class`・`instance`・`extern class`・`extern interface` のメンバーへの `@cfg`（`E0002` で拒否する）。
-- ディレクトリとファイルの単位の分離。[E31](E31-manifest-target-sources-and-check-target.md) の `[sources]` が担う。
+- ディレクトリとファイルの単位の分離。[E31](_completed/E31-manifest-target-sources-and-check-target.md) の `[sources]` が担う。
 - `os`・`arch`・`family` のほかの条件キーと、「仕様」2 に挙げた値のほかの値。
 - C/C++ 風のテキストプリプロセッサ（`#ifdef`）。

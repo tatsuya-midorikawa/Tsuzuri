@@ -60,10 +60,10 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 
 | エラー・警告コード | 分類および対象領域 |
 |---|---|
-| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反／ソースファイルサイズ制限超過 |
+| `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反、`[sources]` のディレクトリの書き方の誤り（`invalid_sources_entry`）・重複（`duplicate_sources_entry`）・入れ子（`nested_sources_directory`）／ソースファイルサイズ制限超過 |
 | `E0004` | 非正準表記の拒否（記号による借用・参照外し `&x`・`&mut x`・`*r`、参照型 `&T`、バックスラッシュなしの旧ラムダ `x -> e`）。kind は `*_rejected` で、修正案はない |
 | `E1001`–`E1010` | 識別子名（複数のビルダーが宣言する別名の曖昧さを含む）、型シグネチャ、演算子、引数構成、レコードフィールド、公開 ABI、リテラル、インラインレイアウト |
-| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス、区別できない 2 つのパッケージ（`ambiguous_package_root`）、1 つのパッケージの直接依存の名前空間の重複（`duplicate_dependency_namespace`） |
+| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス、区別できない 2 つのパッケージ（`ambiguous_package_root`）、1 つのパッケージの直接依存の名前空間の重複（`duplicate_dependency_namespace`）、`[sources]` に書いたディレクトリがない・ディレクトリでない（`invalid_source_path`）・シンボリックリンクである（`symlink_not_followed`）・ディスク上の名前と大文字小文字が違う（`source_filename_case_mismatch`） |
 | `E1012` | 所有権 move 後の不正な再利用、不正な代入先（Drop 型からのフィールド・共用体ペイロードの部分 move および更新、`Owned.function` 本体でのキャプチャ値の不正 move を含む） |
 | `E1013` | 所有者の生存期間を超越した借用、サポートされていないライフタイム表現、tzroutine の境界を跨ぐ不正な借用（`Owned.function` によるラムダ内での参照キャプチャを含む。`values that move to another tzroutine or thread must be owned; ... contains a reference`）、`Owned.function` に渡した、借用を持つ関数値（`an owned function captures only owned values; this function value holds a borrow`。関数の引数の関数値を含む）、インラインのラムダ式が捕捉した、借用を持つ関数値（`... a captured value holds a borrow`）と、関数値として使った `Owned.function`（`must_apply_directly`）、tzroutine へ持ち込む `Rc`／`Rc.Weak`（`values that move to another tzroutine or thread must be Send; ... holds an Rc or Rc.Weak, ...`）、`Sync` でない値の `Arc`、`Routine.scope` で共有する `Sync` でない値（`tzroutines and threads can share only Sync values; ... is not Sync ...`）、`Mutex.with_lock` の結果に含まれる借用、`DataChannel.send` の要素が持つ借用（`a channel item cannot hold a borrow`）、`Send` でない型で使われた、`DataChannel.bounded`・`Mutex.create` などをラップするジェネリック関数、匿名共用体の借用を含む要素（`anonymous_union_borrowed_member`） |
 | `E1014` | 借用の競合（共有借用中の排他アクセス）、不変な値に対する不正な可変アクセス |
@@ -104,7 +104,7 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `W1007` | 予約済み診断コード（正準形への書き換え警告の互換維持用。現行仕様では発行されない） |
 | `W1008` | 効果の属性が検査されない（インスタンスのないジェネリック関数）か、`const def` の実行時の本体だけを検査する |
 | `W1009` | 契約の行が何も確かめない（常に真・使わない結果の名前）か、`--contracts test` で性質テストを作れない |
-| `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ） |
+| `W1010` | `@trusted` のない `extern` の関数・`extern class`・`extern category`・`extern protocol` の使用（`--warn untrusted-extern` 指定時と `tsuzuri audit` だけ）。`tsuzuri audit` では、`[sources]` がほかのターゲットに割り当てたディレクトリの `@trusted` のない `extern` の宣言も対象 |
 | `W1011` | ルートのパッケージの利用者コード（`test`・`bench` の本体を除く）における標準ライブラリの `Maybe.get`・`Result.get`・`Result.err` の使用（`--warn unwrap` 指定時のみ） |
 | `W1012` | 予約済み診断コード（反駁可能パターンの互換維持用。現行仕様では `E1021` エラー） |
 | `W1013` | 予約済み診断コード（ベア `..` スライスの互換維持用。現行仕様では終端を含む閉区間として正準形であり発行されない） |

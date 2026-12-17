@@ -139,7 +139,8 @@ pub fn publish(directory: &Path, url: &str, rev: &str) -> Result<String, SourceE
 
 /// Validates the package of `project` for publication as a `.tzlib` and returns the entry of
 /// `index/<name>.json` that names the file at `url` (E29). `input` is the package directory
-/// or its `.tzlib`, which `project` was loaded from and the caller has analyzed. The content
+/// or its `.tzlib`, which `project` was loaded from and the caller has analyzed, with the
+/// sources for other targets parsed (E31, `Project::parse_inactive_sources`). The content
 /// hash is that of the `.tzlib` that `tsuzuri build --emit tzlib` writes for the package, and
 /// the file `built`, when given, must have it. It changes no registry and downloads nothing.
 pub fn publish_tzlib(
@@ -1226,11 +1227,14 @@ fn selected(path: &[u8]) -> bool {
 }
 
 /// The package files of a `git ls-tree -r -z -l --full-tree` listing, checked
-/// against the store's path rules and the limits of module discovery.
+/// against the store's path rules and the limits of module discovery. `wanted` tells the
+/// files that the package's `[sources]` do not leave out (E31): the others are skipped before
+/// any check, as module discovery never enters their directories.
 fn parse_tree(
     name: &str,
     rev: &str,
     listing: &[u8],
+    wanted: impl Fn(&str) -> bool,
 ) -> Result<Vec<TreeEntry>, (DiagnosticKind, String)> {
     let unreadable = || {
         (
@@ -1258,7 +1262,7 @@ fn parse_tree(
             .position(|byte| *byte == b'\t')
             .ok_or_else(unreadable)?;
         let (fields, path) = (&record[..tab], &record[tab + 1..]);
-        if !selected(path) {
+        if !selected(path) || !wanted(&String::from_utf8_lossy(path)) {
             continue;
         }
         let path = std::str::from_utf8(path).map_err(|_| {
@@ -1359,6 +1363,112 @@ fn parse_tree(
     Ok(entries)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The names of a commit that the case-insensitive lookups of `sources_directory_error`
+    /// read, which a unit test counts.
+    static SOURCES_FOLDED_NAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What is wrong with a directory that `sources` lists, in the commit of `listing` (E31): the
+/// kind and the message of the first error, part by part, as `validate_sources_directories`
+/// checks a listed directory against the entries of a package directory. A part that the commit
+/// has only in another ASCII case, a part that is a file, and a part that is a symbolic link
+/// (except in `excludes`) are errors; a directory that the commit does not have is none.
+fn sources_directory_error(
+    name: &str,
+    listing: &[u8],
+    sources: &crate::package::SourcesSettings,
+) -> Option<(DiagnosticKind, String)> {
+    let mut directories = BTreeSet::new();
+    // The files of the commit, and whether each is a symbolic link. A submodule is neither: the
+    // store has nothing of it.
+    let mut files = BTreeMap::new();
+    for record in listing.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let path = String::from_utf8_lossy(&record[tab + 1..]).into_owned();
+        for (end, _) in path.match_indices('/') {
+            directories.insert(path[..end].to_owned());
+        }
+        let fields: Vec<&[u8]> = record[..tab]
+            .split(|byte| *byte == b' ')
+            .filter(|field| !field.is_empty())
+            .collect();
+        if let [mode, b"blob", ..] = fields[..] {
+            files.insert(path, mode == b"120000");
+        }
+    }
+    // The directories and the files by their ASCII-lowercase form, each the first in sorted
+    // order, made once when an entry first needs them.
+    let mut folded = None;
+    'entries: for (key, entry) in sources.entries() {
+        let mut end = 0;
+        for part in entry.split('/') {
+            end += part.len();
+            let path = &entry[..end];
+            end += 1;
+            if directories.contains(path) {
+                continue;
+            }
+            match files.get(path) {
+                Some(true) if key == "excludes" => continue 'entries,
+                Some(true) => {
+                    return Some((
+                        DiagnosticKind::SymlinkNotFollowed,
+                        format!(
+                            "[sources] {key} of git dependency '{name}' lists '{entry}', which is or passes through a symbolic link; module discovery does not follow symbolic links"
+                        ),
+                    ));
+                }
+                Some(false) => {
+                    return Some((
+                        DiagnosticKind::InvalidSourcePath,
+                        format!(
+                            "[sources] {key} of git dependency '{name}' lists '{entry}', which is not a directory; [sources] lists directories"
+                        ),
+                    ));
+                }
+                None => {}
+            }
+            let (folded_directories, folded_files) = folded.get_or_insert_with(|| {
+                let index = |names: &mut dyn Iterator<Item = &String>| {
+                    let mut index = BTreeMap::new();
+                    for name in names {
+                        #[cfg(test)]
+                        SOURCES_FOLDED_NAMES.with(|count| count.set(count.get() + 1));
+                        index
+                            .entry(name.to_ascii_lowercase())
+                            .or_insert(name.clone());
+                    }
+                    index
+                };
+                (index(&mut directories.iter()), index(&mut files.keys()))
+            });
+            let lower = path.to_ascii_lowercase();
+            if let Some(found) = folded_directories.get(&lower) {
+                return Some((
+                    DiagnosticKind::SourceFilenameCaseMismatch,
+                    format!(
+                        "[sources] {key} of git dependency '{name}' lists '{entry}', but the directory in its commit is '{found}'; the package must write it exactly as it is, including case"
+                    ),
+                ));
+            }
+            if let Some(found) = folded_files.get(&lower) {
+                return Some((
+                    DiagnosticKind::SourceFilenameCaseMismatch,
+                    format!(
+                        "[sources] {key} of git dependency '{name}' lists '{entry}', but the entry in its commit is '{found}'; the package must write it exactly as it is, including case"
+                    ),
+                ));
+            }
+            break;
+        }
+    }
+    None
+}
+
 /// A downloaded package, staged in a temporary directory of the store.
 struct Download {
     temporary: TemporaryDirectory,
@@ -1407,8 +1517,27 @@ fn download(
                 format!("git dependency '{name}' has a tree listing larger than 64 MiB"),
             ),
         })?;
-    let entries =
-        parse_tree(name, rev, &listing).map_err(|(kind, message)| location.error(kind, message))?;
+    // E31: the manifest says which directories hold the package's sources, so it is read
+    // first. A manifest that does not parse leaves nothing out, and the load reports it.
+    let tree = |wanted: &dyn Fn(&str) -> bool| {
+        parse_tree(name, rev, &listing, wanted)
+            .map_err(|(kind, message)| location.error(kind, message))
+    };
+    let manifest = repository
+        .read_blobs(&tree(&|path| path == "Tsuzuri.toml")?)
+        .map_err(|detail| failed("cat-file", detail))?
+        .pop()
+        .expect("the tree has the manifest");
+    let sources = crate::package::sources_of(&String::from_utf8_lossy(&manifest));
+    // A listed directory that the commit spells otherwise, or has as a file or a symbolic link,
+    // would be left out of the store without a word, where the store allows a listed directory
+    // to be missing. The package directory is refused for each.
+    if let Some((kind, message)) = sources_directory_error(name, &listing, &sources) {
+        return Err(location.error(kind, message));
+    }
+    // A path that `excludes` lists is left out with what is below it, also a symbolic link
+    // there with the name of a source.
+    let entries = tree(&|path| sources.includes_all_targets_path(path) && !sources.excluded(path))?;
     let blobs = repository
         .read_blobs(&entries)
         .map_err(|detail| failed("cat-file", detail))?;
@@ -1632,18 +1761,18 @@ pub(crate) fn store_sha256(root: &Path) -> Option<String> {
     package_sha256(root)
 }
 
-/// The content hash of the package files below `root`, as module discovery finds them.
+/// The content hash of the package files below `root`, as module discovery finds them: the
+/// manifest and the sources that its `[sources]` selects for every target (E31).
 fn package_sha256(root: &Path) -> Option<String> {
     let manifest = root.join("Tsuzuri.toml");
     if !fs::symlink_metadata(&manifest).is_ok_and(|metadata| metadata.is_file()) {
         return None;
     }
+    let manifest = crate::driver::read_source_text(&manifest).ok()?;
+    let sources = crate::package::sources_of(&manifest);
     let mut files = BTreeMap::new();
-    files.insert(
-        "Tsuzuri.toml".to_owned(),
-        crate::driver::read_source_text(&manifest).ok()?,
-    );
-    for path in crate::driver::collect_sources(root, &[]).ok()? {
+    files.insert("Tsuzuri.toml".to_owned(), manifest);
+    for path in crate::driver::collect_sources(root, &[], &sources).ok()? {
         let relative = path.strip_prefix(root).ok()?;
         let key = relative
             .components()
@@ -1691,6 +1820,50 @@ fn write_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Copilot review of PR #339 (round 3): the case-insensitive lookups of the `[sources]`
+    /// check of a commit read the names of the tree once, not once for each part of each entry
+    /// that the commit does not have. A message names the first match in sorted order.
+    #[test]
+    fn sources_check_of_a_commit_reads_the_names_once() {
+        let record = |path: &str| {
+            format!("100644 blob 0000000000000000000000000000000000000000       1\t{path}\0")
+        };
+        let mut listing = record("Tsuzuri.toml");
+        for index in 0..3_000 {
+            listing.push_str(&record(&format!("docs/Page{index}.md")));
+        }
+        listing.push_str(&record("macOS/Os.tz"));
+        listing.push_str(&record("MACOS/Os.tz"));
+        let manifest = |section: &str| {
+            crate::package::sources_of(&format!(
+                "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[sources]\n{section}"
+            ))
+        };
+        let absent: Vec<String> = (0..2_000)
+            .map(|index| format!("\"Absent{index}\""))
+            .collect();
+        let sources = manifest(&format!("excludes = [{}]\n", absent.join(", ")));
+        SOURCES_FOLDED_NAMES.with(|count| count.set(0));
+        assert_eq!(
+            sources_directory_error("kit", listing.as_bytes(), &sources),
+            None
+        );
+        // The 3,003 files and 3 directories of the tree, each once.
+        let read = SOURCES_FOLDED_NAMES.with(std::cell::Cell::get);
+        assert!(read <= 3_006, "{read}");
+        let (kind, message) = sources_directory_error(
+            "kit",
+            listing.as_bytes(),
+            &manifest("macos = [\"MacOS\"]\n"),
+        )
+        .unwrap();
+        assert_eq!(kind, DiagnosticKind::SourceFilenameCaseMismatch);
+        assert!(
+            message.contains("lists 'MacOS', but the directory in its commit is 'MACOS'"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn file_urls_name_a_path_with_its_escapes_decoded() {

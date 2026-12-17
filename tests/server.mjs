@@ -944,6 +944,46 @@ int wmain(void) {
     await stop(server, dep);
     console.log("Server: served check->build with contracts off does not leak Check snapshot passed");
   }
+
+  // E31: one server checks one project for several targets. The directories of two operating systems declare the same module
+  // with another type, so the analysis that the server keeps of one target says nothing about the next one: every check prints
+  // what the command alone prints.
+  {
+    const app = join(root, "p-targets");
+    for (const directory of ["MacOS", "Windows", "Mac", "Win"]) mkdirSync(join(app, directory), { recursive: true });
+    writeFileSync(join(app, "Tsuzuri.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[sources]\nmacos = ["MacOS", "Mac"]\nwindows = ["Windows", "Win"]\n`);
+    writeFileSync(join(app, "Main.tz"), "def main :: unit -> i32 = \\() -> 0\n");
+    const os = (type, value) => `namespace App::Platform\n\ndef name :: ${type}\nfn name = ${value}\n`;
+    const use = (type) => `namespace App::Use\n\ndef id :: ${type}\nfn id = App::Platform::Os.name()\n`;
+    writeFileSync(join(app, "MacOS", "Os.tz"), os("i64", "1"));
+    writeFileSync(join(app, "Windows", "Os.tz"), os("string", '"w"'));
+    writeFileSync(join(app, "Mac", "Use.tz"), use("i64"));
+    writeFileSync(join(app, "Win", "Use.tz"), use("string"));
+    const server = startServer([app]);
+    await ready(server, app);
+    const targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "wasm32", "native"];
+    // `expected` tells the exit status of the check for a target that takes the directories of Windows.
+    const round = (expected) => {
+      for (const target of targets) {
+        const args = ["check", app, "--no-kg", "--target", target];
+        const before = status(app).served;
+        const served = run(args);
+        assert.equal(status(app).served - before, 1, `${target}: ${server.log}`);
+        assert.deepEqual(served, run([...args, "--no-server"]), target);
+        const forWindows = target === "x86_64-pc-windows-msvc" || (target === "native" && windows);
+        assert.equal(served.status, forWindows ? expected : 0, `${target}: ${served.stderr}`);
+      }
+    };
+    round(0);
+    round(0);
+    // The use of the Windows directory alone stops checking; the other targets do not see it.
+    writeFileSync(join(app, "Win", "Use.tz"), use("i64"));
+    round(1);
+    writeFileSync(join(app, "Win", "Use.tz"), use("string"));
+    round(0);
+    await stop(server, app);
+    console.log("Server: checks of one project for several targets print what the commands alone print passed");
+  }
 } finally {
   for (const child of servers) child.kill("SIGKILL");
   // Windows ends a killed process after kill() returns, and a directory it still uses cannot be removed (EPERM, EBUSY).

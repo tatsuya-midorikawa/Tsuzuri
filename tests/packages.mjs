@@ -9,6 +9,8 @@
 // compatible versions of it.
 // E30: libraries that require incompatible versions of a package build together,
 // each with its own version.
+// E31: a package with `[sources]` checks the directory of the target that `--target`
+// names, and `fmt` and `audit` read the directories of every target.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -367,6 +369,128 @@ try {
     assert.ok(!WebAssembly.Module.exports(module).some(entry => entry.name === "tz_helper"));
   }
   console.log("Packages: incompatible versions of one package side by side (registry .tzlib files, Tsuzuri.lock format 3 with both versions, native/WASM O0/O3, no host export of a dependency)");
+
+  // E31: one package with a directory for each operating system, which declare the same module
+  // `Multi::Platform::Backend`, and folders that are no part of it. A check takes the directory
+  // of the target that `--target` names; `fmt` and `audit` take those of every target.
+  const multi = join(directory, "multi-os");
+  const backend = (code) => `namespace Multi::Platform\n\ndef code :: i64\nfn code = ${code}\n`;
+  writeFiles(multi, {
+    "Tsuzuri.toml": '[package]\nname = "multi"\nversion = "0.1.0"\n\n[sources]\ncommon = ["*"]\nexcludes = ["docs", "examples"]\nmacos = ["MacOS"]\nwindows = ["Windows"]\nlinux = ["Linux"]\n',
+    "Main.tz": "export def answer :: i64\nfn answer = Multi::Platform::Backend.code() * 2\n\nanswer()\n",
+    "MacOS/Backend.tz": backend(1),
+    "Windows/Backend.tz": backend(2),
+    "Linux/Backend.tz": backend(3),
+    // Neither parses, and the second would be another entry of the program.
+    "docs/Broken.tz": "this is no source (((\n",
+    "examples/Main.tz": "def main :: unit -> i32 = \\() -> missing\n",
+  });
+  const targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+  const checked = {};
+  for (let round = 0; round < 2; round++) {
+    for (const target of targets) {
+      const result = cli(["check", multi, "--target", target]);
+      // The same target gives the same output, whatever was checked in between.
+      checked[target] ??= result.stderr;
+      assert.equal(result.stderr, checked[target], target);
+    }
+    // WebAssembly has none of the three directories, so the module is not there.
+    const wasm = cli(["check", multi, "--target", "wasm32"], false);
+    assert.equal(wasm.status, 1, wasm.stderr);
+    assert.match(wasm.stderr, /error\[E10\d\d\]/);
+    assert.ok(wasm.stderr.includes("Main.tz"), wasm.stderr);
+  }
+  // Without --target the directory is that of this machine.
+  const hostCode = { darwin: 1n, win32: 2n, linux: 3n }[process.platform];
+  assert.ok(hostCode, `no expectation for ${process.platform}`);
+  for (const optimization of ["-O0", "-O3"]) assert.equal(cli(["run", multi, optimization]).stdout, `${hostCode * 2n}\n`);
+  cli(["check", multi]);
+  cli(["fmt", "--check", multi]);
+  const audited = cli(["audit", multi, "--json", "--deny-warnings"]);
+  assert.ok(!audited.stdout.includes('"type":"extern"'), audited.stdout);
+
+  // A file that is not formatted, in the directories of two operating systems: at least one of
+  // them is not the directory of this machine, and `fmt` reports both. The one in `docs` is not
+  // a file of the package.
+  const raw = "def  raw ::   i64\nfn raw   =  1\n";
+  writeFiles(multi, { "MacOS/Raw.tz": raw, "Windows/Raw.tz": raw, "docs/Raw.tz": raw });
+  const unformatted = cli(["fmt", "--check", multi], false);
+  assert.equal(unformatted.status, 1, unformatted.stderr);
+  for (const os of ["MacOS", "Windows"]) assert.ok(unformatted.stderr.includes(`${join(os, "Raw.tz")}: not formatted`), unformatted.stderr);
+  assert.ok(!unformatted.stderr.includes("docs"), unformatted.stderr);
+  cli(["fmt", multi]);
+  cli(["fmt", "--check", multi]);
+  for (const os of ["MacOS", "Windows"]) assert.equal(readFileSync(join(multi, os, "Raw.tz"), "utf8"), "def raw :: i64\nfn raw = 1\n");
+  assert.equal(readFileSync(join(multi, "docs", "Raw.tz"), "utf8"), raw);
+  // A path dependency in a directory of the package is a package of its own, with its own
+  // `[sources]`: neither `fmt` nor `check` takes its files for those of `multi`.
+  const multiManifest = readFileSync(join(multi, "Tsuzuri.toml"), "utf8");
+  writeFiles(multi, {
+    "Tsuzuri.toml": `${multiManifest}\n[dependencies]\ndep = { path = "vendor/dep" }\n`,
+    "vendor/dep/Tsuzuri.toml": '[package]\nname = "dep"\nversion = "0.1.0"\n\n[sources]\nexcludes = ["docs"]\n',
+    "vendor/dep/Raw.tz": raw,
+    "vendor/dep/docs/Broken.tz": "this is no source (((\n",
+  });
+  cli(["fmt", "--check", multi]);
+  cli(["fmt", multi]);
+  assert.equal(readFileSync(join(multi, "vendor", "dep", "Raw.tz"), "utf8"), raw);
+  for (const target of targets) cli(["check", multi, "--target", target]);
+  rmSync(join(multi, "vendor"), { recursive: true, force: true });
+  writeFiles(multi, { "Tsuzuri.toml": multiManifest });
+
+  // An extern function without @trusted in the directory of another target than the audited
+  // one: nothing tells whether it is used, so `audit` reports it. Those of `docs` are not read.
+  const ffi = (symbol, mark = "") => `namespace Multi::Platform\n\n${mark}extern "${symbol}" def process_id :: unit -> i32\n`;
+  writeFiles(multi, {
+    "MacOS/Ffi.tz": ffi("getpid"),
+    "Windows/Ffi.tz": ffi("GetCurrentProcessId"),
+    "docs/Ffi.tz": 'extern "system" def run :: i32 -> i32\n',
+  });
+  for (const [target, other, own] of [["aarch64-apple-darwin", "Windows", "MacOS"], ["x86_64-pc-windows-msvc", "MacOS", "Windows"]]) {
+    cli(["check", multi, "--target", target]);
+    cli(["audit", multi, "--target", target]);
+    const denied = cli(["audit", multi, "--target", target, "--json", "--deny-warnings"], false);
+    assert.equal(denied.status, 1, denied.stderr);
+    const rows = denied.stdout.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.type === "extern");
+    assert.deepEqual(rows.map(row => [row.path, row.name, row.trusted, row.inactive ?? false]), [
+      [`${own}/Ffi.tz`, "process_id", false, false],
+      [`${other}/Ffi.tz`, "process_id", false, true],
+    ]);
+    const warnings = denied.stderr.trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(warnings.map(warning => [warning.code, warning.kind]), [["W1010", "untrusted_extern"]]);
+    assert.ok(warnings[0].path.endsWith(join(other, "Ffi.tz")), warnings[0].path);
+    assert.equal(warnings[0].message, "extern function 'process_id' is in a source for another target and not marked '@trusted'; review its contract and add '@trusted' above its declaration");
+  }
+  writeFiles(multi, { "MacOS/Ffi.tz": ffi("getpid", "@trusted\n"), "Windows/Ffi.tz": ffi("GetCurrentProcessId", "@trusted\n") });
+  for (const target of targets) cli(["audit", multi, "--target", target, "--deny-warnings"]);
+  // Under a policy that allows no ffi, the declaration for another target is a use that the policy
+  // denies: `audit` reports E1036 there. `check` sees no use, as nothing that it checks calls one.
+  // (`stdio` prints the result of the top-level code.)
+  const manifest = readFileSync(join(multi, "Tsuzuri.toml"), "utf8");
+  writeFiles(multi, { "Tsuzuri.toml": `${manifest}\n[capabilities]\nallow = ["stdio"]\n` });
+  for (const [target, other] of [["aarch64-apple-darwin", "Windows"], ["x86_64-pc-windows-msvc", "MacOS"]]) {
+    cli(["check", multi, "--target", target]);
+    const denied = cli(["audit", multi, "--target", target, "--json"], false);
+    assert.equal(denied.status, 1, denied.stderr);
+    const errors = denied.stderr.trim().split("\n").map(line => JSON.parse(line));
+    assert.deepEqual(errors.map(error => [error.code, error.kind]), [["E1036", "capability_denied"]], denied.stderr);
+    assert.ok(errors[0].path.endsWith(join(other, "Ffi.tz")), errors[0].path);
+    assert.match(errors[0].message, /may not use capability 'ffi' \('process_id'\)/);
+  }
+  writeFiles(multi, { "Tsuzuri.toml": manifest });
+  // A source for another target that does not parse stops `audit`, which reads its declarations,
+  // and not `check`, which does not read it.
+  writeFiles(multi, { "Windows/Broken.tz": "def broken :: (((\n" });
+  cli(["check", multi, "--target", "aarch64-apple-darwin"]);
+  const broken = cli(["audit", multi, "--target", "aarch64-apple-darwin", "--json"], false);
+  assert.equal(broken.status, 1, broken.stderr);
+  const syntax = broken.stderr.trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(syntax.map(error => error.code), ["E0002"], broken.stderr);
+  assert.ok(syntax[0].path.endsWith(join("Windows", "Broken.tz")), syntax[0].path);
+  rmSync(join(multi, "Windows", "Broken.tz"));
+  cli(["fmt", "--check", multi]);
+  for (const target of targets) assert.equal(cli(["check", multi, "--target", target]).stderr, checked[target], target);
+  console.log("Packages: [sources] with a directory for each operating system and excluded folders, check and audit --target for other operating systems, fmt and audit over the sources of every target (W1010, E1036 and syntax errors of the sources of other targets)");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

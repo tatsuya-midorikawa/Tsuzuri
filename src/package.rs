@@ -135,6 +135,8 @@ pub struct Manifest {
     pub windows: WindowsSettings,
     /// The `[macos]` section (M17). Only the root package's section counts.
     pub macos: MacosSettings,
+    /// The `[sources]` section (E31), which every package of the graph has for itself.
+    pub sources: SourcesSettings,
     /// Where the `[package]` values are, for the diagnostics about them.
     pub spans: PackageSpans,
 }
@@ -218,6 +220,183 @@ impl std::fmt::Display for Version {
 pub struct WasmSettings {
     pub max_memory: Option<u64>,
     pub stack_size: Option<u64>,
+}
+
+/// The keys of `[sources]` that name a target (E31): `TargetProfile::matches_source_key` tells
+/// which of them a target has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceTargetKey {
+    Macos,
+    Windows,
+    Linux,
+    Unix,
+    Wasm,
+}
+
+impl SourceTargetKey {
+    pub const ALL: [Self; 5] = [
+        Self::Macos,
+        Self::Windows,
+        Self::Linux,
+        Self::Unix,
+        Self::Wasm,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Unix => "unix",
+            Self::Wasm => "wasm",
+        }
+    }
+}
+
+/// The `common` key of `[sources]` (E31).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CommonSources {
+    /// No key, or `["*"]`: every directory that no other key lists.
+    #[default]
+    All,
+    /// The listed directories and no other.
+    Explicit(Vec<String>),
+}
+
+/// The `[sources]` section of a manifest (E31): the directories of the package that hold its
+/// sources, and the targets that each is for. A directory is a `/`-separated path from the
+/// package root. The files of the root itself are sources for every target. No listed
+/// directory is inside another, ASCII case aside, and only target keys share a directory.
+///
+/// A build, a test and a check take the sources of one target (`selects`). The content hash, a
+/// `.tzlib`, a fetched package, `fmt` and `audit` take those of every target
+/// (`includes_all_targets_path`), so that they do not depend on the machine or on `--target`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourcesSettings {
+    pub common: CommonSources,
+    /// The directories that are no part of the package: nothing below them is read.
+    pub excludes: Vec<String>,
+    /// The directories of each target key that lists any.
+    pub targets: BTreeMap<SourceTargetKey, Vec<String>>,
+}
+
+/// Whether `directory` is `entry` or a directory below it.
+fn at_or_below(directory: &str, entry: &str) -> bool {
+    directory
+        .strip_prefix(entry)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The earlier `[sources]` entries that the checks of each entry compared it with, which a
+    /// unit test counts.
+    static SOURCES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl SourcesSettings {
+    /// Every listed directory with the name of its key.
+    pub fn entries(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let common = match &self.common {
+            CommonSources::All => [].iter(),
+            CommonSources::Explicit(common) => common.iter(),
+        };
+        let targets = self
+            .targets
+            .iter()
+            .flat_map(|(key, entries)| entries.iter().map(|entry| (key.name(), entry)));
+        common
+            .map(|entry| ("common", entry))
+            .chain(self.excludes.iter().map(|entry| ("excludes", entry)))
+            .chain(targets)
+            .map(|(key, entry)| (key, entry.as_str()))
+    }
+
+    /// Whether the files of `directory` are sources of the package for some target: it is not
+    /// excluded and, with an explicit `common`, it is at or below a directory that `common` or
+    /// a target key lists.
+    pub fn holds(&self, directory: &str) -> bool {
+        let listed = |entries: &[String]| {
+            entries
+                .iter()
+                .any(|entry| at_or_below(directory, entry.as_str()))
+        };
+        if listed(&self.excludes) {
+            return false;
+        }
+        match &self.common {
+            CommonSources::All => true,
+            CommonSources::Explicit(common) => {
+                listed(common) || self.targets.values().any(|entries| listed(entries))
+            }
+        }
+    }
+
+    /// Whether `path`, a `/`-separated path from the package root, is at or below a directory
+    /// that `excludes` lists: also a link or a file at the listed path, whatever its name.
+    pub fn excluded(&self, path: &str) -> bool {
+        self.excludes
+            .iter()
+            .any(|entry| at_or_below(path, entry.as_str()))
+    }
+
+    /// Whether the walk of the package's sources enters `directory`: it holds sources, or with
+    /// an explicit `common` a listed directory is below it.
+    pub fn enters(&self, directory: &str) -> bool {
+        self.holds(directory)
+            || (self.common != CommonSources::All
+                && self
+                    .entries()
+                    .any(|(key, entry)| key != "excludes" && at_or_below(entry, directory)))
+    }
+
+    /// Whether the file at `relative`, a `/`-separated path from the package root, is a source
+    /// of the package for some target (`AllTargets`).
+    pub fn includes_all_targets_path(&self, relative: &str) -> bool {
+        relative
+            .rsplit_once('/')
+            .is_none_or(|(directory, _)| self.holds(directory))
+    }
+
+    /// Whether the file at `relative`, which `includes_all_targets_path` holds for, is a
+    /// source for `profile` (`Selected(profile)`): it is not below a directory that only the
+    /// keys of other targets list.
+    pub fn selects(&self, relative: &str, profile: crate::target::TargetProfile) -> bool {
+        let Some((directory, _)) = relative.rsplit_once('/') else {
+            return true;
+        };
+        let mut other_target = false;
+        for (key, entries) in &self.targets {
+            if entries
+                .iter()
+                .any(|entry| at_or_below(directory, entry.as_str()))
+            {
+                if profile.matches_source_key(key.name()) {
+                    return true;
+                }
+                other_target = true;
+            }
+        }
+        !other_target
+    }
+}
+
+/// The `[sources]` of the manifest `text`, and none for a manifest that does not parse: the
+/// load of the package reports that one.
+pub fn sources_of(text: &str) -> SourcesSettings {
+    parse_manifest(text, 0)
+        .map(|manifest| manifest.sources)
+        .unwrap_or_default()
+}
+
+/// Whether `path` is a directory as `[sources]` lists one: parts joined by `/`, none of them
+/// empty or hidden, and no character that is a separator, a drive or a pattern on some host.
+fn valid_sources_directory(path: &str) -> bool {
+    path.split('/')
+        .all(|part| !part.is_empty() && !part.starts_with('.'))
+        && !path.chars().any(|character| {
+            character.is_control() || matches!(character, '\\' | ':' | '*' | '?' | '[')
+        })
 }
 
 /// The `[windows]` section of the root manifest (W09, W10).
@@ -1291,6 +1470,12 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
     let mut macos_timestamp_at: Option<Span> = None;
     let mut registry: Option<(Option<String>, Option<String>, Span)> = None;
     let mut capabilities: Option<(Option<CapabilitySet>, Span)> = None;
+    // E31: the keys of `[sources]` that were read, and their directories in the order written.
+    let mut sources_keys = BTreeSet::new();
+    let mut sources_entries: Vec<(String, String)> = Vec::new();
+    // The entries by their ASCII-lowercase path, as indices into `sources_entries`.
+    let mut sources_folded: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut explicit_common = false;
     let mut offset = 0;
     for line in source.split_inclusive('\n') {
         let mut cursor = Line::new(line, offset, source_id);
@@ -1305,6 +1490,8 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 cursor.take("[package]").then_some("package")
             } else if cursor.take("[dependencies]") {
                 Some("dependencies")
+            } else if cursor.take("[sources]") {
+                Some("sources")
             } else if cursor.take("[wasm]") {
                 Some("wasm")
             } else if cursor.take("[registry]") {
@@ -1323,7 +1510,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 _ => {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ManifestSectionOrder,
-                        "expected [package] followed by optional [dependencies], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                        "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
                         header,
                     ));
                 }
@@ -1438,6 +1625,122 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                         DiagnosticKind::TooManyDependencies,
                         "a package may have at most 1024 dependencies",
                     ));
+                }
+            }
+            "sources" => {
+                if key != "common"
+                    && key != "excludes"
+                    && !SourceTargetKey::ALL
+                        .iter()
+                        .any(|target| target.name() == key)
+                {
+                    return Err(at_key(
+                        DiagnosticKind::UnknownManifestKey,
+                        "unknown sources key; expected common, excludes, macos, windows, linux, unix, or wasm",
+                    ));
+                }
+                if !sources_keys.insert(key.clone()) {
+                    return Err(at_key(
+                        DiagnosticKind::DuplicateManifestKey,
+                        "sources keys must occur at most once",
+                    ));
+                }
+                let invalid = |message: &str, span: Span| {
+                    Diagnostic::of(DiagnosticKind::InvalidSourcesEntry, message, span)
+                };
+                let values = cursor.string_array_of(
+                    DiagnosticKind::InvalidSourcesEntry,
+                    "sources keys take an array of directories on one line, such as [\"MacOS\", \"backends/metal\"]",
+                )?;
+                // `common = ["*"]` is `common` left out: every directory that no other key lists.
+                let all = key == "common" && values.len() == 1 && values[0].0 == "*";
+                explicit_common |= key == "common" && !all;
+                for (value, span) in values.into_iter().filter(|_| !all) {
+                    if value == "*" {
+                        return Err(invalid(
+                            "\"*\" is written alone and only as common = [\"*\"]; list directories in the other keys",
+                            span,
+                        ));
+                    }
+                    if !valid_sources_directory(&value) {
+                        return Err(invalid(
+                            "a sources entry is a directory below the package root with '/' between its parts, such as \"backends/metal\"; '.', '..', hidden directories, '\\\\', ':', and the pattern characters '*', '?', and '[' are not accepted",
+                            span,
+                        ));
+                    }
+                    // What the entry is to each entry before it, ASCII case aside: the same
+                    // directory, or one of the two inside the other. Only the entries at its
+                    // case-folded path, at a directory that contains it and inside it can be
+                    // either, and the first of them in the order written decides, as it would
+                    // among all the entries before it. Of those inside it, the first is enough:
+                    // each of them is an error, and none of them comes with an entry at the path
+                    // or above it, which it would have met.
+                    let folded = value.to_ascii_lowercase();
+                    let target = |key: &str| key != "common" && key != "excludes";
+                    let mut related: Vec<usize> = folded
+                        .match_indices('/')
+                        .map(|(end, _)| &folded[..end])
+                        .chain([folded.as_str()])
+                        .filter_map(|path| sources_folded.get(path))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    related.extend(
+                        sources_folded
+                            .range(format!("{folded}/")..format!("{folded}0"))
+                            .flat_map(|(_, entries)| entries.iter().copied())
+                            .min(),
+                    );
+                    related.sort_unstable();
+                    #[cfg(test)]
+                    SOURCES_COMPARED.with(|count| count.set(count.get() + related.len()));
+                    for (other_key, other) in related.iter().map(|&index| &sources_entries[index]) {
+                        let other_folded = other.to_ascii_lowercase();
+                        let (kind, message) = if value == *other && *other_key == key {
+                            (
+                                DiagnosticKind::DuplicateSourcesEntry,
+                                format!("directory '{value}' is listed twice in {key}"),
+                            )
+                        } else if value == *other && target(other_key) && target(&key) {
+                            continue;
+                        } else if value == *other {
+                            (
+                                DiagnosticKind::DuplicateSourcesEntry,
+                                format!(
+                                    "directory '{value}' is listed in {other_key} and in {key}; only the target keys macos, windows, linux, unix, and wasm share a directory"
+                                ),
+                            )
+                        } else if folded == other_folded {
+                            (
+                                DiagnosticKind::DuplicateSourcesEntry,
+                                format!(
+                                    "directories '{other}' and '{value}' differ only in case; write a directory the same way everywhere"
+                                ),
+                            )
+                        } else if at_or_below(&folded, &other_folded) {
+                            (
+                                DiagnosticKind::NestedSourcesDirectory,
+                                format!(
+                                    "directory '{value}' is inside '{other}', which {other_key} lists; a listed directory cannot contain another"
+                                ),
+                            )
+                        } else if at_or_below(&other_folded, &folded) {
+                            (
+                                DiagnosticKind::NestedSourcesDirectory,
+                                format!(
+                                    "directory '{value}' contains '{other}', which {other_key} lists; a listed directory cannot contain another"
+                                ),
+                            )
+                        } else {
+                            continue;
+                        };
+                        return Err(Diagnostic::of(kind, message, span));
+                    }
+                    sources_folded
+                        .entry(folded)
+                        .or_default()
+                        .push(sources_entries.len());
+                    sources_entries.push((key.clone(), value));
                 }
             }
             "wasm" => {
@@ -1920,6 +2223,27 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
         Some((namespace, span)) => (namespace.replace("::", "."), span),
         None => (derived, name_span),
     };
+    let listed = |key: &str| -> Vec<String> {
+        sources_entries
+            .iter()
+            .filter(|(listed, _)| listed == key)
+            .map(|(_, directory)| directory.clone())
+            .collect()
+    };
+    let sources = SourcesSettings {
+        // `common = []` lists no directory, which is not `common` left out.
+        common: if explicit_common {
+            CommonSources::Explicit(listed("common"))
+        } else {
+            CommonSources::All
+        },
+        excludes: listed("excludes"),
+        targets: SourceTargetKey::ALL
+            .into_iter()
+            .map(|target| (target, listed(target.name())))
+            .filter(|(_, directories)| !directories.is_empty())
+            .collect(),
+    };
     Ok(Manifest {
         namespace,
         name,
@@ -1931,6 +2255,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
         capabilities,
         windows,
         macos,
+        sources,
         spans: PackageSpans {
             name: name_span,
             version: version_span,
@@ -2976,7 +3301,7 @@ mod tests {
             ),
             (
                 "[native]\n[native]",
-                "expected [package] followed by optional [dependencies], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
             ),
         ] {
             let error = parse_manifest(&format!("{PACKAGE}{suffix}"), 5).unwrap_err();
@@ -3065,7 +3390,7 @@ mod tests {
             (
                 "[capabilities]\nallow = []\n[capabilities]\nallow = []\n",
                 "manifest_section_order",
-                "expected [package] followed by optional [dependencies], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
+                "expected [package] followed by optional [dependencies], [sources], [wasm], [native], [registry], [capabilities], [windows] and [macos], each once",
             ),
             (
                 "[windows]\nfoo = \"bar\"\n",
@@ -3301,6 +3626,407 @@ mod tests {
         }
         let source = format!("{PACKAGE}namespace = \"Acme::Tools\"\n");
         assert_eq!(parse_manifest(&source, 0).unwrap().namespace, "Acme.Tools");
+    }
+
+    /// E31: the `[sources]` of a manifest, by its key and the directories it lists.
+    fn sources(section: &str) -> SourcesSettings {
+        parse_manifest(&format!("{PACKAGE}[sources]\n{section}"), 0)
+            .unwrap_or_else(|error| panic!("{section}: {}", error.message))
+            .sources
+    }
+
+    fn directories(list: &[&str]) -> Vec<String> {
+        list.iter().map(|entry| (*entry).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_the_sources_section() {
+        // No section, an empty one, and `common = ["*"]` say the same: every directory.
+        let none = parse_manifest(PACKAGE, 0).unwrap().sources;
+        assert_eq!(none, SourcesSettings::default());
+        assert_eq!(none.common, CommonSources::All);
+        for same in [
+            "",
+            "common = [\"*\"]\n",
+            "common = [ \"*\" , ] # every directory\n",
+            "macos = []\nexcludes = []\n",
+        ] {
+            assert_eq!(sources(same), none, "{same}");
+        }
+        let all = sources(
+            "common = [\"*\"]\nexcludes = [\"docs\", \"examples/demo\"]\nmacos = [\"MacOS\", \"Unix\"]\nwindows = [\"Windows\"]\nlinux = [\"Linux\", \"Unix\"]\nunix = [\"Posix\"]\nwasm = [\"backends/web\"]\n",
+        );
+        assert_eq!(all.common, CommonSources::All);
+        assert_eq!(all.excludes, directories(&["docs", "examples/demo"]));
+        assert_eq!(
+            all.targets,
+            BTreeMap::from([
+                (SourceTargetKey::Macos, directories(&["MacOS", "Unix"])),
+                (SourceTargetKey::Windows, directories(&["Windows"])),
+                (SourceTargetKey::Linux, directories(&["Linux", "Unix"])),
+                (SourceTargetKey::Unix, directories(&["Posix"])),
+                (SourceTargetKey::Wasm, directories(&["backends/web"])),
+            ])
+        );
+        assert_eq!(
+            all.entries().collect::<Vec<_>>(),
+            [
+                ("excludes", "docs"),
+                ("excludes", "examples/demo"),
+                ("macos", "MacOS"),
+                ("macos", "Unix"),
+                ("windows", "Windows"),
+                ("linux", "Linux"),
+                ("linux", "Unix"),
+                ("unix", "Posix"),
+                ("wasm", "backends/web"),
+            ]
+        );
+        // An explicit list, which may be empty, is not every directory.
+        assert_eq!(
+            sources("common = [\"Core\", \"Layout\"]\n").common,
+            CommonSources::Explicit(directories(&["Core", "Layout"]))
+        );
+        assert_eq!(
+            sources("common = []\n").common,
+            CommonSources::Explicit(Vec::new())
+        );
+        // The section stands anywhere after [package], once.
+        let text = format!(
+            "{PACKAGE}[wasm]\nstack-size = \"1MiB\"\n[sources]\nexcludes = [\"docs\"]\n[dependencies]\n"
+        );
+        let manifest = parse_manifest(&text, 0).unwrap();
+        assert_eq!(manifest.sources.excludes, directories(&["docs"]));
+        assert_eq!(sources_of(&text), manifest.sources);
+        // A manifest that does not parse has no `[sources]` for the walks that only hash.
+        assert_eq!(
+            sources_of("[sources]\nexcludes = [\"docs\"]\n"),
+            SourcesSettings::default()
+        );
+    }
+
+    #[test]
+    fn sources_select_paths_by_target() {
+        use crate::target::{Target, TargetProfile, Triple};
+        let profile = |triple| TargetProfile::from_target(Target::Native, Some(triple));
+        let mac = profile(Triple::Aarch64AppleDarwin);
+        let linux = profile(Triple::X86_64LinuxMusl);
+        let windows = profile(Triple::Aarch64WindowsMsvc);
+        let wasm = TargetProfile::from_target(Target::Wasm64, None);
+        let targets = [mac, linux, windows, wasm];
+        // For each path: whether some target has it, and which of mac, linux, windows, wasm.
+        let table = |settings: &SourcesSettings, rows: &[(&str, bool, [bool; 4])]| {
+            for (path, any, selected) in rows {
+                assert_eq!(settings.includes_all_targets_path(path), *any, "{path}");
+                if !*any {
+                    continue;
+                }
+                let found = targets.map(|target| settings.selects(path, target));
+                assert_eq!(found, *selected, "{path}");
+                // What every target leaves out is in no package: the union is `AllTargets`.
+                assert!(found.contains(&true), "{path}");
+            }
+        };
+        let every = [true; 4];
+        let all = sources(
+            "excludes = [\"docs\", \"examples/demo\"]\nmacos = [\"MacOS\", \"Unix\"]\nwindows = [\"Windows\"]\nlinux = [\"Linux\", \"Unix\"]\nunix = [\"Posix\"]\nwasm = [\"backends/web\"]\n",
+        );
+        table(
+            &all,
+            &[
+                ("Main.tz", true, every),
+                ("Tsuzuri.toml", true, every),
+                ("Core/Shared.tz", true, every),
+                ("Core/Deep/Er.tz", true, every),
+                ("MacOS/Backend.tz", true, [true, false, false, false]),
+                ("MacOS/Metal/Device.tz", true, [true, false, false, false]),
+                ("Windows/Backend.tz", true, [false, false, true, false]),
+                ("Linux/Backend.tz", true, [false, true, false, false]),
+                ("Unix/Signals.tz", true, [true, true, false, false]),
+                ("Posix/Threads.tz", true, [true, true, false, false]),
+                ("backends/web/Canvas.tz", true, [false, false, false, true]),
+                ("backends/Shared.tz", true, every),
+                ("docs/Sample.tz", false, every),
+                ("docs/deep/er/Sample.tz", false, every),
+                ("examples/demo/Main.tz", false, every),
+                ("examples/Other.tz", true, every),
+                // A name that only starts like a listed directory is another directory.
+                ("MacOSX/Backend.tz", true, every),
+                ("docs2/Sample.tz", true, every),
+                // Case matters here: the load refuses a directory that differs only in case.
+                ("macos/Backend.tz", true, every),
+            ],
+        );
+        for (directory, enters) in [
+            ("Core", true),
+            ("MacOS", true),
+            ("backends", true),
+            ("backends/web", true),
+            ("docs", false),
+            ("examples", true),
+            ("examples/demo", false),
+        ] {
+            assert_eq!(all.enters(directory), enters, "{directory}");
+        }
+        // With an explicit list, a directory that no key lists is no part of the package.
+        let listed = sources(
+            "common = [\"Core\", \"shared/model\"]\nexcludes = [\"docs\"]\nmacos = [\"MacOS\"]\nwindows = [\"backends/windows\"]\n",
+        );
+        table(
+            &listed,
+            &[
+                ("Main.tz", true, every),
+                ("Core/Shared.tz", true, every),
+                ("shared/model/Item.tz", true, every),
+                ("shared/Other.tz", false, every),
+                ("Tools/Generate.tz", false, every),
+                ("MacOS/Backend.tz", true, [true, false, false, false]),
+                (
+                    "backends/windows/Backend.tz",
+                    true,
+                    [false, false, true, false],
+                ),
+                ("backends/Other.tz", false, every),
+                ("docs/Sample.tz", false, every),
+            ],
+        );
+        for (directory, holds, enters) in [
+            ("Core", true, true),
+            ("Core/Deep", true, true),
+            ("shared", false, true),
+            ("shared/model", true, true),
+            ("shared/other", false, false),
+            ("backends", false, true),
+            ("backends/windows", true, true),
+            ("Tools", false, false),
+            ("docs", false, false),
+        ] {
+            assert_eq!(listed.holds(directory), holds, "{directory}");
+            assert_eq!(listed.enters(directory), enters, "{directory}");
+        }
+        let empty = sources("common = []\nlinux = [\"Linux\"]\n");
+        table(
+            &empty,
+            &[
+                ("Main.tz", true, every),
+                ("Core/Shared.tz", false, every),
+                ("Linux/Backend.tz", true, [false, true, false, false]),
+            ],
+        );
+        // Without a section every path is a source for every target.
+        table(
+            &SourcesSettings::default(),
+            &[
+                ("Main.tz", true, every),
+                ("MacOS/Backend.tz", true, every),
+                ("docs/Sample.tz", true, every),
+            ],
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_sources() {
+        const ENTRY: &str = "a sources entry is a directory below the package root with '/' between its parts, such as \"backends/metal\"; '.', '..', hidden directories, '\\\\', ':', and the pattern characters '*', '?', and '[' are not accepted";
+        const STAR: &str = "\"*\" is written alone and only as common = [\"*\"]; list directories in the other keys";
+        const FORM: &str = "sources keys take an array of directories on one line, such as [\"MacOS\", \"backends/metal\"]";
+        // Each case: the lines of the section with the span between '«' and '»', the kind, and
+        // the message.
+        let cases: Vec<(&str, &str, String)> = vec![
+            (
+                "«ios» = [\"IOS\"]\n",
+                "unknown_manifest_key",
+                "unknown sources key; expected common, excludes, macos, windows, linux, unix, or wasm".to_owned(),
+            ),
+            (
+                "«exclude» = [\"docs\"]\n",
+                "unknown_manifest_key",
+                "unknown sources key; expected common, excludes, macos, windows, linux, unix, or wasm".to_owned(),
+            ),
+            (
+                "macos = [\"MacOS\"]\n«macos» = [\"Metal\"]\n",
+                "duplicate_manifest_key",
+                "sources keys must occur at most once".to_owned(),
+            ),
+            (
+                "common = [\"*\"]\n«common» = [\"Core\"]\n",
+                "duplicate_manifest_key",
+                "sources keys must occur at most once".to_owned(),
+            ),
+            // The shape of the value.
+            ("macos = «\"»MacOS\"\n", "invalid_sources_entry", FORM.to_owned()),
+            ("macos = [\"MacOS\" «\"»Metal\"]\n", "invalid_sources_entry", FORM.to_owned()),
+            // "*" stands alone, and only in common.
+            ("common = [«\"*\"», \"Core\"]\n", "invalid_sources_entry", STAR.to_owned()),
+            ("common = [\"Core\", «\"*\"»]\n", "invalid_sources_entry", STAR.to_owned()),
+            ("common = [«\"*\"», \"*\"]\n", "invalid_sources_entry", STAR.to_owned()),
+            ("excludes = [«\"*\"»]\n", "invalid_sources_entry", STAR.to_owned()),
+            ("windows = [«\"*\"»]\n", "invalid_sources_entry", STAR.to_owned()),
+            // Patterns and paths that are no directory below the root on every host.
+            ("common = [«\"Core*\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"doc?\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("macos = [«\"Mac[OS]\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"**/docs\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"/docs\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"docs/\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"docs//samples\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\".\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"..\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"docs/../src\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"./docs\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\".github\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("excludes = [«\"docs/.cache\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("windows = [«\"backends\\\\windows\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("windows = [«\"C:\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            ("windows = [«\"Win\\tdows\"»]\n", "invalid_sources_entry", ENTRY.to_owned()),
+            // One directory twice.
+            (
+                "common = [\"Core\", «\"Core\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'Core' is listed twice in common".to_owned(),
+            ),
+            (
+                "excludes = [\"docs\", \"examples\", «\"docs\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'docs' is listed twice in excludes".to_owned(),
+            ),
+            (
+                "macos = [\"MacOS\", «\"macos\"»]\n",
+                "duplicate_sources_entry",
+                "directories 'MacOS' and 'macos' differ only in case; write a directory the same way everywhere".to_owned(),
+            ),
+            (
+                "common = [\"Core\", \"Unix\"]\nlinux = [«\"Unix\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'Unix' is listed in common and in linux; only the target keys macos, windows, linux, unix, and wasm share a directory".to_owned(),
+            ),
+            (
+                "linux = [\"Unix\"]\ncommon = [«\"Unix\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'Unix' is listed in linux and in common; only the target keys macos, windows, linux, unix, and wasm share a directory".to_owned(),
+            ),
+            (
+                "macos = [\"MacOS\"]\nexcludes = [«\"MacOS\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'MacOS' is listed in macos and in excludes; only the target keys macos, windows, linux, unix, and wasm share a directory".to_owned(),
+            ),
+            (
+                "excludes = [\"docs\"]\ncommon = [«\"docs\"»]\n",
+                "duplicate_sources_entry",
+                "directory 'docs' is listed in excludes and in common; only the target keys macos, windows, linux, unix, and wasm share a directory".to_owned(),
+            ),
+            (
+                "macos = [\"Unix\"]\nlinux = [«\"unix\"»]\n",
+                "duplicate_sources_entry",
+                "directories 'Unix' and 'unix' differ only in case; write a directory the same way everywhere".to_owned(),
+            ),
+            (
+                "excludes = [\"Docs\"]\nwindows = [«\"docs\"»]\n",
+                "duplicate_sources_entry",
+                "directories 'Docs' and 'docs' differ only in case; write a directory the same way everywhere".to_owned(),
+            ),
+            // One directory inside another, whatever the keys and the case.
+            (
+                "windows = [\"Windows\", «\"Windows/Arm64\"»]\n",
+                "nested_sources_directory",
+                "directory 'Windows/Arm64' is inside 'Windows', which windows lists; a listed directory cannot contain another".to_owned(),
+            ),
+            (
+                "unix = [\"Unix/Compat\"]\nmacos = [«\"Unix\"»]\n",
+                "nested_sources_directory",
+                "directory 'Unix' contains 'Unix/Compat', which unix lists; a listed directory cannot contain another".to_owned(),
+            ),
+            (
+                "excludes = [\"docs\", «\"docs/samples\"»]\n",
+                "nested_sources_directory",
+                "directory 'docs/samples' is inside 'docs', which excludes lists; a listed directory cannot contain another".to_owned(),
+            ),
+            (
+                "macos = [\"MacOS\"]\nexcludes = [«\"MacOS/Scratch\"»]\n",
+                "nested_sources_directory",
+                "directory 'MacOS/Scratch' is inside 'MacOS', which macos lists; a listed directory cannot contain another".to_owned(),
+            ),
+            (
+                "common = [\"Core\"]\nexcludes = [«\"core/generated\"»]\n",
+                "nested_sources_directory",
+                "directory 'core/generated' is inside 'Core', which common lists; a listed directory cannot contain another".to_owned(),
+            ),
+            (
+                "macos = [\"a/b/c\"]\nlinux = [«\"A/B\"»]\n",
+                "nested_sources_directory",
+                "directory 'A/B' contains 'a/b/c', which macos lists; a listed directory cannot contain another".to_owned(),
+            ),
+        ];
+        for (section, kind, message) in cases {
+            let (source, span) = marked(&format!("{PACKAGE}[sources]\n{section}"));
+            let error = parse_manifest(&source, 3).unwrap_err();
+            assert_eq!(error.code, "E0002", "{section}");
+            assert_eq!(error.kind, Some(kind), "{section}: {}", error.message);
+            assert_eq!(error.message, message, "{section}");
+            assert_eq!(error.span.source, Some(3), "{section}");
+            assert_eq!((error.span.start, error.span.end), span, "{section}");
+        }
+        // What is not nested: directories that share a parent or the start of a name, and a
+        // directory that several target keys list the same way.
+        for accepted in [
+            "macos = [\"backends/metal\"]\nwindows = [\"backends/d3d\"]\nexcludes = [\"backends/notes\"]\n",
+            "common = [\"Core\"]\nexcludes = [\"CoreNotes\", \"Core2\"]\n",
+            "macos = [\"MacOS\", \"Unix\"]\nlinux = [\"Linux\", \"Unix\"]\nunix = [\"Unix\"]\n",
+        ] {
+            sources(accepted);
+        }
+        // The section comes once, after [package].
+        for (text, kind) in [
+            (
+                format!("{PACKAGE}[sources]\n[sources]\n"),
+                "manifest_section_order",
+            ),
+            (
+                "[sources]\nmacos = []\n".to_owned(),
+                "manifest_section_order",
+            ),
+        ] {
+            let error = parse_manifest(&text, 0).unwrap_err();
+            assert_eq!(error.code, "E0002", "{text}");
+            assert_eq!(error.kind, Some(kind), "{text}");
+        }
+    }
+
+    /// Copilot review of PR #339: an entry of `[sources]` is compared only with the earlier
+    /// entries that it can meet (at its case-folded path, at a directory that contains it, or
+    /// inside it), not with every entry before it, so a long list is checked in time in
+    /// proportion to its length. The first of those entries in the order written is the one that
+    /// the message names, as when an entry is compared with every entry before it.
+    #[test]
+    fn sources_entries_meet_only_related_entries() {
+        let names: Vec<String> = (0..20_000)
+            .map(|index| format!("\"D{index:05}\""))
+            .collect();
+        let section = format!(
+            "excludes = [{}]\nmacos = [\"Unix\"]\nlinux = [\"Unix\"]\n",
+            names.join(", ")
+        );
+        SOURCES_COMPARED.with(|count| count.set(0));
+        assert_eq!(sources(&section).excludes.len(), 20_000);
+        // `linux` meets the `Unix` of `macos`, which two target keys may share.
+        assert_eq!(SOURCES_COMPARED.with(std::cell::Cell::get), 1);
+        for (section, message) in [
+            (
+                "macos = [\"x/y\"]\nlinux = [\"x/z\"]\nwindows = [\"X\"]\n",
+                "directory 'X' contains 'x/y', which macos lists; a listed directory cannot contain another",
+            ),
+            (
+                "macos = [\"Unix\"]\nlinux = [\"Unix\"]\nexcludes = [\"Unix/Old\"]\n",
+                "directory 'Unix/Old' is inside 'Unix', which macos lists; a listed directory cannot contain another",
+            ),
+            (
+                "macos = [\"Unix\"]\nlinux = [\"Unix\"]\nunix = [\"unix\"]\n",
+                "directories 'Unix' and 'unix' differ only in case; write a directory the same way everywhere",
+            ),
+        ] {
+            let error = parse_manifest(&format!("{PACKAGE}[sources]\n{section}"), 0).unwrap_err();
+            assert_eq!(error.message, message, "{section}");
+        }
     }
 
     /// E30: the segment that separates the packages of one namespace is read back from a key,

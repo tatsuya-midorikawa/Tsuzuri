@@ -15,7 +15,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::llvm::{self, Entry};
 use crate::syntax::{Edition, MAX_SOURCE_BYTES, SourceKind};
 use crate::target::{ForeignRunner, PlatformScope};
-pub use crate::target::{Platform, Triple};
+pub use crate::target::{Platform, TargetProfile, Triple};
 
 #[path = "test_runner.rs"]
 mod test_runner;
@@ -3163,7 +3163,45 @@ pub fn format_sources(input: &Path, check_only: bool) -> Result<Vec<PathBuf>, So
     let metadata = fs::symlink_metadata(input).map_err(|error| {
         SourceError::new(input, io_error("inspect formatting input", input, error))
     })?;
-    let mut paths = if metadata.is_dir() {
+    // E31: a directory whose manifest has a `[sources]` section is formatted as the package
+    // that the section describes: its sources for every target, in every listed directory.
+    let manifest = input.join("Tsuzuri.toml");
+    let package = metadata.is_dir()
+        && fs::symlink_metadata(&manifest).is_ok_and(|metadata| metadata.is_file())
+        && fs::read_to_string(&manifest).is_ok_and(|text| {
+            text.lines()
+                .any(|line| line.trim_start().starts_with("[sources]"))
+        });
+    let mut paths = if package {
+        let (_, manifest) = read_manifest(&manifest)?;
+        validate_sources_directories(input, &manifest.sources, false)?;
+        // A package that the manifest names by path has sources of its own, also in a directory
+        // inside this package, which the load leaves out of this one. Its directory is resolved
+        // part by part, as the walk of the dependencies resolves it (`dependency_directory`):
+        // `vendor/../vendor/dep` is `vendor/dep`.
+        let dependencies: Vec<PathBuf> = manifest
+            .dependencies
+            .values()
+            .filter_map(|dependency| match &dependency.source {
+                crate::package::DependencySource::Path(path) => {
+                    let mut directory = input.to_owned();
+                    for component in path.components() {
+                        match component {
+                            std::path::Component::CurDir => {}
+                            std::path::Component::ParentDir => {
+                                directory.pop();
+                            }
+                            std::path::Component::Normal(part) => directory.push(part),
+                            _ => return None,
+                        }
+                    }
+                    Some(directory)
+                }
+                _ => None,
+            })
+            .collect();
+        collect_sources(input, &dependencies, &manifest.sources)?
+    } else if metadata.is_dir() {
         fs::read_dir(input)
             .map_err(|error| {
                 SourceError::new(input, io_error("list formatting input", input, error))

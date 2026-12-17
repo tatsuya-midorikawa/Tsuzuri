@@ -528,6 +528,95 @@ impl Platform {
     }
 }
 
+/// What a target is to the sources of a program (E31): the operating system, the architecture
+/// and the family that the `[sources]` keys of `Tsuzuri.toml` name. A build, a test and a check
+/// select the sources of one profile; the native target without a triple is the machine the
+/// compiler runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetProfile {
+    os: Option<&'static str>,
+    arch: &'static str,
+    family: &'static str,
+}
+
+impl TargetProfile {
+    /// The profile of what `--target` selected ([`parse_target`]).
+    pub fn from_target(target: Target, triple: Option<Triple>) -> Self {
+        let wasm = |arch| Self {
+            os: None,
+            arch,
+            family: "wasm",
+        };
+        match target {
+            Target::Wasm32 => wasm("wasm32"),
+            Target::Wasm64 => wasm("wasm64"),
+            Target::Native => {
+                let platform = Platform::new(triple);
+                let (os, family) = if platform.windows() {
+                    (Some("windows"), "windows")
+                } else if platform.mach_o() {
+                    (Some("macos"), "unix")
+                } else if platform.linux() {
+                    (Some("linux"), "unix")
+                } else {
+                    // Another POSIX machine that the compiler was built for.
+                    (None, "unix")
+                };
+                Self {
+                    os,
+                    arch: platform.arch_name(),
+                    family,
+                }
+            }
+        }
+    }
+
+    /// The machine the compiler runs on: `--target native`, and a command without `--target`.
+    pub fn host() -> Self {
+        Self::from_target(Target::Native, None)
+    }
+
+    /// `macos`, `linux` or `windows`; `None` for WebAssembly.
+    pub const fn os(self) -> Option<&'static str> {
+        self.os
+    }
+
+    /// `aarch64`, `x86_64`, `wasm32` or `wasm64`.
+    pub const fn arch(self) -> &'static str {
+        self.arch
+    }
+
+    /// `unix` (macOS and Linux), `windows` or `wasm`.
+    pub const fn family(self) -> &'static str {
+        self.family
+    }
+
+    /// Whether the `[sources]` key `key` names this target: `macos`, `windows` and `linux` name
+    /// an operating system, `unix` and `wasm` a family.
+    pub fn matches_source_key(self, key: &str) -> bool {
+        match key {
+            "macos" | "windows" | "linux" => self.os == Some(key),
+            "unix" | "wasm" => self.family == key,
+            _ => false,
+        }
+    }
+
+    /// The name of the profile in the key of a cache whose content depends on the target:
+    /// `macos-aarch64`, `linux-x86_64`, `windows-aarch64`, `wasm32`, and so on.
+    pub fn cache_key(self) -> &'static str {
+        match (self.os, self.arch) {
+            (Some("macos"), "aarch64") => "macos-aarch64",
+            (Some("macos"), "x86_64") => "macos-x86_64",
+            (Some("linux"), "aarch64") => "linux-aarch64",
+            (Some("linux"), "x86_64") => "linux-x86_64",
+            (Some("windows"), "aarch64") => "windows-aarch64",
+            (Some("windows"), "x86_64") => "windows-x86_64",
+            // WebAssembly, and a machine that is none of the above, which has one native profile.
+            (_, arch) => arch,
+        }
+    }
+}
+
 thread_local! {
     static CURRENT: Cell<Platform> = const { Cell::new(Platform::HOST) };
     static NATIVE_FMA: Cell<bool> = const { Cell::new(false) };
@@ -860,6 +949,108 @@ mod tests {
                 triple.name()
             );
         }
+    }
+
+    /// E31: the profile of each target, spelled out here and not read from the target table.
+    #[test]
+    fn target_profiles_name_the_os_the_architecture_and_the_family() {
+        use Triple::*;
+        const KEYS: [&str; 5] = ["macos", "windows", "linux", "unix", "wasm"];
+        let matched = |profile: TargetProfile| -> Vec<&str> {
+            KEYS.into_iter()
+                .filter(|key| profile.matches_source_key(key))
+                .collect()
+        };
+        for (triple, os, arch, family, key) in [
+            (
+                Aarch64AppleDarwin,
+                "macos",
+                "aarch64",
+                "unix",
+                "macos-aarch64",
+            ),
+            (Aarch64LinuxGnu, "linux", "aarch64", "unix", "linux-aarch64"),
+            (X86_64LinuxGnu, "linux", "x86_64", "unix", "linux-x86_64"),
+            (
+                Aarch64WindowsMsvc,
+                "windows",
+                "aarch64",
+                "windows",
+                "windows-aarch64",
+            ),
+            (
+                X86_64WindowsMsvc,
+                "windows",
+                "x86_64",
+                "windows",
+                "windows-x86_64",
+            ),
+            (
+                Aarch64LinuxMusl,
+                "linux",
+                "aarch64",
+                "unix",
+                "linux-aarch64",
+            ),
+            (X86_64LinuxMusl, "linux", "x86_64", "unix", "linux-x86_64"),
+            (
+                Aarch64WindowsGnu,
+                "windows",
+                "aarch64",
+                "windows",
+                "windows-aarch64",
+            ),
+            (
+                X86_64WindowsGnu,
+                "windows",
+                "x86_64",
+                "windows",
+                "windows-x86_64",
+            ),
+        ] {
+            let profile = TargetProfile::from_target(Target::Native, Some(triple));
+            assert_eq!(
+                (profile.os(), profile.arch(), profile.family()),
+                (Some(os), arch, family),
+                "{}",
+                triple.name()
+            );
+            assert_eq!(profile.cache_key(), key, "{}", triple.name());
+            // An operating system key, and `unix` for macOS and Linux.
+            let keys = if family == "unix" {
+                vec![os, "unix"]
+            } else {
+                vec![os]
+            };
+            assert_eq!(matched(profile), keys, "{}", triple.name());
+        }
+        for (target, arch) in [(Target::Wasm32, "wasm32"), (Target::Wasm64, "wasm64")] {
+            let profile = TargetProfile::from_target(target, None);
+            assert_eq!(
+                (profile.os(), profile.arch(), profile.family()),
+                (None, arch, "wasm")
+            );
+            assert_eq!(profile.cache_key(), arch);
+            assert_eq!(matched(profile), ["wasm"]);
+        }
+        for other in ["", "common", "excludes", "MacOS", "wasm32", "aarch64"] {
+            for triple in Triple::ALL {
+                let profile = TargetProfile::from_target(Target::Native, Some(triple));
+                assert!(!profile.matches_source_key(other), "{other}");
+            }
+        }
+        // The native target without a triple is this machine, whose triple gives the same profile.
+        let host = TargetProfile::host();
+        assert_eq!(host, TargetProfile::from_target(Target::Native, None));
+        if let Some(triple) = Triple::host() {
+            assert_eq!(
+                host,
+                TargetProfile::from_target(Target::Native, Some(triple))
+            );
+        }
+        assert_eq!(host.os() == Some("windows"), cfg!(windows));
+        assert_eq!(host.os() == Some("macos"), cfg!(target_os = "macos"));
+        assert_eq!(host.os() == Some("linux"), cfg!(target_os = "linux"));
     }
 
     #[test]

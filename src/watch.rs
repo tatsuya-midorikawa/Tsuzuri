@@ -6,8 +6,8 @@
 //!
 //! - A file whose stamp changed is read again, and it counts only when its content differs, so a
 //!   `touch` or a save without a change does not start a run.
-//! - Every [`DISCOVER_EVERY`] polls the directories are scanned again (no file is opened) for
-//!   added and removed sources and manifests. Where a stamp cannot show every write (not Unix),
+//! - Every [`DISCOVER_EVERY`] polls the directories are scanned again (no file but the manifests
+//!   is opened) for added and removed sources and manifests. Where a stamp cannot show every write (not Unix),
 //!   every file is read again then.
 //! - A file that was written in the last [`RACY`](crate::resident::RACY) before it was read could
 //!   be written again with the same stamp, because timestamps have a granularity. It is read
@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::check::ModuleOrigin;
-use crate::driver::{self, Project, SourceError};
+use crate::driver::{self, Project, SourceError, TargetProfile};
 use crate::resident::{FileStamp, STAMP_SHOWS_WRITES};
 
 /// How often the stamps of the watched files are compared.
@@ -77,6 +77,8 @@ pub struct Watcher {
     input: PathBuf,
     /// Whether the project is read for `tsuzuri test`, which also reads the tests' sources.
     tests: bool,
+    /// The target of the runs, whose sources the `[sources]` of the packages select (E31).
+    target: TargetProfile,
     observation: Observation,
     polls: u32,
     /// A file changed while the last run went on: the next wait returns at once.
@@ -92,10 +94,16 @@ impl Watcher {
     /// Takes the first snapshot of the project. Take it before the first run: a save during the
     /// run then shows as a difference and starts another run.
     pub fn new(input: &Path, tests: bool) -> Self {
+        Self::for_target(input, tests, TargetProfile::host())
+    }
+
+    /// [`Watcher::new`] for runs with `--target`: the files that a run for `target` reads.
+    pub fn for_target(input: &Path, tests: bool, target: TargetProfile) -> Self {
         Self {
             input: input.to_owned(),
             tests,
-            observation: observe(input, tests, None),
+            target,
+            observation: observe(input, tests, target, None),
             polls: 0,
             pending: false,
             forced: BTreeSet::new(),
@@ -156,7 +164,12 @@ impl Watcher {
             if crate::resident::pinned_compiler_replaced() {
                 return Wait::CompilerReplaced;
             }
-            self.observation = observe(&self.input, self.tests, Some(&self.observation));
+            self.observation = observe(
+                &self.input,
+                self.tests,
+                self.target,
+                Some(&self.observation),
+            );
             self.polls = 0;
             self.forced = std::mem::take(&mut self.unsure);
             return Wait::Changed;
@@ -167,7 +180,12 @@ impl Watcher {
                 return Wait::CompilerReplaced;
             }
             if self.poll(SystemTime::now()) {
-                self.observation = observe(&self.input, self.tests, Some(&self.observation));
+                self.observation = observe(
+                    &self.input,
+                    self.tests,
+                    self.target,
+                    Some(&self.observation),
+                );
                 self.polls = 0;
                 self.forced.clear();
                 return Wait::Changed;
@@ -190,7 +208,12 @@ impl Watcher {
             if !scan {
                 return false;
             }
-            let again = observe(&self.input, self.tests, Some(&self.observation));
+            let again = observe(
+                &self.input,
+                self.tests,
+                self.target,
+                Some(&self.observation),
+            );
             return again.failure.as_ref() != Some(failure);
         }
         let mut changed = Vec::new();
@@ -258,13 +281,18 @@ fn failure_text(error: &SourceError) -> String {
 }
 
 /// The sources and manifests that exist under `roots`, found by the walk that `Project::load`
-/// makes (hidden entries and the limits are the same). Nothing is opened.
+/// makes (hidden entries and the limits are the same). Only the manifests are opened, for the
+/// directories that their `[sources]` leave out of the walk (E31).
 fn discover(roots: &[PathBuf], project_root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let mut found = BTreeSet::new();
     for root in roots {
-        let sources = driver::collect_sources(root, roots).map_err(|error| failure_text(&error))?;
-        found.extend(sources);
         let manifest = root.join("Tsuzuri.toml");
+        let listed = fs::read_to_string(&manifest)
+            .map(|text| crate::package::sources_of(&text))
+            .unwrap_or_default();
+        let sources =
+            driver::collect_sources(root, roots, &listed).map_err(|error| failure_text(&error))?;
+        found.extend(sources);
         if fs::symlink_metadata(&manifest).is_ok() {
             found.insert(manifest);
             // A lockfile belongs to the root manifest, which is there whenever the lockfile is.
@@ -279,7 +307,12 @@ fn discover(roots: &[PathBuf], project_root: &Path) -> Result<BTreeSet<PathBuf>,
 
 /// Reads the project at `input` and stamps what it read. `previous` tells where to look for the
 /// files before the project is read.
-fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observation {
+fn observe(
+    input: &Path,
+    tests: bool,
+    target: TargetProfile,
+    previous: Option<&Observation>,
+) -> Observation {
     let started = SystemTime::now();
     let directory = project_directory(input);
     let (roots, project_root) = previous.map_or_else(
@@ -299,11 +332,12 @@ fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observa
             .or_insert_with(|| FileStamp::of(path));
     }
     let cli_par = crate::parallel::Parallelism::command_line();
-    let loaded = if tests {
-        Project::load_for_tests_with_parallelism(input, cli_par)
+    let kind = if tests {
+        driver::AnalysisKind::Tests
     } else {
-        Project::load_with_parallelism(input, cli_par)
+        driver::AnalysisKind::Program
     };
+    let loaded = Project::load_for_target(input, kind, target, cli_par);
     let project = match loaded {
         Ok(project) => project,
         Err(error) => {
@@ -316,9 +350,11 @@ fn observe(input: &Path, tests: bool, previous: Option<&Observation>) -> Observa
             };
         }
     };
+    // E31: every load reads the sources of other targets too, and `--emit tzlib` packs them.
     let sources = project
         .sources
         .iter()
+        .chain(&project.inactive)
         .filter(|source| source.origin == ModuleOrigin::User);
     let mut files = BTreeMap::new();
     // E28: the files of a `.tzlib` package are not stamped, and its root is not scanned: they
@@ -686,14 +722,24 @@ mod tests {
         // Not before the scan, which is every DISCOVER_EVERY polls.
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY - 1));
         assert!(watcher.poll(later));
-        watcher.observation = observe(&root, false, Some(&watcher.observation));
+        watcher.observation = observe(
+            &root,
+            false,
+            TargetProfile::host(),
+            Some(&watcher.observation),
+        );
         watcher.polls = 0;
         assert!(watcher.observation.files.contains_key(&extra));
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
         // A file removed is found at once: its stamp is gone.
         fs::remove_file(&extra).unwrap();
         assert!(watcher.poll(later));
-        watcher.observation = observe(&root, false, Some(&watcher.observation));
+        watcher.observation = observe(
+            &root,
+            false,
+            TargetProfile::host(),
+            Some(&watcher.observation),
+        );
         watcher.polls = 0;
         // A hidden file, a file of another kind and a new directory of sources are as `load` sees them.
         fs::write(root.join(".Hidden.tz"), "let x = 1\n").unwrap();
@@ -719,7 +765,12 @@ mod tests {
         fs::write(root.join("Main.tz"), "42\n").unwrap();
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY - 1));
         assert!(watcher.poll(later));
-        let next = observe(&root, false, Some(&watcher.observation));
+        let next = observe(
+            &root,
+            false,
+            TargetProfile::host(),
+            Some(&watcher.observation),
+        );
         assert_eq!(next.failure, None);
         assert!(next.files.contains_key(&root.join("Main.tz")));
     }
@@ -757,6 +808,31 @@ mod tests {
                 .files
                 .contains_key(&root.join("Specs.tz"))
         );
+    }
+
+    /// E31: every load reads the sources that `[sources]` gives another target, and `--emit
+    /// tzlib` packs them, so they are watched as the sources of the target are. No machine of the
+    /// tests is `wasm`.
+    #[test]
+    fn a_source_of_another_target_is_watched() {
+        let (_temporary, root) = project();
+        fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\nwasm = [\"Web\"]\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("Web")).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let path = root.join("Web").join("Api.tz");
+        fs::write(&path, "def api :: i64 = 1\n").unwrap();
+        set_modified(&path, SystemTime::now() - Duration::from_secs(3600));
+        let mut watcher = Watcher::new(&root, false);
+        assert_eq!(watcher.observation.failure, None);
+        assert!(watcher.observation.files.contains_key(&path));
+        let later = SystemTime::now() + RACY * 2;
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
+        fs::write(&path, "def api :: i64 = 22\n").unwrap();
+        assert!(polls(&mut watcher, later, DISCOVER_EVERY));
     }
 
     #[test]
