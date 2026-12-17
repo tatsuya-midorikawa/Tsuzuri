@@ -10051,9 +10051,15 @@ impl<'a> Checker<'a> {
             return Ok(value);
         };
         let mut exact = self.inference.clone();
+        // GA29 (D1): a parameter type that is still open (`let scale = \v -> v * 3 + 1`) takes
+        // `ref T` here when every class constraint that this decides keeps a candidate, or when
+        // the adapter would copy heap data for each call; otherwise the adapter below reads the
+        // value `T`, as the lambda written in place does.
         if exact
             .unify(&actual, expected, &self.types, value.span)
             .is_ok()
+            && (self.keeps_candidates(&exact)
+                || self.copies_heap_data(actual_parameters, expected_parameters))
         {
             self.inference = exact;
             return Ok(value);
@@ -10063,7 +10069,13 @@ impl<'a> Checker<'a> {
         }
         let mut trial = self.inference.clone();
         let mut adapted = false;
-        for (actual, expected) in actual_parameters.iter().zip(expected_parameters.iter()) {
+        // The positions where the function value takes the referent of a `ref T` parameter.
+        let mut reads = vec![false; actual_parameters.len()];
+        for (index, (actual, expected)) in actual_parameters
+            .iter()
+            .zip(expected_parameters.iter())
+            .enumerate()
+        {
             let (actual, expected) = match (actual, expected) {
                 (Type::Reference(inner, false), expected)
                     if !matches!(expected, Type::Reference(..)) =>
@@ -10075,6 +10087,7 @@ impl<'a> Checker<'a> {
                     if !matches!(actual, Type::Reference(..)) =>
                 {
                     adapted = true;
+                    reads[index] = true;
                     (actual, inner.as_ref())
                 }
                 _ => (actual, expected),
@@ -10097,14 +10110,27 @@ impl<'a> Checker<'a> {
         let span = value.span;
         let mut parameters = Vec::new();
         let mut arguments = Vec::new();
-        for (parameter, actual) in expected_parameters.iter().zip(actual_parameters.iter()) {
+        for (index, (parameter, actual)) in expected_parameters
+            .iter()
+            .zip(actual_parameters.iter())
+            .enumerate()
+        {
             let parameter = self.callback_local(self.inference.resolve(parameter), span);
             let value = TypedExpr {
                 kind: TypedExprKind::Local(parameter.id),
                 ty: parameter.ty.clone(),
                 span,
             };
-            arguments.push(self.coerce_argument(value, actual)?);
+            // GA29 (D4): read the referent through one dereference, whose type may still be open
+            // (the element of an array literal), where `coerce_argument` would not dereference.
+            arguments.push(match parameter.ty.dereferenced() {
+                Some(ty) if reads[index] => TypedExpr {
+                    kind: TypedExprKind::Dereference(Box::new(value)),
+                    ty,
+                    span,
+                },
+                _ => self.coerce_argument(value, actual)?,
+            });
             parameters.push(parameter);
         }
         let result = self.inference.resolve(expected_result);
@@ -10192,6 +10218,68 @@ impl<'a> Checker<'a> {
             },
             span,
         })
+    }
+
+    /// GA29 (D1): whether every class constraint whose type `trial`, a copy of `self.inference`
+    /// with more solutions, decides further still has a candidate: an instance, by the rule of
+    /// `unifies_respecting_constraints`, or a constraint of the same class that the checked
+    /// function declares, or a superclass of one, whose type the bound type can still become
+    /// (`Eq<ref 'a>` for `Eq<ref ?T>` in a default method whose class has the superclass
+    /// `Eq<ref 'a>`). The constraints are the body's and those of the generic functions that it
+    /// instantiated (`call_constraints`), as for `result_allows_reference`.
+    fn keeps_candidates(&self, trial: &Inference) -> bool {
+        let declared = self
+            .function
+            .and_then(|id| self.signatures.get(id))
+            .map_or(&[][..], |scheme| &scheme.constraints[..]);
+        self.constraints
+            .iter()
+            .map(|constraint| (constraint.class, &constraint.ty))
+            .chain(self.call_constraints.iter().map(|(class, ty)| (*class, ty)))
+            .all(|(class, ty)| {
+                let bound = trial.resolve(ty);
+                bound == self.inference.resolve(ty)
+                    || bound.contains_error()
+                    || matches!(bound, Type::Infer(_) | Type::Variable(_))
+                    || self
+                        .classes
+                        .has_direct_candidate(class, &bound, &self.types)
+                    || declared.iter().any(|constraint| {
+                        self.classes
+                            .normalize(constraint, &self.types)
+                            .is_ok_and(|available| {
+                                available.iter().any(|given| {
+                                    given.class == class
+                                        && trial
+                                            .clone()
+                                            .unify(&given.ty, &bound, &self.types, given.span)
+                                            .is_ok()
+                                })
+                            })
+                    })
+            })
+    }
+
+    /// GA29: whether the adapter of `callback_adapter` would read, out of a `ref T` parameter, a
+    /// `T` that a `def` parameter reads through a reference and that is `Copy`, counting the open
+    /// types in it as numbers (`[i64]`, `[{integer}]`, a record with an array field): it would copy
+    /// the heap data for each call, where the lambda written in place reads it through the
+    /// reference. A `T` that is still open is not known to own heap data.
+    fn copies_heap_data(&self, actual: &[Type], expected: &[Type]) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .any(|(actual, expected)| match expected {
+                Type::Reference(referent, false) if !matches!(actual, Type::Reference(..)) => {
+                    let referent = self.inference.resolve(referent);
+                    let numbers = polymorph::map_type(&referent, &mut |part| match part {
+                        Type::Infer(_) => Type::I64,
+                        _ => part.clone(),
+                    });
+                    read_by_default(&referent, &self.types) && numbers.is_copy(&self.types)
+                }
+                _ => false,
+            })
     }
 
     /// Whether `actual`, open only in number literal types (as `ref {integer}`

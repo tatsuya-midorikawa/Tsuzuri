@@ -310,6 +310,28 @@ export def annotated_literal_callbacks :: i64 -> i64 = \n ->
     let captured = (ys |> Array.fold (\acc (x: ref i64) -> acc + deref x) 0) * 10 + count ()
     Array.sum doubled + List.fold (\sum value -> sum + value) 0 listed * 100 + Array.sum indexed * 100000 + captured * 100000000 + total * 10000000000
 
+// GA29: lambdas bound by `let` without an annotation, a generic named function and a generic
+// builtin passed to read callbacks and to an explicit reference callback. Each lambda is used once
+// and its body holds only literals, so its parameter type is still open where it is passed.
+def open_twice :: Add<'a> => own 'a -> 'a = \x -> x + x
+
+export def open_callbacks :: i64 -> i64 = \n ->
+    let xs = [n, n + 1, n + 2]
+    let ns = [|n, n + 1|]
+    let scale = \v -> v * 3 + 1
+    let add = \acc v -> acc + v * 2
+    let list_scale = \v -> v * 3 + 1
+    let ref_scale = \v -> v * 3 + 1
+    let triple = \v -> v * 3
+    let mapped = xs |> Array.map scale |> Array.sum
+    let folded = xs |> Array.fold add 0
+    let listed = ns |> List.map list_scale |> List.sum
+    let doubled = xs |> Array.map open_twice |> Array.sum
+    let largest = Array.fold Int.max 0 xs
+    let explicit = xs |> Array.mapr ref_scale |> Array.sum
+    let literal = [1, 2, 3] |> Array.map triple |> Array.sum
+    mapped + folded * 100 + listed * 10000 + doubled * 1000000 + largest * 100000000 + explicit * 10000000000 + literal * 1000000000000
+
 // A32: where the expected parameter is `ref ?t` or `ref (ref string)`, a `ref string` annotation
 // is still compared with the value read through the parameter (audit x16c and x18), and a
 // function parameter annotated `ref (i64 -> i64)` is called through `deref`.

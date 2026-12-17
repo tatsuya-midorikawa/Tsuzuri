@@ -1108,6 +1108,15 @@ const suites = {
         return ["annotated_literal_callbacks", [w],
           doubled + listed * 100n + indexed * 100000n + captured * 100000000n + total * 10000000000n];
       }),
+      // GA29: `let` lambdas without annotations over xs = [n, n + 1, n + 2]. map with 3v + 1:
+      // 9n + 12; fold with acc + 2v from 0: 6n + 6; List.map over [|n, n + 1|]: 6n + 5; the
+      // generic twice: 6n + 6; fold with Int.max from 0: the larger of 0 and n + 2; mapr with
+      // 3v + 1: 9n + 12; [1, 2, 3] tripled: 18.
+      ...[0n, 1n, 5n].map((n) => {
+        const largest = n + 2n > 0n ? n + 2n : 0n;
+        const terms = [9n * n + 12n, 6n * n + 6n, 6n * n + 5n, 6n * n + 6n, largest, 9n * n + 12n, 18n];
+        return ["open_callbacks", [n], terms.reduce((sum, term, i) => sum + term * 100n ** BigInt(i), 0n)];
+      }),
       // A32, review 1: audit x16c (`inspect` gives 3, the lambda reads "hello" through
       // `ref ref string`: 5 * 10) and x18 (3 + 50 * 1000 + (5 * 100 + n) * 1000000), and
       // `apply_ref` applies `x * 2 + n` twice to 5.
