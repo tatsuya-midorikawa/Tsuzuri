@@ -1142,10 +1142,15 @@ diagnostic_kinds! {
         (FloatLiteralInexact, "float_literal_inexact", "E1009"),
     }
     since "2026.12.14+stable.1" {
+        // E0002
+        (InvalidTzlibDependency, "invalid_tzlib_dependency", "E0002"),
         // E1017
         (TzlibTooLarge, "tzlib_too_large", "E1017"),
+        // E2000
+        (InvalidPublishTzlibUrl, "invalid_publish_tzlib_url", "E2000"),
         // E2007
         (TzlibChecksumMismatch, "tzlib_checksum_mismatch", "E2007"),
+        (TzlibDownloadFailed, "tzlib_download_failed", "E2007"),
         (TzlibInvalid, "tzlib_invalid", "E2007"),
     }
 }

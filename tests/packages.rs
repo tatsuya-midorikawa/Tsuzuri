@@ -1,8 +1,10 @@
 //! Git dependencies, `Tsuzuri.lock`, `tsuzuri fetch`, and offline builds (E10), and `.tzlib`
-//! files: `--emit tzlib`, `.tzlib` path dependencies, and `.tzlib` inputs (E28).
+//! files: `--emit tzlib`, `.tzlib` path dependencies, and `.tzlib` inputs (E28), `.tzlib` url
+//! dependencies and registry versions, and `publish --tzlib-url` (E29).
 //!
 //! Every repository is a local bare repository under the test's own scratch
-//! directory, reached with a `file:///` url: no test uses the network. Fixture
+//! directory, reached with a `file:///` url, and so is every `.tzlib` that a url names; an
+//! `https://` url goes to a stand-in for curl: no test uses the network. Fixture
 //! commits are written with `hash-object`, `mktree`, and `commit-tree`, so trees
 //! may hold paths that a working tree on this file system could not.
 
@@ -13,8 +15,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsuzuri::package::{
-    DependencySource, GIT_FORM, GIT_REV_RULE, GIT_URL_RULE, LockEntry, content_sha256, parse_lock,
-    parse_manifest, render_lock,
+    DependencySource, GIT_FORM, GIT_REV_RULE, GIT_URL_RULE, IndexEntrySource, LockEntry,
+    content_sha256, parse_lock, parse_manifest, render_lock,
 };
 
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -280,6 +282,14 @@ fn git_dependency(name: &str, url: &str, rev: &str) -> String {
     format!("{name} = {{ git = \"{url}\", rev = \"{rev}\" }}\n")
 }
 
+/// The source of a lock entry that names a commit.
+fn git_source(git: &str, rev: &str) -> IndexEntrySource {
+    IndexEntrySource::Git {
+        git: git.to_owned(),
+        rev: rev.to_owned(),
+    }
+}
+
 #[test]
 fn manifest_accepts_git_dependencies() {
     let manifest = parse_manifest(
@@ -417,7 +427,7 @@ fn manifest_rejects_invalid_git_dependencies() {
         ),
         (
             format!("{{ «url» = \"{url}\" }}"),
-            "expected a path, git, or version dependency",
+            "expected a path, git, version, or tzlib dependency",
         ),
     ];
     for (value, message) in cases {
@@ -589,8 +599,7 @@ fn manifest_and_lock_errors_name_their_line_and_column() {
 #[test]
 fn lock_renders_canonical_json_and_round_trips() {
     let entry = |git: &str, rev: char, sha: char| LockEntry {
-        git: git.to_owned(),
-        rev: rev.to_string().repeat(40),
+        source: git_source(git, &rev.to_string().repeat(40)),
         sha256: sha.to_string().repeat(64),
         version: None,
     };
@@ -659,9 +668,9 @@ fn lock_rejects_invalid_files() {
         ),
         ("[]".to_owned(), "expected an object", None),
         (
-            format!("{{\"format\": 3, \"packages\": [{valid}]}}"),
-            "format must be 1 or 2",
-            Some(("3".to_owned(), false)),
+            format!("{{\"format\": 4, \"packages\": [{valid}]}}"),
+            "format must be 1, 2, or 3",
+            Some(("4".to_owned(), false)),
         ),
         (
             package(&valid.replace("\"rev\":", "\"version\": \"1.0.0\", \"rev\":")),
@@ -865,8 +874,7 @@ fn lock_text(entries: &[(&str, &str, &str, &str)]) -> String {
                 (
                     (*name).to_owned(),
                     LockEntry {
-                        git: (*git).to_owned(),
-                        rev: (*rev).to_owned(),
+                        source: git_source(git, rev),
                         sha256: (*sha256).to_owned(),
                         version: None,
                     },
@@ -1803,8 +1811,7 @@ fn manifest_accepts_registry_dependencies_and_index() {
 #[test]
 fn lock_format_2_records_registry_versions_and_reads_format_1() {
     let entry = |git: &str, rev: char, sha: char, version: Option<&str>| LockEntry {
-        git: git.to_owned(),
-        rev: rev.to_string().repeat(40),
+        source: git_source(git, &rev.to_string().repeat(40)),
         sha256: sha.to_string().repeat(64),
         version: version.map(self::version),
     };
@@ -1871,7 +1878,7 @@ fn index_files_parse_strictly_and_entries_render_canonically() {
         ["1.0.0", "1.1.0"]
     );
     let first = &parsed[&version("1.0.0")];
-    assert_eq!(first.git, "https://example.org/gamma.git");
+    assert_eq!(first.source.url(), "https://example.org/gamma.git");
     assert_eq!(
         first.dependencies,
         BTreeMap::from([
@@ -2039,6 +2046,25 @@ impl<'a> RegistryFixture<'a> {
         ));
     }
 
+    /// Adds the index entry of a version that is published as the `.tzlib` at `url` (E29).
+    fn add_tzlib_entry(
+        &mut self,
+        name: &str,
+        version: &str,
+        url: &str,
+        sha256: &str,
+        dependencies: &[(&str, &str)],
+    ) {
+        let dependencies = dependencies
+            .iter()
+            .map(|(dependency, requirement)| format!("\"{dependency}\": \"{requirement}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.versions.entry(name.to_owned()).or_default().push(format!(
+            "{{\"version\": \"{version}\", \"tzlib\": \"{url}\", \"sha256\": \"{sha256}\", \"dependencies\": {{{dependencies}}}}}"
+        ));
+    }
+
     /// Commits the index files and returns the commit.
     fn commit_index(&self) -> String {
         let files: Vec<(String, String)> = self
@@ -2087,8 +2113,7 @@ fn registry_lock(entries: &[(&str, &str, &str, &str, &str)]) -> String {
                 (
                     (*name).to_owned(),
                     LockEntry {
-                        git: (*git).to_owned(),
-                        rev: (*rev).to_owned(),
+                        source: git_source(git, rev),
                         sha256: (*sha256).to_owned(),
                         version: Some(self::version(version)),
                     },
@@ -4382,5 +4407,1431 @@ fn tzlib_dependency_is_trusted_as_its_directory_is() {
                 .collect()
         };
         assert_eq!(lines(&tzlib), lines(&directory));
+    }
+}
+
+// E29: `.tzlib` url dependencies, registry versions that are published as `.tzlib` files,
+// `Tsuzuri.lock` format 3, `tsuzuri publish --tzlib-url`, and one version of a package for the
+// `.tzlib` files that require compatible versions of it.
+
+use tsuzuri::package::{TZLIB_FORM, TZLIB_SHA256_RULE, TZLIB_URL_RULE};
+
+/// The `file:///` url of a file, as `Repository::url` writes the url of a repository: a Windows
+/// path starts with its drive.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+/// Writes the `.tzlib` of a package with one module `Value.tz` to `dist/<name>-<version>.tzlib`
+/// from the layout alone, and returns the url of the file and its content hash.
+fn dist(
+    scratch: &Scratch,
+    name: &str,
+    version: &str,
+    dependencies: &[(&str, &str)],
+    source: &str,
+) -> (String, String) {
+    let manifest = RegistryFixture::manifest(name, version, dependencies);
+    let files = [("Tsuzuri.toml", manifest.as_str()), ("Value.tz", source)];
+    let path = scratch.path(&format!("dist/{name}-{version}.tzlib"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, reference_tzlib(&files, None)).unwrap();
+    (file_url(&path), sha256_of(&files))
+}
+
+/// A module `Value.tz` whose value is that of `Common::Value` plus `number`.
+fn above_common(number: i64) -> String {
+    format!("def value :: i64\nfn value = Common::Value.value() + {number}\n")
+}
+
+/// The names in the package store: nothing but the directories of the package kinds stays there,
+/// so a download that failed left no temporary directory behind.
+fn store_entries(scratch: &Scratch) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(scratch.cache().join("packages"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn tzlib_store(scratch: &Scratch, sha256: &str) -> PathBuf {
+    scratch.cache().join("packages/tzlib").join(sha256)
+}
+
+#[test]
+fn manifest_lock_and_index_name_tzlib_urls() {
+    let sha = "c".repeat(64);
+    let url = "https://example.org/releases/geometry-core-1.2.0.tzlib";
+    let manifest = parse_manifest(
+        &app_manifest(&format!(
+            "geometry-core = {{ tzlib = \"{url}\", sha256 = \"{sha}\", capabilities = [] }}\ntight = {{tzlib=\"file:///srv/dist/Tight.TZLIB\",sha256=\"{sha}\"}}\nreviewed = {{ tzlib = \"{url}\", sha256 = \"{sha}\", trusted = true }}\n"
+        )),
+        0,
+    )
+    .unwrap();
+    let tzlib = |url: &str| DependencySource::Tzlib {
+        url: url.to_owned(),
+        sha256: sha.clone(),
+    };
+    assert_eq!(manifest.dependencies["geometry-core"].source, tzlib(url));
+    assert!(
+        manifest.dependencies["geometry-core"]
+            .capabilities
+            .is_some_and(|granted| granted.iter().next().is_none())
+    );
+    assert_eq!(
+        manifest.dependencies["tight"].source,
+        tzlib("file:///srv/dist/Tight.TZLIB")
+    );
+    assert!(manifest.dependencies["tight"].capabilities.is_none());
+    assert!(manifest.dependencies["reviewed"].trusted && !manifest.dependencies["tight"].trusted);
+    let upper = sha.to_ascii_uppercase();
+    // Each case: the dependency with the error's span between '«' and '»', and the message.
+    let cases = [
+        (format!("{{ tzlib = \"{url}\" «}}»"), TZLIB_FORM),
+        (
+            format!("{{ «sha256» = \"{sha}\", tzlib = \"{url}\" }}"),
+            TZLIB_FORM,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", «rev» = \"{REV}\" }}"),
+            TZLIB_FORM,
+        ),
+        (
+            format!("{{ tzlib «\"»{url}\", sha256 = \"{sha}\" }}"),
+            TZLIB_FORM,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", sha256 = \"{sha}\", «native» = true }}"),
+            TZLIB_FORM,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", sha256 = \"{sha}\"«»"),
+            TZLIB_FORM,
+        ),
+        (
+            format!("{{ tzlib = «\"http://example.org/a.tzlib\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"https://example.org/a.zip\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"https://example.org/a.tzlib/\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"https://example.org/.tzlib\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"https://example.tzlib\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"https://user@example.org/a.tzlib\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!(
+                "{{ tzlib = «\"https://example.org/a.tzlib?download=1\"», sha256 = \"{sha}\" }}"
+            ),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = «\"file://host/a.tzlib\"», sha256 = \"{sha}\" }}"),
+            TZLIB_URL_RULE,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", sha256 = «\"{upper}\"» }}"),
+            TZLIB_SHA256_RULE,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", sha256 = «\"{}\"» }}", &sha[..63]),
+            TZLIB_SHA256_RULE,
+        ),
+        (
+            format!("{{ tzlib = \"{url}\", sha256 = «\"{REV}\"» }}"),
+            TZLIB_SHA256_RULE,
+        ),
+    ];
+    for (value, message) in cases {
+        let (source, span) = marked(&app_manifest(&format!("dependency = {value}\n")));
+        let error = parse_manifest(&source, 4).unwrap_err();
+        assert_eq!(error.code, "E0002", "{value}: {}", error.message);
+        assert_eq!(error.kind, Some("invalid_tzlib_dependency"), "{value}");
+        assert_eq!(error.message, message, "{value}");
+        assert_eq!(error.span.source, Some(4), "{value}");
+        assert_eq!((error.span.start, error.span.end), span, "{value}");
+    }
+
+    // The lockfile is format 3 only with a `.tzlib` entry, which has `tzlib` where a git entry
+    // has `git` and `rev`.
+    let entries = BTreeMap::from([
+        (
+            "fork".to_owned(),
+            LockEntry {
+                source: git_source("file:///srv/fork.git", &"b".repeat(40)),
+                sha256: "d".repeat(64),
+                version: None,
+            },
+        ),
+        (
+            "gamma".to_owned(),
+            LockEntry {
+                source: IndexEntrySource::Tzlib {
+                    url: "https://example.org/gamma-1.3.0.tzlib".to_owned(),
+                },
+                sha256: sha.clone(),
+                version: Some(version("1.3.0")),
+            },
+        ),
+        (
+            "pinned".to_owned(),
+            LockEntry {
+                source: IndexEntrySource::Tzlib {
+                    url: "file:///srv/dist/pinned.tzlib".to_owned(),
+                },
+                sha256: "e".repeat(64),
+                version: None,
+            },
+        ),
+    ]);
+    let canonical = format!(
+        "{{\n  \"format\": 3,\n  \"packages\": [\n    {{\n      \"name\": \"fork\",\n      \"git\": \"file:///srv/fork.git\",\n      \"rev\": \"{}\",\n      \"sha256\": \"{}\"\n    }},\n    {{\n      \"name\": \"gamma\",\n      \"version\": \"1.3.0\",\n      \"tzlib\": \"https://example.org/gamma-1.3.0.tzlib\",\n      \"sha256\": \"{sha}\"\n    }},\n    {{\n      \"name\": \"pinned\",\n      \"tzlib\": \"file:///srv/dist/pinned.tzlib\",\n      \"sha256\": \"{}\"\n    }}\n  ]\n}}\n",
+        "b".repeat(40),
+        "d".repeat(64),
+        "e".repeat(64)
+    );
+    assert_eq!(render_lock(&entries), canonical);
+    assert_eq!(parse_lock(&canonical, 0).unwrap(), entries);
+    let shuffled = format!(
+        "{{\"packages\": [{{\"sha256\": \"{}\", \"tzlib\": \"file:///srv/dist/pinned.tzlib\", \"name\": \"pinned\"}}, {{\"tzlib\": \"https://example.org/gamma-1.3.0.tzlib\", \"sha256\": \"{sha}\", \"name\": \"gamma\", \"version\": \"1.3.0\"}}, {{\"name\": \"fork\", \"rev\": \"{}\", \"git\": \"file:///srv/fork.git\", \"sha256\": \"{}\"}}], \"format\": 3}}",
+        "e".repeat(64),
+        "b".repeat(40),
+        "d".repeat(64)
+    );
+    assert_eq!(render_lock(&parse_lock(&shuffled, 0).unwrap()), canonical);
+    // Without the `.tzlib` entries the same packages are written as format 1 again.
+    let mut git_only = entries.clone();
+    git_only.retain(|name, _| name == "fork");
+    let format_3 = render_lock(&git_only).replace("\"format\": 1", "\"format\": 3");
+    assert_eq!(parse_lock(&format_3, 0).unwrap(), git_only);
+    assert!(render_lock(&git_only).starts_with("{\n  \"format\": 1,\n"));
+    let pinned = format!(
+        "{{\"name\": \"pinned\", \"tzlib\": \"file:///srv/dist/pinned.tzlib\", \"sha256\": \"{sha}\"}}"
+    );
+    let lock =
+        |format: u8, package: &str| format!("{{\"format\": {format}, \"packages\": [{package}]}}");
+    for (text, detail) in [
+        (lock(1, &pinned), "unknown package key 'tzlib'"),
+        (lock(2, &pinned), "unknown package key 'tzlib'"),
+        (
+            lock(
+                3,
+                &pinned.replace("\"sha256\"", &format!("\"rev\": \"{REV}\", \"sha256\"")),
+            ),
+            "'pinned' has both tzlib and rev",
+        ),
+        (
+            lock(
+                3,
+                &pinned.replace(
+                    "\"sha256\"",
+                    "\"git\": \"file:///srv/fork.git\", \"sha256\"",
+                ),
+            ),
+            "'pinned' has both tzlib and git",
+        ),
+        (
+            lock(3, &pinned.replace("pinned.tzlib", "pinned.zip")),
+            "invalid tzlib url of 'pinned'",
+        ),
+        (
+            lock(3, &pinned.replace("file:///", "http://")),
+            "invalid tzlib url of 'pinned'",
+        ),
+        (
+            lock(3, &pinned.replace("\"tzlib\"", "\"url\"")),
+            "unknown package key 'url'",
+        ),
+        (
+            lock(3, &pinned.replace(&sha, "c")),
+            "invalid sha256 of 'pinned'",
+        ),
+        (
+            lock(3, "{\"name\": \"pinned\", \"sha256\": \"c\"}"),
+            "each package needs a string git",
+        ),
+    ] {
+        let error = parse_lock(&text, 0).unwrap_err();
+        assert_eq!(error.code, "E2007", "{text}");
+        assert!(
+            error.message.contains(detail),
+            "{detail}: {}",
+            error.message
+        );
+    }
+
+    // An index entry names a commit or a `.tzlib`, never both.
+    let entry = |source: &str| {
+        format!(
+            "{{\"name\": \"gamma\", \"versions\": [{{\"version\": \"1.2.0\", {source}, \"sha256\": \"{sha}\", \"dependencies\": {{\"common\": \"1.1.0\"}}}}]}}"
+        )
+    };
+    let parsed = parse_index("gamma", &entry(&format!("\"tzlib\": \"{url}\""))).unwrap();
+    let published = &parsed[&version("1.2.0")];
+    assert_eq!(
+        published.source,
+        IndexEntrySource::Tzlib {
+            url: url.to_owned()
+        }
+    );
+    assert_eq!(
+        published.dependencies,
+        BTreeMap::from([("common".to_owned(), version("1.1.0"))])
+    );
+    assert_eq!(
+        render_index_entry(version("1.2.0"), published),
+        format!(
+            "{{\n  \"version\": \"1.2.0\",\n  \"tzlib\": \"{url}\",\n  \"sha256\": \"{sha}\",\n  \"dependencies\": {{\n    \"common\": \"1.1.0\"\n  }}\n}}\n"
+        )
+    );
+    for (source, detail) in [
+        (
+            format!(
+                "\"tzlib\": \"{url}\", \"git\": \"https://example.org/gamma.git\", \"rev\": \"{REV}\""
+            ),
+            "version 1.2.0 has both tzlib and git or rev",
+        ),
+        (
+            format!("\"tzlib\": \"{url}\", \"rev\": \"{REV}\""),
+            "version 1.2.0 has both tzlib and git or rev",
+        ),
+        (
+            "\"yanked\": false".to_owned(),
+            "unknown version key 'yanked'",
+        ),
+        (
+            "\"tzlib\": \"https://example.org/gamma.tar\"".to_owned(),
+            "invalid tzlib url of version 1.2.0",
+        ),
+        (
+            "\"tzlib\": 7".to_owned(),
+            "each version needs a string tzlib",
+        ),
+        (
+            "\"git\": \"https://example.org/gamma.git\"".to_owned(),
+            "each version needs a string rev",
+        ),
+    ] {
+        let error = parse_index("gamma", &entry(&source)).unwrap_err();
+        assert!(error.contains(detail), "{detail}: {error}");
+    }
+    let neither = entry("\"x\": 0").replace("\"x\": 0, ", "");
+    assert_eq!(
+        parse_index("gamma", &neither).unwrap_err(),
+        "version 1.2.0 needs git and rev, or tzlib"
+    );
+}
+
+/// The registry diamond: two libraries that are published as `.tzlib` files require `common`
+/// 1.1.0 and 1.3.0, and minimal version selection takes the one `common` 1.3.0 for both.
+#[test]
+fn registry_selects_one_tzlib_for_compatible_requirements() {
+    let scratch = Scratch::new("tzlib-diamond");
+    let mut registry = RegistryFixture::new(&scratch);
+    let mut published = BTreeMap::new();
+    // Each package: its name, version, requirements, and `Value.tz`.
+    type Requirements = &'static [(&'static str, &'static str)];
+    let packages: [(&str, &str, Requirements, String); 5] = [
+        ("common", "1.1.0", &[], value(11)),
+        ("common", "1.3.0", &[], value(13)),
+        ("common", "1.4.0", &[], value(14)),
+        ("lib-a", "1.0.0", &[("common", "1.1.0")], above_common(20)),
+        ("lib-b", "1.0.0", &[("common", "1.3.0")], above_common(30)),
+    ];
+    for (name, version, dependencies, source) in &packages {
+        let (url, sha256) = dist(&scratch, name, version, dependencies, source);
+        registry.add_tzlib_entry(name, version, &url, &sha256, dependencies);
+        published.insert((*name, *version), (url, sha256));
+    }
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    registry_app(
+        &scratch,
+        &index,
+        Some(&index_rev),
+        &[("lib-a", "1.0.0"), ("lib-b", "1.0.0")],
+    );
+    // 13 + 20 from lib-a and 13 + 30 from lib-b: both read common 1.3.0.
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (LibA::Value.value() + LibB::Value.value()) as i32\n",
+    );
+    let output = scratch.here(&["fetch", "app"]);
+    assert_success(&output);
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    let entry = |name: &str, version: &str| {
+        let (url, sha256) = &published[&(name, version)];
+        format!(
+            "    {{\n      \"name\": \"{name}\",\n      \"version\": \"{version}\",\n      \"tzlib\": \"{url}\",\n      \"sha256\": \"{sha256}\"\n    }}"
+        )
+    };
+    let expected = format!(
+        "{{\n  \"format\": 3,\n  \"packages\": [\n{},\n{},\n{}\n  ]\n}}\n",
+        entry("common", "1.3.0"),
+        entry("lib-a", "1.0.0"),
+        entry("lib-b", "1.0.0")
+    );
+    let lock = scratch.path("app/Tsuzuri.lock");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
+    // Only the selected versions are unpacked, each under its content hash.
+    for (key, (_, sha256)) in &published {
+        let selected = !matches!(key, ("common", "1.1.0" | "1.4.0"));
+        assert_eq!(
+            tzlib_store(&scratch, sha256).join("Value.tz").is_file(),
+            selected,
+            "{key:?}"
+        );
+    }
+    assert_eq!(store_entries(&scratch), ["git", "tzlib"]);
+    // The same selection again changes nothing.
+    assert_success(&scratch.here(&["fetch", "app"]));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
+    // Builds read the lockfile and the store: the files are gone, and so is [registry].
+    fs::remove_dir_all(scratch.path("dist")).unwrap();
+    let manifest = fs::read_to_string(scratch.path("app/Tsuzuri.toml")).unwrap();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest[..manifest.find("\n[registry]").unwrap() + 1],
+    );
+    assert_success(&scratch.here(&["check", "app"]));
+    let ir = scratch.path("app.ll");
+    assert_success(&scratch.here(&["build", "app", "--emit", "llvm", "-o", ir.to_str().unwrap()]));
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 76",
+    );
+    // A package in the store that no longer has the locked content is refused.
+    let common = tzlib_store(&scratch, &published[&("common", "1.3.0")].1);
+    fs::write(common.join("Value.tz"), value(99)).unwrap();
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        "registry dependency 'common' does not match its sha256 in Tsuzuri.lock; run tsuzuri fetch to restore it",
+    );
+}
+
+#[test]
+fn registry_tzlib_entries_are_checked_against_the_file() {
+    let scratch = Scratch::new("tzlib-registry-tamper");
+    let (url, sha256) = dist(&scratch, "common", "1.3.0", &[], &value(13));
+    let app = |registry: &RegistryFixture| {
+        let index_rev = registry.commit_index();
+        registry_app(
+            &scratch,
+            &registry.index.url(),
+            Some(&index_rev),
+            &[("common", "1.3.0")],
+        );
+    };
+    let lock = scratch.path("app/Tsuzuri.lock");
+    // The index states another content hash than the file has.
+    let mut registry = RegistryFixture::new(&scratch);
+    let other = "0".repeat(64);
+    registry.add_tzlib_entry("common", "1.3.0", &url, &other, &[]);
+    app(&registry);
+    let output = scratch.here(&["fetch", "app", "--json"]);
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        &format!(
+            "registry package 'common' 1.3.0 at {url} has sha256 {sha256} but the registry index records {other}"
+        ),
+    );
+    assert_eq!(kinds(&output), ["registry_checksum_mismatch"]);
+    // The file was read and is a valid `.tzlib`, and its content is not unpacked.
+    assert!(!tzlib_store(&scratch, &sha256).exists());
+    // The index states other requirements than the manifest in the file.
+    registry.versions.clear();
+    registry.add_tzlib_entry("common", "1.3.0", &url, &sha256, &[("delta", "1.0.0")]);
+    registry.add_tzlib_entry("delta", "1.0.0", &url, &sha256, &[]);
+    app(&registry);
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        "registry package 'common' 1.3.0 does not match its registry index entry (its dependencies differ)",
+    );
+    // A file that is not a `.tzlib`, and one that is not there.
+    registry.versions.clear();
+    registry.add_tzlib_entry("common", "1.3.0", &url, &other, &[]);
+    app(&registry);
+    fs::write(scratch.path("dist/common-1.3.0.tzlib"), "not a .tzlib\n").unwrap();
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        "the .tzlib is not valid: the file is shorter than its header",
+    );
+    fs::remove_file(scratch.path("dist/common-1.3.0.tzlib")).unwrap();
+    let output = scratch.here(&["fetch", "app", "--json"]);
+    assert_eq!(kinds(&output), ["tzlib_download_failed"]);
+    assert!(
+        stderr(&output).contains(&format!("cannot get the .tzlib at {url}: ")),
+        "{}",
+        stderr(&output)
+    );
+    // Nothing of a refused file stays in the store, and no lockfile is written.
+    assert!(!tzlib_store(&scratch, &other).exists());
+    assert_eq!(store_entries(&scratch), ["git", "tzlib"]);
+    assert!(!lock.exists());
+}
+
+/// A `.tzlib` that the application names stands for the requirements of registry packages
+/// too, and the index is not asked about its name.
+#[test]
+fn registry_is_not_asked_about_a_tzlib_that_the_application_names() {
+    let scratch = Scratch::new("tzlib-vendor-registry");
+    let mut registry = RegistryFixture::new(&scratch);
+    // The index lists lib-a, which requires common 1.1.0, and no common.
+    let requirement = [("common", "1.1.0")];
+    let (url, sha256) = dist(&scratch, "lib-a", "1.0.0", &requirement, &above_common(20));
+    registry.add_tzlib_entry("lib-a", "1.0.0", &url, &sha256, &requirement);
+    let index_rev = registry.commit_index();
+    registry_app(
+        &scratch,
+        &registry.index.url(),
+        Some(&index_rev),
+        &[("lib-a", "1.0.0")],
+    );
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> LibA::Value.value() as i32\n",
+    );
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        "the registry index has no package 'common'",
+    );
+    let manifest = fs::read_to_string(scratch.path("app/Tsuzuri.toml")).unwrap();
+    let vendor = |version: &str, number: i64| {
+        let package = RegistryFixture::manifest("common", version, &[]);
+        let file = scratch.path(&format!("app/vendor/common-{version}.tzlib"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            file,
+            reference_tzlib(
+                &[("Tsuzuri.toml", &package), ("Value.tz", &value(number))],
+                None,
+            ),
+        )
+        .unwrap();
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &manifest.replace(
+                "[dependencies]\n",
+                &format!(
+                    "[dependencies]\ncommon = {{ path = \"vendor/common-{version}.tzlib\" }}\n"
+                ),
+            ),
+        );
+    };
+    vendor("1.3.0", 13);
+    assert_success(&scratch.here(&["fetch", "app"]));
+    let lock = fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap();
+    assert_eq!(
+        lock,
+        format!(
+            "{{\n  \"format\": 3,\n  \"packages\": [\n    {{\n      \"name\": \"lib-a\",\n      \"version\": \"1.0.0\",\n      \"tzlib\": \"{url}\",\n      \"sha256\": \"{sha256}\"\n    }}\n  ]\n}}\n"
+        )
+    );
+    // 13 from the vendored common and 20 from lib-a.
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 33",
+    );
+    vendor("1.0.0", 10);
+    for command in ["fetch", "check"] {
+        assert_error(
+            &scratch.here(&[command, "app"]),
+            "E1011",
+            "package 'common' is required at version 1.1.0 (by lib-a) but the root package provides version 1.0.0",
+        );
+    }
+}
+
+/// The vendored diamond: without a registry, the `.tzlib` that the application names for
+/// `common` stands for the version requirements of the other `.tzlib` files.
+#[test]
+fn vendored_tzlib_stands_for_the_version_requirements_of_its_name() {
+    let scratch = Scratch::new("tzlib-vendor");
+    let vendor =
+        |file: &str, name: &str, version: &str, requirement: Option<&str>, source: &str| {
+            let dependencies: Vec<(&str, &str)> =
+                requirement.map(|it| ("common", it)).into_iter().collect();
+            let manifest = RegistryFixture::manifest(name, version, &dependencies);
+            let path = scratch.path(&format!("app/vendor/{file}"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                path,
+                reference_tzlib(&[("Tsuzuri.toml", &manifest), ("Value.tz", source)], None),
+            )
+            .unwrap();
+        };
+    vendor(
+        "lib-a.tzlib",
+        "lib-a",
+        "1.0.0",
+        Some("1.1.0"),
+        &above_common(20),
+    );
+    vendor(
+        "lib-b.tzlib",
+        "lib-b",
+        "1.0.0",
+        Some("1.3.0"),
+        &above_common(30),
+    );
+    vendor(
+        "lib-c.tzlib",
+        "lib-c",
+        "1.0.0",
+        Some("1.4.0"),
+        &above_common(40),
+    );
+    vendor(
+        "lib-d.tzlib",
+        "lib-d",
+        "1.0.0",
+        Some("2.0.0"),
+        &above_common(50),
+    );
+    // The walk takes the dependencies in name order: alpha comes before common, so common is
+    // loaded through alpha's requirement, and lib-a and lib-b find it loaded.
+    vendor(
+        "alpha.tzlib",
+        "alpha",
+        "1.0.0",
+        Some("1.2.0"),
+        &above_common(5),
+    );
+    vendor("common-1.3.0.tzlib", "common", "1.3.0", None, &value(13));
+    vendor("common-1.0.0.tzlib", "common", "1.0.0", None, &value(10));
+    let manifest = |common: &str, libraries: &[&str]| {
+        let mut text = app_manifest(common);
+        for library in libraries {
+            text += &format!("{library} = {{ path = \"vendor/{library}.tzlib\" }}\n");
+        }
+        scratch.write("app/Tsuzuri.toml", &text);
+    };
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+    // 13 + 5 from alpha, 13 + 20 from lib-a, 13 + 30 from lib-b, and 13 from common itself.
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Alpha::Value.value() + LibA::Value.value() + LibB::Value.value() + Common::Value.value()) as i32\n",
+    );
+    manifest(
+        "common = { path = \"vendor/common-1.3.0.tzlib\" }\n",
+        &["alpha", "lib-a", "lib-b"],
+    );
+    let mut ir = Vec::new();
+    for (index, environment) in [&[][..], none].into_iter().enumerate() {
+        assert_success(&scratch.here_with(&["check", "app"], environment));
+        assert_error(
+            &scratch.here_with(&["run", "app"], environment),
+            "E2005",
+            "program exited with code 107",
+        );
+        let output = scratch.path(&format!("app-{index}.ll"));
+        assert_success(&scratch.here_with(
+            &[
+                "build",
+                "app",
+                "--emit",
+                "llvm",
+                "-o",
+                output.to_str().unwrap(),
+            ],
+            environment,
+        ));
+        ir.push(fs::read(&output).unwrap());
+    }
+    assert_eq!(ir[0], ir[1], "the IR with and without the package store");
+    // Nothing is fetched and nothing is locked: the files are all there is.
+    let output = scratch.here(&["fetch", "app"]);
+    assert_success(&output);
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(!scratch.path("app/Tsuzuri.lock").exists());
+
+    // A file that does not satisfy a requirement is refused at the application's entry for it.
+    let refuses = |message: &str| {
+        for environment in [&[][..], none] {
+            let output = scratch.here_with(&["check", "app"], environment);
+            assert_error(&output, "E1011", message);
+            assert!(
+                stderr(&output)
+                    .contains(&format!("{}:6:1: error[E1011]", native("app/Tsuzuri.toml"))),
+                "{}",
+                stderr(&output)
+            );
+            let output = scratch.here_with(&["check", "app", "--json"], environment);
+            assert_eq!(kinds(&output), ["incompatible_dependency_versions"]);
+        }
+    };
+    manifest(
+        "common = { path = \"vendor/common-1.0.0.tzlib\" }\n",
+        &["lib-a", "lib-b"],
+    );
+    refuses(
+        "package 'common' is required at version 1.1.0 (by lib-a) but the root package provides version 1.0.0; provide common 1.1.0 or a later compatible version",
+    );
+    manifest(
+        "common = { path = \"vendor/common-1.3.0.tzlib\" }\n",
+        &["lib-b", "lib-c"],
+    );
+    refuses(
+        "package 'common' is required at version 1.4.0 (by lib-c) but the root package provides version 1.3.0",
+    );
+    manifest(
+        "common = { path = \"vendor/common-1.3.0.tzlib\" }\n",
+        &["lib-d"],
+    );
+    refuses(
+        "package 'common' is required at version 2.0.0 (by lib-d) but the root package provides version 1.3.0",
+    );
+    // Without the application's entry the requirements are the registry's, as before.
+    manifest("", &["lib-a", "lib-b"]);
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch",
+    );
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        "registry dependency 'common' needs a [registry] index in the root package's Tsuzuri.toml",
+    );
+
+    // The application may name the file by url: it is fetched once, and it is the only entry of
+    // the lockfile, which is format 3.
+    let url = file_url(&scratch.path("app/vendor/common-1.3.0.tzlib"));
+    let sha256 = sha256_of(&[
+        (
+            "Tsuzuri.toml",
+            &RegistryFixture::manifest("common", "1.3.0", &[]),
+        ),
+        ("Value.tz", &value(13)),
+    ]);
+    manifest(
+        &format!("common = {{ tzlib = \"{url}\", sha256 = \"{sha256}\" }}\n"),
+        &["alpha", "lib-a", "lib-b"],
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    assert_eq!(
+        fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap(),
+        format!(
+            "{{\n  \"format\": 3,\n  \"packages\": [\n    {{\n      \"name\": \"common\",\n      \"tzlib\": \"{url}\",\n      \"sha256\": \"{sha256}\"\n    }}\n  ]\n}}\n"
+        )
+    );
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 107",
+    );
+}
+
+#[test]
+fn tzlib_url_dependencies_are_fetched_verified_and_locked() {
+    let scratch = Scratch::new("tzlib-url");
+    write_files(&scratch, "geometry", TZLIB_LIBRARY);
+    let file = scratch.path("dist/geometry-core-0.2.0.tzlib");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    assert_success(&scratch.here(&[
+        "build",
+        "geometry",
+        "--emit",
+        "tzlib",
+        "-o",
+        file.to_str().unwrap(),
+    ]));
+    let good = fs::read(&file).unwrap();
+    let url = file_url(&file);
+    let sha256 = sha256_of(TZLIB_LIBRARY);
+    let entry = |name: &str, url: &str, sha256: &str| {
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &app_manifest(&format!(
+                "{name} = {{ tzlib = \"{url}\", sha256 = \"{sha256}\" }}\n"
+            )),
+        );
+    };
+    entry("geometry-core", &url, &sha256);
+    scratch.write("app/Main.tz", TZLIB_APP);
+    scratch.write(
+        "by-path/Tsuzuri.toml",
+        &app_manifest("geometry-core = { path = \"../geometry\" }\n"),
+    );
+    scratch.write("by-path/Main.tz", TZLIB_APP);
+    // Before `fetch` the file is neither read nor known.
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch",
+    );
+    assert!(!scratch.cache().join("packages").exists());
+    let output = scratch.here(&["fetch", "app"]);
+    assert_success(&output);
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    let lock = scratch.path("app/Tsuzuri.lock");
+    let expected = format!(
+        "{{\n  \"format\": 3,\n  \"packages\": [\n    {{\n      \"name\": \"geometry-core\",\n      \"tzlib\": \"{url}\",\n      \"sha256\": \"{sha256}\"\n    }}\n  ]\n}}\n"
+    );
+    assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
+    let stored = tzlib_store(&scratch, &sha256);
+    for (path, text) in TZLIB_LIBRARY {
+        assert_eq!(fs::read_to_string(stored.join(path)).unwrap(), *text);
+    }
+    assert_eq!(store_entries(&scratch), ["tzlib"]);
+    // The application builds as with the package directory, and without the file.
+    fs::remove_file(&file).unwrap();
+    let run = scratch.here(&["run", "app"]);
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), TZLIB_ANSWER);
+    let ir = |project: &str| {
+        let output = scratch.path(&format!("{project}.ll"));
+        assert_success(&scratch.here(&[
+            "build",
+            project,
+            "--emit",
+            "llvm",
+            "-o",
+            output.to_str().unwrap(),
+        ]));
+        fs::read(output).unwrap()
+    };
+    assert_eq!(ir("app"), ir("by-path"));
+    assert_success(&scratch.here(&["fetch", "app"]));
+    assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
+
+    // The store must keep the locked content; `fetch` restores it from the file.
+    fs::write(stored.join("Traits.tt"), "class Other<'a> {}\n").unwrap();
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        ".tzlib dependency 'geometry-core' does not match its sha256 in Tsuzuri.lock; run tsuzuri fetch to restore it",
+    );
+    fs::write(&file, &good).unwrap();
+    assert_success(&scratch.here(&["fetch", "app"]));
+    assert_success(&scratch.here(&["check", "app"]));
+
+    // The manifest states another content hash: the lockfile no longer records the entry, and
+    // `fetch` refuses the file, whose content is not put under the stated hash.
+    let other = "a".repeat(64);
+    entry("geometry-core", &url, &other);
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        "Tsuzuri.lock does not record .tzlib dependency 'geometry-core' at this url and sha256; run tsuzuri fetch",
+    );
+    let output = scratch.here(&["fetch", "app", "--json"]);
+    assert_eq!(kinds(&output), ["tzlib_checksum_mismatch"]);
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        &format!(
+            "the .tzlib at {url} has the content sha256 {sha256} but the dependency 'geometry-core' states {other}"
+        ),
+    );
+    assert!(!tzlib_store(&scratch, &other).exists());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
+    // The same for a valid `.tzlib` that the store does not hold yet: it is read and compared,
+    // and its content is not unpacked under its own hash either.
+    let (fresh_url, fresh_sha256) = dist(&scratch, "fresh", "1.0.0", &[], &value(7));
+    entry("fresh", &fresh_url, &other);
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E2007",
+        &format!(
+            "the .tzlib at {fresh_url} has the content sha256 {fresh_sha256} but the dependency 'fresh' states {other}"
+        ),
+    );
+    assert!(!tzlib_store(&scratch, &fresh_sha256).exists());
+    assert!(!tzlib_store(&scratch, &other).exists());
+    entry("geometry-core", &url, &other);
+
+    // Files that `fetch` refuses. The store has no entry of the stated hash, so each is read.
+    let refused = |code: &str, kind: &str, message: &str| {
+        let output = scratch.here(&["fetch", "app"]);
+        assert_error(&output, code, message);
+        assert!(
+            stderr(&output).contains(&format!(
+                "{}:6:1: error[{code}]",
+                native("app/Tsuzuri.toml")
+            )),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(kinds(&scratch.here(&["fetch", "app", "--json"])), [kind]);
+        assert!(!tzlib_store(&scratch, &other).exists(), "{message}");
+        assert_eq!(store_entries(&scratch), ["tzlib"], "{message}");
+        assert_eq!(fs::read_to_string(&lock).unwrap(), expected, "{message}");
+    };
+    let mut damaged = good.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    fs::write(&file, &damaged).unwrap();
+    refused(
+        "E2007",
+        "tzlib_checksum_mismatch",
+        "the .tzlib does not match its archive SHA-256",
+    );
+    fs::write(&file, "not a .tzlib\n").unwrap();
+    refused(
+        "E2007",
+        "tzlib_invalid",
+        "the .tzlib is not valid: the file is shorter than its header",
+    );
+    fs::File::create(&file)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    refused("E1017", "tzlib_too_large", "at most 67108864 bytes");
+    fs::remove_file(&file).unwrap();
+    refused(
+        "E2007",
+        "tzlib_download_failed",
+        &format!("cannot get the .tzlib at {url}: "),
+    );
+    fs::create_dir(&file).unwrap();
+    refused(
+        "E2007",
+        "tzlib_download_failed",
+        &format!("cannot get the .tzlib at {url}: it is not a regular file"),
+    );
+    fs::remove_dir(&file).unwrap();
+    #[cfg(unix)]
+    {
+        let real = scratch.path("dist/real.tzlib");
+        fs::write(&real, &good).unwrap();
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        refused("E2007", "tzlib_download_failed", "it is not a regular file");
+        fs::remove_file(&file).unwrap();
+        // A file that this user may not read (the administrator may read any file).
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&file, &good).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&file).is_err() {
+            refused(
+                "E2007",
+                "tzlib_download_failed",
+                &format!("cannot get the .tzlib at {url}: Permission denied"),
+            );
+        }
+        fs::remove_file(&file).unwrap();
+    }
+
+    // The package rules of a dependency hold: the key is the name of the package in the file.
+    fs::write(&file, &good).unwrap();
+    entry("geometry", &url, &sha256);
+    assert_error(
+        &scratch.here(&["fetch", "app"]),
+        "E1011",
+        "dependency key must match the dependency package name",
+    );
+    // A `.tzlib` that a url names has no directory, so its manifest names no path.
+    let (inner_url, inner_sha256) = dist(&scratch, "inner", "1.0.0", &[], &value(1));
+    let outer_manifest = |dependency: &str| {
+        format!("[package]\nname = \"outer\"\nversion = \"1.0.0\"\n[dependencies]\n{dependency}\n")
+    };
+    let outer = |dependency: &str| {
+        let manifest = outer_manifest(dependency);
+        let files = [("Tsuzuri.toml", manifest.as_str()), ("Value.tz", POINT)];
+        let path = scratch.path("dist/outer-1.0.0.tzlib");
+        fs::write(&path, reference_tzlib(&files, None)).unwrap();
+        entry("outer", &file_url(&path), &sha256_of(&files));
+    };
+    outer("inner = { path = \"inner-1.0.0.tzlib\" }");
+    let output = scratch.here(&["fetch", "app"]);
+    assert_error(
+        &output,
+        "E1011",
+        "a .tzlib that a url names can declare only version requirements and tzlib url dependencies",
+    );
+    assert!(
+        stderr(&output).contains(&format!("{}:6:1: error[E1011]", native("app/Tsuzuri.toml"))),
+        "{}",
+        stderr(&output)
+    );
+    // It may name another `.tzlib` by url, which is locked with it.
+    outer(&format!(
+        "inner = {{ tzlib = \"{inner_url}\", sha256 = \"{inner_sha256}\" }}"
+    ));
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> Outer::Value.value() as i32\n",
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    let entries = parse_lock(&fs::read_to_string(&lock).unwrap(), 0).unwrap();
+    assert_eq!(entries.keys().collect::<Vec<_>>(), ["inner", "outer"]);
+    // A package with such a dependency can itself be written as a `.tzlib`.
+    assert_success(&scratch.here(&["build", "app", "--emit", "tzlib"]));
+    assert!(scratch.path("app/app.tzlib").is_file());
+    assert_eq!(
+        entries["inner"].source,
+        IndexEntrySource::Tzlib { url: inner_url }
+    );
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 42",
+    );
+}
+
+/// `https://` urls go to curl, and only `fetch` runs it.
+// The stand-in for curl is a shell script, so this test is for Unix hosts.
+#[cfg(unix)]
+#[test]
+fn https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("tzlib-curl");
+    // The stand-in writes its arguments to `curl.log`, one per line and `==` after each run,
+    // and serves the files of `served` by the last segment of the url, as a server at any
+    // host would.
+    let log = scratch.path("curl.log");
+    let served = scratch.path("served");
+    fs::create_dir_all(&served).unwrap();
+    let curl = scratch.path("bin/curl");
+    scratch.write(
+        "bin/curl",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" '==' >> '{}'\nfor url; do :; done\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then output=\"$2\"; fi\n  shift\ndone\nfile='{}'/\"${{url##*/}}\"\nif [ -f \"$file\" ]; then\n  cp \"$file\" \"$output\"\nelse\n  echo 'curl: (22) The requested URL returned error: 404' >&2\n  exit 22\nfi\n",
+            log.display(),
+            served.display()
+        ),
+    );
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let environment: &[(&str, &Path)] = &[("TSUZURI_CURL", &curl)];
+    let serve = |name: &str, version: &str, dependency: &str| {
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n[dependencies]\n{dependency}"
+        );
+        let files = [("Tsuzuri.toml", manifest.as_str()), ("Point.tz", POINT)];
+        let file = format!("{name}-{version}.tzlib");
+        fs::write(served.join(&file), reference_tzlib(&files, None)).unwrap();
+        (
+            format!("https://example.org/dist/{file}"),
+            sha256_of(&files),
+        )
+    };
+    let entry = |name: &str, url: &str, sha256: &str| {
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &app_manifest(&format!(
+                "{name} = {{ tzlib = \"{url}\", sha256 = \"{sha256}\" }}\n"
+            )),
+        );
+    };
+    let runs = || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .split("==\n")
+            .filter(|run| !run.is_empty())
+            .map(|run| run.lines().map(str::to_owned).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    let (url, sha256) = serve("geometry-core", "0.1.0", "");
+    entry("geometry-core", &url, &sha256);
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> GeometryCore::Point.value() as i32\n",
+    );
+    assert_success(&scratch.here_with(&["fetch", "app"], environment));
+    // One run, with exactly these arguments: the url as it is written, https only, also after
+    // at most five redirects, a failure for an HTTP error, the size limit of a `.tzlib`, and a
+    // file in a temporary directory of the package store, which is gone afterwards.
+    let arguments = runs();
+    assert_eq!(arguments.len(), 1, "{arguments:?}");
+    let arguments = &arguments[0];
+    assert_eq!(
+        arguments[..12],
+        [
+            "--globoff",
+            "--proto",
+            "=https",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--max-filesize",
+            "67108864",
+            "-o"
+        ]
+    );
+    let store = fs::canonicalize(scratch.cache().join("packages")).unwrap();
+    let download = Path::new(&arguments[12]);
+    assert_eq!(download.file_name().unwrap(), "download.tzlib");
+    assert_eq!(download.parent().unwrap().parent().unwrap(), store);
+    assert!(!download.parent().unwrap().exists());
+    assert_eq!(&arguments[13..], std::slice::from_ref(&url));
+    assert_eq!(store_entries(&scratch), ["tzlib"]);
+    assert_eq!(
+        fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap(),
+        format!(
+            "{{\n  \"format\": 3,\n  \"packages\": [\n    {{\n      \"name\": \"geometry-core\",\n      \"tzlib\": \"{url}\",\n      \"sha256\": \"{sha256}\"\n    }}\n  ]\n}}\n"
+        )
+    );
+    // No other command runs curl, and neither does a `fetch` that finds the content in the store.
+    let docs = scratch.path("docs");
+    let ir = scratch.path("app.ll");
+    for arguments in [
+        vec!["check", "app"],
+        vec!["doc", "app", "-o", docs.to_str().unwrap()],
+        vec!["build", "app", "--emit", "llvm", "-o", ir.to_str().unwrap()],
+        vec!["test", "app", "--list"],
+        vec!["fetch", "app"],
+    ] {
+        assert_success(&scratch.here_with(&arguments, environment));
+        assert_eq!(runs().len(), 1, "{arguments:?} ran curl");
+    }
+    assert_error(
+        &scratch.here_with(&["run", "app"], environment),
+        "E2005",
+        "program exited with code 42",
+    );
+    assert_eq!(runs().len(), 1);
+
+    // `[1-3]` in a url is a part of the name and one download, not curl's pattern for three:
+    // the first argument turns the patterns off, and the url arrives as it is written.
+    let ranges = [
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"ranges\"\nversion = \"1.0.0\"\n",
+        ),
+        ("Point.tz", POINT),
+    ];
+    fs::write(served.join("n[1-3].tzlib"), reference_tzlib(&ranges, None)).unwrap();
+    let pattern = "https://example.org/dist/n[1-3].tzlib";
+    entry("ranges", pattern, &sha256_of(&ranges));
+    assert_success(&scratch.here_with(&["fetch", "app"], environment));
+    let arguments = runs();
+    assert_eq!(arguments.len(), 2, "{arguments:?}");
+    assert_eq!(arguments[1].first().map(String::as_str), Some("--globoff"));
+    assert_eq!(arguments[1].last().map(String::as_str), Some(pattern));
+
+    // What curl reports is the reason of the failure, and nothing stays in the store.
+    let missing = "https://example.org/dist/missing-1.0.0.tzlib";
+    entry("missing", missing, &sha256);
+    fs::remove_dir_all(tzlib_store(&scratch, &sha256)).unwrap();
+    let output = scratch.here_with(&["fetch", "app"], environment);
+    assert_error(
+        &output,
+        "E2007",
+        &format!(
+            "cannot get the .tzlib at {missing}: curl: (22) The requested URL returned error: 404; check the url and network access"
+        ),
+    );
+    assert_eq!(
+        kinds(&scratch.here_with(&["fetch", "app", "--json"], environment)),
+        ["tzlib_download_failed"]
+    );
+    let absent = scratch.path("bin/absent");
+    let output = scratch.here_with(&["fetch", "app"], &[("TSUZURI_CURL", &absent)]);
+    assert_error(
+        &output,
+        "E2007",
+        &format!("cannot get the .tzlib at {missing}: curl did not start ("),
+    );
+    assert!(
+        stderr(&output).contains("install curl or set TSUZURI_CURL to it"),
+        "{}",
+        stderr(&output)
+    );
+    // A file with another content than the stated one is a valid `.tzlib`, and still not stored.
+    let (other_url, other_sha256) = serve("other", "1.0.0", "");
+    entry("other", &other_url, &sha256);
+    assert_error(
+        &scratch.here_with(&["fetch", "app"], environment),
+        "E2007",
+        &format!(
+            "the .tzlib at {other_url} has the content sha256 {other_sha256} but the dependency 'other' states {sha256}"
+        ),
+    );
+    assert!(!tzlib_store(&scratch, &other_sha256).exists());
+    assert!(!tzlib_store(&scratch, &sha256).exists());
+    assert_eq!(store_entries(&scratch), ["tzlib"]);
+
+    // A `.tzlib` that came over https cannot make the build read a local file.
+    let (inner_url, inner_sha256) = dist(&scratch, "inner", "1.0.0", &[], &value(1));
+    let (outer_url, outer_sha256) = serve(
+        "outer",
+        "1.0.0",
+        &format!("inner = {{ tzlib = \"{inner_url}\", sha256 = \"{inner_sha256}\" }}\n"),
+    );
+    entry("outer", &outer_url, &outer_sha256);
+    let output = scratch.here_with(&["fetch", "app", "--json"], environment);
+    assert_eq!(kinds(&output), ["file_url_after_https"]);
+    assert_error(
+        &scratch.here_with(&["fetch", "app"], environment),
+        "E2007",
+        "package 'outer' was fetched over https and cannot use the file:// url of 'inner'",
+    );
+    assert!(!tzlib_store(&scratch, &inner_sha256).exists());
+}
+
+#[test]
+fn publish_prints_tzlib_index_entries() {
+    let scratch = Scratch::new("publish-tzlib");
+    let mut registry = RegistryFixture::new(&scratch);
+    registry.publish("delta", "1.0.0", &[], &value(1));
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    let manifest = format!(
+        "[package]\nname = \"gamma\"\nversion = \"1.2.0\"\n\n[dependencies]\ndelta = {{ version = \"1.0.0\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+    );
+    let source = "def value :: i64\nfn value = Delta::Value.value() + 1\n";
+    let deep = "def deep :: i64\nfn deep = 2\n";
+    scratch.write("gamma/Tsuzuri.toml", &manifest);
+    scratch.write("gamma/Value.tz", source);
+    scratch.write("gamma/Sub/Deep.tz", deep);
+    scratch.write("gamma/README.md", "not part of the package\n");
+    assert_success(&scratch.here(&["fetch", "gamma"]));
+    let url = "https://example.org/releases/gamma-1.2.0.tzlib";
+    let sha256 = sha256_of(&[
+        ("Tsuzuri.toml", &manifest),
+        ("Value.tz", source),
+        ("Sub/Deep.tz", deep),
+    ]);
+    let entry = format!(
+        "{{\n  \"version\": \"1.2.0\",\n  \"tzlib\": \"{url}\",\n  \"sha256\": \"{sha256}\",\n  \"dependencies\": {{\n    \"delta\": \"1.0.0\"\n  }}\n}}\n"
+    );
+    // The entry of the package directory, of the directory with the file that was built from
+    // it, and of that file where the lockfile of the package is: the same in all three.
+    assert_success(&scratch.here(&["build", "gamma", "--emit", "tzlib"]));
+    let built = native("gamma/gamma.tzlib");
+    for arguments in [
+        vec!["publish", "gamma", "--tzlib-url", url],
+        vec!["publish", "gamma", "--tzlib-url", url, "--tzlib", &built],
+        vec![
+            "publish",
+            "--tzlib",
+            &built,
+            "--tzlib-url",
+            url,
+            "gamma",
+            "--json",
+        ],
+        vec!["publish", &built, "--tzlib-url", url],
+    ] {
+        let output = scratch.here(&arguments);
+        assert_success(&output);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            entry,
+            "{arguments:?}"
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+    }
+    // It downloads nothing and unpacks nothing: the store has what `fetch` put there for delta.
+    assert_eq!(store_entries(&scratch), ["git"]);
+    // The printed entry is what the index lists, so an application can resolve it.
+    let file = scratch.path("dist/gamma-1.2.0.tzlib");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::copy(scratch.path("gamma/gamma.tzlib"), &file).unwrap();
+    let local = file_url(&file);
+    let output = scratch.here(&["publish", "gamma", "--tzlib-url", &local]);
+    assert_success(&output);
+    registry.versions.insert(
+        "gamma".to_owned(),
+        vec![
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned(),
+        ],
+    );
+    let index_rev = registry.commit_index();
+    registry_app(&scratch, &index, Some(&index_rev), &[("gamma", "1.2.0")]);
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Gamma::Value.value() + Gamma::Sub::Deep.deep()) as i32\n",
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 4",
+    );
+    // A `.tzlib` with version requirements needs the lockfile of its directory.
+    let output = scratch.here(&["publish", file.to_str().unwrap(), "--tzlib-url", url]);
+    assert_error(
+        &output,
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch",
+    );
+    // A file that was not built from the directory as it is now is not published.
+    scratch.write(
+        "gamma/Value.tz",
+        "def value :: i64\nfn value = Delta::Value.value() + 2\n",
+    );
+    let output = scratch.here(&[
+        "publish",
+        "gamma",
+        "--tzlib-url",
+        url,
+        "--tzlib",
+        &built,
+        "--json",
+    ]);
+    assert_eq!(kinds(&output), ["published_package_mismatch"]);
+    assert_error(
+        &scratch.here(&["publish", "gamma", "--tzlib-url", url, "--tzlib", &built]),
+        "E2007",
+        &format!("does not match {built} (sha256 "),
+    );
+    scratch.write("gamma/Value.tz", source);
+    // A package that does not check, and one that a registry cannot list.
+    scratch.write("gamma/Broken.tz", "def broken :: i64\nfn broken = false\n");
+    let output = scratch.here(&["publish", "gamma", "--tzlib-url", url]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("error[E1003]"),
+        "{}",
+        stderr(&output)
+    );
+    fs::remove_file(scratch.path("gamma/Broken.tz")).unwrap();
+    scratch.write(
+        "local/Tsuzuri.toml",
+        "[package]\nname = \"local\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write("local/Value.tz", &value(3));
+    for (replacement, code, message) in [
+        (
+            manifest.replace("version = \"1.2.0\"", "version = \"1.2\""),
+            "E1011",
+            "a published package needs [package] version in MAJOR.MINOR.PATCH form",
+        ),
+        (
+            manifest.replace(
+                "[dependencies]\n",
+                "[dependencies]\nlocal = { path = \"../local\" }\n",
+            ),
+            "E1011",
+            "a published package can depend only on registry packages; 'local' is a path or git dependency",
+        ),
+        (
+            format!("{manifest}\n[native]\nlibraries = [\"m\"]\n"),
+            "E2000",
+            "a published package cannot declare [native] link settings",
+        ),
+    ] {
+        scratch.write("gamma/Tsuzuri.toml", &replacement);
+        assert_error(
+            &scratch.here(&["publish", "gamma", "--tzlib-url", url]),
+            code,
+            message,
+        );
+    }
+    scratch.write("gamma/Tsuzuri.toml", &manifest);
+    let usage = "publish takes one package directory, --git URL, --rev COMMIT, and optionally --json, or one package directory or .tzlib, --tzlib-url URL, and optionally --tzlib FILE and --json";
+    let plain = scratch.path("plain");
+    fs::create_dir_all(&plain).unwrap();
+    for (arguments, message) in [
+        (vec!["publish", "gamma", "--tzlib", &built], usage),
+        (vec!["publish", "--tzlib-url", url], usage),
+        (
+            vec!["publish", "gamma", "--tzlib-url", url, "--tzlib-url", url],
+            usage,
+        ),
+        (vec!["publish", "gamma", "--tzlib-url"], usage),
+        (
+            vec![
+                "publish",
+                "gamma",
+                "--tzlib-url",
+                url,
+                "--tzlib",
+                &built,
+                "extra",
+            ],
+            usage,
+        ),
+        (
+            vec![
+                "publish",
+                "gamma",
+                "--tzlib-url",
+                url,
+                "--git",
+                "https://example.org/g.git",
+                "--rev",
+                REV,
+            ],
+            "--tzlib-url cannot be combined with --git and --rev: an index entry names a commit or a .tzlib",
+        ),
+        (
+            vec!["publish", "gamma", "--tzlib-url", url, "--rev", REV],
+            "--tzlib-url cannot be combined with --git and --rev: an index entry names a commit or a .tzlib",
+        ),
+        (
+            vec![
+                "publish",
+                "gamma",
+                "--tzlib-url",
+                "http://example.org/gamma-1.2.0.tzlib",
+            ],
+            TZLIB_URL_RULE,
+        ),
+        (
+            vec![
+                "publish",
+                "gamma",
+                "--tzlib-url",
+                "https://example.org/gamma-1.2.0.zip",
+            ],
+            TZLIB_URL_RULE,
+        ),
+        (
+            vec!["publish", plain.to_str().unwrap(), "--tzlib-url", url],
+            "publish requires a Tsuzuri.toml in the package directory",
+        ),
+        (
+            vec![
+                "publish",
+                &built,
+                "--git",
+                "https://example.org/g.git",
+                "--rev",
+                REV,
+            ],
+            "publish requires a Tsuzuri.toml in the package directory",
+        ),
+    ] {
+        let output = scratch.here(&arguments);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains(&format!("error[E2000]: {message}")),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
     }
 }

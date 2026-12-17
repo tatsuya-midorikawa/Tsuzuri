@@ -196,7 +196,7 @@ pub(crate) struct LoadedPackage {
     pub(crate) id: crate::package::PackageId,
     pub(crate) manifest: crate::package::Manifest,
     pub(crate) text: String,
-    /// The content hash that `Tsuzuri.lock` records for a git or registry package.
+    /// The content hash that `Tsuzuri.lock` records for a git, registry, or `.tzlib` url package.
     pub(crate) sha256: Option<String>,
     /// The selected version of a registry package.
     pub(crate) version: Option<crate::package::Version>,
@@ -210,6 +210,9 @@ pub(crate) struct LoadedPackage {
     /// The `.tzlib` that the package was read from (E28): the file, and its verified content,
     /// which holds the manifest and the sources whatever the root is.
     pub(crate) archive: Option<(PathBuf, crate::tzlib::Archive)>,
+    /// Whether the package is a `.tzlib` that a dependency names by path or by url. The root
+    /// package's entry for one stands for every version requirement of its name (E29).
+    pub(crate) tzlib: bool,
 }
 
 impl LoadedPackage {
@@ -217,19 +220,22 @@ impl LoadedPackage {
     pub(in crate::driver) fn kind(&self) -> &'static str {
         if self.version.is_some() {
             "registry dependency"
+        } else if self.tzlib {
+            ".tzlib dependency"
         } else {
             "git dependency"
         }
     }
 }
 
-/// A git or registry dependency of the package graph. `tsuzuri fetch` downloads
+/// A git, registry, or `.tzlib` url dependency of the package graph. `tsuzuri fetch` downloads
 /// it; every other command finds it through `Tsuzuri.lock` in the package store.
 pub(crate) struct PackageRequest<'a> {
     pub(crate) name: &'a str,
-    /// A `Git` or `Registry` source.
+    /// A `Git`, `Registry`, or `Tzlib` source.
     pub(crate) source: &'a crate::package::DependencySource,
-    /// The name of the declaring package, and its url when it is a git package.
+    /// The name of the declaring package, and the url that it was fetched from when it is a git
+    /// package or a `.tzlib` that a url names.
     pub(crate) parent: &'a str,
     pub(crate) parent_url: Option<&'a str>,
     /// The declaring manifest and the dependency's line in it.
@@ -237,7 +243,7 @@ pub(crate) struct PackageRequest<'a> {
     pub(crate) span: Span,
 }
 
-/// Where a git or registry dependency is: its package root, content hash, and
+/// Where a git, registry, or `.tzlib` url dependency is: its package root, content hash, and
 /// for a registry package the selected version.
 pub(crate) struct Resolution {
     pub(crate) root: PathBuf,
@@ -245,7 +251,7 @@ pub(crate) struct Resolution {
     pub(crate) version: Option<crate::package::Version>,
 }
 
-/// Resolves a git or registry dependency. `None` leaves the dependency out of the
+/// Resolves a git, registry, or `.tzlib` url dependency. `None` leaves the dependency out of the
 /// walk; `tsuzuri fetch` does that for registry dependencies until it has selected
 /// their versions.
 pub(crate) type PackageResolver<'a> =
@@ -290,6 +296,11 @@ pub(in crate::driver) enum Origin {
         file: PathBuf,
         archive: crate::tzlib::Archive,
     },
+    /// A `.tzlib` that a dependency names by url (E29): its files are in the package store.
+    TzlibUrl {
+        url: String,
+        sha256: String,
+    },
 }
 
 /// Reads and parses the `Tsuzuri.toml` at `path`, which must be a regular file and not a
@@ -316,8 +327,8 @@ pub(crate) fn read_manifest(
 }
 
 /// Walks the package graph of the manifest in `directory`. `resolve` turns each
-/// git or registry dependency into a package root: `tsuzuri fetch` downloads it,
-/// and the other commands look it up offline, so both share these rules.
+/// git, registry, or `.tzlib` url dependency into a package root: `tsuzuri fetch` downloads
+/// it, and the other commands look it up offline, so both share these rules.
 pub(crate) fn load_packages(
     directory: &Path,
     resolve: &mut PackageResolver<'_>,
@@ -366,6 +377,7 @@ pub(crate) fn load_packages(
     } else {
         Origin::Local
     };
+    let root_manifest = root.join("Tsuzuri.toml");
     // Each entry: the package root, the dependency that names it, whether the walk
     // leaves it, and how the walk reached it.
     let mut pending = vec![(root, None::<(String, PathBuf, Span)>, false, origin)];
@@ -373,14 +385,22 @@ pub(crate) fn load_packages(
     let mut loaded = BTreeMap::<PathBuf, LoadedPackage>::new();
     let mut namespaces = BTreeMap::new();
     // A package name has one source: paths (several roots may share a name if their
-    // namespaces differ), one git url and rev, or the registry (one selected version).
+    // namespaces differ), one git url and rev, one `.tzlib` url and content hash, or the
+    // registry (one selected version).
     #[derive(PartialEq)]
     enum Source {
         Path,
         Git(String, String),
         Registry,
+        Tzlib(String, String),
     }
     let mut sources = BTreeMap::<String, Source>::new();
+    // E29: the `.tzlib` packages that the root package names by path or by url, by name: the
+    // package root and the root package's entry. Each one stands for every version
+    // requirement of its name in the graph, which `required` lists with the package that
+    // states it, so a vendored `.tzlib` needs no registry.
+    let mut provided = BTreeMap::<String, (PathBuf, Span)>::new();
+    let mut required = Vec::<(String, crate::package::Version, String)>::new();
     while let Some((root, expected, leaving, origin)) = pending.pop() {
         if leaving {
             active.remove(&root);
@@ -429,7 +449,9 @@ pub(crate) fn load_packages(
                 }
                 None => SourceError::new(directory, driver_error_of(kind, message)),
             };
-            if matches!(origin, Origin::Tzlib { .. }) && manifest.native.is_some() {
+            if matches!(origin, Origin::Tzlib { .. } | Origin::TzlibUrl { .. })
+                && manifest.native.is_some()
+            {
                 return Err(archive_error(
                     DiagnosticKind::NativeLinkSettingNotAllowed,
                     crate::tzlib::NATIVE_SETTINGS,
@@ -488,10 +510,36 @@ pub(crate) fn load_packages(
                     DependencySource::Path(_) => Source::Path,
                     DependencySource::Git { url, rev } => Source::Git(url.clone(), rev.clone()),
                     DependencySource::Registry(_) => Source::Registry,
+                    DependencySource::Tzlib { url, sha256 } => {
+                        Source::Tzlib(url.clone(), sha256.clone())
+                    }
                 };
                 let error = |kind: DiagnosticKind, message: String| {
                     SourceError::new(&path, Diagnostic::of(kind, message, dependency.span))
                 };
+                // E29: a version requirement of a name that the root package gives as a `.tzlib`
+                // means that package, and what is wrong with it is reported at the root's entry.
+                if let DependencySource::Registry(requirement) = &dependency.source
+                    && let Some((provider, span)) = provided.get(name)
+                {
+                    required.push((name.clone(), *requirement, manifest.name.clone()));
+                    // The walk loads the package here when it has not reached the root package's
+                    // own entry for it, which is then pending and tells how to read it.
+                    let origin = pending
+                        .iter()
+                        .find(|(root, _, leaving, _)| {
+                            root == provider && !leaving && !loaded.contains_key(root)
+                        })
+                        .map_or(Origin::Local, |(_, _, _, origin)| origin.clone());
+                    dependency_roots.push((name.clone(), provider.clone()));
+                    dependencies.push((
+                        provider.clone(),
+                        Some((name.clone(), root_manifest.clone(), *span)),
+                        false,
+                        origin,
+                    ));
+                    continue;
+                }
                 if sources
                     .get(name)
                     .is_some_and(|existing| *existing != source)
@@ -499,14 +547,16 @@ pub(crate) fn load_packages(
                     return Err(error(
                         DiagnosticKind::ConflictingDependencySource,
                         format!(
-                            "package '{name}' is required from different sources; a package name has one source: paths, one git url and rev, or registry versions"
+                            "package '{name}' is required from different sources; a package name has one source: paths, one git url and rev, one .tzlib url and sha256, or registry versions"
                         ),
                     ));
                 }
                 sources.insert(name.clone(), source);
                 let (dependency_root, dependency_origin) = match (&dependency.source, &origin) {
                     (
-                        DependencySource::Path(_) | DependencySource::Git { .. },
+                        DependencySource::Path(_)
+                        | DependencySource::Git { .. }
+                        | DependencySource::Tzlib { .. },
                         Origin::Registry { .. },
                     ) => {
                         return Err(error(
@@ -549,13 +599,30 @@ pub(crate) fn load_packages(
                             crate::tzlib::GIT_DEPENDENCY,
                         ));
                     }
-                    (DependencySource::Git { .. } | DependencySource::Registry(_), _) => {
+                    // E29: no directory holds a `.tzlib` that a url names.
+                    (
+                        DependencySource::Path(_) | DependencySource::Git { .. },
+                        Origin::TzlibUrl { .. },
+                    ) => {
+                        return Err(archive_error(
+                            DiagnosticKind::DependencyKindNotAllowed,
+                            crate::tzlib::URL_DEPENDENCIES,
+                        ));
+                    }
+                    (
+                        DependencySource::Git { .. }
+                        | DependencySource::Registry(_)
+                        | DependencySource::Tzlib { .. },
+                        _,
+                    ) => {
                         let Some(resolution) = resolve(&PackageRequest {
                             name,
                             source: &dependency.source,
                             parent: &manifest.name,
                             parent_url: match &origin {
-                                Origin::Git { url, .. } => Some(url.as_str()),
+                                Origin::Git { url, .. } | Origin::TzlibUrl { url, .. } => {
+                                    Some(url.as_str())
+                                }
                                 _ => None,
                             },
                             manifest: &path,
@@ -572,6 +639,10 @@ pub(crate) fn load_packages(
                         })?;
                         let dependency_origin = match (&dependency.source, resolution.version) {
                             (DependencySource::Git { url, .. }, _) => Origin::Git {
+                                url: url.clone(),
+                                sha256: resolution.sha256,
+                            },
+                            (DependencySource::Tzlib { url, .. }, _) => Origin::TzlibUrl {
                                 url: url.clone(),
                                 sha256: resolution.sha256,
                             },
@@ -626,6 +697,14 @@ pub(crate) fn load_packages(
                     }
                     _ => dependency_root,
                 };
+                if loaded.is_empty()
+                    && matches!(
+                        dependency_origin,
+                        Origin::Tzlib { .. } | Origin::TzlibUrl { .. }
+                    )
+                {
+                    provided.insert(name.clone(), (dependency_root.clone(), dependency.span));
+                }
                 dependency_roots.push((name.clone(), dependency_root.clone()));
                 dependencies.push((
                     dependency_root,
@@ -635,11 +714,12 @@ pub(crate) fn load_packages(
                 ));
             }
             pending.extend(dependencies.into_iter().rev());
-            let (sha256, version, archive) = match origin {
-                Origin::Local => (None, None, None),
-                Origin::Git { sha256, .. } => (Some(sha256), None, None),
-                Origin::Registry { version, sha256 } => (Some(sha256), Some(version), None),
-                Origin::Tzlib { file, archive } => (None, None, Some((file, archive))),
+            let (sha256, version, archive, tzlib) = match origin {
+                Origin::Local => (None, None, None, false),
+                Origin::Git { sha256, .. } => (Some(sha256), None, None, false),
+                Origin::Registry { version, sha256 } => (Some(sha256), Some(version), None, false),
+                Origin::Tzlib { file, archive } => (None, None, Some((file, archive)), true),
+                Origin::TzlibUrl { sha256, .. } => (Some(sha256), None, None, true),
             };
             loaded.insert(
                 root.clone(),
@@ -655,6 +735,7 @@ pub(crate) fn load_packages(
                     dependency_roots,
                     archive_files: Vec::new(),
                     archive,
+                    tzlib,
                 },
             );
         }
@@ -679,6 +760,24 @@ pub(crate) fn load_packages(
                     DiagnosticKind::DependencyNameMismatch,
                     "dependency key must match the dependency package name",
                     span,
+                ),
+            ));
+        }
+    }
+    for (name, requirement, by) in required {
+        let (root, span) = &provided[&name];
+        let version = &loaded[root].manifest.version;
+        if !crate::package::Version::parse(version)
+            .is_some_and(|version| version.satisfies(requirement))
+        {
+            return Err(SourceError::new(
+                &root_manifest,
+                Diagnostic::of(
+                    DiagnosticKind::IncompatibleDependencyVersions,
+                    format!(
+                        "package '{name}' is required at version {requirement} (by {by}) but the root package provides version {version}; provide {name} {requirement} or a later compatible version"
+                    ),
+                    *span,
                 ),
             ));
         }
@@ -843,12 +942,26 @@ pub(crate) struct Lockfile {
     pub(crate) entries: std::collections::BTreeMap<String, crate::package::LockEntry>,
 }
 
-/// Reads and validates `Tsuzuri.lock` next to the manifest in `directory`, if both exist.
+/// Where the `Tsuzuri.lock` of the project in `directory` is: next to its manifest. The
+/// manifest of a `.tzlib` that is the input is inside it, so its lockfile is the one in the
+/// directory of the file (E29): that of the package when `--emit tzlib` wrote the file there.
+fn lockfile_path(directory: &Path) -> PathBuf {
+    if crate::tzlib::is_archive(directory) {
+        directory.with_file_name("Tsuzuri.lock")
+    } else {
+        directory.join("Tsuzuri.lock")
+    }
+}
+
+/// Reads and validates the `Tsuzuri.lock` of the project in `directory`, if it has a manifest
+/// and a lockfile.
 pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, SourceError> {
-    if fs::symlink_metadata(directory.join("Tsuzuri.toml")).is_err() {
+    if !crate::tzlib::is_archive(directory)
+        && fs::symlink_metadata(directory.join("Tsuzuri.toml")).is_err()
+    {
         return Ok(None);
     }
-    let path = directory.join("Tsuzuri.lock");
+    let path = lockfile_path(directory);
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -901,13 +1014,13 @@ pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, Source
     }))
 }
 
-/// Finds a git or registry dependency in `Tsuzuri.lock` and the package store
-/// without running git or touching the network.
+/// Finds a git, registry, or `.tzlib` url dependency in `Tsuzuri.lock` and the package
+/// store without running a program or touching the network.
 pub(in crate::driver) fn offline_package(
     lock: Option<&Lockfile>,
     request: &PackageRequest<'_>,
 ) -> Result<Option<Resolution>, SourceError> {
-    use crate::package::DependencySource;
+    use crate::package::{DependencySource, IndexEntrySource};
     let error = |kind: DiagnosticKind, message: String| {
         SourceError::new(
             request.manifest,
@@ -921,7 +1034,10 @@ pub(in crate::driver) fn offline_package(
         DependencySource::Git { url, rev } => (
             lock.entries
                 .get(request.name)
-                .filter(|entry| entry.git == *url && entry.rev == *rev && entry.version.is_none())
+                .filter(|entry| {
+                    matches!(&entry.source, IndexEntrySource::Git { git, rev: locked } if git == url && locked == rev)
+                        && entry.version.is_none()
+                })
                 .ok_or_else(|| {
                     error(DiagnosticKind::LockfileEntryMissing, format!(
                         "Tsuzuri.lock does not record git dependency '{}' at this url and rev; run tsuzuri fetch",
@@ -929,6 +1045,22 @@ pub(in crate::driver) fn offline_package(
                     ))
                 })?,
             "git dependency",
+        ),
+        DependencySource::Tzlib { url, sha256 } => (
+            lock.entries
+                .get(request.name)
+                .filter(|entry| {
+                    matches!(&entry.source, IndexEntrySource::Tzlib { url: locked } if locked == url)
+                        && entry.sha256 == *sha256
+                        && entry.version.is_none()
+                })
+                .ok_or_else(|| {
+                    error(DiagnosticKind::LockfileEntryMissing, format!(
+                        "Tsuzuri.lock does not record .tzlib dependency '{}' at this url and sha256; run tsuzuri fetch",
+                        request.name
+                    ))
+                })?,
+            ".tzlib dependency",
         ),
         DependencySource::Registry(requirement) => (
             lock.entries
@@ -955,7 +1087,9 @@ pub(in crate::driver) fn offline_package(
         )
     })?;
     // Check for a symbolic link before the walk canonicalizes the root.
-    let root = store.join("git").join(&entry.sha256);
+    let root = store
+        .join(entry.source.store_directory())
+        .join(&entry.sha256);
     if !fs::symlink_metadata(&root)
         .is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
     {
@@ -1511,7 +1645,8 @@ impl Project {
                     fs::canonicalize(directory.join(path)).ok()
                 }
                 crate::package::DependencySource::Git { .. }
-                | crate::package::DependencySource::Registry(_) => None,
+                | crate::package::DependencySource::Registry(_)
+                | crate::package::DependencySource::Tzlib { .. } => None,
             })
             .collect();
         let mut native = LinkInputs::default();
@@ -1609,7 +1744,7 @@ impl Project {
         // The lockfile, too, is protected from outputs and keys the build cache.
         if let Some(lock) = lock {
             manifests.push(SourceFile {
-                path: directory.join("Tsuzuri.lock"),
+                path: lockfile_path(directory),
                 relative_path: PathBuf::from("Tsuzuri.lock"),
                 name: "Tsuzuri.lock".to_owned(),
                 text: lock.text,

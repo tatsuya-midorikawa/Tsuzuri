@@ -68,6 +68,7 @@ Usage:
   tsuzuri new directory [--namespace NAME] [--no-agent-files]
   tsuzuri fetch directory [--json]
   tsuzuri publish directory --git URL --rev COMMIT [--json]
+  tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
   tsuzuri api-diff old new [--effective] [--json]
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] [--result TYPE] [--takes TYPE]...
@@ -171,9 +172,16 @@ the std index. --agents and --llms-txt print the AGENTS.md and llms.txt of the p
 ({ git = \"https://...\", rev = \"<40-hex commit>\" }) and the registry dependencies
 ({ version = \"1.2.3\" }, the minimal versions that satisfy every requirement in the
 [registry] index) with git 2.32 or later into the package store (packages/ in the
-build cache) and records them in Tsuzuri.lock. Other commands never run git or
-use the network; they read Tsuzuri.lock and the store. `tsuzuri publish` checks a
-package and prints the registry index entry of its commit; it changes no registry.
+build cache) and records them in Tsuzuri.lock. A .tzlib dependency
+({ tzlib = \"https://.../name.tzlib\", sha256 = \"<64-hex content hash>\" }) and a registry
+version that is published as a .tzlib are one file: a file:/// url is read, an https:// url is
+downloaded with curl (TSUZURI_CURL names the program; on Windows the curl.exe of System32
+comes before PATH), and the file is unpacked into the store only when it is a valid .tzlib
+with that content hash. Other commands never run git or curl or use the network; they read
+Tsuzuri.lock and the store. `tsuzuri publish` checks a package and prints the registry index
+entry of its commit (--git and --rev), or with --tzlib-url URL the entry of its .tzlib at
+that url, for a package directory (--tzlib FILE checks that FILE was built from it) or for
+the .tzlib itself. It changes no registry and downloads no .tzlib.
 `tsuzuri api-diff old new` lists, one line per change, how the public API of the package or
 project in `new` differs from `old` (each a directory, a file in the root directory, or a .tzlib): a
 removed or changed declaration, a record field or union case that was added, and a class method
@@ -3367,8 +3375,10 @@ fn fetch_dependencies(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// `tsuzuri publish directory --git URL --rev COMMIT [--json]`: checks the package
-/// and prints the registry index entry of that commit. It changes no registry.
+/// `tsuzuri publish directory --git URL --rev COMMIT [--json]`, or
+/// `tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]` (E29):
+/// checks the package and prints the registry index entry of that commit, or of the `.tzlib`
+/// of the package at that url. It changes no registry.
 fn publish_package(arguments: &[OsString]) -> ExitCode {
     let json = arguments.iter().any(|argument| argument == "--json");
     let usage = |kind: DiagnosticKind, message: &str| {
@@ -3380,51 +3390,85 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
         );
         ExitCode::from(2)
     };
-    let (mut directory, mut url, mut rev) = (None, None, None);
+    let (mut input, mut url, mut rev, mut tzlib_url, mut built) = (None, None, None, None, None);
     let mut valid = true;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.to_str() {
             Some("--json") => {}
-            Some("--git") if url.is_none() => {
-                url = rest
+            Some(option @ ("--git" | "--rev" | "--tzlib-url" | "--tzlib")) => {
+                let slot = match option {
+                    "--git" => &mut url,
+                    "--rev" => &mut rev,
+                    "--tzlib-url" => &mut tzlib_url,
+                    _ => &mut built,
+                };
+                valid &= slot.is_none();
+                *slot = rest
                     .next()
                     .and_then(|value| value.to_str())
                     .map(str::to_owned);
-                valid &= url.is_some();
+                valid &= slot.is_some();
             }
-            Some("--rev") if rev.is_none() => {
-                rev = rest
-                    .next()
-                    .and_then(|value| value.to_str())
-                    .map(str::to_owned);
-                valid &= rev.is_some();
-            }
-            _ if directory.is_none() && !argument.to_string_lossy().starts_with('-') => {
-                directory = Some(PathBuf::from(argument));
+            _ if input.is_none() && !argument.to_string_lossy().starts_with('-') => {
+                input = Some(PathBuf::from(argument));
             }
             _ => valid = false,
         }
     }
-    let (Some(directory), Some(url), Some(rev), true) = (directory, url, rev, valid) else {
+    if valid && tzlib_url.is_some() && (url.is_some() || rev.is_some()) {
+        return usage(
+            DiagnosticKind::OptionConflict,
+            "--tzlib-url cannot be combined with --git and --rev: an index entry names a commit or a .tzlib",
+        );
+    }
+    /// What the index entry names.
+    enum Published {
+        Commit { url: String, rev: String },
+        Tzlib { url: String, built: Option<PathBuf> },
+    }
+    let published = match (url, rev, tzlib_url, built) {
+        (Some(url), Some(rev), None, None) => Some(Published::Commit { url, rev }),
+        (None, None, Some(url), built) => Some(Published::Tzlib {
+            url,
+            built: built.map(PathBuf::from),
+        }),
+        _ => None,
+    };
+    let (Some(input), Some(published), true) = (input, published, valid) else {
         return usage(
             DiagnosticKind::UsageError,
-            "publish takes one package directory, --git URL, --rev COMMIT, and optionally --json",
+            "publish takes one package directory, --git URL, --rev COMMIT, and optionally --json, or one package directory or .tzlib, --tzlib-url URL, and optionally --tzlib FILE and --json",
         );
     };
-    if !tsuzuri::package::valid_git_url(&url) {
-        return usage(
-            DiagnosticKind::InvalidPublishGitUrl,
-            tsuzuri::package::GIT_URL_RULE,
-        );
+    match &published {
+        Published::Commit { url, rev } => {
+            if !tsuzuri::package::valid_git_url(url) {
+                return usage(
+                    DiagnosticKind::InvalidPublishGitUrl,
+                    tsuzuri::package::GIT_URL_RULE,
+                );
+            }
+            if !tsuzuri::package::valid_rev(rev) {
+                return usage(
+                    DiagnosticKind::InvalidPublishGitRev,
+                    tsuzuri::package::GIT_REV_RULE,
+                );
+            }
+        }
+        Published::Tzlib { url, .. } => {
+            if !tsuzuri::package::valid_tzlib_url(url) {
+                return usage(
+                    DiagnosticKind::InvalidPublishTzlibUrl,
+                    tsuzuri::package::TZLIB_URL_RULE,
+                );
+            }
+        }
     }
-    if !tsuzuri::package::valid_rev(&rev) {
-        return usage(
-            DiagnosticKind::InvalidPublishGitRev,
-            tsuzuri::package::GIT_REV_RULE,
-        );
-    }
-    if !directory.join("Tsuzuri.toml").is_file() {
+    // Only the `.tzlib` form takes the package as a `.tzlib`, whose manifest is inside it.
+    let archive =
+        matches!(published, Published::Tzlib { .. }) && tsuzuri::tzlib::is_archive(&input);
+    if !archive && !input.join("Tsuzuri.toml").is_file() {
         return usage(
             DiagnosticKind::ProjectManifestMissing,
             "publish requires a Tsuzuri.toml in the package directory",
@@ -3432,7 +3476,7 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
     }
     // A published package must check like any library first.
     let project = match Project::load_for_tests_with_parallelism(
-        &directory,
+        &input,
         tsuzuri::parallel::Parallelism::command_line(),
     ) {
         Ok(project) => project,
@@ -3445,7 +3489,13 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
         print_diagnostics(&errors, &project, json);
         return ExitCode::FAILURE;
     }
-    match tsuzuri::fetch::publish(&directory, &url, &rev) {
+    let entry = match &published {
+        Published::Commit { url, rev } => tsuzuri::fetch::publish(&input, url, rev),
+        Published::Tzlib { url, built } => {
+            tsuzuri::fetch::publish_tzlib(&input, &project, built.as_deref(), url)
+        }
+    };
+    match entry {
         Ok(entry) => {
             print!("{entry}");
             ExitCode::SUCCESS
