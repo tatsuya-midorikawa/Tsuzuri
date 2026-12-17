@@ -5,7 +5,7 @@
 | ID | E30 |
 | 優先度 | P2（複数の `.tzlib` やパッケージが同一ライブラリの異なる非互換メジャーバージョン `1.x` と `2.x` を参照するダイヤモンド依存を、名前空間衝突・型クラス重複・シンボル衝突なしに透過的に共存させる） |
 | 規模 | L |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [E29](E29-tzlib-distribution-registry-and-mvs.md) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](_completed/E04-packages.md), [E10](_completed/E10-package-registry.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](_completed/E28-tzlib-portable-package-archive.md), [E29](E29-tzlib-distribution-registry-and-mvs.md) |
 | 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [A37](_completed/A37-index-base-place-borrow.md), [G19](_completed/G19-editions-compatibility.md), [G26](_completed/G26-facts-model.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
@@ -38,7 +38,7 @@
 
 ### 着手条件
 
-- [E28](E28-tzlib-portable-package-archive.md) と [E29](E29-tzlib-distribution-registry-and-mvs.md) が完了していること。
+- [E28](_completed/E28-tzlib-portable-package-archive.md) と [E29](E29-tzlib-distribution-registry-and-mvs.md) が完了していること。
 - GUIDE-LITE §3 の基準コマンドが通り、ベースライン通過件数を控えていること。
 
 ### 停止条件
@@ -65,7 +65,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- [E28](E28-tzlib-portable-package-archive.md) / [E29](E29-tzlib-distribution-registry-and-mvs.md): `tzlib::Archive`、`Tsuzuri.lock` `format: 3`、MVS 解決。
+- [E28](_completed/E28-tzlib-portable-package-archive.md) / [E29](E29-tzlib-distribution-registry-and-mvs.md): `tzlib::Archive`、`Tsuzuri.lock` `format: 3`、MVS 解決。
 
 ### 1. `(name, series)` 単位の依存解決とマニフェストエイリアス構文
 

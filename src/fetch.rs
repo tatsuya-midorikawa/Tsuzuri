@@ -576,25 +576,7 @@ impl Fetcher {
                 ),
             )
         };
-        // Opening the build cache first writes its marker, so builds keep using the root.
-        crate::cache::BuildCache::open(&root).map_err(|error| unusable(error.to_string()))?;
-        let store = root.join("packages");
-        for directory in [store.clone(), store.join("git")] {
-            match fs::create_dir(&directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(unusable(error.to_string())),
-            }
-            if !fs::symlink_metadata(&directory)
-                .is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
-            {
-                return Err(unusable(format!(
-                    "{} is not a directory",
-                    directory.display()
-                )));
-            }
-        }
-        let store = fs::canonicalize(&store).map_err(|error| unusable(error.to_string()))?;
+        let store = crate::cache::open_package_store(&root, "git").map_err(unusable)?;
         self.store = Some(store.clone());
         Ok(store)
     }
@@ -1308,7 +1290,7 @@ impl Download {
 }
 
 /// The content hash of a stored package, or `None` when it is missing or damaged.
-fn store_sha256(root: &Path) -> Option<String> {
+pub(crate) fn store_sha256(root: &Path) -> Option<String> {
     if !fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
     {
         return None;

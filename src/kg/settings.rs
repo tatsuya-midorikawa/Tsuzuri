@@ -80,9 +80,13 @@ pub fn resolve(
     })
 }
 
-/// Whether the root of `project` is a project: it has a manifest, or a regular `Main.tz`.
+/// Whether the root of `project` is a project: it has a manifest, or a regular `Main.tz`. A
+/// `.tzlib` that a command takes as its input (E28) is a file, which has no `target/` for a graph.
 pub fn is_project(project: &Project) -> bool {
-    project.root_package.is_some()
+    project
+        .root_package
+        .as_ref()
+        .is_some_and(|package| !project.archives.contains_key(&package.root))
         || project.project_directory().is_some_and(|root| {
             std::fs::symlink_metadata(root.join("Main.tz")).is_ok_and(|metadata| metadata.is_file())
         })

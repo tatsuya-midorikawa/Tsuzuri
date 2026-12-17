@@ -2354,6 +2354,8 @@ mod tests {
                 .iter()
                 .map(|child| ((*child).to_owned(), PathBuf::from(format!("/work/{child}"))))
                 .collect(),
+            archive_files: Vec::new(),
+            archive: None,
         }
     }
 

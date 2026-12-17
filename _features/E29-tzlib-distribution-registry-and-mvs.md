@@ -5,7 +5,7 @@
 | ID | E29 |
 | 優先度 | P2（Git リポジトリなしでの `.tzlib` URL 配布・カスタムレジストリ公開と、複数 `.tzlib` が同一ライブラリの異なる互換バージョンを参照するダイヤモンド依存の MVS 単一解決を実現する） |
 | 規模 | M |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](E28-tzlib-portable-package-archive.md), [E10](_completed/E10-package-registry.md) |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](_completed/E28-tzlib-portable-package-archive.md), [E10](_completed/E10-package-registry.md) |
 | 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E04](_completed/E04-packages.md), [E15](_completed/E15-trust-boundary-and-capabilities.md), [E31](E31-manifest-target-sources-and-check-target.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
@@ -25,7 +25,7 @@
 
 ## 目的
 
-[E28](E28-tzlib-portable-package-archive.md) で単一ファイル `.tzlib` の生成とローカル参照が可能になるが、実用的なエコシステム配布には ① GitHub Releases や社内アーティファクトサーバーに置いた `.tzlib` を URL＋SHA-256 またはカスタムレジストリ経由で取得・公開する仕組みと、② 複数の `.tzlib` が共通依存ライブラリの別々のマイナー/パッチ版（例: `1.1.0` と `1.3.0`）を参照した際に重複エラーを起こさず 1 つの互換バージョンへ統合する仕組みが必要である。
+[E28](_completed/E28-tzlib-portable-package-archive.md) で単一ファイル `.tzlib` の生成とローカル参照が可能になるが、実用的なエコシステム配布には ① GitHub Releases や社内アーティファクトサーバーに置いた `.tzlib` を URL＋SHA-256 またはカスタムレジストリ経由で取得・公開する仕組みと、② 複数の `.tzlib` が共通依存ライブラリの別々のマイナー/パッチ版（例: `1.1.0` と `1.3.0`）を参照した際に重複エラーを起こさず 1 つの互換バージョンへ統合する仕組みが必要である。
 
 本チケットでは、[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30) の第 2 段階として `.tzlib` のリモート・レジストリ配布と **MVS による互換バージョン単一化** を実装する。
 
@@ -33,7 +33,7 @@
 
 ### 着手条件
 
-- [E28](E28-tzlib-portable-package-archive.md) が完了していること。
+- [E28](_completed/E28-tzlib-portable-package-archive.md) が完了していること。
 - GUIDE-LITE §3 の基準コマンドが通り、ベースライン通過件数を控えていること。
 
 ### 停止条件
@@ -58,7 +58,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-- [E28](E28-tzlib-portable-package-archive.md): `tzlib::Archive`（`decode`, `content_sha256`, `materialize_in_store`）。
+- [E28](_completed/E28-tzlib-portable-package-archive.md): `tzlib::Archive`（`decode`, `content_sha256`, `materialize_in_store`）。
 - [E10](_completed/E10-package-registry.md): `Version::satisfies`・`Version::series`、`Fetcher::select`。
 
 ### 1. マニフェストの `.tzlib` URL 依存構文

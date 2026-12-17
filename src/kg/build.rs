@@ -144,12 +144,10 @@ pub fn protect(dir: &Path, project: &Project) -> Result<(), Diagnostic> {
         return Ok(());
     };
     let mut canonical_parents: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+    // E28: the file of a `.tzlib` package, not the paths of its sources, which need not exist.
     if project
-        .sources
-        .iter()
-        .chain(&project.manifests)
-        .filter(|source| source.origin == crate::check::ModuleOrigin::User)
-        .any(|source| source_under_dir(&source.path, &canonical_dir, &mut canonical_parents))
+        .input_files(|source| source.origin == crate::check::ModuleOrigin::User)
+        .any(|file| source_under_dir(file, &canonical_dir, &mut canonical_parents))
     {
         return Err(Diagnostic::of(
             DiagnosticKind::KgNotOurs,

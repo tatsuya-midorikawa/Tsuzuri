@@ -212,6 +212,20 @@ try {
     executable.stop();
   }
 
+  // 7c: a library without Main.tz packed into a .tzlib (E28). `--emit tzlib` reads the package without an entry, as
+  // `test` does, and so does the watch: a save starts the next run, and the file holds the new text.
+  const library = join(root, "lib");
+  mkdirSync(library);
+  save(join(library, "Tsuzuri.toml"), "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n");
+  save(join(library, "One.tz"), "def one :: i64 = 1\n");
+  const packing = watch(["build", "lib", "--emit", "tzlib", "-o", "out/lib.tzlib"]);
+  assert.equal((await packing.run(1)).exit, 0);
+  assert.match(readFileSync(join(out, "lib.tzlib"), "latin1"), /def one :: i64 = 1\n/);
+  save(join(library, "One.tz"), "def one :: i64 = 22\n");
+  assert.equal((await packing.run(2)).exit, 0);
+  assert.match(readFileSync(join(out, "lib.tzlib"), "latin1"), /def one :: i64 = 22\n/);
+  packing.stop();
+
   // 8: --json reports each run as one JSON object, and the run's own diagnostics as JSON too.
   save(main, "42\n");
   const json = watch(["check", "app", "--json"]);
