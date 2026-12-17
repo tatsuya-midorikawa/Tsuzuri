@@ -1223,6 +1223,28 @@ pub(crate) fn package_store() -> Option<PathBuf> {
     default_root().map(|root| root.join("packages"))
 }
 
+/// Opens the package store under the cache `root` for the packages of `kind` (`git` for fetched
+/// commits, `tzlib` for unpacked `.tzlib` files): the canonical `<root>/packages`, with its
+/// `<kind>` directory made. The error says why the root cannot hold packages.
+pub(crate) fn open_package_store(root: &Path, kind: &str) -> Result<PathBuf, String> {
+    // Opening the build cache first writes its marker, so builds keep using the root.
+    BuildCache::open(root).map_err(|error| error.to_string())?;
+    let store = root.join("packages");
+    for directory in [store.clone(), store.join(kind)] {
+        match fs::create_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        if !fs::symlink_metadata(&directory)
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
+        {
+            return Err(format!("{} is not a directory", directory.display()));
+        }
+    }
+    fs::canonicalize(&store).map_err(|error| error.to_string())
+}
+
 /// The parts of the output path that the artifact records. Other artifacts are reused for any path.
 fn hash_output_path(
     hash: &mut Sha256,
@@ -3752,6 +3774,8 @@ mod tests {
             capabilities: None,
             windows: Default::default(),
             macos: Default::default(),
+            archive_files: Default::default(),
+            archives: Default::default(),
         };
         let options = BuildOptions::default();
         let links = crate::driver::LinkInputs::default();
@@ -4080,6 +4104,8 @@ mod tests {
             capabilities: None,
             windows: Default::default(),
             macos: Default::default(),
+            archive_files: Default::default(),
+            archives: Default::default(),
         };
         let options = BuildOptions {
             emit: Emit::Object,
@@ -4857,6 +4883,8 @@ mod tests {
             capabilities: None,
             windows: Default::default(),
             macos: Default::default(),
+            archive_files: Default::default(),
+            archives: Default::default(),
         };
         let links = crate::driver::LinkInputs::default();
         let frontend = InputFrontendSettings {

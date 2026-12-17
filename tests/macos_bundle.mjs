@@ -393,6 +393,21 @@ try {
       assert.match(message, /^'Probe\.app\.dSYM' exists and is not the dSYM of 'dev\.example\.probe'/);
       assert.equal(kept(), info);
       rmSync(foreign, { recursive: true });
+      // A bundle that holds a .tzlib dependency of the build is not replaced either, with the
+      // package store and without it: the file counts, which the paths of its sources do not name.
+      const numbers = join(scratch, "e5-numbers");
+      mkdirSync(numbers);
+      writeFileSync(join(numbers, "Tsuzuri.toml"), '[package]\nname = "numbers"\nversion = "0.1.0"\n');
+      writeFileSync(join(numbers, "One.tz"), "def one :: i64\nfn one = 1\n");
+      const archive = join(bundle, "numbers.tzlib");
+      must(compiler, ["build", numbers, "--emit", "tzlib", "-o", archive]);
+      const dependent = project('[dependencies]\nnumbers = { path = "../e5/Probe.app/numbers.tzlib" }\n' + PROBE_MACOS);
+      for (const env of [baseEnv, { ...baseEnv, TSUZURI_CACHE_DIR: "" }]) {
+        rejected(["build", dependent, "--emit", "app", "-O0", "-o", bundle], "E2003", "output_overwrites_input", { env });
+        assert.ok(existsSync(archive), "the .tzlib in the bundle stays");
+      }
+      rmSync(archive);
+      assert.equal(kept(), info);
 
       // A codesign that fails: the bundle of the build before stays, and nothing else is left.
       const fake = join(scratch, "fake-bin");

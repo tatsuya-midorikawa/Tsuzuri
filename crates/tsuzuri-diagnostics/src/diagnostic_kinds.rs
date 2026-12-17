@@ -1141,6 +1141,13 @@ diagnostic_kinds! {
         // E1009
         (FloatLiteralInexact, "float_literal_inexact", "E1009"),
     }
+    since "2026.12.14+stable.1" {
+        // E1017
+        (TzlibTooLarge, "tzlib_too_large", "E1017"),
+        // E2007
+        (TzlibChecksumMismatch, "tzlib_checksum_mismatch", "E2007"),
+        (TzlibInvalid, "tzlib_invalid", "E2007"),
+    }
 }
 
 impl DiagnosticKind {

@@ -6,7 +6,7 @@
 | 分類 | Wave（実装単位の親チケット。Wave 4 の対象外で未完了のまま残る `_features/`・`_perfs/` のチケット 6 件をすべて束ねる Wave 5。性能施策は含まない） |
 | 優先度 | P2（子チケット 6 件はすべて P2。Git リポジトリなしでのライブラリ配布、バージョンの違う共通依存の共存、1 つのパッケージへの OS 別バックエンドの同居を実現する。あわせて、原因が確定していない macOS の CI の異常終了の調査を閉じる） |
 | 規模 | XL（子チケット 6 件：`E28` M・`E29` M・`E30` L・`E31` M・`E32` M・`G64` S。`E28`〜`E32` は影響ファイルが重なるので並列にできず、1 本の直列レーンが M 4 件と L 1 件になる） |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../_features/E28-tzlib-portable-package-archive.md), [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md), [E30](../_features/E30-package-series-isolation-and-scoped-deps.md), [E31](../_features/E31-manifest-target-sources-and-check-target.md), [E32](../_features/E32-cfg-conditional-compilation-attribute.md), ([G64](../_features/G64-macos-test-process-heap-corruption-abort.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../_features/_completed/E28-tzlib-portable-package-archive.md), [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md), [E30](../_features/E30-package-series-isolation-and-scoped-deps.md), [E31](../_features/E31-manifest-target-sources-and-check-target.md), [E32](../_features/E32-cfg-conditional-compilation-attribute.md), ([G64](../_features/G64-macos-test-process-heap-corruption-abort.md)) |
 | 後続 | – |
 | 関連 | [PW00](_completed/PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](_completed/PW01-wave1-approval-free-p0-measures.md)（`_features/` の子チケットを束ねた Wave の前例）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン）, [G57](../_features/_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（`G64` の crash report の手順）, [E04](../_features/_completed/E04-packages.md), [E10](../_features/_completed/E10-package-registry.md), [E15](../_features/_completed/E15-trust-boundary-and-capabilities.md), [G15](../_features/_completed/G15-platform-targets.md), [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの縮小解析。`E30`・`E31` がキャッシュキーを変える）, [GUIDE D-73](../_features/GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30), [GUIDE D-74](../_features/GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) |
 | 子チケット | E28・E29・E30・E31・E32（実装）、G64（条件付き。調査を閉じる判定）。6 件とも `_features/` にある |
@@ -57,7 +57,7 @@
 
 | ID | 内容 | 優先 | 規模 | 状態 | 未完了の依存 | 決定 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [E28](../_features/E28-tzlib-portable-package-archive.md) | 単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応） | P2 | M | todo | – | 確定（D-73） |
+| [E28](../_features/_completed/E28-tzlib-portable-package-archive.md) | 単一ファイルライブラリパッケージ `.tzlib`（Thin 正規化ソースアーカイブの出力・検証・ローカル参照・CLI 対応） | P2 | M | todo | – | 確定（D-73） |
 | [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` のリモート配布・レジストリ統合と MVS 単一バージョン解決 | P2 | M | todo | E28 | 確定（D-73） |
 | [E30](../_features/E30-package-series-isolation-and-scoped-deps.md) | パッケージ系列別アイソレーションと直接依存スコープ解決 | P2 | L | todo | E28, E29 | 確定（D-73） |
 | [E31](../_features/E31-manifest-target-sources-and-check-target.md) | マニフェストのターゲット別ソース選択 `[sources]` と `check`／`audit` のターゲット対応 | P2 | M | todo | （E28。弱い依存） | 確定（D-74） |
@@ -119,7 +119,7 @@ Wave 5 の中では、`E28`〜`E32` のどの 2 件も 5 個以上のファイ�
 | 順 | ID | 内容 | 規模 | 利用者から見える主な変更 |
 | --- | --- | --- | --- | --- |
 | 0 | [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) | 異常終了の調査を閉じる判定（条件付き。「`G64` の扱い」） | S | なし（調査の記録。原因が分かった場合はその修正） |
-| 1 | [E28](../_features/E28-tzlib-portable-package-archive.md) | Thin 正規化ソースアーカイブ `.tzlib` の出力・検証・ローカル参照 | M | `tsuzuri build --emit tzlib`、`path = ".../*.tzlib"` 依存、`check`／`api-diff`／`doc`／`audit` の `.tzlib` 入力、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`（`E2007`）・`tzlib_too_large`（`E1017`） |
+| 1 | [E28](../_features/_completed/E28-tzlib-portable-package-archive.md) | Thin 正規化ソースアーカイブ `.tzlib` の出力・検証・ローカル参照 | M | `tsuzuri build --emit tzlib`、`path = ".../*.tzlib"` 依存、`check`／`api-diff`／`doc`／`audit` の `.tzlib` 入力、診断 kind `tzlib_invalid`・`tzlib_checksum_mismatch`（`E2007`）・`tzlib_too_large`（`E1017`） |
 | 2 | [E29](../_features/E29-tzlib-distribution-registry-and-mvs.md) | `.tzlib` の URL 取得・レジストリ公開と、MVS による互換バージョンの統合 | M | `{ tzlib = "https://...", sha256 = "..." }` 依存、`tsuzuri publish --tzlib-url`・`--tzlib`、環境変数 `TSUZURI_CURL`、`Tsuzuri.lock` `format: 3`、診断 kind `tzlib_download_failed`（`E2007`） |
 | 3 | [E30](../_features/E30-package-series-isolation-and-scoped-deps.md) | `(name, series)` 単位の複数メジャーバージョンの共存、直接依存スコープ、パッケージ単位のオーファン規則 | L | `[dependencies]` の `package`／`namespace` エイリアス、`duplicate_dependency_namespace`（`E1011`）、版番号付きの `E1003`、全型クラスへの `E1016` の拡張 |
 | 4 | [E31](../_features/E31-manifest-target-sources-and-check-target.md) | `Tsuzuri.toml` の `[sources]`（`common`・`excludes`・ターゲット 5 キー）と、`check`／`audit` の `--target` | M | `[sources]` セクション、`tsuzuri check --target`・`tsuzuri audit --target`、診断 kind `invalid_sources_entry`・`duplicate_sources_entry`・`nested_sources_directory`（`E0002`） |

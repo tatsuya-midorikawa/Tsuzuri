@@ -44,8 +44,8 @@ Tsuzuri - a statically typed language with ownership, powered by LLVM
 Usage:
     tsuzuri lsp
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
-  tsuzuri check source.tz|source.tt|source.tc|directory [--json] [--report parallel]
-    tsuzuri doc source.tz|source.tt|source.tc|directory -o outdir [--json]
+  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel]
+    tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
                              [--target native|wasm32|wasm64|TRIPLE] [--wasm-max-memory SIZE] [--wasm-stack-size SIZE]
@@ -175,7 +175,7 @@ build cache) and records them in Tsuzuri.lock. Other commands never run git or
 use the network; they read Tsuzuri.lock and the store. `tsuzuri publish` checks a
 package and prints the registry index entry of its commit; it changes no registry.
 `tsuzuri api-diff old new` lists, one line per change, how the public API of the package or
-project in `new` differs from `old` (each a directory, or a file in the root directory): a
+project in `new` differs from `old` (each a directory, a file in the root directory, or a .tzlib): a
 removed or changed declaration, a record field or union case that was added, and a class method
 added without a default are `breaking`; an added declaration, a documentation change and a new
 `@deprecated` tag are `non-breaking`. It reads the declarations as `tsuzuri doc` shows them,
@@ -249,7 +249,7 @@ Build options:
                             Tsuzuri.toml [wasm] max-memory/stack-size set project defaults
     --emit KIND            exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv,
                          spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py,
-                         bindings-cpp, bindings-swift, or app
+                         bindings-cpp, bindings-swift, app, or tzlib
                          Default: exe for native, wasm for wasm32 and wasm64
                          wgsl writes the strict WebGPU compute shader of the one exported kernel
                          (i32 or i32u lanes); wgsl-relaxed also allows f32 lanes and values,
@@ -272,6 +272,13 @@ Build options:
                          required), its icon, resources and embedded libraries, signed ad hoc
                          or as [macos] sign_identity, entitlements, hardened_runtime and timestamp say;
                          -g writes NAME.app.dSYM
+                         tzlib checks the package of a directory with Tsuzuri.toml (Main.tz is not
+                         needed) and writes it as one file, NAME.tzlib by default: the manifest and
+                         the .tz, .tt, and .tc sources with LF line endings, the same bytes on every
+                         host, without its dependencies. Another package names the file with
+                         path = \"vendor/NAME.tzlib\" in [dependencies]; check, doc, api-diff, and
+                         audit also take a .tzlib as their input. It takes no target, optimization,
+                         or other code generation option
   -O0, -O1, -O2, -O3    LLVM optimization level (default: -O3; no fast-math)
   -Os, -Oz               Optimize for size (LLVM -Os or -Oz) with build and run; test and bench
                          take -O0 to -O3. Language semantics, traps, and debug information do
@@ -1358,10 +1365,11 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                             Some("bindings-cpp") => Emit::BindingsCpp,
                             Some("bindings-swift") => Emit::BindingsSwift,
                             Some("app") => Emit::App,
+                            Some("tzlib") => Emit::Tzlib,
                             _ => {
                                 return Err(command_line_error(
                                     DiagnosticKind::OptionInvalidValue,
-                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, or app",
+                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, or tzlib",
                                 ));
                             }
                         },
@@ -1561,6 +1569,14 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             } else {
                 "WGSL output does not use target, optimization, or CPU options"
             },
+        ));
+    }
+    // E28: the options with a default, which `BuildOptions::validate` cannot tell from an option
+    // that was not given.
+    if emit == Some(Emit::Tzlib) && (target.is_some() || optimization.is_some() || cpu.is_some()) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionRequiresBuild,
+            driver::TZLIB_OPTIONS,
         ));
     }
     if (wasm_simd || wasm_threads || wasm_jspi || wasm_webgpu || wasm_net || wasm_tail_call)
@@ -2077,6 +2093,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     if let Some(error) = output.as_deref().and_then(|output| {
         driver::bindings_output_error(options.emit, output)
             .or_else(|| driver::app_output_error(options.emit, output))
+            .or_else(|| driver::tzlib_output_error(options.emit, output))
             .or_else(|| driver::shared_output_error(options, output))
     }) {
         return Err(error);
@@ -2405,6 +2422,9 @@ fn run_action(
         Action::Fmt => unreachable!("formatting runs before compilation"),
         Action::Test => unreachable!("tests use an isolated runner"),
         Action::Bench => unreachable!("benchmarks use an isolated runner"),
+        Action::Build if arguments.options.emit == Emit::Tzlib => {
+            driver::build_tzlib(project, arguments.output.as_deref()).map(|()| Vec::new())
+        }
         Action::Build => driver::build_with_profiles(
             module,
             project,
@@ -3758,10 +3778,14 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
         return ExitCode::from(2);
     };
     let json = arguments.json;
-    let project = match Project::load_with_parallelism(
-        &arguments.path,
-        tsuzuri::parallel::Parallelism::command_line(),
-    ) {
+    let cli_par = tsuzuri::parallel::Parallelism::command_line();
+    // E28: a `.tzlib` is a package without an entry.
+    let loaded = if tsuzuri::tzlib::is_archive(&arguments.path) {
+        Project::load_for_tests_with_parallelism(&arguments.path, cli_par)
+    } else {
+        Project::load_with_parallelism(&arguments.path, cli_par)
+    };
+    let project = match loaded {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
@@ -4537,11 +4561,34 @@ fn cli(
         let _ = err.write_all(response.stderr.as_bytes());
         return response.exit;
     }
+    // E28: `check` and `doc` take a `.tzlib` (as `api-diff` and `audit` do); the commands that
+    // make a program take the sources of an application, which names the file in [dependencies].
+    let archive = tsuzuri::tzlib::is_archive(&arguments.input);
+    if archive && !matches!(arguments.action, Action::Check | Action::Doc) {
+        write_diagnostic(
+            err,
+            &command_line_error(
+                DiagnosticKind::InputExtensionInvalid,
+                "a .tzlib is an input of check, doc, api-diff, and audit only; to build with it, name it in [dependencies] as { path = \"...\" }",
+            ),
+            &arguments.input,
+            "",
+            json,
+        );
+        return EXIT_FAILURE;
+    }
+    // A package is read whole, without an entry: `--emit tzlib` writes one, and a `.tzlib` is one.
+    let package =
+        archive || (arguments.action == Action::Build && arguments.options.emit == Emit::Tzlib);
+    // E28: `--no-cache` keeps the `.tzlib` dependencies out of the package store.
+    let _in_memory = tsuzuri::tzlib::InMemoryScope::enter(!arguments.options.cache);
     let load_time = tsuzuri::timings::Phase::start("load");
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
     let loaded = if arguments.test_doc {
         Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
-    } else if matches!(arguments.action, Action::Test | Action::Bench) {
+    } else if matches!(arguments.action, Action::Test | Action::Bench)
+        || (package && arguments.action != Action::Doc)
+    {
         Project::load_for_tests_with_parallelism(&arguments.input, cli_par)
     } else if arguments.action == Action::Doc {
         Project::load_for_docs_with_parallelism(&arguments.input, cli_par)
@@ -4583,6 +4630,8 @@ fn cli(
         // bench loads the same sources as test (`Project::load_for_tests`).
         Action::Test | Action::Bench => driver::AnalysisKind::Tests,
         Action::Doc => driver::AnalysisKind::Docs,
+        // As does a package (E28).
+        _ if package => driver::AnalysisKind::Tests,
         _ => driver::AnalysisKind::Program,
     };
     // G28: a BASE of `test --affected` that is a graph directory is read whole before this command
@@ -5276,13 +5325,20 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
     if let Some(code) = invalid_thread_setting(&mut io::stderr(), json) {
         return ExitCode::from(code);
     }
+    // E28: the snapshots load the project as the runs do, also under `--no-cache`.
+    let _in_memory = tsuzuri::tzlib::InMemoryScope::enter(!parsed.options.cache);
     // The snapshot comes before the run: a save during the run starts another run. The state
     // remembers the sources that the runs and the snapshots read, so that a run opens only the
     // files that changed, and pins the compiler that started the watch.
     let mut resident = tsuzuri::resident::ResidentState::new();
     let mut watcher = {
         let _scope = tsuzuri::resident::Scope::enter(&mut resident);
-        tsuzuri::watch::Watcher::new(&parsed.input, parsed.action == Action::Test)
+        tsuzuri::watch::Watcher::new(
+            &parsed.input,
+            // E28: `--emit tzlib` reads the package without an entry, as `test` does.
+            parsed.action == Action::Test
+                || (parsed.action == Action::Build && parsed.options.emit == Emit::Tzlib),
+        )
     };
     let mut run = 0_u64;
     loop {
@@ -5708,6 +5764,94 @@ mod tests {
     fn parse_repl(values: &[&str]) -> Result<tsuzuri::repl::ReplOptions, String> {
         parse_repl_arguments(&values.iter().map(OsString::from).collect::<Vec<_>>())
             .map_err(|error| error.message.clone())
+    }
+
+    /// E28: `--emit tzlib` writes sources, so every option of code generation is `E2000`.
+    #[test]
+    fn emit_tzlib_takes_no_code_generation_option() {
+        let plain = parse(&["build", "Lib", "--emit", "tzlib"]).unwrap();
+        assert_eq!(plain.options.emit, Emit::Tzlib);
+        assert_eq!(plain.output, None);
+        for output in ["out/geometry-core-0.2.0.tzlib", "Geometry.TZLIB"] {
+            let named = parse(&["build", "Lib", "--emit", "tzlib", "-o", output]).unwrap();
+            assert_eq!(named.output.as_deref(), Some(Path::new(output)));
+        }
+        for extra in [
+            &["--deny-warnings"][..],
+            &["--json"],
+            &["--no-cache"],
+            &["--no-server"],
+            &["--warn", "implicit-copy"],
+        ] {
+            let values = [&["build", "Lib", "--emit", "tzlib"], extra].concat();
+            assert!(parse(&values).is_ok(), "{extra:?}");
+        }
+        for output in ["out/geometry.zip", "out/geometry", "out/geometry.tzlib.bak"] {
+            assert_eq!(
+                parse(&["build", "Lib", "--emit", "tzlib", "-o", output]).unwrap_err(),
+                "tzlib output must end with '.tzlib'"
+            );
+        }
+        for extra in [
+            &["--target", "native"][..],
+            &["--target", "wasm32"],
+            &["--target", "x86_64-unknown-linux-gnu"],
+            &["-O0"],
+            &["-O3"],
+            &["-Os"],
+            &["-Oz"],
+            &["--cpu", "generic"],
+            &["--cpu", "native"],
+            &["--backend", "llvm"],
+            &["--backend", "fast"],
+            &["--lto", "full"],
+            &["--lto", "thin"],
+            &["-g"],
+            &["--debug-info"],
+            &["--debug-output"],
+            &["--strip"],
+            &["--trap-info"],
+            &["--trap-mode", "return"],
+            &["--overflow-report"],
+            &["--allocator", "system"],
+            &["--freestanding"],
+            &["--subsystem", "console"],
+            &["--cet-compat", "on"],
+            &["--cf-guard", "off"],
+            &["--wasm-feature", "simd128"],
+            &["--wasm-host", "wasi"],
+            &["--wasm-max-memory", "1MiB"],
+            &["--wasm-stack-size", "64KiB"],
+            &["--wasm-opt"],
+        ] {
+            let values = [&["build", "Lib", "--emit", "tzlib"], extra].concat();
+            assert_eq!(
+                parse(&values).unwrap_err(),
+                driver::TZLIB_OPTIONS,
+                "{extra:?}"
+            );
+        }
+        // These have their own message, which names `--emit exe` or the output they need.
+        for extra in [
+            &["--emit-relocs"][..],
+            &["--debug-map"],
+            &["--profile-generate", "profiles"],
+            &["--profile-use", "app.profdata"],
+            &["--bolt-use", "app.fdata"],
+            &["--link", "host.o"],
+            &["-l", "m"],
+            &["-L", "lib"],
+            &["--framework", "AppKit"],
+            &["-F", "Frameworks"],
+            &["--rpath", "@loader_path"],
+        ] {
+            let values = [&["build", "Lib", "--emit", "tzlib"], extra].concat();
+            assert!(parse(&values).is_err(), "{extra:?}");
+        }
+        // The other commands take no `--emit`.
+        for command in ["check", "run", "test", "doc"] {
+            assert!(parse(&[command, "Lib", "--emit", "tzlib"]).is_err());
+        }
     }
 
     #[test]
@@ -7431,7 +7575,7 @@ mod tests {
         for (values, message) in [
             (
                 vec!["build", "A.tz", "--emit", "bindings-ts"],
-                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, or app",
+                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, or tzlib",
             ),
             (
                 vec!["build", "A.tz", "--emit", "bindings-js"],

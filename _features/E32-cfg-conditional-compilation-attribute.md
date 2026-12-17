@@ -7,7 +7,7 @@
 | 規模 | M |
 | 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E31](E31-manifest-target-sources-and-check-target.md), [G15](_completed/G15-platform-targets.md) |
 | 後続 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
-| 関連 | [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
+| 関連 | [E15](_completed/E15-trust-boundary-and-capabilities.md), [E28](_completed/E28-tzlib-portable-package-archive.md), [G17](_completed/G17-incremental-compilation.md), [PB20](../_perfs/_completed/PB20-dependency-package-analysis-and-object-cache.md) |
 | 親 | [PW05](../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | todo |
 | 起票 | 2026-12-16（HEAD `877dc284`）。2026-12-17 に「ドキュメント」「決定事項」「受け入れ条件」「落とし穴」「対象外」の節を追加 |

@@ -74,6 +74,7 @@ pub(crate) mod syntax_codec;
 pub mod target;
 pub mod timings;
 pub mod trap;
+pub mod tzlib;
 pub mod watch;
 pub mod winmd;
 #[doc(hidden)]

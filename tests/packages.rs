@@ -1,4 +1,5 @@
-//! Git dependencies, `Tsuzuri.lock`, `tsuzuri fetch`, and offline builds (E10).
+//! Git dependencies, `Tsuzuri.lock`, `tsuzuri fetch`, and offline builds (E10), and `.tzlib`
+//! files: `--emit tzlib`, `.tzlib` path dependencies, and `.tzlib` inputs (E28).
 //!
 //! Every repository is a local bare repository under the test's own scratch
 //! directory, reached with a `file:///` url: no test uses the network. Fixture
@@ -65,6 +66,23 @@ impl Scratch {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
         command
             .args(arguments)
+            .env("TSUZURI_CACHE_DIR", self.cache());
+        for (key, value) in environment {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    }
+
+    /// Runs the compiler in this scratch directory, whose files the arguments then name.
+    fn here(&self, arguments: &[&str]) -> Output {
+        self.here_with(arguments, &[])
+    }
+
+    fn here_with(&self, arguments: &[&str], environment: &[(&str, &Path)]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        command
+            .args(arguments)
+            .current_dir(&self.0)
             .env("TSUZURI_CACHE_DIR", self.cache());
         for (key, value) in environment {
             command.env(key, value);
@@ -2868,4 +2886,1501 @@ fn manifest_macos_bundle_keys_parse() {
     let project = tsuzuri::driver::Project::load(&scratch.path("app")).expect("project loads");
     assert_eq!(project.macos.bundle_id.as_deref(), Some("dev.example.app"));
     assert_eq!(project.macos.name, None);
+}
+
+// ---- E28: `.tzlib`, a package as one file -------------------------------------------------------
+
+/// A library with a record, a union, a generic function, a type class (`.tt`) and its instance,
+/// a builder (`.tc`), a `const def`, a deprecated function, and a use of `IO` (capability
+/// `stdio`).
+const TZLIB_LIBRARY: &[(&str, &str)] = &[
+    (
+        "Tsuzuri.toml",
+        "[package]\nname = \"geometry-core\"\nversion = \"0.2.0\"\n",
+    ),
+    (
+        "Traits.tt",
+        "class Sized<'a> {\n    def size :: ref 'a -> i64\n}\n",
+    ),
+    (
+        "Choice.tc",
+        "record Result { valid: bool, value: i64 }\n\ndef Return :: own i64 -> Result\nfn Return value = Result { valid: true, value: value }\n\ndef Bind :: own Result -> own (i64 -> Result) -> Result\nfn Bind result next =\n    if result.valid { next result.value } else { result }\n",
+    ),
+    (
+        "Shapes/Area.tz",
+        "/// A point on the plane.\nrecord Point { x: i64, y: i64 }\n\n/// A shape.\nunion Shape =\n    | Square of i64\n    | Empty\n\ninstance Traits.Sized<Point> {\n    fn size point = point.x + point.y\n}\n\ndef twice :: own 'a -> 'a\nfn twice value = value + value\n\ndef area :: ref Shape -> i64\nfn area shape =\n    match shape with\n    | Square side -> side * side\n    | Empty -> 0\n\nconst def scale :: i64 -> i64\nfn scale value = value * 3\n\nconst Scaled: i64 = scale(7)\n\n/// The old area.\n/// @deprecated use area\ndef old_area :: i64 -> i64\nfn old_area side = side * side\n\ndef half :: own i64 -> Choice.Result\nfn half value = Choice {\n    let! checked = Choice.Result { valid: value % 2 == 0, value: value }\n    return checked / 2\n}\n\ndef say :: own string -> IO<unit> = \\text -> IO.puts text\n",
+    ),
+];
+
+/// Uses every declaration of [`TZLIB_LIBRARY`]: 3 + 4 (the instance), 5 * 5 (the union), 10 + 10
+/// (the generic function), 7 * 3 (the constant), 8 / 2 (the builder), and 2 * 2 (the deprecated
+/// function, at line 10 and column 38).
+const TZLIB_APP: &str = "export def answer :: i64\nfn answer = {\n    let point = GeometryCore::Shapes::Area.Point { x: 3, y: 4 };\n    let shape = GeometryCore::Shapes::Area.Square 5;\n    GeometryCore::Traits.Sized.size (ref point)\n        + GeometryCore::Shapes::Area.area (ref shape)\n        + GeometryCore::Shapes::Area.twice 10\n        + GeometryCore::Shapes::Area.Scaled\n        + (GeometryCore::Shapes::Area.half 8).value\n        + GeometryCore::Shapes::Area.old_area 2\n}\n\nanswer()\n";
+const TZLIB_ANSWER: &str = "81\n";
+
+fn write_files(scratch: &Scratch, directory: &str, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        scratch.write(&format!("{directory}/{path}"), text);
+    }
+}
+
+/// The `.tzlib` of `files` by the layout of `docs/language.md`, written here from the layout
+/// alone: the header, the table of contents in byte order of the paths, the files, and the
+/// SHA-256 of all of that. `content` replaces the content hash of the header.
+fn reference_tzlib(files: &[(&str, &str)], content: Option<[u8; 32]>) -> Vec<u8> {
+    let files: BTreeMap<String, &[u8]> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), text.as_bytes()))
+        .collect();
+    let mut bytes = b"TZLIB\0\0\x01".to_vec();
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    let hex = content_sha256(&files);
+    let digest: Vec<u8> = (0..32)
+        .map(|index| u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).unwrap())
+        .collect();
+    bytes.extend_from_slice(content.as_ref().map_or(&digest[..], |content| &content[..]));
+    bytes.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    let mut offset = 0u64;
+    for (path, text) in &files {
+        bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        offset += text.len() as u64;
+    }
+    for text in files.values() {
+        bytes.extend_from_slice(text);
+    }
+    let mut hash = tsuzuri::cache::Sha256::new();
+    hash.update(&bytes);
+    bytes.extend_from_slice(&hash.finalize());
+    bytes
+}
+
+/// The diagnostic kinds of `--json` output, in order.
+fn kinds(output: &Output) -> Vec<String> {
+    stderr(output)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|value| value["kind"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn tzlib_emit_writes_the_same_bytes_for_lf_and_crlf_sources() {
+    let scratch = Scratch::new("tzlib-emit");
+    // The fixture of `content_sha256_matches_independent_reference`; Python's hashlib and struct
+    // over the layout give a file of 222 bytes with this SHA-256.
+    write_files(
+        &scratch,
+        "reference",
+        &[("Tsuzuri.toml", GEOMETRY), ("Point.tz", POINT)],
+    );
+    assert_success(&scratch.here(&["build", "reference", "--emit", "tzlib"]));
+    // Without -o the file is named after the package and stays in its directory.
+    let reference = fs::read(scratch.path("reference/geometry-core.tzlib")).unwrap();
+    assert_eq!(reference.len(), 222);
+    let mut hash = tsuzuri::cache::Sha256::new();
+    hash.update(&reference);
+    assert_eq!(
+        hash.hex(),
+        "b01b3421b834cfcaa988e382d8ef8a0f46aa038379d663e77ffbd24f69ab56cb"
+    );
+
+    // A library without Main.tz, with files that are no part of the package.
+    write_files(&scratch, "lf", TZLIB_LIBRARY);
+    let crlf: Vec<(&str, String)> = TZLIB_LIBRARY
+        .iter()
+        .map(|(path, text)| (*path, text.replace('\n', "\r\n")))
+        .collect();
+    for (path, text) in &crlf {
+        scratch.write(&format!("crlf/{path}"), text);
+    }
+    for (path, text) in [
+        ("README.md", "# Geometry\n"),
+        ("Tsuzuri.lock", "{\"format\": 1, \"packages\": []}\n"),
+        (".hidden/Secret.tz", "def secret :: i64\nfn secret = 1\n"),
+        ("Shapes/.Draft.tz", "def draft :: i64\nfn draft = 1\n"),
+        ("notes/todo.txt", "later\n"),
+    ] {
+        scratch.write(&format!("lf/{path}"), text);
+    }
+    let lf = scratch.path("lf.tzlib");
+    let crlf = scratch.path("crlf.tzlib");
+    assert_success(&scratch.here(&["build", "lf", "--emit", "tzlib", "-o", lf.to_str().unwrap()]));
+    assert_success(&scratch.here(&[
+        "build",
+        "crlf",
+        "--emit",
+        "tzlib",
+        "-o",
+        crlf.to_str().unwrap(),
+    ]));
+    let bytes = fs::read(&lf).unwrap();
+    assert_eq!(bytes, reference_tzlib(TZLIB_LIBRARY, None));
+    assert_eq!(fs::read(&crlf).unwrap(), bytes);
+    let archive = tsuzuri::tzlib::Archive::decode(&bytes, Default::default()).unwrap();
+    assert_eq!(archive.content_sha256, sha256_of(TZLIB_LIBRARY));
+    assert_eq!(
+        archive.files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["Choice.tc", "Shapes/Area.tz", "Traits.tt", "Tsuzuri.toml"]
+    );
+    // A file names the package of its directory, and a `.tzlib` in the directory is no part of
+    // the next one.
+    assert_success(&scratch.here(&["build", "lf/Traits.tt", "--emit", "tzlib"]));
+    assert_eq!(
+        fs::read(scratch.path("lf/geometry-core.tzlib")).unwrap(),
+        bytes
+    );
+    assert_success(&scratch.here(&["build", "lf", "--emit", "tzlib"]));
+    assert_eq!(
+        fs::read(scratch.path("lf/geometry-core.tzlib")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn tzlib_emit_refuses_packages_that_do_not_check_or_do_not_travel() {
+    let scratch = Scratch::new("tzlib-refuse");
+    let package = |name: &str, manifest: &str, source: &str| {
+        scratch.write(
+            &format!("{name}/Tsuzuri.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{manifest}"),
+        );
+        scratch.write(&format!("{name}/One.tz"), source);
+    };
+    let one = "def one :: i64\nfn one = 1\n";
+    let written = |name: &str| scratch.path(&format!("{name}/{name}.tzlib")).exists();
+
+    package("wrong", "", "def one :: i64\nfn one = \"one\"\n");
+    assert_error(
+        &scratch.here(&["build", "wrong", "--emit", "tzlib"]),
+        "E1003",
+        "expected i64, found string",
+    );
+    assert!(!written("wrong"));
+
+    package("native", "\n[native]\nlibraries = [\"m\"]\n", one);
+    let output = scratch.here(&["build", "native", "--emit", "tzlib", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(kinds(&output), ["native_link_setting_not_allowed"]);
+    let output = scratch.here(&["build", "native", "--emit", "tzlib"]);
+    assert_error(
+        &output,
+        "E2000",
+        "a .tzlib package cannot declare [native] link settings; move them to the application manifest",
+    );
+    assert!(
+        stderr(&output).contains(&format!(
+            "{}:5:1: error[E2000]",
+            native("native/Tsuzuri.toml")
+        )),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!written("native"));
+
+    // A package directory is not where the `.tzlib` goes; a `.tzlib` next to the manifest is.
+    package("inner", "", one);
+    package(
+        "directory",
+        "\n[dependencies]\ninner = { path = \"../inner\" }\n",
+        "def one :: i64\nfn one = Inner::One.one()\n",
+    );
+    let output = scratch.here(&["build", "directory", "--emit", "tzlib", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(kinds(&output), ["dependency_kind_not_allowed"]);
+    let output = scratch.here(&["build", "directory", "--emit", "tzlib"]);
+    assert_error(
+        &output,
+        "E1011",
+        "a .tzlib package cannot declare directory path dependencies",
+    );
+    assert!(
+        stderr(&output).contains(&format!(
+            "{}:6:1: error[E1011]",
+            native("directory/Tsuzuri.toml")
+        )),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!written("directory"));
+    // Nor is a git commit, also when it is fetched and locked.
+    let url = "https://example.org/geometry-core.git";
+    let sha256 = offline_project(
+        &scratch,
+        url,
+        &[("Tsuzuri.toml", GEOMETRY), ("Point.tz", POINT)],
+    );
+    scratch.write(
+        "app/Tsuzuri.lock",
+        &lock_text(&[("geometry-core", url, REV, &sha256)]),
+    );
+    assert_success(&scratch.here(&["check", "app"]));
+    assert_error(
+        &scratch.here(&["build", "app", "--emit", "tzlib"]),
+        "E1011",
+        "a .tzlib package cannot declare git dependencies; use a version requirement or the path of a .tzlib",
+    );
+    assert!(!written("app"));
+    assert_success(&scratch.here(&["build", "inner", "--emit", "tzlib"]));
+    package(
+        "outer",
+        "\n[dependencies]\ninner = { path = \"inner.tzlib\" }\n",
+        "def one :: i64\nfn one = Inner::One.one()\n",
+    );
+    fs::copy(
+        scratch.path("inner/inner.tzlib"),
+        scratch.path("outer/inner.tzlib"),
+    )
+    .unwrap();
+    assert_success(&scratch.here(&["build", "outer", "--emit", "tzlib"]));
+    // Only the package's own files: the dependency stays an entry of its manifest.
+    let archive = tsuzuri::tzlib::Archive::decode(
+        &fs::read(scratch.path("outer/outer.tzlib")).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        archive.files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["One.tz", "Tsuzuri.toml"]
+    );
+    assert!(archive.files["Tsuzuri.toml"].contains("inner = { path = \"inner.tzlib\" }"));
+
+    // Without a manifest there is no package.
+    scratch.write("loose/One.tz", one);
+    for input in ["loose", "loose/One.tz"] {
+        let output = scratch.here(&["build", input, "--emit", "tzlib", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{input}");
+        assert_eq!(kinds(&output), ["project_manifest_missing"], "{input}");
+    }
+
+    // A warning stops it under --deny-warnings only.
+    package(
+        "unused",
+        "",
+        "def two :: i64\nfn two = {\n    let unused = 1;\n    2\n}\n",
+    );
+    let output = scratch.here(&["build", "unused", "--emit", "tzlib", "--deny-warnings"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("warning[W1001]"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!written("unused"));
+    let output = scratch.here(&["build", "unused", "--emit", "tzlib"]);
+    assert_success(&output);
+    assert!(
+        stderr(&output).contains("warning[W1001]"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(written("unused"));
+
+    // The output is a `.tzlib`, and never replaces a directory.
+    package("plain", "", one);
+    let output = scratch.here(&[
+        "build",
+        "plain",
+        "--emit",
+        "tzlib",
+        "-o",
+        "plain.zip",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(kinds(&output), ["output_extension_invalid"]);
+    fs::create_dir(scratch.path("taken.tzlib")).unwrap();
+    let taken = scratch.path("taken.tzlib");
+    assert_error(
+        &scratch.here(&[
+            "build",
+            "plain",
+            "--emit",
+            "tzlib",
+            "-o",
+            taken.to_str().unwrap(),
+        ]),
+        "E2003",
+        "the output must not be a symlink, directory, or special file",
+    );
+    assert!(taken.is_dir());
+}
+
+#[test]
+fn tzlib_dependency_builds_as_the_package_directory_does() {
+    let scratch = Scratch::new("tzlib-dependency");
+    write_files(&scratch, "geometry", TZLIB_LIBRARY);
+    let archive = scratch.path("tzlib/app/vendor/geometry-core-0.2.0.tzlib");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    assert_success(&scratch.here(&[
+        "build",
+        "geometry",
+        "--emit",
+        "tzlib",
+        "-o",
+        archive.to_str().unwrap(),
+    ]));
+    let manifest = |dependency: &str| {
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry-core = {dependency}\n"
+        )
+    };
+    scratch.write(
+        "directory/app/Tsuzuri.toml",
+        &manifest("{ path = \"../../geometry\" }"),
+    );
+    scratch.write(
+        "tzlib/app/Tsuzuri.toml",
+        &manifest("{ path = \"vendor/geometry-core-0.2.0.tzlib\" }"),
+    );
+    for kind in ["directory", "tzlib"] {
+        scratch.write(&format!("{kind}/app/Main.tz"), TZLIB_APP);
+    }
+    // What a command prints, with `APP` for the directory of the application.
+    let shown = |kind: &str, output: &Output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            stderr(output)
+        )
+        .replace(&native(&format!("{kind}/app")), "APP")
+    };
+    let ir = |kind: &str, options: &[&str], environment: &[(&str, &Path)]| {
+        let output = scratch.path(&format!("{kind}.ll"));
+        let app = format!("{kind}/app");
+        let mut arguments = vec!["build", app.as_str(), "--emit", "llvm"];
+        arguments.extend_from_slice(options);
+        arguments.extend_from_slice(&["-o", output.to_str().unwrap()]);
+        assert_success(&scratch.here_with(&arguments, environment));
+        fs::read(output).unwrap()
+    };
+
+    // The same warning at the same place, and the same IR, for every target and level.
+    let directory = scratch.here(&["check", "directory/app"]);
+    let tzlib = scratch.here(&["check", "tzlib/app"]);
+    assert_success(&tzlib);
+    assert!(
+        shown("tzlib", &tzlib).contains(&format!(
+            "{}:10:38: warning[W1005]: 'GeometryCore::Shapes::Area.old_area' is deprecated: use area",
+            native("APP/Main.tz")
+        )),
+        "{}",
+        shown("tzlib", &tzlib)
+    );
+    assert_eq!(shown("tzlib", &tzlib), shown("directory", &directory));
+    for options in [
+        &["-O0"][..],
+        &["-O3"],
+        &["--target", "wasm32", "-O0"],
+        &["--target", "wasm32", "-O3"],
+    ] {
+        assert_eq!(
+            ir("tzlib", options, &[]),
+            ir("directory", options, &[]),
+            "{options:?}"
+        );
+    }
+    let run = scratch.here(&["run", "tzlib/app"]);
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), TZLIB_ANSWER);
+
+    // The verified files are in the package store under their content hash, for the tools that
+    // open them. A changed entry is replaced by the files of the `.tzlib`.
+    let stored = scratch
+        .cache()
+        .join("packages/tzlib")
+        .join(sha256_of(TZLIB_LIBRARY));
+    for (path, text) in TZLIB_LIBRARY {
+        assert_eq!(fs::read_to_string(stored.join(path)).unwrap(), *text);
+    }
+    let expected = ir("directory", &["-O0"], &[]);
+    fs::write(
+        stored.join("Shapes/Area.tz"),
+        "def twice :: own 'a -> 'a\nfn twice value = value\n",
+    )
+    .unwrap();
+    assert_eq!(ir("tzlib", &["-O0"], &[]), expected);
+    assert_eq!(
+        fs::read_to_string(stored.join("Shapes/Area.tz")).unwrap(),
+        TZLIB_LIBRARY[3].1
+    );
+
+    // Without a cache root the `.tzlib` is read in memory: check, build (also over its own
+    // output) and run work, and the IR is the same.
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+    assert_success(&scratch.here_with(&["check", "tzlib/app"], none));
+    assert_eq!(ir("tzlib", &["-O0"], none), expected);
+    assert_eq!(ir("tzlib", &["-O0"], none), expected);
+    let run = scratch.here_with(&["run", "tzlib/app"], none);
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), TZLIB_ANSWER);
+    // --no-cache writes nothing below a cache root, the package store included.
+    let fresh = scratch.path("fresh-cache");
+    let fresh: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", &fresh)];
+    assert_eq!(ir("tzlib", &["-O0", "--no-cache"], fresh), expected);
+    assert!(!scratch.path("fresh-cache").exists());
+    // `watch` loads the project for its snapshots under the same rule.
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "watch",
+            "build",
+            "tzlib/app",
+            "--emit",
+            "llvm",
+            "-O0",
+            "--no-cache",
+            "-o",
+        ])
+        .arg(scratch.path("watched.ll"))
+        .current_dir(&scratch.0)
+        .env("TSUZURI_CACHE_DIR", scratch.path("fresh-cache"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = std::io::BufRead::lines(std::io::BufReader::new(watch.stderr.take().unwrap()))
+        .map_while(Result::ok)
+        .find(|line| line.starts_with("watch: run 1 finished"));
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    assert_eq!(
+        status.as_deref(),
+        Some("watch: run 1 finished with exit code 0")
+    );
+    assert_eq!(fs::read(scratch.path("watched.ll")).unwrap(), expected);
+    assert!(!scratch.path("fresh-cache").exists());
+
+    // E15: the entry of the dependency grants its capabilities, whatever the form of the path.
+    let policy = |grant: &str| {
+        for (kind, path) in [
+            ("directory", "../../geometry"),
+            ("tzlib", "vendor/geometry-core-0.2.0.tzlib"),
+        ] {
+            scratch.write(
+                &format!("{kind}/app/Tsuzuri.toml"),
+                &format!(
+                    "{}\n[capabilities]\nallow = [\"stdio\"]\n",
+                    manifest(&format!("{{ path = \"{path}\"{grant} }}"))
+                ),
+            );
+        }
+    };
+    policy("");
+    let denied = "package 'geometry-core' may not use capability 'stdio' ('IO.puts'); grant it with capabilities = [\"stdio\"] in the entry of 'geometry-core' in 'app'";
+    for kind in ["directory", "tzlib"] {
+        let app = format!("{kind}/app");
+        assert_error(&scratch.here(&["check", &app]), "E1036", denied);
+        assert_error(&scratch.here_with(&["check", &app], none), "E1036", denied);
+    }
+    policy(", capabilities = [\"stdio\"]");
+    let directory = scratch.here(&["audit", "directory/app"]);
+    let tzlib = scratch.here(&["audit", "tzlib/app"]);
+    assert_success(&tzlib);
+    assert!(
+        shown("tzlib", &tzlib).contains("package geometry-core 0.2.0 (dependency)"),
+        "{}",
+        shown("tzlib", &tzlib)
+    );
+    assert_eq!(shown("tzlib", &tzlib), shown("directory", &directory));
+}
+
+#[test]
+fn tzlib_dependencies_are_verified_and_follow_the_package_rules() {
+    let scratch = Scratch::new("tzlib-verify");
+    let one = ("One.tz", "def one :: i64\nfn one = 1\n");
+    let manifest = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}")
+    };
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest(
+            "app",
+            "\n[dependencies]\nnumbers = { path = \"vendor/numbers.tzlib\" }\n",
+        ),
+    );
+    scratch.write(
+        "app/Main.tz",
+        "export def answer :: i64\nfn answer = Numbers::One.one() + 41\n\nanswer()\n",
+    );
+    let archive = scratch.path("app/vendor/numbers.tzlib");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    let numbers = manifest("numbers", "");
+    let good = reference_tzlib(&[("Tsuzuri.toml", &numbers), one], None);
+    // Every failure is reported at the entry that names the file, in both ways of reading it.
+    let refuses = |code: &str, kind: &str, message: &str| {
+        for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
+            let output = scratch.here_with(&["check", "app"], environment);
+            assert_error(&output, code, message);
+            assert!(
+                stderr(&output).contains(&format!(
+                    "{}:6:1: error[{code}]",
+                    native("app/Tsuzuri.toml")
+                )),
+                "{}",
+                stderr(&output)
+            );
+            let output = scratch.here_with(&["check", "app", "--json"], environment);
+            assert_eq!(kinds(&output), [kind], "{message}");
+        }
+    };
+    let refused = |bytes: &[u8], code: &str, kind: &str, message: &str| {
+        fs::write(&archive, bytes).unwrap();
+        refuses(code, kind, message);
+    };
+    fs::write(&archive, &good).unwrap();
+    let run = scratch.here(&["run", "app"]);
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+
+    // A changed byte in the magic, the version, the table, the payload, and the hash.
+    let flipped = |index: usize| {
+        let mut bytes = good.clone();
+        bytes[index] ^= 0x40;
+        bytes
+    };
+    refused(
+        &flipped(0),
+        "E2007",
+        "tzlib_invalid",
+        "does not start with the .tzlib magic",
+    );
+    refused(
+        &flipped(8),
+        "E2007",
+        "tzlib_invalid",
+        "format version 65 is not supported",
+    );
+    for index in [12, 44, 52, good.len() - 40, good.len() - 1] {
+        refused(
+            &flipped(index),
+            "E2007",
+            "tzlib_checksum_mismatch",
+            "does not match its archive SHA-256",
+        );
+    }
+    refused(
+        &good[..40],
+        "E2007",
+        "tzlib_invalid",
+        "shorter than its header",
+    );
+    refused(b"", "E2007", "tzlib_invalid", "shorter than its header");
+    // Behind a valid archive hash: the content hash, a path that leaves the package, a file that
+    // is no source, and a manifest that does not parse.
+    refused(
+        &reference_tzlib(&[("Tsuzuri.toml", &numbers), one], Some([7; 32])),
+        "E2007",
+        "tzlib_checksum_mismatch",
+        "does not match its content SHA-256",
+    );
+    refused(
+        &reference_tzlib(&[("Tsuzuri.toml", &numbers), ("../One.tz", one.1)], None),
+        "E2007",
+        "tzlib_invalid",
+        "'../One.tz' is not the path of a .tz, .tt, or .tc module",
+    );
+    refused(
+        &reference_tzlib(
+            &[("Tsuzuri.toml", &numbers), one, ("run.sh", "exit 1\n")],
+            None,
+        ),
+        "E2007",
+        "tzlib_invalid",
+        "'run.sh' is not the path of a .tz, .tt, or .tc module",
+    );
+    refused(
+        &reference_tzlib(&[("Tsuzuri.toml", "[package]\n"), one], None),
+        "E2007",
+        "tzlib_invalid",
+        "Tsuzuri.toml is not a valid manifest",
+    );
+    // A source at a path that no module has is refused here, before anything is unpacked.
+    let lowercase = [("Tsuzuri.toml", numbers.as_str()), one, ("two.tz", one.1)];
+    refused(
+        &reference_tzlib(&lowercase, None),
+        "E2007",
+        "tzlib_invalid",
+        "'two.tz' is not the path of a .tz, .tt, or .tc module",
+    );
+    assert!(
+        !scratch
+            .cache()
+            .join("packages/tzlib")
+            .join(sha256_of(&lowercase))
+            .exists()
+    );
+    // A dependency path that Windows would read as two parts and the other hosts as one name.
+    refused(
+        &reference_tzlib(
+            &[
+                (
+                    "Tsuzuri.toml",
+                    &manifest(
+                        "numbers",
+                        "\n[dependencies]\nplain = { path = \"sub\\\\plain.tzlib\" }\n",
+                    ),
+                ),
+                one,
+            ],
+            None,
+        ),
+        "E2007",
+        "tzlib_invalid",
+        "the path of dependency 'plain' in Tsuzuri.toml has '\\' or ':'",
+    );
+    // More than 64 MiB is not read.
+    fs::write(&archive, &good).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    refuses("E1017", "tzlib_too_large", "at most 67108864 bytes");
+
+    // What the manifest of a `.tzlib` may not declare, and the name it must have.
+    refused(
+        &reference_tzlib(
+            &[
+                (
+                    "Tsuzuri.toml",
+                    &manifest("numbers", "\n[native]\nlibraries = [\"m\"]\n"),
+                ),
+                one,
+            ],
+            None,
+        ),
+        "E2000",
+        "native_link_setting_not_allowed",
+        "a .tzlib package cannot declare [native] link settings",
+    );
+    // A package directory, whether it is there or not (nothing outside the project is looked
+    // up for a path that names no `.tzlib`), and a directory with the name of a `.tzlib`.
+    scratch.write("plain/Tsuzuri.toml", &manifest("plain", ""));
+    scratch.write("plain/One.tz", one.1);
+    scratch.write(
+        "app/vendor/plain.tzlib/Tsuzuri.toml",
+        &manifest("plain", ""),
+    );
+    scratch.write("app/vendor/plain.tzlib/One.tz", one.1);
+    for path in [
+        "../../plain",
+        "../../missing",
+        "../../../../../../../../etc",
+        "plain.tzlib",
+    ] {
+        refused(
+            &reference_tzlib(
+                &[
+                    (
+                        "Tsuzuri.toml",
+                        &manifest(
+                            "numbers",
+                            &format!("\n[dependencies]\nplain = {{ path = \"{path}\" }}\n"),
+                        ),
+                    ),
+                    one,
+                ],
+                None,
+            ),
+            "E1011",
+            "dependency_kind_not_allowed",
+            "a .tzlib package cannot declare directory path dependencies",
+        );
+    }
+    fs::remove_dir_all(scratch.path("app/vendor/plain.tzlib")).unwrap();
+    refused(
+        &reference_tzlib(
+            &[
+                (
+                    "Tsuzuri.toml",
+                    &manifest(
+                        "numbers",
+                        &format!(
+                            "\n[dependencies]\n{}",
+                            git_dependency("plain", "https://example.org/plain.git", REV)
+                        ),
+                    ),
+                ),
+                one,
+            ],
+            None,
+        ),
+        "E1011",
+        "dependency_kind_not_allowed",
+        "a .tzlib package cannot declare git dependencies; use a version requirement or the path of a .tzlib",
+    );
+    refused(
+        &reference_tzlib(&[("Tsuzuri.toml", &manifest("digits", "")), one], None),
+        "E1011",
+        "dependency_name_mismatch",
+        "dependency key must match the dependency package name",
+    );
+
+    // A `.tzlib` names another `.tzlib` relative to the directory that holds it.
+    let plain = reference_tzlib(&[("Tsuzuri.toml", &manifest("plain", "")), one], None);
+    let nested = reference_tzlib(
+        &[
+            (
+                "Tsuzuri.toml",
+                &manifest(
+                    "numbers",
+                    "\n[dependencies]\nplain = { path = \"plain-0.1.0.tzlib\" }\n",
+                ),
+            ),
+            ("One.tz", "def one :: i64\nfn one = Plain::One.one()\n"),
+        ],
+        None,
+    );
+    fs::write(&archive, &nested).unwrap();
+    fs::write(scratch.path("app/vendor/plain-0.1.0.tzlib"), &plain).unwrap();
+    for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
+        assert_success(&scratch.here_with(&["check", "app"], environment));
+    }
+    let run = scratch.here(&["run", "app"]);
+    assert_success(&run);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+    // An error in the manifest of a `.tzlib` that is read in memory still shows its line.
+    fs::remove_file(scratch.path("app/vendor/plain-0.1.0.tzlib")).unwrap();
+    let output = scratch.here_with(&["check", "app"], &[("TSUZURI_CACHE_DIR", Path::new(""))]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains(&format!(
+            "{}:6:1: error[E2001]",
+            native("app/vendor/numbers.tzlib/Tsuzuri.toml")
+        )) && stderr(&output).contains("6 | plain = { path = \"plain-0.1.0.tzlib\" }"),
+        "{}",
+        stderr(&output)
+    );
+
+    // A symbolic link is not followed.
+    #[cfg(unix)]
+    {
+        fs::write(scratch.path("numbers.tzlib"), &good).unwrap();
+        fs::remove_file(&archive).unwrap();
+        std::os::unix::fs::symlink(scratch.path("numbers.tzlib"), &archive).unwrap();
+        assert_error(
+            &scratch.here(&["check", "app"]),
+            "E1011",
+            "dependency paths must traverse real directories, not symbolic links",
+        );
+    }
+}
+
+#[test]
+fn check_doc_audit_and_api_diff_take_a_tzlib() {
+    let scratch = Scratch::new("tzlib-input");
+    write_files(&scratch, "v1", TZLIB_LIBRARY);
+    // The next version drops the deprecated function.
+    let (dropped, kept): (Vec<_>, Vec<_>) = TZLIB_LIBRARY[3]
+        .1
+        .split_inclusive("\n\n")
+        .partition(|declaration| declaration.contains("old_area"));
+    assert_eq!(dropped.len(), 1);
+    for (path, text) in TZLIB_LIBRARY {
+        let text = match *path {
+            "Tsuzuri.toml" => text.replace("0.2.0", "0.3.0"),
+            "Shapes/Area.tz" => kept.concat(),
+            _ => (*text).to_owned(),
+        };
+        scratch.write(&format!("v2/{path}"), &text);
+    }
+    let v1 = scratch.path("v1.tzlib");
+    let v2 = scratch.path("v2.tzlib");
+    for (directory, archive) in [("v1", &v1), ("v2", &v2)] {
+        assert_success(&scratch.here(&[
+            "build",
+            directory,
+            "--emit",
+            "tzlib",
+            "-o",
+            archive.to_str().unwrap(),
+        ]));
+    }
+    let (v1, v2) = (v1.to_str().unwrap(), v2.to_str().unwrap());
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+
+    // check: nothing is written, neither next to the file nor in the package store.
+    for environment in [&[][..], none] {
+        let output = scratch.here_with(&["check", v1], environment);
+        assert_success(&output);
+        assert_eq!(stderr(&output), "");
+        assert_success(
+            &scratch.here_with(&["check", v1, "--json", "--deny-warnings"], environment),
+        );
+    }
+    assert!(!scratch.cache().join("packages").exists());
+    let entries: Vec<_> = fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !matches!(name.as_str(), "cache" | "gitconfig" | "v1" | "v2"))
+        .collect();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+
+    // api-diff: a `.tzlib` has the API of the directory it was made from.
+    for effective in [&[][..], &["--effective"]] {
+        let same = scratch.here(&[&["api-diff", "v1", v1], effective].concat());
+        assert_success(&same);
+        assert_eq!(
+            String::from_utf8_lossy(&same.stdout),
+            "summary: 0 breaking, 0 non-breaking\n"
+        );
+        let removed = scratch.here(&[&["api-diff", v1, v2], effective].concat());
+        assert_eq!(removed.status.code(), Some(1), "{}", stderr(&removed));
+        let text = String::from_utf8_lossy(&removed.stdout).into_owned();
+        assert!(text.contains("old_area"), "{text}");
+        assert!(
+            text.ends_with("summary: 1 breaking, 0 non-breaking\n"),
+            "{text}"
+        );
+        let directories = scratch.here(&[&["api-diff", "v1", "v2"], effective].concat());
+        assert_eq!(text, String::from_utf8_lossy(&directories.stdout));
+    }
+
+    // doc: the pages of the directory.
+    let pages = |input: &str, output: &str| {
+        let output = scratch.path(output);
+        assert_success(&scratch.here(&["doc", input, "-o", output.to_str().unwrap()]));
+        let mut pages = BTreeMap::new();
+        for entry in fs::read_dir(&output).unwrap() {
+            let path = entry.unwrap().path();
+            pages.insert(
+                path.file_name().unwrap().to_str().unwrap().to_owned(),
+                fs::read_to_string(&path).unwrap(),
+            );
+        }
+        pages
+    };
+    let from_archive = pages(v1, "docs-tzlib");
+    assert!(from_archive["Shapes.Area.md"].contains("The old area."));
+    assert_eq!(from_archive, pages("v1", "docs-directory"));
+    // A documentation directory that holds the `.tzlib` it documents is not replaced, which
+    // would delete the file.
+    let inside = scratch.path("docs-tzlib/library.tzlib");
+    fs::copy(v1, &inside).unwrap();
+    let directory = scratch.path("docs-tzlib");
+    assert_error(
+        &scratch.here(&[
+            "doc",
+            inside.to_str().unwrap(),
+            "-o",
+            directory.to_str().unwrap(),
+        ]),
+        "E2003",
+        "documentation output must not contain project sources",
+    );
+    assert_eq!(fs::read(&inside).unwrap(), fs::read(v1).unwrap());
+
+    // audit: the package itself is the root, in both ways of reading it.
+    for environment in [&[][..], none] {
+        let output = scratch.here_with(&["audit", v1], environment);
+        assert_success(&output);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            text.starts_with("audit: geometry-core 0.2.0\n")
+                && text.contains("package geometry-core 0.2.0 (root)")
+                && text.contains(&format!("{}:38:46  IO.puts", native("Shapes/Area.tz"))),
+            "{text}"
+        );
+        let output = scratch.here_with(&["audit", v1, "--json"], environment);
+        assert_success(&output);
+    }
+
+    // A damaged file is refused by each of them, and the commands that make a program take none.
+    let mut damaged = fs::read(v1).unwrap();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    let bad = scratch.path("bad.tzlib");
+    fs::write(&bad, &damaged).unwrap();
+    let bad = bad.to_str().unwrap();
+    let docs = scratch.path("docs-bad");
+    for arguments in [
+        &["check", bad][..],
+        &["audit", bad],
+        &["doc", bad, "-o", docs.to_str().unwrap()],
+        &["api-diff", bad, v1],
+        &["api-diff", v1, bad, "--effective"],
+    ] {
+        assert_error(
+            &scratch.here(arguments),
+            "E2007",
+            "the .tzlib does not match its archive SHA-256",
+        );
+    }
+    assert!(!docs.exists());
+    for command in ["build", "run", "test", "bench"] {
+        let output = scratch.here(&[command, v1]);
+        assert_error(
+            &output,
+            "E2000",
+            "a .tzlib is an input of check, doc, api-diff, and audit only",
+        );
+    }
+    #[cfg(unix)]
+    {
+        let link = scratch.path("link.tzlib");
+        std::os::unix::fs::symlink(v1, &link).unwrap();
+        assert_error(
+            &scratch.here(&["check", link.to_str().unwrap()]),
+            "E1011",
+            "source inputs must not be symbolic links",
+        );
+    }
+}
+
+/// A `.tzlib` states version requirements as a package directory does: `fetch` of the
+/// application resolves them with its own, and builds read the selected version.
+#[test]
+fn tzlib_dependency_states_registry_requirements() {
+    let scratch = Scratch::new("tzlib-registry");
+    let mut registry = RegistryFixture::new(&scratch);
+    for (version, number) in [("1.1.0", 11), ("1.2.0", 12), ("1.3.0", 13)] {
+        registry.publish("gamma", version, &[], &value(number));
+    }
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    // The application needs gamma 1.1.0 and the `.tzlib` 1.2.0: minimal version selection
+    // takes 1.2.0, not the newest 1.3.0.
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &format!(
+            "{}tiles = {{ path = \"vendor/tiles-0.1.0.tzlib\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n",
+            app_manifest("gamma = { version = \"1.1.0\" }\n")
+        ),
+    );
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Tiles::Value.value() + Gamma::Value.value()) as i32\n",
+    );
+    let tiles = RegistryFixture::manifest("tiles", "0.1.0", &[("gamma", "1.2.0")]);
+    fs::create_dir(scratch.path("app/vendor")).unwrap();
+    fs::write(
+        scratch.path("app/vendor/tiles-0.1.0.tzlib"),
+        reference_tzlib(
+            &[
+                ("Tsuzuri.toml", &tiles),
+                (
+                    "Value.tz",
+                    "def value :: i64\nfn value = Gamma::Value.value() * 2\n",
+                ),
+            ],
+            None,
+        ),
+    )
+    .unwrap();
+    // Before `fetch` the requirement of the `.tzlib` has no version.
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch",
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    let lock = fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap();
+    let entries = parse_lock(&lock, 0).unwrap();
+    assert_eq!(entries.keys().collect::<Vec<_>>(), ["gamma"]);
+    assert_eq!(entries["gamma"].version, Some(version("1.2.0")));
+    for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
+        // Without a cache root there is no package store for gamma either.
+        let output = scratch.here_with(&["run", "app"], environment);
+        if environment.is_empty() {
+            // `run` reports the exit code of `main`: 12 * 2 from the `.tzlib` and 12.
+            assert_error(&output, "E2005", "program exited with code 36");
+        } else {
+            assert_error(&output, "E2007", "no package store is available");
+        }
+    }
+}
+
+/// A `.tzlib` dependency is an input of the build: no output replaces it, whether its files are
+/// in the package store or not.
+#[test]
+fn tzlib_dependency_is_not_replaced_by_an_output() {
+    let scratch = Scratch::new("tzlib-output");
+    let numbers = reference_tzlib(
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"numbers\"\nversion = \"0.1.0\"\n",
+            ),
+            ("One.tz", "def one :: i64\nfn one = 1\n"),
+        ],
+        None,
+    );
+    let dependency = "\n[dependencies]\nnumbers = { path = \"vendor/numbers.tzlib\" }\n";
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{dependency}"),
+    );
+    scratch.write("app/Main.tz", "Numbers::One.one() + 41\n");
+    scratch.write(
+        "doubles/Tsuzuri.toml",
+        &format!("[package]\nname = \"doubles\"\nversion = \"0.1.0\"\n{dependency}"),
+    );
+    scratch.write(
+        "doubles/Two.tz",
+        "def two :: i64\nfn two = Numbers::One.one() + 1\n",
+    );
+    for package in ["app", "doubles"] {
+        let archive = scratch.path(&format!("{package}/vendor/numbers.tzlib"));
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::write(archive, &numbers).unwrap();
+    }
+    for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
+        for arguments in [
+            &["build", "app", "-o", "app/vendor/numbers.tzlib"][..],
+            &[
+                "build",
+                "app",
+                "--emit",
+                "llvm",
+                "-o",
+                "app/vendor/numbers.tzlib",
+            ],
+            &[
+                "build",
+                "doubles",
+                "--emit",
+                "tzlib",
+                "-o",
+                "doubles/vendor/numbers.tzlib",
+            ],
+        ] {
+            assert_error(
+                &scratch.here_with(arguments, environment),
+                "E2003",
+                "refusing to overwrite the input source",
+            );
+        }
+        for package in ["app", "doubles"] {
+            assert_eq!(
+                fs::read(scratch.path(&format!("{package}/vendor/numbers.tzlib"))).unwrap(),
+                numbers
+            );
+        }
+    }
+    // Nor does a command replace or remove a directory that holds the file: a knowledge graph
+    // whose directory holds the `.tzlib` of a dependency is neither rebuilt nor cleaned.
+    assert_success(&scratch.here(&["kg", "build", "app", "--kg-dir", "app/graph"]));
+    fs::write(scratch.path("app/graph/numbers.tzlib"), &numbers).unwrap();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nnumbers = { path = \"graph/numbers.tzlib\" }\n",
+    );
+    for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
+        for arguments in [
+            &["kg", "build", "app", "--kg-dir", "app/graph", "--force"][..],
+            &["kg", "clean", "app", "--kg-dir", "app/graph"],
+        ] {
+            assert_error(
+                &scratch.here_with(arguments, environment),
+                "E2009",
+                "holds the project's sources and cannot be a KG",
+            );
+            assert_eq!(
+                fs::read(scratch.path("app/graph/numbers.tzlib")).unwrap(),
+                numbers
+            );
+        }
+    }
+    // Another name next to it is an output like any other.
+    assert_success(&scratch.here(&[
+        "build",
+        "doubles",
+        "--emit",
+        "tzlib",
+        "-o",
+        "doubles/vendor/doubles.tzlib",
+    ]));
+}
+
+/// The `.tzlib` files of one content are one package wherever the graph names them, with the
+/// package store and without, so a project loads in one mode exactly when it loads in the other.
+#[test]
+fn tzlib_files_of_one_content_are_one_package() {
+    let scratch = Scratch::new("tzlib-identity");
+    let manifest = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}")
+    };
+    let one = ("One.tz", "def one :: i64\nfn one = 1\n");
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+    let put = |path: &str, bytes: &[u8]| {
+        let path = scratch.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+
+    // The application names one copy of `numbers`, and `doubles` names the copy beside itself.
+    let numbers = reference_tzlib(&[("Tsuzuri.toml", &manifest("numbers", "")), one], None);
+    let doubles = reference_tzlib(
+        &[
+            (
+                "Tsuzuri.toml",
+                &manifest(
+                    "doubles",
+                    "\n[dependencies]\nnumbers = { path = \"numbers.tzlib\" }\n",
+                ),
+            ),
+            (
+                "Two.tz",
+                "def two :: i64\nfn two = Numbers::One.one() + 1\n",
+            ),
+        ],
+        None,
+    );
+    put("app/vendor/a/numbers.tzlib", &numbers);
+    put("app/vendor/b/numbers.tzlib", &numbers);
+    put("app/vendor/b/doubles.tzlib", &doubles);
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest(
+            "app",
+            "\n[dependencies]\nnumbers = { path = \"vendor/a/numbers.tzlib\" }\ndoubles = { path = \"vendor/b/doubles.tzlib\" }\n",
+        ),
+    );
+    scratch.write("app/Main.tz", "Numbers::One.one() + Doubles::Two.two()\n");
+    for environment in [&[][..], none] {
+        let run = scratch.here_with(&["run", "app"], environment);
+        assert_success(&run);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "3\n");
+    }
+    // Each copy is a file of the build, whichever of them the walk read the package from: no
+    // output replaces either, with the package store and without it.
+    for copy in ["app/vendor/a/numbers.tzlib", "app/vendor/b/numbers.tzlib"] {
+        let path = scratch.path(copy);
+        for cache in [&[][..], &["--no-cache"]] {
+            let build = [
+                "build",
+                "app",
+                "--emit",
+                "llvm",
+                "-o",
+                path.to_str().unwrap(),
+            ];
+            assert_error(
+                &scratch.here(&[&build[..], cache].concat()),
+                "E2003",
+                "refusing to overwrite the input source",
+            );
+            assert_eq!(fs::read(&path).unwrap(), numbers);
+        }
+    }
+
+    // Two `.tzlib` files that name each other are a cycle, as the input and as a dependency.
+    let alpha = reference_tzlib(
+        &[
+            (
+                "Tsuzuri.toml",
+                &manifest(
+                    "alpha",
+                    "\n[dependencies]\nbeta = { path = \"beta.tzlib\" }\n",
+                ),
+            ),
+            one,
+        ],
+        None,
+    );
+    let beta = reference_tzlib(
+        &[
+            (
+                "Tsuzuri.toml",
+                &manifest(
+                    "beta",
+                    "\n[dependencies]\nalpha = { path = \"alpha.tzlib\" }\n",
+                ),
+            ),
+            one,
+        ],
+        None,
+    );
+    put("cycle/vendor/alpha.tzlib", &alpha);
+    put("cycle/vendor/beta.tzlib", &beta);
+    scratch.write(
+        "cycle/Tsuzuri.toml",
+        &manifest(
+            "cycle",
+            "\n[dependencies]\nalpha = { path = \"vendor/alpha.tzlib\" }\n",
+        ),
+    );
+    scratch.write("cycle/Main.tz", "Alpha::One.one()\n");
+    for environment in [&[][..], none] {
+        for input in ["cycle/vendor/alpha.tzlib", "cycle"] {
+            let output = scratch.here_with(&["check", input], environment);
+            assert_error(&output, "E1011", "cyclic package dependency");
+            let output = scratch.here_with(&["check", input, "--json"], environment);
+            assert_eq!(kinds(&output), ["cyclic_package_dependency"], "{input}");
+        }
+    }
+}
+
+/// Two copies of one `.tzlib` are one package only when each path dependency of the content
+/// names the same package from the directory of either copy: the same file, or files of one
+/// content. The walk reads the package from one copy, so the other would use its dependencies.
+#[test]
+fn tzlib_copies_are_one_package_only_with_the_same_dependencies() {
+    let scratch = Scratch::new("tzlib-copies");
+    let manifest = |name: &str, rest: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{rest}")
+    };
+    let put = |path: &str, bytes: &[u8]| {
+        let path = scratch.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    };
+    let leaf = |value: i64| {
+        reference_tzlib(
+            &[
+                ("Tsuzuri.toml", &manifest("leaf", "")),
+                (
+                    "Value.tz",
+                    &format!("def value :: i64\nfn value = {value}\n"),
+                ),
+            ],
+            None,
+        )
+    };
+    let library = |name: &str, dependency: &str, body: &str| {
+        reference_tzlib(
+            &[
+                (
+                    "Tsuzuri.toml",
+                    &manifest(
+                        name,
+                        &format!(
+                            "\n[dependencies]\n{dependency} = {{ path = \"{dependency}.tzlib\" }}\n"
+                        ),
+                    ),
+                ),
+                ("Api.tz", &format!("def value :: i64\nfn value = {body}\n")),
+            ],
+            None,
+        )
+    };
+    // The application names `bridge` in `vendor/a`, and `other` names the copy in `vendor/b`.
+    let bridge = library("bridge", "leaf", "Leaf::Value.value() + 10");
+    put("app/vendor/a/bridge.tzlib", &bridge);
+    put("app/vendor/a/leaf.tzlib", &leaf(1));
+    put("app/vendor/b/bridge.tzlib", &bridge);
+    put(
+        "app/vendor/b/other.tzlib",
+        &library("other", "bridge", "Bridge::Api.value() + 100"),
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest(
+            "app",
+            "\n[dependencies]\nbridge = { path = \"vendor/a/bridge.tzlib\" }\nother = { path = \"vendor/b/other.tzlib\" }\n",
+        ),
+    );
+    scratch.write("app/Main.tz", "Bridge::Api.value() + Other::Api.value()\n");
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+    // Each copy names its own `leaf.tzlib`, and the two differ: refused, with the store and
+    // without it.
+    put("app/vendor/b/leaf.tzlib", &leaf(2));
+    for environment in [&[][..], none] {
+        let output = scratch.here_with(&["check", "app"], environment);
+        assert_error(
+            &output,
+            "E1011",
+            "are copies of one .tzlib whose dependency 'leaf' resolves to different packages from their two directories; use one copy, or give both copies the same 'leaf'",
+        );
+        for copy in ["app/vendor/a/bridge.tzlib", "app/vendor/b/bridge.tzlib"] {
+            assert!(
+                stderr(&output).contains(&native(copy)),
+                "{copy}: {}",
+                stderr(&output)
+            );
+        }
+        let output = scratch.here_with(&["check", "app", "--json"], environment);
+        assert_eq!(kinds(&output), ["conflicting_dependency_source"]);
+    }
+    // The same `leaf` at both places: one package of each content, 11 + 111.
+    put("app/vendor/b/leaf.tzlib", &leaf(1));
+    for environment in [&[][..], none] {
+        let run = scratch.here_with(&["run", "app"], environment);
+        assert_success(&run);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "122\n");
+    }
+    // Every file that the build reads is an input, the `leaf.tzlib` beside the copy that the walk
+    // does not read included: no output replaces one, with the store and without it.
+    for file in [
+        "app/vendor/a/bridge.tzlib",
+        "app/vendor/b/bridge.tzlib",
+        "app/vendor/a/leaf.tzlib",
+        "app/vendor/b/leaf.tzlib",
+    ] {
+        let before = fs::read(scratch.path(file)).unwrap();
+        for environment in [&[][..], none] {
+            let output = scratch.path(file);
+            let build = [
+                "build",
+                "app",
+                "--emit",
+                "llvm",
+                "-o",
+                output.to_str().unwrap(),
+            ];
+            assert_error(
+                &scratch.here_with(&build, environment),
+                "E2003",
+                "refusing to overwrite the input source",
+            );
+            assert_eq!(fs::read(scratch.path(file)).unwrap(), before, "{file}");
+        }
+    }
+    // The dependency of the copy meets the checks of the walk: a symbolic link is not followed,
+    // even to the file that the other copy names.
+    #[cfg(unix)]
+    {
+        fs::remove_file(scratch.path("app/vendor/b/leaf.tzlib")).unwrap();
+        std::os::unix::fs::symlink(
+            scratch.path("app/vendor/a/leaf.tzlib"),
+            scratch.path("app/vendor/b/leaf.tzlib"),
+        )
+        .unwrap();
+        for environment in [&[][..], none] {
+            let output = scratch.here_with(&["check", "app"], environment);
+            assert_error(
+                &output,
+                "E1011",
+                "dependency paths must traverse real directories, not symbolic links",
+            );
+            assert!(
+                stderr(&output).contains(&native("app/vendor/b/bridge.tzlib/Tsuzuri.toml")),
+                "{}",
+                stderr(&output)
+            );
+            let output = scratch.here_with(&["check", "app", "--json"], environment);
+            assert_eq!(kinds(&output), ["symlink_not_followed"]);
+        }
+    }
+}
+
+/// Processes that find a changed store entry replace it while others load the project: the
+/// sources are the content of the `.tzlib`, so none of them fails, and the entry ends intact.
+#[test]
+fn tzlib_store_entry_is_replaced_while_other_processes_load() {
+    let scratch = Scratch::new("tzlib-repair");
+    let mut files = vec![(
+        "Tsuzuri.toml".to_owned(),
+        "[package]\nname = \"values\"\nversion = \"0.1.0\"\n".to_owned(),
+    )];
+    for index in 0..301 {
+        files.push((
+            format!("M{index:03}.tz"),
+            format!("def value :: i64\nfn value = {index}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let archive = scratch.path("app/vendor/values.tzlib");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, reference_tzlib(&files, None)).unwrap();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nvalues = { path = \"vendor/values.tzlib\" }\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        "Values::M000.value() + Values::M300.value()\n",
+    );
+    assert_success(&scratch.here(&["check", "app"]));
+    let entry = scratch
+        .cache()
+        .join("packages/tzlib")
+        .join(sha256_of(&files));
+    assert!(entry.is_dir());
+    for round in 0..4 {
+        // A changed file, and then a file where the directory was.
+        if round % 2 == 0 {
+            fs::write(entry.join("M150.tz"), "def value :: i64\nfn value = -1\n").unwrap();
+        } else {
+            fs::remove_dir_all(&entry).unwrap();
+            fs::write(&entry, "not a directory\n").unwrap();
+        }
+        let outputs: Vec<Output> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| scratch.here(&["check", "app"])))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect()
+        });
+        for output in &outputs {
+            assert_success(output);
+        }
+        for (path, text) in &files {
+            assert_eq!(
+                fs::read_to_string(entry.join(path)).unwrap(),
+                *text,
+                "{path}"
+            );
+        }
+    }
+}
+
+/// `trusted = true` in the root's entry trusts the `extern` declarations of a `.tzlib` as it
+/// trusts those of the package directory (W27, E15).
+#[test]
+fn tzlib_dependency_is_trusted_as_its_directory_is() {
+    let scratch = Scratch::new("tzlib-trusted");
+    let library: &[(&str, &str)] = &[
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"trusted-dep\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "Api.tz",
+            "extern \"dep_fn\" def dep_fn :: i32 -> i32\ndef call_dep :: i32 -> i32 = \\x -> dep_fn x\n",
+        ),
+    ];
+    write_files(&scratch, "trusted-dep", library);
+    let archive = scratch.path("tzlib/app/vendor/trusted-dep.tzlib");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, reference_tzlib(library, None)).unwrap();
+    let audit = |kind: &str, path: &str, trusted: &str| {
+        scratch.write(
+            &format!("{kind}/app/Tsuzuri.toml"),
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ntrusted-dep = {{ path = \"{path}\"{trusted} }}\n"
+            ),
+        );
+        scratch.write(
+            &format!("{kind}/app/Main.tz"),
+            "def main :: unit -> i32 = \\() -> TrustedDep::Api.call_dep 1i32\n",
+        );
+        let output = scratch.here(&["audit", &format!("{kind}/app")]);
+        assert_success(&output);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            stderr(&output)
+        )
+        .replace(&native(&format!("{kind}/app")), "APP")
+    };
+    for (trusted, row, warned) in [
+        (", trusted = true", "trusted (dependency)", false),
+        ("", "untrusted", true),
+    ] {
+        let directory = audit("directory", "../../trusted-dep", trusted);
+        let tzlib = audit("tzlib", "vendor/trusted-dep.tzlib", trusted);
+        assert!(tzlib.contains("dep_fn") && tzlib.contains(row), "{tzlib}");
+        assert_eq!(
+            tzlib.contains("warning[W1010]") && tzlib.contains("extern function 'dep_fn'"),
+            warned,
+            "{tzlib}"
+        );
+        // The warning of the dependency names its source, which is in another place.
+        let lines = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|line| !line.contains("Api.tz"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(lines(&tzlib), lines(&directory));
+    }
 }

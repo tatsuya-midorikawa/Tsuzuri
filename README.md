@@ -95,7 +95,7 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | 多相性 | `'a` によるパラメトリック多相、ジェネリックなレコード・union、透過的な型エイリアス（`type`）、型クラスおよび具体型インスタンスによるアドホック多相。制約推論と静的単相化。ランク1高階型（HKT）。`dyn C` と `Dyn.of` による vtable を使った動的ディスパッチ。 |
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
 | 並行処理と並列処理 | `tzroutine { ... }` と `Routine`（M:N のスケジューラー、P の数は `TSUZURI_MAXPROCS`）、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、`Channel`・`select`・`WaitGroup`・`ErrGroup`・`Context`・`Mutex`・`Atomic`。macOS では、処理をメインスレッドへ戻す `MainThread.post`・`after` と、メインスレッド専用のハンドル（`extern type main`・`extern class main`）。旧 `task { ... }`・`Task<T>`・`Task.*` は削除済み（`E1040`）。 |
-| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
+| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。パッケージを 1 つのファイルにまとめる `.tzlib`（`tsuzuri build --emit tzlib`、`path = "vendor/name.tzlib"`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
 | メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
 | 最適化 | 既定で LLVM `-O3`、自動 SIMD 化、基本数値変換の直接 lowering。所有権・借用から証明した内部参照属性、scoped alias、限定した scalar TBAA・値・memory effects の情報を付与（public wrapper・slice ABI は維持）。`--cpu native` によるビルド機向け最適化。直接の自己末尾再帰は `-O0` でもループ化し、同じ再帰グループへの末尾呼び出しは native で保証された末尾呼び出し（`musttail`）。 |
 | 安全性 | ゼロ除算や配列・リスト境界アクセスの実行時検査。LLVM の未定義動作に依存しない数値仕様。`@checked` による整数オーバーフローは `try` で `Result` に変換可能。 |
@@ -545,6 +545,8 @@ index = "https://example.org/tsuzuri-index.git"
 
 依存パッケージのモジュールは `GeometryCore::Point`（依存先が `namespace` を持てばその名前空間）のように完全修飾名で参照します。git 依存は commit を固定し、registry 依存（`version`）は `[registry]` の git の index から最小版選択で版を決めます。`tsuzuri fetch app` が `git` で取得して内容の SHA-256 と選んだ版を `Tsuzuri.lock` に記録します。index は利用者や組織が置き（Tsuzuri は公開の registry を運営しません）、`tsuzuri publish` が index に足す項目を出力します。ネットワークに触れるのは `fetch` と `publish` だけで、`check`・`build`・`run` などは `Tsuzuri.lock` とキャッシュ内のストアだけを読み、内容の一致を検証します。詳細は [ローカルパッケージの仕様](docs/language.md#ローカルパッケージ) と [パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md) を参照してください。
 
+ライブラリは 1 つのファイル `.tzlib` にまとめて受け渡せます。`tsuzuri build geometry-core --emit tzlib` は、パッケージ全体を検査してから、マニフェストとソースだけを `geometry-core/geometry-core.tzlib` に書き出します（依存パッケージの中身は入りません。改行を LF にそろえるので、どのホストでも同じバイト列になります）。利用側は `geometry-core = { path = "vendor/geometry-core-0.2.0.tzlib" }` と書き、ディレクトリを依存にした場合と同じ型検査・権限検査・生成 IR でビルドできます。`tsuzuri check`・`doc`・`audit`・`api-diff` は `.tzlib` を入力に取れます。壊れたファイルと上限の超過は `E2007`・`E1017` です。詳細は [単一ファイルのパッケージ](docs/language.md#単一ファイルのパッケージtzlib) を参照してください。
+
 `[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン（`YYYY.MM.DD+stable.N`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
@@ -944,7 +946,7 @@ target の一覧、CI が確かめている範囲（tier）、制限は [対応�
 ### コマンド書式
 
 ```text
-tsuzuri check source.tz|source.tt|source.tc|directory [--json] [--report parallel]
+tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel]
 tsuzuri [build] source.tz|source.tt|source.tc|directory [options]
 tsuzuri run Main.tz|directory [-O0|-O1|-O2|-O3|-Os|-Oz] [--cpu generic|native] [--target native|TRIPLE] [--json]
 tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
@@ -956,7 +958,7 @@ tsuzuri serve directory [--idle-timeout SECONDS]
 tsuzuri serve --status directory | --stop directory
 tsuzuri check|build ... [--no-server]
 tsuzuri fmt source.tz|directory [--check] [--json]
-tsuzuri doc source.tz|source.tt|source.tc|directory -o outdir [--json]
+tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
 tsuzuri new directory [--namespace NAME] [--no-agent-files]
 tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]
 tsuzuri guide std [MODULE] | --agents [DIR] | --llms-txt [DIR]
@@ -995,7 +997,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | --- | --- |
 | `-o`, `--output PATH` | 出力先パスを指定します（親ディレクトリは自動作成されます）。 |
 | `--target native\|wasm32\|wasm64\|TRIPLE` | ターゲット環境を指定します（既定: `native`。`wasm64` は 64-bit 線形メモリ。`TRIPLE` は対応する 5 環境の 9 個の native の名前で、`tsuzuri --help` に一覧が出ます）。ビルド機で動かせない `TRIPLE` の `run`・`test` は、`TSUZURI_RUNNER` にランナーを指定したときだけ動きます。 |
-| `--emit exe\|object\|llvm\|header\|wasm\|wgsl\|wgsl-relaxed\|spirv\|spirv-relaxed\|shared\|bitcode\|bindings-js\|bindings-cs\|bindings-py\|bindings-cpp\|bindings-swift\|app` | 出力成果物の種類（既定: native は `exe`、WASM は `wasm`）。`wgsl` は厳密な `i32`／`i32u` の GPU カーネル、`wgsl-relaxed` は緩い `f32` を含むカーネルの WGSL、`spirv` は Vulkan 用の厳密なカーネル（`i32`・`i32u`・`i64`・`i64u`・`f32`）、`spirv-relaxed` は緩い `f32` のカーネルの SPIR-V で、どれも `-O`・`--target`・`--cpu` と併用できません。`bindings-js` は `--target wasm32` で JavaScript のグルー `<name>.mjs` と TypeScript 宣言 `<name>.d.mts` を出します（`--wasm-feature threads` でスレッドプール版）。`shared` は native の共有ライブラリ、`bitcode` は C・C++ のホストが `-flto=thin` で小さな公開関数を inline できる ThinLTO の LLVM bitcode（native と wasm32。同じ Clang でリンクする。C ランタイムを使うプログラムには `llvm-link` が要る）、`bindings-cs`／`bindings-py`／`bindings-cpp`／`bindings-swift` はそれを呼ぶ C#／Python／C++／Swift のバインディングです。`app` は macOS のアプリケーションバンドル `Name.app`（macOS のホストと Apple のターゲットだけ。`[macos] bundle_id` が必要で、ad-hoc か `[macos] sign_identity` で署名し、`-g` は `Name.app.dSYM` を作ります）です。 |
+| `--emit exe\|object\|llvm\|header\|wasm\|wgsl\|wgsl-relaxed\|spirv\|spirv-relaxed\|shared\|bitcode\|bindings-js\|bindings-cs\|bindings-py\|bindings-cpp\|bindings-swift\|app\|tzlib` | 出力成果物の種類（既定: native は `exe`、WASM は `wasm`）。`wgsl` は厳密な `i32`／`i32u` の GPU カーネル、`wgsl-relaxed` は緩い `f32` を含むカーネルの WGSL、`spirv` は Vulkan 用の厳密なカーネル（`i32`・`i32u`・`i64`・`i64u`・`f32`）、`spirv-relaxed` は緩い `f32` のカーネルの SPIR-V で、どれも `-O`・`--target`・`--cpu` と併用できません。`bindings-js` は `--target wasm32` で JavaScript のグルー `<name>.mjs` と TypeScript 宣言 `<name>.d.mts` を出します（`--wasm-feature threads` でスレッドプール版）。`shared` は native の共有ライブラリ、`bitcode` は C・C++ のホストが `-flto=thin` で小さな公開関数を inline できる ThinLTO の LLVM bitcode（native と wasm32。同じ Clang でリンクする。C ランタイムを使うプログラムには `llvm-link` が要る）、`bindings-cs`／`bindings-py`／`bindings-cpp`／`bindings-swift` はそれを呼ぶ C#／Python／C++／Swift のバインディングです。`app` は macOS のアプリケーションバンドル `Name.app`（macOS のホストと Apple のターゲットだけ。`[macos] bundle_id` が必要で、ad-hoc か `[macos] sign_identity` で署名し、`-g` は `Name.app.dSYM` を作ります）です。`tzlib` は、`Tsuzuri.toml` のあるパッケージ（`Main.tz` は不要）を検査してから、マニフェストとソースを 1 つのファイル `<name>.tzlib` に書き出します（`-o` は `.tzlib` で終わるパス。`--target`・`-O`・`--cpu` などコード生成のオプションとは併用できません）。 |
 | `-O0` ～ `-O3` | 最適化レベル（既定: `-O3`。高速化のために精度を損なう fast-math などは使用しません）。 |
 | `-Os`, `-Oz` | サイズ重視の最適化（`build` と `run` だけ。`test`・`bench`・`repl`・`script` は `-O0`〜`-O3` だけ）。生成する LLVM IR は `-O3` と同じで（native の関数値の inline 属性 `alwaysinline` だけは、`-O0`・`-Os`・`-Oz` で外れます）、Clang に渡すレベルだけが変わります。意味・トラップ・`-g` は変わりません。 |
 | `--cpu generic\|native` | CPU 命令セットの特化（既定: `generic`。`native` はビルド機の命令セットとスケジューリングに最適化）。 |

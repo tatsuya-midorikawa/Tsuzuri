@@ -18,6 +18,15 @@ pub struct Project {
     pub windows: crate::package::WindowsSettings,
     /// The root package's `[macos]` section (M17).
     pub macos: crate::package::MacosSettings,
+    /// Every `.tzlib` file of the packages that were read from one (E28), the files of one
+    /// content that the graph names in several places included: `archives` holds one of them for
+    /// each package, and no output may replace any of them.
+    pub archive_files: Vec<PathBuf>,
+    /// The `.tzlib` file of each package that was read from one (E28), by package root. The
+    /// sources and the manifest of such a package are the verified content of that file; their
+    /// paths are below the root, which is a directory of the package store with the same files
+    /// or, when nothing is unpacked, the file itself.
+    pub archives: std::collections::BTreeMap<PathBuf, PathBuf>,
 }
 
 #[derive(Debug)]
@@ -36,12 +45,16 @@ impl SourceError {
 
     /// The text that the diagnostic's span is in, for its line and column: the file at `path`,
     /// read again, when the span covers anything (a manifest, a lockfile, or a source), and
-    /// empty for a diagnostic without a position or a file that cannot be read.
+    /// empty for a diagnostic without a position or a file that cannot be read. The file may be
+    /// one of a `.tzlib` that is not unpacked (E28).
     pub fn located_text(&self) -> String {
         if self.diagnostic.span.end == 0 {
             return String::new();
         }
-        read_source_text(&self.path).unwrap_or_default()
+        read_source_text(&self.path)
+            .ok()
+            .or_else(|| crate::tzlib::member_text(&self.path))
+            .unwrap_or_default()
     }
 }
 
@@ -190,6 +203,13 @@ pub(crate) struct LoadedPackage {
     /// The packages that the manifest's dependencies resolved to: each entry's name and the
     /// dependency's root (E15). An entry that resolved to nothing is not here.
     pub(crate) dependency_roots: Vec<(String, PathBuf)>,
+    /// Every `.tzlib` file with the content of `archive` that the graph names (E28). The files
+    /// of one content are one package, which the walk reads from one of them; an output may
+    /// replace none of them.
+    pub(crate) archive_files: Vec<PathBuf>,
+    /// The `.tzlib` that the package was read from (E28): the file, and its verified content,
+    /// which holds the manifest and the sources whatever the root is.
+    pub(crate) archive: Option<(PathBuf, crate::tzlib::Archive)>,
 }
 
 impl LoadedPackage {
@@ -261,6 +281,15 @@ pub(in crate::driver) enum Origin {
         version: crate::package::Version,
         sha256: String,
     },
+    /// A `.tzlib` (E28): a path dependency, or the root package of a command that takes the file
+    /// as its input. The package's own `.tzlib` path dependencies are relative to the directory
+    /// of `file`. The manifest and the sources are those of `archive`. The root is the
+    /// directory of the package store that holds the same files, for the tools that open them,
+    /// or `file` when nothing is unpacked.
+    Tzlib {
+        file: PathBuf,
+        archive: crate::tzlib::Archive,
+    },
 }
 
 /// Reads and parses the `Tsuzuri.toml` at `path`, which must be a regular file and not a
@@ -295,16 +324,20 @@ pub(crate) fn load_packages(
 ) -> Result<Vec<LoadedPackage>, SourceError> {
     use crate::package::DependencySource;
     use std::collections::{BTreeMap, BTreeSet};
+    // E28: `directory` may be a `.tzlib`, which is then the root package and holds its manifest.
+    let archive = crate::tzlib::is_archive(directory);
     let manifest_path = directory.join("Tsuzuri.toml");
-    match fs::symlink_metadata(&manifest_path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(SourceError::new(
-                &manifest_path,
-                io_error("inspect manifest", &manifest_path, error),
-            ));
+    if !archive {
+        match fs::symlink_metadata(&manifest_path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(SourceError::new(
+                    &manifest_path,
+                    io_error("inspect manifest", &manifest_path, error),
+                ));
+            }
+            Ok(_) => {}
         }
-        Ok(_) => {}
     }
     let root = fs::canonicalize(directory).map_err(|error| {
         SourceError::new(
@@ -312,9 +345,30 @@ pub(crate) fn load_packages(
             io_error("resolve package root", directory, error),
         )
     })?;
+    // E28: the `.tzlib` files of one content are one package, with the root that the walk gave
+    // the first of them, whichever file names it and wherever its files are.
+    let mut archive_roots = BTreeMap::<String, PathBuf>::new();
+    // The first file of each content, whose path dependencies a copy elsewhere must agree with.
+    let mut archive_firsts = BTreeMap::<String, PathBuf>::new();
+    // The files that the comparison of copies read, by content, for the package of that content
+    // that the walk has not loaded yet (`LoadedPackage::archive_files`).
+    let mut archive_reads = BTreeMap::<String, Vec<PathBuf>>::new();
+    let origin = if archive {
+        // A command that only inspects a `.tzlib` unpacks nothing: the file is the root.
+        let archive = crate::tzlib::Archive::read(&root, Span::default())
+            .map_err(|error| SourceError::new(directory, error))?;
+        archive_roots.insert(archive.content_sha256.clone(), root.clone());
+        archive_firsts.insert(archive.content_sha256.clone(), root.clone());
+        Origin::Tzlib {
+            file: root.clone(),
+            archive,
+        }
+    } else {
+        Origin::Local
+    };
     // Each entry: the package root, the dependency that names it, whether the walk
     // leaves it, and how the walk reached it.
-    let mut pending = vec![(root, None::<(String, PathBuf, Span)>, false, Origin::Local)];
+    let mut pending = vec![(root, None::<(String, PathBuf, Span)>, false, origin)];
     let mut active = BTreeSet::new();
     let mut loaded = BTreeMap::<PathBuf, LoadedPackage>::new();
     let mut namespaces = BTreeMap::new();
@@ -342,6 +396,12 @@ pub(crate) fn load_packages(
                 ),
             ));
         }
+        // E28: a `.tzlib` with the content of a package that the walk read from another file is
+        // that package; its file is one of the package's files all the same.
+        let archive_file = match &origin {
+            Origin::Tzlib { file, archive } => Some((file.clone(), archive.content_sha256.clone())),
+            _ => None,
+        };
         if !loaded.contains_key(&root) {
             if loaded.len() >= 1024 || active.len() >= 128 {
                 return Err(SourceError::new(
@@ -352,7 +412,29 @@ pub(crate) fn load_packages(
                     ),
                 ));
             }
-            let (text, manifest) = read_manifest(&path)?;
+            let (text, manifest) = match &origin {
+                Origin::Tzlib { archive, .. } => (
+                    archive.files["Tsuzuri.toml"].clone(),
+                    archive
+                        .manifest()
+                        .map_err(|error| SourceError::new(&path, error))?,
+                ),
+                _ => read_manifest(&path)?,
+            };
+            // Nobody edits the manifest inside a `.tzlib`: what it may not declare is reported
+            // where the project names the file, or at the file that is the root package.
+            let archive_error = |kind: DiagnosticKind, message: &str| match &expected {
+                Some((_, manifest, span)) => {
+                    SourceError::new(manifest, Diagnostic::of(kind, message, *span))
+                }
+                None => SourceError::new(directory, driver_error_of(kind, message)),
+            };
+            if matches!(origin, Origin::Tzlib { .. }) && manifest.native.is_some() {
+                return Err(archive_error(
+                    DiagnosticKind::NativeLinkSettingNotAllowed,
+                    crate::tzlib::NATIVE_SETTINGS,
+                ));
+            }
             if manifest.namespace.split('.').next().is_some_and(|first| {
                 first == crate::stdlib::NAMESPACE || crate::stdlib::is_reserved_module(first)
             }) {
@@ -439,10 +521,34 @@ pub(crate) fn load_packages(
                                 .to_owned(),
                         ));
                     }
-                    (DependencySource::Path(relative), Origin::Local) => (
-                        dependency_directory(&root, relative, &path, dependency.span)?,
-                        Origin::Local,
-                    ),
+                    (DependencySource::Path(relative), Origin::Local) => {
+                        dependency_directory(&root, relative, &path, dependency.span)?
+                    }
+                    (DependencySource::Path(relative), Origin::Tzlib { file, .. }) => {
+                        // The directory is not where the `.tzlib` goes: a path that does not
+                        // name a `.tzlib` is refused before anything is looked up.
+                        let directory = file.parent().unwrap_or(file);
+                        match crate::tzlib::has_extension(relative)
+                            .then(|| {
+                                dependency_directory(directory, relative, &path, dependency.span)
+                            })
+                            .transpose()?
+                        {
+                            Some(package @ (_, Origin::Tzlib { .. })) => package,
+                            _ => {
+                                return Err(archive_error(
+                                    DiagnosticKind::DependencyKindNotAllowed,
+                                    crate::tzlib::DIRECTORY_DEPENDENCY,
+                                ));
+                            }
+                        }
+                    }
+                    (DependencySource::Git { .. }, Origin::Tzlib { .. }) => {
+                        return Err(archive_error(
+                            DiagnosticKind::DependencyKindNotAllowed,
+                            crate::tzlib::GIT_DEPENDENCY,
+                        ));
+                    }
                     (DependencySource::Git { .. } | DependencySource::Registry(_), _) => {
                         let Some(resolution) = resolve(&PackageRequest {
                             name,
@@ -477,6 +583,49 @@ pub(crate) fn load_packages(
                         (package_root, dependency_origin)
                     }
                 };
+                let dependency_root = match &dependency_origin {
+                    Origin::Tzlib { archive, file } => {
+                        // A copy of a content that the walk met elsewhere is the same package
+                        // only when its path dependencies name the same packages from there.
+                        let first = archive_firsts
+                            .entry(archive.content_sha256.clone())
+                            .or_insert_with(|| file.clone());
+                        let mut read = Vec::new();
+                        let named = (path.clone(), dependency.span);
+                        let pair = (first.as_path(), file.as_path());
+                        let compared =
+                            copies_disagree(pair, archive, named, &mut BTreeSet::new(), &mut read)?;
+                        if let Some((one, other, key)) = compared {
+                            return Err(error(
+                                DiagnosticKind::ConflictingDependencySource,
+                                format!(
+                                    "'{}' and '{}' are copies of one .tzlib whose dependency '{key}' resolves to different packages from their two directories; use one copy, or give both copies the same '{key}'",
+                                    one.display(),
+                                    other.display()
+                                ),
+                            ));
+                        }
+                        // The files that the comparison read are files of their packages, as
+                        // the files that the walk reads are.
+                        for (read, content) in read {
+                            match archive_roots
+                                .get(&content)
+                                .and_then(|root| loaded.get_mut(root))
+                            {
+                                Some(package) if !package.archive_files.contains(&read) => {
+                                    package.archive_files.push(read);
+                                }
+                                Some(_) => {}
+                                None => archive_reads.entry(content).or_default().push(read),
+                            }
+                        }
+                        archive_roots
+                            .entry(archive.content_sha256.clone())
+                            .or_insert(dependency_root)
+                            .clone()
+                    }
+                    _ => dependency_root,
+                };
                 dependency_roots.push((name.clone(), dependency_root.clone()));
                 dependencies.push((
                     dependency_root,
@@ -486,10 +635,11 @@ pub(crate) fn load_packages(
                 ));
             }
             pending.extend(dependencies.into_iter().rev());
-            let (sha256, version) = match origin {
-                Origin::Local => (None, None),
-                Origin::Git { sha256, .. } => (Some(sha256), None),
-                Origin::Registry { version, sha256 } => (Some(sha256), Some(version)),
+            let (sha256, version, archive) = match origin {
+                Origin::Local => (None, None, None),
+                Origin::Git { sha256, .. } => (Some(sha256), None, None),
+                Origin::Registry { version, sha256 } => (Some(sha256), Some(version), None),
+                Origin::Tzlib { file, archive } => (None, None, Some((file, archive))),
             };
             loaded.insert(
                 root.clone(),
@@ -503,8 +653,22 @@ pub(crate) fn load_packages(
                     sha256,
                     version,
                     dependency_roots,
+                    archive_files: Vec::new(),
+                    archive,
                 },
             );
+        }
+        if let Some((file, content)) = archive_file {
+            let files = &mut loaded
+                .get_mut(&root)
+                .expect("the walk loaded the package")
+                .archive_files;
+            let read = archive_reads.remove(&content).unwrap_or_default();
+            for file in std::iter::once(file).chain(read) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
         }
         if let Some((name, path, span)) = expected
             && loaded[&root].manifest.name != name
@@ -524,16 +688,18 @@ pub(crate) fn load_packages(
     Ok(packages)
 }
 
-/// The directory that a path dependency names, checked component by component so
-/// that it never passes through a symbolic link.
+/// The package that a path dependency names and how the walk reads it: a directory, checked
+/// component by component so that it never passes through a symbolic link, or a `.tzlib` in
+/// such a directory (E28).
 pub(in crate::driver) fn dependency_directory(
     root: &Path,
     relative: &Path,
     manifest: &Path,
     span: Span,
-) -> Result<PathBuf, SourceError> {
+) -> Result<(PathBuf, Origin), SourceError> {
     let mut directory = root.to_owned();
-    for component in relative.components() {
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
         match component {
             std::path::Component::CurDir => continue,
             std::path::Component::ParentDir => {
@@ -556,6 +722,12 @@ pub(in crate::driver) fn dependency_directory(
             diagnostic.span = span;
             SourceError::new(manifest, diagnostic)
         })?;
+        if components.peek().is_none()
+            && metadata.is_file()
+            && crate::tzlib::has_extension(&directory)
+        {
+            return dependency_archive(directory, manifest, span);
+        }
         if !metadata.is_dir() || metadata.is_symlink() {
             return Err(SourceError::new(
                 manifest,
@@ -567,7 +739,101 @@ pub(in crate::driver) fn dependency_directory(
             ));
         }
     }
-    Ok(directory)
+    Ok((directory, Origin::Local))
+}
+
+/// The package of the verified `.tzlib` at `file` (E28). Its root is the directory of the
+/// package store that holds its files, for the tools that open them, or without a usable store
+/// (and under `--no-cache`) the file itself. The walk and the loader take the manifest and the
+/// sources from the verified content either way, so a process that replaces the store entry
+/// meanwhile changes nothing that is read.
+fn dependency_archive(
+    file: PathBuf,
+    manifest: &Path,
+    span: Span,
+) -> Result<(PathBuf, Origin), SourceError> {
+    let archive = crate::tzlib::Archive::read(&file, span)
+        .map_err(|error| SourceError::new(manifest, error))?;
+    let root = crate::tzlib::store()
+        .and_then(|store| archive.materialize_in_store(&store).ok())
+        .unwrap_or_else(|| file.clone());
+    Ok((root, Origin::Tzlib { file, archive }))
+}
+
+/// Whether two `.tzlib` files of one content, `first` and `second`, need different packages
+/// (E28). The files of one content are one package, which the walk reads from one of them, so
+/// each path dependency of the content must name the same package from the directory of either
+/// file: the same file, or files of one content whose own path dependencies agree in turn. Each
+/// path is resolved as the walk resolves it (`dependency_directory`), so the dependency of the
+/// second file, which the walk does not read, meets the checks that the walk would make, and its
+/// error is the walk's: at its entry in the second file's manifest, or, for one that names no
+/// `.tzlib`, where `named` (the entry that names the second file) is. What is wrong with the
+/// dependency of the first file is left to the walk of that file. Every `.tzlib` that this reads
+/// goes into `read` with its content hash. Returns the two files and the key of the first
+/// dependency that names different packages.
+fn copies_disagree(
+    (first, second): (&Path, &Path),
+    archive: &crate::tzlib::Archive,
+    named: (PathBuf, Span),
+    seen: &mut std::collections::BTreeSet<(PathBuf, PathBuf)>,
+    read: &mut Vec<(PathBuf, String)>,
+) -> Result<Option<(PathBuf, PathBuf, String)>, SourceError> {
+    if first == second || !seen.insert((first.to_owned(), second.to_owned())) {
+        return Ok(None);
+    }
+    // A manifest that cannot be read is reported where the walk reads the first file.
+    let Ok(manifest) = archive.manifest() else {
+        return Ok(None);
+    };
+    for (key, dependency) in &manifest.dependencies {
+        let crate::package::DependencySource::Path(relative) = &dependency.source else {
+            continue;
+        };
+        // The walk of the first file refuses a path that names no `.tzlib`.
+        if !crate::tzlib::has_extension(relative) {
+            continue;
+        }
+        let resolve = |file: &Path| {
+            let directory = file.parent().unwrap_or(file);
+            let manifest = file.join("Tsuzuri.toml");
+            dependency_directory(directory, relative, &manifest, dependency.span)
+        };
+        let Ok((
+            _,
+            Origin::Tzlib {
+                file: left,
+                archive: one,
+            },
+        )) = resolve(first)
+        else {
+            continue;
+        };
+        let Origin::Tzlib {
+            file: right,
+            archive: other,
+        } = resolve(second)?.1
+        else {
+            let (manifest, span) = named;
+            return Err(SourceError::new(
+                &manifest,
+                Diagnostic::of(
+                    DiagnosticKind::DependencyKindNotAllowed,
+                    crate::tzlib::DIRECTORY_DEPENDENCY,
+                    span,
+                ),
+            ));
+        };
+        read.push((left.clone(), one.content_sha256.clone()));
+        read.push((right.clone(), other.content_sha256.clone()));
+        if one.content_sha256 != other.content_sha256 {
+            return Ok(Some((first.to_owned(), second.to_owned(), key.clone())));
+        }
+        let named = (second.join("Tsuzuri.toml"), dependency.span);
+        if let Some(found) = copies_disagree((&left, &right), &one, named, seen, read)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
 }
 
 /// The root package's `Tsuzuri.lock`.
@@ -920,10 +1186,25 @@ impl Project {
         for root in &roots {
             let package = packages.iter().find(|package| package.id.root == *root);
             let edition = Edition::LATEST;
-            let mut paths: std::collections::BTreeMap<_, _> = collect_sources(root, &roots)?
-                .into_iter()
-                .map(|path| (path, None))
-                .collect();
+            let mut paths: std::collections::BTreeMap<_, _> =
+                match package.and_then(|package| package.archive.as_ref()) {
+                    // E28: the sources of a `.tzlib` are its verified content, at paths below the root.
+                    Some((_, archive)) => archive
+                        .files
+                        .iter()
+                        .filter(|(path, _)| source_kind(Path::new(path)).is_some())
+                        .map(|(path, text)| {
+                            let path = path
+                                .split('/')
+                                .fold(root.clone(), |path, segment| path.join(segment));
+                            (path, Some(text))
+                        })
+                        .collect(),
+                    None => collect_sources(root, &roots)?
+                        .into_iter()
+                        .map(|path| (path, None))
+                        .collect(),
+                };
             for (path, text) in overlays {
                 if path.starts_with(root)
                     && !roots.iter().any(|other| {
@@ -1301,6 +1582,17 @@ impl Project {
         let macos = root_package
             .map(|package| package.manifest.macos.clone())
             .unwrap_or_default();
+        let archive_files = packages
+            .iter()
+            .flat_map(|package| package.archive_files.iter().cloned())
+            .collect();
+        let archives = packages
+            .iter()
+            .filter_map(|package| {
+                let (file, _) = package.archive.as_ref()?;
+                Some((package.id.root.clone(), file.clone()))
+            })
+            .collect();
         let mut manifests: Vec<_> = packages
             .into_iter()
             .map(|package| SourceFile {
@@ -1337,6 +1629,8 @@ impl Project {
             capabilities,
             windows,
             macos,
+            archive_files,
+            archives,
         })
     }
 
@@ -1401,7 +1695,9 @@ impl Project {
     ) -> Result<Self, SourceError> {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect input", input, error)))?;
-        if !metadata.is_dir() {
+        // E28: a `.tzlib` is a package as a directory is, and `load_from_root_with` reads it.
+        let archive = metadata.is_file() && crate::tzlib::has_extension(input);
+        if !metadata.is_dir() && !archive {
             return Self::load_with_options(input, dependencies, parallelism);
         }
         let project = Self::load_from_root_with(
@@ -1549,11 +1845,39 @@ impl Project {
             capabilities: None,
             windows: Default::default(),
             macos: Default::default(),
+            archive_files: Default::default(),
+            archives: Default::default(),
         }
     }
 
     pub fn input(&self) -> &Path {
         &self.sources[self.root].path
+    }
+
+    /// The file that holds `source`: its path, or the `.tzlib` of its package (E28), whose
+    /// sources are at paths that need not exist.
+    pub(crate) fn file_of<'a>(&'a self, source: &'a SourceFile) -> &'a Path {
+        source
+            .package
+            .as_ref()
+            .and_then(|package| self.archives.get(&package.root))
+            .map_or(&source.path, PathBuf::as_path)
+    }
+
+    /// The files that an output must leave alone (E28): the file of each source and manifest
+    /// that `include` keeps (`file_of`), and every `.tzlib` file that the graph names, the copies
+    /// of one content included. No output replaces one of them, and no directory that a command
+    /// replaces or removes may hold one.
+    pub(crate) fn input_files<'a>(
+        &'a self,
+        include: impl Fn(&SourceFile) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a Path> + 'a {
+        self.sources
+            .iter()
+            .chain(&self.manifests)
+            .filter(move |source| include(source))
+            .map(|source| self.file_of(source))
+            .chain(self.archive_files.iter().map(PathBuf::as_path))
     }
 
     pub(in crate::driver) fn with_trap_sources<Output>(
