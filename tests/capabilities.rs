@@ -916,7 +916,7 @@ fn a_dependency_key_after_native_must_be_capabilities() {
     assert!(!output.status.success(), "{stderr}");
     assert!(
         stderr.contains(
-            "only the path, native, trusted, and capabilities keys are supported in a dependency"
+            "only the path, native, trusted, namespace, and capabilities keys are supported in a dependency"
         ),
         "{stderr}"
     );

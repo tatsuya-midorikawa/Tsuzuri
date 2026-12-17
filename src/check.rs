@@ -3146,6 +3146,8 @@ pub struct ModuleInput<'a> {
     /// The dependency package that owns the module, `None` for the root package, for sources
     /// without a manifest, and for std (W1005).
     pub package: Option<&'a crate::package::PackageId>,
+    /// What the module's code may name (E30, `SourceInput::scope`).
+    pub scope: Option<&'a crate::package::PackageScope>,
 }
 
 #[derive(Clone, Debug)]
@@ -4747,7 +4749,7 @@ fn visit_match_children_mut<'a>(
 /// Use [`check_modules`] and an explicit [`ModuleInput::edition`] for newer conventions.
 pub fn check(program: &Program) -> Result<CheckedModule, Diagnostic> {
     let declared = program.namespace.as_ref().map(|namespace| &namespace.path);
-    let (name, namespace) = crate::module_identity("Main", declared, "")?;
+    let (name, namespace) = crate::module_identity("Main", declared, "", "")?;
     check_modules(&[ModuleInput {
         name: &name,
         program,
@@ -4756,6 +4758,7 @@ pub fn check(program: &Program) -> Result<CheckedModule, Diagnostic> {
         entry: true,
         edition: crate::syntax::Edition::E2026,
         package: None,
+        scope: None,
     }])
 }
 
@@ -4823,9 +4826,18 @@ struct Names {
     module_editions: BTreeMap<String, crate::syntax::Edition>,
     root_user_modules: BTreeSet<String>,
     modules: BTreeMap<String, ModuleOrigin>,
-    /// Module keys by full name (`Namespace.File`), and each module's namespace by key.
+    /// Module keys by full name (`Namespace.File`), and each module's namespace by key. The
+    /// full name of a module of a package that shares its namespace starts with the package's
+    /// instance segment here (E30); its namespace is the one that its sources write.
     full_modules: BTreeMap<String, String>,
     module_namespaces: BTreeMap<String, String>,
+    /// E30: what the code of each package may name, by `PackageScope::index`. Empty unless the
+    /// program has several packages: without them every module names every other through
+    /// `full_modules`.
+    packages: Vec<PackageNames>,
+    /// E30: the `PackageScope::index` of the package of each module that a manifest governs,
+    /// by key.
+    module_packages: BTreeMap<String, usize>,
     /// The namespaces that each module's `using` declarations import, by key.
     module_usings: BTreeMap<String, Vec<String>>,
     builders: BTreeMap<String, BTreeSet<String>>,
@@ -4920,6 +4932,17 @@ struct Names {
     /// Whether the candidates of an unresolved name also come from the opt-in std modules that the
     /// check does not load, as `EditorCheck::opt_in_candidates` asks (PB08 O6).
     opt_in_candidates: bool,
+}
+
+/// What the code of one package may name (E30).
+#[derive(Default)]
+struct PackageNames {
+    /// Module keys by the full name that the package's code writes: its own modules, those of
+    /// its direct dependencies under the namespaces that its manifest gives them, and std's.
+    modules: BTreeMap<String, String>,
+    /// The packages whose declarations a bare name finds: the package and its direct
+    /// dependencies, in order.
+    visible: Vec<usize>,
 }
 
 /// How the name before `{` of a computation expression resolves.
@@ -5474,8 +5497,11 @@ pub(crate) fn renamed_std_function(module: &str, name: &str) -> Option<&'static 
     })
 }
 
+/// A dotted key, full name or namespace as source code writes it, as `Sample::Features` for
+/// `Sample.Features`. The instance segment of a package that shares its namespace (E30) is no
+/// name of the source, so it is left out.
 fn namespace_display(dotted: &str) -> String {
-    dotted.replace('.', "::")
+    crate::package::without_instance(dotted).replace('.', "::")
 }
 
 /// `$bench.<index> ($iterations: i64) -> i64 = { let $case: i64 -> i64 = body; $case $iterations }`
@@ -5561,11 +5587,16 @@ fn declaration_display(qualified: &str) -> String {
 /// A key-qualified type as source code writes it from the root namespace. A
 /// type named after its module has the module's full name, as
 /// `Geometry::Point` for `Geometry.Point.Point`.
+///
+/// A type of a package that shares its namespace with another loaded package (E30) may have
+/// the name of a type of that package, so its package and version follow it, as
+/// `Acme::Common::Token (package common 1.2.0)`.
 fn type_display(qualified: &str) -> String {
-    match qualified.rsplit_once('.') {
+    let written = match qualified.rsplit_once('.') {
         Some((key, name)) if module_stem(key) == name => namespace_display(key),
         _ => declaration_display(qualified),
-    }
+    };
+    written + &crate::package::package_note(qualified)
 }
 
 /// The file stem that ends the module key or full name `module`.
@@ -6071,7 +6102,15 @@ fn check_modules_collect(
         if diagnostics.is_full() {
             break;
         }
-        let name = module.name;
+        // E30: the instance segment of the module's package starts its key; the rules of
+        // module names are those of the name that its sources write.
+        let instance = module.scope.map_or("", |scope| scope.instance.as_str());
+        let key = module.name;
+        let name = if instance.is_empty() {
+            key
+        } else {
+            &key[instance.len() + 1..]
+        };
         let reserved = |at: usize| {
             let message = match &module.program.namespace {
                 Some(declared) if module.origin == ModuleOrigin::User && name.contains('.') => {
@@ -6140,18 +6179,20 @@ fn check_modules_collect(
             ));
             continue;
         }
-        let full = if module.namespace.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}.{stem}", module.namespace)
+        let full = match (module.namespace.is_empty(), instance.is_empty()) {
+            (true, _) => key.to_owned(),
+            (false, true) => format!("{}.{stem}", module.namespace),
+            (false, false) => format!("{instance}.{}.{stem}", module.namespace),
         };
         let span = module
             .program
             .namespace
             .as_ref()
             .map_or(Span::default(), |declared| declared.path.span);
+        // E30: the name that the sources write, which an instance segment does not start.
         if module.origin == ModuleOrigin::User
-            && full.split('.').next() == Some(crate::stdlib::NAMESPACE)
+            && crate::package::without_instance(&full).split('.').next()
+                == Some(crate::stdlib::NAMESPACE)
         {
             diagnostics.push(Diagnostic::of(DiagnosticKind::ReservedStdNamespace,
                 format!(
@@ -6172,7 +6213,7 @@ fn check_modules_collect(
             ));
             continue;
         }
-        let previous = sources.insert(name, (source, module.origin));
+        let previous = sources.insert(key, (source, module.origin));
         if let Some((previous, origin)) = previous
             && (origin == ModuleOrigin::Std || module.origin == ModuleOrigin::Std)
         {
@@ -6194,12 +6235,17 @@ fn check_modules_collect(
             ));
             continue;
         }
-        names.modules.insert(name.to_owned(), module.origin);
-        names.full_modules.insert(full, name.to_owned());
+        names.modules.insert(key.to_owned(), module.origin);
+        names.full_modules.insert(full, key.to_owned());
         names
             .module_namespaces
-            .insert(name.to_owned(), module.namespace.to_owned());
+            .insert(key.to_owned(), module.namespace.to_owned());
+        if let Some(scope) = module.scope {
+            names.module_packages.insert(key.to_owned(), scope.index);
+        }
     }
+    names.flush_renamed(diagnostics).check()?;
+    names.scope_packages(modules, diagnostics);
     names.flush_renamed(diagnostics).check()?;
     for (source, module) in modules.iter().enumerate() {
         let mut imported: Vec<String> = Vec::new();
@@ -6257,6 +6303,19 @@ fn check_modules_collect(
             })
             .collect(),
     };
+    // E30: the root package alone exports functions to the host. An `export def` of a
+    // dependency is a public function of its package, so the exports of two packages, or of two
+    // versions of one, never collide.
+    let dependencies: BTreeSet<&str> = modules
+        .iter()
+        .filter(|module| module.package.is_some())
+        .map(|module| module.name)
+        .collect();
+    if !dependencies.is_empty() {
+        for (module, function) in &mut function_declarations {
+            function.exported &= !dependencies.contains(module.as_str());
+        }
+    }
     // F08 Phase 3: the `@cpu` levels of each function declaration.
     let mut cpu_levels = BTreeMap::new();
     for module in modules {

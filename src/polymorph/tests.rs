@@ -337,6 +337,7 @@ mod tests {
                         namespace: "",
                         edition: crate::syntax::Edition::LATEST,
                         package: None,
+                        scope: None,
                     })
                     .collect();
                 crate::analyze_inputs_with(
@@ -654,6 +655,7 @@ total
                     namespace: "",
                     edition: crate::syntax::Edition::LATEST,
                     package: None,
+                    scope: None,
                 })
                 .collect();
             if small_limit {

@@ -1108,6 +1108,7 @@ mod tests {
             namespace: "",
             edition: Edition::E2026,
             package: None,
+            scope: None,
         }
     }
 

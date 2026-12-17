@@ -23,6 +23,9 @@ pub(crate) fn render_project(project: &Project) -> Result<BTreeMap<String, Strin
                     &source.relative_path.to_string_lossy(),
                     Some(&declared.path),
                     &source.namespace,
+                    project
+                        .scope(source)
+                        .map_or("", |scope| scope.instance.as_str()),
                 )
                 .map_err(|mut error| {
                     error.span = error.span.in_source(id);
@@ -52,17 +55,24 @@ pub(crate) fn render_project(project: &Project) -> Result<BTreeMap<String, Strin
             };
             pages.insert(
                 filename.clone(),
-                module_page(&name.replace('.', "::"), namespace, &program),
+                module_page(&module_title(&name), namespace, &program),
             );
         }
         modules.insert(name, filename);
     }
     let mut index = "# Modules\n\n".to_owned();
     for (name, filename) in modules {
-        index.push_str(&format!("- [{}]({filename})\n", name.replace('.', "::")));
+        index.push_str(&format!("- [{}]({filename})\n", module_title(&name)));
     }
     pages.insert("index.md".into(), index);
     Ok(pages)
+}
+
+/// The module `key` as a page names it: as source code writes it, and for a module of a package
+/// that shares its namespace with another loaded package (E30) followed by the package and its
+/// version, as `Acme::Common::Token (package common 1.2.0)`. The page's file keeps the key.
+fn module_title(key: &str) -> String {
+    crate::package::without_instance(key).replace('.', "::") + &crate::package::package_note(key)
 }
 
 pub(crate) fn type_text(ty: &TypeExpr) -> String {

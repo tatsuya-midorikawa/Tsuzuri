@@ -17,6 +17,106 @@ pub struct PackageId {
     pub root: PathBuf,
 }
 
+/// A package of the loaded graph as name resolution sees it (E30). The code of a package names
+/// its own modules, the modules of the packages that its manifest lists in `[dependencies]`,
+/// and std; a dependency of a dependency is out of its sight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageScope {
+    /// The position of the package in `Project::packages`, which tells packages apart.
+    pub index: usize,
+    /// The package's default namespace, dotted.
+    pub namespace: String,
+    /// The first segment of the package's module keys and source paths ([`instance_segment`])
+    /// when another loaded package has the same default namespace, and empty otherwise.
+    pub instance: String,
+    /// The packages that the manifest's `[dependencies]` name: the index of each, and the
+    /// namespace that the entry gives it in place of its default one.
+    pub dependencies: Vec<(usize, Option<String>)>,
+    /// The compatibility range of the package's version ([`Version::series`]), `None` for a
+    /// version that is not `MAJOR.MINOR.PATCH`. `api-diff --effective` tells the types of the
+    /// versions of a package apart by it. Name resolution does not read it, so `hash` leaves it
+    /// out.
+    pub series: Option<(u64, u64)>,
+}
+
+impl PackageScope {
+    /// The full name under which a package writes the module `stem` in `namespace` of this
+    /// package: with `renamed`, the namespace that its manifest gives this package, in place of
+    /// this package's default namespace.
+    pub fn written(&self, namespace: &str, stem: &str, renamed: Option<&str>) -> String {
+        let below = renamed.and_then(|renamed| {
+            let rest = namespace.strip_prefix(self.namespace.as_str())?;
+            (rest.is_empty() || rest.starts_with('.')).then(|| format!("{renamed}{rest}.{stem}"))
+        });
+        below.unwrap_or_else(|| format!("{namespace}.{stem}"))
+    }
+
+    /// Adds what name resolution reads of the scope to `hash`: the key of an analysis that is
+    /// kept names the scopes of its sources.
+    pub(crate) fn hash(&self, hash: &mut crate::cache::Sha256) {
+        hash.field("scope", &(self.index as u64).to_le_bytes());
+        hash.field("scope-namespace", self.namespace.as_bytes());
+        hash.field("scope-instance", self.instance.as_bytes());
+        hash.field(
+            "scope-dependencies",
+            &(self.dependencies.len() as u64).to_le_bytes(),
+        );
+        for (dependency, namespace) in &self.dependencies {
+            hash.field("scope-dependency", &(*dependency as u64).to_le_bytes());
+            hash.field(
+                "scope-as",
+                namespace.as_deref().unwrap_or_default().as_bytes(),
+            );
+        }
+    }
+}
+
+/// The segment that starts the module keys of version `version` of the package `name` when
+/// another loaded package has its default namespace (E30): `1_2_0_common` for `common 1.2.0`,
+/// so that the declarations of both get their own keys, types, and symbols. It has only
+/// characters of identifiers, and no name of a source starts with a digit, so a key tells it
+/// from a namespace ([`without_instance`]).
+pub fn instance_segment(name: &str, version: Version) -> String {
+    format!(
+        "{}_{}_{}_{}",
+        version.major,
+        version.minor,
+        version.patch,
+        name.replace('-', "_")
+    )
+}
+
+/// The dotted module key or declaration name `dotted` without its [`instance_segment`]: what
+/// the sources of its package call it.
+pub fn without_instance(dotted: &str) -> &str {
+    if !dotted.starts_with(|first: char| first.is_ascii_digit()) {
+        return dotted;
+    }
+    dotted.split_once('.').map_or(dotted, |(_, rest)| rest)
+}
+
+/// `name version` of the package whose [`instance_segment`] starts `dotted`, as `common 1.2.0`.
+pub fn instance_label(dotted: &str) -> Option<String> {
+    if !dotted.starts_with(|first: char| first.is_ascii_digit()) {
+        return None;
+    }
+    let (first, _) = dotted.split_once('.')?;
+    let mut parts = first.splitn(4, '_');
+    let (major, minor, patch, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    Some(format!(
+        "{} {major}.{minor}.{patch}",
+        name.replace('_', "-")
+    ))
+}
+
+/// ` (package <name> <version>)` for a name that starts with an [`instance_segment`], and
+/// nothing otherwise: what a diagnostic writes after such a name, which it shows
+/// [`without_instance`], so that the reader knows which of the packages that share the namespace
+/// it is of.
+pub fn package_note(dotted: &str) -> String {
+    instance_label(dotted).map_or_else(String::new, |package| format!(" (package {package})"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
@@ -288,6 +388,12 @@ pub enum DependencySource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
+    /// The name of the package (E30): `package = "..."` when the entry has it, else the entry's
+    /// key. One manifest names two versions of a package under two keys.
+    pub package: String,
+    /// `namespace = "..."` (E30): the namespace, dotted, under which the declaring package
+    /// writes the dependency's modules in place of the dependency's default namespace.
+    pub namespace: Option<String>,
     pub source: DependencySource,
     /// The entry, from its key through its closing `}`.
     pub span: Span,
@@ -382,6 +488,11 @@ impl IndexEntrySource {
     }
 }
 
+/// What names a package in `Tsuzuri.lock` (E30): its name and, for a registry package, the
+/// compatibility series of its version (`Version::series`). A build has one version of each
+/// series of a name, and a git or `.tzlib` url package has no version.
+pub type LockKey = (String, Option<(u64, u64)>);
+
 /// A git, registry, or `.tzlib` url package recorded in `Tsuzuri.lock`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockEntry {
@@ -396,8 +507,12 @@ pub struct LockEntry {
 /// whose entries have exactly the keys `name`, `git`, `rev`, and `sha256`, from
 /// format 2 on optionally `version`, and in format 3 `tzlib` in place of `git` and
 /// `rev` (E29). Key order and whitespace are free; unknown or duplicate keys and
-/// names are errors.
-pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockEntry>, Diagnostic> {
+/// names are errors, except that format 3 has one entry for each compatibility series of a
+/// registry package (E30).
+pub fn parse_lock(
+    text: &str,
+    source_id: usize,
+) -> Result<BTreeMap<LockKey, LockEntry>, Diagnostic> {
     use JsonStep::{Item, Key, Member};
     use serde_json::Value;
     if text.len() > MAX_PACKAGE_FILE_BYTES {
@@ -548,12 +663,21 @@ pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockE
                 member("sha256"),
             ));
         }
-        if entries.insert(name.to_owned(), entry).is_some() {
+        // E30: the versions of one name are of different series, and only format 3 has several.
+        let series = entry.version.map(Version::series);
+        let repeated = entries
+            .range((name.to_owned(), None)..)
+            .take_while(|((other, _), _)| other == name)
+            .any(|((_, other), _)| {
+                format != Some(3) || series.is_none() || other.is_none() || *other == series
+            });
+        if repeated {
             return Err(invalid(
                 format!("duplicate package '{name}'"),
                 member("name"),
             ));
         }
+        entries.insert((name.to_owned(), series), entry);
     }
     Ok(entries)
 }
@@ -574,15 +698,21 @@ fn json_error_offset(text: &str, error: &serde_json::Error) -> usize {
 }
 
 /// The canonical `Tsuzuri.lock`: two-space indentation, LF line ends, one final
-/// newline, and packages in name order with the keys `name`, `version` (registry
+/// newline, and packages in name and version order with the keys `name`, `version` (registry
 /// packages only), `git` and `rev` or `tzlib`, `sha256`. It is format 1 without
 /// registry packages, so lockfiles of git dependencies keep their bytes, 2 with
-/// them, and 3 only when a package is a `.tzlib` at a url (E29).
-pub fn render_lock(entries: &BTreeMap<String, LockEntry>) -> String {
+/// them, and 3 only when a package is a `.tzlib` at a url (E29) or a name has several
+/// versions (E30).
+pub fn render_lock(entries: &BTreeMap<LockKey, LockEntry>) -> String {
     use crate::diagnostic::json_string;
-    let format = if entries
-        .values()
-        .any(|entry| matches!(entry.source, IndexEntrySource::Tzlib { .. }))
+    let several = entries
+        .keys()
+        .zip(entries.keys().skip(1))
+        .any(|((name, _), (next, _))| name == next);
+    let format = if several
+        || entries
+            .values()
+            .any(|entry| matches!(entry.source, IndexEntrySource::Tzlib { .. }))
     {
         3
     } else if entries.values().any(|entry| entry.version.is_some()) {
@@ -591,7 +721,7 @@ pub fn render_lock(entries: &BTreeMap<String, LockEntry>) -> String {
         1
     };
     let mut text = format!("{{\n  \"format\": {format},\n  \"packages\": [");
-    for (index, (name, entry)) in entries.iter().enumerate() {
+    for (index, ((name, _), entry)) in entries.iter().enumerate() {
         text += if index == 0 { "\n" } else { ",\n" };
         text += &format!("    {{\n      \"name\": {},\n", json_string(name));
         if let Some(version) = entry.version {
@@ -1235,20 +1365,31 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
             "dependencies" => {
                 namespace(&key, key_span)?;
                 cursor.expect("{")?;
-                let (form, form_span) = cursor.key()?;
-                let (source, native, trusted, granted) = match form.as_str() {
+                let (mut form, mut form_span) = cursor.key()?;
+                // E30: `package = "<name>"` comes before the form, so that two keys can name
+                // two versions of one package.
+                let mut package = None;
+                if form == "package" {
+                    cursor.expect("=")?;
+                    let (name, name_span) = cursor.string()?;
+                    namespace(&name, name_span)?;
+                    cursor.expect(",")?;
+                    package = Some(name);
+                    (form, form_span) = cursor.key()?;
+                }
+                let (source, native, options) = match form.as_str() {
                     "path" => cursor.path_dependency()?,
                     "git" => {
-                        let (source, trusted, granted) = cursor.git_dependency()?;
-                        (source, false, trusted, granted)
+                        let (source, options) = cursor.git_dependency()?;
+                        (source, false, options)
                     }
                     "version" => {
-                        let (source, trusted, granted) = cursor.registry_dependency()?;
-                        (source, false, trusted, granted)
+                        let (source, options) = cursor.registry_dependency()?;
+                        (source, false, options)
                     }
                     "tzlib" => {
-                        let (source, trusted, granted) = cursor.tzlib_dependency()?;
-                        (source, false, trusted, granted)
+                        let (source, options) = cursor.tzlib_dependency()?;
+                        (source, false, options)
                     }
                     "rev" | "branch" | "tag" => {
                         return Err(Diagnostic::of(
@@ -1274,13 +1415,15 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                 };
                 if dependencies
                     .insert(
-                        key,
+                        key.clone(),
                         Dependency {
+                            package: package.unwrap_or(key),
+                            namespace: options.namespace,
                             source,
                             span: cursor.since(key_span.start),
                             native,
-                            trusted,
-                            capabilities: granted,
+                            trusted: options.trusted,
+                            capabilities: options.capabilities,
                         },
                     )
                     .is_some()
@@ -1807,6 +1950,13 @@ fn relative_path(path: String) -> Option<PathBuf> {
     (!path.is_empty() && !path.contains('\0') && !rooted).then(|| path.into())
 }
 
+/// The keys of a dependency entry after its form that every form takes.
+struct DependencyOptions {
+    trusted: bool,
+    namespace: Option<String>,
+    capabilities: Option<CapabilitySet>,
+}
+
 /// One line of a manifest, read from left to right.
 struct Line<'a> {
     /// What is left of the line, without its line end.
@@ -2050,12 +2200,25 @@ impl<'a> Line<'a> {
         }
     }
 
-    /// The rest of `{ path = "...", native = true, trusted = true, capabilities = [...] }` after `path`, through `}`.
+    /// The value of `namespace = "A::B"` in a dependency (E30), dotted as a package's namespace is.
+    fn dependency_namespace(&mut self) -> Result<String, Diagnostic> {
+        self.expect("=")?;
+        let (text, span) = self.string()?;
+        if !valid_namespace(&text) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidPackageNamespace,
+                "dependency namespace must be identifiers joined by '::' such as \"Acme::Tools\", at most 16 segments and 255 bytes, that do not start with 'std' or a standard library module name",
+                span,
+            ));
+        }
+        Ok(text.replace("::", "."))
+    }
+
+    /// The rest of `{ path = "...", native = true, trusted = true, namespace = "...", capabilities = [...] }` after `path`, through `}`.
     fn path_dependency(
         &mut self,
-    ) -> Result<(DependencySource, bool, bool, Option<CapabilitySet>), Diagnostic> {
-        const KEYS: &str =
-            "only the path, native, trusted, and capabilities keys are supported in a dependency";
+    ) -> Result<(DependencySource, bool, DependencyOptions), Diagnostic> {
+        const KEYS: &str = "only the path, native, trusted, namespace, and capabilities keys are supported in a dependency";
         self.expect("=")?;
         let (path, path_span) = self.string()?;
         // Windows treats `/dir` and `C:dir` as non-absolute, but both escape the package root.
@@ -2073,10 +2236,21 @@ impl<'a> Line<'a> {
         }
         let mut native: Option<bool> = None;
         let mut trusted: Option<bool> = None;
+        let mut namespace: Option<String> = None;
         let mut capabilities: Option<CapabilitySet> = None;
         while capabilities.is_none() && self.take(",") {
             let (key, key_span) = self.key()?;
             match key.as_str() {
+                "namespace" => {
+                    if namespace.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'namespace' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    namespace = Some(self.dependency_namespace()?);
+                }
                 "native" => {
                     if native.is_some() {
                         return Err(Diagnostic::of(
@@ -2126,15 +2300,16 @@ impl<'a> Line<'a> {
         Ok((
             DependencySource::Path(path.into()),
             native.unwrap_or(false),
-            trusted.unwrap_or(false),
-            capabilities,
+            DependencyOptions {
+                trusted: trusted.unwrap_or(false),
+                namespace,
+                capabilities,
+            },
         ))
     }
 
     /// The rest of `{ version = "1.2.3", trusted = true, capabilities = [...] }` after `version`, through `}`.
-    fn registry_dependency(
-        &mut self,
-    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
+    fn registry_dependency(&mut self) -> Result<(DependencySource, DependencyOptions), Diagnostic> {
         if !self.take("=") {
             return Err(self.error(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM));
         }
@@ -2146,22 +2321,24 @@ impl<'a> Line<'a> {
                 span,
             )
         })?;
-        let (trusted, capabilities) =
+        let options =
             self.trailing_remote_options(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM)?;
         if !self.take("}") {
             return Err(self.error(DiagnosticKind::InvalidRegistryDependency, VERSION_FORM));
         }
-        Ok((DependencySource::Registry(version), trusted, capabilities))
+        Ok((DependencySource::Registry(version), options))
     }
 
-    /// Optional `, capabilities = [...]` and `, trusted = true|false` on a git, registry, or
-    /// `.tzlib` url dependency; any other key is the dependency form's error.
+    /// Optional `, capabilities = [...]`, `, trusted = true|false` and `, namespace = "..."`
+    /// (E30) on a git, registry, or `.tzlib` url dependency; any other key is the dependency
+    /// form's error.
     fn trailing_remote_options(
         &mut self,
         kind: DiagnosticKind,
         form: &str,
-    ) -> Result<(bool, Option<CapabilitySet>), Diagnostic> {
+    ) -> Result<DependencyOptions, Diagnostic> {
         let mut trusted: Option<bool> = None;
+        let mut namespace: Option<String> = None;
         let mut capabilities: Option<CapabilitySet> = None;
         while capabilities.is_none() && self.take(",") {
             let (key, key_span) = match self.key() {
@@ -2169,6 +2346,16 @@ impl<'a> Line<'a> {
                 Err(_) => return Err(self.error(kind, form)),
             };
             match key.as_str() {
+                "namespace" => {
+                    if namespace.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'namespace' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    namespace = Some(self.dependency_namespace()?);
+                }
                 "capabilities" => {
                     if capabilities.is_some() {
                         return Err(Diagnostic::of(
@@ -2195,13 +2382,15 @@ impl<'a> Line<'a> {
                 _ => return Err(Diagnostic::of(kind, form, key_span)),
             }
         }
-        Ok((trusted.unwrap_or(false), capabilities))
+        Ok(DependencyOptions {
+            trusted: trusted.unwrap_or(false),
+            namespace,
+            capabilities,
+        })
     }
 
     /// The rest of `{ git = "<url>", rev = "<commit>", trusted = true, capabilities = [...] }` after `git`, through `}`.
-    fn git_dependency(
-        &mut self,
-    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
+    fn git_dependency(&mut self) -> Result<(DependencySource, DependencyOptions), Diagnostic> {
         let kind = DiagnosticKind::InvalidGitDependency;
         if !self.take("=") {
             return Err(self.error(kind, GIT_FORM));
@@ -2225,17 +2414,15 @@ impl<'a> Line<'a> {
         if !valid_rev(&rev) {
             return Err(Diagnostic::of(kind, GIT_REV_RULE, rev_span));
         }
-        let (trusted, capabilities) = self.trailing_remote_options(kind, GIT_FORM)?;
+        let options = self.trailing_remote_options(kind, GIT_FORM)?;
         if !self.take("}") {
             return Err(self.error(kind, GIT_FORM));
         }
-        Ok((DependencySource::Git { url, rev }, trusted, capabilities))
+        Ok((DependencySource::Git { url, rev }, options))
     }
 
     /// The rest of `{ tzlib = "<url>", sha256 = "<content hash>", trusted = true, capabilities = [...] }` after `tzlib`, through `}`.
-    fn tzlib_dependency(
-        &mut self,
-    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
+    fn tzlib_dependency(&mut self) -> Result<(DependencySource, DependencyOptions), Diagnostic> {
         let kind = DiagnosticKind::InvalidTzlibDependency;
         if !self.take("=") {
             return Err(self.error(kind, TZLIB_FORM));
@@ -2259,15 +2446,11 @@ impl<'a> Line<'a> {
         if !lowercase_hex(&sha256, 64) {
             return Err(Diagnostic::of(kind, TZLIB_SHA256_RULE, sha256_span));
         }
-        let (trusted, capabilities) = self.trailing_remote_options(kind, TZLIB_FORM)?;
+        let options = self.trailing_remote_options(kind, TZLIB_FORM)?;
         if !self.take("}") {
             return Err(self.error(kind, TZLIB_FORM));
         }
-        Ok((
-            DependencySource::Tzlib { url, sha256 },
-            trusted,
-            capabilities,
-        ))
+        Ok((DependencySource::Tzlib { url, sha256 }, options))
     }
 }
 
@@ -2834,7 +3017,7 @@ mod tests {
             ("a = { path = \"a\", native }", "expected '='"),
             (
                 "a = { path = \"a\", link = true }",
-                "only the path, native, trusted, and capabilities keys are supported in a dependency",
+                "only the path, native, trusted, namespace, and capabilities keys are supported in a dependency",
             ),
             ("a = { path = \"a\", native = true", "expected '}'"),
             (
@@ -2843,7 +3026,7 @@ mod tests {
             ),
             (
                 "a = { path = \"a\", native = true, capabilities_extra = [\"ffi\"] }",
-                "only the path, native, trusted, and capabilities keys are supported in a dependency",
+                "only the path, native, trusted, namespace, and capabilities keys are supported in a dependency",
             ),
         ] {
             let error =
@@ -3118,6 +3301,53 @@ mod tests {
         }
         let source = format!("{PACKAGE}namespace = \"Acme::Tools\"\n");
         assert_eq!(parse_manifest(&source, 0).unwrap().namespace, "Acme.Tools");
+    }
+
+    /// E30: the segment that separates the packages of one namespace is read back from a key,
+    /// and a namespace that a manifest gives a dependency replaces its default one.
+    #[test]
+    fn instance_segments_and_written_names() {
+        let version = |text: &str| Version::parse(text).unwrap();
+        assert_eq!(instance_segment("common", version("1.2.0")), "1_2_0_common");
+        assert_eq!(
+            instance_segment("geometry-core", version("0.10.3")),
+            "0_10_3_geometry_core"
+        );
+        for (key, written, label) in [
+            (
+                "1_2_0_common.Acme.Common.Token",
+                "Acme.Common.Token",
+                Some("common 1.2.0"),
+            ),
+            (
+                "0_10_3_geometry_core.GeometryCore.Point.Point",
+                "GeometryCore.Point.Point",
+                Some("geometry-core 0.10.3"),
+            ),
+            ("Acme.Common.Token", "Acme.Common.Token", None),
+            ("Main", "Main", None),
+            ("$lambda.12", "$lambda.12", None),
+        ] {
+            assert_eq!(without_instance(key), written, "{key}");
+            assert_eq!(instance_label(key).as_deref(), label, "{key}");
+        }
+        let scope = PackageScope {
+            index: 1,
+            namespace: "Acme.Common".to_owned(),
+            instance: String::new(),
+            dependencies: Vec::new(),
+            series: Some((1, 0)),
+        };
+        for (namespace, renamed, written) in [
+            ("Acme.Common", None, "Acme.Common.Token"),
+            ("Acme.Common", Some("Acme.V1"), "Acme.V1.Token"),
+            ("Acme.Common.Deep", Some("V1"), "V1.Deep.Token"),
+            // Another namespace that starts with the same letters, and one outside the default.
+            ("Acme.CommonX", Some("V1"), "Acme.CommonX.Token"),
+            ("Other", Some("V1"), "Other.Token"),
+        ] {
+            assert_eq!(scope.written(namespace, "Token", renamed), written);
+        }
     }
 
     #[test]

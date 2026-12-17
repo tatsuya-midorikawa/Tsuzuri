@@ -2004,6 +2004,7 @@ fn project_source_inputs<'a>(
             namespace: &source.namespace,
             edition: source.edition,
             package: project.dependency_package(source),
+            scope: project.scope(source),
         })
         .collect()
 }
@@ -2436,6 +2437,11 @@ struct ModuleNames {
     /// load (`unloaded_std`).
     sources: Vec<Option<(String, String)>>,
     full: BTreeMap<String, String>,
+    /// E30: with several packages, the module keys by the full names that the sources of each
+    /// package write, by `PackageScope::index`, and the package of each source. Both are empty
+    /// otherwise, and every source writes the names of `full`.
+    scoped: Vec<BTreeMap<String, String>>,
+    packages: Vec<Option<usize>>,
     /// The namespaces that each source's `using` declarations import.
     usings: Vec<Vec<String>>,
     /// The keys of the std modules that the project does not load (PB08 O6).
@@ -2475,6 +2481,9 @@ impl ModuleNames {
                     source.relative_path.to_str()?,
                     declared.as_ref(),
                     &source.namespace,
+                    project
+                        .scope(source)
+                        .map_or("", |scope| scope.instance.as_str()),
                 )
                 .ok(),
                 ModuleOrigin::Std => source
@@ -2501,10 +2510,55 @@ impl ModuleNames {
                 (full, key.clone())
             })
             .collect();
+        // E30: the sources of a package name its own modules, those of the packages that its
+        // manifest lists, each under the namespace that the entry gives it, and std's.
+        let scopes: BTreeMap<usize, &crate::package::PackageScope> = project
+            .packages
+            .values()
+            .map(|scope| (scope.index, scope))
+            .collect();
+        let mut scoped = Vec::new();
+        let mut packages = Vec::new();
+        if scopes.len() > 1 {
+            packages = project
+                .sources
+                .iter()
+                .map(|source| project.scope(source).map(|scope| scope.index))
+                .collect();
+            let package = |source: usize| packages.get(source).copied().flatten();
+            let modules = || {
+                sources
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(source, module)| Some((package(source), module.as_ref()?)))
+            };
+            for scope in scopes.values() {
+                let mut written: BTreeMap<String, String> = modules()
+                    .filter(|(owner, _)| owner.is_none())
+                    .map(|(_, (key, namespace))| (format!("{namespace}.{key}"), key.clone()))
+                    .collect();
+                let named = scope
+                    .dependencies
+                    .iter()
+                    .map(|(dependency, namespace)| (*dependency, namespace.as_deref()));
+                for (owner, renamed) in std::iter::once((scope.index, None)).chain(named) {
+                    for (_, (key, namespace)) in modules().filter(|(at, _)| *at == Some(owner)) {
+                        let stem = key.rsplit('.').next().unwrap_or(key);
+                        written.insert(
+                            scopes[&owner].written(namespace, stem, renamed),
+                            key.clone(),
+                        );
+                    }
+                }
+                scoped.push(written);
+            }
+        }
         let mut names = Self {
             headers: Vec::new(),
             sources,
             full,
+            scoped,
+            packages,
             usings: Vec::new(),
             unloaded,
         };
@@ -2522,6 +2576,16 @@ impl ModuleNames {
         names
     }
 
+    /// The module keys by the full names that `source` writes: with several packages those in
+    /// sight of its package (E30).
+    fn full(&self, source: usize) -> &BTreeMap<String, String> {
+        self.packages
+            .get(source)
+            .copied()
+            .flatten()
+            .map_or(&self.full, |package| &self.scoped[package])
+    }
+
     /// The namespace that `path` (`A::B`) names from `source`, innermost scope first.
     fn namespace_path(&self, source: usize, path: &str) -> Option<String> {
         if path.contains('.') {
@@ -2531,7 +2595,7 @@ impl ModuleNames {
         self.scopes(source).into_iter().find_map(|scope| {
             let namespace = qualify(scope, &path);
             let prefix = format!("{namespace}.");
-            self.full
+            self.full(source)
                 .range(prefix.clone()..)
                 .next()
                 .is_some_and(|(full, _)| full.starts_with(&prefix))
@@ -2581,14 +2645,15 @@ impl ModuleNames {
             .get(source)
             .filter(|_| bare)
             .map_or(&[][..], Vec::as_slice);
+        let full = self.full(source);
         for (at, scope) in self.scopes(source).into_iter().enumerate() {
-            if let Some(key) = self.full.get(&qualify(scope, &path)) {
+            if let Some(key) = full.get(&qualify(scope, &path)) {
                 return Some(key.as_str());
             }
             if at == 0 {
                 let mut imported = usings
                     .iter()
-                    .filter_map(|namespace| self.full.get(&format!("{namespace}.{path}")));
+                    .filter_map(|namespace| full.get(&format!("{namespace}.{path}")));
                 match (imported.next(), imported.next()) {
                     (Some(key), None) => return Some(key.as_str()),
                     (Some(_), Some(_)) => return None,
@@ -2610,12 +2675,13 @@ impl ModuleNames {
             return BTreeMap::new();
         }
         let dotted = path.replace("::", ".");
+        let written = self.full(source);
         let mut modules = BTreeSet::new();
         if path.is_empty() {
             for namespace in self.usings.get(source).into_iter().flatten() {
                 let prefix = format!("{namespace}.");
                 modules.extend(
-                    self.full
+                    written
                         .keys()
                         .filter_map(|full| full.strip_prefix(&prefix))
                         .filter(|rest| !rest.contains('.'))
@@ -2635,7 +2701,7 @@ impl ModuleNames {
             } else {
                 format!("{}.", qualify(scope, &dotted))
             };
-            for full in self.full.keys() {
+            for full in written.keys() {
                 let Some(rest) = full.strip_prefix(&prefix) else {
                     continue;
                 };
@@ -2657,8 +2723,7 @@ impl ModuleNames {
                     format!("{path}::{child}")
                 };
                 let key = self.resolve(source, &reference)?;
-                let full = self
-                    .full
+                let full = written
                     .iter()
                     .find_map(|(full, module)| (module == key).then_some(full.as_str()))
                     .unwrap_or(key);
@@ -2714,6 +2779,7 @@ fn std_index() -> &'static SemanticIndex {
             namespace: "",
             edition: crate::syntax::Edition::LATEST,
             package: None,
+            scope: None,
         })
         .chain(
             crate::stdlib::SOURCES
@@ -2725,6 +2791,7 @@ fn std_index() -> &'static SemanticIndex {
                     namespace: "",
                     edition: crate::syntax::Edition::LATEST,
                     package: None,
+                    scope: None,
                 }),
         )
         .collect();

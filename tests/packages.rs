@@ -15,7 +15,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsuzuri::package::{
-    DependencySource, GIT_FORM, GIT_REV_RULE, GIT_URL_RULE, IndexEntrySource, LockEntry,
+    DependencySource, GIT_FORM, GIT_REV_RULE, GIT_URL_RULE, IndexEntrySource, LockEntry, LockKey,
     content_sha256, parse_lock, parse_manifest, render_lock,
 };
 
@@ -280,6 +280,23 @@ fn app_manifest(dependencies: &str) -> String {
 
 fn git_dependency(name: &str, url: &str, rev: &str) -> String {
     format!("{name} = {{ git = \"{url}\", rev = \"{rev}\" }}\n")
+}
+
+/// The key of a package in a lockfile (E30): its name and, for a registry package, the
+/// compatibility series of its version.
+fn lock_key(name: &str, version: Option<&str>) -> LockKey {
+    (
+        name.to_owned(),
+        version.map(|version| self::version(version).series()),
+    )
+}
+
+/// The entries of a lockfile by key, from the entries by name.
+fn locked(entries: impl IntoIterator<Item = (String, LockEntry)>) -> BTreeMap<LockKey, LockEntry> {
+    entries
+        .into_iter()
+        .map(|(name, entry)| ((name, entry.version.map(|version| version.series())), entry))
+        .collect()
 }
 
 /// The source of a lock entry that names a commit.
@@ -603,7 +620,7 @@ fn lock_renders_canonical_json_and_round_trips() {
         sha256: sha.to_string().repeat(64),
         version: None,
     };
-    let entries = BTreeMap::from([
+    let entries = locked([
         (
             "other".to_owned(),
             entry("file:///srv/git/other.git", 'b', 'd'),
@@ -867,8 +884,8 @@ fn offline_project(scratch: &Scratch, url: &str, files: &[(&str, &str)]) -> Stri
 }
 
 fn lock_text(entries: &[(&str, &str, &str, &str)]) -> String {
-    render_lock(
-        &entries
+    render_lock(&locked(
+        entries
             .iter()
             .map(|(name, git, rev, sha256)| {
                 (
@@ -880,8 +897,8 @@ fn lock_text(entries: &[(&str, &str, &str, &str)]) -> String {
                     },
                 )
             })
-            .collect(),
-    )
+            .collect::<Vec<_>>(),
+    ))
 }
 
 #[test]
@@ -1196,7 +1213,7 @@ fn fetch_downloads_file_repositories_and_writes_lock() {
     let expected = expected_lock(&geometry, &geometry_rev, &other, &other_rev);
     assert_eq!(fs::read_to_string(&lock).unwrap(), expected);
     // The store holds only the package files, and the cache root stays a build cache.
-    let sha256 = parse_lock(&expected, 0).unwrap()["geometry-core"]
+    let sha256 = parse_lock(&expected, 0).unwrap()[&lock_key("geometry-core", None)]
         .sha256
         .clone();
     let mut stored: Vec<_> = fs::read_dir(scratch.store(&sha256))
@@ -1235,7 +1252,10 @@ fn fetch_downloads_file_repositories_and_writes_lock() {
     );
     assert_success(&scratch.tsuzuri(&["fetch", app, "--json"]));
     let remaining = parse_lock(&fs::read_to_string(&lock).unwrap(), 0).unwrap();
-    assert_eq!(remaining.keys().collect::<Vec<_>>(), ["geometry-core"]);
+    assert_eq!(
+        remaining.keys().collect::<Vec<_>>(),
+        [&lock_key("geometry-core", None)]
+    );
     // Without git dependencies an existing lockfile becomes empty, and none is created.
     scratch.write("app/Tsuzuri.toml", &app_manifest(""));
     scratch.write("app/Main.tz", "42\n");
@@ -1418,7 +1438,7 @@ fn fetch_rejects_unsafe_trees() {
         &fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap(),
         0,
     )
-    .unwrap()["geometry-core"]
+    .unwrap()[&lock_key("geometry-core", None)]
         .sha256
         .clone();
     assert_eq!(
@@ -1466,7 +1486,7 @@ fn fetch_detects_lock_mismatch_and_repairs_store() {
     let lock = scratch.path("app/Tsuzuri.lock");
     assert_success(&scratch.tsuzuri(&["fetch", app]));
     let expected = expected_lock(&geometry, &geometry_rev, &other, &other_rev);
-    let sha256 = parse_lock(&expected, 0).unwrap()["geometry-core"]
+    let sha256 = parse_lock(&expected, 0).unwrap()[&lock_key("geometry-core", None)]
         .sha256
         .clone();
     // A lockfile that records other content for the same url and rev stops the fetch.
@@ -1815,7 +1835,7 @@ fn lock_format_2_records_registry_versions_and_reads_format_1() {
         sha256: sha.to_string().repeat(64),
         version: version.map(self::version),
     };
-    let entries = BTreeMap::from([
+    let entries = locked([
         (
             "gamma".to_owned(),
             entry("https://example.org/gamma.git", 'a', 'c', Some("1.3.0")),
@@ -1843,7 +1863,7 @@ fn lock_format_2_records_registry_versions_and_reads_format_1() {
     );
     assert_eq!(render_lock(&parse_lock(&shuffled, 0).unwrap()), canonical);
     // Without registry packages the lockfile stays format 1, which format 2 readers accept.
-    let git_only = BTreeMap::from([(
+    let git_only = locked([(
         "fork".to_owned(),
         entry("file:///srv/fork.git", 'b', 'd', None),
     )]);
@@ -2106,8 +2126,8 @@ fn registry_app(scratch: &Scratch, index: &str, rev: Option<&str>, dependencies:
 }
 
 fn registry_lock(entries: &[(&str, &str, &str, &str, &str)]) -> String {
-    render_lock(
-        &entries
+    render_lock(&locked(
+        entries
             .iter()
             .map(|(name, version, git, rev, sha256)| {
                 (
@@ -2119,8 +2139,8 @@ fn registry_lock(entries: &[(&str, &str, &str, &str, &str)]) -> String {
                     },
                 )
             })
-            .collect(),
-    )
+            .collect::<Vec<_>>(),
+    ))
 }
 
 #[test]
@@ -2281,7 +2301,8 @@ fn registry_resolution_selects_minimal_versions() {
         "registry package 'gamma' declares version 1.3.0 but Tsuzuri.lock records 1.3.1; run tsuzuri fetch",
     );
     fs::write(&lock, &expected).unwrap();
-    let gamma_root = scratch.store(&parse_lock(&expected, 0).unwrap()["gamma"].sha256);
+    let gamma_root =
+        scratch.store(&parse_lock(&expected, 0).unwrap()[&lock_key("gamma", Some("1.3.0"))].sha256);
     fs::write(gamma_root.join("Value.tz"), value(99)).unwrap();
     assert_error(
         &scratch.tsuzuri(&["check", app]),
@@ -2294,28 +2315,121 @@ fn registry_resolution_selects_minimal_versions() {
 fn registry_rejects_incompatible_and_missing_versions() {
     let scratch = Scratch::new("registry-errors");
     let mut registry = RegistryFixture::new(&scratch);
-    let (gamma_rev, _) = registry.publish("gamma", "1.1.0", &[], &value(11));
-    registry.publish("gamma", "2.0.0", &[], &value(20));
-    registry.publish("zeta", "0.1.0", &[], &value(1));
-    registry.publish("zeta", "0.2.0", &[], &value(2));
-    registry.publish("beta", "1.0.0", &[("gamma", "2.0.0")], &value(3));
-    registry.publish("eta", "1.0.0", &[("zeta", "0.2.0")], &value(4));
+    let (gamma_rev, gamma_one) = registry.publish("gamma", "1.1.0", &[], &value(11));
+    let gamma_two = registry.publish("gamma", "2.0.0", &[], &value(20));
+    let zeta_one = registry.publish("zeta", "0.1.0", &[], &value(1));
+    let zeta_two = registry.publish("zeta", "0.2.0", &[], &value(2));
+    let beta = registry.publish("beta", "1.0.0", &[("gamma", "2.0.0")], &above("Gamma", 3));
+    let eta = registry.publish("eta", "1.0.0", &[("zeta", "0.2.0")], &above("Zeta", 4));
     let index_rev = registry.commit_index();
     let index = registry.index.url();
     let app = scratch.path("app");
     let app = app.to_str().unwrap();
     let lock = scratch.path("app/Tsuzuri.lock");
+    // E30: requirements of incompatible versions of one name are two packages of the build. The
+    // application names the version that it requires itself, and each library the one that it
+    // requires: 11 + (20 + 3) for gamma, and 1 + (2 + 4) for zeta, whose versions before 1.0.0
+    // are incompatible from one minor version to the next.
+    let url = |name: &str| registry.repositories[name].url();
+    for (direct, library, name, exit, entries) in [
+        (
+            ("gamma", "1.1.0"),
+            ("beta", "1.0.0"),
+            "Gamma",
+            34,
+            [
+                ("beta", "1.0.0", &beta),
+                ("gamma", "1.1.0", &(gamma_rev.clone(), gamma_one.clone())),
+                ("gamma", "2.0.0", &gamma_two),
+            ],
+        ),
+        (
+            ("zeta", "0.1.0"),
+            ("eta", "1.0.0"),
+            "Zeta",
+            7,
+            [
+                ("eta", "1.0.0", &eta),
+                ("zeta", "0.1.0", &zeta_one),
+                ("zeta", "0.2.0", &zeta_two),
+            ],
+        ),
+    ] {
+        registry_app(&scratch, &index, Some(&index_rev), &[direct, library]);
+        let library_namespace = if library.0 == "beta" { "Beta" } else { "Eta" };
+        scratch.write(
+            "app/Main.tz",
+            &format!(
+                "def main :: unit -> i32 = \\() -> ({name}::Value.value() + {library_namespace}::Value.value()) as i32\n"
+            ),
+        );
+        let output = scratch.tsuzuri(&["fetch", app]);
+        assert_success(&output);
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        // Format 3: one entry for each version of the name, in version order.
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, version, (rev, sha256))| (*name, Some(*version), url(name), rev, sha256))
+            .collect();
+        assert_eq!(
+            fs::read_to_string(&lock).unwrap(),
+            lock_json(
+                3,
+                &entries
+                    .iter()
+                    .map(|(name, version, url, rev, sha256)| {
+                        (*name, *version, url.as_str(), rev.as_str(), sha256.as_str())
+                    })
+                    .collect::<Vec<_>>()
+            )
+        );
+        assert_success(&scratch.tsuzuri(&["check", app]));
+        assert_error(
+            &scratch.tsuzuri(&["run", app]),
+            "E2005",
+            &format!("program exited with code {exit}"),
+        );
+        fs::remove_file(&lock).unwrap();
+    }
+    // One manifest that requires two versions of a name itself writes them under two keys, and
+    // names one of them by another namespace.
+    let two_versions = |namespace: &str| {
+        let mut manifest = app_manifest(&format!(
+            "gamma = {{ version = \"1.1.0\" }}\ngamma-two = {{ package = \"gamma\", version = \"2.0.0\"{namespace} }}\n"
+        ));
+        manifest += &format!("\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n");
+        scratch.write("app/Tsuzuri.toml", &manifest);
+    };
+    two_versions("");
+    let output = scratch.tsuzuri(&["fetch", app]);
+    assert_error(
+        &output,
+        "E1011",
+        "direct dependencies 'gamma' and 'gamma-two' both use namespace 'Gamma'; add namespace = \"...\" to one entry",
+    );
+    assert!(
+        stderr(&output).contains(&format!("{}:7:1: error[E1011]", native("app/Tsuzuri.toml"))),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(
+        kinds(&scratch.tsuzuri(&["fetch", app, "--json"])),
+        ["duplicate_dependency_namespace"]
+    );
+    assert!(!lock.exists());
+    two_versions(", namespace = \"Gamma::Two\"");
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Gamma::Value.value() + Gamma::Two::Value.value()) as i32\n",
+    );
+    assert_success(&scratch.tsuzuri(&["fetch", app]));
+    assert_error(
+        &scratch.tsuzuri(&["run", app]),
+        "E2005",
+        "program exited with code 31",
+    );
+    fs::remove_file(&lock).unwrap();
     for (dependencies, code, message) in [
-        (
-            vec![("gamma", "1.1.0"), ("beta", "1.0.0")],
-            "E1011",
-            "package 'gamma' is required at incompatible versions 1.1.0 (by app) and 2.0.0 (by beta 1.0.0); one package name has one version",
-        ),
-        (
-            vec![("zeta", "0.1.0"), ("eta", "1.0.0")],
-            "E1011",
-            "package 'zeta' is required at incompatible versions 0.1.0 (by app) and 0.2.0 (by eta 1.0.0); one package name has one version",
-        ),
         (
             vec![("gamma", "1.5.0")],
             "E2007",
@@ -2450,7 +2564,7 @@ fn registry_ignores_requirements_of_unselected_versions() {
         let entries = parse_lock(&fs::read_to_string(&lock).unwrap(), 0).unwrap();
         let versions: Vec<(&str, String)> = entries
             .iter()
-            .map(|(name, entry)| (name.as_str(), entry.version.unwrap().to_string()))
+            .map(|((name, _), entry)| (name.as_str(), entry.version.unwrap().to_string()))
             .collect();
         let expected: Vec<(&str, String)> = selected
             .iter()
@@ -3909,8 +4023,14 @@ fn tzlib_dependency_states_registry_requirements() {
     assert_success(&scratch.here(&["fetch", "app"]));
     let lock = fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap();
     let entries = parse_lock(&lock, 0).unwrap();
-    assert_eq!(entries.keys().collect::<Vec<_>>(), ["gamma"]);
-    assert_eq!(entries["gamma"].version, Some(version("1.2.0")));
+    assert_eq!(
+        entries.keys().collect::<Vec<_>>(),
+        [&lock_key("gamma", Some("1.2.0"))]
+    );
+    assert_eq!(
+        entries[&lock_key("gamma", Some("1.2.0"))].version,
+        Some(version("1.2.0"))
+    );
     for environment in [&[][..], &[("TSUZURI_CACHE_DIR", Path::new(""))]] {
         // Without a cache root there is no package store for gamma either.
         let output = scratch.here_with(&["run", "app"], environment);
@@ -4449,6 +4569,31 @@ fn dist(
     (file_url(&path), sha256_of(&files))
 }
 
+/// A module `Value.tz` whose value is that of `<namespace>::Value` plus `number`.
+fn above(namespace: &str, number: i64) -> String {
+    format!("def value :: i64\nfn value = {namespace}::Value.value() + {number}\n")
+}
+
+/// The canonical `Tsuzuri.lock` of git and registry packages, written out: each entry is a
+/// name, the version of a registry package, a git url, a rev, and a content hash.
+fn lock_json(format: u8, entries: &[(&str, Option<&str>, &str, &str, &str)]) -> String {
+    let packages: Vec<String> = entries
+        .iter()
+        .map(|(name, version, git, rev, sha256)| {
+            let version = version.map_or(String::new(), |version| {
+                format!("      \"version\": \"{version}\",\n")
+            });
+            format!(
+                "    {{\n      \"name\": \"{name}\",\n{version}      \"git\": \"{git}\",\n      \"rev\": \"{rev}\",\n      \"sha256\": \"{sha256}\"\n    }}"
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"format\": {format},\n  \"packages\": [\n{}\n  ]\n}}\n",
+        packages.join(",\n")
+    )
+}
+
 /// A module `Value.tz` whose value is that of `Common::Value` plus `number`.
 fn above_common(number: i64) -> String {
     format!("def value :: i64\nfn value = Common::Value.value() + {number}\n")
@@ -4579,7 +4724,7 @@ fn manifest_lock_and_index_name_tzlib_urls() {
 
     // The lockfile is format 3 only with a `.tzlib` entry, which has `tzlib` where a git entry
     // has `git` and `rev`.
-    let entries = BTreeMap::from([
+    let entries = locked([
         (
             "fork".to_owned(),
             LockEntry {
@@ -4626,7 +4771,7 @@ fn manifest_lock_and_index_name_tzlib_urls() {
     assert_eq!(render_lock(&parse_lock(&shuffled, 0).unwrap()), canonical);
     // Without the `.tzlib` entries the same packages are written as format 1 again.
     let mut git_only = entries.clone();
-    git_only.retain(|name, _| name == "fork");
+    git_only.retain(|(name, _), _| name == "fork");
     let format_3 = render_lock(&git_only).replace("\"format\": 1", "\"format\": 3");
     assert_eq!(parse_lock(&format_3, 0).unwrap(), git_only);
     assert!(render_lock(&git_only).starts_with("{\n  \"format\": 1,\n"));
@@ -5386,12 +5531,15 @@ fn tzlib_url_dependencies_are_fetched_verified_and_locked() {
     );
     assert_success(&scratch.here(&["fetch", "app"]));
     let entries = parse_lock(&fs::read_to_string(&lock).unwrap(), 0).unwrap();
-    assert_eq!(entries.keys().collect::<Vec<_>>(), ["inner", "outer"]);
+    assert_eq!(
+        entries.keys().collect::<Vec<_>>(),
+        [&lock_key("inner", None), &lock_key("outer", None)]
+    );
     // A package with such a dependency can itself be written as a `.tzlib`.
     assert_success(&scratch.here(&["build", "app", "--emit", "tzlib"]));
     assert!(scratch.path("app/app.tzlib").is_file());
     assert_eq!(
-        entries["inner"].source,
+        entries[&lock_key("inner", None)].source,
         IndexEntrySource::Tzlib { url: inner_url }
     );
     assert_error(
@@ -5838,5 +5986,1227 @@ fn publish_prints_tzlib_index_entries() {
             "{arguments:?}: {}",
             stderr(&output)
         );
+    }
+}
+
+/// E30: the module `Value.tz` of an incompatible pair of versions of `common`. Both declare a
+/// record `Token`, its `Display` instance, an exported function `helper`, and a constructor,
+/// with different fields and results: `helper` adds `increment`.
+fn common_one(increment: i64) -> String {
+    format!(
+        "record Token {{ v1: i64 }}\n\ninstance Display<Token> {{\n    fn display token = $\"v1:{{token.v1}}\"\n}}\n\nexport def helper :: i64 -> i64\nfn helper value = value + {increment}\n\ndef make :: i64 -> Token\nfn make value = Token {{ v1: value }}\n"
+    )
+}
+
+const COMMON_TWO: &str = "record Token { v2: string }\n\ninstance Display<Token> {\n    fn display token = $\"v2:{token.v2}\"\n}\n\nexport def helper :: i64 -> i64\nfn helper value = value + 2\n\ndef make :: own string -> Token\nfn make value = Token { v2: value }\n";
+
+/// A library above `common` 1.x: a token whose field is `helper 10`, and how it is shown.
+const ABOVE_ONE: &str = "def token :: unit -> Common::Value.Token\nfn token _unit = Common::Value.make (Common::Value.helper 10)\n\ndef show :: ref Common::Value.Token -> string\nfn show token = Display.display token\n";
+
+/// A library above `common` 2.x, which writes the same names as [`ABOVE_ONE`] for other types.
+const ABOVE_TWO: &str = "def token :: unit -> Common::Value.Token\nfn token _unit = Common::Value.make \"two\"\n\ndef show :: ref Common::Value.Token -> string\nfn show token = Display.display token\n\ndef bump :: i64 -> i64\nfn bump value = Common::Value.helper value\n";
+
+/// An application above both libraries: 42 when each library shows its own token with the
+/// instance of its own `common` (`first` is what `lib-a` shows) and `helper` is the one of 2.x.
+fn diamond_main(first: &str, extra: &str, condition: &str) -> String {
+    format!(
+        "def main :: unit -> i32 = \\() -> {{\n    let a = LibA::Value.token ();\n    let b = LibB::Value.token ();\n    let first = LibA::Value.show (ref a);\n    let second = LibB::Value.show (ref b);\n{extra}    if first == \"{first}\" && second == \"v2:two\"{condition} {{ (LibB::Value.bump 40) as i32 }} else {{ 1 }}\n}}\n"
+    )
+}
+
+/// The IR of the project in `directory` of `scratch`.
+fn llvm_ir(scratch: &Scratch, directory: &str, environment: &[(&str, &Path)]) -> String {
+    let output = scratch.path(&format!("{directory}.ll"));
+    assert_success(&scratch.here_with(
+        &[
+            "build",
+            directory,
+            "--emit",
+            "llvm",
+            "-o",
+            output.to_str().unwrap(),
+        ],
+        environment,
+    ));
+    fs::read_to_string(&output).unwrap()
+}
+
+/// E30: libraries that require incompatible versions of one package build together. Each
+/// compatibility series is a package of its own, with its own types, instances and symbols, and
+/// the requirements of one series still share one version.
+#[test]
+fn incompatible_versions_of_a_package_coexist_through_the_registry() {
+    let scratch = Scratch::new("series-registry");
+    let mut registry = RegistryFixture::new(&scratch);
+    let one = registry.publish("common", "1.2.0", &[], &common_one(1));
+    let later = registry.publish("common", "1.3.0", &[], &common_one(3));
+    let two = registry.publish("common", "2.0.0", &[], COMMON_TWO);
+    let lib_a = registry.publish("lib-a", "1.0.0", &[("common", "1.2.0")], ABOVE_ONE);
+    let lib_b = registry.publish("lib-b", "1.0.0", &[("common", "2.0.0")], ABOVE_TWO);
+    let lib_c = registry.publish(
+        "lib-c",
+        "1.0.0",
+        &[("common", "1.3.0")],
+        "def token :: unit -> Common::Value.Token\nfn token _unit = Common::Value.make 7\n",
+    );
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    let url = |name: &str| registry.repositories[name].url();
+    let lock = scratch.path("app/Tsuzuri.lock");
+    let entry = |name: &'static str, version: &'static str, package: &(String, String)| {
+        (
+            name,
+            version,
+            url(name),
+            package.0.clone(),
+            package.1.clone(),
+        )
+    };
+    let expect_lock = |entries: &[(&str, &str, String, String, String)]| {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, version, url, rev, sha256)| {
+                (
+                    *name,
+                    Some(*version),
+                    url.as_str(),
+                    rev.as_str(),
+                    sha256.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(fs::read_to_string(&lock).unwrap(), lock_json(3, &entries));
+    };
+
+    // lib-a requires common 1.2.0 and lib-b common 2.0.0: both are fetched and locked.
+    registry_app(
+        &scratch,
+        &index,
+        Some(&index_rev),
+        &[("lib-a", "1.0.0"), ("lib-b", "1.0.0")],
+    );
+    scratch.write("app/Main.tz", &diamond_main("v1:11", "", ""));
+    assert_success(&scratch.here(&["fetch", "app"]));
+    expect_lock(&[
+        entry("common", "1.2.0", &one),
+        entry("common", "2.0.0", &two),
+        entry("lib-a", "1.0.0", &lib_a),
+        entry("lib-b", "1.0.0", &lib_b),
+    ]);
+    assert_success(&scratch.here(&["check", "app"]));
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 42",
+    );
+    // The declarations of each version have their own symbols, and no dependency exports its
+    // `export def` to the host.
+    let ir = llvm_ir(&scratch, "app", &[]);
+    for expected in [
+        "%tz.record.1_2_0_common.Common.Value.Token = type { i64 }",
+        "%tz.record.2_0_0_common.Common.Value.Token = type {",
+        "@tz.fn.1_2_0_common.Common.Value.helper(",
+        "@tz.fn.2_0_0_common.Common.Value.helper(",
+        "@tz.fn.LibA.Value.token(",
+    ] {
+        assert!(ir.contains(expected), "{expected}: {ir}");
+    }
+    assert!(!ir.contains("tz_helper"), "{ir}");
+    assert_eq!(ir, llvm_ir(&scratch, "app", &[]), "the IR is deterministic");
+
+    // lib-c requires common 1.3.0: the 1.x series has one version, which lib-a uses too, so a
+    // token of lib-c is a token of lib-a. `helper` of 1.3.0 adds 3.
+    registry_app(
+        &scratch,
+        &index,
+        Some(&index_rev),
+        &[("lib-a", "1.0.0"), ("lib-b", "1.0.0"), ("lib-c", "1.0.0")],
+    );
+    scratch.write(
+        "app/Main.tz",
+        &diamond_main(
+            "v1:13",
+            "    let c = LibC::Value.token ();\n    let third = LibA::Value.show (ref c);\n",
+            " && third == \"v1:7\"",
+        ),
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    expect_lock(&[
+        entry("common", "1.3.0", &later),
+        entry("common", "2.0.0", &two),
+        entry("lib-a", "1.0.0", &lib_a),
+        entry("lib-b", "1.0.0", &lib_b),
+        entry("lib-c", "1.0.0", &lib_c),
+    ]);
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 42",
+    );
+    let ir = llvm_ir(&scratch, "app", &[]);
+    assert!(ir.contains("%tz.record.1_3_0_common.Common.Value.Token = type { i64 }"));
+    assert!(!ir.contains("1_2_0_common"), "{ir}");
+
+    // The types of the two series are different types, and the message names their packages.
+    let main = fs::read_to_string(scratch.path("app/Main.tz")).unwrap();
+    scratch.write(
+        "app/Main.tz",
+        &main.replace("LibB::Value.show (ref b)", "LibB::Value.show (ref a)"),
+    );
+    let output = scratch.here(&["check", "app"]);
+    assert_error(
+        &output,
+        "E1003",
+        "expected Common::Value.Token (package common 2.0.0), found Common::Value.Token (package common 1.3.0)",
+    );
+    assert!(!stderr(&output).contains("_common"), "{}", stderr(&output));
+
+    // The application did not write `common` in its [dependencies], so it cannot name it: not
+    // by a namespace path, by `using`, or by a bare type name.
+    for (line, code, message) in [
+        (
+            "def named :: ref Common::Value.Token -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'Common::Value.Token'",
+        ),
+        (
+            "def bare :: ref Token -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'Token'",
+        ),
+        (
+            "def called :: unit -> i64 = \\_ -> Common::Value.helper 1\n",
+            "E1002",
+            "unknown value 'Common::Value'",
+        ),
+    ] {
+        scratch.write("app/Main.tz", &format!("{line}{main}"));
+        assert_error(&scratch.here(&["check", "app"]), code, message);
+    }
+    scratch.write("app/Main.tz", &format!("using Common\n\n{main}"));
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1011",
+        "using 'Common' names no namespace with modules",
+    );
+
+    // With both versions in its own [dependencies], under two keys and two namespaces, the
+    // application names both: 5 + 1 from `helper` of 1.3.0... and the tokens go to the libraries.
+    let manifest = fs::read_to_string(scratch.path("app/Tsuzuri.toml")).unwrap();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest.replace(
+            "[dependencies]\n",
+            "[dependencies]\ncommon-one = { package = \"common\", version = \"1.2.0\", namespace = \"CommonOne\" }\ncommon-two = { package = \"common\", version = \"2.0.0\", namespace = \"Acme::CommonTwo\", capabilities = [] }\n",
+        ),
+    );
+    scratch.write(
+        "app/Main.tz",
+        "using Acme::CommonTwo\n\ndef main :: unit -> i32 = \\() -> {\n    let one: CommonOne::Value.Token = CommonOne::Value.make (CommonOne::Value.helper 5);\n    let two: Value.Token = Value.make \"x\";\n    let first = LibA::Value.show (ref one);\n    let second = LibB::Value.show (ref two);\n    if first == \"v1:8\" && second == \"v2:x\" { (Value.helper 40) as i32 } else { 1 }\n}\n",
+    );
+    assert_success(&scratch.here(&["fetch", "app"]));
+    expect_lock(&[
+        entry("common", "1.3.0", &later),
+        entry("common", "2.0.0", &two),
+        entry("lib-a", "1.0.0", &lib_a),
+        entry("lib-b", "1.0.0", &lib_b),
+        entry("lib-c", "1.0.0", &lib_c),
+    ]);
+    assert_error(
+        &scratch.here(&["run", "app"]),
+        "E2005",
+        "program exited with code 42",
+    );
+
+    // The tools tell the two packages apart, and none shows the segment that separates their
+    // module keys inside the compiler.
+    let audit = scratch.here(&["audit", "app"]);
+    assert_success(&audit);
+    let audit = String::from_utf8_lossy(&audit.stdout).into_owned();
+    let (first, second) = (
+        audit.find("package common 1.3.0 (dependency)").unwrap(),
+        audit.find("package common 2.0.0 (dependency)").unwrap(),
+    );
+    assert!(first < second, "{audit}");
+    // The entry of `common-two` has `capabilities`, so the policy is enforced, and each version
+    // has the edges of the packages that depend on it.
+    assert!(
+        audit.starts_with("audit: app 0.1.0\npolicy: enforced\npackages: 6\n"),
+        "{audit}"
+    );
+    for edges in [
+        "package common 1.3.0 (dependency)\n  allowed: none\n  granted: app: none; lib-a: none; lib-c: none\n",
+        "package common 2.0.0 (dependency)\n  allowed: none\n  granted: app: none; lib-b: none\n",
+    ] {
+        assert!(audit.contains(edges), "{audit}");
+    }
+    let graph = scratch.path("graph");
+    let graph = graph.to_str().unwrap();
+    assert_success(&scratch.here(&["kg", "build", "app", "--kg-dir", graph]));
+    assert_success(&scratch.here(&["kg", "verify", "app", "--kg-dir", graph]));
+    let nodes = scratch.here(&["kg", "export", "app", "--kg-dir", graph, "--nodes"]);
+    assert_success(&nodes);
+    let nodes = String::from_utf8_lossy(&nodes.stdout).into_owned();
+    // The modules of both versions are there, each with its own id.
+    let modules: Vec<&str> = nodes
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"module\"") && line.contains("Common::Value"))
+        .collect();
+    assert_eq!(modules.len(), 2, "{nodes}");
+    assert!(modules[0].contains("\"id\":\"Common::Value\""), "{nodes}");
+    assert!(modules[1].contains("\"id\":\"Common::Value#2\""), "{nodes}");
+    let pages = scratch.path("pages");
+    assert_success(&scratch.here(&["doc", "app", "-o", pages.to_str().unwrap()]));
+    let index_page = fs::read_to_string(pages.join("index.md")).unwrap();
+    for title in [
+        "- [Common::Value (package common 1.3.0)](1_3_0_common.Common.Value.md)\n",
+        "- [Common::Value (package common 2.0.0)](2_0_0_common.Common.Value.md)\n",
+    ] {
+        assert!(index_page.contains(title), "{index_page}");
+    }
+    assert!(
+        fs::read_to_string(pages.join("2_0_0_common.Common.Value.md"))
+            .unwrap()
+            .starts_with("# Common::Value (package common 2.0.0)\n"),
+    );
+    // A later check has no summary of the dependencies to rely on: it analyzes the whole program
+    // again and says the same.
+    for _ in 0..2 {
+        let output = scratch.here(&["check", "app"]);
+        assert_success(&output);
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    }
+    scratch.write(
+        "app/Main.tz",
+        &fs::read_to_string(scratch.path("app/Main.tz"))
+            .unwrap()
+            .replace("LibB::Value.show (ref two)", "LibB::Value.show (ref one)"),
+    );
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1003",
+        "expected Common::Value.Token (package common 2.0.0), found Common::Value.Token (package common 1.3.0)",
+    );
+}
+
+/// E30: the same diamond from `.tzlib` files alone. Each library names the `.tzlib` of its own
+/// version of `common` by path; the application names the libraries, and no registry, lockfile
+/// or package store is needed.
+#[test]
+fn incompatible_versions_of_a_package_coexist_as_vendored_tzlib_files() {
+    let scratch = Scratch::new("series-vendor");
+    let vendor = |file: &str, manifest: &str, source: &str| {
+        let path = scratch.path(&format!("app/vendor/{file}"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            reference_tzlib(&[("Tsuzuri.toml", manifest), ("Value.tz", source)], None),
+        )
+        .unwrap();
+    };
+    let package = |name: &str, version: &str, dependencies: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n[dependencies]\n{dependencies}"
+        )
+    };
+    vendor(
+        "common-1.2.0.tzlib",
+        &package("common", "1.2.0", ""),
+        &common_one(1),
+    );
+    vendor(
+        "common-1.3.0.tzlib",
+        &package("common", "1.3.0", ""),
+        &common_one(3),
+    );
+    vendor(
+        "common-2.0.0.tzlib",
+        &package("common", "2.0.0", ""),
+        COMMON_TWO,
+    );
+    vendor(
+        "lib-a.tzlib",
+        &package(
+            "lib-a",
+            "1.0.0",
+            "common = { path = \"common-1.2.0.tzlib\" }\n",
+        ),
+        ABOVE_ONE,
+    );
+    vendor(
+        "lib-b.tzlib",
+        &package(
+            "lib-b",
+            "1.0.0",
+            "common = { path = \"common-2.0.0.tzlib\" }\n",
+        ),
+        ABOVE_TWO,
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(
+            "lib-a = { path = \"vendor/lib-a.tzlib\" }\nlib-b = { path = \"vendor/lib-b.tzlib\" }\n",
+        ),
+    );
+    scratch.write("app/Main.tz", &diamond_main("v1:11", "", ""));
+    let none: &[(&str, &Path)] = &[("TSUZURI_CACHE_DIR", Path::new(""))];
+    let mut ir = Vec::new();
+    for environment in [&[][..], none] {
+        assert_success(&scratch.here_with(&["check", "app"], environment));
+        assert_error(
+            &scratch.here_with(&["run", "app"], environment),
+            "E2005",
+            "program exited with code 42",
+        );
+        ir.push(llvm_ir(&scratch, "app", environment));
+    }
+    assert_eq!(ir[0], ir[1], "the IR with and without the package store");
+    assert!(ir[0].contains("%tz.record.1_2_0_common.Common.Value.Token = type { i64 }"));
+    assert!(ir[0].contains("@tz.fn.2_0_0_common.Common.Value.helper("));
+    assert!(!scratch.path("app/Tsuzuri.lock").exists());
+
+    // Libraries that state version requirements instead: the application names one `.tzlib`
+    // for each series, the second one under a key and a namespace of its own, and uses both
+    // itself. 1.3.0 stands for the requirement of 1.2.0, so `helper` adds 3.
+    vendor(
+        "lib-a.tzlib",
+        &package("lib-a", "1.0.0", "common = { version = \"1.2.0\" }\n"),
+        ABOVE_ONE,
+    );
+    vendor(
+        "lib-b.tzlib",
+        &package("lib-b", "1.0.0", "common = { version = \"2.0.0\" }\n"),
+        ABOVE_TWO,
+    );
+    let provided = |second: &str| {
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &app_manifest(&format!(
+                "common = {{ path = \"vendor/common-1.3.0.tzlib\" }}\n{second}lib-a = {{ path = \"vendor/lib-a.tzlib\" }}\nlib-b = {{ path = \"vendor/lib-b.tzlib\" }}\n"
+            )),
+        );
+    };
+    provided(
+        "common-two = { package = \"common\", path = \"vendor/common-2.0.0.tzlib\", namespace = \"CommonTwo\" }\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        &diamond_main(
+            "v1:13",
+            "    let own = Common::Value.make 1;\n    let other = CommonTwo::Value.make \"y\";\n    let third = LibA::Value.show (ref own);\n    let fourth = LibB::Value.show (ref other);\n",
+            " && third == \"v1:1\" && fourth == \"v2:y\"",
+        ),
+    );
+    for environment in [&[][..], none] {
+        assert_error(
+            &scratch.here_with(&["run", "app"], environment),
+            "E2005",
+            "program exited with code 42",
+        );
+    }
+    assert!(!scratch.path("app/Tsuzuri.lock").exists());
+    // Two entries with one namespace are refused where the second one is written.
+    provided("common-two = { package = \"common\", path = \"vendor/common-2.0.0.tzlib\" }\n");
+    let output = scratch.here(&["check", "app"]);
+    assert_error(
+        &output,
+        "E1011",
+        "direct dependencies 'common' and 'common-two' both use namespace 'Common'; add namespace = \"...\" to one entry",
+    );
+    assert!(
+        stderr(&output).contains(&format!("{}:7:1: error[E1011]", native("app/Tsuzuri.toml"))),
+        "{}",
+        stderr(&output)
+    );
+    // Without a `.tzlib` for the series of a requirement, the requirement is refused as before.
+    provided("");
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1011",
+        "package 'common' is required at version 2.0.0 (by lib-b) but the root package provides version 1.3.0; provide common 2.0.0 or a later compatible version",
+    );
+    // A requirement of the application itself for a package that another of its entries names
+    // as a `.tzlib` is that `.tzlib`, whatever the keys of the two entries are: 1 + 3 and 2 + 3
+    // from `helper` of 1.3.0, under both namespaces.
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Held::Value.helper 1 + Asked::Value.helper 2) as i32\n",
+    );
+    for (file, requirement) in [("a-common", "z-common"), ("z-common", "a-common")] {
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &app_manifest(&format!(
+                "{file} = {{ package = \"common\", path = \"vendor/common-1.3.0.tzlib\", namespace = \"Held\" }}\n{requirement} = {{ package = \"common\", version = \"1.2.0\", namespace = \"Asked\" }}\n"
+            )),
+        );
+        for environment in [&[][..], none] {
+            assert_error(
+                &scratch.here_with(&["run", "app"], environment),
+                "E2005",
+                "program exited with code 9",
+            );
+        }
+    }
+    assert!(!scratch.path("app/Tsuzuri.lock").exists());
+    // Two files of one series of a name are one package too many: nothing tells them apart.
+    provided(
+        "common-old = { package = \"common\", path = \"vendor/common-1.2.0.tzlib\", namespace = \"CommonOld\" }\n",
+    );
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1011",
+        "package name or namespace resolves to multiple roots",
+    );
+}
+
+/// E30: what a package may name and declare. A dependency of a dependency is out of sight, a
+/// dependency declares only the instances that its own classes or types call for, and only the
+/// root package exports functions to the host. A project without two packages of one namespace
+/// keeps the keys and symbols that it had.
+#[test]
+fn packages_name_their_direct_dependencies_and_own_their_instances() {
+    let scratch = Scratch::new("scope");
+    let manifest = |name: &str, dependencies: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n[dependencies]\n{dependencies}")
+    };
+    scratch.write("common/Tsuzuri.toml", &manifest("common", ""));
+    scratch.write(
+        "common/Value.tz",
+        "record Token { v1: i64 }\n\nunion Kind = Plain | Fancy\n\nexport def helper :: i64 -> i64\nfn helper value = value + 1\n\ndef make :: i64 -> Token\nfn make value = Token { v1: value }\n",
+    );
+    scratch.write("shapes/Tsuzuri.toml", &manifest("shapes", ""));
+    scratch.write(
+        "shapes/Shape.tt",
+        "class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n",
+    );
+    scratch.write(
+        "middle/Tsuzuri.toml",
+        &manifest(
+            "middle",
+            "common = { path = \"../common\" }\nshapes = { path = \"../shapes\" }\n",
+        ),
+    );
+    let middle = "using Common\n\nrecord Mine { n: i64 }\n\ndef token :: unit -> Value.Token\nfn token _unit = Value.make (Value.helper 10)\n\ndef read :: ref Token -> i64\nfn read token = token.v1\n";
+    scratch.write("middle/Api.tz", middle);
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest("middle = { path = \"../middle\" }\n"),
+    );
+    let main = "export def answer :: i64\nfn answer = {\n    let token = Middle::Api.token ();\n    Middle::Api.read (ref token) + token.v1\n}\n\nanswer()\n";
+    scratch.write("app/Main.tz", main);
+    // A value of a package that the application does not name still goes through it: 11 + 11.
+    let output = scratch.here(&["run", "app"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "22\n");
+    // No package shares a namespace, so the keys are the names that the sources write.
+    let ir = llvm_ir(&scratch, "app", &[]);
+    for expected in [
+        "%tz.record.Common.Value.Token = type { i64 }",
+        "@tz.fn.Common.Value.make(",
+        "@tz.fn.Middle.Api.token(",
+        "@tz_answer(",
+    ] {
+        assert!(ir.contains(expected), "{expected}: {ir}");
+    }
+    // Only the root package exports to the host: `helper` of `common` is a function of its
+    // package, which `middle` calls, and no C symbol.
+    assert!(ir.contains("@tz.fn.Common.Value.helper("), "{ir}");
+    assert!(!ir.contains("tz_helper"), "{ir}");
+    let header = scratch.path("app.h");
+    assert_success(&scratch.here(&[
+        "build",
+        "app",
+        "--emit",
+        "header",
+        "-o",
+        header.to_str().unwrap(),
+    ]));
+    let header = fs::read_to_string(header).unwrap();
+    assert!(
+        header.contains("tz_answer") && !header.contains("tz_helper"),
+        "{header}"
+    );
+
+    // The application names `middle` and nothing below it.
+    for (line, code, message) in [
+        (
+            "def named :: ref Common::Value.Token -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'Common::Value.Token'",
+        ),
+        (
+            "def bare :: ref Token -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'Token'",
+        ),
+        (
+            "def case :: unit -> i64 = \\_ -> match Fancy with | Fancy -> 1 | Plain -> 2\n",
+            "E1002",
+            "'Fancy'",
+        ),
+        (
+            "instance Shapes::Shape.Shape<i64> {\n    fn area value = deref value\n}\n",
+            "E1016",
+            "'Shapes::Shape.Shape'",
+        ),
+    ] {
+        scratch.write("app/Main.tz", &format!("{line}{main}"));
+        assert_error(&scratch.here(&["check", "app"]), code, message);
+    }
+    // With `common` in its own [dependencies] it names it, and the type is the same type.
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest("middle = { path = \"../middle\" }\ncommon = { path = \"../common\" }\n"),
+    );
+    scratch.write(
+        "app/Main.tz",
+        &format!(
+            "def named :: ref Common::Value.Token -> i64 = \\token -> Middle::Api.read token\n\ninstance Display<Common::Value.Token> {{\n    fn display token = $\"{{token.v1}}\"\n}}\n{main}"
+        ),
+    );
+    assert_success(&scratch.here(&["check", "app"]));
+
+    // A dependency declares an instance only for a class or a type of its own.
+    let refused = |instance: &str, header: &str| {
+        scratch.write("middle/Api.tz", &format!("{middle}\n{instance}"));
+        let output = scratch.here(&["check", "app"]);
+        assert_error(
+            &output,
+            "E1016",
+            &format!(
+                "{header} needs a class or a type declared in this package; an instance belongs to the package of its class or of its type"
+            ),
+        );
+        assert!(
+            stderr(&output).contains(&native("middle/Api.tz")),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(
+            kinds(&scratch.here(&["check", "app", "--json"])),
+            ["orphan_instance"]
+        );
+    };
+    // A class of std for a type of another package, a class of a third package for it, and a
+    // class of std for a type of the language.
+    refused(
+        "instance Format<Value.Token> {\n    fn format token spec = \"t\"\n}\n",
+        "Format<Common::Value.Token>",
+    );
+    refused(
+        "instance Shapes::Shape.Shape<Value.Token> {\n    fn area token = token.v1\n}\n",
+        "Shapes::Shape<Common::Value.Token>",
+    );
+    refused(
+        "instance Monoid<i64> {\n    fn empty = 0\n    fn combine a b = a + b\n}\n",
+        "Monoid<i64>",
+    );
+    // A class of another package for a `dyn` type, which is a type of the language.
+    refused(
+        "instance Shapes::Shape.Shape<dyn Display> {\n    fn area value = 1\n}\n",
+        "Shapes::Shape<dyn Display>",
+    );
+    // Its own type with the class of another package or of std, and its own class with any type.
+    scratch.write(
+        "middle/Local.tt",
+        "class Local<'a> {\n    def local :: ref 'a -> i64\n}\n",
+    );
+    scratch.write(
+        "middle/Api.tz",
+        &format!(
+            "{middle}\ninstance Shapes::Shape.Shape<Mine> {{\n    fn area mine = mine.n\n}}\n\ninstance Display<Mine> {{\n    fn display mine = $\"{{mine.n}}\"\n}}\n\ninstance Local.Local<Value.Token> {{\n    fn local token = token.v1\n}}\n\ninstance Local.Local<i64> {{\n    fn local value = deref value\n}}\n"
+        ),
+    );
+    assert_success(&scratch.here(&["check", "app"]));
+
+    // A dependency that writes `dyn Display` gets the instance `Display<dyn Display>` that the
+    // compiler generates for the first module that writes the type. It is no declaration of the
+    // dependency, so the rule above leaves it alone: the first item is shown as "1".
+    scratch.write(
+        "middle/Shown.tz",
+        "def first :: ref [dyn Display] -> string\nfn first items = Display.display items[0]\n\ndef items :: unit -> [dyn Display]\nfn items _unit = [Dyn.of 1, Dyn.of \"two\"]\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        "def main :: own unit -> i32 = \\() ->\n    let items = Middle::Shown.items ()\n    do! IO.puts (Middle::Shown.first (ref items))\n    0\n",
+    );
+    let output = scratch.here(&["run", "app"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
+
+    // A package below `middle` may have the namespace of the application itself. The keys of the
+    // application leave its namespace out and stay as they are; the other package gets the
+    // segment that keeps its keys apart: 7 + 11 + 11.
+    scratch.write(
+        "inner/Tsuzuri.toml",
+        "[package]\nname = \"inner\"\nversion = \"2.1.0\"\nnamespace = \"App\"\n",
+    );
+    scratch.write(
+        "inner/Deep.tz",
+        "def seven :: unit -> i64\nfn seven _unit = 7\n",
+    );
+    scratch.write(
+        "middle/Tsuzuri.toml",
+        &manifest(
+            "middle",
+            "common = { path = \"../common\" }\nshapes = { path = \"../shapes\" }\ninner = { path = \"../inner\" }\n",
+        ),
+    );
+    scratch.write(
+        "middle/Api.tz",
+        &format!("{middle}\ndef deep :: unit -> i64\nfn deep _unit = App::Deep.seven ()\n"),
+    );
+    scratch.write(
+        "app/Main.tz",
+        &main.replace(
+            "Middle::Api.read (ref token)",
+            "Middle::Api.deep () + Middle::Api.read (ref token)",
+        ),
+    );
+    let output = scratch.here(&["run", "app"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "29\n");
+    let ir = llvm_ir(&scratch, "app", &[]);
+    for expected in [
+        "@tz.fn.2_1_0_inner.App.Deep.seven(",
+        "@tz.fn.Middle.Api.deep(",
+        "@tz.fn.Common.Value.make(",
+        "@tz_answer(",
+    ] {
+        assert!(ir.contains(expected), "{expected}: {ir}");
+    }
+}
+
+/// E30: what the diagnostics show when the application names two versions of one package, each
+/// under a namespace of its own: the names that the sources write, the package and the version
+/// where a name alone does not tell, never the segment that separates the versions inside the
+/// compiler, and for an ambiguous name the spellings that the application can write.
+#[test]
+fn diagnostics_of_two_versions_show_the_names_that_sources_write() {
+    let scratch = Scratch::new("series-diagnostics");
+    let shape = "class Shape<'a> {\n    def area :: ref 'a -> i64\n}\n";
+    let flow = "@alias flow\n\ndef Return :: own i64 -> i64\nfn Return value = value + 1\n\ndef Bind :: own 'a -> own ('a -> i64) -> i64\nfn Bind value next = next value\n";
+    for (directory, version, field, ty, payload) in [
+        ("one", "1.2.0", "v1", "i64", "i64"),
+        ("two", "2.0.0", "v2", "string", "string"),
+    ] {
+        scratch.write(
+            &format!("{directory}/Tsuzuri.toml"),
+            &format!("[package]\nname = \"common\"\nversion = \"{version}\"\n"),
+        );
+        scratch.write(
+            &format!("{directory}/Value.tz"),
+            &format!(
+                "record Token {{ {field}: {ty} }}\n\nunion Kind = Plain | Fancy of {payload}\n\ndef make :: own {ty} -> Token\nfn make value = Token {{ {field}: value }}\n\ndef total :: Shape.Shape<'a> => ref 'a -> i64\nfn total item = Shape.area item\n\ndef (|Even|Odd|) :: i64 -> 'T = \\n -> if n == 0 then Even else Odd\n\ninstance Shape.Shape<i64> {{\n    fn area value = deref value\n}}\n"
+            ),
+        );
+        scratch.write(&format!("{directory}/Shape.tt"), shape);
+        scratch.write(&format!("{directory}/Flow.tc"), flow);
+    }
+    let entries = |one: &str, two: &str| {
+        scratch.write(
+            "app/Tsuzuri.toml",
+            &app_manifest(&format!(
+                "c1 = {{ package = \"{one}\", path = \"../one\", namespace = \"C1\" }}\nc2 = {{ package = \"common\", path = \"../two\", namespace = \"{two}\" }}\n"
+            )),
+        );
+    };
+    entries("common", "C2");
+    let main = "def main :: own unit -> i32 = \\() ->\n    0\n";
+    let mine = "record Mine { n: i64 }\n\n";
+    for (source, code, message) in [
+        (
+            format!("{mine}instance C1::Shape.Shape<Mine> {{\n    fn areaa mine = 1\n}}\n\n{main}"),
+            "E1016",
+            "unknown method 'areaa' for Common.Shape.Shape (package common 1.2.0)",
+        ),
+        (
+            format!("{mine}instance C1::Shape.Shape<Mine> {{\n}}\n\n{main}"),
+            "E1016",
+            "missing method 'Common.Shape.Shape.area' (package common 1.2.0)",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let n: i32 = 1\n    do! IO.puts $\"{C1::Value.total (ref n)}\"\n    0\n".to_owned(),
+            "E1005",
+            "no instance for Common.Shape.Shape<i32> (package common 1.2.0); define an instance or use a supported type",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let other = C2::Value.Token { v1: 1 }\n    0\n".to_owned(),
+            "E1007",
+            "record 'Common.Value.Token' (package common 2.0.0) has no field 'v1'",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let other = C2::Value.make \"x\"\n    let changed = { other with v1 = 1 }\n    0\n".to_owned(),
+            "E1007",
+            "record 'Common.Value.Token' (package common 2.0.0) has no field 'v1'",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let other = C2::Value.Token { zzzzzz: 1 }\n    0\n".to_owned(),
+            "E1007",
+            "help: the fields of 'Common.Value.Token' (package common 2.0.0) are: v2",
+        ),
+        (
+            format!("instance C1::Shape.Shape<i64> {{\n    fn area value = deref value\n}}\n\n{main}"),
+            "E1016",
+            "overlapping instance for Common.Shape.Shape<i64> (package common 1.2.0)",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let first = C1::Value.make 1\n    let second: C2::Value.Token = first\n    0\n".to_owned(),
+            "E1003",
+            "expected Common::Value.Token (package common 2.0.0), found Common::Value.Token (package common 1.2.0)",
+        ),
+        // A bare name that both versions declare: the message offers what the application writes.
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let kind = Fancy 1\n    0\n".to_owned(),
+            "E1004",
+            "ambiguous union case 'Fancy'; qualify it as C1::Value.Fancy or C2::Value.Fancy",
+        ),
+        (
+            format!("{mine}instance Shape<Mine> {{\n    fn area mine = 1\n}}\n\n{main}"),
+            "E1004",
+            "ambiguous type class 'Shape'; qualify it as C1::Shape.Shape or C2::Shape.Shape",
+        ),
+        (
+            format!("def keep :: ref Token -> i64 = \\_ -> 1\n\n{main}"),
+            "E1004",
+            "ambiguous record type 'Token'; qualify it as C1::Value.Token or C2::Value.Token",
+        ),
+        (
+            "using C1\nusing C2\n\ndef main :: own unit -> i32 = \\() ->\n    let value = flow { return 1 }\n    0\n".to_owned(),
+            "E1004",
+            "builder alias 'flow' is ambiguous: the builders 'C1::Flow', 'C2::Flow' declare it",
+        ),
+        (
+            "def main :: own unit -> i32 = \\() ->\n    let value = match 1 with | Even -> 1 | Odd -> 2\n    0\n".to_owned(),
+            "E1004",
+            "ambiguous active pattern 'Even'; qualify one of C1::Value.Even, C2::Value.Even",
+        ),
+    ] {
+        scratch.write("app/Main.tz", &source);
+        let output = scratch.here(&["check", "app"]);
+        assert_error(&output, code, message);
+        assert!(!stderr(&output).contains("_common"), "{}", stderr(&output));
+    }
+    scratch.write("app/Main.tz", main);
+    assert_success(&scratch.here(&["check", "app"]));
+
+    // The rules of module names read the name that the sources write: the namespace `std` is
+    // reserved for a module of a package with the segment, with both versions loaded, as it is
+    // with one version, which has no segment.
+    scratch.write(
+        "one/Extra.tz",
+        "namespace std::Tools\n\ndef extra :: i64\nfn extra = 1\n",
+    );
+    let only = "c1 = { package = \"common\", path = \"../one\", namespace = \"C1\" }\n";
+    for both in [true, false] {
+        if both {
+            entries("common", "C2");
+        } else {
+            scratch.write("app/Tsuzuri.toml", &app_manifest(only));
+        }
+        assert_error(
+            &scratch.here(&["check", "app"]),
+            "E1011",
+            "module 'std::Tools::Extra' is in the namespace 'std', which is reserved for the standard library",
+        );
+    }
+    fs::remove_file(scratch.path("one/Extra.tz")).unwrap();
+    entries("common", "C2");
+
+    // A directory of the application with the name that its manifest gives a dependency would
+    // take the place of the dependency in the application's code: it is refused as one with the
+    // dependency's own namespace is, for a namespace of one segment and of two. A directory
+    // beside such a namespace is not.
+    let limit = "def limit :: unit -> i64\nfn limit _unit = 5\n";
+    for (two, file, directory) in [
+        ("C2", "app/C1/Value.tz", "app/C1"),
+        (
+            "Acme::CommonV2",
+            "app/Acme/CommonV2/Value.tz",
+            "app/Acme/CommonV2",
+        ),
+    ] {
+        entries("common", two);
+        scratch.write(file, limit);
+        let output = scratch.here(&["check", "app"]);
+        assert_error(
+            &output,
+            "E1011",
+            "root module collides with a dependency namespace",
+        );
+        assert!(
+            stderr(&output).contains(&native(file)),
+            "{}",
+            stderr(&output)
+        );
+        fs::remove_dir_all(scratch.path(directory)).unwrap();
+    }
+    scratch.write("app/Acme/Other.tz", limit);
+    assert_success(&scratch.here(&["check", "app"]));
+    fs::remove_dir_all(scratch.path("app/Acme")).unwrap();
+    // The value of `package` is what must be the dependency's name, and the message says so.
+    entries("comon", "C2");
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1011",
+        "package = \"comon\" must match the dependency package name 'common'",
+    );
+    // The namespace of a dependency is not the application's own either.
+    entries("common", "App");
+    let output = scratch.here(&["check", "app"]);
+    assert_error(
+        &output,
+        "E1011",
+        "direct dependency 'c2' uses namespace 'App' of the package itself; add namespace = \"...\" to its entry",
+    );
+    assert_eq!(
+        kinds(&scratch.here(&["check", "app", "--json"])),
+        ["duplicate_dependency_namespace"]
+    );
+}
+
+/// E30: the manifest keys `package` and `namespace` of a dependency, and a lockfile with two
+/// versions of a name.
+#[test]
+fn manifest_and_lock_name_two_versions_of_a_package() {
+    let manifest = parse_manifest(
+        &format!(
+            "{GEOMETRY}[dependencies]\ncommon-v1 = {{ package = \"common\", version = \"1.2.0\", namespace = \"Acme::CommonV1\", capabilities = [] }}\ncommon = {{ version = \"2.0.0\" }}\nlocal = {{ package = \"other-name\", path = \"../local\", namespace = \"Local\", native = true }}\npinned = {{ package = \"pinned-lib\", git = \"https://example.org/p.git\", rev = \"{REV}\", trusted = true, namespace = \"P\" }}\nfile = {{ tzlib = \"https://example.org/f.tzlib\", sha256 = \"{}\", namespace = \"F::G\" }}\n",
+            "a".repeat(64)
+        ),
+        0,
+    )
+    .unwrap();
+    let entry = |key: &str| {
+        let dependency = &manifest.dependencies[key];
+        (dependency.package.as_str(), dependency.namespace.as_deref())
+    };
+    assert_eq!(entry("common-v1"), ("common", Some("Acme.CommonV1")));
+    assert_eq!(
+        manifest.dependencies["common-v1"].source,
+        DependencySource::Registry(version("1.2.0"))
+    );
+    assert_eq!(entry("common"), ("common", None));
+    assert_eq!(entry("local"), ("other-name", Some("Local")));
+    assert!(manifest.dependencies["local"].native);
+    assert_eq!(entry("pinned"), ("pinned-lib", Some("P")));
+    assert!(manifest.dependencies["pinned"].trusted);
+    assert_eq!(entry("file"), ("file", Some("F.G")));
+    for (text, code, message) in [
+        (
+            "a = { package = \"Common\", version = \"1.0.0\" }",
+            "E1011",
+            "package names must be lowercase ASCII kebab-case (at most 255 bytes)",
+        ),
+        (
+            "a = { version = \"1.0.0\", package = \"common\" }",
+            "E0002",
+            VERSION_FORM,
+        ),
+        ("a = { package = \"common\" }", "E0002", "expected ','"),
+        (
+            "a = { version = \"1.0.0\", namespace = \"Acme.Common\" }",
+            "E1011",
+            "dependency namespace must be identifiers joined by '::' such as \"Acme::Tools\", at most 16 segments and 255 bytes, that do not start with 'std' or a standard library module name",
+        ),
+        (
+            "a = { path = \"a\", namespace = \"std::Tools\" }",
+            "E1011",
+            "dependency namespace must be identifiers joined by '::'",
+        ),
+        (
+            "a = { path = \"a\", namespace = \"A\", namespace = \"B\" }",
+            "E0002",
+            "duplicate key 'namespace' in a dependency",
+        ),
+        (
+            "a = { version = \"1.0.0\", namespace = \"A\", namespace = \"B\" }",
+            "E0002",
+            "duplicate key 'namespace' in a dependency",
+        ),
+        (
+            "a = { path = \"a\", capabilities = [], namespace = \"A\" }",
+            "E0002",
+            "expected '}'",
+        ),
+    ] {
+        let error = parse_manifest(&format!("{GEOMETRY}[dependencies]\n{text}\n"), 0).unwrap_err();
+        assert_eq!(error.code, code, "{text}: {}", error.message);
+        assert!(error.message.contains(message), "{text}: {}", error.message);
+    }
+
+    // A lockfile with two versions of one name is format 3, in name and version order.
+    let entry = |rev: char, sha: char, version: &str| LockEntry {
+        source: git_source("https://example.org/gamma.git", &rev.to_string().repeat(40)),
+        sha256: sha.to_string().repeat(64),
+        version: Some(self::version(version)),
+    };
+    let entries = locked([
+        ("gamma".to_owned(), entry('b', 'd', "2.0.0")),
+        ("gamma".to_owned(), entry('a', 'c', "1.3.0")),
+        ("gamma".to_owned(), entry('e', 'f', "0.2.1")),
+    ]);
+    let (a, b, c, d, e, f) = (
+        "a".repeat(40),
+        "b".repeat(40),
+        "c".repeat(64),
+        "d".repeat(64),
+        "e".repeat(40),
+        "f".repeat(64),
+    );
+    let git = "https://example.org/gamma.git";
+    let canonical = lock_json(
+        3,
+        &[
+            ("gamma", Some("0.2.1"), git, &e, &f),
+            ("gamma", Some("1.3.0"), git, &a, &c),
+            ("gamma", Some("2.0.0"), git, &b, &d),
+        ],
+    );
+    assert_eq!(render_lock(&entries), canonical);
+    assert_eq!(parse_lock(&canonical, 0).unwrap(), entries);
+    // One version of a name stays format 2.
+    let single = lock_json(2, &[("gamma", Some("1.3.0"), git, &a, &c)]);
+    assert_eq!(render_lock(&parse_lock(&single, 0).unwrap()), single);
+    for (text, detail) in [
+        // Format 2 has one entry for a name.
+        (
+            canonical.replace("\"format\": 3", "\"format\": 2"),
+            "duplicate package 'gamma'",
+        ),
+        // Two versions of one compatibility series.
+        (
+            canonical.replace("\"version\": \"2.0.0\"", "\"version\": \"1.4.0\""),
+            "duplicate package 'gamma'",
+        ),
+        (
+            canonical.replace("\"version\": \"1.3.0\"", "\"version\": \"0.2.5\""),
+            "duplicate package 'gamma'",
+        ),
+        // A package without a version beside one with a version.
+        (
+            canonical.replace("      \"version\": \"2.0.0\",\n", ""),
+            "duplicate package 'gamma'",
+        ),
+    ] {
+        let error = parse_lock(&text, 0).unwrap_err();
+        assert_eq!(error.code, "E2007", "{text}");
+        assert!(error.message.contains(detail), "{}", error.message);
+    }
+}
+
+/// E30: the index entry that `publish` prints names the package of each dependency, not the key
+/// of its entry, so a library with an aliased dependency is published, fetched and built. A
+/// library that requires two versions of one package has no index entry, and is refused.
+#[test]
+fn published_entries_name_the_packages_of_aliased_dependencies() {
+    let scratch = Scratch::new("publish-aliases");
+    let mut registry = RegistryFixture::new(&scratch);
+    registry.publish("common", "1.2.0", &[], &value(1));
+    registry.publish("common", "2.0.0", &[], &value(20));
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    // Commits the library `name` and fetches its dependencies: its url, commit and manifest.
+    let library = |name: &str, dependencies: &str, source: &str| {
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[dependencies]\n{dependencies}\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+        );
+        scratch.write(&format!("{name}/Tsuzuri.toml"), &manifest);
+        scratch.write(&format!("{name}/Value.tz"), source);
+        let repository = scratch.repository(name);
+        let rev = repository.commit(&[
+            ("Tsuzuri.toml", manifest.as_bytes()),
+            ("Value.tz", source.as_bytes()),
+        ]);
+        let directory = scratch.path(name);
+        assert_success(&scratch.tsuzuri(&["fetch", directory.to_str().unwrap()]));
+        (repository.url(), rev, manifest)
+    };
+    let source = "def value :: i64\nfn value = CommonV1::Value.value() + 1\n";
+    let (url, rev, manifest) = library(
+        "lib",
+        "common-v1 = { package = \"common\", version = \"1.2.0\", namespace = \"CommonV1\" }\n",
+        source,
+    );
+    let lib = scratch.path("lib");
+    let output = scratch.tsuzuri(&[
+        "publish",
+        lib.to_str().unwrap(),
+        "--git",
+        &url,
+        "--rev",
+        &rev,
+    ]);
+    assert_success(&output);
+    let sha256 = sha256_of(&[("Tsuzuri.toml", &manifest), ("Value.tz", source)]);
+    let entry = format!(
+        "{{\n  \"version\": \"1.0.0\",\n  \"git\": \"{url}\",\n  \"rev\": \"{rev}\",\n  \"sha256\": \"{sha256}\",\n  \"dependencies\": {{\n    \"common\": \"1.2.0\"\n  }}\n}}\n"
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), entry);
+    // The entry is what the index lists: an application fetches the library and `common` 1.2.0,
+    // whose `value` the library reads under its own namespace: 1 + 1.
+    registry
+        .versions
+        .insert("lib".to_owned(), vec![entry.trim_end().to_owned()]);
+    let index_rev = registry.commit_index();
+    registry_app(&scratch, &index, Some(&index_rev), &[("lib", "1.0.0")]);
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> Lib::Value.value() as i32\n",
+    );
+    let app = scratch.path("app");
+    let app = app.to_str().unwrap();
+    assert_success(&scratch.tsuzuri(&["fetch", app]));
+    assert_error(
+        &scratch.tsuzuri(&["run", app]),
+        "E2005",
+        "program exited with code 2",
+    );
+
+    // Two versions of one package: the index lists one version for each name, so neither form
+    // of `publish` prints an entry.
+    let (url, rev, _) = library(
+        "pair",
+        "common-v1 = { package = \"common\", version = \"1.2.0\", namespace = \"CommonV1\" }\ncommon-v2 = { package = \"common\", version = \"2.0.0\", namespace = \"CommonV2\" }\n",
+        "def value :: i64\nfn value = CommonV1::Value.value() + CommonV2::Value.value()\n",
+    );
+    let pair = scratch.path("pair");
+    let pair = pair.to_str().unwrap();
+    for arguments in [
+        &["--git", url.as_str(), "--rev", rev.as_str()][..],
+        &["--tzlib-url", "https://example.com/pair-1.0.0.tzlib"],
+    ] {
+        let output = scratch.tsuzuri(&[&["publish", pair][..], arguments].concat());
+        assert_error(
+            &output,
+            "E1011",
+            "a published package can require one version of each package; 'common-v1' and 'common-v2' both require 'common', and a registry index entry lists one version for each package name",
+        );
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(
+        kinds(&scratch.tsuzuri(&[
+            "publish",
+            pair,
+            "--tzlib-url",
+            "https://example.com/pair-1.0.0.tzlib",
+            "--json"
+        ])),
+        ["incompatible_dependency_versions"]
+    );
+}
+
+/// E30: `api-diff --effective` tells the versions of one package apart. A type of a dependency
+/// package is the package's type with the compatibility range of its version, whatever names the
+/// graph gives the modules: `Common::Value.Token` of `common` 1.2.0 and of 2.0.0 are two types,
+/// one version of a range is the type of the other, and a second version that the library does
+/// not use changes none of its types. The report quotes the declarations as written.
+#[test]
+fn effective_api_diff_tells_the_versions_of_a_package_apart() {
+    let scratch = Scratch::new("api-diff-versions");
+    for (directory, version, records) in [
+        (
+            "one",
+            "1.2.0",
+            "record Token { v1: i64 }\n\nrecord Other { o1: i64 }\n",
+        ),
+        ("three", "1.3.0", "record Token { v1: i64 }\n"),
+        ("two", "2.0.0", "record Token { v2: i64 }\n"),
+    ] {
+        scratch.write(
+            &format!("{directory}/Tsuzuri.toml"),
+            &format!("[package]\nname = \"common\"\nversion = \"{version}\"\n"),
+        );
+        scratch.write(&format!("{directory}/Value.tz"), records);
+    }
+    let entry = |alias: &str, directory: &str| {
+        format!(
+            "{alias} = {{ package = \"common\", path = \"../{directory}\", namespace = \"{}\" }}\n",
+            alias.to_uppercase()
+        )
+    };
+    let one = entry("c1", "one");
+    let both = format!("{one}{}", entry("c2", "two"));
+    let library = |directory: &str, dependencies: &str, parameter: &str| {
+        scratch.write(
+            &format!("{directory}/Tsuzuri.toml"),
+            &format!(
+                "[package]\nname = \"lib\"\nversion = \"1.0.0\"\n\n[dependencies]\n{dependencies}"
+            ),
+        );
+        scratch.write(
+            &format!("{directory}/Api.tz"),
+            &format!("def keep :: ref {parameter} -> i64 = \\_ -> 1\n"),
+        );
+    };
+    let note = "note: version 1.0.0 is compatible with 1.0.0, so registry dependents that accept 1.0.0 would take it; raise the major version (the minor version before 1.0.0) for a breaking change\n";
+    let changed = |old: &str, new: &str| {
+        format!(
+            "breaking: changed def Lib::Api.keep: `def keep :: ref {old} -> i64` => `def keep :: ref {new} -> i64`\nsummary: 1 breaking, 0 non-breaking\n{note}"
+        )
+    };
+    let unchanged = "summary: 0 breaking, 0 non-breaking\n";
+    let token = "C1::Value.Token";
+    for (old, new, (written_old, written_new), report) in [
+        // Another type of the same version, and the type of another version.
+        (
+            (one.as_str(), token),
+            (one.as_str(), "C1::Value.Other"),
+            (token, "C1::Value.Other"),
+            true,
+        ),
+        (
+            (both.as_str(), token),
+            (both.as_str(), "C2::Value.Token"),
+            (token, "C2::Value.Token"),
+            true,
+        ),
+        // `C1` of another compatibility range is another type, though its name is the same.
+        (
+            (one.as_str(), token),
+            (entry("c1", "two").as_str(), token),
+            (token, token),
+            true,
+        ),
+        // The same type: in both, beside a second version that the library does not use, and
+        // in a newer version of the same range.
+        (
+            (one.as_str(), token),
+            (one.as_str(), token),
+            (token, token),
+            false,
+        ),
+        (
+            (both.as_str(), token),
+            (both.as_str(), token),
+            (token, token),
+            false,
+        ),
+        (
+            (one.as_str(), token),
+            (both.as_str(), token),
+            (token, token),
+            false,
+        ),
+        (
+            (one.as_str(), token),
+            (entry("c1", "three").as_str(), token),
+            (token, token),
+            false,
+        ),
+    ] {
+        library("old", old.0, old.1);
+        library("new", new.0, new.1);
+        let output = scratch.here(&["api-diff", "old", "new", "--effective"]);
+        if report {
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                changed(written_old, written_new)
+            );
+        } else {
+            assert_success(&output);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), unchanged);
+        }
     }
 }

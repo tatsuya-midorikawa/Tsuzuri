@@ -3776,6 +3776,7 @@ mod tests {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            packages: Default::default(),
         };
         let options = BuildOptions::default();
         let links = crate::driver::LinkInputs::default();
@@ -4106,6 +4107,7 @@ mod tests {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            packages: Default::default(),
         };
         let options = BuildOptions {
             emit: Emit::Object,
@@ -4885,6 +4887,7 @@ mod tests {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            packages: Default::default(),
         };
         let links = crate::driver::LinkInputs::default();
         let frontend = InputFrontendSettings {

@@ -268,8 +268,18 @@ impl Policy {
                 root: package.id == root_package.id,
             })
             .collect();
+        // E30: the versions of one package follow each other in version order.
+        let version = |info: &PackageInfo| {
+            let version = info.version.as_deref();
+            version.and_then(crate::package::Version::parse)
+        };
         infos.sort_by(|left, right| {
-            (!left.root, &left.name, &left.owner).cmp(&(!right.root, &right.name, &right.owner))
+            (!left.root, &left.name, version(left), &left.owner).cmp(&(
+                !right.root,
+                &right.name,
+                version(right),
+                &right.owner,
+            ))
         });
         let mut trusted_dependencies = BTreeSet::new();
         for (name, child_root) in &root_package.dependency_roots {
@@ -2357,6 +2367,7 @@ mod tests {
             archive_files: Vec::new(),
             archive: None,
             tzlib: false,
+            instance: String::new(),
         }
     }
 

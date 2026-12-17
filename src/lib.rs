@@ -117,6 +117,10 @@ pub struct SourceInput<'a> {
     /// a deprecated declaration only when it is in another package, and only a declaration of
     /// a dependency can be used by another package.
     pub package: Option<&'a package::PackageId>,
+    /// What the code of the source may name (E30): the scope of its package, the root package
+    /// included, and `None` for a source that no manifest governs and for std, which name every
+    /// module of their kind.
+    pub scope: Option<&'a package::PackageScope>,
 }
 
 /// Checks a source with the stable 2026 convention. Use [`analyze_with_edition`] to select a
@@ -208,6 +212,7 @@ pub fn analyze_modules_with_contracts(
             namespace: "",
             edition: syntax::Edition::E2026,
             package: None,
+            scope: None,
         })
         .chain(std_sources.iter().map(|(path, text)| SourceInput {
             path,
@@ -216,6 +221,7 @@ pub fn analyze_modules_with_contracts(
             namespace: "",
             edition: syntax::Edition::LATEST,
             package: None,
+            scope: None,
         }))
         .collect();
     analyze_inputs_with_contracts(&inputs, None, None, parallel::Parallelism::library(), mode)
@@ -235,6 +241,7 @@ fn analyze_modules_in_edition(
             namespace: "",
             edition,
             package: None,
+            scope: None,
         })
         .chain(std_sources.iter().map(|(path, text)| {
             let std_edition = if stdlib::is_embedded_source(path, text) {
@@ -249,6 +256,7 @@ fn analyze_modules_in_edition(
                 namespace: "",
                 edition: std_edition,
                 package: None,
+                scope: None,
             }
         }))
         .collect();
@@ -395,11 +403,14 @@ fn parse_input(
             Some(name) => (name, stdlib::NAMESPACE.to_owned(), false),
             None => {
                 let declared = program.namespace.as_ref().map(|namespace| &namespace.path);
-                let (key, namespace) = module_identity(input.path, declared, input.namespace)
-                    .map_err(|mut error| {
-                        error.span.source = Some(id);
-                        vec![error]
-                    })?;
+                let instance = input.scope.map_or("", |scope| scope.instance.as_str());
+                let (key, namespace) =
+                    module_identity(input.path, declared, input.namespace, instance).map_err(
+                        |mut error| {
+                            error.span.source = Some(id);
+                            vec![error]
+                        },
+                    )?;
                 let entry = module_name_from_relative(std::path::Path::new(input.path))
                     .is_ok_and(|relative| relative == "Main");
                 (key, namespace, entry)
@@ -1273,6 +1284,7 @@ fn module_inputs<'a>(
                 entry: *entry,
                 edition: input.edition,
                 package: input.package,
+                scope: input.scope,
             },
         )
         .collect()
@@ -1781,6 +1793,7 @@ pub fn analyze_modules_with_semantics(
             namespace: "",
             edition: syntax::Edition::E2026,
             package: None,
+            scope: None,
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -1789,6 +1802,7 @@ pub fn analyze_modules_with_semantics(
             namespace: "",
             edition: syntax::Edition::LATEST,
             package: None,
+            scope: None,
         }))
         .collect();
     let mut index = check::semantic::SemanticIndex::default();
@@ -1837,13 +1851,24 @@ pub(crate) fn module_name_from_relative(path: &std::path::Path) -> Result<String
 /// of `path`. Both stay dotted inside the compiler, which names a module by
 /// its key: the full name without a leading `root_namespace`, so files
 /// without a declaration keep their path names.
+///
+/// `instance` is the instance segment of the module's package (E30,
+/// `PackageScope::instance`), which starts `path` when it is not empty: it starts the key
+/// too, whatever the file declares, and is no part of the namespace, which stays the one
+/// that the sources of the package write.
 pub(crate) fn module_identity(
     path: &str,
     declared: Option<&syntax::Ident>,
     root_namespace: &str,
+    instance: &str,
 ) -> Result<(String, String), Diagnostic> {
     let relative = module_name_from_relative(std::path::Path::new(path))?;
-    let (directories, stem) = relative.rsplit_once('.').unwrap_or(("", &relative));
+    let written = if instance.is_empty() {
+        relative.as_str()
+    } else {
+        &relative[instance.len() + 1..]
+    };
+    let (directories, stem) = written.rsplit_once('.').unwrap_or(("", written));
     let Some(declared) = declared else {
         let namespace = match (root_namespace.is_empty(), directories.is_empty()) {
             (true, _) => directories.to_owned(),
@@ -1861,7 +1886,11 @@ pub(crate) fn module_identity(
         Some(rest) if rest.starts_with('.') => format!("{}.{stem}", &rest[1..]),
         _ => format!("{declared}.{stem}"),
     };
-    Ok((key, declared))
+    if instance.is_empty() {
+        Ok((key, declared))
+    } else {
+        Ok((format!("{instance}.{key}"), declared))
+    }
 }
 
 /// The `namespace` and `using` paths at the top of `text`, read from its
@@ -1914,6 +1943,43 @@ mod tests {
     use super::parallel::{PARALLEL_STAGES, Parallelism};
     use super::*;
 
+    /// E30: the instance segment of a package starts the keys of its modules, whatever a file
+    /// declares, and stays out of their namespaces.
+    #[test]
+    fn module_identity_keeps_the_instance_segment_out_of_the_namespace() {
+        let declared = |text: &str| syntax::Ident {
+            text: text.to_owned(),
+            span: Span::default(),
+            provenance: syntax::Provenance::User,
+        };
+        let identity = |path: &str, namespace: Option<&str>, instance: &str| {
+            let namespace = namespace.map(declared);
+            module_identity(path, namespace.as_ref(), "", instance).unwrap()
+        };
+        let pair = |key: &str, namespace: &str| (key.to_owned(), namespace.to_owned());
+        assert_eq!(
+            identity("1_2_0_common/Acme/Common/Token.tz", None, "1_2_0_common"),
+            pair("1_2_0_common.Acme.Common.Token", "Acme.Common")
+        );
+        assert_eq!(
+            identity(
+                "1_2_0_common/Acme/Common/Token.tz",
+                Some("Other::Place"),
+                "1_2_0_common"
+            ),
+            pair("1_2_0_common.Other.Place.Token", "Other.Place")
+        );
+        // Without an instance segment nothing changes.
+        assert_eq!(
+            identity("Acme/Common/Token.tz", None, ""),
+            pair("Acme.Common.Token", "Acme.Common")
+        );
+        assert_eq!(
+            identity("Acme/Common/Token.tz", Some("Other::Place"), ""),
+            pair("Other.Place.Token", "Other.Place")
+        );
+    }
+
     /// Analyzes the user sources with the std modules that they reach, with at most `threads` threads.
     fn analyze_on(
         threads: usize,
@@ -1953,6 +2019,7 @@ mod tests {
                 namespace: "",
                 edition: syntax::Edition::LATEST,
                 package: None,
+                scope: None,
             })
             .collect();
         run(&inputs)
@@ -2299,6 +2366,7 @@ mod tests {
                     namespace: "",
                     edition: syntax::Edition::LATEST,
                     package: None,
+                    scope: None,
                 })
                 .collect();
             (
@@ -2676,6 +2744,7 @@ mod tests {
                     namespace: "",
                     edition: syntax::Edition::LATEST,
                     package: None,
+                    scope: None,
                 })
                 .collect();
             let mut index = check::semantic::SemanticIndex::default();
@@ -2950,6 +3019,7 @@ mod tests {
             namespace: "",
             edition: syntax::Edition::LATEST,
             package: None,
+            scope: None,
         };
         let (result, stages) =
             parallel_stages(|| analyze_inputs_with(&[input], None, None, Parallelism::fixed(8)));

@@ -7,6 +7,8 @@
 // E29: `tsuzuri publish --tzlib-url` prints the index entry of a `.tzlib`, and
 // `fetch` takes one version of a package for the `.tzlib` files that require
 // compatible versions of it.
+// E30: libraries that require incompatible versions of a package build together,
+// each with its own version.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -317,6 +319,54 @@ try {
     assert.equal(instance.exports.tz_answer(), diamondExpected);
   }
   console.log("Packages: .tzlib files as registry versions through file:/// urls, publish --tzlib-url, one version for compatible requirements, Tsuzuri.lock format 3, offline native/WASM O0/O3 builds");
+
+  // E30: two libraries that require incompatible versions of one package. Each version is a
+  // package of the build with its own types, instances and symbols: both declare a record
+  // `Token`, its `Display` instance and an exported `helper`, with different meanings.
+  mkdirSync(dist);
+  const kit = (version, field, type, increment) => ({
+    "Tsuzuri.toml": `[package]\nname = "token-kit"\nversion = "${version}"\n`,
+    "Kit.tz": `record Token { ${field}: ${type} }\n\ninstance Display<Token> {\n    fn display token = $"${field}:{token.${field}}"\n}\n\nexport def helper :: i64 -> i64\nfn helper value = value + ${increment}\n\ndef make :: own ${type} -> Token\nfn make value = Token { ${field}: value }\n`,
+  });
+  const kitOneUrl = publishTzlib("token-kit", "1.2.0", kit("1.2.0", "v1", "i64", 1));
+  const kitTwoUrl = publishTzlib("token-kit", "2.0.0", kit("2.0.0", "v2", "string", 2));
+  commitIndex();
+  const above = (name, requirement, argument, extra) => ({
+    "Tsuzuri.toml": `[package]\nname = "${name}"\nversion = "1.0.0"\n[dependencies]\ntoken-kit = { version = "${requirement}" }\n${registry}`,
+    "Api.tz": `def token :: unit -> TokenKit::Kit.Token\nfn token _unit = TokenKit::Kit.make (${argument})\n\ndef show :: ref TokenKit::Kit.Token -> string\nfn show token = Display.display token\n${extra}`,
+  });
+  const kitAUrl = publishTzlib("kit-a", "1.0.0", above("kit-a", "1.2.0", "TokenKit::Kit.helper 10", ""));
+  const kitBUrl = publishTzlib("kit-b", "1.0.0", above("kit-b", "2.0.0", '"two"', "\ndef bump :: i64 -> i64\nfn bump value = TokenKit::Kit.helper value\n"));
+  commitIndex();
+  const series = join(directory, "series-app");
+  writeFiles(series, {
+    "Tsuzuri.toml": `[package]\nname = "series"\nversion = "0.1.0"\n[dependencies]\nkit-a = { version = "1.0.0" }\nkit-b = { version = "1.0.0" }\n${registry}`,
+    "Main.tz": 'export def answer :: i64\nfn answer = {\n    let a = KitA::Api.token ();\n    let b = KitB::Api.token ();\n    let first = KitA::Api.show (ref a);\n    let second = KitB::Api.show (ref b);\n    if first == "v1:11" && second == "v2:two" { KitB::Api.bump 40 } else { 1 }\n}\n\nanswer()\n',
+  });
+  cli(["fetch", series]);
+  const seriesLock = JSON.parse(readFileSync(join(series, "Tsuzuri.lock"), "utf8"));
+  assert.equal(seriesLock.format, 3);
+  // Both versions of token-kit are locked, in version order.
+  assert.deepEqual(seriesLock.packages.map(entry => [entry.name, entry.version, entry.tzlib]), [
+    ["kit-a", "1.0.0", kitAUrl],
+    ["kit-b", "1.0.0", kitBUrl],
+    ["token-kit", "1.2.0", kitOneUrl],
+    ["token-kit", "2.0.0", kitTwoUrl],
+  ]);
+  rmSync(dist, { recursive: true });
+  // 40 + 2: `helper` of 2.0.0, after each library showed its token with its own instance.
+  const seriesExpected = 42n;
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(cli(["run", series, optimization]).stdout, `${seriesExpected}\n`);
+    const wasm = join(directory, `series${optimization}.wasm`);
+    cli(["build", series, "--target", "wasm32", optimization, "-o", wasm]);
+    const { module, instance } = await WebAssembly.instantiate(readFileSync(wasm));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.tz_answer(), seriesExpected);
+    // The `export def helper` of the two dependencies are functions of their packages, not exports.
+    assert.ok(!WebAssembly.Module.exports(module).some(entry => entry.name === "tz_helper"));
+  }
+  console.log("Packages: incompatible versions of one package side by side (registry .tzlib files, Tsuzuri.lock format 3 with both versions, native/WASM O0/O3, no host export of a dependency)");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

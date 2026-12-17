@@ -1489,6 +1489,7 @@ mod tests {
             namespace: "",
             edition: Edition::LATEST,
             package,
+            scope: None,
         };
         let user = ModuleOrigin::User;
         // No tag: the check runs no collection.
@@ -1833,6 +1834,7 @@ mod tests {
             entry: true,
             edition: crate::syntax::Edition::LATEST,
             package: None,
+            scope: None,
         }];
         for enabled in [false, true] {
             let module = check_modules_collect(

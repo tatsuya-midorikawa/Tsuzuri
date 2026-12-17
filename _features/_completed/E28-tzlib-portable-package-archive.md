@@ -6,7 +6,7 @@
 | 優先度 | P2（ソースパッケージ方式の全機能を 100% 維持したまま、Git リポジトリなしでも単一ファイル `.tzlib` としてライブラリを検証・配布・ベンダリング可能にする） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E04](E04-packages.md), [E10](E10-package-registry.md), [E15](E15-trust-boundary-and-capabilities.md) |
-| 後続 | [E29](E29-tzlib-distribution-registry-and-mvs.md), [E30](../E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [E29](E29-tzlib-distribution-registry-and-mvs.md), [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E31](../E31-manifest-target-sources-and-check-target.md), [G17](G17-incremental-compilation.md), [G19](G19-editions-compatibility.md) |
 | 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
@@ -19,7 +19,7 @@
 
 - **Wave 5 の子チケット**: Wave 5（親 [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md)）が子チケットとして引き受ける（2026-12-17）。着手は [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) の完了の後で、Wave 5 のトレインの 1 番目のコミットにする（`E28` → `E29` → `E30` → `E31` → `E32`）。`docs/language.md`・`docs/architecture.md` の再合成と、`_features/README.md`・`_features/GUIDE.md` の更新は、`PW05` の締めくくりのコミットにまとめる。
 - **ゴール**: パッケージを検証済みの単一ファイル `.tzlib`（Thin 正規化ソースアーカイブ）として出力（`tsuzuri build <input> --emit tzlib -o <name>.tzlib`）でき、`Tsuzuri.toml` の `[dependencies]` でローカル `.tzlib` ファイル（`foo = { path = "vendor/foo-1.0.0.tzlib" }`）を参照できるほか、`tsuzuri check`・`api-diff`・`doc`・`audit` が単体 `.tzlib` ファイルを直接入力に取れるようにする。
-- **最重要の不変条件（Thin パッケージ原則）**: `.tzlib` には**ルートパッケージ自身の `Tsuzuri.toml` と正規化済み `.tz` / `.tt` / `.tc` ソースのみ**を格納し、依存パッケージの実体は一切同梱しない（依存関係は `Tsuzuri.toml` の `[dependencies]` メタデータとしてのみ保持する）。これにより後続の [E29](E29-tzlib-distribution-registry-and-mvs.md)（MVS 統合）と [E30](../E30-package-series-isolation-and-scoped-deps.md)（系列別アイソレーション）で重複定義なしに解決できる。
+- **最重要の不変条件（Thin パッケージ原則）**: `.tzlib` には**ルートパッケージ自身の `Tsuzuri.toml` と正規化済み `.tz` / `.tt` / `.tc` ソースのみ**を格納し、依存パッケージの実体は一切同梱しない（依存関係は `Tsuzuri.toml` の `[dependencies]` メタデータとしてのみ保持する）。これにより後続の [E29](E29-tzlib-distribution-registry-and-mvs.md)（MVS 統合）と [E30](E30-package-series-isolation-and-scoped-deps.md)（系列別アイソレーション）で重複定義なしに解決できる。
 - **外部クレート追加ゼロ**: `std` と既存の `crate::cache::Sha256` のみで実装する（圧縮クレート・`tar`・`zip` 等は追加しない）。
 
 ## 目的
@@ -114,7 +114,7 @@ EOF-32  32     archive_sha256: [u8; 32]（先頭 0 .. EOF-32 の Sha256::finaliz
 ### 他チケットへの提供インターフェース
 
 - 実装した形（2026-12-17）: `tzlib::Archive { pub content_sha256: String, pub files: BTreeMap<String, String> }`、`Archive::encode(&files) -> Result<Vec<u8>, Diagnostic>`、`Archive::decode(bytes, span) -> Result<Archive, Diagnostic>`、`Archive::read(path, span)`（ファイルを読んで `decode`）、`Archive::manifest(&self) -> Result<Manifest, Diagnostic>`、`Archive::materialize_in_store(&self, store) -> Result<PathBuf, Diagnostic>`（`store` は `tzlib::store()` が返すパッケージストア）。ファイルを集める処理は `tzlib::package(&Project)`、ファイルの規則は `tzlib::check_files` の 1 か所ずつにある。読み込み側は `driver::Origin::Tzlib { file, archive }`、`LoadedPackage::archive: Option<(PathBuf, Archive)>`、`Project::archives`（パッケージのルートから `.tzlib` のファイルへの対応）、`Project::file_of` を使う。
-- `crate::tzlib::Archive`（`encode`, `decode`, `materialize_in_store`, `content_sha256`, `manifest`）を `pub mod tzlib` として公開し、[E29](E29-tzlib-distribution-registry-and-mvs.md) のリモート取得・`publish`・MVS 解決と [E30](../E30-package-series-isolation-and-scoped-deps.md) の複数系列 `.tzlib` ロードがそのまま再利用する。
+- `crate::tzlib::Archive`（`encode`, `decode`, `materialize_in_store`, `content_sha256`, `manifest`）を `pub mod tzlib` として公開し、[E29](E29-tzlib-distribution-registry-and-mvs.md) のリモート取得・`publish`・MVS 解決と [E30](E30-package-series-isolation-and-scoped-deps.md) の複数系列 `.tzlib` ロードがそのまま再利用する。
 
 ## 設計
 
@@ -180,7 +180,7 @@ EOF-32  32     archive_sha256: [u8; 32]（先頭 0 .. EOF-32 の Sha256::finaliz
 ## 対象外
 
 - HTTPS / `file:///` URL からの `.tzlib` 取得、レジストリインデックスでの `.tzlib` 公開、および複数 `.tzlib` 間の MVS バージョン統合（[E29](E29-tzlib-distribution-registry-and-mvs.md) で実装）。
-- 非互換メジャーバージョン（例: `1.x` と `2.x`）の同時ロードとパッケージ系列別アイソレーション（[E30](../E30-package-series-isolation-and-scoped-deps.md) で実装）。
+- 非互換メジャーバージョン（例: `1.x` と `2.x`）の同時ロードとパッケージ系列別アイソレーション（[E30](E30-package-series-isolation-and-scoped-deps.md) で実装）。
 - ソースコードの難読化・暗号化や事前ネイティブオブジェクト同梱。
 
 ## 実装と検証（2026-12-17）

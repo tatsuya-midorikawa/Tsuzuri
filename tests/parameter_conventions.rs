@@ -720,6 +720,7 @@ fn mixed_editions_keep_both_vector_push_abis_distinct() {
         entry: name == "Main",
         edition,
         package: None,
+        scope: None,
     });
     let module = tsuzuri::check::check_modules(&inputs).unwrap();
     let output = llvm::emit(&module, llvm::Entry::Library).unwrap();
