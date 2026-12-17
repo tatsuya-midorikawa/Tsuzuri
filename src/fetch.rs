@@ -1,5 +1,5 @@
-//! `tsuzuri fetch` and `tsuzuri publish`, the only commands that run `git` or use
-//! the network.
+//! `tsuzuri fetch` and `tsuzuri publish`, the only commands that run `git` or `curl` or
+//! use the network.
 //!
 //! A git dependency names one commit; a registry dependency names a version that
 //! the registry index maps to a commit. The fetcher downloads each commit into a
@@ -8,6 +8,12 @@
 //! `<cache root>/packages/git/<content sha256>/`, so git never checks out a
 //! working tree (no hooks, filters, symbolic links, or submodules). The other
 //! commands read only `Tsuzuri.lock` and the store.
+//!
+//! A `.tzlib` url dependency and a registry version that is published as a `.tzlib` name one
+//! file (E29). The fetcher reads a `file:///` url itself and downloads an `https://` url with
+//! curl, verifies the file as every `.tzlib` (`tzlib::Archive`), compares its content hash with
+//! the one that the manifest or the index states, and only then unpacks it into the package
+//! store as `<cache root>/packages/tzlib/<content sha256>/`.
 //!
 //! Registry versions are chosen by minimal version selection: every requirement
 //! reachable from the graph, including those of versions that end up unselected,
@@ -23,7 +29,7 @@ use std::process::{Command, Stdio};
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::driver::{PackageRequest, Resolution, SourceError, TemporaryDirectory};
-use crate::package::{DependencySource, IndexEntry, LockEntry, Version};
+use crate::package::{DependencySource, IndexEntry, IndexEntrySource, LockEntry, Version};
 use crate::syntax::MAX_SOURCE_BYTES;
 
 /// The most bytes that `git ls-tree` may print for one package or index.
@@ -40,7 +46,7 @@ pub fn url_allowed(parent_url: Option<&str>, url: &str) -> bool {
         && url.starts_with("file:///"))
 }
 
-/// Downloads the git and registry dependencies of the package graph in
+/// Downloads the git, registry, and `.tzlib` url dependencies of the package graph in
 /// `directory` into the package store and writes `Tsuzuri.lock` once the whole
 /// graph resolves.
 pub fn fetch(directory: &Path) -> Result<(), SourceError> {
@@ -61,7 +67,23 @@ pub fn fetch(directory: &Path) -> Result<(), SourceError> {
             .iter()
             .find(|package| package.id.root == root)
             .expect("the walk loads the root package first");
-        fetcher.select(&root.id.root.join("Tsuzuri.toml"), &root.manifest)?;
+        // E29: a `.tzlib` that the root package names stands for the version requirements of
+        // its name, so the registry is not asked about that name.
+        let provided: BTreeSet<&str> = root
+            .dependency_roots
+            .iter()
+            .filter(|(_, dependency)| {
+                packages
+                    .iter()
+                    .any(|package| package.tzlib && package.id.root == *dependency)
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        fetcher.select(
+            &root.id.root.join("Tsuzuri.toml"),
+            &root.manifest,
+            &provided,
+        )?;
         crate::driver::load_packages(directory, &mut |request| fetcher.resolve(request))?;
     }
     write_lock(
@@ -76,49 +98,11 @@ pub fn fetch(directory: &Path) -> Result<(), SourceError> {
 /// files must equal the directory's. It changes no registry.
 pub fn publish(directory: &Path, url: &str, rev: &str) -> Result<String, SourceError> {
     let manifest_path = directory.join("Tsuzuri.toml");
-    let text = crate::driver::read_source_text(&manifest_path)
-        .map_err(|error| SourceError::new(&manifest_path, error))?;
-    let manifest = crate::package::parse_manifest(&text, 0)
-        .map_err(|error| SourceError::new(&manifest_path, error))?;
+    let (name, version, dependencies) = publication(&manifest_path)?;
     let location = Location {
         manifest: manifest_path.clone(),
         span: Span::default(),
     };
-    let version = Version::parse(&manifest.version).ok_or_else(|| {
-        SourceError::new(
-            &manifest_path,
-            Diagnostic::of(DiagnosticKind::InvalidPublishVersion,
-                "a published package needs [package] version in MAJOR.MINOR.PATCH form without leading zeros, such as \"1.2.3\"",
-                manifest.spans.version,
-            ),
-        )
-    })?;
-    let mut dependencies = BTreeMap::new();
-    for (name, dependency) in &manifest.dependencies {
-        let DependencySource::Registry(requirement) = dependency.source else {
-            return Err(SourceError::new(
-                &manifest_path,
-                Diagnostic::of(
-                    DiagnosticKind::PublishNonRegistryDependency,
-                    format!(
-                        "a published package can depend only on registry packages; '{name}' is a path or git dependency"
-                    ),
-                    dependency.span,
-                ),
-            ));
-        };
-        dependencies.insert(name.clone(), requirement);
-    }
-    if let Some((_, span)) = &manifest.native {
-        return Err(SourceError::new(
-            &manifest_path,
-            Diagnostic::of(
-                DiagnosticKind::NativeLinkSettingNotAllowed,
-                "a published package cannot declare [native] link settings",
-                *span,
-            ),
-        ));
-    }
     let local = package_sha256(directory).ok_or_else(|| {
         location.error(
             DiagnosticKind::PackageFilesUnreadable,
@@ -128,7 +112,7 @@ pub fn publish(directory: &Path, url: &str, rev: &str) -> Result<String, SourceE
     let mut fetcher = Fetcher::new(BTreeMap::new(), directory.join("Tsuzuri.lock"));
     let store = fetcher.store(&location)?;
     fetcher.check_git(&location)?;
-    let download = download(&store, &manifest.name, url, rev, &location)?;
+    let download = download(&store, &name, url, rev, &location)?;
     let sha256 = download.sha256.clone();
     download.commit(&store)?;
     if sha256 != local {
@@ -142,12 +126,120 @@ pub fn publish(directory: &Path, url: &str, rev: &str) -> Result<String, SourceE
     Ok(crate::package::render_index_entry(
         version,
         &IndexEntry {
-            git: url.to_owned(),
-            rev: rev.to_owned(),
+            source: IndexEntrySource::Git {
+                git: url.to_owned(),
+                rev: rev.to_owned(),
+            },
             sha256,
             dependencies,
         },
     ))
+}
+
+/// Validates the package of `project` for publication as a `.tzlib` and returns the entry of
+/// `index/<name>.json` that names the file at `url` (E29). `input` is the package directory
+/// or its `.tzlib`, which `project` was loaded from and the caller has analyzed. The content
+/// hash is that of the `.tzlib` that `tsuzuri build --emit tzlib` writes for the package, and
+/// the file `built`, when given, must have it. It changes no registry and downloads nothing.
+pub fn publish_tzlib(
+    input: &Path,
+    project: &crate::driver::Project,
+    built: Option<&Path>,
+    url: &str,
+) -> Result<String, SourceError> {
+    let manifest_path = input.join("Tsuzuri.toml");
+    let (_, version, dependencies) = publication(&manifest_path)?;
+    let at_manifest = |error| SourceError::new(&manifest_path, error);
+    let bytes = crate::tzlib::package(project).map_err(at_manifest)?;
+    let sha256 = crate::tzlib::Archive::decode(&bytes, Span::default())
+        .map_err(at_manifest)?
+        .content_sha256;
+    if let Some(built) = built {
+        let found = crate::tzlib::Archive::read(built, Span::default())
+            .map_err(|error| SourceError::new(built, error))?
+            .content_sha256;
+        if found != sha256 {
+            return Err(SourceError::new(
+                built,
+                Diagnostic::of(
+                    DiagnosticKind::PublishedPackageMismatch,
+                    format!(
+                        "the package in {} does not match {} (sha256 {sha256} here, {found} in the file); build the file again with tsuzuri build --emit tzlib, then publish it",
+                        input.display(),
+                        built.display()
+                    ),
+                    Span::default(),
+                ),
+            ));
+        }
+    }
+    Ok(crate::package::render_index_entry(
+        version,
+        &IndexEntry {
+            source: IndexEntrySource::Tzlib {
+                url: url.to_owned(),
+            },
+            sha256,
+            dependencies,
+        },
+    ))
+}
+
+/// What `tsuzuri publish` requires of the manifest at `path`, whatever the index entry names:
+/// a version in `MAJOR.MINOR.PATCH` form, version requirements as the only dependencies, and
+/// no `[native]`. Returns the package name, the version, and the requirements of the entry.
+fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version>), SourceError> {
+    // The manifest of a `.tzlib` is a file inside it.
+    let text = crate::driver::read_source_text(path)
+        .or_else(|error| crate::tzlib::member_text(path).ok_or(error))
+        .map_err(|error| SourceError::new(path, error))?;
+    let manifest =
+        crate::package::parse_manifest(&text, 0).map_err(|error| SourceError::new(path, error))?;
+    let version = Version::parse(&manifest.version).ok_or_else(|| {
+        SourceError::new(
+            path,
+            Diagnostic::of(DiagnosticKind::InvalidPublishVersion,
+                "a published package needs [package] version in MAJOR.MINOR.PATCH form without leading zeros, such as \"1.2.3\"",
+                manifest.spans.version,
+            ),
+        )
+    })?;
+    let mut dependencies = BTreeMap::new();
+    for (name, dependency) in &manifest.dependencies {
+        let DependencySource::Registry(requirement) = dependency.source else {
+            return Err(SourceError::new(
+                path,
+                Diagnostic::of(
+                    DiagnosticKind::PublishNonRegistryDependency,
+                    format!(
+                        "a published package can depend only on registry packages; '{name}' is {} dependency",
+                        other_kind(&dependency.source)
+                    ),
+                    dependency.span,
+                ),
+            ));
+        };
+        dependencies.insert(name.clone(), requirement);
+    }
+    if let Some((_, span)) = &manifest.native {
+        return Err(SourceError::new(
+            path,
+            Diagnostic::of(
+                DiagnosticKind::NativeLinkSettingNotAllowed,
+                "a published package cannot declare [native] link settings",
+                *span,
+            ),
+        ));
+    }
+    Ok((manifest.name, version, dependencies))
+}
+
+/// How a message names a dependency that is not a version requirement.
+fn other_kind(source: &DependencySource) -> &'static str {
+    match source {
+        DependencySource::Tzlib { .. } => "a .tzlib url",
+        _ => "a path or git",
+    }
 }
 
 /// Where a diagnostic about a fetched package points: a manifest and a line in it.
@@ -184,7 +276,7 @@ struct Requirement {
 struct Fetcher {
     /// The entries of the existing `Tsuzuri.lock`.
     old: BTreeMap<String, LockEntry>,
-    /// The git and registry packages of the graph, recorded as they resolve.
+    /// The git, registry, and `.tzlib` url packages of the graph, recorded as they resolve.
     new: BTreeMap<String, LockEntry>,
     lock_path: PathBuf,
     store: Option<PathBuf>,
@@ -211,6 +303,9 @@ impl Fetcher {
     fn resolve(&mut self, request: &PackageRequest<'_>) -> Result<Option<Resolution>, SourceError> {
         match request.source {
             DependencySource::Git { url, rev } => self.resolve_git(request, url, rev).map(Some),
+            DependencySource::Tzlib { url, sha256 } => {
+                self.resolve_tzlib(request, url, sha256).map(Some)
+            }
             DependencySource::Registry(requirement) => {
                 let Some(selected) = &self.selected else {
                     self.requirements.push(Requirement {
@@ -239,7 +334,7 @@ impl Fetcher {
                         )
                     })?;
                 Ok(Some(Resolution {
-                    root: self.store_path(&entry.sha256),
+                    root: self.store_path(entry),
                     sha256: entry.sha256.clone(),
                     version: entry.version,
                 }))
@@ -248,12 +343,12 @@ impl Fetcher {
         }
     }
 
-    fn store_path(&self, sha256: &str) -> PathBuf {
+    fn store_path(&self, entry: &LockEntry) -> PathBuf {
         self.store
             .as_ref()
             .expect("the store opens before any package resolves")
-            .join("git")
-            .join(sha256)
+            .join(entry.source.store_directory())
+            .join(&entry.sha256)
     }
 
     fn resolve_git(
@@ -284,7 +379,10 @@ impl Fetcher {
         let old = self
             .old
             .get(request.name)
-            .filter(|entry| entry.git == url && entry.rev == rev && entry.version.is_none())
+            .filter(|entry| {
+                matches!(&entry.source, IndexEntrySource::Git { git, rev: locked } if git == url && locked == rev)
+                    && entry.version.is_none()
+            })
             .cloned();
         if let Some(old) = &old {
             let root = store.join("git").join(&old.sha256);
@@ -319,8 +417,10 @@ impl Fetcher {
         self.new.insert(
             request.name.to_owned(),
             LockEntry {
-                git: url.to_owned(),
-                rev: rev.to_owned(),
+                source: IndexEntrySource::Git {
+                    git: url.to_owned(),
+                    rev: rev.to_owned(),
+                },
                 sha256: sha256.clone(),
                 version: None,
             },
@@ -332,12 +432,70 @@ impl Fetcher {
         })
     }
 
+    /// The `.tzlib` that a dependency names by url and content hash (E29): downloaded unless
+    /// the package store already holds that content.
+    fn resolve_tzlib(
+        &mut self,
+        request: &PackageRequest<'_>,
+        url: &str,
+        sha256: &str,
+    ) -> Result<Resolution, SourceError> {
+        let location = Location::of(request);
+        if !url_allowed(request.parent_url, url) {
+            return Err(location.error(
+                DiagnosticKind::FileUrlAfterHttps,
+                format!(
+                    "package '{}' was fetched over https and cannot use the file:// url of '{}'",
+                    request.parent, request.name
+                ),
+            ));
+        }
+        let store = open_store(crate::tzlib::EXTENSION, &location)?;
+        let root = store.join(crate::tzlib::EXTENSION).join(sha256);
+        // The graph walk guarantees one url and content hash per name.
+        if !self.new.contains_key(request.name) {
+            if store_sha256(&root).as_deref() != Some(sha256) {
+                let archive = download_tzlib(&store, url, &location)?;
+                if archive.content_sha256 != sha256 {
+                    return Err(location.error(
+                        DiagnosticKind::TzlibChecksumMismatch,
+                        format!(
+                            "the .tzlib at {url} has the content sha256 {} but the dependency '{}' states {sha256}; change the sha256 only if you trust the new content",
+                            archive.content_sha256, request.name
+                        ),
+                    ));
+                }
+                archive
+                    .materialize_in_store(&store)
+                    .map_err(|error| SourceError::new(&store, error))?;
+            }
+            self.new.insert(
+                request.name.to_owned(),
+                LockEntry {
+                    source: IndexEntrySource::Tzlib {
+                        url: url.to_owned(),
+                    },
+                    sha256: sha256.to_owned(),
+                    version: None,
+                },
+            );
+        }
+        Ok(Resolution {
+            root,
+            sha256: sha256.to_owned(),
+            version: None,
+        })
+    }
+
     /// Selects a version of each registry package with the root's `[registry]`,
-    /// downloads it, and checks it against its index entry.
+    /// downloads it, and checks it against its index entry. The names in `provided` are
+    /// packages that the root package gives as a `.tzlib` (E29): the index is not asked about
+    /// them, whichever version states the requirement.
     fn select(
         &mut self,
         manifest: &Path,
         root: &crate::package::Manifest,
+        provided: &BTreeSet<&str>,
     ) -> Result<(), SourceError> {
         let first = self.requirements[0].clone();
         let registry = root.registry.as_ref().ok_or_else(|| {
@@ -378,14 +536,18 @@ impl Fetcher {
                     ));
                 };
                 if visited.insert((name.clone(), version)) {
-                    queue.extend(entry.dependencies.iter().map(|(dependency, minimum)| {
-                        Requirement {
-                            name: dependency.clone(),
-                            version: *minimum,
-                            by: format!("{name} {version}"),
-                            location: requirement.location.clone(),
-                        }
-                    }));
+                    queue.extend(
+                        entry
+                            .dependencies
+                            .iter()
+                            .filter(|(dependency, _)| !provided.contains(dependency.as_str()))
+                            .map(|(dependency, minimum)| Requirement {
+                                name: dependency.clone(),
+                                version: *minimum,
+                                by: format!("{name} {version}"),
+                                location: requirement.location.clone(),
+                            }),
+                    );
                 }
                 required.entry(name).or_default().push(requirement);
                 if required.len() > MAX_REGISTRY_PACKAGES || visited.len() > MAX_REGISTRY_VERSIONS {
@@ -440,6 +602,7 @@ impl Fetcher {
                     .dependencies
                     .iter()
                     .rev()
+                    .filter(|(dependency, _)| !provided.contains(dependency.as_str()))
                     .map(|(dependency, minimum)| Requirement {
                         name: dependency.clone(),
                         version: *minimum,
@@ -469,7 +632,7 @@ impl Fetcher {
         entry: &IndexEntry,
         location: &Location,
     ) -> Result<(), SourceError> {
-        if !url_allowed(Some(index), &entry.git) {
+        if !url_allowed(Some(index), entry.source.url()) {
             return Err(location.error(DiagnosticKind::FileUrlAfterHttps,
                 format!(
                     "the registry index was fetched over https and cannot use the file:// url of '{name}'"
@@ -494,19 +657,38 @@ impl Fetcher {
                 ),
             ));
         }
-        let mut root = store.join("git").join(&entry.sha256);
+        let mut root = store
+            .join(entry.source.store_directory())
+            .join(&entry.sha256);
         if store_sha256(&root).as_deref() != Some(entry.sha256.as_str()) {
-            self.check_git(location)?;
-            let download = download(store, name, &entry.git, &entry.rev, location)?;
-            if download.sha256 != entry.sha256 {
-                return Err(location.error(DiagnosticKind::RegistryChecksumMismatch,
+            let mismatch = |at: &str, found: &str| {
+                location.error(DiagnosticKind::RegistryChecksumMismatch,
                     format!(
-                        "registry package '{name}' {version} at {} has sha256 {} but the registry index records {}",
-                        entry.rev, download.sha256, entry.sha256
+                        "registry package '{name}' {version} at {at} has sha256 {found} but the registry index records {}",
+                        entry.sha256
                     ),
-                ));
-            }
-            root = download.commit(store)?;
+                )
+            };
+            root = match &entry.source {
+                IndexEntrySource::Git { git, rev } => {
+                    self.check_git(location)?;
+                    let download = download(store, name, git, rev, location)?;
+                    if download.sha256 != entry.sha256 {
+                        return Err(mismatch(rev, &download.sha256));
+                    }
+                    download.commit(store)?
+                }
+                IndexEntrySource::Tzlib { url } => {
+                    let store = open_store(crate::tzlib::EXTENSION, location)?;
+                    let archive = download_tzlib(&store, url, location)?;
+                    if archive.content_sha256 != entry.sha256 {
+                        return Err(mismatch(url, &archive.content_sha256));
+                    }
+                    archive
+                        .materialize_in_store(&store)
+                        .map_err(|error| SourceError::new(&store, error))?
+                }
+            };
         }
         // The index lists the package's own requirements; the commit must agree.
         let mismatch = |detail: String| {
@@ -532,7 +714,8 @@ impl Fetcher {
             .map(|(dependency, declared)| match declared.source {
                 DependencySource::Registry(requirement) => Ok((dependency.clone(), requirement)),
                 _ => Err(mismatch(format!(
-                    "'{dependency}' is a path or git dependency"
+                    "'{dependency}' is {} dependency",
+                    other_kind(&declared.source)
                 ))),
             })
             .collect::<Result<_, _>>()?;
@@ -542,8 +725,7 @@ impl Fetcher {
         self.new.insert(
             name.to_owned(),
             LockEntry {
-                git: entry.git.clone(),
-                rev: entry.rev.clone(),
+                source: entry.source.clone(),
                 sha256: entry.sha256.clone(),
                 version: Some(version),
             },
@@ -551,32 +733,12 @@ impl Fetcher {
         Ok(())
     }
 
-    /// The package store, created on first use after the build cache marks its root.
+    /// The package store with its directory of git packages, opened on first use.
     fn store(&mut self, location: &Location) -> Result<PathBuf, SourceError> {
         if let Some(store) = &self.store {
             return Ok(store.clone());
         }
-        let root = crate::cache::default_root().ok_or_else(|| {
-            location.error(
-                DiagnosticKind::PackageStoreUnavailable,
-                "no package store is available; set TSUZURI_CACHE_DIR and run tsuzuri fetch"
-                    .to_owned(),
-            )
-        })?;
-        let unusable = |detail: String| {
-            SourceError::new(
-                Path::new("<command line>"),
-                Diagnostic::of(
-                    DiagnosticKind::PackageStoreUnusable,
-                    format!(
-                        "cannot use the cache directory {} for packages ({detail}); set TSUZURI_CACHE_DIR to an empty or Tsuzuri cache directory",
-                        root.display()
-                    ),
-                    Span::default(),
-                ),
-            )
-        };
-        let store = crate::cache::open_package_store(&root, "git").map_err(unusable)?;
+        let store = open_store("git", location)?;
         self.store = Some(store.clone());
         Ok(store)
     }
@@ -755,6 +917,31 @@ impl Index {
         }
         Ok(())
     }
+}
+
+/// The package store, created after the build cache marks its root, with its directory for the
+/// packages of `kind`: `git`, or `tzlib` for unpacked `.tzlib` files.
+fn open_store(kind: &str, location: &Location) -> Result<PathBuf, SourceError> {
+    let root = crate::cache::default_root().ok_or_else(|| {
+        location.error(
+            DiagnosticKind::PackageStoreUnavailable,
+            "no package store is available; set TSUZURI_CACHE_DIR and run tsuzuri fetch".to_owned(),
+        )
+    })?;
+    let unusable = |detail: String| {
+        SourceError::new(
+            Path::new("<command line>"),
+            Diagnostic::of(
+                DiagnosticKind::PackageStoreUnusable,
+                format!(
+                    "cannot use the cache directory {} for packages ({detail}); set TSUZURI_CACHE_DIR to an empty or Tsuzuri cache directory",
+                    root.display()
+                ),
+                Span::default(),
+            ),
+        )
+    };
+    crate::cache::open_package_store(&root, kind).map_err(unusable)
 }
 
 fn io_error(action: &str, path: &Path, error: io::Error) -> SourceError {
@@ -1289,6 +1476,142 @@ impl Download {
     }
 }
 
+/// The program that downloads an `https://` url: `TSUZURI_CURL`, else `curl`. On Windows the
+/// `curl.exe` of the system directory comes before `PATH`, where the curl of another tool set
+/// may be first.
+fn curl_program() -> OsString {
+    if let Some(program) = std::env::var_os("TSUZURI_CURL") {
+        return program;
+    }
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        let curl = PathBuf::from(root).join("System32").join("curl.exe");
+        if curl.is_file() {
+            return curl.into_os_string();
+        }
+    }
+    "curl".into()
+}
+
+/// The file that a `file:///` url names, with its `%XX` escapes decoded: `None` for another
+/// url, and the reason for a url that names no file of this machine. On Windows (`windows`)
+/// the path is the text after `file:///` and starts with a drive, so `file:///C:/dir` is
+/// `C:/dir`: without a drive it would be relative to the working directory or to the current
+/// drive, and `//host/share` (also as `%5C%5Chost`) would open a network share.
+fn file_url_path(url: &str, windows: bool) -> Option<Result<PathBuf, &'static str>> {
+    let path = url.strip_prefix(if windows { "file:///" } else { "file://" })?;
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let escaped = match (first, tail) {
+            (b'%', [high, low, ..]) => (*high as char)
+                .to_digit(16)
+                .zip((*low as char).to_digit(16))
+                .map(|(high, low)| (high * 16 + low) as u8),
+            _ => None,
+        };
+        match escaped {
+            Some(byte) => {
+                bytes.push(byte);
+                rest = &tail[2..];
+            }
+            None => {
+                bytes.push(*first);
+                rest = tail;
+            }
+        }
+    }
+    if windows
+        && !matches!(bytes[..], [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        return Some(Err(
+            "a file:/// url names a drive on Windows, as file:///C:/dist/name.tzlib does",
+        ));
+    }
+    Some(Ok(String::from_utf8_lossy(&bytes).into_owned().into()))
+}
+
+/// Gets and verifies the `.tzlib` at `url` (E29). A `file:///` url names a regular file that is
+/// read where it is. An `https://` url is downloaded by curl into a temporary directory of the
+/// store that goes away with the file. curl takes the url as it is written (`--globoff`: `[`,
+/// `]`, `{`, and `}` are no patterns) and follows at most five redirects to other `https://`
+/// urls. What is read of the file is at most the size limit of a `.tzlib` and one byte; the
+/// download itself ends at that limit only where curl enforces `--max-filesize`, which before
+/// curl 8.4.0 needs a `Content-Length` from the server. Nothing is unpacked here: the caller
+/// compares the content hash with the one it expects first.
+fn download_tzlib(
+    store: &Path,
+    url: &str,
+    location: &Location,
+) -> Result<crate::tzlib::Archive, SourceError> {
+    let failed = |detail: String| {
+        location.error(
+            DiagnosticKind::TzlibDownloadFailed,
+            format!("cannot get the .tzlib at {url}: {detail}; check the url and network access"),
+        )
+    };
+    let temporary;
+    let path = match file_url_path(url, cfg!(windows)) {
+        Some(path) => path.map_err(|reason| failed(reason.to_owned()))?,
+        None => {
+            temporary =
+                TemporaryDirectory::new(store).map_err(|error| SourceError::new(store, error))?;
+            let path = temporary.path.join("download.tzlib");
+            let output = Command::new(curl_program())
+                .args([
+                    "--globoff",
+                    "--proto",
+                    "=https",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--max-redirs",
+                    "5",
+                    "--max-filesize",
+                ])
+                .arg(crate::tzlib::MAX_ARCHIVE_BYTES.to_string())
+                .arg("-o")
+                .arg(&path)
+                .arg(url)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| {
+                    failed(format!(
+                        "curl did not start ({error}); install curl or set TSUZURI_CURL to it"
+                    ))
+                })?;
+            if !output.status.success() {
+                let message = String::from_utf8_lossy(&output.stderr);
+                return Err(failed(
+                    message
+                        .lines()
+                        .map(str::trim)
+                        .rfind(|line| !line.is_empty())
+                        .map_or_else(|| format!("curl failed ({})", output.status), str::to_owned),
+                ));
+            }
+            path
+        }
+    };
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(failed("it is not a regular file".to_owned())),
+        Err(error) => return Err(failed(error.to_string())),
+    }
+    // One byte more than a `.tzlib` may have, so that `Archive::decode` reports a larger file.
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| {
+            file.take(crate::tzlib::MAX_ARCHIVE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| failed(error.to_string()))?;
+    crate::tzlib::Archive::decode(&bytes, location.span)
+        .map_err(|error| SourceError::new(&location.manifest, error))
+}
+
 /// The content hash of a stored package, or `None` when it is missing or damaged.
 pub(crate) fn store_sha256(root: &Path) -> Option<String> {
     if !fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir() && !metadata.is_symlink())
@@ -1352,4 +1675,55 @@ fn write_lock(
         return Err(io_error("write lockfile", path, error));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_urls_name_a_path_with_its_escapes_decoded() {
+        // Both readings are text only, so each host checks the rule of the other too.
+        let path = |url: &str, windows: bool| {
+            file_url_path(url, windows)
+                .map(|path| path.map(|path| path.to_string_lossy().into_owned()))
+        };
+        let file = |text: &str| Some(Ok(text.to_owned()));
+        assert_eq!(
+            path("file:///srv/dist/a%20b.tzlib", false),
+            file("/srv/dist/a b.tzlib")
+        );
+        // `%E3%81%82` is one character in UTF-8, and a `%` that starts no escape stays.
+        assert_eq!(
+            path("file:///srv/%E3%81%82/100%/a%2Gb%4a.tzlib", false),
+            file("/srv/あ/100%/a%2GbJ.tzlib")
+        );
+        assert_eq!(
+            path("file:///C:/dist/a%20b.tzlib", true),
+            file("C:/dist/a b.tzlib")
+        );
+        assert_eq!(
+            path("file:///d%3A%5Cdist%5Ca.tzlib", true),
+            file("d:\\dist\\a.tzlib")
+        );
+        // On Windows a path without a drive is relative, and one with a host is a share.
+        for url in [
+            "file:///srv/dist/a.tzlib",
+            "file:///C:a.tzlib",
+            "file:///C:",
+            "file:////host/share/a.tzlib",
+            "file://///host/share/a.tzlib",
+            "file:///%5C%5Chost%5Cshare%5Ca.tzlib",
+            "file:///%5C%5C%3F%5CC:%5Cdist%5Ca.tzlib",
+            "file:///1:/a.tzlib",
+        ] {
+            assert!(
+                matches!(path(url, true), Some(Err(reason)) if reason.contains("names a drive")),
+                "{url}"
+            );
+        }
+        for windows in [false, true] {
+            assert_eq!(path("https://example.org/dist/a%20b.tzlib", windows), None);
+        }
+    }
 }

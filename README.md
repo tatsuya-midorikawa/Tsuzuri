@@ -95,7 +95,7 @@ C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であ�
 | 多相性 | `'a` によるパラメトリック多相、ジェネリックなレコード・union、透過的な型エイリアス（`type`）、型クラスおよび具体型インスタンスによるアドホック多相。制約推論と静的単相化。ランク1高階型（HKT）。`dyn C` と `Dyn.of` による vtable を使った動的ディスパッチ。 |
 | コンピュテーション式 | `.tc` によるユーザー定義ビルダー（`@alias` による小文字の別名を含む）。明示的ブロックと型推論による暗黙本体。束縛・短絡・分岐・反復を標準の関数呼び出しへ展開。 |
 | 並行処理と並列処理 | `tzroutine { ... }` と `Routine`（M:N のスケジューラー、P の数は `TSUZURI_MAXPROCS`）、借用を共有する子の `Routine.scope`、データ並列の `Parallel.*`、`Channel`・`select`・`WaitGroup`・`ErrGroup`・`Context`・`Mutex`・`Atomic`。macOS では、処理をメインスレッドへ戻す `MainThread.post`・`after` と、メインスレッド専用のハンドル（`extern type main`・`extern class main`）。旧 `task { ... }`・`Task<T>`・`Task.*` は削除済み（`E1040`）。 |
-| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。パッケージを 1 つのファイルにまとめる `.tzlib`（`tsuzuri build --emit tzlib`、`path = "vendor/name.tzlib"`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
+| モジュール構成 | 1 ファイル = 1 モジュール。同一ディレクトリ内の自動解決と `Main.tz` によるエントリーポイント。ローカルパッケージ、commit 固定の git 依存、自前の index による registry 依存と最小版選択（`Tsuzuri.toml`、`tsuzuri fetch`、`tsuzuri publish`、`Tsuzuri.lock`）。パッケージを 1 つのファイルにまとめる `.tzlib`（`tsuzuri build --emit tzlib`、`path = "vendor/name.tzlib"`）と、その URL・registry での配布（`{ tzlib = "https://...", sha256 = "..." }`、`tsuzuri publish --tzlib-url`）。非推奨アノテーション（`@deprecated`、警告 `W1005`）、公開 API の差分（`tsuzuri api-diff`）と互換性の方針（[docs/stability.md](docs/stability.md)）。 |
 | メモリモデル | 所有権の移動（move）と借用検査（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）。最後の使用と非重複の match 束縛でのコピー省略。明示的なヒープ確保（`new`）とスタック配置の区別。文字列・配列・リスト・環境の自動解放、`instance Drop` による RAII（GC は不使用。共有は明示的な `Rc` / `Arc`）。 |
 | 最適化 | 既定で LLVM `-O3`、自動 SIMD 化、基本数値変換の直接 lowering。所有権・借用から証明した内部参照属性、scoped alias、限定した scalar TBAA・値・memory effects の情報を付与（public wrapper・slice ABI は維持）。`--cpu native` によるビルド機向け最適化。直接の自己末尾再帰は `-O0` でもループ化し、同じ再帰グループへの末尾呼び出しは native で保証された末尾呼び出し（`musttail`）。 |
 | 安全性 | ゼロ除算や配列・リスト境界アクセスの実行時検査。LLVM の未定義動作に依存しない数値仕様。`@checked` による整数オーバーフローは `try` で `Result` に変換可能。 |
@@ -547,6 +547,8 @@ index = "https://example.org/tsuzuri-index.git"
 
 ライブラリは 1 つのファイル `.tzlib` にまとめて受け渡せます。`tsuzuri build geometry-core --emit tzlib` は、パッケージ全体を検査してから、マニフェストとソースだけを `geometry-core/geometry-core.tzlib` に書き出します（依存パッケージの中身は入りません。改行を LF にそろえるので、どのホストでも同じバイト列になります）。利用側は `geometry-core = { path = "vendor/geometry-core-0.2.0.tzlib" }` と書き、ディレクトリを依存にした場合と同じ型検査・権限検査・生成 IR でビルドできます。`tsuzuri check`・`doc`・`audit`・`api-diff` は `.tzlib` を入力に取れます。壊れたファイルと上限の超過は `E2007`・`E1017` です。詳細は [単一ファイルのパッケージ](docs/language.md#単一ファイルのパッケージtzlib) を参照してください。
 
+`.tzlib` は URL からも取得できます。`geometry-core = { tzlib = "https://example.org/geometry-core-0.2.0.tzlib", sha256 = "<64 桁の 16 進>" }` と書くと、`tsuzuri fetch` がファイルを取得し、`.tzlib` として検証し、内容のハッシュが `sha256` と一致したときだけストアに展開して、`Tsuzuri.lock`（`format` 3）に記録します。`https://` の取得には curl を使います（環境変数 `TSUZURI_CURL` で指定できます。未設定なら Windows は System32 の `curl.exe`、ほかのホストは PATH の `curl`）。registry の index にも `.tzlib` の版を登録でき、`tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL> [--tzlib <built.tzlib>]` がその項目を出力します。複数の `.tzlib` が同じパッケージの互換の版（`1.1.0` と `1.3.0`）を要求すると、registry では最小版選択で 1 つの版にまとまります。registry を使わない構成では、アプリケーションが `vendor/` の `.tzlib` を名指しすれば、そのファイルがすべての要求に使われます。詳細は [URL と registry で配布する `.tzlib`](docs/language.md#url-と-registry-で配布する-tzlib) を参照してください。
+
 `[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみです。Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン（`YYYY.MM.DD+stable.N`）で管理しており、保証と例外は [安定性と互換性の方針](docs/stability.md) に記載しています。
 
 ---
@@ -964,6 +966,7 @@ tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]
 tsuzuri guide std [MODULE] | --agents [DIR] | --llms-txt [DIR]
 tsuzuri fetch directory [--json]
 tsuzuri publish directory --git URL --rev COMMIT [--json]
+tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
 tsuzuri api-diff old new [--json] [--effective]
 tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY | [--result TYPE] [--takes TYPE]...
 tsuzuri audit [PATH] [--json] [--deny-warnings]

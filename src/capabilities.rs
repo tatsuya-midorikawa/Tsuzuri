@@ -2356,6 +2356,7 @@ mod tests {
                 .collect(),
             archive_files: Vec::new(),
             archive: None,
+            tzlib: false,
         }
     }
 

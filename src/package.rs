@@ -281,6 +281,9 @@ pub enum DependencySource {
     Git { url: String, rev: String },
     /// A version requirement that `tsuzuri fetch` resolves in the registry index.
     Registry(Version),
+    /// A `.tzlib` at a url and the content hash that it must have (E29). `tsuzuri fetch`
+    /// downloads it into the package store and records it in `Tsuzuri.lock`.
+    Tzlib { url: String, sha256: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,6 +326,28 @@ pub fn valid_rev(rev: &str) -> bool {
     lowercase_hex(rev, 40)
 }
 
+pub const TZLIB_FORM: &str = "tzlib dependencies are written as { tzlib = \"https://.../name.tzlib\", sha256 = \"<64 lowercase hex>\" }";
+pub const TZLIB_URL_RULE: &str = "tzlib urls must start with https:// or file:///, end with .tzlib, and must not contain credentials, spaces, '?', or '#'";
+pub const TZLIB_SHA256_RULE: &str = "sha256 must be the 64-character lowercase hex content hash of the .tzlib, as tsuzuri publish prints it";
+
+/// A `.tzlib` url that a manifest, a registry index, or `Tsuzuri.lock` may name (E29): a
+/// [`valid_git_url`] whose path ends with a file name that ends with `.tzlib`, in any case.
+/// The path of an `https://` url starts after its host, which is no file name.
+pub fn valid_tzlib_url(url: &str) -> bool {
+    const SUFFIX: &str = ".tzlib";
+    let path = match url.strip_prefix("https://") {
+        Some(rest) => rest.split_once('/').map(|(_, path)| path),
+        None => url.strip_prefix("file:///"),
+    };
+    valid_git_url(url)
+        && path
+            .and_then(|path| path.rsplit('/').next())
+            .is_some_and(|file| {
+                file.len() > SUFFIX.len()
+                    && file[file.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+            })
+}
+
 fn lowercase_hex(text: &str, length: usize) -> bool {
     text.len() == length
         && text
@@ -330,21 +355,48 @@ fn lowercase_hex(text: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// A git or registry package recorded in `Tsuzuri.lock`.
+/// Where `tsuzuri fetch` gets the files of a package (E29): one commit of a git repository, or
+/// a `.tzlib` at a url. A registry index entry names it, and `Tsuzuri.lock` records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IndexEntrySource {
+    Git { git: String, rev: String },
+    Tzlib { url: String },
+}
+
+impl IndexEntrySource {
+    /// The url that `tsuzuri fetch` reads.
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Git { git, .. } => git,
+            Self::Tzlib { url } => url,
+        }
+    }
+
+    /// The directory of the package store that holds the packages of this kind, each under its
+    /// content hash.
+    pub fn store_directory(&self) -> &'static str {
+        match self {
+            Self::Git { .. } => "git",
+            Self::Tzlib { .. } => crate::tzlib::EXTENSION,
+        }
+    }
+}
+
+/// A git, registry, or `.tzlib` url package recorded in `Tsuzuri.lock`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockEntry {
-    pub git: String,
-    pub rev: String,
+    pub source: IndexEntrySource,
     /// The [`content_sha256`] of the package.
     pub sha256: String,
     /// The version that `tsuzuri fetch` selected for a registry package.
     pub version: Option<Version>,
 }
 
-/// Reads `Tsuzuri.lock`: a JSON object `{"format": 1 or 2, "packages": [...]}`
-/// whose entries have exactly the keys `name`, `git`, `rev`, and `sha256`, and in
-/// format 2 optionally `version`. Key order and whitespace are free; unknown or
-/// duplicate keys and names are errors.
+/// Reads `Tsuzuri.lock`: a JSON object `{"format": 1, 2, or 3, "packages": [...]}`
+/// whose entries have exactly the keys `name`, `git`, `rev`, and `sha256`, from
+/// format 2 on optionally `version`, and in format 3 `tzlib` in place of `git` and
+/// `rev` (E29). Key order and whitespace are free; unknown or duplicate keys and
+/// names are errors.
 pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockEntry>, Diagnostic> {
     use JsonStep::{Item, Key, Member};
     use serde_json::Value;
@@ -393,9 +445,9 @@ pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockE
         return Err(invalid(format!("unknown key '{key}'"), at(&[Key(key)])));
     }
     let format = object.get("format").and_then(Value::as_u64);
-    if !matches!(format, Some(1 | 2)) {
+    if !matches!(format, Some(1..=3)) {
         return Err(invalid(
-            "format must be 1 or 2".into(),
+            "format must be 1, 2, or 3".into(),
             at(&[Member("format")]),
         ));
     }
@@ -415,9 +467,11 @@ pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockE
             .as_object()
             .ok_or_else(|| invalid("each package must be an object".into(), at(&item)))?;
         let member = |key: &str| at(&[item[0], item[1], Member(key)]);
-        if let Some(key) = fields.keys().find(|key| {
-            !matches!(key.as_str(), "name" | "git" | "rev" | "sha256")
-                && (format == Some(1) || key.as_str() != "version")
+        if let Some(key) = fields.keys().find(|key| match key.as_str() {
+            "name" | "git" | "rev" | "sha256" => false,
+            "version" => format == Some(1),
+            "tzlib" => format != Some(3),
+            _ => true,
         }) {
             return Err(invalid(
                 format!("unknown package key '{key}'"),
@@ -443,20 +497,50 @@ pub fn parse_lock(text: &str, source_id: usize) -> Result<BTreeMap<String, LockE
                 invalid(format!("invalid version of '{name}'"), member("version"))
             })?),
         };
+        let source = if fields.contains_key("tzlib") {
+            if let Some(key) = ["git", "rev"]
+                .into_iter()
+                .find(|key| fields.contains_key(*key))
+            {
+                return Err(invalid(
+                    format!("'{name}' has both tzlib and {key}"),
+                    at(&[item[0], item[1], Key(key)]),
+                ));
+            }
+            IndexEntrySource::Tzlib {
+                url: field("tzlib")?.to_owned(),
+            }
+        } else {
+            IndexEntrySource::Git {
+                git: field("git")?.to_owned(),
+                rev: field("rev")?.to_owned(),
+            }
+        };
         let entry = LockEntry {
-            git: field("git")?.to_owned(),
-            rev: field("rev")?.to_owned(),
+            source,
             sha256: field("sha256")?.to_owned(),
             version,
         };
-        if !valid_git_url(&entry.git) {
-            return Err(invalid(
-                format!("invalid git url of '{name}'"),
-                member("git"),
-            ));
-        }
-        if !valid_rev(&entry.rev) {
-            return Err(invalid(format!("invalid rev of '{name}'"), member("rev")));
+        match &entry.source {
+            IndexEntrySource::Git { git, rev } => {
+                if !valid_git_url(git) {
+                    return Err(invalid(
+                        format!("invalid git url of '{name}'"),
+                        member("git"),
+                    ));
+                }
+                if !valid_rev(rev) {
+                    return Err(invalid(format!("invalid rev of '{name}'"), member("rev")));
+                }
+            }
+            IndexEntrySource::Tzlib { url } => {
+                if !valid_tzlib_url(url) {
+                    return Err(invalid(
+                        format!("invalid tzlib url of '{name}'"),
+                        member("tzlib"),
+                    ));
+                }
+            }
         }
         if !lowercase_hex(&entry.sha256, 64) {
             return Err(invalid(
@@ -491,11 +575,17 @@ fn json_error_offset(text: &str, error: &serde_json::Error) -> usize {
 
 /// The canonical `Tsuzuri.lock`: two-space indentation, LF line ends, one final
 /// newline, and packages in name order with the keys `name`, `version` (registry
-/// packages only), `git`, `rev`, `sha256`. It is format 1 without registry
-/// packages, so lockfiles of git dependencies keep their bytes, and 2 with them.
+/// packages only), `git` and `rev` or `tzlib`, `sha256`. It is format 1 without
+/// registry packages, so lockfiles of git dependencies keep their bytes, 2 with
+/// them, and 3 only when a package is a `.tzlib` at a url (E29).
 pub fn render_lock(entries: &BTreeMap<String, LockEntry>) -> String {
     use crate::diagnostic::json_string;
-    let format = if entries.values().any(|entry| entry.version.is_some()) {
+    let format = if entries
+        .values()
+        .any(|entry| matches!(entry.source, IndexEntrySource::Tzlib { .. }))
+    {
+        3
+    } else if entries.values().any(|entry| entry.version.is_some()) {
         2
     } else {
         1
@@ -507,12 +597,17 @@ pub fn render_lock(entries: &BTreeMap<String, LockEntry>) -> String {
         if let Some(version) = entry.version {
             text += &format!("      \"version\": \"{version}\",\n");
         }
-        text += &format!(
-            "      \"git\": {},\n      \"rev\": {},\n      \"sha256\": {}\n    }}",
-            json_string(&entry.git),
-            json_string(&entry.rev),
-            json_string(&entry.sha256)
-        );
+        text += &match &entry.source {
+            IndexEntrySource::Git { git, rev } => format!(
+                "      \"git\": {},\n      \"rev\": {},\n",
+                json_string(git),
+                json_string(rev)
+            ),
+            IndexEntrySource::Tzlib { url } => {
+                format!("      \"tzlib\": {},\n", json_string(url))
+            }
+        };
+        text += &format!("      \"sha256\": {}\n    }}", json_string(&entry.sha256));
     }
     text += if entries.is_empty() {
         "]\n}\n"
@@ -525,16 +620,17 @@ pub fn render_lock(entries: &BTreeMap<String, LockEntry>) -> String {
 /// One published version in a registry index file `index/<name>.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexEntry {
-    pub git: String,
-    pub rev: String,
+    pub source: IndexEntrySource,
+    /// The [`content_sha256`] of the package.
     pub sha256: String,
     /// The version requirements of the package's `[dependencies]`.
     pub dependencies: BTreeMap<String, Version>,
 }
 
 /// Reads the registry index file of package `name`:
-/// `{"name": "<name>", "versions": [{"version", "git", "rev", "sha256", "dependencies"}, ...]}`.
-/// Every key is required, unknown and duplicate keys are errors, and each version
+/// `{"name": "<name>", "versions": [{"version", "git", "rev", "sha256", "dependencies"}, ...]}`,
+/// where a version that is published as a `.tzlib` has `tzlib` in place of `git` and `rev`
+/// (E29). Every key is required, unknown and duplicate keys are errors, and each version
 /// occurs once. An error is the detail for the diagnostic.
 pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntry>, String> {
     use serde_json::Value;
@@ -564,7 +660,7 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
         if let Some(key) = fields.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "version" | "git" | "rev" | "sha256" | "dependencies"
+                "version" | "git" | "rev" | "tzlib" | "sha256" | "dependencies"
             )
         }) {
             return Err(format!("unknown version key '{key}'"));
@@ -577,9 +673,24 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
         };
         let number = Version::parse(field("version")?)
             .ok_or_else(|| format!("invalid version '{}'", field("version").unwrap_or_default()))?;
+        let git = fields.contains_key("git") || fields.contains_key("rev");
+        let source = match (fields.contains_key("tzlib"), git) {
+            (true, true) => {
+                return Err(format!("version {number} has both tzlib and git or rev"));
+            }
+            (true, false) => IndexEntrySource::Tzlib {
+                url: field("tzlib")?.to_owned(),
+            },
+            (false, true) => IndexEntrySource::Git {
+                git: field("git")?.to_owned(),
+                rev: field("rev")?.to_owned(),
+            },
+            (false, false) => {
+                return Err(format!("version {number} needs git and rev, or tzlib"));
+            }
+        };
         let entry = IndexEntry {
-            git: field("git")?.to_owned(),
-            rev: field("rev")?.to_owned(),
+            source,
             sha256: field("sha256")?.to_owned(),
             dependencies: fields
                 .get("dependencies")
@@ -599,11 +710,20 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
                 })
                 .collect::<Result<_, _>>()?,
         };
-        if !valid_git_url(&entry.git) {
-            return Err(format!("invalid git url of version {number}"));
-        }
-        if !valid_rev(&entry.rev) {
-            return Err(format!("invalid rev of version {number}"));
+        match &entry.source {
+            IndexEntrySource::Git { git, rev } => {
+                if !valid_git_url(git) {
+                    return Err(format!("invalid git url of version {number}"));
+                }
+                if !valid_rev(rev) {
+                    return Err(format!("invalid rev of version {number}"));
+                }
+            }
+            IndexEntrySource::Tzlib { url } => {
+                if !valid_tzlib_url(url) {
+                    return Err(format!("invalid tzlib url of version {number}"));
+                }
+            }
         }
         if !lowercase_hex(&entry.sha256, 64) {
             return Err(format!("invalid sha256 of version {number}"));
@@ -626,10 +746,16 @@ pub fn render_index_entry(version: Version, entry: &IndexEntry) -> String {
         .iter()
         .map(|(name, requirement)| format!("    {}: \"{requirement}\"", json_string(name)))
         .collect();
+    let source = match &entry.source {
+        IndexEntrySource::Git { git, rev } => format!(
+            "  \"git\": {},\n  \"rev\": {},\n",
+            json_string(git),
+            json_string(rev)
+        ),
+        IndexEntrySource::Tzlib { url } => format!("  \"tzlib\": {},\n", json_string(url)),
+    };
     format!(
-        "{{\n  \"version\": \"{version}\",\n  \"git\": {},\n  \"rev\": {},\n  \"sha256\": {},\n  \"dependencies\": {}\n}}\n",
-        json_string(&entry.git),
-        json_string(&entry.rev),
+        "{{\n  \"version\": \"{version}\",\n{source}  \"sha256\": {},\n  \"dependencies\": {}\n}}\n",
         json_string(&entry.sha256),
         if dependencies.is_empty() {
             "{}".to_owned()
@@ -1120,6 +1246,10 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                         let (source, trusted, granted) = cursor.registry_dependency()?;
                         (source, false, trusted, granted)
                     }
+                    "tzlib" => {
+                        let (source, trusted, granted) = cursor.tzlib_dependency()?;
+                        (source, false, trusted, granted)
+                    }
                     "rev" | "branch" | "tag" => {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InvalidGitDependency,
@@ -1127,10 +1257,17 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                             form_span,
                         ));
                     }
+                    "sha256" => {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidTzlibDependency,
+                            TZLIB_FORM,
+                            form_span,
+                        ));
+                    }
                     _ => {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InvalidDependencyForm,
-                            "expected a path, git, or version dependency",
+                            "expected a path, git, version, or tzlib dependency",
                             form_span,
                         ));
                     }
@@ -2017,8 +2154,8 @@ impl<'a> Line<'a> {
         Ok((DependencySource::Registry(version), trusted, capabilities))
     }
 
-    /// Optional `, capabilities = [...]` and `, trusted = true|false` on a git or registry
-    /// dependency; any other key is the dependency form's error.
+    /// Optional `, capabilities = [...]` and `, trusted = true|false` on a git, registry, or
+    /// `.tzlib` url dependency; any other key is the dependency form's error.
     fn trailing_remote_options(
         &mut self,
         kind: DiagnosticKind,
@@ -2093,6 +2230,44 @@ impl<'a> Line<'a> {
             return Err(self.error(kind, GIT_FORM));
         }
         Ok((DependencySource::Git { url, rev }, trusted, capabilities))
+    }
+
+    /// The rest of `{ tzlib = "<url>", sha256 = "<content hash>", trusted = true, capabilities = [...] }` after `tzlib`, through `}`.
+    fn tzlib_dependency(
+        &mut self,
+    ) -> Result<(DependencySource, bool, Option<CapabilitySet>), Diagnostic> {
+        let kind = DiagnosticKind::InvalidTzlibDependency;
+        if !self.take("=") {
+            return Err(self.error(kind, TZLIB_FORM));
+        }
+        let (url, url_span) = self.string()?;
+        if !valid_tzlib_url(&url) {
+            return Err(Diagnostic::of(kind, TZLIB_URL_RULE, url_span));
+        }
+        if !self.take(",") {
+            return Err(self.error(kind, TZLIB_FORM));
+        }
+        match self.key() {
+            Ok((key, _)) if key == "sha256" => {}
+            Ok((_, span)) => return Err(Diagnostic::of(kind, TZLIB_FORM, span)),
+            Err(_) => return Err(self.error(kind, TZLIB_FORM)),
+        }
+        if !self.take("=") {
+            return Err(self.error(kind, TZLIB_FORM));
+        }
+        let (sha256, sha256_span) = self.string()?;
+        if !lowercase_hex(&sha256, 64) {
+            return Err(Diagnostic::of(kind, TZLIB_SHA256_RULE, sha256_span));
+        }
+        let (trusted, capabilities) = self.trailing_remote_options(kind, TZLIB_FORM)?;
+        if !self.take("}") {
+            return Err(self.error(kind, TZLIB_FORM));
+        }
+        Ok((
+            DependencySource::Tzlib { url, sha256 },
+            trusted,
+            capabilities,
+        ))
     }
 }
 
@@ -2852,6 +3027,11 @@ mod tests {
                 "{ version = \"2.1.0\", capabilities = [\"time\", \"env\"] }",
                 false,
                 vec![Env, Time],
+            ),
+            (
+                "{ tzlib = \"https://example.org/a-1.0.0.tzlib\", sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", capabilities = [\"fs\"] }",
+                false,
+                vec![Fs],
             ),
         ] {
             let manifest =
