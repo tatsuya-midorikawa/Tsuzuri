@@ -63,12 +63,12 @@ CLI 引数の不備、入力ファイルの読み込み失敗、外部リンカ�
 | `E0001` / `E0002` / `E0003` | 字句解析エラー／構文エラー・AST 深度制限超過・不正なビルダーの別名宣言（`@alias`）・`Tsuzuri.toml` の未知キーや構文違反／ソースファイルサイズ制限超過 |
 | `E0004` | 非正準表記の拒否（記号による借用・参照外し `&x`・`&mut x`・`*r`、参照型 `&T`、バックスラッシュなしの旧ラムダ `x -> e`）。kind は `*_rejected` で、修正案はない |
 | `E1001`–`E1010` | 識別子名（複数のビルダーが宣言する別名の曖昧さを含む）、型シグネチャ、演算子、引数構成、レコードフィールド、公開 ABI、リテラル、インラインレイアウト |
-| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス |
+| `E1011` | 無効または重複したモジュール名、予約モジュール名・予約名前空間 `std` の不正使用、不正な標準ライブラリパス、区別できない 2 つのパッケージ（`ambiguous_package_root`）、1 つのパッケージの直接依存の名前空間の重複（`duplicate_dependency_namespace`） |
 | `E1012` | 所有権 move 後の不正な再利用、不正な代入先（Drop 型からのフィールド・共用体ペイロードの部分 move および更新、`Owned.function` 本体でのキャプチャ値の不正 move を含む） |
 | `E1013` | 所有者の生存期間を超越した借用、サポートされていないライフタイム表現、tzroutine の境界を跨ぐ不正な借用（`Owned.function` によるラムダ内での参照キャプチャを含む。`values that move to another tzroutine or thread must be owned; ... contains a reference`）、`Owned.function` に渡した、借用を持つ関数値（`an owned function captures only owned values; this function value holds a borrow`。関数の引数の関数値を含む）、インラインのラムダ式が捕捉した、借用を持つ関数値（`... a captured value holds a borrow`）と、関数値として使った `Owned.function`（`must_apply_directly`）、tzroutine へ持ち込む `Rc`／`Rc.Weak`（`values that move to another tzroutine or thread must be Send; ... holds an Rc or Rc.Weak, ...`）、`Sync` でない値の `Arc`、`Routine.scope` で共有する `Sync` でない値（`tzroutines and threads can share only Sync values; ... is not Sync ...`）、`Mutex.with_lock` の結果に含まれる借用、`DataChannel.send` の要素が持つ借用（`a channel item cannot hold a borrow`）、`Send` でない型で使われた、`DataChannel.bounded`・`Mutex.create` などをラップするジェネリック関数、匿名共用体の借用を含む要素（`anonymous_union_borrowed_member`） |
 | `E1014` | 借用の競合（共有借用中の排他アクセス）、不変な値に対する不正な可変アクセス |
 | `E1015` | 曖昧な型変数、無限型の検出、不適切な多相性、型検査時点で参照型か未確定な `ref` オペランド |
-| `E1016` | 型クラスまたはインスタンスの不正宣言や重複定義（`Drop` インスタンスおよび `Drop.drop` への直接参照を含む） |
+| `E1016` | 型クラスまたはインスタンスの不正宣言や重複定義（`Drop` インスタンスおよび `Drop.drop` への直接参照、依存パッケージが型クラスも型も宣言していないインスタンス `orphan_instance` を含む） |
 | `E1017` | 多相型、型エイリアス、トレイト制約、特殊化、パターン展開、網羅性検査、反復解析（ループの所有権検査の反復が 129 回を超えたとき、または収束していない反復の借用の数が増え続けたとき: 5 回続けて増え方が速くなったとき、24 回続けて（1 回の反復が 200 個を超える借用を作るループでは 8 回続けて）前の反復が増えた数以上に増えたとき、8 回続けて反復の後の状態が持つ借用の増え方が速くなった後で、前の反復が増えた数以上に増えたとき。`loop_ownership_limit`）、GPU カーネルの抽出と WGSL 文の入れ子のコンパイラ資源上限超過、平坦化した後に 32 個を超える匿名共用体の要素（`anonymous_union_member_limit`）、`.tzlib` の上限の超過（`tzlib_too_large`。ファイル全体 64 MiB、ソース 4,096 件・各 4 MiB、`Tsuzuri.toml` 1 MiB、パス 1,024 バイト・16 要素） |
 | `E1018` | ソースファイル種別の規則違反（`.tc` 以外の `@alias` を含む）、未知のビルダー、必要なビルダー操作の未定義、標準ライブラリからの不正な `export` |
 | `E1019` | 再帰関数に必要な `rec` 修飾子の欠落、宣言と実装の再帰契約の不一致、先行関数を持たない単独の `and` |

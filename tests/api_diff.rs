@@ -774,7 +774,9 @@ fn effective_path_dependencies_resolve_without_becoming_root_api() {
                 ),
             ),
             ("shapes-old/Tsuzuri.toml", &manifest("shapes", "0.1.0", "")),
-            ("shapes-new/Tsuzuri.toml", &manifest("shapes", "0.2.0", "")),
+            // E30: a newer version of the same compatibility range, whose types are the types of
+            // the version before it (another range is another type, `tests/packages.rs`).
+            ("shapes-new/Tsuzuri.toml", &manifest("shapes", "0.1.1", "")),
             ("shapes-old/Point.tz", "record Point { x: i64 }\n"),
             (
                 "shapes-new/Point.tz",

@@ -6,7 +6,7 @@
 | 優先度 | P2（Git リポジトリなしでの `.tzlib` URL 配布・カスタムレジストリ公開と、複数 `.tzlib` が同一ライブラリの異なる互換バージョンを参照するダイヤモンド依存の MVS 単一解決を実現する） |
 | 規模 | M |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [E28](E28-tzlib-portable-package-archive.md), [E10](E10-package-registry.md) |
-| 後続 | [E30](../E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
+| 後続 | [E30](E30-package-series-isolation-and-scoped-deps.md), [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 関連 | [E04](E04-packages.md), [E15](E15-trust-boundary-and-capabilities.md), [E31](../E31-manifest-target-sources-and-check-target.md) |
 | 親 | [PW05](../../_perfs/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
 | 状態 | done（2026-12-17。記録は「実装と検証（2026-12-17）」） |
@@ -106,7 +106,7 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
 
 ### 他チケットへの提供インターフェース
 
-- `IndexEntrySource`（`Git { git, rev }` / `Tzlib { url }`）、`LockEntry` の `format: 3` 読み書き、および `.tzlib` を含む MVS 解決グラフを [E30](../E30-package-series-isolation-and-scoped-deps.md) に引き継ぐ。
+- `IndexEntrySource`（`Git { git, rev }` / `Tzlib { url }`）、`LockEntry` の `format: 3` 読み書き、および `.tzlib` を含む MVS 解決グラフを [E30](E30-package-series-isolation-and-scoped-deps.md) に引き継ぐ。
 - 実装した形（2026-12-17）:
   - `package::DependencySource::Tzlib { url: String, sha256: String }`、`package::valid_tzlib_url(&str) -> bool`、`package::TZLIB_FORM`・`TZLIB_URL_RULE`・`TZLIB_SHA256_RULE`。
   - `package::IndexEntrySource { Git { git: String, rev: String }, Tzlib { url: String } }` と、そのメソッド `url(&self) -> &str`・`store_directory(&self) -> &'static str`（`"git"` か `"tzlib"`）。`IndexEntry { source, sha256, dependencies }` と `LockEntry { source, sha256, version }` の両方が `source: IndexEntrySource` を持つ。
@@ -168,7 +168,7 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
 
 ## 対象外
 
-- 非互換メジャーバージョン（例: `common 1.2.0` と `common 2.0.0`）の同時ロードとパッケージ系列別アイソレーション（次チケット [E30](../E30-package-series-isolation-and-scoped-deps.md) で実装）。
+- 非互換メジャーバージョン（例: `common 1.2.0` と `common 2.0.0`）の同時ロードとパッケージ系列別アイソレーション（次チケット [E30](E30-package-series-isolation-and-scoped-deps.md) で実装）。
 
 ## 実装と検証（2026-12-17）
 

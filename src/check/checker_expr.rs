@@ -12175,8 +12175,10 @@ impl<'a> Checker<'a> {
                     let unknown = Diagnostic::of(
                         DiagnosticKind::RecordHasNoField,
                         format!(
-                            "record '{}' has no field '{}'",
-                            record.name, field.name.text
+                            "record '{}'{} has no field '{}'",
+                            crate::package::without_instance(&record.name),
+                            crate::package::package_note(&record.name),
+                            field.name.text
                         ),
                         field.name.span,
                     )
@@ -12866,8 +12868,10 @@ impl<'a> Checker<'a> {
                     let unknown = Diagnostic::of(
                         DiagnosticKind::RecordHasNoField,
                         format!(
-                            "record '{}' has no field '{}'",
-                            record.name, field.name.text
+                            "record '{}'{} has no field '{}'",
+                            crate::package::without_instance(&record.name),
+                            crate::package::package_note(&record.name),
+                            field.name.text
                         ),
                         field.name.span,
                     )

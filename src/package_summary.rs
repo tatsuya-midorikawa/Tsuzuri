@@ -49,7 +49,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
-pub(crate) const SUMMARY_FORMAT: u32 = 4;
+pub(crate) const SUMMARY_FORMAT: u32 = 5;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 /// The version of the compiler-shared embedded `std` summary (PB36).
 pub(crate) const STD_SUMMARY_FORMAT: u32 = 2;
@@ -201,15 +201,23 @@ pub(crate) fn is_root(input: &SourceInput<'_>) -> bool {
     input.origin == ModuleOrigin::User && input.package.is_none()
 }
 
-/// Whether the project has sources of dependency packages, which a summary describes.
+/// Whether the project has sources of dependency packages, which a summary describes. A
+/// project in which two packages share a namespace has none (E30): the summary tells functions
+/// and modules by the names that the sources spell, which name one declaration of each package
+/// there, so the whole program is analyzed.
 pub(crate) fn applies(inputs: &[SourceInput<'_>]) -> bool {
     inputs.iter().any(is_dependency)
+        && !inputs
+            .iter()
+            .any(|input| input.scope.is_some_and(|scope| !scope.instance.is_empty()))
 }
 
 /// The key of the summary of `inputs` for the compiler `identity`: the text of every dependency
-/// source, and the path, namespace, edition and package of every source in order, so that the
-/// indices of spans and the modules that names resolve to are those of the recorded analysis.
-/// The text of a root source is not part of it.
+/// source, and the path, namespace, edition, package and scope of every source in order, so
+/// that the indices of spans and the modules that names resolve to are those of the recorded
+/// analysis. The scope holds what the manifests say about names (E30): the packages that the
+/// source's package depends on and their namespaces. The text of a root source is not part
+/// of it.
 pub(crate) fn dependency_key(identity: &[u8; 32], inputs: &[SourceInput<'_>]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.field("package-summary", &SUMMARY_FORMAT.to_le_bytes());
@@ -227,6 +235,9 @@ pub(crate) fn dependency_key(identity: &[u8; 32], inputs: &[SourceInput<'_>]) ->
         hash.field("edition", &input.edition.0.to_le_bytes());
         if let Some(package) = input.package {
             hash.field("package", package.name.as_bytes());
+        }
+        if let Some(scope) = input.scope {
+            scope.hash(&mut hash);
         }
         match input.origin {
             // The identity of the compiler covers the text of an embedded std source.
@@ -2335,6 +2346,7 @@ mod tests {
                     namespace: "",
                     edition: Edition::LATEST,
                     package: dependency.then_some(&self.package),
+                    scope: None,
                 })
                 .collect()
         }

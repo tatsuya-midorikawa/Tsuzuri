@@ -1607,16 +1607,14 @@ impl Classes {
                         validate_format_instance(&ty, types, instance.class.span)?;
                     }
                     let current_origin = names.origin(module);
-                    if class.builtin {
-                        validate_orphan_instance(
-                            &class.name,
-                            std::slice::from_ref(&ty),
-                            types,
-                            names,
-                            current_origin,
-                            instance.class.span,
-                        )?;
-                    }
+                    validate_orphan_instance(
+                        &class.name,
+                        std::slice::from_ref(&ty),
+                        types,
+                        names,
+                        module,
+                        &instance.class,
+                    )?;
                     let key = head_constructor(&ty);
                     let candidates: Vec<usize> = if key.is_some() {
                         [key, None]
@@ -1676,8 +1674,10 @@ impl Classes {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::InstanceUnknownMethod,
                                 format!(
-                                    "unknown method '{}' for {}",
-                                    definition.name.text, class.name
+                                    "unknown method '{}' for {}{}",
+                                    definition.name.text,
+                                    crate::package::without_instance(&class.name),
+                                    crate::package::package_note(&class.name)
                                 ),
                                 definition.name.span,
                             ));
@@ -1710,7 +1710,12 @@ impl Classes {
                             }
                             return Err(Diagnostic::of(
                                 DiagnosticKind::InstanceMissingMethod,
-                                format!("missing method '{}.{}'", class.name, method.name),
+                                format!(
+                                    "missing method '{}.{}'{}",
+                                    crate::package::without_instance(&class.name),
+                                    method.name,
+                                    crate::package::package_note(&class.name)
+                                ),
                                 instance.class.span,
                             ));
                         };
@@ -2014,8 +2019,8 @@ impl Classes {
             &[self_ty.clone(), key_ty.clone(), output_ty.clone()],
             types,
             names,
-            current_origin,
-            instance.class.span,
+            module,
+            &instance.class,
         )?;
 
         let existing = if mutable {
@@ -2434,8 +2439,8 @@ impl Classes {
             &[self_ty.clone(), item_ty.clone()],
             types,
             names,
-            current_origin,
-            instance.class.span,
+            module,
+            &instance.class,
         )?;
 
         for prev in &self.iterator_instances {
@@ -2713,8 +2718,8 @@ impl Classes {
             &[target_ty.clone(), rhs_ty.clone()],
             types,
             names,
-            current_origin,
-            instance.class.span,
+            module,
+            &instance.class,
         )?;
 
         let t_head = head_constructor(&target_ty).filter(|_| !target_ty.contains_error());
@@ -3135,14 +3140,7 @@ impl Classes {
             Some(r) => vec![left.clone(), r.clone(), output.clone()],
             None => vec![left.clone(), output.clone()],
         };
-        validate_orphan_instance(
-            &class_name,
-            &header,
-            types,
-            names,
-            current_origin,
-            instance.class.span,
-        )?;
+        validate_orphan_instance(&class_name, &header, types, names, module, &instance.class)?;
 
         self.check_operator_table_overlap(
             class_id,

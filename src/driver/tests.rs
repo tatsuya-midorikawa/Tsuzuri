@@ -1633,6 +1633,7 @@ mod tests {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            packages: Default::default(),
         };
         let cumulative_err = windows_resources(&project, &staging).unwrap_err();
         assert_eq!(cumulative_err.code, "E2001");

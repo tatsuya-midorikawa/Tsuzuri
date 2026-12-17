@@ -5304,3 +5304,131 @@ def main :: own unit -> i32 = \\() ->
     assert!(responses[1].get("error").is_none(), "r1: {}", responses[1]);
     assert!(responses[2].get("error").is_none(), "r2: {}", responses[2]);
 }
+
+/// E30: a project in which two libraries use incompatible versions of one package. Each file
+/// resolves the names that it writes in the version that its own package depends on, and no
+/// answer shows the segment that separates the two versions inside the compiler.
+#[test]
+fn packages_of_one_namespace_resolve_in_the_package_of_each_file() {
+    use serde_json::json;
+    let manifest = |name: &str, version: &str, dependencies: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n[dependencies]\n{dependencies}"
+        )
+    };
+    let app = manifest(
+        "app",
+        "0.1.0",
+        "lib-a = { path = \"lib-a\" }\nlib-b = { path = \"lib-b\" }\n",
+    );
+    let lib_a = manifest("lib-a", "1.0.0", "common = { path = \"../common-one\" }\n");
+    let lib_b = manifest("lib-b", "1.0.0", "common = { path = \"../common-two\" }\n");
+    let (one, two) = (
+        manifest("common", "1.2.0", ""),
+        manifest("common", "2.0.0", ""),
+    );
+    let value_one = "record Token { v1: i64 }\n\ndef make :: i64 -> Token\nfn make value = Token { v1: value }\n";
+    let value_two = "record Token { v2: string }\n\ndef make :: own string -> Token\nfn make value = Token { v2: value }\n";
+    let api_a = "def token :: unit -> Common::Value.Token\nfn token _unit = Common::Value.make 1\n";
+    let api_b =
+        "def token :: unit -> Common::Value.Token\nfn token _unit = Common::Value.make \"two\"\n";
+    let main = "def main :: unit -> i32 = \\() -> {\n    let first = LibA::Api.token ();\n    let second = LibB::Api.token ();\n    first.v1 as i32 + String.len second.v2 as i32\n}\n";
+    let files = [
+        ("Tsuzuri.toml", app.as_str()),
+        ("Main.tz", main),
+        ("lib-a/Tsuzuri.toml", lib_a.as_str()),
+        ("lib-a/Api.tz", api_a),
+        ("lib-b/Tsuzuri.toml", lib_b.as_str()),
+        ("lib-b/Api.tz", api_b),
+        ("common-one/Tsuzuri.toml", one.as_str()),
+        ("common-one/Value.tz", value_one),
+        ("common-two/Tsuzuri.toml", two.as_str()),
+        ("common-two/Value.tz", value_two),
+    ];
+    let mut uris = Vec::new();
+    let (messages, ids) = session(&files, "utf-16", |uri| {
+        uris = ["common-one/Value.tz", "common-two/Value.tz"]
+            .map(uri)
+            .to_vec();
+        let request = |id: u64, method: &str, file: &str, text: &str, needle: &str| json!({"id": id, "method": method, "params": {"textDocument": {"uri": uri(file)}, "position": position(text, needle, "utf-16")}});
+        let member = |id: u64, file: &str, text: &str| {
+            let mut at = position(text, "Common::Value.make", "utf-16");
+            at["character"] =
+                json!(at["character"].as_u64().unwrap() + "Common::Value.".len() as u64);
+            json!({"id": id, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri(file)}, "position": at}})
+        };
+        vec![
+            request(
+                1,
+                "textDocument/definition",
+                "lib-a/Api.tz",
+                api_a,
+                "Token\n",
+            ),
+            request(
+                2,
+                "textDocument/definition",
+                "lib-b/Api.tz",
+                api_b,
+                "Token\n",
+            ),
+            request(3, "textDocument/hover", "lib-a/Api.tz", api_a, "Token\n"),
+            request(4, "textDocument/hover", "lib-b/Api.tz", api_b, "Token\n"),
+            request(5, "textDocument/hover", "Main.tz", main, "first ="),
+            request(6, "textDocument/hover", "Main.tz", main, "second ="),
+            member(7, "lib-a/Api.tz", api_a),
+            member(8, "lib-b/Api.tz", api_b),
+        ]
+    });
+    let response = |id: u64| {
+        messages
+            .iter()
+            .find(|message| message.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("no response {id}"))
+    };
+    assert_eq!(ids.len(), 8);
+    // The same name is the record of 1.2.0 in lib-a and the record of 2.0.0 in lib-b.
+    for (id, file) in [(1, &uris[0]), (2, &uris[1])] {
+        let target = &response(id)["result"];
+        let target = if target.is_array() {
+            &target[0]
+        } else {
+            target
+        };
+        assert_eq!(target["uri"], json!(file), "{}", response(id));
+    }
+    let hover = |id: u64| {
+        response(id)["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}", response(id)))
+            .to_owned()
+    };
+    // The type that each library writes, and the value that the application gets from it, say
+    // which package the type is of.
+    for (id, version) in [(3, "1.2.0"), (4, "2.0.0"), (5, "1.2.0"), (6, "2.0.0")] {
+        assert!(
+            hover(id).contains(&format!("Common::Value.Token (package common {version})")),
+            "{id}: {}",
+            hover(id)
+        );
+    }
+    let labels = |id: u64| -> Vec<String> {
+        response(id)["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}", response(id)))
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for id in [7, 8] {
+        assert!(labels(id).contains(&"make".to_owned()), "{:?}", labels(id));
+    }
+    // Nothing that the server wrote names the segment of a version, and no file has a diagnostic.
+    for message in &messages {
+        let text = message.to_string();
+        assert!(!text.contains("_common"), "{text}");
+        if message["method"] == "textDocument/publishDiagnostics" {
+            assert_eq!(message["params"]["diagnostics"], json!([]), "{text}");
+        }
+    }
+}
