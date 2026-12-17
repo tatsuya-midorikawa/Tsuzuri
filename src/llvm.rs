@@ -2051,15 +2051,41 @@ fn cpu_kernel(function: &CheckedFunction) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// `heap-native.ll` over the tracked allocator of the trap runtime.
-fn heap_native_tracked() -> &'static str {
-    static HEAP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HEAP.get_or_init(|| {
-        include_str!("runtime/heap-native.ll")
-            .replace("@malloc", "@tsuzuri_tracked_malloc")
-            .replace("@realloc", "@tsuzuri_tracked_realloc")
-            .replace("@free", "@tsuzuri_tracked_free")
-    })
+/// `heap`, the text of `heap-native.ll`, over the tracked allocator of the trap runtime.
+fn heap_native_tracked(heap: &str) -> String {
+    heap.replace("@malloc", "@tsuzuri_tracked_malloc")
+        .replace("@realloc", "@tsuzuri_tracked_realloc")
+        .replace("@free", "@tsuzuri_tracked_free")
+}
+
+/// GA28: the heap runtime `heap` of a Mach-O target, whose `@tz.realloc` moves a block of 1 MiB or more by allocating
+/// the new block with `allocate`, copying, and freeing the old one with `free`, instead of calling the C library's
+/// `realloc`. The C library of macOS keeps the pages of a large block that `realloc` grew in place to about twice its
+/// size after `free` and never reuses them, so a `Vec` that doubles past a few MiB kept every block it outgrew. A
+/// failed allocation traps in `@tz.realloc`, as a failed `realloc` does. The caller declares `@llvm.memcpy.p0.p0.i64`.
+fn moving_large_blocks(heap: &str, allocate: &str, free: &str) -> String {
+    heap.replacen(
+        "resize:\n",
+        &format!(
+            "resize:\n\
+             \x20 %large = icmp uge i64 %old_size, 1048576\n\
+             \x20 %held = icmp ne ptr %old, null\n\
+             \x20 %moves = and i1 %large, %held\n\
+             \x20 br i1 %moves, label %move, label %grow\n\
+             move:\n\
+             \x20 %fresh = call ptr {allocate}(i64 %new_size)\n\
+             \x20 %lost = icmp eq ptr %fresh, null\n\
+             \x20 br i1 %lost, label %fail, label %copy\n\
+             copy:\n\
+             \x20 %shrinks = icmp ult i64 %new_size, %old_size\n\
+             \x20 %bytes = select i1 %shrinks, i64 %new_size, i64 %old_size\n\
+             \x20 call void @llvm.memcpy.p0.p0.i64(ptr %fresh, ptr %old, i64 %bytes, i1 false)\n\
+             \x20 call void {free}(ptr %old)\n\
+             \x20 ret ptr %fresh\n\
+             grow:\n"
+        ),
+        1,
+    )
 }
 
 /// A heap runtime renamed to the base under `heap-counting.ll` (F13 Phase 2). The trap
@@ -4749,6 +4775,8 @@ go:\n\
                 sso,
             )?);
         }
+        // GA28: the driver and the test runner enter the target's platform (`PlatformScope`) before they emit.
+        let mach_o = !wasm && crate::target::current_platform().mach_o();
         let heap: std::borrow::Cow<'static, str> = if instrumentation.wasm_threads {
             include_str!("runtime/heap-wasm.ll")
                 .replace("@tz.alloc(", "@tz.heap.alloc.unlocked(")
@@ -4760,7 +4788,16 @@ go:\n\
         } else if wasm {
             include_str!("runtime/heap-wasm.ll").into()
         } else if instrumentation.trap_return {
-            heap_native_tracked().into()
+            // GA28: the tracked heap keeps `tsuzuri_tracked_realloc`, which leaves a block with the
+            // domain that tracks it. A moved block would be allocated in the innermost domain, whose
+            // trap would free it while an outer owner still holds it.
+            heap_native_tracked(include_str!("runtime/heap-native.ll")).into()
+        } else if mach_o {
+            format!(
+                "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)\n{}",
+                moving_large_blocks(include_str!("runtime/heap-native.ll"), "@malloc", "@free")
+            )
+            .into()
         } else {
             include_str!("runtime/heap-native.ll").into()
         };
@@ -4770,7 +4807,16 @@ go:\n\
             Allocator::Host => output.push_str(include_str!("runtime/heap-host.ll")),
             Allocator::Small => {
                 output.push_str(include_str!("runtime/heap-small.ll"));
-                output.push_str(include_str!("runtime/heap-small-native.ll"));
+                // heap-small.ll declares the memcpy that the moves of a Mach-O target call.
+                if mach_o {
+                    output.push_str(&moving_large_blocks(
+                        include_str!("runtime/heap-small-native.ll"),
+                        "@tz_small_alloc",
+                        "@tz_small_free",
+                    ));
+                } else {
+                    output.push_str(include_str!("runtime/heap-small-native.ll"));
+                }
                 if instrumentation.inline_small_allocator {
                     if let Some(sec) = sections_out.as_deref_mut() {
                         for part in sec.iter_mut() {

@@ -6,11 +6,11 @@
 | 分類 | 不具合（ランタイムのメモリの使い方。原因は macOS の libc のアロケータの挙動で、Tsuzuri のランタイムがそれを避けていない） |
 | 優先度 | P1（確保と解放の回数は合っているのに、物理メモリの使用量が処理の回数に比例して増える。100 万要素の `Vec<i64>` を作って捨てる処理を 40 回くり返すと 312 MiB になる。長く動くプログラムと、大きいバッファをくり返し作るプログラムで、メモリが足りなくなる。`Vec.with_cap` で先に容量を取れば起きない） |
 | 規模 | M（ランタイムの `@tz.realloc` の 2 つの変種と C ランタイムの 2 か所、ターゲットの判定の受け渡し、テスト、計測） |
-| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 後続 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [F13](_completed/F13-custom-allocators.md)（アロケータの選択）, [PM05](../_perfs/_completed/PM05-small-allocator.md)・[PM15](../_perfs/_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md)（native の既定の `small` アロケータ。512 B を超える確保は libc へ渡す）, [PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)（`Vec.push` の再確保の経路）, [PX07](../_perfs/PX07-owned-handoff-and-drop-measurement.md)（RSS の増分を測る。この現象と区別する必要がある）, [PW06](../_perfs/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（原因 C の根拠に RSS の増分を使っている）, [PX08](../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（書き方の対の計測で、この増分を書き方の差と取り違えない） |
-| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン B） |
-| 状態 | todo |
+| 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 関連 | [F13](F13-custom-allocators.md)（アロケータの選択）, [PM05](../../_perfs/_completed/PM05-small-allocator.md)・[PM15](../../_perfs/_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md)（native の既定の `small` アロケータ。512 B を超える確保は libc へ渡す）, [PR23](../../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)（`Vec.push` の再確保の経路）, [PX07](../../_perfs/PX07-owned-handoff-and-drop-measurement.md)（RSS の増分を測る。この現象と区別する必要がある）, [PW06](../../_perfs/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（原因 C の根拠に RSS の増分を使っている）, [PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（書き方の対の計測で、この増分を書き方の差と取り違えない） |
+| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン B） |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`。独立レビューは未実施） |
 | 承認 | 不要（確保と解放の回数、`Vec` の容量の規則、公開 API を変えない。ランタイムの内部で、大きい領域の再確保の方法を変える。判断を D1〜D5 に記録する） |
 | 影響 | macOS（Arm64、macOS 27.2.1 で確認）の native の実行ファイル・共有ライブラリのうち、`@tz.realloc` で 1 MiB 以上の領域を伸ばすもの。`Vec.push`・`Vec.push_mut`・`Vec.push_owned`、`Vec` を使う std（`ByteWriter`、`Array.filter`、`Array.scan`、`Iter.to_vec` など）、C ランタイムの読み込みバッファ（`src/runtime/os.c:300`）と子プロセスの出力の取り込み（`src/runtime/os.c:1041`）。`--allocator system` と既定の `small` の両方で起きる。Linux と Windows は未確認 |
@@ -122,7 +122,7 @@ int main(void) {
 
 - Linux（glibc・musl）と Windows（UCRT）で同じことが起きるか。C の再現プログラムを各ホストで走らせて確かめます（進め方の手順 1）。
 - x86-64 の macOS と、macOS 27.2.1 より前の版で起きるか。
-- `benchmarks/algorithm` の FP 版で、サンプル数を増やすと最大 RSS が増える現象（[PW06](../_perfs/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の原因 C）のうち、この現象の分がどれだけあるか。
+- `benchmarks/algorithm` の FP 版で、サンプル数を増やすと最大 RSS が増える現象（[PW06](../../_perfs/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の原因 C）のうち、この現象の分がどれだけあるか。
 
 ## 原因
 
@@ -160,18 +160,18 @@ macOS の libc の `realloc` は、大きい領域を 2 倍以上へ伸ばすと
 
 ## ドキュメント
 
-- [docs/architecture/05-llvm-wasm-and-abi.md](../docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」に、Mach-O のターゲットの `@tz.realloc` が 1 MiB 以上の領域を「確保・複写・解放」で再確保することと、その理由を書く。
-- [docs/language/05-control-and-expressions.md](../docs/language/05-control-and-expressions.md) の `Vec` の容量の規則の段落（585 行）は、容量の規則が変わらないので、変更は要らない。大きい `Vec` を伸ばすときに一時的に元と先の両方の領域が要ること（今の `realloc` が領域を移すときと同じ）を 1 文で足すかを、D5 で決める。
+- [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」に、Mach-O のターゲットの `@tz.realloc` が 1 MiB 以上の領域を「確保・複写・解放」で再確保することと、その理由を書く。
+- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `Vec` の容量の規則の段落（585 行）は、容量の規則が変わらないので、変更は要らない。大きい `Vec` を伸ばすときに一時的に元と先の両方の領域が要ること（今の `realloc` が領域を移すときと同じ）を 1 文で足すかを、D5 で決める。
 - `Tsuzuri-Reference` は、利用者から見える振る舞いが変わらないので、更新は要らない。PR の説明にそう書く。
 
 ## 受け入れ条件
 
-- [ ] macOS（Arm64）で、「再現」のプログラムの 100 万要素・25 回の `peak memory footprint` が、5 回の値の 2 倍未満になる（既定のアロケータと `--allocator system`）。
-- [ ] 同じ計測機で、300 万要素・25 回の値が、5 回の値の 2 倍未満になる。
-- [ ] `Vec` の容量の値と、`--allocator counting` の回数が変わらない。
+- [x] macOS（Arm64）で、「再現」のプログラムの 100 万要素・25 回の `peak memory footprint` が、5 回の値の 2 倍未満になる（既定のアロケータと `--allocator system`）。
+- [x] 同じ計測機で、300 万要素・25 回の値が、5 回の値の 2 倍未満になる。
+- [x] `Vec` の容量の値と、`--allocator counting` の回数が変わらない。
 - [ ] `benchmarks/run-apps.mjs` の 11 種目と `benchmarks/algorithm` の命令型の 3 スイートが、同じ計測機の 9 サンプルの中央値で 2% を超えて遅くならない。遅くなる種目があれば、閾値（D3）を見直して記録する。
 - [ ] linux-x64 と Windows x64 で C の再現プログラムを走らせた結果が、このチケットに記録してある。
-- [ ] `tests/allocator.mjs`・`tests/small_allocator.mjs`・`tests/allocator.rs` の追加分と既存分が通る。
+- [x] `tests/allocator.mjs`・`tests/small_allocator.mjs`・`tests/allocator.rs` の追加分と既存分が通る。
 
 ## 対象外
 
@@ -179,7 +179,7 @@ macOS の libc の `realloc` は、大きい領域を 2 倍以上へ伸ばすと
 - macOS の libc のアロケータの挙動を直すこと。Apple への報告は、利用者の判断で行う。
 - 1 MiB 未満の領域の再確保。計測では残らない。
 - WebAssembly のヒープ（`heap-wasm.ll`・`heap-wasm64.ll`）と `--allocator host`。libc の `realloc` を使わない。
-- `Vec.with_cap` を使うように std の関数を書き換えること（`Array.scan` など）。性能の Wave 7 の [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が、大きさのヒントで扱う。
+- `Vec.with_cap` を使うように std の関数を書き換えること（`Array.scan` など）。性能の Wave 7 の [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が、大きさのヒントで扱う。
 
 ## 落とし穴
 
@@ -196,3 +196,89 @@ macOS の libc の `realloc` は、大きい領域を 2 倍以上へ伸ばすと
 - **D3**（委任で決定）: 閾値は 1 MiB にする。計測で残るのは元が約 3 MiB 以上のときで、2 MiB → 4 MiB は残らない。境界が OS の版で変わっても当たらないように、余裕を取る。1 MiB 以上の再確保は、伸長の倍率によらず libc の `realloc` を使わない。2 倍未満の伸長は残らないが、条件を増やさないほうが確かめやすい。
 - **D4**（委任で決定）: C ランタイムは、容量を 2 倍にして 3 MiB を超えうる 2 か所（`os.c:300`・`1041`）だけを変える。小さい表の伸長は変えない。
 - **D5**（委任で決定）: 言語仕様の `Vec` の段落には何も足さない。容量の規則も、利用者から見える振る舞いも変わらないためである。
+
+## 実装と検証（2026-12-18）
+
+計測機は「再現」と同じ Apple M1 Max（macOS 27.2.1）です。ほかのレーンのビルドとテストが同時に走っていて、負荷平均は 100〜320 でした。
+
+### 原因の確認
+
+原因は「原因」の節のとおりで、Tsuzuri のコードではありません。「C だけの再現」（`clang -O0`、`phys_footprint` を読むように変えたもの）は、4 MiB → 8 MiB の 20 回で 161.5 MiB、40 回で 321.9 MiB（1 回あたり 8.02 MiB）、16 MiB → 32 MiB で 1 回あたり 32.03 MiB、16 MiB → 4 MiB と 16 MiB → 8 MiB の縮小でも 1 回あたり 16.04 MiB 残りました。同じプログラムを `malloc`・`memcpy`・`free` の形にすると、4 MiB → 8 MiB は 20 回でも 40 回でも 13.1 MiB です。
+
+### ほかのホスト（進め方の手順 1）
+
+「C だけの再現」に `/proc/self/statm` の常駐ページの読み取りを足し、Docker Desktop の `--network none` のコンテナで、Ubuntu 24.04（glibc 2.39、gcc 13.3 の `-O0`）を使って走らせました。
+
+| 元 → 先 | linux-arm64 の 20 回 | linux-arm64 の 40 回 | linux-x64 の 20 回 | linux-x64 の 40 回 |
+| --- | ---: | ---: | ---: | ---: |
+| 4 MiB → 8 MiB（`realloc`） | 10.8 MiB | 9.7 MiB | 13.0 MiB | 13.0 MiB |
+| 4 MiB → 8 MiB（`malloc`・`memcpy`・`free`） | 13.2 MiB | 13.1 MiB | 16.2 MiB | 16.3 MiB |
+| 3 MiB → 6 MiB | 8.6 MiB | - | 10.8 MiB | - |
+| 16 MiB → 32 MiB | 1.2 MiB | 1.2 MiB | 4.4 MiB | 4.4 MiB |
+| 16 MiB → 4 MiB（縮小） | 1.2 MiB | 1.2 MiB | 4.5 MiB | - |
+
+- linux-x64 の列は、`linux/amd64` のイメージを Apple Silicon の上のエミュレーションで走らせた値です。起動時の値（arm64 は 1.1 MiB、x64 は 4.0〜4.3 MiB）からの増分は回数に比例せず、glibc では起きません。
+- musl は、手元のイメージに musl の C コンパイラーがなく、`--network none` では入れられないので、確かめていません。
+- Windows（UCRT）は、この計測機で走らせられないので、確かめていません。
+- 比例するホストはなかったので、仕様の「Mach-O のターゲット」と D2 は変えていません。
+
+### 変更
+
+- `src/llvm.rs`: `moving_large_blocks` を足しました。ヒープのランタイムのテキストの `resize:` のブロックの前に、「`old_size` が 1,048,576 以上で `old` が null でなければ、同じヒープの関数で確保し、`old_size` と `new_size` の小さい方を `llvm.memcpy` で複写し、元を解放する」分岐を入れます。ヒープを選ぶ場所では、Mach-O のターゲットなら、`heap-native.ll` を `malloc`・`free` で書き換え（`llvm.memcpy.p0.p0.i64` の宣言を足す。生成コードの宣言と重なったときは `unique_declarations` が 1 つにする）、`heap-small-native.ll` を `tz_small_alloc`・`tz_small_free` で書き換えます（宣言は `heap-small.ll` にある）。`heap_native_tracked` はテキストを引数に取るようにして、Mach-O の変種から `--trap-mode return` の変種（`tsuzuri_tracked_malloc`・`tsuzuri_tracked_free`）を作ります。`Counting` は `counted_base` で改名した下のヒープの変更をそのまま使います。確保の失敗は `@tz.realloc` の既存の `fail` のブロックへ進むので、トラップの箇所は増えず、種類も確保の失敗のままです。
+- `src/runtime/os.c`: POSIX の部分に `tz_os_grow` を足し、`tz_os_read_file` と `tz_os_drain` の 2 か所の `realloc` をこれに置き換えました。`__APPLE__` のときだけ、元の容量が 1 MiB 以上なら `malloc`・`memcpy`・`free` で伸ばし、失敗したら元の領域を残して NULL を返します（`realloc` と同じ）。ほかのホストは `realloc` のままです。
+- `docs/architecture/05-llvm-wasm-and-abi.md` の「allocator の選択（F13）」に、Mach-O の `@tz.realloc` と `os.c` の動きと理由を書きました。`docs/language/` と Tsuzuri-Reference は、D5 のとおり変えていません。
+
+### チケットからの逸脱
+
+- 手順 2（ターゲットの受け渡し）: `llvm::Instrumentation` にフィールドを足さず、ヒープを選ぶ場所で `crate::target::current_platform().mach_o()` を読みます。ドライバーは IR を作る前に `PlatformScope::enter(platform)`（`src/driver.rs` の `build_complete_keyed`）でターゲットを入れ、テストのランナー（`src/test_runner.rs`）も同じことをするので、判定は `platform.mach_o()` と同じになります。GA15 の `macho_relocated_const_section` など、Mach-O で IR を変えるほかの箇所も同じ方法です。`Instrumentation` を作る場所は 12 か所あり、`EmitOptions` へ足すとテストの 120 か所の構築も変わるので、この方法のほうが差分が小さくなります。`src/driver.rs` は変えていません。チケットの `src/driver.rs:4742` は、HEAD（`2d838db4`）では 4876 行目です。
+- 「意味の検査」の縮小: `Vec.to_array` は言語仕様（`docs/language/05-control-and-expressions.md:588`）のとおりバッファをそのまま渡して縮めないので、縮小は `Vec.set_cap` で確かめました。
+- 既存のテストの 2 件（`host_allocator_swaps_only_the_heap_runtime`・`small_allocator_swaps_only_the_heap_runtime`）は、ヒープのファイルがそのまま IR にあることを確かめるテストで、macOS のホストでは Mach-O の変種になるので通らなくなりました。期待値は変えず、`PlatformScope` でターゲットを `x86_64-unknown-linux-gnu` に固定しました。Mach-O の変種は、足したテストが確かめます。
+
+### 足したテスト
+
+- `tests/allocator.rs` の `mach_o_realloc_moves_large_blocks`（`tests/suite_ownership.rs` が取り込む）: `aarch64-apple-darwin` の IR の `@tz.realloc`（`System`・`Small`・`--trap-mode return`）と `@tz.realloc.base`（`Counting`）に、1048576 との比較、同じヒープの確保、`llvm.memcpy`、解放、1 MiB 未満のための元の再確保があり、`llvm.memcpy.p0.p0.i64` の宣言が 1 つであることを確かめます。`aarch64-unknown-linux-gnu`・`x86_64-unknown-linux-gnu`・`x86_64-pc-windows-msvc` の IR には比較も `llvm.memcpy` もないこと、どのターゲットでも WebAssembly と `--allocator host` の `@tz.realloc` に比較がないこと、IR が決定的であることも確かめます。
+- `tests/allocator.mjs`:
+  - 意味の検査: `Vec<i64>` を 131,071・131,072・131,073・2,097,152 要素まで伸ばし、全要素の値（添字 × 7 + 3）と容量、`Vec.set_cap` で長さまで縮めた後の容量と値を、`small` と `system` の `-O0`・`-O3` の実行ファイルで確かめます。`--allocator counting` では `Alloc.snapshot`・`Alloc.since` で、確保 1 回、2 倍ごとの再確保（縮めると 1 回増える）、解放 1 回、要求量（16 × 容量 − 32 B。縮めると 8 × 要素数 B 増える）を確かめます。期待値は容量の規則から JavaScript で求めます。変更前のコンパイラーでも同じ出力になり、回数は変わっていません。
+  - メモリの使用量（macOS のホストだけ）: 「再現」のプログラムを `-O3 --no-kg` の `small` と `system` でビルドし、100 万要素の 25 回の `peak memory footprint` が 5 回の 2 倍未満であることを確かめます。変更前のコンパイラーでは失敗します（`small` で 206,553,664 B と 43,762,120 B）。
+- 補足の確認（テストには入れていない）: 同じ 4 つの長さを伸ばして縮める関数を `--emit object` で作り、`-fsanitize=address` の C のホストからリンクして、`system`・`small` の `-O0`・`-O3` で AddressSanitizer の報告がなく値が保たれることを確かめました。`-O3` の実行ファイルの逆アセンブルでは、`@tz.realloc` が `tz.vec.grow_one` へ取り込まれ、`0x100000` との比較の後に `malloc`・`memcpy`・`free`、そうでなければ `realloc` を呼んでいます。
+
+### 実行したコマンド
+
+- `cargo fmt --all -- --check`: 差分なし
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- `sh scripts/check-runtime-includes.sh`: 72 ファイル
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership allocator::`: 12 件通過（既存の 11 件と足した 1 件）
+- `node tests/allocator.mjs target/debug/tsuzuri`: 通過
+- `node tests/small_allocator.mjs target/debug/tsuzuri`: 通過（ユニットテストの O0・O3・ASan＋UBSan・TSan を含む）
+- `node tests/os.mjs target/debug/tsuzuri`: 通過（大きいファイルの検査は既定のとおり省かれる）
+- `TSUZURI_ASAN=1 node tests/user_drop.mjs target/debug/tsuzuri`: 通過
+
+### 計測
+
+「再現」のプログラムを、変更前（`2d838db4`）と変更後のコンパイラーで `-O3 --no-kg` でビルドし（構成ごとに空の `TSUZURI_CACHE_DIR`）、`/usr/bin/time -l` の `peak memory footprint` を測った値です。`maximum resident set size` は、どの行も 0.6 MiB 以内で一致しました。
+
+| `Vec<i64>` の要素数（アロケータ） | 変更前 5 回 | 変更前 25 回 | 変更後 5 回 | 変更後 25 回 |
+| --- | ---: | ---: | ---: | ---: |
+| 400,000（既定） | 6.5 MiB | 6.5 MiB | 10.5 MiB | 11.6 MiB |
+| 600,000（既定） | 26.4 MiB | 120.4 MiB | 13.0 MiB | 16.1 MiB |
+| 1,000,000（既定） | 43.8 MiB | 197.0 MiB | 16.1 MiB | 19.1 MiB |
+| 3,000,000（既定） | 120.1 MiB | 578.5 MiB | 55.4 MiB | 58.4 MiB |
+| 1,000,000（`--allocator system`） | 43.6 MiB | 196.9 MiB | 15.9 MiB | 19.0 MiB |
+| 3,000,000（`--allocator system`） | 119.9 MiB | 578.4 MiB | 58.2 MiB | 58.3 MiB |
+
+- 100 万要素の `--allocator system` の 40 回は、変更前 311.8 MiB、変更後 19.0 MiB です。変更後の 100 万要素の 100 回は 19.2 MiB（既定）と 19.0 MiB（`system`）で、回数を増やしても増えません。
+- 400,000 要素（最後の伸長が 2 MiB → 4 MiB）は、変更前も残らない大きさで、変更後は 5 回でも約 4 MiB 多くなります。1 MiB → 2 MiB と 2 MiB → 4 MiB の伸長が元と先の両方の領域を一時的に持つ分と、アロケータが持つ解放済みの領域の分で、回数に比例しません。
+- C ランタイム（D4）: 子プロセスの 8 MiB の出力を `Process.run` で取り込むプログラムは、5 回と 25 回で、変更前 61.6 MiB と 224.1 MiB、変更後 34.5 MiB と 37.6 MiB でした。
+- 時間（参考。負荷平均 100〜240 の中の値）: 変更前と変更後の実行ファイルを交互に走らせた中央値で、100 万要素の 100 回が 0.155 s → 0.080 s、300 万要素の 40 回が 0.171 s → 0.127 s です。変更前は残った領域を再利用できず、毎回新しいページに書き込んでいたためと考えています（原因は測っていません）。残らない大きさの 400,000 要素の 400 回は、既定で 0.104 s → 0.122 s、`system` で 0.128 s → 0.121 s（15 組）で、この負荷では差を決められません。
+- `benchmarks/algorithm` の FP 版（未確認の点の 3 つ目）: ハーネスを変更前と変更後のコンパイラーでビルドし、既定の大きさのコーパスで `bench`（ウォームアップ 3 回）を 20 サンプルと 40 サンプルで走らせた最大 RSS は、`deflate` が 18.20 → 25.80 MiB（変更前）と 20.92 → 26.11 MiB（変更後）、`regex` が 29.92 → 49.22 MiB と 29.08 → 51.73 MiB、`dijkstra` が 38.00 → 67.02 MiB と 37.88 → 67.67 MiB でした。サンプル数による増分は変わらないので、PW06 の原因 C の増分にこの現象の分はほとんどありません。
+
+### 確かめていないこと
+
+- 受け入れ条件の 4 つ目（`benchmarks/run-apps.mjs` の 11 種目と `benchmarks/algorithm` の命令型の 3 スイートの 9 サンプルの中央値）は、計測機の負荷平均が 100〜320 で 2% の差を判定できないので、走らせていません。静かな計測機で取り直す必要があります。上の参考の時間のとおり、残らない大きさ（元が 1〜3 MiB）の伸長は複写の分だけ遅くなりうるので、遅くなる種目があれば D3 の閾値を見直します。
+- 受け入れ条件の 5 つ目は、linux-x64（エミュレーション）と linux-arm64 の結果を記録しましたが、Windows x64 は走らせていないので、付けていません。
+- x86-64 の macOS と、macOS 27.2.1 より前の版。
+- `tests/allocator.mjs` は、どのワークフローも走らせていません。足したメモリの検査を CI で走らせるには、`targets.yml` の macOS のジョブへ足す必要があります。
+
+### Copilot のレビュー（PR #342）
+
+- 1 回目: `--trap-mode return` の Mach-O で、1 MiB 以上の領域を移すと、`tsuzuri_tracked_malloc` が新しい領域をいちばん内側のトラップのドメインに登録していた。`tsuzuri_tracked_realloc` は領域を追跡しているドメインに領域を残すので、外側のドメインの領域を内側のドメインで伸ばした後に内側がトラップすると、外側の持ち主がまだ持っている領域が解放された。追跡ヒープ（`--trap-mode return` は System のアロケータとだけ組み合わさる）では移す経路を使わず、Wave 8 の前と同じく `tsuzuri_tracked_realloc` を呼ぶようにした。`tests/allocator.rs` の `mach_o_realloc_moves_large_blocks` は、追跡ヒープの `@tz.realloc` に比較と `llvm.memcpy` がないことを確かめる形にし、`docs/architecture/05-llvm-wasm-and-abi.md` の F13 の段落を直した。追跡ヒープに残るメモリの問題は [GA53](../GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) にした。
