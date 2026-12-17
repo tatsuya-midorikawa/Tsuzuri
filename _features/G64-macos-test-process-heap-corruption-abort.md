@@ -35,7 +35,7 @@ G57 の手順により、次に起きたときは、nextest の出力の標準�
 
 ## 進め方
 
-1. `main` と PR の `targets (darwin-arm64, tests-1)` で次に signal による終了が起きたら、`.github/instructions/ci.instructions.md` の G57 の項のとおりに、nextest の標準エラーと crash report を読む。異常終了したスレッドの関数の列（`malloc_report` か、std の検査か、ほかか）と、ほかのスレッドが実行していた解析の段を記録する。外部の依存の関数が列にあれば、その run の `Cargo.lock` の版と、`cargo tree` の feature の構成も記録する。
+1. `main` と PR の `targets (darwin-arm64, tests-1)` で次に signal による終了が起きたら、`.github/instructions/ci.instructions.md` の G57 の項のとおりに、nextest の標準エラーと crash report を読む。異常終了したスレッドの関数の列（`malloc_report` か、std の検査か、ほかか）と、ほかのスレッドが実行していた解析の段を記録する。外部の依存の関数が列にあれば、その run の `Cargo.lock` の版と、`cargo tree` の feature の構成も記録する。検査が起動した `tsuzuri` の子プロセスが、標準エラーに何も書かずに失敗した場合も同じに扱い、検査の失敗メッセージの終了ステータスと、`tsuzuri` 本体の crash report を読む（「判断」の 2026-12-17 の項）。
 2. 手元で、異常終了した検査を libmalloc の検査を強めた条件（`MallocScribble=1`、`MallocGuardEdges=1`、`MallocCheckHeapStart`・`MallocCheckHeapEach`）で繰り返し、再現するかを確かめる。回数と条件を記録する。
 3. 原因が分かったら修正し、再現する入力か条件を回帰テストにする。原因がツールチェーンや runner にあった場合は、その報告先と回避策を記録する。
 4. 起きないまま `targets (darwin-arm64, tests-1)` の完了が 150 回（G57 の集計の期間の回数）を超えたら、回数を記録して閉じる。数え始めの run は、「判断」の 2026-12-17 の項で改めた。
@@ -105,6 +105,7 @@ nightly の `rustc 1.102.0-nightly (61893d563 2026-12-04)` で、`-Zbuild-std --
 - 2026-12-17 の訂正: 上の再集計は、はじめ run 48888790366 を「nextest の Summary は 4,475 件すべて通過で、失敗の理由は確かめていない」と書いていた。読んだのは attempt 2（成功）のログだった。`gh run view --job <job id> --log-failed` は、再実行した run では最新の attempt のログを返す。attempt ごとのログは `gh api repos/{owner}/{repo}/actions/jobs/<job id>/logs` で読む。
 - 2026-12-17 の評価（run 48888790366 の attempt 1）: この 1 回は、このチケットの現象の候補である。コンパイラは、通常のエラーでも panic でも標準エラーに文を書く。何も書かずに失敗するのは、signal による終了（libmalloc が何も書かずに送る SIGABRT など。「現状」）と見るのが自然である。ただし確定はできない。`tests/common/ir_scan.rs` の検査は子プロセスの標準エラーだけを表示して終了ステータスを表示せず、G57 の crash report の収集は cargo のテストバイナリ（名前が `-<16 桁の 16 進数>` で終わるもの）だけを対象にして、`tsuzuri` 本体の report を拾わないためである。これまでの 4 回はテストのプロセス自身の異常終了で、子プロセスの失敗はこの 1 回が初めてである。
 - 2026-12-17 の判断（利用者の承認）: この 1 回の説明がつかないので、手順 4 の回数では閉じない。150 回は、終了ステータスと `tsuzuri` 本体の crash report を残す変更が `main` に入った最初の runから数え直す。その変更（検査の失敗メッセージへの終了ステータスの追加と、crash report の収集の対象への `tsuzuri` 本体の追加）は、理由が読めない形で起きた場合に当たるので、このチケットで行う（「対象外」）。CI の時間は増やさない。数え始めの run の番号は、変更が `main` に入った後にこの節へ書く。
+- 2026-12-17 の変更（PR #334）: `tests/common/ir_scan.rs` の `emit` の失敗メッセージに、子プロセスの終了ステータスを足した（signal による終了は `signal: 6 (SIGABRT)`、通常の失敗は `exit status: 1` と表示される）。`targets.yml` の crash report の手順は、名前を `Crash reports of the Rust test binaries and the compiler (G57, G64)` に改め、`tsuzuri` 本体の report も表示して artifact に入れる。どちらも、失敗した検査と失敗した手順の後だけで動くので、CI の時間は増えない。ほかの検査は変えていない（`tests/*.rs` には、`status.success()` を確かめる箇所が 576 ある）。それらの検査で起きた場合は、`tsuzuri` 本体の crash report で確かめる。crash report を作らない終了（SIGKILL など【推定】）は、`ir_scan::emit` を通る検査でしか区別できない。150 回の数え始めは、この変更の squash コミットを含む `main` の最初の `targets.yml` の run である。run の番号は、Wave 5 の着手時の再集計（PW05 の実装手順 1）で求めて、この節に書く。
 
 ## 受け入れ条件
 
