@@ -7,7 +7,7 @@
 | 優先度 | P2（子チケット 6 件はすべて P2。Git リポジトリなしでのライブラリ配布、バージョンの違う共通依存の共存、1 つのパッケージへの OS 別バックエンドの同居を実現する。あわせて、原因が確定していない macOS の CI の異常終了の調査を閉じる） |
 | 規模 | XL（子チケット 6 件：`E28` M・`E29` M・`E30` L・`E31` M・`E32` M・`G64` S。`E28`〜`E32` は影響ファイルが重なるので並列にできず、1 本の直列レーンが M 4 件と L 1 件になる） |
 | 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [E28](../../_features/_completed/E28-tzlib-portable-package-archive.md), [E29](../../_features/_completed/E29-tzlib-distribution-registry-and-mvs.md), [E30](../../_features/_completed/E30-package-series-isolation-and-scoped-deps.md), [E31](../../_features/_completed/E31-manifest-target-sources-and-check-target.md), [E32](../../_features/_completed/E32-cfg-conditional-compilation-attribute.md) |
-| 後続 | – |
+| 後続 | [PW09](../PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。この Wave の実装とレビューで残した問題の修正） |
 | 関連 | [PW00](PW00-wave0-measurement-correction-and-rebaseline.md)・[PW01](PW01-wave1-approval-free-p0-measures.md)（`_features/` の子チケットを束ねた Wave の前例）, [G70](../../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン）, [G57](../../_features/_completed/G57-analysis-determinism-test-aborts-without-stderr.md)（`G64` の crash report の手順）, [E04](../../_features/_completed/E04-packages.md), [E10](../../_features/_completed/E10-package-registry.md), [E15](../../_features/_completed/E15-trust-boundary-and-capabilities.md), [G15](../../_features/_completed/G15-platform-targets.md), [PB20](PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの縮小解析。`E30`・`E31` がキャッシュキーを変える）, [GUIDE D-73](../../_features/GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30), [GUIDE D-74](../../_features/GUIDE.md#d-74-ターゲット別ソース選択と条件付きコンパイル属性e31e32) |
 | 子チケット | E28・E29・E30・E31・E32（5 件とも `_features/` にある。条件付きの子チケットだった G64 は、締めくくりで外した。「完了の記録」） |
 | 状態 | done |
@@ -328,18 +328,22 @@ graph LR
 | チケット | 指摘 | 対応 | 後続のチケット |
 | --- | --- | --- | --- |
 | E28 | 8 件 | 8 件とも直した（出力による依存の `.tzlib` の上書き、ストアの修復とほかのプロセスの読み込みの競合、ストアの有無で変わるパッケージの同一性、展開したファイルの検証、パスの規則など） | – |
-| E29 | 8 件 | 不具合とリスクの 4 件（curl が URL の `[1-3]` を展開する、Windows のドライブのない `file:///`、ホストだけの URL、読めない `file:///` の診断）を直し、テストの不足 2 件を埋め、文書の誤り 2 件を直した。文書の誤りの 1 件（取得の 64 MiB の上限が curl の版に依存する）は、コードで直す作業を後続に回した | GA41 |
-| E30 | 6 件 | 6 件とも直した（依存パッケージが `dyn <組み込みクラス>` を書くと `E1016` になる不具合、2 つの系列の診断に出る内部のセグメント、曖昧な名前の案内、依存の `namespace` を隠すルートのディレクトリ、キーの順で変わる結果、文とテスト）。直す途中で見つけた同じ原因の `overlapping instance for` も直した。実装者が判断を仰いだ 2 点は、委任で決定した（下の判断 A・B） | E35、PB52 |
-| E31 | 8 件 | 7 件に対応した（不具合 2 件、リスク 3 件、軽微 1 件、文書 1 件）。性能の 1 件（`watch` が走査のたびにマニフェストを読む）は変えなかった | GA38、GA43、GA39 |
-| E32 | 8 件 | 7 件を直した（`test --doc`・`prove`・`kg diagram transitions` が除いた宣言を読む、`def rec` の組の `@cfg` が途中の `fn` で失われる、active pattern の内部の名前、キャッシュを分ける判定、`W1010` の文）。`os = $"macos"` を受け付けることは、文書に書いて残した | （E32 の「残した課題」は、Wave 9 の起票で扱う） |
+| E29 | 8 件 | 不具合とリスクの 4 件（curl が URL の `[1-3]` を展開する、Windows のドライブのない `file:///`、ホストだけの URL、読めない `file:///` の診断）を直し、テストの不足 2 件を埋め、文書の誤り 2 件を直した。文書の誤りの 1 件（取得の 64 MiB の上限が curl の版に依存する）は、コードで直す作業を後続に回した | [GA41](../../_features/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) |
+| E30 | 6 件 | 6 件とも直した（依存パッケージが `dyn <組み込みクラス>` を書くと `E1016` になる不具合、2 つの系列の診断に出る内部のセグメント、曖昧な名前の案内、依存の `namespace` を隠すルートのディレクトリ、キーの順で変わる結果、文とテスト）。直す途中で見つけた同じ原因の `overlapping instance for` も直した。実装者が判断を仰いだ 2 点は、委任で決定した（下の判断 A・B） | [E35](../../_features/E35-dependency-orphan-rule-when-packaging.md)、[PB52](../PB52-reduced-analysis-root-name-rule-under-package-scope.md) |
+| E31 | 8 件 | 7 件に対応した（不具合 2 件、リスク 3 件、軽微 1 件、文書 1 件）。性能の 1 件（`watch` が走査のたびにマニフェストを読む）は変えなかった | [GA38](../../_features/GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md)、[GA43](../../_features/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)、[GA39](../../_features/GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md) |
+| E32 | 8 件 | 7 件を直した（`test --doc`・`prove`・`kg diagram transitions` が除いた宣言を読む、`def rec` の組の `@cfg` が途中の `fn` で失われる、active pattern の内部の名前、キャッシュを分ける判定、`W1010` の文）。`os = $"macos"` を受け付けることは、文書に書いて残した | [E37](../../_features/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)（「残した課題」）、[GA43](../../_features/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)（統合で見つけた `E2009` の理由と `test --affected` の比較） |
 
-- ほかの後続のチケット: 実装で残した制約から、GA40（E28・E29。版の要求を持つ `.tzlib` の lockfile）、GA42・E36（E30。ツールの出力のセグメント、範囲の外の名前の診断と言語サーバー）を起票した。GA39 は E28 の残した制約（`.tzlib` の監視）も含む。GA36・GA37 は Wave 5 より前からある問題で、実装中に見つけた。後続のチケットは、Wave 9 の起票のコミットで足す。
+- 後続のチケット: 実装・レビュー・統合で残した問題と、Wave 5 より前からある問題は、Wave 9 の親チケット [PW09](../PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) の子チケット 15 件にした。
+  - `E28`・`E29` の残り: [GA39](../../_features/GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)（`.tzlib` の監視。`E31` の `watch` のマニフェストの読み直しも含む）、[GA40](../../_features/GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md)（版の要求を持つ `.tzlib` の lockfile と、入力の文）、[GA41](../../_features/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md)（取得の大きさと時間の上限）。
+  - `E30` の残り: [E33](../../_features/E33-isolate-packages-whose-source-namespaces-collide.md)・[E34](../../_features/E34-registry-index-entry-with-several-series-of-one-package.md)（Copilot の 1 回目）、[E35](../../_features/E35-dependency-orphan-rule-when-packaging.md)（判断 B）、[PB52](../PB52-reduced-analysis-root-name-rule-under-package-scope.md)（判断 A の後の縮小解析の判定）、[E36](../../_features/E36-diagnostics-and-editor-for-names-out-of-package-scope.md)（範囲の外の名前の診断と言語サーバー）、[GA42](../../_features/GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（ツールの出力に出る系列のセグメント。`E29` の `.tzlib` の版のメッセージも含む）。
+  - `E31`・`E32` の残り: [GA38](../../_features/GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md)（`fmt` とハッシュの走査）、[GA43](../../_features/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)（ほかのターゲットの知識グラフ）、[E37](../../_features/E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)（`@cfg` の残り）、[E38](../../_features/E38-api-diff-and-doc-read-only-the-host-target.md)（`api-diff` と `doc` がこのマシンのターゲットの宣言だけを読む。トレインの統合のレビューの指摘）。
+  - Wave 5 より前からある問題（実装中に見つけた）: [GA36](../../_features/GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md)（`watch` の 2 回目の実行）、[GA37](../../_features/GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（`Main.tz` のないライブラリのディレクトリ）。
 
 **Copilot のレビュー（中間 PR #338、`E28`〜`E30`）**: 3 回で 11 件の指摘を受け、すべてのスレッドに返信して解決済みにした。
 
 | 回 | 指摘 | 対応 |
 | --- | --- | --- |
-| 1 回目 | 5 件（E28 2 件、E30 3 件） | 4 件を直した。ソースの `namespace` 宣言が同じ名前空間を作る 2 つの系列の分離は直さず、E33 にした。名前を変えた依存を持つパッケージの `publish` は直し、同じパッケージの 2 つの系列を要求するパッケージの `publish` は `E1011` で拒否した。index の項目に複数の系列を書ける形は E34 にした |
+| 1 回目 | 5 件（E28 2 件、E30 3 件） | 4 件を直した。ソースの `namespace` 宣言が同じ名前空間を作る 2 つの系列の分離は直さず、[E33](../../_features/E33-isolate-packages-whose-source-namespaces-collide.md) にした。名前を変えた依存を持つパッケージの `publish` は直し、同じパッケージの 2 つの系列を要求するパッケージの `publish` は `E1011` で拒否した。index の項目に複数の系列を書ける形は [E34](../../_features/E34-registry-index-entry-with-several-series-of-one-package.md) にした |
 | 2 回目 | 3 件（E28 2 件、E30 1 件） | 3 件とも直した（`kg build --force` が依存の `.tzlib` を消す、内容が同じ `.tzlib` のコピーの path 依存の違い、`api-diff --effective` が 2 つの系列を区別しない） |
 | 3 回目 | 3 件（E28 2 件、E30 1 件） | 3 件とも直した（シンボリックリンクを通る path の比較、比較で読んだ `.tzlib` の出力保護、使わない 2 つ目の系列で変わる `api-diff --effective` の比較）。4 回目のレビューは求めず、CI の前に直した |
 
@@ -360,7 +364,7 @@ graph LR
 | D2. `watch` が、ほかのターゲットのソースを監視しなかった | E31 | 直した（テスト `watch::tests::a_source_of_another_target_is_watched`） |
 | D2b. `watch build <ライブラリ> --emit tzlib` が 1 回しか実行されなかった | E28 | 直した（`tests/watch.mjs` の 7c） |
 | N1. `.tzlib` の読み込みが `[sources]` の項目を全体で調べ、ストアは部分ごとに調べていた。手作りのアーカイブが、path 依存としては読み込めるのに、`fetch` の後は失敗した | E31 | 直した（テスト `tzlib::tests::sources_entries_are_checked_part_by_part`） |
-| 言語仕様の `api-diff` の節が、このマシンのターゲットだけを読むことの結果を書いていなかった | E31 | 文書に書いた。`api-diff` は `doc` と同じくこのマシンのターゲットだけを読むので、ほかのターゲットの宣言やディレクトリだけの変更は報告されず、終了コードは 0 のままである。`--target` は E38 で足す |
+| 言語仕様の `api-diff` の節が、このマシンのターゲットだけを読むことの結果を書いていなかった | E31 | 文書に書いた。`api-diff` は `doc` と同じくこのマシンのターゲットだけを読むので、ほかのターゲットの宣言やディレクトリだけの変更は報告されず、終了コードは 0 のままである。`--target` は [E38](../../_features/E38-api-diff-and-doc-read-only-the-host-target.md) で足す |
 | R1. パッケージの順序が変わり、`[native]` のリンクの順序が変わる | – | 取り下げた。起点のコンパイラも名前空間の順にパッケージを並べていて、Wave 5 の機能を使わないプロジェクトでは、順序と最初の読み込みのエラーが同じである |
 
 - 直した 4 件のテストは、直す前のコードで失敗することを確かめた。
@@ -400,7 +404,7 @@ graph LR
 - E29: curl に `--globoff` を渡し、利用者の `.curlrc` は無効にしない。
 - E29: `guide/language.md` は変えない（上限 8,500 字に対して 8,489 字で、足す余地がない）。
 - E30（判断 A）: 依存パッケージがルートのモジュールを名指しできない規則を保ち、既存テスト 1 件を型クラスのインスタンスで届く形に書き換えた。
-- E30（判断 B）: 依存パッケージのインスタンスの規則をルートには適用しない。パッケージを作る時点での適用は E35 にした。
+- E30（判断 B）: 依存パッケージのインスタンスの規則をルートには適用しない。パッケージを作る時点での適用は [E35](../../_features/E35-dependency-orphan-rule-when-packaging.md) にした。
 - E30: パッケージ名と系列で区別できない 2 つのパッケージは、従来どおり `E1011`（`ambiguous_package_root`）で拒否する。
 - E30: 複数の系列が同居するグラフでは縮小解析を使わない（`SUMMARY_FORMAT` は 5）。
 - E30: 診断の型名に付ける `(package <名前> <版>)` は、名前空間を別のパッケージと共有するパッケージの型だけに付ける。
