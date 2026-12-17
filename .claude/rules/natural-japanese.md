@@ -1,8 +1,3 @@
----
-description: Markdown と HTML の文書に日本語の文章を書くときの Rules
-paths: ["**/*.md", "**/*.html"]
----
-
 # Natural Japanese
 
 ## 文章の書き方
