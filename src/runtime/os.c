@@ -175,6 +175,24 @@ extern char **environ;
 #endif
 _Static_assert(TZ_OS_IO_CHUNK > 0 && TZ_OS_IO_CHUNK <= (size_t)0x7fffffff, "one request fits every host");
 
+/* GA28: grows the block `old` of `old_size` bytes to `new_size` bytes, more than `old_size`, as realloc does: NULL on
+ * failure, with `old` kept. The C library of macOS keeps the pages of a large block that realloc grew in place to
+ * about twice its size after free and never reuses them, so a block of 1 MiB or more moves by malloc, memcpy and free
+ * there (the doubling buffers below). */
+static void *tz_os_grow(void *old, size_t old_size, size_t new_size) {
+#if defined(__APPLE__)
+    if (old != NULL && old_size >= ((size_t)1 << 20)) {
+        void *fresh = malloc(new_size);
+        if (fresh != NULL) {
+            memcpy(fresh, old, old_size);
+            free(old);
+        }
+        return fresh;
+    }
+#endif
+    return realloc(old, new_size);
+}
+
 static int64_t tz_os_error(int error) {
     int kind;
     switch (error) {
@@ -297,7 +315,7 @@ static int64_t tz_os_read_file(struct tz_os_buffer *output, const char *name) {
                 close(descriptor);
                 return tz_os_status(TZ_OS_OTHER, EFBIG);
             }
-            unsigned char *larger = realloc(buffer, capacity * 2);
+            unsigned char *larger = tz_os_grow(buffer, capacity, capacity * 2);
             if (larger == NULL) {
                 free(buffer);
                 close(descriptor);
@@ -1038,7 +1056,7 @@ static int tz_os_drain(struct tz_os_capture *capture, size_t allowed) {
         if (capture->length == capture->capacity) {
             size_t next = capture->capacity == 0 ? 4096 : capture->capacity * 2;
             if (next - capture->length > allowed) next = capture->length + allowed;
-            unsigned char *larger = realloc(capture->data, next);
+            unsigned char *larger = tz_os_grow(capture->data, capture->capacity, next);
             if (larger == NULL) return 0;
             capture->data = larger;
             capture->capacity = next;

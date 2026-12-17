@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use tsuzuri::driver::{BuildOptions, Emit, Project, Target};
 use tsuzuri::llvm::{self, Allocator, EmitOptions, Entry};
+use tsuzuri::target::{Platform, PlatformScope, Triple};
 use tsuzuri::trap::{TrapKind, TrapSource};
 
 const HOST_HEAP: &str = include_str!("../src/runtime/heap-host.ll");
@@ -44,8 +45,14 @@ fn system_allocator_output_is_unchanged() {
     }
 }
 
+/// The heap files as they are: a Mach-O target changes `@tz.realloc` (`mach_o_realloc_moves_large_blocks`).
+fn not_mach_o() -> PlatformScope {
+    PlatformScope::enter(Platform::new(Some(Triple::X86_64LinuxGnu)))
+}
+
 #[test]
 fn host_allocator_swaps_only_the_heap_runtime() {
+    let _target = not_mach_o();
     let module = fixture();
     let system = emit(&module, false, Allocator::System);
     let host = emit(&module, false, Allocator::Host);
@@ -81,6 +88,7 @@ fn host_allocator_swaps_only_the_heap_runtime() {
 
 #[test]
 fn small_allocator_swaps_only_the_heap_runtime() {
+    let _target = not_mach_o();
     let module = fixture();
     let system = emit(&module, false, Allocator::System);
     let small = emit(&module, false, Allocator::Small);
@@ -283,6 +291,122 @@ fn counting_allocator_wraps_the_target_heap() {
         }
         if !wasm {
             assert!(counting.contains("declare ptr @malloc(i64)"));
+        }
+    }
+}
+
+/// GA28: the C library of macOS keeps the pages of a large block that `realloc` grew in place to about twice its size
+/// after `free`, so the `@tz.realloc` of a Mach-O target moves a block of 1 MiB or more by allocating, copying and
+/// freeing with its own heap's functions, and keeps the heap's resize for the smaller blocks. The other native targets,
+/// WebAssembly, `--allocator host` and the tracked heap of `--trap-mode return` keep their `@tz.realloc` as it is: the
+/// tracked resize keeps a block with the trap domain that tracks it, where a moved block would join the innermost one.
+#[test]
+fn mach_o_realloc_moves_large_blocks() {
+    let source = "export def grow :: i64 -> i64\nfn grow count =\n    let mut values: Vec<i64> = Vec.empty()\n    for index in 1i64 ..= count do values = Vec.push_owned index values\n    let result = Vec.to_array values\n    Array.sum ref result\n";
+    let module = tsuzuri::analyze(source)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let body = |ir: &str, define: &str| -> String {
+        let start = ir.find(define).unwrap_or_else(|| panic!("{define}\n{ir}"));
+        ir[start..start + ir[start..].find("\n}\n").unwrap()].to_owned()
+    };
+    let threshold = "  %large = icmp uge i64 %old_size, 1048576\n";
+    let copy = "  call void @llvm.memcpy.p0.p0.i64(ptr %fresh, ptr %old, i64 %bytes, i1 false)\n";
+    // The allocator, the function of the heap that resizes, and the heap's allocation, free and resize.
+    let heaps = [
+        (
+            Allocator::System,
+            "define internal ptr @tz.realloc(",
+            "@malloc",
+            "@free",
+            "@realloc",
+        ),
+        (
+            Allocator::Counting,
+            "define internal ptr @tz.realloc.base(",
+            "@malloc",
+            "@free",
+            "@realloc",
+        ),
+        (
+            Allocator::Small,
+            "define internal ptr @tz.realloc(",
+            "@tz_small_alloc",
+            "@tz_small_free",
+            "@tz_small_realloc",
+        ),
+        (
+            // --trap-mode return: the tracked heap of the trap runtime, which keeps its resize everywhere.
+            Allocator::System,
+            "define internal ptr @tz.realloc(",
+            "@tsuzuri_tracked_malloc",
+            "@tsuzuri_tracked_free",
+            "@tsuzuri_tracked_realloc",
+        ),
+    ];
+    for triple in [
+        Triple::Aarch64AppleDarwin,
+        Triple::Aarch64LinuxGnu,
+        Triple::X86_64LinuxGnu,
+        Triple::X86_64WindowsMsvc,
+    ] {
+        let _target = PlatformScope::enter(Platform::new(Some(triple)));
+        for (allocator, define, allocate, free, resize) in heaps {
+            let moves =
+                triple == Triple::Aarch64AppleDarwin && !allocate.starts_with("@tsuzuri_tracked_");
+            let build = || {
+                if allocate.starts_with("@tsuzuri_tracked_") {
+                    llvm::emit_trap_return(
+                        &module,
+                        options(false, allocator),
+                        &sources,
+                        None,
+                        false,
+                    )
+                    .unwrap()
+                    .ir
+                } else {
+                    emit(&module, false, allocator)
+                }
+            };
+            let ir = build();
+            assert_eq!(ir, build(), "{triple:?} {allocate}");
+            let realloc = body(&ir, define);
+            let label = format!("{triple:?} {allocate}\n{realloc}");
+            assert!(
+                realloc.contains(&format!("call ptr {resize}(ptr %old, i64 %new_size)\n")),
+                "{label}"
+            );
+            if moves {
+                for part in [
+                    threshold,
+                    &format!("  %fresh = call ptr {allocate}(i64 %new_size)\n"),
+                    copy,
+                    &format!("  call void {free}(ptr %old)\n  ret ptr %fresh\n"),
+                ] {
+                    assert!(realloc.contains(part), "{part}\n{label}");
+                }
+                assert_eq!(
+                    ir.matches("declare void @llvm.memcpy.p0.p0.i64(").count(),
+                    1,
+                    "{label}"
+                );
+            } else {
+                assert!(
+                    !realloc.contains("1048576") && !realloc.contains("@llvm.memcpy"),
+                    "{label}"
+                );
+            }
+        }
+        for (wasm, allocator) in [(true, Allocator::System), (false, Allocator::Host)] {
+            let realloc = body(
+                &emit(&module, wasm, allocator),
+                "define internal ptr @tz.realloc(",
+            );
+            assert!(!realloc.contains("1048576"), "{triple:?} {allocator:?}");
         }
     }
 }

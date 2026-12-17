@@ -341,6 +341,126 @@ int main(int argc, char **argv) {
     assert.ok(zallocs > 1n && zallocs - 1n === zfrees && zlive === 32n && zpeak >= 16384n, `${zallocs} ${zfrees} ${zlive} ${zpeak}`);
     zapi.tsuzuri_free(zbuf);
   }
+
+  // GA28: a Mach-O target moves a block of 1 MiB or more in @tz.realloc by allocating, copying and freeing. A Vec<i64> grows
+  // to just below, at and just above 1 MiB (131,072 elements) and to 16 MiB and keeps every element, also after Vec.set_cap
+  // shrinks its buffer to its length (a move too). The capacities follow the rule of Vec (4, then twice), and --allocator
+  // counting counts 1 allocation, one resize per doubling (and one for a shrink that changes the capacity) and 1 free, with
+  // the requested bytes of those sizes. Every host gives the same answers.
+  const growth = `def expected :: i64 -> i64 = \\index -> index * 7 + 3
+
+def grown :: own i64 -> Vec<i64> = \\length ->
+    let mut values: Vec<i64> = Vec.empty()
+    for index in 0 ..< length do Vec.push_mut (expected index) (ref mut values)
+    values
+
+def wrong :: ref Vec<i64> -> i64 = \\values ->
+    let mut count = 0
+    for index in 0 ..< Vec.len values do
+        count = count + (if values[index] == expected index then 0 else 1)
+    count
+`;
+  const lengths = [131071, 131072, 131073, 2097152];
+  const capacityOf = (length) => {
+    let capacity = 4;
+    while (capacity < length) capacity *= 2;
+    return capacity;
+  };
+  const valuesDir = join(work, "large_values");
+  mkdirSync(valuesDir);
+  writeFileSync(join(valuesDir, "Main.tz"), `${growth}
+def check :: own i64 -> string = \\length ->
+    let values = grown length
+    let capacity = Vec.cap (ref values)
+    let kept = wrong (ref values)
+    let trimmed = Vec.set_cap length values
+    str length + " " + str capacity + " " + str kept + " " + str (Vec.cap (ref trimmed)) + " " + str (wrong (ref trimmed))
+
+def main :: unit -> i32 = \\() ->
+${lengths.map((length) => `    do! IO.puts (check ${length})`).join("\n")}
+    0
+`);
+  const countsDir = join(work, "large_counts");
+  mkdirSync(countsDir);
+  writeFileSync(join(countsDir, "Main.tz"), `${growth}
+def events :: Alloc.Stats -> string = \\used ->
+    str used.allocs + " " + str used.reallocs + " " + str used.frees + " " + str used.bytes
+
+def grow_only :: own i64 -> i64 = \\length ->
+    let values = grown length
+    wrong (ref values)
+
+def trim :: own i64 -> i64 = \\length ->
+    let values = Vec.set_cap length (grown length)
+    wrong (ref values)
+
+def check :: own i64 -> string = \\length ->
+    let start = Alloc.snapshot ()
+    let kept = grow_only length
+    let growing = Alloc.since start
+    let again = Alloc.snapshot ()
+    let moved = trim length
+    let shrinking = Alloc.since again
+    str length + " " + str kept + " " + events growing + " " + str moved + " " + events shrinking
+
+def main :: unit -> i32 = \\() ->
+${lengths.map((length) => `    do! IO.puts (check ${length})`).join("\n")}
+    0
+`);
+  const expectedValues = lengths.map((length) => `${length} ${capacityOf(length)} 0 ${length} 0`).join("\n");
+  const expectedCounts = lengths.map((length) => {
+    const capacity = capacityOf(length), doublings = Math.log2(capacity / 4), shrinks = length < capacity ? 1 : 0;
+    const bytes = 16 * capacity - 32; // 32 + 64 + ... + 8 * capacity
+    return `${length} 0 1 ${doublings} 1 ${bytes} 0 1 ${doublings + shrinks} 1 ${bytes + shrinks * 8 * length}`;
+  }).join("\n");
+  for (const optimization of ["-O0", "-O3"]) {
+    for (const allocator of ["small", "system"]) {
+      const binary = join(work, `large-values-${allocator}${optimization}`);
+      cli(["build", valuesDir, "--allocator", allocator, optimization, "--no-cache", "-o", binary]);
+      assert.equal(execute(binary, []).stdout.trim(), expectedValues, `values ${allocator} ${optimization}`);
+    }
+    const counted = join(work, `large-counts${optimization}`);
+    cli(["build", countsDir, "--allocator", "counting", optimization, "--no-cache", "-o", counted]);
+    assert.equal(execute(counted, []).stdout.trim(), expectedCounts, `counts ${optimization}`);
+  }
+
+  // GA28: the C library of macOS keeps the pages of a large block that realloc grew in place to about twice its size after
+  // free and never reuses them, so before the change each of these cycles kept the blocks that its Vec outgrew: the peak
+  // footprint of 25 cycles was 4.5 times that of 5 cycles (197.5 MiB and 44.3 MiB). A bound on memory, not on time.
+  if (process.platform === "darwin") {
+    const cyclesDir = join(work, "cycles");
+    mkdirSync(cyclesDir);
+    writeFileSync(join(cyclesDir, "Main.tz"), `def grow :: own i64 -> i64 = \\count ->
+    let mut v = Vec.empty()
+    for i in 0 ..< count do Vec.push_mut i (ref mut v)
+    Vec.len (ref v)
+
+def main :: unit -> i32 = \\() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let cycles: Maybe<i64> = Parse.parse (ref args[0])
+        let count: Maybe<i64> = Parse.parse (ref args[1])
+        let mut total = 0
+        for _ in 0 ..< Maybe.get cycles do total = total + grow (Maybe.get count)
+        do! IO.puts total
+        0
+`);
+    for (const allocator of ["small", "system"]) {
+      const binary = join(work, `cycles-${allocator}`);
+      cli(["build", cyclesDir, "-O3", "--no-kg", "--allocator", allocator, "--no-cache", "-o", binary]);
+      const footprint = (cycles) => {
+        const result = execute("/usr/bin/time", ["-l", binary, String(cycles), "1000000"]);
+        assert.equal(result.stdout.trim(), String(cycles * 1000000));
+        const match = /(\d+)\s+peak memory footprint/.exec(result.stderr);
+        assert.ok(match, result.stderr);
+        return Number(match[1]);
+      };
+      const five = footprint(5), twentyFive = footprint(25);
+      assert.ok(twentyFive < 2 * five, `${allocator}: peak memory footprint ${twentyFive} B after 25 cycles, ${five} B after 5`);
+    }
+  }
   console.log("allocator: ok");
 } finally {
   rmSync(work, { recursive: true, force: true });
