@@ -2080,6 +2080,675 @@ fn annotated_reference_callbacks_over_nested_number_literals() {
     }
 }
 
+/// GA29: the two programs around `lines`, which read `xs`, the elements 1, 2 and 3: a `ref [i64]`
+/// parameter (`ref [|i64|]` when the lines use `List`), and an array literal whose element type is
+/// still the open type of its literals when the callback is checked.
+fn open_callback_programs(declarations: &[&str], lines: &[&str]) -> [String; 2] {
+    let (parameter, literal) = if lines.iter().any(|line| line.contains("List.")) {
+        ("ref [|i64|]", "[|1, 2, 3|]")
+    } else {
+        ("ref [i64]", "[1, 2, 3]")
+    };
+    let (declarations, body) = (program(declarations), program(lines));
+    [
+        format!(
+            "{declarations}def f :: {parameter} -> i64 = \\xs ->\n{body}\
+             export def answer :: i64 = f (ref {literal})\n"
+        ),
+        format!("{declarations}export def answer :: i64 =\n    let xs = {literal}\n{body}"),
+    ]
+}
+
+const SCALE: &str = "    let scale = \\v -> v * 3 + 1";
+const ADD_TWICE: &str = "    let add = \\acc v -> acc + v * 2";
+const INC: &str = "    let inc = \\a -> a + 1";
+const DBL: &str = "    let dbl = \\a -> a * 2";
+
+/// GA29 (S1): a function value whose parameter type is still open (a lambda bound by `let`
+/// without an annotation, its partial application or composition, a generic named function or
+/// builtin) reads the value `T` through an adapter where a callback takes `ref T` and a
+/// reference cannot meet a class constraint on that parameter: a number literal's or an
+/// operator's in the body, or the declaration's. The lambda written in place reads the value
+/// too. Before, the parameter became `ref T`, and the literal, the operator or the result type
+/// failed later (`E1003`, `E1005`).
+#[test]
+fn open_callbacks_take_values_where_a_reference_cannot_meet_their_constraints() {
+    let rows: Vec<(Vec<&str>, Vec<&str>)> = vec![
+        // 1 to 4: the result of a function, the operand of `ref`, a `let` and a later use.
+        (
+            vec![],
+            vec![SCALE, "    xs |> Array.map scale |> Array.sum"],
+        ),
+        (
+            vec![],
+            vec![SCALE, "    Array.sum (ref (Array.map scale xs))"],
+        ),
+        (
+            vec![],
+            vec![SCALE, "    let ys = Array.map scale xs", "    Array.sum ys"],
+        ),
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let ys = Array.map scale xs",
+                "    let probe: [i64] = ys",
+                "    Array.sum probe",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let a = xs |> Array.map scale |> Array.sum",
+                "    a",
+            ],
+        ),
+        // 7: after a value callback
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    xs |> Array.filter (\\v -> v > 1) |> Array.map scale |> Array.sum",
+            ],
+        ),
+        // 8 and 9: an operator without a literal
+        (
+            vec![],
+            vec![
+                "    let scale = \\v -> v + v",
+                "    xs |> Array.map scale |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let both = \\v -> v == v",
+                "    let ys = Array.map both xs",
+                "    let probe: [bool] = ys",
+                "    probe.length",
+            ],
+        ),
+        // 10 and 12: a second use follows the type of the first
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let a = xs |> Array.map scale |> Array.sum",
+                "    let b = xs |> Array.map scale |> Array.sum",
+                "    a + b",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let a = xs |> Array.map scale |> Array.sum",
+                "    a + scale 3",
+            ],
+        ),
+        // 13 and 14: fold, whose state is a literal
+        (
+            vec![],
+            vec![
+                ADD_TWICE,
+                "    let total = Array.fold add 0 xs",
+                "    total",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                ADD_TWICE,
+                "    let total = xs |> Array.fold add 0",
+                "    total",
+            ],
+        ),
+        // 16: iter
+        (
+            vec![],
+            vec![
+                "    let show = \\v -> Debug.print (v + 1)",
+                "    Array.iter show xs",
+                "    0",
+            ],
+        ),
+        // 17: a list
+        (vec![], vec![SCALE, "    xs |> List.map scale |> List.sum"]),
+        // 19 to 22: a partial application, a composition, an `if` and a generic named function
+        (
+            vec!["def add :: Add<'a> => own 'a -> own 'a -> 'a = \\a b -> a + b"],
+            vec![
+                "    let add3 = add 3",
+                "    xs |> Array.map add3 |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                INC,
+                DBL,
+                "    let h = inc >> dbl",
+                "    xs |> Array.map h |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                INC,
+                DBL,
+                "    xs |> Array.map (if xs.length > 1 then inc else dbl) |> Array.sum",
+            ],
+        ),
+        (
+            vec!["def twice :: Add<'a> => own 'a -> 'a = \\x -> x + x"],
+            vec!["    xs |> Array.map twice |> Array.sum"],
+        ),
+        // 23: a generic builtin
+        (
+            vec![],
+            vec!["    let total = Array.fold Int.max 0 xs", "    total"],
+        ),
+        // 24: a partial application of the entry point, before the elements are known
+        (
+            vec![],
+            vec![SCALE, "    let m = Array.map scale", "    Array.sum (m xs)"],
+        ),
+        // 25 and 26: explicit reference callbacks
+        (
+            vec![],
+            vec![SCALE, "    xs |> Array.mapr scale |> Array.sum"],
+        ),
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let ys = Array.mapr scale xs",
+                "    let probe: [i64] = ys",
+                "    Array.sum probe",
+            ],
+        ),
+        (
+            vec![
+                "def my_mapr :: own (ref 'a -> 'b) -> ref ['a] -> ['b] = \\f xs -> Array.mapr f xs",
+            ],
+            vec![
+                SCALE,
+                "    let ys = my_mapr scale xs",
+                "    let probe: [i64] = ys",
+                "    Array.sum probe",
+            ],
+        ),
+    ];
+    for (declarations, lines) in &rows {
+        for source in open_callback_programs(declarations, lines) {
+            for edition in ["2027", "2028"] {
+                check(edition, &source)
+                    .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+            }
+        }
+    }
+    // 5: the first program of the ticket, a script over an array literal.
+    let script = program(&[
+        "let xs = [1, 2, 3, 4]",
+        SCALE.trim_start(),
+        "Array.sum (ref (Array.map scale (ref xs)))",
+    ]);
+    for edition in ["2027", "2028"] {
+        check(edition, &script).unwrap_or_else(|error| panic!("{edition}\n{script}\n{error:?}"));
+    }
+    // 1 and 13 in 2026, where `Array.map` and `Array.fold` take value callbacks.
+    for (declarations, lines) in [&rows[0], &rows[10]] {
+        for source in open_callback_programs(declarations, lines) {
+            check("2026", &source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        }
+    }
+    // The functions that the lambdas become are those of the annotated `let`, which passed before.
+    for (unannotated, annotated, call) in [
+        (
+            SCALE,
+            "    let scale: i64 -> i64 = \\v -> v * 3 + 1",
+            "    xs |> Array.map scale |> Array.sum",
+        ),
+        (
+            ADD_TWICE,
+            "    let add: i64 -> i64 -> i64 = \\acc v -> acc + v * 2",
+            "    xs |> Array.fold add 0",
+        ),
+    ] {
+        let [unannotated, _] = open_callback_programs(&[], &[unannotated, call]);
+        let [annotated, _] = open_callback_programs(&[], &[annotated, call]);
+        let unannotated = ir("2027", &unannotated);
+        let lambdas = lambda_functions(&unannotated);
+        assert!(!lambdas.is_empty(), "{unannotated}");
+        assert_eq!(lambdas, lambda_functions(&ir("2027", &annotated)));
+    }
+}
+
+/// GA29 (S3, S4): a reference that meets every constraint stays a reference at an explicit
+/// reference callback, where the lambda written in place takes one too, and at a read callback
+/// over elements that own heap data; a function value whose parameter type is known keeps the
+/// conversion that it had. A value function over elements that are not `Copy` reads them out of
+/// the reference (`E1012`).
+#[test]
+fn open_callbacks_keep_references_where_a_reference_fits() {
+    // 31: an explicit reference callback without a constraint
+    for source in open_callback_programs(
+        &[],
+        &[
+            "    let same = \\v -> v",
+            "    let ys = Array.mapr same xs",
+            "    let probe: [ref i64] = ys",
+            "    deref probe[0]",
+        ],
+    ) {
+        for edition in ["2027", "2028"] {
+            check(edition, &source)
+                .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+        }
+    }
+    // 32 and 33: elements that own heap data
+    let texts = |lines: &[&str]| {
+        format!(
+            "def g :: ref [string] -> i64 = \\texts ->\n{}\
+             export def answer :: i64 = g (ref [\"a\", \"bc\"])\n",
+            program(lines)
+        )
+    };
+    for source in [
+        texts(&[
+            "    let same = \\v -> v",
+            "    let ys = Array.map same texts",
+            "    let probe: [ref string] = ys",
+            "    probe.length",
+        ]),
+        texts(&[
+            "    let ignore = \\t -> ()",
+            "    Array.iter ignore texts",
+            "    texts.length",
+        ]),
+        texts(&[
+            "    let len = \\t -> String.len t",
+            "    texts |> Array.map len |> Array.sum",
+        ]),
+    ] {
+        for edition in ["2027", "2028"] {
+            check(edition, &source)
+                .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+        }
+    }
+    // Rows 6, 11, 15, 18 and 27, value callbacks, function values whose parameter type is known,
+    // and function values that take a reference.
+    for (declarations, lines) in [
+        (vec![], vec![SCALE, "    Array.sum (Array.map scale xs)"]),
+        (
+            vec![],
+            vec![
+                SCALE,
+                "    let a: i64 = scale 3",
+                "    let b = xs |> Array.map scale |> Array.sum",
+                "    a + b",
+            ],
+        ),
+        (vec![], vec![ADD_TWICE, "    Array.fold add 0 xs"]),
+        (
+            vec![],
+            vec![
+                "    let at = \\i v -> i * 100 + v",
+                "    let ys = Array.mapi at xs",
+                "    let probe: [i64] = ys",
+                "    Array.sum probe",
+            ],
+        ),
+        (
+            vec![
+                "def my_mapr :: own (ref i64 -> i64) -> ref [i64] -> [i64] = \\f xs -> Array.mapr f xs",
+            ],
+            vec![SCALE, "    Array.sum (ref (my_mapr scale xs))"],
+        ),
+        (
+            vec![],
+            vec![
+                "    let keep = \\v -> (v & 1) == 0",
+                "    xs |> Array.filter keep |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let big = \\v -> v > 2",
+                "    if Array.exists big xs then 1 else 0",
+            ],
+        ),
+        (
+            vec![],
+            vec![INC, "    Maybe.or 0 (Maybe.map inc (Maybe.Some xs[0]))"],
+        ),
+        (
+            vec![],
+            vec![
+                "    let tenfold = \\x -> x * 10",
+                "    let ys = Iter.range 0 3 |> Iter.map tenfold |> Iter.to_array",
+                "    Array.sum ys + xs.length",
+            ],
+        ),
+        (
+            vec![],
+            vec![SCALE, "    xs |> Array.map_owned scale |> Array.sum"],
+        ),
+        (
+            vec![
+                "def apply :: own (i64 -> i64) -> ref [i64] -> [i64] = \\g values -> Array.map_owned g values",
+            ],
+            vec![SCALE, "    xs |> apply scale |> Array.sum"],
+        ),
+        (
+            vec![
+                "def apply :: Copy<'a> => own ('a -> 'b) -> ref ['a] -> ['b] = \\g values -> Array.map_owned g values",
+            ],
+            vec![SCALE, "    xs |> apply scale |> Array.sum"],
+        ),
+        (
+            vec![],
+            vec![
+                "    let scale: i64 -> i64 = \\v -> v * 3 + 1",
+                "    xs |> Array.map scale |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let scale = \\(v: i64) -> v * 3 + 1",
+                "    xs |> Array.map scale |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let scale = \\v -> v * 3 + 1i64",
+                "    xs |> Array.map scale |> Array.sum",
+            ],
+        ),
+        (
+            vec!["def scale :: i64 -> i64 = \\v -> v * 3 + 1"],
+            vec!["    xs |> Array.map scale |> Array.sum"],
+        ),
+        (
+            vec!["def add :: i64 -> i64 -> i64 = \\a b -> a + b"],
+            vec![
+                "    let add3 = add 3",
+                "    xs |> Array.map add3 |> Array.sum",
+            ],
+        ),
+        (
+            vec![
+                "def inc :: i64 -> i64 = \\a -> a + 1",
+                "def dbl :: i64 -> i64 = \\a -> a * 2",
+            ],
+            vec![
+                "    let h = inc >> dbl",
+                "    xs |> Array.map h |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let twice = \\(x: ref i64) -> deref x * 2",
+                "    xs |> Array.map twice |> Array.sum",
+            ],
+        ),
+        (
+            vec![],
+            vec![
+                "    let show = \\v -> Debug.print v",
+                "    Array.iter show xs",
+                "    0",
+            ],
+        ),
+    ] {
+        for source in open_callback_programs(&declarations, &lines) {
+            for edition in ["2027", "2028"] {
+                check(edition, &source)
+                    .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+            }
+        }
+    }
+    // A value function over strings moves them out of the references, also where the element type
+    // is still open when the callback is checked (D4); a number literal does not take a string.
+    let local = |lines: &[&str]| {
+        format!(
+            "export def answer :: i64 =\n    let texts = [\"a\", \"bc\"]\n{}",
+            program(lines)
+        )
+    };
+    const EQ_SELF: &str = "    let eq_self = \\t -> t == t";
+    for (source, code) in [
+        (
+            texts(&[
+                "    let twice = \\s -> s + s",
+                "    let ys = Array.map twice texts",
+                "    ys.length",
+            ]),
+            "E1012",
+        ),
+        (
+            local(&[
+                EQ_SELF,
+                "    let m = Array.map eq_self",
+                "    let flags = m (ref texts)",
+                "    flags.length",
+            ]),
+            "E1012",
+        ),
+        (
+            local(&[
+                EQ_SELF,
+                "    let flags = Array.mapr eq_self (ref texts)",
+                "    flags.length",
+            ]),
+            "E1012",
+        ),
+        (
+            texts(&[SCALE, "    let ys = Array.map scale texts", "    ys.length"]),
+            "E1003",
+        ),
+    ] {
+        for edition in ["2027", "2028"] {
+            let error = check(edition, &source).unwrap_err();
+            assert_eq!(error.code, code, "{edition}\n{source}\n{}", error.message);
+        }
+    }
+}
+
+/// GA29 (S3): a function value whose open parameter types meet every class constraint as
+/// references takes them at a read callback too, as before GA29, and is passed as it is: a
+/// `pure def` or `@no_alloc` function accepts it (an adapter that captures it would be `E1029` or
+/// `E1031`), a user instance on the reference type meets `==` (the value `Key` has none: `E1005`),
+/// and a `ref string` fold state stays a reference (reading it out would be `E1012`). Rows 28 to 30
+/// keep `ref` elements, where the lambda written in place reads values (`[i64]`).
+#[test]
+fn open_callbacks_that_meet_their_constraints_as_references_take_references() {
+    for attribute in ["pure def", "@no_alloc\ndef"] {
+        for (result, lines, answer) in [
+            (
+                "i64",
+                ["    let keep = \\acc _v -> acc", "    Array.fold keep 7 xs"],
+                "walk (ref [1, 2, 3])",
+            ),
+            (
+                "unit",
+                ["    let ignore = \\_v -> ()", "    Array.iter ignore xs"],
+                "{ walk (ref [1, 2, 3]); 0 }",
+            ),
+        ] {
+            let source = format!(
+                "{attribute} walk :: ref [i64] -> {result} = \\xs ->\n{}\
+                 export def answer :: i64 = {answer}\n",
+                program(&lines)
+            );
+            for edition in ["2027", "2028"] {
+                check(edition, &source)
+                    .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+            }
+        }
+    }
+    for source in [
+        program(&[
+            "record Key { id: i64 }",
+            "instance Eq<ref Key> {",
+            "    fn eq l r = (deref l).id == (deref r).id",
+            "    fn ne l r = !((deref l).id == (deref r).id)",
+            "}",
+            "def count :: ref [Key] -> i64 = \\keys ->",
+            "    let same = \\k -> k == k",
+            "    let flags = Array.map same keys",
+            "    let probe: [bool] = flags",
+            "    probe.length",
+            "export def answer :: i64 = count (ref [Key { id: 1 }, Key { id: 2 }])",
+        ]),
+        program(&[
+            "def pick :: ref string -> ref [i64] -> i64 = \\s xs ->",
+            "    let keep = \\_acc _v -> s",
+            "    let kept = Array.fold keep s xs",
+            "    kept.length",
+            "export def answer :: i64 = pick (ref \"abc\") (ref [1, 2, 3])",
+        ]),
+    ] {
+        for edition in ["2027", "2028"] {
+            check(edition, &source)
+                .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+        }
+    }
+    for (declarations, call, reference, value) in [
+        (
+            vec![],
+            vec!["    let same = \\v -> v", "    let ys = Array.map same xs"],
+            "[ref i64]",
+            "[i64]",
+        ),
+        (
+            vec![],
+            vec![
+                "    let pair = \\v -> (v, v)",
+                "    let ys = Array.map pair xs",
+            ],
+            "[(ref i64 * ref i64)]",
+            "[(i64 * i64)]",
+        ),
+        (
+            vec!["def same :: own 'a -> 'a = \\x -> x"],
+            vec!["    let ys = Array.map same xs"],
+            "[ref i64]",
+            "[i64]",
+        ),
+    ] {
+        for (probe, accepted) in [(reference, true), (value, false)] {
+            let probe = format!("    let probe: {probe} = ys");
+            let mut lines = call.clone();
+            lines.extend([probe.as_str(), "    probe.length"]);
+            for source in open_callback_programs(&declarations, &lines) {
+                for edition in ["2027", "2028"] {
+                    let result = check(edition, &source);
+                    if accepted {
+                        result.unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+                    } else {
+                        let error = result.expect_err(&source);
+                        assert_eq!(
+                            error.code, "E1003",
+                            "{edition}\n{source}\n{}",
+                            error.message
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// GA29 (S2): where `T` is a `Copy` type that owns heap data (a record with an array field,
+/// `[i64]`, the elements of the array literal `[[1, 2], [3]]`), a function value whose open
+/// parameter type cannot meet a constraint as `ref T` still takes `ref T`, as before GA29, and the
+/// constraint fails (`E1005`): the adapter would copy the heap data of each element, where the
+/// lambda written in place reads it through the reference.
+#[test]
+fn open_callbacks_keep_references_to_copy_elements_that_own_heap_data() {
+    for (declarations, head, call) in [
+        (
+            vec!["record Bag { items: [i64], tag: i64 } deriving (Eq)"],
+            "def count :: ref [Bag] -> i64 = \\values ->",
+            "export def answer :: i64 = count (ref [Bag { items: [1], tag: 1 }, Bag { items: [2, 3], tag: 2 }])",
+        ),
+        (
+            vec![],
+            "def count :: ref [[i64]] -> i64 = \\values ->",
+            "export def answer :: i64 = count (ref [[1], [2, 3]])",
+        ),
+        (
+            vec![],
+            "export def answer :: i64 =\n    let values = [[1, 2], [3]]",
+            "",
+        ),
+    ] {
+        for (lines, accepted) in [
+            (
+                vec![
+                    "    let same = \\v -> v == v",
+                    "    let flags = values |> Array.map same",
+                ],
+                false,
+            ),
+            (
+                vec!["    let flags = values |> Array.map (\\v -> v == v)"],
+                true,
+            ),
+        ] {
+            let mut all = declarations.clone();
+            all.push(head);
+            all.extend(lines);
+            all.extend(["    flags.length", call]);
+            let source = program(&all);
+            for edition in ["2027", "2028"] {
+                let result = check(edition, &source);
+                if accepted {
+                    result.unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+                } else {
+                    let error = result.expect_err(&source);
+                    assert_eq!(
+                        error.code, "E1005",
+                        "{edition}\n{source}\n{}",
+                        error.message
+                    );
+                    assert!(
+                        error.message.contains("Eq<ref "),
+                        "{edition}\n{source}\n{}",
+                        error.message
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// GA29 (D1): a constraint that the checked function's declared context makes hold keeps the
+/// reference. In a default method of a class whose superclass is `Eq<ref 'a>`, `let same = \v ->
+/// v == v` passed to `Array.mapr` over `ref ['a]` takes `ref 'a`, as before GA29, though no
+/// instance for `ref 'a` exists. Where the context only declares `Eq<'a>`, the adapter reads the
+/// value, as the language specification says.
+#[test]
+fn open_callbacks_keep_references_that_the_declared_context_allows() {
+    let class = "class Eq<ref 'a> => Pairs<'a> {\n    def pairs :: ref ['a] -> [bool]\n    fn pairs xs =\n        let same = \\v -> v == v\n        Array.mapr same xs\n}\n";
+    let value = "def count :: Eq<'a> => ref ['a] -> i64 = \\xs ->\n    let same = \\v -> v == v\n    let flags = Array.map same xs\n    flags.length\nexport def answer :: i64 = count (ref [1, 2, 3])\n";
+    for edition in ["2027", "2028"] {
+        check_with_files(
+            edition,
+            "export def answer :: i64 = 1\n",
+            &[("Pairs.tt", class)],
+        )
+        .unwrap_or_else(|error| panic!("{edition}\n{class}\n{error:?}"));
+        check(edition, value).unwrap_or_else(|error| panic!("{edition}\n{value}\n{error:?}"));
+    }
+}
+
 #[test]
 fn builtins_that_store_through_exclusive_references_are_named_as_written() {
     // Review 4 of A32: a function value of `Vec.push_mut` over borrowed elements may store an
