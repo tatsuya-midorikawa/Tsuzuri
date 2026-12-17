@@ -6,10 +6,10 @@
 | 分類 | 不具合（std の `Iter` と所有権検査。受理されるべきプログラムを拒否する。健全性の穴は見つかっていない） |
 | 優先度 | P1（`Iter.filter`・`Iter.filter_map` が、スライス・行・区切りの反復子に対して `Iter.count` でも通らない。アダプタを重ねた反復子では、要素を保持する消費関数（`last`・`find`・`nth`・`to_vec`・`to_array`）がすべて通らない。エラーの位置が `std/Iter.tz` なので、利用者は自分のプログラムを直せない。`docs/language/05-control-and-expressions.md:902` が述べる借用の分離が、アダプタ越しでは成り立たない。[PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が前提にする。回避: `Iter.map (\r -> deref r)` で値にしてから `Iter.filter` を重ねる、または `Iter.filter_map` で値を返す） |
 | 規模 | M〜L（Phase 1 は S: `std/Iter.tz` の 2 つのメソッドとテスト。Phase 2 は M: 所有権検査の 1 経路と、独立した健全性レビュー。Phase 3 は S: `std/Iter.tz` の 1 行と許可の一覧の 1 語。Phase 4 は M: 所有権検査の診断の後処理） |
-| 依存 | – |
-| 後続 | [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない） |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない）, [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz` と `Iterator`。単一 region の反復子の `next` に契約 `{ a r }` を付けた）, [A09](_completed/A09-named-lifetimes.md)・[A12](_completed/A12-multiple-regions.md)・[A13](_completed/A13-exclusive-borrow-fields.md)・[A46](_completed/A46-union-named-regions.md)（名前付き region と、排他参照の先の region）, [A28](_completed/A28-function-results-retain-ref-arguments.md)・[A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（関数の結果が持つ借用と、書き込みの事実）, [A37](_completed/A37-index-base-place-borrow.md)・[C23](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)（事実 `returns_contents` と `pop_contents_value`。この修正の手本）, [G99](_completed/G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（同じ種類の検査の不具合）, [PX08](../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（ベンチマークが `Iter.slice` への `Iter.filter` を避けた）, [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`PR71` の親） |
-| 親 | なし（Wave の外） |
+| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 2 のレーン D。PR の前に Phase 2 の健全性のレビューを受ける） |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`） |
 | 承認 | 不要（Phase 1・3・4。受理されるべきプログラムを受理し、診断の位置を直す）。Phase 2 も不要とする（D5。文書が既に述べている規則に実装を合わせる。受理するプログラムが増えるので、PR の前に独立した健全性レビューを必ず行う）。インスタンスの head に region を書く構文は採らない（D4。採るなら要承認の別チケット） |

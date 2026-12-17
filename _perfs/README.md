@@ -48,8 +48,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 ### PW. Wave（実装単位の親チケット）
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
-Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64。Wave 7 の `PR71` の前提の GA27 も同じ台帳にある）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)にあります。
+Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、G64、GA27〜GA35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -61,6 +61,7 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 | PW05 | [Wave 5: パッケージの配布とマルチプラットフォーム対応（`.tzlib`・MVS・系列別アイソレーション・`[sources]`・`@cfg`）と、macOS の CI で起きた異常終了の調査を閉じる判定（`E28`〜`E32`・`G64` の一括実装）](PW05-wave5-package-distribution-and-target-conditional-sources.md) | P2 | XL | PW04, E28, E29, E30, E31, E32, (G64) | todo |
 | PW06 | [Wave 6: 所有値のコード生成を「静的な解放」と「その場更新の受け渡し」に変え、関数値の複製と `IO` の入れ子の実行をなくす（`PX07`・`PR61`〜`PR66` の一括実装）](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | P0 | XL | PW04, PX07, PR61, PR62, PR63, PR64, PR65, PR66 | todo |
 | PW07 | [Wave 7: 名前と構文の形による特別扱いを汎用の仕組みへ置き換え、関数型の書き方を手続型と同じ性能の経路に乗せる（`PX08`・`PR67`〜`PR73` の一括実装）](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | P0 | XL | PW06, PX08, PR67, PR68, PR69, PR70, PR71, PR72, PR73 | todo |
+| PW08 | [Wave 8: 関数型と手続型の書き方の対を測る調査で見つけた既存の不具合 9 件を直す（`GA27`〜`GA35` の一括実装。反復子のアダプタの借用検査、macOS の再確保のメモリ、コールバック・部分適用・パイプラインの型推論、`let rec` の解放の順序）](PW08-wave8-defects-found-by-the-functional-style-audit.md) | P1 | XL | PW04, GA27, GA28, GA29, GA30, GA31, GA32, GA33, GA34, GA35 | todo |
 
 ### PX. 計測基盤
 
@@ -272,6 +273,19 @@ Wave 6 の子チケットだけは、利用者の指示で、`PW05` ではなく
 
 ## 推奨フェーズ
 
+### 第11フェーズ（Wave 8：関数型の書き方の調査で見つけた不具合の修正）の実装方針（2026-12-17）
+
+Wave 7（[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md)）の起票の調査で見つけた既存の不具合 9 件（`_features/` の GA27〜GA35）を、利用者の指示で、Wave 8 の親チケット [PW08](PW08-wave8-defects-found-by-the-functional-style-audit.md) に束ねました。性能の向上は、GA28 のメモリの使用量のほかは主張しません。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 8. 関数型の書き方の調査で見つけた不具合の修正（反復子のアダプタの借用検査、macOS の再確保のメモリ、コールバック・部分適用・パイプラインの型推論、`let rec` の解放の順序） | [PW08](PW08-wave8-defects-found-by-the-functional-style-audit.md) | [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)・[GA30](../_features/GA30-capturing-let-rec-first-round-drops-last.md)・[GA31](../_features/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA32](../_features/GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md)・[GA33](../_features/GA33-iter-zip-as-direct-argument-fails-with-e1005.md)・[GA34](../_features/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)・[GA35](../_features/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) | GA29 の D2 だけ要承認（GA29 の手順 4。承認がなければ外す）。GA27 の Phase 2 と GA35 は、PR の前に健全性の独立したレビューを受ける |
+
+- 子チケットは、完了済みの `PW04` に依存させました。Wave の順序の規則どおり `PW07` に依存させると、`PR71` → `GA27` → `PW07` の循環になるためです（`PW08` の D2）。Wave 5〜7 の完了を待たずに着手できます。
+- Wave 5・6 のトレインとファイルが重なるので（`src/driver.rs`・`src/llvm.rs`・`src/polymorph.rs`・実行時のヒープの `.ll`・`src/llvm/emitter_expr.rs`）、同じトレインに入れません。起票時は Wave 5 のトレインが進行中で、Wave 8 はそのマージの後の `main` から始めます。着手の位置は、Wave 6 のトレイン 1 の前を勧めます（`PW08` の D5）。GA28 が `PX07` の RSS の計測に入り、`PR61` と同じ実行時のファイルを変え、GA27 が `PR71` の前提だからです。
+- トレインは 2 本です。1 本目は、影響ファイルが重ならない 3 レーン（型推論の `GA29` → `GA31` → `GA34` → `GA33` → `GA32`、実行時の `GA28`、コード生成の `GA30`）を並列に進め、`ci:full` で CI を回します。2 本目は、借用検査の `GA27` → `GA35` です（`PW08` の D3・D4）。
+- `node scripts/repo-kb.mjs train` は Wave 5・6 のチケットも同じ計画に選ぶので、トレインの構成は `PW08` の D3・D4 に従います。
+
 ### 第10フェーズ（Wave 7：名前と構文の形による特別扱いの一般化）の実装方針（2026-12-17）
 
 Wave 6（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）は、所有値の解放と受け渡し、関数値と `IO` の実行を扱います。それとは別に、同じ処理を手続型と関数型の書き方で書いた対を約 90 通り測り、コード生成が std の関数名・モジュール名と構文の形で分岐する箇所をソースで確かめました。単純な集計では、`Array.fold`・再帰・自作の高階関数・クロージャの受け渡しは、手続型と同じ命令数でした。差が残るのは、コンパイラが認識できた書き方だけを速くしていて、同じ意味の別の書き方が遅い経路になる箇所です。この分岐を汎用の仕組みへ置き換える 8 件を、Wave 7 の親チケット [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) に束ねました。
@@ -284,7 +298,7 @@ Wave 6（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.
 - 原因と子チケットの対応は次のとおりです。網羅済みの `match` のタグの事実が LLVM に伝わらない: `PR67`。所有リストの tail の束縛が複写になる: `PR68`。自己末尾再帰が `for`・`while` と別の扱いになる: `PR69`。型付き AST に汎用の簡約がなく、std の名前ごとの書き換えで補っている: `PR70`。融合が std の `Array` の関数名の組み合わせの照合である: `PR71`。範囲の事実がラムダ式と関数の境界で止まる: `PR72`。特殊化の予算がプログラム全体で 1 つである: `PR73`。`PX08` は、これらを測るランナーと、コード生成の std 名の判定を一覧に固定するテストです。
 - 子チケットは、Wave の順序の規則どおり、前の Wave の親 `PW06` に依存させました。Wave 6 と同じファイル（`src/llvm/emitter_expr.rs`・`src/llvm_control.rs`・`src/llvm.rs`）を変えるためです。
 - トレインは 3 本に分けます。`PX08` → `PR67` → `PR68` → `PR69` → `PR73`、`PR70`、`PR72` → `PR71` の順です（`PW07` の D3・D4）。`PR70` と `PR71` は規模が XL で、Phase ごとに着地します。
-- `PR71` は、機能チケット [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（借用を持つ反復子にアダプタを重ねると std の行でエラーになる不具合）の Phase 1・2 の後に着手します。調査の中で見つけた不具合 9 件は、[_features/README.md](../_features/README.md) の GA27〜GA35 に起票しました。
+- `PR71` は、機能チケット [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（借用を持つ反復子にアダプタを重ねると std の行でエラーになる不具合）の Phase 1・2 の後に着手します。調査の中で見つけた不具合 9 件は、[_features/README.md](../_features/README.md) の GA27〜GA35 に起票し、Wave 8（[PW08](PW08-wave8-defects-found-by-the-functional-style-audit.md)）に束ねました。
 - 新しい中間表現は足しません。`PR70` は、既存の型付き AST を PM29 と同じ層で書き換えます（性能改善計画の B-05 の見送りを変えない。`PW07` の D6）。
 - `{ s with … }` の連鎖（2.5 倍）、二分探索の再帰（1.10 倍）、相互末尾再帰の状態機械（1.12 倍）は、原因を確かめていないので起票していません。`PX08` が対を記録し、Wave の締めくくりで測り直します（`PW07` の D7）。
 

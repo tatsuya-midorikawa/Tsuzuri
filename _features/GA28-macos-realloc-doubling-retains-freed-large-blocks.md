@@ -6,16 +6,16 @@
 | 分類 | 不具合（ランタイムのメモリの使い方。原因は macOS の libc のアロケータの挙動で、Tsuzuri のランタイムがそれを避けていない） |
 | 優先度 | P1（確保と解放の回数は合っているのに、物理メモリの使用量が処理の回数に比例して増える。100 万要素の `Vec<i64>` を作って捨てる処理を 40 回くり返すと 312 MiB になる。長く動くプログラムと、大きいバッファをくり返し作るプログラムで、メモリが足りなくなる。`Vec.with_cap` で先に容量を取れば起きない） |
 | 規模 | M（ランタイムの `@tz.realloc` の 2 つの変種と C ランタイムの 2 か所、ターゲットの判定の受け渡し、テスト、計測） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
+| 後続 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [F13](_completed/F13-custom-allocators.md)（アロケータの選択）, [PM05](../_perfs/_completed/PM05-small-allocator.md)・[PM15](../_perfs/_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md)（native の既定の `small` アロケータ。512 B を超える確保は libc へ渡す）, [PR23](../_perfs/_completed/PR23-vec-push-hot-cold-split-and-single-check.md)（`Vec.push` の再確保の経路）, [PX07](../_perfs/PX07-owned-handoff-and-drop-measurement.md)（RSS の増分を測る。この現象と区別する必要がある）, [PW06](../_perfs/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（原因 C の根拠に RSS の増分を使っている）, [PX08](../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（書き方の対の計測で、この増分を書き方の差と取り違えない） |
-| 親 | なし（Wave の外） |
+| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン B） |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`。独立レビューは未実施） |
 | 承認 | 不要（確保と解放の回数、`Vec` の容量の規則、公開 API を変えない。ランタイムの内部で、大きい領域の再確保の方法を変える。判断を D1〜D5 に記録する） |
 | 影響 | macOS（Arm64、macOS 27.2.1 で確認）の native の実行ファイル・共有ライブラリのうち、`@tz.realloc` で 1 MiB 以上の領域を伸ばすもの。`Vec.push`・`Vec.push_mut`・`Vec.push_owned`、`Vec` を使う std（`ByteWriter`、`Array.filter`、`Array.scan`、`Iter.to_vec` など）、C ランタイムの読み込みバッファ（`src/runtime/os.c:300`）と子プロセスの出力の取り込み（`src/runtime/os.c:1041`）。`--allocator system` と既定の `small` の両方で起きる。Linux と Windows は未確認 |
 | 手本にする既存実装 | `heap_native_tracked`（`src/llvm.rs:2055-2063`。ヒープのランタイムのテキストを置換して変種を作る）、`darwin_report_in_place`（`src/llvm.rs:258`、呼び出しは `src/driver.rs:4742-4747`。Mach-O のターゲットのときだけ IR を書き換える） |
-| 主な影響ファイル | `src/runtime/heap-native.ll`, `src/runtime/heap-small-native.ll`, `src/runtime/os.c`, `src/llvm.rs`, `src/driver.rs`, `tests/allocator.mjs`, `tests/small_allocator.mjs`, `tests/allocator.rs`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/language/05-control-and-expressions.md` |
+| 主な影響ファイル | `src/runtime/heap-native.ll`, `src/runtime/heap-small-native.ll`, `src/runtime/os.c`, `src/llvm.rs`, `src/driver.rs`, `tests/allocator.mjs`, `tests/small_allocator.mjs`, `tests/allocator.rs`, `docs/architecture/05-llvm-wasm-and-abi.md` |
 | 再現 | 「現状」の「再現」を参照 |
 
 ## 実装者向け早見

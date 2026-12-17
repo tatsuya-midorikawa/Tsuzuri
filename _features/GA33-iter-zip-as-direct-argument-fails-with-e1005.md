@@ -6,10 +6,10 @@
 | 分類 | 不具合（型推論の順序。受理するべきプログラムを拒否する） |
 | 優先度 | P2（2 つの反復子を組にする基本の形が、書き方によって通らない。`let` に束縛するか、パイプラインで書けば通る） |
 | 規模 | S〜M（原因の箇所は未特定。原因の特定を含む） |
-| 依存 | – |
-| 後続 | – |
+| 依存 | [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA34](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)) |
+| 後続 | [GA32](GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md), [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz`）, [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（調査の中で見つけた。参照の要素とは無関係）, [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（`Iter` の連鎖を使う） |
-| 親 | なし（Wave の外） |
+| 親 | [PW08](../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
 | 状態 | todo |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する） |
