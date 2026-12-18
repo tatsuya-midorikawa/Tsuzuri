@@ -501,6 +501,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA52 | [受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文で `xs: ref ['t]` から作った `Iter.slice xs` への `Iterator.next (ref mut it)`）は、GA35 の後も結果がすべての引数の借用を持つ](GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | P3 | S〜M | PW08 | todo |
 | GA53 | [`--trap-mode return` の Mach-O では、`Vec` などを再確保の 2 倍の伸長で大きくしてから解放すると、そのメモリがプロセスに残り続ける（GA28 の確保・複写・解放の経路を、追跡ヒープでは使えない）](GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | P3 | S〜M | PW08 | todo |
 | GA54 | [Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す](GA54-windows-run-prints-linker-import-library-line.md) | P3 | S | PW08 | todo |
+| GA55 | [テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる](GA55-test-runner-spawn-fails-with-text-file-busy.md) | P3 | S | PW08 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1805,7 +1806,7 @@ graph LR
 
 ## 追加チケット（2026-12-17。関数型と手続型の書き方の対を測る調査で見つけた既存の問題：GA27〜GA35）
 
-同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA52 にしました。
+同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
 
 - GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
 - GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
@@ -1860,9 +1861,9 @@ Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-tar
 - E34 だけが要承認です。トレイン 2 の最後のコミットに置き、承認がなければ外します（`PW09` の D5）。
 - E32（`@cfg`）の統合で残した項目のうち、知識グラフの 2 項目（ほかのターゲットのグラフの `E2009` の理由と `test --affected`）は、`manifest.json` のターゲットを使うので GA43 に入れました（E37 の D1）。
 
-## 追加チケット（2026-12-18。Wave 8（PW08）の実装とレビューで見つけた問題：GA44〜GA54）
+## 追加チケット（2026-12-18。Wave 8（PW08）の実装とレビューで見つけた問題：GA44〜GA55）
 
-Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の実装と独立レビュー、統合の作業と PR #342 のレビュー・CI の中で見つけた問題を 11 件起票しました。どれも Wave 8 を統合した dev ビルドで再現してから起票し、Wave 10 の親チケット [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) に束ねました。
+Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の実装と独立レビュー、統合の作業と PR #342 のレビュー・CI、マージの後の `main` の CI の中で見つけた問題を 12 件起票しました。どれも Wave 8 を統合した dev ビルドで再現してから起票し、Wave 10 の親チケット [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) に束ねました。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
@@ -1877,8 +1878,9 @@ Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functio
 | [GA52](GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | 不具合（借用検査） | 受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文の `Iterator.next (ref mut it)`）の結果が、すべての引数の借用を持つ | 不要（PR の前に健全性の独立したレビューを受ける） |
 | [GA53](GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | 不具合（実行時） | `--trap-mode return` の Mach-O で、大きい領域を伸ばしてから解放したメモリが残る（GA28 の経路を追跡ヒープでは外した） | 不要 |
 | [GA54](GA54-windows-run-prints-linker-import-library-line.md) | 不具合（CLI の出力） | Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す | 不要 |
+| [GA55](GA55-test-runner-spawn-fails-with-text-file-busy.md) | 不具合（テストの実行） | テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる | 不要 |
 
 ### 進め方
 
-- Wave 10 のレーンは、型推論の GA46 → GA47 → GA50 → GA51、借用検査の GA48 → GA49 → GA52、CI の GA45、原因の調査の GA44・GA54、実行時の GA53 の 5 本です（`PW10` の D3）。GA44 は、原因の箇所が分かった後に、型推論か借用検査のレーンへ移します。
-- 11 件は、完了済みの Wave 8 の親 `PW08` に依存し、Wave 9 の完了を待ちません（`PW10` の D2）。
+- Wave 10 のレーンは、型推論の GA46 → GA47 → GA50 → GA51、借用検査の GA48 → GA49 → GA52、CI の GA45 → GA55、原因の調査の GA44・GA54、実行時の GA53 の 5 本です（`PW10` の D3）。GA44 は、原因の箇所が分かった後に、型推論か借用検査のレーンへ移します。
+- 12 件は、完了済みの Wave 8 の親 `PW08` に依存し、Wave 9 の完了を待ちません（`PW10` の D2）。

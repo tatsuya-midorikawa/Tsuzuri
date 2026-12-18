@@ -271,6 +271,7 @@ macOS（arm64）で、GA28 の「再現」のプログラムの `peak memory foo
 ### CI（PR #342）
 
 - 1 回目の `ci:full` では、`ci.yml`（14 ジョブ）、`docs.yml`、Repo KB、spec rules が通り、`windows.yml` の win32-x64 tests-2 で GA32 のテスト `open_value_expressions_are_lent_to_reference_parameters` が失敗した。`tsuzuri run` の標準エラーに、MSVC のリンカーが import library を報告する行が入ったためで、コンパイラの不具合ではない。GA32 のコミットでテストを直し、`tsuzuri run` がこの行を出す件を GA54 にした。
+- マージの後の `main`（`1a5cc5bd`）では、`ci.yml`・`windows.yml`・IDE が通り、`targets.yml` の linux-arm64 tests-1 で 1 つのテストがテストランナーを起動できず（ETXTBSY）に 1 回失敗し、再実行で通った。Wave 8 の変更とは関係がなく、[GA55](../../_features/GA55-test-runner-spawn-fails-with-text-file-busy.md) にした。
 
 ### 委任で決定した判断
 
