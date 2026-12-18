@@ -145,7 +145,7 @@ impl FunctionEmitter<'_, '_> {
             {
                 for (slot, ty) in added {
                     let zero = format!("  store {} zeroinitializer, ptr {slot}", self.ty(&ty));
-                    self.lines.insert(init_pos, zero);
+                    self.insert_line(init_pos, zero);
                     init_pos += 1;
                 }
             }

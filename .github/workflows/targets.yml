@@ -474,6 +474,18 @@ jobs:
           TSUZURI_RANGE_FLAGS=audit node tests/control.mjs target/release/tsuzuri
           TSUZURI_RANGE_FLAGS=proven node tests/control.mjs target/release/tsuzuri
           node tests/integer_ranges_fuzz.mjs target/release/tsuzuri 20 1 3
+      # PR62: random programs that own values, with every drop written and a trap where the default would leave out a drop that
+      # is needed or keep one that is the second. The plan does not depend on the host, so one host runs it and no macOS runner
+      # (G65). Every host runs tests/fixtures/drop_plan in this mode with the Rust tests.
+      - name: Drop plan (audit mode)
+        if: ${{ !cancelled() && matrix.host == 'linux-arm64' && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
+        run: |
+          export TSUZURI_CLANG="$LLVM_PREFIX/bin/clang"
+          export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
+          TSUZURI_DROP_PLAN=audit TSUZURI_PROGFUZZ_KIND=owned node tests/progfuzz.mjs target/release/tsuzuri 20 101 4
+          # Jumps out of loops, and out of the condition of a `while`.
+          TSUZURI_DROP_PLAN=audit node tests/control.mjs target/release/tsuzuri
+          TSUZURI_DROP_PLAN=audit node tests/last_use_fuzz.mjs target/release/tsuzuri 20 201 4
       - name: UTF SIMD and scalar fallbacks
         if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: |

@@ -277,8 +277,11 @@ fn string_identity_keeps_literal_and_length_only_optimizations() {
         let body = function(&ir, "length");
         assert!(body.contains("icmp ult i64"), "{body}");
         assert!(body.contains("9007199254740991"), "{body}");
+        // The text moves out of the parameter, which then has nothing to drop (PR62), and is freed
+        // once, after its length was read.
         let body = function(&ir, "moved");
-        assert!(body.contains("store %tz.string zeroinitializer"), "{body}");
+        assert!(!body.contains("store %tz.string zeroinitializer"), "{body}");
+        assert_eq!(body.matches("call void @tz.free(").count(), 1, "{body}");
     }
 }
 

@@ -2855,7 +2855,7 @@ mod tests {
         assert_eq!(
             dynamic,
             [
-                // The loop over `KEY_ENVIRONMENT` (`hash_key_environment_with`) and the range-flags variable in `cache.rs`.
+                // The loop over `KEY_ENVIRONMENT` (`hash_key_environment_with`) and the loop over the variables that choose the emitted IR in `cache.rs`.
                 ("cache.rs", "var_os(", "variable"),
                 ("cache.rs", "var_os(", "variable"),
                 ("driver.rs", "var_os(", "variable"),

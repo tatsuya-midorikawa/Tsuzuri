@@ -1349,6 +1349,8 @@ impl FunctionEmitter<'_, '_> {
             // A local without a slot owns nothing, so no drop asks for the frames of its storage.
             if let Some(slot) = self.locals.get(&local.id) {
                 self.frame_slots.insert(slot.clone(), frames.clone());
+                // A drop tests the slot for the storage of the frame.
+                self.make_dynamic(local.id);
             }
             self.frame_locals.insert(local.id, frames);
         }
