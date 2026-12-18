@@ -144,6 +144,31 @@ fn partial_application_is_alloc() {
 }
 
 #[test]
+fn giving_a_function_to_its_own_first_argument_is_alloc() {
+    let uses = "\ndef use_one :: own (i64 -> i64) -> i64 = \\g -> g 1\n\
+                def use_two :: own (i64 -> i64 -> i64) -> i64 = \\g -> g 1 2";
+    // The call applies `g` to its first argument before it evaluates the second one.
+    no_alloc(
+        "def rec foldr :: own (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \\g last i ->\n    if i == 0 then last else g i (foldr g last (i - 1))",
+    );
+    no_alloc(&format!(
+        "def f :: own (i64 -> i64 -> i64) -> i64 = \\g -> g 1 (use_two g){uses}"
+    ));
+    // It does not apply `g` at all where its first argument leaves the function.
+    no_alloc(&format!(
+        "def f :: own (i64 -> i64) -> bool -> i64 = \\g stop -> g (if stop then return use_one g else 3){uses}"
+    ));
+    alloc(
+        &format!("def f :: own (i64 -> i64) -> i64 = \\g -> g (use_one g){uses}"),
+        "copies a function value",
+    );
+    alloc(
+        &format!("def f :: own (i64 -> i64 -> i64) -> i64 = \\g -> g (use_two g) 1{uses}"),
+        "copies a function value",
+    );
+}
+
+#[test]
 fn matched_tuple_of_arrays_is_alloc() {
     alloc(
         "def f :: i64 -> i64 = \\n ->\n    match ([1, 2], [3, 4]) with\n    | (a, b) -> a[0] + b[1] + n",

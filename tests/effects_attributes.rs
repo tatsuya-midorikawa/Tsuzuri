@@ -177,6 +177,35 @@ fn no_copy_rejects_an_implicit_array_copy() {
     );
 }
 
+/// A call applies its function to the first argument before it evaluates the others. Only the first
+/// one therefore gets a copy of what holds the function.
+#[test]
+fn no_copy_rejects_the_holder_of_a_function_as_its_first_argument() {
+    let source = |body: &str| {
+        format!(
+            "record Stage {{ one: i64 -> i64, two: i64 -> i64 -> i64, data: [i64] }}\n\
+             def size :: own Stage -> i64 = \\s -> s.data.length\n\
+             def count :: own [i64 -> i64 -> i64] -> i64 = \\fs -> fs.length\n\
+             @no_copy\ndef f :: i64 -> i64 = \\n ->\n    \
+             let s = Stage {{ one: \\x -> x + n, two: \\x y -> x + y + n, data: Array.init n (\\i -> i) }}\n    \
+             let fs = [(\\(x: i64) (y: i64) -> x + y + n)]\n    \
+             {body}\n{MAIN}"
+        )
+    };
+    accepts(&source("s.two 1 (size s) + fs[0] 1 (count fs)"));
+    for (body, argument) in [
+        ("s.one (size s) + fs.length", "s)"),
+        ("s.two (size s) 1 + fs.length", "s)"),
+        ("fs[0] (count fs) 1 + s.data.length", "fs)"),
+    ] {
+        let source = source(body);
+        let error = rejects(&source, "E1031", "effect_copy_in_no_copy");
+        let at = source.rfind(argument).unwrap();
+        let end = at + argument.len() - 1;
+        assert_eq!(error.span.start..error.span.end, at..end, "{body}");
+    }
+}
+
 #[test]
 fn no_copy_follows_calls() {
     let source = format!(

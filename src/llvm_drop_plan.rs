@@ -38,9 +38,9 @@
 //!   locals that are still static: every drop of them was decided without reading the slot.
 //!
 //! So a move that the plan does not model costs the old lowering, not correctness. To teach it a new
-//! way to move a local, such as a call that consumes a function value (PR65), let [`Planner`] `take`
-//! the place where `read` leaves it now, by the predicate that the emitter asks too, and write the
-//! move with `read_place`, which tells `note_moved`.
+//! way to move a local, let [`Planner`] `take` the place where `read` leaves it now, by the predicate
+//! that the emitter asks too, and write the move with `read_place`, which tells `note_moved`.
+//! `Planner::callee` does so for a call that consumes a function value (PR65).
 //!
 //! The emitter does not check the second: [`Planner`] has to send every jump where the emitter sends
 //! it. If it calls a local live at an exit that a path reaches after a move, the value is freed
@@ -230,26 +230,7 @@ impl DropPlan {
         borrowed: &BTreeSet<usize>,
         budget: usize,
     ) -> Self {
-        let mut planner = Planner {
-            module,
-            single_use,
-            last_uses,
-            borrowed: borrowed.clone(),
-            names: BTreeMap::new(),
-            types: BTreeMap::new(),
-            owned: Vec::new(),
-            flow: Some(Rc::default()),
-            loops: Vec::new(),
-            returns: None,
-            touched: Vec::new(),
-            dynamic: BTreeSet::new(),
-            counts: BTreeMap::new(),
-            written_over: BTreeMap::new(),
-            order: 0,
-            depth: 0,
-            budget,
-            plan: Self::default(),
-        };
+        let mut planner = Planner::new(module, single_use, last_uses, borrowed, budget);
         for parameter in &function.parameters {
             planner.own(parameter);
         }
@@ -440,6 +421,35 @@ struct Planner<'a> {
 }
 
 impl<'a> Planner<'a> {
+    fn new(
+        module: &'a CheckedModule,
+        single_use: &'a BTreeSet<usize>,
+        last_uses: &'a LastUses,
+        borrowed: &BTreeSet<usize>,
+        budget: usize,
+    ) -> Self {
+        Self {
+            module,
+            single_use,
+            last_uses,
+            borrowed: borrowed.clone(),
+            names: BTreeMap::new(),
+            types: BTreeMap::new(),
+            owned: Vec::new(),
+            flow: Some(Rc::default()),
+            loops: Vec::new(),
+            returns: None,
+            touched: Vec::new(),
+            dynamic: BTreeSet::new(),
+            counts: BTreeMap::new(),
+            written_over: BTreeMap::new(),
+            order: 0,
+            depth: 0,
+            budget,
+            plan: DropPlan::default(),
+        }
+    }
+
     fn finish(mut self) -> DropPlan {
         if self.budget == 0 {
             return DropPlan::default();
@@ -734,6 +744,16 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Evaluates the function of a call, which reads a place where it is unless it consumes the value
+    /// there (`FunctionEmitter::borrows_callee`).
+    fn callee(&mut self, callee: &'a TypedExpr) {
+        if self.last_uses.consumes(callee) {
+            self.take(callee);
+        } else {
+            self.read(callee);
+        }
+    }
+
     /// Evaluates the indexes and references of a place.
     fn inside(&mut self, place: &'a TypedExpr) {
         match &place.kind {
@@ -782,10 +802,9 @@ impl<'a> Planner<'a> {
                     self.take(right);
                     self.flow = join(skipped, self.flow.take());
                 }
-                // A call reads the function that it calls in place.
                 BinaryOp::Pipe => {
                     self.take(left);
-                    self.read(right);
+                    self.callee(right);
                 }
                 // Only a concatenation takes its strings.
                 _ if left.ty.is_string() && *operator != BinaryOp::Add => {
@@ -798,7 +817,7 @@ impl<'a> Planner<'a> {
                 }
             },
             Call(callee, arguments) => {
-                self.read(callee);
+                self.callee(callee);
                 for argument in arguments {
                     self.take(argument);
                 }
@@ -1258,6 +1277,67 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// Whether evaluating `later` may free the value in `place`, which a call reads where it is and
+    /// uses after them: whether they move a local that holds the place or that leads to it. What moves
+    /// on a path that leaves the call does not count.
+    pub(super) fn frees_lent<'e>(&'e self, place: &'e TypedExpr, later: &[&'e TypedExpr]) -> bool {
+        fn locals<'e>(expression: &'e TypedExpr, found: &mut BTreeMap<usize, &'e Type>) {
+            if let TypedExprKind::Local(id) = expression.kind {
+                found.insert(id, &expression.ty);
+            }
+            for child in expression.children() {
+                locals(child, found);
+            }
+        }
+        let mut holders = BTreeMap::new();
+        locals(place, &mut holders);
+        holders.retain(|id, ty| {
+            ty.needs_drop(&self.module.types())
+                && later
+                    .iter()
+                    .any(|expression| call_specialization::mentions_local(expression, *id))
+        });
+        if holders.is_empty() {
+            return false;
+        }
+        let mut planner = Planner::new(
+            self.module,
+            &self.single_use,
+            &self.last_uses,
+            &self.borrowed_locals,
+            last_use::BUDGET,
+        );
+        planner.owned.extend(holders.keys());
+        planner.types.clone_from(&holders);
+        for expression in later {
+            planner.take(expression);
+        }
+        // A part of the local that does not overlap the place may move.
+        let lent = planner.place(place);
+        let overlaps = |id: usize, moved: &Path| {
+            !matches!(&lent, Some(Place { root, path: Some(path) })
+                if *root == id && !path.starts_with(moved) && !moved.starts_with(path))
+        };
+        planner.budget == 0
+            || holders.keys().any(|id| {
+                if planner.dynamic.contains(id) {
+                    return true;
+                }
+                // The state after `later` does not show a move whose local has a new value.
+                if self.mutated_locals.contains(id) {
+                    let steps = planner.plan.moves.values();
+                    return steps
+                        .chain(planner.plan.bindings.values())
+                        .any(|step| step.root == *id && overlaps(*id, &step.path));
+                }
+                match planner.flow.as_ref().and_then(|flow| flow.get(id)) {
+                    None => false,
+                    Some(None) => true,
+                    Some(Some(moved)) => moved.keys().any(|path| overlaps(*id, path)),
+                }
+            })
+    }
+
     /// Gives the innermost scope the slot of the local `id`, which it drops at its end.
     pub(super) fn own_slot(&mut self, id: usize, slot: String, ty: &Type) {
         if self.globals.drop_plan == DropPlanMode::Audit && self.drop_plan.is_static(id) {
@@ -1627,7 +1707,7 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
                     function,
                     &module,
                     &call_specialization::single_use_locals(&function.body),
-                    &LastUses::analyze(function, &module),
+                    &LastUses::analyze(function, &module, true),
                     &BTreeSet::new(),
                     budget,
                 )
@@ -1956,6 +2036,34 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
         let source = "def f :: own Vec<i64> -> i64 = \\v -> sink v";
         assert!(Case::new(source).is_static("v"));
         assert_eq!(Case::with_budget(source, 1).plan, DropPlan::default());
+    }
+
+    #[test]
+    fn a_call_moves_the_function_value_at_its_last_use() {
+        let twice = Case::new(
+            "def f :: own (i64 -> i64) -> i64 = \\g ->\n    let n = g 1\n    if n > 9 then return n\n    let m = g 2\n    n + m",
+        );
+        assert!(twice.is_static("g"));
+        assert!(!twice.moved_at(Exit::Jump(twice.at("return n", 0)), "g"));
+        assert!(twice.moved_at(Exit::Tail(twice.at("n + m", 0)), "g"));
+        let repeated = Case::new(
+            "def f :: own (i64 -> i64) -> i64 = \\g ->\n    let mut n = 0\n    for i in 0 ..< 3 do n = n + g i\n    n + 1",
+        );
+        assert!(repeated.is_static("g"));
+        assert!(!repeated.moved_at(Exit::Tail(repeated.at("n + 1", 1)), "g"));
+        let skipped = Case::new(
+            "def f :: bool -> own (i64 -> i64) -> i64 = \\c g ->\n    let n = if c then g 1 else 2\n    n + 1",
+        );
+        assert!(!skipped.is_static("g"));
+        // Only the called field has moved: the rest of the record drops.
+        let field = Case::new(
+            "record Both { g: i64 -> i64, data: [i64] }\ndef f :: own Both -> i64 = \\b ->\n    let n = b.data[0] + b.g 1\n    n + 1",
+        );
+        assert!(field.is_static("b"));
+        let exit = Exit::Tail(field.at("n + 1", 1));
+        assert!(!field.moved_at(exit, "b"));
+        let moved = &field.plan.exits[&exit].moved[&field.local("b")];
+        assert_eq!(moved.keys().collect::<Vec<_>>(), [&vec![0]]);
     }
 
     #[test]

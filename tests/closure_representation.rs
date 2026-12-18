@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
 use tsuzuri::{analyze, analyze_modules, llvm};
 
+use crate::common::{CODE, platform};
+
 /// Four kinds of function values: a function used as a value, a capture that fits a pointer, an
 /// environment on the heap, and a partial application.
 const MIX: &str = "def inc :: i64 -> i64
@@ -793,6 +795,243 @@ test "escaping partial applications keep valid heap closures" =
                     result.failure,
                     result.output
                 );
+            }
+        }
+    }
+}
+
+/// Calls of function values that own what they captured. The bodies of `pushes` and `sums` consume it.
+const CALLS: &str = "record Work { run: i64 -> Vec<i64>, data: [i64] }
+record Named { run: i64 -> Vec<i64>, name: string }
+def pushes :: i64 -> (i64 -> Vec<i64>) = \\n ->
+    let items = Vec.of_array [n]
+    \\x -> Vec.push_owned x items
+def sums :: i64 -> (i64 -> i64 -> Vec<i64>) = \\n ->
+    let items = Vec.of_array [n]
+    \\x y -> Vec.push_owned (x + y) items
+def once :: own (i64 -> Vec<i64>) -> Vec<i64> = \\f -> f 1
+def piped :: own (i64 -> Vec<i64>) -> Vec<i64> = \\f -> 1 |> f
+def curried :: own (i64 -> i64 -> Vec<i64>) -> Vec<i64> = \\f -> f 1 2
+def twice :: own (i64 -> Vec<i64>) -> (Vec<i64> * Vec<i64>) = \\f -> (f 1, f 2)
+def looped :: own (i64 -> Vec<i64>) -> i64 -> i64 = \\f n ->
+    let mut sum = 0
+    for i in 0 ..< n do sum = sum + Vec.len (ref (f i))
+    sum
+def after_loop :: own (i64 -> Vec<i64>) -> i64 -> Vec<i64> = \\f n ->
+    let mut sum = 0
+    for i in 0 ..< n do sum = sum + Vec.len (ref (f i))
+    f sum
+def field :: own Work -> Vec<i64> = \\w -> w.run 1
+def last_field :: own Work -> Vec<i64> = \\w -> w.run w.data[0]
+def named_field :: own Named -> Vec<i64> = \\w -> w.run 1
+def lent :: ref Work -> Vec<i64> = \\w -> w.run 1
+def framed :: i64 -> bool -> i64 = \\n up ->
+    let m = n * n
+    let f = if up then \\x -> x + m * n else \\x -> x * m - n
+    f 10
+";
+
+/// The body of `Main.<name>`, and for each call of a function value in it whether it borrows the
+/// value.
+fn calls(ir: &str, name: &str) -> (String, Vec<bool>) {
+    let start = ir.find(&format!("@tz.fn.Main.{name}(")).unwrap();
+    let start = ir[..start].rfind("define internal ").unwrap();
+    let body = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
+    let borrows = body
+        .lines()
+        .filter_map(|line| line.split_once(", i1 ")?.1.strip_suffix(')'))
+        .map(|borrow| borrow == "true")
+        .collect();
+    (body.to_owned(), borrows)
+}
+
+/// A call consumes the function value that it reads for the last time (PR65): the adapter moves the
+/// captures into the body, nothing copies the environment, and the caller has nothing left to drop.
+/// Any earlier call, and a call in a loop of a value from outside of it, borrows the value.
+#[test]
+fn a_call_consumes_a_function_value_at_its_last_use() {
+    let module = analyze(CALLS).unwrap();
+    // Whoever holds an owner of an `Arc` sees when the environment that captured another one goes.
+    let watched = analyze(&format!(
+        "{CALLS}def owners :: ref Arc<i64> -> i64 = \\a -> Arc.strong_count a\n"
+    ))
+    .unwrap();
+    for (wasm, windows) in CODE {
+        let _platform = platform(windows);
+        let kind = format!("wasm={wasm} windows={windows}");
+        // The audit of the drop plan keeps the drops that this test counts.
+        let emit = |module| {
+            let options = llvm::EmitOptions {
+                entry: llvm::Entry::Library,
+                wasm,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: llvm::Allocator::System,
+                f16: llvm::F16Path::Soft,
+            };
+            llvm::emit_with_drop_plan(module, options, llvm::DropPlanMode::Static).unwrap()
+        };
+        let (ir, watched) = (emit(&module), emit(&watched));
+        assert_eq!(ir, emit(&module));
+        for (name, borrows) in [
+            ("once", &[false][..]),
+            ("piped", &[false]),
+            ("curried", &[false, false]),
+            ("twice", &[true, false]),
+            ("after_loop", &[true, false]),
+            ("field", &[false]),
+        ] {
+            let (body, calls) = self::calls(&ir, name);
+            assert_eq!(calls, borrows, "{name} {kind}\n{body}");
+            for copy_or_drop in ["@tz.env.clone.", "@tz.closure.clone", "@tz.closure.drop"] {
+                assert!(!body.contains(copy_or_drop), "{name} {kind}\n{body}");
+            }
+        }
+        // The rest of the record still drops.
+        assert_eq!(calls(&ir, "field").0.matches("@tz.free(").count(), 1);
+        for name in ["looped", "last_field", "named_field", "lent"] {
+            let (body, calls) = calls(&ir, name);
+            assert_eq!(calls, [true], "{name} {kind}\n{body}");
+        }
+        // The environment of a closure that only reads is in the frame, and the call lends it. A heap
+        // environment has the call to itself: it consumes the environment, and nothing is left to drop.
+        let (body, calls) = calls(&ir, "framed");
+        assert_eq!(calls, [!windows], "framed {kind}\n{body}");
+        assert_eq!(
+            body.contains("@tz.alloc("),
+            windows,
+            "framed {kind}\n{body}"
+        );
+        let mut absent = vec!["@tz.env.clone.", "@tz.closure.clone"];
+        if windows {
+            absent.push("@tz.closure.drop");
+        }
+        for name in absent {
+            assert!(!body.contains(name), "framed {kind}\n{body}");
+        }
+        for (name, borrows) in [
+            ("once", &[true][..]),
+            ("piped", &[true]),
+            ("curried", &[true, false]),
+            ("twice", &[true, true]),
+            ("after_loop", &[true, true]),
+            ("field", &[true]),
+        ] {
+            let (body, calls) = self::calls(&watched, name);
+            assert_eq!(calls, borrows, "watched {name} {kind}\n{body}");
+        }
+    }
+}
+
+/// A call reads its function before the arguments and applies it after the first one. If that argument
+/// moves what holds the function, or a later argument what a callback argument borrows, one of them is
+/// a copy.
+#[test]
+fn an_argument_does_not_free_the_function_of_its_call() {
+    let prelude = "record Named { run: i64 -> i64, name: string, data: [i64] }
+def apply :: own (i64 -> i64) -> i64 -> i64 = \\f x -> f x
+def wrap :: own (i64 -> i64) -> (i64 -> i64) = \\f -> \\x -> f (x + 1)
+def length :: own Named -> i64 = \\n -> n.name.length
+def shared :: own Arc<Named> -> i64 = \\n -> n.name.length
+def first :: own [i64 -> i64] -> i64 = \\fs -> fs[0] 1
+def scaled :: own [i64] -> i64 -> i64 = \\items x -> items[x]
+def same :: ref Named -> ref Named = \\n -> n
+record Stage { step: i64 -> i64 -> i64, data: [i64] }
+def size :: own Stage -> i64 = \\s -> s.data.length
+def second :: own (i64 -> i64 -> i64) -> i64 = \\f -> f 1 2
+def both :: own (i64 -> i64) -> own (i64 -> i64) -> i64 = \\f g -> f 1 + g 2
+";
+    for (source, copied) in [
+        // The argument gets the copy, and the function stays where it is.
+        (
+            "own (i64 -> i64) -> i64 = \\f -> f ((wrap f) 1)",
+            "@tz.closure.clone(",
+        ),
+        (
+            "own [i64 -> i64] -> i64 = \\fs -> fs[0] (first fs)",
+            "@tz.alloc(",
+        ),
+        // A value that is not Copy moves, so the call copies the function out of it.
+        (
+            "own Named -> i64 = \\n -> n.run (length n)",
+            "@tz.closure.clone(",
+        ),
+        (
+            "own Named -> i64 = \\n -> (same (ref n)).run (length n)",
+            "@tz.closure.clone(",
+        ),
+        (
+            "own Arc<Named> -> i64 = \\n -> n.run (shared n)",
+            "@tz.closure.clone(",
+        ),
+        (
+            "own Named -> i64 = \\n -> (scaled n.data) (length n)",
+            "@tz.alloc(",
+        ),
+    ] {
+        let module = analyze(&format!("{prelude}def f :: {source}\n")).unwrap();
+        for (wasm, windows) in CODE {
+            let _platform = platform(windows);
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            let (body, _) = calls(&ir, "f");
+            assert!(
+                body.contains(copied),
+                "{source} wasm={wasm} windows={windows}\n{body}"
+            );
+        }
+    }
+    for (source, borrowed) in [
+        // No argument moves the part of the holder where the function is.
+        (
+            "own (i64 -> i64) -> i64 = \\f -> f (f 1)",
+            &[true, true][..],
+        ),
+        ("own Named -> i64 = \\n -> n.run n.name.length", &[true]),
+        (
+            "own Named -> i64 = \\n -> n.run (n.run n.data[0])",
+            &[true, true],
+        ),
+        // The first application borrows the function, and the second argument moves it or its holder.
+        (
+            "own (i64 -> i64 -> i64) -> i64 = \\f -> f 1 (second f)",
+            &[true, false],
+        ),
+        (
+            "own Stage -> i64 = \\s -> s.step 1 (size s)",
+            &[true, false],
+        ),
+        (
+            "own [i64 -> i64 -> i64] -> i64 = \\fs -> fs[0] 1 (Array.len (ref fs))",
+            &[true, false],
+        ),
+        // Every call uses the closure where it is.
+        (
+            "own [i64] -> i64 = \\xs -> { let g = \\x -> xs[x]; apply g (apply g 1) }",
+            &[],
+        ),
+        (
+            "own [i64] -> i64 = \\xs -> { let g = \\x -> xs[x]; both g g }",
+            &[],
+        ),
+        (
+            "own [i64] -> i64 = \\xs -> { let g = \\x -> xs[x]; both g (\\x -> g (x + 1)) }",
+            &[],
+        ),
+        (
+            "own [i64] -> i64 = \\xs -> { let g = \\x y -> xs[x] + y; g 1 (second g) }",
+            &[],
+        ),
+    ] {
+        let module = analyze(&format!("{prelude}def f :: {source}\n")).unwrap();
+        for (wasm, windows) in CODE {
+            let _platform = platform(windows);
+            let kind = format!("wasm={wasm} windows={windows}");
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            let (body, borrows) = calls(&ir, "f");
+            assert_eq!(borrows, borrowed, "{source} {kind}\n{body}");
+            for copy in ["@tz.closure.clone", "@tz.env.clone."] {
+                assert!(!body.contains(copy), "{source} {kind}\n{body}");
             }
         }
     }

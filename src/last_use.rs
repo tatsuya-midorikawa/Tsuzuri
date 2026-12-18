@@ -6,17 +6,25 @@ use crate::check::{
     TypedExprKind, TypedMatchArm,
 };
 use crate::diagnostic::Span;
+use crate::llvm::call_specialization::{field_root, may_mutate};
 use crate::syntax::BinaryOp;
 
 /// A position of the typed body, the key of the analyses that the emitter asks while it writes.
 pub(crate) type SpanKey = (Option<usize>, usize, usize);
 type ReadKey = (SpanKey, usize);
 type Live = BTreeSet<usize>;
-/// The most expressions that an analysis of one body visits; a larger body gets no results.
+/// The most expressions that an analysis of one body visits; a larger body gets no results. The emitter analyses a body
+/// with `consuming_calls` and `copies::sites` without it, and the emitter must not give up where `copies::sites` does
+/// not: it would copy reads that the inventory lists as moves. So the analysis with `consuming_calls` never counts more
+/// visits than the other, and what only it does (`Analysis::lend`) counts none.
 pub(crate) const BUDGET: usize = 100_000;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LastUses {
+    /// Whether a call consumes the function value that it reads at the last use (PR65).
+    consuming_calls: bool,
+    /// The locals that a call never consumes: their closures move none of their captures.
+    pub(crate) called_in_place: BTreeSet<usize>,
     reads: BTreeSet<ReadKey>,
     bindings: BTreeSet<SpanKey>,
     /// Pattern bindings of heap-bearing or large `Copy` types that are read-only in their arm
@@ -31,13 +39,28 @@ pub(crate) fn key(span: Span) -> SpanKey {
 }
 
 impl LastUses {
-    pub(crate) fn analyze(function: &CheckedFunction, module: &CheckedModule) -> Self {
-        Self::with_budget(function, module, BUDGET)
+    /// The last uses in `function`; those of the function values in fields, for the calls that would
+    /// consume them, only if `consuming_calls` (PR65).
+    pub(crate) fn analyze(
+        function: &CheckedFunction,
+        module: &CheckedModule,
+        consuming_calls: bool,
+    ) -> Self {
+        Self::with_budget(function, module, consuming_calls, BUDGET).unwrap_or_default()
     }
 
-    fn with_budget(function: &CheckedFunction, module: &CheckedModule, budget: usize) -> Self {
+    /// `None` where the analysis gives up: it needs more than `budget` visits, or the body is nested too deeply.
+    fn with_budget(
+        function: &CheckedFunction,
+        module: &CheckedModule,
+        consuming_calls: bool,
+        budget: usize,
+    ) -> Option<Self> {
         let mut analysis = Analysis {
             module,
+            consuming_calls,
+            applies_locals: false,
+            lent: Vec::new(),
             excluded: BTreeSet::new(),
             b3_roots: BTreeMap::new(),
             call_borrowed_roots: BTreeMap::new(),
@@ -57,11 +80,11 @@ impl LastUses {
             );
         }
         if !analysis.classify_borrows(function) {
-            return Self::default();
+            return None;
         }
         analysis.visit(&function.body, &mut Live::new(), 0);
         if analysis.exhausted {
-            return Self::default();
+            return None;
         }
         let bindings: BTreeSet<SpanKey> = analysis
             .bindings
@@ -69,7 +92,9 @@ impl LastUses {
             .filter_map(|(k, last)| last.then_some(k))
             .collect();
         let readonly_views = collect_readonly_copy_views(function, module, &bindings);
-        Self {
+        Some(Self {
+            consuming_calls,
+            called_in_place: BTreeSet::new(),
             reads: analysis
                 .reads
                 .into_iter()
@@ -77,11 +102,19 @@ impl LastUses {
                 .collect(),
             bindings,
             readonly_views,
-        }
+        })
     }
 
+    /// Whether `expression` reads a local for the last time: all of it, or the function value in a
+    /// field of it that a call consumes (`consuming_calls`).
     pub(crate) fn moves_read(&self, expression: &TypedExpr) -> bool {
-        matches!(expression.kind, TypedExprKind::Local(id) if self.moves_read_at(expression.span, id))
+        field_root(expression).is_some_and(|(local, _)| self.moves_read_at(expression.span, local))
+    }
+
+    /// Whether a call of the function value in `callee` consumes it where a read would move it.
+    pub(crate) fn consumes(&self, callee: &TypedExpr) -> bool {
+        self.consuming_calls
+            && !matches!(callee.kind, TypedExprKind::Local(id) if self.called_in_place.contains(&id))
     }
 
     pub(crate) fn moves_read_at(&self, span: Span, local: usize) -> bool {
@@ -108,6 +141,17 @@ fn root(mut expression: &TypedExpr) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// In a `Live` set: a call has read its function from the local and has not applied it yet. A path that
+/// leaves the call has no such entry.
+fn held(local: usize) -> usize {
+    usize::MAX - local
+}
+
+/// Whether nothing after this point reads the local or what a call has read from it.
+fn unread(live: &Live, local: usize) -> bool {
+    !live.contains(&local) && !live.contains(&held(local))
 }
 
 fn expr_addr(expression: &TypedExpr) -> usize {
@@ -220,6 +264,12 @@ struct LoopContext {
 
 struct Analysis<'a> {
     module: &'a CheckedModule,
+    consuming_calls: bool,
+    /// Whether some call applies a function value that a local holds.
+    applies_locals: bool,
+    /// The locals of which a call around this point may use a part where it is, after this argument. If
+    /// a call here took a function out of one, that call would have to copy the part before.
+    lent: Vec<usize>,
     excluded: Live,
     b3_roots: BTreeMap<usize, Live>,
     call_borrowed_roots: BTreeMap<usize, Live>,
@@ -347,8 +397,12 @@ impl Analysis<'_> {
                         all_borrows.push((expression, id));
                     }
                 }
-                Call(..) => {
+                Call(callee, _) => {
+                    self.applies_locals |= root(callee).is_some();
                     calls.push((expression, depth));
+                }
+                Binary(BinaryOp::Pipe, _, callee) => {
+                    self.applies_locals |= root(callee).is_some();
                 }
                 Block { bindings, .. } => {
                     for (local, init) in bindings {
@@ -593,6 +647,14 @@ impl Analysis<'_> {
                     self.record(expression, id, false);
                     self.mark_live(live, id);
                 }
+                // Like an opaque read of a local, this vetoes a last use at the same position.
+                TypedExprKind::Field(..)
+                    if self.consuming_calls && matches!(expression.ty, Type::Function(..)) =>
+                {
+                    if let Some((id, _)) = field_root(expression) {
+                        self.record(expression, id, false);
+                    }
+                }
                 TypedExprKind::Break | TypedExprKind::Continue => {
                     if let Some(context) = self.loops.last() {
                         live.extend(&context.exit);
@@ -623,6 +685,67 @@ impl Analysis<'_> {
         }
     }
 
+    /// Visits the function that a call applies. A field of a local is read there for the last time if
+    /// nothing reads the local again.
+    fn callee(&mut self, callee: &TypedExpr, live: &mut Live, depth: usize) {
+        if self.consuming_calls
+            && let Some((id, _)) = field_root(callee)
+        {
+            self.record(callee, id, unread(live, id) && !self.lent.contains(&id));
+            match &callee.kind {
+                TypedExprKind::Field(record, _) => self.opaque(record, live, depth),
+                _ => self.mark_live(live, id),
+            }
+        } else {
+            self.visit(callee, live, depth);
+        }
+    }
+
+    /// Adds to `lent` what a call of `callee` may use where it is for each of its `arguments` but the last, which no
+    /// argument follows. The result is the length of `lent` after each of them, so that an argument finds lent what
+    /// the ones before it lend. Only the emitter lends (`consuming_calls`), so this spends none of the budget
+    /// (`BUDGET`): the emitter must not give up where `copies::sites` does not.
+    fn lend(&mut self, callee: &TypedExpr, arguments: &[TypedExpr]) -> Vec<usize> {
+        let mut lent_after = Vec::new();
+        if let Some((_, earlier)) = arguments.split_last()
+            && self.consuming_calls
+            && self.applies_locals
+        {
+            let builtin = crate::kg::sites::called_builtin(self.module, callee).is_some();
+            for argument in earlier {
+                let callback = builtin && matches!(argument.ty, Type::Function(..));
+                self.lend_roots(argument, callback);
+                lent_after.push(self.lent.len());
+            }
+        }
+        lent_after
+    }
+
+    /// Adds to `lent` the roots of what the closures in `argument` capture and, if `argument` is the function value
+    /// that a builtin calls (`callback`), the root of `argument` itself.
+    fn lend_roots(&mut self, argument: &TypedExpr, callback: bool) {
+        use TypedExprKind::*;
+        let mut pending = vec![(argument, callback)];
+        while let Some((expression, lent)) = pending.pop() {
+            match &expression.kind {
+                Closure(_, captures) => {
+                    pending.extend(captures.iter().map(|capture| (capture, true)));
+                }
+                Record(fields) => pending.extend(fields.iter().map(|(_, value)| (value, false))),
+                // A partial application captures its arguments. A function that makes a record passes
+                // closures on.
+                Call(function, arguments) => {
+                    if let Function(FunctionRef::User(id)) = function.kind {
+                        let partial = arguments.len() < self.module.functions[id].parameters.len();
+                        pending.extend(arguments.iter().map(|argument| (argument, partial)));
+                    }
+                }
+                _ if lent => self.lent.extend(root(expression)),
+                _ => {}
+            }
+        }
+    }
+
     fn visit(&mut self, expression: &TypedExpr, live: &mut Live, depth: usize) {
         if !self.spend(depth) {
             return;
@@ -640,7 +763,7 @@ impl Analysis<'_> {
             | Error
             | Construct { payload: None, .. } => {}
             Local(id) => {
-                self.record(expression, *id, !live.contains(id));
+                self.record(expression, *id, unread(live, *id));
                 self.mark_live(live, *id);
             }
             Unary(_, value)
@@ -668,6 +791,12 @@ impl Analysis<'_> {
                 live.extend(conditional);
                 self.visit(a, live, depth + 1);
             }
+            Binary(BinaryOp::Pipe, argument, callee)
+                if self.consuming_calls && field_root(callee).is_some() =>
+            {
+                self.callee(callee, live, depth + 1);
+                self.opaque(argument, live, depth + 1);
+            }
             Binary(BinaryOp::Pipe, ..) => self.opaque(expression, live, depth),
             // A25: the temporary that a read parameter borrows is evaluated as a value before
             // the call (`operand_borrow`). When it is a `match` that makes an anonymous union,
@@ -689,10 +818,30 @@ impl Analysis<'_> {
                 if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
                     live.extend(roots);
                 }
-                for argument in arguments.iter().rev() {
+                let outer = self.lent.len();
+                let lent_after = self.lend(callee, arguments);
+                for (index, argument) in arguments.iter().enumerate().skip(1).rev() {
+                    // The arguments before this one lend, the ones after it do not.
+                    let lent = lent_after.get(index - 1).copied().unwrap_or(outer);
+                    self.lent.truncate(lent);
                     self.visit(argument, live, depth + 1);
                 }
-                self.visit(callee, live, depth + 1);
+                self.lent.truncate(outer);
+                if let Some(first) = arguments.first() {
+                    // The call applies its function after this argument. Where an argument may change what
+                    // holds the function, the call works on a copy (`FunctionEmitter::borrows_callee`).
+                    let function = root(callee).map(held).filter(|_| {
+                        !arguments
+                            .iter()
+                            .any(|argument| may_mutate(argument, self.module))
+                    });
+                    let entered = function.is_some_and(|function| live.insert(function));
+                    self.visit(first, live, depth + 1);
+                    if entered && let Some(function) = function {
+                        live.remove(&function);
+                    }
+                }
+                self.callee(callee, live, depth + 1);
             }
             Record(fields) => {
                 for (_, value) in fields.iter().rev() {
@@ -781,7 +930,7 @@ impl Analysis<'_> {
                 *live = self.match_round(arms, &exit, &fall, depth);
                 live.remove(&local.id);
                 let owned = !value.is_place()
-                    || matches!(value.kind, Local(id) if !live.contains(&id) && !self.excluded.contains(&id));
+                    || matches!(value.kind, Local(id) if unread(live, id) && !self.excluded.contains(&id));
                 if self.recording {
                     self.record_bindings(local.id, arms, owned);
                 }
@@ -1633,13 +1782,243 @@ mod tests {
         )
         .unwrap();
         let function = module.functions.iter().find(|f| f.name == "f").unwrap();
-        let first = LastUses::analyze(function, &module);
+        let first = LastUses::analyze(function, &module, false);
         assert!(!first.reads.is_empty());
-        assert_eq!(first, LastUses::analyze(function, &module));
+        assert_eq!(first, LastUses::analyze(function, &module, false));
+        assert!(LastUses::with_budget(function, &module, false, 1).is_none());
+    }
+
+    const RECORDS: &str = "\
+record Both { f: i64 -> i64, g: i64 -> i64, data: [i64] }
+record Outer { both: Both, size: i64 }
+record Fix { step: ref Fix -> i64 -> i64 }
+record Curried { step: i64 -> i64 -> i64, data: [i64] }
+record Tag { tag: i64 }
+def run :: own (i64 -> i64) -> i64 -> i64 = \\g x -> g x
+def both :: own (i64 -> i64) -> own (i64 -> i64) -> i64 -> i64 = \\f g x -> f (g x)
+def read :: ref i64 -> i64 = \\x -> deref x
+def plus :: i64 -> i64 -> i64 = \\a x -> a + x
+";
+
+    /// Whether each call in the body of `f` reads its function for the last time, in the order of the
+    /// source. `f` takes a value `b` of type `ty`.
+    fn last_calls(ty: &str, body: &str, consuming_calls: bool) -> Vec<bool> {
+        fn walk(expression: &TypedExpr, see: &mut dyn FnMut(&TypedExpr)) {
+            if let TypedExprKind::Call(callee, _) | TypedExprKind::Binary(BinaryOp::Pipe, _, callee) =
+                &expression.kind
+                && field_root(callee).is_some()
+            {
+                see(callee);
+            }
+            for child in expression.children() {
+                walk(child, see);
+            }
+        }
+        let source = format!("{RECORDS}def f :: own {ty} -> i64 = \\b ->\n    {body}\n0\n");
+        let module = crate::analyze(&source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+        let last_uses = LastUses::analyze(function, &module, consuming_calls);
+        let mut calls = BTreeMap::new();
+        walk(&function.body, &mut |callee| {
+            calls.insert(callee.span.start, last_uses.moves_read(callee));
+        });
+        calls.into_values().collect()
+    }
+
+    #[test]
+    fn a_call_reads_a_field_last_where_nothing_reads_the_local_again() {
+        for (body, last) in [
+            ("b.f 1", &[true][..]),
+            ("1 |> b.f", &[true]),
+            ("b.f 1 + b.g 2", &[false, true]),
+            ("b.f 1 + b.data[0]", &[false]),
+            ("b.data[0] + b.f 1", &[true]),
+            // A call applies its function after the first argument, which therefore leaves the local
+            // alone. A pipe reads its function after the left side.
+            ("b.f (b.g 2)", &[false, false]),
+            ("(b.g 2) |> b.f", &[false, true]),
+            ("if b.f 1 > 0 then b.g 2 else 3", &[false, true]),
+            ("if 1 > 0 then b.f 2 else b.g 3", &[true, true]),
+            ("let c = b\n    b.f 1 + c.g 2", &[true, true]),
+            (
+                "let mut n = 0\n    for i in 0 ..< 3 do n = n + b.f i\n    n",
+                &[false],
+            ),
+            (
+                "let mut n = 0\n    while true do\n        n = n + 1\n        if n == 3 then\n            n = b.f n\n            break\n    n",
+                &[true],
+            ),
+        ] {
+            assert_eq!(last_calls("Both", body, true), last, "{body}");
+            assert!(
+                last_calls("Both", body, false).iter().all(|last| !last),
+                "{body}"
+            );
+        }
+        assert_eq!(last_calls("Outer", "b.both.f b.size", true), [false]);
+        assert_eq!(last_calls("Outer", "b.size + b.both.f 1", true), [true]);
+        // The call still reads the record, of which the function value is a part.
+        assert_eq!(last_calls("Fix", "b.step (ref b) 1", true), [false]);
+    }
+
+    #[test]
+    fn a_call_reads_a_local_last_as_any_expression_does() {
+        for (body, last) in [
+            ("b 1", &[true][..]),
+            ("b 1 + b 2", &[false, true]),
+            ("b (b 1)", &[false, false]),
+            (
+                "let mut n = 0\n    for i in 0 ..< 3 do n = n + b i\n    n + b 3",
+                &[false, true],
+            ),
+        ] {
+            for consuming_calls in [false, true] {
+                let calls = last_calls("(i64 -> i64)", body, consuming_calls);
+                assert_eq!(calls, last, "{body}");
+            }
+        }
+        assert_eq!(last_calls("(i64 -> i64)", "1 |> b", true), [true]);
         assert_eq!(
-            LastUses::with_budget(function, &module, 1),
-            LastUses::default()
+            last_calls("(i64 -> i64)", "(b 1) |> b", true),
+            [false, true]
         );
+    }
+
+    #[test]
+    fn a_call_is_done_with_its_function_after_the_first_argument() {
+        for (body, last) in [
+            ("b 1 (b 2 3)", [false, true]),
+            ("(b 1) (b 2 3)", [false, true]),
+            ("b (b 1 2) 3", [false, false]),
+        ] {
+            for consuming_calls in [false, true] {
+                let calls = last_calls("(i64 -> i64 -> i64)", body, consuming_calls);
+                assert_eq!(calls, last, "{body}");
+            }
+            let body = body.replace("b ", "b.step ");
+            assert_eq!(last_calls("Curried", &body, true), last, "{body}");
+        }
+        // Where an argument may change the function, the call works on a copy. `return` leaves the call.
+        for body in [
+            "let mut n = 0\n    b ({ n = n + 1; b n })",
+            "b (if 1 > 0 then return b 2 else 3)",
+        ] {
+            for consuming_calls in [false, true] {
+                let calls = last_calls("(i64 -> i64)", body, consuming_calls);
+                assert_eq!(calls, [false, true], "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_does_not_consume_out_of_what_an_earlier_argument_lends() {
+        for (body, last) in [
+            ("run (\\x -> x) (b.g 1)", true),
+            ("run (\\x -> b.f x) (b.g 1)", false),
+            ("run b.f (b.g 1)", true),
+            ("(Array.update 0 b.f [b.g 1])[0]", false),
+            // Each argument finds lent what every argument before it lends.
+            ("both (\\x -> x) (\\x -> x) (b.g 1)", true),
+            ("both (\\x -> b.f x) (\\x -> x) (b.g 1)", false),
+            ("both (\\x -> x) (\\x -> b.f x) (b.g 1)", false),
+        ] {
+            assert_eq!(last_calls("Both", body, true), [last], "{body}");
+        }
+    }
+
+    /// `copies::sites` analyses a body without `consuming_calls`, the emitter with it. An emitter that gave up
+    /// where `copies::sites` did not would copy reads that the inventory lists as moves: a compiler built with
+    /// debug assertions panics, and the warnings and `@no_copy` miss the copies of any other build.
+    #[test]
+    fn the_analysis_of_the_emitter_finishes_wherever_that_of_the_inventory_does() {
+        const MANY: &str = "def many :: own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> own i64 -> i64 = \\a _b _c _d _e _f _g h -> a + h\n";
+        for (ty, body) in [
+            // The earlier arguments of a call are lent to the later ones.
+            ("(i64 -> i64)", "many 1 2 3 4 5 6 7 8 + b 1"),
+            ("Both", "many 1 2 3 4 5 6 7 8 + b.f 1"),
+            ("Both", "many (b.f 1) (b.g 2) 3 4 5 6 7 (b.f 8)"),
+            ("Both", "b.f 1 + b.g 2"),
+            ("Both", "3 |> b.f"),
+            (
+                "Both",
+                "let mut n = 0\n    for i in 0 ..< 3 do n = n + b.f i\n    n",
+            ),
+        ] {
+            let source =
+                format!("{RECORDS}{MANY}def f :: own {ty} -> i64 = \\b ->\n    {body}\n0\n");
+            let module = crate::analyze(&source)
+                .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+            let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+            let visits = |consuming_calls| {
+                (1..BUDGET)
+                    .find(|&budget| {
+                        LastUses::with_budget(function, &module, consuming_calls, budget).is_some()
+                    })
+                    .unwrap_or_else(|| panic!("{body}"))
+            };
+            let (inventory, emitter) = (visits(false), visits(true));
+            assert!(
+                emitter <= inventory,
+                "{body}: {emitter} visits, not {inventory}"
+            );
+        }
+    }
+
+    /// The places where a call is no last use although nothing reads the local after it, which
+    /// `docs/language/01-overview-and-declarations.md` lists.
+    #[test]
+    fn a_call_in_an_expression_that_does_not_move_is_not_a_last_use() {
+        for (body, last) in [
+            ("a + b.f 2", true),
+            ("a + read (ref (b.f 2))", false),
+            ("a + String.len $\"{b.f 2}\"", false),
+            ("a + [1, 2, 3, 4][b.f 2 % 4]", false),
+            ("a + ((b.f 2) |> plus 1)", false),
+            (
+                "a + match (try { b.f 2 } with | e -> e) with | Ok n -> n | Error _ -> 6",
+                false,
+            ),
+            (
+                "let t = Tag { tag: 0 }\n    a + ({ t with tag = b.f 2 }).tag",
+                false,
+            ),
+            (
+                "match a with\n    | 1 when b.f 2 > 0 -> 1\n    | _ -> 0",
+                false,
+            ),
+        ] {
+            let body = format!("let a = b.f 1\n    {body}");
+            assert_eq!(last_calls("Both", &body, true), [false, last], "{body}");
+        }
+    }
+
+    #[test]
+    fn a_read_at_the_position_of_a_called_field_vetoes_its_last_use() {
+        let source = format!(
+            "{RECORDS}def f :: own Both -> (i64 * (i64 -> i64)) = \\b -> (b.f 1, b.f)\n0\n"
+        );
+        let mut module = crate::analyze(&source).unwrap();
+        let function = module.functions.iter_mut().find(|f| f.name == "f").unwrap();
+        let TypedExprKind::Tuple(values) = &mut function.body.kind else {
+            panic!("tuple")
+        };
+        values.reverse();
+        let TypedExprKind::Call(callee, _) = &values[1].kind else {
+            panic!("call")
+        };
+        let (position, callee) = (callee.span, callee.clone());
+        let last_use = |module: &CheckedModule| {
+            let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+            LastUses::analyze(function, module, true).moves_read(&callee)
+        };
+        assert!(last_use(&module));
+        let function = module.functions.iter_mut().find(|f| f.name == "f").unwrap();
+        let TypedExprKind::Tuple(values) = &mut function.body.kind else {
+            panic!("tuple")
+        };
+        values[0].span = position;
+        assert!(!last_use(&module));
     }
 
     #[test]
@@ -1652,7 +2031,7 @@ mod tests {
         };
         values[1].span = values[0].span;
         let function = module.functions.iter().find(|f| f.name == "f").unwrap();
-        assert!(LastUses::analyze(function, &module).reads.is_empty());
+        assert!(LastUses::analyze(function, &module, false).reads.is_empty());
     }
 
     #[test]
@@ -1667,6 +2046,9 @@ mod tests {
             };
         }
         let function = module.functions.iter().find(|f| f.name == "f").unwrap();
-        assert_eq!(LastUses::analyze(function, &module), LastUses::default());
+        assert_eq!(
+            LastUses::analyze(function, &module, false),
+            LastUses::default()
+        );
     }
 }

@@ -1,0 +1,387 @@
+// A call consumes a function value at its last use (PR65), and no argument of a call frees what the call
+// uses where it is. The closures compute from what they captured, so an environment that was freed or
+// changed too early changes a result.
+
+record Pair { f: i64 -> i64, g: i64 -> i64, data: [i64] }
+record Named { run: i64 -> i64, name: string, data: [i64] }
+record Wide { pad: [i64; 12], run: i64 -> i64, data: [i64] }
+record Fix { step: ref Fix -> i64 -> i64 }
+record Stage { step: i64 -> i64 -> i64, data: [i64] }
+
+@inline(never)
+def kept :: own [i64] -> [i64] = \items -> items
+
+// Returns its argument after it has filled the blocks that were free with other numbers.
+@inline(never)
+def churn :: own i64 -> i64 = \n ->
+    let four = Array.init 64 (\i -> [9000 + i, 9001, 9002, 9003])
+    let two = Array.init 64 (\i -> [9000 + i, 9001])
+    let one = Array.init 64 (\i -> [9000 + i])
+    n + four[0][0] + two[0][0] + one[0][0] - 27000
+
+// `reads n x` is n, n + 1, n + 2 or n + 3 by `x % 4`, plus 10 * x. Its body only reads the array.
+def reads :: own i64 -> (i64 -> i64) = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    \x -> items[x % 4] + 10 * x
+
+// `consumes n x` is 2 * n + x. Its body takes the array, so a call that borrows copies it.
+def consumes :: own i64 -> (i64 -> i64) = \n ->
+    let items = kept [n, n]
+    \x -> total items + x
+
+@inline(never)
+def total :: own [i64] -> i64 = \items ->
+    let mut sum = 0
+    for item in items do sum = sum + item
+    sum
+
+@inline(never)
+def apply :: own (i64 -> i64) -> own i64 -> i64 = \f x -> f x
+@inline(never)
+def apply_twice :: own (i64 -> i64) -> own i64 -> i64 = \f x -> f x + f (x + 1)
+def wrap :: own (i64 -> i64) -> (i64 -> i64) = \f -> \x -> f (x + 1)
+@inline(never)
+def pair :: own i64 -> Pair = \n -> Pair { f: reads n, g: consumes n, data: kept [n, 7] }
+@inline(never)
+def named :: own i64 -> Named = \n -> Named { run: reads n, name: $"a name that does not fit in a short string {n}", data: kept [n, 8] }
+
+// The number of blocks that `run` allocates more than it frees, and its result.
+def leaks :: own (unit -> i64) -> (i64 * i64) = \run ->
+    let start = Alloc.snapshot ()
+    let result = run ()
+    let used = Alloc.since start
+    (used.allocs - used.frees, result)
+
+// ---- The last use
+
+def pushes :: own i64 -> (i64 -> Vec<i64>) = \n ->
+    let items = Vec.push_owned n (Vec.with_cap 4)
+    \x -> Vec.push_owned x items
+@inline(never)
+def push_once :: own (i64 -> Vec<i64>) -> Vec<i64> = \f -> f 7
+@inline(never)
+def push_twice :: own (i64 -> Vec<i64>) -> (Vec<i64> * Vec<i64>) = \f -> (f 7, f 8)
+
+test "the last call moves what the closure captured" =
+    let once = pushes 5
+    let start = Alloc.snapshot ()
+    let out = push_once once
+    let used = Alloc.since start
+    // The call frees the environment and gives the vector away.
+    Test.is_true (used.allocs == 0 && used.frees == 1 && Vec.len (ref out) == 2 && out[0] == 5 && out[1] == 7)
+
+test "a call before the last one works on a copy" =
+    let twice = pushes 5
+    let start = Alloc.snapshot ()
+    let (one, two) = push_twice twice
+    let used = Alloc.since start
+    Test.is_true (used.allocs == 2 && used.frees == 2 && one[0] + one[1] * 10 == 75 && two[0] + two[1] * 10 == 85)
+
+@inline(never)
+def in_loop :: own (i64 -> i64) -> own i64 -> i64 = \f rounds ->
+    let mut sum = 0
+    for i in 0 ..< rounds do sum = sum + f i
+    sum
+@inline(never)
+def after_loop :: own (i64 -> i64) -> own i64 -> i64 = \f rounds ->
+    let mut sum = 0
+    for i in 0 ..< rounds do sum = sum + f i
+    sum * 1000 + f 1
+@inline(never)
+def made_in_loop :: own i64 -> i64 = \rounds ->
+    let mut sum = 0
+    for i in 0 ..< rounds do
+        let f = consumes i
+        sum = sum + f 1
+    sum
+@inline(never)
+def leaves_loop :: own (i64 -> i64) -> own i64 -> i64 = \f stop ->
+    let mut i = 0
+    while true do
+        i = i + 1
+        if i == stop then
+            i = f i
+            break
+    i
+@inline(never)
+def refilled :: own (i64 -> i64) -> own i64 -> i64 = \first rounds ->
+    let mut f = first
+    let mut sum = 0
+    for i in 0 ..< rounds do
+        sum = sum + f 1
+        f = consumes i
+    sum
+
+test "a loop calls the same closure in every round" =
+    // 0 + 1 + 2 and three times 2 * 5; 10 + 3 * 10 = 13 * 1000 + 11.
+    let rounds = leaks (\() -> in_loop (consumes 5) 3 + after_loop (consumes 5) 3)
+    let inner = leaks (\() -> made_in_loop 4 + leaves_loop (consumes 5) 3 + refilled (consumes 9) 3)
+    // 2 * (0 + 1 + 2 + 3) + 4, then 13, then (19 + 1 + 3).
+    Test.is_true (rounds == (0, 33 + 33011) && inner == (0, 16 + 13 + 23))
+
+@inline(never)
+def two_fields :: own Pair -> i64 = \p -> p.f 1 * 1000 + p.g 2
+@inline(never)
+def after_other_field :: own Pair -> i64 = \p ->
+    let items = p.data
+    let first = p.g 2
+    items[1] * 1000 + first
+@inline(never)
+def before_other_field :: own Pair -> i64 = \p ->
+    let first = p.g 2
+    first * 1000 + p.data[0]
+@inline(never)
+def one_branch :: own Pair -> bool -> i64 = \p flag -> (if flag then p.g 1 else 5) * 2
+@inline(never)
+def by_pointer :: own Wide -> i64 = \w -> w.data[0] * 1000 + w.run w.pad[3]
+
+test "a call takes one field and leaves the others" =
+    let first = leaks (\() -> two_fields (pair 3) + after_other_field (pair 4))
+    let second = leaks (\() -> before_other_field (pair 5) + one_branch (pair 6) true + one_branch (pair 6) false)
+    let wide = leaks (\() -> by_pointer (Wide { pad: FixedArray.init (\i -> i), run: consumes 6, data: kept [9] }))
+    // 14 * 1000 + 8 and 7 * 1000 + 10; 12 * 1000 + 5, 26 and 10; 9 * 1000 + 15.
+    Test.is_true (first == (0, 14008 + 7010) && second == (0, 12005 + 26 + 10) && wide == (0, 9015))
+
+@inline(never)
+def piped :: own (i64 -> i64) -> i64 = \f -> (1 |> f) * 1000 + (2 |> f)
+def three :: own i64 -> (i64 -> i64 -> i64) = \n ->
+    let items = kept [n, n]
+    \x y -> total items + x * 10 + y
+@inline(never)
+def staged :: own (i64 -> i64 -> i64) -> i64 = \f ->
+    let g = f 1
+    let h = f 2
+    g 3 * 10000 + h 4 + h 5
+@inline(never)
+def jumps :: own (i64 -> i64) -> bool -> i64 = \f flag -> f (if flag then return 1 else 2)
+@inline(never)
+def guarded :: own (i64 -> i64) -> own i64 -> i64 = \f n ->
+    match n with
+    | 1 when f 1 > 1000 -> 1
+    | 1 -> 2
+    | _ -> 3
+@inline(never)
+def optional :: own Maybe<i64 -> i64> -> i64 = \m ->
+    match m with
+    | Some f -> f 4
+    | None -> 0
+@inline(never)
+def caught :: own (i64 -> i64) -> own i64 -> i64 = \f n ->
+    match (try { let m = f 1; @checked m + n } with | e -> e) with
+    | Ok sum -> sum
+    | Error _ -> 6
+
+test "pipes, partial applications, jumps and patterns consume too" =
+    let calls = leaks (\() -> piped (consumes 5) + staged (three 5) + jumps (consumes 5) true + jumps (consumes 5) false)
+    let patterns = leaks (\() -> guarded (consumes 5) 1 + guarded (consumes 5) 2 + optional (Some (consumes 5)) + optional None)
+    let handled = leaks (\() -> caught (consumes 5) 1 + caught (consumes 5) 9223372036854775807)
+    // 11 * 1000 + 12, then 23 * 10000 + 34 + 35, then 1 and 12; 2 + 3 + 14; 12 + 6.
+    Test.is_true (calls == (0, 11012 + 230069 + 13) && patterns == (0, 19) && handled == (0, 18))
+
+def rec count :: own i64 -> own (i64 -> i64) -> i64 = \n k ->
+    if n == 0 then k 0 else count (n - 1) (\v -> k (v + 1))
+@inline(never)
+def again :: own Fix -> own i64 -> i64 = \fix n -> fix.step (ref fix) n
+
+test "a closure runs the closure that it holds, or itself" =
+    let items = kept [3, 4]
+    let fix = leaks (\() ->
+        let seven = kept items
+        again (Fix { step: \self n -> (if n == 0 then total seven else self.step self (n - 1) + 1) }) 5)
+    Test.is_true (leaks (\() -> count 1000 (consumes 2)) == (0, 1004) && fix == (0, 12))
+
+@inline(never)
+def stays :: own i64 -> bool -> i64 = \n flag ->
+    let a = kept [n]
+    let start = Alloc.snapshot ()
+    let f = if flag then \(x: i64) -> x + a[0] * n else \(x: i64) -> x * a[0] - n
+    let result = f 10
+    let used = Alloc.since start
+    result * 10 + used.allocs
+
+// Native code for Windows keeps the environment of a local closure on the heap. Its block is the one that
+// `stays` allocates, and the call frees it. Elsewhere the environment is in the frame.
+@cfg(os = "windows")
+const ENVIRONMENT_BLOCKS: i64 = 1
+@cfg(not(os = "windows"))
+const ENVIRONMENT_BLOCKS: i64 = 0
+
+test "a call of a closure that only reads copies nothing that it captured" =
+    // `f 10` is 10 + 3 * 3 = 19 or 10 * 3 - 3 = 27. `stays` gives it times 10, plus the blocks that it allocated.
+    Test.is_true (stays 3 true == 190 + ENVIRONMENT_BLOCKS && stays 3 false == 270 + ENVIRONMENT_BLOCKS)
+
+// ---- The first argument of a call leaves its function alone
+
+@inline(never)
+def argument_applies :: own (i64 -> i64) -> i64 = \f -> f (churn (apply f 1))
+@inline(never)
+def argument_wraps :: own (i64 -> i64) -> i64 = \f -> f (churn ((wrap f) 1))
+@inline(never)
+def argument_calls :: own (i64 -> i64) -> i64 = \f -> f (churn (f (f 1)))
+@inline(never)
+def argument_binds :: own (i64 -> i64) -> i64 = \f -> f ({ let g = f; churn (apply g 2) })
+
+test "an argument takes the function that is called" =
+    // reads 4 1 = 15 and reads 4 15 = 157; wrap gives reads 4 2 = 26, then 266; consumes 4 x = 8 + x.
+    let reading = leaks (\() -> argument_applies (reads 4) + argument_wraps (reads 4))
+    let consuming = leaks (\() -> argument_applies (consumes 4) + argument_wraps (consumes 4))
+    // reads 4 1 = 15, reads 4 15 = 157, reads 4 157 = 1575; reads 4 2 = 26, reads 4 26 = 266.
+    let nested = leaks (\() -> argument_calls (reads 4) + argument_binds (reads 4))
+    let nested_consuming = leaks (\() -> argument_calls (consumes 4) + argument_binds (consumes 4))
+    Test.is_true (reading == (0, 157 + 266) && consuming == (0, 17 + 18)
+        && nested == (0, 1575 + 266) && nested_consuming == (0, 25 + 18))
+
+@inline(never)
+def takes_pair :: own Pair -> i64 = \p -> p.f 1 + p.data[1]
+@inline(never)
+def takes_named :: own Named -> i64 = \n -> n.data[1]
+@inline(never)
+def takes_all :: own [i64 -> i64] -> i64 = \fs -> fs[0] 1 + fs[1] 2
+@inline(never)
+def copy_holder :: own Pair -> i64 = \p -> p.f (churn (takes_pair p))
+@inline(never)
+def record_holder :: own Named -> i64 = \n -> n.run (churn (takes_named n))
+@inline(never)
+def matched_holder :: own Maybe<Named> -> i64 = \m ->
+    match m with
+    | Some n -> n.run (churn (takes_named n))
+    | None -> 0
+@inline(never)
+def array_holder :: own [i64 -> i64] -> i64 = \fs -> fs[1] (churn (takes_all fs))
+def same :: ref Named -> ref Named = \n -> n
+@inline(never)
+def behind_reference :: own Named -> i64 = \n -> (same (ref n)).run (churn (takes_named n))
+@inline(never)
+def other_part :: own Pair -> i64 = \p -> p.f (churn (total p.data))
+
+test "an argument takes the holder of the function that is called" =
+    // reads 4 1 + 7 = 22, reads 4 22 = 226; reads 4 8 = 84.
+    let records = leaks (\() -> copy_holder (pair 4) + record_holder (named 4))
+    let matched = leaks (\() -> matched_holder (Some (named 4)) + behind_reference (named 4))
+    // reads 4 1 = 15, consumes 5 2 = 12, consumes 5 27 = 37; 4 + 7 = 11, reads 4 11 = 117.
+    let others = leaks (\() -> array_holder [reads 4, consumes 5] + other_part (pair 4))
+    Test.is_true (records == (0, 226 + 84) && matched == (0, 84 + 84) && others == (0, 37 + 117))
+
+@inline(never)
+def lent_callback :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    apply_twice f (churn ((wrap f) 1))
+@inline(never)
+def lent_closure :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    f (churn ((wrap f) 1))
+def scaled :: own [i64] -> own i64 -> i64 = \items x -> items[x % 2] + 10 * x
+@inline(never)
+def lent_capture :: own Named -> i64 = \n -> apply_twice (scaled n.data) (churn (takes_named n))
+
+test "an argument takes what a callback argument borrows" =
+    // reads 4 2 = 26: reads 4 26 + reads 4 27 = 266 + 277, and reads 4 26; n.data is 4 and 8: 84 + 98.
+    let callbacks = leaks (\() -> lent_callback 4 + lent_closure 4)
+    Test.is_true (callbacks == (0, 543 + 266) && leaks (\() -> lent_capture (named 4)) == (0, 84 + 98))
+
+// ---- A call applies its function to the first argument before it evaluates the second one
+
+// `picks n x y` is n + y for an even x and n + 1 + y for an odd one.
+def picks :: own i64 -> (i64 -> i64 -> i64) = \n ->
+    let items = kept [n, n + 1]
+    \x y -> items[x % 2] + y
+def rec fold_right :: own (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64 = \f last i ->
+    if i == 0 then last else f i (fold_right f last (i - 1))
+@inline(never)
+def fold_known :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1]
+    fold_right (\x y -> items[x % 2] + y) 0 10
+@inline(never)
+def takes_stage :: own Stage -> i64 = \s -> s.data[0]
+@inline(never)
+def run_pick :: own (i64 -> i64 -> i64) -> i64 = \f -> f 1 2
+@inline(never)
+def run_picks :: own [i64 -> i64 -> i64] -> i64 = \fs -> fs[0] 1 2 + fs[1] 2 1
+@inline(never)
+def then_function :: own (i64 -> i64 -> i64) -> i64 = \f -> f 1 (churn (run_pick f))
+@inline(never)
+def then_record :: own Stage -> i64 = \s -> s.step 1 (takes_stage s)
+@inline(never)
+def then_array :: own [i64 -> i64 -> i64] -> i64 = \fs -> fs[1] 1 (churn (run_picks fs))
+
+test "the second argument takes the function that is called" =
+    // Ten steps of 5 or 6. Each makes one partial application, which copies what the closure captured.
+    let unknown = picks 5
+    let start = Alloc.snapshot ()
+    let sum = fold_right unknown 0 10
+    let used = Alloc.since start
+    // 6 + 9. Only the partial application copies: the array of the record moves.
+    let stage = Stage { step: picks 5, data: kept [9] }
+    let before = Alloc.snapshot ()
+    let staged = then_record stage
+    let record_used = Alloc.since before
+    Test.is_true (sum == 55 && used.allocs == 20 && staged == 15 && record_used.allocs == 2)
+    // 6 + 2 = 8 and 6 + 8 = 14; (8 + 8) = 16 and 8 + 16 = 24.
+    let others = leaks (\() -> then_function (picks 5) + then_array [picks 5, picks 7])
+    Test.is_true (others == (0, 14 + 24) && leaks (\() -> fold_known 5) == (0, 55))
+
+// ---- A call that uses a known closure where it is keeps it for later arguments
+
+// The array takes the functions that its caller puts into it.
+@inline(never)
+def run_first :: own [i64 -> i64] -> i64 = \fs -> fs[0] 1
+@inline(never)
+def fill :: own [i64 -> i64] -> [i64] = \fs -> kept [fs[0] 1, 2]
+def same_function :: own (i64 -> i64) -> (i64 -> i64) = \f -> f
+@inline(never)
+def apply_both :: own (i64 -> i64) -> own (i64 -> i64) -> i64 = \f g -> f 1 * 1000 + g 2
+
+@inline(never)
+def lent_twice :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    apply_both f f + apply f (apply f 1)
+@inline(never)
+def lent_then_moved :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    apply f (churn (run_first [f]))
+@inline(never)
+def lent_then_matched :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    apply f (churn (match f with | g -> run_first [g]))
+@inline(never)
+def called_then_moved :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) (y: i64) -> items[x % 4] + 10 * y
+    f 2 (churn ({ let g = f; run_first [g 1] }))
+
+test "an argument takes a closure that its call uses" =
+    // reads 4 1 = 15 and reads 4 2 = 26; reads 4 15 = 157.
+    let twice = leaks (\() -> lent_twice 4)
+    let moved = leaks (\() -> lent_then_moved 4 + lent_then_matched 4)
+    // 5 + 10 * 1 = 15, then 6 + 10 * 15.
+    Test.is_true (twice == (0, 15026 + 157) && moved == (0, 157 + 157) && leaks (\() -> called_then_moved 4) == (0, 156))
+
+@inline(never)
+def apply_three :: own (unit -> i64) -> own i64 -> own i64 -> i64 = \f x y -> f () * 10000 + x * 100 + y
+@inline(never)
+def run_now :: own [unit -> i64] -> i64 = \fs -> fs[0] ()
+@inline(never)
+def lent_inside :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \() -> items[1] + items[2]
+    let cell = OnceValue.create ()
+    apply_three f (deref (OnceValue.get (ref cell) f)) (churn (run_now [f]))
+@inline(never)
+def updated :: own i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let f = \(x: i64) -> items[x % 4] + 10 * x
+    let direct = Array.update 1 f (fill [f])
+    let g = \(x: i64) -> items[x % 4] + 20 * x
+    let passed = Array.update 1 (same_function g) (fill [g])
+    let h = \(x: i64) -> n * x + 1
+    let scalar = Array.update 1 (same_function h) (fill [h])
+    (direct[0] + direct[1]) * 1000000 + (passed[0] + passed[1]) * 1000 + scalar[0] + scalar[1]
+
+test "an argument takes the function of a builtin" =
+    // 15 + 26 = 41; 25 + 46 = 71; 5 + 9 = 14. 5 + 6 = 11, three times.
+    Test.is_true (leaks (\() -> updated 4) == (0, 41071014) && leaks (\() -> lent_inside 4) == (0, 111111))

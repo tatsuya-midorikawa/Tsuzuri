@@ -1,3 +1,4 @@
+use tsuzuri::driver::{self, Target, TestOptions};
 use tsuzuri::{analyze, llvm};
 
 fn body<'a>(ir: &'a str, name: &str) -> &'a str {
@@ -692,5 +693,70 @@ fn a53_top_level_view_borrow_ends_at_last_use() {
     for (source, code) in rejected {
         let err = analyze(source).expect_err(source);
         assert_eq!(err.code, code, "{source}\n{}", err.message);
+    }
+}
+
+/// A program whose function `t` calls `many`, a function of `width` parameters, `calls` times, calls the function value
+/// that its parameter holds, and gives an array away at its last read. A test block checks what `t (\x -> x + 1)`
+/// returns, which is worked out here (1 for `xs[0]`, the first and the last argument of each call of `many`, 2 for `f 1`
+/// and 3 for `pair_sum xs`), and that `t` allocates the array once: it gives the array away and does not copy it.
+fn wide_calls(calls: usize, width: usize) -> String {
+    let parameters: Vec<_> = (0..width)
+        .map(|j| match j {
+            0 => "a0".to_string(),
+            j if j + 1 == width => format!("a{j}"),
+            j => format!("_a{j}"),
+        })
+        .collect();
+    let mut source = format!(
+        "@inline(never)\ndef kept :: own [i64] -> [i64] = \\items -> items\n\
+         @inline(never)\ndef pair_sum :: own [i64] -> i64 = \\xs -> xs[0] + xs[1]\n\
+         @inline(never)\ndef many :: {}i64 = \\{} -> a0 + a{}\n\
+         @inline(never)\ndef t :: own (i64 -> i64) -> i64 = \\f ->\n    let xs = kept [1, 2, 3]\n    let mut acc = xs[0]\n",
+        "own i64 -> ".repeat(width),
+        parameters.join(" "),
+        width - 1
+    );
+    let mut expected = 1 + 2 + 3;
+    for call in 0..calls {
+        let arguments: Vec<_> = (0..width).map(|j| ((call + j) % 7).to_string()).collect();
+        source += &format!("    acc = acc + many {}\n", arguments.join(" "));
+        expected += call % 7 + (call + width - 1) % 7;
+    }
+    source
+        + &format!(
+            "    acc = acc + f 1\n    acc + pair_sum xs\n\n\
+             test \"t\" =\n    let start = Alloc.snapshot ()\n    let result = t (\\x -> x + 1)\n    \
+             let used = Alloc.since start\n    \
+             Test.is_true (result == {expected} && used.allocs == 1 && used.frees == 1)\n"
+        )
+}
+
+/// The emitter and `copies::sites` (which lists the copies that the emitter may make) analyse a body for the last uses of
+/// its reads, each within `last_use::BUDGET` visits. The emitter must not give up where `copies::sites` does not: it would
+/// copy `xs`, which `copies::sites` lists as moved, and a compiler built with debug assertions panics. The emitter once
+/// gave up first on 20 calls of 120 arguments and on 150 calls of 40 arguments.
+#[test]
+fn a_function_of_wide_calls_still_gives_its_array_away_at_the_last_read() {
+    for (calls, width) in [(20, 120), (150, 40)] {
+        let module = analyze(&wide_calls(calls, width))
+            .unwrap_or_else(|error| panic!("{calls} calls of {width}: {}", error.message));
+        for target in [Target::Native, Target::Wasm32] {
+            let report = driver::run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{calls} calls of {width}: {}", error.message));
+            assert_eq!(report.results.len(), 1);
+            assert_eq!(
+                report.results[0].failure.as_deref(),
+                None,
+                "{calls} calls of {width} arguments on {target:?}\n{}",
+                report.results[0].output
+            );
+        }
     }
 }

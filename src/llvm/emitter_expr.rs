@@ -72,6 +72,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else {
                 BTreeSet::new()
             },
+            lent_closures: Vec::new(),
             borrowed_field_paths: BTreeMap::new(),
             borrowed_slot_paths: BTreeMap::new(),
             preserve_borrowed_fields: false,
@@ -208,7 +209,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         );
         self.mutated_locals = call_specialization::mutated_locals(self.function);
         self.single_use = call_specialization::single_use_locals(&self.function.body);
-        self.last_uses = last_use::LastUses::analyze(self.function, self.module);
+        self.last_uses =
+            last_use::LastUses::analyze(self.function, self.module, self.globals.consuming_calls);
+        if self.globals.consuming_calls {
+            self.last_uses.called_in_place = self.closures_called_in_place();
+        }
         self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
@@ -2505,8 +2510,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
         if take && expression.ty.needs_drop(&self.module.types()) {
             if self.clones_on_take(expression) {
+                // The environment that a call copies to keep its function is no implicit copy (A31).
                 #[cfg(debug_assertions)]
-                self.note_copy(expression);
+                if !self.is_lent_closure(expression) {
+                    self.note_copy(expression);
+                }
                 return self.clone_value(&expression.ty, &value);
             }
             let zeroed = self.lines.len();
@@ -2536,16 +2544,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         value
     }
 
-    /// Taking a Copy place copies it, except at the only use of an owned local.
+    /// Taking a Copy place copies it, except at the only use of an owned local that no call around it
+    /// uses.
     pub(in crate::llvm) fn clones_on_take(&self, expression: &TypedExpr) -> bool {
-        !matches!(expression.kind, TypedExprKind::Local(id) if self.moving_bindings.contains(&id))
-            && drop_plan::copies_on_take(
-                expression,
-                &self.module.types(),
-                &self.single_use,
-                &self.last_uses,
-                &self.borrowed_locals,
-            )
+        self.is_lent_closure(expression)
+            || !matches!(expression.kind, TypedExprKind::Local(id) if self.moving_bindings.contains(&id))
+                && drop_plan::copies_on_take(
+                    expression,
+                    &self.module.types(),
+                    &self.single_use,
+                    &self.last_uses,
+                    &self.borrowed_locals,
+                )
     }
 
     #[cfg(debug_assertions)]
@@ -3307,7 +3317,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     // `temp |> f` borrows the temporary until `f` returns.
                     let mut cleanup = Vec::new();
                     let value = self.operand_borrow(argument, operand, &mut cleanup);
-                    let borrowed = self.is_place(callee);
+                    let borrowed = self.borrows_callee(callee, &[], 0);
                     let function = self.expression_mode(callee, !borrowed);
                     let result = self
                         .apply_value(
@@ -3326,7 +3336,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.finish_borrowed_call(&call);
                     return result;
                 }
-                let borrowed = self.is_place(callee);
+                let borrowed = self.borrows_callee(callee, &[], 0);
                 let function = self.expression_mode(callee, !borrowed);
                 self.apply_value(
                     &function,
@@ -5317,7 +5327,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 == self.module.functions[target.function].parameters.len()
             && self.closure_unaffected_by(callee, arguments)
             && self.specializations.can_borrow(target, self.module)
-            && let Some(call) = self.prepare_borrowed_call(callee, target)
+            && let Some(call) =
+                self.prepare_borrowed_call(callee, target, &arguments.iter().collect::<Vec<_>>())
         {
             let mut operand_cleanup = Vec::new();
             let mut values = Vec::with_capacity(arguments.len());
@@ -5352,7 +5363,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return self.emit_saturated_direct_call_with_callbacks(&sat, callbacks);
             }
         }
-        let borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
+        let borrowed = self.borrows_callee(callee, arguments, arguments.len());
         let mut function = direct
             .is_none()
             .then(|| self.expression_mode(callee, !borrowed));
@@ -5668,7 +5679,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             )
             && let [comparator, array] = arguments
             && self.closure_unaffected_by(comparator, std::slice::from_ref(array))
-            && let Some(direct) = self.prepare_known_call(comparator, 2)
+            && let Some(direct) = self.prepare_known_call_before(comparator, 2, &[array])
         {
             let array_value = self.expression(array);
             let by_value = instance.builtin == Builtin::ArraySortWith;
@@ -5919,7 +5930,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.remember_temporary(&signature.result, &value, &[]);
             (value, signature.result, count)
         } else {
-            borrowed = self.is_place(callee) && self.closure_unaffected_by(callee, arguments);
+            borrowed = self.borrows_callee(callee, arguments, arguments.len().min(1));
             let value = self.expression_mode(callee, !borrowed);
             if arguments.is_empty() {
                 return self.apply_value(&value, &callee.ty, None, borrowed).0;
@@ -5966,12 +5977,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if matches!(argument.kind, TypedExprKind::BorrowOperand(_)) {
                     continue;
                 }
-                if !self.closure_unaffected_by_iter(
-                    argument,
-                    sat.eval_order[step + 1..]
-                        .iter()
-                        .map(|&later| sat.arguments[later]),
-                ) {
+                let later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
+                    .iter()
+                    .map(|&later| sat.arguments[later])
+                    .collect();
+                if !self.closure_unmutated_by(argument, &later)
+                    || self.frees_closure(argument, &later)
+                {
                     continue;
                 }
                 if let Some(target) = call_specialization::target_with_fields(
@@ -6015,12 +6027,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if matches!(cb_expr.kind, TypedExprKind::BorrowOperand(_)) {
                         continue;
                     }
-                    let later_iter = trailing.into_iter().chain(
-                        sat.eval_order[step + 1..]
-                            .iter()
-                            .map(|&later| sat.arguments[later]),
-                    );
-                    if !self.closure_unaffected_by_iter(cb_expr, later_iter) {
+                    let later: Vec<&TypedExpr> = trailing
+                        .into_iter()
+                        .chain(
+                            sat.eval_order[step + 1..]
+                                .iter()
+                                .map(|&later| sat.arguments[later]),
+                        )
+                        .collect();
+                    if !self.closure_unmutated_by(cb_expr, &later)
+                        || self.frees_closure(cb_expr, &later)
+                    {
                         continue;
                     }
                     if let Some(target) = call_specialization::target_with_fields(
@@ -6087,6 +6104,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             format!("@tz.fn.{}", self.globals.function_name(id))
         };
         let temporary_base = self.temporaries.len();
+        let lent_base = self.lent_closures.len();
         let mut operand_cleanup = Vec::new();
         let mut callback_cleanup = Vec::new();
         let mut owned_args = self.begin_owned_call_args();
@@ -6169,6 +6187,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 values[param_index] = format!("{} {value}", self.ty(&argument.ty));
             }
         }
+        self.lent_closures.truncate(lent_base);
         self.disarm_owned_call_args(&owned_args);
         let result = self.emit_fastcc_call(&signature.result, &symbol, &values, dest_sret);
         self.end_owned_call_args(&owned_args);
@@ -6195,7 +6214,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some((_, target)) = active_paths.iter().find(|(path, _)| path.is_empty()) {
             let argument = self.skip_identity_calls(expression);
             if self.is_place(argument) {
-                return self.expression_mode(argument, false);
+                let value = self.expression_mode(argument, false);
+                self.lend_closure(argument, later);
+                return value;
             }
             let captures =
                 self.capture_values_borrowing(argument, *target, later, callback_cleanup);
@@ -6458,10 +6479,75 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         Some(result)
     }
 
-    /// Whether borrowing `expression` (as a callee or callback argument) cannot be invalidated by
-    /// evaluating `later`: either nothing in `later` mutates, `expression` is an immutable local
-    /// function value not mentioned in `later`, or `expression` is a non-place temporary whose
-    /// captures are snapshotted into stack storage before `later` runs.
+    /// Whether a call borrows the function value in the place `callee`, which it reads before it
+    /// evaluates `arguments` and applies once it has evaluated the first `before` of them. The place
+    /// keeps the value, and the adapter copies its environment for a body that consumes the captures.
+    /// At the last use of the place the call consumes the value instead (PR65): the adapter moves the
+    /// captures into the body and frees the environment.
+    fn borrows_callee(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+        before: usize,
+    ) -> bool {
+        self.is_place(callee)
+            && self.closure_unmutated_by(callee, &arguments.iter().collect::<Vec<_>>())
+            && !self.frees_lent(callee, &arguments[..before].iter().collect::<Vec<_>>())
+            && (!self.last_uses.consumes(callee)
+                || self.clones_on_take(callee)
+                || self.is_lent_or_framed(callee))
+    }
+
+    /// The locals bound to a known closure that moves none of its captures. A call of one is a direct
+    /// call of a worker that borrows the captures where they are (`borrowed_call_ordered`), so the
+    /// drop plan must not expect it to consume the closure.
+    fn closures_called_in_place(&mut self) -> BTreeSet<usize> {
+        fn bind(
+            expression: &TypedExpr,
+            known: &mut BTreeMap<usize, ClosureTarget>,
+            module: &CheckedModule,
+        ) {
+            if let TypedExprKind::Block { bindings, .. } = &expression.kind {
+                for (local, value) in bindings {
+                    if !local.mutable
+                        && let Some(target) = call_specialization::target(value, known, module)
+                    {
+                        known.insert(local.id, target);
+                    }
+                }
+            }
+            for child in expression.children() {
+                bind(child, known, module);
+            }
+        }
+        let mut known = self.known_closures.clone();
+        bind(&self.function.body, &mut known, self.module);
+        known.retain(|_, target| self.specializations.can_borrow(*target, self.module));
+        known.into_keys().collect()
+    }
+
+    /// Whether the function value in `callee` is not to be consumed even at its last use: the caller
+    /// of this worker owns it, or its environment is in this frame, which a consuming call would
+    /// have to copy to the heap, and the body moves none of the captures.
+    fn is_lent_or_framed(&mut self, callee: &TypedExpr) -> bool {
+        if call_specialization::field_root(callee)
+            .is_some_and(|(local, _)| self.borrowed_field_paths.contains_key(&local))
+        {
+            return true;
+        }
+        let frames = self.frame_of_place(callee);
+        !frames.is_empty()
+            && frames.iter().all(|frame| {
+                matches!(frame, Frame::Environment { function, count, .. }
+                if self.specializations.can_borrow(
+                    ClosureTarget { function: *function, bound: *count },
+                    self.module,
+                ))
+            })
+    }
+
+    /// Whether a direct call of the known closure `expression`, which reads the captures before it
+    /// evaluates `later`, may use them after it.
     pub(in crate::llvm) fn closure_unaffected_by(
         &self,
         expression: &TypedExpr,
@@ -6472,10 +6558,44 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     fn closure_unaffected_by_iter<'e>(
         &self,
-        expression: &TypedExpr,
+        expression: &'e TypedExpr,
         later: impl IntoIterator<Item = &'e TypedExpr>,
     ) -> bool {
         let later: Vec<&TypedExpr> = later.into_iter().collect();
+        self.closure_unmutated_by(expression, &later) && !self.frees_captures(expression, &later)
+    }
+
+    /// Whether evaluating `later` may free the storage of a capture of the known closure `expression`,
+    /// which was read before it. A capture without storage of its own outlives the environment.
+    fn frees_captures<'e>(&self, expression: &'e TypedExpr, later: &[&'e TypedExpr]) -> bool {
+        self.frees_closure(expression, later)
+            && call_specialization::target_with_fields(
+                expression,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
+            .is_none_or(|target| {
+                self.module.functions[target.function].signature.parameters[..target.bound]
+                    .iter()
+                    .any(|ty| ty.needs_drop(&self.module.types()))
+            })
+    }
+
+    /// Whether evaluating `later` may free the environment of the known closure `expression` together
+    /// with what holds it. A local keeps a closure that is lent (`lent_closures`).
+    fn frees_closure<'e>(&self, expression: &'e TypedExpr, later: &[&'e TypedExpr]) -> bool {
+        let closure = call_specialization::transparent(expression, self.module);
+        !matches!(closure.kind, TypedExprKind::Local(_))
+            && self.is_place(closure)
+            && self.frees_lent(closure, later)
+    }
+
+    /// Whether `expression` (as a callee or callback argument) is the same closure after evaluating
+    /// `later`: either nothing in `later` mutates, `expression` is an immutable local function value
+    /// not mentioned in `later`, or `expression` is a non-place temporary whose captures are
+    /// snapshotted into stack storage before `later` runs.
+    fn closure_unmutated_by(&self, expression: &TypedExpr, later: &[&TypedExpr]) -> bool {
         if !later
             .iter()
             .any(|argument| call_specialization::may_mutate(argument, self.module))
@@ -6518,36 +6638,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    fn expr_moves_local(&self, expression: &TypedExpr, local: usize) -> bool {
-        if let Some((id, _)) = call_specialization::field_root(expression)
-            && id == local
-            && (self.single_use.contains(&id)
-                || self.moving_bindings.contains(&id)
-                || self.last_uses.moves_read(expression))
-        {
-            return true;
-        }
-        if let TypedExprKind::Match(m) = &expression.kind
-            && call_specialization::field_root(&m.value).is_some_and(|(id, _)| id == local)
-            && (self.single_use.contains(&local)
-                || self.moving_bindings.contains(&local)
-                || self.last_uses.moves_read(&m.value)
-                || m.arms.iter().any(|arm| {
-                    arm.alternatives.iter().any(|alt| {
-                        alt.bindings
-                            .iter()
-                            .any(|(binding, _)| self.last_uses.moves_binding(binding.span))
-                    })
-                }))
-        {
-            return true;
-        }
-        expression
-            .children()
-            .into_iter()
-            .any(|child| self.expr_moves_local(child, local))
-    }
-
     /// Like `capture_values` + `capture_cleanup`, but borrows immutable Copy-with-drop capture
     /// places (e.g., `[T]`, `string`, records of arrays) directly from their enclosing local slot
     /// whenever no later expression moves that local — avoiding an unnecessary deep clone and free
@@ -6574,15 +6664,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 && value.ty.needs_drop(&types)
                 && !value.ty.has_user_drop(&types)
                 && self.is_place(value)
-                && call_specialization::field_root(value).is_some_and(|(root_id, _)| {
-                    !self.mutated_locals.contains(&root_id)
-                        && !values[index + 1..]
-                            .iter()
-                            .any(|other| self.expr_moves_local(other, root_id))
-                        && !later
-                            .iter()
-                            .any(|expr| self.expr_moves_local(expr, root_id))
-                });
+                && call_specialization::field_root(value)
+                    .is_some_and(|(root_id, _)| !self.mutated_locals.contains(&root_id))
+                && {
+                    let others = values[index + 1..].iter().chain(later.iter().copied());
+                    !self.frees_lent(value, &others.collect::<Vec<_>>())
+                };
             if can_borrow_place {
                 out.push(self.expression_mode(value, false));
             } else {
@@ -6617,17 +6704,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         expression: &TypedExpr,
         arity: usize,
     ) -> Option<BorrowedCall> {
+        self.prepare_known_call_before(expression, arity, &[])
+    }
+
+    /// `prepare_known_call` for a call that evaluates `later` before it uses the captures.
+    fn prepare_known_call_before(
+        &mut self,
+        expression: &TypedExpr,
+        arity: usize,
+        later: &[&TypedExpr],
+    ) -> Option<BorrowedCall> {
         let (target, symbol) = self.reserve_known_call(expression, arity)?;
-        Some(self.materialize_borrowed_call(expression, target, symbol))
+        Some(self.materialize_borrowed_call(expression, target, symbol, later))
     }
 
     pub(in crate::llvm) fn prepare_borrowed_call(
         &mut self,
         callee: &TypedExpr,
         target: ClosureTarget,
+        later: &[&TypedExpr],
     ) -> Option<BorrowedCall> {
         let symbol = self.reserve_borrowed_symbol(target)?;
-        Some(self.materialize_borrowed_call(callee, target, symbol))
+        Some(self.materialize_borrowed_call(callee, target, symbol, later))
     }
 
     fn can_borrow_known_call(&mut self, expression: &TypedExpr, arity: usize) -> bool {
@@ -6673,18 +6771,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// `later` is what the call evaluates before it uses the captures.
     fn materialize_borrowed_call(
         &mut self,
         callee: &TypedExpr,
         target: ClosureTarget,
         symbol: String,
+        later: &[&TypedExpr],
     ) -> BorrowedCall {
         let function = &self.module.functions[target.function];
         // After the last early return: a caller without this call evaluates `callee` itself.
         let callee = self.skip_identity_calls(callee);
         let mut cleanup = Vec::new();
+        let mut lent = None;
         let captures = if self.is_place(callee) {
             let value = self.expression_mode(callee, false);
+            lent = self.lend_closure(callee, later);
             let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
             let mut values = Vec::new();
             for index in 0..target.bound {
@@ -6705,6 +6807,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             target,
             symbol,
             captures,
+            lent,
             cleanup,
         }
     }
@@ -6719,8 +6822,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let function = &self.module.functions[target.function];
         let callee = self.skip_identity_calls(callee);
         let mut cleanup = Vec::new();
+        let mut lent = None;
         let captures = if self.is_place(callee) {
             let value = self.expression_mode(callee, false);
+            lent = self.lend_closure(callee, later);
             let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
             let mut values = Vec::new();
             for index in 0..target.bound {
@@ -6739,6 +6844,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             target,
             symbol,
             captures,
+            lent,
             cleanup,
         }
     }
@@ -6780,7 +6886,32 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         result
     }
 
+    /// Keeps the closure of the local `place`, which a call reads where it is and uses after evaluating
+    /// `later`, if something there takes it. The call ends that by cutting `lent_closures` back to the
+    /// length that this returns.
+    fn lend_closure(&mut self, place: &TypedExpr, later: &[&TypedExpr]) -> Option<usize> {
+        let TypedExprKind::Local(id) = place.kind else {
+            return None;
+        };
+        if !self.frees_lent(place, later) {
+            return None;
+        }
+        let around = self.lent_closures.len();
+        self.lent_closures.push(self.locals[&id].clone());
+        Some(around)
+    }
+
+    /// Whether `expression` is a closure that a call around this point uses where it is, or a binding
+    /// that still names its storage.
+    fn is_lent_closure(&self, expression: &TypedExpr) -> bool {
+        matches!(expression.kind, TypedExprKind::Local(id)
+            if self.locals.get(&id).is_some_and(|slot| self.lent_closures.contains(slot)))
+    }
+
     pub(in crate::llvm) fn finish_borrowed_call(&mut self, call: &BorrowedCall) {
+        if let Some(around) = call.lent {
+            self.lent_closures.truncate(around);
+        }
         for (ty, value, frames) in call.cleanup.iter().rev() {
             self.drop_framed(ty, value, frames);
         }
@@ -7028,7 +7159,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if !matches!(borrowed.kind, TypedExprKind::Local(id) if id == local.id) {
             return None;
         }
-        if !self.fusion_effects_allow(transform, folder, Some(initial)) {
+        let (stage, _) = self.extract_array_stage(map_expr)?;
+        if !self.fusion_effects_allow(transform, folder, Some(initial))
+            || !self.chain_closures_unaffected(&[stage], values, folder, initial, true)
+        {
             return None;
         }
         let map_arity = if indexed { 2 } else { 1 };
@@ -7253,6 +7387,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         None
     }
 
+    /// Whether nothing that a fused pipeline evaluates disturbs what it has read before and uses in its
+    /// loop: the closures and the elements of `source`.
     fn chain_closures_unaffected(
         &self,
         stages: &[FusedStage],
@@ -7282,18 +7418,38 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ordered.push((false, initial));
         }
         for (index, &(is_closure, expr)) in ordered.iter().enumerate() {
-            if !is_closure {
-                continue;
+            let (mut later, mut freeing) = (Vec::new(), Vec::new());
+            for &(is_closure, item) in &ordered[index + 1..] {
+                later.push(item);
+                if is_closure {
+                    freeing.extend(self.evaluated_to_lend(item));
+                } else {
+                    freeing.push(item);
+                }
             }
-            let later: Vec<TypedExpr> = ordered[index + 1..]
-                .iter()
-                .map(|(_, item)| (*item).clone())
-                .collect();
-            if !self.closure_unaffected_by(expr, &later) {
+            let affected = if is_closure {
+                !self.closure_unmutated_by(expr, &later) || self.frees_captures(expr, &freeing)
+            } else {
+                let array = Self::peel_shared_borrow(source).unwrap_or(source);
+                std::ptr::eq(expr, source) && self.frees_lent(array, &freeing)
+            };
+            if affected {
                 return false;
             }
         }
         true
+    }
+
+    /// The parts of the closure `expression` that run code when a call lends it. The places that it
+    /// captures only move into the captures, which the call drops after its last use of anything lent.
+    fn evaluated_to_lend<'e>(&self, expression: &'e TypedExpr) -> Vec<&'e TypedExpr> {
+        match &call_specialization::transparent(expression, self.module).kind {
+            TypedExprKind::Closure(_, values) | TypedExprKind::Call(_, values) => values
+                .iter()
+                .filter(|value| !self.is_place(value))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn try_defer_fused_chain(
@@ -7476,7 +7632,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         let arity = if indexed { 2 } else { 1 };
         let temporary_base = self.temporaries.len();
-        let direct = self.prepare_known_call(transform, arity)?;
+        let direct = self.prepare_known_call_before(transform, arity, &[values])?;
         let mut operand_cleanup = Vec::new();
         let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {
             self.operand_borrow(values, operand, &mut operand_cleanup)
@@ -7597,6 +7753,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> String {
         let temporary_base = self.temporaries.len();
         let mut operand_cleanup = Vec::new();
+        let mut later = vec![&deferred.values, initial];
+        later.extend(self.evaluated_to_lend(&deferred.transform));
+        later.extend(self.evaluated_to_lend(folder));
         let (map_direct, array_val, fold_direct, init_val) = if map_first {
             let (map_direct, array_val) = if deferred.map_pipe_order {
                 let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
@@ -7608,6 +7767,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &deferred.transform,
                     deferred.map_target,
                     deferred.map_symbol,
+                    &later,
                 );
                 (md, arr)
             } else {
@@ -7615,6 +7775,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &deferred.transform,
                     deferred.map_target,
                     deferred.map_symbol,
+                    &later,
                 );
                 let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
                     self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
@@ -7623,13 +7784,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 };
                 (md, arr)
             };
-            let fd =
-                self.materialize_borrowed_call(folder, deferred.fold_target, deferred.fold_symbol);
+            let fd = self.materialize_borrowed_call(
+                folder,
+                deferred.fold_target,
+                deferred.fold_symbol,
+                &later,
+            );
             let iv = self.expression(initial);
             (map_direct, array_val, fd, iv)
         } else {
-            let fd =
-                self.materialize_borrowed_call(folder, deferred.fold_target, deferred.fold_symbol);
+            let fd = self.materialize_borrowed_call(
+                folder,
+                deferred.fold_target,
+                deferred.fold_symbol,
+                &later,
+            );
             let iv = self.expression(initial);
             let (map_direct, array_val) = if deferred.map_pipe_order {
                 let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
@@ -7641,6 +7810,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &deferred.transform,
                     deferred.map_target,
                     deferred.map_symbol,
+                    &later,
                 );
                 (md, arr)
             } else {
@@ -7648,6 +7818,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &deferred.transform,
                     deferred.map_target,
                     deferred.map_symbol,
+                    &later,
                 );
                 let arr = if let TypedExprKind::BorrowOperand(op) = &deferred.values.kind {
                     self.operand_borrow(&deferred.values, op, &mut operand_cleanup)
@@ -7753,10 +7924,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             (0..stages.len()).map(|_| None).collect();
         let mut fold_direct: Option<BorrowedCall> = None;
         let mut init_val: Option<String> = None;
+        let mut later = vec![source_values, initial];
+        later.extend(self.evaluated_to_lend(folder));
+        for reserved in &stages {
+            later.extend(self.evaluated_to_lend(&reserved.stage.callback));
+        }
 
         if !fold_eval_after_inner {
-            fold_direct =
-                Some(self.materialize_borrowed_call(folder, fold_target, fold_symbol.clone()));
+            fold_direct = Some(self.materialize_borrowed_call(
+                folder,
+                fold_target,
+                fold_symbol.clone(),
+                &later,
+            ));
             init_val = Some(self.expression(initial));
         }
         for (index, reserved) in stages.iter().enumerate().rev() {
@@ -7765,6 +7945,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &reserved.stage.callback,
                     reserved.target,
                     reserved.symbol.clone(),
+                    &later,
                 ));
             }
         }
@@ -7779,11 +7960,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &reserved.stage.callback,
                     reserved.target,
                     reserved.symbol.clone(),
+                    &later,
                 ));
             }
         }
         if fold_eval_after_inner {
-            fold_direct = Some(self.materialize_borrowed_call(folder, fold_target, fold_symbol));
+            fold_direct =
+                Some(self.materialize_borrowed_call(folder, fold_target, fold_symbol, &later));
             init_val = Some(self.expression(initial));
         }
         let stage_directs: Vec<BorrowedCall> =
@@ -8037,7 +8220,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } = &stages[0].kind
         {
             let reordered_init = map_first.then_some(initial);
-            if !self.fusion_effects_allow(&stages[0].callback, folder, reordered_init) {
+            if !self.fusion_effects_allow(&stages[0].callback, folder, reordered_init)
+                || !self.chain_closures_unaffected(
+                    &stages,
+                    source_values,
+                    folder,
+                    initial,
+                    map_first,
+                )
+            {
                 return None;
             }
             let map_arity = if *indexed { 2 } else { 1 };
@@ -8144,7 +8335,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return Some(fused);
         }
         let temporary_base = self.temporaries.len();
-        let direct = self.prepare_known_call(folder, 2)?;
+        let direct =
+            self.prepare_known_call_before(folder, 2, &later.iter().collect::<Vec<_>>())?;
         let init_val = self.expression(initial);
         let mut operand_cleanup = Vec::new();
         let array_val = if let TypedExprKind::BorrowOperand(operand) = &values.kind {

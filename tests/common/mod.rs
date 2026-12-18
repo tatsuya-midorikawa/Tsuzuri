@@ -3,6 +3,23 @@
 
 pub mod ir_scan;
 
+/// The code that a test reads, as `(wasm, windows)`: native code for a Unix host, native code for a Windows
+/// host, and WebAssembly. Native code on a Windows host keeps every closure environment on the heap, so these
+/// differ for a function that makes a closure. A test enters [`platform`] to read the code that it asks for,
+/// whichever machine runs it.
+pub const CODE: [(bool, bool); 3] = [(false, false), (false, true), (true, false)];
+
+/// Makes the native IR that this thread emits follow a Windows or a Unix host until the scope is dropped.
+pub fn platform(windows: bool) -> tsuzuri::target::PlatformScope {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+    let triple = if windows {
+        Triple::X86_64WindowsMsvc
+    } else {
+        Triple::X86_64LinuxGnu
+    };
+    PlatformScope::enter(Platform::new(Some(triple)))
+}
+
 /// The items of `items` that slice `slice` (from 0) of `slices` checks: those whose index is `slice` modulo
 /// `slices`. The slices of a list together take every item once.
 pub fn slice<T>(items: &[T], slice: usize, slices: usize) -> impl Iterator<Item = &T> {
