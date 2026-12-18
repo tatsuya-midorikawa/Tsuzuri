@@ -1382,7 +1382,7 @@ impl<'a> Checker<'a> {
                     self.is_soft_operator_hint(cid, &result, &hint)
                         && !self.unifies_respecting_constraints(&result, &hint)
                 });
-                if !drop_soft {
+                if !drop_soft && !self.leaves_hint_to_adapter(&result, &hint, expression.span) {
                     self.same(&result, &hint, expression.span)
                         .map_err(|error| {
                             self.partial_application(
@@ -6100,6 +6100,23 @@ impl<'a> Checker<'a> {
         } else {
             false
         }
+    }
+
+    /// GA31: whether a call whose result is a function leaves the expected function type `hint`
+    /// to `callback_adapter`, which runs after the arguments are checked, instead of taking it
+    /// before them. That is when the adapter's first trial (GA29 D1) would not take `hint` as it
+    /// is: `add 3` passed to `Array.map`, whose callback reads `ref 'a`, is then adapted as the
+    /// same call bound by `let` first is.
+    fn leaves_hint_to_adapter(&self, result: &Type, hint: &Type, span: Span) -> bool {
+        if !self.read_conventions {
+            return false;
+        }
+        let (result, hint) = (self.inference.resolve(result), self.inference.resolve(hint));
+        if !matches!((&result, &hint), (Type::Function(..), Type::Function(..))) {
+            return false;
+        }
+        let mut exact = self.inference.clone();
+        exact.unify(&result, &hint, &self.types, span).is_err() || !self.keeps_candidates(&exact)
     }
 
     /// Whether a local in scope, or an `@old` local, has a type that mentions the open `root`. It
