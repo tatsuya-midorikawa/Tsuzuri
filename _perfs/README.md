@@ -48,8 +48,8 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 ### PW. Wave（実装単位の親チケット）
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
-Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)にあります。
+Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。Wave 10 の子チケットは、`PW09` ではなく完了済みの `PW08` に依存します。Wave 8 と同じコードの不具合の修正を、Wave 9 の完了まで待たないためです（`PW10` の D2）。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA54）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -63,6 +63,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW07 | [Wave 7: 名前と構文の形による特別扱いを汎用の仕組みへ置き換え、関数型の書き方を手続型と同じ性能の経路に乗せる（`PX08`・`PR67`〜`PR73` の一括実装）](PW07-wave7-general-mechanisms-for-functional-style-parity.md) | P0 | XL | PW06, PX08, PR67, PR68, PR69, PR70, PR71, PR72, PR73 | todo |
 | PW08 | [Wave 8: 関数型と手続型の書き方の対を測る調査で見つけた既存の不具合 9 件を直す（`GA27`〜`GA35` の一括実装。反復子のアダプタの借用検査、macOS の再確保のメモリ、コールバック・部分適用・パイプラインの型推論、`let rec` の解放の順序）](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) | P1 | XL | PW04, GA27, GA28, GA29, GA30, GA31, GA32, GA33, GA34, GA35 | done（2026-12-18。子チケット 9 件（GA27〜GA35）を 1 本のトレインで完了し、GA27・GA35 の健全性と GA29・GA30 の差分を独立にレビューした。GA29 の D2 はレビューの結果で外した。macOS で GA28 の再現の 100 万要素の 25 回の `peak memory footprint` は 197.0 MiB から 19.1 MiB になった。`run-apps`・`run-algorithm` は計測機の負荷が高く計測していない。実装とレビューで見つけた既存の問題 9 件は Wave 10（PW10）にした） |
 | PW09 | [Wave 9: Wave 5（パッケージの配布とマルチプラットフォーム対応）の実装とレビューで見つけた不具合と残りの課題 15 件を直す（`GA36`〜`GA43`・`E33`〜`E38`・`PB52` の一括実装。`watch`・`check`・`audit`・`fetch`・`fmt` の入力と走査、`.tzlib` の取得の上限、系列の共存の表示と分離、パッケージの範囲の規則の結果、`@cfg` の診断の残り、`api-diff`・`doc` のターゲット）](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) | P2 | XL | PW05, GA36, GA37, GA38, GA39, GA40, GA41, GA42, GA43, E33, E34, E35, E36, E37, E38, PB52 | todo |
+| PW10 | [Wave 10: Wave 8 の実装とレビューで見つけた既存の問題を直す（`GA44`〜`GA54` の一括実装。借用検査、型推論、診断、CI の網羅、実行時のメモリ、Windows の出力）](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) | P2 | L | PW08, GA44, GA45, GA46, GA47, GA48, GA49, GA50, GA51, GA52, GA53, GA54 | todo |
 
 ### PX. 計測基盤
 
@@ -274,6 +275,17 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第13フェーズ（Wave 10：Wave 8 の実装とレビューで見つけた問題の修正）の実装方針（2026-12-18）
+
+Wave 8（[PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の実装と独立レビュー、統合の作業、PR #342 のレビューと CI で見つけた問題 11 件（`_features/` の GA44〜GA54）を、Wave 8 を統合したコンパイラで再現してから起票し、Wave 10 の親チケット [PW10](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) に束ねました。性能の向上は主張しません。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 10. Wave 8 の実装とレビューで見つけた問題の修正（借用検査、型推論、診断、CI の網羅、実行時のメモリ、Windows の出力） | [PW10](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) | [GA44](../_features/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md)・[GA45](../_features/GA45-allocator-suite-runs-in-no-workflow.md)・[GA46](../_features/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md)・[GA47](../_features/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md)・[GA48](../_features/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md)・[GA49](../_features/GA49-piped-method-call-keeps-all-argument-borrows.md)・[GA50](../_features/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md)・[GA51](../_features/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md)・[GA52](../_features/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md)・[GA53](../_features/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md)・[GA54](../_features/GA54-windows-run-prints-linker-import-library-line.md) | 不要。借用検査が受理する範囲を広げる `GA48`・`GA49`・`GA52` は、PR の前に健全性の独立したレビューを受ける |
+
+- 子チケットは、完了済みの `PW08` に依存させました（`PW10` の D2）。
+- レーンは、型推論の `GA46` → `GA47` → `GA50` → `GA51`、借用検査の `GA48` → `GA49` → `GA52`、CI の `GA45`、原因の調査の `GA44`・`GA54`、実行時の `GA53` の 5 本です（`PW10` の D3）。
 
 ### 第12フェーズ（Wave 9：Wave 5 の実装とレビューで見つけた問題の修正）の実装方針（2026-12-17）
 
