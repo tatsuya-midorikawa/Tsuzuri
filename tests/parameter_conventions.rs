@@ -5011,3 +5011,101 @@ test "large owned ABI across direct, closure, dyn, and export callers" =
         );
     }
 }
+
+const ADD: &str = "def add :: i64 -> i64 -> i64 = \\a b -> a + b";
+
+/// GA31: a partial application written directly where a callback takes `ref T` (`Array.map
+/// (add 3) xs`, through a pipeline, in `List.map`) passes as the same call bound by `let` first
+/// does: the call's result does not take the callback's type before the arguments are checked,
+/// and `callback_adapter` reads the element for it. Before, that early unification failed with
+/// `E1003 expected ref an undetermined type, found i64`. The forms that passed still pass.
+#[test]
+fn inline_partial_applications_pass_read_callbacks_like_their_let_forms() {
+    let declarations = [
+        ADD,
+        "def gt :: i64 -> i64 -> bool = \\a b -> b > a",
+        "def weigh :: i64 -> i64 -> i64 -> i64 = \\w acc v -> acc + w * v",
+    ];
+    let rows: [&[&str]; 13] = [
+        // The three forms of the ticket that failed with E1003
+        &[
+            "    let ys = Array.map (add 3) xs",
+            "    let probe: [i64] = ys",
+            "    Array.sum probe",
+        ],
+        &["    xs |> Array.map (add 3) |> Array.sum"],
+        &[
+            "    let ys = List.map (add 3) xs",
+            "    let probe: [|i64|] = ys",
+            "    List.sum probe",
+        ],
+        // The same early unification at an explicit reference callback, a fold, the branches of
+        // an `if` and a generic builtin (whose `Integer` constraint a reference cannot meet)
+        &[
+            "    let ys = Array.mapr (add 3) xs",
+            "    let probe: [i64] = ys",
+            "    Array.sum probe",
+        ],
+        &["    xs |> Array.fold (weigh 2) 0"],
+        &["    xs |> Array.map (if xs.length > 1 then add 3 else add 4) |> Array.sum"],
+        &[
+            "    let ys = Array.map (Int.max 2) xs",
+            "    let probe: [i64] = ys",
+            "    Array.sum probe",
+        ],
+        // The forms that passed
+        &[
+            "    let add3 = add 3",
+            "    let ys = Array.map add3 xs",
+            "    let probe: [i64] = ys",
+            "    Array.sum probe",
+        ],
+        &[
+            "    let ys = Array.map (\\v -> add 3 v) xs",
+            "    let probe: [i64] = ys",
+            "    Array.sum probe",
+        ],
+        &["    Array.fold add 0 xs"],
+        &["    xs |> Array.filter (gt 1) |> Array.sum"],
+        &[
+            "    let ys = Iter.range 0 3 |> Iter.map (add 3) |> Iter.to_array",
+            "    Array.sum ys + xs.length",
+        ],
+        &["    Maybe.or 0 (Maybe.map (add 3) (Maybe.Some xs[0]))"],
+    ];
+    for lines in rows {
+        for source in open_callback_programs(&declarations, lines) {
+            for edition in ["2027", "2028"] {
+                check(edition, &source)
+                    .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+            }
+        }
+    }
+    // The ticket's programs, scripts over array and list literals, also in 2026, where
+    // `Array.map` and `List.map` take value callbacks.
+    for (literal, call) in [
+        ("[1, 2, 3]", "Array.sum (ref (Array.map (add 3) (ref xs)))"),
+        ("[1, 2, 3]", "xs |> Array.map (add 3) |> Array.sum"),
+        ("[|1, 2, 3|]", "List.sum (ref (List.map (add 3) (ref xs)))"),
+    ] {
+        let script = program(&[ADD, &format!("let xs = {literal}"), call]);
+        for edition in ["2026", "2027", "2028"] {
+            check(edition, &script)
+                .unwrap_or_else(|error| panic!("{edition}\n{script}\n{error:?}"));
+        }
+    }
+    // A partial application that the adapter cannot read the element for keeps the mismatch of
+    // its result type, at the call.
+    let source = format!(
+        "{ADD}\ndef g :: ref [string] -> i64 = \\texts ->\n    \
+         let ys = Array.map (add 3) texts\n    ys.length\n\
+         export def answer :: i64 = g (ref [\"a\", \"bc\"])\n"
+    );
+    let error = check("2027", &source).unwrap_err();
+    assert_eq!(error.code, "E1003", "{source}\n{}", error.message);
+    assert_eq!(
+        error.span.start,
+        pattern_offset(&source, "Array.map "),
+        "{source}"
+    );
+}

@@ -1160,6 +1160,16 @@ const suites = {
         return ["annotated_reference_drop_rules", [BigInt(n)],
           shared + len(n * 7) * 100n + len(n * 11) * 10000n + len(n * 13) * 1000000n];
       }),
+      // GA31: partial applications written directly as callbacks over xs = [n, n + 1, n + 2]. 3 + v
+      // (direct, piped, mapr and the `let` form): 3n + 12; List.map over [|n, n + 1|]: 2n + 7;
+      // fold with acc + 2v from 0: 6n + 6; the sum of the larger of 1 and v; [1, 2, 3] plus 3: 15.
+      ...[0n, 1n, 5n].map((n) => {
+        const atLeastOne = (v) => (v > 1n ? v : 1n);
+        const added = 3n * n + 12n;
+        const largest = atLeastOne(n) + atLeastOne(n + 1n) + atLeastOne(n + 2n);
+        const terms = [added, added, 2n * n + 7n, added, 6n * n + 6n, largest, 15n, added];
+        return ["inline_partial_callbacks", [n], terms.reduce((sum, term, i) => sum + term * 100n ** BigInt(i), 0n)];
+      }),
       ["trap", [1n], 10n + 20n + 20n],
     ],
     traps: [

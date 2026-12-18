@@ -459,4 +459,25 @@ export def capturing_readers :: i64 -> i64 = \n ->
     let first = readers[0]
     first text
 
+// GA31: partial applications written directly where callbacks take `ref T`: read callbacks (also
+// through a pipeline and in `List.map`), an explicit reference callback, a fold and a generic
+// builtin, and the same call bound by `let` first.
+def inline_add :: i64 -> i64 -> i64 = \a b -> a + b
+
+def inline_weigh :: i64 -> i64 -> i64 -> i64 = \w acc v -> acc + w * v
+
+export def inline_partial_callbacks :: i64 -> i64 = \n ->
+    let xs = [n, n + 1, n + 2]
+    let ns = [|n, n + 1|]
+    let add3 = inline_add 3
+    let direct = Array.sum (ref (Array.map (inline_add 3) (ref xs)))
+    let piped = xs |> Array.map (inline_add 3) |> Array.sum
+    let listed = List.sum (ref (List.map (inline_add 3) (ref ns)))
+    let explicit = xs |> Array.mapr (inline_add 3) |> Array.sum
+    let folded = xs |> Array.fold (inline_weigh 2) 0
+    let largest = xs |> Array.map (Int.max 1) |> Array.sum
+    let literal = [1, 2, 3] |> Array.map (inline_add 3) |> Array.sum
+    let bound = xs |> Array.map add3 |> Array.sum
+    direct + piped * 100 + listed * 10000 + explicit * 1000000 + folded * 100000000 + largest * 10000000000 + literal * 1000000000000 + bound * 100000000000000
+
 (contextual_own_type_name)
