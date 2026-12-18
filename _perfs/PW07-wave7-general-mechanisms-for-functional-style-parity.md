@@ -8,7 +8,7 @@
 | 規模 | XL（子チケット 8 件：`PX08` M・`PR67` S〜M・`PR68` M・`PR69` L・`PR70` XL・`PR71` XL・`PR72` M・`PR73` S。`PR70` と `PR71` は Phase ごとに着地する） |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 後続 | – |
-| 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。関数型の書き方の最初の改善）, [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（`Array` の融合）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の CE の直接下降）, [PM04](_completed/PM04-list-representation.md)（リストの表現）, [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（`Iter.filter` が参照の要素で使えない不具合。`PR71` の前提）, [GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（macOS で再確保の後にメモリが残る不具合。RSS の比較に影響する）, [GA29](../_features/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式をコールバックに渡せない不具合）, [PW08](PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。GA27〜GA35 を束ねる）, [GA30](../_features/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の 1 反復目の解放が最後になる不具合。`PR69` の Phase 1 が同じ変更を含む）, [GA31](../_features/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA34](../_features/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（部分適用とパイプラインの書き方が型検査を通らない不具合）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
+| 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。関数型の書き方の最初の改善）, [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（`Array` の融合）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の CE の直接下降）, [PM04](_completed/PM04-list-representation.md)（リストの表現）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（`Iter.filter` が参照の要素で使えない不具合。`PR71` の前提）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（macOS で再確保の後にメモリが残る不具合。RSS の比較に影響する）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式をコールバックに渡せない不具合）, [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。GA27〜GA35 を束ねる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の 1 反復目の解放が最後になる不具合。`PR69` の Phase 1 が同じ変更を含む）, [GA31](../_features/_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA34](../_features/_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（部分適用とパイプラインの書き方が型検査を通らない不具合）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX08・PR67・PR68・PR69・PR70・PR71・PR72・PR73 |
 | 状態 | todo |
 | 起票 | 2026-12-17（同じ処理を手続型と関数型の書き方で書いた対を約 90 通り測り、コード生成が名前と構文の形で分岐する箇所をソースで確かめた調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -24,7 +24,7 @@
 - 強い依存は、前の Wave の親 [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と子チケットです。Wave 6 と同じファイル（`src/llvm/emitter_expr.rs`・`src/llvm_control.rs`・`src/llvm.rs`）を変えるので、Wave 6 のトレインがマージされた後の `main` から始めます（D2）。
 - コミット順は **`PX08` → `PR67` → `PR68` → `PR69` → `PR73` → `PR70` → `PR72` → `PR71`** です（D3）。
 - トレインは 3 本に分けます。1 本目は `PX08`・`PR67`・`PR68`・`PR69`・`PR73`、2 本目は `PR70`、3 本目は `PR72`・`PR71` と締めくくりです（D4）。
-- `PR71` は、機能チケット [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) の Phase 1・2（std の `Filter.next` の書き直しと、借用検査の修正）が入ってから着手します。
+- `PR71` は、機能チケット [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) の Phase 1・2（std の `Filter.next` の書き直しと、借用検査の修正）が入ってから着手します。
 - この Wave の目標は、特定の関数を速くすることではありません。名前で分岐している箇所を、同じ結果を出す汎用の変換に置き換え、置き換えた分だけ名前の判定を消します。消せたかどうかは、`PX08` の一覧テストで確かめます。
 - **最初に読む**: この文書の「現状と計測」、子チケット 8 件の「実装者向け早見」。
 
@@ -102,7 +102,7 @@
 | `src/llvm.rs:2017-2030` | std の `Array.sum`・`min_index`・`max_index` の本体を C のカーネルに差し替える | `PR71`（融合の終端との両立） |
 | `src/llvm_facts.rs:1701-1708` | 捕捉のある関数に仮引数の事実を付けず、自己末尾再帰を持つ関数にアクセスの事実（`!tbaa`・`!alias.scope`・`!noalias`）を付けない | `PR69`（Phase 3） |
 | `src/check.rs:3628-3678` | 関数値、`ref mut T`、部分スライスを仮引数に持つ自己末尾呼び出しを、ループにしない（言語仕様に書いてある動作） | `PR69`（Phase 4・5、要承認） |
-| `src/llvm/emitter_expr.rs:1469-1475` | 捕捉を借りるワーカーの自己末尾呼び出しを、ループにしない。捕捉のある `let rec` の 1 反復目だけが通常の呼び出しになる（[GA30](../_features/GA30-capturing-let-rec-first-round-drops-last.md)） | `PR69`（Phase 1） |
+| `src/llvm/emitter_expr.rs:1469-1475` | 捕捉を借りるワーカーの自己末尾呼び出しを、ループにしない。捕捉のある `let rec` の 1 反復目だけが通常の呼び出しになる（[GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)） | `PR69`（Phase 1） |
 | `src/llvm_control.rs:1428-1434` | 網羅済みの `match` のタグ分岐の既定先がトラップである。言語仕様が保証として書いている（`docs/language/05-control-and-expressions.md:137`） | `PR67`（既定の変更は Phase 2、要承認） |
 | `_perfs/_completed/PM04-list-representation.md:222` | 所有する tail のパターン束縛は、独立したノード列を作る（`docs/language/05-control-and-expressions.md:168`） | `PR68` |
 | `src/ranges_flow.rs:714`† | 範囲の事実を、ラムダ式の中へ渡さない | `PR72` |
@@ -237,7 +237,7 @@
 
 ## 落とし穴
 
-- **RSS の比較**: macOS では、`Vec` を再確保で大きく伸ばして捨てる処理をくり返すと、書き方によらず最大 RSS が回数に比例して増えます（[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。書き方の対の RSS は、くり返しの回数をそろえて比べます。
+- **RSS の比較**: macOS では、`Vec` を再確保で大きく伸ばして捨てる処理をくり返すと、書き方によらず最大 RSS が回数に比例して増えます（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。書き方の対の RSS は、くり返しの回数をそろえて比べます。
 - **ビルド構成の取り違え**: 小さいプログラムでも、std を含む IR は 192 KiB を超え、既定の `-O3` は自動で ThinLTO になります。IR を差し替える実験は、構成ごとに `TSUZURI_CACHE_DIR` を分け、`clang` という名前のラッパーを使います（PW06 の「落とし穴」）。
 - **名前の判定を消す順序**: 汎用の変換が同じか、より良い IR を出すことを、既存のテストとベンチマークで確かめてから消します。先に消すと、手続型の書き方と既存の速い経路が遅くなります。
 - **`-O0` のビルド時間**: 簡約と融合を `-O0` でも走らせると、`-O0` のビルドが遅くなります。`PR70` の Phase 4 が、走らせる変換とビルド時間の上限を決めます。
@@ -249,7 +249,7 @@
 - 新しい言語構文の追加と、所有権・借用の規則の変更。
 - 標準コレクション（`HashMap`・`PriorityQueue`・`Map`・`Set`）の個別の実装の改善。
 - 自動の並列化と、SIMD 化の保証。
-- 機能チケットの不具合（GA27〜GA35）の修正。Wave 8（[PW08](PW08-wave8-defects-found-by-the-functional-style-audit.md)）で行う。
+- 機能チケットの不具合（GA27〜GA35）の修正。Wave 8（[PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）で行う。
 
 ## 決定事項
 

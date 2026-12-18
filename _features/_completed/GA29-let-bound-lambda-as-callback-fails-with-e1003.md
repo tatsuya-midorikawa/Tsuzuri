@@ -7,9 +7,9 @@
 | 優先度 | P1（ラムダを `let` で束縛してから `Array.map`・`List.map`・`fold` へ渡す書き方が、CLI が使う edition 2028 で通らない。診断は、原因の `let` の行ではなく、結果の型を比べた離れた位置に出ることがある。回避は、`let` に型注釈を書くか、ラムダを引数の位置に直接書くことである。誤った値は出さない。D5） |
 | 規模 | M（`src/check/checker_expr.rs` の `callback_adapter` の最初の試しの条件、その補助関数 2 つ（制約の候補の確認と、ヒープを所有する Copy の要素の判定）、adapter の引数の組み立て 1 か所。テストは `tests/parameter_conventions.rs` に 4 つと、`conventions` の E2E に 1 つ。文書は言語仕様の 2 章と Tsuzuri-Reference の 3 ページ） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 後続 | [GA31](../GA31-inline-partial-application-as-read-callback-fails-with-e1003.md), [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [GA31](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（外側の借用のヒントが、呼び出しの結果の型変数を早く `ref T` に決めた問題。経路は別で、判定の部品が共通）, [A27](A27-call-argument-reference-hint.md)（数値リテラルの型は参照にならない規則）, [A32](A32-annotated-reference-lambda-under-conventions.md)（読み取り callback へ渡すラムダの参照の注釈）, [A40](A40-reference-operands.md)（被演算子の参照を 1 段外す規則と、試しの後に class 制約を確かめる部品）, [W44](W44-literal-constraint-error-location.md)（リテラルの制約の失敗の位置）, [PR52](../../_perfs/_completed/PR52-three-stage-array-pipeline-fusion.md)（項目 A。名前付き関数の adapter が捕捉を作らない）, [PR70](../../_perfs/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)・[PW07](../../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`let` で束縛したコールバックの性能。計測では、型注釈を書いてコンパイルを通した） |
-| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A の先頭。D2 は承認を得たときだけ入れる） |
+| 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A の先頭。D2 は承認を得たときだけ入れる） |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`） |
 | 承認 | D2 だけ要（今受理されるプログラムの型が `[ref i64]` から `[i64]` に変わる）。ほかは不要（受理されるべきプログラムを受理する。「局所の `let` は単相で、残った型変数は後の使用で決まる」という言語の規則は変えない）。D2 は 2026-12-18 に承認された（利用者の依頼「複数フェーズがある場合は全フェーズを完了させ…設計判断は最善の選択肢を自律的に採用してよい」による）。同じ日の独立したレビューで、D2 が今受理されるプログラムを通らなくすることが分かったので、D2 は入れない（決定事項の D2） |
