@@ -24,9 +24,12 @@ mod ce_inline;
 mod control;
 #[path = "llvm_debug.rs"]
 mod debug;
+#[path = "llvm_drop_plan.rs"]
+mod drop_plan;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 pub use debug::{with_cfguard, with_codeview};
+pub use drop_plan::{DropPlanMode, ENVIRONMENT_VARIABLE as DROP_PLAN_VARIABLE};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
 pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
@@ -1479,6 +1482,32 @@ pub fn emit_with_range_flags(
     .map(|(ir, _)| ir)
 }
 
+/// `emit_with_options` in the drop plan mode `mode`, instead of that of `TSUZURI_DROP_PLAN` or the
+/// default (PR62).
+pub fn emit_with_drop_plan(
+    module: &CheckedModule,
+    options: EmitOptions,
+    mode: DropPlanMode,
+) -> Result<String, Diagnostic> {
+    let tests = runner_selection(module, options.entry);
+    emit_program(
+        module,
+        options.entry,
+        options.wasm,
+        tests.as_deref(),
+        options.debug_output,
+        Instrumentation {
+            allocator: options.allocator,
+            runtime_objects: options.runtime_objects,
+            wasm_simd128: options.wasm_simd128,
+            f16: options.f16,
+            drop_plan: Some(mode),
+            ..Instrumentation::default()
+        },
+    )
+    .map(|(ir, _)| ir)
+}
+
 /// `emit_with_options` for the canonical compact string form (PM03, PB44).
 pub fn emit_with_strings(
     module: &CheckedModule,
@@ -2341,6 +2370,7 @@ pub(crate) fn emit_wasm_build(
             coverage: None,
             seed: None,
             range_flags: None,
+            drop_plan: None,
             executable_roots,
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
@@ -2663,6 +2693,8 @@ struct Instrumentation<'a> {
     seed: Option<u64>,
     /// The overflow flags of range proofs (PR02); `None` takes `TSUZURI_RANGE_FLAGS` or the default.
     range_flags: Option<RangeFlags>,
+    /// The drop plan mode (PR62); `None` takes `TSUZURI_DROP_PLAN` or the default.
+    drop_plan: Option<DropPlanMode>,
     /// A native executable emits only what its entry and exports reach (PB03 D1).
     executable_roots: bool,
     /// Normalize generated serial function names and `@tz.static.N` in reachability visit order
@@ -3377,6 +3409,10 @@ fn emit_program_in_sections(
         Some(flags) => flags,
         None => RangeFlags::from_environment()?,
     };
+    let drop_plan = match instrumentation.drop_plan {
+        Some(mode) => mode,
+        None => DropPlanMode::from_environment()?,
+    };
     let string_form = StringForm::Compact;
     let allocator = instrumentation.allocator;
     if allocator == Allocator::Host && instrumentation.wasm_threads {
@@ -3615,6 +3651,7 @@ fn emit_program_in_sections(
         tail_groups,
         wasm_noinline,
         range_flags,
+        drop_plan,
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
         unroll_hints: !NO_UNROLL_HINTS.get(),
@@ -5549,6 +5586,7 @@ struct WorkerGlobalsTemplate {
     tail_groups: std::sync::Arc<[usize]>,
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
+    drop_plan: DropPlanMode,
     strings: StringForm,
     unroll_hints: bool,
     function_names: std::sync::Arc<[String]>,
@@ -5584,6 +5622,7 @@ impl WorkerGlobalsTemplate {
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
+            drop_plan: self.drop_plan,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -5997,6 +6036,8 @@ struct Globals {
     wasm_noinline: std::sync::Arc<[bool]>,
     /// What the emitter writes where a range proof shows that an integer `+ - *` cannot overflow (PR02).
     range_flags: RangeFlags,
+    /// What the emitter writes where the plan of a body shows that a local has moved (PR62).
+    drop_plan: DropPlanMode,
     /// The form of the strings that the program makes (PM03).
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
@@ -6064,6 +6105,7 @@ impl Globals {
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
+            drop_plan: self.drop_plan,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -6209,6 +6251,7 @@ impl Default for Globals {
             tail_groups: std::sync::Arc::new([]),
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
+            drop_plan: DropPlanMode::DEFAULT,
             strings: StringForm::DEFAULT,
             overflow: None,
             unroll_hints: true,
@@ -9404,6 +9447,13 @@ struct FunctionEmitter<'a, 'b> {
     /// PR57: slots unconditionally moved out in the current basic block (cleared in `begin`,
     /// removed on bind/assign); `drop_slot` skips them to avoid dead `@tz.free(null)` calls.
     moved_slots: BTreeSet<String>,
+    /// PR62: which locals need neither a zero store nor a drop where they have moved, the local that
+    /// each slot in `scopes` belongs to, and what the body written so far has moved.
+    drop_plan: drop_plan::DropPlan,
+    slot_owners: BTreeMap<String, usize>,
+    written_moves: BTreeMap<usize, drop_plan::WrittenMoves>,
+    /// Whether `drop_value` traps if the value owns something, instead of dropping it.
+    auditing: bool,
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
     /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
     deferred_maps: BTreeMap<usize, DeferredFusedMap>,
@@ -10155,6 +10205,7 @@ fn emit_typed_builtin(
         memory64: shared_globals.memory64,
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
+        drop_plan: shared_globals.drop_plan,
         strings: shared_globals.strings,
         unroll_hints: shared_globals.unroll_hints,
         spawns: shared_globals.spawns,
