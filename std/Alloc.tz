@@ -29,8 +29,8 @@ def since :: Stats -> Stats = \start ->
     let now = snapshot ()
     Stats { allocs: now.allocs - start.allocs, reallocs: now.reallocs - start.reallocs, frees: now.frees - start.frees, bytes: now.bytes - start.bytes }
 
-/// Runs `run` once and returns its events and result. Captured owners are not unique inside
-/// the closure: measure consuming operations with `snapshot` and `since` instead.
+/// Runs `run` once and returns its events and result. The call may copy the owners that the closure
+/// captured, or free them: measure consuming operations with `snapshot` and `since` instead.
 ///
 /// ```tsuzuri test
 /// test "measure gives the events and the result" =

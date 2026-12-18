@@ -3670,6 +3670,7 @@ fn emit_program_in_sections(
         wasm_noinline,
         range_flags,
         drop_plan,
+        consuming_calls: !io_direct::watches(module),
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
         unroll_hints: !NO_UNROLL_HINTS.get(),
@@ -5605,6 +5606,7 @@ struct WorkerGlobalsTemplate {
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     drop_plan: DropPlanMode,
+    consuming_calls: bool,
     strings: StringForm,
     unroll_hints: bool,
     function_names: std::sync::Arc<[String]>,
@@ -5641,6 +5643,7 @@ impl WorkerGlobalsTemplate {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            consuming_calls: self.consuming_calls,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -6056,6 +6059,9 @@ struct Globals {
     range_flags: RangeFlags,
     /// What the emitter writes where the plan of a body shows that a local has moved (PR62).
     drop_plan: DropPlanMode,
+    /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
+    /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
+    consuming_calls: bool,
     /// The form of the strings that the program makes (PM03).
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
@@ -6124,6 +6130,7 @@ impl Globals {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            consuming_calls: self.consuming_calls,
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -6270,6 +6277,7 @@ impl Default for Globals {
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             drop_plan: DropPlanMode::DEFAULT,
+            consuming_calls: false,
             strings: StringForm::DEFAULT,
             overflow: None,
             unroll_hints: true,
@@ -9413,6 +9421,9 @@ struct FunctionEmitter<'a, 'b> {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
+    /// The slots of the closures that the calls around this point use where they are, once they have
+    /// evaluated arguments that take them. A read there copies the closure instead of moving it.
+    lent_closures: Vec<String>,
     readonly_byval_locals: BTreeSet<usize>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
     borrowed_slot_paths: BTreeMap<String, Vec<Vec<usize>>>,
@@ -9542,6 +9553,9 @@ struct BorrowedCall {
     target: ClosureTarget,
     symbol: String,
     captures: Vec<String>,
+    /// The length of `FunctionEmitter::lent_closures` without the closure that holds the captures, if
+    /// it is there.
+    lent: Option<usize>,
     cleanup: Vec<(Type, String, Vec<Frame>)>,
 }
 
@@ -10240,6 +10254,7 @@ fn emit_typed_builtin(
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
         drop_plan: shared_globals.drop_plan,
+        consuming_calls: shared_globals.consuming_calls,
         strings: shared_globals.strings,
         unroll_hints: shared_globals.unroll_hints,
         spawns: shared_globals.spawns,

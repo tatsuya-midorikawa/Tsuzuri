@@ -7561,7 +7561,8 @@ fn narrowing_a_copy_union_copies_its_array_once() {
 }
 
 /// `arr` (100 for each number of an array, the i64 itself) and `balanced` (the value of `f ()`
-/// when it frees what it allocates, else -1) for the narrowing tests below.
+/// when it frees what it allocates, else -1) for the narrowing tests below. `f` is used after the
+/// measurement, so that the call does not free what `f` captured (PR65).
 const ARR_BALANCED: &str = r#"def arr :: own ([i64] | i64) -> i64 = \n ->
     match n with
     | :? i64 as k -> k
@@ -7571,6 +7572,7 @@ def balanced :: (unit -> i64) -> i64 = \f ->
     let start = Alloc.snapshot ()
     let value = f ()
     let used = start |> Alloc.since
+    let _measured = f
     if used.frees == used.allocs then value else -1
 
 "#;

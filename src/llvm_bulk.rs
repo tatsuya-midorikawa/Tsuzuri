@@ -2992,10 +2992,13 @@ impl FunctionEmitter<'_, '_> {
         argument: &TypedExpr,
         arity: usize,
         single_shot: bool,
-        later_mutates: bool,
+        later: &[&TypedExpr],
         drop_before_end: bool,
     ) -> CallbackArg {
         let is_place = self.is_place(argument);
+        let later_mutates = later
+            .iter()
+            .any(|later| call_specialization::may_mutate(later, self.module));
         if (!is_place || !later_mutates)
             && let Some(target) =
                 call_specialization::target(argument, &self.known_closures, self.module)
@@ -3011,7 +3014,7 @@ impl FunctionEmitter<'_, '_> {
                     if let Some(call) = self.prepare_taken_place_call(argument, target) {
                         return CallbackArg::Borrowed(call);
                     }
-                } else if !is_place
+                } else if !self.is_place(call_specialization::transparent(argument, self.module))
                     && target.bound > 0
                     && function.signature.parameters[..target.bound]
                         .iter()
@@ -3026,9 +3029,10 @@ impl FunctionEmitter<'_, '_> {
                         target,
                         symbol: format!("@tz.fn.{}", self.globals.function_name(target.function)),
                         captures,
+                        lent: None,
                         cleanup: Vec::new(),
                     });
-                } else if let Some(call) = self.prepare_borrowed_call(argument, target) {
+                } else if let Some(call) = self.prepare_borrowed_call(argument, target, later) {
                     return CallbackArg::Borrowed(call);
                 }
             }
@@ -3077,6 +3081,7 @@ impl FunctionEmitter<'_, '_> {
             };
         }
         if !later_mutates
+            && !self.frees_lent(argument, later)
             && argument.ty.is_copy(&self.module.types())
             && !(drop_before_end && !self.clones_on_take(argument))
         {
@@ -3140,6 +3145,7 @@ impl FunctionEmitter<'_, '_> {
             target,
             symbol,
             captures,
+            lent: None,
             cleanup,
         })
     }
@@ -3287,16 +3293,12 @@ impl FunctionEmitter<'_, '_> {
             }
             if callback_slots.contains(&index) {
                 let single_shot = !(instance.builtin == Builtin::CondWaitWith && index == 2);
-                let later_mutates = eval_order[step + 1..]
+                let later: Vec<&TypedExpr> = eval_order[step + 1..]
                     .iter()
-                    .any(|&later| call_specialization::may_mutate(&arguments[later], self.module));
-                callbacks[index] = Some(self.prepare_callback(
-                    argument,
-                    1,
-                    single_shot,
-                    later_mutates,
-                    drop_before_end,
-                ));
+                    .map(|&later| &arguments[later])
+                    .collect();
+                callbacks[index] =
+                    Some(self.prepare_callback(argument, 1, single_shot, &later, drop_before_end));
             } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                 values[index] = self.operand_borrow(argument, operand, &mut borrow_cleanup);
             } else {

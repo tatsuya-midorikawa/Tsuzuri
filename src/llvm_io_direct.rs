@@ -413,8 +413,10 @@ fn seen_to_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
     })
 }
 
-/// Whether some value of the program is `watched`.
-fn watches(module: &CheckedModule) -> bool {
+/// Whether some value of the program is `watched`. Where none is, only the counters of the heap tell
+/// when a value is dropped and whether a body works on a copy of it: a call may then consume a
+/// function value too (PR65).
+pub(super) fn watches(module: &CheckedModule) -> bool {
     fn walk<'a>(
         expression: &'a TypedExpr,
         types: &TypeContext<'_>,

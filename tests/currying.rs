@@ -458,8 +458,11 @@ fn borrows_dynamic_calls_without_changing_owned_capture_fallbacks() {
         .unwrap();
         for wasm in [false, true] {
             let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-            assert!(ir.contains("i1 true)"));
-            assert_eq!(ir.contains("br i1 %borrow"), case != 0 || wasm || usize::BITS < 64);
+            // The only capture of the first case fits in the function value on a 64-bit target: there
+            // is no environment, and the only call consumes the value (PR65).
+            let immediate = case == 0 && !wasm && usize::BITS == 64;
+            assert_eq!(ir.contains("i1 true)"), !immediate);
+            assert_eq!(ir.contains("br i1 %borrow"), !immediate);
             assert_eq!(
                 ir,
                 llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
