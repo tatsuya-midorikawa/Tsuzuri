@@ -103,7 +103,8 @@ function counterProblem(system) {
     countInstructions(process.execPath, ["--version"], { system });
     return null;
   } catch (error) {
-    return error.message.split("\n").slice(0, 2).join(" ").trim();
+    // perf prints a bare "Error:" line before the reason.
+    return error.message.split("\n").filter((line) => line.trim() !== "" && line.trim() !== "Error:").slice(0, 2).join(" ").trim();
   }
 }
 
