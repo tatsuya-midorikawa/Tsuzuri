@@ -596,6 +596,7 @@ jobs:
           node benchmarks/run-build.mjs target/release/tsuzuri --quick --out target/perf/ci-build
           node benchmarks/run-lto.mjs target/release/tsuzuri --quick --metrics target/perf/ci-core
           node tests/benchmark_list_memory.mjs target/release/tsuzuri
+          node tests/benchmark_handoff.mjs target/release/tsuzuri
           node benchmarks/run-list-memory.mjs target/release/tsuzuri --quick --wasm --metrics target/perf/ci-core
           node benchmarks/run-apps.mjs target/release/tsuzuri --quick --metrics target/perf/ci-apps
           node benchmarks/metrics.mjs report target/perf/ci-core target/perf/ci-build target/perf/ci-apps

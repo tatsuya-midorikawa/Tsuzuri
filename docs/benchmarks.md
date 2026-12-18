@@ -514,6 +514,77 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
 7. **非同等ワークロードの注記**: 安全検査の有無やアルゴリズム・データ構造の差異など同じ仕事でない比較は、表の注記に明記する。
 8. **同一計測機・構成の原則**: 前後比較（版間比較を含む）は同一の計測機・OS・構成の値同士で行う。計測機が異なる値を並べる場合は計測機を明記し、その差を退行または改善と呼ばない（例: D16 完了時の `rational_mixed_accum` 20.204 ms は Windows x86-64、現行公開値 31.284 ms は Apple M1 Max の値であり直接比較できない）。
 
+### 実行命令数と所有値の受け渡しの計測（PX07）
+
+指標 `instructions`（単位 `count`）は、プログラムが実行した命令の数です。計測機の負荷が高いと時間はばらつきますが、命令数はほとんど変わりません。同じ実行ファイルを負荷平均 67〜150 のときに 5 回実行した差は、0.2% 以下でした。時間の差を判定できないときの根拠に使い、CI の合否には使いません。
+
+| ホスト | 読み方 | 数える範囲 |
+| --- | --- | --- |
+| macOS | `/usr/bin/time -l` の `instructions retired` | ユーザーモードとカーネルモード |
+| Linux | `perf stat -x, -e instructions:u` | ユーザーモード |
+| Windows、`perf` を使えない Linux、命令数を数えられない仮想マシン | 測らない。ランナーは「測れない」と表示して、終了コード 0 で終わる | – |
+
+`benchmarks/run-handoff.mjs` は、所有値の受け渡しと、ムーブ済みの値の解放にかかる費用を測るランナーです。Tsuzuri だけを測ります。
+
+- `handoff`: `benchmarks/handoff` は、同じ表を同じ手順で走査する処理を 2 通りに書いたプログラムです。`fp` は所有するレコードを引数と戻り値のタプルで受け渡し、`imp` は `ref mut` で更新します。1 回の呼び出しで走査する長さを 32 バイトと 4,096 バイトに変えて、呼び出し 1 回あたりと 1 バイトあたりの命令数を求めます。
+- `algorithm`: `benchmarks/algorithm` の `tsuzuri` と `tsuzuri_fp` について、`bench` の 1 サンプル（3 種目の合計）あたりの命令数、C ライブラリに届いた `free(NULL)` の回数、最大 RSS の増分を求めます。`--emit llvm` の出力（LLVM が最適化する前の IR）に含まれる、解放の呼び出し `call void @tz.free(` と、ゼロ書き込み `zeroinitializer, ptr` の個数も数えます。
+
+命令数、`free(NULL)` の回数、RSS の増分は、反復の回数だけを変えた 2 回の実行の差を回数で割った値です。起動、コーパスの読み込み、正規表現のコンパイルの費用は入りません。`free` の回数は、`benchmarks/handoff/free_probe.c` を共有ライブラリにして実行ファイルに読み込ませ、1 回だけ数えます。ほかの値は `--samples` 回（既定は 9）測った中央値です。
+
+```sh
+node benchmarks/run-handoff.mjs target/release/tsuzuri --metrics target/perf/after      # 2 つのスイートを、既定のビルドと --lto full のビルドで測る
+node benchmarks/run-handoff.mjs target/release/tsuzuri --suite handoff --lto default --samples 1   # 最小プログラムだけを、既定のビルドで 1 回測る
+node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/before      # 命令数を前後で比べる
+```
+
+`--metrics` の記録 `handoff.jsonl` には、命令数だけが入ります。`workload` は `handoff-call`・`handoff-byte`・`algorithm-<スイート>-sample`、`variant` は書き方と LTO の構成（`fp-lto-default`、`tsuzuri-fp-lto-full` など）です。標本は命令数の差で、`size` はその差に含まれる回数（呼び出し 650,240 回、20,971,520 バイト、20 サンプル）です。1 回あたりの値は、標本を `size` で割って求めます。`--samples` が 9 未満の記録は `quick` になります。
+
+既定のビルドは、`-O3` で IR が 192 KiB 以上のとき、自動で ThinLTO になります。下の表のプログラムは、すべてこの条件に当てはまります。`TSUZURI_CLANG` に拡張子つきのスクリプトを指定すると自動 ThinLTO が使われず、既定のビルドの値が `--lto full` と同じになるので、ランナーは `TSUZURI_CLANG` の値を表の後に表示します。
+
+次の表は、[PX07](../_perfs/_completed/PX07-owned-handoff-and-drop-measurement.md) と Wave 6 の子チケットの起票に使ったコンパイラの値です。
+
+- **計測日**: `2026-12-19`（9 標本の中央値。記録は `dirty: true`。ランナーを足した変更をコミットする前に測ったため）
+- **計測機**: Apple M1 Max（10 コア: 8P+2E、`arm64`）、macOS 27.2.1、`cpu_mode: generic`
+- **コンパイラ**: `tsuzuri 2026.12.14+stable.1`、SHA-256 `abe82e4a1e5e9a1c09ac0b6c3852ad46cfebf59fffefd0c8e5103a3b0b362ecd`（PR `#331`。ソースツリー識別は「ビルド時間の計測条件」の Wave 4 の記録と同じ）
+- **ビルド**: `-O3 --cpu generic --no-kg`。`tsuzuri toolchain info` は `distribution: none`、`TSUZURI_CLANG: /usr/bin/clang (Apple clang version 21.0.0 (clang-2100.4.1.1))`
+- **計測前後の負荷（`uptime`）**: 開始前 `13.94 57.55 74.92` → 終了後 `11.80 37.27 63.09`
+- **生データ保存先**: `target/perf/PX07-ticket-compiler`
+
+| ビルド | 形式 | 呼び出し 1 回あたりの命令数 | 起票時の値 | 1 バイトあたりの命令数 | 起票時の値 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 既定（自動 ThinLTO） | `fp` | 305.6 | 305.2 | 27.02 | 27.02 |
+| 既定（自動 ThinLTO） | `imp` | 37.4 | 36.7 | 23.02 | 23.03 |
+| `--lto full` | `fp` | 303.9 | 299.1 | 27.02 | 27.20 |
+| `--lto full` | `imp` | 37.8 | 34.4 | 23.01 | 23.01 |
+
+| スイート・実装 | ビルド | 1 サンプルあたりの命令数 | 起票時の値 | 1 サンプルあたりの `free(NULL)` | 1 サンプルあたりの RSS の増分 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `deflate` `tsuzuri` | 既定 | 113.51 M | 113.46 M | 0 | 0.00 MiB |
+| `deflate` `tsuzuri` | `--lto full` | 116.79 M | 116.75 M | 0 | 0.00 MiB |
+| `deflate` `tsuzuri_fp` | 既定 | 162.86 M | 162.88 M | 362,687 | 0.45 MiB |
+| `deflate` `tsuzuri_fp` | `--lto full` | 153.26 M | 153.22 M | 9 | 0.38 MiB |
+| `regex` `tsuzuri` | 既定 | 31.55 M | 31.45 M | 0 | 0.00 MiB |
+| `regex` `tsuzuri` | `--lto full` | 31.66 M | 31.60 M | 0 | 0.00 MiB |
+| `regex` `tsuzuri_fp` | 既定 | 95.81 M | 95.86 M | 1,867,766 | 1.11 MiB |
+| `regex` `tsuzuri_fp` | `--lto full` | 66.92 M | 66.83 M | 13 | 1.08 MiB |
+| `dijkstra` `tsuzuri` | 既定 | 79.63 M | 79.56 M | 0 | 0.01 MiB |
+| `dijkstra` `tsuzuri` | `--lto full` | 74.92 M | 74.88 M | 0 | 0.00 MiB |
+| `dijkstra` `tsuzuri_fp` | 既定 | 129.77 M | 129.71 M | 3 | 1.43 MiB |
+| `dijkstra` `tsuzuri_fp` | `--lto full` | 126.41 M | 126.30 M | 0 | 1.41 MiB |
+
+| スイート・実装 | `--emit llvm` の行数 | `call void @tz.free(` | `zeroinitializer, ptr` |
+| --- | ---: | ---: | ---: |
+| `deflate` `tsuzuri` | 58,850 | 326 | 492 |
+| `deflate` `tsuzuri_fp` | 70,996 | 941 | 1,451 |
+| `regex` `tsuzuri` | 69,152 | 772 | 1,020 |
+| `regex` `tsuzuri_fp` | 116,362 | 5,352 | 4,747 |
+| `dijkstra` `tsuzuri` | 56,645 | 399 | 659 |
+| `dijkstra` `tsuzuri_fp` | 67,796 | 1,070 | 1,317 |
+
+「起票時の値」は、同じコンパイラを 2026-12-17 に作業用のスクリプトで 1 回測った値です（負荷平均 30〜60）。`free(NULL)` の回数と IR の個数は、起票時の値と一致しました。
+
+### PX01 形式の記録と公開値
+
 PX01 形式は `schema: 1` の決定論的 JSON Lines フォーマットです。各レコードは生サンプル配列、中央値、最小値、最大値、`run_id`、`commit`、`dirty` フラグ、ホスト環境（CPU・コア数・OS・Clang・`rustc`・Node.js）、および計測対象 `tsuzuri` バイナリの SHA-256 を保持します。生データは `target/perf/<run_id>/<suite>.jsonl` に出力し、公開集計データは [metrics.json](benchmarks-data/metrics.json) から `node scripts/gen-docs.mjs` によって以下のブロックへ自動展開されます。
 
 ```sh
