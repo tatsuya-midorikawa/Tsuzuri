@@ -8,7 +8,7 @@
 | 規模 | M（候補の集め方 2 か所、help 1 つ、言語サーバーの解決 2 か所、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([E35](E35-dependency-orphan-rule-when-packaging.md)) |
 | 後続 | [E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
-| 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（「チケットから外れた判断」の 3 つ目と、「残した制約」の 4 つ目）, [G25](_completed/G25-typed-holes-and-find.md)（名前の候補と typed hole）, [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)〜[GA34](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（Wave 8 が同じ `src/check/checker_expr.rs` を変える） |
+| 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（「チケットから外れた判断」の 3 つ目と、「残した制約」の 4 つ目）, [G25](_completed/G25-typed-holes-and-find.md)（名前の候補と typed hole）, [GA29](_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)〜[GA34](_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（Wave 8 が同じ `src/check/checker_expr.rs` を変える） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 3 番目のコミット） |
 | 状態 | todo |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |

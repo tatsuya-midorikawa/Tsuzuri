@@ -7,9 +7,9 @@
 | 優先度 | P2（結果の値は同じ。違うのは `Drop` の副作用の順序と、1 反復目のローカルが再帰の終わりまで生き続けることである。各反復でファイルやロックを持つ値を作るプログラムでは、1 反復目の資源が最後まで解放されない。スタックは 1 段増えるだけで、深さには比例しない） |
 | 規模 | S（借用ワーカーの自己末尾呼び出しの判定 1 か所と、テスト） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 後続 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [B09](B09-local-let-rec.md)（ローカルな `let rec`）, [PR69](../../_perfs/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 1 の D2 が、同じ変更を自己末尾呼び出しの計画と一緒に入れる。修正の仕様は PR69 にあり、ここには重ねて書かない）, [PM09](../../_perfs/_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化） |
-| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン C。修正の仕様は PR69 の D2 にある：D1） |
+| 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン C。修正の仕様は PR69 の D2 にある：D1） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`。独立レビューは未実施） |
 | 承認 | 不要（言語仕様が「`def rec` と同じくループになる」と書いている形を、そのとおりにする。利用者から見える解放の順序が変わるので、PR の説明に書く） |
@@ -114,7 +114,7 @@ def main :: unit -> i32 = \() ->
 
 ## 決定事項
 
-- **D1**（委任で決定）: 修正の仕様は PR69 の Phase 1 と D2 に置き、ここには重ねて書かない。PR69 は Wave 6 の完了を待って着手する（PR63 の Phase 3 と PR65 が、同じジャンプの出力を変えるため）。Wave 8（[PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)）では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる。Wave 6 のトレインと同じファイル（`src/llvm/emitter_expr.rs`）を変えるので、Wave 6 のトレインと同じトレインには入れない。
+- **D1**（委任で決定）: 修正の仕様は PR69 の Phase 1 と D2 に置き、ここには重ねて書かない。PR69 は Wave 6 の完了を待って着手する（PR63 の Phase 3 と PR65 が、同じジャンプの出力を変えるため）。Wave 8（[PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる。Wave 6 のトレインと同じファイル（`src/llvm/emitter_expr.rs`）を変えるので、Wave 6 のトレインと同じトレインには入れない。
 - **D2**（委任で決定）: 不具合として扱う。言語仕様の記述と、捕捉のない同じ形の再帰の動作が、直した後の動作と一致するためである。
 
 ## 実装と検証（2026-12-18）

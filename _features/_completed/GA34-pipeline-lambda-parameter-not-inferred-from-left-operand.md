@@ -7,9 +7,9 @@
 | 優先度 | P2（パイプラインは関数型の書き方の中心の形である。標準ライブラリの引数の順序の規約は、`x \|> M.f a` と `M.f a x` が同じに使えることを前提にしている。ラムダ式の仮引数に型を書くか、直接の呼び出しの形にすれば通る） |
 | 規模 | S〜M（原因の特定を含む） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA31](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)) |
-| 後続 | [GA33](../GA33-iter-zip-as-direct-argument-fails-with-e1005.md), [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)・[A59](A59-pipe-topic-borrows-immutable-place.md)（パイプラインの左辺の扱い）, [PR55](../../_perfs/_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（パイプラインの呼び出しの下降）, [GA27](../GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（調査と計測の中で見つけた） |
-| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
+| 後続 | [GA33](GA33-iter-zip-as-direct-argument-fails-with-e1005.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)・[A59](A59-pipe-topic-borrows-immutable-place.md)（パイプラインの左辺の扱い）, [PR55](../../_perfs/_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（パイプラインの呼び出しの下降）, [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（調査と計測の中で見つけた） |
+| 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する。推論の規則を文書と違う形に変える必要が分かった場合は、手順 1 で止めて判断を仰ぐ） |
@@ -56,7 +56,7 @@ Iter.slice (ref xs) |> Iter.fold (\acc v -> acc + deref v) 0
 
 ## 対象外
 
-- `Iter.filter` を参照の要素の反復子に重ねたときの `E1014`（[GA27](../GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。
+- `Iter.filter` を参照の要素の反復子に重ねたときの `E1014`（[GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。
 
 ## 実装と検証（2026-12-18）
 
@@ -125,4 +125,4 @@ GA31 のコミット `1c3cf0cb` の上で、手順 1〜4 を実施した。
 
 - `cargo nextest run --locked --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`node scripts/gen-docs.mjs --check`、`node scripts/check-cli-docs.mjs`、`node scripts/check-pr-ready.mjs`。レーンの検証は T0・T1 に限り、統合のときに実行する。
 - Tsuzuri-Reference。`docs/types/type-inference.md` と `docs/expressions/lambdas.md` は、ラムダ以外の実引数とパイプラインの左辺を先に検査して型パラメータを確定させると書いており、修正の後の動作と合う。
-- 入力の一部だけが決まった型族（`Zip<RangeIter, 未定の型>`）を解くと `no Iterator instance` になる問題は、[GA33](../GA33-iter-zip-as-direct-argument-fails-with-e1005.md) の対象である。このチケットで足した 2 か所で解く型族の入力は、検査を終えた左辺や実引数の型なので、入力の一部だけが決まった形は見つけていない。
+- 入力の一部だけが決まった型族（`Zip<RangeIter, 未定の型>`）を解くと `no Iterator instance` になる問題は、[GA33](GA33-iter-zip-as-direct-argument-fails-with-e1005.md) の対象である。このチケットで足した 2 か所で解く型族の入力は、検査を終えた左辺や実引数の型なので、入力の一部だけが決まった形は見つけていない。

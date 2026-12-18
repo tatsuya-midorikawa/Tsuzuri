@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](_completed/PX01-metrics.md) |
 | 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../_features/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
+| 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -205,9 +205,9 @@
 
 ### 計測のソースと値の読み方に関わる、既知の問題
 
-1. `Iter.slice` の結果に `Iter.filter` をつなぐ式は、HEAD でコンパイルできません（[GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。`reduce` の `iter-chain` は、調査と同じく `Iter.range 0 xs.length |> Iter.map (\i -> xs[i])` から始めます。`iter-slice-chain` は、`Iter.filter` を使わずに `Iter.filter_map` で書きます。
-2. `let` で束縛したラムダを型注釈なしでコールバックに渡すと、`E1003` になる形があります（[GA29](../_features/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)）。edition 2027 以降では、`Array.map` は借用版の `Array.mapr` に解決されます（`BORROWING_APIS`、`src/check.rs:5577`）。仮引数の型が決まっていない `let` のラムダは、`callback_adapter`（`src/check/checker_expr.rs:10041`）の最初の試行で `ref T` に単一化されます。`let scale = \v -> v * 3 + 1` を `Array.map scale` に渡す形で、`E1003` を確かめました。`reduce` の `let-callbacks` は、`let keep: i64 -> bool = \v -> …` のように型注釈を付けます。
-3. macOS では、`Vec` を再確保で 1,000,000 要素まで伸ばして解放すると、1 回につき約 7.7 MiB が最大 RSS に残ります（[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。命令型で書いても同じです。表では `scan` の +150 MiB（20 反復）がこれに当たります。RSS は、同じ反復数の値同士だけを比べ、この増分を書き方の差に数えません。
+1. `Iter.slice` の結果に `Iter.filter` をつなぐ式は、HEAD でコンパイルできません（[GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。`reduce` の `iter-chain` は、調査と同じく `Iter.range 0 xs.length |> Iter.map (\i -> xs[i])` から始めます。`iter-slice-chain` は、`Iter.filter` を使わずに `Iter.filter_map` で書きます。
+2. `let` で束縛したラムダを型注釈なしでコールバックに渡すと、`E1003` になる形があります（[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)）。edition 2027 以降では、`Array.map` は借用版の `Array.mapr` に解決されます（`BORROWING_APIS`、`src/check.rs:5577`）。仮引数の型が決まっていない `let` のラムダは、`callback_adapter`（`src/check/checker_expr.rs:10041`）の最初の試行で `ref T` に単一化されます。`let scale = \v -> v * 3 + 1` を `Array.map scale` に渡す形で、`E1003` を確かめました。`reduce` の `let-callbacks` は、`let keep: i64 -> bool = \v -> …` のように型注釈を付けます。
+3. macOS では、`Vec` を再確保で 1,000,000 要素まで伸ばして解放すると、1 回につき約 7.7 MiB が最大 RSS に残ります（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。命令型で書いても同じです。表では `scan` の +150 MiB（20 反復）がこれに当たります。RSS は、同じ反復数の値同士だけを比べ、この増分を書き方の差に数えません。
 
 ## 変えてはいけない意味
 
@@ -1541,7 +1541,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 
 - 変種の名前に `_` を使うと、`validateRecord` が拒否します（`variant` は `^[a-z0-9-]+$`、`benchmarks/metrics.mjs:189`）。ソースの関数名（`fp_pipeline_sum`）ではなく、表の名前（`pipeline-sum`）を使います。
 - `--quick` の大きさでは、カーネルの費用が `MODE 0` のばらつきより小さく、差が負になります。標本は 0 で切り、比を書きません。`--quick` の値は性能の根拠になりません。
-- グループの中で `REPS` を変えると、確保をする変種の比が変わります。RSS も、同じ `REPS` の値だけを比べます（[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。
+- グループの中で `REPS` を変えると、確保をする変種の比が変わります。RSS も、同じ `REPS` の値だけを比べます（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。
 - `budget` の `-O3` のビルドは、起票時の計測機で 13〜21 秒かかりました。`--quick` は関数を 40 個にします。40 個では予算を使い切らないので、`last` も特殊化されます。
 - `free_probe` を読み込ませた実行は、実行命令数の計測に使いません。`--allocator system` のビルドも同じです。既定のビルドは `small` アロケータを使い（`src/driver.rs:4177-4193`、`uses_alloc_counter` の前後）、512 バイト以下の確保は libc に届きません。
 - `TSUZURI_CLANG` と `DYLD_INSERT_LIBRARIES` の注意は、[PX07](PX07-owned-handoff-and-drop-measurement.md) の「落とし穴」と同じです。
@@ -1556,7 +1556,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - `docs/benchmarks.md` への結果の掲載（Wave の締めくくりで行う）。
 - `--lto full` の構成、`--cpu native`、WebAssembly、Windows での計測。
 - 名前による判定そのものをなくすこと（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
-- [GA27](../_features/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
+- [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
 - 構文の形による判定（`>>` の展開、`for` の対象の形、末尾位置）の台帳。Phase 2 が扱うのは、std の名前による判定だけである。
 
 ## 決定事項

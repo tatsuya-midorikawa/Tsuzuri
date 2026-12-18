@@ -6,10 +6,10 @@
 | 分類 | 不具合（型検査。原因と関係の薄い文言のエラーになる） |
 | 優先度 | P3（`let show: i64 -> i64 -> unit = …` と型を書けば通る。起きる形が狭い） |
 | 規模 | S（原因の特定を含む） |
-| 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA33](../GA33-iter-zip-as-direct-argument-fails-with-e1005.md)) |
-| 後続 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA33](GA33-iter-zip-as-direct-argument-fails-with-e1005.md)) |
+| 後続 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
 | 関連 | [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（`Debug.print` の借用の仮引数への期待型） |
-| 親 | [PW08](../../_perfs/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
+| 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する。仕様どおりの動作だった場合は、手順 1 で記録して閉じる） |
