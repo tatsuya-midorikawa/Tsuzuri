@@ -261,7 +261,9 @@ export function runHandoff(options, { system = platform() } = {}) {
   const load = (values) => values.map((value) => value.toFixed(2)).join(" ");
   const firstLine = (command) => execute(command, ["--version"]).stdout.split("\n")[0];
   console.log(`コンパイラ: ${basename(dirname(compiler))}/${basename(compiler)}（${firstLine(compiler)}、SHA-256 ${createHash("sha256").update(readFileSync(compiler)).digest("hex")}）`);
-  console.log(`Clang: ${firstLine(process.env.TSUZURI_CLANG ?? "clang")}（TSUZURI_CLANG: ${process.env.TSUZURI_CLANG ?? "未設定"}）`);
+  // The compiler resolves Clang itself (a distribution bundles it), so it names the one it used.
+  const toolchain = execute(compiler, ["toolchain", "info"]).stdout.split("\n").filter((line) => /^(distribution|TSUZURI_CLANG):/.test(line));
+  console.log(`ツールチェーン: ${toolchain.join("、")}`);
   console.log(`標本数: ${samples}、負荷平均: ${load(startLoad)} → ${load(loadavg())}`);
   return result;
 }
