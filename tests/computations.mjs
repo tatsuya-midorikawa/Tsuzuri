@@ -691,6 +691,111 @@ do! IO.puts (a + b)
   assert.equal(b12Neg.status, 1);
   assert.equal(JSON.parse(b12Neg.stderr.split(/\r?\n/)[0]).code, "E1005");
 
+  // PR66: an `IO` function that ends in `return!` of itself runs as a loop at every optimization level, so 1e6
+  // rounds fit in any stack (a WebAssembly module has 1 MiB by default), and a round makes no `IO` value.
+  // The arguments of a call that runs at once are evaluated from left to right before the body.
+  const ioRounds = String.raw`
+def trace :: string -> i64 -> i64
+fn trace tag value =
+    Debug.print $"{tag}{value}"
+    value
+def pair :: i64 -> i64 -> IO<i64> = \a b -> IO { return a * 10 + b }
+def rec collect :: own i64 -> own Vec<i64> -> IO<i64> = \i acc -> IO {
+    if i == 0 then return (Vec.len (ref acc) + acc[0])
+    else return! collect (i - 1) (Vec.push_owned i acc)
+}
+def rec sum_down :: i64 -> i64 -> IO<i64> = \i total -> IO {
+    if i == 0 then return total else return! sum_down (i - 1) (total + i)
+}
+export def collect_io :: i64 -> i64
+fn collect_io n =
+    let! total = collect n (Vec.empty())
+    total
+export def sum_io :: i64 -> i64
+fn sum_io n =
+    let! total = sum_down n 0
+    total
+`;
+  const ioRun = join(temporary, "io-rounds-run");
+  mkdirSync(ioRun);
+  writeFileSync(join(ioRun, "Main.tz"), `${ioRounds}
+let! ordered = pair (trace "first" 1) (trace "second" 2)
+do! IO.puts $"{ordered} {collect_io 1000000} {sum_io 1000000}"
+`);
+  const ioLibrary = join(temporary, "io-rounds");
+  mkdirSync(ioLibrary);
+  writeFileSync(join(ioLibrary, "Main.tz"), ioRounds);
+  for (const optimization of [0, 3]) {
+    const ran = cli(["run", ioRun, `-O${optimization}`]);
+    // 1e6 items after the first one, 1000000, and the sum 1 + ... + 1e6.
+    assert.equal(ran.stdout.replace(/\r\n/g, "\n"), "12 2000000 500000500000\n", `PR66 -O${optimization}`);
+    assert.equal(ran.stderr.replace(/\r\n/g, "\n"), "first1\nsecond2\n", `PR66 argument order -O${optimization}`);
+    const ioWasm = join(temporary, `io-rounds-${optimization}.wasm`);
+    cli(["build", ioLibrary, "--target", "wasm32", "--allocator", "counting", `-O${optimization}`, "-o", ioWasm]);
+    const ioModule = new WebAssembly.Module(readFileSync(ioWasm));
+    assert.deepEqual(WebAssembly.Module.imports(ioModule), []);
+    const api = new WebAssembly.Instance(ioModule).exports;
+    const stats = api.tsuzuri_alloc(32n);
+    const read = () => {
+      api.tsuzuri_alloc_stats(stats);
+      const [allocations, , live] = new BigUint64Array(api.memory.buffer, stats, 4);
+      return { allocations, live };
+    };
+    const before = read();
+    assert.equal(api.tz_sum_io(1000000n), 500000500000n, `PR66 WASM -O${optimization}`);
+    assert.equal(read().allocations, before.allocations, `PR66 a round allocates nothing at -O${optimization}`);
+    assert.equal(api.tz_collect_io(1000000n), 2000000n, `PR66 WASM -O${optimization}`);
+    assert.equal(read().live, before.live, `PR66 live bytes at -O${optimization}`);
+  }
+  console.log("Computations: 1e6 rounds of `return!` run in constant stack on native and WASM at -O0 and -O3");
+
+  // PR66: a value with a destructor that an `IO` function makes is dropped when the block that made it ends, after the
+  // rounds that `return!` starts, also where the block does not name it: a last call that became a jump would drop it
+  // before them. The bodies hold nothing else that a program can see dropped, so only that value keeps the calls.
+  const ioGuards = join(temporary, "io-guards");
+  mkdirSync(ioGuards);
+  writeFileSync(join(ioGuards, "Main.tz"), String.raw`
+record Guard { id: i64 }
+instance Drop<Guard> { fn drop g = Debug.print $"drop{g.id}" }
+def guard :: i64 -> IO<Guard> = \id -> IO { return Guard { id: id } }
+def pair :: i64 -> IO<(i64 * Guard)> = \id -> IO { return (id, Guard { id: id }) }
+def rec by_use :: i64 -> IO<unit> = \n -> IO {
+    use! _guard = guard n
+    Debug.print $"use{n}"
+    if n > 0 then return! by_use (n - 1)
+}
+def rec by_let :: i64 -> IO<unit> = \n -> IO {
+    let! _pair = pair n
+    Debug.print $"let{n}"
+    if n > 0 then return! by_let (n - 1)
+}
+def rec by_match :: i64 -> IO<unit> = \n -> IO {
+    match! guard n with
+    | _ ->
+        Debug.print $"match{n}"
+        if n > 0 then return! by_match (n - 1)
+}
+def main :: unit -> i32 = \() ->
+    do! by_use 2
+    do! by_let 2
+    do! by_match 2
+    0
+`);
+  const guardOrder = ["use", "let", "match"].flatMap((name) => [`${name}2`, `${name}1`, `${name}0`, "drop0", "drop1", "drop2"]);
+  for (const optimization of [0, 3]) {
+    const ran = cli(["run", ioGuards, `-O${optimization}`]);
+    assert.deepEqual(ran.stderr.trim().split(/\r?\n/), guardOrder, `PR66 drop order -O${optimization}`);
+    const guardWasm = join(temporary, `io-guards-${optimization}.wasm`);
+    cli(["build", ioGuards, "--target", "wasm32", "--debug-output", `-O${optimization}`, "-o", guardWasm]);
+    const printed = [];
+    let instance;
+    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(guardWasm)), { tsuzuri_debug: { write(pointer, length) {
+      printed.push(Buffer.from(new Uint8Array(instance.exports.memory.buffer, pointer, Number(length))).toString("utf8"));
+    } } });
+    assert.equal(instance.exports.tsuzuri_main(), 0);
+    assert.deepEqual(printed, guardOrder, `PR66 drop order in WASM -O${optimization}`);
+  }
+
   // PR03: a return slot must not turn the tail calls of a union-returning recursion into frames. At -O2 and
   // -O3 LLVM compiles them to jumps, so 1e8 levels fit in the stack; -O0 and -O1 do not, and a sanitizer keeps
   // its frames, so this runs only for the optimized native build. The recursion runs through a mutual call, a

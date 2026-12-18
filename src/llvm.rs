@@ -28,6 +28,8 @@ mod debug;
 mod drop_plan;
 #[path = "llvm_forward.rs"]
 mod forward;
+#[path = "llvm_io_direct.rs"]
+mod io_direct;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 pub use debug::{with_cfguard, with_codeview};
@@ -2874,6 +2876,22 @@ type EmittedWithReachability = (
     BTreeMap<String, u8>,
 );
 
+/// `module` with the standard builders lowered before code generation, after the type, ownership and
+/// effect checks: the continuations of resolved `std::Maybe` / `std::Result` CEs are inlined into
+/// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
+/// made (PR66). A coverage build keeps those calls, because it counts the body of the function that
+/// makes the value.
+fn lower_std_builders<'a>(
+    module: &'a CheckedModule,
+    instrumentation: Instrumentation<'_>,
+) -> std::borrow::Cow<'a, CheckedModule> {
+    let module = ce_inline::inline_std_sync_ces(module);
+    if instrumentation.coverage.is_some() {
+        return module;
+    }
+    io_direct::run_direct_io(module)
+}
+
 fn emit_program_tracked_with_reachability(
     module: &CheckedModule,
     entry: Entry,
@@ -2882,9 +2900,7 @@ fn emit_program_tracked_with_reachability(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<EmittedWithReachability, Diagnostic> {
-    // PM29 Phase 1: inline resolved `std::Maybe` / `std::Result` CE continuations directly into
-    // `match` control flow after type/ownership/effect checks have completed.
-    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    let inlined_module = lower_std_builders(module, instrumentation);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -5463,9 +5479,9 @@ fn emit_program_sections_direct(
     concurrency: ConcurrencyTraits,
     exhausted: &mut bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
-    // PM29 Phase 1: apply the same std::Maybe / std::Result CE inlining to structured-section
-    // codegen-unit emission as `emit_program_tracked_with_reachability`.
-    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    // Apply the same builder lowering to structured-section codegen-unit emission as
+    // `emit_program_tracked_with_reachability`.
+    let inlined_module = lower_std_builders(module, instrumentation);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
