@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Synchronize the bundled compiler version with every VS Code extension release and verify it in all five VSIX targets.
+
 ## 2026.1218.1 - 2026-12-18
 
 - Refresh the bundled compiler, standard library, completions, and offline handbook.

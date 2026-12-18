@@ -12,7 +12,7 @@ argument-hint: "[prepare-only] [version]"
 
 - **公開は利用者が明確に Publish・公開を依頼した場合だけ行う。** バージョン更新だけ、準備だけ、手順説明、スキル作成・変更の依頼では公開しない。認証済みであることは公開の許可ではない。
 - `prepare-only` では Marketplace への書き込み、release タグの push、PR のマージを行わない。CI までの準備を明示的に頼まれた場合は、branch を ref にした `workflow_dispatch`（または PR の `ci:vscode` ラベル）を使い、公開の許可まで release タグは作らない。
-- **ビルド日ベースの自動バージョニング（`YYYY.MMDD.N`）を行う。** `@vscode/vsce` は先頭ゼロなし 3 セグメント SemVer（`X.Y.Z`、prerelease 不可）を要求し、Visual Studio Marketplace サーバーは `0..2147483647` の数値セグメントのみを受理して `+stable.N` 等の SemVer ビルドメタデータを拒否する。そのため拡張機能のバージョンはビルド当日の日付に基づく `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、`N` は 1 始まり、例: 2026-12-14 は `2026.1214.1`、2027-01-05 は `2027.105.1`）を `/vscode-publish` 単体（バージョン引数なし）で自動採番する。同日の `YYYY.MMDD.1` が既にリリースまたはタグ付けされている場合は末尾をインクリメントし、`YYYY.MMDD.2`、`YYYY.MMDD.3` … とする。有効な `YYYY.MMDD.N` が明示指定された場合は検証したうえでそのバージョンを使う（旧来の `0.1.x` や `patch` 指定、`+stable.N` は拡張機能バージョンには使わない）。中断したリリースの再開時は既存のリリース branch・PR・タグ・Marketplace 状態を調べ、進行中の同一バージョンを再開してもう一度インクリメントしない。pre-release は別の明示的な依頼が必要。
+- **ビルド日ベースの自動バージョニング（`YYYY.MMDD.N`）を行う。** `@vscode/vsce` は先頭ゼロなし 3 セグメント SemVer（`X.Y.Z`、prerelease 不可）を要求し、Visual Studio Marketplace サーバーは `0..2147483647` の数値セグメントのみを受理して `+stable.N` 等の SemVer ビルドメタデータを拒否する。そのため拡張機能のバージョンはビルド当日の日付に基づく `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、`N` は 1 始まり、例: 2026-12-14 は `2026.1214.1`、2027-01-05 は `2027.105.1`）を `/vscode-publish` 単体（バージョン引数なし）で自動採番する。同日の `YYYY.MMDD.1` が既にリリースまたはタグ付けされている場合は末尾をインクリメントし、`YYYY.MMDD.2`、`YYYY.MMDD.3` … とする。コンパイラも同じ日付と連番の `YYYY.MM.DD+stable.N` へ更新する（例: 拡張 `2026.1214.2` はコンパイラ `2026.12.14+stable.2`）。有効な `YYYY.MMDD.N` が明示指定された場合は検証したうえでそのバージョンを使う（旧来の `0.1.x` や `patch` 指定、`+stable.N` は拡張機能バージョンには使わない）。中断したリリースの再開時は既存のリリース branch・PR・タグ・Marketplace 状態を調べ、進行中の同一バージョンを再開してもう一度インクリメントしない。pre-release は別の明示的な依頼が必要。
 - 対応は `darwin-arm64`、`linux-arm64`、`linux-x64`、`win32-arm64`、`win32-x64` の 5 つだけ。Windows Arm64 のソースデバッグは未対応のまま。universal や Intel Mac の新パッケージを作らない。
 - 公開カタログの全バージョンが 5 対応 target のみで構成される状態を保つ。既存のバージョン・target の上書きや無断削除、拡張全体を削除して拡張 ID を永久ロックする `vsce unpublish`・管理画面の `More Actions > Remove`、`--skip-duplicate`、タグの付け替え、保護ルールの回避を使わない（廃止した target を含む特定旧バージョンの削除は、利用者の明示承認のもと管理画面の **More Actions > Reports > Manage > Delete this version** で行う）。
 - PAT・アクセストークンをチャット、コマンド引数、ファイル、Git、ログへ書かない。資格情報ストアの中身を表示しない。
@@ -34,7 +34,7 @@ argument-hint: "[prepare-only] [version]"
 node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 ```
 
-`next-version` はローカルおよび `origin` の `vsc-v*` タグと Marketplace 公開カタログ（`vsce show --json`）を読み取り専用で照会し、ビルド日に対応する未使用の `YYYY.MMDD.N` と `YYYY-MM-DD` を JSON で返す。
+`next-version` はローカルおよび `origin` の `vsc-v*` タグ、Marketplace 公開カタログ（`vsce show --json`）、現行 `Cargo.toml` のコンパイラ版を読み取り専用で照会し、ビルド日に対応する未使用の `YYYY.MMDD.N`、`YYYY-MM-DD`、対応する `compilerVersion`（`YYYY.MM.DD+stable.N`）を JSON で返す。現行コンパイラの同日連番より小さい版は選ばない。
 
 4. リポジトリに固定された `vsc/node_modules/.bin/vsce` を使う。依存がなければ lockfile に従い `npm --prefix vsc ci` で復元する。グローバルの別バージョンは使わない。
 5. `vsc/node_modules/.bin/vsce show tmidorikawa.tsuzuri --json` で公開状態を確認する。**公開を実行する場合だけ**、`vsce verify-pat tmidorikawa`、または構成済み Entra ID の `vsce verify-pat tmidorikawa --azure-credential` で認証を確認する。認証がなければ、安全なログインを利用者に依頼する。PAT は `vsce login tmidorikawa` の非表示入力へ利用者が直接入力し、チャットでは受け取らない。準備・バージョン更新だけの依頼では、公開資格情報の入力を求めない。
@@ -42,32 +42,16 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 ## 2. バージョンを更新して検証する
 
 1. 意図した `origin/main` を fetch し、`release/vscode-<VERSION>` の専用 branch を作る。`main` へ直接コミット・push しない。
-2. 以下のスクリプトで `vsc/package.json` と `vsc/package-lock.json`（ルートと `packages[""]`）の `"version"` だけを更新し、他の整形・publisher・name・依存関係・`Cargo.toml` のバージョンを変えない（`npm version` による自動コミットや整形差分を避ける）。
+2. 次のコマンドで拡張とコンパイラの版を同期する。`vsc/package.json`・`vsc/package-lock.json` の 3 箇所、`Cargo.toml`・3 クレートの `Cargo.toml`・`Cargo.lock`、現行版の文書と KG の基準データを更新する。`npm version` による自動コミットや不要な整形差分を避ける。
 
 ```sh
-VERSION="${VERSION:?}" node -e '
-  const assert = require("node:assert/strict");
-  const fs = require("node:fs");
-  const v = process.env.VERSION;
-  assert.match(v, /^[1-9]\d{3}\.(?:1[0-2](?:0[1-9]|[12]\d|3[01])|[1-9](?:0[1-9]|[12]\d|3[01]))\.[1-9]\d*$/);
-  const pkgText = fs.readFileSync("vsc/package.json", "utf8")
-    .replace(/^(\s*"version":\s*)"[^"]*"/m, (_, p) => p + JSON.stringify(v));
-  const pkg = JSON.parse(pkgText);
-  assert.equal(pkg.version, v);
-  const lockText = fs.readFileSync("vsc/package-lock.json", "utf8")
-    .replace(/^(\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v))
-    .replace(/("":\s*\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v));
-  const lock = JSON.parse(lockText);
-  assert.equal(lock.version, v);
-  assert.equal(lock.packages?.[""]?.version, v);
-  fs.writeFileSync("vsc/package.json", pkgText);
-  fs.writeFileSync("vsc/package-lock.json", lockText);
-'
+node .claude/skills/vscode-publish/scripts/verify-release.mjs set-version "${VERSION:?}"
+node .claude/skills/vscode-publish/scripts/verify-release.mjs check-version "$VERSION"
 ```
 
-3. `git diff -- vsc/package.json vsc/package-lock.json` で `"version"` の 3 箇所だけが変わっていることを確認する。
-4. `vsc/CHANGELOG.md` に `## <VERSION> - <RELEASE_DATE>`（`<RELEASE_DATE>` は `<VERSION>` のビルド日 `YYYY-MM-DD`）を用意し、実際の差分だけを記録する。過去のリリース記録を改変しない。
-5. 作業規約の T0/T1/T2 を守り、拡張の `test:unit`、`check-types`、`lint`、`node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs` を実行する。`vsc/` 以外のファイル（`Cargo.toml`、`src/`、`crates/`、`std/`、`scripts/`、`tests/`）も変更している場合は、タグ作成前にワークスペース全体の `cargo nextest run --locked --workspace` と `node tests/e2e.mjs target/debug/tsuzuri`（および変更領域の Node E2E スイート）を実行し、Windows の CRLF 改行（`core.autocrlf=true` で埋め込まれる `.ll` 断片）やコンパイラ側 `+stable.N` ビルドメタデータのパース漏れがないことを確認する。開発機の VSIX 作成・再検証と `test:installed` も確認し、確認後に開発機で作った VSIX と `.sha256` は削除して公開対象に混ぜない。
+3. `git diff --stat` と `git diff -- Cargo.toml Cargo.lock crates vsc/package.json vsc/package-lock.json` で版だけが変わっていることを確認する。`Tsuzuri-Reference` の現行版の記載も同じコンパイラ版へ更新し、変更ページを `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/Tsuzuri> node scripts/check-docs.mjs <changed pages>` で確認する（履歴の版は変えない）。
+4. `vsc/CHANGELOG.md` に `## <VERSION> - <RELEASE_DATE>`（`<RELEASE_DATE>` は `<VERSION>` のビルド日 `YYYY-MM-DD`）と同梱コンパイラ版を用意し、実際の差分だけを記録する。`set-version` は `## Unreleased` を対象版へ変えるか、新しい見出しと `Bundled compiler` 行を作る。過去の公開記録を改変しない。
+5. 作業規約の T0/T1/T2 を守り、拡張の `test:unit`、`check-types`、`lint`、`node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs` を実行する。この手順は `Cargo.toml`・クレート・文書も更新するため、タグ作成前にワークスペース全体の `cargo nextest run --locked --workspace` と `node tests/e2e.mjs target/debug/tsuzuri`（および変更領域の Node E2E スイート）を実行し、Windows の CRLF 改行（`core.autocrlf=true` で埋め込まれる `.ll` 断片）やコンパイラ側 `+stable.N` ビルドメタデータのパース漏れがないことを確認する。開発機の VSIX 作成・再検証と `test:installed` も確認し、確認後に開発機で作った VSIX と `.sha256` は削除して公開対象に混ぜない。
 6. VS Code がログインシェル解決で停止した場合だけ、テストの起動を `VSCODE_CLI=1 SHELL=/bin/sh` で試せる。利用者のシェル設定、テストの条件、タイムアウトを変更して成功扱いにしない。
 7. バージョンと `vsc/CHANGELOG.md` の変更を branch にコミットする（PR レビュー往復中のコミットには `[skip ci]` を使い、最終コミット・PR タイトル・PR 本文には `[skip ci]` を残さない。G54）。コミットメッセージ末尾に作業規約の `Co-authored-by` を付ける。
 
@@ -75,7 +59,7 @@ VERSION="${VERSION:?}" node -e '
 
 `prepare-only` はこの節より前で止める（CI の準備も依頼された場合は上の例外に従う）。
 
-タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。なお、タグを打つ対象コミットのメッセージに `[skip ci]`（または `[ci skip]` 等）が含まれていると、タグ push（`on: push: tags:`）であっても GitHub Actions が `vscode.yml` をスキップする（G54）。事前に `[skip ci]` 付きでバージョン更新が `main` にマージ済みの場合も、`release/vscode-<VERSION>` 上に `[skip ci]` を含まないリリースコミットを作成してからタグを打つ。OS・ツールチェーン・コンパイラの動作変更を伴い他ホスト CI の事前確認が必要な場合は、不変の `vsc-v*` タグを切る前に PR の `ci:vscode`（または `windows.yml -f fast=true`）で検証してからタグを作成する。既に push した `vsc-v<VERSION>` タグの CI が公開前に失敗した場合は、既存タグの削除や force push（付け替え）は行わず、原因を修正したうえで `verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった `vsc/CHANGELOG.md` の見出しと `vsc/package.json`・`vsc/package-lock.json` を新バージョンへ更新して新しいタグを作る。
+タグがまだ存在しないことをローカルと remote の両方で確かめ、リリース元の 40 桁 SHA を記録する。なお、タグを打つ対象コミットのメッセージに `[skip ci]`（または `[ci skip]` 等）が含まれていると、タグ push（`on: push: tags:`）であっても GitHub Actions が `vscode.yml` をスキップする（G54）。事前に `[skip ci]` 付きでバージョン更新が `main` にマージ済みの場合も、`release/vscode-<VERSION>` 上に `[skip ci]` を含まないリリースコミットを作成してからタグを打つ。OS・ツールチェーン・コンパイラの動作変更を伴い他ホスト CI の事前確認が必要な場合は、不変の `vsc-v*` タグを切る前に PR の `ci:vscode`（または `windows.yml -f fast=true`）で検証してからタグを作成する。既に push した `vsc-v<VERSION>` タグの CI が公開前に失敗した場合は、既存タグの削除や force push（付け替え）は行わず、原因を修正したうえで `verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった `vsc/CHANGELOG.md` の見出しを変更して `set-version` を再実行し、拡張とコンパイラの両方を更新して新しいタグを作る。
 
 ```sh
 git tag -a "vsc-v${VERSION:?}" -m "Tsuzuri VS Code extension $VERSION"
@@ -100,7 +84,7 @@ git push --atomic --set-upstream origin "release/vscode-$VERSION" "refs/tags/vsc
 node .claude/skills/vscode-publish/scripts/verify-release.mjs vsix "$VERSION" "$HOST" "$VSIX"
 ```
 
-チェッカーは `YYYY.MMDD.N` 形式、VSIX の SHA-256 と sidecar、publisher/name/version、XML の `TargetPlatform`、ツールチェーンの OS/CPU、必須ツール、CodeLLDB の有無、`extension/changelog.md` の `## <VERSION> - YYYY-MM-DD` 見出しを照合する。これは CI の実行試験や、GitHub の artifact digest の照合を代替しない。
+チェッカーは `YYYY.MMDD.N` 形式、VSIX の SHA-256 と sidecar、publisher/name/version、XML の `TargetPlatform`、ツールチェーンの OS/CPU、必須ツール、CodeLLDB の有無、`extension/changelog.md` の `## <VERSION> - YYYY-MM-DD` 見出しを照合する。加えて、同梱 manifest の `compiler` が `tsuzuri YYYY.MM.DD+stable.N` で、拡張のビルド日・連番と一致することを検証し、`compilerVersion` を出力する。ツールチェーンの再検証は各ホストで実バイナリの `--version` と manifest を照合する。古い版や欠落は公開を止める。これは CI の実行試験や、GitHub の artifact digest の照合を代替しない。
 
 5. 5 ファイルが同じバージョン・コミット・run に由来することを揃えてから公開へ進む。
 
@@ -133,8 +117,8 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs marketplace "$VERS
 - 検証待ちなら、おおむね 1 分間隔で再確認する。非ゼロ終了の理由を読み、ネットワーク障害や validation エラーを検証待ちと混同しない。長く待つ場合は管理画面や認証済み公式 Gallery API の `validationResultMessage` も調べる。
 - アップロード受理後でも、公開カタログへの反映待ちで target が不足することがある。`target set mismatch` だけを根拠に再アップロードせず、公開ログと管理側のバージョン・target を照合する。余分な target や重複を正常な検証待ちとして扱わない。
 - 検証エラー・手動審査待ちで解決できなければ「アップロード済み・公開確認未完了」と正確に報告する。公開完了を装わず、同じバージョンを上書きしない。
-- 全 target が成功したら、バージョン・5 target・コミット/タグ・PR・CI run・各 VSIX の SHA-256・検証時刻を公開記録へ残す。検証済み VSIX/sidecar は保持し、scratch の中間 ZIP や補助出力だけを削除する。
-- 最終報告には公開バージョン、Marketplace のリンク、5 環境すべての検証結果、version PR の状態を簡潔に示す。
+- 全 target が成功したら、拡張バージョン・同梱コンパイラ版・5 target・コミット/タグ・PR・CI run・各 VSIX の SHA-256・検証時刻を公開記録へ残す。検証済み VSIX/sidecar は保持し、scratch の中間 ZIP や補助出力だけを削除する。
+- 最終報告には公開バージョン、同梱コンパイラ版、Marketplace のリンク、5 環境すべての検証結果、version PR の状態を簡潔に示す。
 
 ## スキルの保守
 
