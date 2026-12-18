@@ -6433,11 +6433,17 @@ impl<'a> Checker<'a> {
             }
         }
         let literal = self.inference.is_numeric_literal(&value.ty);
-        if matches!(value.ty, Type::Infer(_)) && !literal {
+        // GA32: a value whose open type is already what the parameter refers to (`a + b` passed to
+        // `ref 'a`, which `temporary_argument` checked against `'a`) is lent as it is: unifying
+        // its type with `ref 'a` would make the type infinite.
+        let referent = matches!(value.ty, Type::Infer(_))
+            && matches!(&expected, Type::Reference(inner, _)
+                if **inner == self.inference.resolve(&value.ty));
+        if matches!(value.ty, Type::Infer(_)) && !literal && !referent {
             self.same(&value.ty, &expected, value.span)?;
             value.ty = self.inference.resolve(&value.ty);
         }
-        if literal || !matches!(value.ty, Type::Infer(_) | Type::Error) {
+        if literal || referent || !matches!(value.ty, Type::Infer(_) | Type::Error) {
             match &expected {
                 Type::Reference(inner, mutable) => {
                     if value.ty != **inner && !self.literal_match(&value.ty, inner) {
