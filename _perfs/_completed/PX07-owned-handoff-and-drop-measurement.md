@@ -7,7 +7,7 @@
 | 優先度 | P0（Wave 6 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | S |
 | 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [PX01](PX01-metrics.md) |
-| 後続 | [PR61](../PR61-inline-null-check-in-free-wrapper.md), [PR62](../PR62-static-drop-plan-for-moved-values.md), [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](../PR64-in-place-owned-parameter-result-abi.md), [PR65](../PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](../PR66-io-direct-run-workers-and-tail-loops.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 後続 | [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](../PR64-in-place-owned-parameter-result-abi.md), [PR65](../PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](../PR66-io-direct-run-workers-and-tail-loops.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PB49](PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割。計測値がビルド構成で変わる） |
 | 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
@@ -306,7 +306,7 @@ def main :: unit -> i32 = \() ->
 
 - `free` を差し替え、引数が null の呼び出しと null でない呼び出しを別々に数えます。終了時に `free_probe: null=<N> nonnull=<M>` を標準エラーに 1 行で書きます。
 - macOS は `__DATA,__interpose` 節で差し替え、`DYLD_INSERT_LIBRARIES` で読み込ませます。Linux は `dlsym(RTLD_NEXT, "free")` で元の `free` を呼び、`LD_PRELOAD` で読み込ませます。
-- 数えるのは libc の `free` に届いた呼び出しです。native の既定のアロケータ（`src/runtime/heap-small-native.ll:19` の `@tz.free`）は、null を `tz_small_free` に渡し、`tz_small_free` が libc の `free(NULL)` を呼びます（`src/runtime/heap-small.c:262-266`）。[PR61](../PR61-inline-null-check-in-free-wrapper.md) の後は null が libc に届かなくなるので、この数は 0 になります。その後の判定には IR の個数と実行命令数を使います。
+- 数えるのは libc の `free` に届いた呼び出しです。native の既定のアロケータ（`src/runtime/heap-small-native.ll:19` の `@tz.free`）は、null を `tz_small_free` に渡し、`tz_small_free` が libc の `free(NULL)` を呼びます（`src/runtime/heap-small.c:262-266`）。[PR61](PR61-inline-null-check-in-free-wrapper.md) の後は null が libc に届かなくなるので、この数は 0 になります。その後の判定には IR の個数と実行命令数を使います。
 
 ### 指標の追加
 

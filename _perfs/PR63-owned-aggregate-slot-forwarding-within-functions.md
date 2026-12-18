@@ -6,7 +6,7 @@
 | 分類 | 実行速度・サイズ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P1（関数の中で、所有レコードとタプルの全体の複写をなくす。[PR64](PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、引数の格納場所をそのまま結果に使う前提になる） |
 | 規模 | L |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)), ([PR62](_completed/PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PR64](PR64-in-place-owned-parameter-result-abi.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`sret`、最終使用の `{ s with ... }` のその場更新）, [PR17](_completed/PR17-internal-fastcc-and-small-aggregate-ssa.md)（小さい集約値の SSA 化。32 B 以下は変えない）, [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -26,7 +26,7 @@
   2. **タプルの組み立て直後の分解**: `e` がタプルのリテラルで、要素がローカル全体のムーブのとき、束縛の名前を元のローカルの格納場所へ付け替える。
   3. **`match`・`if` の合流**: 腕の値を集約値の `phi` にせず、結果の格納場所へ各腕が直接書く。
   4. **自己末尾再帰**: 所有集約値の仮引数を、反復をまたいで 1 つの格納場所に置く。集約値の `phi` を出力しない。
-- 「元のローカルがこの後どこからも読まれない」ことは、[PR62](PR62-static-drop-plan-for-moved-values.md) の `DropPlan::dead_after` で判定します。
+- 「元のローカルがこの後どこからも読まれない」ことは、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の `DropPlan::dead_after` で判定します。
 - **最初に読む**: `src/llvm_control.rs:1370-1410`・`1586-1588`・`1733-1808`、`src/llvm/emitter_expr.rs:219-243`・`365-384`・`1198-1245`・`1918-2070`・`3257-3260`・`3319-3342`、`src/llvm_frame.rs:418-482`・`1278-1303`。
 
 ## 目的
@@ -39,7 +39,7 @@
 
 ### 着手条件
 
-- [PR62](PR62-static-drop-plan-for-moved-values.md) が `done` で、`DropPlan::dead_after` と静的ローカルの判定が使えること。
+- [PR62](_completed/PR62-static-drop-plan-for-moved-values.md) が `done` で、`DropPlan::dead_after` と静的ローカルの判定が使えること。
 - before を `target/perf/PR63-before` に取ってあること。
 
 ### 停止条件
@@ -71,7 +71,7 @@
 
 176 B の `LazyDfa` は、この 1 文で 3 回（タプルの組み立て、`$match` への書き込み、束縛への書き込み）複写されます。
 
-計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 - `handoff` の 1 バイトあたりの命令数は、`fp` が 27.02、`imp` が 23.03 です。この差（+17%）が、関数の中の受け渡しの費用です。サイクル数は両方とも 9.3 サイクル/バイトで、差はありません。
 - `-O3` の後の `find_at`（単一モジュールで最適化した IR）は、集約値の `phi` が 39 個、`insertvalue` が 651 個、`extractvalue` が 267 個です。
@@ -177,6 +177,6 @@
 ## 決定事項
 
 - **D1**（委任で決定）: 対象は、32 B を超え、解放が要る所有集約値にする。32 B は PR17・PR20 の閾値（`PROMOTED_BYVAL_THRESHOLD`、`src/llvm_facts.rs:8`）と同じ値である。S2 に当たるときは、64 B との比較を計測して決め直す。
-- **D2**（委任で決定）: 引き継ぎの対象は、[PR62](PR62-static-drop-plan-for-moved-values.md) の静的ローカルだけにする。動的ローカルは今の出力のままにする。
+- **D2**（委任で決定）: 引き継ぎの対象は、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の静的ローカルだけにする。動的ローカルは今の出力のままにする。
 - **D3**（委任で決定）: `PROMOTED_OWNED_THRESHOLD = 512`・`SRET_THRESHOLD = 256`（`src/llvm_facts.rs:14`・`21`）は、このチケットでは変えない。この 2 つは、中くらいのレコードを LLVM がレジスタへ載せる前提で決めた値で、[PR64](PR64-in-place-owned-parameter-result-abi.md) が見直す。
 - **D4**（委任で決定）: Phase 1 → 2 → 3 の順に、それぞれ計測して進める。Phase 3 が S3 に当たるときは、Phase 1・2 だけで閉じて、Phase 3 を別のチケットにする。

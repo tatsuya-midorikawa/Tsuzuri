@@ -164,7 +164,7 @@
 6. 規則が読めるビルドの設定: `wasm_limited_heap`、デバッグ情報の有無、`overflow_counted`。
 7. `cpu_kernel` が差し替える関数を、汎用のインライン化の対象から外す（設計の「F08 の核との両立」）。
 
-ほかに、[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)（ラムダ式の中の `xs[i]` の境界検査。Phase 1 の `Iter.range` を源にする対）、PR43・PR52 の `FusionEffects`（`callback_disjoint_from`・`expr_disjoint_from`）、F11 の `@tz.wasm.heap_fits`、PR40 の `Vec.__into_array` を使います。Wave 6 との関係: 融合した後に残る builder のローカルの解放は [PR62](PR62-static-drop-plan-for-moved-values.md) の解放計画に任せ、ここでは解放の出力を足しません。アダプタのレコードの受け渡しの複写は PR63・PR64 の範囲で、ここでは扱いません。
+ほかに、[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)（ラムダ式の中の `xs[i]` の境界検査。Phase 1 の `Iter.range` を源にする対）、PR43・PR52 の `FusionEffects`（`callback_disjoint_from`・`expr_disjoint_from`）、F11 の `@tz.wasm.heap_fits`、PR40 の `Vec.__into_array` を使います。Wave 6 との関係: 融合した後に残る builder のローカルの解放は [PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の解放計画に任せ、ここでは解放の出力を足しません。アダプタのレコードの受け渡しの複写は PR63・PR64 の範囲で、ここでは扱いません。
 
 ### Phase 1: `Iter` の連鎖（skip つきの step）
 
