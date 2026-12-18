@@ -495,3 +495,71 @@ def main :: unit -> i32 = \\() ->
         "5 70 1 1 90\n"
     );
 }
+
+/// GA34: a lambda passed to the function on the right of `|>` is checked after the left operand
+/// has decided the types that the function's `Iterator` constraint gives, as in the direct call:
+/// the items of `Iter.slice (ref xs)` are `ref i64`, so `deref v` is accepted. A bound iterator
+/// passed directly (`Iter.fold f 0 it`) gives them too. Each form prints what its direct call does.
+#[test]
+fn ga34_pipeline_lambdas_take_the_item_type_of_the_left_operand() {
+    use std::{fs, path::Path, path::PathBuf, process::Command};
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/ga34-run");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let _guard = Scratch(root.clone());
+
+    let main_tz = root.join("Main.tz");
+    let program = "\
+record P { x: i64 }
+
+def main :: unit -> i32 = \\() ->
+    let xs = [1, 2, 3, 4]
+    let direct = Iter.fold (\\acc v -> acc + deref v) 0 (Iter.slice (ref xs))
+    let piped = Iter.slice (ref xs) |> Iter.fold (\\acc v -> acc + deref v) 0
+    let it = Iter.slice (ref xs)
+    let bound = it |> Iter.fold (\\acc v -> acc + deref v) 0
+    let it_direct = Iter.slice (ref xs)
+    let bound_direct = Iter.fold (\\acc v -> acc + deref v) 0 it_direct
+    Iter.each (\\v -> Debug.print (deref v)) (Iter.slice (ref xs))
+    Iter.slice (ref xs) |> Iter.each (\\v -> Debug.print (deref v))
+    let any_direct = Iter.any (\\v -> deref (deref v) == 3) (Iter.slice (ref xs))
+    let any_piped = Iter.slice (ref xs) |> Iter.any (\\v -> deref (deref v) == 3)
+    let map_direct = Iter.fold (\\acc v -> acc + v) 0 (Iter.map (\\v -> deref v * 2) (Iter.slice (ref xs)))
+    let map_piped = Iter.slice (ref xs) |> Iter.map (\\v -> deref v * 2) |> Iter.fold (\\acc v -> acc + v) 0
+    let annotated = Iter.slice (ref xs) |> Iter.fold (\\acc (v: ref i64) -> acc + deref v) 0
+    let filtered = Iter.range 0 4 |> Iter.filter (\\v -> deref v > 1) |> Iter.fold (\\acc v -> acc + v) 0
+    let ps = [P { x: 1 }, P { x: 2 }, P { x: 3 }, P { x: 4 }]
+    let fields = ps |> Array.foldr (\\acc p -> acc + p.x) 0
+    do! IO.puts ($\"{direct} {piped} {bound} {bound_direct} {any_direct} {any_piped} {map_direct} {map_piped} {annotated} {filtered} {fields}\")
+    0
+";
+    fs::write(&main_tz, program).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // 1 + 2 + 3 + 4 = 10, `3` is among the items, 2 + 4 + 6 + 8 = 20, and `Iter.range 0 4` keeps
+    // 2 + 3 = 5 past the filter.
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        "10 10 10 10 true true 20 20 10 5 10\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+        "1\n2\n3\n4\n1\n2\n3\n4\n"
+    );
+}

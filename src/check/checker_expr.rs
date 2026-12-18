@@ -1402,6 +1402,9 @@ impl<'a> Checker<'a> {
         let has_piped = piped.is_some();
         if piped.is_some() {
             self.apply_piped(piped, &result, expression.span)?;
+            // GA34: the lambdas among the arguments need the types that the piped type decides
+            // through the type families, such as the item `'a` of `Iter.fold` from its `'it`.
+            self.solve_families(false)?;
         }
         let total_call_args = arguments.len() + usize::from(has_piped);
         let owned = matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if instance.builtin == Builtin::OwnedFunction);
@@ -1509,6 +1512,9 @@ impl<'a> Checker<'a> {
                 checked[index] = res?;
             }
             if deferred {
+                // GA34: the deferred lambdas need the types that the other arguments decide
+                // through the type families, such as the item of `it` in `Iter.fold f 0 it`.
+                self.solve_families(false)?;
                 self.lambda_arguments(
                     &callee,
                     arguments,
