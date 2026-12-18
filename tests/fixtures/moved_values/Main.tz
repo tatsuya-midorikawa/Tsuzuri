@@ -1,0 +1,26 @@
+// PR61: a value that only some paths move. The moved value leaves null in its slot, so the drops at the end of the scope get
+// null after `consume` and the value itself otherwise; each block is freed once either way.
+record Parts { numbers: Vec<i64>, names: Vec<string> }
+
+def make :: own i64 -> Parts = \count ->
+    let mut numbers: Vec<i64> = Vec.empty()
+    let mut names: Vec<string> = Vec.empty()
+    for index in 0 ..< count do
+        Vec.push_mut index (ref mut numbers)
+        Vec.push_mut ("a name that is too long to be stored inline: " + str index) (ref mut names)
+    Parts { numbers: numbers, names: names }
+
+@inline(never)
+def consume :: own Parts -> i64 = \parts -> Vec.len (ref parts.numbers) + Vec.len (ref parts.names)
+
+@inline(never)
+def route :: own i64 -> i64 = \round ->
+    let parts = make (round % 7)
+    let size = if round % 3 == 0 then consume parts else Vec.len (ref parts.numbers)
+    size + 1
+
+// The sum over the rounds of 1 plus round % 7, twice round % 7 in every third round.
+export def moved_total :: own i64 -> i64 = \rounds ->
+    let mut total = 0
+    for round in 0 ..< rounds do total = total + route round
+    total

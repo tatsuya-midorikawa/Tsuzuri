@@ -262,6 +262,135 @@ fn parallel_programs_keep_thread_storage_out_of_callbacks() {
     }
 }
 
+/// PR61: the slot of a moved value holds null, and the drops at the end of its scope pass that null to `@tz.free`. Every
+/// heap returns for null in its first block: it calls no allocator, and the threads heap does not take its lock.
+#[test]
+fn free_returns_for_null_before_it_touches_the_heap() {
+    for (name, heap) in [
+        ("heap-native.ll", NATIVE_HEAP),
+        ("heap-small-native.ll", SMALL_SHIM),
+        ("heap-host.ll", HOST_HEAP),
+        ("heap-counting.ll", COUNTING_HEAP),
+        ("heap-wasm.ll", include_str!("../src/runtime/heap-wasm.ll")),
+        (
+            "heap-wasm64.ll",
+            include_str!("../src/runtime/heap-wasm64.ll"),
+        ),
+        (
+            "heap-wasm-threads.ll",
+            include_str!("../src/runtime/heap-wasm-threads.ll"),
+        ),
+    ] {
+        let start = heap
+            .find("define internal void @tz.free(ptr ")
+            .unwrap_or_else(|| panic!("{name} defines @tz.free"));
+        let body = &heap[start..start + heap[start..].find("\n}\n").unwrap()];
+        let exit = body
+            .split_once("{\nentry:\n  %null = icmp eq ptr %pointer, null\n  br i1 %null, label %")
+            .and_then(|(_, rest)| rest.split_once(','))
+            .unwrap_or_else(|| panic!("{name} tests for null first:\n{body}"))
+            .0;
+        assert!(
+            body.contains(&format!("\n{exit}:\n  ret void")),
+            "{name} returns for null:\n{body}"
+        );
+    }
+}
+
+/// PR61: a value that only some paths move (tests/fixtures/moved_values). The drops at the end of the scope get null on the
+/// paths that moved it and the value on the others; the counting heap sees every block freed once either way.
+#[test]
+fn moved_values_are_freed_once_on_every_path() {
+    use std::process::Command;
+    use tsuzuri::driver::OptLevel;
+
+    // A round with `size` elements makes the two blocks of its Vecs and one block per name, or none if it is empty.
+    let rounds = 3000;
+    let size = |round: i64| round % 7;
+    let total: i64 = (0..rounds)
+        .map(|round| 1 + size(round) * if round % 3 == 0 { 2 } else { 1 })
+        .sum();
+    let blocks: i64 = (0..rounds)
+        .map(size)
+        .filter(|&size| size > 0)
+        .map(|size| size + 2)
+        .sum();
+    let source = format!(
+        "{}
+export def moved_blocks :: own i64 -> i64 = \\rounds ->
+    let start = Alloc.snapshot ()
+    let total = moved_total rounds
+    let used = Alloc.since start
+    if used.allocs == used.frees && total > 0 then used.allocs else -1
+
+$\"{{moved_total {rounds}}} {{moved_blocks {rounds}}}\"
+",
+        include_str!("fixtures/moved_values/Main.tz")
+    );
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pr61-moved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    let build = |output: &Path, options: BuildOptions| {
+        let options = BuildOptions {
+            allocator: Allocator::Counting,
+            ..options
+        };
+        tsuzuri::driver::build(&checked, &project, output, options)
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    };
+    let stdout = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    for optimization in [OptLevel::O0, OptLevel::O3] {
+        let native = dir.join(format!("moved-{optimization:?}"));
+        build(
+            &native,
+            BuildOptions {
+                target: Target::Native,
+                emit: Emit::Executable,
+                optimization,
+                ..BuildOptions::default()
+            },
+        );
+        assert_eq!(
+            stdout(&mut Command::new(&native)),
+            format!("{total} {blocks}"),
+            "native {optimization:?}"
+        );
+
+        let wasm = dir.join(format!("moved-{optimization:?}.wasm"));
+        build(
+            &wasm,
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                optimization,
+                ..BuildOptions::default()
+            },
+        );
+        let script = format!(
+            "const {{ exports }} = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync({wasm:?}))); \
+             console.log(`${{exports.tz_moved_total({rounds}n)}} ${{exports.tz_moved_blocks({rounds}n)}}`);"
+        );
+        let output = stdout(Command::new("node").args(["-e", &script]));
+        let (wasm_total, wasm_blocks) = output.split_once(' ').unwrap();
+        assert_eq!(wasm_total, total.to_string(), "wasm32 {optimization:?}");
+        // wasm32 has no inline strings, so the number that a name ends with is a block too.
+        assert!(
+            wasm_blocks.parse::<i64>().unwrap() >= blocks,
+            "wasm32 {optimization:?}: {output}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn counting_allocator_wraps_the_target_heap() {
     let module = fixture();
