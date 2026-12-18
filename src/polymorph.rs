@@ -3328,7 +3328,21 @@ impl Checker<'_> {
                     Some(item_ty) => {
                         self.same(&family.output, &item_ty, family.span)?;
                     }
-                    None if !last && is_unknown(&input) => {
+                    // GA33: an input that an instance covers but whose context names an open type
+                    // (`Zip<RangeIter, ?>` while the second argument of `Iter.zip` is checked
+                    // inside the argument of `Iter.count`) waits for it, as an open input does.
+                    None if !last
+                        && (is_unknown(&input)
+                            || input.contains_unknown()
+                                && self.classes.has_direct_candidate(
+                                    self.classes.names["Iterator"],
+                                    &Type::Tuple(vec![
+                                        input.clone(),
+                                        self.inference.resolve(&family.output),
+                                    ]),
+                                    &self.types,
+                                )) =>
+                    {
                         self.families.push(family);
                     }
                     None if matches!(input, Type::Infer(_)) => {
