@@ -2139,3 +2139,276 @@ fn run_sum n = Maybe.or 0 (parse_sum (Maybe.Some n) (Maybe.Some (n + 1)))
         "structured-section emission must inline std::Maybe CE Bind calls:\n{combined}"
     );
 }
+
+/// The definition of `symbol` in `ir`.
+fn ir_definition<'a>(ir: &'a str, symbol: &str) -> &'a str {
+    let start = ir
+        .match_indices(&format!("{symbol}("))
+        .find(|(at, _)| {
+            let line = ir[..*at].rfind('\n').map_or(0, |end| end + 1);
+            ir[line..].starts_with("define ")
+        })
+        .unwrap_or_else(|| panic!("missing {symbol}\n{ir}"))
+        .0;
+    &ir[start..start + ir[start..].find("\n}").unwrap()]
+}
+
+/// PR66: `let!`, `do!`, `return!` and `match!` of a call of a function whose body is exactly an
+/// `IO { ... }` block call the block's lifted body directly: no environment, no call through a
+/// descriptor. Every other `IO` value goes through `IO.run` as before.
+#[test]
+fn io_values_that_are_made_and_run_at_once_call_their_body_directly() {
+    let source = "
+def add :: i64 -> i64 -> IO<i64> = \\a b -> IO { return a * 100 + b }
+def tick :: unit -> IO<i64> = \\() -> IO { return 7 }
+def count_items :: ref [i64] -> IO<i64> = \\items -> IO { return items.length }
+def spaced :: i64 -> IO<i64>
+fn spaced a =
+    IO {
+        return a + 1
+    }
+def pair :: own 'a -> i64 -> IO<('a * i64)> = \\value n -> IO { return (value, n) }
+def second :: i64 -> i64 -> IO<i64> = \\_first n -> IO { return n }
+def positive :: i64 -> IO<Maybe<i64>> = \\a -> IO { return (if a > 0 then Some a else None) }
+def forward :: i64 -> IO<i64> = \\a -> IO { return! add a 1 }
+def matched :: i64 -> IO<i64> = \\a -> IO {
+    match! positive a with
+    | Some v -> return! add v 2
+    | None -> return 0
+}
+def run_all :: ref [i64] -> i64 -> i64
+fn run_all items n =
+    let! a = add n 2
+    let! b = tick ()
+    let! c = count_items items
+    let! d = spaced c
+    let! (e, f) = pair d 3
+    let! g = second 5 e
+    let! h = forward f
+    let! i = matched g
+    do! IO.pure ()
+    a + b + c + d + e + f + g + h + i
+";
+    let module = analyze_modules(&[("Main.tz", source)]).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let lambda = |name: &str| {
+            let made = ir_definition(&ir, &format!("@tz.fn.Main.{name}"));
+            let id = made
+                .split_once("@tz.desc.$lambda.")
+                .unwrap_or_else(|| panic!("{name} makes no thunk\n{made}"))
+                .1
+                .split('.')
+                .next()
+                .unwrap();
+            format!("@tz.fn.$lambda.{id}")
+        };
+        let caller = ir_definition(&ir, "@tz.fn.Main.run_all");
+        for name in [
+            "add",
+            "tick",
+            "count_items",
+            "spaced",
+            "second",
+            "forward",
+            "matched",
+        ] {
+            assert!(
+                caller.contains(&format!("{}(", lambda(name))),
+                "{name} wasm={wasm}\n{caller}"
+            );
+            assert!(
+                !caller.contains(&format!("@tz.fn.Main.{name}(")),
+                "{name} wasm={wasm}\n{caller}"
+            );
+        }
+        // An instance of a generic function that is only run at once is not made at all.
+        assert!(!ir.contains("@tz.fn.Main.pair"), "wasm={wasm}\n{ir}");
+        // `IO.pure ()` is not an `IO { ... }` block, so its run stays a call of `IO.run`.
+        assert_eq!(caller.matches("@tz.fn.IO.run.").count(), 1, "{caller}");
+        assert!(
+            !caller.contains("@tz.alloc") && !caller.contains("@tz.apply."),
+            "wasm={wasm}\n{caller}"
+        );
+        for (name, target) in [("forward", "add"), ("matched", "positive")] {
+            let body = ir_definition(&ir, &lambda(name));
+            assert!(
+                body.contains(&format!("{}(", lambda(target))),
+                "{name} wasm={wasm}\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.fn.IO.run.") && !body.contains("@tz.alloc"),
+                "{name} wasm={wasm}\n{body}"
+            );
+        }
+    }
+
+    // An `IO` value that is kept in a variable, chosen between two blocks or made after a binding
+    // runs through `IO.run`, and so does a call with an argument that has an effect but that the
+    // block does not use.
+    for (source, made, runs) in [
+        (
+            "def add :: i64 -> i64 -> IO<i64> = \\a b -> IO { return a * 100 + b }
+def twice :: i64 -> i64
+fn twice n =
+    let action = add n 1
+    let! first = action
+    let! again = action
+    first + again",
+            "@tz.fn.Main.add(",
+            2,
+        ),
+        (
+            "def choose :: bool -> IO<i64> = \\flag -> if flag then IO { return 1 } else IO { return 2 }
+def twice :: i64 -> i64
+fn twice n =
+    let! value = choose (n > 0)
+    value",
+            "@tz.fn.Main.choose(",
+            1,
+        ),
+        (
+            "def prepared :: i64 -> IO<i64>
+fn prepared n =
+    let start = n * 3
+    IO { return start }
+def twice :: i64 -> i64
+fn twice n =
+    let! value = prepared n
+    value",
+            "@tz.fn.Main.prepared(",
+            1,
+        ),
+        (
+            "def noisy :: i64 -> i64
+fn noisy n =
+    Debug.print n
+    n
+def ignoring :: i64 -> IO<i64> = \\_unused -> IO { return 1 }
+def twice :: i64 -> i64
+fn twice n =
+    let! value = ignoring (noisy n)
+    value",
+            "@tz.fn.Main.ignoring(",
+            1,
+        ),
+    ] {
+        let module = analyze_modules(&[("Main.tz", source)]).unwrap();
+        let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+        let body = ir_definition(&ir, "@tz.fn.Main.twice");
+        assert_eq!(body.matches(made).count(), 1, "{source}\n{body}");
+        assert_eq!(
+            body.matches("@tz.fn.IO.run.").count(),
+            runs,
+            "{source}\n{body}"
+        );
+    }
+    // A program's own `IO` module (here the namespaced `App::IO`) is not the standard library's.
+    let own_io = "namespace App
+
+record IO<'a> { work: unit -> 'a }
+def run :: own IO<'a> -> 'a = \\action -> action.work ()
+def thunk :: own (unit -> 'a) -> IO<'a> = \\work -> IO { work: work }";
+    let module = analyze_modules(&[
+        ("App/IO.tz", own_io),
+        (
+            "Main.tz",
+            "namespace App
+
+def add :: i64 -> i64 -> IO<i64> = \\a b -> IO.thunk (\\() -> a * 100 + b)
+def twice :: i64 -> i64 = \\n -> IO.run (add n 1)",
+        ),
+    ])
+    .unwrap();
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    let body = ir_definition(&ir, "@tz.fn.App.Main.twice");
+    assert!(
+        body.contains("@tz.fn.App.Main.add(") && body.contains("@tz.fn.App.IO.run."),
+        "{body}"
+    );
+}
+
+/// PR66: running an `IO` value at once keeps the order that the calls of the function and of
+/// `IO.run` had: the arguments from left to right, a parameter that the block does not capture
+/// dropped before the block runs, the captured values dropped after it has returned, and a `use` of
+/// a round of a recursion dropped after the rounds that it starts.
+#[test]
+fn io_direct_runs_keep_the_order_of_evaluation_and_drops() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let source = r#"
+record Mark { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Mark> {
+    fn drop self = note (ref self.log) self.digit
+}
+
+def note :: ref Arc<Atomic<i64>> -> i64 -> unit
+fn note log digit =
+    let cell = Arc.get log
+    Atomic.store cell (Atomic.load cell * 10 + digit)
+
+def traced :: ref Arc<Atomic<i64>> -> i64 -> i64
+fn traced log digit =
+    note log digit
+    digit
+
+def fresh :: unit -> Arc<Atomic<i64>> = \() -> Arc.new (Atomic.create 0)
+def read :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+def mark :: ref Arc<Atomic<i64>> -> i64 -> Arc<Mark> = \log digit -> Arc.new (Mark { digit: digit, log: Arc.share log })
+def eat :: own Arc<Mark> -> unit = \_mark -> ()
+
+def pair :: i64 -> i64 -> IO<i64> = \a b -> IO { return a * 10 + b }
+def consumes :: own Arc<Mark> -> own Arc<Atomic<i64>> -> IO<unit> = \held log -> IO {
+    eat held
+    note (ref log) 1
+}
+def ignoring :: own Arc<Mark> -> own Arc<Atomic<i64>> -> IO<unit> = \_unused log -> IO {
+    note (ref log) 1
+}
+def rec nest :: i64 -> own Arc<Atomic<i64>> -> IO<unit> = \n log -> IO {
+    use _held = Mark { digit: n + 3, log: Arc.share (ref log) }
+    note (ref log) n
+    if n > 1 then return! nest (n - 1) (Arc.share (ref log))
+}
+
+test "an IO value that is run at once keeps its order" =
+    let arguments = fresh ()
+    let! value = pair (traced (ref arguments) 1) (traced (ref arguments) 2)
+    assert (value == 12 && read (ref arguments) == 12)
+    // The block consumes its own copy of `held`; the IO value drops its capture after the block.
+    let captured = fresh ()
+    do! consumes (mark (ref captured) 2) (Arc.share (ref captured))
+    assert (read (ref captured) == 12)
+    // `ignoring` drops a parameter that its block does not use before the block runs.
+    let dropped = fresh ()
+    do! ignoring (mark (ref dropped) 2) (Arc.share (ref dropped))
+    assert (read (ref dropped) == 21)
+    // Each round runs to its end before the `use` of the round that started it is dropped.
+    let rounds = fresh ()
+    do! nest 3 (Arc.share (ref rounds))
+    assert (read (ref rounds) == 321456)
+"#;
+    let module = tsuzuri::analyze(source).unwrap_or_else(|error| panic!("{error:?}"));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}

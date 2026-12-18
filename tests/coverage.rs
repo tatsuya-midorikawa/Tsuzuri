@@ -221,6 +221,29 @@ fn coverage_counts_identity_calls_that_known_closures_look_through() {
 }
 
 #[test]
+fn coverage_counts_functions_whose_io_values_run_at_once() {
+    // PR66 runs the block of such a function without calling it, but a coverage build keeps the
+    // call: `add` runs once and takes its `else`, and `count` runs with 3, 2, 1 and 0.
+    let source = "def add :: i64 -> i64 -> IO<i64> = \\a b -> IO {\n    if a > 100 then\n        return 0\n    else\n        return a * 100 + b\n}\ndef rec count :: i64 -> i64 -> IO<i64> = \\i acc -> IO {\n    if i == 0 then\n        return acc\n    else\n        return! count (i - 1) (acc + i)\n}\ntest \"io\" =\n    let! x = add 1 2\n    let! y = count 3 0\n    assert (x == 102 && y == 6)\n";
+    let root = project("io", &[("Work.tz", source)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:1,Work.add\nFN:7,Work.count\nFNDA:1,Work.add\nFNDA:4,Work.count\nFNF:2\nFNH:2\n\
+         DA:1,1\nDA:2,1\nDA:3,0\nDA:5,1\nDA:7,4\nDA:8,4\nDA:9,1\nDA:11,3\nLF:8\nLH:7\nend_of_record\n",
+        root.join("Work.tz").display()
+    );
+    for optimization in ["-O0", "-O3"] {
+        let report = root.join(format!("io{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(&report).unwrap(), expected);
+    }
+    clean(&root);
+}
+
+#[test]
 fn coverage_rejects_wasm_list_and_source_output() {
     let root = project("rejects", &[("Calc.tz", CALC)]);
     for (arguments, message) in [

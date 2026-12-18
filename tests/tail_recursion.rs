@@ -913,3 +913,145 @@ test "100k self tail recursion over >512B owned record runs in O(1) stack" =
         }
     }
 }
+
+/// The lifted body of the thunk that function `name` of `Main` makes.
+fn thunk_body(ir: &str, name: &str) -> (String, String) {
+    let made = definition(ir, name);
+    let lambda = made
+        .split_once("@tz.desc.$lambda.")
+        .unwrap_or_else(|| panic!("{name} makes no thunk\n{made}"))
+        .1
+        .split('.')
+        .next()
+        .unwrap();
+    let symbol = format!("@tz.fn.$lambda.{lambda}(");
+    let body = ir
+        .split("\ndefine ")
+        .find(|definition| definition.lines().next().unwrap().contains(&symbol))
+        .unwrap_or_else(|| panic!("{symbol}\n{ir}"))
+        .to_owned();
+    (symbol, body)
+}
+
+/// PR66: `return! f ...` at the end of `f`'s `IO { ... }` block is a self tail call of the thunk's
+/// lifted body, which is a jump to its loop. `f` still makes the thunk for every other use.
+#[test]
+fn io_self_tail_recursion_loops_in_the_body_of_its_thunk() {
+    for (label, source) in [
+        (
+            "owned state",
+            "def rec f :: own i64 -> own Vec<i64> -> IO<i64> = \\i acc -> IO { if i == 0 then return (Vec.len (ref acc)) else return! f (i - 1) (Vec.push_owned i acc) }",
+        ),
+        (
+            "shared borrow",
+            "def rec f :: ref [i64] -> i64 -> i64 -> IO<i64> = \\xs i acc -> IO { if i < xs.length then return! f xs (i + 1) (acc * 3 + xs[i]) else return acc }",
+        ),
+        (
+            "match!",
+            "def next :: i64 -> IO<Maybe<i64>> = \\i -> IO { return (if i < 3 then Some i else None) }\ndef rec f :: i64 -> i64 -> IO<i64> = \\i acc -> IO {\n    match! next i with\n    | Some v -> return! f (i + 1) (acc + v)\n    | None -> return acc\n}",
+        ),
+        (
+            "explicit reborrow",
+            "def rec f :: ref Vec<i64> -> i64 -> IO<i64> = \\xs i -> IO { if i == 0 then return Vec.len xs else return! f (ref xs) (i - 1) }",
+        ),
+        (
+            "function value",
+            "def rec f :: i64 -> own (i64 -> i64) -> i64 -> IO<i64> = \\n step acc -> IO { if n == 0 then return acc else return! f (n - 1) step (step acc) }",
+        ),
+        (
+            "unit parameter",
+            "def rec f :: unit -> IO<i64> = \\() -> IO {\n    let items: Vec<i64> = Vec.empty()\n    if Vec.len (ref items) > 0 then return 1 else return! f ()\n}",
+        ),
+    ] {
+        let module = analyze(source).unwrap_or_else(|error| panic!("{label}\n{error:?}"));
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+            let (symbol, body) = thunk_body(&ir, "f");
+            assert!(
+                body.contains("br label %loop"),
+                "{label} wasm={wasm}\n{body}"
+            );
+            assert!(
+                !body.contains(&format!("call fastcc i64 {symbol}"))
+                    && !body.contains("@tz.fn.Main.f(")
+                    && !body.contains("@tz.fn.IO.run."),
+                "{label} wasm={wasm}\n{body}"
+            );
+        }
+    }
+
+    // A value whose drop the program sees, here a `Drop` instance and a reference count, is dropped
+    // when the thunk returns, after the rounds that it starts. A jump would drop it before them, so
+    // the call stays as it is, also where an `IO` function makes the value and nothing names it.
+    for source in [
+        "record Guard { id: i64 }\ninstance Drop<Guard> { fn drop g = Debug.print g.id }\ndef rec f :: i64 -> IO<unit> = \\n -> IO {\n    use _guard = Guard { id: n }\n    if n > 0 then return! f (n - 1)\n}",
+        "record Guard { id: i64 }\ninstance Drop<Guard> { fn drop g = Debug.print g.id }\ndef guard :: i64 -> IO<Guard> = \\id -> IO { return Guard { id: id } }\ndef rec f :: i64 -> IO<unit> = \\n -> IO {\n    use! _guard = guard n\n    if n > 0 then return! f (n - 1)\n}",
+        "def rec f :: i64 -> own Arc<i64> -> IO<i64> = \\n count -> IO { if n == 0 then return Arc.strong_count (ref count) else return! f (n - 1) (Arc.share (ref count)) }",
+    ] {
+        let ir = llvm::emit(&analyze(source).unwrap(), llvm::Entry::Library).unwrap();
+        let (_, body) = thunk_body(&ir, "f");
+        assert!(!body.contains("br label %loop"), "{source}\n{body}");
+        assert!(body.contains("@tz.fn.Main.f("), "{source}\n{body}");
+    }
+}
+
+/// PR66: a worker that is specialized for a function value borrows it from its caller, which drops
+/// it after the call. Each round of the loop passes that value on as it is: a clone would belong to
+/// no round and leak, and a call per round would not fit 200,000 rounds in 1 MiB of WASM stack.
+#[test]
+fn io_loops_pass_function_values_on_without_a_clone() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let source = r#"
+record Step { name: string, apply: i64 -> i64 }
+def adder :: own [i64] -> (i64 -> i64) = \values -> \x -> x + values[0] + values[1]
+def rec applied :: i64 -> own (i64 -> i64) -> i64 -> IO<i64> = \n step acc -> IO {
+    if n == 0 then return acc else return! applied (n - 1) step (step acc)
+}
+def rec carried :: i64 -> own (i64 -> i64) -> IO<i64> = \n step -> IO {
+    if n == 0 then return 1 else return! carried (n - 1) step
+}
+def rec recorded :: i64 -> own Step -> IO<i64> = \n step -> IO {
+    if n == 0 then return 2 else return! recorded (n - 1) step
+}
+def rec between :: i64 -> own (i64 -> i64) -> own string -> own (i64 -> i64) -> i64 -> IO<i64> = \n f text g acc -> IO {
+    if n == 0 then return acc + text.length else return! between (n - 1) f text g (g (f acc))
+}
+
+test "every block that a loop passes on is freed" =
+    let weights = [7i64, 8i64]
+    let start = Alloc.snapshot ()
+    let! a = applied 200000 (\x -> x + weights[0]) 0
+    let! b = applied 1000 (adder [3, 4]) 0
+    let! c = carried 200000 (\x -> x + weights[0])
+    let! d = recorded 200000 (Step { name: strdup (ref "a name that needs a block of its own"), apply: \x -> x + weights[1] })
+    let! e = between 1000 (\x -> x + weights[0]) (strdup (ref "a text that needs a block of its own")) (adder [1, 2]) 0
+    let used = Alloc.since start
+    assert (a == 1400000 && b == 7000 && c == 1 && d == 2 && e == 10036)
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|error| panic!("{error:?}"));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
