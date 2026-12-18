@@ -563,3 +563,107 @@ def main :: unit -> i32 = \\() ->
         "1\n2\n3\n4\n1\n2\n3\n4\n"
     );
 }
+
+/// GA33: an iterator adapter written directly as the argument of another function with an
+/// `Iterator` constraint (`Iter.count (Iter.zip (Iter.range 0 4) (Iter.range 0 3))`) gives what the
+/// same adapter bound by `let` first gives. Before, the call at the end of the adapter's first
+/// argument solved the outer function's item type while the adapter's last argument was still
+/// unknown, and reported `E1005 no Iterator instance for Iter.Zip<Iter.RangeIter, an undetermined
+/// type>`. A value that has no `Iterator` instance still fails with `E1005`.
+#[test]
+fn ga33_adapters_written_as_arguments_count_like_their_let_forms() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let declarations = r#"record T {
+    value: i64
+}
+
+record TI {
+    remaining: i64,
+    tag: i64
+}
+
+instance Iterator<TI, T> {
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            let v = self.remaining
+            deref self = TI { remaining: v - 1, tag: self.tag }
+            Maybe.Some (T { value: v })
+}
+
+def tag :: unit -> i64 = \() -> 1
+
+def pairs_with :: Iterator<'it, 'b> => own 'it -> i64 = \it -> Iter.count (Iter.zip (Iter.range 0 3) it)
+"#;
+    let tests = r#"
+test "the two forms of the ticket that failed with E1005 count the shorter iterator" =
+    let xs = [10, 20, 30]
+    let direct_range = Iter.count (Iter.zip (Iter.range 0 4) (Iter.range 0 3))
+    let direct_slice = Iter.count (Iter.zip (Iter.slice (ref xs)) (Iter.slice (ref xs)))
+    Test.is_true (direct_range == 3 && direct_slice == 3)
+
+test "a call first and a local or a constrained parameter last, as an argument" =
+    let b = Iter.range 0 3
+    Test.is_true (Iter.count (Iter.zip (Iter.range 0 4) b) == 3 && pairs_with (Iter.range 0 2) == 2)
+
+test "the forms that passed give the same counts" =
+    let z = Iter.zip (Iter.range 0 4) (Iter.range 0 3)
+    let bound = Iter.count z
+    let a = Iter.range 0 4
+    let local_first = Iter.count (Iter.zip a (Iter.range 0 3))
+    let pa = Iter.range 0 4
+    let pb = Iter.range 0 3
+    let piped = pa |> Iter.zip pb |> Iter.count
+    let mut looped = 0
+    for (_, _) in Iter.zip (Iter.range 0 4) (Iter.range 0 3) do looped += 1
+    let chained = Iter.count (Iter.chain (Iter.range 0 4) (Iter.range 0 3))
+    Test.is_true (bound == 3 && local_first == 3 && piped == 3 && looped == 3 && chained == 7)
+
+test "the pairs and a callback over them" =
+    let pairs = Iter.to_array (Iter.zip (Iter.range 1 5) (Iter.range 10 12))
+    let folded = Iter.fold (\acc (x, y) -> acc + x * 10 + y) 0 (Iter.zip (Iter.range 0 4) (Iter.range 0 3))
+    Test.is_true (pairs == [(1, 10), (2, 11)] && folded == 0 + 11 + 22)
+
+test "Iter.filter over a record literal with a call in a field" =
+    let with_call = Iter.count (Iter.filter (\(t: ref T) -> t.value % 2 == 0) (TI { remaining: 6, tag: tag () }))
+    let with_literal = Iter.count (Iter.filter (\(t: ref T) -> t.value % 2 == 0) (TI { remaining: 6, tag: 1 }))
+    Test.is_true (with_call == 3 && with_literal == 3)
+"#;
+    let source = format!("{declarations}{tests}");
+    analyze(&source).unwrap_or_else(|error| panic!("2026\n{error:?}"));
+    let module = tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let report = run_tests(
+        &module,
+        &TestOptions {
+            target: Target::Native,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    assert_eq!(report.results.len(), 5);
+    for result in &report.results {
+        assert!(
+            result.failure.is_none(),
+            "'{}': {:?}\n{}",
+            result.case.name,
+            result.failure,
+            result.output
+        );
+    }
+
+    for body in [
+        "Iter.count (Iter.zip (Iter.range 0 4) true)",
+        "Iter.count (Iter.zip true (Iter.range 0 4))",
+        "Iter.count (Iter.zip (Iter.range 0 4) \"text\")",
+        "Iter.zip 5 (Iter.range 0 3)",
+        "Iter.count (Iter.filter (\\(t: ref T) -> t.value % 2 == 0) (T { value: tag () }))",
+        // A type parameter without an `Iterator` constraint
+        "def unbounded :: own 'it -> i64 = \\it -> Iter.count (Iter.zip (Iter.range 0 3) it)\n0",
+    ] {
+        let source = format!("{declarations}\n{body}\n");
+        let error = analyze(&source).expect_err(body);
+        assert_eq!(error.code, "E1005", "{body}\n{}", error.message);
+    }
+}
