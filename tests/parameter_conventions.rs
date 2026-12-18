@@ -5109,3 +5109,105 @@ fn inline_partial_applications_pass_read_callbacks_like_their_let_forms() {
         "{source}"
     );
 }
+
+/// GA32: a value expression whose type is still the open type that a reference parameter refers
+/// to (`a + b`, `a + a` or `-a` over the parameters of a lambda bound by `let` without an
+/// annotation, passed to `Debug.print` or to a user's `ref 'a`) is lent as a temporary of that
+/// type, as a value of a known type is. A place of that type passed to `ref 'a` or `ref mut 'a`
+/// is borrowed the same way. Before, `coerce_argument` unified the open type with the reference
+/// type itself, and the `let` line failed with `E1015 infinite inferred type`. The forms of the
+/// ticket that passed still pass.
+#[test]
+fn open_value_expressions_are_lent_to_reference_parameters() {
+    use std::{fs, path::Path, process::Command};
+
+    let declarations = [
+        "def g :: ref i64 -> i64 = \\p -> deref p * 10",
+        "def twice :: Add<'a> => ref 'a -> 'a = \\v -> deref v + deref v",
+        "def set_to :: own 'a -> ref mut 'a -> unit = \\v r -> { deref r = v }",
+        "def pair :: Display<'a> => own 'a -> ref 'a -> unit = \\v r -> { Debug.print v; Debug.print r }",
+    ];
+    // The forms that failed with E1015
+    let fixed = [
+        "let show = \\a b -> Debug.print (a + b)",
+        "show 1 2",
+        "let double = \\a -> Debug.print (a + a)",
+        "double 21",
+        "let negate = \\a -> Debug.print (-a)",
+        "negate 5",
+        "let around = \\a b -> pair (a + b) a",
+        "around 8 1",
+        "let total = \\a b -> twice (a + b)",
+        "let next = \\mut a b -> { set_to (a + b) a; a }",
+        "let sum = total 1 2 + next 41 1",
+    ];
+    // The forms that passed; 2026 lends no number literal to a reference parameter (`first 1`).
+    let passing = [
+        "let first = \\a -> Debug.print a",
+        "first 1",
+        "let annotated: i64 -> i64 -> unit = \\a b -> Debug.print (a + b)",
+        "annotated 3 4",
+        "let add = \\a b -> a + b",
+        "let f = \\a b -> String.len (a + b)",
+        "let h = \\a b -> g (a + b)",
+        "IO.puts (add 1 2 + f \"ab\" \"c\" + h 1 2 + sum)",
+    ];
+    let fixed_only = program(&[&declarations[..], &fixed[..]].concat());
+    check("2026", &fixed_only).unwrap_or_else(|error| panic!("2026\n{fixed_only}\n{error:?}"));
+    let script = program(&[&declarations[..], &fixed[..], &passing[..]].concat());
+    for edition in ["2027", "2028"] {
+        check(edition, &script).unwrap_or_else(|error| panic!("{edition}\n{script}\n{error:?}"));
+    }
+    ir("2028", &script);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch/ga32-lent-values");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let main_tz = root.join("Main.tz");
+    fs::write(&main_tz, &script).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&root);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+    );
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    // On Windows, `tsuzuri run` also passes on the line in which the MSVC linker reports the
+    // import library of the executable (GA54).
+    let printed: String = stderr
+        .lines()
+        .filter(|line| !line.starts_with("Creating library "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    // 1 + 2, 21 + 21, -5, 8 + 1 and 8, 1, 3 + 4; then 3 + 3 + 30 + (6 + (41 + 1)).
+    assert_eq!(printed, "3\n42\n-5\n9\n8\n1\n7\n", "{stderr}");
+    assert_eq!(stdout, "84\n");
+    // The second form of the ticket is another rule: `Debug.print a` makes the parameter `a` a
+    // `ref 'a` by unification, and a call of a function value lends a temporary only when it
+    // passes one argument, since the value may take its arguments in stages (a `let` first, or
+    // a value parameter, passes).
+    let staged = "let show = \\a b -> Debug.print a\nshow 1 2\n";
+    for edition in ["2027", "2028"] {
+        let error = check(edition, staged).unwrap_err();
+        assert_eq!(
+            (error.code, error.kind, error.span.start),
+            (
+                "E1013",
+                Some("borrow_of_temporary"),
+                pattern_offset(staged, "\nshow ")
+            ),
+            "{edition}\n{}",
+            error.message
+        );
+        for passing in [
+            "let show = \\a b -> Debug.print a\nlet one = 1\nshow one 2\n",
+            "let show = \\(a: i64) b -> Debug.print a\nshow 1 2\n",
+        ] {
+            check(edition, passing)
+                .unwrap_or_else(|error| panic!("{edition}\n{passing}\n{error:?}"));
+        }
+    }
+}
