@@ -1061,3 +1061,75 @@ test "collect_into stores slice elements behind the output reference" =
 "#;
     run_native_and_wasm(source, 5);
 }
+
+/// GA35: before specialization, a call of `Iterator.next` whose receiver type determines the
+/// instance, and the step of a `for` over such a value, use the instance's contract and facts, so
+/// two reference items are alive at once and a `for` keeps its item in an outer variable. The
+/// expected values are computed by hand (`xs` is `[1, 2, 3, 4]`, `hay` holds the lines "a", "bb"
+/// and "ccc").
+#[test]
+fn ga35_direct_iterator_next_keeps_reference_items_native_and_wasm() {
+    let source = r#"def f :: ref i64 -> i64 = \x ->
+    let mut it = Iter.repeat_n 3 x
+    let a = Iterator.next (ref mut it)
+    let b = Iterator.next (ref mut it)
+    match (a, b) with
+    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q
+    | _ -> 0
+
+record TakeSlice { r } {
+    inner: Iter.SliceIter<i64> { r },
+    left: i64
+}
+
+instance Iterator<TakeSlice, ref i64> {
+    fn next self =
+        if self.left <= 0 then Maybe.None
+        else
+            self.left -= 1
+            Iterator.next (ref mut self.inner)
+}
+
+test "two items of repeat_n over a reference" =
+    Test.is_true (f (ref 5) == 10)
+
+test "two items of a slice, of adapters over it and of lines" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let a = Iterator.next (ref mut it)
+    let b = Iterator.next (ref mut it)
+    let pair = match (a, b) with | (Maybe.Some x, Maybe.Some y) -> deref x + deref y | _ -> 0
+    let mut adapted = Iter.take 3 (Iter.skip 1 (Iter.slice (ref xs)))
+    let c = Iterator.next (ref mut adapted)
+    let d = Iterator.next (ref mut adapted)
+    let adapted_pair = match (c, d) with | (Maybe.Some x, Maybe.Some y) -> deref x + deref y | _ -> 0
+    let hay = "a\nbb\nccc"B
+    let mut lines = Iter.lines_bytes (ref hay)
+    let e = Iterator.next (ref mut lines)
+    let g = Iterator.next (ref mut lines)
+    let lengths = match (e, g) with | (Maybe.Some l, Maybe.Some m) -> l.length + m.length | _ -> 0
+    Test.is_true (pair == 3 && adapted_pair == 5 && lengths == 3)
+
+test "for keeps its item in an outer variable" =
+    let empty = ""B
+    let hay = "a\nbb\nccc"B
+    let mut kept: ref [ubyte] = ref empty
+    for line in Iter.lines_bytes (ref hay) do kept = line
+    let xs = [1, 2, 3, 4]
+    let mut best = ref xs[0]
+    for v in Iter.slice (ref xs) do
+        if deref v > deref best then best = v
+    Test.is_true (kept.length == 3 && deref best == 4)
+
+test "an adapter with a region delegates to the inner Iterator.next" =
+    let xs = [1, 2, 3, 4]
+    let mut it = TakeSlice { inner: Iter.slice (ref xs), left: 3 }
+    let a = Iterator.next (ref mut it)
+    let b = Iterator.next (ref mut it)
+    let pair = match (a, b) with | (Maybe.Some x, Maybe.Some y) -> deref x + deref y | _ -> 0
+    let mut total = 0
+    for v in (TakeSlice { inner: Iter.slice (ref xs), left: 3 }) do total += deref v
+    Test.is_true (pair == 3 && total == 6)
+"#;
+    run_native_and_wasm(source, 4);
+}

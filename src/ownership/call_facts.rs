@@ -821,6 +821,23 @@ pub(in crate::ownership) fn direct_callee(callee: &TypedExpr) -> Option<usize> {
     }
 }
 
+/// GA35: the function that a call's callee names directly, or the instance function that a call
+/// of a class method in an abstract body runs when its receiver type already determines it
+/// (`CheckedModule::method_instances`): specialization makes the call a call of that function.
+pub(in crate::ownership) fn known_callee(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+) -> Option<usize> {
+    match &callee.kind {
+        E::Method(method) => module
+            .method_instances
+            .get(&(method.0, method.1))?
+            .get(&method.2)
+            .copied(),
+        _ => direct_callee(callee),
+    }
+}
+
 /// A31: the expressions of the known local `id` (`known_functions`), each that is another known
 /// local replaced by that local's expressions (`let b = a` after `let a = cross`). `None` when one
 /// is a local that is not known, or past `STORE_SUBSTITUTION_DEPTH` locals.
@@ -1310,7 +1327,7 @@ pub(in crate::ownership) fn joint_facts(
                 _ => None,
             };
             if let Some((callee, arguments)) = call
-                && let Some(id) = direct_callee(callee)
+                && let Some(id) = known_callee(module, callee)
                 && retention_eligible(module, id)
                 && arguments >= module.functions[id].parameters.len()
                 && if arguments == module.functions[id].parameters.len() {
@@ -1372,7 +1389,7 @@ pub(in crate::ownership) fn joint_facts(
         let mut exprs = vec![&module.functions[caller_id].body];
         while let Some(expr) = exprs.pop() {
             if let E::Call(callee, _) | E::Binary(BinaryOp::Pipe, _, callee) = &expr.kind
-                && let Some(callee_id) = direct_callee(callee)
+                && let Some(callee_id) = known_callee(module, callee)
             {
                 contents_callees
                     .entry(caller_id)

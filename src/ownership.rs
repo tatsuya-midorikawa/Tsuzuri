@@ -2735,7 +2735,15 @@ impl<'a> Checker<'a, '_> {
     ) -> Result<(Option<usize>, Option<&'a RegionSources>, bool), Diagnostic> {
         let module = self.module;
         match callee.kind {
-            E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
+            // GA35: a class method whose instance the abstract body already determines is called
+            // as that instance's function, with its region contract (C19's `next {a r}`) and the
+            // facts of its body (`returns_contents`); any other method call holds every argument.
+            E::Function(crate::check::FunctionRef::User(_))
+            | E::GenericFunction(..)
+            | E::Method(_) => {
+                let Some(id) = known_callee(module, callee) else {
+                    return Ok((None, None, false));
+                };
                 let function = &module.functions[id];
                 if !self.infer {
                     for callback in &function.callback_contracts {

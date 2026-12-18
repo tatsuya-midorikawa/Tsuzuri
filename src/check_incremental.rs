@@ -134,6 +134,7 @@ impl ResidentSnapshot {
             link_frameworks: BTreeMap::new(),
             weak_symbols: BTreeSet::new(),
             compound_assigns: CompoundOwnershipMeta::default(),
+            method_instances: BTreeMap::new(),
             objc: Default::default(),
             com: Default::default(),
             generic_recursive_children: std::sync::OnceLock::new(),
@@ -1160,6 +1161,10 @@ fn update_in_place(
             compound_assigns: compound_assigns.clone(),
             ..snap.check_only_shell()
         };
+        full_abstract.method_instances = snap.classes.method_instances(
+            changed_decls.iter().map(|&id| &full_abstract.functions[id]),
+            &full_abstract.types(),
+        );
         let template_ok = validate_callbacks(&full_abstract).is_ok()
             && !crate::gpu_devices::uses_devices(&full_abstract)
             && (!full_abstract
@@ -1655,5 +1660,54 @@ def guarded :: i64 -> i64 = \\n ->
         let (hit_inc, c_inc) = run_under(&mut resident, Some(&plan_a), &m2);
         assert_eq!(hit_inc, "incremental-body-edit");
         assert_eq!(c_inc, expected_2);
+    }
+
+    /// GA35: a body edit that calls `Iterator.next` twice on a local iterator takes the
+    /// incremental path, whose abstract module gets the method instances of the changed body
+    /// (without them, the abstract check would reject the edit and fall back to a cold check),
+    /// and gives what a cold check gives; replacing the source while an item lives stays `E1014`.
+    #[test]
+    fn ga35_method_call_body_edit_takes_the_incremental_path() {
+        let main_src = "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Walk.run 5)\n    0\n";
+        let walk = |middle: &str| {
+            format!(
+                "def run :: i64 -> i64 = \\n ->\n    {middle}\n    match (a, b) with\n    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q\n    | _ -> 0\n"
+            )
+        };
+        let check = |resident: &mut crate::resident::ResidentState, walk: &str| {
+            LAST_FAST_HIT.with(|c| c.set("miss"));
+            let _scope = crate::resident::Scope::enter(resident);
+            let res = crate::analyze_modules_with_edition(
+                &[("Walk", walk), ("Main", main_src)],
+                Edition::LATEST,
+            );
+            (res, LAST_FAST_HIT.with(|c| c.get()))
+        };
+        let cold = |walk: &str| {
+            crate::analyze_modules_with_edition(
+                &[("Walk", walk), ("Main", main_src)],
+                Edition::LATEST,
+            )
+        };
+        let base = walk(
+            "let xs = [n, n + 1, n + 2]\n    let mut it = Iter.slice (ref xs)\n    let a = Iterator.next (ref mut it)\n    let b = a",
+        );
+        let twice = walk(
+            "let xs = [n, n + 1, n + 2]\n    let mut it = Iter.slice (ref xs)\n    let a = Iterator.next (ref mut it)\n    let b = Iterator.next (ref mut it)",
+        );
+        let replaced = walk(
+            "let mut xs = [n, n + 1, n + 2]\n    let mut it = Iter.slice (ref xs)\n    let a = Iterator.next (ref mut it)\n    xs = [9]\n    let b = Iterator.next (ref mut it)",
+        );
+        let mut resident = crate::resident::ResidentState::new();
+        let (seed, _) = check(&mut resident, &base);
+        seed.unwrap();
+        let (edited, hit) = check(&mut resident, &twice);
+        assert_eq!(hit, "incremental-body-edit");
+        let emit = |m: &CheckedModule| crate::llvm::emit(m, crate::llvm::Entry::Console).unwrap();
+        assert_eq!(emit(&edited.unwrap()), emit(&cold(&twice).unwrap()));
+        let (rejected, _) = check(&mut resident, &replaced);
+        let error = rejected.unwrap_err();
+        assert_eq!(error, cold(&replaced).unwrap_err());
+        assert_eq!(error.code, "E1014");
     }
 }

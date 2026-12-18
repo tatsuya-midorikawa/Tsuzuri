@@ -2434,10 +2434,10 @@ def lending_sum :: unit -> i64 = \() ->
             "fn bad() -> ref [ubyte] { let hay = [1ubyte, 2ubyte]; let mut it = Iter.lines_bytes (ref hay); Maybe.get (Iterator.next (ref mut it)) }\n0",
             "E1013",
         ),
-        // Escaping yielded slice out of inner block scope -> E1013/E1014.
+        // Escaping yielded slice out of inner block scope -> E1013.
         (
             "let empty = \"\"B\nlet mut out: ref [ubyte] = ref empty\n{ let hay = [1ubyte, 2ubyte]; for line in Iter.lines_bytes (ref hay) do out = line }\nout.length",
-            "E1014",
+            "E1013",
         ),
         // Returning A46 borrowed union yielded by iterator beyond local buffer lifetime -> E1013.
         (
@@ -2770,4 +2770,86 @@ fn ga27_collect_into_stores_reference_items() {
     ] {
         ga27_rejects(body, code);
     }
+}
+
+/// GA35: in the check before specialization, a call of a class method whose receiver type already
+/// determines the instance (`Iterator.next (ref mut it)` and the step of a `for` over a value of a
+/// concrete type) uses that instance's region contract and the facts of its body, as the call of
+/// the specialized instance does. Its items hold the borrows of the source, not the iterator's
+/// exclusive borrow; the items of a lending iterator still hold the iterator's borrow.
+#[test]
+fn ga35_method_calls_with_a_determined_instance_keep_the_source_borrow() {
+    const PAIR: &str =
+        "match (a, b) with\n| (Maybe.Some x, Maybe.Some y) -> deref x + deref y\n| _ -> 0";
+    const TAKE_SLICE: &str = "record TakeSlice { r } { inner: Iter.SliceIter<i64> { r }, left: i64 }\n\
+         instance Iterator<TakeSlice, ref i64> {\n    fn next self =\n        if self.left <= 0 then Maybe.None\n        else\n            self.left -= 1\n            Iterator.next (ref mut self.inner)\n}\n";
+    for body in [
+        "def f :: ref i64 -> i64 = \\x ->\n    let mut it = Iter.repeat_n 3 x\n    let a = Iterator.next (ref mut it)\n    let b = Iterator.next (ref mut it)\n    match (a, b) with\n    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q\n    | _ -> 0\nf (ref 5)".to_owned(),
+        format!("let xs = [1, 2, 3, 4]\nlet mut it = Iter.slice (ref xs)\nlet a = Iterator.next (ref mut it)\nlet b = Iterator.next (ref mut it)\n{PAIR}"),
+        format!("let xs = [1, 2, 3, 4]\nlet mut it = Iter.take 3 (Iter.skip 1 (Iter.slice (ref xs)))\nlet a = Iterator.next (ref mut it)\nlet b = Iterator.next (ref mut it)\n{PAIR}"),
+        "let hay = \"a\\nbb\\nccc\"B\nlet mut it = Iter.lines_bytes (ref hay)\nlet a = Iterator.next (ref mut it)\nlet b = Iterator.next (ref mut it)\nmatch (a, b) with\n| (Maybe.Some x, Maybe.Some y) -> x.length + y.length\n| _ -> 0".to_owned(),
+        "let empty = \"\"B\nlet hay = \"a\\nbb\\nccc\"B\nlet mut kept: ref [ubyte] = ref empty\nfor line in Iter.lines_bytes (ref hay) do kept = line\nkept.length".to_owned(),
+        "let xs = [1, 2, 3, 4]\nlet mut best = ref xs[0]\nfor v in Iter.slice (ref xs) do\n    if deref v > deref best then best = v\nderef best".to_owned(),
+        format!("{TAKE_SLICE}let xs = [1, 2, 3, 4]\nlet mut it = TakeSlice {{ inner: Iter.slice (ref xs), left: 3 }}\nlet a = Iterator.next (ref mut it)\nlet b = Iterator.next (ref mut it)\n{PAIR}"),
+    ] {
+        ga27_accepts(&body);
+    }
+    for (body, code) in [
+        // A lending iterator's item is used after the next `next`.
+        (format!("let mut l = Lend {{ buf: [1, 0], count: 3 }}\nlet a = Iterator.next (ref mut l)\nlet b = Iterator.next (ref mut l)\n{PAIR}"), "E1014"),
+        (format!("let mut o = Own {{ items: [1, 2, 3], index: 0 }}\nlet a = Iterator.next (ref mut o)\nlet b = Iterator.next (ref mut o)\n{PAIR}"), "E1014"),
+        (format!("let mut t = Iter.take 2 (Lend {{ buf: [1, 0], count: 3 }})\nlet a = Iterator.next (ref mut t)\nlet b = Iterator.next (ref mut t)\n{PAIR}"), "E1014"),
+        (format!("let mut t = Iter.map (\\(r: ref i64) -> r) (Own {{ items: [1, 2, 3], index: 0 }})\nlet a = Iterator.next (ref mut t)\nlet b = Iterator.next (ref mut t)\n{PAIR}"), "E1014"),
+        ("let zero = 0\nlet mut kept = ref zero\nfor x in (Lend { buf: [1, 0], count: 3 }) do kept = x\nderef kept".to_owned(), "E1014"),
+        ("let zero = 0\nlet mut kept = ref zero\nfor x in Iter.take 2 (Own { items: [1, 2, 3], index: 0 }) do kept = x\nderef kept".to_owned(), "E1014"),
+        // The item still borrows the source: it cannot leave the source's block, and the source
+        // cannot be replaced while it lives.
+        ("def f :: unit -> i64 = \\() ->\n    let r = { let xs = [1, 2, 3]; let mut it = Iter.slice (ref xs); Iterator.next (ref mut it) }\n    match r with\n    | Maybe.Some v -> deref v\n    | Maybe.None -> 0\nf ()".to_owned(), "E1013"),
+        ("let mut xs = [1, 2, 3, 4]\nlet mut it = Iter.slice (ref xs)\nlet a = Iterator.next (ref mut it)\nxs = [9]\nmatch a with\n| Maybe.Some v -> deref v\n| Maybe.None -> 0".to_owned(), "E1014"),
+        (format!("{TAKE_SLICE}let mut xs = [1, 2, 3, 4]\nlet mut it = TakeSlice {{ inner: Iter.slice (ref xs), left: 3 }}\nlet a = Iterator.next (ref mut it)\nxs = [9]\nmatch a with\n| Maybe.Some v -> deref v\n| Maybe.None -> 0"), "E1014"),
+    ] {
+        ga27_rejects(&body, code);
+    }
+    // The two rows of `c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending`
+    // that the iterator's own borrow used to reject: the line kept by `for` now fails where it
+    // outlives `hay` (the block) and where `hay` is replaced while it lives.
+    for (source, code, place) in [
+        (
+            "let empty = \"\"B\nlet mut out: ref [ubyte] = ref empty\n{ let hay = [1ubyte, 2ubyte]; for line in Iter.lines_bytes (ref hay) do out = line }\nout.length",
+            "E1013",
+            "{ let hay",
+        ),
+        (
+            "let empty = \"\"B\nlet mut hay = [65ubyte, 10ubyte, 66ubyte]\nlet mut kept: ref [ubyte] = ref empty\nfor line in Iter.lines_bytes (ref hay) do kept = line\nhay = [67ubyte]\nkept.length",
+            "E1014",
+            "hay = [67ubyte]",
+        ),
+    ] {
+        let error = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(source);
+        assert_eq!(error.code, code, "{source}\n{}", error.message);
+        assert_eq!(
+            error.span.start,
+            source.find(place).unwrap(),
+            "{source}\n{error:?}"
+        );
+    }
+}
+
+/// GA35: the check that follows a type error (`check_recovered`) reads the method instances as
+/// well, so the form accepted above gets no ownership error next to an unrelated type error.
+#[test]
+fn ga35_an_unrelated_type_error_adds_no_ownership_error() {
+    let body = "def f :: ref i64 -> i64 = \\x ->\n    let mut it = Iter.repeat_n 3 x\n    let a = Iterator.next (ref mut it)\n    let b = Iterator.next (ref mut it)\n    match (a, b) with\n    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q\n    | _ -> 0\n";
+    let accepted = format!("{body}f (ref 5)\n");
+    tsuzuri::analyze_all(&accepted).unwrap_or_else(|errors| panic!("{accepted}\n{errors:?}"));
+    let source = format!("{body}def g :: unit -> i64 = \\() -> \"oops\"\nf (ref 5)\n");
+    let codes: Vec<_> = tsuzuri::analyze_all(&source)
+        .expect_err(&source)
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect();
+    assert!(codes.contains(&"E1003"), "{source}\n{codes:?}");
+    assert!(!codes.contains(&"E1014"), "{source}\n{codes:?}");
 }

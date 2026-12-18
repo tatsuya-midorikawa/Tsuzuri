@@ -5108,6 +5108,46 @@ impl Classes {
         ))
     }
 
+    /// GA35: the function that specialization makes each call of a class method in `functions`
+    /// call (`resolved_method`), for the calls whose receiver type has no type variable or
+    /// unsolved part left, by class and method and then by that type. The arithmetic classes,
+    /// whose calls specialization may pass through an adapter, and the intrinsic methods have none.
+    pub(in crate::check) fn method_instances<'a>(
+        &self,
+        functions: impl IntoIterator<Item = &'a CheckedFunction>,
+        types: &TypeContext<'_>,
+    ) -> BTreeMap<(usize, usize), BTreeMap<Type, usize>> {
+        let mut instances: BTreeMap<(usize, usize), BTreeMap<Type, usize>> = BTreeMap::new();
+        for function in functions {
+            let mut pending = vec![&function.body];
+            while let Some(expression) = pending.pop() {
+                if let TypedExprKind::Method(method) = &expression.kind {
+                    let (class, index, ty) = method.as_ref();
+                    if !instances
+                        .get(&(*class, *index))
+                        .is_some_and(|known| known.contains_key(ty))
+                        && !borrowed_arithmetic_class(&self.declarations[*class].name)
+                        && !ty.contains_unknown()
+                        && !ty.contains_error()
+                        && let Some((id, _)) = self.resolved_method(*class, *index, ty, types)
+                    {
+                        instances
+                            .entry((*class, *index))
+                            .or_default()
+                            .insert(ty.clone(), id);
+                    }
+                }
+                expression
+                    .try_for_each_child(&mut |child| {
+                        pending.push(child);
+                        Ok(())
+                    })
+                    .expect("collecting method calls cannot fail");
+            }
+        }
+        instances
+    }
+
     pub(in crate::check) fn normalize(
         &self,
         constraint: &Constraint,
