@@ -3205,6 +3205,10 @@ pub struct CheckedModule {
     pub weak_symbols: BTreeSet<String>,
     /// NC20: compound-assignment and writable-window ownership metadata.
     pub(crate) compound_assigns: CompoundOwnershipMeta,
+    /// GA35: the function that each call of a class method in an abstract body runs, when its
+    /// receiver type already determines the instance, by class and method and then by that type
+    /// (`Classes::method_instances`). Specialized bodies have no method calls left.
+    pub(crate) method_instances: BTreeMap<(usize, usize), BTreeMap<Type, usize>>,
     /// M01, M02: the `extern class` and `extern category` declarations. Empty without them.
     pub objc: crate::objc::ObjcClasses,
     /// W25: the `extern interface` declarations. Empty without them.
@@ -9334,6 +9338,9 @@ fn check_modules_collect(
                 ids.into_iter().zip(functions).chain(recovered),
             );
             module.compound_assigns = compound_assigns;
+            // GA35: the recovery check reads the method instances, as the check of a module
+            // without type errors does, so an unrelated type error adds no ownership error.
+            module.method_instances = classes.method_instances(&module.functions, &module.types());
             diagnostics.extend(crate::ownership::check_recovered(&module));
         }
         return Err(error);
@@ -9569,6 +9576,7 @@ fn check_modules_collect(
         link_frameworks,
         weak_symbols,
         compound_assigns,
+        method_instances: BTreeMap::new(),
         objc: crate::objc::ObjcClasses {
             object_used: names
                 .objc_object_used
@@ -9593,6 +9601,7 @@ fn check_modules_collect(
     regions::validate_contract_calls(&module)?;
     // F09 Phase 2: a program that names a non-CPU `Gpu.Backend` calls the device-aware std functions.
     crate::gpu_devices::retarget_calls(&mut module);
+    module.method_instances = classes.method_instances(&module.functions, &module.types());
     let precomputed_copy: Vec<Option<BTreeSet<String>>> = if let Some(ref remap) = std_remap {
         (0..module.functions.len())
             .map(|id| {

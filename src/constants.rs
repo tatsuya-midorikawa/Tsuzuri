@@ -659,6 +659,7 @@ fn check_constant_lambdas_ownership(
         link_frameworks: BTreeMap::new(),
         weak_symbols: BTreeSet::new(),
         compound_assigns: Default::default(),
+        method_instances: BTreeMap::new(),
         objc: Default::default(),
         com: Default::default(),
         generic_recursive_children: std::sync::OnceLock::new(),

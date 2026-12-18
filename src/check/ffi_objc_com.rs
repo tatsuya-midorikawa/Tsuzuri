@@ -895,6 +895,7 @@ pub(in crate::check) fn recovery_module(
         link_frameworks: BTreeMap::new(),
         weak_symbols: BTreeSet::new(),
         compound_assigns: CompoundOwnershipMeta::default(),
+        method_instances: BTreeMap::new(),
         objc: Default::default(),
         com: Default::default(),
         generic_recursive_children: std::sync::OnceLock::new(),

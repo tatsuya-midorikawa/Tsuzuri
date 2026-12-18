@@ -722,6 +722,7 @@ pub(in crate::check) fn specialize_saving(
         link_frameworks: module.link_frameworks,
         weak_symbols: module.weak_symbols,
         compound_assigns: module.compound_assigns,
+        method_instances: BTreeMap::new(),
         objc,
         com: module.com,
         generic_recursive_children: std::sync::OnceLock::new(),
