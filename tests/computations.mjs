@@ -715,6 +715,25 @@ export def sum_io :: i64 -> i64
 fn sum_io n =
     let! total = sum_down n 0
     total
+// The body takes the captured vector, which has room for the item that it adds.
+def adds :: i64 -> IO<i64>
+fn adds n =
+    let items = Vec.push_owned n (Vec.with_cap 4)
+    IO {
+        let all = Vec.push_owned 5 items
+        return Vec.len (ref all) * 100 + all[0] * 10 + all[1]
+    }
+export def run_once :: i64 -> i64
+fn run_once n =
+    let action = adds n
+    let! value = action
+    value
+export def run_twice :: i64 -> i64
+fn run_twice n =
+    let action = adds n
+    let! one = action
+    let! two = action
+    one * 1000 + two
 `;
   const ioRun = join(temporary, "io-rounds-run");
   mkdirSync(ioRun);
@@ -746,6 +765,15 @@ do! IO.puts $"{ordered} {collect_io 1000000} {sum_io 1000000}"
     assert.equal(read().allocations, before.allocations, `PR66 a round allocates nothing at -O${optimization}`);
     assert.equal(api.tz_collect_io(1000000n), 2000000n, `PR66 WASM -O${optimization}`);
     assert.equal(read().live, before.live, `PR66 live bytes at -O${optimization}`);
+    // PR65: the last run of an action moves what it captured, so an action that runs once allocates its environment and
+    // its vector and copies neither; the first of two runs works on copies of both. Two items, 7 and 5: 2 * 100 + 75.
+    for (const [name, value, allocations] of [["run_once", 275n, 2n], ["run_twice", 275275n, 4n]]) {
+      const start = read();
+      assert.equal(api[`tz_${name}`](7n), value, `PR65 ${name} WASM -O${optimization}`);
+      const end = read();
+      assert.equal(end.allocations - start.allocations, allocations, `PR65 ${name} allocations at -O${optimization}`);
+      assert.equal(end.live, start.live, `PR65 ${name} live bytes at -O${optimization}`);
+    }
   }
   console.log("Computations: 1e6 rounds of `return!` run in constant stack on native and WASM at -O0 and -O3");
 

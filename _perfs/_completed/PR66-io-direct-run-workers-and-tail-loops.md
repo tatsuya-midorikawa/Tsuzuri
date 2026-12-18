@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（`IO` の関数を `let!` で呼ぶたびの環境の確保と間接呼び出しをなくす。`IO` で書いた再帰のループが、反復ごとにスタックを使わなくなる） |
 | 規模 | M |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR65](../PR65-consuming-call-at-last-use-of-closure-values.md)) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
 | 後続 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降。`IO` は対象外だった）, [B12](../../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [PM09](PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
 | 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -71,7 +71,7 @@
 計測（条件は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 - `regex` の `tsuzuri_fp` を `bench <コーパス> 0 400` で実行したときのプロファイル（`sample`）で、スタックの最大の深さは 406 段でした。
-- 1 サンプルあたりの最大 RSS の増分は、`regex` の `tsuzuri_fp` が 1.14 MiB、`deflate` が 0.44 MiB、`dijkstra` が 1.36 MiB です（[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) の表）。複製による分と、再帰で残る分の内訳は測っていません。
+- 1 サンプルあたりの最大 RSS の増分は、`regex` の `tsuzuri_fp` が 1.14 MiB、`deflate` が 0.44 MiB、`dijkstra` が 1.36 MiB です（[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の表）。複製による分と、再帰で残る分の内訳は測っていません。
 - `tests/computations.mjs:695-753` に、深さ 1e8 の定数スタックのテストがありますが、対象は `Maybe` の CE だけです。
 
 ## 変えてはいけない意味
@@ -118,7 +118,7 @@
 - **本体を複製しない**: 置き換え先は、すでにある持ち上げ済みの関数です。新しい関数は作りません。`f` の関数値を作る経路と、直接の経路が、同じ本体を共有します。
 - **書き換えの場所**: `src/llvm_ce_inline.rs` の書き換えの直後に、`src/llvm.rs` の `lower_std_builders` から呼びます。所有権検査と捕捉の検査は済んでいるので、書き換えた式を検査し直しません。引数を捕捉の位置にそのまま置くので、新しいローカルは作りません。
 - **`alwaysinline` との両立**: 持ち上げた関数は native で `alwaysinline` です。書き換えで自己再帰になる本体は、末尾の自己呼び出しがループの戻り辺に変わるので、関数としての再帰は残りません。末尾でない位置に自己呼び出しが残る本体は、`limit_worker_inlining` が 2 か所以上の呼び出しで属性を外します。残った属性も、LLVM は自分自身を呼ぶ関数をインライン展開しないので、外すコードは足しません（D9）。
-- **[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) との関係**: `PR65` は、関数値を通る経路の複製をなくします。このチケットは、関数値そのものを作らない経路を足します。どちらか一方だけでも意味は変わりません。
+- **[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) との関係**: `PR65` は、関数値を通る経路の複製をなくします。このチケットは、関数値そのものを作らない経路を足します。どちらか一方だけでも意味は変わりません。
 
 ## 実装手順
 
@@ -153,7 +153,7 @@
 
 - [x] 直接実行できる関数を `let!`・`do!`・`return!`・`match!` で呼ぶ箇所の IR に、関数値の確保と間接呼び出しがない。
 - [x] `IO` で書いた自己末尾再帰が、1,000,000 回の反復で、Native と `wasm32` の `-O0`・`-O3` で完走する。
-- [x] `regex` `tsuzuri_fp` の 1 サンプルあたりの RSS の増分が 0.05 MiB 未満になる（起票時は 1.14 MiB。[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) の後の値を before にする）。PR62・PR65 と合わせた値は 0.01 MiB（完了の記録）。
+- [x] `regex` `tsuzuri_fp` の 1 サンプルあたりの RSS の増分が 0.05 MiB 未満になる（起票時は 1.14 MiB。[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の後の値を before にする）。PR62・PR65 と合わせた値は 0.01 MiB（完了の記録）。
 - [x] `IO` の値を再利用するテスト、捕捉の規則のテスト、`live == 0` のスイートが通る。
 - [x] `benchmarks/run-computations.mjs` と `benchmarks/run-apps.mjs` が遅くならない。
 
@@ -170,7 +170,7 @@
 
 - `IO` 以外のビルダー（`Task`、`Seq`、利用者定義のビルダー）。
 - 相互再帰の `IO` の関数を定数スタックにすること（保証された末尾呼び出しの条件の拡張）。
-- `IO` の値を変数に入れてから 1 回だけ実行する形の直接下降（[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) が複製をなくす）。
+- `IO` の値を変数に入れてから 1 回だけ実行する形の直接下降（[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) が複製をなくす）。
 - 定数スタックを言語仕様の保証に足すこと（D2）。
 
 ## 決定事項
@@ -184,7 +184,7 @@
 - **D7**（委任で決定）: 解放の時点や所有の数をプログラムから観測できる値があるときは書き換えない。`IO.run` は捕捉した値を実行が終わるまで保持し、捕捉を消費する本体には環境の複製を渡す（`docs/language/01-overview-and-declarations.md` の「匿名関数と捕捉」）。直接の呼び出しは捕捉した値を本体へ移し、ループのジャンプは本体のローカルを次の反復の前に解放する。このとき、`Arc` の中の `Drop` の値、`Arc.strong_count`・`Arc.try_unwrap`・弱い参照の昇格の結果、`use` の解放の順が変わるので、「変えてはいけない意味」の 1・5 に反する。観測できる値は、参照カウント（`Shared`）、`Drop` を実装した型、Objective-C・COM のオブジェクトと弱い参照・ブロックである。関数値・`dyn`・`Once` の環境は型から分からないので、プログラムのどこかに観測できる値があるときは、含むものとして扱う。このとき、ブロックの本体が `IO.puts` などの `IO` の値を作る再帰は、ループにならずに今までどおり入れ子になる。FP 版の 3 スイートには観測できる値がないので、対象から外れる箇所はない。
 - **D8**（委任で決定）: カバレッジのビルドでは書き換えない。`f` の本体を通らなくなり、`f` の実行回数が 0 と報告されるからである。
 - **D9**（委任で決定）: 深さの上限と、`alwaysinline` を外すコードは足さない。書き換えは本体を複製しないので、`src/llvm_ce_inline.rs` のように展開が入れ子になることはない。`alwaysinline` の付いた本体が自分自身を呼んでも、LLVM はその関数をインライン展開しない。末尾でない自己再帰と相互再帰が、`-O0`〜`-O3`・`-Os`・`-Oz` で動くことを確かめた（停止条件 S3 には当たらない）。
-- **D10**（委任で決定）: レーンの順序の都合で、[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) より先に `main` の上で実装した。このチケットだけの before は、`origin/main`（`f74e03dd0`）のコンパイラで取る。RSS の増分の受け入れ条件は、`PR65` と合わせた値で判定する（完了の記録の「PR62・PR65 と合わせた計測」）。
+- **D10**（委任で決定）: レーンの順序の都合で、[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) より先に `main` の上で実装した。このチケットだけの before は、`origin/main`（`f74e03dd0`）のコンパイラで取る。RSS の増分の受け入れ条件は、`PR65` と合わせた値で判定する（完了の記録の「PR62・PR65 と合わせた計測」）。
 - **D11**（委任で決定）: 関数値を特殊化したワーカー（`@tz.specialized.*`）のループは、呼び出し元から借りた関数値と、それをフィールドに持つレコードを、複製せずに次の反復へ渡す（`emit_self_tail_jump`）。このワーカーの自己末尾呼び出しは、捕捉を値で渡す PR66 の書き換えで初めて起きるようになった。引数として評価すると関数値が複製され、次の反復はその複製を呼び出し元のものとして扱うので、どの反復も解放しない。ジャンプをやめて呼び出しに戻す案は、`-O0` で反復ごとにスタックを使うので採らない。借用ワーカー（GA30）と同じ経路なので、足す条件は `borrows_parameter` の 1 つで済む。
 
 ## 完了の記録（2026-12-19）
@@ -218,7 +218,7 @@
   - 持ち上げた捕捉は可変にならない（`src/closures.rs`）ので、可変の捕捉を調べる条件を除いた。
   - 確かめたこと: レビューの比較用の生成プログラム（`IO` の再帰、`Drop`、`Arc`、関数値を組み合わせたもの）を before と並べて実行し、有効な 927 本（Native 831 本、wasm32 96 本）のすべてで出力と `live` が一致した。直す前と後で、テストのフィクスチャ・例・ベンチマークの 231 本の出力 IR は、ビルドできる 430 通り（Native と wasm32）で変わらない。解放の誤りは、AddressSanitizer（`-O0`・`-O1`・`-O3`）でも見つからない。
   - 2 回目のレビューは、文書の誤りを 1 つ挙げた。`docs/language/06-numerics-recursion-abi.md` は、内部可変性を含む型への共有参照を渡す `return!` が反復ごとにスタックを使うと書いていた。実際には、`Atomic<i64>` や `Mutex<string>` のように借用を保持しない型への参照はループになる（1,000,000 回の反復を `-O0` と `-O3` で確かめた）。借用を保持しうる型に限る文に直した。
-  - 同じレビューは、`IO` のブロックの本体を直接呼ぶようになったことで、`main` にある不具合がブロックの中でも起きることを見つけた。`p (after p 1)` のように、引数が呼び出し先の関数値をムーブすると、呼び出しは解放済みの環境を使う。[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) が直した。
+  - 同じレビューは、`IO` のブロックの本体を直接呼ぶようになったことで、`main` にある不具合がブロックの中でも起きることを見つけた。`p (after p 1)` のように、引数が呼び出し先の関数値をムーブすると、呼び出しは解放済みの環境を使う。[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) が直した。
 - **PR62・PR65 と合わせた計測**（2026-12-19。上の表と同じ機種とランナー。1 サンプルあたりの実行命令数と RSS の増分）:
 
     | スイート・実装 | [PR62](PR62-static-drop-plan-for-moved-values.md) まで | PR62・PR66 | PR62・PR66・PR65 |

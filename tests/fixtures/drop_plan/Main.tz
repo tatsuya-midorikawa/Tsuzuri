@@ -264,6 +264,49 @@ def captured :: unit -> i64 = \() ->
     let again = \i -> held[i]
     added[0] + added[1] + again 2
 
+record Runner { run: i64 -> i64, bag: Bag }
+@inline(never)
+def release :: own Arc<Runner> -> i64 = \runner -> runner.bag.size
+@inline(never)
+def release_runner :: own Runner -> i64 = \runner -> runner.bag.size
+def runner :: ref Arc<Atomic<i64>> -> own i64 -> Runner = \log digit ->
+    let numbers = [digit, 4, 5]
+    Runner { run: \i -> numbers[i % 3] * 10 + i, bag: bag log digit }
+
+// The argument drops the holder of the function that the call applies after it.
+def called_after_its_holder :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let one = Arc.new (runner log 1)
+    let first = one.run (release one)
+    let two = runner log 2
+    first + two.run (release_runner two)
+
+// The number of owners of the bag, after x and y.
+def owners :: ref Arc<Atomic<i64>> -> own i64 -> (i64 -> i64 -> i64) = \log digit ->
+    let held = Arc.new (bag log digit)
+    \x y -> x * 100 + y * 10 + Arc.strong_count (ref held)
+@inline(never)
+def applied_once :: own (i64 -> i64 -> i64) -> i64 = \f -> f 0 0
+
+// `f 1` copies an owner before the second argument takes `f`, which drops its own.
+def taken_after_first_argument :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let f = owners log 1
+    let result = f 1 (applied_once f)
+    let two = bag log 2
+    result * 10 + two.size
+
+// The call copies `f` before an argument that may change something, and the argument takes `f` itself.
+def taken_by_changing_argument :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let f = owners log 1
+    let mut count = 0
+    let result = f ({ count = count + 1; applied_once f + count }) 0
+    let two = bag log 2
+    result * 10 + two.size
+
+def taken_by_leaving_argument :: ref Arc<Atomic<i64>> -> own bool -> i64 = \log leaves ->
+    let f = owners log 1
+    let two = bag log 2
+    f (if leaves then return applied_once f else two.size) 0
+
 // What a scenario returns, the order of its drops, and that it frees every block it allocates.
 def check :: own i64 -> own i64 -> own (ref Arc<Atomic<i64>> -> i64) -> unit = \result order scenario ->
     let log = new_log ()
@@ -347,3 +390,13 @@ test "captures and copies" =
     check 20 0 (\_ -> lent_capture false)
     check 3 0 (\_ -> (text true "a").length)
     check 2 0 (\_ -> (text false "a").length)
+
+test "calls" =
+    check 93 12 (\log -> called_after_its_holder log)
+    // `applied_once` finds three owners: `f 1`, `f` and `f 0`. Then only `f 1` is left, and drops before two.
+    check 1312 12 (\log -> taken_after_first_argument log)
+    // Three owners again: the copy, `f` and `f 0`. 4 * 100 + 1.
+    check 4012 12 (\log -> taken_by_changing_argument log)
+    // Only `f` and `f 0` where the call does not apply `f`. 2 * 100 and the owners `f` and `f 2`.
+    check 2 12 (\log -> taken_by_leaving_argument log true)
+    check 202 21 (\log -> taken_by_leaving_argument log false)

@@ -1,6 +1,8 @@
 use tsuzuri::driver::{Target, TestOptions, run_tests};
 use tsuzuri::{analyze, analyze_modules, llvm};
 
+use crate::common::{CODE, platform};
+
 fn accepts(source: &str) {
     let module = analyze(source)
         .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
@@ -1181,6 +1183,93 @@ test "foldr loan-carrying state and string concat in folder preserve soundness" 
                 "{target:?} -O{optimization}: {:?}\n{}",
                 report.results[0].failure,
                 report.results[0].output
+            );
+        }
+    }
+}
+
+/// The emitter runs a map in the loop of the fold after it, so it reads the function and the input of
+/// the map before the first value of the fold. That value may take either: it gets a copy of the
+/// function, and a map whose input it takes keeps a loop of its own.
+#[test]
+fn the_first_value_of_a_fold_leaves_what_the_map_reads() {
+    let source = r#"
+record Named { name: string, data: [i64] }
+@inline(never)
+def kept :: own [i64] -> [i64] = \items -> items
+@inline(never)
+def name_length :: own Named -> i64 = \n -> n.name.length
+def maps_function :: i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let inputs = kept [1, 2, 3, 4]
+    let f = \x -> items[x % 4] + 10 * x
+    let mapped = Array.map_owned f (ref inputs)
+    Array.fold_owned (\sum x -> sum * 3 + x) ({ let taken = f; 5 }) (ref mapped)
+def piped_function :: i64 -> i64 = \n ->
+    let items = kept [n, n + 1, n + 2, n + 3]
+    let inputs = kept [1, 2, 3, 4]
+    let f = \x -> items[x % 4] + 10 * x
+    (ref inputs) |> Array.map_owned f |> Array.fold_owned (\sum x -> sum * 3 + x) ({ let taken = f; 5 })
+def maps_input :: own Named -> i64 = \n ->
+    let mapped = Array.map_owned (\x -> x * 2) (ref n.data)
+    Array.fold_owned (\sum x -> sum * 3 + x) (name_length n) (ref mapped)
+def filters_input :: own Named -> i64 = \n ->
+    let mapped = Array.map_owned (\x -> x * 2) (ref n.data)
+    let some = Array.filter (\x -> x > 9) (ref mapped)
+    Array.fold_owned (\sum x -> sum * 3 + x) (name_length n) (ref some)
+def folder_takes_input :: own Named -> i64 = \n ->
+    let mapped = Array.map_owned (\x -> x * 2) (ref n.data)
+    Array.fold_owned (\sum x -> sum * 3 + x + n.name.length) 0 (ref mapped)
+def named :: unit -> Named = \() ->
+    Named { name: $"a name that does not fit in a short string {4}", data: kept [4, 8] }
+
+test "values" =
+    let start = Alloc.snapshot ()
+    let functions = (maps_function 4, piped_function 4)
+    let inputs = (maps_input (named ()), filters_input (named ()), folder_takes_input (named ()))
+    let used = Alloc.since start
+    // [15, 26, 37, 44] from 5: 30, 116, 385, 1199.
+    assert (functions == (1199, 1199))
+    // The name has 44 letters. [8, 16] from 44: 140, 436; [16] from 44: 148; [52, 60] from 0: 52, 216.
+    assert (inputs == (436, 148, 216))
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (wasm, windows) in CODE {
+        let _platform = platform(windows);
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        for (name, clones, loops) in [
+            ("maps_function", 1, 1),
+            ("piped_function", 1, 1),
+            ("maps_input", 0, 2),
+            ("folder_takes_input", 0, 1),
+        ] {
+            let body = ir.split(&format!("@tz.fn.Main.{name}(")).nth(1).unwrap();
+            let body = body.split("\n}\n").next().unwrap();
+            let context = format!("{name} wasm={wasm} windows={windows}\n{body}");
+            assert_eq!(
+                body.matches("@tz.closure.clone(").count(),
+                clones,
+                "{context}"
+            );
+            assert_eq!(body.matches(" = phi i64 [ 0, ").count(), loops, "{context}");
+        }
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let options = TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            };
+            let report = run_tests(&module, &options)
+                .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            let result = &report.results[0];
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                result.failure,
+                result.output
             );
         }
     }
