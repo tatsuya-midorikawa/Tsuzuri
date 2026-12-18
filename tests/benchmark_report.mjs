@@ -178,6 +178,15 @@ test("fixed schema and record validation", () => {
   assert.equal(record({ suite: "apps" }).suite, "apps");
   assert.equal(record({ suite: "build", language: "go" }).language, "go");
 });
+test("instruction counts (PX07)", () => {
+  const fields = { suite: "handoff", workload: "handoff-call", size: 650240, variant: "fp-lto-full", opt: "O3", metric: "instructions" };
+  const counts = record({ ...fields, samples: [5, 3, 4, 3, 3, 3, 3, 3, 9] });
+  assert.deepEqual([counts.unit, counts.median, counts.min, counts.max], ["count", 3, 3, 9]);
+  // A count is a whole number, varies from run to run like a time, and is not a phase.
+  assert.throws(() => record({ ...fields, samples: Array(9).fill(1.5) }), /safe integers/);
+  assert.throws(() => record({ ...fields, samples: [5] }), /at least 9 samples/);
+  assert.throws(() => record({ ...fields, phase: "lto-full", samples: Array(9).fill(5) }));
+});
 test("allocator variants: a run with another allocator never matches the default run", () => {
   assert.deepEqual(allocatorVariants("system"), { timing: "default", allocation: "default" });
   assert.deepEqual(allocatorVariants("small"), { timing: "small", allocation: "system" });
