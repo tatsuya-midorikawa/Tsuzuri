@@ -2129,6 +2129,9 @@ impl FunctionEmitter<'_, '_> {
                 guaranteed_nonnull: true
             }
         );
+        // The cell leaves its slot behind the back of the drop plan, perhaps after a test for null.
+        let (ReuseSource::Scalar { slot, .. } | ReuseSource::TupleElem { slot, .. }) = source;
+        self.make_slot_dynamic(&slot.clone());
         let slot_ptr = match source {
             ReuseSource::Scalar { slot, .. } => slot.clone(),
             ReuseSource::TupleElem {

@@ -10,6 +10,8 @@ mod cpu_dispatch;
 mod debug_info;
 #[path = "direct_locals.rs"]
 mod direct_locals;
+#[path = "drop_plan.rs"]
+mod drop_plan;
 #[path = "gpu.rs"]
 mod gpu;
 #[path = "gpu_spirv.rs"]

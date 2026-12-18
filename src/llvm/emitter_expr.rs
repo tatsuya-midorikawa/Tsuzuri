@@ -1,3 +1,4 @@
+use super::drop_plan::Exit;
 use super::*;
 
 #[derive(Default)]
@@ -111,6 +112,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
             moved_slots: BTreeSet::new(),
+            drop_plan: drop_plan::DropPlan::default(),
+            slot_owners: BTreeMap::new(),
+            written_moves: BTreeMap::new(),
+            audited_moves: BTreeMap::new(),
+            auditing: false,
             deferred_maps: BTreeMap::new(),
             deferred_chains: BTreeMap::new(),
             skipped_chain_locals: BTreeSet::new(),
@@ -194,6 +200,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.mutated_locals = call_specialization::mutated_locals(self.function);
         self.single_use = call_specialization::single_use_locals(&self.function.body);
         self.last_uses = last_use::LastUses::analyze(self.function, self.module);
+        self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
         if self.globals.debug.is_none() {
@@ -245,6 +252,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.emit_body();
         }
         debug_assert!(self.has_loop_prologue || self.back_edges.is_empty());
+        self.remove_dead_stores();
         let facts = facts::apply(
             self.module,
             self.function,
@@ -1145,10 +1153,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.borrowed_slot_paths
                     .insert(pname.clone(), paths.clone());
             }
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .push((pname.clone(), parameter.ty.clone()));
+            self.own_slot(parameter.id, pname.clone(), &parameter.ty);
         }
         if let Some(scope) = self.debug_scope
             && parameter.provenance == crate::syntax::Provenance::User
@@ -1226,11 +1231,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if local.ty.needs_drop(&self.module.types()) && !self.borrowed_locals.contains(&local.id) {
             if let Some(paths) = self.borrowed_field_paths.get(&local.id) {
                 self.borrowed_slot_paths.insert(slot.clone(), paths.clone());
+                self.make_dynamic(local.id);
             }
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .push((slot, local.ty.clone()));
+            self.own_slot(local.id, slot, &local.ty);
         }
     }
 
@@ -1339,10 +1342,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if local.ty.needs_drop(&self.module.types())
                         && !self.borrowed_locals.contains(&local.id)
                     {
-                        self.scopes
-                            .last_mut()
-                            .unwrap()
-                            .push((result_slot, local.ty.clone()));
+                        self.own_slot(local.id, result_slot, &local.ty);
                     }
                 }
                 continue;
@@ -1411,10 +1411,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if local.ty.needs_drop(&self.module.types())
                     && !self.borrowed_locals.contains(&local.id)
                 {
-                    self.scopes
-                        .last_mut()
-                        .unwrap()
-                        .push((slot, local.ty.clone()));
+                    self.own_slot(local.id, slot, &local.ty);
                 }
                 self.ranges.bind(self.module, local, expression);
                 self.bind_frames(local, Vec::new());
@@ -1733,7 +1730,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         } else if let Some(src_slot) = self.movable_local_slot(argument) {
             self.copy_slot_bytes(&argument.ty, &slot, &src_slot);
             if argument.ty.needs_drop(&self.module.types()) {
+                let zeroed = self.lines.len();
                 self.zero_slot_fields(&argument.ty, &src_slot);
+                self.note_moved(argument, zeroed);
                 if self.try_targets.is_empty() {
                     self.moved_slots.insert(src_slot);
                 }
@@ -2179,6 +2178,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.emit_expr_into_sret_tail(expression, "%tz.sret", true);
                 } else if let Some(slot) = self.movable_local_slot(expression) {
                     self.copy_slot_bytes(&expression.ty, "%tz.sret", &slot);
+                    if expression.ty.needs_drop(&self.module.types()) {
+                        self.note_moved(expression, self.lines.len());
+                    }
                     self.moved_slots.insert(slot);
                 } else {
                     let value = self.expression(expression);
@@ -2318,9 +2320,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     {
                         self.copy_slot_bytes(&field.ty, &ptr, &src_slot);
                         if field.ty.needs_drop(&self.module.types()) {
+                            let zeroed = self.lines.len();
                             if !is_last {
                                 self.zero_slot_fields(&field.ty, &src_slot);
                             }
+                            self.note_moved(field, zeroed);
                             if self.try_targets.is_empty() {
                                 self.moved_slots.insert(src_slot);
                             }
@@ -2358,9 +2362,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     {
                         self.copy_slot_bytes(&elem.ty, &ptr, &src_slot);
                         if elem.ty.needs_drop(&self.module.types()) {
+                            let zeroed = self.lines.len();
                             if !is_last {
                                 self.zero_slot_fields(&elem.ty, &src_slot);
                             }
+                            self.note_moved(elem, zeroed);
                             if self.try_targets.is_empty() {
                                 self.moved_slots.insert(src_slot);
                             }
@@ -2376,12 +2382,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let base_slot = self
                     .movable_local_slot(base)
                     .expect("can_direct_sret_expr verified movable local slot");
-                self.update_record_slot_in_place(expression, &base_slot, fields);
+                self.update_record_slot_in_place(expression, base, &base_slot, fields);
                 self.copy_slot_bytes(&expression.ty, dest, &base_slot);
                 if expression.ty.needs_drop(&self.module.types()) {
+                    let zeroed = self.lines.len();
                     if !in_tail {
                         self.zero_slot_fields(&expression.ty, &base_slot);
                     }
+                    self.note_moved(base, zeroed);
                     if self.try_targets.is_empty() {
                         self.moved_slots.insert(base_slot);
                     }
@@ -2414,7 +2422,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.note_copy(expression);
                 return self.clone_value(&expression.ty, &value);
             }
+            let zeroed = self.lines.len();
             self.store_preserving_padding(&expression.ty, "zeroinitializer", &slot);
+            self.note_moved(expression, zeroed);
             if self.try_targets.is_empty() && matches!(expression.kind, TypedExprKind::Local(_)) {
                 self.moved_slots.insert(slot.clone());
             }
@@ -2441,17 +2451,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     /// Taking a Copy place copies it, except at the only use of an owned local.
     pub(in crate::llvm) fn clones_on_take(&self, expression: &TypedExpr) -> bool {
-        let types = self.module.types();
-        if matches!(expression.kind, TypedExprKind::Local(id) if self.moving_bindings.contains(&id))
-        {
-            return false;
-        }
-        let last_use = call_specialization::field_root(expression).is_some_and(|(id, root)| {
-            (self.single_use.contains(&id) || self.last_uses.moves_read(expression))
-                && !self.borrowed_locals.contains(&id)
-                && (matches!(expression.kind, TypedExprKind::Local(_)) || root.is_copy(&types))
-        });
-        expression.ty.is_copy(&types) && !last_use
+        !matches!(expression.kind, TypedExprKind::Local(id) if self.moving_bindings.contains(&id))
+            && drop_plan::copies_on_take(
+                expression,
+                &self.module.types(),
+                &self.single_use,
+                &self.last_uses,
+                &self.borrowed_locals,
+            )
     }
 
     #[cfg(debug_assertions)]
@@ -2474,6 +2481,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     fn update_record_slot_in_place(
         &mut self,
         expression: &TypedExpr,
+        base: &TypedExpr,
         slot: &str,
         fields: &[(usize, TypedExpr)],
     ) {
@@ -2490,8 +2498,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "getelementptr inbounds {rec_ty}, ptr {slot}, i32 0, i32 {field_slot}"
             ));
             if field.ty.needs_drop(&types) {
-                let previous = self.value(format!("load {field_ty}, ptr {ptr}"));
-                self.drop_value(&field.ty, &previous);
+                self.drop_replaced_field(expression, base, index, &field.ty, |this| {
+                    this.value(format!("load {field_ty}, ptr {ptr}"))
+                });
             }
             self.instruction(format!("store {field_ty} {value}, ptr {ptr}"));
             self.forget_temporary(&value);
@@ -2510,11 +2519,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.packed_layout(&expression.ty).is_none()
             && let Some(base_slot) = self.movable_local_slot(base)
         {
-            self.update_record_slot_in_place(expression, &base_slot, fields);
+            self.update_record_slot_in_place(expression, base, &base_slot, fields);
             let rec_ty = self.ty(&expression.ty);
             let result = self.value(format!("load {rec_ty}, ptr {base_slot}"));
             if expression.ty.needs_drop(&self.module.types()) {
+                let zeroed = self.lines.len();
                 self.zero_slot_fields(&expression.ty, &base_slot);
+                self.note_moved(base, zeroed);
                 if self.try_targets.is_empty() {
                     self.moved_slots.insert(base_slot);
                 }
@@ -2545,11 +2556,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         for (index, field, value) in values {
             let slot = self.field_slot(&expression.ty, index);
             if field.ty.needs_drop(&self.module.types()) {
-                let previous = self.value(format!(
-                    "extractvalue {} {record}, {slot}",
-                    self.ty(&expression.ty),
-                ));
-                self.drop_value(&field.ty, &previous);
+                self.drop_replaced_field(expression, base, index, &field.ty, |this| {
+                    let ty = this.ty(&expression.ty);
+                    this.value(format!("extractvalue {ty} {record}, {slot}"))
+                });
             }
             record = self.value(format!(
                 "insertvalue {} {record}, {} {value}, {slot}",
@@ -2839,9 +2849,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     for (ty, temp, frames) in temporaries.iter().rev() {
                         self.drop_framed(ty, temp, frames);
                     }
-                    for scope in self.scopes.clone().iter().rev() {
-                        self.drop_scope(scope);
-                    }
+                    self.leave_scopes(0, Some(Exit::Jump(last_use::key(self.current_span))));
                     self.temporaries = temporaries;
                     self.instruction("ret void");
                     let dead = self.label();
@@ -3035,7 +3043,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         self.frame_slots.insert(slot.clone(), frames);
                     }
                 }
-                self.drop_slot(&slot, &place.ty);
+                self.drop_replaced(place, &slot);
                 self.store_preserving_padding(&place.ty, &value, &slot);
                 self.moved_slots.remove(&slot);
                 if let Some((root_id, _)) = call_specialization::field_root(place)
@@ -4004,6 +4012,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.forget_temporary(value);
         if self.is_unowned_ssa(ty, value) {
             return;
+        }
+        if self.auditing && self.owns_one_thing(ty) {
+            return self.audit_empty(ty, value);
         }
         let value = &self
             .user_drop(ty, value)
@@ -8289,10 +8300,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// Avoids loading a whole 100–400 B aggregate from a pointer parameter so LLVM GVN/DSE can
     /// forward earlier field-level `store zeroinitializer` instructions straight into each field's
     /// `@tz.free` check and delete every dead drop.
-    fn drop_slot_by_field(&mut self, slot: &str, ty: &Type) {
-        if !ty.needs_drop(&self.module.types()) {
+    ///
+    /// Leaves out the parts `moved`, paths from `ty`. The storage is in the slot `slot` of a local.
+    pub(in crate::llvm) fn drop_slot_by_field(
+        &mut self,
+        slot: &str,
+        pointer: &str,
+        ty: &Type,
+        moved: &[Vec<usize>],
+    ) {
+        if !ty.needs_drop(&self.module.types()) || moved.iter().any(Vec::is_empty) {
             return;
         }
+        // What has moved inside the field `index`.
+        let inside = |index: usize| -> Vec<Vec<usize>> {
+            moved
+                .iter()
+                .filter(|path| path[0] == index)
+                .map(|path| path[1..].to_vec())
+                .collect()
+        };
         if !ty.has_user_drop(&self.module.types()) {
             match ty {
                 Type::Record(id, args)
@@ -8303,12 +8330,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let rec_ty = self.ty(ty);
                     let fields = self.module.types().record_fields(*id, args);
                     for (index, field) in fields.iter().enumerate() {
-                        if field.needs_drop(&self.module.types()) {
+                        let moved = inside(index);
+                        if field.needs_drop(&self.module.types())
+                            && !moved.iter().any(Vec::is_empty)
+                        {
                             let llvm_slot = self.field_slot(ty, index);
                             let ptr = self.value(format!(
-                                "getelementptr inbounds {rec_ty}, ptr {slot}, i32 0, i32 {llvm_slot}"
+                                "getelementptr inbounds {rec_ty}, ptr {pointer}, i32 0, i32 {llvm_slot}"
                             ));
-                            self.drop_slot_by_field(&ptr, field);
+                            self.drop_slot_by_field(slot, &ptr, field, &moved);
                         }
                     }
                     return;
@@ -8316,11 +8346,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 Type::Tuple(elements) => {
                     let tup_ty = self.ty(ty);
                     for (index, elem) in elements.iter().enumerate() {
-                        if elem.needs_drop(&self.module.types()) {
+                        let moved = inside(index);
+                        if elem.needs_drop(&self.module.types()) && !moved.iter().any(Vec::is_empty)
+                        {
                             let ptr = self.value(format!(
-                                "getelementptr inbounds {tup_ty}, ptr {slot}, i32 0, i32 {index}"
+                                "getelementptr inbounds {tup_ty}, ptr {pointer}, i32 0, i32 {index}"
                             ));
-                            self.drop_slot_by_field(&ptr, elem);
+                            self.drop_slot_by_field(slot, &ptr, elem, &moved);
                         }
                     }
                     return;
@@ -8328,12 +8360,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 _ => {}
             }
         }
-        let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
+        let value = self.value(format!("load {}, ptr {pointer}", self.ty(ty)));
         self.drop_value(ty, &value);
-        self.store_preserving_padding(ty, "zeroinitializer", slot);
+        self.zero_dropped(slot, ty, pointer);
     }
 
-    pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type) {
+    /// Drops the value in `slot`, which `exit` leaves behind; `None` is an exit that the drop plan
+    /// does not know.
+    pub(in crate::llvm) fn drop_slot(&mut self, slot: &str, ty: &Type, exit: Option<Exit>) {
         if ty.needs_drop(&self.module.types()) {
             if self.moved_slots.contains(slot) {
                 return;
@@ -8357,18 +8391,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 self.zero_borrowed_field_paths(slot, ty, &paths);
             }
+            if self.drop_planned(slot, ty, exit) {
+                return;
+            }
             let frames = self.frame_slots.get(slot).cloned().unwrap_or_default();
             if frames.is_empty()
                 && !ty.has_user_drop(&self.module.types())
                 && matches!(ty, Type::Record(..) | Type::Tuple(..))
                 && facts::uses_sret_return(ty, self.module).is_some()
             {
-                self.drop_slot_by_field(slot, ty);
+                self.drop_slot_by_field(slot, slot, ty, &[]);
                 return;
             }
             let value = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
             self.drop_framed(ty, &value, &frames);
-            self.store_preserving_padding(ty, "zeroinitializer", slot);
+            self.zero_dropped(slot, ty, slot);
         }
     }
 
@@ -8380,15 +8417,30 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         out
     }
 
+    /// Drops the slots of `scope` at its end.
     pub(in crate::llvm) fn drop_scope(&mut self, scope: &[(String, Type)]) {
         let moved = self.moved_slots.clone();
         for (slot, ty) in scope.iter().rev() {
             if !moved.contains(slot) {
-                self.drop_slot(slot, ty);
+                let exit = self.slot_owners.get(slot).map(|&local| Exit::Scope(local));
+                self.drop_slot(slot, ty, exit);
             }
         }
     }
 
+    /// Drops the slots of the scopes from `base` inwards, which a jump leaves behind at `exit`.
+    pub(in crate::llvm) fn leave_scopes(&mut self, base: usize, exit: Option<Exit>) {
+        for scope in self.scopes[base..].to_vec().iter().rev() {
+            let moved = self.moved_slots.clone();
+            for (slot, ty) in scope.iter().rev() {
+                if !moved.contains(slot) {
+                    self.drop_slot(slot, ty, exit);
+                }
+            }
+        }
+    }
+
+    /// Drops every slot before the body returns the value of a tail position.
     pub(in crate::llvm) fn drop_all(&mut self) {
         let moved = self.moved_slots.clone();
         self.drop_all_except(&moved);
@@ -8397,10 +8449,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     fn drop_all_except(&mut self, skip: &BTreeSet<String>) {
         let mut combined = self.moved_slots.clone();
         combined.extend(skip.iter().cloned());
+        let exit = Some(Exit::Tail(last_use::key(self.current_span)));
         for scope in self.scopes.clone().iter().rev() {
             for (slot, ty) in scope.iter().rev() {
                 if !combined.contains(slot) {
-                    self.drop_slot(slot, ty);
+                    self.drop_slot(slot, ty, exit);
                 }
             }
         }

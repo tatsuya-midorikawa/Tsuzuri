@@ -1,3 +1,4 @@
+use super::drop_plan::Exit;
 use super::*;
 use crate::check::{PatternStep, TypedMatchArm};
 
@@ -88,9 +89,10 @@ impl FunctionEmitter<'_, '_> {
         for (ty, value, frames) in temporaries[temporary_base..].iter().rev() {
             self.drop_framed(ty, value, frames);
         }
-        for scope in self.scopes[scope_base..].to_vec().iter().rev() {
-            self.drop_scope(scope);
-        }
+        self.leave_scopes(
+            scope_base,
+            Some(Exit::Jump(last_use::key(self.current_span))),
+        );
         self.temporaries = temporaries;
         self.jump(&label);
         let dead = self.label();
@@ -101,14 +103,13 @@ impl FunctionEmitter<'_, '_> {
         let base = self.temporaries.len();
         let value = self.with_temp_scope(|this| this.expression(value_expr));
         self.temporaries.truncate(base);
+        let exit = Some(Exit::Jump(last_use::key(self.current_span)));
         if let Some(target) = self.ensures_target.clone() {
             let temporaries = self.temporaries.clone();
             for (ty, temp, frames) in temporaries[target.temporary_base..].iter().rev() {
                 self.drop_framed(ty, temp, frames);
             }
-            for scope in self.scopes[target.scope_base..].to_vec().iter().rev() {
-                self.drop_scope(scope);
-            }
+            self.leave_scopes(target.scope_base, exit);
             self.temporaries = temporaries;
             self.instruction(format!(
                 "store {} {value}, ptr {}",
@@ -124,9 +125,7 @@ impl FunctionEmitter<'_, '_> {
         for (ty, temp, frames) in temporaries.iter().rev() {
             self.drop_framed(ty, temp, frames);
         }
-        for scope in self.scopes.clone().iter().rev() {
-            self.drop_scope(scope);
-        }
+        self.leave_scopes(0, exit);
         self.temporaries = temporaries;
         self.instruction(format!("ret {} {value}", self.ty(&value_expr.ty)));
         self.note_union_return(value_expr);
@@ -1803,7 +1802,7 @@ impl FunctionEmitter<'_, '_> {
 
     fn clear_pattern_temporaries(&mut self, temporaries: &[(String, Type)]) {
         for (slot, ty) in temporaries.iter().rev() {
-            self.drop_slot(slot, ty);
+            self.drop_slot(slot, ty, None);
             self.instruction(format!("store {} zeroinitializer, ptr {slot}", self.ty(ty)));
         }
     }
