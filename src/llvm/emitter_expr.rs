@@ -1507,10 +1507,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
     /// parameter that carries a borrow rules that out unless it is a borrowed capture of a `let rec`
     /// (B09) or an immutable shared-reference parameter forwarded unchanged, both of which point
-    /// outside the frame that the jump reuses. In a worker that borrows parameters from its caller,
-    /// each of them must also be passed on unchanged (`passes_on`) or have a type that needs no
-    /// drop: another value of a type that needs drop would be borrowed in the first round and owned
-    /// in the next, so that call stays an ordinary call of the function (GA30, PR69 D2).
+    /// outside the frame that the jump reuses. In a worker that borrows parameters or function values
+    /// from its caller, each of these parameters must also be passed on unchanged (`passes_on`) or
+    /// have a type that needs no drop: another value of a type that needs drop would be borrowed in
+    /// the first round and owned in the next, so that call stays an ordinary call of the function
+    /// (GA30, PR69 D2).
     pub(in crate::llvm) fn is_self(&self, callee: &TypedExpr, arguments: &[TypedExpr]) -> bool {
         let types = self.module.types();
         matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == self.function_id)
@@ -1522,10 +1523,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             })
     }
 
-    /// Whether `parameter` is one that this worker borrows from its caller (`specialized`), which
-    /// keeps it and drops it after the call.
+    /// Whether this worker borrows `parameter`, or a function value in a field of it, from its caller
+    /// (`specialized`), which keeps that value and drops it after the call.
     fn borrows_parameter(&self, parameter: &Local) -> bool {
-        self.borrowed_worker && self.borrowed_locals.contains(&parameter.id)
+        self.borrowed_locals.contains(&parameter.id)
+            || self.borrowed_field_paths.contains_key(&parameter.id)
     }
 
     /// Whether `argument`, in a self call that `allows_self_tail_arguments` accepts, passes
@@ -2005,12 +2007,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // `Add.add` is the operator itself, as in `binary`.
         let reporting = self.globals.overflow.is_some();
         for (index, argument) in arguments.iter().enumerate() {
-            if self.borrows_parameter(&self.function.parameters[index])
-                && self.passes_on(index, argument)
-            {
-                // The next round takes the caller's value again (a reborrow is the same pointer),
-                // which the caller still drops. Another value, of a type that needs no drop
-                // (`is_self`), is evaluated below like the argument of any other parameter.
+            let parameter = &self.function.parameters[index];
+            if self.borrows_parameter(parameter) && self.passes_on(index, argument) {
+                // The next round takes this round's value again (a reborrow is the same pointer). Taking
+                // it out of its slot would clone what the caller keeps, which no round then drops. What
+                // the value owns beside that goes on with it, so this round does not drop its slot.
+                // Another value, of a type that needs no drop (`is_self`), is evaluated below like the
+                // argument of any other parameter.
+                if !self.borrowed_locals.contains(&parameter.id)
+                    && let Some(slot) = self.locals.get(&parameter.id)
+                {
+                    forwarded_slots.insert(slot.clone());
+                }
                 pending.push(Argument::Value(self.param_name(index)));
                 continue;
             }

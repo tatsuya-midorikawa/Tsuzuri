@@ -3653,19 +3653,28 @@ impl CheckedFunction {
                     if index < self.capture_count {
                         return matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id);
                     }
-                    !parameter.mutable
-                        && matches!(
-                            ty,
-                            Type::Reference(target, false)
-                                if (!target.carries_loans(types) && !target.contains_unknown())
-                                    || target.is_frozen(types)
-                        )
-                        && Self::forwards_shared_borrow_parameter(argument, parameter)
+                    Self::forwards_shared_borrow(ty, argument, parameter, types)
                 })
     }
 
-    fn forwards_shared_borrow_parameter(argument: &TypedExpr, parameter: &Local) -> bool {
-        if argument.ty != parameter.ty {
+    /// Whether `argument` passes the immutable parameter `parameter` of the shared-reference type
+    /// `ty` on unchanged, directly or through `&*` reborrows of the same type, where no borrow of
+    /// this frame can have come into what it refers to (PR35).
+    pub(crate) fn forwards_shared_borrow(
+        ty: &Type,
+        argument: &TypedExpr,
+        parameter: &Local,
+        types: &TypeContext<'_>,
+    ) -> bool {
+        if parameter.mutable
+            || argument.ty != parameter.ty
+            || !matches!(
+                ty,
+                Type::Reference(target, false)
+                    if (!target.carries_loans(types) && !target.contains_unknown())
+                        || target.is_frozen(types)
+            )
+        {
             return false;
         }
         let mut current = argument;
