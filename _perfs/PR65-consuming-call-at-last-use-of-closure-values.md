@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（所有値を捕捉した関数値を 1 回だけ呼ぶコードで、捕捉した値の深い複製と、その解放をなくす。`IO` の値の実行がこの形になる） |
 | 規模 | M |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)), ([PR62](_completed/PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化と借用のワーカー）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降）, [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク） |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -35,13 +35,13 @@
 
 ### 着手条件
 
-- [PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
+- [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
 - before を `target/perf/PR65-before` に取ってあること。
 
 ### 停止条件
 
 - **S1**: `IO` の値を 2 回以上実行するテスト（`tests/computations.mjs:474-541` の `reusable`・`captured_once`）、または同じ関数値を 2 回呼ぶテスト（`tests/call_specialization.rs:88-135`、フィクスチャ `tests/fixtures/computations/Optimization.tz:34-41`）の結果が変わる場合。
-- **S2**: 消費の呼び出しの後に、同じ関数値が読まれる経路がある場合（最後の使用の判定の誤り）。[PR62](PR62-static-drop-plan-for-moved-values.md) の監査モードと同じ形の検査で検出する。
+- **S2**: 消費の呼び出しの後に、同じ関数値が読まれる経路がある場合（最後の使用の判定の誤り）。[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の監査モードと同じ形の検査で検出する。
 
 ## 現状と計測
 
@@ -64,7 +64,7 @@
 - `std/IO.tc:1` は `record IO<'a> { work: unit -> 'a }`、`std/IO.tc:32` は `private def run :: own IO<'a> -> 'a = \action -> action.work ()` です。
 - `action.work` は場所のフィールドなので、借用の呼び出しになります。サンクの本体が捕捉した所有値を消費するとき、ラッパーが環境を複製し、`action` は呼び出しが戻った後に解放されます。
 
-計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」。既定のビルド）:
+計測（条件は [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」。既定のビルド）:
 
 | 実装 | `bench … 0 20` の最大 RSS | `bench … 0 40` の最大 RSS | 1 サンプルあたりの増分 |
 | --- | ---: | ---: | ---: |
@@ -94,7 +94,7 @@
 - 呼び出し先が `local.field` で、次をすべて満たすとき、消費の呼び出しにする。
   - `local` が所有のレコードで、この式が `local` の最後の使用である。
   - レコードの型に利用者定義の解放がなく、`field` 以外のフィールドに解放が要らない。
-- 消費の呼び出しでは、関数値をムーブで読み（`expression_mode(callee, true)` と同じ経路）、`borrowed` を偽にする。ムーブ元は、[PR62](PR62-static-drop-plan-for-moved-values.md) の解放計画ではムーブ済みとして扱われる。
+- 消費の呼び出しでは、関数値をムーブで読み（`expression_mode(callee, true)` と同じ経路）、`borrowed` を偽にする。ムーブ元は、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の解放計画ではムーブ済みとして扱われる。
 - パイプの経路（`3174`・`3194`）も同じ判定にする。
 - `LastUses` に、フィールドの読み出しがレコードの最後の使用かを答える関数を足す。
 

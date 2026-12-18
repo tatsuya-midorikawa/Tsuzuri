@@ -27,9 +27,8 @@ impl FunctionEmitter<'_, '_> {
         for (ty, value, frames) in temporaries[temporary_base..].iter().rev() {
             self.drop_framed(ty, value, frames);
         }
-        for scope in self.scopes[scope_base..].to_vec().iter().rev() {
-            self.drop_scope(scope);
-        }
+        // The drop plan does not follow an exception out of the middle of an expression.
+        self.leave_scopes(scope_base, None);
         self.temporaries = temporaries;
         self.jump(&handler);
         let dead = self.label();

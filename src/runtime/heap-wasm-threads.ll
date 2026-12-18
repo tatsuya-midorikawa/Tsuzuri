@@ -17,11 +17,17 @@ entry:
   ret ptr %result
 }
 
+; The slot of a moved value holds null: its drops do not take the lock (PR61).
 define internal void @tz.free(ptr %pointer) {
 entry:
+  %null = icmp eq ptr %pointer, null
+  br i1 %null, label %done, label %release
+release:
   call void @tsuzuri_threads_heap_lock()
   call void @tz.heap.free.unlocked(ptr %pointer)
   call void @tsuzuri_threads_heap_unlock()
+  br label %done
+done:
   ret void
 }
 

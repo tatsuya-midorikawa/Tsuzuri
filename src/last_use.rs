@@ -8,10 +8,12 @@ use crate::check::{
 use crate::diagnostic::Span;
 use crate::syntax::BinaryOp;
 
-type SpanKey = (Option<usize>, usize, usize);
+/// A position of the typed body, the key of the analyses that the emitter asks while it writes.
+pub(crate) type SpanKey = (Option<usize>, usize, usize);
 type ReadKey = (SpanKey, usize);
 type Live = BTreeSet<usize>;
-const BUDGET: usize = 100_000;
+/// The most expressions that an analysis of one body visits; a larger body gets no results.
+pub(crate) const BUDGET: usize = 100_000;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LastUses {
@@ -24,7 +26,7 @@ pub(crate) struct LastUses {
 
 const LARGE_COPY_VIEW_THRESHOLD: usize = 32;
 
-fn key(span: Span) -> SpanKey {
+pub(crate) fn key(span: Span) -> SpanKey {
     (span.source, span.start, span.end)
 }
 
@@ -832,6 +834,8 @@ impl Analysis<'_> {
         });
         let mut live = head.clone();
         self.visit(body, &mut live, depth + 1);
+        // A jump in the condition leaves the loop around this one.
+        self.loops.pop();
         for id in killed {
             live.remove(id);
         }
@@ -839,7 +843,6 @@ impl Analysis<'_> {
         if let Some(condition) = condition {
             self.visit(condition, &mut live, depth + 1);
         }
-        self.loops.pop();
         live
     }
 
@@ -946,7 +949,8 @@ fn is_packed_field_expr(expr: &TypedExpr, module: &CheckedModule) -> bool {
     )
 }
 
-fn is_llvm_place(expr: &TypedExpr, module: &CheckedModule) -> bool {
+/// Whether the emitter addresses `expr` in place (`FunctionEmitter::is_place`).
+pub(crate) fn is_llvm_place(expr: &TypedExpr, module: &CheckedModule) -> bool {
     !is_packed_field_expr(expr, module) && expr.is_place()
 }
 

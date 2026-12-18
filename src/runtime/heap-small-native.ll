@@ -16,9 +16,17 @@ ok:
   ret ptr %pointer
 }
 
+; PR61: the slot of a moved value holds null, and the drops at the end of its scope pass that null here. Where LLVM inlines
+; this function, such a drop is a compare and a branch, not a call that looks the address up and ends in the C library's free.
+; It has no alwaysinline: at -O3 LLVM inlines it anyway, and the test in every caller made programs up to 13 % larger at -O0.
 define internal void @tz.free(ptr allocptr %pointer) nounwind allockind("free") "alloc-family"="tz_small" {
 entry:
+  %null = icmp eq ptr %pointer, null
+  br i1 %null, label %done, label %release
+release:
   call void @tz_small_free(ptr %pointer)
+  br label %done
+done:
   ret void
 }
 

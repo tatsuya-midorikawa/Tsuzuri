@@ -460,6 +460,11 @@ Code generation:
                          off writes plain wrapping instructions; audit keeps the wrapping
                          instruction and traps where a proof is wrong, for tests. Any other value
                          is an error.
+  TSUZURI_DROP_PLAN      off, static, or audit (default: static). static leaves out the drop and the
+                         zero store of a value that has moved whatever path the code took; off
+                         writes both for every value; audit writes both and traps where static
+                         would lose a value or drop it twice, for tests. Any other value is an
+                         error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit

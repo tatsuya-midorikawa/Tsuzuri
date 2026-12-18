@@ -6,7 +6,7 @@
 | 分類 | Wave（実装単位の親チケット。関数型の書き方のコードを、ソースを変えずに速くする Wave 6。計測 1 件と、汎用のコード生成の変更 6 件） |
 | 優先度 | P0（`benchmarks/algorithm` の `Tsuzuri (FP)` と命令型 `Tsuzuri` の差のうち、コンパイラの下降方式が原因の分をなくす。解放の出力の変更は、命令型のプログラムの出力 IR とサイズにも効く） |
 | 規模 | XL（子チケット 7 件：`PX07` S・`PR61` S・`PR62` L・`PR63` L・`PR64` L・`PR65` M・`PR66` M。同じファイルを変えるので、1 本の直列レーンになる） |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md), [PR61](_completed/PR61-inline-null-check-in-free-wrapper.md), [PR62](_completed/PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md) |
 | 後続 | – |
 | 関連 | [PW05](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md)（Wave 5。子チケットの `E30`・`E32` と `src/llvm.rs`・`src/check.rs` が重なる。依存にはしない：D2）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md), [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md), [PB45](_completed/PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md), [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX07・PR61・PR62・PR63・PR64・PR65・PR66 |
@@ -56,7 +56,7 @@
 - コンパイラ: `target/perf/PW04-compiler/tsuzuri`（`tsuzuri 2026.12.14+stable.1`、SHA-256 `abe82e4a1e5e9a1c09ac0b6c3852ad46cfebf59fffefd0c8e5103a3b0b362ecd`）。Apple clang 21.0.0。`-O3 --cpu generic --no-kg`。
 - 実行命令数は `/usr/bin/time -l` の `instructions retired` で、サンプル数を変えた 2 回の差から 1 サンプルあたり（3 種目の合計）を求めました。負荷に左右されにくいので、こちらを主な根拠にします。
 - 時間は 21 サンプルの中央値で、1 回の実行です。負荷が高かったので参考値です。公表値は `PW04-after`（[benchmarks/results.md](../benchmarks/results.md) §5）です。
-- 作業ディレクトリのスクリプトで測った値です。[PX07](PX07-owned-handoff-and-drop-measurement.md) が、同じ計測をリポジトリのランナーにします。
+- 作業ディレクトリのスクリプトで測った値です。[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が、同じ計測をリポジトリのランナーにします。
 
 ### 命令型との差
 
@@ -82,12 +82,12 @@
 
 - 起票時の調査の途中で、「LLVM 23 なら不要な解放が消える」と報告しましたが、これは誤りでした。その計測は、`TSUZURI_CLANG` に拡張子つきのラッパーを指定していて、自動 ThinLTO が切れていました（`is_llvm_clang_tool`、`src/driver.rs:2294`）。差の原因は LLVM の版ではなく、unit に分けるかどうかです。Apple clang 21 でも、`--lto full` なら 13 回まで減ります。
 - 出力 IR の `@tz.free` の呼び出しは、`regex` の `tsuzuri_fp` で 5,352 個（命令型 772 個）、ゼロ書き込みは 4,747 個（命令型 1,020 個）です。命令型でも、`Main.main` に解放の呼び出し箇所が 394 個残ります。
-- 対応: [PR61](PR61-inline-null-check-in-free-wrapper.md)（対症療法）と [PR62](PR62-static-drop-plan-for-moved-values.md)（出力しない）。
+- 対応: [PR61](_completed/PR61-inline-null-check-in-free-wrapper.md)（対症療法）と [PR62](_completed/PR62-static-drop-plan-for-moved-values.md)（出力しない）。
 
 ### 原因 B: 所有レコードを受け渡すたびに全体が複写される
 
 - 512 B 以下の所有集約値は、LLVM の集約値のまま値渡しされ、256 B を超える戻り値は `sret` へ全体が書かれます（`src/llvm_facts.rs:14`・`21`）。関数の中でも、タプルの組み立てと分解、`match` の合流、自己末尾再帰の引数が、集約値の `insertvalue` と `phi` になります。
-- 同じデータ配置・同じアルゴリズムで、書き方だけを変えた最小プログラム（[PX07](PX07-owned-handoff-and-drop-measurement.md) の `benchmarks/handoff`）の値:
+- 同じデータ配置・同じアルゴリズムで、書き方だけを変えた最小プログラム（[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の `benchmarks/handoff`）の値:
 
 | 形式 | 呼び出し 1 回あたりの命令数 | 1 バイトあたりの命令数 |
 | --- | ---: | ---: |
@@ -127,9 +127,9 @@
 
 | 原因 | ID | 内容 | 優先 | 規模 | 根拠 |
 | --- | --- | --- | --- | --- | --- |
-| 計測 | [PX07](PX07-owned-handoff-and-drop-measurement.md) | 最小プログラム `benchmarks/handoff`、実行命令数の指標、`free(NULL)` の回数、出力 IR の個数、RSS の増分を測るランナー | P0 | S | 起票時の計測をリポジトリで再現する |
-| A | [PR61](PR61-inline-null-check-in-free-wrapper.md) | native の `@tz.free` の入口の null 判定 | P0 | S | 実測（IR の差し替え）: `regex` FP の命令数 −34.4%、`deflate` FP −6.2% |
-| A | [PR62](PR62-static-drop-plan-for-moved-values.md) | 関数ごとの解放計画で、ムーブ済みの値の解放とゼロ書き込みを出力しない | P0 | L | 実測: 出力 IR の `@tz.free` 5,352 個・ゼロ書き込み 4,747 個（`regex` FP）。実行時の効果は `PR61` と同じ分を、ビルド構成によらず得る |
+| 計測 | [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) | 最小プログラム `benchmarks/handoff`、実行命令数の指標、`free(NULL)` の回数、出力 IR の個数、RSS の増分を測るランナー | P0 | S | 起票時の計測をリポジトリで再現する |
+| A | [PR61](_completed/PR61-inline-null-check-in-free-wrapper.md) | native の `@tz.free` の入口の null 判定 | P0 | S | 実測（IR の差し替え）: `regex` FP の命令数 −34.4%、`deflate` FP −6.2% |
+| A | [PR62](_completed/PR62-static-drop-plan-for-moved-values.md) | 関数ごとの解放計画で、ムーブ済みの値の解放とゼロ書き込みを出力しない | P0 | L | 実測: 出力 IR の `@tz.free` 5,352 個・ゼロ書き込み 4,747 個（`regex` FP）。実行時の効果は `PR61` と同じ分を、ビルド構成によらず得る |
 | B | [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) | 関数の中で、所有集約値の格納場所を引き継ぐ | P1 | L | 実測: 1 バイトあたり 27.02 と 23.03 命令。`find_at` に集約値の `phi` 39 個 |
 | B | [PR64](PR64-in-place-owned-parameter-result-abi.md) | 所有引数と同じ型の戻り値を対にして、その場更新の規約にする | P0 | L | 実測: 呼び出し 1 回あたり 305.2 と 36.7 命令 |
 | C | [PR65](PR65-consuming-call-at-last-use-of-closure-values.md) | 関数値の最後の使用の呼び出しを、複製なしの消費にする | P2 | M | 実測: RSS の増分 1.14 MiB/サンプル（`regex` FP） |

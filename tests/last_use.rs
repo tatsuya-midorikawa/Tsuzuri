@@ -269,6 +269,23 @@ fn copies_before_a_break_when_the_local_is_read_after_the_loop() {
 }
 
 #[test]
+fn copies_before_a_jump_in_the_condition_of_an_inner_loop() {
+    // The `break` leaves the `for`, after which `xs` is read.
+    allocations(
+        r"def last :: own [i64] -> i64 = \xs -> xs[2]
+def f :: i64 -> i64 = \stop ->
+    let mut xs = new [i64](3, \i -> i)
+    let mut total = 0
+    for k in 0 ..< 3 do
+        while { total = total + last xs; if k == stop then break; false } do break
+        xs = new [i64](3, \i -> i + k)
+    total + xs.length",
+        "f",
+        3,
+    );
+}
+
+#[test]
 fn moves_a_loop_local() {
     allocations(
         r"def f :: i64 -> i64 = \n ->

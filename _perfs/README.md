@@ -75,7 +75,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PX04 | [知識グラフ `kg callers` の組込み関数ノード対応（完了率 6/6 化）と `tsuzuri fix` 無変更時の省トークン出力](_completed/PX04-kg-builtin-caller-nodes-and-compact-noop-fix-output.md) | P2 | S | G27, G31 | done（2026-12-12。`kg_capture` で `FunctionRef::Builtin` 関数値参照も `calls` 辺へ記録し `kg::query::resolve` に公開組込みターゲットを統合、`fix --json` 無変更時の重複 stderr 省略と `diagFix` の `certain` 判定を実装。`callers / kb` 完了率 2/6 → 6/6・中央値 107 tok、`diag-fix` 489 → 324 tok） |
 | PX05 | [アルゴリズム・ビルド速度ベンチマークのキャッシュ条件を是正し、Tsuzuri のビルド時間を再基準化する](_completed/PX05-benchmark-cache-conditions-and-build-rebaseline.md) | P0 | M | PX01, PX03, (GA14) | done（2026-12-15。`benchmarks/tsuzuri-cache.mjs` を新設してアルゴリズムベンチマークの `std・ランタイム warm` キャッシュ条件を是正し、`run-build.mjs` に `build-std-warm` 系列を追加して公開ビルド時間表を再基準化） |
 | PX06 | [性能計測の記録を是正する（main のコミットと生データの記録、ベンチ構成と VSIX 構成の差、`regex_dfa` の順位の再計測、台帳の最新実測サマリー）](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md) | P1 | S | PX01, PX05 | done（2026-12-15。`docs/benchmarks.md` に記録の規約 8 項目・VSIX 同梱構成差・非祖先スナップショット注記を追加し、`regex` 独立 3 試行・`hello` サイズとピーク RSS を再計測、台帳の最新実測サマリーを刷新） |
-| PX07 | [所有値の受け渡しと解放の計測を足す（最小プログラム `benchmarks/handoff`、実行命令数、`free(NULL)` の回数、出力 IR の解放呼び出し数、RSS の増分）](PX07-owned-handoff-and-drop-measurement.md) | P0 | S | PW04, PX01 | todo |
+| PX07 | [所有値の受け渡しと解放の計測を足す（最小プログラム `benchmarks/handoff`、実行命令数、`free(NULL)` の回数、出力 IR の解放呼び出し数、RSS の増分）](_completed/PX07-owned-handoff-and-drop-measurement.md) | P0 | S | PW04, PX01 | done |
 | PX08 | [同じ計算の命令型と関数型の書き方を対で測るランナーを足し、コンパイラが std の名前で判定する箇所を台帳のテストで固定する（`benchmarks/styles`、`benchmarks/run-styles.mjs`、`tests/std_name_ledger.rs`）](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) | P0 | M | PW06, PX07, PX01 | todo |
 
 ### PR. 実行速度
@@ -141,8 +141,8 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PR58 | [`std/PriorityQueue` 所有値 `push`/`pop`/`pop_push` の単一ストアホールシフト・2 段トーナメント比較化と `HashMap` 単一プローブ所有インターン API](_completed/PR58-priority-queue-owned-pop-hole-sift-and-tournament.md) | P1 | S | PW03, PR33, (PR57) | done（2026-12-16。`PriorityQueue` 所有演算の 4 分木 2 段トーナメントホールシフト化と `HashMap.try_insert` を追加） |
 | PR59 | [線形所有値による純粋関数型スクラッチ／エポック状態再利用パターンと `tsuzuri_fp` への適用](_completed/PR59-linear-owned-scratch-reuse-api-and-epoch-state-pattern.md) | P1 | M | PW03, (PR57), (PR58) | done（2026-12-16。`Vec.fill`/`Vec.resize` 追加および `deflate`/`regex`/`dijkstra` `tsuzuri_fp` へ線形所有スクラッチ・64-bit エポック再利用を適用） |
 | PR60 | [関数型スタイルからゼロ確保・ワード／SIMD 経路へ到達する `Vec`・`Bytes`・`Iter` バルク／スキャナ標準コンビネータ](_completed/PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md) | P1 | M | PW03, C19, C23, D18, D24, (PR55), (PR59) | done（2026-12-16。`Vec.extend_within`/`push_n`・`Bytes.append_u{16,32,64}_le`/`repeat_within`・`ByteWriter.u{16,32,64}_le`・`Iter.split_byte` SIMD 化を追加し `tsuzuri_fp` へ適用） |
-| PR61 | [native の `@tz.free` の入口で null を判定し、ムーブ済みの値への解放呼び出しがランタイムへ届かないようにする](PR61-inline-null-check-in-free-wrapper.md) | P0 | S | PW04, (PX07) | todo |
-| PR62 | [ムーブ済みの値の解放とゼロ書き込みを、関数ごとの解放計画で静的に省く](PR62-static-drop-plan-for-moved-values.md) | P0 | L | PW04, (PX07), (PR61) | todo |
+| PR61 | [native の `@tz.free` の入口で null を判定し、ムーブ済みの値への解放呼び出しがランタイムへ届かないようにする](_completed/PR61-inline-null-check-in-free-wrapper.md) | P0 | S | PW04, (PX07) | done |
+| PR62 | [ムーブ済みの値の解放とゼロ書き込みを、関数ごとの解放計画で静的に省く](_completed/PR62-static-drop-plan-for-moved-values.md) | P0 | L | PW04, (PX07), (PR61) | done |
 | PR63 | [関数の中で所有集約値を集約 SSA 値にせず、格納場所を引き継ぐ（分解パターン、`match`・`if` の合流、自己末尾再帰の引数）](PR63-owned-aggregate-slot-forwarding-within-functions.md) | P1 | L | PW04, (PX07), (PR62) | todo |
 | PR64 | [所有引数を受け取って同じ型の値を返す内部関数を、呼び出し元の格納場所をその場で更新する呼び出し規約にする](PR64-in-place-owned-parameter-result-abi.md) | P0 | L | PW04, (PX07), (PR63) | todo |
 | PR65 | [関数値の最後の使用が呼び出しのとき、環境を複製せずに消費して呼ぶ](PR65-consuming-call-at-last-use-of-closure-values.md) | P2 | M | PW04, (PX07), (PR62) | todo |
@@ -335,7 +335,7 @@ Wave 4（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 6. 所有値のコード生成の方式の変更（静的な解放、その場更新の受け渡し、関数値と `IO` の実行） | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | [PX07](PX07-owned-handoff-and-drop-measurement.md)・[PR61](PR61-inline-null-check-in-free-wrapper.md)・[PR62](PR62-static-drop-plan-for-moved-values.md)・[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)・[PR64](PR64-in-place-owned-parameter-result-abi.md)・[PR65](PR65-consuming-call-at-last-use-of-closure-values.md)・[PR66](PR66-io-direct-run-workers-and-tail-loops.md) | 不要（7 件とも、言語の意味と外部の ABI を変えない内部最適化と計測の追加。`PR62` は環境変数 `TSUZURI_DROP_PLAN` を足す） |
+| 6. 所有値のコード生成の方式の変更（静的な解放、その場更新の受け渡し、関数値と `IO` の実行） | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) | [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)・[PR61](_completed/PR61-inline-null-check-in-free-wrapper.md)・[PR62](_completed/PR62-static-drop-plan-for-moved-values.md)・[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)・[PR64](PR64-in-place-owned-parameter-result-abi.md)・[PR65](PR65-consuming-call-at-last-use-of-closure-values.md)・[PR66](PR66-io-direct-run-workers-and-tail-loops.md) | 不要（7 件とも、言語の意味と外部の ABI を変えない内部最適化と計測の追加。`PR62` は環境変数 `TSUZURI_DROP_PLAN` を足す） |
 
 - 原因と子チケットの対応は次のとおりです。(A) ムーブ済みの値への解放呼び出しが実行される: `PR61`・`PR62`。(B) 所有レコードを受け渡すたびに全体が複写される: `PR63`・`PR64`。(C) 関数値の呼び出しが環境を複製し、`IO` の再帰が入れ子で実行される: `PR65`・`PR66`。`PX07` は、これらを測るランナーです。
 - 起票時の実測（2026-12-17、Apple M1 Max、コンパイラ SHA-256 `abe82e4a…`、Apple clang 21.0.0）: 既定のビルド（自動 ThinLTO）の `regex` の FP 版は、1 サンプルあたり 1,867,766 回の `free(NULL)` を実行し、実行命令数は命令型の 3.05 倍です。`@tz.free` の入口に null 判定を入れる IR の差し替えで、命令数は 34.4% 減ります。所有値を受け渡す書き方の呼び出しは 1 回あたり 305 命令で、同じ状態を `ref mut` で渡す書き方は 37 命令です。

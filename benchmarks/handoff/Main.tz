@@ -1,0 +1,172 @@
+// Hand-off benchmark (PX07): the same table walk over the same record layout, written twice.
+// "fp" threads the owned state through arguments and result tuples; "imp" updates it through ref mut.
+// Usage: handoff fp|imp MODE WINDOW REPS (MODE 0: Next transitions, 1: MatchNext transitions).
+
+union Tgt =
+    | Next of i32
+    | MatchNext of i32
+    | Stop
+    | Uncompiled
+
+record St {
+    a: Vec<i32>,
+    b: Vec<i32>,
+    c: Vec<i32>,
+    d: Vec<bool>,
+    e: Vec<bool>,
+    f: Vec<bool>,
+    n: i64,
+    t: Vec<Tgt>
+}
+
+def make_st :: own i64 -> St = \mode ->
+    let table =
+        Array.init 1024 (\i ->
+            if mode == 0 then Next (((i * 7 + 256) & 768) as i32)
+            else MatchNext (((i * 7 + 256) & 768) as i32))
+    St {
+        a: Vec.of_array (Array.create 16 0i),
+        b: Vec.of_array (Array.create 16 0i),
+        c: Vec.of_array (Array.create 16 0i),
+        d: Vec.of_array (Array.create 16 false),
+        e: Vec.of_array (Array.create 16 false),
+        f: Vec.of_array (Array.create 16 false),
+        n: 0,
+        t: Vec.of_array table
+    }
+
+@inline(never)
+def compile_fp :: own i64 -> own St -> own Vec<i32u> -> own i32u -> (Tgt * St * Vec<i32u> * i32u) = \idx st vis gen ->
+    let t1 = Vec.set idx (Next 0i) st.t
+    (Next 0i, { st with t = t1; n = st.n + 1 }, Vec.set 0 gen vis, Int.wrapping_add gen 1u)
+
+union Slot =
+    | Unseeded
+    | Seeded of St
+
+record Cache {
+    fwd: Slot,
+    rev: Slot,
+    vis: Vec<i32u>,
+    gen: i32u,
+    work: Vec<i64>,
+    outs: Vec<i64>
+}
+
+record Sc {
+    fwd: St,
+    rev: St,
+    vis: Vec<i32u>,
+    gen: i32u,
+    work: Vec<i64>,
+    outs: Vec<i64>
+}
+
+def rec fp_span :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> own St -> own Vec<i32u> -> own i32u -> (i64 * St * Vec<i32u> * i32u) = \text p limit state last st vis gen ->
+    if p >= limit then (last, st, vis, gen)
+    else
+        let idx = (state | (text[p] as i64)) & 1023
+        let (tgt, st1, vis1, gen1) =
+            match st.t[idx] with
+            | Uncompiled -> compile_fp idx st vis gen
+            | cached -> (cached, st, vis, gen)
+        match tgt with
+        | Next ns -> fp_span text (p + 1) limit (ns as i64) last st1 vis1 gen1
+        | MatchNext ns -> fp_span text (p + 1) limit (ns as i64) (p + 1) st1 vis1 gen1
+        | Stop -> (p, st1, vis1, gen1)
+        | Uncompiled -> (last, st1, vis1, gen1)
+
+def take_fwd :: own i64 -> own Cache -> (St * Slot * Vec<i32u> * i32u * Vec<i64> * Vec<i64>) = \mode c ->
+    match c.fwd with
+    | Seeded d -> (d, c.rev, c.vis, c.gen, c.work, c.outs)
+    | Unseeded -> (make_st mode, c.rev, c.vis, c.gen, c.work, c.outs)
+
+@inline(never)
+def find_fp :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own Cache -> (Maybe<(i64 * i64)> * Cache) = \text mode start limit c ->
+    let (fwd, rev, vis, gen, work, outs) = take_fwd mode c
+    let (last, fwd1, vis1, gen1) = fp_span text start limit 0 start fwd vis gen
+    let c1 = Cache { fwd: Seeded fwd1, rev: rev, vis: vis1, gen: gen1, work: work, outs: outs }
+    if last > start then (Maybe.Some (start, last), c1) else (Maybe.None, c1)
+
+def rec scan_fp :: ref [ubyte] -> own i64 -> own i64 -> own i64 -> own i64 -> own Cache -> (i64 * Cache) = \text mode window pos count c ->
+    if pos + window > text.length then (count, c)
+    else
+        let (hit, c1) = find_fp text mode pos (pos + window) c
+        match hit with
+        | Maybe.Some (s, e) -> scan_fp text mode window (pos + window) (count + e - s) c1
+        | Maybe.None -> scan_fp text mode window (pos + window) count c1
+
+@inline(never)
+def compile_imp :: own i64 -> ref mut Sc -> Tgt = \idx sc ->
+    let slots = Vec.as_mut_slice (ref mut sc.fwd.t)
+    slots[idx] = Next 0i
+    sc.fwd.n += 1
+    let v = Vec.as_mut_slice (ref mut sc.vis)
+    v[0] = sc.gen
+    sc.gen = Int.wrapping_add sc.gen 1u
+    Next 0i
+
+@inline(never)
+def find_imp :: ref [ubyte] -> own i64 -> own i64 -> ref mut Sc -> (i64 * i64) = \text start limit sc ->
+    let mut p = start
+    let mut state = 0
+    let mut last = start
+    let mut running = true
+    while running && p < limit do
+        let idx = (state | (text[p] as i64)) & 1023
+        let mut tgt = sc.fwd.t[idx]
+        match tgt with
+        | Uncompiled -> tgt = compile_imp idx sc
+        | _ -> ()
+        match tgt with
+        | Next ns ->
+            state = ns as i64
+            p += 1
+        | MatchNext ns ->
+            state = ns as i64
+            last = p + 1
+            p += 1
+        | Stop ->
+            last = p
+            running = false
+        | Uncompiled -> running = false
+    if last > start then (start, last) else (-1, -1)
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        if args.length != 4 then 2
+        else
+            let style = ref args[0]
+            let parsed_mode: Maybe<i64> = Parse.parse (ref args[1])
+            let parsed_window: Maybe<i64> = Parse.parse (ref args[2])
+            let parsed_reps: Maybe<i64> = Parse.parse (ref args[3])
+            let mode = Maybe.get parsed_mode
+            let window = Maybe.get parsed_window
+            let reps = Maybe.get parsed_reps
+            let text: [ubyte] = Array.init 1048576 (\i -> ((i * 31 + (i >>> 7)) & 255) as ubyte)
+            if style == "fp" then
+                let c0 = Cache { fwd: Unseeded, rev: Unseeded, vis: Vec.of_array (Array.create 16 0u), gen: 1u, work: Vec.of_array (Array.create 16 0), outs: Vec.of_array (Array.create 16 0) }
+                let (total, _c) =
+                    Iter.range 0 reps
+                    |> Iter.fold (\acc _r ->
+                        let (sum, c) = acc
+                        let (count, c1) = scan_fp (ref text) mode window 0 0 c
+                        (sum + count, c1)) (0, c0)
+                do! IO.puts ($"{total}")
+                0
+            else
+                let mut sc = Sc { fwd: make_st mode, rev: make_st mode, vis: Vec.of_array (Array.create 16 0u), gen: 1u, work: Vec.of_array (Array.create 16 0), outs: Vec.of_array (Array.create 16 0) }
+                let mut total = 0
+                let mut r = 0
+                while r < reps do
+                    let mut pos = 0
+                    while pos + window <= text.length do
+                        let (s, e) = find_imp (ref text) pos (pos + window) (ref mut sc)
+                        if s >= 0 then total += e - s
+                        pos += window
+                    r += 1
+                do! IO.puts ($"{total}")
+                0

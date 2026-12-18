@@ -6,7 +6,7 @@
 | 分類 | 実行速度・サイズ（内部の呼び出し規約の変更。Wave 6 の子チケット） |
 | 優先度 | P0（同じデータ配置・同じアルゴリズムで、所有値を受け渡す書き方は呼び出し 1 回あたり 305 命令、`ref mut` の書き方は 37 命令である。この差をなくす） |
 | 規模 | L |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)), ([PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)) |
 | 後続 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`OwnedMove` と汎用の `sret`。閾値は 512 B と 256 B）, [PR20](_completed/PR20-large-byvalue-readonly-pointer-promotion.md), [PR17](_completed/PR17-internal-fastcc-and-small-aggregate-ssa.md), [PM09](_completed/PM09-stack-and-tail-calls.md), [PB07](_completed/PB07-incremental-codegen.md)（分割コード生成。宣言は定義の先頭から写す）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -61,7 +61,7 @@
 - `src/llvm_facts.rs:27`・`57` のコメント、`tests/param_facts.rs:1786` と `tests/objc_weak.rs:537` のコメントも「64 B」のままです。
 - [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md) の完了の記録は、「64 B を確定」（164 行）と、実装した値 512 B・256 B（160〜161 行）の両方を書いています。完了済みのチケットは履歴なので、書き換えません。
 
-計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 | 指標 | `imp`（`ref mut`） | `fp`（所有値の受け渡し） |
 | --- | ---: | ---: |
@@ -70,7 +70,7 @@
 | 同（LLVM 23.1.1、単一モジュール） | 37.2 | 302.7 |
 
 - `handoff` の `find_fp` は、368 B の `Cache` を値で受け取り、392 B の `(Maybe<(i64 * i64)> * Cache)` を `sret` で返します。呼び出し元の `scan_fp` は自己末尾再帰で、`Cache` を集約値の `phi` で回します。
-- `regex` の `tsuzuri_fp` で、解放の費用を除いた後（[PR61](PR61-inline-null-check-in-free-wrapper.md) の差し替えの後）の命令型との差は、`regex_dfa` が 2.45 ms（24,407 回の `find_at` で 1 回あたり約 100 ns）、`regex_captures` が 0.21 ms（2,616 回で約 80 ns）です。
+- `regex` の `tsuzuri_fp` で、解放の費用を除いた後（[PR61](_completed/PR61-inline-null-check-in-free-wrapper.md) の差し替えの後）の命令型との差は、`regex_dfa` が 2.45 ms（24,407 回の `find_at` で 1 回あたり約 100 ns）、`regex_captures` が 0.21 ms（2,616 回で約 80 ns）です。
 - 既定のビルドの `find_at` は、フレームが 2,144 B で、命令の 62% がスタックの読み書きです。
 
 ## 変えてはいけない意味
@@ -109,7 +109,7 @@
 
 ### 呼び出し元（Phase 1）
 
-- 実引数がローカル全体のムーブで、そのローカルが静的ローカル（[PR62](PR62-static-drop-plan-for-moved-values.md)）で格納場所を持ち、`DropPlan::dead_after` が真のとき、その格納場所のポインタを渡します。最も内側のスコープにあるという条件（`1697-1699`）は付けません。
+- 実引数がローカル全体のムーブで、そのローカルが静的ローカル（[PR62](_completed/PR62-static-drop-plan-for-moved-values.md)）で格納場所を持ち、`DropPlan::dead_after` が真のとき、その格納場所のポインタを渡します。最も内側のスコープにあるという条件（`1697-1699`）は付けません。
 - それ以外は、一時の格納場所へ値を置いて渡します（今の `OwnedMove` と同じ）。
 - 呼び出しの後、対にした要素の値は、渡した格納場所にあります。分解パターンの束縛は、PR63 の方式で、その格納場所を引き継ぎます。値を使わないときは、その場所を解放します。
 - 残りの戻り値は、今と同じ方法で受けます。

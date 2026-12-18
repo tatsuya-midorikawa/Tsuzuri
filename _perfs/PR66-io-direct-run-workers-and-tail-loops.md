@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（`IO` の関数を `let!` で呼ぶたびの環境の確保と間接呼び出しをなくす。`IO` で書いた再帰のループが、反復ごとにスタックを使わなくなる） |
 | 規模 | M |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
+| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](_completed/PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
 | 後続 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降。`IO` は対象外だった）, [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [PM09](_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
 | 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
@@ -36,7 +36,7 @@
 
 ### 着手条件
 
-- [PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
+- [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
 - before を `target/perf/PR66-before` に取ってあること。
 
 ### 停止条件
@@ -68,7 +68,7 @@
 - `docs/language/04-computation-and-concurrency.md:187-189` は、明示の `IO { ... }` が単一の遅延サンクに展開されることと、同じ `IO` の値を複数回実行できることを書いています。
 - `docs/language/06-numerics-recursion-abi.md:378`・`383` は、関数値を介した呼び出しを末尾呼び出しの保証の対象外としています。
 
-計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 - `regex` の `tsuzuri_fp` を `bench <コーパス> 0 400` で実行したときのプロファイル（`sample`）で、スタックの最大の深さは 406 段でした。
 - 1 サンプルあたりの最大 RSS の増分は、`regex` の `tsuzuri_fp` が 1.14 MiB、`deflate` が 0.44 MiB、`dijkstra` が 1.36 MiB です（[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の表）。複製による分と、再帰で残る分の内訳は測っていません。

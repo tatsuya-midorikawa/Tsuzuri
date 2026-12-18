@@ -6,11 +6,11 @@
 | 分類 | 計測基盤（Wave 6 の子チケット。後続の `PR61`〜`PR66` の受け入れ条件を、コマンドで確かめられるようにする） |
 | 優先度 | P0（Wave 6 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | S |
-| 依存 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md), [PX01](_completed/PX01-metrics.md) |
-| 後続 | [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](PR64-in-place-owned-parameter-result-abi.md), [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PB49](_completed/PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割。計測値がビルド構成で変わる） |
-| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 状態 | todo |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [PX01](PX01-metrics.md) |
+| 後続 | [PR61](PR61-inline-null-check-in-free-wrapper.md), [PR62](PR62-static-drop-plan-for-moved-values.md), [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md), [PR64](../PR64-in-place-owned-parameter-result-abi.md), [PR65](../PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](../PR66-io-direct-run-workers-and-tail-loops.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PB49](PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割。計測値がビルド構成で変わる） |
+| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` が命令型より遅い原因の調査に基づく起票。HEAD `97017e1f`、コンパイラ `tsuzuri 2026.12.14+stable.1`、SHA-256 `abe82e4a…`。独立レビューは未実施） |
 | 承認 | 不要（計測用のプログラムとスクリプトの追加で、コンパイラの出力を変えない。指標の追加は D2 に記録する） |
 | 改善する劣位 | 起票時の調査は、作業ディレクトリのスクリプトで実行命令数と `free(NULL)` の回数を数えた。リポジトリには、(1) 所有値を関数間で受け渡す費用だけを取り出すプログラム、(2) 実行命令数を記録する指標、(3) ムーブ済みの値への解放呼び出しを数える手段がない。時間の中央値だけでは、計測機の負荷が高いときに差を判定できない |
@@ -36,7 +36,7 @@
 
 ### 着手条件
 
-- 前提のチケット（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)・[PX01](_completed/PX01-metrics.md)）は完了済みで、すぐに着手できる（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2）。
+- 前提のチケット（[PW04](PW04-wave4-idiomatic-functional-performance-parity.md)・[PX01](PX01-metrics.md)）は完了済みで、すぐに着手できる（[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2）。
 
 ### 停止条件
 
@@ -311,7 +311,7 @@ def main :: unit -> i32 = \() ->
 ### 指標の追加
 
 - `benchmarks/metrics.mjs:14-19` の `METRICS` に `instructions: "count"` を足します（D2）。`validateRecord`（`benchmarks/metrics.mjs:193-194`）は `METRICS` を見るので、ほかの変更は要りません。
-- 記録する `workload` は `handoff-call`・`handoff-byte`（`variant` は `fp`・`imp`）と、`algorithm-<スイート>-sample`（`variant` は `tsuzuri`・`tsuzuri_fp`）です。LTO の構成は `phase` に `lto-default`・`lto-full` と書きます。
+- 記録する `workload` は `handoff-call`・`handoff-byte`（`variant` は `fp`・`imp`）と、`algorithm-<スイート>-sample`（`variant` は `tsuzuri`・`tsuzuri-fp`）です。LTO の構成は、`variant` の末尾に `-lto-default`・`-lto-full` を付けて書きます（D4）。
 
 ## 設計
 
@@ -340,16 +340,16 @@ def main :: unit -> i32 = \() ->
 
 ## ドキュメント
 
-- [docs/benchmarks.md](../docs/benchmarks.md) の「性能指標の記録」に、`instructions` の指標と `benchmarks/run-handoff.mjs` の使い方を足す。「現状と計測」の表を、計測条件（記録の規約 1・2）つきで載せる。
+- [docs/benchmarks.md](../../docs/benchmarks.md) の「性能指標の記録」に、`instructions` の指標と `benchmarks/run-handoff.mjs` の使い方を足す。「現状と計測」の表を、計測条件（記録の規約 1・2）つきで載せる。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件
 
-- [ ] `benchmarks/handoff/Main.tz` が `fmt --check` とビルドを通り、`fp` と `imp` の出力が一致する。
-- [ ] `node benchmarks/run-handoff.mjs` が、macOS で `handoff` の呼び出し 1 回あたりの命令数（`fp`・`imp`）と、`algorithm` 3 スイートの 1 サンプルあたりの命令数・`free(NULL)` の回数・RSS の増分・IR の個数を、2 つの LTO 構成について出す。
-- [ ] 起票時と同じコンパイラ（SHA-256 `abe82e4a…`）で測ると、`handoff` の `fp` が 290〜320 命令/呼び出し、`imp` が 30〜42 命令/呼び出しに入り、`regex` `tsuzuri_fp` の既定の構成の `free(NULL)` が 1 サンプルあたり 180 万回台になる。
-- [ ] `node tests/benchmark_handoff.mjs target/debug/tsuzuri` と `node tests/benchmark_report.mjs` が通る。
-- [ ] `docs/benchmarks.md` に使い方と起票時の値がある。
+- [x] `benchmarks/handoff/Main.tz` が `fmt --check` とビルドを通り、`fp` と `imp` の出力が一致する。
+- [x] `node benchmarks/run-handoff.mjs` が、macOS で `handoff` の呼び出し 1 回あたりの命令数（`fp`・`imp`）と、`algorithm` 3 スイートの 1 サンプルあたりの命令数・`free(NULL)` の回数・RSS の増分・IR の個数を、2 つの LTO 構成について出す。
+- [x] 起票時と同じコンパイラ（SHA-256 `abe82e4a…`）で測ると、`handoff` の `fp` が 290〜320 命令/呼び出し、`imp` が 30〜42 命令/呼び出しに入り、`regex` `tsuzuri_fp` の既定の構成の `free(NULL)` が 1 サンプルあたり 180 万回台になる。
+- [x] `node tests/benchmark_handoff.mjs target/debug/tsuzuri` と `node tests/benchmark_report.mjs` が通る。
+- [x] `docs/benchmarks.md` に使い方と起票時の値がある。
 
 ## 落とし穴
 
@@ -357,7 +357,7 @@ def main :: unit -> i32 = \() ->
 - 既定のキャッシュ（`TSUZURI_CACHE_DIR`）が同じだと、IR を差し替える実験の 2 回目のビルドがキャッシュから返ります。ランナーは構成ごとに別のキャッシュディレクトリを使います。
 - `free_probe` は、`fprintf` の中で起きる `free` も数えます。終了時の報告の前に数を読み出してから書きます。
 - macOS の SIP が効く実行ファイル（`/usr/bin` のもの）には `DYLD_INSERT_LIBRARIES` が渡りません。Tsuzuri がビルドした実行ファイルには渡ります。
-- **記録の形式の検査との食い違い**（2026-12-17 追記。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の起票の調査での指摘）: `validateRecord` は、指標が `phase_time` でない記録の `phase` を `null` に限ります（`benchmarks/metrics.mjs:195-196`）。「仕様」の「LTO の構成は `phase` に書く」は、このままでは検査を通りません。LTO の構成は `variant` に入れます（`fp-lto-full` のように、`variant` の形式 `[a-z0-9-]+` に合う名前にする）。
+- **記録の形式の検査との食い違い**（2026-12-17 追記。[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の起票の調査での指摘）: `validateRecord` は、指標が `phase_time` でない記録の `phase` を `null` に限ります（`benchmarks/metrics.mjs:195-196`）。「仕様」の「LTO の構成は `phase` に書く」は、このままでは検査を通りません。LTO の構成は `variant` に入れます（`fp-lto-full` のように、`variant` の形式 `[a-z0-9-]+` に合う名前にする）。
 - **整数でない標本**（同じ追記）: 単位が `ms` でない記録の標本は、整数に限られます（`benchmarks/metrics.mjs:198`）。呼び出し 1 回あたりの命令数（36.7 など）は、そのまま標本にできません。命令数の合計を標本にし、回数で割った値はレポートの側で計算します。
 - **テストが CI で走らない**（同じ追記）: `tests/benchmark_handoff.mjs` を、`.github/workflows/targets.yml` のベンチマークの正しさを確かめる段（`tests/benchmark_list_memory.mjs` などを走らせている段）に足します。足さないと、どのワークフローもこのテストを走らせません。`.github/workflows/targets.yml` を「主な影響ファイル」に足してあります。
 
@@ -372,3 +372,56 @@ def main :: unit -> i32 = \() ->
 - **D1**（委任で決定）: 最小プログラムは Tsuzuri の 2 つの書き方の差を測る計測用で、9 言語比較の `benchmarks/algorithm` には入れない。`.claude/rules/benchmarks.md` の同期の対象にもしない。
 - **D2**（委任で決定）: 実行命令数の指標を `METRICS` に `instructions`（単位 `count`）として足す。`writable_data_bytes` を足した前例（PM22）と同じ手順にする。
 - **D3**（委任で決定）: 実行命令数は macOS では `/usr/bin/time -l`、Linux では `perf stat -x, -e instructions:u` で測る。`perf` が使えないホストと Windows では測らず、表に「測れない」と書く。命令数を CI の合否に使わない。
+- **D4**（委任で決定。実装時）: 記録の形式を、`validateRecord` の検査に合わせて決めた。起票時の仕様は LTO の構成を `phase` に書くとしていたが、`phase_time` 以外の記録の `phase` は null に限られるので、`variant` の末尾に書く。`variant` に使える文字は `[a-z0-9-]` なので、`tsuzuri_fp` は `tsuzuri-fp` と書く。標本は命令数の差（整数）で、`size` はその差に含まれる回数にする。1 回あたりの値は、標本を `size` で割れば求まる。
+- **D5**（委任で決定。実装時）: 実行命令数と `free` の回数は、別の実行で測る。`free_probe` を読み込ませた実行では、`free` の呼び出しごとに数える処理の命令が加わるためである。`free` の回数は実行のたびに同じなので、構成ごとに 1 回だけ数える。記録に書く指標は `instructions` だけにし、`free(NULL)` の回数、RSS、IR の個数は標準出力の表に出す（D2 の「足すのは 1 行」を守る）。
+- **D6**（委任で決定。実装時）: `--samples` が 9 未満の記録は、`mode` を `quick` にする。`benchmark` の記録は 9 標本以上に限られ、`tests/benchmark_handoff.mjs` は 1 標本で記録を書くためである。
+
+## 完了の記録（2026-12-19）
+
+- **実装内容**:
+  - `benchmarks/handoff/Main.tz`（「仕様」のソースのまま）、`benchmarks/handoff/free_probe.c`、`benchmarks/run-handoff.mjs` を足した。`benchmarks/metrics.mjs` の変更は、`METRICS` の `instructions: "count"` の 1 行である。コンパイラ、ランタイム、標準ライブラリは変えていない。
+  - `tests/benchmark_handoff.mjs` を足し、`.github/workflows/targets.yml` の「Benchmark correctness and metric records」の段で走らせる。`tests/benchmark_report.mjs` に、`instructions` の記録の検査を足した。
+  - `docs/benchmarks.md` の「性能指標の記録」に、「実行命令数と所有値の受け渡しの計測（PX07）」の節を足した。
+- **停止条件の確認**:
+  - S1: 負荷平均 67〜150 のとき、同じ実行ファイル・同じ引数の 5 回の `instructions retired` の差は、`fp` で 0.10%、`imp` で 0.18% だった。
+  - S2: `free_probe` を読み込ませても、`benchmarks/handoff` の出力は変わらなかった（`fp`・`imp`、`MODE 0`・`1`）。
+- **起票時のコンパイラ（SHA-256 `abe82e4a…`）での再現**（9 標本の中央値、生データ `target/perf/PX07-ticket-compiler`。全部の値と計測条件は [docs/benchmarks.md](../../docs/benchmarks.md) にある）:
+  - `handoff` の呼び出し 1 回あたりの命令数は、`fp` が 305.6（既定）・303.9（`--lto full`）、`imp` が 37.4・37.8 だった。受け入れ条件の範囲（290〜320、30〜42）に入る。
+  - `free(NULL)` の回数（`regex` `tsuzuri_fp` の既定のビルドで 1 サンプルあたり 1,867,766 回）と IR の個数は、起票時の値とすべて一致した。`algorithm` の命令数は、起票時の値との差が 0.4% 以内だった。
+- **Wave 6 の before**（`PR61`・`PR62` の比較に使う値。9 標本の中央値）:
+  - コンパイラ: `origin/main` の `f74e03dd0` の release ビルド（`tsuzuri 2026.12.14+stable.1`、SHA-256 `4a1b5073c1e0a8ad8baf70af50cf90785e47c99c115ed2e239e9abafe0038646`、`target/perf/PW06-compiler/tsuzuri`）。
+  - 計測条件: 2026-12-19、Apple M1 Max、macOS 27.2.1、Apple clang 21.0.0（`TSUZURI_CLANG` は未設定、`distribution: none`）、`-O3 --cpu generic --no-kg`。負荷（`uptime`）は `11.80 37.27 63.09` → `21.14 28.21 54.22`。生データは `target/perf/PX07-after`（このチケットの変更をコミットする前に測ったので `dirty: true`）。
+
+| ビルド | 形式 | 呼び出し 1 回あたりの命令数 | 1 バイトあたりの命令数 |
+| --- | --- | ---: | ---: |
+| 既定（自動 ThinLTO） | `fp` | 305.2 | 27.01 |
+| 既定（自動 ThinLTO） | `imp` | 37.8 | 23.02 |
+| `--lto full` | `fp` | 304.0 | 27.02 |
+| `--lto full` | `imp` | 38.1 | 23.01 |
+
+| スイート・実装 | ビルド | 1 サンプルあたりの命令数 | 1 サンプルあたりの `free(NULL)` | 最大 RSS（20 サンプル） | 最大 RSS（40 サンプル） | 1 サンプルあたりの RSS の増分 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `deflate` `tsuzuri` | 既定 | 113.53 M | 0 | 5.77 MiB | 5.75 MiB | 0.00 MiB |
+| `deflate` `tsuzuri` | `--lto full` | 116.75 M | 0 | 5.75 MiB | 6.73 MiB | 0.05 MiB |
+| `deflate` `tsuzuri_fp` | 既定 | 164.32 M | 362,687 | 18.45 MiB | 26.00 MiB | 0.38 MiB |
+| `deflate` `tsuzuri_fp` | `--lto full` | 153.24 M | 9 | 18.13 MiB | 27.33 MiB | 0.46 MiB |
+| `regex` `tsuzuri` | 既定 | 31.51 M | 0 | 4.97 MiB | 4.97 MiB | 0.00 MiB |
+| `regex` `tsuzuri` | `--lto full` | 31.65 M | 0 | 4.95 MiB | 4.95 MiB | 0.00 MiB |
+| `regex` `tsuzuri_fp` | 既定 | 95.86 M | 1,868,137 | 24.97 MiB | 47.72 MiB | 1.14 MiB |
+| `regex` `tsuzuri_fp` | `--lto full` | 60.64 M | 13 | 26.11 MiB | 48.06 MiB | 1.10 MiB |
+| `dijkstra` `tsuzuri` | 既定 | 79.61 M | 0 | 11.78 MiB | 12.06 MiB | 0.01 MiB |
+| `dijkstra` `tsuzuri` | `--lto full` | 74.92 M | 0 | 11.78 MiB | 11.72 MiB | 0.00 MiB |
+| `dijkstra` `tsuzuri_fp` | 既定 | 128.46 M | 3 | 34.48 MiB | 61.70 MiB | 1.36 MiB |
+| `dijkstra` `tsuzuri_fp` | `--lto full` | 127.28 M | 0 | 33.52 MiB | 60.55 MiB | 1.35 MiB |
+
+| スイート・実装 | `--emit llvm` の行数 | `call void @tz.free(` | `zeroinitializer, ptr` |
+| --- | ---: | ---: | ---: |
+| `deflate` `tsuzuri` | 58,870 | 326 | 492 |
+| `deflate` `tsuzuri_fp` | 71,060 | 949 | 1,439 |
+| `regex` `tsuzuri` | 69,193 | 772 | 1,005 |
+| `regex` `tsuzuri_fp` | 116,840 | 5,392 | 4,643 |
+| `dijkstra` `tsuzuri` | 56,661 | 399 | 659 |
+| `dijkstra` `tsuzuri_fp` | 67,891 | 1,084 | 1,315 |
+
+- **テスト結果**: `node tests/benchmark_handoff.mjs target/debug/tsuzuri`、`node tests/benchmark_report.mjs`、`node tests/platforms.mjs` が通る。`tests/benchmark_handoff.mjs` は、テスト計画の項目に加えて、`-O0` のビルドでも `fp` と `imp` の出力が一致すること、`free` を決まった回数だけ呼ぶ C のプログラムで `free_probe` の数が合うこと、命令数を測れないホストでの表示を確かめる。
+- **確かめていないこと**: Linux での計測は実行していない。`free_probe.c` は、glibc のヘッダーで x86-64 と AArch64 向けに警告なしでコンパイルできることだけを確かめた。`perf stat` の出力の読み取りは、出力の例を使ったテストで確かめた。Linux での実行は `targets.yml` が最初になる。
