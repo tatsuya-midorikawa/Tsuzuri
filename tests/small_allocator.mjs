@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { buildFreeProbe, countFrees } from "../benchmarks/run-handoff.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -360,7 +361,14 @@ fn grown i =
   const nestedFast = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal noalias ptr @tz.alloc.fast("));
   assert.equal(nestedFast.length, 1, "nested defines @tz.alloc.fast once");
   assert.ok(nestedFast[0].includes(" noinline "), `nested: @tz.alloc.fast must be noinline: ${nestedFast[0]}`);
+  // PR61: round r of tests/fixtures/moved_values holds n = r % 7 elements. It adds 1 + n to the total, or 1 + 2n if r % 3 is 0,
+  // and makes n + 2 blocks (two Vecs and n names) unless n is 0.
+  const moved = join(root, "tests/fixtures/moved_values"), movedRounds = 3000;
+  const movedSizes = Array.from({ length: movedRounds }, (_, round) => round % 7);
+  const movedTotal = movedSizes.reduce((total, size, round) => total + 1 + (round % 3 === 0 ? 2 * size : size), 0);
+  const movedBlocks = movedSizes.reduce((total, size) => total + (size > 0 ? size + 2 : 0), 0);
   const fixtures = {
+    moved: { source: moved, body: `    assert(tz_moved_total(${movedRounds}) == ${movedTotal}); settled();` },
     grow: { source: library, body: "    assert(tz_grow(100) == 5050); settled(); assert(tz_grow(0) == 0); settled(); assert(tz_grow(20000) == 200010000); settled();" },
     primitives: {
       source: primitives,
@@ -545,6 +553,29 @@ define void @cse_three(i64 %x) {
   assert.equal((cseBody.match(/@llvm\.threadlocal\.address/g) ?? []).length, 1, `TLS lookup should be CSE'd to 1:\n${cseBody}`);
   assert.ok(!cseBody.includes("@tz_small_alloc("), `fast path should not call @tz_small_alloc directly:\n${cseBody}`);
   assert.ok(cseBody.includes("@tz.alloc.slow("), `cold fallback should call @tz.alloc.slow:\n${cseBody}`);
+
+  // I. PR61: the drops of a moved value free null. That null never reaches the C library, whichever native heap is under
+  // @tz.free, and every block of the system heap reaches it once. The probe counts the calls (macOS and Linux).
+  const probeLibrary = buildFreeProbe(work);
+  if (probeLibrary) {
+    const movedHost = join(work, "moved-frees.c");
+    writeFileSync(movedHost, `#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+int64_t tz_moved_total(int64_t);
+int main(int argc, char **argv) { (void)argc; printf("%lld\\n", (long long)tz_moved_total(atoll(argv[1]))); return 0; }
+`);
+    for (const allocator of ["small", "system"]) for (const optimization of ["-O0", "-O3"]) {
+      const label = `moved values, --allocator ${allocator} ${optimization}`, object = join(work, "moved-frees.o"), binary = join(work, "moved-frees");
+      build(moved, ["--emit", "object", "--allocator", allocator, optimization], object);
+      execute(clang, ["-std=c11", movedHost, object, ...threadFlags, ...mathFlags, "-o", binary]);
+      const idle = countFrees(probeLibrary, binary, ["0"]), busy = countFrees(probeLibrary, binary, [String(movedRounds)]);
+      assert.equal(busy.stdout.trim(), String(movedTotal), label);
+      assert.equal(busy.null - idle.null, 0, `${label}: free(NULL) calls`);
+      if (allocator === "system" && optimization === "-O0") assert.equal(busy.nonnull - idle.nonnull, movedBlocks, `${label}: blocks freed`);
+    }
+    console.log("small allocator: the drops of moved values do not call the C library's free");
+  }
   console.log("small allocator: ok");
 } finally {
   rmSync(work, { recursive: true, force: true });
