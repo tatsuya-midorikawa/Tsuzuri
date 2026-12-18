@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.1218.1 - 2026-12-18
+
+- Refresh the bundled compiler, standard library, completions, and offline handbook.
+- Build and consume single-file `.tzlib` packages from local paths, URLs, and registries. Resolve compatible dependencies to one version and allow incompatible release series of the same package to coexist (E28–E30).
+- Select package sources per target with `[sources]` in `Tsuzuri.toml`, check or audit another target with `--target`, and include top-level declarations conditionally with `@cfg(...)` (E31–E32).
+- Reduce work in builds and generated programs with concurrent runtime compilation, array pipeline fusion, callback specialization, and smaller allocations and copies in collection and union operations.
+- Fix stale build-cache locks and macOS cache invalidation when the selected developer toolchain changes. Link macOS executables with chained fixups where supported by the bundled linker.
+
 ## 2026.1214.1 - 2026-12-14
 
 - Refresh the bundled compiler (`2026.12.14+stable.1`), standard library, completions, and offline handbook with the latest language, runtime, and optimization updates:
