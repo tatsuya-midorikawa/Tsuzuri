@@ -14,9 +14,15 @@ ok:
   ret ptr %pointer
 }
 
+; The slot of a moved value holds null: its drops end here, not in the C library (PR61).
 define internal void @tz.free(ptr %pointer) nounwind {
 entry:
+  %null = icmp eq ptr %pointer, null
+  br i1 %null, label %done, label %release
+release:
   call void @free(ptr %pointer)
+  br label %done
+done:
   ret void
 }
 
