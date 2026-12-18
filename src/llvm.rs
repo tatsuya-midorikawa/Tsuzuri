@@ -9452,6 +9452,8 @@ struct FunctionEmitter<'a, 'b> {
     drop_plan: drop_plan::DropPlan,
     slot_owners: BTreeMap<String, usize>,
     written_moves: BTreeMap<usize, drop_plan::WrittenMoves>,
+    /// The slot in which the audit notes the moves of each static local that the body has come to.
+    audited_moves: BTreeMap<usize, String>,
     /// Whether `drop_value` traps if the value owns something, instead of dropping it.
     auditing: bool,
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an

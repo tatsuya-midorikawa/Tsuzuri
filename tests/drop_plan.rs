@@ -128,6 +128,30 @@ fn an_update_drops_what_its_new_values_did_not_take() {
     assert_eq!(planned, (1, 0));
 }
 
+/// A wrong plan may keep the drop of a value that has moved, so the audit notes each move when the
+/// body comes to it, and each exit tests for the moves that the plan does not expect there.
+#[test]
+fn the_audit_checks_the_drops_that_stay_too() {
+    let source = "def f :: i64 -> own Vec<i64> -> i64 = \\n v ->\n    if n < 0 then return 0\n    let m = sink v\n    if m > n then m else n";
+    for wasm in [false, true] {
+        let [off, planned, audit] = MODES.map(|mode| body(source, wasm, mode));
+        let count = |body: &str, start: &str, end: &str| {
+            body.lines()
+                .filter(|line| line.contains(start) && line.ends_with(end))
+                .count()
+        };
+        // One move. The early return expects none, and each end of the body that one.
+        for (start, end, times) in [
+            (" = or i64 ", ", 1", 1),
+            (" = and i64 ", ", -1", 1),
+            (" = and i64 ", ", -2", 2),
+        ] {
+            assert_eq!(count(&audit, start, end), times, "{start}{end}\n{audit}");
+            assert_eq!(count(&off, start, end) + count(&planned, start, end), 0);
+        }
+    }
+}
+
 #[test]
 fn the_modes_have_names_and_the_default_is_static() {
     assert_eq!(DropPlanMode::DEFAULT, DropPlanMode::Static);
@@ -227,7 +251,7 @@ fn every_mode_drops_the_same_values_in_the_same_order() {
                     .unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    output.status.success() && stdout.contains("9 passed; 0 failed"),
+                    output.status.success() && stdout.contains("10 passed; 0 failed"),
                     "{mode:?} {target} {level}\n{stdout}\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 );

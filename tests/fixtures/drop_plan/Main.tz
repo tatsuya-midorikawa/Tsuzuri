@@ -48,6 +48,15 @@ def both_branches :: ref Arc<Atomic<i64>> -> own bool -> i64 = \log first ->
             other
     kept.size + two.size
 
+def one_arm :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log kind ->
+    let one = bag log 1
+    let two = bag log 2
+    let size = match kind with
+        | 0 -> sink two
+        | 1 -> two.size * 10
+        | _ -> 0
+    size + one.size
+
 def early :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log stop ->
     let one = bag log 1
     if stop == 1 then return one.size
@@ -182,6 +191,44 @@ def until :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log limit ->
             break
     size + i
 
+// A jump in the condition of a loop leaves the loop around it.
+def condition_break :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log stop ->
+    let mut current = bag log 1
+    let mut total = 0
+    for k in 0 ..< 3 do
+        while {
+            total = total + sink current
+            if k == stop then break
+            false
+        } do break
+        current = bag log (k + 2)
+    total
+
+def condition_continue :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log stop ->
+    let mut current = bag log 1
+    let mut total = 0
+    for k in 0 ..< 3 do
+        current = bag log (k + 2)
+        total = total + sink current
+        while { if k == stop then continue; false } do break
+        current = bag log (k + 5)
+    total
+
+// The same for a value that copies: its last read moves it.
+@inline(never)
+def third :: own [i64] -> i64 = \taken -> if taken.length == 3 then taken[2] else 0
+def condition_copy :: own i64 -> i64 = \stop ->
+    let mut numbers = new [i64](3, \i -> i + 1)
+    let mut total = 0
+    for k in 0 ..< 3 do
+        while {
+            total = total + third numbers
+            if k == stop then break
+            false
+        } do break
+        numbers = new [i64](3, \i -> i + k + 2)
+    total * 10 + numbers.length
+
 // The exception leaves the assignment after its value has taken `current`.
 def raised_between :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
     let mut current = bag log 1
@@ -234,6 +281,9 @@ test "moves" =
     check 1 21 (\log -> one_branch log false)
     check 3 12 (\log -> both_branches log true)
     check 3 12 (\log -> both_branches log false)
+    check 3 21 (\log -> one_arm log 0)
+    check 21 21 (\log -> one_arm log 1)
+    check 1 21 (\log -> one_arm log 2)
 
 test "early returns" =
     check 1 1 (\log -> early log 1)
@@ -264,6 +314,14 @@ test "assignments and loops" =
     check 46 1234 (\log -> skipped log)
     check 10 8 (\log -> until log 2)
     check 5 8 (\log -> until log 9)
+
+test "jumps in the condition of a loop" =
+    check 6 1234 (\log -> condition_break log 5)
+    check 3 12 (\log -> condition_break log 1)
+    check 9 1253647 (\log -> condition_continue log 5)
+    check 9 125347 (\log -> condition_continue log 1)
+    check 123 0 (\_ -> condition_copy 5)
+    check 73 0 (\_ -> condition_copy 1)
 
 test "self tail calls" =
     check 21 21 (\log ->

@@ -27,8 +27,8 @@
 //!
 //! # How the emitter uses it
 //!
-//! A wrong plan must never lose a free or free twice, so the emitter checks the plan against what it
-//! has written, and nothing is left out on the plan's word alone:
+//! The plan and the emitter have to agree on which reads move and on where each path leads. The
+//! emitter checks the first against what it has written:
 //!
 //! - A move zeroes the slot as before, and [`FunctionEmitter::note_moved`] notes the lines that do.
 //! - A drop asks [`FunctionEmitter::moved_parts`] what the plan proves moved at this exit. The plan
@@ -37,13 +37,18 @@
 //! - When the body is written, [`FunctionEmitter::remove_dead_stores`] takes out the zeroes of the
 //!   locals that are still static: every drop of them was decided without reading the slot.
 //!
-//! So a construct that the plan does not model costs the old lowering, not correctness. To teach it a
-//! new way to move a local, such as a call that consumes a function value (PR65), let [`Planner`]
-//! `take` the place where `read` leaves it now, by the predicate that the emitter asks too, and write
-//! the move with `read_place`, which tells `note_moved`.
+//! So a move that the plan does not model costs the old lowering, not correctness. To teach it a new
+//! way to move a local, such as a call that consumes a function value (PR65), let [`Planner`] `take`
+//! the place where `read` leaves it now, by the predicate that the emitter asks too, and write the
+//! move with `read_place`, which tells `note_moved`.
 //!
-//! `TSUZURI_DROP_PLAN=audit` writes the full lowering and traps at each drop that `static` would
-//! leave out if the storage still owns something.
+//! The emitter does not check the second: [`Planner`] has to send every jump where the emitter sends
+//! it. If it calls a local live at an exit that a path reaches after a move, the value is freed
+//! twice, because the zero store of the move is gone; if it calls a live one moved, the value leaks.
+//! `TSUZURI_DROP_PLAN=audit` finds both on the paths that a program takes. It writes the full
+//! lowering, notes at run time which moves of a static local the body has come to, and traps at a
+//! drop that `static` would leave out if the storage still owns something, and at one that `static`
+//! would keep if another move than those of the plan has emptied the storage.
 //!
 //! # Handing a slot over
 //!
@@ -76,9 +81,8 @@ pub enum DropPlanMode {
     Off,
     /// Neither.
     Static,
-    /// Both, after a check that traps (`TrapKind::Assert`) if the storage still owns something. A
-    /// test mode: every drop that `Static` leaves out is a check here, so a suite that passes shows
-    /// that no drop was missing on its inputs.
+    /// Both, and a trap (`TrapKind::Assert`) where `Static` would lose a value or drop it twice. A
+    /// test mode: a suite that passes shows that the plan is right on the paths that its inputs take.
     Audit,
 }
 
@@ -483,7 +487,7 @@ impl<'a> Planner<'a> {
         while self.owned.len() > outer {
             let id = self.owned.pop().unwrap();
             if drops {
-                self.leave(Exit::Scope(id), Some(id));
+                self.leave(Exit::Scope(id), [id]);
             }
             if let Some(flow) = &mut self.flow
                 && flow.contains_key(&id)
@@ -493,24 +497,24 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Records the state at `exit` of every local in scope, or only of `dropped`.
-    fn leave(&mut self, exit: Exit, dropped: Option<usize>) {
+    /// Records the state at `exit` of the locals that it drops.
+    fn leave(&mut self, exit: Exit, dropped: impl IntoIterator<Item = usize>) {
         self.order += 1;
         let mut leave = Leave {
             order: self.order,
             reached: self.flow.is_some(),
             moved: BTreeMap::new(),
         };
-        for (id, state) in self.flow.iter().flat_map(|flow| flow.iter()) {
-            if dropped.is_some_and(|dropped| dropped != *id) {
-                continue;
-            }
-            match state {
-                Some(moved) => {
-                    leave.moved.insert(*id, moved.clone());
-                }
-                None => {
-                    self.dynamic.insert(*id);
+        if let Some(flow) = &self.flow {
+            for id in dropped {
+                match flow.get(&id) {
+                    Some(Some(moved)) => {
+                        leave.moved.insert(id, moved.clone());
+                    }
+                    Some(None) => {
+                        self.dynamic.insert(id);
+                    }
+                    None => {}
                 }
             }
         }
@@ -802,7 +806,7 @@ impl<'a> Planner<'a> {
                     && let Some(path) = path
                     && self.types.contains_key(&root)
                 {
-                    self.leave(Exit::Overwrite(key(expression.span)), Some(root));
+                    self.leave(Exit::Overwrite(key(expression.span)), [root]);
                     self.fill(root, &path);
                 }
             }
@@ -840,9 +844,13 @@ impl<'a> Planner<'a> {
                 self.end_scope(outer, true);
             }
             Break | Continue => {
-                self.leave(Exit::Jump(key(expression.span)), None);
+                let outer = self.loops.last().map_or(0, |flows| flows.owned);
+                self.leave(
+                    Exit::Jump(key(expression.span)),
+                    self.owned[outer..].to_vec(),
+                );
                 if let Some(flows) = self.loops.last_mut() {
-                    let flow = outside(self.flow.take(), &self.owned[flows.owned..]);
+                    let flow = outside(self.flow.take(), &self.owned[outer..]);
                     let flows = if matches!(expression.kind, Break) {
                         &mut flows.breaks
                     } else {
@@ -854,9 +862,13 @@ impl<'a> Planner<'a> {
             }
             Return(value) => {
                 self.take(value);
-                self.leave(Exit::Jump(key(expression.span)), None);
-                if let Some((outer, returns)) = &mut self.returns {
-                    let flow = outside(self.flow.take(), &self.owned[*outer..]);
+                let outer = self.returns.as_ref().map_or(0, |(outer, _)| *outer);
+                self.leave(
+                    Exit::Jump(key(expression.span)),
+                    self.owned[outer..].to_vec(),
+                );
+                if let Some((_, returns)) = &mut self.returns {
+                    let flow = outside(self.flow.take(), &self.owned[outer..]);
                     *returns = join(returns.take(), flow);
                 }
                 self.flow = None;
@@ -922,7 +934,7 @@ impl<'a> Planner<'a> {
         }) = self.place(base)
             && self.types.contains_key(&root)
         {
-            self.leave(Exit::Overwrite(key(expression.span)), Some(root));
+            self.leave(Exit::Overwrite(key(expression.span)), [root]);
             for (index, _) in fields {
                 let field: Path = path.iter().copied().chain([*index]).collect();
                 self.fill(root, &field);
@@ -953,15 +965,16 @@ impl<'a> Planner<'a> {
     fn repeat(&mut self, condition: Option<&'a TypedExpr>, body: &'a TypedExpr) {
         let entry = self.flow.clone();
         let touched = self.touched.len();
+        // A jump in the condition leaves the loop around this one.
+        if let Some(condition) = condition {
+            self.take(condition);
+        }
+        let tested = self.flow.clone();
         self.loops.push(LoopFlows {
             owned: self.owned.len(),
             breaks: None,
             continues: None,
         });
-        if let Some(condition) = condition {
-            self.take(condition);
-        }
-        let tested = self.flow.clone();
         self.take(body);
         let flows = self.loops.pop().unwrap();
         if let (Some(first), Some(next)) = (&entry, join(self.flow.take(), flows.continues)) {
@@ -1014,7 +1027,7 @@ impl<'a> Planner<'a> {
         }
         if tail {
             // A `match` that reads a table (`lookup_match`) returns without arms.
-            self.leave(Exit::Tail(key(whole.span)), None);
+            self.leave(Exit::Tail(key(whole.span)), self.owned.clone());
         }
         let types = self.module.types();
         let mut next = self.flow.take();
@@ -1154,7 +1167,7 @@ impl<'a> Planner<'a> {
             }
             _ => {
                 self.take(expression);
-                self.leave(Exit::Tail(key(expression.span)), None);
+                self.leave(Exit::Tail(key(expression.span)), self.owned.clone());
                 self.flow = None;
             }
         }
@@ -1223,6 +1236,11 @@ impl FunctionEmitter<'_, '_> {
 
     /// Gives the innermost scope the slot of the local `id`, which it drops at its end.
     pub(super) fn own_slot(&mut self, id: usize, slot: String, ty: &Type) {
+        if self.globals.drop_plan == DropPlanMode::Audit && self.drop_plan.is_static(id) {
+            let moves = self.slot(&Type::Integer(64, false));
+            self.audited_moves.insert(id, moves);
+            self.audit_filled(id);
+        }
         self.slot_owners.insert(slot.clone(), id);
         self.scopes.last_mut().unwrap().push((slot, ty.clone()));
     }
@@ -1254,11 +1272,13 @@ impl FunctionEmitter<'_, '_> {
             self.drop_plan.moves.get(&(key(read.span), local))
         };
         if let Some(step) = step {
-            if self.drop_plan.is_static(step.root) {
-                let written = self.written_moves.entry(step.root).or_default();
-                written.moves |= step.bit;
+            let (root, bit) = (step.root, step.bit);
+            if self.drop_plan.is_static(root) {
+                let written = self.written_moves.entry(root).or_default();
+                written.moves |= bit;
                 written.last = written.last.max(step.order);
                 written.zeroes.push(zeroed..self.lines.len());
+                self.audit_move(root, bit);
             }
             return;
         }
@@ -1299,7 +1319,9 @@ impl FunctionEmitter<'_, '_> {
             self.make_dynamic(id);
             return Vec::new();
         }
-        moved.map_or_else(Vec::new, |moved| moved.keys().cloned().collect())
+        let moved = moved.map_or_else(Vec::new, |moved| moved.keys().cloned().collect());
+        self.audit_live(id, needed);
+        moved
     }
 
     /// Drops what `exit` finds in the slot of a local or of a temporary, except the parts that the
@@ -1332,6 +1354,9 @@ impl FunctionEmitter<'_, '_> {
             self.make_dynamic(root);
         }
         self.drop_slot(slot, &place.ty, exit);
+        if let Some((root, _)) = self.drop_plan.part(place) {
+            self.audit_filled(root);
+        }
     }
 
     /// Drops the value of field `index` that the update `expression` of the record `base` replaces,
@@ -1346,7 +1371,9 @@ impl FunctionEmitter<'_, '_> {
     ) {
         let moved = self.drop_plan.part(base).is_some_and(|(root, mut path)| {
             path.push(index);
-            self.moved_whole(root, &path, Exit::Overwrite(key(expression.span)))
+            let moved = self.moved_whole(root, &path, Exit::Overwrite(key(expression.span)));
+            self.audit_filled(root);
+            moved
         });
         if moved && self.globals.drop_plan != DropPlanMode::Audit {
             return;
@@ -1426,6 +1453,33 @@ impl FunctionEmitter<'_, '_> {
             line += 1;
             keep
         });
+    }
+
+    /// In the audit, the local `id` has a new value, or a new part: none of its moves counts any more.
+    fn audit_filled(&mut self, id: usize) {
+        if let Some(moves) = self.audited_moves.get(&id).cloned() {
+            self.instruction(format!("store i64 0, ptr {moves}"));
+        }
+    }
+
+    /// In the audit, the body has come to the move `bit` of the local `id`.
+    fn audit_move(&mut self, id: usize, bit: u64) {
+        if let Some(moves) = self.audited_moves.get(&id).cloned() {
+            let before = self.value(format!("load i64, ptr {moves}"));
+            let after = self.value(format!("or i64 {before}, {}", bit as i64));
+            self.instruction(format!("store i64 {after}, ptr {moves}"));
+        }
+    }
+
+    /// Traps if the local `id` has moved otherwise than by one of the moves `known`: the plan would
+    /// drop what that move has given away.
+    fn audit_live(&mut self, id: usize, known: u64) {
+        if let Some(moves) = self.audited_moves.get(&id).cloned() {
+            let moves = self.value(format!("load i64, ptr {moves}"));
+            let others = self.value(format!("and i64 {moves}, {}", !known as i64));
+            let live = self.value(format!("icmp eq i64 {others}, 0"));
+            self.guard(&live, TrapKind::Assert);
+        }
     }
 
     /// Traps if one of the `moved` parts of the value in `slot` still owns something.
@@ -1709,6 +1763,39 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
             "def f :: i64 -> i64 = \\n ->\n    let mut v = make n\n    let mut total = sink v\n    for i in 0 ..< n do v = make i\n    total",
         );
         assert!(!case.is_static("v"));
+    }
+
+    #[test]
+    fn a_jump_in_the_condition_of_a_loop_leaves_the_loop_around_it() {
+        let source = |jump: &str| {
+            format!(
+                "def f :: i64 -> i64 = \\n ->\n    let mut v = make n\n    let mut total = 0\n    for i in 0 ..< n do\n        while {{ total = total + sink v; if i == 3 then {jump}; false }} do break\n        v = make i\n    total"
+            )
+        };
+        // The `break` comes to the end of the body with `v` moved, the last round with `v` live.
+        assert!(!Case::new(&source("break")).is_static("v"));
+        // A `return` ends the body there: no exit sees both states.
+        let returned = Case::new(&source("return 0"));
+        assert!(returned.is_static("v"));
+        assert!(returned.moved_at(Exit::Jump(returned.at("return 0", 0)), "v"));
+    }
+
+    #[test]
+    fn a_jump_records_the_locals_that_it_leaves() {
+        let case = Case::new(
+            "def f :: i64 -> i64 = \\n ->\n    let outer = make n\n    let mut total = sink outer\n    for i in 0 ..< n do\n        let inner = make i\n        total = total + sink inner\n        if i == 3 then break\n        if i == 4 then return 0\n    total",
+        );
+        let moved = |jump: &str| {
+            let exit = Exit::Jump(case.at(jump, 0));
+            case.plan.exits[&exit]
+                .moved
+                .keys()
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let [outer, inner] = ["outer", "inner"].map(|name| case.local(name));
+        assert_eq!(moved("break"), [inner]);
+        assert_eq!(moved("return 0"), [outer, inner]);
     }
 
     #[test]

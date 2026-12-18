@@ -115,6 +115,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             drop_plan: drop_plan::DropPlan::default(),
             slot_owners: BTreeMap::new(),
             written_moves: BTreeMap::new(),
+            audited_moves: BTreeMap::new(),
             auditing: false,
             deferred_maps: BTreeMap::new(),
             deferred_chains: BTreeMap::new(),

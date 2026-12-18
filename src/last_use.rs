@@ -834,6 +834,8 @@ impl Analysis<'_> {
         });
         let mut live = head.clone();
         self.visit(body, &mut live, depth + 1);
+        // A jump in the condition leaves the loop around this one.
+        self.loops.pop();
         for id in killed {
             live.remove(id);
         }
@@ -841,7 +843,6 @@ impl Analysis<'_> {
         if let Some(condition) = condition {
             self.visit(condition, &mut live, depth + 1);
         }
-        self.loops.pop();
         live
     }
 

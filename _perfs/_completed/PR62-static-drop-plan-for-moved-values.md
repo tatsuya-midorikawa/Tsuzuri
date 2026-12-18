@@ -128,7 +128,7 @@
 ## 設計
 
 - **所有権検査の結果を使わない理由（D1）**: 検査は単相化とクロージャの持ち上げの後の本体を見ますが（`src/check.rs:9695`）、その後に `gpu_devices::lower_kernels`（`src/check.rs:9759`）と `ce_inline::inline_std_sync_ces`（`src/llvm.rs:2827`・`5383`）が本体を書き換え、後者は新しいローカルの ID を作ります（`src/llvm_ce_inline.rs:240-252`）。release のビルドは `ownership_free` の本体の検査を省きます（`src/ownership.rs:1063-1066`）。検査の `moved_always` はローカル全体だけを持ち、出口ごとの記録もありません。
-- **安全側に倒す構造**: 計画は「省いてよい」ものだけを列挙します。表に載らないもの、判定できない構文、対象外の型は、今の出力になります。計画の誤りは「省きすぎ」だけが危険なので、監査モードがそれを検出します。
+- **安全側に倒す構造**: 計画は「省いてよい」ものだけを列挙します。表に載らないもの、判定できない構文、対象外の型は、今の出力になります。経路の誤りは危険です。生存している値をムーブ済みとすれば解放を落とし、ムーブ済みの値を生存とすれば、ゼロ書き込みが消えているので 2 回解放します。監査モードが両方を実行時に検出します（D12）。
 - **前処理の費用**: `LastUses` と同じく本体を 1 回たどります。ループの固定点計算は行いません（ループの入口で `Maybe` にするだけ）。
 - **`return` の経路**: `emit_return` の `drop_framed` は一時値だけを扱うので、Phase 1 では変えません。
 
@@ -200,6 +200,7 @@
 - **D9**（委任で決定）: live フラグで外すのは、フラグが格納場所の中にある型だけにする（レコード・タプル・固定長配列・再帰しない共用体の中を見る）。`Vec<T>` の `T` がフラグを持つときは、`Vec` の格納場所にフラグがないので静的にできる。解放の順序と回数を数えるテストは、この形で静的な経路を通る。
 - **D10**（委任で決定）: `match` の束縛のムーブは、位置ではなく束縛の ID で引く。匿名共用体の型変換が作る束縛は、腕の中の読み出しと同じ位置を持ち、位置で引くと、対象のペイロードへのゼロ書き込みを束縛のものとして消してしまう（`tests/anonymous_unions.rs` が wasm32 で検出した）。
 - **D11**（委任で決定）: `-g` ではゼロ書き込みを残す。デバッガは、ムーブ済みの変数を今と同じく空の値として表示する。無効な値の診断の kind は、環境変数の設定に共通の `environment_setting_invalid` を使う。
+- **D12**（委任で決定。レビューの後）: 監査モードで、残す解放も検査する。静的ローカルごとに、実行したムーブのビット集合を `i64` の変数に持ち、束縛・代入・レコード更新で 0 に戻す。計画が挙げたものと別のムーブを実行した後に、`static` が解放を残す出口へ来たら止める。D6 の照合は、どの読み出しをムーブとして書いたかだけを見るので、経路の誤りを見つけられない。
 
 ## 完了の記録（2026-12-19）
 
@@ -266,6 +267,14 @@
   - `audit`: `suite_*`・`fast_backend`・`fast_backend_ops` と、ワークスペースの `--lib --bins` の 4,785 件のうち 4,777 件が通る。失敗する 8 件は、監査が足したトラップと残したゼロ書き込みを IR の中で数えるテスト（`closure_representation::closure_values_are_a_descriptor_and_an_environment`、`storage::string_identity_keeps_literal_and_length_only_optimizations`、`effects_trap::ir_trap_sites_are_covered_by_the_rule_1_of_6`〜`6_of_6`）で、実行中のトラップはない。`tsuzuri test --doc std` の `-O0`・`-O3`（各 1,888 件）と、`node tests/features.mjs` の全 112 スイート、`user_drop`・`computations`・`control`・`primitives`・`json`・`debugger`・`objc_*` の 8 件もトラップなしで通る。
   - ランダムなプログラム: `tests/progfuzz.mjs`（`owned` 100 本・`values` 60 本）と `tests/last_use_fuzz.mjs`（60 本）が、`static` と `audit` で通る。所有値の分岐・ループ・早期の脱出・`try`・レコード更新を組み合わせた 717 個の関数を、3 つのモードの `-O0`・`-O3` で実行し、解放の順序と確保の釣り合いに差はなかった（この生成器はリポジトリに入れていない）。
   - 期待値を変えた既存のテストは 2 件である。`tests/storage.rs` の `moved` は、ムーブ済みの引数のゼロ書き込みがないことと、解放が 1 回であることを確かめる。`tests/objc_weak.rs` の `move_big` は、両方の経路が同じ解放に着く形に変え、動的ローカルのゼロ書き込みを今までどおり確かめる。
+- **レビューの指摘と対応**（2026-12-19。独立したレビューが、全経路の検査と乱数のプログラムで見つけた）:
+  - **二重解放（`static` だけ）**: `while` の条件式の中の `break`・`continue` を、`Planner::repeat` が、外側のループではなくその `while` を抜けるものとして扱っていた。外側のループを抜けた時点でムーブ済みのローカルを、計画が生存としたため、ゼロ書き込みの消えた格納場所を 2 回解放した。条件式をたどった後にループの文脈を積むように直した。
+  - **条件式の中のジャンプの後の読み出し**: `src/last_use.rs` の `loop_round` に同じ誤りがあった（変更前の `main` にもある）。外側のループの後で読む配列を、条件式の中の読み出しがムーブしていた（`off` でも誤る）。同じく直した。
+  - **メモリ**: `Planner::leave` が、`break`・`continue` のたびに、スコープにあるすべてのムーブ済みローカルの状態を複写していた。ジャンプが離れるスコープのローカルだけを記録するように直した。ムーブ済みのローカル 2,000 個と `break` 2,000 個の関数を `-O0` で `--emit llvm` するときの最大常駐量は、変更前のコンパイラが 2.98 GB、修正前が 4.81 GB、修正後が 2.98 GB である。`return` と `match` の腕では、どちらも変更前を下回る（2.58 GB → 1.94 GB、2.57 GB → 1.93 GB）。
+  - **安全性の説明**: 「計画が誤っていても解放を落としたり二重に解放したりしない」という説明は、経路の誤りには当てはまらない。モジュールのコメントと `docs/architecture/` を、照合する内容に合わせて書き直し、監査モードに残す解放の検査を足した（D12）。計画の経路の扱いを 6 通りに壊したコンパイラで `tests/fixtures/drop_plan` を実行すると、監査モードは 6 通りすべてで止まる。
+  - **CI**: `targets.yml` の linux-arm64 で、所有権のプログラムの差分ファズ（`tests/progfuzz.mjs` の `owned`、20 本）を `TSUZURI_DROP_PLAN=audit` で実行する。
+  - **回帰テスト**: `tests/fixtures/drop_plan` に条件式の中のジャンプと、腕ごとに状態が違う `match` を、`tests/drop_plan.rs` に監査が足す検査の形を、`tests/last_use.rs` に条件式の中の `break` を、`src/llvm_drop_plan.rs` に、条件式の中のジャンプと、ジャンプが記録するローカルの単体テストを足した。
+  - **修正後の検証**: `--lib` と `suite_codegen`・`suite_ownership` の 1,677 件が `static` で通る。`audit` では、`suite_codegen`・`suite_ownership`・`suite_stdlib`・`suite_types`・`suite_concurrency` の 1,866 件のうち、監査が足す命令を IR の中で数える 9 件だけが失敗し、実行中のトラップはない。`TSUZURI_DROP_PLAN=off` と `static` の出力 IR は、条件式の中にジャンプを持つ `tests/fixtures/drop_plan` を除く 150 ビルド（`benchmarks/algorithm` の 6 件、`examples/`、`tests/fixtures/` の半分）で、修正前とバイト単位で一致する。レビューの全経路の検査（`off` と `static` の IR を関数ごとに並べ、省いたゼロ書き込みと解放が正しいかをすべての経路で調べる道具）は、`tests/fixtures/`・`examples/`・`benchmarks/` の 277 プロジェクトの 84,401 関数で指摘が 0 件である（並べられない 7 関数を除く）。
 - **残した項目**:
   - 受け入れ条件の「遅くならず」は、命令数でだけ確かめた。`benchmarks/run-algorithm.mjs` と `benchmarks/run-apps.mjs` の時間の比較は、負荷の低い状態で行う Wave の締めくくりの計測（9 標本）に残す。
   - `Tsuzuri-Reference` の `docs/compiler/options.md` への追記と、`docs/language.md`・`docs/architecture.md` の再合成は、Wave の締めくくりで行う。
