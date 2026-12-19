@@ -35,19 +35,20 @@
 
 use super::control::Arms;
 use super::drop_plan::{DropPlanMode, Owned};
+use super::inplace::Held;
 use super::*;
 use crate::check::{PatternStep, TypedMatchArm};
 
 /// A slot that takes a value.
 #[derive(Clone, Debug)]
 pub(super) struct Slot {
-    name: String,
+    pub(super) name: String,
     /// Whether it is the slot of a local that one of the branches moves.
-    given: bool,
+    pub(super) given: bool,
 }
 
 impl Slot {
-    fn new(name: String) -> Self {
+    pub(super) fn new(name: String) -> Self {
         Self { name, given: false }
     }
 }
@@ -158,18 +159,6 @@ impl Again {
 struct Origins(BTreeMap<usize, usize>);
 
 impl Origins {
-    /// The parameter whose value `expression` may pass on or update.
-    fn of(&self, expression: &TypedExpr) -> Option<usize> {
-        let mut found = Vec::new();
-        sources(expression, &mut found);
-        found
-            .into_iter()
-            .find_map(|source| match taken_read(source).kind {
-                TypedExprKind::Local(id) => self.0.get(&id).copied(),
-                _ => None,
-            })
-    }
-
     fn bind(&mut self, local: usize, origin: Option<usize>) {
         if let Some(origin) = origin {
             self.0.insert(local, origin);
@@ -177,16 +166,31 @@ impl Origins {
     }
 }
 
-/// The read that takes the value of `expression` out of a local, if the value is that of the local or
-/// an update of it.
-fn taken_read(expression: &TypedExpr) -> &TypedExpr {
-    match &expression.kind {
-        TypedExprKind::RecordUpdate { base, .. } => base,
-        _ => expression,
-    }
-}
-
 impl FunctionEmitter<'_, '_> {
+    /// The read that takes the value of `expression` out of a local, if the value is that of the local,
+    /// an update of it, or what a call leaves in the storage of it (PR64).
+    pub(super) fn taken_read<'e>(&self, expression: &'e TypedExpr) -> &'e TypedExpr {
+        match &expression.kind {
+            TypedExprKind::RecordUpdate { base, .. } => self.taken_read(base),
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..) => self
+                .updated_argument(expression, None)
+                .map_or(expression, |argument| self.taken_read(argument)),
+            _ => expression,
+        }
+    }
+
+    /// The parameter whose value `expression` may pass on or update.
+    fn origin(&self, expression: &TypedExpr, origins: &Origins) -> Option<usize> {
+        let mut found = Vec::new();
+        sources(expression, &mut found);
+        found
+            .into_iter()
+            .find_map(|source| match self.taken_read(source).kind {
+                TypedExprKind::Local(id) => origins.0.get(&id).copied(),
+                _ => None,
+            })
+    }
+
     /// The parameters whose value a round of a self tail call may pass on to the next one where it is.
     /// A parameter that gets a value from elsewhere in every round would only be copied twice if it had
     /// a slot of its own.
@@ -212,13 +216,14 @@ impl FunctionEmitter<'_, '_> {
     ) {
         let mut pass = |arguments: &[TypedExpr], origins: &Origins| {
             passed_on.extend(
-                (0..arguments.len()).filter(|&index| origins.of(&arguments[index]) == Some(index)),
+                (0..arguments.len())
+                    .filter(|&index| self.origin(&arguments[index], origins) == Some(index)),
             );
         };
         match &expression.kind {
             TypedExprKind::Block { bindings, result } => {
                 for (local, value) in bindings {
-                    origins.bind(local.id, origins.of(value));
+                    origins.bind(local.id, self.origin(value, &origins));
                 }
                 self.passes_parameters(result, origins, passed_on);
             }
@@ -240,9 +245,12 @@ impl FunctionEmitter<'_, '_> {
                             continue;
                         };
                         if matches!(value.kind, TypedExprKind::Local(id) if id == m.local.id) {
-                            let origin = subjects.iter().find_map(|subject| match &subject.kind {
-                                TypedExprKind::Tuple(elements) => origins.of(&elements[*index]),
-                                _ => None,
+                            let origin = subjects.iter().find_map(|subject| {
+                                let part = match &subject.kind {
+                                    TypedExprKind::Tuple(elements) => &elements[*index],
+                                    _ => self.updated_argument(subject, Some(*index))?,
+                                };
+                                self.origin(part, &origins)
                             });
                             origins.bind(binding.id, origin);
                         }
@@ -276,15 +284,30 @@ impl FunctionEmitter<'_, '_> {
     /// The slot of the local whose value `expression` moves or updates, if nothing uses the slot
     /// after that. An exception leaves no such slot alone, so there is none inside a `try`.
     pub(super) fn free_slot(&self, expression: &TypedExpr) -> Option<String> {
-        let read = taken_read(expression);
         if !self.keeps_slots()
             || !self.try_targets.is_empty()
             || self.packed_layout(&expression.ty).is_some()
-            || !self.drop_plan.dead_after(read)
         {
             return None;
         }
-        self.movable_local_slot(read)
+        match &expression.kind {
+            TypedExprKind::Local(_) if self.drop_plan.dead_after(expression) => {
+                self.movable_local_slot(expression)
+            }
+            // The fields are evaluated before a local moves, but after any other base.
+            TypedExprKind::RecordUpdate { base, fields }
+                if matches!(base.kind, TypedExprKind::Local(_))
+                    || !fields
+                        .iter()
+                        .any(|(_, field)| Self::expr_contains_jump(field)) =>
+            {
+                self.free_slot(base)
+            }
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..) => {
+                self.slot_given_back(expression, None)
+            }
+            _ => None,
+        }
     }
 
     /// `free_slot` for the local `taker`, or for a value that no local gets; the slot in which the
@@ -300,9 +323,21 @@ impl FunctionEmitter<'_, '_> {
 
     /// Leaves the value of `expression` in `slot`, its `free_slot`, for whoever owns the slot next.
     pub(super) fn leave_in_slot(&mut self, expression: &TypedExpr, slot: &str) {
-        let read = taken_read(expression);
-        if let TypedExprKind::RecordUpdate { fields, .. } = &expression.kind {
-            self.update_record_slot_in_place(expression, read, slot, fields);
+        if let Some((call, convention)) = self.call_by_convention(expression) {
+            let place = Slot::new(slot.to_owned());
+            self.call_for_parts(&call, &convention, &[Some(place)]);
+            return;
+        }
+        let mut read = expression;
+        if let TypedExprKind::RecordUpdate { base, fields } = &expression.kind {
+            read = base;
+            if !matches!(base.kind, TypedExprKind::Local(_)) {
+                self.leave_in_slot(base, slot);
+            }
+            self.update_record_slot_in_place(expression, base, slot, fields);
+            if !matches!(base.kind, TypedExprKind::Local(_)) {
+                return;
+            }
         }
         self.note_moved(read, self.lines.len());
         self.give_away(read);
@@ -317,17 +352,32 @@ impl FunctionEmitter<'_, '_> {
         self.giver(id);
     }
 
+    /// `give_away` for a field of a local.
+    pub(super) fn give_away_part(&mut self, read: &TypedExpr) {
+        let (root, _) = call_specialization::field_root(read).expect("a field of a local moves");
+        self.giver(root);
+    }
+
+    /// Notes that the slot of the local `id` goes to another one after `moves`, the bits of those that
+    /// the plan names.
+    pub(super) fn giver_after(&mut self, id: usize, moves: u64) {
+        self.giver(id);
+        self.plan_failed |= !self.has_written(id, moves);
+    }
+
     fn giver(&mut self, id: usize) {
         self.givers.insert(id);
         self.plan_failed |= !self.drop_plan.is_static(id);
     }
 
     /// The slot that holds the value of `expression` for the new local `taker`, and the stack parts
-    /// that the value may have; `None` if the value is better made as an SSA value.
+    /// that the value may have; `None` if the value is better made as an SSA value. `at_end` if the
+    /// block of the local is at the end of the body.
     pub(super) fn value_in_slot(
         &mut self,
         expression: &TypedExpr,
         taker: usize,
+        at_end: bool,
     ) -> Option<(String, Vec<Frame>)> {
         if !self.stays_in_slot(&expression.ty) {
             return None;
@@ -335,6 +385,14 @@ impl FunctionEmitter<'_, '_> {
         if let Some(slot) = self.slot_to_take(expression, Some(taker)) {
             self.leave_in_slot(expression, &slot);
             return Some((slot, Vec::new()));
+        }
+        if let Some((call, convention)) = self.call_by_convention(expression) {
+            let slot = self.new_slot(&expression.ty);
+            self.call_into(&call, &convention, &slot);
+            return Some((slot.name, Vec::new()));
+        }
+        if at_end && let Some(home) = self.value_in_vacant_storage(expression, taker) {
+            return Some((home, Vec::new()));
         }
         branches(expression).then(|| {
             let framed = self.reserve_frame(expression);
@@ -376,7 +434,7 @@ impl FunctionEmitter<'_, '_> {
     ) -> Option<Slot> {
         let (value, name) =
             values.find_map(|value| Some((value, self.slot_to_take(value, taker)?)))?;
-        self.give_away(taken_read(value));
+        self.give_away(self.taken_read(value));
         self.meeting_slots.insert(name.clone());
         Some(Slot { name, given: true })
     }
@@ -384,6 +442,16 @@ impl FunctionEmitter<'_, '_> {
     fn new_slot(&mut self, ty: &Type) -> Slot {
         let align = storage_layout(ty, self.module).1;
         Slot::new(self.slot_aligned(ty, align))
+    }
+
+    /// A slot of its own that has the value `held`: the one where it is, or a new one.
+    fn adopt(&mut self, ty: &Type, held: Held) -> Slot {
+        if let Held::Slot { name, .. } = held {
+            return Slot::new(name);
+        }
+        let slot = self.new_slot(ty);
+        self.store_held(ty, held, &slot.name);
+        slot
     }
 
     /// Evaluates `expression` into `storage`, which owns the value from then on, and returns the stack
@@ -469,7 +537,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Whether `expression` is a record or a tuple whose fields can go to their places one by one: no
     /// jump leaves some of them behind without an owner.
-    fn stored_by_field(&self, expression: &TypedExpr) -> bool {
+    pub(super) fn stored_by_field(&self, expression: &TypedExpr) -> bool {
         self.try_targets.is_empty()
             && match &expression.kind {
                 TypedExprKind::Record(fields) => {
@@ -486,8 +554,18 @@ impl FunctionEmitter<'_, '_> {
     /// Evaluates `expression`, which has no branches, into `slot`.
     fn store_whole(&mut self, expression: &TypedExpr, slot: &Slot, framed: bool) -> Vec<Frame> {
         let ty = &expression.ty;
-        if self.free_slot(expression).as_ref() == Some(&slot.name) {
-            self.leave_in_slot(expression, &slot.name);
+        if let Some(source) = self.free_slot(expression)
+            && (source == slot.name || self.stays_in_slot(ty))
+        {
+            self.leave_in_slot(expression, &source);
+            if source != slot.name {
+                self.copy_slot_bytes(ty, &slot.name, &source);
+                self.moved_slots.remove(&slot.name);
+            }
+            return Vec::new();
+        }
+        if let Some((call, convention)) = self.call_by_convention(expression) {
+            self.call_into(&call, &convention, slot);
             return Vec::new();
         }
         // The local that gave the slot may be in use until the value has been evaluated.
@@ -497,18 +575,18 @@ impl FunctionEmitter<'_, '_> {
                 return Vec::new();
             }
             if self.stays_in_slot(ty) {
-                if let Some(source) = self.movable_local_slot(expression) {
-                    self.copy_slot_bytes(ty, &slot.name, &source);
-                    let zeroed = self.lines.len();
-                    self.zero_slot_fields(ty, &source);
-                    self.note_moved(expression, zeroed);
-                    if self.try_targets.is_empty() {
-                        self.moved_slots.insert(source);
-                    }
+                if self.move_bytes(expression, &slot.name) {
                     return Vec::new();
                 }
                 if self.stored_by_field(expression) {
                     return self.store_fields(expression, &slot.name, framed);
+                }
+                if let Some((case_id, payload)) = self.stored_payload(expression) {
+                    let area = self.payload_pointer_for_case(ty, &slot.name, case_id);
+                    self.store(payload, &mut Storage::Whole(Slot::new(area)), false);
+                    self.store_tag(ty, case_id, &slot.name);
+                    self.moved_slots.remove(&slot.name);
+                    return Vec::new();
                 }
             }
         }
@@ -517,8 +595,66 @@ impl FunctionEmitter<'_, '_> {
         frames
     }
 
+    /// Moves the value of the place `expression`, a local or a field of one, to `dest` without an SSA
+    /// value. `false` if a read of it does more than move what it finds there.
+    fn move_bytes(&mut self, expression: &TypedExpr, dest: &str) -> bool {
+        let Some((root, _)) = call_specialization::field_root(expression) else {
+            return false;
+        };
+        let source = if matches!(expression.kind, TypedExprKind::Local(_)) {
+            self.movable_local_slot(expression)
+        } else if self.moves_bytes(expression, root) {
+            Some(self.place(expression))
+        } else {
+            None
+        };
+        let Some(source) = source else {
+            return false;
+        };
+        self.copy_slot_bytes(&expression.ty, dest, &source);
+        let zeroed = self.lines.len();
+        self.zero_slot_fields(&expression.ty, &source);
+        self.note_moved(expression, zeroed);
+        if self.try_targets.is_empty() && matches!(expression.kind, TypedExprKind::Local(_)) {
+            self.moved_slots.insert(source);
+        }
+        self.moved_slots.remove(dest);
+        true
+    }
+
+    /// Whether taking the value of `expression`, a field in the local `root`, moves its bytes.
+    pub(super) fn moves_bytes(&self, expression: &TypedExpr, root: usize) -> bool {
+        self.is_place(expression)
+            && self.locals.contains_key(&root)
+            && !self.borrowed_locals.contains(&root)
+            && !self.borrowed_field_paths.contains_key(&root)
+            && !self.clones_on_take(expression)
+            && self.frame_of_place(expression).is_empty()
+    }
+
+    /// The case and the payload of the union that `expression` constructs, if the payload goes to its
+    /// place in the union directly.
+    pub(super) fn stored_payload<'e>(
+        &self,
+        expression: &'e TypedExpr,
+    ) -> Option<(usize, &'e TypedExpr)> {
+        match &expression.kind {
+            TypedExprKind::Construct {
+                case_id,
+                payload: Some(payload),
+                ..
+            } if self.stays_in_slot(&expression.ty)
+                && self.stays_in_slot(&payload.ty)
+                && drop_flag(&expression.ty, self.module).is_none() =>
+            {
+                Some((*case_id, payload))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `expression` is a call that writes its result where its caller wants it (PR57).
-    fn stores_call(&self, expression: &TypedExpr) -> bool {
+    pub(super) fn stores_call(&self, expression: &TypedExpr) -> bool {
         call_specialization::as_saturated_direct_call(expression, self.module)
             .is_some_and(|call| self.can_direct_sret_call(&call))
     }
@@ -545,13 +681,19 @@ impl FunctionEmitter<'_, '_> {
                 frames.insert(index, field_frames);
             }
         }
-        if let Some(flag) = drop_flag(&expression.ty, self.module) {
+        self.store_live_flag(&expression.ty, slot);
+        aggregate_frames(frames)
+    }
+
+    /// Marks the record of type `ty` in `slot` as live, if its storage has a flag for that (B07).
+    pub(super) fn store_live_flag(&mut self, ty: &Type, slot: &str) {
+        if let Some(flag) = drop_flag(ty, self.module) {
+            let record = self.ty(ty);
             let pointer = self.value(format!(
-                "getelementptr inbounds {ty}, ptr {slot}, i32 0, i32 {flag}"
+                "getelementptr inbounds {record}, ptr {slot}, i32 0, i32 {flag}"
             ));
             self.instruction(format!("store i8 1, ptr {pointer}"));
         }
-        aggregate_frames(frames)
     }
 
     /// Evaluates the tuple `expression`, which has no branches, into a slot for each element.
@@ -568,6 +710,17 @@ impl FunctionEmitter<'_, '_> {
             && self.stored_by_field(expression)
         {
             return self.store_elements(elements, parts, framed);
+        }
+        if let Some((call, convention)) = self.call_by_convention(expression)
+            && convention.gives_elements()
+        {
+            let held = self.call_for_parts(&call, &convention, parts);
+            for ((part, ty), held) in parts.iter_mut().zip(types).zip(held) {
+                if part.is_none() {
+                    *part = Some(self.adopt(ty, held));
+                }
+            }
+            return Vec::new();
         }
         for (part, ty) in parts.iter_mut().zip(types) {
             if part.is_none() {
@@ -658,23 +811,28 @@ impl FunctionEmitter<'_, '_> {
         }
         let mut found = Vec::new();
         sources(matched, &mut found);
+        let gives_parts = |source: &TypedExpr| {
+            self.call_by_convention(source)
+                .is_some_and(|(_, convention)| convention.gives_elements())
+        };
         let calls = found
             .iter()
-            .filter(|source| self.stores_call(source))
+            .filter(|source| self.stores_call(source) && !gives_parts(source))
             .count();
         let mut storage = None;
         if let Type::Tuple(types) = &local.ty
             && calls < found.len()
             && self.taken_apart(local, types, arms)
         {
-            let mut given = false;
+            let mut given = found.iter().any(|source| gives_parts(source));
             let parts: Vec<_> = (0..types.len())
                 .map(|index| {
                     let elements = found.iter().filter_map(|source| match &source.kind {
                         TypedExprKind::Tuple(elements) if self.stored_by_field(source) => {
                             Some(&elements[index])
                         }
-                        _ => None,
+                        TypedExprKind::Tuple(_) => None,
+                        _ => self.lent_argument(source, Some(index)),
                     });
                     let elements: Vec<_> = elements.collect();
                     let part = (found.len() > 1)
@@ -769,8 +927,9 @@ impl FunctionEmitter<'_, '_> {
         self.part_slots.insert(local.id, slots);
     }
 
-    /// Makes the part of the subject `subject` that `read`, the first read of `binding`, takes out of
-    /// it the slot of the binding. `false` if the binding needs a slot of its own.
+    /// Moves the part of a local that `read`, the first read of `binding`, takes out of it, without an
+    /// SSA value: the storage of the part becomes the slot of the binding, or the binding gets a copy
+    /// of it. `false` if the value is better off as an SSA value.
     pub(super) fn take_part(&mut self, subject: usize, binding: &Local, read: &TypedExpr) -> bool {
         // A dynamic local needs a slot of its own for the reason that `slot_to_take` gives.
         if !self.keeps_slots()
@@ -782,18 +941,36 @@ impl FunctionEmitter<'_, '_> {
         {
             return false;
         }
-        let Some(path) = self.drop_plan.part_taken(binding.id, subject) else {
+        let Some((root, path)) = self.drop_plan.part_taken(binding.id) else {
             return false;
         };
         // LLVM takes a slot apart only if no part of it has its address taken, so a small value gets
         // a slot of its own unless it already has one.
-        let alone = path.len() == 1 && self.part_slots.contains_key(&subject);
+        let parts = self.part_slots.get(&root);
+        let alone = root == subject && path.len() == 1 && parts.is_some();
         if !alone && !facts::stays_in_slot(&binding.ty, self.module) {
             return false;
         }
+        let base = match (parts, path.first()) {
+            (Some(parts), Some(&first)) => Some(&parts[first]),
+            _ => self.locals.get(&root),
+        };
+        // The slot in which branches meet gets its value before the locals inside them drop theirs.
+        let Some(base) = base
+            .filter(|base| !self.meeting_slots.contains(&self.spot(base).slot))
+            .cloned()
+        else {
+            return false;
+        };
         let slot = self.locals[&binding.id].clone();
+        if base != slot {
+            let mut spot = self.spot(&base);
+            let outer = usize::from(root == subject && self.part_slots.contains_key(&root));
+            spot.path.extend(&path[outer..]);
+            self.part_spots.insert(slot.clone(), spot);
+        }
         self.note_moved(read, self.lines.len());
-        self.giver(subject);
+        self.giver(root);
         if binding.mutable {
             self.mutable_locals.insert(binding.id);
         }
@@ -828,8 +1005,10 @@ impl FunctionEmitter<'_, '_> {
     /// The parameter whose storage holds the value of `expression` without a copy: `expression` is the
     /// parameter, a local that took its slot over, or an update of one of them, which
     /// `leave_in_slot` writes there. The answer is for the point where the value moves. A self tail
-    /// call passes such an argument on by leaving it alone, and a body that returns one to a caller
-    /// that lent it the storage (PR64) has nothing to write back.
+    /// call passes such an argument on by leaving it alone. The storage is that of the round: a
+    /// parameter that gets another value in a round (a `phi`, or the `self_tail_slots` of one) is not
+    /// where the caller lent the storage of a parameter that comes back (PR64), which is why a
+    /// return writes by the number of the parameter (`lent_storage`) and not by this answer.
     pub(super) fn parameter_holding(&self, expression: &TypedExpr) -> Option<usize> {
         let slot = self.free_slot(expression)?;
         (0..self.function.parameters.len()).find(|&index| {

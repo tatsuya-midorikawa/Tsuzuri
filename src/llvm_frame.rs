@@ -780,7 +780,8 @@ impl FunctionEmitter<'_, '_> {
                     let symbol = format!("@tz.fn.{}", self.globals.function_name(lambda_id));
                     self.array_loop(&count_text, |emitter, index| {
                         let value = emitter.emit_fastcc_call(
-                            element,
+                            lambda_id,
+                            0,
                             &symbol,
                             &[format!("i64 {index}")],
                             None,
@@ -933,7 +934,8 @@ impl FunctionEmitter<'_, '_> {
                     let symbol = format!("@tz.fn.{}", self.globals.function_name(lambda_id));
                     self.array_loop(&count_text, |emitter, index| {
                         let value = emitter.emit_fastcc_call(
-                            element,
+                            lambda_id,
+                            0,
                             &symbol,
                             &[format!("i64 {index}")],
                             None,

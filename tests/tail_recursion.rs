@@ -1055,3 +1055,100 @@ test "every block that a loop passes on is freed" =
         }
     }
 }
+
+/// PR64: a self tail call passes on the argument that comes back in the storage of the caller by
+/// leaving it where it is. The loop of a function shaped like `scan_fp` of `benchmarks/handoff` reads
+/// and writes no whole `Cache`, makes no `phi` of one, and runs 100,000 rounds, of a state that comes
+/// back and of a pair that trades places, in constant stack.
+#[test]
+fn pr64_self_tail_recursion_over_an_in_place_state_runs_100k_rounds_in_constant_stack() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Cache { fwd: Vec<i64>, rev: Vec<i64>, hits: Vec<i64>, misses: Vec<i64>, work: Vec<i64>, count: i64 }
+
+def new_cache :: i64 -> Cache
+fn new_cache k = Cache { fwd: Vec.of_array [k], rev: Vec.empty(), hits: Vec.empty(), misses: Vec.empty(), work: Vec.empty(), count: 0 }
+
+@inline(never)
+def find :: own i64 -> own Cache -> (i64 * Cache)
+fn find n c = (n % 3, { c with count = c.count + 1 })
+
+def rec scan :: own i64 -> own i64 -> own Cache -> (i64 * Cache)
+fn rec scan n total c =
+    if n <= 0 then (total, c)
+    else
+        let (hit, c1) = find n c
+        scan (n - 1) (total + hit) c1
+
+@inline(never)
+def trade :: own Cache -> own Cache -> (Cache * Cache)
+fn trade a b = (b, a)
+
+def rec swap_rounds :: own i64 -> own Cache -> own Cache -> (Cache * Cache)
+fn rec swap_rounds n a b =
+    if n <= 0 then (a, b)
+    else
+        let (c, d) = trade a b
+        swap_rounds (n - 1) c d
+
+test "100k rounds of a state that comes back, and of a pair that trades places, run in O(1) stack" =
+    // The hits are n % 3 for n = 100000 down to 1: 33,333 groups of 1 + 2 + 0, and the last 1.
+    let (total, c) = scan 100000 0 (new_cache 5)
+    assert (total == 100000 && c.count == 100000 && c.fwd[0] == 5)
+    let (p, q) = swap_rounds 100000 (new_cache 1) (new_cache 2)
+    assert (p.fwd[0] == 1 && q.fwd[0] == 2)
+    let (p, q) = swap_rounds 100001 (new_cache 1) (new_cache 2)
+    assert (p.fwd[0] == 2 && q.fwd[0] == 1)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let scan = definition(&ir, "scan");
+        assert!(scan.contains("br label %loop"), "wasm={wasm}\n{scan}");
+        assert!(!scan.contains("@tz.fn.Main.scan("), "wasm={wasm}\n{scan}");
+        // The state is in the storage of the caller in every round: no `phi`, no copy.
+        let cache = "%tz.record.Main.Cache";
+        assert!(
+            !scan.contains(&format!("= phi {cache}")) && !scan.contains(" = phi ptr [ %arg2"),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(
+            !scan.contains(&format!("= load {cache}"))
+                && !scan.contains(&format!("store {cache}"))
+                && !scan.contains("@llvm.memcpy"),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(
+            scan.contains("@tz.fn.Main.find(i64 "),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(scan.contains(", ptr %arg2)"), "wasm={wasm}\n{scan}");
+        let swap = definition(&ir, "swap_rounds");
+        assert!(swap.contains("br label %loop"), "wasm={wasm}\n{swap}");
+        assert!(
+            !swap.contains("@tz.fn.Main.swap_rounds("),
+            "wasm={wasm}\n{swap}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
