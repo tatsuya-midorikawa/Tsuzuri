@@ -115,7 +115,7 @@ $env:LLVM_PREFIX = 'C:\Program Files\LLVM'
 - [../LICENSE](../LICENSE): Apache-2.0。LLVM・Zig・CodeLLDB 等の再配布条件と同梱ライセンスも確認。
 
 現在の拡張 ID は `tmidorikawa.tsuzuri` です。Visual Studio Marketplace サーバーは各セグメント `0..2147483647` の数値のみを受理し（`+stable.N` 等の SemVer ビルドメタデータは拒否）、`@vscode/vsce` は先頭ゼロなし 3 セグメント SemVer（`X.Y.Z`、prerelease 不可）を要求するため、拡張機能のバージョンはビルド当日の日付に基づく `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、`N` は 1 始まりの同日リリース連番、例: 2026-12-14 は `2026.1214.1` → 同日 2 回目は `2026.1214.2`、2027-01-05 は `2027.105.1`）で採番します。
-コンパイラ自身のバージョン（`YYYY.MM.DD+stable.N`）は [../Cargo.toml](../Cargo.toml) にあり、拡張機能のバージョンとは別に管理します。
+コンパイラ自身のバージョン（`YYYY.MM.DD+stable.N`）は [../Cargo.toml](../Cargo.toml) にあります。Marketplace の制約により表記は異なりますが、公開時には拡張と同じ日付・連番へ更新します（例: 拡張 `2026.1214.2` はコンパイラ `2026.12.14+stable.2`）。公開用の更新コマンドがワークスペースの 4 クレートと lockfile、現行版の文書・テストの基準データも同期します。
 
 未使用の次期バージョンは、同梱チェッカーで自動算出できます（リポジトリルートで実行）。
 
@@ -123,32 +123,18 @@ $env:LLVM_PREFIX = 'C:\Program Files\LLVM'
 node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 ```
 
-更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。自動コミットや不要な整形差分を避けるため、[package.json](package.json) と [package-lock.json](package-lock.json) の `"version"` を直接更新します（例: `2026.1214.1`）。
+更新公開では、新しい拡張バージョンを先に設定し、すべての target を作り直します。リポジトリルートから次を実行します（例: `2026.1214.1`）。自動コミットや不要な整形差分を避け、[package.json](package.json) と [package-lock.json](package-lock.json) の版、[../Cargo.toml](../Cargo.toml) と 3 クレートの版、[../Cargo.lock](../Cargo.lock)、現行版を記載する文書と KG の基準データを同期します。
 
 ```sh
-VERSION="2026.1214.1" node -e '
-  const assert = require("node:assert/strict");
-  const fs = require("node:fs");
-  const v = process.env.VERSION;
-  assert.match(v, /^[1-9]\d{3}\.(?:1[0-2](?:0[1-9]|[12]\d|3[01])|[1-9](?:0[1-9]|[12]\d|3[01]))\.[1-9]\d*$/);
-  const pkgText = fs.readFileSync("package.json", "utf8")
-    .replace(/^(\s*"version":\s*)"[^"]*"/m, (_, p) => p + JSON.stringify(v));
-  assert.equal(JSON.parse(pkgText).version, v);
-  const lockText = fs.readFileSync("package-lock.json", "utf8")
-    .replace(/^(\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v))
-    .replace(/("":\s*\{\r?\n\s*"name":\s*"tsuzuri",\r?\n\s*"version":\s*)"[^"]*"/, (_, p) => p + JSON.stringify(v));
-  const lock = JSON.parse(lockText);
-  assert.equal(lock.version, v);
-  assert.equal(lock.packages?.[""]?.version, v);
-  fs.writeFileSync("package.json", pkgText);
-  fs.writeFileSync("package-lock.json", lockText);
-'
+VERSION=2026.1214.1
+node .claude/skills/vscode-publish/scripts/verify-release.mjs set-version "$VERSION"
+node .claude/skills/vscode-publish/scripts/verify-release.mjs check-version "$VERSION"
 ```
 
-このコマンドはパッケージのバージョンと lockfile を更新しますが、コミットやタグは作りません。
+このコマンドはバージョンと文書を更新しますが、コミットやタグは作りません。`next-version` は拡張版と対応する `compilerVersion` を返します。新しい日付・連番を採番したときにコンパイラを古い版へ戻すことはできません。`vsc/CHANGELOG.md` の `## Unreleased` があれば対象版と日付に変更し、なければ新しい見出しと同梱コンパイラの版を追記します。過去の公開記録は変更しません。実際の変更内容は別途記録してください。別リポジトリ [Tsuzuri-Reference](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference) の現行版の記載も同じコンパイラ版へ更新します。
 以降の VSIX ファイル名の例は `2026.1214.1` なので、公開するバージョンに読み替えてください。
 `vsce publish patch` のように公開時に自動でバージョンを上げる方法は使いません。事前検証した VSIX と公開されるバージョンがずれるのを防ぎます。
-また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しと `package.json`・`package-lock.json` を新バージョンへ更新してから新しいタグを作成します。
+また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しを新バージョンへ変更したうえで `set-version` を再実行して拡張・コンパイラ双方を更新し、新しいタグを作成します。
 
 ## 5. VSIX の作成と検証
 
@@ -172,11 +158,11 @@ xvfb-run -a npm run test:installed
 
 処理の内容は次のとおりです。
 
-1. `toolchain` が現在のソースからコンパイラをビルドし、対応する LLVM・SDK・デバッガーとライセンスを収集します。同梱処理は CLI 配布物と共通の `scripts/toolchain/bundle.mjs` で、`toolchain/` の中身は CLI 配布物と同一です（manifest の `id` が一致します）。CodeLLDB は VSIX 専用として `resources/codelldb.vsix` に置きます。
+1. `toolchain` が現在のソースからコンパイラをビルドし、対応する LLVM・SDK・デバッガーとライセンスを収集します。同梱処理は CLI 配布物と共通の `scripts/toolchain/bundle.mjs` で、`toolchain/` の中身は CLI 配布物と同一です（manifest の `id` が一致します）。再検証では実バイナリの `--version` と manifest のコンパイラ版も照合します。CodeLLDB は VSIX 専用として `resources/codelldb.vsix` に置きます。
 2. `test:unit` が共通処理、プラットフォーム分岐、TextMate 文法を検証します。
 3. `test:toolchain` が同梱物を別パスへ移し、システムの Clang／SDK に頼らず native／WASM の O0／O3 を試験します（`scripts/toolchain/smoke.mjs`）。
 4. `test` が実際の VS Code 上で編集・診断・ビルド・実行・テストと、対応環境のデバッグを試験します。
-5. `vsix` が型検査、lint、バンドル、秘密情報検査を行い、生成したアーカイブの必須ファイル・同梱ツールのハッシュ・実行権限を検証します。
+5. `vsix` が型検査、lint、バンドル、秘密情報検査を行い、生成したアーカイブの必須ファイル・同梱ツールのハッシュ・実行権限を検証します。公開前の `verify-release.mjs vsix VERSION HOST FILE` は、加えて同梱コンパイラの版が拡張のビルド日・連番と一致することを検証します。過去の公開済み版がこの検証に不一致で失敗しても、上書きせず新しい公開版で修正します。
 6. `test:installed` が空のプロファイルへ完成した VSIX をインストールし、開発フォルダーではなく配布物で IDE 試験を行います。
 
 Windows ARM64 の IDE 試験は、デバッグが利用不能であることと、それ以外の機能が動くことを確認します。
@@ -225,7 +211,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-d
 
 [Tsuzuri IDE ワークフロー](../.github/workflows/vscode.yml)は、5 種類のホストでパッケージ作成と試験を行います。
 
-1. 同じ公開用コミットに拡張バージョンと掲載情報を揃えます。
+1. 同じ公開用コミットに拡張バージョン・同じ日付と連番のコンパイラ版・掲載情報を揃えます。タグ CI は `check-version` で `Cargo.toml` と 3 クレート、`Cargo.lock`、拡張マニフェストと lockfile の一致を検証し、古いコンパイラ版ならビルド前に失敗します。
 2. GitHub の **Actions > Tsuzuri IDE > Run workflow** で、そのコミットを含むブランチを選択して実行します。
 3. 5 target のジョブが成功し、特に `Installed VSIX integration` が通ったことを確認します。
 4. 各ジョブの `tsuzuri-<target>` artifact をダウンロードし、VSIX とチェックサムを保存します。
@@ -333,7 +319,7 @@ CLI 認証を使わず、[Marketplace の管理画面](https://marketplace.visua
 - Marketplace の説明、PNG アイコン、ライセンス、リンクが正しく表示されることを確認する。
 - 対象プラットフォームのクリーンな VS Code からインストールして動作を確認する。
 - Windows ARM64 はデバッグのみ非対応と表示され、他の機能が使用できることを確認する。
-- 公開したコミット、全 VSIX、ビルド時の SHA-256、CI run、実機試験結果をリリース記録として残す。
+- 公開したコミット、拡張と同梱コンパイラの版、全 VSIX、ビルド時の SHA-256、CI run、実機試験結果をリリース記録として残す。
 
 Publisher と拡張名が現在の設定なら、公開先 URL は `https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri` です。
 この URL の記載は、公開済みであることを意味しません。
@@ -353,6 +339,7 @@ code --install-extension tmidorikawa.tsuzuri
 | `npm run package` の後に VSIX がない | 配布物の生成は `npm run vsix` |
 | `LLVM_PREFIX`／Clang のエラー | LLVM 21 の絶対パス、CPU、Clang の存在。Homebrew は lld の別パスも確認 |
 | `Toolchain host mismatch` | Node.js・Rust・LLVM・同梱物の CPU／OS を一致させ、対象ホストで再生成 |
+| `Bundled compiler version mismatch` | 拡張と同じ日付・連番のコンパイラ版を `set-version` で更新し、`check-version` と 5 環境の VSIX を再検証する |
 | `Unsupported toolchain host` | 上の 5 環境で実行する。Intel Mac や 32-bit などの対象外ホストでは、既存の同梱物の再検証も行わない |
 | ZIP 作成前に非常に長時間かかる | 独自の `npm run vsix` を使用。通常の vsce に巨大な LLVM バイナリの文字列走査をさせない |
 | `Secret scan failed` | 原因を調査して秘密情報を除去する。検査を無効化して公開しない |

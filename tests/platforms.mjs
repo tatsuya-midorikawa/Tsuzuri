@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
+import { assertCompilerVersion, assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
 import { debuggerChecksums } from '../vsc/scripts/toolchain.mjs';
 import { parseFeatureArgs, parseShard, selectShard, suiteNames } from './features.mjs';
 
@@ -13,6 +13,9 @@ assert.deepEqual([...Object.keys(platforms), ...Object.keys(mingwChecksums)].sor
 assert.deepEqual(Object.keys(debuggerChecksums).sort(), hosts.filter(host => host !== 'win32-arm64'));
 
 for (const host of hosts) assert.doesNotThrow(() => assertSupportedHost(host));
+assert.doesNotThrow(() => assertCompilerVersion('tsuzuri 2026.12.19+stable.1', 'tsuzuri 2026.12.19+stable.1'));
+assert.throws(() => assertCompilerVersion('tsuzuri 2026.12.19+stable.1', 'tsuzuri 2026.12.14+stable.1'), /Bundled compiler version mismatch/);
+assert.throws(() => assertCompilerVersion(undefined, 'tsuzuri 2026.12.19+stable.1'), /expected missing/);
 for (const host of ['darwin-x64', 'win32-ia32', 'linux-riscv64', 'freebsd-x64', 'android-arm64', 'toString', '__proto__']) {
   assert.throws(() => assertSupportedHost(host), { message: `Unsupported toolchain host: ${host}. Supported hosts: ${hosts.join(', ')}.` });
 }

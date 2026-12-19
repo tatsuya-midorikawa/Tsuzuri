@@ -9,12 +9,16 @@ import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  checkReleaseVersion,
+  compilerVersion,
+  extensionVersion,
   extractChangelogVersions,
   extractGitTagVersions,
   hosts,
   parseReleaseVersion,
   queryLatestMarketplace,
   resolveNextVersion,
+  setReleaseVersion,
   verifyMarketplace,
   verifyVsix,
 } from './verify-release.mjs';
@@ -25,7 +29,7 @@ const require = createRequire(path.join(repository, 'vsc', 'package.json'));
 const { ZipFile } = require('yazl');
 const version = '2026.1214.1';
 
-async function fixture(directory, host, toolsArch, identityHost = host, targetVersion = version, releaseDate = '2026-12-14') {
+async function fixture(directory, host, toolsArch, identityHost = host, targetVersion = version, releaseDate = '2026-12-14', compiler = compilerVersion(targetVersion)) {
   const [platform, arch] = host.split('-');
   const file = path.join(directory, `tsuzuri-${targetVersion}-${host}.vsix`);
   const zip = new ZipFile();
@@ -37,7 +41,8 @@ async function fixture(directory, host, toolsArch, identityHost = host, targetVe
     repository: { type: 'git', url: 'https://github.com/tatsuya-midorikawa/Tsuzuri.git' },
   }));
   add('extension.vsixmanifest', `<PackageManifest><Metadata><Identity Publisher="tmidorikawa" Id="tsuzuri" Version="${targetVersion}" TargetPlatform="${identityHost}" /></Metadata></PackageManifest>`);
-  add('extension/toolchain/manifest.json', JSON.stringify({ platform, arch: toolsArch ?? arch, id: 'a'.repeat(64) }));
+  add('extension/toolchain/manifest.json', JSON.stringify({ platform, arch: toolsArch ?? arch, id: 'a'.repeat(64),
+    ...(compiler === null ? {} : { compiler: `tsuzuri ${compiler}` }) }));
   add('extension/changelog.md', `# Changelog\n\n## ${targetVersion} - ${releaseDate}\n\n- Release.\n`);
   add('extension/dist/extension.js', '');
   for (const name of ['tsuzuri', 'tsuzuri-clang', 'clang', 'wasm-ld']) {
@@ -90,27 +95,36 @@ test('build-date YYYY.MMDD.N versioning parses valid dates and increments same-d
   assert.deepEqual(resolveNextVersion(['0.1.9', '2026.12.13', '2026.12.14+stable.2'], '2026-12-14'), {
     date: '2026-12-14',
     version: '2026.1214.1',
+    compilerVersion: '2026.12.14+stable.1',
     sequence: 1,
     existingSameDay: [],
   });
   assert.deepEqual(resolveNextVersion(['2026.1214.1', '2026.1213.3'], '2026-12-14'), {
     date: '2026-12-14',
     version: '2026.1214.2',
+    compilerVersion: '2026.12.14+stable.2',
     sequence: 2,
     existingSameDay: ['2026.1214.1'],
   });
   assert.deepEqual(resolveNextVersion(['2026.1214.3', '2026.1214.1'], new Date(2026, 11, 14, 11, 30)), {
     date: '2026-12-14',
     version: '2026.1214.4',
+    compilerVersion: '2026.12.14+stable.4',
     sequence: 4,
     existingSameDay: ['2026.1214.1', '2026.1214.3'],
   });
   assert.deepEqual(resolveNextVersion([], '2027-01-05'), {
     date: '2027-01-05',
     version: '2027.105.1',
+    compilerVersion: '2027.1.5+stable.1',
     sequence: 1,
     existingSameDay: [],
   });
+  assert.equal(compilerVersion('2027.105.12'), '2027.1.5+stable.12');
+  assert.equal(extensionVersion('2027.1.5+stable.12'), '2027.105.12');
+  assert.throws(() => compilerVersion('2026.1214.2147483648'), /Invalid release sequence/);
+  assert.throws(() => resolveNextVersion(['2026.1214.2147483647'], '2026-12-14'), /No release sequence remains/);
+  assert.throws(() => extensionVersion('2026.2.31+stable.1'), /Invalid calendar date/);
   assert.throws(() => resolveNextVersion([], '2026-02-29'), /Invalid calendar date/);
   assert.throws(() => resolveNextVersion([], '2026/12/14'), /Invalid --date/);
 
@@ -232,6 +246,70 @@ test('catalog visibility is not completion until every exact target is validated
   assert.throws(() => verifyMarketplace('2026.12.14', metadata), /build-date YYYY\.MMDD\.N version/);
 });
 
+async function versionFixture(directory) {
+  const cargo = name => `[package]\nname = "${name}"\nversion = "2026.12.14+stable.1"\n`;
+  const files = {
+    'Cargo.toml': `${cargo('tsuzuri')}[dependencies]\nserde_json = "1.0"\n`,
+    'crates/tsuzuri-diagnostics/Cargo.toml': cargo('tsuzuri-diagnostics'),
+    'crates/tsuzuri-fast-backend/Cargo.toml': cargo('tsuzuri-fast-backend'),
+    'crates/tsuzuri-stdlib/Cargo.toml': cargo('tsuzuri-stdlib'),
+    'Cargo.lock': `[[package]]\nname = "foreign"\nversion = "9.9.9"\n\n${['tsuzuri', 'tsuzuri-diagnostics', 'tsuzuri-fast-backend', 'tsuzuri-stdlib']
+      .map(name => `[[package]]\nname = "${name}"\nversion = "2026.12.14+stable.1"\n`).join('\n')}`.replaceAll('\n', '\r\n'),
+    'vsc/package.json': `${JSON.stringify({ name: 'tsuzuri', version: '2026.1218.1', publisher: 'tmidorikawa' }, null, 2)}\n`,
+    'vsc/package-lock.json': `${JSON.stringify({ name: 'tsuzuri', version: '2026.1218.1', packages: { '': { name: 'tsuzuri', version: '2026.1218.1' }, 'node_modules/other': { version: '1.2.3' } } }, null, 2)}\n`.replaceAll('\n', '\r\n'),
+    'README.md': '現在は **2026.12.14+stable.1 — 単一仕様**\nTsuzuri 2026.12.14+stable.1 REPL; enter :quit\n`tsuzuri 2026.12.14+stable.1` の形式\nHistory 2026.12.10\n',
+    'docs/language/01-overview-and-declarations.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
+    'docs/language.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
+    'docs/stability.md': '現行バージョンは Tsuzuri 2026.12.14+stable.1）\n例 2026.12.10\n',
+    'tests/golden/kg/shop/manifest.json': '{"compiler": "tsuzuri 2026.12.14+stable.1", "schema": "tz-kg/1"}\n',
+    'vsc/CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n- A change.\n\n## 2026.1218.1 - 2026-12-18\n\n- Historical.\n',
+  };
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(path.dirname(path.join(directory, file)), { recursive: true });
+    await writeFile(path.join(directory, file), text);
+  }
+  return files;
+}
+
+test('set-version synchronizes compiler, extension, documents and tests without rewriting history', async () => {
+  const scratch = path.join(repository, 'target', 'scratch');
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(path.join(scratch, 'vscode-publish-versions-'));
+  try {
+    const files = await versionFixture(directory);
+    await assert.rejects(checkReleaseVersion('2026.1219.1', directory), /vsc\/package.json version mismatch/);
+    const expected = { version: '2026.1219.1', compilerVersion: '2026.12.19+stable.1' };
+    assert.deepEqual(await setReleaseVersion(expected.version, directory), expected);
+    assert.deepEqual(await checkReleaseVersion(expected.version, directory), expected);
+    assert.deepEqual(await checkReleaseVersion(undefined, directory), expected);
+    const read = file => readFile(path.join(directory, file), 'utf8');
+    assert.equal(JSON.parse(await read('vsc/package-lock.json')).packages['node_modules/other'].version, '1.2.3');
+    assert.match(await read('Cargo.lock'), /name = "foreign"\r\nversion = "9\.9\.9"/);
+    assert.doesNotMatch(await read('Cargo.lock'), /(?<!\r)\n/);
+    assert.doesNotMatch(await read('vsc/package-lock.json'), /(?<!\r)\n/);
+    assert.equal((await read('README.md')).split(expected.compilerVersion).length - 1, 3);
+    assert.match(await read('README.md'), /History 2026\.12\.10/);
+    assert.match(await read('docs/language/01-overview-and-declarations.md'), /^# Tsuzuri 2026\.12\.19\+stable\.1 言語仕様/);
+    assert.equal(await read('docs/language.md'), await read('docs/language/01-overview-and-declarations.md'));
+    assert.match(await read('docs/stability.md'), /現行バージョンは Tsuzuri 2026\.12\.19\+stable\.1/);
+    assert.match(await read('docs/stability.md'), /例 2026\.12\.10/);
+    assert.match(await read('tests/golden/kg/shop/manifest.json'), /"compiler": "tsuzuri 2026\.12\.19\+stable\.1"/);
+    assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1219\.1 - 2026-12-19\n\n- Bundled compiler: `2026\.12\.19\+stable\.1`\.\n\n- A change\./);
+    assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1218\.1 - 2026-12-18\n\n- Historical\./);
+    const updated = await Promise.all(Object.keys(files).map(read));
+    assert.deepEqual(await setReleaseVersion(expected.version, directory), expected);
+    assert.deepEqual(await Promise.all(Object.keys(files).map(read)), updated);
+    assert.deepEqual(await setReleaseVersion('2026.1219.2', directory), { version: '2026.1219.2', compilerVersion: '2026.12.19+stable.2' });
+    assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1219\.2 - 2026-12-19\n\n- Bundled compiler: `2026\.12\.19\+stable\.2`/);
+    assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1219\.1 - 2026-12-19/);
+    await assert.rejects(setReleaseVersion(expected.version, directory), /Cannot lower compiler version/);
+    await writeFile(path.join(directory, 'Cargo.toml'), (await read('Cargo.toml')).replace('2026.12.19+stable.2', '2026.12.19+stable.1'));
+    await assert.rejects(checkReleaseVersion('2026.1219.2', directory), /Cargo.toml compiler version mismatch/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('VSIX checks cover all five hosts and reject mismatched or tampered packages', async () => {
   const scratch = path.join(repository, 'target', 'scratch');
   await mkdir(scratch, { recursive: true });
@@ -239,11 +317,21 @@ test('VSIX checks cover all five hosts and reject mismatched or tampered package
   try {
     for (const host of hosts) {
       const file = await fixture(directory, host);
-      assert.equal((await verifyVsix(version, host, file)).host, host);
+      const result = await verifyVsix(version, host, file);
+      assert.equal(result.host, host);
+      assert.equal(result.compilerVersion, '2026.12.14+stable.1');
     }
     const file = path.join(directory, `tsuzuri-${version}-linux-x64.vsix`);
     await writeFile(`${file}.sha256`, `${'0'.repeat(64)}  ${path.basename(file)}\n`);
     await assert.rejects(verifyVsix(version, 'linux-x64', file), /SHA-256 mismatch/);
+    const stale = path.join(directory, 'stale');
+    await mkdir(stale);
+    const staleFile = await fixture(stale, 'darwin-arm64', undefined, 'darwin-arm64', '2026.1214.2', '2026-12-14', '2026.12.14+stable.1');
+    await assert.rejects(verifyVsix('2026.1214.2', 'darwin-arm64', staleFile), /Bundled compiler version mismatch: expected tsuzuri 2026\.12\.14\+stable\.2, got tsuzuri 2026\.12\.14\+stable\.1/);
+    const missing = path.join(directory, 'missing-compiler');
+    await mkdir(missing);
+    const missingFile = await fixture(missing, 'darwin-arm64', undefined, 'darwin-arm64', version, '2026-12-14', null);
+    await assert.rejects(verifyVsix(version, 'darwin-arm64', missingFile), /Bundled compiler version mismatch: .*got missing/);
     const mismatch = path.join(directory, 'mismatch');
     await mkdir(mismatch);
     const bad = await fixture(mismatch, 'darwin-arm64', 'x64');

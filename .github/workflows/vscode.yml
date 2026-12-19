@@ -150,6 +150,9 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "LLVM installation failed: $($process.ExitCode)" }
           "LLVM_PREFIX=$prefix" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: npm ci
+      - name: Release compiler and extension versions
+        if: ${{ startsWith(github.ref, 'refs/tags/vsc-v') }}
+        run: node ../.claude/skills/vscode-publish/scripts/verify-release.mjs check-version "${GITHUB_REF_NAME#vsc-v}"
       - name: Supported IDE and distribution platforms
         run: |
           node ../tests/platforms.mjs

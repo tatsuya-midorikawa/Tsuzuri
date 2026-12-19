@@ -45,6 +45,12 @@ export function run(command, args, capture = false) {
   return execFileSync(command, args, { cwd: repository, encoding: 'utf8', stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
 }
 
+export function assertCompilerVersion(expected, actual) {
+  if (typeof expected !== 'string' || typeof actual !== 'string' || expected !== actual) {
+    throw new Error(`Bundled compiler version mismatch: expected ${expected ?? 'missing'}, got ${actual ?? 'missing'}`);
+  }
+}
+
 function verifyClangHost(clang) {
   if (process.platform !== 'darwin') { return; }
   const target = run(clang, ['-dumpmachine'], true).trim();
@@ -168,7 +174,9 @@ export async function verify(destination) {
     throw new Error('Incomplete prebuilt runtime inventory: expected numeric/math and three C combinations at O0-O3'
       + ' (and on macOS the report destination and the two reporting combinations with cpu.c).');
   }
-  run(path.join(destination, 'bin', `tsuzuri${suffix}`), ['--version']);
+  const compiler = run(path.join(destination, 'bin', `tsuzuri${suffix}`), ['--version'], true).trim();
+  assertCompilerVersion(manifest.compiler, compiler);
+  console.log(compiler);
   console.log(`Verified ${host}: ${files.length} files, ${manifest.id}`);
   return manifest;
 }
