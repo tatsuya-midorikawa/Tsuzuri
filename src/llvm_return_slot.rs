@@ -31,10 +31,11 @@ impl FunctionEmitter<'_, '_> {
     /// Called right after `emit_tail` wrote the `ret` of `expression`.
     pub(super) fn note_union_return(&mut self, expression: &TypedExpr) {
         let result = &self.function.signature.result;
-        let eligible = *self
-            .return_exits
-            .eligible
-            .get_or_insert_with(|| uses_return_slot(result, self.module));
+        let eligible = self.return_exits.eligible.unwrap_or_else(|| {
+            // Where LLVM inlines the body, its `ret`s meet in a `phi`, like any branches (PR63).
+            uses_return_slot(result, self.module) || self.stays_in_slot(result)
+        });
+        self.return_exits.eligible = Some(eligible);
         if !eligible {
             return;
         }
@@ -54,7 +55,13 @@ impl FunctionEmitter<'_, '_> {
     /// other shape) keeps the `ret`s of its function. An exit that builds a value, or reads one from
     /// storage or from a parameter, has no call to hide.
     fn may_leave_through_slot(&self, expression: &TypedExpr) -> bool {
-        matches!(expression.kind, TypedExprKind::Construct { .. }) || self.reads_storage(expression)
+        matches!(
+            expression.kind,
+            TypedExprKind::Construct { .. }
+                | TypedExprKind::Record(_)
+                | TypedExprKind::Tuple(_)
+                | TypedExprKind::RecordUpdate { .. }
+        ) || self.reads_storage(expression)
     }
 
     /// Whether `expression` reads a parameter or storage, so that no value that a call or a

@@ -26,6 +26,10 @@ mod control;
 mod debug;
 #[path = "llvm_drop_plan.rs"]
 mod drop_plan;
+#[path = "llvm_forward.rs"]
+mod forward;
+#[path = "llvm_io_direct.rs"]
+mod io_direct;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 pub use debug::{with_cfguard, with_codeview};
@@ -39,6 +43,8 @@ mod escape;
 mod facts;
 #[path = "llvm_frame.rs"]
 mod frame;
+#[path = "llvm_inplace.rs"]
+mod inplace;
 // A20: the effect summary decides `alloc` with the emitter's own rules for literals in the frame.
 pub(crate) use escape::{is_std_array_map, staying_locals};
 pub(crate) use frame::frame_bytes;
@@ -2872,6 +2878,22 @@ type EmittedWithReachability = (
     BTreeMap<String, u8>,
 );
 
+/// `module` with the standard builders lowered before code generation, after the type, ownership and
+/// effect checks: the continuations of resolved `std::Maybe` / `std::Result` CEs are inlined into
+/// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
+/// made (PR66). A coverage build keeps those calls, because it counts the body of the function that
+/// makes the value.
+fn lower_std_builders<'a>(
+    module: &'a CheckedModule,
+    instrumentation: Instrumentation<'_>,
+) -> std::borrow::Cow<'a, CheckedModule> {
+    let module = ce_inline::inline_std_sync_ces(module);
+    if instrumentation.coverage.is_some() {
+        return module;
+    }
+    io_direct::run_direct_io(module)
+}
+
 fn emit_program_tracked_with_reachability(
     module: &CheckedModule,
     entry: Entry,
@@ -2880,9 +2902,7 @@ fn emit_program_tracked_with_reachability(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<EmittedWithReachability, Diagnostic> {
-    // PM29 Phase 1: inline resolved `std::Maybe` / `std::Result` CE continuations directly into
-    // `match` control flow after type/ownership/effect checks have completed.
-    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    let inlined_module = lower_std_builders(module, instrumentation);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -3652,6 +3672,12 @@ fn emit_program_in_sections(
         wasm_noinline,
         range_flags,
         drop_plan,
+        consuming_calls: !io_direct::watches(module),
+        conventions: if drop_plan == DropPlanMode::Static && instrumentation.debug.is_none() {
+            inplace::conventions(module, &emitted)
+        } else {
+            inplace::Conventions::default()
+        },
         strings: string_form,
         overflow: crate::overflow::active().map(overflow_emit::Report::new),
         unroll_hints: !NO_UNROLL_HINTS.get(),
@@ -5461,9 +5487,9 @@ fn emit_program_sections_direct(
     concurrency: ConcurrencyTraits,
     exhausted: &mut bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
-    // PM29 Phase 1: apply the same std::Maybe / std::Result CE inlining to structured-section
-    // codegen-unit emission as `emit_program_tracked_with_reachability`.
-    let inlined_module = ce_inline::inline_std_sync_ces(module);
+    // Apply the same builder lowering to structured-section codegen-unit emission as
+    // `emit_program_tracked_with_reachability`.
+    let inlined_module = lower_std_builders(module, instrumentation);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
@@ -5587,6 +5613,8 @@ struct WorkerGlobalsTemplate {
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     drop_plan: DropPlanMode,
+    consuming_calls: bool,
+    conventions: inplace::Conventions,
     strings: StringForm,
     unroll_hints: bool,
     function_names: std::sync::Arc<[String]>,
@@ -5623,6 +5651,8 @@ impl WorkerGlobalsTemplate {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            consuming_calls: self.consuming_calls,
+            conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -6038,6 +6068,11 @@ struct Globals {
     range_flags: RangeFlags,
     /// What the emitter writes where the plan of a body shows that a local has moved (PR62).
     drop_plan: DropPlanMode,
+    /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
+    /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
+    consuming_calls: bool,
+    /// Which parameters of each function come back where its caller has them (PR64).
+    conventions: inplace::Conventions,
     /// The form of the strings that the program makes (PM03).
     strings: StringForm,
     /// The sites of the integer overflow report, while an `overflow::Scope` is alive (A23).
@@ -6106,6 +6141,8 @@ impl Globals {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            consuming_calls: self.consuming_calls,
+            conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
@@ -6252,6 +6289,8 @@ impl Default for Globals {
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             drop_plan: DropPlanMode::DEFAULT,
+            consuming_calls: false,
+            conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
             overflow: None,
             unroll_hints: true,
@@ -6587,22 +6626,9 @@ fn closure_wrappers(
                 values.push(apply.closure_capture_value(function, count, index, "%env"));
             }
             values.push("%argument".into());
-            let mut passed = Vec::with_capacity(values.len());
-            for (value, ty) in values.iter().zip(&function.signature.parameters) {
-                if facts::promoted_param(ty, module).is_some() {
-                    let slot = apply.spill(ty, value);
-                    passed.push(format!("ptr {slot}"));
-                } else {
-                    passed.push(format!("{} {value}", apply.ty(ty)));
-                }
-            }
+            let passed = apply.pass_values(id, 0, &values);
             let result = apply.ty(&function.signature.result);
-            let value = apply.emit_fastcc_call(
-                &function.signature.result,
-                &format!("@tz.fn.{name}"),
-                &passed,
-                None,
-            );
+            let value = apply.emit_fastcc_call(id, 0, &format!("@tz.fn.{name}"), &passed, None);
             let release = apply.label();
             let done = apply.label();
             apply.branch("%borrow", &done, &release);
@@ -6694,17 +6720,10 @@ fn closure_wrappers(
                     }
                 }
                 if count < arity {
-                    let ty = &function.signature.parameters[count];
-                    if facts::promoted_param(ty, module).is_some() {
-                        let slot = apply.spill(ty, "%argument");
-                        values.push(format!("ptr {slot}"));
-                    } else {
-                        values.push(format!("{} %argument", apply.ty(ty)));
-                    }
+                    values.push(apply.pass_value(id, count, count, "%argument"));
                 }
                 let result = apply.ty(&function.signature.result);
-                let value =
-                    apply.emit_fastcc_call(&function.signature.result, &worker, &values, None);
+                let value = apply.emit_fastcc_call(id, count, &worker, &values, None);
                 apply.instruction(format!("ret {result} {value}"));
                 apply.begin(&owned);
             } else if count + 1 < arity {
@@ -6742,21 +6761,8 @@ fn closure_wrappers(
             apply.instruction(format!("call void @tz.free(ptr {env})"));
         }
         let (value, result) = if values.len() == arity {
-            let mut passed = Vec::with_capacity(values.len());
-            for (value, ty) in values.iter().zip(&function.signature.parameters) {
-                if facts::promoted_param(ty, module).is_some() {
-                    let slot = apply.spill(ty, value);
-                    passed.push(format!("ptr {slot}"));
-                } else {
-                    passed.push(format!("{} {value}", apply.ty(ty)));
-                }
-            }
-            let value = apply.emit_fastcc_call(
-                &function.signature.result,
-                &format!("@tz.fn.{name}"),
-                &passed,
-                None,
-            );
+            let passed = apply.pass_values(id, 0, &values);
+            let value = apply.emit_fastcc_call(id, 0, &format!("@tz.fn.{name}"), &passed, None);
             (value, function.signature.result.clone())
         } else {
             let value = apply.make_closure(id, &values);
@@ -7215,18 +7221,11 @@ fn dyn_adapter(
         values.push((ty.clone(), format!("%a{index}")));
     }
     let count = function.parameters.len();
-    let mut passed = Vec::with_capacity(count);
-    for (ty, value) in &values[..count] {
-        if facts::promoted_param(ty, module).is_some() {
-            let slot = adapter.spill(ty, value);
-            passed.push(format!("ptr {slot}"));
-        } else {
-            passed.push(format!("{} {value}", adapter.ty(ty)));
-        }
-    }
+    let passed = adapter.pass_values(id, 0, values[..count].iter().map(|(_, value)| value));
     let emitted_name = adapter.globals.function_name(id).to_owned();
     let mut ty = function.signature.as_type().after_arguments(count);
-    let mut value = adapter.emit_fastcc_call(&ty, &format!("@tz.fn.{emitted_name}"), &passed, None);
+    let mut value =
+        adapter.emit_fastcc_call(id, 0, &format!("@tz.fn.{emitted_name}"), &passed, None);
     for (argument_type, argument) in &values[count..] {
         (value, ty) = adapter.apply_value(&value, &ty, Some((argument_type, argument)), false);
     }
@@ -9395,6 +9394,9 @@ struct FunctionEmitter<'a, 'b> {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
+    /// The slots of the closures that the calls around this point use where they are, once they have
+    /// evaluated arguments that take them. A read there copies the closure instead of moving it.
+    lent_closures: Vec<String>,
     readonly_byval_locals: BTreeSet<usize>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
     borrowed_slot_paths: BTreeMap<String, Vec<Vec<usize>>>,
@@ -9447,13 +9449,34 @@ struct FunctionEmitter<'a, 'b> {
     /// PR57: slots unconditionally moved out in the current basic block (cleared in `begin`,
     /// removed on bind/assign); `drop_slot` skips them to avoid dead `@tz.free(null)` calls.
     moved_slots: BTreeSet<String>,
-    /// PR62: which locals need neither a zero store nor a drop where they have moved, the local that
-    /// each slot in `scopes` belongs to, and what the body written so far has moved.
+    /// PR62: which locals need neither a zero store nor a drop where they have moved, and what the
+    /// body written so far has moved.
     drop_plan: drop_plan::DropPlan,
-    slot_owners: BTreeMap<String, usize>,
     written_moves: BTreeMap<usize, drop_plan::WrittenMoves>,
     /// The slot in which the audit notes the moves of each static local that the body has come to.
     audited_moves: BTreeMap<usize, String>,
+    /// PR63: whether a local may take over the slot of another one, and whether the plan has failed
+    /// for a local that gave its slot away, so that `emit` has to write the body without that.
+    hands_over: bool,
+    plan_failed: bool,
+    givers: BTreeSet<usize>,
+    /// PR63: the slots of locals in which branches that are being written meet.
+    meeting_slots: BTreeSet<String>,
+    /// PR63: the slots of the elements of each tuple that has no slot for all of it.
+    part_slots: BTreeMap<usize, Vec<String>>,
+    /// PR63: the slot of each parameter that keeps its value from round to round of a self tail call,
+    /// and the stores of the entry block that fill them.
+    homes: BTreeMap<usize, String>,
+    entry_lines: Vec<String>,
+    /// PR63: whether a round gives one of the `homes` another value.
+    homes_written: bool,
+    /// PR64: how the function returns its result, if a part of it comes back in the storage of a
+    /// parameter.
+    convention: Option<std::sync::Arc<inplace::Convention>>,
+    /// PR64: where the pointers to parts of slots point.
+    part_spots: BTreeMap<String, inplace::Spot>,
+    /// PR64: whether the next block to write is at the end of the body.
+    ends_body: bool,
     /// Whether `drop_value` traps if the value owns something, instead of dropping it.
     auditing: bool,
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
@@ -9479,7 +9502,7 @@ struct FunctionEmitter<'a, 'b> {
     next_block: usize,
     block: String,
     back_edges: Vec<(String, Vec<String>)>,
-    scopes: Vec<Vec<(String, Type)>>,
+    scopes: Vec<Vec<drop_plan::Owned>>,
     loop_targets: Vec<LoopTargets>,
     try_targets: Vec<TryTarget>,
     has_early_return: bool,
@@ -9510,6 +9533,9 @@ struct BorrowedCall {
     target: ClosureTarget,
     symbol: String,
     captures: Vec<String>,
+    /// The length of `FunctionEmitter::lent_closures` without the closure that holds the captures, if
+    /// it is there.
+    lent: Option<usize>,
     cleanup: Vec<(Type, String, Vec<Frame>)>,
 }
 
@@ -10208,6 +10234,8 @@ fn emit_typed_builtin(
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
         drop_plan: shared_globals.drop_plan,
+        consuming_calls: shared_globals.consuming_calls,
+        conventions: std::sync::Arc::clone(&shared_globals.conventions),
         strings: shared_globals.strings,
         unroll_hints: shared_globals.unroll_hints,
         spawns: shared_globals.spawns,

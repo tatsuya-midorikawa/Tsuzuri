@@ -2992,10 +2992,13 @@ impl FunctionEmitter<'_, '_> {
         argument: &TypedExpr,
         arity: usize,
         single_shot: bool,
-        later_mutates: bool,
+        later: &[&TypedExpr],
         drop_before_end: bool,
     ) -> CallbackArg {
         let is_place = self.is_place(argument);
+        let later_mutates = later
+            .iter()
+            .any(|later| call_specialization::may_mutate(later, self.module));
         if (!is_place || !later_mutates)
             && let Some(target) =
                 call_specialization::target(argument, &self.known_closures, self.module)
@@ -3011,7 +3014,7 @@ impl FunctionEmitter<'_, '_> {
                     if let Some(call) = self.prepare_taken_place_call(argument, target) {
                         return CallbackArg::Borrowed(call);
                     }
-                } else if !is_place
+                } else if !self.is_place(call_specialization::transparent(argument, self.module))
                     && target.bound > 0
                     && function.signature.parameters[..target.bound]
                         .iter()
@@ -3026,9 +3029,10 @@ impl FunctionEmitter<'_, '_> {
                         target,
                         symbol: format!("@tz.fn.{}", self.globals.function_name(target.function)),
                         captures,
+                        lent: None,
                         cleanup: Vec::new(),
                     });
-                } else if let Some(call) = self.prepare_borrowed_call(argument, target) {
+                } else if let Some(call) = self.prepare_borrowed_call(argument, target, later) {
                     return CallbackArg::Borrowed(call);
                 }
             }
@@ -3077,6 +3081,7 @@ impl FunctionEmitter<'_, '_> {
             };
         }
         if !later_mutates
+            && !self.frees_lent(argument, later)
             && argument.ty.is_copy(&self.module.types())
             && !(drop_before_end && !self.clones_on_take(argument))
         {
@@ -3140,6 +3145,7 @@ impl FunctionEmitter<'_, '_> {
             target,
             symbol,
             captures,
+            lent: None,
             cleanup,
         })
     }
@@ -3152,25 +3158,14 @@ impl FunctionEmitter<'_, '_> {
                 target,
                 captures,
             } => {
-                let function = &self.module.functions[target.function];
-                let mut parts = Vec::with_capacity(captures.len() + 1);
-                for (ty, value) in captures {
+                let mut values: Vec<String> = Vec::with_capacity(captures.len() + 1);
+                for (_, value) in captures {
                     self.forget_temporary(value);
-                    if facts::promoted_param(ty, self.module).is_some() {
-                        let slot = self.spill(ty, value);
-                        parts.push(format!("ptr {slot}"));
-                    } else {
-                        parts.push(format!("{} {value}", self.ty(ty)));
-                    }
+                    values.push(value.clone());
                 }
-                if facts::promoted_param(argument.0, self.module).is_some() {
-                    let slot = self.spill(argument.0, argument.1);
-                    parts.push(format!("ptr {slot}"));
-                } else {
-                    parts.push(format!("{} {}", self.ty(argument.0), argument.1));
-                }
-                let result_ty = function.signature.result.clone();
-                self.emit_fastcc_call(&result_ty, symbol, &parts, None)
+                values.push(argument.1.to_owned());
+                let passed = self.pass_values(target.function, 0, &values);
+                self.emit_fastcc_call(target.function, 0, symbol, &passed, None)
             }
             CallbackArg::Closure {
                 value,
@@ -3287,16 +3282,12 @@ impl FunctionEmitter<'_, '_> {
             }
             if callback_slots.contains(&index) {
                 let single_shot = !(instance.builtin == Builtin::CondWaitWith && index == 2);
-                let later_mutates = eval_order[step + 1..]
+                let later: Vec<&TypedExpr> = eval_order[step + 1..]
                     .iter()
-                    .any(|&later| call_specialization::may_mutate(&arguments[later], self.module));
-                callbacks[index] = Some(self.prepare_callback(
-                    argument,
-                    1,
-                    single_shot,
-                    later_mutates,
-                    drop_before_end,
-                ));
+                    .map(|&later| &arguments[later])
+                    .collect();
+                callbacks[index] =
+                    Some(self.prepare_callback(argument, 1, single_shot, &later, drop_before_end));
             } else if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
                 values[index] = self.operand_borrow(argument, operand, &mut borrow_cleanup);
             } else {
@@ -3481,7 +3472,7 @@ impl FunctionEmitter<'_, '_> {
             };
         let result_ty = self.module.functions[id].signature.result.clone();
         let arg = format!("{} {closure}", self.ty(&argument.ty));
-        let result = self.emit_fastcc_call(&result_ty, &symbol, &[arg], None);
+        let result = self.emit_fastcc_call(id, 1, &symbol, &[arg], None);
         if drop_after {
             self.drop_framed(&argument.ty, &closure, &frames);
         }

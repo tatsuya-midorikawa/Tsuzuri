@@ -229,32 +229,42 @@ fn the_environment_chooses_the_mode_and_a_wrong_name_is_an_error() {
     );
 }
 
-/// The fixture writes down the order of its drops and compares the blocks that it allocates and
-/// frees; its expected values follow from the rules of the language, worked out by hand.
+/// The fixtures compare the blocks that they allocate and free, and one writes down the order of its
+/// drops; their expected values follow from the rules of the language, worked out by hand.
 #[test]
 fn every_mode_drops_the_same_values_in_the_same_order() {
-    let root = Scratch::new("drop-plan-run");
-    std::fs::write(
-        root.0.join("Main.tz"),
-        include_str!("fixtures/drop_plan/Main.tz"),
-    )
-    .unwrap();
-    for mode in MODES {
-        for target in ["native", "wasm32"] {
-            for level in ["-O0", "-O3"] {
-                let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-                    .args(["test", level, "--target", target])
-                    .arg(&root.0)
-                    .env("TSUZURI_CACHE_DIR", root.0.join("cache"))
-                    .env("TSUZURI_DROP_PLAN", mode.name())
-                    .output()
-                    .unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(
-                    output.status.success() && stdout.contains("10 passed; 0 failed"),
-                    "{mode:?} {target} {level}\n{stdout}\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+    for (name, source, passed) in [
+        (
+            "drop-plan-run",
+            include_str!("fixtures/drop_plan/Main.tz"),
+            "11 passed; 0 failed",
+        ),
+        // Calls that consume a function value, and arguments that take what their call borrows (PR65).
+        (
+            "consuming-calls",
+            include_str!("fixtures/consuming_calls/Main.tz"),
+            "13 passed; 0 failed",
+        ),
+    ] {
+        let root = Scratch::new(name);
+        std::fs::write(root.0.join("Main.tz"), source).unwrap();
+        for mode in MODES {
+            for target in ["native", "wasm32"] {
+                for level in ["-O0", "-O3"] {
+                    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                        .args(["test", level, "--target", target])
+                        .arg(&root.0)
+                        .env("TSUZURI_CACHE_DIR", root.0.join("cache"))
+                        .env("TSUZURI_DROP_PLAN", mode.name())
+                        .output()
+                        .unwrap();
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success() && stdout.contains(passed),
+                        "{name} {mode:?} {target} {level}\n{stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
             }
         }
     }

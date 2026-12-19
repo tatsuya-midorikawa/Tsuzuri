@@ -1701,7 +1701,7 @@ pub(super) fn wrapper(
         "@tz.fn.{}",
         emitter.globals.function_name(emitter.function_id)
     );
-    let value = emitter.emit_fastcc_call(result, &symbol, &values, None);
+    let value = emitter.emit_fastcc_call(emitter.function_id, 0, &symbol, &values, None);
     for back in copy_backs {
         match back {
             CallbackCopyBack::Scalar {
@@ -2144,7 +2144,7 @@ fn objc_callable_body(
         "@tz.fn.{}",
         emitter.globals.function_name(emitter.function_id)
     );
-    let value = emitter.emit_fastcc_call(callable_result, &symbol, &values, None);
+    let value = emitter.emit_fastcc_call(emitter.function_id, 0, &symbol, &values, None);
 
     for (slot, dest, c_ty, align, is_bool) in copy_backs {
         if is_bool {

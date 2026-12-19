@@ -1679,6 +1679,20 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// Writes the tag of case `case_id` to the union at `slot`, an aggregate, after the payload.
+    pub(super) fn store_tag(&mut self, ty: &Type, case_id: usize, slot: &str) {
+        if matches!(self.union_layout(ty), UnionLayout::TagInPadding { .. }) {
+            self.rewrite_tag_if_in_padding(ty, case_id, slot);
+        } else {
+            let tag = self.value(format!(
+                "getelementptr inbounds {}, ptr {slot}, i32 0, i32 0",
+                self.ty(ty)
+            ));
+            let tag_ty = tag_type(ty, self.module);
+            self.instruction(format!("store {tag_ty} {case_id}, ptr {tag}"));
+        }
+    }
+
     pub(super) fn construct(
         &mut self,
         ty: &Type,

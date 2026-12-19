@@ -125,6 +125,7 @@ impl FunctionEmitter<'_, '_> {
             target,
             symbol,
             captures,
+            lent: None,
             cleanup: Vec::new(),
         })
     }
@@ -286,6 +287,7 @@ impl FunctionEmitter<'_, '_> {
             target: call.target,
             symbol: call.symbol.clone(),
             captures: loaded[6..].to_vec(),
+            lent: None,
             cleanup: Vec::new(),
         });
         let (callback, snapshot) = if direct.is_none() {
@@ -1537,12 +1539,14 @@ impl FunctionEmitter<'_, '_> {
             target: call.target,
             symbol: call.symbol.clone(),
             captures: loaded[make_captures_start..step_captures_start].to_vec(),
+            lent: None,
             cleanup: Vec::new(),
         });
         let worker_step_direct = step_direct.as_ref().map(|call| BorrowedCall {
             target: call.target,
             symbol: call.symbol.clone(),
             captures: loaded[step_captures_start..].to_vec(),
+            lent: None,
             cleanup: Vec::new(),
         });
 

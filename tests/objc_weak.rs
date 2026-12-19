@@ -534,8 +534,9 @@ fn a_program_without_weak_references_loads_no_code_of_them() {
 
 #[test]
 fn pr57_large_record_with_objc_weak_and_block_drops_and_zeroes() {
-    // PR57 Bug 7: > 64 B records (using `drop_slot_by_field` and `zero_slot_fields`) containing
-    // `ObjC.Weak` and `ObjC.Block` must NOT recurse into their scalar fields; they must emit
+    // PR57 Bug 7: a record that goes by pointer (it needs a drop and has more than 64 B, PR64) and
+    // that `drop_slot_by_field` and `zero_slot_fields` handle, containing `ObjC.Weak` and
+    // `ObjC.Block`, must NOT recurse into their scalar fields; they must emit
     // `objc_destroyWeak`, `_Block_release`, and zeroinitializer stores on move. Only one path moves
     // `b`, and both reach its drop, so the plan of the drops (PR62) keeps the stores.
     let source = with_classes(

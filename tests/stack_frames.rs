@@ -621,3 +621,72 @@ fn caller n =
         );
     }
 }
+
+/// PR64: a temporary that a call gives back in place, and the storage that a caller makes for a part
+/// of a result, begin their lifetime where the callee first writes them, and end it where the value
+/// goes to its owner. A value that a local owns keeps its slot, which no marker ends.
+#[test]
+fn pr64_slots_of_values_that_come_back_in_place_have_paired_lifetime_markers() {
+    let source = r#"
+record Big {
+    a: Vec<i64>,
+    b: Vec<i64>,
+    c: Vec<i64>,
+    d: Vec<i64>,
+    pad: [i64; 64],
+    tag: i64
+}
+
+def make :: i64 -> Big
+fn make n = Big { a: Vec.of_array [n], b: Vec.empty(), c: Vec.empty(), d: Vec.empty(), pad: FixedArray.init (\_ -> 0), tag: n }
+
+def bump :: own Big -> own i64 -> Big
+fn bump x k = { x with tag = x.tag + k }
+
+def parts :: own Big -> (Big * i64 * Big)
+fn parts x =
+    let t = x.tag
+    (x, t, make 3)
+
+def consume :: own Big -> i64
+fn consume x = x.tag + Vec.len (ref x.a)
+
+def caller :: i64 -> i64
+fn caller n =
+    let (a, k, b) = parts (bump (make n) 1)
+    consume a + k + consume b + consume (bump (make (n + 1)) 2)
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let body = body_of(&ir, "caller");
+        let markers = |which: &str| -> Vec<&str> {
+            body.lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    line.strip_prefix(&format!("call void @llvm.lifetime.{which}.p0(i64 -1, ptr "))
+                        .and_then(|rest| rest.strip_suffix(')'))
+                })
+                .collect()
+        };
+        let (starts, ends) = (markers("start"), markers("end"));
+        // The slots of `a` and `b`, which `consume` takes over, have a start but no end; the temporary
+        // `bump (make (n + 1)) 2` has both, around its call.
+        assert!(starts.len() >= 3, "wasm={wasm}\n{body}");
+        assert_eq!(ends.len(), 1, "wasm={wasm}\n{body}");
+        assert!(starts.contains(&ends[0]), "wasm={wasm}\n{body}");
+        let temporary = ends[0];
+        let at = |text: &str| body.find(text).unwrap_or_else(|| panic!("{text}\n{body}"));
+        let start = at(&format!(
+            "call void @llvm.lifetime.start.p0(i64 -1, ptr {temporary})"
+        ));
+        let end = at(&format!(
+            "call void @llvm.lifetime.end.p0(i64 -1, ptr {temporary})"
+        ));
+        let bumped = at(&format!("@tz.fn.Main.bump(ptr {temporary}, i64 2)"));
+        let consumed = at(&format!("@tz.fn.Main.consume(ptr {temporary})"));
+        assert!(
+            start < bumped && bumped < consumed && consumed < end,
+            "{body}"
+        );
+    }
+}

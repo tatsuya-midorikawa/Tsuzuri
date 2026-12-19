@@ -18,6 +18,8 @@ mod gpu;
 mod gpu_spirv;
 #[path = "gpu_vulkan_lowering.rs"]
 mod gpu_vulkan_lowering;
+#[path = "in_place_abi.rs"]
+mod in_place_abi;
 #[path = "llvm_handoff.rs"]
 mod llvm_handoff;
 #[path = "lto.rs"]
@@ -26,6 +28,8 @@ mod lto;
 mod multiversion;
 #[path = "prebuilt_runtime.rs"]
 mod prebuilt_runtime;
+#[path = "slot_forwarding.rs"]
+mod slot_forwarding;
 #[path = "stack_frames.rs"]
 mod stack_frames;
 #[path = "tail_recursion.rs"]

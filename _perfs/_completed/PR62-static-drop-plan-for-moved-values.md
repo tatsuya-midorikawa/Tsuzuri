@@ -275,6 +275,10 @@
   - **CI**: `targets.yml` の linux-arm64 で、所有権のプログラムの差分ファズ（`tests/progfuzz.mjs` の `owned`、20 本）を `TSUZURI_DROP_PLAN=audit` で実行する。
   - **回帰テスト**: `tests/fixtures/drop_plan` に条件式の中のジャンプと、腕ごとに状態が違う `match` を、`tests/drop_plan.rs` に監査が足す検査の形を、`tests/last_use.rs` に条件式の中の `break` を、`src/llvm_drop_plan.rs` に、条件式の中のジャンプと、ジャンプが記録するローカルの単体テストを足した。
   - **修正後の検証**: `--lib` と `suite_codegen`・`suite_ownership` の 1,677 件が `static` で通る。`audit` では、`suite_codegen`・`suite_ownership`・`suite_stdlib`・`suite_types`・`suite_concurrency` の 1,866 件のうち、監査が足す命令を IR の中で数える 9 件だけが失敗し、実行中のトラップはない。`TSUZURI_DROP_PLAN=off` と `static` の出力 IR は、条件式の中にジャンプを持つ `tests/fixtures/drop_plan` を除く 150 ビルド（`benchmarks/algorithm` の 6 件、`examples/`、`tests/fixtures/` の半分）で、修正前とバイト単位で一致する。レビューの全経路の検査（`off` と `static` の IR を関数ごとに並べ、省いたゼロ書き込みと解放が正しいかをすべての経路で調べる道具）は、`tests/fixtures/`・`examples/`・`benchmarks/` の 277 プロジェクトの 84,401 関数で指摘が 0 件である（並べられない 7 関数を除く）。
+- **監査モードの誤検出**（2026-12-19。PR64 の乱数プログラム（`pr62-drop-plan-fuzz.mjs` の seed 2020）が見つけた）: `try` の中のループで、呼び出しがローカルをムーブした後の引数が例外を送出しうる形（`v = keep v (@checked n + 1)`）を、`audit` だけが `Assert` で止めた。この形の出力は、`static`・`off`・変更前の `main` で、値、解放の順序、確保の釣り合いまで一致する。止まったのは `static` の誤りではなく、`audit` の誤検出である。
+  - **原因**: 例外を送出する経路は、ムーブを書いた後のローカルを `make_dynamic` で動的にする。動的になった後に書く代入は、`DropPlan::part` が静的なローカルしか返さないので、ムーブの記録（D12 のビット集合）を 0 に戻さなかった。ローカルが静的な間に書いた、ループの先頭の代入の検査が、次の周で前の周のムーブのビットを読んで止まった。計画の主張（そこでは生存）も実行時の状態も正しい。
+  - **修正**: `drop_replaced` と `drop_replaced_field` は、書き込む場所のローカルを `call_specialization::field_root` で求め、静的かどうかによらず 0 に戻す。`static` と `off` の出力 IR は変わらない。
+  - **回帰テスト**: `tests/fixtures/drop_plan` の `raised_in_a_loop`（例外がなく 2 周する場合と、1 周目で送出する場合。解放の順序を手で求めた）。修正前の `audit` は、前者で止まる。後者は前の周がないので止まらない。
 - **残した項目**:
   - 受け入れ条件の「遅くならず」は、命令数でだけ確かめた。`benchmarks/run-algorithm.mjs` と `benchmarks/run-apps.mjs` の時間の比較は、負荷の低い状態で行う Wave の締めくくりの計測（9 標本）に残す。
   - `Tsuzuri-Reference` の `docs/compiler/options.md` への追記と、`docs/language.md`・`docs/architecture.md` の再合成は、Wave の締めくくりで行う。

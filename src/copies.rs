@@ -72,7 +72,7 @@ fn sites_of(
             continue;
         }
         let single = crate::llvm::call_specialization::single_use_locals(&function.body);
-        let last_uses = crate::llvm::last_use::LastUses::analyze(function, module);
+        let last_uses = crate::llvm::last_use::LastUses::analyze(function, module, false);
         // The body of an owned function borrows its captures, so even their only use copies (B07).
         let lent: BTreeSet<_> = if function.owned_captures {
             function.parameters[..function.capture_count]
