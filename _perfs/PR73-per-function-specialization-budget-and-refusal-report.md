@@ -6,7 +6,7 @@
 | 分類 | 実行速度（コード生成の内部の変更と、報告の追加。Wave 7 の子チケット） |
 | 優先度 | P2（プログラム全体で 1,024 件の予算を超えると、後から出力される関数のコールバックが、通知なしにヒープのクロージャと間接呼び出しになる。別のモジュールにコードを足しただけで、変えていないループが 16 倍の命令数になる例を再現した） |
 | 規模 | S |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR03](_completed/PR03-zero-cost-abstractions.md)（D5: 上限 1,024 と数え方を変えない。D9: 使い切ったプログラムだけ 2 回目を深さ優先で出力する）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md)（関数の並列出力と、特殊化の要求の後決め）, [PB15](_completed/PB15-deduplicate-identical-generated-functions.md)（同じ生成関数の統合）, [PB33](_completed/PB33-on-demand-closure-adapters.md)（クロージャのアダプタの必要時の出力）, [PB07](_completed/PB07-incremental-codegen.md)（codegen unit）, [F15](../_features/_completed/F15-sequential-equivalent-data-parallel.md)（`check --report parallel`）, [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約で特殊化の要求が減ることを、このチケットの報告で確かめる） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -38,7 +38,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
 - 「現状と計測」の生成プログラムの before（関数ごとの実行命令数、`-O0 --emit llvm` のコンパイラの命令数と IR の大きさ、既定の `-O3` のビルド時間）を、同じ計測機で `target/perf/PR73-before` に取ってあること。
 
 ### 停止条件

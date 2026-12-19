@@ -6,7 +6,7 @@
 | 分類 | Wave（実装単位の親チケット。コンパイラが関数名・モジュール名・構文の形で選んでいる速い経路を、どの書き方にも効く仕組みへ置き換える Wave 7。計測 1 件と、コンパイラと標準ライブラリの内部の変更 7 件） |
 | 優先度 | P0（同じ処理を関数型の書き方にすると、手続型の書き方の 1.5〜27 倍の命令数になる形と、要素数の 2 乗になる形が残っている。原因は個々の関数の実装ではなく、コンパイラが認識できた書き方だけを速くしていることにある） |
 | 規模 | XL（子チケット 8 件：`PX08` M・`PR67` S〜M・`PR68` M・`PR69` L・`PR70` XL・`PR71` XL・`PR72` M・`PR73` S。`PR70` と `PR71` は Phase ごとに着地する） |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 後続 | – |
 | 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。関数型の書き方の最初の改善）, [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（`Array` の融合）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の CE の直接下降）, [PM04](_completed/PM04-list-representation.md)（リストの表現）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（`Iter.filter` が参照の要素で使えない不具合。`PR71` の前提）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（macOS で再確保の後にメモリが残る不具合。RSS の比較に影響する）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式をコールバックに渡せない不具合）, [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。GA27〜GA35 を束ねる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の 1 反復目の解放が最後になる不具合。`PR69` の Phase 1 が同じ変更を含む）, [GA31](../_features/_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA34](../_features/_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（部分適用とパイプラインの書き方が型検査を通らない不具合）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX08・PR67・PR68・PR69・PR70・PR71・PR72・PR73 |
@@ -14,14 +14,14 @@
 | 起票 | 2026-12-17（同じ処理を手続型と関数型の書き方で書いた対を約 90 通り測り、コード生成が名前と構文の形で分岐する箇所をソースで確かめた調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 承認の要らない Phase だけで進められる（言語の意味、所有権と借用の規則、外部の ABI、文書に書いた保証を変えない内部最適化と計測の追加）。要承認の決定は 5 つあり、各子チケットが独立した Phase に分けてある（「承認の一覧」） |
 | 改善する劣位 | コンパイラは、std の `Array.map`・`fold`・`filter`、std の `Maybe`・`Result`・`IO` の計算式、組み込みの `List.tail`、`for`・`while` の形を名前と構文で認識して速い経路にしている。同じ意味でも、終端が `fold` でないパイプライン、`let` に束縛したコールバック、`f >> g`、自作のビルダー、`List` と `Seq` のパイプライン、`h :: t` の分解、コールバックを受ける末尾再帰は、認識から外れて遅い経路になる |
-| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、直前の Wave の親チケット（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）と完了の記録（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)） |
+| 手本にする既存実装 | バッチトレインの PR（`AGENTS.md` の CI 節、G70）、直前の Wave の親チケット（[PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）と完了の記録（[PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)） |
 | 主な影響ファイル | `docs/benchmarks.md`, `docs/language.md`, `docs/architecture.md`, `_perfs/README.md`（締めくくりのコミットで再合成・更新する共有ホットスポット。ソースの変更は各子チケットの欄にある） |
 | 計測対象 | `node benchmarks/run-styles.mjs`（`PX08`。書き方の対ごとの 1 要素あたりの実行命令数と比、最大 RSS、`-O0` の結果）、`benchmarks/run-algorithm.mjs`（3 スイートの全実装）、`benchmarks/run-apps.mjs`・`benchmarks/run-build.mjs`（遅くならないことと、ビルド時間が増えないことの確認） |
 
 ## 実装者向け早見
 
 - このチケットは **Wave 7 の親チケット**です。子チケットは 8 件で、すべて `_perfs/` にあります。
-- 強い依存は、前の Wave の親 [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と子チケットです。Wave 6 と同じファイル（`src/llvm/emitter_expr.rs`・`src/llvm_control.rs`・`src/llvm.rs`）を変えるので、Wave 6 のトレインがマージされた後の `main` から始めます（D2）。
+- 強い依存は、前の Wave の親 [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と子チケットです。Wave 6 と同じファイル（`src/llvm/emitter_expr.rs`・`src/llvm_control.rs`・`src/llvm.rs`）を変えるので、Wave 6 のトレインがマージされた後の `main` から始めます（D2）。
 - コミット順は **`PX08` → `PR67` → `PR68` → `PR69` → `PR73` → `PR70` → `PR72` → `PR71`** です（D3）。
 - トレインは 3 本に分けます。1 本目は `PX08`・`PR67`・`PR68`・`PR69`・`PR73`、2 本目は `PR70`、3 本目は `PR72`・`PR71` と締めくくりです（D4）。
 - `PR71` は、機能チケット [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) の Phase 1・2（std の `Filter.next` の書き直しと、借用検査の修正）が入ってから着手します。
@@ -38,7 +38,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
 - 着手時の `main` のコンパイラで、同じ計測機の before を `target/perf/PW07-before` に取ること（D5）。`PX08` のランナーが入った後に、`node benchmarks/run-styles.mjs` の before を取り直す。
 
 ### 停止条件
@@ -254,7 +254,7 @@
 ## 決定事項
 
 - **D1**（委任で決定）: この Wave は、名前と構文の形による分岐を、汎用の仕組みで置き換えることを扱う。特定の関数やベンチマークだけが速くなる変更は入れない。依頼の条件（特定の関数やモジュール、制御構文だけが速くなるのではなく、言語の処理全体として速くなる改修）に合わせる。
-- **D2**（委任で決定）: 親チケットと子チケットは、[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) に強く依存させる。`_perfs/README.md` の Wave の順序の規則どおりである。Wave 6 と同じファイルを変えるうえ、`PR68` は `PR62` の解放計画を、`PR69` は `PR63` の Phase 3 と `PR65` の後のジャンプの出力を前提にする。
+- **D2**（委任で決定）: 親チケットと子チケットは、[PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) に強く依存させる。`_perfs/README.md` の Wave の順序の規則どおりである。Wave 6 と同じファイルを変えるうえ、`PR68` は `PR62` の解放計画を、`PR69` は `PR63` の Phase 3 と `PR65` の後のジャンプの出力を前提にする。
 - **D3**（委任で決定）: コミット順は `PX08` → `PR67` → `PR68` → `PR69` → `PR73` → `PR70` → `PR72` → `PR71` にする。Wave の中の順序は、子チケットの弱い依存で表す。`PR71`・`PR72` は `PR70` に強く依存する。
 - **D4**（委任で決定）: トレインは 3 本に分ける。規模 XL の `PR70`・`PR71` が CI で失敗しても、小さく効果のある 1 本目の着地を妨げないためである。
 - **D5**（委任で決定）: before は、着手時の `main` のコンパイラで取り直す。起票時の値は作業ディレクトリのプログラムで測ったもので、`PX08` のランナーの値と条件が同じとは限らない。

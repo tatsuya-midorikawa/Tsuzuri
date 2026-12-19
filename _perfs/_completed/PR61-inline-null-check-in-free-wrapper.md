@@ -3,13 +3,13 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PR61 |
-| 分類 | 実行速度（ランタイムの小さい変更。Wave 6 の子チケット。[PR62](../PR62-static-drop-plan-for-moved-values.md) が入るまでの対症療法で、Wave の締めくくりで残すかを決める） |
+| 分類 | 実行速度（ランタイムの小さい変更。Wave 6 の子チケット。[PR62](PR62-static-drop-plan-for-moved-values.md) が入るまでの対症療法で、Wave の締めくくりで残すかを決める） |
 | 優先度 | P0（既定のビルドで、`regex` の `Tsuzuri (FP)` の実行命令数が 34% 減ることを IR の差し替えで確かめてある。変更は数行） |
 | 規模 | S |
 | 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)) |
-| 後続 | [PR62](../PR62-static-drop-plan-for-moved-values.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 後続 | [PR62](PR62-static-drop-plan-for-moved-values.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM11](PM11-small-allocator-inline-fast-path.md)（小アロケータの確保側の高速経路のインライン化）, [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`"alloc-family"="tz_small"` による確保と解放の対消滅）, [PB45](PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md)（静的に不要な解放の省略）, [PB49](PB49-dominant-codegen-unit-deterministic-split.md)・[PB50](PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（自動 ThinLTO の分割） |
-| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` の調査に基づく起票。HEAD `97017e1f`、コンパイラ SHA-256 `abe82e4a…`。独立レビューは未実施） |
 | 承認 | 不要（ランタイムの内部関数の変更で、言語の意味・公開 ABI・解放の回数と順序を変えない。判断を D1〜D3 に記録する） |
@@ -22,7 +22,7 @@
 
 - 変えるのは、ランタイムの `@tz.free` の定義です。入口で `icmp eq ptr %pointer, null` を判定し、null ならそのまま戻ります。null でないときだけ、今までの解放関数を呼びます。
 - 対象は、null を判定していない 3 つの変種です。`src/runtime/heap-small-native.ll:19`、`src/runtime/heap-native.ll:17`、`src/runtime/heap-wasm-threads.ll:20` です。ほかの変種（`heap-counting.ll:23`、`heap-host.ll:30`、`heap-wasm.ll:882`、`heap-wasm64.ll:894`）は、すでに入口で判定しています。
-- このチケットは対症療法です。解放を出力しないようにする変更は [PR62](../PR62-static-drop-plan-for-moved-values.md) で行います。`PR62` の後にこの判定を残すかは、Wave の締めくくりで計測して決めます（D3）。
+- このチケットは対症療法です。解放を出力しないようにする変更は [PR62](PR62-static-drop-plan-for-moved-values.md) で行います。`PR62` の後にこの判定を残すかは、Wave の締めくくりで計測して決めます（D3）。
 - **最初に読む**: `src/runtime/heap-small-native.ll` の全体、`src/runtime/heap-counting.ll:23-30`、`src/runtime/heap-small.c:262-266`。
 
 ## 目的
@@ -113,7 +113,7 @@
 
 ## 設計
 
-- 呼び出し箇所ごとに判定を出力する方法（コンパイラ側の変更）は取りません。IR の行数が増え、[PR62](../PR62-static-drop-plan-for-moved-values.md) が呼び出しそのものをなくすからです。
+- 呼び出し箇所ごとに判定を出力する方法（コンパイラ側の変更）は取りません。IR の行数が増え、[PR62](PR62-static-drop-plan-for-moved-values.md) が呼び出しそのものをなくすからです。
 - `@tz.free` の `allockind("free")` は残します。インライン化の前に、LLVM が対消滅を判定できます。インライン化の後は、`tz_small_free` 側の `allockind("free")`（`src/runtime/heap-small.ll:263` 付近の定義）が同じ役割を持ちます。起票時の実験は `allockind("free")` を外した定義で測ったので、付けたままの定義で対消滅のテストと命令数を確かめ直します（D1）。
 - ThinLTO の unit では、`@tz.free` の定義は unit `u00000` にあり、利用者の関数は別の unit にあります。小さい関数は、ThinLTO のインポートで呼び出し側へ入ります。`alwaysinline` は要りません（D4）。起票時の実験は、`alwaysinline` を付けた定義でこの経路の効果を確かめました。
 
@@ -154,7 +154,7 @@
 
 ## 対象外
 
-- 解放呼び出しを出力しないようにすること（[PR62](../PR62-static-drop-plan-for-moved-values.md)）。
+- 解放呼び出しを出力しないようにすること（[PR62](PR62-static-drop-plan-for-moved-values.md)）。
 - 自動 ThinLTO の分割の規則を変えること（PB49・PB50 の範囲）。
 - unit の宣言に `allockind` などの属性を引き継ぐこと。起票時の実験では効果がなかったので、このチケットでは扱わない。
 
@@ -162,7 +162,7 @@
 
 - **D1**（委任で決定）: 判定は `@tz.free` の定義に入れ、`alwaysinline` と `allockind("free")` を両方付ける。対消滅のテストが失敗するときは、`allockind("free")` を外して `tz_small_free` 側の属性に任せる形にする。
 - **D2**（委任で決定）: 対象は null を判定していない 3 つの変種だけにする。すでに判定している変種には `alwaysinline` を足さない。WebAssembly のコードサイズへの影響を測っていないためである。
-- **D3**（委任で決定）: この判定は [PR62](../PR62-static-drop-plan-for-moved-values.md) までの対症療法として入れる。`PR62` の後に残すかは、[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の締めくくりで、判定あり・なしの実行命令数と `__text` を測って決める。
+- **D3**（委任で決定）: この判定は [PR62](PR62-static-drop-plan-for-moved-values.md) までの対症療法として入れる。`PR62` の後に残すかは、[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の締めくくりで、判定あり・なしの実行命令数と `__text` を測って決める。
 - **D4**（委任で決定。実装時。D1 の `alwaysinline` を取りやめる）: 3 つの定義に `alwaysinline` を付けない。`allockind("free")` と `"alloc-family"` は、D1 のとおり残す。同じコンパイラの出力から `alwaysinline` だけを外して比べると、`-O3` では付けなくても LLVM がインライン化し、効果は同じだった。付けると、判定が複写される `-O0`（LLVM バックエンド）・`-Oz` と WebAssembly の threads で大きくなる。クロージャの `alwaysinline` を `-O0`・`-Os`・`-Oz` で外している PM02 の判断とも合う。比較の値は次の表のとおり（`regex` の `tsuzuri_fp`。threads の行は、`RegexEngine.tz` の `find_at` で文を走査する関数だけを書き出したモジュール）。
 
 | 比べた値 | 変更前 | 判定＋`alwaysinline` | 判定だけ（採用） |

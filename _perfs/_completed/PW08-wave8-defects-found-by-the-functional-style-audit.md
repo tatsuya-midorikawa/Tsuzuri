@@ -8,13 +8,13 @@
 | 規模 | XL（子チケット 9 件：`GA27` M〜L・`GA28` M・`GA29` M・`GA30` S・`GA31` S・`GA32` S・`GA33` S〜M・`GA34` S〜M・`GA35` M。トレイン 1 本：D4） |
 | 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), [GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md), [GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md), [GA30](../../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md), [GA31](../../_features/_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md), [GA32](../../_features/_completed/GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md), [GA33](../../_features/_completed/GA33-iter-zip-as-direct-argument-fails-with-e1005.md), [GA34](../../_features/_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md), [GA35](../../_features/_completed/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md) |
 | 後続 | – |
-| 関連 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md)（Wave 7。不具合を見つけた調査。`PR71` が GA27 に、`PR69` の D2 が GA30 と同じ変更に依る）, [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（Wave 6。`PR61` が GA28 と同じ実行時のヒープのファイルを、`PR62`〜`PR65` が GA30 と同じ `src/llvm/emitter_expr.rs` を変える）, [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)（Wave 5。起票時にトレインが進行中。`src/driver.rs`・`src/llvm.rs`・`src/polymorph.rs` が重なる）, [PX07](../PX07-owned-handoff-and-drop-measurement.md)・[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（RSS と書き方の対の計測。GA28 の影響を受ける）, [G70](../../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
+| 関連 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md)（Wave 7。不具合を見つけた調査。`PR71` が GA27 に、`PR69` の D2 が GA30 と同じ変更に依る）, [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（Wave 6。`PR61` が GA28 と同じ実行時のヒープのファイルを、`PR62`〜`PR65` が GA30 と同じ `src/llvm/emitter_expr.rs` を変える）, [PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)（Wave 5。起票時にトレインが進行中。`src/driver.rs`・`src/llvm.rs`・`src/polymorph.rs` が重なる）, [PX07](PX07-owned-handoff-and-drop-measurement.md)・[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（RSS と書き方の対の計測。GA28 の影響を受ける）, [G70](../../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | GA27・GA28・GA29・GA30・GA31・GA32・GA33・GA34・GA35 |
 | 状態 | done |
 | 起票 | 2026-12-17（利用者の指示で、Wave 7 の起票の調査で見つけた不具合チケット 9 件を 1 つの Wave にまとめた。HEAD `1f141874`。独立レビューは未実施） |
 | 承認 | 既定の計画は不要（受理するべきプログラムを受理する修正、言語仕様の記述に動作を合わせる修正、実行時の内部の変更）。要承認は GA29 の D2 だけで、GA29 の手順 4 として分けてある。GA27 の Phase 2 と GA35 は借用検査が受理する範囲を広げるので、PR の前に健全性の独立したレビューを受ける |
 | 改善する劣位 | 同じ処理を関数型の書き方で書くと、型推論の順序、借用検査の契約の扱い、macOS の libc のアロケータの挙動、借用ワーカーのループの判定のために、受理されない、メモリが返らない、解放の順序が仕様と違う、のいずれかになる。手続型の書き方では起きない |
-| 手本にする既存実装 | 不具合のチケットを束ねた Wave（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)。`_features/` の子チケットを `_perfs/` の親が束ねる）、バッチトレインの並列レーン（`AGENTS.md` の CI 節、G70）、依存を前の前の Wave の親に置き換えた前例（[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2） |
+| 手本にする既存実装 | 不具合のチケットを束ねた Wave（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)。`_features/` の子チケットを `_perfs/` の親が束ねる）、バッチトレインの並列レーン（`AGENTS.md` の CI 節、G70）、依存を前の前の Wave の親に置き換えた前例（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2） |
 | 主な影響ファイル | `_features/README.md`, `docs/language.md`, `docs/architecture.md`, `_perfs/README.md`（締めくくりのコミットで更新・再合成する共有ホットスポット。ソースの変更は各子チケットの欄にある） |
 | 計測対象 | GA28 の「再現」の表（macOS、`Vec<i64>` の要素数と回数ごとの `peak memory footprint`）、`benchmarks/run-apps.mjs`・`benchmarks/run-algorithm.mjs`（遅くならないことの確認。GA27 の Phase 1、GA28、GA30 が生成コードを変える） |
 
@@ -39,7 +39,7 @@
 ### 着手条件
 
 - [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) が `done` であること（充足済み）。
-- Wave 5（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインが進行中のときは、そのトレインがマージされた後の `main` から始めること。Wave 6（[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）のトレインが進行中のときも同じ（D2）。
+- Wave 5（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)）のトレインが進行中のときは、そのトレインがマージされた後の `main` から始めること。Wave 6（[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）のトレインが進行中のときも同じ（D2）。
 - 着手時の `main` のコンパイラで、同じ計測機の before を `target/perf/PW08-before` に取ること。GA28 の「再現」の表も、同じコンパイラで取り直すこと。
 
 ### 停止条件
@@ -70,7 +70,7 @@
 ### ほかの Wave との関係
 
 - **Wave 7**: [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) は、GA27 の Phase 1・2 に強く依存します（std のコレクションの関数を `Iter` のアダプタとスライスの反復子の上で扱うため）。[PR69](../PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 の D2 は、GA30 と同じ変更です。GA30 が先に入ったときは、PR69 の Phase 1 に「D2 は GA30 で実装済み」と書きます。[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のベンチマークのソースは、GA29・GA31・GA34 のために型注釈を書いています。直った後に注釈を外すかは、PX08 の実装時に決めます。
-- **Wave 6**: [PX07](../PX07-owned-handoff-and-drop-measurement.md) は、サンプルごとの RSS の増分を測ります。macOS では、この増分に GA28 の分が入ります。[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の原因 C の根拠も、サンプル数を増やしたときの最大 RSS の増分です。
+- **Wave 6**: [PX07](PX07-owned-handoff-and-drop-measurement.md) は、サンプルごとの RSS の増分を測ります。macOS では、この増分に GA28 の分が入ります。[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の原因 C の根拠も、サンプル数を増やしたときの最大 RSS の増分です。
 - **ファイルの重なり**（起票時の「主な影響ファイル」から求めた）:
 
 | Wave 8 の子 | 重なる相手 | 重なるファイル |
@@ -196,7 +196,7 @@
 ## 決定事項
 
 - **D1**（2026-12-17 の利用者の指示）: Wave 7 の起票の調査で見つけた不具合チケット GA27〜GA35 を、Wave 8 として 1 つの親チケットにまとめる。親チケットは、`_features/` の子チケットを束ねた前例（[PW05](PW05-wave5-package-distribution-and-target-conditional-sources.md)）にならい、Wave の親の ID（`PW`）がある `_perfs/` に置く（置き場所は委任で決定）。
-- **D2**（委任で決定）: 子チケットは、完了済みの [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) に依存させる。Wave の順序の規則（`_perfs/README.md`）どおり `PW07` に依存させると、`PR71` が `GA27` に強く依存するので、`PW07` → `PR71` → `GA27` → `PW07` の循環になる。`PW05`・`PW06` にも依存させない。不具合の修正はそれらの変更を前提にせず、GA28 は Wave 6 の RSS の計測に、GA27 は Wave 7 の `PR71` に影響するので、先に直せるほうがよいためである。前の前の Wave の完了済みの親に置き換える形は、[PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2 にならう。ほかの Wave とファイルが重なるので、同じトレインに入れず、後から始める方は先のトレインがマージされた `main` から始める。
+- **D2**（委任で決定）: 子チケットは、完了済みの [PW04](PW04-wave4-idiomatic-functional-performance-parity.md) に依存させる。Wave の順序の規則（`_perfs/README.md`）どおり `PW07` に依存させると、`PR71` が `GA27` に強く依存するので、`PW07` → `PR71` → `GA27` → `PW07` の循環になる。`PW05`・`PW06` にも依存させない。不具合の修正はそれらの変更を前提にせず、GA28 は Wave 6 の RSS の計測に、GA27 は Wave 7 の `PR71` に影響するので、先に直せるほうがよいためである。前の前の Wave の完了済みの親に置き換える形は、[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の D2 にならう。ほかの Wave とファイルが重なるので、同じトレインに入れず、後から始める方は先のトレインがマージされた `main` から始める。
 - **D3**（委任で決定）: トレイン 1 は、影響ファイルが重ならない 3 レーン（型推論、実行時、コード生成）に分ける。レーン A の順は、同じ関数を変える GA29 → GA31 を先に置き、残りを優先度の順（GA34、GA33、GA32）にする。順序は弱い依存で表す。
 - **D4**（委任で決定。2026-12-18 に改めた）: トレインは 1 本にする。起票時は、借用検査を変える GA27・GA35 をトレイン 2 に分けていた。2026-12-18 の依頼の手順（レーン並列、CI を 1 回、1 チケットだけが根の深い失敗をしたらそのコミットを外す）に合わせ、健全性の独立したレビューを PR の前に済ませたうえで、1 本にまとめた。
 - **D5**（委任で決定）: 着手の位置は、Wave 5 のトレインのマージの後で、Wave 6 のトレイン 1 の前を勧める。理由は 3 つある。GA28 は、Wave 6 の `PX07` が測る RSS の増分と、`PW06` の原因 C の根拠に入る。Wave 6 の `PR61` と GA28 は、同じ実行時のヒープのファイル（`heap-native.ll`・`heap-small-native.ll`）を変える。GA27 は Wave 7 の `PR71` の前提である。強い依存ではないので、利用者は順序を変えられる。

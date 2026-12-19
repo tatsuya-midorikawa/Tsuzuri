@@ -6,9 +6,9 @@
 | 分類 | 実行速度（汎用のコード生成と解析の変更。Wave 7 の子チケット） |
 | 優先度 | P1（関数値を仮引数に持つ自己末尾再帰は、関数値が特殊化されないと `-O3` でも 1,000,000 要素でスタックがあふれる。添字で回す再帰は、`for` 版にない境界検査が `-O0` の IR に残る） |
 | 規模 | L |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
 | 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PM09](_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)（不変の共有参照をそのまま転送する再帰のループ化）, [B09](../_features/_completed/B09-local-let-rec.md)（ローカルな `let rec`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`OwnedMove` の仮引数の転送）, [PR01](_completed/PR01-ownership-facts.md)（仮引数とメモリの事実。D7 で捕捉つきの関数を除いた）, [PR02](_completed/PR02-integer-ranges.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md)（区間、帰納的な可変ローカル、カウンター）, [F16](../_features/_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md)（展開のヒント）, [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)（Phase 3: 自己末尾再帰の所有集約値の仮引数）, [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md) |
+| 関連 | [PM09](_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)（不変の共有参照をそのまま転送する再帰のループ化）, [B09](../_features/_completed/B09-local-let-rec.md)（ローカルな `let rec`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`OwnedMove` の仮引数の転送）, [PR01](_completed/PR01-ownership-facts.md)（仮引数とメモリの事実。D7 で捕捉つきの関数を除いた）, [PR02](_completed/PR02-integer-ranges.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md)（区間、帰納的な可変ローカル、カウンター）, [F16](../_features/_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md)（展開のヒント）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（Phase 3: 自己末尾再帰の所有集約値の仮引数）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -42,7 +42,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の子チケットが `done` であること。特に [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 と [PR65](PR65-consuming-call-at-last-use-of-closure-values.md) が、`emit_self_tail_jump` とクロージャの最終使用を変えた後の HEAD から始める。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の子チケットが `done` であること。特に [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 と [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md) が、`emit_self_tail_jump` とクロージャの最終使用を変えた後の HEAD から始める。
 - D1 の承認がないときは Phase 4 に、D8 の承認がないときは Phase 5 に着手しない。Phase 1〜3 は、承認を待たずに進める。
 - before を `target/perf/PR69-before` に取ってあること（「現状と計測」の表と同じ手順）。
 
@@ -63,7 +63,7 @@
 - 範囲解析は、関数を出力する直前に、関数ごとに走ります。`FunctionEmitter::emit` が `crate::ranges::analyze(self.module, self.function, …)` を呼び（`src/llvm/emitter_expr.rs:214-218`）、その後で本体を出力します。ワーカーも同じ `self.function` を解析します。`analyze` は、効果の要約（`src/effects.rs:3605`）と知識グラフ（`src/kg/sites.rs:158`）からも呼ばれます。
 - 自己末尾呼び出しをジャンプにするかどうかは、出力の途中で `is_self`（`1469-1475`）が呼び出しごとに決めます。同じ判定を、`may_self_tail_call`・`expr_has_self_tail`（`423-457`、`loop:` を作るか）、`body_rebinds_promoted_param`（`1734-1774`）、`emit_tail`（`2118-2129`）、知識グラフの `recursion`（`src/kg_capture.rs:1435`・`1444`）が別々に呼びます。範囲解析は、この判定を知りません。
 - メモリ事実は、本体の出力の後で `facts::apply` が付けます。引数 `single_entry` は `self.back_edges.is_empty()` です（`src/llvm/emitter_expr.rs:248-256`）。
-- 出力する対象のモジュールは、`ce_inline::inline_std_sync_ces` が書き換えた後のモジュールです（`src/llvm.rs:2827`・`5383`）。[PR66](PR66-io-direct-run-workers-and-tail-loops.md) の書き換えも同じ場所に入ります。
+- 出力する対象のモジュールは、`ce_inline::inline_std_sync_ces` が書き換えた後のモジュールです（`src/llvm.rs:2827`・`5383`）。[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) の書き換えも同じ場所に入ります。
 
 ### ループにならない形
 
@@ -225,7 +225,7 @@
 `emit_self_tail_jump`（`src/llvm/emitter_expr.rs:1918-2072`）に、次を足します。
 
 - **そのまま転送する仮引数のうち、規則 4・5 のものと、借用ワーカーの借用した仮引数**: 実引数の式を評価しません（規則 2・3 の仮引数は、今の出力のままにします。今も同じ値が `phi` に入っています）。`phi` の入力は `%p{index}` 自身です。所有している仮引数（規則 4 の `own` の関数値など）の格納場所は、`drop_all_except` で解放から外します（`OwnedMove` の `forwarded_slots` と同じ扱い）。
-- **ほかの引数の評価の間**: そのまま転送する仮引数のローカルを、`borrowed_locals` に入れます（`src/llvm_control.rs:472`・`501` と同じ、一時的な登録）。ほかの引数がその仮引数を読むとき、ムーブにならず、[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の最終使用の消費呼び出しにもなりません。評価が済んだら外します。
+- **ほかの引数の評価の間**: そのまま転送する仮引数のローカルを、`borrowed_locals` に入れます（`src/llvm_control.rs:472`・`501` と同じ、一時的な登録）。ほかの引数がその仮引数を読むとき、ムーブにならず、[PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md) の最終使用の消費呼び出しにもなりません。評価が済んだら外します。
 - 借用ワーカーの借用した仮引数は、もともと `borrowed_locals` にあり、スコープの解放の一覧に載っていないので、解放の変更は要りません。
 - 規則 4 が健全である理由: そのまま転送する値は、この関数の実行が始まる前に作られています。本体がフレームのローカルへの借用をその値の中へ入れるには、関数値を呼んで借用を渡すしかありません。関数値の仮引数の型が借用を持たないので、渡せません。関数値の入れ物の述語は、`Mutex` などの書き換えられるセルで借用を持つものを含みません。
 
@@ -242,7 +242,7 @@
 
 - `facts::apply` の `single_entry: bool` を、仮引数ごとの「すべての戻り辺で `%p{index}` 自身が渡るか」の配列に替えます。`self.back_edges` の各要素の `values[index]` を `param_name(index)` と比べて作ります。戻り辺がなければ全部が真です。
 - `provenance` は、偽の仮引数を根として登録しません（今の `continue` と同じ経路）。スタックの格納場所の由来は、テキスト全体で 1 回だけ書き込まれる格納場所だけを追うので（`stored`、`src/llvm_facts.rs:1068-1097`）、ループの中でも同じ規則のままにします。
-- 領域の宣言は、今は本体の先頭（`lines.splice(0..0, …)`）に入ります。ループを持つ関数では、これが `loop:` の中になります。入口ブロックに行を出す一覧を使って、`br label %loop` の前に置きます。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 がその一覧を足していれば、それを使います。なければ、このチケットで `FunctionEmitter` に足します。
+- 領域の宣言は、今は本体の先頭（`lines.splice(0..0, …)`）に入ります。ループを持つ関数では、これが `loop:` の中になります。入口ブロックに行を出す一覧を使って、`br label %loop` の前に置きます。[PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 がその一覧を足していれば、それを使います。なければ、このチケットで `FunctionEmitter` に足します。
 - 捕捉の仮引数の事実は、`parameter_facts` に `capture_count` を渡して、仕様の 3 種類に絞ります。
 
 ### 特別扱いの一般化
@@ -253,9 +253,9 @@
 
 ### Wave 6 のチケットとの関係
 
-- [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 は、32 B を超える所有集約値の仮引数を、反復をまたいで 1 つの格納場所に置きます。その仮引数は `phi` を持たないので、計画の「不変・持ち越し」の分類と、Phase 3 の根の判定の対象になりません。規則 4 のレコード（関数値の入れ物）が 32 B を超える場合は、PR63 の「変わらない引数は書かない」が同じ結果を出します。両方が当てはまるときは、PR63 の経路を優先します。
-- [PR66](PR66-io-direct-run-workers-and-tail-loops.md) は、`IO.run (f …)` を持ち上げた本体の直接呼び出しに書き換えます。書き換えた後の自己呼び出しは、このチケットの計画が通常の自己末尾呼び出しとして分類します。計画は、PR66 の書き換えの後のモジュールに対して作ります。`IO` の関数を見分ける処理は、このチケットに足しません。
-- [PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の消費呼び出しは、そのまま転送する仮引数に対しては、ジャンプの引数の評価の間だけ無効にします（「ジャンプの出力」）。
+- [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) の Phase 3 は、32 B を超える所有集約値の仮引数を、反復をまたいで 1 つの格納場所に置きます。その仮引数は `phi` を持たないので、計画の「不変・持ち越し」の分類と、Phase 3 の根の判定の対象になりません。規則 4 のレコード（関数値の入れ物）が 32 B を超える場合は、PR63 の「変わらない引数は書かない」が同じ結果を出します。両方が当てはまるときは、PR63 の経路を優先します。
+- [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) は、`IO.run (f …)` を持ち上げた本体の直接呼び出しに書き換えます。書き換えた後の自己呼び出しは、このチケットの計画が通常の自己末尾呼び出しとして分類します。計画は、PR66 の書き換えの後のモジュールに対して作ります。`IO` の関数を見分ける処理は、このチケットに足しません。
+- [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md) の消費呼び出しは、そのまま転送する仮引数に対しては、ジャンプの引数の評価の間だけ無効にします（「ジャンプの出力」）。
 
 ## 実装手順
 
@@ -345,7 +345,7 @@
 - 相互再帰（`guaranteed_tail` と `musttail`）。条件も出力も変えない。
 - 末尾でない再帰に、蓄積引数を足してループにする変換。
 - 明示的な `return f x` を末尾位置にすること（D9）。
-- `IO` の関数の再帰（[PR66](PR66-io-direct-run-workers-and-tail-loops.md)）。
+- `IO` の関数の再帰（[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)）。
 - 仮引数の型が借用を持つ関数値（`'s -> ref 'a -> 's` など）を持つ再帰のループ化。型検査が「短い借用を長く生きるセルへ入れられない」ことを保証していると確かめられれば、規則 4 の条件を外せる。別のチケットで確かめる。
 - 長さとの関係（`hi <= xs.length`）のループ不変と、呼び出し箇所の範囲解析の結果を使う初期値（[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の Phase 2）。
 - 展開のヒントを自己末尾のループへ広げること（D9）。
