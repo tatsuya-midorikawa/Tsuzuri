@@ -52,17 +52,16 @@
 //!
 //! # Handing a slot over
 //!
-//! A read with `dead_after` may give its slot to the local that takes the value (PR63), in `static`
-//! mode only, because the audit expects a moved slot to be zero. The emitter still calls
-//! `note_moved`, with no lines, and the local has no lowering to fall back on:
+//! A read with `dead_after` may give its slot to the local that takes the value (PR63,
+//! `llvm_forward.rs`), in `static` mode only, because the audit expects a moved slot to be zero. The
+//! emitter still calls `note_moved`, with no lines, so the giver has no lowering to fall back on:
 //!
 //! - Every exit asks the plan except an exception (`exit` is `None`), so no slot is handed over
 //!   inside a `try` (`try_targets`), as none goes into `moved_slots` there.
-//! - `make_dynamic` of a local that has handed its slot over would drop what is no longer its own.
-//!   The plan must be right about such a local: assert it there.
-//! - Both locals have the slot in their scopes, and an exit on a path without the read still drops
-//!   the first. `slot_owners` knows one owner of each slot, so the entries of `scopes` have to name
-//!   their local then.
+//! - Both locals have the slot in their scopes, where each entry names its local ([`Owned`]): an exit
+//!   on a path without the read still drops the giver.
+//! - Where a giver becomes dynamic after all, its drop would take what is no longer its own.
+//!   [`FunctionEmitter::make_dynamic`] then has the body written again without handing anything over.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -278,11 +277,16 @@ impl DropPlan {
 
     /// Whether `read` moves a whole static local and nothing reads or writes its storage after
     /// that, until the local is bound again.
-    #[cfg_attr(not(test), allow(dead_code))] // PR63 forwards the slot of such a read.
     pub(super) fn dead_after(&self, read: &TypedExpr) -> bool {
         named(read)
             .and_then(|local| self.moves.get(&(key(read.span), local)))
             .is_some_and(|moved| moved.dead_after && self.is_static(moved.root))
+    }
+
+    /// The part of the static local `subject`, a `match` subject, that `binding` moves out of it.
+    pub(super) fn part_taken(&self, binding: usize, subject: usize) -> Option<&[usize]> {
+        let step = self.bindings.get(&binding)?;
+        (step.root == subject && self.is_static(subject)).then_some(step.path.as_slice())
     }
 
     /// Where the place `expression` is in the storage of a static local.
@@ -1206,6 +1210,26 @@ fn parts_at(ty: &Type, path: &[usize], module: &CheckedModule) -> Vec<Path> {
         .collect()
 }
 
+/// Storage that a scope drops at its end.
+#[derive(Clone, Debug)]
+pub(super) struct Owned {
+    pub(super) slot: String,
+    pub(super) ty: Type,
+    /// The local whose value the slot holds, and which part of it, where the parts have slots of
+    /// their own; `None` for a temporary.
+    pub(super) of: Option<(usize, Path)>,
+}
+
+impl Owned {
+    pub(super) fn temporary(slot: &str, ty: &Type) -> Self {
+        Self {
+            slot: slot.to_owned(),
+            ty: ty.clone(),
+            of: None,
+        }
+    }
+}
+
 /// What the emitter has written of the moves of one static local.
 #[derive(Debug, Default)]
 pub(super) struct WrittenMoves {
@@ -1241,19 +1265,28 @@ impl FunctionEmitter<'_, '_> {
             self.audited_moves.insert(id, moves);
             self.audit_filled(id);
         }
-        self.slot_owners.insert(slot.clone(), id);
-        self.scopes.last_mut().unwrap().push((slot, ty.clone()));
+        self.scopes.last_mut().unwrap().push(Owned {
+            slot,
+            ty: ty.clone(),
+            of: Some((id, Path::new())),
+        });
     }
 
-    /// Gives the local `id` the lowering of a local whose state depends on the path.
+    /// Gives the local `id` the lowering of a local whose state depends on the path. If another local
+    /// has its slot, that lowering does not work any more, and `emit` writes the body again.
     pub(super) fn make_dynamic(&mut self, id: usize) {
+        self.plan_failed |= self.givers.contains(&id);
         self.drop_plan.statics.remove(&id);
         self.written_moves.remove(&id);
     }
 
     /// `make_dynamic` for the local that owns `slot`, if a local does.
     pub(super) fn make_slot_dynamic(&mut self, slot: &str) {
-        if let Some(&id) = self.slot_owners.get(slot) {
+        let mut owners = self.scopes.iter().flatten().rev();
+        if let Some((id, _)) = owners
+            .find(|owned| owned.slot == slot)
+            .and_then(|owned| owned.of.clone())
+        {
             self.make_dynamic(id);
         }
     }
@@ -1285,11 +1318,10 @@ impl FunctionEmitter<'_, '_> {
         // A move that the plan does not have. A binding that still names the storage of the subject
         // leaves a hole in the subject, and any other local moves itself.
         let owner = self
-            .locals
-            .get(&local)
-            .and_then(|slot| self.slot_owners.get(slot))
-            .or_else(|| self.drop_plan.owners.get(&local))
-            .copied()
+            .borrowed_locals
+            .contains(&local)
+            .then(|| self.drop_plan.owners.get(&local).copied())
+            .flatten()
             .unwrap_or(local);
         self.make_dynamic(owner);
     }
@@ -1326,11 +1358,22 @@ impl FunctionEmitter<'_, '_> {
 
     /// Drops what `exit` finds in the slot of a local or of a temporary, except the parts that the
     /// plan proves moved; `false` if the slot still needs the drop that reads all of it.
-    pub(super) fn drop_planned(&mut self, slot: &str, ty: &Type, exit: Option<Exit>) -> bool {
-        let Some(&id) = self.slot_owners.get(slot) else {
+    pub(super) fn drop_planned(&mut self, owned: &Owned, exit: Option<Exit>) -> bool {
+        let Owned { slot, ty, of } = owned;
+        let Some((id, part)) = of else {
             return false;
         };
-        let moved = self.moved_parts(id, exit);
+        // What has moved of the part that this slot holds.
+        let moved: Vec<Path> = self
+            .moved_parts(*id, exit)
+            .into_iter()
+            .filter_map(|path| {
+                if part.starts_with(&path) {
+                    return Some(Path::new());
+                }
+                path.strip_prefix(part.as_slice()).map(<[usize]>::to_vec)
+            })
+            .collect();
         if moved.is_empty() {
             return false;
         }
@@ -1338,7 +1381,7 @@ impl FunctionEmitter<'_, '_> {
             self.audit_moved(slot, ty, &moved);
             return false;
         }
-        self.drop_slot_by_field(slot, slot, ty, &moved);
+        self.drop_slot_by_field(Some(*id), slot, ty, &moved);
         true
     }
 
@@ -1353,7 +1396,15 @@ impl FunctionEmitter<'_, '_> {
         {
             self.make_dynamic(root);
         }
-        self.drop_slot(slot, &place.ty, exit);
+        let owned = Owned {
+            slot: slot.to_owned(),
+            ty: place.ty.clone(),
+            of: match place.kind {
+                TypedExprKind::Local(id) => Some((id, Path::new())),
+                _ => None,
+            },
+        };
+        self.drop_slot(&owned, exit);
         if let Some((root, _)) = self.drop_plan.part(place) {
             self.audit_filled(root);
         }
@@ -1399,16 +1450,16 @@ impl FunctionEmitter<'_, '_> {
         moved.iter().any(|other| path.starts_with(other))
     }
 
-    /// Zeroes the storage of `ty` at `pointer`, inside `slot`, after its drop.
-    pub(super) fn zero_dropped(&mut self, slot: &str, ty: &Type, pointer: &str) {
+    /// Zeroes the storage of `ty` at `pointer`, which belongs to `local`, after its drop.
+    pub(super) fn zero_dropped(&mut self, local: Option<usize>, ty: &Type, pointer: &str) {
         let start = self.lines.len();
         self.store_preserving_padding(ty, "zeroinitializer", pointer);
-        if let Some(id) = self.slot_owners.get(slot)
-            && self.drop_plan.is_static(*id)
+        if let Some(id) = local
+            && self.drop_plan.is_static(id)
         {
             let zeroes = start..self.lines.len();
             self.written_moves
-                .entry(*id)
+                .entry(id)
                 .or_default()
                 .zeroes
                 .push(zeroes);
