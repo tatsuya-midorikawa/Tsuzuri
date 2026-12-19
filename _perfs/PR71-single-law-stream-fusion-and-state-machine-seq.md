@@ -6,9 +6,9 @@
 | 分類 | 実行速度（中間のコレクションの確保と往復を除く。汎用のコード生成と std の変更。Wave 7 の子チケット） |
 | 優先度 | P1（`fold` 以外の終端 1.5〜1.7 倍、`Array.scan` 2.85 倍、`List` 2.07〜6.0 倍、`Seq` 27 倍の差を、関数名の一覧を増やさずに除く） |
 | 規模 | XL（Phase 1〜4。Phase ごとに実装・計測・コミットする） |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（今の融合。効果の条件と WASM の規則を引き継ぐ）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（`Iter` の callback の特殊化）, [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter`）, [C07](../_features/_completed/C07-iteration-protocol.md)（`Seq`）, [F08](../_features/_completed/F08-wide-simd-multiversioning.md)（`Array.sum`・`min`・`max` の核）, [F11](../_features/_completed/F11-wasm-memory-limit.md), [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)（`Vec.__into_array`）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（`Vec` の再確保による伸長が macOS で残すメモリ。Phase 2 が `Array.scan` の再確保をなくす）, [PR65](PR65-consuming-call-at-last-use-of-closure-values.md)（`Seq.next` が呼ぶ step のクロージャ） |
+| 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（今の融合。効果の条件と WASM の規則を引き継ぐ）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（`Iter` の callback の特殊化）, [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter`）, [C07](../_features/_completed/C07-iteration-protocol.md)（`Seq`）, [F08](../_features/_completed/F08-wide-simd-multiversioning.md)（`Array.sum`・`min`・`max` の核）, [F11](../_features/_completed/F11-wasm-memory-limit.md), [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)（`Vec.__into_array`）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（`Vec` の再確保による伸長が macOS で残すメモリ。Phase 2 が `Array.scan` の再確保をなくす）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`Seq.next` が呼ぶ step のクロージャ） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -41,7 +41,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` で、仕様の「前提とする他チケットのインターフェース」の 1〜7 が使えること。足りない項目は、止めて報告する（S5）。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` で、仕様の「前提とする他チケットのインターフェース」の 1〜7 が使えること。足りない項目は、止めて報告する（S5）。
 - [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) が `done` であること。Phase 1 は同じ `std/Iter.tz` の `Filter`・`FilterMap` のインスタンスを書き直す。GA27 の前の HEAD では、`Iter.slice (ref xs) |> Iter.filter p` が std の中の `E1014`（`std/Iter.tz:447`）でコンパイルできない【実測】。
 - [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のランナーで、before を `target/perf/PR71-before` に取ってあること。専用の計測機で測る。
 - Phase 4 は、D13 の承認があること。承認がなくても Phase 1〜3 は進める。
@@ -164,7 +164,7 @@
 6. 規則が読めるビルドの設定: `wasm_limited_heap`、デバッグ情報の有無、`overflow_counted`。
 7. `cpu_kernel` が差し替える関数を、汎用のインライン化の対象から外す（設計の「F08 の核との両立」）。
 
-ほかに、[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)（ラムダ式の中の `xs[i]` の境界検査。Phase 1 の `Iter.range` を源にする対）、PR43・PR52 の `FusionEffects`（`callback_disjoint_from`・`expr_disjoint_from`）、F11 の `@tz.wasm.heap_fits`、PR40 の `Vec.__into_array` を使います。Wave 6 との関係: 融合した後に残る builder のローカルの解放は [PR62](PR62-static-drop-plan-for-moved-values.md) の解放計画に任せ、ここでは解放の出力を足しません。アダプタのレコードの受け渡しの複写は PR63・PR64 の範囲で、ここでは扱いません。
+ほかに、[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)（ラムダ式の中の `xs[i]` の境界検査。Phase 1 の `Iter.range` を源にする対）、PR43・PR52 の `FusionEffects`（`callback_disjoint_from`・`expr_disjoint_from`）、F11 の `@tz.wasm.heap_fits`、PR40 の `Vec.__into_array` を使います。Wave 6 との関係: 融合した後に残る builder のローカルの解放は [PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の解放計画に任せ、ここでは解放の出力を足しません。アダプタのレコードの受け渡しの複写は PR63・PR64 の範囲で、ここでは扱いません。
 
 ### Phase 1: `Iter` の連鎖（skip つきの step）
 

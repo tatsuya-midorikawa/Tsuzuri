@@ -6,9 +6,9 @@
 | 分類 | 実行速度（汎用のコード生成の変更。Wave 7 の子チケット） |
 | 優先度 | P0（所有リストをパターンで分解する再帰は、関数型の書き方の基本形である。今は要素数の 2 乗の命令数と確保バイト数がかかる） |
 | 規模 | M |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](_completed/PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PM04](_completed/PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
+| 関連 | [PM04](_completed/PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -37,7 +37,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。[PR62](PR62-static-drop-plan-for-moved-values.md) が入っているときは、ムーブの記録の関数（`read_place` に足されたもの）を確かめておく。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) が入っているときは、ムーブの記録の関数（`read_place` に足されたもの）を確かめておく。
 - before の値を取ってあること（「現状と計測」のプログラム。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーも使う）。
 
 ### 停止条件
@@ -146,7 +146,7 @@ def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
   3. 候補のうち、`t` が読み取り専用のビューにならなかったものを確定する。確定した `t` の span を `bindings` に足し、同じ腕のほかの束縛を `readonly_views` から外す。
 - **出力側の判定**: `match_expression` は、「束縛の射影が `ListTail` の連鎖」「`moves_binding(binding.span)` が真」「`lent` でない」で引き継ぎを選びます。`k` は射影から数えます。`LastUses` に新しい問い合わせは要りません。
 - **先頭の要素を先に値にする理由**: `list_pop_front` は、先頭の chunk が空になるとその chunk を解放します。先頭の要素の別名（`list_locate` が返したポインタ）は、その後は使えません。束縛の一覧を 2 回たどり、1 回目で `t` 以外、2 回目で `t` を処理します。
-- **PR62・PR63 との関係**: 対象のムーブは `read_place` を通すので、[PR62](PR62-static-drop-plan-for-moved-values.md) の解放計画には、通常のローカル全体のムーブとして見えます。空リストの腕では対象が生存し、`::` の腕ではムーブ済みなので、対象は PR62 の「動的ローカル」になり、出口の解放は null の判定だけで終わります（`list_free_chunks`、`src/llvm_list.rs:758-780`）。「対象が `match` の後に読まれない」の判定は `LastUses` の生存の情報を使い、`DropPlan::dead_after` と同じ内容の解析を足しません。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) は 32 B を超える集約値が対象で、16 B のリストの記述子には触れません。
+- **PR62・PR63 との関係**: 対象のムーブは `read_place` を通すので、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の解放計画には、通常のローカル全体のムーブとして見えます。空リストの腕では対象が生存し、`::` の腕ではムーブ済みなので、対象は PR62 の「動的ローカル」になり、出口の解放は null の判定だけで終わります（`list_free_chunks`、`src/llvm_list.rs:758-780`）。「対象が `match` の後に読まれない」の判定は `LastUses` の生存の情報を使い、`DropPlan::dead_after` と同じ内容の解析を足しません。[PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) は 32 B を超える集約値が対象で、16 B のリストの記述子には触れません。
 - **名前による特別扱いとの関係**: 今は、`List.tail` という名前の組み込みを呼んだときだけ O(1) です。この変更で、同じ操作をパターンで書いても同じ `list_pop_front` に乗ります。`Builtin::ListTail` は公開 API なので残します。
 
 ## 実装手順

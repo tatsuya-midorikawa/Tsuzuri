@@ -6,10 +6,10 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（`IO` の関数を `let!` で呼ぶたびの環境の確保と間接呼び出しをなくす。`IO` で書いた再帰のループが、反復ごとにスタックを使わなくなる） |
 | 規模 | M |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
-| 後続 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR65](PR65-consuming-call-at-last-use-of-closure-values.md)) |
+| 後続 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降。`IO` は対象外だった）, [B12](../../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [PM09](PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) |
-| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` の調査に基づく起票。HEAD `97017e1f`、コンパイラ SHA-256 `abe82e4a…`。行番号は HEAD `97017e1f` で確認した。独立レビューは未実施） |
 | 承認 | 不要（`IO` の値を作ってすぐ 1 回実行する箇所だけを書き換える内部最適化で、実行の順序と結果を変えない。定数スタックを言語仕様の保証にはしない。判断を D1〜D11 に記録する） |
@@ -36,7 +36,7 @@
 
 ### 着手条件
 
-- [PX07](../PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
+- [PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
 - before を `target/perf/PR66-before` に取ってあること。
 
 ### 停止条件
@@ -68,7 +68,7 @@
 - `docs/language/04-computation-and-concurrency.md:187-189` は、明示の `IO { ... }` が単一の遅延サンクに展開されることと、同じ `IO` の値を複数回実行できることを書いています。
 - `docs/language/06-numerics-recursion-abi.md:378`・`383` は、関数値を介した呼び出しを末尾呼び出しの保証の対象外としています。
 
-計測（条件は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 - `regex` の `tsuzuri_fp` を `bench <コーパス> 0 400` で実行したときのプロファイル（`sample`）で、スタックの最大の深さは 406 段でした。
 - 1 サンプルあたりの最大 RSS の増分は、`regex` の `tsuzuri_fp` が 1.14 MiB、`deflate` が 0.44 MiB、`dijkstra` が 1.36 MiB です（[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) の表）。複製による分と、再帰で残る分の内訳は測っていません。
@@ -199,7 +199,7 @@
   - `suite_codegen`・`suite_ownership`・`suite_frontend` の全体（1,354 件中 1,353 件。`alloc_contracts::std_allocation_contracts_hold_on_native_and_wasm32_at_o0_and_o3` は、ほかのレーンの負荷の中で子プロセスが 30 秒の制限を超え、単独の実行では通った）、`coverage::`（9 件。`coverage_counts_functions_whose_io_values_run_at_once` を追加）、`tests/computations.mjs`、`tests/features.mjs` の全 112 スイート（32,899 件）、`tests/debugger.mjs`（`IO` を使うケースはない）、`io`・`stack`・`stack_overflow`・`user_drop`・`codegen_units`・`control`・`examples`・`allocator`・`small_allocator`・`domain`・`fast_backend`・`tzroutine`・`os`・`e2e`・`repl`・`script`・`trap_return`・`packages` の各 `.mjs`、`tsuzuri test --doc std`（`-O0` と `-O3` で各 1,888 件）を通した。`--backend fast`（`-O0`）では、8 本の小さなプログラムの出力が before と一致し、before がスタックの枯渇で止まる 1,000,000 回の再帰が完走することを確かめた。
 - **計測**（Apple M1 Max、macOS、Apple clang 21.0.0、`-O3 --cpu generic --no-kg`、既定の自動 ThinLTO。before は `origin/main` `f74e03dd0` の release ビルド、SHA-256 `4a1b5073…`。after は、独立レビューの指摘を直した後の release ビルド、SHA-256 `b6aa124e…`。負荷平均は before が 100〜140、after が 20〜50 だったので、時間は比べていない）:
   - `regex` の `tsuzuri_fp` を 400 サンプル実行したときの、スタックの最大の深さ: 396 段 → 9 段（`sample` で 1 秒ずつ採った値の最大）。
-  - [PX07](../PX07-owned-handoff-and-drop-measurement.md) のランナー（`--suite algorithm --samples 3 --lto default`）の、1 サンプルあたりの値:
+  - [PX07](PX07-owned-handoff-and-drop-measurement.md) のランナー（`--suite algorithm --samples 3 --lto default`）の、1 サンプルあたりの値:
 
     | スイート・実装 | 実行命令数 | 最大 RSS（20 サンプル） | 最大 RSS（40 サンプル） | RSS の増分 |
     | --- | ---: | ---: | ---: | ---: |

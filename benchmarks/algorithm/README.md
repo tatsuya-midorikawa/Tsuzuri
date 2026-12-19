@@ -58,15 +58,15 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 
 ### 最新実測スナップショット: `deflate`（Apple M1 Max / macOS arm64 / 1 MiB コーパス）
 
-- **環境**: `tsuzuri 2026.12.14+stable.1`（2026-12-16 Wave 4 `PW04-after`、`dirty: false`、SHA-256 `abe82e4a…`、開発構成 Apple `ld`、生データ `target/perf/PW04-after`）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
+- **環境**: `tsuzuri 2026.12.14+stable.1`（`Tsuzuri`・`Tsuzuri (FP)` の 2 行は 2026-12-20 Wave 6 `PW06-after`、`dirty: false`、SHA-256 `44aa41c3…`、開発構成 Apple `ld`、生データ `target/perf/PW06-after`。他の 8 言語は 2026-12-16 Wave 4 `PW04-after` の値で、再計測していません）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
 - **入力**: 1,048,576 bytes（JSON ログ・ソースコード・周期バイナリレコード・高エントロピー領域の複合コーパス、正規圧縮ストリーム 194,181 B）
 
 ### 1. 処理速度（9 サンプル中央値）
 
 | 言語 | `compress_fast` (ms) | Fast (MiB/s) | `compress_default` (ms) | Default (MiB/s) | `decompress` (ms) | Inflate (MiB/s) | 3種目幾何平均 (ms) | 圧縮後サイズ (Fast / Default) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | 2.081 | 480.5 | 9.239 | 108.2 | 0.883 | 1132.5 | 2.570 | 230,360 / 204,610 B |
-| **Tsuzuri (FP)** | 2.913 | 343.3 | 11.583 | 86.3 | 1.212 | 825.1 | 3.445 | 230,360 / 204,610 B |
+| **Tsuzuri** | 2.064 | 484.5 | 9.168 | 109.1 | 0.883 | 1132.5 | 2.557 | 230,360 / 204,610 B |
+| **Tsuzuri (FP)** | 2.438 | 410.2 | 11.142 | 89.8 | 1.193 | 838.2 | 3.188 | 230,360 / 204,610 B |
 | **C** | 2.233 | 447.8 | 9.042 | 110.6 | **0.843** | **1186.2** | 2.572 | 230,360 / 204,610 B |
 | **C++** | 2.022 | 494.5 | **8.888** | **112.5** | 0.846 | 1182.1 | **2.477** | 230,360 / 204,610 B |
 | **Rust** | **1.903** | **525.5** | 9.002 | 111.1 | 0.941 | 1062.8 | 2.526 | 230,360 / 204,610 B |
@@ -80,8 +80,8 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 
 | 言語 | ピーク RSS: 圧縮 / 展開 (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | 3.27 / 3.06 | 829 / 955 | 963.2（std・ランタイム warm、PB49） | 330.6（std・ランタイム warm、ウォーム ~21 ms） | 121.3 KB / 115.6 KB | 70.0 |
-| **Tsuzuri (FP)** | 3.81 / 4.36 | 860 / 1010 | 1196.2（std・ランタイム warm） | 444.0（std・ランタイム warm） | 123.4 KB / 116.1 KB | 81.0 |
+| **Tsuzuri** | 3.28 / 3.08 | 829 / 955 | 817.5（std・ランタイム warm、PB49） | 251.1（std・ランタイム warm、ウォーム ~21 ms） | 121.3 KB / 115.6 KB | 68.6 |
+| **Tsuzuri (FP)** | 3.81 / 4.38 | 860 / 1010 | 1110.5（std・ランタイム warm） | 435.3（std・ランタイム warm） | 139.6 KB / 132.2 KB | 82.8 |
 | **C** | **3.06 / 2.88** | 836 / 971 | 830.5 | 144.6 | **50.8 KB / 50.1 KB** | **18.4** |
 | **C++** | 4.11 / 2.92 | 795 / 924 | 1383.8 | 1125.0 | 72.0 KB / 69.3 KB | 22.6 |
 | **Rust** | 3.23 / 3.05 | 1085 / 1241 | 2842.3 | 335.5 | 488.8 KB / 396.9 KB | 259.7 |
@@ -91,7 +91,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 43.14 / 39.70 | **764 / 866** | 47.0 (`--check`) | 0 (AOT不要) | 29.9 KB (script) | - |
 | **Python** | 24.27 / 20.61 | 832 / 955 | 644.5 (`py_compile`) | 0 (AOT不要) | 33.4 KB (script) | - |
 
-> 2026-12-16 Wave 4 `PW04-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `abe82e4a…`、生データ `target/perf/PW04-after`）。Wave 4（`PR55`・`PR59`・`PR60`・`PM28`・`PM29`）により `Tsuzuri (FP)` の幾何平均は `4.181 → 3.445 ms`（−17.6%）、`compress_fast` は `3.933 → 2.913 ms`（−25.9%、Go・C# 超）、Strip サイズは `132.2 → 116.1 KB`（−12.2%）へ改善。
+> 2026-12-20 Wave 6 `PW06-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `44aa41c3…`、生データ `target/perf/PW06-after`）は、`Tsuzuri` と `Tsuzuri (FP)` の 2 行だけです。他の 8 言語は Wave 4 `PW04-after` の値です。Wave 6（`PR61`〜`PR66`）の前後（`PW06-before` → `PW06-after`、同じ計測機・静かな時間）で、`Tsuzuri (FP)` の幾何平均は `3.433 → 3.188 ms`（−7.1%）、`compress_fast` は `2.884 → 2.438 ms`（−15.5%）、1 サンプルあたりの実行命令数は `164.32 M → 149.87 M`（−8.8%）に減り、FP と命令型の時間の比は `1.35 → 1.25` になりました。命令型は実行命令数が変わらず（113.49 M）、時間の差（`2.540 → 2.557 ms`、+0.7%）は計測のゆらぎです。ビルド時間は、同じ処理をする命令型でも before と after で 18〜25% 違う（ビルドの実行命令数は同じ）ので、判定に使いません（[docs/benchmarks.md](../../docs/benchmarks.md#ビルド時間の計測条件) の Wave 6 の記録）。`Tsuzuri (FP)` の Strip サイズ 132.2 KB は、Wave 4 の記録値 116.1 KB より大きく、増えたのは Wave 6 の前の `main` の時点です（原因は調べていません。Wave 6 の前後では変わりません）。
 
 ---
 
@@ -122,15 +122,15 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 
 ### 最新実測スナップショット: `regex`（Apple M1 Max / macOS arm64 / 1 MiB コーパス）
 
-- **環境**: `tsuzuri 2026.12.14+stable.1`（命令型他 8 言語の処理速度は Wave 1 独立 3 試行 `PW01-after`・`PW01-regex-t2`・`t3`、`Tsuzuri (FP)` 速度と全 10 実装の RSS・ビルド・サイズは Wave 4 `PW04-after`、`dirty: false`、SHA-256 `abe82e4a…`、開発構成 Apple `ld`）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
+- **環境**: `tsuzuri 2026.12.14+stable.1`（`Tsuzuri`・`Tsuzuri (FP)` の 2 行は、処理速度・RSS・ビルド・サイズとも 2026-12-20 Wave 6 `PW06-after` の単一実行、`dirty: false`、SHA-256 `44aa41c3…`、開発構成 Apple `ld`、生データ `target/perf/PW06-after`。他の 8 言語の処理速度は Wave 1 独立 3 試行 `PW01-after`・`PW01-regex-t2`・`t3`、RSS・ビルド・サイズは Wave 4 `PW04-after`）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
 - **入力**: 1,048,576 bytes（構造化ログ・URL/メール・コード設定・IPv4 エンドポイント・UTF-8 テキストの複合コーパス、一致数 `2,151 / 24,407 / 2,616`・FNV-1a チェックサム全言語完全一致）
 
-#### 1. 処理速度（独立 3 試行 × 9 サンプルの中央値と最小〜最大）
+#### 1. 処理速度（他の 8 言語は独立 3 試行 × 9 サンプルの中央値と最小〜最大、`Tsuzuri`・`Tsuzuri (FP)` は Wave 6 の単一実行の 9 サンプル中央値）
 
 | 言語 | `regex_prefilter` (ms) | Prefilter (MiB/s) | `regex_dfa` (ms) | DFA (MiB/s) | `regex_captures` (ms) | Captures (MiB/s) | 3種目幾何平均 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | **0.365** (0.364〜0.369) | **2739.7** | 2.959 (2.866〜2.964) | 338.0 | 0.513 (0.501〜0.515) | 1949.3 | 0.817 (0.814〜0.822) |
-| **Tsuzuri (FP)** | 0.655 | 1526.7 | 9.461 | 105.7 | 0.949 | 1053.7 | 1.805 |
+| **Tsuzuri** | 0.462 | 2164.5 | 2.997 | 333.7 | 0.494 | 2024.3 | 0.881 |
+| **Tsuzuri (FP)** | 0.600 | 1666.7 | 4.636 | 215.7 | 0.602 | 1661.1 | 1.187 |
 | **C** | 0.500 (0.499〜0.677) | 2000.0 | 2.473 (2.399〜2.730) | 404.4 | 0.516 (0.491〜0.518) | 1938.0 | 0.853 (0.847〜0.984) |
 | **C++** | 0.496 (0.436〜0.597) | 2015.6 | 2.489 (2.460〜2.655) | 401.8 | 0.501 (0.498〜0.514) | 1996.3 | 0.850 (0.813〜0.934) |
 | **Rust** | 0.799 (0.795〜0.877) | 1250.8 | 2.982 (2.958〜3.052) | 335.4 | 0.755 (0.754〜0.793) | 1325.0 | 1.236 (1.210〜1.264) |
@@ -141,14 +141,14 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **Python** | 17.717 (17.695〜17.719) | 56.4 | 98.057 (97.444〜98.079) | 10.2 | 20.189 (20.171〜20.267) | 49.5 | 32.720 (32.657〜32.778) |
 
 > **DFA 遷移表の引き方の差異**: C・C++ はマスクも境界検査もなしで表を引き（`regex_engine.c:1728`・`regex_engine.cpp:1314`）、ほかの 7 実装は `& DFA_MASK` でマスクする。`regex_dfa` は同じ仕事ではない。
-> 2026-12-15 Wave 1 独立 3 試行（言語順序を変えた 3 試行、`target/perf/PW01-after`・`PW01-regex-t2`・`t3`）。Wave 3 単一実行は幾何平均 0.838 ms で揺らぎ範囲内（Wave 2/3 は `regex` の走査ループを変更していないため 3 試行値を保持）。太字は全 9 言語と 3 試行の幅が重ならない厳密 1 位のみに付す。
+> 他の 8 言語は 2026-12-15 Wave 1 独立 3 試行（言語順序を変えた 3 試行、`target/perf/PW01-after`・`PW01-regex-t2`・`t3`）の値です。`Tsuzuri`・`Tsuzuri (FP)` は 2026-12-20 Wave 6 `PW06-after` の単一実行（9 サンプル中央値）で、3 試行の幅がないので、太字（全 9 言語と 3 試行の幅が重ならない厳密 1 位）を付けず、順位を主張しません（記録の規約 4）。`Tsuzuri` の Wave 1 の 3 試行値（幾何平均 0.817 ms、`regex_prefilter` 0.365 ms）との差は、0.5 ms 未満の `regex_prefilter` が同じ実行ファイルでも実行ごとに 10〜35% 動くためです。Wave 6 の before 計測（`PW06-before`）は、幾何平均 0.828 ms・`regex_prefilter` 0.390 ms でした。命令型の実行命令数は Wave 6 の前後で変わりません（31.49 M → 31.50 M）。
 
 #### 2. メモリ・SLOC・ビルド速度・バイナリサイズ（RSS 9 回中央値、ビルド 9 回中央値）
 
 | 言語 | ピーク RSS: DFA / Captures (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | 3.56 / 3.75 | 1512 / 1684 | 1132.3（std・ランタイム warm） | 384.1（std・ランタイム warm、ウォーム ~21 ms） | 138.8 KB / 132.2 KB | 96.4 |
-| **Tsuzuri (FP)** | 4.27 / **3.42** | 1614 / 1785 | 2541.5（std・ランタイム warm） | 528.1（std・ランタイム warm） | 221.9 KB / 212.9 KB | 186.8 |
+| **Tsuzuri** | 3.56 / 3.75 | 1512 / 1684 | 1034.1（std・ランタイム warm） | 321.8（std・ランタイム warm、ウォーム ~21 ms） | 138.9 KB / 132.2 KB | 95.8 |
+| **Tsuzuri (FP)** | 4.25 / **3.42** | 1614 / 1785 | 1758.3（std・ランタイム warm） | 461.7（std・ランタイム warm） | 172.8 KB / 164.5 KB | 127.0 |
 | **C** | **2.92 / 2.98** | 1832 / 2010 | 494.7 | 218.7 | **67.4 KB / 66.7 KB** | **31.2** |
 | **C++** | 3.27 / 3.41 | 1428 / 1591 | 1728.3 | 1249.6 | 73.8 KB / 68.1 KB | 42.5 |
 | **Rust** | 3.47 / 3.63 | 1539 / 1682 | 2796.7 | 350.6 | 490.9 KB / 397.1 KB | 269.5 |
@@ -158,7 +158,7 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 38.92 / 38.59 | **1070 / 1186** | 50.1 (`--check`) | 0 (AOT不要) | 45.1 KB (script) | - |
 | **Python** | 22.20 / 22.28 | 1109 / 1235 | 512.7 (`py_compile`) | 0 (AOT不要) | 45.4 KB (script) | - |
 
-> 2026-12-16 Wave 4 `PW04-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `abe82e4a…`、生データ `target/perf/PW04-after`）。Wave 4（`PR56`・`PR57`・`PR59`・`PM28`・`PM29`）により `Tsuzuri (FP)` は `regex_captures` `1.998 → 0.949 ms`（2.11 倍高速化・JS 超）、幾何平均 `2.253 → 1.805 ms`（−19.9%・JS 超）、Captures RSS `3.42 MiB` へ改善。
+> 2026-12-20 Wave 6 `PW06-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `44aa41c3…`、生データ `target/perf/PW06-after`）は、`Tsuzuri` と `Tsuzuri (FP)` の 2 行だけです。他の 8 言語は Wave 4 `PW04-after` の値です。Wave 6（`PR61`〜`PR66`）の前後（`PW06-before` → `PW06-after`、同じ計測機・静かな時間）で、`Tsuzuri (FP)` の幾何平均は `1.654 → 1.187 ms`（−28.2%）、`regex_dfa` は `9.765 → 4.636 ms`、`regex_captures` は `1.006 → 0.602 ms`、1 サンプルあたりの実行命令数は `95.84 M → 42.52 M`（−55.6%）、Strip サイズは `201,448 → 168,424 B`（−16.4%）に縮みました。FP と命令型の時間の比は `2.00 → 1.35`（9 サンプルの 2 回の計測で 1.22 と 1.35、41 サンプル 4 回の定常値は 1.11〜1.21）、実行命令数の比は `3.04 → 1.35` です。ビルド時間は、同じ処理をする命令型でも before と after で 9% 違う（ビルドの実行命令数は同じ）ので、判定に使いません（[docs/benchmarks.md](../../docs/benchmarks.md#ビルド時間の計測条件) の Wave 6 の記録）。
 
 ---
 
@@ -189,15 +189,15 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 
 ### 最新実測スナップショット: `dijkstra`（Apple M1 Max / macOS arm64 / 1 MiB コーパス）
 
-- **環境**: `tsuzuri 2026.12.14+stable.1`（2026-12-16 Wave 4 `PW04-after`、`dirty: false`、SHA-256 `abe82e4a…`、開発構成 Apple `ld`、生データ `target/perf/PW04-after`）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
+- **環境**: `tsuzuri 2026.12.14+stable.1`（`Tsuzuri`・`Tsuzuri (FP)` の 2 行は 2026-12-20 Wave 6 `PW06-after`、`dirty: false`、SHA-256 `44aa41c3…`、開発構成 Apple `ld`、生データ `target/perf/PW06-after`。他の 8 言語は 2026-12-16 Wave 4 `PW04-after` の値で、再計測していません）、Apple Clang 21.0.0、`rustc 1.98.1`、`zig 0.16.0`（`ReleaseSafe`）、`go1.27.5`、.NET SDK `10.0.102`、Node.js `v20.19.6`、Python `3.14.7`（`cpu_mode: generic`）
 - **入力**: 1,048,576 bytes（多階層都市道路網 CSV、`V=9,131` 頂点・`E=22,629` 有向辺、`sssp_visited=130,338`・`bidir_reachable=59/64`・全 FNV-1a チェックサム全言語完全一致）
 
 #### 1. 処理速度（9 サンプル中央値）
 
 | 言語 | `dijkstra_build` (ms) | Build (MiB/s) | `dijkstra_sssp` 16Q (ms) | SSSP (queries/s) | `dijkstra_bidir` 64Q (ms) | Bidir (queries/s) | 3種目幾何平均 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | 0.922 | 1084.6 | 4.221 | 3791 | 5.537 | 11559 | 2.783 |
-| **Tsuzuri (FP)** | 2.207 | 453.1 | 5.682 | 2816 | 7.563 | 8462 | 4.560 |
+| **Tsuzuri** | 1.231 | 812.3 | 4.326 | 3699 | 5.477 | 11685 | 3.078 |
+| **Tsuzuri (FP)** | 2.337 | 427.9 | 5.565 | 2875 | 7.600 | 8421 | 4.624 |
 | **C** | **0.735** | **1360.5** | 3.908 | 4094 | 5.147 | 12434 | **2.454** |
 | **C++** | 0.778 | 1284.6 | **3.726** | **4294** | **5.130** | **12475** | 2.460 |
 | **Rust** | 0.966 | 1035.2 | 4.122 | 3882 | 5.398 | 11856 | 2.780 |
@@ -211,8 +211,8 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 
 | 言語 | ピーク RSS: SSSP / Bidir (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Tsuzuri** | 5.19 / 5.77 | 589 / 733 | 676.7（std・ランタイム warm） | 301.2（std・ランタイム warm、ウォーム ~32 ms） | 105.3 KB / 99.4 KB | 65.3 |
-| **Tsuzuri (FP)** | 4.86 / 5.09 | 384 / 542 | 889.6（std・ランタイム warm） | 462.7（std・ランタイム warm） | 123.6 KB / 115.6 KB | 82.0 |
+| **Tsuzuri** | 5.19 / 5.77 | 589 / 733 | 627.4（std・ランタイム warm） | 245.2（std・ランタイム warm、ウォーム ~32 ms） | 105.3 KB / 99.4 KB | 64.0 |
+| **Tsuzuri (FP)** | 4.84 / 5.08 | 384 / 542 | 840.4（std・ランタイム warm） | 323.2（std・ランタイム warm） | 123.6 KB / 115.6 KB | 76.8 |
 | **C** | **4.69 / 4.94** | 648 / 807 | 259.4 | 134.1 | **34.4 KB / 34.2 KB** | **9.8** |
 | **C++** | 5.25 / 5.25 | 541 / 676 | 1210.2 | 1045.4 | 53.5 KB / 51.7 KB | 13.6 |
 | **Rust** | 4.88 / 5.11 | 585 / 709 | 2666.4 | 257.2 | 472.7 KB / 380.9 KB | 245.7 |
@@ -222,5 +222,5 @@ node benchmarks/run-algorithm.mjs target/release/tsuzuri --metrics target/perf/a
 | **JavaScript** | 38.59 / 41.44 | 522 / 637 | 49.1 (`--check`) | 0 (AOT不要) | 17.8 KB (script) | - |
 | **Python** | 27.53 / 27.61 | **300 / 406** | 376.0 (`py_compile`) | 0 (AOT不要) | 12.8 KB (script) | - |
 
-> 2026-12-16 Wave 4 `PW04-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `abe82e4a…`、生データ `target/perf/PW04-after`）。Wave 4 により `Tsuzuri (FP)` の幾何平均は `5.563 → 4.560 ms`（−18.0%、Go 4.708 ms 超え）、ピーク RSS は `4.86 / 5.09 MiB`（命令型・Rust・Zig より省メモリ）を達成。
+> 2026-12-20 Wave 6 `PW06-after`（Apple `ld` 開発構成、`dirty: false`、SHA-256 `44aa41c3…`、生データ `target/perf/PW06-after`）は、`Tsuzuri` と `Tsuzuri (FP)` の 2 行だけです。他の 8 言語は Wave 4 `PW04-after` の値です。Wave 6（`PR61`〜`PR66`）の前後（`PW06-before` → `PW06-after`、同じ計測機・静かな時間）で、`Tsuzuri (FP)` の幾何平均は `4.944 → 4.624 ms`（−6.5%）、`dijkstra_build` は `2.887 → 2.337 ms`（−19.1%）、1 サンプルあたりの実行命令数は `128.43 M → 126.06 M`（−1.8%）に減り、FP と命令型の時間の比は `1.76 → 1.50` になりました。FP の幾何平均 4.624 ms は Go 4.708 ms と同等（差 1.8%）で、C# 4.384 ms より大きく、JavaScript 7.029 ms より小さい値です。ピーク RSS は `4.84 / 5.08 MiB` で、命令型（5.19 / 5.77 MiB）と Rust（4.88 / 5.11 MiB）より小さい値です。命令型の `dijkstra_build`（1 ms 前後）は 1.231 ms と測れ、`PW06-before` の 0.908 ms、Wave 4 の記録値 0.922 ms より高くなりました。命令型の実行命令数は変わらず（79.62 M → 79.49 M）、1 ms 未満の種目は同じ実行ファイルでも実行ごとに 10〜35% 動くので、計測のゆらぎとして扱います。ビルド時間は、同じ処理をする命令型でも before と after で 10〜15% 違う（ビルドの実行命令数は同じ）ので、判定に使いません（[docs/benchmarks.md](../../docs/benchmarks.md#ビルド時間の計測条件) の Wave 6 の記録）。`--strip` の 99.4 KB（100 KB 未満）は、Wave 6 の前後で変わりません。
 

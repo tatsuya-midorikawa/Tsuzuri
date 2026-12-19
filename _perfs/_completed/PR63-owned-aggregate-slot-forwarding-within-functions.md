@@ -4,12 +4,12 @@
 | --- | --- |
 | ID | PR63 |
 | 分類 | 実行速度・サイズ（汎用のコード生成の変更。Wave 6 の子チケット） |
-| 優先度 | P1（関数の中で、所有レコードとタプルの全体の複写をなくす。[PR64](../PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、引数の格納場所をそのまま結果に使う前提になる） |
+| 優先度 | P1（関数の中で、所有レコードとタプルの全体の複写をなくす。[PR64](PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、引数の格納場所をそのまま結果に使う前提になる） |
 | 規模 | L |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
-| 後続 | [PR64](../PR64-in-place-owned-parameter-result-abi.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 後続 | [PR64](PR64-in-place-owned-parameter-result-abi.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`sret`、最終使用の `{ s with ... }` のその場更新）, [PR17](PR17-internal-fastcc-and-small-aggregate-ssa.md)（小さい集約値の SSA 化。32 B 以下は変えない）, [PR35](PR35-self-tail-recursion-unchanged-shared-borrow.md), [PM09](PM09-stack-and-tail-calls.md), [PR56](PR56-match-ref-readonly-copy-payload-views.md) |
-| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` の調査に基づく起票。HEAD `97017e1f`、コンパイラ SHA-256 `abe82e4a…`。行番号は HEAD `97017e1f` で確認した。独立レビューは未実施） |
 | 承認 | 不要（関数の中の値の置き方だけを変える内部最適化。評価順序、解放、トラップ、外部 ABI を変えない。判断を D1〜D4 に記録する） |
@@ -71,7 +71,7 @@
 
 176 B の `LazyDfa` は、この 1 文で 3 回（タプルの組み立て、`$match` への書き込み、束縛への書き込み）複写されます。
 
-計測（条件は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 - `handoff` の 1 バイトあたりの命令数は、`fp` が 27.02、`imp` が 23.03 です。この差（+17%）が、関数の中の受け渡しの費用です。サイクル数は両方とも 9.3 サイクル/バイトで、差はありません。
 - `-O3` の後の `find_at`（単一モジュールで最適化した IR）は、集約値の `phi` が 39 個、`insertvalue` が 651 個、`extractvalue` が 267 個です。
@@ -113,7 +113,7 @@
 
 ### 後続へ提供するインターフェース
 
-- 関数の本体について、「結果（または結果のタプルの第 k 要素）の格納場所が、第 j 仮引数の格納場所と同じ」かを答える関数。[PR64](../PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、書き戻しを省く判定に使う。
+- 関数の本体について、「結果（または結果のタプルの第 k 要素）の格納場所が、第 j 仮引数の格納場所と同じ」かを答える関数。[PR64](PR64-in-place-owned-parameter-result-abi.md) の呼び出し先が、書き戻しを省く判定に使う。
 
 ## 設計
 
@@ -169,8 +169,8 @@
 
 ## 対象外
 
-- 関数をまたぐ受け渡し（[PR64](../PR64-in-place-owned-parameter-result-abi.md)）。
-- レコードを分解して、同じ型のレコードを組み立て直すときの、フィールド単位の格納場所の共有。[PR64](../PR64-in-place-owned-parameter-result-abi.md) の Phase 2 で扱う。
+- 関数をまたぐ受け渡し（[PR64](PR64-in-place-owned-parameter-result-abi.md)）。
+- レコードを分解して、同じ型のレコードを組み立て直すときの、フィールド単位の格納場所の共有。[PR64](PR64-in-place-owned-parameter-result-abi.md) の Phase 2 で扱う。
 - 32 B 以下の集約値の出力の変更。
 - 型付き AST と LLVM IR の間に、汎用の中間表現を足すこと。
 
@@ -178,7 +178,7 @@
 
 - **D1**（委任で決定）: 対象は、32 B を超え、解放が要る所有集約値にする。32 B は PR17・PR20 の閾値（`PROMOTED_BYVAL_THRESHOLD`、`src/llvm_facts.rs:8`）と同じ値である。S2 に当たるときは、64 B との比較を計測して決め直す。
 - **D2**（委任で決定）: 引き継ぎの対象は、[PR62](PR62-static-drop-plan-for-moved-values.md) の静的ローカルだけにする。動的ローカルは今の出力のままにする。
-- **D3**（委任で決定）: `PROMOTED_OWNED_THRESHOLD = 512`・`SRET_THRESHOLD = 256`（`src/llvm_facts.rs:14`・`21`）は、このチケットでは変えない。この 2 つは、中くらいのレコードを LLVM がレジスタへ載せる前提で決めた値で、[PR64](../PR64-in-place-owned-parameter-result-abi.md) が見直す。
+- **D3**（委任で決定）: `PROMOTED_OWNED_THRESHOLD = 512`・`SRET_THRESHOLD = 256`（`src/llvm_facts.rs:14`・`21`）は、このチケットでは変えない。この 2 つは、中くらいのレコードを LLVM がレジスタへ載せる前提で決めた値で、[PR64](PR64-in-place-owned-parameter-result-abi.md) が見直す。
 - **D4**（委任で決定）: Phase 1 → 2 → 3 の順に、それぞれ計測して進める。Phase 3 が S3 に当たるときは、Phase 1・2 だけで閉じて、Phase 3 を別のチケットにする。
 - **D5**（委任で決定）: スロットを渡す側だけでなく、受け取る側も静的ローカルに限る。動的ローカルは、ムーブの後にスロットをゼロにし、出口で中身を読んで解放する。戻り値の格納先として呼び出し先に渡したスロットを LLVM は要素に分けないので、動的ローカルがそこを引き継ぐと、空の値の解放が残る。この条件がないと、既定のビルドの `regex` `tsuzuri_fp` で、`free(NULL)` が 1 サンプルあたり 13 回から 170,869 回に増え、命令数が 64.04 M から 65.39 M に増えた。条件を足すと、`free(NULL)` は 13 回、命令数は 58.24 M になる。
 - **D6**（委任で決定）: S1 の「引き継いだ後に元の名前から読んだらトラップする」検査は足さない。元の名前からの読み出しは所有権検査（E1012）が拒否し、元のローカルの解放は解放計画が決めるので、残る危険は、引き継いだ後に計画が成り立たないと分かる場合だけである。そのときは、引き継ぎを使わずに本体を出力し直す（`Again`）。`benchmarks/algorithm`・`examples/`・`tests/fixtures/`・`benchmarks/` の 233 プロジェクトの 434 ビルドでは、出力し直した本体はなかった。すべての本体を出力し直すように変えたコンパイラで、`--lib` と `suite_codegen`・`suite_ownership`・`suite_types` を実行し、新しい出力の形を調べるテストと、引き継ぎの起きない `-g` のテスト 1 件以外が通ることを確かめた。
@@ -196,9 +196,9 @@
   - `src/llvm_forward.rs` を足した。解放が要る 32 B 超の集約値（`facts::stays_in_slot`）を、関数の中では集約値の SSA 値にしない。Phase 1（分解パターンと、組み立てた直後に分解するタプル）、Phase 2（`match`・`if` の合流）、Phase 3（自己末尾再帰の仮引数）の 3 つを入れた。
   - 分岐の合流は、`if`・`match`・フレームの値の 3 か所にあった出力を `meet_branches` と `Arms` にまとめ、`phi` で合流する形とスロットで合流する形を同じ経路にした。
   - スコープの項目が自分のローカルとフィールドの経路を持つ（`Owned`）ようにして、2 つのローカルが同じスロットを持てるようにした。
-  - 後続の [PR64](../PR64-in-place-owned-parameter-result-abi.md) のために `parameter_holding(expression)` を用意した。式の値が、どの仮引数の格納場所に複写なしで残っているかを答える。自己末尾再帰の戻り辺が、書き戻しを省く判定に使っている。
+  - 後続の [PR64](PR64-in-place-owned-parameter-result-abi.md) のために `parameter_holding(expression)` を用意した。式の値が、どの仮引数の格納場所に複写なしで残っているかを答える。自己末尾再帰の戻り辺が、書き戻しを省く判定に使っている。
 - **起票時の仕様との違い**: 受け取る側も静的ローカルに限る（D5）。Phase 3 は、値がその場に残る仮引数だけを対象にする（D8）。戻り辺を集めるブロック（D9）と、所有集約値の戻り値スロット（D10）を足した。S1 の実行時の検査の代わりに、本体を出力し直す（D6）。
-- **計測条件**: 2026-12-19、Apple M1 Max、macOS 27.2.1、Apple clang 21.0.0（`TSUZURI_CLANG` は未設定、`distribution: none`）、`-O3 --cpu generic --no-kg`、9 標本の中央値。[PX07](../PX07-owned-handoff-and-drop-measurement.md) の `benchmarks/run-handoff.mjs` を使った。[PR61](../PR61-inline-null-check-in-free-wrapper.md) の null 判定は入っていない。
+- **計測条件**: 2026-12-19、Apple M1 Max、macOS 27.2.1、Apple clang 21.0.0（`TSUZURI_CLANG` は未設定、`distribution: none`）、`-O3 --cpu generic --no-kg`、9 標本の中央値。[PX07](PX07-owned-handoff-and-drop-measurement.md) の `benchmarks/run-handoff.mjs` を使った。[PR61](PR61-inline-null-check-in-free-wrapper.md) の null 判定は入っていない。
   - 変更前: [PR62](PR62-static-drop-plan-for-moved-values.md) と、そのレビューの修正までを含む release ビルド（SHA-256 `d3a17b5809f76cd9b792b3326bea1591c54de6e2f6da8f10ac4655eba6d6b2ff`）。負荷平均は `142.51 141.41 125.95` → `107.45 121.88 122.92`。生データは `target/perf/PR63-before`。
   - 変更後: それにこのチケットだけを加えた release ビルド（SHA-256 `6880d48c55f9582fdfe34d65616017135045875aefe5a9734b2f8fc0e9c9bc9a`、`target/perf/PR63-compiler/tsuzuri`）。負荷平均は `88.51 84.00 76.46` → `88.22 94.90 84.79`。生データは `target/perf/PR63-after`（コミットの前に測ったので `dirty: true`）。
   - 変更後のソースツリー識別: `src` `1ae623bb5f76623968835c4aae6094582c0379f9` / `crates` `4288fcf4a56938be68192d16e2dc3148937e3162` / `std` `258cc3772ac4c4ce43232e83d5c64131c7b24c50` / `guide` `99f96874e6acde8d434b0a7ad795a3dddecb646e` / `Cargo.toml` `34233528ee5ec5a076e76ff4961444fa13f694ed` / `Cargo.lock` `cc9a51e3395a56916ccf890a39198987f21bf659`
@@ -212,7 +212,7 @@
 | `--lto full` | `imp` | 23.01 → 23.02 | 38.8 → 37.1 |
 
   - `fp` は `imp` の 1.04 倍（既定）と 0.96 倍（`--lto full`）になった。
-  - 呼び出し 1 回あたりの命令数は 21% 増えた。このうち約 40 命令は、`ret` をまとめたこと（D10）で増えた。値を返す関数をまたぐ複写は、[PR64](../PR64-in-place-owned-parameter-result-abi.md) が対象にする。
+  - 呼び出し 1 回あたりの命令数は 21% 増えた。このうち約 40 命令は、`ret` をまとめたこと（D10）で増えた。値を返す関数をまたぐ複写は、[PR64](PR64-in-place-owned-parameter-result-abi.md) が対象にする。
 - **`benchmarks/algorithm` の命令数**（1 サンプルあたり）:
 
 | スイート・実装 | ビルド | 変更前 | 変更後 | 差 | `free(NULL)`（変更前 → 変更後） |
@@ -241,7 +241,7 @@
 | `dijkstra` `tsuzuri_fp` の全体 | 21 → 16 | 995 → 803 |
 
   - `find_at` の `phi` は、起票時の 39 個が PR62 で 16 個に減っていた。残る 2 個は、`DfaCache` を渡し直すループの仮引数で、どの周でも呼び出しの結果を受け取る。
-  - `insertvalue` は半分にならなかった。残りの多くは、512 B 以下の集約値を値で渡す引数と、256 B 以下の集約値を値で返す戻り値を組み立てる命令である。ポインタで渡す ABI にする [PR64](../PR64-in-place-owned-parameter-result-abi.md) の対象になる。
+  - `insertvalue` は半分にならなかった。残りの多くは、512 B 以下の集約値を値で渡す引数と、256 B 以下の集約値を値で返す戻り値を組み立てる命令である。ポインタで渡す ABI にする [PR64](PR64-in-place-owned-parameter-result-abi.md) の対象になる。
 - **`__text` とビルドの費用**（キャッシュなし、変更前後を交互に 9 回ずつ。命令数はコンパイラのプロセスだけ、CPU 時間は `clang` とリンカを含む。値は中央値の差）:
 
 | プロジェクト | `-O0` の命令数 | `-O0` の CPU 時間 | `-O0` の `__text` | `-O3` の命令数 | `-O3` の CPU 時間 | `-O3` の `__text` |

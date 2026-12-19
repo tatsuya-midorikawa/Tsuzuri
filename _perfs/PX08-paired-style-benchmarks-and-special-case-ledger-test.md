@@ -6,7 +6,7 @@
 | 分類 | 計測基盤（Wave 7 の子チケット。後続の `PR67`〜`PR73` の受け入れ条件を、コマンドで確かめられるようにする。名前による判定の一覧を、テストで固定する） |
 | 優先度 | P0（Wave 7 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | M |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](_completed/PX01-metrics.md) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md), [PX01](_completed/PX01-metrics.md) |
 | 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -21,10 +21,10 @@
 ## 実装者向け早見
 
 - Phase は 2 つで、別々のコミットにします。Phase 1 は計測のランナー、Phase 2 は台帳のテストです。Phase 2 は Phase 1 に依存しません。
-- **Phase 1**: 「仕様」のソースを `benchmarks/styles/` にそのまま置きます。ソースは、起票時のコンパイラで `tsuzuri fmt --check`、`-O3` と `-O0` のビルド、グループごとの結果の一致を確かめてあります。ランナー `benchmarks/run-styles.mjs` は、[PX07](PX07-owned-handoff-and-drop-measurement.md) が足す指標 `instructions` と `free_probe.c` を使います。新しい指標は足しません。
+- **Phase 1**: 「仕様」のソースを `benchmarks/styles/` にそのまま置きます。ソースは、起票時のコンパイラで `tsuzuri fmt --check`、`-O3` と `-O0` のビルド、グループごとの結果の一致を確かめてあります。ランナー `benchmarks/run-styles.mjs` は、[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が足す指標 `instructions` と `free_probe.c` を使います。新しい指標は足しません。
 - **Phase 2**: `tests/std_name_ledger.rs` は、`src/` のテキストを 7 つの型（K1〜K7）で走査し、見つけた箇所をテストの中の表（台帳）と照合します。正規表現のクレートは使いません（新しいクレートは足せません）。起票時の箇所は 130 で、分類は「仕様」の表にあります。
 - 速さや命令数の閾値は、どのテストにも入れません。テストが確かめるのは、結果の一致、記録の形式、台帳との一致です。
-- **最初に読む**: [PX07](PX07-owned-handoff-and-drop-measurement.md) の「仕様」と D2・D3、`benchmarks/metrics.mjs:14-19`（`METRICS`）・`138-221`（`captureRun`・`makeRecord`・`validateRecord`・`writeRecords`）・`292-344`（`measureProcess`）、`benchmarks/run-list-memory.mjs:19-53`・`231`、`tests/std_argument_order.rs:53-62`・`576-617`、`tests/suite_stdlib.rs:55-60`。
+- **最初に読む**: [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「仕様」と D2・D3、`benchmarks/metrics.mjs:14-19`（`METRICS`）・`138-221`（`captureRun`・`makeRecord`・`validateRecord`・`writeRecords`）・`292-344`（`measureProcess`）、`benchmarks/run-list-memory.mjs:19-53`・`231`、`tests/std_argument_order.rs:53-62`・`576-617`、`tests/suite_stdlib.rs:55-60`。
 
 ## 目的
 
@@ -37,13 +37,13 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が閉じていること。[PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` で、`METRICS` に `instructions` があり、`benchmarks/handoff/free_probe.c` と `benchmarks/run-handoff.mjs` があること（`grep -n "instructions" benchmarks/metrics.mjs` と `ls benchmarks/handoff/free_probe.c` で確かめる）。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が閉じていること。[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が `done` で、`METRICS` に `instructions` があり、`benchmarks/handoff/free_probe.c` と `benchmarks/run-handoff.mjs` があること（`grep -n "instructions" benchmarks/metrics.mjs` と `ls benchmarks/handoff/free_probe.c` で確かめる）。
 
 ### 停止条件
 
 - **S1**: `reduce` の `imp-for` の 9 標本（`MODE 0` との差）で、最大と最小の差が中央値の 5% を超える場合。比の計算に使えないので、止めて報告する。起票時は、負荷平均 100〜230 の計測機で約 2% でした。
 - **S2**: 「仕様」のソースのままで、あるグループの変種の出力が基準と一致しない場合。起票時のコンパイラでは全グループが一致しています。一致しないときは Wave 6 の後のコンパイラの不具合なので、ソースを直さずに、プログラム・`MODE`・引数・2 つの出力を報告する。
-- **S3**: [PX07](PX07-owned-handoff-and-drop-measurement.md) の実装が、「仕様」の「PX07 から使うもの」と違う場合（指標の名前、`free_probe:` の行の形、Linux の測り方）。PX07 の実装に合わせ、違いを完了報告に書く。合わせ方が 1 つに決まらないときは止める。
+- **S3**: [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の実装が、「仕様」の「PX07 から使うもの」と違う場合（指標の名前、`free_probe:` の行の形、Linux の測り方）。PX07 の実装に合わせ、違いを完了報告に書く。合わせ方が 1 つに決まらないときは止める。
 - **S4**: Phase 2 の走査の結果が、実行のたびに、またはホストによって変わる場合。
 
 ## 現状と計測
@@ -1456,7 +1456,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 | `REPORT`（16） | `reads the declared name of a function for a report, a diagnostic or debug information; no code depends on it` | K2 K3 | `src/capabilities.rs`: `declared`; `src/contracts.rs`: `purity`・`writes`; `src/effects.rs`: `attribute_span`・`declared_name`; `src/kg/facts.rs`: `chain_names`・`collect`; `src/kg_capture.rs`: `std_function_id`; `src/llvm.rs`: `normalize`; `src/llvm_debug.rs`: `subprogram_name`; `src/ownership/checker_body.rs`: `callee_subject`; `src/parallel_report.rs`: `inspect`・`suggestion`; `src/prove.rs`: `shown`; `src/pure_rules.rs`: `shown`; `src/regions.rs`: `written_name` |
 
 - FFI の null を許す ABI（`src/llvm_abi.rs` の `nullable_to_c`・`nullable_from_c`、`src/llvm_imports.rs` の `data_symbol`。`.expect("std::Maybe has Some")` の箇所）は `CASES` に入ります。std の非公開の基本操作の門（`src/polymorph.rs` の `builtin` にある 22 個のモジュール名の比較）は `PRIVATE` に入ります。
-- 箇所ごとの型と名前は、走査の出力（下の失敗の文）で確かめます。Wave 6 の変更で、箇所は増減します（例: [PR66](PR66-io-direct-run-workers-and-tail-loops.md) が足す `src/llvm_io_direct.rs`）。増えた箇所は、同じ基準で分類します。名前で速い経路を選ぶものは `Performance` にし、担当が決まらないものは `owners` を空にして完了報告に挙げます。
+- 箇所ごとの型と名前は、走査の出力（下の失敗の文）で確かめます。Wave 6 の変更で、箇所は増減します（例: [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) が足す `src/llvm_io_direct.rs`）。増えた箇所は、同じ基準で分類します。名前で速い経路を選ぶものは `Performance` にし、担当が決まらないものは `owners` を空にして完了報告に挙げます。
 
 #### 失敗の文
 
@@ -1544,7 +1544,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - グループの中で `REPS` を変えると、確保をする変種の比が変わります。RSS も、同じ `REPS` の値だけを比べます（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。
 - `budget` の `-O3` のビルドは、起票時の計測機で 13〜21 秒かかりました。`--quick` は関数を 40 個にします。40 個では予算を使い切らないので、`last` も特殊化されます。
 - `free_probe` を読み込ませた実行は、実行命令数の計測に使いません。`--allocator system` のビルドも同じです。既定のビルドは `small` アロケータを使い（`src/driver.rs:4177-4193`、`uses_alloc_counter` の前後）、512 バイト以下の確保は libc に届きません。
-- `TSUZURI_CLANG` と `DYLD_INSERT_LIBRARIES` の注意は、[PX07](PX07-owned-handoff-and-drop-measurement.md) の「落とし穴」と同じです。
+- `TSUZURI_CLANG` と `DYLD_INSERT_LIBRARIES` の注意は、[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「落とし穴」と同じです。
 - Phase 2 の走査は、`str::lines` で行に分けます。`\n` で分けると、CRLF のチェックアウトで「`}` だけの行」の判定が外れます。
 - 走査は行ごとに文字列の状態をやり直すので、複数行の文字列、生文字列、`'"'` の文字リテラルのある行を正しく読めません。その行に判定の型が重なったときは、見つかった箇所を台帳に `Kept` で書きます。
 - 走査が見つけない形があります。補助関数を通した比較、`starts_with` による比較、`builder == "IO"`（`src/computation.rs:2539`）のような変数との比較、`ident("IO.thunk", span)`（`src/computation.rs:674`、`io_direct_thunk`）のような、名前を指定した呼び出しの生成です。台帳は、7 つの型で見つかる箇所の一覧であり、名前による判定の全部ではありません。

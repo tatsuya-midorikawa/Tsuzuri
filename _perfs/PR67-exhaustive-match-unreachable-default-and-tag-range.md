@@ -6,7 +6,7 @@
 | 分類 | 実行速度（汎用のコード生成の変更。Wave 7 の子チケット） |
 | 優先度 | P0（`match` は関数型の書き方の中心の制御構文で、共用体を `match` するすべてのプログラムに効く。IR の差し替えで、option の連鎖の実行命令数が 20% 減ることを確かめてある） |
 | 規模 | S〜M |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
 | 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR02](_completed/PR02-integer-ranges.md)・[PB44](_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の 3 モードと既定の切り替え）, [PR09](_completed/PR09-collection-length-nonnegative-facts.md)（`llvm.assume` で事実を伝える書き方）, [PR18](_completed/PR18-trap-guard-and-cold-branch-weights.md), [PM28](_completed/PM28-recursive-union-niche-and-padding-tag-packing.md)（共用体のレイアウト）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` だけの CE の直接展開） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -39,7 +39,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
 - before の値を取ってあること。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーで、そうでなければ「現状と計測」のカーネルを `target/scratch/PR67/` に書いて測る。
 
 ### 停止条件

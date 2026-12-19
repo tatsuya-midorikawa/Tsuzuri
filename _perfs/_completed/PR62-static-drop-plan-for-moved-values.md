@@ -4,12 +4,12 @@
 | --- | --- |
 | ID | PR62 |
 | 分類 | 実行速度・ビルド速度・サイズ（汎用のコード生成の変更。Wave 6 の子チケット） |
-| 優先度 | P0（ムーブと解放の出力方式を変える。出力 IR の解放呼び出しとゼロ書き込みが減り、実行時の `free(NULL)` が LLVM の最適化とビルド構成に左右されなくなる。[PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md) と [PR64](../PR64-in-place-owned-parameter-result-abi.md) が、この計画の「ムーブ済み」の情報を使う） |
+| 優先度 | P0（ムーブと解放の出力方式を変える。出力 IR の解放呼び出しとゼロ書き込みが減り、実行時の `free(NULL)` が LLVM の最適化とビルド構成に左右されなくなる。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) と [PR64](PR64-in-place-owned-parameter-result-abi.md) が、この計画の「ムーブ済み」の情報を使う） |
 | 規模 | L |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR61](../PR61-inline-null-check-in-free-wrapper.md)) |
-| 後続 | [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR61](PR61-inline-null-check-in-free-wrapper.md)) |
+| 後続 | [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PB45](PB45-elide-static-dead-drops-and-nonrecursive-loop-blocks-in-ir.md)（リテラルとスタックバッファの解放の省略。基本ブロックをまたぐデータフローは対象外だった）, [PR57](PR57-large-owned-value-internal-abi-and-sret-reuse.md)（基本ブロック内の `moved_slots`）, [PR56](PR56-match-ref-readonly-copy-payload-views.md), [B07](../../_features/_completed/B07-user-drop.md)（利用者定義の解放と live フラグ）, [PM21](PM21-recursive-union-late-drop-fbip-cell-reuse.md) |
-| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` の調査に基づく起票。HEAD `97017e1f`、コンパイラ SHA-256 `abe82e4a…`。行番号は HEAD `97017e1f` で確認した。独立レビューは未実施） |
 | 承認 | 不要（解放の回数・順序・時点を変えない内部最適化。環境変数 `TSUZURI_DROP_PLAN` を足すので、判断を D1〜D11 に記録する） |
@@ -31,13 +31,13 @@
 1. ムーブ済みであることが静的に決まる値について、解放の呼び出しとゼロ書き込みを出力しない。
 2. 実行時の `free(NULL)` を、LLVM の最適化とビルド構成（自動 ThinLTO か `--lto full` か）によらず、なくす。
 3. 出力 IR を小さくして、`-O3` のビルド時間と成果物のサイズを減らす。
-4. [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md) が使う「この読み出しの後、元のローカルは二度と読まれない」という情報を、表として提供する。
+4. [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) が使う「この読み出しの後、元のローカルは二度と読まれない」という情報を、表として提供する。
 
 ## 着手条件と停止条件
 
 ### 着手条件
 
-- [PX07](../PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
+- [PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
 - before を `target/perf/PR62-before` に取ってあること。
 
 ### 停止条件
@@ -58,7 +58,7 @@
 - ゼロに頼って読む箇所は、解放の出力のほかに次があります。利用者定義の解放の live フラグ（`4112`）、共有値の null 判定（`src/llvm_shared.rs:154`）、COM の解放（`src/llvm_com.rs:986`）、クロージャの環境の null 判定（`src/runtime/closure.ll:25`）、フレームの判定 `frame_test`（`src/llvm_frame.rs:1447-1475`）、レコードのその場更新が古いフィールドを解放する経路（`2443-2460`）、代入の前の `drop_slot`（`3007`）、`try` の結果のゼロ（`src/llvm_exception.rs:453`）。
 - ローカルは関数ごとの連番の ID を持ちます（`src/check/checker_expr.rs:263-271`）。コード生成は `locals: BTreeMap<usize, String>`（`src/llvm.rs:9344`）で ID から格納場所の名前を引きます。スコープは ID ではなく `(格納場所の名前, 型)` を持ちます（`src/llvm.rs:9384`）。別名（`bind_alias`、`src/llvm/emitter_expr.rs:1245`）は格納場所を共有します。
 
-計測（条件は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
+計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」）:
 
 | 指標 | `regex` `tsuzuri` | `regex` `tsuzuri_fp` |
 | --- | ---: | ---: |
@@ -123,7 +123,7 @@
 ### 後続へ提供するインターフェース
 
 - `DropPlan::moved_at(exit, local) -> bool` と `DropPlan::is_static(local) -> bool`。
-- `DropPlan::dead_after(read) -> bool`: ムーブの読み出しの後、同じ値が解放を含めてどこからも読まれないとき真。[PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md) が、格納場所を引き継げるかの判定に使う。
+- `DropPlan::dead_after(read) -> bool`: ムーブの読み出しの後、同じ値が解放を含めてどこからも読まれないとき真。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) が、格納場所を引き継げるかの判定に使う。
 
 ## 設計
 
@@ -166,11 +166,11 @@
 ## 受け入れ条件
 
 - [x] `regex` `tsuzuri_fp` の `--emit llvm` の出力で、`call void @tz.free(` が 5,352 個の半分以下、`zeroinitializer, ptr` が 4,747 個の半分以下になる。命令型 `tsuzuri` でも減る。
-- [x] [PR61](../PR61-inline-null-check-in-free-wrapper.md) の null 判定を外したランタイムでも、既定のビルドの `regex` `tsuzuri_fp` の `free(NULL)` が 1 サンプルあたり 1,000 回未満になる。
+- [x] [PR61](PR61-inline-null-check-in-free-wrapper.md) の null 判定を外したランタイムでも、既定のビルドの `regex` `tsuzuri_fp` の `free(NULL)` が 1 サンプルあたり 1,000 回未満になる。
 - [x] `TSUZURI_DROP_PLAN=off` の出力 IR が変更前とバイト一致し、`audit` で S1 のスイートがトラップなしで通る。
 - [x] 解放の回数を数えるテスト、`live == 0` のスイート、サニタイザのスイートが通る。
 - [ ] `benchmarks/algorithm` の `tsuzuri`・`tsuzuri_fp` と `benchmarks/run-apps.mjs` が遅くならず、`-O3` のビルド時間と `__text` の before／after を記録してある。
-- [x] `DropPlan::dead_after` を [PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md) が呼べる。
+- [x] `DropPlan::dead_after` を [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) が呼べる。
 
 ## 落とし穴
 
@@ -184,7 +184,7 @@
 
 - 共用体のペイロードとコレクションの要素のムーブ。
 - 利用者定義の解放を持つ型の live フラグの除去。
-- 所有値の複写をなくすこと（[PR63](../PR63-owned-aggregate-slot-forwarding-within-functions.md)・[PR64](../PR64-in-place-owned-parameter-result-abi.md)）。
+- 所有値の複写をなくすこと（[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)・[PR64](PR64-in-place-owned-parameter-result-abi.md)）。
 - 型付き AST と LLVM IR の間に、汎用の中間表現を足すこと。
 
 ## 決定事項
@@ -195,7 +195,7 @@
 - **D4**（委任で決定）: 切り替えと監査のために環境変数 `TSUZURI_DROP_PLAN`（`static`・`off`・`audit`）を足し、ビルドキャッシュのキーに入れる。`TSUZURI_RANGE_FLAGS` の前例にそろえる。
 - **D5**（委任で決定）: 型付き AST と LLVM IR の間の汎用の中間表現は作らない。前処理の表をコード生成が引く、`LastUses` と同じ構造にする。性能改善計画の B-05（独自 MIR と libLLVM の同梱。見送り）とは別の話で、LLVM はそのまま使う。
 - **D6**（委任で決定）: コード生成は計画を信用せず、自分が書いたコードと照合する。計画は、出口ごとに「どのムーブが値を取り出したか」を持ち、コード生成は、そのすべてをムーブとして書いたときだけ解放を省く。特別な下降（関数値の捕捉を借用で渡す経路など）が計画と違う動きをしたとき、そのローカルは動的になる。すでに省いたゼロ書き込みを後から足すことはできないので、ゼロ書き込みはいつも書き、その行を最後に取り除く。
-- **D7**（委任で決定）: 起票時に外していた共有値、COM の値、クロージャ、弱参照を持つ型を、静的ローカルに含める。解放の出力が null を判定して読むのは、解放を出力する出口だけで、静的ローカルのムーブ済みの出口は何も出力しないからである。[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) が関数値の消費の呼び出しをムーブにすると、そのまま解放が消える。
+- **D7**（委任で決定）: 起票時に外していた共有値、COM の値、クロージャ、弱参照を持つ型を、静的ローカルに含める。解放の出力が null を判定して読むのは、解放を出力する出口だけで、静的ローカルのムーブ済みの出口は何も出力しないからである。[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) が関数値の消費の呼び出しをムーブにすると、そのまま解放が消える。
 - **D8**（委任で決定）: 起票時に外していた `{ s with ... }` の基底を、静的ローカルに含める。更新が置き換える古いフィールドの解放を出口の 1 つ（`Overwrite`）として扱い、新しい値が取り出したフィールドの解放を省く。FP 版の主な形なので、外すと効果の多くを失う。
 - **D9**（委任で決定）: live フラグで外すのは、フラグが格納場所の中にある型だけにする（レコード・タプル・固定長配列・再帰しない共用体の中を見る）。`Vec<T>` の `T` がフラグを持つときは、`Vec` の格納場所にフラグがないので静的にできる。解放の順序と回数を数えるテストは、この形で静的な経路を通る。
 - **D10**（委任で決定）: `match` の束縛のムーブは、位置ではなく束縛の ID で引く。匿名共用体の型変換が作る束縛は、腕の中の読み出しと同じ位置を持ち、位置で引くと、対象のペイロードへのゼロ書き込みを束縛のものとして消してしまう（`tests/anonymous_unions.rs` が wasm32 で検出した）。
@@ -208,11 +208,11 @@
   - `src/llvm_drop_plan.rs` に `DropPlan::analyze` を足した。最終の本体を評価の順に 1 回たどり、静的ローカル、ムーブの位置、出口ごとの状態を求める。Phase 1（ローカル全体と分解パターンの一時値）と Phase 2（レコードとタプルのフィールド単位）の両方を入れた。
   - コード生成（`src/llvm/emitter_expr.rs`、`src/llvm_control.rs` など）は、計画が挙げるムーブを実際に書いたことを確かめた出口でだけ解放を省き、本体を書き終えた後に、静的ローカルのゼロ書き込みを取り除く（D6）。食い違えば、そのローカルは変更前の出力に戻る。
   - `TSUZURI_DROP_PLAN`（`static`・`off`・`audit`）を足し、ビルドキャッシュのキー、`--help`、`README.md`、`docs/language/`、`docs/architecture/` に反映した。
-  - 後続のチケットのために、`is_static`・`moved_at`・`dead_after` を用意した。使い方と、新しい形のムーブを計画に教える方法（[PR65](../PR65-consuming-call-at-last-use-of-closure-values.md) 用）は、モジュールの先頭のコメントに書いてある。
+  - 後続のチケットのために、`is_static`・`moved_at`・`dead_after` を用意した。使い方と、新しい形のムーブを計画に教える方法（[PR65](PR65-consuming-call-at-last-use-of-closure-values.md) 用）は、モジュールの先頭のコメントに書いてある。
 - **起票時の仕様との違い**: 共有値・COM の値・クロージャ・弱参照（D7）と `{ s with ... }` の基底（D8）も静的ローカルにした。ゼロ書き込みは、書かないのではなく、書いてから取り除く（D6）。`match` の束縛のムーブは、束縛の ID で引く（D10）。`-g` ではゼロ書き込みを残す（D11）。
 - **計測条件**: 2026-12-19、Apple M1 Max、macOS 27.2.1、Apple clang 21.0.0（`TSUZURI_CLANG` は未設定、`distribution: none`）、`-O3 --cpu generic --no-kg`、9 標本の中央値。
-  - 変更前: `origin/main` の `f74e03dd0` の release ビルド（SHA-256 `4a1b5073c1e0a8ad8baf70af50cf90785e47c99c115ed2e239e9abafe0038646`）。値は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の完了の記録の「Wave 6 の before」を使った。
-  - 変更後: `f74e03dd0` にこのチケットだけを加えた release ビルド（SHA-256 `67ef234f7c65d37a3efb5efd8765db8ab060b13fddaa2caa4332a6c7d90be77d`、`target/perf/PR62-compiler/tsuzuri`）。[PR61](../PR61-inline-null-check-in-free-wrapper.md) の null 判定は入っていない。負荷（`uptime`）は `17.71 33.56 45.74` → `61.91 41.02 45.21`。生データは `target/perf/PR62-after`（コミットの前に測ったので `dirty: true`）。
+  - 変更前: `origin/main` の `f74e03dd0` の release ビルド（SHA-256 `4a1b5073c1e0a8ad8baf70af50cf90785e47c99c115ed2e239e9abafe0038646`）。値は [PX07](PX07-owned-handoff-and-drop-measurement.md) の完了の記録の「Wave 6 の before」を使った。
+  - 変更後: `f74e03dd0` にこのチケットだけを加えた release ビルド（SHA-256 `67ef234f7c65d37a3efb5efd8765db8ab060b13fddaa2caa4332a6c7d90be77d`、`target/perf/PR62-compiler/tsuzuri`）。[PR61](PR61-inline-null-check-in-free-wrapper.md) の null 判定は入っていない。負荷（`uptime`）は `17.71 33.56 45.74` → `61.91 41.02 45.21`。生データは `target/perf/PR62-after`（コミットの前に測ったので `dirty: true`）。
   - 変更後のソースツリー識別: `src` `78b4b885cc0f7653af8d7862dbebbe1f4bdcb79d` / `crates` `4288fcf4a56938be68192d16e2dc3148937e3162` / `std` `258cc3772ac4c4ce43232e83d5c64131c7b24c50` / `guide` `99f96874e6acde8d434b0a7ad795a3dddecb646e` / `Cargo.toml` `34233528ee5ec5a076e76ff4961444fa13f694ed` / `Cargo.lock` `cc9a51e3395a56916ccf890a39198987f21bf659`
 - **出力 IR**（`--emit llvm -O3`。変更前 → 変更後）:
 
@@ -260,7 +260,7 @@
   - `benchmarks/run-build.mjs` と同じ 100 モジュールの合成プロジェクトと `examples/` の 4 件の `-O0` の命令数は、−0.04%〜+0.19% の差である。
   - 経過時間の差は、負荷のためにこの判定には使えない。同じコンパイラを 2 つの場所に置いて比べても、`-O0` の中央値の差が −0.5%〜+5.2% になった。
   - ビルドの費用、`run-apps.mjs`、次の PR61 と合わせた値は、`src/llvm_drop_plan.rs` のコメントだけが違う直前のビルド（SHA-256 `d3e63dca932116bc1be6d0c4de7e5eee90806685eb77f319b0306c1a9a1496af`）で測った。`benchmarks/algorithm` の 6 件の出力 IR は、2 つのビルドでバイト単位で一致する。
-- **PR61 の null 判定と合わせた値**（[PR61](../PR61-inline-null-check-in-free-wrapper.md) の D3 の判断材料）: このチケットのコンパイラが書く `@tz.free` に、`clang` という名前のラッパーで PR61 と同じ null 判定を足して測った。1 サンプルあたりの命令数は、既定のビルドの `regex` `tsuzuri_fp` が 62.16 M、`deflate` `tsuzuri_fp` が 152.63 M、`dijkstra` `tsuzuri_fp` が 128.25 M、`--lto full` の `regex` `tsuzuri_fp` が 60.85 M である。null の解放がなくなった後も、既定のビルドの `regex` `tsuzuri_fp` は判定があるほうが 3% 少ない（5 標本の中央値。同じラッパーを変更前のコンパイラに使うと、PR61 のコンパイラの値と `__text` が再現する）。
+- **PR61 の null 判定と合わせた値**（[PR61](PR61-inline-null-check-in-free-wrapper.md) の D3 の判断材料）: このチケットのコンパイラが書く `@tz.free` に、`clang` という名前のラッパーで PR61 と同じ null 判定を足して測った。1 サンプルあたりの命令数は、既定のビルドの `regex` `tsuzuri_fp` が 62.16 M、`deflate` `tsuzuri_fp` が 152.63 M、`dijkstra` `tsuzuri_fp` が 128.25 M、`--lto full` の `regex` `tsuzuri_fp` が 60.85 M である。null の解放がなくなった後も、既定のビルドの `regex` `tsuzuri_fp` は判定があるほうが 3% 少ない（5 標本の中央値。同じラッパーを変更前のコンパイラに使うと、PR61 のコンパイラの値と `__text` が再現する）。
 - **`off` の一致**: `TSUZURI_DROP_PLAN=off` の `--emit llvm` の出力は、変更前のコンパイラの出力とバイト単位で一致した。`benchmarks/algorithm` の 6 件、`examples/`、`tests/fixtures/` の 206 プロジェクトを、`-O3`・`-O0 -g`・`--target wasm32` の 317 ビルドで比べた（どちらのコンパイラでもビルドできない 15 件を除く）。
 - **テスト結果**:
   - `static`（既定）: `cargo nextest run --locked` の `suite_*` の 9 バイナリ 3,713 件、`fast_backend`・`fast_backend_ops` の 21 件、`--lib` の 932 件が通る。`node tests/features.mjs` の全 112 スイート、`user_drop`・`computations`・`control`・`primitives`・`json`・`debugger`・`codegen_units`・`fast_backend`・`objc_*` の 8 件、`benchmarks/run-apps.mjs --quick`（残る確保が 0）が通る。`TSUZURI_ASAN=1` の `user_drop`・`computations`・`control` と、`features` の所有権に関係する 39 スイート（`ASAN_OPTIONS=detect_stack_use_after_return=1`）も通る。

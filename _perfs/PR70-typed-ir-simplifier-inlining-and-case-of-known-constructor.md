@@ -6,9 +6,9 @@
 | 分類 | 実行速度（型付き AST の書き換え。Wave 7 の子チケットで、`PR71`・`PR72` の前提になる） |
 | 優先度 | P0（関数値を返す・受け取る・合成する書き方が、コンパイラの認識から外れると 1.5〜14 倍の命令数になる。自作の State ビルダーの計算式は 14.4 倍で、1 要素ごとに 4 回の確保が残る） |
 | 規模 | XL（Phase 1〜4 に分け、Phase ごとに計測して着地する） |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR69](PR69-self-tail-loop-normalization-before-analyses.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR69](PR69-self-tail-loop-normalization-before-analyses.md)) |
 | 後続 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の計算式を、同じ層で `match` へ書き換える前例）, [PR03](_completed/PR03-zero-cost-abstractions.md)（D3: 型付き IR での標準ビルダーの展開。取り下げと再開の条件）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)・[PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md)・[PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（名前で認識する直接のループと融合）, [PR65](PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [F18](../_features/_completed/F18-inline-and-cold-attributes.md)（`@inline`）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（型注釈のない `let` のラムダ式をコールバックに渡すと `E1003` になる不具合。`callback_adapter` を変える。計測のプログラムは型注釈で避けている） |
+| 関連 | [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の計算式を、同じ層で `match` へ書き換える前例）, [PR03](_completed/PR03-zero-cost-abstractions.md)（D3: 型付き IR での標準ビルダーの展開。取り下げと再開の条件）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)・[PR39](_completed/PR39-native-alloc-noalias-literal-concat-fold-and-fold-direct-call.md)・[PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（名前で認識する直接のループと融合）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [B12](../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク）, [F18](../_features/_completed/F18-inline-and-cold-attributes.md)（`@inline`）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（型注釈のない `let` のラムダ式をコールバックに渡すと `E1003` になる不具合。`callback_adapter` を変える。計測のプログラムは型注釈で避けている） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -42,7 +42,7 @@
 
 ### 着手条件
 
-- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。Wave 6 の解析（解放計画、格納場所の引き継ぎ）は関数の出力の中で走るので、簡約の後の本体を読みます。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。Wave 6 の解析（解放計画、格納場所の引き継ぎ）は関数の出力の中で走るので、簡約の後の本体を読みます。
 - [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のランナーで、before を `target/perf/PR70-before` に取ってあること。PX08 が未完了のときは、「現状と計測」のプログラムを `target/scratch/PR70/` に書いて測る。
 - Phase 2 は、[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md) の後に測る（`match` の既定の分岐の差を、この Phase の効果と取り違えないため）。
 
@@ -85,7 +85,7 @@
 | `src/call_specialization.rs:311-340`（`target`、PR55） | 不変の `let` に束縛した既知の関数値、ユーザー関数、クロージャのリテラル、名前つきの関数の部分適用 | ブロックで包んだ関数値（`f >> g`、規約のアダプタ）、`if`・`match` で選んだクロージャ、クロージャが捕捉したクロージャ、タプルと共用体の中のコールバック |
 | `src/parser.rs:6085-6141`（`composition`） | `f >> g` を `{ let $compose.left = f; let $compose.right = g; \value -> … }` に展開する | 上の `target` がブロックを見ない |
 | `src/check/checker_expr.rs:10041-10194`（`callback_adapter`） | 規約の違うコールバックを `{ let $convention.N = 値; \引数 -> $convention.N …}` で包む（名前つきの関数だけは、捕捉のないラムダ式にする。`:10113-10165`） | 上の `target` がブロックを見ない |
-| [PR66](PR66-io-direct-run-workers-and-tail-loops.md)（未着手） | std の `IO.run (f 引数)` | 自作の同じ形 |
+| [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)（未着手） | std の `IO.run (f 引数)` | 自作の同じ形 |
 
 ### 計測
 
@@ -215,7 +215,7 @@
 | --- | --- | --- | --- |
 | std の `Maybe`・`Result` の計算式（`std_sync_op`、`src/llvm_ce_inline.rs`） | `tests/computations.rs` の `pm29_sync_maybe_result_direct_match_and_custom_shadow_safety`・`pm29_owned_captures_drop_when_ce_returns_including_skipped_continuations`、`tests/effects_alloc.rs` の `pm29_sync_maybe_result_ce_preserves_conservative_alloc_effect`、`tests/call_specialization.rs` の `standard_maybe_result_continuations_use_allocation_free_workers`・`standard_let_chain_workers_are_direct_and_allocation_free` | `benchmarks/run-computations.mjs`、`benchmarks/run-algorithm.mjs` の `dijkstra`・`deflate` の `tsuzuri_fp` | 外せる候補。規則 C・D・G が、ビルダーの `Bind`・`Return` を同じ `match` にする。所有値を捕捉した継続（PM29 が束縛を段にして解放の順を合わせている形）は、規則 D の制限で対象外になるので、同じ IR にならなければ残す |
 | std の `IO { }` の直接のサンク（`io_direct_thunk`、`src/computation.rs:663`） | `tests/computations.rs` の `io_builder_mutable_loops_and_capture_safety` | – | 外さない。B12 で承認した構文の展開で、`IO { }` の中の `let mut` とループを受理する根拠である。最適化の経路ではない（D10） |
-| [PR66](PR66-io-direct-run-workers-and-tail-loops.md) の `IO.run (f 引数)` | PR66 が足すテスト | `benchmarks/run-computations.mjs` の `IO` の種目 | 外せる候補。`IO.run` と `f` のインライン化（規則 D）と、レコードの関数のフィールドの既知化（規則 A）で同じ形になる。末尾の自己再帰のループ化（PR66 の Phase 2）が同じに働くことを確かめる |
+| [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) の `IO.run (f 引数)` | PR66 が足すテスト | `benchmarks/run-computations.mjs` の `IO` の種目 | 外せる候補。`IO.run` と `f` のインライン化（規則 D）と、レコードの関数のフィールドの既知化（規則 A）で同じ形になる。末尾の自己再帰のループ化（PR66 の Phase 2）が同じに働くことを確かめる |
 | `Array.fold` 系の直接のループ（`is_std_array_fold`、`src/llvm/emitter_expr.rs:6664` の `std_array_fold_target`） | `tests/arrays.rs` の `pr39_array_fold_and_fold_owned_direct_call_zero_allocs` | PX08 の `Array.fold` の対、`benchmarks/run-apps.mjs` | このチケットでは外さない。std の `fold` の本体は `for` のループなので、規則 D で同じループになる見込みだが、融合（PR52）が同じ名前の判定で終端を見つけている。経路を止めた版の IR と命令数を測って記録し、[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) に渡す |
 | `Array.map` 系の直接の下降と融合（`is_std_array_map`・`is_std_array_filter`、`src/llvm/emitter_expr.rs:6686`・`6708` の `std_array_map_target`・`std_array_filter_target`） | `tests/arrays.rs` の `pr43_direct_array_map_and_effect_proven_map_fold_stream_fusion`・`pr52_multi_stage_array_pipeline_fusion`・`pr52_named_function_read_callback_adapter` | PX08 の融合の対 | このチケットでは外さない。std の `map` の本体は、長さと添字のラムダ式から配列を作る `new` の式、`filter` は `Vec` に足す `while` で、ループの形が直接の下降と違う。融合を 1 つの法則に置き換える PR71 が外す。効果の解析も同じ判定を読む（`src/effects.rs:1905-1909`）ので、述語の関数は残す |
 | 高階の組み込みの一覧（`src/call_specialization.rs:483-511`） | `tests/call_specialization.rs` の `higher_order_builtins_inline_direct_calls_without_closure_alloc`・`higher_order_builtins_execute_with_zero_closure_allocs_and_exact_semantics`・`objc_autorelease_pool_direct_call_drops_captures_before_pop` | – | 外さない。組み込みの本体は Tsuzuri のコードではないので、インライン化できない。一覧は、組み込みがコールバックを外へ持ち出さない事実の記述として残す |
@@ -230,8 +230,8 @@
 
 ### ほかのチケットとの関係
 
-- **[PR66](PR66-io-direct-run-workers-and-tail-loops.md)**: PR66 の書き換えは変えない。Phase 1・2 では std の `IO` をインライン化の対象から外してあるので、PR66 がそのまま働く。簡約は PR66 の書き換えの後に走る。外すかどうかは Phase 3 で決める。
-- **[PR65](PR65-consuming-call-at-last-use-of-closure-values.md)**: 簡約で消えなかった関数値の呼び出しに、PR65 がそのまま働く。簡約が扱うのは、束縛した値に解放が要らない関数値だけで、PR65 が対象にする「本体が捕捉を消費する関数値」には触れない。
+- **[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)**: PR66 の書き換えは変えない。Phase 1・2 では std の `IO` をインライン化の対象から外してあるので、PR66 がそのまま働く。簡約は PR66 の書き換えの後に走る。外すかどうかは Phase 3 で決める。
+- **[PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)**: 簡約で消えなかった関数値の呼び出しに、PR65 がそのまま働く。簡約が扱うのは、束縛した値に解放が要らない関数値だけで、PR65 が対象にする「本体が捕捉を消費する関数値」には触れない。
 - **[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md) と [PR73](PR73-per-function-specialization-budget-and-refusal-report.md)**: 特殊化は残す。簡約が先に走るので、インライン化された呼び出しは特殊化の要求を出さない。要求が減ったことを、`tsuzuri check --report specialization` の `workers` の値で確かめる。この報告のコード生成にも、簡約を有効にして渡す。
 - **[PR69](PR69-self-tail-loop-normalization-before-analyses.md)**: 自己末尾再帰の計画（`self_tail::Plan`）は、式のアドレスで引く。計画は、簡約の後のモジュールで作る。再帰する関数はインライン化しないので、ループの形は変わらない。
 - **[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)**: PR71 は、std の薄い定義をインライン化した後の木に、融合の法則を適用する。PR72 は、簡約の後に残ったラムダ式と内部関数の境界だけを扱う。どちらも、`simplify::run` の後のモジュールを入力にする。
@@ -371,7 +371,7 @@
 
 ## 決定事項
 
-- **D1**（委任で決定）: 新しい中間表現とデータ構造を足さない。簡約は、既存の `TypedExpr` の木を、`src/llvm_ce_inline.rs`（PM29）と同じ層・同じ書き方で書き換える。LLVM はそのまま使う。性能改善計画の B-05 が見送ったのは、独自の MIR と libLLVM の同梱である。[PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の「対象外」（型付き AST と LLVM IR の間に汎用の中間表現を足さない）と、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の D6 を変えない。
+- **D1**（委任で決定）: 新しい中間表現とデータ構造を足さない。簡約は、既存の `TypedExpr` の木を、`src/llvm_ce_inline.rs`（PM29）と同じ層・同じ書き方で書き換える。LLVM はそのまま使う。性能改善計画の B-05 が見送ったのは、独自の MIR と libLLVM の同梱である。[PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) の「対象外」（型付き AST と LLVM IR の間に汎用の中間表現を足さない）と、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の D6 を変えない。
 - **D2**（委任で決定）: このチケットは、[PR03](_completed/PR03-zero-cost-abstractions.md) の D3（型付き IR での標準ビルダーの展開）を、名前を限らない形で再開する。D3 は全 Phase の承認を得たうえで、2026-10-16 に証拠に基づいて取り下げられた（当時の 10 対で `-O3` の差が残らなかった）。再検討の条件は「`-O0` の計算式の速度・大きさを目標にするとき、または 128 を超える連鎖を持つ現実の program が現れたとき」である。今回は、当時の 10 対にない形（自作の State ビルダー、`Maybe.bind` の連鎖、`let` 束縛のコールバック）で `-O3` の差を測り、`-O0` の同等も Wave の目標にした。D3 の対象の一部（std の `Maybe`・`Result` の計算式）は、PM29 が 2026-12-16 に実装済みである。D3 が挙げた課題（局所 id の対応、解放の位置、デバッグ情報）は、「仕様」と D7 で扱う。PR03 が数値と再開の条件を置いたと書いている `docs/benchmarks.md` の節（「型付き IR での標準ビルダーの展開」）は、HEAD にはない。条件の文は、PR03 の「見つけた問題・残作業」に残っている。
 - **D3**（委任で決定）: Phase 1〜4 は内部最適化で、承認を要しない。言語の意味、所有権と借用の規則、公開 API、文書に書いた保証を変えない。
 - **D4**（委任で決定）: 既知の関数値にするのは、束縛した値に解放が要らないものだけにする。関数値の適用は、本体が捕捉を消費するとき環境を複製する規則なので、解放が要る値を複製せずに共有すると意味が変わる。
@@ -379,7 +379,7 @@
 - **D6**（委任で決定）: 簡約は、ライブラリの入口（`llvm::emit`）では走らせず、`driver` のビルドとテスト用の入口だけで走らせる。既存の IR のテストが固定している形を変えないためである（PM11 の `inline_small_allocator` と同じ扱い）。
 - **D7**（委任で決定）: `-g`・`--coverage`・`--overflow-report` のビルドでは簡約をしない。融合（PR43・PR52）が `debug_scope` と `overflow_counted` で止まる（`src/llvm/emitter_expr.rs:6884-6886`・`7181-7183`）のと同じ判断である。
 - **D8**（委任で決定）: `--trap-info` のビルドでは、トラップの位置を呼び出し元から引き継ぐ関数をインライン化しない。展開したノードのスパンを呼び出しのスパンに書き換える方法は、`LastUses` の鍵が重なって複写が増えるので採らない。
-- **D9**（委任で決定）: 切り替えのために環境変数 `TSUZURI_SIMPLIFY`（`on`・`off`）を足し、ビルドキャッシュの鍵に入れる。`TSUZURI_RANGE_FLAGS` と、[PR62](PR62-static-drop-plan-for-moved-values.md) の `TSUZURI_DROP_PLAN` の前例にそろえる。
+- **D9**（委任で決定）: 切り替えのために環境変数 `TSUZURI_SIMPLIFY`（`on`・`off`）を足し、ビルドキャッシュの鍵に入れる。`TSUZURI_RANGE_FLAGS` と、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の `TSUZURI_DROP_PLAN` の前例にそろえる。
 - **D10**（委任で決定）: PM29 の経路を外すときに変わるのは、仕組みだけである。PM29 の D1（標準のビルダーと同名の利用者定義のビルダーを誤って最適化しない）は、汎用の規則が解決済みの関数 id で動くので、そのまま成り立つ。`io_direct_thunk` は外さない。B12 が承認した構文の展開で、外すと `IO { }` の中で受理されるプログラムが変わる。
 - **D11**（要承認。既定の計画に入れない）: `@inline(always)` を、`-O0` でも簡約がインライン化する保証にする案。[docs/language/01-overview-and-declarations.md](../docs/language/01-overview-and-declarations.md) は、`-O0` と `-g` では強制インライン展開を抑止または無視すると書いている。この文を変える案は、承認を得てから別の Phase にする。
 - **D12**（委任で決定）: Phase 1 → 2 → 3 → 4 の順に、それぞれ計測して着地する。Phase 1 が S5 に当たるときは、Phase 2 以降へ進まない。Phase 3 は、経路ごとに独立して判断する。

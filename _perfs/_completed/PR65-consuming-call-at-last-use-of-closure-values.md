@@ -6,10 +6,10 @@
 | 分類 | 実行速度・メモリ（汎用のコード生成の変更。Wave 6 の子チケット） |
 | 優先度 | P2（所有値を捕捉した関数値を 1 回だけ呼ぶコードで、捕捉した値の深い複製と、その解放をなくす。`IO` の値の実行がこの形になる） |
 | 規模 | M |
-| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](../PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
-| 後続 | [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 依存 | [PW04](PW04-wave4-idiomatic-functional-performance-parity.md), ([PX07](PX07-owned-handoff-and-drop-measurement.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 後続 | [PR66](PR66-io-direct-run-workers-and-tail-loops.md), [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 関連 | [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化と借用のワーカー）, [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（`Maybe`・`Result` の CE の直接下降）, [B12](../../_features/_completed/B12-io-builder-mutable-loops.md)（`IO { }` の直接のサンク） |
-| 親 | [PW06](../PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 親 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（`benchmarks/algorithm` の `Tsuzuri (FP)` の調査に基づく起票。HEAD `97017e1f`、コンパイラ SHA-256 `abe82e4a…`。行番号は HEAD `97017e1f` で確認した。独立レビューは未実施） |
 | 承認 | 不要（言語仕様は、関数値を複製して呼ぶ規則を定めている。起票時は、最後の使用で複製を省いても観測できる差は確保の回数だけだとしていた。実際には、`Arc` を捕捉した関数値では、本体から見た所有者の数と、捕捉した値の解放の時点も変わる。そこで、解放の時点や所有者の数を観測できる値を扱うプログラムでは、今までどおりに呼ぶ。それ以外のプログラムでは、差は `Alloc` で数えられる確保と解放の回数と時点だけである。判断を D1〜D7 に記録する） |
@@ -36,7 +36,7 @@
 
 ### 着手条件
 
-- [PX07](../PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
+- [PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` であること。
 - before を `target/perf/PR65-before` に取ってあること。
 
 ### 停止条件
@@ -65,7 +65,7 @@
 - `std/IO.tc:1` は `record IO<'a> { work: unit -> 'a }`、`std/IO.tc:32` は `private def run :: own IO<'a> -> 'a = \action -> action.work ()` です。
 - `action.work` は場所のフィールドなので、借用の呼び出しになります。サンクの本体が捕捉した所有値を消費するとき、ラッパーが環境を複製し、`action` は呼び出しが戻った後に解放されます。
 
-計測（条件は [PX07](../PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」。既定のビルド）:
+計測（条件は [PX07](PX07-owned-handoff-and-drop-measurement.md) の「現状と計測」。既定のビルド）:
 
 | 実装 | `bench … 0 20` の最大 RSS | `bench … 0 40` の最大 RSS | 1 サンプルあたりの増分 |
 | --- | ---: | ---: | ---: |
@@ -203,7 +203,7 @@
   - ランダムなプログラム: 関数値を変数・レコード・配列・`match`・ループ・`let rec`・部分適用で使うプログラムを、同じ意味の JavaScript と並べて作る生成器を書き、JavaScript の結果を正解にした。1 本に 10 個の関数がある。Native の 539 本（5 通り: `-O0`・`-O3` と、監査・`off`）、wasm32 の 120 本（3 通り）、AddressSanitizer の 78 本（`-O1`・`-O3`）のすべてで、値と `live` が一致した。変更前のコンパイラは、同じ生成器の 8 本すべてで誤った値を返すかトラップする。生成器はリポジトリに入れていない。
   - 独立レビューの道具: `cases.sh` の 56 例はすべて `ok`（変更前は 20 例が heap-use-after-free）。`fuzz2.py` は、`plain` 558 本、`watch` 569 本、AddressSanitizer の 118 本と 86 本で差がない（ほかは変更前からコンパイルできない）。`tests/last_use_fuzz.mjs`（100 本）と `tests/local_recursion_fuzz.mjs`（40 本）も通る。
 - **計測**（Apple M1 Max、macOS、Apple clang 21.0.0、既定のビルド。負荷平均は 40〜120 だったので、時間は比べていない）:
-  - [PX07](../PX07-owned-handoff-and-drop-measurement.md) のランナー（`--suite algorithm --samples 3 --lto default`）で、3 つの release ビルドを測った。[PR62](PR62-static-drop-plan-for-moved-values.md)（SHA-256 `67ef234f…`）、PR62 と [PR66](PR66-io-direct-run-workers-and-tail-loops.md)（`d4af2a80…`）、それに PR65 を加えたもの（`72d2aa44…`）である:
+  - [PX07](PX07-owned-handoff-and-drop-measurement.md) のランナー（`--suite algorithm --samples 3 --lto default`）で、3 つの release ビルドを測った。[PR62](PR62-static-drop-plan-for-moved-values.md)（SHA-256 `67ef234f…`）、PR62 と [PR66](PR66-io-direct-run-workers-and-tail-loops.md)（`d4af2a80…`）、それに PR65 を加えたもの（`72d2aa44…`）である:
 
     | スイート・実装 | ビルド | 1 サンプルあたりの実行命令数 | 最大 RSS（20 サンプル） | 最大 RSS（40 サンプル） | 1 サンプルあたりの RSS の増分 |
     | --- | --- | ---: | ---: | ---: | ---: |
