@@ -68,7 +68,7 @@ use std::rc::Rc;
 
 use super::last_use::{self, LastUses, SpanKey, key};
 use super::*;
-use crate::check::{PatternStep, TypeContext, TypedMatch};
+use crate::check::{PatternAlternative, PatternStep, TypeContext, TypedMatch, TypedMatchArm};
 
 /// The environment variable that chooses the mode of the compiler's commands and test suites.
 pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_DROP_PLAN";
@@ -159,8 +159,11 @@ pub(super) enum Exit {
     Overwrite(SpanKey),
 }
 
-/// Record fields and tuple elements, from a local inwards; empty for the local itself.
+/// Record fields, tuple elements and union payloads, from a local inwards; empty for the local itself.
 type Path = Vec<usize>;
+
+/// The step of a [`Path`] into the payload of a union is this plus the number of its case.
+pub(super) const PAYLOAD: usize = usize::MAX / 2;
 
 /// The parts of a local that have moved, none inside another, each with the moves that may have
 /// done it (`Move::bit`).
@@ -200,6 +203,13 @@ pub(super) struct DropPlan {
     /// Every other move, by the position of the read and the local that it names.
     moves: BTreeMap<(SpanKey, usize), Move>,
     exits: BTreeMap<Exit, Leave>,
+    /// The locals that nothing is assigned to or borrows to change.
+    fixed: BTreeSet<usize>,
+    /// The moves of a part of a local that a record update fills again.
+    refilled: BTreeMap<usize, u64>,
+    /// For the binding of each local that keeps its slot, the locals that have moved as a whole when
+    /// it has its value, each with the moves that may have done it.
+    vacated: BTreeMap<usize, BTreeMap<usize, u64>>,
 }
 
 impl DropPlan {
@@ -264,10 +274,43 @@ impl DropPlan {
             .is_some_and(|moved| moved.dead_after && self.is_static(moved.root))
     }
 
-    /// The part of the static local `subject`, a `match` subject, that `binding` moves out of it.
-    pub(super) fn part_taken(&self, binding: usize, subject: usize) -> Option<&[usize]> {
-        let step = self.bindings.get(&binding)?;
-        (step.root == subject && self.is_static(subject)).then_some(step.path.as_slice())
+    /// The static local that `binding`, a binding of a `match`, moves its value out of, and the part
+    /// that it takes, if nothing writes there after that.
+    pub(super) fn part_taken(&self, binding: usize) -> Option<(usize, &[usize])> {
+        self.part_left(self.bindings.get(&binding)?)
+    }
+
+    /// The part that `step` leaves in the storage of its local for whoever has the value next.
+    fn part_left<'s>(&self, step: &'s Move) -> Option<(usize, &'s [usize])> {
+        let refilled = self.refilled.get(&step.root).copied().unwrap_or(0);
+        (self.is_static(step.root) && self.fixed.contains(&step.root) && refilled & step.bit == 0)
+            .then_some((step.root, step.path.as_slice()))
+    }
+
+    /// The moves that may have emptied the static `local`, if it has moved as a whole on every path to
+    /// the binding of `taker`, and nothing can read or write its storage after that. Moves of parts do
+    /// not count, even where they have emptied everything that owns something: a Copy field is still
+    /// there to be read, and the new value would write over it. After the move of the whole value
+    /// nothing can read the local (E1012), unless it is assigned a new value, which a `fixed` local is
+    /// not.
+    pub(super) fn moved_before(&self, local: usize, taker: usize) -> Option<u64> {
+        let moves = *self.vacated.get(&taker)?.get(&local)?;
+        let steps = self.moves.values().chain(self.bindings.values());
+        let whole = steps
+            .filter(|step| step.root == local && step.bit & moves != 0)
+            .all(|step| step.path.is_empty());
+        (self.is_static(local) && self.fixed.contains(&local) && moves != 0 && whole)
+            .then_some(moves)
+    }
+
+    /// The static local out of which `read` moves a field, and the way to the field, if nothing writes
+    /// there after that.
+    pub(super) fn field_taken(&self, read: &TypedExpr) -> Option<(usize, &[usize])> {
+        let step = self.moves.get(&(key(read.span), named(read)?))?;
+        (matches!(read.kind, TypedExprKind::Field(..))
+            && self.part(read).is_some_and(|(root, _)| root == step.root))
+        .then(|| self.part_left(step))
+        .flatten()
     }
 
     /// Where the place `expression` is in the storage of a static local.
@@ -414,6 +457,9 @@ struct Planner<'a> {
     counts: BTreeMap<usize, u32>,
     /// The moves whose local an assignment filled again.
     written_over: BTreeMap<usize, u64>,
+    /// The unions in `DropPlan::fixed` locals that a pattern around this point has found in a case
+    /// that owns nothing.
+    empty: Vec<(usize, Path)>,
     order: u32,
     depth: usize,
     budget: usize,
@@ -443,6 +489,7 @@ impl<'a> Planner<'a> {
             dynamic: BTreeSet::new(),
             counts: BTreeMap::new(),
             written_over: BTreeMap::new(),
+            empty: Vec::new(),
             order: 0,
             depth: 0,
             budget,
@@ -491,6 +538,8 @@ impl<'a> Planner<'a> {
             || self.types.insert(local.id, &local.ty).is_some()
         {
             self.dynamic.insert(local.id);
+        } else if !local.mutable {
+            self.plan.fixed.insert(local.id);
         }
         self.owned.push(local.id);
     }
@@ -521,14 +570,22 @@ impl<'a> Planner<'a> {
         };
         if let Some(flow) = &self.flow {
             for id in dropped {
-                match flow.get(&id) {
-                    Some(Some(moved)) => {
-                        leave.moved.insert(id, moved.clone());
-                    }
+                let mut moved = match flow.get(&id) {
+                    Some(Some(moved)) => moved.clone(),
                     Some(None) => {
                         self.dynamic.insert(id);
+                        continue;
                     }
-                    None => {}
+                    None => Moved::new(),
+                };
+                for (_, path) in self.empty.iter().filter(|(root, _)| *root == id) {
+                    self.mark_empty(id, &mut moved, path);
+                }
+                // A drop of the rest of a payload would have to find the payload first.
+                if moved.keys().flatten().any(|step| *step >= PAYLOAD) {
+                    self.dynamic.insert(id);
+                } else if !moved.is_empty() {
+                    leave.moved.insert(id, moved);
                 }
             }
         }
@@ -584,6 +641,16 @@ impl<'a> Planner<'a> {
                 let mut place = self.place(value)?;
                 if let Some(path) = &mut place.path {
                     path.push(*index);
+                }
+                Some(place)
+            }
+            // The payload of a recursive union is in a cell of the heap that the union owns.
+            TypedExprKind::UnionPayload { value, case_id }
+                if !self.module.types().recursive(&value.ty) =>
+            {
+                let mut place = self.place(value)?;
+                if let Some(path) = &mut place.path {
+                    path.push(PAYLOAD + case_id);
                 }
                 Some(place)
             }
@@ -644,19 +711,92 @@ impl<'a> Planner<'a> {
             return;
         };
         moved.insert(path.clone(), bit);
-        // An aggregate whose owning parts have all moved has moved itself.
-        let mut outer = path;
-        while outer.pop().is_some() {
-            let inner = parts_at(ty, &outer, module);
-            if !inner.iter().all(|path| moved.contains_key(path)) {
-                return;
-            }
-            let moves = inner
-                .iter()
-                .filter_map(|path| moved.remove(path))
-                .fold(0, |all, moves| all | moves);
-            moved.insert(outer.clone(), moves);
+        gather(ty, moved, path, module);
+    }
+
+    /// Adds the union at `path` of `root`, which owns nothing, to what has moved, unless the plan
+    /// follows a move of it or of something in or around it.
+    fn mark_empty(&self, root: usize, moved: &mut Moved, path: &Path) {
+        if !moved
+            .keys()
+            .any(|other| other.starts_with(path) || path.starts_with(other))
+        {
+            moved.insert(path.clone(), 0);
+            gather(self.types[&root], moved, path.clone(), self.module);
         }
+    }
+
+    /// The unions in fixed locals that the pattern of `arm` finds in a case that owns nothing,
+    /// whichever alternative matches.
+    fn empty_unions(&self, arm: &TypedMatchArm) -> Vec<(usize, Path)> {
+        let types = self.module.types();
+        let found = |alternative: &PatternAlternative| -> Vec<(usize, Path)> {
+            let tests = alternative.steps.iter().filter_map(|step| match step {
+                PatternStep::Test(condition) => Some(condition),
+                PatternStep::Bind(..) => None,
+            });
+            tests
+                .filter_map(|condition| {
+                    let TypedExprKind::Binary(BinaryOp::Equal, tag, case) = &condition.kind else {
+                        return None;
+                    };
+                    let (TypedExprKind::UnionTag(value), TypedExprKind::Int(case)) =
+                        (&tag.kind, &case.kind)
+                    else {
+                        return None;
+                    };
+                    let Type::Union(id, arguments) = &value.ty else {
+                        return None;
+                    };
+                    let place = self.place(value)?;
+                    let path = place.path.filter(|_| {
+                        self.plan.fixed.contains(&place.root)
+                            && !types.recursive(&value.ty)
+                            && types
+                                .union_payload(*id, arguments, *case as usize)
+                                .is_none_or(|payload| !payload.needs_drop(&types))
+                    })?;
+                    Some((place.root, path))
+                })
+                .collect()
+        };
+        let mut alternatives = arm.alternatives.iter().map(found);
+        let mut common = alternatives.next().unwrap_or_default();
+        for other in alternatives {
+            common.retain(|place| other.contains(place));
+        }
+        common
+    }
+
+    /// The state after the arms of a `match`, each with the unions that its pattern has found empty.
+    /// Where every other arm has moved such a union, it has moved in all of them.
+    fn join_arms(&self, mut ends: Vec<(Flow, Vec<(usize, Path)>)>) -> Flow {
+        ends.retain(|(flow, _)| flow.is_some());
+        let places: BTreeSet<(usize, Path)> =
+            ends.iter().flat_map(|(_, empty)| empty.clone()).collect();
+        for place in places {
+            let (root, path) = &place;
+            let moves = |flow: &Flow| {
+                flow.as_ref()
+                    .and_then(|flow| flow.get(root)?.as_ref())
+                    .is_some_and(|moved| moved.keys().any(|other| path.starts_with(other)))
+            };
+            let mut others = ends.iter().filter(|(_, empty)| !empty.contains(&place));
+            if !others.clone().any(|(flow, _)| moves(flow)) || !others.all(|(flow, _)| moves(flow))
+            {
+                continue;
+            }
+            for (flow, _) in ends.iter_mut().filter(|(_, empty)| empty.contains(&place)) {
+                let states = Rc::make_mut(flow.as_mut().unwrap());
+                let mut state = states.remove(root).unwrap_or_else(|| Some(Moved::new()));
+                if let Some(moved) = &mut state {
+                    self.mark_empty(*root, moved, path);
+                }
+                states.insert(*root, state);
+            }
+        }
+        ends.into_iter()
+            .fold(None, |done, (flow, _)| join(done, flow))
     }
 
     /// A new value fills `path` of `root`.
@@ -677,9 +817,16 @@ impl<'a> Planner<'a> {
             states.remove(&root);
             return;
         }
+        let refilled = self.plan.refilled.entry(root).or_default();
         let Some(moved) = state else {
+            *refilled = u64::MAX;
             return;
         };
+        for (other, moves) in moved.iter() {
+            if other.starts_with(path) || path.starts_with(other) {
+                *refilled |= moves;
+            }
+        }
         // An aggregate that has moved stays moved in its other parts.
         while let Some(outer) = moved
             .keys()
@@ -979,7 +1126,21 @@ impl<'a> Planner<'a> {
             } else {
                 self.take(value);
             }
+            self.note_vacated(local);
             self.own(local);
+        }
+    }
+
+    fn note_vacated(&mut self, local: &Local) {
+        if let Some(flow) = &self.flow
+            && facts::stays_in_slot(&local.ty, self.module)
+        {
+            let whole = |state: &Option<Moved>| state.as_ref()?.get(&Path::new()).copied();
+            let moved = flow
+                .iter()
+                .filter_map(|(id, state)| Some((*id, whole(state)?)))
+                .collect();
+            self.plan.vacated.insert(local.id, moved);
         }
     }
 
@@ -1054,9 +1215,10 @@ impl<'a> Planner<'a> {
         }
         let types = self.module.types();
         let mut next = self.flow.take();
-        let mut done: Flow = None;
+        let mut ends = Vec::new();
         for arm in &m.arms {
             let outer = self.owned.len();
+            let known = self.empty.len();
             let mut matched: Flow = None;
             for alternative in &arm.alternatives {
                 self.flow = next.take();
@@ -1118,6 +1280,8 @@ impl<'a> Planner<'a> {
                 self.take(guard);
                 next = join(next, self.flow.clone());
             }
+            let empty = self.empty_unions(arm);
+            self.empty.extend(empty.iter().cloned());
             let mut views = Vec::new();
             for binding in bindings {
                 if arm.views(binding, &types) || self.last_uses.views_readonly_copy(binding.id) {
@@ -1142,13 +1306,14 @@ impl<'a> Planner<'a> {
                 self.take(&arm.body);
             }
             self.end_scope(outer, !tail);
-            done = join(done, self.flow.take());
+            ends.push((self.flow.take(), empty));
+            self.empty.truncate(known);
             for id in views {
                 self.names.remove(&id);
                 self.borrowed.remove(&id);
             }
         }
-        self.flow = if tail { None } else { done };
+        self.flow = if tail { None } else { self.join_arms(ends) };
         self.names.remove(&subject);
         self.borrowed.remove(&subject);
         self.end_scope(outer, !tail);
@@ -1209,10 +1374,39 @@ fn outside(flow: Flow, inner: &[usize]) -> Flow {
     })
 }
 
+/// Makes the aggregates around `path`, which has moved out of a value of type `ty`, parts of `moved`
+/// themselves where everything that they own has moved.
+fn gather(ty: &Type, moved: &mut Moved, path: Path, module: &CheckedModule) {
+    let mut outer = path;
+    while let Some(step) = outer.pop() {
+        // A union owns nothing beside the payload of its case.
+        let inner = if step >= PAYLOAD {
+            vec![outer.iter().copied().chain([step]).collect()]
+        } else {
+            parts_at(ty, &outer, module)
+        };
+        if !inner.iter().all(|path| moved.contains_key(path)) {
+            return;
+        }
+        let moves = inner
+            .iter()
+            .filter_map(|path| moved.remove(path))
+            .fold(0, |all, moves| all | moves);
+        moved.insert(outer.clone(), moves);
+    }
+}
+
 /// The type of the part of a value of type `ty` at `path`.
 fn part_type(ty: &Type, path: &[usize], module: &CheckedModule) -> Option<Type> {
-    path.iter().try_fold(ty.clone(), |ty, index| {
-        parts(&ty, module)?.into_iter().nth(*index)
+    path.iter().try_fold(ty.clone(), |ty, &step| {
+        if step < PAYLOAD {
+            return parts(&ty, module)?.into_iter().nth(step);
+        }
+        let Type::Union(id, arguments) = &ty else {
+            return None;
+        };
+        let types = module.types();
+        types.union_payload(*id, arguments, step - PAYLOAD)
     })
 }
 
@@ -1237,6 +1431,10 @@ pub(super) struct Owned {
     /// The local whose value the slot holds, and which part of it, where the parts have slots of
     /// their own; `None` for a temporary.
     pub(super) of: Option<(usize, Path)>,
+    /// For an argument that waits in the slot until its call: the number of finished temporaries
+    /// that existed when it was made. A jump drops it between them, in the order of making; a scope
+    /// lists such items in that order.
+    pub(super) staged: Option<usize>,
 }
 
 impl Owned {
@@ -1245,6 +1443,14 @@ impl Owned {
             slot: slot.to_owned(),
             ty: ty.clone(),
             of: None,
+            staged: None,
+        }
+    }
+
+    pub(super) fn staged(slot: &str, ty: &Type, temporaries: usize) -> Self {
+        Self {
+            staged: Some(temporaries),
+            ..Self::temporary(slot, ty)
         }
     }
 }
@@ -1349,6 +1555,7 @@ impl FunctionEmitter<'_, '_> {
             slot,
             ty: ty.clone(),
             of: Some((id, Path::new())),
+            staged: None,
         });
     }
 
@@ -1406,6 +1613,12 @@ impl FunctionEmitter<'_, '_> {
         self.make_dynamic(owner);
     }
 
+    /// Whether the emitter has written `moves` of the local `id`.
+    pub(super) fn has_written(&self, id: usize, moves: u64) -> bool {
+        let written = self.written_moves.get(&id);
+        moves & !written.map_or(0, |written| written.moves) == 0
+    }
+
     /// The parts of the local `id` that have moved on every path to `exit` (`None` if the plan does
     /// not know the exit). Nothing but these parts may be left out of the drop.
     fn moved_parts(&mut self, id: usize, exit: Option<Exit>) -> Vec<Path> {
@@ -1439,7 +1652,7 @@ impl FunctionEmitter<'_, '_> {
     /// Drops what `exit` finds in the slot of a local or of a temporary, except the parts that the
     /// plan proves moved; `false` if the slot still needs the drop that reads all of it.
     pub(super) fn drop_planned(&mut self, owned: &Owned, exit: Option<Exit>) -> bool {
-        let Owned { slot, ty, of } = owned;
+        let Owned { slot, ty, of, .. } = owned;
         let Some((id, part)) = of else {
             return false;
         };
@@ -1483,6 +1696,7 @@ impl FunctionEmitter<'_, '_> {
                 TypedExprKind::Local(id) => Some((id, Path::new())),
                 _ => None,
             },
+            staged: None,
         };
         self.drop_slot(&owned, exit);
         if let Some((root, _)) = call_specialization::field_root(place) {
@@ -1999,10 +2213,52 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
                 .collect::<Vec<_>>(),
             [&vec![0]]
         );
+        // The payload moves in one arm, and the other arm has a case that owns nothing: the union has
+        // moved on every path, where the arms meet or not.
         let payload = Case::new(
             "def f :: own Maybe<Vec<i64>> -> i64 = \\m -> match m with | Maybe.Some v -> sink v | Maybe.None -> 0",
         );
-        assert!(!payload.is_static("m") && payload.is_static("v"));
+        assert!(payload.is_static("m") && payload.is_static("v"));
+        let joined = Case::new(
+            "def f :: own Maybe<Vec<i64>> -> i64 = \\m ->\n    let n = match m with | Maybe.Some v -> sink v | Maybe.None -> 0\n    n + 1",
+        );
+        assert!(joined.is_static("m"));
+        // Where an arm may still find the payload in it, the arms that meet do not agree on it.
+        let rest = Case::new(
+            "def f :: own Maybe<Vec<i64>> -> i64 = \\m ->\n    let n = match m with | Maybe.Some v -> sink v | _ -> 0\n    n + 1",
+        );
+        assert!(!rest.is_static("m") && rest.is_static("v"));
+    }
+
+    /// The union that a pattern takes apart in a field of a local is an owner of its payload only: a
+    /// case that owns nothing leaves nothing to drop, so the parts that every other arm moves have
+    /// all moved on every path.
+    #[test]
+    fn a_case_that_owns_nothing_has_moved_like_the_payload_that_the_other_arms_take() {
+        let moved = Case::new(
+            "record Holder { slot: Maybe<Vec<i64>>, rest: Vec<i64> }\ndef f :: own Holder -> i64 = \\h ->\n    match h.slot with\n    | Maybe.Some v -> sink v + sink h.rest\n    | Maybe.None -> sink h.rest",
+        );
+        assert!(moved.is_static("h"));
+        let exit = Exit::Tail(moved.at("sink v + sink h.rest", 0));
+        assert!(moved.moved_at(exit, "h"));
+        let exit = Exit::Tail(moved.at("sink h.rest", 1));
+        assert!(moved.moved_at(exit, "h"));
+        let joined = Case::new(
+            "record Holder { slot: Maybe<Vec<i64>>, rest: Vec<i64> }\ndef f :: own Holder -> i64 = \\h ->\n    let total = match h.slot with\n        | Maybe.Some v -> sink v + sink h.rest\n        | Maybe.None -> sink h.rest\n    total + 1",
+        );
+        assert!(joined.is_static("h"));
+        let exit = Exit::Tail(joined.at("total + 1", 0));
+        assert!(joined.moved_at(exit, "h"));
+        // An arm that leaves the payload where it is has not moved it, and the join does not say it has.
+        let kept = Case::new(
+            "record Holder { slot: Maybe<Vec<i64>>, rest: Vec<i64> }\ndef f :: own Holder -> i64 = \\h ->\n    let n = match h.slot with\n        | Maybe.Some v -> sink v + sink h.rest\n        | _ -> sink h.rest\n    n + 1",
+        );
+        assert!(!kept.is_static("h"));
+        // A payload that the arms of a union with two cases take is all there is to move.
+        let both = Case::new(
+            "union Either = Left of Vec<i64> | Right of Vec<i64>\ndef f :: own Either -> i64 = \\e ->\n    match e with\n    | Left v -> sink v\n    | Right v -> sink v + 1",
+        );
+        assert!(both.is_static("e"));
     }
 
     #[test]
@@ -2090,5 +2346,54 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
             &BTreeSet::new(),
         );
         assert!(!plan.is_static(function.parameters[1].id));
+    }
+
+    /// Whether the local `taker` may be made in the storage of the local `old`.
+    fn vacant(case: &Case, old: &str, taker: &str) -> bool {
+        let (old, taker) = (case.local(old), case.local(taker));
+        case.plan.moved_before(old, taker).is_some()
+    }
+
+    #[test]
+    fn a_new_value_may_take_the_storage_of_a_local_that_has_moved_as_a_whole() {
+        let eat = "def eat :: own Two -> i64 = \\t -> t.size\n";
+        let whole = Case::new(&format!(
+            "{eat}def f :: own Two -> i64 = \\old ->\n    let n = eat old\n    let next = Two {{ left: make n, right: make n, size: n }}\n    next.size"
+        ));
+        assert!(vacant(&whole, "old", "next"));
+        // Where only some paths move it, or only some of its parts, the storage has more in it.
+        let some = Case::new(&format!(
+            "{eat}def f :: bool -> own Two -> i64 = \\c old ->\n    let n = if c then eat old else 1\n    let next = Two {{ left: make n, right: make n, size: n }}\n    next.size"
+        ));
+        assert!(!vacant(&some, "old", "next"));
+        let before = Case::new(
+            "def f :: own Two -> i64 = \\old ->\n    let next = Two { left: make 1, right: make 2, size: 3 }\n    next.size + old.size",
+        );
+        assert!(!vacant(&before, "old", "next"));
+    }
+
+    #[test]
+    fn a_new_value_may_not_take_the_storage_of_a_local_whose_copy_fields_can_be_read() {
+        // Everything that `old` owns has moved, but `old.size` is there: the new value would write over it.
+        let parts = Case::new(
+            "def f :: own Two -> i64 = \\old ->\n    let next = Two { left: old.left, right: old.right, size: 7 }\n    old.size + next.size",
+        );
+        assert!(parts.is_static("old"));
+        assert!(!vacant(&parts, "old", "next"));
+        // The same without a read of the Copy field after it: the parts are still moved one by one.
+        let unread = Case::new(
+            "def f :: own Two -> i64 = \\old ->\n    let next = Two { left: old.left, right: old.right, size: old.size + 1 }\n    next.size",
+        );
+        assert!(!vacant(&unread, "old", "next"));
+    }
+
+    #[test]
+    fn a_new_value_may_not_take_the_storage_of_a_local_that_is_assigned_later() {
+        let eat = "def eat :: own Two -> i64 = \\t -> t.size\n";
+        let case = Case::new(&format!(
+            "{eat}def f :: own Two -> i64 = \\mut old ->\n    let n = eat old\n    let next = Two {{ left: make n, right: make n, size: n }}\n    old = Two {{ left: make 1, right: make 2, size: 3 }}\n    next.size + old.size"
+        ));
+        assert!(case.is_static("old"));
+        assert!(!vacant(&case, "old", "next"));
     }
 }

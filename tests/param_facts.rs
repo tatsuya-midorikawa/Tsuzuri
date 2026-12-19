@@ -1759,12 +1759,14 @@ record SmallState {
     tag: i64
 }
 
-def step_big :: own BigState -> BigState
-fn step_big s =
-    { s with tag = s.tag + 1; a = Vec.push_owned s.tag s.a }
+def make_big :: i64 -> BigState
+fn make_big n = BigState { a: Vec.empty(), b: Vec.empty(), c: Vec.empty(), d: Vec.empty(), e: Vec.empty(), pad: FixedArray.init (\i -> i), tag: n }
 
-def forward_big :: own BigState -> BigState
-fn forward_big s = step_big s
+def forward_big :: i64 -> BigState
+fn forward_big n = make_big n
+
+def consume_big :: own BigState -> i64
+fn consume_big s = s.tag + Vec.len (ref s.a)
 
 def step_small :: own SmallState -> SmallState
 fn step_small s =
@@ -1772,15 +1774,20 @@ fn step_small s =
 "#;
     for wasm in [false, true] {
         let ir = emit(source, wasm);
-        let step_hdr = header(&ir, "step_big");
+        let make_hdr = header(&ir, "make_big");
         assert!(
-            step_hdr.contains("define internal fastcc void @tz.fn.Main.step_big(ptr noalias nonnull sret(%tz.record.Main.BigState) align 8 %tz.sret, ptr noalias noundef nonnull align 8 dereferenceable("),
-            "wasm={wasm}\n{step_hdr}"
+            make_hdr.contains("define internal fastcc void @tz.fn.Main.make_big(ptr noalias nonnull sret(%tz.record.Main.BigState) align 8 %tz.sret, i64 noundef %arg0)"),
+            "wasm={wasm}\n{make_hdr}"
+        );
+        let consume_hdr = header(&ir, "consume_big");
+        assert!(
+            consume_hdr.contains("define internal fastcc i64 @tz.fn.Main.consume_big(ptr noalias noundef nonnull align 8 dereferenceable("),
+            "wasm={wasm}\n{consume_hdr}"
         );
         // Tail-call sret forwarding: `forward_big` forwards `%tz.sret` directly without a temp alloca.
         let fwd_body = function(&ir, "forward_big");
         assert!(
-            fwd_body.contains("call fastcc void @tz.fn.Main.step_big(ptr sret(%tz.record.Main.BigState) align 8 %tz.sret,"),
+            fwd_body.contains("call fastcc void @tz.fn.Main.make_big(ptr sret(%tz.record.Main.BigState) align 8 %tz.sret,"),
             "wasm={wasm}\n{fwd_body}"
         );
         // Small `<= 64 B` aggregates stay register/value-passed and value-returned (PR17).
@@ -1789,5 +1796,195 @@ fn step_small s =
             small_hdr.contains("define internal fastcc %tz.record.Main.SmallState @tz.fn.Main.step_small(%tz.record.Main.SmallState %arg0)"),
             "wasm={wasm}\n{small_hdr}"
         );
+    }
+}
+
+/// PR64: an owned value that needs a drop, has more than 64 bytes and has the type of a result of
+/// the function comes back in the storage of its argument; any other part of the result and a
+/// value of 64 bytes or less go as before.
+#[test]
+fn pr64_a_result_comes_back_in_the_storage_of_the_argument_of_its_type() {
+    let source = r#"
+record BigState { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, d: Vec<i64>, e: Vec<i64>, pad: [i64; 64], tag: i64 }
+record EdgeState { a: Vec<i64>, b: Vec<i64>, tag: i64, mark: i64 }
+record OverState { a: Vec<i64>, b: Vec<i64>, tag: i64, mark: i64, more: i64 }
+record FlatState { pad: [i64; 20], tag: i64 }
+
+def new_big :: i64 -> BigState
+fn new_big n = BigState { a: Vec.empty(), b: Vec.empty(), c: Vec.empty(), d: Vec.empty(), e: Vec.empty(), pad: FixedArray.init (\i -> i), tag: n }
+
+def same_big :: own BigState -> BigState
+fn same_big s = s
+
+def bump_big :: own BigState -> BigState
+fn bump_big s = { s with tag = s.tag + 1; a = Vec.push_owned s.tag s.a }
+
+def other_big :: own BigState -> BigState
+fn other_big s = new_big (s.tag + 1)
+
+def pair_big :: own BigState -> (i64 * BigState)
+fn pair_big s = (s.tag, { s with tag = 0 })
+
+def swap_big :: own BigState -> own BigState -> (BigState * BigState)
+fn swap_big a b = (b, a)
+
+def spare_big :: own BigState -> (BigState * BigState)
+fn spare_big s = (s, new_big 1)
+
+def edge_step :: own EdgeState -> EdgeState
+fn edge_step s = { s with tag = s.tag + 1 }
+
+def over_step :: own OverState -> OverState
+fn over_step s = { s with tag = s.tag + 1 }
+
+def flat_step :: own FlatState -> FlatState
+fn flat_step s = { s with tag = s.tag + 1 }
+
+def consume_big :: own BigState -> i64
+fn consume_big s = s.tag + Vec.len (ref s.a)
+
+def caller :: i64 -> i64
+fn caller n =
+    let s = new_big n
+    let t = bump_big s
+    let (k, u) = pair_big t
+    k + consume_big u
+
+def call_through :: (BigState -> BigState) -> own BigState -> BigState
+fn call_through f s = f s
+
+def via_value :: (BigState -> BigState) -> own BigState -> BigState
+fn via_value g s = call_through g s
+
+def as_value :: unit -> (BigState -> BigState)
+fn as_value _u = bump_big
+"#;
+    let ptr = "ptr noalias noundef nonnull align 8 dereferenceable(";
+    let instructions = |body: &str| -> Vec<String> {
+        body.lines()
+            .filter(|line| line.starts_with("  "))
+            .map(|line| line.trim().to_owned())
+            .collect()
+    };
+    let wholes = |body: &str| {
+        body.matches("= load %tz.record.Main.BigState").count()
+            + body.matches("store %tz.record.Main.BigState").count()
+            + body.matches("@llvm.memcpy").count()
+    };
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let at = |name: &str, expected: &str| {
+            let hdr = header(&ir, name);
+            assert!(hdr.starts_with(expected), "wasm={wasm}\n{hdr}");
+        };
+        // One argument comes back: it is the only parameter, and there is no result.
+        for name in ["same_big", "bump_big", "other_big"] {
+            at(
+                name,
+                &format!(
+                    "define internal fastcc void @tz.fn.Main.{name}({ptr}640) %arg0) nounwind"
+                ),
+            );
+        }
+        // The rest of the result is what the function returns.
+        at(
+            "pair_big",
+            &format!("define internal fastcc i64 @tz.fn.Main.pair_big({ptr}640) %arg0) nounwind"),
+        );
+        at(
+            "swap_big",
+            &format!(
+                "define internal fastcc void @tz.fn.Main.swap_big({ptr}640) %arg0, {ptr}640) %arg1) nounwind"
+            ),
+        );
+        // A part of another large value goes to storage that the caller makes, which comes first.
+        at(
+            "spare_big",
+            &format!(
+                "define internal fastcc void @tz.fn.Main.spare_big({ptr}640) %tz.out1, {ptr}640) %arg0) nounwind"
+            ),
+        );
+        // 64 bytes stay a value. So does a value that needs no drop, which is lent as before (PR20).
+        at(
+            "edge_step",
+            "define internal fastcc %tz.record.Main.EdgeState @tz.fn.Main.edge_step(%tz.record.Main.EdgeState %arg0)",
+        );
+        at(
+            "flat_step",
+            "define internal fastcc %tz.record.Main.FlatState @tz.fn.Main.flat_step(ptr readonly nocapture",
+        );
+        at(
+            "over_step",
+            &format!("define internal fastcc void @tz.fn.Main.over_step({ptr}72) %arg0) nounwind"),
+        );
+        // Nothing is copied where the result is the argument, and an update writes only its fields.
+        let same = function(&ir, "same_big");
+        assert_eq!(instructions(same), ["ret void"], "wasm={wasm}\n{same}");
+        let bump = function(&ir, "bump_big");
+        assert_eq!(wholes(bump), 0, "wasm={wasm}\n{bump}");
+        // Another value is made in a slot first: the value of the argument may still be read.
+        let other = function(&ir, "other_big");
+        let copy = other
+            .lines()
+            .find(|line| line.contains("@llvm.memcpy"))
+            .unwrap_or_else(|| panic!("wasm={wasm}\n{other}"));
+        assert!(
+            copy.contains("(ptr %arg0, ptr %v0, ") && copy.contains(" 640, i1 false)"),
+            "wasm={wasm}\n{other}"
+        );
+        // Two arguments that exchange their places are both read before one is written.
+        let swap = function(&ir, "swap_big");
+        let order: Vec<_> = swap
+            .lines()
+            .filter(|line| line.contains("%tz.record.Main.BigState"))
+            .map(|line| line.contains(" = load "))
+            .collect();
+        assert_eq!(order, [true, true, false, false], "wasm={wasm}\n{swap}");
+        let spare = function(&ir, "spare_big");
+        assert_eq!(instructions(spare).len(), 2, "wasm={wasm}\n{spare}");
+        assert!(
+            spare.contains("sret(%tz.record.Main.BigState) align 8 %tz.out1,"),
+            "{spare}"
+        );
+        // The caller has one slot for the value, which every call updates; nothing is copied.
+        let caller = function(&ir, "caller");
+        let slots: Vec<_> = caller
+            .lines()
+            .filter_map(|line| line.trim().split_once(" = alloca %tz.record.Main.BigState"))
+            .map(|(slot, _)| slot)
+            .collect();
+        assert_eq!(slots.len(), 1, "{caller}");
+        assert_eq!(wholes(caller), 0, "wasm={wasm}\n{caller}");
+        for call in ["bump_big", "pair_big", "consume_big"] {
+            let call = format!("@tz.fn.Main.{call}(ptr {})", slots[0]);
+            assert!(caller.contains(&call), "wasm={wasm}\n{caller}");
+        }
+        // A function value keeps the convention of a value: its adapter puts the argument in a slot,
+        // calls the function with the slot and reads the result from it. The call of a function
+        // value gives the result back to the storage of its argument.
+        let start = ir
+            .find("define internal %tz.record.Main.BigState @tz.apply.Main.bump_big.0(")
+            .unwrap();
+        let adapter = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
+        assert!(
+            adapter.contains("call fastcc void @tz.fn.Main.bump_big(ptr %v"),
+            "{adapter}"
+        );
+        assert!(
+            adapter.contains("\n  ret %tz.record.Main.BigState %v"),
+            "{adapter}"
+        );
+        let through = function(&ir, "call_through");
+        assert!(
+            through.contains("\n  store %tz.record.Main.BigState %v"),
+            "{through}"
+        );
+        assert!(through.contains(", ptr %arg1\n"), "{through}");
+        let via = function(&ir, "via_value");
+        assert!(
+            via.contains("@tz.fn.Main.call_through(%tz.closure %v"),
+            "{via}"
+        );
+        assert!(via.contains(", ptr %arg1)"), "{via}");
     }
 }

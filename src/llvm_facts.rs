@@ -8,23 +8,31 @@ const BUDGET: usize = 200_000;
 pub(in crate::llvm) const PROMOTED_BYVAL_THRESHOLD: usize = 32;
 
 /// Minimum portable lower-bound size (in bytes) above which an internal `fastcc` `own` aggregate
-/// parameter (including `!is_copy` / `needs_drop` types) is promoted to move-by-pointer (PR57).
-/// Kept at 512 B so medium loop-carried records (`64..=512 B`, e.g. `DfaCache`, `LazyDfa`,
-/// `SearchScratch`) remain SSA values that LLVM SROA/mem2reg/DSE can promote into registers.
+/// parameter that does not keep its slot (a `Copy` or `!needs_drop` value, see `stays_in_slot`) is
+/// promoted to move-by-pointer (PR57). Kept at 512 B so medium loop-carried records (`64..=512 B`)
+/// remain SSA values that LLVM SROA/mem2reg/DSE can promote into registers.
 pub(in crate::llvm) const PROMOTED_OWNED_THRESHOLD: usize = 512;
 
 /// Minimum portable lower-bound size (in bytes) above which an internal `fastcc` aggregate return
-/// uses caller-allocated `ptr noalias nonnull sret(%T)` destination-passing (PR57).
-/// Kept at 256 B so smaller loop-carried return tuples (`<= 256 B`) stay eligible for register
-/// promotion while large returns (`> 256 B`, e.g. `CompiledRegex`, `(Maybe<...>, DfaCache)`) avoid
-/// stack/return copies.
+/// that does not keep its slot uses caller-allocated `ptr noalias nonnull sret(%T)`
+/// destination-passing (PR57). Kept at 256 B for the same reason as `PROMOTED_OWNED_THRESHOLD`.
 pub(in crate::llvm) const SRET_THRESHOLD: usize = 256;
+
+/// PR64 (D3, D4): the size in bytes above which an owned aggregate that keeps its slot inside
+/// functions (`stays_in_slot`) crosses a call in memory: as a pointer parameter (`OwnedMove`), in
+/// the storage of its caller where a function returns what it was given (`InOut`, see
+/// `llvm_inplace.rs`), and through an `sret` otherwise. Such a value is no SSA value inside a
+/// function either, so registers gain nothing at a call and every parameter or result is a whole
+/// copy. A smaller one stays a value, which LLVM keeps in registers (the completion record of PR64
+/// has the measurements of 32, 64, 128 and 256 bytes).
+pub(in crate::llvm) const INOUT_THRESHOLD: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::llvm) enum PromotedParam {
     /// PR20: immutable frozen `Copy` `!needs_drop` aggregate (`> 32 B`).
     ReadOnlyByVal { size: usize, align: usize },
-    /// PR57: large owned aggregate (`> 64 B`, may be `!is_copy` / `needs_drop`).
+    /// PR57: large owned aggregate (`> 64 B` if it keeps its slot, `> 512 B` otherwise; may be
+    /// `!is_copy` / `needs_drop`).
     OwnedMove { size: usize, align: usize },
 }
 
@@ -54,10 +62,12 @@ pub(in crate::llvm) fn promoted_byval_param(
     (size > PROMOTED_BYVAL_THRESHOLD).then_some((size, align))
 }
 
-/// PR57 Phase 1: whether an `own` aggregate parameter (`> 64 B`, including `!is_copy` /
-/// `needs_drop` records, tuples, unions, and fixed arrays) is promoted to a move-by-pointer
-/// `ptr noalias noundef nonnull align A dereferenceable(S)` in internal `fastcc` signatures.
-/// Depends solely on `(ty, module)` so PB07 split codegen units compute identical declarations.
+/// PR57 Phase 1: whether an `own` aggregate parameter (including `!is_copy` / `needs_drop`
+/// records, tuples, unions, and fixed arrays) of more than `INOUT_THRESHOLD` bytes if it keeps its
+/// slot (`stays_in_slot`), or `PROMOTED_OWNED_THRESHOLD` bytes if not, is promoted to a
+/// move-by-pointer `ptr noalias noundef nonnull align A dereferenceable(S)` in internal `fastcc`
+/// signatures. Depends solely on `(ty, module)` so PB07 split codegen units compute identical
+/// declarations.
 pub(in crate::llvm) fn promoted_owned_param(
     ty: &Type,
     module: &CheckedModule,
@@ -79,7 +89,12 @@ pub(in crate::llvm) fn promoted_owned_param(
         return None;
     }
     let (size, align) = layout_bound(ty, module, true);
-    (size > PROMOTED_OWNED_THRESHOLD).then_some((size, align))
+    let threshold = if stays_in_slot(ty, module) {
+        INOUT_THRESHOLD
+    } else {
+        PROMOTED_OWNED_THRESHOLD
+    };
+    (size > threshold).then_some((size, align))
 }
 
 /// Whether an owned value of type `ty` keeps its slot while it moves inside a function, instead of
@@ -133,7 +148,12 @@ pub(in crate::llvm) fn uses_sret_return(
         return None;
     }
     let (size, align) = layout_bound(ty, module, true);
-    (size > SRET_THRESHOLD).then_some((size, align))
+    let threshold = if stays_in_slot(ty, module) {
+        INOUT_THRESHOLD
+    } else {
+        SRET_THRESHOLD
+    };
+    (size > threshold).then_some((size, align))
 }
 
 /// The LLVM IR parameter type of an internal `@tz.fn.*` / `@tz.specialized.*` parameter:

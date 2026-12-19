@@ -1138,14 +1138,18 @@ test("C16 relative Clang", () => {
 // callee that another unit defines is declared with the prototype of its definition. The groups below are cut over units on
 // purpose: `A.even` and `B.odd`, and `C.ca`, `D.cb` and `E.cc`, are in different modules; `Lib.tick` is in its module and the
 // instance of `Lib.tock` is generated, used by three modules, and placed in a bucket; `Lib.hop` and `Lib.skip` have two
-// instances that the buckets hold; `One.local` and `Two.local` have a pair of local functions that the units keep as one. Some
-// function has a list literal, which gets lifetime markers.
+// instances that the buckets hold; `One.local` and `Two.local` have a pair of local functions that the units keep as one;
+// `P.ping` and `Q.pong` are in different modules and pass an owned record of 80 bytes that needs a drop, which the callee takes
+// in memory: it is the memory of the parameter of the caller (PR64). Some function has a list literal, which gets lifetime markers.
 const TAIL_FILES = {
   "A.tz": "def rec even :: i64 -> bool\nfn rec even n = if n == 0 then true else B.odd (n - 1)\n",
   "B.tz": "def rec odd :: i64 -> bool\nfn rec odd n = if n == 0 then false else A.even (n - 1)\n",
   "C.tz": "def rec ca :: i64 -> i64 -> i64\nfn rec ca n acc = if n == 0 then acc else D.cb (n - 1) (acc + 1)\n",
   "D.tz": "def rec cb :: i64 -> i64 -> i64\nfn rec cb n acc = if n == 0 then acc else E.cc (n - 1) (acc + 1)\n",
   "E.tz": "def rec cc :: i64 -> i64 -> i64\nfn rec cc n acc = if n == 0 then acc else C.ca (n - 1) (acc + 1)\n",
+  "Own.tz": "record Cargo { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, n: i64 }\n\ndef make :: own i64 -> Cargo = \\n -> Cargo { a: Vec.of_array [1], b: Vec.of_array [2], c: Vec.of_array [3], n }\n",
+  "P.tz": "def rec ping :: i64 -> own Own.Cargo -> i64\nfn rec ping n c = if n == 0 then c.n else Q.pong (n - 1) ({ c with n = c.n + 1 })\n",
+  "Q.tz": "def rec pong :: i64 -> own Own.Cargo -> i64\nfn rec pong n c = if n == 0 then c.n else P.ping (n - 1) ({ c with n = c.n + 1 })\n",
   "Lib.tz": String.raw`def rec hop :: i64 -> own 'a -> 'a
 def and skip :: i64 -> own 'a -> 'a
 fn rec hop n x = if n == 0 then x else skip (n - 1) x
@@ -1197,16 +1201,20 @@ fn tail_ticks n = Lib.tick n 0
 
 export def tail_frames :: i64 -> i64
 fn tail_frames n = One.frames n
+
+export def tail_cargo :: i64 -> i64
+fn tail_cargo n = P.ping n (Own.make 0)
 `;
-const TAIL_NAMES = ["tail_ring", "tail_cycle", "tail_generic", "tail_local", "tail_ticks", "tail_frames"];
+const TAIL_NAMES = ["tail_ring", "tail_cycle", "tail_generic", "tail_local", "tail_ticks", "tail_frames", "tail_cargo"];
 const TAIL_MAIN = String.raw`
 def main :: unit -> i32 = \() ->
 ${TAIL_NAMES.map((name) => `    do! IO.puts (${name} 10000000)`).join("\n")}
     0
 `;
-// What the six functions return for a depth of ten million: the parity, the depth, 107 + 14 (the generic groups end in `tock` at an
-// even depth and in `tick` at an odd one), three times five million twice, the tick that ends at `tick 0 5`, and 3n + 6.
-const TAIL_RESULTS = [1n, 10_000_000n, 121n, 30_000_000n, 5n, 30_000_006n];
+// What the seven functions return for a depth of ten million: the parity, the depth, 107 + 14 (the generic groups end in `tock` at an
+// even depth and in `tick` at an odd one), three times five million twice, the tick that ends at `tick 0 5`, 3n + 6, and the depth
+// again (each of the ten million calls adds 1 to the record that `P.ping` and `Q.pong` pass in memory).
+const TAIL_RESULTS = [1n, 10_000_000n, 121n, 30_000_000n, 5n, 30_000_006n, 10_000_000n];
 
 // The result and the parameter types of a `define` or `declare` line, without the linkage words and the names of the parameters.
 const LINKAGE_WORDS = new Set(["hidden", "internal", "private", "weak", "external", "dso_local", "default", "dllexport", "dllimport"]);
@@ -1308,9 +1316,10 @@ test("C17 guaranteed tail calls across units", () => {
     assert.equal(execute(result.out, []).stdout.replaceAll("\r\n", "\n"), expected, label);
     const report = tailCallReport(units);
     // The module cycles (5 calls), `tick` and the instance of `tock` (2), the two instances of `hop` and `skip` (2 when the buckets
-    // differ), and the local pair that the modules share.
-    assert.ok(report.calls >= 11, `${label}: ${report.calls} guaranteed calls`);
-    assert.ok(report.across >= 7, `${label}: ${report.across} of them across units`);
+    // differ), the local pair that the modules share, and `P.ping` and `Q.pong` (2), which pass the owned record in memory.
+    assert.ok(report.calls >= 13, `${label}: ${report.calls} guaranteed calls`);
+    assert.ok(report.across >= 9, `${label}: ${report.across} of them across units`);
+    assert.ok(units.some((text) => /musttail call fastcc i64 @tz\.fn\.[PQ]\.p[io]ng\(i64 [^,]+, ptr %arg1[,)]/.test(text)), `${label}: the owned record goes in memory`);
     assert.ok(report.kinds.has("function") && report.kinds.has("instance"), `${label}: ${[...report.kinds]}`);
     assert.ok(report.markers > 0, `${label}: lifetime markers`);
   }
@@ -1332,7 +1341,7 @@ test("C18 wasm32 tail-call across units", () => {
     assert.ok(units.length > 10, `${label} is cut into ${units.length} units`);
     assert.deepEqual(exportsOf(result.out), TAIL_RESULTS, `${label} wasm32 tail-call, units`);
     const report = tailCallReport(units);
-    assert.ok(report.calls >= 11 && report.across >= 7 && report.kinds.has("instance") && report.markers > 0, `${label}: ${JSON.stringify({ ...report, kinds: [...report.kinds] })}`);
+    assert.ok(report.calls >= 13 && report.across >= 9 && report.kinds.has("instance") && report.markers > 0, `${label}: ${JSON.stringify({ ...report, kinds: [...report.kinds] })}`);
     const single = space.build(args, { output: "single.wasm", env: { TSUZURI_CODEGEN_UNITS: "single" } });
     assert.deepEqual(exportsOf(single.out), TAIL_RESULTS, `${label} wasm32 tail-call, one module`);
   }
@@ -1379,6 +1388,122 @@ test("C18 wasm32 tail-call across units", () => {
 // C20 (PB20): the object of a unit is keyed by the text of the unit and by the compile, never by the project. Two projects
 // in different directories that use the same dependency package share the objects of its modules: the second project
 // compiles no unit when its sources are the same, and the unit of its own module alone after an edit of that module.
+// PR64: a function that gets an owned value of more than 64 bytes and gives it back in the storage of its argument, or that writes
+// a large part of its result where its caller says, has parameters that its result type does not name. Another unit calls it with the
+// prototype of its definition: every `call fastcc` of a function that some unit defines has as many arguments as that prototype has
+// parameters, and a unit that does not define the callee declares it with the result and the parameter types of the definition.
+function argumentCount(call) {
+  const at = call.indexOf("@");
+  let open;
+  if (call[at + 1] === '"') open = call.indexOf('"', at + 2) + 1;
+  else for (open = at + 1; open < call.length && call[open] !== "("; open++);
+  let depth = 0;
+  let count = 0;
+  let empty = true;
+  for (let index = open; index < call.length; index++) {
+    const character = call[index];
+    if ("({[<".includes(character)) depth++;
+    else if (")}]>".includes(character)) {
+      if (--depth === 0) break;
+    } else if (character === "," && depth === 1) count++;
+    else if (depth === 1 && /\S/.test(character)) empty = false;
+  }
+  return empty ? 0 : count + 1;
+}
+function callPrototypes(units) {
+  const defined = new Map();
+  units.forEach((text, unit) => {
+    for (const line of text.split("\n")) if (line.startsWith("define ")) defined.set(prototypeOf(line).name, { unit, ...prototypeOf(line) });
+  });
+  const report = { calls: 0, across: 0, pointers: new Set() };
+  units.forEach((text, unit) => {
+    const lines = text.split("\n");
+    const declarations = lines.filter((line) => line.startsWith("declare ")).map(prototypeOf);
+    for (const line of lines) {
+      const call = /\bcall fastcc /.exec(line);
+      if (!call) continue;
+      const rest = line.slice(call.index + call[0].length);
+      const callee = /@("[^"]+"|[^\s(]+)\(/.exec(rest)?.[1]?.replace(/^"|"$/g, "");
+      const definition = callee && defined.get(callee);
+      if (!definition) continue;
+      report.calls++;
+      assert.equal(argumentCount(rest), definition.parameters.length, `unit ${unit}: ${line.trim()} calls @${callee} with the arguments of another prototype`);
+      if (definition.unit === unit) continue;
+      report.across++;
+      const declaration = declarations.find((candidate) => candidate.name === callee);
+      assert.ok(declaration, `unit ${unit}: @${callee} is not declared`);
+      assert.deepEqual({ result: declaration.result, parameters: declaration.parameters }, { result: definition.result, parameters: definition.parameters }, `unit ${unit}: @${callee}`);
+      if (definition.parameters.some((parameter) => /^ptr noalias noundef nonnull align \d+ dereferenceable\(\d+\)$/.test(parameter))) report.pointers.add(callee);
+    }
+  });
+  return report;
+}
+const INPLACE_FILES = {
+  "Lib.tz": String.raw`record Frame { left: Vec<i64>, right: Vec<i64>, size: i64, mark: i64, more: i64 }
+def make :: i64 -> Frame
+fn make k = Frame { left: Vec.of_array [k], right: Vec.of_array [k + 1], size: k, mark: 0, more: 0 }
+def bump :: own Frame -> own i64 -> Frame
+fn bump f k = { f with size = f.size + k; mark = f.mark + 1 }
+def trade :: own Frame -> own Frame -> (Frame * Frame)
+fn trade a b = (b, a)
+def stamp :: own Frame -> (i64 * Frame)
+fn stamp f = (f.size, bump f 1)
+def spare :: own Frame -> (Frame * Frame)
+fn spare f = (f, make 100)
+def keep :: own 'a -> 'a
+fn keep x = x
+def rec grind :: own Frame -> own i64 -> Frame
+fn rec grind f n = if n == 0 then f else grind (bump f n) (n - 1)
+def total :: own Frame -> i64
+fn total f = f.size * 1000 + f.mark * 100 + Vec.len (ref f.left) + Vec.len (ref f.right) * 10
+`,
+  "One.tz": String.raw`def run :: i64 -> (i64 * i64 * i64 * i64)
+fn run n =
+    let (a, b) = Lib.trade (Lib.make n) (Lib.make (n + 1))
+    let (s, c) = Lib.stamp (Lib.bump a 5)
+    let (d, e) = Lib.spare (Lib.keep c)
+    (Lib.total d, s, Lib.total e, Lib.total (Lib.grind b 4))
+`,
+  "Two.tz": String.raw`def run :: i64 -> (i64 * i64 * i64 * i64)
+fn run n =
+    let (a, b) = Lib.trade (Lib.make n) (Lib.make (n + 1))
+    let (s, c) = Lib.stamp (Lib.bump a 5)
+    let (d, e) = Lib.spare (Lib.keep c)
+    (Lib.total d, s + Lib.keep 0, Lib.total e, Lib.total (Lib.grind b 2))
+`,
+  "Main.tz": String.raw`def main :: unit -> i32 = \() ->
+    let (a, b, c, d) = One.run 3
+    let (e, f, g, h) = Two.run 5
+    do! IO.puts a
+    do! IO.puts b
+    do! IO.puts c
+    do! IO.puts d
+    do! IO.puts e
+    do! IO.puts f
+    do! IO.puts g
+    do! IO.puts h
+    0
+`,
+};
+// Worked out by hand: `trade` exchanges the frames of sizes 3 and 4 (5 and 6), `bump` adds 5 and `stamp` 1 (the marks are 2),
+// `total` is size * 1000 + mark * 100 + 1 + 10, and `grind` adds 4, 3, 2, 1 (or 2, 1) to the size and 4 (or 2) to the mark.
+const INPLACE_RESULTS = ["10211", "9", "100011", "13411", "12211", "11", "100011", "8211"];
+test("PR64 in-place results across units", () => {
+  const space = workspace(0, INPLACE_FILES);
+  const expected = INPLACE_RESULTS.map((value) => `${value}\n`).join("");
+  const single = space.build(["--no-cache"], { output: "single", env: { TSUZURI_CODEGEN_UNITS: "single" } });
+  assert.equal(execute(single.out, []).stdout.replaceAll("\r\n", "\n"), expected, "one module");
+  assert.equal(execute(space.build([], { output: "cached" }).out, []).stdout.replaceAll("\r\n", "\n"), expected, "default build");
+  const { result, units } = space.captured((capture) => space.build(["--no-cache"], { output: "split", env: { TSUZURI_TEST_CAPTURE: capture } }));
+  assert.ok(units.length > 4, `cut into ${units.length} units`);
+  assert.equal(execute(result.out, []).stdout.replaceAll("\r\n", "\n"), expected, "units");
+  const report = callPrototypes(units);
+  assert.ok(report.across >= 8, `${report.across} calls across units`);
+  for (const name of ["bump", "trade", "stamp", "spare", "grind"]) {
+    assert.ok([...report.pointers].some((callee) => callee.startsWith(`tz.fn.Lib.${name}`)), `@tz.fn.Lib.${name} comes back in the storage of its argument: ${[...report.pointers]}`);
+  }
+});
+
 test("C20 dependency units across projects", () => {
   const manifest = (path) => `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsdk = { path = "${path}" }\n`;
   const main = (start) => `using Sdk

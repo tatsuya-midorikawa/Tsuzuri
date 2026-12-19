@@ -23,13 +23,8 @@ impl FunctionEmitter<'_, '_> {
         let scope_base = target.scope_base;
         let temporary_base = target.temporary_base;
         self.instruction(format!("store i32 {code}, ptr {slot}"));
-        let temporaries = self.temporaries.clone();
-        for (ty, value, frames) in temporaries[temporary_base..].iter().rev() {
-            self.drop_framed(ty, value, frames);
-        }
         // The drop plan does not follow an exception out of the middle of an expression.
-        self.leave_scopes(scope_base, None);
-        self.temporaries = temporaries;
+        self.drop_on_jump(temporary_base, scope_base, None);
         self.jump(&handler);
         let dead = self.label();
         self.begin(&dead);

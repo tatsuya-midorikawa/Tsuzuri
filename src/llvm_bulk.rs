@@ -3158,25 +3158,14 @@ impl FunctionEmitter<'_, '_> {
                 target,
                 captures,
             } => {
-                let function = &self.module.functions[target.function];
-                let mut parts = Vec::with_capacity(captures.len() + 1);
-                for (ty, value) in captures {
+                let mut values: Vec<String> = Vec::with_capacity(captures.len() + 1);
+                for (_, value) in captures {
                     self.forget_temporary(value);
-                    if facts::promoted_param(ty, self.module).is_some() {
-                        let slot = self.spill(ty, value);
-                        parts.push(format!("ptr {slot}"));
-                    } else {
-                        parts.push(format!("{} {value}", self.ty(ty)));
-                    }
+                    values.push(value.clone());
                 }
-                if facts::promoted_param(argument.0, self.module).is_some() {
-                    let slot = self.spill(argument.0, argument.1);
-                    parts.push(format!("ptr {slot}"));
-                } else {
-                    parts.push(format!("{} {}", self.ty(argument.0), argument.1));
-                }
-                let result_ty = function.signature.result.clone();
-                self.emit_fastcc_call(&result_ty, symbol, &parts, None)
+                values.push(argument.1.to_owned());
+                let passed = self.pass_values(target.function, 0, &values);
+                self.emit_fastcc_call(target.function, 0, symbol, &passed, None)
             }
             CallbackArg::Closure {
                 value,
@@ -3483,7 +3472,7 @@ impl FunctionEmitter<'_, '_> {
             };
         let result_ty = self.module.functions[id].signature.result.clone();
         let arg = format!("{} {closure}", self.ty(&argument.ty));
-        let result = self.emit_fastcc_call(&result_ty, &symbol, &[arg], None);
+        let result = self.emit_fastcc_call(id, 1, &symbol, &[arg], None);
         if drop_after {
             self.drop_framed(&argument.ty, &closure, &frames);
         }

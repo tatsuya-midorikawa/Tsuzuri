@@ -10,8 +10,8 @@ use tsuzuri::{analyze, analyze_with_edition};
 const BAG: &str = "%tz.record.Main.Bag";
 const BIG: &str = "%tz.record.Main.Big";
 
-/// A `Bag` has 56 bytes, a `Big` 384. A callee writes a result of more than 256 bytes where its
-/// caller wants it.
+/// A `Bag` has 56 bytes, a `Big` 384. A callee writes a result of more than 64 bytes that it has to
+/// drop where its caller wants it (`sret`, or the storage of an argument of the same type: PR64).
 const PRELUDE: &str = "\
 record Bag { left: Vec<i64>, right: Vec<i64>, size: i64 }
 record Big { bag: Bag, pad: [i64; 41] }
@@ -168,22 +168,18 @@ fn an_update_of_a_moved_record_stays_in_its_slot() {
 fn a_callee_writes_the_tuple_that_the_pattern_takes_apart() {
     let [kept, copied] =
         both("def f :: own Big -> i64 = \\x ->\n    let (n, y) = step x\n    width y + n");
+    // `step` leaves `Big` in the storage of its argument (PR64), which is the slot of `x`. `y` takes
+    // it over, so nothing makes a slot or copies a `Big`, and the call has no `sret` for the tuple.
     let call = kept
         .lines()
         .find(|line| line.contains("@tz.fn.Main.step("))
         .unwrap();
-    let slot = call
-        .split("sret(")
-        .nth(1)
-        .and_then(|rest| rest.split_once(") align 8 "))
-        .and_then(|(_, rest)| rest.split(',').next())
-        .unwrap();
-    // `y` is the part of the slot that the callee has written, and has no slot of its own.
-    assert!(
-        kept.contains(&format!("{slot} = alloca {{ i64, {BIG} }}")),
+    assert!(call.ends_with("@tz.fn.Main.step(ptr %arg0)"), "{kept}");
+    assert_eq!(
+        (slots(&kept, BIG), slots(&kept, ""), copies(&kept, BIG)),
+        (0, 1, 0),
         "{kept}"
     );
-    assert_eq!((slots(&kept, BIG), slots(&kept, "")), (1, 2), "{kept}");
     assert_eq!(slots(&copied, BIG), 2, "{copied}");
     assert_eq!(slots(&copied, ""), 4, "{copied}");
 }
@@ -211,8 +207,10 @@ fn a_parameter_of_a_self_tail_call_has_one_slot_for_all_rounds() {
         "{kept}"
     );
     assert_eq!(phis(&kept), 0, "{kept}");
-    // Two values out for the last calls and for `trade`, two in from `trade`, and an exchange.
-    assert_eq!(copies(rounds, BAG), 2 + 2 + 2 + 4, "{kept}");
+    // Two values out for the last calls and for `trade`, and an exchange. `trade` returns its tuple
+    // through an `sret` (112 bytes of values that need a drop), from which `memcpy`s fill the slots.
+    assert_eq!(copies(rounds, BAG), 2 + 2 + 4, "{kept}");
+    assert_eq!(rounds.matches("@llvm.memcpy").count(), 2, "{kept}");
     let rounds = copied.split_once("\nloop:\n").unwrap().1;
     assert_eq!(phis(rounds), 3, "{copied}");
     assert!(rounds.contains(&format!("  store {BAG} %p1")), "{copied}");

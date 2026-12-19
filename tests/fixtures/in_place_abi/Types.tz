@@ -1,0 +1,2 @@
+// A record of 72 bytes that needs a drop, in a module of its own: the class of `Stepper` names it.
+record Frame { left: Vec<i64>, right: Vec<i64>, size: i64, mark: i64, more: i64 }
