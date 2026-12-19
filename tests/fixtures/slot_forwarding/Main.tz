@@ -1,0 +1,253 @@
+// Owned aggregates of more than 32 bytes, which keep their slot while they move inside a function.
+// Each token writes its digit to the log when it drops, so the log is the order of the drops.
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+// 56 bytes; the live flag of the token is behind a pointer.
+record Bag { tokens: Vec<Token>, size: i64, notes: Vec<i64> }
+// 440 bytes: a callee writes it where its caller wants it.
+record Big { first: Bag, second: Bag, pad: [i64; 40], tag: i64 }
+
+def new_log :: unit -> Arc<Atomic<i64>> = \() -> Arc.new (Atomic.create 0)
+def bag :: ref Arc<Atomic<i64>> -> own i64 -> Bag = \log digit ->
+    Bag { tokens: Vec.push_owned (Token { digit, log: Arc.share log }) (Vec.empty()), size: digit, notes: Vec.of_array [digit] }
+def big :: ref Arc<Atomic<i64>> -> own i64 -> Big = \log tag ->
+    Big { first: bag log 1, second: bag log 2, pad: FixedArray.init (\i -> i), tag }
+
+@inline(never)
+def sink :: own Bag -> i64 = \taken -> taken.size
+@inline(never)
+def keep :: own Bag -> Bag = \taken -> taken
+@inline(never)
+def trade :: own Bag -> own Bag -> (Bag * Bag) = \left right -> (right, left)
+@inline(never)
+def stamp :: own Big -> own i64 -> (i64 * Big) = \taken tag -> (taken.tag, { taken with tag })
+@inline(never)
+def look :: ref Bag -> i64 = \seen -> seen.size + seen.notes.length
+
+def taken_apart :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let one = bag log 1
+    let two = bag log 2
+    let (left, right) = (one, two)
+    left.size * 10 + right.size
+
+def exchanged :: ref Arc<Atomic<i64>> -> own bool -> i64 = \log straight ->
+    let one = bag log 1
+    let two = bag log 2
+    let (left, right) = if straight then (one, two) else (two, one)
+    left.size * 10 + look (ref right) - 1
+
+// `one` moves in every arm, and `two` does not in the last one.
+def arms :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log which ->
+    let one = bag log 1
+    let two = bag log 2
+    let (left, right) = match which with
+        | 0 -> (one, two)
+        | 1 -> trade one two
+        | 2 -> (keep two, { one with size = 7 })
+        | _ -> (bag log 3, keep one)
+    left.size * 10 + right.size
+
+def chosen :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let one = bag log 1
+    let kept = if n > 0 then one elif n == 0 then { one with size = 5 } else keep one
+    kept.size
+
+def replaced :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let one = bag log 1
+    let two = bag log 2
+    let kept = if n > 0 then one else { one with tokens = two.tokens; size = two.size }
+    kept.size
+
+def renamed :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let one = bag log 1
+    let two = { one with size = one.size + 1 }
+    let three = { two with notes = Vec.push_owned 4 two.notes }
+    three.size * 10 + three.notes[1]
+
+// The slot of `current` gets another value while `first` is alive.
+def filled_again :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let mut current = bag log 1
+    let (first, count) = (current, 3)
+    current = bag log 2
+    first.size * 100 + current.size * 10 + count
+
+// The slot of `one` goes to `held`, which is alive until the end of the second branch.
+def held_by_another :: ref Arc<Atomic<i64>> -> own bool -> i64 = \log plain ->
+    let one = bag log 1
+    let two = bag log 2
+    let (left, total) =
+        if plain then (one, sink two)
+        else
+            let (held, other) = (one, two)
+            (bag log (held.size + 4), held.size * 10 + other.size)
+    left.size * 100 + total
+
+def subject :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log which ->
+    let one = bag log 1
+    let two = bag log 2
+    match (one, two, which) with
+    | (left, right, 0) -> left.size * 10 + sink right
+    | (left, _, n) when n > 5 -> left.size + n
+    | (_, right, _) -> right.size * 7
+
+def rec turns :: ref Arc<Atomic<i64>> -> own Bag -> own Bag -> own i64 -> (Bag * Bag) = \log a b n ->
+    if n == 0 then (a, b)
+    elif n % 3 == 0 then turns log b a (n - 1)
+    elif n % 3 == 1 then turns log ({ a with size = a.size + 1 }) b (n - 1)
+    else
+        let (c, d) = if n % 2 == 0 then (a, b) else trade a b
+        turns log c d (n - 1)
+
+def turned :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let (left, right) = turns log (bag log 1) (bag log 2) count
+    left.size * 100000 + right.size
+
+// Every round drops the value that it replaces.
+def rec fresh :: ref Arc<Atomic<i64>> -> own Bag -> own i64 -> i64 = \log held n ->
+    if n == 0 then held.size
+    else fresh log (bag log n) (n - 1)
+
+def rec stamps :: own Big -> own i64 -> Big = \taken n ->
+    if n == 0 then taken
+    elif n % 2 == 0 then stamps ({ taken with tag = taken.tag + n }) (n - 1)
+    else
+        let (_, next) = stamp taken n
+        stamps next (n - 1)
+
+def results :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (old, next) = stamp (big log 5) 8
+    let (older, last) = if old == 5 then stamp next 9 else (0, next)
+    old * 100 + older * 10 + last.tag + last.pad[3] + last.first.size
+
+def stamped :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let last = stamps (big log 0) count
+    last.tag * 10 + last.pad[39]
+
+def caught :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let one = bag log 1
+    let two = bag log 2
+    let result = try
+        let (left, right) = if n > 0i then (one, two) else (two, one)
+        let next = @checked n + 2147483647i
+        left.size * 10 + right.size + (next as i64) * 0
+        with | error -> error
+    match result with | Result.Ok value -> value | Result.Error _ -> 0
+
+def jumped :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let one = bag log 1
+    let two = bag log 2
+    let (left, right) = (one, if n > 0 then two else return 40)
+    left.size * 10 + right.size
+
+// The jump in the condition leaves the outer loop, while the inner one has the slot of `current`.
+def taken_in_condition :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log stop ->
+    let mut current = bag log 9
+    let mut total = 0
+    for k in 1 ..= 3 do
+        while {
+            let (held, fresh) = (current, bag log k);
+            total = total * 10 + look (ref held)
+            if k == stop then break
+            current = { fresh with size = k + 1 }
+            false
+        } do break
+    total
+
+def rounds :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log count ->
+    let mut current = bag log 9
+    let mut total = 0
+    for i in 1 ..= count do
+        let next = if i % 2 == 0 then bag log i else { (bag log i) with size = i * 10 }
+        let (older, newer) = if i == 2 then (next, current) else (current, next)
+        total = total * 100 + older.size
+        current = newer
+    total * 100 + current.size
+
+// 40 bytes that a read copies unless it is the last one, also into the closure.
+record Table { rows: [i64], notes: [i64], scale: i64 }
+def copied :: own i64 -> i64 = \n ->
+    let table = Table { rows: [1, 2, 3], notes: Array.init 5 (\i -> i + n), scale: 2 }
+    let other = if n > 0 then table else { table with scale = 3 }
+    let sum = Array.fold (\sum row -> sum + row * other.scale) 0 [1, 2, 3]
+    let (kept, again) = if n > 0 then (table, other) else (other, table)
+    sum * 10 + kept.rows[1] + again.notes[4]
+
+// An early return drops what its own branch has made, not what another one returns.
+def texts :: own i64 -> string = \n ->
+    if n == 0 then $"a text of more than sixteen units {n}"
+    elif n == 1 then
+        if n > 5 then return "short"
+        $"another text of more than sixteen units {n}"
+    else
+        if n == 2 then return $"an early text of more than sixteen units {n}"
+        $"the last text of more than sixteen units {n}"
+
+// What a scenario returns, the order of its drops, and that it frees every block it allocates.
+def check :: own i64 -> own i64 -> own (ref Arc<Atomic<i64>> -> i64) -> unit = \result order scenario ->
+    let log = new_log ()
+    let start = Alloc.snapshot ()
+    let value = scenario (ref log)
+    let used = Alloc.since start
+    let drops = Atomic.load (Arc.get (ref log))
+    if value != result || drops != order || used.allocs != used.frees then
+        Debug.print $"value {value}/{result} drops {drops}/{order} allocs {used.allocs} frees {used.frees}"
+    assert (value == result && drops == order && used.allocs == used.frees)
+
+test "tuples taken apart" =
+    check 12 21 (\log -> taken_apart log)
+    check 12 21 (\log -> exchanged log true)
+    check 21 12 (\log -> exchanged log false)
+    check 123 12 (\log -> filled_again log)
+
+test "branches" =
+    check 12 21 (\log -> arms log 0)
+    check 21 12 (\log -> arms log 1)
+    check 27 12 (\log -> arms log 2)
+    check 31 132 (\log -> arms log 3)
+    check 1 1 (\log -> chosen log 1)
+    check 5 1 (\log -> chosen log 0)
+    check 1 1 (\log -> chosen log (-1))
+    check 1 12 (\log -> replaced log 1)
+    check 2 12 (\log -> replaced log 0)
+    check 24 1 (\log -> renamed log)
+    check 102 21 (\log -> held_by_another log true)
+    check 512 215 (\log -> held_by_another log false)
+
+test "subjects" =
+    check 12 21 (\log -> subject log 0)
+    check 10 12 (\log -> subject log 9)
+    check 14 21 (\log -> subject log 3)
+
+test "self tail calls" =
+    check 200003 21 (\log -> turned log 5)
+    check 1666916668 12 (\log -> turned log 100000)
+    check 1 4321 (\log -> fresh log (bag log 4) 3)
+
+test "large values" =
+    check 593 12 (\log -> results log)
+    check 49 12 (\log -> stamped log 4)
+    check 49 12 (\log -> stamped log 100000)
+
+test "exceptions and jumps" =
+    check 21 12 (\log -> caught log 0i)
+    check 0 21 (\log -> caught log 1i)
+    check 12 21 (\log -> jumped log 1)
+    check 40 12 (\log -> jumped log 0)
+    check 1034 9123 (\log -> taken_in_condition log 9)
+    check 103 921 (\log -> taken_in_condition log 2)
+
+test "early returns" =
+    check 35 0 (\_ -> (texts 0).length)
+    check 41 0 (\_ -> (texts 1).length)
+    check 42 0 (\_ -> (texts 2).length)
+    check 42 0 (\_ -> (texts 3).length)
+
+test "loops and copies" =
+    check 9021030 9213 (\log -> rounds log 3)
+    check 127 0 (\_ -> copied 1)
+    check 186 0 (\_ -> copied 0)

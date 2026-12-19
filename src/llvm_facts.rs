@@ -82,6 +82,24 @@ pub(in crate::llvm) fn promoted_owned_param(
     (size > PROMOTED_OWNED_THRESHOLD).then_some((size, align))
 }
 
+/// Whether an owned value of type `ty` keeps its slot while it moves inside a function, instead of
+/// being loaded and stored whole (PR63): an aggregate of more than 32 bytes that needs a drop. A
+/// smaller one, and one that needs no drop, is better off as an SSA value (PR17).
+pub(super) fn stays_in_slot(ty: &Type, module: &CheckedModule) -> bool {
+    let types = module.types();
+    let aggregate = match ty {
+        Type::Record(id, _) => module.records[*id].packed.is_none(),
+        Type::Union(id, arguments) => {
+            !types.recursive(ty) && union_layout(*id, arguments, module).is_aggregate()
+        }
+        Type::Tuple(_) | Type::FixedArray(..) => true,
+        _ => false,
+    };
+    aggregate
+        && ty.needs_drop(&types)
+        && layout_bound(ty, module, true).0 > PROMOTED_BYVAL_THRESHOLD
+}
+
 /// Unified promotion query for internal `fastcc` parameters (PR20 read-only + PR57 owned move).
 pub(in crate::llvm) fn promoted_param(ty: &Type, module: &CheckedModule) -> Option<PromotedParam> {
     if let Some((size, align)) = promoted_byval_param(ty, module) {

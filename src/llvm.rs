@@ -26,6 +26,8 @@ mod control;
 mod debug;
 #[path = "llvm_drop_plan.rs"]
 mod drop_plan;
+#[path = "llvm_forward.rs"]
+mod forward;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 pub use debug::{with_cfguard, with_codeview};
@@ -9447,13 +9449,27 @@ struct FunctionEmitter<'a, 'b> {
     /// PR57: slots unconditionally moved out in the current basic block (cleared in `begin`,
     /// removed on bind/assign); `drop_slot` skips them to avoid dead `@tz.free(null)` calls.
     moved_slots: BTreeSet<String>,
-    /// PR62: which locals need neither a zero store nor a drop where they have moved, the local that
-    /// each slot in `scopes` belongs to, and what the body written so far has moved.
+    /// PR62: which locals need neither a zero store nor a drop where they have moved, and what the
+    /// body written so far has moved.
     drop_plan: drop_plan::DropPlan,
-    slot_owners: BTreeMap<String, usize>,
     written_moves: BTreeMap<usize, drop_plan::WrittenMoves>,
     /// The slot in which the audit notes the moves of each static local that the body has come to.
     audited_moves: BTreeMap<usize, String>,
+    /// PR63: whether a local may take over the slot of another one, and whether the plan has failed
+    /// for a local that gave its slot away, so that `emit` has to write the body without that.
+    hands_over: bool,
+    plan_failed: bool,
+    givers: BTreeSet<usize>,
+    /// PR63: the slots of locals in which branches that are being written meet.
+    meeting_slots: BTreeSet<String>,
+    /// PR63: the slots of the elements of each tuple that has no slot for all of it.
+    part_slots: BTreeMap<usize, Vec<String>>,
+    /// PR63: the slot of each parameter that keeps its value from round to round of a self tail call,
+    /// and the stores of the entry block that fill them.
+    homes: BTreeMap<usize, String>,
+    entry_lines: Vec<String>,
+    /// PR63: whether a round gives one of the `homes` another value.
+    homes_written: bool,
     /// Whether `drop_value` traps if the value owns something, instead of dropping it.
     auditing: bool,
     /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
@@ -9479,7 +9495,7 @@ struct FunctionEmitter<'a, 'b> {
     next_block: usize,
     block: String,
     back_edges: Vec<(String, Vec<String>)>,
-    scopes: Vec<Vec<(String, Type)>>,
+    scopes: Vec<Vec<drop_plan::Owned>>,
     loop_targets: Vec<LoopTargets>,
     try_targets: Vec<TryTarget>,
     has_early_return: bool,

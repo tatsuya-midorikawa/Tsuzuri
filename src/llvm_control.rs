@@ -1,4 +1,5 @@
-use super::drop_plan::Exit;
+use super::drop_plan::{Exit, Owned};
+use super::forward::Storage;
 use super::*;
 use crate::check::{PatternStep, TypedMatchArm};
 
@@ -55,6 +56,20 @@ struct SwitchPlan {
     default: Option<usize>,
     /// Whether some arm binds a union payload.
     payloads: bool,
+}
+
+/// What becomes of the values of the arms of a `match`.
+pub(super) enum Arms<'d> {
+    /// Each arm returns its value from the body.
+    Return,
+    /// The values meet in a `phi`. The stack parts that they may have go to the list.
+    Meet(Option<&'d mut Vec<Frame>>),
+    /// Each arm writes its value to the storage (PR63).
+    Store {
+        storage: &'d mut Storage,
+        framed: bool,
+        frames: &'d mut Vec<Frame>,
+    },
 }
 
 impl FunctionEmitter<'_, '_> {
@@ -1366,16 +1381,56 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// Writes an `if` that does not end the body. `arm` evaluates each branch in a scope of its own;
+    /// the result is what it returns for them, with the block that each branch ends in. The code goes
+    /// on where the two meet.
+    pub(super) fn meet_branches<R>(
+        &mut self,
+        condition: &TypedExpr,
+        then_branch: &TypedExpr,
+        else_branch: &TypedExpr,
+        mut arm: impl FnMut(&mut Self, &TypedExpr) -> R,
+    ) -> [(R, String); 2] {
+        let test = self.with_temp_scope(|this| this.expression(condition));
+        let temporary_base = self.temporaries.len();
+        let yes = self.label();
+        let no = self.label();
+        let merge = self.label();
+        self.branch(&test, &yes, &no);
+        self.begin(&yes);
+        self.cover(crate::coverage::RegionKind::Then, then_branch.span);
+        let facts = self.ranges.enter_condition(self.module, condition);
+        let then_value = self.with_temp_scope(|this| arm(this, then_branch));
+        self.ranges.leave_condition(facts);
+        let then_end = self.block.clone();
+        self.jump(&merge);
+        self.temporaries.truncate(temporary_base);
+        self.begin(&no);
+        self.cover(crate::coverage::RegionKind::Else, else_branch.span);
+        let facts = self.ranges.enter_else_condition(self.module, condition);
+        let else_value = self.with_temp_scope(|this| arm(this, else_branch));
+        self.ranges.leave_condition(facts);
+        let else_end = self.block.clone();
+        self.jump(&merge);
+        self.temporaries.truncate(temporary_base);
+        self.begin(&merge);
+        [(then_value, then_end), (else_value, else_end)]
+    }
+
     pub(super) fn match_expression(
         &mut self,
         local: &Local,
         matched: &TypedExpr,
         arms: &[TypedMatchArm],
         result_type: &Type,
-        tail: bool,
-        mut delivered: Option<&mut Vec<Frame>>,
+        mut delivery: Arms<'_>,
     ) -> String {
+        let tail = matches!(delivery, Arms::Return);
         if let Some(result) = self.lookup_match(local, matched, arms, result_type) {
+            debug_assert!(
+                !matches!(delivery, Arms::Store { .. }),
+                "a table holds numbers"
+            );
             if tail {
                 self.drop_all();
                 self.instruction(format!("ret {} {result}", self.ty(result_type)));
@@ -1397,7 +1452,7 @@ impl FunctionEmitter<'_, '_> {
             if !frames.is_empty() {
                 self.frame_locals.insert(local.id, frames);
             }
-        } else {
+        } else if !self.store_subject(local, matched, arms) {
             let (value, frames) = self.frame_value(matched);
             self.bind_local(local, &value);
             self.bind_frames(local, frames);
@@ -1737,8 +1792,12 @@ impl FunctionEmitter<'_, '_> {
                 if !lent && self.last_uses.moves_binding(binding.span) {
                     self.moving_bindings.insert(binding.id);
                 }
-                let value = self.expression(&expression);
+                let taken = self.take_part(local.id, binding, &expression);
+                let value = (!taken).then(|| self.expression(&expression));
                 self.moving_bindings.remove(&binding.id);
+                let Some(value) = value else {
+                    continue;
+                };
                 self.borrowed_locals.remove(&binding.id);
                 self.frame_locals.remove(&binding.id);
                 self.bind_local(binding, &value);
@@ -1750,17 +1809,28 @@ impl FunctionEmitter<'_, '_> {
                 let _ = self.expression(&arm.body);
                 self.instruction("unreachable");
             } else {
-                let value = match delivered.as_deref_mut() {
-                    Some(frames) => {
-                        // Several arms are alternatives for the one value (see `slots_bytes`).
-                        let alternatives = usize::from(arms.len() > 1);
+                // Several arms are alternatives for the one value (see `slots_bytes`).
+                let alternatives = usize::from(arms.len() > 1);
+                let value = match &mut delivery {
+                    Arms::Meet(Some(frames)) => {
                         self.unmarked_frames += alternatives;
                         let (value, arm_frames) = self.frame_inner(&arm.body);
                         self.unmarked_frames -= alternatives;
                         frames.extend(arm_frames);
                         value
                     }
-                    None => self.expression(&arm.body),
+                    Arms::Store {
+                        storage,
+                        framed,
+                        frames,
+                    } if self.ty(&arm.body.ty) == self.ty(result_type) => {
+                        let alternatives = if *framed { alternatives } else { 0 };
+                        self.unmarked_frames += alternatives;
+                        frames.extend(self.store(&arm.body, storage, *framed));
+                        self.unmarked_frames -= alternatives;
+                        String::new()
+                    }
+                    _ => self.expression(&arm.body),
                 };
                 let scope = self.scopes.last().unwrap().clone();
                 self.drop_scope(&scope);
@@ -1791,18 +1861,23 @@ impl FunctionEmitter<'_, '_> {
             return String::new();
         }
         self.begin(&done);
-        let result = self.value(format!(
-            "phi {} {}",
-            self.ty(result_type),
-            incoming.join(", ")
-        ));
+        let result = if matches!(delivery, Arms::Store { .. }) {
+            String::new()
+        } else {
+            self.value(format!(
+                "phi {} {}",
+                self.ty(result_type),
+                incoming.join(", ")
+            ))
+        };
         self.drop_scope(&scope);
         result
     }
 
-    fn clear_pattern_temporaries(&mut self, temporaries: &[(String, Type)]) {
-        for (slot, ty) in temporaries.iter().rev() {
-            self.drop_slot(slot, ty, None);
+    fn clear_pattern_temporaries(&mut self, temporaries: &[Owned]) {
+        for owned in temporaries.iter().rev() {
+            self.drop_slot(owned, None);
+            let Owned { slot, ty, .. } = owned;
             self.instruction(format!("store {} zeroinitializer, ptr {slot}", self.ty(ty)));
         }
     }

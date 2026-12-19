@@ -1,3 +1,4 @@
+use super::drop_plan::Owned;
 use super::*;
 
 const INLINE_STACK_CAP: usize = 64;
@@ -1790,14 +1791,17 @@ impl FunctionEmitter<'_, '_> {
     }
 
     fn has_scope_candidate(&self, target_identity: &Type) -> bool {
-        self.scopes.iter().flatten().any(|(_, slot_ty)| {
-            codegen_identity(slot_ty) == *target_identity
-                || matches!(
-                    slot_ty,
-                    Type::Tuple(elems)
-                        if elems.iter().any(|e| codegen_identity(e) == *target_identity)
-                )
-        })
+        self.scopes
+            .iter()
+            .flatten()
+            .any(|Owned { ty: slot_ty, .. }| {
+                codegen_identity(slot_ty) == *target_identity
+                    || matches!(
+                        slot_ty,
+                        Type::Tuple(elems)
+                            if elems.iter().any(|e| codegen_identity(e) == *target_identity)
+                    )
+            })
     }
 
     fn collect_drop_leaves(
@@ -2056,7 +2060,10 @@ impl FunctionEmitter<'_, '_> {
 
         let mut sources = Vec::new();
         for (scope_idx, scope) in self.scopes.iter().enumerate().rev() {
-            for (slot, slot_ty) in scope.iter().rev() {
+            for Owned {
+                slot, ty: slot_ty, ..
+            } in scope.iter().rev()
+            {
                 if allowed_scalar_slots.contains(slot)
                     && codegen_identity(slot_ty) == *target_identity
                 {
