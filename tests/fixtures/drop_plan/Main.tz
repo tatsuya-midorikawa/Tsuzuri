@@ -238,6 +238,20 @@ def raised_between :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
         with | error -> error
     match result with | Result.Ok size -> size | Result.Error _ -> 5
 
+// The emitter makes `current` dynamic where the second assignment of a round may raise, after it has written
+// the first assignment for a static local. In the second round the audit must not trap at that one.
+def raised_in_a_loop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let result = try
+        let mut current = bag log 1
+        let mut round = 0
+        while round < 2 do
+            round = round + 1
+            current = bag log (round + 1)
+            current = either current (bag log ((@checked n + 9223372036854775805) % 10))
+        current.size
+        with | error -> error
+    match result with | Result.Ok size -> size | Result.Error _ -> 5
+
 // The bindings that a widening and the narrowing patterns generate have the positions of their reads.
 def widened :: own i64 -> i64 = \n ->
     let name: (i64 | string) = if n > 0 then $"a name of more than sixteen characters {n}" else 3
@@ -383,6 +397,10 @@ test "exceptions" =
     check 1 21 (\log -> caught log 1i)
     check 4 31 (\log -> raised_between log (-9223372036854775802))
     check 5 1 (\log -> raised_between log 9)
+    // No exception: the tokens 1, 5 (what `either` drops), 2, 5 and 3 drop in this order, and the size is 3.
+    check 3 15253 (\log -> raised_in_a_loop log 0)
+    // The first round raises after `either` has taken the token 2: the tokens 1 and 2 drop.
+    check 5 12 (\log -> raised_in_a_loop log 3)
 
 test "captures and copies" =
     check 39 0 (\_ -> captured ())

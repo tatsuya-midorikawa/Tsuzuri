@@ -1485,7 +1485,7 @@ impl FunctionEmitter<'_, '_> {
             },
         };
         self.drop_slot(&owned, exit);
-        if let Some((root, _)) = self.drop_plan.part(place) {
+        if let Some((root, _)) = call_specialization::field_root(place) {
             self.audit_filled(root);
         }
     }
@@ -1502,10 +1502,11 @@ impl FunctionEmitter<'_, '_> {
     ) {
         let moved = self.drop_plan.part(base).is_some_and(|(root, mut path)| {
             path.push(index);
-            let moved = self.moved_whole(root, &path, Exit::Overwrite(key(expression.span)));
-            self.audit_filled(root);
-            moved
+            self.moved_whole(root, &path, Exit::Overwrite(key(expression.span)))
         });
+        if let Some((root, _)) = call_specialization::field_root(base) {
+            self.audit_filled(root);
+        }
         if moved && self.globals.drop_plan != DropPlanMode::Audit {
             return;
         }
@@ -1587,6 +1588,9 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// In the audit, the local `id` has a new value, or a new part: none of its moves counts any more.
+    /// Callers find `id` from the place that they write, not through the plan, which follows only the
+    /// static locals: a check that was written while the local was static reads the record again in
+    /// the next round of a loop, whatever the emitter has done to the local since.
     fn audit_filled(&mut self, id: usize) {
         if let Some(moves) = self.audited_moves.get(&id).cloned() {
             self.instruction(format!("store i64 0, ptr {moves}"));
