@@ -24,18 +24,10 @@ impl FunctionEmitter<'_, '_> {
             unreachable!()
         };
         let count = target.parameters.len();
-        let mut passed = Vec::with_capacity(count);
-        for (ty, value) in parameters.iter().zip(values).take(count) {
-            if facts::promoted_param(ty, self.module).is_some() {
-                let slot = self.spill(ty, value);
-                passed.push(format!("ptr {slot}"));
-            } else {
-                passed.push(format!("{} {value}", self.ty(ty)));
-            }
-        }
+        let passed = self.pass_values(id, 0, &values[..count]);
         let symbol = format!("@tz.fn.{}", self.globals.function_name(id));
         let mut ty = target.signature.result.clone();
-        let mut result = self.emit_fastcc_call(&ty, &symbol, &passed, None);
+        let mut result = self.emit_fastcc_call(id, 0, &symbol, &passed, None);
         for (parameter, value) in parameters.iter().zip(values).skip(count) {
             (result, ty) = self.apply_value(&result, &ty, Some((parameter, value)), false);
         }

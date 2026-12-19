@@ -1055,3 +1055,374 @@ test "every block that a loop passes on is freed" =
         }
     }
 }
+
+/// Recursion groups whose functions pass owned values that need a drop, which the callee takes in memory (PR57, PR64): records of
+/// 80, 190 and 580 bytes, a tuple, a union and a record of 32 bytes without a drop (a value); a value that is passed on, updated,
+/// new in each round, or exchanged with another; a function that also calls itself, and a parameter that is assigned. Each group
+/// runs 1,000,000 rounds in the stack of one call. The expected values come from a model of the functions in Python.
+const OWNED_RECURSIONS: &str = r#"
+record Cargo { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, n: i64 }
+record Wide { a: Vec<i64>, pad: [i64; 20], n: i64 }
+record Huge { a: Vec<i64>, pad: [i64; 70], n: i64 }
+record Quad { a: i64, b: i64, c: i64, n: i64 }
+union Load = Nothing | Carry of Cargo
+
+def cargo :: own i64 -> Cargo = \n -> Cargo { a: Vec.of_array [1], b: Vec.of_array [2], c: Vec.of_array [3], n }
+def wide :: own i64 -> Wide = \n -> Wide { a: Vec.of_array [1], pad: FixedArray.init (\i -> i), n }
+def huge :: own i64 -> Huge = \n -> Huge { a: Vec.of_array [1], pad: FixedArray.init (\i -> i), n }
+def quad :: own i64 -> Quad = \n -> Quad { a: 1, b: 2, c: 3, n }
+
+def rec ping :: i64 -> own Cargo -> i64
+def and pong :: i64 -> own Cargo -> i64
+fn rec ping n c = if n == 0 then c.n + Vec.len (ref c.a) else pong (n - 1) ({ c with n = c.n + 1 })
+and pong n c = if n == 0 then c.n else ping (n - 1) ({ c with n = c.n + 2 })
+
+@inline(never)
+def fresh :: own i64 -> Cargo = \k -> cargo k
+def rec renew_a :: i64 -> own Cargo -> i64
+def and renew_b :: i64 -> own Cargo -> i64
+fn rec renew_a n c = if n == 0 then c.n else renew_b (n - 1) (fresh (c.n + 1))
+and renew_b n c = if n == 0 then c.n else renew_a (n - 1) (fresh (c.n + 2))
+
+def rec swap_a :: i64 -> own Cargo -> own Cargo -> i64
+def and swap_b :: i64 -> own Cargo -> own Cargo -> i64
+fn rec swap_a n a b = if n == 0 then a.n * 1000 + b.n else swap_b (n - 1) b ({ a with n = a.n + 1 })
+and swap_b n a b = if n == 0 then a.n * 1000 + b.n else swap_a (n - 1) b ({ a with n = a.n + 2 })
+def rec keep_a :: i64 -> own Cargo -> i64
+def and keep_b :: i64 -> own Cargo -> i64
+fn rec keep_a n c = if n == 0 then c.n else keep_b (n - 1) c
+and keep_b n c = if n == 0 then c.n + 1 else keep_a (n - 1) c
+
+def rec wide_a :: i64 -> own Wide -> i64
+def and wide_b :: i64 -> own Wide -> i64
+fn rec wide_a n w = if n == 0 then w.n + w.pad[19] else wide_b (n - 1) ({ w with n = w.n + 1 })
+and wide_b n w = if n == 0 then w.n else wide_a (n - 1) ({ w with n = w.n + 3 })
+def rec huge_a :: i64 -> own Huge -> i64
+def and huge_b :: i64 -> own Huge -> i64
+fn rec huge_a n h = if n == 0 then h.n + h.pad[69] else huge_b (n - 1) ({ h with n = h.n + 1 })
+and huge_b n h = if n == 0 then h.n else huge_a (n - 1) ({ h with n = h.n + 3 })
+def rec quad_a :: i64 -> own Quad -> i64
+def and quad_b :: i64 -> own Quad -> i64
+fn rec quad_a n q = if n == 0 then q.n + q.c else quad_b (n - 1) ({ q with n = q.n + 1 })
+and quad_b n q = if n == 0 then q.n else quad_a (n - 1) ({ q with n = q.n + 3 })
+def rec tick :: i64 -> own (Vec<i64> * Vec<i64> * Vec<i64>) -> i64
+def and tock :: i64 -> own (Vec<i64> * Vec<i64> * Vec<i64>) -> i64
+fn rec tick n t = if n == 0 then 5 else tock (n - 1) t
+and tock n t = if n == 0 then 1 else tick (n - 1) t
+def rec left :: i64 -> own Load -> i64
+def and right :: i64 -> own Load -> i64
+fn rec left n l = if n == 0 then 7 else right (n - 1) l
+and right n l = if n == 0 then 8 else left (n - 1) l
+
+def rec mix_a :: i64 -> own Cargo -> i64
+def and mix_b :: i64 -> own Cargo -> i64
+fn rec mix_a n c = if n == 0 then c.n elif n % 3 == 0 then mix_a (n - 1) ({ c with n = c.n + 1 }) else mix_b (n - 1) ({ c with n = c.n + 10 })
+and mix_b n c = if n == 0 then c.n + 1000 else mix_a (n - 1) ({ c with n = c.n + 100 })
+def rec mut_a :: i64 -> own Cargo -> i64 = \n mut c ->
+    c = { c with n = c.n + 1 }
+    if n == 0 then c.n else mut_b (n - 1) c
+def and mut_b :: i64 -> own Cargo -> i64 = \n mut c ->
+    c = { c with n = c.n * 2 % 1000003 }
+    if n == 0 then c.n else mut_a (n - 1) c
+
+def balanced :: own string -> own i64 -> own (unit -> i64) -> unit = \name expected scenario ->
+    let start = Alloc.snapshot ()
+    let value = scenario ()
+    let used = Alloc.since start
+    if value != expected || used.allocs != used.frees then
+        Debug.print $"{name}: value {value}/{expected} allocs {used.allocs} frees {used.frees}"
+    assert (value == expected && used.allocs == used.frees)
+
+test "mutual tail calls that pass owned values in memory run in constant stack" =
+    balanced "ping" 1500001 (\() -> ping 1000000 (cargo 0))
+    balanced "renew" 1500000 (\() -> renew_a 1000000 (cargo 0))
+    balanced "swap" 501000000 (\() -> swap_a 1000000 (cargo 0) (cargo 0))
+    balanced "keep" 1 (\() -> keep_a 1000001 (cargo 0))
+    balanced "wide" 2000019 (\() -> wide_a 1000000 (wide 0))
+    balanced "huge" 2000069 (\() -> huge_a 1000000 (huge 0))
+    balanced "quad" 2000003 (\() -> quad_a 1000000 (quad 0))
+    balanced "tick" 5 (\() -> tick 1000000 (Vec.of_array [1], Vec.of_array [2], Vec.of_array [3]))
+    balanced "tock" 1 (\() -> tick 1000001 (Vec.of_array [1], Vec.of_array [2], Vec.of_array [3]))
+    balanced "left" 7 (\() -> left 1000000 (Carry (cargo 0)))
+    balanced "right" 8 (\() -> left 1000001 (Carry (cargo 0)))
+    balanced "mix" 37000072 (\() -> mix_a 1000000 (cargo 0))
+    balanced "mut" 1000001 (\() -> mut_a 1000000 (cargo 0))
+"#;
+
+/// The functions of `OWNED_RECURSIONS` with the one that they call at their end, and the arguments that they pass in memory.
+const OWNED_CALLS: [(&str, &str, &str); 22] = [
+    ("ping", "pong", "ptr %arg1"),
+    ("pong", "ping", "ptr %arg1"),
+    ("renew_a", "renew_b", "ptr %arg1"),
+    ("renew_b", "renew_a", "ptr %arg1"),
+    ("swap_a", "swap_b", "ptr %arg1, ptr %arg2"),
+    ("swap_b", "swap_a", "ptr %arg1, ptr %arg2"),
+    ("keep_a", "keep_b", "ptr %arg1"),
+    ("keep_b", "keep_a", "ptr %arg1"),
+    ("wide_a", "wide_b", "ptr %arg1"),
+    ("wide_b", "wide_a", "ptr %arg1"),
+    ("huge_a", "huge_b", "ptr %arg1"),
+    ("huge_b", "huge_a", "ptr %arg1"),
+    ("quad_a", "quad_b", "%tz.record.Main.Quad %v"),
+    ("quad_b", "quad_a", "%tz.record.Main.Quad %v"),
+    ("tick", "tock", "ptr %arg1"),
+    ("tock", "tick", "ptr %arg1"),
+    ("left", "right", "ptr %arg1"),
+    ("right", "left", "ptr %arg1"),
+    ("mix_a", "mix_b", "ptr %arg1"),
+    ("mix_b", "mix_a", "ptr %arg1"),
+    ("mut_a", "mut_b", "ptr %arg1"),
+    ("mut_b", "mut_a", "ptr %arg1"),
+];
+
+/// A callee that takes an owned value in memory gets the memory that the caller got its own parameter in: the caller of the caller
+/// keeps that until the chain returns, unlike the frame that the `musttail` call takes away. The value that the function builds
+/// goes there once the old one is dropped; a parameter that is passed on as it is stays.
+#[test]
+fn mutual_tail_calls_pass_an_owned_value_in_the_memory_of_the_parameter() {
+    let ir = native(OWNED_RECURSIONS);
+    for (name, callee, passed) in OWNED_CALLS {
+        let body = definition(&ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        let (line, next) = &found[0];
+        let call = format!("musttail call fastcc i64 @tz.fn.Main.{callee}(i64 ");
+        // The record of 32 bytes is a value, which a callee takes as it is.
+        let ends = if passed.starts_with("ptr") {
+            line.trim_end().ends_with(&format!("{passed})"))
+        } else {
+            line.contains(passed)
+        };
+        assert!(line.contains(&call) && ends, "{name}\n{body}");
+        assert_eq!(next.trim(), format!("ret i64 {}", defined(line)), "{name}");
+        // The group has no ordinary call besides: the stack does not grow.
+        let ordinary = format!("call fastcc i64 @tz.fn.Main.{callee}(");
+        assert!(
+            body.lines()
+                .all(|line| !line.contains(&ordinary) || line.contains("musttail")),
+            "{name}\n{body}"
+        );
+    }
+    let position = |body: &str, text: &str| body.lines().position(|line| line.contains(text));
+    let last = |body: &str, text: &str| {
+        body.lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(text))
+            .map(|(index, _)| index)
+            .last()
+    };
+    // A record that is new in each round is built, the old one dropped, and the new one stored where the old one was.
+    let body = definition(&ir, "renew_a");
+    let store = position(&body, "store %tz.record.Main.Cargo %v").unwrap();
+    let call = position(&body, "musttail call").unwrap();
+    assert!(
+        last(&body, "call void @tz.free(").unwrap() < store && store < call,
+        "{body}"
+    );
+    assert!(
+        body.lines().nth(store).unwrap().ends_with("ptr %arg1"),
+        "{body}"
+    );
+    // Two values that change places are both read before either is written.
+    let body = definition(&ir, "swap_b");
+    let first = position(&body, "store %tz.record.Main.Cargo %v").unwrap();
+    assert!(
+        last(&body, "load %tz.record.Main.Cargo").unwrap() < first,
+        "{body}"
+    );
+    for text in ["ptr %arg1", "ptr %arg2"] {
+        assert!(
+            body.lines().any(
+                |line| line.contains("store %tz.record.Main.Cargo %v") && line.ends_with(text)
+            ),
+            "{body}"
+        );
+    }
+    // What is passed on as it is has no copy: the old value is not dropped, and nothing is stored.
+    for name in ["keep_a", "tick", "left"] {
+        let body = definition(&ir, name);
+        assert!(
+            !body.contains("store %tz.record")
+                && !body.contains("store { %tz.vec")
+                && !body.contains("store %\"tz.union")
+                && !body.contains("@llvm.memcpy"),
+            "{name}\n{body}"
+        );
+    }
+}
+
+#[test]
+fn mutual_tail_calls_that_pass_owned_values_in_memory_run_in_constant_stack() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    let module = analyze(OWNED_RECURSIONS).unwrap();
+    let mut runs = vec![(Backend::Llvm, 0), (Backend::Llvm, 3)];
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        runs.push((Backend::Fast, 0));
+    }
+    for (backend, optimization) in runs {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{backend:?} -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{backend:?} -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+/// The functions of a recursion drop what they own before the call that ends them, and an owned record is a value that they own:
+/// the drops of `bounce 3` come in the order of the rounds, which a call that returns here would reverse.
+#[test]
+fn an_owned_record_is_dropped_before_the_guaranteed_tail_call() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+record Cell { tokens: Vec<Token>, spare: Vec<i64>, more: Vec<i64>, id: i64, log: Arc<Atomic<i64>> }
+def cell :: own Arc<Atomic<i64>> -> own i64 -> Cell = \log id ->
+    Cell { tokens: Vec.push_owned (Token { digit: id, log: Arc.share (ref log) }) (Vec.empty()), spare: Vec.empty(), more: Vec.empty(), id, log }
+
+def rec bounce :: i64 -> own Cell -> i64
+def and rebound :: i64 -> own Cell -> i64
+fn rec bounce n c = if n == 0 then c.id else rebound (n - 1) (cell (Arc.share (ref c.log)) (c.id + 1))
+and rebound n c = if n == 0 then c.id else bounce (n - 1) (cell (Arc.share (ref c.log)) (c.id + 1))
+
+test "the record of a round is dropped before the next round runs" =
+    let log = Arc.new (Atomic.create 0)
+    let last = bounce 3 (cell (Arc.share (ref log)) 1)
+    // Cell 1 drops before round 2 runs, and so on; the last cell drops where the last round returns.
+    assert (last == 4 && Atomic.load (Arc.get (ref log)) == 1234)
+"#;
+    let module = analyze(source).unwrap();
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+/// PR64: a self tail call passes on the argument that comes back in the storage of the caller by
+/// leaving it where it is. The loop of a function shaped like `scan_fp` of `benchmarks/handoff` reads
+/// and writes no whole `Cache`, makes no `phi` of one, and runs 100,000 rounds, of a state that comes
+/// back and of a pair that trades places, in constant stack.
+#[test]
+fn pr64_self_tail_recursion_over_an_in_place_state_runs_100k_rounds_in_constant_stack() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Cache { fwd: Vec<i64>, rev: Vec<i64>, hits: Vec<i64>, misses: Vec<i64>, work: Vec<i64>, count: i64 }
+
+def new_cache :: i64 -> Cache
+fn new_cache k = Cache { fwd: Vec.of_array [k], rev: Vec.empty(), hits: Vec.empty(), misses: Vec.empty(), work: Vec.empty(), count: 0 }
+
+@inline(never)
+def find :: own i64 -> own Cache -> (i64 * Cache)
+fn find n c = (n % 3, { c with count = c.count + 1 })
+
+def rec scan :: own i64 -> own i64 -> own Cache -> (i64 * Cache)
+fn rec scan n total c =
+    if n <= 0 then (total, c)
+    else
+        let (hit, c1) = find n c
+        scan (n - 1) (total + hit) c1
+
+@inline(never)
+def trade :: own Cache -> own Cache -> (Cache * Cache)
+fn trade a b = (b, a)
+
+def rec swap_rounds :: own i64 -> own Cache -> own Cache -> (Cache * Cache)
+fn rec swap_rounds n a b =
+    if n <= 0 then (a, b)
+    else
+        let (c, d) = trade a b
+        swap_rounds (n - 1) c d
+
+test "100k rounds of a state that comes back, and of a pair that trades places, run in O(1) stack" =
+    // The hits are n % 3 for n = 100000 down to 1: 33,333 groups of 1 + 2 + 0, and the last 1.
+    let (total, c) = scan 100000 0 (new_cache 5)
+    assert (total == 100000 && c.count == 100000 && c.fwd[0] == 5)
+    let (p, q) = swap_rounds 100000 (new_cache 1) (new_cache 2)
+    assert (p.fwd[0] == 1 && q.fwd[0] == 2)
+    let (p, q) = swap_rounds 100001 (new_cache 1) (new_cache 2)
+    assert (p.fwd[0] == 2 && q.fwd[0] == 1)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let scan = definition(&ir, "scan");
+        assert!(scan.contains("br label %loop"), "wasm={wasm}\n{scan}");
+        assert!(!scan.contains("@tz.fn.Main.scan("), "wasm={wasm}\n{scan}");
+        // The state is in the storage of the caller in every round: no `phi`, no copy.
+        let cache = "%tz.record.Main.Cache";
+        assert!(
+            !scan.contains(&format!("= phi {cache}")) && !scan.contains(" = phi ptr [ %arg2"),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(
+            !scan.contains(&format!("= load {cache}"))
+                && !scan.contains(&format!("store {cache}"))
+                && !scan.contains("@llvm.memcpy"),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(
+            scan.contains("@tz.fn.Main.find(i64 "),
+            "wasm={wasm}\n{scan}"
+        );
+        assert!(scan.contains(", ptr %arg2)"), "wasm={wasm}\n{scan}");
+        let swap = definition(&ir, "swap_rounds");
+        assert!(swap.contains("br label %loop"), "wasm={wasm}\n{swap}");
+        assert!(
+            !swap.contains("@tz.fn.Main.swap_rounds("),
+            "wasm={wasm}\n{swap}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

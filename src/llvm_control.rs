@@ -100,15 +100,11 @@ impl FunctionEmitter<'_, '_> {
         .clone();
         let scope_base = target.scope_base;
         let temporary_base = target.temporary_base;
-        let temporaries = self.temporaries.clone();
-        for (ty, value, frames) in temporaries[temporary_base..].iter().rev() {
-            self.drop_framed(ty, value, frames);
-        }
-        self.leave_scopes(
+        self.drop_on_jump(
+            temporary_base,
             scope_base,
             Some(Exit::Jump(last_use::key(self.current_span))),
         );
-        self.temporaries = temporaries;
         self.jump(&label);
         let dead = self.label();
         self.begin(&dead);
@@ -120,12 +116,7 @@ impl FunctionEmitter<'_, '_> {
         self.temporaries.truncate(base);
         let exit = Some(Exit::Jump(last_use::key(self.current_span)));
         if let Some(target) = self.ensures_target.clone() {
-            let temporaries = self.temporaries.clone();
-            for (ty, temp, frames) in temporaries[target.temporary_base..].iter().rev() {
-                self.drop_framed(ty, temp, frames);
-            }
-            self.leave_scopes(target.scope_base, exit);
-            self.temporaries = temporaries;
+            self.drop_on_jump(target.temporary_base, target.scope_base, exit);
             self.instruction(format!(
                 "store {} {value}, ptr {}",
                 self.ty(&value_expr.ty),
@@ -136,12 +127,7 @@ impl FunctionEmitter<'_, '_> {
             self.begin(&dead);
             return;
         }
-        let temporaries = self.temporaries.clone();
-        for (ty, temp, frames) in temporaries.iter().rev() {
-            self.drop_framed(ty, temp, frames);
-        }
-        self.leave_scopes(0, exit);
-        self.temporaries = temporaries;
+        self.drop_on_jump(0, 0, exit);
         self.instruction(format!("ret {} {value}", self.ty(&value_expr.ty)));
         self.note_union_return(value_expr);
         let dead = self.label();

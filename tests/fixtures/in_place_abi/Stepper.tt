@@ -1,0 +1,4 @@
+class Stepper<'a> {
+    def step :: ref 'a -> own Types.Frame -> Types.Frame
+    def pair :: ref 'a -> own Types.Frame -> (i64 * Types.Frame)
+}

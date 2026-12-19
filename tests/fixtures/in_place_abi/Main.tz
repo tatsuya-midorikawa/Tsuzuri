@@ -1,0 +1,1096 @@
+// Owned values of more than 64 bytes that need a drop, which a function gets and gives back in the
+// storage of its caller (PR64). Each token writes its digit to the log when it drops, so the log is the
+// order of the drops, and every scenario also frees all that it allocates.
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log ((Atomic.load log * 10 + token.digit) % 1000000007)
+}
+
+// 56 bytes stay values. 144 bytes and 464 bytes are given back in the storage of their argument.
+record Bag { tokens: Vec<Token>, size: i64, notes: Vec<i64> }
+record Duo { left: Bag, right: Bag, extra: Vec<i64>, count: i64 }
+record Pit { first: Duo, pad: [i64; 40], tag: i64 }
+record Holder { duo: Duo, spare: i64 }
+
+def new_log :: unit -> Arc<Atomic<i64>> = \() -> Arc.new (Atomic.create 0)
+def bag :: ref Arc<Atomic<i64>> -> own i64 -> Bag = \log digit ->
+    Bag { tokens: Vec.push_owned (Token { digit, log: Arc.share log }) (Vec.empty()), size: digit, notes: Vec.of_array [digit] }
+def duo :: ref Arc<Atomic<i64>> -> own i64 -> Duo = \log k ->
+    Duo { left: bag log k, right: bag log (k + 1), extra: Vec.of_array [k], count: 0 }
+def pit :: ref Arc<Atomic<i64>> -> own i64 -> Pit = \log k -> Pit { first: duo log k, pad: FixedArray.init (\i -> i), tag: k }
+
+@inline(never)
+def sink :: own Duo -> i64 = \d -> d.left.size * 100 + d.right.size * 10 + d.extra.length + d.count * 10000
+@inline(never)
+def look :: ref Duo -> i64 = \d -> d.left.size * 100 + d.right.size * 10 + d.extra[0]
+@inline(never)
+def sink_pit :: own Pit -> i64 = \p -> p.tag * 1000 + p.pad[7] * 100 + sink p.first
+
+// The four shapes of a function that gives back the argument: the argument itself, an update of it,
+// another value, and a value that is made of its parts.
+@inline(never)
+def same :: own Duo -> Duo = \d -> d
+@inline(never)
+def bump :: own Duo -> own i64 -> Duo = \d k -> { d with extra = Vec.push_owned k d.extra }
+@inline(never)
+def other :: ref Arc<Atomic<i64>> -> own Duo -> Duo = \log _d -> duo log 7
+@inline(never)
+def swap :: own Duo -> Duo = \d -> Duo { left: d.right, right: d.left, extra: d.extra, count: d.count + 1 }
+
+// Two arguments and two results of one type: the arguments exchange their places.
+@inline(never)
+def trade :: own Duo -> own Duo -> (Duo * Duo) = \a b -> (b, a)
+@inline(never)
+def second :: own Duo -> own Duo -> Duo = \_a b -> b
+// A result that is not the argument beside it, in either place, and one that has no argument to be in.
+@inline(never)
+def stamp :: own Duo -> (i64 * Duo) = \d -> (d.left.size, d)
+@inline(never)
+def tally :: own Duo -> (Duo * i64) = \d -> ({ d with extra = Vec.push_owned 8 d.extra }, 8)
+@inline(never)
+def spare :: ref Arc<Atomic<i64>> -> own Duo -> (Duo * Duo) = \log d -> (d, duo log 6)
+@inline(never)
+def made :: ref Arc<Atomic<i64>> -> own i64 -> (Duo * i64 * Duo) = \log k -> (duo log k, k, duo log (k + 1))
+@inline(never)
+def stamp_pit :: own Pit -> own i64 -> (i64 * Pit) = \p tag -> (p.tag, { p with tag })
+
+def through :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (same (duo log 1))
+def updated :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (bump (duo log 3) 9)
+def replaced :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (other log (duo log 1))
+def swapped :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (swap (duo log 1))
+def traded :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (p, q) = trade (duo log 1) (duo log 5)
+    sink p * 1000000 + sink q
+def second_of :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (second (duo log 1) (duo log 5))
+def stamped :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (n, e) = stamp (duo log 4)
+    n * 100000 + sink e
+def tallied :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (e, n) = tally (duo log 2)
+    n * 100000 + sink e
+def spared :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (x, y) = spare log (duo log 1)
+    sink x * 1000000 + sink y
+def unused_part :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (n, _) = stamp (duo log 4)
+    n
+def two_parts :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (x, k, y) = made log 3
+    sink y * 1000000 + k * 100000 + sink x
+def pits :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let (old, next) = stamp_pit (pit log 5) 8
+    let (older, last) = if old == 5 then stamp_pit next 9 else (0, next)
+    old * 100000 + older * 10000 + sink_pit last
+def from_field :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let h = Holder { duo: duo log 1, spare: 7 }
+    let e = same h.duo
+    sink e + h.spare
+def from_branch :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n -> sink (same (if n > 0 then duo log 1 else duo log 5))
+def chained :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (bump (bump (same (duo log 2)) 5) 6)
+def result_kept :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let e = bump (duo log 3) 4
+    let seen = look (ref e)
+    let f = swap e
+    seen * 1000000 + sink f
+
+// A function value and a partial application call the function with the storage of their own.
+def apply :: (Duo -> Duo) -> own Duo -> Duo = \f d -> f d
+def by_value :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let f = same
+    sink (f (duo log 1))
+def applied :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (apply (\d -> bump d 5) (duo log 2))
+def captured :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let k = 7
+    let f = \d -> bump d k
+    sink (f (duo log 1))
+def partial :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let g = other log
+    sink (g (duo log 1)) * 10 + sink (g (duo log 2))
+def folded :: ref Arc<Atomic<i64>> -> i64 = \log -> sink (Array.fold (\d k -> bump d k) (duo log 1) [2, 3, 4])
+
+// Loops: every round gives the argument that comes back another value, and the last round returns
+// a value of the argument beside it. The values and the drops of 100,000 rounds follow from a model.
+def rec turn :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> Duo = \log a b n ->
+    if n == 0 then b
+    elif n % 2 == 0 then turn log b a (n - 1)
+    elif n % 3 == 0 then turn log a ({ b with left = bag log n }) (n - 1)
+    else turn log (duo log n) b (n - 1)
+
+def rec rotate :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own Duo -> own i64 -> (Duo * Duo) = \log a b c n ->
+    if n == 0 then (c, a)
+    elif n % 2 == 0 then rotate log b c a (n - 1)
+    elif n % 5 == 0 then rotate log ({ a with extra = Vec.push_owned n a.extra }) b c (n - 1)
+    else rotate log a c b (n - 1)
+
+def rec fresh :: ref Arc<Atomic<i64>> -> own Duo -> own i64 -> (i64 * Duo) = \log a n ->
+    if n <= 0 then (look (ref a), a)
+    elif n % 3 == 0 then fresh log (duo log n) (n - 1)
+    else
+        let (x, y) = (a.left, a.right)
+        fresh log ({ a with left = y; right = x }) (n - 1)
+
+def rec early :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> Duo = \log a b n ->
+    if n == 7 then return b
+    if n == 0 then a
+    else early log b ({ a with extra = Vec.push_owned n a.extra }) (n - 1)
+
+def rec both :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i64 -> (Duo * Duo) = \log a b n ->
+    if n == 0 then (a, b)
+    elif n % 2 == 1 then both log b a (n - 1)
+    else
+        let (c, d) = (a, b)
+        both log c ({ d with right = bag log n }) (n - 1)
+
+// A state that only grows, and a pair that only trades places: 100,000 rounds in constant stack.
+def rec count_up :: own Duo -> own i64 -> Duo = \d n -> if n == 0 then d else count_up ({ d with count = d.count + 1 }) (n - 1)
+def rec trade_places :: own Duo -> own Duo -> own i64 -> (Duo * Duo) = \a b n ->
+    if n == 0 then (a, b)
+    else
+        let (c, d) = trade a b
+        trade_places c d (n - 1)
+
+def run_turn :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n -> sink (turn log (duo log 1) (duo log 5) n)
+def run_rotate :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let (p, q) = rotate log (duo log 1) (duo log 3) (duo log 5) n
+    sink p * 1000000 + sink q
+def run_fresh :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let (x, d) = fresh log (duo log 2) n
+    x * 1000000 + sink d
+def run_early :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n -> sink (early log (duo log 1) (duo log 4) (n + 3))
+def run_both :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let (p, q) = both log (duo log 1) (duo log 6) n
+    sink p * 1000000 + sink q
+def run_count :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n -> sink (count_up (duo log 1) n)
+def run_trade_places :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let (p, q) = trade_places (duo log 1) (duo log 5) n
+    sink p * 1000000 + sink q
+
+// An exception leaves the `try` with the value that has moved into it, which the handler does not have.
+def caught :: ref Arc<Atomic<i64>> -> own i32 -> own Duo -> Duo = \log n d ->
+    let result = try
+        let e = bump d 5
+        let next = @checked n + 2147483647i
+        { e with count = e.count + (next as i64) * 0 + 1 }
+        with | error -> error
+    match result with
+    | Result.Ok value -> value
+    | Result.Error _ -> duo log 9
+def run_caught :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n -> sink (caught log n (duo log 1))
+
+// The exception comes from an argument that is evaluated after the one that comes back: what has moved
+// into the call is dropped once, and the argument beside it, which has not moved yet, is dropped by the
+// function that leaves.
+def caught_later :: ref Arc<Atomic<i64>> -> own i32 -> own Duo -> Duo = \log n d ->
+    let result = try (bump d ((@checked n + 2147483647i) as i64)) with | error -> error
+    match result with
+    | Result.Ok value -> value
+    | Result.Error _ -> duo log 9
+def caught_pair :: ref Arc<Atomic<i64>> -> own i32 -> own Duo -> own Duo -> (Duo * Duo) = \log n a b ->
+    let result = try (trade (bump a ((@checked n + 2147483647i) as i64)) b) with | error -> error
+    match result with
+    | Result.Ok value -> value
+    | Result.Error _ -> (duo log 9, duo log 7)
+def caught_loop :: ref Arc<Atomic<i64>> -> own i32 -> own Duo -> Duo = \log n d ->
+    let mut current = d
+    for _round in 0 ..< 3 do
+        let result = try
+            let next = bump current ((@checked n + 2147483647i) as i64)
+            next
+            with | error -> error
+        current = match result with
+            | Result.Ok value -> value
+            | Result.Error _ -> duo log 6
+    current
+def run_caught_later :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n -> sink (caught_later log n (duo log 1))
+def run_caught_pair :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (p, q) = caught_pair log n (duo log 1) (duo log 4)
+    sink p * 1000000 + sink q
+def run_caught_loop :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n -> sink (caught_loop log n (duo log 1))
+
+// A callee of a class: the dispatch converts to the convention of a value and back.
+def run_dyn :: ref dyn Stepper.Stepper -> own Types.Frame -> i64 = \s d ->
+    let e = Stepper.Stepper.step s d
+    let (n, f) = Stepper.Stepper.pair s e
+    n * 1000 + f.size * 10 + f.mark + Vec.len (ref f.left)
+record Plus { by: i64 }
+record Twice { by: i64 }
+instance Stepper.Stepper<Plus> {
+    fn step self d = { d with size = d.size + self.by }
+    fn pair self d = (self.by, { d with mark = d.mark + 1 })
+}
+instance Stepper.Stepper<Twice> {
+    fn step self d = { d with size = d.size + self.by * 2; left = Vec.push_owned self.by d.left }
+    fn pair self d = (self.by * 2, d)
+}
+def frame :: own i64 -> Types.Frame = \k -> Types.Frame { left: Vec.of_array [k], right: Vec.of_array [k + 1], size: k, mark: 0, more: 0 }
+def dyn_plus :: unit -> i64 = \() ->
+    let a: dyn Stepper.Stepper = Dyn.of (Plus { by: 3 })
+    run_dyn (ref a) (frame 1)
+def dyn_twice :: unit -> i64 = \() ->
+    let b: dyn Stepper.Stepper = Dyn.of (Twice { by: 4 })
+    run_dyn (ref b) (frame 2)
+
+// What a scenario returns, the order of its drops, and that it frees every block it allocates.
+def check :: own i64 -> own i64 -> own (ref Arc<Atomic<i64>> -> i64) -> unit = \result order scenario ->
+    let log = new_log ()
+    let start = Alloc.snapshot ()
+    let value = scenario (ref log)
+    let used = Alloc.since start
+    let drops = Atomic.load (Arc.get (ref log))
+    if value != result || drops != order || used.allocs != used.frees then
+        Debug.print $"value {value}/{result} drops {drops}/{order} allocs {used.allocs} frees {used.frees}"
+    assert (value == result && drops == order && used.allocs == used.frees)
+
+// Only the value: the scenario that has no log of its own.
+def balanced :: own i64 -> own (unit -> i64) -> unit = \result scenario ->
+    let start = Alloc.snapshot ()
+    let value = scenario ()
+    let used = Alloc.since start
+    if value != result || used.allocs != used.frees then
+        Debug.print $"value {value}/{result} allocs {used.allocs} frees {used.frees}"
+    assert (value == result && used.allocs == used.frees)
+
+test "the four shapes" =
+    check 121 12 (\log -> through log)
+    check 342 34 (\log -> updated log)
+    check 781 1278 (\log -> replaced log)
+    check 10211 21 (\log -> swapped log)
+
+test "arguments and results" =
+    check 561000121 5612 (\log -> traded log)
+    check 561 1256 (\log -> second_of log)
+    check 400451 45 (\log -> stamped log)
+    check 800232 23 (\log -> tallied log)
+    check 121000671 1267 (\log -> spared log)
+    check 4 45 (\log -> unused_part log)
+    check 451300341 4534 (\log -> two_parts log)
+    check 590261 56 (\log -> pits log)
+
+test "what the arguments are" =
+    check 128 12 (\log -> from_field log)
+    check 121 12 (\log -> from_branch log 1)
+    check 561 56 (\log -> from_branch log 0)
+    check 233 23 (\log -> chained log)
+    check 343010432 43 (\log -> result_kept log)
+
+test "function values" =
+    check 121 12 (\log -> by_value log)
+    check 232 23 (\log -> applied log)
+    check 122 12 (\log -> captured log)
+    check 8591 12782378 (\log -> partial log)
+    check 124 12 (\log -> folded log)
+
+test "exceptions" =
+    check 10122 12 (\log -> run_caught log 0i)
+    check 1001 1300 (\log -> run_caught log 1i)
+    check 122 12 (\log -> run_caught_later log 0i)
+    check 1001 1300 (\log -> run_caught_later log 1i)
+    check 451000122 4512 (\log -> run_caught_pair log 0i)
+    check 1001000781 12460078 (\log -> run_caught_pair log 1i)
+    check 124 12 (\log -> run_caught_loop log 0i)
+    check 671 12676767 (\log -> run_caught_loop log 1i)
+
+test "loops: turn" =
+    check 561 1256 (\log -> run_turn log 0)
+    check 561 121256 (\log -> run_turn log 1)
+    check 121 561212 (\log -> run_turn log 2)
+    check 121 5361212 (\log -> run_turn log 3)
+    check 561 1321256 (\log -> run_turn log 4)
+    check 561 125361256 (\log -> run_turn log 5)
+    check 121 565361212 (\log -> run_turn log 6)
+    check 781 565361194 (\log -> run_turn log 7)
+    check 781 465831039 (\log -> run_turn log 100000)
+
+test "loops: rotate" =
+    check 561000121 345612 (\log -> run_rotate log 0)
+    check 341000121 563412 (\log -> run_rotate log 1)
+    check 561000341 125634 (\log -> run_rotate log 2)
+    check 341000561 123456 (\log -> run_rotate log 3)
+    check 561000122 345612 (\log -> run_rotate log 5)
+    check 121000342 561234 (\log -> run_rotate log 10)
+    check 3454003675 561234 (\log -> run_rotate log 100000)
+
+test "loops: fresh" =
+    check 232000231 23 (\log -> run_fresh log 0)
+    check 322000321 32 (\log -> run_fresh log 1)
+    check 343000341 2334 (\log -> run_fresh log 3)
+    check 343000341 3234 (\log -> run_fresh log 4)
+    check 343000341 236734 (\log -> run_fresh log 6)
+    check 343000341 76787657 (\log -> run_fresh log 100000)
+
+test "loops: early" =
+    check 452 1245 (\log -> run_early log 0)
+    check 123 4512 (\log -> run_early log 1)
+    check 124 4512 (\log -> run_early log 3)
+    check 451 1245 (\log -> run_early log 4)
+    check 454 1245 (\log -> run_early log 10)
+
+test "loops: both" =
+    check 121000671 1267 (\log -> run_both log 0)
+    check 671000121 6712 (\log -> run_both log 1)
+    check 621000121 76212 (\log -> run_both log 2)
+    check 121000671 21267 (\log -> run_both log 3)
+    check 121000641 721264 (\log -> run_both log 4)
+    check 621000141 276214 (\log -> run_both log 5)
+    check 121000641 367367120 (\log -> run_both log 100000)
+
+test "loops: count_up" =
+    check 121 12 (\log -> run_count log 0)
+    check 50121 12 (\log -> run_count log 5)
+    check 1000000121 12 (\log -> run_count log 100000)
+
+test "loops: trade_places" =
+    check 121000561 1256 (\log -> run_trade_places log 0)
+    check 561000121 5612 (\log -> run_trade_places log 1)
+    check 121000561 1256 (\log -> run_trade_places log 100000)
+    check 561000121 5612 (\log -> run_trade_places log 100001)
+
+test "a class" =
+    balanced 3042 dyn_plus
+    balanced 8102 dyn_twice
+
+// The blocks and function values of PR65 and PR66, around functions that give back what they get. A
+// record of arrays can be captured by a block or a closure, so these values reach their bodies.
+record Slab { a: [i64], b: [i64], c: [i64], d: [i64], n: i64 }
+def slab :: own i64 -> Slab = \k -> Slab { a: Array.create 3 k, b: Array.create 2 (k + 1), c: Array.create 1 (k + 2), d: Array.create 4 (k + 3), n: k }
+@inline(never)
+def slab_sink :: own Slab -> i64 = \s -> s.a[0] * 1000 + s.b[1] * 100 + s.c[0] * 10 + s.d[3] + s.n
+@inline(never)
+def slab_look :: ref Slab -> i64 = \s -> s.a[1] + s.b[0] * 3 + s.n
+
+// The body of an IO block that is run at once is called directly (PR66): it takes the captured value
+// and gives it back, and a `return!` of the function itself jumps to the start of the body.
+def slab_bump :: own Slab -> own i64 -> IO<Slab> = \s k -> IO { return { s with n = s.n + k } }
+def slab_swap :: own Slab -> IO<Slab> = \s -> IO { return Slab { a: s.b, b: s.a, c: s.c, d: s.d, n: s.n + 1 } }
+def slab_stamp :: own Slab -> IO<(i64 * Slab)> = \s -> IO { return (s.a[1], s) }
+def slab_trade :: own Slab -> own Slab -> IO<(Slab * Slab)> = \a b -> IO { return (b, a) }
+def slab_fresh :: own Slab -> own i64 -> IO<Slab> = \_s k -> IO { return slab k }
+def rec slab_loop :: own Slab -> own i64 -> IO<Slab> = \s n -> IO {
+    if n <= 0 then return s
+    else
+        let! s1 = slab_bump s n
+        return! slab_loop s1 (n - 1)
+}
+def rec slab_spin :: own Slab -> own Slab -> own i64 -> IO<(Slab * Slab)> = \a b n -> IO {
+    if n <= 0 then return (a, b)
+    else
+        let! (x, y) = slab_trade a b
+        return! slab_spin x ({ y with n = y.n + n }) (n - 1)
+}
+def rec slab_renew :: own Slab -> own i64 -> IO<Slab> = \s n -> IO {
+    if n <= 0 then return s
+    elif n % 3 == 0 then
+        let! s1 = slab_fresh s n
+        return! slab_renew s1 (n - 1)
+    else
+        let! s1 = slab_swap s
+        return! slab_renew s1 (n - 1)
+}
+
+def io_loop :: own i64 -> i64
+fn io_loop n =
+    let! s = slab_loop (slab 1) n
+    slab_sink s
+
+def io_chain :: own i64 -> i64
+fn io_chain n =
+    let! s = slab_bump (slab 2) n
+    let! s2 = slab_swap s
+    let! (mark, s3) = slab_stamp s2
+    mark * 100000 + slab_sink s3
+
+def io_spin :: own i64 -> i64
+fn io_spin n =
+    let! (p, q) = slab_spin (slab 1) (slab 3) n
+    slab_sink p * 7 + slab_sink q
+
+def io_renew :: own i64 -> i64
+fn io_renew n =
+    let! s = slab_renew (slab 1) n
+    slab_look (ref s) + slab_sink s
+
+// A closure that owns the value that it captures (PR65): a call that is the last use of the function
+// value moves the capture into the body, and any other call copies it.
+@inline(never)
+def slab_adder :: own Slab -> (i64 -> Slab) = \s -> \k -> { s with n = s.n + k }
+@inline(never)
+def slab_twice :: own (i64 -> Slab) -> own i64 -> (Slab * Slab) = \g k -> (g k, g (k + 1))
+record SlabHolder { run: i64 -> Slab, tag: i64 }
+@inline(never)
+def slab_hold :: own i64 -> SlabHolder = \k -> SlabHolder { run: slab_adder (slab k), tag: k }
+
+def fv_adder :: own i64 -> i64
+fn fv_adder n =
+    let g = slab_adder (slab 1)
+    let first = g n
+    let second = g (n + 1)
+    slab_sink first * 3 + slab_sink second
+
+def fv_twice :: own i64 -> i64
+fn fv_twice n =
+    let (x, y) = slab_twice (slab_adder (slab 2)) n
+    slab_sink x + slab_sink y * 5
+
+def fv_held :: own i64 -> i64
+fn fv_held n =
+    let h = slab_hold 6
+    let first = h.run n
+    let second = h.run (n + 2)
+    slab_sink first * 7 + slab_sink second + h.tag
+
+def fv_held_once :: own i64 -> i64
+fn fv_held_once n =
+    let h = slab_hold 7
+    let first = h.run n
+    first.n + slab_sink first
+
+// Bulk operations whose callbacks take a state of more than 64 bytes and give it back.
+def bulk_total :: ref [i64] -> i64 = \xs -> slab_sink (Array.fold (\acc x -> { acc with n = acc.n + x }) (slab 1) xs)
+def bulk_total_map :: ref [i64] -> i64 = \xs -> slab_sink (Array.fold (\acc s -> { acc with n = acc.n + s.n }) (slab 2) (ref (Array.map (\x -> slab x) xs)))
+def bulk_swapped :: ref [i64] -> i64 = \xs ->
+    slab_sink (Array.fold (\acc x -> Slab { a: acc.b, b: acc.a, c: acc.c, d: acc.d, n: acc.n + x }) (slab 4) xs)
+def bulk_run :: own i64 -> own (ref [i64] -> i64) -> i64 = \n f ->
+    let xs = Array.init n (\i -> (i * 7 + 3) % 11)
+    f (ref xs)
+
+test "io blocks that give back the value they capture" =
+    balanced 1235 (\() -> io_loop 0)
+    balanced 1250 (\() -> io_loop 5)
+    balanced 1301 (\() -> io_loop 11)
+    balanced 5000051235 (\() -> io_loop 100000)
+    balanced 303248 (\() -> io_chain 0)
+    balanced 303259 (\() -> io_chain 11)
+    balanced 25449 (\() -> io_spin 1)
+    balanced 25694 (\() -> io_spin 11)
+    balanced 2143 (\() -> io_renew 1)
+    balanced 3481 (\() -> io_renew 5)
+
+test "function values that give back what they capture or get" =
+    balanced 4941 (\() -> fv_adder 0)
+    balanced 4969 (\() -> fv_adder 7)
+    balanced 14087 (\() -> fv_twice 0)
+    balanced 14129 (\() -> fv_twice 7)
+    balanced 54368 (\() -> fv_held 0)
+    balanced 54424 (\() -> fv_held 7)
+    balanced 7914 (\() -> fv_held_once 0)
+    balanced 7928 (\() -> fv_held_once 7)
+
+test "bulk callbacks that give back their state" =
+    balanced 1238 (\() -> bulk_run 1 bulk_total)
+    balanced 1303 (\() -> bulk_run 13 bulk_total)
+    balanced 2350 (\() -> bulk_run 1 bulk_total_map)
+    balanced 2415 (\() -> bulk_run 13 bulk_total_map)
+    balanced 5474 (\() -> bulk_run 1 bulk_swapped)
+    balanced 5539 (\() -> bulk_run 13 bulk_swapped)
+
+// A value that is made in the storage of an argument that comes back. A record whose fields that own
+// something come from the argument one by one leaves the Copy fields of the argument where they are, and
+// they can be read afterwards: the new value must not be written over them. The expected values are the
+// results of a model of these functions in Python, which has values and no storage.
+record Wide { a: Vec<i64>, b: Vec<i64>, c: Vec<i64>, mark: i64, pad: [i64; 4] }
+union Hold = Void | Full of Wide
+def wide :: own i64 -> Wide = \k -> Wide { a: Vec.of_array [k], b: Vec.of_array [k + 1], c: Vec.of_array [k + 2], mark: k * 100, pad: [k, k + 1, k + 2, k + 3] }
+@inline(never)
+def digest :: ref Wide -> i64 = \w -> w.mark * 100000 + w.pad[3] * 1000 + w.a[0] * 100 + w.b[0] * 10 + w.c[0]
+
+// The old mark is read in the tuple, in a binding of its own, as the argument of a call, beside a
+// record update, and in a fixed array.
+@inline(never)
+def rebuild :: own Wide -> (Wide * i64) = \p ->
+    let v = Wide { a: p.a, b: p.b, c: p.c, mark: 7, pad: p.pad }
+    (v, p.mark)
+@inline(never)
+def rebuild_two :: own Wide -> (Wide * Wide) = \p ->
+    let v = Wide { a: p.a, b: p.b, c: p.c, mark: 7, pad: p.pad }
+    (v, Wide { a: Vec.of_array [1], b: Vec.of_array [2], c: Vec.of_array [3], mark: p.mark, pad: p.pad })
+@inline(never)
+def step :: own Wide -> (Wide * i64) = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: s.mark + 1, pad: s.pad }
+    (next, s.mark)
+@inline(never)
+def step_pad :: own Wide -> (Wide * i64) = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: 0, pad: [9, 9, 9, 9] }
+    (next, s.pad[2])
+@inline(never)
+def va :: own Wide -> (Wide * i64) = \s -> (Wide { a: s.a, b: s.b, c: s.c, mark: 7, pad: s.pad }, s.mark)
+@inline(never)
+def vb :: own Wide -> (Wide * i64) = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: 7, pad: s.pad }
+    let old = s.mark
+    (next, old)
+@inline(never)
+def double :: own i64 -> i64 = \k -> k * 2
+@inline(never)
+def vc :: own Wide -> (Wide * i64) = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: 7, pad: s.pad }
+    (next, double s.mark)
+@inline(never)
+def vd :: own Wide -> (Wide * i64) = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: 7, pad: s.pad }
+    let sum = s.mark + s.pad[1]
+    ({ next with mark = next.mark + 1 }, sum)
+// A union that has the record as its payload, and a local that is built again in every round.
+@inline(never)
+def ve :: own Hold -> (Hold * i64) = \u ->
+    match u with
+    | Full w ->
+        let next = Wide { a: w.a, b: w.b, c: w.c, mark: 7, pad: w.pad }
+        (Full next, w.mark)
+    | Void -> (Void, 0)
+@inline(never)
+def vf :: own Wide -> (Wide * i64) = \s ->
+    let mut cur = s
+    let mut seen = 0
+    for _round in 0 ..< 2 do
+        seen = seen + cur.mark
+        cur = Wide { a: cur.a, b: cur.b, c: cur.c, mark: cur.mark + 1, pad: cur.pad }
+    (cur, seen)
+// A parameter that is changed, and that has a new value after a whole move.
+@inline(never)
+def vg :: own Wide -> (Wide * i64) = \mut s ->
+    let first = s.mark
+    s = Wide { a: s.a, b: s.b, c: s.c, mark: s.mark + 5, pad: s.pad }
+    (s, first)
+@inline(never)
+def sum_wide :: own Wide -> i64 = \w -> w.a[0] + w.b[0] + w.c[0]
+@inline(never)
+def vh :: own Wide -> (Wide * i64) = \mut s ->
+    let n = sum_wide s
+    let next = Wide { a: Vec.of_array [n], b: Vec.of_array [n + 1], c: Vec.of_array [n + 2], mark: 9, pad: [n, n, n, n] }
+    s = wide 8
+    (next, s.mark)
+// A function that does not give the record back has no storage of the caller to build a value in.
+@inline(never)
+def later :: own Wide -> i64 = \s ->
+    let next = Wide { a: s.a, b: s.b, c: s.c, mark: 1000, pad: [1, 2, 3, 4] }
+    let old = s.mark + s.pad[3]
+    old * 10000 + next.mark + next.pad[0] + Vec.len (ref next.a)
+def rec walk :: own Wide -> own i64 -> own i64 -> i64 = \s n acc ->
+    if n == 0 then acc + s.mark
+    else
+        let next = Wide { a: s.a, b: s.b, c: s.c, mark: s.mark + 3, pad: s.pad }
+        walk next (n - 1) (acc + s.mark)
+// What a function takes out of its argument as a whole, and builds the new value from.
+@inline(never)
+def parts :: own Wide -> (Vec<i64> * Vec<i64> * Vec<i64> * i64) = \w -> (w.a, w.b, w.c, w.mark)
+@inline(never)
+def regroup :: own Wide -> (Wide * i64) = \w ->
+    let (a, b, c, m) = parts w
+    let next = Wide { a: c, b: a, c: b, mark: m + 1, pad: [m, m, m, m] }
+    let size = Vec.len (ref next.a)
+    (next, size)
+
+def run_rebuild :: own i64 -> i64 = \k ->
+    let (v, old) = rebuild (wide k)
+    digest (ref v) * 1000 + old
+def run_rebuild_two :: own i64 -> i64 = \k ->
+    let (x, y) = rebuild_two (wide k)
+    digest (ref x) * 1000000 + digest (ref y)
+def run_step :: own i64 -> i64 = \k ->
+    let (n, old) = step (wide k)
+    digest (ref n) * 1000 + old
+def run_step_pad :: own i64 -> i64 = \k ->
+    let (m, p) = step_pad (wide k)
+    digest (ref m) * 1000 + p
+def run_va :: own i64 -> i64 = \k ->
+    let (n, old) = va (wide k)
+    digest (ref n) * 1000 + old
+def run_vb :: own i64 -> i64 = \k ->
+    let (n, old) = vb (wide k)
+    digest (ref n) * 1000 + old
+def run_vc :: own i64 -> i64 = \k ->
+    let (n, old) = vc (wide k)
+    digest (ref n) * 1000 + old
+def run_vd :: own i64 -> i64 = \k ->
+    let (n, sum) = vd (wide k)
+    digest (ref n) * 1000 + sum
+def run_ve :: own Hold -> i64 = \u ->
+    let (v, old) = ve u
+    let seen = match v with
+        | Full w -> digest (ref w)
+        | Void -> 0
+    seen * 1000 + old
+def run_vf :: own i64 -> i64 = \k ->
+    let (n, seen) = vf (wide k)
+    digest (ref n) * 1000 + seen
+def run_vg :: own i64 -> i64 = \k ->
+    let (n, first) = vg (wide k)
+    digest (ref n) * 1000 + first
+def run_vh :: own i64 -> i64 = \k ->
+    let (n, mark) = vh (wide k)
+    digest (ref n) * 1000 + mark
+def run_regroup :: own i64 -> i64 = \k ->
+    let (n, size) = regroup (wide k)
+    digest (ref n) * 1000 + size
+
+test "a new value where the old one was: its Copy fields can still be read" =
+    balanced 708567500 (\() -> run_rebuild 5)
+    balanced 709738009123 (\() -> run_rebuild_two 6)
+    balanced 50108567500 (\() -> run_step 5)
+    balanced 9678008 (\() -> run_step_pad 6)
+    balanced 704123100 (\() -> run_va 1)
+    balanced 705234200 (\() -> run_vb 2)
+    balanced 706345600 (\() -> run_vc 3)
+    balanced 807456405 (\() -> run_vd 4)
+    balanced 708567500 (\() -> run_ve (Full (wide 5)))
+    balanced 0 (\() -> run_ve Void)
+    balanced 60209679201 (\() -> run_vf 6)
+    balanced 30506345300 (\() -> run_vg 3)
+    balanced 910011800 (\() -> run_vh 2)
+    balanced 7101002 (\() -> later (wide 7))
+    balanced 645 (\() -> walk (wide 1) 5 0)
+
+test "a new value where the old one has moved as a whole" =
+    balanced 50600756001 (\() -> run_regroup 5)
+    balanced 60700867001 (\() -> run_regroup 6)
+
+// A part of a result that is made before an exception that a `try` of the function catches (PR64). The
+// parts that were made have no place yet in a result that the handler's code gives back instead: the
+// function drops them where the exception is raised, the last one first, and the result that comes back
+// is the one that the handler's code made. `@checked n + 2147483647i` raises for every n above 0.
+@inline(never)
+def parts_made :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * i64) = \log n ->
+    let tried = try
+        if n < 0 then return (duo log 3, 3)
+        if n > 0 then return (duo log 1, ((@checked n + 2147483647i) as i64) * 0 + 4)
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 5, 1)
+    | Result.Error _ -> (duo log 7, 2)
+@inline(never)
+def all_made :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * Duo * i64) = \log n ->
+    let tried = try
+        if n > 0 then return (duo log 1, duo log 3, ((@checked n + 2147483647i) as i64) * 0 + 4)
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 2, duo log 4, 1)
+    | Result.Error _ -> (duo log 7, duo log 5, 2)
+// The first part is the argument that it is made of, or the argument that comes back.
+@inline(never)
+def kept_made :: ref Arc<Atomic<i64>> -> own Duo -> own i32 -> (Duo * Duo * i64) = \log d n ->
+    let tried = try
+        if n < 0 then return (bump d 8, duo log 4, 3)
+        if n > 0 then return (bump d 9, duo log 3, ((@checked n + 2147483647i) as i64) * 0 + 4)
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 6, duo log 8, 1)
+    | Result.Error _ -> (duo log 7, duo log 5, 2)
+@inline(never)
+def kept_self :: ref Arc<Atomic<i64>> -> own Duo -> own i32 -> (Duo * Duo * i64) = \log d n ->
+    let tried = try
+        if n > 0 then return (d, duo log 3, ((@checked n + 2147483647i) as i64) * 0 + 4)
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 6, duo log 8, 1)
+    | Result.Error _ -> (duo log 7, duo log 5, 2)
+// The whole result is the argument that comes back, from a call whose later argument raises; and a call that
+// gives back two values.
+@inline(never)
+def kept_one :: ref Arc<Atomic<i64>> -> own Duo -> own i32 -> Duo = \log d n ->
+    let tried = try
+        if n < 0 then return bump d 8
+        if n > 0 then return bump d (((@checked n + 2147483647i) as i64) * 0 + 4)
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> duo log 5
+    | Result.Error _ -> duo log 7
+@inline(never)
+def traded_try :: ref Arc<Atomic<i64>> -> own Duo -> own Duo -> own i32 -> (Duo * Duo) = \log a b n ->
+    let tried = try
+        if n > 0 then return trade (bump a (((@checked n + 2147483647i) as i64) * 0 + 4)) b
+        0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 6, duo log 8)
+    | Result.Error _ -> (duo log 7, duo log 5)
+// The inner `try` does not catch an exception unless n is above 100; the outer one catches the rest.
+@inline(never)
+def parts_nested :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * i64) = \log n ->
+    let outer = try
+        let inner = try
+            if n > 0 then return (duo log 1, ((@checked n + 2147483647i) as i64) * 0 + 4)
+            0
+            with | error when n > 100 -> error
+        match inner with
+        | Result.Ok _ -> 0
+        | Result.Error _ -> 5
+        with | error -> error
+    match outer with
+    | Result.Ok _ -> (duo log 5, 1)
+    | Result.Error _ -> (duo log 7, 2)
+// The `return` is in a loop, and in an arm of a `match`: the exception is caught in the rounds that raise.
+@inline(never)
+def parts_loop :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * i64) = \log n ->
+    let mut caught = 0
+    for round in 0 ..< 3 do
+        let tried = try
+            if round % 2 == 0 then return (duo log (round + 1), ((@checked n + 2147483647i) as i64) * 0 + 4)
+            0
+            with | error -> error
+        match tried with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> caught = caught + 1
+    (duo log 5, caught)
+@inline(never)
+def parts_arm :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * i64) = \log n ->
+    let tried = try
+        match n with
+        | 1 -> return (duo log 1, ((@checked n + 2147483647i) as i64) * 0 + 4)
+        | 2 -> return (duo log 3, 6)
+        | _ -> 0
+        with | error -> error
+    match tried with
+    | Result.Ok _ -> (duo log 5, 1)
+    | Result.Error _ -> (duo log 7, 2)
+// Without a `try`, a later part that leaves the function, or the round of a loop, leaves the parts that
+// were made before it too.
+@inline(never)
+def parts_return :: ref Arc<Atomic<i64>> -> own i32 -> (Duo * i64) = \log n ->
+    (duo log 1, if n > 0 then return (duo log 7, 2) else 3)
+@inline(never)
+def parts_leave :: ref Arc<Atomic<i64>> -> own i64 -> (Duo * i64) = \log n ->
+    let mut seen = 0
+    for round in 0 ..< 4 do
+        if round < n then
+            return (duo log (round + 1), if round % 2 == 0 then { seen = seen + 1; continue; 0 } else { seen = seen + 10; break; 0 })
+    (duo log 5, seen)
+
+def run_parts_made :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (d, k) = parts_made log n
+    sink d * 10 + k
+def run_all_made :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (x, y, k) = all_made log n
+    sink x * 1000000 + sink y * 10 + k
+def run_kept_made :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (x, y, k) = kept_made log (duo log 1) n
+    sink x * 1000000 + sink y * 10 + k
+def run_kept_self :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (x, y, k) = kept_self log (duo log 1) n
+    sink x * 1000000 + sink y * 10 + k
+def run_kept_one :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n -> sink (kept_one log (duo log 1) n)
+def run_traded_try :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (x, y) = traded_try log (duo log 1) (duo log 1) n
+    sink x * 1000000 + sink y
+def run_parts_nested :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (d, k) = parts_nested log n
+    sink d * 10 + k
+def run_parts_loop :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (d, k) = parts_loop log n
+    sink d * 10 + k
+def run_parts_arm :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (d, k) = parts_arm log n
+    sink d * 10 + k
+def run_parts_return :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let (d, k) = parts_return log n
+    sink d * 10 + k
+def run_parts_leave :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let (d, k) = parts_leave log n
+    sink d * 10 + k
+
+test "an exception between the parts of a result: one part in the storage of the caller" =
+    check 3413 34 (\log -> run_parts_made log (-1i))
+    check 5611 56 (\log -> run_parts_made log 0i)
+    check 7812 1278 (\log -> run_parts_made log 1i)
+    check 7812 1278 (\log -> run_parts_made log 2i)
+
+test "an exception between the parts of a result: parts that no argument comes back in" =
+    check 231004511 2345 (\log -> run_all_made log 0i)
+    check 781005612 34127856 (\log -> run_all_made log 1i)
+    check 781005612 34127856 (\log -> run_all_made log 7i)
+
+test "an exception between the parts of a result: the argument or a call on it comes back" =
+    check 122004513 1245 (\log -> run_kept_made log (-1i))
+    check 671008911 126789 (\log -> run_kept_made log 0i)
+    check 781005612 34127856 (\log -> run_kept_made log 1i)
+    check 671008911 126789 (\log -> run_kept_self log 0i)
+    check 781005612 34127856 (\log -> run_kept_self log 1i)
+    check 122 12 (\log -> run_kept_one log (-1i))
+    check 561 1256 (\log -> run_kept_one log 0i)
+    check 781 1278 (\log -> run_kept_one log 1i)
+    check 671000891 12126789 (\log -> run_traded_try log 0i)
+    check 781000561 12127856 (\log -> run_traded_try log 1i)
+
+test "an exception between the parts of a result: nested tries, loops and arms" =
+    check 5611 56 (\log -> run_parts_nested log 0i)
+    check 7812 1278 (\log -> run_parts_nested log 1i)
+    check 5611 1256 (\log -> run_parts_nested log 101i)
+    check 1214 12 (\log -> run_parts_loop log 0i)
+    check 5612 123456 (\log -> run_parts_loop log 1i)
+    check 5611 56 (\log -> run_parts_arm log 0i)
+    check 7812 1278 (\log -> run_parts_arm log 1i)
+    check 3416 34 (\log -> run_parts_arm log 2i)
+
+test "a later part that leaves the function or the round without a try" =
+    check 1213 12 (\log -> run_parts_return log 0i)
+    check 7812 1278 (\log -> run_parts_return log 1i)
+    check 5610 56 (\log -> run_parts_leave log 0)
+    check 5621 122356 (\log -> run_parts_leave log 3)
+
+// A jump that leaves the evaluation of a later argument drops what the call has not taken yet in the reverse
+// order of its making: the finished arguments that are values (56 bytes), those that wait in a slot of the
+// caller (144 and 664 bytes) and the parts of the tuple around the call; then the variables that it leaves.
+record Vat { first: Duo, pad: [i64; 64], tag: i64 }
+def vat :: ref Arc<Atomic<i64>> -> own i64 -> Vat = \log k -> Vat { first: duo log k, pad: FixedArray.init (\i -> i), tag: k }
+@inline(never)
+def sink_vat :: own Vat -> i64 = \v -> v.tag * 1000 + v.pad[7] * 100 + sink v.first
+@inline(never)
+def take :: own Duo -> own i64 -> i64 = \d k -> sink d + k
+@inline(never)
+def mix :: own Duo -> own Bag -> own i64 -> i64 = \d b k -> sink d * 10 + b.size + k
+@inline(never)
+def mix_vat :: own Vat -> own Bag -> own i64 -> i64 = \v b k -> sink_vat v * 10 + b.size + k
+@inline(never)
+def three :: own Duo -> own Bag -> own Duo -> own i64 -> i64 = \p b q k -> sink p + sink q + b.size + k
+@inline(never)
+def bundle :: own Bag -> own Duo -> own i64 -> i64 = \b d k -> sink d * 10 + b.size + k
+
+// A finished part of the tuple, an argument in a slot, one that is a value, and a later argument that raises.
+@inline(never)
+def ord_try :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let tried = try
+        let (a, m) = (bag log 1, mix (duo log 3) (bag log 9) (((@checked n + 2147483647i) as i64) * 0 + 4))
+        a.size * 1000000 + m
+        with | error -> error
+    match tried with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+// Two arguments in slots with a value between them.
+@inline(never)
+def ord_try_three :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let tried = try
+        let (a, m) = (bag log 1, three (duo log 3) (bag log 9) (duo log 5) (((@checked n + 2147483647i) as i64) * 0 + 4))
+        a.size * 1000000 + m
+        with | error -> error
+    match tried with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+// An argument of more than 512 bytes.
+@inline(never)
+def ord_try_vat :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let tried = try
+        let (a, m) = (bag log 1, mix_vat (vat log 3) (bag log 9) (((@checked n + 2147483647i) as i64) * 0 + 4))
+        a.size * 1000000 + m
+        with | error -> error
+    match tried with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+// The argument that a call gives back in its slot, after a part of the tuple.
+@inline(never)
+def ord_try_bump :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let tried = try
+        let (a, b) = (duo log 6, bump (duo log 3) (((@checked n + 2147483647i) as i64) * 0 + 4))
+        sink a * 1000 + sink b
+        with | error -> error
+    match tried with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+// A call in a later argument of another, each with an argument in a slot and a value beside it.
+@inline(never)
+def ord_nest :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    let tried = try
+        let (a, m) = (bag log 1, mix (duo log 3) (bag log 8) (mix (duo log 4) (bag log 7) (((@checked n + 2147483647i) as i64) * 0 + 4)))
+        a.size * 1000000 + m
+        with | error -> error
+    match tried with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+// A `try` in a later argument catches its own raise: the arguments of the call around it stay where they are.
+@inline(never)
+def ord_inner :: ref Arc<Atomic<i64>> -> own i32 -> i64 = \log n ->
+    mix (duo log 1) (bag log 2) (match (try (take (duo log 3) (((@checked n + 2147483647i) as i64) * 0 + 4)) with | error -> error) with | Result.Ok v -> v | Result.Error _ -> 7)
+// A `return` in a later argument: the variables of the function drop after the arguments, and those of a block that
+// the argument opens, which is a scope inside, after them too.
+@inline(never)
+def ord_return :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let first = duo log 1
+    let (a, m) = (bag log 5, three (duo log 3) (bag log 9) (duo log 7) (if n > 0 then return 77 else 4))
+    a.size * 1000 + m + sink first
+@inline(never)
+def ord_block :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    mix (duo log 3) (bag log 8) ({ let t = duo log 5; if n > 0 then return 66 else sink t })
+// A local that the call takes whole is one of the finished arguments, where it is the argument; the variable
+// that stays drops after it.
+@inline(never)
+def ord_local :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let keep = bag log 5
+    let x = duo log 3
+    bundle (bag log 1) x (if n > 0 then return 77 else 4) + keep.size
+// A `return` in an arm of a `match`: the arm's finished arguments drop before the variable of the function.
+@inline(never)
+def ord_arm :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let keep = bag log 5
+    let (a, m) = match n with
+        | 1 -> (bag log 1, mix (duo log 3) (bag log 9) (return 55))
+        | 2 -> (bag log 2, mix (duo log 4) (bag log 8) 6)
+        | _ -> (bag log 3, 7)
+    a.size + m + keep.size
+// A `break` and a `continue` in a later argument leave the round.
+@inline(never)
+def ord_loop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mut total = 0
+    for i in 0 ..< 4 do
+        let (a, m) = (bag log 1, mix (duo log 3) (bag log 9) (if i == n then { break; 0 } elif i == n + 1 then { continue; 0 } else 4))
+        total = total + a.size + m
+    total
+@inline(never)
+def ord_local_loop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mut total = 0
+    for i in 0 ..< 3 do
+        let x = duo log 3
+        total = total + bundle (bag log 1) x (if i == n then { break; 0 } else 4)
+    total
+
+test "a raise in a later argument drops the finished arguments in the reverse order of their making" =
+    check 1003423 3491 (\log -> ord_try log 0i)
+    check (-1) 9341 (\log -> ord_try log 1i)
+    check 1000915 345691 (\log -> ord_try_three log 0i)
+    check (-1) 569341 (\log -> ord_try_three log 1i)
+    check 1040423 3491 (\log -> ord_try_vat log 0i)
+    check (-1) 9341 (\log -> ord_try_vat log 1i)
+    check 671342 6734 (\log -> ord_try_bump log 0i)
+    check (-1) 3467 (\log -> ord_try_bump log 1i)
+    check 1007939 4573481 (\log -> ord_nest log 0i)
+    check (-1) 7458341 (\log -> ord_nest log 1i)
+    check 1557 34122 (\log -> ord_inner log 0i)
+    check 1219 34122 (\log -> ord_inner log 1i)
+
+test "a return in a later argument drops the finished arguments before the variables" =
+    check 6256 34789125 (\log -> ord_return log 0)
+    check 77 78934512 (\log -> ord_return log 1)
+    check 3979 56348 (\log -> ord_block log 0)
+    check 66 83456 (\log -> ord_block log 1)
+    check 3420 3415 (\log -> ord_local log 0)
+    check 77 3415 (\log -> ord_local log 1)
+    check 15 35 (\log -> ord_arm log 0)
+    check 55 93415 (\log -> ord_arm log 1)
+    check 4531 45825 (\log -> ord_arm log 2)
+
+test "a break or a continue in a later argument drops the finished arguments before the variables" =
+    check 13696 110474048 (\log -> ord_loop log 5)
+    check 3424 34919341 (\log -> ord_loop log 1)
+    check 0 9341 (\log -> ord_loop log 0)
+    check 10272 69524048 (\log -> ord_loop log (-1))
+    check 10245 341341341 (\log -> ord_local_loop log 5)
+    check 3415 341341 (\log -> ord_local_loop log 1)
+    check 0 341 (\log -> ord_local_loop log 0)
+
+// A local that the call takes whole is a finished argument where it is the argument, also after a staged slot or after another
+// whole local, as the subject of a pipeline, in a loop, as a parameter of a function or of a lambda, and above 512 bytes. A
+// scope lists its locals in the order of their declaration, which is not the order in which the calls take them.
+@inline(never)
+def duos :: own Duo -> own Duo -> own i64 -> i64 = \p q k -> sink p + sink q + k
+@inline(never)
+def last3 :: own Duo -> own i64 -> own Duo -> i64 = \a k c -> sink a + k + sink c
+@inline(never)
+def bags :: own Bag -> own Bag -> own Bag -> own i64 -> i64 = \a b c k -> a.size + b.size + c.size + k
+@inline(never)
+def vats :: own Duo -> own Bag -> own Vat -> own i64 -> i64 = \p b v k -> sink p + b.size + sink_vat v + k
+
+// After a staged slot and a value.
+@inline(never)
+def ord_whole :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    three (duo log 3) (bag log 5) x (if n > 0 then return 5 else 0)
+// After another whole local: the one that the call takes last drops first, whichever is declared first.
+@inline(never)
+def ord_whole_two :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    let y = duo log 5
+    duos y x (if n > 0 then return 5 else 0)
+@inline(never)
+def ord_whole_fwd :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    let y = duo log 5
+    duos x y (if n > 0 then return 5 else 0)
+// A variable that is declared after the local and stays drops after the arguments.
+@inline(never)
+def ord_whole_var :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    let y = bag log 7
+    let z = three (duo log 3) (bag log 5) x (if n > 0 then return 5 else 0)
+    z + y.size
+// The subject of a pipeline is taken before the other arguments of the call that it ends.
+@inline(never)
+def ord_pipe :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    three (duo log 3) (bag log 5) (duo log 6) (x |> last3 (duo log 8) (if n > 0 then return 5 else 0))
+// A parameter of the function and a parameter of a lambda are locals too.
+@inline(never)
+def ord_param :: ref Arc<Atomic<i64>> -> own Duo -> own i64 -> i64 = \log x n ->
+    three (duo log 3) (bag log 5) x (if n > 0 then return 5 else 0)
+@inline(never)
+def ord_lambda :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mine = Arc.share log
+    let f = \x k -> three (duo (ref mine) 3) (bag (ref mine) 5) x (if k > 0 then return 7 else 1)
+    f (duo log 1) n + 100
+// 56 bytes are values, and above 512 bytes the local is taken whole too.
+@inline(never)
+def ord_small :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = bag log 1
+    bags (bag log 3) (bag log 5) x (if n > 0 then return 5 else 0)
+@inline(never)
+def ord_whole_vat :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = vat log 1
+    vats (duo log 3) (bag log 5) x (if n > 0 then return 5 else 0)
+// The jump of a loop in a later argument leaves the loop only: the local stays where it is until the call takes it.
+@inline(never)
+def ord_whole_inner :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    three (duo log 3) (bag log 5) x ({ let mut s = 0; for j in 0 ..< 3 do s = s + (if j == n then { break; 0 } else 1); s })
+// Locals that two calls take, the second call in a later argument of the first.
+@inline(never)
+def ord_whole_nest :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let x = duo log 1
+    let y = duo log 5
+    let z = duo log 7
+    three (duo log 3) (bag log 9) x (duos z y (if n > 0 then return 5 else 0))
+// The local is declared in the body of the loop, which a `break` and a `continue` leave.
+@inline(never)
+def ord_whole_loop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mut total = 0
+    for i in 0 ..< 3 do
+        let x = duo log 1
+        total = total + three (duo log 3) (bag log 5) x (if i == n - 1 then { break; 0 } else 4)
+    total
+@inline(never)
+def ord_whole_continue :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let mut total = 0
+    for i in 0 ..< 3 do
+        let x = duo log 1
+        total = total + three (duo log 3) (bag log 5) x (if i == n then { continue; 0 } else 4)
+    total
+
+test "a local that the call takes whole drops where it is the argument, among the finished arguments" =
+    check 467 34125 (\log -> ord_whole log 0)
+    check 5 12534 (\log -> ord_whole log 1)
+    check 682 5612 (\log -> ord_whole_two log 0)
+    check 5 1256 (\log -> ord_whole_two log 1)
+    check 682 1256 (\log -> ord_whole_fwd log 0)
+    check 5 5612 (\log -> ord_whole_fwd log 1)
+    check 474 341257 (\log -> ord_whole_var log 0)
+    check 5 125347 (\log -> ord_whole_var log 1)
+    check 2029 891234675 (\log -> ord_pipe log 0)
+    check 5 891267534 (\log -> ord_pipe log 1)
+    check 467 34125 (\log -> ord_param log (duo log 1) 0)
+    check 5 12534 (\log -> ord_param log (duo log 1) 1)
+    check 568 34125 (\log -> ord_lambda log 0)
+    check 107 12534 (\log -> ord_lambda log 1)
+    check 9 153 (\log -> ord_small log 0)
+    check 5 153 (\log -> ord_small log 1)
+    check 2167 34125 (\log -> ord_whole_vat log 0)
+    check 5 12534 (\log -> ord_whole_vat log 1)
+    check 1413 410145354 (\log -> ord_whole_loop log 0)
+    check 0 12534 (\log -> ord_whole_loop log 1)
+    check 471 412512513 (\log -> ord_whole_loop log 2)
+    check 942 251045368 (\log -> ord_whole_continue log 1)
+    check 468 34125 (\log -> ord_whole_inner log 1)
+    check 470 34125 (\log -> ord_whole_inner log 5)
+    check 1813 785634129 (\log -> ord_whole_nest log 0)
+    check 5 567812934 (\log -> ord_whole_nest log 1)
