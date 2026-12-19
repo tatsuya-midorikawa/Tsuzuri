@@ -26,6 +26,8 @@ mod lto;
 mod multiversion;
 #[path = "prebuilt_runtime.rs"]
 mod prebuilt_runtime;
+#[path = "slot_forwarding.rs"]
+mod slot_forwarding;
 #[path = "stack_frames.rs"]
 mod stack_frames;
 #[path = "tail_recursion.rs"]

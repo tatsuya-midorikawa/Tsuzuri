@@ -1,3 +1,4 @@
+use super::drop_plan::Owned;
 use super::*;
 use crate::check::{SelectWait, SelectWaitArm};
 
@@ -117,7 +118,7 @@ impl FunctionEmitter<'_, '_> {
                     self.ty(&arm.item)
                 ));
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.push((slot.clone(), arm.item.clone()));
+                    scope.push(Owned::temporary(&slot, &arm.item));
                     pending.push(slot.clone());
                 }
             }
@@ -143,7 +144,7 @@ impl FunctionEmitter<'_, '_> {
                     .filter(|s| s.len() > chan_scope_mark)
                     .map(|s| s[chan_scope_mark..].to_vec())
             {
-                for (slot, ty) in added {
+                for Owned { slot, ty, .. } in added {
                     let zero = format!("  store {} zeroinitializer, ptr {slot}", self.ty(&ty));
                     self.insert_line(init_pos, zero);
                     init_pos += 1;
@@ -198,7 +199,7 @@ impl FunctionEmitter<'_, '_> {
             && let Some(scope) = self.scopes.last_mut()
         {
             let pending: BTreeSet<String> = pending.into_iter().collect();
-            scope.retain(|(slot, _)| !pending.contains(slot));
+            scope.retain(|owned| !pending.contains(&owned.slot));
         }
         if wait.default.is_none() {
             // A select that waits is a wait (TZ02: never inside Mutex.with_lock).

@@ -8,6 +8,7 @@
 //! exactly even after moves, reassignment, or branch merges.
 //! Moving such a value out of its slot copies the stack parts to the heap first.
 
+use super::control::Arms;
 use super::*;
 use crate::check::{MAX_FRAME_BYTES, MAX_VALUE_BYTES};
 
@@ -262,12 +263,21 @@ impl FunctionEmitter<'_, '_> {
     /// A literal tree above the value-layout limit, or one that the function has no room left for
     /// in its frame, keeps the heap path to bound stack use.
     pub(super) fn frame_value(&mut self, expression: &TypedExpr) -> (String, Vec<Frame>) {
-        let bytes = frame_bytes(expression, self.module);
-        if bytes > MAX_VALUE_BYTES || bytes > self.frame_bytes_left() {
-            return (self.expression(expression), Vec::new());
+        if self.reserve_frame(expression) {
+            self.frame_inner(expression)
+        } else {
+            (self.expression(expression), Vec::new())
         }
-        self.frame_bytes_used += bytes;
-        self.frame_inner(expression)
+    }
+
+    /// Takes the stack bytes for the literals in the value of `expression`, if there is room for them.
+    pub(super) fn reserve_frame(&mut self, expression: &TypedExpr) -> bool {
+        let bytes = frame_bytes(expression, self.module);
+        let fits = bytes <= MAX_VALUE_BYTES && bytes <= self.frame_bytes_left();
+        if fits {
+            self.frame_bytes_used += bytes;
+        }
+        fits
     }
 
     pub(super) fn frame_inner(&mut self, expression: &TypedExpr) -> (String, Vec<Frame>) {
@@ -419,38 +429,27 @@ impl FunctionEmitter<'_, '_> {
                 let elements: Vec<_> = elements.iter().enumerate().collect();
                 self.frame_aggregate(&expression.ty, &elements)
             }
+            TypedExprKind::If { .. } | TypedExprKind::Match(_)
+                if self.stays_in_slot(&expression.ty) =>
+            {
+                let (slot, frames) = self.meet_in_slot(expression, true, None);
+                let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
+                (value, frames)
+            }
             TypedExprKind::If {
                 condition,
                 then_branch,
                 else_branch,
             } => {
-                let test = self.with_temp_scope(|this| this.expression(condition));
-                let temporary_base = self.temporaries.len();
-                let yes = self.label();
-                let no = self.label();
-                let merge = self.label();
-                self.branch(&test, &yes, &no);
-                self.begin(&yes);
-                self.cover(crate::coverage::RegionKind::Then, then_branch.span);
-                let facts = self.ranges.enter_condition(self.module, condition);
-                self.unmarked_frames += 1;
-                let (then_value, mut frames) =
-                    self.with_temp_scope(|this| this.frame_inner(then_branch));
-                self.ranges.leave_condition(facts);
-                let then_end = self.block.clone();
-                self.jump(&merge);
-                self.temporaries.truncate(temporary_base);
-                self.begin(&no);
-                self.cover(crate::coverage::RegionKind::Else, else_branch.span);
-                let facts = self.ranges.enter_else_condition(self.module, condition);
-                let (else_value, else_frames) =
-                    self.with_temp_scope(|this| this.frame_inner(else_branch));
-                self.ranges.leave_condition(facts);
-                self.unmarked_frames -= 1;
-                let else_end = self.block.clone();
-                self.jump(&merge);
-                self.temporaries.truncate(temporary_base);
-                self.begin(&merge);
+                let [
+                    ((then_value, mut frames), then_end),
+                    ((else_value, else_frames), else_end),
+                ] = self.meet_branches(condition, then_branch, else_branch, |this, branch| {
+                    this.unmarked_frames += 1;
+                    let value = this.frame_inner(branch);
+                    this.unmarked_frames -= 1;
+                    value
+                });
                 frames.extend(else_frames);
                 let value = self.value(format!(
                     "phi {} [ {then_value}, %{then_end} ], [ {else_value}, %{else_end} ]",
@@ -476,8 +475,7 @@ impl FunctionEmitter<'_, '_> {
                     &m.value,
                     &m.arms,
                     &expression.ty,
-                    false,
-                    Some(&mut frames),
+                    Arms::Meet(Some(&mut frames)),
                 );
                 (value, frames)
             }
@@ -1429,7 +1427,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// Candidate stack parts of each field, merged over the aggregate's candidates.
-    fn field_frames(frames: &[Frame]) -> BTreeMap<usize, Vec<Frame>> {
+    pub(super) fn field_frames(frames: &[Frame]) -> BTreeMap<usize, Vec<Frame>> {
         let mut fields: BTreeMap<usize, Vec<Frame>> = BTreeMap::new();
         for frame in frames {
             let Frame::Aggregate(map) = frame else {
