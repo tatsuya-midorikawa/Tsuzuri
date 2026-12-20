@@ -47,7 +47,7 @@ Usage:
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
   tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization]
                              [--target native|wasm32|wasm64|TRIPLE]
-    tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
+    tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--target native|wasm32|wasm64|TRIPLE] [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
                              [--target native|wasm32|wasm64|TRIPLE] [--wasm-max-memory SIZE] [--wasm-stack-size SIZE]
@@ -71,7 +71,7 @@ Usage:
   tsuzuri fetch directory [--json]
   tsuzuri publish directory --git URL --rev COMMIT [--json]
   tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
-  tsuzuri api-diff old new [--effective] [--json]
+  tsuzuri api-diff old new [--target native|wasm32|wasm64|TRIPLE] [--effective] [--json]
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY
   tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] [--result TYPE] [--takes TYPE]...
                              Search std and, with --project, the project's declarations by type
@@ -188,7 +188,10 @@ the .tzlib itself. It changes no registry and downloads no .tzlib.
 project in `new` differs from `old` (each a directory, a file in the root directory, or a .tzlib): a
 removed or changed declaration, a record field or union case that was added, and a class method
 added without a default are `breaking`; an added declaration, a documentation change and a new
-`@deprecated` tag are `non-breaking`. It reads the declarations as `tsuzuri doc` shows them,
+`@deprecated` tag are `non-breaking`. When either version uses target-conditional `[sources]` or
+`@cfg`, all supported targets are compared by default (grouping identical APIs) and subset-only
+changes carry target labels (such as `[windows]`; JSON adds \"targets\"); pass --target to compare
+one target. It reads the declarations as `tsuzuri doc` shows them,
 runs no type check, and loads no git or registry dependency by default. --effective loads the
 locked dependencies, fully checks both versions, and compares resolved aliases, argument modes,
 callable purity and region contracts; an analysis error never falls back to syntax comparison.
@@ -2036,7 +2039,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         || target.is_some()
             && !matches!(
                 action,
-                Action::Build | Action::Test | Action::Bench | Action::Run | Action::Check
+                Action::Build
+                    | Action::Test
+                    | Action::Bench
+                    | Action::Run
+                    | Action::Check
+                    | Action::Doc
             )
     {
         return Err(command_line_error(
@@ -3964,12 +3972,18 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
 }
 
 fn api_diff_command(arguments: &[OsString]) -> ExitCode {
+    let json_flag = arguments
+        .iter()
+        .take_while(|argument| *argument != "--")
+        .any(|argument| *argument == "--json");
     let mut json = false;
     let mut effective = false;
+    let mut target = None;
     let mut paths = Vec::new();
     let mut paths_only = false;
     let mut valid = true;
-    for argument in arguments {
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--") if !paths_only => paths_only = true,
             Some("--json") if !paths_only => {
@@ -3979,6 +3993,25 @@ fn api_diff_command(arguments: &[OsString]) -> ExitCode {
             Some("--effective") if !paths_only => {
                 valid &= !effective;
                 effective = true;
+            }
+            Some("--target") if !paths_only => {
+                let Some(name) = arguments.next().and_then(|name| name.to_str()) else {
+                    return api_diff_usage(json_flag);
+                };
+                match tsuzuri::target::parse_target(name) {
+                    Ok(parsed) => {
+                        valid &= target.replace(parsed).is_none();
+                    }
+                    Err(message) => {
+                        print_diagnostic(
+                            &command_line_error(DiagnosticKind::UnknownTarget, message),
+                            Path::new("<command line>"),
+                            "",
+                            json_flag,
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
             }
             _ if !paths_only && argument.to_string_lossy().starts_with('-') => valid = false,
             _ => paths.push(PathBuf::from(argument)),
@@ -3993,36 +4026,161 @@ fn api_diff_command(arguments: &[OsString]) -> ExitCode {
     if effective && let Some(code) = invalid_thread_setting(&mut io::stderr(), json) {
         return ExitCode::from(code);
     }
-    let mut apis = Vec::new();
-    for input in [old, new] {
+    let load_project = |input: &Path, profile: TargetProfile| {
         let cli_par = tsuzuri::parallel::Parallelism::command_line();
-        let loaded = if effective {
-            Project::load_for_docs_with_parallelism(input, cli_par)
+        if effective {
+            Project::load_for_docs_for_target(input, profile, cli_par)
         } else {
-            Project::load_for_api_with_parallelism(input, cli_par)
-        };
-        let project = match loaded {
+            Project::load_for_api_for_target(input, profile, cli_par)
+        }
+    };
+    let compute_api = |project: &Project| {
+        if effective {
+            tsuzuri::api_diff::effective_api(project)
+        } else {
+            tsuzuri::api_diff::api(project)
+        }
+    };
+    let report = if let Some((kind, triple)) = target {
+        let profile = TargetProfile::from_target(kind, triple);
+        let mut apis = Vec::new();
+        for input in [old, new] {
+            let project = match load_project(input, profile) {
+                Ok(project) => project,
+                Err(error) => {
+                    print_source_error(&error, json);
+                    return ExitCode::FAILURE;
+                }
+            };
+            match compute_api(&project) {
+                Ok(api) => apis.push(api),
+                Err(error) => {
+                    let source = project.source_for(&error);
+                    print_diagnostic(&error, &source.path, &source.text, json);
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        tsuzuri::api_diff::compare(&apis[0], &apis[1])
+    } else {
+        let host = TargetProfile::host();
+        let old_host = match load_project(old, host) {
             Ok(project) => project,
             Err(error) => {
                 print_source_error(&error, json);
                 return ExitCode::FAILURE;
             }
         };
-        let api = if effective {
-            tsuzuri::api_diff::effective_api(&project)
-        } else {
-            tsuzuri::api_diff::api(&project)
-        };
-        match api {
-            Ok(api) => apis.push(api),
+        let new_host = match load_project(new, host) {
+            Ok(project) => project,
             Err(error) => {
-                let source = project.source_for(&error);
-                print_diagnostic(&error, &source.path, &source.text, json);
+                print_source_error(&error, json);
                 return ExitCode::FAILURE;
             }
+        };
+        if old_host.cache_target.is_none() && new_host.cache_target.is_none() {
+            let old_api = match compute_api(&old_host) {
+                Ok(api) => api,
+                Err(error) => {
+                    let source = old_host.source_for(&error);
+                    print_diagnostic(&error, &source.path, &source.text, json);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let new_api = match compute_api(&new_host) {
+                Ok(api) => api,
+                Err(error) => {
+                    let source = new_host.source_for(&error);
+                    print_diagnostic(&error, &source.path, &source.text, json);
+                    return ExitCode::FAILURE;
+                }
+            };
+            tsuzuri::api_diff::compare(&old_api, &new_api)
+        } else {
+            let mut old_apis = std::collections::BTreeMap::new();
+            let mut new_apis = std::collections::BTreeMap::new();
+            let mut per_profile = Vec::new();
+            let mut old_host = Some(old_host);
+            let mut new_host = Some(new_host);
+            for profile in TargetProfile::ALL {
+                let old_project = if profile == host
+                    && let Some(project) = old_host.take()
+                {
+                    project
+                } else {
+                    match load_project(old, profile) {
+                        Ok(project) => project,
+                        Err(error) => {
+                            print_source_error(&error, json);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                };
+                let new_project = if profile == host
+                    && let Some(project) = new_host.take()
+                {
+                    project
+                } else {
+                    match load_project(new, profile) {
+                        Ok(project) => project,
+                        Err(error) => {
+                            print_source_error(&error, json);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                };
+                let old_sig = match tsuzuri::api_diff::target_signature(&old_project, effective) {
+                    Ok(sig) => sig,
+                    Err(error) => {
+                        let source = old_project.source_for(&error);
+                        print_diagnostic(&error, &source.path, &source.text, json);
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let new_sig = match tsuzuri::api_diff::target_signature(&new_project, effective) {
+                    Ok(sig) => sig,
+                    Err(error) => {
+                        let source = new_project.source_for(&error);
+                        print_diagnostic(&error, &source.path, &source.text, json);
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    old_apis.entry(old_sig.clone())
+                {
+                    match compute_api(&old_project) {
+                        Ok(api) => {
+                            slot.insert(api);
+                        }
+                        Err(error) => {
+                            let source = old_project.source_for(&error);
+                            print_diagnostic(&error, &source.path, &source.text, json);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    new_apis.entry(new_sig.clone())
+                {
+                    match compute_api(&new_project) {
+                        Ok(api) => {
+                            slot.insert(api);
+                        }
+                        Err(error) => {
+                            let source = new_project.source_for(&error);
+                            print_diagnostic(&error, &source.path, &source.text, json);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                per_profile.push((
+                    profile,
+                    tsuzuri::api_diff::compare(&old_apis[&old_sig], &new_apis[&new_sig]),
+                ));
+            }
+            tsuzuri::api_diff::merge_reports(per_profile)
         }
-    }
-    let report = tsuzuri::api_diff::compare(&apis[0], &apis[1]);
+    };
     print!(
         "{}",
         if json {
@@ -4042,7 +4200,7 @@ fn api_diff_usage(json: bool) -> ExitCode {
     print_diagnostic(
         &Diagnostic::of(
             DiagnosticKind::UsageError,
-            "usage: tsuzuri api-diff old new [--effective] [--json]; old and new are two directories or files",
+            "usage: tsuzuri api-diff old new [--target native|wasm32|wasm64|TRIPLE] [--effective] [--json]; old and new are two directories or files",
             Span::default(),
         ),
         Path::new("<command line>"),

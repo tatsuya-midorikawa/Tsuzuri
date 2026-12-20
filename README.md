@@ -810,8 +810,9 @@ tsuzuri doc src/ -o docs/api
 パッケージやプロジェクトの 2 つの版の公開 API を比べ、互換性のない変更（公開宣言の削除、シグネチャの変更、record の field や union の case の追加など）と、互換性を保つ変更（宣言の追加、説明の変更、`@deprecated` の追加）を 1 行ずつ出します。互換性のない変更があると終了コードは 1 です。既定では型検査をせず、宣言のシグネチャだけを比べます。`--effective` は両方を依存込みで検査し、alias の解決後の型・実際の引数規約・`pure` の呼び出し段階・region の契約を比べます。検査や依存の読み込みが失敗した場合は診断で止まり、構文だけの比較へ戻しません。
 
 ```sh
-# 前の版のチェックアウトと、今のパッケージを比べる
+# 前の版のチェックアウトと、今のパッケージを比べる（[sources]/@cfg があれば全ターゲットを既定で比較）
 tsuzuri api-diff ../geometry-1.2.0 .
+tsuzuri api-diff ../geometry-1.2.0 . --target x86_64-pc-windows-msvc
 tsuzuri api-diff ../geometry-1.2.0 . --json
 tsuzuri api-diff ../geometry-1.2.0 . --effective --json
 ```

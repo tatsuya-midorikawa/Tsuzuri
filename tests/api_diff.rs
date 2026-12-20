@@ -1887,7 +1887,7 @@ fn the_command_rejects_bad_usage_inputs_and_sources() {
     let bad = root("cli-bad", &[("Main.tz", "def f :: = \n")]);
     let empty = root("cli-empty", &[]);
     let missing = good.join("missing");
-    let usage = "usage: tsuzuri api-diff old new [--effective] [--json]";
+    let usage = "usage: tsuzuri api-diff old new [--target native|wasm32|wasm64|TRIPLE] [--effective] [--json]";
     for arguments in [
         vec!["api-diff".as_ref()],
         vec!["api-diff".as_ref(), good.as_os_str()],
@@ -2157,4 +2157,168 @@ fn api_diff_classifies_contract_lines() {
         ["breaking removed contract Main.f.@ensures \\r -> r > x"]
     );
     assert!(compare(requires, requires, &[]).is_empty());
+}
+
+#[test]
+fn api_diff_and_doc_handle_target_conditional_sources_and_cfg() {
+    let manifest =
+        "[package]\nname = \"plat\"\nversion = \"1.0.0\"\n\n[sources]\nwindows = [\"Windows\"]\n";
+    let v1_api = "@cfg(os = \"windows\")\nexport def win_only :: i64 -> i64 = \\x -> x\ndef common :: i64 -> i64 = \\x -> x + 1\n";
+    let v2_api = "@cfg(os = \"windows\")\nexport def win_only :: i64 -> string = \\x -> str x\ndef common :: i64 -> i64 = \\x -> x + 1\n";
+    let v3_api = "@cfg(os = \"windows\")\nexport def win_only :: i64 -> i64 = \\x -> x\ndef common :: i64 -> string = \\x -> str x\n";
+    let v1 = root(
+        "e38-v1",
+        &[
+            ("Tsuzuri.toml", manifest),
+            ("Api.tz", v1_api),
+            ("Windows/Native.tz", "def handle :: i64 -> i64 = \\h -> h\n"),
+        ],
+    );
+    let v2 = root(
+        "e38-v2",
+        &[
+            ("Tsuzuri.toml", manifest),
+            ("Api.tz", v2_api),
+            (
+                "Windows/Native.tz",
+                "def handle :: i64 -> i64 -> i64 = \\h flags -> h + flags\n",
+            ),
+        ],
+    );
+    let v3 = root(
+        "e38-v3",
+        &[
+            ("Tsuzuri.toml", manifest),
+            ("Api.tz", v3_api),
+            ("Windows/Native.tz", "def handle :: i64 -> i64 = \\h -> h\n"),
+        ],
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let (s1, s2, s3) = (
+        v1.to_str().unwrap(),
+        v2.to_str().unwrap(),
+        v3.to_str().unwrap(),
+    );
+
+    // Default `api-diff` sweeps all profiles and tags subset-only changes with `[windows]`.
+    for mode in [&[][..], &["--effective"][..]] {
+        let mut args = vec!["api-diff", s1, s2];
+        args.extend_from_slice(mode);
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{mode:?}: {:?}", output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("breaking: changed def Plat::Api.win_only [windows]:"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("breaking: changed def Plat::Windows::Native.handle [windows]:"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("summary: 2 breaking, 0 non-breaking"),
+            "{stdout}"
+        );
+    }
+
+    // `--json` carries `"targets"` for subset-only changes.
+    let output = run(&["api-diff", s1, s2, "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        json.contains("\"targets\":[\"windows-aarch64\",\"windows-x86_64\"]"),
+        "{json}"
+    );
+
+    // `--target x86_64-pc-windows-msvc` reports both without `[windows]`.
+    let output = run(&["api-diff", s1, s2, "--target", "x86_64-pc-windows-msvc"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("breaking: changed def Plat::Api.win_only:"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("breaking: changed def Plat::Windows::Native.handle:"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("[windows]"), "{stdout}");
+
+    // `--target aarch64-apple-darwin` reports no breaking changes.
+    let output = run(&["api-diff", s1, s2, "--target", "aarch64-apple-darwin"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("summary: 0 breaking, 0 non-breaking"),
+        "{stdout}"
+    );
+
+    // Changes shared by all profiles render without target tags or JSON `"targets"`.
+    let output = run(&["api-diff", s1, s3]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("breaking: changed def Plat::Api.common:"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains('['), "{stdout}");
+    let output = run(&["api-diff", s1, s3, "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json = String::from_utf8_lossy(&output.stdout);
+    assert!(!json.contains("\"targets\""), "{json}");
+
+    // `doc --target x86_64-pc-windows-msvc` includes `win_only` and `Plat::Windows::Native`.
+    let docs_win = v2.parent().unwrap().join(format!(
+        "tsuzuri-doc-win-{}",
+        v2.file_name().unwrap().to_string_lossy()
+    ));
+    let output = run(&[
+        "doc",
+        s2,
+        "-o",
+        docs_win.to_str().unwrap(),
+        "--target",
+        "x86_64-pc-windows-msvc",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let api_md = std::fs::read_to_string(docs_win.join("Api.md")).unwrap();
+    assert!(api_md.contains("win_only"), "{api_md}");
+    assert!(docs_win.join("Windows.Native.md").is_file());
+    let index_md = std::fs::read_to_string(docs_win.join("index.md")).unwrap();
+    assert!(index_md.contains("Windows::Native"), "{index_md}");
+
+    // Unknown target returns `E2000` (`unknown_target`) with exit code 2.
+    for args in [
+        vec!["api-diff", s1, s2, "--target", "bogus-target", "--json"],
+        vec![
+            "doc",
+            s2,
+            "-o",
+            docs_win.to_str().unwrap(),
+            "--target",
+            "bogus-target",
+            "--json",
+        ],
+    ] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("\"code\":\"E2000\""), "{stderr}");
+        assert!(stderr.contains("\"kind\":\"unknown_target\""), "{stderr}");
+    }
+
+    let _ = std::fs::remove_dir_all(docs_win);
+    for dir in [v1, v2, v3] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
