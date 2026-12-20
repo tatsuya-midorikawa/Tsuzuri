@@ -1956,6 +1956,12 @@ pub(crate) fn store_sha256(root: &Path) -> Option<String> {
 
 /// The content hash of the package files below `root`, as module discovery finds them: the
 /// manifest and the sources that its `[sources]` selects for every target (E31).
+///
+/// Invariant (GA38): callers (`store_sha256` and `publish`) only hash packages that cannot
+/// contain nested path-dependency package roots (store packages reject path deps except `.tzlib`
+/// archives outside the store, and `publish` allows only registry deps). If a package format
+/// ever allows nested path-dependency roots (such as git workspaces), collect those roots here
+/// and pass them as `package_roots` to `collect_sources` and mirror the rule in `download`.
 fn package_sha256(root: &Path) -> Option<String> {
     let manifest = root.join("Tsuzuri.toml");
     if !fs::symlink_metadata(&manifest).is_ok_and(|metadata| metadata.is_file()) {
