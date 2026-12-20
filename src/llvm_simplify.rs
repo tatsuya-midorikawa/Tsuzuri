@@ -3100,6 +3100,16 @@ impl<'a> Simplifier<'a> {
                     .iter()
                     .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
             {
+                // Avoid inlining when a non-borrowed capturing closure would be bound in
+                // `pre_slots` solely to forward it to multiple non-callee uses (losing
+                // `stack_closure` promotion on backends where `staying` is empty, e.g. Windows).
+                if !k.borrowed
+                    && !k.bound.is_empty()
+                    && count_local_uses(&func.body, param.id) >= 2
+                    && !has_callee_use(&func.body, param.id)
+                {
+                    return None;
+                }
                 for (hl, hi) in hoisted {
                     if hl.mutable {
                         added_mutated.push(hl.id);
@@ -3597,6 +3607,27 @@ fn count_local_uses(expr: &TypedExpr, target: usize) -> usize {
         total += count_local_uses(child, target);
     }
     total
+}
+
+fn has_callee_use(expr: &TypedExpr, target: usize) -> bool {
+    match &expr.kind {
+        TypedExprKind::Call(callee, args) => {
+            if matches!(callee.kind, TypedExprKind::Local(id) if id == target) {
+                return true;
+            }
+            has_callee_use(callee, target) || args.iter().any(|a| has_callee_use(a, target))
+        }
+        TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+            if matches!(rhs.kind, TypedExprKind::Local(id) if id == target) {
+                return true;
+            }
+            has_callee_use(lhs, target) || has_callee_use(rhs, target)
+        }
+        _ => expr
+            .children()
+            .into_iter()
+            .any(|c| has_callee_use(c, target)),
+    }
 }
 
 fn replace_single_call_arg(expr: &mut TypedExpr, target: usize, replacement: &TypedExpr) -> bool {
