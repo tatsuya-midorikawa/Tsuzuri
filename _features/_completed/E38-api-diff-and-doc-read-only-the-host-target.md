@@ -10,7 +10,7 @@
 | 後続 | [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（`[sources]` と `check`・`audit` の `--target`）, [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（`@cfg`。`api-diff` と `doc` は project のターゲットで宣言を除く）, [G19](_completed/G19-editions-compatibility.md)（`api-diff`）, [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（同じ読み込みの関数を変える）, [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（`tsuzuri doc` のファイル名） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 3 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-18（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。トレインの統合のレビューの指摘） |
 | 承認 | 不要（`api-diff` が見落としていた破壊的な変更を報告し、2 つのコマンドに `--target` を足す。ソースがターゲットで変わらないパッケージの出力は変えない）。`api-diff` の既定をすべてのターゲットの比較にするのは D1 |
 | 影響 | `[sources]` のターゲットのキーか `@cfg` を使うパッケージ（`Project::cache_target` が `Some`）の `api-diff`（`--effective` を含む）と `doc`。`.tzlib` の入力も同じ |
@@ -72,10 +72,10 @@ v2/Windows/Native.tz   def handle :: i64 -> i64 -> i64 = \h flags -> h + flags
 
 ## 受け入れ条件
 
-- [ ] 「現状」の v1・v2 の既定の `api-diff` が、ほかのターゲットだけの 2 つの破壊的な変更を報告し、終了コード 1 を返す。
-- [ ] `api-diff` と `doc` が `--target` を受け付ける。
-- [ ] ソースがターゲットで変わらないパッケージの出力が変わらない。
-- [ ] 言語仕様・`README.md`・`--help`・Tsuzuri-Reference が新しい動作を書いている（`check-cli-docs.mjs` が通る）。
+- [x] 「現状」の v1・v2 の既定の `api-diff` が、ほかのターゲットだけの 2 つの破壊的な変更を報告し、終了コード 1 を返す。
+- [x] `api-diff` と `doc` が `--target` を受け付ける。
+- [x] ソースがターゲットで変わらないパッケージの出力が変わらない。
+- [x] 言語仕様・`README.md`・`--help`・Tsuzuri-Reference が新しい動作を書いている（`check-cli-docs.mjs` が通る）。（注: 本章ソース `docs/language/01-overview-and-declarations.md`・`README.md`・`--help` を更新済み。`docs/language.md` の再合成と `check-cli-docs.mjs`・`Tsuzuri-Reference` の同期は統合時に実施）
 
 ## 落とし穴
 
@@ -92,3 +92,13 @@ v2/Windows/Native.tz   def handle :: i64 -> i64 -> i64 = \h flags -> h + flags
 
 - **D1**（委任で決定。既定案）: `api-diff` は、既定でソースを変えうるすべてのターゲットを比べ、`--target` で 1 つに絞れるようにする。`--target` だけを足す形は採らない。理由: `api-diff` は公開の前の互換性の検査で、公開したパッケージはどのターゲットの利用者も使う。`--target` だけでは、ターゲットごとに実行することを利用者が覚えている必要があり、忘れたときの結果は今と同じ「変更なし」になる。すべてのターゲットの比較の費用は、ソースがターゲットで変わるパッケージだけにかかり、同じ API のプロファイルはまとめる。
 - **D2**（委任で決定。既定案）: `doc` は `--target` で 1 つのターゲットの文書を書き、既定はこのマシンのままにする。理由: 文書は読む人のターゲットのものが要り、すべてのターゲットを 1 つにまとめる形は、宣言ごとのターゲットの注記の設計が要る。別案: すべてのターゲットの宣言を、ターゲットの注記を付けて 1 つの文書にする。
+
+## 実装と検証
+
+- `crates/tsuzuri-diagnostics/src/target.rs`: `TargetProfile::from_target` を `pub const fn` に変更し、`TargetProfile::ALL`（7 プロファイル、正準順）と `TargetProfile::from_cache_key` を追加。
+- `src/driver/project.rs`: `Project::load_for_api_for_target` と `Project::load_for_docs_for_target` を追加（既存の `load_for_api_with_parallelism`・`load_for_docs_with_parallelism` はホストプロファイルへ委譲）。
+- `src/api_diff.rs`: `Change::targets`（全プロファイル共通／単一ターゲットでは空で従来どおりのバイト列）、`target_labels`（`[windows]`・`[macos]`・`[linux]`・`[unix]`・`[wasm]` または `cache_key` へ畳み込み）、`target_signature`（選択されたソースと `@cfg` 後の除外宣言によるグループ化キー）、`merge_reports` を追加。JSON は一部プロファイルのみの変更に `"targets"` を付与。
+- `src/main.rs`: `doc` と `api-diff` で `--target <native|wasm32|wasm64|TRIPLE>`（未知は `E2000` `unknown_target`、終了コード 2）を受理。`api-diff` の `--target` 省略時は、どちらかの `cache_target` が `Some` のときのみ `TargetProfile::ALL` を走査して同一署名をまとめて計算・統合する（どちらも `None` なら従来の 1 回比較で出力不変）。`--help` を更新。
+- テスト: `tests/api_diff.rs` に `api_diff_and_doc_handle_target_conditional_sources_and_cfg` を追加し、`the_command_rejects_bad_usage_inputs_and_sources` の usage 文字列を更新。
+- 文書: `README.md`、`docs/language/01-overview-and-declarations.md`（`doc`、`api-diff`、`publish`、`[sources]`、`@cfg`）を更新。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked -p tsuzuri-diagnostics`、`cargo nextest run --locked --test suite_tooling -E 'test(/^api_diff::/)'` 通過（58/58）。

@@ -65,6 +65,55 @@ pub struct Change {
     pub old: Option<String>,
     pub new: Option<String>,
     pub note: &'static str,
+    /// Target profile `cache_key`s when merged across `TargetProfile::ALL` and present only in a
+    /// strict subset of them; empty for single-target runs or changes present in every profile.
+    pub targets: Vec<&'static str>,
+}
+
+/// Collapses a subset of `TargetProfile::ALL` `cache_key`s into concise labels for text output.
+fn target_labels(targets: &[&'static str]) -> Vec<&'static str> {
+    let has = |key: &str| targets.contains(&key);
+    let mut remaining: BTreeSet<&'static str> = targets.iter().copied().collect();
+    let mut labels = Vec::new();
+    let unix = ["macos-aarch64", "linux-aarch64", "linux-x86_64"];
+    let linux = ["linux-aarch64", "linux-x86_64"];
+    let windows = ["windows-aarch64", "windows-x86_64"];
+    let wasm = ["wasm32", "wasm64"];
+    if unix.iter().all(|key| has(key)) {
+        labels.push("unix");
+        for key in unix {
+            remaining.remove(key);
+        }
+    } else {
+        if remaining.remove("macos-aarch64") {
+            labels.push("macos");
+        }
+        if linux.iter().all(|key| has(key)) {
+            labels.push("linux");
+            for key in linux {
+                remaining.remove(key);
+            }
+        }
+    }
+    if windows.iter().all(|key| has(key)) {
+        labels.push("windows");
+        for key in windows {
+            remaining.remove(key);
+        }
+    }
+    if wasm.iter().all(|key| has(key)) {
+        labels.push("wasm");
+        for key in wasm {
+            remaining.remove(key);
+        }
+    }
+    for profile in crate::target::TargetProfile::ALL {
+        let key = profile.cache_key();
+        if remaining.remove(key) {
+            labels.push(key);
+        }
+    }
+    labels
 }
 
 impl Change {
@@ -79,6 +128,9 @@ impl Change {
     /// The change as one line of text, without its severity.
     pub fn message(&self) -> String {
         let mut text = format!("{} {} {}", self.action.name(), self.kind, self.name);
+        if !self.targets.is_empty() {
+            text.push_str(&format!(" [{}]", target_labels(&self.targets).join(", ")));
+        }
         match (self.action, &self.old, &self.new) {
             // The note of a deprecation is the only detail.
             (Action::Deprecated, _, Some(note)) | (Action::Undeprecated, Some(note), _) => {
@@ -105,8 +157,14 @@ impl Change {
         } else {
             json_string(self.note)
         };
+        let targets = if self.targets.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = self.targets.iter().map(|key| json_string(key)).collect();
+            format!(",\"targets\":[{}]", items.join(","))
+        };
         format!(
-            "{{\"type\":\"change\",\"severity\":{},\"action\":{},\"kind\":{},\"name\":{},\"old\":{},\"new\":{},\"note\":{note}}}",
+            "{{\"type\":\"change\",\"severity\":{},\"action\":{},\"kind\":{},\"name\":{},\"old\":{},\"new\":{},\"note\":{note}{targets}}}",
             json_string(self.severity()),
             json_string(self.action.name()),
             json_string(self.kind),
@@ -2503,6 +2561,7 @@ fn removed(item: &Item) -> Change {
         old: Some(item.text()),
         new: None,
         note: "",
+        targets: Vec::new(),
     }
 }
 
@@ -2515,6 +2574,7 @@ fn added(item: &Item) -> Change {
         old: None,
         new: Some(item.text()),
         note: "",
+        targets: Vec::new(),
     }
 }
 
@@ -2534,6 +2594,7 @@ fn member_change(
         old: (action == Action::Removed).then(|| member.shown.clone()),
         new: (action == Action::Added).then(|| member.shown.clone()),
         note,
+        targets: Vec::new(),
     }
 }
 
@@ -2650,6 +2711,7 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             } else {
                 ""
             },
+            targets: Vec::new(),
         });
     }
     // The order of fields and cases is part of the layout and of derived comparisons.
@@ -2675,6 +2737,7 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 old: Some(was.join(", ")),
                 new: Some(now.join(", ")),
                 note: "the order of fields and cases is part of the layout and of derived comparisons",
+                targets: Vec::new(),
             });
         }
     }
@@ -2951,6 +3014,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             } else {
                 ""
             },
+            targets: Vec::new(),
         });
     }
     compare_members(old, new, changes);
@@ -2962,6 +3026,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         old: None,
         new: None,
         note: "",
+        targets: Vec::new(),
     };
     for class in old.derives.difference(&new.derives) {
         changes.push(derive(class, Action::Removed, true));
@@ -2979,6 +3044,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         old: None,
         new: None,
         note: "",
+        targets: Vec::new(),
     };
     for line in old.contracts.difference(&new.contracts) {
         changes.push(contract(
@@ -2999,6 +3065,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             old: None,
             new: Some(note.clone()),
             note: "",
+            targets: Vec::new(),
         }),
         (Some(note), None) => changes.push(Change {
             breaking: false,
@@ -3008,6 +3075,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             old: Some(note.clone()),
             new: None,
             note: "",
+            targets: Vec::new(),
         }),
         // Another note, like any other edit of the text, is a change of the documentation.
         _ if old.doc != new.doc => changes.push(Change {
@@ -3018,6 +3086,7 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             old: None,
             new: None,
             note: "",
+            targets: Vec::new(),
         }),
         _ => {}
     }
@@ -3041,6 +3110,7 @@ pub fn compare(old: &Api, new: &Api) -> Report {
             old: Some(was.clone()),
             new: Some(now.clone()),
             note: "every declaration of the package is under the new name",
+            targets: Vec::new(),
         });
     }
     for (key, item) in &old.items {
@@ -3067,6 +3137,116 @@ pub fn compare(old: &Api, new: &Api) -> Report {
         changes,
         old_version: old.version,
         new_version: new.version,
+    }
+}
+
+/// Fingerprint of the sources and `@cfg`-surviving declarations of `project` at its loaded
+/// target, so profiles with identical inputs compute (and type-check) their API once (E38).
+pub type TargetSignature = Vec<(
+    Option<(String, std::path::PathBuf)>,
+    std::path::PathBuf,
+    Vec<CfgDeclaration>,
+)>;
+
+pub fn target_signature(project: &Project, effective: bool) -> Result<TargetSignature, Diagnostic> {
+    let root = project.root_package.as_ref();
+    let mut signature = Vec::new();
+    for (id, source) in project.sources.iter().enumerate() {
+        if source.origin != ModuleOrigin::User || (!effective && source.package.as_ref() != root) {
+            continue;
+        }
+        let program = crate::parser::parse_with_source(&source.text, id, source.edition)?;
+        let mut inactive: Vec<CfgDeclaration> = program
+            .cfg_attributes
+            .iter()
+            .filter(|attribute| {
+                !attribute
+                    .predicates
+                    .iter()
+                    .all(|predicate| predicate.eval(project.target))
+            })
+            .map(|attribute| attribute.declaration)
+            .collect();
+        inactive.sort();
+        inactive.dedup();
+        let package = source
+            .package
+            .as_ref()
+            .map(|package| (package.name.clone(), package.root.clone()));
+        signature.push((package, source.relative_path.clone(), inactive));
+    }
+    Ok(signature)
+}
+
+/// Merges per-profile reports from `TargetProfile::ALL`: identical changes present in all
+/// profiles keep empty `targets` (rendered identically to single-target output); subset changes
+/// carry the profile `cache_key`s in canonical order.
+pub fn merge_reports(reports: Vec<(crate::target::TargetProfile, Report)>) -> Report {
+    let total = reports.len();
+    let old_version = reports.first().and_then(|(_, report)| report.old_version);
+    let new_version = reports.first().and_then(|(_, report)| report.new_version);
+    type Key = (
+        bool,
+        Action,
+        &'static str,
+        String,
+        Option<String>,
+        Option<String>,
+        &'static str,
+    );
+    let mut merged: BTreeMap<Key, Vec<&'static str>> = BTreeMap::new();
+    for (profile, report) in reports {
+        let key_name = profile.cache_key();
+        for change in report.changes {
+            let key = (
+                change.breaking,
+                change.action,
+                change.kind,
+                change.name,
+                change.old,
+                change.new,
+                change.note,
+            );
+            let targets = merged.entry(key).or_default();
+            if !targets.contains(&key_name) {
+                targets.push(key_name);
+            }
+        }
+    }
+    let mut changes: Vec<Change> = merged
+        .into_iter()
+        .map(
+            |((breaking, action, kind, name, old, new, note), mut targets)| {
+                if targets.len() == total {
+                    targets.clear();
+                }
+                Change {
+                    breaking,
+                    action,
+                    kind,
+                    name,
+                    old,
+                    new,
+                    note,
+                    targets,
+                }
+            },
+        )
+        .collect();
+    changes.sort_by(|left, right| {
+        right
+            .breaking
+            .cmp(&left.breaking)
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.kind.cmp(right.kind))
+            .then_with(|| left.action.cmp(&right.action))
+            .then_with(|| (&left.old, &left.new).cmp(&(&right.old, &right.new)))
+            .then_with(|| left.targets.cmp(&right.targets))
+    });
+    Report {
+        changes,
+        old_version,
+        new_version,
     }
 }
 
