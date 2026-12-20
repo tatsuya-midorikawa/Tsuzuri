@@ -947,7 +947,10 @@ def find_last_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) 
 /// ```tsuzuri run=true
 /// Vec.existsr (\word -> word.length > 5) (Vec.of_array ["fig", "banana"])
 /// ```
-def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values -> find_indexr predicate values >= 0
+def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    for value in values do
+        if predicate (ref value) then return true
+    false
 
 /// Whether the predicate accepts an element.
 ///
@@ -957,7 +960,10 @@ def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values -
 /// ```tsuzuri run=false
 /// Vec.exists (\n -> n < 0) (Vec.of_array [1, 2, 3])
 /// ```
-def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values -> find_index predicate values >= 0
+def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    for value in values do
+        if predicate value then return true
+    false
 
 /// Whether `predicate`, which borrows each element, accepts every element; it does for an empty `Vec`.
 ///
@@ -968,10 +974,9 @@ def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate v
 /// Vec.allr (\word -> word.length >= 3) (Vec.of_array ["fig", "kiwi"])
 /// ```
 def allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
-    let length = Vec.len values
-    let mut index = 0
-    while index < length && predicate (ref values[index]) do index = index + 1
-    index == length
+    for value in values do
+        if !(predicate (ref value)) then return false
+    true
 
 /// Whether the predicate accepts every element; it does for an empty `Vec`.
 ///
@@ -982,10 +987,9 @@ def allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
 /// Vec.all (\n -> n > 0) (Vec.of_array [1, 2, -3])
 /// ```
 def all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
-    let length = Vec.len values
-    let mut index = 0
-    while index < length && predicate values[index] do index = index + 1
-    index == length
+    for value in values do
+        if !(predicate value) then return false
+    true
 
 /// The first element that the predicate accepts. .NET returns the default value when there is none; this returns `None`.
 ///
@@ -999,8 +1003,11 @@ def all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate valu
 /// | Maybe.None -> "none"
 /// ```
 def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate values ->
-    let index = find_indexr predicate values
-    if index >= 0 then Maybe.Some (ref values[index]) else Maybe.None
+    let mut index = 0
+    for value in values do
+        if predicate (ref value) then return Maybe.Some (ref values[index])
+        index = index + 1
+    Maybe.None
 
 /// The first element that the predicate accepts, or `None`.
 ///
@@ -1011,8 +1018,9 @@ def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate v
 /// Vec.of_array [1, 2, 3, 4] |> Vec.find (\n -> n > 2) |> Maybe.or 0
 /// ```
 def find :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
-    let index = find_index predicate values
-    if index >= 0 then Maybe.Some values[index] else Maybe.None
+    for value in values do
+        if predicate value then return Maybe.Some value
+    Maybe.None
 
 /// The last element that `predicate`, which borrows each element, accepts, or `None`.
 ///
@@ -1049,12 +1057,9 @@ def find_last :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \pre
 /// Vec.of_array [1, 2, 3, 4] |> Vec.find_all (\n -> n % 2 == 0) |> Vec.to_array
 /// ```
 def find_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Vec<'a> = \predicate values ->
-    let length = Vec.len values
     let mut found: Vec<'a> = Vec.empty()
-    let mut index = 0
-    while index < length do
-        if predicate values[index] then found = Vec.push_owned values[index] found
-        index = index + 1
+    for value in values do
+        if predicate value then Vec.push_mut value (ref mut found)
     found
 
 /// The index where `item` is, or the complement (`-1 - place`) of the index where it would go in a sorted `Vec`. It
@@ -1161,11 +1166,7 @@ def bsearch_range :: Copy<'a> => own i64 -> own i64 -> own 'a -> own ('a -> 'a -
 /// Atomic.load total
 /// ```
 def eachr :: own (ref 'a -> unit) -> ref Vec<'a> -> unit = \action values ->
-    let length = Vec.len values
-    let mut index = 0
-    while index < length do
-        action (ref values[index])
-        index = index + 1
+    for value in values do action (ref value)
 
 /// Calls `action` with each element, in order.
 ///
@@ -1179,11 +1180,7 @@ def eachr :: own (ref 'a -> unit) -> ref Vec<'a> -> unit = \action values ->
 /// Atomic.load digits
 /// ```
 def each :: Copy<'a> => own ('a -> unit) -> ref Vec<'a> -> unit = \action values ->
-    let length = Vec.len values
-    let mut index = 0
-    while index < length do
-        action values[index]
-        index = index + 1
+    for value in values do action value
 
 /// A `Vec` of the values that `converter` makes from references to the elements, with a capacity of its length.
 ///
@@ -1194,12 +1191,8 @@ def each :: Copy<'a> => own ('a -> unit) -> ref Vec<'a> -> unit = \action values
 /// Vec.convert_allr (\word -> word.length) (Vec.of_array ["fig", "pear"]) |> Vec.to_array
 /// ```
 def convert_allr :: own (ref 'a -> 'b) -> ref Vec<'a> -> Vec<'b> = \converter values ->
-    let length = Vec.len values
-    let mut converted: Vec<'b> = Vec.with_cap length
-    let mut index = 0
-    while index < length do
-        converted = Vec.push_owned (converter (ref values[index])) converted
-        index = index + 1
+    let mut converted: Vec<'b> = Vec.with_cap (Vec.len values)
+    for value in values do Vec.__push_within (converter (ref value)) (ref mut converted)
     converted
 
 /// A `Vec` of the converted elements, with a capacity of its length.
@@ -1211,12 +1204,8 @@ def convert_allr :: own (ref 'a -> 'b) -> ref Vec<'a> -> Vec<'b> = \converter va
 /// Vec.convert_all (\n -> n * n) (Vec.of_array [1, 2, 3]) |> Vec.to_array
 /// ```
 def convert_all :: Copy<'a> => own ('a -> 'b) -> ref Vec<'a> -> Vec<'b> = \converter values ->
-    let length = Vec.len values
-    let mut converted: Vec<'b> = Vec.with_cap length
-    let mut index = 0
-    while index < length do
-        converted = Vec.push_owned (converter values[index]) converted
-        index = index + 1
+    let mut converted: Vec<'b> = Vec.with_cap (Vec.len values)
+    for value in values do Vec.__push_within (converter value) (ref mut converted)
     converted
 
 // ---- Views ----

@@ -274,7 +274,7 @@ def skip_while :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> [|'a|] = \predic
 def where :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> [|'a|] = \predicate values ->
     let mut selected = Vec.empty()
     for value in values do
-        if predicate value then selected = Vec.push_owned value selected
+        if predicate value then Vec.push_mut value (ref mut selected)
     Array.to_list (Vec.to_array selected)
 
 /// The elements of `values` for which `predicate` is true, in order; the same as `where`.
@@ -401,7 +401,7 @@ def mapi :: Copy<'a> => own (i64 -> 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transfo
     let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
-        mapped = Vec.push_owned (transform index value) mapped
+        Vec.__push_within (transform index value) (ref mut mapped)
         index = index + 1
     of_vec mapped
 
@@ -417,7 +417,7 @@ def mapir :: own (i64 -> ref 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transform valu
     let mut mapped = Vec.with_cap values.length
     let mut index = 0
     for value in values do
-        mapped = Vec.push_owned (transform index (ref value)) mapped
+        Vec.__push_within (transform index (ref value)) (ref mut mapped)
         index = index + 1
     of_vec mapped
 
@@ -528,7 +528,7 @@ def collect :: (Copy<'a>, Copy<'b>) => own ('a -> [|'b|]) -> ref [|'a|] -> [|'b|
     let mut items = Vec.empty()
     for value in values do
         let part = mapping value
-        for item in part do items = Vec.push_owned item items
+        for item in part do Vec.push_mut item (ref mut items)
     Array.to_list (Vec.to_array items)
 
 /// The values of the `Some` results of `chooser` on the elements, in order.
@@ -542,7 +542,7 @@ def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref [|'a|] -> [|'b|] = \choos
     let mut chosen = Vec.empty()
     for value in values do
         match chooser value with
-        | Maybe.Some item -> chosen = Vec.push_owned item chosen
+        | Maybe.Some item -> Vec.push_mut item (ref mut chosen)
         | Maybe.None -> ()
     of_vec chosen
 
@@ -654,11 +654,12 @@ def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref [|'a|] -> 'a = \folde
 /// ```
 def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> ref [|'a|] -> [|'state|] = \folder initial values ->
     let mut state = initial
-    let mut states = Vec.push_owned state (Vec.empty())
+    let mut states = Vec.with_cap (values.length + 1)
+    Vec.__push_within state (ref mut states)
     for value in values do
         state = folder state value
-        states = Vec.push_owned state states
-    Array.to_list (Vec.to_array states)
+        Vec.__push_within state (ref mut states)
+    Array.to_list (Vec.__into_array states)
 
 /// The states of `fold_back`, in the order of the elements and ending with `initial`.
 ///
