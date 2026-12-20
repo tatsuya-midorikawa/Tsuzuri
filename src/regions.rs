@@ -914,6 +914,15 @@ fn wholly_annotated(
                     }
                     Type::Record(id, resolved) => {
                         let count = types.records[*id].parameters.len();
+                        let field_free_phantom = count == arguments.len()
+                            && direct(resolved)
+                            && types.record_fields(*id, resolved).iter().all(|field| {
+                                !field.carries_loans(&types)
+                                    && polymorph::variables(field).is_empty()
+                            });
+                        if field_free_phantom {
+                            continue;
+                        }
                         count == arguments.len()
                             && direct(resolved)
                             && !Type::Record(*id, vec![Type::Unit; count].into())

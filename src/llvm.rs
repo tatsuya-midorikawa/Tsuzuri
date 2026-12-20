@@ -9977,6 +9977,7 @@ fn emit_builtin(
         | Builtin::HashMix
         | Builtin::DisplayQuoted
         | Builtin::SeqNext
+        | Builtin::SeqState
         | Builtin::OwnedDrop
         | Builtin::Ignore
         | Builtin::BenchConsume
@@ -10485,6 +10486,8 @@ fn emit_typed_builtin(
         emitter.simd_builtin(instance)
     } else if instance.builtin == Builtin::SeqNext {
         emitter.sequence_next(ty)
+    } else if instance.builtin == Builtin::SeqState {
+        emitter.sequence_state(instance, ty, &mut extra_definitions)
     } else if matches!(instance.builtin, Builtin::OwnedDrop | Builtin::Ignore) {
         emitter.drop_value(element, "%arg0");
         "0".to_owned()

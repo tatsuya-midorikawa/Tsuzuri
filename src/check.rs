@@ -2225,6 +2225,7 @@ pub enum Builtin {
     ListFoldRef,
     VecEmpty,
     SeqNext,
+    SeqState,
     SimdSplat,
     SimdOfLanes2,
     SimdOfLanes4,

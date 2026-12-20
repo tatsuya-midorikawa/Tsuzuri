@@ -982,6 +982,7 @@ const LEDGER: &[Entry] = &[
             "Net",
             "None",
             "Rational",
+            "Seq",
             "Some",
             "TensorCodec",
             "TensorIO",

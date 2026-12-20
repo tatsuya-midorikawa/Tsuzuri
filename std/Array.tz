@@ -1703,10 +1703,6 @@ def of_list :: Copy<'a> => ref [|'a|] -> ['a] = \values -> List.to_array values
 /// ```
 def of_seq :: own Seq<'a> -> ['a] = \source -> Seq.to_array source
 
-private def rec seq_from :: Copy<'a> => ref ['a] -> own i64 -> Seq<'a> = \values index -> Seq.defer (\() ->
-    if index < values.length then (seq_from values (index + 1), Maybe.Some values[index])
-    else (Seq.empty(), Maybe.None))
-
 /// A sequence that yields the elements of `values`, in order.
 ///
 /// @complexity O(1)
@@ -1716,11 +1712,12 @@ private def rec seq_from :: Copy<'a> => ref ['a] -> own i64 -> Seq<'a> = \values
 /// let values = [1, 2, 3]
 /// Array.to_seq values |> Seq.map (\x -> x * 2) |> Seq.to_array
 /// ```
-def to_seq :: Copy<'a> => ref ['a] -> Seq<'a> = \values -> seq_from values 0
-
-private def rec seqr_from :: ref ['a] -> own i64 -> Seq<ref 'a> = \values index -> Seq.defer (\() ->
-    if index < values.length then (seqr_from values (index + 1), Maybe.Some (ref values[index]))
-    else (Seq.empty(), Maybe.None))
+def to_seq :: Copy<'a> => ref ['a] -> Seq<'a> = \values ->
+    Seq.unfold (\state ->
+        match state with
+        | (items, index) ->
+            if index < items.length then Maybe.Some (items[index], (items, index + 1))
+            else Maybe.None) (values, 0)
 
 /// Like `to_seq`, but yields references, so the elements need not be `Copy`.
 ///
@@ -1733,7 +1730,12 @@ private def rec seqr_from :: ref ['a] -> own i64 -> Seq<ref 'a> = \values index 
 /// for word in Array.to_seqr words do total = total + word.length
 /// total
 /// ```
-def to_seqr :: ref ['a] -> Seq<ref 'a> = \values -> seqr_from values 0
+def to_seqr :: ref ['a] -> Seq<ref 'a> = \values ->
+    Seq.unfold (\state ->
+        match state with
+        | (items, index) ->
+            if index < items.length then Maybe.Some (ref items[index], (items, index + 1))
+            else Maybe.None) (values, 0)
 
 // ---- Duplicates and groups ----
 

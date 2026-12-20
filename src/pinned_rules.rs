@@ -312,6 +312,7 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ListFoldRef
         | Builtin::VecEmpty
         | Builtin::SeqNext
+        | Builtin::SeqState
         | Builtin::SimdSplat
         | Builtin::SimdOfLanes2
         | Builtin::SimdOfLanes4

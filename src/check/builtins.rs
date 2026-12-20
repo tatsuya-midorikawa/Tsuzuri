@@ -307,6 +307,7 @@ impl Builtin {
         Self::ListFoldRef,
         Self::VecEmpty,
         Self::SeqNext,
+        Self::SeqState,
         Self::SimdSplat,
         Self::SimdOfLanes2,
         Self::SimdOfLanes4,
@@ -922,6 +923,7 @@ impl Builtin {
             Self::ListFoldRef => "List.foldr",
             Self::VecEmpty => "Vec.empty",
             Self::SeqNext => "Seq.next",
+            Self::SeqState => "Seq.__state",
             Self::SimdSplat => "Simd.splat",
             Self::SimdOfLanes2 => "Simd.of_lanes2",
             Self::SimdOfLanes4 => "Simd.of_lanes4",
@@ -2020,6 +2022,26 @@ impl Builtin {
                     BuiltinType::Tuple(vec![sequence, option]),
                     Vec::new(),
                 )
+            }
+            Self::SeqState => {
+                let env = BuiltinType::Var("e");
+                let state = BuiltinType::Var("b");
+                let sequence = BuiltinType::Std {
+                    module: "Seq",
+                    name: "Seq",
+                    args: vec![a()],
+                };
+                let step_arg = BuiltinType::Tuple(vec![
+                    Reference(Box::new(env.clone()), false),
+                    state.clone(),
+                ]);
+                let next = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![BuiltinType::Tuple(vec![state.clone(), a()])],
+                };
+                let step = BuiltinType::Function(vec![step_arg], Box::new(next));
+                (vec![step, env, state], sequence, Vec::new())
             }
             Self::VecEmpty
             | Self::VecWithCapacity

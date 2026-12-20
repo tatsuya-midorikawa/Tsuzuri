@@ -1358,6 +1358,11 @@ impl<'a> GraphBuilder<'a> {
                             self.visit_expr(caller, arg, local_known, escaping_result);
                         }
                     }
+                    Builtin::SeqState => {
+                        for &arg in args {
+                            self.visit_expr(caller, arg, local_known, true);
+                        }
+                    }
                     Builtin::OwnedDrop | Builtin::Ignore => {
                         for &arg in args {
                             self.visit_expr(caller, arg, local_known, true);

@@ -89,6 +89,238 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("load {}, ptr {result_slot}", self.ty(&result_type)))
     }
 
+    pub(in crate::llvm) fn sequence_state(
+        &mut self,
+        instance: &BuiltinInstance,
+        ty: &Type,
+        extra_definitions: &mut String,
+    ) -> String {
+        let Type::Function(parameters, _) = ty else {
+            unreachable!("builtin function type");
+        };
+        let env_val_ty = &instance.types[0];
+        let state_ty = &instance.types[1];
+        let item_ty = &instance.types[2];
+        let step_ty = &parameters[0];
+        let sequence_ty = ty.after_arguments(3);
+        let Type::Record(seq_id, seq_args) = &sequence_ty else {
+            unreachable!("validated sequence representation");
+        };
+        let seq_fields = self.module.types().record_fields(*seq_id, seq_args);
+        let head_ty = &seq_fields[0];
+        let step_field_ty = &seq_fields[1];
+        let next_result_ty = Type::Tuple(vec![sequence_ty.clone(), head_ty.clone()]);
+        let callback_ty = Type::function(vec![Type::Unit], next_result_ty.clone());
+        let Type::Function(_, maybe_pair_ty) = step_ty else {
+            unreachable!("Seq.__state step is a function");
+        };
+        let maybe_pair_ty = maybe_pair_ty.as_ref().clone();
+        let ref_env_ty = Type::Reference(Box::new(env_val_ty.clone()), false);
+        let step_arg_ty = Type::Tuple(vec![ref_env_ty, state_ty.clone()]);
+        let pair_ty = Type::Tuple(vec![state_ty.clone(), item_ty.clone()]);
+
+        let env_val_llvm = self.ty(env_val_ty);
+        let state_llvm = self.ty(state_ty);
+        let item_llvm = self.ty(item_ty);
+        let step_arg_llvm = self.ty(&step_arg_ty);
+        let pair_llvm = self.ty(&pair_ty);
+        let sequence_llvm = self.ty(&sequence_ty);
+        let next_result_llvm = self.ty(&next_result_ty);
+        // Box layout: { step closure, immutable env (borrowed per step), mutable state (moved per step) }.
+        let box_llvm = format!("{{ %tz.closure, {env_val_llvm}, {state_llvm} }}");
+        let key = format!(
+            "{}.{}.{}",
+            mangled_type(item_ty, self.module),
+            mangled_type(env_val_ty, self.module),
+            mangled_type(state_ty, self.module)
+        );
+        let desc_sym = format!("@tz.desc.seq_state.{key}");
+        let apply_sym = format!("@tz.seq.apply.{key}");
+        let drop_sym = format!("@tz.seq.drop.{key}");
+
+        // Drop helper: drops step, immutable env, and remaining state (for early loop exits).
+        let mut drop_em = FunctionEmitter::new(
+            self.module,
+            self.function,
+            self.function_id,
+            self.builtins,
+            self.intrinsics,
+            self.globals,
+            self.specializations,
+        );
+        drop_em.current_span = self.current_span;
+        let d_step_ptr = drop_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 0"
+        ));
+        let d_step = drop_em.value(format!("load %tz.closure, ptr {d_step_ptr}"));
+        drop_em.drop_value(step_ty, &d_step);
+        let d_env_ptr = drop_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 1"
+        ));
+        let d_env = drop_em.value(format!("load {env_val_llvm}, ptr {d_env_ptr}"));
+        drop_em.drop_value(env_val_ty, &d_env);
+        let d_state_ptr = drop_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 2"
+        ));
+        let d_state = drop_em.value(format!("load {state_llvm}, ptr {d_state_ptr}"));
+        drop_em.drop_value(state_ty, &d_state);
+        drop_em.instruction("call void @tz.free(ptr %env)");
+        drop_em.instruction("ret void");
+        extra_definitions.push_str(&drop_em.auxiliary(&format!("void {drop_sym}(ptr %env)")));
+
+        // Apply helper: borrows env in place, moves state into step, reuses %env on Some, frees on None.
+        let attributes = apply_attributes(self.globals);
+        let section = macho_relocated_const_section(self.globals.wasm);
+        let mut apply_em = FunctionEmitter::new(
+            self.module,
+            self.function,
+            self.function_id,
+            self.builtins,
+            self.intrinsics,
+            self.globals,
+            self.specializations,
+        );
+        apply_em.current_span = self.current_span;
+        let result_slot = apply_em.slot(&next_result_ty);
+        let a_step_ptr = apply_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 0"
+        ));
+        let a_step = apply_em.value(format!("load %tz.closure, ptr {a_step_ptr}"));
+        let a_env_ptr = apply_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 1"
+        ));
+        let a_state_ptr = apply_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 2"
+        ));
+        let a_state = apply_em.value(format!("load {state_llvm}, ptr {a_state_ptr}"));
+        let step_arg = apply_em.value(format!(
+            "insertvalue {step_arg_llvm} zeroinitializer, ptr {a_env_ptr}, 0"
+        ));
+        let step_arg = apply_em.value(format!(
+            "insertvalue {step_arg_llvm} {step_arg}, {state_llvm} {a_state}, 1"
+        ));
+        let maybe_pair = apply_em
+            .apply_value(&a_step, step_ty, Some((&step_arg_ty, &step_arg)), true)
+            .0;
+        let tag = apply_em.tag_value(&maybe_pair_ty, &maybe_pair);
+        let has_item = apply_em.value(format!("icmp eq i32 {tag}, 1"));
+        let yield_lbl = apply_em.label();
+        let done_lbl = apply_em.label();
+        let exit_lbl = apply_em.label();
+        apply_em.branch(&has_item, &yield_lbl, &done_lbl);
+
+        apply_em.begin(&yield_lbl);
+        let pair = apply_em.payload_value(&maybe_pair_ty, &maybe_pair, &pair_ty);
+        let next_state = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 0"));
+        let item = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 1"));
+        apply_em.instruction(format!(
+            "store {state_llvm} {next_state}, ptr {a_state_ptr}"
+        ));
+        let none_head = apply_em.nullary_value(head_ty, "None");
+        let same_closure = apply_em.value(format!(
+            "insertvalue %tz.closure zeroinitializer, ptr {desc_sym}, 0"
+        ));
+        let same_closure = apply_em.value(format!(
+            "insertvalue %tz.closure {same_closure}, ptr %env, 1"
+        ));
+        let some_step = apply_em.construct_value(
+            step_field_ty,
+            1,
+            Some((same_closure, "%tz.closure".to_owned())),
+        );
+        let same_seq = apply_em.value(format!(
+            "insertvalue {sequence_llvm} zeroinitializer, {} {none_head}, 0",
+            apply_em.ty(head_ty)
+        ));
+        let same_seq = apply_em.value(format!(
+            "insertvalue {sequence_llvm} {same_seq}, {} {some_step}, 1",
+            apply_em.ty(step_field_ty)
+        ));
+        let some_head = apply_em.construct_value(head_ty, 1, Some((item, item_llvm)));
+        let y_res = apply_em.value(format!(
+            "insertvalue {next_result_llvm} zeroinitializer, {sequence_llvm} {same_seq}, 0"
+        ));
+        let y_res = apply_em.value(format!(
+            "insertvalue {next_result_llvm} {y_res}, {} {some_head}, 1",
+            apply_em.ty(head_ty)
+        ));
+        apply_em.instruction(format!(
+            "store {next_result_llvm} {y_res}, ptr {result_slot}"
+        ));
+        apply_em.jump(&exit_lbl);
+
+        // On None, %a_state was already consumed by step; drop %a_step and %a_env, then free %env.
+        apply_em.begin(&done_lbl);
+        apply_em.drop_value(step_ty, &a_step);
+        let a_env = apply_em.value(format!("load {env_val_llvm}, ptr {a_env_ptr}"));
+        apply_em.drop_value(env_val_ty, &a_env);
+        apply_em.instruction("call void @tz.free(ptr %env)");
+        let e_none_head = apply_em.nullary_value(head_ty, "None");
+        let e_none_step = apply_em.nullary_value(step_field_ty, "None");
+        let empty_seq = apply_em.value(format!(
+            "insertvalue {sequence_llvm} zeroinitializer, {} {e_none_head}, 0",
+            apply_em.ty(head_ty)
+        ));
+        let empty_seq = apply_em.value(format!(
+            "insertvalue {sequence_llvm} {empty_seq}, {} {e_none_step}, 1",
+            apply_em.ty(step_field_ty)
+        ));
+        let d_res = apply_em.value(format!(
+            "insertvalue {next_result_llvm} zeroinitializer, {sequence_llvm} {empty_seq}, 0"
+        ));
+        let d_res = apply_em.value(format!(
+            "insertvalue {next_result_llvm} {d_res}, {} {e_none_head}, 1",
+            apply_em.ty(head_ty)
+        ));
+        apply_em.instruction(format!(
+            "store {next_result_llvm} {d_res}, ptr {result_slot}"
+        ));
+        apply_em.jump(&exit_lbl);
+
+        apply_em.begin(&exit_lbl);
+        let final_res = apply_em.value(format!("load {next_result_llvm}, ptr {result_slot}"));
+        apply_em.instruction(format!("ret {next_result_llvm} {final_res}"));
+        extra_definitions.push_str(&apply_em.auxiliary_with(
+            &format!("{next_result_llvm} {apply_sym}(i8 %arg0, ptr %env, i1 %borrow)"),
+            attributes,
+        ));
+        extra_definitions.push_str(&format!(
+            "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr null, ptr {drop_sym} }}{section}\n\n"
+        ));
+
+        // Allocate state box once and wrap it in `Seq { head: None, step: Some { desc, env } }`.
+        let env = self.value(format!(
+            "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({box_llvm}, ptr null, i32 1) to i64))"
+        ));
+        let step_ptr = self.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {env}, i32 0, i32 0"
+        ));
+        self.instruction(format!("store %tz.closure %arg0, ptr {step_ptr}"));
+        let env_ptr = self.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {env}, i32 0, i32 1"
+        ));
+        self.instruction(format!("store {env_val_llvm} %arg1, ptr {env_ptr}"));
+        let state_ptr = self.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {env}, i32 0, i32 2"
+        ));
+        self.instruction(format!("store {state_llvm} %arg2, ptr {state_ptr}"));
+        let closure = self.value(format!(
+            "insertvalue %tz.closure zeroinitializer, ptr {desc_sym}, 0"
+        ));
+        let closure = self.value(format!("insertvalue %tz.closure {closure}, ptr {env}, 1"));
+        let none_head = self.nullary_value(head_ty, "None");
+        let some_step =
+            self.construct_value(step_field_ty, 1, Some((closure, self.ty(&callback_ty))));
+        let seq = self.value(format!(
+            "insertvalue {sequence_llvm} zeroinitializer, {} {none_head}, 0",
+            self.ty(head_ty)
+        ));
+        self.value(format!(
+            "insertvalue {sequence_llvm} {seq}, {} {some_step}, 1",
+            self.ty(step_field_ty)
+        ))
+    }
+
     pub(in crate::llvm) fn integer_builtin(
         &mut self,
         instance: &BuiltinInstance,
