@@ -122,3 +122,39 @@ def with_lambda :: i64 -> i64 = \\x ->
         "imperative loop body must remain identical"
     );
 }
+
+#[test]
+fn custom_union_chain_eliminates_union_values() {
+    let source = "\
+union Opt<'a> = ONone | OSome of 'a
+
+def step1 :: i64 -> Opt<i64> = \\v -> if v > 0 then OSome (v * 2) else ONone
+def step2 :: i64 -> Opt<i64> = \\v -> if v < 100 then OSome (v + 5) else ONone
+def obind :: (i64 -> Opt<i64>) -> Opt<i64> -> Opt<i64> = \\f m ->
+    match m with
+    | OSome v -> f v
+    | ONone -> ONone
+def omap :: (i64 -> i64) -> Opt<i64> -> Opt<i64> = \\f m ->
+    match m with
+    | OSome v -> OSome (f v)
+    | ONone -> ONone
+def oor :: i64 -> Opt<i64> -> i64 = \\fallback m ->
+    match m with
+    | OSome v -> v
+    | ONone -> fallback
+
+def run_chain :: i64 -> i64 = \\x ->
+    step1 x |> obind step2 |> omap (\\v -> v + 1) |> oor (-1)
+";
+    let module = analyze(source).expect("custom union source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let body = function_body(&sim, "@tz.fn.Main.run_chain(");
+    assert!(
+        !body.contains("insertvalue %\"tz.union."),
+        "simplified run_chain must not construct union values:\n{body}"
+    );
+    assert!(
+        !body.contains("switch i8"),
+        "simplified run_chain must not switch on union tags:\n{body}"
+    );
+}
