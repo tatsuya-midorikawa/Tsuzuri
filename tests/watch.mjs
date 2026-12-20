@@ -339,6 +339,27 @@ try {
   assert.ok(!JSON.parse(reports(timedSecond)[0]).phases.some((phase) => phase.name === "specialize"), "a failed run has no specialize phase");
   timed.stop();
 
+  // 15: a manifest project given by a relative path (and on Windows by a non-verbatim absolute
+  // path) runs once until a file changes (GA36).
+  const manifestApp = join(root, "ga36", "app");
+  mkdirSync(manifestApp, { recursive: true });
+  const manifestMain = join(manifestApp, "Main.tz");
+  save(join(manifestApp, "Tsuzuri.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+  save(manifestMain, "def main :: unit -> i32 = \\() ->\n    0\n");
+  const ga36Inputs = process.platform === "win32"
+    ? ["ga36/app", manifestApp]
+    : ["ga36/app"];
+  for (const input of ga36Inputs) {
+    const once = watch(["check", input, "--no-kg"]);
+    assert.equal((await once.run(1)).exit, 0, input);
+    await pause(2_500);
+    assert.equal(once.runs.length, 1, `manifest project at ${input} must not run twice without edits`);
+    save(manifestMain, "def main :: unit -> i32 = \\() ->\n    missing\n");
+    assert.equal((await once.run(2)).exit, 1, input);
+    save(manifestMain, "def main :: unit -> i32 = \\() ->\n    0\n");
+    once.stop();
+  }
+
   console.log(`Watch: runs equal the commands alone, same-length same-time edits, additions, removals, new directories, touches, a save in two steps, JSON status lines, build, test, usage errors${process.platform === "win32" ? "" : " and a replaced compiler"} passed`);
 } finally {
   for (const child of children) child.kill("SIGTERM");
