@@ -1,0 +1,7 @@
+def Return :: own 'a -> (i64 -> ('a * i64))
+fn Return value = \s -> (value, s)
+
+def Bind :: own (i64 -> ('a * i64)) -> own ('a -> (i64 -> ('b * i64))) -> (i64 -> ('b * i64))
+fn Bind m next = \s ->
+    let (a, s1) = m s
+    (next a) s1

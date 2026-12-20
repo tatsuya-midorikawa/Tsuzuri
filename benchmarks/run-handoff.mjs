@@ -18,7 +18,12 @@ import { fileURLToPath } from "node:url";
 import { generateCanonicalDeflate, generateCorpus } from "./algorithm/corpus.mjs";
 import { generateDijkstraCorpus } from "./algorithm/dijkstra_corpus.mjs";
 import { generateRegexCorpus } from "./algorithm/regex_corpus.mjs";
-import { captureRun, makeRecord, measureProcess, median, writeRecords } from "./metrics.mjs";
+import {
+  buildFreeProbe, captureRun, countFrees, countInstructions, counterProblem, makeRecord, measureProcess, median,
+  parseInstructions, writeRecords,
+} from "./metrics.mjs";
+
+export { buildFreeProbe, countFrees, parseInstructions };
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
@@ -75,57 +80,6 @@ function execute(command, args, { env = process.env } = {}) {
   return child;
 }
 
-// The instructions in a report of /usr/bin/time -l (macOS: user and kernel mode) or perf stat -x, (Linux: user mode), or null if the host did
-// not count them. perf writes one line for each kind of core that ran the process.
-export function parseInstructions(report, system = platform()) {
-  const lines = report.matchAll(system === "darwin" ? /^\s*(\d+)\s+instructions retired\s*$/gm : /^(\d+),[^,]*,[^,]*instructions[^,]*,/gm);
-  return [...lines].reduce((total, [, count]) => total + Number(count), 0) || null;
-}
-
-export function countInstructions(command, args, { system = platform() } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "tsuzuri-instructions-"));
-  try {
-    const report = join(directory, "report.txt");
-    const counter = { darwin: ["/usr/bin/time", "-l", "-o", report], linux: ["perf", "stat", "-x,", "-e", "instructions:u", "-o", report] }[system];
-    if (!counter) throw new Error(`no instruction counter on ${system}`);
-    const { stdout } = execute(counter[0], [...counter.slice(1), command, ...args], { env: { ...process.env, LC_ALL: "C" } });
-    const instructions = parseInstructions(readFileSync(report, "utf8"), system);
-    if (instructions === null) throw new Error(`${counter[0]} reported no instruction count`);
-    return { stdout, instructions };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-// Why this host cannot count instructions (Windows, Linux without perf or its permission, a virtual machine without the counters), or null.
-function counterProblem(system) {
-  try {
-    countInstructions(process.execPath, ["--version"], { system });
-    return null;
-  } catch (error) {
-    // perf prints a bare "Error:" line before the reason.
-    return error.message.split("\n").filter((line) => line.trim() !== "" && line.trim() !== "Error:").slice(0, 2).join(" ").trim();
-  }
-}
-
-// The shared library of benchmarks/handoff/free_probe.c, or null on a host that cannot load it into a program.
-export function buildFreeProbe(directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
-  const flags = { darwin: ["-dynamiclib"], linux: ["-shared", "-fPIC", "-ldl"] }[system];
-  if (!flags) return null;
-  const library = join(directory, "free_probe.so");
-  execute(clang, ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", join(root, "benchmarks/handoff/free_probe.c"), ...flags, "-o", library]);
-  return library;
-}
-
-// One run with the probe loaded: how often it called the C library's free, with null and with another pointer.
-export function countFrees(library, command, args) {
-  const variable = platform() === "darwin" ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD";
-  const { stdout, stderr } = execute(command, args, { env: { ...process.env, [variable]: library } });
-  const counts = stderr.match(/^free_probe: null=(\d+) nonnull=(\d+)$/m);
-  assert.ok(counts, `${command}: no free_probe line in\n${stderr}`);
-  return { stdout, null: Number(counts[1]), nonnull: Number(counts[2]) };
-}
-
 function measureHandoff(executable, style, samples) {
   const walk = (window, reps) => {
     const { stdout, instructions } = countInstructions(executable, [style, "1", String(window), String(reps)]);
@@ -157,7 +111,7 @@ function measureAlgorithm(executable, corpora, samples, { counted, probe }) {
       measured.rss[index].push(measureProcess(executable, bench(count), { runs: 1, warmups: 0 }).peak_rss_bytes[0]));
   }
   if (probe) {
-    const [low, high] = BENCH_SAMPLES.map((count) => countFrees(probe, executable, bench(count)).null);
+    const [low, high] = BENCH_SAMPLES.map((count) => countFrees(probe, executable, bench(count), { timeoutMs: 600_000 }).null);
     measured.nullFrees = high - low;
   }
   return measured;

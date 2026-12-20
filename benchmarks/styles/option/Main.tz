@@ -1,0 +1,135 @@
+// Paired styles (PX08): option chains (match, Maybe.bind, a computation expression, a user-defined option) and closures.
+// Usage: option MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- option chains: step1 keeps even, step2 keeps (v & 6) != 0, result v * 3 + 1 or 0 ----
+def imp_opt :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) == 0 then
+            let w = v + 2
+            if (w & 6) != 0 then total = total + w * 3 + 1
+    total
+
+def step1 :: own i64 -> Maybe<i64> = \v -> if (v & 1) == 0 then Maybe.Some (v + 2) else Maybe.None
+def step2 :: own i64 -> Maybe<i64> = \w -> if (w & 6) != 0 then Maybe.Some (w * 3 + 1) else Maybe.None
+
+def fp_maybe_match :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        match step1 v with
+        | Maybe.None -> acc
+        | Maybe.Some w ->
+            match step2 w with
+            | Maybe.None -> acc
+            | Maybe.Some r -> acc + r) 0 xs
+
+def fp_maybe_bind :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v -> acc + (step1 v |> Maybe.bind step2 |> Maybe.or 0)) 0 xs
+
+def fp_maybe_ce :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        let r = Maybe {
+            let! w = step1 v
+            let! q = step2 w
+            return q
+        }
+        acc + Maybe.or 0 r) 0 xs
+
+// ---- the same with a user-defined option type and user-defined combinators ----
+union Opt<'a> = Nope | Got of 'a
+
+def ustep1 :: own i64 -> Opt<i64> = \v -> if (v & 1) == 0 then Opt.Got (v + 2) else Opt.Nope
+def ustep2 :: own i64 -> Opt<i64> = \w -> if (w & 6) != 0 then Opt.Got (w * 3 + 1) else Opt.Nope
+
+def obind :: own ('a -> Opt<'b>) -> own Opt<'a> -> Opt<'b> = \f o ->
+    match o with
+    | Opt.Nope -> Opt.Nope
+    | Opt.Got v -> f v
+
+def omap :: own ('a -> 'b) -> own Opt<'a> -> Opt<'b> = \f o ->
+    match o with
+    | Opt.Nope -> Opt.Nope
+    | Opt.Got v -> Opt.Got (f v)
+
+def oor :: own 'a -> own Opt<'a> -> 'a = \d o ->
+    match o with
+    | Opt.Nope -> d
+    | Opt.Got v -> v
+
+def fp_user_bind :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v -> acc + (ustep1 v |> obind ustep2 |> oor 0)) 0 xs
+
+def fp_user_map_bind :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v -> acc + (ustep1 v |> omap (\w -> w + 0) |> obind (\w -> ustep2 w) |> oor 0)) 0 xs
+
+// ---- closures: captured environment, partial application, returned closures, closures in data ----
+def imp_affine :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let mut total = 0
+    for v in xs do total = total + (v * a + b)
+    total
+
+def fp_capture :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    Array.fold (\acc v -> acc + (v * a + b)) 0 xs
+
+def affine :: own i64 -> own i64 -> own i64 -> i64 = \a b v -> v * a + b
+
+def fp_partial :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let f = affine a b
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def make_affine :: own i64 -> own i64 -> (i64 -> i64) = \a b -> \v -> v * a + b
+
+def fp_returned :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let f = make_affine a b
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def apply_all :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs ->
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_passed :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs -> apply_all (make_affine a b) xs
+
+record Strategy { scale: i64 -> i64, shift: i64 -> i64 }
+
+def fp_record_fn :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let s = Strategy { scale: \v -> v * a, shift: \v -> v + b }
+    Array.fold (\acc v -> acc + s.shift (s.scale v)) 0 xs
+
+def fp_compose :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let f = (\v -> v * a) >> (\v -> v + b)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_opt xs
+    | 2 -> fp_maybe_match xs
+    | 3 -> fp_maybe_bind xs
+    | 4 -> fp_maybe_ce xs
+    | 5 -> fp_user_bind xs
+    | 6 -> fp_user_map_bind xs
+    | 10 -> imp_affine (xs.length | 1) 7 xs
+    | 11 -> fp_capture (xs.length | 1) 7 xs
+    | 12 -> fp_partial (xs.length | 1) 7 xs
+    | 13 -> fp_returned (xs.length | 1) 7 xs
+    | 14 -> fp_passed (xs.length | 1) 7 xs
+    | 15 -> fp_record_fn (xs.length | 1) 7 xs
+    | 16 -> fp_compose (xs.length | 1) 7 xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        do! IO.puts total
+        0

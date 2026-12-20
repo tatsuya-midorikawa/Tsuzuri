@@ -290,19 +290,33 @@ export function validateGnuTimeVersion(text) {
 }
 
 let gnuTimeChecked = false;
+function ensureGnuTime(env = process.env) {
+  if (gnuTimeChecked) return;
+  const version = spawnSync("/usr/bin/time", ["--version"], { env: { ...env, LC_ALL: "C" }, encoding: "utf8", timeout: 10_000 });
+  if (version.error) throw new Error(`cannot execute /usr/bin/time; install GNU time 1.8+: ${version.error.message}`);
+  assert.equal(version.status, 0, `cannot query /usr/bin/time:\n${version.stdout}${version.stderr}`);
+  validateGnuTimeVersion(`${version.stdout}\n${version.stderr}`);
+  gnuTimeChecked = true;
+}
+
+function killGroup(pid, primaryError) {
+  if (!pid) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") {
+      throw new AggregateError([primaryError, error], `cannot terminate measured process group ${pid}`);
+    }
+  }
+}
+
 export function measureProcess(command, args, { cwd = root, env = process.env, runs = 9, warmups = 1,
   timeoutMs = 600_000, system = platform() } = {}) {
   const flag = { darwin: "-l", linux: "-v" }[system];
   if (!flag) throw new Error(`peak RSS measurement supports macOS and Linux, not ${system}`);
   assert.ok(Number.isSafeInteger(runs) && runs > 0 && Number.isSafeInteger(warmups) && warmups >= 0);
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
-  if (system === "linux" && !gnuTimeChecked) {
-    const version = spawnSync("/usr/bin/time", ["--version"], { env: { ...env, LC_ALL: "C" }, encoding: "utf8", timeout: 10_000 });
-    if (version.error) throw new Error(`cannot execute /usr/bin/time; install GNU time 1.8+: ${version.error.message}`);
-    assert.equal(version.status, 0, `cannot query /usr/bin/time:\n${version.stdout}${version.stderr}`);
-    validateGnuTimeVersion(`${version.stdout}\n${version.stderr}`);
-    gnuTimeChecked = true;
-  }
+  if (system === "linux") ensureGnuTime(env);
   const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-metrics-"));
   const result = { wall_ms: [], user_ms: [], sys_ms: [], peak_rss_bytes: [], stdout: [], stderr: [] };
   try {
@@ -316,13 +330,7 @@ export function measureProcess(command, args, { cwd = root, env = process.env, r
       const wall = Number(process.hrtime.bigint() - start) / 1e6;
       if (child.error) {
         // time waits for a child, so killing only time on timeout would orphan the compiler/tools.
-        if (child.pid) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch (error) {
-            if (error.code !== "ESRCH") throw new AggregateError([child.error, error], `cannot terminate measured process group ${child.pid}`);
-          }
-        }
+        killGroup(child.pid, child.error);
         throw new Error(`cannot measure ${command} ${args.join(" ")}: ${child.error.message}`, { cause: child.error });
       }
       if (child.status !== 0) {
@@ -342,6 +350,158 @@ export function measureProcess(command, args, { cwd = root, env = process.env, r
     rmSync(temporary, { recursive: true, force: true });
   }
   return result;
+}
+
+// The instructions in a report of /usr/bin/time -l (macOS: user and kernel mode) or perf stat -x, (Linux: user mode), or null if the host did
+// not count them. perf writes one line for each kind of core that ran the process.
+export function parseInstructions(report, system = platform()) {
+  const lines = report.matchAll(system === "darwin" ? /^\s*(\d+)\s+instructions retired\s*$/gm : /^(\d+),[^,]*,[^,]*instructions[^,]*,/gm);
+  return [...lines].reduce((total, [, count]) => total + Number(count), 0) || null;
+}
+
+export function countInstructions(command, args, { env = process.env, timeoutMs = 600_000, system = platform() } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "tsuzuri-instructions-"));
+  try {
+    const report = join(directory, "report.txt");
+    const counter = { darwin: ["/usr/bin/time", "-l", "-o", report], linux: ["perf", "stat", "-x,", "-e", "instructions:u", "-o", report] }[system];
+    if (!counter) throw new Error(`no instruction counter on ${system}`);
+    const child = spawnSync(counter[0], [...counter.slice(1), command, ...args], {
+      cwd: root, env: { ...env, LC_ALL: "C" }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024 * 1024, detached: true,
+    });
+    if (child.error) {
+      killGroup(child.pid, child.error);
+      throw new Error(`${counter[0]} ${command} ${args.join(" ")}: ${child.error.message}`);
+    }
+    if (child.status !== 0) {
+      throw new Error(`${counter[0]} ${command} ${args.join(" ")} exited with ${child.status ?? child.signal}:\n${child.stdout}${child.stderr}`);
+    }
+    const instructions = parseInstructions(readFileSync(report, "utf8"), system);
+    if (instructions === null) throw new Error(`${counter[0]} reported no instruction count`);
+    return { stdout: child.stdout, instructions };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// Why this host cannot count instructions (Windows, Linux without perf or its permission, a virtual machine without the counters), or null.
+export function counterProblem(system = platform()) {
+  try {
+    countInstructions(process.execPath, ["--version"], { system });
+    return null;
+  } catch (error) {
+    // perf prints a bare "Error:" line before the reason.
+    return error.message.split("\n").filter((line) => line.trim() !== "" && line.trim() !== "Error:").slice(0, 2).join(" ").trim();
+  }
+}
+
+function runMeasured(command, args, { env, timeoutMs, detached }) {
+  const child = spawnSync(command, args, {
+    cwd: root, env, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
+    maxBuffer: 256 * 1024 * 1024, detached,
+  });
+  if (child.error) {
+    if (child.error.code === "ETIMEDOUT") {
+      if (detached) killGroup(child.pid, child.error);
+      return { status: null, signal: child.signal ?? null, timedOut: true, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
+    }
+    throw child.error;
+  }
+  return { status: child.status ?? null, signal: child.signal ?? null, timedOut: false, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
+}
+
+// One run of a program: its exit status, output, retired instructions and peak RSS. A run that fails is a
+// result, not an error. `instructions` and `peak_rss_bytes` are null on a host that cannot measure them.
+export function measureRun(command, args, { env = process.env, timeoutMs = 120_000, system = platform() } = {}) {
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0);
+  if (system === "darwin") {
+    const directory = mkdtempSync(join(tmpdir(), "tsuzuri-run-"));
+    try {
+      const report = join(directory, "time.txt");
+      const result = runMeasured("/usr/bin/time", ["-l", "-o", report, command, ...args], {
+        env: { ...env, LC_ALL: "C" }, timeoutMs, detached: true,
+      });
+      let instructions = null, peak_rss_bytes = null;
+      if (existsSync(report)) {
+        const text = readFileSync(report, "utf8");
+        instructions = parseInstructions(text, "darwin");
+        try {
+          peak_rss_bytes = parseTimeOutput(text, "darwin").peak_rss_bytes;
+        } catch {
+          peak_rss_bytes = null;
+        }
+      }
+      return { ...result, instructions, peak_rss_bytes };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+  if (system === "linux") {
+    let hasGnuTime = true;
+    try {
+      ensureGnuTime(env);
+    } catch {
+      hasGnuTime = false;
+    }
+    let result, peak_rss_bytes = null;
+    if (hasGnuTime) {
+      const directory = mkdtempSync(join(tmpdir(), "tsuzuri-run-"));
+      try {
+        const report = join(directory, "time.txt");
+        result = runMeasured("/usr/bin/time", ["-v", "-o", report, command, ...args], {
+          env: { ...env, LC_ALL: "C" }, timeoutMs, detached: true,
+        });
+        if (existsSync(report)) {
+          try {
+            peak_rss_bytes = parseTimeOutput(readFileSync(report, "utf8"), "linux").peak_rss_bytes;
+          } catch {
+            peak_rss_bytes = null;
+          }
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    } else {
+      result = runMeasured(command, args, { env, timeoutMs, detached: true });
+    }
+    let instructions = null;
+    if (result.status === 0 && !result.timedOut) {
+      try {
+        instructions = countInstructions(command, args, { env, timeoutMs, system: "linux" }).instructions;
+      } catch {
+        instructions = null;
+      }
+    }
+    return { ...result, instructions, peak_rss_bytes };
+  }
+  const result = runMeasured(command, args, { env, timeoutMs, detached: false });
+  return { ...result, instructions: null, peak_rss_bytes: null };
+}
+
+// The shared library of benchmarks/handoff/free_probe.c, or null on a host that cannot load it into a program.
+export function buildFreeProbe(directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
+  const flags = { darwin: ["-dynamiclib"], linux: ["-shared", "-fPIC", "-ldl"] }[system];
+  if (!flags) return null;
+  const library = join(directory, "free_probe.so");
+  const args = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", join(root, "benchmarks/handoff/free_probe.c"), ...flags, "-o", library];
+  const child = spawnSync(clang, args, { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
+  if (child.error) throw new Error(`${clang} ${args.join(" ")}: ${child.error.message}`);
+  if (child.status !== 0) throw new Error(`${clang} ${args.join(" ")} exited with ${child.status ?? child.signal}:\n${child.stdout}${child.stderr}`);
+  return library;
+}
+
+// One run with the probe loaded: how often it called the C library's free, with null and with another pointer.
+export function countFrees(library, command, args, { env = process.env, timeoutMs = 120_000 } = {}) {
+  const variable = platform() === "darwin" ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD";
+  const child = spawnSync(command, args, {
+    cwd: root, env: { ...env, [variable]: library }, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (child.error) throw new Error(`${command} ${args.join(" ")}: ${child.error.message}`);
+  if (child.status !== 0) throw new Error(`${command} ${args.join(" ")} exited with ${child.status ?? child.signal}:\n${child.stdout}${child.stderr}`);
+  const counts = child.stderr.match(/^free_probe: null=(\d+) nonnull=(\d+)$/m);
+  assert.ok(counts, `${command}: no free_probe line in\n${child.stderr}`);
+  return { status: child.status, stdout: child.stdout, null: Number(counts[1]), nonnull: Number(counts[2]) };
 }
 
 export function instrumentAllocations(ir) {

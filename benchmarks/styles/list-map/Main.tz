@@ -1,0 +1,44 @@
+// Paired styles (PX08): List.map (a compiler builtin) and List.mapi (std code) before a fold.
+// Usage: list-map MODE N REPS (MODE 0 only builds the list).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+def imp :: ref [|i64|] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + v * 3 + 1
+    total
+
+def fp_map :: ref [|i64|] -> i64 = \xs ->
+    List.map (\v -> v * 3 + 1) xs |> List.fold (\acc v -> acc + v) 0
+
+def fp_mapi :: ref [|i64|] -> i64 = \xs ->
+    List.mapi (\_i v -> v * 3 + 1) xs |> List.fold (\acc v -> acc + v) 0
+
+def fp_fold :: ref [|i64|] -> i64 = \xs ->
+    List.fold (\acc v -> acc + v * 3 + 1) 0 xs
+
+def run :: own i64 -> ref [|i64|] -> i64 = \mode ls ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp ls
+    | 2 -> fp_map ls
+    | 3 -> fp_mapi ls
+    | 4 -> fp_fold ls
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let ls = new [|i64|](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref ls)
+        do! IO.puts total
+        0

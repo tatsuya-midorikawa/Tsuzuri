@@ -1,0 +1,117 @@
+// Paired styles (PX08): one reduction over [i64], the sum of v * 3 + 1 for even v, written 15 ways.
+// Usage: reduce MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+def imp_for :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for i in 0 ..< xs.length do
+        let v = xs[i]
+        if (v & 1) == 0 then total = total + v * 3 + 1
+    total
+
+def imp_foreach :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) == 0 then total = total + v * 3 + 1
+    total
+
+def fp_fold :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v -> if (v & 1) == 0 then acc + v * 3 + 1 else acc) 0 xs
+
+def rec go_top :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc
+    else
+        let v = xs[i]
+        go_top xs (i + 1) (if (v & 1) == 0 then acc + v * 3 + 1 else acc)
+
+def fp_rec :: ref [i64] -> i64 = \xs -> go_top xs 0 0
+
+def fp_letrec :: ref [i64] -> i64 = \xs ->
+    let rec go = \i acc ->
+        | i >= xs.length -> acc
+        | otherwise ->
+            let v = xs[i]
+            go (i + 1) (if (v & 1) == 0 then acc + v * 3 + 1 else acc)
+    go 0 0
+
+def rec my_fold_rec :: own ('s -> i64 -> 's) -> own 's -> own i64 -> ref [i64] -> 's = \f acc i xs ->
+    if i >= xs.length then acc else my_fold_rec f (f acc xs[i]) (i + 1) xs
+
+def fp_user_fold_rec :: ref [i64] -> i64 = \xs ->
+    my_fold_rec (\acc v -> if (v & 1) == 0 then acc + v * 3 + 1 else acc) 0 0 xs
+
+def my_fold_loop :: own ('s -> i64 -> 's) -> own 's -> ref [i64] -> 's = \f init xs ->
+    let mut acc = init
+    for v in xs do acc = f acc v
+    acc
+
+def fp_user_fold_loop :: ref [i64] -> i64 = \xs ->
+    my_fold_loop (\acc v -> if (v & 1) == 0 then acc + v * 3 + 1 else acc) 0 xs
+
+def fp_pipeline :: ref [i64] -> i64 = \xs ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v * 3 + 1) |> Array.fold (\acc v -> acc + v) 0
+
+def fp_pipeline_sum :: ref [i64] -> i64 = \xs ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+def fp_let_cb :: ref [i64] -> i64 = \xs ->
+    let keep: i64 -> bool = \v -> (v & 1) == 0
+    let scale: i64 -> i64 = \v -> v * 3 + 1
+    xs |> Array.filter keep |> Array.map scale |> Array.fold (\acc v -> acc + v) 0
+
+def triple :: own i64 -> i64 = \v -> v * 3
+def inc :: own i64 -> i64 = \v -> v + 1
+def is_even :: own i64 -> bool = \v -> (v & 1) == 0
+
+def fp_compose :: ref [i64] -> i64 = \xs ->
+    xs |> Array.filter is_even |> Array.map (triple >> inc) |> Array.fold (\acc v -> acc + v) 0
+
+def fp_iter :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs |> Iter.fold (\acc (v: ref i64) -> if ((deref v) & 1) == 0 then acc + (deref v) * 3 + 1 else acc) 0
+
+def fp_iter_chain :: ref [i64] -> i64 = \xs ->
+    Iter.range 0 xs.length |> Iter.map (\i -> xs[i]) |> Iter.filter (\v -> ((deref v) & 1) == 0) |> Iter.map (\v -> v * 3 + 1) |> Iter.fold (\acc v -> acc + v) 0
+
+def fp_iter_slice_chain :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs |> Iter.filter_map (\(v: ref i64) -> if ((deref v) & 1) == 0 then Maybe.Some ((deref v) * 3 + 1) else Maybe.None) |> Iter.fold (\acc v -> acc + v) 0
+
+def fp_range_fold :: ref [i64] -> i64 = \xs ->
+    Iter.range 0 xs.length |> Iter.fold (\acc i -> if (xs[i] & 1) == 0 then acc + xs[i] * 3 + 1 else acc) 0
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_for xs
+    | 2 -> imp_foreach xs
+    | 3 -> fp_fold xs
+    | 4 -> fp_rec xs
+    | 5 -> fp_letrec xs
+    | 6 -> fp_user_fold_rec xs
+    | 7 -> fp_user_fold_loop xs
+    | 8 -> fp_pipeline xs
+    | 9 -> fp_pipeline_sum xs
+    | 10 -> fp_let_cb xs
+    | 11 -> fp_compose xs
+    | 12 -> fp_iter xs
+    | 13 -> fp_range_fold xs
+    | 14 -> fp_iter_chain xs
+    | 15 -> fp_iter_slice_chain xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        do! IO.puts total
+        0
