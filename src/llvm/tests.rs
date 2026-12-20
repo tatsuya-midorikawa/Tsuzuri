@@ -2834,14 +2834,12 @@ def unused :: i64 -> i64 = \\x ->\n\
             "def f :: own [|string|] -> i64 -> [|string|] = \\xs flag ->".to_owned(),
             "    let mut k = 0".to_owned(),
         ];
-        // Nest 17 `match` expressions: each doubles `match_round` visits so `LastUses::BUDGET`
-        // (100,000 visits) is exhausted cleanly in milliseconds.
-        const DEPTH: usize = 17;
+        // Nest 12 `while` loops: each runs `loop_round` up to 3 times (initial empty head, fixpoint,
+        // recording), so `LastUses::BUDGET` (100,000 visits) is exhausted cleanly in milliseconds.
+        const DEPTH: usize = 12;
         for level in 0..DEPTH {
             let indent = "    ".repeat(level + 1);
-            lines.push(format!("{indent}match flag with"));
-            lines.push(format!("{indent}    | 0 -> k = k + 1"));
-            lines.push(format!("{indent}    | _ ->"));
+            lines.push(format!("{indent}while flag < 0 do"));
         }
         lines.push(format!("{}k = k + 2", "    ".repeat(DEPTH + 1)));
         lines.extend([
