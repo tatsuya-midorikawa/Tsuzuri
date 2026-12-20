@@ -158,3 +158,25 @@ def run_chain :: i64 -> i64 = \\x ->
         "simplified run_chain must not switch on union tags:\n{body}"
     );
 }
+
+#[test]
+fn std_maybe_bind_chain_eliminates_union_values() {
+    let source = "\
+def step1 :: i64 -> Maybe<i64> = \\v -> if v > 0 then Some (v * 2) else None
+def step2 :: i64 -> Maybe<i64> = \\v -> if v < 100 then Some (v + 5) else None
+
+def run_maybe :: i64 -> i64 = \\v ->
+    step1 v |> Maybe.bind step2 |> Maybe.or 0
+";
+    let module = analyze(source).expect("std maybe chain source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let body = function_body(&sim, "@tz.fn.Main.run_maybe(");
+    assert!(
+        !body.contains("insertvalue %\"tz.union."),
+        "simplified run_maybe must not construct Maybe union values:\n{body}"
+    );
+    assert!(
+        !body.contains("switch i8"),
+        "simplified run_maybe must not switch on Maybe tags:\n{body}"
+    );
+}

@@ -638,8 +638,8 @@ const LEDGER: &[Entry] = &[
         kinds: "K3",
         names: &["fold", "fold_back", "foldr", "foldr_back"],
         class: Class::Performance {
-            owners: &["PR70", "PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55)",
+            owners: &["PR71"],
+            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -648,8 +648,8 @@ const LEDGER: &[Entry] = &[
         kinds: "K3",
         names: &["map", "mapi", "mapir", "mapr"],
         class: Class::Performance {
-            owners: &["PR70", "PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55)",
+            owners: &["PR71"],
+            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -716,42 +716,27 @@ const LEDGER: &[Entry] = &[
         function: "inline_std_sync_ces",
         kinds: "K2",
         names: &["Maybe", "Result"],
-        class: Class::Performance {
-            owners: &["PR70"],
-            path: "lowers std Maybe and Result computation expressions directly to match (PM29 D1)",
-        },
+        class: Class::Kept(
+            "lowers owned-capture std Maybe/Result CEs excluded by PR70 D4 and runs in -O0 and bare llvm::emit_target (PR70 D6)",
+        ),
     },
     Entry {
         file: "src/llvm_ce_inline.rs",
         function: "module_uses_std_sync_ce",
         kinds: "K2 K4",
         names: &["Maybe", "Result"],
-        class: Class::Performance {
-            owners: &["PR70"],
-            path: "lowers std Maybe and Result computation expressions directly to match (PM29 D1)",
-        },
+        class: Class::Kept(
+            "guards inline_std_sync_ces for owned-capture std Maybe/Result CEs excluded by PR70 D4 and bare emit (PR70 D6)",
+        ),
     },
     Entry {
         file: "src/llvm_ce_inline.rs",
         function: "std_sync_op",
         kinds: "K2 K3",
-        names: &[
-            "Bind",
-            "Bind2",
-            "BindReturn",
-            "Combine",
-            "Delay",
-            "Maybe",
-            "Result",
-            "Return",
-            "ReturnFrom",
-            "Run",
-            "Zero",
-        ],
-        class: Class::Performance {
-            owners: &["PR70"],
-            path: "lowers std Maybe and Result computation expressions directly to match (PM29 D1)",
-        },
+        names: &[],
+        class: Class::Kept(
+            "recognises std Maybe/Result CE operations for inline_std_sync_ces (owned captures excluded by PR70 D4; -O0 and bare emit per PR70 D6)",
+        ),
     },
     Entry {
         file: "src/llvm_com.rs",
@@ -820,8 +805,8 @@ const LEDGER: &[Entry] = &[
         kinds: "K1 K3",
         names: &["Array", "filter", "where"],
         class: Class::Performance {
-            owners: &["PR70", "PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55)",
+            owners: &["PR71"],
+            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -830,8 +815,8 @@ const LEDGER: &[Entry] = &[
         kinds: "K1 K3",
         names: &["Array", "fold", "fold_back", "foldr", "foldr_back"],
         class: Class::Performance {
-            owners: &["PR70", "PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55)",
+            owners: &["PR71"],
+            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -840,8 +825,8 @@ const LEDGER: &[Entry] = &[
         kinds: "K1 K3",
         names: &["Array", "map", "mapi", "mapir", "mapr"],
         class: Class::Performance {
-            owners: &["PR70", "PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55)",
+            owners: &["PR71"],
+            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -907,10 +892,9 @@ const LEDGER: &[Entry] = &[
         function: "io_operation",
         kinds: "K1 K3",
         names: &["IO"],
-        class: Class::Performance {
-            owners: &[],
-            path: "calls the lifted body directly for IO.run (f ...) returning IO.thunk of a closure (PR66)",
-        },
+        class: Class::Kept(
+            "calls the lifted body directly for recursive IO.run (f ...) returning IO.thunk at -O0 and -O3 including unwatched owned captures (PR66); PR70 skips recursion, needs_drop captures (D4), and -O0",
+        ),
     },
     Entry {
         file: "src/llvm_objc.rs",
@@ -918,6 +902,51 @@ const LEDGER: &[Entry] = &[
         kinds: "K6",
         names: &["Ok"],
         class: Class::Kept(CASES),
+    },
+    Entry {
+        file: "src/llvm_simplify.rs",
+        function: "is_emitter_recognised",
+        kinds: "K2 K3",
+        names: &[
+            "Array",
+            "Bind",
+            "Bind2",
+            "BindReturn",
+            "Combine",
+            "Delay",
+            "Domain",
+            "IO",
+            "Maybe",
+            "Result",
+            "Return",
+            "ReturnFrom",
+            "Run",
+            "String",
+            "Utf8String",
+            "Zero",
+            "create",
+            "filter",
+            "fold",
+            "fold_back",
+            "foldr",
+            "foldr_back",
+            "get",
+            "init",
+            "len",
+            "map",
+            "mapi",
+            "mapir",
+            "mapr",
+            "replicate",
+            "run",
+            "split",
+            "where",
+            "zero_create",
+        ],
+        class: Class::Performance {
+            owners: &["PR71"],
+            path: "skips std functions recognised directly by emitter or builder lowering until those paths are removed",
+        },
     },
     Entry {
         file: "src/llvm_strings.rs",
