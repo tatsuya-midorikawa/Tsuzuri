@@ -1229,6 +1229,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 ));
             }
             if moving && !via.is_empty() {
+                self.note_list_view_move(&via);
                 return Err(error(
                     DiagnosticKind::MoveOutOfReferenceBinding,
                     if via.iter().any(|id| self.loans[*id].view.is_some()) {
@@ -7075,6 +7076,12 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    pub(in crate::ownership) fn note_list_view_move(&mut self, via: &BTreeSet<usize>) {
+        if let Some(arm_ids) = via.iter().find_map(|id| self.list_view_loans.get(id)) {
+            self.retry_consuming_list.extend(arm_ids.iter().copied());
+        }
+    }
+
     pub(in crate::ownership) fn read_places(
         &mut self,
         expression: &TypedExpr,
@@ -7146,6 +7153,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 ));
             }
             if moving && !via.is_empty() {
+                self.note_list_view_move(&via);
                 return Err(error(
                     DiagnosticKind::MoveOutOfReferenceBinding,
                     if via.iter().any(|id| self.loans[*id].view.is_some()) {

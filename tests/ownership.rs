@@ -981,3 +981,100 @@ test "record update with read-only comparison on overwritten string field frees 
         }
     }
 }
+
+#[test]
+fn owned_list_cons_pattern_moves_non_copy_bindings_and_consumes_subject() {
+    let accepted = r#"
+def take_head :: own [|string|] -> string = \xs ->
+    match xs with
+    | [||] -> ""
+    | s :: _ -> s
+
+def rec drain :: own [|string|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | s :: rest -> drain rest (acc + s.length)
+
+def take_tail :: own [|string|] -> [|string|] = \xs ->
+    match xs with
+    | [||] -> [||]
+    | _ :: rest -> rest
+
+def read_only_keeps_subject :: own [|string|] -> i64 = \xs ->
+    let n = match xs with
+        | [||] -> 0
+        | s :: rest -> s.length + List.len (ref rest)
+    n + List.len (ref xs)
+
+test "non-copy list moves" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        take_head [|"alpha", "beta"|] == "alpha"
+            && drain [|"a", "bb", "ccc"|] 0 == 6
+            && (take_tail [|"x", "yy", "zzz"|]).length == 2
+            && read_only_keeps_subject [|"p", "qq"|] == 4
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let module =
+        analyze(accepted).unwrap_or_else(|e| panic!("{accepted}\n{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // After a consuming arm, reading the subject again is rejected with E1012.
+    rejects_in(
+        "def f :: own [|string|] -> (string * i64) = \\xs ->\n    let h = match xs with\n        | [||] -> \"\"\n        | s :: _ -> s\n    (h, xs.length)\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Reading the subject inside a consuming arm body is rejected with E1012.
+    rejects_in(
+        "def f :: own [|string|] -> string = \\xs ->\n    match xs with\n    | [||] -> \"\"\n    | s :: _ ->\n        let _ = xs.length\n        s\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Moving a non-Copy binding from a borrowed list stays rejected with E1012.
+    rejects_in(
+        "def f :: ref [|string|] -> string = \\xs ->\n    match xs with\n    | [||] -> \"\"\n    | s :: _ -> s\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Moving inside a `when` guard stays rejected with E1012.
+    rejects_in(
+        "def take :: own string -> bool = \\s -> s.length > 0\ndef f :: own [|string|] -> string = \\xs ->\n    match xs with\n    | [||] -> \"\"\n    | s :: _ when take s -> s\n    | _ -> \"\"\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Moving out of a record field holding a list stays rejected with E1012.
+    rejects_in(
+        "record Wrap { items: [|string|] }\ndef f :: own Wrap -> string = \\w ->\n    match w.items with\n    | [||] -> \"\"\n    | s :: _ -> s\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Moving out of a user-Drop element payload stays rejected with E1012.
+    rejects_in(
+        "record Boxed { name: string }\ninstance Drop<Boxed> { fn drop _v = () }\ndef f :: own [|Boxed|] -> string = \\xs ->\n    match xs with\n    | [||] -> \"\"\n    | Boxed { name } :: _ -> name\n0",
+        Edition::E2027,
+        "E1012",
+    );
+}

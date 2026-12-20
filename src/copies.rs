@@ -100,7 +100,7 @@ fn sites_of(
             if read.local.is_none()
                 && matches!(
                     read.kind,
-                    CopyKind::Local | CopyKind::Payload | CopyKind::Field
+                    CopyKind::Local | CopyKind::Payload | CopyKind::Field | CopyKind::Tail
                 )
                 && last_uses.moves_binding(read.span)
             {

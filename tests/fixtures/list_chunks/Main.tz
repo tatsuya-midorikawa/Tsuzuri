@@ -516,3 +516,153 @@ fn raise_array_words at =
     match made with
     | Ok words -> words[0].length + words[1].length * 10 + words[2].length * 100
     | Error _ -> -1 - at
+
+/// PR68 Phase 1: consuming cons-pattern tails hand off remaining chunks with zero allocations.
+def rec pattern_sum_go :: own [|i64|] -> own i64 -> i64
+fn rec pattern_sum_go xs acc =
+    match xs with
+    | [||] -> acc
+    | v :: rest -> pattern_sum_go rest (acc + v)
+
+def rec pattern_two_sum_go :: own [|i64|] -> own i64 -> i64
+fn rec pattern_two_sum_go xs acc =
+    match xs with
+    | [||] -> acc
+    | [|v|] -> acc + v
+    | a :: b :: rest -> pattern_two_sum_go rest (acc + a + b)
+
+def rec pattern_let_else_go :: own [|i64|] -> own i64 -> i64
+fn rec pattern_let_else_go xs acc =
+    let v :: rest = xs else return acc
+    pattern_let_else_go rest (acc + v)
+
+def rec pattern_if_let_go :: own [|i64|] -> own i64 -> i64
+fn rec pattern_if_let_go xs acc =
+    if let v :: rest = xs then pattern_if_let_go rest (acc + v) else acc
+
+def rec pattern_guard_go :: own [|i64|] -> own i64 -> i64
+fn rec pattern_guard_go xs acc =
+    match xs with
+    | [||] -> acc
+    | v :: rest when v % 2 == 0 -> pattern_guard_go rest (acc + v)
+    | _ :: rest -> pattern_guard_go rest acc
+
+export def pattern_sum :: own i64 -> i64
+fn pattern_sum n = pattern_sum_go (build n) 0
+
+export def pattern_two_sum :: own i64 -> i64
+fn pattern_two_sum n = pattern_two_sum_go (build n) 0
+
+export def pattern_let_else_sum :: own i64 -> i64
+fn pattern_let_else_sum n = pattern_let_else_go (build n) 0
+
+export def pattern_if_let_sum :: own i64 -> i64
+fn pattern_if_let_sum n = pattern_if_let_go (build n) 0
+
+export def pattern_guard_sum :: own i64 -> i64
+fn pattern_guard_sum n = pattern_guard_go (build n) 0
+
+def build_arrays :: own i64 -> [|[i64]|]
+fn build_arrays n =
+    let mut values: [|[i64]|] = [||]
+    for i in 0 ..= n - 1 do values = List.cons [i, i + 1] values
+    values
+
+def rec pattern_arrays_go :: own [|[i64]|] -> own i64 -> i64
+fn rec pattern_arrays_go xs acc =
+    match xs with
+    | [||] -> acc
+    | v :: rest -> pattern_arrays_go rest (acc + v[0] + v[1] * 2)
+
+/// Element is `[i64]` (Copy with drop): handoff must copy `v` instead of leaving a dangling view (D3).
+export def pattern_arrays_sum :: own i64 -> i64
+fn pattern_arrays_sum n = pattern_arrays_go (build_arrays n) 0
+
+export def pattern_stack_literal :: own i64 -> i64
+fn pattern_stack_literal n =
+    let xs = [|n, n + 1, n + 2|]
+    match xs with
+    | [||] -> 0
+    | v :: rest -> v + pattern_sum_go rest 0 * 10
+
+/// PR68 Phase 2: consuming arms move non-Copy `Tracked` head elements and hand off the tail.
+def rec tracked_move_go :: own [|Tracked|] -> own i64 -> i64
+fn rec tracked_move_go xs acc =
+    match xs with
+    | [||] -> acc
+    | t :: rest ->
+        let id = t.id
+        tracked_move_go rest (acc + id)
+
+def rec tracked_skip_go :: own [|Tracked|] -> unit
+fn rec tracked_skip_go xs =
+    match xs with
+    | [||] -> ()
+    | [|t|] ->
+        let _id = t.id
+        ()
+    | _ :: t :: rest ->
+        let _id = t.id
+        tracked_skip_go rest
+
+def consume_one :: own Tracked -> i64
+fn consume_one t = t.id
+
+def tracked_head_only_go :: own [|Tracked|] -> i64
+fn tracked_head_only_go xs =
+    match xs with
+    | [||] -> 0
+    | t :: _ -> consume_one t
+
+def rec tracked_guard_go :: own [|Tracked|] -> own i64 -> i64
+fn rec tracked_guard_go xs acc =
+    match xs with
+    | [||] -> acc
+    | t :: rest when t.id % 2 == 0 ->
+        let id = consume_one t
+        tracked_guard_go rest (acc + id)
+    | _ :: rest -> tracked_guard_go rest acc
+
+def tracked_exact_go :: own [|Tracked|] -> i64
+fn tracked_exact_go xs =
+    match xs with
+    | [|a, b|] ->
+        let first = consume_one a
+        let second = consume_one b
+        first * 10 + second
+    | [|a|] -> consume_one a
+    | _ -> 0
+
+export def tracked_pattern_move :: own i64 -> i64
+fn tracked_pattern_move n =
+    let log = Arc.new (Atomic.create 0i64)
+    let _sum = tracked_move_go (build_tracked (ref log) n) 0
+    if Arc.strong_count (ref log) == 1 then Atomic.load (Arc.get (ref log)) else -1
+
+export def tracked_pattern_skip :: own i64 -> i64
+fn tracked_pattern_skip n =
+    let log = Arc.new (Atomic.create 0i64)
+    tracked_skip_go (build_tracked (ref log) n)
+    if Arc.strong_count (ref log) == 1 then Atomic.load (Arc.get (ref log)) else -1
+
+export def tracked_pattern_head_only :: own i64 -> i64
+fn tracked_pattern_head_only n =
+    let log = Arc.new (Atomic.create 0i64)
+    let head = tracked_head_only_go (build_tracked (ref log) n)
+    if Arc.strong_count (ref log) == 1 && head == n then Atomic.load (Arc.get (ref log)) else -1
+
+export def tracked_pattern_guard :: own i64 -> i64
+fn tracked_pattern_guard n =
+    let log = Arc.new (Atomic.create 0i64)
+    let even = tracked_guard_go (build_tracked (ref log) n) 0
+    let mut expected = 0i64
+    for i in 1 ..= n do
+        if i % 2 == 0 then expected = expected + i
+    if Arc.strong_count (ref log) == 1 && even == expected then Atomic.load (Arc.get (ref log)) else -1
+
+export def tracked_pattern_exact :: own i64 -> i64
+fn tracked_pattern_exact n =
+    let log = Arc.new (Atomic.create 0i64)
+    let got = tracked_exact_go (build_tracked (ref log) n)
+    let expected = if n == 2 then 21 elif n == 1 then 1 else 0
+    if Arc.strong_count (ref log) == 1 && got == expected then Atomic.load (Arc.get (ref log)) else -1

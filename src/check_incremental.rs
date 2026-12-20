@@ -1191,7 +1191,7 @@ fn update_in_place(
         snap.final_module.records = std::mem::take(&mut full_abstract.records);
         snap.final_module.unions = std::mem::take(&mut full_abstract.unions);
         snap.abstract_fns = std::mem::take(&mut full_abstract.functions);
-        let inferred = inferred?.ok()?;
+        let (inferred, _) = inferred?.ok()?;
         for (id, set) in inferred {
             if set != snap.copy_constraints[id] {
                 return None;
@@ -1273,13 +1273,16 @@ fn update_in_place(
             return None;
         }
         snap.final_module.compound_assigns = compound_assigns;
-        crate::ownership::check_subset_with_facts(
+        let (_, consuming_list) = crate::ownership::check_subset_with_facts(
             &snap.final_module,
             &changed_post_ids,
             false,
             &snap.ownership_facts,
         )
         .ok()?;
+        for (fn_id, ids) in consuming_list {
+            strip_borrowed_bindings(&mut snap.final_module.functions[fn_id].body, &ids);
+        }
         if crate::gpu::validate_calls(&snap.final_module).is_err()
             || !pure_rules::validate(&snap.final_module).is_empty()
             || (snap

@@ -69,6 +69,7 @@ impl LastUses {
             recording: true,
             reads: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            tail_candidates: BTreeMap::new(),
             budget,
             exhausted: false,
         };
@@ -86,12 +87,24 @@ impl LastUses {
         if analysis.exhausted {
             return None;
         }
-        let bindings: BTreeSet<SpanKey> = analysis
+        let mut bindings: BTreeSet<SpanKey> = analysis
             .bindings
             .into_iter()
             .filter_map(|(k, last)| last.then_some(k))
             .collect();
-        let readonly_views = collect_readonly_copy_views(function, module, &bindings);
+        let mut readonly_views = collect_readonly_copy_views(function, module, &bindings);
+        for (tail_span, candidate) in analysis.tail_candidates {
+            let Some((tail_id, siblings)) = candidate else {
+                continue;
+            };
+            if readonly_views.contains(&tail_id) {
+                continue;
+            }
+            bindings.insert(tail_span);
+            for sibling_id in siblings {
+                readonly_views.remove(&sibling_id);
+            }
+        }
         Some(Self {
             consuming_calls,
             called_in_place: BTreeSet::new(),
@@ -278,6 +291,8 @@ struct Analysis<'a> {
     recording: bool,
     reads: BTreeMap<ReadKey, bool>,
     bindings: BTreeMap<SpanKey, bool>,
+    /// Candidate list tail handoffs (PR68): `None` disqualifies the tail span.
+    tail_candidates: BTreeMap<SpanKey, Option<(usize, Vec<usize>)>>,
     budget: usize,
     exhausted: bool,
 }
@@ -1074,7 +1089,127 @@ impl Analysis<'_> {
                         .or_insert(moves);
                 }
             }
+            self.record_tail_candidate(subject, arm, owned, &types);
         }
+    }
+
+    fn record_tail_candidate(
+        &mut self,
+        subject: usize,
+        arm: &TypedMatchArm,
+        owned: bool,
+        types: &TypeContext<'_>,
+    ) {
+        let valid = if arm.alternatives.len() == 1 {
+            let bindings = &arm.alternatives[0].bindings;
+            let mut tail = None;
+            let mut multiple = false;
+            for (index, (binding, proj)) in bindings.iter().enumerate() {
+                if let Some(depth) = list_tail_depth(proj, subject) {
+                    if tail.is_some() {
+                        multiple = true;
+                        break;
+                    }
+                    tail = Some((index, binding, depth));
+                }
+            }
+            if !multiple
+                && let Some((tail_index, tail_binding, depth)) = tail
+                && !tail_binding.retags_payload()
+                && tail_binding.ty.needs_drop(types)
+                && !arm.views(tail_binding, types)
+                && {
+                    let copy_tail = tail_binding.ty.is_copy(types);
+                    let subject_ok = if copy_tail {
+                        owned
+                    } else {
+                        !arm.borrowed.contains(&tail_binding.id)
+                    };
+                    subject_ok
+                        && bindings.iter().enumerate().all(|(i, (_, proj))| {
+                            i == tail_index || is_list_prefix(proj, subject, Some(depth), types)
+                        })
+                }
+            {
+                let siblings = bindings
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != tail_index)
+                    .map(|(_, (binding, _))| binding.id)
+                    .collect();
+                Some((key(tail_binding.span), tail_binding.id, siblings))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((tail_key, tail_id, siblings)) = valid {
+            self.tail_candidates
+                .entry(tail_key)
+                .and_modify(|slot| {
+                    if !matches!(slot, Some((existing, _)) if *existing == tail_id) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some((tail_id, siblings)));
+        } else {
+            for alternative in &arm.alternatives {
+                for (binding, proj) in &alternative.bindings {
+                    if list_tail_depth(proj, subject).is_some() {
+                        self.tail_candidates.insert(key(binding.span), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns the total `ListTail` step count if `expr` is a non-empty chain of `ListTail` projections
+/// directly over `Local(subject)`.
+pub(crate) fn list_tail_depth(mut expr: &TypedExpr, subject: usize) -> Option<usize> {
+    let mut count = 0usize;
+    loop {
+        match &expr.kind {
+            TypedExprKind::ListTail(inner, n) => {
+                count = count.checked_add(*n)?;
+                expr = inner;
+            }
+            TypedExprKind::Local(id) if *id == subject && count > 0 => return Some(count),
+            _ => return None,
+        }
+    }
+}
+
+/// Returns whether `expr` projects into one of the first `k` elements (or any literal element index
+/// when `k` is `None`) of `Local(subject)`, optionally through fields or union payloads that do
+/// not step through a type with user `Drop`.
+pub(crate) fn is_list_prefix(
+    expr: &TypedExpr,
+    subject: usize,
+    k: Option<usize>,
+    types: &TypeContext<'_>,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Index(base, index) => {
+            if let TypedExprKind::Int(i) = index.kind {
+                let depth = match &base.kind {
+                    TypedExprKind::Local(id) if *id == subject => Some(0usize),
+                    _ => list_tail_depth(base, subject),
+                };
+                if let Some(d) = depth {
+                    let Some(pos) = usize::try_from(i).ok().and_then(|i| d.checked_add(i)) else {
+                        return false;
+                    };
+                    return k.is_none_or(|limit| pos < limit);
+                }
+            }
+            false
+        }
+        TypedExprKind::Field(base, _) | TypedExprKind::UnionPayload { value: base, .. } => {
+            !base.ty.has_user_drop(types) && is_list_prefix(base, subject, k, types)
+        }
+        _ => false,
     }
 }
 
@@ -2049,6 +2184,80 @@ def plus :: i64 -> i64 -> i64 = \\a x -> a + x
         assert_eq!(
             LastUses::analyze(function, &module, false),
             LastUses::default()
+        );
+    }
+
+    fn tail_move_flags(source: &str, name: &str) -> Vec<(String, bool, bool)> {
+        fn walk(expr: &TypedExpr, last_uses: &LastUses, out: &mut Vec<(String, bool, bool)>) {
+            if let TypedExprKind::Match(m) = &expr.kind {
+                for arm in &m.arms {
+                    for (binding, proj) in &arm.alternatives[0].bindings {
+                        if list_tail_depth(proj, m.local.id).is_some() {
+                            out.push((
+                                binding.name.clone(),
+                                last_uses.moves_binding(binding.span),
+                                last_uses.views_readonly_copy(binding.id),
+                            ));
+                        }
+                    }
+                }
+            }
+            for child in expr.children() {
+                walk(child, last_uses, out);
+            }
+        }
+        let module = crate::analyze(source)
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        let function = module.functions.iter().find(|f| f.name == name).unwrap();
+        let last_uses = LastUses::analyze(function, &module, false);
+        let mut out = Vec::new();
+        walk(&function.body, &last_uses, &mut out);
+        out
+    }
+
+    #[test]
+    fn list_tail_handoff_decisions() {
+        assert_eq!(
+            tail_move_flags(
+                "def rec sum :: own [|i64|] -> own i64 -> i64 = \\xs acc ->\n    match xs with\n    | [||] -> acc\n    | v :: rest -> sum rest (acc + v)\n0",
+                "sum",
+            ),
+            vec![("rest".to_string(), true, false)]
+        );
+        // Live after the match: keeps the copy.
+        assert_eq!(
+            tail_move_flags(
+                "def live_after :: own [|i64|] -> ([|i64|] * i64) = \\xs ->\n    match xs with\n    | [||] -> (xs, 0)\n    | _ :: rest -> (rest, xs.length)\n0",
+                "live_after",
+            ),
+            vec![("rest".to_string(), false, false)]
+        );
+        // Whole subject aliased with `as`: keeps the copy.
+        assert_eq!(
+            tail_move_flags(
+                "def with_as :: own [|i64|] -> ([|i64|] * [|i64|]) = \\xs ->\n    match xs with\n    | [||] -> ([||], [||])\n    | (_ :: rest) as all -> (rest, all)\n0",
+                "with_as",
+            ),
+            vec![("rest".to_string(), false, false)]
+        );
+        // Multiple alternatives (OR pattern): keeps the copy.
+        assert_eq!(
+            tail_move_flags(
+                "def or_arm :: own [|i64|] -> [|i64|] = \\xs ->\n    match xs with\n    | [||] -> [||]\n    | (0 :: rest) | (1 :: rest) -> rest\n    | _ :: rest -> rest\n0",
+                "or_arm",
+            ),
+            vec![
+                ("rest".to_string(), false, false),
+                ("rest".to_string(), true, false),
+            ]
+        );
+        // Read-only tail stays a PR56 view (no handoff needed).
+        assert_eq!(
+            tail_move_flags(
+                "def read_only :: own [|i64|] -> i64 = \\xs ->\n    match xs with\n    | [||] -> 0\n    | v :: rest -> v + List.len (ref rest)\n0",
+                "read_only",
+            ),
+            vec![("rest".to_string(), false, true)]
         );
     }
 }

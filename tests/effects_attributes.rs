@@ -482,3 +482,16 @@ fn attributes_after_a_bodyless_signature_start_the_next_declaration() {
     );
     assert_eq!(k1.message, k2.message);
 }
+
+#[test]
+fn no_copy_accepts_list_cons_tail_handoff() {
+    let source = format!(
+        "@no_copy\n\
+         def rec by_pattern :: own [|i64|] -> own i64 -> i64 = \\xs acc ->\n\
+             match xs with\n\
+             | [||] -> acc\n\
+             | v :: rest -> by_pattern rest (acc + v)\n\
+         {MAIN}"
+    );
+    accepts(&source);
+}

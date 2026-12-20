@@ -1193,56 +1193,93 @@ impl<'a> Checker<'a, '_> {
                 self.state = success;
                 self.reachable = success_reachable;
                 // Pattern variables acquire their values only after the guard succeeds.
-                if !subject.ty.carries_loans(&self.module.types()) {
-                    self.state
-                        .locals
-                        .get_mut(&subject.id)
-                        .unwrap()
-                        .1
-                        .loans
-                        .clear();
+                let eligible_list_arm =
+                    self.eligible_phase2_list_arm(subject, matched, arm, temporary);
+                let consuming_list_arm = eligible_list_arm.as_ref().is_some_and(|arm_ids| {
+                    arm_ids.iter().any(|id| {
+                        self.forced_consuming_list.contains(id) || !arm.borrowed.contains(id)
+                    })
+                });
+                if !subject.ty.carries_loans(&self.module.types())
+                    && let Some((_, subject_value)) = self.state.locals.get_mut(&subject.id)
+                {
+                    subject_value.loans.clear();
                 }
-                for (local, projection) in &alternative.bindings {
-                    self.pattern_locals.insert(local.id);
-                    // As `TypedMatchArm::views`, which code generation follows.
-                    if arm.borrowed.contains(&local.id)
-                        && (!self.is_copy(&local.ty) || local.hides_narrowed())
-                        && !local.ty.carries_loans(&self.module.types())
-                    {
-                        self.view(local, projection, during)?;
-                        continue;
+                if consuming_list_arm {
+                    if !temporary {
+                        self.eval(matched, Use::Consume, during)?;
+                    } else {
+                        let root = Place {
+                            root: subject.id,
+                            fields: Vec::new(),
+                            through_drop: false,
+                            non_record_step: false,
+                            element_step: false,
+                        };
+                        self.state.moved.insert(root, span);
+                        self.state.moved_always.insert(subject.id);
                     }
-                    let is_pattern_borrow = matches!(projection.kind, E::Borrow(_, true));
-                    if !is_pattern_borrow {
-                        // The generated code copies through the binding's own name (A15).
-                        self.note_copy(
-                            projection,
-                            local.span,
-                            read_kind(projection),
-                            false,
-                            Some(local.id),
-                        );
+                    for (local, _) in &alternative.bindings {
+                        self.pattern_locals.insert(local.id);
+                        self.state
+                            .locals
+                            .insert(local.id, (self.declarations[&local.id], Value::default()));
+                        self.state.moved.retain(|place, _| place.root != local.id);
+                        self.state.moved_always.remove(&local.id);
+                        self.state
+                            .generic_moves
+                            .retain(|place, _| place.root != local.id);
+                        self.note_binding(local.id);
                     }
-                    let copies = self.copies.take();
-                    let prev_pattern_borrow =
-                        std::mem::replace(&mut self.in_pattern_borrow, is_pattern_borrow);
-                    let value = self.eval(projection, Use::Consume, during);
-                    self.in_pattern_borrow = prev_pattern_borrow;
-                    self.copies = copies;
-                    let value = value?;
-                    // A31: a variable bound to a reference that points at its loans' places (the
-                    // annotated parameter of a lambda, `\(q: ref mut Pair) -> ...`, is one bound to
-                    // the whole parameter).
-                    self.note_pointing(local, projection, &value);
-                    self.state
-                        .locals
-                        .insert(local.id, (self.declarations[&local.id], value));
-                    self.state.moved.retain(|place, _| place.root != local.id);
-                    self.state.moved_always.remove(&local.id);
-                    self.state
-                        .generic_moves
-                        .retain(|place, _| place.root != local.id);
-                    self.note_binding(local.id);
+                } else {
+                    for (local, projection) in &alternative.bindings {
+                        self.pattern_locals.insert(local.id);
+                        // As `TypedMatchArm::views`, which code generation follows.
+                        if arm.borrowed.contains(&local.id)
+                            && (!self.is_copy(&local.ty) || local.hides_narrowed())
+                            && !local.ty.carries_loans(&self.module.types())
+                        {
+                            let loan_start = self.loans.len();
+                            self.view(local, projection, during)?;
+                            if let Some(arm_ids) = &eligible_list_arm {
+                                for loan_id in loan_start..self.loans.len() {
+                                    self.list_view_loans.insert(loan_id, arm_ids.clone());
+                                }
+                            }
+                            continue;
+                        }
+                        let is_pattern_borrow = matches!(projection.kind, E::Borrow(_, true));
+                        if !is_pattern_borrow {
+                            // The generated code copies through the binding's own name (A15).
+                            self.note_copy(
+                                projection,
+                                local.span,
+                                read_kind(projection),
+                                false,
+                                Some(local.id),
+                            );
+                        }
+                        let copies = self.copies.take();
+                        let prev_pattern_borrow =
+                            std::mem::replace(&mut self.in_pattern_borrow, is_pattern_borrow);
+                        let value = self.eval(projection, Use::Consume, during);
+                        self.in_pattern_borrow = prev_pattern_borrow;
+                        self.copies = copies;
+                        let value = value?;
+                        // A31: a variable bound to a reference that points at its loans' places (the
+                        // annotated parameter of a lambda, `\(q: ref mut Pair) -> ...`, is one bound to
+                        // the whole parameter).
+                        self.note_pointing(local, projection, &value);
+                        self.state
+                            .locals
+                            .insert(local.id, (self.declarations[&local.id], value));
+                        self.state.moved.retain(|place, _| place.root != local.id);
+                        self.state.moved_always.remove(&local.id);
+                        self.state
+                            .generic_moves
+                            .retain(|place, _| place.root != local.id);
+                        self.note_binding(local.id);
+                    }
                 }
                 // A42 / A46 / C21: once pattern bindings have been materialized, the generated
                 // `$match` subject local is never referenced by `arm.body`, and any outer scrutinee
@@ -1334,5 +1371,64 @@ impl<'a> Checker<'a, '_> {
             self.discard_stmt_temps(&scru_temps);
         }
         Ok(result)
+    }
+
+    fn eligible_phase2_list_arm(
+        &self,
+        subject: &Local,
+        matched: &TypedExpr,
+        arm: &crate::check::TypedMatchArm,
+        temporary: bool,
+    ) -> Option<Vec<usize>> {
+        if !matches!(matched.ty, Type::List(_)) || arm.alternatives.len() != 1 {
+            return None;
+        }
+        let subject_owned = temporary
+            || self.state.aliases.get(&subject.id).is_some_and(|places| {
+                places.len() == 1 && {
+                    let (place, via) = &places[0];
+                    via.is_empty()
+                        && place.fields.is_empty()
+                        && !place.through_drop
+                        && !self.external.contains(&place.root)
+                        && !usize::MAX
+                            .checked_sub(place.root)
+                            .is_some_and(|root| self.capture_roots.contains(&root))
+                }
+            });
+        if !subject_owned {
+            return None;
+        }
+        let bindings = &arm.alternatives[0].bindings;
+        if bindings.is_empty() {
+            return None;
+        }
+        let types = self.module.types();
+        let mut tail_index = None;
+        let mut tail_depth = None;
+        for (index, (_, proj)) in bindings.iter().enumerate() {
+            if let Some(depth) = crate::llvm::last_use::list_tail_depth(proj, subject.id) {
+                if tail_index.is_some() {
+                    return None;
+                }
+                tail_index = Some(index);
+                tail_depth = Some(depth);
+            }
+        }
+        let mut has_non_copy = false;
+        for (index, (binding, proj)) in bindings.iter().enumerate() {
+            if binding.ty.carries_loans(&types) || binding.hides_narrowed() {
+                return None;
+            }
+            if tail_index != Some(index)
+                && !crate::llvm::last_use::is_list_prefix(proj, subject.id, tail_depth, &types)
+            {
+                return None;
+            }
+            if !self.is_copy(&binding.ty) {
+                has_non_copy = true;
+            }
+        }
+        has_non_copy.then(|| bindings.iter().map(|(binding, _)| binding.id).collect())
     }
 }

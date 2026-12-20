@@ -332,3 +332,29 @@ fn cli_warn_implicit_copy_is_opt_in_deniable_and_ir_neutral() {
     assert_eq!(fs::read(&plain).unwrap(), fs::read(&warned).unwrap());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn list_tail_handoff_omits_tail_from_copy_inventory() {
+    let source = r#"
+def rec handoff :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> handoff rest (acc + v)
+
+def kept :: own [|i64|] -> ([|i64|] * i64) = \xs ->
+    match xs with
+    | [||] -> ([||], 0)
+    | _ :: rest -> (rest, xs.length)
+
+handoff [|1, 2, 3|] 0 + (match kept [|4, 5, 6|] with | (r, n) -> r.length + n)
+"#;
+    let module = tsuzuri::analyze(source).unwrap();
+    let sites = tsuzuri::copies::sites(&module);
+    let tail_sites: Vec<_> = sites
+        .iter()
+        .filter(|site| site.kind == tsuzuri::copies::CopyKind::Tail)
+        .collect();
+    assert_eq!(tail_sites.len(), 1, "{tail_sites:?}");
+    let fn_name = &module.functions[tail_sites[0].function].name;
+    assert_eq!(fn_name, "kept", "{tail_sites:?}");
+}
