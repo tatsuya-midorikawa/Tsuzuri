@@ -968,14 +968,14 @@ tsuzuri serve directory [--idle-timeout SECONDS]
 tsuzuri serve --status directory | --stop directory
 tsuzuri check|build ... [--no-server]
 tsuzuri fmt source.tz|directory [--check] [--json]
-tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
+tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--target native|wasm32|wasm64|TRIPLE] [--json]
 tsuzuri new directory [--namespace NAME] [--no-agent-files]
 tsuzuri guide [--level 0|1] [--topic NAME] [--list] [--json]
 tsuzuri guide std [MODULE] | --agents [DIR] | --llms-txt [DIR]
-tsuzuri fetch directory [--json]
+tsuzuri fetch directory|package.tzlib [--json]
 tsuzuri publish directory --git URL --rev COMMIT [--json]
 tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
-tsuzuri api-diff old new [--json] [--effective]
+tsuzuri api-diff old new [--target native|wasm32|wasm64|TRIPLE] [--json] [--effective]
 tsuzuri find [--project DIR] [--module NAME] [--limit N] [--json] QUERY | [--result TYPE] [--takes TYPE]...
 tsuzuri audit [PATH] [--json] [--deny-warnings] [--target native|wasm32|wasm64|TRIPLE]
 tsuzuri notarize Name.app --keychain-profile NAME
