@@ -1255,7 +1255,7 @@ fn has_cfg_word(text: &str) -> bool {
 /// Where the `Tsuzuri.lock` of the project in `directory` is: next to its manifest. The
 /// manifest of a `.tzlib` that is the input is inside it, so its lockfile is the one in the
 /// directory of the file (E29): that of the package when `--emit tzlib` wrote the file there.
-fn lockfile_path(directory: &Path) -> PathBuf {
+pub(crate) fn lockfile_path(directory: &Path) -> PathBuf {
     if crate::tzlib::is_archive(directory) {
         directory.with_file_name("Tsuzuri.lock")
     } else {
@@ -1324,9 +1324,64 @@ pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, Source
     }))
 }
 
+fn lockfile_missing_message(input: &Path, request: &PackageRequest<'_>) -> String {
+    use crate::package::DependencySource;
+    let mut has_git = false;
+    let mut has_registry = false;
+    let mut has_tzlib = false;
+    let mut note = |source: &DependencySource| match source {
+        DependencySource::Git { .. } => has_git = true,
+        DependencySource::Registry(_) => has_registry = true,
+        DependencySource::Tzlib { .. } => has_tzlib = true,
+        DependencySource::Path(_) => {}
+    };
+    note(request.source);
+    let text = read_source_text(request.manifest)
+        .or_else(|error| crate::tzlib::member_text(request.manifest).ok_or(error));
+    if let Ok(text) = text
+        && let Ok(manifest) = crate::package::parse_manifest(&text, 0)
+    {
+        for dependency in manifest.dependencies.values() {
+            note(&dependency.source);
+        }
+    }
+    let archive_input = crate::tzlib::is_archive(input);
+    if !archive_input && has_git && !has_registry && !has_tzlib {
+        return "Tsuzuri.lock is missing; run tsuzuri fetch to download git dependencies and record them".to_owned();
+    }
+    let mut kinds = Vec::new();
+    if has_git {
+        kinds.push("git");
+    }
+    if has_registry {
+        kinds.push("registry");
+    }
+    if has_tzlib {
+        kinds.push(".tzlib url");
+    }
+    let joined = match kinds.as_slice() {
+        [] => "git".to_owned(),
+        [only] => (*only).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [first, second, third] => format!("{first}, {second}, and {third}"),
+        _ => kinds.join(", "),
+    };
+    if archive_input {
+        format!(
+            "Tsuzuri.lock is missing; run tsuzuri fetch {} to download the {joined} dependencies and record them",
+            input.display()
+        )
+    } else {
+        format!(
+            "Tsuzuri.lock is missing; run tsuzuri fetch to download the {joined} dependencies and record them"
+        )
+    }
+}
+
 /// Finds a git, registry, or `.tzlib` url dependency in `Tsuzuri.lock` and the package
 /// store without running a program or touching the network.
 pub(in crate::driver) fn offline_package(
+    input: &Path,
     lock: Option<&Lockfile>,
     request: &PackageRequest<'_>,
 ) -> Result<Option<Resolution>, SourceError> {
@@ -1338,7 +1393,10 @@ pub(in crate::driver) fn offline_package(
         )
     };
     let lock = lock.ok_or_else(|| {
-        error(DiagnosticKind::LockfileMissing, "Tsuzuri.lock is missing; run tsuzuri fetch to download git dependencies and record them".to_owned())
+        error(
+            DiagnosticKind::LockfileMissing,
+            lockfile_missing_message(input, request),
+        )
     })?;
     // E30: a registry package is locked once for each compatibility series of its versions.
     let key = |series| (request.name.to_owned(), series);
@@ -1610,7 +1668,7 @@ impl Project {
         };
         let packages = load_packages(directory, &mut |request| {
             if dependencies {
-                offline_package(lock.as_ref(), request)
+                offline_package(directory, lock.as_ref(), request)
             } else {
                 Ok(None)
             }

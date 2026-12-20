@@ -47,16 +47,149 @@ pub fn url_allowed(parent_url: Option<&str>, url: &str) -> bool {
         && url.starts_with("file:///"))
 }
 
+/// Checks that a standalone `.tzlib` input to `tsuzuri fetch` is safe to write a `Tsuzuri.lock`
+/// beside (GA40 D1): rejects directories that hold a `Tsuzuri.toml`, and directories with another
+/// `.tzlib` when any `.tzlib` there requires a lockfile (registry version or `.tzlib` url deps).
+fn check_standalone_tzlib(input: &Path) -> Result<(), SourceError> {
+    if !fs::symlink_metadata(input).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(());
+    }
+    let archive = crate::tzlib::Archive::read(input, Span::default())
+        .map_err(|error| SourceError::new(input, error))?;
+    let parent = input
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if fs::symlink_metadata(parent.join("Tsuzuri.toml")).is_ok() {
+        return Err(SourceError::new(
+            input,
+            Diagnostic::of(
+                DiagnosticKind::UsageError,
+                "a Tsuzuri.toml exists in the same directory; run tsuzuri fetch on the directory instead",
+                Span::default(),
+            ),
+        ));
+    }
+    let canonical_input = fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf());
+    let mut input_needs_lock = archive_needs_lock(input, &archive, &mut BTreeSet::new())?;
+    let entries = fs::read_dir(parent).map_err(|error| {
+        SourceError::new(
+            parent,
+            Diagnostic::of(
+                DiagnosticKind::PackageFilesUnreadable,
+                format!("cannot read directory '{}': {error}", parent.display()),
+                Span::default(),
+            ),
+        )
+    })?;
+    let mut other_tzlib = false;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            SourceError::new(
+                parent,
+                Diagnostic::of(
+                    DiagnosticKind::PackageFilesUnreadable,
+                    format!("cannot read directory '{}': {error}", parent.display()),
+                    Span::default(),
+                ),
+            )
+        })?;
+        let path = entry.path();
+        if !crate::tzlib::is_archive(&path)
+            || !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        {
+            continue;
+        }
+        if fs::canonicalize(&path).unwrap_or_else(|_| path.clone()) == canonical_input {
+            continue;
+        }
+        other_tzlib = true;
+        if !input_needs_lock {
+            let other = crate::tzlib::Archive::read(&path, Span::default())
+                .map_err(|error| SourceError::new(&path, error))?;
+            if archive_needs_lock(&path, &other, &mut BTreeSet::new())? {
+                input_needs_lock = true;
+            }
+        }
+    }
+    if other_tzlib && input_needs_lock {
+        return Err(SourceError::new(
+            input,
+            Diagnostic::of(
+                DiagnosticKind::UsageError,
+                "another .tzlib exists in the same directory and requires a Tsuzuri.lock; place each .tzlib that needs a lockfile in its own directory",
+                Span::default(),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns whether `archive` at `path` directly or transitively (through path `.tzlib`
+/// dependencies) declares a registry version or `.tzlib` url dependency that requires a lockfile.
+fn archive_needs_lock(
+    path: &Path,
+    archive: &crate::tzlib::Archive,
+    visited: &mut BTreeSet<PathBuf>,
+) -> Result<bool, SourceError> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(canonical) {
+        return Ok(false);
+    }
+    let Some(manifest) = archive
+        .files
+        .get("Tsuzuri.toml")
+        .and_then(|text| crate::package::parse_manifest(text, 0).ok())
+    else {
+        return Ok(false);
+    };
+    if manifest.dependencies.values().any(|dependency| {
+        matches!(
+            dependency.source,
+            DependencySource::Registry(_) | DependencySource::Tzlib { .. }
+        )
+    }) {
+        return Ok(true);
+    }
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for dependency in manifest.dependencies.values() {
+        let DependencySource::Path(relative) = &dependency.source else {
+            continue;
+        };
+        if !crate::tzlib::has_extension(relative) {
+            continue;
+        }
+        let dep_path = parent.join(relative);
+        if !crate::tzlib::is_archive(&dep_path)
+            || !fs::symlink_metadata(&dep_path).is_ok_and(|metadata| metadata.is_file())
+        {
+            continue;
+        }
+        let dep_archive = crate::tzlib::Archive::read(&dep_path, Span::default())
+            .map_err(|error| SourceError::new(&dep_path, error))?;
+        if archive_needs_lock(&dep_path, &dep_archive, visited)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Downloads the git, registry, and `.tzlib` url dependencies of the package graph in
-/// `directory` into the package store and writes `Tsuzuri.lock` once the whole
-/// graph resolves.
+/// `directory` (or standalone `.tzlib` file, GA40) into the package store and writes
+/// `Tsuzuri.lock` once the whole graph resolves.
 pub fn fetch(directory: &Path) -> Result<(), SourceError> {
+    if crate::tzlib::is_archive(directory) {
+        check_standalone_tzlib(directory)?;
+    }
     let lock = crate::driver::read_lockfile(directory)?;
     let mut fetcher = Fetcher::new(
         lock.as_ref()
             .map(|lock| lock.entries.clone())
             .unwrap_or_default(),
-        directory.join("Tsuzuri.lock"),
+        crate::driver::lockfile_path(directory),
     );
     // The first walk downloads git packages and collects version requirements; once
     // the versions are selected and downloaded, the second walk checks the whole graph.
