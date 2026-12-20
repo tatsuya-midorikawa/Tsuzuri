@@ -7,7 +7,7 @@
 | 優先度 | P0（`match` は関数型の書き方の中心の制御構文で、共用体を `match` するすべてのプログラムに効く。IR の差し替えで、option の連鎖の実行命令数が 20% 減ることを確かめてある） |
 | 規模 | S〜M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
-| 後続 | [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR02](PR02-integer-ranges.md)・[PB44](PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の 3 モードと既定の切り替え）, [PR09](PR09-collection-length-nonnegative-facts.md)（`llvm.assume` で事実を伝える書き方）, [PR18](PR18-trap-guard-and-cold-branch-weights.md), [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md)（共用体のレイアウト）, [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` だけの CE の直接展開） |
 | 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
@@ -76,7 +76,7 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 | `Maybe { let! … }` | 17.39 | 14.10 | 2.16 → 1.75 |
 | 利用者定義の option 型と `obind`・`oor` | 16.40 | 13.10 | 2.03 → 1.63 |
 
-`Maybe.bind` の連鎖のループは、現状では 1 要素 11 命令で、分岐が 2〜3 個あり、展開されません。書き換えの後は、8 回展開されて分岐がなくなります。手続型との差の残りは、`Maybe` の値を組み立ててから分解する命令で、[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の対象です。
+`Maybe.bind` の連鎖のループは、現状では 1 要素 11 命令で、分岐が 2〜3 個あり、展開されません。書き換えの後は、8 回展開されて分岐がなくなります。手続型との差の残りは、`Maybe` の値を組み立ててから分解する命令で、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の対象です。
 
 タグをメモリから読むカーネル（1,000,000 要素 × 60 回、3 回の最小値、`--lto full`）。型は `union Shape = Circle of i64 | Square of i64 | Tri of i64 * i64`、`union Color = Red | Green | Blue`、`Maybe<i64>` で、どれも `@inline(never)` の関数が配列を `Array.fold` か `for` でたどります。「事実」は、照合のタグに `llvm.assume(icmp ult …)` を足した版、「`!range`」は、タグの `load` に `!range` を付けた版です。「–」は、その組み合わせを測っていないことを表します。
 
@@ -193,8 +193,8 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 - 連鎖の最後の失敗ブロックを、網羅性検査の結果から `unreachable` にすること。`TypedMatch` に検査の結果を持たせる変更が要る。実験では、入れ子のパターンは 21.30 → 20.02 で、タグの事実（14.02）より効果が小さかった。
 - ニッチ表現とタグなしの再帰共用体のタグの事実。ケースが 2 個のときは LLVM がすでに範囲を知っている。ケースが 3 個以上のニッチは測っていない。
 - 解放・複製・比較のコードの中のタグの読み出しへの事実。
-- `Maybe` の値を組み立ててすぐ分解する命令の削除（[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
-- `std_sync_op` の削除。このチケットは命令数を記録するだけにする。削除の条件は、`proven` で、一般の経路の IR と命令数が std の専用経路と同じか、それより良いことで、[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が判定する。
+- `Maybe` の値を組み立ててすぐ分解する命令の削除（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
+- `std_sync_op` の削除。このチケットは命令数を記録するだけにする。削除の条件は、`proven` で、一般の経路の IR と命令数が std の専用経路と同じか、それより良いことで、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が判定する。
 
 ## 決定事項
 

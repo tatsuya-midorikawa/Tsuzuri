@@ -45,4 +45,4 @@ Array.sum (ref (Array.map (twice (add 3)) (ref xs)))
 
 ## 対象外
 
-- 部分適用の性能（[PR70](../_perfs/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
+- 部分適用の性能（[PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。

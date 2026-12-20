@@ -7,7 +7,7 @@
 | 優先度 | P0（Wave 7 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](PX01-metrics.md) |
-| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
 | 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
@@ -1555,7 +1555,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - `benchmarks/results.md`・`benchmarks/results.html` への掲載と、ほかの言語の実装（D1）。
 - `docs/benchmarks.md` への結果の掲載（Wave の締めくくりで行う）。
 - `--lto full` の構成、`--cpu native`、WebAssembly、Windows での計測。
-- 名前による判定そのものをなくすこと（[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
+- 名前による判定そのものをなくすこと（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
 - [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
 - 構文の形による判定（`>>` の展開、`for` の対象の形、末尾位置）の台帳。Phase 2 が扱うのは、std の名前による判定だけである。
 

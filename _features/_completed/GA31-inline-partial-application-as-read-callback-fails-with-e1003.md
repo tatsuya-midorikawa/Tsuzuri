@@ -54,7 +54,7 @@ Array.sum (ref (Array.map (add 3) (ref xs)))
 ## 対象外
 
 - `let` に束縛したラムダ式（[GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)）。
-- 部分適用をコールバックに渡したときの性能（[PR70](../../_perfs/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
+- 部分適用をコールバックに渡したときの性能（[PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
 
 ## 実装と検証（2026-12-18）
 
