@@ -423,19 +423,35 @@ try {
   cli(["fmt", "--check", multi]);
   for (const os of ["MacOS", "Windows"]) assert.equal(readFileSync(join(multi, os, "Raw.tz"), "utf8"), "def raw :: i64\nfn raw = 1\n");
   assert.equal(readFileSync(join(multi, "docs", "Raw.tz"), "utf8"), raw);
-  // A path dependency in a directory of the package is a package of its own, with its own
-  // `[sources]`: neither `fmt` nor `check` takes its files for those of `multi`.
+  // A path dependency (direct or transitive) in a directory of the package is a package of its
+  // own, with its own `[sources]`: neither `fmt` nor `check` takes its files for those of
+  // `multi` (GA38). A non-dependency subdirectory with a `Tsuzuri.toml` stays part of `multi`.
   const multiManifest = readFileSync(join(multi, "Tsuzuri.toml"), "utf8");
   writeFiles(multi, {
     "Tsuzuri.toml": `${multiManifest}\n[dependencies]\ndep = { path = "vendor/dep" }\n`,
-    "vendor/dep/Tsuzuri.toml": '[package]\nname = "dep"\nversion = "0.1.0"\n\n[sources]\nexcludes = ["docs"]\n',
+    "vendor/dep/Tsuzuri.toml": '[package]\nname = "dep"\nversion = "0.1.0"\n\n[dependencies]\ndep2 = { path = "../dep2" }\n\n[sources]\nexcludes = ["docs"]\n',
     "vendor/dep/Raw.tz": raw,
     "vendor/dep/docs/Broken.tz": "this is no source (((\n",
+    "vendor/dep2/Tsuzuri.toml": '[package]\nname = "dep2"\nversion = "0.1.0"\n',
+    "vendor/dep2/Raw.tz": raw,
   });
   cli(["fmt", "--check", multi]);
   cli(["fmt", multi]);
   assert.equal(readFileSync(join(multi, "vendor", "dep", "Raw.tz"), "utf8"), raw);
+  assert.equal(readFileSync(join(multi, "vendor", "dep2", "Raw.tz"), "utf8"), raw);
   for (const target of targets) cli(["check", multi, "--target", target]);
+  writeFiles(multi, {
+    "helper/Tsuzuri.toml": '[package]\nname = "helper"\nversion = "0.1.0"\n',
+    "helper/Helper.tz": raw,
+  });
+  const helperCheck = cli(["fmt", "--check", multi], false);
+  assert.equal(helperCheck.status, 1, helperCheck.stderr);
+  assert.ok(helperCheck.stderr.includes(join("helper", "Helper.tz")), helperCheck.stderr);
+  assert.ok(!helperCheck.stderr.includes(join("vendor", "dep2", "Raw.tz")), helperCheck.stderr);
+  cli(["fmt", multi]);
+  assert.equal(readFileSync(join(multi, "helper", "Helper.tz"), "utf8"), "def raw :: i64\nfn raw = 1\n");
+  assert.equal(readFileSync(join(multi, "vendor", "dep2", "Raw.tz"), "utf8"), raw);
+  rmSync(join(multi, "helper"), { recursive: true, force: true });
   rmSync(join(multi, "vendor"), { recursive: true, force: true });
   writeFiles(multi, { "Tsuzuri.toml": multiManifest });
 

@@ -3175,31 +3175,56 @@ pub fn format_sources(input: &Path, check_only: bool) -> Result<Vec<PathBuf>, So
     let mut paths = if package {
         let (_, manifest) = read_manifest(&manifest)?;
         validate_sources_directories(input, &manifest.sources, false)?;
-        // A package that the manifest names by path has sources of its own, also in a directory
-        // inside this package, which the load leaves out of this one. Its directory is resolved
-        // part by part, as the walk of the dependencies resolves it (`dependency_directory`):
-        // `vendor/../vendor/dep` is `vendor/dep`.
-        let dependencies: Vec<PathBuf> = manifest
-            .dependencies
-            .values()
-            .filter_map(|dependency| match &dependency.source {
-                crate::package::DependencySource::Path(path) => {
-                    let mut directory = input.to_owned();
-                    for component in path.components() {
-                        match component {
-                            std::path::Component::CurDir => {}
-                            std::path::Component::ParentDir => {
-                                directory.pop();
-                            }
-                            std::path::Component::Normal(part) => directory.push(part),
-                            _ => return None,
+        // A package that the manifest names by path (directly or transitively) has sources of
+        // its own, also in a directory inside this package, which the load leaves out of this
+        // one. Each directory is resolved part by part relative to the declaring package
+        // (`vendor/../vendor/dep` is `vendor/dep`), stopping cycles by canonical path and touching
+        // neither the lockfile nor the network (GA38).
+        let mut dependencies = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        if let Ok(canonical) = fs::canonicalize(input) {
+            visited.insert(canonical);
+        }
+        let mut pending = vec![(input.to_owned(), manifest.clone())];
+        while let Some((dir, current)) = pending.pop() {
+            for dependency in current.dependencies.values() {
+                let crate::package::DependencySource::Path(path) = &dependency.source else {
+                    continue;
+                };
+                let mut resolved = dir.clone();
+                let mut valid = true;
+                for component in path.components() {
+                    match component {
+                        std::path::Component::CurDir => {}
+                        std::path::Component::ParentDir => {
+                            resolved.pop();
+                        }
+                        std::path::Component::Normal(part) => resolved.push(part),
+                        _ => {
+                            valid = false;
+                            break;
                         }
                     }
-                    Some(directory)
                 }
-                _ => None,
-            })
-            .collect();
+                if !valid || resolved == input {
+                    continue;
+                }
+                if crate::tzlib::is_archive(&resolved) {
+                    continue;
+                }
+                if !dependencies.contains(&resolved) {
+                    dependencies.push(resolved.clone());
+                }
+                let child_manifest = resolved.join("Tsuzuri.toml");
+                if fs::symlink_metadata(&child_manifest).is_ok_and(|m| m.is_file())
+                    && let Ok(canonical) = fs::canonicalize(&resolved)
+                    && visited.insert(canonical)
+                    && let Ok((_, next)) = read_manifest(&child_manifest)
+                {
+                    pending.push((resolved, next));
+                }
+            }
+        }
         collect_sources(input, &dependencies, &manifest.sources)?
     } else if metadata.is_dir() {
         fs::read_dir(input)
