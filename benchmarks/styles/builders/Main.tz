@@ -1,0 +1,108 @@
+// Paired styles (PX08): a user-defined State builder, a user-defined option builder next to std Maybe, and Seq.
+// Usage: builders MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- State-like builder (user-defined) vs direct state threading ----
+def get :: own i64 -> (i64 * i64) = \s -> (s, s)
+def put :: own i64 -> (i64 -> (unit * i64)) = \v -> \_s -> ((), v)
+
+def st_step :: own i64 -> (i64 -> (i64 * i64)) = \v -> State {
+    let! s = get
+    do! put (s * 31 + v)
+    return s ^ v
+}
+
+def direct_step :: own i64 -> own i64 -> (i64 * i64) = \v s -> (s ^ v, s * 31 + v)
+
+def imp_state :: ref [i64] -> i64 = \xs ->
+    let mut s = 7
+    let mut out = 0
+    for v in xs do
+        out = out + (s ^ v)
+        s = s * 31 + v
+    out + s
+
+def fp_direct :: ref [i64] -> i64 = \xs ->
+    let (out, s) = Array.fold (\(out, s) v ->
+        let (r, s1) = direct_step v s
+        (out + r, s1)) (0, 7) xs
+    out + s
+
+def fp_state_ce :: ref [i64] -> i64 = \xs ->
+    let (out, s) = Array.fold (\(out, s) v ->
+        let (r, s1) = (st_step v) s
+        (out + r, s1)) (0, 7) xs
+    out + s
+
+// ---- user-defined option builder (same body as std Maybe) vs std Maybe CE ----
+def step1 :: own i64 -> Maybe<i64> = \v -> if (v & 1) == 0 then Maybe.Some (v + 2) else Maybe.None
+def step2 :: own i64 -> Maybe<i64> = \w -> if (w & 6) != 0 then Maybe.Some (w * 3 + 1) else Maybe.None
+
+def imp_opt :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) == 0 then
+            let w = v + 2
+            if (w & 6) != 0 then total = total + w * 3 + 1
+    total
+
+def fp_std_ce :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        let r = Maybe {
+            let! w = step1 v
+            let! q = step2 w
+            return q
+        }
+        acc + Maybe.or 0 r) 0 xs
+
+def fp_user_ce :: ref [i64] -> i64 = \xs ->
+    Array.fold (\acc v ->
+        let r = Opt {
+            let! w = step1 v
+            let! q = step2 w
+            return q
+        }
+        acc + Maybe.or 0 r) 0 xs
+
+// ---- Seq (lazy) vs loop ----
+def imp_sum :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) == 0 then total = total + v * 3 + 1
+    total
+
+def fp_seq :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in Seq.map (\v -> v * 3 + 1) (Seq.filter (\v -> ((deref v) & 1) == 0) (Array.to_seq (deref xs))) do total = total + v
+    total
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_state xs
+    | 2 -> fp_direct xs
+    | 3 -> fp_state_ce xs
+    | 10 -> fp_std_ce xs
+    | 11 -> fp_user_ce xs
+    | 12 -> imp_opt xs
+    | 20 -> imp_sum xs
+    | 21 -> fp_seq xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        do! IO.puts total
+        0

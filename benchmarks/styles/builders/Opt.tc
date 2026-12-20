@@ -1,0 +1,8 @@
+def Return :: own 'a -> Maybe<'a>
+fn Return value = Maybe.Some value
+
+def Bind :: own Maybe<'a> -> own ('a -> Maybe<'b>) -> Maybe<'b>
+fn Bind m next =
+    match m with
+    | Maybe.None -> Maybe.None
+    | Maybe.Some v -> next v

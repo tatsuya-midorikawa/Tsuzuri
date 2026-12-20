@@ -1285,6 +1285,7 @@ node tests/features.mjs target/release/tsuzuri   # 全機能スイート実行�
 ASAN_OPTIONS=detect_stack_use_after_return=1 TSUZURI_ASAN=1 node tests/features.mjs target/release/tsuzuri storage   # 連結のスタック領域・捕捉環境・移送・再利用
 node tests/features.mjs target/release/tsuzuri list_chunks   # リストの chunk（PM04）。chunk の境界（i64 は 1〜4093 個、16 bytes の slot は 1〜2046 個、unit は 8〜32744 個）の前後で、cons・添字（範囲外は trap）・tail・パターン・比較・hash・display・複製・配列との変換・スタックのリテラルの移送・user Drop を持つ要素の drop の順序・heap のリテラルの途中の例外で何も漏れないこと（host が live == 0 を確かめる）を、native／WASM の -O0／-O3 で照合する。TSUZURI_ASAN=1・TSUZURI_TEST_ALLOCATOR=small・TSUZURI_RANGE_FLAGS=audit でも回す
 node tests/benchmark_list_memory.mjs target/release/tsuzuri   # PM04 の list-memory benchmark の参照式・引数と、quick の実行（checksum・確保の回数・wasm32 の heap）
+node tests/benchmark_styles.mjs target/release/tsuzuri   # PX08 の書き方の対 benchmark の表・引数・完走しない判定と、quick の実行（全グループの checksum 一致と記録の形式）
 node tests/benchmark_lsp_golden.mjs   # PB08 の golden（benchmarks/lsp/golden.mjs）が拒む --jobs・--threads・project のない lsp と、compare が拒む golden（空行・項目でない行・項目のないファイル、transcript のないディレクトリ）。compiler は動かさない
 TSUZURI_TEST_ALLOCATOR=small node tests/features.mjs target/release/tsuzuri   # 同じスイートを --allocator small で。追跡する malloc の代わりに tz_small_stats（切り出したブロックが全部キャッシュか中央に戻ったか）で解放漏れを検査する（PM05）
 node tests/small_allocator.mjs target/release/tsuzuri   # --allocator small（PM05）。heap-small.c の C のユニットテスト（通常・ASan+UBSan・TSan）、拒否、IR、LLVM が確保と解放の組を取り除くこと、object と C のホストでの解放漏れ・複数スレッド・複数オブジェクト・共有ライブラリの検査。--unit は compiler なしでユニットテストだけ。TSUZURI_NO_SANITIZERS=1 で ASan+UBSan と TSan のユニットテストを省く（空のプログラムが起動しない clang、Homebrew の LLVM 21 の macOS でも、自動で省いて理由を出す。通常と -O3 は必ず走る。macOS の CI はこれを付ける）
@@ -1399,6 +1400,7 @@ node benchmarks/run-small.mjs target/release/tsuzuri --rounds 5 --rss-runs 9   #
 node benchmarks/run-lto.mjs target/release/tsuzuri --metrics target/perf/PR08-after/lto   # C のループが Tsuzuri の tz_add を呼ぶ時間を、--emit object のリンク・--emit bitcode の ThinLTO のリンク（同じ Clang）・C で書いた add の 3 通りで比べる（9 回、順序を回す。--quick は正しさだけ。PR08）
 node benchmarks/run-heap.mjs target/release/tsuzuri --baseline OLDER_COMPILER --capacity   # WASM の heap（PM05）。確保の多い kernel と PX02 の app を wasm32 で走らせ、時間とメモリの大きさ、上限までに収まる最大のサイズを比べる。--quick は動作確認だけ
 node benchmarks/run-list-memory.mjs target/release/tsuzuri --baseline OLDER_COMPILER --wasm   # リスト（PM04）。12 の kernel の確保の回数と要求 bytes（決定的）、時間、peak RSS、wasm32 の heap の高水位を、2 つのコンパイラを交互に測って比べる。--opt O0 は -O0 の build、--only で kernel を選ぶ
+node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/<run_id>   # 書き方の対（PX08）。26 グループの命令型と関数型の実行命令数・比・最大 RSS・解放の数・-O0 の結果と完走しない理由を集計する。--only でグループ、--opt で最適化水準を選ぶ
 node benchmarks/run-managed.mjs target/release/tsuzuri --scale 0.1
 node benchmarks/run-tasks.mjs target/release/tsuzuri --quick   # Routine.scope の native の時間（PR06。TZ12 までは Task.parallel を測った。指標の名前は同じ）。--runtime・--baseline-runtime で tzroutine のスケジューラーの C ランタイムだけを差し替え、--sweep・--gap-us・--data-parallel で粒度・起床の遅延・Array との比較を測る
 node benchmarks/run-tasks-wasm.mjs target/release/tsuzuri --quick   # 同じ kernel の Parallel.init を WASM threads の pool（Node の worker_threads）で測る。2 つのコンパイラを比べて 2 つの pool を比べる（PR06）

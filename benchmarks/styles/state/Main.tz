@@ -1,0 +1,183 @@
+// Paired styles (PX08): record and tuple accumulators, recursion shapes, a state machine by mutual tail
+// recursion, and a 16-way match.
+// Usage: state MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- baseline: sum with stats (min, max, sum, count of even) ----
+record Stats { lo: i64, hi: i64, sum: i64, evens: i64 }
+record Wide { lo: i64, hi: i64, sum: i64, evens: i64, odds: i64, last: i64, xor: i64 }
+
+def imp_stats :: ref [i64] -> i64 = \xs ->
+    let mut lo = 9223372036854775807
+    let mut hi = 0 - 9223372036854775807
+    let mut sum = 0
+    let mut evens = 0
+    for v in xs do
+        if v < lo then lo = v
+        if v > hi then hi = v
+        sum = sum + v
+        if (v & 1) == 0 then evens = evens + 1
+    lo ^ hi ^ sum ^ evens
+
+def fp_stats_record :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v -> Stats { lo: (if v < s.lo then v else s.lo), hi: (if v > s.hi then v else s.hi), sum: s.sum + v, evens: (if (v & 1) == 0 then s.evens + 1 else s.evens) }) (Stats { lo: 9223372036854775807, hi: 0 - 9223372036854775807, sum: 0, evens: 0 }) xs
+    s.lo ^ s.hi ^ s.sum ^ s.evens
+
+def fp_stats_with :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v ->
+        let s1 = if v < s.lo then { s with lo = v } else s
+        let s2 = if v > s1.hi then { s1 with hi = v } else s1
+        let s3 = { s2 with sum = s2.sum + v }
+        if (v & 1) == 0 then { s3 with evens = s3.evens + 1 } else s3) (Stats { lo: 9223372036854775807, hi: 0 - 9223372036854775807, sum: 0, evens: 0 }) xs
+    s.lo ^ s.hi ^ s.sum ^ s.evens
+
+def fp_stats_tuple :: ref [i64] -> i64 = \xs ->
+    let (lo, hi, sum, evens) = Array.fold (\(lo, hi, sum, evens) v -> ((if v < lo then v else lo), (if v > hi then v else hi), sum + v, (if (v & 1) == 0 then evens + 1 else evens))) (9223372036854775807, 0 - 9223372036854775807, 0, 0) xs
+    lo ^ hi ^ sum ^ evens
+
+// 7 fields (56 B): above the 32 B / 4-leaf small-aggregate SSA limit
+def imp_wide :: ref [i64] -> i64 = \xs ->
+    let mut lo = 9223372036854775807
+    let mut hi = 0 - 9223372036854775807
+    let mut sum = 0
+    let mut evens = 0
+    let mut odds = 0
+    let mut last = 0
+    let mut x = 0
+    for v in xs do
+        if v < lo then lo = v
+        if v > hi then hi = v
+        sum = sum + v
+        if (v & 1) == 0 then evens = evens + 1 else odds = odds + 1
+        last = v
+        x = x ^ v
+    lo ^ hi ^ sum ^ evens ^ odds ^ last ^ x
+
+def fp_wide :: ref [i64] -> i64 = \xs ->
+    let s = Array.fold (\s v -> Wide { lo: (if v < s.lo then v else s.lo), hi: (if v > s.hi then v else s.hi), sum: s.sum + v, evens: (if (v & 1) == 0 then s.evens + 1 else s.evens), odds: (if (v & 1) == 0 then s.odds else s.odds + 1), last: v, xor: s.xor ^ v }) (Wide { lo: 9223372036854775807, hi: 0 - 9223372036854775807, sum: 0, evens: 0, odds: 0, last: 0, xor: 0 }) xs
+    s.lo ^ s.hi ^ s.sum ^ s.evens ^ s.odds ^ s.last ^ s.xor
+
+def fp_wide_rec :: ref [i64] -> i64 = \xs ->
+    let rec go = \i (s: Wide) ->
+        | i >= xs.length -> s
+        | otherwise ->
+            let v = xs[i]
+            go (i + 1) (Wide { lo: (if v < s.lo then v else s.lo), hi: (if v > s.hi then v else s.hi), sum: s.sum + v, evens: (if (v & 1) == 0 then s.evens + 1 else s.evens), odds: (if (v & 1) == 0 then s.odds else s.odds + 1), last: v, xor: s.xor ^ v })
+    let s = go 0 (Wide { lo: 9223372036854775807, hi: 0 - 9223372036854775807, sum: 0, evens: 0, odds: 0, last: 0, xor: 0 })
+    s.lo ^ s.hi ^ s.sum ^ s.evens ^ s.odds ^ s.last ^ s.xor
+
+// ---- non-tail recursion vs loop (sum) ----
+def imp_sum :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + v
+    total
+
+def rec nontail :: ref [i64] -> own i64 -> i64 = \xs i ->
+    if i >= xs.length then 0 else xs[i] + nontail xs (i + 1)
+
+def fp_nontail :: ref [i64] -> i64 = \xs -> nontail xs 0
+
+// divide and conquer (tree recursion)
+def rec dc :: ref [i64] -> own i64 -> own i64 -> i64 = \xs lo hi ->
+    if hi - lo <= 8 then
+        let mut t = 0
+        for i in lo ..< hi do t = t + xs[i]
+        t
+    else
+        let mid = lo + (hi - lo) / 2
+        dc xs lo mid + dc xs mid hi
+
+def fp_dc :: ref [i64] -> i64 = \xs -> dc xs 0 xs.length
+
+// ---- mutual tail recursion: state machine over the array ----
+def imp_machine :: ref [i64] -> i64 = \xs ->
+    let mut state = 0
+    let mut acc = 0
+    for v in xs do
+        if state == 0 then
+            acc = acc + v
+            if (v & 3) == 0 then state = 1
+        else
+            acc = acc ^ v
+            if (v & 3) == 1 then state = 0
+    acc
+
+def rec st_a :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc
+    else
+        let v = xs[i]
+        if (v & 3) == 0 then st_b xs (i + 1) (acc + v) else st_a xs (i + 1) (acc + v)
+and st_b :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc
+    else
+        let v = xs[i]
+        if (v & 3) == 1 then st_a xs (i + 1) (acc ^ v) else st_b xs (i + 1) (acc ^ v)
+
+def fp_machine :: ref [i64] -> i64 = \xs -> st_a xs 0 0
+
+// ---- a 16-way match per element, by a loop and by a self tail call (the shape of control/match_dispatch) ----
+def classify :: own i64 -> i64 = \tag ->
+    match tag with
+    | 0 -> 17
+    | 1 -> 3
+    | 2 -> 29
+    | 3 -> 7
+    | 4 -> 61
+    | 5 -> 11
+    | 6 -> 83
+    | 7 -> 5
+    | 8 -> 47
+    | 9 -> 19
+    | 10 -> 101
+    | 11 -> 31
+    | 12 -> 53
+    | 13 -> 23
+    | 14 -> 97
+    | _ -> 13
+
+def imp_dispatch :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for i in 0 ..< xs.length do total = total + classify (xs[i] & 15) * (i + 1)
+    total
+
+def rec dispatch_go :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i total ->
+    if i >= xs.length then total else dispatch_go xs (i + 1) (total + classify (xs[i] & 15) * (i + 1))
+
+def fp_dispatch :: ref [i64] -> i64 = \xs -> dispatch_go xs 0 0
+
+def run :: own i64 -> ref [i64] -> i64 = \mode xs ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_stats xs
+    | 2 -> fp_stats_record xs
+    | 3 -> fp_stats_with xs
+    | 4 -> fp_stats_tuple xs
+    | 10 -> imp_wide xs
+    | 11 -> fp_wide xs
+    | 12 -> fp_wide_rec xs
+    | 20 -> imp_sum xs
+    | 21 -> fp_nontail xs
+    | 22 -> fp_dc xs
+    | 30 -> imp_machine xs
+    | 31 -> fp_machine xs
+    | 40 -> imp_dispatch xs
+    | 41 -> fp_dispatch xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs)
+        do! IO.puts total
+        0

@@ -1,0 +1,140 @@
+// Paired styles (PX08): kernels over two arrays, kernels whose result is an array, and reductions that are not a fold.
+// Usage: arrays MODE N REPS (MODE 0 only builds the inputs).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// --- dot product ---
+def imp_dot :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    let mut total = 0
+    let n = Int.min xs.length ys.length
+    for i in 0 ..< n do total = total + xs[i] * ys[i]
+    total
+
+def fp_dot_fold2 :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.fold2 (\acc x y -> acc + x * y) 0 xs ys
+
+def fp_dot_map2_sum :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\x y -> x * y) xs ys |> Array.sum
+
+def fp_dot_zip :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.zip xs ys |> Array.fold (\acc (x, y) -> acc + x * y) 0
+
+def fp_dot_rec :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    let rec go = \i acc ->
+        | i >= xs.length || i >= ys.length -> acc
+        | otherwise -> go (i + 1) (acc + xs[i] * ys[i])
+    go 0 0
+
+// --- build an output array: ys[i] = xs[i] * 3 + i, then checksum = ys[n/2] + ys.length ---
+def checksum :: ref [i64] -> i64 = \ys -> if ys.length == 0 then 0 else ys[ys.length / 2] + ys.length
+
+def imp_build :: ref [i64] -> i64 = \xs ->
+    let mut out = Array.zero_create xs.length
+    for i in 0 ..< xs.length do Array.write i (xs[i] * 3 + i) (ref mut out)
+    checksum (ref out)
+
+def fp_build_mapi :: ref [i64] -> i64 = \xs ->
+    let out = Array.mapi (\i x -> x * 3 + i) xs
+    checksum (ref out)
+
+def fp_build_init :: ref [i64] -> i64 = \xs ->
+    let out = Array.init xs.length (\i -> xs[i] * 3 + i)
+    checksum (ref out)
+
+def fp_build_map_map :: ref [i64] -> i64 = \xs ->
+    let out = xs |> Array.map (\x -> x * 3) |> Array.mapi (\i x -> x + i)
+    checksum (ref out)
+
+// --- filter into a new array (kept: even), checksum ---
+def imp_filter :: ref [i64] -> i64 = \xs ->
+    let mut out = Vec.with_cap xs.length
+    for v in xs do
+        if (v & 1) == 0 then Vec.push_mut (v * 3 + 1) (ref mut out)
+    let arr = Vec.to_array out
+    checksum (ref arr)
+
+def fp_filter_map :: ref [i64] -> i64 = \xs ->
+    let arr = xs |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v * 3 + 1)
+    checksum (ref arr)
+
+def fp_choose :: ref [i64] -> i64 = \xs ->
+    let arr = Array.choose (\v -> if (v & 1) == 0 then Maybe.Some (v * 3 + 1) else Maybe.None) xs
+    checksum (ref arr)
+
+// --- prefix sums: like Array.scan, the result has the initial state first (n + 1 elements) ---
+def imp_scan :: ref [i64] -> i64 = \xs ->
+    let mut out = Array.zero_create (xs.length + 1)
+    let mut acc = 0
+    for i in 0 ..< xs.length do
+        acc = acc + xs[i]
+        Array.write (i + 1) acc (ref mut out)
+    checksum (ref out)
+
+def fp_scan :: ref [i64] -> i64 = \xs ->
+    let out = Array.scan (\acc x -> acc + x) 0 xs
+    checksum (ref out)
+
+// --- exists / count / max: early exit and non-fold reductions over a mapped array ---
+def imp_count :: ref [i64] -> i64 = \xs ->
+    let mut c = 0
+    for v in xs do
+        if ((v * 3 + 1) & 7) == 0 then c = c + 1
+    c
+
+def fp_count :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.count (\v -> (v & 7) == 0)
+
+def imp_max :: ref [i64] -> i64 = \xs ->
+    let mut m = (0 - 9223372036854775807)
+    for v in xs do
+        let w = v * 3 + 1
+        if w > m then m = w
+    m
+
+def fp_max :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.max
+
+def fp_max_fold :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.fold (\m w -> if w > m then w else m) (0 - 9223372036854775807)
+
+def run :: own i64 -> ref [i64] -> ref [i64] -> i64 = \mode xs ys ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_dot xs ys
+    | 2 -> fp_dot_fold2 xs ys
+    | 3 -> fp_dot_map2_sum xs ys
+    | 4 -> fp_dot_zip xs ys
+    | 5 -> fp_dot_rec xs ys
+    | 10 -> imp_build xs
+    | 11 -> fp_build_mapi xs
+    | 12 -> fp_build_init xs
+    | 13 -> fp_build_map_map xs
+    | 20 -> imp_filter xs
+    | 21 -> fp_filter_map xs
+    | 22 -> fp_choose xs
+    | 30 -> imp_scan xs
+    | 31 -> fp_scan xs
+    | 40 -> imp_count xs
+    | 41 -> fp_count xs
+    | 50 -> imp_max xs
+    | 51 -> fp_max xs
+    | 52 -> fp_max_fold xs
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> mix i)
+        let ys = new [i64](count, \i -> mix (i + 77))
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref xs) (ref ys)
+        do! IO.puts total
+        0

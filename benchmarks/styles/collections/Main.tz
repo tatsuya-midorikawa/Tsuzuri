@@ -1,0 +1,109 @@
+// Paired styles (PX08): list reductions, binary search by recursion, generic code through a class, and a 2-D sum.
+// Usage: collections MODE N REPS (MODE 0 only builds the inputs; MODE 4 is quadratic until PR68).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- list: sum of v*3+1 for even v ----
+def imp_list :: ref [|i64|] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do
+        if (v & 1) == 0 then total = total + v * 3 + 1
+    total
+
+def fp_list_fold :: ref [|i64|] -> i64 = \xs ->
+    List.fold (\acc v -> if (v & 1) == 0 then acc + v * 3 + 1 else acc) 0 xs
+
+def fp_list_pipeline :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.filter (\v -> (v & 1) == 0) |> List.map (\v -> v * 3 + 1) |> List.fold (\acc v -> acc + v) 0
+
+def rec list_go :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> list_go rest (if (v & 1) == 0 then acc + v * 3 + 1 else acc)
+
+def fp_list_match :: ref [|i64|] -> i64 = \xs -> list_go (List.copy xs) 0
+
+// ---- binary search: count how many of the first K probes are found ----
+def imp_bsearch :: ref [i64] -> own i64 -> bool = \sorted key ->
+    let mut lo = 0
+    let mut hi = sorted.length
+    while lo < hi do
+        let mid = lo + (hi - lo) / 2
+        if sorted[mid] < key then lo = mid + 1 else hi = mid
+    lo < sorted.length && sorted[lo] == key
+
+def rec bs_go :: ref [i64] -> own i64 -> own i64 -> own i64 -> bool = \sorted key lo hi ->
+    if lo >= hi then lo < sorted.length && sorted[lo] == key
+    else
+        let mid = lo + (hi - lo) / 2
+        if sorted[mid] < key then bs_go sorted key (mid + 1) hi else bs_go sorted key lo mid
+
+def fp_bsearch :: ref [i64] -> own i64 -> bool = \sorted key -> bs_go sorted key 0 sorted.length
+
+def imp_probe :: ref [i64] -> i64 = \sorted ->
+    let mut found = 0
+    for i in 0 ..< 200000 do
+        if imp_bsearch sorted (i * 7) then found = found + 1
+    found
+
+def fp_probe :: ref [i64] -> i64 = \sorted ->
+    Iter.range 0 200000 |> Iter.fold (\found i -> if fp_bsearch sorted (i * 7) then found + 1 else found) 0
+
+// ---- generic code through a user class ----
+record Sq { side: i64 }
+instance Shape<Sq> {
+    fn area s = s.side * s.side
+}
+
+def total_area :: Shape<'a> => ref ['a] -> i64 = \shapes ->
+    Array.foldr (\acc s -> acc + Shape.area s) 0 shapes
+
+def imp_area :: ref [Sq] -> i64 = \shapes ->
+    let mut total = 0
+    for i in 0 ..< shapes.length do total = total + shapes[i].side * shapes[i].side
+    total
+
+// ---- 2-D: sum of a[i][j] * (i + j) over rows x cols stored as array of arrays ----
+def imp_grid :: ref [[i64]] -> i64 = \grid ->
+    let mut total = 0
+    for i in 0 ..< grid.length do
+        for j in 0 ..< grid[i].length do total = total + grid[i][j] * (i + j)
+    total
+
+def fp_grid_mapi :: ref [[i64]] -> i64 = \grid ->
+    Array.mapir (\i row -> Array.mapi (\j v -> v * (i + j)) row |> Array.sum) grid |> Array.sum
+
+def run :: own i64 -> ref [|i64|] -> ref [i64] -> ref [Sq] -> ref [[i64]] -> i64 = \mode ls sorted shapes grid ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_list ls
+    | 2 -> fp_list_fold ls
+    | 3 -> fp_list_pipeline ls
+    | 4 -> fp_list_match ls
+    | 10 -> imp_probe sorted
+    | 11 -> fp_probe sorted
+    | 20 -> imp_area shapes
+    | 21 -> total_area shapes
+    | 30 -> imp_grid grid
+    | 31 -> fp_grid_mapi grid
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let ls = new [|i64|](count, \i -> mix i)
+        let sorted = new [i64](count, \i -> i * 3)
+        let shapes = new [Sq](count, \i -> Sq { side: i & 1023 })
+        let grid = new [[i64]](1000, \i -> new [i64](count / 1000, \j -> mix (i * 1000 + j)))
+        let mut total = 0
+        for _ in 0 ..< reps do total = total + run mode (ref ls) (ref sorted) (ref shapes) (ref grid)
+        do! IO.puts total
+        0

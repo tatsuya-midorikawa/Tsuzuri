@@ -1,0 +1,48 @@
+// Paired styles (PX08): one traversal of an owned list, to see how the cost grows with the length.
+// Usage: list-scaling MODE N (MODE 0 only builds the list; 1 for, 2 pattern, 3 List.tail, 4 ref pattern, 5 List.fold).
+
+def imp_for :: ref [|i64|] -> i64 = \xs ->
+    let mut total = 0
+    for v in xs do total = total + v
+    total
+
+def rec by_pattern :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_pattern rest (acc + v)
+
+def rec by_tail :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    if List.is_empty (ref xs) then acc
+    else
+        let v = List.head (ref xs)
+        by_tail (List.tail xs) (acc + v)
+
+def rec by_ref_pattern :: ref [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_ref_pattern (ref rest) (acc + v)
+
+def by_fold :: ref [|i64|] -> i64 = \xs -> List.fold (\acc v -> acc + v) 0 xs
+
+def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build (n - 1) (List.cons n acc)
+
+def main :: unit -> i32 = \() ->
+    let! args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let ls = build count [||]
+        let r = match mode with
+            | 0 -> 0
+            | 1 -> imp_for (ref ls)
+            | 2 -> by_pattern ls 0
+            | 3 -> by_tail ls 0
+            | 4 -> by_ref_pattern (ref ls) 0
+            | _ -> by_fold (ref ls)
+        do! IO.puts r
+        0
