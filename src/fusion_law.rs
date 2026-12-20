@@ -1013,7 +1013,7 @@ impl<'a> FusionCtx<'a> {
         })
     }
 
-    fn match_p1(&self, expr: &TypedExpr, elem_ty: &Type) -> Option<Producer> {
+    fn match_p1(&mut self, expr: &TypedExpr, elem_ty: &Type) -> Option<Producer> {
         let mut outer_prefix = Vec::new();
         let mut cur = expr;
         let (bindings, result) = loop {
@@ -1108,6 +1108,19 @@ impl<'a> FusionCtx<'a> {
         let effective_cap = if bounded && !saw_growing_push {
             cap
         } else {
+            if let Some(cap_expr) = cap {
+                let cap_span = cap_expr.span;
+                let cap_local = self.fresh_local("$fuse_cap", Type::I64, false, cap_span);
+                let cap_ref = TypedExpr {
+                    kind: TypedExprKind::Local(cap_local.id),
+                    ty: Type::I64,
+                    span: cap_span,
+                };
+                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, cap_span);
+                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, cap_span);
+                prefix_bindings.push((cap_local, cap_expr));
+                prefix_bindings.push((check_local, check));
+            }
             None
         };
 
@@ -1127,7 +1140,7 @@ impl<'a> FusionCtx<'a> {
     /// Matches a flat P1 builder whose `Vec.with_cap` / `Vec.empty`, pushes, and finish (`finish_expr`)
     /// are sibling bindings inside the same `Block`.
     fn match_flat_p1(
-        &self,
+        &mut self,
         preceding: &[(Local, TypedExpr)],
         finish_expr: &TypedExpr,
         elem_ty: &Type,
@@ -1174,16 +1187,31 @@ impl<'a> FusionCtx<'a> {
         if push_count == 0 {
             return None;
         }
+        let mut prefix_bindings = Vec::new();
         let effective_cap = if bounded && !saw_growing_push {
             cap
         } else {
+            if let Some(cap_expr) = cap {
+                let cap_span = cap_expr.span;
+                let cap_local = self.fresh_local("$fuse_cap", Type::I64, false, cap_span);
+                let cap_ref = TypedExpr {
+                    kind: TypedExprKind::Local(cap_local.id),
+                    ty: Type::I64,
+                    span: cap_span,
+                };
+                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, cap_span);
+                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, cap_span);
+                prefix_bindings.push((cap_local, cap_expr));
+                prefix_bindings.push((check_local, check));
+            }
             None
         };
+
         Some((
             b_idx,
             b_id,
             Producer::Builder {
-                prefix_bindings: Vec::new(),
+                prefix_bindings,
                 builder_id: b_id,
                 cap: effective_cap,
                 body_bindings,
@@ -1548,7 +1576,8 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::ForEach(fe)
                 if is_local_ref(&fe.source, t_id)
                     && !expr_mentions_local(&fe.body, t_id)
-                    && fe.local.id != t_id =>
+                    && fe.local.id != t_id
+                    && !borrow_may_escape_iteration(&fe.body, Some(fe.local.id), self.module) =>
             {
                 Some(Consumer::ForEach {
                     elem_local: fe.local.clone(),
@@ -1573,7 +1602,7 @@ impl<'a> FusionCtx<'a> {
                     &mut only_indexed,
                     &mut idx_outside_t,
                 );
-                if !only_indexed {
+                if !only_indexed || borrow_may_escape_iteration(&fr.body, None, self.module) {
                     return None;
                 }
                 let _ = allow_len;
@@ -1609,7 +1638,7 @@ impl<'a> FusionCtx<'a> {
                     &mut only_indexed,
                     &mut idx_outside_t,
                 );
-                if !only_indexed {
+                if !only_indexed || borrow_may_escape_iteration(&body, None, self.module) {
                     return None;
                 }
                 let Some(Type::Array(out_elem_ty)) = Some(&expr.ty) else {
@@ -1729,6 +1758,21 @@ impl<'a> FusionCtx<'a> {
                 .iter()
                 .all(|(_, e)| !writes_through_ref_mut(e) && !assigns_any(e, &p_reads))
         {
+            return None;
+        }
+        // E6 (reverse): P's body must not write through `ref mut` (outside its own builder) or
+        // assign any local read by `between_bindings`, `cap_bindings`, or `K`.
+        let mut c_reads = BTreeSet::new();
+        for (_, e) in &plan.between_bindings {
+            collect_locals(e, &mut c_reads);
+        }
+        collect_locals(plan.consumer.body_expr(), &mut c_reads);
+        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
+            for (_, e) in cap_bindings {
+                collect_locals(e, &mut c_reads);
+            }
+        }
+        if producer.writes_to_any_or_ref_mut(&c_reads) {
             return None;
         }
 
@@ -1953,12 +1997,10 @@ impl<'a> FusionCtx<'a> {
                 // Move `between_bindings` before the fused loop.
                 out_bindings.extend(plan.between_bindings);
 
-                // E7: WASM limited heap check before eliminating P2 allocation.
-                if self.options.wasm_limited_heap {
-                    let check = make_wasm_heap_fits_call(elem_ty.clone(), n_ref.clone(), p_span);
-                    let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
-                    out_bindings.push((u, check));
-                }
+                // E7 & native AllocationSize: validate length/byte-size before eliminating P2 allocation.
+                let check = make_wasm_heap_fits_call(elem_ty.clone(), n_ref.clone(), p_span);
+                let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
+                out_bindings.push((u, check));
 
                 match plan.consumer {
                     Consumer::NewArray {
@@ -1978,7 +2020,15 @@ impl<'a> FusionCtx<'a> {
                             span: c_span,
                         };
                         substitute_local(&mut elem_p, idx_local.id, &c_idx_expr);
-                        replace_indexed_access(&mut c_body, t_id, c_idx.id, &elem_p);
+                        // Bind the producer element once, unconditionally, before `c_body` so
+                        // producer traps run even on skipped branches and reads are not duplicated.
+                        let p_val = self.fresh_local("$fuse_p", elem_ty.clone(), false, p_span);
+                        let p_ref = TypedExpr {
+                            kind: TypedExprKind::Local(p_val.id),
+                            ty: elem_ty.clone(),
+                            span: p_span,
+                        };
+                        replace_indexed_access(&mut c_body, t_id, c_idx.id, &p_ref);
                         // Package as a single-arg closure-free `NewArray`? Wait: `NewArray` takes a
                         // function expression (`Closure`/`Function`). Emit a bounded builder loop
                         // with `Vec.with_cap n` / `Vec.__push_within` / `Vec.__into_array` so we
@@ -2007,7 +2057,7 @@ impl<'a> FusionCtx<'a> {
                         );
                         let loop_body = TypedExpr {
                             kind: TypedExprKind::Block {
-                                bindings: vec![(elem_tmp, c_body)],
+                                bindings: vec![(p_val, elem_p), (elem_tmp, c_body)],
                                 result: Box::new(push_call),
                             },
                             ty: Type::Unit,
@@ -2142,10 +2192,8 @@ impl<'a> FusionCtx<'a> {
                 out_bindings.extend(prefix_bindings);
                 out_bindings.extend(plan.between_bindings);
 
-                // E7: WASM limited heap check for bounded builder (first before loop, 2nd+ after).
-                if self.options.wasm_limited_heap
-                    && let Some(cap_expr) = cap.clone()
-                {
+                // E7 & native AllocationSize: validate bounded builder capacity (first before loop, 2nd+ after).
+                if let Some(cap_expr) = cap.clone() {
                     let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_expr, p_span);
                     if has_prior_heap_check {
                         trailing_heap_check = Some(check);
@@ -2594,6 +2642,38 @@ impl Producer {
             }
         }
         out
+    }
+
+    fn writes_to_any_or_ref_mut(&self, reads: &BTreeSet<usize>) -> bool {
+        match self {
+            Producer::Builder {
+                builder_id,
+                body_bindings,
+                ..
+            } => {
+                let mut inner = BTreeSet::new();
+                inner.insert(*builder_id);
+                for (l, e) in body_bindings {
+                    inner.insert(l.id);
+                    collect_inner_decls(e, &mut inner);
+                }
+                body_bindings.iter().any(|(_, e)| {
+                    writes_through_ref_mut_except(e, Some(*builder_id))
+                        || assigns_outer_in(e, reads, &inner)
+                })
+            }
+            Producer::Comprehension {
+                idx_local,
+                elem_body,
+                ..
+            } => {
+                let mut inner = BTreeSet::new();
+                inner.insert(idx_local.id);
+                collect_inner_decls(elem_body, &mut inner);
+                writes_through_ref_mut_except(elem_body, None)
+                    || assigns_outer_in(elem_body, reads, &inner)
+            }
+        }
     }
 }
 
@@ -3223,13 +3303,144 @@ fn collect_mutated(expr: &TypedExpr) -> BTreeSet<usize> {
 }
 
 fn writes_through_ref_mut(expr: &TypedExpr) -> bool {
+    writes_through_ref_mut_except(expr, None)
+}
+
+fn writes_through_ref_mut_except(expr: &TypedExpr, allowed_local: Option<usize>) -> bool {
     match &expr.kind {
-        TypedExprKind::Borrow(_, true) => true,
-        TypedExprKind::Assign(place, val) => {
-            !matches!(place.kind, TypedExprKind::Local(_)) || writes_through_ref_mut(val)
+        TypedExprKind::Borrow(inner, true) => {
+            if let (Some(allowed), TypedExprKind::Local(id)) = (allowed_local, &inner.kind)
+                && *id == allowed
+            {
+                return false;
+            }
+            true
         }
-        _ => expr.children().into_iter().any(writes_through_ref_mut),
+        TypedExprKind::Assign(place, val) => {
+            !matches!(place.kind, TypedExprKind::Local(_))
+                || writes_through_ref_mut_except(val, allowed_local)
+        }
+        _ => expr
+            .children()
+            .into_iter()
+            .any(|c| writes_through_ref_mut_except(c, allowed_local)),
     }
+}
+
+fn collect_inner_decls(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    match &expr.kind {
+        TypedExprKind::Block { bindings, result } => {
+            for (l, e) in bindings {
+                out.insert(l.id);
+                collect_inner_decls(e, out);
+            }
+            collect_inner_decls(result, out);
+        }
+        TypedExprKind::ForRange(fr) => {
+            out.insert(fr.local.id);
+            collect_inner_decls(&fr.body, out);
+        }
+        TypedExprKind::ForEach(fe) => {
+            out.insert(fe.owner.id);
+            out.insert(fe.local.id);
+            collect_inner_decls(&fe.body, out);
+        }
+        TypedExprKind::Match(m) => {
+            out.insert(m.local.id);
+            for arm in &m.arms {
+                for alt in &arm.alternatives {
+                    for (l, _) in &alt.bindings {
+                        out.insert(l.id);
+                    }
+                }
+                if let Some(g) = &arm.guard {
+                    collect_inner_decls(g, out);
+                }
+                collect_inner_decls(&arm.body, out);
+            }
+        }
+        _ => {
+            for c in expr.children() {
+                collect_inner_decls(c, out);
+            }
+        }
+    }
+}
+
+fn assigns_outer_in(expr: &TypedExpr, reads: &BTreeSet<usize>, inner: &BTreeSet<usize>) -> bool {
+    match &expr.kind {
+        TypedExprKind::Assign(place, val) => {
+            let mut target = place.as_ref();
+            loop {
+                match &target.kind {
+                    TypedExprKind::Local(id) => {
+                        if !inner.contains(id) && reads.contains(id) {
+                            return true;
+                        }
+                        break;
+                    }
+                    TypedExprKind::Field(inner_p, _)
+                    | TypedExprKind::Index(inner_p, _)
+                    | TypedExprKind::Dereference(inner_p) => target = inner_p,
+                    _ => break,
+                }
+            }
+            assigns_outer_in(val, reads, inner)
+        }
+        _ => expr
+            .children()
+            .into_iter()
+            .any(|c| assigns_outer_in(c, reads, inner)),
+    }
+}
+
+fn borrow_may_escape_iteration(
+    expr: &TypedExpr,
+    elem_id: Option<usize>,
+    module: &CheckedModule,
+) -> bool {
+    let types = module.types();
+    let mut inner = BTreeSet::new();
+    if let Some(id) = elem_id {
+        inner.insert(id);
+    }
+    collect_inner_decls(expr, &mut inner);
+    fn walk(
+        expr: &TypedExpr,
+        inner: &BTreeSet<usize>,
+        elem_id: Option<usize>,
+        types: &crate::check::TypeContext<'_>,
+    ) -> bool {
+        match &expr.kind {
+            TypedExprKind::Assign(place, val) => {
+                let mut root = place.as_ref();
+                loop {
+                    match &root.kind {
+                        TypedExprKind::Local(id) => {
+                            if !inner.contains(id) && place.ty.carries_loans(types) {
+                                return true;
+                            }
+                            break;
+                        }
+                        TypedExprKind::Field(p, _)
+                        | TypedExprKind::Index(p, _)
+                        | TypedExprKind::Dereference(p) => root = p,
+                        _ => break,
+                    }
+                }
+                walk(val, inner, elem_id, types)
+            }
+            TypedExprKind::Closure(_, captures) => captures.iter().any(|c| {
+                c.ty.carries_loans(types) || elem_id.is_some_and(|id| expr_mentions_local(c, id))
+            }),
+            TypedExprKind::Return(val) if val.ty.carries_loans(types) => true,
+            _ => expr
+                .children()
+                .into_iter()
+                .any(|c| walk(c, inner, elem_id, types)),
+        }
+    }
+    walk(expr, &inner, elem_id, &types)
 }
 
 fn assigns_any(expr: &TypedExpr, reads: &BTreeSet<usize>) -> bool {

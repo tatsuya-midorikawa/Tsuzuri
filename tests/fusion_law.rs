@@ -423,3 +423,115 @@ test "user builder fusion" =
     );
     run_all_modes(source);
 }
+
+#[test]
+fn fusion_law_round1_soundness_and_trap_preservation() {
+    let value_source = r#"
+def escaped_elem_ref :: unit -> i64 = \() ->
+    let t = new [i64](3, \i -> (i + 1) * 100)
+    let mut saved: Maybe<ref i64> = Maybe.None
+    for x in t do
+        match saved with
+        | Maybe.None -> saved = Maybe.Some (ref x)
+        | Maybe.Some _ -> ()
+    match saved with
+    | Maybe.Some r -> deref r
+    | Maybe.None -> -1
+
+def reverse_dep :: ref [i64] -> i64 = \xs ->
+    let mut k = 0
+    let mut b = Vec.empty()
+    for x in xs do
+        k = k + 1
+        Vec.push_mut x (ref mut b)
+    let arr = Vec.to_array b
+    let mut total = 0
+    for _v in arr do total = total + k
+    total
+
+def p2_newarray_eval_once :: i64 -> i64 = \n ->
+    let mut calls = 0
+    let t = new [i64](n, \i -> { calls = calls + 1; i + 1 })
+    let out = new [i64](t.length, \i -> t[i] + t[i])
+    calls * 100 + out[0] + out[1]
+
+test "escaped element reference, reverse dependency, and eval-once preserve semantics" =
+    Test.equal (ref 100i64) (ref (escaped_elem_ref ()))
+    let xs = [1, 2, 3, 4]
+    Test.equal (ref 16i64) (ref (reverse_dep (ref xs)))
+    Test.equal (ref 206i64) (ref (p2_newarray_eval_once 2))
+"#;
+    run_all_modes(value_source);
+
+    let trap_source = r#"
+def growing_cap_traps :: i64 -> i64 = \divisor ->
+    let mut b = Vec.with_cap (10 / divisor)
+    for i in 0 ..< 3 do
+        Vec.push_mut i (ref mut b)
+    let arr = Vec.to_array b
+    let mut total = 0
+    for v in arr do total = total + v
+    total
+
+def neg_len_sum :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut total = 0
+    for v in t do total = total + v
+    total
+
+def p2_newarray_trap :: i64 -> [i64] = \n ->
+    let t = new [i64](n, \i -> 100 / i)
+    new [i64](t.length, \i -> if i == 0 then 0 else t[i])
+
+test "growing builder cap traps" =
+    match Domain.run (\() -> growing_cap_traps 0) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+
+test "negative length traps" =
+    match Domain.run (\() -> neg_len_sum (-1)) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+
+test "skipped-branch producer traps" =
+    match Domain.run (\() -> (p2_newarray_trap 3).length) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+"#;
+    run_native_modes(trap_source);
+
+    let native_ir = emit_test_ir(trap_source, false, llvm::Allocator::Counting, false);
+    let neg_native = fn_body(&native_ir, "neg_len_sum");
+    assert!(
+        neg_native.contains("@tz.builtin.$wasm.__heap_fits."),
+        "native neg_len_sum must call __heap_fits:\n{neg_native}"
+    );
+    let heap_fits_def = native_ir
+        .split("define internal i8 @tz.builtin.$wasm.__heap_fits.")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("missing @tz.builtin.$wasm.__heap_fits definition");
+    assert!(
+        heap_fits_def.contains("icmp slt i64 %count, 0")
+            && heap_fits_def.contains("udiv i64 9223372036854775807"),
+        "native __heap_fits must validate negative length and byte-size overflow:\n{heap_fits_def}"
+    );
+    let wasm_ir = emit_test_ir(trap_source, true, llvm::Allocator::Counting, false);
+    let neg_wasm = fn_body(&wasm_ir, "neg_len_sum");
+    assert!(
+        neg_wasm.contains("@tz.builtin.$wasm.__heap_fits.")
+            && wasm_ir.contains("@tz.wasm.heap_fits("),
+        "wasm neg_len_sum must retain heap_fits check:\n{neg_wasm}"
+    );
+    let value_ir = emit_test_ir(value_source, false, llvm::Allocator::Counting, false);
+    let escaped = fn_body(&value_ir, "escaped_elem_ref");
+    assert!(
+        escaped.contains("@tz.alloc(") || escaped.contains("alloca [3 x i64]"),
+        "escaping element borrow must NOT fuse:\n{escaped}"
+    );
+    let rev = fn_body(&value_ir, "reverse_dep");
+    assert!(
+        rev.contains("Vec.to_array"),
+        "reverse dependency (P mutating local read by C) must NOT fuse:\n{rev}"
+    );
+}
