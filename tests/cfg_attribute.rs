@@ -41,6 +41,7 @@ fn analyze_modules_for(
         edition: Edition::LATEST,
         package: None,
         scope: None,
+        orphan_as_dependency: false,
         target,
     };
     let inputs: Vec<_> = sources

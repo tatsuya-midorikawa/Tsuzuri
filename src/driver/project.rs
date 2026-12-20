@@ -44,6 +44,8 @@ pub struct Project {
     /// `.tzlib` and the content hash of a package hold them. Their spans count on from the
     /// manifests (`Project::inactive_index`).
     pub inactive: Vec<SourceFile>,
+    /// E35: whether `validate_orphan_instance` treats the root package as a dependency package.
+    pub orphan_as_dependency: bool,
 }
 
 #[derive(Debug)]
@@ -2247,6 +2249,7 @@ impl Project {
             target,
             cache_target,
             inactive,
+            orphan_as_dependency: false,
         })
     }
 
@@ -2544,6 +2547,7 @@ impl Project {
             target: TargetProfile::host(),
             cache_target: None,
             inactive: Vec::new(),
+            orphan_as_dependency: false,
         }
     }
 
@@ -2848,6 +2852,7 @@ impl Project {
                 package: self.dependency_package(source),
                 scope: self.scope(source),
                 target: self.target,
+                orphan_as_dependency: self.orphan_as_dependency,
             })
             .collect()
     }

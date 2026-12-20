@@ -1665,7 +1665,7 @@ fn validate_orphan_instance(
         ));
     }
     let declared = class.provenance != Provenance::Generated;
-    let Some(package) = names.dependency(module).filter(|_| declared) else {
+    let Some(package) = names.orphan_package(module).filter(|_| declared) else {
         return Ok(());
     };
     let own =

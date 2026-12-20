@@ -3155,6 +3155,8 @@ pub struct ModuleInput<'a> {
     pub package: Option<&'a crate::package::PackageId>,
     /// What the module's code may name (E30, `SourceInput::scope`).
     pub scope: Option<&'a crate::package::PackageScope>,
+    /// E35: treat the root package as a dependency for the orphan-instance rule only.
+    pub orphan_as_dependency: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -4723,6 +4725,7 @@ pub fn check(program: &Program) -> Result<CheckedModule, Diagnostic> {
         edition: crate::syntax::Edition::E2026,
         package: None,
         scope: None,
+        orphan_as_dependency: false,
     }])
 }
 
@@ -4789,6 +4792,8 @@ struct Names {
     borrowing_modules: BTreeSet<String>,
     module_editions: BTreeMap<String, crate::syntax::Edition>,
     root_user_modules: BTreeSet<String>,
+    /// E35: modules whose root package is checked with the dependency orphan-instance rule.
+    orphan_as_dependency: BTreeSet<String>,
     modules: BTreeMap<String, ModuleOrigin>,
     /// Module keys by full name (`Namespace.File`), and each module's namespace by key. The
     /// full name of a module of a package that shares its namespace starts with the package's
@@ -6059,6 +6064,11 @@ fn check_modules_collect(
     names.root_user_modules = modules
         .iter()
         .filter(|input| input.origin == ModuleOrigin::User && input.package.is_none())
+        .map(|input| input.name.to_owned())
+        .collect();
+    names.orphan_as_dependency = modules
+        .iter()
+        .filter(|input| input.origin == ModuleOrigin::User && input.orphan_as_dependency)
         .map(|input| input.name.to_owned())
         .collect();
     let mut sources: BTreeMap<&str, (usize, ModuleOrigin)> = BTreeMap::new();

@@ -118,6 +118,18 @@ impl Names {
             .filter(|_| !self.root_user_modules.contains(module))
     }
 
+    /// The `PackageScope::index` of the package that `validate_orphan_instance` treats as owning
+    /// `module` (E30, E35): dependency packages always, and the root package when
+    /// `orphan_as_dependency` is enabled (`build --emit tzlib`, `publish`, `.tzlib` `check`/`audit`).
+    pub(in crate::check) fn orphan_package(&self, module: &str) -> Option<usize> {
+        self.dependency(module).or_else(|| {
+            self.orphan_as_dependency
+                .contains(module)
+                .then(|| self.owner(module))
+                .flatten()
+        })
+    }
+
     /// Module keys by the full name that code in `requester` writes: with several packages
     /// those in sight of its package (E30), and every module otherwise.
     pub(in crate::check) fn modules_in_sight(&self, requester: &str) -> &BTreeMap<String, String> {

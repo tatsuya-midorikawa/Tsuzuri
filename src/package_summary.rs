@@ -2383,6 +2383,7 @@ mod tests {
                     package: dependency.then_some(&self.package),
                     scope: None,
                     target: crate::target::TargetProfile::host(),
+                    orphan_as_dependency: false,
                 })
                 .collect()
         }

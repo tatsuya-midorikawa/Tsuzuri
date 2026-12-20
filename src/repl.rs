@@ -1031,6 +1031,7 @@ fn analyze(
                 package: source.package.as_ref(),
                 scope: None,
                 target: project.target,
+                orphan_as_dependency: false,
             })
             .collect();
         crate::analyze_inputs_indexed_all(&inputs, semantic.as_mut())

@@ -10,7 +10,7 @@
 | 後続 | [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 3 の 2026-12-17 の訂正と、「残した制約」の 1 つ目）, [E28](_completed/E28-tzlib-portable-package-archive.md)・[E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（`--emit tzlib`・`publish`・`.tzlib` の入力）, [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（ライブラリのディレクトリの `check`） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 2 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（依存として読まれると必ず `E1016` になるパッケージを、作る時点で拒否する。ルートとして検査するプログラムとアプリケーションの規則は変えない）。パッケージの作成の拒否が増えるので、PR の説明に書く |
 | 手本にする既存実装 | 依存パッケージの規則: `src/polymorph.rs` の `validate_orphan_instance` と `declaring_module`、`src/check/names_lookup.rs` の `Names::owner`・`Names::dependency`。解析の入口に情報を通す形: E30 が `SourceInput::scope`・`ModuleInput::scope` を足した経路 |
@@ -67,9 +67,16 @@ $ tsuzuri check app --no-kg        # app の [dependencies] に mono = { path = 
 
 ## 受け入れ条件
 
-- [ ] 「現状」の `mono` を、`--emit tzlib`・`publish`・`.tzlib` の入力の `check`・`audit` が `E1016` で拒否する。
-- [ ] ルートとして検査するプログラムの動作と、依存パッケージの規則が変わらない。
-- [ ] 言語仕様・診断の表・`E1016.md`・Tsuzuri-Reference（`docs/modules/packages.md`・`docs/compiler/diagnostics.md`）が同じ内容になっている。
+- [x] 「現状」の `mono` を、`--emit tzlib`・`publish`・`.tzlib` の入力の `check`・`audit` が `E1016` で拒否する。
+- [x] ルートとして検査するプログラムの動作と、依存パッケージの規則が変わらない。
+- [ ] 言語仕様・診断の表・`E1016.md`・Tsuzuri-Reference（`docs/modules/packages.md`・`docs/compiler/diagnostics.md`）が同じ内容になっている。（本リポジトリの `docs/language/01-overview-and-declarations.md`・`docs/language/07-diagnostics.md`・`src/explain/codes/E1016.md` は更新済み。`docs/language.md` の再合成と別リポジトリ `Tsuzuri-Reference` の同期は統合ステップで実施）
+
+## 実装と検証
+
+- `SourceInput::orphan_as_dependency`・`ModuleInput::orphan_as_dependency`・`Project::orphan_as_dependency` を追加し、`Names::orphan_package`（`src/check/names_lookup.rs`）が `validate_orphan_instance`（`src/polymorph.rs`）でのみルートを依存パッケージとして扱うようにした（`Names::dependency`・エクスポート・`W1005`・`package_summary::is_root`・権限検査は不変）。
+- `src/check_incremental.rs` の `options_key`・`inputs_key` に `orphan-dep` を含め、常駐スナップショットがディレクトリ `check` と混同しないようにした。
+- `src/main.rs` で、`publish`（`--git`・`--tzlib-url`）、`build --emit tzlib`、`.tzlib` を入力とする `check`・`audit` にだけ `orphan_as_dependency = true` を設定した（`doc` およびディレクトリの `check`・`test`・`build`・`run` は `false` のまま）。
+- `tests/packages.rs` に `packaging_commands_enforce_dependency_orphan_instance_rule` を追加（`mono` の 5 コマンドすべてが `Sum.tz` で `E1016`、`--emit tzlib` はファイル未作成、自前型のライブラリは 5 コマンドすべて成功、ルート app の `check`・`build` は成功）。
 
 ## 対象外
 

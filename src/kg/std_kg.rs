@@ -31,6 +31,7 @@ fn inputs() -> Vec<SourceInput<'static>> {
             package: None,
             scope: None,
             target: crate::target::TargetProfile::host(),
+            orphan_as_dependency: false,
         })
         .collect()
 }
