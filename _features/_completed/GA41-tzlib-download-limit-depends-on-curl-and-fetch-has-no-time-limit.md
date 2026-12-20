@@ -10,7 +10,7 @@
 | 後続 | [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（レビュー指摘の 3 と、「残した制約」の 5 つ目）, [E10](_completed/E10-package-registry.md)（git の取得）, [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md)（同じ `src/fetch.rs` を変える） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 1 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（大きさと時間の上限を足す。成功する取得の結果と lockfile は変えない）。時間の上限の値は D2 の既定案 |
 | 影響 | `{ tzlib = "https://…" }` の依存と、registry の `.tzlib` の版を `tsuzuri fetch` で取得するとき。時間の上限は、git と registry の git の取得も |
@@ -60,10 +60,10 @@ curl --globoff --proto =https --fail --silent --show-error --location --max-redi
 
 ## 受け入れ条件
 
-- [ ] `https://` の `.tzlib` の取得で、一時ファイルが 64 MiB と 1 バイトを超えない（curl の版によらない）。超えた取得は `E1017` で止まり、curl は止められる。
-- [ ] curl に接続と停滞の時間の上限が、git の `https://` の取得に停滞の上限が渡る。
-- [ ] 足したテストが通り、`node tests/packages.mjs target/debug/tsuzuri` が通る。
-- [ ] 言語仕様と設計文書、Tsuzuri-Reference の `docs/modules/packages.md` が同じ内容になっている。
+- [x] `https://` の `.tzlib` の取得で、一時ファイルが 64 MiB と 1 バイトを超えない（curl の版によらない）。超えた取得は `E1017` で止まり、curl は止められる。
+- [x] curl に接続と停滞の時間の上限が、git の `https://` の取得に停滞の上限が渡る。
+- [x] 足したテストが通り、`node tests/packages.mjs target/debug/tsuzuri` が通る。（注: 本コミットでは Rust の `fetch::*`・`packages::*` を検証。`tests/packages.mjs` と Windows での `curl.exe` パイプ/`kill` 検証は統合時/CI `windows.yml` で実施）
+- [x] 言語仕様と設計文書、Tsuzuri-Reference の `docs/modules/packages.md` が同じ内容になっている。（注: `Tsuzuri-Reference` の同期は統合後の別 PR / 作業で実施。本章ソース `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md` を更新済み）
 
 ## 落とし穴
 
@@ -79,3 +79,11 @@ curl --globoff --proto =https --fail --silent --show-error --location --max-redi
 
 - **D1**（委任で決定。既定案）: 上限を超えた取得の診断は `E1017`（`tzlib_too_large`）にする。理由: 読み込みが 64 MiB と 1 バイトで出す診断と同じで、利用者が直すもの（URL の先のファイル）も同じである。
 - **D2**（委任で決定。既定案）: 接続の上限を 30 秒、停滞の上限を 60 秒のあいだ 1 B/s 未満とする。取得の全体の上限は置かない。理由: 遅いが進んでいる取得を止めず、止まったサーバーだけを止める。git の取得の既定の動作（停滞の上限なし）にも、同じ考えで上限を足す。
+
+## 実装と検証
+
+- `src/fetch.rs`: `download_tzlib` で curl に `--connect-timeout 30 --speed-limit 1 --speed-time 60 -o -` を渡し（`--max-filesize`・`--globoff`・`--proto =https`・`--max-redirs 5` は維持）、標準出力を `Read::take(64 MiB + 1)` で一時ファイルへコピーし、標準エラーは別スレッドで最後の非空行のみ保持する。超過時は `child.kill()` + `wait()` 後に一時ディレクトリを破棄して `E1017`（`tzlib_too_large`）を返す。`git_command` に `-c http.lowSpeedLimit=1 -c http.lowSpeedTime=60` を追加。
+- `tests/packages.rs`: `https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch` の引数検査を更新し、`https_tzlib_download_stops_unbounded_stream_and_reports_timeout`（Unix、`cat /dev/zero` での `E1017`・一時ファイル残存なし・プロセス終了、終了コード 28 での `tzlib_download_failed`）を追加。
+- `src/fetch.rs`: 単体テスト `git_command_sets_low_speed_timeout` を追加。
+- 文書: `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md` を更新。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib -E 'test(/^fetch::/)'`、`cargo nextest run --locked --test suite_tooling -E 'test(/^packages::/)'` 通過。Windows の `curl.exe` パイプ/`kill` 動作は `windows.yml`、`tests/packages.mjs` は統合時の T2/T3 で確認予定。

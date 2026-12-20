@@ -458,9 +458,9 @@ geometry-core = { tzlib = "https://example.org/releases/geometry-core-1.2.0.tzli
 3. `content_sha256` が、項目の `sha256`（registry の版では index の `sha256`）と比べられます。
 4. 一致したときだけ、内容がビルドキャッシュの保存先の `packages/tzlib/<sha256>/` に展開されます。検証を通らなかったファイルは、ストアに残りません。
 
-curl は、環境変数 `TSUZURI_CURL` のプログラムです。未設定のときは、Windows では `%SystemRoot%\System32\curl.exe`（なければ PATH の `curl`）、ほかのホストでは PATH の `curl` です。引数は `--globoff --proto =https --fail --silent --show-error --location --max-redirs 5 --max-filesize 67108864 -o <一時ファイル> <URL>` です。`--globoff` を付けるので、URL の `[`・`]`・`{`・`}` は curl のパターンとして展開されず、書いたとおりの 1 つの URL だけが取得されます。`https` 以外へのリダイレクトには従いません。
+curl は、環境変数 `TSUZURI_CURL` のプログラムです。未設定のときは、Windows では `%SystemRoot%\System32\curl.exe`（なければ PATH の `curl`）、ほかのホストでは PATH の `curl` です。引数は `--globoff --proto =https --fail --silent --show-error --location --max-redirs 5 --connect-timeout 30 --speed-limit 1 --speed-time 60 --max-filesize 67108864 -o - <URL>` です。`--globoff` を付けるので、URL の `[`・`]`・`{`・`}` は curl のパターンとして展開されず、書いたとおりの 1 つの URL だけが取得されます。`https` 以外へのリダイレクトには従いません。接続が 30 秒を超えたとき、または 60 秒間 1 B/s 未満で停滞したときは curl が中断し、`E2007`（`tzlib_download_failed`）になります（遅くても進んでいる取得を止めないため、全体の `--max-time` は付けません）。git の `https://` の取得にも `-c http.lowSpeedLimit=1 -c http.lowSpeedTime=60` を渡します。
 
-読み込むのは、取得したファイルの先頭から 64 MiB と 1 バイトまでです（超えていれば `E1017`）。ダウンロードの大きさを止めるのは curl の `--max-filesize` です。curl 8.4.0 より前の版は、サーバーが `Content-Length` を送らない応答にこの上限を適用しません。その場合、一時ファイルは 64 MiB を超えて大きくなることがあります（一時ファイルは、コマンドの終わりに消されます）。
+取得のバイト列は curl の標準出力から 64 MiB と 1 バイトまで一時ファイルへ書き込み、超えた時点で curl を終了して一時ファイルを削除し、`E1017`（`tzlib_too_large`）を返します。このため、curl の版やサーバーの `Content-Length` の有無に依存せず、一時ファイルが 64 MiB と 1 バイトを超えることはありません（`--max-filesize` は `Content-Length` のある応答を curl 側で先に止めるために残しています）。
 
 取得できない（ファイルがない、通常ファイルでない、読む権限がない、curl が起動しない、curl が失敗した）ときは `E2007`（`tzlib_download_failed`）、`.tzlib` として読めないときは `E2007`（`tzlib_invalid`・`tzlib_checksum_mismatch`）か `E1017`（`tzlib_too_large`）、内容のハッシュが項目の `sha256` と違うときは `E2007`（`tzlib_checksum_mismatch`。registry の版では `registry_checksum_mismatch`）です。
 
