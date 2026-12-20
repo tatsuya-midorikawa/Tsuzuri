@@ -315,6 +315,13 @@ fn observe(
 ) -> Observation {
     let started = SystemTime::now();
     let directory = project_directory(input);
+    // Match `load_from_root_with`, which canonicalizes the root of a project with a manifest
+    // (including Windows `\\?\`), so the first scan and the post-load scan agree (GA36).
+    let directory = if fs::symlink_metadata(directory.join("Tsuzuri.toml")).is_ok() {
+        fs::canonicalize(&directory).unwrap_or(directory)
+    } else {
+        directory
+    };
     let (roots, project_root) = previous.map_or_else(
         || (vec![directory.clone()], directory.clone()),
         |previous| (previous.roots.clone(), previous.project_root.clone()),
@@ -456,11 +463,8 @@ mod tests {
         .unwrap();
         fs::write(root.join("Main.tz"), "Numbers::One.one() + 41\n").unwrap();
         let _in_memory = crate::tzlib::InMemoryScope::enter(true);
-        // The root as the load spells it (`fs::canonicalize`): the first scan of a project with
-        // a manifest given in another spelling finds every file added (GA36), and on Windows the
-        // spelling of `TemporaryDirectory` (`cache::real_path`, without `\\?\`) is another one.
-        let root = fs::canonicalize(&root).unwrap();
         let mut watcher = Watcher::new(&root, false);
+        let root = fs::canonicalize(&root).unwrap();
         assert_eq!(watcher.observation.failure, None);
         assert_eq!(
             watcher.observation.files.keys().collect::<Vec<_>>(),
@@ -808,6 +812,36 @@ mod tests {
                 .files
                 .contains_key(&root.join("Specs.tz"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_project_under_symlinked_parent_does_not_rerun_on_scan() {
+        let (temporary, root) = project();
+        fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        set_modified(
+            &root.join("Main.tz"),
+            SystemTime::now() - Duration::from_secs(3600),
+        );
+        set_modified(
+            &root.join("Tsuzuri.toml"),
+            SystemTime::now() - Duration::from_secs(3600),
+        );
+        let real_parent = temporary.path.join("real");
+        fs::create_dir(&real_parent).unwrap();
+        let nested = real_parent.join("app");
+        fs::rename(&root, &nested).unwrap();
+        let link = temporary.path.join("link");
+        std::os::unix::fs::symlink(&real_parent, &link).unwrap();
+        let via_link = link.join("app");
+        let mut watcher = Watcher::new(&via_link, false);
+        assert_eq!(watcher.observation.failure, None);
+        let later = SystemTime::now() + RACY * 2;
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
     }
 
     #[test]
