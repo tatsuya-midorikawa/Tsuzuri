@@ -212,7 +212,7 @@ fn an_arm_with_one_alternative_binds_without_a_slot() {
     assert!(slots(&body).is_empty(), "{body}");
     let key = defined(&body, "srem i64 %arg0, 7");
     defined(&body, &format!("icmp sgt i64 {key}, 4"));
-    defined(&body, &format!("mul i64 {key}, 2"));
+    defined(&body, &format!("mul nuw i64 {key}, 2"));
     defined(&body, &format!("add i64 {key}, {key}"));
 }
 

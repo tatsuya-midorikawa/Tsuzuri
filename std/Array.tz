@@ -353,7 +353,10 @@ def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
 ///     Array.iterr (\word -> assert (word.length > 0)) ["a", "bb"]
 /// ```
 def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
-    for value in values do action (ref value)
+    let mut index = 0
+    while index < values.length do
+        action (ref values[index])
+        index = index + 1
 
 /// Calls `action` on the index and the value of each element, in order.
 ///

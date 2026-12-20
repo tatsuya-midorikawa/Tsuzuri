@@ -1020,11 +1020,11 @@ fn writes_that_main_rejects_keep_their_diagnostics() {
     for (source, expected) in [
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_with_mut (\\x y -> x () - y ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (2, 1), Some((1962, 15)))][..],
+            &[("E1014", "borrow_conflict", (2, 1), Some((1986, 15)))][..],
         ),
         (
             "let mut arr = [\\() -> 2, \\() -> 1]\nArray.sort_by_mut (\\x -> x ()) (ref mut arr)\narr[0] ()",
-            &[("E1014", "borrow_conflict", (2, 1), Some((1975, 15)))][..],
+            &[("E1014", "borrow_conflict", (2, 1), Some((1999, 15)))][..],
         ),
     ] {
         // The place in the source, and the place in std/Array.tz that the note keeps.

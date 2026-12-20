@@ -1738,13 +1738,11 @@ test("C22 debug map of test runners", () => {
 });
 
 test("C23 entry facts invalidate callee unit when caller changes intersection", () => {
-  const helper = `module Helper
-@inline(never)
+  const helper = `@inline(never)
 def pick :: ref [i64] -> i64 -> i64
 fn pick xs i = xs[i]
 `;
-  const main = (idxExpr) => `using Helper
-def main :: unit -> i32 = \\() ->
+  const main = (idxExpr) => `def main :: unit -> i32 = \\() ->
     let xs = [10, 20, 30]
     let k = ${idxExpr}
     let v = if k >= 0 && k < xs.length then Helper.pick (ref xs) k else 0
@@ -1754,7 +1752,7 @@ def main :: unit -> i32 = \\() ->
   const space = workspace(0, { "Helper.tz": helper, "Main.tz": main("1") });
   // Initial build: Helper.pick is proven in bounds from Main's single call site.
   const firstUnits = space.captured((capture) => space.build([], { output: "first", env: { TSUZURI_TEST_CAPTURE: capture } }));
-  assert.ok(firstUnits.units.some((text) => text.includes("tz.fn.Helper.pick") && !text.includes("@llvm.trap")), "proven Helper.pick omits trap");
+  assert.ok(firstUnits.units.some((text) => /define [^\n]*@tz\.fn\.Helper\.pick\(/.test(text) && !text.includes("@llvm.trap")), "proven Helper.pick omits trap");
   space.compiled();
   // Edit Main without changing the proven intersection (still inside `k >= 0 && k < xs.length`):
   // Helper's unit stays cached and is NOT recompiled.
@@ -1764,8 +1762,7 @@ def main :: unit -> i32 = \\() ->
   assert.ok(sameCompiled.length >= 1, "Main recompiles");
   assert.equal(sameCompiled.length, 1, `only Main should recompile when intersection is unchanged, got ${sameCompiled.length}`);
   // Edit Main to add an unchecked call site: Helper.pick's entry fact disappears, so Helper's unit recompiles.
-  const widenedMain = `using Helper
-def main :: unit -> i32 = \\() ->
+  const widenedMain = `def main :: unit -> i32 = \\() ->
     let xs = [10, 20, 30]
     let! line = IO.gets ()
     let k = String.len (Maybe.or "1" line)
@@ -1775,7 +1772,7 @@ def main :: unit -> i32 = \\() ->
 `;
   writeFileSync(join(space.project, "Main.tz"), widenedMain);
   const widened = space.captured((capture) => space.build([], { output: "widened", env: { TSUZURI_TEST_CAPTURE: capture } }));
-  const recompiled = widened.units.filter((text) => text.includes("tz.fn.Helper.pick"));
+  const recompiled = widened.units.filter((text) => /define [^\n]*@tz\.fn\.Helper\.pick\(/.test(text));
   assert.equal(recompiled.length, 1, "Helper unit must recompile when caller widens intersection");
   assert.ok(recompiled[0].includes("@llvm.trap"), "widened Helper.pick restores bounds trap");
   const uncached = space.build(["--no-cache"], { output: "uncached", env: { TSUZURI_CODEGEN_UNITS: "single" } });
@@ -1784,7 +1781,7 @@ def main :: unit -> i32 = \\() ->
   assert.equal(a.stdout, b.stdout, "cached split and uncached single produce identical output");
   const widenedBytes = space.captured((capture) => space.build(["--no-cache"], { output: "widened-nocache", env: { TSUZURI_TEST_CAPTURE: capture } }));
   assert.deepEqual(
-    widenedBytes.units.filter((text) => text.includes("tz.fn.Helper.pick")),
+    widenedBytes.units.filter((text) => /define [^\n]*@tz\.fn\.Helper\.pick\(/.test(text)),
     recompiled,
     "Helper unit IR matches --no-cache build byte-for-byte",
   );

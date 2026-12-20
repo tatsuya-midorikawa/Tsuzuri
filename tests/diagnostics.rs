@@ -685,13 +685,14 @@ def two :: Iterator<'it, 'a> => ref mut 'it -> Maybe<('a * 'a)> = \\it ->
     );
     let std = include_str!("../std/Iter.tz");
     let kept = std
-        .find("    for item in iter do result = Maybe.Some item")
+        .find("\n    while true do\n        match Iterator.__step (ref mut it) with\n        | Step.Yield item -> result = Maybe.Some item")
+        .map(|at| at + "\n    while true do\n".len())
         .unwrap();
     assert_eq!(
         notes[0]["span"]["line"],
         std[..kept].matches('\n').count() + 1
     );
-    assert_eq!(notes[0]["span"]["column"], 5);
+    assert_eq!(notes[0]["span"]["column"], 31);
     assert_eq!(
         diagnostic["help"],
         "the standard library function cannot be used with these types here; call it with other types or write the loop at this call"
