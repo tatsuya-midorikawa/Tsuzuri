@@ -9350,3 +9350,134 @@ fn standalone_tzlib_fetch_and_lockfile_missing_messages() {
         "Tsuzuri.lock is missing; run tsuzuri fetch to download the registry and .tzlib url dependencies and record them",
     );
 }
+
+/// E35: packaging commands (`build --emit tzlib`, `publish --tzlib-url`, `publish --git`, and
+/// `.tzlib` inputs of `check` and `audit`) enforce the dependency orphan-instance rule (`E1016`)
+/// on the root package, while root directory `check`/`build` keep allowing it.
+#[test]
+fn packaging_commands_enforce_dependency_orphan_instance_rule() {
+    let scratch = Scratch::new("e35-orphan-packaging");
+    let mono_manifest = "[package]\nname = \"mono\"\nversion = \"1.0.0\"\n";
+    let mono_sum = "\
+instance Monoid<i64> {
+    let empty = \\() -> 0
+    fn combine a b = a + b
+}
+
+def twice :: i64 -> i64 = \\x -> x * 2
+";
+    scratch.write("mono/Tsuzuri.toml", mono_manifest);
+    scratch.write("mono/Sum.tz", mono_sum);
+    let mono_repo = scratch.repository("mono");
+    let mono_rev = mono_repo.commit(&[
+        ("Tsuzuri.toml", mono_manifest.as_bytes()),
+        ("Sum.tz", mono_sum.as_bytes()),
+    ]);
+    let mono_git = mono_repo.url();
+    let mono_dir = scratch.path("mono");
+    let mono_dir_s = mono_dir.to_str().unwrap();
+    let mono_tzlib = scratch.path("mono.tzlib");
+    let mono_tzlib_s = mono_tzlib.to_str().unwrap();
+    let mono_url = file_url(&mono_tzlib);
+
+    // `build --emit tzlib` rejects with `E1016` at `Sum.tz` and writes no output file.
+    let emit_out = scratch.tsuzuri(&["build", mono_dir_s, "--emit", "tzlib", "-o", mono_tzlib_s]);
+    assert_error(
+        &emit_out,
+        "E1016",
+        "needs a class or a type declared in this package",
+    );
+    assert!(
+        stderr(&emit_out).contains("Sum.tz"),
+        "{}",
+        stderr(&emit_out)
+    );
+    assert!(!mono_tzlib.exists(), "must not write .tzlib on E1016");
+
+    // Both `publish --tzlib-url` and `publish --git` reject with `E1016` at `Sum.tz`.
+    let pub_url = scratch.tsuzuri(&["publish", mono_dir_s, "--tzlib-url", &mono_url]);
+    assert_error(
+        &pub_url,
+        "E1016",
+        "needs a class or a type declared in this package",
+    );
+    assert!(stderr(&pub_url).contains("Sum.tz"), "{}", stderr(&pub_url));
+
+    let pub_git = scratch.tsuzuri(&[
+        "publish", mono_dir_s, "--git", &mono_git, "--rev", &mono_rev,
+    ]);
+    assert_error(
+        &pub_git,
+        "E1016",
+        "needs a class or a type declared in this package",
+    );
+    assert!(stderr(&pub_git).contains("Sum.tz"), "{}", stderr(&pub_git));
+
+    // Build a `.tzlib` archive directly to simulate an archive produced before E35, and verify
+    // `check mono.tzlib` and `audit mono.tzlib` both reject it with `E1016` at `Sum.tz`.
+    let loaded = tsuzuri::driver::Project::load_for_tests(&mono_dir).unwrap();
+    let bytes = tsuzuri::tzlib::package(&loaded).unwrap();
+    fs::write(&mono_tzlib, bytes).unwrap();
+    for args in [vec!["check", mono_tzlib_s], vec!["audit", mono_tzlib_s]] {
+        let out = scratch.tsuzuri(&args);
+        assert_error(
+            &out,
+            "E1016",
+            "needs a class or a type declared in this package",
+        );
+        assert!(
+            stderr(&out).contains("Sum.tz"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
+
+    // A library defining its own type and instance passes all 5 commands.
+    let good_manifest = "[package]\nname = \"good\"\nversion = \"1.0.0\"\n";
+    let good_sum = "\
+record Num { value: i64 }
+
+instance Monoid<Num> {
+    let empty = \\() -> Num { value: 0 }
+    fn combine a b = Num { value: a.value + b.value }
+}
+
+def make :: i64 -> Num = \\x -> Num { value: x }
+";
+    scratch.write("good/Tsuzuri.toml", good_manifest);
+    scratch.write("good/Sum.tz", good_sum);
+    let good_repo = scratch.repository("good");
+    let good_rev = good_repo.commit(&[
+        ("Tsuzuri.toml", good_manifest.as_bytes()),
+        ("Sum.tz", good_sum.as_bytes()),
+    ]);
+    let good_git = good_repo.url();
+    let good_dir = scratch.path("good");
+    let good_dir_s = good_dir.to_str().unwrap();
+    let good_tzlib = scratch.path("good.tzlib");
+    let good_tzlib_s = good_tzlib.to_str().unwrap();
+    let good_url = file_url(&good_tzlib);
+    assert_success(&scratch.tsuzuri(&["build", good_dir_s, "--emit", "tzlib", "-o", good_tzlib_s]));
+    assert!(good_tzlib.is_file());
+    assert_success(&scratch.tsuzuri(&["publish", good_dir_s, "--tzlib-url", &good_url]));
+    assert_success(&scratch.tsuzuri(&[
+        "publish", good_dir_s, "--git", &good_git, "--rev", &good_rev,
+    ]));
+    assert_success(&scratch.tsuzuri(&["check", good_tzlib_s]));
+    assert_success(&scratch.tsuzuri(&["audit", good_tzlib_s]));
+
+    // A root application directory with `instance Monoid<i64>` still passes `check` and `build`.
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        &format!("{mono_sum}\ndef main :: unit -> i32 = \\() -> 0\n"),
+    );
+    let app_dir = scratch.path("app");
+    let app_dir_s = app_dir.to_str().unwrap();
+    let app_out = scratch.path("app.out");
+    assert_success(&scratch.tsuzuri(&["check", app_dir_s]));
+    assert_success(&scratch.tsuzuri(&["build", app_dir_s, "-O0", "-o", app_out.to_str().unwrap()]));
+}

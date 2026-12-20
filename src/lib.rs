@@ -127,6 +127,10 @@ pub struct SourceInput<'a> {
     /// `@cfg` does not hold for it are left out after the parse. The target of a project, and the
     /// machine the compiler runs on for the entry points of the library.
     pub target: target::TargetProfile,
+    /// E35: whether `validate_orphan_instance` treats the root package as a dependency package
+    /// (`build --emit tzlib`, `publish`, and `.tzlib` inputs of `check` and `audit`). Does not
+    /// affect exports, `W1005`, `package_summary::is_root`, or capabilities.
+    pub orphan_as_dependency: bool,
 }
 
 /// Checks a source with the stable 2026 convention. Use [`analyze_with_edition`] to select a
@@ -220,6 +224,7 @@ pub fn analyze_modules_with_contracts(
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         })
         .chain(std_sources.iter().map(|(path, text)| SourceInput {
             path,
@@ -230,6 +235,7 @@ pub fn analyze_modules_with_contracts(
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         }))
         .collect();
     analyze_inputs_with_contracts(&inputs, None, None, parallel::Parallelism::library(), mode)
@@ -251,6 +257,7 @@ fn analyze_modules_in_edition(
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         })
         .chain(std_sources.iter().map(|(path, text)| {
             let std_edition = if stdlib::is_embedded_source(path, text) {
@@ -267,6 +274,7 @@ fn analyze_modules_in_edition(
                 package: None,
                 scope: None,
                 target: target::TargetProfile::host(),
+                orphan_as_dependency: false,
             }
         }))
         .collect();
@@ -1298,6 +1306,7 @@ fn module_inputs<'a>(
                 edition: input.edition,
                 package: input.package,
                 scope: input.scope,
+                orphan_as_dependency: input.orphan_as_dependency,
             },
         )
         .collect()
@@ -1808,6 +1817,7 @@ pub fn analyze_modules_with_semantics(
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -1818,6 +1828,7 @@ pub fn analyze_modules_with_semantics(
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         }))
         .collect();
     let mut index = check::semantic::SemanticIndex::default();
@@ -2076,6 +2087,7 @@ mod tests {
                 package: None,
                 scope: None,
                 target: target::TargetProfile::host(),
+                orphan_as_dependency: false,
             })
             .collect();
         run(&inputs)
@@ -2424,6 +2436,7 @@ mod tests {
                     package: None,
                     scope: None,
                     target: target::TargetProfile::host(),
+                    orphan_as_dependency: false,
                 })
                 .collect();
             (
@@ -2803,6 +2816,7 @@ mod tests {
                     package: None,
                     scope: None,
                     target: target::TargetProfile::host(),
+                    orphan_as_dependency: false,
                 })
                 .collect();
             let mut index = check::semantic::SemanticIndex::default();
@@ -3079,6 +3093,7 @@ mod tests {
             package: None,
             scope: None,
             target: target::TargetProfile::host(),
+            orphan_as_dependency: false,
         };
         let (result, stages) =
             parallel_stages(|| analyze_inputs_with(&[input], None, None, Parallelism::fixed(8)));

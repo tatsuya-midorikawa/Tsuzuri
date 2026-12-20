@@ -721,6 +721,7 @@ fn mixed_editions_keep_both_vector_push_abis_distinct() {
         edition,
         package: None,
         scope: None,
+        orphan_as_dependency: false,
     });
     let module = tsuzuri::check::check_modules(&inputs).unwrap();
     let output = llvm::emit(&module, llvm::Entry::Library).unwrap();

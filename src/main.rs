@@ -3537,8 +3537,8 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
             "publish requires a Tsuzuri.toml in the package directory",
         );
     }
-    // A published package must check like any library first.
-    let project = match Project::load_for_tests_with_parallelism(
+    // A published package must check like any library first, including the dependency orphan rule (E35).
+    let mut project = match Project::load_for_tests_with_parallelism(
         &input,
         tsuzuri::parallel::Parallelism::command_line(),
     ) {
@@ -3548,6 +3548,7 @@ fn publish_package(arguments: &[OsString]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    project.orphan_as_dependency = true;
     if let Err(errors) = project.analyze_all() {
         print_diagnostics(&errors, &project, json);
         return ExitCode::FAILURE;
@@ -3917,6 +3918,7 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
     let json = arguments.json;
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
     // E28, GA37: a `.tzlib` and a package directory without `Main.tz` have no entry.
+    let is_archive = tsuzuri::tzlib::is_archive(&arguments.path);
     let kind = Project::analysis_kind_for_check(&arguments.path, false);
     // E31: the sources of the named target are checked, and the others are read for their
     // extern declarations.
@@ -3926,13 +3928,14 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
             TargetProfile::from_target(target, triple)
         });
     let loaded = Project::load_for_target(&arguments.path, kind, target, cli_par);
-    let project = match loaded {
+    let mut project = match loaded {
         Ok(project) => project,
         Err(error) => {
             print_source_error(&error, json);
             return ExitCode::FAILURE;
         }
     };
+    project.orphan_as_dependency = is_archive;
     let module = match project.analyze_cached(true, kind) {
         Ok(module) => module,
         Err(errors) => {
@@ -4896,13 +4899,16 @@ fn cli(
         load(driver::AnalysisKind::Program)
     };
     drop(load_time);
-    let project = match loaded {
+    let mut project = match loaded {
         Ok(project) => project,
         Err(error) => {
             write_source_error(err, &error, arguments.json);
             return EXIT_FAILURE;
         }
     };
+    // E35: enforce the dependency orphan-instance rule when packaging (`--emit tzlib`) or
+    // checking a `.tzlib` archive (not `doc`, and not directory `check`/`build`/`run`/`test`).
+    project.orphan_as_dependency = package && arguments.action != Action::Doc;
     let mut project = tsuzuri::resident::DeferDrop::new(project);
     // E31, GA43: a `check`, `build`, `run`, or `test` for another target than the machine's own
     // writes no knowledge graph by default when `[sources]` or `@cfg` makes sources depend on the

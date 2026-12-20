@@ -184,6 +184,7 @@ pub(super) fn options_key(
         if let Some(scope) = m.scope {
             scope.hash(&mut hash);
         }
+        hash.field("orphan-dep", &[u8::from(m.orphan_as_dependency)]);
     }
     hash.finalize()
 }
@@ -228,6 +229,7 @@ fn inputs_key(
         hash.field("edition", &input.edition.0.to_le_bytes());
         // E32: the target decides which declarations under `@cfg` the parse keeps.
         hash.field("target", input.target.cache_key().as_bytes());
+        hash.field("orphan-dep", &[u8::from(input.orphan_as_dependency)]);
         if let Some(pkg) = input.package {
             hash.field("pkg-name", pkg.name.as_bytes());
             hash.field("pkg-root", pkg.root.as_os_str().as_encoded_bytes());
@@ -698,6 +700,7 @@ pub(super) fn try_reuse_or_update_inputs(
             edition: inputs[src].edition,
             package: inputs[src].package,
             scope: inputs[src].scope,
+            orphan_as_dependency: false,
         };
         if !warnings::deprecations(std::slice::from_ref(&single)).is_empty() {
             restore(snap);
@@ -750,6 +753,7 @@ pub(super) fn try_reuse_or_update_inputs(
                     edition: inputs[idx].edition,
                     package: inputs[idx].package,
                     scope: inputs[idx].scope,
+                    orphan_as_dependency: false,
                 }
             })
             .collect();

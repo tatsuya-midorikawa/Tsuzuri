@@ -1646,6 +1646,7 @@ mod tests {
             target: crate::target::TargetProfile::host(),
             cache_target: None,
             inactive: Vec::new(),
+            orphan_as_dependency: false,
         };
         let cumulative_err = windows_resources(&project, &staging).unwrap_err();
         assert_eq!(cumulative_err.code, "E2001");

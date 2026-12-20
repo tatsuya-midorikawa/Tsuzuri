@@ -103,6 +103,7 @@ fn build_template(
             edition: crate::syntax::Edition::LATEST,
             package: None,
             scope: None,
+            orphan_as_dependency: false,
         })
         .collect();
     super::build_std_template_inner(&rebound, parallelism)

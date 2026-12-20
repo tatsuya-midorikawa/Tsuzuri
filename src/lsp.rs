@@ -2006,6 +2006,7 @@ fn project_source_inputs<'a>(
             package: project.dependency_package(source),
             scope: project.scope(source),
             target: project.target,
+            orphan_as_dependency: false,
         })
         .collect()
 }
@@ -2796,6 +2797,7 @@ fn std_index() -> &'static SemanticIndex {
             package: None,
             scope: None,
             target: crate::target::TargetProfile::host(),
+            orphan_as_dependency: false,
         })
         .chain(
             crate::stdlib::SOURCES
@@ -2809,6 +2811,7 @@ fn std_index() -> &'static SemanticIndex {
                     package: None,
                     scope: None,
                     target: crate::target::TargetProfile::host(),
+                    orphan_as_dependency: false,
                 }),
         )
         .collect();

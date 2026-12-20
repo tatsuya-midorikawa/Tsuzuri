@@ -3789,6 +3789,7 @@ mod tests {
             target: crate::target::TargetProfile::host(),
             cache_target: None,
             inactive: Vec::new(),
+            orphan_as_dependency: false,
         };
         let options = BuildOptions::default();
         let links = crate::driver::LinkInputs::default();
@@ -4123,6 +4124,7 @@ mod tests {
             target: crate::target::TargetProfile::host(),
             cache_target: None,
             inactive: Vec::new(),
+            orphan_as_dependency: false,
         };
         let options = BuildOptions {
             emit: Emit::Object,
@@ -4906,6 +4908,7 @@ mod tests {
             target: crate::target::TargetProfile::host(),
             cache_target: None,
             inactive: Vec::new(),
+            orphan_as_dependency: false,
         };
         let links = crate::driver::LinkInputs::default();
         let frontend = InputFrontendSettings {
