@@ -5310,6 +5310,53 @@ impl Classes {
     /// call (`resolved_method`), for the calls whose receiver type has no type variable or
     /// unsolved part left, by class and method and then by that type. The arithmetic classes,
     /// whose calls specialization may pass through an adapter, and the intrinsic methods have none.
+    /// For `Iterator` method calls whose receiver is a concrete record type still carrying type
+    /// variables (e.g. `HashMap.Iter<'key, unit>` inside `HashSet.Iter::next`), returns the unique
+    /// unconstrained generic instance when its head covers every instantiation of that record.
+    fn generic_iterator_method(&self, class: usize, method: usize, ty: &Type) -> Option<usize> {
+        if self.declarations[class].name != "Iterator" {
+            return None;
+        }
+        let mut has_infer = false;
+        map_type(ty, &mut |part| {
+            has_infer |= matches!(part, Type::Infer(_));
+            part.clone()
+        });
+        if has_infer || const_type_expr::is_open_const_expr(ty) {
+            return None;
+        }
+        let Type::Tuple(parts) = ty else {
+            return None;
+        };
+        let [Type::Record(rec_id, args), _] = parts.as_slice() else {
+            return None;
+        };
+        let mut matched = None;
+        for instance in self.instances.iter().filter(|inst| inst.class == class) {
+            let Type::Tuple(head_parts) = &instance.head else {
+                continue;
+            };
+            let [Type::Record(head_id, head_args), _] = head_parts.as_slice() else {
+                continue;
+            };
+            if head_id != rec_id || head_args.len() != args.len() {
+                continue;
+            }
+            if matched.is_some() || !instance.constraints.is_empty() {
+                return None;
+            }
+            let mut seen = BTreeSet::new();
+            let all_distinct_vars = head_args
+                .iter()
+                .all(|arg| matches!(arg, Type::Variable(name) if seen.insert(name.as_str())));
+            if !all_distinct_vars {
+                return None;
+            }
+            matched = instance.methods.get(method).map(|(id, _)| *id);
+        }
+        matched
+    }
+
     pub(in crate::check) fn method_instances<'a>(
         &self,
         functions: impl IntoIterator<Item = &'a CheckedFunction>,
@@ -5325,14 +5372,20 @@ impl Classes {
                         .get(&(*class, *index))
                         .is_some_and(|known| known.contains_key(ty))
                         && !borrowed_arithmetic_class(&self.declarations[*class].name)
-                        && !ty.contains_unknown()
                         && !ty.contains_error()
-                        && let Some((id, _)) = self.resolved_method(*class, *index, ty, types)
                     {
-                        instances
-                            .entry((*class, *index))
-                            .or_default()
-                            .insert(ty.clone(), id);
+                        let resolved = if !ty.contains_unknown() {
+                            self.resolved_method(*class, *index, ty, types)
+                                .map(|(id, _)| id)
+                        } else {
+                            self.generic_iterator_method(*class, *index, ty)
+                        };
+                        if let Some(id) = resolved {
+                            instances
+                                .entry((*class, *index))
+                                .or_default()
+                                .insert(ty.clone(), id);
+                        }
                     }
                 }
                 expression

@@ -986,11 +986,21 @@ def fold :: own ('state -> ref 'key -> ref 'value -> 'state) -> own 'state -> re
         index = index + 1
     state
 
-private def rec iter_from :: ref HashMap<'key, 'value> -> own i64 -> Seq<(ref 'key * ref 'value)> = \map index -> Seq.defer (\() ->
-    if index < len map then (iter_from map (index + 1), Maybe.Some (ref map.entries[index].key, ref map.entries[index].value))
-    else (Seq.empty(), Maybe.None))
+record Iter<'key, 'value> { r } {
+    map: ref { r } HashMap<'key, 'value>,
+    index: i64
+}
 
-/// A sequence of references to the keys and values, in the order of the entries: the order of insertion, until a
+instance Iterator<Iter<'key, 'value>, (ref 'key * ref 'value)> {
+    fn next self =
+        let index = self.index
+        if index < len self.map then
+            self.index = index + 1
+            Maybe.Some (ref self.map.entries[index].key, ref self.map.entries[index].value)
+        else Maybe.None
+}
+
+/// An iterator of references to the keys and values, in the order of the entries: the order of insertion, until a
 /// `remove` moves the last entry into the place of the removed one.
 ///
 /// @complexity O(1)
@@ -1001,7 +1011,7 @@ private def rec iter_from :: ref HashMap<'key, 'value> -> own i64 -> Seq<(ref 'k
 /// for (_name, count) in HashMap.iter stock do total = total + deref count
 /// total
 /// ```
-def iter :: ref HashMap<'key, 'value> -> Seq<(ref 'key * ref 'value)> = \map -> iter_from map 0
+def iter { r } :: ref { r } HashMap<'key, 'value> -> Iter<'key, 'value> { r } = \map -> Iter { map, index: 0 }
 
 instance (Hash<'key>, Eq<'key>, Copy<'value>) => Index<HashMap<'key, 'value>, 'key, 'value> {
     fn index key self = deref (at_ref key self)

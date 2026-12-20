@@ -501,14 +501,29 @@ def fold :: own ('state -> ref 'key -> ref 'value -> 'state) -> own 'state -> re
         chunk = chunk + 1
     state
 
-private def rec iter_from :: ref Map<'key, 'value> -> i64 -> i64 -> Seq<(ref 'key * ref 'value)> = \map chunk offset -> Seq.defer (\() ->
-    if chunk < chunk_total map then
-        let entries = chunk_of map chunk
-        let next = if offset + 1 < Vec.len entries then iter_from map chunk (offset + 1) else iter_from map (chunk + 1) 0
-        (next, Maybe.Some (ref entries[offset].key, ref entries[offset].value))
-    else (Seq.empty(), Maybe.None))
+record Iter<'key, 'value> { r } {
+    map: ref { r } Map<'key, 'value>,
+    chunk: i64,
+    offset: i64
+}
 
-/// A sequence of references to the keys and values, in ascending key order.
+instance Iterator<Iter<'key, 'value>, (ref 'key * ref 'value)> {
+    fn next self =
+        let chunk = self.chunk
+        if chunk < chunk_total self.map then
+            let offset = self.offset
+            let entries = chunk_of self.map chunk
+            let item = (ref entries[offset].key, ref entries[offset].value)
+            if offset + 1 < Vec.len entries then
+                self.offset = offset + 1
+            else
+                self.chunk = chunk + 1
+                self.offset = 0
+            Maybe.Some item
+        else Maybe.None
+}
+
+/// An iterator of references to the keys and values, in ascending key order.
 ///
 /// @complexity O(1)
 ///
@@ -518,7 +533,7 @@ private def rec iter_from :: ref Map<'key, 'value> -> i64 -> i64 -> Seq<(ref 'ke
 /// for (key, value) in Map.iter map do text = $"{text}{key}={deref value};"
 /// text
 /// ```
-def iter :: ref Map<'key, 'value> -> Seq<(ref 'key * ref 'value)> = \map -> iter_from map 0 0
+def iter { r } :: ref { r } Map<'key, 'value> -> Iter<'key, 'value> { r } = \map -> Iter { map, chunk: 0, offset: 0 }
 
 /// Whether the chunks obey their rules: 1 to 1,024 entries in a single-layer `head` when `rest` is empty, or 1 to 512 entries
 /// per chunk with more than 256 entries in any two neighbours when `rest` is non-empty, strictly ascending keys, and `length`

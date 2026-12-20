@@ -234,7 +234,18 @@ def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys
 /// ```
 def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref HashSet<'key> -> 'state = \folder initial set -> HashMap.fold (\state key _unit -> folder state key) initial (ref set.map)
 
-/// A sequence of references to the keys, in the order of the entries of the underlying map.
+record Iter<'key> { r } {
+    inner: HashMap.Iter<'key, unit> { r }
+}
+
+instance Iterator<Iter<'key>, ref 'key> {
+    fn next self =
+        match Iterator.next (ref mut self.inner) with
+        | Maybe.Some (key, _unit) -> Maybe.Some key
+        | Maybe.None -> Maybe.None
+}
+
+/// An iterator of references to the keys, in the order of the entries of the underlying map.
 ///
 /// @complexity O(1)
 ///
@@ -244,4 +255,4 @@ def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref HashSet<'key
 /// for key in HashSet.iter set do total = total + key.length
 /// total
 /// ```
-def iter :: ref HashSet<'key> -> Seq<ref 'key> = \set -> Seq.map (\pair -> match pair with | (key, _unit) -> key) (HashMap.iter (ref set.map))
+def iter { r } :: ref { r } HashSet<'key> -> Iter<'key> { r } = \set -> Iter { inner: HashMap.iter (ref set.map) }

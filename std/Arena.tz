@@ -457,9 +457,19 @@ private def handle_at :: ref Arena<'a> -> own i64 -> Handle<'a> = \arena dense -
     let index = arena.owners[dense]
     Handle { arena: arena.id, index: index, generation: arena.slots[index].generation }
 
-private def rec iter_from :: ref Arena<'a> -> own i64 -> Seq<(Handle<'a> * ref 'a)> = \arena index -> Seq.defer (\() ->
-    if index < len arena then (iter_from arena (index + 1), Maybe.Some (handle_at arena index, ref arena.values[index]))
-    else (Seq.empty(), Maybe.None))
+record Iter<'a> { r } {
+    arena: ref { r } Arena<'a>,
+    index: i64
+}
+
+instance Iterator<Iter<'a>, (Handle<'a> * ref 'a)> {
+    fn next self =
+        let index = self.index
+        if index < len self.arena then
+            self.index = index + 1
+            Maybe.Some (handle_at self.arena index, ref self.arena.values[index])
+        else Maybe.None
+}
 
 /// The handles and values of the arena in dense order: insertion order until a removal moves the
 /// last value into the removed one's position.
@@ -472,4 +482,4 @@ private def rec iter_from :: ref Arena<'a> -> own i64 -> Seq<(Handle<'a> * ref '
 /// for (_handle, value) in Arena.iter arena do text = text + str (deref value)
 /// text
 /// ```
-def iter :: ref Arena<'a> -> Seq<(Handle<'a> * ref 'a)> = \arena -> iter_from arena 0
+def iter { r } :: ref { r } Arena<'a> -> Iter<'a> { r } = \arena -> Iter { arena, index: 0 }

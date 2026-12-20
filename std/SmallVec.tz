@@ -196,11 +196,21 @@ def at :: own i64 -> ref SmallVec<'a, N> -> ref 'a = \index values ->
     if values.spilled then Vec.at index (ref values.heap)
     else ref values.inline[index]
 
-private def rec iter_from :: ref SmallVec<'a, N> -> own i64 -> Seq<ref 'a> = \values index -> Seq.defer (\() ->
-    if index < values.len then (iter_from values (index + 1), Maybe.Some (at index values))
-    else (Seq.empty(), Maybe.None))
+record Iter<'a, const N: i64> { r } {
+    values: ref { r } SmallVec<'a, N>,
+    index: i64
+}
 
-/// A sequence of shared references to the elements in index order.
+instance Iterator<Iter<'a, N>, ref 'a> {
+    fn next self =
+        let index = self.index
+        if index < self.values.len then
+            self.index = index + 1
+            Maybe.Some (at index self.values)
+        else Maybe.None
+}
+
+/// An iterator of shared references to the elements in index order.
 ///
 /// @complexity O(1)
 ///
@@ -210,7 +220,7 @@ private def rec iter_from :: ref SmallVec<'a, N> -> own i64 -> Seq<ref 'a> = \va
 /// for x in SmallVec.iter v do total = total + deref x
 /// total
 /// ```
-def iter :: ref SmallVec<'a, N> -> Seq<ref 'a> = \values -> iter_from values 0
+def iter { r } :: ref { r } SmallVec<'a, N> -> Iter<'a, N> { r } = \values -> Iter { values, index: 0 }
 
 /// Clones `values`; allocates zero heap memory when inline.
 ///
