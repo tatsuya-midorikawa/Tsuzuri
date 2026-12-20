@@ -269,7 +269,7 @@ pub(super) struct PreparedCall {
 
 impl FunctionEmitter<'_, '_> {
     /// The storage in which the caller passes parameter `index`, which comes back in it.
-    fn lent_storage(index: usize) -> String {
+    pub(super) fn lent_storage(index: usize) -> String {
         format!("%arg{index}")
     }
 

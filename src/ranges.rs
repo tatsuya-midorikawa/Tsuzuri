@@ -9,10 +9,14 @@ use crate::check::{
 use crate::interval::Interval;
 use crate::syntax::{BinaryOp, UnaryOp};
 
+#[path = "ranges_entry.rs"]
+mod entry;
 #[path = "ranges_flow.rs"]
 mod flow;
 #[path = "ranges_intervals.rs"]
 mod intervals;
+
+pub(crate) use entry::{EntryFacts, EntryTable, entry_table};
 
 /// A function with more typed nodes than this gets no facts, so every check stays.
 pub(crate) const NODE_BUDGET: usize = 65_536;
@@ -144,6 +148,8 @@ pub(crate) struct RangeFacts {
     /// Carried signed integer parameters (`(param_index, local_id, bits)`) proven `>= 0` across
     /// all external calls and jumping self-tail back-edges (PR69 Phase 2).
     loop_non_negative: Vec<(usize, usize, u16)>,
+    /// Entry facts actually validated and applied to this function (PR72, read by audit mode).
+    applied_entry: EntryFacts,
 }
 
 /// What `enter_condition` pushed, for `leave_condition` to remove again.
@@ -169,16 +175,24 @@ pub(crate) fn analyze(
     analyze_within(module, function, NODE_BUDGET, intervals)
 }
 
-/// Like `analyze`, plus closed-function `initial` non-negative parameter candidates proven
-/// invariant across all jumping self-tail calls in `self_tail` (PR69 Phase 2, D4/D5).
-pub(crate) fn analyze_with_initial(
+/// Like `analyze`, plus `entry` facts proven across all call/construction sites of `function`
+/// (PR72, replacing PR69's `analyze_with_initial`).
+pub(crate) fn analyze_with_entry(
     module: &CheckedModule,
     function: &CheckedFunction,
     intervals: bool,
     self_tail: Option<&crate::self_tail::Plan>,
-    initial: &[usize],
+    entry: Option<&EntryFacts>,
 ) -> RangeFacts {
-    analyze_within_plan(module, function, NODE_BUDGET, intervals, self_tail, initial)
+    analyze_within_entry(
+        module,
+        function,
+        NODE_BUDGET,
+        intervals,
+        self_tail,
+        entry,
+        None,
+    )
 }
 
 fn analyze_within(
@@ -187,16 +201,30 @@ fn analyze_within(
     budget: usize,
     intervals: bool,
 ) -> RangeFacts {
-    analyze_within_plan(module, function, budget, intervals, None, &[])
+    analyze_within_entry(module, function, budget, intervals, None, None, None)
 }
 
-fn analyze_within_plan(
+fn count_nodes_within(body: &TypedExpr, budget: usize) -> Option<usize> {
+    let mut work = vec![body];
+    let mut nodes = 0usize;
+    while let Some(expression) = work.pop() {
+        nodes += 1;
+        if nodes > budget {
+            return None;
+        }
+        work.extend(expression.children());
+    }
+    Some(nodes)
+}
+
+fn analyze_within_entry(
     module: &CheckedModule,
     function: &CheckedFunction,
     budget: usize,
     intervals: bool,
     self_tail: Option<&crate::self_tail::Plan>,
-    initial: &[usize],
+    entry: Option<&EntryFacts>,
+    site_recorder: Option<&mut entry::SiteRecorder>,
 ) -> RangeFacts {
     let mut scan = Scan::default();
     for parameter in &function.parameters {
@@ -214,13 +242,132 @@ fn analyze_within_plan(
     }
     let indexes = scan.indexes;
     let mut facts = scan.finish(intervals);
-    if indexes || (self_tail.is_some() && !initial.is_empty()) {
-        flow::prove(module, function, &mut facts, self_tail, initial);
+    let initial: Vec<usize> =
+        entry.map_or_else(Vec::new, |e| e.loop_candidates.iter().copied().collect());
+    if indexes || (self_tail.is_some() && !initial.is_empty()) || site_recorder.is_some() {
+        flow::prove(
+            module,
+            function,
+            &mut facts,
+            self_tail,
+            &initial,
+            entry,
+            site_recorder,
+        );
+    } else if let Some(entry) = entry {
+        apply_entry_facts(function, &mut facts, entry);
     }
     facts
 }
 
+/// Validates and installs `entry` facts into `facts`, recording the subset actually applied so
+/// audit mode checks exactly the assumptions the proofs relied on (PR72 D1/D5).
+fn apply_entry_facts(function: &CheckedFunction, facts: &mut RangeFacts, entry: &EntryFacts) {
+    facts.applied_entry = EntryFacts::default();
+    for (&param_idx, &iv) in &entry.intervals {
+        let Some(param) = function.parameters.get(param_idx) else {
+            continue;
+        };
+        if !facts.fixed.contains(&param.id) {
+            continue;
+        }
+        let Type::Integer(bits, signed) = param.ty else {
+            continue;
+        };
+        let Some(int_ty) = crate::interval::Int::new(bits, signed) else {
+            continue;
+        };
+        let Some(clamped) = iv.meet(int_ty.full()) else {
+            continue;
+        };
+        if clamped == int_ty.full() {
+            continue;
+        }
+        let merged = match facts.values.get(&param.id).copied() {
+            Some(existing) => existing.meet(clamped).unwrap_or(clamped),
+            None => clamped,
+        };
+        facts.values.insert(param.id, merged);
+        facts.applied_entry.intervals.insert(param_idx, clamped);
+    }
+    for &(p_idx, k_idx) in &entry.in_bounds {
+        let (Some(param_p), Some(param_k)) = (
+            function.parameters.get(p_idx),
+            function.parameters.get(k_idx),
+        ) else {
+            continue;
+        };
+        if param_p.ty != Type::I64
+            || !facts.fixed.contains(&param_p.id)
+            || !is_tracked_collection(&param_k.ty)
+        {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.guards.push((param_p.id, target_k));
+        facts.applied_entry.in_bounds.insert((p_idx, k_idx));
+    }
+    for &(p_idx, k_idx) in &entry.upper_bounds {
+        let (Some(param_p), Some(param_k)) = (
+            function.parameters.get(p_idx),
+            function.parameters.get(k_idx),
+        ) else {
+            continue;
+        };
+        if param_p.ty != Type::I64
+            || !facts.fixed.contains(&param_p.id)
+            || !is_tracked_collection(&param_k.ty)
+        {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.upper_bounds.push(UpperBound {
+            local: param_p.id,
+            target: BoundTarget::Length(target_k),
+            scale: 1,
+            extra: 0,
+        });
+        facts.applied_entry.upper_bounds.insert((p_idx, k_idx));
+    }
+    for (&k_idx, &len) in &entry.min_lengths {
+        if len == 0 {
+            continue;
+        }
+        let Some(param_k) = function.parameters.get(k_idx) else {
+            continue;
+        };
+        if !is_tracked_collection(&param_k.ty) {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.min_lengths.push((target_k, len));
+        facts.applied_entry.min_lengths.insert(k_idx, len);
+    }
+}
+
 impl RangeFacts {
+    /// Entry facts that passed validation and were applied to this function (PR72 D5).
+    pub(crate) fn applied_entry(&self) -> &EntryFacts {
+        &self.applied_entry
+    }
     /// Carried signed integer parameters `(param_index, local_id, bits)` proven `>= 0` across
     /// entry and every jumping self-tail back-edge (PR69 Phase 2).
     pub(crate) fn loop_non_negative(&self) -> &[(usize, usize, u16)] {
@@ -311,6 +458,12 @@ impl RangeFacts {
             return None;
         }
         target(array).filter(|target| self.length_stable(target))
+    }
+
+    /// The tracked collection (`[T]`, `Vec<T>`, `string`, `utf8string`, refs to them, or slices)
+    /// that `argument` names, when its length cannot change here (PR72).
+    fn collection_target(&self, argument: &TypedExpr) -> Option<Target> {
+        target(argument).filter(|target| self.length_stable(target))
     }
 
     /// The `Vec<T>` that a `ref Vec<T>` argument of `Vec.at` names, when its length cannot change
@@ -1423,11 +1576,6 @@ fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bo
         && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
         && function.parameters.len() == 1
         && function.name.split(".$mono.").next() == Some("len")
-}
-
-/// Whether `expression` is a collection length accepted by `length_root` (PR69 Phase 2).
-pub(crate) fn is_collection_length(module: &CheckedModule, expression: &TypedExpr) -> bool {
-    length_root(module, expression).is_some()
 }
 
 /// `.length` or `Array.len` / `String.len` / `Utf8String.len` / `Vec.len`, returning
@@ -3199,5 +3347,99 @@ fn bad_other_slice a b key =
                 ("bad_other_slice", &[false]),
             ],
         );
+    }
+
+    #[test]
+    fn pr72_entry_facts_prove_all_four_kinds_and_respect_mutability() {
+        let source = "def by_interval :: i64 -> i64\n\
+            fn by_interval x =\n    let a = [10, 20, 30]\n    a[x]\n\
+            def by_in_bounds :: ref [i64] -> i64 -> i64\n\
+            fn by_in_bounds xs i = xs[i]\n\
+            def by_upper :: ref [i64] -> i64 -> i64\n\
+            fn by_upper xs i =\n    let mut total = 0\n    for j in 0 ..< i do\n        total = total + xs[j]\n    total\n\
+            def by_min_len :: ref [i64] -> i64 -> i64\n\
+            fn by_min_len xs h = xs[h & 3]\n\
+            def mutated_index :: ref [i64] -> i64 -> i64\n\
+            fn mutated_index xs mut i =\n    i = i + 1\n    xs[i]\n\
+            def shrink :: ref mut [i64] -> unit\n\
+            fn shrink _a = ()\n\
+            def lent_array :: ref mut [i64] -> i64 -> i64\n\
+            fn lent_array xs i =\n    shrink xs\n    xs[i]";
+        let module = crate::analyze_with_edition(source, crate::syntax::Edition::E2028)
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+        let check = |name: &str, entry: EntryFacts, expected_empty: bool, expected: &[bool]| {
+            let f = function(&module, name);
+            let mut facts = analyze_with_entry(&module, f, true, None, Some(&entry));
+            assert_eq!(facts.applied_entry().is_empty(), expected_empty, "{name}");
+            let mut verdicts = Vec::new();
+            walk(&module, &mut facts, &f.body, &mut verdicts);
+            assert_eq!(verdicts, expected, "{name}");
+        };
+
+        let mut interval_entry = EntryFacts::default();
+        interval_entry.intervals.insert(0, Interval::new(0, 2));
+        check("by_interval", interval_entry, false, &[true]);
+
+        let mut in_bounds_entry = EntryFacts::default();
+        in_bounds_entry.in_bounds.insert((1, 0));
+        check("by_in_bounds", in_bounds_entry, false, &[true]);
+
+        let mut upper_entry = EntryFacts::default();
+        upper_entry.upper_bounds.insert((1, 0));
+        check("by_upper", upper_entry, false, &[true]);
+
+        let mut min_len_entry = EntryFacts::default();
+        min_len_entry.min_lengths.insert(0, 4);
+        check("by_min_len", min_len_entry, false, &[true]);
+
+        let mut mut_idx_entry = EntryFacts::default();
+        mut_idx_entry.in_bounds.insert((1, 0));
+        check("mutated_index", mut_idx_entry, true, &[false]);
+
+        let mut lent_entry = EntryFacts::default();
+        lent_entry.in_bounds.insert((1, 0));
+        check("lent_array", lent_entry, true, &[false]);
+    }
+
+    #[test]
+    fn pr72_lambda_bodies_get_capture_facts_with_entry_table() {
+        let source = "def with_closure :: ref [i64] -> i64\n\
+            fn with_closure values =\n    let mut total = 0\n    for i in 0 .. values.length - 1 do\n        let read = \\unused -> values[i]\n        total = total + read 0\n    total";
+        let module = crate::analyze(source).unwrap();
+        let table = entry_table(&module);
+        assert!(table.len() >= 1, "expected entry facts for lifted lambda");
+        let mut checked = 0;
+        for (id, func) in module
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.module == "$lambda")
+        {
+            let mut facts = analyze_with_entry(&module, func, true, None, table.get(id));
+            let mut verdicts = Vec::new();
+            walk(&module, &mut facts, &func.body, &mut verdicts);
+            if !verdicts.is_empty() {
+                assert_eq!(verdicts, [true], "{}: {verdicts:?}", func.name);
+                checked += verdicts.len();
+            }
+        }
+        assert_eq!(checked, 1, "the closure body indexes once");
+    }
+
+    #[test]
+    fn pr72_when_guard_proves_arm_body_only() {
+        let source = "def guarded :: ref [i64] -> i64 -> i64\n\
+            fn guarded xs i =\n    match i with\n    | k when k >= 0 && k < xs.length -> xs[k]\n    | k -> xs[k]\n\
+            def multi :: ref [i64] -> i64 -> i64\n\
+            fn multi xs i =\n    match i with\n    | k when k >= 0 && k < xs.length -> xs[k]\n    | k when k >= 0 -> xs[k]\n    | _ -> 0";
+        let module = crate::analyze(source).unwrap();
+        for (name, expected) in [("guarded", &[true, false][..]), ("multi", &[true, false])] {
+            let f = function(&module, name);
+            let mut facts = analyze(&module, f, true);
+            let mut verdicts = Vec::new();
+            walk(&module, &mut facts, &f.body, &mut verdicts);
+            assert_eq!(verdicts, expected, "{name}");
+        }
     }
 }

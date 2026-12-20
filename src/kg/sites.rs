@@ -294,12 +294,14 @@ pub(crate) fn sites(
                                 .map(|(_, value)| Frame::Visit(value, true)),
                         );
                     }
-                    frames.extend(
-                        arm.guard
-                            .iter()
-                            .map(|guard| Frame::Visit(guard, projection)),
-                    );
+                    if let Some(guard) = &arm.guard {
+                        frames.push(Frame::Visit(guard, projection));
+                        frames.push(Frame::Enter(guard));
+                    }
                     frames.push(Frame::Visit(&arm.body, projection));
+                    if arm.guard.is_some() {
+                        frames.push(Frame::Leave);
+                    }
                 }
                 stack.extend(frames.into_iter().rev());
             }
