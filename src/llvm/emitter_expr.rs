@@ -249,17 +249,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             crate::self_tail::plan(self.function_id, self.function, &self.module.types())
         };
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
-        let initial = self
-            .globals
-            .initial_non_negative
-            .get(&self.function_id)
-            .map_or(&[][..], Vec::as_slice);
-        self.ranges = crate::ranges::analyze_with_initial(
+        let entry = self.globals.entry_facts.get(self.function_id);
+        self.ranges = crate::ranges::analyze_with_entry(
             self.module,
             self.function,
             self.globals.range_flags != RangeFlags::Off || self.overflow_counted,
             self.self_tail.as_ref(),
-            initial,
+            entry,
         );
         self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
         self.convention = self.own_convention();
@@ -272,18 +268,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // A14: the parameters pass on to the slot, which owns them; nothing drops here.
             self.dyn_dispatch(slot, slots);
         } else {
-            if self.globals.range_flags == RangeFlags::Audit && self.has_loop_prologue {
-                let candidates: Vec<(usize, u16)> = self
-                    .ranges
-                    .loop_non_negative()
-                    .iter()
-                    .map(|&(index, _, bits)| (index, bits))
-                    .collect();
-                for (index, bits) in candidates {
-                    let pname = self.param_name(index);
-                    let non_negative = self.value(format!("icmp sge i{bits} {pname}, 0"));
-                    self.guard(&non_negative, TrapKind::Overflow);
-                }
+            if self.globals.range_flags == RangeFlags::Audit {
+                self.emit_entry_audit_checks();
             }
             self.assume_parameter_lengths();
             let passed_on = self.parameters_passed_on();
@@ -517,6 +503,114 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             format!("%p{index}")
         } else {
             format!("%arg{index}")
+        }
+    }
+
+    fn audit_param_length(&mut self, index: usize) -> Option<String> {
+        let ty = self.function.parameters[index].ty.clone();
+        let comes_back = self.comes_back(index);
+        let raw = if comes_back {
+            Self::lent_storage(index)
+        } else {
+            self.param_name(index)
+        };
+        let inner = match &ty {
+            Type::Reference(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        let needs_load =
+            comes_back || (matches!(ty, Type::Reference(..)) && !ty.is_descriptor_ref());
+        let desc = if needs_load {
+            let desc_ty = self.ty(inner);
+            self.value(format!("load {desc_ty}, ptr {raw}"))
+        } else {
+            raw
+        };
+        match inner {
+            Type::String | Type::Utf8String => Some(self.string_length(inner, &desc)),
+            Type::Array(_) | Type::ArrayView(_) => {
+                Some(self.value(format!("extractvalue %tz.array {desc}, 1")))
+            }
+            Type::Vec(_) => Some(self.value(format!("extractvalue %tz.vec {desc}, 1"))),
+            _ => None,
+        }
+    }
+
+    /// Emits runtime checks for every entry fact applied to this function in audit mode (PR72 D5).
+    fn emit_entry_audit_checks(&mut self) {
+        let applied = self.ranges.applied_entry().clone();
+        let loop_candidates: Vec<(usize, u16)> = self
+            .ranges
+            .loop_non_negative()
+            .iter()
+            .map(|&(index, _, bits)| (index, bits))
+            .collect();
+        let mut checked_non_neg = BTreeSet::new();
+        for (index, iv) in &applied.intervals {
+            let Some(param) = self.function.parameters.get(*index) else {
+                continue;
+            };
+            let Type::Integer(bits, signed) = param.ty else {
+                continue;
+            };
+            let Some(int_ty) = crate::interval::Int::new(bits, signed) else {
+                continue;
+            };
+            let pname = self.param_name(*index);
+            if iv.low > int_ty.min() {
+                let op = if signed { "sge" } else { "uge" };
+                let ok = self.value(format!("icmp {op} i{bits} {pname}, {}", iv.low));
+                self.guard(&ok, TrapKind::Overflow);
+                if signed && iv.low >= 0 {
+                    checked_non_neg.insert(*index);
+                }
+            }
+            if iv.high < int_ty.max() {
+                let op = if signed { "sle" } else { "ule" };
+                let ok = self.value(format!("icmp {op} i{bits} {pname}, {}", iv.high));
+                self.guard(&ok, TrapKind::Overflow);
+            }
+        }
+        for (index, bits) in loop_candidates {
+            if checked_non_neg.insert(index) {
+                let pname = self.param_name(index);
+                let non_negative = self.value(format!("icmp sge i{bits} {pname}, 0"));
+                self.guard(&non_negative, TrapKind::Overflow);
+            }
+        }
+        let mut lengths: BTreeMap<usize, String> = BTreeMap::new();
+        let mut get_len = |this: &mut Self, k: usize| -> Option<String> {
+            if let Some(cached) = lengths.get(&k) {
+                return Some(cached.clone());
+            }
+            let len = this.audit_param_length(k)?;
+            lengths.insert(k, len.clone());
+            Some(len)
+        };
+        for &(p, k) in &applied.in_bounds {
+            if checked_non_neg.insert(p) {
+                let pname = self.param_name(p);
+                let non_negative = self.value(format!("icmp sge i64 {pname}, 0"));
+                self.guard(&non_negative, TrapKind::Overflow);
+            }
+            if let Some(len) = get_len(self, k) {
+                let pname = self.param_name(p);
+                let within = self.value(format!("icmp slt i64 {pname}, {len}"));
+                self.guard(&within, TrapKind::Overflow);
+            }
+        }
+        for &(p, k) in &applied.upper_bounds {
+            if let Some(len) = get_len(self, k) {
+                let pname = self.param_name(p);
+                let within = self.value(format!("icmp sle i64 {pname}, {len}"));
+                self.guard(&within, TrapKind::Overflow);
+            }
+        }
+        for (&k, &min_len) in &applied.min_lengths {
+            if let Some(len) = get_len(self, k) {
+                let enough = self.value(format!("icmp uge i64 {len}, {min_len}"));
+                self.guard(&enough, TrapKind::Overflow);
+            }
         }
     }
 

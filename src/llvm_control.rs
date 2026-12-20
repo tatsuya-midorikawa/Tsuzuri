@@ -1861,6 +1861,10 @@ impl FunctionEmitter<'_, '_> {
                 self.frame_locals.remove(&binding.id);
                 self.bind_local(binding, &value);
             }
+            let guard_facts = arm
+                .guard
+                .as_ref()
+                .map(|guard| self.ranges.enter_condition(self.module, guard));
             self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
             if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);
@@ -1901,6 +1905,9 @@ impl FunctionEmitter<'_, '_> {
                 };
                 incoming.push(format!("[ {incoming_value}, %{} ]", self.block));
                 self.jump(&done);
+            }
+            if let Some(facts) = guard_facts {
+                self.ranges.leave_condition(facts);
             }
             if let Some(slot) = restore_subject_moved {
                 self.moved_slots.remove(&slot);

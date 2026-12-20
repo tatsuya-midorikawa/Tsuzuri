@@ -932,7 +932,7 @@ fn shape bits =
 ";
 
 /// PR10, kept: the asserted length is one short of what the mask reaches.
-const SHORT_ASSERT: &str = r"def lookup :: ref [i64] -> i64 -> i64
+const SHORT_ASSERT: &str = r"export def lookup :: ref [i64] -> i64 -> i64
 fn lookup table h =
     assert (table.length >= 65535)
     table[h & 0xFFFF]
@@ -995,7 +995,7 @@ fn shape h =
 ";
 
 /// PR10, kept: without `mask >= 0` a negative mask keeps any value of `bits`.
-const UNSIGNED_GUARD: &str = r"def decode :: ref [i64] -> i64 -> i64 -> i64
+const UNSIGNED_GUARD: &str = r"export def decode :: ref [i64] -> i64 -> i64 -> i64
 fn decode table mask bits =
     assert (mask < table.length)
     table[bits & mask]
@@ -3028,6 +3028,187 @@ fn run count =
         assert!(
             found.iter().any(|site| site.contains("xs[i]")),
             "{label} must retain BoundsCheck on xs[i], got {found:?}"
+        );
+    }
+}
+
+#[test]
+fn pr72_lambda_captures_closed_helpers_and_when_guards_prove_bounds() {
+    let captured_index = r"export def run :: ref [i64] -> i64 -> i64
+fn run xs k =
+    if k >= 0 && k < xs.length then
+        Array.fold (\acc v -> acc + v + xs[k]) 0 xs
+    else 0
+";
+    let captured_table = r"export def run :: ref [i64] -> i64
+fn run xs =
+    let table = [3, 5, 7, 11]
+    Array.fold (\acc v -> acc + table[v & 3]) 0 xs
+";
+    let closed_helper_never = r"@inline(never)
+def at_never :: ref [i64] -> i64 -> i64
+fn at_never xs i = xs[i]
+export def run :: ref [i64] -> i64
+fn run xs =
+    let mut total = 0
+    for i in 0 ..< xs.length do
+        total = total + at_never xs i
+    total
+";
+    let when_guard = r"export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    match i with
+    | k when k >= 0 && k < xs.length -> xs[k]
+    | _ -> 0
+";
+    let alpha_closure = r"export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    let read: ref [i64] -> i64 -> i64 = \arr j -> arr[j]
+    if i >= 0 && i < xs.length then read xs i + read xs i else 0
+";
+    let beta_interval = r"def apply_two :: (i64 -> i64) -> i64
+fn apply_two f = f 2
+export def run :: i64
+fn run =
+    let table = [10, 20, 30]
+    apply_two (\i -> table[i])
+";
+    for (label, source, uses_match) in [
+        ("captured_index", captured_index, false),
+        ("captured_table", captured_table, false),
+        ("closed_helper_never", closed_helper_never, false),
+        ("when_guard", when_guard, true),
+        ("alpha_closure", alpha_closure, false),
+        ("beta_interval", beta_interval, false),
+    ] {
+        // Runtime helpers record a fallback `BoundsCheck` site pointing at the entry function
+        // name (`run`), so assert no index expression appears in `BoundsCheck` sites and (outside
+        // `match`, which retains an unreachable `PatternMismatch` trap block) that every emitted
+        // user/lambda/specialized function body contains zero `@llvm.trap`.
+        let found = sites(source, TrapKind::BoundsCheck);
+        assert!(
+            found.iter().all(|site| !site.contains('[')),
+            "{label}: expected no index BoundsCheck, got {found:?}"
+        );
+        if uses_match {
+            continue;
+        }
+        let module = tsuzuri::analyze(source).unwrap();
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: tsuzuri::llvm::Allocator::System,
+            f16: tsuzuri::llvm::F16Path::Soft,
+        };
+        let ir = emit_with_options(&module, options).unwrap();
+        let mut inside_user = false;
+        let mut current = String::new();
+        for line in ir.lines() {
+            if line.starts_with("define ") {
+                inside_user = line.contains("@tz.fn.Main.")
+                    || line.contains("@tz.fn.$lambda.")
+                    || line.contains("@tz.specialized.");
+                current.clear();
+            }
+            if inside_user {
+                current.push_str(line);
+                current.push('\n');
+                if line == "}" {
+                    assert!(
+                        !current.contains("@llvm.trap"),
+                        "{label}: unexpected @llvm.trap in:\n{current}"
+                    );
+                    inside_user = false;
+                }
+            }
+        }
+    }
+
+    // Determinism: emitting twice produces identical IR.
+    let module = tsuzuri::analyze(closed_helper_never).unwrap();
+    let options = EmitOptions {
+        entry: Entry::Library,
+        wasm: false,
+        wasm_simd128: false,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: tsuzuri::llvm::Allocator::System,
+        f16: tsuzuri::llvm::F16Path::Soft,
+    };
+    let ir1 = emit_with_options(&module, options).unwrap();
+    let ir2 = emit_with_options(&module, options).unwrap();
+    assert_eq!(ir1, ir2, "PR72 IR must be deterministic");
+
+    // Cases that MUST retain bounds checks.
+    let maybe_oob = r"def at :: ref [i64] -> i64 -> i64
+fn at xs i = xs[i]
+export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    let ok = if i >= 0 && i < xs.length then at xs i else 0
+    ok + at xs i
+";
+    let exported_helper = r"export def at :: ref [i64] -> i64 -> i64
+fn at xs i = xs[i]
+export def run :: ref [i64] -> i64
+fn run xs =
+    let mut total = 0
+    for i in 0 ..< xs.length do
+        total = total + at xs i
+    total
+";
+    let escaping_helper = r"def at :: ref [i64] -> i64 -> i64
+fn at xs i = xs[i]
+def call_it :: (ref [i64] -> i64 -> i64) -> ref [i64] -> i64 -> i64
+fn call_it f xs i = f xs i
+export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    if i >= 0 && i < xs.length then call_it at xs i else 0
+";
+    let array_init_row3 = r"export def run :: ref [i64] -> [i64]
+fn run xs = Array.init xs.length (\i -> xs[i] * 3 + i)
+";
+    let two_closure_sites = r"export def run :: ref [i64] -> i64 -> i64
+fn run xs k =
+    let a = if k >= 0 && k < xs.length then Array.fold (\acc v -> acc + v + xs[k]) 0 xs else 0
+    let b = Array.fold (\acc v -> acc + v + xs[k]) 0 xs
+    a + b
+";
+    let when_fallthrough = r"export def run :: ref [i64] -> i64 -> i64
+fn run xs i =
+    match i with
+    | k when k >= 0 && k < xs.length -> 1
+    | k -> xs[k]
+";
+    let rec_different_arg = r"def rec step :: ref [i64] -> i64 -> i64
+fn rec step xs i = if i == 0 then xs[i] else step xs (i - 1)
+export def run :: ref [i64] -> i64 -> i64
+fn run xs i = if i >= 0 && i < xs.length then step xs i else 0
+";
+    let mut many_calls = String::from(
+        "@inline(never)\ndef at :: ref [i64] -> i64 -> i64\nfn at xs i = xs[i]\nexport def run :: ref [i64] -> i64\nfn run xs =\n    if xs.length > 0 then\n        let mut total = 0\n",
+    );
+    for _ in 0..1025 {
+        many_calls.push_str("        total = total + at xs 0\n");
+    }
+    many_calls.push_str("        total\n    else 0\n");
+
+    for (label, source) in [
+        ("maybe_oob", maybe_oob),
+        ("exported_helper", exported_helper),
+        ("escaping_helper", escaping_helper),
+        ("array_init_row3", array_init_row3),
+        ("two_closure_sites", two_closure_sites),
+        ("when_fallthrough", when_fallthrough),
+        ("rec_different_arg", rec_different_arg),
+        ("site_limit_1025", many_calls.as_str()),
+    ] {
+        let found = sites(source, TrapKind::BoundsCheck);
+        assert!(
+            found.iter().any(|site| site.contains('[')),
+            "{label} must retain index BoundsCheck, got {found:?}"
         );
     }
 }

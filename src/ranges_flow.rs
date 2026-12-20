@@ -48,6 +48,8 @@ enum Step<'a> {
     CheckVecAt(&'a TypedExpr, &'a TypedExpr),
     /// Check that a jumping self-tail call preserves active `p >= 0` candidates (PR69 Phase 2).
     CheckSelfTail(&'a TypedExpr),
+    /// Record site argument facts before evaluating a call or closure expression (PR72).
+    CheckSite(&'a TypedExpr),
     /// The `then` branch of this condition begins.
     Enter(&'a TypedExpr),
     /// The `else` branch of this condition begins (PR24).
@@ -173,16 +175,20 @@ struct Walk<'a, 'f> {
     refuted_params: &'f mut BTreeSet<usize>,
     /// Whether loop-invariant parameter candidates are active during this pass (PR69 Phase 2).
     allow_params: bool,
+    /// Optional site fact recorder for PR72 entry-fact preprocessing.
+    site_recorder: Option<&'f mut entry::SiteRecorder>,
 }
 
-/// Fills `facts.proven` and `facts.loop_non_negative` from the walk of `function.body`; the facts
-/// are as before it otherwise.
+/// Fills `facts.proven`, `facts.applied_entry`, and `facts.loop_non_negative` from the walk of
+/// `function.body`; the facts are as before it otherwise.
 pub(super) fn prove(
     module: &CheckedModule,
     function: &CheckedFunction,
     facts: &mut RangeFacts,
     self_tail: Option<&crate::self_tail::Plan>,
     initial: &[usize],
+    entry: Option<&EntryFacts>,
+    mut site_recorder: Option<&mut entry::SiteRecorder>,
 ) {
     let body = &function.body;
     let steps = std::mem::replace(&mut facts.steps, intervals::STEP_BUDGET);
@@ -191,6 +197,7 @@ pub(super) fn prove(
     let mut refuted_params: BTreeSet<usize> = BTreeSet::new();
     let mut allow_inductive = true;
     let mut allow_params = self_tail.is_some() && !initial.is_empty();
+    let mut exhausted = false;
     for pass in 0..=MAX_INDUCTIVE_PASSES {
         facts.proven.clear();
         facts.windows.clear();
@@ -202,6 +209,12 @@ pub(super) fn prove(
         facts.guards.clear();
         facts.min_lengths.clear();
         facts.steps = intervals::STEP_BUDGET;
+        if let Some(recorder) = site_recorder.as_deref_mut() {
+            recorder.recorded.clear();
+        }
+        if let Some(entry) = entry {
+            apply_entry_facts(function, facts, entry);
+        }
 
         let mut used_params = false;
         if allow_params {
@@ -213,7 +226,12 @@ pub(super) fn prove(
                     && bits <= 64
                 {
                     let max = (1_i128 << (bits - 1)) - 1;
-                    facts.values.insert(param.id, Interval::new(0, max));
+                    let iv = Interval::new(0, max);
+                    let merged = match facts.values.get(&param.id).copied() {
+                        Some(existing) => existing.meet(iv).unwrap_or(iv),
+                        None => iv,
+                    };
+                    facts.values.insert(param.id, merged);
                     used_params = true;
                 }
             }
@@ -239,6 +257,7 @@ pub(super) fn prove(
             initial,
             refuted_params: &mut refuted_params,
             allow_params,
+            site_recorder: site_recorder.as_deref_mut(),
         };
         walk.run(body);
         let Walk {
@@ -250,6 +269,7 @@ pub(super) fn prove(
         let converged = (!used_inductive || refuted.len() == before)
             && (!used_params || refuted_params.len() == before_params);
         if converged {
+            exhausted = facts.steps == 0;
             facts.proven.extend(
                 accesses
                     .into_iter()
@@ -262,6 +282,13 @@ pub(super) fn prove(
             // Conservative fallback if refutation chains exceed the pass cap.
             allow_inductive = false;
             allow_params = false;
+            exhausted = true;
+        }
+    }
+    if let Some(recorder) = site_recorder {
+        recorder.exhausted = exhausted;
+        if exhausted {
+            recorder.recorded.clear();
         }
     }
     facts.loop_non_negative.clear();
@@ -287,9 +314,15 @@ pub(super) fn prove(
     facts.min_lengths.clear();
     facts.in_flow = false;
     facts.steps = steps;
+    if let Some(entry) = entry {
+        apply_entry_facts(function, facts, entry);
+    }
     for &(_, local_id, bits) in &facts.loop_non_negative {
         let max = (1_i128 << (bits - 1)) - 1;
-        facts.values.insert(local_id, Interval::new(0, max));
+        facts
+            .values
+            .entry(local_id)
+            .or_insert_with(|| Interval::new(0, max));
     }
 }
 
@@ -341,6 +374,7 @@ impl<'a> Walk<'a, '_> {
                         }
                     }
                 }
+                Step::CheckSite(expression) => self.record_site(expression),
                 Step::Enter(condition) => {
                     let entered = self.enter_condition_facts(condition, true);
                     self.entered.push(entered);
@@ -663,7 +697,13 @@ impl<'a> Walk<'a, '_> {
                     if index + 1 < m.arms.len() {
                         stack.push(Step::Next);
                     }
+                    if arm.guard.is_some() {
+                        stack.push(Step::Leave);
+                    }
                     stack.push(Step::Visit(&arm.body));
+                    if let Some(guard) = &arm.guard {
+                        stack.push(Step::Enter(guard));
+                    }
                     stack.push(Step::Guarded);
                     if let Some(guard) = &arm.guard {
                         stack.push(Step::Visit(guard));
@@ -789,6 +829,13 @@ impl<'a> Walk<'a, '_> {
                     stack.push(Step::CheckSelfTail(expression));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                if self
+                    .site_recorder
+                    .as_ref()
+                    .is_some_and(|recorder| recorder.specs.contains_key(&address(expression)))
+                {
+                    stack.push(Step::CheckSite(expression));
+                }
             }
             TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
                 if self.self_tail.is_some_and(|plan| plan.has_jump_in(right)) =>
@@ -811,6 +858,23 @@ impl<'a> Walk<'a, '_> {
                     stack.push(Step::CheckSelfTail(expression));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                if self
+                    .site_recorder
+                    .as_ref()
+                    .is_some_and(|recorder| recorder.specs.contains_key(&address(expression)))
+                {
+                    stack.push(Step::CheckSite(expression));
+                }
+            }
+            TypedExprKind::Closure(..) => {
+                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                if self
+                    .site_recorder
+                    .as_ref()
+                    .is_some_and(|recorder| recorder.specs.contains_key(&address(expression)))
+                {
+                    stack.push(Step::CheckSite(expression));
+                }
             }
             TypedExprKind::Slice { value, start, end } if start.is_some() || end.is_some() => {
                 if let Some(counter) = self.slice_proof(value, start.as_deref(), end.as_deref()) {
@@ -1670,6 +1734,73 @@ impl<'a> Walk<'a, '_> {
         // The rest of the block runs only where the condition held; `Close` ends its facts.
         if let Some(condition) = asserted(self.module, value) {
             let _ = self.enter_condition_facts(condition, true);
+        }
+    }
+
+    fn record_site(&mut self, expression: &'a TypedExpr) {
+        let Some(spec) = self
+            .site_recorder
+            .as_ref()
+            .and_then(|recorder| recorder.specs.get(&address(expression)).cloned())
+        else {
+            return;
+        };
+        if !assigned_locals(expression).is_empty() {
+            return;
+        }
+        let Some(args) = entry::site_arg_exprs(self.module, expression, spec.mode) else {
+            return;
+        };
+        let mut recorded = entry::RecordedSite::default();
+        for &i in &spec.intervals {
+            if let Some(arg) = args.get(i)
+                && let Some(iv) = self.facts.interval(self.module, arg)
+            {
+                recorded.intervals.insert(i, iv);
+            }
+        }
+        for &k in &spec.min_lengths {
+            if let Some(arg) = args.get(k) {
+                let len = if let Some(target) = self.facts.collection_target(arg) {
+                    self.facts.min_length(&target)
+                } else {
+                    direct_literal_length(arg).unwrap_or(0)
+                };
+                if len >= 1 {
+                    recorded.min_lengths.insert(k, len);
+                }
+            }
+        }
+        for &(p, k) in &spec.pairs {
+            let (Some(arg_p), Some(arg_k)) = (args.get(p), args.get(k)) else {
+                continue;
+            };
+            if arg_p.ty != Type::I64 || !is_tracked_collection(&arg_k.ty) {
+                continue;
+            }
+            if let Some(target_k) = self.facts.collection_target(arg_k) {
+                if self.proves_target(&target_k, arg_p) {
+                    recorded.in_bounds.insert((p, k));
+                    recorded.upper_bounds.insert((p, k));
+                } else if self
+                    .arrays_bounding_expr(arg_p, false, 0)
+                    .contains(&target_k)
+                {
+                    recorded.upper_bounds.insert((p, k));
+                }
+            } else if let Some(len) = direct_literal_length(arg_k)
+                && let Some(iv) = self.facts.interval(self.module, arg_p)
+            {
+                if len > 0 && iv.low >= 0 && iv.high < i128::from(len) {
+                    recorded.in_bounds.insert((p, k));
+                    recorded.upper_bounds.insert((p, k));
+                } else if iv.high <= i128::from(len) {
+                    recorded.upper_bounds.insert((p, k));
+                }
+            }
+        }
+        if let Some(recorder) = self.site_recorder.as_deref_mut() {
+            recorder.recorded.insert(address(expression), recorded);
         }
     }
 

@@ -2740,8 +2740,12 @@ impl<'s, 'a> Scan<'s, 'a> {
                     consumer: ctx.consumer,
                 };
                 for arm in arms.iter().rev() {
+                    if arm.guard.is_some() {
+                        stack.push(Item::Leave);
+                    }
                     stack.push(Item::Node(&arm.body, body));
                     if let Some(guard) = &arm.guard {
+                        stack.push(Item::Enter(guard));
                         stack.push(Item::Node(guard, read(false)));
                     }
                     for alternative in arm.alternatives.iter().rev() {

@@ -1684,3 +1684,45 @@ test "else back edge passes audit" =
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn pr72_entry_interval_flags_and_audit() {
+    let proven_src = r#"
+@inline(never)
+def inc :: i64 -> i64
+fn inc x = x + 1
+export def run :: i64 -> i64
+fn run x = if x >= 0 && x <= 100 then inc x else 0
+test "entry interval passes audit" =
+    Test.is_true (run 10 == 11)
+"#;
+    let widened_src = r#"
+@inline(never)
+def inc :: i64 -> i64
+fn inc x = x + 1
+export def run :: i64 -> i64
+fn run x = (if x >= 0 && x <= 100 then inc x else 0) + inc x
+"#;
+    for wasm in [false, true] {
+        let proven = emit_mode(proven_src, wasm, RangeFlags::Proven);
+        let body = function_ir(&proven, "inc");
+        assert!(
+            body.contains("add nuw nsw i64 %arg0, 1"),
+            "wasm={wasm}\n{body}"
+        );
+        let audit = emit_mode(proven_src, wasm, RangeFlags::Audit);
+        let audit_body = function_ir(&audit, "inc");
+        assert!(!has_flag(&audit_body), "wasm={wasm}\n{audit_body}");
+        assert!(
+            audit_body.contains("icmp sge i64 %arg0, 0")
+                && audit_body.contains("icmp sle i64 %arg0, 100"),
+            "wasm={wasm}\n{audit_body}"
+        );
+        let widened = emit_mode(widened_src, wasm, RangeFlags::Proven);
+        let widened_body = function_ir(&widened, "inc");
+        assert!(
+            !has_flag(&widened_body),
+            "widened must drop flag, wasm={wasm}\n{widened_body}"
+        );
+    }
+}
