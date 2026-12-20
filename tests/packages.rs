@@ -8422,3 +8422,52 @@ fn sources_follow_the_target_in_dependencies_of_every_kind() {
         assert!(!directory.join("examples").exists(), "{directory:?}");
     }
 }
+
+#[test]
+fn check_audit_and_fix_accept_a_library_directory_without_main() {
+    let scratch = Scratch::new("library-dir-check");
+    scratch.write(
+        "dep/Tsuzuri.toml",
+        "[package]\nname = \"dep\"\nversion = \"1.0.0\"\n",
+    );
+    let dep_source = "def answer :: i64 = 42\n";
+    scratch.write("dep/Dep.tz", dep_source);
+    scratch.write(
+        "lib/Tsuzuri.toml",
+        "[package]\nname = \"geometry\"\nversion = \"1.0.0\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+    );
+    scratch.write(
+        "lib/Shapes.tz",
+        "def area :: i64 -> i64 -> i64 = \\w h -> w * h + Dep::Dep.answer()\n",
+    );
+    for args in [
+        &["check", "lib"][..],
+        &["check", "lib", "--no-kg"][..],
+        &["check", "lib", "--target", "wasm32"][..],
+        &["audit", "lib"][..],
+        &["audit", "lib", "--json"][..],
+        &["fix", "lib"][..],
+    ] {
+        let output = scratch.here(args);
+        assert_success(&output);
+    }
+    assert_eq!(
+        fs::read_to_string(scratch.path("dep/Dep.tz")).unwrap(),
+        dep_source
+    );
+    // `check` on a manifest directory without `Main.tz` writes the default knowledge graph.
+    assert!(scratch.path("lib/target/tz/kg/manifest.json").is_file());
+
+    // A type error is reported at the library source file itself.
+    scratch.write("lib/Shapes.tz", "def broken :: i64 = \"oops\"\n");
+    let output = scratch.here(&["check", "lib", "--no-kg"]);
+    assert_error(&output, "E1003", "Shapes.tz");
+
+    // `build`, `run`, and a manifest-less directory without `Main.tz` still report `E2001`.
+    scratch.write("lib/Shapes.tz", "def area :: i64 -> i64 = \\w -> w\n");
+    for args in [&["build", "lib"][..], &["run", "lib"][..]] {
+        assert_error(&scratch.here(args), "E2001", "Main.tz");
+    }
+    scratch.write("plain/Shapes.tz", "def area :: i64 -> i64 = \\w -> w\n");
+    assert_error(&scratch.here(&["check", "plain"]), "E2001", "Main.tz");
+}
