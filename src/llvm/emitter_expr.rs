@@ -40,7 +40,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         globals: &'b mut Globals,
         specializations: &'b mut Specializations,
     ) -> Self {
-        specializations.begin_body(function_id);
+        let saved_body = specializations.begin_body(function_id);
         let counted = globals.coverage.is_some() && crate::coverage::counted(function);
         let overflow_counted = globals
             .overflow
@@ -65,6 +65,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             native_windows,
             symbol,
             specializations,
+            saved_body,
             known_closures: BTreeMap::new(),
             known_field_closures: BTreeMap::new(),
             // An owned function's environment outlives each call (B07).
@@ -191,10 +192,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn auxiliary_with(self, signature: &str, attributes: &str) -> String {
         let mut output = format!("define internal {signature} {attributes} {{\nentry:\n");
-        for line in self.allocas {
+        for line in &self.allocas {
             let _ = writeln!(output, "  {line}");
         }
-        for line in self.lines {
+        for line in &self.lines {
             let _ = writeln!(output, "{line}");
         }
         output.push_str("}\n\n");
@@ -457,13 +458,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "define internal fastcc {ret_header} {}({parameters}) nounwind{}{inline}{cold}{cpu}{debug} {{\nentry:\n",
             self.symbol, facts.memory,
         );
-        for alloca in self.allocas {
+        for alloca in &self.allocas {
             let _ = writeln!(output, "  {alloca}");
         }
-        for declaration in self.debug_declarations {
+        for declaration in &self.debug_declarations {
             let _ = writeln!(output, "  {declaration}");
         }
-        for line in self.entry_lines {
+        for line in &self.entry_lines {
             let _ = writeln!(output, "  {line}");
         }
         let mut latch = String::new();
@@ -498,12 +499,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 latch = format!("tz.latch:\n{latch}  br label %loop\n");
             }
         }
-        for line in self.lines {
+        for line in &self.lines {
             if !latch.is_empty() && line == "  br label %loop" {
                 output.push_str("  br label %tz.latch\n");
                 continue;
             }
-            output.push_str(&line);
+            output.push_str(line);
             output.push('\n');
         }
         output.push_str(&latch);

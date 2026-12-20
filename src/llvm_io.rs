@@ -25,10 +25,10 @@ pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
         emitter.instruction("ret i32 0");
     }
     let mut output = String::from("define i32 @tsuzuri_main() {\nentry:\n");
-    for line in emitter.allocas {
+    for line in &emitter.allocas {
         let _ = writeln!(output, "  {line}");
     }
-    for line in emitter.lines {
+    for line in &emitter.lines {
         let _ = writeln!(output, "{line}");
     }
     output.push_str("}\n");

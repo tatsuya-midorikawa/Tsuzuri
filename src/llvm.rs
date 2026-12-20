@@ -9518,6 +9518,7 @@ struct FunctionEmitter<'a, 'b> {
     native_windows: bool,
     symbol: String,
     specializations: &'b mut Specializations,
+    saved_body: call_specialization::SavedBody,
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
@@ -9655,6 +9656,13 @@ struct FunctionEmitter<'a, 'b> {
     /// Whether implicit copies count for the debug inventory check: only in bodies that `emit` writes.
     #[cfg(debug_assertions)]
     note_copies: bool,
+}
+
+impl Drop for FunctionEmitter<'_, '_> {
+    fn drop(&mut self) {
+        let saved = std::mem::take(&mut self.saved_body);
+        self.specializations.restore_body(saved);
+    }
 }
 
 struct BorrowedCall {
