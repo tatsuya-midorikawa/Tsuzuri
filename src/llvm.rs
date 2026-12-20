@@ -10322,13 +10322,16 @@ fn emit_builtin(
             }
         }
         Builtin::WasmHeapFits => {
-            if !globals.wasm_limited_heap {
-                return format!(
-                    "define internal i8 {symbol}(i64 %count) nounwind {{\nentry:\n  ret i8 0\n}}\n\n"
-                );
-            }
             let elem_ty = llvm_type(&instance.types[0], module);
             let weights = globals.trap_branch_weights();
+            let heap_check = if globals.wasm_limited_heap {
+                "  %bytes = mul i64 %count, %sz\n\
+                   %empty = icmp eq i64 %count, 0\n\
+                   %req = select i1 %empty, i64 1, i64 %bytes\n\
+                   call void @tz.wasm.heap_fits(i64 %req)\n"
+            } else {
+                ""
+            };
             format!(
                 "define internal i8 {symbol}(i64 %count) nounwind {{\n\
                  entry:\n\
@@ -10345,10 +10348,7 @@ fn emit_builtin(
                    call void @llvm.trap()\n\
                    unreachable\n\
                  ok:\n\
-                   %bytes = mul i64 %count, %sz\n\
-                   %empty = icmp eq i64 %count, 0\n\
-                   %req = select i1 %empty, i64 1, i64 %bytes\n\
-                   call void @tz.wasm.heap_fits(i64 %req)\n\
+                 {heap_check}\
                    ret i8 0\n}}\n\n"
             )
         }

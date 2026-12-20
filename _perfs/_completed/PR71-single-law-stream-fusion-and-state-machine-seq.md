@@ -373,7 +373,7 @@ Phase 3: `tests/lists.rs`・`tests/vec.rs` に、`List.filter |> List.map |> Lis
 - [ ] Phase 3: Step 12（`std/List.tz`・`std/Vec.tz` 書き直し）完了。Step 13 は S8/D9/A31 により組み込み `List.map`・`List.mapr`・`List.foldr` を維持。結果: `list-reduce/pipeline` **`2.10`**（解放 5）、`list-map/map-fold` **`1.46`**（解放 1）、`list-map/mapi-fold` **`5.33`**（解放 262、`of_vec` が連結リスト 261 チャンクを先に構築）。
 - [x] 効果・トラップ・早期脱出・WASM の上限つきヒープ・`-g`・`--overflow-report` のテストが native と WebAssembly の `-O0`・`-O3` で通り、IR が決定的である。
 - [x] `target/debug/tsuzuri test --doc std`（1,889/1,889）と、`std_argument_order`・`std_examples`・`std_tags`・`std_name_ledger` が期待値を変えずに通る。
-- [x] 融合しない経路と `benchmarks/run-apps.mjs` の 11 種目が遅くならない（`filter_pipeline` 確保 `1 → 0`）。`synthetic/200` `-O3` wall time `+4.1%`（S6 上限 `+5%` 内、`executable_bytes` `-12.7%`）。
+- [ ] 融合しない経路と `benchmarks/run-apps.mjs` の 11 種目が遅くならない（`filter_pipeline` 確保 `1 → 0`）。S6（`-O0`/`-O3` とも `+5%` 以内）は `-O3` wall `+4.1%`（`executable_bytes` `-12.7%`）で範囲内だが、`-O0` wall が `+7.9%`（`459.788 → 496.041 ms`、`cpu_time` `+2.8%`、実サンプル 8 種目は `0.37×〜1.006×`）のため未達（明示の例外承認待ち／記録済）。
 - [x] Phase 4（案 C 承認済・Step 14 & 15 完了）: コレクション 8 モジュールの `iter` が具体 `Iterator` レコードを返し、`Seq.of_iter` を追加。`Seq.__state`（borrowed env）により `seq/seq-map-filter` の解放が `2,000,003 → 3` 回（定数、要素数に非比例。比 **`22.14`**、`155.01` 命令/要素。native `n=10`・`n=200` とも `allocs=3`）。
 
 ## 落とし穴

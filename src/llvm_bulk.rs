@@ -940,9 +940,9 @@ impl FunctionEmitter<'_, '_> {
                 "0".into()
             }
             WasmHeapFits => {
+                let elem_ty = self.ty(element);
+                let bytes = self.allocation_size(&elem_ty, "%arg0");
                 if self.globals.wasm_limited_heap {
-                    let elem_ty = self.ty(element);
-                    let bytes = self.allocation_size(&elem_ty, "%arg0");
                     let empty = self.value("icmp eq i64 %arg0, 0");
                     let req = self.value(format!("select i1 {empty}, i64 1, i64 {bytes}"));
                     self.instruction(format!("call void @tz.wasm.heap_fits(i64 {req})"));
