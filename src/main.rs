@@ -473,6 +473,10 @@ Code generation:
                          pattern-matching reads of integer-stored tags; off keeps trapping
                          defaults and emits no facts; audit keeps trapping defaults and traps
                          on out-of-range tags, for tests. Any other value is an error.
+  TSUZURI_SIMPLIFY       on or off (default: on). on runs generic typed-AST simplification (known
+                         function propagation, lambda/higher-order inlining, capture embedding, and
+                         cleanup) at -O1..-O3 when -g, --coverage, and --overflow-report are not
+                         active; off skips it. Any other value is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit

@@ -989,101 +989,126 @@ impl<'a> InlineCtx<'a> {
     }
 
     fn remap_expr(&mut self, expr: &mut TypedExpr, map: &mut BTreeMap<usize, usize>) {
-        match &mut expr.kind {
-            TypedExprKind::Local(id) => {
-                if let Some(&mapped) = map.get(id) {
-                    *id = mapped;
+        remap_expr(expr, map, self.next_local, self.caller_mutated);
+    }
+}
+
+pub(super) fn remap_expr(
+    expr: &mut TypedExpr,
+    map: &mut BTreeMap<usize, usize>,
+    next_local: &mut usize,
+    mutated: &mut BTreeSet<usize>,
+) {
+    let mut fresh_local = || {
+        let id = *next_local;
+        *next_local += 1;
+        id
+    };
+    remap_expr_inner(expr, map, &mut fresh_local, mutated);
+}
+
+fn remap_expr_inner(
+    expr: &mut TypedExpr,
+    map: &mut BTreeMap<usize, usize>,
+    fresh_local: &mut impl FnMut() -> usize,
+    mutated: &mut BTreeSet<usize>,
+) {
+    match &mut expr.kind {
+        TypedExprKind::Local(id) => {
+            if let Some(&mapped) = map.get(id) {
+                *id = mapped;
+            }
+        }
+        TypedExprKind::Block { bindings, result } => {
+            for (local, init) in bindings {
+                remap_expr_inner(init, map, fresh_local, mutated);
+                let fresh = fresh_local();
+                if local.mutable {
+                    mutated.insert(fresh);
                 }
+                map.insert(local.id, fresh);
+                local.id = fresh;
             }
-            TypedExprKind::Block { bindings, result } => {
-                for (local, init) in bindings {
-                    self.remap_expr(init, map);
-                    let fresh = self.fresh_local_id();
-                    if local.mutable {
-                        self.caller_mutated.insert(fresh);
-                    }
-                    map.insert(local.id, fresh);
-                    local.id = fresh;
-                }
-                self.remap_expr(result, map);
-            }
-            TypedExprKind::ForRange(fr) => {
-                self.remap_expr(&mut fr.start, map);
-                self.remap_expr(&mut fr.step, map);
-                self.remap_expr(&mut fr.finish, map);
-                let fresh = self.fresh_local_id();
-                map.insert(fr.local.id, fresh);
-                fr.local.id = fresh;
-                self.remap_expr(&mut fr.body, map);
-            }
-            TypedExprKind::ForEach(fe) => {
-                self.remap_expr(&mut fe.source, map);
-                let fresh_owner = self.fresh_local_id();
-                map.insert(fe.owner.id, fresh_owner);
-                fe.owner.id = fresh_owner;
-                let fresh = self.fresh_local_id();
-                map.insert(fe.local.id, fresh);
-                fe.local.id = fresh;
-                self.remap_expr(&mut fe.body, map);
-            }
-            TypedExprKind::Match(m) => {
-                self.remap_expr(&mut m.value, map);
-                let fresh = self.fresh_local_id();
-                map.insert(m.local.id, fresh);
-                m.local.id = fresh;
-                let base_map = map.clone();
-                for arm in &mut m.arms {
-                    let mut arm_bindings = BTreeMap::new();
-                    for alt in &mut arm.alternatives {
-                        let mut alt_map = base_map.clone();
-                        for step in &mut alt.steps {
-                            match step {
-                                PatternStep::Test(e) => self.remap_expr(e, &mut alt_map),
-                                PatternStep::Bind(l, e) => {
-                                    self.remap_expr(e, &mut alt_map);
-                                    let f = self.fresh_local_id();
-                                    alt_map.insert(l.id, f);
-                                    l.id = f;
-                                }
+            remap_expr_inner(result, map, fresh_local, mutated);
+        }
+        TypedExprKind::ForRange(fr) => {
+            remap_expr_inner(&mut fr.start, map, fresh_local, mutated);
+            remap_expr_inner(&mut fr.step, map, fresh_local, mutated);
+            remap_expr_inner(&mut fr.finish, map, fresh_local, mutated);
+            let fresh = fresh_local();
+            map.insert(fr.local.id, fresh);
+            fr.local.id = fresh;
+            remap_expr_inner(&mut fr.body, map, fresh_local, mutated);
+        }
+        TypedExprKind::ForEach(fe) => {
+            remap_expr_inner(&mut fe.source, map, fresh_local, mutated);
+            let fresh_owner = fresh_local();
+            map.insert(fe.owner.id, fresh_owner);
+            fe.owner.id = fresh_owner;
+            let fresh = fresh_local();
+            map.insert(fe.local.id, fresh);
+            fe.local.id = fresh;
+            remap_expr_inner(&mut fe.body, map, fresh_local, mutated);
+        }
+        TypedExprKind::Match(m) => {
+            remap_expr_inner(&mut m.value, map, fresh_local, mutated);
+            let fresh = fresh_local();
+            map.insert(m.local.id, fresh);
+            m.local.id = fresh;
+            let base_map = map.clone();
+            for arm in &mut m.arms {
+                let mut arm_bindings = BTreeMap::new();
+                for alt in &mut arm.alternatives {
+                    let mut alt_map = base_map.clone();
+                    for step in &mut alt.steps {
+                        match step {
+                            PatternStep::Test(e) => {
+                                remap_expr_inner(e, &mut alt_map, fresh_local, mutated)
+                            }
+                            PatternStep::Bind(l, e) => {
+                                remap_expr_inner(e, &mut alt_map, fresh_local, mutated);
+                                let f = fresh_local();
+                                alt_map.insert(l.id, f);
+                                l.id = f;
                             }
                         }
-                        for (binding, proj) in &mut alt.bindings {
-                            self.remap_expr(proj, &mut alt_map);
-                            let f = *arm_bindings
-                                .entry(binding.id)
-                                .or_insert_with(|| self.fresh_local_id());
-                            if binding.mutable {
-                                self.caller_mutated.insert(f);
-                            }
-                            binding.id = f;
+                    }
+                    for (binding, proj) in &mut alt.bindings {
+                        remap_expr_inner(proj, &mut alt_map, fresh_local, mutated);
+                        let f = *arm_bindings
+                            .entry(binding.id)
+                            .or_insert_with(&mut *fresh_local);
+                        if binding.mutable {
+                            mutated.insert(f);
                         }
+                        binding.id = f;
                     }
-                    let mut arm_map = base_map.clone();
-                    for (&old_id, &new_id) in &arm_bindings {
-                        arm_map.insert(old_id, new_id);
-                    }
-                    let mut remapped_borrowed = BTreeSet::new();
-                    for &old_id in &arm.borrowed {
-                        remapped_borrowed.insert(arm_map.get(&old_id).copied().unwrap_or(old_id));
-                    }
-                    arm.borrowed = remapped_borrowed;
-                    if let Some(guard) = &mut arm.guard {
-                        self.remap_expr(guard, &mut arm_map);
-                    }
-                    self.remap_expr(&mut arm.body, &mut arm_map);
                 }
+                let mut arm_map = base_map.clone();
+                for (&old_id, &new_id) in &arm_bindings {
+                    arm_map.insert(old_id, new_id);
+                }
+                let mut remapped_borrowed = BTreeSet::new();
+                for &old_id in &arm.borrowed {
+                    remapped_borrowed.insert(arm_map.get(&old_id).copied().unwrap_or(old_id));
+                }
+                arm.borrowed = remapped_borrowed;
+                if let Some(guard) = &mut arm.guard {
+                    remap_expr_inner(guard, &mut arm_map, fresh_local, mutated);
+                }
+                remap_expr_inner(&mut arm.body, &mut arm_map, fresh_local, mutated);
             }
-            _ => {
-                let _ = expr.try_for_each_child_mut(&mut |child| {
-                    self.remap_expr(child, map);
-                    Ok(())
-                });
-            }
+        }
+        _ => {
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                remap_expr_inner(child, map, fresh_local, mutated);
+                Ok(())
+            });
         }
     }
 }
 
-fn max_local_id_in_module(module: &CheckedModule) -> usize {
+pub(super) fn max_local_id_in_module(module: &CheckedModule) -> usize {
     fn walk(expr: &TypedExpr, max: &mut usize) {
         match &expr.kind {
             TypedExprKind::Local(id) => *max = (*max).max(*id),
@@ -1180,7 +1205,7 @@ fn collect_mutated_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     }
 }
 
-fn expr_contains_return(expr: &TypedExpr) -> bool {
+pub(super) fn expr_contains_return(expr: &TypedExpr) -> bool {
     matches!(expr.kind, TypedExprKind::Return(_))
         || expr.children().into_iter().any(expr_contains_return)
 }

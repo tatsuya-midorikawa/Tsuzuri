@@ -4582,6 +4582,7 @@ fn build_complete_keyed(
     // PB22: the emitter writes the text as the build hands it on. The attribute that forces known closures to
     // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
     // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
+    let simplify_mode = llvm::SimplifyMode::from_environment()?;
     let finish = llvm::Finish {
         suppress_closure_inlining: options.target == Target::Native
             && !(options.emit == Emit::Header || options.emit.is_kernel())
@@ -4594,6 +4595,14 @@ fn build_complete_keyed(
             tail_call: options.target.is_wasm() && options.wasm_tail_call,
         },
         partition_numeric_runtime: allow_numeric_partition,
+        simplify: simplify_mode == llvm::SimplifyMode::On
+            && !(options.emit == Emit::Header || options.emit.is_kernel())
+            && matches!(
+                options.optimization,
+                OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+            )
+            && !options.debug_info
+            && !options.overflow_report,
     };
     // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
     // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,
@@ -4664,7 +4673,7 @@ fn build_complete_keyed(
         };
         if options.trap_return {
             let output = project.with_trap_sources(|sources| {
-                llvm::emit_trap_return(
+                llvm::emit_trap_return_with_simplify(
                     module,
                     emission,
                     sources,
@@ -4672,6 +4681,7 @@ fn build_complete_keyed(
                         .debug_info
                         .then_some(options.optimization != OptLevel::O0),
                     matches!(options.emit, Emit::Object | Emit::Shared | Emit::Bitcode),
+                    finish.simplify,
                 )
             })?;
             closure_inlining_suppressed = false;
@@ -4713,6 +4723,7 @@ fn build_complete_keyed(
                         sources,
                         closure_inlining_suppressed,
                         allow_numeric_partition,
+                        finish.simplify,
                     )
                 })?
             {
@@ -4736,6 +4747,7 @@ fn build_complete_keyed(
                         options.trap_info,
                         closure_inlining_suppressed,
                         allow_numeric_partition,
+                        finish.simplify,
                         &numbering,
                     )
                 })?;
@@ -4766,6 +4778,7 @@ fn build_complete_keyed(
                     options.wasm_tail_call,
                     options.emit == Emit::Wasm,
                     allow_numeric_partition,
+                    finish.simplify,
                     &numbering,
                     finish.notes,
                 )

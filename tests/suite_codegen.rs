@@ -28,6 +28,8 @@ mod lto;
 mod multiversion;
 #[path = "prebuilt_runtime.rs"]
 mod prebuilt_runtime;
+#[path = "simplify.rs"]
+mod simplify;
 #[path = "slot_forwarding.rs"]
 mod slot_forwarding;
 #[path = "specialization_report.rs"]
