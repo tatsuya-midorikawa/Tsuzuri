@@ -15,6 +15,35 @@ pub(super) fn staying_locals_in(
     staying_locals_with(body, Some((module, eligible)))
 }
 
+/// Returns true for pure place/slice expressions whose evaluation performs no writes or calls
+/// (even when their result type is `ref mut`).
+fn is_pure_place_arg(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Local(_)
+        | TypedExprKind::Int(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::Unit => true,
+        TypedExprKind::Length(inner)
+        | TypedExprKind::StringLength(inner)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Unary(_, inner)
+        | TypedExprKind::Cast(inner) => is_pure_place_arg(inner),
+        TypedExprKind::Slice { value, start, end } => {
+            is_pure_place_arg(value)
+                && start.as_deref().is_none_or(is_pure_place_arg)
+                && end.as_deref().is_none_or(is_pure_place_arg)
+        }
+        TypedExprKind::Binary(op, left, right) if *op != BinaryOp::Pipe => {
+            is_pure_place_arg(left) && is_pure_place_arg(right)
+        }
+        _ => false,
+    }
+}
+
 fn staying_locals_with(
     body: &TypedExpr,
     context: Option<(
@@ -46,9 +75,10 @@ fn staying_locals_with(
                 slots.contains(&call_specialization::CallbackSlot::direct(index))
             });
             (inline_builtin || eligible_callback)
-                && !later
-                    .iter()
-                    .any(|&later_idx| call_specialization::may_mutate(arguments[later_idx], module))
+                && !later.iter().any(|&later_idx| {
+                    let arg = arguments[later_idx];
+                    !is_pure_place_arg(arg) && call_specialization::may_mutate(arg, module)
+                })
         };
     while let Some((expression, inspected)) = pending.pop() {
         if let TypedExprKind::Local(id) = expression.kind {
@@ -87,6 +117,7 @@ fn staying_locals_with(
             TypedExprKind::Length(value)
             | TypedExprKind::StringLength(value)
             | TypedExprKind::ReferenceOperand(value) => pending.push((value, true)),
+            TypedExprKind::BorrowOperand(value) => pending.push((value, inspected)),
             TypedExprKind::Borrow(value, false) => pending.push((value, value.is_place())),
             TypedExprKind::Index(value, index) => {
                 pending.push((value, true));
