@@ -928,6 +928,7 @@ diagnostic_kinds! {
         (InvalidPublishGitUrl, "invalid_publish_git_url", "E2000"),
         (InvalidRangeFlagSetting, "invalid_range_flag_setting", "E2000"),
         (InvalidRpath, "invalid_rpath", "E2000"),
+        (InvalidTagFactSetting, "invalid_tag_fact_setting", "E2000"),
         (InvalidThreadSetting, "invalid_thread_setting", "E2000"),
         (InvalidTrapSourceMap, "invalid_trap_source_map", "E2000"),
         (KgAmbiguousId, "kg_ambiguous_id", "E2000"),

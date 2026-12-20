@@ -587,6 +587,13 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    /// Whether a union tag `switch` covers every declared case without a default arm (PR67 D5).
+    fn covers_all_cases(&self, plan: &SwitchPlan, ty: &Type) -> bool {
+        plan.tag
+            && plan.default.is_none()
+            && matches!(ty, Type::Union(id, _) if plan.cases.len() == self.module.unions[*id].cases.len())
+    }
+
     /// The switched value of `matched`: the value itself, or its union tag.
     fn selector(&mut self, plan: &SwitchPlan, matched: &TypedExpr) -> String {
         if plan.tag {
@@ -1455,7 +1462,9 @@ impl FunctionEmitter<'_, '_> {
         if let Some(plan) = &switch {
             let subject = if plan.tag {
                 let slot = self.locals[&local.id].clone();
-                self.load_tag(&local.ty, &slot)
+                let tag = self.load_tag(&local.ty, &slot);
+                self.note_tag(&local.ty, &tag);
+                tag
             } else if let Some(value) = self.ssa_locals.get(&local.id) {
                 value.clone()
             } else {
@@ -1838,7 +1847,13 @@ impl FunctionEmitter<'_, '_> {
         }
         self.temporaries.truncate(temporary_base);
         self.begin(&failure);
-        self.emit_trap(TrapKind::PatternMismatch);
+        if self.globals.tag_facts != TagFacts::Proven
+            || !switch
+                .as_ref()
+                .is_some_and(|plan| self.covers_all_cases(plan, &local.ty))
+        {
+            self.emit_trap(TrapKind::PatternMismatch);
+        }
         self.instruction("unreachable");
         self.borrowed_locals.remove(&local.id);
         self.frame_locals.remove(&local.id);

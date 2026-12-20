@@ -3820,6 +3820,26 @@ const suites = {
       ["churn", [0n], 0n],
       ["churn", [4n], 34n],
       ["churn", [40000n], 1600226662n],
+      ["tag_fact_kernels", [12n], (() => {
+        const n = 12n;
+        const shapeScore = (i) => i % 3n === 0n ? i * 2n : i % 3n === 1n ? (i + 1n) * 3n : i + (i + 2n);
+        const shapeGuarded = (i) => i % 3n === 0n ? (i > 7n ? i * 5n : i * 2n) : i % 3n === 1n ? (i + 1n) * 3n : i + (i + 2n);
+        let s1 = 0n, s2 = 0n, s3 = 0n, s4 = 0n, s5 = 0n, s6 = 0n, s7 = 0n, s8 = 0n;
+        for (let i = 0n; i < n; i++) {
+          const isShape0 = i === 0n;
+          s1 += isShape0 ? 0n : shapeScore(i);
+          s2 += isShape0 ? 1n : (i % 3n) + 1n;
+          const o = !isShape0 && i % 2n === 0n ? i : null;
+          const b = !isShape0 && i % 3n === 0n ? i + 10n : null;
+          s3 += o ?? 0n;
+          s4 += isShape0 ? 0n : shapeGuarded(i);
+          s5 += o !== null && b !== null ? o + b : o !== null ? o : b !== null ? b : 1n;
+          if (o !== null) s6 += 1n;
+          s7 += shapeScore(i);
+          s8 += shapeGuarded(i);
+        }
+        return s1 + s2 * 10n + s3 * 100n + s4 * 1000n + s5 * 10000n + s6 * 100000n + s7 * 1000000n + s8 * 10000000n;
+      })()],
     ],
     inspect(ir, header) {
       assert.doesNotMatch(header, /Shape|Maybe|Color|Pick|Tagged/);

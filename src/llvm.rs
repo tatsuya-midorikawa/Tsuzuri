@@ -37,6 +37,7 @@ pub use drop_plan::{DropPlanMode, ENVIRONMENT_VARIABLE as DROP_PLAN_VARIABLE};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
 pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
+pub use tag_facts::{ENVIRONMENT_VARIABLE as TAG_FACTS_VARIABLE, TagFacts};
 #[path = "llvm_escape.rs"]
 mod escape;
 #[path = "llvm_facts.rs"]
@@ -1224,6 +1225,8 @@ mod simd;
 mod strings;
 #[path = "llvm_sync.rs"]
 mod sync;
+#[path = "llvm_tag_facts.rs"]
+mod tag_facts;
 #[path = "llvm_timer.rs"]
 mod timer;
 #[path = "llvm_tzroutine_stack.rs"]
@@ -1508,6 +1511,32 @@ pub fn emit_with_drop_plan(
             wasm_simd128: options.wasm_simd128,
             f16: options.f16,
             drop_plan: Some(mode),
+            ..Instrumentation::default()
+        },
+    )
+    .map(|(ir, _)| ir)
+}
+
+/// `emit_with_options` in the tag fact mode `mode`, instead of that of `TSUZURI_TAG_FACTS` or the
+/// default (PR67).
+pub fn emit_with_tag_facts(
+    module: &CheckedModule,
+    options: EmitOptions,
+    mode: TagFacts,
+) -> Result<String, Diagnostic> {
+    let tests = runner_selection(module, options.entry);
+    emit_program(
+        module,
+        options.entry,
+        options.wasm,
+        tests.as_deref(),
+        options.debug_output,
+        Instrumentation {
+            allocator: options.allocator,
+            runtime_objects: options.runtime_objects,
+            wasm_simd128: options.wasm_simd128,
+            f16: options.f16,
+            tag_facts: Some(mode),
             ..Instrumentation::default()
         },
     )
@@ -2377,6 +2406,7 @@ pub(crate) fn emit_wasm_build(
             seed: None,
             range_flags: None,
             drop_plan: None,
+            tag_facts: None,
             executable_roots,
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
@@ -2701,6 +2731,8 @@ struct Instrumentation<'a> {
     range_flags: Option<RangeFlags>,
     /// The drop plan mode (PR62); `None` takes `TSUZURI_DROP_PLAN` or the default.
     drop_plan: Option<DropPlanMode>,
+    /// The union tag range fact mode (PR67); `None` takes `TSUZURI_TAG_FACTS` or the default.
+    tag_facts: Option<TagFacts>,
     /// A native executable emits only what its entry and exports reach (PB03 D1).
     executable_roots: bool,
     /// Normalize generated serial function names and `@tz.static.N` in reachability visit order
@@ -3433,6 +3465,10 @@ fn emit_program_in_sections(
         Some(mode) => mode,
         None => DropPlanMode::from_environment()?,
     };
+    let tag_facts = match instrumentation.tag_facts {
+        Some(mode) => mode,
+        None => TagFacts::from_environment()?,
+    };
     let string_form = StringForm::Compact;
     let allocator = instrumentation.allocator;
     if allocator == Allocator::Host && instrumentation.wasm_threads {
@@ -3672,6 +3708,7 @@ fn emit_program_in_sections(
         wasm_noinline,
         range_flags,
         drop_plan,
+        tag_facts,
         consuming_calls: !io_direct::watches(module),
         conventions: if drop_plan == DropPlanMode::Static && instrumentation.debug.is_none() {
             inplace::conventions(module, &emitted)
@@ -5613,6 +5650,7 @@ struct WorkerGlobalsTemplate {
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     drop_plan: DropPlanMode,
+    tag_facts: TagFacts,
     consuming_calls: bool,
     conventions: inplace::Conventions,
     strings: StringForm,
@@ -5651,6 +5689,7 @@ impl WorkerGlobalsTemplate {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -6068,6 +6107,8 @@ struct Globals {
     range_flags: RangeFlags,
     /// What the emitter writes where the plan of a body shows that a local has moved (PR62).
     drop_plan: DropPlanMode,
+    /// What the emitter writes for the range of an integer-stored union tag (PR67).
+    tag_facts: TagFacts,
     /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
     /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
     consuming_calls: bool,
@@ -6141,6 +6182,7 @@ impl Globals {
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
+            tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -6289,6 +6331,7 @@ impl Default for Globals {
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             drop_plan: DropPlanMode::DEFAULT,
+            tag_facts: TagFacts::DEFAULT,
             consuming_calls: false,
             conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
@@ -10234,6 +10277,7 @@ fn emit_typed_builtin(
         f16: shared_globals.f16,
         range_flags: shared_globals.range_flags,
         drop_plan: shared_globals.drop_plan,
+        tag_facts: shared_globals.tag_facts,
         consuming_calls: shared_globals.consuming_calls,
         conventions: std::sync::Arc::clone(&shared_globals.conventions),
         strings: shared_globals.strings,

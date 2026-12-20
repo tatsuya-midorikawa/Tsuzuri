@@ -187,3 +187,98 @@ fn churn n =
         total = total + text_length value + sum_maybe copied + sum_maybe copied
         i = i + 1
     total
+
+union TriShape = CircleI of i64 | SquareI of i64 | TriI of i64 * i64
+
+@inline(never)
+def make_trishape :: own i64 -> TriShape
+fn make_trishape i =
+    match i % 3 with
+    | 0 -> CircleI i
+    | 1 -> SquareI (i + 1)
+    | _ -> TriI (i, i + 2)
+
+@inline(never)
+def is_some_i64 :: ref Maybe<i64> -> bool
+fn is_some_i64 m =
+    match m with
+    | Some _ -> true
+    | None -> false
+
+@inline(never)
+def maybe_or_zero :: own Maybe<i64> -> i64
+fn maybe_or_zero m =
+    match m with
+    | Some x -> x
+    | None -> 0
+
+@inline(never)
+def trishape_score :: own TriShape -> i64
+fn trishape_score s =
+    match s with
+    | CircleI r -> r * 2
+    | SquareI w -> w * 3
+    | TriI (a, b) -> a + b
+
+@inline(never)
+def trishape_guarded_score :: own TriShape -> i64
+fn trishape_guarded_score s =
+    match s with
+    | CircleI r when r > 7 -> r * 5
+    | CircleI r -> r * 2
+    | SquareI w -> w * 3
+    | TriI (a, b) -> a + b
+
+export def tag_fact_kernels :: own i64 -> i64
+fn tag_fact_kernels n =
+    let mut shapes = [CircleI 0]
+    let mut colors = [Red]
+    let mut opts = [None]
+    let mut other_opts = [None]
+    let mut i = 1
+    while i < n do
+        shapes = Array.append shapes [make_trishape i]
+        let c = match i % 3 with
+            | 0 -> Red
+            | 1 -> Green
+            | _ -> Blue
+        colors = Array.append colors [c]
+        opts = Array.append opts [if i % 2 == 0 then Some i else None]
+        other_opts = Array.append other_opts [if i % 3 == 0 then Some (i + 10) else None]
+        i = i + 1
+    let mut s1 = 0
+    for s in shapes do
+        s1 = s1 + trishape_score s
+    let mut s2 = 0
+    for c in colors do
+        s2 = s2 + color_code c
+    let mut s3 = 0
+    for o in opts do
+        s3 = s3 + maybe_or_zero o
+    let mut s4 = 0
+    for s in shapes do
+        s4 = s4 + trishape_guarded_score s
+    let mut s5 = 0
+    let mut j = 0
+    while j < n do
+        s5 = s5 + match (opts[j], other_opts[j]) with
+            | (Some a, Some b) -> a + b
+            | (Some a, None) -> a
+            | (None, Some b) -> b
+            | (None, None) -> 1
+        j = j + 1
+    let mut s6 = 0
+    for o in opts do
+        if is_some_i64 ref o then s6 = s6 + 1
+    let mut s7 = 0
+    let mut k = 0
+    while k < n do
+        s7 = s7 + trishape_score (make_trishape k)
+        k = k + 1
+    let mut s8 = 0
+    let mut m = 0
+    while m < n do
+        s8 = s8 + trishape_guarded_score (make_trishape m)
+        m = m + 1
+    s1 + s2 * 10 + s3 * 100 + s4 * 1000 + s5 * 10000 + s6 * 100000 + s7 * 1000000 + s8 * 10000000
+
