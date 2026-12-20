@@ -441,7 +441,7 @@ pub(crate) fn classify_arguments(
             forwarded.push(true);
             continue;
         }
-        if is_resliced_shared_view(ty, argument, function, types) {
+        if !parameter.mutable && is_resliced_shared_view(ty, argument, function, types) {
             // Rule 6 (PR69 Phase 5, D8): evaluate the slice expression (keeping its bounds check)
             // and treat the parameter as carried so phi/TBAA never assume entry provenance.
             passes.push(ParamPass::Evaluated);
