@@ -180,3 +180,72 @@ def run_maybe :: i64 -> i64 = \\v ->
         "simplified run_maybe must not switch on Maybe tags:\n{body}"
     );
 }
+
+#[test]
+fn borrowed_fn_param_and_borrowed_closure_capture_do_not_panic() {
+    let source = "\
+def via_generic :: 'a -> (ref 'a -> i64 -> i64) -> i64 = \\x g -> (x |> g $ 1) + (x |> g $ 2)
+def add_one :: ref i64 -> i64 -> i64 = \\x k -> deref x + k
+
+def use_generic :: i64 -> i64 = \\n -> via_generic n add_one
+
+def group_in_closure :: own i64 -> i64 = \\count ->
+    let base = count * 2
+    let rec early = \\k -> k + base
+    let make = \\x ->
+        let rec inner = \\j -> if j == 0 then early x else inner (j - 1)
+        inner 2
+    make 3
+";
+    let module = analyze(source).expect("borrowed fn / closure source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    assert!(sim.contains("@tz.fn.Main.use_generic("));
+    assert!(sim.contains("@tz.fn.Main.group_in_closure("));
+}
+
+#[test]
+fn state_partial_non_atom_and_bound_maybe_ce_collapse() {
+    let source = "\
+def s_get :: own i64 -> (i64 * i64) = \\s -> (s, s)
+def s_put :: own i64 -> (i64 -> (unit * i64)) = \\v -> \\_s -> ((), v)
+def s_bind :: own (i64 -> ('a * i64)) -> own ('a -> (i64 -> ('b * i64))) -> (i64 -> ('b * i64)) = \\m next -> \\s ->
+    let (a, s1) = m s
+    (next a) s1
+def s_ret :: own 'a -> (i64 -> ('a * i64)) = \\a -> \\s -> (a, s)
+
+def run_state_non_atom :: own i64 -> own i64 -> (i64 * i64) = \\v s0 ->
+    let m = s_bind s_get (\\s -> s_bind (s_put (s * 31 + v)) (\\_ -> s_ret (s ^ v)))
+    m s0
+
+def step1 :: own i64 -> Maybe<i64> = \\v -> if (v & 1) == 0 then Maybe.Some (v + 2) else Maybe.None
+def step2 :: own i64 -> Maybe<i64> = \\w -> if (w & 6) != 0 then Maybe.Some (w * 3 + 1) else Maybe.None
+
+def run_bound_maybe_ce :: own i64 -> own i64 -> i64 = \\acc v ->
+    let r = Maybe {
+        let! w = step1 v
+        let! q = step2 w
+        return q
+    }
+    acc + Maybe.or 0 r
+";
+    let module = analyze(source).expect("state/maybe ce source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let state_body = function_body(&sim, "@tz.fn.Main.run_state_non_atom(");
+    assert!(
+        !state_body.contains("@tz.alloc("),
+        "simplified run_state_non_atom must not allocate closures:\n{state_body}"
+    );
+    assert!(
+        !state_body.contains("call fastcc { i64, i64 } @tz.fn.Main.s_bind"),
+        "simplified run_state_non_atom must inline both s_bind calls:\n{state_body}"
+    );
+    let maybe_body = function_body(&sim, "@tz.fn.Main.run_bound_maybe_ce(");
+    assert!(
+        !maybe_body.contains("Maybe.or"),
+        "simplified run_bound_maybe_ce must inline Maybe.or:\n{maybe_body}"
+    );
+    assert!(
+        !maybe_body.contains("insertvalue %\"tz.union."),
+        "simplified run_bound_maybe_ce must eliminate Maybe constructors:\n{maybe_body}"
+    );
+}

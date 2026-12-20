@@ -242,6 +242,7 @@ struct FnState {
     mutated: BTreeSet<usize>,
     env_known: BTreeMap<usize, Known>,
     env_ctors: BTreeMap<usize, usize>,
+    env_ctor_tails: BTreeSet<usize>,
     env_fields: BTreeMap<(usize, Vec<usize>), Known>,
     used_fields: BTreeSet<(usize, Vec<usize>)>,
     disable_field_tracking: bool,
@@ -263,6 +264,7 @@ impl FnState {
             mutated,
             env_known: BTreeMap::new(),
             env_ctors: BTreeMap::new(),
+            env_ctor_tails: BTreeSet::new(),
             env_fields: BTreeMap::new(),
             used_fields: BTreeSet::new(),
             disable_field_tracking,
@@ -644,6 +646,7 @@ impl<'a> Simplifier<'a> {
         let types = self.types();
         if is_fn_or_ref_fn(&param.ty)
             && let Some(k) = self.extract_known(arg, state)
+            && !k.borrowed
         {
             return Some(KnownArg::Known(k));
         }
@@ -725,6 +728,17 @@ impl<'a> Simplifier<'a> {
             return Some((hoisted, known));
         }
         None
+    }
+
+    fn materialize_unborrowed(&self, known: &Known) -> TypedExpr {
+        self.materialize(&Known {
+            borrowed: false,
+            ty: match &known.ty {
+                Type::Reference(inner, false) => (**inner).clone(),
+                other => other.clone(),
+            },
+            ..known.clone()
+        })
     }
 
     fn materialize(&self, known: &Known) -> TypedExpr {
@@ -879,13 +893,16 @@ impl<'a> Simplifier<'a> {
                     && let Some(known) = state.env_fields.get(&(id, path.clone())).cloned()
                 {
                     state.used_fields.insert((id, path));
-                    if known.bound.is_empty() {
+                    if known.bound.is_empty()
+                        && !known.borrowed
+                        && !matches!(known.ty, Type::Reference(_, false))
+                        && !matches!(rebuilt.ty, Type::Reference(_, false))
+                    {
                         state.changed = true;
-                        let borrowed = matches!(known.ty, Type::Reference(_, false));
                         return self.materialize(&known.with_outer_ty(
                             rebuilt.ty,
                             rebuilt.span,
-                            borrowed,
+                            false,
                         ));
                     }
                 }
@@ -920,6 +937,9 @@ impl<'a> Simplifier<'a> {
                         span: expr.span,
                         ..subst.clone()
                     };
+                }
+                if let Some(entry) = state.pending_mat.get_mut(&id) {
+                    entry.1 = true;
                 }
                 TypedExpr {
                     kind: TypedExprKind::Local(id),
@@ -1017,10 +1037,13 @@ impl<'a> Simplifier<'a> {
             return TypedExpr { span, ..subst };
         }
         if let Some(known) = state.env_known.get(&id).cloned() {
-            if known.bound.is_empty() {
+            if known.bound.is_empty()
+                && !known.borrowed
+                && !matches!(known.ty, Type::Reference(_, false))
+                && !matches!(ty, Type::Reference(_, false))
+            {
                 state.changed = true;
-                let borrowed = matches!(known.ty, Type::Reference(_, false));
-                return self.materialize(&known.with_outer_ty(ty, span, borrowed));
+                return self.materialize(&known.with_outer_ty(ty, span, false));
             }
             if let Some(entry) = state.pending_mat.get_mut(&id) {
                 entry.1 = true;
@@ -1044,6 +1067,7 @@ impl<'a> Simplifier<'a> {
     ) -> TypedExpr {
         let mut saved_known: Vec<(usize, Option<Known>)> = Vec::new();
         let mut saved_ctors: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut saved_ctor_tails: Vec<(usize, bool)> = Vec::new();
         let mut saved_fields: Vec<SavedFieldEntry> = Vec::new();
         let mut saved_mut: Vec<usize> = Vec::new();
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
@@ -1057,7 +1081,7 @@ impl<'a> Simplifier<'a> {
                 if let Some((hoisted, known)) =
                     self.extract_known_with_block(&rewritten_init, state, true)
                 {
-                    if !hoisted.is_empty() {
+                    if !hoisted.is_empty() && !known.borrowed {
                         state.changed = true;
                         for (h_local, h_init) in hoisted {
                             if h_local.mutable && state.mutated.insert(h_local.id) {
@@ -1077,12 +1101,25 @@ impl<'a> Simplifier<'a> {
                     let prev = state.env_known.insert(local.id, known);
                     saved_known.push((local.id, prev));
                 }
-                if !local.ty.needs_drop(&self.module.types())
-                    && let TypedExprKind::Construct { case_id, .. } =
-                        unwrap_empty_block(&rewritten_init).kind
-                {
-                    let prev = state.env_ctors.insert(local.id, case_id);
-                    saved_ctors.push((local.id, prev));
+                if !local.ty.needs_drop(&self.module.types()) {
+                    let init_inner = unwrap_empty_block(&rewritten_init);
+                    if let TypedExprKind::Construct { case_id, .. } = init_inner.kind {
+                        let prev = state.env_ctors.insert(local.id, case_id);
+                        saved_ctors.push((local.id, prev));
+                    } else {
+                        let mut tail = init_inner;
+                        while let TypedExprKind::Block { result, .. } = &tail.kind {
+                            tail = unwrap_empty_block(result);
+                        }
+                        if matches!(
+                            tail.kind,
+                            TypedExprKind::If { .. } | TypedExprKind::Match(_)
+                        ) && self.all_tails_are_construct_or_trigger4(tail)
+                        {
+                            let existed = !state.env_ctor_tails.insert(local.id);
+                            saved_ctor_tails.push((local.id, existed));
+                        }
+                    }
                 }
             }
             if !state.disable_field_tracking {
@@ -1116,6 +1153,11 @@ impl<'a> Simplifier<'a> {
         // following `match` scrutinee when unused elsewhere, then retry Rules G/H (and trigger 4).
         rewritten_result = self.fold_rule_f_block_match(&mut kept, rewritten_result, state);
 
+        for (id, existed) in saved_ctor_tails.into_iter().rev() {
+            if !existed {
+                state.env_ctor_tails.remove(&id);
+            }
+        }
         for (id, prev) in saved_ctors.into_iter().rev() {
             match prev {
                 Some(c) => {
@@ -1178,17 +1220,21 @@ impl<'a> Simplifier<'a> {
         rewritten_result: TypedExpr,
         state: &mut FnState,
     ) -> TypedExpr {
-        if let Some((last_local, _)) = kept.last()
-            && !last_local.mutable
-            && !last_local.ty.needs_drop(&self.module.types())
-            && matches!(
-                &rewritten_result.kind,
-                TypedExprKind::Match(m)
-                    if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_local.id)
-                        && !match_arms_mention_local(&m.arms, last_local.id)
-                        && m.local.id != last_local.id
-            )
-        {
+        let Some((last_local, _)) = kept.last() else {
+            return rewritten_result;
+        };
+        let last_id = last_local.id;
+        if last_local.mutable || last_local.ty.needs_drop(&self.module.types()) {
+            return rewritten_result;
+        }
+        let direct_match = matches!(
+            &rewritten_result.kind,
+            TypedExprKind::Match(m)
+                if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
+                    && !match_arms_mention_local(&m.arms, last_id)
+                    && m.local.id != last_id
+        );
+        if direct_match {
             let (_, last_init) = kept.pop().unwrap();
             let TypedExprKind::Match(mut m) = rewritten_result.kind else {
                 unreachable!()
@@ -1207,6 +1253,41 @@ impl<'a> Simplifier<'a> {
                 rewritten_result.span,
                 state,
             );
+        }
+        if let TypedExprKind::Binary(op, lhs, rhs) = &rewritten_result.kind
+            && !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Pipe)
+            && self
+                .is_atom(lhs, state)
+                .is_some_and(|a| a.local_id() != Some(last_id))
+            && matches!(
+                &rhs.kind,
+                TypedExprKind::Match(m)
+                    if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
+                        && !match_arms_mention_local(&m.arms, last_id)
+                        && m.local.id != last_id
+            )
+        {
+            let (_, last_init) = kept.pop().unwrap();
+            let TypedExprKind::Binary(op, lhs, rhs) = rewritten_result.kind else {
+                unreachable!()
+            };
+            let TypedExprKind::Match(mut m) = rhs.kind else {
+                unreachable!()
+            };
+            state.changed = true;
+            let forwarded_call = is_call_or_pipe_tail(&last_init);
+            *m.value = if forwarded_call && is_union_tag_match_shape(&m) {
+                state.in_match_scrutinee = true;
+                self.rewrite(last_init, state)
+            } else {
+                last_init
+            };
+            let new_rhs = self.rewrite_match_after_value(*m, rhs.ty, rhs.span, state);
+            return TypedExpr {
+                kind: TypedExprKind::Binary(op, lhs, Box::new(new_rhs)),
+                ty: rewritten_result.ty,
+                span: rewritten_result.span,
+            };
         }
         rewritten_result
     }
@@ -1810,6 +1891,7 @@ impl<'a> Simplifier<'a> {
             let r = self.rewrite(cap, state);
             if let Some((hoisted, known)) = self.extract_known_with_block(&r, state, true)
                 && !hoisted.is_empty()
+                && !known.borrowed
                 && hoisted
                     .iter()
                     .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
@@ -1988,9 +2070,12 @@ impl<'a> Simplifier<'a> {
 
         // If any embedded capture with non-empty `bound` ended up materialized as a value inside
         // the new lambda, abort embedding so we never move a closure allocation into repeated calls.
-        let aborted = embedded_entries
-            .iter()
-            .any(|(l, _)| lambda_state.pending_mat.get(&l.id).is_some_and(|(_, u)| *u));
+        let mut body_locals = BTreeSet::new();
+        collect_locals(&rewritten_body, &mut body_locals);
+        let aborted = embedded_entries.iter().any(|(l, _)| {
+            lambda_state.pending_mat.get(&l.id).is_some_and(|(_, u)| *u)
+                || body_locals.contains(&l.id)
+        });
         if aborted
             || (!lambda_state.used_fields.is_empty()
                 && has_field_violation(&rewritten_body, &lambda_state.used_fields))
@@ -2218,7 +2303,7 @@ impl<'a> Simplifier<'a> {
                 .into_iter()
                 .map(|a| self.rewrite(a, state))
                 .collect();
-            let callee = self.materialize(&known);
+            let callee = self.materialize_unborrowed(&known);
             let call = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(callee), rewritten_args),
                 ty: outer_ty,
@@ -2306,7 +2391,7 @@ impl<'a> Simplifier<'a> {
                     state,
                 )
             } else {
-                let callee = self.materialize(&known);
+                let callee = self.materialize_unborrowed(&known);
                 Some(TypedExpr {
                     kind: TypedExprKind::Call(Box::new(callee), sat_args),
                     ty: sat_ty,
@@ -2339,6 +2424,16 @@ impl<'a> Simplifier<'a> {
                 ) {
                     return Some(applied);
                 }
+            }
+            if let Some(inlined) = self.try_inline_partial_over_app(
+                &sat_result,
+                &rewritten_rest,
+                in_scrutinee,
+                &outer_ty,
+                outer_span,
+                state,
+            ) {
+                return Some(wrap_bindings(pre, inlined, outer_span));
             }
             let call = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(sat_result), rewritten_rest),
@@ -2396,7 +2491,7 @@ impl<'a> Simplifier<'a> {
         };
         let Some(inlined) = inlined else {
             // `sat_args` were already rewritten; rebuild directly without rewriting them again.
-            let callee = self.materialize(&known);
+            let callee = self.materialize_unborrowed(&known);
             let call = if is_pipe {
                 let mut args_rev = sat_args;
                 let piped = args_rev.pop()?;
@@ -2472,7 +2567,7 @@ impl<'a> Simplifier<'a> {
             ) {
                 return Some(wrap_bindings(head_hoist, inlined, outer_span));
             }
-            let callee = self.materialize(&known);
+            let callee = self.materialize_unborrowed(&known);
             let call = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(callee), sat_args),
                 ty: outer_ty,
@@ -2481,7 +2576,7 @@ impl<'a> Simplifier<'a> {
             return Some(wrap_bindings(head_hoist, call, outer_span));
         }
         if bound_len + sat_args.len() < arity {
-            let callee = self.materialize(&known);
+            let callee = self.materialize_unborrowed(&known);
             let call = TypedExpr {
                 kind: TypedExprKind::Call(Box::new(callee), sat_args),
                 ty: outer_ty,
@@ -2517,7 +2612,7 @@ impl<'a> Simplifier<'a> {
             ) {
                 Some(inlined) => inlined,
                 None => {
-                    let callee = self.materialize(&known);
+                    let callee = self.materialize_unborrowed(&known);
                     TypedExpr {
                         kind: TypedExprKind::Call(Box::new(callee), rest),
                         ty: sat_ty,
@@ -2526,7 +2621,7 @@ impl<'a> Simplifier<'a> {
                 }
             }
         } else {
-            let callee = self.materialize(&known);
+            let callee = self.materialize_unborrowed(&known);
             TypedExpr {
                 kind: TypedExprKind::Call(Box::new(callee), rest),
                 ty: sat_ty,
@@ -2549,12 +2644,93 @@ impl<'a> Simplifier<'a> {
                 state,
             );
         }
+        if let Some(inlined) = self.try_inline_partial_over_app(
+            &sat_result,
+            &remaining,
+            in_scrutinee,
+            &outer_ty,
+            outer_span,
+            state,
+        ) {
+            return Some(wrap_bindings(pre, inlined, outer_span));
+        }
         let call = TypedExpr {
             kind: TypedExprKind::Call(Box::new(sat_result), remaining),
             ty: outer_ty,
             span: outer_span,
         };
         Some(wrap_bindings(pre, call, outer_span))
+    }
+
+    /// Attempts to inline a saturated application formed when an over-application produces a
+    /// partial `Call(Function(User(id)), partial_args)` whose arguments are not all atoms
+    /// (for example `State.Bind (put (s * 31 + v)) k` immediately applied to `s1`).
+    fn try_inline_partial_over_app(
+        &mut self,
+        sat_result: &TypedExpr,
+        remaining: &[TypedExpr],
+        in_scrutinee: bool,
+        outer_ty: &Type,
+        outer_span: Span,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        let mut inner = sat_result;
+        let mut hoisted: Vec<&[(Local, TypedExpr)]> = Vec::new();
+        while let TypedExprKind::Block { bindings, result } = &inner.kind {
+            if bindings
+                .iter()
+                .any(|(l, _)| l.ty.needs_drop(&self.module.types()))
+            {
+                return None;
+            }
+            hoisted.push(bindings);
+            inner = result;
+        }
+        let TypedExprKind::Call(callee, partial_args) = &inner.kind else {
+            return None;
+        };
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        if !self.is_known_fn_allowed(id) {
+            return None;
+        }
+        let func = self.func(id)?.clone();
+        let arity = func.parameters.len();
+        if partial_args.len() + remaining.len() != arity {
+            return None;
+        }
+        let mut all_args = Vec::with_capacity(arity);
+        all_args.extend(partial_args.iter().cloned());
+        all_args.extend(remaining.iter().cloned());
+        let known = Known {
+            function: id,
+            bound: Vec::new(),
+            borrowed: false,
+            ty: callee.ty.clone(),
+            span: callee.span,
+        };
+        if !self.can_inline_with_triggers(id, &func, &known, &all_args, false, in_scrutinee, state)
+        {
+            return None;
+        }
+        let eval_order: Vec<usize> = (0..arity).collect();
+        let inlined = self.inline_call(
+            id,
+            &func,
+            known,
+            all_args,
+            &eval_order,
+            false,
+            outer_ty.clone(),
+            outer_span,
+            state,
+        )?;
+        let mut pre = Vec::new();
+        for group in hoisted {
+            pre.extend(group.iter().cloned());
+        }
+        Some(wrap_bindings(pre, inlined, outer_span))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2622,7 +2798,10 @@ impl<'a> Simplifier<'a> {
         let inner = unwrap_empty_block(expr);
         match &inner.kind {
             TypedExprKind::Construct { .. } => true,
-            TypedExprKind::Local(id) => state.env_ctors.contains_key(id),
+            TypedExprKind::Local(id) => {
+                state.env_ctors.contains_key(id) || state.env_ctor_tails.contains(id)
+            }
+            TypedExprKind::Block { result, .. } => self.is_trigger5_arg(result, state),
             TypedExprKind::If { .. } | TypedExprKind::Match(_) => {
                 self.all_tails_are_construct_or_trigger4(inner)
             }
@@ -2956,8 +3135,13 @@ impl<'a> Simplifier<'a> {
                 }
             }
         }
+        let mut body_locals = BTreeSet::new();
+        if !kind1_entries.is_empty() {
+            collect_locals(&rewritten_body, &mut body_locals);
+        }
         for (slot_idx, local, known) in kind1_entries {
-            let used = state.pending_mat.get(&local.id).is_some_and(|(_, u)| *u);
+            let used = state.pending_mat.get(&local.id).is_some_and(|(_, u)| *u)
+                || body_locals.contains(&local.id);
             if used {
                 if known.borrowed {
                     // Stage inner value so the borrowed ref outlives the entire inlined block.
