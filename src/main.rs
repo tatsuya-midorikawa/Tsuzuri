@@ -45,7 +45,7 @@ Tsuzuri - a statically typed language with ownership, powered by LLVM
 Usage:
     tsuzuri lsp
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
-  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel]
+  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization]
                              [--target native|wasm32|wasm64|TRIPLE]
     tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
@@ -345,8 +345,11 @@ Build options:
     --warn untrusted-extern
                          Report W1010 at extern functions that are used but not marked '@trusted'
     --warn unwrap          Report W1011 at Maybe.get, Result.get, and Result.err in root code
-    --report parallel      check only: print the Array calls that Parallel can replace and whether the
-                           callbacks of the Parallel calls are pure, on stdout
+    --report parallel|specialization
+                         check only: print a report on stdout after a successful check.
+                         parallel: Array calls that Parallel can replace and whether Parallel
+                         callbacks are pure; specialization: callback specializations refused
+                         by the per-function or program budget
     --contracts off|check|test|prove
                          How build, run, test, and check use @requires and @ensures lines: off emits
                          no checks (build default), check traps when one is false (run and test
@@ -492,6 +495,21 @@ enum Action {
     Bench,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Report {
+    Parallel,
+    Specialization,
+}
+
+impl Report {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Parallel => "parallel",
+            Self::Specialization => "specialization",
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Arguments {
     action: Action,
@@ -510,8 +528,8 @@ struct Arguments {
     warn_untrusted_extern: bool,
     /// NS05: report W1011 at root-package uses of `Maybe.get`, `Result.get`, and `Result.err`.
     warn_unwrap: bool,
-    /// F15 `check --report parallel`: print the parallel report on stdout after a successful check.
-    report_parallel: bool,
+    /// F15 / PR73 `check --report parallel|specialization`: print the report on stdout after check.
+    report: Option<Report>,
     format_check: bool,
     test_filter: Option<String>,
     test_list: bool,
@@ -569,7 +587,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             warn_implicit_copy: false,
             warn_untrusted_extern: false,
             warn_unwrap: false,
-            report_parallel: false,
+            report: None,
             format_check: false,
             test_filter: None,
             test_list: false,
@@ -633,7 +651,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
     let mut warn_implicit_copy = false;
     let mut warn_untrusted_extern = false;
     let mut warn_unwrap = false;
-    let mut report_parallel = false;
+    let mut report: Option<Report> = None;
     let mut format_check = false;
     let mut test_filter = None;
     let mut test_list = false;
@@ -809,26 +827,32 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                     let Some(name) = arguments.get(position) else {
                         return Err(command_line_error(
                             DiagnosticKind::OptionMissingValue,
-                            "--report requires a report name; supported: parallel",
+                            "--report requires a report name; supported: parallel, specialization",
                         ));
                     };
                     position += 1;
-                    if name.to_str() != Some("parallel") {
-                        return Err(command_line_error(
-                            DiagnosticKind::OptionInvalidValue,
-                            format!(
-                                "unknown report '{}' for --report; supported: parallel",
-                                name.to_string_lossy()
-                            ),
-                        ));
+                    let parsed = match name.to_str() {
+                        Some("parallel") => Report::Parallel,
+                        Some("specialization") => Report::Specialization,
+                        _ => {
+                            return Err(command_line_error(
+                                DiagnosticKind::OptionInvalidValue,
+                                format!(
+                                    "unknown report '{}' for --report; supported: parallel, specialization",
+                                    name.to_string_lossy()
+                                ),
+                            ));
+                        }
+                    };
+                    if let Some(previous) = report {
+                        let message = if previous == parsed {
+                            format!("report {} specified more than once", parsed.name())
+                        } else {
+                            "only one --report may be specified".to_owned()
+                        };
+                        return Err(command_line_error(DiagnosticKind::DuplicateOption, message));
                     }
-                    if report_parallel {
-                        return Err(command_line_error(
-                            DiagnosticKind::DuplicateOption,
-                            "report parallel specified more than once",
-                        ));
-                    }
-                    report_parallel = true;
+                    report = Some(parsed);
                     continue;
                 }
                 Some("--check") => {
@@ -1820,17 +1844,22 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
             "--check is only valid with fmt",
         ));
     }
-    if report_parallel && action != Action::Check {
+    if report.is_some() && action != Action::Check {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
             "--report is only valid with check",
         ));
     }
     // Both print on stdout: the proof's records would come before the report's header.
-    if report_parallel && contracts == Some(ContractMode::Prove) {
+    if let Some(report) = report
+        && contracts == Some(ContractMode::Prove)
+    {
         return Err(command_line_error(
             DiagnosticKind::OptionConflict,
-            "--report parallel cannot be combined with --contracts prove; run them separately",
+            format!(
+                "--report {} cannot be combined with --contracts prove; run them separately",
+                report.name()
+            ),
         ));
     }
     if action == Action::Fmt
@@ -2147,7 +2176,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         warn_implicit_copy,
         warn_untrusted_extern,
         warn_unwrap,
-        report_parallel,
+        report,
         format_check,
         test_filter,
         test_list,
@@ -2197,7 +2226,7 @@ impl Arguments {
             warn_implicit_copy,
             warn_untrusted_extern,
             warn_unwrap,
-            report_parallel: _,
+            report: _,
             format_check: _,
             test_filter: _,
             test_list: _,
@@ -4775,7 +4804,7 @@ fn cli(
         && matches!(arguments.profile, driver::Profile::None)
         && matches!(arguments.bolt_use, driver::BoltProfile::None)
         && arguments.contract_mode() != ContractMode::Prove
-        && !arguments.report_parallel
+        && arguments.report.is_none()
         && !(arguments.action == Action::Run
             && (arguments.options.overflow_report
                 || arguments.options.target != Target::Native
@@ -4937,7 +4966,7 @@ fn cli(
     ) && !arguments.warn_implicit_copy
         && !arguments.warn_untrusted_extern
         && !arguments.warn_unwrap
-        && !arguments.report_parallel
+        && arguments.report.is_none()
         && !project.has_enforced_capabilities();
     let diagnostics_only = arguments.action == Action::Check
         && arguments.contract_mode() == ContractMode::Check
@@ -5087,13 +5116,38 @@ fn cli(
         write_messages(err, kg_notice.as_slice(), arguments.json);
         None
     };
-    // F15: the report of a check that passed goes to stdout; diagnostics stay on stderr.
-    if arguments.report_parallel {
-        let report = tsuzuri::parallel_report::build(&module, &*project);
-        let text = if arguments.json {
-            tsuzuri::parallel_report::render_json(&report, &*project)
-        } else {
-            tsuzuri::parallel_report::render_text(&report, &*project)
+    // F15 / PR73: the report of a check that passed goes to stdout; diagnostics stay on stderr.
+    if let Some(report) = arguments.report {
+        let text = match report {
+            Report::Parallel => {
+                let report = tsuzuri::parallel_report::build(&module, &*project);
+                if arguments.json {
+                    tsuzuri::parallel_report::render_json(&report, &*project)
+                } else {
+                    tsuzuri::parallel_report::render_text(&report, &*project)
+                }
+            }
+            Report::Specialization => {
+                let stats = match tsuzuri::llvm::specialization_report(&module) {
+                    Ok(stats) => stats,
+                    Err(error) => {
+                        let errors =
+                            tsuzuri::diagnostic::DiagnosticSet::from_diagnostics(vec![error], 0);
+                        write_diagnostics(err, &errors, &project, arguments.json);
+                        return EXIT_FAILURE;
+                    }
+                };
+                let report = tsuzuri::specialization_report::build(
+                    &module,
+                    &stats,
+                    tsuzuri::llvm::Limits::default(),
+                );
+                if arguments.json {
+                    tsuzuri::specialization_report::render_json(&report, &*project)
+                } else {
+                    tsuzuri::specialization_report::render_text(&report, &*project)
+                }
+            }
         };
         let _ = out.write_all(text.as_bytes());
     }
@@ -7979,16 +8033,18 @@ mod tests {
     #[test]
     fn parses_report_parallel() {
         let arguments = parse(&["check", "Main.tz", "--report", "parallel"]).unwrap();
-        assert!(arguments.report_parallel);
-        assert!(!parse(&["check", "Main.tz"]).unwrap().report_parallel);
+        assert_eq!(arguments.report, Some(Report::Parallel));
+        let specialization = parse(&["check", "Main.tz", "--report", "specialization"]).unwrap();
+        assert_eq!(specialization.report, Some(Report::Specialization));
+        assert_eq!(parse(&["check", "Main.tz"]).unwrap().report, None);
         for (values, message) in [
             (
                 vec!["check", "Main.tz", "--report"],
-                "--report requires a report name; supported: parallel",
+                "--report requires a report name; supported: parallel, specialization",
             ),
             (
                 vec!["check", "Main.tz", "--report", "copies"],
-                "unknown report 'copies' for --report; supported: parallel",
+                "unknown report 'copies' for --report; supported: parallel, specialization",
             ),
             (
                 vec![
@@ -7997,7 +8053,33 @@ mod tests {
                 "report parallel specified more than once",
             ),
             (
+                vec![
+                    "check",
+                    "Main.tz",
+                    "--report",
+                    "specialization",
+                    "--report",
+                    "specialization",
+                ],
+                "report specialization specified more than once",
+            ),
+            (
+                vec![
+                    "check",
+                    "Main.tz",
+                    "--report",
+                    "parallel",
+                    "--report",
+                    "specialization",
+                ],
+                "only one --report may be specified",
+            ),
+            (
                 vec!["build", "Main.tz", "--report", "parallel"],
+                "--report is only valid with check",
+            ),
+            (
+                vec!["build", "Main.tz", "--report", "specialization"],
                 "--report is only valid with check",
             ),
             (
@@ -8010,6 +8092,17 @@ mod tests {
                     "prove",
                 ],
                 "--report parallel cannot be combined with --contracts prove; run them separately",
+            ),
+            (
+                vec![
+                    "check",
+                    "Main.tz",
+                    "--report",
+                    "specialization",
+                    "--contracts",
+                    "prove",
+                ],
+                "--report specialization cannot be combined with --contracts prove; run them separately",
             ),
         ] {
             assert_eq!(parse(&values).unwrap_err(), message, "{values:?}");

@@ -40,6 +40,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         globals: &'b mut Globals,
         specializations: &'b mut Specializations,
     ) -> Self {
+        specializations.begin_body(function_id);
         let counted = globals.coverage.is_some() && crate::coverage::counted(function);
         let overflow_counted = globals
             .overflow

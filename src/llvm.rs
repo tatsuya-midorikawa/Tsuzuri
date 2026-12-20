@@ -56,6 +56,7 @@ mod return_slot;
 #[path = "llvm_split.rs"]
 pub mod split;
 use call_specialization::{ClosureTarget, Drain, Specialization, Specializations};
+pub use call_specialization::{Limits, Refusal, RefusalLimit, SpecializationStats};
 use frame::Frame;
 pub use split::deduplicate_generated_functions;
 // The value layout lives in `llvm_layout.rs`; the old names stay reachable from here.
@@ -1295,7 +1296,7 @@ pub(crate) fn emit_sections_with_closure_inlining(
     {
         return Ok(None);
     }
-    let mut exhausted = false;
+    let mut stats = SpecializationStats::default();
     emit_program_sections_direct(
         module,
         options.entry,
@@ -1304,7 +1305,7 @@ pub(crate) fn emit_sections_with_closure_inlining(
         options.debug_output,
         instrumentation,
         concurrency,
-        &mut exhausted,
+        &mut stats,
     )
 }
 
@@ -1752,7 +1753,7 @@ pub(crate) fn emit_native_sections_with_inlining(
     let trusted_checksum = sources.iter().any(|source| {
         source.path == "std/Checksum.tz" && source.text == include_str!("../std/Checksum.tz")
     });
-    let mut exhausted = false;
+    let mut stats = SpecializationStats::default();
     emit_program_sections_direct(
         module,
         options.entry,
@@ -1775,7 +1776,7 @@ pub(crate) fn emit_native_sections_with_inlining(
             ..Instrumentation::default()
         },
         concurrency,
-        &mut exhausted,
+        &mut stats,
     )
 }
 
@@ -2411,6 +2412,7 @@ pub(crate) fn emit_wasm_build(
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
             inline_small_allocator: false,
+            specialization_limits: None,
             notes,
         },
     )?;
@@ -2744,6 +2746,8 @@ struct Instrumentation<'a> {
     /// PM11: route non-closure `--allocator small` allocations through the inlineable free-list
     /// fast path `@tz.alloc.fast` at `-O1`..`-O3` (off at `-O0`/`-Os`/`-Oz` and library `emit`).
     inline_small_allocator: bool,
+    /// Overrides the default callback specialization limits (unit tests).
+    specialization_limits: Option<Limits>,
     /// The notes of a WebAssembly build that open the text (PB22).
     notes: WasmNotes,
 }
@@ -2926,6 +2930,31 @@ fn lower_std_builders<'a>(
     io_direct::run_direct_io(module)
 }
 
+pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationStats, Diagnostic> {
+    let saved = LAST_SPECIALIZATION_REFUSALS.get();
+    let entry = if module.entry.is_some() {
+        Entry::Console
+    } else {
+        Entry::Library
+    };
+    let executable = entry == Entry::Console;
+    let result = emit_program_tracked_with_reachability_stats(
+        module,
+        entry,
+        false,
+        None,
+        false,
+        Instrumentation {
+            executable_roots: executable,
+            normalize_names: executable,
+            ..Instrumentation::default()
+        },
+    )
+    .map(|(_, stats)| stats);
+    LAST_SPECIALIZATION_REFUSALS.set(saved);
+    result
+}
+
 fn emit_program_tracked_with_reachability(
     module: &CheckedModule,
     entry: Entry,
@@ -2934,13 +2963,32 @@ fn emit_program_tracked_with_reachability(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<EmittedWithReachability, Diagnostic> {
+    emit_program_tracked_with_reachability_stats(
+        module,
+        entry,
+        wasm,
+        tests,
+        debug_output,
+        instrumentation,
+    )
+    .map(|(emitted, _)| emitted)
+}
+
+fn emit_program_tracked_with_reachability_stats(
+    module: &CheckedModule,
+    entry: Entry,
+    wasm: bool,
+    tests: Option<&[usize]>,
+    debug_output: bool,
+    instrumentation: Instrumentation<'_>,
+) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
     let inlined_module = lower_std_builders(module, instrumentation);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
     let _target = layout::target_scope_for(wasm, instrumentation.memory64);
     let concurrency = ConcurrencyTraits::of(module);
-    let mut exhausted = false;
+    let mut stats = SpecializationStats::default();
     let first = emit_program_in(
         module,
         entry,
@@ -2950,15 +2998,16 @@ fn emit_program_tracked_with_reachability(
         instrumentation,
         concurrency,
         Drain::InRequestOrder,
-        &mut exhausted,
+        &mut stats,
     )?;
-    let (output, marks, symbols, function_names, plan) = if !exhausted {
+    let (output, marks, symbols, function_names, plan) = if !stats.exhausted {
         first
     } else {
         // The worker budget ran out. Request order spreads it over every chain and cuts each of them
         // part-way. This pass emits each function right before the functions it names and the workers
         // of each function right after it, so the chains of as many functions as the budget allows are
         // complete and the others keep the generic path.
+        stats = SpecializationStats::default();
         emit_program_in(
             module,
             entry,
@@ -2968,9 +3017,10 @@ fn emit_program_tracked_with_reachability(
             instrumentation,
             concurrency,
             Drain::DepthFirst,
-            &mut exhausted,
+            &mut stats,
         )?
     };
+    LAST_SPECIALIZATION_REFUSALS.set(stats.refusals.len());
     // The passes over the whole text run once, on the program that is kept: the text of a large
     // program has hundreds of thousands of lines, and the first pass of an exhausted budget is
     // thrown away.
@@ -3056,10 +3106,13 @@ fn emit_program_tracked_with_reachability(
     // change attributes, alignments and repeated declarations, not names.
     let symbols = symbols.filter(|_| !spawning && !blocking);
     Ok((
-        simd::with_vector_alignment(unique_declarations(output)),
-        marks,
-        symbols,
-        split_reachability,
+        (
+            simd::with_vector_alignment(unique_declarations(output)),
+            marks,
+            symbols,
+            split_reachability,
+        ),
+        stats,
     ))
 }
 
@@ -3391,8 +3444,8 @@ pub(crate) fn with_blocking_externs(
     output
 }
 
-/// Emits the program once, up to the passes over its whole text. `exhausted` tells whether a worker
-/// request found the budget spent.
+/// Emits the program once, up to the passes over its whole text. `stats` records workers,
+/// refusals, and whether a worker request found the program budget spent.
 type EmittedPass = (
     String,
     Option<traps::Marks>,
@@ -3411,7 +3464,7 @@ fn emit_program_in(
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
     drain: Drain,
-    exhausted: &mut bool,
+    stats: &mut SpecializationStats,
 ) -> Result<EmittedPass, Diagnostic> {
     emit_program_in_sections(
         module,
@@ -3422,7 +3475,7 @@ fn emit_program_in(
         instrumentation,
         concurrency,
         drain,
-        exhausted,
+        stats,
         None,
     )
 }
@@ -3437,7 +3490,7 @@ fn emit_program_in_sections(
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
     drain: Drain,
-    exhausted: &mut bool,
+    stats: &mut SpecializationStats,
     mut sections_out: Option<&mut Vec<String>>,
 ) -> Result<EmittedPass, Diagnostic> {
     if instrumentation.runtime_objects
@@ -3738,7 +3791,10 @@ fn emit_program_in_sections(
             &mut globals.definitions,
         ));
     }
-    let mut specializations = Specializations::new(module);
+    let mut specializations = Specializations::new_with_limits(
+        module,
+        instrumentation.specialization_limits.unwrap_or_default(),
+    );
     let order: Vec<usize> = if normalize {
         let emit_order = pruned_emit_order(module, &reach.visit_order);
         match drain {
@@ -3846,7 +3902,11 @@ fn emit_program_in_sections(
             },
         );
         if budget_exhausted {
-            *exhausted = true;
+            *stats = SpecializationStats {
+                workers: specializations.requests.len(),
+                refusals: std::mem::take(&mut specializations.refusals),
+                exhausted: true,
+            };
             if let Some(sec) = sections_out.as_deref_mut() {
                 sec.clear();
             }
@@ -3939,7 +3999,7 @@ fn emit_program_in_sections(
             }
         }
     }
-    *exhausted = specializations.exhausted();
+    *stats = specializations.stats();
     // The functions passed to the host as callbacks or Block invoke functions get ABI wrappers,
     // in deterministic visit order so unreached dependency functions do not shift their order (PB28).
     let mut callback_ids: Vec<usize> = std::mem::take(&mut globals.callbacks).into_iter().collect();
@@ -4996,7 +5056,7 @@ done:\n\
     #[cfg(debug_assertions)]
     check_copy_inventory(module, &globals.emitted_copies);
     if let Some(sec) = sections_out {
-        let needs_whole_text = *exhausted
+        let needs_whole_text = stats.exhausted
             || (mutex && parallel)
             || (!instrumentation.runtime_objects
                 && (runtime_symbols.prefix("tz_soft_")
@@ -5525,7 +5585,7 @@ fn emit_program_sections_direct(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
-    exhausted: &mut bool,
+    stats: &mut SpecializationStats,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
@@ -5541,13 +5601,13 @@ fn emit_program_sections_direct(
         instrumentation,
         concurrency,
         Drain::InRequestOrder,
-        exhausted,
+        stats,
         Some(&mut sections),
     )?;
     let Some(runtime_symbols) = syms else {
         return Ok(None);
     };
-    if *exhausted || sections.is_empty() {
+    if stats.exhausted || sections.is_empty() {
         return Ok(None);
     }
     let mut declared = BTreeSet::new();
@@ -5561,6 +5621,7 @@ fn emit_program_sections_direct(
             }
         }
     }
+    LAST_SPECIALIZATION_REFUSALS.set(stats.refusals.len());
     Ok(Some((sections, runtime_symbols)))
 }
 /// Minimum number of emitted functions before spawning parallel `emit` workers (PB10 D3).
@@ -5568,6 +5629,17 @@ const MIN_PARALLEL_EMIT_FUNCTIONS: usize = 64;
 
 thread_local! {
     static NO_UNROLL_HINTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAST_SPECIALIZATION_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn take_specialization_refusals() -> usize {
+    LAST_SPECIALIZATION_REFUSALS.replace(0)
+}
+
+pub(crate) fn specialization_refusal_notice(count: usize) -> String {
+    format!(
+        "callback specialization budget refused {count} calls, which keep closure calls; run 'tsuzuri check --report specialization' for the list"
+    )
 }
 
 /// While it is alive, IR emission on this thread writes no `llvm.loop.unroll.enable` (F16). The
@@ -5722,6 +5794,7 @@ struct WorkerFunctionChunk {
     data_symbols: BTreeMap<String, Span>,
     weak_checked_symbols: BTreeSet<String>,
     main_thread_checked: bool,
+    refusals: Vec<Refusal>,
     #[cfg(debug_assertions)]
     emitted_copies: BTreeSet<(usize, Option<usize>, usize, usize)>,
 }
@@ -5877,6 +5950,7 @@ fn emit_function_worker(
         data_symbols: globals.data_symbols,
         weak_checked_symbols: globals.weak_checked_symbols,
         main_thread_checked: globals.main_thread_checked,
+        refusals: specializations.refusals,
         #[cfg(debug_assertions)]
         emitted_copies: globals.emitted_copies,
     }))
@@ -6011,6 +6085,7 @@ fn merge_worker_chunk(
         .weak_checked_symbols
         .append(&mut chunk.weak_checked_symbols);
     globals.main_thread_checked |= chunk.main_thread_checked;
+    specializations.refusals.extend(chunk.refusals);
     #[cfg(debug_assertions)]
     globals.emitted_copies.append(&mut chunk.emitted_copies);
 
@@ -10321,7 +10396,7 @@ fn emit_typed_builtin(
     } else {
         &mut *shared_globals
     };
-    let mut specializations = Specializations::new(module);
+    let mut specializations = Specializations::new_with_limits(module, Limits::default());
     let mut emitter = FunctionEmitter::new(
         module,
         function,

@@ -2565,4 +2565,197 @@ def unused :: i64 -> i64 = \\x ->\n\
         assert!(!full_ir.contains("%tz.dyn = type"), "{full_ir}");
         assert_eq!(base_ir, full_ir);
     }
+
+    fn emit_with_limits(module: &CheckedModule, limits: Limits) -> (String, SpecializationStats) {
+        let concurrency = ConcurrencyTraits::of(module);
+        let mut stats = SpecializationStats::default();
+        let (ir, _, _, _, _) = emit_program_in(
+            module,
+            Entry::Library,
+            false,
+            None,
+            false,
+            Instrumentation {
+                specialization_limits: Some(limits),
+                ..Instrumentation::default()
+            },
+            concurrency,
+            Drain::InRequestOrder,
+            &mut stats,
+        )
+        .unwrap();
+        let (ir, stats) = if !stats.exhausted {
+            (ir, stats)
+        } else {
+            stats = SpecializationStats::default();
+            let (ir, _, _, _, _) = emit_program_in(
+                module,
+                Entry::Library,
+                false,
+                None,
+                false,
+                Instrumentation {
+                    specialization_limits: Some(limits),
+                    ..Instrumentation::default()
+                },
+                concurrency,
+                Drain::DepthFirst,
+                &mut stats,
+            )
+            .unwrap();
+            (ir, stats)
+        };
+        (ir, stats)
+    }
+
+    fn function_ir<'a>(ir: &'a str, name: &str) -> &'a str {
+        let needle = format!("@{name}(");
+        let start = ir
+            .lines()
+            .scan(0usize, |offset, line| {
+                let here = *offset;
+                *offset += line.len() + 1;
+                Some((here, line))
+            })
+            .find(|(_, line)| line.starts_with("define ") && line.contains(&needle))
+            .map(|(offset, _)| offset)
+            .unwrap_or_else(|| panic!("missing function {name}"));
+        let rest = &ir[start..];
+        let end = rest.find("\n}\n").map(|idx| idx + 3).unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    #[test]
+    fn specialization_limits_per_body_refuse_in_source_order() {
+        let mut source = String::from(
+            "def apply :: (i64 -> i64) -> i64 -> i64\n\
+             fn apply body value = body value\n\
+             def probe :: i64 -> i64\n\
+             fn probe offset = {\n\
+             let mut total = 0;\n",
+        );
+        for index in 0..6 {
+            writeln!(
+                source,
+                "total = total + apply (\\x -> x + {index} + offset) {index};"
+            )
+            .unwrap();
+        }
+        source.push_str("total\n}\n");
+        let module = analyze(&source).unwrap();
+        let (ir, stats) = emit_with_limits(
+            &module,
+            Limits {
+                per_body: 4,
+                program: 64,
+            },
+        );
+        let probe = function_ir(&ir, "tz.fn.Main.probe");
+        let calls: Vec<&str> = probe
+            .lines()
+            .filter(|line| {
+                line.contains("call ")
+                    && (line.contains("@tz.specialized.") || line.contains("@tz.fn.Main.apply("))
+            })
+            .collect();
+        assert_eq!(calls.len(), 6, "{probe}");
+        for (idx, line) in calls.iter().enumerate() {
+            if idx < 4 {
+                assert!(line.contains("@tz.specialized."), "call {idx}: {line}");
+            } else {
+                assert!(line.contains("@tz.fn.Main.apply("), "call {idx}: {line}");
+            }
+        }
+        assert!(!stats.exhausted);
+        assert_eq!(stats.refusals.len(), 2, "{stats:?}");
+        assert!(
+            stats
+                .refusals
+                .iter()
+                .all(|refusal| refusal.limit == RefusalLimit::Body),
+            "{stats:?}"
+        );
+    }
+
+    #[test]
+    fn specialization_limits_program_ceiling_completes_first_functions() {
+        let mut source = String::from(
+            "def step_call :: (i64 -> i64) -> i64 -> i64\n\
+             fn step_call f x = f x\n\
+             def chain :: (i64 -> i64) -> (i64 -> i64) -> i64 -> i64\n\
+             fn chain f g x = step_call g (step_call f x)\n",
+        );
+        for index in 0..8 {
+            writeln!(
+                source,
+                "def run{index} :: i64 -> i64\n\
+                 fn run{index} x = chain (\\a -> a + {index}) (\\b -> b * 2 + {index}) x"
+            )
+            .unwrap();
+        }
+        let module = analyze(&source).unwrap();
+        let (ir, stats) = emit_with_limits(
+            &module,
+            Limits {
+                per_body: 256,
+                program: 3,
+            },
+        );
+        assert!(stats.exhausted);
+        assert_eq!(stats.workers, 3);
+        assert!(function_ir(&ir, "tz.fn.Main.run0").contains("@tz.specialized."));
+        assert!(!function_ir(&ir, "tz.fn.Main.run7").contains("@tz.specialized."));
+        assert!(
+            !stats.refusals.is_empty()
+                && stats
+                    .refusals
+                    .iter()
+                    .all(|refusal| refusal.limit == RefusalLimit::Program),
+            "{stats:?}"
+        );
+        let (again_ir, again_stats) = emit_with_limits(
+            &module,
+            Limits {
+                per_body: 256,
+                program: 3,
+            },
+        );
+        assert_eq!(ir, again_ir);
+        assert_eq!(stats, again_stats);
+    }
+
+    #[test]
+    fn specialization_limits_parallel_and_sequential_agree() {
+        let mut source = String::from(
+            "def apply :: (i64 -> i64) -> i64 -> i64\n\
+             fn apply body value = body value\n",
+        );
+        for index in 0..70 {
+            writeln!(
+                source,
+                "def f{index} :: i64 -> i64\n\
+                 fn f{index} x = apply (\\v -> v + {index}) (x + 1) + apply (\\v -> v + {index} + 100) x + apply (\\v -> v + {index} + 200) x"
+            )
+            .unwrap();
+        }
+        let module = analyze(&source).unwrap();
+        let limits = Limits {
+            per_body: 2,
+            program: 1024,
+        };
+        let (seq_ir, seq_stats) = emit_with_limits(&module, limits);
+        let (par_ir, par_stats) = {
+            let _cli = crate::parallel::CommandLineScope::enter();
+            emit_with_limits(&module, limits)
+        };
+        assert_eq!(par_ir, seq_ir);
+        assert_eq!(par_stats, seq_stats);
+        assert_eq!(par_stats.refusals.len(), 70);
+        assert!(
+            par_stats
+                .refusals
+                .iter()
+                .all(|refusal| refusal.limit == RefusalLimit::Body)
+        );
+    }
 }

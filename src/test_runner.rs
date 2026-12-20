@@ -531,6 +531,7 @@ pub fn build_debug_runner(
             },
         )
     })?;
+    let specialization_refusals = llvm::take_specialization_refusals();
     if platform.windows() {
         text = llvm::windows_abi(text, module, true);
     }
@@ -584,6 +585,9 @@ pub fn build_debug_runner(
         "tests"
     });
     let mut messages = Vec::new();
+    if specialization_refusals > 0 {
+        messages.push(llvm::specialization_refusal_notice(specialization_refusals));
+    }
     let optimization = format!("-O{}", options.optimization);
     let debug_clang_id = crate::cache::default_root()
         .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
@@ -977,6 +981,7 @@ fn build_runner(
             trap_sources: (!trap_sources.is_empty()).then_some(trap_sources.as_slice()),
         },
     )?;
+    let specialization_refusals = llvm::take_specialization_refusals();
     if !wasm {
         let artifact = compile_native_runner(
             module,
@@ -1002,6 +1007,9 @@ fn build_runner(
             directory,
             messages,
         )?;
+        if specialization_refusals > 0 {
+            messages.push(llvm::specialization_refusal_notice(specialization_refusals));
+        }
         return Ok(Runner {
             program: artifact.into_os_string(),
             arguments: Vec::new(),
@@ -1099,6 +1107,9 @@ fn build_runner(
             .map_err(|error| io_error("restore cached WASM test runner", &artifact, error))?;
         messages.extend(cached.messages);
         wasm_hit = true;
+    }
+    if !wasm_hit && specialization_refusals > 0 {
+        messages.push(llvm::specialization_refusal_notice(specialization_refusals));
     }
     if !wasm_hit {
         let mut unit_objects = None;

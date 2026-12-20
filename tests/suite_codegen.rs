@@ -30,6 +30,8 @@ mod multiversion;
 mod prebuilt_runtime;
 #[path = "slot_forwarding.rs"]
 mod slot_forwarding;
+#[path = "specialization_report.rs"]
+mod specialization_report;
 #[path = "stack_frames.rs"]
 mod stack_frames;
 #[path = "tag_facts.rs"]

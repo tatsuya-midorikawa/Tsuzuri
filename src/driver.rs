@@ -4303,6 +4303,7 @@ fn build_complete_keyed(
 ) -> Result<Built, Diagnostic> {
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
     LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = None);
+    let _ = llvm::take_specialization_refusals();
     options.validate()?;
     profile.validate(options)?;
     bolt.validate(options)?;
@@ -4814,6 +4815,7 @@ fn build_complete_keyed(
         .map(crate::overflow::Scope::sites)
         .unwrap_or_default();
     drop(overflow);
+    let specialization_refusals = llvm::take_specialization_refusals();
     // PB15: one module that Clang optimizes holds one definition of the generated functions that are equal. A
     // build with debug information keeps every copy, so that each has the lines of its own source (D3). `-O0` is
     // not optimized, and the units of `--lto thin` (and of a `-O0` build that is cut into units) merge the copies
@@ -6944,6 +6946,9 @@ fn build_complete_keyed(
         .collect();
     let mut stored_in_cache = cache_hit;
     let mut wrote_cache_entry = false;
+    if !cache_hit && specialization_refusals > 0 {
+        messages.push(llvm::specialization_refusal_notice(specialization_refusals));
+    }
     if !cache_hit && let Some((cache, key)) = &cache {
         let _cache_time = crate::timings::Phase::start("cache");
         match cache.store_entry(key, &cache_paths, &messages) {

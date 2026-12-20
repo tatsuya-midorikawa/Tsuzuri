@@ -161,11 +161,11 @@ fn the_flag_is_checked() {
         ),
         (
             vec!["check", "Main.tz", "--report"],
-            "--report requires a report name; supported: parallel",
+            "--report requires a report name; supported: parallel, specialization",
         ),
         (
             vec!["check", "Main.tz", "--report", "copies"],
-            "unknown report 'copies' for --report; supported: parallel",
+            "unknown report 'copies' for --report; supported: parallel, specialization",
         ),
         (
             vec![

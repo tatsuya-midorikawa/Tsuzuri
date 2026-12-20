@@ -108,6 +108,7 @@ pub(super) struct Again {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
+    refusals_len: usize,
 }
 
 impl Again {
@@ -119,6 +120,7 @@ impl Again {
             known_closures: emitter.known_closures.clone(),
             known_field_closures: emitter.known_field_closures.clone(),
             borrowed_field_paths: emitter.borrowed_field_paths.clone(),
+            refusals_len: emitter.specializations.refusals.len(),
         }
     }
 
@@ -134,6 +136,7 @@ impl Again {
 
     /// The body of `emitter`, in which every local keeps a slot of its own.
     pub(super) fn emit(self, emitter: FunctionEmitter<'_, '_>) -> String {
+        emitter.specializations.refusals.truncate(self.refusals_len);
         let mut again = FunctionEmitter::new(
             emitter.module,
             emitter.function,

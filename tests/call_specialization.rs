@@ -201,12 +201,11 @@ fn specialization_budget_falls_back_instead_of_growing_unbounded() {
     source.push_str("total\n}");
     let module = analyze(&source).unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-    let specializations = ir
+    let specialized_calls = body(&ir, "tz.fn.Main.probe")
         .lines()
-        .filter(|line| line.starts_with("define ") && line.contains("@tz.specialized."))
+        .filter(|line| line.contains("call ") && line.contains("@tz.specialized."))
         .count();
-    assert_eq!(specializations, 1024);
-    assert!(body(&ir, "tz.fn.Main.probe").contains("@tz.specialized."));
+    assert_eq!(specialized_calls, llvm::Limits::default().per_body);
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
 }
 
@@ -596,24 +595,21 @@ fn worker_ids(ir: &str) -> Vec<usize> {
 
 #[test]
 fn exhausted_worker_budget_completes_chains_instead_of_cutting_all_of_them() {
-    // 600 chains need far more than the 1,024 workers of the budget. Emitting the requests in order
-    // cut every chain part-way, which left an indirect call in each of them; the chains of the first
-    // functions are now complete and the later ones keep the generic path.
+    // 600 chains fit within the raised 16,384-worker program ceiling, so every chain completes;
+    // the exhausted-ceiling depth-first fallback is covered by unit tests with smaller limits.
     let files = chain_modules(600);
     let refs: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
     let module = analyze_modules(&refs).unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-        assert_eq!(worker_ids(&ir).len(), 1024, "wasm={wasm}");
-        for index in [0, 50] {
+        for index in [0, 50, 599] {
             let root = format!("tz.fn.Main.step{index}");
-            assert!(body(&ir, &root).contains("@tz.specialized."), "{index}");
+            assert!(
+                body(&ir, &root).contains("@tz.specialized."),
+                "{index} wasm={wasm}"
+            );
             reachable_workers(&ir, &[&root]);
         }
-        assert!(
-            !body(&ir, "tz.fn.Main.step599").contains("@tz.specialized."),
-            "wasm={wasm}"
-        );
         assert_eq!(
             ir,
             llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
@@ -1055,7 +1051,7 @@ test "bug4: forwarding deref of ref Record does not leak cloned closure captures
         }
     }
 
-    // 2. Bug 1b: Exhausting the 1,024-worker specialization budget while forwarding a record with
+    // 2. Bug 1b: Exhausting the per-body specialization budget (256) while forwarding a record with
     //    `borrowed_field_paths` into an unspecialized callee must clone the borrowed closure field
     //    rather than moving a stack closure into an owning callee (no SIGABRT / UAF).
     let mut budget_source = String::from(
@@ -1065,21 +1061,19 @@ test "bug4: forwarding deref of ref Record does not leak cloned closure captures
          def outer :: own Mapper -> i64 -> i64
          fn outer m k = leaf m (k + 1)
          def run_one :: (i64 -> i64) -> i64 -> i64
-         fn run_one f x = f x\n",
+         fn run_one f x = f x
+         test \"bug1b: budget-exhausted forwarding of borrowed record closure stays memory-safe\" =
+             let mut acc = 0\n",
     );
-    for i in 0..1030 {
+    for i in 0..256 {
         writeln!(
             budget_source,
-            "def pad{i} :: i64 -> i64
-             fn pad{i} x = run_one (\\v -> v + {i}) x"
+            "             acc = acc + run_one (\\v -> v + {i}) 1"
         )
         .unwrap();
     }
     budget_source.push_str(
-        "test \"bug1b: budget-exhausted forwarding of borrowed record closure stays memory-safe\" =
-             let mut acc = 0
-             acc = acc + pad0 1 + pad1029 1
-             let cap = [30, 40, 50]
+        "             let cap = [30, 40, 50]
              let m = Mapper { arr: [7], f: \\n -> n + cap[0] + cap[1] }
              let r = outer m 5
              assert (r == 6 + 30 + 40 + 7)

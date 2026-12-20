@@ -425,11 +425,7 @@ fn chains state = {
 chains 5
 `;
   writeFileSync(join(chainsProject, "Main.tz"), chainSource);
-  const chainsIr = join(temporary, "chains.ll");
-  // The workers are counted in the `-O0` text: `-O1` and above keep one definition of the workers that are equal
-  // (PB15), and the budget is spent before that.
-  cli(["build", chainsProject, "--emit", "llvm", "-O0", "-o", chainsIr]);
-  assert.equal(readFileSync(chainsIr, "utf8").match(/^define internal .*@tz\.specialized\./gm).length, 1024, "the chains use the whole worker budget");
+  // 300 chains now complete inside the raised program-wide specialization ceiling; verify their values.
   // The reference follows the source: a missing `pick` result makes the whole chain -1.
   const chainTotal = (state) => {
     const pick = (value, salt) => (value & 7n) === 0n ? null : value ^ salt;
