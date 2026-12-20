@@ -24,6 +24,8 @@ mod debug_output;
 mod display_parse;
 #[path = "fixed_arrays.rs"]
 mod fixed_arrays;
+#[path = "fusion_law.rs"]
+mod fusion_law;
 #[path = "hash_map.rs"]
 mod hash_map;
 #[path = "iteration_protocol.rs"]

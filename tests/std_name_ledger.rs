@@ -614,6 +614,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/llvm/emitter_expr.rs",
+        function: "emit_body",
+        kinds: "K3",
+        names: &[],
+        class: Class::Kept(SEMANTICS),
+    },
+    Entry {
+        file: "src/llvm/emitter_expr.rs",
         function: "extract_std_string_split",
         kinds: "K1",
         names: &["String", "split"],
@@ -630,26 +637,6 @@ const LEDGER: &[Entry] = &[
         class: Class::Performance {
             owners: &[],
             path: "skips building a concatenated string when only compared via String.len",
-        },
-    },
-    Entry {
-        file: "src/llvm/emitter_expr.rs",
-        function: "std_array_fold_target",
-        kinds: "K3",
-        names: &["fold", "fold_back", "foldr", "foldr_back"],
-        class: Class::Performance {
-            owners: &["PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
-        },
-    },
-    Entry {
-        file: "src/llvm/emitter_expr.rs",
-        function: "std_array_map_target",
-        kinds: "K3",
-        names: &["map", "mapi", "mapir", "mapr"],
-        class: Class::Performance {
-            owners: &["PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
         },
     },
     Entry {
@@ -800,36 +787,6 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(CASES),
     },
     Entry {
-        file: "src/llvm_escape.rs",
-        function: "is_std_array_filter",
-        kinds: "K1 K3",
-        names: &["Array", "filter", "where"],
-        class: Class::Performance {
-            owners: &["PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
-        },
-    },
-    Entry {
-        file: "src/llvm_escape.rs",
-        function: "is_std_array_fold",
-        kinds: "K1 K3",
-        names: &["Array", "fold", "fold_back", "foldr", "foldr_back"],
-        class: Class::Performance {
-            owners: &["PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
-        },
-    },
-    Entry {
-        file: "src/llvm_escape.rs",
-        function: "is_std_array_map",
-        kinds: "K1 K3",
-        names: &["Array", "map", "mapi", "mapir", "mapr"],
-        class: Class::Performance {
-            owners: &["PR71"],
-            path: "fuses std Array pipeline map/filter/fold loops directly (PR52, PR55); handed off from PR70 to PR71",
-        },
-    },
-    Entry {
         file: "src/llvm_exception.rs",
         function: "fixed_scalar_oei_call",
         kinds: "K1 K3",
@@ -925,22 +882,12 @@ const LEDGER: &[Entry] = &[
             "Utf8String",
             "Zero",
             "create",
-            "filter",
-            "fold",
-            "fold_back",
-            "foldr",
-            "foldr_back",
             "get",
             "init",
             "len",
-            "map",
-            "mapi",
-            "mapir",
-            "mapr",
             "replicate",
             "run",
             "split",
-            "where",
             "zero_create",
         ],
         class: Class::Performance {
@@ -1045,6 +992,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/polymorph.rs",
+        function: "method",
+        kinds: "K1",
+        names: &["Iter"],
+        class: Class::Kept(CONFIG),
+    },
+    Entry {
+        file: "src/polymorph.rs",
         function: "monoid_inexact_product",
         kinds: "K5",
         names: &["Monoids.Product"],
@@ -1075,7 +1029,7 @@ const LEDGER: &[Entry] = &[
         file: "src/polymorph/classes.rs",
         function: "instances",
         kinds: "K4",
-        names: &["Json"],
+        names: &["Iter", "Json"],
         class: Class::Kept(CONFIG),
     },
     Entry {
@@ -1084,6 +1038,13 @@ const LEDGER: &[Entry] = &[
         kinds: "K5",
         names: &["BigInt.BigInt"],
         class: Class::Kept(DIAGNOSTIC),
+    },
+    Entry {
+        file: "src/polymorph/classes.rs",
+        function: "register_iterator_instance",
+        kinds: "K4",
+        names: &["Iter"],
+        class: Class::Kept(CONFIG),
     },
     Entry {
         file: "src/polymorph/specializer.rs",

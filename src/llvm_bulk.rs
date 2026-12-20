@@ -919,6 +919,36 @@ impl FunctionEmitter<'_, '_> {
                 self.make_vector(&output, &length, &length)
             }
             VecReserve => self.reserve_vector(element, "%arg1", "%arg0"),
+            VecPushWithinStd => {
+                // PR71: bounded builder append — traps `BoundsCheck` if `len >= cap`, never grows.
+                let elem_ty = self.ty(element);
+                let data_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 0");
+                let data = self.value(format!("load ptr, ptr {data_field}"));
+                let len_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 1");
+                let length = self.value(format!("load i64, ptr {len_field}"));
+                let cap_field =
+                    self.value("getelementptr inbounds %tz.vec, ptr %arg1, i32 0, i32 2");
+                let capacity = self.value(format!("load i64, ptr {cap_field}"));
+                let room = self.value(format!("icmp ult i64 {length}, {capacity}"));
+                self.guard(&room, TrapKind::BoundsCheck);
+                let pointer = self.element_pointer(element, &data, &length);
+                self.instruction(format!("store {elem_ty} %arg0, ptr {pointer}"));
+                let next_length = self.value(format!("add i64 {length}, 1"));
+                self.instruction(format!("store i64 {next_length}, ptr {len_field}"));
+                "0".into()
+            }
+            WasmHeapFits => {
+                if self.globals.wasm_limited_heap {
+                    let elem_ty = self.ty(element);
+                    let bytes = self.allocation_size(&elem_ty, "%arg0");
+                    let empty = self.value("icmp eq i64 %arg0, 0");
+                    let req = self.value(format!("select i1 {empty}, i64 1, i64 {bytes}"));
+                    self.instruction(format!("call void @tz.wasm.heap_fits(i64 {req})"));
+                }
+                "0".into()
+            }
             VecPush | VecPushMut | VecPushMutStd => {
                 // PR23: hot path is a single `length < capacity` unsigned comparison with zero
                 // allocas and zero calls. Since `0 <= length <= capacity <= i64::MAX`, `length <

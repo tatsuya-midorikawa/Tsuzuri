@@ -2327,6 +2327,12 @@ pub enum Builtin {
     /// without `Vec.push_mut`'s direct-call `region_slots` restriction, for polymorphic std container writers such as
     /// `HashMap.insert_mut`. Private to std `Vec` and `HashMap`.
     VecPushMutStd,
+    /// `Vec.__push_within :: own 'a -> ref mut Vec<'a> -> unit` (PR71) appends in place when `len < cap`
+    /// and traps with `BoundsCheck` otherwise, never reallocating. Private to std modules.
+    VecPushWithinStd,
+    /// Internal marker emitted only by `fusion_law` for WASM limited-heap accounting of eliminated
+    /// bounded allocations (`@tz.wasm.heap_fits`). Never callable from source code.
+    WasmHeapFits,
     /// C20 internal `Vec` primitives restricted to compiler-synthesized `<Name>Soa` methods.
     VecGrowOneMut,
     VecPushUnchecked,

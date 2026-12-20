@@ -35,6 +35,11 @@ fn fused_pipeline_div count divisor =
     let values = new [i64](count, \i -> i + 1)
     (ref values) |> Array.map (\x -> if x == 5 then x / divisor else x * 2) |> Array.filter (\x -> x % 2 == 0) |> Array.fold (\acc x -> acc + x) 0i64
 
+export def fused_law_pipeline_div :: own i64 -> own i64 -> i64
+fn fused_law_pipeline_div count divisor =
+    let values = new [i64](count, \i -> i + 1)
+    (ref values) |> Array.map (\x -> if x == 5 then x / divisor else x * 2) |> Array.count (\x -> x % 2 == 0)
+
 export def parallel_div :: own i64 -> own i64 -> i64
 fn parallel_div count divisor =
     let results = Parallel.init count (\i -> {

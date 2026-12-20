@@ -369,6 +369,7 @@ impl Builtin {
         Self::VecReserveMut,
         Self::VecSetCapacityMut,
         Self::VecPushMutStd,
+        Self::VecPushWithinStd,
         Self::VecGrowOneMut,
         Self::VecPushUnchecked,
         Self::VecAtUnchecked,
@@ -983,6 +984,8 @@ impl Builtin {
             Self::VecReserveMut => "Vec.__reserve_mut",
             Self::VecSetCapacityMut => "Vec.__set_capacity_mut",
             Self::VecPushMutStd => "Vec.__push_mut",
+            Self::VecPushWithinStd => "Vec.__push_within",
+            Self::WasmHeapFits => "$wasm.__heap_fits",
             Self::VecGrowOneMut => "Vec.__grow_one_mut",
             Self::VecPushUnchecked => "Vec.__push_unchecked",
             Self::VecAtUnchecked => "Vec.__at_unchecked",
@@ -2051,6 +2054,8 @@ impl Builtin {
             | Self::VecReserveMut
             | Self::VecSetCapacityMut
             | Self::VecPushMutStd
+            | Self::VecPushWithinStd
+            | Self::WasmHeapFits
             | Self::VecGrowOneMut
             | Self::VecPushUnchecked
             | Self::VecAtUnchecked
@@ -2082,9 +2087,10 @@ impl Builtin {
                         vec![Concrete(Type::I64), borrowed()]
                     }
                     Self::VecPush => vec![a(), vector()],
-                    Self::VecPushMut | Self::VecPushMutStd => {
+                    Self::VecPushMut | Self::VecPushMutStd | Self::VecPushWithinStd => {
                         vec![a(), Reference(Box::new(vector()), true)]
                     }
+                    Self::WasmHeapFits => vec![Concrete(Type::I64)],
                     Self::VecReserve
                     | Self::VecTruncate
                     | Self::VecSetCapacity
@@ -2132,6 +2138,8 @@ impl Builtin {
                     Self::VecIsEmpty => Concrete(Type::Bool),
                     Self::VecPushMut
                     | Self::VecPushMutStd
+                    | Self::VecPushWithinStd
+                    | Self::WasmHeapFits
                     | Self::VecPushUnchecked
                     | Self::VecSetUnchecked
                     | Self::VecExtendSlice

@@ -97,6 +97,10 @@ static void scalar_cases(void) {
     assert(tsuzuri_try_fused_pipeline_div(&trap, &result, 8, 1) == 0 && result == 62);
     LIVE_IS(0);
     trapped("fused_pipeline_div", tsuzuri_try_fused_pipeline_div(&trap, &result, 8, 0), &trap);
+
+    assert(tsuzuri_try_fused_law_pipeline_div(&trap, &result, 8, 1) == 0 && result == 7);
+    LIVE_IS(0);
+    trapped("fused_law_pipeline_div", tsuzuri_try_fused_law_pipeline_div(&trap, &result, 8, 0), &trap);
 }
 
 static void buffer_cases(void) {

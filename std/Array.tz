@@ -292,10 +292,8 @@ def skip_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate 
 /// ```
 def where :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut selected = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        if predicate values[index] then selected = Vec.push_owned values[index] selected
-        index = index + 1
+    for value in values do
+        if predicate value then Vec.push_mut value (ref mut selected)
     Vec.to_array selected
 
 /// The elements that satisfy `predicate`, in order.
@@ -343,10 +341,7 @@ private def reverse_in_place :: ref mut ['a..] -> unit = \values ->
 ///     Array.iter (\x -> assert (x > 0)) [1, 2, 3]
 /// ```
 def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
-    let mut index = 0
-    while index < values.length do
-        action values[index]
-        index = index + 1
+    for value in values do action value
 
 /// Like `iter`, but `action` borrows each element, so the elements need not be `Copy`.
 ///
@@ -358,10 +353,7 @@ def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
 ///     Array.iterr (\word -> assert (word.length > 0)) ["a", "bb"]
 /// ```
 def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
-    let mut index = 0
-    while index < values.length do
-        action (ref values[index])
-        index = index + 1
+    for value in values do action (ref value)
 
 /// Calls `action` on the index and the value of each element, in order.
 ///
@@ -561,12 +553,10 @@ def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b] = \m
 /// ```
 def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> ['b] = \chooser values ->
     let mut chosen = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        match chooser values[index] with
-        | Maybe.Some item -> chosen = Vec.push_owned item chosen
+    for value in values do
+        match chooser value with
+        | Maybe.Some item -> Vec.push_mut item (ref mut chosen)
         | Maybe.None -> ()
-        index = index + 1
     Vec.to_array chosen
 
 // ---- Folding ----
@@ -610,10 +600,7 @@ def fold_monoid :: (Monoid<'m>, Copy<'m>) => ref ['m] -> 'm = \values ->
 /// ```
 def foldr :: own ('state -> ref 'a -> 'state) -> own 'state -> ref ['a] -> 'state = \folder initial values ->
     let mut state = initial
-    let mut index = 0
-    while index < values.length do
-        state = folder state (ref values[index])
-        index = index + 1
+    for value in values do state = folder state (ref value)
     state
 
 /// Like `fold`, over the elements at each position of `left` and `right`; traps when their lengths differ.
@@ -721,13 +708,12 @@ def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a = \folder 
 /// ```
 def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> ref ['a] -> ['state] = \folder initial values ->
     let mut state = initial
-    let mut states = Vec.push_owned state (Vec.empty())
-    let mut index = 0
-    while index < values.length do
-        state = folder state values[index]
-        states = Vec.push_owned state states
-        index = index + 1
-    Vec.to_array states
+    let mut states = Vec.with_cap (values.length + 1)
+    Vec.__push_within state (ref mut states)
+    for value in values do
+        state = folder state value
+        Vec.__push_within state (ref mut states)
+    Vec.__into_array states
 
 /// Like `fold_back`, but returns every state in the order of `values`, with `initial` last.
 ///
@@ -738,13 +724,14 @@ def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'sta
 /// ```
 def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own 'state -> ref ['a] -> ['state] = \folder initial values ->
     let mut state = initial
-    let mut states = Vec.push_owned state (Vec.empty())
+    let mut states = Vec.with_cap (values.length + 1)
+    Vec.__push_within state (ref mut states)
     let mut index = values.length
     while index > 0 do
         index = index - 1
         state = folder values[index] state
-        states = Vec.push_owned state states
-    let mut result = Vec.to_array states
+        Vec.__push_within state (ref mut states)
+    let mut result = Vec.__into_array states
     reverse_in_place (ref mut result)
     result
 
@@ -759,9 +746,12 @@ def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own
 /// Array.exists (\x -> x > 2) [1, 2, 3]
 /// ```
 def exists :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate values ->
-    let mut index = 0
-    while index < values.length && !(predicate values[index]) do index = index + 1
-    index < values.length
+    let mut found = false
+    for value in values do
+        if predicate value then
+            found = true
+            break
+    found
 
 /// Like `exists`, but `predicate` borrows each element, so the elements need not be `Copy`.
 ///
@@ -772,9 +762,12 @@ def exists :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate valu
 /// Array.existsr (\word -> word.length == 0) ["a", ""]
 /// ```
 def existsr :: own (ref 'a -> bool) -> ref ['a] -> bool = \predicate values ->
-    let mut index = 0
-    while index < values.length && !(predicate (ref values[index])) do index = index + 1
-    index < values.length
+    let mut found = false
+    for value in values do
+        if predicate (ref value) then
+            found = true
+            break
+    found
 
 /// Whether `predicate` is true for the elements at some position of `left` and `right`; traps when their lengths
 /// differ.
@@ -799,9 +792,12 @@ def exists2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref
 /// Array.forall (\x -> x > 0) [1, 2, 3]
 /// ```
 def forall :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate values ->
-    let mut index = 0
-    while index < values.length && predicate values[index] do index = index + 1
-    index == values.length
+    let mut ok = true
+    for value in values do
+        if !(predicate value) then
+            ok = false
+            break
+    ok
 
 /// Like `forall`, but `predicate` borrows each element, so the elements need not be `Copy`.
 ///
@@ -812,9 +808,12 @@ def forall :: Copy<'a> => own ('a -> bool) -> ref ['a] -> bool = \predicate valu
 /// Array.forallr (\word -> word.length > 1) ["ab", "c"]
 /// ```
 def forallr :: own (ref 'a -> bool) -> ref ['a] -> bool = \predicate values ->
-    let mut index = 0
-    while index < values.length && predicate (ref values[index]) do index = index + 1
-    index == values.length
+    let mut ok = true
+    for value in values do
+        if !(predicate (ref value)) then
+            ok = false
+            break
+    ok
 
 /// Whether `predicate` is true for the elements at every position of `left` and `right`; traps when their lengths
 /// differ.
@@ -840,10 +839,8 @@ def forall2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref ['a] -> ref
 /// ```
 def count :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut found = 0
-    let mut index = 0
-    while index < values.length do
-        if predicate values[index] then found = found + 1
-        index = index + 1
+    for value in values do
+        if predicate value then found = found + 1
     found
 
 /// Like `count`, but `predicate` borrows each element, so the elements need not be `Copy`.
@@ -856,10 +853,8 @@ def count :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values
 /// ```
 def countr :: own (ref 'a -> bool) -> ref ['a] -> i64 = \predicate values ->
     let mut found = 0
-    let mut index = 0
-    while index < values.length do
-        if predicate (ref values[index]) then found = found + 1
-        index = index + 1
+    for value in values do
+        if predicate (ref value) then found = found + 1
     found
 
 /// The position of the first element that satisfies `predicate`, or `None` when none does.
@@ -925,9 +920,12 @@ def find_index_back :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predic
 /// | None -> "none"
 /// ```
 def try_find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a> = \predicate values ->
-    let mut index = 0
-    while index < values.length && !(predicate values[index]) do index = index + 1
-    if index < values.length then Maybe.Some values[index] else Maybe.None
+    let mut found: Maybe<'a> = Maybe.None
+    for value in values do
+        if predicate value then
+            found = Maybe.Some value
+            break
+    found
 
 /// The first element that satisfies `predicate`; traps when none does.
 ///
@@ -938,10 +936,16 @@ def try_find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<'a> = \predica
 /// Array.find (\x -> x % 2 == 0) [1, 4, 6]
 /// ```
 def find :: Copy<'a> => own ('a -> bool) -> ref ['a] -> 'a = \predicate values ->
-    let mut index = 0
-    while index < values.length && !(predicate values[index]) do index = index + 1
-    assert (index < values.length)
-    values[index]
+    let mut found: Maybe<'a> = Maybe.None
+    for value in values do
+        if predicate value then
+            found = Maybe.Some value
+            break
+    match found with
+    | Maybe.Some value -> value
+    | Maybe.None ->
+        assert false
+        unreachable ()
 
 /// The last element that satisfies `predicate`, or `None` when none does.
 ///
@@ -1089,10 +1093,7 @@ def sum :: Numeric<'a> => ref ['a] -> 'a = \values ->
 /// ```
 def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \projection values ->
     let mut total = 0i64 as 'b
-    let mut index = 0
-    while index < values.length do
-        total = total + projection values[index]
-        index = index + 1
+    for value in values do total = total + projection value
     total
 
 /// The mean of the elements; traps when `values` is empty.
@@ -1156,8 +1157,17 @@ private def max_index :: Ord<'a> => ref ['a] -> i64 = \values ->
 /// Array.min [3, 1, 2]
 /// ```
 def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
-    assert (values.length > 0)
-    values[min_index values]
+    let mut best: Maybe<'a> = Maybe.None
+    for value in values do
+        match best with
+        | Maybe.None -> best = Maybe.Some value
+        | Maybe.Some current ->
+            if value < current then best = Maybe.Some value
+    match best with
+    | Maybe.Some value -> value
+    | Maybe.None ->
+        assert false
+        unreachable ()
 
 /// The largest element (the first of equal ones); traps when `values` is empty.
 ///
@@ -1168,8 +1178,17 @@ def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
 /// Array.max [3, 1, 2]
 /// ```
 def max :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
-    assert (values.length > 0)
-    values[max_index values]
+    let mut best: Maybe<'a> = Maybe.None
+    for value in values do
+        match best with
+        | Maybe.None -> best = Maybe.Some value
+        | Maybe.Some current ->
+            if value > current then best = Maybe.Some value
+    match best with
+    | Maybe.Some value -> value
+    | Maybe.None ->
+        assert false
+        unreachable ()
 
 /// Like `min`, but returns a reference to the element, so the elements need not be `Copy`.
 ///

@@ -54,6 +54,7 @@ const expected = {
   fill_div: ["integer division by zero", lineOf("values[count - 1] / divisor")],
   imported_div: ["integer division by zero", lineOf("numbers[count - 1] / divisor")],
   fused_pipeline_div: ["integer division by zero", lineOf("if x == 5 then x / divisor")],
+  fused_law_pipeline_div: ["integer division by zero", lineOf("Array.count (\\x -> x % 2 == 0)")],
   make_negative: [/^allocation/, 0],
   label_div: ["integer division by zero", lineOf("fn label_div")],
   parallel_div: ["integer division by zero", lineOf("(scratch[1] + i) / (if i == 5")],

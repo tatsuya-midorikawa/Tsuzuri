@@ -528,6 +528,11 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecView
         | VecAsSlice
         | VecPushUnchecked
+        // PR71 D4: `Vec.__push_within` checks `len < cap` as an internal invariant (matching
+        // `Vec.push_mut`'s `trap: false`) and never allocates; `WasmHeapFits` is a compiler-only
+        // WASM heap-limit check inserted when eliminating a bounded allocation.
+        | VecPushWithinStd
+        | WasmHeapFits
         | VecAtUnchecked
         | VecSetUnchecked
         | VecPopUnchecked
@@ -1901,11 +1906,6 @@ impl<'s, 'a> Scan<'s, 'a> {
             && builtin_facts(instance.builtin).trap
         {
             self.source_why(Effect::Trap, span, builtin_why(instance.builtin));
-        }
-        // PR43: inline-lowered `Array.map*` calls emit `@tz.alloc` directly in the caller unless
-        // fused into a consuming fold, so record the direct `alloc` site on the caller as well.
-        if supplied.len() == target.parameters.len() && crate::llvm::is_std_array_map(target) {
-            self.source(Effect::Alloc, span, "new-collection");
         }
         let open: Vec<bool> = target
             .parameters
@@ -4738,65 +4738,6 @@ impl FusionEffects {
         )
     }
 
-    pub(crate) fn callback_disjoint_from(
-        &self,
-        module: &CheckedModule,
-        callback: &TypedExpr,
-        forbidden: EffectSet,
-        outer_aliases: &BTreeMap<usize, &TypedExpr>,
-    ) -> bool {
-        if !self.complete {
-            return false;
-        }
-        let mut cur = callback;
-        let mut seen = BTreeSet::new();
-        let (fn_id, supplied): (usize, Vec<&TypedExpr>) = loop {
-            match &cur.kind {
-                TypedExprKind::Function(FunctionRef::User(id)) => break (*id, Vec::new()),
-                TypedExprKind::Closure(id, captures) => break (*id, captures.iter().collect()),
-                TypedExprKind::Call(inner, bound) if matches!(&inner.ty, Type::Function(params, _) if bound.len() < params.len()) => {
-                    match &inner.kind {
-                        TypedExprKind::Function(FunctionRef::User(id)) => {
-                            break (*id, bound.iter().collect());
-                        }
-                        TypedExprKind::Closure(id, captures) => {
-                            break (*id, captures.iter().chain(bound.iter()).collect());
-                        }
-                        _ => return false,
-                    }
-                }
-                TypedExprKind::Local(id) => {
-                    let Some(alias) = outer_aliases.get(id) else {
-                        return false;
-                    };
-                    if !seen.insert(*id) {
-                        return false;
-                    }
-                    cur = alias;
-                }
-                TypedExprKind::Cast(inner)
-                | TypedExprKind::Borrow(inner, false)
-                | TypedExprKind::BorrowOperand(inner)
-                | TypedExprKind::Dereference(inner)
-                | TypedExprKind::ReferenceOperand(inner) => cur = inner,
-                _ => return false,
-            }
-        };
-        for cap in &supplied {
-            if !self.expr_disjoint_from(module, cap, FUSION_FORBIDDEN_FOLD, outer_aliases) {
-                return false;
-            }
-        }
-        self.function_disjoint_from(
-            module,
-            fn_id,
-            &supplied,
-            forbidden,
-            outer_aliases,
-            &mut BTreeSet::new(),
-        )
-    }
-
     fn function_disjoint_from(
         &self,
         module: &CheckedModule,
@@ -5387,6 +5328,23 @@ impl FusionEffects {
                     stack.push(condition);
                 }
                 K::Break | K::Continue => {}
+                K::NewArray(length, initializer) | K::NewList(length, initializer) => {
+                    if forbidden.contains(Effect::Alloc) {
+                        return false;
+                    }
+                    if forbidden.contains(Effect::Trap) {
+                        let non_negative = matches!(length.kind, K::Length(_) | K::StringLength(_))
+                            || matches!(length.kind, K::Int(value) if value < 1 << 63);
+                        if !non_negative {
+                            return false;
+                        }
+                    }
+                    if !check_resolved_call(initializer, &[], &inner_aliases, active_fns) {
+                        return false;
+                    }
+                    stack.push(length);
+                    stack.push(initializer);
+                }
                 K::Checked(_) | K::Reraise => {
                     if forbidden.contains(Effect::Trap) {
                         return false;

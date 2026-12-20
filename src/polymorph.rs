@@ -2986,6 +2986,22 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::VecPushWithinStd
+            && self.names.origin(self.module) != ModuleOrigin::Std
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "Vec.__push_within is private to the standard library; use Vec.push_mut instead",
+                span,
+            ));
+        }
+        if builtin == Builtin::WasmHeapFits {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "$wasm.__heap_fits is internal to the compiler",
+                span,
+            ));
+        }
         if builtin == Builtin::VecPushMutStd
             && !(matches!(self.module, "Vec" | "HashMap" | "Arena" | "Iter")
                 && self.names.origin(self.module) == ModuleOrigin::Std)

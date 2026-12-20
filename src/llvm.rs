@@ -28,6 +28,8 @@ mod debug;
 mod drop_plan;
 #[path = "llvm_forward.rs"]
 mod forward;
+#[path = "fusion_law.rs"]
+mod fusion_law;
 #[path = "llvm_io_direct.rs"]
 mod io_direct;
 #[path = "last_use.rs"]
@@ -50,7 +52,7 @@ mod frame;
 #[path = "llvm_inplace.rs"]
 mod inplace;
 // A20: the effect summary decides `alloc` with the emitter's own rules for literals in the frame.
-pub(crate) use escape::{is_std_array_map, staying_locals};
+pub(crate) use escape::staying_locals;
 pub(crate) use frame::frame_bytes;
 #[path = "llvm_layout.rs"]
 pub(crate) mod layout;
@@ -2149,6 +2151,8 @@ pub(super) fn cpu_kernel(function: &CheckedFunction) -> Option<&'static str> {
         "sum" => ("sum", Type::Integer(bits, signed)),
         "min_index" => ("min", Type::I64),
         "max_index" => ("max", Type::I64),
+        "min" => ("min", Type::Integer(bits, signed)),
+        "max" => ("max", Type::Integer(bits, signed)),
         _ => return None,
     };
     if function.signature.result != result {
@@ -2570,6 +2574,8 @@ pub struct TestRunnerOptions<'a> {
     pub trap_sources: Option<&'a [TrapSource<'a>]>,
     /// Link the counting heap even when no selected test reads its counters.
     pub allocator: Allocator,
+    /// PR70/PR71: run typed-AST simplification and single-law stream fusion (`-O1`..`-O3`).
+    pub simplify: bool,
 }
 
 pub fn emit_test_runner_with(
@@ -2615,6 +2621,7 @@ pub fn emit_test_runner_with(
             allocator: options.allocator,
             traps: traps.is_some() || domain,
             trap_return: domain,
+            simplify: options.simplify,
             normalize_names: true,
             ..Instrumentation::default()
         },
@@ -2985,6 +2992,7 @@ fn lower_std_builders<'a>(
         return module;
     }
     let module = io_direct::run_direct_io(module);
+    let mut current = module;
     if instrumentation.simplify
         && instrumentation.debug.is_none()
         && crate::overflow::active().is_none()
@@ -2992,18 +3000,34 @@ fn lower_std_builders<'a>(
         let opts = simplify::Options {
             traps: instrumentation.traps,
             wasm,
-            wasm_limited_heap: wasm && !instrumentation.memory64,
+            wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
         };
-        match module {
-            std::borrow::Cow::Borrowed(m) => simplify::run(m, opts),
-            std::borrow::Cow::Owned(m) => match simplify::run(&m, opts) {
-                std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
-                std::borrow::Cow::Owned(simplified) => std::borrow::Cow::Owned(simplified),
-            },
+        for _ in 0..12 {
+            let simplified = match current {
+                std::borrow::Cow::Borrowed(m) => simplify::run(m, opts),
+                std::borrow::Cow::Owned(m) => match simplify::run(&m, opts) {
+                    std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
+                    std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
+                },
+            };
+            let (next, fused) = match simplified {
+                std::borrow::Cow::Borrowed(m) => {
+                    let out = fusion_law::run(m, opts);
+                    let changed = matches!(out, std::borrow::Cow::Owned(_));
+                    (out, changed)
+                }
+                std::borrow::Cow::Owned(m) => match fusion_law::run(&m, opts) {
+                    std::borrow::Cow::Borrowed(_) => (std::borrow::Cow::Owned(m), false),
+                    std::borrow::Cow::Owned(f) => (std::borrow::Cow::Owned(f), true),
+                },
+            };
+            current = next;
+            if !fused {
+                break;
+            }
         }
-    } else {
-        module
     }
+    current
 }
 
 pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationStats, Diagnostic> {
@@ -5811,7 +5835,6 @@ struct WorkerGlobalsTemplate {
     unroll_hints: bool,
     function_names: std::sync::Arc<[String]>,
     static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
-    fusion_effects: std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>>,
 }
 
 impl WorkerGlobalsTemplate {
@@ -5851,7 +5874,6 @@ impl WorkerGlobalsTemplate {
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
             static_serials: std::sync::Arc::clone(&self.static_serials),
-            fusion_effects: std::sync::Arc::clone(&self.fusion_effects),
             deferred: Some(DeferredGlobals::default()),
             ..Globals::default()
         }
@@ -6286,26 +6308,11 @@ struct Globals {
     /// PB28: deterministic `@tz.static.<serial>` numbers assigned in reachability visit order.
     static_serials: std::sync::Arc<BTreeMap<usize, usize>>,
     /// PR43: lazily computed effect summaries for `Array.map -> Array.fold` fusion.
-    fusion_effects: std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>>,
     /// PB10: worker-local deferred numbering when emitting functions in parallel.
     deferred: Option<DeferredGlobals>,
 }
 
 impl Globals {
-    pub(super) fn fusion_effects(
-        &self,
-        module: &CheckedModule,
-    ) -> &crate::check::effects::FusionEffects {
-        self.fusion_effects
-            .get_or_init(|| crate::check::effects::FusionEffects::of(module))
-    }
-
-    pub(super) fn fusion_effects_arc(
-        &self,
-    ) -> std::sync::Arc<std::sync::OnceLock<crate::check::effects::FusionEffects>> {
-        std::sync::Arc::clone(&self.fusion_effects)
-    }
-
     pub(super) fn function_name(&self, id: usize) -> &str {
         self.function_names[id].as_str()
     }
@@ -6350,7 +6357,6 @@ impl Globals {
             unroll_hints: self.unroll_hints,
             function_names: std::sync::Arc::clone(&self.function_names),
             static_serials: std::sync::Arc::clone(&self.static_serials),
-            fusion_effects: std::sync::Arc::clone(&self.fusion_effects),
         }
     }
 
@@ -6501,7 +6507,6 @@ impl Default for Globals {
             unroll_hints: true,
             function_names: std::sync::Arc::new([]),
             static_serials: std::sync::Arc::default(),
-            fusion_effects: std::sync::Arc::default(),
             deferred: None,
         }
     }
@@ -9686,14 +9691,6 @@ struct FunctionEmitter<'a, 'b> {
     ends_body: bool,
     /// Whether `drop_value` traps if the value owns something, instead of dropping it.
     auditing: bool,
-    /// PR43: single-use immutable `let mapped = Array.map* f xs` bindings deferred into an
-    /// immediately following effect-proven `Array.fold* g init (ref mapped)`.
-    deferred_maps: BTreeMap<usize, DeferredFusedMap>,
-    /// PR52: single-use immutable `let` chains of `Array.map*` / `Array.filter` / `Array.where`
-    /// deferred into a consuming effect-proven forward `Array.fold*`.
-    deferred_chains: BTreeMap<usize, DeferredFusedChain>,
-    /// PR52: intermediate `let` binding IDs already absorbed into a `deferred_chains` entry.
-    skipped_chain_locals: BTreeSet<usize>,
     /// PR44: single-use immutable `let fields = String.split sep text` bindings deferred into a
     /// non-escaping `for field in fields` zero-copy scan loop in the same block.
     deferred_splits: BTreeMap<usize, DeferredSplitLoop>,
@@ -9751,78 +9748,6 @@ struct BorrowedCall {
     /// it is there.
     lent: Option<usize>,
     cleanup: Vec<(Type, String, Vec<Frame>)>,
-}
-
-struct DeferredFusedMap {
-    map_id: usize,
-    indexed: bool,
-    map_by_ref: bool,
-    map_pipe_order: bool,
-    transform: TypedExpr,
-    values: TypedExpr,
-    src_elem: Type,
-    mapped_elem: Type,
-    map_target: ClosureTarget,
-    map_symbol: String,
-    fold_target: ClosureTarget,
-    fold_symbol: String,
-}
-
-#[derive(Clone)]
-enum FusedStageKind {
-    Map {
-        indexed: bool,
-        by_ref: bool,
-        src_elem: Type,
-        dst_elem: Type,
-    },
-    Filter {
-        elem: Type,
-    },
-}
-
-#[derive(Clone)]
-struct FusedStage {
-    id: usize,
-    eval_after_inner: bool,
-    callback: TypedExpr,
-    kind: FusedStageKind,
-}
-
-impl FusedStage {
-    fn arity(&self) -> usize {
-        match &self.kind {
-            FusedStageKind::Map { indexed: true, .. } => 2,
-            FusedStageKind::Map { indexed: false, .. } | FusedStageKind::Filter { .. } => 1,
-        }
-    }
-
-    fn input_elem(&self) -> &Type {
-        match &self.kind {
-            FusedStageKind::Map { src_elem, .. } => src_elem,
-            FusedStageKind::Filter { elem } => elem,
-        }
-    }
-
-    fn output_elem(&self) -> &Type {
-        match &self.kind {
-            FusedStageKind::Map { dst_elem, .. } => dst_elem,
-            FusedStageKind::Filter { elem } => elem,
-        }
-    }
-}
-
-struct ReservedStage {
-    stage: FusedStage,
-    target: ClosureTarget,
-    symbol: String,
-}
-
-struct DeferredFusedChain {
-    source: TypedExpr,
-    stages: Vec<ReservedStage>,
-    fold_target: ClosureTarget,
-    fold_symbol: String,
 }
 
 struct DeferredSplitLoop {
@@ -10395,6 +10320,37 @@ fn emit_builtin(
                 )
             }
         }
+        Builtin::WasmHeapFits => {
+            if !globals.wasm_limited_heap {
+                return format!(
+                    "define internal i8 {symbol}(i64 %count) nounwind {{\nentry:\n  ret i8 0\n}}\n\n"
+                );
+            }
+            let elem_ty = llvm_type(&instance.types[0], module);
+            let weights = globals.trap_branch_weights();
+            format!(
+                "define internal i8 {symbol}(i64 %count) nounwind {{\n\
+                 entry:\n\
+                   %neg = icmp slt i64 %count, 0\n\
+                   br i1 %neg, label %trap, label %pos, !prof !{weights}\n\
+                 pos:\n\
+                   %raw_sz = ptrtoint ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64\n\
+                   %zero_sz = icmp eq i64 %raw_sz, 0\n\
+                   %sz = select i1 %zero_sz, i64 1, i64 %raw_sz\n\
+                   %max = udiv i64 9223372036854775807, %sz\n\
+                   %fits = icmp ule i64 %count, %max\n\
+                   br i1 %fits, label %ok, label %trap, !prof !{weights}\n\
+                 trap:\n\
+                   call void @llvm.trap()\n\
+                   unreachable\n\
+                 ok:\n\
+                   %bytes = mul i64 %count, %sz\n\
+                   %empty = icmp eq i64 %count, 0\n\
+                   %req = select i1 %empty, i64 1, i64 %bytes\n\
+                   call void @tz.wasm.heap_fits(i64 %req)\n\
+                   ret i8 0\n}}\n\n"
+            )
+        }
         Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
@@ -10419,10 +10375,26 @@ fn emit_typed_builtin(
                 .zip(&instance.types)
                 .all(|(found, key)| found == key || codegen_identity(found) == *key)
     };
-    let (id, function) = module.functions.iter().enumerate().find(|(_, function)| {
-        matches!(&function.body.kind, TypedExprKind::Call(callee, _)
-            if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(found)) if serves(found)))
-    }).expect("a builtin has its checked function wrapper");
+    let (id, function) = module
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, function)| {
+            matches!(&function.body.kind, TypedExprKind::Call(callee, _)
+                if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(found)) if serves(found)))
+        })
+        .unwrap_or_else(|| {
+            // PR71: `fusion_law` synthesizes bounded Vec builder builtins for `P2 + C3` even when
+            // the program contains no wrapper function for them.
+            if matches!(
+                instance.builtin,
+                Builtin::VecWithCapacity | Builtin::VecPushWithinStd | Builtin::VecIntoArray
+            ) {
+                (0, &module.functions[0])
+            } else {
+                panic!("a builtin has its checked function wrapper");
+            }
+        });
     let mut builtins = Builtins::new();
     let separate = shared_globals.traps.is_none();
     let mut local_globals = Globals {
@@ -10462,7 +10434,6 @@ fn emit_typed_builtin(
         emitted_vtables: std::sync::Arc::clone(&shared_globals.emitted_vtables),
         function_names: std::sync::Arc::clone(&shared_globals.function_names),
         static_serials: std::sync::Arc::clone(&shared_globals.static_serials),
-        fusion_effects: std::sync::Arc::clone(&shared_globals.fusion_effects),
         // M10: a builtin body that calls the Objective-C runtime (the pool, the release of a
         // dropped object) records it in the program's one table, which comes back below.
         objc: if separate {
