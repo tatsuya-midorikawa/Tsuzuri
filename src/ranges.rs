@@ -141,6 +141,9 @@ pub(crate) struct RangeFacts {
     /// Whether `flow::prove` is running (so `enter_else_condition` may also refine `values`
     /// without altering PR02 overflow-flag intervals during emission).
     in_flow: bool,
+    /// Carried signed integer parameters (`(param_index, local_id, bits)`) proven `>= 0` across
+    /// all external calls and jumping self-tail back-edges (PR69 Phase 2).
+    loop_non_negative: Vec<(usize, usize, u16)>,
 }
 
 /// What `enter_condition` pushed, for `leave_condition` to remove again.
@@ -166,11 +169,34 @@ pub(crate) fn analyze(
     analyze_within(module, function, NODE_BUDGET, intervals)
 }
 
+/// Like `analyze`, plus closed-function `initial` non-negative parameter candidates proven
+/// invariant across all jumping self-tail calls in `self_tail` (PR69 Phase 2, D4/D5).
+pub(crate) fn analyze_with_initial(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    intervals: bool,
+    self_tail: Option<&crate::self_tail::Plan>,
+    initial: &[usize],
+) -> RangeFacts {
+    analyze_within_plan(module, function, NODE_BUDGET, intervals, self_tail, initial)
+}
+
 fn analyze_within(
     module: &CheckedModule,
     function: &CheckedFunction,
     budget: usize,
     intervals: bool,
+) -> RangeFacts {
+    analyze_within_plan(module, function, budget, intervals, None, &[])
+}
+
+fn analyze_within_plan(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    budget: usize,
+    intervals: bool,
+    self_tail: Option<&crate::self_tail::Plan>,
+    initial: &[usize],
 ) -> RangeFacts {
     let mut scan = Scan::default();
     for parameter in &function.parameters {
@@ -188,13 +214,19 @@ fn analyze_within(
     }
     let indexes = scan.indexes;
     let mut facts = scan.finish(intervals);
-    if indexes {
-        flow::prove(module, &function.body, &mut facts);
+    if indexes || (self_tail.is_some() && !initial.is_empty()) {
+        flow::prove(module, function, &mut facts, self_tail, initial);
     }
     facts
 }
 
 impl RangeFacts {
+    /// Carried signed integer parameters `(param_index, local_id, bits)` proven `>= 0` across
+    /// entry and every jumping self-tail back-edge (PR69 Phase 2).
+    pub(crate) fn loop_non_negative(&self) -> &[(usize, usize, u16)] {
+        &self.loop_non_negative
+    }
+
     /// Whether `array[index]` is provably within the array's length.
     pub(crate) fn index_in_bounds(&self, array: &TypedExpr, index: &TypedExpr) -> bool {
         self.proven.contains(&address(index)) || self.local_proof(array, index)
@@ -607,15 +639,14 @@ impl RangeFacts {
     }
 
     /// Records what the `else` branch of `if condition` knows: `not (a || b)` is `not a && not b`
-    /// (A20, PR24). Interval narrowing runs only inside `flow::prove` so PR02 overflow-flag
-    /// intervals in `else` branches remain unchanged.
+    /// (A20, PR24). Also narrows intervals during emission because `negate_comparison` is exact
+    /// (PR69 D6).
     pub(crate) fn enter_else_condition(
         &mut self,
         module: &CheckedModule,
         condition: &TypedExpr,
     ) -> Entered {
-        let refine_intervals = self.in_flow;
-        self.enter_condition_with(module, condition, false, refine_intervals)
+        self.enter_condition_with(module, condition, false, true)
     }
 
     fn enter_condition_with(
@@ -1392,6 +1423,11 @@ fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bo
         && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
         && function.parameters.len() == 1
         && function.name.split(".$mono.").next() == Some("len")
+}
+
+/// Whether `expression` is a collection length accepted by `length_root` (PR69 Phase 2).
+pub(crate) fn is_collection_length(module: &CheckedModule, expression: &TypedExpr) -> bool {
+    length_root(module, expression).is_some()
 }
 
 /// `.length` or `Array.len` / `String.len` / `Utf8String.len` / `Vec.len`, returning

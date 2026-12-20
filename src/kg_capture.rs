@@ -1409,95 +1409,6 @@ fn tested_by_edges(builder: &mut Builder<'_, '_>) {
     builder.capture.edges.extend(edges);
 }
 
-/// The calls of `function` to itself in its body, and whether each lowers as a self-tail jump.
-fn self_calls(
-    checked: &crate::check::CheckedFunction,
-    function: usize,
-    types: &crate::check::TypeContext<'_>,
-) -> Vec<bool> {
-    let body = &checked.body;
-    let is_self = |callee: &TypedExpr| {
-        matches!(&callee.kind,
-            TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _)
-                if *id == function)
-    };
-    let mut calls = Vec::new();
-    // (expression, in tail position)
-    let mut stack = vec![(body, true)];
-    let mut visited = 0;
-    while let Some((expression, tail)) = stack.pop() {
-        visited += 1;
-        if visited > FUNCTION_NODES {
-            calls.push(false);
-            break;
-        }
-        match &expression.kind {
-            TypedExprKind::Call(callee, arguments) if is_self(callee) => {
-                calls.push(tail && checked.allows_self_tail_arguments(arguments, types));
-                stack.extend(arguments.iter().map(|argument| (argument, false)));
-                continue;
-            }
-            TypedExprKind::Binary(crate::syntax::BinaryOp::Pipe, argument, callee)
-                if is_self(callee) =>
-            {
-                calls.push(
-                    tail && checked.parameters.len() == 1
-                        && checked.allows_self_tail_arguments(
-                            std::slice::from_ref(argument.as_ref()),
-                            types,
-                        ),
-                );
-                stack.push((argument, false));
-                continue;
-            }
-            TypedExprKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                stack.push((condition, false));
-                stack.push((then_branch, tail));
-                stack.push((else_branch, tail));
-                continue;
-            }
-            TypedExprKind::Block { bindings, result } => {
-                stack.extend(bindings.iter().map(|(_, value)| (value, false)));
-                stack.push((result, tail));
-                continue;
-            }
-            TypedExprKind::Match(m) => {
-                stack.push((&m.value, false));
-                for arm in &m.arms {
-                    for alternative in &arm.alternatives {
-                        stack.extend(
-                            alternative
-                                .steps
-                                .iter()
-                                .map(|step| (step.expression(), false)),
-                        );
-                        stack.extend(alternative.bindings.iter().map(|(_, value)| (value, false)));
-                    }
-                    stack.extend(arm.guard.iter().map(|guard| (guard, false)));
-                    stack.push((&arm.body, tail));
-                }
-                continue;
-            }
-            _ => {}
-        }
-        if is_self(expression) {
-            // A reference to itself that is not a direct call.
-            calls.push(false);
-        }
-        stack.extend(
-            expression
-                .children()
-                .into_iter()
-                .map(|child| (child, false)),
-        );
-    }
-    calls
-}
-
 /// `recursion` (algorithm A4): the strongly connected components of the reference graph.
 fn recursion(builder: &mut Builder<'_, '_>) {
     let graph = reference_graph(builder.input.references);
@@ -1521,8 +1432,13 @@ fn recursion(builder: &mut Builder<'_, '_>) {
         } else if sizes[&component[function]] > 1 {
             "mutual"
         } else if graph.has_edge(function, function) {
-            let calls = self_calls(&functions[function], function, &types);
-            if !calls.is_empty() && calls.iter().all(|&tail| tail) {
+            let plan = crate::self_tail::plan_for_kg(
+                function,
+                &functions[function],
+                &types,
+                FUNCTION_NODES,
+            );
+            if plan.has_jumps() && !plan.has_non_jump_self() {
                 "self_tail"
             } else {
                 "self"

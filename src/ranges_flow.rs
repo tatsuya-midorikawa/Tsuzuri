@@ -46,6 +46,8 @@ enum Step<'a> {
     CheckIndex(&'a TypedExpr, &'a TypedExpr),
     /// Check a `Vec.at index vec` call after both arguments have been visited (PR24).
     CheckVecAt(&'a TypedExpr, &'a TypedExpr),
+    /// Check that a jumping self-tail call preserves active `p >= 0` candidates (PR69 Phase 2).
+    CheckSelfTail(&'a TypedExpr),
     /// The `then` branch of this condition begins.
     Enter(&'a TypedExpr),
     /// The `else` branch of this condition begins (PR24).
@@ -163,14 +165,32 @@ struct Walk<'a, 'f> {
     mut_locals: BTreeMap<usize, MutLocalState>,
     /// Enclosing monobound binary search loops currently visiting their body (PR45).
     monobound_active: Vec<MonoboundActive>,
+    /// Self-tail plan for the current function (PR69 Phase 2).
+    self_tail: Option<&'a crate::self_tail::Plan>,
+    /// Candidate parameter indices from closed-function call sites (PR69 Phase 2).
+    initial: &'a [usize],
+    /// Candidate parameter indices refuted by a jumping self-tail call (PR69 Phase 2).
+    refuted_params: &'f mut BTreeSet<usize>,
+    /// Whether loop-invariant parameter candidates are active during this pass (PR69 Phase 2).
+    allow_params: bool,
 }
 
-/// Fills `facts.proven` from the walk of `body`; the facts are as before it otherwise.
-pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeFacts) {
+/// Fills `facts.proven` and `facts.loop_non_negative` from the walk of `function.body`; the facts
+/// are as before it otherwise.
+pub(super) fn prove(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    facts: &mut RangeFacts,
+    self_tail: Option<&crate::self_tail::Plan>,
+    initial: &[usize],
+) {
+    let body = &function.body;
     let steps = std::mem::replace(&mut facts.steps, intervals::STEP_BUDGET);
     facts.in_flow = true;
     let mut refuted: BTreeSet<(usize, Target)> = BTreeSet::new();
+    let mut refuted_params: BTreeSet<usize> = BTreeSet::new();
     let mut allow_inductive = true;
+    let mut allow_params = self_tail.is_some() && !initial.is_empty();
     for pass in 0..=MAX_INDUCTIVE_PASSES {
         facts.proven.clear();
         facts.windows.clear();
@@ -183,7 +203,24 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
         facts.min_lengths.clear();
         facts.steps = intervals::STEP_BUDGET;
 
+        let mut used_params = false;
+        if allow_params {
+            for &index in initial {
+                if !refuted_params.contains(&index)
+                    && let Some(param) = function.parameters.get(index)
+                    && facts.fixed.contains(&param.id)
+                    && let Type::Integer(bits, true) = param.ty
+                    && bits <= 64
+                {
+                    let max = (1_i128 << (bits - 1)) - 1;
+                    facts.values.insert(param.id, Interval::new(0, max));
+                    used_params = true;
+                }
+            }
+        }
+
         let before = refuted.len();
+        let before_params = refuted_params.len();
         let mut walk = Walk {
             module,
             facts,
@@ -198,6 +235,10 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
             used_inductive: false,
             mut_locals: BTreeMap::new(),
             monobound_active: Vec::new(),
+            self_tail,
+            initial,
+            refuted_params: &mut refuted_params,
+            allow_params,
         };
         walk.run(body);
         let Walk {
@@ -206,7 +247,8 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
             used_inductive,
             ..
         } = walk;
-        let converged = !used_inductive || refuted.len() == before;
+        let converged = (!used_inductive || refuted.len() == before)
+            && (!used_params || refuted_params.len() == before_params);
         if converged {
             facts.proven.extend(
                 accesses
@@ -219,6 +261,20 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
         if pass + 1 == MAX_INDUCTIVE_PASSES {
             // Conservative fallback if refutation chains exceed the pass cap.
             allow_inductive = false;
+            allow_params = false;
+        }
+    }
+    facts.loop_non_negative.clear();
+    if allow_params {
+        for &index in initial {
+            if !refuted_params.contains(&index)
+                && let Some(param) = function.parameters.get(index)
+                && facts.fixed.contains(&param.id)
+                && let Type::Integer(bits, true) = param.ty
+                && bits <= 64
+            {
+                facts.loop_non_negative.push((index, param.id, bits));
+            }
         }
     }
     facts.windows.clear();
@@ -231,6 +287,10 @@ pub(super) fn prove(module: &CheckedModule, body: &TypedExpr, facts: &mut RangeF
     facts.min_lengths.clear();
     facts.in_flow = false;
     facts.steps = steps;
+    for &(_, local_id, bits) in &facts.loop_non_negative {
+        let max = (1_i128 << (bits - 1)) - 1;
+        facts.values.insert(local_id, Interval::new(0, max));
+    }
 }
 
 impl<'a> Walk<'a, '_> {
@@ -257,6 +317,27 @@ impl<'a> Walk<'a, '_> {
                             && let Some(counter) = self.window(&target, base, start.checked_add(1))
                         {
                             self.accesses.push((address(index), counter));
+                        }
+                    }
+                }
+                Step::CheckSelfTail(expression) => {
+                    let args: &[TypedExpr] = match &expression.kind {
+                        TypedExprKind::Call(_, arguments) => arguments.as_slice(),
+                        TypedExprKind::Binary(BinaryOp::Pipe, argument, _) => {
+                            std::slice::from_ref(argument.as_ref())
+                        }
+                        _ => &[],
+                    };
+                    for &index in self.initial {
+                        if self.refuted_params.contains(&index) {
+                            continue;
+                        }
+                        let Some(arg) = args.get(index) else {
+                            self.refuted_params.insert(index);
+                            continue;
+                        };
+                        if !self.expr_non_negative(arg) {
+                            self.refuted_params.insert(index);
                         }
                     }
                 }
@@ -702,6 +783,32 @@ impl<'a> Walk<'a, '_> {
                     self.accesses.push((address(&arguments[0]), counter));
                 } else if vec_at_access(self.module, callee, arguments.len()).is_some() {
                     stack.push(Step::CheckVecAt(&arguments[1], &arguments[0]));
+                }
+                if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))
+                {
+                    stack.push(Step::CheckSelfTail(expression));
+                }
+                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+            }
+            TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
+                if self.self_tail.is_some_and(|plan| plan.has_jump_in(right)) =>
+            {
+                stack.push(Step::Join);
+                stack.push(Step::Leave);
+                stack.push(Step::Visit(right));
+                stack.push(if *op == BinaryOp::And {
+                    Step::Enter(left)
+                } else {
+                    Step::EnterElse(left)
+                });
+                stack.push(Step::Next);
+                stack.push(Step::Fork);
+                stack.push(Step::Visit(left));
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, _, _) => {
+                if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))
+                {
+                    stack.push(Step::CheckSelfTail(expression));
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
@@ -1158,6 +1265,24 @@ impl<'a> Walk<'a, '_> {
             }
         }
         arrays.into_iter().collect()
+    }
+
+    /// Whether `expr >= 0` is provable at the current program point for any signed integer of at
+    /// most 64 bits (PR69 Phase 2).
+    fn expr_non_negative(&mut self, expr: &TypedExpr) -> bool {
+        match expr.ty {
+            Type::Integer(bits, true) if bits <= 64 => {
+                if self
+                    .facts
+                    .interval(self.module, expr)
+                    .is_some_and(|values| values.low >= 0)
+                {
+                    return true;
+                }
+                expr.ty == Type::I64 && self.expr_ge(expr, 0)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `expr >= min` is provable at the current program point (PR33).

@@ -249,9 +249,9 @@ impl Plan {
             let mut argument = arguments[source]
                 .take()
                 .expect("each capture reads another parameter");
-            // `ref p` of the body's own `ref` capture `p` is `p`, which the jump keeps (`is_self`).
+            // `ref p` of the body's own `ref` capture `p` is `p`, which the jump keeps (`self_tail`).
             if jumping
-                && CheckedFunction::forwards_shared_borrow(&capture.ty, &argument, capture, types)
+                && crate::self_tail::forwards_shared_borrow(&capture.ty, &argument, capture, types)
             {
                 argument = TypedExpr {
                     kind: TypedExprKind::Local(capture.id),

@@ -2944,3 +2944,90 @@ fn main args =
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn pr69_closed_self_tail_recursion_proves_non_negative_index() {
+    // Table rows 2, 3, 5: closed self-tail loops starting at 0 prove `0 <= i < xs.length`.
+    let else_branch = r"def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i >= xs.length then acc else go xs (i + 1) (acc + xs[i])
+export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    go (ref xs) 0 0
+";
+    let then_branch = r"def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i < xs.length then go xs (i + 1) (acc + xs[i]) else acc
+export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    go (ref xs) 0 0
+";
+    let local_rec = r"export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    let rec go = \i acc -> if i >= xs.length then acc else go (i + 1) (acc + xs[i])
+    go 0 0
+";
+    for (label, source) in [
+        ("else_branch", else_branch),
+        ("then_branch", then_branch),
+        ("local_rec", local_rec),
+    ] {
+        assert!(
+            sites(source, TrapKind::BoundsCheck).is_empty(),
+            "{label}: {:?}",
+            sites(source, TrapKind::BoundsCheck)
+        );
+    }
+
+    // Negative cases must retain the bounds check on `xs[i]`.
+    let unknown_start = r"def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i >= xs.length then acc else go xs (i + 1) (acc + xs[i])
+export def run :: i64 -> i64 -> i64
+fn run count start =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    go (ref xs) start 0
+";
+    let exported = r"export def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i >= xs.length then acc else go xs (i + 1) (acc + xs[i])
+export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    go (ref xs) 0 0
+";
+    let escaping = r"def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i >= xs.length then acc else go xs (i + 1) (acc + xs[i])
+def apply :: (ref [i64] -> i64 -> i64 -> i64) -> ref [i64] -> i64
+fn apply f xs = f xs 0 0
+export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    apply go (ref xs)
+";
+    let decrement_unproven = r"def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i < -5 || i >= xs.length then acc else go xs (i - 1) (acc + xs[i])
+export def run :: i64 -> i64
+fn run count =
+    assert (count >= 0)
+    let xs = new [i64](count, \i -> i)
+    go (ref xs) 0 0
+";
+    for (label, source) in [
+        ("unknown_start", unknown_start),
+        ("exported", exported),
+        ("escaping", escaping),
+        ("decrement_unproven", decrement_unproven),
+    ] {
+        let found = sites(source, TrapKind::BoundsCheck);
+        assert!(
+            found.iter().any(|site| site.contains("xs[i]")),
+            "{label} must retain BoundsCheck on xs[i], got {found:?}"
+        );
+    }
+}
