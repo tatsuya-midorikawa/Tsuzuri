@@ -10,11 +10,21 @@
 // instead: `extend_slice` appends to a `ref mut Vec` in place, and `as_slice`, `as_mut_slice` and `at_mut` lend its
 // elements without a copy. `extend_from_within` (C16) appends a range of the `Vec`'s own elements in place.
 
-private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a> = \values index -> Seq.defer (\() ->
-    if index < Vec.len values then (iter_from values (index + 1), Maybe.Some (ref values[index]))
-    else (Seq.empty(), Maybe.None))
+record Iter<'a> { r } {
+    values: ref { r } Vec<'a>,
+    index: i64
+}
 
-/// A sequence of references to the elements, in index order.
+instance Iterator<Iter<'a>, ref 'a> {
+    fn next self =
+        let index = self.index
+        if index < Vec.len self.values then
+            self.index = index + 1
+            Maybe.Some (ref self.values[index])
+        else Maybe.None
+}
+
+/// An iterator of references to the elements, in index order.
 ///
 /// @complexity O(1)
 ///
@@ -24,7 +34,7 @@ private def rec iter_from :: ref Vec<'a> -> own i64 -> Seq<ref 'a> = \values ind
 /// for word in Vec.iter words do total = total + word.length
 /// total
 /// ```
-def iter :: ref Vec<'a> -> Seq<ref 'a> = \values -> iter_from values 0
+def iter { r } :: ref { r } Vec<'a> -> Iter<'a> { r } = \values -> Iter { values, index: 0 }
 
 // ---- Construction ----
 

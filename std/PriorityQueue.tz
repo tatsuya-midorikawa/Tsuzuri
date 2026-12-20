@@ -228,11 +228,21 @@ def peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 
     if queue.count == 0 then Maybe.None
     else Maybe.Some (ref queue.items[0].element, ref queue.items[0].priority)
 
-private def rec iter_from :: ref PriorityQueue<'element, 'priority> -> own i64 -> Seq<(ref 'element * ref 'priority)> = \queue index -> Seq.defer (\() ->
-    if index < queue.count then (iter_from queue (index + 1), Maybe.Some (ref queue.items[index].element, ref queue.items[index].priority))
-    else (Seq.empty(), Maybe.None))
+record Iter<'element, 'priority> { r } {
+    queue: ref { r } PriorityQueue<'element, 'priority>,
+    index: i64
+}
 
-/// A sequence of references to all `(element, priority)` pairs in internal heap storage order (unordered).
+instance Iterator<Iter<'element, 'priority>, (ref 'element * ref 'priority)> {
+    fn next self =
+        let index = self.index
+        if index < self.queue.count then
+            self.index = index + 1
+            Maybe.Some (ref self.queue.items[index].element, ref self.queue.items[index].priority)
+        else Maybe.None
+}
+
+/// An iterator of references to all `(element, priority)` pairs in internal heap storage order (unordered).
 ///
 /// @complexity O(1)
 ///
@@ -242,7 +252,7 @@ private def rec iter_from :: ref PriorityQueue<'element, 'priority> -> own i64 -
 /// for (_element, priority) in PriorityQueue.iter queue do total = total + deref priority
 /// total
 /// ```
-def iter :: ref PriorityQueue<'element, 'priority> -> Seq<(ref 'element * ref 'priority)> = \queue -> iter_from queue 0
+def iter { r } :: ref { r } PriorityQueue<'element, 'priority> -> Iter<'element, 'priority> { r } = \queue -> Iter { queue, index: 0 }
 
 // ---- Updates ----
 

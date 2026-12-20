@@ -870,7 +870,8 @@ let result = Seq.to_array selected
 - `Seq.unfold generator state` は、状態遷移関数 `state -> Maybe<('a * state)>` を繰り返し呼び出して無限または有限の列を生成します（状態変数 `state` にはクロージャの通常の `Capture` 制約が適用されます）。
 - `Seq.map transform sequence` は要素変換 `'a -> 'b` を、`Seq.filter predicate sequence` は述語関数 `ref 'a -> bool` を遅延適用します（シーケンス内に保存される入力要素型には `Capture` 制約が要求されます）。
 - `Seq.to_array` はシーケンス全体を消費し、内部で可変長 Vec に集約した後に固定長所有配列へと移送して返却します（無限シーケンスに対して呼び出した場合の停止性は保証されません）。
-- `Array.to_seqr`、`Vec.iter`、`List.to_seqr`、および `Set.iter` はコレクションの各要素への共有借用参照を順次列挙する Seq を返し、`Map.iter` はキーと値の参照タプル `(ref K * ref V)` の Seq を返します。要素が `Copy` なら、値を列挙する `Array.to_seq` と `List.to_seq` も使えます。配列の `Array.iter` とリストの `List.iter` は F# と同じく各要素に関数を適用して `unit` を返す関数です。元のコンテナの生存期間および借用競合チェックは厳格に維持されます。
+- `Seq.of_iter iterator` は、任意の値型 `Iterator<'it, 'a>` を遅延 `Seq<'a>` へ変換します（PR71 Phase 4）。
+- `Array.to_seqr` と `List.to_seqr` は各要素への共有借用参照を順次列挙する `Seq` を返し、要素が `Copy` なら値を列挙する `Array.to_seq` と `List.to_seq` も使えます。`Vec.iter`・`Map.iter`・`Set.iter`・`HashMap.iter`・`HashSet.iter`・`SmallVec.iter`・`Arena.iter`・`PriorityQueue.iter` は、それぞれ各モジュールの具体 `Iterator` レコード（`Vec.Iter<'a> { r }` 等）を返し、ヒープ確保なしで `for ... in` 走査できます（`Seq` が必要な場合は `Seq.of_iter` を使用します）。配列の `Array.iter` とリストの `List.iter` は F# と同じく各要素に関数を適用して `unit` を返す関数です。元のコンテナの生存期間および借用競合チェックは厳格に維持されます。
 - `List.to_seqr` と `List.to_seq` は、リストのリンクを 1 回走査して各要素への参照ポインタを格納した一時 Vec を内部で準備します。この前準備には計算量 $O(n)$ の時間と一時メモリを消費しますが、要素データ自身のディープコピーは発生しません（なお、前述のリストに対する直接の `for…in` ループであれば、このような一時メモリを一切消費せず直接走査可能です）。
 
 Seq の内部データ構造は完全にオペークであり、ユーザーコードからのレコード構築、内部フィールドの参照、パターン分解、およびレコード更新構文の適用は禁止されています。シーケンスの `next` 呼び出しは、保持しているクロージャ環境をディープコピーすることなく効率的に呼び出します。
@@ -907,7 +908,7 @@ for x in range_counter 0 10 do
   - `for` の要素を外の `let mut` の変数へ持ち越す形（`for line in Iter.lines_bytes (ref hay) do kept = line`。`for v in ref mut it` も同じ）
   - `Iterator.next (ref mut w.inner)` のように、仮引数が指すレコードのフィールドの反復子を渡して `next` を 2 回呼び、2 つの要素を同時に使う形（総称関数の本文と、単一 region の反復子の `next` が `Iterator.next (ref mut self.inner)` で内側の反復子へ委ねる形を含む）
 - 関数が仮引数として受け取った `ref mut` の反復子そのものを `Iterator.next it`・`Iter.next it`・`Iterator.next (ref mut (deref it))` で同じ本文から 2 回渡し、2 つの要素を同時に使う形は、総称関数かどうかと反復子の種類によらず `E1014` で拒否されます。1 回目の要素が、仮引数の参照の再借用を持つものとして扱われるためです。2 つの要素を同時に使う処理は、反復子を局所変数に持つ関数か、反復子をレコードのフィールドとして受け取る関数に書くと通ります。
-- 受け手の型が型変数を含む `Iterator.next` の呼び出し（総称関数の本文で、`xs: ref ['t]` から作った `Iter.slice xs` に `Iterator.next (ref mut it)` を 2 回呼ぶ形と、`for v in Iter.slice xs do kept = v`）と、パイプラインの形 `ref mut it |> Iterator.next` の要素は、反復子の排他借用を持つものとして扱われます。2 つの要素を同時に使う形と、要素を外の変数へ持ち越す形は `E1014` です。`Iter.next (ref mut it)` で書くと通ります。
+- 受け手の型が型変数を含む `Iterator.next` の呼び出しは、そのレコードに対する制約のない一意な総称 `Iterator` インスタンスが定まる場合（`Iter.SliceIter<'t>` や `HashMap.Iter<'key, unit>` 等）はその契約を使います。それ以外（制約付きインスタンスや、型変数自体に対する呼び出し、およびパイプラインの形 `ref mut it |> Iterator.next`）の要素は、反復子の排他借用を持つものとして扱われ、2 つの要素を同時に使う形や外の変数へ持ち越す形は `E1014` です。`Iter.next (ref mut it)` で書くと通ります。
 - 反復子自身のインライン配列を貸し出す lending 反復子では、要素参照の寿命がその反復ステップ内に制限されます。`Iter.filter`・`Iter.filter_map` は要素を次のステップへ持ち越さないので、lending 反復子にも `Iter.count` や `for` で使えます。要素を次のステップへ持ち越す消費（`Iter.last`・`Iter.to_vec`・`Iter.find` など）は、アダプタを挟んでも `E1014`・`E1013` で拒否され、エラーはその消費関数を呼ぶ利用者の式の位置に出ます。
 - opt-in 標準モジュール `Iter`（`std/Iter.tz`、D-59 準拠で主語が最終引数）は、スタック値生成子（`empty`・`once`・`repeat_n`・`range`・`slice`・`drain_back`・`unfold`）、ゼロコピーのバイト列・文字列走査反復子（`lines_bytes`・`split_byte`・`split_bytes`・`lines_utf8`・`split_utf8`・`chars_utf8`・`chars`・`lines_ranges`・`split_ranges`）、ゼロ確保アダプタ（`take`・`skip`・`step_by`・`enumerate`・`map`・`filter`・`filter_map`・`chain`・`zip`）、および終端消費関数（`next`・`count`・`fold`・`each`・`any`・`all`・`find`・`nth`・`last`・`collect_into`・`to_vec`・`to_array`）を提供します。
 

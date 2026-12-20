@@ -522,14 +522,29 @@ def intersect :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> Se
 /// ```
 def difference :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> Set<'key> = \left right -> select left right false
 
-private def rec iter_from :: ref Set<'key> -> i64 -> i64 -> Seq<ref 'key> = \set chunk offset -> Seq.defer (\() ->
-    if chunk < chunk_total set then
-        let keys = chunk_of set chunk
-        let next = if offset + 1 < Vec.len keys then iter_from set chunk (offset + 1) else iter_from set (chunk + 1) 0
-        (next, Maybe.Some (ref keys[offset]))
-    else (Seq.empty(), Maybe.None))
+record Iter<'key> { r } {
+    set: ref { r } Set<'key>,
+    chunk: i64,
+    offset: i64
+}
 
-/// A sequence of references to the keys, in ascending order.
+instance Iterator<Iter<'key>, ref 'key> {
+    fn next self =
+        let chunk = self.chunk
+        if chunk < chunk_total self.set then
+            let offset = self.offset
+            let keys = chunk_of self.set chunk
+            let item = ref keys[offset]
+            if offset + 1 < Vec.len keys then
+                self.offset = offset + 1
+            else
+                self.chunk = chunk + 1
+                self.offset = 0
+            Maybe.Some item
+        else Maybe.None
+}
+
+/// An iterator of references to the keys, in ascending order.
 ///
 /// @complexity O(1)
 ///
@@ -539,7 +554,7 @@ private def rec iter_from :: ref Set<'key> -> i64 -> i64 -> Seq<ref 'key> = \set
 /// for key in Set.iter set do text = $"{text}{key}"
 /// text
 /// ```
-def iter :: ref Set<'key> -> Seq<ref 'key> = \set -> iter_from set 0 0
+def iter { r } :: ref { r } Set<'key> -> Iter<'key> { r } = \set -> Iter { set, chunk: 0, offset: 0 }
 
 /// Whether the chunks obey their rules: 1 to 1,024 keys in a single-layer `head` when `rest` is empty, or 1 to 512 keys
 /// per chunk with more than 256 keys in any two neighbours when `rest` is non-empty, strictly ascending keys, and `length`
