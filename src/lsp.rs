@@ -2677,7 +2677,11 @@ impl ModuleNames {
                 }
             }
         }
-        self.keys().find(|key| bare && *key == path)
+        if self.scoped.is_empty() {
+            return self.keys().find(|key| bare && *key == path);
+        }
+        self.keys()
+            .find(|key| bare && *key == path && full.values().any(|visible| visible == *key))
     }
 
     /// The next segments below the namespace `path` (`A::B`) in `source` with
@@ -2706,7 +2710,11 @@ impl ModuleNames {
             }
             modules.extend(
                 self.keys()
-                    .filter(|key| !key.contains('.'))
+                    .filter(|key| {
+                        !key.contains('.')
+                            && (self.scoped.is_empty()
+                                || written.values().any(|visible| visible == *key))
+                    })
                     .map(str::to_owned),
             );
         }

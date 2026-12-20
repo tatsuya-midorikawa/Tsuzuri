@@ -10,7 +10,7 @@
 | 後続 | [E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（「チケットから外れた判断」の 3 つ目と、「残した制約」の 4 つ目）, [G25](_completed/G25-typed-holes-and-find.md)（名前の候補と typed hole）, [GA29](_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)〜[GA34](_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（Wave 8 が同じ `src/check/checker_expr.rs` を変える） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 3 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（診断の候補と help を変え、言語サーバーの補完と定義の解決を型検査と同じ範囲にする。受理するプログラムと診断のコードは変えない） |
 | 手本にする既存実装 | 範囲の判定: `src/check/names_lookup.rs` の `Names::in_sight`・`modules_in_sight`・`module_display_from`（E30）。型の候補の絞り込み: `src/find.rs` の `type_pool`（解決できる名前だけを挙げる）。言語サーバーの範囲: `src/lsp.rs` の `ModuleNames::scoped`（E30） |
@@ -60,10 +60,20 @@
 
 ## 受け入れ条件
 
-- [ ] 範囲の外の名前が、候補と修正案に出ない。
-- [ ] 範囲の外のパッケージにある名前には、そのパッケージと `[dependencies]` を示す help が出る。
-- [ ] 言語サーバーの解決と補完が、型検査と同じ範囲になる。
-- [ ] 文書と Tsuzuri-Reference（`docs/compiler/diagnostics.md`・`docs/modules/packages.md`）が同じ内容になっている。
+- [x] 範囲の外の名前が、候補と修正案に出ない。
+- [x] 範囲の外のパッケージにある名前には、そのパッケージと `[dependencies]` を示す help が出る。
+- [x] 言語サーバーの解決と補完が、型検査と同じ範囲になる。
+- [ ] 文書と Tsuzuri-Reference（`docs/compiler/diagnostics.md`・`docs/modules/packages.md`）が同じ内容になっている。（本リポジトリの `docs/language/01-overview-and-declarations.md`・`docs/language/07-diagnostics.md` は更新済み。`docs/language.md` の再合成と別リポジトリ `Tsuzuri-Reference` の同期は統合ステップで実施）
+
+## 実装と検証
+
+- `src/check.rs`: `Names::package_names` に各依存パッケージのマニフェスト名（`PackageScope::index` 別）を記録した。
+- `src/check/names_lookup.rs`: `out_of_scope_help`・`out_of_scope_value_help`・`out_of_scope_type_help` を追加（`module_display` + `without_instance` でセグメントを出さない。単一パッケージでは `None` を返しバイト列不変）。`type_head` と `named_type` の `E1004` に help を接続した。
+- `src/find.rs`: `value_pool`・`function_pool`・`hole_candidates` を `Names::in_sight_module` で絞り、範囲外の名前が候補と修正案に出ないようにした。
+- `src/check/checker_expr.rs`: `qualified_function` と `unknown_value` の `E1002` に `out_of_scope_value_help` の help を接続した。
+- `src/lsp.rs`: `ModuleNames::resolve` の裸キー探索と `ModuleNames::children` の裸キー列挙を、`!self.scoped.is_empty()` のときは `full` / `written` の値に含まれるモジュールだけに絞った（`std` モジュールと単一パッケージは不変）。
+- `tests/packages.rs`: 「現状」の表の 6 行と単一パッケージ不変を確かめる `out_of_scope_diagnostics_hide_candidates_and_explain_dependencies` を追加。
+- `tests/lsp.rs`: 依存ファイルがルートの `Main` を解決・補完できないことを確かめる `dependency_file_cannot_resolve_or_complete_root_module` を追加。
 
 ## 落とし穴
 

@@ -4807,6 +4807,8 @@ struct Names {
     /// E30: the `PackageScope::index` of the package of each module that a manifest governs,
     /// by key.
     module_packages: BTreeMap<String, usize>,
+    /// E36: the manifest package name of each dependency package, by `PackageScope::index`.
+    package_names: BTreeMap<usize, String>,
     /// The namespaces that each module's `using` declarations import, by key.
     module_usings: BTreeMap<String, Vec<String>>,
     builders: BTreeMap<String, BTreeSet<String>>,
@@ -6216,6 +6218,12 @@ fn check_modules_collect(
             .insert(key.to_owned(), module.namespace.to_owned());
         if let Some(scope) = module.scope {
             names.module_packages.insert(key.to_owned(), scope.index);
+            if let Some(package) = module.package {
+                names
+                    .package_names
+                    .entry(scope.index)
+                    .or_insert_with(|| package.name.clone());
+            }
         }
     }
     names.flush_renamed(diagnostics).check()?;

@@ -9481,3 +9481,135 @@ def make :: i64 -> Num = \\x -> Num { value: x }
     assert_success(&scratch.tsuzuri(&["check", app_dir_s]));
     assert_success(&scratch.tsuzuri(&["build", app_dir_s, "-O0", "-o", app_out.to_str().unwrap()]));
 }
+
+/// E36: names from packages outside `[dependencies]` never appear in `E1002`/`E1004` suggestions
+/// or fixes; writing the out-of-scope name directly explains which package to add to
+/// `[dependencies]`; single-package diagnostics are unchanged.
+#[test]
+fn out_of_scope_diagnostics_hide_candidates_and_explain_dependencies() {
+    let scratch = Scratch::new("e36-scope-diagnostics");
+    scratch.write(
+        "common/Tsuzuri.toml",
+        "[package]\nname = \"common\"\nversion = \"1.2.0\"\n",
+    );
+    scratch.write(
+        "common/Value.tz",
+        "record Token { v: i64 }\ndef make :: i64 -> i64 = \\x -> x\ndef token :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "liba/Tsuzuri.toml",
+        "[package]\nname = \"liba\"\nversion = \"1.0.0\"\n[dependencies]\ncommon = { path = \"../common\" }\n",
+    );
+    scratch.write(
+        "liba/Api.tz",
+        "def run :: i64 -> i64 = \\x -> Common::Value.make x\n",
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nliba = { path = \"../liba\" }\n",
+    );
+    let app_dir = scratch.path("app");
+    let app_dir_s = app_dir.to_str().unwrap();
+    let check_expr = |expr: &str| {
+        scratch.write(
+            "app/Main.tz",
+            &format!("def main :: unit -> i32 = \\() ->\n    let _v: i64 = {expr}\n    0\n"),
+        );
+        scratch.tsuzuri(&["check", app_dir_s, "--no-kg"])
+    };
+    let check_ty = |ty: &str| {
+        scratch.write(
+            "app/Main.tz",
+            &format!("def f :: {ty} -> i64 = \\_ -> 0\ndef main :: unit -> i32 = \\() -> 0\n"),
+        );
+        scratch.tsuzuri(&["check", app_dir_s, "--no-kg"])
+    };
+
+    // Row 1: `Value.make 1` — no `Common::Value` candidate or fix.
+    let out = check_expr("Value.make 1");
+    assert_error(&out, "E1002", "unknown value 'Value'");
+    assert!(!stderr(&out).contains("Common::Value"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("fix "), "{}", stderr(&out));
+
+    // Row 2: `Common::Value.make 1` — help names package `common` and `[dependencies]`.
+    let out = check_expr("Common::Value.make 1");
+    assert_error(&out, "E1002", "unknown value 'Common::Value'");
+    assert!(
+        stderr(&out).contains(
+            "'Common::Value' is in package 'common', which this package does not name in [dependencies]; add it to Tsuzuri.toml to use it"
+        ),
+        "{}",
+        stderr(&out)
+    );
+
+    // Row 3: `make 1` — `Common::Value.make` must not appear in candidates.
+    let out = check_expr("make 1");
+    assert_error(&out, "E1002", "unknown value 'make'");
+    assert!(
+        !stderr(&out).contains("Common::Value.make"),
+        "{}",
+        stderr(&out)
+    );
+
+    // Row 4: `token 1` — no `Common::Value.token` candidate or fix.
+    let out = check_expr("token 1");
+    assert_error(&out, "E1002", "unknown value 'token'");
+    assert!(
+        !stderr(&out).contains("Common::Value.token"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("fix "), "{}", stderr(&out));
+
+    // Row 5: `Common::Value.mak 1` — help names package `common` and `[dependencies]`.
+    let out = check_expr("Common::Value.mak 1");
+    assert_error(&out, "E1002", "unknown value 'Common::Value'");
+    assert!(
+        stderr(&out).contains(
+            "'Common::Value' is in package 'common', which this package does not name in [dependencies]; add it to Tsuzuri.toml to use it"
+        ),
+        "{}",
+        stderr(&out)
+    );
+
+    // Row 6: type annotation `Token` gets `[dependencies]` help; typo `Tokn` gets none.
+    let out = check_ty("Token");
+    assert_error(
+        &out,
+        "E1004",
+        "unknown record, union, or type alias 'Token'",
+    );
+    assert!(
+        stderr(&out).contains(
+            "'Common::Value.Token' is in package 'common', which this package does not name in [dependencies]; add it to Tsuzuri.toml to use it"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    let out = check_ty("Tokn");
+    assert_error(&out, "E1004", "unknown record, union, or type alias 'Tokn'");
+    assert!(!stderr(&out).contains("[dependencies]"), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("Token"), "{}", stderr(&out));
+
+    // Single-package project keeps identical diagnostics (no `[dependencies]` help, suggestions kept).
+    scratch.write(
+        "single/Tsuzuri.toml",
+        "[package]\nname = \"single\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write(
+        "single/Value.tz",
+        "namespace Common\nrecord Token { v: i64 }\ndef token :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "single/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let _v: i64 = token 1\n    0\n",
+    );
+    let single_out =
+        scratch.tsuzuri(&["check", scratch.path("single").to_str().unwrap(), "--no-kg"]);
+    assert_error(&single_out, "E1002", "did you mean 'Common::Value.token'?");
+    assert!(
+        !stderr(&single_out).contains("[dependencies]"),
+        "{}",
+        stderr(&single_out)
+    );
+}
