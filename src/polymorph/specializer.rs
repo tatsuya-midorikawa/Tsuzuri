@@ -249,9 +249,17 @@ pub(in crate::check) fn specialize_saving(
     for (class_id, class) in classes.declarations.iter().enumerate() {
         for method in &class.methods {
             if let Some(function) = method.default {
+                let self_ty = if class.builtin && class.name == "Iterator" {
+                    Type::Tuple(vec![
+                        Type::Variable(class.variable.clone()),
+                        Type::Variable("$item".into()),
+                    ])
+                } else {
+                    Type::Variable(class.variable.clone())
+                };
                 let context = [Constraint {
                     class: class_id,
-                    ty: Type::Variable(class.variable.clone()),
+                    ty: self_ty,
                     span: module.functions[function].span,
                 }];
                 for required in &module.functions[function].constraints {
