@@ -6,7 +6,7 @@
 | 分類 | 実行速度（範囲解析の変更。Wave 7 の子チケット） |
 | 優先度 | P2（`-O3` では、LLVM がインライン化した後に同じ検査を消すので、効果があるのは、インライン化されない関数と `-O0`・`-O1` に限られる。計測は「現状と計測」） |
 | 規模 | M |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)) |
 | 後続 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [F12](../_features/_completed/F12-bounds-check-elimination.md)（境界検査の省略）, [PR02](_completed/PR02-integer-ranges.md)（区間とオーバーフローフラグ、audit モード）, [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)・[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)・[PR24](_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（証明の規則）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB07](_completed/PB07-incremental-codegen.md)（コード生成単位の object の cache）, [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)・[PB28](_completed/PB28-dependency-body-skipping-in-builds.md)（依存パッケージ）, [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_trap`）, [PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- このチケットは、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（範囲解析の前に、分かっているラムダ式と小さい関数をインライン化する）の後に残る境界を扱います。PR70 がインライン化した呼び出しには、何もしません。
+- このチケットは、[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（範囲解析の前に、分かっているラムダ式と小さい関数をインライン化する）の後に残る境界を扱います。PR70 がインライン化した呼び出しには、何もしません。
 - 仕組みは 1 つです。関数ごとに**入口の事実**（仮引数についての事実）を持ち、範囲解析が本体を歩く前にそれを入れます。入口の事実は、その関数を呼ぶ箇所・作る箇所（**サイト**）での実引数の事実の、共通部分です。
   1. **Phase 1**: ラムダ式を作る箇所 `Closure(L, 捕捉…)` を、`L` の捕捉の仮引数のサイトにする。
   2. **Phase 2**: 閉じた関数（すべての呼び出しが見える内部関数）の直接呼び出しを、全仮引数のサイトにする。
@@ -41,7 +41,7 @@
 
 ### 着手条件
 
-- [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` であること。PR70 の後の HEAD で「現状と計測」の表を取り直し、まだ検査が残る形だけを対象にする。PR70 の後に検査が残らない形は、このチケットのテストから外す。
+- [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` であること。PR70 の後の HEAD で「現状と計測」の表を取り直し、まだ検査が残る形だけを対象にする。PR70 の後に検査が残らない形は、このチケットのテストから外す。
 - before を `target/perf/PR72-before` に取ってあること。
 
 ### 停止条件
@@ -161,7 +161,7 @@
 ### 表を作る前処理
 
 - `src/ranges_entry.rs`（新規。`src/ranges.rs` から `#[path]` で読む）に、入口の事実の型 `EntryFacts` と、モジュール全体の表を作る `entry_table(module) -> EntryTable` を置きます。
-- 表は、出力の前に 1 回作り、`Globals` に `Arc` で置きます。場所は、`escape::recursive_functions` を呼ぶところ（`src/llvm.rs:3543`）です。出力のスレッドは、表を読むだけです。対象のモジュールは、出力するモジュール（`ce_inline` と、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の書き換えの後）です。
+- 表は、出力の前に 1 回作り、`Globals` に `Arc` で置きます。場所は、`escape::recursive_functions` を呼ぶところ（`src/llvm.rs:3543`）です。出力のスレッドは、表を読むだけです。対象のモジュールは、出力するモジュール（`ce_inline` と、[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の書き換えの後）です。
 - 出力は、`ranges::analyze_with_entry(module, function, intervals, entry)` を呼びます。`ranges::analyze`（効果の要約と知識グラフが呼ぶ）は、入口の事実なしのままです。[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の `analyze_with_initial` は、この関数に置き換えます。
 
 ### 順序と停止性

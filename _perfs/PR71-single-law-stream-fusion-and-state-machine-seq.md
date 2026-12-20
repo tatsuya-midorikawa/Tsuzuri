@@ -6,7 +6,7 @@
 | 分類 | 実行速度（中間のコレクションの確保と往復を除く。汎用のコード生成と std の変更。Wave 7 の子チケット） |
 | 優先度 | P1（`fold` 以外の終端 1.5〜1.7 倍、`Array.scan` 2.85 倍、`List` 2.07〜6.0 倍、`Seq` 27 倍の差を、関数名の一覧を増やさずに除く） |
 | 規模 | XL（Phase 1〜4。Phase ごとに実装・計測・コミットする） |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（今の融合。効果の条件と WASM の規則を引き継ぐ）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（`Iter` の callback の特殊化）, [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter`）, [C07](../_features/_completed/C07-iteration-protocol.md)（`Seq`）, [F08](../_features/_completed/F08-wide-simd-multiversioning.md)（`Array.sum`・`min`・`max` の核）, [F11](../_features/_completed/F11-wasm-memory-limit.md), [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)（`Vec.__into_array`）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（`Vec` の再確保による伸長が macOS で残すメモリ。Phase 2 が `Array.scan` の再確保をなくす）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`Seq.next` が呼ぶ step のクロージャ） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -20,7 +20,7 @@
 
 ## 実装者向け早見
 
-- 融合の規則を 1 つにします。**「構築したコレクションを、1 回だけ先頭から順に読む走査は、構築のループに、読む側の本体を埋め込んだものと同じ」**（構築と走査の打ち消し。仕様の Phase 2）。[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の簡約器が std の関数を呼び出し側へ展開した後の型付き AST に、この規則を 1 つ足します。std の関数名の一覧は持ちません。
+- 融合の規則を 1 つにします。**「構築したコレクションを、1 回だけ先頭から順に読む走査は、構築のループに、読む側の本体を埋め込んだものと同じ」**（構築と走査の打ち消し。仕様の Phase 2）。[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の簡約器が std の関数を呼び出し側へ展開した後の型付き AST に、この規則を 1 つ足します。std の関数名の一覧は持ちません。
 - 構築は 2 つの形だけです。`Vec` を builder として使う形（`Vec.with_cap`・`Vec.empty` → push → `Vec.to_array`・`Vec.__into_array`）と、内包の形（`new [T](n, \i -> e)`）です。走査は `for x in t`、`for i in 0 ..< t.length` で `t[i]` だけを読む形、`new [U](t.length, \i -> … t[i] …)` の 3 つです。どれも builtin と構文の節で、利用者が書いたループにも同じ規則が効きます。
 - std の `Array`・`List`・`Vec` は、この 2 つと 3 つの形で書き直します。公開の署名、引数の順序、`@complexity`、doc の例は変えません。
 - 起票の依頼にあった既定案（std の関数を `Iter` のアダプタの合成にする）は採りません（D1）。`Iter` は opt-in のモジュールで、常に読む `Array`・`List`・`Vec` からは名前を書けません（`src/stdlib.rs:916-925` のテスト）。アダプタの連鎖は `-O0` で 1 要素 61〜172 命令かかります（`Array.fold` は 21）。法則を反復子の値の上に置くと、単相化の後で型が変わります。
@@ -41,7 +41,7 @@
 
 ### 着手条件
 
-- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` で、仕様の「前提とする他チケットのインターフェース」の 1〜7 が使えること。足りない項目は、止めて報告する（S5）。
+- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` で、仕様の「前提とする他チケットのインターフェース」の 1〜7 が使えること。足りない項目は、止めて報告する（S5）。
 - [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) が `done` であること。Phase 1 は同じ `std/Iter.tz` の `Filter`・`FilterMap` のインスタンスを書き直す。GA27 の前の HEAD では、`Iter.slice (ref xs) |> Iter.filter p` が std の中の `E1014`（`std/Iter.tz:447`）でコンパイルできない【実測】。
 - [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のランナーで、before を `target/perf/PR71-before` に取ってあること。専用の計測機で測る。
 - Phase 4 は、D13 の承認があること。承認がなくても Phase 1〜3 は進める。
@@ -154,7 +154,7 @@
 
 ### 前提とする他チケットのインターフェース
 
-[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の簡約器（型付き AST の書き換え。新しい中間表現は足さない: PW07 の D6）に、次を求めます。名前は PR70 のチケットに従います。
+[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の簡約器（型付き AST の書き換え。新しい中間表現は足さない: PW07 の D6）に、次を求めます。名前は PR70 のチケットに従います。
 
 1. std の関数（単相化の後の本体）を、引数の評価の順序を保って呼び出し側へ展開する。
 2. 既知のクロージャ（ラムダ、関数の参照、部分適用、`let` に束縛した関数値、`>>`）の呼び出しを本体に置き換える。捕捉は、クロージャを作った時点の値を不変のローカルに束縛してから展開する。

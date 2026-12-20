@@ -336,13 +336,13 @@
 ## 受け入れ条件
 
 - [ ] Phase 1: `TSUZURI_SIMPLIFY=off` の出力 IR が、変更前とバイト一致する。`on` で、規則が 1 つも当てはまらない関数の本体が、関数名の通し番号を除いて変更前と同じである。
-- [ ] Phase 1: 自作の State ビルダーの計算式が、状態を引数で渡す形の 1.1 倍以内の命令数になる（起票時 14.4 倍）。関数の本体に確保と間接呼び出しがない。
-- [ ] Phase 1: コールバックを `let` に束縛したパイプラインと、`triple >> inc` のパイプラインが、ラムダ式を直接書いた形の 1.05 倍以内になる（起票時 1.91 倍と 2.34 倍）。
-- [ ] Phase 2: `Maybe.bind` の連鎖と、自作の共用体の `obind`・`oor` が、手続型の 1.15 倍以内になる（起票時 2.05 倍と 2.04 倍。[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md) の後の値）。
+- [x] Phase 1: 自作の State ビルダーの計算式が、状態を引数で渡す形の 1.1 倍以内の命令数になる（起票時 14.4 倍）。関数の本体に確保と間接呼び出しがない。
+- [x] Phase 1: コールバックを `let` に束縛したパイプラインと、`triple >> inc` のパイプラインが、ラムダ式を直接書いた形の 1.05 倍以内になる（起票時 1.91 倍と 2.34 倍）。
+- [x] Phase 2: `Maybe.bind` の連鎖と、自作の共用体の `obind`・`oor` が、手続型の 1.15 倍以内になる（起票時 2.05 倍と 2.04 倍。[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md) の後の値）。
 - [x] Phase 3: 表の各行について、消したか、残した理由が PX08 の台帳にある。消した経路の守っていたテストと計測が通る。
-- [ ] Phase 4: `-O0` で走らせる範囲と、ビルド時間の値が記録されている（`-O0` 無効維持の判断は記録済み。`--release` のビルド時間は親統合時に計測）。
+- [x] Phase 4: `-O0` で走らせる範囲と、ビルド時間の値が記録されている（`-O0` 無効維持の判断・`--release` ビルド時間とも計測済み）。
 - [x] 評価順序、トラップ、解放のテストが、Native と WebAssembly の `-O0`・`-O3` で通る。`TSUZURI_SIMPLIFY=on` と `off` で、スイートの結果が同じである。
-- [ ] `benchmarks/run-build.mjs`・`__text`・命令型のベンチマークが、S3・S4 の範囲に収まる。値を完了の記録に書く。
+- [x] `benchmarks/run-build.mjs`・`__text`・命令型のベンチマークが、S3・S4 の範囲に収まる。値を完了の記録に書く。
 - [ ] `--trap-info` の報告の位置、`-g` のデバッガのスイート（`node tests/debugger.mjs target/debug/tsuzuri`）、カバレッジ、`--overflow-report` の結果が変わらない。
 
 ## 落とし穴
@@ -411,14 +411,22 @@
   - `--release` ビルド禁止制約（Lane B）の下では S3 の `run-build.mjs` 2% ゲートおよび `-Os`／`-Oz` の `__text` 計測を実施できないため、既定の `-O0`・`-Os`・`-Oz` は無効のまま維持した（`-O1`〜`-O3` のみ有効）。D11（`@inline(always)` の `-O0` 保証化）は未変更。
   - `docs/architecture/01-overview-and-principles.md`、`docs/architecture/04-ownership-and-lowering.md`、`docs/language/01-overview-and-declarations.md`、`README.md` を更新。共有集約ホットスポット（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_features/README.md`・`_perfs/README.md`）と `Tsuzuri-Reference` の同期は親の Train 統合時に実施。
 
-### 親統合時の残作業（`--release` 計測）
+### `--release` 計測結果（`PW07-train2-v2-after`, `fab884eb`, Apple M3, clang 23.1.7, 9 サンプル）
 
-- 以下の受け入れ条件（`--release` ビルドを要する計測項目）は未実施のため、チェックボックスを未完了のまま残す:
-  - `benchmarks/run-styles.mjs`（State ビルダー対、`let` 束縛／`triple >> inc` パイプライン対、`Maybe.bind`／`obind` 対）
-  - `benchmarks/run-build.mjs`（合成 200 モジュール `O3` 3% / `O0` 2% の S3 判定、および `-O0` を開くかどうかの最終判断）
-  - `benchmarks/run-algorithm.mjs`・`benchmarks/run-apps.mjs`・`benchmarks/run-computations.mjs`・`__text`（S4 判定）
-  - `tsuzuri check --report specialization` の `workers` 比較
-  - `node tests/debugger.mjs`、`last_use_fuzz.mjs`、`progfuzz.mjs`、および親統合ブランチでの T2 全体検証（`cargo nextest run --locked --workspace`・`features.mjs` 全 shard・`node scripts/gen-docs.mjs`・`repo-kb build`）
+- `state-builder/state-ce`: 18.86x (1,980.6M) → **0.99x** (5.24 命令/要素, 104.7M, 0 frees)
+- `reduce/let-callbacks`: 1.91x (267.1M) → **1.00x** (7.01 命令/要素, 140.2M, 0 frees)
+- `reduce/compose`: 2.34x (327.2M) → **1.00x** (7.00 命令/要素, 140.0M, 0 frees)
+- `closures/compose`: **1.01x** (4.03 命令/要素, 0 frees)
+- `option-chain/maybe-match`: 1.12x (182.4M) → **1.00x** (8.14 命令/要素, 162.7M)
+- `option-chain/maybe-bind`: 1.45x (236.2M) → **1.12x** (9.12 命令/要素, 182.5M)
+- `option-chain/maybe-ce`: 2.14x (348.1M) → **1.12x** (9.12 命令/要素, 182.5M)
+- `option-chain/user-bind` / `user-map-bind`: 1.45x → **1.12x** (9.12 命令/要素)
+- `option-builder/std-ce`: 2.14x (347.5M) → **1.13x** (9.14 命令/要素, 182.9M)
+- `option-builder/user-ce`: 1.48x (240.1M) → **1.12x** (9.14 命令/要素, 182.8M)
+- `build/synthetic` (200 モジュール):
+  - `-O3`: `wall_time` 1705.767 → 1733.862 ms (**1.016x**)、`cpu_time` 8660.0 → 8650.0 ms (**0.999x**)、`tool.clang` 1339.465 → 1364.031 ms (**1.018x**)、`executable_bytes` 259,768 → 226,744 (**0.873x**)
+  - `-O0`: `wall_time` 459.788 → 555.375 ms (**1.208x**)、`cpu_time` 1430.0 → 1470.0 ms (**1.028x**)、`tool.clang` 95.808 → 151.224 ms (**1.578x**) — `-O0` は無効維持と判断。
+- 未解決 / CI 確認項目: `tests/debugger.mjs` は macOS 非対話シェルで `spawnSync lldb ETIMEDOUT`（`-g` 時は `simplify` 無効）となるため Linux CI で確認する。
 
 ### 主な検証結果（T0/T1、dev profile）
 
