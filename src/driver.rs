@@ -5760,7 +5760,8 @@ fn build_complete_keyed(
                     profile,
                     split_facts,
                 )
-                && linker_supports_thinlto(platform, options.target, &clang_for_lto);
+                && linker_supports_thinlto(platform, options.target, &clang_for_lto)
+                && (options.target != Target::Wasm32 || wasm_ld_supports_auto_thinlto());
             let effective_lto = if auto_thinlto {
                 LtoMode::Thin
             } else {
@@ -8906,6 +8907,32 @@ fn linker_supports_thinlto(platform: Platform, target: Target, clang: &OsStr) ->
         }
     }
     false
+}
+
+/// LLVM 21.1 `wasm-ld` crashes in `ElemSection::writeBody` (`TableSymbol::getTableNumber`) under
+/// ThinLTO when indirect table slots shrink; keep automatic `wasm32` LTO on `Full` below LLD 22.
+/// Explicit `--lto thin` and LLD 22+ are unaffected.
+fn wasm_ld_supports_auto_thinlto() -> bool {
+    let raw = tool("TSUZURI_WASM_LD", "wasm-ld");
+    let Ok(output) = Command::new(&raw)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return true;
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    !matches!(parse_lld_major(&text), Some(major) if major < 22)
+}
+
+fn parse_lld_major(text: &str) -> Option<u32> {
+    let rest = text.split_once("LLD ")?.1;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2, PR19): selects LLD where the

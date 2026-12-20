@@ -3516,7 +3516,10 @@ fn is_emitter_recognised(function: &CheckedFunction) -> bool {
                 | "replicate"
                 | "zero_create"
         ),
-        "String" => matches!(base, "len" | "split"),
+        "String" => {
+            matches!(base, "len" | "split")
+                || super::strings::compact_replacement(function).is_some()
+        }
         "Utf8String" => base == "len",
         "Domain" => base == "run",
         "Result" => matches!(
