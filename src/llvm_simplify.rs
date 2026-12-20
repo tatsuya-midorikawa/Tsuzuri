@@ -827,7 +827,11 @@ impl<'a> Simplifier<'a> {
     fn rewrite(&mut self, expr: TypedExpr, state: &mut FnState) -> TypedExpr {
         let in_scrutinee = std::mem::replace(&mut state.in_match_scrutinee, false);
         if state.budget_exhausted || state.depth_limit_reached() {
-            return expr;
+            return if state.env_subst.is_empty() {
+                expr
+            } else {
+                apply_subst_only(expr, &state.env_subst)
+            };
         }
         match expr.kind {
             TypedExprKind::Local(id) => self.rewrite_local(id, expr.ty, expr.span, state),
@@ -1467,6 +1471,9 @@ impl<'a> Simplifier<'a> {
         else {
             return None;
         };
+        if matched.value.ty.has_user_drop(&self.module.types()) {
+            return None;
+        }
         let selected_idx = select_simple_union_arm(matched.local.id, &matched.arms, *case_id)?;
         let arm = &matched.arms[selected_idx];
         let alt = &arm.alternatives[0];
@@ -2444,9 +2451,15 @@ impl<'a> Simplifier<'a> {
         }
 
         // Saturated call (`total == arity`).
+        let mut head_hoist = head_hoist;
         let sat_args: Vec<TypedExpr> = if is_pipe {
             let mut raw = raw_args;
             let piped = raw.pop()?;
+            let piped = if !head_hoist.is_empty() {
+                self.stage_piped_before_hoist(piped, &mut head_hoist, state)
+            } else {
+                piped
+            };
             let mut out: Vec<TypedExpr> = raw.into_iter().map(|a| self.rewrite(a, state)).collect();
             out.push(piped);
             out
@@ -2521,6 +2534,94 @@ impl<'a> Simplifier<'a> {
         Some(wrap_bindings(head_hoist, inlined, outer_span))
     }
 
+    /// Stages a piped operand into a temporary placed before `head_hoist` so callee initialization
+    /// never runs before the piped operand. Preserves borrows by staging the borrowed value.
+    fn stage_piped_before_hoist(
+        &mut self,
+        piped: TypedExpr,
+        head_hoist: &mut Vec<(Local, TypedExpr)>,
+        state: &FnState,
+    ) -> TypedExpr {
+        if self.is_atom(&piped, state).is_some() && !matches!(piped.kind, TypedExprKind::Local(_)) {
+            return piped;
+        }
+        let span = piped.span;
+        let ty = piped.ty.clone();
+        match piped.kind {
+            TypedExprKind::BorrowOperand(inner) => {
+                let staged = self.stage_piped_before_hoist(*inner, head_hoist, state);
+                TypedExpr {
+                    kind: TypedExprKind::BorrowOperand(Box::new(staged)),
+                    ty,
+                    span,
+                }
+            }
+            TypedExprKind::Borrow(inner, mutable) => {
+                if let TypedExprKind::Local(id) = inner.kind
+                    && !mutable
+                    && !state.mutated.contains(&id)
+                {
+                    return TypedExpr {
+                        kind: TypedExprKind::Borrow(inner, false),
+                        ty,
+                        span,
+                    };
+                }
+                let inner_ty = inner.ty.clone();
+                let inner_span = inner.span;
+                let tmp_id = self.fresh_local_id();
+                let tmp_local = Local {
+                    id: tmp_id,
+                    ty: inner_ty.clone(),
+                    name: format!("$pipe_{tmp_id}"),
+                    mutable,
+                    span: inner_span,
+                    provenance: Provenance::Generated,
+                };
+                head_hoist.insert(0, (tmp_local, *inner));
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(tmp_id),
+                            ty: inner_ty,
+                            span: inner_span,
+                        }),
+                        mutable,
+                    ),
+                    ty,
+                    span,
+                }
+            }
+            other => {
+                let tmp_id = self.fresh_local_id();
+                let tmp_local = Local {
+                    id: tmp_id,
+                    ty: ty.clone(),
+                    name: format!("$pipe_{tmp_id}"),
+                    mutable: false,
+                    span,
+                    provenance: Provenance::Generated,
+                };
+                head_hoist.insert(
+                    0,
+                    (
+                        tmp_local,
+                        TypedExpr {
+                            kind: other,
+                            ty: ty.clone(),
+                            span,
+                        },
+                    ),
+                );
+                TypedExpr {
+                    kind: TypedExprKind::Local(tmp_id),
+                    ty,
+                    span,
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_already_rewritten(
         &mut self,
@@ -2536,7 +2637,14 @@ impl<'a> Simplifier<'a> {
         let arity = func.parameters.len();
         let bound_len = known.bound.len();
         let (_, outer_ty, outer_span) = group_types.last()?.clone();
+        let mut head_hoist = head_hoist;
+        let mut sat_args = sat_args;
         if bound_len + sat_args.len() == arity {
+            if is_pipe && !head_hoist.is_empty() {
+                let piped = sat_args.pop()?;
+                let staged = self.stage_piped_before_hoist(piped, &mut head_hoist, state);
+                sat_args.push(staged);
+            }
             let eval_order: Vec<usize> = if is_pipe {
                 let last = sat_args.len() - 1;
                 let mut order = Vec::with_capacity(sat_args.len());
@@ -3139,7 +3247,9 @@ impl<'a> Simplifier<'a> {
         if !kind1_entries.is_empty() {
             collect_locals(&rewritten_body, &mut body_locals);
         }
-        for (slot_idx, local, known) in kind1_entries {
+        // Process from highest `slot_idx` to lowest so inserting a staged temporary for a
+        // borrowed callback never shifts the saved index of an unprocessed entry.
+        for (slot_idx, local, known) in kind1_entries.into_iter().rev() {
             let used = state.pending_mat.get(&local.id).is_some_and(|(_, u)| *u)
                 || body_locals.contains(&local.id);
             if used {
@@ -3435,6 +3545,28 @@ fn collect_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     for child in expr.children() {
         collect_locals(child, out);
     }
+}
+
+/// Applies mandatory inline-parameter substitutions even after hitting depth/node budgets.
+fn apply_subst_only(mut expr: TypedExpr, env_subst: &BTreeMap<usize, TypedExpr>) -> TypedExpr {
+    if let TypedExprKind::Local(id) = expr.kind
+        && let Some(rep) = env_subst.get(&id)
+    {
+        return rep.clone();
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        let taken = std::mem::replace(
+            child,
+            TypedExpr {
+                kind: TypedExprKind::Unit,
+                ty: Type::Unit,
+                span: child.span,
+            },
+        );
+        *child = apply_subst_only(taken, env_subst);
+        Ok(())
+    });
+    expr
 }
 
 fn expr_mentions_local(expr: &TypedExpr, target: usize) -> bool {
@@ -4036,6 +4168,52 @@ def run :: i64 -> i64 = \\x ->
             )),
             "triggers 4/5 + Rules G/H must eliminate Opt constructors: {:?}",
             run_fn.body
+        );
+    }
+
+    #[test]
+    fn rule_g_preserves_user_drop_on_known_constructor() {
+        let source = "\
+union U = A | B
+instance Drop<U> { fn drop _u = () }
+
+def run :: unit -> i64 = \\() ->
+    match A with
+    | A -> 1
+    | B -> 2
+";
+        let (_orig, sim) = simplify_source(source, Options::default());
+        let run_fn = sim.functions.iter().find(|f| f.name == "run").unwrap();
+        assert!(
+            has_kind(&run_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "Rule G must preserve match when union has user Drop: {:?}",
+            run_fn.body
+        );
+    }
+
+    #[test]
+    fn apply_subst_only_handles_unbound_params() {
+        let source = "def f :: i64 -> i64 = \\x -> x + 1";
+        let (orig, _) = simplify_source(source, Options::default());
+        let f = orig.functions.iter().find(|f| f.name == "f").unwrap();
+        let pid = f.parameters[0].id;
+        let mut subst = BTreeMap::new();
+        subst.insert(
+            pid,
+            TypedExpr {
+                kind: TypedExprKind::Int(42),
+                ty: Type::I64,
+                span: Span::default(),
+            },
+        );
+        let replaced = apply_subst_only(f.body.clone(), &subst);
+        assert!(
+            !has_kind(
+                &replaced,
+                &|k| matches!(k, TypedExprKind::Local(id) if *id == pid)
+            ),
+            "apply_subst_only must replace parameter even past limits: {:?}",
+            replaced
         );
     }
 
