@@ -1813,7 +1813,7 @@ graph LR
 同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
 
 - GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
-- GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
+- GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
 - GA31〜GA35 は、再現と範囲を記録し、原因の特定を手順 1 に置いています（[G99](_completed/G99-generic-call-result-as-ref-argument-fails-with-e1003.md) と同じ形）。
 
 | チケット | 種別 | 概要 | 承認 |

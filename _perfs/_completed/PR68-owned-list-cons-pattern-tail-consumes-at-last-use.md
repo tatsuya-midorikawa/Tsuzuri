@@ -6,7 +6,7 @@
 | 分類 | 実行速度（汎用のコード生成の変更。Wave 7 の子チケット） |
 | 優先度 | P0（所有リストをパターンで分解する再帰は、関数型の書き方の基本形である。今は要素数の 2 乗の命令数と確保バイト数がかかる） |
 | 規模 | M |
-| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
 | 後続 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PM04](PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
 | 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -16,7 +16,7 @@
 | 改善する劣位 | 所有リストの `v :: rest` で束縛した `rest` を所有値として使うと、残りの要素全部を新しい chunk へ複製する。対象のリストがその後どこからも読まれないときも複製する。組み込みの `List.tail` は同じ操作が O(1) なので、書き方によって計算量が変わっている |
 | 手本にする既存実装 | `src/llvm.rs:10499-10505`（`Builtin::ListTail`。`list_pop_front` で先頭を外す）、`src/llvm_list.rs:676-704`（`list_pop_front`）、`src/last_use.rs:887-926`（`record_bindings`。束縛を move にする判定）、`src/llvm_control.rs:1733-1745`（束縛を値にする出力と `moving_bindings`） |
 | 主な影響ファイル | `src/last_use.rs`, `src/llvm_control.rs`, `src/llvm/emitter_expr.rs`, `src/copies.rs`, `src/ownership/checker_body.rs`, `src/control.rs`, `tests/lists.rs`, `tests/last_use.rs`, `tests/copy_inventory.rs`, `tests/effects_attributes.rs`, `tests/ownership.rs`, `tests/features.mjs`, `tests/fixtures/list_chunks/Main.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md` |
-| 計測対象 | [PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の「所有リストをパターンで分解する再帰」の対、「現状と計測」のプログラムの実行命令数（要素数を変えた伸び方）と確保の回数・バイト数、`benchmarks/run-apps.mjs`（遅くならないことの確認） |
+| 計測対象 | [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の「所有リストをパターンで分解する再帰」の対、「現状と計測」のプログラムの実行命令数（要素数を変えた伸び方）と確保の回数・バイト数、`benchmarks/run-apps.mjs`（遅くならないことの確認） |
 
 ## 実装者向け早見
 
@@ -38,7 +38,7 @@
 ### 着手条件
 
 - [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。[PR62](PR62-static-drop-plan-for-moved-values.md) が入っているときは、ムーブの記録の関数（`read_place` に足されたもの）を確かめておく。
-- before の値を取ってあること（「現状と計測」のプログラム。[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーも使う）。
+- before の値を取ってあること（「現状と計測」のプログラム。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーも使う）。
 
 ### 停止条件
 

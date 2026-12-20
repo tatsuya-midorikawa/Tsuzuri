@@ -6,7 +6,7 @@
 | 分類 | Wave（実装単位の親チケット。コンパイラが関数名・モジュール名・構文の形で選んでいる速い経路を、どの書き方にも効く仕組みへ置き換える Wave 7。計測 1 件と、コンパイラと標準ライブラリの内部の変更 7 件） |
 | 優先度 | P0（同じ処理を関数型の書き方にすると、手続型の書き方の 1.5〜27 倍の命令数になる形と、要素数の 2 乗になる形が残っている。原因は個々の関数の実装ではなく、コンパイラが認識できた書き方だけを速くしていることにある） |
 | 規模 | XL（子チケット 8 件：`PX08` M・`PR67` S〜M・`PR68` M・`PR69` L・`PR70` XL・`PR71` XL・`PR72` M・`PR73` S。`PR70` と `PR71` は Phase ごとに着地する） |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 後続 | – |
 | 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。関数型の書き方の最初の改善）, [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（`Array` の融合）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の CE の直接下降）, [PM04](_completed/PM04-list-representation.md)（リストの表現）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（`Iter.filter` が参照の要素で使えない不具合。`PR71` の前提）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（macOS で再確保の後にメモリが残る不具合。RSS の比較に影響する）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式をコールバックに渡せない不具合）, [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。GA27〜GA35 を束ねる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の 1 反復目の解放が最後になる不具合。`PR69` の Phase 1 が同じ変更を含む）, [GA31](../_features/_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA34](../_features/_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（部分適用とパイプラインの書き方が型検査を通らない不具合）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX08・PR67・PR68・PR69・PR70・PR71・PR72・PR73 |
@@ -56,7 +56,7 @@
 - コンパイラ: `target/release/tsuzuri`（`tsuzuri 2026.12.14+stable.1`、`main` の `83f62df9`）。Apple clang 21.0.0。既定の `-O3 --no-kg`（自動 ThinLTO）。
 - 各プログラムは、100 万要素の `[i64]`（またはリスト）を作り、1 つの処理を 10〜20 回走らせます。値は、`/usr/bin/time -l` の実行命令数から、準備だけの実行の命令数を引き、走査した要素数で割ったものです。
 - 各 1 回の実行です。命令数は、くり返しても約 0.3% の範囲に収まります。負荷が高かったので、時間は測っていません。
-- 作業ディレクトリのプログラムで測った値です。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が、同じ計測をリポジトリのランナーにします。
+- 作業ディレクトリのプログラムで測った値です。[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が、同じ計測をリポジトリのランナーにします。
 
 ### 書き方の対の実測
 
@@ -129,14 +129,14 @@
 
 | 原因 | ID | 内容 | 優先 | 規模 | 根拠 |
 | --- | --- | --- | --- | --- | --- |
-| 計測 | [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) | 書き方の対を測るランナー `benchmarks/styles` と、コード生成の std 名の判定を一覧に固定するテスト | P0 | M | 起票時の計測をリポジトリで再現し、名前の判定の増減を検査できるようにする |
-| `match` | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md) | 網羅済みの `match` のタグ分岐の既定先を `unreachable` にし、タグの値域を LLVM に伝える（環境変数 `TSUZURI_TAG_FACTS`。既定の切り替えは要承認） | P0 | S〜M | 実測（一致失敗のブロックだけの IR の差し替え）: `Maybe.bind` の連鎖 16.45 → 13.14 命令/要素、3 ケースの列挙の `switch` 7.01 → 5.05、`Maybe.is_some` 7.02 → 2.75 |
-| 所有 | [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) | 所有リストの `h :: t` の束縛を、対象の最後の使用のとき消費（O(1)）にする（Phase 1 は `Copy` の要素。`Copy` でない要素は要承認） | P0 | M | 実測: 要素数の 2 乗（32,000 要素で 840 M 命令、`List.tail` は約 16 M）。1,000 要素で確保 999 回・4.0 MB |
-| 繰り返し | [PR69](PR69-self-tail-loop-normalization-before-analyses.md) | 自己末尾再帰を、解析の前にループとして確定し、`for`・`while` と同じ範囲の事実とメモリの事実を与える | P1 | L | 実測: 関数値を仮引数に持つ末尾再帰は、100 万要素で止まる（`-O0`。特殊化されないときは `-O3` でも）。添字で回す再帰は、`for` にない境界検査が `-O0` の IR に残る |
+| 計測 | [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) | 書き方の対を測るランナー `benchmarks/styles` と、コード生成の std 名の判定を一覧に固定するテスト | P0 | M | 起票時の計測をリポジトリで再現し、名前の判定の増減を検査できるようにする |
+| `match` | [PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md) | 網羅済みの `match` のタグ分岐の既定先を `unreachable` にし、タグの値域を LLVM に伝える（環境変数 `TSUZURI_TAG_FACTS`。既定の切り替えは要承認） | P0 | S〜M | 実測（一致失敗のブロックだけの IR の差し替え）: `Maybe.bind` の連鎖 16.45 → 13.14 命令/要素、3 ケースの列挙の `switch` 7.01 → 5.05、`Maybe.is_some` 7.02 → 2.75 |
+| 所有 | [PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) | 所有リストの `h :: t` の束縛を、対象の最後の使用のとき消費（O(1)）にする（Phase 1 は `Copy` の要素。`Copy` でない要素は要承認） | P0 | M | 実測: 要素数の 2 乗（32,000 要素で 840 M 命令、`List.tail` は約 16 M）。1,000 要素で確保 999 回・4.0 MB |
+| 繰り返し | [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) | 自己末尾再帰を、解析の前にループとして確定し、`for`・`while` と同じ範囲の事実とメモリの事実を与える | P1 | L | 実測: 関数値を仮引数に持つ末尾再帰は、100 万要素で止まる（`-O0`。特殊化されないときは `-O3` でも）。添字で回す再帰は、`for` にない境界検査が `-O0` の IR に残る |
 | 簡約 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) | 型付き AST の汎用の簡約（既知の関数のインライン化、既知の関数値の伝播、既知コンストラクタの `match` の除去） | P0 | XL | 実測: 自作の State ビルダー 14.4、`Maybe.bind` 2.05、`let` 束縛のコールバック 1.91、`>>` 2.34 |
 | 融合 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) | 融合を、ループの上の 1 つの法則（作ってから先頭から 1 回だけ読むコレクションは、作るループに読む側の本体を埋め込んだものと同じ）に置き換える。`Iter` の連鎖を、平らな共用体を返す `__step` で 1 つのループにする。`Seq` を要素ごとのクロージャなしにする（要承認） | P1 | XL | 実測: `fold` 以外の終端 1.5〜1.7、`Array.scan` 2.85、`List` 2.07、`Seq` 27 |
 | 解析 | [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) | 範囲の事実を、ラムダ式と内部関数の境界を越えて渡す | P2 | M | 実測: `-O3` では、ラムダ式・インライン化される補助関数・`when` のガードの対は、ループの形と同じ機械語になる。差が残るのは `-O0` と、インライン化されない内部関数（1 要素あたり 11.96 と 1.00 命令。大半は呼び出しそのもの） |
-| 予算 | [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) | 特殊化の予算を関数単位にし、打ち切りを報告する | P2 | S | 1,024 件を超えると、無言でヒープのクロージャと間接呼び出しになる |
+| 予算 | [PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) | 特殊化の予算を関数単位にし、打ち切りを報告する | P2 | S | 1,024 件を超えると、無言でヒープのクロージャと間接呼び出しになる |
 
 ### 見込み
 

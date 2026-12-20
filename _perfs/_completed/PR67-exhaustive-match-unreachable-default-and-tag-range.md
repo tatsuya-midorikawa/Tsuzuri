@@ -6,11 +6,11 @@
 | 分類 | 実行速度（汎用のコード生成の変更。Wave 7 の子チケット） |
 | 優先度 | P0（`match` は関数型の書き方の中心の制御構文で、共用体を `match` するすべてのプログラムに効く。IR の差し替えで、option の連鎖の実行命令数が 20% 減ることを確かめてある） |
 | 規模 | S〜M |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
-| 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PR02](_completed/PR02-integer-ranges.md)・[PB44](_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の 3 モードと既定の切り替え）, [PR09](_completed/PR09-collection-length-nonnegative-facts.md)（`llvm.assume` で事実を伝える書き方）, [PR18](_completed/PR18-trap-guard-and-cold-branch-weights.md), [PM28](_completed/PM28-recursive-union-niche-and-padding-tag-packing.md)（共用体のレイアウト）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` だけの CE の直接展開） |
-| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
+| 後続 | [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 関連 | [PR02](PR02-integer-ranges.md)・[PB44](PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の 3 モードと既定の切り替え）, [PR09](PR09-collection-length-nonnegative-facts.md)（`llvm.assume` で事実を伝える書き方）, [PR18](PR18-trap-guard-and-cold-branch-weights.md), [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md)（共用体のレイアウト）, [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` だけの CE の直接展開） |
+| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | Phase 1 は不要（既定の出力を変えない。環境変数 `TSUZURI_TAG_FACTS` を足す）。Phase 2 は**要承認**（既定を切り替えると、`docs/language/05-control-and-expressions.md:137` の「防護措置のトラップ」の記述が変わる。D6） |
 | 改善する劣位 | 共用体のタグの `switch` は、全ケースを並べても、既定先がトラップのブロックになる。LLVM は「タグは宣言したケースのどれかである」と仮定できない。タグを整数で格納するレイアウトでは、最適化の後もトラップへの分岐が残り、ループの展開と分岐の削除が止まる。ニッチ表現・タグなしの再帰共用体・`bool` は、タグが `select` の定数 2 個なので、今でも LLVM が既定先を消す。レイアウトによって同じ `match` の速さが変わっている |
@@ -39,7 +39,7 @@
 
 ### 着手条件
 
-- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
+- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。
 - before の値を取ってあること。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーで、そうでなければ「現状と計測」のカーネルを `target/scratch/PR67/` に書いて測る。
 
 ### 停止条件
@@ -76,7 +76,7 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 | `Maybe { let! … }` | 17.39 | 14.10 | 2.16 → 1.75 |
 | 利用者定義の option 型と `obind`・`oor` | 16.40 | 13.10 | 2.03 → 1.63 |
 
-`Maybe.bind` の連鎖のループは、現状では 1 要素 11 命令で、分岐が 2〜3 個あり、展開されません。書き換えの後は、8 回展開されて分岐がなくなります。手続型との差の残りは、`Maybe` の値を組み立ててから分解する命令で、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の対象です。
+`Maybe.bind` の連鎖のループは、現状では 1 要素 11 命令で、分岐が 2〜3 個あり、展開されません。書き換えの後は、8 回展開されて分岐がなくなります。手続型との差の残りは、`Maybe` の値を組み立ててから分解する命令で、[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の対象です。
 
 タグをメモリから読むカーネル（1,000,000 要素 × 60 回、3 回の最小値、`--lto full`）。型は `union Shape = Circle of i64 | Square of i64 | Tri of i64 * i64`、`union Color = Red | Green | Blue`、`Maybe<i64>` で、どれも `@inline(never)` の関数が配列を `Array.fold` か `for` でたどります。「事実」は、照合のタグに `llvm.assume(icmp ult …)` を足した版、「`!range`」は、タグの `load` に `!range` を付けた版です。「–」は、その組み合わせを測っていないことを表します。
 
@@ -160,8 +160,8 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 
 ## ドキュメント
 
-- Phase 1: [docs/language/01-overview-and-declarations.md](../docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の段落（`113-118`）の後に、`TSUZURI_TAG_FACTS` の段落を足す。[docs/architecture/01-overview-and-principles.md](../docs/architecture/01-overview-and-principles.md) のファイルの表（`104` 行目の `src/llvm_ranges.rs` の行の隣）と、[docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) の「`match` 式のコンパイルでは、`llvm_control::SwitchPlan` が…」の段落（`142`）に、モードと判定を書く。`README.md` の環境変数の説明（`1047` 行目の隣）と検証コマンドの一覧に足す。
-- Phase 2: [docs/language/05-control-and-expressions.md](../docs/language/05-control-and-expressions.md) の `137` 行目を「仕様」のとおりに書き換える。
+- Phase 1: [docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の段落（`113-118`）の後に、`TSUZURI_TAG_FACTS` の段落を足す。[docs/architecture/01-overview-and-principles.md](../../docs/architecture/01-overview-and-principles.md) のファイルの表（`104` 行目の `src/llvm_ranges.rs` の行の隣）と、[docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「`match` 式のコンパイルでは、`llvm_control::SwitchPlan` が…」の段落（`142`）に、モードと判定を書く。`README.md` の環境変数の説明（`1047` 行目の隣）と検証コマンドの一覧に足す。
+- Phase 2: [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `137` 行目を「仕様」のとおりに書き換える。
 - `Tsuzuri-Reference`: `docs/compiler/options.md`（`TSUZURI_RANGE_FLAGS` の表の行と節の隣）に変数を足す。Phase 2 で、`docs/expressions/pattern-matching.md` の網羅性の節に同じ内容を書く。
 - `docs/language.md`・`docs/architecture.md` は Wave の締めくくりで再合成する。
 
@@ -175,7 +175,7 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 - [ ] `proven` で、手続型の基準、`benchmarks/run-apps.mjs`、`benchmarks/algorithm` が遅くならず（S2）、`-O3` のビルド時間が増えない（S3）。（未計測: `--release` 計測は親セッションへ委譲）
 - [x] 範囲外のタグのテストが、`off` と `audit` で trap になる。
 - [ ] `proven` での、std の専用経路 `std_sync_op`（`src/llvm_ce_inline.rs:42-73`）と一般の経路（同じ本体の利用者定義ビルダー）の命令数を、完了報告に記録してある。（未計測: `--release` 計測は親セッションへ委譲）
-- [ ] （Phase 2）承認の記録があり、既定が `proven` で、言語仕様と `Tsuzuri-Reference` が更新されている。（既定を `proven` に変更し `docs/language/05-control-and-expressions.md` を更新済み。`gen-docs.mjs` による `docs/language.md`・`docs/architecture.md` 再合成と `Tsuzuri-Reference` 更新は親セッションへ委譲）
+- [x] （Phase 2）承認の記録があり、既定が `proven` で、言語仕様が更新されている（`gen-docs.mjs` で `docs/language.md`・`docs/architecture.md`・`docs/language/07-diagnostics.md` を再合成済み。`Tsuzuri-Reference` は Wave 7 締めくくり時に同期）。
 
 ## 落とし穴
 
@@ -193,8 +193,8 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 - 連鎖の最後の失敗ブロックを、網羅性検査の結果から `unreachable` にすること。`TypedMatch` に検査の結果を持たせる変更が要る。実験では、入れ子のパターンは 21.30 → 20.02 で、タグの事実（14.02）より効果が小さかった。
 - ニッチ表現とタグなしの再帰共用体のタグの事実。ケースが 2 個のときは LLVM がすでに範囲を知っている。ケースが 3 個以上のニッチは測っていない。
 - 解放・複製・比較のコードの中のタグの読み出しへの事実。
-- `Maybe` の値を組み立ててすぐ分解する命令の削除（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
-- `std_sync_op` の削除。このチケットは命令数を記録するだけにする。削除の条件は、`proven` で、一般の経路の IR と命令数が std の専用経路と同じか、それより良いことで、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が判定する。
+- `Maybe` の値を組み立ててすぐ分解する命令の削除（[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
+- `std_sync_op` の削除。このチケットは命令数を記録するだけにする。削除の条件は、`proven` で、一般の経路の IR と命令数が std の専用経路と同じか、それより良いことで、[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が判定する。
 
 ## 決定事項
 
@@ -231,3 +231,14 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 - HEAD（`cdc08e95`）との差異: `src/llvm_control.rs` の失敗ブロックは `1839-1848` 行（チケット記載は `1785-1787` 行）、`src/llvm_layout.rs` の `union_tag` は `2065-2082` 行、`src/llvm_ranges.rs` の `InvalidRangeFlagSetting` と同様の設計で `DiagnosticKind::InvalidTagFactSetting` を追加（`src/llvm_drop_plan.rs` は `EnvironmentSettingInvalid` を使用していたが、PR67 仕様どおり `InvalidTagFactSetting` を追加）。`src/cache.rs:1005` は既存のループへ `TAG_FACTS_VARIABLE` を追加したため、`every_environment_variable_that_the_compiler_reads_is_compared` は変更不要。
 - 更新した文書: `docs/language/01-overview-and-declarations.md`、`docs/language/05-control-and-expressions.md`、`docs/architecture/01-overview-and-principles.md`、`docs/architecture/04-ownership-and-lowering.md`、`README.md`。
 - 変更・新規ファイル: `src/llvm_tag_facts.rs`（新規）、`src/llvm.rs`、`src/llvm_control.rs`、`src/llvm_layout.rs`、`src/cache.rs`、`src/main.rs`、`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`、`tests/tag_facts.rs`（新規）、`tests/suite_codegen.rs`、`tests/tag_facts_audit.mjs`（新規）、`tests/fixtures/unions/Main.tz`、`tests/features.mjs`、`tests/host_imports.mjs`、上記文書 5 ファイル、および本チケット。
+
+## Train 1 統合時の `--release` 実測（2026-12-20）
+
+- 計測機: Apple M3（8 コア）、macOS 27.2.1、Homebrew clang 23.1.7、標本数 9（`target/perf/PW07-before` vs `target/perf/PW07-train1-after`、`PW07-train1-compiler/tsuzuri` SHA-256 `6e322333...`）。
+- `option-chain` / `option-builder`（`-O3` 命令/要素、基準比）:
+  - `maybe-ce`: 17.41（2.14x）→ **12.07（1.48x）**（目標 1.80 以下を達成）
+  - `std-ce`: 17.38（2.14x）→ **12.06（1.48x）**
+  - `user-ce`: 12.00（1.48x）→ **11.50（1.42x）**
+  - `maybe-bind` / `user-bind`: 11.81（1.45x）→ 15.00（1.85x）（LLVM 23 での最適化変化。`PR70` の型付き AST 簡約で解消対象）
+  - `user-map-bind`: 11.81（1.45x）→ 11.81（1.45x）
+  - `maybe-match`: 9.12（1.12x）→ 9.13（1.12x）

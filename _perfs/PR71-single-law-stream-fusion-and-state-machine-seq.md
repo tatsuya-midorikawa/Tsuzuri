@@ -6,7 +6,7 @@
 | 分類 | 実行速度（中間のコレクションの確保と往復を除く。汎用のコード生成と std の変更。Wave 7 の子チケット） |
 | 優先度 | P1（`fold` 以外の終端 1.5〜1.7 倍、`Array.scan` 2.85 倍、`List` 2.07〜6.0 倍、`Seq` 27 倍の差を、関数名の一覧を増やさずに除く） |
 | 規模 | XL（Phase 1〜4。Phase ごとに実装・計測・コミットする） |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（今の融合。効果の条件と WASM の規則を引き継ぐ）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（`Iter` の callback の特殊化）, [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter`）, [C07](../_features/_completed/C07-iteration-protocol.md)（`Seq`）, [F08](../_features/_completed/F08-wide-simd-multiversioning.md)（`Array.sum`・`min`・`max` の核）, [F11](../_features/_completed/F11-wasm-memory-limit.md), [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)（`Vec.__into_array`）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（`Vec` の再確保による伸長が macOS で残すメモリ。Phase 2 が `Array.scan` の再確保をなくす）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`Seq.next` が呼ぶ step のクロージャ） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
@@ -16,7 +16,7 @@
 | 改善する劣位 | 融合は、std の `Array` の関数名（`map`系・`filter`・`where`）と前向きの `fold` の組み合わせを式の形で照合する実装で、その形から外れると中間のコレクションを作る。起票時の計測（手続型のループに対する 1 要素あたりの実行命令数の比）: `filter \|> map \|> Array.sum` 1.55、`map \|> count` 1.54、`map \|> max` 1.55、`map2 \|> sum` 1.70、`zip \|> fold` 1.47、配列を結果にする `filter \|> map` 1.46、`Array.scan` 2.85、入れ子の `mapir`・`mapi \|> sum` 1.67、`List.filter \|> List.map \|> List.fold` 2.07、`List.mapi` 6.0（組み込みの `List.map` は 1.5）、`Iter` の連鎖 1.65（`-O0` は 13.4）、`Seq` のパイプライン 27 |
 | 手本にする既存実装 | 効果の条件: `src/effects.rs:4662`・`4667-4672`（`FUSION_FORBIDDEN_MAP`・`FUSION_FORBIDDEN_FOLD`）と `4675-4793`（`FusionEffects`）。今の融合: `src/llvm/emitter_expr.rs:7013-7129`（段を集める規則）・`7613`（`emit_fused_chain_fold`）。組み込みクラスの既定メソッド: `src/polymorph/classes.rs:1370-1440`（D29 の `Json.__encode_into_default`）。std 専用の builtin: `src/polymorph.rs:2920-2926`（`Vec.__into_array`）。テストの形: `tests/arrays.rs:1360`（`pr52_multi_stage_array_pipeline_fusion`）、`tests/iteration_protocol.rs:616`（`pr55_iter_pipeline_map_filter_map_fold_zero_callback_alloc`） |
 | 主な影響ファイル | `std/Iter.tz`, `std/Array.tz`, `std/List.tz`, `std/Vec.tz`, `std/Seq.tz`, `std/Map.tz`, `std/Set.tz`, `std/HashMap.tz`, `std/HashSet.tz`, `std/SmallVec.tz`, `std/Arena.tz`, `std/PriorityQueue.tz`, `src/fusion_law.rs`, `src/polymorph/classes.rs`, `src/polymorph.rs`, `src/check.rs`, `src/check/builtins.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/ownership/call_facts.rs`, `src/llvm_bulk.rs`, `src/llvm_concurrency.rs`, `src/llvm/emitter_expr.rs`, `src/llvm.rs`, `src/llvm_escape.rs`, `src/control.rs`, `src/llvm/emitter_builtins.rs`, `tests/fusion_law.rs`, `tests/suite_stdlib.rs`, `tests/arrays.rs`, `tests/array_bulk.rs`, `tests/iteration_protocol.rs`, `tests/lists.rs`, `tests/vec.rs`, `tests/fixtures/trap_return/Main.tz`, `tests/trap_return_host.c`, `tests/trap_return.mjs`, `benchmarks/styles/reduce/Main.tz`, `benchmarks/styles/cases.mjs`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
-| 計測対象 | `node benchmarks/run-styles.mjs`（[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が足す。書き方の対ごとの 1 要素あたりの実行命令数と比、最大 RSS、`-O0` の結果）、`node benchmarks/run-apps.mjs`（`closure_pipeline`・`filter_pipeline` の確保回数と時間、ほかの種目が遅くならないこと）、`benchmarks/run-build.mjs`（ビルド時間）、`Alloc.snapshot`・`Alloc.since` の確保回数 |
+| 計測対象 | `node benchmarks/run-styles.mjs`（[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が足す。書き方の対ごとの 1 要素あたりの実行命令数と比、最大 RSS、`-O0` の結果）、`node benchmarks/run-apps.mjs`（`closure_pipeline`・`filter_pipeline` の確保回数と時間、ほかの種目が遅くならないこと）、`benchmarks/run-build.mjs`（ビルド時間）、`Alloc.snapshot`・`Alloc.since` の確保回数 |
 
 ## 実装者向け早見
 
@@ -43,7 +43,7 @@
 
 - [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) と [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) が `done` で、仕様の「前提とする他チケットのインターフェース」の 1〜7 が使えること。足りない項目は、止めて報告する（S5）。
 - [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) が `done` であること。Phase 1 は同じ `std/Iter.tz` の `Filter`・`FilterMap` のインスタンスを書き直す。GA27 の前の HEAD では、`Iter.slice (ref xs) |> Iter.filter p` が std の中の `E1014`（`std/Iter.tz:447`）でコンパイルできない【実測】。
-- [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のランナーで、before を `target/perf/PR71-before` に取ってあること。専用の計測機で測る。
+- [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) のランナーで、before を `target/perf/PR71-before` に取ってあること。専用の計測機で測る。
 - Phase 4 は、D13 の承認があること。承認がなくても Phase 1〜3 は進める。
 
 ### 停止条件
@@ -54,7 +54,7 @@
 - **S4**: 生成 IR が 2 回のビルドで一致しない場合。
 - **S5**: PR70 の簡約器が、仕様の「前提とする他チケットのインターフェース」の項目を持たない場合。このチケットで足すと範囲を超える項目（3・4）は、足さずに報告する。
 - **S6**: `benchmarks/run-build.mjs` の `-O0`・`-O3` のビルド時間が、before より 5% を超えて増える場合。法則を適用する最適化レベルを絞るか、展開の上限を下げる（D10）。
-- **S7**（Phase 1）: `__step` を使う終端が、[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `Iter` の対で受け入れ条件に届かない場合。`next` の経路を残し、内訳を記録する。
+- **S7**（Phase 1）: `__step` を使う終端が、[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `Iter` の対で受け入れ条件に届かない場合。`next` の経路を残し、内訳を記録する。
 - **S8**（Phase 3）: std で書いた `List.map` が、組み込みの `List.map` より実行命令数で遅い場合。組み込みを残す（D9）。
 
 ## 現状と計測
@@ -100,7 +100,7 @@
 
 ### 起票時の計測
 
-条件は [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「現状と計測」と同じです（Apple M1 Max、`target/release/tsuzuri`、既定の `-O3 --no-kg`、1,000,000 要素、実行命令数から準備だけの実行を引いた値、1 回の実行）。比は「改善する劣位」の行のとおりです。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が対ごとの再計測を持ちます（`Array.scan` は、基準を n + 1 要素に直した後で 2.78）。同じ日に測り直した値と、設計を決めるために足した計測を次に示します（負荷平均 100 以上。実行命令数は負荷の影響を受けにくい）。
+条件は [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「現状と計測」と同じです（Apple M1 Max、`target/release/tsuzuri`、既定の `-O3 --no-kg`、1,000,000 要素、実行命令数から準備だけの実行を引いた値、1 回の実行）。比は「改善する劣位」の行のとおりです。[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が対ごとの再計測を持ちます（`Array.scan` は、基準を n + 1 要素に直した後で 2.78）。同じ日に測り直した値と、設計を決めるために足した計測を次に示します（負荷平均 100 以上。実行命令数は負荷の影響を受けにくい）。
 
 `Iter` の連鎖（`imp_for` は添字の `for`。`-O3`）:
 
@@ -118,7 +118,7 @@
 | 模擬: 同じ step を `(Maybe<'a> * bool)` で返す | 23.1 | 3.3 |
 
 - 今の連鎖のアセンブリには、`Filter.next` の探索のループと消費側のループの入れ子、`\i -> xs[i]` の境界検査、誘導変数 3 個の更新が残ります。`Iter.slice` を源にすると境界検査は消え、入れ子だけが残ります。
-- `match` の既定の分岐のトラップを IR から消して `clang -O3` にかけ直しても、この 2 つの核のアセンブリは変わりませんでした（[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md) 相当の変更は、この核には効かない）。
+- `match` の既定の分岐のトラップを IR から消して `clang -O3` にかけ直しても、この 2 つの核のアセンブリは変わりませんでした（[PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md) 相当の変更は、この核には効かない）。
 - `Maybe` に共用体を入れた型は 1 つのタグに畳まれ、3 段を展開した後もタグの範囲の比較が残りました。step の結果は、`Maybe` で包まない 3 分岐の共用体にします（D2）。
 - `-O0`: 手続型 12.98、`Array.fold` 21.0（1.6 倍）、融合した `filter |> map |> fold` 33.3（2.6 倍）、`Iter.slice |> Iter.fold` 61.1（4.7 倍）、`Iter` の連鎖 172.4（13.3 倍）、`filter |> map |> Array.sum` 100.1（7.7 倍）、模擬の 3 分岐の step 148.4。
 
@@ -220,7 +220,7 @@
 
 - `tests/arrays.rs` の `pr43_direct_array_map_and_effect_proven_map_fold_stream_fusion`・`pr52_named_function_read_callback_adapter`・`pr52_multi_stage_array_pipeline_fusion`、`tests/array_bulk.rs` の `ordered_reductions_preserve_float_types_and_explicit_fusion` が、確保の回数と結果の期待値を変えずに通る（IR の関数名に頼る検査は、同じ意味の検査に直す）。
 - `benchmarks/run-apps.mjs` の `closure_pipeline`・`filter_pipeline` で、確保の回数が before 以下、実行命令数が before の 1.02 倍以下である。
-- [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の名前の判定の一覧から、消した判定の行を同じコミットで消す。
+- [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の名前の判定の一覧から、消した判定の行を同じコミットで消す。
 
 ### Phase 3: `List` と `Vec`
 
@@ -249,7 +249,7 @@
 
 - 法則の入口（`src/fusion_law.rs`）と、P1・P2・C1〜C3 の形の定義。新しい std の関数は、この形で書けば融合の対象になる。
 - `Vec.__push_within`（std 専用）。
-- [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の対の before／after。
+- [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の対の before／after。
 
 ## 設計
 
@@ -364,11 +364,11 @@ Phase 3: `tests/lists.rs`・`tests/vec.rs` に、`List.filter |> List.map |> Lis
 
 ## 受け入れ条件
 
-- [ ] Phase 1: [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `reduce` の `iter-chain`（`Iter.range` を源にして添字で読む連鎖。起票時 1.65）と、このチケットが足す `iter-slice-chain`（`Iter.slice` を源にする連鎖。起票時の模擬 1.29）が、`-O3` で手続型の 1.10 倍以下の実行命令数になる。`iter-chain` は [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の後の値で判定する。
+- [ ] Phase 1: [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `reduce` の `iter-chain`（`Iter.range` を源にして添字で読む連鎖。起票時 1.65）と、このチケットが足す `iter-slice-chain`（`Iter.slice` を源にする連鎖。起票時の模擬 1.29）が、`-O3` で手続型の 1.10 倍以下の実行命令数になる。`iter-chain` は [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の後の値で判定する。
 - [ ] Phase 1: `-O0` で、`iter-chain` が手続型の 3.0 倍以下になる（起票時は 13.4 倍）。PR70 が `-O0` で簡約器を走らせない設定のときは、before 以下であること。
-- [ ] Phase 2: [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の次の変種が、`-O3` で 1.10 倍以下になる（かっこ内は起票時）。`reduce` の `pipeline-sum`（1.55）、`arrays` の `map-count`（1.54）・`map-max`（1.55）・`map2-sum`（1.70）・`zip-fold`（1.47）・`filter-map`（1.46）・`scan`（2.85）、`collections` の `mapir-mapi-sum`（1.67）。callback の書き方だけが違う `reduce` の `let-callbacks`（1.91）と `compose`（2.34）も、`pipeline-sum` と同じ値になる。届かない変種は、残りの差の内訳を完了の記録に書く。
+- [ ] Phase 2: [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の次の変種が、`-O3` で 1.10 倍以下になる（かっこ内は起票時）。`reduce` の `pipeline-sum`（1.55）、`arrays` の `map-count`（1.54）・`map-max`（1.55）・`map2-sum`（1.70）・`zip-fold`（1.47）・`filter-map`（1.46）・`scan`（2.85）、`collections` の `mapir-mapi-sum`（1.67）。callback の書き方だけが違う `reduce` の `let-callbacks`（1.91）と `compose`（2.34）も、`pipeline-sum` と同じ値になる。届かない変種は、残りの差の内訳を完了の記録に書く。
 - [ ] Phase 2: `Array.scan` の確保が 1 回になる。融合した連鎖の確保が、源と結果の分だけになる。
-- [ ] Phase 2: 仕様の削除の条件を満たし、`FusedStageKind` の経路と `is_std_array_map`・`is_std_array_filter` が消えている。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の一覧が同じコミットで更新されている。
+- [ ] Phase 2: 仕様の削除の条件を満たし、`FusedStageKind` の経路と `is_std_array_map`・`is_std_array_filter` が消えている。[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の一覧が同じコミットで更新されている。
 - [ ] Phase 2: 整数の配列の単独の `Array.sum`・`Array.min`・`Array.max` が、今と同じく核を呼ぶ（`node tests/cpu_kernels.mjs target/release/tsuzuri`）。
 - [ ] Phase 3: `collections` の `pipeline`（`List.filter |> List.map |> List.fold`。2.07）、`list-map` の `mapi-fold`（6.0）と `map-fold`（1.5）が、`-O3` で 1.10 倍以下になる。
 - [ ] 効果・トラップ・早期脱出・WASM の上限つきヒープ・`-g`・`--overflow-report` のテスト（テスト計画）が、native と WebAssembly の `-O0`・`-O3` で通る。IR が決定的である。
