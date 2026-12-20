@@ -867,13 +867,19 @@ fn entry _seed =
             );
         }
     }
-    // `split_byte`, `rsplit_byte`, and `split_once` have only the unreachable default
-    // arm of the exhaustive `Maybe` tag switch and zero slice bounds checks (`icmp ule i64`).
+    // `split_byte`, `rsplit_byte`, and `split_once` have zero slice bounds checks (`icmp ule i64`);
+    // only the exhaustive `Maybe` tag switch default (removed in `proven`) and an optional
+    // `TSUZURI_TAG_FACTS=audit` tag-range check may trap.
+    let max_traps = match llvm::TagFacts::from_environment().unwrap() {
+        llvm::TagFacts::Audit => 2,
+        llvm::TagFacts::Off | llvm::TagFacts::Proven => 1,
+    };
     for name in ["split_byte", "rsplit_byte", "split_once"] {
         for (label, ir) in [("native", &native), ("wasm", &wasm)] {
             let fn_ir = body(ir, name);
             assert!(
-                !fn_ir.contains("icmp ule i64") && fn_ir.matches("@llvm.trap()").count() <= 1,
+                !fn_ir.contains("icmp ule i64")
+                    && fn_ir.matches("@llvm.trap()").count() <= max_traps,
                 "{label} Bytes.{name} must have zero slice bounds checks:\n{fn_ir}"
             );
         }

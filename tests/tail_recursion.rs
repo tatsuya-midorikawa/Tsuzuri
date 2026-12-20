@@ -1592,3 +1592,23 @@ test "depth 1000000 loops and sibling closure consume keeps live == 0" =
         }
     }
 }
+
+#[test]
+fn pr69_mutable_reslice_destination_remains_an_ordinary_call() {
+    let source = "\
+def rec mut_reslice :: ref [i64] -> ref [i64] -> i64 -> i64
+fn rec mut_reslice mut xs source n =
+    if n == 0 then xs.length
+    else mut_reslice (ref source[0..<source.length]) source (n - 1)
+0
+";
+    let body = function_ir(source, "mut_reslice");
+    assert!(
+        body.contains("call fastcc i64 @tz.fn.Main.mut_reslice("),
+        "mutable destination reslice must remain an ordinary call:\n{body}"
+    );
+    assert!(
+        !body.contains("br label %loop"),
+        "mutable destination reslice must not jump to %loop:\n{body}"
+    );
+}
