@@ -1787,24 +1787,23 @@ test "native filter chains allocate zero times and D4 partial fusion allocates o
     let native_alloc_mod = tsuzuri::analyze_current(native_alloc_source)
         .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     // Zero-allocation stream fusion runs with typed-AST simplification (`-O1`..`-O3`, PR70/PR71).
-    for optimization in [3] {
-        let report = run_tests(
-            &native_alloc_mod,
-            &TestOptions {
-                target: Target::Native,
-                optimization,
-                ..Default::default()
-            },
-        )
-        .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
-        assert_eq!(report.results.len(), 1);
-        assert!(
-            report.results[0].failure.is_none(),
-            "Native -O{optimization}: {:?}\n{}",
-            report.results[0].failure,
-            report.results[0].output
-        );
-    }
+    let optimization = 3;
+    let report = run_tests(
+        &native_alloc_mod,
+        &TestOptions {
+            target: Target::Native,
+            optimization,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("Native -O{optimization}: {}", e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "Native -O{optimization}: {:?}\n{}",
+        report.results[0].failure,
+        report.results[0].output
+    );
 
     // `--overflow-report` must NOT fuse (native allocation count > 0 for filter pipeline)
     {
