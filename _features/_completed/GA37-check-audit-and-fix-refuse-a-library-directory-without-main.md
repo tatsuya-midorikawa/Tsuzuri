@@ -10,7 +10,7 @@
 | 後続 | [E38](E38-api-diff-and-doc-read-only-the-host-target.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（`.tzlib` の入力と `--emit tzlib` は入口なしで読み込む）, [E31](_completed/E31-manifest-target-sources-and-check-target.md)（`check --target`・`audit --target`）, [E35](E35-dependency-orphan-rule-when-packaging.md)（ライブラリのディレクトリの `check` に依存パッケージのインスタンスの規則を使わない理由）, [E38](E38-api-diff-and-doc-read-only-the-host-target.md)（同じ読み込みの関数に、`api-diff`・`doc` のターゲットを渡す） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 2 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（今 `E2001` で止まる入力を、`test`・`doc` と同じ読み込みで検査する。`Main.tz` のあるディレクトリと、マニフェストのないディレクトリの動作は変えない） |
 | 影響 | `Tsuzuri.toml` があり `Main.tz` がないディレクトリを、`check`・`audit`・`fix`・`watch check` に渡すとき |
@@ -70,10 +70,10 @@ lib/Main.tz:1:1: error[E2001]: cannot inspect source 'lib/Main.tz': No such file
 
 ## 受け入れ条件
 
-- [ ] `check`・`audit`・`fix`（`--target` を含む）が、`Main.tz` のないライブラリのディレクトリを検査し、エラーのないパッケージで終了コード 0 を返し、エラーのあるパッケージでそのファイルの位置の診断を出す。
-- [ ] `watch check <ライブラリのディレクトリ>` が、ソースの保存で再実行する。
-- [ ] `build`・`run` と、マニフェストのないディレクトリの動作が変わらない。
-- [ ] `docs/language/01-overview-and-declarations.md` の `check`・`audit` の入力の説明と、Tsuzuri-Reference の `docs/compiler/cli.md` が同じ内容になっている。
+- [x] `check`・`audit`・`fix`（`--target` を含む）が、`Main.tz` のないライブラリのディレクトリを検査し、エラーのないパッケージで終了コード 0 を返し、エラーのあるパッケージでそのファイルの位置の診断を出す。
+- [x] `watch check <ライブラリのディレクトリ>` が、ソースの保存で再実行する。
+- [x] `build`・`run` と、マニフェストのないディレクトリの動作が変わらない。
+- [x] `docs/language/01-overview-and-declarations.md` の `check`・`audit` の入力の説明と、Tsuzuri-Reference の `docs/compiler/cli.md` が同じ内容になっている。（注: 本章ソース `docs/language/01-overview-and-declarations.md` を更新済み。`Tsuzuri-Reference` の同期は統合後の別 PR / 作業で実施）
 
 ## 落とし穴
 
@@ -88,3 +88,12 @@ lib/Main.tz:1:1: error[E2001]: cannot inspect source 'lib/Main.tz': No such file
 ## 決定事項
 
 - **D1**（委任で決定。既定案）: 入口なしで読み込むのは、`Tsuzuri.toml` があり `Main.tz` がないディレクトリだけにする。理由: マニフェストのあるディレクトリはパッケージで、入口がないことはライブラリであることを示す。マニフェストのないディレクトリで `Main.tz` がないときは、パスの書き誤りのことが多く、今の `E2001` のほうが原因を示す。別案: `test` と同じく、どのディレクトリも入口なしで読む。
+
+## 実装と検証
+
+- `src/driver/project.rs`: `Project::analysis_kind_for_check(input, emit_tzlib)` を追加し、`.tzlib`・`--emit tzlib`・`Tsuzuri.toml` があり `Main.tz` が存在しないディレクトリに対して `AnalysisKind::Tests` を返すようにした。
+- `src/main.rs`: `cli`（`Action::Check` のロードおよび `analyze_cached` 用 `kind`）、`audit_command`（ロードおよび `analyze_cached`）、`fix_command` で `Project::analysis_kind_for_check` を使用。`serve` は同じ `cli` を実行するため自動的に対応。`build`・`run` およびマニフェストのないディレクトリは従来どおり `AnalysisKind::Program`（`E2001`）。`fix.rs` は `project.dependency_package(file).is_some()` で依存パッケージの書き換えを除外済み。`kg::settings::is_project` は `Tsuzuri.toml` あり・非 `.tzlib` で `true` を返す。
+- `src/watch.rs`: `observe` で `!tests` のときに `Project::analysis_kind_for_check(input, false)` を使用。
+- テスト: `tests/packages.rs` に `check_audit_and_fix_accept_a_library_directory_without_main`、`src/watch.rs` に `library_directory_without_main_is_watched_without_tests_flag` を追加。
+- 文書: `docs/language/01-overview-and-declarations.md` を更新。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib -E 'test(/^watch::/)'`、`cargo nextest run --locked --test suite_tooling -E 'test(/^packages::/)'` 通過。

@@ -2194,6 +2194,25 @@ impl Project {
         )
     }
 
+    /// Chooses the loading mode for `check`, `audit`, `fix`, `watch check`, and `--emit tzlib`
+    /// (E28, GA37): `.tzlib` inputs, `--emit tzlib`, and directories that have `Tsuzuri.toml`
+    /// without `Main.tz` are loaded without an entry (`AnalysisKind::Tests`).
+    pub fn analysis_kind_for_check(input: &Path, emit_tzlib: bool) -> AnalysisKind {
+        if crate::tzlib::is_archive(input)
+            || emit_tzlib
+            || (input.is_dir()
+                && fs::symlink_metadata(input.join("Tsuzuri.toml")).is_ok()
+                && matches!(
+                    fs::symlink_metadata(input.join("Main.tz")),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound
+                ))
+        {
+            AnalysisKind::Tests
+        } else {
+            AnalysisKind::Program
+        }
+    }
+
     /// Loads `input` as `load_with_parallelism` (`Program`), `load_for_tests_with_parallelism`
     /// (`Tests`) or `load_for_docs_with_parallelism` (`Docs`) does, with the sources that the
     /// `[sources]` of each package select for `target` (E31) in place of those of the machine

@@ -3902,12 +3902,8 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
     };
     let json = arguments.json;
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
-    // E28: a `.tzlib` is a package without an entry.
-    let kind = if tsuzuri::tzlib::is_archive(&arguments.path) {
-        driver::AnalysisKind::Tests
-    } else {
-        driver::AnalysisKind::Program
-    };
+    // E28, GA37: a `.tzlib` and a package directory without `Main.tz` have no entry.
+    let kind = Project::analysis_kind_for_check(&arguments.path, false);
     // E31: the sources of the named target are checked, and the others are read for their
     // extern declarations.
     let target = arguments
@@ -3923,7 +3919,7 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let module = match project.analyze_cached(true, driver::AnalysisKind::Program) {
+    let module = match project.analyze_cached(true, kind) {
         Ok(module) => module,
         Err(errors) => {
             print_diagnostics(&errors, &project, json);
@@ -4185,8 +4181,10 @@ fn fix_command(arguments: &[OsString]) -> ExitCode {
     if let Some(code) = invalid_thread_setting(&mut io::stderr(), json) {
         return ExitCode::from(code);
     }
-    let mut project = match Project::load_with_parallelism(
+    let mut project = match Project::load_for_target(
         &arguments.input,
+        Project::analysis_kind_for_check(&arguments.input, false),
+        TargetProfile::host(),
         tsuzuri::parallel::Parallelism::command_line(),
     ) {
         Ok(project) => project,
@@ -4728,6 +4726,8 @@ fn cli(
         load(driver::AnalysisKind::Docs)
     } else if program_arguments.is_some() {
         Project::load_script(&arguments.input)
+    } else if arguments.action == Action::Check {
+        load(Project::analysis_kind_for_check(&arguments.input, false))
     } else {
         load(driver::AnalysisKind::Program)
     };
@@ -4773,6 +4773,7 @@ fn cli(
         // bench loads the same sources as test (`Project::load_for_tests`).
         Action::Test | Action::Bench => driver::AnalysisKind::Tests,
         Action::Doc => driver::AnalysisKind::Docs,
+        Action::Check => Project::analysis_kind_for_check(&arguments.input, false),
         // As does a package (E28).
         _ if package => driver::AnalysisKind::Tests,
         _ => driver::AnalysisKind::Program,
