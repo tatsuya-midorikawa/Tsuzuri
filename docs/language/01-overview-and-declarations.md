@@ -194,7 +194,7 @@ def answer :: i64 = 42
 
 説明の行を `@complexity`・`@since`・`@see` で始めると、宣言に計算量・版・関連する宣言を付けられます（新しい構文ではありません。`@deprecated` と同じ「行頭のタグ」の規則です）。各行の先頭の空白を除いた最初の語がタグそのもので、直後は行末か空白（スペースかタブ）です。`@complexityX` はタグではありません。値は、タグの後ろから行末までの前後の空白を除いたもの（空でもよい）です。`@complexity` と `@since` は最初の 1 行だけが有効で、`@see` は何行でも書けます。`tsuzuri doc` と LSP のホバーは、これらの行も説明として表示します。コンパイラは値を検査せず、診断も出さず、生成される IR も変わりません。標準ライブラリの値は `node scripts/gen-docs.mjs` と `cargo test --test std_tags` が検査し、標準コレクションの計算量の表（[標準コレクションの計算量](#標準コレクションの計算量)）は `@complexity` から作られます。書き方と規則は [構造化タグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/doc-comments.md) です。
 
-`tsuzuri doc <file|directory> -o <outdir> [--json]` コマンドは、プロジェクト全体の型検査を完了した後に、公開宣言のみを抽出して Markdown 形式のドキュメントを生成します。入力には `.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）も渡せます。
+`tsuzuri doc <file|directory> -o <outdir> [--target native|wasm32|wasm64|TRIPLE] [--json]` コマンドは、プロジェクト全体の型検査を完了した後に、公開宣言のみを抽出して Markdown 形式のドキュメントを生成します。入力には `.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）も渡せます。`--target` を省くとコンパイラを動かしているマシンのターゲットになります。
 ライブラリのドキュメント生成に対応するため、ディレクトリ入力であっても `Main.tz` の存在は必須としません。階層化されたモジュールのページは `Geometry.Point.md`（見出しおよび一覧での表示表記は `Geometry::Point`）、モジュール一覧ページは `index.md` として出力されます。
 ページ名は決定論的にソートされ、ページ内のシグネチャはソースコードでの出現順序に従います。型変数、制約、region、およびアクティブパターンの宣言名が忠実に保持されます。
 型クラスは常に public としてメソッドを含めて出力され、個々の `instance` 実装はドキュメント化されません。定数 `const` は型のみが表示され、初期化式の内容は省略されます。
@@ -223,8 +223,8 @@ doc コメントの本文の 0 桁目から始まる `` ``` ``（3 個以上）�
 
 ### 公開 API の差分（api-diff）
 
-`tsuzuri api-diff <old> <new> [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、変更を 1 行ずつ標準出力へ出します（G19 Phase 2）。`<old>` と `<new>` はそれぞれディレクトリか、そのルートの中のファイルか、`.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）で、`Main.tz` は要りません。引数が 2 つでない場合、`--json`／`--effective` を重複して指定した場合、ほかのオプションを渡した場合は `E2000` で、終了コード 2 です。フラグは入力の前後に置け、`--` 以降はパスです。
-比べるのは、ルートのパッケージ（マニフェストのない入力ではすべてのソース）の、`private` でない `def`、`extern def`、`extern type`、`record`、`union`、`type`、`const`、すべての `class`、`instance`、ビルダーの別名（`@alias`）です。`tsuzuri doc` と同じ宣言の走査でシグネチャの文字列を作ります。型検査はせず、git と registry の依存は取得せず（`Tsuzuri.lock` も読まず）、依存パッケージの宣言は API に入れません。`test`、`bench`、本体、トップレベルの式は見ません。構文エラーは診断として出し、終了コード 1 です。`doc` と同じく、コンパイラを動かしているマシンのターゲットのソースと宣言だけを読むので（[ターゲット別のソース（`[sources]`）](#ターゲット別のソースsources)、[宣言ごとのターゲットの条件（`@cfg`）](#宣言ごとのターゲットの条件cfg)）、ほかのターゲットの宣言やディレクトリだけを変えても変更として報告されず、終了コードは 0 のままです（両方のコマンドの `--target` は、後続のチケット E38 で扱います）。
+`tsuzuri api-diff <old> <new> [--target native|wasm32|wasm64|TRIPLE] [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、変更を 1 行ずつ標準出力へ出します（G19 Phase 2）。`<old>` と `<new>` はそれぞれディレクトリか、そのルートの中のファイルか、`.tzlib`（[単一ファイルのパッケージ（`.tzlib`）](#単一ファイルのパッケージtzlib)）で、`Main.tz` は要りません。引数が 2 つでない場合、`--json`／`--effective`／`--target` を重複して指定した場合、ほかのオプションを渡した場合は `E2000`（未知のターゲットは `unknown_target`）で、終了コード 2 です。フラグは入力の前後に置け、`--` 以降はパスです。
+比べるのは、ルートのパッケージ（マニフェストのない入力ではすべてのソース）の、`private` でない `def`、`extern def`、`extern type`、`record`、`union`、`type`、`const`、すべての `class`、`instance`、ビルダーの別名（`@alias`）です。`tsuzuri doc` と同じ宣言の走査でシグネチャの文字列を作ります。型検査はせず、git と registry の依存は取得せず（`Tsuzuri.lock` も読まず）、依存パッケージの宣言は API に入れません。`test`、`bench`、本体、トップレベルの式は見ません。構文エラーは診断として出し、終了コード 1 です。`--target` を省いたとき、どちらかの版が `[sources]` のターゲットのキーか語の `cfg` を持つなら（[ターゲット別のソース（`[sources]`）](#ターゲット別のソースsources)、[宣言ごとのターゲットの条件（`@cfg`）](#宣言ごとのターゲットの条件cfg)）、サポートするすべてのターゲットのプロファイル（`macos-aarch64`・`linux-aarch64`・`linux-x86_64`・`windows-aarch64`・`windows-x86_64`・`wasm32`・`wasm64`）で比較します。選ばれるソースと残る宣言が同じプロファイルは 1 つにまとめて計算（`--effective` の型検査を含む）し、すべてのプロファイルで共通の変更はそのまま、一部のプロファイルだけの変更は `[windows]` のようなラベル（JSON では `"targets"` に `cache_key` の配列）を付けて報告し、どれかのプロファイルに破壊的な変更があれば終了コード 1 になります。どちらの版もターゲットに依存しないなら 1 回だけ比較します。`--target` を指定すると、そのターゲットだけを比較します（E38）。
 宣言は `名前空間::モジュール.宣言` で見分けます。record の field、union の case、class のメソッドは `.名前` を足し、`instance` は宣言したモジュールで修飾した `Module.Class<Type>`、アクティブパターンは `(|Even|Odd|)` が名前です。シグネチャの型変数・region・宣言した長さパラメーター（`const N: i64`）の名前は最初に出てきた順の連番に置き換えて比べるので、名前の違い（`'a` と `'t`、`N` と `M`）は変更になりません。制約の順序と、定義のラムダが受け取る引数の個数も違いにしません。[匿名共用体](#匿名共用体)は書いた入れ子をフラット化し要素を並べ替えて比べるので、要素の順序の違いも変更になりません（既定の構文比較は型別名を展開しないので、`(Meters | string)` と `(f64 | string)` は別の型です。`--effective` では同じ型です）。ただし、既定の構文比較が読む、チェッカーの拒否する名前だけが違う要素（`(Maybe<'a> | Maybe<'b>)`、`E1041`）の順を決める描画は 1 つの宣言につき 4,096 回までなので、そのような要素の組でシグネチャのほかの部分にも名前が現れるものを多く持つシグネチャや、そのような要素が多く対称なシグネチャでは、要素の順序の違いを変更と報告することがあります。名前空間（パッケージの `namespace` を含む）やモジュール名を変えると、すべての宣言が削除と追加になり、`changed namespace` の行が 1 行足されます。
 breaking は、公開宣言の削除、シグネチャ（型、制約、region、型パラメーター、`export`）の変更、record の field の追加・削除・変更・並べ替え（構築式が壊れる）、union の case の追加・削除・変更・並べ替え（網羅的な `match` が壊れる）、既定の実装のない class メソッドの追加、メソッドの削除・シグネチャの変更・既定の実装の削除、superclass の変更、`deriving` と `instance` の削除です。non-breaking は、宣言、`export`、`instance`、`deriving` の追加、既定の実装のある class メソッドの追加、説明の変更、`@deprecated` の追加と削除です。
 出力は、テキストなら `breaking: removed def Main.g` のように `<severity>: <action> <kind> <name>` で始まる行（後ろに宣言のシグネチャが続き、breaking が先で、それぞれ名前順）、`summary: N breaking, M non-breaking`、省略や版の `note:` 行です。`--json` なら JSON Lines で、変更の行のキーは `type`（`change`）、`severity`、`action`、`kind`、`name`、`old`、`new`、`note`、最後の行のキーは `type`（`summary`）、`breaking`、`non_breaking`、`omitted`、`old_version`、`new_version`、`compatible_versions` です。キーは増えることはあっても、消えたり名前が変わったりしません。出す変更は 1000 件までで（breaking を先に）、超えた分は `omitted` と `note: N more changes not shown` に入ります。同じ入力からは同じ出力が出ます。
@@ -378,7 +378,7 @@ git 依存を取得するのは `tsuzuri fetch <directory>` だけです。PATH 
 registry はルートマニフェストの `[registry]`（`index = "<git URL>"`、省略可能な `rev = "<40 桁>"`）が指す git リポジトリで、`index/<name>.json` に各版の `version`・`git`・`rev`・`sha256`・`dependencies`（版の要求）を持ちます。`.tzlib` として公開した版は、`git`・`rev` の代わりに `tzlib`（ファイルの URL）を持ちます（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。Tsuzuri は公開の registry を運営せず、index は利用者や組織が置きます。依存パッケージの `[registry]` は読みません。
 `tsuzuri fetch` は index を git で取得し、グラフのマニフェストの要求から index の依存をたどる最小版選択（選ばれなかった版の要求も含めてたどり、各パッケージの互換の範囲ごとに要求の最小版のうち最新のものを選ぶ。Go の MVS と同じ）で版を決めます。選ぶ版は要求された版のいずれかで、index にない版は `E2007` です。同じパッケージ名への要求でも、互換の範囲が違うもの（`1.x` と `2.x`、`0.1.x` と `0.2.x`）は別々のパッケージとして扱われ、範囲ごとに 1 つの版が選ばれます（[直接依存だけを名指しできる名前解決と版の共存](#直接依存だけを名指しできる名前解決と版の共存)）。選んだ版からたどれるパッケージだけを git 依存と同じ方法で取得し、内容の SHA-256 と取得したマニフェストの名前・版・依存が index の項目と一致することを検査し（不一致は `E2007`）、`Tsuzuri.lock` を `format` 2（registry のパッケージに `version` を追加）で書きます。git 依存だけの lockfile は `format` 1 のままで、両方を読めます。1 つのパッケージ名に複数の版があるときは `format` 3 で、同じ `name` の項目を版の順に並べます（`format` 1・2 で同じ `name` が 2 回現れる lockfile と、`format` 3 で互換の範囲が同じ版が 2 つある lockfile は `E2007`）。`Tsuzuri.lock` の同じ版の `sha256` と index が食い違えば `E2007` で停止します。
 ビルドは index を読まず、`Tsuzuri.lock` の版が要求を満たすことと内容のハッシュを照合します。registry のパッケージは版の要求だけを依存に持て（`E1011`）、`[native]` を持てません（`E2000`）。
-`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。`.tzlib` として公開する版の項目は、`tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL>` が出力します（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。
+`tsuzuri publish <directory> --git <URL> --rev <commit>` は、パッケージを検査し、公開の条件（`MAJOR.MINOR.PATCH` の版、版の要求だけの依存、`[native]` なし）を確かめ、その commit の内容とディレクトリの内容のハッシュが一致することを確かめてから、`index/<name>.json` の `versions` に足す項目を出力します。index への反映は index リポジトリへの commit で、公開 API の互換性の検査は `publish` に含まれません。公開の前に、前の版のチェックアウトと現在のパッケージを `tsuzuri api-diff` で比べます（`[sources]` や `@cfg` を使うパッケージは既定ですべてのターゲットを比べます。[公開 API の差分（api-diff）](#公開-api-の差分api-diff)）。`.tzlib` として公開する版の項目は、`tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL>` が出力します（[URL と registry で配布する `.tzlib`](#url-と-registry-で配布する-tzlib)）。
 
 #### 単一ファイルのパッケージ（`.tzlib`）
 
@@ -585,7 +585,7 @@ windows = ["Windows"]
 | `wasm` | `wasm32` と `wasm64` をターゲットにするときだけ読むディレクトリです |
 
 - パッケージのルート直下の `.tz`・`.tt`・`.tc` は、どのターゲットでも読まれます。
-- ターゲットは `--target` で決まります。`--target` のない実行と `--target native` のターゲットは、コンパイラを動かしているマシンです。`build`・`run`・`test`・`bench`・`check`・`audit` は、ルートのパッケージとすべての依存パッケージ（path・git・registry・`.tzlib`）の `[sources]` を、同じターゲットで評価します。同じパッケージの 2 つの版が共存するときは、版ごとに、その版の `Tsuzuri.toml` の `[sources]` が使われます。`doc`・`api-diff`・言語サーバーなど、`--target` を持たないコマンドのターゲットも、コンパイラを動かしているマシンです。
+- ターゲットは `--target` で決まります。`--target` のない実行と `--target native` のターゲットは、コンパイラを動かしているマシンです。`build`・`run`・`test`・`bench`・`check`・`audit`・`doc` は、ルートのパッケージとすべての依存パッケージ（path・git・registry・`.tzlib`）の `[sources]` を、同じターゲットで評価します。同じパッケージの 2 つの版が共存するときは、版ごとに、その版の `Tsuzuri.toml` の `[sources]` が使われます。`api-diff` は `--target` の省略時にすべてのターゲットのプロファイルを比べ（`--target` で 1 つに絞れます）、言語サーバーなど `--target` を持たないコマンドのターゲットはコンパイラを動かしているマシンです。
 - ターゲットに合わないディレクトリのソースは、プログラムに入りません。そのモジュールの名前は参照できず、型検査もされません。OS ごとのディレクトリのファイルが同じ `namespace` を宣言すると、同じ名前のモジュールを OS ごとに用意できます。
 - `excludes` のディレクトリは読まれません。中にシンボリックリンクや深いディレクトリがあっても診断は出ず、ディレクトリがなくてもエラーになりません。`common` にディレクトリを並べたときは、どのキーにも書いていないディレクトリも読まれません。
 - `[sources]` のないパッケージの動作は変わりません。
@@ -657,7 +657,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 
 - `all`・`any`・`not` の中の最後の条件の後には `,` を書けます。
 - 1 つの宣言に `@cfg` を 2 つ以上付けると、すべての条件が成り立つときだけ宣言が入ります（`all` と同じです）。
-- ターゲットは `[sources]` と同じに決まります。`--target` のない実行と `--target native` はコンパイラを動かしているマシン、`doc`・`api-diff`・言語サーバーもそのマシンです。
+- ターゲットは `[sources]` と同じに決まります。`--target` のない実行と `--target native` はコンパイラを動かしているマシン（`doc` も同じ）、`api-diff` は `--target` の省略時にすべてのターゲットのプロファイル、言語サーバーはこのマシンです。
 - 条件の入れ子の深さ（`os = "..."` が 1、`all`・`any`・`not` はその中の条件の深さに 1 を足した値）の上限は 16、1 つの `all`・`any` の条件の数の上限は 64 です。超えると `E1017`（`cfg_predicate_limit`）です。
 - 未知のキー（`target_os = "windows"` など）と書き方の誤り（`not()`、`os = macos` など）は `E0002`（`cfg_attribute_syntax`）、未知の値（`os = "win32"`・`os = "darwin"`、`{...}` を含む補間文字列など）は `E0002`（`unknown_cfg_target_value`）です。条件が成り立たない宣言でも、構文解析のときに報告されます。書き間違いで宣言が気づかれないまま消えることはありません。
 - `cfg`・`os`・`arch`・`family`・`all`・`any`・`not` は予約語ではなく、`@cfg(...)` の外では普通の識別子です（`let cfg = 1`）。
@@ -671,7 +671,7 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 
 **ターゲットごとの処理**: すべての宣言は、どのターゲットの実行でも構文解析されます。条件が成り立たない宣言は、名前の解決と型検査の前に、その宣言に付いた属性（`@link`・`@weak`・`@trusted`・`@count`・`@last_error`・`@returns_retained`・`@c_layout`・`@cpu`・`@inline`・`@cold`・効果の属性）と一緒にプログラムから除かれます。
 
-- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。
+- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`（各ターゲットのプロファイル）・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。
 - 同じ名前の宣言を、条件を変えて並べられます（OS ごとの `def`・`record`・`type`・`extern`・`using`）。名前の重複は、ターゲットに残った宣言の間でだけ調べます。2 つが同じターゲットに残ると `E1001`（`duplicate_name`）です。
 - ターゲットに残った宣言は、`@cfg` のない宣言と同じに検査されます（純粋性、所有権、効果の属性、`@trusted` と権限）。
 - `tsuzuri fmt` は、条件にかかわらずすべての宣言を整形します（`os = "macos"`、`all(a, b)` の形）。

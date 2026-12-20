@@ -2238,12 +2238,15 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        Self::load_for_target(
-            input,
-            AnalysisKind::Docs,
-            TargetProfile::host(),
-            parallelism,
-        )
+        Self::load_for_docs_for_target(input, TargetProfile::host(), parallelism)
+    }
+
+    pub fn load_for_docs_for_target(
+        input: &Path,
+        target: TargetProfile,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_for_target(input, AnalysisKind::Docs, target, parallelism)
     }
 
     fn load_for_docs_of(
@@ -2338,7 +2341,15 @@ impl Project {
         input: &Path,
         parallelism: crate::parallel::Parallelism,
     ) -> Result<Self, SourceError> {
-        Self::load_without_entry_with(input, false, parallelism, TargetProfile::host())
+        Self::load_for_api_for_target(input, TargetProfile::host(), parallelism)
+    }
+
+    pub fn load_for_api_for_target(
+        input: &Path,
+        target: TargetProfile,
+        parallelism: crate::parallel::Parallelism,
+    ) -> Result<Self, SourceError> {
+        Self::load_without_entry_with(input, false, parallelism, target)
     }
 
     pub fn load(input: &Path) -> Result<Self, SourceError> {

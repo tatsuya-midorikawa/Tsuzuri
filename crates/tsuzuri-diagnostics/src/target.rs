@@ -540,16 +540,29 @@ pub struct TargetProfile {
 }
 
 impl TargetProfile {
+    /// Every distinct target profile, in canonical order.
+    pub const ALL: [TargetProfile; 7] = [
+        Self::from_target(Target::Native, Some(Triple::Aarch64AppleDarwin)),
+        Self::from_target(Target::Native, Some(Triple::Aarch64LinuxGnu)),
+        Self::from_target(Target::Native, Some(Triple::X86_64LinuxGnu)),
+        Self::from_target(Target::Native, Some(Triple::Aarch64WindowsMsvc)),
+        Self::from_target(Target::Native, Some(Triple::X86_64WindowsMsvc)),
+        Self::from_target(Target::Wasm32, None),
+        Self::from_target(Target::Wasm64, None),
+    ];
+
+    /// Looks up a target profile by its `cache_key` string.
+    pub fn from_cache_key(key: &str) -> Option<TargetProfile> {
+        Self::ALL
+            .into_iter()
+            .find(|profile| profile.cache_key() == key)
+    }
+
     /// The profile of what `--target` selected ([`parse_target`]).
-    pub fn from_target(target: Target, triple: Option<Triple>) -> Self {
-        let wasm = |arch| Self {
-            os: None,
-            arch,
-            family: "wasm",
-        };
-        match target {
-            Target::Wasm32 => wasm("wasm32"),
-            Target::Wasm64 => wasm("wasm64"),
+    pub const fn from_target(target: Target, triple: Option<Triple>) -> Self {
+        let (os, arch, family) = match target {
+            Target::Wasm32 => (None, "wasm32", "wasm"),
+            Target::Wasm64 => (None, "wasm64", "wasm"),
             Target::Native => {
                 let platform = Platform::new(triple);
                 let (os, family) = if platform.windows() {
@@ -562,13 +575,10 @@ impl TargetProfile {
                     // Another POSIX machine that the compiler was built for.
                     (None, "unix")
                 };
-                Self {
-                    os,
-                    arch: platform.arch_name(),
-                    family,
-                }
+                (os, platform.arch_name(), family)
             }
-        }
+        };
+        Self { os, arch, family }
     }
 
     /// The machine the compiler runs on: `--target native`, and a command without `--target`.
