@@ -486,7 +486,16 @@ fn build_with(
 #[test]
 fn closures_are_forced_inline_at_the_speed_levels_of_a_native_build_only() {
     let directory = scratch("levels");
-    std::fs::write(directory.join("Main.tz"), many_calls(2)).unwrap();
+    // Pass `f` through an `@inline(never)` helper so the closure adapter stays emitted even when
+    // typed-AST simplification resolves the two direct calls to `f`.
+    let source = format!(
+        "@inline(never)\ndef call_dyn :: (i64 -> i64) -> i64 -> i64 = \\g x -> g x\n{}",
+        many_calls(2).replace(
+            "    f (seed + 0) + f (seed + 1)\n",
+            "    f (seed + 0) + f (seed + 1) + call_dyn f seed\n"
+        )
+    );
+    std::fs::write(directory.join("Main.tz"), source).unwrap();
     let project = Project::load(&directory).unwrap();
     for target in [Target::Native, Target::Wasm32] {
         for level in [

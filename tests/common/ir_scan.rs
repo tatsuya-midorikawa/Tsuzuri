@@ -198,6 +198,7 @@ pub fn emit(directory: &std::path::Path, scratch: &std::path::Path) -> (String, 
     let domain = std::fs::read_to_string(directory.join("Main.tz"))
         .is_ok_and(|text| text.contains("Domain.run"));
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .env("TSUZURI_SIMPLIFY", "off")
         .arg("build")
         .arg(directory)
         .args(["--emit", "llvm", "--trap-info", "-o"])

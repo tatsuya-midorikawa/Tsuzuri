@@ -932,17 +932,26 @@ impl Analysis<'_> {
             Match(m) => {
                 let (local, value, arms) = (&m.local, &m.value, &m.arms);
                 let exit = live.clone();
+                // Visit each arm body once: `fall` only feeds guards and pattern tests, never arm bodies.
+                let bodies: Vec<Live> = arms
+                    .iter()
+                    .map(|arm| {
+                        let mut body = exit.clone();
+                        self.visit(&arm.body, &mut body, depth + 1);
+                        body
+                    })
+                    .collect();
                 let outer = std::mem::replace(&mut self.recording, false);
                 let mut fall = Live::new();
                 loop {
-                    let next = self.match_round(arms, &exit, &fall, depth);
+                    let next = self.match_headers(arms, &bodies, &fall, depth);
                     if next.is_subset(&fall) || self.exhausted {
                         break;
                     }
                     fall.extend(next);
                 }
                 self.recording = outer;
-                *live = self.match_round(arms, &exit, &fall, depth);
+                *live = self.match_headers(arms, &bodies, &fall, depth);
                 live.remove(&local.id);
                 let owned = !value.is_place()
                     || matches!(value.kind, Local(id) if unread(live, id) && !self.excluded.contains(&id));
@@ -1010,17 +1019,16 @@ impl Analysis<'_> {
         live
     }
 
-    fn match_round(
+    fn match_headers(
         &mut self,
         arms: &[TypedMatchArm],
-        exit: &Live,
+        bodies: &[Live],
         fall: &Live,
         depth: usize,
     ) -> Live {
         let mut entries = Live::new();
-        for arm in arms {
-            let mut body = exit.clone();
-            self.visit(&arm.body, &mut body, depth + 1);
+        for (arm, body) in arms.iter().zip(bodies) {
+            let mut body = body.clone();
             if let Some(guard) = &arm.guard {
                 body.extend(fall);
                 // Bindings still alias the subject here. An explicit consuming read of its

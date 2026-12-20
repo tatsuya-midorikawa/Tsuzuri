@@ -1301,7 +1301,8 @@ const suites = {
       };
       const returns = (name) => body(name).split("\n").filter((line) => line.startsWith("  ret ")).length;
       // Every exit builds a value or reads a field or a parameter: one entry-block slot and one `ret`.
-      for (const name of ["make", "pick", "explain", "scratch", "find", "choose", "keep"]) {
+      // `nest` joins this group once typed-AST simplification inlines its `Maybe` helper into direct constructors.
+      for (const name of ["make", "pick", "explain", "scratch", "find", "choose", "keep", "nest"]) {
         assert.equal(body(name).split("%tz.return.slot = alloca").length - 1, 1, `${name}: one return slot`);
         assert.match(body(name), /\ntz\.return:\n/, `${name}: one return block`);
         assert.equal(returns(name), 1, `${name}: one ret`);
@@ -1310,7 +1311,8 @@ const suites = {
       // either), a recursion cycle, a continuation, an unknown callee, a callee that gets the closure of its
       // recursion, a bare tag, and a niche union (`label` returns a `Maybe<string>`, which is its payload and
       // has no tag to merge, PM01) keep every plain `ret`.
-      for (const [name, count] of [["wrap", 2], ["piped", 2], ["read_call", 2], ["read_local", 2], ["hold", 2], ["guard", 2], ["descend", 2], ["even_m", 2], ["odd_m", 2], ["count_down", 2], ["nest", 2], ["apply_to", 2], ["color", 3], ["label", 2]]) {
+      // `descend` has 3 plain `ret`s once typed-AST simplification inlines `guard` into it.
+      for (const [name, count] of [["wrap", 2], ["piped", 2], ["read_call", 2], ["read_local", 2], ["hold", 2], ["guard", 2], ["descend", 3], ["even_m", 2], ["odd_m", 2], ["count_down", 2], ["apply_to", 2], ["color", 3], ["label", 2]]) {
         assert.doesNotMatch(body(name), /tz\.return/, `${name}: no return slot`);
         assert.equal(returns(name), count, `${name}: plain rets`);
       }
@@ -2393,7 +2395,9 @@ const suites = {
       for (const type of ["String", "Utf8String"]) {
         const methods = new Set([...ir.matchAll(new RegExp(`^define internal [^\\n]*@tz\\.fn\\.${type}\\.\\$instance\\.\\d+\\.(\\w+)\\(`, "gm"))].map((match) => match[1]));
         for (const method of ["length", "compare", "clone", "find", "rfind", "contains", "starts_with", "ends_with", "slice", "sub", "join", "concat", "split", "trim", "trim_start", "trim_end", "to_ascii_lower", "to_ascii_upper", "repeat", "replace"]) {
-          assert.ok(methods.has(method), `${type} instance method ${method}`);
+          // Typed-AST simplification may inline a small `$instance` wrapper directly to its target method.
+          const direct = new RegExp(`call [^\\n]*@tz\\.fn\\.${type}\\.${method}\\(`).test(ir);
+          assert.ok(methods.has(method) || direct, `${type} instance method ${method}`);
         }
       }
     },
