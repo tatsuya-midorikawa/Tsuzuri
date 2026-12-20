@@ -4735,6 +4735,19 @@ impl TypedExpr {
     }
 }
 
+/// PR68 Phase 2: clears `arm.borrowed` for bindings promoted to consuming moves by ownership check.
+pub(crate) fn strip_borrowed_bindings(expr: &mut TypedExpr, ids: &BTreeSet<usize>) {
+    if let TypedExprKind::Match(m) = &mut expr.kind {
+        for arm in &mut m.arms {
+            arm.borrowed.retain(|id| !ids.contains(id));
+        }
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        strip_borrowed_bindings(child, ids);
+        Ok(())
+    });
+}
+
 fn visit_match_children_mut<'a>(
     value: &'a mut TypedExpr,
     arms: &'a mut [TypedMatchArm],
@@ -9769,7 +9782,11 @@ fn check_modules_collect(
     let ownership_time = std_template_out
         .is_none()
         .then(|| crate::timings::Phase::start("ownership"));
-    let (ownership_errors, facts) = crate::ownership::check_all_with_facts(&module, parallelism);
+    let (ownership_errors, facts, consuming_list) =
+        crate::ownership::check_all_with_facts(&module, parallelism);
+    for (fn_id, ids) in consuming_list {
+        strip_borrowed_bindings(&mut module.functions[fn_id].body, &ids);
+    }
     diagnostics.extend(ownership_errors);
     drop(ownership_time);
     if let Err(error) = crate::gpu::validate_calls(&module) {

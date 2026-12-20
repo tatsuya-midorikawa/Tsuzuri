@@ -2187,6 +2187,28 @@ const suites = {
       return [
         call("tracked_drop", n, mix(ids)), call("tracked_tail_dropped", n, mix(ids.slice(0, Math.floor(n / 3)))),
         call("tracked_tail_all", n, mix(ids)), call("tracked_owners", n, 1n),
+        call("tracked_pattern_move", n, mix(ids)),
+        call("tracked_pattern_skip", n, mix(ids)),
+        call("tracked_pattern_head_only", n, mix(ids)),
+        call("tracked_pattern_guard", n, mix(ids)),
+        call("tracked_pattern_exact", n, mix(ids)),
+      ];
+    });
+    const patternNumbers = [0, 1, 2, 4, 7, 11, 4093, 4094].flatMap((n) => {
+      const sum = BigInt(n) * BigInt(n - 1) / 2n;
+      const evenSum = Array.from({ length: n }, (_, i) => BigInt(i))
+        .filter((v) => v % 2n === 0n)
+        .reduce((a, b) => a + b, 0n);
+      const arrSum = Array.from({ length: n }, (_, i) => BigInt(i) + BigInt(i + 1) * 2n)
+        .reduce((a, b) => a + b, 0n);
+      return [
+        call("pattern_sum", n, sum),
+        call("pattern_two_sum", n, sum),
+        call("pattern_let_else_sum", n, sum),
+        call("pattern_if_let_sum", n, sum),
+        call("pattern_guard_sum", n, evenSum),
+        call("pattern_arrays_sum", n, arrSum),
+        call("pattern_stack_literal", n, BigInt(n) + (BigInt(n + 1) + BigInt(n + 2)) * 10n),
       ];
     });
     // Indexing a cons-grown list: the 8-byte elements start a new chunk after 1, 3, 7, 14, 25, 42, 68, 108 and 169 elements, the 1-byte
@@ -2207,7 +2229,7 @@ const suites = {
       ...popped.flatMap(([n, pops]) => [n - pops, n - pops + 1, -1].map((index) => ["tail_index_at", [BigInt(n), BigInt(pops), BigInt(index)]])),
     ];
     return {
-      cases: [...numbers, ...owned, ...units, ...raises, ...tracked, ...reads],
+      cases: [...numbers, ...owned, ...units, ...raises, ...tracked, ...patternNumbers, ...reads],
       traps: outside,
       trapKind: "index out of bounds",
       nativeCases: [deep(250000), deep(1000000)],

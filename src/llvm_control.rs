@@ -1544,6 +1544,18 @@ impl FunctionEmitter<'_, '_> {
                 })
                 .map(|(binding, _)| binding.id)
                 .collect();
+            let types = self.module.types();
+            let tail_handoff = if !lent && !self.ssa_locals.contains_key(&local.id) {
+                bindings.iter().find_map(|(binding, projection)| {
+                    let depth = last_use::list_tail_depth(projection, local.id)?;
+                    (self.last_uses.moves_binding(binding.span)
+                        && !arm.views(binding, &types)
+                        && !self.last_uses.views_readonly_copy(binding.id))
+                    .then_some((binding.id, depth))
+                })
+            } else {
+                None
+            };
             let mut guard_array_refs: Vec<(&Local, String)> = Vec::new();
             if switch.is_none() && dispatched_by_seq.is_none() {
                 let ready = self.label();
@@ -1633,7 +1645,11 @@ impl FunctionEmitter<'_, '_> {
                             continue;
                         }
                         if single {
-                            self.bind_alias(binding.id, projection);
+                            if arm.guard.is_some()
+                                || tail_handoff.is_none_or(|(id, _)| id != binding.id)
+                            {
+                                self.bind_alias(binding.id, projection);
+                            }
                             continue;
                         }
                         let pointer = self.place(projection);
@@ -1732,7 +1748,6 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             self.scopes.push(Vec::new());
-            let types = self.module.types();
             let views: Vec<usize> = bindings
                 .iter()
                 .filter(|(binding, _)| {
@@ -1741,6 +1756,9 @@ impl FunctionEmitter<'_, '_> {
                 .map(|(binding, _)| binding.id)
                 .collect();
             for (binding, _) in bindings {
+                if tail_handoff.is_some_and(|(id, _)| id == binding.id) {
+                    continue;
+                }
                 if views.contains(&binding.id)
                     || ref_bindings.contains(&binding.id)
                     || slice_bindings.contains(&binding.id)
@@ -1797,6 +1815,40 @@ impl FunctionEmitter<'_, '_> {
                 self.frame_locals.remove(&binding.id);
                 self.bind_local(binding, &value);
             }
+            let mut restore_subject_moved = None;
+            if let Some((tail_id, depth)) = tail_handoff {
+                let (binding, _) = bindings
+                    .iter()
+                    .find(|(binding, _)| binding.id == tail_id)
+                    .expect("tail handoff binding belongs to the arm");
+                let subject_slot = self.locals.get(&local.id).cloned();
+                let was_moved = subject_slot
+                    .as_ref()
+                    .is_some_and(|slot| self.moved_slots.contains(slot));
+                if !was_moved {
+                    restore_subject_moved = subject_slot;
+                }
+                let subject_expr = TypedExpr {
+                    kind: TypedExprKind::Local(local.id),
+                    ty: local.ty.clone(),
+                    span: binding.span,
+                };
+                self.moving_bindings.insert(local.id);
+                let mut value = self.read_place(&subject_expr, true, true);
+                self.moving_bindings.remove(&local.id);
+                let Type::List(element) = &local.ty else {
+                    unreachable!("a list tail pattern matches a list")
+                };
+                let element = element.clone();
+                for _ in 0..depth {
+                    let head = self.value(format!("extractvalue %tz.list {value}, 0"));
+                    let length = self.value(format!("extractvalue %tz.list {value}, 1"));
+                    value = self.list_pop_front(&element, &head, &length);
+                }
+                self.borrowed_locals.remove(&binding.id);
+                self.frame_locals.remove(&binding.id);
+                self.bind_local(binding, &value);
+            }
             self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
             if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);
@@ -1837,6 +1889,9 @@ impl FunctionEmitter<'_, '_> {
                 };
                 incoming.push(format!("[ {incoming_value}, %{} ]", self.block));
                 self.jump(&done);
+            }
+            if let Some(slot) = restore_subject_moved {
+                self.moved_slots.remove(&slot);
             }
             for id in &views {
                 self.borrowed_locals.remove(id);

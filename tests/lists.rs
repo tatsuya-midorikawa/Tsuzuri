@@ -436,3 +436,194 @@ fn numbers n = (new [|i64|](n, i -> i)).length";
         assert!(numbers.find(free).unwrap() < loop_chunk, "{numbers}");
     }
 }
+
+#[test]
+fn list_cons_pattern_tail_handoff_ir() {
+    let source = r#"
+def rec by_pattern :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_pattern rest (acc + v)
+
+def rec by_two :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | [|v|] -> acc + v
+    | a :: b :: rest -> by_two rest (acc + a + b)
+
+def rec guarded :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest when v > 0 -> guarded rest (acc + v)
+    | _ :: rest -> guarded rest acc
+
+def live_after :: own [|i64|] -> ([|i64|] * i64) = \xs ->
+    match xs with
+    | [||] -> ([||], 0)
+    | _ :: rest -> (rest, xs.length)
+
+def borrowed :: ref [|i64|] -> [|i64|] = \xs ->
+    match xs with
+    | [||] -> [||]
+    | _ :: rest -> rest
+
+def with_as :: own [|i64|] -> ([|i64|] * [|i64|]) = \xs ->
+    match xs with
+    | [||] -> ([||], [||])
+    | (_ :: rest) as all -> (rest, all)
+
+def or_arm :: own [|i64|] -> [|i64|] = \xs ->
+    match xs with
+    | [||] -> [||]
+    | (0 :: rest) | (1 :: rest) -> rest
+    | _ :: rest -> rest
+
+def read_only :: own [|i64|] -> i64 = \xs ->
+    match xs with
+    | [||] -> 0
+    | v :: rest -> v + List.len (ref rest)
+
+export def entry :: i64 -> i64
+fn entry n =
+    let xs = new [|i64|](n, i -> i)
+    by_pattern (List.copy (ref xs)) 0 +
+        by_two (List.copy (ref xs)) 0 +
+        guarded (List.copy (ref xs)) 0 +
+        (match live_after (List.copy (ref xs)) with | (r, m) -> r.length + m) +
+        (borrowed (ref xs)).length +
+        (match with_as (List.copy (ref xs)) with | (r, a) -> r.length + a.length) +
+        (or_arm (List.copy (ref xs))).length +
+        read_only xs
+"#;
+    for wasm in [false, true] {
+        let ir = emit_library(source, wasm);
+        let by_pattern = definition(&ir, " @tz.fn.Main.by_pattern(");
+        assert!(!by_pattern.contains("@tz.alloc("), "{by_pattern}");
+        assert!(!by_pattern.contains("llvm.memcpy"), "{by_pattern}");
+        assert!(
+            by_pattern.contains("store %tz.list zeroinitializer, ptr "),
+            "{by_pattern}"
+        );
+        let zero = by_pattern
+            .find("store %tz.list zeroinitializer, ptr ")
+            .unwrap();
+        let back = by_pattern.rfind("br label %loop").unwrap();
+        assert!(zero < back, "{by_pattern}");
+
+        let by_two = definition(&ir, " @tz.fn.Main.by_two(");
+        assert!(!by_two.contains("@tz.alloc("), "{by_two}");
+        assert!(!by_two.contains("llvm.memcpy"), "{by_two}");
+        let handoff_and_after = by_two
+            .rsplit("store %tz.list zeroinitializer, ptr ")
+            .nth(1)
+            .unwrap();
+        let handoff = handoff_and_after.split_once("store %tz.list %v").unwrap().0;
+        assert_eq!(
+            handoff
+                .lines()
+                .filter(|line| line.contains(" = icmp eq i64 ") && line.ends_with(", 1"))
+                .count(),
+            2,
+            "{handoff}"
+        );
+        assert_eq!(
+            handoff.matches("call void @tz.free(").count(),
+            2,
+            "{handoff}"
+        );
+
+        // Guarded arm performs the handoff after the guard check branch.
+        let guarded = definition(&ir, " @tz.fn.Main.guarded(");
+        assert!(!guarded.contains("@tz.alloc("), "{guarded}");
+        let (before_guard, after_guard) = guarded.split_once("icmp sgt i64 ").unwrap();
+        assert_eq!(
+            before_guard
+                .matches("store %tz.list zeroinitializer, ptr ")
+                .count(),
+            1,
+            "only the empty-list arm before the guard should zero the subject:\n{before_guard}"
+        );
+        assert!(
+            after_guard.contains("store %tz.list zeroinitializer, ptr "),
+            "{after_guard}"
+        );
+
+        // Fallback cases keep cloning (or viewing for `read_only`).
+        for name in ["live_after", "borrowed", "with_as", "or_arm"] {
+            let body = definition(&ir, &format!(" @tz.fn.Main.{name}("));
+            assert!(
+                body.contains("@tz.alloc("),
+                "{name} should keep cloning:\n{body}"
+            );
+        }
+        let read_only = definition(&ir, " @tz.fn.Main.read_only(");
+        assert!(!read_only.contains("@tz.alloc("), "{read_only}");
+        assert!(
+            !read_only.contains("store %tz.list zeroinitializer"),
+            "{read_only}"
+        );
+    }
+}
+
+#[test]
+fn pattern_handoff_has_zero_allocs_and_matches_tail_frees() {
+    let source = r#"
+def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build (n - 1) (List.cons n acc)
+
+def rec by_pattern :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_pattern rest (acc + v)
+
+def rec by_two :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | [|v|] -> acc + v
+    | a :: b :: rest -> by_two rest (acc + a + b)
+
+def rec by_tail :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    if List.is_empty (ref xs) then acc
+    else
+        let v = List.head (ref xs)
+        by_tail (List.tail xs) (acc + v)
+
+test "1000-element cons-pattern handoff allocates zero times" =
+    let xs1 = build 1000 [||]
+    let s1 = Alloc.snapshot ()
+    let r1 = by_pattern xs1 0
+    let d1 = Alloc.since s1
+    let xs2 = build 1000 [||]
+    let s2 = Alloc.snapshot ()
+    let r2 = by_two xs2 0
+    let d2 = Alloc.since s2
+    let xs3 = build 1000 [||]
+    let s3 = Alloc.snapshot ()
+    let r3 = by_tail xs3 0
+    let d3 = Alloc.since s3
+    assert (r1 == 500500 && r2 == 500500 && r3 == 500500)
+    assert (d1.allocs == 0 && d2.allocs == 0 && d3.allocs == 0)
+    assert (d1.frees == d3.frees && d2.frees == d3.frees && d1.frees == 14)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}

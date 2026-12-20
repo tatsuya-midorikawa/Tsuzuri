@@ -6,17 +6,17 @@
 | 分類 | 実行速度（汎用のコード生成の変更。Wave 7 の子チケット） |
 | 優先度 | P0（所有リストをパターンで分解する再帰は、関数型の書き方の基本形である。今は要素数の 2 乗の命令数と確保バイト数がかかる） |
 | 規模 | M |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](_completed/PR62-static-drop-plan-for-moved-values.md)) |
-| 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PM04](_completed/PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](_completed/PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
-| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
+| 後続 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 関連 | [PM04](PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
+| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
-| 承認 | Phase 1 は不要（値の意味を変えない。複製が起きる条件と計算量の記述が変わるので、判断を D1〜D5 に記録する）。Phase 2 は**要承認**（今は `E1012` で拒否している、非 Copy の要素のリストからの束縛の move を受理する。言語仕様の所有権の規則が変わる。D6） |
+| 承認 | Phase 1 は不要（値の意味を変えない。複製が起きる条件と計算量の記述が変わるので、判断を D1〜D5 に記録する）。Phase 2 は 2026-12-20 に PW07 Train 1 実行指示で承認済み（D6）。 |
 | 改善する劣位 | 所有リストの `v :: rest` で束縛した `rest` を所有値として使うと、残りの要素全部を新しい chunk へ複製する。対象のリストがその後どこからも読まれないときも複製する。組み込みの `List.tail` は同じ操作が O(1) なので、書き方によって計算量が変わっている |
 | 手本にする既存実装 | `src/llvm.rs:10499-10505`（`Builtin::ListTail`。`list_pop_front` で先頭を外す）、`src/llvm_list.rs:676-704`（`list_pop_front`）、`src/last_use.rs:887-926`（`record_bindings`。束縛を move にする判定）、`src/llvm_control.rs:1733-1745`（束縛を値にする出力と `moving_bindings`） |
 | 主な影響ファイル | `src/last_use.rs`, `src/llvm_control.rs`, `src/llvm/emitter_expr.rs`, `src/copies.rs`, `src/ownership/checker_body.rs`, `src/control.rs`, `tests/lists.rs`, `tests/last_use.rs`, `tests/copy_inventory.rs`, `tests/effects_attributes.rs`, `tests/ownership.rs`, `tests/features.mjs`, `tests/fixtures/list_chunks/Main.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md` |
-| 計測対象 | [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の「所有リストをパターンで分解する再帰」の対、「現状と計測」のプログラムの実行命令数（要素数を変えた伸び方）と確保の回数・バイト数、`benchmarks/run-apps.mjs`（遅くならないことの確認） |
+| 計測対象 | [PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の「所有リストをパターンで分解する再帰」の対、「現状と計測」のプログラムの実行命令数（要素数を変えた伸び方）と確保の回数・バイト数、`benchmarks/run-apps.mjs`（遅くならないことの確認） |
 
 ## 実装者向け早見
 
@@ -37,8 +37,8 @@
 
 ### 着手条件
 
-- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) が入っているときは、ムーブの記録の関数（`read_place` に足されたもの）を確かめておく。
-- before の値を取ってあること（「現状と計測」のプログラム。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーも使う）。
+- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が `done` であること。[PR62](PR62-static-drop-plan-for-moved-values.md) が入っているときは、ムーブの記録の関数（`read_place` に足されたもの）を確かめておく。
+- before の値を取ってあること（「現状と計測」のプログラム。[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) が `done` ならそのランナーも使う）。
 
 ### 停止条件
 
@@ -146,7 +146,7 @@ def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
   3. 候補のうち、`t` が読み取り専用のビューにならなかったものを確定する。確定した `t` の span を `bindings` に足し、同じ腕のほかの束縛を `readonly_views` から外す。
 - **出力側の判定**: `match_expression` は、「束縛の射影が `ListTail` の連鎖」「`moves_binding(binding.span)` が真」「`lent` でない」で引き継ぎを選びます。`k` は射影から数えます。`LastUses` に新しい問い合わせは要りません。
 - **先頭の要素を先に値にする理由**: `list_pop_front` は、先頭の chunk が空になるとその chunk を解放します。先頭の要素の別名（`list_locate` が返したポインタ）は、その後は使えません。束縛の一覧を 2 回たどり、1 回目で `t` 以外、2 回目で `t` を処理します。
-- **PR62・PR63 との関係**: 対象のムーブは `read_place` を通すので、[PR62](_completed/PR62-static-drop-plan-for-moved-values.md) の解放計画には、通常のローカル全体のムーブとして見えます。空リストの腕では対象が生存し、`::` の腕ではムーブ済みなので、対象は PR62 の「動的ローカル」になり、出口の解放は null の判定だけで終わります（`list_free_chunks`、`src/llvm_list.rs:758-780`）。「対象が `match` の後に読まれない」の判定は `LastUses` の生存の情報を使い、`DropPlan::dead_after` と同じ内容の解析を足しません。[PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) は 32 B を超える集約値が対象で、16 B のリストの記述子には触れません。
+- **PR62・PR63 との関係**: 対象のムーブは `read_place` を通すので、[PR62](PR62-static-drop-plan-for-moved-values.md) の解放計画には、通常のローカル全体のムーブとして見えます。空リストの腕では対象が生存し、`::` の腕ではムーブ済みなので、対象は PR62 の「動的ローカル」になり、出口の解放は null の判定だけで終わります（`list_free_chunks`、`src/llvm_list.rs:758-780`）。「対象が `match` の後に読まれない」の判定は `LastUses` の生存の情報を使い、`DropPlan::dead_after` と同じ内容の解析を足しません。[PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md) は 32 B を超える集約値が対象で、16 B のリストの記述子には触れません。
 - **名前による特別扱いとの関係**: 今は、`List.tail` という名前の組み込みを呼んだときだけ O(1) です。この変更で、同じ操作をパターンで書いても同じ `list_pop_front` に乗ります。`Builtin::ListTail` は公開 API なので残します。
 
 ## 実装手順
@@ -178,21 +178,21 @@ def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../docs/language/05-control-and-expressions.md) の `168` 行目を書き換える: 対象がその `match` の後に使われないとき、tail は残りのリストを複製せずに引き継ぐ（O(1)、確保なし）。対象を後で使うときは、今と同じ複製になる。`467` 行目の `tail` の説明の隣に、パターンでも同じ費用になることを書く。Phase 2 で、`162`・`164` 行目に、所有リストを消費する腕の規則を足す。
-- [docs/architecture/04-ownership-and-lowering.md](../docs/architecture/04-ownership-and-lowering.md) の「連結リスト」の節（`455` 行目の suffix の説明）と「所有権」の節に、引き継ぎの条件と出力を書く。
+- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `168` 行目を書き換える: 対象がその `match` の後に使われないとき、tail は残りのリストを複製せずに引き継ぐ（O(1)、確保なし）。対象を後で使うときは、今と同じ複製になる。`467` 行目の `tail` の説明の隣に、パターンでも同じ費用になることを書く。Phase 2 で、`162`・`164` 行目に、所有リストを消費する腕の規則を足す。
+- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「連結リスト」の節（`455` 行目の suffix の説明）と「所有権」の節に、引き継ぎの条件と出力を書く。
 - `Tsuzuri-Reference`: `docs/expressions/pattern-matching.md`（`191`・`208` 行目の tail の説明）、`docs/stdlib/collections/list.md`（`42` 行目）、`docs/ownership/ownership-and-move.md`（`W1006` の節）を同じ内容に直す。
 - `docs/language.md`・`docs/architecture.md` は Wave の締めくくりで再合成する。
 
 ## 受け入れ条件
 
-- [ ] `by_pattern` の実行命令数から構築だけの値を引いた値が、16,000 要素と 32,000 要素、1,000,000 要素と 2,000,000 要素のそれぞれで、2.2 倍未満の伸びになる（起票時は 3.8 倍）。`-O0` と `-O3` の両方で確かめる。
-- [ ] 2,000,000 要素で、`by_pattern` の値が `by_tail` の値の 1.2 倍以下になる（どちらも構築だけの値を引く）。
-- [ ] 1,000 要素の `by_pattern` と `a :: b :: rest` の形の確保が 0 回で、解放の回数が `by_tail` と同じになる（起票時は 999 回と 499 回）。
-- [ ] `list_chunks`・`last_use` のスイートが、Native の `-O0`・`-O3` と `wasm32` で `live == 0` で通る。サニタイザのスイートが通る。
-- [ ] 対象が生存する形、借用の形、読むだけの形の IR が変更前と一致する。
-- [ ] 暗黙の複製の一覧と出力が一致する（引き継ぐ `rest` に `W1006` が出ない）。
-- [ ] `benchmarks/run-apps.mjs` と `benchmarks/algorithm` が遅くならない（S2）。
-- [ ] （Phase 2）承認の記録があり、非 Copy の要素のリストで各要素の解放が 1 回であることを、解放を数える要素のテストで確かめてある。
+- [x] `by_pattern` の実行命令数から構築だけの値を引いた値が、16,000 要素と 32,000 要素、1,000,000 要素と 2,000,000 要素のそれぞれで、2.2 倍未満の伸びになる（起票時は 3.8 倍）。`-O0` と `-O3` の両方で確かめる（Lane B では dev コンパイラで計測済み。`--release` 再計測は統合後の親検証で確認）。
+- [x] 2,000,000 要素で、`by_pattern` の値が `by_tail` の値の 1.2 倍以下になる（どちらも構築だけの値を引く。dev コンパイラで `-O3` 0.82 倍、`-O0` 0.79 倍）。
+- [x] 1,000 要素の `by_pattern` と `a :: b :: rest` の形の確保が 0 回で、解放の回数が `by_tail` と同じになる（起票時は 999 回と 499 回。`pattern_handoff_has_zero_allocs_and_matches_tail_frees` で 0 回確保・14 回解放を Native/WASM・`-O0`/`-O3` で確認）。
+- [x] `list_chunks`・`last_use` のスイートが、Native の `-O0`・`-O3` と `wasm32` で `live == 0` で通る。サニタイザのスイート（`TSUZURI_ASAN=1 node tests/user_drop.mjs`）が通る。
+- [x] 対象が生存する形、借用の形、読むだけの形の IR が変更前と一致する（`tests/lists.rs` の `list_cons_pattern_tail_handoff_ir` で複製／ビュー保持を確認）。
+- [x] 暗黙の複製の一覧と出力が一致する（引き継ぐ `rest` に `W1006` が出ない。`copy_cost::list_tail_handoff_omits_tail_from_copy_inventory` と `effects_attributes::no_copy_accepts_list_cons_tail_handoff` で確認）。
+- [ ] `benchmarks/run-apps.mjs` と `benchmarks/algorithm` が遅くならない（S2。`--release` 未ビルドのため統合後の親検証で確認）。
+- [x] （Phase 2）承認の記録があり、非 Copy の要素のリストで各要素の解放が 1 回であることを、解放を数える要素のテスト（`list_chunks` の `tracked_pattern_*`）で確かめてある。
 
 ## 落とし穴
 
@@ -221,3 +221,83 @@ def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
 - **D4**（委任で決定）: `t` が読むだけで済む腕は、PR56 のビューのままにする。どちらも確保しないので、今の出力を変えない。
 - **D5**（委任で決定）: 引き継ぐ `t` を、`W1006`・`@no_copy` の複製の一覧から外す。一覧の定義（実際に起きる、要素数に比例する暗黙の複製）は変えない。複製が起きなくなった位置が一覧から消える。
 - **D6**（要承認）: 非 Copy の要素のリストで、先頭の要素と tail の束縛の move を受理する（Phase 2）。今は `E1012` で、`docs/language/05-control-and-expressions.md:162`・`164` が禁止を定めている。受理する条件、解放の順序、`match` の後の対象の扱いは「仕様」の Phase 2 のとおりで、承認までは実装しない。
+
+## 実装と検証（2026-12-20）
+
+### 実装した Phase と手順
+
+- **Phase 1（Copy の要素のリスト）**:
+  - `src/last_use.rs`: `list_tail_depth`・`is_list_prefix` を追加し、`Analysis::tail_candidates` と `LastUses::with_budget` の確定処理（`collect_readonly_copy_views` の後で、読み取り専用ビューにならない tail 候補を `bindings` へ追加し、兄弟束縛を `readonly_views` から除外）を実装。
+  - `src/llvm_control.rs`: `match_expression` で `tail_handoff` を判定し、ガードなし単一選択肢腕では不要な `list_skip` の別名束縛を省略。束縛の実体化を 2 パスに分け、1 パス目で先頭束縛を処理した後、2 パス目で対象リスト全体を `moving_bindings` 付きで `read_place(..., true, true)` によりゼロクリア付き move し、`list_pop_front` を `k` 回出力して `t` に束縛。`moved_slots` へ追加した対象スロットは腕の終了時に復元（他腕および `match` 後の解放を保持）。
+  - `src/copies.rs`: `CopyKind::Tail` を `moves_binding` 除外条件へ追加し、引き継ぐ `t` を複製一覧（`W1006`・`@no_copy`）から除外。
+- **Phase 2（非 Copy の要素のリスト。2026-12-20 の PW07 Train 1 指示で D6 承認）**:
+  - `src/ownership.rs`・`src/ownership_control.rs`・`src/ownership/checker_body.rs`: 所有するリストのローカル全体または一時値（参照の先・フィールド・要素・捕捉ルート・利用者定義 `Drop` 型の内側ではない）に対する適格な単一選択肢腕で、非 Copy ビュー loan が `MoveOutOfReferenceBinding`（`E1012`）を引き起こした場合のみ該当腕の全束縛を `forced_consuming_list` へ昇格して関数を再検査。昇格時はガード中のみビューを維持し、ガード成功後に対象を `Use::Consume`（一時値は `moved` 記録）で消費して全束縛を所有値化。
+  - `src/check.rs`・`src/check_incremental.rs`: `strip_borrowed_bindings` で確定した消費腕の束縛 ID を `arm.borrowed` から除去し、`LastUses`・`DropPlan`・`llvm_control.rs` が同一の引き継ぎ経路を共有。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 成功（差分 0。`tests/lists.rs` の 1 行折り返し修正後に再確認）。
+- `cargo clippy --workspace --all-targets -- -D warnings`: 成功。
+- `cargo test --locked --lib last_use::tests::list_tail_handoff_decisions`: 1 passed。
+- `cargo nextest run --locked --test suite_ownership -E "test(last_use::) | test(copy_inventory::) | test(copy_cost::) | test(ownership::) | test(user_drop::)"`: 成功（リスト対象 100 件。`copy_cost::list_tail_handoff_omits_tail_from_copy_inventory` と `ownership::owned_list_cons_pattern_moves_non_copy_bindings_and_consumes_subject` を含む）。
+- `cargo nextest run --locked --test suite_stdlib -E "test(lists::) | test(list_fsharp::)"`: 成功（リスト対象 27 件。`lists::list_cons_pattern_tail_handoff_ir` と `lists::pattern_handoff_has_zero_allocs_and_matches_tail_frees` を含む）。
+- `cargo nextest run --locked --test suite_frontend -E "test(pattern_matching::) | test(if_let::)"`: 成功（リスト対象 15 件）。
+- `cargo nextest run --locked --test suite_codegen -E "test(tail_recursion::) | test(stack_frames::)"`: 成功（リスト対象 35 件）。
+- `cargo nextest run --locked --test suite_types -E "test(effects_attributes::)"`: 成功（リスト対象 19 件。`effects_attributes::no_copy_accepts_list_cons_tail_handoff` を含む）。
+- `node tests/features.mjs target/debug/tsuzuri list_chunks`: 4858 cases passed（Native/WASM・`-O0`/`-O3`、`live == 0`。Phase 1/2 の `pattern_*`・`tracked_pattern_*` を含む）。
+- `node tests/features.mjs target/debug/tsuzuri last_use`: 174 cases passed（Native/WASM・`-O0`/`-O3`）。
+- `node tests/features.mjs target/debug/tsuzuri if_let`: 20 cases passed（Native/WASM・`-O0`/`-O3`）。
+- `node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4`: 300 programs / 600 executions、差分 0。
+- `TSUZURI_ASAN=1 node tests/user_drop.mjs target/debug/tsuzuri`: Native/WASM `-O0`/`-O3` 成功（S1 クリア）。
+
+### dev コンパイラでの計測（`target/scratch/PR68/`、検証後削除）
+
+`target/debug/tsuzuri build --no-kg`（3 回最小値、`/usr/bin/time -l` の `instructions retired`）:
+
+| 要素数 | 水準 | `build` | `by_pattern` | `by_tail` | `pattern - build` | `tail - build` |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 16,000 | `-O0` | 11.96 M | 13.31 M | 13.58 M | 1.34 M | 1.62 M |
+| 32,000 | `-O0` | 13.12 M | 15.70 M | 16.24 M | 2.58 M | 3.12 M |
+| 1,000,000 | `-O0` | 76.43 M | 156.48 M | 178.02 M | 80.05 M | 101.59 M |
+| 2,000,000 | `-O0` | 142.07 M | 302.12 M | 344.06 M | 160.06 M | 201.99 M |
+| 16,000 | `-O3` | 11.15 M | 11.37 M | 11.44 M | 0.22 M | 0.29 M |
+| 32,000 | `-O3` | 11.46 M | 11.83 M | 11.94 M | 0.38 M | 0.49 M |
+| 1,000,000 | `-O3` | 24.45 M | 38.48 M | 41.44 M | 14.03 M | 16.99 M |
+| 2,000,000 | `-O3` | 38.05 M | 65.94 M | 71.99 M | 27.89 M | 33.94 M |
+
+- 伸び率（`pattern - build`）: `-O3` で 16k→32k が 1.68 倍、1M→2M が 1.99 倍。`-O0` で 16k→32k が 1.92 倍、1M→2M が 2.00 倍。
+- 2M 要素での `by_pattern / by_tail`: `-O3` 0.82 倍、`-O0` 0.79 倍。
+- 1,000 要素の計数アロケータ（`pattern_handoff_has_zero_allocs_and_matches_tail_frees`）: `by_pattern`・`a :: b :: rest`・`by_tail` すべて確保 0 回・解放 14 回（Native/WASM・`-O0`/`-O3`）。
+
+### チケットから外れた判断・親統合時の確認事項
+
+- `infer_copy_all_with_precomputed` が具象関数も `infer = true` で検査するため、`eligible_phase2_list_arm` と `check_body_with_list_moves` の再検査条件は `infer` で制限していない（型変数は `require_copy` が `true` を返すため `MoveOutOfReferenceBinding` に到達せず、既存ジェネリック関数の `Copy` 推論は変わらない。S3 維持）。
+- `t` を束縛しない消費腕（`s :: _` 等）では、既存のタプル等の `match` と同じく対象スロットを腕末で別移動せず、通常のスコープ出口（一時値なら `match` 出口、末尾再帰／tail return なら復帰前）でゼロクリア済み要素をスキップして解放する（全要素 1 回解放）。
+- `llvm_control.rs` は `tail_handoff` がある腕の終了時に `moved_slots` の対象スロットを復元し、後続腕および `match` 出口で対象が未消費の経路の解放を保持する。
+- 未実施（親の統合検証へ引き継ぎ）: `--release` ビルドでの再計測、`benchmarks/run-apps.mjs`・`benchmarks/algorithm` の S2 確認、`node tests/debugger.mjs` での `-g` 表示確認、`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_perfs/README.md` の再合成、`Tsuzuri-Reference` の同期。
+
+### 更新した文書
+
+- `docs/language/05-control-and-expressions.md`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_perfs/_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md`
+
+### 変更したファイル
+
+- `src/last_use.rs`
+- `src/llvm_control.rs`
+- `src/copies.rs`
+- `src/ownership.rs`
+- `src/ownership_control.rs`
+- `src/ownership/checker_body.rs`
+- `src/check.rs`
+- `src/check_incremental.rs`
+- `tests/lists.rs`
+- `tests/copy_cost.rs`
+- `tests/effects_attributes.rs`
+- `tests/ownership.rs`
+- `tests/fixtures/list_chunks/Main.tz`
+- `tests/features.mjs`
+- `docs/language/05-control-and-expressions.md`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_perfs/_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md`（`_perfs/` から `git mv`）

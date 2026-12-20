@@ -313,16 +313,21 @@ pub(crate) fn check_all_with(module: &CheckedModule, parallelism: Parallelism) -
 #[derive(Clone)]
 pub(crate) struct CopyFacts(std::sync::Arc<CallFacts>);
 
-/// `check_all_with`, and the call facts that it computed.
+/// Maps function id -> binding ids of consuming list match arms (PR68 Phase 2).
+pub(crate) type ConsumingListMap = BTreeMap<usize, BTreeSet<usize>>;
+type SubsetCopyConstraints = Vec<(usize, BTreeSet<String>)>;
+
+/// `check_all_with`, the call facts that it computed, and the bindings of consuming list match
+/// arms (PR68 Phase 2) whose `borrowed` mark should be cleared before lowering.
 pub(crate) fn check_all_with_facts(
     module: &CheckedModule,
     parallelism: Parallelism,
-) -> (Vec<Diagnostic>, CopyFacts) {
+) -> (Vec<Diagnostic>, CopyFacts, ConsumingListMap) {
     let facts = std::sync::Arc::new(call_facts(module, false));
-    let errors = check_functions_with(module, false, &facts, parallelism)
-        .err()
-        .unwrap_or_default();
-    (errors, CopyFacts(facts))
+    match check_functions_precomputed_with_list_moves(module, false, &facts, &[], parallelism) {
+        Ok((_, consuming)) => (Vec::new(), CopyFacts(facts), consuming),
+        Err(errors) => (errors, CopyFacts(facts), BTreeMap::new()),
+    }
 }
 
 /// Checks whether replacing `old_fn` with `new_fn` at `id` preserves `facts` for all other
@@ -812,13 +817,14 @@ pub(crate) fn check_subset_with_facts(
     ids: &[usize],
     infer: bool,
     facts: &CopyFacts,
-) -> Result<Vec<(usize, BTreeSet<String>)>, Vec<Diagnostic>> {
+) -> Result<(SubsetCopyConstraints, ConsumingListMap), Vec<Diagnostic>> {
     let mut out = Vec::with_capacity(ids.len());
+    let mut consuming_list = BTreeMap::new();
     let mut errors = Vec::new();
     for &id in ids {
         let function = &module.functions[id];
         let mut recovered = Vec::new();
-        let mut checked = check_body(
+        let mut checked = check_body_with_list_moves(
             module,
             function.parameters.iter(),
             &function.body,
@@ -830,6 +836,7 @@ pub(crate) fn check_subset_with_facts(
             &mut recovered,
             None,
             None,
+            None,
         );
         if !infer {
             for error in recovered.iter_mut().chain(checked.as_mut().err()) {
@@ -838,12 +845,17 @@ pub(crate) fn check_subset_with_facts(
         }
         errors.extend(recovered);
         match checked {
-            Ok(required) => out.push((id, required)),
+            Ok((required, consuming)) => {
+                if !consuming.is_empty() {
+                    consuming_list.insert(id, consuming);
+                }
+                out.push((id, required));
+            }
             Err(err) => errors.push(err),
         }
     }
     if errors.is_empty() {
-        Ok(out)
+        Ok((out, consuming_list))
     } else {
         Err(errors)
     }
@@ -1035,16 +1047,6 @@ fn copy_reads_where(
 const FUNCTIONS_PER_WORKER: usize = 64;
 const FUNCTION_CHUNK: usize = 8;
 
-/// `check_functions` with the call facts of `module` for `infer`.
-fn check_functions_with(
-    module: &CheckedModule,
-    infer: bool,
-    facts: &CallFacts,
-    parallelism: Parallelism,
-) -> Result<Vec<BTreeSet<String>>, Vec<Diagnostic>> {
-    check_functions_precomputed(module, infer, facts, &[], parallelism)
-}
-
 fn check_functions_precomputed(
     module: &CheckedModule,
     infer: bool,
@@ -1052,7 +1054,19 @@ fn check_functions_precomputed(
     precomputed: &[Option<BTreeSet<String>>],
     parallelism: Parallelism,
 ) -> Result<Vec<BTreeSet<String>>, Vec<Diagnostic>> {
+    check_functions_precomputed_with_list_moves(module, infer, facts, precomputed, parallelism)
+        .map(|(constraints, _)| constraints)
+}
+
+fn check_functions_precomputed_with_list_moves(
+    module: &CheckedModule,
+    infer: bool,
+    facts: &CallFacts,
+    precomputed: &[Option<BTreeSet<String>>],
+    parallelism: Parallelism,
+) -> Result<(Vec<BTreeSet<String>>, ConsumingListMap), Vec<Diagnostic>> {
     let mut constraints = Vec::new();
+    let mut consuming_list = BTreeMap::new();
     let mut diagnostics = Diagnostics::new(0);
     let count = module.functions.len();
     ordered_for_each(
@@ -1062,7 +1076,7 @@ fn check_functions_precomputed(
         None,
         |id| {
             if let Some(Some(cached)) = precomputed.get(id) {
-                return Some((Vec::new(), Ok(cached.clone())));
+                return Some((Vec::new(), Ok((cached.clone(), BTreeSet::new()))));
             }
             let function = &module.functions[id];
             let scalar = !infer && ownership_free(&function.body);
@@ -1070,7 +1084,7 @@ fn check_functions_precomputed(
                 return None;
             }
             let mut recovered = Vec::new();
-            let checked = check_body(
+            let checked = check_body_with_list_moves(
                 module,
                 function.parameters.iter(),
                 &function.body,
@@ -1082,10 +1096,13 @@ fn check_functions_precomputed(
                 &mut recovered,
                 None,
                 None,
+                None,
             );
             if scalar {
                 debug_assert!(recovered.is_empty());
-                debug_assert!(matches!(&checked, Ok(required) if required.is_empty()));
+                debug_assert!(
+                    matches!(&checked, Ok((required, consuming)) if required.is_empty() && consuming.is_empty())
+                );
             }
             for error in &mut recovered {
                 if !infer {
@@ -1102,7 +1119,7 @@ fn check_functions_precomputed(
             });
             Some((recovered, checked))
         },
-        |_, outcome| {
+        |id, outcome| {
             if diagnostics.is_full() {
                 return ControlFlow::Break(());
             }
@@ -1112,14 +1129,19 @@ fn check_functions_precomputed(
             };
             diagnostics.extend(recovered);
             match checked {
-                Ok(required) => constraints.push(required),
+                Ok((required, consuming)) => {
+                    if !consuming.is_empty() {
+                        consuming_list.insert(id, consuming);
+                    }
+                    constraints.push(required);
+                }
                 Err(error) => diagnostics.push(error),
             }
             ControlFlow::Continue(())
         },
     );
     if diagnostics.is_empty() {
-        Ok(constraints)
+        Ok((constraints, consuming_list))
     } else {
         Err(diagnostics.into_vec())
     }
@@ -1370,6 +1392,38 @@ fn check_body_with_growth<'a>(
     events: Option<&mut Vec<OwnershipEvent>>,
     growth_stats: Option<(usize, &std::cell::RefCell<SettledLoopGrowth>)>,
 ) -> Result<BTreeSet<String>, Diagnostic> {
+    check_body_with_list_moves(
+        module,
+        parameters,
+        body,
+        infer,
+        facts,
+        task,
+        user_drop,
+        contract,
+        recovered,
+        copies,
+        events,
+        growth_stats,
+    )
+    .map(|(required, _)| required)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_body_with_list_moves<'a>(
+    module: &'a CheckedModule,
+    parameters: impl Clone + Iterator<Item = &'a Local>,
+    body: &'a TypedExpr,
+    infer: bool,
+    facts: &CallFacts,
+    task: bool,
+    user_drop: bool,
+    contract: Contract<'a>,
+    recovered: &mut Vec<Diagnostic>,
+    mut copies: Option<&mut Vec<CopyRead>>,
+    mut events: Option<&mut Vec<OwnershipEvent>>,
+    growth_stats: Option<(usize, &std::cell::RefCell<SettledLoopGrowth>)>,
+) -> Result<(BTreeSet<String>, BTreeSet<usize>), Diagnostic> {
     let params: Vec<&Local> = parameters.collect();
     let drops_stop = drops_stop_reads(
         module,
@@ -1383,60 +1437,89 @@ fn check_body_with_growth<'a>(
         growth_stats,
     );
     let rvalue_temps = collect_rvalue_borrow_locals(module, params.iter().copied(), body);
-    let mut checker = start_checker(
-        module,
-        params.iter().copied(),
-        body,
-        &rvalue_temps,
-        infer,
-        facts,
-        task,
-        user_drop,
-        contract,
-        recovered,
-        copies,
-        events,
-    );
-    checker.drops_stop_reads = drops_stop;
-    checker.growth_stats = growth_stats;
-    let (result, early_returns) = checker.eval_function_body(body)?;
-    if let Some(deferred) = checker.deferred.first() {
-        return Err(deferred.clone());
-    }
-    if checker.reachable {
-        checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
-    }
-    if checker.events.is_some() {
-        let end = Span {
-            start: body.span.end,
-            ..body.span
-        };
-        let ids: Vec<usize> = params.iter().map(|parameter| parameter.id).collect();
-        checker.drop_events(&ids, end);
-    }
-    for (early_val, early_span) in &early_returns {
-        let early_site = TypedExpr {
-            kind: E::Unit,
-            ty: body.ty.clone(),
-            span: *early_span,
-        };
-        checker.check_result(
+    let mut forced_consuming = BTreeSet::new();
+    loop {
+        let saved_recovered = recovered.len();
+        let saved_copies = copies.as_deref().map(Vec::len);
+        let saved_events = events.as_deref().map(Vec::len);
+        let mut checker = start_checker(
+            module,
             params.iter().copied(),
-            &early_site,
+            body,
+            &rvalue_temps,
+            infer,
+            facts,
             task,
+            user_drop,
             contract,
-            early_val.clone(),
-        )?;
+            recovered,
+            copies.as_deref_mut(),
+            events.as_deref_mut(),
+        );
+        checker.forced_consuming_list = forced_consuming.clone();
+        checker.drops_stop_reads = drops_stop;
+        checker.growth_stats = growth_stats;
+        let run = (|| -> Result<BTreeSet<String>, Diagnostic> {
+            let (result, early_returns) = checker.eval_function_body(body)?;
+            if let Some(deferred) = checker.deferred.first() {
+                return Err(deferred.clone());
+            }
+            if checker.reachable {
+                checker.check_parameter_drop_order(params.iter().copied(), body.span)?;
+            }
+            if checker.events.is_some() {
+                let end = Span {
+                    start: body.span.end,
+                    ..body.span
+                };
+                let ids: Vec<usize> = params.iter().map(|parameter| parameter.id).collect();
+                checker.drop_events(&ids, end);
+            }
+            for (early_val, early_span) in &early_returns {
+                let early_site = TypedExpr {
+                    kind: E::Unit,
+                    ty: body.ty.clone(),
+                    span: *early_span,
+                };
+                checker.check_result(
+                    params.iter().copied(),
+                    &early_site,
+                    task,
+                    contract,
+                    early_val.clone(),
+                )?;
+            }
+            checker.check_result(params.iter().copied(), body, task, contract, result)?;
+            if let Some(events) = checker.events.take() {
+                // With the Copy variables that the whole body needs, a move of a type that is Copy
+                // (a type variable, or an array, tuple, record or union of such) is a copy.
+                events.retain(|event| !event.moved.as_ref().is_some_and(|ty| checker.is_copy(ty)));
+                events.sort_by_key(|event| (event.span.start, event.span.end, event.kind));
+                events.dedup();
+            }
+            Ok(std::mem::take(&mut checker.copy_variables))
+        })();
+        let retry = std::mem::take(&mut checker.retry_consuming_list);
+        drop(checker);
+        match run {
+            Ok(required) => return Ok((required, forced_consuming)),
+            Err(err) if err.code == "E1012" && !retry.is_empty() => {
+                let before = forced_consuming.len();
+                forced_consuming.extend(retry);
+                if forced_consuming.len() == before {
+                    return Err(err);
+                }
+                recovered.truncate(saved_recovered);
+                if let (Some(copies), Some(len)) = (copies.as_deref_mut(), saved_copies) {
+                    copies.truncate(len);
+                }
+                if let (Some(events), Some(len)) = (events.as_deref_mut(), saved_events) {
+                    events.truncate(len);
+                }
+            }
+            Err(err) => return Err(err),
+        }
     }
-    checker.check_result(params.iter().copied(), body, task, contract, result)?;
-    if let Some(events) = checker.events.take() {
-        // With the Copy variables that the whole body needs, a move of a type that is Copy (a type
-        // variable, or an array, tuple, record or union of such) is a copy.
-        events.retain(|event| !event.moved.as_ref().is_some_and(|ty| checker.is_copy(ty)));
-        events.sort_by_key(|event| (event.span.start, event.span.end, event.kind));
-        events.dedup();
-    }
-    Ok(checker.copy_variables)
 }
 
 /// A checker for `body` whose parameters hold the loans that stand for their callers' borrows.
@@ -1589,6 +1672,9 @@ fn start_checker<'a, 'run>(
         piped_call_arg: false,
         call_has_piped: false,
         growth_stats: None,
+        forced_consuming_list: BTreeSet::new(),
+        list_view_loans: BTreeMap::new(),
+        retry_consuming_list: BTreeSet::new(),
     };
     if !infer && facts.seeded {
         known_functions(
@@ -2451,6 +2537,12 @@ struct Checker<'a, 'run> {
     /// A35: collects settled loop growth statistics for `settled_loop_growth`, with the checked
     /// function's id; `None` during normal compilation.
     growth_stats: Option<(usize, &'run std::cell::RefCell<SettledLoopGrowth>)>,
+    /// PR68 Phase 2: bindings of owned whole-list match arms promoted to consuming moves.
+    forced_consuming_list: BTreeSet<usize>,
+    /// PR68 Phase 2: view loan id -> all binding ids of its eligible whole-list arm.
+    list_view_loans: BTreeMap<usize, Vec<usize>>,
+    /// PR68 Phase 2: arm binding ids to promote when `MoveOutOfReferenceBinding` hits a list view.
+    retry_consuming_list: BTreeSet<usize>,
 }
 
 /// A31: the parameter of a body and the path of tuple or record fields (or union payloads) in its
