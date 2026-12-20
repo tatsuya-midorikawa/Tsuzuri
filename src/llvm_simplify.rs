@@ -2950,6 +2950,31 @@ impl<'a> Simplifier<'a> {
         ok && trigger4_count <= 1
     }
 
+    fn try_forward_closure_call_arg(
+        &self,
+        local_id: usize,
+        mat: &TypedExpr,
+        body: &mut TypedExpr,
+        state: &FnState,
+    ) -> bool {
+        let TypedExprKind::Closure(_, caps) = &mat.kind else {
+            return false;
+        };
+        let types = self.module.types();
+        let caps_safe = caps.iter().all(|cap| match &cap.kind {
+            TypedExprKind::Int(_)
+            | TypedExprKind::Float(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::Unit => true,
+            TypedExprKind::Local(id) => !cap.ty.needs_drop(&types) && !state.mutated.contains(id),
+            _ => false,
+        });
+        if !caps_safe || count_local_uses(body, local_id) != 1 {
+            return false;
+        }
+        replace_single_call_arg(body, local_id, mat)
+    }
+
     fn check_tails(&self, expr: &TypedExpr, trigger4_count: &mut usize) -> bool {
         match &expr.kind {
             TypedExprKind::Construct { .. } => true,
@@ -3248,7 +3273,7 @@ impl<'a> Simplifier<'a> {
         }
 
         state.depth += 1;
-        let rewritten_body = self.rewrite(body, state);
+        let mut rewritten_body = self.rewrite(body, state);
         state.depth -= 1;
 
         for (id, prev) in saved_subst.into_iter().rev() {
@@ -3307,7 +3332,16 @@ impl<'a> Simplifier<'a> {
                     pre_slots.insert(slot_idx, Some((tmp_local, inner_expr)));
                 } else {
                     let mat = self.materialize(&known);
-                    pre_slots[slot_idx] = Some((local, mat));
+                    // Keep single-use immutable closures directly in call-arg slots so backends
+                    // that disable `staying` (Windows MSVC) still emit `stack_closure` (alloca).
+                    if !self.try_forward_closure_call_arg(
+                        local.id,
+                        &mat,
+                        &mut rewritten_body,
+                        state,
+                    ) {
+                        pre_slots[slot_idx] = Some((local, mat));
+                    }
                 }
             }
         }
@@ -3552,6 +3586,52 @@ fn body_blocks_inline(expr: &TypedExpr) -> bool {
             | TypedExprKind::RoutineGo(_)
             | TypedExprKind::SelectWait(_)
     ) || expr.children().into_iter().any(body_blocks_inline)
+}
+
+fn count_local_uses(expr: &TypedExpr, target: usize) -> usize {
+    if let TypedExprKind::Local(id) = expr.kind {
+        return usize::from(id == target);
+    }
+    let mut total = 0usize;
+    for child in expr.children() {
+        total += count_local_uses(child, target);
+    }
+    total
+}
+
+fn replace_single_call_arg(expr: &mut TypedExpr, target: usize, replacement: &TypedExpr) -> bool {
+    match &mut expr.kind {
+        TypedExprKind::Call(_, args) => {
+            for arg in args.iter_mut() {
+                if matches!(arg.kind, TypedExprKind::Local(id) if id == target) {
+                    *arg = replacement.clone();
+                    return true;
+                }
+            }
+            false
+        }
+        TypedExprKind::Block { bindings, result } => {
+            for (_, init) in bindings.iter_mut() {
+                if replace_single_call_arg(init, target, replacement) {
+                    return true;
+                }
+            }
+            replace_single_call_arg(result, target, replacement)
+        }
+        TypedExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            replace_single_call_arg(then_branch, target, replacement)
+                || replace_single_call_arg(else_branch, target, replacement)
+        }
+        TypedExprKind::Match(matched) => matched
+            .arms
+            .iter_mut()
+            .any(|arm| replace_single_call_arg(&mut arm.body, target, replacement)),
+        _ => false,
+    }
 }
 
 fn count_nodes(expr: &TypedExpr) -> usize {

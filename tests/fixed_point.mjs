@@ -200,12 +200,18 @@ fn mul128_s38_checked_ovf alo ahi blo bhi =
 
   // 3. SIMD auto-vectorization check at -O3 on WASM SIMD128 (target-independent!) and x86-64 native
   const simdSrc = join(dir, "SimdSum.tz");
-  writeFileSync(simdSrc, `export def sum_raw :: i64 -> i64
-fn sum_raw n =
-    let xs = new [fix64<4>](n, \\i -> Fixed.from_raw (i * 100))
+  // Keep `sum_array` uninlined so PR71 stream fusion does not collapse `new [fix64<4>]` into a closed-form sum.
+  writeFileSync(simdSrc, `@inline(never)
+private def sum_array :: ref [fix64<4>] -> i64
+fn sum_array xs =
     let mut acc: fix64<4> = 0.0000
     for i in 0i64 ..< xs.length do acc += xs[i]
     Fixed.to_raw acc
+
+export def sum_raw :: i64 -> i64
+fn sum_raw n =
+    let xs = new [fix64<4>](n, \\i -> Fixed.from_raw (i * 100))
+    sum_array (ref xs)
 `);
   const simdObj = join(dir, process.platform === "win32" ? "simd.obj" : "simd.o");
   const objBuild = run(bin, ["build", simdSrc, "--emit", "object", "-O3", "-o", simdObj]);
