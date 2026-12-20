@@ -506,6 +506,8 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA57 | [コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる](GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | P2 | S | PW06 | todo |
 | GA58 | [`match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | P3 | S | PW06 | todo |
 | GA59 | [32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る](GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | P3 | M | PW06 | todo |
+| GA60 | [`src/runtime/generate_checksum.py` が Python 3.9 で `Path.write_text(..., newline="\n")` により `TypeError` を起こす](GA60-generate-checksum-python39-write-text-newline.md) | P3 | S | PW07 | todo |
+| GA61 | [`benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` 出力で失敗する](GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | P3 | S | PW07 | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1810,7 +1812,7 @@ graph LR
 
 ## 追加チケット（2026-12-17。関数型と手続型の書き方の対を測る調査で見つけた既存の問題：GA27〜GA35）
 
-同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
+同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
 
 - GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
 - GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
@@ -1831,7 +1833,7 @@ graph LR
 ### 進め方
 
 - Wave 8 のトレインは 1 本にしました（`PW08` の D4）。並列のレーンは、型推論の GA29 → GA31 → GA34、GA33、GA32、実行時の GA28、コード生成の GA30、借用検査の GA27 → GA35 です（`PW08` の D3）。9 件は完了済みの [PW04](../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) に依存し、Wave 5〜7 の完了を待たずに着手できます。`PW07` に依存させると、`PR71` → `GA27` の依存と循環します（`PW08` の D2）。
-- GA27 の Phase 1・2 は、性能の [PR71](../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提です。Phase 1（std の `Filter.next`・`FilterMap.next` の書き直し）は、単独で先に入れられます。
+- GA27 の Phase 1・2 は、性能の [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提です。Phase 1（std の `Filter.next`・`FilterMap.next` の書き直し）は、単独で先に入れられます。
 - GA28 は、ほかのチケットから独立しています。直るまで、macOS の最大 RSS の比較（性能の `PX07`・`PX08`）は、くり返しの回数をそろえて行います。
 - GA29 と GA31 は、同じ関数（コールバックの規約の変換）を変える見込みなので、GA29 → GA31 の順に進めます。
 - GA30 は、PR69 の D2 の変更だけを単独の PR にして、先に直せます。
@@ -1904,3 +1906,10 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 
 - Wave 11 のレーンは、コンパイル時評価の GA57（`src/const_machine.rs`）、ビルドの後始末の GA56（`src/driver.rs`）、複製の一覧の GA58（`src/copies.rs`）、保証された末尾呼び出しの GA59（`src/llvm/emitter_expr.rs`）の 4 本です。変えるファイルが重なりません（`PW11` の D3）。
 - 4 件は、完了済みの Wave 6 の親 `PW06` に依存し、Wave 7 の完了を待ちません（`PW11` の D2）。
+
+## 追加チケット（2026-12-21。Wave 7（PW07）の検証・計測で見つけた問題：GA60〜GA61）
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GA60](GA60-generate-checksum-python39-write-text-newline.md) | 不具合（Python 互換性） | `src/runtime/generate_checksum.py:696` が Python 3.10+ の `Path.write_text(..., newline="\n")` を呼び、macOS Python 3.9 で失敗する | 不要 |
+| [GA61](GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | 不具合（ベンチ検証スクリプト） | `benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` で失敗する（回避策: `TSUZURI_CLANG=/usr/bin/clang`） | 不要 |

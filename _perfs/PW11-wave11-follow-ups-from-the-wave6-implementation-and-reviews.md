@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - このチケットは **Wave 11 の親チケット**です。子チケットは 4 件で、すべて `_features/` にあります。
-- 子チケットは、完了済みの [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) に依存させました。Wave 7（[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md)）の完了を待たずに着手できます（D2）。
+- 子チケットは、完了済みの [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) に依存させました。Wave 7（[PW07](_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）の完了を待たずに着手できます（D2）。
 - 4 件は変えるファイルが重ならないので、並列の 4 本のレーンにできます（D3）。
 - **最初に読む**: 子チケット 4 件の「現状」と「進め方」。PW06 の「完了の記録（2026-12-19）」。
 

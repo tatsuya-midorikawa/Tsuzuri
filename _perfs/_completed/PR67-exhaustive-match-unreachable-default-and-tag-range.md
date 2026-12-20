@@ -7,9 +7,9 @@
 | 優先度 | P0（`match` は関数型の書き方の中心の制御構文で、共用体を `match` するすべてのプログラムに効く。IR の差し替えで、option の連鎖の実行命令数が 20% 減ることを確かめてある） |
 | 規模 | S〜M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)) |
-| 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR02](PR02-integer-ranges.md)・[PB44](PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の 3 モードと既定の切り替え）, [PR09](PR09-collection-length-nonnegative-facts.md)（`llvm.assume` で事実を伝える書き方）, [PR18](PR18-trap-guard-and-cold-branch-weights.md), [PM28](PM28-recursive-union-niche-and-padding-tag-packing.md)（共用体のレイアウト）, [PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` だけの CE の直接展開） |
-| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | Phase 1 は不要（既定の出力を変えない。環境変数 `TSUZURI_TAG_FACTS` を足す）。Phase 2 は**要承認**（既定を切り替えると、`docs/language/05-control-and-expressions.md:137` の「防護措置のトラップ」の記述が変わる。D6） |

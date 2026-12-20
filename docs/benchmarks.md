@@ -699,6 +699,53 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 「起票時の値」は、同じコンパイラを 2026-12-17 に作業用のスクリプトで 1 回測った値です（負荷平均 30〜60）。`free(NULL)` の回数と IR の個数は、起票時の値と一致しました。Wave 6 の後（after）の値と、前後の比較は、「ビルド時間の計測条件」の節にある Wave 6 の記録に載せています。
 
+### Wave 7（`PW07`）再計測の記録（`PW07-before` → `PW07-after`）
+
+- **計測日**: `2026-12-20`〜`2026-12-21`（9 サンプル中央値、Apple M3 / 8 cores / macOS 27.2.1、`cpu_mode: generic`）
+- **コンパイラ（before）**: `tsuzuri 2026.12.14+stable.1`（SHA-256 `35bae32513ec95684527481c104f2a116e6e1850c58fd0a9f709ef74671eeab7`、`cdc08e95`、`dirty: false`、`target/perf/PW07-before`）
+- **コンパイラ（after）**: `tsuzuri 2026.12.14+stable.1`（Train 3 プレビュー木 `eb8a330b`、`styles`/`algorithm`/`apps` は SHA-256 `1e19d4c1583c2422df08809908f7a736bf114ed2a165897ba29c9c17ad0ad30d`、`build` 再計測 `build-lazy-fusion` は遅延初期化追加後の `4020adf75f1ed9a2550d85698d3300bd5e11141090f2207119d7b5f0febef5e8`、`dirty: true`）
+- **ツールチェーン**: `styles`/`algorithm`/`build` は Homebrew clang 23.1.7、`apps` は `TSUZURI_CLANG=/usr/bin/clang`（Apple clang 21.0.0。[GA61](../_features/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）
+- **生データ保存先**: `target/perf/PW07-before`・`target/perf/PW07-after`（および `target/perf/PW07-after/build-lazy-fusion`）
+
+#### `benchmarks/run-styles.mjs`（`-O3` 命令/要素・比・解放/反復）
+
+| グループ / 変種 | Before `-O3`（比 / 解放） | After `-O3`（比 / 解放） | 備考 |
+| --- | ---: | ---: | --- |
+| `reduce/pipeline-sum` | 10.92（1.56 / 4） | **6.00（0.86 / 0）** | PR71 単一法則融合 |
+| `reduce/let-callbacks` | 13.36（1.91 / 4） | **6.00（0.86 / 0）** | PR70 + PR71 |
+| `reduce/compose` | 16.36（2.34 / 4） | **6.00（0.86 / 0）** | PR70 + PR71 |
+| `reduce/iter-chain` | 11.50（1.64 / 0） | **6.00（0.86 / 0）** | PR71 `__step` + PR72 |
+| `reduce/iter-slice-chain` | 9.00（1.29 / 0） | **6.00（0.86 / 0）** | PR71 `__step` |
+| `dot/map2-sum` | 6.79（1.70 / 1） | **4.00（1.00 / 0）** | PR71 |
+| `dot/zip-fold` | 5.83（1.46 / 1） | **4.00（1.00 / 0）** | PR71 |
+| `build/map-mapi` | 5.71（1.11 / 2） | **4.67（0.91 / 1）** | PR71 |
+| `filter-build/filter-map` | 10.35（1.45 / 4） | **7.77（1.10 / 3）** | PR71 |
+| `scan/scan` | 9.73（2.28 / 4） | **4.66（1.09 / 1）** | PR71 `Vec.__push_within` |
+| `count/map-count` | 9.17（1.53 / 1） | **6.00（1.00 / 0）** | PR71 |
+| `grid/mapir-mapi-sum` | 1.67 倍 | **4.02（1.00 / 0）** | PR71 |
+| `option-chain/{maybe-bind,maybe-ce,user-bind,user-map-bind}` | 1.45〜2.14 倍 | **9.13（1.12 / 0）** | `maybe-match` と同一（PR67・PR70） |
+| `state-builder/state-ce` | 18.86 倍（PR70 起票時） | **5.25（1.00 / 0）** | PR70 |
+| `closures/compose` | 1.00 倍 | **4.00（1.00 / 0）** | PR70 |
+| `dispatch/rec` | 1.00 倍 | **6.50（1.00 / 0）** | PR69 |
+| `budget-{last,deep}/last` | – | **8.00 / 8.02（1.00 / 0）** | PR73 |
+| `seq/seq-map-filter` | 27.08 倍（2,000,003） | **155.01（22.14 / 3）** | PR71 Phase 4 案 C（`Seq.__state`、確保定数 3 回） |
+| `max/map-max` | 9.33（1.55 / 1） | 16.00（2.67 / 0） | 融合済みだが `Array.max` 内の `Maybe` 分岐が残る（`map-fold-max` は `6.00 / 1.00`） |
+| `list-reduce/pipeline` | – | 14.67（2.10 / 5） | Step 13（S8/D9/A31）で組み込み `List.map` を維持 |
+| `list-map/map-fold` | – | 7.29（1.46 / 1） | 同上 |
+| `list-map/mapi-fold` | – | 26.68（5.33 / 262） | `of_vec` が `List.fold` 前に連結リストを構築 |
+| `list-scaling (N=1M)/ref-pattern` | trap | trap（stack overflow） | `ListTail` ビューは PR69 規則 6 対象外 |
+
+`reduce/user-fold-rec` は `-O0` でスタックオーバーフローしていた状態から `-O0` 比 `2.50` で完走しました。
+
+#### `benchmarks/algorithm`（3 種目幾何平均、ms）・`apps`・`build`
+
+- `algorithm`:
+  - `deflate`: `Tsuzuri` `1.889 → 1.846 ms`、`Tsuzuri (FP)` `2.431 → 2.403 ms`
+  - `regex`: `Tsuzuri` `0.994 → 0.955 ms`、`Tsuzuri (FP)` `1.106 → 1.116 ms`（`-O3` ビルド `1071.9 → 979.4 ms`）
+  - `dijkstra`: `Tsuzuri` `2.840 → 2.941 ms`、`Tsuzuri (FP)` `4.107 → 4.069 ms`
+- `apps`（11 種目）: `filter_pipeline` の `alloc_calls` が **`1 → 0`**（他 10 種目は確保回数不変）。`PW07-before/apps` は高負荷時のノイズを含んでいたため（例: `tokenize` `7.185 → 2.195 ms`）、wall time の減少幅は改善値として主張せず退行なしと記録します。
+- `build`（`build-lazy-fusion`）: 実サンプル 8 種目はすべて `0.37×`〜`1.006×`。`synthetic/200` は `-O0` `459.788 → 496.041 ms`（`+7.9%`、`cpu_time` `1430 → 1470 ms`）、`-O3` `1705.767 → 1775.146 ms`（`+4.1%`、S6 上限 `+5%` 内、`executable_bytes` `259,768 → 226,744 B` **`-12.7%`**、`phase_time:emit` `117.189 → 194.93 ms`、`peak_rss` `136.6 → 173.0 MiB`）。
+
 ### PX01 形式の記録と公開値
 
 PX01 形式は `schema: 1` の決定論的 JSON Lines フォーマットです。各レコードは生サンプル配列、中央値、最小値、最大値、`run_id`、`commit`、`dirty` フラグ、ホスト環境（CPU・コア数・OS・Clang・`rustc`・Node.js）、および計測対象 `tsuzuri` バイナリの SHA-256 を保持します。生データは `target/perf/<run_id>/<suite>.jsonl` に出力し、公開集計データは [metrics.json](benchmarks-data/metrics.json) から `node scripts/gen-docs.mjs` によって以下のブロックへ自動展開されます。

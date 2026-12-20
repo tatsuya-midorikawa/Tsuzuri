@@ -7,9 +7,9 @@
 | 優先度 | P0（所有リストをパターンで分解する再帰は、関数型の書き方の基本形である。今は要素数の 2 乗の命令数と確保バイト数がかかる） |
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR62](PR62-static-drop-plan-for-moved-values.md)) |
-| 後続 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PM04](PM04-list-representation.md)（リストの chunk の表現。所有する tail の束縛を独立したリストにすると決めた）, [PR56](PR56-match-ref-readonly-copy-payload-views.md)（読み取り専用の束縛をビューにする判定。同じ `src/last_use.rs`）, [PR63](PR63-owned-aggregate-slot-forwarding-within-functions.md)（32 B を超える集約値の格納場所の引き継ぎ。リストは対象外）, [A44](../../_features/_completed/A44-byte-string-and-slice-rest-patterns.md)（配列の残りパターン） |
-| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | Phase 1 は不要（値の意味を変えない。複製が起きる条件と計算量の記述が変わるので、判断を D1〜D5 に記録する）。Phase 2 は 2026-12-20 に PW07 Train 1 実行指示で承認済み（D6）。 |

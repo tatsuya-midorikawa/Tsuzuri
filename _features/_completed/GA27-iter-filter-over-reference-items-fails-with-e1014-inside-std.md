@@ -4,11 +4,11 @@
 | --- | --- |
 | ID | GA27 |
 | 分類 | 不具合（std の `Iter` と所有権検査。受理されるべきプログラムを拒否する。健全性の穴は見つかっていない） |
-| 優先度 | P1（`Iter.filter`・`Iter.filter_map` が、スライス・行・区切りの反復子に対して `Iter.count` でも通らない。アダプタを重ねた反復子では、要素を保持する消費関数（`last`・`find`・`nth`・`to_vec`・`to_array`）がすべて通らない。エラーの位置が `std/Iter.tz` なので、利用者は自分のプログラムを直せない。`docs/language/05-control-and-expressions.md:902` が述べる借用の分離が、アダプタ越しでは成り立たない。[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が前提にする。回避: `Iter.map (\r -> deref r)` で値にしてから `Iter.filter` を重ねる、または `Iter.filter_map` で値を返す） |
+| 優先度 | P1（`Iter.filter`・`Iter.filter_map` が、スライス・行・区切りの反復子に対して `Iter.count` でも通らない。アダプタを重ねた反復子では、要素を保持する消費関数（`last`・`find`・`nth`・`to_vec`・`to_array`）がすべて通らない。エラーの位置が `std/Iter.tz` なので、利用者は自分のプログラムを直せない。`docs/language/05-control-and-expressions.md:902` が述べる借用の分離が、アダプタ越しでは成り立たない。[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) が前提にする。回避: `Iter.map (\r -> deref r)` で値にしてから `Iter.filter` を重ねる、または `Iter.filter_map` で値を返す） |
 | 規模 | M〜L（Phase 1 は S: `std/Iter.tz` の 2 つのメソッドとテスト。Phase 2 は M: 所有権検査の 1 経路と、独立した健全性レビュー。Phase 3 は S: `std/Iter.tz` の 1 行と許可の一覧の 1 語。Phase 4 は M: 所有権検査の診断の後処理） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
-| 後続 | [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない）, [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [C19](C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz` と `Iterator`。単一 region の反復子の `next` に契約 `{ a r }` を付けた）, [A09](A09-named-lifetimes.md)・[A12](A12-multiple-regions.md)・[A13](A13-exclusive-borrow-fields.md)・[A46](A46-union-named-regions.md)（名前付き region と、排他参照の先の region）, [A28](A28-function-results-retain-ref-arguments.md)・[A31](A31-in-place-writes-keep-stored-borrows.md)（関数の結果が持つ借用と、書き込みの事実）, [A37](A37-index-base-place-borrow.md)・[C23](C23-vec-and-hashmap-in-place-mutation-apis.md)（事実 `returns_contents` と `pop_contents_value`。この修正の手本）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（同じ種類の検査の不具合）, [PX08](../../_perfs/_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（ベンチマークが `Iter.slice` への `Iter.filter` を避けた）, [PW07](../../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`PR71` の親） |
+| 後続 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（Phase 1 と Phase 2 が要る。Phase 3 と Phase 4 は要らない）, [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 関連 | [C19](C19-zero-alloc-value-iterator-protocol.md)（`std/Iter.tz` と `Iterator`。単一 region の反復子の `next` に契約 `{ a r }` を付けた）, [A09](A09-named-lifetimes.md)・[A12](A12-multiple-regions.md)・[A13](A13-exclusive-borrow-fields.md)・[A46](A46-union-named-regions.md)（名前付き region と、排他参照の先の region）, [A28](A28-function-results-retain-ref-arguments.md)・[A31](A31-in-place-writes-keep-stored-borrows.md)（関数の結果が持つ借用と、書き込みの事実）, [A37](A37-index-base-place-borrow.md)・[C23](C23-vec-and-hashmap-in-place-mutation-apis.md)（事実 `returns_contents` と `pop_contents_value`。この修正の手本）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（同じ種類の検査の不具合）, [PX08](../../_perfs/_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（ベンチマークが `Iter.slice` への `Iter.filter` を避けた）, [PW07](../../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（`PR71` の親） |
 | 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 2 のレーン D。PR の前に Phase 2 の健全性のレビューを受ける） |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測る調査の中で見つけた既存の問題。HEAD `83f62df9`） |
@@ -18,7 +18,7 @@
 | 主な影響ファイル | `std/Iter.tz`, `src/ownership/checker_body.rs`, `src/ownership/call_facts.rs`, `src/ownership.rs`, `src/polymorph.rs`, `tests/iteration_protocol.rs`, `tests/borrowed_records.rs`, `tests/diagnostics.rs`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/language/07-diagnostics.md`, `docs/architecture/04-ownership-and-lowering.md`, `Tsuzuri-Reference` の `docs/stdlib/collections/iter.md`, `docs/expressions/loops.md` |
 | 再現 | 「現状」の「再現」を参照 |
 
-Wave の外のチケットで、親はありません。Wave 7 の [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) は、std のコレクションの関数を `Iter.slice` へのアダプタで組み立てるので、このチケットの Phase 1 と Phase 2 を前提にします。Phase はこの順に、1 つずつ別の PR で着地できます。
+Wave の外のチケットで、親はありません。Wave 7 の [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) は、std のコレクションの関数を `Iter.slice` へのアダプタで組み立てるので、このチケットの Phase 1 と Phase 2 を前提にします。Phase はこの順に、1 つずつ別の PR で着地できます。
 
 ## 実装者向け早見
 
@@ -415,7 +415,7 @@ Phase 4:
 - **`Value::hold` は `through` の印を消す。** `argument_regions` の今の経路（`:1451`）へ loan をそのまま渡すと、「参照先の中身」の印がなくなり、アダプタの `next` に事実 `returns_contents` が立ちません。
 - **検査は 2 回走る。** 利用者の総称でないコードの `for … do kept = x` と、直接の `Iterator.next` の 2 回の呼び出しは、Phase 2 の後も抽象本文の検査で `E1014` です（「対象外」）。Phase 2 の検査は、std の消費関数（`Iter.last` など）、`Iter.next`、要素型が型変数の総称関数で書きます。
 - **lending の反復子を元にしたアダプタは、Phase 2 の後も拒否のまま。** アダプタの `next` の事実は特殊化ごとに決まり、内側が契約も事実も持たなければ立ちません。Phase 4 までは、その拒否の位置は std の行です。
-- **[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が同じインスタンスをもう一度書き直す。** PR71 の Phase 1 は、`Filter`・`FilterMap` のインスタンスを書き直し、`Iterator` に std 専用のメソッド `__step` を足します。契約 `{ a r }` を自動で付けるのは `next` だけ（`iterator_instance_function`）で、新しいメソッドには付きません。`__step` の結果が借用の分離を保つことは、PR71 の側で確かめます。このチケットの検査（`ga27_*`）は、PR71 の後も期待値を変えずに通します。
+- **[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) が同じインスタンスをもう一度書き直す。** PR71 の Phase 1 は、`Filter`・`FilterMap` のインスタンスを書き直し、`Iterator` に std 専用のメソッド `__step` を足します。契約 `{ a r }` を自動で付けるのは `next` だけ（`iterator_instance_function`）で、新しいメソッドには付きません。`__step` の結果が借用の分離を保つことは、PR71 の側で確かめます。このチケットの検査（`ga27_*`）は、PR71 の後も期待値を変えずに通します。
 - **std は埋め込み。** `std/Iter.tz` を変えた後に `cargo build` をしないと、古い std で suite が走ります。
 - **Phase 4 の探索は、診断が出たときだけ行う。** 特殊化の要求の位置を関数ごとに残す方法は、通る検査でもメモリを使います（特殊化の後に `requests`・`lineage` を捨てているのは、最大 RSS を抑えるため。`src/polymorph/specializer.rs:685-687`）。
 - **テストの版。** 借用の検査は `tsuzuri::analyze_with_edition(…, tsuzuri::syntax::Edition::LATEST)` で書きます（`tests/borrowed_records.rs:2423`）。
@@ -431,7 +431,7 @@ Phase 4:
 - **D5**（委任で決定）: Phase 2 は承認を求めない。理由: `docs/language/05-control-and-expressions.md:902`（各ステップの排他借用と、内部に保持した元バッファの借用寿命が分離される）と `docs/language/03-types-and-memory.md` の「名前付き Region」（結果の region に関わらない入力の借用は、呼び出し元で除く）が述べる規則に、実装を合わせる修正である。受理するプログラムが増えるので、PR の前の独立した健全性レビューを必須にする（進め方の Phase 2 の手順 4）。
 - **D6**（委任で決定）: `Iter.collect_into` は `Vec.__push_mut` に替え、許可の一覧に `Iter` を足す。理由: `HashMap.insert_mut` と同じ形で、A31 の書き込みの事実が呼び出し元の格納先へ借用を足す。シグネチャに region を書く方法は、型変数の要素に region を付けられないので採れない。
 - **D7**（委任で決定）: std の具体化の中の所有権エラーは、主の位置を利用者の呼び出しへ移し、std の位置を `related` に残す。呼び出しの式は、診断が出たときに特殊化した本文から探す。理由: 利用者が直せるのは自分の呼び出しだけである。特殊化の要求の位置を関数ごとに残す方法は、通る検査でも関数ごとの表を持ち続けることになる（特殊化の後に `requests`・`lineage` を捨てている理由は最大 RSS である。`src/polymorph/specializer.rs:685-687`）。コードと `kind` は変えない（D-51）。別案: 位置を std のままにし、`related` に利用者の呼び出しを足す（JSON の主の位置は変わらないが、利用者は自分のどの呼び出しが原因かを `related` から読み取ることになるので採らない）。
-- **D8**（委任で決定）: 抽象本文の検査の件と、`Iter.zip` の型推論の件は、このチケットに入れない。理由: 原因も直す場所も違い、[PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提でもない。どちらも回避できる（「対象外」）。
+- **D8**（委任で決定）: 抽象本文の検査の件と、`Iter.zip` の型推論の件は、このチケットに入れない。理由: 原因も直す場所も違い、[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) の前提でもない。どちらも回避できる（「対象外」）。
 - **D9**（委任で決定）: 優先度は P1 とする。理由: エラーの位置が std で利用者が直せず、文書が述べる振る舞いと違い、Wave 7 の `PR71` が前提にする。健全性の穴ではないので P0 にはしない。
 
 ## 実装と検証（2026-12-18）

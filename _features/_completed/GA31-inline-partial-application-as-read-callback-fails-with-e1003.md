@@ -8,7 +8,7 @@
 | 規模 | S（型検査の、呼び出しの結果への期待型の伝播の 1 経路の見込み。原因の特定を含む） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)) |
 | 後続 | [GA34](GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式を同じ位置へ渡すと `E1003` になる。経路が別）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（借用の仮引数への期待型の早い単一化）, [A27](A27-call-argument-reference-hint.md), [PW07](../../_perfs/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（関数型の書き方の計測） |
+| 関連 | [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式を同じ位置へ渡すと `E1003` になる。経路が別）, [G99](G99-generic-call-result-as-ref-argument-fails-with-e1003.md)（借用の仮引数への期待型の早い単一化）, [A27](A27-call-argument-reference-hint.md), [PW07](../../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)（関数型の書き方の計測） |
 | 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |

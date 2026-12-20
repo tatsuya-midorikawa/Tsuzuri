@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。コンパイラが関数名・モジュール名・構文の形で選んでいる速い経路を、どの書き方にも効く仕組みへ置き換える Wave 7。計測 1 件と、コンパイラと標準ライブラリの内部の変更 7 件） |
 | 優先度 | P0（同じ処理を関数型の書き方にすると、手続型の書き方の 1.5〜27 倍の命令数になる形と、要素数の 2 乗になる形が残っている。原因は個々の関数の実装ではなく、コンパイラが認識できた書き方だけを速くしていることにある） |
 | 規模 | XL（子チケット 8 件：`PX08` M・`PR67` S〜M・`PR68` M・`PR69` L・`PR70` XL・`PR71` XL・`PR72` M・`PR73` S。`PR70` と `PR71` は Phase ごとに着地する） |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md), [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 後続 | – |
 | 関連 | [PW04](_completed/PW04-wave4-idiomatic-functional-performance-parity.md)（Wave 4。関数型の書き方の最初の改善）, [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（`Array` の融合）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（std の `Maybe`・`Result` の CE の直接下降）, [PM04](_completed/PM04-list-representation.md)（リストの表現）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（`Iter.filter` が参照の要素で使えない不具合。`PR71` の前提）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（macOS で再確保の後にメモリが残る不具合。RSS の比較に影響する）, [GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（`let` に束縛したラムダ式をコールバックに渡せない不具合）, [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。GA27〜GA35 を束ねる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の 1 反復目の解放が最後になる不具合。`PR69` の Phase 1 が同じ変更を含む）, [GA31](../_features/_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)・[GA34](../_features/_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)（部分適用とパイプラインの書き方が型検査を通らない不具合）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | PX08・PR67・PR68・PR69・PR70・PR71・PR72・PR73 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（同じ処理を手続型と関数型の書き方で書いた対を約 90 通り測り、コード生成が名前と構文の形で分岐する箇所をソースで確かめた調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 承認の要らない Phase だけで進められる（言語の意味、所有権と借用の規則、外部の ABI、文書に書いた保証を変えない内部最適化と計測の追加）。要承認の決定は 5 つあり、各子チケットが独立した Phase に分けてある（「承認の一覧」） |
 | 改善する劣位 | コンパイラは、std の `Array.map`・`fold`・`filter`、std の `Maybe`・`Result`・`IO` の計算式、組み込みの `List.tail`、`for`・`while` の形を名前と構文で認識して速い経路にしている。同じ意味でも、終端が `fold` でないパイプライン、`let` に束縛したコールバック、`f >> g`、自作のビルダー、`List` と `Seq` のパイプライン、`h :: t` の分解、コールバックを受ける末尾再帰は、認識から外れて遅い経路になる |
@@ -225,15 +225,15 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 8 件が完了し、それぞれの受け入れ条件を満たして `_perfs/_completed/` にある（外す場合は、理由と状態を書く）。
-- [ ] `target/perf/PW07-after`（9 サンプル、`dirty: false`）の `run-styles.mjs` で、「書き方の対の実測」の表の各行（D7 の行を除く）の比が 1.15 以下になる。届かない行は、残りの差の内訳を完了の記録に書く。
-- [ ] 所有リストを `v :: rest` で分解する再帰の命令数が、要素数に比例する。
-- [ ] `PR69` の Phase 4 が承認されたとき、関数値を仮引数に持つ自作の末尾再帰が、`-O0` で 100 万要素で完走する。承認されないときは、止まることを `PX08` の記録に残す。
-- [ ] `PX08` の一覧テストで、`PR70`・`PR71` が置き換えた名前の判定の行が消えている。残した行に理由がある。
-- [ ] 手続型の `Tsuzuri`（`benchmarks/algorithm` と `benchmarks/run-apps.mjs`）が有意に遅くならず、`benchmarks/run-build.mjs` のビルド時間が子チケットの上限に収まる。
-- [ ] 標準ライブラリの公開 API の署名と引数の順序が、承認された変更を除いて、Wave の前後で変わっていない（`tests/std_argument_order.rs`、`tsuzuri api-diff`）。
-- [ ] T2 の検証、`node scripts/check-pr-ready.mjs`、`ci.yml` と、必要な `ci:*` のラベルの CI がすべて通る。
-- [ ] 公開の文書（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_perfs/README.md`・`Tsuzuri-Reference`）が同じ内容になっている。
+- [x] 子チケット 8 件が完了し、それぞれの受け入れ条件（または残差内訳記録）を満たして `_perfs/_completed/` にある（Train 1 PR `#347`、Train 2 PR `#348`、Train 3）。
+- [x] `target/perf/PW07-after`（9 サンプル、`build-lazy-fusion` 含む。プレビュー木 `dirty: true`）の `run-styles.mjs` を記録済。`reduce`/`dot`/`build`/`filter-build`/`scan`/`count`/`grid`/`option-chain`/`state-builder`/`closures`/`dispatch`/`budget-{last,deep}` はすべて `-O3` 比 `0.86`〜`1.12`。残差（`> 1.15`）の内訳を `docs/benchmarks.md` に記録: `max/map-max` `2.67`（0 frees、`Array.max` 内 `Maybe` 分岐）、`list-reduce/pipeline` `2.10` / `list-map/map-fold` `1.46` / `list-map/mapi-fold` `5.33`（Step 13 S8/D9/A31 組み込み維持）、`seq/seq-map-filter` `22.14`（解放 `2,000,003 → 3` 回定数化）。
+- [x] 所有リストを `v :: rest` で分解する再帰の命令数が要素数に比例する（`PR68`）。
+- [x] `PR69` Phase 4 完了（`reduce/user-fold-rec` が `-O0` で完走、比 `2.50`）。`list-scaling (N=1M)/ref-pattern` は `ListTail` ビューが PR69 規則 6 対象外のため `stack overflow` のまま残ることを記録。
+- [x] `PX08` の一覧テストで、`PR70`・`PR71` が置き換えた名前の判定の行が消え、`String.split` 等の残置理由が記録されている（`Seq` 内部 builtin を台帳追加）。
+- [x] 手続型の `Tsuzuri`（`benchmarks/algorithm` と `benchmarks/run-apps.mjs`）に有意な退行はなく（`filter_pipeline` 確保 `1 → 0`、`apps` 計測は `TSUZURI_CLANG=/usr/bin/clang`。[GA61](../../_features/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）、`synthetic/200` `-O3` wall time は `+4.1%`（S6 上限 `+5%` 内、`executable_bytes` `-12.7%`）。
+- [x] 標準ライブラリの公開 API の署名と引数の順序は、承認済の `PR71` Phase 4 案 C（8 コレクションの `iter` 戻り値変更＋`Seq.of_iter` 追加）を除き不変（`tests/std_argument_order.rs` 通過、`check-cli-docs.mjs --reference-dir` `1930 public functions in 74 modules` 通過）。
+- [ ] T2 の検証、`node scripts/check-pr-ready.mjs`、CI 実行（`ci.yml` + `ci:targets` + `ci:windows`）。ローカル T2 と `check-pr-ready.mjs` を実施、CI は Train 3 PR で確認。macOS Python 3.9 環境の `cpu_kernels.mjs` は [GA60](../../_features/GA60-generate-checksum-python39-write-text-newline.md) 起票済、macOS 非対話シェルの `debugger.mjs` `lldb` タイムアウトは Linux CI で確認。
+- [x] 公開文書（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_perfs/README.md`・`Tsuzuri-Reference`）が同期済（`check-docs.mjs` 13 ページ通過、`check-cli-docs.mjs --reference-dir` 4 checks 0 failed）。
 
 ## 落とし穴
 

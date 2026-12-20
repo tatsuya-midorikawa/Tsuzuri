@@ -179,7 +179,7 @@ macOS の libc の `realloc` は、大きい領域を 2 倍以上へ伸ばすと
 - macOS の libc のアロケータの挙動を直すこと。Apple への報告は、利用者の判断で行う。
 - 1 MiB 未満の領域の再確保。計測では残らない。
 - WebAssembly のヒープ（`heap-wasm.ll`・`heap-wasm64.ll`）と `--allocator host`。libc の `realloc` を使わない。
-- `Vec.with_cap` を使うように std の関数を書き換えること（`Array.scan` など）。性能の Wave 7 の [PR71](../../_perfs/PR71-single-law-stream-fusion-and-state-machine-seq.md) が、大きさのヒントで扱う。
+- `Vec.with_cap` を使うように std の関数を書き換えること（`Array.scan` など）。性能の Wave 7 の [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) が、大きさのヒントで扱う。
 
 ## 落とし穴
 
