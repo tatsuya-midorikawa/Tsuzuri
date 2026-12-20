@@ -840,6 +840,7 @@ impl<'a> Simplifier<'a> {
                 // Rule D kind 3/5: Dereference(Borrow(place, _)) -> place.
                 if let TypedExprKind::Borrow(ref place, _) = rewritten_inner.kind
                     && place.ty == expr.ty
+                    && place.is_place()
                 {
                     state.changed = true;
                     return (**place).clone();
@@ -958,6 +959,7 @@ impl<'a> Simplifier<'a> {
                         ..
                     }) = state.env_subst.get(&id)
                     && place.ty == expr.ty
+                    && place.is_place()
                 {
                     state.changed = true;
                     return (**place).clone();
@@ -967,6 +969,7 @@ impl<'a> Simplifier<'a> {
                 state.depth -= 1;
                 if let TypedExprKind::Borrow(ref place, _) = rewritten_inner.kind
                     && place.ty == expr.ty
+                    && place.is_place()
                 {
                     state.changed = true;
                     return (**place).clone();
@@ -3013,7 +3016,11 @@ impl<'a> Simplifier<'a> {
                     kind1_entries.push((pre_slots.len(), local, k));
                     pre_slots.push(None);
                 }
-                KnownArg::Atom(atom) if !param.mutable => {
+                KnownArg::Atom(atom)
+                    if !param.mutable
+                        && (matches!(atom, Atom::Local(..))
+                            || !param_is_directly_borrowed(&func.body, param.id)) =>
+                {
                     subst_entries.push((fresh, atom.to_expr()));
                 }
                 KnownArg::Atom(atom) => {
@@ -3090,6 +3097,8 @@ impl<'a> Simplifier<'a> {
             // Kind 2: atom into immutable param.
             if !param.mutable
                 && let Some(atom) = self.is_atom(&arg, state)
+                && (matches!(atom, Atom::Local(..))
+                    || !param_is_directly_borrowed(&func.body, param.id))
             {
                 subst_entries.push((fresh, atom.to_expr()));
                 continue;
@@ -3171,6 +3180,11 @@ impl<'a> Simplifier<'a> {
                     },
                 ));
                 continue;
+            }
+
+            // Never bind an unlowered `BorrowOperand` as a value (Kind 6).
+            if matches!(arg.kind, TypedExprKind::BorrowOperand(_)) {
+                return None;
             }
 
             // Kind 4 (`Borrow` with complex place or mutable param) and Kind 6 (by-value binding).
@@ -3436,10 +3450,23 @@ fn field_place_path(mut expr: &TypedExpr) -> Option<(usize, Vec<usize>)> {
     }
 }
 
+fn place_root_is_local(mut expr: &TypedExpr, param_id: usize) -> bool {
+    loop {
+        match &expr.kind {
+            TypedExprKind::Local(id) => return *id == param_id,
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::ListTail(inner, _)
+            | TypedExprKind::UnionPayload { value: inner, .. } => expr = inner,
+            _ => return false,
+        }
+    }
+}
+
 fn param_is_directly_borrowed(expr: &TypedExpr, param_id: usize) -> bool {
     match &expr.kind {
-        TypedExprKind::Borrow(place, _) => {
-            if matches!(place.kind, TypedExprKind::Local(id) if id == param_id) {
+        TypedExprKind::Borrow(place, _) | TypedExprKind::BorrowOperand(place) => {
+            if place_root_is_local(place, param_id) {
                 return true;
             }
             param_is_directly_borrowed(place, param_id)
