@@ -264,6 +264,9 @@ pub(in crate::ownership) struct CallFacts {
     /// A52: by function, parameter indices proven to be synchronous, non-escaping, serial
     /// callbacks eligible to capture `ref mut` borrows at call sites.
     pub(in crate::ownership) serial_callbacks: Vec<BTreeSet<usize>>,
+    /// PR71 Phase 4: whether any function body calls `Seq.__state`, which type-erases `env` and
+    /// `state` inside a `Seq<'a>` box so `Seq.next` must conservatively account for module sinks.
+    pub(in crate::ownership) seq_state: bool,
 }
 
 impl CallFacts {
@@ -362,6 +365,7 @@ pub(in crate::ownership) fn call_facts_with_growth(
         share_returns: joint.share_returns,
         contents_returns: joint.contents_returns,
         serial_callbacks: joint.serial_callbacks,
+        seq_state: uses_seq_state(module),
     }
 }
 
@@ -1044,6 +1048,20 @@ pub(in crate::ownership) struct JointFacts {
 /// The builtins that take an array, a vector or a map by value and return the updated one
 /// (`Array.__set`, `Array.update`, `Array.swap`, `Vec.push`, ...) store nothing through a reference:
 /// their result holds the loans of every argument.
+fn uses_seq_state(module: &CheckedModule) -> bool {
+    fn in_expr(expr: &TypedExpr) -> bool {
+        if matches!(
+            &expr.kind,
+            E::Function(crate::check::FunctionRef::Builtin(instance))
+                if instance.builtin == crate::check::Builtin::SeqState
+        ) {
+            return true;
+        }
+        expr.children().into_iter().any(in_expr)
+    }
+    module.functions.iter().any(|f| in_expr(&f.body))
+}
+
 pub(in crate::ownership) fn store_seed(
     builtin: crate::check::Builtin,
 ) -> Option<(usize, Part, usize)> {
@@ -1429,6 +1447,7 @@ pub(in crate::ownership) fn joint_facts(
         share_returns: vec![None; count],
         contents_returns: vec![None; count],
         serial_callbacks: compute_serial_callbacks(module),
+        seq_state: uses_seq_state(module),
         revoked: vec![false; count],
         stores: (0..count)
             .map(|id| {

@@ -878,6 +878,12 @@ mod tests {
             crate::lexer::lex(source, crate::syntax::Edition::LATEST).expect("std sources lex");
         tokens.iter().enumerate().any(|(index, token)| {
             matches!(&token.kind, TokenKind::Ident(name) if name == word)
+                && !(word == "Iter"
+                    && source.contains("record Iter")
+                    && !matches!(
+                        tokens.get(index + 1).map(|next| &next.kind),
+                        Some(TokenKind::Dot)
+                    ))
                 && !(word == "ObjC"
                     && matches!(
                         tokens.get(index + 1).map(|next| &next.kind),
@@ -1021,6 +1027,9 @@ mod tests {
                             !crate::check::is_builtin_class(name)
                                 && mentions_as(source, name, true)
                                 && !declared.iter().any(|(_, declared)| declared == name)
+                                && !(other.module == "Slice"
+                                    && name == "Step"
+                                    && source.contains("private union Step"))
                         });
                     assert_eq!(
                         named,

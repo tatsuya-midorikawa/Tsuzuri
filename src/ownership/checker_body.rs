@@ -3108,7 +3108,12 @@ impl<'a, 'run> Checker<'a, 'run> {
             || (facts.sinks
                 && types.reaches(&plain, |part| match part {
                     Type::Function(..) => owned_suffix(part, usize::MAX, &facts.sink_types),
-                    _ => part.is_owned_function(&types),
+                    _ => {
+                        part.is_owned_function(&types)
+                            || (facts.seq_state
+                                && !facts.sink_types.is_empty()
+                                && part.sequence_element(&types).is_some())
+                    }
                 }));
         self.shared_targets.insert(ty, found);
         found
@@ -4564,7 +4569,12 @@ impl<'a, 'run> Checker<'a, 'run> {
             && (types.reaches(&plain, |part| match part {
                 Type::Function(..) => owned_suffix(part, usize::MAX, &facts.owned_types),
                 Type::Dyn(_) => dynamic,
-                _ => part.is_owned_function(&types),
+                _ => {
+                    part.is_owned_function(&types)
+                        || (facts.seq_state
+                            && !facts.owned_types.is_empty()
+                            && part.sequence_element(&types).is_some())
+                }
             }) || self.reaches_cell(ty));
         self.argument_types.insert(ty.clone(), (target, hides));
         (target, hides)
@@ -4627,6 +4637,11 @@ impl<'a, 'run> Checker<'a, 'run> {
     pub(in crate::ownership) fn sequence_steps(&self, ty: &Type, set: &BTreeSet<Type>) -> bool {
         let types = self.module.types();
         if ty.sequence_element(&types).is_none() {
+            return true;
+        }
+        // PR71 Phase 4: `Seq.__state` type-erases its `env` and `state` inside the box, so `Seq`'s
+        // visible `step` type does not list callback types stored inside it.
+        if self.facts.seq_state && !set.is_empty() {
             return true;
         }
         types.reaches(ty, |part| match part {
