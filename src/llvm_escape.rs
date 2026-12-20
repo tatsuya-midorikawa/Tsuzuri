@@ -15,57 +15,6 @@ pub(super) fn staying_locals_in(
     staying_locals_with(body, Some((module, eligible)))
 }
 
-pub(in crate::llvm) fn is_std_array_fold(function: &CheckedFunction) -> bool {
-    if function.origin.module != ModuleOrigin::Std
-        || function.module != "Array"
-        || function.parameters.len() != 3
-    {
-        return false;
-    }
-    matches!(
-        function
-            .name
-            .split(".$mono.")
-            .next()
-            .unwrap_or(&function.name),
-        "fold" | "foldr" | "fold_back" | "foldr_back"
-    )
-}
-
-pub(crate) fn is_std_array_map(function: &CheckedFunction) -> bool {
-    if function.origin.module != ModuleOrigin::Std
-        || function.module != "Array"
-        || function.parameters.len() != 2
-    {
-        return false;
-    }
-    matches!(
-        function
-            .name
-            .split(".$mono.")
-            .next()
-            .unwrap_or(&function.name),
-        "map" | "mapr" | "mapi" | "mapir"
-    )
-}
-
-pub(crate) fn is_std_array_filter(function: &CheckedFunction) -> bool {
-    if function.origin.module != ModuleOrigin::Std
-        || function.module != "Array"
-        || function.parameters.len() != 2
-    {
-        return false;
-    }
-    matches!(
-        function
-            .name
-            .split(".$mono.")
-            .next()
-            .unwrap_or(&function.name),
-        "filter" | "where"
-    )
-}
-
 fn staying_locals_with(
     body: &TypedExpr,
     context: Option<(
@@ -313,7 +262,7 @@ pub(crate) fn staying_vec_locals(
     fn is_vec_push_mut(module: &CheckedModule, callee: &TypedExpr) -> bool {
         matches!(
             crate::kg::sites::called_builtin(module, callee),
-            Some(Builtin::VecPushMut | Builtin::VecPushMutStd)
+            Some(Builtin::VecPushMut | Builtin::VecPushMutStd | Builtin::VecPushWithinStd)
         )
     }
 

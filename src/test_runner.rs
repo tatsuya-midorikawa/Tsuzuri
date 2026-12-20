@@ -961,6 +961,7 @@ fn build_runner(
         .filter(|_| !wasm)
         .map(|(path, text)| crate::trap::TrapSource { path, text })
         .collect();
+    let simplify_mode = llvm::SimplifyMode::from_environment()?;
     let mut text = llvm::emit_test_runner_with(
         module,
         selected,
@@ -979,6 +980,10 @@ fn build_runner(
                 Cpu::Generic,
             ),
             trap_sources: (!trap_sources.is_empty()).then_some(trap_sources.as_slice()),
+            simplify: simplify_mode == llvm::SimplifyMode::On
+                && options.optimization >= 1
+                && coverage.is_none()
+                && overflow.is_none(),
         },
     )?;
     let specialization_refusals = llvm::take_specialization_refusals();

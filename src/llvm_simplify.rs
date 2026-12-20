@@ -3188,6 +3188,10 @@ impl<'a> Simplifier<'a> {
             }
 
             // Kind 4 (`Borrow` with complex place or mutable param) and Kind 6 (by-value binding).
+            // Never place `BorrowOperand` inside a `Block` binding (only valid in call-arg slots).
+            if matches!(arg.kind, TypedExprKind::BorrowOperand(_)) {
+                return None;
+            }
             let is_kind4 = matches!(arg.kind, TypedExprKind::Borrow(..));
             if !is_kind4 && param.ty.needs_drop(&self.module.types()) {
                 drop_binding_count += 1;
@@ -3500,21 +3504,7 @@ fn is_emitter_recognised(function: &CheckedFunction) -> bool {
     match function.module.as_str() {
         "Array" => matches!(
             base,
-            "fold"
-                | "fold_back"
-                | "foldr"
-                | "foldr_back"
-                | "map"
-                | "mapi"
-                | "mapir"
-                | "mapr"
-                | "filter"
-                | "where"
-                | "len"
-                | "create"
-                | "init"
-                | "replicate"
-                | "zero_create"
+            "len" | "create" | "init" | "replicate" | "zero_create"
         ),
         "String" => {
             matches!(base, "len" | "split")
