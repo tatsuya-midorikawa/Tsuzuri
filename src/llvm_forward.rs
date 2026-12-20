@@ -258,13 +258,17 @@ impl FunctionEmitter<'_, '_> {
                     self.passes_parameters(&arm.body, origins, passed_on);
                 }
             }
-            TypedExprKind::Call(callee, arguments) if self.is_self(callee, arguments) => {
-                pass(arguments, &origins);
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
-                if self.is_self(callee, std::slice::from_ref(argument.as_ref())) =>
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..)
+                if self.is_self_expr(expression) =>
             {
-                pass(std::slice::from_ref(argument.as_ref()), &origins);
+                let arguments = match &expression.kind {
+                    TypedExprKind::Call(_, arguments) => arguments.as_slice(),
+                    TypedExprKind::Binary(BinaryOp::Pipe, argument, _) => {
+                        std::slice::from_ref(argument.as_ref())
+                    }
+                    _ => unreachable!(),
+                };
+                pass(arguments, &origins);
             }
             _ => {}
         }

@@ -1636,3 +1636,51 @@ fn the_arguments_of_a_self_tail_call_get_the_flags_of_their_operands() {
         assert_eq!(count(&audit, "@llvm.usub.with.overflow.i64("), 1, "{audit}");
     }
 }
+
+#[test]
+fn pr69_else_branch_back_edge_gets_nsw_and_audit_passes() {
+    let source = r#"
+def rec go :: ref [i64] -> i64 -> i64 -> i64
+fn rec go xs i acc = if i >= xs.length then acc else go xs (i + 1) (acc + xs[i])
+export def run :: ref [i64] -> i64
+fn run xs = go xs 0 0
+test "else back edge passes audit" =
+    let xs = [10, 20, 30]
+    Test.is_true (run (ref xs) == 60)
+"#;
+    for wasm in [false, true] {
+        let proven = emit_mode(source, wasm, RangeFlags::Proven);
+        let body = function_ir(&proven, "go");
+        assert!(
+            body.contains("add nuw nsw i64 %p1, 1") || body.contains("add nsw i64 %p1, 1"),
+            "wasm={wasm}\n{body}"
+        );
+        let audit = emit_mode(source, wasm, RangeFlags::Audit);
+        let audit_body = function_ir(&audit, "go");
+        assert!(!has_flag(&audit_body), "wasm={wasm}\n{audit_body}");
+        assert!(
+            audit_body.contains("icmp sge i64 %p1, 0"),
+            "wasm={wasm}\n{audit_body}"
+        );
+    }
+    let root = std::env::temp_dir().join(format!("tsuzuri-pr69-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Main.tz"), source).unwrap();
+    for target in ["native", "wasm32"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["test", "--target", target, "-O0"])
+            .arg(root.join("Main.tz"))
+            .env("TSUZURI_CACHE_DIR", root.join("cache"))
+            .env("TSUZURI_RANGE_FLAGS", "audit")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{target}\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

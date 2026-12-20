@@ -1313,3 +1313,48 @@ test \"Domain.run with >16B captures succeeds and traps safely\" =
         );
     }
 }
+
+#[test]
+fn pr69_callback_specialized_recursive_worker_and_original_both_loop() {
+    let source = r#"
+def rec my_fold_rec :: own (i64 -> i64 -> i64) -> own i64 -> own i64 -> ref [i64] -> i64
+fn rec my_fold_rec f acc i xs =
+    if i >= xs.length then acc
+    else my_fold_rec f (f acc xs[i]) (i + 1) xs
+
+export def run_known :: ref [i64] -> i64
+fn run_known xs = my_fold_rec (\acc v -> acc + v) 0 0 xs
+
+def run_unknown :: own (i64 -> i64 -> i64) -> ref [i64] -> i64
+fn run_unknown f xs = my_fold_rec f 0 0 xs
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let known = body(&ir, "tz.fn.Main.run_known");
+        let start = known
+            .find("@tz.specialized.")
+            .unwrap_or_else(|| panic!("expected specialized worker\n{known}"));
+        let worker_sym = known[start..]
+            .split('(')
+            .next()
+            .unwrap()
+            .trim_start_matches('@');
+        let worker = body(&ir, worker_sym);
+        assert!(worker.contains("br label %loop"), "wasm={wasm}\n{worker}");
+        assert!(
+            !worker
+                .lines()
+                .any(|line| line.contains("call ") && line.contains("@tz.specialized.")),
+            "wasm={wasm}\n{worker}"
+        );
+        let orig = body(&ir, "tz.fn.Main.my_fold_rec");
+        assert!(orig.contains("br label %loop"), "wasm={wasm}\n{orig}");
+        assert!(
+            !orig
+                .lines()
+                .any(|line| line.contains("call ") && line.contains("@tz.fn.Main.my_fold_rec(")),
+            "wasm={wasm}\n{orig}"
+        );
+    }
+}

@@ -178,6 +178,7 @@ pub(super) struct Facts {
     pub parameters: Vec<String>,
     pub result: &'static str,
     pub memory: String,
+    pub entry_lines: Vec<String>,
 }
 
 fn scalar(ty: &Type, module: &CheckedModule) -> bool {
@@ -213,7 +214,9 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
     function
         .parameters
         .iter()
-        .map(|parameter| {
+        .enumerate()
+        .map(|(index, parameter)| {
+            let is_capture = index < function.capture_count;
             let ty = &parameter.ty;
             if scalar(ty, module) {
                 return " noundef".into();
@@ -224,11 +227,17 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
                 );
             }
             if let Some((size, align)) = promoted_owned_param(ty, module) {
+                if is_capture {
+                    return String::new();
+                }
                 return format!(" noalias noundef nonnull align {align} dereferenceable({size})");
             }
             let Type::Reference(target, mutable) = ty else {
                 return String::new();
             };
+            if is_capture && *mutable {
+                return String::new();
+            }
             if ty.is_descriptor_ref() {
                 return String::new();
             }
@@ -1006,6 +1015,7 @@ fn provenance(
     frozen_views: &BTreeMap<String, BufferKind>,
     allocas: &[String],
     instructions: &[(Option<&str>, &str)],
+    back_edge_unchanged: Option<&[bool]>,
 ) -> (
     BTreeMap<String, Origin>,
     BTreeMap<usize, Root>,
@@ -1019,6 +1029,9 @@ fn provenance(
     // owned buffer can be tracked alongside the parameter slot itself.
     let mut direct_buffers = BTreeMap::new();
     for (index, parameter) in function.parameters.iter().enumerate() {
+        if back_edge_unchanged.is_some_and(|flags| !flags.get(index).copied().unwrap_or(false)) {
+            continue;
+        }
         let ty = &parameter.ty;
         if promoted_byval_param(ty, module).is_some() {
             roots.insert(
@@ -1722,12 +1735,15 @@ fn clobbering_store(
     }
 }
 
+/// When the function has back-edges, `back_edge_unchanged` holds `Some(per_param)` marking which
+/// parameters keep `%p{index}` unchanged across every back-edge; `None` means a single-entry body
+/// with no back-edges.
 pub(super) fn apply(
     module: &CheckedModule,
     function: &CheckedFunction,
     allocas: &[String],
-    lines: &mut Vec<String>,
-    single_entry: bool,
+    lines: &mut [String],
+    back_edge_unchanged: Option<&[bool]>,
     globals: &mut Globals,
     intrinsics: &mut BTreeSet<String>,
 ) -> Facts {
@@ -1735,15 +1751,13 @@ pub(super) fn apply(
         parameters: vec![String::new(); function.parameters.len()],
         result: "",
         memory: String::new(),
+        entry_lines: Vec::new(),
     };
-    if function.capture_count != 0 || function.is_once {
+    if function.is_once || function.owned_captures {
         return facts;
     }
+    let single_entry = back_edge_unchanged.is_none();
     facts.parameters = parameter_facts(function, module);
-    if !single_entry {
-        // Updated self-tail phis never use the entry arguments' pointer provenance.
-        return facts;
-    }
     // A larger or unfamiliar body simply has fewer optimization facts, not different semantics.
     if lines
         .iter()
@@ -1762,27 +1776,33 @@ pub(super) fn apply(
         .parameters
         .iter()
         .any(|parameter| promoted_owned_param(&parameter.ty, module).is_some());
-    if !uses_sret && defined_result(function, module, &instructions) {
+    if single_entry && !uses_sret && defined_result(function, module, &instructions) {
         facts.result = "noundef ";
     }
-    let summarize_memory = !uses_sret && !has_owned_promoted && memory_summarizable(&instructions);
-    let has_roots = function.parameters.iter().any(|parameter| {
-        promoted_byval_param(&parameter.ty, module).is_some()
-            || matches!(
-                &parameter.ty,
-                Type::Reference(target, exclusive)
-                    if scalar(target, module)
-                        || parameter.ty.slice_element().is_some_and(|element| {
-                            scalar(element, module)
-                                || (!*exclusive && frozen_isolated(element, module))
-                        })
-                        || (!*exclusive && **target == Type::Utf8String)
-                        || record_root(target, *exclusive, module)
-                        || (!*exclusive
-                            && frozen_isolated(target, module)
-                            && layout_bound(target, module, true).0 > 0)
-            )
-    });
+    let summarize_memory =
+        single_entry && !uses_sret && !has_owned_promoted && memory_summarizable(&instructions);
+    let has_roots = function
+        .parameters
+        .iter()
+        .enumerate()
+        .any(|(index, parameter)| {
+            back_edge_unchanged.is_none_or(|flags| flags.get(index).copied().unwrap_or(false))
+                && (promoted_byval_param(&parameter.ty, module).is_some()
+                    || matches!(
+                        &parameter.ty,
+                        Type::Reference(target, exclusive)
+                            if scalar(target, module)
+                                || parameter.ty.slice_element().is_some_and(|element| {
+                                    scalar(element, module)
+                                        || (!*exclusive && frozen_isolated(element, module))
+                                })
+                                || (!*exclusive && **target == Type::Utf8String)
+                                || record_root(target, *exclusive, module)
+                                || (!*exclusive
+                                    && frozen_isolated(target, module)
+                                    && layout_bound(target, module, true).0 > 0)
+                    ))
+        });
     let has_static = instructions
         .iter()
         .any(|&(_, rhs)| rhs.contains("@tz.static."));
@@ -1802,8 +1822,14 @@ pub(super) fn apply(
             .frozen_views
             .get_or_insert_with(|| frozen_view_map(module, &globals.function_names)),
     );
-    let (values, roots, exposed) =
-        provenance(function, module, &frozen_views, allocas, &instructions);
+    let (values, roots, exposed) = provenance(
+        function,
+        module,
+        &frozen_views,
+        allocas,
+        &instructions,
+        back_edge_unchanged,
+    );
     if summarize_memory {
         facts.memory = memory_effects(&instructions, &values);
     }
@@ -1931,10 +1957,11 @@ pub(super) fn apply(
         // The declaration models dynamic scope state, not ordinary argument memory.
         facts.memory.clear();
         intrinsics.insert("declare void @llvm.experimental.noalias.scope.decl(metadata)".into());
-        let declarations = scope.by_root.values().map(|(own, _)| {
-            format!("  call void @llvm.experimental.noalias.scope.decl(metadata !{own})")
-        });
-        lines.splice(0..0, declarations);
+        facts
+            .entry_lines
+            .extend(scope.by_root.values().map(|(own, _)| {
+                format!("call void @llvm.experimental.noalias.scope.decl(metadata !{own})")
+            }));
     }
     facts
 }
@@ -2494,8 +2521,11 @@ mod tests {
             .iter()
             .find(|function| function.name == "f")
             .unwrap();
-        let mut lines = instructions.iter().map(|line| (*line).to_owned()).collect();
-        apply(
+        let mut lines = instructions
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect::<Vec<_>>();
+        let mut facts = apply(
             &module,
             function,
             &allocas
@@ -2503,11 +2533,12 @@ mod tests {
                 .map(|line| (*line).to_owned())
                 .collect::<Vec<_>>(),
             &mut lines,
-            true,
+            None,
             &mut Globals::default(),
             &mut BTreeSet::new(),
         );
-        lines
+        facts.entry_lines.extend(lines);
+        facts.entry_lines
     }
 
     #[test]
@@ -2688,6 +2719,7 @@ mod tests {
         ] {
             let original: Vec<_> = body.into_iter().map(str::to_owned).collect();
             let mut lines = original.clone();
+            let unchanged = vec![false; function.parameters.len()];
             let mut globals = Globals::default();
             let mut intrinsics = BTreeSet::new();
             let facts = apply(
@@ -2695,7 +2727,7 @@ mod tests {
                 function,
                 &[],
                 &mut lines,
-                single_entry,
+                (!single_entry).then_some(unchanged.as_slice()),
                 &mut globals,
                 &mut intrinsics,
             );

@@ -351,24 +351,33 @@ fn captured_workers_and_tzroutine_bodies_keep_their_existing_contracts() {
     .unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-        let mut excluded = 0;
+        let mut lambdas = 0;
+        let mut onces = 0;
         for header in ir.lines().filter(|line| {
             line.starts_with("define internal ")
                 && (line.contains("@tz.fn.$lambda.") || line.contains("@tz.fn.$once."))
         }) {
-            excluded += 1;
-            for fact in [
-                "noalias",
-                "nocapture",
-                "nonnull",
-                "noundef",
-                "readonly",
-                "memory(",
-            ] {
-                assert!(!header.contains(fact), "{header}");
+            if header.contains("@tz.fn.$lambda.") {
+                lambdas += 1;
+                // PR69 Phase 3 (D7): capturing lambdas now receive parameter and memory facts.
+                assert!(header.contains("readonly"), "{header}");
+                assert!(header.contains("noundef"), "{header}");
+            } else {
+                onces += 1;
+                for fact in [
+                    "noalias",
+                    "nocapture",
+                    "nonnull",
+                    "noundef",
+                    "readonly",
+                    "memory(",
+                ] {
+                    assert!(!header.contains(fact), "{header}");
+                }
             }
         }
-        assert!(excluded >= 2);
+        assert!(lambdas >= 1);
+        assert!(onces >= 1);
         assert!(ir.contains("@tz.fn.$lambda."));
         assert!(ir.contains("@tz.fn.$once."));
     }
@@ -1986,5 +1995,100 @@ fn as_value _u = bump_big
             "{via}"
         );
         assert!(via.contains(", ptr %arg1)"), "{via}");
+    }
+}
+
+#[test]
+fn pr69_loop_and_capture_memory_facts() {
+    let source = r#"
+def rec sum_fwd :: ref [i64] -> own i64 -> own i64 -> i64
+fn rec sum_fwd xs i acc =
+    if i >= xs.length then acc else sum_fwd xs (i + 1) (acc + xs[i])
+
+def rec sum_fwd_clobber :: ref [i64] -> ref mut i64 -> own i64 -> own i64 -> i64
+fn rec sum_fwd_clobber xs out i acc =
+    if i >= xs.length then acc
+    else
+        deref out = acc
+        sum_fwd_clobber xs out (i + 1) (acc + xs[i])
+
+def rec sum_reslice :: ref [i64] -> own i64 -> i64
+fn rec sum_reslice xs acc =
+    if xs.length == 0 then acc else sum_reslice (ref xs[1..<xs.length]) (acc + xs[0])
+
+record BigCopy { a: i64, b: i64, c: i64, d: i64, e: i64 }
+record BigOwned { a: Vec<i64>, b: Vec<i64>, c: Vec<i64> }
+
+def make_capturing :: bool -> i64 -> ref i64 -> BigCopy -> (unit -> i64)
+fn make_capturing flag s r big =
+    if flag then \() -> s + deref r + big.a + big.b + big.c + big.d + big.e
+    else \() -> s + deref r + big.a
+
+def cap_owned_move :: bool -> own BigOwned -> (unit -> i64)
+fn cap_owned_move flag big =
+    if flag then \() -> Vec.len (ref big.a) + Vec.len (ref big.b) + Vec.len (ref big.c)
+    else \() -> Vec.len (ref big.a)
+"#;
+    for wasm in [false, true] {
+        let ir = emit_2028(source, wasm);
+        // Unchanged `ref [i64]` across back-edge keeps `!tbaa`.
+        let fwd = function(&ir, "sum_fwd");
+        let (_, fwd_loop) = fwd.split_once("\nloop:\n").expect("sum_fwd loops");
+        assert!(fwd_loop.contains("!tbaa"), "wasm={wasm}\n{fwd}");
+
+        // With a clobbering write, `noalias.scope.decl` is hoisted into `entry:` before `loop:`.
+        let clobber = function(&ir, "sum_fwd_clobber");
+        let (entry, loop_body) = clobber
+            .split_once("\nloop:\n")
+            .expect("sum_fwd_clobber loops");
+        assert!(
+            entry.contains("@llvm.experimental.noalias.scope.decl"),
+            "wasm={wasm}\n{clobber}"
+        );
+        assert!(
+            !loop_body.contains("@llvm.experimental.noalias.scope.decl"),
+            "wasm={wasm}\n{clobber}"
+        );
+        assert!(loop_body.contains("!tbaa"), "wasm={wasm}\n{clobber}");
+
+        // Resliced `ref [i64]` changes across back-edge, so element loads get no TBAA/scope.
+        let reslice = function(&ir, "sum_reslice");
+        assert!(reslice.contains("\nloop:\n"), "wasm={wasm}\n{reslice}");
+        assert!(!reslice.contains("!tbaa"), "wasm={wasm}\n{reslice}");
+        assert!(!reslice.contains("!alias.scope"), "wasm={wasm}\n{reslice}");
+
+        // Capturing lambda gets scalar `noundef`, shared-ref attributes, and 32B+ byval attrs.
+        let cap_header = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define internal ")
+                    && line.contains("@tz.fn.$lambda.")
+                    && line.contains("dereferenceable(40)")
+            })
+            .unwrap_or_else(|| panic!("missing capturing lambda header\n{ir}"));
+        assert!(cap_header.contains("i64 noundef %arg0"), "{cap_header}");
+        assert!(
+            cap_header.contains("readonly align 8 dereferenceable(8) %arg1"),
+            "{cap_header}"
+        );
+        assert!(
+            cap_header
+                .contains("readonly nocapture noundef nonnull align 8 dereferenceable(40) %arg2"),
+            "{cap_header}"
+        );
+
+        // `OwnedMove` (>64B non-Copy) capture gets no attributes on its capture parameter.
+        let owned_cap_header = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define internal ")
+                    && line.contains("@tz.fn.$lambda.")
+                    && !line.contains("dereferenceable(40)")
+            })
+            .unwrap_or_else(|| panic!("missing cap_owned_move lambda header\n{ir}"));
+        assert!(
+            owned_cap_header.contains("(ptr %arg0, "),
+            "{owned_cap_header}"
+        );
     }
 }

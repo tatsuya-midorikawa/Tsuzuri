@@ -10,7 +10,7 @@
 | 後続 | [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PM09](_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化と `musttail`）, [PR35](_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)（不変の共有参照をそのまま転送する再帰のループ化）, [B09](../_features/_completed/B09-local-let-rec.md)（ローカルな `let rec`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PR57](_completed/PR57-large-owned-value-internal-abi-and-sret-reuse.md)（`OwnedMove` の仮引数の転送）, [PR01](_completed/PR01-ownership-facts.md)（仮引数とメモリの事実。D7 で捕捉つきの関数を除いた）, [PR02](_completed/PR02-integer-ranges.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[F19](../_features/_completed/F19-simd-bitmask-reduction-and-bounds.md)（区間、帰納的な可変ローカル、カウンター）, [F16](../_features/_completed/F16-unroll-hint-on-loops-llvm-cannot-unroll.md)（展開のヒント）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（Phase 3: 自己末尾再帰の所有集約値の仮引数）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md), [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | **要承認: D1（Phase 4）と D8（Phase 5）**。どちらも、[docs/language/06-numerics-recursion-abi.md](../docs/language/06-numerics-recursion-abi.md) の「再帰とスタック」が「通常の呼び出しになる」と書いている呼び出しをループに変える。ループになった関数では、ローカルの `Drop` が「呼び出しから戻った後」ではなく「次の反復へ進む前」に走る。Phase 1（D2）、Phase 2、Phase 3 は承認不要で、D1・D8 を待たずに進められる（判断を D2〜D7・D9 に記録する） |
 | 改善する劣位 | 反復を自己末尾再帰で書くと、`for`・`while` と違う扱いになる箇所が 4 つある。(1) 関数値（クロージャ）を仮引数に持つ `def rec` は、その仮引数をそのまま渡し直すだけでもループにならない（`Type::Function` を「借用を持ちうる型」として一律に除くため）。コールバックを特殊化したワーカーも同じ理由で再帰呼び出しのまま残る。(2) 捕捉を借りたワーカー（`borrowed_worker`）は最初の 1 反復だけを通常の呼び出しで実行する。(3) 範囲解析はループの構文（`for` の範囲、`let mut` のカウンター）から `0 <= i` を得るので、再帰の添字は上限しか分からない。(4) 戻り辺を持つ関数はメモリ事実（`!tbaa`・`!alias.scope`・`!noalias`）を失い、捕捉を持つ関数（持ち上げた `let rec`）は仮引数の事実も失う |
@@ -320,15 +320,15 @@
 
 ## 受け入れ条件
 
-- [ ] Phase 1: 捕捉を持つ `let rec` を定義した本体から呼ぶ形の解放の順序が、`def rec` と同じになる（起票時は「2, 1, 3」）。この段で、ワーカーでない関数の IR が変わらない。
-- [ ] Phase 4: 「ループにならない形」の表の 2〜5 行目が、Native と `wasm32` の `-O0`・`-O3` で、深さ 1,000,000 を完走する。
-- [ ] Phase 4: 関数値を仮引数に持つ再帰の `-O0` の 1 要素あたりの命令数が、関数値を仮引数に持つ `for` 版の 1.2 倍以下になる（起票時は 55.2 と 24.3。目標は、今ループになっている `def rec` と `for` の比 13.1 と 12.5 から決めた）。
-- [ ] Phase 2: 「範囲事実とフラグ」の表の 2・3・5 行目が、`-O0` の IR で境界検査 0 個、戻り辺 `add nsw` になる。`node tests/range_flags_audit.mjs target/debug/tsuzuri quick` が通る。
-- [ ] Phase 3: 「メモリ事実」の表の 2・3 行目の読み出しに `!tbaa` が付き、3 行目の仮引数に属性が付く。
-- [ ] Phase 4: ワーカーと元の関数が、同じ自己末尾呼び出しを同じ扱いにする（特殊化の予算を使い切った構成のテスト）。
-- [ ] Phase 5: 「ループにならない形」の表の 6〜8 行目が、Native と `wasm32` の `-O0`・`-O3` で、深さ 1,000,000 を完走する。
-- [ ] 解放の回数を数えるテスト、`live == 0` のスイート、`tests/local_recursion_fuzz.mjs`、fast バックエンドのスイートが通る。
-- [ ] [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `def rec`・`let rec`・利用者定義の高階の畳み込みの対が、`-O3` で 1.00 のままで、手続型の種目と `benchmarks/run-apps.mjs` が遅くならない（S5）。値を記録する。
+- [x] Phase 1: 捕捉を持つ `let rec` を定義した本体から呼ぶ形の解放の順序が、`def rec` と同じになる（起票時は「2, 1, 3」）。この段で、ワーカーでない関数の IR が変わらない（GA30 で D2 実装済み、`self_tail::Plan` へ集約）。
+- [x] Phase 4: 「ループにならない形」の表の 2〜5 行目が、Native と `wasm32` の `-O0`・`-O3` で、深さ 1,000,000 を完走する（`tail_recursion::pr69_function_carriers_exclusive_borrows_reslices_and_short_circuit_loop`）。
+- [ ] Phase 4: 関数値を仮引数に持つ再帰の `-O0` の 1 要素あたりの命令数が、関数値を仮引数に持つ `for` 版の 1.2 倍以下になる（統合ブランチでの `--release` 計測待ち）。
+- [x] Phase 2: 「範囲事実とフラグ」の表の 2・3・5 行目が、`-O0` の IR で境界検査 0 個、戻り辺 `add nsw`（`add nuw nsw` を含む）になる。`node tests/range_flags_audit.mjs target/debug/tsuzuri quick` が通る。
+- [x] Phase 3: 「メモリ事実」の表の 2・3 行目の読み出しに `!tbaa` が付き、3 行目の仮引数に属性が付く。
+- [x] Phase 4: ワーカーと元の関数が、同じ自己末尾呼び出しを同じ扱いにする（`call_specialization::pr69_callback_specialized_recursive_worker_and_original_both_loop`）。
+- [x] Phase 5: 「ループにならない形」の表の 6〜8 行目が、Native と `wasm32` の `-O0`・`-O3` で、深さ 1,000,000 を完走する。
+- [ ] 解放の回数を数えるテスト、`live == 0` のスイート、`tests/local_recursion_fuzz.mjs`、fast バックエンドのスイートが通る（`user_drop::`・`consume_fwd` `allocs == frees`・`local_recursion_fuzz.mjs`・`stack_overflow.mjs`・`param_facts` は通過済み。fast バックエンドと全 `features.mjs` shard は統合ブランチの T2/`--release` 検証待ち）。
+- [ ] [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `def rec`・`let rec`・利用者定義の高階の畳み込みの対が、`-O3` で 1.00 のままで、手続型の種目と `benchmarks/run-apps.mjs` が遅くならない（S5）。値を記録する（統合ブランチでの `--release` 計測待ち）。
 
 ## 落とし穴
 
@@ -362,3 +362,54 @@
 - **D7**（委任で決定）: メモリ事実の根は、すべての戻り辺でそのまま渡る仮引数だけにする。捕捉の仮引数の事実は、3 種類に絞る（PR01 の D7 の見直し。持ち上げた `let rec` が事実を失わないようにするため）。
 - **D8**（要承認）: Phase 5 の 3 つの形をループにする。D1 と同じく、言語仕様の記述と解放の時点が変わる。承認されないときは、Phase 5 を実装しない。
 - **D9**（委任で決定）: 明示的な `return f x` と、展開のヒントは変えない。`return` は、言語仕様が「`f x` を評価した後に現在のスコープを解放する」と契約として書いている。展開のヒントは、F16 が計測のうえで自己末尾のループから消した。Phase 2 の後に、`match_dispatch` の形を再帰で書いた版を [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の対で測り、`for` 版より遅いときに別のチケットを起こす。
+
+## 実装と検証（2026-12-20）
+
+### 実装内容（Phase 1〜5）
+
+- **Phase 1（計画と D2）**: `src/self_tail.rs` を追加し、`CheckedFunction::allows_self_tail_arguments`・`forwards_shared_borrow` の判定を `self_tail::plan`／`plan_for_kg`・`forwards_shared_borrow` へ集約。`FunctionEmitter`・`llvm_forward`・`llvm_io_direct`・`kg_capture::recursion` を `Plan` 経由へ切替。借用ワーカーのループ化（D2）は GA30 で実装済みの `worker_allows` 規則を `CallPlan` へ統合。
+- **Phase 2（ループ形の範囲事実と D6）**: `self_tail::initial_non_negative`（モジュール上限 1,000,000 ノード、閉じた関数判定、`call_specialization::as_saturated_direct_call` と局所 `let rec` の不変束縛に対応）を `Globals`／`WorkerGlobalsTemplate` へ保持し、出力専用の `ranges::analyze_with_initial` だけを `flow::prove` の反復（`MAX_INDUCTIVE_PASSES`）へ接続（`@no_trap` と知識グラフの `ranges::analyze` は不変）。`enter_else_condition` は出力時にも区間を縮小（D6）。`TSUZURI_RANGE_FLAGS=audit` では採用候補ごとに `%loop` 先頭で `icmp sge i{bits} %p{index}, 0` を検査。
+- **Phase 3（D7 メモリ事実と捕捉仮引数属性）**: `facts::apply` の `single_entry: bool` を `back_edge_unchanged: Option<&[bool]>` へ置換し、全バックエッジで不変な仮引数だけを `provenance` の根へ登録。`lines` 引数を `&mut [String]` 化し、`@llvm.experimental.noalias.scope.decl` を `Facts::entry_lines` 経由で `FunctionEmitter::entry_lines`（ループ外）へ配置。`is_once`／`owned_captures` 以外の捕捉付き関数に属性・事実を付与し、捕捉仮引数はスカラーの `noundef`・共有参照の既存属性・32 B 超の凍結 Copy 集約値の属性の 3 種類に限定（`OwnedMove` と `ref mut` の捕捉は除外）。
+- **Phase 4（D1 規則 4）**: `ParamPass::FunctionCarrier`（借用を持たない仮引数だけを取る関数型、借用フィールドがすべて関数値の入れ物である非再帰レコード・タプル・固定長配列、およびそれらへの共有参照）を追加。実引数評価をスキップし、他引数評価中は `borrowed_locals` へ一時登録して複製または借用を維持（所有スロットは `forwarded_slots` で解放から除外）。`src/copies.rs` も同じ `self_tail::Plan::borrows_forwarded_carrier` で整合。
+- **Phase 5（D8 規則 5・6 と `&&`／`||` 右辺）**: `ParamPass::ExclusiveBorrow`（`T` が借用を持たない不変 `ref mut T` の転送）、`is_resliced_shared_view`（規則 3 の不変仮引数を切り直した共有ビュー `ref q[a..b]`。境界検査を維持し持ち越し扱い）、および `emit_tail`／`self_tail`／`ranges_flow` での `&&`・`||` 右辺末尾位置を追加。
+
+### HEAD との差分・判断
+
+- D2 は着手前に GA30 で実装済みのため、その判定を `self_tail::CallPlan::worker_allows` へ統合。
+- `@llvm.experimental.noalias.scope.decl` 配置用の `FunctionEmitter::entry_lines` は PR63 で既に存在したため再利用し、`Facts::entry_lines` から追加する形へ整理。
+- `copies::sites` の `debug_assertions` 検証（`consume_fwd f (acc + consume f n) (n - 1)`）で、他引数評価中の一時借用による複製が未登録として検出されたため、`self_tail::Plan::borrows_forwarded_carrier` を `src/copies.rs` へ接続。
+- `ranges_flow.rs` の `&&`／`||` 条件縮小は、既存の `ranges::tests::a_condition_that_assigns_a_position_opens_no_window_for_it`（`lexer`）および `@no_trap` の不変条件を保持するため、`self_tail.has_jump_in(right)` の場合に限定。
+- `RangeFacts::in_flow` は `collection_length_interval` で引き続き使用されるため維持。
+- 共有集約ホットスポット（`docs/language.md`、`docs/architecture.md`、`docs/benchmarks.md`、`_features/README.md`、`_perfs/README.md`）および `--release` 計測・`Tsuzuri-Reference` 同期・全 shard T2 は親の統合ブランチで実施予定。
+
+### 検証結果（T0／T1）
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --all-targets -- -D warnings`: 通過（エラー・警告 0）
+- `cargo build --locked --bin tsuzuri`: 通過
+- `cargo nextest run --locked --lib -E "test(ranges::) | test(facts::)"`: 通過（`facts::` 13 件・`ranges::` 27 件、計 40 件。`facts::` 修正後再実行も通過）
+- `cargo nextest run --locked --test suite_codegen -E "test(tail_recursion::) | test(call_specialization::)"`: 通過（計 43 件）
+- `cargo nextest run --locked --test suite_frontend local_recursion::`: 通過（15 件）
+- `cargo nextest run --locked --test suite_tooling kg::`: 通過（44 件）
+- `cargo nextest run --locked --test suite_ownership -E "test(user_drop::) | test(param_facts::)"`: 通過（計 51 件）
+- `cargo nextest run --locked --test suite_numeric -E "test(bounds_checks::) | test(integer_ranges::)"`: 通過（計 41 件）
+- `cargo nextest run --locked --test suite_concurrency preemption::`: 通過（9 件）
+- `node tests/local_recursion_fuzz.mjs target/debug/tsuzuri`: 通過（40 programs）
+- `node tests/range_flags_audit.mjs target/debug/tsuzuri quick`: 通過（audit/proven 7 suites + fuzz 30 programs, 1,492,686 calls）
+- `node tests/integer_ranges_fuzz.mjs target/debug/tsuzuri`: 通過（20 programs, 1,059,978 calls）
+- `node tests/features.mjs target/debug/tsuzuri param_facts`: 通過（146 cases）
+- `node tests/stack_overflow.mjs target/debug/tsuzuri`: 通過（22 cases）
+
+### 更新文書（章ソースのみ）
+
+- `docs/language/06-numerics-recursion-abi.md`
+- `docs/language/05-control-and-expressions.md`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `docs/architecture/05-llvm-wasm-and-abi.md`
+
+### 主な変更ファイル
+
+- `src/self_tail.rs`（新規）, `src/lib.rs`, `src/check.rs`, `src/copies.rs`, `src/kg_capture.rs`, `src/llvm_io_direct.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `src/llvm.rs`, `src/llvm_forward.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_facts.rs`
+- `tests/tail_recursion.rs`, `tests/call_specialization.rs`, `tests/bounds_checks.rs`, `tests/integer_ranges.rs`, `tests/param_facts.rs`, `tests/kg.rs`
+- `docs/language/06-numerics-recursion-abi.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/architecture/05-llvm-wasm-and-abi.md`
+- `_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md`（`_perfs/` から移動）

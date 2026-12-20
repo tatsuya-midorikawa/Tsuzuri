@@ -3659,6 +3659,8 @@ fn emit_program_in_sections(
     // Native code always has guaranteed tail calls; WebAssembly only with its tail-call feature.
     let tail_calls = !wasm || instrumentation.wasm_tail_call;
     let recursive_functions: std::sync::Arc<[bool]> = escape::recursive_functions(module).into();
+    let initial_non_negative: std::sync::Arc<BTreeMap<usize, Vec<usize>>> =
+        std::sync::Arc::new(crate::self_tail::initial_non_negative(module));
     let tail_groups: std::sync::Arc<[usize]> = if tail_calls {
         escape::tail_groups(module).into()
     } else {
@@ -3703,6 +3705,7 @@ fn emit_program_in_sections(
         coverage: instrumentation.coverage.cloned(),
         seed: instrumentation.seed,
         recursive_functions,
+        initial_non_negative,
         tail_calls,
         tail_groups,
         wasm_noinline,
@@ -5645,6 +5648,7 @@ struct WorkerGlobalsTemplate {
     coverage: Option<crate::coverage::CoveragePlan>,
     seed: Option<u64>,
     recursive_functions: std::sync::Arc<[bool]>,
+    initial_non_negative: std::sync::Arc<BTreeMap<usize, Vec<usize>>>,
     tail_calls: bool,
     tail_groups: std::sync::Arc<[usize]>,
     wasm_noinline: std::sync::Arc<[bool]>,
@@ -5684,6 +5688,7 @@ impl WorkerGlobalsTemplate {
             coverage: self.coverage.clone(),
             seed: self.seed,
             recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            initial_non_negative: std::sync::Arc::clone(&self.initial_non_negative),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
@@ -6094,6 +6099,8 @@ struct Globals {
     /// once, at its first use.
     statics: BTreeSet<usize>,
     recursive_functions: std::sync::Arc<[bool]>,
+    /// PR69 Phase 2: carried signed integer parameters proven non-negative at all external calls.
+    initial_non_negative: std::sync::Arc<BTreeMap<usize, Vec<usize>>>,
     /// Whether a call that the language guarantees to be a tail call is a `musttail` call (PM09).
     tail_calls: bool,
     /// The group of each function for guaranteed tail calls, `escape::tail_groups`; empty unless
@@ -6177,6 +6184,7 @@ impl Globals {
             coverage: self.coverage.clone(),
             seed: self.seed,
             recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            initial_non_negative: std::sync::Arc::clone(&self.initial_non_negative),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
@@ -6326,6 +6334,7 @@ impl Default for Globals {
             emitted_copies: BTreeSet::new(),
             statics: BTreeSet::new(),
             recursive_functions: std::sync::Arc::new([]),
+            initial_non_negative: std::sync::Arc::default(),
             tail_calls: false,
             tail_groups: std::sync::Arc::new([]),
             wasm_noinline: std::sync::Arc::new([]),
@@ -9465,6 +9474,7 @@ struct FunctionEmitter<'a, 'b> {
     /// `staying_vecs` local; `None` everywhere else.
     vec_max_pushes: Option<usize>,
     ranges: crate::ranges::RangeFacts,
+    self_tail: Option<crate::self_tail::Plan>,
     borrowed_worker: bool,
     builtins: &'b mut Builtins,
     intrinsics: &'b mut BTreeSet<String>,

@@ -96,6 +96,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             array_heap_initializer: false,
             vec_max_pushes: None,
             ranges: crate::ranges::RangeFacts::default(),
+            self_tail: None,
             borrowed_worker: false,
             builtins,
             intrinsics,
@@ -237,11 +238,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
         self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
+        self.self_tail = if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
+            || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
+            || compact_replacement(self.function).is_some()
+        {
+            None
+        } else {
+            crate::self_tail::plan(self.function_id, self.function, &self.module.types())
+        };
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
-        self.ranges = crate::ranges::analyze(
+        let initial = self
+            .globals
+            .initial_non_negative
+            .get(&self.function_id)
+            .map_or(&[][..], Vec::as_slice);
+        self.ranges = crate::ranges::analyze_with_initial(
             self.module,
             self.function,
             self.globals.range_flags != RangeFlags::Off || self.overflow_counted,
+            self.self_tail.as_ref(),
+            initial,
         );
         self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
         self.convention = self.own_convention();
@@ -254,6 +270,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // A14: the parameters pass on to the slot, which owns them; nothing drops here.
             self.dyn_dispatch(slot, slots);
         } else {
+            if self.globals.range_flags == RangeFlags::Audit && self.has_loop_prologue {
+                let candidates: Vec<(usize, u16)> = self
+                    .ranges
+                    .loop_non_negative()
+                    .iter()
+                    .map(|&(index, _, bits)| (index, bits))
+                    .collect();
+                for (index, bits) in candidates {
+                    let pname = self.param_name(index);
+                    let non_negative = self.value(format!("icmp sge i{bits} {pname}, 0"));
+                    self.guard(&non_negative, TrapKind::Overflow);
+                }
+            }
             self.assume_parameter_lengths();
             let passed_on = self.parameters_passed_on();
             for (index, parameter) in self.function.parameters.iter().enumerate() {
@@ -283,15 +312,29 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         debug_assert!(self.has_loop_prologue || self.back_edges.is_empty());
         self.remove_dead_stores();
+        let unchanged_params: Vec<bool> = if self.back_edges.is_empty() {
+            Vec::new()
+        } else {
+            (0..self.function.parameters.len())
+                .map(|index| {
+                    let pname = self.param_name(index);
+                    self.back_edges
+                        .iter()
+                        .all(|(_, values)| values[index] == pname)
+                })
+                .collect()
+        };
         let mut facts = facts::apply(
             self.module,
             self.function,
             &self.allocas,
             &mut self.lines,
-            self.back_edges.is_empty(),
+            (!self.back_edges.is_empty()).then_some(unchanged_params.as_slice()),
             self.globals,
             self.intrinsics,
         );
+        self.entry_lines
+            .extend(std::mem::take(&mut facts.entry_lines));
         if self.convention.is_some() {
             // Part of the result goes to the storage of the caller.
             facts.result = "";
@@ -498,39 +541,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn may_self_tail_call(&self) -> bool {
-        if matches!(self.function.body.kind, TypedExprKind::DynDispatch { .. })
-            || (self.globals.cpu_dispatch && cpu_kernel(self.function).is_some())
-            || compact_replacement(self.function).is_some()
-        {
+        let Some(plan) = &self.self_tail else {
             return false;
-        }
-        self.expr_has_self_tail(&self.function.body, &self.function.body.ty)
-    }
-
-    fn expr_has_self_tail(&self, expression: &TypedExpr, result_type: &Type) -> bool {
-        match &expression.kind {
-            TypedExprKind::Block { result, .. } => self.expr_has_self_tail(result, result_type),
-            TypedExprKind::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                self.expr_has_self_tail(then_branch, result_type)
-                    || self.expr_has_self_tail(else_branch, result_type)
-            }
-            TypedExprKind::Match(m) => m.arms.iter().any(|arm| {
-                self.ty(&arm.body.ty) == self.ty(result_type)
-                    && self.expr_has_self_tail(&arm.body, result_type)
-            }),
-            TypedExprKind::Call(callee, arguments) => {
-                self.is_self(callee, arguments) && arguments.len() == self.function.parameters.len()
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
-                self.function.parameters.len() == 1
-                    && self.is_self(callee, std::slice::from_ref(argument.as_ref()))
-            }
-            _ => false,
-        }
+        };
+        let borrowed = self.borrowed_param_flags();
+        let types = self.module.types();
+        plan.has_jump_for(self.function, &types, &borrowed)
     }
 
     /// The body of an ordinary function, whose parameters are bound. A native build with CPU
@@ -1539,23 +1555,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         created_virtual
     }
 
-    /// Whether a call of `callee` with `arguments` jumps back to the start of this function. A
-    /// parameter that carries a borrow rules that out unless it is a borrowed capture of a `let rec`
-    /// (B09) or an immutable shared-reference parameter forwarded unchanged, both of which point
-    /// outside the frame that the jump reuses. In a worker that borrows parameters or function values
-    /// from its caller, each of these parameters must also be passed on unchanged (`passes_on`) or
-    /// have a type that needs no drop: another value of a type that needs drop would be borrowed in
-    /// the first round and owned in the next, so that call stays an ordinary call of the function
-    /// (GA30, PR69 D2).
-    pub(in crate::llvm) fn is_self(&self, callee: &TypedExpr, arguments: &[TypedExpr]) -> bool {
+    /// Whether `expression` is a self-tail call that jumps back to `%loop` according to
+    /// `self.self_tail` and this worker's borrowed parameters (PR69 D2/D3).
+    pub(in crate::llvm) fn is_self_expr(&self, expression: &TypedExpr) -> bool {
+        let Some(plan) = &self.self_tail else {
+            return false;
+        };
+        let borrowed = self.borrowed_param_flags();
         let types = self.module.types();
-        matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if id == self.function_id)
-            && self.function.allows_self_tail_arguments(arguments, &types)
-            && arguments.iter().enumerate().all(|(index, argument)| {
-                !self.borrows_parameter(&self.function.parameters[index])
-                    || self.passes_on(index, argument)
-                    || !self.function.signature.parameters[index].needs_drop(&types)
-            })
+        plan.is_jump_for(expression, self.function, &types, &borrowed)
+    }
+
+    fn has_self_tail_in(&self, expression: &TypedExpr) -> bool {
+        let Some(plan) = &self.self_tail else {
+            return false;
+        };
+        let borrowed = self.borrowed_param_flags();
+        let types = self.module.types();
+        plan.has_jump_in_for(expression, self.function, &types, &borrowed)
+    }
+
+    /// Per-parameter mask of whether this worker borrows the parameter (or a function value in a
+    /// field of it) from its caller (`specialized`).
+    fn borrowed_param_flags(&self) -> Vec<bool> {
+        self.function
+            .parameters
+            .iter()
+            .map(|parameter| self.borrows_parameter(parameter))
+            .collect()
     }
 
     /// Whether this worker borrows `parameter`, or a function value in a field of it, from its caller
@@ -1563,16 +1590,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     fn borrows_parameter(&self, parameter: &Local) -> bool {
         self.borrowed_locals.contains(&parameter.id)
             || self.borrowed_field_paths.contains_key(&parameter.id)
-    }
-
-    /// Whether `argument`, in a self call that `allows_self_tail_arguments` accepts, passes
-    /// parameter `index` on unchanged: a type that carries a borrow is accepted only that way
-    /// (itself or a reborrow of it, PR35), and any other argument is the immutable parameter itself.
-    fn passes_on(&self, index: usize, argument: &TypedExpr) -> bool {
-        let parameter = &self.function.parameters[index];
-        self.function.signature.parameters[index].carries_loans(&self.module.types())
-            || !parameter.mutable
-                && matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id)
     }
 
     fn contains_mutable_ref(ty: &Type, module: &CheckedModule) -> bool {
@@ -1879,33 +1896,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut rebinds = false;
         let mut stack = vec![&self.function.body];
         while let Some(expr) = stack.pop() {
-            match &expr.kind {
-                TypedExprKind::Call(callee, args)
-                    if self.is_self(callee, args)
-                        && args.len() == self.function.parameters.len() =>
-                {
-                    let arg = &args[param_index];
-                    let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
-                        || (!param_mutable
-                            && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
-                    if !caller_owned {
-                        rebinds = true;
-                        break;
-                    }
+            let args = match &expr.kind {
+                TypedExprKind::Call(_, args) if self.is_self_expr(expr) => Some(args.as_slice()),
+                TypedExprKind::Binary(BinaryOp::Pipe, arg, _) if self.is_self_expr(expr) => {
+                    Some(std::slice::from_ref(arg.as_ref()))
                 }
-                TypedExprKind::Binary(BinaryOp::Pipe, arg, callee)
-                    if self.function.parameters.len() == 1
-                        && self.is_self(callee, std::slice::from_ref(arg.as_ref())) =>
-                {
-                    let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
-                        || (!param_mutable
-                            && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
-                    if !caller_owned {
-                        rebinds = true;
-                        break;
-                    }
+                _ => None,
+            };
+            if let Some(args) = args
+                && args.len() == self.function.parameters.len()
+            {
+                let arg = &args[param_index];
+                let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                    || (!param_mutable
+                        && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+                if !caller_owned {
+                    rebinds = true;
+                    break;
                 }
-                _ => {}
             }
             let _ = expr.try_for_each_child(&mut |child| {
                 stack.push(child);
@@ -2099,7 +2107,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.instruction(format!("ret {result} {call}"));
     }
 
-    pub(in crate::llvm) fn emit_self_tail_jump(&mut self, arguments: &[TypedExpr]) {
+    pub(in crate::llvm) fn emit_self_tail_jump(
+        &mut self,
+        expression: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) {
         enum Argument {
             Value(String),
             Arithmetic(String),
@@ -2110,26 +2122,57 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             /// A new value for the slot of the parameter.
             Home(String, Type, String),
         }
+        let call_plan = self
+            .self_tail
+            .as_ref()
+            .and_then(|plan| plan.call(expression))
+            .cloned()
+            .expect("self-tail jump must exist in self_tail plan");
         let mut pending = Vec::with_capacity(arguments.len());
         let mut forwarded_slots = BTreeSet::new();
-        // A23: under the overflow report a helper of the program (`def plus a b = a + b`) stays a
-        // call, so its arithmetic is reported by the helper's own body and policy; the compiler's
-        // `Add.add` is the operator itself, as in `binary`.
-        let reporting = self.globals.overflow.is_some();
-        for (index, argument) in arguments.iter().enumerate() {
-            let parameter = &self.function.parameters[index];
-            if self.borrows_parameter(parameter) && self.passes_on(index, argument) {
-                // The next round takes this round's value again (a reborrow is the same pointer). Taking
-                // it out of its slot would clone what the caller keeps, which no round then drops. What
-                // the value owns beside that goes on with it, so this round does not drop its slot.
-                // Another value, of a type that needs no drop (`is_self`), is evaluated below like the
-                // argument of any other parameter.
+        let mut temp_borrowed = Vec::new();
+        let mut skip_eval = Vec::with_capacity(arguments.len());
+        for (index, parameter) in self.function.parameters.iter().enumerate() {
+            let pass = call_plan.pass(index);
+            let direct_carrier = matches!(
+                pass,
+                crate::self_tail::ParamPass::FunctionCarrier
+                    | crate::self_tail::ParamPass::ExclusiveBorrow
+            );
+            let skip =
+                direct_carrier || (self.borrows_parameter(parameter) && call_plan.forwards(index));
+            if skip {
                 if !self.borrowed_locals.contains(&parameter.id)
                     && let Some(slot) = self.locals.get(&parameter.id)
                 {
                     forwarded_slots.insert(slot.clone());
                 }
-                pending.push(Argument::Value(self.param_name(index)));
+                if direct_carrier && self.borrowed_locals.insert(parameter.id) {
+                    // Keep forwarded carrier parameters borrowed while sibling arguments evaluate
+                    // so they are cloned rather than moved or consumed (PR65 / PR69 D1).
+                    temp_borrowed.push(parameter.id);
+                }
+            }
+            skip_eval.push(skip);
+        }
+        // A23: under the overflow report a helper of the program (`def plus a b = a + b`) stays a
+        // call, so its arithmetic is reported by the helper's own body and policy; the compiler's
+        // `Add.add` is the operator itself, as in `binary`.
+        let reporting = self.globals.overflow.is_some();
+        for (index, argument) in arguments.iter().enumerate() {
+            if skip_eval[index] {
+                if self.homes.contains_key(&index) {
+                    pending.push(Argument::Left);
+                } else if matches!(
+                    facts::promoted_param(&self.function.signature.parameters[index], self.module),
+                    Some(facts::PromotedParam::OwnedMove { .. })
+                ) {
+                    let pname = self.param_name(index);
+                    forwarded_slots.insert(pname.clone());
+                    pending.push(Argument::PromotedDirect(pname));
+                } else {
+                    pending.push(Argument::Value(self.param_name(index)));
+                }
                 continue;
             }
             // No jump may leave the value behind in a slot that no local has any more.
@@ -2249,6 +2292,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 pending.push(Argument::Value(self.expression(argument)));
             }
         }
+        for id in temp_borrowed {
+            self.borrowed_locals.remove(&id);
+        }
         // Compute arithmetic operands before drops, then drop all frame locals (including any
         // unconsumed old `OwnedMove` parameter slots), then write promoted values into their
         // entry-block self-tail slots for the back-edge phi.
@@ -2340,17 +2386,44 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.scopes.pop();
                 self.ranges.leave_condition(facts);
             }
-            TypedExprKind::Call(callee, arguments)
-                if self.is_self(callee, arguments)
+            TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
+                if self.has_self_tail_in(right) =>
+            {
+                let test = self.with_temp_scope(|this| this.expression(left));
+                let shortcut = self.label();
+                let evaluate_right = self.label();
+                let result = if *op == BinaryOp::And {
+                    self.branch(&test, &evaluate_right, &shortcut);
+                    "0"
+                } else {
+                    self.branch(&test, &shortcut, &evaluate_right);
+                    "1"
+                };
+                self.begin(&shortcut);
+                self.drop_all();
+                self.instruction(format!("ret i1 {result}"));
+                self.begin(&evaluate_right);
+                self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
+                let facts = if *op == BinaryOp::And {
+                    self.ranges.enter_condition(self.module, left)
+                } else {
+                    self.ranges.enter_else_condition(self.module, left)
+                };
+                self.scopes.push(Vec::new());
+                self.tail(right);
+                self.scopes.pop();
+                self.ranges.leave_condition(facts);
+            }
+            TypedExprKind::Call(_, arguments)
+                if self.is_self_expr(expression)
                     && arguments.len() == self.function.parameters.len() =>
             {
-                self.emit_self_tail_jump(arguments);
+                self.emit_self_tail_jump(expression, arguments);
             }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
-                if self.is_self(callee, std::slice::from_ref(argument.as_ref()))
-                    && self.function.parameters.len() == 1 =>
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, _)
+                if self.is_self_expr(expression) && self.function.parameters.len() == 1 =>
             {
-                self.emit_self_tail_jump(std::slice::from_ref(argument.as_ref()));
+                self.emit_self_tail_jump(expression, std::slice::from_ref(argument.as_ref()));
             }
             TypedExprKind::Call(callee, arguments)
                 if self.guaranteed_tail(callee, arguments).is_some() =>

@@ -136,7 +136,9 @@ fn preserves_floating_arithmetic_order_and_ordinary_call_fallbacks() {
          fn rec f value n = if n == 0 then *value else f value (n - 1)",
         "f",
     );
-    assert!(exclusive_borrow.contains("call fastcc i64 @tz.fn.Main.f("));
+    // PR69 Phase 5 (D8): unchanged `ref mut T` (where `T` carries no loans) now loops.
+    assert!(exclusive_borrow.contains("br label %loop"));
+    assert!(!exclusive_borrow.contains("call fastcc i64 @tz.fn.Main.f("));
     let ordinary = function_ir(
         "def step :: i64 -> i64\nfn step n = n ^ 13
          def rec f :: i64 -> i64 -> i64
@@ -786,6 +788,22 @@ fn loops_unchanged_shared_borrow_parameters_and_preserves_sound_fallbacks() {
             "def rec f :: ref [i64] -> own i64 -> i64\nfn rec f values n = if n == 0 then values.length else { let local = [n]; f (ref local) (n - 1) }",
         ),
         (
+            "shared borrow of mutex carrying closures",
+            "def rec f :: ref Mutex<[unit -> i64]> -> own i64 -> i64\nfn rec f cell n = if n == 0 then Mutex.with_lock cell (\\slot -> slot[0] ()) else f cell (n - 1)",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(
+            body.contains("call fastcc i64 @tz.fn.Main.f("),
+            "{label}\n{body}"
+        );
+        assert_eq!(body.matches("br label %loop").count(), 0, "{label}\n{body}");
+    }
+
+    // PR69 Phase 4 (D1) & Phase 5 (D8): resliced shared views, unchanged `ref mut T`, and shared
+    // borrows of function-value carriers loop instead of calling themselves.
+    for (label, source) in [
+        (
             "subslice argument",
             "def rec f :: ref [i64] -> own i64 -> i64\nfn rec f values acc = if values.length == 0 then acc else f (ref values[1..<values.length]) (acc + values[0])",
         ),
@@ -797,17 +815,16 @@ fn loops_unchanged_shared_borrow_parameters_and_preserves_sound_fallbacks() {
             "shared borrow of closure",
             "def rec f :: ref (i64 -> i64) -> own i64 -> i64\nfn rec f step n = if n == 0 then (deref step) 0 else f step (n - 1)",
         ),
-        (
-            "shared borrow of mutex carrying closures",
-            "def rec f :: ref Mutex<[unit -> i64]> -> own i64 -> i64\nfn rec f cell n = if n == 0 then Mutex.with_lock cell (\\slot -> slot[0] ()) else f cell (n - 1)",
-        ),
     ] {
         let body = function_ir(source, "f");
         assert!(
-            body.contains("call fastcc i64 @tz.fn.Main.f("),
+            !body.contains("call fastcc i64 @tz.fn.Main.f("),
             "{label}\n{body}"
         );
-        assert_eq!(body.matches("br label %loop").count(), 0, "{label}\n{body}");
+        assert!(
+            body.matches("br label %loop").count() >= 2,
+            "{label}\n{body}"
+        );
     }
 
     // Mixed branches: forwarding `values` jumps to `%loop`, while passing `ref local` stays an
@@ -1405,6 +1422,155 @@ test "100k rounds of a state that comes back, and of a pair that trades places, 
             "wasm={wasm}\n{swap}"
         );
     }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn pr69_function_carriers_exclusive_borrows_reslices_and_short_circuit_loop() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // Looping IR shapes for PR69 Phase 4 (rule 4) and Phase 5 (rules 5, 6, && / ||).
+    for (label, source) in [
+        (
+            "function value parameter",
+            "def rec f :: own (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64\nfn rec f step acc n = if n == 0 then acc else f step (step acc n) (n - 1)",
+        ),
+        (
+            "record of function values",
+            "record Ops { step: i64 -> i64 -> i64 }\ndef rec f :: own Ops -> own i64 -> own i64 -> i64\nfn rec f ops acc n = if n == 0 then acc else f ops (ops.step acc n) (n - 1)",
+        ),
+        (
+            "tuple of function value",
+            "def rec f :: own ((i64 -> i64 -> i64) * i64) -> own i64 -> own i64 -> i64\nfn rec f pair acc n = if n == 0 then acc else { let (step, k) = pair; f pair (step acc (n + k)) (n - 1) }",
+        ),
+        (
+            "fixed array of function values",
+            "def rec f :: own [i64 -> i64; 1] -> own i64 -> own i64 -> i64\nfn rec f steps acc n = if n == 0 then acc else f steps (acc + (steps[0] n)) (n - 1)",
+        ),
+        (
+            "shared ref to function value",
+            "def rec f :: ref (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64\nfn rec f step acc n = if n == 0 then acc else f step ((deref step) acc n) (n - 1)",
+        ),
+        (
+            "and / or right-hand side",
+            "def rec f :: ref [i64] -> own i64 -> own i64 -> bool\nfn rec f xs i limit = i >= xs.length || (xs[i] < limit && f xs (i + 1) limit)",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(body.contains("br label %loop"), "{label}\n{body}");
+        assert!(!body.contains("@tz.fn.Main.f("), "{label}\n{body}");
+    }
+
+    // Sound fallbacks that must stay ordinary calls.
+    for (label, source) in [
+        (
+            "different function value passed",
+            "def rec f :: own (i64 -> i64) -> own (i64 -> i64) -> own i64 -> i64\nfn rec f a b n = if n == 0 then a 0 else f b a (n - 1)",
+        ),
+        (
+            "function value with borrowing parameter",
+            "def rec f :: own (ref i64 -> i64) -> own i64 -> i64\nfn rec f g n = if n == 0 then g (ref n) else f g (n - 1)",
+        ),
+        (
+            "mutable function value parameter",
+            "def rec f :: own (i64 -> i64) -> own (i64 -> i64) -> own i64 -> i64\nfn rec f mut g h n = if n == 0 then g 0 else { g = h; f g h (n - 1) }",
+        ),
+        (
+            "exclusive ref to borrowing value",
+            "def rec f :: ref mut (ref i64) -> own i64 -> i64\nfn rec f p n = if n == 0 then deref (deref p) else f p (n - 1)",
+        ),
+    ] {
+        let body = function_ir(source, "f");
+        assert!(
+            body.contains("call fastcc i64 @tz.fn.Main.f("),
+            "{label}\n{body}"
+        );
+        assert_eq!(body.matches("br label %loop").count(), 0, "{label}\n{body}");
+    }
+
+    // Constant-stack execution at depth 1,000,000 (Native & wasm32, -O0 & -O3) plus
+    // sibling consumption of a forwarded closure value with live == 0.
+    let runtime = r#"
+record Ops { step: i64 -> i64 -> i64 }
+
+def rec hof :: own (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64
+fn rec hof step acc n =
+    if n == 0 then acc else hof step (step acc n) (n - 1)
+
+def rec rec_ops :: own Ops -> own i64 -> own i64 -> i64
+fn rec rec_ops ops acc n =
+    if n == 0 then acc else rec_ops ops (ops.step acc n) (n - 1)
+
+def rec ref_fn :: ref (i64 -> i64 -> i64) -> own i64 -> own i64 -> i64
+fn rec ref_fn step acc n =
+    if n == 0 then acc else ref_fn step ((deref step) acc n) (n - 1)
+
+def rec bump :: ref mut i64 -> own i64 -> i64
+fn rec bump value n =
+    if n == 0 then deref value
+    else
+        deref value = deref value + 1
+        bump value (n - 1)
+
+def rec slice_sum :: ref [i64] -> own i64 -> i64
+fn rec slice_sum values acc =
+    if values.length == 0 then acc
+    else slice_sum (ref values[1..<values.length]) (acc + values[0])
+
+def rec all_small :: ref [i64] -> own i64 -> own i64 -> bool
+fn rec all_small xs i limit =
+    i >= xs.length || (xs[i] < limit && all_small xs (i + 1) limit)
+
+def consume :: own (i64 -> i64) -> i64 -> i64
+fn consume f x = f x
+
+def rec consume_fwd :: own (i64 -> i64) -> own i64 -> own i64 -> i64
+fn rec consume_fwd f acc n =
+    if n == 0 then acc else consume_fwd f (acc + consume f n) (n - 1)
+
+def make_ops :: own i64 -> Ops
+fn make_ops bias = Ops { step: \a b -> a + 1 + bias }
+
+def make_adder :: own i64 -> (i64 -> i64)
+fn make_adder bias = \x -> x + bias
+
+test "depth 1000000 loops and sibling closure consume keeps live == 0" =
+    let n = 1000000
+    let ops = make_ops 0
+    let step = \a b -> a + 1
+    let r1 = hof step 0 n
+    let r2 = rec_ops ops 0 n
+    let r3 = ref_fn (ref step) 0 n
+    let mut counter = 0
+    let r4 = bump (ref mut counter) n
+    let xs = new [i64](n, \_ -> 1)
+    let r5 = slice_sum (ref xs) 0
+    let r6 = all_small (ref xs) 0 2
+    let start = Alloc.snapshot ()
+    let r7 = consume_fwd (make_adder 1) 0 1000
+    let used = Alloc.since start
+    Test.is_true (r1 == n && r2 == n && r3 == n && r4 == n && r5 == n && r6 && r7 == 501500 && used.allocs == used.frees)
+"#;
+    let module = analyze(runtime).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
             let report = run_tests(

@@ -82,12 +82,19 @@ fn sites_of(
         } else {
             BTreeSet::new()
         };
+        let types = module.types();
+        let self_tail = crate::self_tail::plan(index, function, &types);
         let mut seen = BTreeSet::new();
         for read in reads {
+            let tail_borrowed = self_tail
+                .as_ref()
+                .zip(read.local)
+                .is_some_and(|(plan, id)| plan.borrows_forwarded_carrier(function, read.span, id));
             if read.local.is_some_and(|id| {
                 (single.contains(&id)
                     || (read.kind == CopyKind::Local && last_uses.moves_read_at(read.span, id)))
                     && !lent.contains(&id)
+                    && !tail_borrowed
             }) {
                 continue;
             }
