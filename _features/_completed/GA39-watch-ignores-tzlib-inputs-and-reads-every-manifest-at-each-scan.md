@@ -10,7 +10,7 @@
 | 後続 | [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（「残した制約」の 1 つ目）, [E31](_completed/E31-manifest-target-sources-and-check-target.md)（レビュー指摘への対応の 8）, [PB06](../_perfs/_completed/PB06-build-server.md)（`watch` の監視の仕組み）, [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md)・[GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（同じ `observe` を変える） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 5 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（監視の対象を足し、走査で開くファイルを減らす。各実行の出力は変えない） |
 | 影響 | `[dependencies]` に `.tzlib`（`path = "vendor/x.tzlib"`）を持つプロジェクトの `watch`、`.tzlib` を入力にした `watch check`。走査の費用は、マニフェストを持つすべてのプロジェクトの `watch` |
@@ -53,10 +53,10 @@
 
 ## 受け入れ条件
 
-- [ ] 「現状」の再現の 2 つで、置き換えの後に再実行され、単独の `check` と同じ診断が出る。
-- [ ] 読み込みに成功した後の走査が、マニフェストを開かない。
-- [ ] `node tests/watch.mjs target/debug/tsuzuri` と `src/watch.rs` の単体テストが通る。
-- [ ] `docs/architecture/02-build-cache-and-platform.md` が新しい動作を書いている。
+- [x] 「現状」の再現の 2 つで、置き換えの後に再実行され、単独の `check` と同じ診断が出る。
+- [x] 読み込みに成功した後の走査が、マニフェストを開かない。
+- [x] `node tests/watch.mjs target/debug/tsuzuri` と `src/watch.rs` の単体テストが通る。
+- [x] `docs/architecture/02-build-cache-and-platform.md` が新しい動作を書いている。
 
 ## 落とし穴
 
@@ -66,3 +66,10 @@
 ## 対象外
 
 - `.tzlib` の URL 依存と registry の `.tzlib`（ストアにあり、プロジェクトのファイルではない。`tsuzuri fetch` で変わる）。
+
+## 実装と検証
+
+- `src/watch.rs`: `Entry` を `EntryContent::Text(String)` / `EntryContent::Archive { len: u64, sha256: [u8; 32] }` に変更し、`observe` で `Project::archive_files`（入力と path 依存の `.tzlib`）を `cache::Sha256`（64 MiB 上限のストリーミング読み込み）で stamp・hash する。`after_run` と `poll_with` で長さと SHA-256 を比較する。Windows 等の `read_all` 環境では毎秒最大 64 MiB のディスク I/O を避けるため `EntryContent::Archive` の無条件再読をスキップ（stamp 変化・非通常ファイル・`verify_after` では検証）。仮想ソースは引き続き監視しない。`Observation::sources` に読み込み済みマニフェストの `[sources]` を保持し、`discover` は初回と失敗後のみ `Tsuzuri.toml` を開く。
+- テスト: `src/watch.rs` の `a_tzlib_that_is_read_in_memory_is_not_watched` を更新し、`replacing_an_input_tzlib_triggers_a_change_but_identical_rewrite_does_not` と `discover_after_successful_load_does_not_open_manifest_and_observe_refreshes_sources`（Unix）を追加。`tests/watch.mjs` に依存 `.tzlib` と入力 `.tzlib` 差し替えの E2E テストを追加。
+- 文書: `docs/architecture/02-build-cache-and-platform.md` の 3 か所を更新。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib -E 'test(/^watch::/)'`（20/20）、`cargo build --locked --bin tsuzuri && node tests/watch.mjs target/debug/tsuzuri` 通過。
