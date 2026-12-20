@@ -8140,6 +8140,48 @@ fn fmt_leaves_a_path_dependency_with_a_parent_part_alone() {
     );
 }
 
+#[test]
+fn fmt_excludes_directory_dependency_named_tzlib_even_when_cwd_has_matching_file() {
+    let scratch = Scratch::new("ga38-fmt-tzlib-named-dir");
+    let raw = "def  raw ::   i64\nfn raw   =  1\n";
+    let manifest = format!(
+        "{}\n[dependencies]\ndep = {{ path = \"vendor/dep.tzlib\" }}\n",
+        sources_manifest("wasm = [\"Web\"]\n")
+    );
+    // Regular file at cwd-relative `vendor/dep.tzlib`, while `app/vendor/dep.tzlib` is a directory
+    // dependency holding its own manifest and a transitive path dependency.
+    scratch.write("vendor/dep.tzlib", "not a package\n");
+    write_files(
+        &scratch,
+        "app",
+        &[
+            ("Tsuzuri.toml", manifest.as_str()),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ("Web/Api.tz", UNIT),
+            (
+                "vendor/dep.tzlib/Tsuzuri.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[dependencies]\ninner = { path = \"inner\" }\n",
+            ),
+            ("vendor/dep.tzlib/Raw.tz", raw),
+            (
+                "vendor/dep.tzlib/inner/Tsuzuri.toml",
+                "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n",
+            ),
+            ("vendor/dep.tzlib/inner/Deep.tz", raw),
+        ],
+    );
+    assert_success(&scratch.here(&["fmt", "--check", "app"]));
+    assert_success(&scratch.here(&["fmt", "app"]));
+    assert_eq!(
+        fs::read_to_string(scratch.path("app/vendor/dep.tzlib/Raw.tz")).unwrap(),
+        raw
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.path("app/vendor/dep.tzlib/inner/Deep.tz")).unwrap(),
+        raw
+    );
+}
+
 const BACKEND_MANIFEST: &str = "[package]\nname = \"backend\"\nversion = \"1.0.0\"\n\n[sources]\nexcludes = [\"docs\", \"examples/demo\"]\nmacos = [\"MacOS\"]\nwindows = [\"Windows\"]\n";
 /// The module `Backend::Platform::Os` of each operating system: one name with another type,
 /// so that code that uses it checks for one of the two targets only.

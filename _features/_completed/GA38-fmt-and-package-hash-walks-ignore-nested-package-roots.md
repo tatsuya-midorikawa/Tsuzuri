@@ -10,7 +10,7 @@
 | 後続 | [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（D7 と、レビュー指摘への対応の 1。「残した課題」の 1 つ目）, [E04](_completed/E04-packages.md)・[E10](_completed/E10-package-registry.md)（パッケージのファイルと内容のハッシュ）, [GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)（`watch` の `discover` も同じ走査を使う） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 7 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（`fmt` の対象を、読み込みと同じパッケージのファイルにそろえる） |
 | 影響 | `Tsuzuri.toml` に `[sources]` がある、中に path 依存のパッケージを置いたディレクトリの `fmt` と `fmt --check` |
@@ -64,11 +64,19 @@ $ tsuzuri fmt multi                # vendor/dep2/Raw.tz を書き換える
 
 ## 受け入れ条件
 
-- [ ] 「現状」の再現で、`fmt --check multi` が通り、`fmt multi` が `vendor/dep2/Raw.tz` を変えない。
-- [ ] `package_sha256` の前提が、関数の文書と設計文書に書いてある。
-- [ ] `node tests/packages.mjs target/debug/tsuzuri` が通る。
+- [x] 「現状」の再現で、`fmt --check multi` が通り、`fmt multi` が `vendor/dep2/Raw.tz` を変えない。
+- [x] `package_sha256` の前提が、関数の文書と設計文書に書いてある。
+- [x] `node tests/packages.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - path 依存を持つパッケージの公開と、ストアのパッケージの path 依存（今の規則では拒否される）。
 - `watch` の `discover` の走査（[GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)。読み込みの結果のルートを使う）。
+
+## 実装と検証
+
+- `src/driver.rs`: `format_sources` で、直接および間接の path 依存（`.tzlib` を除く）を宣言元ディレクトリからの相対パスで再帰的に解決（正準パス集合で循環停止、lockfile・ネットワーク不使用）して `package_roots` に渡す。依存でない下位ディレクトリは引き続き整形対象。
+- `src/fetch.rs`: `package_sha256` の不変条件と将来の変更箇所を doc コメントに明記。
+- 文書: `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md` を更新。
+- テスト: `tests/packages.mjs` に推移的 path 依存 `vendor/dep2/Raw.tz` と非依存下位ディレクトリ `helper/Helper.tz` の検証を追加。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo build --locked --bin tsuzuri && node tests/packages.mjs target/debug/tsuzuri` 通過。
