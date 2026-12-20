@@ -553,9 +553,8 @@ fn warnings_and_decisions_of_the_whole_program_are_those_of_the_full_analysis() 
     assert_eq!(scratch.fails("E1029"), Ran::FullAfterSummary);
 }
 
-/// A text of the dependency that spells a name of the root package could mean it: a function
-/// that does stays with the functions that can name it, and a declaration outside the functions
-/// that does leaves nothing out (PB27 Phase 3).
+/// Under E30 package scoping, a dependency cannot resolve root names by spelling (PB52), so
+/// colliding names in function bodies or declarations outside functions still use reduced analysis.
 #[test]
 fn a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it() {
     let scratch = project("names");
@@ -565,23 +564,16 @@ fn a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it() {
         "app/Main.tz",
         &format!("{MAIN}\nrecord Pair {{ one: i64 }}\n"),
     );
-    assert_eq!(
-        scratch.checks(),
-        (Ran::FullAfterSummary, Ran::FullAfterSummary)
-    );
-    // A module of the root with the name of one of the dependency: only the body of
-    // `Extra.reach` spells it, and nothing names `reach`.
+    assert_eq!(scratch.checks(), (Ran::FullAfterSummary, Ran::Reduced));
+    // A module of the root with the name of one of the dependency.
     scratch.write("app/Main.tz", MAIN);
     scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x\n");
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // A body of the root decides what the function that spells the name means: an edit of it
-    // is still analyzed without the other functions.
     scratch.write("app/Shapes.tz", "def helper :: i64 -> i64 = \\x -> x + 1\n");
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
     fs::remove_file(scratch.path("app/Shapes.tz")).unwrap();
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // A type of the root that the bodies of two functions of the dependency spell, in a string
-    // and in a comment: they stay, with `chain`, which can name one of them.
+    // A type of the root whose name appears in dependency function bodies (strings/comments).
     scratch.write(
         "sdk/Words.tz",
         "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + str x\n\ndef chain :: i64 -> string = \\x -> label x\n\ndef noted :: i64 -> i64 = \\x ->\n    // Marker\n    x\n\ndef apart :: i64 -> i64 = \\x -> x\n",
@@ -591,13 +583,13 @@ fn a_dependency_that_spells_a_name_of_the_root_keeps_what_could_reach_it() {
         &format!("{MAIN}\nrecord Marker {{ value: i64 }}\n"),
     );
     assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
-    // A constant of the dependency that can name such a function is read by functions that do
-    // not name the function: nothing is left out.
+    // Even when a constant and an instance method sit outside removable functions and reference
+    // the function spelling `Marker`, PB52 keeps using reduced analysis.
     scratch.write(
         "sdk/Words.tz",
         "def label :: i64 -> string = \\x ->\n    let name = \"Marker\"\n    name + str x\n\nconst Width: i64 = 3\n\ninstance Display<Wrapped> {\n    fn display wrapped = label wrapped.value\n}\n\nrecord Wrapped { value: i64 }\n",
     );
-    assert_eq!(scratch.checks(), (Ran::Full, Ran::FullAfterSummary));
+    assert_eq!(scratch.checks(), (Ran::Full, Ran::Reduced));
 }
 
 /// PB27 Phase 4: an error in a source of the root package is reported from the analysis without
@@ -929,14 +921,10 @@ fn a_dependency_with_a_generic_builder_or_recognizer_uses_reduced_analysis() {
     assert_eq!(scratch.graphs(), (Some(0), Ran::Reduced));
 }
 
-/// PB29 Phase 2: a dependency function that spells a name of the root (`Summary::reaching`) is
-/// retained and checked fresh in reduced analysis, so its facts follow edits to the root body
-/// without falling back to full analysis.
-///
-/// A dependency cannot name a module of the package that depends on it (E30), so `near` reaches
-/// the code of the root through a class of its own package, which the root gives an instance.
-/// Its text spells `Tools`, the module of that class, which is also the name of a module of the
-/// root: that keeps it among the functions of `Summary::reaching`.
+/// PB29 Phase 2 / PB52: a dependency function reached through a class instance implemented in the
+/// root package stays in reduced analysis because `Main.tz` calls `Sdk::Near.near` directly (not
+/// because `near` spells the colliding module name `Tools`), and its facts still follow edits to
+/// the root instance body identically to a full analysis.
 #[test]
 fn a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis() {
     let scratch = project("graph-reaching");
@@ -987,6 +975,245 @@ fn a_graph_with_a_dependency_that_reaches_the_root_uses_reduced_analysis() {
         facts(&scratch)
     );
     assert_eq!(scratch.checks(), (Ran::Reduced, Ran::Reduced));
+}
+
+/// PB52 Phase 1: verifies that a dependency package cannot resolve declarations of the root
+/// package through any E30 name path, and locks down the 5 cross-package leaks fixed in PB52:
+/// `extern category` direct path lookup, implicit computation builder resolution, `is_namespace`
+/// prefix scan, `empty_block_is_computation` lowercase record check, and scoped-pipe builder check.
+#[test]
+fn dependency_cannot_resolve_root_names_across_package_scope() {
+    let base_app = [
+        ("app/Tsuzuri.toml", APP),
+        ("app/Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        (
+            "app/AppMod.tz",
+            "namespace AppNs\n\
+record RootRec { x: i64 }\n\
+union RootUnion = RootCase of i64\n\
+type RootAlias = i64\n\
+extern type RootHandle\n\
+def (|RootPat|_|) :: i64 -> bool = \\v -> v > 0\n\
+def root_fn :: i64 -> i64 = \\x -> x\n",
+        ),
+        (
+            "app/AppClass.tt",
+            "class RootClass<'a> {\n    def root_m :: 'a -> i64\n}\n",
+        ),
+        (
+            "app/AppBuilder.tc",
+            "@alias rootb\ndef Return :: 'a -> 'a = \\x -> x\ndef Bind :: 'a -> ('a -> 'b) -> 'b = \\x f -> f x\n",
+        ),
+        ("sdk/Tsuzuri.toml", SDK),
+    ];
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "mod_path",
+            "def f :: i64 -> i64 = \\x -> AppNs::AppMod.root_fn x\n",
+            "E1002",
+            "unknown value 'AppNs::AppMod'",
+        ),
+        (
+            "using_ns",
+            "using AppNs\ndef f :: i64 -> i64 = \\x -> x\n",
+            "E1011",
+            "using 'AppNs' names no namespace with modules",
+        ),
+        (
+            "bare_record",
+            "def f :: RootRec -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'RootRec'",
+        ),
+        (
+            "bare_union",
+            "def f :: RootUnion -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'RootUnion'",
+        ),
+        (
+            "bare_alias",
+            "def f :: RootAlias -> i64 = \\r -> r\n",
+            "E1004",
+            "unknown record, union, or type alias 'RootAlias'",
+        ),
+        (
+            "bare_extern",
+            "def f :: ref RootHandle -> i64 = \\_ -> 1\n",
+            "E1004",
+            "unknown record, union, or type alias 'RootHandle'",
+        ),
+        (
+            "bare_case",
+            "def f :: i64 -> i64 = \\x -> match RootCase x with | RootCase v -> v\n",
+            "E1002",
+            "unknown value 'RootCase'",
+        ),
+        (
+            "bare_class",
+            "def f :: RootClass<'a> => 'a -> i64 = \\x -> RootClass.root_m x\n",
+            "E1016",
+            "unknown type class 'RootClass'",
+        ),
+        (
+            "builder_alias",
+            "def f :: i64 -> i64 = \\x -> rootb { return x }\n",
+            "E1018",
+            "unknown computation builder 'rootb'",
+        ),
+        (
+            "builder_name",
+            "def f :: i64 -> i64 = \\x -> AppBuilder { return x }\n",
+            "E1018",
+            "unknown computation builder 'AppBuilder'",
+        ),
+        (
+            "builder_op",
+            "def f :: i64 -> i64 = \\x -> AppBuilder.Return x\n",
+            "E1002",
+            "unknown value 'AppBuilder'",
+        ),
+        (
+            "alias_expand",
+            "type Local = RootAlias\ndef f :: Local -> i64 = \\x -> x\n",
+            "E1004",
+            "unknown record, union, or type alias 'RootAlias'",
+        ),
+        // Leak #3: `is_namespace` must not classify root's namespace as a module in `sdk`.
+        (
+            "is_namespace",
+            "def f :: i64 -> i64 = \\_ -> AppNs.bar\n",
+            "E1002",
+            "unknown value 'AppNs'",
+        ),
+    ];
+    for &(name, source, code, expected) in cases {
+        let scratch = Scratch::new(&format!("pb52-p1-{name}"));
+        scratch.files(&base_app);
+        scratch.write("sdk/Use.tz", source);
+        let (outcome, _) = scratch.run(&["check", "."], false);
+        assert_eq!(outcome.status, Some(1), "{name}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains(&format!("error[{code}]")) && outcome.stderr.contains(expected),
+            "{name}: expected {code} / {expected}, got:\n{}",
+            outcome.stderr
+        );
+    }
+
+    // Active pattern in root must not match in dependency (binds as a plain local pattern).
+    let pat = Scratch::new("pb52-p1-active-pat");
+    pat.files(&base_app);
+    pat.write(
+        "sdk/Use.tz",
+        "def f :: i64 -> i64 = \\x -> match x with | RootPat -> 1 | _ -> 0\n",
+    );
+    let (pat_out, _) = pat.run(&["check", "."], false);
+    assert_eq!(pat_out.status, Some(0), "{}", pat_out.stderr);
+    assert!(
+        pat_out
+            .stderr
+            .contains("warning[W1001]: unused local 'RootPat'"),
+        "{}",
+        pat_out.stderr
+    );
+
+    // Leak #1: public `extern category` declared by root (plain and namespaced) is unreachable.
+    for (label, ns, path) in [
+        ("plain", "", "AppCat.RootCat.ping"),
+        (
+            "namespaced",
+            "namespace AppNs\n",
+            "AppNs.AppCat.RootCat.ping",
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("pb52-p1-objc-cat-{label}"));
+        scratch.files(&[
+            ("app/Tsuzuri.toml", APP),
+            ("app/Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            (
+                "app/AppCat.tz",
+                &format!(
+                    "{ns}extern category RootCat : Sdk::Use.NSObject {{\n    \"description\" ping :: unit -> i64\n}}\n"
+                ),
+            ),
+            ("sdk/Tsuzuri.toml", SDK),
+            (
+                "sdk/Use.tz",
+                &format!(
+                    "@trusted\nextern class NSObject : ObjC.Object {{\n    class \"new\" new_ :: unit -> Self\n}}\ndef call_root :: ref NSObject -> i64\nfn call_root o = {path} o\n"
+                ),
+            ),
+        ]);
+        let (outcome, _) = scratch.run(&["check", "."], false);
+        assert_eq!(outcome.status, Some(1), "{label}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("error[E1002]"),
+            "{label}: {}",
+            outcome.stderr
+        );
+    }
+
+    // Leak #2: implicit `let!` in dependency must not resolve a computation builder of root.
+    let implicit = Scratch::new("pb52-p1-implicit-builder");
+    implicit.files(&[
+        ("app/Tsuzuri.toml", APP),
+        (
+            "app/Main.tz",
+            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Use.run 41))\n    0\n",
+        ),
+        (
+            "app/Custom.tc",
+            "def Bind :: i64 -> (i64 -> i64) -> i64\nfn Bind value next = next (value + 100)\n\ndef Return :: i64 -> i64\nfn Return value = value\n",
+        ),
+        ("sdk/Tsuzuri.toml", SDK),
+        (
+            "sdk/Use.tz",
+            "def run :: i64 -> i64\nfn run x =\n    let! y = x\n    return y + 1\n",
+        ),
+    ]);
+    let (imp_out, _) = implicit.run(&["check", "."], false);
+    assert_eq!(imp_out.status, Some(1), "{}", imp_out.stderr);
+    assert!(
+        imp_out.stderr.contains("error[E1003]") && imp_out.stderr.contains("expected IO<"),
+        "{}",
+        imp_out.stderr
+    );
+
+    // Leak #4: `empty_block_is_computation` must not observe a lowercase record of root.
+    let empty_rec = Scratch::new("pb52-p1-empty-block");
+    empty_rec.files(&[
+        ("app/Tsuzuri.toml", APP),
+        (
+            "app/Main.tz",
+            "record rname { }\ndef main :: unit -> i32 = \\() -> 0\n",
+        ),
+        ("sdk/Tsuzuri.toml", SDK),
+        ("sdk/Use.tz", "def f :: unit -> i64 = \\() -> rname {}\n"),
+    ]);
+    let (rec_out, _) = empty_rec.run(&["check", "."], false);
+    assert_eq!(rec_out.status, Some(1), "{}", rec_out.stderr);
+    assert!(
+        rec_out.stderr.contains("error[E1018]"),
+        "{}",
+        rec_out.stderr
+    );
+
+    // `#name` member constraint continues to work via generic dispatch (tracked by `globals`).
+    let member = Scratch::new("pb52-p1-member-constraint");
+    member.files(&[
+        ("app/Tsuzuri.toml", APP),
+        (
+            "app/Main.tz",
+            "record RootItem { v: i64 }\ndef score :: RootItem -> i64 = \\r -> r.v + 40\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (str (Sdk::Use.call_score (RootItem { v: 2 })))\n    0\n",
+        ),
+        ("sdk/Tsuzuri.toml", SDK),
+        (
+            "sdk/Use.tz",
+            "def call_score :: 'T -> i64\n    @'T : #score\nfn call_score item = 'T.score item\n",
+        ),
+    ]);
+    let (mem_out, _) = member.run(&["check", "."], false);
+    assert_eq!(mem_out.status, Some(0), "{}", mem_out.stderr);
 }
 
 /// PB28 Phase 2: `build` (native executable and standalone WASM), `run`, and `test` reuse the

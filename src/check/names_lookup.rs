@@ -120,7 +120,7 @@ impl Names {
 
     /// Module keys by the full name that code in `requester` writes: with several packages
     /// those in sight of its package (E30), and every module otherwise.
-    fn modules_in_sight(&self, requester: &str) -> &BTreeMap<String, String> {
+    pub(in crate::check) fn modules_in_sight(&self, requester: &str) -> &BTreeMap<String, String> {
         match self.package(requester) {
             Some(package) => &self.packages[package].modules,
             None => &self.full_modules,
@@ -133,6 +133,13 @@ impl Names {
         self.module_packages
             .get(module)
             .is_none_or(|owner| self.packages[package].visible.contains(owner))
+    }
+
+    /// Whether code in `requester` may see declarations of `target` under package scope (E30).
+    /// Returns `true` for single-package or manifest-less programs.
+    pub(in crate::check) fn in_sight_module(&self, requester: &str, target: &str) -> bool {
+        self.package(requester)
+            .is_none_or(|package| self.in_sight(package, target))
     }
 
     pub(in crate::check) fn local_function(&self, module: &str, name: &str) -> Option<usize> {
@@ -770,7 +777,14 @@ impl Names {
     pub(in crate::check) fn empty_block_is_computation(&self, requester: &str, name: &str) -> bool {
         !matches!(self.builder_name(requester, name), BuilderName::Missing)
             || (name.starts_with(|first: char| first.is_ascii_lowercase())
-                && !self.record_aliases.contains_key(name))
+                && !self.record_aliases.get(name).is_some_and(|records| {
+                    records.iter().any(|qualified| {
+                        qualified.rsplit_once('.').is_some_and(|(owner, _)| {
+                            self.searchable(requester, owner)
+                                && self.in_sight_module(requester, owner)
+                        })
+                    })
+                }))
     }
 
     /// The error for an alias that several builders in sight of `requester` declare.
@@ -1078,8 +1092,9 @@ impl Names {
             return Some(own);
         }
         if let Some(category) = self.objc.categories.get(path)
-            && (category.public
-                || category.name.rsplit_once('.').map(|(owner, _)| owner) == Some(module))
+            && let Some((owner, _)) = category.name.rsplit_once('.')
+            && (category.public || owner == module)
+            && self.in_sight_module(module, owner)
             && self.searchable_path(module, path)
         {
             return Some(path.to_owned());

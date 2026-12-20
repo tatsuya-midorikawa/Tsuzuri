@@ -2097,6 +2097,11 @@ impl Checker<'_> {
         let mut candidates = Vec::new();
         let mut fallback = Vec::new();
         for (builder, methods) in &self.names.builders {
+            if !self.names.searchable(self.module, builder)
+                || !self.names.in_sight_module(self.module, builder)
+            {
+                continue;
+            }
             let operation = if result {
                 ["Run", "Delay", "Return", "Yield", "Zero"]
                     .into_iter()

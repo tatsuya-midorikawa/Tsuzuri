@@ -5885,6 +5885,8 @@ impl<'a> Checker<'a> {
                         || (m.text == "Domain" && field.text == "run")
                         || (m.text == "IO" && field.text == "thunk")
                         || (self.names.builders.contains_key(&m.text)
+                            && self.names.searchable(self.module, &m.text)
+                            && self.names.in_sight_module(self.module, &m.text)
                             && computation::is_builder_operation(&field.text));
                 }
                 false
@@ -14999,12 +15001,10 @@ impl<'a> Checker<'a> {
             || self.names.namespace_path(self.module, name).is_some()
             || self
                 .names
-                .modules
+                .modules_in_sight(self.module)
                 .range(prefix.clone()..)
-                .next()
-                .is_some_and(|(module, _)| {
-                    module.starts_with(&prefix) && self.names.searchable(self.module, module)
-                })
+                .take_while(|(full, _)| full.starts_with(&prefix))
+                .any(|(_, key)| self.names.searchable(self.module, key))
             || crate::stdlib::is_reserved_module(name)
             // TZ12, TZ13: `Task.run`, `Async.run` and the other removed functions report `E1040`
             // (`removed_feature`), also with `std::` before them (E18).

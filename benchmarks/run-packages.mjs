@@ -13,13 +13,14 @@ import { moduleSource } from "./build/generate.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const compiler = resolve(args.shift() ?? (platform() === "win32" ? "target/release/tsuzuri.exe" : "target/release/tsuzuri"));
-let out, modules = 500, used = 3, quick = false, selectedVariants = null;
+let out, modules = 500, used = 3, quick = false, selectedVariants = null, collidePair = false;
 while (args.length) {
   const option = args.shift();
   if (option === "--out") out = resolve(args.shift());
   else if (option === "--modules") modules = Number(args.shift());
   else if (option === "--used") used = Number(args.shift());
   else if (option === "--variants") selectedVariants = args.shift().split(",");
+  else if (option === "--collide-pair") collidePair = true;
   else if (option === "--quick") quick = true;
   else throw new Error(`unknown option ${option}`);
 }
@@ -46,7 +47,7 @@ let edits = 0;
 function edit() {
   edits += 1;
   writeFileSync(join(app, "Main.tz"), `using Sdk
-
+${collidePair ? "\nrecord Pair { a: i64u, b: i64u }\n" : ""}
 private def total :: i64u -> i64u = \\seed ->
     let mut sum = ${edits}i64u
 ${picks.map((index) => `    sum = sum + Module${index}.run seed`).join("\n")}
@@ -78,7 +79,7 @@ const variants = selectedVariants
   ? allVariants.filter(([name]) => selectedVariants.includes(name))
   : allVariants;
 assert.ok(!selectedVariants || variants.length === selectedVariants.length, `unknown variant in ${selectedVariants}`);
-const workload = `sdk-${modules}-used-${used}`;
+const workload = `sdk-${modules}-used-${used}${collidePair ? "-collide-pair" : ""}`;
 const records = [];
 const manifests = [];
 let checkDiagnostics;
