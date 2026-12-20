@@ -8,7 +8,7 @@
 | 規模 | S（借用ワーカーの自己末尾呼び出しの判定 1 か所と、テスト） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md) |
 | 後続 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [B09](B09-local-let-rec.md)（ローカルな `let rec`）, [PR69](../../_perfs/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 1 の D2 が、同じ変更を自己末尾呼び出しの計画と一緒に入れる。修正の仕様は PR69 にあり、ここには重ねて書かない）, [PM09](../../_perfs/_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化） |
+| 関連 | [B09](B09-local-let-rec.md)（ローカルな `let rec`）, [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 1 の D2 が、同じ変更を自己末尾呼び出しの計画と一緒に入れる。修正の仕様は PR69 にあり、ここには重ねて書かない）, [PM09](../../_perfs/_completed/PM09-stack-and-tail-calls.md)（自己末尾再帰のループ化） |
 | 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン C。修正の仕様は PR69 の D2 にある：D1） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`。独立レビューは未実施） |
@@ -75,11 +75,11 @@ def main :: unit -> i32 = \() ->
 ## 仕様（直した後の振る舞い）
 
 - 捕捉を持つ `let rec` を、定義した本体から呼ぶ形でも、自己末尾呼び出しは 1 反復目からジャンプになる。ローカルは、次の反復へ進む前に解放される。再現のプログラムの `local_capture` の解放の順序は「3, 2, 1, 0」になる。
-- 詳しい規則（借用した仮引数がそのまま転送されているときだけジャンプにする条件、ジャンプの出力の形）は、[PR69](../../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の「Phase 1: 自己末尾呼び出しの計画と、借用ワーカーのループ化」と D2 に従う。
+- 詳しい規則（借用した仮引数がそのまま転送されているときだけジャンプにする条件、ジャンプの出力の形）は、[PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の「Phase 1: 自己末尾呼び出しの計画と、借用ワーカーのループ化」と D2 に従う。
 
 ## 進め方
 
-1. [PR69](../../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の D2（借用ワーカーの自己末尾呼び出しを、借りた仮引数がそのまま転送されるときジャンプにする）を実装する。Wave 8 では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる（D1）。この変更は、ワーカーでない関数の IR を変えない。
+1. [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の D2（借用ワーカーの自己末尾呼び出しを、借りた仮引数がそのまま転送されるときジャンプにする）を実装する。Wave 8 では、PR69 より先に、D2 の変更だけをこのチケットのコミットとして入れる（D1）。この変更は、ワーカーでない関数の IR を変えない。
 2. 「テスト計画」のテストを足す。確認: `cargo nextest run --locked --test suite_frontend local_recursion::` が通る。
 3. 「ドキュメント」を更新する。
 4. D2 の変更を入れたコミットで、このチケットを `done` にして `_features/_completed/` へ移す。PR69 の Phase 1 に「D2 は GA30 で実装済み」と書く。
@@ -148,6 +148,6 @@ def main :: unit -> i32 = \() ->
   - 部分適用の形とジャンプにしてはいけない形をテストに加えた。D2 の対象（`borrowed` が 1 以上のワーカー）で、同じ不具合が起きていたためである。
   - [docs/language/06-numerics-recursion-abi.md](../../docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」に、定義した本体からクロージャとして呼んだときも最初の反復からループになり、各反復のローカルが次の反復へ進む前に解放されることを 1 文で足した。「ドキュメント」の節は PR69 で決めるとしていたが、D2 を入れるこのチケットで決めた。
   - [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の、`is_self` がループにする条件を書いた段落に、借用ワーカーの条件とジャンプの出力を 1 文で足した（独立レビューの指摘）。
-  - [PR69](../../_perfs/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に、D2 を GA30 で実装したことと、上の広げた条件を書いた。
+  - [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に、D2 を GA30 で実装したことと、上の広げた条件を書いた。
 - Tsuzuri-Reference: `docs/expressions/functions.md`（ループ化の条件）と `docs/ownership/drop.md`（バックエッジの直前の解放）の記述は、直した後の動作と合う。`functions.md` の「ローカルな再帰関数（let rec）」へ足す 1 文の案は、統合の担当に渡した。
 - 確かめていないこと: ワークスペース全体の `cargo nextest run`（T2）、fast バックエンドのスイート、`wasm64`、`tsuzuri test --doc std`、`tests/features.mjs` のほかの shard、Windows。

@@ -7,7 +7,7 @@
 | 優先度 | P0（Wave 7 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](PX01-metrics.md) |
-| 後続 | [PR67](../PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](../PR69-self-tail-loop-normalization-before-analyses.md), [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](../PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
 | 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
@@ -154,7 +154,7 @@
   - `stats` の `record-with`（`{ s with f = … }` の連鎖）: スカラーのループになり、ベクトル化されません（PW07 の D7）。
   - `bsearch` の `rec` と `machine` の `mutual-tail`: 原因は分かっていません（PW07 の D7）。二分探索は、範囲の事実の差ではありません（[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) の調査では、2 つの書き方とも `-O0` で `sorted[mid]` の検査が残る）。
 - [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) には、主に測る変種がありません。基準の行が遅くならないことの確認と、`iter-chain`・`bsearch` の値の記録に使います。`iter-chain` に残る境界検査は、[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) の対象です。
-- `iter-slice-chain`（`Iter.slice |> Iter.filter_map |> Iter.fold`）と `dispatch`（`benchmarks/control` の `match_dispatch` と同じ、要素ごとの 16 分岐の `match`）は、調査にはありません。前者は PR71 の受け入れ条件が使う「`Iter.slice` を源にする連鎖」、後者は [PR69](../PR69-self-tail-loop-normalization-before-analyses.md) の D9 が測る対として足しました。
+- `iter-slice-chain`（`Iter.slice |> Iter.filter_map |> Iter.fold`）と `dispatch`（`benchmarks/control` の `match_dispatch` と同じ、要素ごとの 16 分岐の `match`）は、調査にはありません。前者は PR71 の受け入れ条件が使う「`Iter.slice` を源にする連鎖」、後者は [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の D9 が測る対として足しました。
 - `-O0` で完走しないのは、`reduce` の `user-fold-rec` と `sum-recursion` の `nontail` です。どちらも `trap: stack overflow` を標準エラーに書き、終了コード 134 で終わります。1,000 要素では完走します。
   - `user-fold-rec` は、関数値の仮引数を持つ関数の自己末尾呼び出しです。関数値の型は借用を持ちうる型として扱われ（`carries_loans` の `Self::Function`、`src/check.rs:1095`）、`allows_self_tail_arguments`（`src/check.rs:3628`）が偽を返すので、ループにならず、通常の呼び出しのままになります。言語仕様に書いてある動作です（`docs/language/06-numerics-recursion-abi.md:370`）。コールバックが特殊化されないと、`-O3` でも完走しません（下の `budget` の `last`）。PR69 の Phase 4（要承認）が扱います。
   - `nontail` は末尾でない再帰です。`-O0` での変換は、Wave 7 に入っていません（PW07 の「調べたが、この Wave で扱わないもの」）。`-O3` の比を対照として使います。
@@ -1269,7 +1269,7 @@ export function budgetSource(kernels) {
   ```
 
 - 「測る対象」が「対照」「参考」「未割り当て」の変種は、`measures` を空にします。括弧の中の Phase の番号は、`measures` に入れません（`user-fold-rec` は `["PR69"]`）。
-- 変種に `maxN` があるとき、ランナーは、それより大きい `N` でその変種を測りません。`list-scaling` の `pattern` に `maxN: 32000` を付けます。[PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) が、費用が長さに比例するようになった後に外します。
+- 変種に `maxN` があるとき、ランナーは、それより大きい `N` でその変種を測りません。`list-scaling` の `pattern` に `maxN: 32000` を付けます。[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) が、費用が長さに比例するようになった後に外します。
 - 大きさは次のとおりです。`visits` は、要素 1 個あたりの値を求めるときの割る数です。
 
   | グループ | 通常（`-O3`） | 通常（`-O0`） | `--quick` | `visits` |
@@ -1280,7 +1280,7 @@ export function budgetSource(kernels) {
   | `budget-first`・`budget-last` | 関数 1,100 個、`N` 100,000、`REPS` 100 | `REPS` 100 | 関数 40 個、`N` 1,000、`REPS` 2 | `N × REPS` |
   | `budget-deep` | 関数 1,100 個、`N` 1,000,000、`REPS` 1 | `REPS` 1 | 測らない | `N × REPS` |
 
-- `collections` の `MODE 4`（`v :: rest` のパターンによるリストの畳み込み）は、表に入れません。今は長さの 2 乗の費用で、1,000,000 要素では終わらないためです。[PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) の後に、`list-reduce` の変種 `pattern` として足せます。
+- `collections` の `MODE 4`（`v :: rest` のパターンによるリストの畳み込み）は、表に入れません。今は長さの 2 乗の費用で、1,000,000 要素では終わらないためです。[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) の後に、`list-reduce` の変種 `pattern` として足せます。
 
 #### PX07 から使うもの
 

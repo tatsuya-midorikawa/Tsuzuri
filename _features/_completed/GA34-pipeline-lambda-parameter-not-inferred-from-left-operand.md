@@ -8,7 +8,7 @@
 | 規模 | S〜M（原因の特定を含む） |
 | 依存 | [PW04](../../_perfs/_completed/PW04-wave4-idiomatic-functional-performance-parity.md), ([GA31](GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)) |
 | 後続 | [GA33](GA33-iter-zip-as-direct-argument-fails-with-e1005.md), [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)・[A59](A59-pipe-topic-borrows-immutable-place.md)（パイプラインの左辺の扱い）, [PR55](../../_perfs/_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（パイプラインの呼び出しの下降）, [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[PX08](../../_perfs/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（調査と計測の中で見つけた） |
+| 関連 | [A58](A58-pipe-topic-borrows-immutable-place.md)・[A59](A59-pipe-topic-borrows-immutable-place.md)（パイプラインの左辺の扱い）, [PR55](../../_perfs/_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（パイプラインの呼び出しの下降）, [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[PX08](../../_perfs/_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)（調査と計測の中で見つけた） |
 | 親 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。トレイン 1 のレーン A） |
 | 状態 | done |
 | 起票 | 2026-12-17（性能の Wave 7 の起票の調査で見つけた既存の問題。HEAD `83f62df9`、`tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |

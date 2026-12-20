@@ -6,9 +6,9 @@
 | 分類 | 実行速度（範囲解析の変更。Wave 7 の子チケット） |
 | 優先度 | P2（`-O3` では、LLVM がインライン化した後に同じ検査を消すので、効果があるのは、インライン化されない関数と `-O0`・`-O1` に限られる。計測は「現状と計測」） |
 | 規模 | M |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR69](PR69-self-tail-loop-normalization-before-analyses.md)) |
+| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)) |
 | 後続 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [F12](../_features/_completed/F12-bounds-check-elimination.md)（境界検査の省略）, [PR02](_completed/PR02-integer-ranges.md)（区間とオーバーフローフラグ、audit モード）, [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)・[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)・[PR24](_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（証明の規則）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB07](_completed/PB07-incremental-codegen.md)（コード生成単位の object の cache）, [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)・[PB28](_completed/PB28-dependency-body-skipping-in-builds.md)（依存パッケージ）, [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_trap`）, [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
+| 関連 | [F12](../_features/_completed/F12-bounds-check-elimination.md)（境界検査の省略）, [PR02](_completed/PR02-integer-ranges.md)（区間とオーバーフローフラグ、audit モード）, [PR10](_completed/PR10-bounds-check-assert-mask-and-field-length.md)・[PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)・[PR24](_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（証明の規則）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB07](_completed/PB07-incremental-codegen.md)（コード生成単位の object の cache）, [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)・[PB28](_completed/PB28-dependency-body-skipping-in-builds.md)（依存パッケージ）, [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_trap`）, [PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
@@ -16,7 +16,7 @@
 | 改善する劣位 | 範囲解析は関数ごとに走り、関数の外の事実を使わない。持ち上げたラムダ式は別の関数なので、定義した場所で分かっていた事実（捕捉した配列の長さ、捕捉した添字が範囲内であること）を失う。内部の補助関数の仮引数は、本体の `if`・`assert`・`@requires` からしか事実を得ない。`match` の `when` ガードは、`if` と違って事実を与えない。関数型の書き方は小さい関数とラムダ式で組み立てるので、同じ式を 1 つのループの本体に書いた場合には省ける境界検査と、付くオーバーフローフラグを失う |
 | 手本にする既存実装 | `src/ranges.rs:601-853`（`enter_condition`・`leave_condition`。条件から事実を入れて戻す）、`src/ranges_flow.rs:169-234`（`prove`）と `1551-1586`（`proves`・`proves_target`）、`src/call_specialization.rs:111-170`（`Specializations::new`: モジュールを 1 回見て、結果を `Arc` で出力のスレッドに配る）、`src/llvm_ranges.rs:126-160`（`arithmetic_flags` と `audit`。audit モードでは、証明をトラップする検査として出力する）、`src/llvm.rs:7870-7902`（`direct_references`: 式が参照する関数の列挙） |
 | 主な影響ファイル | `src/ranges_entry.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `src/llvm_ranges.rs`, `src/effects.rs`, `src/kg/sites.rs`, `tests/bounds_checks.rs`, `tests/integer_ranges.rs`, `tests/codegen_units.mjs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/architecture/02-build-cache-and-platform.md` |
-| 計測対象 | `-O0` の IR の関数ごとの境界検査の個数、最適化後（`clang -O3`）の IR の境界検査の個数、インライン化されない補助関数を呼ぶループの 1 要素あたりの命令数、`TSUZURI_TIME_PASSES=1` の `emit` の時間（`benchmarks/run-build.mjs`）、1 行の編集の後にコンパイルし直す unit の個数（`tests/codegen_units.mjs` の数え方）、[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目 |
+| 計測対象 | `-O0` の IR の関数ごとの境界検査の個数、最適化後（`clang -O3`）の IR の境界検査の個数、インライン化されない補助関数を呼ぶループの 1 要素あたりの命令数、`TSUZURI_TIME_PASSES=1` の `emit` の時間（`benchmarks/run-build.mjs`）、1 行の編集の後にコンパイルし直す unit の個数（`tests/codegen_units.mjs` の数え方）、[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目 |
 
 ## 実装者向け早見
 
@@ -27,7 +27,7 @@
   3. **Phase 3**: `match` の `when` ガードを、`if` の条件と同じく事実にする。
 - 入口の事実は、出力だけが使います。効果の要約（`@no_trap`）と知識グラフには渡しません（D2）。Phase 3 は関数の中の事実なので、出力・効果の要約・知識グラフの 3 つが同じ結果になります。
 - 入口の事実が正しいことは、audit モード（`TSUZURI_RANGE_FLAGS=audit`）で、関数の先頭に検査を出力して確かめます（D5）。
-- [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の Phase 2 が足した `analyze_with_initial` と、初期値を求める歩行を、このチケットの入口の事実の表に置き換えます。
+- [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 2 が足した `analyze_with_initial` と、初期値を求める歩行を、このチケットの入口の事実の表に置き換えます。
 - **最初に読む**: `src/ranges.rs:1-195`・`601-853`、`src/ranges_flow.rs:1-34`・`169-234`・`554-718`・`1551-1586`、`src/closures.rs:1052-1136`、`src/llvm/emitter_expr.rs:214-218`、`src/llvm.rs:3543-3590`・`7870-7902`・`8520-8598`、`src/cache.rs:1088-1099`、`src/effects.rs:3592-3605`、`src/kg/sites.rs:150-175`。
 
 ## 目的
@@ -50,7 +50,7 @@
 - **S2**: `benchmarks/run-build.mjs` の合成 1,000 モジュールで、`TSUZURI_TIME_PASSES=1` の `emit` が before より 5% を超えて増える場合。設計の「費用」に書いた 2 つの手段（歩く関数を絞る、解析結果を出力で使い回す）を入れても超えるなら、Phase 2 の対象を絞って報告する。
 - **S3**: 1 つの関数の本体だけを編集したとき、コンパイルし直す unit の個数が、合成 1,000 モジュールで before の 2 倍を超える場合。入口の事実が、編集していない関数の IR を変えすぎている。
 - **S4**: `-O3` と `-O0`、Native と WebAssembly で結果が違うプログラムが見つかった場合。
-- **S5**: [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目、または `benchmarks/run-apps.mjs` の種目が、命令数で 2% を超えて増える場合。
+- **S5**: [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目、または `benchmarks/run-apps.mjs` の種目が、命令数で 2% を超えて増える場合。
 
 ## 現状と計測
 
@@ -129,7 +129,7 @@
 - 仮引数の位置 `j` の**サイト**は、その位置に値を渡す式です。サイトでの事実は、サイトを含む関数の証明の歩行が、その時点で実引数について証明できる事実です。区間は `interval(実引数)`、範囲内は `proves_target(実引数 k のコレクション, 実引数 p)`、長さ以下は `arrays_bounding_expr` の結果、長さの下限は `min_length` で求めます。
 - 入口の事実は、すべてのサイトの事実の共通部分です。区間は全サイトの区間を含む最小の区間、範囲内と長さ以下は全サイトで成り立つ組、長さの下限は最小値です。サイトが 1 つもない位置は、事実なしです。
 - **引き継ぎ**: サイトが `F` 自身の中にあるか、`F` と同じ関数から持ち上げたラムダ式（`module` が `$lambda` で、`origin.parent` が `F` と同じ `Some`）の中にあり、位置 `j` の実引数が、ローカル ID が `F` の仮引数 `j` と同じ `Local` であるとき、そのサイトは位置 `j` の共通部分に入れません。同じ値をそのまま渡しているからです。
-- `F` と同じ再帰の閉路（直接呼び出しの強連結成分）の中のサイトが、引き継ぎでない値を位置 `j` に渡すとき、位置 `j` は事実なしです。[PR69](PR69-self-tail-loop-normalization-before-analyses.md) の計画でジャンプになる自己末尾呼び出しの、持ち越しの仮引数だけは、入口の事実を初期値として、PR69 の保存の確認にかけます。
+- `F` と同じ再帰の閉路（直接呼び出しの強連結成分）の中のサイトが、引き継ぎでない値を位置 `j` に渡すとき、位置 `j` は事実なしです。[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の計画でジャンプになる自己末尾呼び出しの、持ち越しの仮引数だけは、入口の事実を初期値として、PR69 の保存の確認にかけます。
 
 ### Phase 1: ラムダ式の捕捉
 
@@ -162,7 +162,7 @@
 
 - `src/ranges_entry.rs`（新規。`src/ranges.rs` から `#[path]` で読む）に、入口の事実の型 `EntryFacts` と、モジュール全体の表を作る `entry_table(module) -> EntryTable` を置きます。
 - 表は、出力の前に 1 回作り、`Globals` に `Arc` で置きます。場所は、`escape::recursive_functions` を呼ぶところ（`src/llvm.rs:3543`）です。出力のスレッドは、表を読むだけです。対象のモジュールは、出力するモジュール（`ce_inline` と、[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の書き換えの後）です。
-- 出力は、`ranges::analyze_with_entry(module, function, intervals, entry)` を呼びます。`ranges::analyze`（効果の要約と知識グラフが呼ぶ）は、入口の事実なしのままです。[PR69](PR69-self-tail-loop-normalization-before-analyses.md) の `analyze_with_initial` は、この関数に置き換えます。
+- 出力は、`ranges::analyze_with_entry(module, function, intervals, entry)` を呼びます。`ranges::analyze`（効果の要約と知識グラフが呼ぶ）は、入口の事実なしのままです。[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の `analyze_with_initial` は、この関数に置き換えます。
 
 ### 順序と停止性
 
@@ -203,13 +203,13 @@
 
 ### 特殊化との関係（D3）
 
-- 入口の事実は、特殊化のキー（`Specialization`、`src/call_specialization.rs:27-31`）に入れません。キーに入れると、事実の組み合わせごとにワーカーが増え、予算（`MAX_SPECIALIZATIONS`、[PR73](PR73-per-function-specialization-budget-and-refusal-report.md) の関数ごとの予算）を使います。予算が尽きたかどうかで証明が変わることにもなります。
+- 入口の事実は、特殊化のキー（`Specialization`、`src/call_specialization.rs:27-31`）に入れません。キーに入れると、事実の組み合わせごとにワーカーが増え、予算（`MAX_SPECIALIZATIONS`、[PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) の関数ごとの予算）を使います。予算が尽きたかどうかで証明が変わることにもなります。
 - (β) のサイトは、`G` の本体の式です。`G` を特殊化したワーカーも、特殊化していない `G` も、同じ式を実行するので、サイトの事実は両方で成り立ちます。
 - コールバックの位置を調べる既存の解析（`Specializations::eligible`、`CallbackSlot`）は、出力の中で要求ごとに使われます。前処理は、それを使わず、(β) の条件（第 `s` 仮引数が呼び出し先としてだけ使われる）を自分で調べます。
 
 ### 特別扱いの一般化
 
-- [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の Phase 2 は、初期値を、実引数の式の形（0 以上のリテラル、長さの式）で見分けます。Phase 2 の表は、同じ呼び出し箇所を範囲解析の結果で見るので、この見分けは要らなくなります。消す条件は、PR69 の Phase 2 のテストで、境界検査の個数とフラグが同じか、良くなることです。
+- [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 2 は、初期値を、実引数の式の形（0 以上のリテラル、長さの式）で見分けます。Phase 2 の表は、同じ呼び出し箇所を範囲解析の結果で見るので、この見分けは要らなくなります。消す条件は、PR69 の Phase 2 のテストで、境界検査の個数とフラグが同じか、良くなることです。
 - `if` の条件と `when` ガードの違いは、Phase 3 でなくなります。
 - ループの構文から得る事実（`for` のカウンターなど）と、関数の中の `if`・`assert`・`@requires` から得る事実は、変えません。入口の事実は、それらと同じ 4 種類の事実として入るので、証明の規則は 1 組のままです。
 
@@ -221,7 +221,7 @@
 
 ### Phase 1: ラムダ式の捕捉
 
-2. **入口の事実の型と、解析への入れ方**: `EntryFacts`、`analyze_with_entry`、audit モードの検査を実装する。[PR69](PR69-self-tail-loop-normalization-before-analyses.md) の `analyze_with_initial` を置き換え、PR69 の初期値を `EntryFacts` の区間として渡す。この段では、ほかの入口の事実が空なので、IR は変わらない。手で作った `EntryFacts` を渡す単体テストを `src/ranges.rs` の `mod tests` に足す。確認: `cargo nextest run --locked --lib ranges::`、`cargo nextest run --locked --test suite_codegen tail_recursion::`。
+2. **入口の事実の型と、解析への入れ方**: `EntryFacts`、`analyze_with_entry`、audit モードの検査を実装する。[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の `analyze_with_initial` を置き換え、PR69 の初期値を `EntryFacts` の区間として渡す。この段では、ほかの入口の事実が空なので、IR は変わらない。手で作った `EntryFacts` を渡す単体テストを `src/ranges.rs` の `mod tests` に足す。確認: `cargo nextest run --locked --lib ranges::`、`cargo nextest run --locked --test suite_codegen tail_recursion::`。
 3. **表と順序**: `entry_table`、サイトのグラフ、成分の順の処理、引き継ぎの規則、上限を実装する。サイトは `Closure` と、持ち上げた `let rec` への直接呼び出しだけにする。確認: `cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_numeric integer_ranges::`、`node tests/range_flags_audit.mjs target/debug/tsuzuri quick`、`node tests/local_recursion_fuzz.mjs target/debug/tsuzuri`。
 4. **ラムダ式の自分の仮引数**: (α) と (β) を実装する。確認: 手順 3 のテストと、`cargo nextest run --locked --test suite_codegen call_specialization::`。
 
@@ -275,7 +275,7 @@
 - [ ] `node tests/range_flags_audit.mjs target/debug/tsuzuri quick` が通る（入口の事実の検査が 1 回もトラップしない）。
 - [ ] 上限を超えたモジュールと関数で、IR が、このチケットの前と同じになる。
 - [ ] `TSUZURI_TIME_PASSES=1` の `emit` と、1 行の編集の後にコンパイルし直す unit の個数が、S2・S3 の範囲に収まる。値を記録する。
-- [ ] [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目と `benchmarks/run-apps.mjs` が遅くならない（S5）。`Iter` の連鎖と再帰の二分探索の比は、変わらなくても不合格にしない。値を記録する。
+- [ ] [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の手続型の種目と `benchmarks/run-apps.mjs` が遅くならない（S5）。`Iter` の連鎖と再帰の二分探索の比は、変わらなくても不合格にしない。値を記録する。
 
 ## 落とし穴
 
@@ -297,7 +297,7 @@
 - 出力がループを直接作る構文と組み込みの高階関数（長さと初期化子から配列を作る `new` の式、`Array.fold` など）が、ラムダ式に渡す実引数の事実。
 - 入口の事実を、効果の要約と知識グラフで使うこと（D2）。
 - `@requires` を、呼び出し側の事実から推論して付けること。利用者が書いた `@requires` の扱いは変えない。
-- 別名とメモリの事実（`noalias`、`!alias.scope`）を、呼び出し側から運ぶこと。持ち上げた関数の仮引数の属性は、[PR69](PR69-self-tail-loop-normalization-before-analyses.md) の Phase 3 が扱う。
+- 別名とメモリの事実（`noalias`、`!alias.scope`）を、呼び出し側から運ぶこと。持ち上げた関数の仮引数の属性は、[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 3 が扱う。
 
 ## 決定事項
 

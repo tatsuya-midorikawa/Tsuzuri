@@ -357,7 +357,7 @@ def main :: unit -> i32 = \() ->
 - 既定のキャッシュ（`TSUZURI_CACHE_DIR`）が同じだと、IR を差し替える実験の 2 回目のビルドがキャッシュから返ります。ランナーは構成ごとに別のキャッシュディレクトリを使います。
 - `free_probe` は、`fprintf` の中で起きる `free` も数えます。終了時の報告の前に数を読み出してから書きます。
 - macOS の SIP が効く実行ファイル（`/usr/bin` のもの）には `DYLD_INSERT_LIBRARIES` が渡りません。Tsuzuri がビルドした実行ファイルには渡ります。
-- **記録の形式の検査との食い違い**（2026-12-17 追記。[PX08](../PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の起票の調査での指摘）: `validateRecord` は、指標が `phase_time` でない記録の `phase` を `null` に限ります（`benchmarks/metrics.mjs:195-196`）。「仕様」の「LTO の構成は `phase` に書く」は、このままでは検査を通りません。LTO の構成は `variant` に入れます（`fp-lto-full` のように、`variant` の形式 `[a-z0-9-]+` に合う名前にする）。
+- **記録の形式の検査との食い違い**（2026-12-17 追記。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の起票の調査での指摘）: `validateRecord` は、指標が `phase_time` でない記録の `phase` を `null` に限ります（`benchmarks/metrics.mjs:195-196`）。「仕様」の「LTO の構成は `phase` に書く」は、このままでは検査を通りません。LTO の構成は `variant` に入れます（`fp-lto-full` のように、`variant` の形式 `[a-z0-9-]+` に合う名前にする）。
 - **整数でない標本**（同じ追記）: 単位が `ms` でない記録の標本は、整数に限られます（`benchmarks/metrics.mjs:198`）。呼び出し 1 回あたりの命令数（36.7 など）は、そのまま標本にできません。命令数の合計を標本にし、回数で割った値はレポートの側で計算します。
 - **テストが CI で走らない**（同じ追記）: `tests/benchmark_handoff.mjs` を、`.github/workflows/targets.yml` のベンチマークの正しさを確かめる段（`tests/benchmark_list_memory.mjs` などを走らせている段）に足します。足さないと、どのワークフローもこのテストを走らせません。`.github/workflows/targets.yml` を「主な影響ファイル」に足してあります。
 
