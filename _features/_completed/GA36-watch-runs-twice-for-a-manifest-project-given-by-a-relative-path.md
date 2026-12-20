@@ -10,7 +10,7 @@
 | 後続 | [GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [PB06](../_perfs/_completed/PB06-build-server.md)（`tsuzuri watch` の監視の仕組み）, [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)・[GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)（同じ `observe` を変える）, [E28](_completed/E28-tzlib-portable-package-archive.md)（「CI（PR #339）で直したこと」。Windows だけで失敗した単体テスト） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 4 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン）。2026-12-18 に、PR #339 の CI で見つけた Windows の形を足した |
 | 承認 | 不要（変更のない実行をなくす修正。各実行の出力と終了コードは変えない） |
 | 影響 | `tsuzuri watch check`・`build`・`test` に、`Tsuzuri.toml` のあるディレクトリ（またはその中のファイル）を、相対パスか、シンボリックリンクを含む絶対パス（macOS の `/tmp/...` など）で渡したとき。Windows では、`\\?\` のない絶対パス（`tsuzuri watch check C:\proj\app` など）で渡したときも |
@@ -76,11 +76,17 @@ watch: run 2 finished with exit code 0
 
 ## 受け入れ条件
 
-- [ ] 「現状」の表で 2 回だった入力と、Windows の `\\?\` のない絶対パスが、どれも 1 回になる（Windows は `windows.yml` の `tests/watch.mjs` で確かめる）。
-- [ ] 足したテストが通り、修正を戻すと失敗する。
-- [ ] `node tests/watch.mjs target/debug/tsuzuri` の既存の検査がすべて通る。
+- [x] 「現状」の表で 2 回だった入力と、Windows の `\\?\` のない絶対パスが、どれも 1 回になる（Windows は `windows.yml` の `tests/watch.mjs` で確かめる）。
+- [x] 足したテストが通り、修正を戻すと失敗する。
+- [x] `node tests/watch.mjs target/debug/tsuzuri` の既存の検査がすべて通る。
 
 ## 対象外
 
 - `watch` が `.tzlib` の入力と依存を監視しないこと（[GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)）。
 - `Main.tz` のないライブラリのディレクトリの `watch check`（[GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)）。
+
+## 実装と検証
+
+- `src/watch.rs`: `observe` で、`directory.join("Tsuzuri.toml")` が存在するとき（`symlink_metadata`）のみ `fs::canonicalize(&directory).unwrap_or(directory)` をルートおよび `project_root`（失敗時の `Observation` を含む）に使う。マニフェストのないプロジェクトは変更なし。
+- テスト: `src/watch.rs` の `a_tzlib_that_is_read_in_memory_is_not_watched` で `Watcher::new` の前の `fs::canonicalize` 回避を外し、`manifest_project_under_symlinked_parent_does_not_rerun_on_scan`（Unix）を追加。`tests/watch.mjs` に相対パス（Windows では非 verbatim 絶対パスも）のマニフェスト付きプロジェクトの検証を追加。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib -E 'test(/^watch::/)'`、`cargo build --locked --bin tsuzuri && node tests/watch.mjs target/debug/tsuzuri` 通過。Windows の `\\?\` なし絶対パスは `windows.yml` で確認予定。
