@@ -68,7 +68,7 @@ Usage:
   tsuzuri repl [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--timeout SECONDS]
   tsuzuri script [-O0|-O1|-O2|-O3] [--cpu generic|native] [--no-cache] [--json] FILE [arguments...]
   tsuzuri new directory [--namespace NAME] [--no-agent-files]
-  tsuzuri fetch directory [--json]
+  tsuzuri fetch directory|package.tzlib [--json]
   tsuzuri publish directory --git URL --rev COMMIT [--json]
   tsuzuri publish directory|package.tzlib --tzlib-url URL [--tzlib FILE] [--json]
   tsuzuri api-diff old new [--target native|wasm32|wasm64|TRIPLE] [--effective] [--json]
@@ -3417,7 +3417,7 @@ fn fetch_dependencies(arguments: &[OsString]) -> ExitCode {
         );
     }
     let directory = Path::new(paths[0]);
-    if !directory.join("Tsuzuri.toml").is_file() {
+    if !tsuzuri::tzlib::is_archive(directory) && !directory.join("Tsuzuri.toml").is_file() {
         return usage(
             DiagnosticKind::ProjectManifestMissing,
             "fetch requires a Tsuzuri.toml in the project directory",
@@ -3426,8 +3426,13 @@ fn fetch_dependencies(arguments: &[OsString]) -> ExitCode {
     match tsuzuri::fetch::fetch(directory) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            let code = if error.diagnostic.code == "E2000" {
+                2
+            } else {
+                1
+            };
             print_source_error(&error, json);
-            ExitCode::FAILURE
+            ExitCode::from(code)
         }
     }
 }
@@ -4856,7 +4861,7 @@ fn cli(
             err,
             &command_line_error(
                 DiagnosticKind::InputExtensionInvalid,
-                "a .tzlib is an input of check, doc, api-diff, and audit only; to build with it, name it in [dependencies] as { path = \"...\" }",
+                "a .tzlib is an input of check, doc, api-diff, audit, and publish only; to build with it, name it in [dependencies] as { path = \"...\" }",
             ),
             &arguments.input,
             "",

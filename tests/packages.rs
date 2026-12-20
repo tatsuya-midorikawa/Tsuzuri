@@ -3959,7 +3959,7 @@ fn check_doc_audit_and_api_diff_take_a_tzlib() {
         assert_error(
             &output,
             "E2000",
-            "a .tzlib is an input of check, doc, api-diff, and audit only",
+            "a .tzlib is an input of check, doc, api-diff, audit, and publish only",
         );
     }
     #[cfg(unix)]
@@ -8470,4 +8470,212 @@ fn check_audit_and_fix_accept_a_library_directory_without_main() {
     }
     scratch.write("plain/Shapes.tz", "def area :: i64 -> i64 = \\w -> w\n");
     assert_error(&scratch.here(&["check", "plain"]), "E2001", "Main.tz");
+}
+
+#[test]
+fn standalone_tzlib_fetch_and_lockfile_missing_messages() {
+    let scratch = Scratch::new("standalone-tzlib-fetch");
+    let mut registry = RegistryFixture::new(&scratch);
+    let (common_rev, common_sha256) = registry.publish("common", "1.0.0", &[], &value(42));
+    let index_rev = registry.commit_index();
+    let index = registry.index.url();
+    let common_url = registry.repositories["common"].url();
+
+    let geometry_manifest = format!(
+        "[package]\nname = \"geometry\"\nversion = \"1.0.0\"\n\n[dependencies]\ncommon = {{ version = \"1.0.0\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+    );
+    scratch.write("geometry/Tsuzuri.toml", &geometry_manifest);
+    scratch.write(
+        "geometry/Shapes.tz",
+        "def value :: unit -> i64 = \\() -> Common::Value.value()\n",
+    );
+    assert_success(&scratch.here(&["fetch", "geometry"]));
+    assert_success(&scratch.here(&[
+        "build",
+        "geometry",
+        "--emit",
+        "tzlib",
+        "-o",
+        "standalone/geometry.tzlib",
+    ]));
+
+    // Before `fetch`, standalone `.tzlib` reports D2 naming `tsuzuri fetch <file>` and `registry`.
+    assert_error(
+        &scratch.here(&["check", "standalone/geometry.tzlib"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch standalone/geometry.tzlib to download the registry dependencies and record them",
+    );
+
+    // `fetch standalone/geometry.tzlib` writes the canonical lockfile next to it and unlocks tools.
+    assert_success(&scratch.here(&["fetch", "standalone/geometry.tzlib"]));
+    let expected_lock = format!(
+        "{{\n  \"format\": 2,\n  \"packages\": [\n    {{\n      \"name\": \"common\",\n      \"version\": \"1.0.0\",\n      \"git\": \"{common_url}\",\n      \"rev\": \"{common_rev}\",\n      \"sha256\": \"{common_sha256}\"\n    }}\n  ]\n}}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.path("standalone/Tsuzuri.lock")).unwrap(),
+        expected_lock
+    );
+    assert_success(&scratch.here(&["check", "standalone/geometry.tzlib"]));
+    assert_success(&scratch.here(&["audit", "standalone/geometry.tzlib"]));
+    assert_success(&scratch.here(&[
+        "doc",
+        "standalone/geometry.tzlib",
+        "-o",
+        scratch.path("docs").to_str().unwrap(),
+    ]));
+
+    // D1: reject when `Tsuzuri.toml` sits in the same directory, writing nothing.
+    scratch.write("with-manifest/Tsuzuri.toml", &app_manifest(""));
+    fs::copy(
+        scratch.path("standalone/geometry.tzlib"),
+        scratch.path("with-manifest/geometry.tzlib"),
+    )
+    .unwrap();
+    let output = scratch.here(&["fetch", "with-manifest/geometry.tzlib"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("error[E2000]")
+            && stderr(&output).contains("Tsuzuri.toml exists in the same directory"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!scratch.path("with-manifest/Tsuzuri.lock").exists());
+
+    // D1: reject when another `.tzlib` sits in the same directory and any needs a lockfile.
+    fs::create_dir_all(scratch.path("shared")).unwrap();
+    fs::copy(
+        scratch.path("standalone/geometry.tzlib"),
+        scratch.path("shared/geometry.tzlib"),
+    )
+    .unwrap();
+    let plain_files = [
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"plain\"\nversion = \"1.0.0\"\n",
+        ),
+        ("One.tz", "def one :: i64 = 1\n"),
+    ];
+    fs::write(
+        scratch.path("shared/plain.tzlib"),
+        reference_tzlib(&plain_files, None),
+    )
+    .unwrap();
+    for name in ["shared/geometry.tzlib", "shared/plain.tzlib"] {
+        let output = scratch.here(&["fetch", name]);
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        assert!(
+            stderr(&output).contains("error[E2000]")
+                && stderr(&output).contains(
+                    "another .tzlib exists in the same directory and requires a Tsuzuri.lock"
+                ),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!scratch.path("shared/Tsuzuri.lock").exists());
+    }
+
+    // D1: transitive path-archive dependencies requiring a lockfile also reject siblings.
+    fs::create_dir_all(scratch.path("transitive/deps")).unwrap();
+    fs::copy(
+        scratch.path("standalone/geometry.tzlib"),
+        scratch.path("transitive/deps/common.tzlib"),
+    )
+    .unwrap();
+    let wrapper_files = [
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"wrapper\"\nversion = \"1.0.0\"\n\n[dependencies]\ncommon = { path = \"deps/common.tzlib\" }\n",
+        ),
+        ("One.tz", "def one :: i64 = 1\n"),
+    ];
+    fs::write(
+        scratch.path("transitive/a.tzlib"),
+        reference_tzlib(&wrapper_files, None),
+    )
+    .unwrap();
+    fs::write(
+        scratch.path("transitive/b.tzlib"),
+        reference_tzlib(&plain_files, None),
+    )
+    .unwrap();
+    let output = scratch.here(&["fetch", "transitive/b.tzlib"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).contains("error[E2000]")
+            && stderr(&output).contains(
+                "another .tzlib exists in the same directory and requires a Tsuzuri.lock"
+            ),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!scratch.path("transitive/Tsuzuri.lock").exists());
+
+    // An unreadable sibling `.tzlib` must fail `fetch` rather than silently writing `Tsuzuri.lock`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(scratch.path("unreadable")).unwrap();
+        let sibling = scratch.path("unreadable/a.tzlib");
+        fs::copy(scratch.path("standalone/geometry.tzlib"), &sibling).unwrap();
+        fs::write(
+            scratch.path("unreadable/b.tzlib"),
+            reference_tzlib(&plain_files, None),
+        )
+        .unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o000)).unwrap();
+        let output = scratch.here(&["fetch", "unreadable/b.tzlib"]);
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!output.status.success(), "{}", stderr(&output));
+        assert!(!scratch.path("unreadable/Tsuzuri.lock").exists());
+
+        // A non-listable parent directory (`chmod 0o311`) must fail `fetch` rather than skip checking siblings.
+        let unlisted = scratch.path("unlisted");
+        fs::create_dir_all(&unlisted).unwrap();
+        fs::copy(
+            scratch.path("standalone/geometry.tzlib"),
+            unlisted.join("a.tzlib"),
+        )
+        .unwrap();
+        fs::write(
+            unlisted.join("b.tzlib"),
+            reference_tzlib(&plain_files, None),
+        )
+        .unwrap();
+        fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o311)).unwrap();
+        let blocked = fs::read_dir(&unlisted).is_err();
+        let output = scratch.here(&["fetch", "unlisted/b.tzlib"]);
+        fs::set_permissions(&unlisted, fs::Permissions::from_mode(0o755)).unwrap();
+        if blocked {
+            assert!(!output.status.success(), "{}", stderr(&output));
+            assert!(!unlisted.join("Tsuzuri.lock").exists());
+        }
+    }
+
+    // D2: directory projects list the actual source kinds in order (`git`, `registry`, `.tzlib url`).
+    scratch.write(
+        "reg-app/Tsuzuri.toml",
+        &format!(
+            "[package]\nname = \"reg-app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncommon = {{ version = \"1.0.0\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+        ),
+    );
+    scratch.write("reg-app/Main.tz", "0\n");
+    assert_error(
+        &scratch.here(&["check", "reg-app"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch to download the registry dependencies and record them",
+    );
+
+    let (tz_url, tz_sha256) = dist(&scratch, "extra", "1.0.0", &[], &value(1));
+    scratch.write(
+        "mixed-app/Tsuzuri.toml",
+        &format!(
+            "[package]\nname = \"mixed-app\"\nversion = \"0.1.0\"\n\n[dependencies]\ncommon = {{ version = \"1.0.0\" }}\nextra = {{ tzlib = \"{tz_url}\", sha256 = \"{tz_sha256}\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+        ),
+    );
+    scratch.write("mixed-app/Main.tz", "0\n");
+    assert_error(
+        &scratch.here(&["check", "mixed-app"]),
+        "E2007",
+        "Tsuzuri.lock is missing; run tsuzuri fetch to download the registry and .tzlib url dependencies and record them",
+    );
 }

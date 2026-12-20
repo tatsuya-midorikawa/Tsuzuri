@@ -10,7 +10,7 @@
 | 後続 | [GA38](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（`.tzlib` の入力）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（入力の `.tzlib` の lockfile。「残した制約」の 1・2・6 つ目）, [E10](_completed/E10-package-registry.md)（`tsuzuri fetch` と lockfile）, [GA41](GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md)（同じ `src/fetch.rs` を変える） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 6 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（`fetch` が新しい入力の形を受け付け、メッセージを直す。`Tsuzuri.lock` の形式と置き場所は変えない） |
 | 影響 | registry の版の要求か `.tzlib` の URL 依存を持つ `.tzlib` を、`check`・`audit`・`doc`・`api-diff --effective`・`publish` に直接渡すとき。`lockfile_missing` の文は、git 以外の依存を持つすべてのプロジェクト |
@@ -67,10 +67,10 @@ $ tsuzuri publish common-1.0.0.tzlib --tzlib-url file:///…/common-1.0.0.tzlib 
 
 ## 受け入れ条件
 
-- [ ] 版の要求を持つ `.tzlib` を、`tsuzuri fetch <file>` の後に単体で `check`・`audit`・`doc` できる。
-- [ ] `lockfile_missing` の文が、マニフェストの取得元を正しく挙げ、入力の `.tzlib` には `tsuzuri fetch <file>` を示す。
-- [ ] `.tzlib` の入力の `E2000` の文が `publish` を挙げる。
-- [ ] `README.md`・`--help`・言語仕様・Tsuzuri-Reference（`docs/compiler/cli.md`・`docs/modules/packages.md`）が同じ内容になっている（`node scripts/check-cli-docs.mjs` が通る）。
+- [x] 版の要求を持つ `.tzlib` を、`tsuzuri fetch <file>` の後に単体で `check`・`audit`・`doc` できる。
+- [x] `lockfile_missing` の文が、マニフェストの取得元を正しく挙げ、入力の `.tzlib` には `tsuzuri fetch <file>` を示す。
+- [x] `.tzlib` の入力の `E2000` の文が `publish` を挙げる。
+- [x] `README.md`・`--help`・言語仕様・Tsuzuri-Reference（`docs/compiler/cli.md`・`docs/modules/packages.md`）が同じ内容になっている（`node scripts/check-cli-docs.mjs` が通る）。（注: 本章ソース `docs/language/01-overview-and-declarations.md`・`README.md`・`--help`・`src/explain/codes/E2007.md` を更新済み。`docs/language.md` の再合成・`check-cli-docs.mjs`・`Tsuzuri-Reference` の同期は統合時に実施）
 
 ## 対象外
 
@@ -81,3 +81,12 @@ $ tsuzuri publish common-1.0.0.tzlib --tzlib-url file:///…/common-1.0.0.tzlib 
 
 - **D1**（委任で決定。既定案）: `fetch <pkg.tzlib>` は、`.tzlib` の隣に `Tsuzuri.toml` があるときと、隣にほかの `.tzlib` があってそのどれかが lockfile を要するとき（registry の版の要求か URL 依存を持つ）に、`E2000` で拒否して何も書かない。前者の lockfile はそのマニフェストのもので、`tsuzuri fetch <directory>` で作る。後者は、1 つの `Tsuzuri.lock` を複数の `.tzlib` が読むので、1 つの `.tzlib` の要求で書き直すと、ほかの `.tzlib` の検査が壊れる。別案: 同じディレクトリのすべての `.tzlib` の要求を 1 回の解決にまとめる（`read_lockfile` が要求より多い項目を受け付けるかを確かめる必要がある）。`.tzlib` ごとの lockfile を置く（E29 の置き場所の規則を変える）。
 - **D2**（委任で決定。既定案）: `lockfile_missing` の文は、git の依存だけのときは今の文のままにする（既存のテストが全文を固定している）。git 以外の取得元を含むときは、マニフェストの依存の取得元を `git`・`registry`・`.tzlib url` の順に挙げる（例: `Tsuzuri.lock is missing; run tsuzuri fetch to download the registry and .tzlib url dependencies and record them`）。入力が `.tzlib` のときは、`run tsuzuri fetch <そのファイル> to …` とする。
+
+## 実装と検証
+
+- `src/fetch.rs`: `check_standalone_tzlib` を追加し、D1 の 2 条件（同一ディレクトリの `Tsuzuri.toml`、または他の `.tzlib` が共存しかついずれかが registry/`.tzlib url` 依存を持つ）を `E2000` で拒否。`fetch` で `crate::driver::lockfile_path(directory)` を使うように変更。
+- `src/driver/project.rs`: `lockfile_path` を `pub(crate)` に変更し、`lockfile_missing_message` を追加（git のみは既存文を完全維持、その他は `git`・`registry`・`.tzlib url` の順、`.tzlib` 入力時は `tsuzuri fetch <file>` を案内）。
+- `src/main.rs`: `fetch_dependencies` で `.tzlib` 入力を受理（`E2000` は終了コード 2）。`.tzlib` 入力の `E2000` メッセージと `--help` を更新。
+- 文書: `README.md`（併せて E38 の `doc`/`api-diff` の `--target` も一覧へ反映）、`docs/language/01-overview-and-declarations.md`、`src/explain/codes/E2007.md` を更新。
+- テスト: `tests/packages.rs` の `check_doc_audit_and_api_diff_take_a_tzlib` を更新し、`standalone_tzlib_fetch_and_lockfile_missing_messages` を追加。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --test suite_tooling -E 'test(/^packages::/)'` 通過。
