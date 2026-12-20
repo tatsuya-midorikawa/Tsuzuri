@@ -1180,6 +1180,7 @@ cargo test --locked --lib honors_the_exact_specialization_limit
 | 制御構文・パターン | `tests/control.rs`、`tests/match_exhaustiveness.rs` | `control.mjs`、`features.mjs` |
 | 計算式・IO | `tests/computations.rs`、`tests/removed_features.rs`（以前の `IO` の関数名の `E1040`、E17） | `computations.mjs`、`io.mjs` |
 | コレクション・std | `tests/stdlib.rs`、`tests/map_set.rs`、`tests/vec.rs`、`tests/iteration_protocol.rs` | `features.mjs map_set`・`iteration_protocol`・`vec` |
+| コンパイラが std の名前で判定する箇所 | `tests/std_name_ledger.rs`（`suite_stdlib`） | — |
 | 文字列・文字・表示と解析 | `tests/strings.rs`、`tests/chars.rs`、`tests/display_parse.rs` | `strings.mjs`、`display_parse.mjs` |
 | 数値・数学 | `tests/integers.rs`、`tests/integer_wrapping.rs`、`tests/overflow_report.rs`、`tests/math.rs`、`tests/f16_hardware.rs`（f16 の `half` 経路。D10） | `numeric_casts.mjs`、`integer_intrinsics.mjs`、`overflow_report.mjs`、`math.mjs`（重い。Node 24）、`f16_hardware.mjs`（`TSUZURI_F16_EXPECT` でホストが通る経路を固定） |
 | コンパイル時評価（`const`・`const def`・静的データ） | `tests/constants.rs` | `features.mjs constants`・`const_functions`・`const_statics`、`progfuzz.mjs`（const と実行時の一致） |

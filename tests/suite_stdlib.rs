@@ -56,6 +56,8 @@ mod small_vec;
 mod std_argument_order;
 #[path = "std_examples.rs"]
 mod std_examples;
+#[path = "std_name_ledger.rs"]
+mod std_name_ledger;
 #[path = "std_tags.rs"]
 mod std_tags;
 #[path = "stdlib.rs"]
