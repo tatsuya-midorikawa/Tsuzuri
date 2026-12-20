@@ -2040,7 +2040,11 @@ fn annotate_single_region(
     region: &Ident,
     types: &TypeContext<'_>,
 ) -> Option<TypeExpr> {
-    if !ty.carries_loans(types) && polymorph::variables(ty).is_empty() {
+    let field_free_phantom = matches!(ty, Type::Record(id, args)
+    if types.record_fields(*id, args).iter().all(|field| {
+        !field.carries_loans(types) && polymorph::variables(field).is_empty()
+    }));
+    if !ty.carries_loans(types) && (polymorph::variables(ty).is_empty() || field_free_phantom) {
         return Some(expr);
     }
     if matches!(ty, Type::Reference(_, false)) || type_supports_target_region(ty, types) {
@@ -2995,6 +2999,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if builtin == Builtin::SeqState
+            && !(self.module == "Seq" && self.names.origin(self.module) == ModuleOrigin::Std)
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "Seq.__state is private to the standard library; use Seq.unfold or Seq.defer instead",
+                span,
+            ));
+        }
         if builtin == Builtin::WasmHeapFits {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
@@ -3133,32 +3146,48 @@ impl Checker<'_> {
             .map(|ty| self.builtin_type(builtin, ty, &bindings, span))
             .collect::<Result<_, _>>()?;
         let result = self.builtin_type(builtin, &scheme.result, &bindings, span)?;
-        if builtin == Builtin::SeqNext {
-            let Type::Record(id, arguments) = &parameters[0] else {
+        if builtin == Builtin::SeqNext || builtin == Builtin::SeqState {
+            let (sequence_ty, item_ty) = if builtin == Builtin::SeqNext {
+                (&parameters[0], &types[0])
+            } else {
+                (&result, &types[2])
+            };
+            let Type::Record(id, arguments) = sequence_ty else {
                 return Err(Diagnostic::of(
                     DiagnosticKind::StdRepresentationMismatch,
-                    "Seq.next requires the standard Seq record",
+                    format!("{} requires the standard Seq record", builtin.name()),
                     span,
                 ));
             };
-            let Type::Tuple(results) = &result else {
+            let next_result = if builtin == Builtin::SeqNext {
+                result.clone()
+            } else {
+                let maybe_item =
+                    self.names
+                        .std_type("Maybe", "Maybe", vec![item_ty.clone()].into(), span)?;
+                Type::Tuple(vec![result.clone(), maybe_item])
+            };
+            let Type::Tuple(results) = &next_result else {
                 unreachable!("Seq.next scheme is a tuple");
             };
-            let callback = Type::function(vec![Type::Unit], result.clone());
+            let callback = Type::function(vec![Type::Unit], next_result.clone());
             let step = self
                 .names
                 .std_type("Maybe", "Maybe", vec![callback].into(), span)?;
             if self.types.record_fields(*id, arguments) != vec![results[1].clone(), step] {
                 return Err(Diagnostic::of(
                     DiagnosticKind::StdRepresentationMismatch,
-                    "Seq.next requires the standard head and step representation",
+                    format!(
+                        "{} requires the standard head and step representation",
+                        builtin.name()
+                    ),
                     span,
                 ));
             }
             let Type::Union(option, option_arguments) = &results[1] else {
                 return Err(Diagnostic::of(
                     DiagnosticKind::StdRepresentationMismatch,
-                    "Seq.next requires the standard Maybe union",
+                    format!("{} requires the standard Maybe union", builtin.name()),
                     span,
                 ));
             };
@@ -3168,11 +3197,14 @@ impl Checker<'_> {
                 || cases[0].1.is_some()
                 || cases[1].0 != "Some"
                 || cases[1].1.is_none()
-                || self.types.union_payload(*option, option_arguments, 1) != Some(types[0].clone())
+                || self.types.union_payload(*option, option_arguments, 1) != Some(item_ty.clone())
             {
                 return Err(Diagnostic::of(
                     DiagnosticKind::StdRepresentationMismatch,
-                    "Seq.next requires Maybe.None and Maybe.Some in standard order",
+                    format!(
+                        "{} requires Maybe.None and Maybe.Some in standard order",
+                        builtin.name()
+                    ),
                     span,
                 ));
             }

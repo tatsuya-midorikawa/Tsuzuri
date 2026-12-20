@@ -32,10 +32,13 @@ def defer :: own (unit -> (Seq<'a> * Maybe<'a>)) -> Seq<'a> = \step -> Seq { hea
 /// ```tsuzuri run=[1,%202,%204,%208,%2016]
 /// Seq.to_array (Seq.unfold (\n -> if n <= 16 then Maybe.Some (n, n * 2) else Maybe.None) 1)
 /// ```
-def rec unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own 'state -> Seq<'a> = \generator state -> defer (\() ->
-    match generator state with
-    | Maybe.Some (value, remaining) -> (unfold generator remaining, Maybe.Some value)
-    | Maybe.None -> (empty(), Maybe.None))
+def unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own 'state -> Seq<'a> = \generator state ->
+    Seq.__state (\pair ->
+        match pair with
+        | (gen, cur) ->
+            match (deref gen) cur with
+            | Maybe.Some (value, remaining) -> Maybe.Some (remaining, value)
+            | Maybe.None -> Maybe.None) generator state
 
 /// Applies `transform` to each element of `sequence` when the element is read.
 ///
@@ -43,10 +46,13 @@ def rec unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own
 /// let numbers = [1, 2, 3]
 /// Array.to_seq (ref numbers) |> Seq.map (\n -> n * 10) |> Seq.to_array
 /// ```
-def rec map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform sequence -> defer (\() ->
-    match Seq.next sequence with
-    | (remaining, Maybe.Some value) -> (map transform remaining, Maybe.Some (transform value))
-    | (_, Maybe.None) -> (empty(), Maybe.None))
+def map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform sequence ->
+    Seq.__state (\pair ->
+        match pair with
+        | (transform, current) ->
+            match Seq.next current with
+            | (remaining, Maybe.Some value) -> Maybe.Some (remaining, (deref transform) value)
+            | (_, Maybe.None) -> Maybe.None) transform sequence
 
 /// Keeps the elements of `sequence` that `predicate` accepts; the predicate borrows each element.
 ///
@@ -54,33 +60,40 @@ def rec map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transf
 /// let numbers = [1, 2, 3, 4, 5, 6]
 /// Array.to_seq (ref numbers) |> Seq.filter (\n -> (deref n) % 2 == 0) |> Seq.to_array
 /// ```
-def rec filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \predicate sequence -> defer (\() ->
-    let mut current = sequence
-    let mut selected: Maybe<'a> = Maybe.None
-    let mut finished = false
-    while !finished do
-        match Seq.next current with
-        | (remaining, value) ->
-            current = remaining
-            match value with
-            | Maybe.Some item ->
-                if predicate (ref item) then
-                    selected = Maybe.Some item
-                    finished = true
-            | Maybe.None -> finished = true
-    let remaining = if Maybe.is_some (ref selected) then filter predicate current else empty()
-    (remaining, selected))
+def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \predicate sequence ->
+    Seq.__state (\pair ->
+        match pair with
+        | (predicate, sequence) ->
+            let mut current = sequence
+            let mut selected: Maybe<'a> = Maybe.None
+            let mut finished = false
+            while !finished do
+                match Seq.next current with
+                | (remaining, value) ->
+                    current = remaining
+                    match value with
+                    | Maybe.Some item ->
+                        if (deref predicate) (ref item) then
+                            selected = Maybe.Some item
+                            finished = true
+                    | Maybe.None -> finished = true
+            match selected with
+            | Maybe.Some item -> Maybe.Some (current, item)
+            | Maybe.None -> Maybe.None) predicate sequence
 
 /// A lazy sequence that yields the elements of `iterator` as it is read.
 ///
 /// ```tsuzuri run=[0,%201,%202]
 /// Seq.of_iter (Iter.range 0 3) |> Seq.to_array
 /// ```
-def rec of_iter :: Iterator<'it, 'a> => own 'it -> Seq<'a> = \iterator -> defer (\() ->
-    let mut current = iterator
-    match Iterator.next (ref mut current) with
-    | Maybe.Some value -> (of_iter current, Maybe.Some value)
-    | Maybe.None -> (empty(), Maybe.None))
+def of_iter :: Iterator<'it, 'a> => own 'it -> Seq<'a> = \iterator ->
+    Seq.__state (\pair ->
+        match pair with
+        | (_env, it) ->
+            let mut current = it
+            match Iterator.next (ref mut current) with
+            | Maybe.Some value -> Maybe.Some (current, value)
+            | Maybe.None -> Maybe.None) () iterator
 
 /// Reads every element of `sequence` into an array, in order.
 ///

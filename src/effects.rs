@@ -1204,7 +1204,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         GpuSurfaceRelease => facts(Some(Effect::Gpu), false, false, false, false, false, None),
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
-        DomainMessage => facts(None, true, false, false, false, false, None),
+        // PR71 Phase 4: `Seq.__state` allocates one state box for the sequence; `Seq.next` invokes `step`.
+        | SeqState
+        | DomainMessage => facts(None, true, false, false, false, false, None),
         // B38: the growing `Vec` operations, which check their index or length (C16: the range that
         // `extend_from_within` copies; D31: `ByteWriter` vec formatters).
         VecSetCapacity

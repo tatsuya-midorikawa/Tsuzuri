@@ -1243,3 +1243,113 @@ let _ = Iterator.__step (ref mut it)
         .expect_err("user module must not call Iterator.__step");
     assert_eq!(err.code, "E1022", "{}: {}", err.code, err.message);
 }
+
+#[test]
+fn pr71_phase4_state_machine_seq_constant_allocs_and_collection_iterators() {
+    let source = r#"def seq_pipeline_stats :: i64 -> (i64 * i64) = \n ->
+    let mark = Alloc.snapshot ()
+    let seq =
+        Seq.unfold (\i -> if i < n then Maybe.Some (i, i + 1) else Maybe.None) 0
+        |> Seq.map (\x -> x * 2)
+        |> Seq.filter (\x -> (deref x) % 4 == 0)
+    let mut sum = 0
+    for v in seq do sum += v
+    let used = Alloc.since mark
+    (sum, used.allocs)
+
+def seq_early_break_strings :: i64 -> i64 = \n ->
+    let seq =
+        Seq.unfold (\i -> if i < n then Maybe.Some ($"item-{i}", i + 1) else Maybe.None) 0
+        |> Seq.map (\s -> s + "!")
+        |> Seq.filter (\s -> s.length > 6)
+    let mut taken = 0
+    for s in seq do
+        taken += s.length
+        if taken >= 15 then break
+    taken
+
+test "seq pipeline allocates constant boxes independent of length" =
+    let (sum10, allocs10) = seq_pipeline_stats 10
+    let (sum200, allocs200) = seq_pipeline_stats 200
+    // sum of 0, 4, 8, 12, 16 = 40; sum of 0, 4, ..., 396 = 100 * 198 = 19800.
+    Test.is_true (sum10 == 40 && sum200 == 19800 && allocs10 == allocs200 && allocs10 <= 4)
+
+test "seq early break drops owned string state cleanly" =
+    let mark = Alloc.snapshot ()
+    let total = seq_early_break_strings 50
+    let used = Alloc.since mark
+    // "item-0!" (7) + "item-1!" (7) + "item-2!" (7) = 21
+    Test.is_true (total == 21 && used.allocs == used.frees)
+
+test "Seq.of_iter adapts collection iterators and Iter.range" =
+    let v = Vec.of_array [1, 2, 3]
+    let m = Map.empty() |> Map.insert "a" 10 |> Map.insert "b" 20
+    let s = Set.empty() |> Set.insert 4 |> Set.insert 5
+    let hm = HashMap.empty() |> HashMap.insert "x" 7 |> HashMap.insert "y" 8
+    let hs = HashSet.empty() |> HashSet.insert 9 |> HashSet.insert 11
+    let sv: SmallVec<i64, 4> = SmallVec.of_array [2, 3]
+    let mut ar: Arena<i64> = Arena.empty()
+    let _h1 = Arena.insert 6 (ref mut ar)
+    let pq = PriorityQueue.of_array [("k", 12)]
+
+    let mut total = 0
+    for x in Seq.of_iter (Vec.iter v) do total += deref x
+    for (_k, val) in Seq.of_iter (Map.iter m) do total += deref val
+    for k in Seq.of_iter (Set.iter s) do total += deref k
+    for (_k, val) in Seq.of_iter (HashMap.iter hm) do total += deref val
+    for k in Seq.of_iter (HashSet.iter hs) do total += deref k
+    for x in Seq.of_iter (SmallVec.iter sv) do total += deref x
+    for (_h, val) in Seq.of_iter (Arena.iter ar) do total += deref val
+    for (_e, p) in Seq.of_iter (PriorityQueue.iter pq) do total += deref p
+    for i in Seq.of_iter (Iter.range 1 4) do total += i
+    // 6 + 30 + 9 + 15 + 20 + 5 + 6 + 12 + 6 = 109
+    Test.is_true (total == 109)
+
+test "for over collection iterators allocates zero heap memory" =
+    let v = Vec.of_array [1, 2, 3, 4, 5]
+    let m = Map.empty() |> Map.insert 1 10 |> Map.insert 2 20
+    let s = Set.empty() |> Set.insert 3 |> Set.insert 4
+    let hm = HashMap.empty() |> HashMap.insert 5 50
+    let hs = HashSet.empty() |> HashSet.insert 6
+    let sv: SmallVec<i64, 4> = SmallVec.of_array [7, 8]
+    let mut ar: Arena<i64> = Arena.empty()
+    let _h = Arena.insert 9 (ref mut ar)
+    let pq = PriorityQueue.of_array [("p", 10)]
+    let mark = Alloc.snapshot ()
+    let mut total = 0
+    for x in Vec.iter v do total += deref x
+    for (_k, val) in Map.iter m do total += deref val
+    for k in Set.iter s do total += deref k
+    for (_k, val) in HashMap.iter hm do total += deref val
+    for k in HashSet.iter hs do total += deref k
+    for x in SmallVec.iter sv do total += deref x
+    for (_h, val) in Arena.iter ar do total += deref val
+    for (_e, p) in PriorityQueue.iter pq do total += deref p
+    let used = Alloc.since mark
+    // 15 + 30 + 7 + 50 + 6 + 15 + 9 + 10 = 142
+    Test.is_true (total == 142 && used.allocs == 0 && used.bytes == 0)
+"#;
+    run_native_and_wasm(source, 4);
+
+    let ir_mod = analyze(
+        "let s = Seq.unfold (\\i -> if i < 10 then Maybe.Some (i, i + 1) else Maybe.None) 0\n\
+         Seq.to_array (Seq.filter (\\x -> deref x % 2 == 0) (Seq.map (\\x -> x * 2) s))",
+    )
+    .unwrap();
+    for wasm in [false, true] {
+        let ir1 = llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap();
+        let ir2 = llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(ir1, ir2, "deterministic Seq.__state IR (wasm={wasm})");
+        assert!(
+            ir1.contains("@tz.desc.seq_state."),
+            "missing state desc:\n{ir1}"
+        );
+    }
+
+    let err = tsuzuri::analyze_with_edition(
+        "Seq.__state (\\x -> Maybe.Some (x, x)) 0",
+        tsuzuri::syntax::Edition::LATEST,
+    )
+    .expect_err("user module must not call Seq.__state");
+    assert_eq!(err.code, "E1022", "{}: {}", err.code, err.message);
+}

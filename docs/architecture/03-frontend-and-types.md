@@ -377,11 +377,11 @@ D30 のゼロコピー分割・接頭辞／接尾辞・空白除去・大文字�
 ### 遅延反復（Seq）
 
 `Seq` は標準ライブラリのオペークな record 型として定義され、常に非 Copy（所有型）となります。`head` は `Maybe` の要素値、`step` は `Maybe` のクロージャを保持し、空シーケンスや 1 要素シーケンス（once）の生成ではクロージャ環境の動的確保を必要としません。
-`Seq.next` のみが型付きの組み込み関数として内部表現を直接検証し、`head` を取り出すか、`step` クロージャを所有モードで 1 回だけ呼び出します。反復のたびにクロージャ環境全体をディープコピーすることはありません。
-`defer`、`unfold`、`map`、`filter`、`to_array` は通常の std ソースとして記述されており、クロージャ捕捉および借用の伝播ルールを共有します。`filter` は述語関数に要素を共有借用として渡すことで、フィルタリング中の要素の喪失を防止します。
+`Seq.next` と std/Seq 専用の内部組み込み `Seq.__state` が型付きの組み込み関数として内部表現を直接検証します。`Seq.next` は `head` を取り出すか、`step` クロージャを所有モードで 1 回だけ呼び出します。`Seq.__state` は `step` クロージャ、不変の `env`（コールバック等）、初期 `state` を 1 つの環境ボックス（`{ %tz.closure, E, S }`）へ構築時に 1 回だけ格納し、`apply` が `env` を `ref` で借りつつ `state` だけをムーブで進めて `Some` の間は同じ環境ボックスをその場で再利用し、`None` で `step` と `env` を drop してボックスを解放します（`break` 等の途中終了時は `drop` スロットが `step`・`env`・残余 `state` を drop して解放します）。これにより `Seq.unfold`・`Seq.map`・`Seq.filter`・`Seq.of_iter`・`Array.to_seq`・`Array.to_seqr`・`List.to_seq`・`List.to_seqr` は 64-bit native でも 32-bit WebAssembly でも要素ごとのヒープ確保やクロージャ複製を行いません（`Seq.defer` は任意の遅延クロージャ用に既存表現を維持します）。
+`defer`、`unfold`、`map`、`filter`、`of_iter`、`to_array` は通常の std ソースとして記述されており、クロージャ捕捉および借用の伝播ルールを共有します。`filter` は述語関数に要素を共有借用として渡すことで、フィルタリング中の要素の喪失を防止します。
 `for ... in seq` 構文は、型検査時に既存の Block、While、Match、Assign、Break を組み合わせた制御フローへと展開され、反復ごとに次の状態を復元してからユーザーのパターンとループ本体を型検査します。
 展開時には完全修飾された組み込み関数参照が用いられるため、ローカルスコープに `Seq` という名前の変数が存在しても展開先が狂うことはありません。既存の不動点所有権解析およびループクリーンアップ機構を共有し、通常のコレクションに対する直接 `for` ループの挙動には干渉しません。
-`Array`、`Vec`、`Map`、`Set` からのシーケンス生成は共有参照とインデックスを用いてステップ関数を構築し、`List` からの生成では `List.foldr` によって参照の `Vec` を 1 回構築したうえで所有状態としてシーケンスへ移送します。
+`Array` と `List` からのシーケンス生成は `Seq.unfold` を通じて `Seq.__state` を構築し（`List` は最初に参照の `Vec` を 1 回構築）、`Vec`・`Map`・`Set`・`HashMap`・`HashSet`・`SmallVec`・`Arena`・`PriorityQueue` の `iter` は各モジュールの具体 `Iterator` レコードを返します（`Seq` が必要な場合は `Seq.of_iter` を使用します）。
 検証は `cargo test --locked --test iteration_protocol` および `cargo build --release --locked && node tests/features.mjs target/release/tsuzuri iteration_protocol` で行われています。
 
 ### 順序付きコンテナ
