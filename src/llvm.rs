@@ -32,9 +32,12 @@ mod forward;
 mod io_direct;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
+#[path = "llvm_simplify.rs"]
+mod simplify;
 pub use debug::{with_cfguard, with_codeview};
 pub use drop_plan::{DropPlanMode, ENVIRONMENT_VARIABLE as DROP_PLAN_VARIABLE};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
+pub use simplify::{ENVIRONMENT_VARIABLE as SIMPLIFY_VARIABLE, SimplifyMode};
 pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
 pub use tag_facts::{ENVIRONMENT_VARIABLE as TAG_FACTS_VARIABLE, TagFacts};
@@ -1459,11 +1462,33 @@ fn emit_finished_inner(
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
             inline_small_allocator,
+            simplify: finish.simplify,
             notes: finish.notes,
             ..Instrumentation::default()
         },
     )
     .map(|(ir, _, symbols)| (ir, symbols))
+}
+
+/// `emit_with_options` with PR70 typed-AST simplification enabled.
+pub fn emit_simplified(module: &CheckedModule, options: EmitOptions) -> Result<String, Diagnostic> {
+    let tests = runner_selection(module, options.entry);
+    emit_program(
+        module,
+        options.entry,
+        options.wasm,
+        tests.as_deref(),
+        options.debug_output,
+        Instrumentation {
+            allocator: options.allocator,
+            runtime_objects: options.runtime_objects,
+            wasm_simd128: options.wasm_simd128,
+            f16: options.f16,
+            simplify: true,
+            ..Instrumentation::default()
+        },
+    )
+    .map(|(ir, _)| ir)
 }
 
 /// `emit_with_options` with the overflow flags that `flags` names, instead of those of
@@ -1596,6 +1621,7 @@ pub(crate) fn emit_with_trap_info_finished(
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
             inline_small_allocator: !finish.suppress_closure_inlining,
+            simplify: finish.simplify,
             notes: finish.notes,
             ..Instrumentation::default()
         },
@@ -1726,17 +1752,19 @@ pub fn emit_native_build_numbered(
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<EmitOutput, Diagnostic> {
     emit_native_build_with_inlining(
-        module, options, sources, debug, trap_info, false, false, numbering,
+        module, options, sources, debug, trap_info, false, false, false, numbering,
     )
     .map(|(output, _)| output)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_native_sections_with_inlining(
     module: &CheckedModule,
     options: EmitOptions,
     sources: &[TrapSource<'_>],
     suppress_closure_inlining: bool,
     partition_numeric_runtime: bool,
+    simplify: bool,
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     if options.wasm || !crate::check::domain_calls(module).is_empty() || !suppress_closure_inlining
     {
@@ -1773,6 +1801,7 @@ pub(crate) fn emit_native_sections_with_inlining(
             normalize_names: options.entry == Entry::Console,
             suppress_closure_inlining,
             inline_small_allocator: !suppress_closure_inlining,
+            simplify,
             ..Instrumentation::default()
         },
         concurrency,
@@ -1789,6 +1818,7 @@ pub(crate) fn emit_native_build_with_inlining(
     trap_info: bool,
     suppress_closure_inlining: bool,
     partition_numeric_runtime: bool,
+    simplify: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<Tracked, Diagnostic> {
     emit_native_inner(
@@ -1801,6 +1831,7 @@ pub(crate) fn emit_native_build_with_inlining(
         options.entry == Entry::Console,
         suppress_closure_inlining,
         partition_numeric_runtime,
+        simplify,
         numbering,
     )
 }
@@ -1826,6 +1857,7 @@ pub fn emit_native_build_for(
         false,
         false,
         false,
+        false,
         &|_| TrapNumbering::Dense,
     )
     .map(|(output, _)| output)
@@ -1842,6 +1874,7 @@ fn emit_native_inner(
     executable_roots: bool,
     suppress_closure_inlining: bool,
     partition_numeric_runtime: bool,
+    simplify: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
 ) -> Result<Tracked, Diagnostic> {
     if options.wasm {
@@ -1870,6 +1903,7 @@ fn emit_native_inner(
                 executable_roots,
                 backtrace,
                 partition_numeric_runtime,
+                simplify,
             },
         )?;
         domain_without_callbacks(module, &output.ir)?;
@@ -1902,6 +1936,7 @@ fn emit_native_inner(
             normalize_names: executable_roots,
             suppress_closure_inlining,
             inline_small_allocator: !suppress_closure_inlining,
+            simplify,
             ..Instrumentation::default()
         },
     )?;
@@ -1954,6 +1989,17 @@ pub fn emit_trap_return(
     debug: Option<bool>,
     cpu_dispatch: bool,
 ) -> Result<EmitOutput, Diagnostic> {
+    emit_trap_return_with_simplify(module, options, sources, debug, cpu_dispatch, false)
+}
+
+pub(crate) fn emit_trap_return_with_simplify(
+    module: &CheckedModule,
+    options: EmitOptions,
+    sources: &[TrapSource<'_>],
+    debug: Option<bool>,
+    cpu_dispatch: bool,
+    simplify: bool,
+) -> Result<EmitOutput, Diagnostic> {
     emit_trap_mode(
         module,
         options,
@@ -1966,6 +2012,7 @@ pub fn emit_trap_return(
             executable_roots: false,
             backtrace: false,
             partition_numeric_runtime: false,
+            simplify,
         },
     )
 }
@@ -1982,6 +2029,8 @@ struct TrapMode {
     backtrace: bool,
     /// PB48 D5: embed only the dependency-closed numeric family slice when no external link inputs exist.
     partition_numeric_runtime: bool,
+    /// PR70: typed-AST simplification pass enabled.
+    simplify: bool,
 }
 
 /// The build of `--trap-mode return` (E14) and of a program with `Domain.run` (B10): the heap is the trap
@@ -2028,6 +2077,7 @@ fn emit_trap_mode(
             f16: options.f16,
             multiversion: cpu_dispatch,
             executable_roots: mode.executable_roots,
+            simplify: mode.simplify,
             ..Instrumentation::default()
         },
     )?;
@@ -2082,7 +2132,7 @@ pub const CPU_KERNELS: [(&str, &str); 20] = [
 /// The kernel that replaces the body of a specialized std function (F08): `Array.sum` and the
 /// `min_index`/`max_index` helpers of `Array.min`/`Array.max` over 8- to 64-bit integers. A sum
 /// is the same bits for both signs, so it shares the signed kernel.
-fn cpu_kernel(function: &CheckedFunction) -> Option<&'static str> {
+pub(super) fn cpu_kernel(function: &CheckedFunction) -> Option<&'static str> {
     if function.origin.module != ModuleOrigin::Std || function.module != "Array" {
         return None;
     }
@@ -2379,6 +2429,7 @@ pub(crate) fn emit_wasm_build(
     tail_call: bool,
     executable_roots: bool,
     partition_numeric_runtime: bool,
+    simplify: bool,
     numbering: &dyn Fn(usize) -> TrapNumbering,
     notes: WasmNotes,
 ) -> Result<Tracked, Diagnostic> {
@@ -2412,6 +2463,7 @@ pub(crate) fn emit_wasm_build(
             normalize_names: executable_roots,
             suppress_closure_inlining: false,
             inline_small_allocator: false,
+            simplify,
             specialization_limits: None,
             notes,
         },
@@ -2746,6 +2798,8 @@ struct Instrumentation<'a> {
     /// PM11: route non-closure `--allocator small` allocations through the inlineable free-list
     /// fast path `@tz.alloc.fast` at `-O1`..`-O3` (off at `-O0`/`-Os`/`-Oz` and library `emit`).
     inline_small_allocator: bool,
+    /// PR70: run generic typed-AST simplification after `ce_inline` and `io_direct`.
+    simplify: bool,
     /// Overrides the default callback specialization limits (unit tests).
     specialization_limits: Option<Limits>,
     /// The notes of a WebAssembly build that open the text (PB22).
@@ -2765,6 +2819,8 @@ pub(crate) struct Finish {
     /// PB48 Phase 2: embed only the dependency-closed numeric runtime family slice when standalone
     /// without external link inputs (D5).
     pub(crate) partition_numeric_runtime: bool,
+    /// PR70: run generic typed-AST simplification (`-O1`..`-O3`, disabled for `-g`/`--coverage`/`--overflow-report`).
+    pub(crate) simplify: bool,
 }
 
 /// The comment lines on top of the IR of a WebAssembly build that tell whoever compiles it by hand which flags its
@@ -2922,12 +2978,32 @@ type EmittedWithReachability = (
 fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
+    wasm: bool,
 ) -> std::borrow::Cow<'a, CheckedModule> {
     let module = ce_inline::inline_std_sync_ces(module);
     if instrumentation.coverage.is_some() {
         return module;
     }
-    io_direct::run_direct_io(module)
+    let module = io_direct::run_direct_io(module);
+    if instrumentation.simplify
+        && instrumentation.debug.is_none()
+        && crate::overflow::active().is_none()
+    {
+        let opts = simplify::Options {
+            traps: instrumentation.traps,
+            wasm,
+            wasm_limited_heap: wasm && !instrumentation.memory64,
+        };
+        match module {
+            std::borrow::Cow::Borrowed(m) => simplify::run(m, opts),
+            std::borrow::Cow::Owned(m) => match simplify::run(&m, opts) {
+                std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
+                std::borrow::Cow::Owned(simplified) => std::borrow::Cow::Owned(simplified),
+            },
+        }
+    } else {
+        module
+    }
 }
 
 pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationStats, Diagnostic> {
@@ -2938,6 +3014,7 @@ pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationSta
         Entry::Library
     };
     let executable = entry == Entry::Console;
+    let simplify = SimplifyMode::from_environment()? == SimplifyMode::On;
     let result = emit_program_tracked_with_reachability_stats(
         module,
         entry,
@@ -2947,6 +3024,7 @@ pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationSta
         Instrumentation {
             executable_roots: executable,
             normalize_names: executable,
+            simplify,
             ..Instrumentation::default()
         },
     )
@@ -2982,7 +3060,7 @@ fn emit_program_tracked_with_reachability_stats(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
-    let inlined_module = lower_std_builders(module, instrumentation);
+    let inlined_module = lower_std_builders(module, instrumentation, wasm);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -5589,7 +5667,7 @@ fn emit_program_sections_direct(
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
-    let inlined_module = lower_std_builders(module, instrumentation);
+    let inlined_module = lower_std_builders(module, instrumentation, wasm);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(

@@ -1129,6 +1129,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
             false,
             false,
             false,
+            false,
             &|_| TrapNumbering::Dense,
             WasmNotes::default(),
         )
@@ -1930,6 +1931,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             false,
             true,
             false,
+            false,
             &|_| TrapNumbering::Dense,
             WasmNotes::default(),
         )
@@ -2131,6 +2133,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
                     false,
                     false,
                     notes.tail_call,
+                    false,
                     false,
                     false,
                     &numbering,
@@ -2345,6 +2348,7 @@ test \"checks compute\" =
                         trap_info,
                         suppress,
                         false,
+                        false,
                         &|_| TrapNumbering::Dense,
                     )
                     .unwrap()
@@ -2356,6 +2360,7 @@ test \"checks compute\" =
                         debug,
                         trap_info,
                         suppress,
+                        false,
                         false,
                         &|_| TrapNumbering::Dense,
                     )
@@ -2393,6 +2398,7 @@ test \"checks compute\" =
                     false,
                     true,
                     false,
+                    false,
                     &|_| TrapNumbering::Dense,
                     WasmNotes::default(),
                 )
@@ -2409,6 +2415,7 @@ test \"checks compute\" =
                     false,
                     false,
                     true,
+                    false,
                     false,
                     &|_| TrapNumbering::Dense,
                     WasmNotes::default(),
@@ -2506,6 +2513,7 @@ export def answer :: i64 = 0
                 false,
                 false,
                 false,
+                false,
                 &|_| TrapNumbering::Dense,
             )
             .unwrap()
@@ -2526,6 +2534,7 @@ export def answer :: i64 = 0
                 false,
                 false,
                 true,
+                false,
                 false,
                 &|_| TrapNumbering::Dense,
                 WasmNotes::default(),
@@ -2569,6 +2578,7 @@ def unused :: i64 -> i64 = \\x ->\n\
             false,
             false,
             false,
+            false,
             &|_| TrapNumbering::Dense,
         )
         .unwrap()
@@ -2579,6 +2589,7 @@ def unused :: i64 -> i64 = \\x ->\n\
             native_opts,
             &full_traps,
             None,
+            false,
             false,
             false,
             false,

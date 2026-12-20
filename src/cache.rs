@@ -55,6 +55,7 @@ pub(crate) const KEY_ENVIRONMENT: &[&str] = &[
     crate::llvm::RANGE_FLAGS_VARIABLE,
     crate::llvm::DROP_PLAN_VARIABLE,
     crate::llvm::TAG_FACTS_VARIABLE,
+    crate::llvm::SIMPLIFY_VARIABLE,
 ];
 
 pub(crate) struct ToolIdentity {
@@ -1008,6 +1009,7 @@ pub(crate) fn fast_unit_key_prefix(
         crate::llvm::RANGE_FLAGS_VARIABLE,
         crate::llvm::DROP_PLAN_VARIABLE,
         crate::llvm::TAG_FACTS_VARIABLE,
+        crate::llvm::SIMPLIFY_VARIABLE,
     ] {
         let value = std::env::var_os(variable);
         hash.field(

@@ -114,7 +114,11 @@ try {
   const sourceIr = readFileSync(ir, "utf8");
   assert.equal(readFileSync(repeatedIr, "utf8"), sourceIr);
   for (const method of ["Bind", "Return", "Yield", "Combine", "Delay", "Run", "For", "While"]) {
-    assert.match(sourceIr, new RegExp(`@tz\\.fn\\.Flow\\.${method}(?:[.(])`));
+    if (method === "Bind" && process.env.TSUZURI_SIMPLIFY !== "off") {
+      assert.doesNotMatch(sourceIr, /@tz\.fn\.Flow\.Bind(?:[.(])/);
+    } else {
+      assert.match(sourceIr, new RegExp(`@tz\\.fn\\.Flow\\.${method}(?:[.(])`));
+    }
   }
   let trackedIr = sourceIr.replaceAll("@malloc", "@tracked_alloc").replaceAll("@calloc", "@tracked_calloc").replaceAll("@free", "@tracked_free").replaceAll("@realloc", "@tracked_realloc");
   if (sanitizer.length) trackedIr = trackedIr.replace(/ nounwind(?=[^{}\n]* \{)/g, " nounwind sanitize_address");

@@ -1,0 +1,140 @@
+record StState { total: i64, count: i64 }
+record FnHolder { step: i64 -> i64, bias: i64 }
+
+union Opt<'a> = ONone | OSome of 'a
+
+def obind :: own (i64 -> Opt<i64>) -> own Opt<i64> -> Opt<i64> = \f m ->
+    match m with
+    | OSome v -> f v
+    | ONone -> ONone
+
+def omap :: own (i64 -> i64) -> own Opt<i64> -> Opt<i64> = \f m ->
+    match m with
+    | OSome v -> OSome (f v)
+    | ONone -> ONone
+
+def oor :: own i64 -> own Opt<i64> -> i64 = \fallback m ->
+    match m with
+    | OSome v -> v
+    | ONone -> fallback
+
+def st_bind :: own (StState -> (i64 * StState)) -> own (i64 -> (StState -> (i64 * StState))) -> (StState -> (i64 * StState)) = \m next -> \s ->
+    let (a, s1) = m s
+    (next a) s1
+
+def st_step :: i64 -> (StState -> (i64 * StState)) = \v ->
+    st_bind (\s -> (s.total, s)) (\t ->
+        st_bind (\s -> (s.count, s)) (\c ->
+            \_s -> (v, StState { total: t + v, count: c + 1 })))
+
+def triple :: i64 -> i64 = \x -> x * 3
+def inc :: i64 -> i64 = \x -> x + 1
+
+def make_adder :: i64 -> (i64 -> i64) = \a -> \b -> a + b
+
+def stamp :: ref mut i64 -> i64 -> i64 = \log digit ->
+    deref log = deref log * 10 + digit
+    digit
+
+def take3 :: own (i64 -> i64 -> i64 -> i64) -> i64 -> i64 -> i64 -> i64 = \f a b c ->
+    f a b c
+
+def make_add_stamped :: ref mut i64 -> i64 -> (i64 -> i64) = \log a ->
+    let _ = stamp log a
+    \b -> b + a * 100
+
+def make_trapping_fn :: unit -> (i64 -> i64) = \() ->
+    let _ = 1 / 0
+    \x -> x + 1
+
+def apply_two :: own (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \f a b -> f a b
+
+def read_len :: ref string -> i64 = \s -> s.length
+def consume_and_len :: own string -> i64 = \s -> s.length
+
+def borrow_and_take :: ref string -> own string -> i64 = \a b ->
+    read_len a * 100 + consume_and_len b
+
+def take_and_borrow :: own string -> ref string -> i64 = \a b ->
+    consume_and_len a * 100 + read_len b
+
+export def state_sum :: i64 -> i64
+fn state_sum n =
+    let mut s = StState { total: 0, count: 0 }
+    let mut i = 1
+    while i <= n do
+        let (_, next) = (st_step i) s
+        s = next
+        i = i + 1
+    s.total * 100 + s.count
+
+export def let_cb_pipeline :: i64 -> i64
+fn let_cb_pipeline n =
+    let items = Array.init n (\i -> i + 1)
+    let keep: i64 -> bool = \x -> x % 2 == 0
+    let scale: i64 -> i64 = \x -> x * 3 + 1
+    items
+        |> Array.filter keep
+        |> Array.map scale
+        |> Array.fold (\acc x -> acc + x) 0
+
+export def composed_pipeline :: i64 -> i64
+fn composed_pipeline n =
+    let items = Array.init n (\i -> i + 1)
+    let f: i64 -> i64 = triple >> inc
+    items
+        |> Array.map f
+        |> Array.fold (\acc x -> acc + x) 0
+
+export def custom_union_chain :: i64 -> i64
+fn custom_union_chain x =
+    let step1: i64 -> Opt<i64> = \v -> if v > 0 then OSome (v * 2) else ONone
+    let step2: i64 -> Opt<i64> = \v -> if v < 100 then OSome (v + 5) else ONone
+    step1 x |> obind step2 |> omap (\v -> v + 1) |> oor (-1)
+
+export def record_field_fn :: i64 -> i64
+fn record_field_fn x =
+    let h = FnHolder { step: \v -> v * 2 + 3, bias: 10 }
+    let mut m = FnHolder { step: \v -> v + 1, bias: 0 }
+    m.step = \v -> v + 20
+    h.step x + h.bias + m.step x
+
+export def over_applied_fn :: i64 -> i64 -> i64
+fn over_applied_fn a b = (make_adder a) b
+
+export def eval_order_args :: i64
+fn eval_order_args =
+    let mut log = 0
+    let r = take3 (\a b c -> a * 100 + b * 10 + c) (stamp (ref mut log) 1) (stamp (ref mut log) 2) (stamp (ref mut log) 3)
+    log * 1000 + r
+
+export def eval_order_pipe :: i64
+fn eval_order_pipe =
+    let mut log = 0
+    let combine = \a b c -> a + b + c
+    let _ = stamp (ref mut log) 1 |> combine (stamp (ref mut log) 2) (stamp (ref mut log) 3)
+    log
+
+export def eval_order_over_pipe :: i64
+fn eval_order_over_pipe =
+    let mut log = 0
+    let r = stamp (ref mut log) 1 |> make_add_stamped (ref mut log) 2
+    log * 1000 + r
+
+export def owned_and_temp_borrows :: i64 -> i64
+fn owned_and_temp_borrows n =
+    let owned = String.repeat n (ref "ab")
+    let r1 = borrow_and_take (ref (String.repeat n (ref "xyz"))) owned
+    let owned2 = String.repeat n (ref "c")
+    let r2 = take_and_borrow owned2 (ref (String.repeat n (ref "de")))
+    r1 * 10000 + r2
+
+export def trap_second_arg :: i64
+fn trap_second_arg =
+    let mut log = 0
+    apply_two (\a b -> a + b) (stamp (ref mut log) 7) (1 / 0)
+
+export def trap_fn_before_arg :: i64
+fn trap_fn_before_arg =
+    let mut log = 0
+    (make_trapping_fn ()) (stamp (ref mut log) 9)

@@ -3960,6 +3960,26 @@ const suites = {
       }
     },
   },
+  simplify: {
+    cases: [
+      ["state_sum", [10n], 5510n],
+      ["let_cb_pipeline", [10n], 95n],
+      ["composed_pipeline", [5n], 50n],
+      ["custom_union_chain", [10n], 26n],
+      ["custom_union_chain", [-5n], -1n],
+      ["custom_union_chain", [60n], -1n],
+      ["record_field_fn", [5n], 48n],
+      ["over_applied_fn", [17n, 25n], 42n],
+      ["eval_order_args", [], 123123n],
+      ["eval_order_pipe", [], 123n],
+      ["eval_order_over_pipe", [], 12201n],
+      ["owned_and_temp_borrows", [4n], 12080408n],
+    ],
+    traps: [
+      ["trap_second_arg", []],
+      ["trap_fn_before_arg", []],
+    ],
+  },
   maybe_result: {
     cases: [
       ["maybe_some", [], 42n],
@@ -4000,7 +4020,11 @@ const suites = {
     ],
     inspect(ir, header) {
       assert.doesNotMatch(header, /Maybe|Result/);
-      assert.match(ir, /@tz\.specialized\./);
+      if (process.env.TSUZURI_SIMPLIFY === "off") {
+        assert.match(ir, /@tz\.specialized\./);
+      } else {
+        assert.doesNotMatch(ir, /@tz\.specialized\./);
+      }
       assert.match(ir, /tz\.union\.Maybe\.Maybe\[i64\]/);
       assert.doesNotMatch(ir, /tz\.union\.Maybe\.Maybe\[string\]/);
       assert.match(ir, /tz\.union\.Result\.Result\[string,i64\]/);
