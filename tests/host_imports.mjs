@@ -71,4 +71,56 @@ try {
     assert.ok(instance.exports.memory.buffer.byteLength <= 16 * 1024 * 1024);
     console.log(`host imports: native/WASM ${optimization} passed`);
   }
+  // PR67: an out-of-range union tag written by a host into linear memory traps in off and audit modes.
+  const corruptRoot = join(root, "corrupt-tag");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(corruptRoot, { recursive: true });
+  const pattern = Array.from({ length: 64 }, (_, i) => i % 3);
+  const tagSource = [
+    "union Color = Red | Green | Blue",
+    "extern def mutate :: unit -> unit",
+    "def code :: own Color -> i64 = \\c -> match c with | Red -> 1 | Green -> 2 | Blue -> 3",
+    `export def run :: i64 =`,
+    `    let colors = [${pattern.map((v) => ["Red", "Green", "Blue"][v]).join(", ")}]`,
+    "    mutate ()",
+    "    let mut total = 0",
+    "    for c in colors do",
+    "        total = total + code c",
+    "    total",
+  ].join("\n");
+  writeFileSync(join(corruptRoot, "Main.tz"), tagSource);
+  const needle = Buffer.from(pattern);
+  for (const mode of ["off", "audit"]) {
+    const wasm = join(root, `corrupt-tag-${mode}.wasm`);
+    const built = spawnSync(compiler, ["build", corruptRoot, "--target", "wasm32", "-O0", "-o", wasm], {
+      encoding: "utf8",
+      timeout: 180_000,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, TSUZURI_TAG_FACTS: mode, TSUZURI_CACHE_DIR: join(root, `cache-${mode}`) },
+    });
+    assert.ifError(built.error);
+    assert.equal(built.status, 0, `${mode}\n${built.stdout}\n${built.stderr}`);
+    const module = new WebAssembly.Module(readFileSync(wasm));
+    let instance;
+    let patched = 0;
+    instance = new WebAssembly.Instance(module, {
+      tsuzuri: {
+        "Main.mutate": () => {
+          const view = new Uint8Array(instance.exports.memory.buffer);
+          const hits = [];
+          for (let at = 0; at + needle.length <= view.length; at++) {
+            if (view[at] === needle[0] && Buffer.compare(view.subarray(at, at + needle.length), needle) === 0) {
+              hits.push(at);
+            }
+          }
+          assert.equal(hits.length, 1, `expected exactly one 64-byte Color array in linear memory, found ${hits.length}`);
+          view[hits[0] + 17] = 7;
+          patched = hits.length;
+        },
+      },
+    });
+    assert.throws(() => instance.exports.tz_run(), WebAssembly.RuntimeError, `corrupt tag must trap in ${mode} mode`);
+    assert.equal(patched, 1);
+  }
+  console.log("host imports: out-of-range union tag traps in off and audit modes");
 } finally { rmSync(root, { recursive: true, force: true }); }

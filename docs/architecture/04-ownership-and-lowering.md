@@ -144,6 +144,7 @@ LLVM はその関数の捕捉引数を借用ローカル変数として生成し
 `match` 式のコンパイルでは、`llvm_control::SwitchPlan` が最適化を担います。ガード条件を持たないすべての match 節の判定条件が単一のタグ値（整数、bool、unit の場合は値そのもの）の定数比較であり、かつ各節の束縛が同一の射影パスを持つ場合に限り、対象領域からタグを格納幅で 1 回だけロードし、`i32` に広げて `switch i32` 命令へと変換します。
 各節の束縛値は `UnionPayload` または構造体フィールドの射影ポインタから直接読み出され、データ構造全体の不要な別名（alias）を作成しません。
 OR の各側の束縛経路は一致させ、条件を満たさない match は従来の順序付き検査に戻します。
+PR67 の `TSUZURI_TAG_FACTS=proven` では、`plan.tag` が真・`plan.default` が `None`・`plan.cases.len()` が宣言ケース数 `N` と等しい場合に既定先ブロックを `unreachable` のみとし、さらに `union_tag` と `match_expression` の `switch` 用タグ読み込みで、整数格納（`tag_width >= 1` かつ非 `Niche`、かつ `0 < N < 2^(8*width)`）のタグに `llvm.assume(icmp ult i32 %tag, N)` を付与します（`audit` は同じ位置に `TrapKind::PatternMismatch` の検査を出力し、既定先は維持します）。解放・複製・比較のタグ読み込み経路は対象外です。
 
 `string`・`utf8string`・`[ubyte]`（およびその `ref` / `ref mut`）を対象とするガードなしのリテラルアームの連続列（OR パターン・`as` 束縛を含む）については、`llvm_control::SeqDispatchPlan` が長さ `switch i64` と範囲内非整列 1/2/4/8 バイトワード比較決定ツリー（Trie）へ自動下降します（PR28）。`when` ガード付きアームは単独区間として区切り、ガード評価順・副作用・重複アームの先頭優先意味論を完全に保ちます。`TSUZURI_STRINGS=compact` 有効時の `string` は長さワードの Latin-1 判定ビットとマスク済み文字数で Latin-1 ブランチと UTF-16 ブランチに分けて同一の決定ツリーへ下降し、実行時表現が混在しても一致結果を保ちます。すべての非整列ロード（`align 1`）は一致確定済みの長さ範囲 `[0, L)` の内側に厳密に制限して 1 バイトのオーバーリードも許さず、未検証スパンが 32 バイトを超える長大リテラルは静的バイト定数との単一 `@memcmp`（ネイティブ）または `@tz.utf8string.equal`（WebAssembly）へ下降します。マップには `BTreeMap`／`BTreeSet` を用いて生成 IR の決定性を保ちます。
 

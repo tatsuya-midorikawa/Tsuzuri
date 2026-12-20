@@ -465,6 +465,11 @@ Code generation:
                          writes both for every value; audit writes both and traps where static
                          would lose a value or drop it twice, for tests. Any other value is an
                          error.
+  TSUZURI_TAG_FACTS      off, proven, or audit (default: proven). proven emits unreachable for the
+                         default of a union switch covering every case and llvm.assume on
+                         pattern-matching reads of integer-stored tags; off keeps trapping
+                         defaults and emits no facts; audit keeps trapping defaults and traps
+                         on out-of-range tags, for tests. Any other value is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit

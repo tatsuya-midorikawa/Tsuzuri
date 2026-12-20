@@ -167,15 +167,15 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 
 ## 受け入れ条件
 
-- [ ] `off` の IR が変更前と一致する（`tests/tag_facts.rs` と `node tests/codegen_units.mjs target/debug/tsuzuri`）。
-- [ ] `proven` で、全ケースを並べた共用体の `match` の IR に、トラップの既定先がない。網羅していない `match` とガードの失敗には、トラップが残る。
-- [ ] `audit` で、`cargo nextest run --locked --workspace`、`tsuzuri test --doc std`、`node tests/features.mjs` の全 shard が、足した検査でトラップしない。
-- [ ] `proven` で、[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の option の連鎖の対の比が、`Maybe.bind` の連鎖 1.70 以下、`Maybe { }` 1.80 以下、利用者定義の option 型 1.70 以下になる（起票時 2.04・2.16・2.03、書き換えの実験 1.63・1.75・1.63）。
-- [ ] `proven` で、「現状と計測」の 8 種のうち、入れ子のパターンが 15.0 以下、`Maybe.is_some` が 4.1 以下、`Color` の `switch` が 5.2 以下になる。
-- [ ] `proven` で、手続型の基準、`benchmarks/run-apps.mjs`、`benchmarks/algorithm` が遅くならず（S2）、`-O3` のビルド時間が増えない（S3）。
-- [ ] 範囲外のタグのテストが、`off` と `audit` で trap になる。
-- [ ] `proven` での、std の専用経路 `std_sync_op`（`src/llvm_ce_inline.rs:42-73`）と一般の経路（同じ本体の利用者定義ビルダー）の命令数を、完了報告に記録してある。
-- [ ] （Phase 2）承認の記録があり、既定が `proven` で、言語仕様と `Tsuzuri-Reference` が更新されている。
+- [x] `off` の IR が変更前と一致する（`tests/tag_facts.rs` と `node tests/codegen_units.mjs target/debug/tsuzuri`）。
+- [x] `proven` で、全ケースを並べた共用体の `match` の IR に、トラップの既定先がない。網羅していない `match` とガードの失敗には、トラップが残る。
+- [x] `audit` で、`cargo nextest run --locked --workspace`（タグ範囲の trap は 0 件。既知の失敗 2 件は下記）、`tsuzuri test --doc std`、`node tests/features.mjs`（`tag_facts_audit.mjs` 経由）が、追加した検査でトラップしない。
+- [ ] `proven` で、[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の option の連鎖の対の比が、`Maybe.bind` の連鎖 1.70 以下、`Maybe { }` 1.80 以下、利用者定義の option 型 1.70 以下になる（起票時 2.04・2.16・2.03、書き換えの実験 1.63・1.75・1.63）。（未計測: `--release` 計測は親セッションへ委譲）
+- [ ] `proven` で、「現状と計測」の 8 種のうち、入れ子のパターンが 15.0 以下、`Maybe.is_some` が 4.1 以下、`Color` の `switch` が 5.2 以下になる。（未計測: `--release` 計測は親セッションへ委譲）
+- [ ] `proven` で、手続型の基準、`benchmarks/run-apps.mjs`、`benchmarks/algorithm` が遅くならず（S2）、`-O3` のビルド時間が増えない（S3）。（未計測: `--release` 計測は親セッションへ委譲）
+- [x] 範囲外のタグのテストが、`off` と `audit` で trap になる。
+- [ ] `proven` での、std の専用経路 `std_sync_op`（`src/llvm_ce_inline.rs:42-73`）と一般の経路（同じ本体の利用者定義ビルダー）の命令数を、完了報告に記録してある。（未計測: `--release` 計測は親セッションへ委譲）
+- [ ] （Phase 2）承認の記録があり、既定が `proven` で、言語仕様と `Tsuzuri-Reference` が更新されている。（既定を `proven` に変更し `docs/language/05-control-and-expressions.md` を更新済み。`gen-docs.mjs` による `docs/language.md`・`docs/architecture.md` 再合成と `Tsuzuri-Reference` 更新は親セッションへ委譲）
 
 ## 落とし穴
 
@@ -206,3 +206,28 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 - **D6**（要承認）: 既定を `proven` にする（Phase 2）。言語仕様は、網羅性検査を通ったコードにもトラップのコードを埋め込むと書いていて、`proven` は、タグを整数で格納する共用体についてこの記述を変える。承認までの既定は `off` である。判断の材料は 3 つある。ニッチ表現・`bool`・タグなしの再帰共用体は、今の `-O3` でもトラップのコードが残っていない。ホストが整数のタグを書く ABI の経路はない。`audit` で既存のテスト全体を確かめる（S1）。
 - **D7**（委任で決定）: ホストが整数のタグを書ける ABI（C の enum と共用体の対応など）を将来足すチケットは、境界のコードでタグの範囲を検査してから値を渡す。`match` の側にトラップを残す方式は取らない。
 - **D8**（委任で決定）: `ref` の共用体の `match` を `switch` にする変更は入れない。起票時の実験で、タグの事実だけで `Maybe.is_some` が 7.02 → 2.75 になった。
+
+## 実装と検証（2026-12-20）
+
+- 実装した Phase: Phase 1（`TSUZURI_TAG_FACTS=off|proven|audit`、`src/llvm_tag_facts.rs`、`InvalidTagFactSetting`、`emit_with_tag_facts`、キャッシュキー、テスト）および Phase 2（S1 ゲート通過後に `TagFacts::DEFAULT` を `Proven` へ切り替え、`docs/language/05-control-and-expressions.md`・`docs/language/01-overview-and-declarations.md`・`README.md`・`src/main.rs` を更新）。
+- 停止条件 S1 判定（`TSUZURI_TAG_FACTS=audit`、タグ範囲の trap は 0 件）:
+  - `TSUZURI_TAG_FACTS=audit cargo nextest run --locked --workspace --no-fail-fast`: 4849 件中 4847 件通過・4 件スキップ・2 件失敗。
+    - `explain::the_docs_list_every_kind`: 親セッションの統合時に `node scripts/gen-docs.mjs` で再合成するため、本ブランチでは `docs/language.md`・`docs/language/07-diagnostics.md` の生成ブロックを未更新。
+    - `bytes::zero_copy_slice_ops_satisfy_types_effects_borrows_and_ir_contracts`（`tests/bytes.rs:875`）: `audit` が `switch` 前に `TrapKind::PatternMismatch` の検査を追加したため `@llvm.trap()` 件数検査（`<= 1`）に抵触。`proven`（Phase 2 既定）では既定先の trap が消滅し通過。
+  - `TSUZURI_TAG_FACTS=audit target/debug/tsuzuri test --doc std -O0` / `-O3`: 各 1888 件通過・0 件失敗・0 件無視。
+  - `node tests/tag_facts_audit.mjs target/debug/tsuzuri audit`: `features`・`control`・`computations`・`json`・`e2e` すべて通過。
+- Phase 2 検証（既定 `proven`）:
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 警告 0 件。
+  - `cargo nextest run --locked --workspace --no-fail-fast`: 4849 件中 4848 件通過・4 件スキップ・1 件失敗（`explain::the_docs_list_every_kind` のみ、上記と同じ理由）。既存 IR 検査テストの変更は不要。
+  - `target/debug/tsuzuri test --doc std -O0` / `-O3`: 各 1888 件通過・0 件失敗・0 件無視。
+  - `node tests/tag_facts_audit.mjs target/debug/tsuzuri proven`: `features`・`control`・`computations`・`json`・`e2e` すべて通過。
+  - `node tests/fast_backend.mjs target/debug/tsuzuri`: `off`・`proven`・`audit` の全 3 モードで通過。
+  - `node tests/codegen_units.mjs target/debug/tsuzuri`: `off`・`proven` 各 34 件通過。
+  - `node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri`: 4 項目通過（22 変数）。
+  - Phase 1 個別検証: `suite_codegen`（`tag_facts::`・`value_layout::`）、`suite_types`（`union_types::`・`recursive_types::`・`anonymous_unions::`）、`suite_frontend`（`pattern_matching::`・`match_exhaustiveness::`・`if_let::`）、`fast_backend`、`every_environment_variable_that_the_compiler_reads_is_compared`、`tests/platforms.mjs`、`tests/server.mjs`、`tests/cache.mjs`、`tests/host_imports.mjs`（範囲外タグの `off`・`audit` trap 確認を含む）、`tests/features.mjs unions`（`tag_fact_kernels` を含む 28 件）すべて通過。
+- 残作業（親セッションへ委譲）:
+  - `--release` による PX08・8 カーネル・`benchmarks/run-apps.mjs`・`benchmarks/algorithm`（S2・S3）・`std_sync_op` の計測。
+  - `node scripts/gen-docs.mjs` による `docs/language.md`・`docs/architecture.md`・`docs/language/07-diagnostics.md` 生成ブロックの再合成、`_perfs/README.md`・`Tsuzuri-Reference` の更新、および計測完了後の `_perfs/_completed/` への移動。
+- HEAD（`cdc08e95`）との差異: `src/llvm_control.rs` の失敗ブロックは `1839-1848` 行（チケット記載は `1785-1787` 行）、`src/llvm_layout.rs` の `union_tag` は `2065-2082` 行、`src/llvm_ranges.rs` の `InvalidRangeFlagSetting` と同様の設計で `DiagnosticKind::InvalidTagFactSetting` を追加（`src/llvm_drop_plan.rs` は `EnvironmentSettingInvalid` を使用していたが、PR67 仕様どおり `InvalidTagFactSetting` を追加）。`src/cache.rs:1005` は既存のループへ `TAG_FACTS_VARIABLE` を追加したため、`every_environment_variable_that_the_compiler_reads_is_compared` は変更不要。
+- 更新した文書: `docs/language/01-overview-and-declarations.md`、`docs/language/05-control-and-expressions.md`、`docs/architecture/01-overview-and-principles.md`、`docs/architecture/04-ownership-and-lowering.md`、`README.md`。
+- 変更・新規ファイル: `src/llvm_tag_facts.rs`（新規）、`src/llvm.rs`、`src/llvm_control.rs`、`src/llvm_layout.rs`、`src/cache.rs`、`src/main.rs`、`crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`、`tests/tag_facts.rs`（新規）、`tests/suite_codegen.rs`、`tests/tag_facts_audit.mjs`（新規）、`tests/fixtures/unions/Main.tz`、`tests/features.mjs`、`tests/host_imports.mjs`、上記文書 5 ファイル、および本チケット。

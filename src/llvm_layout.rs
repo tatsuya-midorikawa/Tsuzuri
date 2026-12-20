@@ -2063,19 +2063,21 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn union_tag(&mut self, value: &TypedExpr) -> String {
-        if self.module.types().recursive(&value.ty) {
+        let tag = if self.module.types().recursive(&value.ty) {
             let (union, frames) = self.read_operand(value);
             let tag = self.recursive_tag(&value.ty, &union);
             self.release_operand(value, &union, &frames);
-            return tag;
-        }
-        if self.is_place(value) {
+            tag
+        } else if self.is_place(value) {
             let slot = self.place(value);
-            return self.load_tag(&value.ty, &slot);
-        }
-        let (union, frames) = self.read_operand(value);
-        let tag = self.tag_value(&value.ty, &union);
-        self.release_operand(value, &union, &frames);
+            self.load_tag(&value.ty, &slot)
+        } else {
+            let (union, frames) = self.read_operand(value);
+            let tag = self.tag_value(&value.ty, &union);
+            self.release_operand(value, &union, &frames);
+            tag
+        };
+        self.note_tag(&value.ty, &tag);
         tag
     }
 

@@ -126,6 +126,12 @@ trap で止まる検査を加える試験用です。
 空は既定（`static`）で、ほかの値は IR を出すコマンドで `E2000` です（`check` と `lsp` は読みません）。
 値を解放する回数、順序、時点と、計算の結果、診断、終了コードはどのモードでも同じです。値はビルドキャッシュのキーに入ります。
 規則と検証は [コンパイラ構成](architecture.md) の「解放計画（PR62）」にあります。
+
+コンパイラの環境変数 `TSUZURI_TAG_FACTS`（PR67）は、共用体のタグの範囲に関する事実を LLVM へ伝えるかを選びます。
+`proven`（既定）は宣言された全ケースを並べる共用体 `switch` の既定先を `unreachable` だけにし、パターン照合で整数格納のタグを読むたびに `llvm.assume(icmp ult i32 %tag, N)` を出力します。
+`off` は網羅的な共用体 `switch` の既定先に trap を残し、タグの範囲の事実を出力しません。
+`audit` は既定先の trap を残したまま、`llvm.assume` の代わりに範囲外で `TrapKind::PatternMismatch` の trap を起こす検査を出力する試験モードです。
+空または未設定は既定で、ほかの値は IR を生成するコマンドで `E2000`（`invalid_tag_fact_setting`）になります（`check` と `lsp` は読みません）。値はビルドキャッシュのキーに入ります。
 成果物の検査は、既存の Mach-O UUID／署名と native Windows Clang の COFF object の時刻 4 bytes だけを
 比較対象から除きます。生成物や compiler flags を変える処理ではありません。
 

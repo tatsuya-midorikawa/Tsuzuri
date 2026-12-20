@@ -54,6 +54,7 @@ pub(crate) const KEY_ENVIRONMENT: &[&str] = &[
     "TSUZURI_LLVM_CLANG",
     crate::llvm::RANGE_FLAGS_VARIABLE,
     crate::llvm::DROP_PLAN_VARIABLE,
+    crate::llvm::TAG_FACTS_VARIABLE,
 ];
 
 pub(crate) struct ToolIdentity {
@@ -1006,6 +1007,7 @@ pub(crate) fn fast_unit_key_prefix(
     for variable in [
         crate::llvm::RANGE_FLAGS_VARIABLE,
         crate::llvm::DROP_PLAN_VARIABLE,
+        crate::llvm::TAG_FACTS_VARIABLE,
     ] {
         let value = std::env::var_os(variable);
         hash.field(

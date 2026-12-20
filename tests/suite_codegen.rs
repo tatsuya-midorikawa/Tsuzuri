@@ -32,6 +32,8 @@ mod prebuilt_runtime;
 mod slot_forwarding;
 #[path = "stack_frames.rs"]
 mod stack_frames;
+#[path = "tag_facts.rs"]
+mod tag_facts;
 #[path = "tail_recursion.rs"]
 mod tail_recursion;
 #[path = "targets.rs"]
