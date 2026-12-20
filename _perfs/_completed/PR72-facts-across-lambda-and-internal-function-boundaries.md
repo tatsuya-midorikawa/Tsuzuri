@@ -7,9 +7,9 @@
 | 優先度 | P2（`-O3` では、LLVM がインライン化した後に同じ検査を消すので、効果があるのは、インライン化されない関数と `-O0`・`-O1` に限られる。計測は「現状と計測」） |
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR69](PR69-self-tail-loop-normalization-before-analyses.md)) |
-| 後続 | [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [F12](../../_features/_completed/F12-bounds-check-elimination.md)（境界検査の省略）, [PR02](PR02-integer-ranges.md)（区間とオーバーフローフラグ、audit モード）, [PR10](PR10-bounds-check-assert-mask-and-field-length.md)・[PR15](PR15-loop-slack-margin-bounds-proofs.md)・[PR24](PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md)・[PR33](PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（証明の規則）, [PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB07](PB07-incremental-codegen.md)（コード生成単位の object の cache）, [PB20](PB20-dependency-package-analysis-and-object-cache.md)・[PB28](PB28-dependency-body-skipping-in-builds.md)（依存パッケージ）, [A20](../../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_trap`）, [PR73](PR73-per-function-specialization-budget-and-refusal-report.md) |
-| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（健全な証明の規則の追加。トラップの有無・種類・位置、評価順序を変えない。証明できないときは今の検査を出力する。Phase 3 だけは `@no_trap` が受理する関数が増えるが、PR10・PR24・PR33 と同じ扱いにする。判断を D1〜D7 に記録する） |
@@ -90,7 +90,7 @@
 
 ### 調査で挙げた 2 つの種目
 
-- **`Iter` の連鎖**（`Iter.range 0 xs.length |> Iter.map (\i -> xs[i]) |> …`、比 1.65）: `clang -O3` の後の `tz_fp_iter_chain` には、`for` 版にない `@llvm.trap` の分岐が 1 つ残ります（`xs[i]` の検査）。LLVM は全体を 1 つの関数にインライン化していますが、範囲の状態が `RangeIter` のレコードを通るので、添字と長さの関係を証明できません。ラムダ式 `\i -> xs[i]` の `i` の事実は、`RangeIter.next` が返す `Maybe` の中身から来ます。このチケットの入口の事実は、レコードのフィールドと共用体の中身を通る値を追いません。この種目は、[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) が連鎖をカウンター付きのループにした後で、既存の範囲解析が証明します。このチケットの受け入れ条件にしません。
+- **`Iter` の連鎖**（`Iter.range 0 xs.length |> Iter.map (\i -> xs[i]) |> …`、比 1.65）: `clang -O3` の後の `tz_fp_iter_chain` には、`for` 版にない `@llvm.trap` の分岐が 1 つ残ります（`xs[i]` の検査）。LLVM は全体を 1 つの関数にインライン化していますが、範囲の状態が `RangeIter` のレコードを通るので、添字と長さの関係を証明できません。ラムダ式 `\i -> xs[i]` の `i` の事実は、`RangeIter.next` が返す `Maybe` の中身から来ます。このチケットの入口の事実は、レコードのフィールドと共用体の中身を通る値を追いません。この種目は、[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) が連鎖をカウンター付きのループにした後で、既存の範囲解析が証明します。このチケットの受け入れ条件にしません。
 - **再帰の二分探索**（比 1.10）: `while` 版も再帰版も、`-O0` の IR に `sorted[mid]` の検査が残ります。差は範囲事実の差ではありません。このチケットの受け入れ条件にしません。
 
 ### キャッシュ
@@ -291,7 +291,7 @@
 
 ## 対象外
 
-- レコードのフィールド、共用体の中身、タプルの要素を通る値の事実（`Iter` の連鎖の添字）。[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) がループの形にする。
+- レコードのフィールド、共用体の中身、タプルの要素を通る値の事実（`Iter` の連鎖の添字）。[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) がループの形にする。
 - (β) で、長さとの関係を運ぶこと（`G` の仮引数と、呼び出し側の実引数と、ラムダ式の捕捉を対応させる 2 段の読み替え）。計測した種目がない。
 - 相互再帰の閉路の中で値が変わる位置の、帰納的な事実。
 - 出力がループを直接作る構文と組み込みの高階関数（長さと初期化子から配列を作る `new` の式、`Array.fold` など）が、ラムダ式に渡す実引数の事実。

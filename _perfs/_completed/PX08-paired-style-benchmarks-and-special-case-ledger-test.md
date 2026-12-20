@@ -7,9 +7,9 @@
 | 優先度 | P0（Wave 7 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | M |
 | 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](PX01-metrics.md) |
-| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
-| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（計測用のプログラム、スクリプト、テストの追加で、コンパイラの出力を変えない。判断を D1〜D11 に記録する） |
@@ -149,11 +149,11 @@
 | | | `fold` | 4 | 対照 | – | 1.01 | 2.90 | 0 | 0 |
 
 - `sum-recursion` の `divide-conquer` は木の形の再帰で、基準のループとは命令の並びが違います。参考として残し、対象のチケットはありません。
-- 次の変種には、担当のチケットがありません。値を記録し、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで扱いを決めます。
+- 次の変種には、担当のチケットがありません。値を記録し、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで扱いを決めます。
   - `build` の `mapi`・`init`: 原因を調べていません。
   - `stats` の `record-with`（`{ s with f = … }` の連鎖）: スカラーのループになり、ベクトル化されません（PW07 の D7）。
-  - `bsearch` の `rec` と `machine` の `mutual-tail`: 原因は分かっていません（PW07 の D7）。二分探索は、範囲の事実の差ではありません（[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) の調査では、2 つの書き方とも `-O0` で `sorted[mid]` の検査が残る）。
-- [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) には、主に測る変種がありません。基準の行が遅くならないことの確認と、`iter-chain`・`bsearch` の値の記録に使います。`iter-chain` に残る境界検査は、[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) の対象です。
+  - `bsearch` の `rec` と `machine` の `mutual-tail`: 原因は分かっていません（PW07 の D7）。二分探索は、範囲の事実の差ではありません（[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の調査では、2 つの書き方とも `-O0` で `sorted[mid]` の検査が残る）。
+- [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) には、主に測る変種がありません。基準の行が遅くならないことの確認と、`iter-chain`・`bsearch` の値の記録に使います。`iter-chain` に残る境界検査は、[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) の対象です。
 - `iter-slice-chain`（`Iter.slice |> Iter.filter_map |> Iter.fold`）と `dispatch`（`benchmarks/control` の `match_dispatch` と同じ、要素ごとの 16 分岐の `match`）は、調査にはありません。前者は PR71 の受け入れ条件が使う「`Iter.slice` を源にする連鎖」、後者は [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の D9 が測る対として足しました。
 - `-O0` で完走しないのは、`reduce` の `user-fold-rec` と `sum-recursion` の `nontail` です。どちらも `trap: stack overflow` を標準エラーに書き、終了コード 134 で終わります。1,000 要素では完走します。
   - `user-fold-rec` は、関数値の仮引数を持つ関数の自己末尾呼び出しです。関数値の型は借用を持ちうる型として扱われ（`carries_loans` の `Self::Function`、`src/check.rs:1095`）、`allows_self_tail_arguments`（`src/check.rs:3628`）が偽を返すので、ループにならず、通常の呼び出しのままになります。言語仕様に書いてある動作です（`docs/language/06-numerics-recursion-abi.md:370`）。コールバックが特殊化されないと、`-O3` でも完走しません（下の `budget` の `last`）。PR69 の Phase 4（要承認）が扱います。
@@ -1435,7 +1435,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 | `src/llvm_io.rs`: `std_io_name`（53） | K1 K3 | `IO` | `IO.run (IO.puts 値)` の形を、1 回の書き込みにする（PM24） | - |
 | `src/llvm_io.rs`: `find_result_get`（263） | K1 K3 | `Result`、`get` | 同じ | - |
 
-- 担当は、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「特別扱いの一覧」の割り当てです。表の `-` は、`owners` が空の項目です。担当のチケットは、判定をなくしたコミットで項目を消します。判定を残すと決めたときは、理由を書いて `Kept` に変えます。名前の集合を変えたときは、同じコミットで項目を直します。
+- 担当は、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「特別扱いの一覧」の割り当てです。表の `-` は、`owners` が空の項目です。担当のチケットは、判定をなくしたコミットで項目を消します。判定を残すと決めたときは、理由を書いて `Kept` に変えます。名前の集合を変えたときは、同じコミットで項目を直します。
 - `is_std_array_*` と `std_array_*_target` の 5 か所は、PR70 と PR71 の両方が関わります。PR70 は、経路を止めた版の IR と命令数を測って PR71 に渡します。PR71 は、融合を 1 つの法則に置き換えた後に、判定を消します。
 - `cpu_kernel` は、PR71 が残します。PR71 は、融合の終端と両立させ、表に `min`・`max` を足します（PR71 の D6）。PR71 のコミットで、名前の集合を直し、`Kept` に変えます。
 - 担当が `-` の 8 か所には、担当のチケットがありません。`extract_std_string_split` は、PW07 の D8 が Wave 7 に入れないと決めています。`std_io_name`・`find_result_get` は、`IO.run (IO.puts 値)` の形を識別します。ほかの 5 か所（std の `len`、`Domain.run`、配列を作る std の関数）は、このチケットの走査で見つけたものです。PW07 の締めくくりで、消すか `Kept` にするかを決めます。
@@ -1523,7 +1523,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 
 - `README.md` の「検証と性能測定」: テストの一覧の `node tests/benchmark_list_memory.mjs …` の行（`1274`）の次に `node tests/benchmark_styles.mjs target/release/tsuzuri` の行を、ランナーの一覧の `node benchmarks/run-list-memory.mjs …` の行（`1388`）の次に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/<run_id>` の行を、それぞれ 1 行の説明つきで足す。「変更の種類別」の表（`1161` 行から）に、「コンパイラが std の名前で判定する箇所」の行（Rust テストは `tests/std_name_ledger.rs`）を足す。
 - [docs/architecture/02-build-cache-and-platform.md](../../docs/architecture/02-build-cache-and-platform.md) の「引数の順序とコンパイラのフック」（`349` 行）に、台帳のテストの段落を足す。書く内容は、走査の 7 つの型、`Performance` と `Kept` の違い、新しい判定を足すときの手順です。Wave の締めくくりで `docs/architecture.md` を再合成する。
-- `docs/benchmarks.md` は、このチケットでは変えない（D1）。計測の結果と使い方は、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで、新しい節に書く。
+- `docs/benchmarks.md` は、このチケットでは変えない（D1）。計測の結果と使い方は、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで、新しい節に書く。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件
@@ -1555,7 +1555,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - `benchmarks/results.md`・`benchmarks/results.html` への掲載と、ほかの言語の実装（D1）。
 - `docs/benchmarks.md` への結果の掲載（Wave の締めくくりで行う）。
 - `--lto full` の構成、`--cpu native`、WebAssembly、Windows での計測。
-- 名前による判定そのものをなくすこと（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
+- 名前による判定そのものをなくすこと（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
 - [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
 - 構文の形による判定（`>>` の展開、`for` の対象の形、末尾位置）の台帳。Phase 2 が扱うのは、std の名前による判定だけである。
 
@@ -1569,7 +1569,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - **D6**（委任で決定）: 計測のソースは「仕様」の全文に固定する。調査のソースからの変更は、「現状と計測」の「調査のソースから変えた点」に挙げたものだけである。`budget` は生成し、関数の数は通常 1,100、`--quick` は 40 にする。
 - **D7**（委任で決定）: Linux と Windows の扱いは PX07 D3 に従う。実行命令数を測れないホストでも、ビルド、結果の一致の検査、最大 RSS の記録（macOS と Linux）は行う。異なる OS の値は並べて比べない（「記録の規約」8）。
 - **D8**（委任で決定）: Phase 2 の走査は、「仕様」の K1〜K7 の型による、行単位のテキストの走査にする。正規表現のクレートと構文解析は使わない。箇所はファイルと関数名で識別する。型を足す、または変えるときは、台帳の全項目を走査の結果で確かめ直す。
-- **D9**（委任で決定）: 台帳の区分は、速い経路を選ぶ判定（`Performance`。担当のチケットを書く。決まっていなければ空にする）と、残す判定（`Kept`。理由を書く）の 2 つにする。[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりでは、`Performance` の全項目が、消えているか、理由つきの `Kept` になっていることを確かめる。
+- **D9**（委任で決定）: 台帳の区分は、速い経路を選ぶ判定（`Performance`。担当のチケットを書く。決まっていなければ空にする）と、残す判定（`Kept`。理由を書く）の 2 つにする。[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりでは、`Performance` の全項目が、消えているか、理由つきの `Kept` になっていることを確かめる。
 - **D10**（委任で決定）: Phase 2 のテストは `tests/std_name_ledger.rs` に書き、`tests/std_argument_order.rs` と同じ `suite_stdlib` に登録する。Phase 1 のテストは `targets.yml` の「Benchmark correctness and metric records」の段で実行する。どちらのテストにも、速さの閾値を入れない。
 - **D11**（委任で決定）: Phase 1 と Phase 2 は 1 つのチケットで扱い、別々のコミットにする。Phase 2 は PX07 にも Phase 1 にも依存しないので、先に入れてよい。
 

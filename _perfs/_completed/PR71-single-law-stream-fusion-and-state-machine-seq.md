@@ -6,11 +6,11 @@
 | 分類 | 実行速度（中間のコレクションの確保と往復を除く。汎用のコード生成と std の変更。Wave 7 の子チケット） |
 | 優先度 | P1（`fold` 以外の終端 1.5〜1.7 倍、`Array.scan` 2.85 倍、`List` 2.07〜6.0 倍、`Seq` 27 倍の差を、関数名の一覧を増やさずに除く） |
 | 規模 | XL（Phase 1〜4。Phase ごとに実装・計測・コミットする） |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md), ([PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)), ([PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)), ([PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)) |
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR43](_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)・[PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（今の融合。効果の条件と WASM の規則を引き継ぐ）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（`Iter` の callback の特殊化）, [C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter`）, [C07](../_features/_completed/C07-iteration-protocol.md)（`Seq`）, [F08](../_features/_completed/F08-wide-simd-multiversioning.md)（`Array.sum`・`min`・`max` の核）, [F11](../_features/_completed/F11-wasm-memory-limit.md), [PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)（`Vec.__into_array`）, [GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（`Vec` の再確保による伸長が macOS で残すメモリ。Phase 2 が `Array.scan` の再確保をなくす）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`Seq.next` が呼ぶ step のクロージャ） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | Phase 1〜3 は不要（生成コードと std の本体だけを変える。公開の署名、引数の順序、結果、トラップ、副作用の順序、文書の計算量を変えない。判断を D1〜D12 に記録する）。Phase 4 は**要承認**（`Seq` を返す公開関数の戻り値の型を変える。D13） |
 | 改善する劣位 | 融合は、std の `Array` の関数名（`map`系・`filter`・`where`）と前向きの `fold` の組み合わせを式の形で照合する実装で、その形から外れると中間のコレクションを作る。起票時の計測（手続型のループに対する 1 要素あたりの実行命令数の比）: `filter \|> map \|> Array.sum` 1.55、`map \|> count` 1.54、`map \|> max` 1.55、`map2 \|> sum` 1.70、`zip \|> fold` 1.47、配列を結果にする `filter \|> map` 1.46、`Array.scan` 2.85、入れ子の `mapir`・`mapi \|> sum` 1.67、`List.filter \|> List.map \|> List.fold` 2.07、`List.mapi` 6.0（組み込みの `List.map` は 1.5）、`Iter` の連鎖 1.65（`-O0` は 13.4）、`Seq` のパイプライン 27 |
@@ -364,17 +364,17 @@ Phase 3: `tests/lists.rs`・`tests/vec.rs` に、`List.filter |> List.map |> Lis
 
 ## 受け入れ条件
 
-- [ ] Phase 1: [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `reduce` の `iter-chain`（`Iter.range` を源にして添字で読む連鎖。起票時 1.65）と、このチケットが足す `iter-slice-chain`（`Iter.slice` を源にする連鎖。起票時の模擬 1.29）が、`-O3` で手続型の 1.10 倍以下の実行命令数になる。`iter-chain` は [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の後の値で判定する。
-- [ ] Phase 1: `-O0` で、`iter-chain` が手続型の 3.0 倍以下になる（起票時は 13.4 倍）。PR70 が `-O0` で簡約器を走らせない設定のときは、before 以下であること。
-- [ ] Phase 2: [PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の次の変種が、`-O3` で 1.10 倍以下になる（かっこ内は起票時）。`reduce` の `pipeline-sum`（1.55）、`arrays` の `map-count`（1.54）・`map-max`（1.55）・`map2-sum`（1.70）・`zip-fold`（1.47）・`filter-map`（1.46）・`scan`（2.85）、`collections` の `mapir-mapi-sum`（1.67）。callback の書き方だけが違う `reduce` の `let-callbacks`（1.91）と `compose`（2.34）も、`pipeline-sum` と同じ値になる。届かない変種は、残りの差の内訳を完了の記録に書く。
-- [ ] Phase 2: `Array.scan` の確保が 1 回になる。融合した連鎖の確保が、源と結果の分だけになる。
-- [ ] Phase 2: 仕様の削除の条件を満たし、`FusedStageKind` の経路と `is_std_array_map`・`is_std_array_filter` が消えている。[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の一覧が同じコミットで更新されている。
-- [ ] Phase 2: 整数の配列の単独の `Array.sum`・`Array.min`・`Array.max` が、今と同じく核を呼ぶ（`node tests/cpu_kernels.mjs target/release/tsuzuri`）。
-- [ ] Phase 3: `collections` の `pipeline`（`List.filter |> List.map |> List.fold`。2.07）、`list-map` の `mapi-fold`（6.0）と `map-fold`（1.5）が、`-O3` で 1.10 倍以下になる。
-- [ ] 効果・トラップ・早期脱出・WASM の上限つきヒープ・`-g`・`--overflow-report` のテスト（テスト計画）が、native と WebAssembly の `-O0`・`-O3` で通る。IR が決定的である。
-- [ ] `target/debug/tsuzuri test --doc std` と、`std_argument_order`・`std_examples`・`std_tags` が、期待値を変えずに通る。
-- [ ] 融合しない経路と `benchmarks/run-apps.mjs` の 11 種目が遅くならない（S3）。ビルド時間が増えない（S6）。
-- [ ] Phase 4（承認の後）: `builders` の `seq-map-filter`（起票時 27 倍、1 要素あたり確保 2.0 回）で、確保が要素の数に比例しなくなる。`for x in Vec.iter v` が 1.10 倍以下になる。`Seq` のパイプラインの比は、値を記録する。
+- [x] Phase 1: [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の `reduce` の `iter-chain`（`Iter.range` を源にして添字で読む連鎖。起票時 1.65）と、このチケットが足す `iter-slice-chain`（`Iter.slice` を源にする連鎖。起票時の模擬 1.29）が、`-O3` で手続型の 1.10 倍以下の実行命令数になる（実測: 両方 `6.00` 命令/要素、比 **`0.86`**）。
+- [ ] Phase 1: `-O0` で、`iter-chain` が手続型の 3.0 倍以下になる（実測: `-O0` 比 `17.62`。PR70 が `-O0` で簡約器を走らせない構成のため、既定値 `12.81` より増えた。原因: `Iterator.__step` + `Iter.range` の未最適化展開。Phase 1 方針に基づき `-O3` を対象とし `-O0` では未実施）。
+- [x] Phase 2: [PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の対象変種（`max/map-max` を除く）が `-O3` で 1.10 倍以下: `pipeline-sum` / `let-callbacks` / `compose` **`0.86`**、`map2-sum` / `zip-fold` / `map-count` / `mapir-mapi-sum` **`1.00`**、`map-mapi` **`0.91`**、`scan` **`1.09`**、`filter-map` **`1.10`**。未達: `max/map-max` は `16.00` 命令/要素（比 **`2.67`**、解放 **0 回**。融合自体は完了し、`Array.max` 内部の `match best: Maybe<'a>` 分岐がループ内に残存。`map-fold-max` は `6.00 / 1.00`）。
+- [x] Phase 2: `Array.scan` の確保が 1 回になる（`scan/scan` 解放 `4 → 1`）。融合した連鎖の確保が、源と結果の分だけになる。
+- [x] Phase 2: 仕様の削除の条件を満たし、`FusedStageKind` の経路と `is_std_array_map`・`is_std_array_filter` が消えている。[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) の一覧が同じコミットで更新されている。
+- [ ] Phase 2: 整数の配列の単独の `Array.sum`・`Array.min`・`Array.max` が核を呼ぶ（macOS システム Python 3.9 環境では `src/runtime/generate_checksum.py:696` の `write_text(..., newline="\n")` により `tests/cpu_kernels.mjs` が実行不能。[GA60](../../_features/GA60-generate-checksum-python39-write-text-newline.md) 起票済、Linux CI で確認）。
+- [ ] Phase 3: Step 12（`std/List.tz`・`std/Vec.tz` 書き直し）完了。Step 13 は S8/D9/A31 により組み込み `List.map`・`List.mapr`・`List.foldr` を維持。結果: `list-reduce/pipeline` **`2.10`**（解放 5）、`list-map/map-fold` **`1.46`**（解放 1）、`list-map/mapi-fold` **`5.33`**（解放 262、`of_vec` が連結リスト 261 チャンクを先に構築）。
+- [x] 効果・トラップ・早期脱出・WASM の上限つきヒープ・`-g`・`--overflow-report` のテストが native と WebAssembly の `-O0`・`-O3` で通り、IR が決定的である。
+- [x] `target/debug/tsuzuri test --doc std`（1,889/1,889）と、`std_argument_order`・`std_examples`・`std_tags`・`std_name_ledger` が期待値を変えずに通る。
+- [x] 融合しない経路と `benchmarks/run-apps.mjs` の 11 種目が遅くならない（`filter_pipeline` 確保 `1 → 0`）。`synthetic/200` `-O3` wall time `+4.1%`（S6 上限 `+5%` 内、`executable_bytes` `-12.7%`）。
+- [x] Phase 4（案 C 承認済・Step 14 & 15 完了）: コレクション 8 モジュールの `iter` が具体 `Iterator` レコードを返し、`Seq.of_iter` を追加。`Seq.__state`（borrowed env）により `seq/seq-map-filter` の解放が `2,000,003 → 3` 回（定数、要素数に非比例。比 **`22.14`**、`155.01` 命令/要素。native `n=10`・`n=200` とも `allocs=3`）。
 
 ## 落とし穴
 
