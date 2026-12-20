@@ -1077,4 +1077,23 @@ test "non-copy list moves" =
         Edition::E2027,
         "E1012",
     );
+    // Overlapping cons-pattern projections must not both be promoted to independent owners.
+    rejects_in(
+        "def f :: own [|string|] -> (string * string) = \\xs ->\n    match xs with\n    | [||] -> (\"\", \"\")\n    | (s as t) :: _ -> (s, t)\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "def f :: own [|(string * i64)|] -> (string * (string * i64)) = \\xs ->\n    match xs with\n    | [||] -> (\"\", (\"\", 0))\n    | ((a, _) as p) :: _ -> (a, p)\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    // Disjoint field moves within one cons-pattern element remain accepted.
+    assert!(
+        analyze_with_edition(
+            "def f :: own [|(string * string)|] -> (string * string) = \\xs ->\n    match xs with\n    | [||] -> (\"\", \"\")\n    | (a, b) :: _ -> (a, b)\n0",
+            Edition::E2027,
+        )
+        .is_ok()
+    );
 }

@@ -95,21 +95,30 @@ try {
   assert.ok(existsSync(summaryFile), "styles-summary.json written");
   assert.deepEqual(JSON.parse(readFileSync(summaryFile, "utf8")), summary);
 
-  const records = readRecords(metrics);
-  assert.ok(records.length > 0);
-  assert.ok(records.every((record) => record.suite === "styles" && record.mode === "quick"));
-  assert.ok(records.every((record) => record.metric === "instructions" || record.metric === "peak_rss"));
-  if (summary.instructions === "unavailable") {
-    assert.ok(records.every((record) => record.metric !== "instructions"), "no instruction records when unavailable");
+  const recordsFile = join(metrics, "styles.jsonl");
+  if (!existsSync(recordsFile)) {
+    assert.equal(summary.instructions, "unavailable", "records omitted only when instructions are unavailable");
+    assert.ok(
+      summary.groups.every((group) => group.formulations.every((item) => item.peak_rss_mib === undefined || item.peak_rss_mib === null)),
+      "records omitted only when RSS is also unavailable",
+    );
   } else {
-    assert.equal(summary.instructions, "measured");
-    assert.ok(records.some((record) => record.metric === "instructions"), "instruction records written");
-  }
+    const records = readRecords(metrics);
+    assert.ok(records.length > 0);
+    assert.ok(records.every((record) => record.suite === "styles" && record.mode === "quick"));
+    assert.ok(records.every((record) => record.metric === "instructions" || record.metric === "peak_rss"));
+    if (summary.instructions === "unavailable") {
+      assert.ok(records.every((record) => record.metric !== "instructions"), "no instruction records when unavailable");
+    } else {
+      assert.equal(summary.instructions, "measured");
+      assert.ok(records.some((record) => record.metric === "instructions"), "instruction records written");
+    }
 
-  const again = spawnSync(process.execPath, [join(root, "benchmarks/run-styles.mjs"), compiler, "--quick", "--metrics", metrics], {
-    cwd: root, encoding: "utf8", timeout: 60_000,
-  });
-  assert.ok(again.status !== 0 && /EEXIST/.test(again.stderr), "refuses to overwrite existing styles.jsonl");
+    const again = spawnSync(process.execPath, [join(root, "benchmarks/run-styles.mjs"), compiler, "--quick", "--metrics", metrics], {
+      cwd: root, encoding: "utf8", timeout: 60_000,
+    });
+    assert.ok(again.status !== 0 && /EEXIST/.test(again.stderr), "refuses to overwrite existing styles.jsonl");
+  }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

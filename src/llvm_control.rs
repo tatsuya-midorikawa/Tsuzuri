@@ -1548,7 +1548,14 @@ impl FunctionEmitter<'_, '_> {
             let tail_handoff = if !lent && !self.ssa_locals.contains_key(&local.id) {
                 bindings.iter().find_map(|(binding, projection)| {
                     let depth = last_use::list_tail_depth(projection, local.id)?;
-                    (self.last_uses.moves_binding(binding.span)
+                    // An ownership-promoted non-Copy tail owns the rest of the list even when
+                    // `LastUses` exhausts its visit budget and returns empty facts.
+                    let owns_non_copy_tail = arm.alternatives.len() == 1
+                        && !binding.ty.is_copy(&types)
+                        && !binding.ty.carries_loans(&types)
+                        && !binding.hides_narrowed()
+                        && !arm.borrowed.contains(&binding.id);
+                    ((owns_non_copy_tail || self.last_uses.moves_binding(binding.span))
                         && !arm.views(binding, &types)
                         && !self.last_uses.views_readonly_copy(binding.id))
                     .then_some((binding.id, depth))
@@ -1802,7 +1809,12 @@ impl FunctionEmitter<'_, '_> {
                     ty: binding.ty.clone(),
                     span: binding.span,
                 };
-                if !lent && self.last_uses.moves_binding(binding.span) {
+                if !lent
+                    && (self.last_uses.moves_binding(binding.span)
+                        || (tail_handoff.is_some()
+                            && !binding.ty.is_copy(&types)
+                            && !arm.borrowed.contains(&binding.id)))
+                {
                     self.moving_bindings.insert(binding.id);
                 }
                 let taken = self.take_part(local.id, binding, &expression);

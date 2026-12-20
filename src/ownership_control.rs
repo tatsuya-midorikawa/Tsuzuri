@@ -1416,14 +1416,21 @@ impl<'a> Checker<'a, '_> {
             }
         }
         let mut has_non_copy = false;
+        let mut prefix_paths: Vec<Vec<crate::llvm::last_use::ListPrefixStep>> = Vec::new();
         for (index, (binding, proj)) in bindings.iter().enumerate() {
             if binding.ty.carries_loans(&types) || binding.hides_narrowed() {
                 return None;
             }
-            if tail_index != Some(index)
-                && !crate::llvm::last_use::is_list_prefix(proj, subject.id, tail_depth, &types)
-            {
-                return None;
+            if tail_index != Some(index) {
+                let path =
+                    crate::llvm::last_use::list_prefix_path(proj, subject.id, tail_depth, &types)?;
+                if prefix_paths
+                    .iter()
+                    .any(|other| other.starts_with(&path) || path.starts_with(other))
+                {
+                    return None;
+                }
+                prefix_paths.push(path);
             }
             if !self.is_copy(&binding.ty) {
                 has_non_copy = true;

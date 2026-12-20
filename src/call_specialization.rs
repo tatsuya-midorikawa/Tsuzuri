@@ -86,6 +86,12 @@ pub(super) enum Drain {
     DepthFirst,
 }
 
+#[derive(Default)]
+pub(super) struct SavedBody {
+    body: usize,
+    body_keys: BTreeSet<Specialization>,
+}
+
 pub(super) struct Specializations {
     pub eligible: std::sync::Arc<Vec<BTreeSet<CallbackSlot>>>,
     limits: Limits,
@@ -230,9 +236,16 @@ impl Specializations {
         }
     }
 
-    pub fn begin_body(&mut self, function: usize) {
-        self.body = function;
-        self.body_keys.clear();
+    pub fn begin_body(&mut self, function: usize) -> SavedBody {
+        SavedBody {
+            body: std::mem::replace(&mut self.body, function),
+            body_keys: std::mem::take(&mut self.body_keys),
+        }
+    }
+
+    pub fn restore_body(&mut self, saved: SavedBody) {
+        self.body = saved.body;
+        self.body_keys = saved.body_keys;
     }
 
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {

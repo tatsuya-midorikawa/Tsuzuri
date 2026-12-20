@@ -50,7 +50,7 @@ impl LastUses {
     }
 
     /// `None` where the analysis gives up: it needs more than `budget` visits, or the body is nested too deeply.
-    fn with_budget(
+    pub(in crate::llvm) fn with_budget(
         function: &CheckedFunction,
         module: &CheckedModule,
         consuming_calls: bool,
@@ -1181,6 +1181,61 @@ pub(crate) fn list_tail_depth(mut expr: &TypedExpr, subject: usize) -> Option<us
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListPrefixStep {
+    Element(usize),
+    Field(usize),
+    Payload(usize),
+}
+
+/// Extracts the element/field/payload path of `expr` relative to `Local(subject)` when it projects
+/// into one of the first `k` elements (or any literal element index when `k` is `None`), without
+/// stepping through a type with user `Drop`.
+pub(crate) fn list_prefix_path(
+    expr: &TypedExpr,
+    subject: usize,
+    k: Option<usize>,
+    types: &TypeContext<'_>,
+) -> Option<Vec<ListPrefixStep>> {
+    match &expr.kind {
+        TypedExprKind::Index(base, index) => {
+            if let TypedExprKind::Int(i) = index.kind {
+                let depth = match &base.kind {
+                    TypedExprKind::Local(id) if *id == subject => Some(0usize),
+                    _ => list_tail_depth(base, subject),
+                };
+                if let Some(d) = depth {
+                    let pos = usize::try_from(i).ok().and_then(|i| d.checked_add(i))?;
+                    return k
+                        .is_none_or(|limit| pos < limit)
+                        .then(|| vec![ListPrefixStep::Element(pos)]);
+                }
+            }
+            None
+        }
+        TypedExprKind::Field(base, field) => {
+            if base.ty.has_user_drop(types) {
+                return None;
+            }
+            let mut path = list_prefix_path(base, subject, k, types)?;
+            path.push(ListPrefixStep::Field(*field));
+            Some(path)
+        }
+        TypedExprKind::UnionPayload {
+            value: base,
+            case_id,
+        } => {
+            if base.ty.has_user_drop(types) {
+                return None;
+            }
+            let mut path = list_prefix_path(base, subject, k, types)?;
+            path.push(ListPrefixStep::Payload(*case_id));
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
 /// Returns whether `expr` projects into one of the first `k` elements (or any literal element index
 /// when `k` is `None`) of `Local(subject)`, optionally through fields or union payloads that do
 /// not step through a type with user `Drop`.
@@ -1190,27 +1245,7 @@ pub(crate) fn is_list_prefix(
     k: Option<usize>,
     types: &TypeContext<'_>,
 ) -> bool {
-    match &expr.kind {
-        TypedExprKind::Index(base, index) => {
-            if let TypedExprKind::Int(i) = index.kind {
-                let depth = match &base.kind {
-                    TypedExprKind::Local(id) if *id == subject => Some(0usize),
-                    _ => list_tail_depth(base, subject),
-                };
-                if let Some(d) = depth {
-                    let Some(pos) = usize::try_from(i).ok().and_then(|i| d.checked_add(i)) else {
-                        return false;
-                    };
-                    return k.is_none_or(|limit| pos < limit);
-                }
-            }
-            false
-        }
-        TypedExprKind::Field(base, _) | TypedExprKind::UnionPayload { value: base, .. } => {
-            !base.ty.has_user_drop(types) && is_list_prefix(base, subject, k, types)
-        }
-        _ => false,
-    }
+    list_prefix_path(expr, subject, k, types).is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

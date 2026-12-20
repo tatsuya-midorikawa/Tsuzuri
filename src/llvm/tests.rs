@@ -431,9 +431,34 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(ir.contains("call void @llvm.trap()"));
         assert!(ir.contains("define i64 @tz_run()"));
         assert!(ir.contains("define i32 @main()"));
-        assert!(!body.contains(" nsw "));
-        assert!(!body.contains(" nuw "));
+        // PR69 Phase 2 proves `n >= 1` on the back edge from caller `sum(100, 0)`, so `n - 1`
+        // carries `nsw`, while `acc + n` remains unchecked wrapping addition.
+        assert!(body.contains("sub nuw nsw i64 %p0, 1"), "{body}");
+        assert!(body.contains("add i64 %p1, %p0"), "{body}");
         assert_eq!(ir, emit(&module, Entry::Console).unwrap());
+        let unchecked = emit_with_range_flags(
+            &module,
+            EmitOptions {
+                entry: Entry::Console,
+                wasm: false,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: false,
+                allocator: Allocator::default(),
+                f16: F16Path::default(),
+            },
+            RangeFlags::Off,
+        )
+        .unwrap();
+        let unchecked_body = unchecked
+            .split("define internal fastcc i64 @tz.fn.Main.sum(")
+            .nth(1)
+            .unwrap()
+            .split("\n}")
+            .next()
+            .unwrap();
+        assert!(!unchecked_body.contains(" nsw "));
+        assert!(!unchecked_body.contains(" nuw "));
     }
 
     #[test]
@@ -2756,6 +2781,78 @@ def unused :: i64 -> i64 = \\x ->\n\
                 .refusals
                 .iter()
                 .all(|refusal| refusal.limit == RefusalLimit::Body)
+        );
+    }
+
+    #[test]
+    fn specialization_limits_preserved_across_nested_parallel_emitter() {
+        let source = "\
+            def apply :: (i64 -> i64) -> i64 -> i64
+            fn apply body value = body value
+            def run :: i64 -> i64
+            fn run x =
+                let a = apply (\\v -> v + 1) x
+                let b = apply (\\v -> v + 2) x
+                let xs = Parallel.map (\\i -> i + 1) [1, 2, 3, 4]
+                let c = apply (\\v -> v + 3) (a + b + xs[0])
+                c";
+        let module = analyze(source).unwrap();
+        let (ir, stats) = emit_with_limits(
+            &module,
+            Limits {
+                per_body: 2,
+                program: 1024,
+            },
+        );
+        assert!(
+            ir.contains("@tz.parallel.chunk."),
+            "expected nested parallel emitter:\n{ir}"
+        );
+        assert!(
+            stats
+                .refusals
+                .iter()
+                .any(|refusal| refusal.limit == RefusalLimit::Body),
+            "expected third distinct specialization after Parallel.map to hit body limit: {stats:?}"
+        );
+    }
+
+    #[test]
+    fn list_cons_tail_handoff_survives_last_use_budget_exhaustion() {
+        let mut lines = vec![
+            "def f :: own [|string|] -> i64 -> [|string|] = \\xs flag ->".to_owned(),
+            "    let mut k = 0".to_owned(),
+        ];
+        // Nest 17 `match` expressions: each doubles `match_round` visits so `LastUses::BUDGET`
+        // (100,000 visits) is exhausted cleanly in milliseconds.
+        const DEPTH: usize = 17;
+        for level in 0..DEPTH {
+            let indent = "    ".repeat(level + 1);
+            lines.push(format!("{indent}match flag with"));
+            lines.push(format!("{indent}    | 0 -> k = k + 1"));
+            lines.push(format!("{indent}    | _ ->"));
+        }
+        lines.push(format!("{}k = k + 2", "    ".repeat(DEPTH + 1)));
+        lines.extend([
+            "    let _ = k".to_owned(),
+            "    match xs with".to_owned(),
+            "        | [||] -> xs".to_owned(),
+            "        | _ :: rest -> rest".to_owned(),
+            "f [|\"a\", \"b\"|] 0".to_owned(),
+        ]);
+        let body = lines.join("\n");
+        let module = crate::analyze_with_edition(&body, crate::syntax::Edition::E2027).unwrap();
+        let function = module.functions.iter().find(|f| f.name == "f").unwrap();
+        // Force enough branches inside a loop if needed, confirming `LastUses` exhausts its budget.
+        assert!(
+            last_use::LastUses::with_budget(function, &module, true, last_use::BUDGET).is_none(),
+            "test function must exhaust LastUses budget"
+        );
+        let ir = emit(&module, Entry::Console).unwrap();
+        let f_ir = function_ir(&ir, "tz.fn.Main.f");
+        assert!(
+            f_ir.contains("store %tz.list zeroinitializer"),
+            "expected owning non-Copy tail handoff to zero the moved subject slot:\n{f_ir}"
         );
     }
 }
