@@ -125,6 +125,71 @@ impl<'a> FusionCtx<'a> {
         }
     }
 
+    /// Binds an inlined parameter to `init`. When `init` borrows (via `Borrow` or an unwrapped
+    /// `BorrowOperand`) an owned non-place temporary that needs dropping (e.g. `ref (p ())`),
+    /// materializes an owning local first so lexical scope drop frees the temporary at the end of
+    /// the enclosing block instead of leaking it.
+    fn push_param_binding(
+        &mut self,
+        out: &mut Vec<(Local, TypedExpr)>,
+        fresh: Local,
+        init: TypedExpr,
+    ) -> Option<TypedExpr> {
+        let borrow_needs_owner = if let TypedExprKind::Borrow(inner, _) = &init.kind {
+            !inner.is_place() && inner.ty.needs_drop(&self.types())
+        } else {
+            false
+        };
+        if borrow_needs_owner && let TypedExprKind::Borrow(inner, mutable) = init.kind {
+            let owner = self.fresh_local("$fuse_own", inner.ty.clone(), false, init.span);
+            let borrow = TypedExpr {
+                kind: TypedExprKind::Borrow(
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(owner.id),
+                        ty: inner.ty.clone(),
+                        span: init.span,
+                    }),
+                    mutable,
+                ),
+                ty: init.ty.clone(),
+                span: init.span,
+            };
+            out.push((owner, *inner));
+            out.push((fresh, borrow.clone()));
+            return Some(borrow);
+        }
+        if let Type::Reference(_, is_mut) = fresh.ty
+            && !matches!(init.ty, Type::Reference(..))
+        {
+            let needs_owner = !init.is_place() && init.ty.needs_drop(&self.types());
+            let borrow = if needs_owner {
+                let owner = self.fresh_local("$fuse_own", init.ty.clone(), false, init.span);
+                let owner_ref = TypedExpr {
+                    kind: TypedExprKind::Local(owner.id),
+                    ty: init.ty.clone(),
+                    span: init.span,
+                };
+                out.push((owner, init));
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(owner_ref), is_mut),
+                    ty: fresh.ty.clone(),
+                    span: fresh.span,
+                }
+            } else {
+                let span = init.span;
+                TypedExpr {
+                    kind: TypedExprKind::Borrow(Box::new(init), is_mut),
+                    ty: fresh.ty.clone(),
+                    span,
+                }
+            };
+            out.push((fresh, borrow.clone()));
+            return Some(borrow);
+        }
+        out.push((fresh, init));
+        None
+    }
+
     fn fusion_effects(&mut self) -> &FusionEffects {
         let module = self.module;
         self.effects
@@ -701,6 +766,9 @@ impl<'a> FusionCtx<'a> {
             let mut mutated = BTreeSet::new();
 
             // Create fresh local IDs for all consumer parameters.
+            let mut prod_start = 0usize;
+            let mut prod_len = 0usize;
+            let mut prod_wrapped = false;
             for (i, param) in c_params.iter().enumerate() {
                 let fresh =
                     self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
@@ -709,6 +777,7 @@ impl<'a> FusionCtx<'a> {
                     mutated.insert(fresh.id);
                 }
                 if i == param_idx {
+                    prod_start = setup_bindings.len();
                     let t_val = match (&param.ty, &arg_expr.ty) {
                         (Type::Reference(_, false), ty) if !matches!(ty, Type::Reference(..)) => {
                             let val_local = self.fresh_local(
@@ -731,6 +800,7 @@ impl<'a> FusionCtx<'a> {
                             };
                             setup_bindings.push((val_local, arg_expr.clone()));
                             setup_bindings.push((fresh, borrow));
+                            prod_wrapped = true;
                             None
                         }
                         _ => Some(fresh),
@@ -738,23 +808,32 @@ impl<'a> FusionCtx<'a> {
                     if let Some(t_local) = t_val {
                         setup_bindings.push((t_local, arg_expr.clone()));
                     }
+                    prod_len = setup_bindings.len() - prod_start;
                 } else {
                     let arg = args[i].clone();
-                    if !fresh.mutable {
-                        local_aliases.insert(fresh.id, arg.clone());
+                    let is_mut = fresh.mutable;
+                    let fresh_id = fresh.id;
+                    let alias = self.push_param_binding(
+                        &mut setup_bindings,
+                        fresh,
+                        unborrow_operand(arg.clone()),
+                    );
+                    if !is_mut {
+                        local_aliases.insert(fresh_id, alias.unwrap_or(arg));
                     }
-                    setup_bindings.push((fresh, unborrow_operand(arg)));
                 }
             }
 
             // Order setup bindings cleanly: for `Call`, non-producer args in left-to-right order
             // before producer; for `Pipe`, producer first then partial args.
             let t_setup_idx = if is_pipe {
-                let prod_items: Vec<_> = setup_bindings.drain(param_idx..).collect();
+                let prod_items: Vec<_> = setup_bindings
+                    .drain(prod_start..prod_start + prod_len)
+                    .collect();
                 setup_bindings.splice(0..0, prod_items);
                 0
             } else {
-                param_idx
+                prod_start
             };
 
             let mut remapped_body = c_body;
@@ -772,7 +851,7 @@ impl<'a> FusionCtx<'a> {
             };
 
             // Determine the exact `t_local` bound to the producer (unwrap the `ref` alias if any).
-            let (prod_local_id, extra_ref_alias) = if setup_bindings.len() > args.len() {
+            let (prod_local_id, extra_ref_alias) = if prod_wrapped {
                 let prod_id = setup_bindings[t_setup_idx].0.id;
                 let ref_id = setup_bindings[t_setup_idx + 1].0.id;
                 (prod_id, Some(ref_id))
@@ -953,7 +1032,13 @@ impl<'a> FusionCtx<'a> {
             {
                 inline_subs.push((fresh.id, unb));
             } else {
-                arg_bindings.push((fresh, unb));
+                let is_mut = fresh.mutable;
+                let fresh_id = fresh.id;
+                if let Some(alias) = self.push_param_binding(&mut arg_bindings, fresh, unb)
+                    && !is_mut
+                {
+                    local_aliases.insert(fresh_id, alias);
+                }
             }
         }
         let mut body = body;
@@ -1248,7 +1333,11 @@ impl<'a> FusionCtx<'a> {
                     if param.mutable {
                         mutated.insert(fresh.id);
                     }
-                    cap_bindings.push((fresh, unborrow_operand(cap.clone())));
+                    self.push_param_binding(
+                        &mut cap_bindings,
+                        fresh,
+                        unborrow_operand(cap.clone()),
+                    );
                 }
                 let idx_param = &func.parameters[captures.len()];
                 let idx_local = self.fresh_local(
@@ -1491,7 +1580,16 @@ impl<'a> FusionCtx<'a> {
                 } else {
                     local_aliases.insert(fresh.id, arg.clone());
                 }
-                arg_bindings.push((fresh, unborrow_operand(arg.clone())));
+                let is_mut = fresh.mutable;
+                let fresh_id = fresh.id;
+                let alias = self.push_param_binding(
+                    &mut arg_bindings,
+                    fresh,
+                    unborrow_operand(arg.clone()),
+                );
+                if !is_mut && let Some(alias) = alias {
+                    local_aliases.insert(fresh_id, alias);
+                }
             }
         }
         let _ = is_pipe;

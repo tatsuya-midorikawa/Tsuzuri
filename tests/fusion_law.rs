@@ -535,3 +535,33 @@ test "skipped-branch producer traps" =
         "reverse dependency (P mutating local read by C) must NOT fuse:\n{rev}"
     );
 }
+
+#[test]
+fn fusion_law_drops_borrowed_owned_temp_args() {
+    let source = r#"
+def make_a :: unit -> [f64] = \() -> [3.0, -2.0, 0.0, 5.0, 1.0]
+def make_b :: unit -> [f64] = \() -> [-1.0, 4.0, 2.0]
+
+pure def add_polys :: ref [f64] -> ref [f64] -> [f64] = \left right ->
+    let longer = if left.length > right.length then left.length else right.length
+    new [f64](if longer == 0 then 1 else longer, \i ->
+        (if i < left.length then left[i] else 0.0) + (if i < right.length then right[i] else 0.0))
+
+def sum_added :: unit -> i64 = \() ->
+    let out = add_polys (ref (make_a ())) (ref (make_b ()))
+    let mut total = out.length
+    for i in 0 ..< out.length do
+        total = total + (out[i] as i64)
+    total
+
+test "borrowed owned temporaries passed to fused producer are freed" =
+    Test.equal (ref 17i64) (ref (sum_added ()))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    let body = fn_body(&ir, "sum_added");
+    assert!(
+        body.matches("@tz.free(").count() >= 2,
+        "sum_added must free both temporary arrays after fusion:\n{body}"
+    );
+    run_all_modes(source);
+}

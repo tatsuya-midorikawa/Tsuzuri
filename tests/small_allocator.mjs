@@ -446,10 +446,15 @@ fn make_a count =
     for index in 1i64 ..= count do values = Vec.push_owned index values
     let result = Vec.to_array values
     Array.sum ref result
-`], ["b", `export def make_b :: i64 -> i64
+`], ["b", `// Keep \`sum_all\` uninlined so PR71 stream fusion does not eliminate the 48-byte block this test measures.
+@inline(never)
+private def sum_all :: ref [i64] -> i64
+fn sum_all values = Array.sum ref values
+
+export def make_b :: i64 -> i64
 fn make_b count =
     let values = new [i64](count, \\index -> index)
-    Array.sum ref values
+    sum_all ref values
 `]]) {
       const directory = join(work, `two-${name}`);
       mkdirSync(directory);
