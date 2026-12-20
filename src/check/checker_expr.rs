@@ -2991,12 +2991,28 @@ impl<'a> Checker<'a> {
                 let unknown =
                     Diagnostic::of(DiagnosticKind::UnknownModuleMember, message, field.span);
                 return Err(if member {
-                    find::with_function_suggestions(
+                    let unknown = find::with_function_suggestions(
                         unknown,
                         &field.text,
                         field.span,
                         &self.member_pool(&spelled),
-                    )
+                    );
+                    match self.names.excluded_cfg_help(
+                        self.module,
+                        &format!("{spelled}.{}", field.text),
+                        false,
+                    ) {
+                        Some((help, declared)) => {
+                            let mut unknown = unknown;
+                            unknown.fixes.clear();
+                            unknown.with_help(help).related(
+                                RelatedRole::DeclaredHere,
+                                "declared here",
+                                declared,
+                            )
+                        }
+                        None => unknown,
+                    }
                 } else {
                     unknown
                 });
@@ -15070,7 +15086,18 @@ impl<'a> Checker<'a> {
         Err(
             match self.names.out_of_scope_value_help(self.module, &name.text) {
                 Some(help) => unknown.with_help(help),
-                None => unknown,
+                None => match self.names.excluded_cfg_help(self.module, &name.text, false) {
+                    Some((help, declared)) => {
+                        let mut unknown = unknown;
+                        unknown.fixes.clear();
+                        unknown.with_help(help).related(
+                            RelatedRole::DeclaredHere,
+                            "declared here",
+                            declared,
+                        )
+                    }
+                    None => unknown,
+                },
             },
         )
     }
@@ -15395,7 +15422,18 @@ impl<'a> Checker<'a> {
         );
         match self.names.out_of_scope_value_help(self.module, &name.text) {
             Some(help) => unknown.with_help(help),
-            None => unknown,
+            None => match self.names.excluded_cfg_help(self.module, &name.text, false) {
+                Some((help, declared)) => {
+                    let mut unknown = unknown;
+                    unknown.fixes.clear();
+                    unknown.with_help(help).related(
+                        RelatedRole::DeclaredHere,
+                        "declared here",
+                        declared,
+                    )
+                }
+                None => unknown,
+            },
         }
     }
 

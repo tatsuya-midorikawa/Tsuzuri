@@ -669,13 +669,13 @@ def platform_tag :: unit -> string = \() -> "unix-arm64"
 - `def rec` の組では、最初の宣言の `@cfg` が組全体に効きます。`and` の宣言には `@cfg` を書かず、本体を `and g :: T = \x -> ...` と書きます。
 - 次の位置の `@cfg` は `E0002`（`misplaced_cfg_attribute`）です: `namespace` の宣言、後に宣言がないファイルの末尾、式と文（`let` を含む）、`record` のフィールド、`union` のケース、`class`・`instance`・`extern class`・`extern category`・`extern protocol`・`extern interface` のメンバー、ビルダーの別名（`@alias`）、`fn`・`let`・`and` で別に書いた実装、本体のない `def` のシグネチャ。
 
-**ターゲットごとの処理**: すべての宣言は、どのターゲットの実行でも構文解析されます。条件が成り立たない宣言は、名前の解決と型検査の前に、その宣言に付いた属性（`@link`・`@weak`・`@trusted`・`@count`・`@last_error`・`@returns_retained`・`@c_layout`・`@cpu`・`@inline`・`@cold`・効果の属性）と一緒にプログラムから除かれます。
+**ターゲットごとの処理**: すべての宣言は、どのターゲットの実行でも構文解析されます。構文の誤りと非正準表記（`E0004`）は、`@cfg` の条件にかかわらずどのターゲットでも報告されます（E37）。条件が成り立たない宣言は、名前の解決と型検査の前に、その宣言に付いた属性（`@link`・`@weak`・`@trusted`・`@count`・`@last_error`・`@returns_retained`・`@c_layout`・`@cpu`・`@inline`・`@cold`・効果の属性）と一緒にプログラムから除かれます。除いた宣言の名前を参照して `E1002`・`E1004` になるときは、どの条件のもとで宣言されているかを help と関連位置で示し、修正案は出しません（E37）。
 
-- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`（各ターゲットのプロファイル）・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。
-- 同じ名前の宣言を、条件を変えて並べられます（OS ごとの `def`・`record`・`type`・`extern`・`using`）。名前の重複は、ターゲットに残った宣言の間でだけ調べます。2 つが同じターゲットに残ると `E1001`（`duplicate_name`）です。
+- `check`・`build`・`run`・`test`（`--doc` の例を含む）・`bench`・`doc`・`api-diff`（各ターゲットのプロファイル）・`prove`・`kg`・言語サーバーは、ターゲットの宣言だけを見ます。除いた宣言の名前は参照できず、型検査もコード生成もされません。除いた `extern` の `@link` のライブラリやフレームワークはリンクされません。`@cfg` を付けた `def` は、生成 IR でもソースの宣言順に並びます（E37）。
+- 同じ名前の宣言を、条件を変えて並べられます（OS ごとの `def`・`record`・`type`・`extern`・`using`）。名前の重複は、ターゲットに残った宣言の間でだけ調べます。2 つが同じターゲットに残ると `E1001`（`duplicate_name`）になり、最初の宣言の位置（関数・union・型の別名・クラス・ハンドル・ケース。組み込み関数を除く）と、両方に `@cfg` があるときはどちらの条件もこのターゲットで真である注記が付きます（E37）。
 - ターゲットに残った宣言は、`@cfg` のない宣言と同じに検査されます（純粋性、所有権、効果の属性、`@trusted` と権限）。
 - `tsuzuri fmt` は、条件にかかわらずすべての宣言を整形します（`os = "macos"`、`all(a, b)` の形）。
-- `tsuzuri audit` は、ターゲットで除いた `extern` の宣言も、`[sources]` のほかのターゲットのディレクトリの宣言と同じに報告します。宣言は権限 `ffi` の使用の地点になり（許可がなければ `E1036`）、`@trusted` のない宣言は `W1010`（`extern function 'f' is left out by '@cfg' on this target and not marked '@trusted'; review its contract and add '@trusted' above its declaration`）です。報告の `extern` の行には `other target`（JSON は `"inactive":true`）が付きます。
+- `tsuzuri audit` は、ターゲットで除いた `extern` の宣言も、`[sources]` のほかのターゲットのディレクトリの宣言と同じに報告します。宣言は権限 `ffi` の使用の地点になり（許可がなければ `E1036`）、`@trusted` のない宣言は `W1010`（`extern function 'f' is left out by '@cfg' on this target and not marked '@trusted'; review its contract and add '@trusted' above its declaration`）です。報告の `extern` の行には `other target`（JSON は `"inactive":true`）が付きます。除いた `extern category` のクラスは、`TargetProfile::ALL` の正規順で `[sources]` がそのソースを選び、かつカテゴリーの `@cfg` が成り立つターゲットの `using` で解決します（E37）。
 - `tsuzuri build --emit tzlib` は、`@cfg` を含むソースを書いたとおりに収録します。
 
 ソースのどれかの本文に語の `cfg`（直前と直後が英字・数字・`_` でない `cfg`）があるプロジェクトでは、`[sources]` のターゲットのキーと同じく、解析のキャッシュがターゲットごとに分かれます（構文のキャッシュは共有します）。`load_cfg` のような識別子だけでは分かれません。

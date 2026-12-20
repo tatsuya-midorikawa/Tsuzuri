@@ -2031,6 +2031,10 @@ impl Parser<'_> {
                 }
             }
         }
+        if !conditional_functions.is_empty() {
+            program.functions.sort_by_key(|f| f.name.span.start);
+            conditional_functions.sort_by_key(|conditional| conditional.signature.name.span.start);
+        }
         for conditional in conditional_functions {
             if diagnostics.len() == MAX_UNIQUE_DIAGNOSTICS {
                 break;
@@ -2052,6 +2056,18 @@ impl Parser<'_> {
                 &mut program.unions,
             ) {
                 Ok(function) => {
+                    // E37 Item 4: splice into `program.functions` at source order and shift
+                    // `CfgDeclaration::Function` indices accordingly.
+                    let insert_at = program.functions.partition_point(|existing| {
+                        existing.name.span.start < function.name.span.start
+                    });
+                    for attr in &mut program.cfg_attributes {
+                        if let CfgDeclaration::Function(index) = &mut attr.declaration
+                            && *index >= insert_at
+                        {
+                            *index += 1;
+                        }
+                    }
                     // The union of a multi-case active pattern is under the `@cfg` of its function.
                     if program.unions.len() > unions {
                         program.cfg_attributes.push(CfgAttribute {
@@ -2061,11 +2077,11 @@ impl Parser<'_> {
                         });
                     }
                     program.cfg_attributes.push(CfgAttribute {
-                        declaration: CfgDeclaration::Function(program.functions.len()),
+                        declaration: CfgDeclaration::Function(insert_at),
                         predicates,
                         span,
                     });
-                    program.functions.push(function);
+                    program.functions.insert(insert_at, function);
                 }
                 Err(error) => {
                     diagnostics.push(error);

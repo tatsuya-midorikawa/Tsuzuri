@@ -10,7 +10,7 @@
 | 後続 | [E33](E33-isolate-packages-whose-source-namespaces-collide.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（「残した課題」の 5 つと、レビュー指摘への対応の 5。6 は、PR #339 の Copilot の 3 回目のレビューを直したときに残した制限）, [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)（E32 の統合の報告の残り 2 つ（ほかのターゲットの知識グラフの `E2009` の理由と `test --affected`）は、知識グラフのファイルを変えるので GA43 に入れた。D1）, [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md)（見つからない名前の help を同じ場所で足す）, [A22](_completed/A22-edition-2027-canonical-forms.md)（`W1007`）, [A24](_completed/A24-anonymous-unions.md)（匿名共用体） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 4 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-18（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン（E32 の最終版 `92a45343`）） |
 | 承認 | 不要（診断の関連情報と help を足し、`@cfg` の `def` をソースの順に並べる。受理するプログラムと、`@cfg` を使わないプログラムの出力は変えない）。`W1007` の扱いは D2 |
 | 手本にする既存実装 | 最初の宣言の位置: `src/check/ffi_objc_com.rs` の `duplicate_of`（record の重複が使う）と、構文解析の `duplicate_function`（`src/parser.rs`）。除いた宣言: `Program::filter_cfg` が返す除いた宣言（`audit` が使う）。6: `Project::audit`（`src/driver/project.rs`）が除いたカテゴリーのクラスの解決に使う `lsp::ModuleNames::of_sources` と、ソースを選ぶターゲットの判定 `SourcesSettings::selects`（`src/package.rs`） |
@@ -97,9 +97,9 @@
 
 ## 受け入れ条件
 
-- [ ] 「現状」の再現のうち 1〜4 と 6 の形が、「修正方針」のとおりに動く。
-- [ ] `@cfg` を使わないプログラムの出力が変わらない（1 の関連情報を除く）。
-- [ ] 言語仕様の `@cfg` の節と `docs/language/07-diagnostics.md`、設計文書の「条件付きコンパイル属性（`@cfg`、E32）」、Tsuzuri-Reference（`docs/expressions/contracts-and-attributes.md`・`docs/compiler/diagnostics.md`）が同じ内容になっている。
+- [x] 「現状」の再現のうち 1〜4 と 6 の形が、「修正方針」のとおりに動く。
+- [x] `@cfg` を使わないプログラムの出力が変わらない（1 の関連情報を除く）。
+- [ ] 言語仕様の `@cfg` の節と `docs/language/07-diagnostics.md`、設計文書の「条件付きコンパイル属性（`@cfg`、E32）」、Tsuzuri-Reference（`docs/expressions/contracts-and-attributes.md`・`docs/compiler/diagnostics.md`）が同じ内容になっている。（本リポジトリの `docs/language/01-overview-and-declarations.md`・`docs/architecture/03-frontend-and-types.md` は更新済み。`docs/language.md`・`docs/architecture.md` の再合成と別リポジトリ `Tsuzuri-Reference` の同期は統合ステップで実施）
 
 ## 落とし穴
 
@@ -118,3 +118,15 @@
 - **D1**（委任で決定）: E32 の統合の報告にあった知識グラフの 2 つの項目（ほかのターゲットのグラフの `E2009` の理由が `sources changed` になること、`test --affected` の BASE がほかのターゲットのグラフのときの比較）は、このチケットでなく [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) に入れる。どちらも `manifest.json` にターゲットを記録する GA43 の変更が要り、同じファイル（`src/kg/manifest.rs`・`src/main.rs`）を変えるためである。
 - **D2**（委任で決定。既定案）: 除いた宣言の中の正規でない書き方は、今のとおり、どのターゲットでも `E0004` で報告する（E32 の記録の `W1007` は、現行の仕様では出ない）。理由: 正規でない書き方はソースの構文の規則で、すべての宣言を構文解析する E32 の D1 と同じく、書き誤りをどのターゲットでも見つける。`tsuzuri fmt` と `tsuzuri fix` もすべての宣言を書き直す。別案: ターゲットに残る宣言の中のものだけを報告する（ターゲットによって通るソースが変わる）。
 - **D3**（委任で決定）: PR #339 の Copilot の 3 回目のレビューを直したときに残した `audit` の制限（6）は、新しいチケットにせず、このチケットに入れる。理由: E32 の残りで、`@cfg` の条件を宣言が残るターゲットで評価する後始末であり、同じ `tests/cfg_attribute.rs` と `docs/architecture/03-frontend-and-types.md` を変えるためである。
+- **D4**（委任で決定）: 項目 6 で 1 つの除いた `extern category` を複数のターゲットが選ぶ場合、`TargetProfile::ALL`（`macos-aarch64`・`linux-aarch64`・`linux-x86_64`・`windows-aarch64`・`windows-x86_64`・`wasm32`・`wasm64` の正規順）で、`SourcesSettings::selects` がソースを選び、かつカテゴリーの `@cfg` が成り立つターゲットを順に調べ、`ModuleNames::of_sources_for_target` を必要なターゲット分だけ遅延構築し、クラスを最初に解決できたターゲット（どれでも解決できなければ最初の一致ターゲット）の結果を採用する。
+
+## 実装と検証
+
+- `crates/tsuzuri-diagnostics/src/target.rs`: 共有契約どおり `TargetProfile::ALL`（7 プロファイル）と `TargetProfile::from_cache_key` を追加。
+- **項目 1**: `Names::decl_spans`・`Names::duplicate_decl`・`Names::duplicate_with` を追加し、関数・union・ケース・型の別名・クラス・ハンドル・`extern category` の `E1001` に `first defined here` を付与。両方が `@cfg` を持つときは `both @cfg(...) and @cfg(...) hold for <cache_key>` の注記を追加。
+- **項目 2**: `Program::filter_cfg_with_diagnostics` と診断専用の `CfgDiagnostics`（キャッシュ・要約・IR・interface hash には格納しない）を追加し、`E1002`・`E1004` が同一パッケージ（または可視モジュール）の除外宣言と一致したときに help と `declared_here` の関連位置を付与（修正案は消去）。
+- **項目 3**: `filter_cfg_with_diagnostics` で宣言が除外され `uses_anonymous_unions` が真のとき、`Program::has_anonymous_unions` で残る宣言を再走査して印を正確に更新。
+- **項目 4**: `src/parser.rs` で `ConditionalFunction` を `name.span.start` 順で `program.functions` に差し込み、`CfgDeclaration::Function` 添字をずらすよう変更。`src/frontend_cache.rs` の `FRONTEND_FORMAT` を `61` → `62` に更新。
+- **項目 5**: `docs/language/01-overview-and-declarations.md` に構文誤りと `E0004` が `@cfg` 条件にかかわらず報告されること（D2）を明記。
+- **項目 6**: `lsp::ModuleNames::of_sources_for_target` と `Project::audit` の D4 遅延ターゲット解決を実装。
+- `tests/cfg_attribute.rs`: 項目 1〜6 すべての回帰テストを追加。

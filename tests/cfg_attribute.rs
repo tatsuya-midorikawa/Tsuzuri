@@ -1464,3 +1464,747 @@ def main :: unit -> i32 = \\() -> 0
         assert!(row.contains("OBJC_CLASS_$_NSMutableText"), "{row}");
     }
 }
+
+/// E37 Item 1: `E1001` (`duplicate_name`) carries `first defined here` for overlapping `@cfg`
+/// functions (plus a note stating both conditions hold for the target), unions, type aliases, and
+/// classes.
+#[test]
+fn duplicate_declarations_include_first_defined_here_and_cfg_notes() {
+    let check_dup = |label: &str, files: &[(&str, &str)], name: &str, expect_cfg_note: bool| {
+        let scratch = Scratch::new(&format!("e37-dup-{label}"));
+        for (path, text) in files {
+            scratch.write(path, text);
+        }
+        let (status, _, stderr) = scratch.tsuzuri(&[
+            "check",
+            ".",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--no-kg",
+            "--json",
+        ]);
+        assert_eq!(status, Some(1), "{label}: {stderr}");
+        let entries: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let dup = entries
+            .iter()
+            .find(|entry| {
+                entry["code"] == "E1001"
+                    && entry["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains(&format!("'{name}'")))
+            })
+            .unwrap_or_else(|| panic!("{label}: no E1001 for {name}: {stderr}"));
+        let related = dup["related"].as_array().unwrap();
+        assert!(
+            related
+                .iter()
+                .any(|item| item["role"] == "first_defined_here"
+                    && item["message"] == "first defined here"),
+            "{label}: {dup}"
+        );
+        if expect_cfg_note {
+            assert!(
+                related
+                    .iter()
+                    .any(|item| item["message"].as_str().is_some_and(|m| m.contains(
+                        "both @cfg(family = \"unix\") and @cfg(not(family = \"wasm\")) hold for "
+                    ))),
+                "{label}: {dup}"
+            );
+        }
+    };
+    check_dup(
+        "fn-cfg",
+        &[(
+            "Main.tz",
+            "@cfg(family = \"unix\")\ndef f :: i64 -> i64 = \\x -> x\n@cfg(not(family = \"wasm\"))\ndef f :: i64 -> i64 = \\x -> x + 1\ndef main :: unit -> i32 = \\() -> 0\n",
+        )],
+        "f",
+        true,
+    );
+    check_dup(
+        "union",
+        &[(
+            "Main.tz",
+            "union U = U1\nunion U = U2\ndef main :: unit -> i32 = \\() -> 0\n",
+        )],
+        "U",
+        false,
+    );
+    check_dup(
+        "alias",
+        &[(
+            "Main.tz",
+            "record T { a: i64 }\ntype T = i64\ndef main :: unit -> i32 = \\() -> 0\n",
+        )],
+        "T",
+        false,
+    );
+    check_dup(
+        "class",
+        &[
+            (
+                "C.tt",
+                "class Dup<'a> { def m :: 'a -> i64 }\nclass Dup<'a> { def n :: 'a -> i64 }\n",
+            ),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ],
+        "Dup",
+        false,
+    );
+}
+
+/// E37 Item 2: referencing a function or type excluded by `@cfg` on the active target reports
+/// `E1002`/`E1004` with help naming the condition and target, a `declared_here` span, and no fix.
+#[test]
+fn missing_name_hints_at_excluded_cfg_declaration() {
+    let scratch = Scratch::new("e37-cfg-hint");
+    scratch.write(
+        "Main.tz",
+        "\
+@cfg(os = \"windows\")
+def only_win :: i64 -> i64 = \\x -> x
+@cfg(os = \"windows\")
+record WinRect { w: i64 }
+def width :: WinRect -> i64 = \\r -> r.w
+def main :: unit -> i32 = \\() -> only_win 1 as i32
+",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+        "--json",
+    ]);
+    assert_eq!(status, Some(1), "{stderr}");
+    let entries: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let fn_err = entries
+        .iter()
+        .find(|e| {
+            e["code"] == "E1002"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("only_win"))
+        })
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        fn_err["help"].as_str().is_some_and(|h| {
+            h.contains("'only_win' is declared under @cfg(os = \"windows\"), which does not hold for linux-x86_64")
+        }),
+        "{fn_err}"
+    );
+    assert!(
+        fn_err
+            .get("fixes")
+            .is_none_or(|f| f.as_array().is_some_and(Vec::is_empty)),
+        "{fn_err}"
+    );
+    assert!(
+        fn_err["related"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|item| item["role"] == "declared_here")),
+        "{fn_err}"
+    );
+    let ty_err = entries
+        .iter()
+        .find(|e| {
+            e["code"] == "E1004" && e["message"].as_str().is_some_and(|m| m.contains("WinRect"))
+        })
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        ty_err["help"].as_str().is_some_and(|h| {
+            h.contains("'WinRect' is declared under @cfg(os = \"windows\"), which does not hold for linux-x86_64")
+        }),
+        "{ty_err}"
+    );
+    assert!(
+        ty_err
+            .get("fixes")
+            .is_none_or(|f| f.as_array().is_some_and(Vec::is_empty)),
+        "{ty_err}"
+    );
+    assert!(
+        ty_err["related"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|item| item["role"] == "declared_here")),
+        "{ty_err}"
+    );
+}
+
+/// E37 Item 3: `uses_anonymous_unions` drops to `false` when only excluded `@cfg` declarations
+/// contain `(A | B)` or `:? T`, and IR matches the program without those declarations.
+#[test]
+fn filter_cfg_clears_uses_anonymous_unions_and_matches_ir() {
+    let with_cfg = "\
+@cfg(os = \"windows\")
+def g :: (i64 | string) -> i64 = \\v ->
+    match v with
+    | :? i64 as n -> n
+    | :? string -> 0
+def main :: unit -> i32 = \\() -> 0
+";
+    let without_cfg = "def main :: unit -> i32 = \\() -> 0\n";
+    let mut program = tsuzuri::parser::parse_with_source(with_cfg, 0, Edition::LATEST).unwrap();
+    assert!(program.uses_anonymous_unions);
+    program.filter_cfg(TargetProfile::from_target(
+        Target::Native,
+        Some(Triple::X86_64LinuxGnu),
+    ));
+    assert!(!program.uses_anonymous_unions);
+
+    let scratch = Scratch::new("e37-anon-ir");
+    scratch.write("a/Main.tz", with_cfg);
+    scratch.write("b/Main.tz", without_cfg);
+    let emit = |dir: &str| {
+        let out = scratch.0.join(format!("{dir}.ll"));
+        let (status, _, stderr) = scratch.tsuzuri(&[
+            "build",
+            dir,
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--emit",
+            "llvm",
+            "-O3",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert_eq!(status, Some(0), "{dir}: {stderr}");
+        std::fs::read_to_string(out).unwrap()
+    };
+    assert_eq!(emit("a"), emit("b"));
+}
+
+/// E37 Item 4: `@cfg` functions are spliced into `program.functions` in source order so LLVM IR
+/// emits `a` before `b`.
+#[test]
+fn cfg_functions_emit_in_source_order() {
+    let scratch = Scratch::new("e37-cfg-order");
+    scratch.write(
+        "Main.tz",
+        "\
+@cfg(os = \"linux\")
+export def a :: i64 -> i64 = \\x -> x + 1
+export def b :: i64 -> i64 = \\x -> x + 2
+def main :: unit -> i32 = \\() -> (a 1 + b 1) as i32
+",
+    );
+    let out = scratch.0.join("order.ll");
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "build",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--emit",
+        "llvm",
+        "-O0",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+    let ir = std::fs::read_to_string(out).unwrap();
+    let pos_a = ir
+        .find("define i64 @tz_a(")
+        .unwrap_or_else(|| panic!("{ir}"));
+    let pos_b = ir
+        .find("define i64 @tz_b(")
+        .unwrap_or_else(|| panic!("{ir}"));
+    assert!(pos_a < pos_b, "expected a ({pos_a}) before b ({pos_b})");
+}
+
+/// E37 Item 5 (D2): non-canonical syntax (`E0004`) inside an excluded `@cfg` declaration is still
+/// reported on every target.
+#[test]
+fn noncanonical_syntax_in_excluded_cfg_is_reported() {
+    let scratch = Scratch::new("e37-e0004-cfg");
+    scratch.write(
+        "Main.tz",
+        "\
+@cfg(os = \"windows\")
+def h :: i64 -> i64 = \\y ->
+    let add = x -> x + y
+    add 1
+def main :: unit -> i32 = \\() -> 0
+",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+    ]);
+    assert_eq!(status, Some(1), "{stderr}");
+    assert!(stderr.contains("error[E0004]"), "{stderr}");
+}
+
+/// E37 Item 6 (D4): `audit` resolves an excluded `extern category`'s class using `using` headers
+/// evaluated under `TargetProfile::ALL` profiles where `[sources]` selects the file and the
+/// category's `@cfg` holds.
+#[test]
+fn audit_resolves_excluded_category_using_cfg_under_matching_target() {
+    // Case A: `[sources]` selects `MacOS/Drawing.tz` on macOS only, with `@cfg(os = "macos") using`.
+    let scratch = Scratch::new("e37-audit-cat-sources");
+    scratch.write(
+        "Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\ncommon = [\"Kit\"]\nmacos = [\"MacOS\"]\n",
+    );
+    scratch.write(
+        "Kit/Foundation.tz",
+        "namespace Acme::UI\n\n@trusted\nextern \"NSMutableText\" class Text : ObjC.Object\n",
+    );
+    scratch.write(
+        "MacOS/Drawing.tz",
+        "@cfg(os = \"macos\")\nusing Acme::UI\n\nextern category Drawing : Foundation.Text {\n    \"drawAtX:\" draw_at_x :: f64 -> unit\n}\n",
+    );
+    scratch.write("Main.tz", "def main :: unit -> i32 = \\() -> 0\n");
+    let (status, stdout, stderr) = scratch.tsuzuri(&[
+        "audit",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--json",
+    ]);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.contains("\"name\":\"Drawing\""))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(row.contains("OBJC_CLASS_$_NSMutableText"), "{row}");
+
+    // Case B: single file without manifest, `@cfg(os = "macos") using` + `@cfg(os = "macos") extern category`.
+    let scratch = Scratch::new("e37-audit-cat-cfg");
+    scratch.write(
+        "Foundation.tz",
+        "namespace Acme::UI\n\n@trusted\nextern \"NSMutableText\" class Text : ObjC.Object\n",
+    );
+    scratch.write(
+        "Main.tz",
+        "\
+@cfg(os = \"macos\")
+using Acme::UI
+
+@cfg(os = \"macos\")
+extern category Drawing : Foundation.Text {
+    \"drawAtX:\" draw_at_x :: f64 -> unit
+}
+
+def main :: unit -> i32 = \\() -> 0
+",
+    );
+    let (status, stdout, stderr) = scratch.tsuzuri(&[
+        "audit",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--json",
+    ]);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.contains("\"name\":\"Drawing\""))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(row.contains("OBJC_CLASS_$_NSMutableText"), "{row}");
+
+    // Case C (cross-lane E37 #6 + GA37): library directory with `[sources]` and no `Main.tz`.
+    let scratch = Scratch::new("e37-audit-cat-lib-no-main");
+    scratch.write(
+        "Tsuzuri.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n\n[sources]\ncommon = [\"Kit\"]\nmacos = [\"MacOS\"]\n",
+    );
+    scratch.write(
+        "Kit/Foundation.tz",
+        "namespace Acme::UI\n\n@trusted\nextern \"NSMutableText\" class Text : ObjC.Object\n",
+    );
+    scratch.write(
+        "MacOS/Drawing.tz",
+        "@cfg(os = \"macos\")\nusing Acme::UI\n\nextern category Drawing : Foundation.Text {\n    \"drawAtX:\" draw_at_x :: f64 -> unit\n}\n",
+    );
+    let (status, stdout, stderr) = scratch.tsuzuri(&[
+        "audit",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--json",
+    ]);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.contains("\"name\":\"Drawing\""))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(row.contains("OBJC_CLASS_$_NSMutableText"), "{row}");
+}
+
+/// E37 Item 3: `has_anonymous_unions` scans function/signature constraints, superclass
+/// constraints, and instance `extra_args` before clearing `uses_anonymous_unions`.
+#[test]
+fn filter_cfg_keeps_uses_anonymous_unions_in_constraints_and_instances() {
+    let fn_constraint = "\
+@cfg(os = \"windows\")
+def unused_win :: i64 -> i64 = \\x -> x
+def take_iter :: Iterator<'it, (i64 | string)> => own 'it -> i64 = \\it -> 0
+def main :: unit -> i32 = \\() -> 0
+";
+    let mut parsed = tsuzuri::parser::parse_with_source(fn_constraint, 0, Edition::LATEST).unwrap();
+    parsed.filter_cfg(native(LINUX));
+    assert!(parsed.uses_anonymous_unions);
+
+    let instance_extra = "\
+@cfg(os = \"windows\")
+def unused_win :: i64 -> i64 = \\x -> x
+record Empty { n: i64 }
+instance Iterator<Empty, (i64 | string)> {
+    fn next s = Maybe.None
+}
+def main :: unit -> i32 = \\() -> 0
+";
+    let mut parsed_inst =
+        tsuzuri::parser::parse_with_source(instance_extra, 0, Edition::LATEST).unwrap();
+    parsed_inst.filter_cfg(native(LINUX));
+    assert!(parsed_inst.uses_anonymous_unions);
+
+    let scratch = Scratch::new("e37-anon-constraint");
+    scratch.write("Main.tz", fn_constraint);
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+}
+
+/// E37 Item 4: source order is preserved when mixing plain `def`, `@cfg def`, and direct `fn`.
+#[test]
+fn cfg_functions_keep_source_order_with_direct_fn() {
+    let scratch = Scratch::new("e37-cfg-order-direct-fn");
+    scratch.write(
+        "Main.tz",
+        "\
+export def b :: i64 -> i64 = \\x -> x + 2
+@cfg(os = \"linux\")
+export def a :: i64 -> i64 = \\x -> x + 1
+export fn c(x: i64) -> i64 {
+    x + 3
+}
+def main :: unit -> i32 = \\() -> (a 1 + b 1 + c 1) as i32
+",
+    );
+    let out = scratch.0.join("order.ll");
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "build",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--emit",
+        "llvm",
+        "-O0",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+    let ir = std::fs::read_to_string(out).unwrap();
+    let pos_b = ir
+        .find("define i64 @tz_b(")
+        .unwrap_or_else(|| panic!("{ir}"));
+    let pos_a = ir
+        .find("define i64 @tz_a(")
+        .unwrap_or_else(|| panic!("{ir}"));
+    let pos_c = ir
+        .find("define i64 @tz_c(")
+        .unwrap_or_else(|| panic!("{ir}"));
+    assert!(
+        pos_b < pos_a && pos_a < pos_c,
+        "expected b ({pos_b}) < a ({pos_a}) < c ({pos_c})"
+    );
+}
+
+/// E37 Item 2: warm dependency-summary reduced analysis keeps excluded-`@cfg` condition help and
+/// `declared_here` metadata.
+#[test]
+fn reduced_check_preserves_excluded_cfg_hint() {
+    let scratch = Scratch::new("e37-cfg-reduced-hint");
+    scratch.write(
+        "sdk/Tsuzuri.toml",
+        "[package]\nname = \"sdk\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write(
+        "sdk/Lib.tz",
+        "def used :: i64 -> i64 = \\x -> x + 1\ndef unused :: i64 -> i64 = \\x -> x + 2\n",
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk\" }\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        "\
+@cfg(os = \"windows\")
+record WinRect { w: i64 }
+def main :: unit -> i32 = \\() -> (Sdk::Lib.used 1) as i32
+",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        "app",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+    ]);
+    assert_eq!(status, Some(0), "{stderr}");
+
+    scratch.write(
+        "app/Main.tz",
+        "\
+@cfg(os = \"windows\")
+record WinRect { w: i64 }
+def main :: unit -> i32 = \\() -> {
+    let _f: WinRect -> i64 = \\r -> 0;
+    (Sdk::Lib.used 1) as i32
+}
+",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        "app",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+        "--json",
+    ]);
+    assert_eq!(status, Some(1), "{stderr}");
+    let entries: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let ty_err = entries
+        .iter()
+        .find(|e| {
+            e["code"] == "E1004" && e["message"].as_str().is_some_and(|m| m.contains("WinRect"))
+        })
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        ty_err["help"].as_str().is_some_and(|h| {
+            h.contains("'WinRect' is declared under @cfg(os = \"windows\"), which does not hold for linux-x86_64")
+        }),
+        "{ty_err}"
+    );
+    assert!(
+        ty_err["related"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|item| item["role"] == "declared_here")),
+        "{ty_err}"
+    );
+}
+
+/// E37 Round 2: auditing Linux filters candidate `extern class` declarations by each profile's
+/// `[sources]` selection and `@cfg` conditions so a Windows-only class declared earlier does not
+/// shadow a macOS-only class for a macOS-only category.
+#[test]
+fn audit_filters_runtime_class_by_profile_and_cfg() {
+    let scratch = Scratch::new("e37-audit-class-profile-cfg");
+    scratch.write(
+        "Foundation.tz",
+        "\
+namespace Acme::UI
+
+@cfg(os = \"windows\")
+@trusted
+extern \"WinText\" class Text : ObjC.Object
+
+@cfg(os = \"macos\")
+@trusted
+extern \"MacText\" class Text : ObjC.Object
+",
+    );
+    scratch.write(
+        "Main.tz",
+        "\
+@cfg(os = \"macos\")
+using Acme::UI
+
+@cfg(os = \"macos\")
+extern category Drawing : Foundation.Text {
+    \"drawAtX:\" draw_at_x :: f64 -> unit
+}
+
+def main :: unit -> i32 = \\() -> 0
+",
+    );
+    let (status, stdout, stderr) = scratch.tsuzuri(&[
+        "audit",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--json",
+    ]);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.contains("\"name\":\"Drawing\""))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(
+        row.contains("OBJC_CLASS_$_MacText") && !row.contains("WinText"),
+        "{row}"
+    );
+}
+
+/// E37 Round 3: qualified `Platform.only_win` emits excluded-`@cfg` condition help and
+/// `declared_here` with no fixes on `UnknownModuleMember`.
+#[test]
+fn qualified_missing_member_hints_at_excluded_cfg_declaration() {
+    let scratch = Scratch::new("e37-cfg-qualified-hint");
+    scratch.write(
+        "Platform.tz",
+        "@cfg(os = \"windows\")\ndef only_win :: i64 -> i64 = \\x -> x\ndef other :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "Main.tz",
+        "def main :: unit -> i32 = \\() -> (Platform.only_win 1) as i32\n",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+        "--json",
+    ]);
+    assert_eq!(status, Some(1), "{stderr}");
+    let err: serde_json::Value = stderr
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|e| {
+            e["code"] == "E1002"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("only_win"))
+        })
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        err["help"].as_str().is_some_and(|h| h.contains(
+            "'Platform.only_win' is declared under @cfg(os = \"windows\"), which does not hold for linux-x86_64"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.get("fixes")
+            .is_none_or(|f| f.as_array().is_some_and(Vec::is_empty)),
+        "{err}"
+    );
+    assert!(
+        err["related"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|item| item["role"] == "declared_here")),
+        "{err}"
+    );
+}
+
+/// E37 Round 3: a private excluded declaration in another module must not override typo
+/// suggestions or clear fixes for an unqualified call in `Main`.
+#[test]
+fn private_excluded_cfg_in_other_module_does_not_override_typo_hint() {
+    let scratch = Scratch::new("e37-cfg-private-hint");
+    scratch.write(
+        "Other.tz",
+        "@cfg(os = \"windows\")\nprivate def only_win :: i64 -> i64 = \\x -> x\n",
+    );
+    scratch.write(
+        "Main.tz",
+        "def only_wins :: i64 -> i64 = \\x -> x\ndef main :: unit -> i32 = \\() -> (only_win 1) as i32\n",
+    );
+    let (status, _, stderr) = scratch.tsuzuri(&[
+        "check",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--no-kg",
+        "--json",
+    ]);
+    assert_eq!(status, Some(1), "{stderr}");
+    let err: serde_json::Value = stderr
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|e| {
+            e["code"] == "E1002"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("only_win"))
+        })
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        err["help"]
+            .as_str()
+            .is_some_and(|h| h.contains("only_wins") && !h.contains("@cfg")),
+        "{err}"
+    );
+    assert!(
+        err["fixes"].as_array().is_some_and(|f| !f.is_empty()),
+        "{err}"
+    );
+}
+
+/// E37 Round 3: profile-specific module lookup excludes files filtered out by `[sources]` so a
+/// Windows-only `Local::Foundation` does not shadow an imported macOS-only
+/// `Acme::UI::Foundation` during Linux `audit`.
+#[test]
+fn audit_filters_excluded_sources_before_profile_module_lookup() {
+    let scratch = Scratch::new("e37-audit-sources-shadow");
+    scratch.write(
+        "Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\ncommon = [\"Common\"]\nwindows = [\"Win\"]\nmacos = [\"Mac\"]\n",
+    );
+    scratch.write(
+        "Win/Foundation.tz",
+        "namespace Local\n\n@trusted\nextern \"WinText\" class Text : ObjC.Object\n",
+    );
+    scratch.write(
+        "Mac/Foundation.tz",
+        "namespace Acme::UI\n\n@trusted\nextern \"MacText\" class Text : ObjC.Object\n",
+    );
+    scratch.write(
+        "Common/Main.tz",
+        "\
+namespace Local
+
+@cfg(os = \"macos\")
+using Acme::UI
+
+@cfg(os = \"macos\")
+extern category Drawing : Foundation.Text {
+    \"drawAtX:\" draw_at_x :: f64 -> unit
+}
+
+def main :: unit -> i32 = \\() -> 0
+",
+    );
+    let (status, stdout, stderr) = scratch.tsuzuri(&[
+        "audit",
+        ".",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--json",
+    ]);
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    let row = stdout
+        .lines()
+        .find(|line| line.contains("\"name\":\"Drawing\""))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert!(
+        row.contains("OBJC_CLASS_$_MacText") && !row.contains("WinText"),
+        "{row}"
+    );
+}
