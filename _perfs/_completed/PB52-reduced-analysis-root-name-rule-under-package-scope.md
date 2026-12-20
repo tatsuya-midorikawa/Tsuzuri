@@ -10,7 +10,7 @@
 | 後続 | [E35](../_features/E35-dependency-orphan-rule-when-packaging.md), [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md)（Phase 3: `Summary::reaching`）, [PB29](_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md)（Phase 2: `Summary::reaching_names` と知識グラフ）, [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの要約）, [E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md)（パッケージの範囲の規則）, [E33](../_features/E33-isolate-packages-whose-source-namespaces-collide.md)（`package_summary::applies`） |
 | 親 | [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 1 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（出力を変えない内部最適化。`check` の診断、生成 IR、知識グラフは完全解析と同じにする）。縮小解析の健全性の根拠を変えるので、PR の前に独立したレビューを受ける |
 | 改善する劣位 | PB27 の Phase 3 の規則は、依存パッケージの本文が root の宣言名を書いていれば、root のコードに届きうるとみなす。関数の外の本文（型・ケース・定数・instance の宣言）が書いていれば計画を作らず、全体を解析する。E30 の前は、裸の型・ケースの名前がすべてのモジュールから解決され、依存パッケージが root のモジュールを名指せたので、この規則が要った。E30 の後は、依存パッケージは自分のモジュール、直接の `[dependencies]`、`std` しか名指せないので、名前の一致は偶然である |
@@ -75,11 +75,11 @@
 
 ## 受け入れ条件
 
-- [ ] Phase 1 の結果（経路ごとの確認とテスト）が、このチケットに書いてある。
-- [ ] 新しいワークロードの `check`・`check-no-kg`・`build-o0` が縮小解析を使い、9 サンプルの中央値が、root の名前の重ならないワークロードの 1.1 倍以内になる。
-- [ ] 既存のワークロードの変種が、`PB52-before` より 2% を超えて遅くならない。
-- [ ] 縮小解析の診断・IR・知識グラフが完全解析と同じであることを確かめる既存のテストが通る。
-- [ ] `docs/language/01-overview-and-declarations.md` の縮小解析の段落（root の宣言名を書く関数を残す規則）と、`docs/architecture/02-build-cache-and-platform.md` の「root へ到達しないこと」の項目、`docs/benchmarks.md` が新しい規則と結果を書いている。
+- [x] Phase 1 の結果（経路ごとの確認とテスト）が、このチケットに書いてある。
+- [ ] 新しいワークロードの `check`・`check-no-kg`・`build-o0` が縮小解析を使い、9 サンプルの中央値が、root の名前の重ならないワークロードの 1.1 倍以内になる。（release ベンチマーク `PB52-before` / `PB52-after` は統合後の計測ステップで実施。`--collide-pair` ワークロードは追加済み）
+- [ ] 既存のワークロードの変種が、`PB52-before` より 2% を超えて遅くならない。（同上）
+- [x] 縮小解析の診断・IR・知識グラフが完全解析と同じであることを確かめる既存のテストが通る。
+- [ ] `docs/language/01-overview-and-declarations.md` の縮小解析の段落（root の宣言名を書く関数を残す規則）と、`docs/architecture/02-build-cache-and-platform.md` の「root へ到達しないこと」の項目、`docs/benchmarks.md` が新しい規則と結果を書いている。（`01-overview-and-declarations.md` と `02-build-cache-and-platform.md` は更新済み。`docs/benchmarks.md` は統合後の合成ステップで更新）
 
 ## 落とし穴
 
@@ -96,3 +96,38 @@
 
 - **D1**（委任で決定。既定案）: Phase 1 で名前の経路が残っていなければ、`RootNames` の名前による判定を外す。残っていれば、その種類の名前だけを集める。理由: E30 の範囲の規則が、この判定の前提（名前の解決がパッケージをまたぐこと）をなくした。判定を残すと、よくある名前の一致だけで、要約が使われない。
 - **D2**（委任で決定。既定案）: 新しいワークロードは、`benchmarks/build/generate.mjs` が生成するモジュールが宣言する名前（`Pair`）を root が宣言する形にする。既存のワークロードの名前と記録は変えない。
+
+## 実装と検証
+
+### Phase 1 の監査結果（E30 の後の名前解決経路）
+
+| 経路 | 修正前 | 修正後 |
+| --- | --- | --- |
+| モジュールのパス（`AppNs::AppMod.root_fn`） | `E1002: unknown value 'AppNs::AppMod'` | 同じ |
+| `using AppNs` | `E1011: using 'AppNs' names no namespace with modules` | 同じ |
+| 裸の record / union / type alias / extern type | `E1004: unknown record, union, or type alias '...'` | 同じ |
+| 裸の union case（`RootCase`） | `E1002: unknown value 'RootCase'` | 同じ |
+| 裸の class（`RootClass`） | `E1016: unknown type class 'RootClass'` | 同じ |
+| 裸の active pattern（`RootPat`） | 局所変数に束縛（`W1001: unused local 'RootPat'`） | 同じ |
+| builder の別名（`rootb { return x }`）・builder 名（`AppBuilder { return x }`）・演算（`AppBuilder.Return x`） | `E1018` / `E1018` / `E1002` | 同じ |
+| 型の別名の展開（`type Local = RootAlias`） | `E1004`（別名本体は宣言モジュール `&info.module` で展開） | 同じ |
+| `::` 内部キーパス（`::AppNs.AppMod.root_fn`） | 構文エラー `E0002` | 同じ |
+| `#name` メンバー関数制約（`@'T : #score`） | 意図したジェネリック dispatch（`Summary::globals` が保持） | 同じ（変更なし） |
+| **漏洩 #1**: 公開 `extern category`（`Names::objc_class`、`src/check/names_lookup.rs`） | `AppCat.RootCat.ping o`・`AppNs.AppCat.RootCat.ping o` が `rc=0` で解決 | `Names::in_sight_module` で遮断し `E1002` |
+| **漏洩 #2**: 暗黙の computation builder（`Checker::implicit_candidates`、`src/computation.rs`） | `let! y = x; return y + 1` が root の `Custom.tc` を実行（出力 `142`） | `searchable && in_sight_module` で遮断し `E1003`（`IO` のみ参照） |
+| **漏洩 #3**: `Checker::is_namespace`（`src/check/checker_expr.rs`） | `AppNs.bar` が `module 'AppNs' has no function or union case 'bar'` | `modules_in_sight` を使い `unknown value 'AppNs'` |
+| **漏洩 #4**: `Names::empty_block_is_computation`（`src/check/names_lookup.rs`） | root の小文字 `record rname {}` により `rname {}` が `E1004` に変化 | `searchable && in_sight_module` で遮断し `E1018` |
+| **漏洩 #5**: `Checker::names_excluded_scoped_pipe_target`（`src/check/checker_expr.rs`） | 全パッケージの `names.builders` を参照 | `searchable && in_sight_module` を追加 |
+
+### Phase 2 の実装
+
+- `src/check/names_lookup.rs`: `Names::in_sight_module` を追加し、`modules_in_sight` を `pub(in crate::check)` にした。上記の漏洩 #1〜#5 を修正（#2 は同一パッケージ別名前空間の暗黙 `let!` を壊さないよう `builder_in_sight` ではなく `searchable && in_sight_module` を使用）。
+- `src/package_summary.rs`:
+  - `RootNames` をモジュールごとの宣言集合（`RootModule`）に改め、`RootNames::owns` を強化した（同一モジュールの非別名型・クラスは常に root 所有、別モジュール参照は公開非別名型または宣言モジュール stem と組で一致する root クラスかつ、読み込み済み `std` モジュール名および依存ソースの `words` に現れない場合のみ root 所有。独立レビューで見つかった `std` モジュール名による別モジュール型・クラスの隠蔽、`modules` / `classes` の平坦な和集合、`extern_categories` を型に含めていた 2 件の健全性欠陥も修正）。
+  - `RootNames::spelled` はすべての root instance が所有されていれば空集合 `Some(BTreeSet::new())` を返し、単語一致による保持・全体解析へのフォールバックを外した（`Summary::globals` の `#name` 保持は維持）。
+  - `SUMMARY_FORMAT` は `5` のまま据え置き（要約の符号・記録内容 `words`・`globals`・`sources`・`warnings`・`counts`・`root_world`・`build_flags` を変えていないため、古いキャッシュからも同じ規則で安全に計画を作れる）。
+- `benchmarks/run-packages.mjs`: 既存ワークロード `sdk-${modules}-used-${used}` を変えずに、`--collide-pair` オプションによる衝突ワークロード `sdk-${modules}-used-${used}-collide-pair`（root に `record Pair { a: i64u, b: i64u }` を追加）を追加した。
+- テスト:
+  - `src/package_summary.rs`: 単語衝突時に計画・関数削除が働くこと、別モジュールの `private record Pair` と依存の `record Pair` の衝突時に完全解析へフォールバックすること、同一モジュール非別名型と別モジュール非衝突型・クラスが通ること、および `#caller` が `globals` で維持されることを確認（15/15 通過）。
+  - `tests/package_summary.rs`: 既存テスト更新に加え、Phase 1 の全経路と漏洩 #1〜#4 を固定する `dependency_cannot_resolve_root_names_across_package_scope` を追加（33/33 通過）。
+  - `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md` を更新（`docs/benchmarks.md` と `docs/language.md`・`docs/architecture.md` の再合成はトレイン統合時に実施）。

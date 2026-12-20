@@ -19,13 +19,10 @@
 //!   name of its module, or after `#` (a member constraint) anywhere. The words are those of the
 //!   lexer (`[A-Za-z_][A-Za-z0-9_]*`), read from the raw text, comments and strings included.
 //! - A function that is left out must not reach the code of the root package, whose bodies change
-//!   without changing the key. A function of a dependency whose text spells a name that the root
-//!   package declares for other modules (a module, a type, a class, a case, an active pattern, a
-//!   builder alias) stays, and so does every function whose text can name one that stays for
-//!   this reason (`Summary::reaching`, PB27). A text outside the functions that spells such a
-//!   name or can name one of these functions, a member constraint with the name of one, and an
-//!   instance of the root package that is not for a class or a type that the root package
-//!   declares itself (`RootNames`) leave no plan.
+//!   without changing the key. Under package scoping (E30), a dependency cannot resolve any name of
+//!   the root package, so matching spellings are coincidental (PB52). Only dispatch through an
+//!   instance of the root package that is not guaranteed to name a root-owned class or type
+//!   (`RootNames::owns`) leaves no plan.
 //! - An error of the reduced analysis is reported only when every error is in a source of the
 //!   root package and none is of a kind whose hints name candidates among the functions of the
 //!   whole program (`Summary::accept_errors`, PB27). The full analysis runs otherwise.
@@ -46,7 +43,7 @@ use crate::SourceInput;
 use crate::cache::Sha256;
 use crate::check::ModuleOrigin;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
-use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind};
+use crate::syntax::{Program, SourceKind, TypeExpr, TypeExprKind, Visibility};
 
 /// The version of the key and of the encoding. Bump it whenever either changes.
 pub(crate) const SUMMARY_FORMAT: u32 = 5;
@@ -520,20 +517,28 @@ fn last_segment(name: &str) -> &str {
     name.rsplit(['.', ':']).next().unwrap_or(name)
 }
 
-/// The names of the root package that a text of another package could spell to reach it.
+/// Declarations and instances of one root module, tracked separately so own-module shadowing is
+/// distinguished from cross-module lookups (PB52).
+struct RootModule<'p> {
+    types: BTreeSet<&'p str>,
+    aliases: BTreeSet<&'p str>,
+    classes: BTreeSet<&'p str>,
+    instances: Vec<(&'p str, Option<&'p str>)>,
+}
+
+/// The root package's types, classes, aliases, and instances checked by `RootNames::owns`.
+/// Under E30 package scoping, dependencies cannot resolve root names by spelling (PB52), so only
+/// instance dispatch ownership is checked here.
 #[derive(Default)]
 struct RootNames<'p> {
-    /// The modules, by the last segment of their names.
-    modules: BTreeSet<&'p str>,
-    /// The records, unions and extern types, and the classes, that the root package declares.
-    types: BTreeSet<&'p str>,
-    classes: BTreeSet<&'p str>,
-    /// The type aliases, which may name a type of any package.
+    /// `(module_stem, class_name)` pairs declared by root modules.
+    module_classes: BTreeSet<(&'p str, &'p str)>,
+    /// Public non-alias types declared by root modules.
+    public_types: BTreeSet<&'p str>,
+    /// The type aliases, which may name a type of any package or shadow another root module's type.
     aliases: BTreeSet<&'p str>,
-    /// The cases, active patterns, builder aliases and functions that syntax names.
-    others: BTreeSet<&'p str>,
-    /// The class and the type of every instance, as they are written.
-    instances: Vec<(&'p str, Option<&'p str>)>,
+    /// Per-module declarations and instances.
+    per_module: Vec<RootModule<'p>>,
 }
 
 /// The name at the head of an instance's type, as it is written.
@@ -551,126 +556,146 @@ fn unqualified(name: &str) -> bool {
     !name.contains(['.', ':'])
 }
 
+/// The bare module names of the loaded standard library sources.
+fn std_module_names<'a>(inputs: &'a [SourceInput<'_>]) -> BTreeSet<&'a str> {
+    inputs
+        .iter()
+        .filter(|input| input.origin == ModuleOrigin::Std)
+        .filter_map(|input| crate::stdlib::module_name(input.path))
+        .collect()
+}
+
 impl<'p> RootNames<'p> {
     fn add(&mut self, name: &'p str, program: &'p Program) {
-        self.modules.insert(last_segment(name));
-        self.aliases.extend(
-            program
-                .type_aliases
-                .iter()
-                .map(|declared| declared.name.text.as_str()),
-        );
-        let types = program
+        let stem = last_segment(name);
+        let own_aliases: BTreeSet<&'p str> = program
+            .type_aliases
+            .iter()
+            .map(|declared| declared.name.text.as_str())
+            .collect();
+        self.aliases.extend(own_aliases.iter().copied());
+        let mut own_types = BTreeSet::new();
+        for (decl_name, visibility) in program
             .extern_types
             .iter()
-            .map(|declared| &declared.name)
+            .map(|d| (d.name.text.as_str(), d.visibility))
             .chain(
                 program
                     .extern_interfaces
                     .iter()
-                    .map(|declared| &declared.name),
+                    .map(|d| (d.name.text.as_str(), d.visibility)),
             )
-            .chain(program.extern_classes.iter().map(|declared| &declared.name))
             .chain(
                 program
-                    .extern_categories
+                    .extern_classes
                     .iter()
-                    .map(|declared| &declared.name),
+                    .map(|d| (d.name.text.as_str(), d.visibility)),
             )
             .chain(
                 program
                     .extern_protocols
                     .iter()
-                    .map(|declared| &declared.name),
+                    .map(|d| (d.name.text.as_str(), d.visibility)),
             )
-            .chain(program.records.iter().map(|declared| &declared.name))
-            .chain(program.unions.iter().map(|declared| &declared.name));
-        self.types.extend(types.map(|name| name.text.as_str()));
-        self.classes.extend(
-            program
-                .classes
-                .iter()
-                .map(|declared| declared.name.text.as_str()),
-        );
-        let cases = program
-            .unions
-            .iter()
-            .flat_map(|declared| &declared.cases)
-            .map(|case| &case.name)
             .chain(
                 program
-                    .active_patterns
+                    .records
                     .iter()
-                    .flat_map(|pattern| &pattern.cases),
+                    .map(|d| (d.name.text.as_str(), d.visibility)),
             )
-            .chain(&program.aliases);
-        self.others.extend(cases.map(|name| name.text.as_str()));
-        // A plain function is named with its module, or as a member of a type of its module.
-        self.others.extend(
-            program
-                .functions
-                .iter()
-                .map(|function| function.name.text.as_str())
-                .filter(|name| !plain_name(name) && *name != "main"),
-        );
-        self.instances.extend(
-            program
-                .instances
-                .iter()
-                .map(|instance| (instance.class.text.as_str(), head(&instance.ty))),
-        );
-    }
-
-    /// Whether an instance is for a class or a type that only the root package can mean. A class
-    /// is one of the root when it is written with a module of the root; a type when it is written
-    /// alone and no alias of the root has its name (an alias may name a type of any package, and
-    /// a qualified name a type of another package with the name of one of the root). The names
-    /// of the root are apart from the words of the dependencies, so a type of a dependency is
-    /// never written alone with the name of one of the root.
-    fn owns(&self, class: &str, ty: Option<&str>) -> bool {
-        let name = last_segment(class);
-        let module = class[..class.len() - name.len()].trim_end_matches(['.', ':']);
-        (!module.is_empty()
-            && self.modules.contains(last_segment(module))
-            && self.classes.contains(name))
-            || ty.is_some_and(|ty| {
-                unqualified(ty) && self.types.contains(ty) && !self.aliases.contains(ty)
-            })
-    }
-
-    /// The words among `words` that are names of the root package: a text that spells one of them
-    /// could reach the code of the root package. `None` when a text could reach it without
-    /// spelling a word (a name of the root is an operator) or by an instance of the root for a
-    /// class and a type that other packages can mean.
-    fn spelled(&self, words: &HashMap<&str, u32>) -> Option<BTreeSet<u32>> {
-        if !self
+            .chain(
+                program
+                    .unions
+                    .iter()
+                    .map(|d| (d.name.text.as_str(), d.visibility)),
+            )
+        {
+            own_types.insert(decl_name);
+            if visibility == Visibility::Public {
+                self.public_types.insert(decl_name);
+            }
+        }
+        let own_classes: BTreeSet<&'p str> = program
+            .classes
+            .iter()
+            .map(|declared| declared.name.text.as_str())
+            .collect();
+        for &class in &own_classes {
+            self.module_classes.insert((stem, class));
+        }
+        let instances = program
             .instances
             .iter()
-            .all(|(class, ty)| self.owns(class, *ty))
-        {
-            return None;
+            .map(|instance| (instance.class.text.as_str(), head(&instance.ty)))
+            .collect();
+        self.per_module.push(RootModule {
+            types: own_types,
+            aliases: own_aliases,
+            classes: own_classes,
+            instances,
+        });
+    }
+
+    /// Whether an instance in `module` is for a class or a type that only the root package can
+    /// mean (PB52):
+    /// 1. An unqualified non-alias type declared in the same root module always shadows.
+    /// 2. An unqualified class declared in the same root module always shadows.
+    /// 3. A cross-module root class (`Module.Class` or `Ns::Module.Class`) or public non-alias
+    ///    type is accepted only when neither a loaded `std` module nor any dependency source
+    ///    matches that module stem or type name, and a class matches its declaring module stem.
+    fn owns(
+        &self,
+        module: &RootModule<'p>,
+        class: &str,
+        ty: Option<&str>,
+        words: &HashMap<&str, u32>,
+        std_modules: &BTreeSet<&str>,
+    ) -> bool {
+        if ty.is_some_and(|ty| {
+            unqualified(ty) && module.types.contains(ty) && !module.aliases.contains(ty)
+        }) {
+            return true;
         }
-        let mut spelled = BTreeSet::new();
-        for name in [
-            &self.modules,
-            &self.types,
-            &self.classes,
-            &self.aliases,
-            &self.others,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            // A name that is not a word (an operator) is not spelled by one.
-            if !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        if unqualified(class) && module.classes.contains(class) {
+            return true;
+        }
+        let name = last_segment(class);
+        let class_module = class[..class.len() - name.len()].trim_end_matches(['.', ':']);
+        if !class_module.is_empty() {
+            let stem = last_segment(class_module);
+            if self.module_classes.contains(&(stem, name))
+                && !std_modules.contains(stem)
+                && !words.contains_key(stem)
             {
-                return None;
+                return true;
             }
-            spelled.extend(words.get(name));
         }
-        Some(spelled)
+        ty.is_some_and(|ty| {
+            unqualified(ty)
+                && self.public_types.contains(ty)
+                && !self.aliases.contains(ty)
+                && !std_modules.contains(ty)
+                && !words.contains_key(ty)
+        })
+    }
+
+    /// Returns an empty set when every root instance is guaranteed root-owned (`owns`), or `None`
+    /// when a root instance could dispatch to a dependency or `std` class and type. Under E30,
+    /// name spelling alone cannot reach root declarations (PB52).
+    fn spelled(
+        &self,
+        words: &HashMap<&str, u32>,
+        std_modules: &BTreeSet<&str>,
+    ) -> Option<BTreeSet<u32>> {
+        self.per_module
+            .iter()
+            .all(|module| {
+                module
+                    .instances
+                    .iter()
+                    .all(|(class, ty)| self.owns(module, class, *ty, words, std_modules))
+            })
+            .then(BTreeSet::new)
     }
 }
 
@@ -895,7 +920,8 @@ impl Summary {
         for (name, program) in roots {
             root.add(name, program);
         }
-        let spelled = root.spelled(&ids)?;
+        let std_modules = std_module_names(inputs);
+        let spelled = root.spelled(&ids, &std_modules)?;
         // The functions by their name alone (a member constraint names any of them), by their
         // source (a bare name is a function of its own module), and by the name of their module.
         let mut by_name: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
@@ -1015,7 +1041,8 @@ impl Summary {
         for (name, program) in roots {
             root.add(name, program);
         }
-        let spelled = root.spelled(&ids)?;
+        let std_modules = std_module_names(inputs);
+        let spelled = root.spelled(&ids, &std_modules)?;
         let mut globals: BTreeSet<u32> = self.globals.iter().copied().collect();
         for input in inputs.iter().filter(|input| is_root(input)) {
             words(input.text, |word, member| {
@@ -2672,19 +2699,19 @@ mod tests {
             fixture.plan(&fixture.summary(&[])).is_some()
         };
         assert!(plans(&[("Main.tz", main)], A));
-        // The name of a root module, in a comment too.
-        assert!(!plans(
+        // PB52: under E30, dependencies spelling root module, type, case, or alias names still get
+        // a reduced plan because name resolution cannot cross package boundaries.
+        assert!(plans(
             &[("Main.tz", main), ("Tools.tz", B)],
             "// Tools\ndef f :: i64 -> i64 = \\x -> x\n"
         ));
         assert!(plans(&[("Main.tz", main), ("Tools.tz", B)], A));
-        // A type, a case and a class of the root.
         let types = "record Shape { side: i64 }\n\nunion Tone = Low | High\n";
         assert!(plans(&[("Main.tz", main), ("Kinds.tz", types)], A));
         for word in ["Shape", "Low", "High", "Tone"] {
             let text = format!("// {word}\ndef f :: i64 -> i64 = \\x -> x\n");
             assert!(
-                !plans(&[("Main.tz", main), ("Kinds.tz", types)], &text),
+                plans(&[("Main.tz", main), ("Kinds.tz", types)], &text),
                 "{word}"
             );
         }
@@ -2693,10 +2720,48 @@ mod tests {
         assert!(plans(&[("Main.tz", main), ("Kinds.tz", own)], A));
         let orphan = "instance Format<Pair> {\n    fn format pair = \"p\"\n}\n";
         assert!(!plans(&[("Main.tz", main), ("Kinds.tz", orphan)], A));
+        // Same-module non-alias type always shadows even when the dependency declares the same name.
+        let same_pair =
+            "record Pair { a: i64 }\n\ninstance Format<Pair> {\n    fn format pair = \"p\"\n}\n";
+        assert!(plans(&[("Main.tz", main), ("Kinds.tz", same_pair)], A));
+        // Cross-module root instance when another root module declares `private record Pair` and
+        // the dependency also declares `record Pair` safely falls back to full analysis.
+        let private_pair = "private record Pair { a: i64 }\n";
+        assert!(!plans(
+            &[
+                ("Main.tz", &format!("{main}\n{private_pair}")),
+                ("Other.tz", orphan),
+            ],
+            A
+        ));
+        // Even a public `record Pair` in another root module falls back when dependencies spell `Pair`.
+        let public_pair = "record Pair { a: i64 }\n";
+        assert!(!plans(
+            &[
+                ("Main.tz", &format!("{main}\n{public_pair}")),
+                ("Other.tz", orphan),
+            ],
+            A
+        ));
+        // A cross-module public non-alias type that no dependency spells is accepted.
+        let unique = "record UniqueBox { a: i64 }\n";
+        let unique_inst = "instance Format<UniqueBox> {\n    fn format box = \"b\"\n}\n";
+        assert!(plans(
+            &[
+                ("Main.tz", &format!("{main}\n{unique}")),
+                ("Other.tz", unique_inst),
+            ],
+            A
+        ));
         // A class of the root is written with its module; a type of the root alone.
         let class = "class Scored<'a> {\n    def score :: 'a -> i64\n}\n";
         let scored = "instance Kinds.Scored<Sdk::A.Pair> {\n    fn score pair = 1\n}\n";
         assert!(plans(&[("Main.tz", scored), ("Kinds.tz", class)], A));
+        // When a dependency spells the class module's stem, cross-module class ownership falls back.
+        assert!(!plans(
+            &[("Main.tz", scored), ("Kinds.tz", class)],
+            "// Kinds\ndef f :: i64 -> i64 = \\x -> x\n"
+        ));
         let bare = "instance Scored<Sdk::A.Pair> {\n    fn score pair = 1\n}\n";
         assert!(!plans(&[("Main.tz", bare), ("Kinds.tz", class)], A));
         let far = "record Shape { side: i64 }\n\ninstance Format<Other::Shape> {\n    fn format shape spec = \"s\"\n}\n";
@@ -2708,23 +2773,112 @@ mod tests {
             &[("Main.tz", main), ("Kinds.tz", types), ("Local.tz", shadow)],
             A
         ));
-        // An alias of the root may name a type of the dependency: no proof, and a name to keep apart.
+        // An alias of the root may name a type of the dependency: no proof.
         let alias =
             "type Mine = Sdk::A.Pair\n\ninstance Format<Mine> {\n    fn format pair = \"p\"\n}\n";
         assert!(!plans(&[("Main.tz", main), ("Kinds.tz", alias)], A));
         let named = "type Mine = i64\n";
         assert!(plans(&[("Main.tz", main), ("Kinds.tz", named)], A));
-        assert!(!plans(
+        assert!(plans(
             &[("Main.tz", main), ("Kinds.tz", named)],
             "// Mine\ndef f :: i64 -> i64 = \\x -> x\n"
+        ));
+        // PB52 review fixes: std-module shadowing and extern category non-types.
+        let plans_with_std = |root: &[(&str, &str)], dependency: &str, std_paths: &[&str]| {
+            let mut sources: Vec<(&str, &str, bool)> = root
+                .iter()
+                .map(|(path, text)| (*path, *text, false))
+                .collect();
+            sources.push(("Sdk/A.tz", dependency, true));
+            let fixture = Fixture::new(&sources);
+            let mut inputs = fixture.inputs();
+            for path in std_paths {
+                inputs.push(SourceInput {
+                    path,
+                    text: "",
+                    origin: ModuleOrigin::Std,
+                    namespace: "",
+                    edition: Edition::LATEST,
+                    package: None,
+                    scope: None,
+                    target: crate::target::TargetProfile::host(),
+                    orphan_as_dependency: false,
+                });
+            }
+            let programs = fixture.programs();
+            let summary = Summary::build(
+                &inputs,
+                programs
+                    .iter()
+                    .map(|(name, program)| (name.as_str(), program)),
+                &[],
+                [7; 32],
+                [0; COUNTERS],
+                Some(0),
+            )
+            .expect("summary");
+            summary
+                .plan(
+                    &inputs,
+                    programs
+                        .iter()
+                        .filter(|(name, _)| !name.starts_with("Sdk."))
+                        .map(|(name, program)| (name.as_str(), program)),
+                )
+                .is_some()
+        };
+        // Cross-module root `record Maybe<'a>` is shadowed by `std::Maybe` in `Other.tz`.
+        assert!(!plans_with_std(
+            &[
+                ("Main.tz", "record Maybe<'a> { value: 'a }\n"),
+                (
+                    "Other.tz",
+                    "instance Sdk::C.Format<Maybe<i64>> {\n    fn format x = \"m\"\n}\n",
+                ),
+            ],
+            A,
+            &["std/Maybe.tz"],
+        ));
+        // Cross-module class matching a `std` module stem (`Monoid`) falls back.
+        assert!(!plans_with_std(
+            &[
+                ("Monoid.tz", "class Monoid<'a> {\n    def empty :: 'a\n}\n",),
+                (
+                    "Other.tz",
+                    "instance Monoid.Monoid<Sdk::A.Pair> {\n    fn empty = Sdk::A.Pair { left: 0, right: 0 }\n}\n",
+                ),
+            ],
+            A,
+            &["std/Monoid.tt"],
+        ));
+        // Cross-module class where the stem and the class declaration are in different root modules.
+        assert!(!plans(
+            &[
+                ("Holder.tz", "def marker :: i64 = 0\n"),
+                ("Kinds.tz", class),
+                (
+                    "Other.tz",
+                    "instance Holder.Scored<Sdk::A.Pair> {\n    fn score pair = 1\n}\n",
+                ),
+            ],
+            A
+        ));
+        // `extern category` is not a type and must not satisfy own-type or cross-module ownership.
+        assert!(!plans_with_std(
+            &[(
+                "Main.tz",
+                "extern category Maybe : ObjC.Object {\n    ping :: unit -> i64\n}\n\ninstance Sdk::C.Format<Maybe<i64>> {\n    fn format x = \"m\"\n}\n",
+            )],
+            A,
+            &["std/Maybe.tz"],
         ));
     }
 
     #[test]
     fn a_function_that_spells_a_name_of_the_root_stays_with_what_can_name_it() {
         let main = "def main :: unit -> i32 = \\() -> 0\n";
-        // `near` spells `Tools`, a module of the root; `caller` and `top` can name `near`, and
-        // `B.cross` can name `A.caller`. `B.bare` spells `caller` without the module of it.
+        // PB52: under E30, spelling a root type or module name in a dependency function body or
+        // remainder no longer keeps the function or prevents forming a plan.
         let a = "def near :: i64 -> string = \\x ->\n    let label = \"Tools\"\n    describe (helper x) label\n\ndef caller :: i64 -> string = \\x -> near x\n\ndef top :: i64 -> string = \\x -> caller x\n\ndef helper :: i64 -> i64 = \\x -> x\n\ndef far :: i64 -> i64 = \\x -> x\n";
         let b = "def cross :: i64 -> string = \\x -> A.caller x\n\ndef bare :: i64 -> string = \\x -> caller x\n";
         let removed = |main: &str, a: &str| {
@@ -2749,17 +2903,42 @@ mod tests {
         };
         assert_eq!(
             removed(main, a),
-            Some(vec![vec!["far".to_owned()], vec!["bare".to_owned()]])
+            Some(vec![
+                vec![
+                    "near".to_owned(),
+                    "caller".to_owned(),
+                    "top".to_owned(),
+                    "helper".to_owned(),
+                    "far".to_owned(),
+                ],
+                vec!["cross".to_owned(), "bare".to_owned()],
+            ])
         );
-        // A declaration outside the functions that can name one of them is reached by dispatch
-        // or by a type, from functions that do not name it.
-        let constant = format!("{a}\nconst Limit: string = top 1\n");
-        assert_eq!(removed(main, &constant), None);
+        // A remainder spelling a root module name still yields a plan and leaves unreferenced
+        // functions out.
         let spelling = format!("{a}\nconst Limit: string = \"Tools\"\n");
-        assert_eq!(removed(main, &spelling), None);
-        // A member constraint names every function of the name.
+        assert_eq!(
+            removed(main, &spelling),
+            Some(vec![
+                vec![
+                    "near".to_owned(),
+                    "caller".to_owned(),
+                    "top".to_owned(),
+                    "helper".to_owned(),
+                    "far".to_owned(),
+                ],
+                vec!["cross".to_owned(), "bare".to_owned()],
+            ])
+        );
+        // A member constraint (`#caller`) still keeps `caller` and everything it calls via globals.
         let member = "def total :: 'T -> string\n    @'T : #caller\nfn total value = 'T.caller value\n\ndef main :: unit -> i32 = \\() -> 0\n";
-        assert_eq!(removed(member, a), None);
+        assert_eq!(
+            removed(member, a),
+            Some(vec![
+                vec!["top".to_owned(), "far".to_owned()],
+                vec!["cross".to_owned(), "bare".to_owned()],
+            ])
+        );
     }
 
     #[test]
