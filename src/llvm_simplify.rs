@@ -1,16 +1,21 @@
-//! PR70: Generic typed-AST simplification pass (Phase 1: Rules A-F).
+//! PR70: Generic typed-AST simplification pass (Phase 1: Rules A-F, Phase 2: Rules G-H).
 //!
 //! Runs after `ce_inline::inline_std_sync_ces` and `io_direct::run_direct_io`, before reachability
 //! and emission tables are built. Rewrites existing `TypedExpr` trees in place without introducing
 //! any new intermediate representation:
-//! - Rule A: records immutable known function values and field paths of record/tuple literals.
+//! - Rule A: records immutable known function values, field paths of record/tuple literals, and
+//!   immutable `!needs_drop` known union constructors.
 //! - Rule B: propagates known function values out of blocks (hoisting `!needs_drop` bindings when
 //!   allowed).
 //! - Rule C: resolves saturated, partial, chained, piped, and over-applied calls to known functions.
-//! - Rule D: inlines non-recursive `$lambda` calls, calls receiving known function arguments, and
-//!   immediately applied calls returning function values, preserving evaluation and drop order.
+//! - Rule D: inlines non-recursive `$lambda` calls, calls receiving known function arguments,
+//!   immediately applied calls returning function values, and small union-match scrutinees/bodies,
+//!   preserving evaluation and drop order.
 //! - Rule E: embeds known function captures into cloned `$lambda` functions.
-//! - Rule F: drops unused pure immutable bindings and folds trivial wrapper blocks.
+//! - Rule F: drops unused pure immutable bindings, folds trivial wrapper blocks, and forwards a
+//!   trailing immutable `!needs_drop` binding directly into a following `match` scrutinee.
+//! - Rule G: eliminates or narrows `match` over a known union constructor or constructor local.
+//! - Rule H: pushes a union-tag `match` into the tails of an `if`/`match` scrutinee when safe.
 //!
 //! Skipped for `-g`, `--coverage`, and `--overflow-report`. With `--trap-info`, functions that
 //! inherit the caller's trap span are not inlined.
@@ -20,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
     CheckedFunction, CheckedModule, FunctionParameters, FunctionRef, Local, ModuleOrigin,
-    Signature, Type, TypeContext, TypedExpr, TypedExprKind,
+    PatternStep, Signature, Type, TypeContext, TypedExpr, TypedExprKind, TypedMatch, TypedMatchArm,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{BinaryOp, InlineHint, Provenance, Visibility};
@@ -83,6 +88,8 @@ pub(super) struct Options {
 }
 
 const INLINE_BODY_NODES: usize = 256;
+const SMALL_BODY_NODES: usize = 64;
+const DUPLICATE_ARM_NODES: usize = 32;
 const MAX_DEPTH: usize = 32;
 const MAX_NEW_LAMBDAS: usize = 4_096;
 const MIN_ADDED_NODES_BUDGET: usize = 1_024;
@@ -234,6 +241,7 @@ type SavedFieldEntry = (FieldPath, Option<Known>);
 struct FnState {
     mutated: BTreeSet<usize>,
     env_known: BTreeMap<usize, Known>,
+    env_ctors: BTreeMap<usize, usize>,
     env_fields: BTreeMap<(usize, Vec<usize>), Known>,
     used_fields: BTreeSet<(usize, Vec<usize>)>,
     disable_field_tracking: bool,
@@ -241,6 +249,7 @@ struct FnState {
     /// Tracks Rule D kind-1 parameters and Rule E embedded captures whose binding was omitted.
     /// The flag is set to `true` if the local appears in a value position with non-empty `bound`.
     pending_mat: BTreeMap<usize, (Known, bool)>,
+    in_match_scrutinee: bool,
     depth: usize,
     added_nodes: usize,
     max_added_nodes: usize,
@@ -253,11 +262,13 @@ impl FnState {
         Self {
             mutated,
             env_known: BTreeMap::new(),
+            env_ctors: BTreeMap::new(),
             env_fields: BTreeMap::new(),
             used_fields: BTreeSet::new(),
             disable_field_tracking,
             env_subst: BTreeMap::new(),
             pending_mat: BTreeMap::new(),
+            in_match_scrutinee: false,
             depth: 0,
             added_nodes: 0,
             max_added_nodes: base_nodes.saturating_mul(4).max(MIN_ADDED_NODES_BUDGET),
@@ -800,6 +811,7 @@ impl<'a> Simplifier<'a> {
     }
 
     fn rewrite(&mut self, expr: TypedExpr, state: &mut FnState) -> TypedExpr {
+        let in_scrutinee = std::mem::replace(&mut state.in_match_scrutinee, false);
         if state.budget_exhausted || state.depth_limit_reached() {
             return expr;
         }
@@ -841,16 +853,19 @@ impl<'a> Simplifier<'a> {
                 }
             }
             TypedExprKind::Block { bindings, result } => {
-                self.rewrite_block(bindings, *result, expr.ty, expr.span, state)
+                self.rewrite_block(bindings, *result, expr.ty, expr.span, in_scrutinee, state)
+            }
+            TypedExprKind::Match(matched) => {
+                self.rewrite_match(*matched, expr.ty, expr.span, state)
             }
             TypedExprKind::Closure(id, caps) => {
                 self.rewrite_closure(id, caps, expr.ty, expr.span, state)
             }
             TypedExprKind::Call(callee, args) => {
-                self.rewrite_call(*callee, args, expr.ty, expr.span, state)
+                self.rewrite_call(*callee, args, expr.ty, expr.span, in_scrutinee, state)
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
-                self.rewrite_pipe(*lhs, *rhs, expr.ty, expr.span, state)
+                self.rewrite_pipe(*lhs, *rhs, expr.ty, expr.span, in_scrutinee, state)
             }
             _ => {
                 let mut rebuilt = TypedExpr {
@@ -1024,9 +1039,11 @@ impl<'a> Simplifier<'a> {
         result: TypedExpr,
         ty: Type,
         span: Span,
+        in_scrutinee: bool,
         state: &mut FnState,
     ) -> TypedExpr {
         let mut saved_known: Vec<(usize, Option<Known>)> = Vec::new();
+        let mut saved_ctors: Vec<(usize, Option<usize>)> = Vec::new();
         let mut saved_fields: Vec<SavedFieldEntry> = Vec::new();
         let mut saved_mut: Vec<usize> = Vec::new();
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
@@ -1060,6 +1077,13 @@ impl<'a> Simplifier<'a> {
                     let prev = state.env_known.insert(local.id, known);
                     saved_known.push((local.id, prev));
                 }
+                if !local.ty.needs_drop(&self.module.types())
+                    && let TypedExprKind::Construct { case_id, .. } =
+                        unwrap_empty_block(&rewritten_init).kind
+                {
+                    let prev = state.env_ctors.insert(local.id, case_id);
+                    saved_ctors.push((local.id, prev));
+                }
             }
             if !state.disable_field_tracking {
                 self.record_field_knowns(local.id, &rewritten_init, state, &mut saved_fields);
@@ -1067,7 +1091,8 @@ impl<'a> Simplifier<'a> {
             new_bindings.push((local, rewritten_init));
         }
 
-        let rewritten_result = self.rewrite(result, state);
+        state.in_match_scrutinee = in_scrutinee;
+        let mut rewritten_result = self.rewrite(result, state);
 
         // Restore block-local environments AFTER Rule F cleanup so `is_pure_binding_init` sees them.
         let mut live = BTreeSet::new();
@@ -1087,6 +1112,20 @@ impl<'a> Simplifier<'a> {
         kept_rev.reverse();
         let mut kept = kept_rev;
 
+        // Phase 2 Rule F: forward a trailing immutable `!needs_drop` binding directly into a
+        // following `match` scrutinee when unused elsewhere, then retry Rules G/H (and trigger 4).
+        rewritten_result = self.fold_rule_f_block_match(&mut kept, rewritten_result, state);
+
+        for (id, prev) in saved_ctors.into_iter().rev() {
+            match prev {
+                Some(c) => {
+                    state.env_ctors.insert(id, c);
+                }
+                None => {
+                    state.env_ctors.remove(&id);
+                }
+            }
+        }
         for (id, prev) in saved_known.into_iter().rev() {
             match prev {
                 Some(k) => {
@@ -1131,6 +1170,577 @@ impl<'a> Simplifier<'a> {
             ty,
             span,
         }
+    }
+
+    fn fold_rule_f_block_match(
+        &mut self,
+        kept: &mut Vec<(Local, TypedExpr)>,
+        rewritten_result: TypedExpr,
+        state: &mut FnState,
+    ) -> TypedExpr {
+        if let Some((last_local, _)) = kept.last()
+            && !last_local.mutable
+            && !last_local.ty.needs_drop(&self.module.types())
+            && matches!(
+                &rewritten_result.kind,
+                TypedExprKind::Match(m)
+                    if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_local.id)
+                        && !match_arms_mention_local(&m.arms, last_local.id)
+                        && m.local.id != last_local.id
+            )
+        {
+            let (_, last_init) = kept.pop().unwrap();
+            let TypedExprKind::Match(mut m) = rewritten_result.kind else {
+                unreachable!()
+            };
+            state.changed = true;
+            let forwarded_call = is_call_or_pipe_tail(&last_init);
+            *m.value = if forwarded_call && is_union_tag_match_shape(&m) {
+                state.in_match_scrutinee = true;
+                self.rewrite(last_init, state)
+            } else {
+                last_init
+            };
+            return self.rewrite_match_after_value(
+                *m,
+                rewritten_result.ty,
+                rewritten_result.span,
+                state,
+            );
+        }
+        rewritten_result
+    }
+
+    fn rewrite_match(
+        &mut self,
+        mut matched: TypedMatch,
+        ty: Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> TypedExpr {
+        let union_tag_match = is_union_tag_match_shape(&matched);
+        state.in_match_scrutinee = union_tag_match;
+        state.depth += 1;
+        *matched.value = self.rewrite(*matched.value, state);
+        state.depth -= 1;
+        self.rewrite_match_after_value(matched, ty, span, state)
+    }
+
+    fn rewrite_match_after_value(
+        &mut self,
+        mut matched: TypedMatch,
+        ty: Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> TypedExpr {
+        // Rule G: if the scrutinee is a Block whose bindings are all `!needs_drop`, hoist them out.
+        if let TypedExprKind::Block { bindings, result } = matched.value.kind.clone()
+            && bindings
+                .iter()
+                .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
+        {
+            state.changed = true;
+            let mut saved_known: Vec<(usize, Option<Known>)> = Vec::new();
+            let mut saved_ctors: Vec<(usize, Option<usize>)> = Vec::new();
+            let mut saved_mut: Vec<usize> = Vec::new();
+            for (local, init) in &bindings {
+                if local.mutable && state.mutated.insert(local.id) {
+                    saved_mut.push(local.id);
+                }
+                if !local.mutable && !state.mutated.contains(&local.id) {
+                    if let Some(k) = self.extract_known(init, state) {
+                        saved_known.push((local.id, state.env_known.insert(local.id, k)));
+                    }
+                    if !local.ty.needs_drop(&self.module.types())
+                        && let TypedExprKind::Construct { case_id, .. } =
+                            unwrap_empty_block(init).kind
+                    {
+                        saved_ctors.push((local.id, state.env_ctors.insert(local.id, case_id)));
+                    }
+                }
+            }
+            *matched.value = *result;
+            let inner = self.rewrite_match_after_value(matched, ty, span, state);
+            for (id, prev) in saved_ctors.into_iter().rev() {
+                match prev {
+                    Some(c) => {
+                        state.env_ctors.insert(id, c);
+                    }
+                    None => {
+                        state.env_ctors.remove(&id);
+                    }
+                }
+            }
+            for (id, prev) in saved_known.into_iter().rev() {
+                match prev {
+                    Some(k) => {
+                        state.env_known.insert(id, k);
+                    }
+                    None => {
+                        state.env_known.remove(&id);
+                    }
+                }
+            }
+            for id in saved_mut {
+                state.mutated.remove(&id);
+            }
+            return wrap_bindings(bindings, inner, span);
+        }
+
+        // Rule G: known constructor literal in scrutinee position.
+        if let Some(simplified) = self.try_rule_g_construct(&matched, &ty, span, state) {
+            return simplified;
+        }
+
+        // Rule G: known constructor local (`!needs_drop`) in scrutinee position.
+        if let TypedExprKind::Local(id) = matched.value.kind
+            && let Some(&case_id) = state.env_ctors.get(&id)
+            && let Some(selected_idx) =
+                select_simple_union_arm(matched.local.id, &matched.arms, case_id)
+            && matched.arms.len() > 1
+        {
+            state.changed = true;
+            let mut arm = matched.arms.swap_remove(selected_idx);
+            self.rewrite_match_arm(&mut arm, state);
+            matched.arms = vec![arm];
+            return TypedExpr {
+                kind: TypedExprKind::Match(Box::new(matched)),
+                ty,
+                span,
+            };
+        }
+
+        // Rule H: push union-tag match into tails of an `If` / `Match` scrutinee.
+        if let Some(pushed) = self.try_rule_h(&matched, &ty, span, state) {
+            return pushed;
+        }
+
+        for arm in &mut matched.arms {
+            self.rewrite_match_arm(arm, state);
+        }
+        TypedExpr {
+            kind: TypedExprKind::Match(Box::new(matched)),
+            ty,
+            span,
+        }
+    }
+
+    fn rewrite_match_arm(&mut self, arm: &mut TypedMatchArm, state: &mut FnState) {
+        for alt in &mut arm.alternatives {
+            for step in &mut alt.steps {
+                let expr = step.expression_mut();
+                let placeholder = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Unit,
+                    span: expr.span,
+                };
+                let taken = std::mem::replace(expr, placeholder);
+                state.depth += 1;
+                *expr = self.rewrite(taken, state);
+                state.depth -= 1;
+            }
+            for (_, proj) in &mut alt.bindings {
+                let placeholder = TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Unit,
+                    span: proj.span,
+                };
+                let taken = std::mem::replace(proj, placeholder);
+                state.depth += 1;
+                *proj = self.rewrite(taken, state);
+                state.depth -= 1;
+            }
+        }
+        if let Some(guard) = &mut arm.guard {
+            let placeholder = TypedExpr {
+                kind: TypedExprKind::Unit,
+                ty: Type::Unit,
+                span: guard.span,
+            };
+            let taken = std::mem::replace(guard, placeholder);
+            state.depth += 1;
+            *guard = self.rewrite(taken, state);
+            state.depth -= 1;
+        }
+        let placeholder = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::Unit,
+            span: arm.body.span,
+        };
+        let taken = std::mem::replace(&mut arm.body, placeholder);
+        state.depth += 1;
+        arm.body = self.rewrite(taken, state);
+        state.depth -= 1;
+    }
+
+    fn try_rule_g_construct(
+        &mut self,
+        matched: &TypedMatch,
+        ty: &Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        let TypedExprKind::Construct {
+            case_id, payload, ..
+        } = &matched.value.kind
+        else {
+            return None;
+        };
+        let selected_idx = select_simple_union_arm(matched.local.id, &matched.arms, *case_id)?;
+        let arm = &matched.arms[selected_idx];
+        let alt = &arm.alternatives[0];
+        let m_id = matched.local.id;
+        let body_mentions_m = expr_mentions_local(&arm.body, m_id);
+
+        if alt.bindings.is_empty() && !body_mentions_m {
+            state.changed = true;
+            let mut body = arm.body.clone();
+            state.depth += 1;
+            body = self.rewrite(body, state);
+            state.depth -= 1;
+            let Some(payload_expr) = payload else {
+                body.ty = ty.clone();
+                return Some(body);
+            };
+            let p_ty = payload_expr.ty.clone();
+            let p_span = payload_expr.span;
+            if !p_ty.needs_drop(&self.module.types())
+                && self.is_pure_binding_init(payload_expr, state)
+            {
+                body.ty = ty.clone();
+                return Some(body);
+            }
+            let fresh = self.fresh_local_id();
+            let tmp = Local {
+                id: fresh,
+                ty: p_ty,
+                name: format!("$payload_{fresh}"),
+                mutable: false,
+                span: p_span,
+                provenance: Provenance::Generated,
+            };
+            return Some(TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(tmp, (**payload_expr).clone())],
+                    result: Box::new(body),
+                },
+                ty: ty.clone(),
+                span,
+            });
+        }
+
+        if alt.bindings.len() == 1
+            && !body_mentions_m
+            && let Some(payload_expr) = payload
+            && let (binding, proj) = &alt.bindings[0]
+            && matches!(
+                &proj.kind,
+                TypedExprKind::UnionPayload { value, case_id: pc }
+                    if *pc == *case_id && matches!(value.kind, TypedExprKind::Local(id) if id == m_id)
+            )
+        {
+            state.changed = true;
+            let mut saved_known = None;
+            let mut saved_ctor = None;
+            let mut saved_mut = false;
+            if binding.mutable && state.mutated.insert(binding.id) {
+                saved_mut = true;
+            }
+            if !binding.mutable && !state.mutated.contains(&binding.id) {
+                if let Some(k) = self.extract_known(payload_expr, state) {
+                    saved_known = Some((binding.id, state.env_known.insert(binding.id, k)));
+                }
+                if !binding.ty.needs_drop(&self.module.types())
+                    && let TypedExprKind::Construct {
+                        case_id: inner_c, ..
+                    } = unwrap_empty_block(payload_expr).kind
+                {
+                    saved_ctor = Some((binding.id, state.env_ctors.insert(binding.id, inner_c)));
+                }
+            }
+            state.depth += 1;
+            let mut body = self.rewrite(arm.body.clone(), state);
+            state.depth -= 1;
+            let unused_pure = !binding.mutable
+                && !expr_mentions_local(&body, binding.id)
+                && self.is_pure_binding_init(payload_expr, state);
+            if let Some((id, prev)) = saved_ctor {
+                match prev {
+                    Some(c) => {
+                        state.env_ctors.insert(id, c);
+                    }
+                    None => {
+                        state.env_ctors.remove(&id);
+                    }
+                }
+            }
+            if let Some((id, prev)) = saved_known {
+                match prev {
+                    Some(k) => {
+                        state.env_known.insert(id, k);
+                    }
+                    None => {
+                        state.env_known.remove(&id);
+                    }
+                }
+            }
+            if saved_mut {
+                state.mutated.remove(&binding.id);
+            }
+            if unused_pure {
+                body.ty = ty.clone();
+                return Some(body);
+            }
+            return Some(TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(binding.clone(), (**payload_expr).clone())],
+                    result: Box::new(body),
+                },
+                ty: ty.clone(),
+                span,
+            });
+        }
+
+        if matched.arms.len() > 1 {
+            state.changed = true;
+            let mut kept_arm = arm.clone();
+            self.rewrite_match_arm(&mut kept_arm, state);
+            return Some(TypedExpr {
+                kind: TypedExprKind::Match(Box::new(TypedMatch {
+                    local: matched.local.clone(),
+                    value: matched.value.clone(),
+                    arms: vec![kept_arm],
+                })),
+                ty: ty.clone(),
+                span,
+            });
+        }
+        None
+    }
+
+    fn try_rule_h(
+        &mut self,
+        matched: &TypedMatch,
+        ty: &Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        if state.budget_exhausted || state.depth_limit_reached() {
+            return None;
+        }
+        let inner = unwrap_empty_block(&matched.value);
+        if !matches!(
+            inner.kind,
+            TypedExprKind::If { .. } | TypedExprKind::Match(_)
+        ) {
+            return None;
+        }
+        if !matched
+            .arms
+            .iter()
+            .all(|arm| is_simple_union_arm(matched.local.id, arm))
+        {
+            return None;
+        }
+        let types = self.module.types();
+        let mut ctor_tails: Vec<usize> = Vec::new();
+        let mut other_tails: usize = 0;
+        if !inspect_rule_h_tails(&matched.value, &types, &mut ctor_tails, &mut other_tails) {
+            return None;
+        }
+        if other_tails > 1 || ctor_tails.is_empty() {
+            return None;
+        }
+        let mut arm_counts = vec![0usize; matched.arms.len()];
+        for &c in &ctor_tails {
+            let idx = select_simple_union_arm(matched.local.id, &matched.arms, c)?;
+            arm_counts[idx] += 1;
+        }
+        if other_tails == 1 {
+            for count in &mut arm_counts {
+                *count += 1;
+            }
+        }
+        let mut added = 0usize;
+        for (idx, &count) in arm_counts.iter().enumerate() {
+            if count >= 2 {
+                let arm_nodes = count_nodes(&matched.arms[idx].body);
+                if arm_nodes > DUPLICATE_ARM_NODES {
+                    return None;
+                }
+                added = added.saturating_add(arm_nodes.saturating_mul(count - 1));
+            }
+        }
+        if added > 0 && !state.can_add_nodes(added) {
+            return None;
+        }
+        state.charge_nodes(added);
+        state.changed = true;
+        let mut used_arm = vec![false; matched.arms.len()];
+        let rewritten = self.push_match_into_tails(
+            (*matched.value).clone(),
+            matched,
+            ty,
+            span,
+            &mut used_arm,
+            state,
+        );
+        Some(rewritten)
+    }
+
+    fn push_match_into_tails(
+        &mut self,
+        expr: TypedExpr,
+        outer: &TypedMatch,
+        outer_ty: &Type,
+        outer_span: Span,
+        used_arm: &mut [bool],
+        state: &mut FnState,
+    ) -> TypedExpr {
+        match expr.kind {
+            TypedExprKind::Block { bindings, result } => {
+                let new_res = self
+                    .push_match_into_tails(*result, outer, outer_ty, outer_span, used_arm, state);
+                TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings,
+                        result: Box::new(new_res),
+                    },
+                    ty: outer_ty.clone(),
+                    span: expr.span,
+                }
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let new_then = self.push_match_into_tails(
+                    *then_branch,
+                    outer,
+                    outer_ty,
+                    outer_span,
+                    used_arm,
+                    state,
+                );
+                let new_else = self.push_match_into_tails(
+                    *else_branch,
+                    outer,
+                    outer_ty,
+                    outer_span,
+                    used_arm,
+                    state,
+                );
+                TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition,
+                        then_branch: Box::new(new_then),
+                        else_branch: Box::new(new_else),
+                    },
+                    ty: outer_ty.clone(),
+                    span: expr.span,
+                }
+            }
+            TypedExprKind::Match(mut inner_match) => {
+                for arm in &mut inner_match.arms {
+                    let placeholder = TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span: arm.body.span,
+                    };
+                    let taken = std::mem::replace(&mut arm.body, placeholder);
+                    arm.body = self
+                        .push_match_into_tails(taken, outer, outer_ty, outer_span, used_arm, state);
+                }
+                TypedExpr {
+                    kind: TypedExprKind::Match(inner_match),
+                    ty: outer_ty.clone(),
+                    span: expr.span,
+                }
+            }
+            TypedExprKind::Construct { case_id, .. } => {
+                let idx = select_simple_union_arm(outer.local.id, &outer.arms, case_id)
+                    .expect("validated by inspect_rule_h_tails");
+                let mut m = if used_arm[idx] {
+                    self.remap_outer_match(outer, expr, outer_ty, outer_span, state)
+                } else {
+                    TypedMatch {
+                        local: outer.local.clone(),
+                        value: Box::new(expr),
+                        arms: outer.arms.clone(),
+                    }
+                };
+                used_arm[idx] = true;
+                let kept_arm = m.arms[idx].clone();
+                m.arms = vec![kept_arm];
+                self.try_rule_g_construct(&m, outer_ty, outer_span, state)
+                    .unwrap_or_else(|| TypedExpr {
+                        kind: TypedExprKind::Match(Box::new(m)),
+                        ty: outer_ty.clone(),
+                        span: outer_span,
+                    })
+            }
+            _ => {
+                let any_used = used_arm.iter().any(|&u| u);
+                let m = if any_used {
+                    self.remap_outer_match(outer, expr, outer_ty, outer_span, state)
+                } else {
+                    TypedMatch {
+                        local: outer.local.clone(),
+                        value: Box::new(expr),
+                        arms: outer.arms.clone(),
+                    }
+                };
+                for u in used_arm.iter_mut() {
+                    *u = true;
+                }
+                state.depth += 1;
+                let res = if is_call_or_pipe_tail(&m.value) && is_union_tag_match_shape(&m) {
+                    self.rewrite_match(m, outer_ty.clone(), outer_span, state)
+                } else {
+                    self.rewrite_match_after_value(m, outer_ty.clone(), outer_span, state)
+                };
+                state.depth -= 1;
+                res
+            }
+        }
+    }
+
+    fn remap_outer_match(
+        &mut self,
+        outer: &TypedMatch,
+        new_value: TypedExpr,
+        outer_ty: &Type,
+        outer_span: Span,
+        state: &mut FnState,
+    ) -> TypedMatch {
+        // Remap `outer.local` and all locals bound inside `outer.arms`, without touching `new_value`.
+        let placeholder = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: new_value.ty.clone(),
+            span: new_value.span,
+        };
+        let mut wrapper = TypedExpr {
+            kind: TypedExprKind::Match(Box::new(TypedMatch {
+                local: outer.local.clone(),
+                value: Box::new(placeholder),
+                arms: outer.arms.clone(),
+            })),
+            ty: outer_ty.clone(),
+            span: outer_span,
+        };
+        let mut remap = BTreeMap::new();
+        ce_inline::remap_expr(
+            &mut wrapper,
+            &mut remap,
+            &mut self.next_local,
+            &mut state.mutated,
+        );
+        let TypedExprKind::Match(mut remapped) = wrapper.kind else {
+            unreachable!()
+        };
+        *remapped.value = new_value;
+        *remapped
     }
 
     fn record_field_knowns(
@@ -1429,6 +2039,7 @@ impl<'a> Simplifier<'a> {
         args: Vec<TypedExpr>,
         ty: Type,
         span: Span,
+        in_scrutinee: bool,
         state: &mut FnState,
     ) -> TypedExpr {
         // Flatten chained calls `((head a0) a1)` while preserving exact call structure for fallback.
@@ -1450,9 +2061,15 @@ impl<'a> Simplifier<'a> {
                 flat_args.extend(g_args.iter().cloned());
                 group_types.push((g_args.len(), g_ty.clone(), *g_span));
             }
-            if let Some(applied) =
-                self.apply_known_call(known, flat_args, false, &group_types, head_hoist, state)
-            {
+            if let Some(applied) = self.apply_known_call(
+                known,
+                flat_args,
+                false,
+                in_scrutinee,
+                &group_types,
+                head_hoist,
+                state,
+            ) {
                 return applied;
             }
         }
@@ -1478,6 +2095,7 @@ impl<'a> Simplifier<'a> {
         rhs: TypedExpr,
         ty: Type,
         span: Span,
+        in_scrutinee: bool,
         state: &mut FnState,
     ) -> TypedExpr {
         // Source evaluation order for `lhs |> f a0 ..`: `lhs` FIRST, then `f`, then `a0 ..`.
@@ -1511,9 +2129,15 @@ impl<'a> Simplifier<'a> {
                 let mut all_args = prefix_args;
                 all_args.push(rewritten_lhs.clone());
                 let group_types = vec![(all_args.len(), ty.clone(), span)];
-                if let Some(applied) =
-                    self.apply_known_call(known, all_args, true, &group_types, head_hoist, state)
-                {
+                if let Some(applied) = self.apply_known_call(
+                    known,
+                    all_args,
+                    true,
+                    in_scrutinee,
+                    &group_types,
+                    head_hoist,
+                    state,
+                ) {
                     return applied;
                 }
             }
@@ -1568,11 +2192,13 @@ impl<'a> Simplifier<'a> {
     /// Rule C: applies `raw_args` (already rewritten ONLY if `is_pipe` for the last element) to
     /// `known`. Returns `None` if Rule D declines and no over-application/partial simplification
     /// applies (caller rebuilds original shape after rewriting any remaining unrewritten args).
+    #[allow(clippy::too_many_arguments)]
     fn apply_known_call(
         &mut self,
         known: Known,
         raw_args: Vec<TypedExpr>,
         is_pipe: bool,
+        in_scrutinee: bool,
         group_types: &[(usize, Type, Span)],
         mut head_hoist: Vec<(Local, TypedExpr)>,
         state: &mut FnState,
@@ -1665,6 +2291,7 @@ impl<'a> Simplifier<'a> {
                 &known,
                 &sat_args,
                 true,
+                false,
                 state,
             ) {
                 self.inline_call(
@@ -1705,6 +2332,7 @@ impl<'a> Simplifier<'a> {
                     next_known,
                     rewritten_rest.clone(),
                     false,
+                    in_scrutinee,
                     &rest_groups,
                     pre.clone(),
                     state,
@@ -1749,6 +2377,7 @@ impl<'a> Simplifier<'a> {
             &known,
             &sat_args,
             false,
+            in_scrutinee,
             state,
         ) {
             self.inline_call(
@@ -1797,11 +2426,13 @@ impl<'a> Simplifier<'a> {
         Some(wrap_bindings(head_hoist, inlined, outer_span))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_already_rewritten(
         &mut self,
         known: Known,
         sat_args: Vec<TypedExpr>,
         is_pipe: bool,
+        in_scrutinee: bool,
         group_types: &[(usize, Type, Span)],
         head_hoist: Vec<(Local, TypedExpr)>,
         state: &mut FnState,
@@ -1820,19 +2451,25 @@ impl<'a> Simplifier<'a> {
             } else {
                 (0..sat_args.len()).collect()
             };
-            if self.can_inline_with_triggers(known.function, &func, &known, &sat_args, false, state)
-                && let Some(inlined) = self.inline_call(
-                    known.function,
-                    &func,
-                    known.clone(),
-                    sat_args.clone(),
-                    &eval_order,
-                    is_pipe,
-                    outer_ty.clone(),
-                    outer_span,
-                    state,
-                )
-            {
+            if self.can_inline_with_triggers(
+                known.function,
+                &func,
+                &known,
+                &sat_args,
+                false,
+                in_scrutinee,
+                state,
+            ) && let Some(inlined) = self.inline_call(
+                known.function,
+                &func,
+                known.clone(),
+                sat_args.clone(),
+                &eval_order,
+                is_pipe,
+                outer_ty.clone(),
+                outer_span,
+                state,
+            ) {
                 return Some(wrap_bindings(head_hoist, inlined, outer_span));
             }
             let callee = self.materialize(&known);
@@ -1858,37 +2495,44 @@ impl<'a> Simplifier<'a> {
         let remaining = rest.split_off(sat_count);
         let sat_ty = fn_type_after(&func, arity);
         let sat_eval_order: Vec<usize> = (0..rest.len()).collect();
-        let sat_result =
-            if self.can_inline_with_triggers(known.function, &func, &known, &rest, true, state) {
-                match self.inline_call(
-                    known.function,
-                    &func,
-                    known.clone(),
-                    rest.clone(),
-                    &sat_eval_order,
-                    false,
-                    sat_ty.clone(),
-                    outer_span,
-                    state,
-                ) {
-                    Some(inlined) => inlined,
-                    None => {
-                        let callee = self.materialize(&known);
-                        TypedExpr {
-                            kind: TypedExprKind::Call(Box::new(callee), rest),
-                            ty: sat_ty,
-                            span: outer_span,
-                        }
+        let sat_result = if self.can_inline_with_triggers(
+            known.function,
+            &func,
+            &known,
+            &rest,
+            true,
+            false,
+            state,
+        ) {
+            match self.inline_call(
+                known.function,
+                &func,
+                known.clone(),
+                rest.clone(),
+                &sat_eval_order,
+                false,
+                sat_ty.clone(),
+                outer_span,
+                state,
+            ) {
+                Some(inlined) => inlined,
+                None => {
+                    let callee = self.materialize(&known);
+                    TypedExpr {
+                        kind: TypedExprKind::Call(Box::new(callee), rest),
+                        ty: sat_ty,
+                        span: outer_span,
                     }
                 }
-            } else {
-                let callee = self.materialize(&known);
-                TypedExpr {
-                    kind: TypedExprKind::Call(Box::new(callee), rest),
-                    ty: sat_ty,
-                    span: outer_span,
-                }
-            };
+            }
+        } else {
+            let callee = self.materialize(&known);
+            TypedExpr {
+                kind: TypedExprKind::Call(Box::new(callee), rest),
+                ty: sat_ty,
+                span: outer_span,
+            }
+        };
         let mut pre = head_hoist;
         if let Some((sat_hoist, next_known)) =
             self.extract_known_with_block(&sat_result, state, true)
@@ -1899,6 +2543,7 @@ impl<'a> Simplifier<'a> {
                 next_known,
                 remaining,
                 false,
+                in_scrutinee,
                 &rest_groups,
                 pre,
                 state,
@@ -1912,6 +2557,7 @@ impl<'a> Simplifier<'a> {
         Some(wrap_bindings(pre, call, outer_span))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn can_inline_with_triggers(
         &self,
         func_id: usize,
@@ -1919,12 +2565,10 @@ impl<'a> Simplifier<'a> {
         known: &Known,
         args: &[TypedExpr],
         immediately_applied: bool,
+        in_scrutinee: bool,
         state: &mut FnState,
     ) -> bool {
         if state.budget_exhausted || state.depth_limit_reached() {
-            return false;
-        }
-        if !self.can_inline_function(func_id, INLINE_BODY_NODES) {
             return false;
         }
         // Trigger (1): callee is a `$lambda`.
@@ -1946,10 +2590,100 @@ impl<'a> Simplifier<'a> {
         // Trigger (3): returns a function and result is immediately applied.
         let trigger_over = immediately_applied && is_fn_or_ref_fn(&func.signature.result);
 
-        if !(trigger_lambda || bound_fn || arg_fn || trigger_over) {
-            return false;
+        let large_trigger = trigger_lambda || bound_fn || arg_fn || trigger_over;
+        if large_trigger && self.can_inline_function(func_id, INLINE_BODY_NODES) {
+            return state.can_add_nodes(self.func_nodes(func_id));
         }
-        state.can_add_nodes(self.func_nodes(func_id))
+
+        // Phase 2 triggers (4) & (5): require smaller body cap (`SMALL_BODY_NODES`).
+        let trigger_4 = in_scrutinee;
+        let trigger_5 = if let TypedExprKind::Match(ref m) = unwrap_empty_block(&func.body).kind
+            && is_union_tag_match_shape(m)
+            && let TypedExprKind::Local(param_id) = m.value.kind
+        {
+            func.parameters[known.bound.len()..]
+                .iter()
+                .zip(args)
+                .any(|(p, a)| {
+                    p.id == param_id
+                        && matches!(p.ty, Type::Union(..))
+                        && self.is_trigger5_arg(a, state)
+                })
+        } else {
+            false
+        };
+        if (trigger_4 || trigger_5) && self.can_inline_function(func_id, SMALL_BODY_NODES) {
+            return state.can_add_nodes(self.func_nodes(func_id));
+        }
+        false
+    }
+
+    fn is_trigger5_arg(&self, expr: &TypedExpr, state: &FnState) -> bool {
+        let inner = unwrap_empty_block(expr);
+        match &inner.kind {
+            TypedExprKind::Construct { .. } => true,
+            TypedExprKind::Local(id) => state.env_ctors.contains_key(id),
+            TypedExprKind::If { .. } | TypedExprKind::Match(_) => {
+                self.all_tails_are_construct_or_trigger4(inner)
+            }
+            _ => self.is_trigger4_call(inner),
+        }
+    }
+
+    fn is_trigger4_call(&self, expr: &TypedExpr) -> bool {
+        match &unwrap_empty_block(expr).kind {
+            TypedExprKind::Call(callee, _) => {
+                if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                    self.can_inline_function(id, SMALL_BODY_NODES)
+                } else {
+                    false
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, _, rhs) => {
+                let mut h = rhs.as_ref();
+                while let TypedExprKind::Call(inner_c, _) = &h.kind {
+                    h = inner_c;
+                }
+                if let TypedExprKind::Function(FunctionRef::User(id)) = h.kind {
+                    self.can_inline_function(id, SMALL_BODY_NODES)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn all_tails_are_construct_or_trigger4(&self, expr: &TypedExpr) -> bool {
+        let mut trigger4_count = 0usize;
+        let ok = self.check_tails(expr, &mut trigger4_count);
+        ok && trigger4_count <= 1
+    }
+
+    fn check_tails(&self, expr: &TypedExpr, trigger4_count: &mut usize) -> bool {
+        match &expr.kind {
+            TypedExprKind::Construct { .. } => true,
+            TypedExprKind::Block { result, .. } => self.check_tails(result, trigger4_count),
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.check_tails(then_branch, trigger4_count)
+                    && self.check_tails(else_branch, trigger4_count)
+            }
+            TypedExprKind::Match(m) => {
+                !m.arms.is_empty()
+                    && m.arms
+                        .iter()
+                        .all(|a| self.check_tails(&a.body, trigger4_count))
+            }
+            _ if self.is_trigger4_call(expr) => {
+                *trigger4_count += 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2302,6 +3036,7 @@ impl<'a> Simplifier<'a> {
             kept_rev.push((local, init));
         }
         kept_rev.reverse();
+        let rewritten_body = self.fold_rule_f_block_match(&mut kept_rev, rewritten_body, state);
         if kept_rev.is_empty() {
             let mut res = rewritten_body;
             res.ty = result_ty;
@@ -2515,6 +3250,156 @@ fn collect_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     }
     for child in expr.children() {
         collect_locals(child, out);
+    }
+}
+
+fn expr_mentions_local(expr: &TypedExpr, target: usize) -> bool {
+    matches!(expr.kind, TypedExprKind::Local(id) if id == target)
+        || expr
+            .children()
+            .into_iter()
+            .any(|c| expr_mentions_local(c, target))
+}
+
+fn match_arms_mention_local(arms: &[TypedMatchArm], target: usize) -> bool {
+    arms.iter().any(|arm| {
+        arm.alternatives.iter().any(|alt| {
+            alt.steps
+                .iter()
+                .any(|step| expr_mentions_local(step.expression(), target))
+                || alt
+                    .bindings
+                    .iter()
+                    .any(|(_, proj)| expr_mentions_local(proj, target))
+        }) || arm
+            .guard
+            .as_ref()
+            .is_some_and(|g| expr_mentions_local(g, target))
+            || expr_mentions_local(&arm.body, target)
+    })
+}
+
+fn is_call_or_pipe_tail(expr: &TypedExpr) -> bool {
+    match &unwrap_empty_block(expr).kind {
+        TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..) => true,
+        TypedExprKind::Block { result, .. } => is_call_or_pipe_tail(result),
+        _ => false,
+    }
+}
+
+fn union_tag_test_case(step: &PatternStep, match_local: usize) -> Option<usize> {
+    let PatternStep::Test(test) = step else {
+        return None;
+    };
+    let TypedExprKind::Binary(BinaryOp::Equal, lhs, rhs) = &test.kind else {
+        return None;
+    };
+    let TypedExprKind::UnionTag(inner) = &lhs.kind else {
+        return None;
+    };
+    if !matches!(inner.kind, TypedExprKind::Local(id) if id == match_local) {
+        return None;
+    }
+    let TypedExprKind::Int(k) = rhs.kind else {
+        return None;
+    };
+    usize::try_from(k).ok()
+}
+
+fn is_simple_union_arm(match_local: usize, arm: &TypedMatchArm) -> bool {
+    arm.guard.is_none()
+        && arm.alternatives.len() == 1
+        && arm.alternatives[0]
+            .steps
+            .iter()
+            .all(|s| union_tag_test_case(s, match_local).is_some())
+}
+
+fn is_union_tag_match_shape(matched: &TypedMatch) -> bool {
+    matches!(matched.value.ty, Type::Union(..))
+        && matched
+            .arms
+            .iter()
+            .any(|arm| is_simple_union_arm(matched.local.id, arm))
+}
+
+fn select_simple_union_arm(
+    match_local: usize,
+    arms: &[TypedMatchArm],
+    case_id: usize,
+) -> Option<usize> {
+    for (idx, arm) in arms.iter().enumerate() {
+        if !is_simple_union_arm(match_local, arm) {
+            return None;
+        }
+        let steps = &arm.alternatives[0].steps;
+        let mut all_match = true;
+        for step in steps {
+            let k = union_tag_test_case(step, match_local)?;
+            if k != case_id {
+                all_match = false;
+                break;
+            }
+        }
+        if all_match {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn inspect_rule_h_tails(
+    expr: &TypedExpr,
+    types: &TypeContext<'_>,
+    ctor_tails: &mut Vec<usize>,
+    other_tails: &mut usize,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Block { bindings, result } => {
+            if bindings.iter().any(|(l, _)| l.ty.needs_drop(types)) {
+                return false;
+            }
+            inspect_rule_h_tails(result, types, ctor_tails, other_tails)
+        }
+        TypedExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            inspect_rule_h_tails(then_branch, types, ctor_tails, other_tails)
+                && inspect_rule_h_tails(else_branch, types, ctor_tails, other_tails)
+        }
+        TypedExprKind::Match(m) => {
+            if m.local.ty.needs_drop(types) || m.arms.is_empty() {
+                return false;
+            }
+            for arm in &m.arms {
+                for alt in &arm.alternatives {
+                    if alt
+                        .steps
+                        .iter()
+                        .any(|s| matches!(s, PatternStep::Bind(l, _) if l.ty.needs_drop(types)))
+                    {
+                        return false;
+                    }
+                    if alt.bindings.iter().any(|(l, _)| l.ty.needs_drop(types)) {
+                        return false;
+                    }
+                }
+                if !inspect_rule_h_tails(&arm.body, types, ctor_tails, other_tails) {
+                    return false;
+                }
+            }
+            true
+        }
+        TypedExprKind::Construct { case_id, .. } => {
+            ctor_tails.push(*case_id);
+            true
+        }
+        _ => {
+            *other_tails += 1;
+            true
+        }
     }
 }
 
@@ -2802,6 +3687,172 @@ def mk :: unit -> (i64 -> i64) = \\() -> triple >> inc
         let mk1 = sim1.functions.iter().find(|f| f.name == "mk").unwrap();
         let mk2 = sim2.functions.iter().find(|f| f.name == "mk").unwrap();
         assert_eq!(format!("{:?}", mk1.body), format!("{:?}", mk2.body));
+    }
+
+    #[test]
+    fn rule_g_eliminates_known_constructor_match() {
+        let source = "\
+union Opt<'a> = ONone | OSome of 'a
+
+def some_case :: i64 -> i64 = \\x ->
+    match OSome (x + 1) with
+    | OSome v -> v * 2
+    | ONone -> 0
+
+def none_case :: i64 -> i64 = \\_x ->
+    match ONone with
+    | OSome v -> v * 2
+    | ONone -> 7
+
+def local_ctor_narrows :: i64 -> i64 = \\x ->
+    let v = OSome x
+    let first = match v with
+        | OSome n -> n
+        | ONone -> 0
+    first + match v with
+        | OSome n -> n + 1
+        | ONone -> -1
+";
+        let (_orig, sim) = simplify_source(source, Options::default());
+        let some_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "some_case")
+            .unwrap();
+        assert!(
+            !has_kind(&some_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "Rule G must remove match on Construct payload: {:?}",
+            some_fn.body
+        );
+        let none_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "none_case")
+            .unwrap();
+        assert!(
+            !has_kind(&none_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "Rule G must remove match on nullary Construct: {:?}",
+            none_fn.body
+        );
+        let local_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "local_ctor_narrows")
+            .unwrap();
+        fn check_narrowed(expr: &TypedExpr) -> usize {
+            let here = match &expr.kind {
+                TypedExprKind::Match(m) => {
+                    assert_eq!(m.arms.len(), 1, "Rule G must drop unselected arm");
+                    1
+                }
+                _ => 0,
+            };
+            here + expr
+                .children()
+                .into_iter()
+                .map(check_narrowed)
+                .sum::<usize>()
+        }
+        assert_eq!(
+            check_narrowed(&local_fn.body),
+            2,
+            "expected both matches over known ctor local to be narrowed: {:?}",
+            local_fn.body
+        );
+    }
+
+    #[test]
+    fn rule_h_pushes_match_into_if_and_respects_drop_and_size_guards() {
+        let source = "\
+union Opt<'a> = ONone | OSome of 'a
+
+def push_if :: i64 -> i64 = \\x ->
+    match (if x > 0 then OSome (x * 2) else ONone) with
+    | OSome v -> v + 5
+    | ONone -> -1
+
+def drop_inner_match :: i64 -> i64 = \\x ->
+    let s = if x > 0 then OSome \"hi\" else ONone
+    match (match s with | OSome t -> OSome t.length | ONone -> ONone) with
+    | OSome n -> n + 1
+    | ONone -> 0
+
+def huge_arm_not_duplicated :: i64 -> i64 = \\x ->
+    match (if x > 0 then OSome 1 elif x < 0 then OSome 2 else ONone) with
+    | OSome v ->
+        let a = v + 1
+        let b = a + 2
+        let c = b + 3
+        let d = c + 4
+        let e = d + 5
+        let f = e + 6
+        let g = f + 7
+        a + b + c + d + e + f + g
+    | ONone -> 0
+";
+        let (_orig, sim) = simplify_source(source, Options::default());
+        let push_fn = sim.functions.iter().find(|f| f.name == "push_if").unwrap();
+        assert!(
+            !has_kind(&push_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "Rule H + G must eliminate match over if returning constructors: {:?}",
+            push_fn.body
+        );
+        let drop_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "drop_inner_match")
+            .unwrap();
+        assert!(
+            has_kind(&drop_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "Rule H must keep outer match when inner match binds needs_drop local"
+        );
+        let huge_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "huge_arm_not_duplicated")
+            .unwrap();
+        let outer_is_match = matches!(huge_fn.body.kind, TypedExprKind::Match(_));
+        assert!(
+            outer_is_match,
+            "Rule H must not duplicate arm exceeding DUPLICATE_ARM_NODES: {:?}",
+            huge_fn.body
+        );
+    }
+
+    #[test]
+    fn triggers_4_and_5_collapse_custom_union_chain() {
+        let source = "\
+union Opt<'a> = ONone | OSome of 'a
+
+def step1 :: i64 -> Opt<i64> = \\v -> if v > 0 then OSome (v * 2) else ONone
+def step2 :: i64 -> Opt<i64> = \\v -> if v < 100 then OSome (v + 5) else ONone
+def obind :: (i64 -> Opt<i64>) -> Opt<i64> -> Opt<i64> = \\f m ->
+    match m with
+    | OSome v -> f v
+    | ONone -> ONone
+def oor :: i64 -> Opt<i64> -> i64 = \\fallback m ->
+    match m with
+    | OSome v -> v
+    | ONone -> fallback
+
+def run :: i64 -> i64 = \\x ->
+    step1 x |> obind step2 |> oor (-1)
+";
+        let (_orig, sim) = simplify_source(source, Options::default());
+        let run_fn = sim.functions.iter().find(|f| f.name == "run").unwrap();
+        assert!(
+            !has_kind(&run_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+            "triggers 4/5 + Rules G/H must collapse Opt chain: {:?}",
+            run_fn.body
+        );
+        assert!(
+            !has_kind(&run_fn.body, &|k| matches!(
+                k,
+                TypedExprKind::Construct { .. }
+            )),
+            "triggers 4/5 + Rules G/H must eliminate Opt constructors: {:?}",
+            run_fn.body
+        );
     }
 
     fn has_kind(expr: &TypedExpr, pred: &impl Fn(&TypedExprKind) -> bool) -> bool {
