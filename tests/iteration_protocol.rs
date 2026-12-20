@@ -1133,3 +1133,113 @@ test "an adapter with a region delegates to the inner Iterator.next" =
 "#;
     run_native_and_wasm(source, 4);
 }
+
+#[test]
+fn pr71_step_adapters_match_next_and_reject_user_step() {
+    let source = r#"record StepCount { cur: i64, end_at: i64 }
+
+instance Iterator<StepCount, i64> {
+    fn next self =
+        if self.cur >= self.end_at then Maybe.None
+        else
+            let v = self.cur
+            self.cur = v + 1
+            Maybe.Some v
+}
+
+def collect_next :: Iterator<'it, i64> => own 'it -> [i64] = \iter ->
+    let mut it = iter
+    let mut out: Vec<i64> = Vec.empty()
+    while true do
+        match Iterator.next (ref mut it) with
+        | Maybe.Some v -> Vec.push_mut v (ref mut out)
+        | Maybe.None -> break
+    Vec.to_array out
+
+def same_i64_array :: ref [i64] -> ref [i64] -> bool = \a b ->
+    if a.length != b.length then false
+    else
+        let mut ok = true
+        for i in 0 ..< a.length do
+            if a[i] != b[i] then ok = false
+        ok
+
+test "all Iter adapters match manual Iterator.next and user iterators work" =
+    let xs: [i64] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    let f1 = Iter.slice (ref xs)
+        |> Iter.filter (\v -> deref (deref v) % 2 == 0)
+        |> Iter.map (\v -> deref v * 3 + 1)
+        |> Iter.to_array
+    let f1_ref = Iter.slice (ref xs)
+        |> Iter.filter (\v -> deref (deref v) % 2 == 0)
+        |> Iter.map (\v -> deref v * 3 + 1)
+        |> collect_next
+    let fm1 = Iter.range 0 12
+        |> Iter.filter_map (\x -> if x % 3 == 0 then Maybe.Some (x + 10) else Maybe.None)
+        |> Iter.skip 1
+        |> Iter.step_by 2
+        |> Iter.take 2
+        |> Iter.to_array
+    let fm1_ref = Iter.range 0 12
+        |> Iter.filter_map (\x -> if x % 3 == 0 then Maybe.Some (x + 10) else Maybe.None)
+        |> Iter.skip 1
+        |> Iter.step_by 2
+        |> Iter.take 2
+        |> collect_next
+    let cz = Iter.chain (Iter.range 0 3) (Iter.range 10 13)
+        |> Iter.filter (\x -> deref x != 1 && deref x != 11)
+        |> Iter.enumerate
+        |> Iter.zip (Iter.range 100 110)
+        |> Iter.map (\(w, (i, v)) -> i * 1000 + v * 10 + w)
+        |> Iter.to_array
+    let cz_ref = Iter.chain (Iter.range 0 3) (Iter.range 10 13)
+        |> Iter.filter (\x -> deref x != 1 && deref x != 11)
+        |> Iter.enumerate
+        |> Iter.zip (Iter.range 100 110)
+        |> Iter.map (\(w, (i, v)) -> i * 1000 + v * 10 + w)
+        |> collect_next
+    let expected_u: [i64] = [2, 6, 10, 14]
+    let u = StepCount { cur: 1, end_at: 8 }
+        |> Iter.filter (\x -> deref x % 2 == 1)
+        |> Iter.map (\x -> x * 2)
+        |> Iter.to_array
+    let u_sum = StepCount { cur: 1, end_at: 8 }
+        |> Iter.filter (\x -> deref x % 2 == 1)
+        |> Iter.fold (\acc x -> acc + x) 0
+    let u_nth = StepCount { cur: 1, end_at: 8 }
+        |> Iter.nth 3
+        |> Maybe.or (-1)
+    let u_any = StepCount { cur: 1, end_at: 8 } |> Iter.any (\x -> deref x == 5)
+    let u_all = StepCount { cur: 1, end_at: 8 } |> Iter.all (\x -> deref x > 0)
+    let u_find = StepCount { cur: 1, end_at: 8 } |> Iter.find (\x -> deref x > 4) |> Maybe.or (-1)
+    let u_last = StepCount { cur: 1, end_at: 8 } |> Iter.last |> Maybe.or (-1)
+    let u_cnt = StepCount { cur: 1, end_at: 8 } |> Iter.filter (\x -> deref x > 3) |> Iter.count
+    Test.is_true (
+        same_i64_array (ref f1) (ref f1_ref)
+        && same_i64_array (ref fm1) (ref fm1_ref)
+        && same_i64_array (ref cz) (ref cz_ref)
+        && same_i64_array (ref u) (ref expected_u)
+        && u_sum == 16 && u_nth == 4 && u_any && u_all && u_find == 5 && u_last == 7 && u_cnt == 4
+    )
+"#;
+    run_native_and_wasm(source, 1);
+
+    let define_step = r#"record BadIter { n: i64 }
+instance Iterator<BadIter, i64> {
+    fn next _self = Maybe.None
+    fn __step _self = Maybe.None
+}
+0
+"#;
+    let err = tsuzuri::analyze_with_edition(define_step, tsuzuri::syntax::Edition::LATEST)
+        .expect_err("user module must not define Iterator.__step");
+    assert_eq!(err.code, "E1022", "{}: {}", err.code, err.message);
+
+    let call_step = r#"let mut it = Iter.range 0 3
+let _ = Iterator.__step (ref mut it)
+0
+"#;
+    let err = tsuzuri::analyze_with_edition(call_step, tsuzuri::syntax::Edition::LATEST)
+        .expect_err("user module must not call Iterator.__step");
+    assert_eq!(err.code, "E1022", "{}: {}", err.code, err.message);
+}

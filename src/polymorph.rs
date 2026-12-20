@@ -2062,12 +2062,14 @@ fn annotate_single_region(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn iterator_instance_function(
     self_ty: &Type,
     item_ty: &Type,
     definition: &Definition,
     name: String,
     constraints: Vec<ConstraintExpr>,
+    result_type: (&str, &str),
     names: &Names,
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
@@ -2138,12 +2140,18 @@ fn iterator_instance_function(
         json: None,
         bits: None,
     };
+    let (result_module, result_name) = result_type;
     let _ = names
-        .std_type("Maybe", "Maybe", vec![item_ty.clone()].into(), span)
+        .std_type(
+            result_module,
+            result_name,
+            vec![item_ty.clone()].into(),
+            span,
+        )
         .map_err(|_| {
             Diagnostic::of(
                 DiagnosticKind::StdItemMissing,
-                "Iterator needs the standard module Maybe",
+                format!("Iterator needs the standard module {result_module}"),
                 span,
             )
         })?;
@@ -2151,7 +2159,7 @@ fn iterator_instance_function(
         span,
         kind: TypeExprKind::Apply(
             Box::new(Ident {
-                text: "::Maybe.Maybe".into(),
+                text: format!("::{result_module}.{result_name}"),
                 span,
                 provenance: Provenance::Generated,
             }),
@@ -3952,6 +3960,15 @@ impl Checker<'_> {
     ) -> Result<(TypedExprKind, Type), Diagnostic> {
         let declaration = &self.classes.declarations[class];
         if declaration.builtin && declaration.name == "Iterator" {
+            if method == 1
+                && (self.names.origin(self.module) != ModuleOrigin::Std || self.module != "Iter")
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::PrivateStdPrimitive,
+                    "Iterator.__step is private to the standard library",
+                    span,
+                ));
+            }
             let _ = declaration.methods[method].signature(span)?;
             let it_ty = self.inference.fresh();
             let item_ty = self.inference.fresh();
@@ -3967,10 +3984,14 @@ impl Checker<'_> {
                 ty: pair_ty.clone(),
                 span,
             });
-            let maybe_item = self
-                .names
-                .std_type("Maybe", "Maybe", vec![item_ty].into(), span)?;
-            let sig = Type::function(vec![Type::Reference(Box::new(it_ty), true)], maybe_item);
+            let result = if method == 1 {
+                self.names
+                    .std_type("Iter", "Step", vec![item_ty].into(), span)?
+            } else {
+                self.names
+                    .std_type("Maybe", "Maybe", vec![item_ty].into(), span)?
+            };
+            let sig = Type::function(vec![Type::Reference(Box::new(it_ty), true)], result);
             return Ok((
                 TypedExprKind::Method(Box::new((class, method, pair_ty))),
                 sig,

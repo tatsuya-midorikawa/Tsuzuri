@@ -523,6 +523,34 @@ impl Classes {
                 operation: None,
                 default: None,
             });
+        // PR71: `Iterator.__step :: ref mut Self -> Iter.Step<Item>` is std-only (`E1022`) and
+        // yields `Done`/`Skip`/`Yield` without nested search loops inside adapter `next` bodies.
+        let iterator_step = names
+            .std_type(
+                "Iter",
+                "Step",
+                vec![Type::Variable("$item".into())].into(),
+                Span::default(),
+            )
+            .map(|result| Signature {
+                parameters: vec![Type::Reference(Box::new(Type::Variable("a".into())), true)],
+                result,
+            })
+            .map_err(|_| {
+                Diagnostic::of(
+                    DiagnosticKind::StdItemMissing,
+                    "Iterator.__step needs the standard module Iter",
+                    Span::default(),
+                )
+            });
+        classes.declarations[classes.names["Iterator"]]
+            .methods
+            .push(Method {
+                name: "__step".into(),
+                signature: iterator_step,
+                operation: None,
+                default: None,
+            });
         for &ModuleInput {
             name: module,
             program,
@@ -1445,6 +1473,132 @@ impl Classes {
                         &BTreeMap::new(),
                         &definition,
                         format!("$instance.default.{function}.{}", method.name),
+                        constraints,
+                        types,
+                    )?,
+                ));
+                method.default = Some(function);
+            }
+        }
+        // PR71: default `__step` for `Iterator` instances that only implement `next` (synthesized
+        // only when std's `Iter` module is loaded). Putting the body directly in `Iter` keeps
+        // `Iter.Step` private and lets `recursion_targets` exclude adapters that override `__step`.
+        if modules
+            .iter()
+            .any(|input| input.name == "Iter" && names.origin(input.name) == ModuleOrigin::Std)
+        {
+            let id = self.names["Iterator"];
+            let class = &mut self.declarations[id];
+            let method = &mut class.methods[1];
+            if let Ok(signature) = &method.signature {
+                let span = Span::default();
+                let ident = |text: String| Ident {
+                    text,
+                    span,
+                    provenance: Provenance::Generated,
+                };
+                let make_expr = |kind: ExprKind, depth: usize| Expr { kind, span, depth };
+                let next_call = make_expr(
+                    ExprKind::Call(
+                        Box::new(make_expr(
+                            ExprKind::Field(
+                                Box::new(make_expr(
+                                    ExprKind::Name(ident("$class.Iterator".into())),
+                                    1,
+                                )),
+                                ident("next".into()),
+                            ),
+                            1,
+                        )),
+                        vec![make_expr(ExprKind::Name(ident("$self".into())), 1)],
+                    ),
+                    2,
+                );
+                let arms = vec![
+                    MatchArm {
+                        pattern: Pattern {
+                            kind: PatternKind::Apply(
+                                ident("::Maybe.Maybe.Some".into()),
+                                vec![Pattern {
+                                    kind: PatternKind::Binding(ident("$item".into())),
+                                    span,
+                                    depth: 1,
+                                }],
+                            ),
+                            span,
+                            depth: 2,
+                        },
+                        guard: None,
+                        body: make_expr(
+                            ExprKind::Call(
+                                Box::new(make_expr(
+                                    ExprKind::Field(
+                                        Box::new(make_expr(
+                                            ExprKind::Name(ident("Step".into())),
+                                            1,
+                                        )),
+                                        ident("Yield".into()),
+                                    ),
+                                    1,
+                                )),
+                                vec![make_expr(ExprKind::Name(ident("$item".into())), 1)],
+                            ),
+                            2,
+                        ),
+                        span,
+                    },
+                    MatchArm {
+                        pattern: Pattern {
+                            kind: PatternKind::Binding(ident("::Maybe.Maybe.None".into())),
+                            span,
+                            depth: 1,
+                        },
+                        guard: None,
+                        body: make_expr(
+                            ExprKind::Field(
+                                Box::new(make_expr(ExprKind::Name(ident("Step".into())), 1)),
+                                ident("Done".into()),
+                            ),
+                            1,
+                        ),
+                        span,
+                    },
+                ];
+                let body = make_expr(
+                    ExprKind::Match {
+                        value: Box::new(next_call),
+                        arms,
+                        origin: MatchOrigin::Explicit,
+                    },
+                    3,
+                );
+                let definition = Definition {
+                    pure: false,
+                    name: ident("__step".into()),
+                    recursion: None,
+                    parameters: vec![(ident("$self".into()), false)],
+                    body,
+                };
+                let constraints = vec![ConstraintExpr {
+                    name: ConstraintName::Class(ident("Iterator".into())),
+                    ty: TypeExpr {
+                        kind: TypeExprKind::Variable("a".into()),
+                        span,
+                    },
+                    extra_args: vec![TypeExpr {
+                        kind: TypeExprKind::Variable("$item".into()),
+                        span,
+                    }],
+                }];
+                let function = functions.len();
+                functions.push((
+                    "Iter".to_owned(),
+                    instance_function(
+                        signature,
+                        None,
+                        &BTreeMap::new(),
+                        &definition,
+                        format!("$instance.default.{function}.__step"),
                         constraints,
                         types,
                     )?,
@@ -2479,16 +2633,33 @@ impl Classes {
         }
 
         let mut method_def = None;
+        let mut step_def = None;
         for definition in &instance.methods {
-            if definition.name.text != method_name {
-                return Err(Diagnostic::of(
-                    DiagnosticKind::InstanceUnknownMethod,
-                    format!("unknown method '{}' for {class_name}", definition.name.text),
-                    definition.name.span,
-                ));
-            }
-            if method_def.replace(definition).is_some() {
-                return Err(duplicate(&definition.name));
+            match definition.name.text.as_str() {
+                "next" => {
+                    if method_def.replace(definition).is_some() {
+                        return Err(duplicate(&definition.name));
+                    }
+                }
+                "__step" => {
+                    if current_origin != ModuleOrigin::Std || module != "Iter" {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::PrivateStdPrimitive,
+                            "Iterator.__step is private to the standard library",
+                            definition.name.span,
+                        ));
+                    }
+                    if step_def.replace(definition).is_some() {
+                        return Err(duplicate(&definition.name));
+                    }
+                }
+                _ => {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InstanceUnknownMethod,
+                        format!("unknown method '{}' for {class_name}", definition.name.text),
+                        definition.name.span,
+                    ));
+                }
             }
         }
         let Some(definition) = method_def else {
@@ -2506,6 +2677,7 @@ impl Classes {
             definition,
             format!("$instance.{function_id}.{method_name}"),
             instance.constraints.clone(),
+            ("Maybe", "Maybe"),
             names,
             types,
         )?;
@@ -2534,6 +2706,35 @@ impl Classes {
         }
         functions.push((module.into(), fn_decl));
 
+        let mut methods = vec![(
+            function_id,
+            sig_vars.iter().cloned().map(Type::Variable).collect(),
+        )];
+        if let Some(sdef) = step_def {
+            let step_function_id = functions.len();
+            let decl = iterator_instance_function(
+                &self_ty,
+                &item_ty,
+                sdef,
+                format!("$instance.{step_function_id}.__step"),
+                instance.constraints.clone(),
+                ("Iter", "Step"),
+                names,
+                types,
+            )?;
+            if sdef.name.provenance == Provenance::User {
+                self.user_written_methods.insert(step_function_id);
+            }
+            functions.push((module.to_owned(), decl));
+            methods.push((
+                step_function_id,
+                sig_vars.iter().cloned().map(Type::Variable).collect(),
+            ));
+        } else if let Some(default_step_fn) = self.declarations[class_id].methods[1].default {
+            // `variables()` sorts `BTreeSet` names, so `["$item", "a"]` maps `[item_ty, self_ty]`.
+            methods.push((default_step_fn, vec![item_ty.clone(), self_ty.clone()]));
+        }
+
         self.iterator_instances.push(IteratorInstanceTemplate {
             self_ty: self_ty.clone(),
             item_ty: item_ty.clone(),
@@ -2548,12 +2749,9 @@ impl Classes {
         self.instances.push(InstanceTemplate {
             class: class_id,
             head,
-            variables: sig_vars.clone(),
+            variables: sig_vars,
             constraints: context,
-            methods: vec![(
-                function_id,
-                sig_vars.into_iter().map(Type::Variable).collect(),
-            )],
+            methods,
             span: instance.class.span,
             origin: current_origin,
             derived: false,
@@ -5551,10 +5749,20 @@ impl Classes {
             contains
         });
         if !variables(ty).is_empty() && !descending {
+            let only_default_step = self.declarations[class].name == "Iterator"
+                && method == 0
+                && self.declarations[class].methods[1].default == Some(caller);
             targets.extend(
                 self.instances
                     .iter()
                     .filter(|instance| instance.class == class)
+                    .filter(|instance| {
+                        !only_default_step
+                            || instance
+                                .methods
+                                .get(1)
+                                .is_some_and(|(fn_id, _)| *fn_id == caller)
+                    })
                     .map(|instance| instance.methods[method].0),
             );
         }

@@ -4,6 +4,20 @@
 // and lowers `for pattern in iter do body` (or `for pattern in ref mut iter do body`) to a
 // direct-call loop. All functions follow D-59 with the subject last.
 
+// PR71: internal step result for loop-free adapter pipelines inside `std/Iter.tz`.
+private union Step<'a> = | Done | Skipped | Yield of 'a
+
+private def __next_from_step :: Iterator<'it, 'a> => ref mut 'it -> Maybe<'a> = \self ->
+    let mut found: Maybe<'a> = Maybe.None
+    while true do
+        match Iterator.__step self with
+        | Step.Yield item ->
+            found = Maybe.Some item
+            break
+        | Step.Skipped -> ()
+        | Step.Done -> break
+    found
+
 record EmptyIter<'a> {
     done: bool
 }
@@ -100,7 +114,7 @@ record Skip<'it> {
 record StepBy<'it> {
     inner: 'it,
     step: i64,
-    started: bool
+    skips: i64
 }
 
 record Enumerate<'it> {
@@ -388,106 +402,122 @@ instance Iterator<SplitRanges, (i64 * i64)> {
 }
 
 instance Iterator<'it, 'a> => Iterator<Take<'it>, 'a> {
-    fn next self =
-        if self.remaining <= 0 then Maybe.None
+    fn next self = __next_from_step self
+    fn __step self =
+        if self.remaining <= 0 then Step.Done
         else
-            self.remaining -= 1
-            Iterator.next (ref mut self.inner)
+            match Iterator.__step (ref mut self.inner) with
+            | Step.Yield item ->
+                self.remaining -= 1
+                Step.Yield item
+            | Step.Skipped -> Step.Skipped
+            | Step.Done -> Step.Done
 }
 
 instance Iterator<'it, 'a> => Iterator<Skip<'it>, 'a> {
-    fn next self =
-        while self.remaining > 0 do
-            self.remaining -= 1
-            match Iterator.next (ref mut self.inner) with
-            | Maybe.Some _ -> ()
-            | Maybe.None -> self.remaining = 0
-        Iterator.next (ref mut self.inner)
+    fn next self = __next_from_step self
+    fn __step self =
+        if self.remaining > 0 then
+            match Iterator.__step (ref mut self.inner) with
+            | Step.Yield _ ->
+                self.remaining -= 1
+                Step.Skipped
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
+                self.remaining = 0
+                Step.Done
+        else Iterator.__step (ref mut self.inner)
 }
 
 instance Iterator<'it, 'a> => Iterator<StepBy<'it>, 'a> {
-    fn next self =
-        if !self.started then
-            self.started = true
-            Iterator.next (ref mut self.inner)
+    fn next self = __next_from_step self
+    fn __step self =
+        if self.skips > 0 then
+            match Iterator.__step (ref mut self.inner) with
+            | Step.Yield _ ->
+                self.skips -= 1
+                Step.Skipped
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
+                self.skips = 0
+                Step.Done
         else
-            let mut skips = self.step - 1
-            let mut exhausted = false
-            while skips > 0 && !exhausted do
-                skips -= 1
-                match Iterator.next (ref mut self.inner) with
-                | Maybe.Some _ -> ()
-                | Maybe.None -> exhausted = true
-            if exhausted then Maybe.None
-            else Iterator.next (ref mut self.inner)
+            match Iterator.__step (ref mut self.inner) with
+            | Step.Yield item ->
+                self.skips = self.step - 1
+                Step.Yield item
+            | Step.Skipped -> Step.Skipped
+            | Step.Done -> Step.Done
 }
 
 instance Iterator<'it, 'a> => Iterator<Enumerate<'it>, (i64 * 'a)> {
-    fn next self =
-        match Iterator.next (ref mut self.inner) with
-        | Maybe.Some item ->
+    fn next self = __next_from_step self
+    fn __step self =
+        match Iterator.__step (ref mut self.inner) with
+        | Step.Yield item ->
             let idx = self.index
             self.index = idx + 1
-            Maybe.Some (idx, item)
-        | Maybe.None -> Maybe.None
+            Step.Yield (idx, item)
+        | Step.Skipped -> Step.Skipped
+        | Step.Done -> Step.Done
 }
 
 instance Iterator<'it, 'a> => Iterator<MapIter<'it, 'a, 'b>, 'b> {
-    fn next self =
-        match Iterator.next (ref mut self.inner) with
-        | Maybe.Some item -> Maybe.Some (self.transform item)
-        | Maybe.None -> Maybe.None
+    fn next self = __next_from_step self
+    fn __step self =
+        match Iterator.__step (ref mut self.inner) with
+        | Step.Yield item -> Step.Yield (self.transform item)
+        | Step.Skipped -> Step.Skipped
+        | Step.Done -> Step.Done
 }
 
-// GA27: every path that keeps an element leaves the loop at once, so no kept element is alive at
-// the next `Iterator.next (ref mut self.inner)`, which lends the inner iterator exclusively.
+// GA27 / PR71: single step without an inner search loop, keeping no live item across `__step`.
 instance Iterator<'it, 'a> => Iterator<Filter<'it, 'a>, 'a> {
-    fn next self =
-        let mut found: Maybe<'a> = Maybe.None
-        while true do
-            match Iterator.next (ref mut self.inner) with
-            | Maybe.Some item ->
-                if self.predicate (ref item) then
-                    found = Maybe.Some item
-                    break
-            | Maybe.None -> break
-        found
+    fn next self = __next_from_step self
+    fn __step self =
+        match Iterator.__step (ref mut self.inner) with
+        | Step.Yield item ->
+            if self.predicate (ref item) then Step.Yield item
+            else Step.Skipped
+        | Step.Skipped -> Step.Skipped
+        | Step.Done -> Step.Done
 }
 
 instance Iterator<'it, 'a> => Iterator<FilterMap<'it, 'a, 'b>, 'b> {
-    fn next self =
-        let mut found: Maybe<'b> = Maybe.None
-        while true do
-            match Iterator.next (ref mut self.inner) with
-            | Maybe.Some item ->
-                match self.transform item with
-                | Maybe.Some out ->
-                    found = Maybe.Some out
-                    break
-                | Maybe.None -> ()
-            | Maybe.None -> break
-        found
+    fn next self = __next_from_step self
+    fn __step self =
+        match Iterator.__step (ref mut self.inner) with
+        | Step.Yield item ->
+            match self.transform item with
+            | Maybe.Some out -> Step.Yield out
+            | Maybe.None -> Step.Skipped
+        | Step.Skipped -> Step.Skipped
+        | Step.Done -> Step.Done
 }
 
 instance (Iterator<'first, 'a>, Iterator<'it, 'a>) => Iterator<Chain<'first, 'it>, 'a> {
-    fn next self =
+    fn next self = __next_from_step self
+    fn __step self =
         if !self.first_done then
-            match Iterator.next (ref mut self.first) with
-            | Maybe.Some item -> Maybe.Some item
-            | Maybe.None ->
+            match Iterator.__step (ref mut self.first) with
+            | Step.Yield item -> Step.Yield item
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
                 self.first_done = true
-                Iterator.next (ref mut self.second)
-        else Iterator.next (ref mut self.second)
+                Iterator.__step (ref mut self.second)
+        else Iterator.__step (ref mut self.second)
 }
 
 instance (Iterator<'first, 'a>, Iterator<'it, 'b>) => Iterator<Zip<'first, 'it>, ('a * 'b)> {
-    fn next self =
-        match Iterator.next (ref mut self.first) with
-        | Maybe.Some left ->
+    fn next self = __next_from_step self
+    fn __step self =
+        match Iterator.__step (ref mut self.first) with
+        | Step.Yield left ->
             match Iterator.next (ref mut self.second) with
-            | Maybe.Some right -> Maybe.Some (left, right)
-            | Maybe.None -> Maybe.None
-        | Maybe.None -> Maybe.None
+            | Maybe.Some right -> Step.Yield (left, right)
+            | Maybe.None -> Step.Done
+        | Step.Skipped -> Step.Skipped
+        | Step.Done -> Step.Done
 }
 
 /// A stack-value iterator with no elements.
@@ -661,7 +691,7 @@ def skip :: Iterator<'it, 'a> => own i64 -> own 'it -> Skip<'it> = \count iter -
 /// ```
 def step_by :: Iterator<'it, 'a> => own i64 -> own 'it -> StepBy<'it> = \step iter ->
     assert (step > 0)
-    StepBy { inner: iter, step, started: false }
+    StepBy { inner: iter, step, skips: 0 }
 
 /// Pairs each element of `iter` with its 0-based index `(index, element)`.
 ///
@@ -716,8 +746,13 @@ def zip :: (Iterator<'first, 'a>, Iterator<'it, 'b>) => own 'first -> own 'it ->
 /// Iter.range 0 5 |> Iter.count
 /// ```
 def count :: Iterator<'it, 'a> => own 'it -> i64 = \iter ->
+    let mut it = iter
     let mut total = 0
-    for _ in iter do total += 1
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield _ -> total += 1
+        | Step.Skipped -> ()
+        | Step.Done -> break
     total
 
 /// Folds every element of `iter` left-to-right from initial accumulator `state` using `folder`.
@@ -726,8 +761,13 @@ def count :: Iterator<'it, 'a> => own 'it -> i64 = \iter ->
 /// Iter.range 1 5 |> Iter.fold (\acc x -> acc + x) 0
 /// ```
 def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it -> 'acc = \folder state iter ->
+    let mut it = iter
     let mut acc = state
-    for item in iter do acc = folder acc item
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> acc = folder acc item
+        | Step.Skipped -> ()
+        | Step.Done -> break
     acc
 
 /// Calls `action` on each element of `iter` in order.
@@ -737,7 +777,12 @@ def fold :: Iterator<'it, 'a> => own ('acc -> 'a -> 'acc) -> own 'acc -> own 'it
 /// "ok"
 /// ```
 def each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit = \action iter ->
-    for item in iter do action item
+    let mut it = iter
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> action item
+        | Step.Skipped -> ()
+        | Step.Done -> break
 
 /// True as soon as an element of `iter` satisfies `predicate`, short-circuiting remaining elements.
 ///
@@ -745,11 +790,16 @@ def each :: Iterator<'it, 'a> => own ('a -> unit) -> own 'it -> unit = \action i
 /// $"{Iter.range 1 5 |> Iter.any (\x -> deref x == 3)} {Iter.range 1 5 |> Iter.any (\x -> deref x > 9)}"
 /// ```
 def any :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predicate iter ->
+    let mut it = iter
     let mut matched = false
-    for item in iter do
-        if predicate (ref item) then
-            matched = true
-            break
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item ->
+            if predicate (ref item) then
+                matched = true
+                break
+        | Step.Skipped -> ()
+        | Step.Done -> break
     matched
 
 /// True when every element of `iter` satisfies `predicate`, short-circuiting on the first `false`.
@@ -758,11 +808,16 @@ def any :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predi
 /// $"{Iter.range 2 5 |> Iter.all (\x -> deref x > 1)} {Iter.range 2 5 |> Iter.all (\x -> deref x < 4)}"
 /// ```
 def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predicate iter ->
+    let mut it = iter
     let mut ok = true
-    for item in iter do
-        if !(predicate (ref item)) then
-            ok = false
-            break
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item ->
+            if !(predicate (ref item)) then
+                ok = false
+                break
+        | Step.Skipped -> ()
+        | Step.Done -> break
     ok
 
 /// Returns the first element of `iter` satisfying `predicate`, or `None`.
@@ -771,11 +826,16 @@ def all :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> bool = \predi
 /// Iter.range 1 6 |> Iter.find (\x -> deref x > 3) |> Maybe.or (-1)
 /// ```
 def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = \predicate iter ->
+    let mut it = iter
     let mut result: Maybe<'a> = Maybe.None
-    for item in iter do
-        if predicate (ref item) then
-            result = Maybe.Some item
-            break
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item ->
+            if predicate (ref item) then
+                result = Maybe.Some item
+                break
+        | Step.Skipped -> ()
+        | Step.Done -> break
     result
 
 /// Returns the 0-based `index`-th element of `iter`, or `None` when `index < 0` or `iter` is shorter.
@@ -788,13 +848,18 @@ def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = 
 def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
     if index < 0 then Maybe.None
     else
+        let mut it = iter
         let mut remaining = index
         let mut result: Maybe<'a> = Maybe.None
-        for item in iter do
-            if remaining == 0 then
-                result = Maybe.Some item
-                break
-            remaining -= 1
+        while true do
+            match Iterator.__step (ref mut it) with
+            | Step.Yield item ->
+                if remaining == 0 then
+                    result = Maybe.Some item
+                    break
+                remaining -= 1
+            | Step.Skipped -> ()
+            | Step.Done -> break
         result
 
 /// Consumes `iter` and returns its final element, or `None` when empty.
@@ -806,8 +871,13 @@ def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
 /// $"{non_empty} {none}"
 /// ```
 def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->
+    let mut it = iter
     let mut result: Maybe<'a> = Maybe.None
-    for item in iter do result = Maybe.Some item
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> result = Maybe.Some item
+        | Step.Skipped -> ()
+        | Step.Done -> break
     result
 
 /// Appends every element of `iter` into `output`, reusing `output`'s existing capacity.
@@ -818,7 +888,12 @@ def last :: Iterator<'it, 'a> => own 'it -> Maybe<'a> = \iter ->
 /// Vec.to_array out
 /// ```
 def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \iter output ->
-    for item in iter do Vec.__push_mut item output
+    let mut it = iter
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> Vec.__push_mut item output
+        | Step.Skipped -> ()
+        | Step.Done -> break
 
 /// Collects every element of `iter` into a `Vec<'a>`.
 ///
@@ -827,8 +902,13 @@ def collect_into :: Iterator<'it, 'a> => own 'it -> ref mut Vec<'a> -> unit = \i
 /// Vec.len (ref v)
 /// ```
 def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a> = \iter ->
+    let mut it = iter
     let mut out: Vec<'a> = Vec.empty()
-    for item in iter do Vec.push_mut item (ref mut out)
+    while true do
+        match Iterator.__step (ref mut it) with
+        | Step.Yield item -> Vec.push_mut item (ref mut out)
+        | Step.Skipped -> ()
+        | Step.Done -> break
     out
 
 /// Collects every element of `iter` into an owned array `['a]`.
