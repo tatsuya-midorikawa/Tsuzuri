@@ -360,6 +360,42 @@ try {
     once.stop();
   }
 
+  // 16: replacing a dependency `.tzlib` or an input `.tzlib` triggers a rerun (GA39).
+  const tzlibDir = join(root, "ga39");
+  const tzlibLib = join(tzlibDir, "lib");
+  const tzlibApp = join(tzlibDir, "app");
+  mkdirSync(tzlibLib, { recursive: true });
+  mkdirSync(tzlibApp, { recursive: true });
+  save(join(tzlibLib, "Tsuzuri.toml"), "[package]\nname = \"geometry\"\nversion = \"0.1.0\"\n");
+  save(join(tzlibLib, "Area.tz"), "def area :: i64 -> i64 = \\x -> x\n");
+  const depTzlib = join(tzlibApp, "vendor", "geometry.tzlib");
+  mkdirSync(join(tzlibApp, "vendor"), { recursive: true });
+  assert.equal(cold(["build", "ga39/lib", "--emit", "tzlib", "-o", "ga39/app/vendor/geometry.tzlib"]).status, 0);
+  save(join(tzlibApp, "Tsuzuri.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry = { path = \"vendor/geometry.tzlib\" }\n");
+  save(join(tzlibApp, "Main.tz"), "def main :: unit -> i32 = \\() ->\n    (Geometry::Area.area 1) as i32\n");
+  const depWatch = watch(["check", "ga39/app", "--no-kg"]);
+  assert.equal((await depWatch.run(1)).exit, 0);
+  save(join(tzlibLib, "Area.tz"), "def area :: i64 -> string = \\x -> str x\n");
+  assert.equal(cold(["build", "ga39/lib", "--emit", "tzlib", "-o", "ga39/next.tzlib"]).status, 0);
+  replace(join(tzlibDir, "next.tzlib"), depTzlib);
+  const depSecond = await depWatch.run(2);
+  assert.equal(depSecond.exit, 1);
+  assert.match(depSecond.stderr, /E1005/);
+  assert.equal(depSecond.stderr, cold(["check", "ga39/app", "--no-kg"]).stderr);
+  depWatch.stop();
+
+  const standaloneTzlib = join(tzlibDir, "standalone.tzlib");
+  assert.equal(cold(["build", "ga39/lib", "--emit", "tzlib", "-o", "ga39/standalone.tzlib"]).status, 0);
+  const inputWatch = watch(["check", "ga39/standalone.tzlib"]);
+  assert.equal((await inputWatch.run(1)).exit, 0);
+  const badTmp = join(tzlibDir, ".bad.tzlib.saving");
+  writeFileSync(badTmp, Buffer.from("broken"));
+  replace(badTmp, standaloneTzlib);
+  const inputSecond = await inputWatch.run(2);
+  assert.equal(inputSecond.exit, 1);
+  assert.match(inputSecond.stderr, /E2007/);
+  inputWatch.stop();
+
   console.log(`Watch: runs equal the commands alone, same-length same-time edits, additions, removals, new directories, touches, a save in two steps, JSON status lines, build, test, usage errors${process.platform === "win32" ? "" : " and a replaced compiler"} passed`);
 } finally {
   for (const child of children) child.kill("SIGTERM");
