@@ -621,6 +621,7 @@ impl Checker<'_> {
             // generic `def` may require classes that its body infers and that are not known until
             // the body is checked, so its candidates could not be trusted.
             if !entry.visible_from(self.module)
+                || !self.names.in_sight_module(self.module, &entry.module)
                 || (entry.id.is_some() && entry.id == self.function)
                 || entry.kind == Kind::Field
                 || (entry.kind == Kind::Def
@@ -1031,7 +1032,7 @@ impl Checker<'_> {
             }
         }
         for (key, info) in &self.names.functions {
-            if hidden(key) {
+            if hidden(key) || !self.names.in_sight_module(self.module, &info.module) {
                 continue;
             }
             let word = function_word(self.names, info.id);
@@ -1068,6 +1069,7 @@ impl Checker<'_> {
             if last_segment(key) == target
                 && case.info.module != self.module
                 && case.info.visible_from(self.module)
+                && self.names.in_sight_module(self.module, &case.info.module)
             {
                 pool.push(Pooled::qualified(
                     self.names.source_spelling(key, &case.info.module),
@@ -1080,7 +1082,10 @@ impl Checker<'_> {
         if target.starts_with(|c: char| c.is_ascii_uppercase()) {
             for key in self.names.modules.keys() {
                 // The pseudo-module of the anonymous unions (A24) is no module a program names.
-                if hidden(key) || !self.names.searchable(self.module, key) {
+                if hidden(key)
+                    || !self.names.searchable(self.module, key)
+                    || !self.names.in_sight_module(self.module, key)
+                {
                     continue;
                 }
                 // The stem is compared with the target; it is written alone only where it names
@@ -1172,7 +1177,10 @@ impl Checker<'_> {
     pub(super) fn function_pool(&self) -> Vec<Pooled> {
         let mut pool = Vec::new();
         for (key, info) in &self.names.functions {
-            if !hidden(key) && info.visible_from(self.module) {
+            if !hidden(key)
+                && info.visible_from(self.module)
+                && self.names.in_sight_module(self.module, &info.module)
+            {
                 pool.push(Pooled::new(
                     self.names.source_spelling(key, &info.module),
                     1,
@@ -1181,7 +1189,9 @@ impl Checker<'_> {
             }
         }
         for (key, case) in &self.names.cases {
-            if case.info.visible_from(self.module) {
+            if case.info.visible_from(self.module)
+                && self.names.in_sight_module(self.module, &case.info.module)
+            {
                 pool.push(Pooled::new(
                     self.names.source_spelling(key, &case.info.module),
                     2,

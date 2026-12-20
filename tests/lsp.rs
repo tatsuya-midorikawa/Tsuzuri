@@ -5478,3 +5478,69 @@ fn packages_of_one_namespace_resolve_in_the_package_of_each_file() {
         }
     }
 }
+
+/// E36: inside a dependency package file, the root package's bare module key neither resolves to
+/// a definition nor appears in completions, while the root file keeps resolving its own module.
+#[test]
+fn dependency_file_cannot_resolve_or_complete_root_module() {
+    use serde_json::json;
+    let app = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nsdk = { path = \"sdk\" }\n";
+    let sdk = "[package]\nname = \"sdk\"\nversion = \"1.0.0\"\n";
+    let main = "def helper :: i64 -> i64 = \\x -> x\ndef main :: unit -> i32 = \\() ->\n    let _ = Main.helper 1\n    0\n";
+    let use_sdk = "def read :: i64 -> i64 = \\x ->\n    x\n";
+    let files = [
+        ("Tsuzuri.toml", app),
+        ("Main.tz", main),
+        ("sdk/Tsuzuri.toml", sdk),
+        ("sdk/Use.tz", use_sdk),
+    ];
+    let mut main_uri = String::new();
+    let (messages, ids) = session(&files, "utf-16", |uri| {
+        main_uri = uri("Main.tz");
+        let mut root_member = position(main, "Main.helper", "utf-16");
+        root_member["character"] =
+            json!(root_member["character"].as_u64().unwrap() + "Main.".len() as u64);
+        vec![
+            json!({"id": 1, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri("sdk/Use.tz")}, "position": position(use_sdk, "    x", "utf-16")}}),
+            json!({"id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": uri("Main.tz")}, "position": position(main, "helper 1", "utf-16")}}),
+            json!({"id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": uri("Main.tz")}, "position": root_member}}),
+        ]
+    });
+    let response = |id: u64| {
+        messages
+            .iter()
+            .find(|message| message.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("no response {id}"))
+    };
+    let labels = |id: u64| -> Vec<String> {
+        response(id)["result"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}", response(id)))
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids.len(), 3);
+    assert!(
+        !labels(1).iter().any(|label| label == "Main"),
+        "dependency completions must not list root Main: {:?}",
+        labels(1)
+    );
+    let root_target = &response(2)["result"];
+    let root_target = if root_target.is_array() {
+        &root_target[0]
+    } else {
+        root_target
+    };
+    assert_eq!(
+        root_target["uri"],
+        json!(main_uri),
+        "{} | messages={messages:?}",
+        response(2)
+    );
+    assert!(
+        labels(3).iter().any(|label| label == "helper"),
+        "root Main. completion must list helper: {:?}",
+        labels(3)
+    );
+}

@@ -15065,12 +15065,14 @@ impl<'a> Checker<'a> {
             format!("unknown function '{}'{hint}", name.text),
             name.span,
         );
-        Err(find::with_function_suggestions(
-            unknown,
-            &name.text,
-            name.span,
-            &self.function_pool(),
-        ))
+        let unknown =
+            find::with_function_suggestions(unknown, &name.text, name.span, &self.function_pool());
+        Err(
+            match self.names.out_of_scope_value_help(self.module, &name.text) {
+                Some(help) => unknown.with_help(help),
+                None => unknown,
+            },
+        )
     }
 
     pub(in crate::check) fn name(
@@ -15385,12 +15387,16 @@ impl<'a> Checker<'a> {
         )
         .with_help(help)
         .with_scope(scope);
-        find::with_function_suggestions(
+        let unknown = find::with_function_suggestions(
             unknown,
             &name.text,
             name.span,
             &self.value_pool(&name.text),
-        )
+        );
+        match self.names.out_of_scope_value_help(self.module, &name.text) {
+            Some(help) => unknown.with_help(help),
+            None => unknown,
+        }
     }
 
     /// A case used as a value: a nullary case is a union value, and a case

@@ -154,6 +154,209 @@ impl Names {
             .is_none_or(|package| self.in_sight(package, target))
     }
 
+    /// E36: formats the help message when `target_module` is declared in a package outside
+    /// `requester`'s `[dependencies]`. Returns `None` for single-package programs or in-sight
+    /// modules so existing diagnostics stay byte-identical.
+    fn out_of_scope_help(
+        &self,
+        requester: &str,
+        display: &str,
+        target_module: &str,
+    ) -> Option<String> {
+        if self.packages.is_empty() || self.in_sight_module(requester, target_module) {
+            return None;
+        }
+        let owner = self.owner(target_module)?;
+        let display = crate::package::without_instance(display);
+        match self.package_names.get(&owner) {
+            Some(name) => Some(format!(
+                "'{display}' is in package '{name}', which this package does not name in [dependencies]; add it to Tsuzuri.toml to use it"
+            )),
+            None => Some(format!(
+                "'{display}' is in the root package, which a dependency package cannot depend on"
+            )),
+        }
+    }
+
+    /// E36: returns `[dependencies]` help when a missing value/module path `name` in `requester`
+    /// resolves in an out-of-scope package.
+    pub(in crate::check) fn out_of_scope_value_help(
+        &self,
+        requester: &str,
+        name: &str,
+    ) -> Option<String> {
+        if self.packages.is_empty() {
+            return None;
+        }
+        if let Some((module_part, member)) = name.rsplit_once('.') {
+            for (key, &origin) in &self.modules {
+                if origin != ModuleOrigin::User || self.in_sight_module(requester, key) {
+                    continue;
+                }
+                let module_display = self.module_display(key);
+                let shown = crate::package::without_instance(&module_display);
+                if shown != module_part {
+                    continue;
+                }
+                let qualified = format!("{key}.{member}");
+                let public_fn = self
+                    .functions
+                    .get(&qualified)
+                    .is_some_and(|info| info.visibility == Visibility::Public);
+                let public_case = self
+                    .cases
+                    .get(&qualified)
+                    .is_some_and(|case| case.info.visibility == Visibility::Public);
+                if public_fn || public_case {
+                    let display = format!("{shown}.{member}");
+                    return self.out_of_scope_help(requester, &display, key);
+                }
+            }
+            return None;
+        }
+        if !name.contains('.') {
+            for (key, &origin) in &self.modules {
+                if origin != ModuleOrigin::User || self.in_sight_module(requester, key) {
+                    continue;
+                }
+                let module_display = self.module_display(key);
+                let shown = crate::package::without_instance(&module_display);
+                if shown == name {
+                    return self.out_of_scope_help(requester, shown, key);
+                }
+            }
+        }
+        if !name.contains(['.', ':']) {
+            let mut found: Option<(&str, &str)> = None;
+            let mut package_name: Option<Option<&str>> = None;
+            for qualified in self.case_aliases.get(name).into_iter().flatten() {
+                let case = &self.cases[qualified];
+                if case.info.visibility != Visibility::Public
+                    || self.in_sight_module(requester, &case.info.module)
+                {
+                    continue;
+                }
+                let owner = self.owner(&case.info.module)?;
+                let pkg = self.package_names.get(&owner).map(String::as_str);
+                match package_name {
+                    None => {
+                        package_name = Some(pkg);
+                        found = Some((qualified.as_str(), case.info.module.as_str()));
+                    }
+                    Some(prev) if prev == pkg => {}
+                    Some(_) => return None,
+                }
+            }
+            if let Some((qualified, module)) = found {
+                let shown = format!(
+                    "{}.{}",
+                    crate::package::without_instance(&self.module_display(module)),
+                    qualified.rsplit('.').next().unwrap_or(qualified)
+                );
+                return self.out_of_scope_help(requester, &shown, module);
+            }
+        }
+        None
+    }
+
+    /// E36: returns `[dependencies]` help when a missing type name `name` in `requester` resolves
+    /// to a public declaration in an out-of-scope package.
+    pub(in crate::check) fn out_of_scope_type_help(
+        &self,
+        requester: &str,
+        name: &str,
+    ) -> Option<String> {
+        if self.packages.is_empty() {
+            return None;
+        }
+        let public_info = |qualified: &str| -> Option<&NameInfo> {
+            self.records
+                .get(qualified)
+                .or_else(|| self.unions.get(qualified))
+                .or_else(|| self.handles.get(qualified))
+                .or_else(|| self.type_aliases.get(qualified).map(|(info, _)| info))
+                .filter(|info| info.visibility == Visibility::Public)
+        };
+        if let Some((module_part, member)) = name.rsplit_once('.') {
+            for (key, &origin) in &self.modules {
+                if origin != ModuleOrigin::User || self.in_sight_module(requester, key) {
+                    continue;
+                }
+                let module_display = self.module_display(key);
+                let shown = crate::package::without_instance(&module_display);
+                if shown != module_part {
+                    continue;
+                }
+                let qualified = format!("{key}.{member}");
+                if let Some(info) = public_info(&qualified) {
+                    let display = if module_stem(key) == member {
+                        shown.to_owned()
+                    } else {
+                        format!("{shown}.{member}")
+                    };
+                    return self.out_of_scope_help(requester, &display, &info.module);
+                }
+            }
+            return None;
+        }
+        if !name.contains('.') {
+            for (key, &origin) in &self.modules {
+                if origin != ModuleOrigin::User || self.in_sight_module(requester, key) {
+                    continue;
+                }
+                let module_display = self.module_display(key);
+                let shown = crate::package::without_instance(&module_display);
+                if shown == name
+                    && let Some(info) = public_info(&format!("{key}.{}", module_stem(key)))
+                {
+                    return self.out_of_scope_help(requester, shown, &info.module);
+                }
+            }
+        }
+        if !name.contains(['.', ':']) {
+            let mut found: Option<(&str, &str)> = None;
+            let mut package_name: Option<Option<&str>> = None;
+            for qualified in self
+                .record_aliases
+                .get(name)
+                .into_iter()
+                .flatten()
+                .chain(self.union_aliases.get(name).into_iter().flatten())
+                .chain(self.handle_aliases.get(name).into_iter().flatten())
+                .chain(self.type_alias_names.get(name).into_iter().flatten())
+            {
+                let Some(info) = public_info(qualified) else {
+                    continue;
+                };
+                if self.in_sight_module(requester, &info.module) {
+                    continue;
+                }
+                let owner = self.owner(&info.module)?;
+                let pkg = self.package_names.get(&owner).map(String::as_str);
+                match package_name {
+                    None => {
+                        package_name = Some(pkg);
+                        found = Some((qualified.as_str(), info.module.as_str()));
+                    }
+                    Some(prev) if prev == pkg => {}
+                    Some(_) => return None,
+                }
+            }
+            if let Some((qualified, module)) = found {
+                let member = qualified.rsplit('.').next().unwrap_or(qualified);
+                let module_display = self.module_display(module);
+                let shown = crate::package::without_instance(&module_display);
+                let display = if module_stem(module) == member {
+                    shown.to_owned()
+                } else {
+                    format!("{shown}.{member}")
+                };
+                return self.out_of_scope_help(requester, &display, module);
+            }
+        }
+        None
+    }
+
     pub(in crate::check) fn local_function(&self, module: &str, name: &str) -> Option<usize> {
         let module = self.symbols.lookup(module)?;
         let name = self.symbols.lookup(name)?;
@@ -941,20 +1144,26 @@ impl Names {
             _ if head.text == "Async" => Err(self
                 .removed_async_type(module, &head.text, head.span)
                 .expect("the bare name")),
-            _ => Err(Diagnostic::of(
-                DiagnosticKind::UnknownTypeName,
-                format!(
-                    "unknown type class, record type, or union type '{}'; {}",
-                    head.text,
-                    self.namespace_spelling(module, &head.text).map_or_else(
-                        || "declare it or check the spelling".to_owned(),
-                        |spelling| format!(
-                            "join namespaces and modules with '::', as in '{spelling}'"
+            _ => {
+                let mut error = Diagnostic::of(
+                    DiagnosticKind::UnknownTypeName,
+                    format!(
+                        "unknown type class, record type, or union type '{}'; {}",
+                        head.text,
+                        self.namespace_spelling(module, &head.text).map_or_else(
+                            || "declare it or check the spelling".to_owned(),
+                            |spelling| format!(
+                                "join namespaces and modules with '::', as in '{spelling}'"
+                            )
                         )
-                    )
-                ),
-                head.span,
-            )),
+                    ),
+                    head.span,
+                );
+                if let Some(help) = self.out_of_scope_type_help(module, &head.text) {
+                    error = error.with_help(help);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -1019,7 +1228,12 @@ impl Names {
         self.type_result(module, choice, name, span)
             .map_err(|unknown| {
                 if missing {
-                    find::with_suggestions(unknown, name, span, &self.type_pool(module))
+                    let unknown =
+                        find::with_suggestions(unknown, name, span, &self.type_pool(module));
+                    match self.out_of_scope_type_help(module, name) {
+                        Some(help) => unknown.with_help(help),
+                        None => unknown,
+                    }
                 } else {
                     unknown
                 }
