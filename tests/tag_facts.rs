@@ -333,7 +333,17 @@ code Green
     let off_default = switch_default_block(function_body(&off, "code"));
     let proven_default = switch_default_block(function_body(&proven, "code"));
     let audit_body = function_body(&audit, "code");
-    assert!(off_default.contains("call void @llvm.trap()"));
+    // Non-executable Windows IR rewrites `call void @llvm.trap()` to `call void @tz.trap.fail(i32 0)`
+    // (`windows_abi` in `src/llvm.rs`).
+    let expected_trap = if cfg!(windows) {
+        "call void @tz.trap.fail(i32 0)"
+    } else {
+        "call void @llvm.trap()"
+    };
+    assert!(
+        off_default.contains(expected_trap),
+        "expected `{expected_trap}` in:\n{off_default}"
+    );
     assert_eq!(proven_default.trim(), "unreachable");
     assert!(has_tag_fact(audit_body, 3) && audit_body.contains("!prof"));
 
