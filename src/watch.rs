@@ -335,7 +335,7 @@ fn observe(
     let kind = if tests {
         driver::AnalysisKind::Tests
     } else {
-        driver::AnalysisKind::Program
+        Project::analysis_kind_for_check(input, false)
     };
     let loaded = Project::load_for_target(input, kind, target, cli_par);
     let project = match loaded {
@@ -808,6 +808,30 @@ mod tests {
                 .files
                 .contains_key(&root.join("Specs.tz"))
         );
+    }
+
+    #[test]
+    fn library_directory_without_main_is_watched_without_tests_flag() {
+        let (_temporary, root) = project();
+        fs::remove_file(root.join("Main.tz")).unwrap();
+        fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"geometry\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let path = root.join("Shapes.tz");
+        fs::write(&path, "def area :: i64 -> i64 = \\w -> w\n").unwrap();
+        set_modified(&path, SystemTime::now() - Duration::from_secs(3600));
+        let mut watcher = Watcher::new(&root, false);
+        assert_eq!(watcher.observation.failure, None);
+        let watched = fs::canonicalize(&path).unwrap_or(path.clone());
+        assert!(
+            watcher.observation.files.contains_key(&watched),
+            "{:?}",
+            watcher.observation.files.keys().collect::<Vec<_>>()
+        );
+        fs::write(&path, "def area :: i64 -> i64 = \\w -> w + 1\n").unwrap();
+        assert!(watcher.poll(SystemTime::now() + Duration::from_secs(2)));
     }
 
     /// E31: every load reads the sources that `[sources]` gives another target, and `--emit
