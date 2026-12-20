@@ -2948,13 +2948,64 @@ impl Project {
         // E32: the extern declarations that `@cfg` leaves out of the analysis of the target take
         // the way of those of the inactive sources. Only a source with the word holds `@cfg`
         // (`has_cfg_word`).
+        struct ClassCandidate {
+            runtime_name: String,
+            source_index: Option<usize>,
+            predicates: Option<Vec<crate::syntax::CfgPredicate>>,
+        }
         let mut left_out = Vec::new();
+        let mut classes: std::collections::BTreeMap<String, Vec<ClassCandidate>> =
+            std::collections::BTreeMap::new();
+        let mut cfg_parsed_sources = std::collections::BTreeSet::new();
+        let declaration_cfgs = |program: &crate::syntax::Program| {
+            let mut cat_cfgs = std::collections::BTreeMap::new();
+            let mut class_cfgs = std::collections::BTreeMap::new();
+            for attr in &program.cfg_attributes {
+                match attr.declaration {
+                    crate::syntax::CfgDeclaration::ExternCategory(cat_idx) => {
+                        if let Some(cat) = program.extern_categories.get(cat_idx) {
+                            cat_cfgs.insert(cat.name.span.start, attr.predicates.clone());
+                        }
+                    }
+                    crate::syntax::CfgDeclaration::ExternClass(class_idx) => {
+                        if let Some(class) = program.extern_classes.get(class_idx) {
+                            class_cfgs.insert(class.name.span.start, attr.predicates.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (cat_cfgs, class_cfgs)
+        };
+        let record_classes = |classes: &mut std::collections::BTreeMap<
+            String,
+            Vec<ClassCandidate>,
+        >,
+                              program: &crate::syntax::Program,
+                              key: &str,
+                              source_index: usize,
+                              class_cfgs: &std::collections::BTreeMap<
+            usize,
+            Vec<crate::syntax::CfgPredicate>,
+        >| {
+            for class in &program.extern_classes {
+                classes
+                    .entry(format!("{key}.{}", class.name.text))
+                    .or_default()
+                    .push(ClassCandidate {
+                        runtime_name: class.runtime_name().to_owned(),
+                        source_index: Some(source_index),
+                        predicates: class_cfgs.get(&class.name.span.start).cloned(),
+                    });
+            }
+        };
         for (index, source) in self.sources.iter().enumerate() {
             if source.origin != ModuleOrigin::User || !has_cfg_word(&source.text) {
                 continue;
             }
             let mut program =
                 crate::parser::parse_with_source(&source.text, index, source.edition)?;
+            let (cat_cfgs, class_cfgs) = declaration_cfgs(&program);
             let removed = program.filter_cfg(self.target);
             let (key, _) = crate::module_identity(
                 &source.relative_path.to_string_lossy(),
@@ -2963,7 +3014,16 @@ impl Project {
                 self.scope(source)
                     .map_or("", |scope| scope.instance.as_str()),
             )?;
-            left_out.push((removed, key, index, crate::capabilities::Inactive::Cfg));
+            cfg_parsed_sources.insert(index);
+            record_classes(&mut classes, &removed, &key, index, &class_cfgs);
+            record_classes(&mut classes, &program, &key, index, &class_cfgs);
+            left_out.push((
+                removed,
+                key,
+                index,
+                crate::capabilities::Inactive::Cfg,
+                cat_cfgs,
+            ));
         }
         if !self.inactive.is_empty() {
             // The report finds a source by the index of its spans (`inactive_index`).
@@ -2977,6 +3037,7 @@ impl Project {
                     self.inactive_index(position),
                     source.edition,
                 )?;
+                let (cat_cfgs, class_cfgs) = declaration_cfgs(&program);
                 let (key, _) = crate::module_identity(
                     &source.relative_path.to_string_lossy(),
                     program.namespace.as_ref().map(|namespace| &namespace.path),
@@ -2984,48 +3045,156 @@ impl Project {
                     self.scope(source)
                         .map_or("", |scope| scope.instance.as_str()),
                 )?;
+                let source_index = self.sources.len() + position;
+                record_classes(&mut classes, &program, &key, source_index, &class_cfgs);
                 left_out.push((
                     program,
                     key,
-                    self.sources.len() + position,
+                    source_index,
                     crate::capabilities::Inactive::Source,
+                    cat_cfgs,
                 ));
             }
         }
-        // E32: the runtime name of each extern class of the project by its qualified name, for
-        // the class that a category left out extends: the classes left out first, as the
-        // category is, then those of the analysis. The class that a category writes is found
-        // through the module paths of its source, as the checker resolves them
-        // (`lsp::ModuleNames`, over the sources of every target).
-        let mut classes = std::collections::BTreeMap::new();
-        for (program, key, ..) in &left_out {
-            for class in &program.extern_classes {
+        // E32 / E37 Item 6: the runtime name of each extern class of the project by its qualified
+        // name, filtered by each candidate profile's `[sources]` selection and `@cfg` conditions.
+        // Excluded categories evaluate `using` headers lazily against the `TargetProfile::ALL`
+        // profiles where `[sources]` selects the file and the category's `@cfg` holds, picking
+        // the first profile that resolves the class (fallback: the first matching profile).
+        for (qualified, class) in &module.objc.classes {
+            if !class
+                .span
+                .source
+                .is_some_and(|i| cfg_parsed_sources.contains(&i))
+            {
                 classes
-                    .entry(format!("{key}.{}", class.name.text))
-                    .or_insert_with(|| class.runtime_name().to_owned());
+                    .entry(qualified.clone())
+                    .or_default()
+                    .push(ClassCandidate {
+                        runtime_name: class.runtime_name.clone(),
+                        source_index: class.span.source,
+                        predicates: None,
+                    });
             }
         }
-        for (qualified, class) in &module.objc.classes {
-            classes
-                .entry(qualified.clone())
-                .or_insert_with(|| class.runtime_name.clone());
-        }
         let every: Vec<&SourceFile> = self.sources.iter().chain(&self.inactive).collect();
-        let names = crate::lsp::ModuleNames::of_sources(self, &every);
-        for (program, key, index, reason) in &left_out {
+        let has_excluded_categories = left_out
+            .iter()
+            .any(|(program, ..)| !program.extern_categories.is_empty());
+        let sources_settings: std::collections::BTreeMap<PathBuf, crate::package::SourcesSettings> =
+            if has_excluded_categories {
+                self.manifests
+                    .iter()
+                    .filter_map(|manifest| {
+                        let pkg = manifest.package.as_ref()?;
+                        let parsed = crate::package::parse_manifest(&manifest.text, 0).ok()?;
+                        Some((pkg.root.clone(), parsed.sources))
+                    })
+                    .collect()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+        let source_selected = |source_index: usize, profile: TargetProfile| -> bool {
+            let Some(file) = every.get(source_index) else {
+                return true;
+            };
+            file.package.as_ref().is_none_or(|pkg| {
+                let Ok(rel) = file.path.strip_prefix(&pkg.root) else {
+                    return true;
+                };
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                sources_settings
+                    .get(&pkg.root)
+                    .is_none_or(|settings| settings.selects(&rel, profile))
+            })
+        };
+        let selected_for = |profile: TargetProfile| -> Vec<bool> {
+            (0..every.len())
+                .map(|idx| source_selected(idx, profile))
+                .collect()
+        };
+        let names = crate::lsp::ModuleNames::of_sources_for_target(
+            self,
+            &every,
+            self.target,
+            Some(&selected_for(self.target)),
+        );
+        let names_by_profile: std::cell::RefCell<
+            std::collections::BTreeMap<&'static str, crate::lsp::ModuleNames>,
+        > = std::cell::RefCell::new(std::collections::BTreeMap::new());
+        let resolve_with = |table: &crate::lsp::ModuleNames,
+                            index: usize,
+                            written: &str,
+                            profile: TargetProfile|
+         -> Option<String> {
+            let (path, name) = match written.rsplit_once('.') {
+                Some((path, name)) => (Some(path), name),
+                None => (None, written),
+            };
+            let module = match path {
+                Some(path) => table.resolve(index, path),
+                None => table.key(index),
+            };
+            let candidates = module.and_then(|module| classes.get(&format!("{module}.{name}")))?;
+            candidates
+                .iter()
+                .find(|entry| {
+                    entry
+                        .source_index
+                        .is_none_or(|idx| source_selected(idx, profile))
+                        && entry
+                            .predicates
+                            .as_ref()
+                            .is_none_or(|preds| preds.iter().all(|pred| pred.eval(profile)))
+                })
+                .map(|entry| entry.runtime_name.clone())
+        };
+        for (program, key, index, reason, cat_cfgs) in &left_out {
+            let cat_cursor = std::cell::Cell::new(0usize);
             let class_of = |written: &str| {
-                let (path, name) = match written.rsplit_once('.') {
-                    Some((path, name)) => (Some(path), name),
-                    None => (None, written),
-                };
-                let module = match path {
-                    Some(path) => names.resolve(*index, path),
-                    None => names.key(*index),
-                };
-                module
-                    .and_then(|module| classes.get(&format!("{module}.{name}")))
-                    .cloned()
-                    .unwrap_or_else(|| name.to_owned())
+                let cat_pos = cat_cursor.get();
+                cat_cursor.set(cat_pos + 1);
+                let fallback_name = written
+                    .rsplit_once('.')
+                    .map_or(written, |(_, name)| name)
+                    .to_owned();
+                let preds = program
+                    .extern_categories
+                    .get(cat_pos)
+                    .and_then(|cat| cat_cfgs.get(&cat.name.span.start));
+                let mut first_match: Option<String> = None;
+                for profile in TargetProfile::ALL {
+                    if !source_selected(*index, profile) {
+                        continue;
+                    }
+                    if let Some(preds) = preds
+                        && !preds.iter().all(|pred| pred.eval(profile))
+                    {
+                        continue;
+                    }
+                    let mut cache = names_by_profile.borrow_mut();
+                    let table = if profile == self.target {
+                        &names
+                    } else {
+                        cache.entry(profile.cache_key()).or_insert_with(|| {
+                            crate::lsp::ModuleNames::of_sources_for_target(
+                                self,
+                                &every,
+                                profile,
+                                Some(&selected_for(profile)),
+                            )
+                        })
+                    };
+                    if let Some(resolved) = resolve_with(table, *index, written, profile) {
+                        return resolved;
+                    }
+                    if first_match.is_none() {
+                        first_match = Some(fallback_name.clone());
+                    }
+                }
+                first_match
+                    .or_else(|| resolve_with(&names, *index, written, self.target))
+                    .unwrap_or(fallback_name)
             };
             analysis.add_inactive_externs(
                 program,

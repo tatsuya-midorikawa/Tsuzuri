@@ -329,6 +329,7 @@ fn parse_input(
     Result<ParsedInput, Vec<Diagnostic>>,
     Option<frontend_cache::Lookup>,
     Option<ResidentParseUpdate>,
+    syntax::CfgDiagnostics,
 ) {
     let (name, extension) = match input.origin {
         ModuleOrigin::User => input
@@ -348,7 +349,12 @@ fn parse_input(
                     ),
                     Span::default().in_source(id),
                 );
-                return (Err(vec![error]), None, None);
+                return (
+                    Err(vec![error]),
+                    None,
+                    None,
+                    syntax::CfgDiagnostics::default(),
+                );
             };
             (
                 name,
@@ -415,10 +421,12 @@ fn parse_input(
             }
         }
     };
+    let mut cfg_diagnostics = syntax::CfgDiagnostics::default();
     let parsed = parsed.and_then(|(mut program, hashes)| {
         program.source_kind = extension.and_then(syntax::SourceKind::from_extension);
-        // E32: the parse and its cache entry hold every declaration; the analysis, the target's.
-        program.filter_cfg(input.target);
+        // E32 / E37: the parse and its cache entry hold every declaration; the analysis sees the
+        // target's declarations and diagnostics-only `@cfg` metadata.
+        cfg_diagnostics = program.filter_cfg_with_diagnostics(input.target).1;
         let identity = match name {
             Some(name) => (name, stdlib::NAMESPACE.to_owned(), false),
             None => {
@@ -438,7 +446,7 @@ fn parse_input(
         };
         Ok((identity, program, hashes))
     });
-    (parsed, lookup, resident_update)
+    (parsed, lookup, resident_update, cfg_diagnostics)
 }
 
 /// The text that one worker takes before the parse stage uses another thread, and the least
@@ -594,7 +602,7 @@ pub(crate) fn analyze_inputs_for_editor_diagnostics(
     let embedded_std_from = embedded_std_start(inputs);
     if let Some(fast) =
         check::try_editor_diagnostics_resident(inputs, embedded_std_from, |id, input| {
-            let (parsed, _, _) = parse_input(id, input, None, None);
+            let (parsed, _, _, _) = parse_input(id, input, None, None);
             parsed.map(|(identity, program, _)| (identity, program))
         })
     {
@@ -653,11 +661,12 @@ pub(crate) fn analyze_inputs_for_editor_cached(
             .enumerate()
             .filter(|(_, input)| package_summary::is_root(input))
             .map(|(id, input)| {
-                let (parsed, _, update) = parse_input(id, input, None, resident_snapshot.as_ref());
+                let (parsed, _, update, cfg_diag) =
+                    parse_input(id, input, None, resident_snapshot.as_ref());
                 root_updates.extend(update);
                 let parsed = parsed.ok()?;
                 let iface = frontend_cache::interface_hash(&EDITOR_IDENTITY, &parsed.1, id).ok()?;
-                Some((id, parsed, iface))
+                Some((id, parsed, iface, cfg_diag))
             })
             .collect();
         if let Some(roots) = roots {
@@ -665,7 +674,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                 resident::commit_parsed_program(id, edition, text_hash, encoded);
             }
             let mut interfaces = vec![None; inputs.len()];
-            for &(id, _, iface) in &roots {
+            for &(id, _, iface, _) in &roots {
                 interfaces[id] = Some(iface);
             }
             if let Some(world) = package_summary::root_world(inputs, interfaces)
@@ -677,7 +686,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                     inputs,
                     roots
                         .iter()
-                        .map(|(_, ((name, _, _), program, _), _)| (name.as_str(), program)),
+                        .map(|(_, ((name, _, _), program, _), _, _)| (name.as_str(), program)),
                 )
                 && !plan.removed.iter().flatten().all(Vec::is_empty)
             {
@@ -685,10 +694,11 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                 dep_cache.push(entry);
                 let cached = dep_cache.last().expect("just pushed");
                 let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
-                for (id, parsed, _) in roots {
-                    parsed_roots[id] = Some(std::sync::Mutex::new(Some(parsed)));
+                for (id, parsed, _, cfg_diag) in roots {
+                    parsed_roots[id] = Some(std::sync::Mutex::new(Some((parsed, cfg_diag))));
                 }
                 let mut programs = Vec::with_capacity(inputs.len());
+                let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
                 let mut updates = Vec::new();
                 let (workers, claim) = parse_plan(inputs, parallelism);
                 parallel::ordered_for_each(
@@ -699,9 +709,12 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                     |id| {
                         if let Some(root) = &parsed_roots[id] {
                             let taken = root.lock().ok().and_then(|mut slot| slot.take());
-                            return (taken, None);
+                            return match taken {
+                                Some((parsed, cfg_diag)) => (Some(parsed), cfg_diag, None),
+                                None => (None, syntax::CfgDiagnostics::default(), None),
+                            };
                         }
-                        let (parsed, _, update) =
+                        let (parsed, _, update, cfg_diag) =
                             parse_input(id, &inputs[id], None, resident_snapshot.as_ref());
                         let parsed =
                             parsed
@@ -711,14 +724,15 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                                         .then_some(parsed),
                                     None => Some(parsed),
                                 });
-                        (parsed, update)
+                        (parsed, cfg_diag, update)
                     },
                     |_, outcome| {
-                        let (parsed, update) = outcome.get();
+                        let (parsed, cfg_diag, update) = outcome.get();
                         updates.extend(update);
                         match parsed {
                             Some(prog) => {
                                 programs.push(prog);
+                                cfg_diagnostics.push(cfg_diag);
                                 ControlFlow::Continue(())
                             }
                             None => ControlFlow::Break(()),
@@ -747,6 +761,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
                         Some(&mut editor),
                         embedded_std_from,
                         Some(inputs),
+                        Some(&cfg_diagnostics),
                     );
                     drop(_plan_scope);
                     let counts = package_summary::counts();
@@ -784,6 +799,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
     // Full editor analysis path: runs every source and records `(Summary, DependencySemantic)`.
     package_summary::reset_counts();
     let mut programs = Vec::new();
+    let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
     let mut diagnostics = Diagnostics::new(0);
     let resident_snapshot = resident::snapshot_parsed_programs();
     let mut resident_updates = Vec::new();
@@ -798,10 +814,13 @@ pub(crate) fn analyze_inputs_for_editor_cached(
             if diagnostics.is_full() {
                 return ControlFlow::Break(());
             }
-            let (parsed, _, update) = outcome.get();
+            let (parsed, _, update, cfg_diag) = outcome.get();
             resident_updates.extend(update);
             match parsed {
-                Ok(program) => programs.push(program),
+                Ok(program) => {
+                    programs.push(program);
+                    cfg_diagnostics.push(cfg_diag);
+                }
                 Err(errors) => diagnostics.extend(errors),
             }
             ControlFlow::Continue(())
@@ -831,6 +850,7 @@ pub(crate) fn analyze_inputs_for_editor_cached(
         Some(&mut editor),
         embedded_std_from,
         Some(inputs),
+        Some(&cfg_diagnostics),
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -974,28 +994,29 @@ fn analyze_inputs_unannotated(
                 contracts,
                 parallelism,
             )
-            .and_then(|(mut programs, lookups, plan, graph, std_elided)| {
+            .and_then(|mut parsed| {
                 drop(plan_time);
                 let judged = judge_reduced(
                     inputs,
-                    &mut programs,
-                    &plan,
+                    &mut parsed.programs,
+                    &parsed.cfg_diagnostics,
+                    &parsed.plan,
                     &summary,
                     capture.as_deref_mut(),
-                    graph,
+                    parsed.recorded,
                     contracts,
                     reduction,
-                    std_elided,
+                    parsed.std_elided,
                     parallelism,
                 )?;
                 // The sources parsed, so the cache records them as after a full
                 // analysis, whether the check passed or not.
-                for lookup in lookups {
+                for lookup in parsed.lookups {
                     cache.commit(lookup);
                 }
                 {
                     let _cache_time = timings::Phase::start("cache");
-                    cache.finish(&module_records(&programs, inputs));
+                    cache.finish(&module_records(&parsed.programs, inputs));
                 }
                 Ok(judged)
             });
@@ -1058,6 +1079,7 @@ fn analyze_inputs_unannotated(
         .and_then(|(first_std, std_key, loaded)| loaded.is_none().then_some((first_std, std_key)));
     let mut programs = Vec::new();
     let mut diagnostics = Diagnostics::new(0);
+    let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
     let mut lookups = Vec::new();
     let parse_time = timings::Phase::start("parse");
     // The sources are parsed in parallel and read in order: the first source after `diagnostics`
@@ -1081,11 +1103,14 @@ fn analyze_inputs_unannotated(
             if diagnostics.is_full() {
                 return ControlFlow::Break(());
             }
-            let (parsed, lookup, resident_update) = outcome.get();
+            let (parsed, lookup, resident_update, cfg_diag) = outcome.get();
             lookups.extend(lookup);
             resident_updates.extend(resident_update);
             match parsed {
-                Ok(program) => programs.push(program),
+                Ok(program) => {
+                    programs.push(program);
+                    cfg_diagnostics.push(cfg_diag);
+                }
                 Err(errors) => diagnostics.extend(errors),
             }
             ControlFlow::Continue(())
@@ -1140,6 +1165,7 @@ fn analyze_inputs_unannotated(
             None,
             embedded_std_from,
             Some(inputs),
+            Some(&cfg_diagnostics),
         )?;
     }
     // When no reduced plan applied, try any full resident snapshot before cold check.
@@ -1176,6 +1202,7 @@ fn analyze_inputs_unannotated(
                 editor,
                 embedded_std_from,
                 Some(inputs),
+                Some(&cfg_diagnostics),
             )
         }
     };
@@ -1434,7 +1461,16 @@ fn plan_reduced<'p>(
 /// out (PB20), and optionally without unreachable embedded `std` functions (PB36), with what the
 /// frontend cache records of them and the recorded rows of the dependency sources for the
 /// knowledge graph (`plan_reduced`). The cache is not changed.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+struct ReducedParse {
+    programs: Vec<ParsedInput>,
+    cfg_diagnostics: Vec<syntax::CfgDiagnostics>,
+    lookups: Vec<frontend_cache::Lookup>,
+    plan: package_summary::Plan,
+    recorded: Option<Box<kg::dependency::DependencyGraph>>,
+    std_elided: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn parse_reduced(
     inputs: &[SourceInput<'_>],
     cache: &frontend_cache::FrontendCache,
@@ -1444,36 +1480,27 @@ fn parse_reduced(
     graph: bool,
     contracts: check::contracts::ContractMode,
     parallelism: parallel::Parallelism,
-) -> Result<
-    (
-        Vec<ParsedInput>,
-        Vec<frontend_cache::Lookup>,
-        package_summary::Plan,
-        Option<Box<kg::dependency::DependencyGraph>>,
-        bool,
-    ),
-    Reduced,
-> {
+) -> Result<ReducedParse, Reduced> {
     // The root sources first: they decide whether the summary applies and what stays.
     let roots = inputs
         .iter()
         .enumerate()
         .filter(|(_, input)| package_summary::is_root(input))
         .map(|(id, input)| {
-            let (parsed, lookup, _) = parse_input(id, input, Some(cache), None);
-            Some((id, parsed.ok()?, lookup))
+            let (parsed, lookup, _, cfg_diag) = parse_input(id, input, Some(cache), None);
+            Some((id, parsed.ok()?, lookup, cfg_diag))
         })
         .collect::<Option<Vec<_>>>()
         .ok_or(Reduced::Failed)?;
     let mut interfaces = vec![None; inputs.len()];
-    for (id, (_, _, hashes), _) in &roots {
+    for (id, (_, _, hashes), _, _) in &roots {
         interfaces[*id] = hashes.map(|(_, interface)| interface);
     }
     let (mut plan, recorded) = plan_reduced(
         inputs,
         roots
             .iter()
-            .map(|(_, ((name, _, _), program, _), _)| (name.as_str(), program)),
+            .map(|(_, ((name, _, _), program, _), _, _)| (name.as_str(), program)),
         interfaces,
         cache,
         key,
@@ -1487,10 +1514,11 @@ fn parse_reduced(
     // Every other source, as the full analysis parses them; a worker drops the functions that
     // the plan leaves out of its source, so that they are never all in memory.
     let mut parsed_roots: Vec<_> = inputs.iter().map(|_| None).collect();
-    for (id, parsed, lookup) in roots {
-        parsed_roots[id] = Some(std::sync::Mutex::new(Some((parsed, lookup))));
+    for (id, parsed, lookup, cfg_diag) in roots {
+        parsed_roots[id] = Some(std::sync::Mutex::new(Some((parsed, lookup, cfg_diag))));
     }
     let mut programs = Vec::with_capacity(inputs.len());
+    let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
     let mut lookups = Vec::with_capacity(inputs.len());
     let (workers, claim) = parse_plan(inputs, parallelism);
     parallel::ordered_for_each(
@@ -1502,11 +1530,11 @@ fn parse_reduced(
             if let Some(root) = &parsed_roots[id] {
                 let taken = root.lock().ok().and_then(|mut root| root.take());
                 return match taken {
-                    Some((parsed, lookup)) => (Some(parsed), lookup),
-                    None => (None, None),
+                    Some((parsed, lookup, cfg_diag)) => (Some(parsed), lookup, cfg_diag),
+                    None => (None, None, syntax::CfgDiagnostics::default()),
                 };
             }
-            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(cache), None);
+            let (parsed, lookup, _, cfg_diag) = parse_input(id, &inputs[id], Some(cache), None);
             let parsed = parsed
                 .ok()
                 .and_then(|mut parsed| match plan.removed[id].as_deref() {
@@ -1515,14 +1543,15 @@ fn parse_reduced(
                     }
                     None => Some(parsed),
                 });
-            (parsed, lookup)
+            (parsed, lookup, cfg_diag)
         },
         |_, outcome| {
-            let (parsed, lookup) = outcome.get();
+            let (parsed, lookup, cfg_diag) = outcome.get();
             lookups.extend(lookup);
             match parsed {
                 Some(program) => {
                     programs.push(program);
+                    cfg_diagnostics.push(cfg_diag);
                     ControlFlow::Continue(())
                 }
                 None => ControlFlow::Break(()),
@@ -1532,7 +1561,14 @@ fn parse_reduced(
     if programs.len() != inputs.len() {
         return Err(Reduced::Failed);
     }
-    Ok((programs, lookups, plan, recorded, std_elided))
+    Ok(ReducedParse {
+        programs,
+        cfg_diagnostics,
+        lookups,
+        plan,
+        recorded,
+        std_elided,
+    })
 }
 
 /// Outcome of a standalone `StdSummary`-reduced analysis (PB36).
@@ -1556,6 +1592,7 @@ fn run_std_reduced(
     parallelism: parallel::Parallelism,
 ) -> StdReduced {
     let mut programs = Vec::with_capacity(inputs.len());
+    let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
     let mut diagnostics = Diagnostics::new(0);
     let mut lookups = Vec::with_capacity(inputs.len());
     let mut elide_failed = false;
@@ -1568,7 +1605,7 @@ fn run_std_reduced(
         1,
         claim.as_deref(),
         |id| {
-            let (parsed, lookup, _) = parse_input(id, &inputs[id], Some(shared), None);
+            let (parsed, lookup, _, cfg_diag) = parse_input(id, &inputs[id], Some(shared), None);
             let parsed = match parsed {
                 Ok(mut parsed) => match plan.removed[id].as_deref() {
                     Some(removed) => {
@@ -1582,16 +1619,19 @@ fn run_std_reduced(
                 },
                 Err(errors) => Err(errors),
             };
-            (parsed, lookup)
+            (parsed, lookup, cfg_diag)
         },
         |_, outcome| {
             if diagnostics.is_full() || elide_failed {
                 return ControlFlow::Break(());
             }
-            let (parsed, lookup) = outcome.get();
+            let (parsed, lookup, cfg_diag) = outcome.get();
             lookups.extend(lookup);
             match parsed {
-                Ok(Some(program)) => programs.push(program),
+                Ok(Some(program)) => {
+                    programs.push(program);
+                    cfg_diagnostics.push(cfg_diag);
+                }
                 Ok(None) => {
                     elide_failed = true;
                     return ControlFlow::Break(());
@@ -1629,6 +1669,7 @@ fn run_std_reduced(
             None,
             None,
             Some(inputs),
+            Some(&cfg_diagnostics),
         )
         .map(|_| ())
     } else {
@@ -1649,6 +1690,7 @@ fn run_std_reduced(
             None,
             None,
             Some(inputs),
+            Some(&cfg_diagnostics),
         )
     });
     let counts = package_summary::counts();
@@ -1695,6 +1737,7 @@ fn run_std_reduced(
 fn judge_reduced(
     inputs: &[SourceInput<'_>],
     programs: &mut [ParsedInput],
+    cfg_diagnostics: &[syntax::CfgDiagnostics],
     plan: &package_summary::Plan,
     summary: &package_summary::Summary,
     mut capture: Option<&mut check::kg_capture::Capture>,
@@ -1726,6 +1769,7 @@ fn judge_reduced(
             None,
             embedded_std_from,
             Some(inputs),
+            Some(cfg_diagnostics),
         )
         .map(|_| ())
     } else {
@@ -1746,6 +1790,7 @@ fn judge_reduced(
             None,
             embedded_std_from,
             Some(inputs),
+            Some(cfg_diagnostics),
         )
     });
     let counts = package_summary::counts();
@@ -3111,5 +3156,100 @@ mod tests {
         let (parallel, stages) = parallel_stages(|| format!("{:?}", analyze_on(8, &sources)));
         assert!(stages >= 2, "{stages} parallel stages");
         assert!(parallel == sequential);
+    }
+
+    #[test]
+    fn editor_cached_analysis_preserves_cfg_diagnostics() {
+        let target = target::TargetProfile::from_target(
+            target::Target::Native,
+            Some(target::Triple::X86_64LinuxGnu),
+        );
+        let lib =
+            "def used :: i64 -> i64 = \\x -> x + 1\ndef unused :: i64 -> i64 = \\x -> x + 2\n";
+        let main_ok = "\
+@cfg(os = \"windows\")
+record WinRect { w: i64 }
+def main :: unit -> i32 = \\() -> (Lib.used 1) as i32
+";
+        let main_err = "\
+@cfg(os = \"windows\")
+record WinRect { w: i64 }
+def main :: unit -> i32 = \\() -> {
+    let _f: WinRect -> i64 = \\r -> 0;
+    (Lib.used 1) as i32
+}
+";
+        let sdk = package::PackageId {
+            name: "sdk".to_owned(),
+            root: std::path::PathBuf::from("sdk"),
+        };
+        let make_inputs = |main_text: &'static str| {
+            vec![
+                SourceInput {
+                    path: "Lib.tz",
+                    text: lib,
+                    origin: ModuleOrigin::User,
+                    namespace: "",
+                    edition: syntax::Edition::LATEST,
+                    package: Some(&sdk),
+                    scope: None,
+                    target,
+                    orphan_as_dependency: false,
+                },
+                SourceInput {
+                    path: "Main.tz",
+                    text: main_text,
+                    origin: ModuleOrigin::User,
+                    namespace: "",
+                    edition: syntax::Edition::LATEST,
+                    package: None,
+                    scope: None,
+                    target,
+                    orphan_as_dependency: false,
+                },
+            ]
+        };
+        let mut dep_cache = Vec::new();
+        let mut index = check::semantic::SemanticIndex::default();
+        let ok = analyze_inputs_for_editor_cached(
+            &make_inputs(main_ok),
+            &mut index,
+            Parallelism::SEQUENTIAL,
+            true,
+            &mut dep_cache,
+            |_, _| {},
+        );
+        assert!(ok.is_ok(), "{:?}", ok.err());
+        assert_eq!(dep_cache.len(), 1, "expected dependency summary to warm");
+
+        let mut index = check::semantic::SemanticIndex::default();
+        let errors = analyze_inputs_for_editor_cached(
+            &make_inputs(main_err),
+            &mut index,
+            Parallelism::SEQUENTIAL,
+            true,
+            &mut dep_cache,
+            |_, _| {},
+        )
+        .err()
+        .expect("expected E1004");
+        let ty_err = errors
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E1004" && d.message.contains("WinRect"))
+            .unwrap_or_else(|| panic!("{errors:?}"));
+        assert!(
+            ty_err.help.as_deref().is_some_and(|h| h.contains(
+                "'WinRect' is declared under @cfg(os = \"windows\"), which does not hold for linux-x86_64"
+            )),
+            "{ty_err:?}"
+        );
+        assert!(
+            ty_err
+                .related
+                .iter()
+                .any(|r| r.role == diagnostic::RelatedRole::DeclaredHere),
+            "{ty_err:?}"
+        );
     }
 }

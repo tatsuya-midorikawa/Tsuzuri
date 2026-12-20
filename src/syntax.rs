@@ -378,29 +378,139 @@ pub struct Program {
 
 impl Program {
     /// Takes the top-level declarations whose `@cfg` predicates do not all hold for `profile` out
-    /// of the program (E32), with the attributes that name them, and returns them as a program
-    /// of their own, whose extern declarations `audit` reads; the `dyn` types written in them
-    /// are dropped. The declarations that stay have no `@cfg` left. A program without `@cfg` is
-    /// not visited.
+    /// of the program (E32), returning the removed declarations as a program of their own.
     pub fn filter_cfg(&mut self, profile: TargetProfile) -> Program {
+        self.filter_cfg_with_diagnostics(profile).0
+    }
+
+    /// `filter_cfg` that also collects diagnostics-only metadata for active and excluded `@cfg`
+    /// declarations (E37) and clears `uses_anonymous_unions` when only excluded declarations wrote
+    /// `(A | B)` or `:? T`.
+    pub fn filter_cfg_with_diagnostics(
+        &mut self,
+        profile: TargetProfile,
+    ) -> (Program, CfgDiagnostics) {
         let mut removed = Program {
             source_kind: self.source_kind,
             ..Program::default()
         };
+        let mut diagnostics = CfgDiagnostics::default();
+        if self.cfg_attributes.is_empty() {
+            return (removed, diagnostics);
+        }
+        diagnostics.target = Some(profile);
+        let decl_name_span = |program: &Program, decl: CfgDeclaration| -> Option<Span> {
+            Some(match decl {
+                CfgDeclaration::TypeAlias(i) => program.type_aliases.get(i)?.name.span,
+                CfgDeclaration::Constant(i) => program.constants.get(i)?.name.span,
+                CfgDeclaration::Extern(i) => program.externs.get(i)?.name.span,
+                CfgDeclaration::ExternType(i) => program.extern_types.get(i)?.name.span,
+                CfgDeclaration::ExternInterface(i) => program.extern_interfaces.get(i)?.name.span,
+                CfgDeclaration::ExternClass(i) => program.extern_classes.get(i)?.name.span,
+                CfgDeclaration::ExternCategory(i) => program.extern_categories.get(i)?.name.span,
+                CfgDeclaration::ExternProtocol(i) => program.extern_protocols.get(i)?.name.span,
+                CfgDeclaration::Record(i) => program.records.get(i)?.name.span,
+                CfgDeclaration::Union(i) => program.unions.get(i)?.name.span,
+                CfgDeclaration::Function(i) => program.functions.get(i)?.name.span,
+                CfgDeclaration::Class(i) => program.classes.get(i)?.name.span,
+                _ => return None,
+            })
+        };
         let mut inactive = std::collections::BTreeSet::new();
+        let mut inactive_cfg = std::collections::BTreeMap::new();
         let mut extents = Vec::new();
         for attribute in std::mem::take(&mut self.cfg_attributes) {
+            let text = format_cfg_predicates(&attribute.predicates);
             if !attribute
                 .predicates
                 .iter()
                 .all(|predicate| predicate.eval(profile))
             {
                 inactive.insert(attribute.declaration);
+                inactive_cfg.insert(attribute.declaration, text);
                 extents.push(attribute.span);
+            } else if let Some(span) = decl_name_span(self, attribute.declaration) {
+                diagnostics.active.insert(span.start, text);
             }
         }
         if inactive.is_empty() {
-            return removed;
+            return (removed, diagnostics);
+        }
+        let mut push_excluded =
+            |decl: CfgDeclaration, name: &Ident, is_type: bool, public: bool| {
+                if let Some(condition) = inactive_cfg.get(&decl) {
+                    diagnostics.excluded.push(ExcludedCfg {
+                        name: name.text.clone(),
+                        condition: condition.clone(),
+                        span: name.span,
+                        is_type,
+                        public,
+                    });
+                }
+            };
+        for &decl in inactive_cfg.keys() {
+            match decl {
+                CfgDeclaration::TypeAlias(i) => {
+                    if let Some(d) = self.type_aliases.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::Constant(i) => {
+                    if let Some(d) = self.constants.get(i) {
+                        push_excluded(decl, &d.name, false, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::Extern(i) => {
+                    if let Some(d) = self.externs.get(i) {
+                        push_excluded(decl, &d.name, false, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::ExternType(i) => {
+                    if let Some(d) = self.extern_types.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::ExternInterface(i) => {
+                    if let Some(d) = self.extern_interfaces.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::ExternClass(i) => {
+                    if let Some(d) = self.extern_classes.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::ExternProtocol(i) => {
+                    if let Some(d) = self.extern_protocols.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::Record(i) => {
+                    if let Some(d) = self.records.get(i) {
+                        push_excluded(decl, &d.name, true, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::Union(i) => {
+                    if let Some(d) = self.unions.get(i) {
+                        let public = d.visibility == Visibility::Public;
+                        push_excluded(decl, &d.name, true, public);
+                        for case in &d.cases {
+                            push_excluded(decl, &case.name, false, public);
+                        }
+                    }
+                }
+                CfgDeclaration::Function(i) => {
+                    if let Some(d) = self.functions.get(i) {
+                        push_excluded(decl, &d.name, false, d.visibility == Visibility::Public);
+                    }
+                }
+                CfgDeclaration::Class(i) => {
+                    if let Some(d) = self.classes.get(i) {
+                        push_excluded(decl, &d.name, true, true);
+                    }
+                }
+                _ => {}
+            }
         }
         fn split<T>(
             items: &mut Vec<T>,
@@ -592,7 +702,316 @@ impl Program {
                 .iter()
                 .any(|extent| extent.start <= ty.span.start && ty.span.end <= extent.end)
         });
-        removed
+        if self.uses_anonymous_unions {
+            self.uses_anonymous_unions = self.has_anonymous_unions();
+        }
+        (removed, diagnostics)
+    }
+
+    /// Re-scans the declarations currently in `self` for `(A | B)` anonymous union types or `:? T`
+    /// type test patterns (E37 Item 3).
+    fn has_anonymous_unions(&self) -> bool {
+        fn in_type(ty: &TypeExpr) -> bool {
+            match &ty.kind {
+                TypeExprKind::AnonymousUnion(_) => true,
+                TypeExprKind::Apply(_, args) => args.iter().any(in_type),
+                TypeExprKind::Regions(inner, _)
+                | TypeExprKind::Quantified(_, inner)
+                | TypeExprKind::Array(inner)
+                | TypeExprKind::ArrayView(inner)
+                | TypeExprKind::List(inner)
+                | TypeExprKind::Reference(inner, _)
+                | TypeExprKind::Own(inner)
+                | TypeExprKind::Mut(inner)
+                | TypeExprKind::Pure(inner) => in_type(inner),
+                TypeExprKind::FixedArray(elem, len) => in_type(elem) || in_type(len),
+                TypeExprKind::Tuple(items) => items.iter().any(in_type),
+                TypeExprKind::Function(params, ret) => params.iter().any(in_type) || in_type(ret),
+                TypeExprKind::ConstExpr(expr) => in_expr(expr),
+                TypeExprKind::Named(_)
+                | TypeExprKind::Variable(_)
+                | TypeExprKind::Length(_)
+                | TypeExprKind::Dyn(_) => false,
+            }
+        }
+        fn in_pattern(pat: &Pattern) -> bool {
+            match &pat.kind {
+                PatternKind::TypeTest(..) => true,
+                PatternKind::Annotated(inner, ty) => in_type(ty) || in_pattern(inner),
+                PatternKind::As(inner, _) => in_pattern(inner),
+                PatternKind::Apply(_, items)
+                | PatternKind::Tuple(items)
+                | PatternKind::Array(items)
+                | PatternKind::List(items) => items.iter().any(in_pattern),
+                PatternKind::ArrayRest(rest) => {
+                    rest.prefix.iter().chain(&rest.suffix).any(in_pattern)
+                }
+                PatternKind::Record(_, fields) => fields.iter().any(|f| in_pattern(&f.pattern)),
+                PatternKind::Cons(a, b) | PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                    in_pattern(a) || in_pattern(b)
+                }
+                PatternKind::Argument(expr) | PatternKind::Literal(expr) => in_expr(expr),
+                PatternKind::Wildcard | PatternKind::Binding(_) => false,
+            }
+        }
+        fn in_binding(binding: &Binding) -> bool {
+            binding.annotation.as_ref().is_some_and(in_type)
+                || binding
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|pair| in_pattern(&pair.0))
+                || in_expr(&binding.value)
+                || binding
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|b| in_expr(&b.body))
+        }
+        fn in_block(block: &ComputationBlock) -> bool {
+            block.statements.iter().any(|stmt| match &stmt.kind {
+                ComputationStatementKind::Let(binding, _) => in_binding(binding),
+                ComputationStatementKind::LetAnd(bindings) => bindings.iter().any(in_binding),
+                ComputationStatementKind::Match(val, arms) => {
+                    in_expr(val)
+                        || arms.iter().any(|arm| {
+                            in_pattern(&arm.pattern)
+                                || arm.guard.as_ref().is_some_and(in_expr)
+                                || in_block(&arm.body)
+                        })
+                }
+                ComputationStatementKind::Do(e)
+                | ComputationStatementKind::Operation(_, e)
+                | ComputationStatementKind::Expression(e) => in_expr(e),
+                ComputationStatementKind::If(cond, yes, no) => {
+                    in_expr(cond) || in_block(yes) || no.as_ref().is_some_and(in_block)
+                }
+                ComputationStatementKind::IfLet(if_let) => {
+                    in_pattern(&if_let.pattern)
+                        || in_expr(&if_let.value)
+                        || if_let.guard.as_ref().is_some_and(in_expr)
+                        || in_block(&if_let.then_branch)
+                        || if_let.else_branch.as_ref().is_some_and(in_block)
+                }
+                ComputationStatementKind::For(pat, src, body) => {
+                    in_pattern(pat) || in_expr(src) || in_block(body)
+                }
+                ComputationStatementKind::While(cond, body) => in_expr(cond) || in_block(body),
+                ComputationStatementKind::WhileLet(wl) => {
+                    in_pattern(&wl.pattern)
+                        || in_expr(&wl.value)
+                        || wl.guard.as_ref().is_some_and(in_expr)
+                        || in_block(&wl.body)
+                }
+            })
+        }
+        fn in_expr(expr: &Expr) -> bool {
+            match &expr.kind {
+                ExprKind::Unary(_, v)
+                | ExprKind::Routine(v)
+                | ExprKind::ComputationBoundary(v)
+                | ExprKind::Checked(v)
+                | ExprKind::NewLiteral(v)
+                | ExprKind::Field(v, _)
+                | ExprKind::OptionalField(v, _)
+                | ExprKind::Borrow(v, ..)
+                | ExprKind::Dereference(v, _)
+                | ExprKind::FromEnd(v) => in_expr(v),
+                ExprKind::Lambda(_, body) => in_expr(body),
+                ExprKind::Cast(v, ty) => in_type(ty) || in_expr(v),
+                ExprKind::NewArray(ty, a, b) | ExprKind::NewList(ty, a, b) => {
+                    in_type(ty) || in_expr(a) || in_expr(b)
+                }
+                ExprKind::TypeApply(callee, args) => in_expr(callee) || args.iter().any(in_type),
+                ExprKind::Binary(_, a, b)
+                | ExprKind::Index(a, b)
+                | ExprKind::OptionalIndex(a, b)
+                | ExprKind::PostfixAt(a, b)
+                | ExprKind::OptionalPostfixAt(a, b)
+                | ExprKind::OptionalPipe(a, b)
+                | ExprKind::Assign(a, b)
+                | ExprKind::CompoundAssign {
+                    target: a,
+                    value: b,
+                    ..
+                } => in_expr(a) || in_expr(b),
+                ExprKind::Call(callee, args) => in_expr(callee) || args.iter().any(in_expr),
+                ExprKind::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => in_expr(condition) || in_expr(then_branch) || in_expr(else_branch),
+                ExprKind::IfLet(if_let) => {
+                    in_pattern(&if_let.pattern)
+                        || in_expr(&if_let.value)
+                        || if_let.guard.as_ref().is_some_and(in_expr)
+                        || in_expr(&if_let.then_branch)
+                        || in_expr(&if_let.else_branch)
+                }
+                ExprKind::While { condition, body } => in_expr(condition) || in_expr(body),
+                ExprKind::WhileLet(wl) => {
+                    in_pattern(&wl.pattern)
+                        || in_expr(&wl.value)
+                        || wl.guard.as_ref().is_some_and(in_expr)
+                        || in_expr(&wl.body)
+                }
+                ExprKind::For {
+                    pattern,
+                    source,
+                    body,
+                } => in_pattern(pattern) || in_expr(source) || in_expr(body),
+                ExprKind::Range {
+                    start,
+                    step,
+                    finish,
+                    ..
+                } => in_expr(start) || step.as_deref().is_some_and(in_expr) || in_expr(finish),
+                ExprKind::Match { value, arms, .. } => {
+                    in_expr(value)
+                        || arms.iter().any(|arm| {
+                            in_pattern(&arm.pattern)
+                                || arm.guard.as_ref().is_some_and(in_expr)
+                                || in_expr(&arm.body)
+                        })
+                }
+                ExprKind::Select(arms) => arms
+                    .iter()
+                    .any(|arm| arm.expressions().into_iter().any(in_expr)),
+                ExprKind::Try(handled) => {
+                    in_expr(&handled.body)
+                        || handled.arms.iter().any(|arm| {
+                            in_pattern(&arm.pattern)
+                                || arm.guard.as_ref().is_some_and(in_expr)
+                                || in_expr(&arm.body)
+                        })
+                        || handled.finally.as_ref().is_some_and(in_expr)
+                }
+                ExprKind::Block { bindings, result } => {
+                    bindings.iter().any(in_binding) || in_expr(result)
+                }
+                ExprKind::Record { fields, .. } => fields.iter().any(|f| in_expr(&f.value)),
+                ExprKind::RecordUpdate { base, fields } => {
+                    in_expr(base) || fields.iter().any(|f| in_expr(&f.value))
+                }
+                ExprKind::Array(vals) | ExprKind::List(vals) | ExprKind::Tuple(vals) => {
+                    vals.iter().any(in_expr)
+                }
+                ExprKind::Slice { value, range, .. } => {
+                    in_expr(value)
+                        || range
+                            .start
+                            .as_deref()
+                            .into_iter()
+                            .chain(range.end.as_deref())
+                            .chain(range.step.as_deref())
+                            .any(in_expr)
+                }
+                ExprKind::MultiIndex { value, keys, .. } => {
+                    in_expr(value)
+                        || keys.iter().any(|key| match key {
+                            IndexComponent::Expr(e) => in_expr(e),
+                            IndexComponent::Range(range) => range
+                                .start
+                                .as_deref()
+                                .into_iter()
+                                .chain(range.end.as_deref())
+                                .chain(range.step.as_deref())
+                                .any(in_expr),
+                            IndexComponent::Whole(_) => false,
+                        })
+                }
+                ExprKind::ArenaCyclic(c) => {
+                    in_expr(&c.arena)
+                        || c.bindings
+                            .iter()
+                            .any(|(_, ty, val)| ty.as_ref().is_some_and(in_type) || in_expr(val))
+                        || c.result.as_ref().is_some_and(in_expr)
+                }
+                ExprKind::Computation(_, block) => in_block(block),
+                ExprKind::Interpolated(interp) => interp.holes.iter().any(|h| in_expr(&h.value)),
+                ExprKind::Return(val) => val.as_deref().is_some_and(in_expr),
+                ExprKind::Integer(..)
+                | ExprKind::BigInt(_)
+                | ExprKind::Float(..)
+                | ExprKind::String(_)
+                | ExprKind::ByteString(_)
+                | ExprKind::Char(_)
+                | ExprKind::Utf8Char(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Unit
+                | ExprKind::Break
+                | ExprKind::Continue
+                | ExprKind::Hole(_)
+                | ExprKind::Name(_)
+                | ExprKind::QualifiedFunction(_)
+                | ExprKind::TypeFunction(..)
+                | ExprKind::DynDispatch { .. } => false,
+            }
+        }
+        let in_constraint = |c: &ConstraintExpr| {
+            in_type(&c.ty)
+                || c.extra_args.iter().any(in_type)
+                || matches!(&c.name, ConstraintName::Function(_, Some(ty)) if in_type(ty))
+        };
+        let in_fn = |f: &FunctionDecl| {
+            f.parameters.iter().any(|p| in_type(&p.ty))
+                || in_type(&f.result)
+                || f.constraints.iter().any(in_constraint)
+                || in_expr(&f.body)
+                || f.contracts.iter().any(|c| in_expr(&c.condition))
+        };
+        let in_sig = |s: &SignatureDecl| {
+            s.parameters.iter().any(in_type)
+                || in_type(&s.result)
+                || s.constraints.iter().any(in_constraint)
+        };
+        let in_objc = |m: &ObjcMember| m.parameters.iter().any(in_type) || in_type(&m.result);
+        self.type_aliases.iter().any(|a| in_type(&a.target))
+            || self
+                .constants
+                .iter()
+                .any(|c| in_type(&c.ty) || in_expr(&c.value))
+            || self.externs.iter().any(in_sig)
+            || self.extern_interfaces.iter().any(|i| {
+                in_type(&i.base)
+                    || i.methods
+                        .iter()
+                        .any(|m| m.parameters.iter().any(in_type) || in_type(&m.result))
+            })
+            || self.extern_classes.iter().any(|c| {
+                in_type(&c.base) || c.protocols.iter().any(in_type) || c.members.iter().any(in_objc)
+            })
+            || self
+                .extern_categories
+                .iter()
+                .any(|c| in_type(&c.class) || c.members.iter().any(in_objc))
+            || self
+                .extern_protocols
+                .iter()
+                .any(|p| p.bases.iter().any(in_type) || p.members.iter().any(in_objc))
+            || self
+                .records
+                .iter()
+                .any(|r| r.fields.iter().any(|f| in_type(&f.ty)))
+            || self.unions.iter().any(|u| {
+                u.cases
+                    .iter()
+                    .any(|c| c.payload.as_ref().is_some_and(in_type))
+            })
+            || self.functions.iter().any(in_fn)
+            || self.classes.iter().any(|c| {
+                c.superclasses.iter().any(in_constraint)
+                    || c.methods.iter().any(in_sig)
+                    || c.defaults.iter().any(|d| in_expr(&d.body))
+            })
+            || self.instances.iter().any(|i| {
+                in_type(&i.ty)
+                    || i.extra_args.iter().any(in_type)
+                    || i.constraints.iter().any(in_constraint)
+                    || i.methods.iter().any(|m| in_expr(&m.body))
+            })
+            || self.tests.iter().any(|t| in_expr(&t.body))
+            || self.benches.iter().any(|b| in_expr(&b.body))
+            || self.entry.as_ref().is_some_and(in_expr)
+            || self.dyn_types.iter().any(in_type)
     }
 }
 
@@ -977,6 +1396,65 @@ impl CfgPredicate {
             CfgPredicate::Not(predicate) => !predicate.eval(profile),
         }
     }
+}
+
+impl std::fmt::Display for CfgPredicate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CfgPredicate::Equals(key, value) => write!(f, "{} = \"{value}\"", key.name()),
+            CfgPredicate::All(predicates) => {
+                f.write_str("all(")?;
+                for (index, predicate) in predicates.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{predicate}")?;
+                }
+                f.write_str(")")
+            }
+            CfgPredicate::Any(predicates) => {
+                f.write_str("any(")?;
+                for (index, predicate) in predicates.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{predicate}")?;
+                }
+                f.write_str(")")
+            }
+            CfgPredicate::Not(inner) => write!(f, "not({inner})"),
+        }
+    }
+}
+
+/// Formats the `@cfg(...)` attributes on one declaration for diagnostics (E37).
+pub fn format_cfg_predicates(predicates: &[CfgPredicate]) -> String {
+    predicates
+        .iter()
+        .map(|predicate| format!("@cfg({predicate})"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One top-level declaration excluded by `@cfg(...)`, kept for diagnostics only (E37).
+#[derive(Clone, Debug)]
+pub struct ExcludedCfg {
+    pub name: String,
+    pub condition: String,
+    pub span: Span,
+    pub is_type: bool,
+    pub public: bool,
+}
+
+/// Diagnostics-only `@cfg(...)` metadata produced by `Program::filter_cfg_with_diagnostics` (E37).
+/// Never stored in the frontend cache, dependency summaries, IR, or interface hashes.
+#[derive(Clone, Debug, Default)]
+pub struct CfgDiagnostics {
+    pub target: Option<TargetProfile>,
+    /// Active `@cfg(...)` condition text by declaration name `Span::start`.
+    pub active: std::collections::BTreeMap<usize, String>,
+    /// Declarations excluded on `target`.
+    pub excluded: Vec<ExcludedCfg>,
 }
 
 /// The top-level declaration that `@cfg` attributes apply to (E32): the list of `Program` that

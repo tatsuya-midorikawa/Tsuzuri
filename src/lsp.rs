@@ -2457,15 +2457,32 @@ impl ModuleNames {
     }
 
     /// The module keys of `sources`, sources of `project` that may include those of other
-    /// targets (E31, `Project::inactive`): `resolve` and `key` take indices into `sources`.
-    pub(crate) fn of_sources(project: &Project, sources: &[&crate::driver::SourceFile]) -> Self {
-        Self::build(project, sources, None)
+    /// targets (E31, `Project::inactive`), evaluating `@cfg(...)` on `using` headers for `target`
+    /// and excluding sources filtered out by `[sources]` for `target` while preserving indices
+    /// into `sources` (E37).
+    pub(crate) fn of_sources_for_target(
+        project: &Project,
+        sources: &[&crate::driver::SourceFile],
+        target: crate::target::TargetProfile,
+        selected: Option<&[bool]>,
+    ) -> Self {
+        Self::build_for_target(project, sources, None, target, selected)
     }
 
     fn build(
         project: &Project,
         project_sources: &[&crate::driver::SourceFile],
         prev: Option<(&Project, &Self)>,
+    ) -> Self {
+        Self::build_for_target(project, project_sources, prev, project.target, None)
+    }
+
+    fn build_for_target(
+        project: &Project,
+        project_sources: &[&crate::driver::SourceFile],
+        prev: Option<(&Project, &Self)>,
+        target: crate::target::TargetProfile,
+        selected: Option<&[bool]>,
     ) -> Self {
         let headers: Vec<_> = project_sources
             .iter()
@@ -2482,7 +2499,7 @@ impl ModuleNames {
                     {
                         prev_hdr.clone()
                     } else {
-                        crate::declared_header(&source.text, source.edition, project.target)
+                        crate::declared_header(&source.text, source.edition, target)
                     }
                 }
                 ModuleOrigin::Std => (None, Vec::new()),
@@ -2493,21 +2510,27 @@ impl ModuleNames {
             .iter()
             .copied()
             .zip(&headers)
-            .map(|(source, (declared, _))| match source.origin {
-                ModuleOrigin::User => crate::module_identity(
-                    source.relative_path.to_str()?,
-                    declared.as_ref(),
-                    &source.namespace,
-                    project
-                        .scope(source)
-                        .map_or("", |scope| scope.instance.as_str()),
-                )
-                .ok(),
-                ModuleOrigin::Std => source
-                    .path
-                    .to_str()
-                    .and_then(crate::stdlib::module_name)
-                    .map(|name| (name.to_owned(), crate::stdlib::NAMESPACE.to_owned())),
+            .enumerate()
+            .map(|(idx, (source, (declared, _)))| {
+                if selected.is_some_and(|flags| !flags[idx]) {
+                    return None;
+                }
+                match source.origin {
+                    ModuleOrigin::User => crate::module_identity(
+                        source.relative_path.to_str()?,
+                        declared.as_ref(),
+                        &source.namespace,
+                        project
+                            .scope(source)
+                            .map_or("", |scope| scope.instance.as_str()),
+                    )
+                    .ok(),
+                    ModuleOrigin::Std => source
+                        .path
+                        .to_str()
+                        .and_then(crate::stdlib::module_name)
+                        .map(|name| (name.to_owned(), crate::stdlib::NAMESPACE.to_owned())),
+                }
             })
             .chain(
                 unloaded

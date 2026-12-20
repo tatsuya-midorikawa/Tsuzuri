@@ -4809,6 +4809,13 @@ struct Names {
     module_packages: BTreeMap<String, usize>,
     /// E36: the manifest package name of each dependency package, by `PackageScope::index`.
     package_names: BTreeMap<usize, String>,
+    /// E37 Item 1: first declaration spans for duplicate-name diagnostics (`E1001`).
+    decl_spans: BTreeMap<String, Span>,
+    /// E37 Items 1 & 2: diagnostics-only `@cfg(...)` metadata (active conditions by
+    /// `(source_index, name_span_start)`, excluded declarations with module key, and target).
+    cfg_target: Option<crate::target::TargetProfile>,
+    cfg_active: BTreeMap<(Option<usize>, usize), String>,
+    cfg_excluded: Vec<(String, crate::syntax::ExcludedCfg)>,
     /// The namespaces that each module's `using` declarations import, by key.
     module_usings: BTreeMap<String, Vec<String>>,
     builders: BTreeMap<String, BTreeSet<String>>,
@@ -5836,6 +5843,7 @@ pub(crate) fn check_modules_with_capture(
         editor,
         None,
         None,
+        None,
     )
 }
 
@@ -5849,6 +5857,7 @@ pub(crate) fn check_modules_with_capture_std(
     editor: Option<&mut EditorCheck>,
     embedded_std_from: Option<usize>,
     source_inputs: Option<&[crate::SourceInput<'_>]>,
+    cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
 ) -> Result<CheckedModule, DiagnosticSet> {
     check_modules_with_capture_std_owned(
         modules,
@@ -5860,6 +5869,7 @@ pub(crate) fn check_modules_with_capture_std(
         editor,
         embedded_std_from,
         source_inputs,
+        cfg_diagnostics,
     )
 }
 
@@ -5877,6 +5887,7 @@ pub(crate) fn check_modules_with_capture_std_owned(
     editor: Option<&mut EditorCheck>,
     embedded_std_from: Option<usize>,
     source_inputs: Option<&[crate::SourceInput<'_>]>,
+    cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
 ) -> Result<CheckedModule, DiagnosticSet> {
     let mut diagnostics = Diagnostics::new(0);
     let mut multiline_candidates = Vec::new();
@@ -5894,6 +5905,7 @@ pub(crate) fn check_modules_with_capture_std_owned(
         None,
         source_inputs,
         source_inputs.is_some().then_some(&mut multiline_candidates),
+        cfg_diagnostics,
     ) {
         Ok(module) => Ok(module),
         Err(error) => {
@@ -5973,6 +5985,7 @@ fn build_std_template_inner(
         Some(&mut slot),
         None,
         None,
+        None,
     )
     .ok()?;
     if !diagnostics.is_empty() {
@@ -5997,6 +6010,7 @@ fn check_modules_collect(
     std_template_out: Option<&mut Option<std_template::StdCheckedTemplate>>,
     source_inputs: Option<&[crate::SourceInput<'_>]>,
     mut multiline_candidates: Option<&mut Vec<crate::hints::MultilineCallCandidate>>,
+    cfg_diagnostics: Option<&[crate::syntax::CfgDiagnostics]>,
 ) -> Result<CheckedModule, Diagnostic> {
     let check_time = std_template_out
         .is_none()
@@ -6073,6 +6087,21 @@ fn check_modules_collect(
         .filter(|input| input.origin == ModuleOrigin::User && input.orphan_as_dependency)
         .map(|input| input.name.to_owned())
         .collect();
+    if let Some(entries) = cfg_diagnostics {
+        for (source, (module, cfg)) in modules.iter().zip(entries).enumerate() {
+            if names.cfg_target.is_none() {
+                names.cfg_target = cfg.target;
+            }
+            for (&start, text) in &cfg.active {
+                names.cfg_active.insert((Some(source), start), text.clone());
+            }
+            for excluded in &cfg.excluded {
+                names
+                    .cfg_excluded
+                    .push((module.name.to_owned(), excluded.clone()));
+            }
+        }
+    }
     let mut sources: BTreeMap<&str, (usize, ModuleOrigin)> = BTreeMap::new();
     for (source, module) in modules.iter().enumerate() {
         if diagnostics.is_full() {
@@ -6781,9 +6810,10 @@ fn check_modules_collect(
                     other_module == module && other.name.text == record.name.text
                 })
                 .map(|(_, other)| other.name.span);
-            diagnostics.push(duplicate_of(&record.name, first));
+            diagnostics.push(names.duplicate_with(&record.name, first));
             continue;
         }
+        names.decl_spans.insert(qualified.clone(), record.name.span);
         names.record_names.push(qualified.clone());
         names
             .record_aliases
@@ -6816,9 +6846,10 @@ fn check_modules_collect(
                 || names.records.contains_key(&qualified)
                 || names.handles.insert(qualified.clone(), info).is_some()
             {
-                diagnostics.push(duplicate(&handle.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &handle.name));
                 continue;
             }
+            names.decl_spans.insert(qualified.clone(), handle.name.span);
             names.handle_kinds.push(handle.kind);
             names
                 .handle_aliases
@@ -6845,9 +6876,10 @@ fn check_modules_collect(
                 || names.records.contains_key(&qualified)
                 || names.handles.insert(qualified.clone(), info).is_some()
             {
-                diagnostics.push(duplicate(&class.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &class.name));
                 continue;
             }
+            names.decl_spans.insert(qualified.clone(), class.name.span);
             names.handle_kinds.push(if class.sync.is_some() {
                 HandleKind::ObjcSync
             } else if class.main.is_some() {
@@ -6876,9 +6908,12 @@ fn check_modules_collect(
                 || names.records.contains_key(&qualified)
                 || names.handles.insert(qualified.clone(), info).is_some()
             {
-                diagnostics.push(duplicate(&protocol.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &protocol.name));
                 continue;
             }
+            names
+                .decl_spans
+                .insert(qualified.clone(), protocol.name.span);
             names.handle_kinds.push(HandleKind::ObjcLocal);
             names
                 .handle_aliases
@@ -6901,9 +6936,10 @@ fn check_modules_collect(
                 || names.records.contains_key(&qualified)
                 || names.handles.insert(qualified.clone(), info).is_some()
             {
-                diagnostics.push(duplicate(&iface.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &iface.name));
                 continue;
             }
+            names.decl_spans.insert(qualified.clone(), iface.name.span);
             names.handle_kinds.push(HandleKind::Interface);
             names
                 .handle_aliases
@@ -6982,9 +7018,10 @@ fn check_modules_collect(
                     "_" | "Array" | "Vec" | "FnPtr" | "Rc" | "Arc"
                 )
             {
-                diagnostics.push(duplicate(&class.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &class.name));
                 continue;
             }
+            names.decl_spans.insert(qualified.clone(), class.name.span);
             names.classes.insert(qualified.clone());
             names
                 .class_aliases
@@ -7008,9 +7045,10 @@ fn check_modules_collect(
                 || names.classes.contains(&qualified)
                 || names.type_aliases.contains_key(&qualified)
             {
-                diagnostics.push(duplicate(&alias.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &alias.name));
                 continue;
             }
+            names.decl_spans.insert(qualified.clone(), alias.name.span);
             if !starts_uppercase(&alias.name.text) {
                 diagnostics.push(Diagnostic::of(
                     DiagnosticKind::TypeNameCase,
@@ -7539,7 +7577,11 @@ fn check_modules_collect(
             || names.cases.contains_key(&qualified)
             || names.functions.insert(qualified.clone(), info).is_some()
         {
-            diagnostics.push(duplicate(&function.name));
+            diagnostics.push(names.duplicate_decl(&qualified, &function.name));
+        } else {
+            names
+                .decl_spans
+                .insert(qualified.clone(), function.name.span);
         }
     }
     names.flush_renamed(diagnostics).check()?;
@@ -10747,8 +10789,9 @@ fn collect_unions(
                 || names.unions.contains_key(&qualified)
                 || names.handles.contains_key(&qualified)
             {
-                return Err(duplicate(name));
+                return Err(names.duplicate_decl(&qualified, name));
             }
+            names.decl_spans.insert(qualified.clone(), name.span);
             names.unions.insert(
                 qualified.clone(),
                 NameInfo {
@@ -10824,8 +10867,9 @@ fn collect_unions(
                     || names.handles.contains_key(&qualified)
                     || names.cases.contains_key(&qualified)
                 {
-                    return Err(duplicate(name));
+                    return Err(names.duplicate_decl(&qualified, name));
                 }
+                names.decl_spans.insert(qualified.clone(), name.span);
                 names.cases.insert(
                     qualified.clone(),
                     CaseInfo {

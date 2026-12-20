@@ -1687,9 +1687,12 @@ pub(in crate::check) fn resolve_objc_classes(
                 || names.type_aliases.contains_key(&qualified)
                 || names.objc.categories.contains_key(&qualified)
             {
-                diagnostics.push(duplicate(&category.name));
+                diagnostics.push(names.duplicate_decl(&qualified, &category.name));
                 continue;
             }
+            names
+                .decl_spans
+                .insert(qualified.clone(), category.name.span);
             let TypeExprKind::Named(class_name) = &category.class.kind else {
                 unreachable!("the parser reads the class of an extern category as a name")
             };

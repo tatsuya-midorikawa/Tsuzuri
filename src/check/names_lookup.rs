@@ -154,6 +154,84 @@ impl Names {
             .is_none_or(|package| self.in_sight(package, target))
     }
 
+    /// E37 Item 1: `duplicate_of` using the span recorded in `decl_spans`, adding a note when both
+    /// declarations carry `@cfg(...)` conditions that hold for the current target.
+    pub(in crate::check) fn duplicate_decl(&self, qualified: &str, name: &Ident) -> Diagnostic {
+        let first = self.decl_spans.get(qualified).copied();
+        self.duplicate_with(name, first)
+    }
+
+    pub(in crate::check) fn duplicate_with(&self, name: &Ident, first: Option<Span>) -> Diagnostic {
+        let mut error = duplicate_of(name, first);
+        if let Some(first_span) = first
+            && let Some(target) = self.cfg_target
+            && let Some(first_cfg) = self.cfg_active.get(&(first_span.source, first_span.start))
+            && let Some(second_cfg) = self.cfg_active.get(&(name.span.source, name.span.start))
+        {
+            error = error.related(
+                RelatedRole::Note,
+                format!(
+                    "both {first_cfg} and {second_cfg} hold for {}",
+                    target.cache_key()
+                ),
+                name.span,
+            );
+        }
+        error
+    }
+
+    /// E37 Item 2: returns help text and declaration span when a missing name matches a
+    /// declaration excluded by `@cfg(...)` in the same package (or an in-sight module).
+    pub(in crate::check) fn excluded_cfg_help(
+        &self,
+        requester: &str,
+        name: &str,
+        is_type: bool,
+    ) -> Option<(String, Span)> {
+        let target = self.cfg_target?;
+        let requester_owner = self.owner(requester);
+        let qualified_target = name
+            .rsplit_once('.')
+            .map(|(m, member)| (self.module_path(requester, m), m, member));
+        let matches = |entry: &crate::syntax::ExcludedCfg, module_key: &str| {
+            if entry.is_type != is_type || (module_key != requester && !entry.public) {
+                return false;
+            }
+            match qualified_target {
+                Some((Some(target_key), _, member)) => {
+                    entry.name == member && module_key == target_key
+                }
+                Some((None, m, member)) => {
+                    entry.name == member
+                        && crate::package::without_instance(&self.module_display(module_key)) == m
+                }
+                None => entry.name == name,
+            }
+        };
+        let found = self
+            .cfg_excluded
+            .iter()
+            .find(|(module_key, entry)| module_key == requester && matches(entry, module_key))
+            .or_else(|| {
+                self.cfg_excluded.iter().find(|(module_key, entry)| {
+                    self.owner(module_key) == requester_owner && matches(entry, module_key)
+                })
+            })
+            .or_else(|| {
+                self.cfg_excluded.iter().find(|(module_key, entry)| {
+                    self.in_sight_module(requester, module_key) && matches(entry, module_key)
+                })
+            })?;
+        Some((
+            format!(
+                "'{name}' is declared under {}, which does not hold for {}",
+                found.1.condition,
+                target.cache_key()
+            ),
+            found.1.span,
+        ))
+    }
+
     /// E36: formats the help message when `target_module` is declared in a package outside
     /// `requester`'s `[dependencies]`. Returns `None` for single-package programs or in-sight
     /// modules so existing diagnostics stay byte-identical.
@@ -1161,6 +1239,15 @@ impl Names {
                 );
                 if let Some(help) = self.out_of_scope_type_help(module, &head.text) {
                     error = error.with_help(help);
+                } else if let Some((help, declared)) =
+                    self.excluded_cfg_help(module, &head.text, true)
+                {
+                    error.fixes.clear();
+                    error = error.with_help(help).related(
+                        RelatedRole::DeclaredHere,
+                        "declared here",
+                        declared,
+                    );
                 }
                 Err(error)
             }
@@ -1232,7 +1319,18 @@ impl Names {
                         find::with_suggestions(unknown, name, span, &self.type_pool(module));
                     match self.out_of_scope_type_help(module, name) {
                         Some(help) => unknown.with_help(help),
-                        None => unknown,
+                        None => match self.excluded_cfg_help(module, name, true) {
+                            Some((help, declared)) => {
+                                let mut unknown = unknown;
+                                unknown.fixes.clear();
+                                unknown.with_help(help).related(
+                                    RelatedRole::DeclaredHere,
+                                    "declared here",
+                                    declared,
+                                )
+                            }
+                            None => unknown,
+                        },
                     }
                 } else {
                     unknown
