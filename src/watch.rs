@@ -27,26 +27,65 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::check::ModuleOrigin;
 use crate::driver::{self, Project, SourceError, TargetProfile};
+use crate::package::SourcesSettings;
 use crate::resident::{FileStamp, STAMP_SHOWS_WRITES};
 
 /// How often the stamps of the watched files are compared.
 pub const POLL: Duration = Duration::from_millis(100);
 /// Every this many polls (1 s) the directories are scanned for added and removed files.
 pub const DISCOVER_EVERY: u32 = 10;
+/// Every this many polls (5 s) `.tzlib` archives are re-hashed when stamps cannot show every write.
+const ARCHIVE_VERIFY_EVERY: u32 = DISCOVER_EVERY * 5;
+
+/// What a watched entry is compared against.
+#[derive(Debug)]
+enum EntryContent {
+    Text(String),
+    /// A `.tzlib` package archive (input or path dependency), hashed rather than kept in memory.
+    Archive {
+        len: u64,
+        sha256: [u8; 32],
+    },
+}
 
 /// A watched file as the last run could have read it.
 #[derive(Debug)]
 struct Entry {
     stamp: Option<FileStamp>,
-    text: String,
+    content: EntryContent,
     /// Until this time the stamp does not prove that the file is as it was read: the file is read
     /// again then.
     verify_after: Option<SystemTime>,
+}
+
+/// Reads a regular `.tzlib` file up to `MAX_ARCHIVE_BYTES` and returns its length and SHA-256.
+fn archive_digest(path: &Path) -> Option<(u64, [u8; 32])> {
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = crate::cache::Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    let limit = crate::tzlib::MAX_ARCHIVE_BYTES as u64;
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        total = total.checked_add(count as u64)?;
+        if total > limit {
+            return None;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Some((total, hasher.finalize()))
 }
 
 /// The files that one run reads, and the directories that decide which files that is.
@@ -57,6 +96,9 @@ struct Observation {
     roots: Vec<PathBuf>,
     /// The root of the project itself, whose `Tsuzuri.lock` counts.
     project_root: PathBuf,
+    /// Cached `[sources]` per package root from the loaded manifests, so scans skip opening
+    /// `Tsuzuri.toml` after a successful load (GA39).
+    sources: BTreeMap<PathBuf, SourcesSettings>,
     /// What the scan found before the project was read, or why it could not scan.
     discovered: Result<BTreeSet<PathBuf>, String>,
     /// Why the project cannot be loaded, when it cannot (the text of its first error).
@@ -135,13 +177,25 @@ impl Watcher {
             if stamp == entry.stamp {
                 continue;
             }
-            let remembered = resident.remembered_source(path);
-            let compared = remembered.unwrap_or(&entry.text);
-            let same = stamp.is_some_and(|stamp| {
-                stamp.regular
-                    && stamp.len == compared.len() as u64
-                    && fs::read(path).is_ok_and(|bytes| bytes == compared.as_bytes())
-            });
+            let remembered = match &entry.content {
+                EntryContent::Text(_) => resident.remembered_source(path),
+                EntryContent::Archive { .. } => None,
+            };
+            let same = match &entry.content {
+                EntryContent::Text(text) => {
+                    let compared = remembered.unwrap_or(text);
+                    stamp.is_some_and(|stamp| {
+                        stamp.regular
+                            && stamp.len == compared.len() as u64
+                            && fs::read(path).is_ok_and(|bytes| bytes == compared.as_bytes())
+                    })
+                }
+                EntryContent::Archive { len, sha256 } => stamp.is_some_and(|stamp| {
+                    stamp.regular
+                        && stamp.len == *len
+                        && archive_digest(path) == Some((*len, *sha256))
+                }),
+            };
             if !same {
                 pending = true;
                 continue;
@@ -149,7 +203,9 @@ impl Watcher {
             if remembered.is_none() {
                 self.unsure.insert(path.clone());
             }
-            entry.text = compared.to_owned();
+            if let Some(compared) = remembered {
+                entry.content = EntryContent::Text(compared.to_owned());
+            }
             entry.stamp = stamp;
             entry.verify_after = FileStamp::verify_after(stamp, now);
         }
@@ -219,33 +275,51 @@ impl Watcher {
         let mut changed = Vec::new();
         for (path, entry) in &self.observation.files {
             let stamp = FileStamp::of(path);
+            // Avoid unconditional every-1s full re-reads of `.tzlib` archives on hosts without
+            // Unix ctime (Windows), to avoid constant up-to-64 MiB/s disk I/O; re-hash every
+            // `ARCHIVE_VERIFY_EVERY` polls (5 s) when `read_all` is set, and also on stamp
+            // changes, non-regular files, and `verify_after`.
+            let read_this = match entry.content {
+                EntryContent::Text(_) => read_all && scan,
+                EntryContent::Archive { .. } => read_all && self.polls % ARCHIVE_VERIFY_EVERY == 0,
+            };
             if stamp != entry.stamp
                 || stamp.is_some_and(|stamp| !stamp.regular)
                 || entry.verify_after.is_some_and(|time| now >= time)
-                || (read_all && scan)
+                || read_this
             {
                 changed.push(path.clone());
             }
         }
         if scan
-            && discover(&self.observation.roots, &self.observation.project_root)
-                != self.observation.discovered
+            && discover(
+                &self.observation.roots,
+                &self.observation.project_root,
+                Some(&self.observation.sources),
+            ) != self.observation.discovered
         {
             return true;
         }
         let mut absorbed = Vec::new();
         for path in changed {
             let entry = &self.observation.files[&path];
-            match fs::read(&path) {
-                Ok(bytes) if bytes == entry.text.as_bytes() => {
-                    let stamp = FileStamp::of(&path);
-                    // The stamp is that of a regular file, or the file was replaced by a link.
-                    if stamp.is_some_and(|stamp| !stamp.regular) {
-                        return true;
-                    }
-                    absorbed.push((path, stamp));
+            let unchanged = match &entry.content {
+                EntryContent::Text(text) => {
+                    fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes())
                 }
-                _ => return true,
+                EntryContent::Archive { len, sha256 } => {
+                    archive_digest(&path) == Some((*len, *sha256))
+                }
+            };
+            if unchanged {
+                let stamp = FileStamp::of(&path);
+                // The stamp is that of a regular file, or the file was replaced by a link.
+                if stamp.is_some_and(|stamp| !stamp.regular) {
+                    return true;
+                }
+                absorbed.push((path, stamp));
+            } else {
+                return true;
             }
         }
         for (path, stamp) in absorbed {
@@ -281,15 +355,23 @@ fn failure_text(error: &SourceError) -> String {
 }
 
 /// The sources and manifests that exist under `roots`, found by the walk that `Project::load`
-/// makes (hidden entries and the limits are the same). Only the manifests are opened, for the
-/// directories that their `[sources]` leave out of the walk (E31).
-fn discover(roots: &[PathBuf], project_root: &Path) -> Result<BTreeSet<PathBuf>, String> {
+/// makes (hidden entries and the limits are the same). When `cached_sources` is `None` (the
+/// initial scan or after a load failure), each root's `Tsuzuri.toml` is opened for its
+/// `[sources]` (E31); otherwise the cached settings from the loaded manifests are reused (GA39).
+fn discover(
+    roots: &[PathBuf],
+    project_root: &Path,
+    cached_sources: Option<&BTreeMap<PathBuf, SourcesSettings>>,
+) -> Result<BTreeSet<PathBuf>, String> {
     let mut found = BTreeSet::new();
     for root in roots {
         let manifest = root.join("Tsuzuri.toml");
-        let listed = fs::read_to_string(&manifest)
-            .map(|text| crate::package::sources_of(&text))
-            .unwrap_or_default();
+        let listed = match cached_sources {
+            Some(cached) => cached.get(root).cloned().unwrap_or_default(),
+            None => fs::read_to_string(&manifest)
+                .map(|text| crate::package::sources_of(&text))
+                .unwrap_or_default(),
+        };
         let sources =
             driver::collect_sources(root, roots, &listed).map_err(|error| failure_text(&error))?;
         found.extend(sources);
@@ -322,18 +404,23 @@ fn observe(
     } else {
         directory
     };
-    let (roots, project_root) = previous.map_or_else(
+    let (prev_roots, prev_project_root) = previous.map_or_else(
         || (vec![directory.clone()], directory.clone()),
         |previous| (previous.roots.clone(), previous.project_root.clone()),
     );
+    let cached_sources = previous
+        .filter(|previous| previous.failure.is_none())
+        .map(|previous| &previous.sources);
     // The stamps come before the read: a write between them shows as a different stamp.
-    let discovered = discover(&roots, &project_root);
+    let discovered = discover(&prev_roots, &prev_project_root, cached_sources);
     let mut stamps: BTreeMap<PathBuf, Option<FileStamp>> = BTreeMap::new();
     let known = discovered.iter().flatten();
     let before = previous
         .into_iter()
         .flat_map(|previous| previous.files.keys());
-    for path in known.chain(before) {
+    let archive_input = crate::tzlib::is_archive(input)
+        .then(|| fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
+    for path in known.chain(before).chain(archive_input.iter()) {
         stamps
             .entry(path.clone())
             .or_insert_with(|| FileStamp::of(path));
@@ -352,6 +439,7 @@ fn observe(
                 files: BTreeMap::new(),
                 roots: vec![directory.clone()],
                 project_root: directory,
+                sources: BTreeMap::new(),
                 discovered,
                 failure: Some(failure_text(&error)),
             };
@@ -364,8 +452,8 @@ fn observe(
         .chain(&project.inactive)
         .filter(|source| source.origin == ModuleOrigin::User);
     let mut files = BTreeMap::new();
-    // E28: the files of a `.tzlib` package are not stamped, and its root is not scanned: they
-    // are the content of the `.tzlib`, at paths that need not exist.
+    // E28: the virtual member files of a `.tzlib` package are not stamped, and its root is not
+    // scanned; the `.tzlib` files themselves are stamped and hashed below (GA39).
     for source in sources
         .chain(&project.manifests)
         .filter(|source| project.file_of(source) == source.path)
@@ -379,18 +467,47 @@ fn observe(
             source.path.clone(),
             Entry {
                 stamp,
-                text: source.text.clone(),
+                content: EntryContent::Text(source.text.clone()),
                 verify_after,
             },
         );
     }
-    let mut roots: BTreeSet<PathBuf> = project
+    for archive in &project.archive_files {
+        let (stamp, verify_after) = match stamps.get(archive) {
+            Some(stamp) => (*stamp, FileStamp::verify_after(*stamp, started)),
+            None => (FileStamp::of(archive), Some(started)),
+        };
+        let content = match archive_digest(archive) {
+            Some((len, sha256)) => EntryContent::Archive { len, sha256 },
+            None => EntryContent::Archive {
+                len: u64::MAX,
+                sha256: [0; 32],
+            },
+        };
+        files.insert(
+            archive.clone(),
+            Entry {
+                stamp,
+                content,
+                verify_after,
+            },
+        );
+    }
+    let mut cached = BTreeMap::new();
+    let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
+    for manifest in project
         .manifests
         .iter()
         .filter(|manifest| manifest.relative_path == Path::new("Tsuzuri.toml"))
-        .filter_map(|manifest| manifest.path.parent().map(Path::to_path_buf))
-        .filter(|root| !project.archives.contains_key(root))
-        .collect();
+    {
+        if let Some(root) = manifest.path.parent()
+            && !project.archives.contains_key(root)
+        {
+            let root = root.to_path_buf();
+            cached.insert(root.clone(), crate::package::sources_of(&manifest.text));
+            roots.insert(root);
+        }
+    }
     if roots.is_empty() {
         roots.insert(directory.clone());
     }
@@ -398,10 +515,30 @@ fn observe(
         .root_package
         .as_ref()
         .map_or(directory, |package| package.root.clone());
+    let roots: Vec<PathBuf> = roots.into_iter().collect();
+    // Reconcile pre-load `discovered` with newly loaded `[sources]`, keeping only paths already
+    // discovered or read by `Project::load` so concurrent additions during load are not swallowed.
+    let discovered = if cached_sources != Some(&cached)
+        || roots != prev_roots
+        || project_root != prev_project_root
+    {
+        let post = discover(&roots, &project_root, Some(&cached));
+        match (discovered, post) {
+            (Ok(pre_set), Ok(post_set)) => Ok(post_set
+                .into_iter()
+                .filter(|path| pre_set.contains(path) || files.contains_key(path))
+                .collect()),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(_), post) => post,
+        }
+    } else {
+        discovered
+    };
     Observation {
         files,
-        roots: roots.into_iter().collect(),
+        roots,
         project_root,
+        sources: cached,
         discovered,
         failure: None,
     }
@@ -468,13 +605,41 @@ mod tests {
         assert_eq!(watcher.observation.failure, None);
         assert_eq!(
             watcher.observation.files.keys().collect::<Vec<_>>(),
-            [&root.join("Main.tz"), &root.join("Tsuzuri.toml")]
+            [
+                &root.join("Main.tz"),
+                &root.join("Tsuzuri.toml"),
+                &root.join("numbers.tzlib"),
+            ]
         );
         assert_eq!(watcher.observation.roots, std::slice::from_ref(&root));
         assert!(watcher.observation.discovered.is_ok());
         let later = SystemTime::now() + RACY * 2;
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY * 2));
-        // A source that is added to the application is still found.
+        // Rewriting the `.tzlib` with identical bytes does not trigger a change.
+        let bytes = fs::read(root.join("numbers.tzlib")).unwrap();
+        set_modified(&root.join("numbers.tzlib"), later);
+        assert!(!watcher.poll(later));
+        // Replacing the `.tzlib` with different bytes triggers a change.
+        let changed_numbers = BTreeMap::from([
+            (
+                "Tsuzuri.toml".to_owned(),
+                "[package]\nname = \"numbers\"\nversion = \"0.1.0\"\n".to_owned(),
+            ),
+            (
+                "One.tz".to_owned(),
+                "def one :: i64\nfn one = 2\n".to_owned(),
+            ),
+        ]);
+        fs::write(
+            root.join("numbers.tzlib"),
+            crate::tzlib::Archive::encode(&changed_numbers).unwrap(),
+        )
+        .unwrap();
+        assert!(watcher.poll(later));
+        // Restore identical bytes and confirm added sources in the app are still discovered.
+        fs::write(root.join("numbers.tzlib"), &bytes).unwrap();
+        let mut watcher = Watcher::new(&root, false);
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
         fs::write(root.join("Extra.tz"), "let x = 1\n").unwrap();
         assert!(polls(&mut watcher, later, DISCOVER_EVERY));
     }
@@ -503,10 +668,10 @@ mod tests {
         );
         let (_temporary, root) = project();
         let watcher = Watcher::new(&root, false);
-        assert_eq!(
-            watcher.observation.files[&root.join("Main.tz")].text,
-            "42\n"
-        );
+        assert!(matches!(
+            &watcher.observation.files[&root.join("Main.tz")].content,
+            EntryContent::Text(text) if text == "42\n"
+        ));
         assert_eq!(watcher.observation.roots, std::slice::from_ref(&root));
     }
 
@@ -677,12 +842,14 @@ mod tests {
         assert!(!watcher.poll(later));
         // The text of the snapshot is not the file's, and the stamp is: as on a file system whose
         // stamp a program can set back.
-        watcher.observation.files.get_mut(&path).unwrap().text = "41\n".into();
+        watcher.observation.files.get_mut(&path).unwrap().content =
+            EntryContent::Text("41\n".into());
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY - 2));
         assert!(watcher.poll_with(later, true));
         let mut watcher = Watcher::new(&root, false);
         assert!(!watcher.poll(later));
-        watcher.observation.files.get_mut(&path).unwrap().text = "41\n".into();
+        watcher.observation.files.get_mut(&path).unwrap().content =
+            EntryContent::Text("41\n".into());
         // `poll` reads every file at the scan only where a stamp cannot show every write.
         assert_eq!(
             polls(&mut watcher, later, 3 * DISCOVER_EVERY),
@@ -700,7 +867,7 @@ mod tests {
         // A file written a moment before it was read is read again after the window ...
         entry.verify_after = Some(time + RACY);
         // ... and what it holds then is compared: a different text is a change.
-        entry.text = "41\n".into();
+        entry.content = EntryContent::Text("41\n".into());
         assert!(!watcher.poll(time + RACY - Duration::from_millis(1)));
         assert!(watcher.poll(time + RACY));
         // The same text clears the mark.
@@ -922,10 +1089,148 @@ mod tests {
             watcher.wait_for_change()
         };
         assert_eq!(waited, Wait::Changed);
-        assert_eq!(
-            watcher.observation.files[&root.join("Main.tz")].text,
-            "4242\n",
+        assert!(
+            matches!(
+                &watcher.observation.files[&root.join("Main.tz")].content,
+                EntryContent::Text(text) if text == "4242\n"
+            ),
             "the snapshot for the next run is taken"
         );
+    }
+
+    #[test]
+    fn replacing_an_input_tzlib_triggers_a_change_but_identical_rewrite_does_not() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let archive_path = temporary.path.join("lib.tzlib");
+        let make = |body: &str| {
+            let files = BTreeMap::from([
+                (
+                    "Tsuzuri.toml".to_owned(),
+                    "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n".to_owned(),
+                ),
+                ("One.tz".to_owned(), format!("def one :: i64 = {body}\n")),
+            ]);
+            crate::tzlib::Archive::encode(&files).unwrap()
+        };
+        let bytes = make("1");
+        fs::write(&archive_path, &bytes).unwrap();
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        set_modified(&archive_path, past);
+        let mut watcher = Watcher::new(&archive_path, false);
+        assert_eq!(watcher.observation.failure, None);
+        let canonical_archive = fs::canonicalize(&archive_path).unwrap();
+        assert!(watcher.observation.files.contains_key(&canonical_archive));
+        let later = SystemTime::now() + RACY * 2;
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
+        // Touch/rewrite identical bytes.
+        fs::write(&archive_path, &bytes).unwrap();
+        set_modified(&archive_path, past + Duration::from_secs(60));
+        assert!(!watcher.poll(later));
+        // Replace with new archive content.
+        fs::write(&archive_path, make("2")).unwrap();
+        set_modified(&archive_path, past + Duration::from_secs(120));
+        assert!(watcher.poll(later));
+    }
+
+    #[test]
+    fn read_all_rehashes_tzlib_periodically_even_when_stamp_does_not_change() {
+        let temporary = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let archive_path = temporary.path.join("lib.tzlib");
+        let make = |body: &str| {
+            let files = BTreeMap::from([
+                (
+                    "Tsuzuri.toml".to_owned(),
+                    "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n".to_owned(),
+                ),
+                ("One.tz".to_owned(), format!("def one :: i64 = {body}\n")),
+            ]);
+            crate::tzlib::Archive::encode(&files).unwrap()
+        };
+        let original = make("1");
+        let replaced = make("2");
+        assert_eq!(original.len(), replaced.len());
+        fs::write(&archive_path, &original).unwrap();
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        set_modified(&archive_path, past);
+        let mut watcher = Watcher::new(&archive_path, false);
+        assert_eq!(watcher.observation.failure, None);
+        // Rewrite with identical length and restored mtime, then keep the recorded stamp to model
+        // a host where stamps do not expose every rewrite (Windows).
+        fs::write(&archive_path, &replaced).unwrap();
+        set_modified(&archive_path, past);
+        let canonical_archive = fs::canonicalize(&archive_path).unwrap();
+        watcher
+            .observation
+            .files
+            .get_mut(&canonical_archive)
+            .unwrap()
+            .stamp = FileStamp::of(&canonical_archive);
+        let later = SystemTime::now() + RACY * 2;
+        let mut detected = false;
+        for _ in 0..ARCHIVE_VERIFY_EVERY {
+            if watcher.poll_with(later, true) {
+                detected = true;
+                break;
+            }
+        }
+        assert!(detected, "expected periodic archive re-hash to detect edit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_after_successful_load_does_not_open_manifest_and_observe_refreshes_sources() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temporary, root) = project();
+        let manifest = root.join("Tsuzuri.toml");
+        fs::write(
+            &manifest,
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\ncommon = [\"*\"]\nexcludes = [\"Scratch\"]\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("Scratch")).unwrap();
+        fs::write(root.join("Scratch/Extra.tz"), "def extra :: i64 = 1\n").unwrap();
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        set_modified(&manifest, past);
+        set_modified(&root.join("Main.tz"), past);
+        set_modified(&root.join("Scratch/Extra.tz"), past);
+        let mut watcher = Watcher::new(&root, false);
+        assert_eq!(watcher.observation.failure, None);
+        // Make `Tsuzuri.toml` unreadable and confirm cached `discover` succeeds without opening it.
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).unwrap();
+        let scanned = discover(
+            &watcher.observation.roots,
+            &watcher.observation.project_root,
+            Some(&watcher.observation.sources),
+        );
+        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(scanned, watcher.observation.discovered);
+        // Removing `excludes` reveals the existing `Scratch/Extra.tz`: one poll detects the
+        // manifest edit, `observe` reconciles `discovered` with loaded `[sources]`, and no
+        // spurious rerun follows.
+        fs::write(
+            &manifest,
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        set_modified(&manifest, past);
+        let later = SystemTime::now() + RACY * 2;
+        assert!(watcher.poll(later));
+        watcher.observation = observe(
+            &root,
+            false,
+            TargetProfile::host(),
+            Some(&watcher.observation),
+        );
+        assert_eq!(watcher.observation.failure, None);
+        assert!(
+            watcher
+                .observation
+                .discovered
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|path| path.ends_with("Extra.tz"))
+        );
+        assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
     }
 }
