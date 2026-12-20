@@ -5566,7 +5566,7 @@ fn https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch() {
     scratch.write(
         "bin/curl",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" '==' >> '{}'\nfor url; do :; done\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then output=\"$2\"; fi\n  shift\ndone\nfile='{}'/\"${{url##*/}}\"\nif [ -f \"$file\" ]; then\n  cp \"$file\" \"$output\"\nelse\n  echo 'curl: (22) The requested URL returned error: 404' >&2\n  exit 22\nfi\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" '==' >> '{}'\nfor url; do :; done\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then output=\"$2\"; fi\n  shift\ndone\nfile='{}'/\"${{url##*/}}\"\nif [ -f \"$file\" ]; then\n  if [ \"$output\" = \"-\" ]; then cat \"$file\"; else cp \"$file\" \"$output\"; fi\nelse\n  echo 'curl: (22) The requested URL returned error: 404' >&2\n  exit 22\nfi\n",
             log.display(),
             served.display()
         ),
@@ -5615,7 +5615,7 @@ fn https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch() {
     assert_eq!(arguments.len(), 1, "{arguments:?}");
     let arguments = &arguments[0];
     assert_eq!(
-        arguments[..12],
+        arguments[..],
         [
             "--globoff",
             "--proto",
@@ -5626,17 +5626,19 @@ fn https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch() {
             "--location",
             "--max-redirs",
             "5",
+            "--connect-timeout",
+            "30",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "60",
             "--max-filesize",
             "67108864",
-            "-o"
+            "-o",
+            "-",
+            &url,
         ]
     );
-    let store = fs::canonicalize(scratch.cache().join("packages")).unwrap();
-    let download = Path::new(&arguments[12]);
-    assert_eq!(download.file_name().unwrap(), "download.tzlib");
-    assert_eq!(download.parent().unwrap().parent().unwrap(), store);
-    assert!(!download.parent().unwrap().exists());
-    assert_eq!(&arguments[13..], std::slice::from_ref(&url));
     assert_eq!(store_entries(&scratch), ["tzlib"]);
     assert_eq!(
         fs::read_to_string(scratch.path("app/Tsuzuri.lock")).unwrap(),
@@ -5740,6 +5742,90 @@ fn https_tzlib_urls_are_downloaded_by_curl_and_only_by_fetch() {
         "package 'outer' was fetched over https and cannot use the file:// url of 'inner'",
     );
     assert!(!tzlib_store(&scratch, &inner_sha256).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn https_tzlib_download_stops_unbounded_stream_and_reports_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("tzlib-curl-limits");
+    let pid_file = scratch.path("curl.pid");
+    let endless = scratch.path("bin/curl-endless");
+    // Ignores `--max-filesize` and writes indefinitely to stdout, replacing the shell with `cat`.
+    scratch.write(
+        "bin/curl-endless",
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec cat /dev/zero\n",
+            pid_file.display()
+        ),
+    );
+    fs::set_permissions(&endless, fs::Permissions::from_mode(0o755)).unwrap();
+    let sha256 = "0".repeat(64);
+    let url = "https://example.org/dist/endless.tzlib";
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(&format!(
+            "endless = {{ tzlib = \"{url}\", sha256 = \"{sha256}\" }}\n"
+        )),
+    );
+    scratch.write("app/Main.tz", "def main :: unit -> i32 = \\() -> 0\n");
+
+    let output = scratch.here_with(&["fetch", "app"], &[("TSUZURI_CURL", &endless)]);
+    assert_error(
+        &output,
+        "E1017",
+        "the .tzlib exceeds a limit of this compiler: a .tzlib has at most 67108864 bytes",
+    );
+    assert_eq!(
+        kinds(&scratch.here_with(&["fetch", "app", "--json"], &[("TSUZURI_CURL", &endless)])),
+        ["tzlib_too_large"]
+    );
+    // No temporary directory or file stays in the package store.
+    assert_eq!(store_entries(&scratch), ["tzlib"]);
+    assert!(!tzlib_store(&scratch, &sha256).exists());
+    // Wait() reaped the stand-in after killing it.
+    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+    assert!(
+        !std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .unwrap()
+            .success(),
+        "stand-in pid {pid} is still alive"
+    );
+
+    let stalled = scratch.path("bin/curl-stalled");
+    scratch.write(
+        "bin/curl-stalled",
+        "#!/bin/sh\necho 'curl: (28) Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds' >&2\nexit 28\n",
+    );
+    fs::set_permissions(&stalled, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = scratch.here_with(&["fetch", "app"], &[("TSUZURI_CURL", &stalled)]);
+    assert_error(
+        &output,
+        "E2007",
+        &format!(
+            "cannot get the .tzlib at {url}: curl: (28) Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds; check the url and network access"
+        ),
+    );
+    assert_eq!(
+        kinds(&scratch.here_with(&["fetch", "app", "--json"], &[("TSUZURI_CURL", &stalled)])),
+        ["tzlib_download_failed"]
+    );
+
+    let too_big = scratch.path("bin/curl-max-filesize");
+    scratch.write("bin/curl-max-filesize", "#!/bin/sh\nexit 63\n");
+    fs::set_permissions(&too_big, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = scratch.here_with(&["fetch", "app"], &[("TSUZURI_CURL", &too_big)]);
+    assert_error(
+        &output,
+        "E1017",
+        "the .tzlib exceeds a limit of this compiler: a .tzlib has at most 67108864 bytes",
+    );
+    assert_eq!(
+        kinds(&scratch.here_with(&["fetch", "app", "--json"], &[("TSUZURI_CURL", &too_big)])),
+        ["tzlib_too_large"]
+    );
 }
 
 #[test]

@@ -978,6 +978,7 @@ pub(crate) fn git_command() -> Command {
         }
     }
     command
+        .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -1673,13 +1674,13 @@ fn file_url_path(url: &str, windows: bool) -> Option<Result<PathBuf, &'static st
 }
 
 /// Gets and verifies the `.tzlib` at `url` (E29). A `file:///` url names a regular file that is
-/// read where it is. An `https://` url is downloaded by curl into a temporary directory of the
-/// store that goes away with the file. curl takes the url as it is written (`--globoff`: `[`,
-/// `]`, `{`, and `}` are no patterns) and follows at most five redirects to other `https://`
-/// urls. What is read of the file is at most the size limit of a `.tzlib` and one byte; the
-/// download itself ends at that limit only where curl enforces `--max-filesize`, which before
-/// curl 8.4.0 needs a `Content-Length` from the server. Nothing is unpacked here: the caller
-/// compares the content hash with the one it expects first.
+/// read where it is. An `https://` url is downloaded by curl to standard output and copied into
+/// a temporary directory of the store that goes away with the file. curl takes the url as it is
+/// written (`--globoff`: `[`, `]`, `{`, and `}` are no patterns), follows at most five redirects
+/// to other `https://` urls, and stops on connect or stall timeouts. The compiler itself reads at
+/// most `MAX_ARCHIVE_BYTES + 1` bytes from curl's standard output regardless of curl's version
+/// or `Content-Length`, killing curl and reporting `E1017` (`tzlib_too_large`) if more arrive.
+/// Nothing is unpacked here: the caller compares the content hash with the one it expects first.
 fn download_tzlib(
     store: &Path,
     url: &str,
@@ -1691,6 +1692,7 @@ fn download_tzlib(
             format!("cannot get the .tzlib at {url}: {detail}; check the url and network access"),
         )
     };
+    let limit = crate::tzlib::MAX_ARCHIVE_BYTES as u64;
     let temporary;
     let path = match file_url_path(url, cfg!(windows)) {
         Some(path) => path.map_err(|reason| failed(reason.to_owned()))?,
@@ -1698,7 +1700,12 @@ fn download_tzlib(
             temporary =
                 TemporaryDirectory::new(store).map_err(|error| SourceError::new(store, error))?;
             let path = temporary.path.join("download.tzlib");
-            let output = Command::new(curl_program())
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|error| failed(error.to_string()))?;
+            let mut child = Command::new(curl_program())
                 .args([
                     "--globoff",
                     "--proto",
@@ -1709,28 +1716,84 @@ fn download_tzlib(
                     "--location",
                     "--max-redirs",
                     "5",
+                    "--connect-timeout",
+                    "30",
+                    "--speed-limit",
+                    "1",
+                    "--speed-time",
+                    "60",
                     "--max-filesize",
                 ])
-                .arg(crate::tzlib::MAX_ARCHIVE_BYTES.to_string())
-                .arg("-o")
-                .arg(&path)
+                .arg(limit.to_string())
+                .args(["-o", "-"])
                 .arg(url)
                 .stdin(Stdio::null())
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
                 .map_err(|error| {
                     failed(format!(
                         "curl did not start ({error}); install curl or set TSUZURI_CURL to it"
                     ))
                 })?;
-            if !output.status.success() {
-                let message = String::from_utf8_lossy(&output.stderr);
-                return Err(failed(
-                    message
-                        .lines()
-                        .map(str::trim)
-                        .rfind(|line| !line.is_empty())
-                        .map_or_else(|| format!("curl failed ({})", output.status), str::to_owned),
-                ));
+            let mut stdout = child.stdout.take().expect("piped standard output");
+            let stderr = child.stderr.take().expect("piped standard error");
+            let (copied, last_error) = std::thread::scope(|scope| {
+                let errors = scope.spawn(move || {
+                    let mut last = Vec::new();
+                    let mut line = Vec::new();
+                    let mut reader = BufReader::new(stderr);
+                    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                        if line.iter().any(|byte| !byte.is_ascii_whitespace()) {
+                            last.clear();
+                            last.extend_from_slice(&line);
+                        }
+                        line.clear();
+                    }
+                    last
+                });
+                let copied = io::copy(&mut (&mut stdout).take(limit + 1), &mut file);
+                if !copied.as_ref().is_ok_and(|written| *written <= limit) {
+                    let _ = child.kill();
+                }
+                drop(stdout);
+                (copied, errors.join().unwrap_or_default())
+            });
+            let status = child.wait();
+            drop(file);
+            let written = match copied {
+                Ok(written) => written,
+                Err(error) => {
+                    drop(temporary);
+                    return Err(failed(error.to_string()));
+                }
+            };
+            let too_large = || {
+                location.error(
+                    DiagnosticKind::TzlibTooLarge,
+                    format!(
+                        "the .tzlib exceeds a limit of this compiler: a .tzlib has at most {} bytes",
+                        crate::tzlib::MAX_ARCHIVE_BYTES
+                    ),
+                )
+            };
+            if written > limit {
+                drop(temporary);
+                return Err(too_large());
+            }
+            let status = status.map_err(|error| failed(error.to_string()))?;
+            if !status.success() {
+                if status.code() == Some(63) {
+                    drop(temporary);
+                    return Err(too_large());
+                }
+                let detail = String::from_utf8_lossy(&last_error).trim().to_owned();
+                let detail = if detail.is_empty() {
+                    format!("curl failed ({status})")
+                } else {
+                    detail
+                };
+                return Err(failed(detail));
             }
             path
         }
@@ -1743,10 +1806,7 @@ fn download_tzlib(
     // One byte more than a `.tzlib` may have, so that `Archive::decode` reports a larger file.
     let mut bytes = Vec::new();
     fs::File::open(&path)
-        .and_then(|file| {
-            file.take(crate::tzlib::MAX_ARCHIVE_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|error| failed(error.to_string()))?;
     crate::tzlib::Archive::decode(&bytes, location.span)
         .map_err(|error| SourceError::new(&location.manifest, error))
@@ -1862,6 +1922,21 @@ mod tests {
         assert!(
             message.contains("lists 'MacOS', but the directory in its commit is 'MACOS'"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn git_command_sets_low_speed_timeout() {
+        let command = git_command();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(4).any(
+                |window| window == ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"]
+            ),
+            "{args:?}"
         );
     }
 
