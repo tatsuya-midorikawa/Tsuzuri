@@ -41,9 +41,9 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
     if module.functions.is_empty() {
         return Cow::Borrowed(module);
     }
-    let recursive = escape::recursive_functions(module);
+    let mut recursive: Option<Vec<bool>> = None;
     let mut effects: Option<FusionEffects> = None;
-    let mut next_local = ce_inline::max_local_id_in_module(module).saturating_add(1);
+    let mut next_local: Option<usize> = None;
     let mut new_bodies: Vec<Option<TypedExpr>> = Vec::with_capacity(module.functions.len());
     let mut changed = false;
 
@@ -53,12 +53,15 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             new_bodies.push(None);
             continue;
         }
+        let rec = recursive.get_or_insert_with(|| escape::recursive_functions(module));
+        let next_id = next_local
+            .get_or_insert_with(|| ce_inline::max_local_id_in_module(module).saturating_add(1));
         let mut ctx = FusionCtx {
             module,
-            recursive: &recursive,
+            recursive: rec,
             effects: &mut effects,
             options,
-            next_local: &mut next_local,
+            next_local: next_id,
             fn_mutated: call_specialization::mutated_locals(func),
         };
         let mut body = func.body.clone();
