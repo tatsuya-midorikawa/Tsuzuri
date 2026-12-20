@@ -69,6 +69,7 @@ mod runtime_cache;
 mod self_tail;
 pub mod server;
 pub mod simd;
+pub mod specialization_report;
 pub mod stdlib;
 pub mod syntax;
 pub(crate) mod syntax_codec;

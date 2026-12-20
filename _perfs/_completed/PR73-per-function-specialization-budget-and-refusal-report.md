@@ -10,7 +10,7 @@
 | 後続 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
 | 関連 | [PR03](_completed/PR03-zero-cost-abstractions.md)（D5: 上限 1,024 と数え方を変えない。D9: 使い切ったプログラムだけ 2 回目を深さ優先で出力する）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（コールバックの特殊化）, [PB10](_completed/PB10-parallel-llvm-emit-and-direct-units.md)（関数の並列出力と、特殊化の要求の後決め）, [PB15](_completed/PB15-deduplicate-identical-generated-functions.md)（同じ生成関数の統合）, [PB33](_completed/PB33-on-demand-closure-adapters.md)（クロージャのアダプタの必要時の出力）, [PB07](_completed/PB07-incremental-codegen.md)（codegen unit）, [F15](../_features/_completed/F15-sequential-equivalent-data-parallel.md)（`check --report parallel`）, [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約で特殊化の要求が減ることを、このチケットの報告で確かめる） |
 | 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 状態 | done（Phase 1・Phase 2 実装完了。`--release` の S2/S4・PX08 計測および合成文書・台帳更新は親統合ブランチで実施） |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（予算は最適化の打ち切りで、打ち切った呼び出しの意味は今と同じである。報告は `check` の `--report` に値を 1 つ足すだけで、既定の出力を変えない。判断を D1〜D7 に記録する。新しい警告コードは足さない） |
 | 改善する劣位 | コールバックの特殊化（PR55）の予算は、プログラム全体で 1 つのカウンター（`MAX_SPECIALIZATIONS = 1024`、`src/call_specialization.rs:3`）である。使い切ると `request` が `None` を返し（`:203-216`）、呼び出し箇所は汎用の経路へ戻る。予算を取れる関数は出力の順で決まるので、ある関数が速いかどうかが、ほかのモジュールのコードの量で変わる。打ち切りを利用者に伝える出力はない（`refused` を読むのは、2 回目の出力を始める判定だけである） |
@@ -198,14 +198,14 @@
 
 ## 受け入れ条件
 
-- [ ] 「現状と計測」の `N = 400` に `Extra.tz` を足したプログラムで、`kernel399` が特殊化され、1 要素あたりの命令数が `Extra.tz` のないプログラムの 1.05 倍以内になる。
-- [ ] `N = 1100` のプログラムで、全関数が特殊化され、`kernel1099` の 1 要素あたりの命令数が `kernel0` の 1.05 倍以内になる（起票時は、大きい版で 17 倍）。
-- [ ] PX08 の `budget-last` の `last` の比が、`budget-first` の `first` の比の 1.05 倍以内になり（起票時は 6.87 と 1.01）、`budget-deep` の `last` が `-O3` で完走する。`-O0` の完走は [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の範囲で、このチケットの条件にしない。
-- [ ] 予算の中に収まるプログラムの出力 IR が、変更の前後でバイト一致する（S1）。
-- [ ] 1 つの本体に 257 件以上の要求があるプログラムで、ソースの順に先頭の 256 件が特殊化され、`check --report specialization` が残りの件数を報告する。
-- [ ] 並列の出力と逐次の出力、同じ入力の 2 回の出力で、IR と報告が一致する。
-- [ ] `N = 1100` の既定の `-O3` のビルド時間が S2 の範囲に、`benchmarks/run-build.mjs` が S4 の範囲に収まる。値を完了の記録に書く。
-- [ ] `--report parallel` の出力、`--report` のない `check` の出力が変わらない。
+- [ ] 「現状と計測」の `N = 400` に `Extra.tz` を足したプログラムで、`kernel399` が特殊化され、1 要素あたりの命令数が `Extra.tz` のないプログラムの 1.05 倍以内になる。（親統合ブランチの `--release` 計測で検証）
+- [ ] `N = 1100` のプログラムで、全関数が特殊化され、`kernel1099` の 1 要素あたりの命令数が `kernel0` の 1.05 倍以内になる（起票時は、大きい版で 17 倍）。（親統合ブランチの `--release` 計測で検証）
+- [ ] PX08 の `budget-last` の `last` の比が、`budget-first` の `first` の比の 1.05 倍以内になり（起票時は 6.87 と 1.01）、`budget-deep` の `last` が `-O3` で完走する。`-O0` の完走は [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の範囲で、このチケットの条件にしない。（親統合ブランチの `--release` 計測で検証）
+- [x] 予算の中に収まるプログラムの出力 IR が、変更の前後でバイト一致する（S1）。（`PR67` の既定変更を分離するため `TSUZURI_TAG_FACTS=off` で比較し、15/15 プロジェクト完全一致）
+- [x] 1 つの本体に 257 件以上の要求があるプログラムで、ソースの順に先頭の 256 件が特殊化され、`check --report specialization` が残りの件数を報告する。
+- [x] 並列の出力と逐次の出力、同じ入力の 2 回の出力で、IR と報告が一致する。
+- [ ] `N = 1100` の既定の `-O3` のビルド時間が S2 の範囲に、`benchmarks/run-build.mjs` が S4 の範囲に収まる。値を完了の記録に書く。（親統合ブランチの `--release` 計測で検証）
+- [x] `--report parallel` の出力、`--report` のない `check` の出力が変わらない。
 
 ## 落とし穴
 
@@ -233,3 +233,76 @@
 - **D5**（委任で決定）: 報告は `check --report specialization` にする。`--report parallel` と同じ形で、既定の出力を変えず、ビルドキャッシュに左右されず、同じ入力で同じ結果になる。`TSUZURI_TIME_PASSES` の JSON にキーを足す案は、時間の計測の出力を読む道具（`benchmarks/metrics.mjs`）に影響するので採らない。
 - **D6**（委任で決定）: Phase 2 のビルドの通知は、既存の `W2001`（ツールの通知）を使う。PGO のプロファイルが関数に合わなかったときの通知と同じ種類（最適化が一部に効かなかった）で、終了コードと `--deny-warnings` の判定を変えない。Phase 1 だけで閉じてもよい。
 - **D7**（委任で決定）: このチケットは [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) より先に入れ、PR70 の後の測り直しを条件にしない。PR70 は要求を出す前にクロージャを消すので、同じプログラムの要求は減る。予算の数え方は、残った要求に同じ規則で働く。
+
+## 実装と検証（2026-12-20）
+
+### 実装した Phase と手順
+
+- **Phase 1**:
+  - `src/call_specialization.rs`: `MAX_SPECIALIZATIONS` を `16_384` に引き上げ、`MAX_SPECIALIZATIONS_PER_BODY = 256`、`Limits`（`Copy`）、`RefusalLimit`（`Body` / `Program`）、`Refusal { caller, callee, limit }`、`SpecializationStats { workers, refusals, exhausted }`、`Specializations::new_with_limits`、`begin_body`、`stats` を追加した。`request_symbol` の先頭（並列の後決め登録より前）で本体ごとの異なるキー集合を判定し、逐次出力で全体上限により `request` が `None` を返したときは `RefusalLimit::Program` を記録する。
+  - `src/llvm/emitter_expr.rs`: `FunctionEmitter::new` の先頭で `specializations.begin_body(function_id)` を呼ぶ 1 行だけを追加した。
+  - `src/llvm_forward.rs`: 本体再出力（`Again`）時に `refusals_len` を保存・切り戻し、破棄した試行の拒否記録が重複しないようにした。
+  - `src/llvm.rs`: `Limits`・`Refusal`・`RefusalLimit`・`SpecializationStats` を再公開し、`Instrumentation::specialization_limits`、`WorkerFunctionChunk::refusals`、`emit_program_tracked_with_reachability_stats`、`pub fn specialization_report(&CheckedModule)` を追加し、`exhausted: &mut bool` を `stats: &mut SpecializationStats` に置換した。
+  - `src/specialization_report.rs`・`src/lib.rs`: `origin.parent` でモジュール名が `$` で始まらない関数へ帰属させ、`(caller, callee, limit)` ごとに集約・整列してテキストと JSON Lines（`tz-report-specialization/1`）を描画するモジュールを追加した（`parallel_report::Sources` を再利用）。
+  - `src/main.rs`: `report_parallel: bool` を `report: Option<Report>`（`Parallel` / `Specialization`）に置換し、`--help`・重複／未知／併用エラー検証・`check` の報告出力・`plain_analysis` / `can_use_input_cache` を更新した。
+- **Phase 2**:
+  - `src/llvm.rs`: スレッドローカル `LAST_SPECIALIZATION_REFUSALS`、`pub fn take_specialization_refusals()`、`specialization_refusal_notice(count)` を追加し、採用した出力（`emit_program_tracked_with_reachability_stats`・`emit_program_sections_direct`）の後に件数を保存する。`specialization_report` は元の値を退避・復元する。
+  - `src/driver.rs`（`build_complete_keyed`）: 開始時にクリア、コード生成後に取得し、`!cache_hit && specialization_refusals > 0` のとき `cache.store_entry` の前に `messages` へ追加する（キャッシュヒット時は保存済みの `cached.messages` を再利用し重複させない）。
+  - `src/test_runner.rs`: `tsuzuri test`（通常ランナー・単一デバッグランナー）でも拒否が 1 件以上あれば `messages` へ追加し、`W2001` のツール通知を 1 行出力する。
+
+### チケットからの変更点
+
+- `caller_fn.span` は `def probe` 行（3:1）ではなく `fn probe` の関数名（4:4）を指す。仕様どおり `caller` 関数の `span` の先頭を使用する。
+- `tests/specialization_report.rs` は edition 2027/2028 の既定規約で `probe` が直接 `apply` を特殊化するよう `def apply :: own (i64 -> i64) -> i64 -> i64` を使用した（借用引数だと 300 個のアダプタ本体が各 1 件を要求し、本体上限に達しない）。
+- `src/main.rs` では既存テスト互換のため同一指定時の重複メッセージを `"report parallel specified more than once"` 等に保ち、異なる値（`--report parallel --report specialization`）では `"only one --report may be specified"` を返す。
+- `tests/call_specialization.rs` の `specialization_budget_falls_back_instead_of_growing_unbounded` は、`call_specialization` を公開モジュールへ広げずに済む `llvm::Limits::default().per_body` を参照した。
+- `S1` は `PR67` の既定変更（全ケース網羅 `switch` の `unreachable` とタグ範囲事実）を分離するため、新バイナリ側で `TSUZURI_TAG_FACTS=off` を指定して `/Users/taz/Documents/github/Tsuzuri/target/perf/PW07-compiler/tsuzuri` と比較した。
+- `docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_features/README.md`・`_perfs/README.md` の再合成と `--release` の S2/S4・PX08 計測は親統合ブランチへ委譲した。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 成功（exit 0）
+- `node scripts/slot.mjs -- cargo clippy --workspace --all-targets -- -D warnings`: 成功（exit 0）
+- `node scripts/slot.mjs -- cargo build --locked --bin tsuzuri`: 成功（exit 0）
+- `cargo test --locked --test suite_codegen call_specialization::`: 19 passed; 0 failed
+- `cargo test --locked --test suite_codegen specialization_report::`: 4 passed; 0 failed（キャッシュヒット時の 1 回出力も確認）
+- `cargo test --locked --lib specialization_limits`: 3 passed; 0 failed
+- `cargo test --locked --bin tsuzuri parses_report`: 1 passed; 0 failed
+- `cargo test --locked --test suite_concurrency parallel_report::`: 13 passed; 0 failed
+- `cargo test --locked --test suite_stdlib arrays::pr39_array_fold_pipeline_falls_back_cleanly_past_specialization_limit`: 1 passed; 0 failed
+- `node scripts/slot.mjs -- node tests/computations.mjs target/debug/tsuzuri`: 成功（`-O0`・`-O3` 各 71 native/WASM 結果、3 traps）
+- `node scripts/check-cli-docs.mjs --bin target/debug/tsuzuri`: `4 checks, 0 failed`
+- S1 バイト一致比較（`-O0 --emit llvm`、`TSUZURI_TAG_FACTS=off`）: `matched=15 skipped=3 failed=0`
+  - 一致: `examples/{computations,control,currying,functional,hello,io,point,polymorphism,tzroutines}`, `benchmarks/algorithm/{deflate,dijkstra,regex}/{tsuzuri,tsuzuri_fp}`（全 6 プロジェクト）
+  - スキップ（ルート `Main.tz` なし）: `examples/{gpu,native,web}`
+
+### 更新した文書
+
+- `docs/language/07-diagnostics.md`
+- `docs/architecture/01-overview-and-principles.md`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `README.md`
+- `_perfs/_completed/PR73-per-function-specialization-budget-and-refusal-report.md`
+
+### 変更したファイル
+
+- `src/call_specialization.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_forward.rs`
+- `src/llvm.rs`
+- `src/specialization_report.rs`（新規）
+- `src/lib.rs`
+- `src/driver.rs`
+- `src/test_runner.rs`
+- `src/main.rs`
+- `src/llvm/tests.rs`
+- `tests/call_specialization.rs`
+- `tests/specialization_report.rs`（新規）
+- `tests/suite_codegen.rs`
+- `tests/parallel_report.rs`
+- `tests/computations.mjs`
+- `docs/language/07-diagnostics.md`
+- `docs/architecture/01-overview-and-principles.md`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `README.md`
+- `_perfs/_completed/PR73-per-function-specialization-budget-and-refusal-report.md`（`_perfs/` から移動）

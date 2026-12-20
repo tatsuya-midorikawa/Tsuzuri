@@ -1,6 +1,42 @@
 use super::*;
 
-const MAX_SPECIALIZATIONS: usize = 1024;
+pub(crate) const MAX_SPECIALIZATIONS: usize = 16_384;
+pub(crate) const MAX_SPECIALIZATIONS_PER_BODY: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub per_body: usize,
+    pub program: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            per_body: MAX_SPECIALIZATIONS_PER_BODY,
+            program: MAX_SPECIALIZATIONS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RefusalLimit {
+    Body,
+    Program,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Refusal {
+    pub caller: usize,
+    pub callee: usize,
+    pub limit: RefusalLimit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpecializationStats {
+    pub workers: usize,
+    pub refusals: Vec<Refusal>,
+    pub exhausted: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ClosureTarget {
@@ -52,10 +88,14 @@ pub(super) enum Drain {
 
 pub(super) struct Specializations {
     pub eligible: std::sync::Arc<Vec<BTreeSet<CallbackSlot>>>,
+    limits: Limits,
+    body: usize,
+    body_keys: BTreeSet<Specialization>,
     pub requests: Vec<Specialization>,
     keys: BTreeMap<Specialization, usize>,
     readable: BTreeMap<ClosureTarget, bool>,
-    /// A request found the budget spent.
+    pub refusals: Vec<Refusal>,
+    /// A request found the program budget spent.
     refused: bool,
     /// `InRequestOrder`: the next request to emit.
     next: usize,
@@ -108,7 +148,7 @@ fn collect_callback_slots(
 }
 
 impl Specializations {
-    pub fn new(module: &CheckedModule) -> Self {
+    pub fn new_with_limits(module: &CheckedModule, limits: Limits) -> Self {
         let mut eligible: Vec<BTreeSet<CallbackSlot>> = module
             .functions
             .iter()
@@ -159,9 +199,13 @@ impl Specializations {
         }
         Self {
             eligible: std::sync::Arc::new(eligible),
+            limits,
+            body: 0,
+            body_keys: BTreeSet::new(),
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
+            refusals: Vec::new(),
             refused: false,
             next: 0,
             pending: Vec::new(),
@@ -172,14 +216,23 @@ impl Specializations {
     pub fn worker_clone(&self) -> Self {
         Self {
             eligible: std::sync::Arc::clone(&self.eligible),
+            limits: self.limits,
+            body: 0,
+            body_keys: BTreeSet::new(),
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
+            refusals: Vec::new(),
             refused: false,
             next: 0,
             pending: Vec::new(),
             scheduled: 0,
         }
+    }
+
+    pub fn begin_body(&mut self, function: usize) {
+        self.body = function;
+        self.body_keys.clear();
     }
 
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {
@@ -204,7 +257,7 @@ impl Specializations {
         if let Some(id) = self.keys.get(&key) {
             return Some(*id);
         }
-        if self.requests.len() == MAX_SPECIALIZATIONS {
+        if self.requests.len() == self.limits.program {
             // This is an optimization budget, not a limit on valid source programs.
             self.refused = true;
             return None;
@@ -215,17 +268,39 @@ impl Specializations {
         Some(id)
     }
 
-    /// Whether a request found the budget spent, so that some call keeps its generic path.
-    pub fn exhausted(&self) -> bool {
-        self.refused
+    pub fn stats(&mut self) -> SpecializationStats {
+        SpecializationStats {
+            workers: self.requests.len(),
+            refusals: std::mem::take(&mut self.refusals),
+            exhausted: self.refused,
+        }
     }
 
     pub fn request_symbol(&mut self, globals: &mut Globals, key: Specialization) -> Option<String> {
+        if !self.body_keys.contains(&key) {
+            if self.body_keys.len() >= self.limits.per_body {
+                self.refusals.push(Refusal {
+                    caller: self.body,
+                    callee: key.function,
+                    limit: RefusalLimit::Body,
+                });
+                return None;
+            }
+            self.body_keys.insert(key.clone());
+        }
         if let Some(deferred) = &mut globals.deferred {
             let slot = deferred.push(DeferredOp::Specialization(key));
             return Some(format!("@tz.specialized.\x1f{slot}\x1f"));
         }
-        self.request(key).map(|id| format!("@tz.specialized.{id}"))
+        let Some(id) = self.request(key.clone()) else {
+            self.refusals.push(Refusal {
+                caller: self.body,
+                callee: key.function,
+                limit: RefusalLimit::Program,
+            });
+            return None;
+        };
+        Some(format!("@tz.specialized.{id}"))
     }
 
     /// The next requested worker to emit, with its id.
