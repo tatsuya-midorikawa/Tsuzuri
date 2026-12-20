@@ -6,11 +6,11 @@
 | 分類 | 計測基盤（Wave 7 の子チケット。後続の `PR67`〜`PR73` の受け入れ条件を、コマンドで確かめられるようにする。名前による判定の一覧を、テストで固定する） |
 | 優先度 | P0（Wave 7 の全チケットが、このチケットの出力を before／after の根拠に使う） |
 | 規模 | M |
-| 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md), [PX01](_completed/PX01-metrics.md) |
-| 後続 | [PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](PR69-self-tail-loop-normalization-before-analyses.md), [PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 関連 | [PX06](_completed/PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
-| 親 | [PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 状態 | todo |
+| 依存 | [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [PX07](PX07-owned-handoff-and-drop-measurement.md), [PX01](PX01-metrics.md) |
+| 後続 | [PR67](../PR67-exhaustive-match-unreachable-default-and-tag-range.md), [PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md), [PR69](../PR69-self-tail-loop-normalization-before-analyses.md), [PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md), [PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md), [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md), [PR73](../PR73-per-function-specialization-budget-and-refusal-report.md), [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 関連 | [PX06](PX06-measurement-records-config-notes-and-ledger-summary.md)（計測記録の規約）, [PR52](PR52-three-stage-array-pipeline-fusion.md)・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PM29](PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md)（それぞれの「対象外」に残した書き方を、このチケットが測る）, [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（調査の中で見つけた不具合。計測のソースと RSS の読み方に関わる）, [GA30](../../_features/_completed/GA30-capturing-let-rec-first-round-drops-last.md)（捕捉のある `let rec` の最初の 1 回の解放の順序。`let-rec` の変種が同じ経路を通るが、計測のカーネルは解放の順序を観測しない） |
+| 親 | [PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 状態 | done |
 | 起票 | 2026-12-17（関数型と手続型の書き方の対を測った調査に基づく起票。HEAD `83f62df9`、コンパイラ `tsuzuri 2026.12.14+stable.1`。独立レビューは未実施） |
 | 承認 | 不要（計測用のプログラム、スクリプト、テストの追加で、コンパイラの出力を変えない。判断を D1〜D11 に記録する） |
 | 改善する劣位 | 起票時の調査は、作業ディレクトリのプログラムとシェルで、同じ計算の命令型と関数型の書き方の実行命令数を比べた。リポジトリには、(1) 書き方だけが違う対のプログラム、(2) 対ごとに結果の一致・実行命令数・最大 RSS・解放したブロックの数を出すランナー、(3) 「完走しない」を結果として記録する手段がない。コンパイラが std のモジュール名や関数名を見て速い経路を選ぶ箇所の一覧もなく、新しい名前の判定が足されても気づけない |
@@ -21,10 +21,10 @@
 ## 実装者向け早見
 
 - Phase は 2 つで、別々のコミットにします。Phase 1 は計測のランナー、Phase 2 は台帳のテストです。Phase 2 は Phase 1 に依存しません。
-- **Phase 1**: 「仕様」のソースを `benchmarks/styles/` にそのまま置きます。ソースは、起票時のコンパイラで `tsuzuri fmt --check`、`-O3` と `-O0` のビルド、グループごとの結果の一致を確かめてあります。ランナー `benchmarks/run-styles.mjs` は、[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が足す指標 `instructions` と `free_probe.c` を使います。新しい指標は足しません。
+- **Phase 1**: 「仕様」のソースを `benchmarks/styles/` にそのまま置きます。ソースは、起票時のコンパイラで `tsuzuri fmt --check`、`-O3` と `-O0` のビルド、グループごとの結果の一致を確かめてあります。ランナー `benchmarks/run-styles.mjs` は、[PX07](PX07-owned-handoff-and-drop-measurement.md) が足す指標 `instructions` と `free_probe.c` を使います。新しい指標は足しません。
 - **Phase 2**: `tests/std_name_ledger.rs` は、`src/` のテキストを 7 つの型（K1〜K7）で走査し、見つけた箇所をテストの中の表（台帳）と照合します。正規表現のクレートは使いません（新しいクレートは足せません）。起票時の箇所は 130 で、分類は「仕様」の表にあります。
 - 速さや命令数の閾値は、どのテストにも入れません。テストが確かめるのは、結果の一致、記録の形式、台帳との一致です。
-- **最初に読む**: [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「仕様」と D2・D3、`benchmarks/metrics.mjs:14-19`（`METRICS`）・`138-221`（`captureRun`・`makeRecord`・`validateRecord`・`writeRecords`）・`292-344`（`measureProcess`）、`benchmarks/run-list-memory.mjs:19-53`・`231`、`tests/std_argument_order.rs:53-62`・`576-617`、`tests/suite_stdlib.rs:55-60`。
+- **最初に読む**: [PX07](PX07-owned-handoff-and-drop-measurement.md) の「仕様」と D2・D3、`benchmarks/metrics.mjs:14-19`（`METRICS`）・`138-221`（`captureRun`・`makeRecord`・`validateRecord`・`writeRecords`）・`292-344`（`measureProcess`）、`benchmarks/run-list-memory.mjs:19-53`・`231`、`tests/std_argument_order.rs:53-62`・`576-617`、`tests/suite_stdlib.rs:55-60`。
 
 ## 目的
 
@@ -37,13 +37,13 @@
 
 ### 着手条件
 
-- [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が閉じていること。[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) が `done` で、`METRICS` に `instructions` があり、`benchmarks/handoff/free_probe.c` と `benchmarks/run-handoff.mjs` があること（`grep -n "instructions" benchmarks/metrics.mjs` と `ls benchmarks/handoff/free_probe.c` で確かめる）。
+- [PW06](PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) が閉じていること。[PX07](PX07-owned-handoff-and-drop-measurement.md) が `done` で、`METRICS` に `instructions` があり、`benchmarks/handoff/free_probe.c` と `benchmarks/run-handoff.mjs` があること（`grep -n "instructions" benchmarks/metrics.mjs` と `ls benchmarks/handoff/free_probe.c` で確かめる）。
 
 ### 停止条件
 
 - **S1**: `reduce` の `imp-for` の 9 標本（`MODE 0` との差）で、最大と最小の差が中央値の 5% を超える場合。比の計算に使えないので、止めて報告する。起票時は、負荷平均 100〜230 の計測機で約 2% でした。
 - **S2**: 「仕様」のソースのままで、あるグループの変種の出力が基準と一致しない場合。起票時のコンパイラでは全グループが一致しています。一致しないときは Wave 6 の後のコンパイラの不具合なので、ソースを直さずに、プログラム・`MODE`・引数・2 つの出力を報告する。
-- **S3**: [PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の実装が、「仕様」の「PX07 から使うもの」と違う場合（指標の名前、`free_probe:` の行の形、Linux の測り方）。PX07 の実装に合わせ、違いを完了報告に書く。合わせ方が 1 つに決まらないときは止める。
+- **S3**: [PX07](PX07-owned-handoff-and-drop-measurement.md) の実装が、「仕様」の「PX07 から使うもの」と違う場合（指標の名前、`free_probe:` の行の形、Linux の測り方）。PX07 の実装に合わせ、違いを完了報告に書く。合わせ方が 1 つに決まらないときは止める。
 - **S4**: Phase 2 の走査の結果が、実行のたびに、またはホストによって変わる場合。
 
 ## 現状と計測
@@ -149,12 +149,12 @@
 | | | `fold` | 4 | 対照 | – | 1.01 | 2.90 | 0 | 0 |
 
 - `sum-recursion` の `divide-conquer` は木の形の再帰で、基準のループとは命令の並びが違います。参考として残し、対象のチケットはありません。
-- 次の変種には、担当のチケットがありません。値を記録し、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで扱いを決めます。
+- 次の変種には、担当のチケットがありません。値を記録し、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで扱いを決めます。
   - `build` の `mapi`・`init`: 原因を調べていません。
   - `stats` の `record-with`（`{ s with f = … }` の連鎖）: スカラーのループになり、ベクトル化されません（PW07 の D7）。
-  - `bsearch` の `rec` と `machine` の `mutual-tail`: 原因は分かっていません（PW07 の D7）。二分探索は、範囲の事実の差ではありません（[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) の調査では、2 つの書き方とも `-O0` で `sorted[mid]` の検査が残る）。
-- [PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md) には、主に測る変種がありません。基準の行が遅くならないことの確認と、`iter-chain`・`bsearch` の値の記録に使います。`iter-chain` に残る境界検査は、[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) の対象です。
-- `iter-slice-chain`（`Iter.slice |> Iter.filter_map |> Iter.fold`）と `dispatch`（`benchmarks/control` の `match_dispatch` と同じ、要素ごとの 16 分岐の `match`）は、調査にはありません。前者は PR71 の受け入れ条件が使う「`Iter.slice` を源にする連鎖」、後者は [PR69](PR69-self-tail-loop-normalization-before-analyses.md) の D9 が測る対として足しました。
+  - `bsearch` の `rec` と `machine` の `mutual-tail`: 原因は分かっていません（PW07 の D7）。二分探索は、範囲の事実の差ではありません（[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) の調査では、2 つの書き方とも `-O0` で `sorted[mid]` の検査が残る）。
+- [PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md) には、主に測る変種がありません。基準の行が遅くならないことの確認と、`iter-chain`・`bsearch` の値の記録に使います。`iter-chain` に残る境界検査は、[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md) の対象です。
+- `iter-slice-chain`（`Iter.slice |> Iter.filter_map |> Iter.fold`）と `dispatch`（`benchmarks/control` の `match_dispatch` と同じ、要素ごとの 16 分岐の `match`）は、調査にはありません。前者は PR71 の受け入れ条件が使う「`Iter.slice` を源にする連鎖」、後者は [PR69](../PR69-self-tail-loop-normalization-before-analyses.md) の D9 が測る対として足しました。
 - `-O0` で完走しないのは、`reduce` の `user-fold-rec` と `sum-recursion` の `nontail` です。どちらも `trap: stack overflow` を標準エラーに書き、終了コード 134 で終わります。1,000 要素では完走します。
   - `user-fold-rec` は、関数値の仮引数を持つ関数の自己末尾呼び出しです。関数値の型は借用を持ちうる型として扱われ（`carries_loans` の `Self::Function`、`src/check.rs:1095`）、`allows_self_tail_arguments`（`src/check.rs:3628`）が偽を返すので、ループにならず、通常の呼び出しのままになります。言語仕様に書いてある動作です（`docs/language/06-numerics-recursion-abi.md:370`）。コールバックが特殊化されないと、`-O3` でも完走しません（下の `budget` の `last`）。PR69 の Phase 4（要承認）が扱います。
   - `nontail` は末尾でない再帰です。`-O0` での変換は、Wave 7 に入っていません（PW07 の「調べたが、この Wave で扱わないもの」）。`-O3` の比を対照として使います。
@@ -205,9 +205,9 @@
 
 ### 計測のソースと値の読み方に関わる、既知の問題
 
-1. `Iter.slice` の結果に `Iter.filter` をつなぐ式は、HEAD でコンパイルできません（[GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。`reduce` の `iter-chain` は、調査と同じく `Iter.range 0 xs.length |> Iter.map (\i -> xs[i])` から始めます。`iter-slice-chain` は、`Iter.filter` を使わずに `Iter.filter_map` で書きます。
-2. `let` で束縛したラムダを型注釈なしでコールバックに渡すと、`E1003` になる形があります（[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)）。edition 2027 以降では、`Array.map` は借用版の `Array.mapr` に解決されます（`BORROWING_APIS`、`src/check.rs:5577`）。仮引数の型が決まっていない `let` のラムダは、`callback_adapter`（`src/check/checker_expr.rs:10041`）の最初の試行で `ref T` に単一化されます。`let scale = \v -> v * 3 + 1` を `Array.map scale` に渡す形で、`E1003` を確かめました。`reduce` の `let-callbacks` は、`let keep: i64 -> bool = \v -> …` のように型注釈を付けます。
-3. macOS では、`Vec` を再確保で 1,000,000 要素まで伸ばして解放すると、1 回につき約 7.7 MiB が最大 RSS に残ります（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。命令型で書いても同じです。表では `scan` の +150 MiB（20 反復）がこれに当たります。RSS は、同じ反復数の値同士だけを比べ、この増分を書き方の差に数えません。
+1. `Iter.slice` の結果に `Iter.filter` をつなぐ式は、HEAD でコンパイルできません（[GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)）。`reduce` の `iter-chain` は、調査と同じく `Iter.range 0 xs.length |> Iter.map (\i -> xs[i])` から始めます。`iter-slice-chain` は、`Iter.filter` を使わずに `Iter.filter_map` で書きます。
+2. `let` で束縛したラムダを型注釈なしでコールバックに渡すと、`E1003` になる形があります（[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)）。edition 2027 以降では、`Array.map` は借用版の `Array.mapr` に解決されます（`BORROWING_APIS`、`src/check.rs:5577`）。仮引数の型が決まっていない `let` のラムダは、`callback_adapter`（`src/check/checker_expr.rs:10041`）の最初の試行で `ref T` に単一化されます。`let scale = \v -> v * 3 + 1` を `Array.map scale` に渡す形で、`E1003` を確かめました。`reduce` の `let-callbacks` は、`let keep: i64 -> bool = \v -> …` のように型注釈を付けます。
+3. macOS では、`Vec` を再確保で 1,000,000 要素まで伸ばして解放すると、1 回につき約 7.7 MiB が最大 RSS に残ります（[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。命令型で書いても同じです。表では `scan` の +150 MiB（20 反復）がこれに当たります。RSS は、同じ反復数の値同士だけを比べ、この増分を書き方の差に数えません。
 
 ## 変えてはいけない意味
 
@@ -1269,7 +1269,7 @@ export function budgetSource(kernels) {
   ```
 
 - 「測る対象」が「対照」「参考」「未割り当て」の変種は、`measures` を空にします。括弧の中の Phase の番号は、`measures` に入れません（`user-fold-rec` は `["PR69"]`）。
-- 変種に `maxN` があるとき、ランナーは、それより大きい `N` でその変種を測りません。`list-scaling` の `pattern` に `maxN: 32000` を付けます。[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) が、費用が長さに比例するようになった後に外します。
+- 変種に `maxN` があるとき、ランナーは、それより大きい `N` でその変種を測りません。`list-scaling` の `pattern` に `maxN: 32000` を付けます。[PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) が、費用が長さに比例するようになった後に外します。
 - 大きさは次のとおりです。`visits` は、要素 1 個あたりの値を求めるときの割る数です。
 
   | グループ | 通常（`-O3`） | 通常（`-O0`） | `--quick` | `visits` |
@@ -1280,7 +1280,7 @@ export function budgetSource(kernels) {
   | `budget-first`・`budget-last` | 関数 1,100 個、`N` 100,000、`REPS` 100 | `REPS` 100 | 関数 40 個、`N` 1,000、`REPS` 2 | `N × REPS` |
   | `budget-deep` | 関数 1,100 個、`N` 1,000,000、`REPS` 1 | `REPS` 1 | 測らない | `N × REPS` |
 
-- `collections` の `MODE 4`（`v :: rest` のパターンによるリストの畳み込み）は、表に入れません。今は長さの 2 乗の費用で、1,000,000 要素では終わらないためです。[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) の後に、`list-reduce` の変種 `pattern` として足せます。
+- `collections` の `MODE 4`（`v :: rest` のパターンによるリストの畳み込み）は、表に入れません。今は長さの 2 乗の費用で、1,000,000 要素では終わらないためです。[PR68](../PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) の後に、`list-reduce` の変種 `pattern` として足せます。
 
 #### PX07 から使うもの
 
@@ -1435,7 +1435,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 | `src/llvm_io.rs`: `std_io_name`（53） | K1 K3 | `IO` | `IO.run (IO.puts 値)` の形を、1 回の書き込みにする（PM24） | - |
 | `src/llvm_io.rs`: `find_result_get`（263） | K1 K3 | `Result`、`get` | 同じ | - |
 
-- 担当は、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「特別扱いの一覧」の割り当てです。表の `-` は、`owners` が空の項目です。担当のチケットは、判定をなくしたコミットで項目を消します。判定を残すと決めたときは、理由を書いて `Kept` に変えます。名前の集合を変えたときは、同じコミットで項目を直します。
+- 担当は、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の「特別扱いの一覧」の割り当てです。表の `-` は、`owners` が空の項目です。担当のチケットは、判定をなくしたコミットで項目を消します。判定を残すと決めたときは、理由を書いて `Kept` に変えます。名前の集合を変えたときは、同じコミットで項目を直します。
 - `is_std_array_*` と `std_array_*_target` の 5 か所は、PR70 と PR71 の両方が関わります。PR70 は、経路を止めた版の IR と命令数を測って PR71 に渡します。PR71 は、融合を 1 つの法則に置き換えた後に、判定を消します。
 - `cpu_kernel` は、PR71 が残します。PR71 は、融合の終端と両立させ、表に `min`・`max` を足します（PR71 の D6）。PR71 のコミットで、名前の集合を直し、`Kept` に変えます。
 - 担当が `-` の 8 か所には、担当のチケットがありません。`extract_std_string_split` は、PW07 の D8 が Wave 7 に入れないと決めています。`std_io_name`・`find_result_get` は、`IO.run (IO.puts 値)` の形を識別します。ほかの 5 か所（std の `len`、`Domain.run`、配列を作る std の関数）は、このチケットの走査で見つけたものです。PW07 の締めくくりで、消すか `Kept` にするかを決めます。
@@ -1456,7 +1456,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 | `REPORT`（16） | `reads the declared name of a function for a report, a diagnostic or debug information; no code depends on it` | K2 K3 | `src/capabilities.rs`: `declared`; `src/contracts.rs`: `purity`・`writes`; `src/effects.rs`: `attribute_span`・`declared_name`; `src/kg/facts.rs`: `chain_names`・`collect`; `src/kg_capture.rs`: `std_function_id`; `src/llvm.rs`: `normalize`; `src/llvm_debug.rs`: `subprogram_name`; `src/ownership/checker_body.rs`: `callee_subject`; `src/parallel_report.rs`: `inspect`・`suggestion`; `src/prove.rs`: `shown`; `src/pure_rules.rs`: `shown`; `src/regions.rs`: `written_name` |
 
 - FFI の null を許す ABI（`src/llvm_abi.rs` の `nullable_to_c`・`nullable_from_c`、`src/llvm_imports.rs` の `data_symbol`。`.expect("std::Maybe has Some")` の箇所）は `CASES` に入ります。std の非公開の基本操作の門（`src/polymorph.rs` の `builtin` にある 22 個のモジュール名の比較）は `PRIVATE` に入ります。
-- 箇所ごとの型と名前は、走査の出力（下の失敗の文）で確かめます。Wave 6 の変更で、箇所は増減します（例: [PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md) が足す `src/llvm_io_direct.rs`）。増えた箇所は、同じ基準で分類します。名前で速い経路を選ぶものは `Performance` にし、担当が決まらないものは `owners` を空にして完了報告に挙げます。
+- 箇所ごとの型と名前は、走査の出力（下の失敗の文）で確かめます。Wave 6 の変更で、箇所は増減します（例: [PR66](PR66-io-direct-run-workers-and-tail-loops.md) が足す `src/llvm_io_direct.rs`）。増えた箇所は、同じ基準で分類します。名前で速い経路を選ぶものは `Performance` にし、担当が決まらないものは `owners` を空にして完了報告に挙げます。
 
 #### 失敗の文
 
@@ -1486,7 +1486,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 5. `tests/benchmark_styles.mjs` を書く（「テスト計画」）。確認: `node tests/benchmark_styles.mjs target/debug/tsuzuri` が通る。
 6. `.github/workflows/targets.yml` の「Benchmark correctness and metric records」の段（`575` 行から）で、`node tests/benchmark_list_memory.mjs target/release/tsuzuri`（`598` 行）の次の行に `node tests/benchmark_styles.mjs target/release/tsuzuri` を足す。確認: `node tests/platforms.mjs` が通る。PR には `ci:targets` のラベルを付ける。
 7. `README.md` の「検証と性能測定」に 2 行を足す（「ドキュメント」）。
-8. 同じ計測機で、`cargo build --release` の後に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` を実行する。完了報告に、標準出力の表、計測条件（[docs/benchmarks.md](../docs/benchmarks.md) の「記録の規約」1・2）、「現状と計測」の値との差を載せる。比が 10% を超えて違う変種には、その差を説明する Wave 6 のチケットを添える。説明できないものは、その旨を書く。
+8. 同じ計測機で、`cargo build --release` の後に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` を実行する。完了報告に、標準出力の表、計測条件（[docs/benchmarks.md](../../docs/benchmarks.md) の「記録の規約」1・2）、「現状と計測」の値との差を載せる。比が 10% を超えて違う変種には、その差を説明する Wave 6 のチケットを添える。説明できないものは、その旨を書く。
 
 ### Phase 2: 名前による判定の台帳のテスト
 
@@ -1522,29 +1522,29 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 ## ドキュメント
 
 - `README.md` の「検証と性能測定」: テストの一覧の `node tests/benchmark_list_memory.mjs …` の行（`1274`）の次に `node tests/benchmark_styles.mjs target/release/tsuzuri` の行を、ランナーの一覧の `node benchmarks/run-list-memory.mjs …` の行（`1388`）の次に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/<run_id>` の行を、それぞれ 1 行の説明つきで足す。「変更の種類別」の表（`1161` 行から）に、「コンパイラが std の名前で判定する箇所」の行（Rust テストは `tests/std_name_ledger.rs`）を足す。
-- [docs/architecture/02-build-cache-and-platform.md](../docs/architecture/02-build-cache-and-platform.md) の「引数の順序とコンパイラのフック」（`349` 行）に、台帳のテストの段落を足す。書く内容は、走査の 7 つの型、`Performance` と `Kept` の違い、新しい判定を足すときの手順です。Wave の締めくくりで `docs/architecture.md` を再合成する。
-- `docs/benchmarks.md` は、このチケットでは変えない（D1）。計測の結果と使い方は、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで、新しい節に書く。
+- [docs/architecture/02-build-cache-and-platform.md](../../docs/architecture/02-build-cache-and-platform.md) の「引数の順序とコンパイラのフック」（`349` 行）に、台帳のテストの段落を足す。書く内容は、走査の 7 つの型、`Performance` と `Kept` の違い、新しい判定を足すときの手順です。Wave の締めくくりで `docs/architecture.md` を再合成する。
+- `docs/benchmarks.md` は、このチケットでは変えない（D1）。計測の結果と使い方は、[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで、新しい節に書く。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件
 
-- [ ] `benchmarks/styles/` の 8 つのプログラムが `fmt --check` と `-O3`・`-O0` のビルドを通り、全グループで基準と変種の出力が一致する。
-- [ ] `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` が、macOS の計測機で、全グループの要素 1 個あたりの命令数、比、最大 RSS、解放の数、`-O0` の結果を出し、`styles.jsonl` と `styles-summary.json` を書く。
-- [ ] 完走しない変種が、理由つきで集計に載る。起票時のコンパイラでは、`-O0` の `user-fold-rec`・`nontail`・`budget-last` の `last` と、`budget-deep` の `last`・`list-scaling` の 1,000,000 要素の `ref-pattern`（どちらも `-O3` と `-O0`）がこれに当たる。完了報告に、その時点の一覧を載せる。
-- [ ] 完了報告に、「現状と計測」の値との差と、その説明がある。
-- [ ] `node tests/benchmark_styles.mjs target/debug/tsuzuri`、`node tests/benchmark_handoff.mjs target/debug/tsuzuri`、`node tests/benchmark_report.mjs` が通る。
-- [ ] `cargo nextest run --locked --test suite_stdlib std_name_ledger::` が通り、`LEDGER` が走査の全箇所を持つ。`Performance` の項目に、担当（なければ空）と、選ばれる経路の説明がある。
-- [ ] `README.md` と `docs/architecture/02-build-cache-and-platform.md` が更新されている。
-- [ ] Phase 1 と Phase 2 が、別々のコミットになっている。
+- [x] `benchmarks/styles/` の 8 つのプログラムが `fmt --check` と `-O3`・`-O0` のビルドを通り、全グループで基準と変種の出力が一致する。
+- [x] `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` が、macOS の計測機で、全グループの要素 1 個あたりの命令数、比、最大 RSS、解放の数、`-O0` の結果を出し、`styles.jsonl` と `styles-summary.json` を書く。
+- [x] 完走しない変種が、理由つきで集計に載る。起票時のコンパイラでは、`-O0` の `user-fold-rec`・`nontail`・`budget-last` の `last` と、`budget-deep` の `last`・`list-scaling` の 1,000,000 要素の `ref-pattern`（どちらも `-O3` と `-O0`）がこれに当たる。完了報告に、その時点の一覧を載せる。
+- [x] 完了報告に、「現状と計測」の値との差と、その説明がある。
+- [x] `node tests/benchmark_styles.mjs target/debug/tsuzuri`、`node tests/benchmark_handoff.mjs target/debug/tsuzuri`、`node tests/benchmark_report.mjs` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib std_name_ledger::` が通り、`LEDGER` が走査の全箇所を持つ。`Performance` の項目に、担当（なければ空）と、選ばれる経路の説明がある。
+- [x] `README.md` と `docs/architecture/02-build-cache-and-platform.md` が更新されている。
+- [x] Phase 1 と Phase 2 が、別々のコミットになっている。
 
 ## 落とし穴
 
 - 変種の名前に `_` を使うと、`validateRecord` が拒否します（`variant` は `^[a-z0-9-]+$`、`benchmarks/metrics.mjs:189`）。ソースの関数名（`fp_pipeline_sum`）ではなく、表の名前（`pipeline-sum`）を使います。
 - `--quick` の大きさでは、カーネルの費用が `MODE 0` のばらつきより小さく、差が負になります。標本は 0 で切り、比を書きません。`--quick` の値は性能の根拠になりません。
-- グループの中で `REPS` を変えると、確保をする変種の比が変わります。RSS も、同じ `REPS` の値だけを比べます（[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。
+- グループの中で `REPS` を変えると、確保をする変種の比が変わります。RSS も、同じ `REPS` の値だけを比べます（[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)）。
 - `budget` の `-O3` のビルドは、起票時の計測機で 13〜21 秒かかりました。`--quick` は関数を 40 個にします。40 個では予算を使い切らないので、`last` も特殊化されます。
 - `free_probe` を読み込ませた実行は、実行命令数の計測に使いません。`--allocator system` のビルドも同じです。既定のビルドは `small` アロケータを使い（`src/driver.rs:4177-4193`、`uses_alloc_counter` の前後）、512 バイト以下の確保は libc に届きません。
-- `TSUZURI_CLANG` と `DYLD_INSERT_LIBRARIES` の注意は、[PX07](_completed/PX07-owned-handoff-and-drop-measurement.md) の「落とし穴」と同じです。
+- `TSUZURI_CLANG` と `DYLD_INSERT_LIBRARIES` の注意は、[PX07](PX07-owned-handoff-and-drop-measurement.md) の「落とし穴」と同じです。
 - Phase 2 の走査は、`str::lines` で行に分けます。`\n` で分けると、CRLF のチェックアウトで「`}` だけの行」の判定が外れます。
 - 走査は行ごとに文字列の状態をやり直すので、複数行の文字列、生文字列、`'"'` の文字リテラルのある行を正しく読めません。その行に判定の型が重なったときは、見つかった箇所を台帳に `Kept` で書きます。
 - 走査が見つけない形があります。補助関数を通した比較、`starts_with` による比較、`builder == "IO"`（`src/computation.rs:2539`）のような変数との比較、`ident("IO.thunk", span)`（`src/computation.rs:674`、`io_direct_thunk`）のような、名前を指定した呼び出しの生成です。台帳は、7 つの型で見つかる箇所の一覧であり、名前による判定の全部ではありません。
@@ -1555,8 +1555,8 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - `benchmarks/results.md`・`benchmarks/results.html` への掲載と、ほかの言語の実装（D1）。
 - `docs/benchmarks.md` への結果の掲載（Wave の締めくくりで行う）。
 - `--lto full` の構成、`--cpu native`、WebAssembly、Windows での計測。
-- 名前による判定そのものをなくすこと（[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
-- [GA27](../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
+- 名前による判定そのものをなくすこと（[PR70](../PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](../PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PR72](../PR72-facts-across-lambda-and-internal-function-boundaries.md)）。
+- [GA27](../../_features/_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[GA29](../../_features/_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) の修正。直った後に変種を足すことも、このチケットでは行わない。
 - 構文の形による判定（`>>` の展開、`for` の対象の形、末尾位置）の台帳。Phase 2 が扱うのは、std の名前による判定だけである。
 
 ## 決定事項
@@ -1569,6 +1569,41 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 - **D6**（委任で決定）: 計測のソースは「仕様」の全文に固定する。調査のソースからの変更は、「現状と計測」の「調査のソースから変えた点」に挙げたものだけである。`budget` は生成し、関数の数は通常 1,100、`--quick` は 40 にする。
 - **D7**（委任で決定）: Linux と Windows の扱いは PX07 D3 に従う。実行命令数を測れないホストでも、ビルド、結果の一致の検査、最大 RSS の記録（macOS と Linux）は行う。異なる OS の値は並べて比べない（「記録の規約」8）。
 - **D8**（委任で決定）: Phase 2 の走査は、「仕様」の K1〜K7 の型による、行単位のテキストの走査にする。正規表現のクレートと構文解析は使わない。箇所はファイルと関数名で識別する。型を足す、または変えるときは、台帳の全項目を走査の結果で確かめ直す。
-- **D9**（委任で決定）: 台帳の区分は、速い経路を選ぶ判定（`Performance`。担当のチケットを書く。決まっていなければ空にする）と、残す判定（`Kept`。理由を書く）の 2 つにする。[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりでは、`Performance` の全項目が、消えているか、理由つきの `Kept` になっていることを確かめる。
+- **D9**（委任で決定）: 台帳の区分は、速い経路を選ぶ判定（`Performance`。担当のチケットを書く。決まっていなければ空にする）と、残す判定（`Kept`。理由を書く）の 2 つにする。[PW07](../PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりでは、`Performance` の全項目が、消えているか、理由つきの `Kept` になっていることを確かめる。
 - **D10**（委任で決定）: Phase 2 のテストは `tests/std_name_ledger.rs` に書き、`tests/std_argument_order.rs` と同じ `suite_stdlib` に登録する。Phase 1 のテストは `targets.yml` の「Benchmark correctness and metric records」の段で実行する。どちらのテストにも、速さの閾値を入れない。
 - **D11**（委任で決定）: Phase 1 と Phase 2 は 1 つのチケットで扱い、別々のコミットにする。Phase 2 は PX07 にも Phase 1 にも依存しないので、先に入れてよい。
+
+## 完了記録（2026-12-20、HEAD `cdc08e95` 基点）
+
+- Phase 1 コミット: `ddc40ce1`（`benchmarks/styles/` 全 8 プログラム・`cases.mjs`、`benchmarks/metrics.mjs` への共有ヘルパー移動、`benchmarks/run-handoff.mjs` の再利用、`benchmarks/run-styles.mjs`、`tests/benchmark_styles.mjs`、`.github/workflows/targets.yml`、`README.md`）。
+  - `benchmarks/styles/` の 8 ディレクトリで `tsuzuri fmt --check` が成功（`target/perf/PW07-compiler/tsuzuri`）。
+  - `node -e 'import("./benchmarks/styles/cases.mjs")...'` が `26 57` を出力。
+  - `reduce 1 1000 2` と `reduce 9 1000 2` がともに `7377890841691812240` を出力。
+  - `node tests/benchmark_report.mjs`、`node tests/platforms.mjs`、`node tests/benchmark_handoff.mjs target/debug/tsuzuri`、`node benchmarks/run-styles.mjs target/debug/tsuzuri --quick --only reduce,scan`、`node tests/benchmark_styles.mjs target/debug/tsuzuri` が成功。
+  - `target/perf/PW07-compiler/tsuzuri` でも `--quick --no-frees` で全 27 グループ・サイズ組の `-O3` と `-O0` 出力が一致（不一致 0）。
+- Phase 2 コミット: `tests/std_name_ledger.rs`、`tests/suite_stdlib.rs`、`README.md`、`docs/architecture/02-build-cache-and-platform.md`、本チケットの移動。
+  - 起票時（`83f62df9`、130 か所: `Performance` 17・`Kept` 113）に対し、HEAD（`cdc08e95`）での走査は **132 か所（`Performance` 18・`Kept` 114）**。削除された項目と、既存 17 件の `Performance` の型・名前の変更は 0。
+  - Wave 6 で追加された 2 か所:
+    - `src/llvm_io_direct.rs`: `io_operation`（`K1 K3`、`["IO"]`）→ `Performance`（`owners: &[]`。PR66 の `IO.run (f ...)` 直接呼び出し最適化）。
+    - `src/ownership.rs`: `instance_call_site`（`K3`、`&[]`）→ `Kept(REPORT)`（GA27 の所有権エラー位置の報告用）。
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins --test suite_stdlib -- -D warnings`、`std_name_ledger::`（6 passed; 0 failed）、`suite_completeness::`（1 passed; 0 failed）が成功。
+- フルサイズ計測（受け入れ条件 2〜4、`target/perf/PW07-before/`）:
+  - 計測条件: 2026-12-20（`2026-12-20T06:47:12.784Z`）、Apple M3（8 cores）、macOS 27.2.1（arm64）。ツールチェーン: `TSUZURI_CLANG` = Homebrew clang 23.1.7（`/opt/homebrew/Cellar/llvm/23.1.7_1/bin/clang-23`）、`rustc 1.100.1`、Node `v24.24.0`。コンパイラ: `PW07-compiler/tsuzuri`（HEAD `cdc08e95` ビルド、`tsuzuri 2026.12.14+stable.1`、SHA-256 `35bae32513ec95684527481c104f2a116e6e1850c58fd0a9f709ef74671eeab7`）。実行時のランナー HEAD は Phase 2 修正前コミット `2409246b`（`dirty: false`）。標本数 9、負荷平均 `19.01 17.93 14.25 → 9.01 14.92 13.50`。
+  - 出力: `styles.jsonl`（416 レコード: `instructions` 208・`peak_rss` 208）、`styles-summary.json`（`instructions: "measured"`・`frees: "measured"`・58 グループ要素）。
+  - S1 検査（`reduce` の `imp-for` 9 標本）:
+    - `-O3`: min `139,961,936` / median `140,032,901` / max `140,500,380`、幅 `538,444`（中央値の **0.385%** ≤ 5%、通過）。
+    - `-O0`: min `64,862,356` / median `64,997,448` / max `65,020,840`、幅 `158,484`（中央値の **0.244%** ≤ 5%、通過）。
+  - 完走しない変種（全 6 件、すべて `status: "trap: stack overflow"`・`signal: "SIGABRT"`）:
+    - `list-scaling`（`-O3`、`N=1,000,000`）: `ref-pattern`
+    - `reduce`（`-O0`、`N=1,000,000`、`REPS=5`）: `user-fold-rec`
+    - `sum-recursion`（`-O0`、`N=1,000,000`、`REPS=5`）: `nontail`
+    - `list-scaling`（`-O0`、`N=1,000,000`）: `ref-pattern`
+    - `budget-last`（`-O0`、`N=100,000`、`REPS=100`）: `last`
+    - `budget-deep`（`-O0`、`N=1,000,000`、`REPS=1`）: `last`
+  - 起票時（「現状と計測」、`83f62df9`・Apple M1 Max・Apple clang 21.0.0）との差（比が 10% を超えて変化したもの、状態変化、解放数の変化）:
+    - `budget-last` `last` `-O3`: `6.87 → 0.87`（−87.3%）、`budget-deep` `last` `-O3`: `完走しない → 0.88`（7.01 vs 8.00 命令/要素）。起票時と異なり `-O3` で完走する（`-O0` は依然 `trap: stack overflow`）。同一計測機での `83f62df9` 再計測は未実施のため、Wave 6 の変更（PR63〜PR66）と Homebrew clang 23.1.7 / Apple M3 の寄与は分離できていない。
+    - `state-builder` `state-ce`: `-O3` 比 `14.41 → 18.86`（+30.9%。基準 `imp-state` が `7.03 → 5.25` に下がった一方、`state-ce` は `99.03` 命令/要素）、`-O0` 比 `35.21 → 25.91`（−26.4%）、解放/反復 `1,000,000 → 0`。原因（Wave 6 の PR63〜PR66 か clang 23.1.7 か）は未切り分け。
+    - `option-chain` の `maybe-bind`（`2.04 → 1.45`、−28.7%）・`user-bind`（`2.06 → 1.45`、−29.4%）・`user-map-bind`（`2.04 → 1.45`、−28.8%）の `-O3` 比が改善（すべて `11.81` 命令/要素）。同一計測機での再比較がないため、Wave 6 と clang 23.1.7 の寄与は未分離。
+    - `scan` `scan`: `-O3` 比 `2.78 → 2.28`（−18.0%）、`-O0` 比 `2.66 → 2.29`（−14.1%）、解放/反復 `1 → 4`。`reduce`（`pipeline-sum`・`let-callbacks`・`compose`）は解放/反復 `2 → 4`、`filter-build` の `filter-map` は `2 → 4`・`choose` は `1 → 3`、`list-reduce` の `pipeline` は `3 → 5`。`free` 増加の原因は未調査。
+    - `-O0` 比のみ >10% 低下（`-O3` 比はほぼ同等）: `reduce` `pipeline-sum`（`7.77 → 6.86`、−11.7%）、`seq` `seq-map-filter`（`98.74 → 79.10`、−19.9%）、`list-map` `mapi-fold`（`32.54 → 19.91`、−38.8%）。同一計測機での再計測がないため、Wave 6 と環境差の寄与は未分離。
+    - `list-scaling`: `pattern` の倍増ごとの増分は `-O3` で `3.75`・`3.81`（`-O0` で `3.72`・`3.80`、引き続き長さの 2 乗）。`ref-pattern`（`1.94`・`2.09`）、`tail`（`-O0` `1.98`・`1.99`）、`fold`（`-O0` `1.84`・`1.99`）は線形。`-O3` の `N=8,000〜1,000,000` は基準 `imp-for` の命令数が `setup_spread` 以下（`1.49`・`0.30`・`0.90`・`1.17` 命令/要素）のため `below_noise` 扱い。

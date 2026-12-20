@@ -389,6 +389,8 @@ LLVM 上の定義は具体化の組み合わせごとに 1 回だけ、`@tz.buil
 - 組み込みの `Array.__set`・`Array.__sort_with`・`Array.__sort_with_value`・`Array.update`・`Array.swap`・`Array.write`・`Array.__blit`・`Array.__fill`・`Array.__copy_within`・`Array.swap_in`・`Array.split_at_mut`: 対象の配列が最後の引数です。
 - `src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は、導出コードの生成と対になっているので、順序を変えません。
 
+コンパイラが std のモジュール名・関数名・型名・ケース名で判定する箇所は、`tests/std_name_ledger.rs`（`suite_stdlib`）が `src/` のテキストを 7 つの型（K1: `.module ==` / `.module !=` の比較、K2: `.module.as_str()` の `match`、K3: `.split(".$mono.")`、K4: `ModuleOrigin::Std`・`names_std_module(`・`.origin("` と大文字始まりのリテラル、K5: `name ==` / `name !=` または `.name.as_str()` の `match` での `Module.Type` 比較、K6: `==` / `!=` での `Some`・`None`・`Ok`・`Error` 比較、K7: `(builtin: Builtin)` を取る `callback`・`higher_order` 関数内の `Builtin::` 一覧）で走査し、`LEDGER` の表と照合します（PX08）。`LEDGER` の項目は、名前で速い経路を選ぶ `Performance`（担当のチケットと、選ばれる経路の説明を持つ。`names` は判定の行と関数本体の識別子リテラルの和集合と照合）と、残す理由を共有定数で書く `Kept`（`names` は判定の行の名前だけと照合）の 2 区分です。新しい判定が走査で検出されるとテストが失敗するため、まず一般的な仕組みで代替できないかを検討し、必要な場合だけ `LEDGER` に分類と理由を追記します。逆に判定を削除したときは、`the_ledger_has_no_stale_entry` に従って該当項目を `LEDGER` から削除します。
+
 ### エントリー
 
 `Main.tz` のトップレベル式を統合した非公開の合成関数、または `Main.main` の関数 ID をエントリーポイントとして保持します。両者の併用は許可されず、他モジュールや `Main.tc` 内の `main` がエントリーに選ばれることはありません。
