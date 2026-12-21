@@ -176,29 +176,33 @@ function activeMatrixCombosForCondition(condition, combos, stepOutcomes) {
   const expr = (condition ?? '').replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim();
   if (!expr) return { ok: true, combos };
   if (/\bfalse\b/.test(expr) || /\binputs\./.test(expr)) return { ok: true, combos: [] };
-  if (expr.includes('||')) return { ok: false, combos: [] };
-  let active = combos;
-  for (const rawClause of expr.split('&&')) {
-    const clause = rawClause.trim();
-    if (!clause || clause === '!cancelled()' || clause === 'always()' || clause === 'success()') continue;
-    const matrixCmp = /^matrix\.([A-Za-z0-9_]+)\s*(==|!=)\s*(?:['"]([^'"]+)['"]|(\d+))$/.exec(clause);
-    if (matrixCmp) {
-      const [, key, op, strVal, intVal] = matrixCmp;
-      const val = strVal ?? intVal;
-      active = active.filter(combo => key in combo && (op === '==' ? combo[key] === val : combo[key] !== val));
-      continue;
+  const union = new Set();
+  for (const rawBranch of expr.split('||')) {
+    if (!rawBranch.trim()) return { ok: false, combos: [] };
+    let active = combos;
+    for (const rawClause of rawBranch.split('&&')) {
+      const clause = rawClause.trim();
+      if (!clause || clause === '!cancelled()' || clause === 'always()' || clause === 'success()') continue;
+      const matrixCmp = /^matrix\.([A-Za-z0-9_]+)\s*(==|!=)\s*(?:['"]([^'"]+)['"]|(\d+))$/.exec(clause);
+      if (matrixCmp) {
+        const [, key, op, strVal, intVal] = matrixCmp;
+        const val = strVal ?? intVal;
+        active = active.filter(combo => key in combo && (op === '==' ? combo[key] === val : combo[key] !== val));
+        continue;
+      }
+      const stepCmp = /^steps\.([A-Za-z0-9_-]+)\.outcome\s*==\s*['"]success['"]$/.exec(clause);
+      if (stepCmp) {
+        const allowed = stepOutcomes.get(stepCmp[1]);
+        if (!allowed) return { ok: false, combos: [] };
+        const allowedSet = new Set(allowed);
+        active = active.filter(combo => allowedSet.has(combo));
+        continue;
+      }
+      return { ok: false, combos: [] };
     }
-    const stepCmp = /^steps\.([A-Za-z0-9_-]+)\.outcome\s*==\s*['"]success['"]$/.exec(clause);
-    if (stepCmp) {
-      const allowed = stepOutcomes.get(stepCmp[1]);
-      if (!allowed) return { ok: false, combos: [] };
-      const allowedSet = new Set(allowed);
-      active = active.filter(combo => allowedSet.has(combo));
-      continue;
-    }
-    return { ok: false, combos: [] };
+    for (const combo of active) union.add(combo);
   }
-  return { ok: true, combos: active };
+  return { ok: true, combos: [...union] };
 }
 
 function activeSlicesForCondition(condition, slices) {
@@ -443,12 +447,16 @@ assert.deepEqual(listedShard.stdout.trim().split(/\r?\n/), selectShard(suiteName
 
 // GA24: standalone suites that must run in ci.yml on every pull request, with the variables that make them check what
 // they are there for. cpu_kernels and cpu_dispatch: F08, F21. stack_overflow: E14. bindings: E13.
+// GA45: allocator runs on every POSIX host in targets.yml (including the macOS peak memory footprint check from GA28).
 const REQUIRED_CI_SUITES = {
   'ci.yml': [
     { suite: 'cpu_kernels', env: { TSUZURI_CPU_EXPECT: ['sse4.2', 'avx2'] } },
     { suite: 'cpu_dispatch' },
     { suite: 'stack_overflow' },
     { suite: 'bindings', env: { TSUZURI_TSC: [] } },
+  ],
+  'targets.yml': [
+    { suite: 'allocator' },
   ],
 };
 for (const entries of Object.values(REQUIRED_CI_SUITES)) {
@@ -569,7 +577,7 @@ assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.
 const unreachableStepOutcomeWindows = `${windowsMatrixBase}      - name: build\n        id: build\n        if: matrix.group == 'nonexistent'\n        run: cargo build --release\n      - name: win os\n        if: steps.build.outcome == 'success'\n        run: node tests/os.mjs target/release/tsuzuri.exe\n`;
 assert.equal(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validSampleCi, 'windows.yml': unreachableStepOutcomeWindows } }).ok, false);
 
-// Regression checks for GA24: required standalone suites and required env vars in ci.yml.
+// Regression checks for GA24 & GA45: required standalone suites and required env vars in ci.yml and targets.yml.
 const validRequiredCi = `${validSampleCi}      - name: stack overflow
         if: matrix.slice == 1
         run: node tests/stack_overflow.mjs target/debug/tsuzuri
@@ -584,7 +592,31 @@ const validRequiredCi = `${validSampleCi}      - name: stack overflow
         if: matrix.slice == 2
         run: TSUZURI_TSC=target/scratch/tsc/tsc node tests/bindings.mjs target/debug/tsuzuri
 `;
-assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validRequiredCi }, required: REQUIRED_CI_SUITES }).ok);
+const validRequiredTargets = `name: targets
+jobs:
+  suites:
+    strategy:
+      matrix:
+        group: [suites, strings-tools]
+    steps:
+      - name: bundle
+        id: bundle
+        if: matrix.group == 'suites' || matrix.group == 'strings-tools'
+        run: echo ok
+      - name: allocator
+        if: \${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
+        run: node tests/allocator.mjs target/release/tsuzuri
+`;
+assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validRequiredCi, 'targets.yml': validRequiredTargets }, required: REQUIRED_CI_SUITES }).ok);
+
+const missingAllocatorTargets = validRequiredTargets.replace(/^.*node tests\/allocator\.mjs.*\n/m, '');
+const missingAllocatorResult = checkFeatureSuiteCoverage({
+  suites: sampleSuites,
+  workflows: { 'ci.yml': validRequiredCi, 'targets.yml': missingAllocatorTargets },
+  required: REQUIRED_CI_SUITES,
+});
+assert.equal(missingAllocatorResult.ok, false, 'dropping allocator from targets.yml must fail');
+assert.ok(missingAllocatorResult.errors.includes('targets.yml lacks tests/allocator.mjs execution'), missingAllocatorResult.errors.join('\n'));
 
 for (const suite of ['stack_overflow', 'cpu_kernels', 'cpu_dispatch', 'bindings']) {
   const dropped = validRequiredCi.replace(new RegExp(`^.*node tests/${suite}\\.mjs.*\\n`, 'm'), '');
@@ -641,4 +673,4 @@ assert.ok(
   noTscResult.errors.join('\n'),
 );
 
-console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, tests/os.mjs, and required standalone CI suites (cpu_kernels, cpu_dispatch, stack_overflow, bindings) are covered in CI');
+console.log('platforms: exactly five toolchain/CI hosts; macOS requires Apple Silicon Clang; unsupported VSIX build/verify and IDE test hosts are refused; Windows Arm64 has no bundled debugger; all features.mjs suites, simd128, wasm64, tests/os.mjs, and required standalone CI suites (cpu_kernels, cpu_dispatch, stack_overflow, bindings, allocator) are covered in CI');

@@ -440,6 +440,7 @@ jobs:
           node tests/wasm_heap.mjs wasm32
           node tests/wasm_heap.mjs wasm64
           node tests/small_allocator.mjs target/release/tsuzuri
+          node tests/allocator.mjs target/release/tsuzuri
           TSUZURI_TEST_ALLOCATOR=small node tests/features.mjs target/release/tsuzuri vec
           TSUZURI_TEST_ALLOCATOR=small node tests/features.mjs target/release/tsuzuri storage
           TSUZURI_TEST_ALLOCATOR=small node tests/features.mjs target/release/tsuzuri list_chunks
