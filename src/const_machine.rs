@@ -297,8 +297,8 @@ enum Task<'a> {
     Place(&'a TypedExpr),
     /// The loop that `break` and `continue` leave or restart, and the stack height at its start.
     Loop(Loop<'a>, usize),
-    /// Tests the condition of a `while` loop on the stack.
-    WhileTest(&'a TypedExpr),
+    /// Tests the condition of a `while` loop on the stack, carrying the stack height at loop entry.
+    WhileTest(&'a TypedExpr, usize),
     RangeStart(&'a TypedExpr),
     EachStart(&'a TypedExpr),
     /// Starts a `for x in vec` loop by reading the local `Vec` in place without moving it.
@@ -518,7 +518,7 @@ impl<'a> Run<'a, '_> {
             Task::Invoke(expression) => self.invoke(expression),
             Task::Place(expression) => self.read_place(expression),
             Task::Loop(state, height) => self.run_loop(state, height),
-            Task::WhileTest(expression) => self.while_test(expression),
+            Task::WhileTest(expression, height) => self.while_test(expression, height),
             Task::RangeStart(expression) => self.range_start(expression),
             Task::EachStart(expression) => self.each_start(expression),
             Task::EachPlaceStart(expression) => self.each_place_start(expression),
@@ -743,9 +743,10 @@ impl<'a> Run<'a, '_> {
                     self.tasks.push(Task::Eval(value));
                 }
             }
-            K::While { .. } => {
+            K::While { condition, .. } => {
                 let height = self.stack.len();
-                self.tasks.push(Task::Loop(Loop::While(expression), height));
+                self.tasks.push(Task::WhileTest(expression, height));
+                self.tasks.push(Task::Eval(condition));
             }
             K::ForRange(fr) => {
                 self.tasks.push(Task::RangeStart(expression));
@@ -1485,8 +1486,7 @@ impl<'a> Run<'a, '_> {
                 let TypedExprKind::While { condition, .. } = &expression.kind else {
                     return Err(unsupported(expression.span));
                 };
-                self.tasks.push(Task::Loop(Loop::While(expression), height));
-                self.tasks.push(Task::WhileTest(expression));
+                self.tasks.push(Task::WhileTest(expression, height));
                 self.tasks.push(Task::Eval(condition));
             }
             Loop::Range {
@@ -1575,15 +1575,15 @@ impl<'a> Run<'a, '_> {
         Ok(())
     }
 
-    fn while_test(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
+    fn while_test(&mut self, expression: &'a TypedExpr, height: usize) -> Result<(), Diagnostic> {
         let TypedExprKind::While { body, .. } = &expression.kind else {
             return Err(unsupported(expression.span));
         };
         if self.truth(expression.span)? {
+            self.tasks.push(Task::Loop(Loop::While(expression), height));
             self.tasks.push(Task::Discard);
             self.tasks.push(Task::Eval(body));
         } else {
-            self.tasks.pop();
             self.unit(expression);
         }
         Ok(())
