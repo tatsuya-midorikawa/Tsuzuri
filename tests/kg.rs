@@ -1333,6 +1333,7 @@ fn publish_reuses_unchanged_files_by_hardlink_and_preserves_open_readers() {
             version: Some("0.1.0".into()),
             complete: true,
             source_hash: tsuzuri::kg::input::digest(main_fact.as_bytes()),
+            target: None,
             counts: vec![("modules".into(), 2), ("nodes".into(), 4)],
             modules: vec![
                 ModuleEntry {
@@ -1669,6 +1670,7 @@ fn concurrent_publish_stress_preserves_valid_graph() {
             version: None,
             complete: true,
             source_hash: format!("{rev:064x}"),
+            target: None,
             counts: vec![
                 ("modules".into(), 1),
                 ("nodes".into(), 1),
@@ -1904,6 +1906,7 @@ fn pb35_in_place_publish_refuses_symlinked_facts_directory_and_falls_back_cleanl
             version: None,
             complete: true,
             source_hash: kg::input::digest(body.as_bytes()),
+            target: None,
             counts: Vec::new(),
             modules: Vec::new(),
             files: digests,

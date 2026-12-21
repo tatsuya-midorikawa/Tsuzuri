@@ -10994,13 +10994,13 @@ pub(crate) fn io_error(action: &str, path: &Path, error: io::Error) -> Diagnosti
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct TemporaryDirectory {
-    pub(crate) path: PathBuf,
+pub struct TemporaryDirectory {
+    pub path: PathBuf,
     removed: bool,
 }
 
 impl TemporaryDirectory {
-    pub(crate) fn new(parent: &Path) -> Result<Self, Diagnostic> {
+    pub fn new(parent: &Path) -> Result<Self, Diagnostic> {
         let parent = crate::cache::real_path(parent)
             .map_err(|error| io_error("resolve temporary directory parent", parent, error))?;
         for _ in 0..128 {

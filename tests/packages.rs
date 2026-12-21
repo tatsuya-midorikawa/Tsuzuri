@@ -7977,6 +7977,280 @@ fn checks_for_another_target_keep_the_knowledge_graph_of_this_machine() {
     );
     check(other);
     assert!(graph.join("manifest.json").is_file());
+    let plain_manifest = fs::read_to_string(graph.join("manifest.json")).unwrap();
+    assert!(!plain_manifest.contains("\"target\""), "{plain_manifest}");
+    // Target-independent `build --target wasm32 -O0` still writes the KG without `"target"`.
+    fs::remove_dir_all(&graph).unwrap();
+    assert_success(&scratch.here_with(
+        &[
+            "build",
+            "kit",
+            "--target",
+            "wasm32",
+            "-O0",
+            "--emit",
+            "llvm",
+            "-o",
+            scratch.path("plain.ll").to_str().unwrap(),
+        ],
+        &[("TSUZURI_KG_DIR", &graph)],
+    ));
+    let plain_wasm_manifest = fs::read_to_string(graph.join("manifest.json")).unwrap();
+    assert_eq!(plain_wasm_manifest, plain_manifest);
+
+    // GA43: target-dependent `[sources]` project keeps host KG across `build -O0` and `test` for
+    // `wasm32`, records `"target"`, reports target mismatch on `--no-refresh`, refreshes by
+    // default, and rejects cross-target `test --affected` / `kg impact --from` with `E2000`.
+    let host_key = tsuzuri::target::TargetProfile::host().cache_key();
+    let host_dir = scratch.path("ga43-host-kg");
+    let wasm_dir = scratch.path("ga43-wasm-kg");
+    let src_manifest = sources_manifest(
+        "macos = [\"Mac\"]\nlinux = [\"Linux\"]\nwindows = [\"Windows\"]\nwasm = [\"Wasm\"]\n",
+    );
+    write_files(
+        &scratch,
+        "ga43",
+        &[
+            ("Tsuzuri.toml", src_manifest.as_str()),
+            (
+                "Main.tz",
+                "def main :: unit -> i32 = \\() -> Kit::Plat.name ()\ntest \"ok\" = Test.is_true (Kit::Plat.name () == 0)\n",
+            ),
+            (
+                "Mac/Plat.tz",
+                "namespace Kit\ndef name :: unit -> i32 = \\() -> 0\n",
+            ),
+            (
+                "Linux/Plat.tz",
+                "namespace Kit\ndef name :: unit -> i32 = \\() -> 0\n",
+            ),
+            (
+                "Windows/Plat.tz",
+                "namespace Kit\ndef name :: unit -> i32 = \\() -> 0\n",
+            ),
+            (
+                "Wasm/Plat.tz",
+                "namespace Kit\ndef name :: unit -> i32 = \\() -> 0\n",
+            ),
+        ],
+    );
+    assert_success(&scratch.here_with(&["check", "ga43"], &[("TSUZURI_KG_DIR", &host_dir)]));
+    let host_manifest = fs::read_to_string(host_dir.join("manifest.json")).unwrap();
+    assert!(
+        host_manifest.contains(&format!("\"target\": \"{host_key}\"")),
+        "{host_manifest}"
+    );
+    assert_success(&scratch.here_with(
+        &[
+            "build",
+            "ga43",
+            "--target",
+            "wasm32",
+            "-O0",
+            "--emit",
+            "llvm",
+            "-o",
+            scratch.path("ga43.ll").to_str().unwrap(),
+        ],
+        &[("TSUZURI_KG_DIR", &host_dir)],
+    ));
+    assert_eq!(
+        fs::read_to_string(host_dir.join("manifest.json")).unwrap(),
+        host_manifest
+    );
+    assert_success(&scratch.here_with(
+        &["test", "ga43", "--target", "wasm32", "--list"],
+        &[("TSUZURI_KG_DIR", &host_dir)],
+    ));
+    assert_eq!(
+        fs::read_to_string(host_dir.join("manifest.json")).unwrap(),
+        host_manifest
+    );
+    // `--kg` writes the wasm32 graph with `"target": "wasm32"`.
+    assert_success(&scratch.here_with(
+        &["check", "ga43", "--target", "wasm32", "--kg"],
+        &[("TSUZURI_KG_DIR", &wasm_dir)],
+    ));
+    let wasm_manifest = fs::read_to_string(wasm_dir.join("manifest.json")).unwrap();
+    assert!(
+        wasm_manifest.contains("\"target\": \"wasm32\""),
+        "{wasm_manifest}"
+    );
+    // `--no-refresh` names the target mismatch instead of `"sources changed"`.
+    assert_error(
+        &scratch.here_with(
+            &["kg", "brief", "--project", "--path", "ga43", "--no-refresh"],
+            &[("TSUZURI_KG_DIR", &wasm_dir)],
+        ),
+        "E2009",
+        &format!("written for target wasm32, not {host_key}"),
+    );
+    // `test --affected` and `kg impact --from` reject cross-target base graphs with `E2000`.
+    for args in [
+        vec!["test", "ga43", "--affected", wasm_dir.to_str().unwrap()],
+        vec![
+            "kg",
+            "impact",
+            "--from",
+            wasm_dir.to_str().unwrap(),
+            "--path",
+            "ga43",
+        ],
+    ] {
+        let output = scratch.here_with(&args, &[("TSUZURI_KG_DIR", &host_dir)]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("error[E2000]")
+                && stderr(&output).contains("wasm32")
+                && stderr(&output).contains(host_key),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
+    // Non-host `test --affected` checks target compatibility before opening head and never
+    // overwrites `ga43/target/tz/kg`, for both mismatching and matching base graphs.
+    let host_plat = if cfg!(target_os = "macos") {
+        "Mac/Plat.tz"
+    } else if cfg!(windows) {
+        "Windows/Plat.tz"
+    } else {
+        "Linux/Plat.tz"
+    };
+    assert_success(&scratch.here(&["check", "ga43"]));
+    let default_nodes = scratch.path("ga43/target/tz/kg/nodes.jsonl");
+    let before = fs::read_to_string(&default_nodes).unwrap();
+    assert!(before.contains(host_plat), "{before}");
+    assert!(!before.contains("Wasm/Plat.tz"), "{before}");
+    let mismatch = scratch.here(&[
+        "test",
+        "ga43",
+        "--target",
+        "wasm32",
+        "--affected",
+        host_dir.to_str().unwrap(),
+        "--list",
+    ]);
+    assert_eq!(mismatch.status.code(), Some(2), "{}", stderr(&mismatch));
+    assert!(
+        stderr(&mismatch).contains("error[E2000]")
+            && stderr(&mismatch).contains("wasm32")
+            && stderr(&mismatch).contains(host_key),
+        "{}",
+        stderr(&mismatch)
+    );
+    assert_eq!(fs::read_to_string(&default_nodes).unwrap(), before);
+    assert_success(&scratch.here(&[
+        "test",
+        "ga43",
+        "--target",
+        "wasm32",
+        "--affected",
+        wasm_dir.to_str().unwrap(),
+        "--list",
+    ]));
+    assert_eq!(fs::read_to_string(&default_nodes).unwrap(), before);
+    // Default `kg` command refreshes the graph to the host target.
+    assert_success(&scratch.here_with(
+        &["kg", "brief", "--project", "--path", "ga43"],
+        &[("TSUZURI_KG_DIR", &wasm_dir)],
+    ));
+    assert!(
+        fs::read_to_string(wasm_dir.join("manifest.json"))
+            .unwrap()
+            .contains(&format!("\"target\": \"{host_key}\""))
+    );
+
+    // Same cross-target rejection for `@cfg` projects; comparing a target-independent graph
+    // (`target: None`) with a target-specific graph (`target: Some(host)`) is allowed.
+    let cfg_plain = scratch.path("ga43-cfg-plain");
+    let cfg_host = scratch.path("ga43-cfg-host");
+    let cfg_wasm = scratch.path("ga43-cfg-wasm");
+    write_files(
+        &scratch,
+        "ga43cfg",
+        &[
+            ("Tsuzuri.toml", &app_manifest("")),
+            (
+                "Main.tz",
+                "def val :: unit -> i32 = \\() -> 0\ndef main :: unit -> i32 = \\() -> val ()\ntest \"ok\" = Test.is_true (val () == 0)\n",
+            ),
+        ],
+    );
+    assert_success(&scratch.here_with(
+        &["check", "ga43cfg", "--kg"],
+        &[("TSUZURI_KG_DIR", &cfg_plain)],
+    ));
+    assert!(
+        !fs::read_to_string(cfg_plain.join("manifest.json"))
+            .unwrap()
+            .contains("\"target\"")
+    );
+    write_files(
+        &scratch,
+        "ga43cfg",
+        &[
+            ("Tsuzuri.toml", &app_manifest("")),
+            (
+                "Main.tz",
+                "@cfg(family = \"wasm\")\ndef val :: unit -> i32 = \\() -> 0\n@cfg(not(family = \"wasm\"))\ndef val :: unit -> i32 = \\() -> 0\ndef main :: unit -> i32 = \\() -> val ()\ntest \"ok\" = Test.is_true (val () == 0)\n",
+            ),
+        ],
+    );
+    assert_success(&scratch.here_with(
+        &["check", "ga43cfg", "--kg"],
+        &[("TSUZURI_KG_DIR", &cfg_host)],
+    ));
+    assert!(
+        fs::read_to_string(cfg_host.join("manifest.json"))
+            .unwrap()
+            .contains(&format!("\"target\": \"{host_key}\""))
+    );
+    assert_success(&scratch.here_with(
+        &[
+            "kg",
+            "impact",
+            "--from",
+            cfg_plain.to_str().unwrap(),
+            "--path",
+            "ga43cfg",
+        ],
+        &[("TSUZURI_KG_DIR", &cfg_host)],
+    ));
+    assert_success(&scratch.here_with(
+        &["check", "ga43cfg", "--target", "wasm32", "--kg"],
+        &[("TSUZURI_KG_DIR", &cfg_wasm)],
+    ));
+    for args in [
+        vec!["test", "ga43cfg", "--affected", cfg_wasm.to_str().unwrap()],
+        vec![
+            "kg",
+            "impact",
+            "--from",
+            cfg_wasm.to_str().unwrap(),
+            "--path",
+            "ga43cfg",
+        ],
+    ] {
+        let output = scratch.here_with(&args, &[("TSUZURI_KG_DIR", &cfg_host)]);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("error[E2000]")
+                && stderr(&output).contains("wasm32")
+                && stderr(&output).contains(host_key),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+    }
 }
 
 /// E31 with E28, found when the train was integrated: the sources of other targets are inputs of

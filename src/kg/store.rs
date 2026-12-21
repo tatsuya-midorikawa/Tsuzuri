@@ -115,6 +115,7 @@ pub struct Meta {
     pub edition: String,
     pub complete: bool,
     pub source_hash: String,
+    pub target: Option<String>,
     pub warnings: usize,
     pub modules: Vec<ModuleEntry>,
 }
@@ -129,6 +130,7 @@ impl Meta {
             edition: manifest.edition.clone(),
             complete: manifest.complete,
             source_hash: manifest.source_hash.clone(),
+            target: manifest.target.clone(),
             warnings: manifest.count("warnings").unwrap_or(0) as usize,
             modules: manifest.modules.clone(),
         }
@@ -1294,6 +1296,7 @@ mod tests {
             version: None,
             complete,
             source_hash: source_hash.into(),
+            target: None,
             counts: Vec::new(),
             modules: Vec::new(),
             files: files
@@ -1403,7 +1406,7 @@ mod tests {
         assert_eq!(stamp.as_deref(), Some("01"));
         assert_eq!(
             KgData::open_fresh(&dir, &"00".repeat(32), "00").unwrap_err(),
-            manifest::Freshness::Stale("built by a different compiler")
+            manifest::Freshness::Stale(std::borrow::Cow::Borrowed("built by a different compiler"))
         );
     }
 
@@ -1440,12 +1443,12 @@ mod tests {
         assert!(KgData::open_fresh(&dir, &fresh, "00").is_ok());
         assert_eq!(
             KgData::open_fresh(&dir, &fresh, "01").unwrap_err(),
-            manifest::Freshness::Stale("built by a different compiler")
+            manifest::Freshness::Stale(std::borrow::Cow::Borrowed("built by a different compiler"))
         );
         super::super::write::publish(&dir, &graph_of("b", &"11".repeat(32), true), "00").unwrap();
         assert_eq!(
             KgData::open_fresh(&dir, &fresh, "00").unwrap_err(),
-            manifest::Freshness::Stale("sources changed")
+            manifest::Freshness::Stale(std::borrow::Cow::Borrowed("sources changed"))
         );
         super::super::write::publish(&dir, &graph_of("c", &fresh, false), "00").unwrap();
         assert!(matches!(
@@ -1483,6 +1486,7 @@ mod tests {
             version: None,
             complete: true,
             source_hash: "00".repeat(32),
+            target: None,
             counts: Vec::new(),
             modules: Vec::new(),
             files: bytes
