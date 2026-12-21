@@ -356,6 +356,59 @@ fn ordinary_parallel count = Array.sum (ref (Parallel.init count (\\index -> ind
     domain("domain-tsan", ["-g", "-O1", "-fsanitize=thread"]);
   }
 
+  // GA53 / GA28: on macOS, tsuzuri_tracked_realloc moves blocks of 1 MiB or more via malloc/memcpy/free
+  // while keeping tracking ownership unchanged, so repeated Vec growth in --trap-mode return does not
+  // retain freed pages. A bound on memory, not on time.
+  if (process.platform === "darwin") {
+    const cyclesDir = join(root, "cycles");
+    mkdirSync(cyclesDir);
+    writeFileSync(join(cyclesDir, "Main.tz"), `def grow :: own i64 -> i64 = \\count ->
+    let mut v = Vec.empty()
+    for i in 0 ..< count do Vec.push_mut i (ref mut v)
+    Vec.len (ref v)
+
+export def grow_cycles :: i64 -> i64 -> i64 = \\cycles count ->
+    let mut total = 0
+    for _ in 0 ..< cycles do total = total + grow count
+    total
+`);
+    const cyclesHeader = join(cyclesDir, "cycles.h");
+    const cyclesObject = join(cyclesDir, "cycles.o");
+    const cyclesHost = join(cyclesDir, "cycles_host.c");
+    const cyclesBin = join(cyclesDir, "cycles");
+    build(cyclesDir, ["--emit", "header", "--trap-mode", "return"], cyclesHeader);
+    build(cyclesDir, ["--emit", "object", "--trap-mode", "return", "-O3", "--no-cache"], cyclesObject);
+    writeFileSync(cyclesHost, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "cycles.h"
+
+int main(int argc, char **argv) {
+    assert(argc == 3);
+    int64_t cycles = atoll(argv[1]);
+    int64_t count = atoll(argv[2]);
+    tsuzuri_trap_info trap = { 0, 0 };
+    int64_t total = 0;
+    assert(tsuzuri_try_grow_cycles(&trap, &total, cycles, count) == 0);
+    printf("%lld\\n", (long long)total);
+    return 0;
+}
+`);
+    execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-pthread", `-I${cyclesDir}`, cyclesHost, cyclesObject, "-o", cyclesBin]);
+    const footprint = (cycles) => {
+      const result = execute("/usr/bin/time", ["-l", cyclesBin, String(cycles), "1000000"]);
+      assert.equal(result.stdout.trim(), String(cycles * 1000000));
+      const match = /(\d+)\s+peak memory footprint/.exec(result.stderr);
+      assert.ok(match, result.stderr);
+      return Number(match[1]);
+    };
+    const five = footprint(5), twentyFive = footprint(25);
+    assert.ok(twentyFive < 2 * five, `trap-return: peak memory footprint ${twentyFive} B after 25 cycles, ${five} B after 5`);
+    console.log(`trap_return darwin footprint: 5 cycles=${five} B, 25 cycles=${twentyFive} B`);
+  }
+
   console.log(`trap_return: 2 optimization levels x (object, counted object, linked IR, both mixed link orders with/without counting), ${sanitizers ? "4" : "2 (no sanitizers)"} runtime builds, ${sanitizers ? "4" : "2"} domain runtime builds, option errors, header`);
 } finally {
   rmSync(root, { recursive: true, force: true });

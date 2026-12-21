@@ -35,6 +35,9 @@ typedef pthread_mutex_t tz_lock;
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
 
 /* A trap leaves a boundary or a domain by a jump that must not touch the signal mask: the setjmp
    of macOS saves it with a system call (370 ns for an empty domain against 40 ns, measured), so
@@ -367,6 +370,22 @@ void tsuzuri_tracked_free(void *pointer) {
     TZ_TRAP_FREE(pointer);
 }
 
+static void *tz_trap_realloc_raw(void *pointer, size_t size) {
+#if defined(__APPLE__)
+    /* GA53 / GA28: macOS libc realloc retains freed pages of large blocks grown in place.
+       Move blocks of 1 MiB or more via malloc/memcpy/free while keeping tracking ownership unchanged. */
+    size_t old_size = malloc_size(pointer);
+    if (old_size >= 1048576u) {
+        void *fresh = TZ_TRAP_MALLOC(size);
+        if (!fresh) return NULL;
+        memcpy(fresh, pointer, size < old_size ? size : old_size);
+        TZ_TRAP_FREE(pointer);
+        return fresh;
+    }
+#endif
+    return TZ_TRAP_REALLOC(pointer, size);
+}
+
 TZ_TRAP_API
 void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
     if (!pointer) return tsuzuri_tracked_malloc(size);
@@ -375,7 +394,7 @@ void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
         return NULL;
     }
     struct tz_boundary *owner = tz_frame ? tz_frame->owner : NULL;
-    if (!owner) return TZ_TRAP_REALLOC(pointer, size);
+    if (!owner) return tz_trap_realloc_raw(pointer, size);
     /* B10: the block belongs to the innermost owner that tracks it; one that nobody tracks joins the innermost. */
     for (struct tz_frame *frame = tz_frame; frame; frame = frame->outer) {
         TZ_LOCK(&frame->owner->lock);
@@ -395,7 +414,7 @@ void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
         return NULL;
     }
     struct tz_block **slot = tz_block_slot(owner, pointer);
-    void *next = TZ_TRAP_REALLOC(pointer, size);
+    void *next = tz_trap_realloc_raw(pointer, size);
     if (next) {
         *slot = block->bucket_next;
         block->pointer = next;
