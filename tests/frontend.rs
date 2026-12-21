@@ -667,3 +667,81 @@ test "Iter.filter over a record literal with a call in a field" =
         assert_eq!(error.code, "E1005", "{body}\n{}", error.message);
     }
 }
+
+/// GA50: piping an explicit `ref mut` borrow of an iterator with an open literal element type
+/// (`Iter.slice (ref xs)` over untyped `[1, 2, 3, 4]`) into `Iter.next` or `Iterator.next` must
+/// reborrow instead of matching the reference directly against `?it` in `literal_match`.
+#[test]
+fn piped_explicit_borrow_of_iterator_reborrows_like_direct_call() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def first :: own Maybe<ref i32> -> i32
+fn first m =
+    match m with
+    | Maybe.Some v -> deref v
+    | Maybe.None -> 0
+
+def first_val :: own Maybe<i32> -> i32
+fn first_val m =
+    match m with
+    | Maybe.Some v -> v
+    | Maybe.None -> 0
+
+test "piped ref mut slice iterator via Iter.next" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let a = ref mut it |> Iter.next
+    Test.is_true (first a == 1)
+
+test "bound ref mut slice iterator piped via Iter.next" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let r = ref mut it
+    let a = r |> Iter.next
+    Test.is_true (first a == 1)
+
+test "direct call Iter.next on ref mut slice iterator" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let a = Iter.next (ref mut it)
+    Test.is_true (first a == 1)
+
+test "piped ref mut repeat_n iterator via Iter.next" =
+    let x = 5
+    let mut it = Iter.repeat_n 3 x
+    let a = ref mut it |> Iter.next
+    Test.is_true (first_val a == 5)
+
+test "piped ref mut slice iterator via Iterator.next" =
+    let xs = [1, 2, 3, 4]
+    let mut it = Iter.slice (ref xs)
+    let a = ref mut it |> Iterator.next
+    Test.is_true (first a == 1)
+"#;
+    for edition in [
+        tsuzuri::syntax::Edition::E2027,
+        tsuzuri::syntax::Edition::LATEST,
+    ] {
+        let module = tsuzuri::analyze_with_edition(source, edition)
+            .unwrap_or_else(|error| panic!("{edition:?}\n{error:?}"));
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{edition:?}: {}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 5);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{edition:?} '{}': {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}

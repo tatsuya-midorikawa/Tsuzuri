@@ -10572,13 +10572,19 @@ impl<'a> Checker<'a> {
             }
         }
         let actual = self.inference.resolve(actual);
+        let expected = self.inference.resolve(expected);
+        // GA50: a reference such as `ref mut SliceIter<{integer}>` must not match an open
+        // non-reference referent `?it`, or `coerce_argument` skips reborrowing.
+        if matches!(actual, Type::Reference(..)) && !matches!(expected, Type::Reference(..)) {
+            return false;
+        }
         let mut open = false;
         if !closed(self, &actual, &mut open) || !open {
             return false;
         }
         let mut trial = self.inference.clone();
         trial
-            .unify(&actual, expected, &self.types, Span::default())
+            .unify(&actual, &expected, &self.types, Span::default())
             .is_ok()
     }
 
