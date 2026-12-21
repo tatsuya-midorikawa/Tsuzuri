@@ -213,7 +213,12 @@ pub fn diagnostics_jsonl(set: &DiagnosticSet, project: &Project) -> Vec<u8> {
         .sources
         .iter()
         .chain(&project.manifests)
-        .map(|file| (relative(&file.relative_path), file.text.as_str()))
+        .map(|file| {
+            (
+                crate::package::without_instance_path(&relative(&file.relative_path)).to_owned(),
+                file.text.as_str(),
+            )
+        })
         .collect();
     let lookup = |index: usize| files.get(index).map(|(path, text)| (path.as_str(), *text));
     let mut out = String::new();
@@ -221,7 +226,7 @@ pub fn diagnostics_jsonl(set: &DiagnosticSet, project: &Project) -> Vec<u8> {
         let source = project.source_for(diagnostic);
         out.push_str(&diagnostic.json_with(
             diagnostic.severity.as_str(),
-            &relative(&source.relative_path),
+            crate::package::without_instance_path(&relative(&source.relative_path)),
             &source.text,
             &lookup,
         ));
@@ -428,18 +433,19 @@ fn compute_reusable_briefs<'a>(
     let prev_fact_keys: Vec<String> = prev_manifest
         .modules
         .iter()
-        .map(|m| m.key.clone())
+        .map(|m| super::write::module_file_key(&m.key, &m.name))
         .collect();
     let prev_fact_names = super::write::unique_names(&prev_fact_keys);
     for module in model_modules {
         if !module.origin.starts_with("dependency:") {
             continue;
         }
+        let file_key = super::write::module_file_key(&module.key, &module.id);
         let new_path = fact_names
-            .get(&module.key)
+            .get(&file_key)
             .map(|name| format!("facts/{name}.jsonl"));
         let prev_path = prev_fact_names
-            .get(&module.key)
+            .get(&file_key)
             .map(|name| format!("facts/{name}.jsonl"));
         let new_sha = new_path
             .as_deref()
@@ -717,9 +723,10 @@ fn manifest_for_modules(
                         name: module.id.clone(),
                         key: module.key.clone(),
                         origin: module.origin.clone(),
-                        path: inputs
-                            .get(module.source)
-                            .map_or_else(String::new, |input| input.path.replace('\\', "/")),
+                        path: inputs.get(module.source).map_or_else(String::new, |input| {
+                            crate::package::without_instance_path(&input.path.replace('\\', "/"))
+                                .to_owned()
+                        }),
                         source: inputs
                             .get(module.source)
                             .map_or_else(String::new, |input| digest(input.text.as_bytes())),
@@ -738,9 +745,12 @@ fn manifest_for_modules(
                             name: module.id.clone(),
                             key: module.key.clone(),
                             origin: module.origin.clone(),
-                            path: inputs
-                                .get(module.source)
-                                .map_or_else(String::new, |input| input.path.replace('\\', "/")),
+                            path: inputs.get(module.source).map_or_else(String::new, |input| {
+                                crate::package::without_instance_path(
+                                    &input.path.replace('\\', "/"),
+                                )
+                                .to_owned()
+                            }),
                             source: inputs
                                 .get(module.source)
                                 .map_or_else(String::new, |input| digest(input.text.as_bytes())),

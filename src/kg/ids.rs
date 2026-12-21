@@ -65,8 +65,23 @@ pub(crate) fn type_id_text(
     types: &TypeContext<'_>,
     modules: &BTreeMap<String, String>,
 ) -> String {
+    type_id_text_with(ty, types, modules, None)
+}
+
+/// Like [`type_id_text`], resolving declared records, unions, and handles through `type_ids`
+/// (keyed by `(module_key, declared_name)`) when provided so disambiguated node IDs match
+/// `nodes.jsonl`.
+pub(crate) fn type_id_text_with(
+    ty: &Type,
+    types: &TypeContext<'_>,
+    modules: &BTreeMap<String, String>,
+    type_ids: Option<&BTreeMap<(String, String), String>>,
+) -> String {
     let declaration = |qualified: &str| match qualified.rsplit_once('.') {
         Some((key, name)) => {
+            if let Some(id) = type_ids.and_then(|ids| ids.get(&(key.to_owned(), name.to_owned()))) {
+                return id.clone();
+            }
             let module = modules
                 .get(key)
                 .cloned()
@@ -76,7 +91,7 @@ pub(crate) fn type_id_text(
         None => qualified.to_owned(),
     };
     let nested = |inner: &Type| {
-        let text = type_id_text(inner, types, modules);
+        let text = type_id_text_with(inner, types, modules, type_ids);
         if matches!(inner, Type::Function(..)) {
             format!("({text})")
         } else {
@@ -90,7 +105,7 @@ pub(crate) fn type_id_text(
             format!(
                 "<{}>",
                 args.iter()
-                    .map(|arg| type_id_text(arg, types, modules))
+                    .map(|arg| type_id_text_with(arg, types, modules, type_ids))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -105,23 +120,54 @@ pub(crate) fn type_id_text(
         ),
         Type::Union(id, args) => declaration(&types.unions[*id].name) + &arguments(args),
         Type::Handle(name, _) => declaration(name),
-        Type::Array(element) => format!("[{}]", type_id_text(element, types, modules)),
-        Type::ArrayView(element) => format!("[{}..]", type_id_text(element, types, modules)),
-        Type::List(element) => format!("[|{}|]", type_id_text(element, types, modules)),
-        Type::Vec(element) => format!("Vec<{}>", type_id_text(element, types, modules)),
+        Type::Array(element) => {
+            format!("[{}]", type_id_text_with(element, types, modules, type_ids))
+        }
+        Type::ArrayView(element) => {
+            format!(
+                "[{}..]",
+                type_id_text_with(element, types, modules, type_ids)
+            )
+        }
+        Type::List(element) => {
+            format!(
+                "[|{}|]",
+                type_id_text_with(element, types, modules, type_ids)
+            )
+        }
+        Type::Vec(element) => {
+            format!(
+                "Vec<{}>",
+                type_id_text_with(element, types, modules, type_ids)
+            )
+        }
         Type::FixedArray(element, length) => format!(
             "[{}; {}]",
-            type_id_text(element, types, modules),
+            type_id_text_with(element, types, modules, type_ids),
             length.display(types)
         ),
         Type::Tuple(elements) => format!(
             "({})",
             elements.iter().map(nested).collect::<Vec<_>>().join(" * ")
         ),
-        Type::Once(result) => format!("$once<{}>", type_id_text(result, types, modules)),
-        Type::FnPtr(inner) => format!("FnPtr<({})>", type_id_text(inner, types, modules)),
+        Type::Once(result) => {
+            format!(
+                "$once<{}>",
+                type_id_text_with(result, types, modules, type_ids)
+            )
+        }
+        Type::FnPtr(inner) => {
+            format!(
+                "FnPtr<({})>",
+                type_id_text_with(inner, types, modules, type_ids)
+            )
+        }
         Type::Shared(value, kind) => {
-            format!("{}<{}>", kind.name(), type_id_text(value, types, modules))
+            format!(
+                "{}<{}>",
+                kind.name(),
+                type_id_text_with(value, types, modules, type_ids)
+            )
         }
         Type::Reference(inner, mutable) => {
             format!(
@@ -132,12 +178,15 @@ pub(crate) fn type_id_text(
         }
         Type::Function(parameters, result) => {
             let text = if parameters.is_empty() {
-                format!("fn() -> {}", type_id_text(result, types, modules))
+                format!(
+                    "fn() -> {}",
+                    type_id_text_with(result, types, modules, type_ids)
+                )
             } else {
                 parameters
                     .iter()
                     .map(nested)
-                    .chain([type_id_text(result, types, modules)])
+                    .chain([type_id_text_with(result, types, modules, type_ids)])
                     .collect::<Vec<_>>()
                     .join(" -> ")
             };

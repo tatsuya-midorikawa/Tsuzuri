@@ -38,7 +38,10 @@ pub(crate) fn render_project(project: &Project) -> Result<BTreeMap<String, Strin
             }
             _ => source.name.clone(),
         };
-        let filename = format!("{name}.md");
+        let filename = match crate::package::instance_tag(&name) {
+            Some(tag) => format!("{}@{tag}.md", crate::package::without_instance(&name)),
+            None => format!("{name}.md"),
+        };
         if !pages.contains_key(&filename) && !filenames.insert(filename.to_ascii_lowercase()) {
             return Err(Diagnostic::of(
                 DiagnosticKind::DocFilenameCollision,

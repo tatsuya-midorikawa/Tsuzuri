@@ -399,7 +399,12 @@ impl DebugContext {
         let name = if artificial {
             symbol.trim_start_matches('@').to_owned()
         } else {
-            self.subprogram_name(module, function, function_id, function_names)
+            let raw = self.subprogram_name(module, function, function_id, function_names);
+            // GA42 D3: replace the leading E30 instance segment with `@<pkg>-<version>`.
+            match crate::package::instance_tag(&raw) {
+                Some(tag) => format!("{}@{tag}", crate::package::without_instance(&raw)),
+                None => raw,
+            }
         };
         // No `scopeLine`: the prologue, which includes the parameters' stores in the `loop`
         // block, is at line 0, which debuggers skip, so a breakpoint on the function and a step

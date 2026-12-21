@@ -725,11 +725,20 @@ pub(crate) fn load_packages(
                             .iter()
                             .map(|(_, version, _)| version.as_str())
                             .collect();
+                        let provided_text = match versions.as_slice() {
+                            [only] => (*only).to_owned(),
+                            [first, second] => format!("{first} and {second}"),
+                            many => format!(
+                                "{}, and {}",
+                                many[..many.len() - 1].join(", "),
+                                many[many.len() - 1]
+                            ),
+                        };
                         required.push((
                             package.clone(),
                             *requirement,
                             manifest.name.clone(),
-                            versions.join(" and "),
+                            provided_text,
                             providers[0].2,
                         ));
                         continue;
@@ -1010,12 +1019,17 @@ pub(crate) fn load_packages(
         if !crate::package::Version::parse(&version)
             .is_some_and(|version| version.satisfies(requirement))
         {
+            let word = if version.contains(" and ") {
+                "versions"
+            } else {
+                "version"
+            };
             return Err(SourceError::new(
                 &root_manifest,
                 Diagnostic::of(
                     DiagnosticKind::IncompatibleDependencyVersions,
                     format!(
-                        "package '{name}' is required at version {requirement} (by {by}) but the root package provides version {version}; provide {name} {requirement} or a later compatible version"
+                        "package '{name}' is required at version {requirement} (by {by}) but the root package provides {word} {version}; provide {name} {requirement} or a later compatible version"
                     ),
                     span,
                 ),

@@ -6345,13 +6345,13 @@ fn incompatible_versions_of_a_package_coexist_through_the_registry() {
     assert_success(&scratch.here(&["doc", "app", "-o", pages.to_str().unwrap()]));
     let index_page = fs::read_to_string(pages.join("index.md")).unwrap();
     for title in [
-        "- [Common::Value (package common 1.3.0)](1_3_0_common.Common.Value.md)\n",
-        "- [Common::Value (package common 2.0.0)](2_0_0_common.Common.Value.md)\n",
+        "- [Common::Value (package common 1.3.0)](Common.Value@common-1.3.0.md)\n",
+        "- [Common::Value (package common 2.0.0)](Common.Value@common-2.0.0.md)\n",
     ] {
         assert!(index_page.contains(title), "{index_page}");
     }
     assert!(
-        fs::read_to_string(pages.join("2_0_0_common.Common.Value.md"))
+        fs::read_to_string(pages.join("Common.Value@common-2.0.0.md"))
             .unwrap()
             .starts_with("# Common::Value (package common 2.0.0)\n"),
     );
@@ -6542,6 +6542,361 @@ fn incompatible_versions_of_a_package_coexist_as_vendored_tzlib_files() {
         &scratch.here(&["check", "app"]),
         "E1011",
         "package name or namespace resolves to multiple roots",
+    );
+}
+
+#[test]
+fn coexisting_series_outputs_hide_instance_segments_and_mark_dependency_exports_false() {
+    let scratch = Scratch::new("ga42-series-outputs");
+    let make_common = |version: &str, base: i64| {
+        let manifest = format!("[package]\nname = \"common\"\nversion = \"{version}\"\n");
+        let printable = "class Printable<'a> {\n    def show :: 'a -> i64\n}\n";
+        let value = format!(
+            "record Token {{ n: i64 }}\nrecord Box<'a> {{ item: 'a }}\ninstance Common::Printable.Printable<Token> {{\n    fn show t = t.n\n}}\nexport def make :: i64 -> i64 = \\x -> x + {base}\ndef token :: i64 -> Token = \\x -> Token {{ n: x + {base} }}\ndef box_tok :: i64 -> Box<Token> = \\x -> Box {{ item: Token {{ n: x + {base} }} }}\n"
+        );
+        let dir = format!("build-common-{version}");
+        scratch.write(&format!("{dir}/Tsuzuri.toml"), &manifest);
+        scratch.write(&format!("{dir}/Printable.tt"), printable);
+        scratch.write(&format!("{dir}/Value.tz"), &value);
+        let out = format!("app/vendor/common-{version}.tzlib");
+        assert_success(&scratch.here(&["build", &dir, "--emit", "tzlib", "-o", &out]));
+    };
+    make_common("1.2.0", 1);
+    make_common("2.0.0", 3);
+    make_common("0.9.0", 0);
+
+    for (name, version, body) in [
+        (
+            "liba",
+            "1.2.0",
+            "def get :: unit -> i64 = \\() -> Common::Value.make 0\n",
+        ),
+        (
+            "libb",
+            "2.0.0",
+            "def id_tok :: Common::Value.Token -> Common::Value.Token = \\t -> t\ndef get :: unit -> i64 = \\() -> (Common::Value.box_tok 0).item.n + Common::Printable.Printable.show (id_tok (Common::Value.token 0))\n",
+        ),
+    ] {
+        let dir = format!("build-{name}");
+        scratch.write(
+            &format!("{dir}/Tsuzuri.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[dependencies]\ncommon = {{ path = \"common-{version}.tzlib\" }}\n"
+            ),
+        );
+        fs::copy(
+            scratch.path(&format!("app/vendor/common-{version}.tzlib")),
+            scratch.path(&format!("{dir}/common-{version}.tzlib")),
+        )
+        .unwrap();
+        scratch.write(&format!("{dir}/Api.tz"), body);
+        assert_success(&scratch.here(&[
+            "build",
+            &dir,
+            "--emit",
+            "tzlib",
+            "-o",
+            &format!("app/vendor/{name}.tzlib"),
+        ]));
+    }
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(
+            "liba = { path = \"vendor/liba.tzlib\" }\nlibb = { path = \"vendor/libb.tzlib\" }\n",
+        ),
+    );
+    scratch.write(
+        "app/Main.tz",
+        "def main :: unit -> i32 = \\() -> (Liba::Api.get () + Libb::Api.get ()) as i32\n",
+    );
+
+    let kg_dir = scratch.path("kg-two");
+    assert_success(&scratch.here_with(&["check", "app", "--kg"], &[("TSUZURI_KG_DIR", &kg_dir)]));
+    assert_success(&scratch.here_with(&["kg", "verify", "app"], &[("TSUZURI_KG_DIR", &kg_dir)]));
+
+    let nodes = fs::read_to_string(kg_dir.join("nodes.jsonl")).unwrap();
+    let edges = fs::read_to_string(kg_dir.join("edges.jsonl")).unwrap();
+    assert!(!nodes.contains("_common"), "{nodes}");
+    assert!(!edges.contains("_common"), "{edges}");
+    assert!(
+        nodes.contains("\"origin\":\"dependency:common@1.2.0\""),
+        "{nodes}"
+    );
+    assert!(
+        nodes.contains("\"origin\":\"dependency:common@2.0.0\""),
+        "{nodes}"
+    );
+    assert!(
+        nodes.contains("\"id\":\"Common::Value.make\"")
+            && nodes.contains("\"export\":false")
+            && nodes.contains("\"signature\":\"export def make"),
+        "{nodes}"
+    );
+    assert!(
+        nodes.contains("\"id\":\"Common::Value#2.make#2\""),
+        "{nodes}"
+    );
+    let node_ids: std::collections::BTreeSet<String> = nodes
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let parsed_edges: Vec<serde_json::Value> = edges
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        parsed_edges.iter().any(|edge| {
+            edge["rel"] == "implements"
+                && edge["from"] == "Common::Value#2.Token#2"
+                && edge["to"] == "Common::Printable#2.Printable#2"
+        }),
+        "{edges}"
+    );
+    assert!(
+        parsed_edges
+            .iter()
+            .any(|edge| { edge["rel"] == "uses_type" && edge["to"] == "Common::Value#2.Token#2" }),
+        "{edges}"
+    );
+    for edge in &parsed_edges {
+        let rel = edge["rel"].as_str().unwrap();
+        let to = edge["to"].as_str().unwrap();
+        if rel != "imports" && to.contains("::") && !to.starts_with("Std::") {
+            assert!(node_ids.contains(to), "dangling edge target {to} in {edge}");
+        }
+    }
+    let layout_second = fs::read_to_string(kg_dir.join("layout/Common.Value%232.jsonl")).unwrap();
+    assert!(
+        layout_second.contains("\"id\":\"Common::Value#2.Token#2\""),
+        "{layout_second}"
+    );
+    assert!(
+        layout_second.contains("\"id\":\"Common::Value#2.Box#2<Common::Value#2.Token#2>\""),
+        "{layout_second}"
+    );
+
+    // Every KG filename avoids `_common`, and L1/facts/layout separate both series.
+    let mut all_files = Vec::new();
+    let mut stack = vec![kg_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                all_files.push(
+                    path.strip_prefix(&kg_dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    assert!(
+        all_files.iter().all(|path| !path.contains("_common")),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "brief/L1/Common.Value.md"),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "brief/L1/Common.Value%232.md"),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "facts/Common.Value.jsonl"),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "facts/Common.Value%232.jsonl"),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "layout/Common.Value.jsonl"),
+        "{all_files:?}"
+    );
+    assert!(
+        all_files
+            .iter()
+            .any(|path| path == "layout/Common.Value%232.jsonl"),
+        "{all_files:?}"
+    );
+
+    let l0 = fs::read_to_string(kg_dir.join("brief/L0.md")).unwrap();
+    assert!(!l0.contains("_common"), "{l0}");
+    let l1_first = fs::read_to_string(kg_dir.join("brief/L1/Common.Value.md")).unwrap();
+    let l1_second = fs::read_to_string(kg_dir.join("brief/L1/Common.Value%232.md")).unwrap();
+    assert_eq!(l1_first.matches("record Token").count(), 1, "{l1_first}");
+    assert_eq!(l1_second.matches("record Token").count(), 1, "{l1_second}");
+    assert!(l1_second.starts_with("# Common::Value#2 "), "{l1_second}");
+
+    // `tsuzuri doc` uses `Common.Value@common-<version>.md` for segmented packages.
+    let docs_dir = scratch.path("docs-two");
+    assert_success(&scratch.here(&["doc", "app", "-o", docs_dir.to_str().unwrap()]));
+    let doc_names: Vec<String> = fs::read_dir(&docs_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        doc_names.iter().all(|name| !name.contains("_common")),
+        "{doc_names:?}"
+    );
+    assert!(
+        doc_names
+            .iter()
+            .any(|name| name == "Common.Value@common-1.2.0.md"),
+        "{doc_names:?}"
+    );
+    assert!(
+        doc_names
+            .iter()
+            .any(|name| name == "Common.Value@common-2.0.0.md"),
+        "{doc_names:?}"
+    );
+    let index_md = fs::read_to_string(docs_dir.join("index.md")).unwrap();
+    assert!(
+        index_md.contains("Common.Value@common-1.2.0.md"),
+        "{index_md}"
+    );
+    assert!(
+        index_md.contains("Common.Value@common-2.0.0.md"),
+        "{index_md}"
+    );
+
+    // `-g -O0 --emit llvm` replaces instance segments with `@common-<version>` in DISubprogram names.
+    let ir_path = scratch.path("two.ll");
+    assert_success(&scratch.here(&[
+        "build",
+        "app",
+        "-g",
+        "-O0",
+        "--emit",
+        "llvm",
+        "-o",
+        ir_path.to_str().unwrap(),
+    ]));
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    let subprograms: Vec<&str> = ir
+        .lines()
+        .filter(|line| line.contains("!DISubprogram(name:"))
+        .collect();
+    assert!(
+        subprograms.iter().all(|line| !line.contains("_common")),
+        "{subprograms:?}"
+    );
+    assert!(
+        subprograms
+            .iter()
+            .any(|line| line.contains("name: \"Common.Value.make@common-1.2.0\"")),
+        "{subprograms:?}"
+    );
+    assert!(
+        subprograms
+            .iter()
+            .any(|line| line.contains("name: \"Common.Value.make@common-2.0.0\"")),
+        "{subprograms:?}"
+    );
+
+    // Pluralized `incompatible_dependency_versions` for 2 and 3 versions.
+    let libc_files = [
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"libc\"\nversion = \"1.0.0\"\n\n[dependencies]\ncommon = { version = \"3.0.0\" }\n",
+        ),
+        ("Api.tz", "def f :: i64 = 0\n"),
+    ];
+    fs::write(
+        scratch.path("app/vendor/libc.tzlib"),
+        reference_tzlib(&libc_files, None),
+    )
+    .unwrap();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(
+            "common-a = { package = \"common\", path = \"vendor/common-1.2.0.tzlib\", namespace = \"CA\" }\ncommon-b = { package = \"common\", path = \"vendor/common-2.0.0.tzlib\", namespace = \"CB\" }\nlibc = { path = \"vendor/libc.tzlib\" }\n",
+        ),
+    );
+    assert_error(
+        &scratch.here(&["check", "app"]),
+        "E1011",
+        "provides versions 1.2.0 and 2.0.0;",
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(
+            "common-z = { package = \"common\", path = \"vendor/common-0.9.0.tzlib\", namespace = \"CZ\" }\ncommon-a = { package = \"common\", path = \"vendor/common-1.2.0.tzlib\", namespace = \"CA\" }\ncommon-b = { package = \"common\", path = \"vendor/common-2.0.0.tzlib\", namespace = \"CB\" }\nlibc = { path = \"vendor/libc.tzlib\" }\n",
+        ),
+    );
+    let output = scratch.here(&["check", "app"]);
+    assert_error(
+        &output,
+        "E1011",
+        "provides versions 1.2.0, 2.0.0, and 0.9.0;",
+    );
+
+    // Single-series graph keeps unsegmented origin, doc filenames, and debug names, with `export: false`.
+    scratch.write(
+        "single/Tsuzuri.toml",
+        &app_manifest("common = { path = \"../app/vendor/common-1.2.0.tzlib\" }\n"),
+    );
+    scratch.write(
+        "single/Main.tz",
+        "def main :: unit -> i32 = \\() -> Common::Value.make 0 as i32\n",
+    );
+    let kg_one = scratch.path("kg-one");
+    assert_success(
+        &scratch.here_with(&["check", "single", "--kg"], &[("TSUZURI_KG_DIR", &kg_one)]),
+    );
+    let nodes_one = fs::read_to_string(kg_one.join("nodes.jsonl")).unwrap();
+    assert!(
+        nodes_one.contains("\"origin\":\"dependency:common\""),
+        "{nodes_one}"
+    );
+    assert!(!nodes_one.contains("dependency:common@"), "{nodes_one}");
+    assert!(
+        nodes_one.contains("\"id\":\"Common::Value.make\"")
+            && nodes_one.contains("\"export\":false"),
+        "{nodes_one}"
+    );
+    let docs_one = scratch.path("docs-one");
+    assert_success(&scratch.here(&["doc", "single", "-o", docs_one.to_str().unwrap()]));
+    assert!(docs_one.join("Common.Value.md").is_file());
+    let ir_one = scratch.path("one.ll");
+    assert_success(&scratch.here(&[
+        "build",
+        "single",
+        "-g",
+        "-O0",
+        "--emit",
+        "llvm",
+        "-o",
+        ir_one.to_str().unwrap(),
+    ]));
+    let ir_one_text = fs::read_to_string(&ir_one).unwrap();
+    assert!(
+        ir_one_text.contains("name: \"Common.Value.make\""),
+        "{ir_one_text}"
+    );
+    assert!(
+        !ir_one_text.contains("Common.Value.make@common-"),
+        "{ir_one_text}"
     );
 }
 
