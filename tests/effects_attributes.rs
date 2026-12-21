@@ -495,3 +495,19 @@ fn no_copy_accepts_list_cons_tail_handoff() {
     );
     accepts(&source);
 }
+
+#[test]
+fn no_copy_rejects_when_guard_lambda_capture_of_pattern_binding() {
+    let source = format!(
+        "@no_copy\n\
+         def t :: own i64 -> i64 = \\n ->\n\
+             match Some [n, n + 1, n * 2] with\n\
+             | Some xs when (Array.fold (\\(acc: i64) (i: i64) -> (acc + xs[i]) % 1000003) 0 [0, 1, 2]) % 2 == 0 -> 7\n\
+             | Some _ -> n\n\
+             | None -> n\n\
+         {MAIN}"
+    );
+    let error = rejects(&source, "E1031", "effect_copy_in_no_copy");
+    let xs_start = source.find("Some xs").unwrap() + 5;
+    assert_eq!(error.span.start..error.span.end, xs_start..xs_start + 2);
+}
