@@ -235,7 +235,7 @@ async function host() {
 		},
 		/** Saves `changed` in an editor: the Test Explorer support's watcher reports it. */
 		save(changed: string) {
-			for (const watcher of watchers) { if (watcher.pattern === '**/*.{tz,tt,tc,toml}') { watcher.changed.forEach(listener => listener(uri(changed))); } }
+			for (const watcher of watchers) { if (watcher.pattern === '**/*.{tz,tt,tc,toml,tzlib}') { watcher.changed.forEach(listener => listener(uri(changed))); } }
 		},
 		open(added: Document) {
 			documents.push(added);
@@ -248,7 +248,7 @@ async function host() {
 		async remove(removed: string) {
 			await rm(removed, { recursive: true });
 			for (const watcher of watchers) {
-				if (watcher.pattern === '**' || (watcher.pattern === '**/*.{tz,tt,tc,toml}' && /\.(?:tz|tt|tc|toml)$/.test(removed))) {
+				if (watcher.pattern === '**' || (watcher.pattern === '**/*.{tz,tt,tc,toml,tzlib}' && /\.(?:tz|tt|tc|toml|tzlib)$/i.test(removed))) {
 					watcher.deleted.forEach(listener => listener(uri(removed)));
 				}
 			}

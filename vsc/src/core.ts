@@ -342,7 +342,9 @@ export function affectsRoot(root: string, file: string, platform: string = proce
 }
 
 const validManifestCapabilities = new Set(['env', 'ffi', 'fs', 'gpu', 'net', 'process', 'random', 'stdio', 'time']);
-const validManifestSections = new Set(['package', 'dependencies', 'wasm', 'native', 'registry', 'capabilities', 'windows', 'macos']);
+const validManifestSections = new Set(['package', 'dependencies', 'sources', 'wasm', 'native', 'registry', 'capabilities', 'windows', 'macos']);
+const validSourcesKeys = new Set(['common', 'excludes', 'macos', 'windows', 'linux', 'unix', 'wasm']);
+const validSourcesTargetKeys = new Set(['macos', 'windows', 'linux', 'unix', 'wasm']);
 
 function parseManifestString(cursor: { rest: string }): string | undefined {
 	cursor.rest = cursor.rest.replace(/^[ \t]+/, '');
@@ -437,6 +439,70 @@ function validGitUrl(url: string): boolean {
 
 function validGitRev(rev: string): boolean {
 	return /^[0-9a-f]{40}$/.test(rev);
+}
+
+function validSha256(text: string): boolean {
+	return /^[0-9a-f]{64}$/.test(text);
+}
+
+function validTzlibUrl(url: string): boolean {
+	const suffix = '.tzlib';
+	if (!validGitUrl(url)) { return false; }
+	let rest: string | undefined;
+	if (url.startsWith('https://')) {
+		const afterScheme = url.slice('https://'.length);
+		const slash = afterScheme.indexOf('/');
+		rest = slash >= 0 ? afterScheme.slice(slash + 1) : undefined;
+	} else if (url.startsWith('file:///')) {
+		rest = url.slice('file:///'.length);
+	}
+	if (rest === undefined) { return false; }
+	const file = rest.split('/').at(-1) ?? '';
+	return file.length > suffix.length && asciiLowerCase(file).endsWith(suffix);
+}
+
+function validSourcesDirectory(value: string): boolean {
+	return value.split('/').every(part => part.length > 0 && !part.startsWith('.'))
+		&& !hasControlChars(value)
+		&& !/[\\:*?\[]/.test(value);
+}
+
+function atOrBelow(directory: string, entry: string): boolean {
+	return directory === entry || directory.startsWith(`${entry}/`);
+}
+
+function parseTrailingDepOptions(cursor: { rest: string }, allowNative: boolean): boolean {
+	let seenNative = false;
+	let seenTrusted = false;
+	let seenNamespace = false;
+	let seenCapabilities = false;
+	while (!seenCapabilities && takeManifestToken(cursor, ',')) {
+		const extraKey = parseManifestKey(cursor);
+		if (extraKey === 'namespace') {
+			if (seenNamespace || !takeManifestToken(cursor, '=')) { return false; }
+			const ns = parseManifestString(cursor);
+			if (!ns || Buffer.byteLength(ns, 'utf8') > 255 || !isNamespace(ns)) { return false; }
+			seenNamespace = true;
+		} else if (extraKey === 'native' && allowNative) {
+			if (seenNative || !takeManifestToken(cursor, '=')) { return false; }
+			const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
+			if (!boolMatch) { return false; }
+			cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
+			seenNative = true;
+		} else if (extraKey === 'trusted') {
+			if (seenTrusted || !takeManifestToken(cursor, '=')) { return false; }
+			const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
+			if (!boolMatch) { return false; }
+			cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
+			seenTrusted = true;
+		} else if (extraKey === 'capabilities') {
+			if (seenCapabilities || !parseManifestCapabilities(cursor)) { return false; }
+			seenCapabilities = true;
+		} else {
+			return false;
+		}
+	}
+	return true;
 }
 
 function parseWasmSize(text: string): boolean {
@@ -573,6 +639,7 @@ export function parseManifestDependencies(manifestText: string, platform: string
 	let macosSignIdentity: string | undefined;
 	const macosResourceNames = new Set<string>();
 	const macosEmbedNames = new Set<string>();
+	const sourcesEntries: [string, string][] = [];
 	for (const rawLine of manifestText.split('\n')) {
 		const trimmed = rawLine.replace(/\r+$/, '').replace(/^[ \t]+/, '');
 		if (!trimmed || trimmed.startsWith('#')) { continue; }
@@ -600,28 +667,20 @@ export function parseManifestDependencies(manifestText: string, platform: string
 			if (!validDependencyName(key) || seenDeps.has(key) || !takeManifestToken(cursor, '{')) { return empty; }
 			seenDeps.add(key);
 			if (seenDeps.size > 1024) { return empty; }
-			const form = parseManifestKey(cursor);
+			let form = parseManifestKey(cursor);
+			if (form === 'package') {
+				if (!takeManifestToken(cursor, '=')) { return empty; }
+				const pkg = parseManifestString(cursor);
+				if (!pkg || !validDependencyName(pkg) || !takeManifestToken(cursor, ',')) { return empty; }
+				form = parseManifestKey(cursor);
+			}
 			if (form === 'path') {
 				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const depPath = parseManifestString(cursor);
 				if (depPath === undefined || !validRelativeDepPath(depPath, platform)) { return empty; }
-				if (takeManifestToken(cursor, ',')) {
-					const extraKey = parseManifestKey(cursor);
-					if (extraKey === 'native') {
-						if (!takeManifestToken(cursor, '=')) { return empty; }
-						const boolMatch = /^(true|false)(?=[ \t,}])/.exec(cursor.rest.replace(/^[ \t]+/, ''));
-						if (!boolMatch) { return empty; }
-						cursor.rest = cursor.rest.replace(/^[ \t]+/, '').slice(boolMatch[0].length);
-						if (takeManifestToken(cursor, ',')) {
-							if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
-						}
-					} else if (extraKey === 'capabilities') {
-						if (!parseManifestCapabilities(cursor)) { return empty; }
-					} else {
-						return empty;
-					}
-				}
+				if (!parseTrailingDepOptions(cursor, true)) { return empty; }
 				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
+				if (depPath.toLowerCase().endsWith('.tzlib')) { hasGitOrRegistry = true; }
 				found.push(depPath);
 			} else if (form === 'git') {
 				if (!takeManifestToken(cursor, '=')) { return empty; }
@@ -631,18 +690,25 @@ export function parseManifestDependencies(manifestText: string, platform: string
 				}
 				const rev = parseManifestString(cursor);
 				if (!rev || !validGitRev(rev)) { return empty; }
-				if (takeManifestToken(cursor, ',')) {
-					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
-				}
+				if (!parseTrailingDepOptions(cursor, false)) { return empty; }
 				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
 				hasGitOrRegistry = true;
 			} else if (form === 'version') {
 				if (!takeManifestToken(cursor, '=')) { return empty; }
 				const ver = parseManifestString(cursor);
 				if (!ver || !validSemver(ver)) { return empty; }
-				if (takeManifestToken(cursor, ',')) {
-					if (parseManifestKey(cursor) !== 'capabilities' || !parseManifestCapabilities(cursor)) { return empty; }
+				if (!parseTrailingDepOptions(cursor, false)) { return empty; }
+				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
+				hasGitOrRegistry = true;
+			} else if (form === 'tzlib') {
+				if (!takeManifestToken(cursor, '=')) { return empty; }
+				const url = parseManifestString(cursor);
+				if (!url || !validTzlibUrl(url) || !takeManifestToken(cursor, ',') || parseManifestKey(cursor) !== 'sha256' || !takeManifestToken(cursor, '=')) {
+					return empty;
 				}
+				const sha256 = parseManifestString(cursor);
+				if (!sha256 || !validSha256(sha256)) { return empty; }
+				if (!parseTrailingDepOptions(cursor, false)) { return empty; }
 				if (!takeManifestToken(cursor, '}') || !finishManifestLine(cursor)) { return empty; }
 				hasGitOrRegistry = true;
 			} else {
@@ -653,7 +719,31 @@ export function parseManifestDependencies(manifestText: string, platform: string
 			const keysInSection = sectionKeys.get(currentSection)!;
 			if (keysInSection.has(key)) { return empty; }
 			keysInSection.add(key);
-			if (currentSection === 'wasm') {
+			if (currentSection === 'sources') {
+				if (!validSourcesKeys.has(key)) { return empty; }
+				const arr = parseManifestStringArray(cursor);
+				if (!arr || !finishManifestLine(cursor)) { return empty; }
+				const all = key === 'common' && arr.length === 1 && arr[0] === '*';
+				if (!all) {
+					for (const value of arr) {
+						if (value === '*' || !validSourcesDirectory(value)) { return empty; }
+						const folded = asciiLowerCase(value);
+						for (const [otherKey, other] of sourcesEntries) {
+							const otherFolded = asciiLowerCase(other);
+							if (value === other) {
+								if (otherKey === key || !(validSourcesTargetKeys.has(otherKey) && validSourcesTargetKeys.has(key))) {
+									return empty;
+								}
+								continue;
+							}
+							if (folded === otherFolded || atOrBelow(folded, otherFolded) || atOrBelow(otherFolded, folded)) {
+								return empty;
+							}
+						}
+						sourcesEntries.push([key, value]);
+					}
+				}
+			} else if (currentSection === 'wasm') {
 				if (key !== 'max-memory' && key !== 'stack-size') { return empty; }
 				const val = parseManifestString(cursor);
 				if (!val || !parseWasmSize(val) || !finishManifestLine(cursor)) { return empty; }
@@ -780,7 +870,7 @@ export function affectsPackage(
  * those that `affectsRoot` keeps (a deleted folder of sources under `target/tz/` outside the knowledge graph among them).
  */
 export function notifiesServer(root: string, file: string, platform: string = process.platform): boolean {
-	return /\.(?:tz|tt|tc|toml)$/.test(file) || affectsRoot(root, file, platform);
+	return /(?:\.(?:tz|tt|tc|toml)|\.[tT][zZ][lL][iI][bB])$/.test(file) || affectsRoot(root, file, platform);
 }
 
 /**
@@ -804,7 +894,7 @@ export function reportedByServer(diagnostic: { code?: string; line: number; char
 }
 
 /** The sources, manifests, and lock file of a Tsuzuri project, as a glob of one path segment. */
-export const sourceFiles = '{*.tz,*.tt,*.tc,*.toml,Tsuzuri.lock}';
+export const sourceFiles = '{*.tz,*.tt,*.tc,*.toml,*.tzlib,Tsuzuri.lock}';
 
 /**
  * The millisecond timestamp of a watched file's content change (`stamped` in `workflow.ts`). On POSIX, `ctimeMs` catches
@@ -818,7 +908,7 @@ export function stampedFileTime(info: { mtimeMs: number; ctimeMs: number }, plat
 
 /** Whether `file` is a Tsuzuri source, manifest, or lock file (`sourceFiles`), which the extension's watchers report. */
 export function projectFile(file: string): boolean {
-	return /(?:\.(?:tz|tt|tc|toml)|(?:^|[\\/])Tsuzuri\.lock)$/.test(file);
+	return /(?:\.(?:tz|tt|tc|toml)|\.[tT][zZ][lL][iI][bB]|(?:^|[\\/])Tsuzuri\.lock)$/.test(file);
 }
 
 export type Action = 'check' | 'build' | 'run' | 'test' | 'debug' | 'wasm';

@@ -1,8 +1,17 @@
 # Changelog
 
-## Unreleased
+## 2026.1222.1 - 2026-12-22
 
-- Synchronize the bundled compiler version with every VS Code extension release and verify it in all five VSIX targets.
+- Bundled compiler: `2026.12.22+stable.1`.
+
+- Synchronize the bundled compiler version with every VS Code extension release and enforce workspace `Cargo.toml` version parity in `npm run toolchain:verify`, `npm run vsix`, and all five VSIX targets.
+- Add compiler-to-extension language-feature parity checks (`verify-release.mjs check-parity`) before releases and on `vsc-v*` tags, and expand extension support to cover all current compiler features:
+  - Syntax highlighting for all 26 `@` attributes (`@alias`, `@bits`, `@c_layout`, `@cfg`, `@checked`, `@cold`, `@count`, `@cpu`, `@ensures`, `@inline`, `@json`, `@last_error`, `@link`, `@literal`, `@no_alloc`, `@no_copy`, `@no_trap`, `@old`, `@packed`, `@requires`, `@returns_not_retained`, `@returns_retained`, `@soa`, `@terminates`, `@trusted`, `@weak`), constraint lines (`@'a`, `#function`), all 30 128/256-bit SIMD and mask types (`f16x16`, `mask*`), `Self`, `extern type main`, `extern category`, `extern interface`, `extern view|address def`, `pure`/`own` modifiers, `.to`/`.downto` members, all 12 unqualified builtins, `|?>`, `$` pipe topic, `@[`/`?@[` postfix lookup, `:?`, and range operators.
+  - Updated fallback keywords/types, 262 additional standard-library completions (`pure def`, `const def`, and `.tt` class methods), snippets (`puredef`, `constdef`, `tzroutine`, `select`, `cfg`, `contract`, and escaped `bench`), `Tsuzuri.toml` `[sources]` / `package` / `tzlib` / `trusted` / `namespace` manifest parsing, and `.tzlib` file watching.
+- Refresh the bundled compiler, standard library, completions, and offline handbook with changes since `2026.1218.1`:
+  - Package namespace isolation, dependency orphan-instance enforcement, package-scoped diagnostics/LSP/holes, `@cfg` duplicate notes/hints and audit target resolution, `--target` for `doc` and `api-diff`, and multi-series registry index entries (`E33`–`E38`).
+  - Performance and lowering improvements across typed-AST simplification, single-law stream fusion, zero-allocation `Seq.__state`, entry range propagation, callback specialization (`--report specialization`, `W2001`), self-tail loop normalization, and owned-move/drop/union optimizations (`PR61`–`PR73`, `PB52`).
+  - Reliability and soundness fixes across borrowing, callbacks, generics, `.tzlib` watching/fetching, KG target isolation, macOS realloc, Windows IR export, ThinLTO linker isolation, and tail calls (`GA27`–`GA59`).
 
 ## 2026.1218.1 - 2026-12-18
 

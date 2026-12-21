@@ -221,7 +221,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			}, 300));
 		} catch (error) { output.appendLine(String(error)); }
 	};
-	const watcher = vscode.workspace.createFileSystemWatcher('**/*.{tz,tt,tc,toml}');
+	const watcher = vscode.workspace.createFileSystemWatcher('**/*.{tz,tt,tc,toml,tzlib}');
 	context.subscriptions.push(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed),
 		new vscode.Disposable(() => { for (const timer of timers.values()) { clearTimeout(timer); } }),
 		vscode.workspace.onDidChangeWorkspaceFolders(event => {

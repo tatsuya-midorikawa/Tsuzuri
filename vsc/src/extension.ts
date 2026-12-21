@@ -68,7 +68,7 @@ export async function activate(context: vscode.ExtensionContext) {
 			// with '.' (module discovery reads none) or under target/tz/kg/ (the knowledge graph, which each check, build, run,
 			// and test discovery replaces) are not sent; every event of the source watcher is, as before.
 			const fileEvents = [
-				vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*.{tz,tt,tc,toml}')),
+				vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*.{tz,tt,tc,toml,tzlib}')),
 				vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**'), true, true, false),
 			];
 			watchers.set(root, fileEvents);

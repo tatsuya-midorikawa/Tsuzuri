@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion } from '../../../../scripts/toolchain/bundle.mjs';
+import { extractStdlibCompletions } from '../../../../vsc/scripts/toolchain.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const require = createRequire(path.join(repository, 'vsc', 'package.json'));
@@ -439,11 +440,335 @@ async function collectReleasedVersions() {
   return found;
 }
 
+export async function collectCompilerAttributes(root) {
+  const syntax = await readFile(path.join(root, 'src/syntax.rs'), 'utf8');
+  const attrs = new Set();
+  const effectBlock = /impl EffectKind \{[\s\S]*?\n\}/.exec(syntax)?.[0] ?? '';
+  for (const match of effectBlock.matchAll(/EffectKind::\w+\s*=>\s*"([a-z_]+)"/g)) {
+    attrs.add(match[1]);
+  }
+  for (const file of ['src/parser.rs', 'src/parse_control.rs']) {
+    const src = await readFile(path.join(root, file), 'utf8');
+    const lines = src.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i].includes('TokenKind::At')) continue;
+      // Match attribute-name checks right after a `TokenKind::At` guard or lookahead (`@cold` sits in the same `match` arm block).
+      const windowEnd = Math.min(lines.length, i + 45);
+      for (let j = i; j < windowEnd; j += 1) {
+        if (j > i + 2 && /^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+/.test(lines[j])) break;
+        const match = /Some\(TokenKind::Ident\(name\)\) if (name == "[a-z_]+"(?:\s*\|\|\s*name == "[a-z_]+")*)/.exec(lines[j]);
+        if (!match) continue;
+        for (const quoted of match[1].matchAll(/"([a-z_]+)"/g)) attrs.add(quoted[1]);
+      }
+    }
+  }
+  return [...attrs].sort();
+}
+
+export function deriveSimdTypes() {
+  const types = [];
+  for (const width of [128, 256]) {
+    for (const bits of [8, 16, 32, 64]) {
+      const lanes = width / bits;
+      types.push(`i${bits}x${lanes}`, `i${bits}ux${lanes}`, `mask${bits}x${lanes}`);
+      if (bits >= 16) types.push(`f${bits}x${lanes}`);
+    }
+  }
+  return types;
+}
+
+function extractJsStringSet(source, name) {
+  const escaped = escapeRegExp(name);
+  const setLiteral = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\s*=\\s*new\\s+Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(source);
+  if (setLiteral) return new Set([...setLiteral[1].matchAll(/'([^']+)'/g)].map(match => match[1]));
+  const splitLiteral = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\s*=\\s*new\\s+Set\\('([^']+)'\\.split\\(' '\\)\\)`).exec(source);
+  if (splitLiteral) return new Set(splitLiteral[1].split(' ').filter(Boolean));
+  const plainString = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\s*=\\s*'([^']+)'`).exec(source);
+  if (plainString) return new Set(plainString[1].split(' ').filter(Boolean));
+  return null;
+}
+
+async function listExpectedStdlibCompletionKeys(stdDir) {
+  const keys = new Set();
+  for (const name of (await readdir(stdDir)).sort()) {
+    if (!/\.(tz|tc|tt)$/.test(name)) continue;
+    const source = await readFile(path.join(stdDir, name), 'utf8');
+    const module = path.basename(name, path.extname(name));
+    const lines = source.split(/\r?\n/);
+    for (const line of lines) {
+      if (name.endsWith('.tt')) {
+        const match = /^[ \t]+(?:(?:pure|const)\s+)?def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
+        if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
+      } else {
+        const match = /^(?:(?:export|pure|const)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
+        if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
+      }
+    }
+  }
+  return keys;
+}
+
+let cachedOniguruma;
+
+async function tokenizeWithGrammar(grammarFile, lines) {
+  const { Registry, parseRawGrammar, INITIAL } = require('vscode-textmate');
+  const { loadWASM, OnigScanner, OnigString } = require('vscode-oniguruma');
+  cachedOniguruma ??= readFile(require.resolve('vscode-oniguruma/release/onig.wasm')).then(data => loadWASM(data));
+  await cachedOniguruma;
+  const raw = await readFile(grammarFile, 'utf8');
+  const registry = new Registry({
+    onigLib: Promise.resolve({
+      createOnigScanner: patterns => new OnigScanner(patterns),
+      createOnigString: text => new OnigString(text),
+    }),
+    loadGrammar: async () => parseRawGrammar(raw, 'tsuzuri.json'),
+  });
+  try {
+    const grammar = await registry.loadGrammar('source.tsuzuri');
+    assert.ok(grammar, 'Failed to load TextMate grammar');
+    return lines.map(line => grammar.tokenizeLine(line, INITIAL).tokens);
+  } finally {
+    registry.dispose();
+  }
+}
+
+function tokenScopesAt(line, tokens, text, from = 0) {
+  const start = line.indexOf(text, from);
+  if (start < 0) return [];
+  const token = tokens.find(candidate => candidate.startIndex <= start && start < candidate.endIndex);
+  return token ? token.scopes : [];
+}
+
+export async function checkExtensionParity(root = repository) {
+  const errors = [];
+  const check = (condition, message) => {
+    if (!condition) errors.push(message);
+  };
+  const [
+    coreTs,
+    editorTs,
+    lexerRs,
+    stdlibRs,
+    syntaxRs,
+    numericRs,
+    builtinsRs,
+    packageRs,
+    capabilitiesRs,
+    parserRs,
+    extensionTs,
+    testingTs,
+  ] = await Promise.all([
+    readFile(path.join(root, 'vsc/src/core.ts'), 'utf8'),
+    readFile(path.join(root, 'vsc/src/editor.ts'), 'utf8'),
+    readFile(path.join(root, 'src/lexer.rs'), 'utf8'),
+    readFile(path.join(root, 'crates/tsuzuri-stdlib/src/lib.rs'), 'utf8'),
+    readFile(path.join(root, 'src/syntax.rs'), 'utf8'),
+    readFile(path.join(root, 'src/numeric.rs'), 'utf8'),
+    readFile(path.join(root, 'src/check/builtins.rs'), 'utf8'),
+    readFile(path.join(root, 'src/package.rs'), 'utf8'),
+    readFile(path.join(root, 'src/capabilities.rs'), 'utf8'),
+    readFile(path.join(root, 'src/parser.rs'), 'utf8'),
+    readFile(path.join(root, 'vsc/src/extension.ts'), 'utf8'),
+    readFile(path.join(root, 'vsc/src/testing.ts'), 'utf8'),
+  ]);
+
+  // 1. Reserved words: src/lexer.rs vs vsc/src/core.ts
+  const identifierBlock = lexerRs.slice(lexerRs.indexOf('fn identifier'), lexerRs.indexOf('name => TokenKind::Ident'));
+  const rustKeywords = [...identifierBlock.matchAll(/"(\w+)" => TokenKind::/g)].map(match => match[1]);
+  const coreReserved = extractJsStringSet(coreTs, 'reservedWords');
+  check(coreReserved !== null, 'Missing reservedWords in vsc/src/core.ts');
+  if (coreReserved) {
+    for (const word of rustKeywords) check(coreReserved.has(word), `vsc/src/core.ts reservedWords missing '${word}'`);
+    for (const word of coreReserved) check(rustKeywords.includes(word), `vsc/src/core.ts reservedWords has extra '${word}'`);
+  }
+
+  // 2. Reserved stdlib modules: crates/tsuzuri-stdlib/src/lib.rs vs vsc/src/core.ts
+  const modulesStart = stdlibRs.indexOf('pub const RESERVED_MODULES');
+  const rustModules = [...stdlibRs.slice(modulesStart, stdlibRs.indexOf('];', modulesStart)).matchAll(/"(\w+)"/g)].map(match => match[1]);
+  const coreModules = extractJsStringSet(coreTs, 'libraryModules');
+  check(coreModules !== null, 'Missing libraryModules in vsc/src/core.ts');
+  if (coreModules) {
+    for (const mod of rustModules) check(coreModules.has(mod), `vsc/src/core.ts libraryModules missing '${mod}'`);
+    for (const mod of coreModules) check(rustModules.includes(mod), `vsc/src/core.ts libraryModules has extra '${mod}'`);
+  }
+
+  // 3. Fallback keywords: src/lexer.rs + CONTEXTUAL_KEYWORDS vs vsc/src/editor.ts
+  const contextualBlock = /pub const CONTEXTUAL_KEYWORDS[\s\S]*?\];/.exec(syntaxRs)?.[0] ?? '';
+  const contextualKeywords = [...contextualBlock.matchAll(/"([a-z_]+)"/g)].map(match => match[1]);
+  const editorKeywords = extractJsStringSet(editorTs, 'keywords');
+  check(editorKeywords !== null, 'Missing keywords in vsc/src/editor.ts');
+  if (editorKeywords) {
+    for (const word of rustKeywords) check(editorKeywords.has(word), `vsc/src/editor.ts keywords missing reserved word '${word}'`);
+    for (const word of contextualKeywords) check(editorKeywords.has(word), `vsc/src/editor.ts keywords missing contextual keyword '${word}'`);
+  }
+
+  // 4. Fallback types: scalars + NUMERIC_NAMES + 30 SIMD types vs vsc/src/editor.ts
+  const numericNamesBlock = /pub const NUMERIC_NAMES[\s\S]*?\];/.exec(numericRs)?.[0] ?? '';
+  const numericNames = [...numericNamesBlock.matchAll(/"([a-z0-9]+)"/g)].map(match => match[1]);
+  const scalarTypes = ['bool', 'unit', 'string', 'utf8string', 'char', 'utf8char', 'bigint', 'fix64', 'fix128', 'Self'];
+  const simdTypes = deriveSimdTypes();
+  const editorTypes = extractJsStringSet(editorTs, 'types');
+  check(editorTypes !== null, 'Missing types in vsc/src/editor.ts');
+  if (editorTypes) {
+    for (const ty of [...scalarTypes, ...numericNames, ...simdTypes]) {
+      check(editorTypes.has(ty), `vsc/src/editor.ts types missing '${ty}'`);
+    }
+  }
+
+  // 5. TextMate grammar checks
+  const attrs = await collectCompilerAttributes(root);
+  check(attrs.length >= 26, `Expected at least 26 compiler @ attributes, found ${attrs.length}`);
+  const shortSuffixBlock = /const SHORT_SUFFIXES[\s\S]*?\];/.exec(numericRs)?.[0] ?? '';
+  const shortSuffixes = [...shortSuffixBlock.matchAll(/\("([a-zA-Z]+)",\s*"[a-z0-9]+"\)/g)].map(match => match[1]);
+  const numericSuffixes = [...new Set([...shortSuffixes, ...numericNames, 'fx', 'qfx', 'n', 'I'])];
+  const dotMemberBlock = /fn is_dot_member[\s\S]*?\n    \}/.exec(parserRs)?.[0] ?? '';
+  const dotMembers = [...dotMemberBlock.matchAll(/TokenKind::(\w+)/g)]
+    .map(match => match[1])
+    .filter(name => name !== 'Ident')
+    .map(name => name.toLowerCase());
+  const builtinNameBlock = /pub fn name\(self\)[\s\S]*?\n    \}/.exec(builtinsRs)?.[0] ?? '';
+  const unqualifiedBuiltins = [...new Set(
+    [...builtinNameBlock.matchAll(/=> "([^"]+)"/g)]
+      .map(match => match[1])
+      .filter(name => !name.includes('.') && !name.startsWith('__') && !name.startsWith('$')),
+  )];
+
+  const checks = [];
+  for (const attr of attrs) {
+    const line = attr === 'alias' ? '@alias query' : `@${attr} def x :: i64 = 1`;
+    checks.push({ line, text: `@${attr}`, scope: 'storage.modifier.attribute.tsuzuri', label: `grammar attribute @${attr}` });
+  }
+  for (const ty of [...scalarTypes, ...numericNames, ...simdTypes]) {
+    checks.push({ line: `let x: ${ty} = v`, text: ty, scope: 'storage.type.tsuzuri', label: `grammar type ${ty}` });
+  }
+  for (const suffix of numericSuffixes) {
+    const literal = suffix.startsWith('f') || suffix.startsWith('d') || suffix.startsWith('r')
+      || suffix.startsWith('qfx') || ['hf', 'lf', 'qf', 'hm', 'qm', 'qr', 'm', 'r'].includes(suffix)
+      ? `1.5${suffix}`
+      : `10${suffix}`;
+    checks.push({ line: `let n = ${literal}`, text: literal, scope: 'constant.numeric.tsuzuri', label: `grammar numeric suffix ${suffix}` });
+  }
+  for (const member of dotMembers) {
+    checks.push({ line: `let f = Range.${member}`, text: member, scope: 'entity.name.function.tsuzuri', label: `grammar dot-member .${member}` });
+  }
+  for (const [line, text, scope, label] of [
+    ['extern type copy Hwnd', 'copy', 'keyword.declaration.tsuzuri', 'grammar extern type copy'],
+    ['extern type local Handle', 'local', 'keyword.declaration.tsuzuri', 'grammar extern type local'],
+    ['extern type main Window', 'main', 'keyword.declaration.tsuzuri', 'grammar extern type main'],
+    ['extern class Obj : Base', 'class', 'keyword.declaration.tsuzuri', 'grammar extern class'],
+    ['extern category Cat : Base', 'category', 'keyword.declaration.tsuzuri', 'grammar extern category'],
+    ['extern protocol Proto', 'protocol', 'keyword.declaration.tsuzuri', 'grammar extern protocol'],
+    ['extern interface Iface : Base', 'interface', 'keyword.declaration.tsuzuri', 'grammar extern interface'],
+    ['extern "sym" view def gv :: unit -> i64', 'view', 'keyword.declaration.tsuzuri', 'grammar extern view def'],
+    ['extern "sym" address def pv :: unit -> i64u', 'address', 'keyword.declaration.tsuzuri', 'grammar extern address def'],
+    ['pure def add :: i64 -> i64 = \\x -> x', 'pure', 'keyword.declaration.tsuzuri', 'grammar pure def'],
+    ['def f :: own i64 -> unit', 'own', 'keyword.declaration.tsuzuri', 'grammar own type modifier'],
+    ['let a = x |?> f', '|?>', 'keyword.operator.tsuzuri', 'grammar operator |?>'],
+    ['match x with | :? i64 -> 1', ':?', 'keyword.operator.tsuzuri', 'grammar operator :?'],
+    ['for i in 0..=10 do ()', '..=', 'keyword.operator.tsuzuri', 'grammar operator ..='],
+    ['for i in 0..<10 do ()', '..<', 'keyword.operator.tsuzuri', 'grammar operator ..<'],
+    ['let r = 0<..10', '<..', 'keyword.operator.tsuzuri', 'grammar operator <..'],
+    ['let r = 0<..<10', '<..<', 'keyword.operator.tsuzuri', 'grammar operator <..<'],
+    ['let v = k@[m]', '@', 'keyword.operator.tsuzuri', 'grammar operator @['],
+    ['let v = k?@[m]', '?@', 'keyword.operator.tsuzuri', 'grammar operator ?@['],
+    ['let y = x |> f $ 1', '$', 'keyword.operator.tsuzuri', 'grammar operator $'],
+  ]) {
+    checks.push({ line, text, scope, label });
+  }
+  for (const builtin of unqualifiedBuiltins) {
+    checks.push({ line: `let x = ${builtin} y`, text: builtin, scope: 'support.function.builtin.tsuzuri', label: `grammar builtin ${builtin}` });
+  }
+  const tokenized = await tokenizeWithGrammar(path.join(root, 'vsc/syntaxes/tsuzuri.tmLanguage.json'), checks.map(item => item.line));
+  for (let i = 0; i < checks.length; i += 1) {
+    const item = checks[i];
+    const scopes = tokenScopesAt(item.line, tokenized[i], item.text);
+    check(scopes.includes(item.scope), `${item.label}: expected scope ${item.scope}, got [${scopes.join(', ')}]`);
+  }
+
+  // 6. Manifest sections, capabilities, tzlib/package/options, and .tzlib watchers
+  const parseManifestStart = packageRs.indexOf('pub fn parse_manifest');
+  const parseManifestMatch = packageRs.indexOf('match section {', parseManifestStart);
+  const parseManifestHeader = packageRs.slice(parseManifestStart, parseManifestMatch > parseManifestStart ? parseManifestMatch : parseManifestStart + 6000);
+  const rustSections = [...new Set([...parseManifestHeader.matchAll(/cursor\.take\("\[([a-z0-9_-]+)\]"\)/g)].map(match => match[1]))];
+  const coreSections = extractJsStringSet(coreTs, 'validManifestSections');
+  check(coreSections !== null, 'Missing validManifestSections in vsc/src/core.ts');
+  if (coreSections) {
+    for (const section of rustSections) check(coreSections.has(section), `vsc/src/core.ts validManifestSections missing '${section}'`);
+    for (const section of coreSections) check(rustSections.includes(section), `vsc/src/core.ts validManifestSections has extra '${section}'`);
+  }
+  const capNamesLine = /pub const NAMES:\s*&'static str\s*=\s*"([^"]+)"/.exec(capabilitiesRs)?.[1] ?? '';
+  const rustCapabilities = capNamesLine.split(',').map(item => item.trim()).filter(Boolean);
+  const coreCapabilities = extractJsStringSet(coreTs, 'validManifestCapabilities');
+  check(coreCapabilities !== null, 'Missing validManifestCapabilities in vsc/src/core.ts');
+  if (coreCapabilities) {
+    for (const cap of rustCapabilities) check(coreCapabilities.has(cap), `vsc/src/core.ts validManifestCapabilities missing '${cap}'`);
+    for (const cap of coreCapabilities) check(rustCapabilities.includes(cap), `vsc/src/core.ts validManifestCapabilities has extra '${cap}'`);
+  }
+  check(/function validTzlibUrl\(/.test(coreTs) && /form === 'tzlib'/.test(coreTs), 'vsc/src/core.ts missing tzlib dependency support');
+  check(/form === 'package'/.test(coreTs), 'vsc/src/core.ts missing package rename dependency support');
+  check(/extraKey === 'trusted'/.test(coreTs), 'vsc/src/core.ts missing trusted dependency option support');
+  check(/extraKey === 'namespace'/.test(coreTs), 'vsc/src/core.ts missing namespace dependency option support');
+  check(/sourceFiles\s*=\s*'[^']*tzlib[^']*'/.test(coreTs), 'vsc/src/core.ts sourceFiles missing .tzlib');
+  check(/tzlib|\[tT\]\[zZ\]\[lL\]\[iI\]\[bB\]/.test(coreTs.match(/export function projectFile[\s\S]*?\n\}/)?.[0] ?? ''), 'vsc/src/core.ts projectFile missing .tzlib');
+  check(/tzlib|\[tT\]\[zZ\]\[lL\]\[iI\]\[bB\]/.test(coreTs.match(/export function notifiesServer[\s\S]*?\n\}/)?.[0] ?? ''), 'vsc/src/core.ts notifiesServer missing .tzlib');
+  check(extensionTs.includes('{tz,tt,tc,toml,tzlib}'), 'vsc/src/extension.ts watcher missing .tzlib');
+  check(testingTs.includes('{tz,tt,tc,toml,tzlib}'), 'vsc/src/testing.ts watcher missing .tzlib');
+
+  // 7. Stdlib completions coverage
+  const stdDir = path.join(root, 'std');
+  const extracted = await extractStdlibCompletions(stdDir);
+  const extractedKeys = new Set(extracted.map(item => `${item.module}.${item.name}`));
+  const expectedKeys = await listExpectedStdlibCompletionKeys(stdDir);
+  for (const key of expectedKeys) {
+    check(extractedKeys.has(key), `extractStdlibCompletions missing public stdlib item '${key}'`);
+  }
+
+  // 8. Skill mirror parity across .claude/, .agents/, and .github/
+  const mirrorFiles = ['SKILL.md', 'scripts/verify-release.mjs', 'scripts/verify-release.test.mjs'];
+  for (const mirrorDir of ['.agents/skills/vscode-publish', '.github/skills/vscode-publish']) {
+    let existsMirror = false;
+    try {
+      await readFile(path.join(root, mirrorDir, 'SKILL.md'));
+      existsMirror = true;
+    } catch {
+      existsMirror = false;
+    }
+    if (!existsMirror) continue;
+    for (const rel of mirrorFiles) {
+      const canonical = await readFile(path.join(root, '.claude/skills/vscode-publish', rel));
+      let copy;
+      try {
+        copy = await readFile(path.join(root, mirrorDir, rel));
+      } catch {
+        errors.push(`Skill mirror missing ${mirrorDir}/${rel}`);
+        continue;
+      }
+      check(canonical.equals(copy), `Skill mirror drifted: ${mirrorDir}/${rel} differs from .claude/skills/vscode-publish/${rel}`);
+    }
+  }
+
+  assert.equal(errors.length, 0, `Extension language-feature parity check failed (${errors.length} issue(s)):\n- ${errors.join('\n- ')}`);
+  return {
+    ok: true,
+    reservedWords: rustKeywords.length,
+    contextualKeywords: contextualKeywords.length,
+    libraryModules: rustModules.length,
+    attributes: attrs.length,
+    simdTypes: simdTypes.length,
+    numericSuffixes: numericSuffixes.length,
+    dotMembers: dotMembers.length,
+    unqualifiedBuiltins: unqualifiedBuiltins.length,
+    manifestSections: rustSections.length,
+    capabilities: rustCapabilities.length,
+    stdlibCompletions: extracted.length,
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [command, ...rest] = process.argv.slice(2);
     let result;
-    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | vsix VERSION HOST FILE | marketplace VERSION';
+    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | check-parity | vsix VERSION HOST FILE | marketplace VERSION';
     if (command === 'next-version') {
       let dateArg;
       for (let i = 0; i < rest.length; i += 1) {
@@ -459,6 +784,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       result = await setReleaseVersion(rest[0]);
     } else if (command === 'check-version' && rest.length <= 1) {
       result = await checkReleaseVersion(rest[0]);
+    } else if (command === 'check-parity' && rest.length === 0) {
+      result = await checkExtensionParity();
     } else if (command === 'vsix' && rest.length === 3) {
       const [version, host, file] = rest;
       validateVersion(version);

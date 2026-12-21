@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, parseManifestDependencies, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -726,4 +726,94 @@ test('process execution captures Unicode without a shell, reports exit status an
 	await assert.rejects(running, /cancelled/);
 	assert.deepEqual(jsonLines('{"index":0}\r\n{"index":1}\n'), [{ index: 0 }, { index: 1 }]);
 	assert.throws(() => jsonLines('null'));
+});
+
+test('manifest parser supports [sources], package rename, tzlib, trusted, namespace, and .tzlib watching', () => {
+	const sha = 'a'.repeat(64);
+	assert.deepEqual(
+		parseManifestDependencies(
+			`[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nv1 = { package = "foo", path = "../foo-v1", trusted = true, namespace = "Acme::V1" }\nbundle = { tzlib = "https://example.org/pkg/demo.tzlib", sha256 = "${sha}", trusted = true, namespace = "Acme::Demo" }\nlocal = { path = "../libs/util.tzlib" }\n[sources]\ncommon = ["*"]\nmacos = ["MacOS", "backends/posix"]\nunix = ["backends/posix"]\nexcludes = ["scratch"]\n`,
+		),
+		{ paths: ['../foo-v1', '../libs/util.tzlib'], hasGitOrRegistry: true },
+	);
+	assert.deepEqual(
+		parseManifestDependencies(
+			`[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nv2 = { package = "bar", version = "1.2.3", namespace = "Acme::V2", trusted = false }\ngitdep = { git = "https://example.org/r.git", rev = "${'0'.repeat(40)}", trusted = true, capabilities = ["fs"] }\n`,
+		),
+		{ paths: [], hasGitOrRegistry: true },
+	);
+	// Invalid [sources] entries: wildcard outside common = ["*"], hidden, nested, case-duplicate, common+target overlap.
+	for (const badSources of [
+		'common = ["*", "src"]',
+		'macos = ["*"]',
+		'macos = [".hidden"]',
+		'macos = ["backends", "backends/metal"]',
+		'macos = ["MacOS"]\nlinux = ["macos"]',
+		'common = ["shared"]\nmacos = ["shared"]',
+		'macos = ["a"]\nmacos = ["b"]',
+		'unknown = ["a"]',
+	]) {
+		assert.deepEqual(
+			parseManifestDependencies(`[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nlib = { path = "../lib" }\n[sources]\n${badSources}\n`),
+			{ paths: [], hasGitOrRegistry: false },
+			badSources,
+		);
+	}
+	// Invalid tzlib URL / sha256 and duplicate trailing options.
+	for (const badDep of [
+		`b = { tzlib = "https://example.org/demo.tar.gz", sha256 = "${sha}" }`,
+		`b = { tzlib = "https://example.org/.tzlib", sha256 = "${sha}" }`,
+		`b = { tzlib = "https://example.org/demo.tzlib", sha256 = "${'A'.repeat(64)}" }`,
+		'b = { tzlib = "https://example.org/demo.tzlib", sha256 = "short" }',
+		'b = { path = "../lib", trusted = true, trusted = false }',
+		'b = { path = "../lib", namespace = "std::Bad" }',
+		'b = { package = "Bad_Name", path = "../lib" }',
+		'b = { git = "https://example.org/r.git", rev = "' + '0'.repeat(40) + '", native = true }',
+	]) {
+		assert.deepEqual(
+			parseManifestDependencies(`[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n${badDep}\n`),
+			{ paths: [], hasGitOrRegistry: false },
+			badDep,
+		);
+	}
+	for (const file of ['lib/foo.tzlib', '/w/app/demo.TZLIB', 'C:\\w\\pkg.TzLib']) {
+		assert.ok(projectFile(file), file);
+		assert.ok(notifiesServer('/w/app', file, 'linux'), file);
+	}
+	assert.ok(!projectFile('lib/foo.tzlib.bak'));
+});
+
+test('fallback completions include all reserved words, contextual keywords, numeric names, and SIMD types', async () => {
+	const repository = path.resolve(__dirname, '../../..');
+	const [editor, lexer, syntax, numeric] = await Promise.all([
+		readFile(path.join(repository, 'vsc/src/editor.ts'), 'utf8'),
+		readFile(path.join(repository, 'src/lexer.rs'), 'utf8'),
+		readFile(path.join(repository, 'src/syntax.rs'), 'utf8'),
+		readFile(path.join(repository, 'src/numeric.rs'), 'utf8'),
+	]);
+	const editorKeywords = new Set((/export const keywords = '([^']+)'/.exec(editor)?.[1] ?? '').split(' ').filter(Boolean));
+	const editorTypes = new Set((/export const types = '([^']+)'/.exec(editor)?.[1] ?? '').split(' ').filter(Boolean));
+	const identifier = lexer.slice(lexer.indexOf('fn identifier'), lexer.indexOf('name => TokenKind::Ident'));
+	for (const word of [...identifier.matchAll(/"(\w+)" => TokenKind::/g)].map(match => match[1])) {
+		assert.ok(editorKeywords.has(word), `missing reserved word: ${word}`);
+	}
+	const contextual = /pub const CONTEXTUAL_KEYWORDS[\s\S]*?\];/.exec(syntax)?.[0] ?? '';
+	for (const word of [...contextual.matchAll(/"([a-z_]+)"/g)].map(match => match[1])) {
+		assert.ok(editorKeywords.has(word), `missing contextual keyword: ${word}`);
+	}
+	const numericBlock = /pub const NUMERIC_NAMES[\s\S]*?\];/.exec(numeric)?.[0] ?? '';
+	for (const ty of [...numericBlock.matchAll(/"([a-z0-9]+)"/g)].map(match => match[1])) {
+		assert.ok(editorTypes.has(ty), `missing numeric type: ${ty}`);
+	}
+	for (const ty of ['bool', 'unit', 'string', 'utf8string', 'char', 'utf8char', 'bigint', 'fix64', 'fix128', 'Self']) {
+		assert.ok(editorTypes.has(ty), `missing scalar type: ${ty}`);
+	}
+	for (const width of [128, 256]) {
+		for (const bits of [8, 16, 32, 64]) {
+			const lanes = width / bits;
+			for (const ty of [`i${bits}x${lanes}`, `i${bits}ux${lanes}`, `mask${bits}x${lanes}`, ...(bits >= 16 ? [`f${bits}x${lanes}`] : [])]) {
+				assert.ok(editorTypes.has(ty), `missing SIMD type: ${ty}`);
+			}
+		}
+	}
 });

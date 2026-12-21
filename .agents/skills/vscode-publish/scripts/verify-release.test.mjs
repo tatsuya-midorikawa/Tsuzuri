@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  checkExtensionParity,
   checkReleaseVersion,
   compilerVersion,
   extensionVersion,
@@ -347,5 +348,76 @@ test('VSIX checks cover all five hosts and reject mismatched or tampered package
     await assert.rejects(verifyVsix('2026.1214.2', 'darwin-arm64', mismatchedNotes), /Missing release notes/);
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('check-parity passes on the repository and catches missing attributes, SIMD types, manifest sections, keywords, and mirror drift', async () => {
+  const result = await checkExtensionParity(repository);
+  assert.equal(result.ok, true);
+  assert.ok(result.attributes >= 26, `expected >=26 attributes, got ${result.attributes}`);
+  assert.equal(result.simdTypes, 30);
+  assert.ok(result.manifestSections >= 9, `expected >=9 manifest sections, got ${result.manifestSections}`);
+  assert.ok(result.stdlibCompletions > 1900, `expected >1900 stdlib completions, got ${result.stdlibCompletions}`);
+
+  const scratch = path.join(repository, 'target', 'scratch');
+  await mkdir(scratch, { recursive: true });
+  const copyRoot = await mkdtemp(path.join(scratch, 'vscode-publish-parity-'));
+  try {
+    const files = [
+      'vsc/src/core.ts',
+      'vsc/src/editor.ts',
+      'vsc/src/extension.ts',
+      'vsc/src/testing.ts',
+      'vsc/syntaxes/tsuzuri.tmLanguage.json',
+      'src/lexer.rs',
+      'crates/tsuzuri-stdlib/src/lib.rs',
+      'src/syntax.rs',
+      'src/numeric.rs',
+      'src/check/builtins.rs',
+      'src/package.rs',
+      'src/capabilities.rs',
+      'src/parser.rs',
+      'src/parse_control.rs',
+      '.claude/skills/vscode-publish/SKILL.md',
+      '.claude/skills/vscode-publish/scripts/verify-release.mjs',
+      '.claude/skills/vscode-publish/scripts/verify-release.test.mjs',
+      '.agents/skills/vscode-publish/SKILL.md',
+      '.agents/skills/vscode-publish/scripts/verify-release.mjs',
+      '.agents/skills/vscode-publish/scripts/verify-release.test.mjs',
+    ];
+    for (const rel of files) {
+      await mkdir(path.dirname(path.join(copyRoot, rel)), { recursive: true });
+      await cp(path.join(repository, rel), path.join(copyRoot, rel));
+    }
+    await mkdir(path.join(copyRoot, 'std'), { recursive: true });
+    await writeFile(path.join(copyRoot, 'std/Sample.tz'), 'pure def hello :: i64 -> i64 = \\x -> x\n');
+
+    const grammarPath = path.join(copyRoot, 'vsc/syntaxes/tsuzuri.tmLanguage.json');
+    const originalGrammar = await readFile(grammarPath, 'utf8');
+    await writeFile(grammarPath, originalGrammar.replace('|soa|', '|'));
+    await assert.rejects(checkExtensionParity(copyRoot), /grammar attribute @soa/);
+    await writeFile(grammarPath, originalGrammar.replace('mask(?:8(?:x16|x32)|16(?:x8|x16)|32(?:x4|x8)|64(?:x2|x4))|', ''));
+    await assert.rejects(checkExtensionParity(copyRoot), /grammar type mask8x16/);
+    await writeFile(grammarPath, originalGrammar);
+
+    const editorPath = path.join(copyRoot, 'vsc/src/editor.ts');
+    const originalEditor = await readFile(editorPath, 'utf8');
+    await writeFile(editorPath, originalEditor.replace(' mask64x4', ''));
+    await assert.rejects(checkExtensionParity(copyRoot), /editor\.ts types missing 'mask64x4'/);
+    await writeFile(editorPath, originalEditor.replace(' tzroutine', ''));
+    await assert.rejects(checkExtensionParity(copyRoot), /editor\.ts keywords missing contextual keyword 'tzroutine'/);
+    await writeFile(editorPath, originalEditor);
+
+    const corePath = path.join(copyRoot, 'vsc/src/core.ts');
+    const originalCore = await readFile(corePath, 'utf8');
+    await writeFile(corePath, originalCore.replace("'sources', ", ''));
+    await assert.rejects(checkExtensionParity(copyRoot), /validManifestSections missing 'sources'/);
+    await writeFile(corePath, originalCore);
+
+    const mirrorPath = path.join(copyRoot, '.agents/skills/vscode-publish/SKILL.md');
+    await writeFile(mirrorPath, `${await readFile(mirrorPath, 'utf8')}\ndrift\n`);
+    await assert.rejects(checkExtensionParity(copyRoot), /Skill mirror drifted: \.agents\/skills\/vscode-publish\/SKILL\.md/);
+  } finally {
+    await rm(copyRoot, { recursive: true, force: true });
   }
 });

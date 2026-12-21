@@ -1,6 +1,6 @@
 [package]
 name = "tsuzuri-diagnostics"
-version = "2026.12.14+stable.1"
+version = "2026.12.22+stable.1"
 edition = "2024"
 rust-version = "1.85"
 publish = false

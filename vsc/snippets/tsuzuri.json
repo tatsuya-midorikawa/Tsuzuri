@@ -46,8 +46,38 @@
   },
   "Bench": {
     "prefix": "bench",
-    "body": ["bench \"${1:description}\" = Bench.of (\\_ -> ${2:work ()})$0"],
+    "body": ["bench \"${1:description}\" = Bench.of (\\\\_ -> ${2:work ()})$0"],
     "description": "Benchmark that tsuzuri bench measures"
+  },
+  "Pure function": {
+    "prefix": "puredef",
+    "body": ["pure def ${1:name} :: ${2:i64} -> ${3:i64} = \\\\${4:value} ->", "    $0"],
+    "description": "Pure inline typed function"
+  },
+  "Const function": {
+    "prefix": "constdef",
+    "body": ["const def ${1:name} :: ${2:i64} -> ${3:i64} = \\\\${4:value} ->", "    $0"],
+    "description": "Compile-time evaluable function"
+  },
+  "Tzroutine": {
+    "prefix": "tzroutine",
+    "body": ["tzroutine {", "    $0", "}"],
+    "description": "Lightweight tzroutine block"
+  },
+  "Select": {
+    "prefix": "select",
+    "body": ["select", "| recv ${1:value} from ${2:channel} -> ${3:value}", "| default -> $0"],
+    "description": "Select expression over channels"
+  },
+  "Target cfg": {
+    "prefix": "cfg",
+    "body": ["@cfg(os = \"${1|macos,linux,windows,wasm|}\")", "$0"],
+    "description": "Conditional top-level declaration attribute"
+  },
+  "Contract function": {
+    "prefix": "contract",
+    "body": ["def ${1:name} :: ${2:i64} -> ${3:i64} = \\\\${4:value} ->", "    @requires ${5:value >= 0}", "    @ensures \\\\result -> ${6:result >= 0}", "    $0"],
+    "description": "Function with @requires and @ensures contract lines"
   },
   "Record": {
     "prefix": "record",

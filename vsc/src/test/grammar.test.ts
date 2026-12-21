@@ -197,6 +197,111 @@ test('a select arm keeps the tokens of its value', async () => {
 	} finally { registry.dispose(); }
 });
 
+test('TextMate grammar covers all compiler attributes, SIMD types, extern forms, modifiers, builtins, and operators', async () => {
+	const { grammar, registry } = await loadGrammar();
+	try {
+		const scopesAt = (line: string, text: string, from = 0) => {
+			const start = line.indexOf(text, from);
+			assert.ok(start >= 0, `missing ${text} in ${line}`);
+			const token = grammar.tokenizeLine(line, INITIAL).tokens.find(candidate => candidate.startIndex <= start && start < candidate.endIndex);
+			assert.ok(token, `${line}: ${text}`);
+			return token.scopes;
+		};
+		for (const attr of [
+			'@alias', '@bits', '@c_layout', '@cfg', '@checked', '@cold', '@count', '@cpu',
+			'@ensures', '@inline', '@json', '@last_error', '@link', '@literal',
+			'@no_alloc', '@no_copy', '@no_trap', '@old', '@packed', '@requires',
+			'@returns_not_retained', '@returns_retained', '@soa', '@terminates', '@trusted', '@weak',
+		]) {
+			const line = attr === '@alias' ? '@alias query' : `${attr} def x :: i64 = 1`;
+			assert.ok(scopesAt(line, attr).includes('storage.modifier.attribute.tsuzuri'), attr);
+		}
+		assert.ok(scopesAt("    @'a: Eq, #function", "@'a").includes('storage.modifier.attribute.tsuzuri'));
+		assert.ok(scopesAt("    @'a: Eq, #function", '#function').includes('storage.modifier.attribute.tsuzuri'));
+
+		const simdTypes = [
+			'i8x16', 'i8x32', 'i8ux16', 'i8ux32',
+			'i16x8', 'i16x16', 'i16ux8', 'i16ux16',
+			'i32x4', 'i32x8', 'i32ux4', 'i32ux8',
+			'i64x2', 'i64x4', 'i64ux2', 'i64ux4',
+			'f16x8', 'f16x16', 'f32x4', 'f32x8', 'f64x2', 'f64x4',
+			'mask8x16', 'mask8x32', 'mask16x8', 'mask16x16', 'mask32x4', 'mask32x8', 'mask64x2', 'mask64x4',
+			'Self',
+		];
+		for (const ty of simdTypes) {
+			const line = `let x: ${ty} = v`;
+			assert.ok(scopesAt(line, ty).includes('storage.type.tsuzuri'), ty);
+		}
+		assert.ok(!scopesAt('let x: i128x32 = v', 'i128x32').includes('storage.type.tsuzuri'));
+
+		for (const kw of ['extern', 'type', 'main']) {
+			assert.ok(scopesAt('extern type main Window', kw).includes('keyword.declaration.tsuzuri'), `extern type main: ${kw}`);
+		}
+		assert.ok(scopesAt('extern type main Window', 'Window').includes('entity.name.type.tsuzuri'));
+		assert.ok(scopesAt('extern type main', 'main').includes('entity.name.type.tsuzuri'));
+		assert.ok(!scopesAt('extern type main', 'main').includes('keyword.declaration.tsuzuri'));
+
+		for (const [line, kind, name] of [
+			['extern category Geometry : NSView', 'category', 'Geometry'],
+			['extern interface IStream : Com.IUnknown', 'interface', 'IStream'],
+		] as const) {
+			assert.ok(scopesAt(line, 'extern').includes('keyword.declaration.tsuzuri'), line);
+			assert.ok(scopesAt(line, kind).includes('keyword.declaration.tsuzuri'), `${line}: ${kind}`);
+			assert.ok(scopesAt(line, name).includes('entity.name.type.tsuzuri'), `${line}: ${name}`);
+		}
+		assert.ok(!scopesAt('let category = 1', 'category').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let interface = 1', 'interface').includes('keyword.declaration.tsuzuri'));
+
+		for (const line of ['extern "sym" view def get_val :: unit -> i64', 'extern "sym" address def ptr_val :: unit -> i64u']) {
+			const kw = line.includes('view') ? 'view' : 'address';
+			assert.ok(scopesAt(line, 'extern').includes('keyword.declaration.tsuzuri'), line);
+			assert.ok(scopesAt(line, kw).includes('keyword.declaration.tsuzuri'), `${line}: ${kw}`);
+			assert.ok(scopesAt(line, 'def').includes('keyword.declaration.tsuzuri'), `${line}: def`);
+		}
+		assert.ok(scopesAt('extern "sym" view def get_val :: unit -> i64', 'get_val').includes('entity.name.function.tsuzuri'));
+
+		assert.ok(scopesAt('pure def add :: i64 -> i64 = \\x -> x', 'pure').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt("def apply :: pure ('a -> 'b) -> 'a -> 'b", 'pure').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let pure = 1', 'pure').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let y = pure (x)', 'pure').includes('keyword.declaration.tsuzuri'));
+
+		assert.ok(scopesAt('def f :: own i64 -> unit', 'own').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt("def g :: own 'a -> unit", 'own').includes('keyword.declaration.tsuzuri'));
+		assert.ok(scopesAt('def h :: own Vec<i64> -> unit', 'own').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('let own = 1', 'own').includes('keyword.declaration.tsuzuri'));
+		assert.ok(!scopesAt('| x -> own x', 'own').includes('keyword.declaration.tsuzuri'));
+
+		for (const member of ['Range.to', 'Range.downto']) {
+			const line = `let f = ${member}`;
+			const name = member.split('.')[1];
+			assert.ok(scopesAt(line, name).includes('entity.name.function.tsuzuri'), member);
+			assert.ok(!scopesAt(line, name).includes('keyword.control.tsuzuri'), member);
+		}
+
+		for (const builtin of ['not', 'ignore', 'assert', 'unreachable', 'strdup', 'str', 'int', 'flt', 'sqrt', 'floor', 'ceil', 'abs']) {
+			const line = `let x = ${builtin} y`;
+			assert.ok(scopesAt(line, builtin).includes('support.function.builtin.tsuzuri'), builtin);
+		}
+		assert.ok(!scopesAt('let x = Math.abs y', 'abs').includes('support.function.builtin.tsuzuri'));
+		assert.ok(!scopesAt('let x = ZString.str y', 'str').includes('support.function.builtin.tsuzuri'));
+
+		for (const [line, op] of [
+			['let a = x |?> f', '|?>'],
+			['match x with | :? i64 -> 1', ':?'],
+			['for i in 0..=10 do ()', '..='],
+			['for i in 0..<10 do ()', '..<'],
+			['let r = 0<..<10', '<..<'],
+			['let r = 0<..10', '<..'],
+			['let v = k@[m]', '@'],
+			['let v = k?@[m]', '?@'],
+			['let y = x |> f $ 1', '$'],
+		] as const) {
+			assert.ok(scopesAt(line, op).includes('keyword.operator.tsuzuri'), `${line}: ${op}`);
+		}
+		assert.ok(scopesAt('let s = $"hi {x}"', '$"').includes('string.interpolated.tsuzuri'));
+	} finally { registry.dispose(); }
+});
+
 async function loadGrammar() {
 	const root = path.resolve(__dirname, '../..');
 	oniguruma ??= readFile(require.resolve('vscode-oniguruma/release/onig.wasm')).then(data => loadWASM(data));
