@@ -10,7 +10,7 @@
 | 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA35](_completed/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（実装中に見つけた）, [GA34](_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)・[GA33](_completed/GA33-iter-zip-as-direct-argument-fails-with-e1005.md)（パイプラインと反復子の型推論の近い修正） |
 | 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 9 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する） |
 | 影響 | `ref mut it`（または `ref mut` を束縛した値）をパイプラインの左辺に書き、右辺で `Iterator<'it, 'a>` の制約を持つ関数（`Iter.next` など）を呼ぶ形のうち、反復子の型が領域の引数を持つもの（`Iter.SliceIter<'a> {{ r }}`） |
@@ -50,9 +50,23 @@ match a with
 
 ## 受け入れ条件
 
-- [ ] 「現状」の表で `E1005` の 2 つの形が受理され、直接の呼び出しと同じ結果を返す。
-- [ ] 表で通る形が変わらず通る。
+- [x] 「現状」の表で `E1005` の 2 つの形が受理され、直接の呼び出しと同じ結果を返す。
+- [x] 表で通る形が変わらず通る。
 
 ## 対象外
 
 - パイプラインの形のメソッドの呼び出しの借用（[GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)）。
+
+## 実装と検証（2026-12-21）
+
+- **原因**: `xs = [1, 2, 3, 4]` から作った `it = Iter.slice (ref xs)` の型は `SliceIter<{integer}>` で、`ref mut it` の型は `Type::Reference(SliceIter<{integer}>, true)` になる。`ref mut it |> Iter.next` で `coerce_argument` が `expected = Type::Reference(?it, true)` の内側の `?it` に対して `literal_match` を呼んだ際、`literal_match` が `Type::Reference` の内側までたどって `{integer}` を開き（`open = true`）、`ref mut SliceIter<{integer}>` を `?it` に単一化して `true` を返していた。そのため `reborrow_operand` がスキップされ、`E1005: no Iterator instance for ref mut Iter.SliceIter<...>` になっていた。
+- **変更**:
+  - `src/check/checker_expr.rs`: `literal_match` で `actual` と `expected` の両方を `resolve` し、`actual` が `Type::Reference(..)` で `expected` が `Type::Reference(..)` でない場合は `false` を返すようにした。
+  - `tests/frontend.rs`: `piped_explicit_borrow_of_iterator_reborrows_like_direct_call` を追加（`ref mut it |> Iter.next`、`let r = ref mut it; r |> Iter.next`、`Iter.next (ref mut it)`、`Iter.repeat_n 3 x` の `ref mut it |> Iter.next`、`ref mut it |> Iterator.next` の全 5 ケースを edition 2027/2028 で実行確認）。
+- **検証**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_frontend frontend::`: 14 passed（既存 13 + 新規 1）
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib iteration_protocol::`: 15 passed
+- **変更ファイル**: `src/check/checker_expr.rs`, `tests/frontend.rs`, `_features/_completed/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md`
+- **注記**: 遅延されるホットスポット文書（`docs/language.md`, `docs/architecture.md`, `_features/README.md`, `_perfs/README.md`）および `gen-docs` / `repo-kb build` はバッチ統合時にまとめて更新する。
