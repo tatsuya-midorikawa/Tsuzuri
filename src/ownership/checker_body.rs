@@ -4487,7 +4487,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                         continue;
                     }
                     let loan = &self.loans[cur];
-                    if loan.place.root == root && unmarked_fields(&loan.place).is_empty() {
+                    if loan.place.root == root
+                        && unmarked_fields(&loan.place).is_empty()
+                        && !loan
+                            .parents
+                            .iter()
+                            .any(|&parent| self.loans[parent].place.root == root)
+                    {
                         root_loans.insert(cur);
                     } else {
                         pending.extend(loan.parents.iter().copied());
