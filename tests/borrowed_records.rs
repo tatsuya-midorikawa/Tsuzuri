@@ -2853,3 +2853,95 @@ fn ga35_an_unrelated_type_error_adds_no_ownership_error() {
     assert!(codes.contains(&"E1003"), "{source}\n{codes:?}");
     assert!(!codes.contains(&"E1014"), "{source}\n{codes:?}");
 }
+
+fn run_borrowed_record_source(name: &str, source: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_{name}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("run")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "{source}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// GA44: `builtin_stores` must preserve each callback parameter's type on the `Arg` passed into
+/// `$builtin` wrappers so `temporaries_dropped_first` does not conservatively reject temporary
+/// lists of non-storing elements (e.g. `i64`) in modules with a `Drop` + `Mutex` sink, while a
+/// temporary list of elements that may keep a self-borrow across `Drop` with an opaque callback
+/// must still fail with `E1013`.
+#[test]
+fn ga44_temporary_list_pipeline_with_local_closure_and_drop_sink() {
+    let sink_decls = "\
+record Caller { f: unit -> i64 }
+instance Drop<Caller> {
+    fn drop c = { let _x = c.f (); () }
+}
+def keep :: string -> Mutex<[Caller]> -> unit = \\(s: ref string) (m: ref Mutex<[Caller]>) -> { let t = ref s; Mutex.with_lock m (\\b -> Array.write 0 (Caller { f: \\() -> String.len t }) b) }
+";
+    let piped = "\
+export def f :: i64 -> i64 = \\n ->
+    let g: i64 -> i64 = \\v -> v * 3 + 1
+    [|n, n + 1|] |> List.map g |> List.sum
+f 1
+";
+    let direct = "\
+export def f :: i64 -> i64 = \\n ->
+    let g: i64 -> i64 = \\v -> v * 3 + 1
+    List.sum (List.map g [|n, n + 1|])
+f 1
+";
+    for (name, source) in [
+        ("ga44_sink_piped", format!("{sink_decls}{piped}")),
+        ("ga44_sink_direct", format!("{sink_decls}{direct}")),
+        ("ga44_plain_piped", piped.to_owned()),
+        ("ga44_plain_direct", direct.to_owned()),
+    ] {
+        tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{name}:\n{source}\n{}: {}", e.code, e.message));
+        assert_eq!(run_borrowed_record_source(name, &source), "11", "{name}");
+    }
+
+    // Negative regression: a temporary list holding a record with user `Drop` and a `Mutex` sink
+    // passed to `List.map` with an opaque callback parameter may keep a borrow of the temporary
+    // element in itself and must still be rejected with `E1013`.
+    let negative = "\
+record Caller { f: unit -> i64 }
+instance Drop<Caller> {
+    fn drop c = { let _x = c.f (); () }
+}
+record Pair { s: string, h: Caller }
+def keep :: string -> Mutex<[Caller]> -> unit = \\(s: ref string) (m: ref Mutex<[Caller]>) -> { let t = ref s; Mutex.with_lock m (\\b -> Array.write 0 (Caller { f: \\() -> String.len t }) b) }
+def run_map :: own (ref Pair -> i64) -> i64 = \\cb ->
+    let mut f = cb
+    [|Pair { s: \"hi\", h: Caller { f: \\() -> 1 } }|] |> List.map f |> List.sum
+run_map (\\p -> String.len (ref p.s))
+";
+    let error = tsuzuri::analyze_with_edition(negative, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(negative);
+    assert_eq!(
+        error.code, "E1013",
+        "{negative}\n{}: {}",
+        error.code, error.message
+    );
+}
