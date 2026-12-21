@@ -5895,17 +5895,32 @@ impl<'a> Checker<'a> {
             }
             // A temporary is borrowed like a call's result:
             // `xs |> Array.map f |> Array.sum`, `String.len "text"` and `List.len [|1, 2|]`.
-            ExprKind::Binary(..)
-            | ExprKind::Unary(..)
+            // GA51: non-pipe temporary expressions passed to `ref mut` also go through
+            // `temporary_argument`, reporting `E1013` directly at the argument instead of
+            // propagating `ref mut` into operands (`let f = \a b -> bump (a + b)`).
+            ExprKind::Binary(op, ..)
+                if self.shared_reference(expected)
+                    || (op != BinaryOp::Pipe && self.exclusive_reference(expected)) =>
+            {
+                self.temporary_argument(expression, expected)
+            }
+            ExprKind::Checked(ref inner)
+                if self.shared_reference(expected) || self.exclusive_reference(expected) =>
+            {
+                let outer = std::mem::replace(&mut self.checked_arithmetic, true);
+                let checked = self.argument_with_pending(inner, expected, pending);
+                self.checked_arithmetic = outer;
+                checked
+            }
+            ExprKind::Unary(..)
             | ExprKind::Cast(..)
-            | ExprKind::Checked(_)
             | ExprKind::String(_)
             | ExprKind::ByteString(_)
             | ExprKind::Interpolated(_)
             | ExprKind::Array(_)
             | ExprKind::List(_)
             | ExprKind::Tuple(_)
-                if self.shared_reference(expected) =>
+                if self.shared_reference(expected) || self.exclusive_reference(expected) =>
             {
                 self.temporary_argument(expression, expected)
             }
@@ -6149,23 +6164,40 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// A temporary argument for a shared reference parameter, checked against
-    /// the referenced type and then borrowed.
+    /// A temporary argument for a reference parameter, checked against the referenced type and
+    /// then borrowed. For an exclusive reference (`ref mut`), a non-place result is rejected here
+    /// with `E1013` at the argument's span instead of propagating `ref mut` into subexpressions.
     #[inline(never)]
     pub(in crate::check) fn temporary_argument(
         &mut self,
         expression: &Expr,
         expected: &Type,
     ) -> Result<TypedExpr, Diagnostic> {
-        let Type::Reference(inner, false) = self.inference.resolve(expected) else {
-            unreachable!("shared reference checked")
+        let Type::Reference(inner, mutable) = self.inference.resolve(expected) else {
+            unreachable!("reference checked")
         };
         let value = self.expression(expression, Some(&inner))?;
+        if mutable
+            && !matches!(
+                self.inference.resolve(&value.ty),
+                Type::Reference(_, true) | Type::Error
+            )
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::BorrowOfTemporary,
+                "borrow requires a local place; bind the temporary with 'let' first",
+                expression.span,
+            ));
+        }
         self.coerce_argument(value, expected)
     }
 
     pub(in crate::check) fn shared_reference(&self, expected: &Type) -> bool {
         matches!(self.inference.resolve(expected), Type::Reference(_, false))
+    }
+
+    pub(in crate::check) fn exclusive_reference(&self, expected: &Type) -> bool {
+        matches!(self.inference.resolve(expected), Type::Reference(_, true))
     }
 
     pub(in crate::check) fn argument_hint(&self, actual: &Type, expected: &Type) -> Type {
@@ -10517,7 +10549,6 @@ impl<'a> Checker<'a> {
             })
             .collect()
     }
-
 
     /// GA29: whether the adapter of `callback_adapter` would read, out of a `ref T` parameter, a
     /// `T` that a `def` parameter reads through a reference and that is `Copy`, counting the open
