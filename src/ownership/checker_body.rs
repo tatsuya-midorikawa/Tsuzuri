@@ -93,7 +93,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         right: &TypedExpr,
     ) -> Option<usize> {
         let (callee, arguments) = piped_application(right);
-        let id = direct_callee(callee)?;
+        let id = known_callee(self.module, callee)?;
         (retention_eligible(self.module, id)
             && arguments.len() + 1 == self.module.functions[id].parameters.len()
             && retention_applies(&expression.ty, &self.module.types()))
@@ -154,7 +154,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         live: &BTreeSet<usize>,
     ) {
         let (head, bound) = piped_application(right);
-        if let Some(id) = direct_callee(head) {
+        if let Some(id) = known_callee(self.module, head) {
             let count = self.module.functions[id].parameters.len();
             if bound.len() + 1 < count {
                 return;
@@ -11631,9 +11631,38 @@ impl<'a, 'run> Checker<'a, 'run> {
                     } else if self.is_vec_pop_mut(right) {
                         result = self.pop_contents_value(&result);
                         result.absorb(&callee);
+                    } else if let Some((id, sources)) = {
+                        let (head, args) = piped_application(right);
+                        args.is_empty()
+                            .then(|| known_callee(self.module, head))
+                            .flatten()
+                            .and_then(|id| {
+                                let function = &self.module.functions[id];
+                                (function.parameters.len() == 1)
+                                    .then_some(function.region_sources.as_ref())
+                                    .flatten()
+                                    .map(|sources| (id, sources))
+                            })
+                    } {
+                        let slots = self.module.functions[id].region_slots.as_ref();
+                        let mut current = Value {
+                            regions: call_slots(sources),
+                            ..Value::default()
+                        };
+                        self.argument_regions(
+                            Some(id),
+                            sources,
+                            slots,
+                            0,
+                            left,
+                            &result,
+                            &mut current,
+                        );
+                        current.absorb(&callee);
+                        result = current;
                     } else if let Some(id) = {
                         let (head, args) = piped_application(right);
-                        direct_callee(head).filter(|&id| {
+                        known_callee(self.module, head).filter(|&id| {
                             let piped = args.len();
                             piped + 1 == self.module.functions[id].parameters.len()
                                 && self.facts.returns_contents(id, piped)
