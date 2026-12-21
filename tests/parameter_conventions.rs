@@ -5371,3 +5371,69 @@ fn open_element_callbacks_enforce_heap_copy_rule_when_resolved_later() {
         }
     }
 }
+
+/// GA51: passing a non-place temporary expression such as `a + b` to a `ref mut 'a` parameter
+/// inside a `let`-bound lambda reports `E1013` directly at the temporary argument instead of
+/// propagating `ref mut` into the lambda parameters and failing with `E1003` at the call site.
+#[test]
+fn ref_mut_temporary_arguments_report_at_the_argument() {
+    let bump = "def bump :: ref mut 'a -> unit = \\_x -> ()";
+    for (source, target) in [
+        (
+            program(&[bump, "let f = \\a b -> bump (a + b)", "f 1 2"]),
+            "(a + b)",
+        ),
+        (
+            program(&[bump, "let f = \\a b -> bump (a + b)", "0"]),
+            "(a + b)",
+        ),
+        (program(&[bump, "bump (1 + 2)"]), "(1 + 2)"),
+    ] {
+        for edition in ["2026", "2027", "2028"] {
+            let error = check(edition, &source).expect_err(&source);
+            assert_eq!(
+                (
+                    error.code,
+                    error.kind,
+                    &source[error.span.start..error.span.end]
+                ),
+                ("E1013", Some("borrow_of_temporary"), target),
+                "{edition}\n{source}\n{}",
+                error.message
+            );
+            assert!(
+                error.message.contains("borrow requires a local place"),
+                "{edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    let piped = program(&[
+        bump,
+        "def pick_mut :: ref mut i64 -> ref mut i64 = \\x -> x",
+        "let mut x = 1",
+        "bump (ref mut x |> pick_mut)",
+    ]);
+    for edition in ["2026", "2027", "2028"] {
+        check(edition, &piped).unwrap_or_else(|error| panic!("{edition}\n{piped}\n{error:?}"));
+    }
+    let checked_ref = program(&[bump, "let mut x = 1", "bump (@checked (ref mut x))"]);
+    for edition in ["2026", "2027", "2028"] {
+        check(edition, &checked_ref)
+            .unwrap_or_else(|error| panic!("{edition}\n{checked_ref}\n{error:?}"));
+    }
+    let checked_temp = program(&[bump, "let a = 1", "let b = 2", "bump (@checked (a + b))"]);
+    for edition in ["2026", "2027", "2028"] {
+        let error = check(edition, &checked_temp).expect_err(&checked_temp);
+        assert_eq!(
+            (
+                error.code,
+                error.kind,
+                &checked_temp[error.span.start..error.span.end]
+            ),
+            ("E1013", Some("borrow_of_temporary"), "(a + b)"),
+            "{edition}\n{checked_temp}\n{}",
+            error.message
+        );
+    }
+}
