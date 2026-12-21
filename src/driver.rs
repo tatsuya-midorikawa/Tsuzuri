@@ -6369,6 +6369,7 @@ fn build_complete_keyed(
                         .as_ref()
                         .map(profile::PreparedProfile::cache_field),
                 );
+                isolate_linker_tmp(&mut clang, &temporary.path, &thinlto_args)?;
                 clang
                     .args(sdk_args(platform)?)
                     .args(final_link_args(platform)?)
@@ -6640,19 +6641,21 @@ fn build_complete_keyed(
             if relative_thinlto_units {
                 linker.current_dir(&temporary.path);
             }
+            let thinlto_args = thinlto_native_link_args(
+                effective_options,
+                platform,
+                &clang_prog,
+                unit_objects.is_some(),
+                staged_profile
+                    .as_ref()
+                    .map(profile::PreparedProfile::cache_field),
+            );
+            isolate_linker_tmp(&mut linker, &temporary.path, &thinlto_args)?;
             linker
                 .args(target_args(platform, macos_choice))
                 .args(sdk_args(platform)?)
                 .args(final_link_args(platform)?)
-                .args(thinlto_native_link_args(
-                    effective_options,
-                    platform,
-                    &clang_prog,
-                    unit_objects.is_some(),
-                    staged_profile
-                        .as_ref()
-                        .map(profile::PreparedProfile::cache_field),
-                ))
+                .args(&thinlto_args)
                 .arg(&module_input)
                 .args(["-g", "-lm"]);
             // The link of an instrumented program reads Clang's profile runtime, and ThinLTO
@@ -8958,6 +8961,24 @@ fn parse_lld_major(text: &str) -> Option<u32> {
     let rest = text.split_once("LLD ")?.1;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
+}
+
+/// Routes linker scratch directories (notably Apple `ld64`'s `-object_path_lto`
+/// `thinlto-XXXXXX` directory, GA56) into the build's temporary directory so
+/// `TemporaryDirectory::drop` deletes them even when the link fails.
+fn isolate_linker_tmp(
+    command: &mut Command,
+    temporary_dir: &Path,
+    thinlto_args: &[OsString],
+) -> Result<(), Diagnostic> {
+    if thinlto_args.is_empty() {
+        return Ok(());
+    }
+    let linker_tmp = temporary_dir.join("linker-tmp");
+    fs::create_dir_all(&linker_tmp)
+        .map_err(|error| io_error("create linker temporary directory", &linker_tmp, error))?;
+    command.env("TMPDIR", &linker_tmp);
+    Ok(())
 }
 
 /// Linker arguments for `--lto thin` native executables (PB13 Phases 1 and 2, PR19): selects LLD where the
