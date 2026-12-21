@@ -826,3 +826,160 @@ fn total_up_to = Total
         assert!(ir.contains("ret i64 1254"), "wasm={wasm}\n{ir}");
     }
 }
+
+#[test]
+fn const_eval_while_condition_jump_targets_enclosing_loop() {
+    let source = r#"
+const def counted :: i64 -> i64 = \stop ->
+    let mut total = 0
+    for k in 0 ..< 3 do
+        while { total = total + 1; if k == stop then break; false } do break
+        total = total + 10
+    total
+
+const def skip_in_while_cond :: i64 -> i64 = \skip ->
+    let mut total = 0
+    for k in 0 ..< 4 do
+        while { total = total + 1; if k == skip then continue; false } do break
+        total = total + 10
+    total
+
+const def outer_while_cond_jump :: i64 -> i64 = \mode ->
+    let mut outer = 0
+    let mut total = 0
+    while outer < 4 do
+        outer = outer + 1
+        let mut inner = 0
+        while {
+            inner = inner + 1
+            total = total + 1
+            if mode == 0 && outer == 2 && inner == 2 then break
+            if mode == 1 && outer == 2 && inner == 2 then continue
+            inner < 3
+        } do
+            total = total + 100
+        total = total + 1000
+    total
+
+const def inner_while_body_jump :: unit -> i64 = \() ->
+    let mut total = 0
+    for k in 0 ..< 3 do
+        let mut i = 0
+        while i < 5 do
+            i = i + 1
+            if i == 2 then continue
+            if i == 4 then break
+            total = total + i
+        total = total + 100
+    total
+
+const BROKEN: i64 = counted 1
+const COUNTED_ZERO: i64 = counted 0
+const COUNTED_TWO: i64 = counted 2
+const COUNTED_NONE: i64 = counted 5
+const FOR_CONT: i64 = skip_in_while_cond 1
+const WHILE_BREAK: i64 = outer_while_cond_jump 0
+const WHILE_CONT: i64 = outer_while_cond_jump 1
+const BODY_JUMPS: i64 = inner_while_body_jump ()
+
+export def const_broken :: i64 = BROKEN
+export def const_zero :: i64 = COUNTED_ZERO
+export def const_two :: i64 = COUNTED_TWO
+export def const_none :: i64 = COUNTED_NONE
+export def const_for_cont :: i64 = FOR_CONT
+export def const_while_break :: i64 = WHILE_BREAK
+export def const_while_cont :: i64 = WHILE_CONT
+export def const_body_jumps :: i64 = BODY_JUMPS
+
+@inline(never)
+def number :: i64 -> i64 = \n -> n
+
+def main :: unit -> i32 = \() ->
+    let ok =
+        BROKEN == 12
+        && BROKEN == counted (number 1)
+        && COUNTED_ZERO == 1
+        && COUNTED_ZERO == counted (number 0)
+        && COUNTED_TWO == 23
+        && COUNTED_TWO == counted (number 2)
+        && COUNTED_NONE == 33
+        && COUNTED_NONE == counted (number 5)
+        && FOR_CONT == 34
+        && FOR_CONT == skip_in_while_cond (number 1)
+        && WHILE_BREAK == 1305
+        && WHILE_BREAK == outer_while_cond_jump (number 0)
+        && WHILE_CONT == 3711
+        && WHILE_CONT == outer_while_cond_jump (number 1)
+        && BODY_JUMPS == 312
+        && BODY_JUMPS == inner_while_body_jump ()
+    if ok then 0i32 else 1i32
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    for (name, expected) in [
+        ("const_broken", 12i64),
+        ("const_zero", 1),
+        ("const_two", 23),
+        ("const_none", 33),
+        ("const_for_cont", 34),
+        ("const_while_break", 1305),
+        ("const_while_cont", 3711),
+        ("const_body_jumps", 312),
+    ] {
+        let target = format!("@tz.fn.Main.{name}(");
+        let body = ir
+            .lines()
+            .skip_while(|line| !(line.starts_with("define ") && line.contains(&target)))
+            .skip(1)
+            .take_while(|line| !line.starts_with('}'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            body.contains(&format!("ret i64 {expected}")),
+            "expected {name} to fold to {expected}, got:\n{body}"
+        );
+    }
+
+    let dir = scratch_dir("ga57");
+    let main_path = dir.join("Main.tz");
+    std::fs::write(&main_path, source).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    for opt in ["-O0", "-O3"] {
+        let exe = dir.join(if cfg!(windows) {
+            format!("ga57{opt}.exe")
+        } else {
+            format!("ga57{opt}")
+        });
+        let build = Command::new(bin)
+            .args(["build", "--no-cache", opt, "-o"])
+            .arg(&exe)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run {opt} failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for bad in [
+        "const def bad :: unit -> i64 = \\() ->\n    while { break; false } do ()\n    0\nconst X: i64 = bad ()\nX",
+        "const def bad :: unit -> i64 = \\() ->\n    while { continue; false } do ()\n    0\nconst X: i64 = bad ()\nX",
+        "def bad :: unit -> i64 = \\() ->\n    while { break; false } do ()\n    0\nbad ()",
+        "def bad :: unit -> i64 = \\() ->\n    while { continue; false } do ()\n    0\nbad ()",
+    ] {
+        let error = analyze(bad).expect_err(bad);
+        assert_eq!(error.code, "E1023", "{bad}\n{error:?}");
+    }
+}
