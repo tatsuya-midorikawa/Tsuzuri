@@ -76,7 +76,12 @@ impl<'a> SpanTable<'a> {
                                 .map(|(at, _)| at + 1),
                         )
                         .collect();
-                    (input.path.replace('\\', "/"), input.text, starts)
+                    (
+                        crate::package::without_instance_path(&input.path.replace('\\', "/"))
+                            .to_owned(),
+                        input.text,
+                        starts,
+                    )
                 })
                 .collect(),
         }
@@ -714,10 +719,6 @@ impl KgModel {
             })
             .collect();
         tests.sort_by(|a, b| a.id.cmp(&b.id));
-        let keys: BTreeMap<&str, &str> = modules
-            .iter()
-            .map(|module| (module.id.as_str(), module.key.as_str()))
-            .collect();
         let reaching_nodes: BTreeSet<String> = ticket
             .map(|ticket| {
                 let by_source: BTreeMap<usize, &str> =
@@ -754,6 +755,15 @@ impl KgModel {
             keep_parts,
         );
         drop(table);
+        let file_keys: BTreeMap<&str, String> = modules
+            .iter()
+            .map(|module| {
+                (
+                    module.id.as_str(),
+                    super::write::module_file_key(&module.key, &module.id),
+                )
+            })
+            .collect();
         let mut facts: BTreeMap<String, Vec<FactsRow>> = BTreeMap::new();
         {
             let module_of: BTreeMap<&str, &str> = capture
@@ -762,11 +772,11 @@ impl KgModel {
                 .map(|node| (node.id.as_str(), node.module.as_str()))
                 .collect();
             for (id, row) in rows {
-                if let Some(key) = module_of
+                if let Some(file_key) = module_of
                     .get(id.as_str())
-                    .and_then(|module| keys.get(module))
+                    .and_then(|module| file_keys.get(module))
                 {
-                    facts.entry((*key).to_owned()).or_default().push(row);
+                    facts.entry(file_key.clone()).or_default().push(row);
                 }
             }
         }
@@ -775,7 +785,9 @@ impl KgModel {
             .iter()
             .filter(|module| module.origin.starts_with("dependency:"))
             .filter_map(|module| inputs.get(module.source))
-            .map(|input| input.path.replace('\\', "/"))
+            .map(|input| {
+                crate::package::without_instance_path(&input.path.replace('\\', "/")).to_owned()
+            })
             .collect();
         let dep_layouts = collected.dep_reachable_fns.as_deref().map(|mask| {
             let dep_keys: BTreeSet<&str> = modules
@@ -813,12 +825,12 @@ impl KgModel {
         (model, recorded_out)
     }
 
-    /// The keys of the modules of the dependency packages.
-    fn dependency_modules(&self) -> impl Iterator<Item = &str> {
+    /// The filename keys of the modules of the dependency packages.
+    fn dependency_modules(&self) -> impl Iterator<Item = String> + '_ {
         self.modules
             .iter()
             .filter(|module| module.origin.starts_with("dependency:"))
-            .map(|module| module.key.as_str())
+            .map(|module| super::write::module_file_key(&module.key, &module.id))
     }
 
     /// Builds `DependencyGraph` from a full analysis (PB27, PB29 Phase 2), saving `S_dep`-only
@@ -853,20 +865,23 @@ impl KgModel {
             reaching_nodes,
             ..DependencyRows::default()
         };
-        let mut nodes_by_module_key: BTreeMap<&str, Vec<&NodeRow>> = BTreeMap::new();
-        let key_by_id: BTreeMap<&str, &str> = self
+        let file_key_by_id: BTreeMap<&str, String> = self
             .modules
             .iter()
-            .map(|m| (m.id.as_str(), m.key.as_str()))
+            .map(|m| (m.id.as_str(), super::write::module_file_key(&m.key, &m.id)))
             .collect();
+        let mut nodes_by_module_key: BTreeMap<&str, Vec<&NodeRow>> = BTreeMap::new();
         for node in &self.nodes {
-            if let Some(&key) = key_by_id.get(node.module.as_str()) {
-                nodes_by_module_key.entry(key).or_default().push(node);
+            if let Some(file_key) = file_key_by_id.get(node.module.as_str()) {
+                nodes_by_module_key
+                    .entry(file_key.as_str())
+                    .or_default()
+                    .push(node);
             }
         }
         for key in self.dependency_modules() {
             let mod_nodes = nodes_by_module_key
-                .get(key)
+                .get(key.as_str())
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let mut has_reduced_kept_fn = false;
@@ -905,7 +920,7 @@ impl KgModel {
             if !inst_map.is_empty() {
                 rows.instances.insert(key.to_owned(), inst_map);
             }
-            if let Some(layout_list) = dep_layouts.get(key)
+            if let Some(layout_list) = dep_layouts.get(key.as_str())
                 && !layout_list.is_empty()
             {
                 let mut map = BTreeMap::new();
@@ -948,24 +963,24 @@ impl KgModel {
         self.edges.retain(|edge| {
             !paths.contains(&edge.span.path) || in_reduced_dependency_edge(edge, reaching)
         });
-        let key_by_id: BTreeMap<&str, &str> = self
+        let file_key_by_id: BTreeMap<&str, String> = self
             .modules
             .iter()
-            .map(|m| (m.id.as_str(), m.key.as_str()))
+            .map(|m| (m.id.as_str(), super::write::module_file_key(&m.key, &m.id)))
             .collect();
         let mut kept_dep_nodes_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for node in &self.nodes {
             if paths.contains(&node.span.path)
                 && matches!(node.kind, "def" | "extern" | "test" | "bench" | "method")
-                && let Some(&key) = key_by_id.get(node.module.as_str())
+                && let Some(file_key) = file_key_by_id.get(node.module.as_str())
             {
                 kept_dep_nodes_by_key
-                    .entry(key.to_owned())
+                    .entry(file_key.clone())
                     .or_default()
                     .push(node.id.clone());
             }
         }
-        let keys: Vec<String> = self.dependency_modules().map(str::to_owned).collect();
+        let keys: Vec<String> = self.dependency_modules().collect();
         for key in &keys {
             self.facts.remove(key);
             let kept_ids = kept_dep_nodes_by_key

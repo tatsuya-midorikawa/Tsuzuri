@@ -16,7 +16,10 @@ fn shown_path(root: &std::path::Path, source: &SourceFile) -> String {
     if real.starts_with(root) {
         relative_text(root, &real)
     } else {
-        source.relative_path.to_string_lossy().replace('\\', "/")
+        crate::package::without_instance_path(
+            &source.relative_path.to_string_lossy().replace('\\', "/"),
+        )
+        .to_owned()
     }
 }
 
@@ -292,4 +295,25 @@ pub(crate) fn fix_plan(
             "remaining_warnings": summary["remaining_warnings"],
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_path_strips_instance_segment_for_dependencies() {
+        let root = std::path::Path::new("/work/app");
+        let source = SourceFile {
+            path: std::path::PathBuf::from("/cache/packages/tzlib/abc/Value.tz"),
+            relative_path: std::path::PathBuf::from("1_2_0_common/Common/Value.tz"),
+            name: "Value".to_owned(),
+            text: String::new(),
+            origin: ModuleOrigin::User,
+            package: None,
+            namespace: "Common".to_owned(),
+            edition: crate::syntax::Edition::LATEST,
+        };
+        assert_eq!(shown_path(root, &source), "Common/Value.tz");
+    }
 }

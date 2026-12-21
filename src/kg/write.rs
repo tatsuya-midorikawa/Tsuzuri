@@ -153,6 +153,19 @@ fn full_stem(id: &str) -> String {
     out
 }
 
+/// The filename key of a module in `brief/L1/`, `facts/`, and `layout/`: strips any E30
+/// instance segment from `key` and preserves any `#n` disambiguation suffix from `id` so
+/// coexisting series stay separate while single-series graphs keep unchanged filenames (GA42).
+pub fn module_file_key(key: &str, id: &str) -> String {
+    let base = crate::package::without_instance(key);
+    match id.rsplit_once('#') {
+        Some((_, suffix)) if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{base}#{suffix}")
+        }
+        _ => base.to_owned(),
+    }
+}
+
 /// The stem of each ID in one directory: names that differ only in case get `~1`, `~2` after
 /// the first in byte order, for file systems that ignore case.
 pub fn unique_names(ids: &[String]) -> BTreeMap<String, String> {

@@ -44,6 +44,12 @@ pub(crate) struct Capture {
     pub(crate) tests: Vec<CapturedTest>,
     /// (function module, base name) of an abstract function -> the ID of its node.
     pub(crate) function_ids: BTreeMap<(String, String), String>,
+    /// (module key, declared name) of a record, union, alias, or handle -> final ID of its node.
+    pub(crate) type_ids: BTreeMap<(String, String), String>,
+    /// (module key, declared name) of a class -> final ID of its node.
+    pub(crate) class_ids: BTreeMap<(String, String), String>,
+    /// (class node ID, method name) of a class method -> final ID of its node.
+    pub(crate) method_ids: BTreeMap<(String, String), String>,
     /// Facts of the declaration view, by node ID.
     pub(crate) recursion: BTreeMap<String, &'static str>,
     pub(crate) loops: BTreeMap<String, Vec<(&'static str, Span)>>,
@@ -204,6 +210,14 @@ impl Builder<'_, '_> {
             .unwrap_or_else(|| key.replace('.', "::"))
     }
 
+    fn type_id(&self, key: &str, declared: &str) -> String {
+        self.capture
+            .type_ids
+            .get(&(key.to_owned(), declared.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| ids::item_id(&self.module_id(key), declared))
+    }
+
     /// The ID of a class: a built-in class by its name, a user class by its declaration.
     fn class_id(&self, class: usize) -> String {
         let name = self.input.classes.declared_name(class);
@@ -211,9 +225,24 @@ impl Builder<'_, '_> {
             return name.to_owned();
         }
         match name.rsplit_once('.') {
-            Some((key, declared)) => ids::item_id(&self.module_id(key), declared),
+            Some((key, declared)) => self
+                .capture
+                .class_ids
+                .get(&(key.to_owned(), declared.to_owned()))
+                .cloned()
+                .unwrap_or_else(|| ids::item_id(&self.module_id(key), declared)),
             None => name.to_owned(),
         }
+    }
+
+    fn method_id(&self, class: usize, method: usize) -> String {
+        let class_id = self.class_id(class);
+        let name = self.input.classes.method_name(class, method);
+        self.capture
+            .method_ids
+            .get(&(class_id.clone(), name.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| ids::item_id(&class_id, name))
     }
 
     fn push(&mut self, node: CapturedNode) -> usize {
@@ -288,7 +317,14 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
         let origin = match (module.origin, module.package) {
             (ModuleOrigin::Std, _) => "std".to_owned(),
             (ModuleOrigin::User, None) => "project".to_owned(),
-            (ModuleOrigin::User, Some(package)) => format!("dependency:{}", package.name),
+            (ModuleOrigin::User, Some(package)) => {
+                match crate::package::instance_label(module.name)
+                    .and_then(|label| label.split_once(' ').map(|(_, version)| version.to_owned()))
+                {
+                    Some(version) => format!("dependency:{}@{version}", package.name),
+                    None => format!("dependency:{}", package.name),
+                }
+            }
         };
         let captured = CapturedModule {
             key: module.name.to_owned(),
@@ -319,6 +355,38 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
         }
         builder.capture.nodes[index].id = id;
     }
+    // Keep `modules`, `module_ids`, `type_ids`, `class_ids`, and every node's `module` pointing at
+    // the disambiguated node IDs (`Common::Value#2`, `Common::Value#2.Token#2`, GA42).
+    let mut current_module = String::new();
+    let mut current_module_key = String::new();
+    let mut module_index = 0;
+    for node in &mut builder.capture.nodes {
+        if node.kind == "module" {
+            current_module = node.id.clone();
+            node.module = current_module.clone();
+            if let Some(captured) = builder.capture.modules.get_mut(module_index) {
+                captured.id = current_module.clone();
+                current_module_key = captured.key.clone();
+                builder
+                    .capture
+                    .module_ids
+                    .insert(captured.key.clone(), current_module.clone());
+            }
+            module_index += 1;
+        } else {
+            node.module = current_module.clone();
+            let pair = (current_module_key.clone(), node.name.clone());
+            match node.kind {
+                "record" | "union" | "alias" | "handle" => {
+                    builder.capture.type_ids.insert(pair, node.id.clone());
+                }
+                "class" => {
+                    builder.capture.class_ids.insert(pair, node.id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
     let functions = &input.module.functions;
     for node in &builder.capture.nodes {
         if let Some(function) = node.function {
@@ -328,11 +396,22 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
                 node.id.clone(),
             );
         }
+        if node.kind == "method"
+            && let Some(parent) = node.parent
+            && builder.capture.nodes[parent].kind == "class"
+        {
+            builder.capture.method_ids.insert(
+                (builder.capture.nodes[parent].id.clone(), node.name.clone()),
+                node.id.clone(),
+            );
+        }
     }
     for (index, owner) in owners {
         let id = builder.capture.nodes[index].id.clone();
+        let module_id = builder.capture.nodes[index].module.clone();
         if let Some(test) = builder.capture.tests.get_mut(owner) {
             test.id = id;
+            test.module = module_id;
         }
     }
     contains_edges(&mut builder);
@@ -370,10 +449,9 @@ fn ownership_events(builder: &mut Builder<'_, '_>) {
                     crate::ownership::EventTarget::Builtin(builtin) => {
                         Some(builtin.name().to_owned())
                     }
-                    crate::ownership::EventTarget::Method(class, method) => Some(ids::item_id(
-                        &builder.class_id(class),
-                        builder.input.classes.method_name(class, method),
-                    )),
+                    crate::ownership::EventTarget::Method(class, method) => {
+                        Some(builder.method_id(class, method))
+                    }
                 }),
                 span: event.span,
             })
@@ -552,7 +630,8 @@ fn declare_module(
         node.params = params;
         node.result = Some(docgen::type_text(result));
         node.public = declaration.visibility == Visibility::Public;
-        node.export = declaration.exported;
+        // E30/GA42: dependency `export def` declarations never emit a host symbol.
+        node.export = declaration.exported && !module.origin.starts_with("dependency:");
         node.pure = declaration.pure;
         node.function = function;
         documented(&mut node, declaration.doc.as_ref());
@@ -613,7 +692,7 @@ fn declare_module(
             .collect();
         node.result = Some(docgen::type_text(&external.result));
         node.public = external.visibility == Visibility::Public;
-        node.export = external.exported;
+        node.export = external.exported && !module.origin.starts_with("dependency:");
         node.pure = external.pure;
         node.function = function;
         documented(&mut node, external.doc.as_ref());
@@ -878,16 +957,18 @@ fn declare_module(
             continue;
         };
         let class_id = builder.class_id(view.class);
-        let mut head_parts = vec![ids::type_id_text(
+        let mut head_parts = vec![ids::type_id_text_with(
             view.head,
             &types,
             &builder.capture.module_ids,
+            Some(&builder.capture.type_ids),
         )];
         for extra in &view.extra_args {
-            head_parts.push(ids::type_id_text(
+            head_parts.push(ids::type_id_text_with(
                 extra,
                 &types,
                 &builder.capture.module_ids,
+                Some(&builder.capture.type_ids),
             ));
         }
         let head = head_parts.join(", ");
@@ -1086,10 +1167,7 @@ fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Option<String
         }
         TypedExprKind::Method(m) => {
             let (class, method, _) = m.as_ref();
-            Some(ids::item_id(
-                &builder.class_id(*class),
-                builder.input.classes.method_name(*class, *method),
-            ))
+            Some(builder.method_id(*class, *method))
         }
         _ => None,
     }
@@ -1251,7 +1329,12 @@ fn declared_edges(builder: &mut Builder<'_, '_>) {
         });
         edges.push(CapturedEdge {
             rel: "implements",
-            from: ids::type_id_text(view.head, &types, &builder.capture.module_ids),
+            from: ids::type_id_text_with(
+                view.head,
+                &types,
+                &builder.capture.module_ids,
+                Some(&builder.capture.type_ids),
+            ),
             to: class,
             args: None,
             span: view.span,
@@ -1284,7 +1367,7 @@ fn declared_edges(builder: &mut Builder<'_, '_>) {
             for (class, span) in derives {
                 edges.push(CapturedEdge {
                     rel: "implements",
-                    from: ids::item_id(&module.id, &name.text),
+                    from: builder.type_id(&module.key, &name.text),
                     to: class.name().to_owned(),
                     args: None,
                     span: *span,
@@ -1331,15 +1414,24 @@ fn uses_type_edges(builder: &mut Builder<'_, '_>) {
         else {
             continue;
         };
-        let to = ids::item_id(
-            &builder
-                .capture
-                .module_ids
-                .get(&reference.module)
-                .cloned()
-                .unwrap_or_else(|| reference.module.replace('.', "::")),
-            &reference.name,
-        );
+        let pair = (reference.module.clone(), reference.name.clone());
+        let to = builder
+            .capture
+            .type_ids
+            .get(&pair)
+            .or_else(|| builder.capture.class_ids.get(&pair))
+            .cloned()
+            .unwrap_or_else(|| {
+                ids::item_id(
+                    &builder
+                        .capture
+                        .module_ids
+                        .get(&reference.module)
+                        .cloned()
+                        .unwrap_or_else(|| reference.module.replace('.', "::")),
+                    &reference.name,
+                )
+            });
         let from = extents.get(&source).and_then(|extents| {
             extents
                 .iter()
