@@ -492,14 +492,20 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
     ir_with_i128.push_str(&windows_i128_helpers(aarch64));
 
     let mut output = String::with_capacity(ir_with_i128.len() + 2048);
-    let mut exports: BTreeSet<_> = module
-        .functions
-        .iter()
-        .filter(|function| function.exported)
-        .map(|function| format!("tz_{}", function.name))
-        .collect();
-    if io_entry(module) || main_entry(module) {
-        exports.insert("tsuzuri_main".into());
+    // GA54: MSVC link.exe emits "Creating library ... .lib and object ... .exp" whenever an
+    // executable exports symbols, so only libraries/DLLs get `dllexport`.
+    let mut exports = BTreeSet::new();
+    if !executable {
+        exports.extend(
+            module
+                .functions
+                .iter()
+                .filter(|function| function.exported)
+                .map(|function| format!("tz_{}", function.name)),
+        );
+        if io_entry(module) || main_entry(module) {
+            exports.insert("tsuzuri_main".into());
+        }
     }
     let has_write = ir_with_i128.contains("call i64 @write(");
     let mut main_entry_block = false;
@@ -528,7 +534,8 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
                 continue;
             }
         }
-        if line.starts_with("define ")
+        if !exports.is_empty()
+            && line.starts_with("define ")
             && line
                 .split_once('@')
                 .and_then(|(_, suffix)| suffix.split_once('('))
