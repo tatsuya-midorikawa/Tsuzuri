@@ -219,9 +219,9 @@
 
 | チケット | 結果 | 対応 | 後続のチケット |
 | --- | --- | --- | --- |
-| GA27 | 健全性の不具合なし（Phase 1〜3 の版。lending の反復子の 324 の形がすべて拒否された）。軽微な指摘 2 件 | 2 件とも直した（テストの行、言語仕様の C19 の文）。記録は GA27 の「独立した健全性レビュー」 | [GA48](../../_features/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md)（文が指した既存の制限） |
-| GA35 | 健全性の不具合なし。指摘 4 件（型エラーの後の回復の検査が表を使わず誤って `E1014` を出す、常駐の差分検査のテストが差分の経路を通らない、言語仕様の条件の書き方、一度も具体化されない総称関数の誤用が報告されない） | 3 件を直した（回復の検査にも表を置く、差分の経路を通ることを確かめる単体テスト、言語仕様の C19 の箇条と参照先のリージョンの段落）。4 件目は、コードを生成せず `Iter.next` の形と同じ振る舞いなので変えなかった。記録は GA35 の「独立した健全性レビュー」 | [GA52](../../_features/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md)（受け手の型が型変数を含む形）、[GA49](../../_features/GA49-piped-method-call-keeps-all-argument-borrows.md)（パイプラインの形） |
-| GA29 | D2 が、今通るプログラム（`pure def` の `E1029`、`@no_alloc` の `E1031`、`Eq<ref Key>` のインスタンス、`ref string` の fold の状態）を通らなくし、確保の回数を 0 回から最大 1100 回に増やしていた。D1 の adapter が、ヒープを所有する `Copy` の要素を要素ごとに複製していた | D2 を外し、D8（ヒープを所有する `Copy` の要素では値渡しを選ばない）を足した。記録は GA29 の「レビューの後の修正」 | [GA47](../../_features/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md)（要素の型がまだ決まっていない形に残る複製） |
+| GA27 | 健全性の不具合なし（Phase 1〜3 の版。lending の反復子の 324 の形がすべて拒否された）。軽微な指摘 2 件 | 2 件とも直した（テストの行、言語仕様の C19 の文）。記録は GA27 の「独立した健全性レビュー」 | [GA48](../../_features/_completed/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md)（文が指した既存の制限） |
+| GA35 | 健全性の不具合なし。指摘 4 件（型エラーの後の回復の検査が表を使わず誤って `E1014` を出す、常駐の差分検査のテストが差分の経路を通らない、言語仕様の条件の書き方、一度も具体化されない総称関数の誤用が報告されない） | 3 件を直した（回復の検査にも表を置く、差分の経路を通ることを確かめる単体テスト、言語仕様の C19 の箇条と参照先のリージョンの段落）。4 件目は、コードを生成せず `Iter.next` の形と同じ振る舞いなので変えなかった。記録は GA35 の「独立した健全性レビュー」 | [GA52](../../_features/_completed/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md)（受け手の型が型変数を含む形）、[GA49](../../_features/_completed/GA49-piped-method-call-keeps-all-argument-borrows.md)（パイプラインの形） |
+| GA29 | D2 が、今通るプログラム（`pure def` の `E1029`、`@no_alloc` の `E1031`、`Eq<ref Key>` のインスタンス、`ref string` の fold の状態）を通らなくし、確保の回数を 0 回から最大 1100 回に増やしていた。D1 の adapter が、ヒープを所有する `Copy` の要素を要素ごとに複製していた | D2 を外し、D8（ヒープを所有する `Copy` の要素では値渡しを選ばない）を足した。記録は GA29 の「レビューの後の修正」 | [GA47](../../_features/_completed/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md)（要素の型がまだ決まっていない形に残る複製） |
 | GA30 | 健全性の不具合なし。指摘 4 件 | 4 件とも直した（解放も借用もない型の借りた仮引数のジャンプを許す、設計文書の 1 文、テストの強化など）。記録は GA30 の「実装と検証」 | – |
 
 ### 既存テストの期待値の変更
@@ -244,23 +244,23 @@ macOS（arm64）で、GA28 の「再現」のプログラムの `peak memory foo
 ### 計測していないこと
 
 - 受け入れ条件の 4 つ目（`benchmarks/run-apps.mjs`・`benchmarks/run-algorithm.mjs` の 9 サンプルの中央値）は計測していない。作業の間、計測機の負荷平均が 100〜450 で、2% の差を判定できなかったためである。静かな計測機で、`cf148836` と、このトレインのマージの後の `main` を比べる必要がある。GA28 の参考の時間では、元が 1〜3 MiB の伸長が複写の分だけ遅くなりうる（GA28 の「確かめていないこと」）。
-- GA28 の Windows と x86-64 の macOS での動作は、トレインの CI（`ci:full`）だけで確かめる。メモリの使用量を確かめる `tests/allocator.mjs` は、どのワークフローも走らせていない（[GA45](../../_features/GA45-allocator-suite-runs-in-no-workflow.md)）。
+- GA28 の Windows と x86-64 の macOS での動作は、トレインの CI（`ci:full`）だけで確かめる。メモリの使用量を確かめる `tests/allocator.mjs` は、どのワークフローも走らせていない（[GA45](../../_features/_completed/GA45-allocator-suite-runs-in-no-workflow.md)）。
 
 ### 統合の作業で見つけた問題
 
-統合したコンパイラで再現してから、Wave 10 の親チケット [PW10](../PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) の子チケット 11 件にした（GA53 は PR #342 のレビュー、GA54 は PR #342 の CI で足した）。GA47・GA51・GA53・GA54 を除く 7 件は、Wave 8 の前のコンパイラでも同じ結果になる。GA53 は、GA28 の経路を追跡ヒープでは外した後に残る、Wave 8 の前と同じメモリの問題である。GA54 は Windows のリンクの出力で、Wave 8 の変更は関わらない。GA47 は GA29 が残した制限（言語仕様に書いた）で、GA51 は GA32 が直した形の隣の形である。どれも Wave 8 の受け入れ条件には要らない。
+統合したコンパイラで再現してから、Wave 10 の親チケット [PW10](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) の子チケット 11 件にした（GA53 は PR #342 のレビュー、GA54 は PR #342 の CI で足した）。GA47・GA51・GA53・GA54 を除く 7 件は、Wave 8 の前のコンパイラでも同じ結果になる。GA53 は、GA28 の経路を追跡ヒープでは外した後に残る、Wave 8 の前と同じメモリの問題である。GA54 は Windows のリンクの出力で、Wave 8 の変更は関わらない。GA47 は GA29 が残した制限（言語仕様に書いた）で、GA51 は GA32 が直した形の隣の形である。どれも Wave 8 の受け入れ条件には要らない。
 
-- [GA44](../../_features/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md): 一部のモジュールで、一時のリストをパイプで `List.map` へ渡すと `E1013` になる（GA29 の実装中に見つけた）。
-- [GA45](../../_features/GA45-allocator-suite-runs-in-no-workflow.md): `tests/allocator.mjs` をどのワークフローも走らせていない（GA28）。
-- [GA46](../../_features/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md): 入れ子の部分適用をコールバックの位置に書くと `E1003` になる（GA31）。
-- [GA47](../../_features/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md): 要素の型がまだ決まっていないコールバックの位置で、ヒープを所有する `Copy` の要素が複製される（GA29 のレビュー）。
-- [GA48](../../_features/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md): 仮引数の `ref mut` の反復子に `next` を 2 回呼ぶと `E1014` になる（GA27 のレビュー）。
-- [GA49](../../_features/GA49-piped-method-call-keeps-all-argument-borrows.md): パイプで呼んだメソッドの結果が、すべての引数の借用を持つ（GA35）。
-- [GA50](../../_features/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md): 借用を持つ反復子の明示的な借用をパイプで渡すと `E1005` になる（GA35）。
-- [GA51](../../_features/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md): 関数値の呼び出しの `ref mut` の一時値の `E1003` が、呼び出しの位置に出る（GA32）。
-- [GA52](../../_features/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md): 受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文の `Iterator.next (ref mut it)`）の結果が、すべての引数の借用を持つ（GA35 のレビュー）。
-- [GA53](../../_features/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md): `--trap-mode return` の Mach-O で、大きい領域を伸ばしてから解放したメモリが残る（PR #342 の Copilot のレビュー。GA28 の経路を追跡ヒープでは外した）。
-- [GA54](../../_features/GA54-windows-run-prints-linker-import-library-line.md): Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library …」の行を標準エラーに出す（PR #342 の CI。GA32 のテストで見つけた）。
+- [GA44](../../_features/_completed/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md): 一部のモジュールで、一時のリストをパイプで `List.map` へ渡すと `E1013` になる（GA29 の実装中に見つけた）。
+- [GA45](../../_features/_completed/GA45-allocator-suite-runs-in-no-workflow.md): `tests/allocator.mjs` をどのワークフローも走らせていない（GA28）。
+- [GA46](../../_features/_completed/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md): 入れ子の部分適用をコールバックの位置に書くと `E1003` になる（GA31）。
+- [GA47](../../_features/_completed/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md): 要素の型がまだ決まっていないコールバックの位置で、ヒープを所有する `Copy` の要素が複製される（GA29 のレビュー）。
+- [GA48](../../_features/_completed/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md): 仮引数の `ref mut` の反復子に `next` を 2 回呼ぶと `E1014` になる（GA27 のレビュー）。
+- [GA49](../../_features/_completed/GA49-piped-method-call-keeps-all-argument-borrows.md): パイプで呼んだメソッドの結果が、すべての引数の借用を持つ（GA35）。
+- [GA50](../../_features/_completed/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md): 借用を持つ反復子の明示的な借用をパイプで渡すと `E1005` になる（GA35）。
+- [GA51](../../_features/_completed/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md): 関数値の呼び出しの `ref mut` の一時値の `E1003` が、呼び出しの位置に出る（GA32）。
+- [GA52](../../_features/_completed/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md): 受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文の `Iterator.next (ref mut it)`）の結果が、すべての引数の借用を持つ（GA35 のレビュー）。
+- [GA53](../../_features/_completed/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md): `--trap-mode return` の Mach-O で、大きい領域を伸ばしてから解放したメモリが残る（PR #342 の Copilot のレビュー。GA28 の経路を追跡ヒープでは外した）。
+- [GA54](../../_features/_completed/GA54-windows-run-prints-linker-import-library-line.md): Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library …」の行を標準エラーに出す（PR #342 の CI。GA32 のテストで見つけた）。
 
 ### Copilot のレビュー（PR #342）
 
@@ -271,7 +271,7 @@ macOS（arm64）で、GA28 の「再現」のプログラムの `peak memory foo
 ### CI（PR #342）
 
 - 1 回目の `ci:full` では、`ci.yml`（14 ジョブ）、`docs.yml`、Repo KB、spec rules が通り、`windows.yml` の win32-x64 tests-2 で GA32 のテスト `open_value_expressions_are_lent_to_reference_parameters` が失敗した。`tsuzuri run` の標準エラーに、MSVC のリンカーが import library を報告する行が入ったためで、コンパイラの不具合ではない。GA32 のコミットでテストを直し、`tsuzuri run` がこの行を出す件を GA54 にした。
-- マージの後の `main`（`1a5cc5bd`）では、`ci.yml`・`windows.yml`・IDE が通り、`targets.yml` の linux-arm64 tests-1 で 1 つのテストがテストランナーを起動できず（ETXTBSY）に 1 回失敗し、再実行で通った。Wave 8 の変更とは関係がなく、[GA55](../../_features/GA55-test-runner-spawn-fails-with-text-file-busy.md) にした。
+- マージの後の `main`（`1a5cc5bd`）では、`ci.yml`・`windows.yml`・IDE が通り、`targets.yml` の linux-arm64 tests-1 で 1 つのテストがテストランナーを起動できず（ETXTBSY）に 1 回失敗し、再実行で通った。Wave 8 の変更とは関係がなく、[GA55](../../_features/_completed/GA55-test-runner-spawn-fails-with-text-file-busy.md) にした。
 
 ### 委任で決定した判断
 

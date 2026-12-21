@@ -7,9 +7,9 @@
 | 優先度 | P2（同じ式が、モジュールにある別の宣言によって通ったり通らなかったりする。ラムダ式を直接書く、`Array` を使う、リストを先に `let` で束縛すると通る） |
 | 規模 | S〜M（原因の特定を含む） |
 | 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 後続 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA29](GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（実装中に見つけた） |
-| 親 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する。仕様どおりの拒否だった場合は、手順 1 で記録して閉じる） |

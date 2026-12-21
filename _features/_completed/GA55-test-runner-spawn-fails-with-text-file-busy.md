@@ -6,10 +6,10 @@
 | 分類 | 不具合（テストの実行。並列の実行でまれに失敗する） |
 | 優先度 | P3（CI のジョブがまれに失敗し、再実行で通る。利用者の 1 回の `tsuzuri test` では起きにくい） |
 | 規模 | S |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 関連 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（マージの後の `main` の CI で見つけた。Wave 8 の変更とは関係しない） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 関連 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（マージの後の `main` の CI で見つけた。Wave 8 の変更とは関係しない） |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（PR #342 のマージの後の `main`（`1a5cc5bd`）の `targets.yml` で 1 回失敗し、再実行で通った。原因の見込みは、ソースと `tests/toolchain.rs` の同じ競合への対処から求めた。独立レビューは未実施） |
 | 承認 | 不要（テストランナーの起動の再試行。結果は変えない） |

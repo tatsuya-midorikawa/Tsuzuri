@@ -6,10 +6,10 @@
 | 分類 | 不具合（型推論。直接の呼び出しとパイプラインの形で結果が違う） |
 | 優先度 | P3（直接の呼び出し `Iter.next (ref mut it)` は通る。`Iter.repeat_n` などの領域の引数を持たない反復子では、パイプラインの形も通る） |
 | 規模 | S（原因の特定を含む） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA35](_completed/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（実装中に見つけた）, [GA34](_completed/GA34-pipeline-lambda-parameter-not-inferred-from-left-operand.md)・[GA33](_completed/GA33-iter-zip-as-direct-argument-fails-with-e1005.md)（パイプラインと反復子の型推論の近い修正） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 9 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する） |

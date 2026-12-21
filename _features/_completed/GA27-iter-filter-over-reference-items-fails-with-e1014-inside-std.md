@@ -524,7 +524,7 @@ Wave 8 のレーン D（ブランチ `wave8/lane-d-borrow`。`origin/main` の `
 - 実行: 要素がアダプタより長く生きる形と、要素が生きている間にアダプタを置き換えるかムーブする形（間でスタックを上書きする呼び出しを含む）は、native と wasm32 の `-O0`・`-O3` で、手で計算した値（15、1012、15、14、39、202、3、6）になりました。
 - 軽微な指摘が 2 件あり、どちらも直しました。
   1. `tests/borrowed_records.rs` の、総称関数が lending の反復子の要素を 2 つ同時に持つ行が、どの反復子でも `E1014` になる `two` を使っていて、拒否の理由が lending であることを確かめていなかった。lending でない反復子を受理する `two_w` に替えました（このコミット）。
-  2. `docs/language/05-control-and-expressions.md` の C19 の箇条が、自身の `ref mut` の仮引数越しに `Iterator.next` を 2 回呼ぶ総称関数でも分離が成り立つと書いていた。実際は、反復子の種類によらず `E1014` になります（`pop_contents_value` の探索が、仮引数の外部の loan まで進まないため。変更前からある制限です）。文は GA35 のコミットで直し、制限を直す作業は [GA48](../GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) にしました。
+  2. `docs/language/05-control-and-expressions.md` の C19 の箇条が、自身の `ref mut` の仮引数越しに `Iterator.next` を 2 回呼ぶ総称関数でも分離が成り立つと書いていた。実際は、反復子の種類によらず `E1014` になります（`pop_contents_value` の探索が、仮引数の外部の loan まで進まないため。変更前からある制限です）。文は GA35 のコミットで直し、制限を直す作業は [GA48](GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) にしました。
 
 ### Copilot のレビュー（PR #342）
 

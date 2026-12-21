@@ -8,13 +8,13 @@
 | 規模 | M（子チケット 4 件：`GA56` S・`GA57` S・`GA58` S・`GA59` M） |
 | 依存 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md), [GA56](../_features/GA56-macos-thinlto-link-leaves-temporary-directory.md), [GA57](../_features/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md), [GA58](../_features/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md), [GA59](../_features/GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) |
 | 後続 | – |
-| 関連 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（Wave 6。子チケットを見つけた実装とレビュー）, [PW10](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)（Wave 10。同じ時期の、Wave 8 の後続のチケット）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
+| 関連 | [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)（Wave 6。子チケットを見つけた実装とレビュー）, [PW10](_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)（Wave 10。同じ時期の、Wave 8 の後続のチケット）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | GA56・GA57・GA58・GA59 |
 | 状態 | todo |
 | 起票 | 2026-12-19（Wave 6 の計測と独立レビューで見つけた、`main` に前からある不具合 4 件を、Wave 6 を統合したコンパイラで再現してから起票した。Wave の外に置かず Wave の親にまとめるのは、Wave 6 の引き継ぎ資料（2026-12-19）の指示による。独立レビューは未実施） |
 | 承認 | 不要（コンパイル時評価の結果を実行時の意味にそろえる修正、`clang` の一時ファイルの置き場所の変更、複製の一覧の漏れの修正、保証された末尾呼び出しを言語リファレンスの約束に合わせる修正。GA59 を、直さずに文書へ例外を書く形にするときだけ承認が要る） |
 | 改善する劣位 | `const` の初期化式や `const def` が、`while` の条件の中の `break`・`continue` を含むと、実行時と違う値を診断なしに確定する（GA57）。macOS の ThinLTO のリンクが、1 回につき 250 KB 前後のディレクトリを `$TMPDIR` に残し続ける（GA56）。`match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らない（GA58）。32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る（GA59） |
-| 手本にする既存実装 | [PW10](PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)（不具合のチケットを束ねた Wave） |
+| 手本にする既存実装 | [PW10](_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)（不具合のチケットを束ねた Wave） |
 | 主な影響ファイル | `_features/README.md`, `docs/language.md`, `docs/architecture.md`, `_perfs/README.md`（締めくくりのコミットで更新・再合成する共有ホットスポット。ソースの変更は各子チケットの欄にある） |
 | 計測対象 | なし（性能の向上は主張しない。GA56 は `$TMPDIR` の `thinlto-*` の個数を確かめる） |
 
