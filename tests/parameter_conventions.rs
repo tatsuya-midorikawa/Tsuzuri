@@ -5176,15 +5176,8 @@ fn open_value_expressions_are_lent_to_reference_parameters() {
         String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
     );
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
-    // On Windows, `tsuzuri run` also passes on the line in which the MSVC linker reports the
-    // import library of the executable (GA54).
-    let printed: String = stderr
-        .lines()
-        .filter(|line| !line.starts_with("Creating library "))
-        .map(|line| format!("{line}\n"))
-        .collect();
     // 1 + 2, 21 + 21, -5, 8 + 1 and 8, 1, 3 + 4; then 3 + 3 + 30 + (6 + (41 + 1)).
-    assert_eq!(printed, "3\n42\n-5\n9\n8\n1\n7\n", "{stderr}");
+    assert_eq!(stderr, "3\n42\n-5\n9\n8\n1\n7\n");
     assert_eq!(stdout, "84\n");
     // The second form of the ticket is another rule: `Debug.print a` makes the parameter `a` a
     // `ref 'a` by unification, and a call of a function value lends a temporary only when it

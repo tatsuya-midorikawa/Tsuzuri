@@ -1800,6 +1800,38 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
     }
 
     #[test]
+    fn windows_executables_omit_dllexport() {
+        let source = "export def add_one :: i64 -> i64 = \\x -> x + 1\n\
+                      def main :: unit -> i32 = \\() -> (add_one 0) as i32\n";
+        let module = analyze(source).unwrap();
+        let options = EmitOptions {
+            entry: Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: Allocator::System,
+            f16: F16Path::Soft,
+        };
+        let base = emit_with_options(&module, options).unwrap();
+        assert!(base.contains("define i64 @tz_add_one("), "{base}");
+        assert!(base.contains("define i32 @tsuzuri_main()"), "{base}");
+
+        let win_exe = windows_abi(base.clone(), &module, true);
+        assert!(!win_exe.contains("dllexport"), "{win_exe}");
+
+        let win_lib = windows_abi(base, &module, false);
+        assert!(
+            win_lib.contains("define dllexport i64 @tz_add_one("),
+            "{win_lib}"
+        );
+        assert!(
+            win_lib.contains("define dllexport i32 @tsuzuri_main()"),
+            "{win_lib}"
+        );
+    }
+
+    #[test]
     fn windows_overflow_report_falls_back_to_the_debugger() {
         let source = "export def grow :: i32u -> i32u = \\x -> x * 3i32u\n\
                       def main :: unit -> i32 = \\() -> if grow 4000000000i32u == 3410065408i32u then 0 else 1\n";
