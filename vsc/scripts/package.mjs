@@ -4,8 +4,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { assertSupportedHost, host } from '../../scripts/toolchain/bundle.mjs';
-import { debuggerChecksums } from './toolchain.mjs';
+import { assertCompilerVersion, assertSupportedHost, host } from '../../scripts/toolchain/bundle.mjs';
+import { debuggerChecksums, workspaceCompilerVersion } from './toolchain.mjs';
 
 assertSupportedHost();
 const { createVSIX, listFiles } = await import('@vscode/vsce');
@@ -21,6 +21,7 @@ await mkdir(path.dirname(output), { recursive: true });
 async function verifyArchive(file) {
   const tools = JSON.parse(await readFile(path.join(extension, 'toolchain', 'manifest.json'), 'utf8'));
   if (tools.platform !== process.platform || tools.arch !== process.arch) { throw new Error('Toolchain host mismatch.'); }
+  assertCompilerVersion(await workspaceCompilerVersion(), tools.compiler);
   const expected = new Map(tools.files.map(item => [`extension/toolchain/${item.path}`, item]));
   // CodeLLDB is outside the toolchain manifest; check it against the pinned release digest.
   if (debuggerChecksums[target]) {

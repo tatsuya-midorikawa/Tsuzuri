@@ -71,6 +71,10 @@ try {
             .includes('.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs'));
         assert.ok(names({ files: ['.claude/skills/vscode-publish/SKILL.md'] })
             .includes('.claude/skills/vscode-publish/scripts/verify-release.test.mjs'));
+        assert.ok(names({ files: ['.agents/skills/vscode-publish/SKILL.md'] })
+            .includes('.claude/skills/vscode-publish/scripts/verify-release.test.mjs'));
+        assert.ok(names({ files: ['.github/skills/vscode-publish/SKILL.md'] })
+            .includes('.claude/skills/vscode-publish/scripts/verify-release.test.mjs'));
     });
     test('areas are independent of each other', () => {
         assert.deepEqual(areas(['AGENTS.md', '.github/copilot-instructions.md']),

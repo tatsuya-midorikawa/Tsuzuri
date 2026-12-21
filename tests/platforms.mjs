@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion, assertSupportedHost, compilerBinaries, platforms, prebuiltBinaries, mingwChecksums, repository, suffix } from '../scripts/toolchain/bundle.mjs';
-import { debuggerChecksums } from '../vsc/scripts/toolchain.mjs';
+import { debuggerChecksums, workspaceCompilerVersion } from '../vsc/scripts/toolchain.mjs';
 import { parseFeatureArgs, parseShard, selectShard, suiteNames } from './features.mjs';
 
 const hosts = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -16,6 +16,9 @@ for (const host of hosts) assert.doesNotThrow(() => assertSupportedHost(host));
 assert.doesNotThrow(() => assertCompilerVersion('tsuzuri 2026.12.19+stable.1', 'tsuzuri 2026.12.19+stable.1'));
 assert.throws(() => assertCompilerVersion('tsuzuri 2026.12.19+stable.1', 'tsuzuri 2026.12.14+stable.1'), /Bundled compiler version mismatch/);
 assert.throws(() => assertCompilerVersion(undefined, 'tsuzuri 2026.12.19+stable.1'), /expected missing/);
+const cargoVersion = /^version[ \t]*=[ \t]*"([^"]+)"/m.exec(readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8'))?.[1];
+assert.equal(await workspaceCompilerVersion(), `tsuzuri ${cargoVersion}`);
+assert.throws(() => assertCompilerVersion(`tsuzuri ${cargoVersion}`, 'tsuzuri 0.0.0+stale.1'), /Bundled compiler version mismatch/);
 for (const host of ['darwin-x64', 'win32-ia32', 'linux-riscv64', 'freebsd-x64', 'android-arm64', 'toString', '__proto__']) {
   assert.throws(() => assertSupportedHost(host), { message: `Unsupported toolchain host: ${host}. Supported hosts: ${hosts.join(', ')}.` });
 }

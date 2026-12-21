@@ -1,6 +1,6 @@
 {
   "schema": "tz-kg/1",
-  "compiler": "tsuzuri 2026.12.14+stable.1",
+  "compiler": "tsuzuri 2026.12.22+stable.1",
   "edition": "2028",
   "project": "shop",
   "version": "0.1.0",

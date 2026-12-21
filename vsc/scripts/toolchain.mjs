@@ -1,7 +1,7 @@
 import { copyFile, cp, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSupportedHost, bundle, digest, download, host, repository, verify } from '../../scripts/toolchain/bundle.mjs';
+import { assertCompilerVersion, assertSupportedHost, bundle, digest, download, host, repository, verify } from '../../scripts/toolchain/bundle.mjs';
 
 const extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const destination = path.join(extension, 'toolchain');
@@ -31,6 +31,31 @@ async function verifyDebugger() {
   }
 }
 
+export async function workspaceCompilerVersion(repo = repository) {
+  const cargo = await readFile(path.join(repo, 'Cargo.toml'), 'utf8');
+  const match = /^version[ \t]*=[ \t]*"([^"]+)"/m.exec(cargo);
+  if (!match) { throw new Error('Missing compiler version in Cargo.toml.'); }
+  return `tsuzuri ${match[1]}`;
+}
+
+export async function extractStdlibCompletions(stdDir = path.join(repository, 'std')) {
+  const completions = new Map();
+  const topLevel = /^(?:(?:export|pure|const)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
+  const classMethod = /^[ \t]+(?:(?:pure|const)\s+)?def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm;
+  for (const name of (await readdir(stdDir)).sort()) {
+    if (!/\.(tz|tc|tt)$/.test(name)) { continue; }
+    const source = await readFile(path.join(stdDir, name), 'utf8');
+    const module = path.basename(name, path.extname(name));
+    const pattern = name.endsWith('.tt') ? classMethod : topLevel;
+    pattern.lastIndex = 0;
+    for (const match of source.matchAll(pattern)) {
+      if (match[1].startsWith('__')) { continue; }
+      completions.set(`${module}.${match[1]}`, { module, name: match[1], signature: match[2].split(/\s=\s/)[0].trim() });
+    }
+  }
+  return [...completions.values()];
+}
+
 async function resources() {
   const root = path.join(extension, 'resources');
   await mkdir(root, { recursive: true });
@@ -52,17 +77,8 @@ async function resources() {
   await copyFile(path.join(extension, 'README.md'), path.join(root, 'handbook', 'vsc', 'README.md'));
   await cp(path.join(extension, 'images'), path.join(root, 'handbook', 'vsc', 'images'), { recursive: true });
   await copyFile(path.join(repository, 'README.md'), path.join(root, 'handbook', 'README.md'));
-  const completions = new Map();
-  for (const name of (await readdir(path.join(repository, 'std'))).sort()) {
-    if (!/\.(tz|tc)$/.test(name)) { continue; }
-    const source = await readFile(path.join(repository, 'std', name), 'utf8');
-    const module = path.basename(name, path.extname(name));
-    for (const match of source.matchAll(/^def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::\s*([^\r\n]+)/gm)) {
-      if (match[1].startsWith('__')) { continue; }
-      completions.set(`${module}.${match[1]}`, { module, name: match[1], signature: match[2].split(/\s=\s/)[0].trim() });
-    }
-  }
-  await writeFile(path.join(root, 'completions.json'), JSON.stringify([...completions.values()], null, 2) + '\n');
+  const completions = await extractStdlibCompletions();
+  await writeFile(path.join(root, 'completions.json'), JSON.stringify(completions, null, 2) + '\n');
   // The LLDB formatters that debug launches load (G16).
   await mkdir(path.join(root, 'lldb'), { recursive: true });
   await copyFile(path.join(repository, 'scripts', 'lldb', 'tsuzuri_lldb.py'), path.join(root, 'lldb', 'tsuzuri_lldb.py'));
@@ -78,13 +94,17 @@ async function resources() {
       }
     }
   }
-  console.log(`Prepared offline handbook, licenses, and ${completions.size} standard-library completions.`);
+  console.log(`Prepared offline handbook, licenses, and ${completions.length} standard-library completions.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     assertSupportedHost();
-    if (process.argv.includes('--verify')) { await verify(destination); await verifyDebugger(); }
+    if (process.argv.includes('--verify')) {
+      const manifest = await verify(destination);
+      assertCompilerVersion(await workspaceCompilerVersion(), manifest.compiler);
+      await verifyDebugger();
+    }
     else if (process.argv.includes('--resources')) { await resources(); }
     else { await resources(); await bundle(destination); await debuggerPackage(); await verifyDebugger(); }
   } catch (error) {

@@ -153,6 +153,9 @@ jobs:
       - name: Release compiler and extension versions
         if: ${{ startsWith(github.ref, 'refs/tags/vsc-v') }}
         run: node ../.claude/skills/vscode-publish/scripts/verify-release.mjs check-version "${GITHUB_REF_NAME#vsc-v}"
+      - name: Release extension language-feature parity
+        if: ${{ startsWith(github.ref, 'refs/tags/vsc-v') }}
+        run: node ../.claude/skills/vscode-publish/scripts/verify-release.mjs check-parity
       - name: Supported IDE and distribution platforms
         run: |
           node ../tests/platforms.mjs

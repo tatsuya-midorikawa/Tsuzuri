@@ -5,8 +5,8 @@ import * as vscode from 'vscode';
 import { toolchain } from './toolchain';
 import { endsInPath, libraryQualifier, runProcess } from './core';
 
-const keywords = 'def fn rec and export extern private record union type const test bench class protocol instance deriving dyn let do return yield for in to downto while break continue mut ref deref new as if then elif else match with when true false where';
-const types = 'bool unit string utf8string char utf8char byte ubyte i8 i16 i32 i64 i128 i8u i16u i32u i64u i128u f16 f32 f64 f128 d32 d64 d128 fix64 fix128 r64 r128 Maybe Result Vec Map Set Seq IO';
+export const keywords = 'def fn rec and export extern private record union type const test bench class protocol category interface instance deriving dyn let do return yield for in to downto while break continue mut ref deref own new as if then elif else match with when true false where finally is namespace of pure select try tzroutine using use';
+export const types = 'bool unit string utf8string char utf8char byte ubyte sbyte bigint Self i8 i16 i32 i64 i128 i8u i16u i32u i64u i128u f16 f32 f64 f128 d32 d64 d128 fix64 fix128 r64 r128 i8x16 i8x32 i8ux16 i8ux32 i16x8 i16x16 i16ux8 i16ux16 i32x4 i32x8 i32ux4 i32ux8 i64x2 i64x4 i64ux2 i64ux4 f16x8 f16x16 f32x4 f32x8 f64x2 f64x4 mask8x16 mask8x32 mask16x8 mask16x16 mask32x4 mask32x8 mask64x2 mask64x4 Array List Maybe Result Vec Map Set HashMap HashSet PriorityQueue SmallBytes SmallVec Seq IO Bytes FixedArray Rc Arc Owned Channel DataChannel';
 
 export function registerEditor(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.languages.registerDocumentFormattingEditProvider('tsuzuri', {

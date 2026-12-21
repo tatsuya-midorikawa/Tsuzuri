@@ -3,7 +3,7 @@
 この文書は、Tsuzuri の VS Code 拡張を OS／CPU 別の VSIX にまとめ、Visual Studio Marketplace に公開するための手順です。
 利用者向けの操作説明は [README.md](README.md)、開発環境と検証の詳細は [Development.md](Development.md) を参照してください。
 
-Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、ビルド日に基づくバージョン（`YYYY.MMDD.N`、例: `2026.1214.1`、同日リリース済みがある場合は `2026.1214.2` …）の自動採番、5環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
+Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、言語機能カバレッジの差分確認・未対応機能の実装、ビルド日に基づくバージョン（`YYYY.MMDD.N`、例: `2026.1214.1`、同日リリース済みがある場合は `2026.1214.2` …）の自動採番、最新コンパイラをソースからビルド・同梱した 5 環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
 
 確認日: 2026-12-14。認証や Marketplace の制約は変更されるため、公開前に[公式の公開ガイド](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)も確認してください。
 
@@ -158,7 +158,7 @@ xvfb-run -a npm run test:installed
 
 処理の内容は次のとおりです。
 
-1. `toolchain` が現在のソースからコンパイラをビルドし、対応する LLVM・SDK・デバッガーとライセンスを収集します。同梱処理は CLI 配布物と共通の `scripts/toolchain/bundle.mjs` で、`toolchain/` の中身は CLI 配布物と同一です（manifest の `id` が一致します）。再検証では実バイナリの `--version` と manifest のコンパイラ版も照合します。CodeLLDB は VSIX 専用として `resources/codelldb.vsix` に置きます。
+1. `toolchain` が現在のソースからコンパイラをビルドし、対応する LLVM・SDK・デバッガーとライセンスを収集します。同梱処理は CLI 配布物と共通の `scripts/toolchain/bundle.mjs` で、`toolchain/` の中身は CLI 配布物と同一です（manifest の `id` が一致します）。`npm run toolchain:verify` と `npm run vsix` は実バイナリの `--version`・manifest のコンパイラ版・ワークスペース `Cargo.toml` の版がすべて一致することを検証し、古いツールチェーンの混入を防ぎます。CodeLLDB は VSIX 専用として `resources/codelldb.vsix` に置きます。
 2. `test:unit` が共通処理、プラットフォーム分岐、TextMate 文法を検証します。
 3. `test:toolchain` が同梱物を別パスへ移し、システムの Clang／SDK に頼らず native／WASM の O0／O3 を試験します（`scripts/toolchain/smoke.mjs`）。
 4. `test` が実際の VS Code 上で編集・診断・ビルド・実行・テストと、対応環境のデバッグを試験します。
@@ -211,7 +211,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-d
 
 [Tsuzuri IDE ワークフロー](../.github/workflows/vscode.yml)は、5 種類のホストでパッケージ作成と試験を行います。
 
-1. 同じ公開用コミットに拡張バージョン・同じ日付と連番のコンパイラ版・掲載情報を揃えます。タグ CI は `check-version` で `Cargo.toml` と 3 クレート、`Cargo.lock`、拡張マニフェストと lockfile の一致を検証し、古いコンパイラ版ならビルド前に失敗します。
+1. 同じ公開用コミットに拡張バージョン・同じ日付と連番のコンパイラ版・掲載情報を揃えます。タグ CI は `check-version` で `Cargo.toml` と 3 クレート、`Cargo.lock`、拡張マニフェストと lockfile の一致を検証し、`check-parity` で最新コンパイラの言語機能と拡張機能の対応漏れがないことを検証したうえで、`target/vsc-prebuilt` キャッシュをスキップして 5 環境すべてを最新ソースから PGO 付きでビルドします。古いコンパイラ版や言語機能の未対応があればビルド前に失敗します。
 2. GitHub の **Actions > Tsuzuri IDE > Run workflow** で、そのコミットを含むブランチを選択して実行します。
 3. 5 target のジョブが成功し、特に `Installed VSIX integration` が通ったことを確認します。
 4. 各ジョブの `tsuzuri-<target>` artifact をダウンロードし、VSIX とチェックサムを保存します。
