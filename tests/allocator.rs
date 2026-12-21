@@ -427,8 +427,9 @@ fn counting_allocator_wraps_the_target_heap() {
 /// GA28: the C library of macOS keeps the pages of a large block that `realloc` grew in place to about twice its size
 /// after `free`, so the `@tz.realloc` of a Mach-O target moves a block of 1 MiB or more by allocating, copying and
 /// freeing with its own heap's functions, and keeps the heap's resize for the smaller blocks. The other native targets,
-/// WebAssembly, `--allocator host` and the tracked heap of `--trap-mode return` keep their `@tz.realloc` as it is: the
-/// tracked resize keeps a block with the trap domain that tracks it, where a moved block would join the innermost one.
+/// WebAssembly and `--allocator host` keep their `@tz.realloc` as it is; the tracked heap of `--trap-mode return` also
+/// keeps its IR wrapper calling `@tsuzuri_tracked_realloc`, which performs the large-block move on macOS inside
+/// `src/runtime/trap.c` so the block remains with its existing trap domain (GA53).
 #[test]
 fn mach_o_realloc_moves_large_blocks() {
     let source = "export def grow :: i64 -> i64\nfn grow count =\n    let mut values: Vec<i64> = Vec.empty()\n    for index in 1i64 ..= count do values = Vec.push_owned index values\n    let result = Vec.to_array values\n    Array.sum ref result\n";
@@ -468,7 +469,8 @@ fn mach_o_realloc_moves_large_blocks() {
             "@tz_small_realloc",
         ),
         (
-            // --trap-mode return: the tracked heap of the trap runtime, which keeps its resize everywhere.
+            // --trap-mode return: the tracked heap of the trap runtime keeps its IR wrapper;
+            // macOS moves large blocks inside src/runtime/trap.c (GA53).
             Allocator::System,
             "define internal ptr @tz.realloc(",
             "@tsuzuri_tracked_malloc",

@@ -10,7 +10,7 @@
 | 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA28](_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（通常のヒープを直した。追跡ヒープでこの経路を外した理由が「Copilot のレビュー（PR #342）」にある） |
 | 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-18（PR #342 の Copilot のレビューで、GA28 が追跡ヒープにも使った確保・複写・解放の経路が、外側のトラップのドメインの領域を内側のドメインへ移すことが分かり、追跡ヒープでは外した。追跡ヒープは Wave 8 の前と同じく libc の `realloc` を使うので、GA28 の「現状」のメモリの問題が残る。独立レビューは未実施） |
 | 承認 | 不要（実行時の内部の変更） |
 | 影響 | `--trap-mode return` でビルドした macOS のライブラリ |
@@ -30,8 +30,21 @@
 
 ## 受け入れ条件
 
-- [ ] macOS の `--trap-mode return` で、GA28 の再現と同じ処理の 25 回の `peak memory footprint` が、5 回の値の 2 倍未満になる。
-- [ ] 外側のドメインの 1 MiB 以上の領域を内側のドメインで伸ばし、内側がトラップした後も、外側の領域を使える（`tests/domain_runtime.c`）。
+- [x] macOS の `--trap-mode return` で、GA28 の再現と同じ処理の 25 回の `peak memory footprint` が、5 回の値の 2 倍未満になる。（`5 cycles=16646528 B, 25 cycles=16712064 B`）
+- [x] 外側のドメインの 1 MiB 以上の領域を内側のドメインで伸ばし、内側がトラップした後も、外側の領域を使える（`tests/domain_runtime.c`）。（`-O0`・`-O3`・ASan+UBSan・TSan の全 4 ビルドで通過）
+
+## 実装と検証
+
+- `src/runtime/trap.c`: `__APPLE__` のみ `<malloc/malloc.h>` を include し、静的ヘルパ `tz_trap_realloc_raw` を追加。`malloc_size(pointer) >= 1048576u` のときに `TZ_TRAP_MALLOC`・`memcpy`・`TZ_TRAP_FREE` で領域を移し、既存の追跡ドメインと 2 引数 ABI を維持したまま `tsuzuri_tracked_realloc` の 2 箇所の `TZ_TRAP_REALLOC` を置換。
+- `tests/domain_runtime.c`: `host_cross_realloc_large`（1 MiB → 2 MiB のドメイン越え伸長と内側トラップ後の外側生存確認・外側成功解放および外側トラップ解放時の `live == 0`）と `host_large_shrink`（2 MiB → 512 KiB の縮小と先頭バイト保持）を追加。
+- `tests/trap_return.mjs`: macOS 限定で `--emit object --trap-mode return -O3` の `grow_cycles` を C ホストから `/usr/bin/time -l` で 5 回と 25 回実行し、値と `twentyFive < 2 * five` の `peak memory footprint` を検証・出力。
+- `tests/allocator.rs`: 追跡ヒープの macOS 大領域移動が `src/runtime/trap.c` 側で行われるようコメントを更新（IR 検証は維持）。
+- 検証（macOS）:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `node tests/domain.mjs target/debug/tsuzuri`: `domain: 12 cases`
+  - `node tests/trap_return.mjs target/debug/tsuzuri`: pass（4 runtime builds・4 domain runtime builds、ASan+UBSan・TSan 含む）
+    - `trap_return darwin footprint: 5 cycles=16646528 B, 25 cycles=16712064 B`
+  - `suite_ownership allocator::`: 14 passed, 0 failed
 
 ## 対象外
 

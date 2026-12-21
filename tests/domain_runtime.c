@@ -123,6 +123,49 @@ static void host_cross_realloc(void *argument) {
     if (work->trap) tsuzuri_trap_raise(8, 1);
 }
 
+static const size_t LARGE_OLD = 1048576u;
+static const size_t LARGE_NEW = 2u * 1048576u;
+static const size_t LARGE_SHRINK = 524288u;
+
+static void check_filled(const unsigned char *bytes, size_t count, unsigned char expected) {
+    for (size_t index = 0; index < count; ++index) CHECK(bytes[index] == expected);
+}
+
+static void realloc_large_outer_in_domain(void *argument) {
+    struct work *work = argument;
+    unsigned char *grown = tsuzuri_tracked_realloc(work->outer_block, LARGE_NEW);
+    CHECK(grown != NULL);
+    check_filled(grown, LARGE_OLD, 0xab);
+    memset(grown, 0xcd, LARGE_NEW);
+    work->outer_block = grown;
+    tsuzuri_trap_raise(12, 2);
+}
+
+static void host_cross_realloc_large(void *argument) {
+    struct work *work = argument;
+    unsigned char *outer = tsuzuri_tracked_malloc(LARGE_OLD);
+    CHECK(outer != NULL);
+    memset(outer, 0xab, LARGE_OLD);
+    work->outer_block = outer;
+    tsuzuri_trap_info trap = { 0, 0 };
+    CHECK(tsuzuri_domain_run(realloc_large_outer_in_domain, work, &trap) == 1);
+    CHECK(trap.site == 12 && trap.kind == 2);
+    check_filled(work->outer_block, LARGE_NEW, 0xcd);
+    memset(work->outer_block, 0xef, LARGE_NEW);
+    if (work->trap) tsuzuri_trap_raise(13, 1);
+}
+
+static void host_large_shrink(void *argument) {
+    struct work *work = argument;
+    unsigned char *outer = tsuzuri_tracked_malloc(LARGE_NEW);
+    CHECK(outer != NULL);
+    memset(outer, 0xef, LARGE_NEW);
+    unsigned char *shrunk = tsuzuri_tracked_realloc(outer, LARGE_SHRINK);
+    CHECK(shrunk != NULL);
+    check_filled(shrunk, LARGE_SHRINK, 0xef);
+    work->outer_block = shrunk;
+}
+
 static void nested_outer(void *argument) {
     struct work *work = argument;
     work->outer_block = tsuzuri_tracked_malloc(32);
@@ -252,6 +295,22 @@ int main(void) {
     CHECK(live == 0);
     host = (struct work){ .trap = 1 };
     CHECK(tsuzuri_boundary_run(host_cross_realloc, &host, &trap) == 1 && trap.site == 8);
+    CHECK(live == 0);
+
+    /* GA53: same cross-domain growth at 1 MiB -> 2 MiB (where macOS moves via malloc/memcpy/free),
+       plus 2 MiB -> 512 KiB shrink preserving the prefix. */
+    host = (struct work){ .trap = 0 };
+    CHECK(tsuzuri_boundary_run(host_cross_realloc_large, &host, &trap) == 0);
+    CHECK(live == 1);
+    tsuzuri_tracked_free(host.outer_block);
+    CHECK(live == 0);
+    host = (struct work){ .trap = 1 };
+    CHECK(tsuzuri_boundary_run(host_cross_realloc_large, &host, &trap) == 1 && trap.site == 13);
+    CHECK(live == 0);
+    host = (struct work){ 0 };
+    CHECK(tsuzuri_boundary_run(host_large_shrink, &host, &trap) == 0);
+    CHECK(live == 1);
+    tsuzuri_tracked_free(host.outer_block);
     CHECK(live == 0);
 
     /* Domains inside a domain. */
