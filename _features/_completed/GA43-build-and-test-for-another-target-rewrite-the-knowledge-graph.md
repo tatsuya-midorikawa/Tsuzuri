@@ -10,7 +10,7 @@
 | 後続 | [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（レビュー指摘への対応の 5 と、「残した課題」の 2 つ目）, [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（`@cfg` もソースをターゲットで変える。E32 の統合で、知識グラフの入力のハッシュにターゲットが入った）, [E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)（E32 の統合の報告の 2 項目を、このチケットに入れた。E37 の D1）, [G27](_completed/G27-build-time-kb.md)・[G28](_completed/G28-kb-query-and-impact.md)（知識グラフと `test --affected`）, [PB41](../_perfs/_completed/PB41-elide-release-kg-and-parallel-debug-kg-publish.md)（既定で知識グラフを書くのは `check` と `-O0` の実行） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 8 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン）。2026-12-18 に、E32 の統合の報告の 2 項目（ほかのターゲットのグラフの `E2009` の理由と、`test --affected` の比較）を足した |
 | 承認 | 不要（E31 が `check` に決めた規則（知識グラフはホストのターゲットのソースを表す。委任で決定）を、ほかのコマンドに広げる） |
 | 影響 | `[sources]` か `@cfg` でソースがターゲットで変わるプロジェクト（`Project::cache_target` が `Some`）の、ホストと違う `--target` の `build -O0`・`test`。知識グラフを読む `kg` のコマンド（`--no-refresh`）、`test --affected`、`kg impact --from` |
@@ -77,9 +77,9 @@ E32 の統合で、`kg::input::source_hash` は、`Project::cache_target` が `S
 
 ## 受け入れ条件
 
-- [ ] 「現状」の表の 2 行目・4 行目・5 行目の後も、知識グラフがホストのソース（`Mac/Plat.tz`）を示す。
-- [ ] ソースがターゲットで変わるプロジェクトのグラフに `"target"` があり、`--no-refresh` の `E2009` がターゲットの違いを理由に書き、`test --affected`・`kg impact` がほかのターゲットの BASE を `E2000` で拒否する。
-- [ ] ソースがターゲットで変わらないプロジェクトの知識グラフが、修正の前と同じバイト列である。
+- [x] 「現状」の表の 2 行目・4 行目・5 行目の後も、知識グラフがホストのソース（`Mac/Plat.tz`）を示す。
+- [x] ソースがターゲットで変わるプロジェクトのグラフに `"target"` があり、`--no-refresh` の `E2009` がターゲットの違いを理由に書き、`test --affected`・`kg impact` がほかのターゲットの BASE を `E2000` で拒否する。
+- [x] ソースがターゲットで変わらないプロジェクトの知識グラフが、修正の前と同じバイト列である。
 
 ## 対象外
 
@@ -91,3 +91,14 @@ E32 の統合で、`kg::input::source_hash` は、`Project::cache_target` が `S
 - **D1**（委任で決定。既定案）: `build`・`run`・`test` も、E31 の `check` と同じく、ソースがターゲットで変わるプロジェクトでホストと違うターゲットのときは、既定で書かない。理由: 知識グラフはホストのターゲットのソースを表す（E31 の委任で決定）。別案: 書いて、`manifest.json` のターゲットで区別する（読む側のすべてが確かめる必要がある）。
 - **D2**（委任で決定。既定案。2026-12-18 に変更）: `"target"` は、ソースがターゲットで変わるプロジェクト（`Project::cache_target` が `Some`）のグラフに、ホストのグラフも含めて置く。ソースがターゲットで変わらないプロジェクトのグラフには置かず、バイト列を変えない。ホストのグラフに書かないと、ほかの機械で書いたグラフや、`--target` の違う実行と比べるときに、ターゲットが分からないためである。最初の案（ホストと違うターゲットのグラフにだけ置く）は、この理由で変えた。知識グラフの形式の番号（`tz-kg/1`）を上げるかは、G27 の形式の規則（フィールドを足す変更の扱い）に従って実装の時点で決め、理由を書く。
 - **D3**（委任で決定。既定案）: 比べる 2 つのグラフのターゲットが違うときは、黙って比べず `E2000` にする。比べると、ターゲットの違いが変更として数えられ、選ぶテストが変わるか、すべてのテストになる（「E32 の統合の後」の表）。`--no-refresh` の読みは、E32 の統合で `E2009` になったので、理由の文だけを直す。
+
+## 実装と検証
+
+- `src/main.rs`: `kg_settings` フィルタから `|| arguments.action != Action::Check` を外し、`build`・`run`・`test`・`check` のすべてで `cache_target.is_some() && target != host` のときに既定の KG 書き出しを抑止（`--kg` / `TSUZURI_KG=1` は維持）。
+- `src/kg/manifest.rs`: `SCHEMA = "tz-kg/1"` を維持（`target` は `cache_target.is_some()` のみ出力される追加の任意フィールドであり、ターゲット非依存プロジェクトの `manifest.json` バイト列が変わらないため）。`Manifest::target: Option<String>` と `Freshness::Stale(Cow<'static, str>)` を追加。
+- `src/kg/input.rs`: `source_hash_for_profile` を追加。`project.sources` と `project.inactive` を各パッケージの `SourcesSettings::selects`（`source.path.strip_prefix(&package.root)`）で絞り込み、`profile.cache_key()` をハッシュに含める。
+- `src/kg/open.rs`・`src/main_kg.rs`: `refine_freshness` で `manifest.target` が `TargetProfile::from_cache_key` 経由で `source_hash_for_profile` と一致すれば `written for target <actual>, not <expected>` を返す。
+- `src/kg/store.rs`・`src/kg/impact.rs`・`src/kg/build.rs`・`src/kg/std_kg.rs`: `Meta::target` と `impact::check_targets` を追加し、`select_affected` と `impact_graphs` で異ターゲット比較を `E2000` で拒否。
+- 文書: `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md` を更新。
+- テスト: `tests/packages.rs` の `checks_for_another_target_keep_the_knowledge_graph_of_this_machine` を拡張。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --test suite_tooling -E 'test(/^(packages|kg_build|kg_impact|kg_query)::/)'` 通過。

@@ -48,6 +48,40 @@ pub fn same_directory(a: &Path, b: &Path) -> bool {
     real(a) == real(b)
 }
 
+/// Refines a `Freshness::Stale("sources changed")` result when the graph at `dir` matches
+/// `project`'s sources for the target recorded in its `manifest.json` (GA43).
+pub fn refine_freshness(dir: &Path, project: &Project, freshness: Freshness) -> Freshness {
+    if !matches!(&freshness, Freshness::Stale(reason) if reason == "sources changed") {
+        return freshness;
+    }
+    let Some(expected) = project.cache_target else {
+        return freshness;
+    };
+    let Ok(manifest) = manifest::read(dir) else {
+        return freshness;
+    };
+    let Some(actual) = manifest.target.as_deref() else {
+        return freshness;
+    };
+    if actual == expected.cache_key() {
+        return freshness;
+    }
+    let Some(actual_profile) = crate::target::TargetProfile::from_cache_key(actual) else {
+        return freshness;
+    };
+    if hex(&super::input::source_hash_for_profile(
+        project,
+        actual_profile,
+    )) == manifest.source_hash
+    {
+        return Freshness::Stale(std::borrow::Cow::Owned(format!(
+            "written for target {actual}, not {}",
+            expected.cache_key()
+        )));
+    }
+    freshness
+}
+
 /// Reads the graph of `project` at `dir`. `report` receives the diagnostics of an analysis that
 /// `Refresh::Auto` runs.
 pub fn open_project(
@@ -59,13 +93,15 @@ pub fn open_project(
     let hash = hex(&source_hash(project));
     let stamp = build::current_stamp()?;
     match refresh {
-        Refresh::Never => match manifest::inspect(dir, &hash, &stamp) {
-            Freshness::Fresh => read_fresh(dir, &hash, &stamp),
-            Freshness::NotOurs if !super::write::has_marker(dir) && dir.is_dir() => {
-                Err(manifest::missing(dir, true))
+        Refresh::Never => {
+            match refine_freshness(dir, project, manifest::inspect(dir, &hash, &stamp)) {
+                Freshness::Fresh => read_fresh(dir, &hash, &stamp),
+                Freshness::NotOurs if !super::write::has_marker(dir) && dir.is_dir() => {
+                    Err(manifest::missing(dir, true))
+                }
+                other => Err(manifest::diagnostic(dir, &other).expect("not fresh")),
             }
-            other => Err(manifest::diagnostic(dir, &other).expect("not fresh")),
-        },
+        }
         Refresh::Auto => {
             if let Plan::Build(target) = build::target_for(dir, project, false)? {
                 let mut capture = Capture::default();

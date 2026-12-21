@@ -12,6 +12,30 @@ use super::json::Object;
 use super::store::{KgData, Node};
 
 const MEMBERS: [&str; 3] = ["field", "case", "method"];
+
+/// Rejects comparing two target-specific graphs built for different target profiles (GA43 D3).
+pub fn check_target_names(
+    base: Option<&str>,
+    head: Option<&str>,
+) -> Result<(), crate::diagnostic::Diagnostic> {
+    if let (Some(base_target), Some(head_target)) = (base, head)
+        && base_target != head_target
+    {
+        return Err(crate::diagnostic::Diagnostic::of(
+            crate::diagnostic::DiagnosticKind::UsageError,
+            format!(
+                "cannot compare knowledge graphs built for different targets ({base_target} vs {head_target})"
+            ),
+            crate::diagnostic::Span::default(),
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects comparing two graphs built for different target profiles (GA43 D3).
+pub fn check_targets(base: &KgData, head: &KgData) -> Result<(), crate::diagnostic::Diagnostic> {
+    check_target_names(base.meta.target.as_deref(), head.meta.target.as_deref())
+}
 /// How deep the reverse walks go.
 pub const MAX_DEPTH: usize = 8;
 /// The most changes the text and JSON list.
@@ -971,6 +995,7 @@ mod tests {
                     version: None,
                     complete: self.facts.is_some(),
                     source_hash: self.hash.into(),
+                    target: None,
                     counts: Vec::new(),
                     modules: self
                         .modules

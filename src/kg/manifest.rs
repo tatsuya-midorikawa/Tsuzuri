@@ -2,6 +2,7 @@
 //! file out by hand (2-space indentation, one count, module and file per line); readers parse it
 //! with `serde_json`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -38,6 +39,9 @@ pub struct Manifest {
     pub version: Option<String>,
     pub complete: bool,
     pub source_hash: String,
+    /// Target profile `cache_key` when the project's sources depend on the target (GA43 D2);
+    /// omitted for target-independent projects so their manifest bytes remain unchanged.
+    pub target: Option<String>,
     /// In the order of §3; a failed analysis has only `errors` and `warnings`.
     pub counts: Vec<(String, u64)>,
     /// By `name`.
@@ -70,6 +74,9 @@ impl Manifest {
             "  \"source_hash\": {},",
             json_string(&self.source_hash)
         ));
+        if let Some(target) = &self.target {
+            lines.push(format!("  \"target\": {},", json_string(target)));
+        }
         lines.push("  \"counts\": {".to_owned());
         for (index, (key, value)) in self.counts.iter().enumerate() {
             let comma = if index + 1 < self.counts.len() {
@@ -189,6 +196,15 @@ impl Manifest {
                 .and_then(serde_json::Value::as_bool)
                 .ok_or("missing 'complete'")?,
             source_hash: string("source_hash")?,
+            target: match object.get("target") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or("'target' is not a string")?,
+                ),
+            },
             counts,
             modules,
             files,
@@ -219,7 +235,7 @@ pub enum Freshness {
     /// A marker, but `manifest.json` cannot be read or parsed, or names another schema family.
     Broken(String),
     /// Written for other sources, another schema version or another compiler.
-    Stale(&'static str),
+    Stale(Cow<'static, str>),
     /// Up to date, for sources that do not type-check (with the number of errors).
     Incomplete(u64),
     /// A reader's graph was replaced by a writer after the reader opened it.
@@ -273,13 +289,13 @@ pub fn judge(
     stamp: &str,
 ) -> Freshness {
     if manifest.schema != SCHEMA {
-        return Freshness::Stale("built with a different schema");
+        return Freshness::Stale(Cow::Borrowed("built with a different schema"));
     }
     if manifest.compiler != compiler() || marker != Some(stamp) {
-        return Freshness::Stale("built by a different compiler");
+        return Freshness::Stale(Cow::Borrowed("built by a different compiler"));
     }
     if manifest.source_hash != source_hash {
-        return Freshness::Stale("sources changed");
+        return Freshness::Stale(Cow::Borrowed("sources changed"));
     }
     if !manifest.complete {
         return Freshness::Incomplete(manifest.count("errors").unwrap_or(0));
@@ -373,6 +389,7 @@ mod tests {
             version: Some("0.1.0".into()),
             complete: true,
             source_hash: "ab".repeat(32),
+            target: None,
             counts: vec![("modules".into(), 3), ("nodes".into(), 14)],
             modules: vec![ModuleEntry {
                 name: "Acme::Shop::Cart".into(),

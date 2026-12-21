@@ -109,6 +109,7 @@ fn data(
         version: version.map(str::to_owned),
         complete: true,
         source_hash: String::new(),
+        target: None,
         counts: vec![("warnings".into(), warnings)],
         modules: Vec::new(),
         files: parts
