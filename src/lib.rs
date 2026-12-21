@@ -1964,45 +1964,56 @@ pub(crate) fn module_identity(
     }
 }
 
+fn read_header_path(
+    text: &str,
+    rest: &mut &[syntax::Token],
+    keyword: &str,
+) -> Option<syntax::Ident> {
+    use syntax::TokenKind;
+    let [first, second, tail @ ..] = *rest else {
+        return None;
+    };
+    let (TokenKind::Ident(word), TokenKind::Ident(name)) = (&first.kind, &second.kind) else {
+        return None;
+    };
+    if word != keyword || text[first.span.end..second.span.start].contains(['\n', '\r']) {
+        return None;
+    }
+    let mut path = syntax::Ident {
+        text: name.clone(),
+        span: second.span,
+        provenance: syntax::Provenance::User,
+    };
+    *rest = tail;
+    while let [separator, segment, tail @ ..] = *rest
+        && separator.kind == TokenKind::PathSep
+        && let TokenKind::Ident(segment_text) = &segment.kind
+    {
+        path.text.push_str("::");
+        path.text.push_str(segment_text);
+        path.span = path.span.through(segment.span);
+        *rest = tail;
+    }
+    Some(path)
+}
+
+/// The `namespace` path at the top of `text`, read from only its leading tokens (E33).
+pub(crate) fn declared_namespace(text: &str, edition: syntax::Edition) -> Option<syntax::Ident> {
+    let tokens = lexer::lex_header(text, edition, false);
+    read_header_path(text, &mut tokens.as_slice(), "namespace")
+}
+
 /// The `namespace` and `using` paths at the top of `text`, read from its
-/// tokens so that later syntax errors do not hide them. A `using` under `@cfg(...)` counts when
-/// its conditions hold for `target`, as the parser and the filter of `parse_input` read it
-/// (E32); one that they leave out is skipped, and the `using` lines after it still count.
+/// leading tokens so that later syntax errors do not hide them. A `using` under `@cfg(...)`
+/// counts when its conditions hold for `target`, as the parser and the filter of `parse_input`
+/// read it (E32); one that they leave out is skipped, and the `using` lines after it still count.
 pub(crate) fn declared_header(
     text: &str,
     edition: syntax::Edition,
     target: target::TargetProfile,
 ) -> (Option<syntax::Ident>, Vec<syntax::Ident>) {
     use syntax::TokenKind;
-    let (tokens, _) = lexer::lex_all(text, edition);
-    let broken = |from: usize, to: usize| text[from..to].contains(['\n', '\r']);
-    let header = |rest: &mut &[syntax::Token], keyword: &str| {
-        let [first, second, tail @ ..] = *rest else {
-            return None;
-        };
-        let (TokenKind::Ident(word), TokenKind::Ident(name)) = (&first.kind, &second.kind) else {
-            return None;
-        };
-        if word != keyword || broken(first.span.end, second.span.start) {
-            return None;
-        }
-        let mut path = syntax::Ident {
-            text: name.clone(),
-            span: second.span,
-            provenance: syntax::Provenance::User,
-        };
-        *rest = tail;
-        while let [separator, segment, tail @ ..] = *rest
-            && separator.kind == TokenKind::PathSep
-            && let TokenKind::Ident(segment_text) = &segment.kind
-        {
-            path.text.push_str("::");
-            path.text.push_str(segment_text);
-            path.span = path.span.through(segment.span);
-            *rest = tail;
-        }
-        Some(path)
-    };
+    let tokens = lexer::lex_header(text, edition, true);
     // Each `@cfg(...)` at the start of `rest`, read by the parser: whether all of them hold for
     // `target`, or `None` where one does not read as a condition.
     let conditions = |rest: &mut &[syntax::Token]| {
@@ -2036,11 +2047,11 @@ pub(crate) fn declared_header(
         Some(holds)
     };
     let mut rest = tokens.as_slice();
-    let namespace = header(&mut rest, "namespace");
+    let namespace = read_header_path(text, &mut rest, "namespace");
     let mut usings = Vec::new();
     // The header ends at the first line that is no `using`, with its conditions.
     while let Some(holds) = conditions(&mut rest)
-        && let Some(using) = header(&mut rest, "using")
+        && let Some(using) = read_header_path(text, &mut rest, "using")
     {
         if holds {
             usings.push(using);

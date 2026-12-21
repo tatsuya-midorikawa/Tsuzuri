@@ -75,6 +75,147 @@ pub fn lex_all(source: &str, edition: Edition) -> (Vec<Token>, Vec<Diagnostic>) 
     tokenize(source, true, edition, EDITION_KEYWORDS)
 }
 
+/// Lexes only the leading `namespace` path (and, when `include_usings` is true, following
+/// `[@cfg(...)] using` lines), stopping at the first token outside the header.
+pub(crate) fn lex_header(source: &str, edition: Edition, include_usings: bool) -> Vec<Token> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Start,
+        PathIdent { prev_end: usize },
+        AfterPathIdent { prev_end: usize },
+        AfterSep { prev_end: usize },
+        ExpectCfg,
+        ExpectCfgOpen,
+        InCfg { depth: usize },
+        AfterCfg,
+    }
+    let broken = |from: usize, to: usize| source[from..to].contains(['\n', '\r']);
+    let mut lexer = Lexer {
+        source,
+        position: content_start(source),
+        holes: Vec::new(),
+        edition,
+        gated: EDITION_KEYWORDS,
+    };
+    let mut tokens = Vec::new();
+    let mut state = State::Start;
+    while lexer.position < lexer.source.len() {
+        let Ok(next) = lexer.token() else {
+            break;
+        };
+        let Some(token) = next else {
+            continue;
+        };
+        match state {
+            State::Start => match &token.kind {
+                TokenKind::Ident(word) if word == "namespace" => {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::PathIdent { prev_end };
+                }
+                TokenKind::Ident(word) if include_usings && word == "using" => {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::PathIdent { prev_end };
+                }
+                TokenKind::At if include_usings => {
+                    tokens.push(token);
+                    state = State::ExpectCfg;
+                }
+                _ => break,
+            },
+            State::AfterCfg => match &token.kind {
+                TokenKind::Ident(word) if include_usings && word == "using" => {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::PathIdent { prev_end };
+                }
+                TokenKind::At if include_usings => {
+                    tokens.push(token);
+                    state = State::ExpectCfg;
+                }
+                _ => break,
+            },
+            State::PathIdent { prev_end } => {
+                if matches!(token.kind, TokenKind::Ident(_)) && !broken(prev_end, token.span.start)
+                {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::AfterPathIdent { prev_end };
+                } else {
+                    break;
+                }
+            }
+            State::AfterPathIdent { prev_end } => {
+                if token.kind == TokenKind::DoubleColon && prev_end == token.span.start {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::AfterSep { prev_end };
+                } else if include_usings {
+                    match &token.kind {
+                        TokenKind::Ident(word) if word == "using" => {
+                            let prev_end = token.span.end;
+                            tokens.push(token);
+                            state = State::PathIdent { prev_end };
+                        }
+                        TokenKind::At => {
+                            tokens.push(token);
+                            state = State::ExpectCfg;
+                        }
+                        _ => break,
+                    }
+                } else {
+                    break;
+                }
+            }
+            State::AfterSep { prev_end } => {
+                if matches!(token.kind, TokenKind::Ident(_)) && prev_end == token.span.start {
+                    let prev_end = token.span.end;
+                    tokens.push(token);
+                    state = State::AfterPathIdent { prev_end };
+                } else {
+                    tokens.pop();
+                    break;
+                }
+            }
+            State::ExpectCfg => {
+                if matches!(&token.kind, TokenKind::Ident(word) if word == "cfg") {
+                    tokens.push(token);
+                    state = State::ExpectCfgOpen;
+                } else {
+                    break;
+                }
+            }
+            State::ExpectCfgOpen => {
+                if token.kind == TokenKind::LeftParen {
+                    tokens.push(token);
+                    state = State::InCfg { depth: 1 };
+                } else {
+                    break;
+                }
+            }
+            State::InCfg { mut depth } => {
+                match token.kind {
+                    TokenKind::LeftParen => depth += 1,
+                    TokenKind::RightParen => depth -= 1,
+                    _ => {}
+                }
+                tokens.push(token);
+                state = if depth == 0 {
+                    State::AfterCfg
+                } else {
+                    State::InCfg { depth }
+                };
+            }
+        }
+    }
+    if matches!(state, State::AfterSep { .. }) {
+        tokens.pop();
+    }
+    mark_paths(&mut tokens, source);
+    tokens
+}
+
 /// The length of the interpreter line that starts with `#!` at byte 0, as in
 /// `#!/usr/bin/env tsuzuri script`, or 0. The lexer skips it like a line comment
 /// and keeps the line break, so every later position stays the same. A `#` can
