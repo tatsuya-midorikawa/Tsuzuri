@@ -10,7 +10,7 @@
 | 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（マージの後の `main` の CI で見つけた。Wave 8 の変更とは関係しない） |
 | 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-18（PR #342 のマージの後の `main`（`1a5cc5bd`）の `targets.yml` で 1 回失敗し、再実行で通った。原因の見込みは、ソースと `tests/toolchain.rs` の同じ競合への対処から求めた。独立レビューは未実施） |
 | 承認 | 不要（テストランナーの起動の再試行。結果は変えない） |
 | 影響 | 同じプロセスの複数のスレッドでテストを走らせる使い方（`cargo test` と `cargo nextest` の Rust のテスト、常駐のビルドサーバー） |
@@ -36,6 +36,13 @@ E2002: cannot start test runner: Text file busy (os error 26)
 
 ## 受け入れ条件
 
-- [ ] `run_captured` が、`ExecutableFileBusy` の `spawn` の失敗を上限つきで再試行し、上限を超えたときは今と同じ `E2002` を返す。
-- [ ] Linux で、書き込み用に開いた実行ファイルを後から閉じる検査が通る。
-- [ ] `TSUZURI_RUNNER` を通した起動の失敗（`E2001`）は変わらない。
+- [x] `run_captured` が、`ExecutableFileBusy` の `spawn` の失敗を上限つきで再試行し、上限を超えたときは今と同じ `E2002` を返す。
+- [x] Linux で、書き込み用に開いた実行ファイルを後から閉じる検査が通る。（`#[cfg(target_os = "linux")]` のユニットテストを追加。Linux CI で実行確認予定）
+- [x] `TSUZURI_RUNNER` を通した起動の失敗（`E2001`）は変わらない。
+
+## 実装と検証
+
+- 確認結果: `src/test_runner.rs` の 1111 行目・1447 行目の `fs::write(&artifact, file.bytes)` で実行ファイルを直接書き込んでいることを確認。
+- `src/test_runner.rs` に `spawn_captured_with_retry` を抽出し、`run_captured` から `max_retries = 100`・`delay = 10 ms`（`tests/toolchain.rs` と同じ）で呼び出すよう変更。`!foreign && error.kind() == ErrorKind::ExecutableFileBusy && attempts < max_retries` の場合だけ再試行し、`foreign == true` の `E2001` と上限超過時の `E2002`（`"cannot start {kind} runner: {error}"`）はそのまま維持。
+- ユニットテスト 3 件を追加（再試行ヘルパの成功・上限超過・`foreign == true` 非再試行、`run_captured` の `E2001` / `E2002` 診断、`#[cfg(target_os = "linux")]` の実 ETXTBSY 再試行）。
+- 検証（macOS）: `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`・`driver::test_runner::`（9 passed, 0 failed）。

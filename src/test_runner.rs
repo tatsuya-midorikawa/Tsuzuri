@@ -2091,6 +2091,36 @@ const CAPTURED_OVERFLOW_LINES: usize = crate::overflow::MAX_PRINTED as usize + 1
 /// report.
 const CAPTURED_LINE: usize = 4096;
 
+/// GA55: retries `ExecutableFileBusy` (`ETXTBSY`) when spawning a local runner, since a parallel
+/// child fork on Linux can inherit a write fd to the freshly written executable until `exec`.
+const SPAWN_BUSY_RETRIES: usize = 100;
+const SPAWN_BUSY_DELAY: Duration = Duration::from_millis(10);
+
+fn spawn_captured_with_retry<T, F>(
+    foreign: bool,
+    max_retries: usize,
+    delay: Duration,
+    mut spawn: F,
+) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut attempts = 0;
+    loop {
+        match spawn() {
+            Err(error)
+                if !foreign
+                    && error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempts < max_retries =>
+            {
+                attempts += 1;
+                std::thread::sleep(delay);
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Runs `command` with null stdin, waiting at most `timeout`. Readers drain the pipes while the
 /// child runs, so a full pipe never blocks it; stdout is kept only with `stdout`. `kind` is
 /// `test` or `bench`, for the messages.
@@ -2112,23 +2142,27 @@ fn run_captured(
         })
         .stderr(Stdio::piped());
     let program = command.get_program().to_owned();
-    let mut child = command.spawn().map_err(|error| {
-        if foreign {
-            driver_error_of(
-                DiagnosticKind::ForeignRunnerNotStartable,
-                format!(
-                    "cannot start the runner of {} '{}': {error}",
-                    crate::target::RUNNER_VARIABLE,
-                    Path::new(&program).display()
-                ),
-            )
-        } else {
-            driver_error_of(
-                DiagnosticKind::ExternalToolNotRunnable,
-                format!("cannot start {kind} runner: {error}"),
-            )
-        }
-    })?;
+    let mut child =
+        spawn_captured_with_retry(foreign, SPAWN_BUSY_RETRIES, SPAWN_BUSY_DELAY, || {
+            command.spawn()
+        })
+        .map_err(|error| {
+            if foreign {
+                driver_error_of(
+                    DiagnosticKind::ForeignRunnerNotStartable,
+                    format!(
+                        "cannot start the runner of {} '{}': {error}",
+                        crate::target::RUNNER_VARIABLE,
+                        Path::new(&program).display()
+                    ),
+                )
+            } else {
+                driver_error_of(
+                    DiagnosticKind::ExternalToolNotRunnable,
+                    format!("cannot start {kind} runner: {error}"),
+                )
+            }
+        })?;
     let out = child.stdout.take().map(|pipe| {
         std::thread::spawn(move || {
             let mut text = Vec::new();
@@ -2464,6 +2498,106 @@ mod tests {
                 .replace("\r\n", "\n"),
             "iterations 1\nsample 2\nsample 2\n"
         );
+        temporary.close().unwrap();
+    }
+
+    #[test]
+    fn spawn_captured_retries_executable_file_busy_only_for_local_runners() {
+        let mut calls = 0;
+        let value = spawn_captured_with_retry(false, 3, Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok("started")
+            }
+        })
+        .unwrap();
+        assert_eq!(value, "started");
+        assert_eq!(calls, 3);
+
+        calls = 0;
+        let exhausted = spawn_captured_with_retry::<(), _>(false, 2, Duration::ZERO, || {
+            calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+        })
+        .unwrap_err();
+        assert_eq!(exhausted.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(calls, 3);
+
+        calls = 0;
+        let foreign_err = spawn_captured_with_retry::<(), _>(true, 5, Duration::ZERO, || {
+            calls += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy))
+        })
+        .unwrap_err();
+        assert_eq!(foreign_err.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn run_captured_preserves_missing_runner_diagnostics() {
+        let missing = env::temp_dir().join("tsuzuri-ga55-missing-runner-does-not-exist");
+        let foreign = run_captured(
+            &mut Command::new(&missing),
+            Duration::from_secs(5),
+            false,
+            "test",
+            true,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(foreign.code, "E2001");
+        assert_eq!(
+            foreign.kind,
+            Some(DiagnosticKind::ForeignRunnerNotStartable.id())
+        );
+
+        let local = run_captured(
+            &mut Command::new(&missing),
+            Duration::from_secs(5),
+            false,
+            "test",
+            false,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(local.code, "E2002");
+        assert_eq!(
+            local.kind,
+            Some(DiagnosticKind::ExternalToolNotRunnable.id())
+        );
+        assert!(
+            local.message.starts_with("cannot start test runner: "),
+            "{}",
+            local.message
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_captured_retries_executable_held_open_for_writing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = TemporaryDirectory::new(&env::temp_dir()).unwrap();
+        let path = temporary.path.join("runner.sh");
+        fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(writer);
+        });
+        let captured = run_captured(
+            &mut Command::new(&path),
+            Duration::from_secs(5),
+            false,
+            "test",
+            false,
+        )
+        .unwrap();
+        releaser.join().unwrap();
+        assert!(captured.status.unwrap().success());
         temporary.close().unwrap();
     }
 
