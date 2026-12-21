@@ -156,6 +156,342 @@ pub(in crate::llvm) fn uses_sret_return(
     (size > threshold).then_some((size, align))
 }
 
+/// GA59: computes the deterministic set of `(function_id, param_index)` pairs whose PR20
+/// promoted `Copy` parameter drops `readonly nocapture` so mutually recursive `musttail` calls
+/// can store a newly constructed value into the caller-provided `%arg{index}` slot.
+/// Buckets whose tail calls only forward static constants or unmodified promoted parameters
+/// stay `readonly nocapture` to preserve PR25 frozen-reference alias scopes and zero-copy calls.
+pub(in crate::llvm) fn tail_reusable_byval_params(
+    module: &CheckedModule,
+    tail_groups: &[usize],
+    multiversion: bool,
+) -> BTreeSet<(usize, usize)> {
+    if tail_groups.is_empty() {
+        return BTreeSet::new();
+    }
+    let types = module.types();
+    let eligible = |id: usize| {
+        let f = &module.functions[id];
+        f.capture_count == 0
+            && !f.is_once
+            && !(multiversion && f.origin.cpu != 0)
+            && !f
+                .signature
+                .parameters
+                .iter()
+                .chain(std::iter::once(&f.signature.result))
+                .any(|ty| ty.carries_loans(&types))
+            && escape::guaranteed_result(&f.signature.result)
+    };
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (id, &group) in tail_groups.iter().enumerate() {
+        if eligible(id) {
+            groups.entry(group).or_default().push(id);
+        }
+    }
+    let mut reusable = BTreeSet::new();
+    for members in groups.into_values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let mut buckets: BTreeMap<(Vec<String>, String), Vec<usize>> = BTreeMap::new();
+        for id in members {
+            let sig = &module.functions[id].signature;
+            let param_tys: Vec<String> = sig
+                .parameters
+                .iter()
+                .map(|ty| param_llvm_type(ty, module))
+                .collect();
+            let res_ty = llvm_type(&sig.result, module);
+            buckets.entry((param_tys, res_ty)).or_default().push(id);
+        }
+        for bucket in buckets.into_values() {
+            if bucket.len() < 2 {
+                continue;
+            }
+            let arity = module.functions[bucket[0]].signature.parameters.len();
+            let mut candidates: Vec<(usize, BTreeSet<usize>)> = Vec::new();
+            for index in 0..arity {
+                let mut by_ty: BTreeMap<Type, Vec<usize>> = BTreeMap::new();
+                for &id in &bucket {
+                    let param_ty = &module.functions[id].signature.parameters[index];
+                    if promoted_byval_param(param_ty, module).is_some() {
+                        by_ty.entry(param_ty.clone()).or_default().push(id);
+                    }
+                }
+                for ids in by_ty.into_values() {
+                    if ids.len() >= 2 {
+                        candidates.push((index, ids.into_iter().collect()));
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            let bucket_set: BTreeSet<usize> = bucket.iter().copied().collect();
+            let mut self_tails: BTreeMap<usize, Option<crate::self_tail::Plan>> = BTreeMap::new();
+            let mut tail_calls: Vec<(usize, usize, &[TypedExpr])> = Vec::new();
+            for &caller_id in &bucket {
+                let caller = &module.functions[caller_id];
+                let self_tail = crate::self_tail::plan(caller_id, caller, &types);
+                collect_tail_direct_calls(
+                    &caller.body,
+                    arity,
+                    self_tail.as_ref(),
+                    |callee_id, args| {
+                        if callee_id != caller_id && bucket_set.contains(&callee_id) {
+                            tail_calls.push((caller_id, callee_id, args));
+                        }
+                    },
+                );
+                self_tails.insert(caller_id, self_tail);
+            }
+            let mut rebinds_cache: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+            let arg_needs_write =
+                |caller_id: usize,
+                 arg: &TypedExpr,
+                 reusable: &BTreeSet<(usize, usize)>,
+                 rebinds_cache: &mut BTreeMap<(usize, usize), bool>| {
+                    if matches!(arg.kind, TypedExprKind::Static(_)) {
+                        return false;
+                    }
+                    let TypedExprKind::Local(local_id) = arg.kind else {
+                        return true;
+                    };
+                    let caller = &module.functions[caller_id];
+                    let Some(param_index) = caller
+                        .parameters
+                        .iter()
+                        .position(|param| param.id == local_id)
+                    else {
+                        return true;
+                    };
+                    let param = &caller.parameters[param_index];
+                    if param.mutable
+                        || promoted_byval_param(&param.ty, module).is_none()
+                        || reusable.contains(&(caller_id, param_index))
+                    {
+                        return true;
+                    }
+                    *rebinds_cache
+                        .entry((caller_id, param_index))
+                        .or_insert_with(|| {
+                            function_rebinds_promoted_param(
+                                caller,
+                                param_index,
+                                self_tails.get(&caller_id).and_then(Option::as_ref),
+                            )
+                        })
+                };
+            // Compute previously guaranteed forwarding calls (with `reusable = ∅`) so enabling
+            // writable reuse never regresses an existing `musttail` path.
+            let empty_reusable = BTreeSet::new();
+            let forwarding_calls: Vec<(usize, usize, &[TypedExpr])> = tail_calls
+                .iter()
+                .copied()
+                .filter(|&(caller_id, callee_id, args)| {
+                    let caller_params = &module.functions[caller_id].signature.parameters;
+                    let callee_params = &module.functions[callee_id].signature.parameters;
+                    callee_params.iter().enumerate().all(|(pos, param_ty)| {
+                        if promoted_owned_param(param_ty, module).is_some() {
+                            return caller_params.get(pos) == Some(param_ty);
+                        }
+                        promoted_byval_param(param_ty, module).is_none()
+                            || !arg_needs_write(
+                                caller_id,
+                                &args[pos],
+                                &empty_reusable,
+                                &mut rebinds_cache,
+                            )
+                    })
+                })
+                .collect();
+            let breaks_forwarding =
+                |index: usize, ids: &BTreeSet<usize>, allowed_pairs: &BTreeSet<(usize, usize)>| {
+                    forwarding_calls
+                        .iter()
+                        .any(|&(caller_id, callee_id, args)| {
+                            if ids.contains(&callee_id) && !ids.contains(&caller_id) {
+                                return true;
+                            }
+                            if !ids.contains(&caller_id) {
+                                return false;
+                            }
+                            let param_id = module.functions[caller_id].parameters[index].id;
+                            let callee_params = &module.functions[callee_id].signature.parameters;
+                            callee_params.iter().enumerate().any(|(pos, param_ty)| {
+                                promoted_byval_param(param_ty, module).is_some()
+                                    && matches!(args[pos].kind, TypedExprKind::Local(id) if id == param_id)
+                                    && !allowed_pairs.contains(&(callee_id, pos))
+                            })
+                        })
+                };
+            // Step 1: greatest fixed point over candidates that preserve every forwarding call,
+            // allowing coordinated/one-sided swaps where cross-forwarded positions stay allowed.
+            let mut allowed: Vec<usize> = (0..candidates.len()).collect();
+            let allowed_pairs: BTreeSet<(usize, usize)> = loop {
+                let pairs: BTreeSet<(usize, usize)> = allowed
+                    .iter()
+                    .flat_map(|&cand_idx| {
+                        let (index, ids) = &candidates[cand_idx];
+                        ids.iter().map(move |&id| (id, *index))
+                    })
+                    .collect();
+                let before = allowed.len();
+                allowed.retain(|&cand_idx| {
+                    let (index, ids) = &candidates[cand_idx];
+                    !breaks_forwarding(*index, ids, &pairs)
+                });
+                if allowed.len() == before {
+                    break pairs;
+                }
+            };
+            // Step 2: least fixed point over allowed candidates, requiring non-forwarding
+            // argument positions to remain allowed so partially pruned calls keep `readonly`.
+            let call_tail_compatible =
+                |caller_id: usize,
+                 callee_id: usize,
+                 args: &[TypedExpr],
+                 reusable: &BTreeSet<(usize, usize)>,
+                 rebinds_cache: &mut BTreeMap<(usize, usize), bool>| {
+                    let caller_params = &module.functions[caller_id].signature.parameters;
+                    let callee_params = &module.functions[callee_id].signature.parameters;
+                    callee_params.iter().enumerate().all(|(pos, param_ty)| {
+                        if promoted_owned_param(param_ty, module).is_some() {
+                            return caller_params.get(pos) == Some(param_ty);
+                        }
+                        if promoted_byval_param(param_ty, module).is_none() {
+                            return true;
+                        }
+                        if reusable.contains(&(callee_id, pos)) {
+                            return reusable.contains(&(caller_id, pos))
+                                && caller_params.get(pos) == Some(param_ty);
+                        }
+                        !arg_needs_write(caller_id, &args[pos], reusable, rebinds_cache)
+                            || (caller_params.get(pos) == Some(param_ty)
+                                && allowed_pairs.contains(&(caller_id, pos))
+                                && allowed_pairs.contains(&(callee_id, pos)))
+                    })
+                };
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for &cand_idx in &allowed {
+                    let (index, ids) = &candidates[cand_idx];
+                    if ids.iter().all(|&id| reusable.contains(&(id, *index))) {
+                        continue;
+                    }
+                    let needs_write = tail_calls.iter().any(|&(caller_id, callee_id, args)| {
+                        ids.contains(&caller_id)
+                            && ids.contains(&callee_id)
+                            && call_tail_compatible(
+                                caller_id,
+                                callee_id,
+                                args,
+                                &reusable,
+                                &mut rebinds_cache,
+                            )
+                            && arg_needs_write(
+                                caller_id,
+                                &args[*index],
+                                &reusable,
+                                &mut rebinds_cache,
+                            )
+                    });
+                    if needs_write {
+                        for &id in ids {
+                            changed |= reusable.insert((id, *index));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    reusable
+}
+
+fn collect_tail_direct_calls<'a>(
+    body: &'a TypedExpr,
+    arity: usize,
+    self_tail: Option<&crate::self_tail::Plan>,
+    mut on_call: impl FnMut(usize, &'a [TypedExpr]),
+) {
+    let mut stack = vec![body];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Block { result, .. } => stack.push(result),
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                stack.push(then_branch);
+                stack.push(else_branch);
+            }
+            TypedExprKind::Match(m) => {
+                for arm in &m.arms {
+                    stack.push(&arm.body);
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right)
+                if self_tail.is_some_and(|plan| plan.has_jump_in(right)) =>
+            {
+                stack.push(right);
+            }
+            TypedExprKind::Call(callee, args) if args.len() == arity => {
+                if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                    on_call(id, args);
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) if arity == 1 => {
+                if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind {
+                    on_call(id, std::slice::from_ref(arg.as_ref()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn function_rebinds_promoted_param(
+    function: &CheckedFunction,
+    param_index: usize,
+    self_tail: Option<&crate::self_tail::Plan>,
+) -> bool {
+    let Some(plan) = self_tail else {
+        return false;
+    };
+    let param_id = function.parameters[param_index].id;
+    let param_mutable = function.parameters[param_index].mutable;
+    let arity = function.parameters.len();
+    let mut stack = vec![&function.body];
+    while let Some(expr) = stack.pop() {
+        let args = match &expr.kind {
+            TypedExprKind::Call(_, args) if plan.is_jump(expr) => Some(args.as_slice()),
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, _) if plan.is_jump(expr) => {
+                Some(std::slice::from_ref(arg.as_ref()))
+            }
+            _ => None,
+        };
+        if let Some(args) = args
+            && args.len() == arity
+        {
+            let arg = &args[param_index];
+            let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                || (!param_mutable
+                    && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+            if !caller_owned {
+                return true;
+            }
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    false
+}
+
 /// The LLVM IR parameter type of an internal `@tz.fn.*` / `@tz.specialized.*` parameter:
 /// `ptr` when PR20 or PR57 promotes a large aggregate, otherwise `llvm_type(ty, module)`.
 pub(in crate::llvm) fn param_llvm_type(ty: &Type, module: &CheckedModule) -> String {
@@ -208,7 +544,11 @@ fn hidden(ty: &Type, module: &CheckedModule) -> bool {
     ) || matches!(ty, Type::Record(id, _) if module.records[*id].opaque())
 }
 
-fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<String> {
+fn parameter_facts(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    reusable: &dyn Fn(usize) -> bool,
+) -> Vec<String> {
     let types = module.types();
     let mut captures = None;
     function
@@ -222,6 +562,11 @@ fn parameter_facts(function: &CheckedFunction, module: &CheckedModule) -> Vec<St
                 return " noundef".into();
             }
             if let Some((size, align)) = promoted_byval_param(ty, module) {
+                if reusable(index) {
+                    return format!(
+                        " noalias noundef nonnull align {align} dereferenceable({size})"
+                    );
+                }
                 return format!(
                     " readonly nocapture noundef nonnull align {align} dereferenceable({size})"
                 );
@@ -1016,6 +1361,7 @@ fn provenance(
     allocas: &[String],
     instructions: &[(Option<&str>, &str)],
     back_edge_unchanged: Option<&[bool]>,
+    reusable: &dyn Fn(usize) -> bool,
 ) -> (
     BTreeMap<String, Origin>,
     BTreeMap<usize, Root>,
@@ -1033,7 +1379,7 @@ fn provenance(
             continue;
         }
         let ty = &parameter.ty;
-        if promoted_byval_param(ty, module).is_some() {
+        if !reusable(index) && promoted_byval_param(ty, module).is_some() {
             roots.insert(
                 index,
                 Root {
@@ -1738,8 +2084,11 @@ fn clobbering_store(
 /// When the function has back-edges, `back_edge_unchanged` holds `Some(per_param)` marking which
 /// parameters keep `%p{index}` unchanged across every back-edge; `None` means a single-entry body
 /// with no back-edges.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     module: &CheckedModule,
+    function_id: usize,
+    is_specialized: bool,
     function: &CheckedFunction,
     allocas: &[String],
     lines: &mut [String],
@@ -1756,8 +2105,10 @@ pub(super) fn apply(
     if function.is_once || function.owned_captures {
         return facts;
     }
+    let tail_reusable = std::sync::Arc::clone(&globals.tail_reusable_byval);
+    let reusable = |index: usize| !is_specialized && tail_reusable.contains(&(function_id, index));
     let single_entry = back_edge_unchanged.is_none();
-    facts.parameters = parameter_facts(function, module);
+    facts.parameters = parameter_facts(function, module, &reusable);
     // A larger or unfamiliar body simply has fewer optimization facts, not different semantics.
     if lines
         .iter()
@@ -1775,7 +2126,10 @@ pub(super) fn apply(
     let has_owned_promoted = function
         .parameters
         .iter()
-        .any(|parameter| promoted_owned_param(&parameter.ty, module).is_some());
+        .enumerate()
+        .any(|(index, parameter)| {
+            promoted_owned_param(&parameter.ty, module).is_some() || reusable(index)
+        });
     if single_entry && !uses_sret && defined_result(function, module, &instructions) {
         facts.result = "noundef ";
     }
@@ -1787,7 +2141,7 @@ pub(super) fn apply(
         .enumerate()
         .any(|(index, parameter)| {
             back_edge_unchanged.is_none_or(|flags| flags.get(index).copied().unwrap_or(false))
-                && (promoted_byval_param(&parameter.ty, module).is_some()
+                && ((!reusable(index) && promoted_byval_param(&parameter.ty, module).is_some())
                     || matches!(
                         &parameter.ty,
                         Type::Reference(target, exclusive)
@@ -1829,6 +2183,7 @@ pub(super) fn apply(
         allocas,
         &instructions,
         back_edge_unchanged,
+        &reusable,
     );
     if summarize_memory {
         facts.memory = memory_effects(&instructions, &values);
@@ -2527,6 +2882,8 @@ mod tests {
             .collect::<Vec<_>>();
         let mut facts = apply(
             &module,
+            0,
+            false,
             function,
             &allocas
                 .iter()
@@ -2724,6 +3081,8 @@ mod tests {
             let mut intrinsics = BTreeSet::new();
             let facts = apply(
                 &module,
+                0,
+                false,
                 function,
                 &[],
                 &mut lines,

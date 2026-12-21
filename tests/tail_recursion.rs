@@ -1612,3 +1612,596 @@ fn rec mut_reslice mut xs source n =
         "mutable destination reslice must not jump to %loop:\n{body}"
     );
 }
+
+// GA59: PR20-promoted `Copy` aggregates (> 32 B) keep mutual `musttail` guarantees when both
+// callees share the same SCC, LLVM signature, and exact parameter type at the reused slot.
+
+const GA59_FLAT_REPRO: &str = r#"
+record Flat { pad: [i64; 10], n: i64 }
+
+def flat :: own i64 -> Flat = \n -> Flat { pad: FixedArray.init (\i -> i), n }
+const STATIC_FLAT: Flat = Flat { pad: FixedArray.init (\i -> i), n: 0 }
+
+def rec flat_a :: i64 -> own Flat -> i64
+def and flat_b :: i64 -> own Flat -> i64
+fn rec flat_a n f = if n == 0 then f.n + f.pad[9] else flat_b (n - 1) ({ f with n = f.n + 1 })
+and flat_b n f = if n == 0 then f.n else flat_a (n - 1) ({ f with n = f.n + 3 })
+
+def rec swap_flat_a :: i64 -> own Flat -> own Flat -> i64
+def and swap_flat_b :: i64 -> own Flat -> own Flat -> i64
+fn rec swap_flat_a n a b =
+    if n == 0 then a.n * 1000 + b.n + a.pad[9]
+    else swap_flat_b (n - 1) ({ b with n = b.n + 1 }) ({ a with n = a.n + 2 })
+and swap_flat_b n a b =
+    if n == 0 then a.n * 1000 + b.n
+    else swap_flat_a (n - 1) b a
+
+def rec mix_flat_a :: i64 -> own Flat -> i64
+def and mix_flat_b :: i64 -> own Flat -> i64
+fn rec mix_flat_a n f =
+    if n == 0 then f.n
+    elif n % 3 == 0 then mix_flat_a (n - 1) ({ f with n = f.n + 1 })
+    else mix_flat_b (n - 1) ({ f with n = f.n + 2 })
+and mix_flat_b n f =
+    if n == 0 then f.n + 1000
+    else mix_flat_a (n - 1) ({ f with n = f.n + 3 })
+
+def rec mut_flat_a :: i64 -> own Flat -> i64 = \n mut f ->
+    f = { f with n = f.n + 1 }
+    if n == 0 then f.n else mut_flat_b (n - 1) f
+def and mut_flat_b :: i64 -> own Flat -> i64 = \n mut f ->
+    f = { f with n = f.n + 2 }
+    if n == 0 then f.n else mut_flat_a (n - 1) f
+
+def rec nontail_flat_a :: i64 -> own Flat -> i64
+def and nontail_flat_b :: i64 -> own Flat -> i64
+fn rec nontail_flat_a n f =
+    if n == 0 then f.n
+    else
+        let inner = nontail_flat_b (n - 1) ({ f with n = f.n + 1 })
+        inner + f.n
+and nontail_flat_b n f =
+    if n == 0 then f.n
+    else nontail_flat_a (n - 1) ({ f with n = f.n + 2 })
+
+def rec keep_flat_a :: i64 -> own Flat -> i64
+def and keep_flat_b :: i64 -> own Flat -> i64
+fn rec keep_flat_a n f = if n == 0 then f.n + f.pad[9] else keep_flat_b (n - 1) f
+and keep_flat_b n f = if n == 0 then f.n else keep_flat_a (n - 1) f
+
+def rec half_write_a :: i64 -> own Flat -> i64
+def and half_write_b :: i64 -> own Flat -> i64
+fn rec half_write_a n f = if n == 0 then f.n + f.pad[9] else half_write_b (n - 1) ({ f with n = f.n + 1 })
+and half_write_b n f = if n == 0 then f.n else half_write_a (n - 1) f
+
+test "GA59 large Copy mutual tail calls run in constant stack and preserve callers" =
+    assert (flat_a 1000000 (flat 0) == 2000009)
+    let orig = flat 0
+    assert (flat_a 10 orig == 29 && orig.n == 0)
+    assert (flat_a 10 STATIC_FLAT == 29 && STATIC_FLAT.n == 0)
+    let x = flat 0
+    assert (swap_flat_a 1000000 x x == 1000500009 && x.n == 0)
+    assert (keep_flat_a 1000000 (flat 7) == 16)
+    assert (half_write_a 1000000 (flat 0) == 500009)
+    assert (mix_flat_a 1000000 (flat 0) == 2000002)
+    assert (mut_flat_a 1000000 (flat 0) == 1500001)
+    assert (nontail_flat_a 6 orig == 18 && orig.n == 0)
+    let partial = flat_a 10
+    assert (partial orig + partial orig == 58 && orig.n == 0)
+"#;
+
+#[test]
+fn ga59_large_copy_mutual_tail_calls_emit_musttail_without_readonly() {
+    let ir = native(GA59_FLAT_REPRO);
+    for (name, callee) in [("flat_a", "flat_b"), ("flat_b", "flat_a")] {
+        let header = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap_or_else(|| panic!("no header for {name}\n{ir}"));
+        assert!(header.contains("ptr noalias noundef nonnull"), "{header}");
+        assert!(!header.contains("readonly"), "{header}");
+        assert!(!header.contains("nocapture"), "{header}");
+        assert!(!header.contains("memory(argmem: read)"), "{header}");
+        assert!(!header.contains("memory(none)"), "{header}");
+        let body = definition(&ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        assert!(
+            found[0].0.contains(&format!(
+                "musttail call fastcc i64 @tz.fn.Main.{callee}(i64 "
+            )),
+            "{name}\n{body}"
+        );
+        assert!(
+            found[0].0.trim_end().ends_with(", ptr %arg1)"),
+            "{name}\n{body}"
+        );
+        assert_eq!(
+            found[0].1.trim(),
+            format!("ret i64 {}", defined(&found[0].0)),
+            "{name}\n{body}"
+        );
+        let store = body
+            .lines()
+            .position(|line| {
+                line.contains("store %tz.record.Main.Flat ") && line.ends_with("ptr %arg1")
+            })
+            .unwrap_or_else(|| panic!("{name}: no store to %arg1\n{body}"));
+        let call = body
+            .lines()
+            .position(|line| line.contains("musttail call"))
+            .unwrap();
+        assert!(store < call, "{name}\n{body}");
+    }
+    // `swap_flat_b` forwards both parameters; `swap_flat_a` loads both before either store.
+    let swap_a = definition(&ir, "swap_flat_a");
+    let first_store = swap_a
+        .lines()
+        .position(|line| line.contains("store %tz.record.Main.Flat "))
+        .unwrap();
+    let last_load = swap_a
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("load %tz.record.Main.Flat"))
+        .map(|(i, _)| i)
+        .last()
+        .unwrap();
+    assert!(last_load < first_store, "{swap_a}");
+    assert_eq!(musttail_lines(&swap_a).len(), 1, "{swap_a}");
+    // Forwarding-only mutual recursion keeps `readonly nocapture`, `musttail`, and zero stores.
+    for (name, callee) in [
+        ("keep_flat_a", "keep_flat_b"),
+        ("keep_flat_b", "keep_flat_a"),
+    ] {
+        let header = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap_or_else(|| panic!("no header for {name}\n{ir}"));
+        assert!(header.contains("readonly nocapture"), "{name}: {header}");
+        let body = definition(&ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        assert!(
+            found[0].0.contains(&format!("@tz.fn.Main.{callee}(")),
+            "{name}\n{body}"
+        );
+        assert!(
+            found[0].0.trim_end().ends_with(", ptr %arg1)"),
+            "{name}\n{body}"
+        );
+        assert!(
+            !body.contains("store %tz.record.Main.Flat"),
+            "{name}\n{body}"
+        );
+    }
+    // Asymmetric writer + forwarder pair drops `readonly` on both; only writer stores to `%arg1`.
+    for (name, callee, writes) in [
+        ("half_write_a", "half_write_b", true),
+        ("half_write_b", "half_write_a", false),
+    ] {
+        let header = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap_or_else(|| panic!("no header for {name}\n{ir}"));
+        assert!(header.contains("ptr noalias noundef nonnull"), "{header}");
+        assert!(!header.contains("readonly"), "{header}");
+        assert!(!header.contains("nocapture"), "{header}");
+        let body = definition(&ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        assert!(
+            found[0].0.contains(&format!("@tz.fn.Main.{callee}(")),
+            "{name}\n{body}"
+        );
+        assert!(
+            found[0].0.trim_end().ends_with(", ptr %arg1)"),
+            "{name}\n{body}"
+        );
+        assert_eq!(
+            body.contains("store %tz.record.Main.Flat"),
+            writes,
+            "{name}\n{body}"
+        );
+    }
+    // Mixed self-tail + mutual-tail and `mut` param store to `%arg1` before `musttail`.
+    for (name, callee) in [
+        ("mix_flat_a", "mix_flat_b"),
+        ("mix_flat_b", "mix_flat_a"),
+        ("mut_flat_a", "mut_flat_b"),
+        ("mut_flat_b", "mut_flat_a"),
+    ] {
+        let body = definition(&ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        assert!(
+            found[0].0.contains(&format!("@tz.fn.Main.{callee}(")),
+            "{name}\n{body}"
+        );
+        assert!(
+            body.lines()
+                .any(|line| line.contains("store %tz.record.Main.Flat ")
+                    && line.ends_with("ptr %arg1")),
+            "{name}\n{body}"
+        );
+    }
+    // Default WASM (without tail-call feature) keeps `readonly` and no `musttail`.
+    let module = analyze(GA59_FLAT_REPRO).unwrap();
+    let wasm_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    assert!(!wasm_ir.contains("musttail"), "{wasm_ir}");
+    let wasm_header = wasm_ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.flat_a("))
+        .unwrap();
+    assert!(wasm_header.contains("readonly nocapture"), "{wasm_header}");
+}
+
+#[test]
+fn ga59_large_copy_mutual_tail_calls_run_in_constant_stack() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let module = analyze(GA59_FLAT_REPRO).unwrap();
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+#[test]
+fn ga59_non_matching_and_non_mutual_large_copy_params_stay_readonly_and_ordinary() {
+    // Self-recursive and non-mutual functions taking `Flat` keep `readonly nocapture`.
+    let self_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         def rec self_flat :: i64 -> own Flat -> i64
+         fn rec self_flat n f = if n == 0 then f.n else self_flat (n - 1) ({ f with n = f.n + 1 })",
+    );
+    let self_header = self_ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.self_flat("))
+        .unwrap();
+    assert!(self_header.contains("readonly nocapture"), "{self_header}");
+    assert!(!self_ir.contains("musttail"), "{self_ir}");
+
+    // Different types at same position and same type at different position stay ordinary + readonly.
+    for (label, source, names) in [
+        (
+            "different types at same position",
+            "record Flat { pad: [i64; 10], n: i64 }
+             record OtherBig { pad: [i64; 10], m: i64 }
+             def flat :: i64 -> Flat = \\n -> Flat { pad: FixedArray.init (\\i -> i), n }
+             def other :: i64 -> OtherBig = \\m -> OtherBig { pad: FixedArray.init (\\i -> i), m }
+             def rec a :: i64 -> own Flat -> own OtherBig -> i64
+             def and b :: i64 -> own OtherBig -> own Flat -> i64
+             fn rec a n f o = if n == 0 then f.n + o.m else b (n - 1) (other (o.m + 1)) (flat (f.n + 1))
+             and b n o f = if n == 0 then o.m + f.n else a (n - 1) (flat (f.n + 2)) (other (o.m + 2))",
+            vec!["a", "b"],
+        ),
+        (
+            "same type at different position",
+            "record Flat { pad: [i64; 10], n: i64 }
+             def rec a :: i64 -> own Flat -> i64
+             def and b :: own Flat -> i64 -> i64
+             fn rec a n f = if n == 0 then f.n else b ({ f with n = f.n + 1 }) (n - 1)
+             and b f n = if n == 0 then f.n else a (n - 1) ({ f with n = f.n + 2 })",
+            vec!["a", "b"],
+        ),
+    ] {
+        let ir = native(source);
+        for name in names {
+            let header = ir
+                .lines()
+                .find(|line| line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}(")))
+                .unwrap();
+            assert!(header.contains("readonly nocapture"), "{label} {name}: {header}");
+            let body = definition(&ir, name);
+            assert!(!body.contains("musttail"), "{label} {name}:\n{body}");
+        }
+    }
+
+    // 3-function SCC: `a` has `(i64, Flat, OtherBig)`, `b` and `c` have `(i64, OtherBig, Flat)`.
+    // `a -> b` stays ordinary and `a` keeps `readonly nocapture`, while `b <-> c` uses `musttail`.
+    let scc_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         record OtherBig { pad: [i64; 10], m: i64 }
+         def rec a :: i64 -> own Flat -> own OtherBig -> i64
+         def and b :: i64 -> own OtherBig -> own Flat -> i64
+         def and c :: i64 -> own OtherBig -> own Flat -> i64
+         fn rec a n f o = if n == 0 then f.n + o.m else b (n - 1) ({ o with m = o.m + 1 }) ({ f with n = f.n + 1 })
+         and b n o f = if n == 0 then o.m + f.n elif n % 5 == 0 then a (n - 1) ({ f with n = f.n + 1 }) ({ o with m = o.m + 1 }) else c (n - 1) ({ o with m = o.m + 2 }) ({ f with n = f.n + 2 })
+         and c n o f = if n == 0 then o.m + f.n else b (n - 1) ({ o with m = o.m + 3 }) ({ f with n = f.n + 3 })",
+    );
+    let a_header = scc_ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.a("))
+        .unwrap();
+    assert!(a_header.contains("readonly nocapture"), "{a_header}");
+    assert!(!definition(&scc_ir, "a").contains("musttail"));
+    for (name, callee) in [("b", "c"), ("c", "b")] {
+        let header = scc_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        assert!(!header.contains("readonly"), "{name}: {header}");
+        let body = definition(&scc_ir, name);
+        let found = musttail_lines(&body);
+        assert_eq!(found.len(), 1, "{name}\n{body}");
+        assert!(
+            found[0].0.contains(&format!("@tz.fn.Main.{callee}(")),
+            "{name}\n{body}"
+        );
+    }
+
+    // Partially matching signatures `(i64, Flat, OtherA)` <-> `(i64, Flat, OtherB)` constructing
+    // fresh large `Copy` arguments cannot `musttail` because the final parameter mismatches, so
+    // the shared `Flat` parameter must keep `readonly nocapture` and avoid staging copies.
+    let partial_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         record OtherA { pad: [i64; 10], a: i64 }
+         record OtherB { pad: [i64; 10], b: i64 }
+         def other_a :: i64 -> OtherA = \\a -> OtherA { pad: FixedArray.init (\\i -> i), a }
+         def other_b :: i64 -> OtherB = \\b -> OtherB { pad: FixedArray.init (\\i -> i), b }
+         def rec pa :: i64 -> own Flat -> own OtherA -> i64
+         def and pb :: i64 -> own Flat -> own OtherB -> i64
+         fn rec pa n f x = if n == 0 then f.n + x.a else pb (n - 1) ({ f with n = f.n + 1 }) (other_b (x.a + 1))
+         and pb n f y = if n == 0 then f.n + y.b else pa (n - 1) ({ f with n = f.n + 2 }) (other_a (y.b + 1))",
+    );
+    for name in ["pa", "pb"] {
+        let header = partial_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        assert!(header.contains("readonly nocapture"), "{name}: {header}");
+        assert!(!definition(&partial_ir, name).contains("musttail"));
+    }
+
+    // Asymmetric aliasing guard: `a` shares `(Flat)` at index 1 with `b` (and `(OtherBig)` at 2
+    // with `c`), while `b` has `(Flat, Flat)` (index 2 is `readonly`). `b -> a` passes a static
+    // `OtherBig` at index 2 so index 1 becomes reusable on `a` and `b`. Passing updated `f` at
+    // index 1 and `f` at index 2 to `b` must NOT `musttail`-alias writable `%arg1` and `readonly` `%arg2`.
+    let alias_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         record OtherBig { pad: [i64; 10], m: i64 }
+         record ThirdBig { pad: [i64; 10], k: i64 }
+         const STATIC_OTHER: OtherBig = OtherBig { pad: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], m: 0 }
+         def flat :: i64 -> Flat = \\n -> Flat { pad: FixedArray.init (\\i -> i), n }
+         def third :: i64 -> ThirdBig = \\k -> ThirdBig { pad: FixedArray.init (\\i -> i), k }
+         def rec a :: i64 -> own Flat -> own OtherBig -> i64
+         def and b :: i64 -> own Flat -> own Flat -> i64
+         def and c :: i64 -> own ThirdBig -> own OtherBig -> i64
+         fn rec a n f o =
+             if n == 0 then f.n + o.m
+             elif n % 2 == 0 then b (n - 1) ({ f with n = f.n + 1 }) f
+             else c (n - 1) (third n) o
+         and b n x y = if n == 0 then x.n + y.n else a (n - 1) ({ x with n = x.n + 1 }) STATIC_OTHER
+         and c n t o = if n == 0 then t.k + o.m else a (n - 1) (flat t.k) ({ o with m = o.m + 1 })",
+    );
+    let a_header = alias_ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.a("))
+        .unwrap();
+    let a_param1 = a_header.split(',').nth(1).unwrap();
+    assert!(
+        a_param1.contains("noalias") && !a_param1.contains("readonly"),
+        "{a_header}"
+    );
+    let a_body = definition(&alias_ir, "a");
+    assert!(
+        !a_body
+            .lines()
+            .any(|line| line.contains("musttail") && line.contains("@tz.fn.Main.b(")),
+        "a -> b with duplicate `f` must not musttail-alias writable and readonly params:\n{a_body}"
+    );
+
+    // Mixed-parameter-order forwarding cycle (`a(n, x: A, y: B)` <-> `b(n, y: B, x: A)`) must
+    // keep `readonly nocapture` and `musttail` even when `a` also calls `c(n, updated_x: A, y: B)`.
+    let mixed_order_source = "
+record A { pad: [i64; 10], x: i64 }
+record B { pad: [i64; 10], y: i64 }
+def mk_a :: i64 -> A = \\x -> A { pad: FixedArray.init (\\i -> i), x }
+def mk_b :: i64 -> B = \\y -> B { pad: FixedArray.init (\\i -> i), y }
+def rec a :: i64 -> own A -> own B -> i64
+def and b :: i64 -> own B -> own A -> i64
+def and c :: i64 -> own A -> own B -> i64
+fn rec a n x y =
+    if n == 0 then x.x + y.y
+    elif n == -1 then
+        let r = a 0 ({ x with x = x.x + 1 }) y
+        r + 1
+    elif n < 0 then c n ({ x with x = x.x + 1 }) y
+    else b (n - 1) y x
+and b n y x =
+    if n == 0 then x.x + y.y
+    elif n < 0 then
+        let r = b 0 y ({ x with x = x.x + 1 })
+        r + 1
+    else a (n - 1) x y
+and c n x y =
+    if n == 0 then x.x + y.y
+    else a (n - 1) x y
+
+test \"mixed parameter order forwarding cycle stays constant stack\" =
+    assert (a 1000000 (mk_a 3) (mk_b 4) == 7)
+";
+    let mixed_ir = native(mixed_order_source);
+    for (name, callee) in [("a", "b"), ("b", "a")] {
+        let header = mixed_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        assert!(header.contains("readonly nocapture"), "{name}: {header}");
+        let body = definition(&mixed_ir, name);
+        assert!(
+            body.lines().any(|line| line.contains("musttail")
+                && line.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name}:\n{body}"
+        );
+    }
+    let mixed_module = tsuzuri::analyze(mixed_order_source).unwrap();
+    let mixed_report = tsuzuri::driver::run_tests(
+        &mixed_module,
+        &tsuzuri::driver::TestOptions {
+            target: tsuzuri::driver::Target::Native,
+            optimization: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        mixed_report.results[0].failure.is_none(),
+        "{mixed_report:?}"
+    );
+
+    // Short-circuit `||` boolean mutual pair where `emit_tail` does not descend into RHS (no self
+    // tail call in RHS) must keep `readonly nocapture` and avoid staging copies.
+    let sc_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         def rec sc_a :: i64 -> own Flat -> bool
+         def and sc_b :: i64 -> own Flat -> bool
+         fn rec sc_a n f = n == 0 || sc_b (n - 1) ({ f with n = f.n + 1 })
+         and sc_b n f = n == 0 || sc_a (n - 1) f",
+    );
+    for name in ["sc_a", "sc_b"] {
+        let header = sc_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        assert!(header.contains("readonly nocapture"), "{name}: {header}");
+        assert!(!definition(&sc_ir, name).contains("musttail"));
+    }
+
+    // One-sided write + swap: `os_a` updates `x` and forwards `y`, `os_b` swaps `y` and `x`.
+    // Both positions stay allowed in Step 1 and propagate in Step 2 so both emit `musttail`.
+    let os_ir = native(
+        "record Flat { pad: [i64; 10], n: i64 }
+         def rec os_a :: i64 -> own Flat -> own Flat -> i64
+         def and os_b :: i64 -> own Flat -> own Flat -> i64
+         fn rec os_a n x y = if n == 0 then x.n + y.n else os_b (n - 1) ({ x with n = x.n + 1 }) y
+         and os_b n x y = if n == 0 then x.n + y.n else os_a (n - 1) y x",
+    );
+    for (name, callee) in [("os_a", "os_b"), ("os_b", "os_a")] {
+        let header = os_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        assert!(!header.contains("readonly"), "{name}: {header}");
+        let body = definition(&os_ir, name);
+        assert!(
+            body.lines().any(|line| line.contains("musttail")
+                && line.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name}:\n{body}"
+        );
+    }
+
+    // Partial-pruning 3-arg variant: `(pa3, 1)`/`(pc3, 1)` is pruned because `pa3 -> pb3` swaps
+    // `A` and `B`, so `pa3 -> pc3` cannot become `musttail` and `%arg3` (`C`) stays `readonly`.
+    let pa3_ir = native(
+        "record A { pad: [i64; 10], x: i64 }
+         record B { pad: [i64; 10], y: i64 }
+         record C { pad: [i64; 10], z: i64 }
+         def rec pa3 :: i64 -> own A -> own B -> own C -> i64
+         def and pb3 :: i64 -> own B -> own A -> own C -> i64
+         def and pc3 :: i64 -> own A -> own B -> own C -> i64
+         fn rec pa3 n x y z =
+             if n == 0 then x.x + y.y + z.z
+             elif n < 0 then pc3 n ({ x with x = x.x + 1 }) y ({ z with z = z.z + 1 })
+             else pb3 (n - 1) y x z
+         and pb3 n y x z =
+             if n == 0 then x.x + y.y + z.z
+             else pa3 (n - 1) x y z
+         and pc3 n x y z =
+             if n == 0 then x.x + y.y + z.z
+             else pa3 (n - 1) x y z",
+    );
+    for name in ["pa3", "pb3", "pc3"] {
+        let header = pa3_ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define ") && line.contains(&format!("@tz.fn.Main.{name}("))
+            })
+            .unwrap();
+        let arg3 = header.split(',').nth(3).unwrap();
+        assert!(arg3.contains("readonly nocapture"), "{name}: {header}");
+    }
+    for (name, callee) in [("pa3", "pb3"), ("pb3", "pa3")] {
+        let body = definition(&pa3_ir, name);
+        assert!(
+            body.lines().any(|line| line.contains("musttail")
+                && line.contains(&format!("@tz.fn.Main.{callee}("))),
+            "{name}:\n{body}"
+        );
+    }
+}
+
+#[test]
+fn ga59_musttail_ir_passes_clang_verification_on_six_targets() {
+    let ir = native(GA59_FLAT_REPRO);
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        let mut child = std::process::Command::new(&clang)
+            .args([
+                "-x",
+                "ir",
+                "-target",
+                target,
+                "-Wno-override-module",
+                "-S",
+                "-o",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+                "-",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn clang");
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(ir.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "clang rejected GA59 IR for {target}:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

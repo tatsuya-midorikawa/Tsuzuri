@@ -833,24 +833,50 @@ test "evaluation order, aliasing, heap UAF guard, closures, and tail calls" =
 "#;
     let module = analyze(source).unwrap();
     let ir = emit(source, false);
-    // Forwarding caller-owned promoted parameter keeps `musttail`.
+    // Forwarding caller-owned promoted parameter keeps `readonly nocapture` and `musttail`.
+    let even_fwd_header = ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("@tz.fn.Main.even_fwd("))
+        .unwrap();
+    assert!(
+        even_fwd_header.contains("readonly nocapture"),
+        "{even_fwd_header}"
+    );
     assert!(
         function(&ir, "even_fwd")
             .contains("musttail call fastcc i64 @tz.fn.Main.odd_fwd(ptr %arg0,"),
         "{}",
         function(&ir, "even_fwd")
     );
-    // Passing a local `Big` record to a mutual partner must NOT emit `musttail` (prevents UAR).
-    assert!(
-        !function(&ir, "even_local").contains("musttail call"),
-        "{}",
-        function(&ir, "even_local")
-    );
-    assert!(
-        !function(&ir, "odd_local").contains("musttail call"),
-        "{}",
-        function(&ir, "odd_local")
-    );
+    // GA59: updating a large `Copy` record in mutual recursion drops `readonly nocapture`,
+    // stores the new value into `ptr %arg0`, and emits `musttail`.
+    for (name, callee) in [("even_local", "odd_local"), ("odd_local", "even_local")] {
+        let def_marker = format!("@tz.fn.Main.{name}(");
+        let start = ir
+            .lines()
+            .scan(0usize, |offset, line| {
+                let start = *offset;
+                *offset += line.len() + 1;
+                Some((start, line))
+            })
+            .find(|(_, line)| line.starts_with("define ") && line.contains(&def_marker))
+            .map(|(start, _)| start)
+            .unwrap();
+        let body = &ir[start..start + ir[start..].find("\n}\n").unwrap() + 3];
+        let header = body.lines().next().unwrap();
+        assert!(header.contains("ptr noalias noundef nonnull"), "{header}");
+        assert!(!header.contains("readonly"), "{header}");
+        assert!(
+            body.contains("store %tz.record.Main.Big ") && body.contains(", ptr %arg0"),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "musttail call fastcc i64 @tz.fn.Main.{callee}(ptr %arg0,"
+            )),
+            "{body}"
+        );
+    }
     for target in [Target::Native, Target::Wasm32] {
         for optimization in [0, 3] {
             let report = run_tests(
