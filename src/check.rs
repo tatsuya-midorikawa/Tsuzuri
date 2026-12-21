@@ -13095,6 +13095,11 @@ pub(super) enum ReturnScope {
     Target(Type),
 }
 
+struct DeferredHeapAdapter {
+    referents: Vec<Type>,
+    constraints: Vec<Constraint>,
+}
+
 struct CheckerWatermark {
     inference: polymorph::InferenceWatermark,
     constraints_len: usize,
@@ -13107,6 +13112,7 @@ struct CheckerWatermark {
     return_scope: ReturnScope,
     computation_depth: usize,
     undecided_borrows_len: usize,
+    deferred_heap_adapters_len: usize,
     undecided_compound_targets_len: usize,
     undecided_compound_elements_len: usize,
     compound_assigns_len: usize,
@@ -13206,6 +13212,9 @@ struct Checker<'a> {
     last_value_hints: Vec<Type>,
     /// Operands of keyword `ref` whose type was still unknown; `finish` rejects any that became references.
     undecided_borrows: Vec<(Type, Span)>,
+    /// GA47: read-callback adapters whose referent was still open when checked; `finish` enforces
+    /// GA29 D8 if the referent later resolves to a heap-owning `Copy` type.
+    deferred_heap_adapters: Vec<DeferredHeapAdapter>,
     /// NC20: targets of `op=` whose type was still `Infer` when checked; `finish` rejects non-builtin types.
     pub(super) undecided_compound_targets: Vec<(Type, BinaryOp, Span, Option<String>)>,
     /// NC20: element types of `t[k] op= e` whose type was still `Infer` when checked.

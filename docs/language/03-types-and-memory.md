@@ -189,7 +189,7 @@ callback の安全な adapter は構築を 1 回だけ評価し、既存の Copy
 例えば `xs: ref [i64]` に対して、`let scale = \v -> v * 3 + 1` の後の `xs |> Array.map scale` は `[i64]` です。
 制約のない関数値は、直接書いたラムダと型が違うことがあります。`let same = \v -> v` の後の `Array.map same xs` は `[ref i64]` で、直接書いた `Array.map (\v -> v) xs` は `[i64]` です（`Array.mapr same xs` は、直接書いた形と同じ `[ref i64]` です）。
 ヒープを所有する Copy の要素では、`record Bag { items: [i64], tag: i64 } deriving (Eq)` の配列 `bags` に対して、`let same = \b -> b == b` の後の `Array.map same bags` が `E1005`（`no instance for Eq<ref Main.Bag>`）になります。ラムダを引数の位置に直接書くか、`\(b: ref Bag) -> b == b` のように仮引数に参照の型を書くと通ります。
-callback を検査する時点で `T` がまだ決まっていないとき（部分適用 `let m = Array.map same` の後の `m bags`、配列より先に検査される `Array.mapr same bags`）は、この判定が働かず、`T` が後から `Bag` に決まると adapter が要素ごとに複製します。
+callback を検査する時点で `T` がまだ決まっていないとき（部分適用 `let m = Array.map same` の後の `m bags`、配列より先に検査される `Array.mapr same bags`）も、同じ関数内で `T` が後から `Bag` に決まるとこの判定が働き、同様に `E1005` などになります。
 局所の `let` は単相なので、同じ関数値の 2 回目以降の使用は、最初の使用で決まった型に従います。
 adapter は名前付き関数でない関数値を捕捉するクロージャなので、`pure def` では `E1029`、`@no_alloc` の関数では `E1031` になります。
 
