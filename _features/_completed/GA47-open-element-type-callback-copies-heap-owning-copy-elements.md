@@ -6,10 +6,10 @@
 | 分類 | 不具合（型検査。隠れたコピーによる性能の問題） |
 | 優先度 | P3（結果は正しく、`@no_copy` の関数では `E1031` で報告される。ヒープを持つ `Copy` 型の要素を、直接書いた形の 1 回に対して 12〜13 回確保する） |
 | 規模 | M（関数の最後に遅らせた検査が要る） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA29](_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md)（D8 が型の決まった要素について同じ規則を入れた。この形は GA29 の記録に制限として書いてある） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（GA29 の D8 の規則を、要素の型が後で決まる場合にも当てはめる。Wave 8 の前と同じく拒否に戻る） |

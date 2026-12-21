@@ -6,10 +6,10 @@
 | 分類 | 不具合（型検査。受理するべきプログラムを拒否する） |
 | 優先度 | P2（GA31 が直した直接の部分適用の、1 段深い形。`let` で束縛すれば通る） |
 | 規模 | S |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA31](_completed/GA31-inline-partial-application-as-read-callback-fails-with-e1003.md)（実装中に見つけた。同じ仕組みの 1 段深い形）, [GA29](_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（受理するべきプログラムを受理する） |
@@ -45,7 +45,7 @@ Array.sum (ref (Array.map (twice (add 3)) (ref xs)))
 
 ## 対象外
 
-- 部分適用の性能（[PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
+- 部分適用の性能（[PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)）。
 
 ## 実装と検証（2026-12-21）
 

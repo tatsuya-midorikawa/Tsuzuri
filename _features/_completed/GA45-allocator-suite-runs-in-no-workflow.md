@@ -6,10 +6,10 @@
 | 分類 | CI（テストの網羅の漏れ） |
 | 優先度 | P2（アロケータの選択・ホスト ABI・再確保の値と回数・macOS のメモリの使用量を確かめるスイートが、手元でしか走らない。退行が CI で見つからない） |
 | 規模 | S（ワークフローへの行の追加と、各ホストでの確認） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA28](_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（このスイートに macOS の検査を足した）, [GA24](_completed/GA24-ci-skips-cpu-kernel-dispatch-stack-overflow-and-bindings-suites.md)（同じ種類の漏れの前例） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（CI の対象を足す。製品の動作は変えない） |

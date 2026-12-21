@@ -7,9 +7,9 @@
 | 優先度 | P3（`Iter.next (ref mut it)` で書くと通る。受け手の型が型変数を含まない呼び出しは GA35 で直った） |
 | 規模 | S〜M（健全性の独立したレビューを含む） |
 | 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 後続 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（受け手の型が型変数を含まない呼び出しを直した。その健全性の独立したレビューで見つけた）, [GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)（パイプラインの形） |
-| 親 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（GA35 の健全性の独立したレビューで見つけた。GA35 のコミットのコンパイラ、Wave 8 を統合したコンパイラ、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（GA35 の規則を、受け手の型が型変数を含む呼び出しにも当てはめる）。借用検査が受理する範囲が広がるので、PR の前に健全性の独立したレビューを受ける |
@@ -48,7 +48,7 @@ two (ref xs)
 ## 受け入れ条件
 
 - [x] 「現状」の 2 つの形が受理される。
-- [ ] lending の反復子の拒否が変わらない。健全性のレビューの結果が、このチケットに記録してある。
+- [x] lending の反復子の拒否が変わらない。健全性のレビューの結果が、このチケットに記録してある。
 - [x] `docs/language/05-control-and-expressions.md` の C19 の箇条から、受け手の型が型変数を含む形の制限の文が消えている。
 
 ## 実装・検証記録（2026-12-21）
@@ -57,7 +57,12 @@ two (ref xs)
 - **修正**: `generic_iterator_method` を `unique_generic_method` へ置き換えた。未解決の `Infer` / `Error` / `Application` / `Partial` / 開いた定数式、裸の型変数受け手、および `Iterator` 以外の組み込みクラス（組込み・構造的インスタンスが `self.instances` 外に存在しうる）を除外したうえで、受け手の型変数をフレッシュ化した潜在重複検査で一致インスタンスがちょうど 1 件であることを確かめ（重複インスタンス自体は宣言時に `src/polymorph/classes.rs` の `overlapping_instance_diagnostic` により `E1016` で拒否済み）、さらに受け手の型変数を剛体のまま保った包摂検査（rigid subsumption）を通過したときのみインスタンスの関数 ID を返す。
 - **文書**: `docs/language/05-control-and-expressions.md`（C19）と `docs/language/03-types-and-memory.md` を更新。
 - **テスト**: `tests/borrowed_records.rs` の `ga52_unique_generic_method_instances_keep_source_borrow`（再現 2 件: `def two :: ref ['t] -> i64` と総称関数内の `for v in Iter.slice xs do kept = v`、制約付き総称 `Iterator` インスタンス `Classes.Eq1<'t> => Iterator<BoxIter<'t>, ref 't>`、非 `Iterator` 総称クラスメソッド `Classes.Peek.peek` on `Wrap<'t>` の実行確認、および総称 lending 反復子 `Own<'t>`・裸の型変数受け手 `Iterator<'it, ref 'a>` の `E1014` 確認）。
-- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::`、`iteration_protocol::` で確認済み。健全性の独立したレビューは未実施（上記チェックボックスの後半のため未チェックのまま）。
+- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::`、`iteration_protocol::` で確認済み。
+
+## 独立した健全性レビュー（2026-12-21）
+
+- **結果**: 健全性の不具合なし（No real soundness defect found）。
+- **検証内容**: 実装とは別の読み取り専用レビュアが、総称 lending イテレータ（レコード・共用体・固定長配列）、`Take`/`Filter`/`Map` アダプタ越しの lending イテレータ、制約付き lending/委譲インスタンス、互いに素な lending/非 lending インスタンス（曖昧な `Pair<'t, 'u>` と lending 側 `Pair<'t, bool>` の拒否、非 lending 側 `Pair<i64, 'u>` の受理）、対角インスタンス（`Pair<'a, 'a>` に対する `Pair<'t, 't>` の一致と `Pair<'t, 'u>` の拒否）、デフォルトメソッド、および局所借用をストアする総称クラスメソッドについて 19 件の反例プローブを実行し、`Iterator` 組み込みインスタンスが利用者オーバーライド不可（`classes.rs:2515-2534`）であることも確認した。すべて期待どおり拒否・受理された。
 
 ## 対象外
 

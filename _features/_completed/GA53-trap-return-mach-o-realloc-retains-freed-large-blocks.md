@@ -6,10 +6,10 @@
 | 分類 | 不具合（実行時。メモリの使用量） |
 | 優先度 | P3（`--trap-mode return` でビルドした macOS のライブラリだけに当たる。通常のビルドは GA28 で直った） |
 | 規模 | S〜M |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA28](_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)（通常のヒープを直した。追跡ヒープでこの経路を外した理由が「Copilot のレビュー（PR #342）」にある） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（PR #342 の Copilot のレビューで、GA28 が追跡ヒープにも使った確保・複写・解放の経路が、外側のトラップのドメインの領域を内側のドメインへ移すことが分かり、追跡ヒープでは外した。追跡ヒープは Wave 8 の前と同じく libc の `realloc` を使うので、GA28 の「現状」のメモリの問題が残る。独立レビューは未実施） |
 | 承認 | 不要（実行時の内部の変更） |

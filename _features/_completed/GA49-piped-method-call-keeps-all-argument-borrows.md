@@ -7,9 +7,9 @@
 | 優先度 | P3（直接の呼び出し `Iterator.next (ref mut it)` と `|> Iter.next` は通る） |
 | 規模 | S |
 | 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 後続 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（直接の呼び出しを直した。実装中に見つけた） |
-| 親 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（GA35 の規則をパイプラインの形にも当てはめる）。借用検査が受理する範囲が広がるので、PR の前に健全性の独立したレビューを受ける |
@@ -46,7 +46,7 @@ f (ref 5)
 ## 受け入れ条件
 
 - [x] 「現状」のプログラムが受理され、`10` を返す。
-- [ ] lending の反復子の拒否が変わらない。健全性のレビューの結果が、このチケットに記録してある。
+- [x] lending の反復子の拒否が変わらない。健全性のレビューの結果が、このチケットに記録してある。
 
 ## 実装・検証記録（2026-12-21）
 
@@ -56,7 +56,12 @@ f (ref 5)
   - `src/ownership/call_facts.rs`: `BinaryOp::Pipe`・`shown_arity`・`applications`・`Own` 解析の各 `direct_callee` を `known_callee(module, ...)` に統一。
 - **文書**: `docs/language/05-control-and-expressions.md`（C19）と `docs/language/03-types-and-memory.md` を更新。
 - **テスト**: `tests/borrowed_records.rs` の `ga49_piped_method_call_resolves_known_callee_and_region_contracts`（`Iter.repeat_n`、`Iter.slice`（型注釈付き `[i64]`）、`Iter.lines_bytes`、`ref mut` パラメータとの組み合わせ（GA48 + GA49）の実行確認、および lending 反復子 `Own` の `E1014`・ブロック脱出の `E1013`）。
-- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::` で確認済み。健全性の独立したレビューは未実施（上記チェックボックスの後半のため未チェックのまま）。
+- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::` で確認済み。
+
+## 独立した健全性レビュー（2026-12-21）
+
+- **結果**: 健全性の不具合なし（No real soundness defect found）。
+- **検証内容**: 実装とは別の読み取り専用レビュアが、パイプライン経由の lending イテレータ（`Own`・領域付き lending イテレータ）、スライス脱出、複数引数・`Mutex` ストア、ユーザー定義単一領域イテレータ、`result_target == true` の `ref mut {a} Note {s}` / `ref {a} Note {s}` 戻り値、および `src/ownership/call_facts.rs` の全 `known_callee` 呼び出し箇所（2198, 2295, 2395, 2659, 2782, 3026, 4504, 4509, 4734, 4963）を監査し、32 件の反例プローブを実行した。すべて期待どおり `E1013` / `E1014` で拒否され、`call_facts.rs:2386` の残存 `direct_callee` は保守的フォールバックで安全性に影響しないことを確認済み。
 
 ## 対象外
 

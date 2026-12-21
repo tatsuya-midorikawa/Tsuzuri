@@ -109,4 +109,4 @@ show 1 2
 
 ### CI（PR #342）で直したこと
 
-- Windows（win32-x64）で `open_value_expressions_are_lent_to_reference_parameters` が失敗した。`tsuzuri run` の標準エラーに、MSVC のリンカーが import library を報告する行（`Creating library … artifact.lib and object … artifact.exp`）が入り、`Debug.print` の出力との完全一致が崩れたためである。テストはこの行を除いて比べるようにした。`tsuzuri run` がこの行を出す件は [GA54](../GA54-windows-run-prints-linker-import-library-line.md) にした。
+- Windows（win32-x64）で `open_value_expressions_are_lent_to_reference_parameters` が失敗した。`tsuzuri run` の標準エラーに、MSVC のリンカーが import library を報告する行（`Creating library … artifact.lib and object … artifact.exp`）が入り、`Debug.print` の出力との完全一致が崩れたためである。テストはこの行を除いて比べるようにした。`tsuzuri run` がこの行を出す件は [GA54](GA54-windows-run-prints-linker-import-library-line.md) にした。

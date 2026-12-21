@@ -490,18 +490,18 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA41 | [`.tzlib` の `https://` の取得で、64 MiB の大きさの上限が curl の版に依存し（8.4.0 より前の curl は `Content-Length` のない応答に上限を使わない）、取得に時間の上限がない（git の取得も同じ）](_completed/GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md) | P2 | M | PW05 | done（2026-12-21。Wave 9（PW09）。`Read::take(64 MiB + 1)` による上限強制・curl 終了コード 63 → `E1017`・curl/git の low-speed タイムアウト追加） |
 | GA42 | [共存する系列（E30）の内部のセグメント（`1_2_0_common`）が、知識グラフ・`tsuzuri doc`・`-g` のデバッグ情報・MCP のパスに出て、知識グラフの brief は 2 つの系列の項目を 1 つのモジュールにまとめる。依存パッケージの `export def` は `"export": true` と記録され、`origin` に版がない](_completed/GA42-tool-outputs-show-instance-segments-of-coexisting-series.md) | P3 | M | PW05, (GA43) | done（2026-12-21。Wave 9（PW09）。KG・`doc`・`-g`・MCP からセグメントを除去、最終 ID 解決、`export: false`、複数版メッセージ整形） |
 | GA43 | [ソースがターゲットで変わるプロジェクトで、ホストと違うターゲットの `build`・`test`（`-O0`）が、プロジェクトの知識グラフ（`target/tz/kg`）をそのターゲットのソースで書き換え、`manifest.json` にターゲットが残らない（`check --target` は E31 で書かなくなった）。そのグラフは `E2009` の理由が「sources changed」になり、`test --affected` の BASE にするとターゲットの違いを変更として数える](_completed/GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md) | P3 | M | PW05, (GA38) | done（2026-12-21。Wave 9（PW09）。非ホスト実行の既定 KG 書込を全コマンドで抑止、`Manifest::target` 追加、cross-target 比較を `E2000` 拒否、`select_affected` でホスト KG 保護） |
-| GA44 | [関数を呼ぶ `Drop` を持つレコードなどの宣言があるモジュールで、関数値を一時のリストのパイプライン（`[\|n, n + 1\|] \|> List.map g \|> List.sum`）に渡すと `E1013` になる](GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md) | P2 | S〜M | PW08 | todo |
-| GA45 | [`tests/allocator.mjs` をどのワークフローも実行せず、GA28 が足した macOS のメモリの検査も CI で走らない](GA45-allocator-suite-runs-in-no-workflow.md) | P2 | S | PW08 | todo |
-| GA46 | [部分適用を入れ子にしてコールバックに直接書くと `E1003` になる（`Array.map (twice (add 3)) xs`。`let t = twice (add 3)` と束縛すると通る）](GA46-nested-partial-application-as-read-callback-fails-with-e1003.md) | P2 | S | PW08 | todo |
-| GA47 | [要素の型がまだ決まっていない位置で `let` のラムダ式を渡すと、ヒープを持つ `Copy` 型の要素を 1 つずつコピーしながら受理する（`let m = Array.map eq_self` の後の `m (ref bags)`。Wave 8 の前は `E1005`）](GA47-open-element-type-callback-copies-heap-owning-copy-elements.md) | P3 | M | PW08 | todo |
-| GA48 | [関数が仮引数として受け取った `ref mut` の反復子を `Iterator.next it` で 2 回渡すと、反復子の種類によらず `E1014` になる（`pop_contents_value` のたどりが暗黙の再借用で止まる）](GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) | P2 | M | PW08 | todo |
-| GA49 | [パイプラインの形のメソッドの呼び出し（`ref mut it \|> Iterator.next`）は、GA35 の後も結果がすべての引数の借用を持つ](GA49-piped-method-call-keeps-all-argument-borrows.md) | P3 | S | PW08 | todo |
-| GA50 | [領域の引数を持つ反復子（`Iter.slice` など）の排他借用をパイプラインの左辺に書くと、`ref mut it \|> Iter.next` が `E1005`（no Iterator instance）になる](GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md) | P3 | S | PW08 | todo |
-| GA51 | [関数値の本体で `ref mut` の仮引数へ一時値を渡すと、ラムダ式の本体の位置ではなく、関数値を呼ぶ位置で `E1003`（expected ref mut …, found i32）になる](GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md) | P3 | S | PW08 | todo |
-| GA52 | [受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文で `xs: ref ['t]` から作った `Iter.slice xs` への `Iterator.next (ref mut it)`）は、GA35 の後も結果がすべての引数の借用を持つ](GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | P3 | S〜M | PW08 | todo |
-| GA53 | [`--trap-mode return` の Mach-O では、`Vec` などを再確保の 2 倍の伸長で大きくしてから解放すると、そのメモリがプロセスに残り続ける（GA28 の確保・複写・解放の経路を、追跡ヒープでは使えない）](GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | P3 | S〜M | PW08 | todo |
-| GA54 | [Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す](GA54-windows-run-prints-linker-import-library-line.md) | P3 | S | PW08 | todo |
-| GA55 | [テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる](GA55-test-runner-spawn-fails-with-text-file-busy.md) | P3 | S | PW08 | todo |
+| GA44 | [関数を呼ぶ `Drop` を持つレコードなどの宣言があるモジュールで、関数値を一時のリストのパイプライン（`[\|n, n + 1\|] \|> List.map g \|> List.sum`）に渡すと `E1013` になる](_completed/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md) | P2 | S〜M | PW08 | done |
+| GA45 | [`tests/allocator.mjs` をどのワークフローも実行せず、GA28 が足した macOS のメモリの検査も CI で走らない](_completed/GA45-allocator-suite-runs-in-no-workflow.md) | P2 | S | PW08 | done |
+| GA46 | [部分適用を入れ子にしてコールバックに直接書くと `E1003` になる（`Array.map (twice (add 3)) xs`。`let t = twice (add 3)` と束縛すると通る）](_completed/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md) | P2 | S | PW08 | done |
+| GA47 | [要素の型がまだ決まっていない位置で `let` のラムダ式を渡すと、ヒープを持つ `Copy` 型の要素を 1 つずつコピーしながら受理する（`let m = Array.map eq_self` の後の `m (ref bags)`。Wave 8 の前は `E1005`）](_completed/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md) | P3 | M | PW08 | done |
+| GA48 | [関数が仮引数として受け取った `ref mut` の反復子を `Iterator.next it` で 2 回渡すと、反復子の種類によらず `E1014` になる（`pop_contents_value` のたどりが暗黙の再借用で止まる）](_completed/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) | P2 | M | PW08 | done |
+| GA49 | [パイプラインの形のメソッドの呼び出し（`ref mut it \|> Iterator.next`）は、GA35 の後も結果がすべての引数の借用を持つ](_completed/GA49-piped-method-call-keeps-all-argument-borrows.md) | P3 | S | PW08 | done |
+| GA50 | [領域の引数を持つ反復子（`Iter.slice` など）の排他借用をパイプラインの左辺に書くと、`ref mut it \|> Iter.next` が `E1005`（no Iterator instance）になる](_completed/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md) | P3 | S | PW08 | done |
+| GA51 | [関数値の本体で `ref mut` の仮引数へ一時値を渡すと、ラムダ式の本体の位置ではなく、関数値を呼ぶ位置で `E1003`（expected ref mut …, found i32）になる](_completed/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md) | P3 | S | PW08 | done |
+| GA52 | [受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文で `xs: ref ['t]` から作った `Iter.slice xs` への `Iterator.next (ref mut it)`）は、GA35 の後も結果がすべての引数の借用を持つ](_completed/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | P3 | S〜M | PW08 | done |
+| GA53 | [`--trap-mode return` の Mach-O では、`Vec` などを再確保の 2 倍の伸長で大きくしてから解放すると、そのメモリがプロセスに残り続ける（GA28 の確保・複写・解放の経路を、追跡ヒープでは使えない）](_completed/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | P3 | S〜M | PW08 | done |
+| GA54 | [Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す](_completed/GA54-windows-run-prints-linker-import-library-line.md) | P3 | S | PW08 | done |
+| GA55 | [テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる](_completed/GA55-test-runner-spawn-fails-with-text-file-busy.md) | P3 | S | PW08 | done |
 | GA56 | [macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す](GA56-macos-thinlto-link-leaves-temporary-directory.md) | P3 | S | PW06 | todo |
 | GA57 | [コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる](GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | P2 | S | PW06 | todo |
 | GA58 | [`match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | P3 | S | PW06 | todo |
@@ -1812,7 +1812,7 @@ graph LR
 
 ## 追加チケット（2026-12-17。関数型と手続型の書き方の対を測る調査で見つけた既存の問題：GA27〜GA35）
 
-同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
+同じ処理を手続型と関数型の書き方で書いた対を測る調査（性能の Wave 7。親 [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md)）と、その起票の中で、`main` にすでにある問題を 9 つ見つけ、HEAD `83f62df9` で再現してから起票しました。2026-12-17 に、9 件を Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の子チケットにしました（利用者の指示）。2026-12-18 に、9 件とも Wave 8 のトレインで完了しました（`PW08` の「完了の記録」）。実装とレビューで見つけた問題は、Wave 10（親 [PW10](../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md)）の GA44〜GA55 にしました。
 
 - GA27〜GA29 は、原因をソースで確かめ、修正の設計まで書いてあります。
 - GA30 は、再現と原因を確かめました。修正の仕様は、性能の [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に置いてあります。
@@ -1869,22 +1869,22 @@ Wave 5（親 [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-tar
 
 ## 追加チケット（2026-12-18。Wave 8（PW08）の実装とレビューで見つけた問題：GA44〜GA55）
 
-Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の実装と独立レビュー、統合の作業と PR #342 のレビュー・CI、マージの後の `main` の CI の中で見つけた問題を 12 件起票しました。どれも Wave 8 を統合した dev ビルドで再現してから起票し、Wave 10 の親チケット [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) に束ねました。
+Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)）の実装と独立レビュー、統合の作業と PR #342 のレビュー・CI、マージの後の `main` の CI の中で見つけた問題を 12 件起票しました。どれも Wave 8 を統合した dev ビルドで再現してから起票し、Wave 10 の親チケット [PW10](../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) に束ねました。2026-12-21 に全 12 件を完了しました。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
-| [GA44](GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md) | 不具合（借用検査） | 関数を呼ぶ `Drop` を持つレコードなどの宣言があるモジュールで、関数値を一時のリストのパイプラインに渡すと `E1013` になる | 不要 |
-| [GA45](GA45-allocator-suite-runs-in-no-workflow.md) | CI | `tests/allocator.mjs` をどのワークフローも実行せず、GA28 が足した macOS のメモリの検査も CI で走らない | 不要 |
-| [GA46](GA46-nested-partial-application-as-read-callback-fails-with-e1003.md) | 不具合（型検査） | 部分適用を入れ子にしてコールバックに直接書くと `E1003` になる（`Array.map (twice (add 3)) xs`） | 不要 |
-| [GA47](GA47-open-element-type-callback-copies-heap-owning-copy-elements.md) | 不具合（型検査） | 要素の型がまだ決まっていない位置で `let` のラムダ式を渡すと、ヒープを持つ `Copy` 型の要素を 1 つずつコピーする | 不要 |
-| [GA48](GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) | 不具合（借用検査） | 仮引数として受け取った `ref mut` の反復子を `Iterator.next it` で 2 回渡すと、反復子の種類によらず `E1014` になる | 不要の見込み（PR の前に健全性の独立したレビューを受ける） |
-| [GA49](GA49-piped-method-call-keeps-all-argument-borrows.md) | 不具合（借用検査） | パイプラインの形のメソッドの呼び出し（`ref mut it \|> Iterator.next`）の結果が、すべての引数の借用を持つ | 不要（PR の前に健全性の独立したレビューを受ける） |
-| [GA50](GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md) | 不具合（型推論） | 領域の引数を持つ反復子の排他借用をパイプラインの左辺に書くと、`ref mut it \|> Iter.next` が `E1005` になる | 不要 |
-| [GA51](GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md) | 不具合（診断） | 関数値の本体で `ref mut` の仮引数へ一時値を渡すと、関数値を呼ぶ位置で `E1003` になる | 不要 |
-| [GA52](GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | 不具合（借用検査） | 受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文の `Iterator.next (ref mut it)`）の結果が、すべての引数の借用を持つ | 不要（PR の前に健全性の独立したレビューを受ける） |
-| [GA53](GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | 不具合（実行時） | `--trap-mode return` の Mach-O で、大きい領域を伸ばしてから解放したメモリが残る（GA28 の経路を追跡ヒープでは外した） | 不要 |
-| [GA54](GA54-windows-run-prints-linker-import-library-line.md) | 不具合（CLI の出力） | Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す | 不要 |
-| [GA55](GA55-test-runner-spawn-fails-with-text-file-busy.md) | 不具合（テストの実行） | テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる | 不要 |
+| [GA44](_completed/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md) | 不具合（借用検査） | 関数を呼ぶ `Drop` を持つレコードなどの宣言があるモジュールで、関数値を一時のリストのパイプラインに渡すと `E1013` になる | 不要 |
+| [GA45](_completed/GA45-allocator-suite-runs-in-no-workflow.md) | CI | `tests/allocator.mjs` をどのワークフローも実行せず、GA28 が足した macOS のメモリの検査も CI で走らない | 不要 |
+| [GA46](_completed/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md) | 不具合（型検査） | 部分適用を入れ子にしてコールバックに直接書くと `E1003` になる（`Array.map (twice (add 3)) xs`） | 不要 |
+| [GA47](_completed/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md) | 不具合（型検査） | 要素の型がまだ決まっていない位置で `let` のラムダ式を渡すと、ヒープを持つ `Copy` 型の要素を 1 つずつコピーする | 不要 |
+| [GA48](_completed/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md) | 不具合（借用検査） | 仮引数として受け取った `ref mut` の反復子を `Iterator.next it` で 2 回渡すと、反復子の種類によらず `E1014` になる | 不要（独立健全性レビュー実施済み） |
+| [GA49](_completed/GA49-piped-method-call-keeps-all-argument-borrows.md) | 不具合（借用検査） | パイプラインの形のメソッドの呼び出し（`ref mut it \|> Iterator.next`）の結果が、すべての引数の借用を持つ | 不要（独立健全性レビュー実施済み） |
+| [GA50](_completed/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md) | 不具合（型推論） | 領域の引数を持つ反復子の排他借用をパイプラインの左辺に書くと、`ref mut it \|> Iter.next` が `E1005` になる | 不要 |
+| [GA51](_completed/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md) | 不具合（診断） | 関数値の本体で `ref mut` の仮引数へ一時値を渡すと、関数値を呼ぶ位置で `E1003` になる | 不要 |
+| [GA52](_completed/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md) | 不具合（借用検査） | 受け手の型が型変数を含むメソッドの呼び出し（総称関数の本文の `Iterator.next (ref mut it)`）の結果が、すべての引数の借用を持つ | 不要（独立健全性レビュー実施済み） |
+| [GA53](_completed/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | 不具合（実行時） | `--trap-mode return` の Mach-O で、大きい領域を伸ばしてから解放したメモリが残る（GA28 の経路を追跡ヒープでは外した） | 不要 |
+| [GA54](_completed/GA54-windows-run-prints-linker-import-library-line.md) | 不具合（CLI の出力） | Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す | 不要 |
+| [GA55](_completed/GA55-test-runner-spawn-fails-with-text-file-busy.md) | 不具合（テストの実行） | テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる | 不要 |
 
 ### 進め方
 

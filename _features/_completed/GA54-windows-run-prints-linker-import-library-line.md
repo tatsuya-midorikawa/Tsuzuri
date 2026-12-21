@@ -6,10 +6,10 @@
 | 分類 | 不具合（CLI の出力） |
 | 優先度 | P3（プログラムの出力に、利用者が書いていない行が混ざる。終了コードと標準出力は正しい） |
 | 規模 | S（原因の特定を含む） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 関連 | [GA32](_completed/GA32-two-parameter-lambda-calling-debug-print-fails-with-e1015.md)（そのテストの CI で見つけた） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 親 | [PW10](../../_perfs/_completed/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-18（PR #342 の CI（`windows.yml` の win32-x64 tests-2）で、GA32 のテストが比べた `tsuzuri run` の標準エラーに、この行が入っていた。Wave 8 の変更は Windows のリンクに触れていない。原因は調べていない） |
 | 承認 | 不要 |
