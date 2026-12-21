@@ -7009,22 +7009,32 @@ impl<'a, 'run> Checker<'a, 'run> {
                 given.absorb(&callee.value);
             }
             // What a builtin gives its callback is a reference that it makes or an element.
-            let mut source = Arg {
-                lent: true,
-                locked: locks,
-                ..Arg::of(None, given)
-            };
-            // A lock lends a reference to its contents, whose type says what code that gets it
-            // may reach through it (`argument_type`), as the type of an argument's expression does.
-            if locks
-                && let Type::Function(lent, _) = &arguments[index].ty
-                && let Some(ty) = lent.first()
-            {
-                let (target, hides) = self.argument_type(ty);
-                source.target = target;
-                source.hides = hides;
+            let mut callback_ty = &arguments[index].ty;
+            while let Type::Reference(inner, _) = callback_ty {
+                callback_ty = inner;
             }
-            let sources = vec![source; arity];
+            let params = match callback_ty {
+                Type::Function(params, _) => Some(params),
+                _ => None,
+            };
+            let sources: Vec<Arg<'_>> = (0..arity)
+                .map(|param| {
+                    let mut source = Arg {
+                        lent: true,
+                        locked: locks,
+                        ty: params.and_then(|params| params.get(param).cloned()),
+                        ..Arg::of(None, given.clone())
+                    };
+                    // A lock lends a reference to its contents, whose type says what code that gets it
+                    // may reach through it (`argument_type`), as the type of an argument's expression does.
+                    if locks && let Some(ty) = &source.ty {
+                        let (target, hides) = self.argument_type(ty);
+                        source.target = target;
+                        source.hides = hides;
+                    }
+                    source
+                })
+                .collect();
             self.apply_higher(&callee, &sources, span, 0);
         }
     }
