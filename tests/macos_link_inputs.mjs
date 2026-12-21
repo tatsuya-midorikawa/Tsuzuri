@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,6 +203,40 @@ try {
       must(attrBin, []);
     }
   }
+
+  // GA56: ThinLTO link isolates Apple ld64 `thinlto-XXXXXX` scratch dirs inside the build temp dir.
+  const ga56Tmp = join(scratch, "ga56-tmp");
+  const ga56Cache = join(scratch, "ga56-cache");
+  mkdirSync(ga56Tmp, { recursive: true });
+  mkdirSync(ga56Cache, { recursive: true });
+  const ga56Env = {
+    ...process.env,
+    TSUZURI_CLANG: systemClang,
+    TSUZURI_CACHE_DIR: ga56Cache,
+    TMPDIR: ga56Tmp,
+  };
+  const regexProj = join(root, "benchmarks", "algorithm", "regex", "tsuzuri_fp");
+  const ga56Sample = join(scratch, "ga56-sample.txt");
+  writeFileSync(ga56Sample, "plain text\n");
+  const ga56Bin = join(scratch, "ga56-out");
+  const ga56Cold = must(compiler, ["build", regexProj, "--lto", "thin", "-O2", "-o", ga56Bin], { env: ga56Env });
+  assert.deepEqual(
+    readdirSync(ga56Tmp).filter((name) => name.startsWith("thinlto-")),
+    [],
+    "cold ThinLTO build left thinlto-* in TMPDIR",
+  );
+  assert.ok(existsSync(join(ga56Cache, "thinlto")), "expected ThinLTO cache dir");
+  must(ga56Bin, ["rss", "dfa", ga56Sample, "0"]);
+  const coldBytes = readFileSync(ga56Bin);
+  const ga56Bin2 = join(scratch, "ga56-out-cached");
+  const ga56Warm = must(compiler, ["build", regexProj, "--lto", "thin", "-O2", "-o", ga56Bin2], { env: ga56Env });
+  assert.deepEqual(
+    readdirSync(ga56Tmp).filter((name) => name.startsWith("thinlto-")),
+    [],
+    "cached ThinLTO build left thinlto-* in TMPDIR",
+  );
+  assert.equal(ga56Warm.stderr, ga56Cold.stderr);
+  assert.ok(readFileSync(ga56Bin2).equals(coldBytes), "cached rebuild binary differed");
 
   console.log(`macOS link inputs: Phase 1 & Phase 2 passed across ${clangs.map(([k]) => k).join(", ")}`);
 } finally {
